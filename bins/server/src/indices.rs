@@ -143,8 +143,8 @@ pub struct Indices {
     stable: Mutex<Option<f64>>,
     caps: Mutex<Caps>,
     ihsg: Ihsg,
-    /// NSE's stocks, when the server reads them.
-    stocks: Option<Arc<Bhavcopy>>,
+    /// NSE's and BSE's stocks, those the server reads.
+    stocks: Vec<Arc<Bhavcopy>>,
     /// Moves with every write: an answer worked out before it is stale.
     generation: AtomicU64,
     /// Answers by request, each with the generation it was worked out in.
@@ -163,7 +163,7 @@ struct Caps {
 }
 
 impl Indices {
-    pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, data_dir: &Path, stocks: Option<Arc<Bhavcopy>>) -> anyhow::Result<Arc<Self>> {
+    pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, data_dir: &Path, stocks: Vec<Arc<Bhavcopy>>) -> anyhow::Result<Arc<Self>> {
         let http = reqwest::Client::builder().dns_resolver(doh.resolver()).user_agent(concat!("Stonky/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(30)).build()?;
         let indices = Arc::new(Self {
             pool,
@@ -468,13 +468,13 @@ impl Indices {
                 class: Some("index"),
             });
         }
-        if let Some(stocks) = &self.stocks {
+        for stocks in &self.stocks {
             out.extend(stocks.products());
         }
         out
     }
 
-    /// An NSE stock's bars, as an index's are answered and kept.
+    /// An Indian stock's bars, as an index's are answered and kept.
     fn stock_bars(&self, stocks: &Bhavcopy, symbol: &str, interval: &str, start: Option<i64>, end: Option<i64>, limit: i64) -> Result<Bytes, ApiError> {
         let length = Interval::parse(interval).ok_or_else(|| ApiError::bad_request("no such bar length"))?;
         let limit = limit.clamp(1, MAX_BARS);
@@ -494,7 +494,7 @@ impl Indices {
 
     /// The stocks, where `symbol` is one.
     fn stock(&self, symbol: &str) -> Option<&Arc<Bhavcopy>> {
-        self.stocks.as_ref().filter(|s| s.has(symbol))
+        self.stocks.iter().find(|s| s.has(symbol))
     }
 }
 
@@ -898,7 +898,7 @@ pub struct Ask {
 pub async fn candles(State(state): State<AppState>, Query(ask): Query<Ask>) -> ApiResult<Response> {
     if let Some(stocks) = state.indices.stock(&ask.symbol) {
         if !matches!(ask.interval.as_str(), "1d" | "1w" | "1M") {
-            return Err(ApiError::bad_request("NSE stocks have daily bars only: choose 1D or longer"));
+            return Err(ApiError::bad_request("Indian stocks have daily bars only: choose 1D or longer"));
         }
         return Ok(json(state.indices.stock_bars(stocks, &ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500))?));
     }

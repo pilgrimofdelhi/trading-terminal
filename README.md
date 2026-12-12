@@ -45,7 +45,7 @@ See [docs/architecture.md](docs/architecture.md) for how it fits together.
 
 | Variable | |
 |---|---|
-| `TRADOOR_BHAVCOPY` | `nse` to read NSE's Bhavcopy; empty reads none |
+| `TRADOOR_BHAVCOPY` | `nse`, `bse` or `nse,bse`: whose Bhavcopy is read; empty reads none |
 | `TRADOOR_BHAVCOPY_FROM` | first day fetched, `2018-01-01` by default |
 | `TRADOOR_LOCAL_PASSWORD` | the password other devices sign in with |
 
