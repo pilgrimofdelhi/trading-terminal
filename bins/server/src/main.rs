@@ -29,6 +29,7 @@ mod footprint_lighter;
 mod seconds;
 mod settled;
 mod ihsg;
+mod bhavcopy;
 mod import;
 mod hl_liquidations;
 mod inflate;
@@ -130,6 +131,13 @@ struct Cli {
     /// or more. Without it only the machine the server runs on gets in.
     #[arg(long, env = "TRADOOR_LOCAL_PASSWORD", default_value = "", hide_env_values = true)]
     local_password: String,
+    /// Indian stocks from the exchanges' end-of-day files: `nse`. Empty reads
+    /// none. For personal use: see bhavcopy.rs.
+    #[arg(long, env = "TRADOOR_BHAVCOPY", default_value = "")]
+    bhavcopy: String,
+    /// The first day of the bhavcopy history fetched, YYYY-MM-DD.
+    #[arg(long, env = "TRADOOR_BHAVCOPY_FROM", default_value = "2018-01-01")]
+    bhavcopy_from: String,
 }
 
 #[derive(Subcommand)]
@@ -307,7 +315,16 @@ async fn main() -> anyhow::Result<()> {
             };
             let notify = notify::Notifier::new(telegram.clone(), discord.clone(), push.clone());
             let catalog = Arc::new(catalog::Catalog::new(cli.binance_spot_rest.clone(), &doh)?);
-            let indices = indices::Indices::start(pool.clone(), &doh, &cli.data_dir)?;
+            let bhavcopy = match cli.bhavcopy.trim() {
+                "" => None,
+                "nse" => {
+                    let b = Arc::new(bhavcopy::Bhavcopy::open(&cli.data_dir, &cli.bhavcopy_from)?);
+                    b.start(&doh)?;
+                    Some(b)
+                }
+                other => anyhow::bail!("TRADOOR_BHAVCOPY: {other} is not read; only nse is"),
+            };
+            let indices = indices::Indices::start(pool.clone(), &doh, &cli.data_dir, bhavcopy)?;
             catalog.list_indices(indices.clone());
             catalog.keep_fresh();
             let econ = econ::Calendar::start(&doh)?;
