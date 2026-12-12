@@ -1,0 +1,50 @@
+# tradoor in local mode from the image GitHub builds (.github/workflows/personal-image.yml),
+# for a machine without the disk to build it: PostgreSQL and tradoor-server only.
+#
+#   docker login ghcr.io          # once: your GitHub name, a token with read:packages
+#   docker compose -f compose.mac.yml up -d
+#
+# then open http://127.0.0.1:8080. Settings come from .env, as compose.local.yml's.
+# To update: docker compose -f compose.mac.yml pull && docker compose -f compose.mac.yml up -d
+name: tradoor-mac
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tradoor}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-tradoor}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  server:
+    image: ghcr.io/pilgrimofdelhi/trading-terminal:personal
+    # Built for Intel; Docker Desktop runs it on Apple Silicon as well.
+    platform: linux/amd64
+    restart: unless-stopped
+    command: ["tradoor-server"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-tradoor}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-tradoor}
+      MALLOC_ARENA_MAX: "2"
+      TRADOOR_LOCAL_MODE: "true"
+      TRADOOR_LOCAL_PASSWORD: ${TRADOOR_LOCAL_PASSWORD:?set TRADOOR_LOCAL_PASSWORD in .env (12 characters or more)}
+      TRADOOR_BHAVCOPY: ${TRADOOR_BHAVCOPY:-nse}
+      TRADOOR_BHAVCOPY_FROM: ${TRADOOR_BHAVCOPY_FROM:-2018-01-01}
+    ports:
+      - "127.0.0.1:${TRADOOR_PORT:-8080}:8080"
+    volumes:
+      - data:/data
+
+volumes:
+  pgdata:
+  data:

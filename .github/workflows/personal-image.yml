@@ -1,0 +1,46 @@
+# Builds the image on GitHub, so a machine short of disk only downloads it
+# (compose.mac.yml): ghcr.io/<owner>/<repo>:personal. Run by hand from the
+# Actions tab, or by a push to the branches below. linux/amd64, which Docker
+# Desktop runs on Apple Silicon too.
+name: Personal image
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/exciting-allen-t4lo6c"]
+
+concurrency:
+  group: personal-image
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: Build and push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Image name
+        # Registry paths must be lowercase.
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:personal
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
