@@ -3,7 +3,7 @@
 //! A bot can only write to someone it shares a server with, so connecting does
 //! both at once: Settings opens Discord's authorize page (`identify` and
 //! `guilds.join`) with a one-use state minted here, Discord sends the reader back
-//! to `/api/discord/callback`, and the server adds them to the Tradoor server,
+//! to `/api/discord/callback`, and the server adds them to the Stonky server,
 //! opens a direct message with them and keeps its id. Alerts go there.
 //!
 //! Everything is plain REST, so nothing holds a connection open; Discord only
@@ -48,14 +48,14 @@ const SUPPRESS_EMBEDS: u64 = 1 << 2;
 /// Discord's answer when the user does not take direct messages from the server.
 const CANNOT_MESSAGE: i64 = 50007;
 /// Discord's answer when the bot shares no server with the user: the bot is not
-/// in the Tradoor server, or adding the user to it failed.
+/// in the Stonky server, or adding the user to it failed.
 const NO_MUTUAL_GUILD: i64 = 50278;
 
 /// What to tell a reader whose message Discord would not deliver.
 fn undelivered(e: &Refused) -> String {
     match e.code {
-        CANNOT_MESSAGE => "Discord will not let the bot message you. In Discord, open the Tradoor Terminal server's menu → Privacy Settings and turn on Direct Messages, then press Send a test in Settings.".into(),
-        NO_MUTUAL_GUILD => "The bot could not add you to the Tradoor Terminal server, so it may not message you yet. This is on our side; try again later.".into(),
+        CANNOT_MESSAGE => "Discord will not let the bot message you. In Discord, open the Stonky server's menu → Privacy Settings and turn on Direct Messages, then press Send a test in Settings.".into(),
+        NO_MUTUAL_GUILD => "The bot could not add you to the Stonky server, so it may not message you yet. This is on our side; try again later.".into(),
         _ => format!("Discord refused the message: {}.", e.message),
     }
 }
@@ -136,7 +136,7 @@ impl Discord {
         Ok(client.execute("UPDATE discord_user SET muted = $3 WHERE owner = $1 AND user_id = $2", &[&owner, &user_id, &muted]).await? > 0)
     }
 
-    /// Stop sending to one user. They stay in the Tradoor server: leaving it is theirs.
+    /// Stop sending to one user. They stay in the Stonky server: leaving it is theirs.
     pub async fn unlink(&self, owner: &str, user_id: i64) -> ApiResult<bool> {
         let client = self.pool.get().await?;
         Ok(client.execute("DELETE FROM discord_user WHERE owner = $1 AND user_id = $2", &[&owner, &user_id]).await? > 0)
@@ -282,7 +282,7 @@ impl Discord {
                 &[&owner, &user_id, &name, &dm_channel, &now_ms(), &offset, &zone],
             )
             .await?;
-        let hello = format!("Tradoor Terminal is connected — {}. Your alerts will arrive here.", stamp(now_ms(), offset));
+        let hello = format!("Stonky is connected — {}. Your alerts will arrive here.", stamp(now_ms(), offset));
         let undelivered = match self.send_now(dm_channel, &hello).await {
             Ok(_) => None,
             Err(e) => {
@@ -358,7 +358,7 @@ async fn identify_once(doh: &Doh, token: &str) -> anyhow::Result<String> {
         let event: Value = serde_json::from_str(&text)?;
         match event["op"].as_i64() {
             Some(10) if !identified => {
-                let hello = json!({ "op": 2, "d": { "token": token, "intents": 0, "properties": { "os": "linux", "browser": "tradoor", "device": "tradoor" } } });
+                let hello = json!({ "op": 2, "d": { "token": token, "intents": 0, "properties": { "os": "linux", "browser": "Stonky", "device": "Stonky" } } });
                 ws.send(Message::Text(hello.to_string().into())).await?;
                 identified = true;
             }
@@ -419,7 +419,7 @@ fn escape(text: &str) -> String {
 /// `back` is the address of the link home: the site, or the site carrying a
 /// sign-in to collect when Discord's page took the tab the sign-in began in.
 fn page(title: &str, body: &str, back: Option<&str>) -> Html<String> {
-    let back = back.map(|b| format!(r#"<p><a href="{}">Back to Tradoor Terminal</a></p>"#, escape(b))).unwrap_or_default();
+    let back = back.map(|b| format!(r#"<p><a href="{}">Back to Stonky</a></p>"#, escape(b))).unwrap_or_default();
     Html(format!(
         r#"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{t}</title>
 <style>body{{font:15px/1.5 system-ui,sans-serif;background:#111418;color:#e4e7eb;display:grid;place-items:center;min-height:90vh;margin:0}}main{{max-width:30em;padding:1.5em}}h1{{font-size:1.2em}}a{{color:#84c50f}}</style>
@@ -522,7 +522,7 @@ pub async fn test(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
     }
     let now = now_ms();
     for user in &users {
-        let text = format!("Tradoor Terminal test message — {}. Alerts will arrive like this.", stamp(now, user.utc_offset));
+        let text = format!("Stonky test message — {}. Alerts will arrive like this.", stamp(now, user.utc_offset));
         if let Err(e) = discord.send_now(user.dm_channel, &text).await {
             tracing::warn!(error = %e, "sending a discord test message");
             return Err(ApiError(StatusCode::BAD_GATEWAY, undelivered(&e)));
@@ -552,15 +552,15 @@ pub async fn callback(State(state): State<AppState>, Query(q): Query<Callback>) 
             let home = format!("{site}/");
             let site = if mode == "signin" { format!("{site}/?discord={link}") } else { home };
             let who = name.map(|n| format!(" as {}", escape(&n))).unwrap_or_default();
-            let back = "Back in Tradoor Terminal it opens by itself.";
+            let back = "Back in Stonky it opens by itself.";
             let dm = match &undelivered {
                 Some(why) => format!(" No message reached you yet: {}", escape(why)),
                 None => String::new(),
             };
             match (mode.as_str(), outcome.as_str()) {
                 ("signin", _) => page("Signed in with Discord", &format!("Signed in{who}. {back}{dm}"), Some(&site)),
-                (_, "linked") => page("Discord linked", &format!("Discord{who} now also opens your Tradoor Terminal account. {back}{dm}"), Some(&site)),
-                (_, "elsewhere") => page("Already another account", &format!("This Discord already opens another Tradoor Terminal account. {back} Settings → Account asks which of the two to keep."), Some(&site)),
+                (_, "linked") => page("Discord linked", &format!("Discord{who} now also opens your Stonky account. {back}{dm}"), Some(&site)),
+                (_, "elsewhere") => page("Already another account", &format!("This Discord already opens another Stonky account. {back} Settings → Account asks which of the two to keep."), Some(&site)),
                 (_, "gone") => page("Not linked", "That browser is no longer signed in, so nothing was linked. Sign in there and try again.", Some(&site)),
                 _ if undelivered.is_none() => page("Discord connected", &format!("Connected{who}. The bot sent you a direct message, and your alerts will arrive there. You can close this tab."), Some(&site)),
                 _ => page("Almost there", &format!("Connected, but no message arrived yet.{dm}"), Some(&site)),

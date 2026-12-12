@@ -1,4 +1,4 @@
-# tradoor on your own machine or server, in local mode: no Telegram or Discord
+# Stonky on your own machine or server, in local mode: no Telegram or Discord
 # bot, one account — yours. PostgreSQL, tradoor-server (serving the web app too)
 # and tradoor-recorder, all built from this checkout:
 #

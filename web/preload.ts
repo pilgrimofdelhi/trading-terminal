@@ -17,7 +17,7 @@ import type { HtmlTagDescriptor, Plugin, Rollup } from 'vite';
 
 const MODULES = /^assets\/(worker|streams-more|WatchlistPanel|ValuesPanel|LiquidationsPanel|common|SymbolSearch|controls)-[\w-]+\.js$/;
 const WASM = /^assets\/tradoor_wasm_bg-[\w-]+\.wasm$/;
-const LATER = /^assets\/(Settings|Help|CommandPalette|IndicatorPicker|LayoutPicker|LayoutsMenu|Desktops|TpoSettings|Referrals|DrawingSettings|StudySettings|AlertStyleSettings|ScaleMenu|TimeframeMenu|LayersPanel|DrawingToolbar|EconPanel|AlertsPanel|LiqMapPanel|FlowPanel|SignalsPanel|DomPanel|TapePanel|NoteInput|capture)-[\w-]+\.js$/;
+const LATER = /^assets\/(Settings|Help|CommandPalette|IndicatorPicker|LayoutPicker|LayoutsMenu|Desktops|TpoSettings|DrawingSettings|StudySettings|AlertStyleSettings|ScaleMenu|TimeframeMenu|LayersPanel|DrawingToolbar|EconPanel|AlertsPanel|LiqMapPanel|FlowPanel|SignalsPanel|DomPanel|TapePanel|NoteInput|capture)-[\w-]+\.js$/;
 
 /** A chunk with every chunk and stylesheet it imports, however deep. */
 function closure(bundle: Record<string, unknown>, from: string[], out = new Set<string>()): Set<string> {

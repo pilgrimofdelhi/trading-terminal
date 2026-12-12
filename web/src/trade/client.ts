@@ -2,7 +2,7 @@
  * The page's side of the trade worker: started on first use, then every
  * account it follows as signals for the panels, and the asks to it. Which
  * accounts there are lives in the worker's storage, never in the workspace or
- * on tradoor's server; this browser only counts them, to know whether to
+ * on Stonky's server; this browser only counts them, to know whether to
  * start the worker on the next visit.
  */
 import { createSignal } from 'solid-js';
@@ -161,7 +161,7 @@ export async function connectHyperliquid(network: Network, days: number, label: 
     if (made.error || !made.data) return made.error ?? 'No key was made';
     const validUntil = Date.now() + days * 86_400_000;
     const nonce = Date.now();
-    const { typed, action } = approveAgent({ network, walletChain: chain, agent: made.data.agent, name: 'tradoor', validUntil, nonce });
+    const { typed, action } = approveAgent({ network, walletChain: chain, agent: made.data.agent, name: 'Stonky', validUntil, nonce });
     const sig = splitSignature(await signTyped(w.provider, owner, typed));
     return await err(ask((id) => ({ t: 'approveAgent', id, network, owner, label, agent: made.data!.agent, action, nonce, signature: sig.hex })));
   } catch (e) {

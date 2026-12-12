@@ -21,7 +21,7 @@ export function upbitSocket(urls: string[]): TradeSocket {
     books: true,
     frames(_op, _what, _symbol, now) {
       const types = [...(now.trades.length ? [{ type: 'trade', codes: now.trades }] : []), ...(now.book.length ? [{ type: 'orderbook', codes: now.book }] : [])];
-      return types.length ? [[{ ticket: 'tradoor' }, ...types, { format: 'SIMPLE' }]] : [];
+      return types.length ? [[{ ticket: 'Stonky' }, ...types, { format: 'SIMPLE' }]] : [];
     },
     read(m) {
       const symbol = String(m.cd);

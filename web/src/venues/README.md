@@ -1,6 +1,6 @@
 # Exchange modules
 
-Every exchange tradoor reads is a folder here, and the same exchange is one file
+Every exchange Stonky reads is a folder here, and the same exchange is one file
 in `crates/venues/src` on the server side. An exchange's API changes in one place
 on each side; nothing else in the app knows its URLs or its frames.
 

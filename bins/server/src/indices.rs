@@ -164,7 +164,7 @@ struct Caps {
 
 impl Indices {
     pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, data_dir: &Path, stocks: Option<Arc<Bhavcopy>>) -> anyhow::Result<Arc<Self>> {
-        let http = reqwest::Client::builder().dns_resolver(doh.resolver()).user_agent(concat!("tradoor/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(30)).build()?;
+        let http = reqwest::Client::builder().dns_resolver(doh.resolver()).user_agent(concat!("Stonky/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(30)).build()?;
         let indices = Arc::new(Self {
             pool,
             http,

@@ -820,7 +820,7 @@ fn an_alert_run_ends_at_its_own_step_limit_and_reads_its_market_alone() {
     assert!(run_alerts("o = close(\"okx-spot\")\nalert(o > 0)", &[], &bars, 2, ALERT_STEPS).unwrap_err().message.contains("its own market"));
 }
 
-/// Each of tradoor's scripts that reads other markets, given `given` for every one it asks for.
+/// Each of Stonky's scripts that reads other markets, given `given` for every one it asks for.
 fn run_given(name: &str, inputs: &[f64], bare: &Bars, given: impl Fn(&str) -> [Vec<f64>; 6]) -> Output {
     let named = run(source(name), inputs, bare, 2).unwrap_or_else(|e| panic!("{name}: {e}")).wanted;
     let cols: Vec<[Vec<f64>; 6]> = named.iter().map(|m| given(m)).collect();

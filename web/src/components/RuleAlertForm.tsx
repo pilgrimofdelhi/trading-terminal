@@ -188,7 +188,7 @@ export function RuleAlertForm(props: {
               <For each={ready().filter((p) => p.mine)}>{(p) => <option value={p.label}>{tl(p.label)}</option>}</For>
             </optgroup>
           </Show>
-          <optgroup label={tl('From tradoor')}>
+          <optgroup label={tl('From Stonky')}>
             <For each={ready().filter((p) => !p.mine)}>{(p) => <option value={p.label}>{tl(p.label)}</option>}</For>
           </optgroup>
         </select>

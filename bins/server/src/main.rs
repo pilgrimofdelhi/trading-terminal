@@ -70,7 +70,7 @@ use tradoor_store::{DataDir, Db};
 use tradoor_venues::binance;
 
 #[derive(Parser)]
-#[command(about = "tradoor API server")]
+#[command(about = "Stonky API server")]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,

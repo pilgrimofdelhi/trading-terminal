@@ -1,4 +1,4 @@
-//! The order book heatmap before tradoor recorded it: Binance's own daily
+//! The order book heatmap before Stonky recorded it: Binance's own daily
 //! archive of its BTC, ETH and SOL perpetuals' depth (data.binance.vision, `bookDepth`),
 //! drawn as bands behind the recorded columns (bins/server/src/heatmap.rs).
 //!

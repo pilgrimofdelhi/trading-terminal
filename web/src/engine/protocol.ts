@@ -31,7 +31,7 @@ export interface Legend {
   footprint: { time: number; price: number; step: number; buy: number; sell: number; x: number; y: number } | null;
   /** The TPO profile under the pointer, for the menu on it. */
   tpo: TpoHover | null;
-  /** Where the page draws the tradoor mark over the price pane, and in what inks; null where it has no room. */
+  /** Where the page draws the Stonky mark over the price pane, and in what inks; null where it has no room. */
   mark: { x: number; y: number; accent: string; bear: string } | null;
   /** Each pane below the price pane, by its group, and the y of its top: where its own legend stands. */
   panes: { group: string; top: number; over: boolean }[];
@@ -131,7 +131,7 @@ export interface ChartStatus {
   /** Stored partitions, or the exchange's REST API for a market nobody archived. */
   source: 'archive' | 'exchange' | 'ratio' | 'trades' | null;
   live: LiveStatus;
-  /** Through the tradoor server, because this network blocks the exchange. */
+  /** Through the Stonky server, because this network blocks the exchange. */
   relayed: boolean;
   /** The oldest bar there is has been loaded. */
   exhausted: boolean;
@@ -298,7 +298,7 @@ export interface Calls {
   daily: { args: { market: string; days: number }; result: DailyBars };
   /** A picture of one chart as it stands, `wide` pixels across at most. */
   /** The chart drawn again `wide` across, and how many of its pixels make one of the page's. */
-  /** `mark: false` leaves the tradoor mark out: for a page of tradoor's own, where it would only repeat. */
+  /** `mark: false` leaves the Stonky mark out: for a page of Stonky's own, where it would only repeat. */
   capture: { args: { id: string; wide: number; mark?: boolean }; result: { picture: ImageBitmap; px: number } };
   /** Fetch a market's history before a chart asks for it. */
   prefetch: { args: { market: string; timeframe: string }; result: null };

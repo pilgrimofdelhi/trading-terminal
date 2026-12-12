@@ -325,7 +325,7 @@ pub async fn subscribe(State(state): State<AppState>, headers: HeaderMap, Json(b
         )
         .await?;
     // The first one says it works, the way Telegram's and Discord's do.
-    let hello = format!("Tradoor Terminal notifications are on\nAlerts will arrive on this device like this. {}", stamp(now_ms(), offset));
+    let hello = format!("Stonky notifications are on\nAlerts will arrive on this device like this. {}", stamp(now_ms(), offset));
     let _ = push.out.try_send(Outgoing { endpoint: endpoint.to_string(), p256dh: p256dh.to_string(), auth: auth.to_string(), payload: payload(&hello) });
     Ok(Json(json!({ "id": id })))
 }
@@ -369,7 +369,7 @@ pub async fn test(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
     }
     let now = now_ms();
     for device in &devices {
-        let text = format!("Tradoor Terminal test\nAlerts will arrive like this. {}", stamp(now, device.utc_offset));
+        let text = format!("Stonky test\nAlerts will arrive like this. {}", stamp(now, device.utc_offset));
         let to = Outgoing { endpoint: device.endpoint.clone(), p256dh: device.p256dh.clone(), auth: device.auth.clone(), payload: payload(&text) };
         match push.deliver(&to).await {
             Ok(true) => {}

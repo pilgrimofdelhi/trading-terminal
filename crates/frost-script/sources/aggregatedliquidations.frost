@@ -1,7 +1,7 @@
 // Aggregated Liquidations
-// Positions closed out on every perpetual exchange tradoor follows, added up a
+// Positions closed out on every perpetual exchange Stonky follows, added up a
 // bar at a time: shorts above the line (each a forced buy), longs below it, in
-// dollars or coins, or the two netted. Read from what the tradoor server keeps,
+// dollars or coins, or the two netted. Read from what the Stonky server keeps,
 // from the day it began keeping each coin. As a script: volume("liquidations-usd")
 // is all of them, delta("liquidations-usd") shorts less longs; "liquidations"
 // counts coins.

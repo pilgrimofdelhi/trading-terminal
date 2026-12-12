@@ -123,7 +123,7 @@ export function MobileShell() {
     focusPanel(panel.id);
   };
 
-  const overlay = (kind: 'palette' | 'settings' | 'help' | 'referrals') => () => {
+  const overlay = (kind: 'palette' | 'settings' | 'help') => () => {
     setMobileMenu(false);
     setOverlay({ kind });
   };
@@ -242,11 +242,6 @@ export function MobileShell() {
           <button onClick={overlay('palette')}>{tl('Commands')}</button>
           <button onClick={overlay('settings')}>{tl('Settings')}</button>
           <button onClick={overlay('help')}>{tl('Shortcuts')}</button>
-          <hr />
-          <button class="ref-item" onClick={overlay('referrals')}>
-            <Icon name="gift" size={15} />
-            <span class="grow">{tl('Support tradoor')}</span>
-          </button>
         </nav>
       </Show>
     </>

@@ -285,7 +285,7 @@ pub struct LiqMap {
 
 impl LiqMap {
     pub fn new(doh: &Arc<crate::dns::Doh>, data: DataDir) -> anyhow::Result<Arc<Self>> {
-        let http = reqwest::Client::builder().dns_resolver(doh.resolver()).user_agent(concat!("tradoor/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).build()?;
+        let http = reqwest::Client::builder().dns_resolver(doh.resolver()).user_agent(concat!("Stonky/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).build()?;
         let map = Arc::new(Self { http, data, prices: Mutex::new(HashMap::new()), maps: Mutex::new(HashMap::new()), working: tokio::sync::Mutex::new(()) });
         // BTC and ETH are asked for most: their month of prices is read before anyone waits on it.
         for coin in ["BTC", "ETH"] {

@@ -76,7 +76,6 @@ const PhoneDesktops = lazy(() => import('../components/Desktops').then((m) => ({
 const DrawingSettings = lazy(() => import('../components/DrawingSettings').then((m) => ({ default: m.DrawingSettings })));
 const StudySettings = lazy(() => import('../components/StudySettings').then((m) => ({ default: m.StudySettings })));
 const AlertStyleSettings = lazy(() => import('../components/AlertStyleSettings').then((m) => ({ default: m.AlertStyleSettings })));
-const ChartMark = lazy(() => import('../components/ChartMark').then((m) => ({ default: m.ChartMark })));
 const ORDER_MOVES: [OrderMove, string][] = [
   ['front', 'Bring to front'],
   ['forward', 'Bring forward'],
@@ -517,7 +516,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const fills = /^Binance/.test(venue);
     return {
       text: fills ? tlf('footprint from this browser, since {0}', at) : tlf('footprint since {0} · {1} keeps no trade history for earlier bars', at, venue),
-      tip: `${tlf('Recorded in this browser while tradoor is open, kept {0} days: a bar with no cells is from before, or when it was closed.', recorderSettings().days)}${fills ? ` ${tl("Binance's history fills the last day's gaps.")}` : ''} ${tl('Settings, General.')}`,
+      tip: `${tlf('Recorded in this browser while Stonky is open, kept {0} days: a bar with no cells is from before, or when it was closed.', recorderSettings().days)}${fills ? ` ${tl("Binance's history fills the last day's gaps.")}` : ''} ${tl('Settings, General.')}`,
       progress: null,
     };
   };
@@ -1346,7 +1345,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       time: `${at === null ? '' : 'Replay · '}${formatAlertTime(at ?? Date.now())} ${zoneLabel(timeZone())}`,
       mark: l?.mark ? { x: l.mark.x, y: l.mark.y } : undefined,
     };
-    const name = `tradoor ${symbolOf(market())} ${tfLabel(timeframe())} ${formatFileTime(Date.now())}.png`;
+    const name = `Stonky ${symbolOf(market())} ${tfLabel(timeframe())} ${formatFileTime(Date.now())}.png`;
     // Its code comes when first asked for, prefetched once the page is idle.
     void import('../lib/capture').then((m) => m.captureChart(sid, name, title, save));
   };
@@ -2297,7 +2296,6 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           <Show when={editing() === null && selectedDrawing()}>
             {(d) => <DrawingToolbar drawing={d()} onRestyle={(patch) => restyle(d(), patch)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
           </Show>
-          <Show when={legend()?.mark}>{(m) => <ChartMark x={m().x} y={m().y} paused={paused()} />}</Show>
           <Show when={clock()}>
             {(c) => (
               <button
@@ -2977,7 +2975,7 @@ function LiveBadge(props: { market: string; live: LiveStatus; relayed: boolean; 
   };
   const state = () => (props.replay ? REPLAY_BADGE : LIVE[props.live]);
   return (
-    <span class="live" data-tip={props.relayed ? tlf('{0} Through the tradoor server, because this network blocks the exchange.', state().title) : state().title}>
+    <span class="live" data-tip={props.relayed ? tlf('{0} Through the Stonky server, because this network blocks the exchange.', state().title) : state().title}>
       <span class={`state ${state().tone}`} classList={{ pulse: props.live === 'connecting' || props.live === 'retrying' }}>
         {tl(state().label)}
       </span>

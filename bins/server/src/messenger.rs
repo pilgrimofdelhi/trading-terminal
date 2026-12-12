@@ -1,4 +1,4 @@
-//! tradoor messenger: one room every reader sees and anyone may write in.
+//! Stonky messenger: one room every reader sees and anyone may write in.
 //!
 //! The newest messages are held in memory and answered from there, so reading
 //! costs no database work; each is kept in `messenger_message` too, for the next
@@ -74,7 +74,7 @@ const MAX_MUTE_HOURS: i64 = 24 * 365;
 const MAX_WHY: usize = 200;
 /// Addresses and senders held in memory at most, so no one can fill it.
 const MAX_HELD: usize = 20_000;
-/// tradoor's developer: a username is one account's for good, whatever its capitals,
+/// Stonky's developer: a username is one account's for good, whatever its capitals,
 /// and `tradoor`, `admin` and the like no account may take.
 const DEV: &str = "@rsalianto";
 
@@ -133,7 +133,7 @@ impl Messenger {
         Ok(Arc::new(Self { pool, room: Mutex::new(Room { recent, ..Room::default() }), accounts_only: AtomicBool::new(braked) }))
     }
 
-    /// When tradoor's developer last wrote, of the messages held: 0 if not lately.
+    /// When Stonky's developer last wrote, of the messages held: 0 if not lately.
     /// Told with each presence ping, so a page shows a message of theirs it has not seen.
     pub fn dev_at(&self) -> i64 {
         self.room().recent.iter().rev().find(|m| by_dev(m)).map_or(0, |m| m.at)
@@ -221,13 +221,13 @@ pub fn cleaned(raw: &str) -> Result<String, &'static str> {
         return Err("a message is 300 characters at most");
     }
     if has_link(&text) {
-        return Err("links can't be sent in tradoor messenger");
+        return Err("links can't be sent in Stonky messenger");
     }
     if wallet(&text) {
-        return Err("wallet addresses and keys can't be sent in tradoor messenger");
+        return Err("wallet addresses and keys can't be sent in Stonky messenger");
     }
     if bait(&text) {
-        return Err("that reads like a scam, so it can't be sent: tradoor never asks anyone for keys, seed phrases or logins");
+        return Err("that reads like a scam, so it can't be sent: Stonky never asks anyone for keys, seed phrases or logins");
     }
     Ok(text)
 }
@@ -241,7 +241,7 @@ const BAIT: &[&str] = &[
     "claim your airdrop", "claim airdrop", "airdrop claim", "free airdrop", "claim your reward", "claim reward", "giveaway", "give away", "double your", "send 1 get 2", "send and receive",
     "guaranteed profit", "guaranteed return", "100% profit", "risk free profit", "recover your funds", "funds recovery", "recover lost", "investment plan",
     "dm me", "d m me", "pm me", "inbox me", "message me on", "text me on", "whatsapp", "whats app", "telegram me", "add me on", "contact me on",
-    "contact support", "contact admin", "support team", "customer support", "customer service", "help desk", "account manager", "official support", "tradoor support", "tradoor team", "tradoor admin",
+    "contact support", "contact admin", "support team", "customer support", "customer service", "help desk", "account manager", "official support", "stonky support", "stonky team", "stonky admin", "tradoor support", "tradoor team", "tradoor admin",
     "frasa pemulihan", "kunci pribadi", "kunci privat", "hubungi admin", "chat admin", "hubungi saya", "japri", "klaim airdrop", "verifikasi dompet",
 ];
 
@@ -556,7 +556,7 @@ fn separated(chars: &[char]) -> bool {
     false
 }
 
-/// A message from tradoor's developer: signed, so the name is an account's username.
+/// A message from Stonky's developer: signed, so the name is an account's username.
 fn by_dev(m: &Message) -> bool {
     m.signed && m.name.eq_ignore_ascii_case(DEV)
 }
@@ -586,7 +586,7 @@ fn newest<'a>(messages: impl Iterator<Item = &'a Message>) -> (Vec<Value>, bool)
 }
 
 /// `GET /api/messenger?after=<id>`: the messages newer than a page has, those
-/// taken down lately, and how many have tradoor on screen. With no `after` the
+/// taken down lately, and how many have Stonky on screen. With no `after` the
 /// newest few, and `before=<id>` the few older than that, each saying whether
 /// there are more (`more`): a page opens on the last of the talk, not all of it.
 pub async fn read(State(state): State<AppState>, Query(q): Query<After>) -> Response {
@@ -847,7 +847,7 @@ mod tests {
             "scam<>gg",
             "tradoorterminal🔥com",
             "tradoorterminal*^%$#@#$^&@com",
-            "tradoor*^%$#@#$^&@terminal*^%$#@#$^&@com",
+            "Stonky*^%$#@#$^&@terminal*^%$#@#$^&@com",
             "tradoorterminal@com",
             "tradoorterminal$com",
             "tradoorterminal%&com",
@@ -860,7 +860,7 @@ mod tests {
             "tradoorterminal . c.o.m",
             "t r a d o o r . c o m",
             "tradoorterminal(d)(o)(t)com",
-            "tradoor terminal ! ! com",
+            "Stonky ! ! com",
             "tradoorterminal.c0m",
             "tradoorterminal[.]c0m",
             "tradoorterminal*n3t",
@@ -927,7 +927,7 @@ mod tests {
             "DM me for signals",
             "D M  me",
             "contact support on whatsapp",
-            "I am from tradoor support",
+            "I am from Stonky support",
             "double your BTC",
             "kirim frasa pemulihan kamu",
             "japri aja",

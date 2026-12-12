@@ -15,7 +15,7 @@ use crate::api::{owner, ApiError, ApiResult, AppState};
 /// A username's length, in characters.
 const LENGTH: std::ops::RangeInclusive<usize> = 3..=20;
 /// Names no account may take, wherever they fall in it and whatever the capitals: tradoor's own, and its moderator's.
-const NOT_YOURS: [&str; 7] = ["tradoor", "admin", "moderator", "official", "support", "staff", "telegram"];
+const NOT_YOURS: [&str; 8] = ["stonky", "tradoor", "admin", "moderator", "official", "support", "staff", "telegram"];
 
 /// A username as it is kept, or why it cannot be one.
 pub fn checked(raw: &str) -> Result<String, String> {

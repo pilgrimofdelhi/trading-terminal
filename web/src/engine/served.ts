@@ -1,5 +1,5 @@
 /**
- * What the tradoor server records, read by a Frost Script as it reads another
+ * What the Stonky server records, read by a Frost Script as it reads another
  * market: `close("oi")`, `close("funding:ETH")`, `volume("liquidations-usd")`.
  * Each is fetched in steps of up to an hour, topped up every half minute, and
  * folded here into the chart's bars, six columns as a market's are:

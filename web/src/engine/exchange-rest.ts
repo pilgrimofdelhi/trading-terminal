@@ -1,7 +1,7 @@
 /**
  * Asking the exchanges for candles: each one's page size, its own loader, and
  * the way a request reaches it — straight from this browser, or through the
- * tradoor server where the browser cannot. Apart from history.ts, so a worker
+ * Stonky server where the browser cannot. Apart from history.ts, so a worker
  * that only fetches (the history fill) carries none of the chart's engine.
  */
 import type { MarketRef, Venue } from '../lib/markets';
@@ -75,7 +75,7 @@ export const pageLimit = ({ venue }: MarketRef): number => PAGE_LIMIT[venue] ?? 
 export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * Exchange hosts this browser could not reach go through the tradoor server
+ * Exchange hosts this browser could not reach go through the Stonky server
  * instead, which can still reach them. Some networks block the exchanges'
  * names — a phone on an Indonesian carrier — and what one call learns, the
  * rest of the page and its next load are told (see reach).

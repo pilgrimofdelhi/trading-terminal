@@ -674,7 +674,7 @@ exchange's UTC dates, as a daily candle is a UTC day.
 
 Some networks block the exchanges' names — Indonesian ISPs and carriers answer
 Binance and Bybit with a block page — and a browser there reaches neither their
-REST calls nor their streams. It falls back to the tradoor server: a REST call
+REST calls nor their streams. It falls back to the Stonky server: a REST call
 that fails at the network level is retried through `/api/relay/rest` (klines and
 pings on allow-listed hosts and paths only), and each stream's address list ends
 with `/api/relay/ws?venue=…`, which the hub moves to when the exchange's own

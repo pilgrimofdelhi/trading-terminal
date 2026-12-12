@@ -1,6 +1,6 @@
 /**
  * Every account's positions, open orders, order history, trades and what
- * tradoor did, a tab each — all accounts together, with a column saying
+ * Stonky did, a tab each — all accounts together, with a column saying
  * whose, or one chosen in the toolbar. A position closes at the market or
  * halves; its take profit and stop are set in place; an order is cancelled
  * with a click; and the kill switch cancels every order and closes every
@@ -28,7 +28,7 @@ function Coin(props: { a: AccountRef; coin: string; children?: JSXElement; /** A
     const chart = targetChart();
     const m = await venueMarket(props.a, props.coin);
     if (!chart) return toast({ tone: 'warn', title: 'No chart to show it on', body: 'Open a chart panel first' });
-    if (!m) return toast({ tone: 'warn', title: tlf('No {0} chart', props.coin), body: tlf('tradoor has no market for {0} on this exchange', props.coin) });
+    if (!m) return toast({ tone: 'warn', title: tlf('No {0} chart', props.coin), body: tlf('Stonky has no market for {0} on this exchange', props.coin) });
     setPanelMarket(chart.id, m);
   };
   return (
@@ -520,7 +520,7 @@ function Activity(props: { accounts: AccountRef[]; many: boolean }) {
   const byId = () => new Map(trade.accounts().map((a) => [a.id, a]));
   const list = () => trade.activity().filter((x) => ids().has(x.account));
   return (
-    <Show when={list().length} fallback={<p class="empty">{tl('Orders sent from tradoor show here, with how long the exchange took to answer.')}</p>}>
+    <Show when={list().length} fallback={<p class="empty">{tl('Orders sent from Stonky show here, with how long the exchange took to answer.')}</p>}>
       <table>
         <thead>
           <tr>

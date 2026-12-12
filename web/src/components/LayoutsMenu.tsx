@@ -101,7 +101,7 @@ export function LayoutsMenu(props: { onClose?(): void; inSettings?: boolean }) {
         next = null;
       }
       if (!next) {
-        toast({ tone: 'warn', title: tlf('{0} is not a tradoor layout', file.name), body: 'Export one from Layouts to see what a layout file holds.' });
+        toast({ tone: 'warn', title: tlf('{0} is not a Stonky layout', file.name), body: 'Export one from Layouts to see what a layout file holds.' });
         return;
       }
       if (!confirm(tlf('Open {0} from {1}? The layout in use is replaced; save it first to keep it.', next.name, file.name))) return;

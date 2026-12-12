@@ -3,7 +3,7 @@
 #
 #   docker build -t tradoor:latest .
 #
-# Dependencies compile in their own layer (cargo-chef), so a change to tradoor's
+# Dependencies compile in their own layer (cargo-chef), so a change to Stonky's
 # code rebuilds in minutes when that layer is cached, as it is in CI. Written for
 # the classic builder too, so it needs no BuildKit features.
 

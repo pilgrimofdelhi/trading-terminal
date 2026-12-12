@@ -70,7 +70,7 @@ pub(crate) mod trades {
 
     /// One frame names every market; the ticket is any name.
     pub fn subscribe(_: Venue, symbols: &[String]) -> Vec<String> {
-        vec![format!("[{{\"ticket\":\"tradoor\"}},{{\"type\":\"trade\",\"codes\":[{}]}},{{\"format\":\"SIMPLE\"}}]", quoted(symbols))]
+        vec![format!("[{{\"ticket\":\"Stonky\"}},{{\"type\":\"trade\",\"codes\":[{}]}},{{\"format\":\"SIMPLE\"}}]", quoted(symbols))]
     }
 
     /// A socket quiet for two minutes is closed; the text `PING` is answered.
@@ -111,7 +111,7 @@ mod tests {
         let mut out = Vec::new();
         (TRADES.read)(Venue::UpbitSpot, &frame, &mut out);
         assert_eq!(out, [Print { symbol: "KRW-BTC", price: 64180000.0, qty: 0.00155777, buy: true, at: 1796727562757 }]);
-        assert_eq!((TRADES.subscribe)(Venue::UpbitSpot, &["KRW-BTC".into()]), [r#"[{"ticket":"tradoor"},{"type":"trade","codes":["KRW-BTC"]},{"format":"SIMPLE"}]"#]);
+        assert_eq!((TRADES.subscribe)(Venue::UpbitSpot, &["KRW-BTC".into()]), [r#"[{"ticket":"Stonky"},{"type":"trade","codes":["KRW-BTC"]},{"format":"SIMPLE"}]"#]);
     }
 }
 
@@ -123,7 +123,7 @@ pub const MAX_CANDLES: u32 = 200;
 
 /// The bars of `market` (`KRW-BTC`) up to `to`, newest first, at Upbit
 /// (`api.upbit.com`) or Bithumb (`api.bithumb.com`), which asks in Korean time.
-/// Bithumb's days and four hours open at midnight in Seoul, off tradoor's UTC
+/// Bithumb's days and four hours open at midnight in Seoul, off Stonky's UTC
 /// bars, so there they are rolled up from minutes instead.
 pub fn klines_url(host: &str, market: &str, interval: tradoor_core::Interval, to: i64) -> Option<String> {
     use tradoor_core::Interval as I;

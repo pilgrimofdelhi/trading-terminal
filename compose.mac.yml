@@ -1,4 +1,4 @@
-# tradoor in local mode from the image GitHub builds (.github/workflows/personal-image.yml),
+# Stonky in local mode from the image GitHub builds (.github/workflows/personal-image.yml),
 # for a machine without the disk to build it: PostgreSQL and tradoor-server only.
 #
 #   docker login ghcr.io          # once: your GitHub name, a token with read:packages

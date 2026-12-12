@@ -5,7 +5,7 @@
  *
  * One market at a time, the one the page says a chart shows; only while the
  * page is on screen. Straight to the exchange from this browser, never through
- * the tradoor server: an exchange a page reaches only through the server's
+ * the Stonky server: an exchange a page reaches only through the server's
  * relay, or that this network blocks, is not filled. Inside a quarter of what
  * each exchange allows this address (fill-limits), stopping at its first
  * refusal. The months that closed since the last visit come first, then the
@@ -28,7 +28,7 @@ export type FillState =
   | 'done'
   /** The server keeps this market's files: nothing to fill. */
   | 'server'
-  /** The exchange reaches a page only through the tradoor server, or its history does not suit a fill. */
+  /** The exchange reaches a page only through the Stonky server, or its history does not suit a fill. */
   | 'relayed'
   /** This network does not reach the exchange. */
   | 'unreachable'

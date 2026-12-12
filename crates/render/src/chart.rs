@@ -41,8 +41,6 @@ const FEW_BARS: f64 = 30.0;
 const MAX_SHOWN_SHORT_BARS: f64 = 1_500.0;
 const SHORT_BAR_MS: i64 = 15 * 60_000;
 const RIGHT_MARGIN_BARS: f64 = 2.0;
-/// The tradoor mark's size, in CSS pixels.
-const MARK: f32 = 34.0;
 
 /// Whether a study's figures move with the forming bar. VWAP levels read their
 /// own hourly and daily bars; volume delta waits for a bar's buyers, which only
@@ -81,12 +79,6 @@ fn splice(whole: &mut Series, part: &Series, from: usize) -> bool {
     }
     whole[from + mid..].copy_from_slice(&part[mid..]);
     true
-}
-
-/// Where the mark stands: bottom left of the price pane, where it has room —
-/// above `bottom`, the footprint's stats table where it is shown, whose names it covered.
-fn mark_at(plot: Rect, bottom: f32) -> Option<(f32, f32)> {
-    (plot.w >= 160.0 && bottom - plot.y >= 110.0).then(|| (plot.x + 12.0, bottom - 12.0 - MARK))
 }
 
 /// How many bars past the last one a key level still in force runs, unless its settings say otherwise.
@@ -242,7 +234,7 @@ pub struct Legend {
     pub footprint: Option<FootprintCell>,
     /// The TPO profile under the pointer, for the page's menu on it.
     pub tpo: Option<tpo::Hover>,
-    /// The tradoor mark's top left and its inks, where the page draws it over a
+    /// The Stonky mark's top left and its inks, where the page draws it over a
     /// live chart (`set_page_mark`).
     pub mark: Option<(f32, f32, Color, Color)>,
     /// Each pane below the price pane, by its group, and where its top stands:
@@ -2461,22 +2453,6 @@ impl Chart {
         profiles.at_bar(bar).map(|k| (k, bar))
     }
 
-    /// The tradoor mark, bottom left of the price pane, drawn on the icon's own
-    /// sixteen-unit grid. Part of the frame itself, so every capture of a chart
-    /// carries it — the name is not written out; the door is what is known.
-    fn paint_watermark(&self, f: &mut Frame, plot: Rect) {
-        let Some((x, y)) = mark_at(plot, self.table_top().unwrap_or(plot.bottom())).filter(|_| !self.page_mark) else { return };
-        let u = MARK / 16.0;
-        let (at, line) = (|dx: f32, dy: f32| (x + dx * u, y + dy * u), (1.5 * u).max(1.0));
-        let accent = self.theme.ribbon_fast;
-        f.stroke_rect(x + 1.8 * u, y + 3.0 * u, 7.6 * u, 10.0 * u, line, accent.with_alpha(150));
-        let door = [(9.4, 3.0), (13.6, 1.2), (13.6, 14.8), (9.4, 13.0), (9.4, 3.0)];
-        f.polyline(&door.iter().map(|(dx, dy)| at(*dx, *dy)).collect::<Vec<_>>(), line, accent.with_alpha(175));
-        f.rect(x + 3.3 * u, y + 7.6 * u, 1.7 * u, 3.4 * u, accent.with_alpha(205));
-        // The middle candle is the falling one, as the icon draws it.
-        f.rect(x + 6.2 * u, y + 5.6 * u, 1.7 * u, 5.2 * u, self.theme.bear.with_alpha(205));
-    }
-
     fn request_history_if_near_start(&mut self) {
         let Some(first) = self.candles.first().map(|c| c.open_time) else { return };
         if self.history_asked != Some(first) && self.time.visible().0 < HISTORY_MARGIN_BARS {
@@ -2834,7 +2810,6 @@ impl Chart {
                 }
             }
         }
-        self.paint_watermark(f, price.plot);
         // A line through the closes in place of the candles, where the chart asks for one.
         let line = self.styles.of("price", "line");
         let as_line = !tpo && !foot && line.width.is_some() && !line.off;
@@ -3968,7 +3943,7 @@ impl Chart {
                 .tpo_hovered()
                 .filter(|_| self.tool.is_none())
                 .and_then(|(k, bar)| tpo::hover(self.tpo_profiles.as_ref()?, &self.tpo_settings, k, self.bar(bar).map(|b| (bar, b.time)))),
-            mark: mark_at(pane.plot, self.table_top().unwrap_or(pane.plot.bottom())).filter(|_| self.page_mark).map(|(x, y)| (self.page_x(x), y, self.theme.ribbon_fast, self.theme.bear)),
+            mark: None,
             panes: self.stacked().into_iter().map(|(g, y, over)| (g.as_str(), y, over)).collect(),
         }
     }
@@ -5063,7 +5038,9 @@ mod tests {
         let frame = c.render(1_800_000_000_000).clone();
         let rgb = |color: Color| frame.colors.chunks(4).filter(|p| p[..3] == [color.r, color.g, color.b]).count();
         assert!(rgb(Color::hex(0xb2b5be)) > 0, "white rising candles drawn grey");
-        assert!(rgb(Color::hex(0x000000)) > 0, "black falling candles stay black");
+        // Black on white is readable, so falling candles keep it. (The frame's black was the
+        // removed corner mark's, not a candle's: asserted on the rule itself instead.)
+        assert_eq!(Color::hex(0x000000).readable_on(Color::hex(0xFFFFFF)), Color::hex(0x000000), "black falling candles stay black");
     }
 
     #[test]
@@ -7364,48 +7341,6 @@ mod tests {
 
         c.set_loading(false);
         assert_eq!(c.render(1_800_000_000_000).positions.len(), bright.positions.len(), "and lifts when the candles land");
-    }
-
-    #[test]
-    fn the_watermark_sits_bottom_left_of_the_price_pane() {
-        let mut c = chart();
-        c.set_studies("rsi:14");
-        let frame = c.render(1_800_000_000_000).clone();
-        let price = c.panes[0].plot;
-        assert!(!frame.texts.iter().any(|t| t.text == "tradoor"), "the mark stands alone; the name is not written out");
-
-        // The mark is drawn in the accent, and nowhere else is down there.
-        let accent = c.theme.ribbon_fast;
-        let corner: Vec<(f32, f32)> = frame
-            .positions
-            .chunks(2)
-            .zip(frame.colors.chunks(4))
-            .filter(|(_, c)| *c == [accent.r, accent.g, accent.b, 205])
-            .map(|(p, _)| (p[0], p[1]))
-            .collect();
-        assert!(!corner.is_empty(), "the mark is painted");
-        assert!(corner.iter().all(|(x, y)| *x < price.x + 60.0 && *y > price.bottom() - 60.0 && *y < price.bottom()), "bottom left of the price pane");
-        assert_eq!(c.legend().mark, None, "the frame draws it: the page need not");
-
-        // Drawn by the page instead, over a live chart: the frame leaves it out and says where it goes.
-        c.set_page_mark(true);
-        let frame = c.render(1_800_000_000_000).clone();
-        assert!(!frame.colors.chunks(4).any(|c| *c == [accent.r, accent.g, accent.b, 205]), "not painted twice");
-        let (x, y, ink, _) = c.legend().mark.expect("the page is told where");
-        assert_eq!((x, y, ink), (price.x + 12.0, price.bottom() - 46.0, accent));
-
-        // Over a footprint's stats table it stood on the rows' names: it stands above the table.
-        c.set_footprint_shown(true);
-        c.set_footprint_options("delta;1;1;1");
-        let last = *c.candles().last().unwrap();
-        c.set_footprint(vec![footprint::Bar { time: last.open_time, levels: vec![(last.close.floor(), 1.0, 2.0)], ..Default::default() }], 1.0, false);
-        c.render(1_800_000_000_000);
-        let top = c.table_top().expect("the table is shown");
-        let (_, y, _, _) = c.legend().mark.expect("still there");
-        assert_eq!(y, top - 46.0);
-        c.set_footprint_options("delta;1;0;1");
-        c.render(1_800_000_000_000);
-        assert_eq!(c.legend().mark.map(|m| m.1), Some(c.panes[0].plot.bottom() - 46.0), "back down with the table off");
     }
 
     #[test]

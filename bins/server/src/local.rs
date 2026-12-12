@@ -1,4 +1,4 @@
-//! Local mode: a tradoor of one's own — on a desktop, a home server or a VPS —
+//! Local mode: a Stonky of one's own — on a desktop, a home server or a VPS —
 //! with no Telegram or Discord bot to sign in through.
 //!
 //! The server keeps one account, its owner's (`account` row `local`/`local`),
@@ -11,7 +11,7 @@
 //! There are no guests: a request that names a browser id without a session —
 //! what reaches drawings, layouts, alerts, the journal, anything of someone's —
 //! is refused (`session::middleware`), bar the few that sign in. What names no
-//! one stays open as on any tradoor server: the page, the partitions under
+//! one stays open as on any Stonky server: the page, the partitions under
 //! /data, and the market data every reader shares (catalogue, relay, heatmap).
 //!
 //! "The machine the server runs on" is read strictly, because without a
