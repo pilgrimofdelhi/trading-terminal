@@ -6,7 +6,7 @@
  */
 import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
 import { groupIndexOf } from '../lib/markets';
-import { quadrant, rotation, type Quadrant, type RotationPoint } from '../lib/rotation';
+import { average, quadrant, rotation, type Quadrant, type RotationPoint } from '../lib/rotation';
 import { tl } from '../lib/i18n';
 
 const COLOUR: Record<Quadrant, string> = { Leading: '#26c281', Weakening: '#f0b429', Lagging: '#ef5350', Improving: '#4c8dff' };
@@ -18,14 +18,21 @@ async function closes(symbol: string): Promise<[number, number][]> {
 }
 
 export function RotationChart(props: { kind: 'sector' | 'theme'; names: string[]; onOpen(market: string): void }) {
-  const [paths] = createResource(
+  // Against the groups' own average (who leads whom) or NIFTY 50 (who beats the market).
+  const [bench, setBench] = createSignal<'groups' | 'nifty'>('groups');
+  const [series] = createResource(
     () => ({ kind: props.kind, names: props.names }),
     async ({ kind, names }) => {
-      const nifty = await closes('NIFTY_50_NSEI');
-      const got = await Promise.all(names.map(async (name) => ({ name, market: groupIndexOf(kind, name), path: rotation(await closes(groupIndexOf(kind, name).slice(6)).catch(() => []), nifty) })));
-      return got.filter((g) => g.path.length > 0);
+      const [nifty, ...each] = await Promise.all([closes('NIFTY_50_NSEI'), ...names.map((name) => closes(groupIndexOf(kind, name).slice(6)).catch(() => [] as [number, number][]))]);
+      return { nifty: nifty!, groups: names.map((name, i) => ({ name, market: groupIndexOf(kind, name), rows: each[i]! })).filter((g) => g.rows.length > 0) };
     },
   );
+  const paths = createMemo(() => {
+    const s = series();
+    if (!s) return undefined;
+    const against = bench() === 'nifty' ? s.nifty : average(s.groups.map((g) => g.rows));
+    return s.groups.map((g) => ({ name: g.name, market: g.market, path: rotation(g.rows, against) })).filter((g) => g.path.length > 0);
+  });
   const W = 900;
   const H = 420;
   const PAD = 28;
@@ -55,7 +62,16 @@ export function RotationChart(props: { kind: 'sector' | 'theme'; names: string[]
   });
   return (
     <div class="rrg">
-      <Show when={!paths.loading} fallback={<div class="empty">{tl('Reading each index against NIFTY…')}</div>}>
+      <div class="rrg-bench">
+        <span class="dim">{tl('Against')}</span>
+        <button class="tb" classList={{ on: bench() === 'groups' }} data-tip="Against the average of all the groups shown: which lead the others and which lag, whatever the market as a whole did" onClick={() => setBench('groups')}>
+          {props.kind === 'theme' ? tl('All themes') : tl('All sectors')}
+        </button>
+        <button class="tb" classList={{ on: bench() === 'nifty' }} data-tip="Against NIFTY 50: equal-weight groups lean on mid and small caps, so when those lag NIFTY every group sits left" onClick={() => setBench('nifty')}>
+          NIFTY 50
+        </button>
+      </div>
+      <Show when={!series.loading} fallback={<div class="empty">{tl('Reading each index against NIFTY…')}</div>}>
         <Show when={(paths() ?? []).length} fallback={<div class="empty warn">{tl('No index history yet: the server builds the sector and theme indices with the stocks.')}</div>}>
           <svg viewBox={`0 0 ${W} ${H}`} class="rrg-svg">
             <rect x={W / 2} y={PAD} width={W / 2 - PAD} height={H / 2 - PAD} fill="#26c28114" />
@@ -88,7 +104,7 @@ export function RotationChart(props: { kind: 'sector' | 'theme'; names: string[]
               }}
             </For>
           </svg>
-          <p class="rrg-note dim">{tl('Weekly, last 5 weeks as a trail; each group’s equal-weight index against NIFTY 50, read against its own last quarter. Hover a dot to follow its path; a hidden name shows on hover. Groups usually turn clockwise: Improving → Leading → Weakening → Lagging. Click a dot to chart it.')}</p>
+          <p class="rrg-note dim">{tl('Weekly, last 5 weeks as a trail; each group’s equal-weight index against the benchmark chosen above, read against its own last quarter. Hover a dot to follow its path; a hidden name shows on hover. Groups usually turn clockwise: Improving → Leading → Weakening → Lagging. Click a dot to chart it.')}</p>
         </Show>
       </Show>
     </div>

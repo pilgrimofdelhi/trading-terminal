@@ -2370,3 +2370,4 @@ textarea.jr-in { resize: vertical; line-height: 1.5; }
 .ev-react { margin: 3px 0 0; font-size: .625rem; }
 .ev-react b.bull { color: var(--bull); }
 .ev-react b.bear { color: var(--bear); }
+.rrg-bench { display: flex; gap: 6px; align-items: center; font-size: 10px; padding: 2px 0 4px; }

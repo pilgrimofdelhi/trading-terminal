@@ -629,6 +629,14 @@ export function App() {
           <Desktops />
         </Show>
         <span class="spacer" />
+        <button
+          class="item icon"
+          data-tip="Save a picture of the whole workspace (PNG): the browser asks to share a tab — pick this one"
+          aria-label={tl('Save a picture of the workspace')}
+          onClick={() => void import('../lib/workspace-shot').then((m) => m.shootWorkspace()).catch((e) => e?.name !== 'NotAllowedError' && toast({ tone: 'warn', title: tl('Workspace picture not saved'), body: String(e?.message ?? e) }))}
+        >
+          <Icon name="camera" size={13} />
+        </button>
         <span class="layout-at end">
           <button class="item icon" classList={{ on: topMenu() === 'grid' }} data-tip="Charts on screen, and what they keep in step" aria-label={tl('Charts on screen')} onPointerDown={(e) => e.stopPropagation()} onClick={() => toggle('grid')}>
             <LayoutIcon />

@@ -1,5 +1,5 @@
 import { assert, assertEquals } from 'jsr:@std/assert';
-import { quadrant, rotation, weekly } from './rotation.ts';
+import { average, quadrant, rotation, weekly } from './rotation.ts';
 
 const DAY = 86_400_000;
 // Weekdays from Monday 5 Jan 2026.
@@ -21,4 +21,15 @@ Deno.test('a group beating NIFTY more and more leads; one falling behind lags', 
   assertEquals(quadrant(lead[lead.length - 1]!), 'Leading');
   assertEquals(quadrant(lag[lag.length - 1]!), 'Lagging');
   assert(lead.every((p, i) => i === 0 || p.at > lead[i - 1]!.at));
+});
+
+Deno.test('against the groups’ own average, one beats it and one trails it, whatever the market did', () => {
+  const d = days(60);
+  // Both fall against NIFTY, one far less than the other.
+  const a = d.map((t, i) => [t, 100 * 0.999 ** i * 1.002 ** (i * i / 50)] as const);
+  const b = d.map((t, i) => [t, 100 * 0.999 ** i * 0.998 ** (i * i / 50)] as const);
+  const avg = average([a, b]);
+  assertEquals(avg.length, d.length);
+  assertEquals(quadrant(rotation(a, avg).at(-1)!), 'Leading');
+  assertEquals(quadrant(rotation(b, avg).at(-1)!), 'Lagging');
 });

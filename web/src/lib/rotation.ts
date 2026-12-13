@@ -69,6 +69,30 @@ export function rotation(group: readonly (readonly [number, number])[], nifty: r
   return out.slice(-tail);
 }
 
+/**
+ * The groups' own average, a day at a time: each group's close over its first,
+ * averaged (geometrically) over those that traded that day. Against it, the
+ * graph shows which groups lead the others, whatever the market as a whole did.
+ */
+export function average(groups: readonly (readonly (readonly [number, number])[])[]): [number, number][] {
+  const sums = new Map<number, { t: number; log: number; n: number }>();
+  for (const g of groups) {
+    const base = g[0]?.[1];
+    if (!base || base <= 0) continue;
+    for (const [t, c] of g) {
+      if (c <= 0) continue;
+      const day = Math.floor(t / 86_400_000);
+      const s = sums.get(day) ?? { t, log: 0, n: 0 };
+      s.log += Math.log(c / base);
+      s.n += 1;
+      sums.set(day, s);
+    }
+  }
+  const most = Math.max(0, ...[...sums.values()].map((s) => s.n));
+  // A day only some groups traded on (a group's first days) would tilt the average: left out.
+  return [...sums.values()].filter((s) => s.n >= most * 0.8).sort((a, b) => a.t - b.t).map((s) => [s.t, 1000 * Math.exp(s.log / s.n)]);
+}
+
 export function quadrant(p: Pick<RotationPoint, 'ratio' | 'momentum'>): Quadrant {
   if (p.ratio >= 100) return p.momentum >= 100 ? 'Leading' : 'Weakening';
   return p.momentum >= 100 ? 'Improving' : 'Lagging';

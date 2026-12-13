@@ -190,7 +190,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
                   <span class="sc-note">{h.note}</span>
                   <Show when={h.pick}>
                     {(p) => (
-                      <div class="sc-pk" onClick={(e) => e.stopPropagation()}>
+                      <div class="sc-pk">
                         <div class="sc-score" data-tip={`Score ${p().score} of 100`}>
                           <i style={{ width: `${p().score}%` }} />
                           <b>{p().score.toFixed(0)}</b>
