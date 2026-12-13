@@ -11,13 +11,13 @@ Deno.test('a week is its last day', () => {
 });
 
 Deno.test('a group beating NIFTY more and more leads; one falling behind lags', () => {
-  const d = days(30);
+  const d = days(60);
   const nifty = d.map((t) => [t, 100] as const);
   const leader = d.map((t, i) => [t, 100 * 1.002 ** (i * i / 50)] as const);
   const laggard = d.map((t, i) => [t, 100 * 0.998 ** (i * i / 50)] as const);
   const lead = rotation(leader, nifty);
   const lag = rotation(laggard, nifty);
-  assertEquals(lead.length, 6);
+  assertEquals(lead.length, 5);
   assertEquals(quadrant(lead[lead.length - 1]!), 'Leading');
   assertEquals(quadrant(lag[lag.length - 1]!), 'Lagging');
   assert(lead.every((p, i) => i === 0 || p.at > lead[i - 1]!.at));

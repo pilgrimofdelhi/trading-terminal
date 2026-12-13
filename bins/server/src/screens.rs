@@ -910,6 +910,41 @@ mod tests {
     }
 
     #[test]
+    fn many_random_stocks_with_and_without_figures_never_panic() {
+        // A cheap random walk, the same every run.
+        let mut seed = 42u64;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as f64) / f64::from(u32::MAX)
+        };
+        let all: Vec<Vec<Bar>> = (0..300)
+            .map(|k| {
+                let drift = (k as f64 - 150.0) / 100_000.0;
+                let mut c = 100.0 + k as f64;
+                (0..260)
+                    .map(|i| {
+                        let o = c;
+                        c *= 1.0 + drift * 20.0 + (rnd() - 0.5) * 0.012;
+                        Bar { day: i, open: o, high: o.max(c) * (1.0 + rnd() * 0.01), low: o.min(c) * (1.0 - rnd() * 0.01), close: c, volume: 100_000.0 + rnd() * 900_000.0 }
+                    })
+                    .collect()
+            })
+            .collect();
+        let fin = |k: usize| (k % 3 != 0).then(|| crate::financials::Fundamentals { quarter: "Sep 2026".into(), sales_yoy: Some(k as f64 % 40.0), profit_yoy: Some(k as f64 % 90.0 - 10.0), profit_yoy_prev: (k % 2 == 0).then_some(5.0), profit_yoy_prev2: None, profit: Some(1.0), profit_year_ago: Some(-1.0), roe: Some(18.0), roce: None, pe: Some(30.0), debt_equity: Some(0.2) });
+        let stocks: Vec<Listed<'_>> = all
+            .iter()
+            .enumerate()
+            .map(|(k, b)| Listed { market: format!("index:S{k}_NS"), ticker: format!("S{k}"), name: None, bars: b, delivery: if k % 5 == 0 { vec![(258, 40.0, 1.0), (259, 70.0, 2.0)] } else { Vec::new() }, fin: fin(k), group: (k % 4 != 0).then_some(k as f64 % 20.0 - 10.0) })
+            .collect();
+        let bench: HashMap<i64, f64> = (0..260).map(|d| (d, 100.0 + d as f64 * 0.05)).collect();
+        let screens = run(&stocks, Some(&bench));
+        let picks = screens.iter().find(|s| s.id == "top-picks").unwrap();
+        assert!(!picks.hits.is_empty() && picks.hits.len() <= 15, "{}", picks.hits.len());
+        assert!(picks.market.is_some());
+        assert!(picks.hits.windows(2).all(|w| w[0].pick.as_ref().unwrap().score >= w[1].pick.as_ref().unwrap().score));
+    }
+
+    #[test]
     fn top_picks_score_a_growing_leader_and_skip_the_rest() {
         let mut closes: Vec<f64> = (0..300).map(|i| 100.0 * 1.004f64.powi(i)).collect();
         let last = *closes.last().unwrap() * 1.05;

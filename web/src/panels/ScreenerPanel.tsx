@@ -89,7 +89,8 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
     return [...out];
   });
   const [sector, setSector] = createSignal('');
-  const sectorsHere = createMemo(() => [...new Set((screen()?.hits ?? []).map((h) => h.sector).filter((s): s is string => !!s))].sort());
+  // Every sector any screen found a stock in today, so the list is the same whichever screen is open.
+  const sectorsHere = createMemo(() => [...new Set((got()?.screens ?? []).flatMap((s) => s.hits.map((h) => h.sector)).filter((s): s is string => !!s))].sort());
   const hits = createMemo(() => {
     const list = (screen()?.hits ?? []).filter((h) => !sector() || h.sector === sector());
     const key = sort();
@@ -123,6 +124,9 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
           value={props.panel.exchange}
           onChange={(exchange) => patchPanel(props.panel.id, { exchange })}
         />
+        <button class="tb" classList={{ on: screen()?.id === 'top-picks' }} data-tip="Top Picks: the day’s best 15, scored on RS, earnings, setup, demand and sector together (NSE)" onClick={() => patchPanel(props.panel.id, { screen: 'top-picks', exchange: 'nse' })}>
+          ★ {tl('Top Picks')}
+        </button>
         <select class="sc-pick" value={screen()?.id ?? ''} onChange={(e) => patchPanel(props.panel.id, { screen: e.currentTarget.value })} aria-label={tl('Screen')}>
           <For each={groups()}>
             {([group, list]) => (

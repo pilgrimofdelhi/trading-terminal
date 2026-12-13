@@ -4,7 +4,7 @@
  * right, Weakening bottom right, Lagging bottom left, Improving top left.
  * Groups move round them clockwise. A dot clicked charts its index.
  */
-import { createMemo, createResource, For, Show } from 'solid-js';
+import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
 import { groupIndexOf } from '../lib/markets';
 import { quadrant, rotation, type Quadrant, type RotationPoint } from '../lib/rotation';
 import { tl } from '../lib/i18n';
@@ -39,6 +39,20 @@ export function RotationChart(props: { kind: 'sector' | 'theme'; names: string[]
   const x = (v: number) => PAD + ((v - 100 + span().dx) / (2 * span().dx)) * (W - 2 * PAD);
   const y = (v: number) => H - PAD - ((v - 100 + span().dy) / (2 * span().dy)) * (H - 2 * PAD);
   const line = (path: RotationPoint[]) => path.map((p) => `${x(p.ratio).toFixed(1)},${y(p.momentum).toFixed(1)}`).join(' ');
+  const [hover, setHover] = createSignal<string | null>(null);
+  // Labels that would sit on one another are left to the dot's tooltip: the group furthest out keeps its own.
+  const labelled = createMemo(() => {
+    const placed: { x: number; y: number; w: number }[] = [];
+    const keep = new Set<string>();
+    const ends = (paths() ?? []).map((g) => ({ name: g.name, p: g.path[g.path.length - 1]! })).sort((a, b) => Math.hypot(b.p.ratio - 100, b.p.momentum - 100) - Math.hypot(a.p.ratio - 100, a.p.momentum - 100));
+    for (const e of ends) {
+      const at = { x: x(e.p.ratio) + 6, y: y(e.p.momentum) + 3, w: e.name.length * 6.6 };
+      if (placed.some((o) => at.x < o.x + o.w && o.x < at.x + at.w && Math.abs(at.y - o.y) < 12)) continue;
+      placed.push(at);
+      keep.add(e.name);
+    }
+    return keep;
+  });
   return (
     <div class="rrg">
       <Show when={!paths.loading} fallback={<div class="empty">{tl('Reading each index against NIFTY…')}</div>}>
@@ -61,18 +75,20 @@ export function RotationChart(props: { kind: 'sector' | 'theme'; names: string[]
                 const end = () => g.path[g.path.length - 1]!;
                 const c = () => COLOUR[quadrant(end())];
                 return (
-                  <g class="rrg-g" onClick={() => props.onOpen(g.market)}>
+                  <g class="rrg-g" classList={{ dim: hover() !== null && hover() !== g.name, on: hover() === g.name }} onMouseEnter={() => setHover(g.name)} onMouseLeave={() => setHover(null)} onClick={() => props.onOpen(g.market)}>
                     <title>{`${g.name}: ${quadrant(end())} · RS-Ratio ${end().ratio.toFixed(1)} · RS-Momentum ${end().momentum.toFixed(1)} · click to chart`}</title>
-                    <polyline points={line(g.path)} fill="none" stroke={c()} stroke-width="1.2" opacity="0.55" />
-                    <For each={g.path.slice(0, -1)}>{(p) => <circle cx={x(p.ratio)} cy={y(p.momentum)} r="1.6" fill={c()} opacity="0.5" />}</For>
-                    <circle cx={x(end().ratio)} cy={y(end().momentum)} r="4" fill={c()} />
-                    <text x={x(end().ratio) + 6} y={y(end().momentum) + 3} class="rrg-name">{g.name}</text>
+                    <polyline points={line(g.path)} fill="none" stroke={c()} class="rrg-trail" />
+                    <For each={g.path.slice(0, -1)}>{(p) => <circle cx={x(p.ratio)} cy={y(p.momentum)} r="1.8" fill={c()} class="rrg-step" />}</For>
+                    <circle cx={x(end().ratio)} cy={y(end().momentum)} r="4.5" fill={c()} />
+                    <Show when={labelled().has(g.name) || hover() === g.name}>
+                      <text x={x(end().ratio) + 6} y={y(end().momentum) + 3} class="rrg-name">{g.name}</text>
+                    </Show>
                   </g>
                 );
               }}
             </For>
           </svg>
-          <p class="rrg-note dim">{tl('Weekly, last 6 weeks as a trail; each group’s equal-weight index against NIFTY 50. Groups usually turn clockwise: Improving → Leading → Weakening → Lagging. Click a dot to chart it.')}</p>
+          <p class="rrg-note dim">{tl('Weekly, last 5 weeks as a trail; each group’s equal-weight index against NIFTY 50, read against its own last quarter. Hover a dot to follow its path; a hidden name shows on hover. Groups usually turn clockwise: Improving → Leading → Weakening → Lagging. Click a dot to chart it.')}</p>
         </Show>
       </Show>
     </div>

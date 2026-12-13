@@ -2360,6 +2360,11 @@ textarea.jr-in { resize: vertical; line-height: 1.5; }
 .rrg-lab { font-size: 10px; fill: var(--muted); }
 .rrg-name { font-size: 11px; fill: var(--text); pointer-events: none; }
 .rrg-g { cursor: pointer; }
+.rrg-trail { stroke-width: 1; opacity: .28; }
+.rrg-step { opacity: .35; }
+.rrg-g.on .rrg-trail { stroke-width: 2; opacity: 1; }
+.rrg-g.on .rrg-step { opacity: 1; }
+.rrg-g.dim { opacity: .25; }
 .rrg-g:hover circle { stroke: var(--text); stroke-width: 1; }
 .rrg-note { font-size: 10px; margin: 4px 0; }
 .ev-react { margin: 3px 0 0; font-size: .625rem; }

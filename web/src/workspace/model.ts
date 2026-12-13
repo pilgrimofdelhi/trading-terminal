@@ -469,7 +469,7 @@ export function newPanel(type: PanelType, from?: Partial<Pick<PanelBase, 'link' 
     case 'positions':
       return { ...base, type };
     case 'screener':
-      return { ...base, type, exchange: 'nse', screen: 'vol25-above-50' };
+      return { ...base, type, exchange: 'nse', screen: 'top-picks' };
     case 'breadth':
       return { ...base, type, exchange: 'nse' };
     case 'holdings':
