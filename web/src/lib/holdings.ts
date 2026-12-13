@@ -23,6 +23,8 @@ export interface Health {
   ret3m: number | null;
   ret6m: number | null;
   ret1y: number | null;
+  /** The 20-day average (servers before it was added send none). */
+  sma20?: number | null;
   sma50: number | null;
   sma200: number | null;
   rising200: boolean | null;
@@ -39,16 +41,21 @@ export interface Health {
   adr?: number | null;
   /** NSE's price band for the next day: "2", "5", "10", "20" or "No Band". */
   band?: string | null;
+  /** Market capitalisation, ₹ crores (NSE's shares × the close). */
+  mcap?: number | null;
   /** Its industry, sector and themes (assets/sectors). */
   industry?: string | null;
   sector?: string | null;
   themes?: string[];
 }
 
-export type StopRule = 'cost8' | 'sma50' | 'atr2';
+export type StopRule = 'cost8' | 'cost6' | 'ltp6' | 'sma20' | 'sma50' | 'atr2';
 
 export const STOP_RULES: { id: StopRule; label: string; tip: string }[] = [
   { id: 'cost8', label: '8% below cost', tip: 'Minervini’s rule: cut a loss before it passes 7–8% of what you paid' },
+  { id: 'cost6', label: '6% below cost', tip: 'A tighter loss cut: 6% under what you paid' },
+  { id: 'ltp6', label: '6% below price', tip: 'A trailing stop: 6% under the last close, so it rises with the price' },
+  { id: 'sma20', label: 'Below 20-day', tip: 'Out on a close under the 20-day moving average: a short-term trend stop' },
   { id: 'sma50', label: 'Below 50-day', tip: 'Out on a close under the 50-day moving average' },
   { id: 'atr2', label: '2× ATR', tip: 'Twice the 14-day average true range under the last close' },
 ];
@@ -97,7 +104,8 @@ export const marketOfHolding = (instrument: string): string => `index:${instrume
 export function loadHoldings(): Holding[] {
   try {
     const list = JSON.parse(readPref(KEY) ?? '[]') as Holding[];
-    return Array.isArray(list) ? list.filter((h) => typeof h.instrument === 'string' && h.qty > 0) : [];
+    // Figures read back as numbers whatever was kept: a holding without them is left out.
+    return Array.isArray(list) ? list.map((h) => ({ instrument: String(h?.instrument ?? ''), qty: Number(h?.qty), avg: Number(h?.avg) })).filter((h) => h.instrument && h.qty > 0 && Number.isFinite(h.avg)) : [];
   } catch {
     return [];
   }
@@ -129,7 +137,10 @@ export interface Position {
 
 export function stopOf(rule: StopRule, h: Holding, health: Health | null): number | null {
   if (rule === 'cost8') return h.avg * 0.92;
+  if (rule === 'cost6') return h.avg * 0.94;
   if (!health) return null;
+  if (rule === 'ltp6') return health.close * 0.94;
+  if (rule === 'sma20') return health.sma20 ?? null;
   if (rule === 'sma50') return health.sma50;
   return health.atr === null ? null : health.close - 2 * health.atr;
 }
@@ -187,6 +198,8 @@ export interface Summary {
   /** Today's move of what is held, in rupees. */
   day: number;
   risk: number;
+  /** Profit (or loss, below 0) against what was paid if every stop is hit: each stock sold at its stop. */
+  atStops: number;
   /** The holdings' weighted price return over each span, as held now: not what was earned since buying. */
   returns: Record<'1M' | '3M' | '6M' | '1Y', number | null>;
 }
@@ -207,6 +220,8 @@ export function summarise(rows: Position[]): Summary {
     pnl: value - invested,
     pnlPct: invested > 0 ? (value / invested - 1) * 100 : 0,
     day,
+    // Sold at the stop where it is under today's price, else at today's price.
+    atStops: priced.reduce((a, r) => a + ((r.stop !== null && r.stop < r.health!.close ? r.stop : r.health!.close) - r.holding.avg) * r.holding.qty, 0),
     risk: rows.reduce((a, r) => a + r.risk, 0),
     returns: { '1M': weighted((h) => h.ret1m), '3M': weighted((h) => h.ret3m), '6M': weighted((h) => h.ret6m), '1Y': weighted((h) => h.ret1y) },
   };

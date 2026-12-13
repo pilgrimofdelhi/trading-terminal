@@ -3,7 +3,7 @@
  * by dragging a tab onto another group's centre or edge — or onto a tab
  * strip, between its tabs, which reorders them.
  */
-import { createEffect, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from 'solid-js';
+import { createEffect, createSignal, ErrorBoundary, For, Match, onCleanup, Show, Switch, type JSX } from 'solid-js';
 import { pointerDrag } from '../lib/drag';
 import { lazy } from '../lib/lazy';
 import { chartControllers, controllersChanged, covered, dragging, setDragging, setMobile, setSharedRail } from '../app/ui';
@@ -35,6 +35,7 @@ const TapePanel = lazy(() => import('../panels/TapePanel').then((m) => ({ defaul
 const ScreenerPanel = lazy(() => import('../panels/ScreenerPanel').then((m) => ({ default: m.ScreenerPanel })));
 const SectorsPanel = lazy(() => import('../panels/SectorsPanel').then((m) => ({ default: m.SectorsPanel })));
 const FilingsPanel = lazy(() => import('../panels/FilingsPanel').then((m) => ({ default: m.FilingsPanel })));
+const FinancialsPanel = lazy(() => import('../panels/FinancialsPanel').then((m) => ({ default: m.FinancialsPanel })));
 const HoldingsPanel = lazy(() => import('../panels/HoldingsPanel').then((m) => ({ default: m.HoldingsPanel })));
 const BreadthPanel = lazy(() => import('../panels/BreadthPanel').then((m) => ({ default: m.BreadthPanel })));
 
@@ -49,6 +50,7 @@ export function panelTitle(p: Panel): string {
   if (p.type === 'signals') return tl('Signal');
   if (p.type === 'econ' || p.type === 'positions') return tl(PANEL_TITLE[p.type]);
   if (p.type === 'holdings' || p.type === 'sectors') return tl(PANEL_TITLE[p.type]);
+  if (p.type === 'financials') return `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}`;
   if (p.type === 'filings') return p.scope === 'stock' ? `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}` : tl(PANEL_TITLE[p.type]);
   if (p.type === 'screener' || p.type === 'breadth') return `${tl(PANEL_TITLE[p.type])} · ${p.exchange.toUpperCase()}`;
   // Every trade and the book now: no timeframe to them.
@@ -369,8 +371,40 @@ function LinkButton(props: { panel: Panel }) {
   );
 }
 
+/** A panel that fails as it draws says why, rather than going blank, and can be started afresh. */
 export function PanelView(props: { panel: Panel }) {
-  const p = props.panel;
+  return (
+    <ErrorBoundary
+      fallback={(err, reset) => (
+        <div class="empty panel-error">
+          <p>{tl('This panel hit an error:')}</p>
+          <p class="dim">{String((err as Error)?.message ?? err)}</p>
+          <p>
+            <button class="tb on" onClick={reset}>
+              {tl('Try again')}
+            </button>{' '}
+            <Show when={props.panel.type === 'holdings'}>
+              <button
+                class="tb"
+                data-tip="Forget the holdings and tradebook saved in this browser, then try again — you import them afresh"
+                onClick={() => {
+                  for (const k of ['tradoor:holdings', 'tradoor:tradebook']) localStorage.removeItem(k);
+                  reset();
+                }}
+              >
+                {tl('Clear saved holdings and try again')}
+              </button>
+            </Show>
+          </p>
+        </div>
+      )}
+    >
+      {panelOf(props.panel)}
+    </ErrorBoundary>
+  );
+}
+
+function panelOf(p: Panel) {
   switch (p.type) {
     case 'chart':
       return <ChartPanel panel={p} />;
@@ -404,6 +438,8 @@ export function PanelView(props: { panel: Panel }) {
       return <FilingsPanel panel={p} />;
     case 'sectors':
       return <SectorsPanel panel={p} />;
+    case 'financials':
+      return <FinancialsPanel panel={p} />;
     case 'trade':
     case 'positions':
       return <Trading panel={p} />;

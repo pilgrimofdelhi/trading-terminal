@@ -100,6 +100,7 @@ export const kindLabel = (market: string): string => {
   const venue = parseMarket(market)?.venue;
   if (/^index:SEC_.*_SX$/.test(market)) return 'SECTOR';
   if (/^index:TH_.*_SX$/.test(market)) return 'THEME';
+  if (/^index:IND_.*_SX$/.test(market)) return 'INDUSTRY';
   return stockExchange(market) ? 'EQ' : venue === 'index' ? 'INDEX' : venue?.endsWith('perp') ? 'PERP' : 'SPOT';
 };
 
@@ -117,7 +118,24 @@ export function stockLogoUrl(market: string): string | null {
 const missingLogos = new Set<string>();
 
 /** A market's mark: an Indian stock's company logo where there is one, else its exchange's. */
+/** An Indian index (NSE's, the Sensex, a sector's or theme's): shown with India's flag. */
+export const isIndianIndex = (market: string): boolean => /^index:([A-Z0-9_]+_NSEI|SENSEX|(SEC|TH|IND)_[A-Z0-9_]+_SX)$/.test(market);
+
+/** India's flag, drawn: saffron, white with the navy wheel, green. */
+export function IndiaFlag(props: { size?: number }) {
+  const s = () => props.size ?? 14;
+  return (
+    <svg class="xlogo flag-in" width={s()} height={s()} viewBox="0 0 14 14" aria-hidden="true">
+      <rect x="0" y="2.5" width="14" height="3" fill="#FF9933" />
+      <rect x="0" y="5.5" width="14" height="3" fill="#FFFFFF" />
+      <rect x="0" y="8.5" width="14" height="3" fill="#138808" />
+      <circle cx="7" cy="7" r="1.2" fill="none" stroke="#000080" stroke-width="0.5" />
+    </svg>
+  );
+}
+
 export function MarketLogo(props: { market: string; size?: number }) {
+  if (isIndianIndex(props.market)) return <IndiaFlag size={props.size} />;
   const [broken, setBroken] = createSignal(0);
   const url = () => {
     broken();

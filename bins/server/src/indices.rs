@@ -149,6 +149,7 @@ pub struct Indices {
     stocks: Vec<Arc<Bhavcopy>>,
     /// NSE's company announcements, read with its stocks.
     filings: Option<Arc<crate::filings::Filings>>,
+    financials: Option<Arc<crate::financials::Financials>>,
     /// Moves with every write: an answer worked out before it is stale.
     generation: AtomicU64,
     /// Answers by request, each with the generation it was worked out in.
@@ -167,7 +168,7 @@ struct Caps {
 }
 
 impl Indices {
-    pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, data_dir: &Path, stocks: Vec<Arc<Bhavcopy>>, filings: Option<Arc<crate::filings::Filings>>) -> anyhow::Result<Arc<Self>> {
+    pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, data_dir: &Path, stocks: Vec<Arc<Bhavcopy>>, filings: Option<Arc<crate::filings::Filings>>, financials: Option<Arc<crate::financials::Financials>>) -> anyhow::Result<Arc<Self>> {
         let http = reqwest::Client::builder().dns_resolver(doh.resolver()).user_agent(concat!("Stonky/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(30)).build()?;
         let indices = Arc::new(Self {
             pool,
@@ -177,6 +178,7 @@ impl Indices {
             filed: vec![Ihsg::open(data_dir)?, Ihsg::open_as(data_dir, ihsg::SENSEX)?],
             stocks,
             filings,
+            financials,
             generation: AtomicU64::new(0),
             answers: std::sync::Mutex::new(HashMap::new()),
         });
@@ -1134,6 +1136,18 @@ pub async fn stock_health(State(state): State<AppState>, Query(ask): Query<Excha
     Ok(daily_json(body))
 }
 
+/// `GET /api/financials?market=index:SAILIFE_NS`: an NSE company's financials
+/// (financials.rs `Company`), read from screener.in now if not kept yet.
+pub async fn financials(State(state): State<AppState>, Query(ask): Query<EventsAsk>) -> ApiResult<Response> {
+    let symbol = ask.market.strip_prefix("index:").unwrap_or(&ask.market);
+    let reader = state.indices.financials.clone().ok_or_else(|| ApiError::bad_request("financials are read with NSE's stocks"))?;
+    let nse = state.indices.exchange(crate::bhavcopy::Exch::Nse).ok_or_else(|| ApiError::bad_request("NSE's stocks are not read here"))?;
+    // A BSE listing of a company NSE lists too reads as NSE's.
+    let ticker = nse.stock_of(symbol).map(|s| s.ticker).or_else(|| state.indices.stocks.iter().find_map(|b| b.stock_of(symbol)).and_then(|s| nse.symbol_of_isin(&s.isin)).and_then(|n| nse.stock_of(&n)).map(|s| s.ticker)).ok_or_else(|| ApiError::bad_request("financials are read for NSE's stocks"))?;
+    let company = reader.company(&ticker).await.map_err(|e| ApiError::bad_request(format!("screener.in did not answer: {e:#}")))?;
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "private, max-age=60")], serde_json::to_vec(&company).map_err(|e| ApiError::bad_request(e.to_string()))?).into_response())
+}
+
 /// `GET /api/delivery?market=index:RELIANCE_NS`: an NSE stock's delivered share of
 /// its volume by day for the last year, `[[ms, percent], ...]` oldest first.
 pub async fn delivery(State(state): State<AppState>, Query(ask): Query<EventsAsk>) -> ApiResult<Response> {
@@ -1231,6 +1245,39 @@ impl Indices {
                 Err(e) => tracing::info!(error = format!("{e:#}"), "NSE's announcements: BSE's stand alone"),
             }
         }
+        // What was kept of it: NSE's days and its RSS feed's items, saved as they came.
+        if let Some(n) = &nse_stock {
+            let saved = filings.saved(&n.ticker);
+            if !saved.is_empty() || filings.feed_live() {
+                answered = true;
+            }
+            // Older ones from NSE's daily announcements files (its PR zips, kept from 2018):
+            // their day only, no hour or PDF; one the feed has for that day stands instead.
+            let had: std::collections::HashSet<(i64, String)> = saved.iter().map(|f| ((f.at + crate::filings::IST).div_euclid(DAY), f.subject.to_ascii_lowercase())).collect();
+            let archived = nse.map(|b| b.announcements_of(&n.ticker)).unwrap_or_default();
+            if !archived.is_empty() {
+                answered = true;
+            }
+            let company = n.name.clone().unwrap_or_else(|| n.ticker.clone());
+            for (day, subject, text) in archived {
+                if had.contains(&(day, subject.to_ascii_lowercase())) {
+                    continue;
+                }
+                list.push(crate::filings::Filing {
+                    symbol: n.ticker.clone(),
+                    exchange: "NSE",
+                    market: None,
+                    company: company.clone(),
+                    // Noon in Mumbai: the files give the day only.
+                    at: day * DAY + 12 * HOUR - crate::filings::IST,
+                    category: crate::filings::category_of(&subject, &text),
+                    subject,
+                    text,
+                    link: None,
+                });
+            }
+            list.extend(saved);
+        }
         if !answered && !notes.is_empty() {
             return Err(anyhow!(notes.join("; ")));
         }
@@ -1246,7 +1293,30 @@ pub async fn filings(State(state): State<AppState>, Query(ask): Query<FilingsAsk
     let filings = state.indices.filings.clone().ok_or_else(|| ApiError::bad_request("announcements are read with NSE's stocks (TRADOOR_BHAVCOPY=nse)"))?;
     let (list, notes) = match ask.market.as_deref() {
         Some(m) => state.indices.company_filings(m).await.map_err(|e| ApiError::bad_request(format!("{e:#}")))?,
-        None => (state.indices.place(filings.recent(ask.category.as_deref().filter(|c| !c.is_empty() && *c != "all"), ask.days.unwrap_or(7), 5000)), Vec::new()),
+        None => {
+            let category = ask.category.as_deref().filter(|c| !c.is_empty() && *c != "all");
+            let days = ask.days.unwrap_or(7).clamp(1, 90);
+            let mut list = filings.recent(category, days, 5000);
+            // The days NSE's daily announcements files hold that the feed did not: the feed
+            // began today, the files go back years. One the feed has for that day stands instead.
+            if let Some(nse) = state.indices.exchange(crate::bhavcopy::Exch::Nse) {
+                let had: std::collections::HashSet<(String, i64, String)> = list.iter().filter(|f| f.exchange == "NSE").map(|f| (f.symbol.clone(), (f.at + crate::filings::IST).div_euclid(DAY), f.subject.to_ascii_lowercase())).collect();
+                let from = (tradoor_store::now_ms() + crate::filings::IST).div_euclid(DAY) - days;
+                for (ticker, name, day, subject, text) in nse.announcements_since(from) {
+                    if had.contains(&(ticker.clone(), day, subject.to_ascii_lowercase())) {
+                        continue;
+                    }
+                    let kind = crate::filings::category_of(&subject, &text);
+                    if category.is_some_and(|c| c != kind) {
+                        continue;
+                    }
+                    list.push(crate::filings::Filing { company: name.unwrap_or_else(|| ticker.clone()), symbol: ticker, exchange: "NSE", market: None, at: day * DAY + 12 * HOUR - crate::filings::IST, category: kind, subject, text, link: None });
+                }
+                list.sort_by(|a, b| b.at.cmp(&a.at));
+                list.truncate(5000);
+            }
+            (state.indices.place(list), Vec::new())
+        }
     };
     let body = serde_json::to_vec(&serde_json::json!({ "filings": list, "notes": notes })).map_err(|e| ApiError::bad_request(e.to_string()))?;
     Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=120")], Bytes::from(body)).into_response())
@@ -1283,11 +1353,13 @@ fn action_words(f: f64) -> (String, String) {
 pub async fn chart_events(State(state): State<AppState>, Query(ask): Query<EventsAsk>) -> ApiResult<Response> {
     let symbol = ask.market.strip_prefix("index:").unwrap_or(&ask.market);
     let stock = state.indices.stocks.iter().find_map(|s| s.stock_of(symbol)).ok_or_else(|| ApiError::bad_request("no such stock"))?;
-    // BSE's corporate actions by ex-date: dividends, bonuses, splits, rights and buybacks.
-    let mut listed: Vec<crate::filings::Action> = Vec::new();
+    // Corporate actions by ex-date: NSE's, from its daily PR files kept here; else BSE's.
+    let nse = state.indices.exchange(crate::bhavcopy::Exch::Nse);
+    let nse_ticker = nse.and_then(|b| b.symbol_of_isin(&stock.isin)).and_then(|s| nse.and_then(|b| b.stock_of(&s))).map(|s| s.ticker);
+    let mut listed: Vec<crate::filings::Action> = nse_ticker.as_deref().and_then(|t| nse.map(|b| b.actions_of(t))).unwrap_or_default().into_iter().map(|(day, purpose)| crate::filings::Action { day, kind: crate::filings::action_kind(&purpose), purpose }).collect();
     let filings_reader = state.indices.filings.clone();
     let code = state.indices.bse_code_of(&stock.isin).or_else(|| filings_reader.as_ref().and_then(|f| f.bse_code(&stock.isin, &stock.ticker)));
-    if let (Some(filings), Some(code)) = (filings_reader, code) {
+    if let (true, Some(filings), Some(code)) = (listed.is_empty(), filings_reader, code) {
         match filings.actions_bse(&code).await {
             Ok(a) => listed = a,
             Err(e) => tracing::warn!(error = format!("{e:#}"), "reading BSE's corporate actions"),
@@ -1296,7 +1368,7 @@ pub async fn chart_events(State(state): State<AppState>, Query(ask): Query<Event
     let mut events: Vec<Value> = listed
         .iter()
         .filter(|a| matches!(a.kind, "dividend" | "bonus" | "split" | "rights"))
-        .map(|a| serde_json::json!({ "at": a.day * DAY, "kind": if a.kind == "dividend" { "dividend" } else { "split" }, "title": format!("Ex-date: {}", a.purpose), "text": "", "link": Value::Null, "exchange": "BSE" }))
+        .map(|a| serde_json::json!({ "at": a.day * DAY, "kind": match a.kind { "dividend" => "dividend", "bonus" => "bonus", _ => "split" }, "title": format!("Ex-date: {}", a.purpose), "text": "", "link": Value::Null }))
         .collect();
     // A split or bonus read from the prices, where BSE lists none within a few days of it: BSE's words say more.
     for &(day, f) in &stock.actions {

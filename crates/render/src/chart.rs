@@ -178,8 +178,10 @@ pub struct EventMark {
 
 /// Each kind's letter and colour: a split or bonus, an order won, results, a
 /// board meeting, a dividend, a bonus or split announced.
-const EVENT_KINDS: [(&str, u32); 6] = [("S", 0xb57cff), ("O", 0x26c281), ("R", 0x4c8dff), ("B", 0x8a8f98), ("D", 0xf0b429), ("S", 0xb57cff)];
+const EVENT_KINDS: [(&str, u32); 6] = [("S", 0xb57cff), ("O", 0x26c281), ("R", 0x4c8dff), ("B", 0x8a8f98), ("D", 0xf0b429), ("B", 0xff8a65)];
 const EVENT_R: f32 = 6.5;
+/// The kinds named on a tag rather than lettered: split, dividend, bonus.
+const EVENT_WORDS: [Option<&str>; 6] = [Some("Split"), None, None, None, Some("Dividend"), Some("Bonus")];
 
 /// An active price alert, drawn as a level across the price pane.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3124,9 +3126,22 @@ impl Chart {
                 if x < -EVENT_R || x > plot_w + EVENT_R {
                     continue;
                 }
-                let (letter, rgb) = EVENT_KINDS[usize::from(self.event_marks[i].kind).min(EVENT_KINDS.len() - 1)];
+                let kind = usize::from(self.event_marks[i].kind).min(EVENT_KINDS.len() - 1);
+                let (letter, rgb) = EVENT_KINDS[kind];
                 let ink = Color::hex(rgb);
                 let on = hovered == Some(i);
+                // A corporate action is named on a tag; an announcement is a lettered disc.
+                if let Some(word) = EVENT_WORDS[kind] {
+                    let px = (t.font_px - 2.0).max(8.0);
+                    let w = word.chars().count() as f32 * px * 0.62 + 8.0;
+                    let h = EVENT_R * 2.0;
+                    f.rect(x - w / 2.0, y - h / 2.0, w, h, ink.faded(if on { 255 } else { 220 }));
+                    f.text(x, y + 0.5, word, Color::hex(0x0b0d0b), Align::Center, Baseline::Middle, px, None, Some(price.plot));
+                    if on {
+                        f.rect(x - w / 2.0, y + h / 2.0 + 1.0, w, 1.0, ink);
+                    }
+                    continue;
+                }
                 f.circle(x, y, EVENT_R, ink.faded(if on { 255 } else { 215 }));
                 f.text(x, y + 0.5, letter, Color::hex(0x0b0d0b), Align::Center, Baseline::Middle, (t.font_px - 2.0).max(8.0), None, Some(price.plot));
                 if on {

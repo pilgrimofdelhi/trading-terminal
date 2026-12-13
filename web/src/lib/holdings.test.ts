@@ -54,4 +54,17 @@ Deno.test('positions weigh, flag and risk what is held', () => {
   const s = summarise(rows);
   assertEquals(Math.round(s.value), Math.round(3000 * 31.1 + 10 * 2100 + 1505 * 295.96), 'the unpriced one left out');
   assert(s.day > 0 && Math.abs(s.returns['1Y']! - 12) < 1e-9);
+  // Each sold at its stop (CELLECOR is already under its stop: at today's price).
+  const paid = (h: { qty: number; avg: number }) => h.qty * h.avg;
+  const expected = 3000 * 31.1 - paid(cell.holding) + 10 * 2000 * 0.92 - paid(mm.holding) + 1505 * bees.holding.avg * 0.92 - paid(bees.holding);
+  assertEquals(Math.round(s.atStops), Math.round(expected));
+});
+
+Deno.test('the new stops: 6% under cost, 6% under the price, the 20-day average', () => {
+  const list = parseHoldings(ZERODHA);
+  const map = new Map([['index:M_M_NS', health('index:M_M_NS', 2100, { sma20: 2050 })]]);
+  const at = (rule: Parameters<typeof positions>[2]) => positions(list, map, rule)[1]!.stop;
+  assertEquals(at('cost6'), 2000 * 0.94);
+  assertEquals(at('ltp6'), 2100 * 0.94);
+  assertEquals(at('sma20'), 2050);
 });

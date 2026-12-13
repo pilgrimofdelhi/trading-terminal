@@ -35,6 +35,7 @@ import { readJson, readPref, writePref } from '../lib/prefs';
 import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from '../lib/chart-view';
 import { candleStyles, LEGEND, WATERMARK } from '../lib/theme';
 import { classLine, facts, healthOf } from '../lib/stock-info';
+import { financialsOf, keyFigures } from '../lib/financials';
 /** Loaded once a watermark is turned on: most charts never need it. */
 const Watermark = lazy(() => import('../components/Watermark'));
 /** The price scale's right-click menu, loaded the first time it is opened. */
@@ -459,13 +460,19 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     async (ex) => healthOf(ex === 'NSE' ? 'nse' : 'bse'),
   );
   const stockHealth = () => (health.error ? undefined : health()?.get(market()));
+  // Its financials from screener.in (lib/financials), once the box is open: P/E, ROE, growth, debt, promoters.
+  const [finRes] = createResource(
+    () => (!props.panel.infoShut && stockExchange(market()) ? market() : null),
+    async (m) => ({ market: m, company: await financialsOf(m) }),
+  );
+  const financials = () => (finRes.error ? undefined : finRes());
   const [delivery] = createResource(
-    () => (stockExchange(market()) === 'NSE' && !props.panel.deliveryOff ? market() : null),
+    () => (stockExchange(market()) === 'NSE' && props.panel.deliveryPane ? market() : null),
     async (m) => ({ market: m, rows: await fetch(`/api/delivery?market=${encodeURIComponent(m)}`).then(async (res) => (res.ok ? ((await res.json()) as [number, number][]) : [])).catch(() => [] as [number, number][]) }),
   );
   createEffect(() => {
     const got = delivery.error ? undefined : delivery();
-    send({ t: 'delivery', id: sid, rows: got && got.market === market() && !props.panel.deliveryOff && stockExchange(market()) === 'NSE' ? got.rows : [] });
+    send({ t: 'delivery', id: sid, rows: got && got.market === market() && props.panel.deliveryPane && stockExchange(market()) === 'NSE' ? got.rows : [] });
   });
   const hoveredEvent = () => {
     const at = legend()?.event;
@@ -780,7 +787,23 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const pointer = (kind: PointerKind, e: MouseEvent) => {
     const p = local(e);
     const touch = 'pointerType' in e && (e as PointerEvent).pointerType === 'touch';
-    send({ t: 'pointer', id: sid, kind, x: p.x, y: p.y, button: e.button, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, touch });
+    // Shift began a quick measure: held on, it is no constraint of it.
+    send({ t: 'pointer', id: sid, kind, x: p.x, y: p.y, button: e.button, shift: e.shiftKey && !shiftMeasure, ctrl: e.ctrlKey || e.metaKey, touch });
+  };
+
+  // ---- shift + drag (or shift + click, then click): a measure of the % between two
+  // points, as TradingView's; shown until the next click, never saved.
+  let shiftMeasure = false;
+  const [quickMeasure, setQuickMeasure] = createSignal<{ points: DrawingPoint[]; pane?: string } | null>(null);
+  const startMeasure = () => {
+    shiftMeasure = true;
+    setQuickMeasure(null);
+    send({ t: 'tool', id: sid, value: 'measure', style: defaultStyle('measure') });
+  };
+  const endMeasure = (points: DrawingPoint[] | null, pane?: string) => {
+    shiftMeasure = false;
+    if (points) setQuickMeasure({ points, pane });
+    send({ t: 'tool', id: sid, value: offline() === null ? engineKind(tool()) : '', style: tool() ? defaultStyle(tool()) : {} });
   };
 
   // ---- hold: one finger kept still is the crosshair.
@@ -884,6 +907,12 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       key: (key) => {
         if (key === 'Escape' && replayPicking()) {
           cancelReplayPick();
+          return Promise.resolve(true);
+        }
+        if (key === 'Escape' && (quickMeasure() || shiftMeasure)) {
+          setQuickMeasure(null);
+          if (shiftMeasure) endMeasure(null);
+          void call('key', { id: sid, key });
           return Promise.resolve(true);
         }
         return call('key', { id: sid, key });
@@ -1073,6 +1102,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           .filter((d) => visibleOn(d.style, tf) && !d.style.hidden)
           .map((d) => ({ id: d.id, kind: d.kind, points: d.points, label: d.label, style: view.lockDrawings ? { ...d.style, locked: true } : d.style, timeframe: d.timeframe })),
         ...(p ? patternParts(p).map((d, i) => ({ id: -1_000_000 - i, ...d, style: { ...d.style, locked: true } })) : []),
+        ...(quickMeasure() ? [{ id: -4_000_000, kind: 'measure', points: quickMeasure()!.points, label: null, style: { ...defaultStyle('measure'), ...(quickMeasure()!.pane ? { pane: quickMeasure()!.pane } : {}), locked: true } }] : []),
         ...(view.hidePositions ? [] : (traded()?.parts ?? [])).map((d, i) => ({ id: -3_000_000 - i, ...d, style: { ...d.style, locked: true } })),
         // The order system's lines that a drag acts on stay unlocked (`live`); the rest the pointer passes through.
         ...(props.training?.overlay() ?? (view.hidePositions ? [] : liveShapes()[market()]) ?? []).map((d, i) => ({ id: -2_000_000 - i, ...d, style: { ...d.style, locked: !d.style.live } })),
@@ -1526,6 +1556,10 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     switch (e.type) {
       case 'drawingCreated': {
         const { points, pane } = e;
+        if (shiftMeasure && e.kind === 'measure') {
+          endMeasure(points, pane);
+          break;
+        }
         // A note and a callout ask for their words first.
         if (e.kind === 'text' || e.kind === 'callout' || e.kind === 'signpost' || e.kind === 'comment') setOverlay({ kind: 'note', save: (label) => void createDrawing(e.kind, points, label, pane) });
         // A preset (a ray, an extended line) is saved as its kind with the preset's look.
@@ -1735,7 +1769,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       locked={chartView().lockIndicators}
       onToggle={() => toggleLayer(s.id)}
       // The strategy tester's rows: taken off by the tester, set in it.
-      onRemove={() => (s.id === 'delivery' ? patchPanel(id, { deliveryOff: true }) : s.id === 'bt' ? patchTester({ open: false, alerts: false }) : s.id === 'bt-trades' ? patchTester({ draw: false }) : removeStudy(s.id))}
+      onRemove={() => (s.id === 'delivery' ? patchPanel(id, { deliveryPane: undefined }) : s.id === 'bt' ? patchTester({ open: false, alerts: false }) : s.id === 'bt-trades' ? patchTester({ draw: false }) : removeStudy(s.id))}
       onSettings={() => (s.id === 'delivery' ? patchPanel(id, { infoShut: false }) : s.id.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : editStudy(s.id))}
       // VWAP levels are read off their labels: two dozen figures would fill the row.
       values={s.hidden || !shows(LEGEND.values) || s.id.startsWith('vwaplevels') ? [] : s.lines.filter((line) => !plotStyle(props.panel.studyStyles, s.id, line.id.slice(s.id.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
@@ -2182,6 +2216,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               }
               if (spent) return;
             }
+            // A quick measure shown goes at the next click; shift with no tool armed starts one.
+            if (quickMeasure() && !shiftMeasure) setQuickMeasure(null);
+            if (e.shiftKey && e.button === 0 && e.pointerType !== 'touch' && !tool() && !shiftMeasure) startMeasure();
             pointer('down', e);
           }}
           onPointerMove={(e) => {
@@ -2385,7 +2422,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                     <Icon name="close" size={9} />
                   </button>
                 </div>
-                <For each={facts(h())}>
+                <For each={[...facts(h()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : [])]}>
                   {(f) => (
                     <div class="si-row" data-tip={f.tip}>
                       <span>{tl(f.label)}</span>
@@ -2396,7 +2433,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                 <Show when={stockExchange(market()) === 'NSE'}>
                   <label class="si-row si-toggle" data-tip="A pane under the chart: each day’s delivery %, teal when 1.3× its 20-day average (big hands buying to hold)">
                     <span>{tl('Delivery pane')}</span>
-                    <input type="checkbox" checked={!props.panel.deliveryOff} onChange={(e) => patchPanel(id, { deliveryOff: e.currentTarget.checked ? undefined : true })} />
+                    <input type="checkbox" checked={!!props.panel.deliveryPane} onChange={(e) => patchPanel(id, { deliveryPane: e.currentTarget.checked || undefined })} />
                   </label>
                 </Show>
               </div>
@@ -2539,6 +2576,10 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             </div>
             <Show when={!props.panel.legendShut}>
               <For each={layers()}>{(layer) => <LayerRow label={named(layerLabel(layer.id, layer.label))} off={hidden().has(layer.id) || chartView().hideIndicators} locked={chartView().lockIndicators} onToggle={() => toggleLayer(layer.id)} onRemove={() => removeLayer(layer.id)} onSettings={() => editStudy(layer.id)} />}</For>
+              {/* An Indian stock's info box, turned on and off from its eye like an indicator. */}
+              <Show when={stockExchange(market())}>
+                <LayerRow label={tl('Info box')} off={!!props.panel.infoShut} locked={chartView().lockIndicators} onToggle={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })} />
+              </Show>
             </Show>
             <For each={props.panel.legendShut ? [] : topStudies()}>{(s) => studyRow(s)}</For>
             {/* The list's own handle, under it: folded, the count is all that

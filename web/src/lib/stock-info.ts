@@ -32,6 +32,10 @@ export interface Fact {
   tone?: 'up' | 'down';
 }
 
+/** ₹ crores, as Indian markets write it: `₹1.23 L Cr` from a lakh crore, else `₹12,345 Cr`. */
+export const crores = (cr: number): string => (cr >= 100_000 ? `₹${(cr / 100_000).toFixed(2)} L Cr` : `₹${Math.round(cr).toLocaleString('en-IN')} Cr`);
+export const capSize = (cr: number): string => (cr >= 100_000 ? 'Large' : cr >= 30_000 ? 'Mid' : cr >= 5_000 ? 'Small' : 'Micro');
+
 const pct = (v: number, digits = 1) => `${v >= 0 ? '+' : ''}${v.toFixed(digits)}%`;
 const price = (v: number) => (v >= 100 ? v.toFixed(1) : v.toFixed(2));
 
@@ -45,6 +49,7 @@ export function circuit(close: number, band: string | null | undefined): { upper
 /** The box's rows, in reading order; a row with nothing known is left out. */
 export function facts(h: Health): Fact[] {
   const out: Fact[] = [];
+  if (h.mcap != null && h.mcap > 0) out.push({ label: 'M.Cap', value: `${crores(h.mcap)} · ${capSize(h.mcap)}`, tip: 'Market capitalisation: NSE’s count of shares × the last close. Large ≈ ₹1 lakh Cr and up, Mid ≈ ₹30,000 Cr and up, Small ≈ ₹5,000 Cr and up, else Micro (rough guides; SEBI’s own lists go by rank)' });
   const band = h.band ?? null;
   const limits = circuit(h.close, band);
   if (limits) out.push({ label: 'Circuit', value: `${limits.band}% · ${price(limits.lower)} – ${price(limits.upper)}`, tip: `NSE price band for the next session: it cannot trade below ${price(limits.lower)} or above ${price(limits.upper)} (last close ${price(h.close)} ± ${limits.band}%)` });

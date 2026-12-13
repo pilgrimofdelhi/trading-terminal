@@ -125,6 +125,8 @@ const REBUILD_EVERY: usize = 250;
 const DELIVERY_DAYS: usize = 260;
 /// Days of delivery the screens read.
 const DELIVERY_SCREENED: usize = 40;
+/// NSE's PR zips read in one pass: the years since 2018 come over some hours, gently.
+const PR_PER_PASS: usize = 150;
 /// A stock not traded in this many days of the newest file is left out of the search.
 const LISTED_WITHIN: i64 = 14;
 /// A symbol seen again within this many days with a new ISIN is the same stock (a split).
@@ -206,7 +208,12 @@ pub fn group_symbol(kind: &str, name: &str) -> String {
             s.push('_');
         }
     }
-    format!("{}_{}_SX", if kind == "sector" { "SEC" } else { "TH" }, s.trim_matches('_'))
+    let prefix = match kind {
+        "sector" => "SEC",
+        "industry" => "IND",
+        _ => "TH",
+    };
+    format!("{prefix}_{}_SX", s.trim_matches('_'))
 }
 
 /// Each sector's and theme's equal-weight index, a day at a time: each stock's
@@ -261,11 +268,12 @@ impl GroupIndices {
 }
 
 /// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 10;
+const BUILT_WITH: u32 = 12;
 
 /// What other parts of the server read of a listed stock.
 pub struct StockRef {
     pub ticker: String,
+    pub name: Option<String>,
     pub isin: String,
     pub code: Option<String>,
     /// Days since the epoch and the factor older prices were scaled by.
@@ -281,6 +289,8 @@ struct Analysis {
     sectors: Option<axum::body::Bytes>,
     /// Each NSE ticker's delivered share of its volume by day, oldest first: the chart's delivery pane.
     delivery: Arc<HashMap<String, Vec<(i64, f64)>>>,
+    /// Each NSE ticker's corporate actions from NSE's daily PR files: ex-date and purpose, oldest first.
+    actions: Arc<HashMap<String, Vec<(i64, String)>>>,
 }
 
 pub struct Bhavcopy {
@@ -303,11 +313,12 @@ impl Bhavcopy {
         std::fs::create_dir_all(&raw)?;
         let listing = std::fs::read(raw.join("stocks.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
-        let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json"), sectors: read("sectors.json"), delivery: Arc::default() });
+        let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json"), sectors: read("sectors.json"), delivery: Arc::default(), actions: Arc::default() });
         let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), generation: AtomicU64::new(0) };
         // The delivery kept, for the chart's pane, before the first rebuild.
         let year = me.delivery_by_ticker(DELIVERY_DAYS);
         me.analysis.write().unwrap_or_else(|e| e.into_inner()).delivery = Arc::new(year.into_iter().map(|(t, d)| (t, d.into_iter().map(|(day, pct, _)| (day, pct)).collect())).collect());
+        me.load_actions();
         Ok(me)
     }
 
@@ -378,6 +389,14 @@ impl Bhavcopy {
             match self.fetch_bands(http).await {
                 Ok(n) => fresh += n,
                 Err(e) => tracing::warn!(error = format!("{e:#}"), "reading NSE's price bands"),
+            }
+            match self.fetch_pr(http, now).await {
+                Ok(n) => {
+                    if n > 0 {
+                        self.load_actions();
+                    }
+                }
+                Err(e) => tracing::warn!(error = format!("{e:#}"), "reading NSE's PR files (corporate actions, market cap)"),
             }
         }
         let stale = {
@@ -516,6 +535,175 @@ impl Bhavcopy {
         files.last().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_bands(&t)).unwrap_or_default()
     }
 
+    /// NSE's corporate actions, a CSV per day read (`bc` of the day's PR zip), kept for good.
+    fn pr_dir(&self) -> PathBuf {
+        self.raw.with_file_name("nse-actions")
+    }
+
+    /// The days' PR zips not yet read, newest first, `PR_PER_PASS` a pass: each
+    /// day's corporate actions kept, and the newest day's shares (`mcap`) too.
+    async fn fetch_pr(&self, http: &reqwest::Client, now: i64) -> anyhow::Result<usize> {
+        let dir = self.pr_dir();
+        let missing_list = dir.join("missing.txt");
+        let missing: HashSet<i64> = std::fs::read_to_string(&missing_list).unwrap_or_default().lines().filter_map(|l| parse_compact(l.trim())).collect();
+        let days = self.kept_days();
+        let newest = days.last().copied();
+        let mut fresh = 0;
+        for &day in days.iter().rev() {
+            let (y, m, d) = civil_from_days(day);
+            let path = dir.join(y.to_string()).join(format!("{}.csv", compact(day)));
+            let want_mcap = Some(day) == newest && !dir.join(format!("mcap-{}.csv", compact(day))).is_file();
+            let an_path = self.an_dir().join(y.to_string()).join(format!("{}.txt", compact(day)));
+            if missing.contains(&day) || (path.is_file() && an_path.is_file() && !want_mcap) {
+                continue;
+            }
+            if fresh >= PR_PER_PASS {
+                break;
+            }
+            let url = format!("https://nsearchives.nseindia.com/archives/equities/bhavcopy/pr/PR{d:02}{m:02}{:02}.zip", y % 100);
+            let resp = http.get(&url).send().await.with_context(|| format!("asking {url}"))?;
+            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                if now - day * DAY > MISSING_AFTER {
+                    use std::io::Write;
+                    std::fs::create_dir_all(&dir)?;
+                    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&missing_list)?;
+                    writeln!(f, "{}", compact(day))?;
+                }
+                continue;
+            }
+            if !resp.status().is_success() {
+                bail!("{} from {url}", resp.status());
+            }
+            let bytes = resp.bytes().await?;
+            let members = unzip_members(&bytes, &["bc", "mcap", "an"])?;
+            // NSE's archive has served another year's zip for a day: its files name their own day.
+            let (short, long) = (format!("{d:02}{m:02}{:02}", y % 100), format!("{d:02}{m:02}{y:04}"));
+            if !members.iter().any(|(n, _)| n.contains(&short) || n.contains(&long)) {
+                tracing::info!(day = compact(day), "NSE's PR zip for the day holds another day's files: left out");
+                std::fs::create_dir_all(&dir)?;
+                use std::io::Write;
+                let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&missing_list)?;
+                writeln!(f, "{}", compact(day))?;
+                continue;
+            }
+            // A day with no actions is kept too, empty: it is not asked for again.
+            let bc = members.iter().find(|(n, _)| n.starts_with("bc")).map(|(_, t)| t.as_str()).unwrap_or("");
+            std::fs::create_dir_all(path.parent().expect("a folder"))?;
+            std::fs::write(&path, bc)?;
+            // The day's announcements, kept as NSE wrote them and filed by company.
+            if !an_path.is_file() {
+                let an = members.iter().find(|(n, _)| n.starts_with("an")).map(|(_, t)| t.as_str()).unwrap_or("");
+                self.file_announcements(day, an)?;
+                std::fs::create_dir_all(an_path.parent().expect("a folder"))?;
+                std::fs::write(&an_path, an)?;
+            }
+            if Some(day) == newest {
+                if let Some((_, t)) = members.iter().find(|(n, _)| n.starts_with("mcap")) {
+                    // Only the newest is read: the older ones go.
+                    for old in std::fs::read_dir(&dir).into_iter().flatten().filter_map(Result::ok) {
+                        if old.file_name().to_string_lossy().starts_with("mcap-") {
+                            let _ = std::fs::remove_file(old.path());
+                        }
+                    }
+                    std::fs::write(dir.join(format!("mcap-{}.csv", compact(day))), t)?;
+                }
+            }
+            fresh += 1;
+            tokio::time::sleep(PAUSE).await;
+        }
+        Ok(fresh)
+    }
+
+    /// NSE's daily announcements files (`an` of each day's PR zip), kept for good.
+    fn an_dir(&self) -> PathBuf {
+        self.raw.with_file_name("nse-announcements")
+    }
+
+    /// A day's announcements added to each listed company's own file
+    /// (`by-ticker/{TICKER}.jsonl`, a line each: day, subject, summary).
+    fn file_announcements(&self, day: i64, text: &str) -> anyhow::Result<()> {
+        use std::io::Write;
+        let tickers: HashSet<String> = self.listing.read().unwrap_or_else(|e| e.into_inner()).stocks.iter().map(|s| s.ticker.clone()).collect();
+        let mut by: HashMap<String, Vec<String>> = HashMap::new();
+        for (ticker, subject, summary) in parse_an(text) {
+            if tickers.contains(&ticker) {
+                by.entry(ticker).or_default().push(serde_json::json!([day, subject, summary]).to_string());
+            }
+        }
+        let dir = self.an_dir().join("by-ticker");
+        std::fs::create_dir_all(&dir)?;
+        for (ticker, lines) in by {
+            let name: String = ticker.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(format!("{name}.jsonl")))?;
+            for l in lines {
+                writeln!(f, "{l}")?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Every listed company's announcements from NSE's daily files of the days kept
+    /// since `from` (days since the epoch): ticker, name, day, subject, summary.
+    pub fn announcements_since(&self, from: i64) -> Vec<(String, Option<String>, i64, String, String)> {
+        let names: HashMap<String, Option<String>> = self.listing.read().unwrap_or_else(|e| e.into_inner()).stocks.iter().map(|s| (s.ticker.clone(), s.name.clone())).collect();
+        let mut out = Vec::new();
+        for day in self.kept_days().into_iter().rev().take_while(|d| *d >= from) {
+            let (y, _, _) = civil_from_days(day);
+            let Ok(text) = std::fs::read_to_string(self.an_dir().join(y.to_string()).join(format!("{}.txt", compact(day)))) else { continue };
+            for (ticker, subject, summary) in parse_an(&text) {
+                if let Some(name) = names.get(&ticker) {
+                    out.push((ticker, name.clone(), day, subject, summary));
+                }
+            }
+        }
+        out
+    }
+
+    /// One NSE stock's announcements from NSE's daily files: day, subject and summary, newest first.
+    pub fn announcements_of(&self, ticker: &str) -> Vec<(i64, String, String)> {
+        let name: String = ticker.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        let text = std::fs::read_to_string(self.an_dir().join("by-ticker").join(format!("{name}.jsonl"))).unwrap_or_default();
+        let mut out: Vec<(i64, String, String)> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+        out.dedup();
+        out
+    }
+
+    /// Every kept day's corporate actions, by NSE ticker.
+    fn load_actions(&self) {
+        if self.exch != Exch::Nse {
+            return;
+        }
+        let mut out: HashMap<String, Vec<(i64, String)>> = HashMap::new();
+        for year in std::fs::read_dir(self.pr_dir()).into_iter().flatten().filter_map(Result::ok).filter(|y| y.path().is_dir()) {
+            for f in std::fs::read_dir(year.path()).into_iter().flatten().filter_map(Result::ok) {
+                let Ok(text) = std::fs::read_to_string(f.path()) else { continue };
+                for (ticker, day, purpose) in parse_bc(&text) {
+                    let list = out.entry(ticker).or_default();
+                    if !list.iter().any(|(d, p)| *d == day && *p == purpose) {
+                        list.push((day, purpose));
+                    }
+                }
+            }
+        }
+        for list in out.values_mut() {
+            list.sort();
+        }
+        self.analysis.write().unwrap_or_else(|e| e.into_inner()).actions = Arc::new(out);
+    }
+
+    /// One NSE stock's corporate actions: ex-date (days since the epoch) and purpose, oldest first.
+    pub fn actions_of(&self, ticker: &str) -> Vec<(i64, String)> {
+        self.analysis.read().unwrap_or_else(|e| e.into_inner()).actions.get(ticker).cloned().unwrap_or_default()
+    }
+
+    /// The newest shares outstanding kept, by NSE ticker (NSE's `mcap` file).
+    fn shares(&self) -> HashMap<String, f64> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(self.pr_dir()).into_iter().flatten().filter_map(Result::ok).map(|f| f.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("mcap-"))).collect();
+        files.sort();
+        files.last().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_mcap(&t)).unwrap_or_default()
+    }
+
     /// One NSE stock's delivered share by day (days since the epoch), oldest first.
     pub fn delivery_of(&self, ticker: &str) -> Option<Vec<(i64, f64)>> {
         self.analysis.read().unwrap_or_else(|e| e.into_inner()).delivery.get(ticker).cloned()
@@ -603,6 +791,7 @@ impl Bhavcopy {
                 let c = map.class_of(&st.ticker);
                 let mut groups: Vec<(String, String, &'static str)> = c.sector.iter().map(|s| (group_symbol("sector", s), s.clone(), "sector")).collect();
                 groups.extend(c.themes.iter().map(|t| (group_symbol("theme", t), t.clone(), "theme")));
+                groups.extend(c.industry.iter().map(|i| (group_symbol("industry", i), i.clone(), "industry")));
                 for (symbol, name, kind) in &groups {
                     indexing.names.insert(symbol.clone(), (name.clone(), *kind));
                 }
@@ -678,6 +867,7 @@ impl Bhavcopy {
         let year = self.delivery_by_ticker(DELIVERY_DAYS);
         let delivery: HashMap<&String, Vec<(i64, f64, f64)>> = year.iter().map(|(t, d)| (t, d[d.len().saturating_sub(DELIVERY_SCREENED)..].to_vec())).collect();
         let bands = self.bands();
+        let shares = self.shares();
         let held: Vec<(usize, Vec<screens::Bar>)> = listed.keys().filter_map(|&k| tracker.bars_on(k, newest).map(|b| (k, b.to_vec()))).collect();
         let stocks: Vec<screens::Listed<'_>> = held
             .iter()
@@ -704,6 +894,8 @@ impl Bhavcopy {
         let tickers: HashMap<&String, &String> = stocks.iter().map(|s| (&s.market, &s.ticker)).collect();
         for h in &mut healths {
             h.band = tickers.get(&h.market).and_then(|t| bands.get(*t)).cloned();
+            // In crores of rupees, at the newest close.
+            h.mcap = tickers.get(&h.market).and_then(|t| shares.get(*t)).map(|n| n * h.close / 1e7);
         }
         let nifty3m = bench.as_ref().and_then(|b| {
             let mut days: Vec<(&i64, &f64)> = b.iter().collect();
@@ -720,12 +912,14 @@ impl Bhavcopy {
             std::fs::write(&tmp, body)?;
             std::fs::rename(&tmp, self.raw.join(name))?;
         }
+        let actions = self.analysis.read().unwrap_or_else(|e| e.into_inner()).actions.clone();
         *self.analysis.write().unwrap_or_else(|e| e.into_inner()) = Analysis {
             screens: Some(screens.into()),
             breadth: Some(breadth.into()),
             health: Some(health.into()),
             sectors: Some(sectors.into()),
             delivery: Arc::new(year.into_iter().map(|(t, d)| (t, d.into_iter().map(|(day, pct, _)| (day, pct)).collect())).collect()),
+            actions,
         };
         Ok(())
     }
@@ -754,7 +948,24 @@ impl Bhavcopy {
     pub fn stock_of(&self, symbol: &str) -> Option<StockRef> {
         let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
         let s = &listing.stocks[listing.stocks.binary_search_by(|s| s.symbol.as_str().cmp(symbol)).ok()?];
-        Some(StockRef { ticker: s.ticker.clone(), isin: s.isin.clone(), code: s.code.clone(), actions: s.actions.clone() })
+        Some(StockRef { ticker: s.ticker.clone(), name: s.name.clone(), isin: s.isin.clone(), code: s.code.clone(), actions: s.actions.clone() })
+    }
+
+    /// The listed stocks' tickers, the biggest first (NSE's shares × the last close; those with none last).
+    pub fn tickers_by_size(&self) -> Vec<String> {
+        let shares = self.shares();
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        let mut list: Vec<(f64, String)> = listing.stocks.iter().map(|s| (shares.get(&s.ticker).map_or(0.0, |n| n * s.last), s.ticker.clone())).collect();
+        list.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        list.into_iter().map(|(_, t)| t).collect()
+    }
+
+    /// The listed stocks' tickers, and each ticker by its name's key (filings.rs `name_key`).
+    pub fn ticker_names(&self) -> (std::collections::HashSet<String>, HashMap<String, String>) {
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        let tickers = listing.stocks.iter().map(|s| s.ticker.clone()).collect();
+        let names = listing.stocks.iter().filter_map(|s| Some((crate::filings::name_key(s.name.as_deref()?), s.ticker.clone()))).collect();
+        (tickers, names)
     }
 
     /// The listed stocks' symbols by ISIN, by BSE scrip code, and by ticker.
@@ -833,7 +1044,7 @@ impl Bhavcopy {
             quote: "INR".to_string(),
             kind: "index",
             native: None,
-            name: Some(format!("{} · {} index, equal weight, daily", g.name, if g.kind == "sector" { "NSE sector" } else { "theme" })),
+            name: Some(format!("{} · {} index, equal weight, daily", g.name, match g.kind.as_str() { "sector" => "NSE sector", "industry" => "industry", _ => "theme" })),
             price_decimals: Some(2),
             quote_volume_24h: None,
             last_price: None,
@@ -1090,6 +1301,111 @@ fn text_of(bytes: &[u8]) -> anyhow::Result<String> {
         return Ok(text);
     }
     unzip(bytes)
+}
+
+/// The CSVs in a zip whose names start with one of `prefixes`, lower-cased name and text.
+fn unzip_members(bytes: &[u8], prefixes: &[&str]) -> anyhow::Result<Vec<(String, String)>> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
+    let mut out = Vec::new();
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i)?;
+        let name = file.name().unwrap_or_default().to_ascii_lowercase();
+        let base = name.rsplit('/').next().unwrap_or(&name).to_string();
+        if base.ends_with(".csv") && prefixes.iter().any(|p| base.starts_with(p)) {
+            let mut raw = Vec::new();
+            file.read_to_end(&mut raw)?;
+            out.push((base, String::from_utf8_lossy(&raw).into_owned()));
+        }
+    }
+    Ok(out)
+}
+
+/// A date as NSE's PR files write it: `26/07/2024`, `2024-07-26` or `26-JUL-2024`.
+fn parse_any_day(s: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+    let s = s.trim();
+    if let Some(d) = parse_day(s) {
+        return Some(d);
+    }
+    let p: Vec<&str> = s.split(['/', '-', ' ']).collect();
+    let [d, m, y] = p.as_slice() else { return None };
+    let d: u32 = d.parse().ok()?;
+    let m: u32 = m.parse().ok().or_else(|| MONTHS.iter().position(|x| x.eq_ignore_ascii_case(m)).map(|i| i as u32 + 1))?;
+    let y: i64 = y.parse().ok()?;
+    ((1..=12).contains(&m) && (1..=31).contains(&d) && y > 1990).then(|| days_from_civil(y, m, d))
+}
+
+/// NSE's corporate actions (`bc` of a PR zip): SERIES, SYMBOL, SECURITY, RECORD_DT,
+/// BC_STRT_DT, BC_END_DT, EX_DT, ND_STRT_DT, ND_END_DT, PURPOSE. The security's name
+/// and the purpose may hold bare commas, so the six dates are found as a run.
+fn parse_bc(text: &str) -> Vec<(String, i64, String)> {
+    let dateish = |f: &str| f.trim().is_empty() || parse_any_day(f).is_some();
+    let mut out = Vec::new();
+    for line in text.lines().skip(1) {
+        let f: Vec<&str> = line.split(',').map(str::trim).collect();
+        if f.len() < 10 || !SERIES.contains(&f[0]) {
+            continue;
+        }
+        let Some(i) = (3..=f.len().saturating_sub(7)).find(|&i| f[i..i + 6].iter().all(|x| dateish(x)) && f[i..i + 6].iter().any(|x| !x.is_empty())) else { continue };
+        let (Some(ex), purpose) = (parse_any_day(f[i + 3]), f[i + 6..].join(", ")) else { continue };
+        let purpose = purpose.trim_matches([',', ' ']).to_string();
+        if !purpose.is_empty() {
+            out.push((f[1].to_string(), ex, purpose));
+        }
+    }
+    out
+}
+
+/// NSE's daily announcements (`an` of a PR zip): a line each, `Company SYMBOL :
+/// Subject SYMBOL : summary` (or the summary straight after the subject, from the
+/// company's name on); a line that does not read so is left out.
+fn parse_an(text: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for line in text.lines().skip(1) {
+        let Some((head, rest)) = line.split_once(" : ") else { continue };
+        let head = head.trim();
+        let Some((company, symbol)) = head.rsplit_once(char::is_whitespace) else { continue };
+        let (company, symbol) = (company.trim(), symbol.trim());
+        if symbol.is_empty() || !symbol.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b"&-_".contains(&b)) {
+            continue;
+        }
+        let rest = rest.trim();
+        let (subject, summary) = if let Some((s, t)) = rest.split_once(&format!(" {symbol} : ")) {
+            (s.trim(), t.trim())
+        } else if let Some(i) = (!company.is_empty()).then(|| rest.to_ascii_lowercase().find(&company.to_ascii_lowercase())).flatten().filter(|&i| i > 0) {
+            (rest[..i].trim(), rest[i..].trim())
+        } else {
+            (rest, "")
+        };
+        if !subject.is_empty() {
+            out.push((symbol.to_string(), subject.to_string(), summary.to_string()));
+        }
+    }
+    out
+}
+
+/// NSE's `mcap` file of a PR zip: each equity's issue size (shares), by its header's names.
+fn parse_mcap(text: &str) -> HashMap<String, f64> {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let Some(head) = lines.next() else { return HashMap::new() };
+    let header: Vec<String> = split(head).into_iter().map(|h| h.trim().trim_start_matches('\u{feff}').to_ascii_uppercase()).collect();
+    let col = |n: &str| header.iter().position(|h| h.contains(n));
+    let (Some(symbol), Some(issue)) = (col("SYMBOL"), col("ISSUE")) else { return HashMap::new() };
+    let series = col("SERIES");
+    let mut out = HashMap::new();
+    for line in lines {
+        let f = split(line);
+        let get = |i: usize| f.get(i).map(|s| s.trim()).unwrap_or("");
+        if series.is_some_and(|s| !SERIES.contains(&get(s))) {
+            continue;
+        }
+        if let Ok(n) = get(issue).replace(',', "").parse::<f64>() {
+            if n > 0.0 {
+                out.entry(get(symbol).to_string()).or_insert(n);
+            }
+        }
+    }
+    out
 }
 
 /// The CSV in a zip.
@@ -1443,6 +1759,7 @@ mod tests {
     fn groups_index_their_stocks_alike() {
         assert_eq!(group_symbol("sector", "Oil, Gas & Consumable Fuels"), "SEC_OIL_GAS_CONSUMABLE_FUELS_SX");
         assert_eq!(group_symbol("theme", "Shipbuilding & Maritime"), "TH_SHIPBUILDING_MARITIME_SX");
+        assert_eq!(group_symbol("industry", "Refineries & Marketing"), "IND_REFINERIES_MARKETING_SX");
         let mut g = GroupIndices::default();
         for k in 0..4 {
             g.member.insert(k, vec!["SEC_X_SX".into()]);
@@ -1455,6 +1772,31 @@ mod tests {
         let rows = &year["SEC_X_SX"];
         assert_eq!(rows.len(), 1, "the first day only sets each stock's close");
         assert!((rows[0].1[3] - 1000.0 * (1.0 + 0.35 / 4.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pr_files_read() {
+        let bc = "SERIES,SYMBOL,SECURITY,RECORD_DT,BC_STRT_DT,BC_END_DT,EX_DT,ND_STRT_DT,ND_END_DT,PURPOSE\nEQ,XYZ,X, Y AND Z LTD,26/07/2024, , ,26/07/2024, , ,DIV - RS 3, SPL DIV\nEQ,ABC,ABC LTD,, , ,05-SEP-2024, , ,BONUS 1:1\nN1,BOND,SOME BOND,01/01/2024, , ,01/01/2024, , ,INTEREST PAYMENT\n";
+        let got = parse_bc(bc);
+        assert_eq!(got, [("XYZ".to_string(), days_from_civil(2024, 7, 26), "DIV - RS 3, SPL DIV".to_string()), ("ABC".to_string(), days_from_civil(2024, 9, 5), "BONUS 1:1".to_string())]);
+        let mcap = parse_mcap("Trade Date,Symbol,Series,Security Name,Category,Last Trade Date,Face Value(Rs.),Issue Size,Close Price,Market Cap(Rs.)\n13-Dec-2026,RELIANCE,EQ,Reliance Industries,Listed,13-Dec-2026,10,13532472634,1300,17592214424200\n");
+        assert_eq!(mcap.get("RELIANCE"), Some(&13532472634.0));
+        // As NSE's own files of 11 Dec 2026 have them: ISO dates, blank fields, padded figures.
+        let real = "SERIES,SYMBOL,SECURITY,RECORD_DT,BC_STRT_DT,BC_END_DT,EX_DT,ND_STRT_DT,ND_END_DT,PURPOSE\nN1,1003SCL31P,Sammaan Capital Limited,2026-12-11,,,2026-12-11,,,INTEREST PAYMENT\nEQ,BOSCHLTD,Bosch Limited,2026-12-23,,,2026-12-23,,,FVSPLT FRM RS 10 TO RS 2\nEQ,HINDWAREAP,Hindware Hme Inovaton Ltd,2026-12-11,,,,,,MERGER/DEMERGER\n";
+        assert_eq!(parse_bc(real), [("BOSCHLTD".to_string(), days_from_civil(2026, 12, 23), "FVSPLT FRM RS 10 TO RS 2".to_string())], "a bond, and a merger with no ex-date, left out");
+        let real = "Trade Date,Symbol,Series,Security Name,Category,Last Trade Date,Face Value(Rs.),Issue Size,Close Price/Paid up value(Rs.),Market Cap(Rs.)              \n11 DEC 2026,20MICRONS,EQ,20 MICRONS LTD           ,Listed    ,11 DEC 2026,               5.00,          35286502,            172.70,     6094331760.40 \n";
+        assert_eq!(parse_mcap(real).get("20MICRONS"), Some(&35286502.0));
+    }
+
+    #[test]
+    fn announcements_read() {
+        let an = "COMPANY NAME    SYMBOL    : ANNOUNCEMENTS\nIFCI Limited IFCI : Copy of Newspaper Publication IFCI : IFCI Limited has informed the Exchange about Copy of Newspaper Publication\nPNC Infratech Limited PNCINFRA : Analyst/Investor Meet Para A-XBRL PNC Infratech Limited has informed the Exchange about Schedule of Analysts Meet\nMajesco Limited    MAJESCO : Updates MAJESCO : Majesco Limited has informed the Exchange regarding a merger.\nno separator here\n";
+        let got = parse_an(an);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0], ("IFCI".to_string(), "Copy of Newspaper Publication".to_string(), "IFCI Limited has informed the Exchange about Copy of Newspaper Publication".to_string()));
+        assert_eq!((got[1].0.as_str(), got[1].1.as_str()), ("PNCINFRA", "Analyst/Investor Meet Para A-XBRL"));
+        assert!(got[1].2.starts_with("PNC Infratech Limited has informed"));
+        assert_eq!((got[2].0.as_str(), got[2].1.as_str()), ("MAJESCO", "Updates"), "the older files' wide spacing");
     }
 
     #[test]
