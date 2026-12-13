@@ -123,6 +123,53 @@ pub fn parse(answer: &Value) -> Vec<Filing> {
 }
 
 const BSE_API: &str = "https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGetData/w";
+/// BSE's corporate actions, by ex-date (as BseIndiaApi's `actions` asks them).
+const BSE_ACTIONS: &str = "https://api.bseindia.com/BseIndiaAPI/api/DefaultData/w";
+
+/// A corporate action as BSE lists it: its ex-date and what it is.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Action {
+    /// The ex-date, days since the epoch.
+    pub day: i64,
+    /// BSE's words: "Interim Dividend - Rs. - 18.0000", "Bonus issue 1:1".
+    pub purpose: String,
+    /// `dividend`, `bonus`, `split`, `rights`, `buyback` or `other`.
+    pub kind: &'static str,
+}
+
+pub fn action_kind(purpose: &str) -> &'static str {
+    let p = purpose.to_ascii_lowercase();
+    if p.contains("dividend") {
+        "dividend"
+    } else if p.contains("bonus") {
+        "bonus"
+    } else if p.contains("split") || p.contains("sub-division") || p.contains("subdivision") {
+        "split"
+    } else if p.contains("right") {
+        "rights"
+    } else if p.contains("buy back") || p.contains("buyback") {
+        "buyback"
+    } else {
+        "other"
+    }
+}
+
+/// BSE's corporate actions answer as actions: `exdate` (YYYYMMDD) and `Purpose`.
+pub fn parse_actions(answer: &Value) -> Vec<Action> {
+    let rows = answer.as_array().or_else(|| answer["Table"].as_array()).cloned().unwrap_or_default();
+    let mut out: Vec<Action> = rows
+        .iter()
+        .filter_map(|r| {
+            let ex = r["exdate"].as_str().map(str::trim).filter(|s| s.len() == 8)?;
+            let day = tradoor_core::time::days_from_civil(ex[..4].parse().ok()?, ex[4..6].parse().ok()?, ex[6..].parse().ok()?);
+            let purpose = r["Purpose"].as_str().map(str::trim).filter(|s| !s.is_empty())?.to_string();
+            Some(Action { day, kind: action_kind(&purpose), purpose })
+        })
+        .collect();
+    out.sort_by_key(|a| a.day);
+    out.dedup();
+    out
+}
 const BSE_PDF: &str = "https://www.bseindia.com/xml-data/corpfiling/AttachLive/";
 /// Pages of BSE's answer read at most: fifty filings a page.
 const BSE_PAGES: u32 = 40;
@@ -206,6 +253,8 @@ pub struct Filings {
     recent: RwLock<Vec<Filing>>,
     /// One company's filings asked for, with when.
     companies: Mutex<HashMap<String, (i64, Arc<Vec<Filing>>)>>,
+    /// One scrip's corporate actions asked for, with when.
+    actions: Mutex<HashMap<String, (i64, Arc<Vec<Action>>)>>,
 }
 
 impl Filings {
@@ -219,7 +268,7 @@ impl Filings {
             .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
             .timeout(Duration::from_secs(30))
             .build()?;
-        let me = Arc::new(Self { dir, bse_dir, http, cookies: Mutex::new(None), recent: RwLock::new(Vec::new()), companies: Mutex::new(HashMap::new()) });
+        let me = Arc::new(Self { dir, bse_dir, http, cookies: Mutex::new(None), recent: RwLock::new(Vec::new()), companies: Mutex::new(HashMap::new()), actions: Mutex::new(HashMap::new()) });
         me.load();
         tokio::spawn(me.clone().run());
         Ok(me)
@@ -446,6 +495,40 @@ impl Filings {
         Ok(got)
     }
 
+    /// One BSE scrip's corporate actions by ex-date, from 2018 to a year ahead, kept a day.
+    pub async fn actions_bse(&self, code: &str) -> anyhow::Result<Vec<Action>> {
+        let key = format!("actions:{code}");
+        if let Some((at, l)) = self.actions.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            if now_ms() - at < DAY {
+                return Ok((**l).clone());
+            }
+        }
+        let today = (now_ms() + IST).div_euclid(DAY);
+        let code: String = code.chars().filter(char::is_ascii_digit).collect();
+        let url = format!("{BSE_ACTIONS}?ddlcategorys=E&ddlindustrys=&segment=0&strSearch=D&Fdate=20180101&TDate={}&Purposecode=&scripcode={code}", compact(today + 365));
+        let resp = self
+            .http
+            .get(&url)
+            .header(reqwest::header::ACCEPT, "application/json, text/plain, */*")
+            .header(reqwest::header::ORIGIN, "https://www.bseindia.com")
+            .header(reqwest::header::REFERER, "https://www.bseindia.com/")
+            .send()
+            .await
+            .context("asking BSE's corporate actions")?;
+        let status = resp.status();
+        let body = resp.text().await?;
+        if !status.is_success() {
+            bail!("{status} from BSE's corporate actions");
+        }
+        let got = parse_actions(&serde_json::from_str(&body).with_context(|| format!("BSE's answer is no JSON: {}", body.chars().take(80).collect::<String>()))?);
+        let mut held = self.actions.lock().unwrap_or_else(|e| e.into_inner());
+        if held.len() > 500 {
+            held.clear();
+        }
+        held.insert(key, (now_ms(), Arc::new(got.clone())));
+        Ok(got)
+    }
+
     /// The recent days' filings, newest first: of one category, or all.
     pub fn recent(&self, category: Option<&str>, days: i64, most: usize) -> Vec<Filing> {
         let from = now_ms() - days.clamp(1, RECENT_DAYS) * DAY;
@@ -504,6 +587,13 @@ mod tests {
         assert_eq!(got[1].at, parse_an_dt("12-Dec-2026 10:00:00").unwrap());
         assert_eq!(got[2].category, "board");
         assert_eq!(category_of("Dividend", ""), "dividend");
+        let acts = parse_actions(&serde_json::json!([
+            { "scrip_code": 500209, "short_name": "INFY", "Ex_date": "25 Oct 2023", "Purpose": "Interim Dividend - Rs. - 18.0000", "exdate": "20231025" },
+            { "scrip_code": 500209, "Purpose": "Bonus issue 1:1", "exdate": "20180905" },
+            { "Purpose": "no date" },
+        ]));
+        assert_eq!(acts.iter().map(|a| a.kind).collect::<Vec<_>>(), ["bonus", "dividend"], "oldest first");
+        assert_eq!(acts[1].day, tradoor_core::time::days_from_civil(2023, 10, 25));
         let bse = parse_bse(&serde_json::json!({ "Table": [
             { "NEWSID": "x", "SCRIP_CD": 543287, "SLONGNAME": "Veefin Solutions Ltd", "HEADLINE": "Veefin bags order worth Rs 12 crore", "NEWSSUB": "Announcement under Regulation 30 (LODR)-Bagging/Receiving of Orders/Contracts", "CATEGORYNAME": "Company Update", "SUBCATNAME": "Award of Order / Receipt of Order", "ATTACHMENTNAME": "abc.pdf", "DT_TM": "2026-12-13T11:02:46.533" }
         ], "Table1": [{ "ROWCNT": 1 }] }));
