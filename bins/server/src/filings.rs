@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -123,6 +124,53 @@ pub fn parse(answer: &Value) -> Vec<Filing> {
 }
 
 const BSE_API: &str = "https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGetData/w";
+/// BSE's corporate actions, by ex-date (as BseIndiaApi's `actions` asks them).
+const BSE_ACTIONS: &str = "https://api.bseindia.com/BseIndiaAPI/api/DefaultData/w";
+
+/// A corporate action as BSE lists it: its ex-date and what it is.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Action {
+    /// The ex-date, days since the epoch.
+    pub day: i64,
+    /// BSE's words: "Interim Dividend - Rs. - 18.0000", "Bonus issue 1:1".
+    pub purpose: String,
+    /// `dividend`, `bonus`, `split`, `rights`, `buyback` or `other`.
+    pub kind: &'static str,
+}
+
+pub fn action_kind(purpose: &str) -> &'static str {
+    let p = purpose.to_ascii_lowercase();
+    if p.contains("dividend") {
+        "dividend"
+    } else if p.contains("bonus") {
+        "bonus"
+    } else if p.contains("split") || p.contains("sub-division") || p.contains("subdivision") {
+        "split"
+    } else if p.contains("right") {
+        "rights"
+    } else if p.contains("buy back") || p.contains("buyback") {
+        "buyback"
+    } else {
+        "other"
+    }
+}
+
+/// BSE's corporate actions answer as actions: `exdate` (YYYYMMDD) and `Purpose`.
+pub fn parse_actions(answer: &Value) -> Vec<Action> {
+    let rows = answer.as_array().or_else(|| answer["Table"].as_array()).cloned().unwrap_or_default();
+    let mut out: Vec<Action> = rows
+        .iter()
+        .filter_map(|r| {
+            let ex = r["exdate"].as_str().map(str::trim).filter(|s| s.len() == 8)?;
+            let day = tradoor_core::time::days_from_civil(ex[..4].parse().ok()?, ex[4..6].parse().ok()?, ex[6..].parse().ok()?);
+            let purpose = r["Purpose"].as_str().map(str::trim).filter(|s| !s.is_empty())?.to_string();
+            Some(Action { day, kind: action_kind(&purpose), purpose })
+        })
+        .collect();
+    out.sort_by_key(|a| a.day);
+    out.dedup();
+    out
+}
 const BSE_PDF: &str = "https://www.bseindia.com/xml-data/corpfiling/AttachLive/";
 /// Pages of BSE's answer read at most: fifty filings a page.
 const BSE_PAGES: u32 = 40;
@@ -155,6 +203,18 @@ pub fn parse_bse(answer: &Value) -> Vec<Filing> {
                 subject,
                 text,
             })
+        })
+        .collect()
+}
+
+/// BSE's list of securities as scrips: `SCRIP_CD`, `scrip_id`, `ISIN_NUMBER`, `INDUSTRY`.
+pub fn parse_scrips(answer: &Value) -> Vec<Scrip> {
+    let rows = answer.as_array().or_else(|| answer["Table"].as_array()).cloned().unwrap_or_default();
+    rows.iter()
+        .filter_map(|r| {
+            let s = |k: &str| r[k].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+            let code = s("SCRIP_CD").or_else(|| r["SCRIP_CD"].as_i64().map(|c| c.to_string()))?;
+            Some(Scrip { code, id: s("scrip_id").unwrap_or_default(), isin: s("ISIN_NUMBER").unwrap_or_default(), industry: s("INDUSTRY").unwrap_or_default() })
         })
         .collect()
 }
@@ -206,7 +266,30 @@ pub struct Filings {
     recent: RwLock<Vec<Filing>>,
     /// One company's filings asked for, with when.
     companies: Mutex<HashMap<String, (i64, Arc<Vec<Filing>>)>>,
+    /// One scrip's corporate actions asked for, with when.
+    actions: Mutex<HashMap<String, (i64, Arc<Vec<Action>>)>>,
+    /// Until when NSE is left alone after turning the server away.
+    nse_blocked_until: AtomicI64,
+    /// BSE's active equity scrips: code, ticker, ISIN, industry.
+    bse_scrips: RwLock<Vec<Scrip>>,
 }
+
+/// One of BSE's listed equities, from its list of securities.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Scrip {
+    pub code: String,
+    pub id: String,
+    pub isin: String,
+    pub industry: String,
+}
+
+const BSE_SCRIPS: &str = "https://api.bseindia.com/BseIndiaAPI/api/ListofScripData/w";
+/// BSE's equity groups, each asked for in turn: its list is given a group at a time.
+const BSE_GROUPS: [&str; 16] = ["A", "B", "T", "X", "XT", "Z", "ZP", "M", "MT", "MS", "P", "R", "W", "XD", "F", "IF"];
+/// After NSE turns the server away, it is asked again this much later.
+const NSE_BACK_OFF: i64 = 6 * HOUR;
+/// BSE's list of securities is read again this often.
+const SCRIPS_EVERY: i64 = 7 * DAY;
 
 impl Filings {
     pub fn start(data_dir: &std::path::Path, doh: &Arc<Doh>) -> anyhow::Result<Arc<Self>> {
@@ -219,7 +302,12 @@ impl Filings {
             .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
             .timeout(Duration::from_secs(30))
             .build()?;
-        let me = Arc::new(Self { dir, bse_dir, http, cookies: Mutex::new(None), recent: RwLock::new(Vec::new()), companies: Mutex::new(HashMap::new()) });
+        let me = Arc::new(Self { dir, bse_dir, http, cookies: Mutex::new(None), recent: RwLock::new(Vec::new()), companies: Mutex::new(HashMap::new()), actions: Mutex::new(HashMap::new()), nse_blocked_until: AtomicI64::new(0), bse_scrips: RwLock::new(Vec::new()) });
+        if let Ok(bytes) = std::fs::read(me.scrips_path()) {
+            if let Ok(list) = serde_json::from_slice::<Vec<Scrip>>(&bytes) {
+                *me.bse_scrips.write().unwrap_or_else(|e| e.into_inner()) = list;
+            }
+        }
         me.load();
         tokio::spawn(me.clone().run());
         Ok(me)
@@ -253,6 +341,12 @@ impl Filings {
     async fn run(self: Arc<Self>) {
         let mut backfilled = false;
         loop {
+            let stale = std::fs::metadata(self.scrips_path()).and_then(|m| m.modified()).map_or(true, |t| t.elapsed().map_or(true, |e| e.as_millis() as i64 > SCRIPS_EVERY));
+            if stale || self.bse_scrips.read().unwrap_or_else(|e| e.into_inner()).is_empty() {
+                if let Err(e) = self.fetch_scrips().await {
+                    tracing::warn!(error = format!("{e:#}"), "reading BSE's list of securities");
+                }
+            }
             let now = now_ms() + IST;
             let today = now.div_euclid(DAY);
             let awake = now.rem_euclid(DAY) >= 8 * HOUR;
@@ -328,7 +422,23 @@ impl Filings {
         Ok(c)
     }
 
+    /// Whether NSE may be asked now: not within `NSE_BACK_OFF` of turning the server away.
+    pub fn nse_open(&self) -> bool {
+        now_ms() >= self.nse_blocked_until.load(Ordering::Relaxed)
+    }
+
     async fn ask(&self, query: &str) -> anyhow::Result<Value> {
+        if !self.nse_open() {
+            bail!("NSE turned the server away earlier; it is asked again a few hours on");
+        }
+        let got = self.ask_nse(query).await;
+        if got.is_err() {
+            self.nse_blocked_until.store(now_ms() + NSE_BACK_OFF, Ordering::Relaxed);
+        }
+        got
+    }
+
+    async fn ask_nse(&self, query: &str) -> anyhow::Result<Value> {
         for attempt in 0..2 {
             let cookies = self.cookies().await?;
             let url = format!("{API}{query}");
@@ -446,6 +556,85 @@ impl Filings {
         Ok(got)
     }
 
+    fn scrips_path(&self) -> PathBuf {
+        self.bse_dir.with_file_name("bse-scrips.json")
+    }
+
+    /// BSE's list of active equities, a group at a time, kept as a file.
+    async fn fetch_scrips(&self) -> anyhow::Result<()> {
+        let mut all: Vec<Scrip> = Vec::new();
+        for group in BSE_GROUPS {
+            let url = format!("{BSE_SCRIPS}?Group={group}&Scripcode=&industry=&segment=Equity&status=Active");
+            let resp = self
+                .http
+                .get(&url)
+                .header(reqwest::header::ACCEPT, "application/json, text/plain, */*")
+                .header(reqwest::header::ORIGIN, "https://www.bseindia.com")
+                .header(reqwest::header::REFERER, "https://www.bseindia.com/")
+                .send()
+                .await
+                .context("asking BSE's list of securities")?;
+            if !resp.status().is_success() {
+                bail!("{} from BSE's list of securities", resp.status());
+            }
+            let body: Value = serde_json::from_str(&resp.text().await?).unwrap_or(Value::Null);
+            all.extend(parse_scrips(&body));
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        if all.is_empty() {
+            bail!("BSE's list of securities came back empty");
+        }
+        all.sort_by(|a, b| a.code.cmp(&b.code));
+        all.dedup_by(|a, b| a.code == b.code);
+        let path = self.scrips_path();
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&all)?)?;
+        std::fs::rename(&tmp, &path)?;
+        tracing::info!(scrips = all.len(), "BSE's list of securities read");
+        *self.bse_scrips.write().unwrap_or_else(|e| e.into_inner()) = all;
+        Ok(())
+    }
+
+    /// A company's BSE scrip code, by its ISIN, else its ticker.
+    pub fn bse_code(&self, isin: &str, ticker: &str) -> Option<String> {
+        let list = self.bse_scrips.read().unwrap_or_else(|e| e.into_inner());
+        list.iter().find(|s| !isin.is_empty() && s.isin == isin).or_else(|| list.iter().find(|s| s.id.eq_ignore_ascii_case(ticker))).map(|s| s.code.clone())
+    }
+
+    /// One BSE scrip's corporate actions by ex-date, from 2018 to a year ahead, kept a day.
+    pub async fn actions_bse(&self, code: &str) -> anyhow::Result<Vec<Action>> {
+        let key = format!("actions:{code}");
+        if let Some((at, l)) = self.actions.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            if now_ms() - at < DAY {
+                return Ok((**l).clone());
+            }
+        }
+        let today = (now_ms() + IST).div_euclid(DAY);
+        let code: String = code.chars().filter(char::is_ascii_digit).collect();
+        let url = format!("{BSE_ACTIONS}?ddlcategorys=E&ddlindustrys=&segment=0&strSearch=D&Fdate=20180101&TDate={}&Purposecode=&scripcode={code}", compact(today + 365));
+        let resp = self
+            .http
+            .get(&url)
+            .header(reqwest::header::ACCEPT, "application/json, text/plain, */*")
+            .header(reqwest::header::ORIGIN, "https://www.bseindia.com")
+            .header(reqwest::header::REFERER, "https://www.bseindia.com/")
+            .send()
+            .await
+            .context("asking BSE's corporate actions")?;
+        let status = resp.status();
+        let body = resp.text().await?;
+        if !status.is_success() {
+            bail!("{status} from BSE's corporate actions");
+        }
+        let got = parse_actions(&serde_json::from_str(&body).with_context(|| format!("BSE's answer is no JSON: {}", body.chars().take(80).collect::<String>()))?);
+        let mut held = self.actions.lock().unwrap_or_else(|e| e.into_inner());
+        if held.len() > 500 {
+            held.clear();
+        }
+        held.insert(key, (now_ms(), Arc::new(got.clone())));
+        Ok(got)
+    }
+
     /// The recent days' filings, newest first: of one category, or all.
     pub fn recent(&self, category: Option<&str>, days: i64, most: usize) -> Vec<Filing> {
         let from = now_ms() - days.clamp(1, RECENT_DAYS) * DAY;
@@ -504,6 +693,15 @@ mod tests {
         assert_eq!(got[1].at, parse_an_dt("12-Dec-2026 10:00:00").unwrap());
         assert_eq!(got[2].category, "board");
         assert_eq!(category_of("Dividend", ""), "dividend");
+        let scrips = parse_scrips(&serde_json::json!([{ "SCRIP_CD": "500002", "Scrip_Name": "ABB India", "ISIN_NUMBER": "INE117A01022", "INDUSTRY": "Heavy Electrical Equipment", "scrip_id": "ABB" }]));
+        assert_eq!(scrips, [Scrip { code: "500002".into(), id: "ABB".into(), isin: "INE117A01022".into(), industry: "Heavy Electrical Equipment".into() }]);
+        let acts = parse_actions(&serde_json::json!([
+            { "scrip_code": 500209, "short_name": "INFY", "Ex_date": "25 Oct 2023", "Purpose": "Interim Dividend - Rs. - 18.0000", "exdate": "20231025" },
+            { "scrip_code": 500209, "Purpose": "Bonus issue 1:1", "exdate": "20180905" },
+            { "Purpose": "no date" },
+        ]));
+        assert_eq!(acts.iter().map(|a| a.kind).collect::<Vec<_>>(), ["bonus", "dividend"], "oldest first");
+        assert_eq!(acts[1].day, tradoor_core::time::days_from_civil(2023, 10, 25));
         let bse = parse_bse(&serde_json::json!({ "Table": [
             { "NEWSID": "x", "SCRIP_CD": 543287, "SLONGNAME": "Veefin Solutions Ltd", "HEADLINE": "Veefin bags order worth Rs 12 crore", "NEWSSUB": "Announcement under Regulation 30 (LODR)-Bagging/Receiving of Orders/Contracts", "CATEGORYNAME": "Company Update", "SUBCATNAME": "Award of Order / Receipt of Order", "ATTACHMENTNAME": "abc.pdf", "DT_TM": "2026-12-13T11:02:46.533" }
         ], "Table1": [{ "ROWCNT": 1 }] }));

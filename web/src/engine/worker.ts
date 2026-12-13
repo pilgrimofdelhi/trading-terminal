@@ -3,6 +3,7 @@
  * canvases. The page sends input and settings; this sends back only what the
  * page shows in the DOM — legend, cursor, events and status.
  */
+import { deliveryDrawing } from '../lib/stock-info';
 import init, { ChartEngine, LiveFeedEngine, bar_start, decode_partition, fold_candles, indicator_values, profile_spec, study_catalog, timeframe_info } from '../wasm/pkg/tradoor_wasm.js';
 import wasmUrl from '../wasm/pkg/tradoor_wasm_bg.wasm?url';
 import secondsUrl from './seconds.ts?worker&url';
@@ -357,6 +358,8 @@ class Slot {
   private watching = false;
   /** The formula ids its drawing goes under now. */
   private strategyIds: string[] = [];
+  /** The Delivery pane's days (lib/stock-info), empty when none. */
+  private deliveryRows: [number, number][] = [];
   private readonly openInterest = new OpenInterestFeed((steps) => {
     this.engine.set_open_interest(steps.time, steps.open, steps.high, steps.low, steps.close);
     this.metaDirty = true;
@@ -499,7 +502,7 @@ class Slot {
   }
 
   private keepFormulas(): void {
-    this.engine.keep_formulas([...this.formulas.map((f) => f.id), ...this.strategyIds].join(','));
+    this.engine.keep_formulas([...this.formulas.map((f) => f.id), ...this.strategyIds, ...(this.deliveryRows.length ? ['delivery'] : [])].join(','));
   }
 
   /** The chart's closed bars to the page, now and as they change, while its strategy tester runs. */
@@ -520,6 +523,19 @@ class Slot {
     this.strategyIds = [...(own ? ['bt'] : []), ...(trades ? ['bt-trades'] : [])];
     this.keepFormulas();
     this.metaDirty = true;
+  }
+
+  /** The Delivery pane: the stock's days lined up with the bars held, drawn as a formula of its own. */
+  setDelivery(rows: [number, number][]): void {
+    this.deliveryRows = rows;
+    this.runFormulas();
+  }
+
+  private drawDelivery(): void {
+    const k = this.formulaBars;
+    if (!this.deliveryRows.length || !k) return;
+    const d = deliveryDrawing(k.time, this.deliveryRows, info(this.timeframe).barMs);
+    this.engine.set_formula('delivery', 'Delivery %', d.meta, d.values, false);
   }
 
   /** At least `bars` closed bars held, for a backtest over a longer stretch: read behind those held, the view kept. */
@@ -548,6 +564,7 @@ class Slot {
     clearTimeout(this.formulaTimer);
     this.formulaTimer = undefined;
     this.keepFormulas();
+    this.drawDelivery();
     const closed = this.formulaBars;
     const run = this.running();
     if (run.length === 0 || !closed) {
@@ -1873,6 +1890,9 @@ function handle(msg: ToWorker): void {
       break;
     case 'events':
       slot.engine.set_events(Float64Array.from(msg.marks.flatMap((m) => [m.at, m.kind])));
+      break;
+    case 'delivery':
+      slot.setDelivery(msg.rows);
       break;
     case 'flow':
       slot.engine.set_flow(Float64Array.from(msg.marks.flatMap((m) => [m.at, m.price, m.usd])));

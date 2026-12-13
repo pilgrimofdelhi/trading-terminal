@@ -1,0 +1,38 @@
+theme,industries,symbols
+Defence,"Aerospace & Defense;Ship Building & Allied Services",BEL HAL BDL MAZDOCK COCHINSHIP GRSE BEML MIDHANI DATAPATTNS ZENTEC ASTRAMICRO PARAS MTARTECH APOLLO SOLARINDS AVANTEL DCXINDIA IDEAFORGE KRISHNADEF HBLENGINE
+Railways,Railway Wagons,RVNL IRCON RAILTEL IRFC IRCTC RITES CONCOR TITAGARH JWL TEXRAIL BEML KERNEX HBLENGINE RKFORGE
+Renewables,,WAAREEENER WAAREERTL PREMIERENE SUZLON INOXWIND INOXGREEN KPIGREEN KPEL ADANIGREEN NTPCGREEN IREDA BORORENEW WEBELSOLAR SWSOLAR ORIANAPOWER ACMESOLAR SJVN NHPC TATAPOWER JSWENERGY GENUSPOWER INSOLATION ALPEXSOLAR
+PSU,Public Sector Bank,SBIN BANKBARODA PNB CANBK UNIONBANK INDIANB BANKINDIA CENTRALBK IOB UCOBANK MAHABANK PSB NTPC POWERGRID COALINDIA ONGC IOC BPCL HINDPETRO GAIL OIL BEL HAL BDL MAZDOCK COCHINSHIP GRSE BEML MIDHANI NMDC SAIL NATIONALUM HINDCOPPER NLCINDIA NHPC SJVN IRFC IRCTC RVNL IRCON RAILTEL RITES CONCOR LICI GICRE NIACL PFC RECLTD IREDA HUDCO NBCC ENGINERSIN BHEL MOIL KIOCL MMTC ITI MTNL SCI RCF NFL FACT NMDCSTEEL BALMLAWRIE MRPL CHENNPETRO HINDZINC NTPCGREEN GMDCLTD GSFC GNFC
+PSU Banks,Public Sector Bank,
+Banks,"Private Sector Bank;Public Sector Bank;Other Bank",
+NBFC & Lenders,"Non Banking Financial Company (NBFC);Housing Finance Company;Microfinance Institutions;Financial Institution",
+Insurance,"Life Insurance;General Insurance;Insurance Distributors",
+Capital Markets,"Stockbroking & Allied;Depositories, Clearing Houses and Other Intermediaries;Exchange and Data Platform;Asset Management Company;Other Capital Market related Services;Financial Products Distributor;Ratings",BSE MCX CDSL NSDL CAMSERV KFINTECH ANGELONE MOTILALOFS IIFLCAPS NUVAMA HDFCAMC NAM-INDIA UTIAMC ABSLAMC 360ONE
+Fintech & New-age Internet,"Financial Technology (Fintech);E-Retail/ E-Commerce;Internet & Catalogue Retail;Web based media and service;E-Learning",ETERNAL SWIGGY NYKAA PAYTM POLICYBZR NAUKRI DELHIVERY
+IT & Tech Services,"Computers - Software & Consulting;IT Enabled Services;Business Process Outsourcing (BPO)/ Knowledge Process Outsourcing (KPO);Software Products;Data Processing Services",
+EMS & Electronics,"Consumer Electronics;Computers Hardware & Equipments",KAYNES DIXON SYRMA AVALON CYIENTDLM AMBER PGEL ELIN DCXINDIA CENTUM APOLLO SFL
+Electrification & Power T&D,"Heavy Electrical Equipment;Other Electrical Equipment;Cables - Electricals;Power - Transmission",
+Power Utilities,"Power Generation;Integrated Power Utilities;Power Distribution;Power Trading",
+Capital Goods & Engineering,"Industrial Products;Other Industrial Products;Compressors, Pumps & Diesel Engines;Abrasives & Bearings;Castings & Forgings;Heavy Electrical Equipment;Construction Vehicles",
+Infrastructure,"Civil Construction;Road AssetsToll, Annuity, Hybrid-Annuity;Dredging;Port & Port services;Airport & Airport services",
+Housing & Building Materials,"Cement & Cement Products;Ceramics;Sanitary Ware;Paints;Plywood Boards/ Laminates;Granites & Marbles;Other Construction Materials;Furniture, Home Furnishing;Housing Finance Company",
+Real Estate,"Residential, Commercial Projects;Real Estate Investment Trusts (REITs);Real Estate related services",
+Shipbuilding & Maritime,"Ship Building & Allied Services;Shipping;Port & Port services;Dredging;Offshore Support Solution Drilling",
+Logistics,"Logistics Solution Provider;Road Transport;Transport Related Services;Food Storage Facilities",
+Travel & Hospitality,"Hotels & Resorts;Tour, Travel Related Services;Airline;Airport & Airport services;Amusement Parks/ Other Recreation;Restaurants",
+Autos & Auto Components,"2/3 Wheelers;Passenger Cars & Utility Vehicles;Commercial Vehicles;Tractors;Auto Components & Equipments;Tyres & Rubber Products;Auto Dealer;Cycles",
+EV & Batteries,,OLAELEC ATHERENERG EXIDEIND ARE&M TATAPOWER GREAVESCOT OLECTRA JBMA HBLENGINE SONACOMS UNOMINDA
+Pharma & Healthcare,"Pharmaceuticals;Biotechnology;Hospital;Healthcare Service Provider;Medical Equipment & Supplies;Healthcare Research, Analytics & Technology;Pharmacy Retail",
+Hospitals & Diagnostics,"Hospital;Healthcare Service Provider",
+FMCG & Staples,"Diversified FMCG;Personal Care;Household Products;Packaged Foods;Dairy Products;Tea & Coffee;Edible Oil;Other Food Products;Cigarettes & Tobacco Products;Other Beverages",
+Consumer Discretionary & Retail,"Diversified Retail;Speciality Retail;E-Retail/ E-Commerce;Footwear;Garments & Apparels;Gems, Jewellery And Watches;Household Appliances;Consumer Electronics;Leisure Products;Restaurants",
+Alcohol & Beverages,"Breweries & Distilleries;Other Beverages",
+Sugar & Ethanol,Sugar,
+Agri & Rural,"Fertilizers;Pesticides & Agrochemicals;Tractors;Animal Feed;Other Agricultural Products;Seafood",
+Chemicals,"Specialty Chemicals;Commodity Chemicals;Dyes And Pigments;Carbon Black;Industrial Gases;Explosives;Petrochemicals",
+Metals & Mining,"Iron & Steel;Iron & Steel Products;Aluminium;Copper;Zinc;Diversified Metals;Ferro & Silica Manganese;Sponge Iron;Pig Iron;Industrial Minerals;Precious Metals;Coal",
+Oil & Gas,"Refineries & Marketing;Oil Exploration & Production;Gas Transmission/Marketing;LPG/CNG/PNG/LNG Supplier;Lubricants;Oil Equipment & Services;Oil Storage & Transportation",
+Media & Entertainment,"TV Broadcasting & Software Production;Film Production, Distribution & Exhibition;Digital Entertainment;Electronic Media;Print Media;Media & Entertainment;Advertising & Media Agencies",
+Telecom,"Telecom - Cellular & Fixed line services;Telecom - Infrastructure;Telecom - Equipment & Accessories;Other Telecom Services",
+Textiles,"Garments & Apparels;Other Textile Products;Jute & Jute Products;Trading - Textile Products",
+Water & Waste,"Water Supply & Management;Waste Management",

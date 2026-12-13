@@ -18,21 +18,7 @@ import type { HoldingsPanelState } from '../workspace/model';
 import { marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { tl } from '../lib/i18n';
 import { screensOf } from './ScreenerPanel';
-
-const FRESH_MS = 10 * 60_000;
-let heldHealth: { at: number; answer: Promise<Map<string, Health>> } | null = null;
-
-function healthOf(): Promise<Map<string, Health>> {
-  if (heldHealth && Date.now() - heldHealth.at < FRESH_MS) return heldHealth.answer;
-  const answer = fetch('/api/stock-health?exchange=nse').then(async (res) => {
-    const body = (await res.json()) as { stocks?: Health[]; error?: string };
-    if (!res.ok || !body.stocks) throw new Error(body.error || `the server answered ${res.status}`);
-    return new Map(body.stocks.map((h) => [h.market, h]));
-  });
-  heldHealth = { at: Date.now(), answer };
-  answer.catch(() => (heldHealth = null));
-  return answer;
-}
+import { forgetHealth, healthOf } from '../lib/stock-info';
 
 /** NIFTY 50's daily closes, for its returns beside the holdings'. */
 async function niftyCloses(): Promise<number[]> {
@@ -68,7 +54,7 @@ type SortKey = 'weight' | 'pnlPct' | 'day' | 'rs' | 'offHigh' | 'risk';
 export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
   const [list, setList] = createSignal<Holding[]>(loadHoldings());
   const [tick, setTick] = createSignal(0);
-  const [health] = createResource(tick, () => healthOf());
+  const [health] = createResource(tick, () => healthOf('nse'));
   const [nifty] = createResource(tick, () => niftyCloses().catch(() => []));
   const [hits] = createResource(tick, () => screenHits());
   const [sort, setSort] = createSignal<SortKey>('weight');
@@ -99,6 +85,12 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
     return out.sort((a, b) => val(b) - val(a));
   });
   const sum = createMemo(() => summarise(rows()));
+  /** The holdings' worth by sector, in percent, largest first; unknown last. */
+  const bySector = createMemo(() => {
+    const out = new Map<string, number>();
+    for (const r of rows()) if (r.weight > 0) out.set(r.health?.sector ?? 'Unclassified', (out.get(r.health?.sector ?? 'Unclassified') ?? 0) + r.weight);
+    return [...out].sort((a, b) => (a[0] === 'Unclassified' ? 1 : b[0] === 'Unclassified' ? -1 : b[1] - a[1]));
+  });
   const bench = createMemo(() => returnsOf(nifty.error ? [] : (nifty() ?? [])));
 
   const importFile = async (f: File | undefined) => {
@@ -192,7 +184,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
         </select>
         <span class="spacer" />
         <span class="sc-asof" data-tip="Your holdings are kept in this browser only; the server is never sent them">{tl('In this browser only')}</span>
-        <button class="iconbtn" data-tip="Ask the server again" aria-label={tl('Refresh')} onClick={() => ((heldHealth = null), setTick((n) => n + 1))}>
+        <button class="iconbtn" data-tip="Ask the server again" aria-label={tl('Refresh')} onClick={() => (forgetHealth(), setTick((n) => n + 1))}>
           <Icon name="reset" size={13} />
         </button>
         <Show when={list().length && props.panel.view === 'holdings'}>
@@ -281,6 +273,17 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
             {(r, i) => <span style={{ width: `${r.weight}%`, background: `hsl(${(i() * 47) % 360} 55% 52%)` }} data-tip={`${symbolOf(r.market)} · ${r.weight.toFixed(1)}%`} />}
           </For>
         </div>
+        <Show when={bySector().length}>
+          <div class="hd-sectors" data-tip="What the holdings are worth by sector (assets/sectors), largest first">
+            <For each={bySector()}>
+              {([sector, weight]) => (
+                <span class="hd-sector">
+                  {sector} <b class="num">{weight.toFixed(0)}%</b>
+                </span>
+              )}
+            </For>
+          </div>
+        </Show>
         <div class="sc-list">
           <div class="hd-head">
             <span>{tl('Stock')}</span>
@@ -297,7 +300,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           </div>
           <For each={rows()}>
             {(r) => (
-              <div class="hd-row" classList={{ active: marketOf(props.panel) === r.market, flagged: r.flags.length > 0 }} onClick={() => open(r.market)} data-tip={[`${r.holding.instrument}: ${r.holding.qty} at ₹${r.holding.avg.toFixed(2)}${r.health ? `, now ₹${r.health.close.toFixed(2)}` : ''}`, ...r.flags].join(' · ')}>
+              <div class="hd-row" classList={{ active: marketOf(props.panel) === r.market, flagged: r.flags.length > 0 }} onClick={() => open(r.market)} data-tip={[`${r.holding.instrument}: ${r.holding.qty} at ₹${r.holding.avg.toFixed(2)}${r.health ? `, now ₹${r.health.close.toFixed(2)}` : ''}`, ...(r.health?.sector ? [`${r.health.sector}${r.health.industry ? ` · ${r.health.industry}` : ''}${r.health.themes?.length ? ` · ${r.health.themes.join(', ')}` : ''}`] : []), ...(r.health?.delivery != null ? [`delivery ${r.health.delivery.toFixed(0)}% (20-day average ${r.health.delivery_avg?.toFixed(0) ?? '–'}%)`] : []), ...r.flags].join(' · ')}>
                 <span class="sym">
                   <MarketLogo market={r.market} size={13} />
                   <span class="name">{symbolOf(r.market)}</span>

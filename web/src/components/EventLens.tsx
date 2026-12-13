@@ -15,7 +15,7 @@ export interface StockEvent {
   exchange?: string;
 }
 
-const NAME: Record<string, string> = { split: 'Split / bonus', order: 'Order', results: 'Results', board: 'Board meeting', dividend: 'Dividend', bonus: 'Bonus / split announced' };
+const NAME: Record<string, string> = { split: 'Split / bonus / rights', order: 'Order', results: 'Results', board: 'Board meeting', dividend: 'Dividend', bonus: 'Bonus / split announced' };
 
 export default function EventLens(props: { event: StockEvent; x: number; y: number; box: HTMLDivElement }) {
   const e = () => props.event;

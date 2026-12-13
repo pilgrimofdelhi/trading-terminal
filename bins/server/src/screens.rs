@@ -78,6 +78,9 @@ pub struct Hit {
     pub rs: Option<u8>,
     /// What the screen measured: "RSI 27.4", "pivot 1,234.50".
     pub note: String,
+    /// The stock's sector, for the page to filter by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sector: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -95,6 +98,9 @@ pub struct Listed<'a> {
     pub ticker: String,
     pub name: Option<String>,
     pub bars: &'a [Bar],
+    /// Its delivery by day, oldest first, where NSE's delivery files have it:
+    /// the day, the delivered share of what traded (percent), and the shares delivered.
+    pub delivery: Vec<(i64, f64, f64)>,
 }
 
 /// Every stock's last bars, kept as the days go by, and the breadth counted from them.
@@ -287,6 +293,7 @@ struct Ctx<'a> {
     rs: Option<u8>,
     /// NIFTY 50's close by day, where the server has it.
     bench: Option<&'a HashMap<i64, f64>>,
+    delivery: &'a [(i64, f64, f64)],
 }
 
 impl Ctx<'_> {
@@ -317,6 +324,19 @@ impl Ctx<'_> {
         let (l, p) = (self.last(), self.prev());
         l.high <= p.high && l.low >= p.low
     }
+    /// The last day's delivery, if it is the last bar's: percent and shares.
+    fn delivered(&self) -> Option<(f64, f64)> {
+        let &(day, pct, qty) = self.delivery.last()?;
+        (day == self.last().day).then_some((pct, qty))
+    }
+
+    /// The average shares delivered over the `n` days before the last that have them.
+    fn delivered_avg(&self, n: usize) -> Option<f64> {
+        let before = &self.delivery[..self.delivery.len().checked_sub(1)?];
+        let part = &before[before.len().saturating_sub(n)..];
+        (part.len() * 2 >= n).then(|| part.iter().map(|d| d.2).sum::<f64>() / part.len() as f64)
+    }
+
     /// The stock's RS line against NIFTY 50 (its close over NIFTY's), on the days both have, oldest first.
     fn rs_line(&self) -> Option<Vec<f64>> {
         let bench = self.bench?;
@@ -439,6 +459,16 @@ const RULES: &[(&str, &str, &str, &str, Rule)] = &[
         let off = (c.last().close / high - 1.0) * 100.0;
         (line[n - 1] > top && off < -5.0).then(|| (off, format!("price {off:.0}% under its high")))
     }),
+    ("high-delivery-up", "Delivery", "High delivery, price up", "60% or more of the day's volume taken as delivery, up 2% or more, on at least 1.5 times the 50-day average volume: buyers taking the shares home.", |c| {
+        let (pct, _) = c.delivered()?;
+        let r = c.vol_ratio(50)?;
+        (pct >= 60.0 && c.change() >= 2.0 && r >= 1.5).then(|| (pct, format!("{pct:.0}% delivered, {r:.1}× volume")))
+    }),
+    ("delivery-spike", "Delivery", "Delivery spike", "Shares delivered at least 3 times their average of the 20 days before, on an up day.", |c| {
+        let (pct, qty) = c.delivered()?;
+        let ratio = qty / c.delivered_avg(20).filter(|a| *a > 0.0)?;
+        (ratio >= 3.0 && c.change() > 0.0).then(|| (ratio, format!("{ratio:.1}× delivery, {pct:.0}% delivered")))
+    }),
     ("vol-spike", "Classic", "Volume spike", "Volume at least twice its 20-day average.", |c| {
         let r = c.vol_ratio(20)?;
         (r >= 2.0).then(|| (r, format!("{r:.1}× volume")))
@@ -533,6 +563,16 @@ pub struct Health {
     /// Minervini's trend template, the RS rating aside.
     pub template: bool,
     pub vol_ratio: Option<f64>,
+    /// The last day's delivered share of the volume, in percent, and its 20-day average.
+    pub delivery: Option<f64>,
+    pub delivery_avg: Option<f64>,
+    /// The average daily range over 20 days, (high / low − 1) in percent.
+    pub adr: Option<f64>,
+    /// NSE's price band (circuit limit) for the next day: "2", "5", "10", "20" or "No Band"; set where the stocks are built.
+    pub band: Option<String>,
+    /// Its industry, sector and themes (sectors.rs), set where the stocks are built.
+    #[serde(flatten)]
+    pub class: crate::sectors::Class,
 }
 
 /// Every stock's health (see `Health`).
@@ -550,7 +590,7 @@ pub fn health(stocks: &[Listed<'_>]) -> Vec<Health> {
             let atr = (n > 15).then(|| {
                 b[n - 15..].windows(2).map(|w| (w[1].high - w[1].low).max((w[1].high - w[0].close).abs()).max((w[1].low - w[0].close).abs())).sum::<f64>() / 14.0
             });
-            let ctx = Ctx { s: b, rs: None, bench: None };
+            let ctx = Ctx { s: b, rs: None, bench: None, delivery: &s.delivery };
             Health {
                 market: s.market.clone(),
                 close: c,
@@ -568,6 +608,14 @@ pub fn health(stocks: &[Listed<'_>]) -> Vec<Health> {
                 rs: rs_score(b).filter(|_| !scores.is_empty()).map(|v| rate(&scores, v)),
                 template: trend_template(b),
                 vol_ratio: if n > 2 { ctx.vol_ratio(50.min(n - 1)) } else { None },
+                class: crate::sectors::Class::default(),
+                adr: (n >= 20).then(|| b[n - 20..].iter().filter(|x| x.low > 0.0).map(|x| (x.high / x.low - 1.0) * 100.0).sum::<f64>() / 20.0),
+                band: None,
+                delivery: ctx.delivered().map(|d| d.0),
+                delivery_avg: {
+                    let part = &s.delivery[s.delivery.len().saturating_sub(20)..];
+                    (!part.is_empty()).then(|| part.iter().map(|d| d.1).sum::<f64>() / part.len() as f64)
+                },
             }
         })
         .collect()
@@ -587,7 +635,7 @@ pub fn run(stocks: &[Listed<'_>], bench: Option<&HashMap<i64, f64>>) -> Vec<Scre
                 .iter()
                 .enumerate()
                 .filter_map(|(i, s)| {
-                    let c = Ctx { s: s.bars, rs: rs.get(&i).copied(), bench };
+                    let c = Ctx { s: s.bars, rs: rs.get(&i).copied(), bench, delivery: &s.delivery };
                     let (key, note) = rule(&c)?;
                     let last = c.last();
                     Some((
@@ -602,6 +650,7 @@ pub fn run(stocks: &[Listed<'_>], bench: Option<&HashMap<i64, f64>>) -> Vec<Scre
                             vol_ratio: c.vol_ratio(50).unwrap_or(0.0),
                             rs: c.rs,
                             note,
+                            sector: crate::sectors::Map::get().class_of(&s.ticker).sector,
                         },
                     ))
                 })
@@ -623,7 +672,7 @@ mod tests {
     }
 
     fn listed(bars: &[Bar]) -> Listed<'_> {
-        Listed { market: "index:TEST_NS".into(), ticker: "TEST".into(), name: None, bars }
+        Listed { market: "index:TEST_NS".into(), ticker: "TEST".into(), name: None, bars, delivery: Vec::new() }
     }
 
     fn hit(screens: &[Screen], id: &str) -> bool {
@@ -704,6 +753,20 @@ mod tests {
         assert!(h[0].template && !h[1].template);
         assert!(h[0].ret1y.unwrap() > 100.0 && h[0].rising200 == Some(true));
         assert!((h[1].atr.unwrap() - 2.0).abs() < 1e-9, "a 2-point range a day");
+    }
+
+    #[test]
+    fn delivery_screens_read_the_last_day() {
+        let mut closes = vec![100.0; 60];
+        closes.push(103.0);
+        let mut b = bars(&closes, 200_000.0);
+        let n = b.len();
+        b[n - 1].volume = 400_000.0;
+        let mut l = listed(&b);
+        l.delivery = (0..n as i64).map(|d| (d, if d == n as i64 - 1 { 70.0 } else { 30.0 }, if d == n as i64 - 1 { 280_000.0 } else { 60_000.0 })).collect();
+        let screens = run(&[l], None);
+        assert!(hit(&screens, "high-delivery-up"), "70% delivered, up 3% on 2× volume");
+        assert!(hit(&screens, "delivery-spike"), "4.7× the shares delivered");
     }
 
     #[test]

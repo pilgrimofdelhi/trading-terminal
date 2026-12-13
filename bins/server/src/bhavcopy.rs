@@ -121,6 +121,10 @@ const RETRY: Duration = Duration::from_secs(15 * 60);
 const PASS_EVERY: Duration = Duration::from_secs(10 * 60);
 /// New days fetched before the stocks are rebuilt mid-pass, so a long first backfill shows as it goes.
 const REBUILD_EVERY: usize = 250;
+/// NSE's delivery files kept: the last year of trading days.
+const DELIVERY_DAYS: usize = 260;
+/// Days of delivery the screens read.
+const DELIVERY_SCREENED: usize = 40;
 /// A stock not traded in this many days of the newest file is left out of the search.
 const LISTED_WITHIN: i64 = 14;
 /// A symbol seen again within this many days with a new ISIN is the same stock (a split).
@@ -177,10 +181,87 @@ struct Listing {
     /// waiting for the next day's file.
     #[serde(default)]
     built_with: u32,
+    /// Each sector's and theme's index, built with NSE's stocks.
+    #[serde(default)]
+    groups: Vec<GroupRef>,
+}
+
+/// A sector's or theme's index as the search lists it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+struct GroupRef {
+    /// `SEC_CAPITAL_GOODS_SX`, `TH_DEFENCE_SX`.
+    symbol: String,
+    name: String,
+    /// `sector` or `theme`.
+    kind: String,
+}
+
+/// A sector's or theme's index symbol: `SEC_CAPITAL_GOODS_SX`, `TH_SHIPBUILDING_MARITIME_SX`.
+pub fn group_symbol(kind: &str, name: &str) -> String {
+    let mut s = String::new();
+    for c in name.to_ascii_uppercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            s.push(c);
+        } else if !s.ends_with('_') {
+            s.push('_');
+        }
+    }
+    format!("{}_{}_SX", if kind == "sector" { "SEC" } else { "TH" }, s.trim_matches('_'))
+}
+
+/// Each sector's and theme's equal-weight index, a day at a time: each stock's
+/// move from its last close at the open, high, low and close, averaged over the
+/// group's stocks that traded (a move past 25% is taken as 25%, a bad print not
+/// to swing it), compounded from 1,000. A group of fewer than three stocks that day keeps its level.
+#[derive(Default)]
+struct GroupIndices {
+    member: HashMap<usize, Vec<String>>,
+    names: HashMap<String, (String, &'static str)>,
+    last: HashMap<usize, f64>,
+    level: HashMap<String, f64>,
+    year: HashMap<String, Vec<(i64, [f64; 4], f64)>>,
+}
+
+impl GroupIndices {
+    fn add_day(&mut self, day: i64, bars: &[(usize, screens::Bar)]) {
+        if self.member.is_empty() {
+            return;
+        }
+        let mut sums: HashMap<&str, ([f64; 4], u32)> = HashMap::new();
+        for (key, bar) in bars {
+            let Some(groups) = self.member.get(key) else { continue };
+            if let Some(&prev) = self.last.get(key).filter(|p| **p > 0.0) {
+                let mv = |v: f64| (v / prev - 1.0).clamp(-0.25, 0.25);
+                let moves = [mv(bar.open), mv(bar.high), mv(bar.low), mv(bar.close)];
+                for g in groups {
+                    let e = sums.entry(g.as_str()).or_insert(([0.0; 4], 0));
+                    for i in 0..4 {
+                        e.0[i] += moves[i];
+                    }
+                    e.1 += 1;
+                }
+            }
+            self.last.insert(*key, bar.close);
+        }
+        for (g, (sum, n)) in sums {
+            if n < 3 {
+                continue;
+            }
+            let level = *self.level.get(g).unwrap_or(&1000.0);
+            let [o, h, l, c] = sum.map(|v| level * (1.0 + v / f64::from(n)));
+            self.level.insert(g.to_string(), c);
+            self.year.entry(g.to_string()).or_default().push((day * DAY, [o, h.max(o).max(c), l.min(o).min(c), c], f64::from(n)));
+        }
+    }
+
+    /// The year's bars of each index, taken.
+    fn take_year(&mut self) -> HashMap<String, Vec<(i64, [f64; 4], f64)>> {
+        std::mem::take(&mut self.year)
+    }
 }
 
 /// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 5;
+const BUILT_WITH: u32 = 10;
 
 /// What other parts of the server read of a listed stock.
 pub struct StockRef {
@@ -197,6 +278,9 @@ struct Analysis {
     screens: Option<axum::body::Bytes>,
     breadth: Option<axum::body::Bytes>,
     health: Option<axum::body::Bytes>,
+    sectors: Option<axum::body::Bytes>,
+    /// Each NSE ticker's delivered share of its volume by day, oldest first: the chart's delivery pane.
+    delivery: Arc<HashMap<String, Vec<(i64, f64)>>>,
 }
 
 pub struct Bhavcopy {
@@ -219,8 +303,12 @@ impl Bhavcopy {
         std::fs::create_dir_all(&raw)?;
         let listing = std::fs::read(raw.join("stocks.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
-        let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json") });
-        Ok(Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), generation: AtomicU64::new(0) })
+        let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json"), sectors: read("sectors.json"), delivery: Arc::default() });
+        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), generation: AtomicU64::new(0) };
+        // The delivery kept, for the chart's pane, before the first rebuild.
+        let year = me.delivery_by_ticker(DELIVERY_DAYS);
+        me.analysis.write().unwrap_or_else(|e| e.into_inner()).delivery = Arc::new(year.into_iter().map(|(t, d)| (t, d.into_iter().map(|(day, pct, _)| (day, pct)).collect())).collect());
+        Ok(me)
     }
 
     pub fn start(self: &Arc<Self>, doh: &Arc<Doh>) -> anyhow::Result<()> {
@@ -281,11 +369,22 @@ impl Bhavcopy {
             }
             tokio::time::sleep(PAUSE).await;
         }
+        // NSE's delivery files, the last year of the days kept: a new one rebuilds the screens.
+        if self.exch == Exch::Nse && result.is_ok() {
+            match self.fetch_delivery(http, now).await {
+                Ok(n) => fresh += n,
+                Err(e) => tracing::warn!(error = format!("{e:#}"), "reading NSE's delivery files"),
+            }
+            match self.fetch_bands(http).await {
+                Ok(n) => fresh += n,
+                Err(e) => tracing::warn!(error = format!("{e:#}"), "reading NSE's price bands"),
+            }
+        }
         let stale = {
             let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
             let analysed = !self.exch.has_screens() || {
                 let a = self.analysis.read().unwrap_or_else(|e| e.into_inner());
-                a.screens.is_some() && a.health.is_some()
+                a.screens.is_some() && a.health.is_some() && a.sectors.is_some()
             };
             self.kept_days().len() != listing.days || listing.built_with != BUILT_WITH || !analysed
         };
@@ -335,6 +434,107 @@ impl Bhavcopy {
             writeln!(f, "{}", compact(day))?;
         }
         Ok(false)
+    }
+
+    fn delivery_path(&self, day: i64) -> PathBuf {
+        let (y, _, _) = civil_from_days(day);
+        self.raw.with_file_name("nse-delivery").join(y.to_string()).join(format!("{}.csv", compact(day)))
+    }
+
+    /// The delivery files of the last `DELIVERY_DAYS` days kept that are not yet: how many came.
+    async fn fetch_delivery(&self, http: &reqwest::Client, now: i64) -> anyhow::Result<usize> {
+        let missing_list = self.raw.with_file_name("nse-delivery").join("missing.txt");
+        let missing: HashSet<i64> = std::fs::read_to_string(&missing_list).unwrap_or_default().lines().filter_map(|l| parse_compact(l.trim())).collect();
+        let days = self.kept_days();
+        let mut fresh = 0;
+        for &day in days.iter().rev().take(DELIVERY_DAYS) {
+            if missing.contains(&day) || self.delivery_path(day).is_file() {
+                continue;
+            }
+            let (y, m, d) = civil_from_days(day);
+            let url = format!("https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{d:02}{m:02}{y:04}.csv");
+            let resp = http.get(&url).send().await.with_context(|| format!("asking {url}"))?;
+            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                if now - day * DAY > MISSING_AFTER {
+                    use std::io::Write;
+                    std::fs::create_dir_all(missing_list.parent().expect("a folder"))?;
+                    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&missing_list)?;
+                    writeln!(f, "{}", compact(day))?;
+                }
+                continue;
+            }
+            if !resp.status().is_success() {
+                bail!("{} from {url}", resp.status());
+            }
+            let text = resp.text().await?;
+            if parse_delivery(&text).is_empty() {
+                bail!("no delivery rows in {url}");
+            }
+            let path = self.delivery_path(day);
+            std::fs::create_dir_all(path.parent().expect("a day's file has a folder"))?;
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, text)?;
+            std::fs::rename(&tmp, &path)?;
+            fresh += 1;
+            tokio::time::sleep(PAUSE).await;
+        }
+        Ok(fresh)
+    }
+
+    /// Where NSE's price bands (circuit limits) are kept, a file per day they were read.
+    fn bands_dir(&self) -> PathBuf {
+        self.raw.with_file_name("nse-bands")
+    }
+
+    /// NSE's price bands, once for the newest day kept: 1 when they came.
+    async fn fetch_bands(&self, http: &reqwest::Client) -> anyhow::Result<usize> {
+        let Some(&newest) = self.kept_days().last() else { return Ok(0) };
+        let path = self.bands_dir().join(format!("{}.csv", compact(newest)));
+        if path.is_file() {
+            return Ok(0);
+        }
+        let url = "https://nsearchives.nseindia.com/content/equities/sec_list.csv";
+        let resp = http.get(url).send().await.with_context(|| format!("asking {url}"))?;
+        if !resp.status().is_success() {
+            bail!("{} from {url}", resp.status());
+        }
+        let text = resp.text().await?;
+        if parse_bands(&text).is_empty() {
+            bail!("no price bands in {url}");
+        }
+        std::fs::create_dir_all(self.bands_dir())?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(1)
+    }
+
+    /// The newest price bands kept, by NSE ticker: "2", "5", "10", "20" (percent) or "No Band".
+    fn bands(&self) -> HashMap<String, String> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(self.bands_dir()).into_iter().flatten().filter_map(Result::ok).map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "csv")).collect();
+        files.sort();
+        files.last().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_bands(&t)).unwrap_or_default()
+    }
+
+    /// One NSE stock's delivered share by day (days since the epoch), oldest first.
+    pub fn delivery_of(&self, ticker: &str) -> Option<Vec<(i64, f64)>> {
+        self.analysis.read().unwrap_or_else(|e| e.into_inner()).delivery.get(ticker).cloned()
+    }
+
+    /// The last `days_wanted` days' delivery by NSE ticker, oldest first.
+    fn delivery_by_ticker(&self, days_wanted: usize) -> HashMap<String, Vec<(i64, f64, f64)>> {
+        let mut out: HashMap<String, Vec<(i64, f64, f64)>> = HashMap::new();
+        if self.exch != Exch::Nse {
+            return out;
+        }
+        let days = self.kept_days();
+        for &day in days.iter().rev().take(days_wanted).rev() {
+            let Ok(text) = std::fs::read_to_string(self.delivery_path(day)) else { continue };
+            for (ticker, (pct, qty)) in parse_delivery(&text) {
+                out.entry(ticker).or_default().push((day, pct, qty));
+            }
+        }
+        out
     }
 
     /// Where a day's file is kept: as the exchange served it, a zip or a CSV.
@@ -395,6 +595,20 @@ impl Bhavcopy {
         }
         // Every stock's last year as the days go by, for the breadth and the screens (screens.rs).
         let mut tracker = Tracker::default();
+        // Each sector's and theme's index (NSE's stocks only): the stocks it holds now, by key.
+        let mut indexing = GroupIndices::default();
+        if self.exch == Exch::Nse {
+            let map = crate::sectors::Map::get();
+            for (&k, st) in &listed {
+                let c = map.class_of(&st.ticker);
+                let mut groups: Vec<(String, String, &'static str)> = c.sector.iter().map(|s| (group_symbol("sector", s), s.clone(), "sector")).collect();
+                groups.extend(c.themes.iter().map(|t| (group_symbol("theme", t), t.clone(), "theme")));
+                for (symbol, name, kind) in &groups {
+                    indexing.names.insert(symbol.clone(), (name.clone(), *kind));
+                }
+                indexing.member.insert(k, groups.into_iter().map(|g| g.0).collect());
+            }
+        }
         for (year, list) in by_year {
             let mut bars: HashMap<usize, Vec<(i64, [f64; 4], f64)>> = HashMap::new();
             for &day in &list {
@@ -418,8 +632,17 @@ impl Bhavcopy {
                 if self.exch.has_screens() {
                     tracker.add_day(day, &today);
                 }
+                indexing.add_day(day, &today);
             }
             let period = Period::containing(days_from_civil(year, 1, 1) * DAY, Tier::Year);
+            for (symbol, rows) in indexing.take_year() {
+                let Some(market) = MarketRef::new(Venue::Index, &symbol) else { continue };
+                if let Ok(ticks) = ticks_of(&rows) {
+                    if self.dir.read(&market, Interval::D1, period).ok().flatten().as_ref() != Some(&ticks.lean()) {
+                        self.dir.write(&market, Interval::D1, period, &ticks)?;
+                    }
+                }
+            }
             for (key, rows) in bars {
                 let market = MarketRef::new(Venue::Index, &listed[&key].symbol).ok_or_else(|| anyhow!("{} is no symbol", listed[&key].symbol))?;
                 // One stock that cannot be written leaves the others to be.
@@ -440,7 +663,9 @@ impl Bhavcopy {
         }
         let mut stocks: Vec<Stock> = listed.into_values().collect();
         stocks.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-        let listing = Listing { newest, days: days.len(), stocks, built_with: BUILT_WITH };
+        let mut groups: Vec<GroupRef> = indexing.names.into_iter().map(|(symbol, (name, kind))| GroupRef { symbol, name, kind: kind.to_string() }).collect();
+        groups.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+        let listing = Listing { newest, days: days.len(), stocks, built_with: BUILT_WITH, groups };
         let tmp = self.raw.join("stocks.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec(&listing)?)?;
         std::fs::rename(&tmp, self.raw.join("stocks.json"))?;
@@ -450,23 +675,58 @@ impl Bhavcopy {
     /// The screens over the stocks traded on the newest day, and every day's
     /// breadth: written as `screens.json` and `breadth.json`, and held to serve.
     fn analyse(&self, tracker: &mut Tracker, listed: &HashMap<usize, Stock>, newest: i64) -> anyhow::Result<()> {
+        let year = self.delivery_by_ticker(DELIVERY_DAYS);
+        let delivery: HashMap<&String, Vec<(i64, f64, f64)>> = year.iter().map(|(t, d)| (t, d[d.len().saturating_sub(DELIVERY_SCREENED)..].to_vec())).collect();
+        let bands = self.bands();
         let held: Vec<(usize, Vec<screens::Bar>)> = listed.keys().filter_map(|&k| tracker.bars_on(k, newest).map(|b| (k, b.to_vec()))).collect();
         let stocks: Vec<screens::Listed<'_>> = held
             .iter()
-            .map(|(k, bars)| screens::Listed { market: format!("{}:{}", Venue::Index.id(), listed[k].symbol), ticker: listed[k].ticker.clone(), name: listed[k].name.clone(), bars })
+            .map(|(k, bars)| screens::Listed {
+                market: format!("{}:{}", Venue::Index.id(), listed[k].symbol),
+                ticker: listed[k].ticker.clone(),
+                name: listed[k].name.clone(),
+                bars,
+                delivery: delivery.get(&listed[k].ticker).cloned().unwrap_or_default(),
+            })
             .collect();
         // NIFTY 50's closes, as NSE's indices were last built (the same series folder): the RS screens' benchmark.
         let bench: Option<HashMap<i64, f64>> = MarketRef::new(Venue::Index, "NIFTY_50_NSEI").map(|m| load(&self.dir, &m).to_candles().into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect()).filter(|m: &HashMap<i64, f64>| !m.is_empty());
         let found = screens::run(&stocks, bench.as_ref());
-        let health = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "stocks": screens::health(&stocks) }))?;
+        // Each stock's industry, sector and themes, and every group's day (sectors.rs).
+        let map = crate::sectors::Map::get();
+        let classes: HashMap<String, crate::sectors::Class> = stocks.iter().map(|s| (s.market.clone(), map.class_of(&s.ticker))).collect();
+        let mut healths = screens::health(&stocks);
+        for h in &mut healths {
+            if let Some(c) = classes.get(&h.market) {
+                h.class = c.clone();
+            }
+        }
+        let tickers: HashMap<&String, &String> = stocks.iter().map(|s| (&s.market, &s.ticker)).collect();
+        for h in &mut healths {
+            h.band = tickers.get(&h.market).and_then(|t| bands.get(*t)).cloned();
+        }
+        let nifty3m = bench.as_ref().and_then(|b| {
+            let mut days: Vec<(&i64, &f64)> = b.iter().collect();
+            days.sort_by_key(|d| *d.0);
+            let n = days.len();
+            (n > 63).then(|| (days[n - 1].1 / days[n - 64].1 - 1.0) * 100.0)
+        });
+        let sectors = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "nifty3m": nifty3m, "groups": crate::sectors::groups(&healths, &classes, nifty3m) }))?;
+        let health = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "stocks": healths }))?;
         let screens = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "screens": found }))?;
         let breadth = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "days": tracker.breadth }))?;
-        for (name, body) in [("screens.json", &screens), ("breadth.json", &breadth), ("health.json", &health)] {
+        for (name, body) in [("screens.json", &screens), ("breadth.json", &breadth), ("health.json", &health), ("sectors.json", &sectors)] {
             let tmp = self.raw.join(format!("{name}.tmp"));
             std::fs::write(&tmp, body)?;
             std::fs::rename(&tmp, self.raw.join(name))?;
         }
-        *self.analysis.write().unwrap_or_else(|e| e.into_inner()) = Analysis { screens: Some(screens.into()), breadth: Some(breadth.into()), health: Some(health.into()) };
+        *self.analysis.write().unwrap_or_else(|e| e.into_inner()) = Analysis {
+            screens: Some(screens.into()),
+            breadth: Some(breadth.into()),
+            health: Some(health.into()),
+            sectors: Some(sectors.into()),
+            delivery: Arc::new(year.into_iter().map(|(t, d)| (t, d.into_iter().map(|(day, pct, _)| (day, pct)).collect())).collect()),
+        };
         Ok(())
     }
 
@@ -478,6 +738,11 @@ impl Bhavcopy {
     /// Every day's breadth as JSON, once the stocks have been built.
     pub fn breadth(&self) -> Option<axum::body::Bytes> {
         self.analysis.read().unwrap_or_else(|e| e.into_inner()).breadth.clone()
+    }
+
+    /// Every sector's, industry's and theme's day as JSON (sectors.rs), once built.
+    pub fn sectors(&self) -> Option<axum::body::Bytes> {
+        self.analysis.read().unwrap_or_else(|e| e.into_inner()).sectors.clone()
     }
 
     /// Every stock's health as JSON (screens.rs `Health`), once built.
@@ -521,7 +786,8 @@ impl Bhavcopy {
 
     /// Whether `symbol` is a stock listed here.
     pub fn has(&self, symbol: &str) -> bool {
-        symbol.ends_with(self.exch.suffix()) && self.listing.read().unwrap_or_else(|e| e.into_inner()).stocks.binary_search_by(|s| s.symbol.as_str().cmp(symbol)).is_ok()
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        (symbol.ends_with(self.exch.suffix()) && listing.stocks.binary_search_by(|s| s.symbol.as_str().cmp(symbol)).is_ok()) || (symbol.ends_with("_SX") && listing.groups.iter().any(|g| g.symbol == symbol))
     }
 
     /// A stock's bars of a length from `start` to `end`, as `Ihsg::bars`: the
@@ -556,9 +822,24 @@ impl Bhavcopy {
         if start.is_some() { range[..range.len() - cut].to_vec() } else { range[cut..].to_vec() }
     }
 
-    /// The stocks as the symbol search lists them.
+    /// The stocks as the symbol search lists them, and the sectors' and themes' indices.
     pub fn products(&self) -> Vec<Product> {
         let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        let groups = listing.groups.iter().map(|g| Product {
+            market: format!("{}:{}", Venue::Index.id(), g.symbol),
+            venue: Venue::Index.id(),
+            symbol: g.symbol.clone(),
+            base: g.name.clone(),
+            quote: "INR".to_string(),
+            kind: "index",
+            native: None,
+            name: Some(format!("{} · {} index, equal weight, daily", g.name, if g.kind == "sector" { "NSE sector" } else { "theme" })),
+            price_decimals: Some(2),
+            quote_volume_24h: None,
+            last_price: None,
+            change_pct: None,
+            class: Some("index"),
+        });
         listing
             .stocks
             .iter()
@@ -581,6 +862,7 @@ impl Bhavcopy {
                 change_pct: s.prev.filter(|p| *p != 0.0).map(|p| (s.last / p - 1.0) * 100.0),
                 class: Some(if self.exch == Exch::NseIndex { "index" } else { "stock" }),
             })
+            .chain(groups)
             .collect()
     }
 }
@@ -931,6 +1213,52 @@ fn parse_indices(text: &str) -> anyhow::Result<Vec<Row>> {
     Ok(out)
 }
 
+/// NSE's full bhavcopy with delivery (`sec_bhavdata_full`): each equity's
+/// delivered share of its volume (DELIV_PER) and shares delivered (DELIV_QTY), by symbol.
+fn parse_delivery(text: &str) -> HashMap<String, (f64, f64)> {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let Some(head) = lines.next() else { return HashMap::new() };
+    let header: Vec<String> = split(head).into_iter().map(|h| h.trim().trim_start_matches('\u{feff}').to_ascii_uppercase()).collect();
+    let col = |n: &str| header.iter().position(|h| h == n);
+    let (Some(symbol), Some(series), Some(pct), Some(qty)) = (col("SYMBOL"), col("SERIES"), col("DELIV_PER"), col("DELIV_QTY")) else { return HashMap::new() };
+    let mut out = HashMap::new();
+    for line in lines {
+        let f = split(line);
+        let get = |i: usize| f.get(i).map(|s| s.trim()).unwrap_or("");
+        if !SERIES.contains(&get(series)) {
+            continue;
+        }
+        if let (Ok(p), Ok(q)) = (get(pct).parse::<f64>(), get(qty).parse::<f64>()) {
+            out.entry(get(symbol).to_string()).or_insert((p, q));
+        }
+    }
+    out
+}
+
+/// NSE's price band list (`sec_list.csv`): each equity's band by symbol, read by
+/// its header's names (Symbol, Series, Band) so a moved column still reads.
+fn parse_bands(text: &str) -> HashMap<String, String> {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let Some(head) = lines.next() else { return HashMap::new() };
+    let header: Vec<String> = split(head).into_iter().map(|h| h.trim().trim_start_matches('\u{feff}').to_ascii_uppercase()).collect();
+    let col = |n: &str| header.iter().position(|h| h.contains(n));
+    let (Some(symbol), Some(band)) = (col("SYMBOL"), col("BAND")) else { return HashMap::new() };
+    let series = col("SERIES");
+    let mut out = HashMap::new();
+    for line in lines {
+        let f = split(line);
+        let get = |i: usize| f.get(i).map(|s| s.trim()).unwrap_or("");
+        if series.is_some_and(|s| !SERIES.contains(&get(s))) {
+            continue;
+        }
+        let b = get(band);
+        if !get(symbol).is_empty() && !b.is_empty() {
+            out.entry(get(symbol).to_string()).or_insert_with(|| b.to_string());
+        }
+    }
+    out
+}
+
 /// A CSV line's fields, double quotes respected.
 fn split(line: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -1109,6 +1437,44 @@ mod tests {
         assert_eq!(c.chains[k].last_close, 1000, "the busier row is the day");
         c.add_day(2, &[row("890001", "INE1", 1012, 1000), row("500001", "INE1", 1010, 1000)]);
         assert!(c.chains[k].events.is_empty(), "no split read into the second row");
+    }
+
+    #[test]
+    fn groups_index_their_stocks_alike() {
+        assert_eq!(group_symbol("sector", "Oil, Gas & Consumable Fuels"), "SEC_OIL_GAS_CONSUMABLE_FUELS_SX");
+        assert_eq!(group_symbol("theme", "Shipbuilding & Maritime"), "TH_SHIPBUILDING_MARITIME_SX");
+        let mut g = GroupIndices::default();
+        for k in 0..4 {
+            g.member.insert(k, vec!["SEC_X_SX".into()]);
+        }
+        let bar = |day, close| screens::Bar { day, open: close, high: close, low: close, close, volume: 1.0 };
+        g.add_day(0, &[(0, bar(0, 100.0)), (1, bar(0, 100.0)), (2, bar(0, 100.0)), (3, bar(0, 100.0))]);
+        // Up 10%, 0, 0 and a bad print of +300% taken as +25%: the index moves their average.
+        g.add_day(1, &[(0, bar(1, 110.0)), (1, bar(1, 100.0)), (2, bar(1, 100.0)), (3, bar(1, 400.0))]);
+        let year = g.take_year();
+        let rows = &year["SEC_X_SX"];
+        assert_eq!(rows.len(), 1, "the first day only sets each stock's close");
+        assert!((rows[0].1[3] - 1000.0 * (1.0 + 0.35 / 4.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn bands_read_by_header() {
+        let text = "Symbol,Series,Security Name,Band,Remarks\nRELIANCE,EQ,Reliance Industries Ltd,No Band,\nTINY,BE,\"Tiny, Ltd\",5,\nGSEC1,GS,Some bond,2,\n";
+        let b = parse_bands(text);
+        assert_eq!(b.get("RELIANCE").map(String::as_str), Some("No Band"));
+        assert_eq!(b.get("TINY").map(String::as_str), Some("5"));
+        assert!(!b.contains_key("GSEC1"), "not an equity series");
+    }
+
+    #[test]
+    fn delivery_reads_by_symbol() {
+        let text = "SYMBOL, SERIES, DATE1, PREV_CLOSE, OPEN_PRICE, HIGH_PRICE, LOW_PRICE, LAST_PRICE, CLOSE_PRICE, AVG_PRICE, TTL_TRD_QNTY, TURNOVER_LACS, NO_OF_TRADES, DELIV_QTY, DELIV_PER\n\
+            RELIANCE, EQ, 12-Dec-2026, 1500, 1505, 1520, 1495, 1510, 1512, 1508, 1000000, 15080, 50000, 620000, 62.00\n\
+            NIFTYBEES, EQ, 12-Dec-2026, 295, 296, 297, 294, 296, 296, 296, 500000, 1480, 9000, -, -\n\
+            GSEC, GB, 12-Dec-2026, 100, 100, 100, 100, 100, 100, 100, 10, 1, 1, 10, 100\n";
+        let d = parse_delivery(text);
+        assert_eq!(d.get("RELIANCE"), Some(&(62.0, 620_000.0)));
+        assert!(!d.contains_key("NIFTYBEES") && !d.contains_key("GSEC"), "no delivery, or not an equity");
     }
 
     #[test]

@@ -15,7 +15,7 @@ const isSectionItem = (v: unknown): v is string => typeof v === 'string' && isSe
 import { allTimeframes, FAVORITE_TIMEFRAMES, isTimeframe, TIMEFRAMES, tfLonger, tfMs } from '../lib/timeframes';
 
 /** What a new panel can be. `tpo` is a preset: a chart drawn as TPO profiles. */
-export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings';
+export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings' | 'sectors';
 
 /** How a footprint level reads, named as every footprint chart names them. */
 export const FOOTPRINT_MODES: readonly { value: string; label: string }[] = [
@@ -65,8 +65,8 @@ export function tpoFits(period: string, timeframe: string): boolean {
 export type LinkColor = 'green' | 'blue' | 'red' | 'yellow';
 
 export const LINK_COLORS: readonly LinkColor[] = ['green', 'blue', 'red', 'yellow'];
-export const PANEL_TYPES: readonly PanelType[] = ['chart', 'watchlist', 'screener', 'breadth', 'holdings', 'filings', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
-export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements' };
+export const PANEL_TYPES: readonly PanelType[] = ['chart', 'watchlist', 'screener', 'breadth', 'sectors', 'holdings', 'filings', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
+export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements', sectors: 'Sectors' };
 
 interface PanelBase {
   id: string;
@@ -128,6 +128,10 @@ export interface ChartPanelState extends PanelBase {
   paneShut?: string;
   /** The one pane over the others, which fold to their legends. */
   paneMax?: string;
+  /** An Indian stock's info box (circuit, RS, RVol…) folded away. */
+  infoShut?: boolean;
+  /** An NSE stock's Delivery % pane taken off. */
+  deliveryOff?: boolean;
   /** A line through the closes in place of the candles. */
   line?: boolean;
   /** The order book heatmap under the candles, and its settings, `key=value;…` (lib/heatmap). */
@@ -288,7 +292,16 @@ export interface FilingsPanelState extends PanelBase {
   category: string;
 }
 
-export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState;
+/** Sectors, industries and themes as tiles; see panels/SectorsPanel. */
+export interface SectorsPanelState extends PanelBase {
+  type: 'sectors';
+  view: 'sector' | 'industry' | 'theme';
+  metric: 'change' | 'ret1m' | 'vs_nifty3m' | 'above50';
+  /** The tile whose stocks are listed; none when empty. */
+  chosen: string;
+}
+
+export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState;
 
 export interface SplitNode {
   kind: 'split';
@@ -455,6 +468,8 @@ export function newPanel(type: PanelType, from?: Partial<Pick<PanelBase, 'link' 
       return { ...base, type, stop: 'cost8', view: 'holdings' };
     case 'filings':
       return { ...base, type, scope: 'stock', category: 'all' };
+    case 'sectors':
+      return { ...base, type, view: 'sector', metric: 'change', chosen: '' };
   }
 }
 
@@ -529,6 +544,7 @@ export function indiaWorkspace(): WorkspaceDoc {
   const breadth = newPanel('breadth', group);
   const holdings = newPanel('holdings', group);
   const filings = newPanel('filings', group);
+  const sectors = newPanel('sectors', group);
   // The chart over the market's breadth; the watchlist, screener and alerts beside them.
   doc.root = {
     kind: 'split',
@@ -536,11 +552,11 @@ export function indiaWorkspace(): WorkspaceDoc {
     dir: 'row',
     sizes: [0.72, 0.28],
     children: [
-      { kind: 'split', id: uid('split'), dir: 'column', sizes: [0.72, 0.28], children: [tabsFor(chart), tabsFor(breadth, holdings)] },
+      { kind: 'split', id: uid('split'), dir: 'column', sizes: [0.72, 0.28], children: [tabsFor(chart), tabsFor(breadth, sectors, holdings)] },
       tabsFor(watchlist, screener, filings, alerts),
     ],
   };
-  doc.panels = Object.fromEntries([chart, watchlist, screener, filings, alerts, breadth, holdings].map((p) => [p.id, p]));
+  doc.panels = Object.fromEntries([chart, watchlist, screener, filings, alerts, breadth, sectors, holdings].map((p) => [p.id, p]));
   doc.links.green = { market: INDIA_MARKET, timeframe: '1d' };
   doc.desktops = [{ id: uid('desk'), name: '', savedAt: 0, root: doc.root, panels: doc.panels, theme: doc.theme }];
   return doc;
@@ -571,6 +587,11 @@ function readPanel(id: string, raw: unknown): Panel | null {
   if (p.type === 'screener' || p.type === 'breadth') p.exchange = raw.exchange === 'bse' ? 'bse' : 'nse';
   if (p.type === 'holdings' && (raw.stop === 'sma50' || raw.stop === 'atr2')) p.stop = raw.stop;
   if (p.type === 'holdings' && (raw.view === 'gains' || raw.view === 'reconcile')) p.view = raw.view;
+  if (p.type === 'sectors') {
+    if (raw.view === 'industry' || raw.view === 'theme') p.view = raw.view;
+    if (raw.metric === 'ret1m' || raw.metric === 'vs_nifty3m' || raw.metric === 'above50') p.metric = raw.metric;
+    if (typeof raw.chosen === 'string' && raw.chosen.length <= 120) p.chosen = raw.chosen;
+  }
   if (p.type === 'filings') {
     if (raw.scope === 'all' || raw.scope === 'holdings') p.scope = raw.scope;
     if (typeof raw.category === 'string' && /^[a-z]{2,12}$/.test(raw.category)) p.category = raw.category;
@@ -588,6 +609,8 @@ function readPanel(id: string, raw: unknown): Panel | null {
     p.pctApart = raw.pctApart === true;
     p.paneShut = typeof raw.paneShut === 'string' && raw.paneShut.length < 200 ? raw.paneShut : undefined;
     p.paneMax = typeof raw.paneMax === 'string' && raw.paneMax.length < 40 ? raw.paneMax : undefined;
+    p.infoShut = raw.infoShut === true || undefined;
+    p.deliveryOff = raw.deliveryOff === true || undefined;
     p.line = raw.line === true;
     p.heat = raw.heat === true;
     // Every setting and every exchange of Aggregate: some 300 characters, with room.
