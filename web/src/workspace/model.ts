@@ -275,6 +275,8 @@ export interface HoldingsPanelState extends PanelBase {
   type: 'holdings';
   /** How each holding's stop is set (lib/holdings). */
   stop: 'cost8' | 'sma50' | 'atr2';
+  /** The holdings, the gains realised from the tradebook, or the two compared. */
+  view: 'holdings' | 'gains' | 'reconcile';
 }
 
 export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState;
@@ -441,7 +443,7 @@ export function newPanel(type: PanelType, from?: Partial<Pick<PanelBase, 'link' 
     case 'breadth':
       return { ...base, type, exchange: 'nse' };
     case 'holdings':
-      return { ...base, type, stop: 'cost8' };
+      return { ...base, type, stop: 'cost8', view: 'holdings' };
   }
 }
 
@@ -556,6 +558,7 @@ function readPanel(id: string, raw: unknown): Panel | null {
   if (p.type === 'econ') p.scope = raw.scope === 'core' ? 'core' : 'all';
   if (p.type === 'screener' || p.type === 'breadth') p.exchange = raw.exchange === 'bse' ? 'bse' : 'nse';
   if (p.type === 'holdings' && (raw.stop === 'sma50' || raw.stop === 'atr2')) p.stop = raw.stop;
+  if (p.type === 'holdings' && (raw.view === 'gains' || raw.view === 'reconcile')) p.view = raw.view;
   if (p.type === 'screener' && typeof raw.screen === 'string' && raw.screen.length <= 40) p.screen = raw.screen;
   if (p.type === 'chart') {
     p.studies = str(raw.studies, p.studies);
