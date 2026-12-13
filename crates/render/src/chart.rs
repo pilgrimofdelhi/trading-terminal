@@ -168,6 +168,19 @@ pub struct FlowMark {
     pub usd: f64,
 }
 
+/// A day a stock's chart marks along the foot of its price pane: a corporate
+/// action read from its prices, or an announcement, by `kind` (see `EVENT_KINDS`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EventMark {
+    pub at: i64,
+    pub kind: u8,
+}
+
+/// Each kind's letter and colour: a split or bonus, an order won, results, a
+/// board meeting, a dividend, a bonus or split announced.
+const EVENT_KINDS: [(&str, u32); 6] = [("S", 0xb57cff), ("O", 0x26c281), ("R", 0x4c8dff), ("B", 0x8a8f98), ("D", 0xf0b429), ("S", 0xb57cff)];
+const EVENT_R: f32 = 6.5;
+
 /// An active price alert, drawn as a level across the price pane.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AlertLine {
@@ -237,6 +250,8 @@ pub struct Legend {
     pub live: Option<(i64, f32)>,
     /// The flow mark under the pointer: which one, and where it sits.
     pub flow: Option<(usize, f32, f32)>,
+    /// The event mark under the pointer: which one, and where it sits.
+    pub event: Option<(usize, f32, f32)>,
     /// The footprint cell under the pointer, as the screen groups it, for the
     /// page to hang its reading on.
     pub footprint: Option<FootprintCell>,
@@ -652,6 +667,7 @@ pub struct Chart {
     selected_alert: Option<i64>,
     /// Minutes whose flow ran hard, oldest first, as the page sent them.
     flow: Vec<FlowMark>,
+    event_marks: Vec<EventMark>,
     /// Another market's candles are on the way; these are the last one's.
     loading: bool,
     drag: Drag,
@@ -754,6 +770,7 @@ impl Chart {
             linked_cross: None,
             alerts: Vec::new(),
             flow: Vec::new(),
+            event_marks: Vec::new(),
             loading: false,
             drag: Drag::None,
             drawings: Vec::new(),
@@ -1452,6 +1469,49 @@ impl Chart {
     }
 
     /// The minutes whose flow ran hard, to mark on the candles. Oldest first.
+    pub fn set_events(&mut self, marks: Vec<EventMark>) {
+        if self.event_marks != marks {
+            self.event_marks = marks;
+            self.touch();
+        }
+    }
+
+    /// Where each event mark sits: on the bar it fell in (the last opening at
+    /// or before it), at the foot of the price pane, those of one bar stacked
+    /// upwards. A mark off the bars held is left out.
+    fn event_places(&self, pane: &PaneView) -> Vec<(usize, f32, f32)> {
+        let mut out = Vec::new();
+        let mut stacked: Vec<(usize, usize)> = Vec::new();
+        for (i, e) in self.event_marks.iter().enumerate() {
+            let at = e.at as f64;
+            let after = self.times.partition_point(|t| *t <= at);
+            if after == 0 || (after == self.times.len() && self.times.last().is_none_or(|t| at - t > 31.0 * DAY as f64)) {
+                continue;
+            }
+            let bar = after - 1;
+            let n = stacked.iter().find(|(b, _)| *b == bar).map_or(0, |(_, n)| *n);
+            match stacked.iter_mut().find(|(b, _)| *b == bar) {
+                Some(entry) => entry.1 += 1,
+                None => stacked.push((bar, 1)),
+            }
+            let x = self.time.x(bar as f64) as f32;
+            let y = pane.plot.bottom() - EVENT_R - 3.0 - n as f32 * (2.0 * EVENT_R + 2.0);
+            if x.is_finite() {
+                out.push((i, x, y));
+            }
+        }
+        out
+    }
+
+    /// The event mark under (x, y), and where it sits — for the page's card.
+    pub fn event_at(&self, x: f32, y: f32) -> Option<(usize, f32, f32)> {
+        let pane = self.panes.first()?;
+        if x < 0.0 || x >= pane.plot.w || y < pane.plot.y || y > pane.plot.bottom() {
+            return None;
+        }
+        self.event_places(pane).into_iter().filter(|(_, mx, my)| (mx - x).hypot(my - y) <= EVENT_R + 3.0).min_by(|a, b| (a.1 - x).hypot(a.2 - y).total_cmp(&(b.1 - x).hypot(b.2 - y)))
+    }
+
     pub fn set_flow(&mut self, marks: Vec<FlowMark>) {
         if self.flow != marks {
             self.flow = marks;
@@ -3056,6 +3116,25 @@ impl Chart {
             }
         }
 
+        // ---- event marks: an announcement or a corporate action, a lettered disc at the foot
+        if !self.event_marks.is_empty() {
+            let hovered = self.crosshair.filter(|_| self.tool.is_none()).and_then(|(x, y)| self.event_at(x, y)).map(|(i, _, _)| i);
+            f.clip(Some(price.plot));
+            for (i, x, y) in self.event_places(&price) {
+                if x < -EVENT_R || x > plot_w + EVENT_R {
+                    continue;
+                }
+                let (letter, rgb) = EVENT_KINDS[usize::from(self.event_marks[i].kind).min(EVENT_KINDS.len() - 1)];
+                let ink = Color::hex(rgb);
+                let on = hovered == Some(i);
+                f.circle(x, y, EVENT_R, ink.faded(if on { 255 } else { 215 }));
+                f.text(x, y + 0.5, letter, Color::hex(0x0b0d0b), Align::Center, Baseline::Middle, (t.font_px - 2.0).max(8.0), None, Some(price.plot));
+                if on {
+                    f.ring(x, y, EVENT_R + 2.0, 1.0, ink);
+                }
+            }
+        }
+
         // ---- ribbon crosses, last price, drawings
         f.clip(Some(price.plot));
         if !tpo && !self.hidden.contains("ribbon") && !self.styles.of("ribbon", "marks").off {
@@ -3946,6 +4025,7 @@ impl Chart {
             alert: self.crosshair.filter(|_| self.tool.is_none() && matches!(self.drag, Drag::None)).and_then(|(x, y)| self.alert_handle_at(x, y)),
             live: self.crosshair.filter(|_| self.tool.is_none() && matches!(self.drag, Drag::None)).and_then(|(x, y)| self.live_at(x, y)),
             flow: self.crosshair.filter(|_| self.tool.is_none() && matches!(self.drag, Drag::None)).and_then(|(x, y)| self.flow_at(x, y)).map(|(i, x, y)| (i, self.page_x(x), y)),
+            event: self.crosshair.filter(|_| self.tool.is_none() && matches!(self.drag, Drag::None)).and_then(|(x, y)| self.event_at(x, y)).map(|(i, x, y)| (i, self.page_x(x), y)),
             footprint: self.crosshair.filter(|_| self.tool.is_none() && matches!(self.drag, Drag::None)).and_then(|(x, y)| self.footprint_at(x, y)).map(|c| FootprintCell { x: self.page_x(c.x), ..c }),
             tpo: self
                 .tpo_hovered()
@@ -7362,6 +7442,25 @@ mod tests {
         c.set_page_mark(false);
         c.render(1_800_000_000_000);
         assert_eq!(c.legend().mark, None, "not where the page does not draw it");
+    }
+
+    #[test]
+    fn events_stand_on_their_bars_at_the_foot_and_stack() {
+        let mut c = chart();
+        c.render(1_800_000_000_000);
+        let held: Vec<i64> = c.candles().iter().map(|k| k.open_time).collect();
+        let (a, b) = (held[held.len() - 6], held[held.len() - 5]);
+        c.set_events(vec![EventMark { at: a, kind: 1 }, EventMark { at: a + 1, kind: 2 }, EventMark { at: b, kind: 0 }, EventMark { at: 0, kind: 3 }]);
+        c.render(1_800_000_000_000);
+        let pane = &c.panes[0];
+        let places = c.event_places(pane);
+        assert_eq!(places.len(), 3, "not the one before every bar");
+        assert_eq!(places[0].1, places[1].1, "two of a bar on one x");
+        assert!(places[1].2 < places[0].2, "the second above the first");
+        assert!(places[2].1 > places[0].1 && places[2].2 == places[0].2, "the next bar's at the foot again");
+        let (_, x, y) = places[2];
+        c.pointer_move(x, y);
+        assert_eq!(c.legend().event.map(|(i, _, _)| i), Some(2), "the page is told which one is under the pointer");
     }
 
     #[test]

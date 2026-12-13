@@ -31,6 +31,7 @@ mod settled;
 mod ihsg;
 mod bhavcopy;
 mod screens;
+mod filings;
 mod import;
 mod hl_liquidations;
 mod inflate;
@@ -332,7 +333,9 @@ async fn main() -> anyhow::Result<()> {
                 b.start(&doh)?;
                 bhavcopy.push(b);
             }
-            let indices = indices::Indices::start(pool.clone(), &doh, &cli.data_dir, bhavcopy)?;
+            // Company announcements come with NSE's stocks.
+            let filings = if bhavcopy.iter().any(|b| b.exchange() == bhavcopy::Exch::Nse) { Some(filings::Filings::start(&cli.data_dir, &doh)?) } else { None };
+            let indices = indices::Indices::start(pool.clone(), &doh, &cli.data_dir, bhavcopy, filings)?;
             catalog.list_indices(indices.clone());
             catalog.keep_fresh();
             let econ = econ::Calendar::start(&doh)?;

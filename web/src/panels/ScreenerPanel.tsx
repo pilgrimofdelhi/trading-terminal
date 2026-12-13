@@ -43,7 +43,7 @@ interface Screens {
 const FRESH_MS = 10 * 60_000;
 const held = new Map<string, { at: number; answer: Promise<Screens> }>();
 
-async function screensOf(exchange: string): Promise<Screens> {
+export async function screensOf(exchange: string): Promise<Screens> {
   const kept = held.get(exchange);
   if (kept && Date.now() - kept.at < FRESH_MS) return kept.answer;
   const answer = fetch(`/api/screens?exchange=${exchange}`).then(async (res) => {

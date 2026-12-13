@@ -285,6 +285,8 @@ type Rule = fn(&Ctx) -> Option<(f64, String)>;
 struct Ctx<'a> {
     s: &'a [Bar],
     rs: Option<u8>,
+    /// NIFTY 50's close by day, where the server has it.
+    bench: Option<&'a HashMap<i64, f64>>,
 }
 
 impl Ctx<'_> {
@@ -315,6 +317,22 @@ impl Ctx<'_> {
         let (l, p) = (self.last(), self.prev());
         l.high <= p.high && l.low >= p.low
     }
+    /// The stock's RS line against NIFTY 50 (its close over NIFTY's), on the days both have, oldest first.
+    fn rs_line(&self) -> Option<Vec<f64>> {
+        let bench = self.bench?;
+        let line: Vec<f64> = self.s.iter().filter_map(|b| bench.get(&b.day).filter(|n| **n > 0.0).map(|n| b.close / n)).collect();
+        (line.len() > YEAR && self.s.last().is_some_and(|b| bench.contains_key(&b.day))).then_some(line)
+    }
+
+    /// The stock's return less NIFTY's over `back` trading days, in percentage points.
+    fn vs_nifty(&self, back: usize) -> Option<f64> {
+        let bench = self.bench?;
+        let n = self.s.len();
+        let (now, then) = (self.s.last()?, self.s.get(n.checked_sub(back + 1)?)?);
+        let (bn, bt) = (bench.get(&now.day)?, bench.get(&then.day)?);
+        Some(((now.close / then.close) - (bn / bt)) * 100.0)
+    }
+
     fn template_rs(&self) -> bool {
         trend_template(self.s) && self.rs.is_some_and(|r| r >= 70)
     }
@@ -401,6 +419,26 @@ const RULES: &[(&str, &str, &str, &str, Rule)] = &[
         let r = c.vol_ratio(50)?;
         (c.last().close > c.prev().close && c.last().volume > downs && c.last().close > sma(c.s, 50, 0)?).then(|| (r, format!("{r:.1}× volume")))
     }),
+    ("strongest-vs-nifty", "Relative strength", "Strongest vs NIFTY", "Beating NIFTY 50 the most: the stock's return less NIFTY's over 3 months (half the weight), 6 months (30%) and a year (20%), above zero.", |c| {
+        let (q, h, y) = (c.vs_nifty(63)?, c.vs_nifty(126)?, c.vs_nifty(252)?);
+        let score = 0.5 * q + 0.3 * h + 0.2 * y;
+        (score > 0.0).then(|| (score, format!("{q:+.0} / {h:+.0} / {y:+.0} pts vs NIFTY (3M/6M/1Y)")))
+    }),
+    ("rs-new-high", "Relative strength", "RS line at a new high", "The stock's RS line against NIFTY 50 (its close over NIFTY's) at its highest of the last 52 weeks: leading the market.", |c| {
+        let line = c.rs_line()?;
+        let n = line.len();
+        let top = line[n - YEAR..n - 1].iter().copied().fold(f64::MIN, f64::max);
+        (line[n - 1] > top).then(|| (c.vs_nifty(63).unwrap_or(0.0), format!("{:+.0} pts vs NIFTY (3M)", c.vs_nifty(63).unwrap_or(0.0))))
+    }),
+    ("rs-leads-price", "Relative strength", "RS line leads price", "The RS line against NIFTY 50 at a 52-week high while the price is still more than 5% under its own 52-week high: strength showing before the breakout, as Minervini and IBD watch for.", |c| {
+        let line = c.rs_line()?;
+        let n = line.len();
+        let top = line[n - YEAR..n - 1].iter().copied().fold(f64::MIN, f64::max);
+        let s = c.s.len();
+        let high = highest(&c.s[s.saturating_sub(YEAR)..]);
+        let off = (c.last().close / high - 1.0) * 100.0;
+        (line[n - 1] > top && off < -5.0).then(|| (off, format!("price {off:.0}% under its high")))
+    }),
     ("vol-spike", "Classic", "Volume spike", "Volume at least twice its 20-day average.", |c| {
         let r = c.vol_ratio(20)?;
         (r >= 2.0).then(|| (r, format!("{r:.1}× volume")))
@@ -456,17 +494,92 @@ const RULES: &[(&str, &str, &str, &str, Rule)] = &[
     ("nr7", "Classic", "NR7", "The narrowest range of the last 7 days.", |c| c.nr7().then(|| (c.ti65().unwrap_or(0.0), String::new()))),
 ];
 
-/// Every screen, run over the stocks given: those traded on the newest day.
-pub fn run(stocks: &[Listed<'_>]) -> Vec<Screen> {
+/// The RS rating of a score among the liquid stocks' scores, sorted: 1 to 99.
+fn rate(sorted: &[f64], score: f64) -> u8 {
+    let below = sorted.partition_point(|v| *v < score);
+    (1 + below * 98 / sorted.len().saturating_sub(1).max(1)).min(99) as u8
+}
+
+/// The liquid stocks' RS scores, sorted, that every rating is placed among.
+fn rs_scores(stocks: &[Listed<'_>]) -> Vec<f64> {
+    let mut scores: Vec<f64> = stocks.iter().filter(|s| liquid(s.bars)).filter_map(|s| rs_score(s.bars)).collect();
+    scores.sort_by(f64::total_cmp);
+    scores
+}
+
+/// One stock's health, for a holdings view to read: where it stands against
+/// its averages, its year and the market. Every stock traded on the newest
+/// day, liquid or not; its RS rated among the liquid ones.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Health {
+    pub market: String,
+    pub close: f64,
+    /// The day's change, and over a month, three, six and a year, in percent.
+    pub change: f64,
+    pub ret1m: Option<f64>,
+    pub ret3m: Option<f64>,
+    pub ret6m: Option<f64>,
+    pub ret1y: Option<f64>,
+    pub sma50: Option<f64>,
+    pub sma200: Option<f64>,
+    /// Whether the 200-day average is higher than a month ago.
+    pub rising200: Option<bool>,
+    /// The highest high and lowest low of the last year, or of what is kept.
+    pub high52: f64,
+    pub low52: f64,
+    /// The 14-day average true range.
+    pub atr: Option<f64>,
+    pub rs: Option<u8>,
+    /// Minervini's trend template, the RS rating aside.
+    pub template: bool,
+    pub vol_ratio: Option<f64>,
+}
+
+/// Every stock's health (see `Health`).
+pub fn health(stocks: &[Listed<'_>]) -> Vec<Health> {
+    let scores = rs_scores(stocks);
+    stocks
+        .iter()
+        .filter(|s| s.bars.len() >= 2)
+        .map(|s| {
+            let b = s.bars;
+            let n = b.len();
+            let c = b[n - 1].close;
+            let ret = |back: usize| (n > back).then(|| (c / b[n - 1 - back].close - 1.0) * 100.0);
+            let year = &b[n.saturating_sub(YEAR)..];
+            let atr = (n > 15).then(|| {
+                b[n - 15..].windows(2).map(|w| (w[1].high - w[1].low).max((w[1].high - w[0].close).abs()).max((w[1].low - w[0].close).abs())).sum::<f64>() / 14.0
+            });
+            let ctx = Ctx { s: b, rs: None, bench: None };
+            Health {
+                market: s.market.clone(),
+                close: c,
+                change: ret(1).unwrap_or(0.0),
+                ret1m: ret(21),
+                ret3m: ret(63),
+                ret6m: ret(126),
+                ret1y: ret(252),
+                sma50: sma(b, 50, 0),
+                sma200: sma(b, 200, 0),
+                rising200: sma(b, 200, 0).zip(sma(b, 200, 22)).map(|(now, then)| now > then),
+                high52: highest(year),
+                low52: lowest(year),
+                atr,
+                rs: rs_score(b).filter(|_| !scores.is_empty()).map(|v| rate(&scores, v)),
+                template: trend_template(b),
+                vol_ratio: if n > 2 { ctx.vol_ratio(50.min(n - 1)) } else { None },
+            }
+        })
+        .collect()
+}
+
+/// Every screen, run over the stocks given: those traded on the newest day;
+/// `bench` NIFTY 50's close by day, for the relative-strength screens.
+pub fn run(stocks: &[Listed<'_>], bench: Option<&HashMap<i64, f64>>) -> Vec<Screen> {
     let usable: Vec<&Listed<'_>> = stocks.iter().filter(|s| s.bars.len() >= 30 && liquid(s.bars)).collect();
     // RS: each stock's score's place among all scored, 1 to 99.
-    let mut scores: Vec<(usize, f64)> = usable.iter().enumerate().filter_map(|(i, s)| rs_score(s.bars).map(|v| (i, v))).collect();
-    scores.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let mut rs: HashMap<usize, u8> = HashMap::new();
-    let count = scores.len();
-    for (rank, (i, _)) in scores.into_iter().enumerate() {
-        rs.insert(i, (1 + rank * 98 / count.saturating_sub(1).max(1)) as u8);
-    }
+    let scores = rs_scores(stocks);
+    let rs: HashMap<usize, u8> = usable.iter().enumerate().filter_map(|(i, s)| rs_score(s.bars).map(|v| (i, rate(&scores, v)))).collect();
     RULES
         .iter()
         .map(|&(id, group, name, about, rule)| {
@@ -474,7 +587,7 @@ pub fn run(stocks: &[Listed<'_>]) -> Vec<Screen> {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, s)| {
-                    let c = Ctx { s: s.bars, rs: rs.get(&i).copied() };
+                    let c = Ctx { s: s.bars, rs: rs.get(&i).copied(), bench };
                     let (key, note) = rule(&c)?;
                     let last = c.last();
                     Some((
@@ -528,13 +641,27 @@ mod tests {
         b[n - 1].volume = 600_000.0;
         b[n - 1].high = last;
         let weak = bars(&vec![100.0; 301], 200_000.0);
-        let screens = run(&[listed(&b), Listed { market: "index:FLAT_NS".into(), ..listed(&weak) }]);
+        let screens = run(&[listed(&b), Listed { market: "index:FLAT_NS".into(), ..listed(&weak) }], None);
         assert!(hit(&screens, "burst4"), "4% on more volume, at the high");
         assert!(hit(&screens, "trend-template"), "a steady riser, RS above the flat one");
         assert!(hit(&screens, "vol25-above-50"), "3× volume above the 50-day");
         let tt = screens.iter().find(|s| s.id == "trend-template").unwrap();
         assert_eq!(tt.hits.len(), 1, "not the flat one");
         assert!(!hit(&screens, "burst4-down"));
+    }
+
+    #[test]
+    fn beating_nifty_and_an_rs_line_at_its_high() {
+        // NIFTY flat; one stock rising, one flat with it.
+        let riser: Vec<f64> = (0..300).map(|i| 100.0 * 1.003f64.powi(i)).collect();
+        let (up, flat) = (bars(&riser, 200_000.0), bars(&vec![100.0; 300], 200_000.0));
+        let bench: HashMap<i64, f64> = (0..300).map(|d| (d, 20_000.0)).collect();
+        let screens = run(&[listed(&up), Listed { market: "index:FLAT_NS".into(), ..listed(&flat) }], Some(&bench));
+        let of = |id: &str| screens.iter().find(|s| s.id == id).unwrap().hits.iter().map(|h| h.market.clone()).collect::<Vec<_>>();
+        assert_eq!(of("strongest-vs-nifty"), ["index:TEST_NS"], "only the one beating NIFTY");
+        assert_eq!(of("rs-new-high"), ["index:TEST_NS"]);
+        assert!(of("rs-leads-price").is_empty(), "the price is at its high too");
+        assert!(run(&[listed(&up)], None).iter().find(|s| s.id == "rs-new-high").unwrap().hits.is_empty(), "no NIFTY, no RS line");
     }
 
     #[test]
@@ -562,6 +689,21 @@ mod tests {
         let last = t.breadth.last().unwrap();
         assert_eq!((last.day, last.stocks, last.advancing, last.up4), (2, 1, 1, 1), "the illiquid stock is not counted");
         assert!(t.bars_on(1, 2).is_some() && t.bars_on(1, 1).is_none());
+    }
+
+    #[test]
+    fn health_rates_every_stock_among_the_liquid() {
+        let riser: Vec<f64> = (0..300).map(|i| 100.0 * 1.004f64.powi(i)).collect();
+        let (up, flat) = (bars(&riser, 200_000.0), bars(&vec![100.0; 300], 200_000.0));
+        // Too thin to count among the liquid, but rated among them.
+        let thin = bars(&riser, 10.0);
+        let all = [listed(&up), listed(&flat), Listed { market: "index:THIN_NS".into(), ..listed(&thin) }];
+        let h = health(&all);
+        assert_eq!(h.len(), 3);
+        assert_eq!((h[0].rs, h[1].rs, h[2].rs), (Some(99), Some(1), Some(99)));
+        assert!(h[0].template && !h[1].template);
+        assert!(h[0].ret1y.unwrap() > 100.0 && h[0].rising200 == Some(true));
+        assert!((h[1].atr.unwrap() - 2.0).abs() < 1e-9, "a 2-point range a day");
     }
 
     #[test]

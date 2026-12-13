@@ -105,8 +105,9 @@ impl Exch {
 /// The first day of the UDiFF layout; days before it are in the old one.
 const UDIFF_FROM: (i64, u32, u32) = (2024, 7, 8);
 const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-/// The series kept: the main board's equities, normal (EQ) or trade-for-trade (BE, BZ).
-const SERIES: [&str; 3] = ["EQ", "BE", "BZ"];
+/// The series kept: the main board's equities, normal (EQ) or trade-for-trade
+/// (BE, BZ), and the SME board's (SM, ST).
+const SERIES: [&str; 5] = ["EQ", "BE", "BZ", "SM", "ST"];
 
 /// A day's file is looked for from 19:00 in Mumbai (UTC+5:30), when NSE has published it.
 const PUBLISHED: i64 = 13 * HOUR + 30 * MINUTE;
@@ -140,6 +141,8 @@ struct Row {
     close: i64,
     prev: i64,
     volume: u64,
+    /// BSE's scrip code (`500325`), where the file gives one.
+    code: Option<String>,
 }
 
 /// A stock as the search lists it.
@@ -153,6 +156,13 @@ struct Stock {
     isin: String,
     last: f64,
     prev: Option<f64>,
+    /// BSE's scrip code, for its announcements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+    /// Splits, bonuses and rights read from the previous closes: the day each
+    /// took effect and the factor older prices were scaled by.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    actions: Vec<(i64, f64)>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -170,13 +180,23 @@ struct Listing {
 }
 
 /// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 2;
+const BUILT_WITH: u32 = 5;
+
+/// What other parts of the server read of a listed stock.
+pub struct StockRef {
+    pub ticker: String,
+    pub isin: String,
+    pub code: Option<String>,
+    /// Days since the epoch and the factor older prices were scaled by.
+    pub actions: Vec<(i64, f64)>,
+}
 
 /// The screens and breadth as served, JSON already.
 #[derive(Default)]
 struct Analysis {
     screens: Option<axum::body::Bytes>,
     breadth: Option<axum::body::Bytes>,
+    health: Option<axum::body::Bytes>,
 }
 
 pub struct Bhavcopy {
@@ -199,7 +219,7 @@ impl Bhavcopy {
         std::fs::create_dir_all(&raw)?;
         let listing = std::fs::read(raw.join("stocks.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
-        let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json") });
+        let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json") });
         Ok(Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), generation: AtomicU64::new(0) })
     }
 
@@ -263,7 +283,10 @@ impl Bhavcopy {
         }
         let stale = {
             let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
-            let analysed = !self.exch.has_screens() || self.analysis.read().unwrap_or_else(|e| e.into_inner()).screens.is_some();
+            let analysed = !self.exch.has_screens() || {
+                let a = self.analysis.read().unwrap_or_else(|e| e.into_inner());
+                a.screens.is_some() && a.health.is_some()
+            };
             self.kept_days().len() != listing.days || listing.built_with != BUILT_WITH || !analysed
         };
         if fresh > 0 || stale {
@@ -432,15 +455,18 @@ impl Bhavcopy {
             .iter()
             .map(|(k, bars)| screens::Listed { market: format!("{}:{}", Venue::Index.id(), listed[k].symbol), ticker: listed[k].ticker.clone(), name: listed[k].name.clone(), bars })
             .collect();
-        let found = screens::run(&stocks);
+        // NIFTY 50's closes, as NSE's indices were last built (the same series folder): the RS screens' benchmark.
+        let bench: Option<HashMap<i64, f64>> = MarketRef::new(Venue::Index, "NIFTY_50_NSEI").map(|m| load(&self.dir, &m).to_candles().into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect()).filter(|m: &HashMap<i64, f64>| !m.is_empty());
+        let found = screens::run(&stocks, bench.as_ref());
+        let health = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "stocks": screens::health(&stocks) }))?;
         let screens = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "screens": found }))?;
         let breadth = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "days": tracker.breadth }))?;
-        for (name, body) in [("screens.json", &screens), ("breadth.json", &breadth)] {
+        for (name, body) in [("screens.json", &screens), ("breadth.json", &breadth), ("health.json", &health)] {
             let tmp = self.raw.join(format!("{name}.tmp"));
             std::fs::write(&tmp, body)?;
             std::fs::rename(&tmp, self.raw.join(name))?;
         }
-        *self.analysis.write().unwrap_or_else(|e| e.into_inner()) = Analysis { screens: Some(screens.into()), breadth: Some(breadth.into()) };
+        *self.analysis.write().unwrap_or_else(|e| e.into_inner()) = Analysis { screens: Some(screens.into()), breadth: Some(breadth.into()), health: Some(health.into()) };
         Ok(())
     }
 
@@ -453,6 +479,41 @@ impl Bhavcopy {
     pub fn breadth(&self) -> Option<axum::body::Bytes> {
         self.analysis.read().unwrap_or_else(|e| e.into_inner()).breadth.clone()
     }
+
+    /// Every stock's health as JSON (screens.rs `Health`), once built.
+    pub fn health(&self) -> Option<axum::body::Bytes> {
+        self.analysis.read().unwrap_or_else(|e| e.into_inner()).health.clone()
+    }
+
+    /// A listed stock's ticker, ISIN, BSE scrip code and corporate actions.
+    pub fn stock_of(&self, symbol: &str) -> Option<StockRef> {
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        let s = &listing.stocks[listing.stocks.binary_search_by(|s| s.symbol.as_str().cmp(symbol)).ok()?];
+        Some(StockRef { ticker: s.ticker.clone(), isin: s.isin.clone(), code: s.code.clone(), actions: s.actions.clone() })
+    }
+
+    /// The listed stocks' symbols by ISIN, by BSE scrip code, and by ticker.
+    pub fn maps(&self) -> (HashMap<String, String>, HashMap<String, String>, HashMap<String, String>) {
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        let mut by_isin = HashMap::new();
+        let mut by_code = HashMap::new();
+        let mut by_ticker = HashMap::new();
+        for st in &listing.stocks {
+            by_isin.insert(st.isin.clone(), st.symbol.clone());
+            if let Some(c) = &st.code {
+                by_code.insert(c.clone(), st.symbol.clone());
+            }
+            by_ticker.insert(st.ticker.clone(), st.symbol.clone());
+        }
+        (by_isin, by_code, by_ticker)
+    }
+
+    /// The listed stock of an ISIN: its symbol here.
+    pub fn symbol_of_isin(&self, isin: &str) -> Option<String> {
+        self.listing.read().unwrap_or_else(|e| e.into_inner()).stocks.iter().find(|s| s.isin == isin).map(|s| s.symbol.clone())
+    }
+
+
 
     pub fn exchange(&self) -> Exch {
         self.exch
@@ -546,6 +607,7 @@ struct Chain {
     prev_close: Option<i64>,
     /// Days a split, bonus or rights issue took effect, with the factor.
     events: Vec<(i64, f64)>,
+    code: Option<String>,
 }
 
 impl Chains {
@@ -576,6 +638,9 @@ impl Chains {
                 chain.events.push((day, f));
             }
             chain.ticker = row.symbol.clone();
+            if row.code.is_some() {
+                chain.code = row.code.clone();
+            }
             chain.isin = row.isin.clone();
             if row.name.is_some() {
                 chain.name = row.name.clone();
@@ -625,6 +690,8 @@ impl Chains {
                     isin: c.isin.clone(),
                     last: c.last_close as f64 / 100.0,
                     prev: c.prev_close.map(|p| p as f64 / 100.0),
+                    code: c.code.clone(),
+                    actions: c.events.clone(),
                 };
                 (k, stock)
             })
@@ -786,6 +853,11 @@ fn parse(text: &str, exch: Exch) -> anyhow::Result<Vec<Row>> {
     let volume = need(&["TOTTRDQTY", "TtlTradgVol", "NO_OF_SHRS"])?;
     let isin = need(&["ISIN", "ISIN_CODE"])?;
     let name = col(&["FinInstrmNm", "SC_NAME"]);
+    // BSE's scrip code: its own column in the old file, the instrument id in UDiFF.
+    let code = match exch {
+        Exch::Bse => col(&["SC_CODE", "FinInstrmId"]),
+        _ => None,
+    };
     let mut out = Vec::new();
     for line in lines {
         let f = split(line);
@@ -814,6 +886,7 @@ fn parse(text: &str, exch: Exch) -> anyhow::Result<Vec<Row>> {
             close: c,
             prev: paise(get(prev)).unwrap_or(0),
             volume: get(volume).parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).map_or(0, |v| v as u64),
+            code: code.map(|i| get(i).to_string()).filter(|c| !c.is_empty()),
         });
     }
     Ok(out)
@@ -851,6 +924,7 @@ fn parse_indices(text: &str) -> anyhow::Result<Vec<Row>> {
             low: l.min(o).min(c),
             close: c,
             prev: 0,
+            code: None,
             volume: volume.map(get).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0).map_or(0, |v| v as u64),
         });
     }
@@ -922,7 +996,7 @@ mod tests {
     fn both_layouts_read_by_their_headers() {
         let old = parse(OLD, Exch::Nse).unwrap();
         assert_eq!(old.len(), 2, "EQ only, neither a block deal nor a bond");
-        assert_eq!(old[0], Row { symbol: "RELIANCE".into(), isin: "INE002A01018".into(), name: None, series: "EQ".into(), open: 92050, high: 93000, low: 91525, close: 92510, prev: 91840, volume: 1_234_567 });
+        assert_eq!(old[0], Row { symbol: "RELIANCE".into(), isin: "INE002A01018".into(), name: None, series: "EQ".into(), open: 92050, high: 93000, low: 91525, close: 92510, prev: 91840, volume: 1_234_567, code: None });
         assert_eq!(old[1].symbol, "M&M");
         let new = parse(UDIFF, Exch::Nse).unwrap();
         assert_eq!(new.len(), 2);
@@ -968,7 +1042,7 @@ mod tests {
     }
 
     fn row(symbol: &str, isin: &str, close: i64, prev: i64) -> Row {
-        Row { symbol: symbol.into(), isin: isin.into(), name: None, series: "EQ".into(), open: close, high: close, low: close, close, prev, volume: 100 }
+        Row { symbol: symbol.into(), isin: isin.into(), name: None, series: "EQ".into(), open: close, high: close, low: close, close, prev, volume: 100, code: None }
     }
 
     #[test]
@@ -1006,6 +1080,7 @@ mod tests {
         let old = parse(BSE_OLD, Exch::Bse).unwrap();
         assert_eq!(old.len(), 1, "equities only");
         assert_eq!((old[0].symbol.as_str(), old[0].isin.as_str(), old[0].name.as_deref(), old[0].close, old[0].volume), ("500325", "INE002A01018", Some("RELIANCE INDS."), 92_550, 345_678), "the scrip code where there is no ticker");
+        assert_eq!(old[0].code.as_deref(), Some("500325"));
         let new = parse(BSE_UDIFF, Exch::Bse).unwrap();
         assert_eq!(new.iter().map(|r| r.symbol.as_str()).collect::<Vec<_>>(), ["RELIANCE", "543999"], "a row with no ticker goes by its scrip code");
         assert!(text_of(b"<html>blocked</html>").is_err(), "a page is no bhavcopy");

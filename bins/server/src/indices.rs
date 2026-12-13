@@ -147,6 +147,8 @@ pub struct Indices {
     filed: Vec<Ihsg>,
     /// NSE's and BSE's stocks, those the server reads.
     stocks: Vec<Arc<Bhavcopy>>,
+    /// NSE's company announcements, read with its stocks.
+    filings: Option<Arc<crate::filings::Filings>>,
     /// Moves with every write: an answer worked out before it is stale.
     generation: AtomicU64,
     /// Answers by request, each with the generation it was worked out in.
@@ -165,7 +167,7 @@ struct Caps {
 }
 
 impl Indices {
-    pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, data_dir: &Path, stocks: Vec<Arc<Bhavcopy>>) -> anyhow::Result<Arc<Self>> {
+    pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, data_dir: &Path, stocks: Vec<Arc<Bhavcopy>>, filings: Option<Arc<crate::filings::Filings>>) -> anyhow::Result<Arc<Self>> {
         let http = reqwest::Client::builder().dns_resolver(doh.resolver()).user_agent(concat!("Stonky/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(30)).build()?;
         let indices = Arc::new(Self {
             pool,
@@ -174,6 +176,7 @@ impl Indices {
             caps: Mutex::new(Caps::default()),
             filed: vec![Ihsg::open(data_dir)?, Ihsg::open_as(data_dir, ihsg::SENSEX)?],
             stocks,
+            filings,
             generation: AtomicU64::new(0),
             answers: std::sync::Mutex::new(HashMap::new()),
         });
@@ -1122,4 +1125,162 @@ pub async fn screens(State(state): State<AppState>, Query(ask): Query<ExchangeAs
 pub async fn breadth(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
     let body = stocks_of(&state, &ask)?.breadth().ok_or_else(|| ApiError::bad_request("the breadth is not built yet: the history is still being read"))?;
     Ok(daily_json(body))
+}
+
+/// `GET /api/stock-health?exchange=nse`: every stock's health (screens.rs `Health`),
+/// whole: a holdings view picks its own stocks from it, so they are never sent here.
+pub async fn stock_health(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
+    let body = stocks_of(&state, &ask)?.health().ok_or_else(|| ApiError::bad_request("the stocks' health is not built yet: the history is still being read"))?;
+    Ok(daily_json(body))
+}
+
+#[derive(Deserialize)]
+pub struct FilingsAsk {
+    /// A stock as the page names it (`index:M_M_NS`, `index:VEEFIN_BO`).
+    market: Option<String>,
+    category: Option<String>,
+    days: Option<i64>,
+}
+
+impl Indices {
+    fn exchange(&self, e: crate::bhavcopy::Exch) -> Option<&Arc<Bhavcopy>> {
+        self.stocks.iter().find(|s| s.exchange() == e)
+    }
+
+    /// Each filing's stock as the page names it: NSE's where the company is
+    /// listed there, else BSE's. A filing the company made on both exchanges
+    /// within two hours, of one kind, is kept once, as NSE's.
+    fn place(&self, mut list: Vec<crate::filings::Filing>) -> Vec<crate::filings::Filing> {
+        use crate::bhavcopy::Exch;
+        let empty = (HashMap::new(), HashMap::new(), HashMap::new());
+        let (nse_isin, _, nse_ticker) = self.exchange(Exch::Nse).map(|b| b.maps()).unwrap_or_else(|| empty.clone());
+        let (_, bse_code, _) = self.exchange(Exch::Bse).map(|b| b.maps()).unwrap_or_else(|| empty.clone());
+        let bse = self.exchange(Exch::Bse);
+        for f in &mut list {
+            f.market = match f.exchange {
+                "NSE" => nse_ticker.get(&f.symbol).map(|s| format!("index:{s}")),
+                _ => bse_code.get(&f.symbol).map(|bo| {
+                    let isin = bse.and_then(|b| b.stock_of(bo)).map(|s| s.isin).unwrap_or_default();
+                    nse_isin.get(&isin).map_or_else(|| format!("index:{bo}"), |ns| format!("index:{ns}"))
+                }),
+            };
+        }
+        list.sort_by(|a, b| b.at.cmp(&a.at));
+        let mut nse_at: HashMap<(String, &'static str), Vec<i64>> = HashMap::new();
+        for f in list.iter().filter(|f| f.exchange == "NSE") {
+            if let Some(m) = &f.market {
+                nse_at.entry((m.clone(), f.category)).or_default().push(f.at);
+            }
+        }
+        list.retain(|f| f.exchange == "NSE" || f.market.as_ref().is_none_or(|m| !nse_at.get(&(m.clone(), f.category)).is_some_and(|ats| ats.iter().any(|a| (a - f.at).abs() <= 2 * 3_600_000))));
+        list
+    }
+
+    /// One company's filings on both exchanges, newest first.
+    async fn company_filings(&self, market: &str) -> anyhow::Result<Vec<crate::filings::Filing>> {
+        use crate::bhavcopy::Exch;
+        let filings = self.filings.clone().ok_or_else(|| anyhow!("announcements are read with NSE's stocks (TRADOOR_BHAVCOPY=nse)"))?;
+        let symbol = market.strip_prefix("index:").unwrap_or(market);
+        let (nse, bse) = (self.exchange(Exch::Nse), self.exchange(Exch::Bse));
+        // The company's NSE ticker and BSE scrip code, whichever exchange's stock it is, by its ISIN.
+        let own = nse.and_then(|b| b.stock_of(symbol)).or_else(|| bse.and_then(|b| b.stock_of(symbol))).ok_or_else(|| anyhow!("{symbol} is no stock listed here"))?;
+        let nse_stock = nse.and_then(|b| b.symbol_of_isin(&own.isin)).and_then(|s| nse.and_then(|b| b.stock_of(&s)));
+        let bse_stock = bse.and_then(|b| b.symbol_of_isin(&own.isin)).and_then(|s| bse.and_then(|b| b.stock_of(&s)));
+        let mut list = Vec::new();
+        let mut trouble = None;
+        if let Some(n) = &nse_stock {
+            match filings.company(&n.ticker).await {
+                Ok(l) => list.extend(l),
+                Err(e) => trouble = Some(e),
+            }
+        }
+        if let Some(code) = bse_stock.as_ref().and_then(|b| b.code.clone()) {
+            match filings.company_bse(&code).await {
+                Ok(l) => list.extend(l),
+                Err(e) => trouble = trouble.or(Some(e)),
+            }
+        }
+        if list.is_empty() {
+            if let Some(e) = trouble {
+                return Err(e);
+            }
+        }
+        Ok(self.place(list))
+    }
+}
+
+/// `GET /api/filings?market=index:RVNL_NS`: one company's announcements on NSE
+/// and BSE, newest first; with no market, every company's of the last `days`
+/// (7 by default), of one `category` (`order`, `results`…) where named. See filings.rs.
+pub async fn filings(State(state): State<AppState>, Query(ask): Query<FilingsAsk>) -> ApiResult<Response> {
+    let filings = state.indices.filings.clone().ok_or_else(|| ApiError::bad_request("announcements are read with NSE's stocks (TRADOOR_BHAVCOPY=nse)"))?;
+    let list = match ask.market.as_deref() {
+        Some(m) => state.indices.company_filings(m).await.map_err(|e| ApiError::bad_request(format!("{e:#}")))?,
+        None => state.indices.place(filings.recent(ask.category.as_deref().filter(|c| !c.is_empty() && *c != "all"), ask.days.unwrap_or(7), 5000)),
+    };
+    let body = serde_json::to_vec(&serde_json::json!({ "filings": list })).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=120")], Bytes::from(body)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct EventsAsk {
+    market: String,
+}
+
+/// A split, bonus or rights issue in words, from the factor older prices were scaled by.
+fn action_words(f: f64) -> (String, String) {
+    let n = 1.0 / f;
+    let near = |v: f64| (v - v.round()).abs() < 0.03;
+    if f < 1.0 && near(n) && n.round() >= 2.0 {
+        let k = n.round() as i64;
+        (format!("1:{} bonus or 1-for-{k} split", k - 1), format!("Prices before it are scaled by {f:.4}: the same holding is now {k} shares for each one."))
+    } else if f < 1.0 && near(n * 2.0) {
+        let (a, b) = ((n * 2.0).round() as i64, 2);
+        (format!("{}:{b} bonus or split", a - b), format!("Prices before it are scaled by {f:.4}."))
+    } else if f < 1.0 && f > 0.85 {
+        ("Rights issue or other adjustment".into(), format!("NSE adjusted the previous close; prices before it are scaled by {f:.4}."))
+    } else if f > 1.0 && near(f) {
+        (format!("{}-for-1 consolidation", f.round() as i64), format!("Prices before it are scaled by {f:.2}."))
+    } else {
+        ("Corporate action".into(), format!("Prices before it are scaled by {f:.4}."))
+    }
+}
+
+/// `GET /api/chart-events?market=index:RVNL_NS`: what a stock's chart marks,
+/// oldest first: its splits, bonuses and rights from the Bhavcopy, and its
+/// orders, results, board meetings and dividends from the announcements, each
+/// on the day it fell (in Mumbai), with what it was.
+pub async fn chart_events(State(state): State<AppState>, Query(ask): Query<EventsAsk>) -> ApiResult<Response> {
+    let symbol = ask.market.strip_prefix("index:").unwrap_or(&ask.market);
+    let stock = state.indices.stocks.iter().find_map(|s| s.stock_of(symbol)).ok_or_else(|| ApiError::bad_request("no such stock"))?;
+    let mut events: Vec<Value> = stock
+        .actions
+        .iter()
+        .map(|&(day, f)| {
+            let (title, text) = action_words(f);
+            serde_json::json!({ "at": day * DAY, "kind": "split", "title": title, "text": text, "link": Value::Null })
+        })
+        .collect();
+    // Announcements as well where they can be read; the actions stand without them.
+    if let Ok(list) = state.indices.company_filings(&ask.market).await {
+        for f in list.iter().filter(|f| matches!(f.category, "order" | "results" | "board" | "dividend" | "bonus")) {
+            let day = (f.at + crate::filings::IST).div_euclid(DAY);
+            events.push(serde_json::json!({ "at": day * DAY, "kind": f.category, "title": f.subject, "text": f.text, "link": f.link, "exchange": f.exchange }));
+        }
+    }
+    events.sort_by_key(|e| e["at"].as_i64().unwrap_or(0));
+    let body = serde_json::to_vec(&serde_json::json!({ "events": events })).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=600")], Bytes::from(body)).into_response())
+}
+
+#[cfg(test)]
+mod event_tests {
+    #[test]
+    fn actions_read_as_words() {
+        assert_eq!(super::action_words(0.5).0, "1:1 bonus or 1-for-2 split");
+        assert_eq!(super::action_words(0.1).0, "1:9 bonus or 1-for-10 split");
+        assert_eq!(super::action_words(0.4).0, "3:2 bonus or split");
+        assert_eq!(super::action_words(0.97).0, "Rights issue or other adjustment");
+        assert_eq!(super::action_words(10.0).0, "10-for-1 consolidation");
+    }
 }

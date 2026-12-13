@@ -33,6 +33,8 @@ const SignalsPanel = lazy(() => import('../panels/SignalsPanel').then((m) => ({ 
 const DomPanel = lazy(() => import('../panels/DomPanel').then((m) => ({ default: m.DomPanel })));
 const TapePanel = lazy(() => import('../panels/TapePanel').then((m) => ({ default: m.TapePanel })));
 const ScreenerPanel = lazy(() => import('../panels/ScreenerPanel').then((m) => ({ default: m.ScreenerPanel })));
+const FilingsPanel = lazy(() => import('../panels/FilingsPanel').then((m) => ({ default: m.FilingsPanel })));
+const HoldingsPanel = lazy(() => import('../panels/HoldingsPanel').then((m) => ({ default: m.HoldingsPanel })));
 const BreadthPanel = lazy(() => import('../panels/BreadthPanel').then((m) => ({ default: m.BreadthPanel })));
 
 /** Smallest a cell may be dragged to, in pixels. */
@@ -45,6 +47,8 @@ export function panelTitle(p: Panel): string {
   if (p.type === 'flow') return tl('Flow');
   if (p.type === 'signals') return tl('Signal');
   if (p.type === 'econ' || p.type === 'positions') return tl(PANEL_TITLE[p.type]);
+  if (p.type === 'holdings') return tl(PANEL_TITLE[p.type]);
+  if (p.type === 'filings') return p.scope === 'stock' ? `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}` : tl(PANEL_TITLE[p.type]);
   if (p.type === 'screener' || p.type === 'breadth') return `${tl(PANEL_TITLE[p.type])} · ${p.exchange.toUpperCase()}`;
   // Every trade and the book now: no timeframe to them.
   if (p.type === 'dom' || p.type === 'tape' || p.type === 'trade' || p.type === 'liqmap') return `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}`;
@@ -393,6 +397,10 @@ export function PanelView(props: { panel: Panel }) {
       return <ScreenerPanel panel={p} />;
     case 'breadth':
       return <BreadthPanel panel={p} />;
+    case 'holdings':
+      return <HoldingsPanel panel={p} />;
+    case 'filings':
+      return <FilingsPanel panel={p} />;
     case 'trade':
     case 'positions':
       return <Trading panel={p} />;

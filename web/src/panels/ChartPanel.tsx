@@ -3,7 +3,7 @@
  * the DOM around them — toolbar, drawing rail, legend, menus — and forwards
  * pointer input.
  */
-import { batch, createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
+import { batch, createEffect, createMemo, createResource, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { lazy } from '../lib/lazy';
 import { pricePick, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
 import { Brand } from '../components/Brand';
@@ -44,7 +44,7 @@ import { liquidationVenues } from '../lib/liquidation-venues';
 import { formatAlertTime, formatClock, formatDateTime, formatFileTime, timeZone, zoneLabel } from '../lib/timezone';
 import { dropOwner, numberOf, plotStyle, serializeStyles, splitList, withoutLayer } from '../lib/study-style';
 import { NAKED_TIP, serializeTpo, TPO_PRESET_TIPS, TPO_PRESETS, tpoPreset, tpoValue, withTpoPreset, withTpoValue } from '../lib/tpo-settings';
-import { isRatio, symbolOf, venueLabel } from '../lib/markets';
+import { isRatio, stockExchange, symbolOf, venueLabel } from '../lib/markets';
 import { publishStudies } from '../lib/chart-studies';
 import { alertState, createAlert, deleteAlert, digitsFor, editAlert, styleAlert, titleOf } from '../lib/alerts';
 import { toast } from '../lib/toasts';
@@ -90,7 +90,25 @@ const DrawingSheet = lazy(() => import('../components/DrawingSheet').then((m) =>
 const TimeframeMenu = lazy(() => import('../components/TimeframeMenu').then((m) => ({ default: m.TimeframeMenu })));
 ready(DrawingSettings, StudySettings, TimeframeMenu);
 /** The card over a flow mark: loaded the first time one is hovered. */
+import type { StockEvent } from '../components/EventLens';
 const FlowLens = lazy(() => import('../components/FlowLens'));
+const EventLens = lazy(() => import('../components/EventLens'));
+/** A stock's chart events, asked once a market. */
+const heldEvents = new Map<string, Promise<StockEvent[]>>();
+function chartEvents(market: string): Promise<StockEvent[]> {
+  let got = heldEvents.get(market);
+  if (!got) {
+    got = fetch(`/api/chart-events?market=${encodeURIComponent(market)}`)
+      .then(async (res) => ((await res.json()) as { events?: StockEvent[] }).events ?? [])
+      .catch(() => []);
+    heldEvents.set(market, got);
+  }
+  return got;
+}
+/** Each kind as the engine numbers its marks (EVENT_KINDS in crates/render). */
+/** NIFTY 50 as the server names it (bins/server bhavcopy.rs, NSE's indices). */
+const NIFTY = 'index:NIFTY_50_NSEI';
+const EVENT_KIND: Record<string, number> = { split: 0, order: 1, results: 2, board: 3, dividend: 4, bonus: 5 };
 const FootprintLens = lazy(() => import('../components/FootprintLens').then((m) => ({ default: m.FootprintLens })));
 const Heatmap = lazy(() => import('../components/Heatmap').then((m) => ({ default: m.Heatmap })));
 const StrategyTester = lazy(() => import('../components/StrategyTester').then((m) => ({ default: m.StrategyTester })));
@@ -411,6 +429,30 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const hoveredCell = () => {
     const c = legend()?.footprint;
     return c ? { at: c.time, price: c.price, step: c.step, buy: c.buy, sell: c.sell, x: c.x, y: c.y } : null;
+  };
+
+  /** The stock under a "vs NIFTY" ratio, or the stock itself: what the button turns on and off. */
+  const vsNiftyBase = () => {
+    const m = market();
+    return m.endsWith(`/${NIFTY}`) ? m.slice(0, -NIFTY.length - 1) : isRatio(m) ? null : m;
+  };
+
+  // ---------------------------------------------------------------- event marks
+  // An Indian stock's splits and bonuses, and its orders, results, board
+  // meetings and dividends, along the foot of the price pane.
+  const [events] = createResource(
+    () => (stockExchange(market()) ? market() : null),
+    async (m) => ({ market: m, list: await chartEvents(m) }),
+  );
+  const eventList = () => {
+    const got = events.error ? undefined : events();
+    return got && got.market === market() ? got.list : [];
+  };
+  createEffect(() => send({ t: 'events', id: sid, marks: eventList().map((e) => ({ at: e.at, kind: EVENT_KIND[e.kind] ?? 3 })) }));
+  const hoveredEvent = () => {
+    const at = legend()?.event;
+    const e = at && eventList()[at.index];
+    return e ? { e, x: at.x, y: at.y } : null;
   };
 
   const hoveredFlow = () => {
@@ -1806,6 +1848,17 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         </button>
         <VenueTag market={market()} name />
         <WatchlistToggle market={market()} />
+        {/* An Indian stock against NIFTY 50: its RS line, the ratio of the two; pressed again, the stock alone. */}
+        <Show when={stockExchange(vsNiftyBase() ?? '')}>
+          <button
+            class="tb vs-nifty"
+            classList={{ on: isRatio(market()) }}
+            data-tip={isRatio(market()) ? 'Back to the stock alone' : 'The stock against NIFTY 50: its RS line (its price over NIFTY’s). Rising means it beats the market.'}
+            onClick={() => setPanelMarket(id, isRatio(market()) ? vsNiftyBase()! : `${market()}/${NIFTY}`)}
+          >
+            {tl('vs NIFTY')}
+          </button>
+        </Show>
         <span class="sep" />
         <For each={doc.timeframes}>
           {(tf) => (
@@ -2336,6 +2389,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             )}
           </Show>
           <Show when={hoveredFlow()}>{(h) => <FlowLens mark={h().mark} x={h().x} y={h().y} box={box} market={market()} />}</Show>
+          <Show when={hoveredEvent()}>{(h) => <EventLens event={h().e} x={h().x} y={h().y} box={box} />}</Show>
           <Show when={!props.training && hoveredEntry()}>
             {(h) => (
               <LiveEntry

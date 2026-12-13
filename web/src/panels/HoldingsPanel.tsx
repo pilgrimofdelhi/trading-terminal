@@ -1,0 +1,479 @@
+/**
+ * Holdings: a broker's holdings file read into this browser (lib/holdings) and
+ * looked at as a trader would: what it is worth and how it moved today, each
+ * stock's trend, RS and distance from its high, a stop for each and what the
+ * whole loses if every stop is hit, today's screens it turned up in, and the
+ * holdings' returns beside NIFTY 50's. The file never leaves the browser: the
+ * server sends every stock's health, and the holdings are picked from it here.
+ */
+import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
+import { Segmented } from '../components/controls';
+import { analyse, flowsOf, isLong, loadTrades, mergeTrades, parseTradebook, saveTrades, xirr, type Book, type Closed, type Open, type Trade } from '../lib/tradebook';
+import { MarketLogo } from '../lib/exchanges';
+import { Icon } from '../lib/icons';
+import { loadHoldings, parseHoldings, positions, returnsOf, saveHoldings, STOP_RULES, summarise, type Health, type Holding, type Position, type StopRule } from '../lib/holdings';
+import { symbolOf } from '../lib/markets';
+import { toast } from '../lib/toasts';
+import type { HoldingsPanelState } from '../workspace/model';
+import { marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
+import { tl } from '../lib/i18n';
+import { screensOf } from './ScreenerPanel';
+
+const FRESH_MS = 10 * 60_000;
+let heldHealth: { at: number; answer: Promise<Map<string, Health>> } | null = null;
+
+function healthOf(): Promise<Map<string, Health>> {
+  if (heldHealth && Date.now() - heldHealth.at < FRESH_MS) return heldHealth.answer;
+  const answer = fetch('/api/stock-health?exchange=nse').then(async (res) => {
+    const body = (await res.json()) as { stocks?: Health[]; error?: string };
+    if (!res.ok || !body.stocks) throw new Error(body.error || `the server answered ${res.status}`);
+    return new Map(body.stocks.map((h) => [h.market, h]));
+  });
+  heldHealth = { at: Date.now(), answer };
+  answer.catch(() => (heldHealth = null));
+  return answer;
+}
+
+/** NIFTY 50's daily closes, for its returns beside the holdings'. */
+async function niftyCloses(): Promise<number[]> {
+  const res = await fetch('/api/index/candles?symbol=NIFTY_50_NSEI&interval=1d&limit=300');
+  const rows = (await res.json()) as number[][] | { error?: string };
+  return Array.isArray(rows) ? rows.map((r) => r[4]!) : [];
+}
+
+/** Today's screens each stock turned up in, by its market. */
+async function screenHits(): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  try {
+    for (const s of (await screensOf('nse')).screens) for (const h of s.hits) out.set(h.market, [...(out.get(h.market) ?? []), s.name]);
+  } catch {
+    // No screens yet: the column stays empty.
+  }
+  return out;
+}
+
+const inr = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
+const rupees = (v: number) => `${v < 0 ? '−' : ''}₹${inr.format(Math.abs(v))}`;
+const signed = (v: number | null, digits = 1) => (v === null ? '–' : `${v > 0 ? '+' : ''}${v.toFixed(digits)}%`);
+const TREND: Record<Position['trend'], [string, string]> = {
+  strong: ['Strong', 'Passes Minervini’s trend template'],
+  up: ['Uptrend', 'Above a rising 200-day average'],
+  flat: ['Flat', 'Above its 200-day average, which is not rising'],
+  weak: ['Weak', 'Below its 200-day average'],
+  unknown: ['–', 'Not enough history, or no price'],
+};
+
+type SortKey = 'weight' | 'pnlPct' | 'day' | 'rs' | 'offHigh' | 'risk';
+
+export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
+  const [list, setList] = createSignal<Holding[]>(loadHoldings());
+  const [tick, setTick] = createSignal(0);
+  const [health] = createResource(tick, () => healthOf());
+  const [nifty] = createResource(tick, () => niftyCloses().catch(() => []));
+  const [hits] = createResource(tick, () => screenHits());
+  const [sort, setSort] = createSignal<SortKey>('weight');
+  const [trades, setTrades] = createSignal<Trade[]>(loadTrades());
+  const book = createMemo<Book | null>(() => (trades().length ? analyse(trades()) : null));
+  /** What is still open from the tradebook, by symbol as the holdings name it. */
+  const openBy = createMemo(() => new Map([...(book()?.open.values() ?? [])].map((o) => [o.symbol, o])));
+  const today = new Date().toISOString().slice(0, 10);
+  const totalXirr = createMemo(() => {
+    const b = book();
+    if (!b) return null;
+    return xirr(flowsOf(b, (symbol) => healthMap().get(`index:${symbol.replace(/[^A-Z0-9]/g, '_')}_NS`)?.close ?? null, today));
+  });
+  const [fy, setFy] = createSignal<string | null>(null);
+  let file!: HTMLInputElement;
+  let tradeFiles!: HTMLInputElement;
+
+  const healthMap = () => (health.error ? new Map<string, Health>() : (health() ?? new Map<string, Health>()));
+  const rows = createMemo(() => {
+    const out = positions(list(), healthMap(), props.panel.stop);
+    const key = sort();
+    const val = (r: Position): number => {
+      if (key === 'day') return r.health?.change ?? -1e9;
+      if (key === 'rs') return r.health?.rs ?? -1;
+      if (key === 'offHigh') return r.offHigh ?? -1e9;
+      return r[key];
+    };
+    return out.sort((a, b) => val(b) - val(a));
+  });
+  const sum = createMemo(() => summarise(rows()));
+  const bench = createMemo(() => returnsOf(nifty.error ? [] : (nifty() ?? [])));
+
+  const importFile = async (f: File | undefined) => {
+    if (!f) return;
+    try {
+      const got = parseHoldings(await f.text());
+      if (got.length === 0) throw new Error('no holdings in the file');
+      saveHoldings(got);
+      setList(got);
+      toast({ tone: 'info', title: `${got.length} holdings read`, body: 'Kept in this browser only.' }, 4_000);
+    } catch (e) {
+      toast({ tone: 'warn', title: 'Holdings not read', body: e instanceof Error ? e.message : String(e) });
+    }
+    file.value = '';
+  };
+  const importTrades = async (files: FileList | null) => {
+    if (!files?.length) return;
+    try {
+      let got = trades();
+      let read = 0;
+      for (const f of files) {
+        const list = parseTradebook(await f.text());
+        read += list.length;
+        got = mergeTrades(got, list);
+      }
+      saveTrades(got);
+      setTrades(got);
+      toast({ tone: 'info', title: `${read} trades read, ${got.length} kept`, body: 'Each trade is kept once however often a file is read. In this browser only.' }, 5_000);
+    } catch (e) {
+      toast({ tone: 'warn', title: 'Tradebook not read', body: e instanceof Error ? e.message : String(e) });
+    }
+    tradeFiles.value = '';
+  };
+  const clearTrades = () => {
+    if (!confirm('Forget the tradebook kept in this browser?')) return;
+    saveTrades([]);
+    setTrades([]);
+  };
+  /** Of a holding's open lots in the tradebook: when the oldest was bought, and how much is long-term now. */
+  const heldOf = (instrument: string): { since: string; long: number; qty: number; next: string | null } | null => {
+    const o: Open | undefined = openBy().get(instrument.replace(/-(SM|ST|BE|BZ|EQ)$/, ''));
+    if (!o?.lots.length) return null;
+    const long = o.lots.filter((l) => isLong(l.date, today)).reduce((a, l) => a + l.qty, 0);
+    const pending = o.lots.find((l) => !isLong(l.date, today));
+    const next = pending ? `${Number(pending.date.slice(0, 4)) + 1}${pending.date.slice(4)}` : null;
+    return { since: o.lots[0]!.date, long, qty: o.qty, next };
+  };
+  const clear = () => {
+    if (!confirm('Forget the holdings kept in this browser?')) return;
+    saveHoldings([]);
+    setList([]);
+  };
+  const open = (market: string) => {
+    if (props.panel.link) return setLinkMarket(props.panel.link, market);
+    const chart = targetChart();
+    if (chart) setPanelMarket(chart.id, market);
+  };
+  const head = (key: SortKey | null, label: string, tip: string) =>
+    key ? (
+      <button class="sc-sort" classList={{ on: sort() === key }} data-tip={tip} onClick={() => setSort(key)}>
+        {label}
+      </button>
+    ) : (
+      <span data-tip={tip}>{label}</span>
+    );
+
+  return (
+    <div class="panelcol hd">
+      <input ref={file} type="file" accept=".csv,text/csv" hidden onChange={(e) => void importFile(e.currentTarget.files?.[0])} />
+      <input ref={tradeFiles} type="file" accept=".csv,text/csv" multiple hidden onChange={(e) => void importTrades(e.currentTarget.files)} />
+      <div class="toolbar">
+        <button class="tb" data-tip="Zerodha Console → Portfolio → Holdings → Download (CSV). Any CSV with Instrument, Qty. and Avg. cost columns reads." onClick={() => file.click()}>
+          <Icon name="folder" size={13} />
+          <span>{list().length ? tl('Import again') : tl('Import holdings CSV')}</span>
+        </button>
+        <button class="tb" data-tip="Zerodha Console → Reports → Tradebook → Equity, one financial year a file: choose all of them at once. Read again any time; a trade is kept once." onClick={() => tradeFiles.click()}>
+          <Icon name="folder" size={13} />
+          <span>{trades().length ? tl('Add tradebook') : tl('Import tradebook')}</span>
+        </button>
+        <Segmented
+          items={[
+            { id: 'holdings', label: tl('Holdings'), tip: 'Each holding’s health, risk and returns' },
+            { id: 'gains', label: tl('Realised'), tip: 'Gains realised from the tradebook, by financial year: intraday, short and long-term' },
+            { id: 'reconcile', label: tl('Reconcile'), tip: 'The holdings file against what the tradebook leaves open' },
+          ]}
+          value={props.panel.view}
+          onChange={(view) => patchPanel(props.panel.id, { view })}
+        />
+        <select class="sc-pick hd-stop" value={props.panel.stop} onChange={(e) => patchPanel(props.panel.id, { stop: e.currentTarget.value as StopRule })} aria-label={tl('Stop rule')} data-tip="How each holding’s stop is set">
+          <For each={STOP_RULES}>{(r) => <option value={r.id}>{`${tl('Stop')}: ${r.label}`}</option>}</For>
+        </select>
+        <span class="spacer" />
+        <span class="sc-asof" data-tip="Your holdings are kept in this browser only; the server is never sent them">{tl('In this browser only')}</span>
+        <button class="iconbtn" data-tip="Ask the server again" aria-label={tl('Refresh')} onClick={() => ((heldHealth = null), setTick((n) => n + 1))}>
+          <Icon name="reset" size={13} />
+        </button>
+        <Show when={list().length && props.panel.view === 'holdings'}>
+          <button class="iconbtn" data-tip="Forget these holdings" aria-label={tl('Forget these holdings')} onClick={clear}>
+            <Icon name="trash" size={13} />
+          </button>
+        </Show>
+        <Show when={trades().length && props.panel.view !== 'holdings'}>
+          <button class="iconbtn" data-tip="Forget the tradebook" aria-label={tl('Forget the tradebook')} onClick={clearTrades}>
+            <Icon name="trash" size={13} />
+          </button>
+        </Show>
+      </div>
+      <Show when={props.panel.view === 'gains'}>
+        <Gains book={book()} fy={fy()} onFy={setFy} open={open} />
+      </Show>
+      <Show when={props.panel.view === 'reconcile'}>
+        <Reconcile book={book()} holdings={list()} />
+      </Show>
+      <Show
+        when={props.panel.view === 'holdings' && list().length}
+        fallback={
+          <div class="empty hd-empty" style={{ display: props.panel.view === 'holdings' ? undefined : 'none' }}>
+            <p>{tl('Import your holdings to see their health, risk and returns against NIFTY.')}</p>
+            <p class="dim">{tl('In Zerodha: Console → Portfolio → Holdings → Download, as CSV. The file stays in this browser.')}</p>
+          </div>
+        }
+      >
+        <Show when={health.error}>
+          <div class="empty warn">{tl('Stock health not loaded:')} {String((health.error as Error)?.message ?? health.error)}</div>
+        </Show>
+        <div class="hd-sum">
+          <div>
+            <span>{tl('Invested')}</span>
+            <b class="num">{rupees(sum().invested)}</b>
+          </div>
+          <div>
+            <span>{tl('Value')}</span>
+            <b class="num">{rupees(sum().value)}</b>
+          </div>
+          <div>
+            <span>{tl('P&L')}</span>
+            <b class="num" classList={{ bull: sum().pnl > 0, bear: sum().pnl < 0 }}>
+              {rupees(sum().pnl)} <i>{signed(sum().pnlPct)}</i>
+            </b>
+          </div>
+          <div>
+            <span>{tl('Today')}</span>
+            <b class="num" classList={{ bull: sum().day > 0, bear: sum().day < 0 }}>
+              {rupees(sum().day)}
+            </b>
+          </div>
+          <div data-tip="What the holdings lose from today’s prices if every stop is hit">
+            <span>{tl('Risk to stops')}</span>
+            <b class="num bear">{rupees(sum().risk)}</b>
+          </div>
+          <Show when={totalXirr() !== null}>
+            <div data-tip="The tradebook’s annual return (XIRR): every matched buy and sale on its day, intraday gains, and what is still open at today’s price. Sales with no known cost are left out; charges are not counted.">
+              <span>{tl('XIRR, all trades')}</span>
+              <b class="num" classList={{ bull: totalXirr()! > 0, bear: totalXirr()! < 0 }}>{signed(totalXirr())}</b>
+            </div>
+          </Show>
+        </div>
+        <div class="hd-bench" data-tip="The holdings as they are now, weighted by value, against NIFTY 50: price returns over each span, not what was earned since buying">
+          <span class="dim">{tl('Holdings vs NIFTY 50')}</span>
+          <For each={['1M', '3M', '6M', '1Y'] as const}>
+            {(span) => {
+              const mine = () => sum().returns[span];
+              const theirs = () => bench()[span];
+              const ahead = () => (mine() !== null && theirs() !== null ? mine()! - theirs()! : null);
+              return (
+                <span class="hd-span">
+                  <b>{span}</b> <span class="num" classList={{ bull: (mine() ?? 0) > 0, bear: (mine() ?? 0) < 0 }}>{signed(mine())}</span>
+                  <span class="dim"> / </span>
+                  <span class="num dim">{signed(theirs())}</span>
+                  <Show when={ahead() !== null}>
+                    <span class="num" classList={{ bull: ahead()! > 0, bear: ahead()! < 0 }}> ({signed(ahead())})</span>
+                  </Show>
+                </span>
+              );
+            }}
+          </For>
+        </div>
+        <div class="hd-alloc" aria-hidden="true">
+          <For each={rows().filter((r) => r.weight > 0)}>
+            {(r, i) => <span style={{ width: `${r.weight}%`, background: `hsl(${(i() * 47) % 360} 55% 52%)` }} data-tip={`${symbolOf(r.market)} · ${r.weight.toFixed(1)}%`} />}
+          </For>
+        </div>
+        <div class="sc-list">
+          <div class="hd-head">
+            <span>{tl('Stock')}</span>
+            {head('weight', tl('Weight'), 'Share of what the holdings are worth')}
+            {head('pnlPct', tl('P&L%'), 'Against your average cost')}
+            {head('day', tl('Day'), 'The last day’s change')}
+            {head(null, tl('Trend'), 'Strong: the trend template · Uptrend: above a rising 200-day · Weak: under the 200-day')}
+            {head('rs', 'RS', 'Relative strength, 1 to 99, among liquid NSE stocks')}
+            {head('offHigh', tl('Off high'), 'From the 52-week high')}
+            {head(null, tl('Long-term'), 'From the tradebook: shares held more than 12 months now, of those it leaves open, or when the next lot becomes long-term')}
+            {head(null, tl('Stop'), 'By the rule chosen above')}
+            {head('risk', tl('Risk'), 'Lost from today’s price if the stop is hit')}
+            <span class="sc-note-h">{tl('Today’s screens')}</span>
+          </div>
+          <For each={rows()}>
+            {(r) => (
+              <div class="hd-row" classList={{ active: marketOf(props.panel) === r.market, flagged: r.flags.length > 0 }} onClick={() => open(r.market)} data-tip={[`${r.holding.instrument}: ${r.holding.qty} at ₹${r.holding.avg.toFixed(2)}${r.health ? `, now ₹${r.health.close.toFixed(2)}` : ''}`, ...r.flags].join(' · ')}>
+                <span class="sym">
+                  <MarketLogo market={r.market} size={13} />
+                  <span class="name">{symbolOf(r.market)}</span>
+                  <Show when={r.flags.length}>
+                    <i class="hd-flag">!</i>
+                  </Show>
+                </span>
+                <span class="num r">{r.weight.toFixed(1)}%</span>
+                <span class="num r" classList={{ bull: r.pnlPct > 0, bear: r.pnlPct < 0 }}>{r.health ? signed(r.pnlPct) : '–'}</span>
+                <span class="num r" classList={{ bull: (r.health?.change ?? 0) > 0, bear: (r.health?.change ?? 0) < 0 }}>{r.health ? signed(r.health.change, 2) : '–'}</span>
+                <span class={`hd-trend ${r.trend}`} data-tip={TREND[r.trend][1]}>{TREND[r.trend][0]}</span>
+                <span class="num r" classList={{ bull: (r.health?.rs ?? 0) >= 80, bear: r.health?.rs !== null && r.health?.rs !== undefined && r.health.rs < 30 }}>{r.health?.rs ?? '–'}</span>
+                <span class="num r">{signed(r.offHigh, 0)}</span>
+                <span class="num r hd-lt" data-tip={heldOf(r.holding.instrument) ? `Held since ${heldOf(r.holding.instrument)!.since} (tradebook)` : 'Not in the tradebook'}>
+                  {(() => {
+                    const h = heldOf(r.holding.instrument);
+                    if (!h) return '–';
+                    if (h.long >= h.qty) return tl('all');
+                    return h.long > 0 ? `${h.long}/${h.qty}` : h.next ? `${tl('from')} ${DATE(h.next)}` : '–';
+                  })()}
+                </span>
+                <span class="num r" classList={{ bear: !!r.health && r.stop !== null && r.health.close < r.stop }}>{r.stop === null ? '–' : r.stop.toFixed(2)}</span>
+                <span class="num r">{r.risk > 0 ? rupees(r.risk) : '–'}</span>
+                <span class="sc-note">{(hits() ?? new Map<string, string[]>()).get(r.market)?.join(', ') ?? ''}</span>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+const DATE = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: '2-digit', timeZone: 'UTC' });
+const KIND: Record<Closed['kind'], string> = { intraday: 'Intraday', short: 'Short-term', long: 'Long-term' };
+
+/** Gains realised, a financial year a row; a year chosen lists what was sold in it. */
+function Gains(props: { book: Book | null; fy: string | null; onFy: (fy: string | null) => void; open: (market: string) => void }) {
+  const chosen = () => props.fy ?? props.book?.years[0]?.fy ?? null;
+  const sold = createMemo(() => (props.book?.closed ?? []).filter((c) => chosen() && c.sellDate >= `${chosen()!.slice(2, 6)}-04-01` && c.sellDate <= `${Number(chosen()!.slice(2, 6)) + 1}-03-31`).sort((a, b) => (a.sellDate < b.sellDate ? 1 : -1)));
+  return (
+    <Show
+      when={props.book}
+      fallback={
+        <div class="empty hd-empty">
+          <p>{tl('Import your tradebook to see the gains realised each year: intraday, short and long-term.')}</p>
+          <p class="dim">{tl('In Zerodha: Console → Reports → Tradebook → Equity, a financial year a file, as CSV. Choose every year at once.')}</p>
+        </div>
+      }
+    >
+      {(b) => (
+        <div class="sc-list">
+          <p class="sc-about">
+            {tl('Matched first in, first out from')} {DATE(b().first!)} {tl('to')} {DATE(b().last!)}. {tl('Before brokerage, STT and other charges. The tax is an estimate for listed equity at the rates of each sale (15%/20% short-term, 10%/12.5% long-term over the year’s exemption); intraday is business income taxed at your slab, and Other (debt, gold, government securities) has its own rules. Not tax advice.')}
+          </p>
+          <div class="gn-head">
+            <span>{tl('Year')}</span>
+            <span>{tl('Intraday')}</span>
+            <span>{tl('Short-term')}</span>
+            <span>{tl('Long-term')}</span>
+            <span>{tl('Other')}</span>
+            <span>{tl('Est. tax')}</span>
+          </div>
+          <For each={b().years}>
+            {(y) => (
+              <div class="gn-row" classList={{ active: chosen() === y.fy }} onClick={() => props.onFy(y.fy)}>
+                <span>{y.fy}</span>
+                <span class="num r" classList={{ bull: y.intraday > 0, bear: y.intraday < 0 }}>{rupees(y.intraday)}</span>
+                <span class="num r" classList={{ bull: y.short > 0, bear: y.short < 0 }}>{rupees(y.short)}</span>
+                <span class="num r" classList={{ bull: y.long > 0, bear: y.long < 0 }}>{rupees(y.long)}</span>
+                <span class="num r dim">{rupees(y.other)}</span>
+                <span class="num r">{rupees(y.tax)}</span>
+              </div>
+            )}
+          </For>
+          <Show when={chosen()}>
+            <div class="gn-sub">
+              {tl('Sold in')} {chosen()} · {sold().length} {tl('lots')}
+            </div>
+            <div class="gn-lot gn-lot-head">
+              <span>{tl('Stock')}</span>
+              <span>{tl('Kind')}</span>
+              <span>{tl('Qty')}</span>
+              <span>{tl('Bought')}</span>
+              <span>{tl('Sold')}</span>
+              <span>{tl('Gain')}</span>
+            </div>
+            <For each={sold()}>
+              {(c) => (
+                <div class="gn-lot" onClick={() => props.open(`index:${c.symbol.replace(/[^A-Z0-9]/g, '_')}_NS`)}>
+                  <span class="name">{c.symbol}</span>
+                  <span class={`gn-kind ${c.kind}`}>{c.other ? tl('Other') : tl(KIND[c.kind])}</span>
+                  <span class="num r">{c.qty}</span>
+                  <span class="num r">
+                    {DATE(c.buyDate)} · {c.buyPrice.toFixed(2)}
+                  </span>
+                  <span class="num r">
+                    {DATE(c.sellDate)} · {c.sellPrice.toFixed(2)}
+                  </span>
+                  <span class="num r" classList={{ bull: c.gain > 0, bear: c.gain < 0 }}>{rupees(c.gain)}</span>
+                </div>
+              )}
+            </For>
+          </Show>
+          <Show when={b().unmatched.length}>
+            <div class="gn-sub warn">{tl('Sold with no buy before it in the tradebook: shares from before its first day, a bonus, a rights entitlement or units paid as a dividend. Their cost is unknown, so they are left out of the gains.')}</div>
+            <For each={b().unmatched}>
+              {(u) => (
+                <div class="gn-lot">
+                  <span class="name">{u.symbol}</span>
+                  <span class="dim">{tl('No cost')}</span>
+                  <span class="num r">{u.qty}</span>
+                  <span class="num r dim">–</span>
+                  <span class="num r">
+                    {DATE(u.date)} · {u.price.toFixed(2)}
+                  </span>
+                  <span class="num r dim">{rupees(u.qty * u.price)}</span>
+                </div>
+              )}
+            </For>
+          </Show>
+        </div>
+      )}
+    </Show>
+  );
+}
+
+/** The holdings file against what the tradebook leaves open, each difference with what usually explains it. */
+function Reconcile(props: { book: Book | null; holdings: Holding[] }) {
+  const rows = createMemo(() => {
+    const b = props.book;
+    if (!b) return [];
+    const open = new Map([...b.open.values()].map((o) => [o.symbol, o.qty]));
+    const held = new Map(props.holdings.map((h) => [h.instrument.replace(/-(SM|ST|BE|BZ|EQ)$/, ''), h.qty]));
+    const names = [...new Set([...open.keys(), ...held.keys()])].sort();
+    return names.map((symbol) => {
+      const [h, t] = [held.get(symbol) ?? 0, open.get(symbol) ?? 0];
+      const why =
+        h === t
+          ? ''
+          : h > t
+            ? t === 0
+              ? `Not bought in the tradebook: an IPO allotment, a transfer in, or bought after ${DATE(b.last!)}`
+              : `More held than bought: bonus shares, a rights issue, units paid as a dividend, or bought after ${DATE(b.last!)}`
+            : h === 0
+              ? `Not in the holdings: sold or transferred after ${DATE(b.last!)}, a buyback, or renamed or merged`
+              : `Fewer held than bought: sold after ${DATE(b.last!)}, a buyback or a consolidation`;
+      return { symbol, h, t, why };
+    });
+  });
+  const off = () => rows().filter((r) => r.h !== r.t);
+  return (
+    <Show when={props.book} fallback={<div class="empty hd-empty"><p>{tl('Import both the holdings file and the tradebook to compare them.')}</p></div>}>
+      <div class="sc-list">
+        <p class="sc-about">
+          {off().length === 0 ? tl('Every holding matches what the tradebook leaves open.') : `${off().length} ${tl('of')} ${rows().length} ${tl('differ. The tradebook only has trades: what came in another way is not in it, and a trade after its last day is not either.')}`}
+        </p>
+        <div class="rc-row rc-head">
+          <span>{tl('Stock')}</span>
+          <span>{tl('Holdings')}</span>
+          <span>{tl('Tradebook')}</span>
+          <span>{tl('Difference')}</span>
+          <span>{tl('Likely why')}</span>
+        </div>
+        <For each={[...off(), ...rows().filter((r) => r.h === r.t)]}>
+          {(r) => (
+            <div class="rc-row" classList={{ off: r.h !== r.t }}>
+              <span class="name">{r.symbol}</span>
+              <span class="num r">{r.h}</span>
+              <span class="num r">{r.t}</span>
+              <span class="num r" classList={{ bull: r.h > r.t, bear: r.h < r.t }}>{r.h === r.t ? '✓' : `${r.h > r.t ? '+' : ''}${r.h - r.t}`}</span>
+              <span class="dim rc-why">{r.why}</span>
+            </div>
+          )}
+        </For>
+      </div>
+    </Show>
+  );
+}
