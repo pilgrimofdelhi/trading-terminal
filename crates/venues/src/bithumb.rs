@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use crate::catalog::{num, product, unique, Product};
+use crate::catalog::{Product, num, product, unique};
 use crate::upbit::markets;
 use crate::{Venue, VenueError};
 
@@ -18,12 +18,24 @@ pub fn tickers_url() -> String {
 
 /// Every market; won markets with the last price, 24h change (a percent) and turnover.
 pub fn parse_spot(list: &str, tickers: Option<&str>) -> Result<Vec<Product>, VenueError> {
-    let stats: Value = tickers.and_then(|t| serde_json::from_str::<Value>(t).ok()).map(|v| v["data"].clone()).unwrap_or(Value::Null);
+    let stats: Value = tickers
+        .and_then(|t| serde_json::from_str::<Value>(t).ok())
+        .map(|v| v["data"].clone())
+        .unwrap_or(Value::Null);
     let products = markets(list)?
         .iter()
         .filter_map(|(base, quote, native)| {
             let t = (quote == "KRW").then(|| stats.get(base.as_str())).flatten();
-            product(Venue::BithumbSpot, base, quote, native, None, t.and_then(|t| num(t.get("acc_trade_value_24H"))), t.and_then(|t| num(t.get("closing_price"))), t.and_then(|t| num(t.get("fluctate_rate_24H"))))
+            product(
+                Venue::BithumbSpot,
+                base,
+                quote,
+                native,
+                None,
+                t.and_then(|t| num(t.get("acc_trade_value_24H"))),
+                t.and_then(|t| num(t.get("closing_price"))),
+                t.and_then(|t| num(t.get("fluctate_rate_24H"))),
+            )
         })
         .collect();
     Ok(unique(products))
@@ -35,11 +47,19 @@ pub use trades::TRADES;
 
 /// Its public trade stream (see feed): Upbit's, from Bithumb's address.
 mod trades {
-    use crate::feed::{no_reply, TradeFeed};
-    use crate::upbit::trades_as_upbit::{ping, read, subscribe};
     use crate::Venue;
+    use crate::feed::{TradeFeed, no_reply};
+    use crate::upbit::trades_as_upbit::{ping, read, subscribe};
 
-    pub const TRADES: TradeFeed = TradeFeed { urls, subscribe, ping, reply: no_reply, gzipped: false, most_symbols: usize::MAX, read };
+    pub const TRADES: TradeFeed = TradeFeed {
+        urls,
+        subscribe,
+        ping,
+        reply: no_reply,
+        gzipped: false,
+        most_symbols: usize::MAX,
+        read,
+    };
 
     fn urls(_: Venue) -> &'static [&'static str] {
         &["wss://ws-api.bithumb.com/websocket/v1"]
@@ -56,8 +76,17 @@ mod tests {
         let list = r#"[{"market":"KRW-BTC","korean_name":"비트코인","english_name":"Bitcoin","market_warning":"NONE"},{"market":"BTC-ETH","english_name":"Ethereum","market_warning":"NONE"}]"#;
         let tickers = r#"{"status":"0000","data":{"BTC":{"opening_price":"62977000","closing_price":"64399000","acc_trade_value_24H":"118887955460.42126","fluctate_rate_24H":"-0.05"},"date":"1796727460000"}}"#;
         let p = parse_spot(list, Some(tickers)).unwrap();
-        assert_eq!(p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(), ["bithumb-spot:BTCKRW", "bithumb-spot:ETHBTC"]);
-        assert_eq!((p[0].last_price, p[0].change_pct, p[0].quote_volume_24h), (Some(64399000.0), Some(-0.05), Some(118887955460.42126)));
-        assert_eq!(p[1].last_price, None, "the bitcoin market's stats are not in the won table");
+        assert_eq!(
+            p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(),
+            ["bithumb-spot:BTCKRW", "bithumb-spot:ETHBTC"]
+        );
+        assert_eq!(
+            (p[0].last_price, p[0].change_pct, p[0].quote_volume_24h),
+            (Some(64399000.0), Some(-0.05), Some(118887955460.42126))
+        );
+        assert_eq!(
+            p[1].last_price, None,
+            "the bitcoin market's stats are not in the won table"
+        );
     }
 }

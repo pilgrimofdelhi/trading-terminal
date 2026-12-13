@@ -15,11 +15,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 
+use axum::Json;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tradoor_store::now_ms;
@@ -44,7 +44,10 @@ const SEEN_EVERY_MS: i64 = 3_600_000;
 
 /// What is kept of a token: its SHA-256, in hex. A leaked table opens nothing.
 pub fn hash(token: &str) -> String {
-    Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn fresh_token() -> String {
@@ -58,23 +61,52 @@ impl Sessions {
     pub async fn load(pool: deadpool_postgres::Pool) -> anyhow::Result<Arc<Self>> {
         let client = pool.get().await?;
         // An account joined into another keeps its id an account's: see `account_merged`.
-        let accounts = client.query("SELECT owner FROM account UNION SELECT owner FROM account_merged", &[]).await?.iter().map(|r| r.get(0)).collect();
-        let live = client.query("SELECT token_hash, owner FROM account_session", &[]).await?.iter().map(|r| (r.get(0), r.get(1))).collect();
+        let accounts = client
+            .query(
+                "SELECT owner FROM account UNION SELECT owner FROM account_merged",
+                &[],
+            )
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        let live = client
+            .query("SELECT token_hash, owner FROM account_session", &[])
+            .await?
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
         drop(client);
-        Ok(Arc::new(Self { pool, accounts: RwLock::new(accounts), live: RwLock::new(live), seen: Mutex::new(HashMap::new()) }))
+        Ok(Arc::new(Self {
+            pool,
+            accounts: RwLock::new(accounts),
+            live: RwLock::new(live),
+            seen: Mutex::new(HashMap::new()),
+        }))
     }
 
     /// A request from the account: written down as seen, once an hour at most.
     fn saw(&self, owner: &str) {
         let now = now_ms();
-        let Ok(mut seen) = self.seen.lock() else { return };
+        let Ok(mut seen) = self.seen.lock() else {
+            return;
+        };
         if seen.get(owner).is_some_and(|at| now - at < SEEN_EVERY_MS) {
             return;
         }
         seen.insert(owner.to_string(), now);
         let (pool, owner) = (self.pool.clone(), owner.to_string());
         tokio::spawn(async move {
-            let written = async { pool.get().await?.execute("UPDATE account SET seen_at = $2 WHERE owner = $1", &[&owner, &now]).await.map_err(anyhow::Error::from) };
+            let written = async {
+                pool.get()
+                    .await?
+                    .execute(
+                        "UPDATE account SET seen_at = $2 WHERE owner = $1",
+                        &[&owner, &now],
+                    )
+                    .await
+                    .map_err(anyhow::Error::from)
+            };
             if let Err(e) = written.await {
                 tracing::warn!(error = %e, "writing when an account was seen");
             }
@@ -99,7 +131,13 @@ impl Sessions {
 
     /// A new session of the account, for the browser that signed in with the
     /// key `provider`: its token, which is handed over this once and kept nowhere.
-    pub async fn open(&self, owner: &str, provider: &str, telegram_user: Option<i64>, agent: Option<&str>) -> anyhow::Result<String> {
+    pub async fn open(
+        &self,
+        owner: &str,
+        provider: &str,
+        telegram_user: Option<i64>,
+        agent: Option<&str>,
+    ) -> anyhow::Result<String> {
         let token = fresh_token();
         let key = hash(&token);
         let agent = agent.map(|a| a.chars().take(200).collect::<String>());
@@ -120,7 +158,12 @@ impl Sessions {
     /// Ends one session: signing out of a browser.
     pub async fn close(&self, token: &str) -> anyhow::Result<bool> {
         let key = hash(token);
-        let n = self.pool.get().await?.execute("DELETE FROM account_session WHERE token_hash = $1", &[&key]).await?;
+        let n = self
+            .pool
+            .get()
+            .await?
+            .execute("DELETE FROM account_session WHERE token_hash = $1", &[&key])
+            .await?;
         if let Ok(mut live) = self.live.write() {
             live.remove(&key);
         }
@@ -129,7 +172,12 @@ impl Sessions {
 
     /// Ends every session of the account: signing out everywhere.
     pub async fn close_all(&self, owner: &str) -> anyhow::Result<u64> {
-        let n = self.pool.get().await?.execute("DELETE FROM account_session WHERE owner = $1", &[&owner]).await?;
+        let n = self
+            .pool
+            .get()
+            .await?
+            .execute("DELETE FROM account_session WHERE owner = $1", &[&owner])
+            .await?;
         if let Ok(mut live) = self.live.write() {
             live.retain(|_, o| o != owner);
         }
@@ -162,7 +210,9 @@ impl Sessions {
 
     /// How many browsers are signed in to the account.
     pub fn count(&self, owner: &str) -> usize {
-        self.live.read().map_or(0, |live| live.values().filter(|o| *o == owner).count())
+        self.live
+            .read()
+            .map_or(0, |live| live.values().filter(|o| *o == owner).count())
     }
 }
 
@@ -193,7 +243,9 @@ fn who(sessions: &Sessions, headers: &HeaderMap) -> Who {
         };
     }
     match headers.get(OWNER_HEADER).and_then(|v| v.to_str().ok()) {
-        Some(id) if sessions.is_account(id) => Who::SignedOut("this id belongs to an account: sign in to use it"),
+        Some(id) if sessions.is_account(id) => {
+            Who::SignedOut("this id belongs to an account: sign in to use it")
+        }
         _ => Who::AsSent,
     }
 }
@@ -201,7 +253,13 @@ fn who(sessions: &Sessions, headers: &HeaderMap) -> Who {
 /// Every API request passes here (see the module's note).
 pub async fn middleware(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let who = match who(&state.sessions, req.headers()) {
-        Who::SignedOut(_) if req.method() == axum::http::Method::GET && req.headers().get(SESSION_HEADER).is_none() && collecting(req.uri().path()) => Who::AsSent,
+        Who::SignedOut(_)
+            if req.method() == axum::http::Method::GET
+                && req.headers().get(SESSION_HEADER).is_none()
+                && collecting(req.uri().path()) =>
+        {
+            Who::AsSent
+        }
         who => who,
     };
     match who {
@@ -213,7 +271,13 @@ pub async fn middleware(State(state): State<AppState>, mut req: Request, next: N
             Err(_) => return signed_out("this session's account cannot be read"),
         },
         // A server in local mode has no guests: a browser id with no session opens nothing.
-        Who::AsSent if state.local.is_some() && req.headers().contains_key(OWNER_HEADER) && !crate::local::open_without_session(req.uri().path()) => return crate::local::sign_in_first(),
+        Who::AsSent
+            if state.local.is_some()
+                && req.headers().contains_key(OWNER_HEADER)
+                && !crate::local::open_without_session(req.uri().path()) =>
+        {
+            return crate::local::sign_in_first();
+        }
         Who::AsSent => {}
         Who::SignedOut(why) => return signed_out(why),
     }
@@ -222,7 +286,11 @@ pub async fn middleware(State(state): State<AppState>, mut req: Request, next: N
 
 /// `401` with a flag the page acts on: it drops what it held and starts as a new browser.
 fn signed_out(why: &str) -> Response {
-    (StatusCode::UNAUTHORIZED, Json(json!({ "error": why, "signedOut": true }))).into_response()
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "error": why, "signedOut": true })),
+    )
+        .into_response()
 }
 
 #[cfg(test)]
@@ -230,9 +298,15 @@ mod tests {
     use super::*;
 
     fn sessions(accounts: &[&str], live: &[(&str, &str)]) -> Sessions {
-        let pool = deadpool_postgres::Config { url: Some("postgres://unused@127.0.0.1/unused".into()), ..Default::default() }
-            .create_pool(Some(deadpool_postgres::Runtime::Tokio1), tokio_postgres::NoTls)
-            .unwrap();
+        let pool = deadpool_postgres::Config {
+            url: Some("postgres://unused@127.0.0.1/unused".into()),
+            ..Default::default()
+        }
+        .create_pool(
+            Some(deadpool_postgres::Runtime::Tokio1),
+            tokio_postgres::NoTls,
+        )
+        .unwrap();
         Sessions {
             pool,
             accounts: RwLock::new(accounts.iter().map(|a| a.to_string()).collect()),
@@ -251,16 +325,44 @@ mod tests {
 
     #[test]
     fn an_account_is_reached_through_a_session_and_never_by_its_id() {
-        let s = sessions(&["account-id-0000001"], &[("token-a", "account-id-0000001")]);
-        assert_eq!(who(&s, &headers(&[(SESSION_HEADER, "token-a")])), Who::Account("account-id-0000001".into()));
+        let s = sessions(
+            &["account-id-0000001"],
+            &[("token-a", "account-id-0000001")],
+        );
         assert_eq!(
-            who(&s, &headers(&[(SESSION_HEADER, "token-a"), (OWNER_HEADER, "someone-else-00001")])),
+            who(&s, &headers(&[(SESSION_HEADER, "token-a")])),
+            Who::Account("account-id-0000001".into())
+        );
+        assert_eq!(
+            who(
+                &s,
+                &headers(&[
+                    (SESSION_HEADER, "token-a"),
+                    (OWNER_HEADER, "someone-else-00001")
+                ])
+            ),
             Who::Account("account-id-0000001".into()),
             "the session decides, whatever id came with it"
         );
-        assert!(matches!(who(&s, &headers(&[(OWNER_HEADER, "account-id-0000001")])), Who::SignedOut(_)), "an account's id alone is refused");
-        assert!(matches!(who(&s, &headers(&[(SESSION_HEADER, "token-gone")])), Who::SignedOut(_)), "an ended session is refused");
-        assert_eq!(who(&s, &headers(&[(OWNER_HEADER, "a-browser-of-its-own")])), Who::AsSent, "a browser that never signed in is its own id");
+        assert!(
+            matches!(
+                who(&s, &headers(&[(OWNER_HEADER, "account-id-0000001")])),
+                Who::SignedOut(_)
+            ),
+            "an account's id alone is refused"
+        );
+        assert!(
+            matches!(
+                who(&s, &headers(&[(SESSION_HEADER, "token-gone")])),
+                Who::SignedOut(_)
+            ),
+            "an ended session is refused"
+        );
+        assert_eq!(
+            who(&s, &headers(&[(OWNER_HEADER, "a-browser-of-its-own")])),
+            Who::AsSent,
+            "a browser that never signed in is its own id"
+        );
         assert_eq!(who(&s, &HeaderMap::new()), Who::AsSent);
     }
 
@@ -279,6 +381,9 @@ mod tests {
         assert_ne!(t, fresh_token());
         assert_eq!(hash(&t).len(), 64);
         assert_ne!(hash(&t), t);
-        assert_eq!(hash("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            hash("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

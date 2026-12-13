@@ -197,7 +197,15 @@ pub struct Signals {
 
 impl Default for Signals {
     fn default() -> Self {
-        Self { long: false, long_at: NA, short: false, short_at: NA, exit: false, stop: None, target: None }
+        Self {
+            long: false,
+            long_at: NA,
+            short: false,
+            short_at: NA,
+            exit: false,
+            stop: None,
+            target: None,
+        }
     }
 }
 
@@ -253,7 +261,9 @@ enum Hit {
     Liquidated(f64),
     /// What came first is not known from the stretch alone. `against`: a stop or the
     /// liquidation was in reach, and is taken as first; else only a target was, and is not taken.
-    Unknown { against: bool },
+    Unknown {
+        against: bool,
+    },
 }
 
 pub struct Broker<'a> {
@@ -299,11 +309,25 @@ fn nearer(a: f64, b: f64, above: bool) -> f64 {
 }
 
 impl<'a> Broker<'a> {
-    pub fn new(settings: Settings, inner: Inner<'a>, funding: Funding<'a>, interval: f64, n: usize) -> Self {
+    pub fn new(
+        settings: Settings,
+        inner: Inner<'a>,
+        funding: Funding<'a>,
+        interval: f64,
+        n: usize,
+    ) -> Self {
         let mut s = settings;
-        s.leverage = if fin(s.leverage) && s.leverage >= 1.0 { s.leverage } else { 1.0 };
+        s.leverage = if fin(s.leverage) && s.leverage >= 1.0 {
+            s.leverage
+        } else {
+            1.0
+        };
         s.atr_length = s.atr_length.max(1);
-        let capital = if fin(s.capital) && s.capital > 0.0 { s.capital } else { 10_000.0 };
+        let capital = if fin(s.capital) && s.capital > 0.0 {
+            s.capital
+        } else {
+            10_000.0
+        };
         s.capital = capital;
         Self {
             s,
@@ -320,7 +344,10 @@ impl<'a> Broker<'a> {
             tr_sum: 0.0,
             tr_n: 0,
             funded: 0,
-            report: Report { equity: Vec::with_capacity(n), ..Report::default() },
+            report: Report {
+                equity: Vec::with_capacity(n),
+                ..Report::default()
+            },
             side: vec![0.0; n],
             entry_price: vec![NA; n],
             held: vec![NA; n],
@@ -351,7 +378,13 @@ impl<'a> Broker<'a> {
 
     /// Before the script reads bar `i`: what was asked at the last close filled, and the bar's path watched.
     pub fn open_bar(&mut self, i: usize, bars: &Bars) {
-        let (t, o, h, l, c) = (bars.time[i], bars.open[i], bars.high[i], bars.low[i], bars.close[i]);
+        let (t, o, h, l, c) = (
+            bars.time[i],
+            bars.open[i],
+            bars.high[i],
+            bars.low[i],
+            bars.close[i],
+        );
         // Funding settled at or before this open fell on the position held up to it.
         self.settle(t, true, o);
         if let Some(reason) = self.exit.take() {
@@ -364,10 +397,28 @@ impl<'a> Broker<'a> {
         }
         let mut filled = false;
         if let Some(e) = self.entry.take() {
-            filled = self.fill_entry(i, t, e, Seg { open: o, high: h, low: l });
+            filled = self.fill_entry(
+                i,
+                t,
+                e,
+                Seg {
+                    open: o,
+                    high: h,
+                    low: l,
+                },
+            );
         }
         if self.pos.is_some() && fin(o) && fin(h) && fin(l) {
-            self.walk(i, t, Seg { open: o, high: h, low: l }, filled);
+            self.walk(
+                i,
+                t,
+                Seg {
+                    open: o,
+                    high: h,
+                    low: l,
+                },
+                filled,
+            );
         }
         // Settled inside the bar: on the position still held at its close.
         self.settle(t + self.interval, false, c);
@@ -429,17 +480,31 @@ impl<'a> Broker<'a> {
             return false;
         }
         if !fin(e.limit) {
-            let price = bar.open * (1.0 + if e.long { self.s.slippage } else { -self.s.slippage });
+            let price = bar.open
+                * (1.0
+                    + if e.long {
+                        self.s.slippage
+                    } else {
+                        -self.s.slippage
+                    });
             self.open_position(i, t, e, price, false);
             return false;
         }
         // A limit at or better than the open fills there; past it, where its price is reached.
-        let better = if e.long { bar.open <= e.limit } else { bar.open >= e.limit };
+        let better = if e.long {
+            bar.open <= e.limit
+        } else {
+            bar.open >= e.limit
+        };
         if better {
             self.open_position(i, t, e, bar.open, true);
             return false;
         }
-        let reached = if e.long { bar.low <= e.limit } else { bar.high >= e.limit };
+        let reached = if e.long {
+            bar.low <= e.limit
+        } else {
+            bar.high >= e.limit
+        };
         if reached {
             self.open_position(i, t, e, e.limit, true);
         }
@@ -463,7 +528,11 @@ impl<'a> Broker<'a> {
             Exit::Atr(k) if k > 0.0 && fin(e.atr) => price - dir * k * e.atr,
             _ => NA,
         };
-        let scripts = if fin(e.stop) && (e.stop - price) * dir < 0.0 { e.stop } else { NA };
+        let scripts = if fin(e.stop) && (e.stop - price) * dir < 0.0 {
+            e.stop
+        } else {
+            NA
+        };
         let stop = nearer(from_settings, scripts, !e.long);
         let distance = if fin(stop) { (price - stop).abs() } else { NA };
         let most = equity * s.leverage / price;
@@ -491,7 +560,11 @@ impl<'a> Broker<'a> {
             Exit::R(k) if k > 0.0 && distance > 0.0 => price + dir * k * distance,
             _ => NA,
         };
-        let target_script = if fin(e.target) && (e.target - price) * dir > 0.0 { e.target } else { NA };
+        let target_script = if fin(e.target) && (e.target - price) * dir > 0.0 {
+            e.target
+        } else {
+            NA
+        };
         let target = nearer(target_settings, target_script, e.long);
         let (trail_abs, trail_pct) = match s.trail {
             Exit::Pct(p) if p > 0.0 => (NA, p),
@@ -501,7 +574,11 @@ impl<'a> Broker<'a> {
         let margin = notional / s.leverage;
         // Where what is left of the margin is the maintenance margin: as Training reckons it.
         let liq = if s.mmr > 0.0 {
-            let at = if e.long { (price * qty - margin) / (qty * (1.0 - s.mmr)) } else { (price * qty + margin) / (qty * (1.0 + s.mmr)) };
+            let at = if e.long {
+                (price * qty - margin) / (qty * (1.0 - s.mmr))
+            } else {
+                (price * qty + margin) / (qty * (1.0 + s.mmr))
+            };
             if at > 0.0 { at } else { NA }
         } else {
             NA
@@ -532,9 +609,18 @@ impl<'a> Broker<'a> {
     /// The stop in force for the bar: the entry's, the script's from the last close, and the trailing one.
     fn stop_now(&self, p: &Pos) -> f64 {
         let trail = if fin(p.trail_abs) {
-            if p.long { p.best - p.trail_abs } else { p.best + p.trail_abs }
+            if p.long {
+                p.best - p.trail_abs
+            } else {
+                p.best + p.trail_abs
+            }
         } else if fin(p.trail_pct) {
-            p.best * if p.long { 1.0 - p.trail_pct } else { 1.0 + p.trail_pct }
+            p.best
+                * if p.long {
+                    1.0 - p.trail_pct
+                } else {
+                    1.0 + p.trail_pct
+                }
         } else {
             NA
         };
@@ -547,7 +633,11 @@ impl<'a> Broker<'a> {
     /// Which of the stops is the one in force, for the reason a close is given.
     fn stop_reason(&self, p: &Pos, level: f64) -> Reason {
         let fixed = nearer(p.stop, self.script_stop, !p.long);
-        if fin(fixed) && level == fixed { Reason::Stop } else { Reason::Trail }
+        if fin(fixed) && level == fixed {
+            Reason::Stop
+        } else {
+            Reason::Trail
+        }
     }
 
     fn target_now(&self, p: &Pos) -> f64 {
@@ -576,9 +666,18 @@ impl<'a> Broker<'a> {
         // A limit filled inside the bar: its lower bars from the first that reached its price.
         let mut waiting = filled;
         for k in from..to {
-            let seg = Seg { open: self.inner.open[k], high: self.inner.high[k], low: self.inner.low[k] };
+            let seg = Seg {
+                open: self.inner.open[k],
+                high: self.inner.high[k],
+                low: self.inner.low[k],
+            };
             let Some(now) = self.pos else { return };
-            let here = waiting && if now.long { seg.low <= now.entry } else { seg.high >= now.entry };
+            let here = waiting
+                && if now.long {
+                    seg.low <= now.entry
+                } else {
+                    seg.high >= now.entry
+                };
             if waiting && !here {
                 continue;
             }
@@ -621,13 +720,18 @@ impl<'a> Broker<'a> {
             return;
         }
         let stop = self.stop_now(&p);
-        let liq_first = fin(p.liq) && (!fin(stop) || if p.long { p.liq > stop } else { p.liq < stop });
+        let liq_first =
+            fin(p.liq) && (!fin(stop) || if p.long { p.liq > stop } else { p.liq < stop });
         if liq_first {
             self.seen(seg, Some(p.liq));
             self.liquidate(i, t, p.liq);
         } else {
             let s = self.s.slippage;
-            let price = if p.long { seg.open.min(stop) * (1.0 - s) } else { seg.open.max(stop) * (1.0 + s) };
+            let price = if p.long {
+                seg.open.min(stop) * (1.0 - s)
+            } else {
+                seg.open.max(stop) * (1.0 + s)
+            };
             let reason = self.stop_reason(&p, stop);
             self.seen(seg, Some(price));
             self.close_at(i, t, price, true, reason);
@@ -637,12 +741,21 @@ impl<'a> Broker<'a> {
     /// The lower bars inside the bar opening at `t`, as a range of their index.
     fn inner_of(&self, t: f64) -> (usize, usize) {
         let times = self.inner.time;
-        let n = times.len().min(self.inner.open.len()).min(self.inner.high.len()).min(self.inner.low.len()).min(self.inner.close.len());
+        let n = times
+            .len()
+            .min(self.inner.open.len())
+            .min(self.inner.high.len())
+            .min(self.inner.low.len())
+            .min(self.inner.close.len());
         let end_t = t + self.interval;
         let (mut lo, mut hi) = (0usize, n);
         while lo < hi {
             let mid = (lo + hi) / 2;
-            if times[mid] < t { lo = mid + 1 } else { hi = mid }
+            if times[mid] < t {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
         }
         let start = lo;
         let mut end = start;
@@ -703,12 +816,21 @@ impl<'a> Broker<'a> {
             }
         }
         let (stopped, liquidated, reached) = if p.long {
-            (fin(stop) && l <= stop, fin(p.liq) && l <= p.liq, fin(target) && h >= target)
+            (
+                fin(stop) && l <= stop,
+                fin(p.liq) && l <= p.liq,
+                fin(target) && h >= target,
+            )
         } else {
-            (fin(stop) && h >= stop, fin(p.liq) && h >= p.liq, fin(target) && l <= target)
+            (
+                fin(stop) && h >= stop,
+                fin(p.liq) && h >= p.liq,
+                fin(target) && l <= target,
+            )
         };
         // Of the two against it, the one the price reaches first.
-        let liq_first = liquidated && (!fin(stop) || if p.long { p.liq > stop } else { p.liq < stop });
+        let liq_first =
+            liquidated && (!fin(stop) || if p.long { p.liq > stop } else { p.liq < stop });
         let against = stopped || liquidated;
         if against && reached {
             return Hit::Unknown { against: true };
@@ -754,17 +876,40 @@ impl<'a> Broker<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record(&mut self, p: Pos, i: usize, t: f64, price: f64, fees: f64, pnl: f64, reason: Reason) {
+    fn record(
+        &mut self,
+        p: Pos,
+        i: usize,
+        t: f64,
+        price: f64,
+        fees: f64,
+        pnl: f64,
+        reason: Reason,
+    ) {
         // A closed position's stop and target go with it: the next is guarded by its own.
         self.script_stop = NA;
         self.script_target = NA;
         let (worst, best) = if p.long {
-            ((p.entry - p.worst_seen.min(price)).max(0.0), (p.best_seen.max(price) - p.entry).max(0.0))
+            (
+                (p.entry - p.worst_seen.min(price)).max(0.0),
+                (p.best_seen.max(price) - p.entry).max(0.0),
+            )
         } else {
-            ((p.worst_seen.max(price) - p.entry).max(0.0), (p.entry - p.best_seen.min(price)).max(0.0))
+            (
+                (p.worst_seen.max(price) - p.entry).max(0.0),
+                (p.entry - p.best_seen.min(price)).max(0.0),
+            )
         };
         // Filled at a close: the trade's moment is the close's, the end of its bar.
-        let exit_time = if self.s.on_close && matches!(reason, Reason::Signal | Reason::Reverse | Reason::Time | Reason::End) { t + self.interval } else { t };
+        let exit_time = if self.s.on_close
+            && matches!(
+                reason,
+                Reason::Signal | Reason::Reverse | Reason::Time | Reason::End
+            ) {
+            t + self.interval
+        } else {
+            t
+        };
         self.report.trades.push(Trade {
             long: p.long,
             entry_bar: p.entry_bar,
@@ -824,16 +969,29 @@ impl<'a> Broker<'a> {
         let want_long = sig.long && s.longs && open_ok;
         let want_short = sig.short && s.shorts && open_ok;
         // Both at once ask nothing of a flat account.
-        let (want_long, want_short) = if want_long && want_short { (false, false) } else { (want_long, want_short) };
+        let (want_long, want_short) = if want_long && want_short {
+            (false, false)
+        } else {
+            (want_long, want_short)
+        };
         let mut exit = None;
         let mut entry = None;
-        let order = |long: bool, at: f64| Entry { long, limit: at, stop: self.script_stop, target: self.script_target, atr: self.atr };
+        let order = |long: bool, at: f64| Entry {
+            long,
+            limit: at,
+            stop: self.script_stop,
+            target: self.script_target,
+            atr: self.atr,
+        };
         match self.pos {
             Some(p) => {
                 let held_out = s.max_bars > 0 && p.held >= s.max_bars;
                 if (p.long && want_short) || (!p.long && want_long) {
                     exit = Some(Reason::Reverse);
-                    entry = Some(order(!p.long, if p.long { sig.short_at } else { sig.long_at }));
+                    entry = Some(order(
+                        !p.long,
+                        if p.long { sig.short_at } else { sig.long_at },
+                    ));
                 } else if after {
                     exit = Some(Reason::End);
                 } else if sig.exit {
@@ -893,7 +1051,8 @@ impl<'a> Broker<'a> {
         }
         if let (Some(p), Some(last)) = (self.pos.take(), bars.len().checked_sub(1)) {
             let c = bars.close[last];
-            let pnl = self.cash + if p.long { 1.0 } else { -1.0 } * p.qty * (c - p.entry) - p.equity_before;
+            let pnl = self.cash + if p.long { 1.0 } else { -1.0 } * p.qty * (c - p.entry)
+                - p.equity_before;
             self.record(p, last, bars.time[last], c, p.fees, pnl, Reason::Open);
         }
         self.report

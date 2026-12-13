@@ -40,16 +40,16 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
 use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tradoor_store::now_ms;
 
-use crate::api::{owner, short_owner, ApiError, ApiResult, AppState};
+use crate::api::{ApiError, ApiResult, AppState, owner, short_owner};
 use crate::limits::{self, Rate};
 use crate::presence::refused;
 
@@ -63,10 +63,26 @@ const MAX_MARKS: usize = 2;
 /// A request's body, read no further: a message is far less.
 pub const MAX_BODY: usize = 4 * 1024;
 /// From an account, from a guest's browser, from one address, and from every guest together.
-const ACCOUNT: Rate = Rate { name: "messenger", per_min: 12.0, burst: 4.0 };
-const GUEST: Rate = Rate { name: "messenger-guest", per_min: 6.0, burst: 3.0 };
-const ADDRESS: Rate = Rate { name: "messenger-address", per_min: 20.0, burst: 6.0 };
-const GUESTS: Rate = Rate { name: "messenger-guests", per_min: 240.0, burst: 40.0 };
+const ACCOUNT: Rate = Rate {
+    name: "messenger",
+    per_min: 12.0,
+    burst: 4.0,
+};
+const GUEST: Rate = Rate {
+    name: "messenger-guest",
+    per_min: 6.0,
+    burst: 3.0,
+};
+const ADDRESS: Rate = Rate {
+    name: "messenger-address",
+    per_min: 20.0,
+    burst: 6.0,
+};
+const GUESTS: Rate = Rate {
+    name: "messenger-guests",
+    per_min: 240.0,
+    burst: 40.0,
+};
 /// The same text again from one sender within this long is refused.
 const SAME_TEXT_MS: i64 = 60_000;
 const HOUR_MS: i64 = 3_600_000;
@@ -128,19 +144,52 @@ impl Messenger {
     /// The newest messages as the server last kept them.
     pub async fn load(pool: deadpool_postgres::Pool) -> anyhow::Result<Arc<Self>> {
         let rows = pool.get().await?.query("SELECT id, owner, name, signed, text, at FROM messenger_message ORDER BY id DESC LIMIT $1", &[&(KEEP as i64)]).await?;
-        let recent = rows.iter().rev().map(|r| Message { id: r.get(0), owner: r.get(1), name: r.get(2), signed: r.get(3), text: r.get(4), at: r.get(5) }).collect();
-        let braked = pool.get().await?.query_opt("SELECT value FROM messenger_setting WHERE key = 'accounts_only'", &[]).await?.is_some_and(|r| r.get::<_, String>(0) == "true");
-        Ok(Arc::new(Self { pool, room: Mutex::new(Room { recent, ..Room::default() }), accounts_only: AtomicBool::new(braked) }))
+        let recent = rows
+            .iter()
+            .rev()
+            .map(|r| Message {
+                id: r.get(0),
+                owner: r.get(1),
+                name: r.get(2),
+                signed: r.get(3),
+                text: r.get(4),
+                at: r.get(5),
+            })
+            .collect();
+        let braked = pool
+            .get()
+            .await?
+            .query_opt(
+                "SELECT value FROM messenger_setting WHERE key = 'accounts_only'",
+                &[],
+            )
+            .await?
+            .is_some_and(|r| r.get::<_, String>(0) == "true");
+        Ok(Arc::new(Self {
+            pool,
+            room: Mutex::new(Room {
+                recent,
+                ..Room::default()
+            }),
+            accounts_only: AtomicBool::new(braked),
+        }))
     }
 
     /// When Stonky's developer last wrote, of the messages held: 0 if not lately.
     /// Told with each presence ping, so a page shows a message of theirs it has not seen.
     pub fn dev_at(&self) -> i64 {
-        self.room().recent.iter().rev().find(|m| by_dev(m)).map_or(0, |m| m.at)
+        self.room()
+            .recent
+            .iter()
+            .rev()
+            .find(|m| by_dev(m))
+            .map_or(0, |m| m.at)
     }
 
     fn room(&self) -> MutexGuard<'_, Room> {
-        self.room.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.room
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Takes messages down, from memory and disk, and says so to the pages that have them.
@@ -148,7 +197,11 @@ impl Messenger {
         if ids.is_empty() {
             return Ok(());
         }
-        self.pool.get().await?.execute("DELETE FROM messenger_message WHERE id = ANY($1)", &[&ids]).await?;
+        self.pool
+            .get()
+            .await?
+            .execute("DELETE FROM messenger_message WHERE id = ANY($1)", &[&ids])
+            .await?;
         let mut room = self.room();
         room.recent.retain(|m| !ids.contains(&m.id));
         for id in ids {
@@ -168,7 +221,17 @@ impl Messenger {
 /// (U+200D) and the variation selectors that make them what they are.
 fn unwanted(c: char) -> bool {
     (c.is_control() && c != '\n')
-        || matches!(c, '\u{200B}' | '\u{200C}' | '\u{200E}' | '\u{200F}' | '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{FEFF}')
+        || matches!(
+            c,
+            '\u{200B}'
+                | '\u{200C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{00AD}'
+                | '\u{061C}'
+                | '\u{180E}'
+                | '\u{FEFF}'
+        )
         || ('\u{202A}'..='\u{202E}').contains(&c)
         || ('\u{2060}'..='\u{2064}').contains(&c)
         || ('\u{2066}'..='\u{2069}').contains(&c)
@@ -177,7 +240,11 @@ fn unwanted(c: char) -> bool {
 
 /// Marks drawn over the letter before them: what a pile of them is made of.
 fn mark(c: char) -> bool {
-    ('\u{0300}'..='\u{036F}').contains(&c) || ('\u{1AB0}'..='\u{1AFF}').contains(&c) || ('\u{1DC0}'..='\u{1DFF}').contains(&c) || ('\u{20D0}'..='\u{20FF}').contains(&c) || ('\u{FE20}'..='\u{FE2F}').contains(&c)
+    ('\u{0300}'..='\u{036F}').contains(&c)
+        || ('\u{1AB0}'..='\u{1AFF}').contains(&c)
+        || ('\u{1DC0}'..='\u{1DFF}').contains(&c)
+        || ('\u{20D0}'..='\u{20FF}').contains(&c)
+        || ('\u{FE20}'..='\u{FE2F}').contains(&c)
 }
 
 /// A message as it is kept, or why it is not one.
@@ -227,7 +294,9 @@ pub fn cleaned(raw: &str) -> Result<String, &'static str> {
         return Err("wallet addresses and keys can't be sent in Stonky messenger");
     }
     if bait(&text) {
-        return Err("that reads like a scam, so it can't be sent: Stonky never asks anyone for keys, seed phrases or logins");
+        return Err(
+            "that reads like a scam, so it can't be sent: Stonky never asks anyone for keys, seed phrases or logins",
+        );
     }
     Ok(text)
 }
@@ -236,13 +305,79 @@ pub fn cleaned(raw: &str) -> Result<String, &'static str> {
 /// to "verify", something free to claim, a talk taken elsewhere, someone posing
 /// as support. Read in the text's plain form, spaces made single.
 const BAIT: &[&str] = &[
-    "seed phrase", "seedphrase", "recovery phrase", "secret phrase", "secret recovery", "mnemonic", "private key", "privatekey", "12 words", "24 words", "12-word", "24-word",
-    "verify your wallet", "validate your wallet", "sync your wallet", "connect your wallet", "wallet connect", "walletconnect", "rectify your wallet", "unlock your wallet",
-    "claim your airdrop", "claim airdrop", "airdrop claim", "free airdrop", "claim your reward", "claim reward", "giveaway", "give away", "double your", "send 1 get 2", "send and receive",
-    "guaranteed profit", "guaranteed return", "100% profit", "risk free profit", "recover your funds", "funds recovery", "recover lost", "investment plan",
-    "dm me", "d m me", "pm me", "inbox me", "message me on", "text me on", "whatsapp", "whats app", "telegram me", "add me on", "contact me on",
-    "contact support", "contact admin", "support team", "customer support", "customer service", "help desk", "account manager", "official support", "stonky support", "stonky team", "stonky admin", "tradoor support", "tradoor team", "tradoor admin",
-    "frasa pemulihan", "kunci pribadi", "kunci privat", "hubungi admin", "chat admin", "hubungi saya", "japri", "klaim airdrop", "verifikasi dompet",
+    "seed phrase",
+    "seedphrase",
+    "recovery phrase",
+    "secret phrase",
+    "secret recovery",
+    "mnemonic",
+    "private key",
+    "privatekey",
+    "12 words",
+    "24 words",
+    "12-word",
+    "24-word",
+    "verify your wallet",
+    "validate your wallet",
+    "sync your wallet",
+    "connect your wallet",
+    "wallet connect",
+    "walletconnect",
+    "rectify your wallet",
+    "unlock your wallet",
+    "claim your airdrop",
+    "claim airdrop",
+    "airdrop claim",
+    "free airdrop",
+    "claim your reward",
+    "claim reward",
+    "giveaway",
+    "give away",
+    "double your",
+    "send 1 get 2",
+    "send and receive",
+    "guaranteed profit",
+    "guaranteed return",
+    "100% profit",
+    "risk free profit",
+    "recover your funds",
+    "funds recovery",
+    "recover lost",
+    "investment plan",
+    "dm me",
+    "d m me",
+    "pm me",
+    "inbox me",
+    "message me on",
+    "text me on",
+    "whatsapp",
+    "whats app",
+    "telegram me",
+    "add me on",
+    "contact me on",
+    "contact support",
+    "contact admin",
+    "support team",
+    "customer support",
+    "customer service",
+    "help desk",
+    "account manager",
+    "official support",
+    "stonky support",
+    "stonky team",
+    "stonky admin",
+    "tradoor support",
+    "tradoor team",
+    "tradoor admin",
+    "frasa pemulihan",
+    "kunci pribadi",
+    "kunci privat",
+    "hubungi admin",
+    "chat admin",
+    "hubungi saya",
+    "japri",
+    "klaim airdrop",
+    "verifikasi dompet",
 ];
 
 /// Base58's letters: every digit but 0, every letter but `0 O I l`.
@@ -257,13 +392,19 @@ pub fn wallet(text: &str) -> bool {
     let mut word = String::new();
     let mut before: Option<char> = None;
     let mut marks = 0;
-    for c in text.chars().filter(|c| !matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}')) {
+    for c in text
+        .chars()
+        .filter(|c| !matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}'))
+    {
         if c.is_ascii_alphanumeric() {
             word.push(c);
             continue;
         }
         if !word.is_empty() {
-            tokens.push((std::mem::take(&mut word), if marks == 1 { before } else { None }));
+            tokens.push((
+                std::mem::take(&mut word),
+                if marks == 1 { before } else { None },
+            ));
             marks = 0;
         }
         marks += 1;
@@ -273,11 +414,18 @@ pub fn wallet(text: &str) -> bool {
         tokens.push((word, if marks == 1 { before } else { None }));
     }
     // A piece of an address: digits in it, or letters in both cases as no word has.
-    let piece = |t: &str| t.len() >= 3 && (t.chars().any(|c| c.is_ascii_digit()) || (t.chars().filter(char::is_ascii_uppercase).count() >= 2 && t.chars().any(|c| c.is_ascii_lowercase())));
+    let piece = |t: &str| {
+        t.len() >= 3
+            && (t.chars().any(|c| c.is_ascii_digit())
+                || (t.chars().filter(char::is_ascii_uppercase).count() >= 2
+                    && t.chars().any(|c| c.is_ascii_lowercase())))
+    };
     // Pieces apart by one space or mark read as one: `0x742d 35Cc…`, `bc1q-xy2k…`.
     let mut runs: Vec<String> = Vec::new();
     for (t, mark) in &tokens {
-        let joins = mark.is_some_and(|m| " -.:_*,/|".contains(m)) && piece(t) && runs.last().is_some_and(|r| piece(r));
+        let joins = mark.is_some_and(|m| " -.:_*,/|".contains(m))
+            && piece(t)
+            && runs.last().is_some_and(|r| piece(r));
         match runs.last_mut() {
             Some(r) if joins => r.push_str(t),
             _ => runs.push(t.clone()),
@@ -285,13 +433,25 @@ pub fn wallet(text: &str) -> bool {
     }
     runs.iter().any(|r| {
         let lower = r.to_ascii_lowercase();
-        let hex_after = |at: usize| lower[at..].chars().take_while(char::is_ascii_hexdigit).count();
+        let hex_after = |at: usize| {
+            lower[at..]
+                .chars()
+                .take_while(char::is_ascii_hexdigit)
+                .count()
+        };
         // Ethereum and every EVM chain: 0x and forty hex digits.
-        if lower.match_indices("0x").any(|(at, _)| hex_after(at + 2) >= 38) {
+        if lower
+            .match_indices("0x")
+            .any(|(at, _)| hex_after(at + 2) >= 38)
+        {
             return true;
         }
         // A key or a hash: forty hex digits or more, with letters among them as no number has.
-        if lower.len() >= 40 && lower.chars().all(|c| c.is_ascii_hexdigit()) && lower.chars().any(|c| c.is_ascii_alphabetic()) && lower.chars().any(|c| c.is_ascii_digit()) {
+        if lower.len() >= 40
+            && lower.chars().all(|c| c.is_ascii_hexdigit())
+            && lower.chars().any(|c| c.is_ascii_alphabetic())
+            && lower.chars().any(|c| c.is_ascii_digit())
+        {
             return true;
         }
         // Bitcoin's and Litecoin's bech32: bc1… / ltc1…, and a long tail.
@@ -299,34 +459,55 @@ pub fn wallet(text: &str) -> bool {
             return true;
         }
         // Base58 — Bitcoin's 1… and 3…, TRON's T…, Solana's, XRP's and more: long, both cases and digits, as no word is.
-        r.len() >= 25 && r.chars().all(base58) && r.chars().any(|c| c.is_ascii_uppercase()) && r.chars().any(|c| c.is_ascii_lowercase()) && r.chars().any(|c| c.is_ascii_digit())
+        r.len() >= 25
+            && r.chars().all(base58)
+            && r.chars().any(|c| c.is_ascii_uppercase())
+            && r.chars().any(|c| c.is_ascii_lowercase())
+            && r.chars().any(|c| c.is_ascii_digit())
     })
 }
 
 /// Whether the text asks for what a scam does: a phrase of `BAIT` standing as words of its own.
 pub fn bait(text: &str) -> bool {
-    let plain = skeleton(text).split_whitespace().collect::<Vec<_>>().join(" ");
+    let plain = skeleton(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let bounded = |at: usize, len: usize| {
-        let before = plain[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-        let after = plain[at + len..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+        let before = plain[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after = plain[at + len..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
         before && after
     };
-    BAIT.iter().any(|b| plain.match_indices(b).any(|(at, _)| bounded(at, b.len())))
+    BAIT.iter()
+        .any(|b| plain.match_indices(b).any(|(at, _)| bounded(at, b.len())))
 }
 
 /// Endings read as an address even with spaces round the dot, or `dot` spelled
 /// out: plainly a site's, and none a word a trader writes after "dot" (DOT is a
 /// coin: "dot to the moon" is talk, not a link).
-const ENDINGS: &[&str] = &["com", "net", "org", "io", "gg", "xyz", "ly", "app", "me", "co", "ru", "cn", "info", "biz", "site", "online", "link", "top", "club", "vip", "shop", "store", "finance", "exchange"];
+const ENDINGS: &[&str] = &[
+    "com", "net", "org", "io", "gg", "xyz", "ly", "app", "me", "co", "ru", "cn", "info", "biz",
+    "site", "online", "link", "top", "club", "vip", "shop", "store", "finance", "exchange",
+];
 
 /// The text as a link would be read in it: lower case, with full-width letters,
 /// odd dots and letters that only look Latin made plain, and invisible joiners gone.
 fn skeleton(text: &str) -> String {
     text.chars()
-        .filter(|c| !matches!(c, '\u{200D}' | '\u{FE0E}' | '\u{FE0F}') && !unwanted(*c) && !mark(*c))
+        .filter(|c| {
+            !matches!(c, '\u{200D}' | '\u{FE0E}' | '\u{FE0F}') && !unwanted(*c) && !mark(*c)
+        })
         .map(|c| match c {
             '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
-            '。' | '｡' | '︒' | '﹒' | '․' | '‧' | '·' | '•' | '∙' | '⋅' | '٫' | '۔' => '.',
+            '。' | '｡' | '︒' | '﹒' | '․' | '‧' | '·' | '•' | '∙' | '⋅' | '٫' | '۔' => {
+                '.'
+            }
             'а' | 'ɑ' | 'α' => 'a',
             'е' | 'ε' | 'ё' => 'e',
             'о' | 'ο' | 'օ' => 'o',
@@ -372,19 +553,35 @@ fn skeleton(text: &str) -> String {
 /// Whether the text holds an address in any spelling of one.
 pub fn has_link(text: &str) -> bool {
     let s = skeleton(text);
-    if ["http", "hxxp", "www.", "www ", "://", "ftp.", ".onion", "t.me", "wa.me", "xn--"].iter().any(|w| s.contains(w)) {
+    if [
+        "http", "hxxp", "www.", "www ", "://", "ftp.", ".onion", "t.me", "wa.me", "xn--",
+    ]
+    .iter()
+    .any(|w| s.contains(w))
+    {
         return true;
     }
     let chars: Vec<char> = s.chars().collect();
     let word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    let letters_from = |i: usize| -> String { chars[i..].iter().take_while(|c| c.is_ascii_alphabetic()).collect() };
+    let letters_from = |i: usize| -> String {
+        chars[i..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .collect()
+    };
     let mut digits_dots = 0usize;
     for (i, &c) in chars.iter().enumerate() {
         // A run of dotted numbers: an address by number.
         if c.is_ascii_digit() || c == '.' {
             digits_dots += 1;
             let run: String = chars[i + 1 - digits_dots..=i].iter().collect();
-            if run.split('.').filter(|p| !p.is_empty() && p.chars().all(|d| d.is_ascii_digit())).count() >= 4 && run.matches('.').count() >= 3 {
+            if run
+                .split('.')
+                .filter(|p| !p.is_empty() && p.chars().all(|d| d.is_ascii_digit()))
+                .count()
+                >= 4
+                && run.matches('.').count() >= 3
+            {
                 return true;
             }
         } else {
@@ -409,8 +606,13 @@ pub fn has_link(text: &str) -> bool {
             continue;
         }
         let ending = letters_from(right);
-        let ends_there = chars.get(right + ending.len()).is_none_or(|c| !c.is_ascii_alphabetic());
-        if ending.len() >= 2 && ends_there && (!(spaced_left || spaced_right) || ENDINGS.contains(&ending.as_str())) {
+        let ends_there = chars
+            .get(right + ending.len())
+            .is_none_or(|c| !c.is_ascii_alphabetic());
+        if ending.len() >= 2
+            && ends_there
+            && (!(spaced_left || spaced_right) || ENDINGS.contains(&ending.as_str()))
+        {
             return true;
         }
         // `name.c0m`: an ending with digits for letters, read against the endings alone.
@@ -424,7 +626,10 @@ pub fn has_link(text: &str) -> bool {
         while let Some(at) = s[from..].find(dot) {
             let start = from + at;
             let after = s[start + dot.len()..].trim_start();
-            let ending: String = after.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+            let ending: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .collect();
             let before = s[..start].trim_end();
             if before.chars().last().is_some_and(word) && ENDINGS.contains(&ending.as_str()) {
                 return true;
@@ -461,19 +666,24 @@ fn separator(c: char) -> bool {
 /// letters read as them: `c0m` is `com`, `n3t` is `net`. Compared with the endings
 /// alone, never read as a word, so `1.5x` and `v2.0` stay what they are.
 fn leet(chars: &[char]) -> String {
-    let run: String = chars.iter().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    let run: String = chars
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
     if !run.chars().any(|c| c.is_ascii_alphabetic()) {
         return String::new();
     }
-    run.chars().map(|c| match c {
-        '0' => 'o',
-        '1' => 'l',
-        '3' => 'e',
-        '4' => 'a',
-        '5' => 's',
-        '7' => 't',
-        _ => c,
-    }).collect()
+    run.chars()
+        .map(|c| match c {
+            '0' => 'o',
+            '1' => 'l',
+            '3' => 'e',
+            '4' => 'a',
+            '5' => 's',
+            '7' => 't',
+            _ => c,
+        })
+        .collect()
 }
 
 /// An ending spelt a letter at a time from `at`: single letters, each apart by
@@ -488,7 +698,12 @@ fn spread(chars: &[char], at: usize) -> String {
         }
         out.push(chars[i]);
         match chars.get(i + 1) {
-            Some(c) if (separator(*c) || *c == ' ') && chars.get(i + 2).is_some_and(|c| c.is_ascii_alphabetic()) => i += 2,
+            Some(c)
+                if (separator(*c) || *c == ' ')
+                    && chars.get(i + 2).is_some_and(|c| c.is_ascii_alphabetic()) =>
+            {
+                i += 2
+            }
             _ => break,
         }
     }
@@ -517,15 +732,26 @@ fn separated(chars: &[char]) -> bool {
             continue;
         }
         let gap = &chars[i + 1..j];
-        let ending: String = chars[j..].iter().take_while(|c| c.is_ascii_alphabetic()).collect();
-        let ends_there = chars.get(j + ending.len()).is_none_or(|c| !c.is_ascii_alphabetic());
+        let ending: String = chars[j..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .collect();
+        let ends_there = chars
+            .get(j + ending.len())
+            .is_none_or(|c| !c.is_ascii_alphabetic());
         // `name.c o m`, `name c*o*m`: the ending spelt out after any gap.
         let spelt = spread(chars, j);
-        if spelt.len() >= 3 && SPREAD.contains(&spelt.as_str()) && (name_len >= 3 || gap.iter().any(|c| separator(*c))) {
+        if spelt.len() >= 3
+            && SPREAD.contains(&spelt.as_str())
+            && (name_len >= 3 || gap.iter().any(|c| separator(*c)))
+        {
             return true;
         }
         // `name*c0m`: digits for letters, where punctuation alone stands between.
-        if !gap.iter().any(|c| c.is_whitespace()) && gap.iter().all(|c| separator(*c)) && ENDINGS.contains(&leet(&chars[j..]).as_str()) {
+        if !gap.iter().any(|c| c.is_whitespace())
+            && gap.iter().all(|c| separator(*c))
+            && ENDINGS.contains(&leet(&chars[j..]).as_str())
+        {
             return true;
         }
         if ends_there {
@@ -596,9 +822,20 @@ pub async fn read(State(state): State<AppState>, Query(q): Query<After>) -> Resp
         let (messages, more) = match q.before {
             Some(before) => newest(room.recent.iter().filter(|m| m.id < before)),
             None if after <= 0 => newest(room.recent.iter()),
-            None => (room.recent.iter().filter(|m| m.id > after).map(Message::public).collect(), false),
+            None => (
+                room.recent
+                    .iter()
+                    .filter(|m| m.id > after)
+                    .map(Message::public)
+                    .collect(),
+                false,
+            ),
         };
-        (messages, more, room.gone.iter().copied().collect::<Vec<_>>())
+        (
+            messages,
+            more,
+            room.gone.iter().copied().collect::<Vec<_>>(),
+        )
     };
     let accounts_only = state.messenger.accounts_only.load(Ordering::Relaxed);
     let answer = json!({ "messages": messages, "more": more, "gone": gone, "online": state.presence.online().max(1), "accountsOnly": accounts_only });
@@ -611,7 +848,11 @@ pub struct Draft {
 }
 
 /// `POST /api/messenger`: a message from this browser.
-pub async fn send(State(state): State<AppState>, headers: HeaderMap, Json(draft): Json<Draft>) -> ApiResult<Response> {
+pub async fn send(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(draft): Json<Draft>,
+) -> ApiResult<Response> {
     let owner = owner(&headers)?;
     let address = limits::client(&headers).unwrap_or_default();
     let text = cleaned(&draft.text).map_err(ApiError::bad_request)?;
@@ -622,26 +863,49 @@ pub async fn send(State(state): State<AppState>, headers: HeaderMap, Json(draft)
         if room.muted.get(&address).is_some_and(|until| *until > now) {
             return Err(ApiError::forbidden("you can't send messages for now"));
         }
-        if room.last.get(&owner).is_some_and(|(last, at)| *last == fingerprint && now - at < SAME_TEXT_MS) {
+        if room
+            .last
+            .get(&owner)
+            .is_some_and(|(last, at)| *last == fingerprint && now - at < SAME_TEXT_MS)
+        {
             return Err(ApiError::bad_request("that was just sent"));
         }
     }
     let account = state.sessions.is_account(&owner);
     if state.messenger.accounts_only.load(Ordering::Relaxed) && !account {
-        return Err(ApiError::forbidden("only signed-in accounts with a username can write for now"));
+        return Err(ApiError::forbidden(
+            "only signed-in accounts with a username can write for now",
+        ));
     }
     // A guest is held to less, and all guests together to a cap the accounts are not under.
-    let allowed = if account { state.limits.take(ACCOUNT, &owner) } else { state.limits.take(GUEST, &owner) && state.limits.take(GUESTS, "all") };
+    let allowed = if account {
+        state.limits.take(ACCOUNT, &owner)
+    } else {
+        state.limits.take(GUEST, &owner) && state.limits.take(GUESTS, "all")
+    };
     if !allowed || (!address.is_empty() && !state.limits.take(ADDRESS, &address)) {
         return Ok(limits::too_many("messages"));
     }
     let client = state.pool.get().await?;
-    if client.query_opt("SELECT 1 FROM messenger_mute WHERE owner = $1 AND until > $2", &[&owner, &now]).await?.is_some() {
+    if client
+        .query_opt(
+            "SELECT 1 FROM messenger_mute WHERE owner = $1 AND until > $2",
+            &[&owner, &now],
+        )
+        .await?
+        .is_some()
+    {
         return Err(ApiError::forbidden("you can't send messages for now"));
     }
-    let username = if account { crate::username::of(&client, &owner).await? } else { None };
+    let username = if account {
+        crate::username::of(&client, &owner).await?
+    } else {
+        None
+    };
     if username.is_none() && state.messenger.accounts_only.load(Ordering::Relaxed) {
-        return Err(ApiError::forbidden("only signed-in accounts with a username can write for now"));
+        return Err(ApiError::forbidden(
+            "only signed-in accounts with a username can write for now",
+        ));
     }
     let (name, signed) = match username {
         Some(n) => (format!("@{n}"), true),
@@ -652,10 +916,23 @@ pub async fn send(State(state): State<AppState>, headers: HeaderMap, Json(draft)
         .await?
         .get(0);
     // The oldest let go: ids only grow, so all below this are older than the newest KEEP.
-    if let Err(e) = client.execute("DELETE FROM messenger_message WHERE id <= $1", &[&(id - KEEP as i64)]).await {
+    if let Err(e) = client
+        .execute(
+            "DELETE FROM messenger_message WHERE id <= $1",
+            &[&(id - KEEP as i64)],
+        )
+        .await
+    {
         tracing::warn!(error = %e, "messenger: the oldest messages were not let go");
     }
-    let message = Message { id, owner: owner.clone(), name, signed, text: text.clone(), at: now };
+    let message = Message {
+        id,
+        owner: owner.clone(),
+        name,
+        signed,
+        text: text.clone(),
+        at: now,
+    };
     let public = message.public();
     {
         let mut room = state.messenger.room();
@@ -695,13 +972,24 @@ pub async fn moderate_list(State(state): State<AppState>, headers: HeaderMap) ->
 }
 
 /// Reports from one browser: a few a minute.
-const REPORTER: Rate = Rate { name: "messenger-report", per_min: 10.0, burst: 5.0 };
+const REPORTER: Rate = Rate {
+    name: "messenger-report",
+    per_min: 10.0,
+    burst: 5.0,
+};
 
 /// `POST /api/messenger/{id}/report`: this browser reports a message to the moderator, once.
-pub async fn report(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+pub async fn report(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
     let owner = owner(&headers)?;
     if !state.limits.take(REPORTER, &owner) {
-        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "too many reports: wait a minute".into()));
+        return Err(ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many reports: wait a minute".into(),
+        ));
     }
     let mut room = state.messenger.room();
     if !room.recent.iter().any(|m| m.id == id) {
@@ -725,7 +1013,11 @@ pub struct Mode {
 }
 
 /// `POST /api/admin/messenger-mode`: the brake on or off — only accounts with a username write — kept across restarts.
-pub async fn moderate_mode(State(state): State<AppState>, headers: HeaderMap, Json(m): Json<Mode>) -> Response {
+pub async fn moderate_mode(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(m): Json<Mode>,
+) -> Response {
     if let Some(answer) = refused(&state, &headers).await {
         return answer;
     }
@@ -736,12 +1028,19 @@ pub async fn moderate_mode(State(state): State<AppState>, headers: HeaderMap, Js
     };
     match kept.await {
         Ok(()) => {
-            state.messenger.accounts_only.store(m.accounts_only, Ordering::Relaxed);
+            state
+                .messenger
+                .accounts_only
+                .store(m.accounts_only, Ordering::Relaxed);
             Json(json!({ "accountsOnly": m.accounts_only })).into_response()
         }
         Err(e) => {
             tracing::warn!(error = %e, "messenger: the brake");
-            ApiError(StatusCode::SERVICE_UNAVAILABLE, "the database did not answer".into()).into_response()
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the database did not answer".into(),
+            )
+            .into_response()
         }
     }
 }
@@ -758,24 +1057,55 @@ pub struct Action {
 
 /// `POST /api/admin/messenger/{id}`: a message taken down, or all its sender's,
 /// and its sender muted for so many hours.
-pub async fn moderate(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(a): Json<Action>) -> Response {
+pub async fn moderate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(a): Json<Action>,
+) -> Response {
     if let Some(answer) = refused(&state, &headers).await {
         return answer;
     }
     let found = {
         let room = state.messenger.room();
-        room.recent.iter().find(|m| m.id == id).map(|m| (m.owner.clone(), room.addresses.get(&id).cloned()))
+        room.recent
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| (m.owner.clone(), room.addresses.get(&id).cloned()))
     };
     let Some((sender, address)) = found else {
-        return ApiError::not_found("no such message: taken down already, or older than the newest 200").into_response();
+        return ApiError::not_found(
+            "no such message: taken down already, or older than the newest 200",
+        )
+        .into_response();
     };
-    let ids: Vec<i64> = if a.all { state.messenger.room().recent.iter().filter(|m| m.owner == sender).map(|m| m.id).collect() } else { vec![id] };
+    let ids: Vec<i64> = if a.all {
+        state
+            .messenger
+            .room()
+            .recent
+            .iter()
+            .filter(|m| m.owner == sender)
+            .map(|m| m.id)
+            .collect()
+    } else {
+        vec![id]
+    };
     let done = async {
         state.messenger.take_down(&ids).await?;
         let hours = a.hours.unwrap_or(0).clamp(0, MAX_MUTE_HOURS);
         if hours > 0 {
             let until = now_ms() + hours * HOUR_MS;
-            let why: Option<String> = a.why.map(|w| w.trim().chars().filter(|c| !c.is_control()).take(MAX_WHY).collect::<String>()).filter(|w| !w.is_empty());
+            let why: Option<String> = a
+                .why
+                .map(|w| {
+                    w.trim()
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(MAX_WHY)
+                        .collect::<String>()
+                })
+                .filter(|w| !w.is_empty());
             state
                 .pool
                 .get()
@@ -797,7 +1127,11 @@ pub async fn moderate(State(state): State<AppState>, headers: HeaderMap, Path(id
         Ok(n) => Json(json!({ "takenDown": n })).into_response(),
         Err(e) => {
             tracing::warn!(error = %e, "messenger: moderating");
-            ApiError(StatusCode::SERVICE_UNAVAILABLE, "the database did not answer".into()).into_response()
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the database did not answer".into(),
+            )
+            .into_response()
         }
     }
 }
@@ -935,7 +1269,16 @@ mod tests {
             assert!(bait(scam), "{scam}");
             assert!(cleaned(scam).is_err(), "{scam}");
         }
-        for talk in ["send me your best setup", "wallet is safe on a hardware device", "the support level at 66k held", "airdrop season soon?", "double top on the 4h", "Ottawa meetup this week", "admin meme lol", "giveaways? no"] {
+        for talk in [
+            "send me your best setup",
+            "wallet is safe on a hardware device",
+            "the support level at 66k held",
+            "airdrop season soon?",
+            "double top on the 4h",
+            "Ottawa meetup this week",
+            "admin meme lol",
+            "giveaways? no",
+        ] {
             assert!(!bait(talk), "{talk}");
         }
     }
@@ -978,15 +1321,36 @@ mod tests {
 
     #[test]
     fn a_message_is_plain_text_of_a_few_lines() {
-        assert_eq!(cleaned("  hello \r\n\n\n\nthere  ").unwrap(), "hello\n\nthere");
-        assert_eq!(cleaned("a\u{202E}b\u{200B}c\u{0007}").unwrap(), "abc", "no turning text round, nothing unseen, no controls");
-        assert_eq!(cleaned("👨\u{200D}👩\u{200D}👧 ❤\u{FE0F}").unwrap(), "👨\u{200D}👩\u{200D}👧 ❤\u{FE0F}", "emoji keep their joiners");
-        assert_eq!(cleaned("e\u{301}\u{301}\u{301}\u{301}\u{301}").unwrap().chars().count(), 3, "two marks on a letter at most");
+        assert_eq!(
+            cleaned("  hello \r\n\n\n\nthere  ").unwrap(),
+            "hello\n\nthere"
+        );
+        assert_eq!(
+            cleaned("a\u{202E}b\u{200B}c\u{0007}").unwrap(),
+            "abc",
+            "no turning text round, nothing unseen, no controls"
+        );
+        assert_eq!(
+            cleaned("👨\u{200D}👩\u{200D}👧 ❤\u{FE0F}").unwrap(),
+            "👨\u{200D}👩\u{200D}👧 ❤\u{FE0F}",
+            "emoji keep their joiners"
+        );
+        assert_eq!(
+            cleaned("e\u{301}\u{301}\u{301}\u{301}\u{301}")
+                .unwrap()
+                .chars()
+                .count(),
+            3,
+            "two marks on a letter at most"
+        );
         assert!(cleaned("   \n  ").is_err());
         assert!(cleaned("1\n2\n3\n4\n5").is_err());
         assert!(cleaned(&"x".repeat(MAX_CHARS + 1)).is_err());
         assert!(cleaned(&"x".repeat(MAX_CHARS)).is_ok());
-        assert!(cleaned(&"x".repeat(2_000_000)).is_err(), "a huge text is turned away before it is worked through");
+        assert!(
+            cleaned(&"x".repeat(2_000_000)).is_err(),
+            "a huge text is turned away before it is worked through"
+        );
         assert_eq!(print("same"), print("same"));
         assert_ne!(print("same"), print("other"));
     }
@@ -1002,9 +1366,19 @@ mod tests {
 
     #[test]
     fn only_the_developers_signed_messages_are_theirs() {
-        let m = |name: &str, signed: bool| Message { id: 1, owner: String::new(), name: name.into(), signed, text: String::new(), at: 1 };
+        let m = |name: &str, signed: bool| Message {
+            id: 1,
+            owner: String::new(),
+            name: name.into(),
+            signed,
+            text: String::new(),
+            at: 1,
+        };
         assert!(by_dev(&m("@rsalianto", true)));
-        assert!(by_dev(&m("@RSalianto", true)), "a username is one account's whatever its capitals");
+        assert!(
+            by_dev(&m("@RSalianto", true)),
+            "a username is one account's whatever its capitals"
+        );
         assert!(!by_dev(&m("@rsalianto", false)), "a guest never signs");
         assert!(!by_dev(&m("@rsalianto_", true)));
         assert!(!by_dev(&m("guest-1a2b", false)));

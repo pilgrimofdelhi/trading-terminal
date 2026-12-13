@@ -47,7 +47,10 @@ pub enum VenueError {
     /// The response parsed but is not the shape this parser knows.
     Shape(String),
     /// The exchange answered with its own error.
-    Api { code: i64, message: String },
+    Api {
+        code: i64,
+        message: String,
+    },
     Unsupported(String),
 }
 

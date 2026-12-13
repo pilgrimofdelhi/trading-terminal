@@ -68,7 +68,18 @@ mod tests {
 
     #[test]
     fn round_trips_extremes() {
-        let values = [0i64, 1, -1, 63, -64, 64, 1 << 40, -(1 << 40), i64::MAX, i64::MIN];
+        let values = [
+            0i64,
+            1,
+            -1,
+            63,
+            -64,
+            64,
+            1 << 40,
+            -(1 << 40),
+            i64::MAX,
+            i64::MIN,
+        ];
         let mut buf = Vec::new();
         for v in values {
             put_i(&mut buf, v);
@@ -80,6 +91,10 @@ mod tests {
             assert_eq!(r.u(), Some(v as u64));
         }
         assert!(r.is_empty());
-        assert_eq!(Reader::new(&[0x80]).u(), None, "a truncated varint is an error, not a zero");
+        assert_eq!(
+            Reader::new(&[0x80]).u(),
+            None,
+            "a truncated varint is an error, not a zero"
+        );
     }
 }

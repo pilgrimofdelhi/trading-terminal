@@ -104,7 +104,16 @@ pub struct Tape {
 
 impl Tape {
     pub fn new(ms: f64) -> Self {
-        Self { base: vec![0; COLUMNS], mid: vec![0.0; COLUMNS], bid: vec![0.0; COLUMNS], data: vec![0.0; COLUMNS * ROWS], has: vec![0; COLUMNS], newest: -1, step: 0.0, ms: ms.max(SAMPLE_MS) }
+        Self {
+            base: vec![0; COLUMNS],
+            mid: vec![0.0; COLUMNS],
+            bid: vec![0.0; COLUMNS],
+            data: vec![0.0; COLUMNS * ROWS],
+            has: vec![0; COLUMNS],
+            newest: -1,
+            step: 0.0,
+            ms: ms.max(SAMPLE_MS),
+        }
     }
 
     /// Column `k` as the book stood, its first row `base` (rows are `floor(price / step)`). Another step starts the tape again.
@@ -161,7 +170,11 @@ impl Tape {
         }
         let i = slot(k);
         let r = g - i64::from(self.base[i]);
-        if (0..ROWS as i64).contains(&r) { self.sides(i, r as usize) } else { (0.0, 0.0) }
+        if (0..ROWS as i64).contains(&r) {
+            self.sides(i, r as usize)
+        } else {
+            (0.0, 0.0)
+        }
     }
 
     /// Row `r` of the column at slot `i`, as bids and asks.
@@ -179,7 +192,9 @@ impl Tape {
     }
 
     pub fn oldest(&self) -> i64 {
-        (0.max(self.newest - COLS + 1)..=self.newest).find(|&k| self.holds(k)).unwrap_or(-1)
+        (0.max(self.newest - COLS + 1)..=self.newest)
+            .find(|&k| self.holds(k))
+            .unwrap_or(-1)
     }
 
     fn base_of(&self, k: i64) -> i64 {
@@ -271,8 +286,26 @@ impl View {
     /// `t0` the time of the bar nearest x 0 and `tn` the newest's, the prices at
     /// y 0, 500 and 1000, `w` the plot's width, `foot` the price pane's foot.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(from: f64, room: f64, t0: f64, tn: f64, p0: f64, p500: f64, p1000: f64, w: f64, foot: f64, bar_ms: f64, extend: f64) -> Option<Self> {
-        if ![from, room, t0, tn, p0, p500, p1000, w, foot].iter().all(|v| v.is_finite()) || !(bar_ms > 0.0) || !(w > 0.0) || p0 == p1000 {
+    pub fn new(
+        from: f64,
+        room: f64,
+        t0: f64,
+        tn: f64,
+        p0: f64,
+        p500: f64,
+        p1000: f64,
+        w: f64,
+        foot: f64,
+        bar_ms: f64,
+        extend: f64,
+    ) -> Option<Self> {
+        if ![from, room, t0, tn, p0, p500, p1000, w, foot]
+            .iter()
+            .all(|v| v.is_finite())
+            || !(bar_ms > 0.0)
+            || !(w > 0.0)
+            || p0 == p1000
+        {
             return None;
         }
         // The bar at x 0 is the whole one nearest `from`; the newest is as many bars on as its time is.
@@ -282,9 +315,23 @@ impl View {
             return None;
         }
         // A log scale puts the middle price below the middle of the two.
-        let log = p0 > 0.0 && p1000 > 0.0 && (p500 - (p0 + p1000) / 2.0).abs() > (p0 - p1000).abs() * 1e-4;
+        let log = p0 > 0.0
+            && p1000 > 0.0
+            && (p500 - (p0 + p1000) / 2.0).abs() > (p0 - p1000).abs() * 1e-4;
         let f = |p: f64| if log { p.ln() } else { p };
-        Some(Self { from, newest, tn, bar_ms, px: w / span, log, a: f(p0), b: f(p1000), w, foot, extend })
+        Some(Self {
+            from,
+            newest,
+            tn,
+            bar_ms,
+            px: w / span,
+            log,
+            a: f(p0),
+            b: f(p1000),
+            w,
+            foot,
+            extend,
+        })
     }
 
     pub fn x(&self, t: f64) -> f64 {
@@ -371,15 +418,56 @@ impl Chart {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn set(&mut self, min: f64, max: f64, gamma: f64, usd: bool, group: i64, sensitivity: u8, sides: Sides) {
-        let gamma = if gamma > 0.0 { gamma.clamp(0.1, 10.0) } else { 1.0 };
-        let next = (min.max(0.0), max.max(0.0), gamma, usd, group.clamp(1, 16), sensitivity.min(2), sides);
-        if next != (self.min, self.max, self.gamma, self.usd, self.group, self.sensitivity, self.sides) {
+    pub fn set(
+        &mut self,
+        min: f64,
+        max: f64,
+        gamma: f64,
+        usd: bool,
+        group: i64,
+        sensitivity: u8,
+        sides: Sides,
+    ) {
+        let gamma = if gamma > 0.0 {
+            gamma.clamp(0.1, 10.0)
+        } else {
+            1.0
+        };
+        let next = (
+            min.max(0.0),
+            max.max(0.0),
+            gamma,
+            usd,
+            group.clamp(1, 16),
+            sensitivity.min(2),
+            sides,
+        );
+        if next
+            != (
+                self.min,
+                self.max,
+                self.gamma,
+                self.usd,
+                self.group,
+                self.sensitivity,
+                self.sides,
+            )
+        {
             // Another unit, cell or side: the worked-out range is of other numbers.
-            if (next.3, next.4, next.5, next.6) != (self.usd, self.group, self.sensitivity, self.sides) {
+            if (next.3, next.4, next.5, next.6)
+                != (self.usd, self.group, self.sensitivity, self.sides)
+            {
                 self.auto = (0.0, 0.0);
             }
-            (self.min, self.max, self.gamma, self.usd, self.group, self.sensitivity, self.sides) = next;
+            (
+                self.min,
+                self.max,
+                self.gamma,
+                self.usd,
+                self.group,
+                self.sensitivity,
+                self.sides,
+            ) = next;
             self.rebuild();
         }
     }
@@ -405,14 +493,26 @@ impl Chart {
 
     /// The range in use: what was asked for, else what was worked out.
     fn range(&self) -> (f64, f64) {
-        let lo = if self.min > 0.0 { self.min } else { self.auto.0 };
-        let hi = if self.max > 0.0 { self.max } else { self.auto.1 };
+        let lo = if self.min > 0.0 {
+            self.min
+        } else {
+            self.auto.0
+        };
+        let hi = if self.max > 0.0 {
+            self.max
+        } else {
+            self.auto.1
+        };
         (lo, hi.max(lo * 1.0001))
     }
 
     /// A cell's size in the unit shown: coins, or the quote at the cell's price.
     fn value(&self, size: f64, g: i64, step: f64) -> f64 {
-        if self.usd { size * (g as f64 + 0.5 * self.group as f64) * step } else { size }
+        if self.usd {
+            size * (g as f64 + 0.5 * self.group as f64) * step
+        } else {
+            size
+        }
     }
 
     /// Column `k`'s cells of the side(s) shown: each `group` rows summed, by the cell's lowest
@@ -436,7 +536,9 @@ impl Chart {
             let g = (base + r as i64).div_euclid(self.group) * self.group;
             let lean = f64::from(a - b);
             match out.last_mut() {
-                Some(last) if last.0 == g => (last.1, last.2) = (last.1 + f64::from(s), last.2 + lean),
+                Some(last) if last.0 == g => {
+                    (last.1, last.2) = (last.1 + f64::from(s), last.2 + lean)
+                }
                 _ => out.push((g, f64::from(s), lean)),
             }
         }
@@ -465,10 +567,18 @@ impl Chart {
             self.cells(tape, k, &mut col);
             cells.extend(col.iter().map(|c| c.1));
         }
-        let (least, most) = cells.iter().fold((f64::INFINITY, 0.0f64), |(a, b), &v| (a.min(v), b.max(v)));
-        self.span = if least.is_finite() { (least, most) } else { (0.0, 0.0) };
+        let (least, most) = cells
+            .iter()
+            .fold((f64::INFINITY, 0.0f64), |(a, b), &v| (a.min(v), b.max(v)));
+        self.span = if least.is_finite() {
+            (least, most)
+        } else {
+            (0.0, 0.0)
+        };
         let (lo, hi) = levels(cells, self.sensitivity);
-        let moved = !(self.auto.0 > 0.0) || (lo / self.auto.0 - 1.0).abs() > 0.15 || (hi / self.auto.1 - 1.0).abs() > 0.15;
+        let moved = !(self.auto.0 > 0.0)
+            || (lo / self.auto.0 - 1.0).abs() > 0.15
+            || (hi / self.auto.1 - 1.0).abs() > 0.15;
         if moved {
             self.auto = (lo, hi);
         }
@@ -489,14 +599,26 @@ impl Chart {
     }
 
     /// The next run of closed columns to colour, into `px`: where it goes on the picture and how many, or none left.
-    pub fn sync(&mut self, tape: &Tape, cells: &mut Vec<f64>, px: &mut [u32]) -> Option<(usize, usize)> {
+    pub fn sync(
+        &mut self,
+        tape: &Tape,
+        cells: &mut Vec<f64>,
+        px: &mut [u32],
+    ) -> Option<(usize, usize)> {
         if tape.newest < 0 {
             return None;
         }
         let closed = tape.newest - 1;
         if self.cursor > self.end {
-            let fits = |k: i64| tape.base_of(k) >= self.g_top - HEIGHT as i64 + 1 && tape.base_of(k) + ROWS as i64 - 1 <= self.g_top;
-            if !self.built || closed - self.drawn_to >= COLS || self.drawn_to > closed || !fits(tape.newest) {
+            let fits = |k: i64| {
+                tape.base_of(k) >= self.g_top - HEIGHT as i64 + 1
+                    && tape.base_of(k) + ROWS as i64 - 1 <= self.g_top
+            };
+            if !self.built
+                || closed - self.drawn_to >= COLS
+                || self.drawn_to > closed
+                || !fits(tape.newest)
+            {
                 self.begin_build(tape, cells);
             } else if closed == self.drawn_to {
                 return None;
@@ -529,7 +651,15 @@ impl Chart {
         Some((x0, n))
     }
 
-    fn paint_column(&self, tape: &Tape, k: i64, px: &mut [u32], x: usize, stride: usize, col: &mut Vec<(i64, f64, f64)>) {
+    fn paint_column(
+        &self,
+        tape: &Tape,
+        k: i64,
+        px: &mut [u32],
+        x: usize,
+        stride: usize,
+        col: &mut Vec<(i64, f64, f64)>,
+    ) {
         for y in 0..HEIGHT {
             px[y * stride + x] = 0;
         }
@@ -564,7 +694,9 @@ impl Chart {
     /// columns up to where the picture wraps; on a log scale, in strips. The live
     /// column comes from the scratch (source x -1), carried on to the right where asked.
     pub fn heat_ops(&self, tape: &Tape, out: &mut [f64]) -> usize {
-        let Some(v) = self.view.filter(|_| self.built && tape.newest >= 0) else { return 0 };
+        let Some(v) = self.view.filter(|_| self.built && tape.newest >= 0) else {
+            return 0;
+        };
         let (ms, step) = (tape.ms, tape.step);
         let mut k = (tape.newest - COLS + 1).max(tape.column_of(v.time(0.0)));
         let last = tape.newest.min(tape.column_of(v.time(v.w)));
@@ -577,14 +709,29 @@ impl Chart {
                 }
                 let a = v.y((self.g_top + 1 - y as i64) as f64 * step);
                 let b = v.y((self.g_top + 1 - (y + strip) as i64) as f64 * step);
-                out[*n * 8..(*n + 1) * 8].copy_from_slice(&[sx, y as f64, sw, strip as f64, x0, a, x1 - x0, b - a]);
+                out[*n * 8..(*n + 1) * 8].copy_from_slice(&[
+                    sx,
+                    y as f64,
+                    sw,
+                    strip as f64,
+                    x0,
+                    a,
+                    x1 - x0,
+                    b - a,
+                ]);
                 *n += 1;
             }
         };
         let closed = last.min(tape.newest - 1);
         while k <= closed {
             let end = closed.min(k + (COLUMNS - slot(k)) as i64 - 1);
-            copy(&mut n, slot(k) as f64, (end - k + 1) as f64, v.x(k as f64 * ms), v.x((end + 1) as f64 * ms));
+            copy(
+                &mut n,
+                slot(k) as f64,
+                (end - k + 1) as f64,
+                v.x(k as f64 * ms),
+                v.x((end + 1) as f64 * ms),
+            );
             k = end + 1;
         }
         if tape.holds(tape.newest) && last >= tape.newest {
@@ -605,7 +752,9 @@ impl Chart {
     /// taken a few together (up to MAX_CELL_SPAN), on fixed boundaries so the figures stand
     /// still as the chart pans, each the book at its group's last column, as a wider column is.
     pub fn cell_ops(&self, tape: &Tape, min_w: f64, min_h: f64, out: &mut [f64]) -> usize {
-        let Some(v) = self.view.filter(|_| self.built && tape.newest >= 0) else { return 0 };
+        let Some(v) = self.view.filter(|_| self.built && tape.newest >= 0) else {
+            return 0;
+        };
         let (ms, step) = (tape.ms, tape.step);
         let column = v.x(ms) - v.x(0.0);
         let ch = (v.y(0.0) - v.y(step * self.group as f64)).abs();
@@ -615,25 +764,47 @@ impl Chart {
         }
         let cw = column * span as f64;
         let (lo, hi) = self.range();
-        let k0 = (tape.newest - COLS + 1).max(tape.column_of(v.time(0.0))).div_euclid(span) * span;
+        let k0 = (tape.newest - COLS + 1)
+            .max(tape.column_of(v.time(0.0)))
+            .div_euclid(span)
+            * span;
         let k1 = tape.newest.min(tape.column_of(v.time(v.w)));
         // On an inverted scale the foot is the top price: the rows on screen either way.
         let (p_top, p_foot) = (v.price(0.0), v.price(v.foot));
-        let (g_lo, g_hi) = ((p_top.min(p_foot) / step).floor() as i64, (p_top.max(p_foot) / step).ceil() as i64);
+        let (g_lo, g_hi) = (
+            (p_top.min(p_foot) / step).floor() as i64,
+            (p_top.max(p_foot) / step).ceil() as i64,
+        );
         let mut col = Vec::with_capacity(ROWS);
         let mut n = 0;
         let mut k = k0;
         while k <= k1 {
             let start = k;
             k += span;
-            let Some(last) = (start..k).rev().find(|&j| tape.holds(j)) else { continue };
+            let Some(last) = (start..k).rev().find(|&j| tape.holds(j)) else {
+                continue;
+            };
             self.cells(tape, last, &mut col);
-            for &(g0, s, _) in col.iter().filter(|c| c.0 + self.group > g_lo && c.0 <= g_hi) {
+            for &(g0, s, _) in col
+                .iter()
+                .filter(|c| c.0 + self.group > g_lo && c.0 <= g_hi)
+            {
                 if (n + 1) * 6 > out.len() {
                     return n;
                 }
-                let (x0, y0) = (v.x(start as f64 * ms), v.y((g0 + self.group) as f64 * step).min(v.y(g0 as f64 * step)));
-                out[n * 6..(n + 1) * 6].copy_from_slice(&[x0, y0, cw, ch, s, f64::from(shade(s, lo, hi, self.gamma))]);
+                let (x0, y0) = (
+                    v.x(start as f64 * ms),
+                    v.y((g0 + self.group) as f64 * step)
+                        .min(v.y(g0 as f64 * step)),
+                );
+                out[n * 6..(n + 1) * 6].copy_from_slice(&[
+                    x0,
+                    y0,
+                    cw,
+                    ch,
+                    s,
+                    f64::from(shade(s, lo, hi, self.gamma)),
+                ]);
                 n += 1;
             }
         }
@@ -645,7 +816,9 @@ impl Chart {
     /// summed out from the price each way, for a line. Seven numbers a cell: x, y,
     /// w, h, side (1 ask, 0 bid), the summed depth's x, and its colour on the heatmap's scale.
     pub fn profile_ops(&self, tape: &Tape, out: &mut [f64]) -> usize {
-        let Some(v) = self.view.filter(|_| tape.holds(tape.newest)) else { return 0 };
+        let Some(v) = self.view.filter(|_| tape.holds(tape.newest)) else {
+            return 0;
+        };
         let step = tape.step;
         let mut col = Vec::with_capacity(ROWS);
         // Both sides of the book, whichever the heatmap shows: each cell on the side it leans to.
@@ -660,7 +833,11 @@ impl Chart {
             let (y0, y1) = edges(g0);
             y1 >= 0.0 && y0 <= v.foot
         };
-        let most = col.iter().filter(|c| shown(c.0)).map(|c| c.1).fold(0.0, f64::max);
+        let most = col
+            .iter()
+            .filter(|c| shown(c.0))
+            .map(|c| c.1)
+            .fold(0.0, f64::max);
         if !(most > 0.0) {
             return 0;
         }
@@ -676,7 +853,13 @@ impl Chart {
             sum += c.1;
             depth[i] = sum;
         }
-        let deepest = col.iter().zip(&depth).filter(|(c, _)| shown(c.0)).map(|(_, d)| *d).fold(0.0, f64::max).max(f64::MIN_POSITIVE);
+        let deepest = col
+            .iter()
+            .zip(&depth)
+            .filter(|(c, _)| shown(c.0))
+            .map(|(_, d)| *d)
+            .fold(0.0, f64::max)
+            .max(f64::MIN_POSITIVE);
         // A narrow chart, a phone's, keeps most of itself for the candles.
         let (bar_px, depth_px) = (PROFILE_PX.min(v.w * 0.14), DEPTH_PX.min(v.w * 0.2));
         let (lo, hi) = self.range();
@@ -689,7 +872,15 @@ impl Chart {
             let len = (bar_px * s / most).max(1.0);
             let h = (y1 - y0 - if y1 - y0 > 3.0 { 1.0 } else { 0.0 }).max(1.0);
             let shade = f64::from(shade(s, lo, hi, self.gamma).max(0));
-            out[n * 7..(n + 1) * 7].copy_from_slice(&[v.w - len, y0, len, h, f64::from(u8::from(lean > 0.0)), v.w - depth_px * depth[i] / deepest, shade]);
+            out[n * 7..(n + 1) * 7].copy_from_slice(&[
+                v.w - len,
+                y0,
+                len,
+                h,
+                f64::from(u8::from(lean > 0.0)),
+                v.w - depth_px * depth[i] / deepest,
+                shade,
+            ]);
             n += 1;
         }
         n
@@ -697,7 +888,9 @@ impl Chart {
 
     /// The cells around `x, y`: `size` columns by `size` rows (3 or 5), a column as wide as about ten pixels.
     pub fn hover(&self, tape: &Tape, x: f64, y: f64, size: usize, out: &mut [f64]) -> bool {
-        let Some(v) = self.view.filter(|_| tape.newest >= 0) else { return false };
+        let Some(v) = self.view.filter(|_| tape.newest >= 0) else {
+            return false;
+        };
         if x > v.w || y < 0.0 || y > v.foot {
             return false;
         }
@@ -730,10 +923,18 @@ impl Chart {
         for (ri, &row) in cells.iter().enumerate() {
             for (ci, &c) in cols.iter().enumerate() {
                 // A wider cell of the lens is the book at its last column, as a wider column is.
-                let (s, lean) = (c..c + group).rev().find(|&j| tape.holds(j)).map_or((0.0, 0.0), |j| self.cell_at(tape, j, row));
+                let (s, lean) = (c..c + group)
+                    .rev()
+                    .find(|&j| tape.holds(j))
+                    .map_or((0.0, 0.0), |j| self.cell_at(tape, j, row));
                 let sh = shade(s, lo, hi, self.gamma);
                 out[c0 + ri * size + ci] = s;
-                out[s0 + ri * size + ci] = f64::from(if sh >= 0 && self.sides == Sides::Apart && lean > 0.0 { sh + LUT as i32 } else { sh });
+                out[s0 + ri * size + ci] =
+                    f64::from(if sh >= 0 && self.sides == Sides::Apart && lean > 0.0 {
+                        sh + LUT as i32
+                    } else {
+                        sh
+                    });
             }
         }
         let mk = (k + group - 1).min(tape.newest);
@@ -820,7 +1021,9 @@ pub extern "C" fn tape_free(id: u32) {
 
 fn with_tape<R>(id: u32, none: R, f: impl FnOnce(&mut Tape, &mut State) -> R) -> R {
     S.with_borrow_mut(|s| {
-        let Some(mut tape) = s.tapes.get_mut(id as usize).and_then(Option::take) else { return none };
+        let Some(mut tape) = s.tapes.get_mut(id as usize).and_then(Option::take) else {
+            return none;
+        };
         let r = f(&mut tape, s);
         s.tapes[id as usize] = Some(tape);
         r
@@ -829,7 +1032,9 @@ fn with_tape<R>(id: u32, none: R, f: impl FnOnce(&mut Tape, &mut State) -> R) ->
 
 #[unsafe(no_mangle)]
 pub extern "C" fn tape_put(id: u32, time: f64, step: f64, base: i32, mid: f64, bid: f64) {
-    with_tape(id, (), |t, s| t.sample(time, step, base, mid, bid as f32, &s.input));
+    with_tape(id, (), |t, s| {
+        t.sample(time, step, base, mid, bid as f32, &s.input)
+    });
 }
 
 /// A reply of the server's (crates/codec heat, inflated) from heat_bytes into the tape: its
@@ -837,7 +1042,9 @@ pub extern "C" fn tape_put(id: u32, time: f64, step: f64, base: i32, mid: f64, b
 #[unsafe(no_mangle)]
 pub extern "C" fn tape_history_in(id: u32, len: usize, step: f64) -> f64 {
     with_tape(id, -1.0, |t, s| {
-        let Some(columns) = tradoor_codec::heat::decode(&s.bytes[..len.min(s.bytes.len())]) else { return -1.0 };
+        let Some(columns) = tradoor_codec::heat::decode(&s.bytes[..len.min(s.bytes.len())]) else {
+            return -1.0;
+        };
         if t.step != 0.0 && t.step != step {
             return -1.0;
         }
@@ -850,7 +1057,14 @@ pub extern "C" fn tape_history_in(id: u32, len: usize, step: f64) -> f64 {
                 *v = tradoor_codec::heat::size_of(*q) as f32;
             }
             let mid = (c.base + MID as i64) as f64 * step;
-            t.put(c.k, step, c.base as i32, mid, tradoor_codec::heat::size_of(c.bid) as f32, &sizes);
+            t.put(
+                c.k,
+                step,
+                c.base as i32,
+                mid,
+                tradoor_codec::heat::size_of(c.bid) as f32,
+                &sizes,
+            );
         }
         columns.len() as f64
     })
@@ -881,7 +1095,10 @@ pub extern "C" fn tape_pack(id: u32, k0: f64, n: u32) -> u32 {
             .map(|k| tradoor_codec::heat::Column {
                 k,
                 base: t.base_of(k),
-                q: t.row(k).iter().map(|v| tradoor_codec::heat::quantize(f64::from(*v))).collect(),
+                q: t.row(k)
+                    .iter()
+                    .map(|v| tradoor_codec::heat::quantize(f64::from(*v)))
+                    .collect(),
                 bid: tradoor_codec::heat::quantize(f64::from(t.bid[slot(k)])),
             })
             .collect();
@@ -906,7 +1123,9 @@ pub extern "C" fn heat_bytes_at() -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn tape_fine_in(id: u32, len: usize, step: f64, over: u32) -> f64 {
     with_tape(id, -1.0, |t, s| {
-        let Some(columns) = tradoor_codec::heat::decode(&s.bytes[..len.min(s.bytes.len())]) else { return -1.0 };
+        let Some(columns) = tradoor_codec::heat::decode(&s.bytes[..len.min(s.bytes.len())]) else {
+            return -1.0;
+        };
         if t.step != 0.0 && t.step != step {
             return -1.0;
         }
@@ -921,7 +1140,14 @@ pub extern "C" fn tape_fine_in(id: u32, len: usize, step: f64, over: u32) -> f64
                 *v = tradoor_codec::heat::size_of(*q) as f32;
             }
             let mid = (c.base + MID as i64) as f64 * step;
-            t.sample(time, step, c.base as i32, mid, tradoor_codec::heat::size_of(c.bid) as f32, &sizes);
+            t.sample(
+                time,
+                step,
+                c.base as i32,
+                mid,
+                tradoor_codec::heat::size_of(c.bid) as f32,
+                &sizes,
+            );
         }
         columns.len() as f64
     })
@@ -941,18 +1167,35 @@ pub extern "C" fn chart_free(id: u32) {
     });
 }
 
-fn with_chart<R>(id: u32, none: R, f: impl FnOnce(&mut Chart, &Tape, &mut Vec<f64>, &mut [u32], &mut [f64]) -> R) -> R {
+fn with_chart<R>(
+    id: u32,
+    none: R,
+    f: impl FnOnce(&mut Chart, &Tape, &mut Vec<f64>, &mut [u32], &mut [f64]) -> R,
+) -> R {
     S.with_borrow_mut(|s| {
-        let State { tapes, charts, cells, scratch, out, .. } = s;
-        let Some(chart) = charts.get_mut(id as usize).and_then(Option::as_mut) else { return none };
-        let Some(tape) = tapes.get(chart.tape).and_then(Option::as_ref) else { return none };
+        let State {
+            tapes,
+            charts,
+            cells,
+            scratch,
+            out,
+            ..
+        } = s;
+        let Some(chart) = charts.get_mut(id as usize).and_then(Option::as_mut) else {
+            return none;
+        };
+        let Some(tape) = tapes.get(chart.tape).and_then(Option::as_ref) else {
+            return none;
+        };
         f(chart, tape, cells, scratch, out)
     })
 }
 
 fn chart_mut(id: u32, f: impl FnOnce(&mut Chart, &State)) {
     S.with_borrow_mut(|s| {
-        let Some(mut c) = s.charts.get_mut(id as usize).and_then(Option::take) else { return };
+        let Some(mut c) = s.charts.get_mut(id as usize).and_then(Option::take) else {
+            return;
+        };
         f(&mut c, s);
         s.charts[id as usize] = Some(c);
     });
@@ -974,8 +1217,27 @@ pub extern "C" fn chart_colormap(id: u32) {
 
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn chart_set(id: u32, min: f64, max: f64, gamma: f64, usd: u32, group: u32, sensitivity: u32, sides: u32) {
-    chart_mut(id, |c, _| c.set(min, max, gamma, usd != 0, i64::from(group), sensitivity.min(2) as u8, Sides::of(sides)));
+pub extern "C" fn chart_set(
+    id: u32,
+    min: f64,
+    max: f64,
+    gamma: f64,
+    usd: u32,
+    group: u32,
+    sensitivity: u32,
+    sides: u32,
+) {
+    chart_mut(id, |c, _| {
+        c.set(
+            min,
+            max,
+            gamma,
+            usd != 0,
+            i64::from(group),
+            sensitivity.min(2) as u8,
+            Sides::of(sides),
+        )
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -985,7 +1247,20 @@ pub extern "C" fn chart_rebuild(id: u32) {
 
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn chart_view(id: u32, from: f64, room: f64, t0: f64, tn: f64, p0: f64, p500: f64, p1000: f64, w: f64, foot: f64, bar_ms: f64, extend: f64) -> u32 {
+pub extern "C" fn chart_view(
+    id: u32,
+    from: f64,
+    room: f64,
+    t0: f64,
+    tn: f64,
+    p0: f64,
+    p500: f64,
+    p1000: f64,
+    w: f64,
+    foot: f64,
+    bar_ms: f64,
+    extend: f64,
+) -> u32 {
     let view = View::new(from, room, t0, tn, p0, p500, p1000, w, foot, bar_ms, extend);
     chart_mut(id, |c, _| c.set_view(view));
     u32::from(view.is_some())
@@ -1049,7 +1324,9 @@ pub extern "C" fn chart_clip(id: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn chart_hover(id: u32, x: f64, y: f64, size: u32) -> u32 {
-    with_chart(id, 0, |c, t, _, _, out| u32::from(c.hover(t, x, y, size as usize, out)))
+    with_chart(id, 0, |c, t, _, _, out| {
+        u32::from(c.hover(t, x, y, size as usize, out))
+    })
 }
 
 #[cfg(test)]
@@ -1057,12 +1334,23 @@ mod tests {
     use super::*;
 
     fn column(around: i32, size: f32) -> Vec<f32> {
-        (0..ROWS).map(|r| if r as i32 == around { size * 10.0 } else { size }).collect()
+        (0..ROWS)
+            .map(|r| {
+                if r as i32 == around {
+                    size * 10.0
+                } else {
+                    size
+                }
+            })
+            .collect()
     }
 
     /// The colormap 1 to 256, then bids' and asks' ramps from 1,000.
     fn lut() -> Vec<u32> {
-        (0..LUT as u32).map(|i| i + 1).chain((0..LUT as u32 * 2).map(|i| 1_000 + i)).collect()
+        (0..LUT as u32)
+            .map(|i| i + 1)
+            .chain((0..LUT as u32 * 2).map(|i| 1_000 + i))
+            .collect()
     }
 
     #[test]
@@ -1079,7 +1367,10 @@ mod tests {
         let mut m = Tape::new(60_000.0);
         m.sample(60_000.0, 25.0, 2272, 60_000.0, 0.0, &column(128, 1.0));
         m.sample(90_000.0, 25.0, 2272, 60_000.0, 0.0, &column(0, 1.0));
-        assert_eq!((m.newest, m.at(1, 2272 + 128), m.at(1, 2272)), (1, 1.0, 10.0));
+        assert_eq!(
+            (m.newest, m.at(1, 2272 + 128), m.at(1, 2272)),
+            (1, 1.0, 10.0)
+        );
         // A sample at other rows starts it again.
         t.put(5000, 50.0, 1136, 60_000.0, 0.0, &column(0, 1.0));
         assert_eq!((t.oldest(), t.newest, t.step), (5000, 5000, 50.0));
@@ -1092,7 +1383,10 @@ mod tests {
         assert_eq!(shade(100.0, 1.0, 100.0, 1.0), 255);
         assert_eq!(shade(500.0, 1.0, 100.0, 1.0), 255);
         assert_eq!(shade(50.5, 1.0, 100.0, 1.0), 128);
-        assert!(shade(50.5, 1.0, 100.0, 0.5) > 128, "a gamma under one lifts the middle");
+        assert!(
+            shade(50.5, 1.0, 100.0, 0.5) > 128,
+            "a gamma under one lifts the middle"
+        );
         assert_eq!(shade(5.0, 0.0, 0.0, 1.0), -1);
         let mut cells: Vec<f64> = (1..=500).map(|i| f64::from(i * 2 - 1)).collect();
         assert_eq!(levels(&mut cells, 1), (751.0, 751.0 * 1.5));
@@ -1103,11 +1397,27 @@ mod tests {
     #[test]
     fn a_view_meets_the_chart_where_the_engine_says() {
         // Bars of a minute, a hundred of them, eight pixels each, the newest at logical 99.
-        let v = View::new(0.0, 0.0, 0.0, 99.0 * 60_000.0, 100.0, 75.0, 50.0, 796.0, 400.0, 60_000.0, 0.0).unwrap();
+        let v = View::new(
+            0.0,
+            0.0,
+            0.0,
+            99.0 * 60_000.0,
+            100.0,
+            75.0,
+            50.0,
+            796.0,
+            400.0,
+            60_000.0,
+            0.0,
+        )
+        .unwrap();
         assert!((v.x(99.0 * 60_000.0 + 30_000.0) - 99.0 * v.px).abs() < 1e-6);
         assert!((v.time(v.x(1234.0)) - 1234.0).abs() < 1e-6);
         assert!((v.y(75.0) - 500.0).abs() < 1e-9 && (v.price(250.0) - 87.5).abs() < 1e-9);
-        let log = View::new(0.0, 0.0, 0.0, 1.0, 100.0, 70.710678, 50.0, 100.0, 400.0, 60_000.0, 0.0).unwrap();
+        let log = View::new(
+            0.0, 0.0, 0.0, 1.0, 100.0, 70.710678, 50.0, 100.0, 400.0, 60_000.0, 0.0,
+        )
+        .unwrap();
         assert!(log.log && (log.price(log.y(66.0)) - 66.0).abs() < 1e-9);
         assert!(View::new(f64::NAN, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 1.0, 0.0).is_none());
     }
@@ -1141,30 +1451,67 @@ mod tests {
         assert!(c.live_column(&t, &mut px));
         // On screen, carried to the right edge.
         let tn = 10_030.0 * SAMPLE_MS;
-        c.set_view(View::new(0.0, 5.0, 10_000.0 * SAMPLE_MS, tn, 2410.0 * 25.0, 2400.0 * 25.0, 2390.0 * 25.0, 355.0, 1000.0, SAMPLE_MS, -1.0));
+        c.set_view(View::new(
+            0.0,
+            5.0,
+            10_000.0 * SAMPLE_MS,
+            tn,
+            2410.0 * 25.0,
+            2400.0 * 25.0,
+            2390.0 * 25.0,
+            355.0,
+            1000.0,
+            SAMPLE_MS,
+            -1.0,
+        ));
         let mut out = vec![0.0; OUT];
         let n = c.heat_ops(&t, &mut out);
         let live = &out[(n - 1) * 8..n * 8];
         assert_eq!(live[0], -1.0);
-        assert!((live[4] + live[6] - 355.0).abs() < 1e-6, "to the right edge");
+        assert!(
+            (live[4] + live[6] - 355.0).abs() < 1e-6,
+            "to the right edge"
+        );
         // The book now: asks above the price, bids below, the summed depth growing away from it.
         let n = c.profile_ops(&t, &mut out);
         let cells: Vec<&[f64]> = out[..n * 7].chunks(7).collect();
         assert!(cells.iter().any(|b| b[4] == 1.0) && cells.iter().any(|b| b[4] == 0.0));
         let wall = cells.iter().max_by(|a, b| a[2].total_cmp(&b[2])).unwrap();
         // On a chart 355 wide: bars to a seventh of it, the depth to a fifth.
-        assert_eq!((wall[2], wall[4]), (355.0 * 0.14, 1.0), "the wall at $60,000 is the longest ask");
-        assert!(cells.iter().all(|b| b[5] >= 355.0 * 0.8 - 1e-9 && b[5] <= 355.0));
+        assert_eq!(
+            (wall[2], wall[4]),
+            (355.0 * 0.14, 1.0),
+            "the wall at $60,000 is the longest ask"
+        );
+        assert!(
+            cells
+                .iter()
+                .all(|b| b[5] >= 355.0 * 0.8 - 1e-9 && b[5] <= 355.0)
+        );
         // Cells big enough to write in; narrower columns taken a few together, each the last's book.
         let one = c.cell_ops(&t, 5.0, 20.0, &mut out);
         assert!(one > 0);
         let together = c.cell_ops(&t, 30.0, 20.0, &mut out);
         assert!(together > 0 && together < one, "{together} of {one}");
         assert!(out[2] >= 30.0, "a group as wide as a figure: {}", out[2]);
-        assert_eq!(c.cell_ops(&t, 5_000.0, 20.0, &mut out), 0, "too many columns to a figure: none");
-        assert_eq!(c.cell_ops(&t, 5.0, 5_000.0, &mut out), 0, "rows too short: none");
+        assert_eq!(
+            c.cell_ops(&t, 5_000.0, 20.0, &mut out),
+            0,
+            "too many columns to a figure: none"
+        );
+        assert_eq!(
+            c.cell_ops(&t, 5.0, 5_000.0, &mut out),
+            0,
+            "rows too short: none"
+        );
         let v = c.view.unwrap();
-        assert!(c.hover(&t, v.x(10_015.5 * SAMPLE_MS), v.y((2272.0 + 128.5) * 25.0), 5, &mut out));
+        assert!(c.hover(
+            &t,
+            v.x(10_015.5 * SAMPLE_MS),
+            v.y((2272.0 + 128.5) * 25.0),
+            5,
+            &mut out
+        ));
         // 5 times, span, 5 prices, step, 25 sizes, 25 colours, mid: the middle cell is the wall.
         assert_eq!(out[12 + 12], 10.0);
         assert_eq!(out[12 + 25 + 12], 255.0);
@@ -1186,7 +1533,19 @@ mod tests {
         let (top, mid, foot) = (2410.0 * 25.0, 2400.0 * 25.0, 2390.0 * 25.0);
         let mut out = vec![0.0; OUT];
         let mut ops = |c: &mut Chart, p0: f64, p1000: f64| {
-            c.set_view(View::new(0.0, 5.0, 10_000.0 * SAMPLE_MS, tn, p0, mid, p1000, 355.0, 1000.0, SAMPLE_MS, 0.0));
+            c.set_view(View::new(
+                0.0,
+                5.0,
+                10_000.0 * SAMPLE_MS,
+                tn,
+                p0,
+                mid,
+                p1000,
+                355.0,
+                1000.0,
+                SAMPLE_MS,
+                0.0,
+            ));
             let n = c.profile_ops(&t, &mut out);
             let book: Vec<Vec<f64>> = out[..n * 7].chunks(7).map(<[f64]>::to_vec).collect();
             let n = c.cell_ops(&t, 5.0, 20.0, &mut out);
@@ -1196,12 +1555,26 @@ mod tests {
         let (book, figures) = ops(&mut c, top, foot);
         let (book_inv, figures_inv) = ops(&mut c, foot, top);
         assert!(!book.is_empty() && !figures.is_empty());
-        assert_eq!((book.len(), figures.len()), (book_inv.len(), figures_inv.len()), "nothing lost upside down");
+        assert_eq!(
+            (book.len(), figures.len()),
+            (book_inv.len(), figures_inv.len()),
+            "nothing lost upside down"
+        );
         assert!(book_inv.iter().all(|b| b[3] >= 1.0) && figures_inv.iter().all(|f| f[3] > 0.0));
         // The wall at $60,000 lies as far from the foot as it lay from the top, give or take the pixel kept between bars.
-        let wall = |b: &[Vec<f64>]| b.iter().max_by(|a, b| a[2].total_cmp(&b[2])).unwrap().clone();
+        let wall = |b: &[Vec<f64>]| {
+            b.iter()
+                .max_by(|a, b| a[2].total_cmp(&b[2]))
+                .unwrap()
+                .clone()
+        };
         let (up, down) = (wall(&book), wall(&book_inv));
-        assert!((up[1] - (1000.0 - down[1] - down[3])).abs() <= 1.0 + 1e-9, "{} against {}", up[1], down[1]);
+        assert!(
+            (up[1] - (1000.0 - down[1] - down[3])).abs() <= 1.0 + 1e-9,
+            "{} against {}",
+            up[1],
+            down[1]
+        );
     }
 
     #[test]
@@ -1225,18 +1598,29 @@ mod tests {
         let mut c = Chart::new(0);
         c.colormap(&lut());
         let mut col = Vec::new();
-        let at = |col: &[(i64, f64, f64)], g: i64| col.iter().find(|c| c.0 == g).map(|c| (c.1, c.2));
+        let at =
+            |col: &[(i64, f64, f64)], g: i64| col.iter().find(|c| c.0 == g).map(|c| (c.1, c.2));
         c.set(0.0, 0.0, 1.0, false, 1, 1, Sides::Bids);
         c.cells(&t, 1, &mut col);
-        assert_eq!(at(&col, 2272 + 128), Some((4.0, 2.0)), "the price's row: its bids alone");
+        assert_eq!(
+            at(&col, 2272 + 128),
+            Some((4.0, 2.0)),
+            "the price's row: its bids alone"
+        );
         assert_eq!(at(&col, 2272 + 129), None, "over the price: no bids");
         assert_eq!(at(&col, 2272 + 127), Some((1.0, -1.0)));
         c.set(0.0, 0.0, 1.0, false, 1, 1, Sides::Asks);
         c.cells(&t, 1, &mut col);
-        assert_eq!((at(&col, 2272 + 128).unwrap().0, at(&col, 2272 + 127)), (6.0, None));
+        assert_eq!(
+            (at(&col, 2272 + 128).unwrap().0, at(&col, 2272 + 127)),
+            (6.0, None)
+        );
         // Apart: each row in its side's ramp, the price's row in the asks', the more of it.
         c.set(0.0, 0.0, 1.0, false, 1, 1, Sides::Apart);
-        assert_eq!((c.colour(3, -1.0), c.colour(3, 2.0)), (1_000 + 3, 1_000 + LUT as u32 + 3));
+        assert_eq!(
+            (c.colour(3, -1.0), c.colour(3, 2.0)),
+            (1_000 + 3, 1_000 + LUT as u32 + 3)
+        );
         c.set(0.0, 0.0, 1.0, false, 1, 1, Sides::Summed);
         assert_eq!(c.colour(3, 2.0), 4, "summed: the colormap");
         assert_eq!(t.sides_at(1, 2272 + 128), (4.0, 6.0));
@@ -1244,11 +1628,24 @@ mod tests {
 
     #[test]
     fn the_servers_columns_go_in_behind_what_was_recorded() {
-        use tradoor_codec::heat::{encode, quantize, Column};
+        use tradoor_codec::heat::{Column, encode, quantize};
         let t = tape_new(60_000.0);
         S.with_borrow_mut(|s| s.input.copy_from_slice(&column(0, 9.0)));
         tape_put(t, 11.0 * 60_000.0, 25.0, 2272, 60_000.0, 0.0);
-        let bytes = encode(&[Column { k: 10, base: 2272, q: vec![quantize(3.0); ROWS], bid: 0 }, Column { k: 11, base: 2272, q: vec![quantize(3.0); ROWS], bid: 0 }]);
+        let bytes = encode(&[
+            Column {
+                k: 10,
+                base: 2272,
+                q: vec![quantize(3.0); ROWS],
+                bid: 0,
+            },
+            Column {
+                k: 11,
+                base: 2272,
+                q: vec![quantize(3.0); ROWS],
+                bid: 0,
+            },
+        ]);
         let p = heat_bytes(bytes.len());
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len()) };
         assert_eq!(tape_history_in(t, bytes.len(), 25.0), 2.0);
@@ -1267,11 +1664,19 @@ mod tests {
         tape_put(a, 40.0 * SAMPLE_MS, 25.0, 100, 1.0, 0.5);
         tape_put(a, 43.0 * SAMPLE_MS, 25.0, 100, 1.0, 0.5);
         let len = tape_pack(a, 40.0, 1_200) as usize;
-        assert!(len > 0 && len < 4 * ROWS, "two columns, the second a handful of bytes: {len}");
+        assert!(
+            len > 0 && len < 4 * ROWS,
+            "two columns, the second a handful of bytes: {len}"
+        );
         let packed = S.with_borrow(|s| s.bytes.clone());
         assert_eq!(tape_fine_in(b, len, 25.0, 0), 2.0);
-        assert_eq!((tape_newest(b), tape_oldest(b), tape_step(b)), (43.0, 40.0, 25.0));
-        with_tape(b, (), |t, _| assert!(t.holds(40) && !t.holds(41) && (t.at(43, 110) - 20.0).abs() < 0.5));
+        assert_eq!(
+            (tape_newest(b), tape_oldest(b), tape_step(b)),
+            (43.0, 40.0, 25.0)
+        );
+        with_tape(b, (), |t, _| {
+            assert!(t.holds(40) && !t.holds(41) && (t.at(43, 110) - 20.0).abs() < 0.5)
+        });
         assert_eq!(tape_pack(a, 1_000.0, 20), 0, "none held: nothing");
         tape_free(a);
         assert_eq!(tape_new(SAMPLE_MS), a);
@@ -1282,6 +1687,10 @@ mod tests {
         assert_eq!(tape_fine_in(m, packed.len(), 25.0, 0), 2.0);
         assert_eq!(tape_newest(m), 2.0);
         with_tape(m, (), |t, _| assert!((t.at(2, 110) - 20.0).abs() < 0.5));
-        assert_eq!(tape_fine_in(m, packed.len(), 50.0, 0), -1.0, "another row height: passed over");
+        assert_eq!(
+            tape_fine_in(m, packed.len(), 50.0, 0),
+            -1.0,
+            "another row height: passed over"
+        );
     }
 }

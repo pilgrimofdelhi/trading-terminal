@@ -1,0 +1,119 @@
+/**
+ * An Indian stock's facts for the chart's info box, from the server's daily
+ * health (bins/server screens.rs `Health`), and its delivery % lined up with
+ * the chart's bars for the Delivery pane.
+ */
+import type { Health } from './holdings';
+
+const FRESH_MS = 10 * 60_000;
+const held = new Map<string, { at: number; answer: Promise<Map<string, Health>> }>();
+
+/** Every stock's health on one exchange, by market (`index:RELIANCE_NS`), read at most every ten minutes. */
+export function healthOf(exchange: 'nse' | 'bse' = 'nse'): Promise<Map<string, Health>> {
+  const got = held.get(exchange);
+  if (got && Date.now() - got.at < FRESH_MS) return got.answer;
+  const answer = fetch(`/api/stock-health?exchange=${exchange}`).then(async (res) => {
+    const body = (await res.json()) as { stocks?: Health[]; error?: string };
+    if (!res.ok || !body.stocks) throw new Error(body.error || `the server answered ${res.status}`);
+    return new Map(body.stocks.map((h) => [h.market, h]));
+  });
+  held.set(exchange, { at: Date.now(), answer });
+  answer.catch(() => held.delete(exchange));
+  return answer;
+}
+
+/** The next read asks the server again. */
+export const forgetHealth = () => held.clear();
+
+export interface Fact {
+  label: string;
+  value: string;
+  tip: string;
+  tone?: 'up' | 'down';
+}
+
+const pct = (v: number, digits = 1) => `${v >= 0 ? '+' : ''}${v.toFixed(digits)}%`;
+const price = (v: number) => (v >= 100 ? v.toFixed(1) : v.toFixed(2));
+
+/** Tomorrow's circuit limits from the band: `null` without a percent band. */
+export function circuit(close: number, band: string | null | undefined): { upper: number; lower: number; band: number } | null {
+  const b = Number(band);
+  if (!band || !Number.isFinite(b) || b <= 0 || !(close > 0)) return null;
+  return { upper: close * (1 + b / 100), lower: close * (1 - b / 100), band: b };
+}
+
+/** The box's rows, in reading order; a row with nothing known is left out. */
+export function facts(h: Health): Fact[] {
+  const out: Fact[] = [];
+  const band = h.band ?? null;
+  const limits = circuit(h.close, band);
+  if (limits) out.push({ label: 'Circuit', value: `${limits.band}% · ${price(limits.lower)} – ${price(limits.upper)}`, tip: `NSE price band for the next session: it cannot trade below ${price(limits.lower)} or above ${price(limits.upper)} (last close ${price(h.close)} ± ${limits.band}%)` });
+  else if (band) out.push({ label: 'Circuit', value: /no band/i.test(band) ? 'No band (F&O)' : band, tip: 'NSE price band: stocks in futures & options have no fixed circuit, only a dynamic one' });
+  if (h.rs != null) out.push({ label: 'RS', value: String(h.rs), tip: 'Relative strength rating, 1–99: how this stock moved over a year (recent months weigh more) against every other stock. 80+ is a leader', tone: h.rs >= 80 ? 'up' : h.rs < 30 ? 'down' : undefined });
+  if (h.vol_ratio != null) out.push({ label: 'RVol', value: `${h.vol_ratio.toFixed(1)}×`, tip: 'Relative volume: the last day’s volume against its 50-day average. Above 1.5× is unusual interest', tone: h.vol_ratio >= 1.5 ? 'up' : undefined });
+  if (h.delivery != null) out.push({ label: 'Delivery', value: `${h.delivery.toFixed(0)}%${h.delivery_avg != null ? ` · avg ${h.delivery_avg.toFixed(0)}%` : ''}`, tip: 'Share of the last day’s volume taken into demat (not intraday), and its 20-day average (NSE)', tone: h.delivery_avg != null && h.delivery > h.delivery_avg * 1.3 ? 'up' : undefined });
+  if (h.adr != null) out.push({ label: 'ADR', value: `${h.adr.toFixed(1)}%`, tip: 'Average daily range over 20 days: how far it usually swings in a day, high to low' });
+  if (h.atr != null) out.push({ label: 'ATR', value: `${price(h.atr)} (${((h.atr / h.close) * 100).toFixed(1)}%)`, tip: '14-day average true range, in rupees and as a share of the price: a common stop distance is 1.5–2× this' });
+  if (h.high52 > 0) out.push({ label: '52w high', value: pct((h.close / h.high52 - 1) * 100), tip: `Below the year’s high of ${price(h.high52)}`, tone: h.close >= h.high52 * 0.95 ? 'up' : undefined });
+  if (h.low52 > 0) out.push({ label: '52w low', value: pct((h.close / h.low52 - 1) * 100, 0), tip: `Above the year’s low of ${price(h.low52)}` });
+  const trend = h.template ? 'Stage 2 ✓' : h.sma200 != null ? (h.close > h.sma200 ? (h.rising200 ? 'Above rising 200D' : 'Above 200D') : 'Below 200D') : null;
+  if (trend) out.push({ label: 'Trend', value: trend, tip: 'Stage 2 ✓: Minervini’s trend template passes (price over the 50, 150 and 200-day averages, all stacked and rising, near its high). Otherwise where it sits against its 200-day average', tone: h.template || (h.sma200 != null && h.close > h.sma200) ? 'up' : 'down' });
+  return out;
+}
+
+/** Sector · industry · themes, as one line. */
+export function classLine(h: Health): string {
+  return [h.sector, h.industry && h.industry !== h.sector ? h.industry : null].filter(Boolean).join(' · ');
+}
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Delivery % for each bar from its opening time to the next bar's (the last
+ * for `barMs`): the average of the days in it, NaN where none. `avg` is the
+ * 20-bar average of those known.
+ */
+export function deliveryBars(times: ArrayLike<number>, rows: readonly (readonly [number, number])[], barMs = DAY_MS): { pct: Float64Array; avg: Float64Array } {
+  const n = times.length;
+  const pct = new Float64Array(n).fill(NaN);
+  const avg = new Float64Array(n).fill(NaN);
+  let r = 0;
+  for (let i = 0; i < n; i++) {
+    const from = times[i]!;
+    const to = i + 1 < n ? times[i + 1]! : from + barMs;
+    while (r < rows.length && rows[r]![0] < from) r++;
+    let [sum, count] = [0, 0];
+    for (let k = r; k < rows.length && rows[k]![0] < to; k++) {
+      sum += rows[k]![1];
+      count++;
+    }
+    if (count > 0) pct[i] = sum / count;
+  }
+  const window: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (Number.isNaN(pct[i]!)) continue;
+    window.push(pct[i]!);
+    if (window.length > 20) window.shift();
+    avg[i] = window.reduce((a, b) => a + b, 0) / window.length;
+  }
+  return { pct, avg };
+}
+
+/** 0xRRGGBBAA, as a formula's colours reach the engine. */
+const word = (r: number, g: number, b: number, a = 255) => ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
+const HIGH = word(38, 166, 154, 200);
+const USUAL = word(120, 123, 134, 150);
+const AVG = word(255, 167, 38);
+
+/** The Delivery pane as a formula drawing: its meta and values (crates/render `set_formula`). */
+export function deliveryDrawing(times: ArrayLike<number>, rows: readonly (readonly [number, number])[], barMs = DAY_MS): { meta: string; values: Float64Array } {
+  const { pct, avg } = deliveryBars(times, rows, barMs);
+  const n = times.length;
+  const values = new Float64Array(n * 3);
+  values.set(pct, 0);
+  // Above 1.3× its average: teal, else grey.
+  for (let i = 0; i < n; i++) values[n + i] = !Number.isNaN(pct[i]!) && !Number.isNaN(avg[i]!) && pct[i]! > avg[i]! * 1.3 ? HIGH : USUAL;
+  values.set(avg, 2 * n);
+  const meta = ['pane\t1', 'plot\thistogram\t-\t10\t0\t0\t1\tDelivery %', `plot\tline\t${AVG}\t12\t0\t0\t0\t20-bar avg`].join('\n');
+  return { meta, values };
+}

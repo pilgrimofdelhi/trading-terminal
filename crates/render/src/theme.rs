@@ -64,7 +64,14 @@ impl Default for Theme {
             label_background: Color::hex(0x2a2f2a),
             countdown_background: Color::hex(0x2a2f2a),
             countdown_text: Color::hex(0xd7ded7),
-            study_palette: [Color::hex(0x7fb2ff), Color::hex(0xc58fff), Color::hex(0xffd166), Color::hex(0x4ecdc4), Color::hex(0xff8fab), Color::hex(0x9ae66e)],
+            study_palette: [
+                Color::hex(0x7fb2ff),
+                Color::hex(0xc58fff),
+                Color::hex(0xffd166),
+                Color::hex(0x4ecdc4),
+                Color::hex(0xff8fab),
+                Color::hex(0x9ae66e),
+            ],
             drawing: Color::hex(0xff5fd2),
             drawing_selected: Color::hex(0xffa8e6),
             alert: Color::hex(0x22ab94),
@@ -89,7 +96,10 @@ impl Theme {
     /// Set one entry by the name a workspace stores it under. Returns false for an
     /// unknown name or an unparseable value, leaving the theme unchanged.
     pub fn set(&mut self, key: &str, value: &str) -> bool {
-        if let Some(i) = key.strip_prefix("study").and_then(|n| n.parse::<usize>().ok()) {
+        if let Some(i) = key
+            .strip_prefix("study")
+            .and_then(|n| n.parse::<usize>().ok())
+        {
             return match (self.study_palette.get_mut(i), Color::parse(value)) {
                 (Some(slot), Some(c)) => {
                     *slot = c;
@@ -103,9 +113,15 @@ impl Theme {
             return true;
         }
         if key == "fontPx" {
-            return tradoor_core::format::parse_number(value).map(|v| v as f32).filter(|v| (8.0..=20.0).contains(v)).map(|v| self.font_px = v).is_some();
+            return tradoor_core::format::parse_number(value)
+                .map(|v| v as f32)
+                .filter(|v| (8.0..=20.0).contains(v))
+                .map(|v| self.font_px = v)
+                .is_some();
         }
-        let Some(color) = Color::parse(value) else { return false };
+        let Some(color) = Color::parse(value) else {
+            return false;
+        };
         let slot = match key {
             "background" => &mut self.background,
             "text" => &mut self.text,
@@ -140,7 +156,10 @@ mod tests {
         let mut t = Theme::default();
         assert_eq!((t.study_up, t.study_down), (t.bull, t.bear));
         assert!(t.set("studyUp", "#3fb68b") && t.set("studyDown", "#f0616d"));
-        assert_eq!((t.study_up, t.study_down), (Color::hex(0x3fb68b), Color::hex(0xf0616d)));
+        assert_eq!(
+            (t.study_up, t.study_down),
+            (Color::hex(0x3fb68b), Color::hex(0xf0616d))
+        );
     }
 
     #[test]

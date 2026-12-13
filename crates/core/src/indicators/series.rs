@@ -32,7 +32,10 @@ pub fn sma(src: &[Option<f64>], len: usize) -> Series {
         }
         since_resync += 1;
         if since_resync >= len {
-            sum = src[i + 1 - len..=i].iter().map(|v| v.expect("inside a valid run")).sum();
+            sum = src[i + 1 - len..=i]
+                .iter()
+                .map(|v| v.expect("inside a valid run"))
+                .sum();
             since_resync = 0;
         }
         out[i] = Some(sum / len as f64);
@@ -107,7 +110,10 @@ fn rolling_extreme(src: &[Option<f64>], len: usize, want_max: bool) -> Series {
             continue;
         }
         let mut acc = src[i].expect("checked");
-        for w in src[i + 1 - len..=i].iter().map(|v| v.expect("inside a valid run")) {
+        for w in src[i + 1 - len..=i]
+            .iter()
+            .map(|v| v.expect("inside a valid run"))
+        {
             if if want_max { w > acc } else { w < acc } {
                 acc = w;
             }
@@ -152,17 +158,19 @@ pub fn change(src: &[Option<f64>], offset: usize) -> Series {
 pub fn combine(a: &[Option<f64>], b: &[Option<f64>], f: impl Fn(f64, f64) -> f64) -> Series {
     let n = a.len().max(b.len());
     (0..n)
-        .map(|i| match (a.get(i).copied().flatten(), b.get(i).copied().flatten()) {
-            (Some(x), Some(y)) => Some(f(x, y)),
-            _ => None,
-        })
+        .map(
+            |i| match (a.get(i).copied().flatten(), b.get(i).copied().flatten()) {
+                (Some(x), Some(y)) => Some(f(x, y)),
+                _ => None,
+            },
+        )
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{assert_close, some, synthetic_closes, warmup_length, EPS};
+    use crate::fixtures::{EPS, assert_close, some, synthetic_closes, warmup_length};
 
     fn naive_sma(src: &[f64], len: usize) -> Series {
         (0..src.len())
@@ -172,8 +180,14 @@ mod tests {
 
     #[test]
     fn sma_hand_computed() {
-        assert_eq!(sma(&some(&[1.0, 2.0, 3.0, 4.0, 5.0]), 3), vec![None, None, Some(2.0), Some(3.0), Some(4.0)]);
-        assert_eq!(warmup_length(&sma(&some(&synthetic_closes(50, 100.0)), 20)), 19);
+        assert_eq!(
+            sma(&some(&[1.0, 2.0, 3.0, 4.0, 5.0]), 3),
+            vec![None, None, Some(2.0), Some(3.0), Some(4.0)]
+        );
+        assert_eq!(
+            warmup_length(&sma(&some(&synthetic_closes(50, 100.0)), 20)),
+            19
+        );
     }
 
     #[test]
@@ -192,7 +206,18 @@ mod tests {
 
     #[test]
     fn a_null_voids_the_window() {
-        let out = sma(&[Some(1.0), Some(2.0), None, Some(4.0), Some(5.0), Some(6.0), Some(7.0)], 3);
+        let out = sma(
+            &[
+                Some(1.0),
+                Some(2.0),
+                None,
+                Some(4.0),
+                Some(5.0),
+                Some(6.0),
+                Some(7.0),
+            ],
+            3,
+        );
         assert_eq!(&out[..5], &[None; 5]);
         assert_close(out[5], 5.0, EPS);
         assert_close(out[6], 6.0, EPS);
@@ -202,9 +227,14 @@ mod tests {
     fn the_rolling_sum_does_not_drift() {
         let flat = vec![Some(100.0); 2000];
         for len in [3, 14, 20, 200] {
-            assert!(sma(&flat, len).into_iter().flatten().all(|v| v == 100.0), "sma({len}) drifted");
+            assert!(
+                sma(&flat, len).into_iter().flatten().all(|v| v == 100.0),
+                "sma({len}) drifted"
+            );
         }
-        let src: Vec<f64> = (0..1000).map(|i| 100_000.0 + (i % 7) as f64 * 0.01).collect();
+        let src: Vec<f64> = (0..1000)
+            .map(|i| 100_000.0 + (i % 7) as f64 * 0.01)
+            .collect();
         let (rolled, naive) = (sma(&some(&src), 20), naive_sma(&src, 20));
         for i in 19..src.len() {
             assert_close(rolled[i], naive[i].unwrap(), 1e-10);
@@ -213,11 +243,18 @@ mod tests {
 
     #[test]
     fn ema_is_seeded_with_an_sma() {
-        assert_eq!(ema(&some(&[1.0, 2.0, 3.0, 10.0, 10.0]), 3), vec![None, None, Some(2.0), Some(6.0), Some(8.0)]);
+        assert_eq!(
+            ema(&some(&[1.0, 2.0, 3.0, 10.0, 10.0]), 3),
+            vec![None, None, Some(2.0), Some(6.0), Some(8.0)]
+        );
         let closes = some(&synthetic_closes(500, 100.0));
         assert_eq!(warmup_length(&ema(&closes, 200)), 199);
         for len in [12, 25, 50, 200] {
-            assert_close(ema(&closes, len)[len - 1], sma(&closes, len)[len - 1].unwrap(), 1e-9);
+            assert_close(
+                ema(&closes, len)[len - 1],
+                sma(&closes, len)[len - 1].unwrap(),
+                1e-9,
+            );
         }
     }
 
@@ -239,8 +276,17 @@ mod tests {
     #[test]
     fn highest_lowest_and_change() {
         let src = some(&[5.0, 3.0, 8.0, 1.0, 9.0, 2.0]);
-        assert_eq!(&highest(&src, 3)[2..], &[Some(8.0), Some(8.0), Some(9.0), Some(9.0)]);
-        assert_eq!(&lowest(&src, 3)[2..], &[Some(3.0), Some(1.0), Some(1.0), Some(1.0)]);
-        assert_eq!(change(&some(&[10.0, 11.0, 10.5]), 1), vec![None, Some(1.0), Some(-0.5)]);
+        assert_eq!(
+            &highest(&src, 3)[2..],
+            &[Some(8.0), Some(8.0), Some(9.0), Some(9.0)]
+        );
+        assert_eq!(
+            &lowest(&src, 3)[2..],
+            &[Some(3.0), Some(1.0), Some(1.0), Some(1.0)]
+        );
+        assert_eq!(
+            change(&some(&[10.0, 11.0, 10.5]), 1),
+            vec![None, Some(1.0), Some(-0.5)]
+        );
     }
 }

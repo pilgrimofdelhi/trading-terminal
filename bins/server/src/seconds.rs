@@ -9,13 +9,13 @@
 //! month is kept.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
 
-use axum::extract::{Query, State};
 use axum::Json;
+use axum::extract::{Query, State};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tradoor_codec::varint;
 use tradoor_store::now_ms;
 
@@ -52,10 +52,14 @@ pub struct Seconds {
 impl Seconds {
     /// One trade, at the exchange's time.
     pub fn add(&self, market: &str, at: i64, price: f64, qty: f64, buy: bool) {
-        if !(price.is_finite() && price > 0.0 && qty.is_finite() && qty > 0.0) || at < self.floor.load(Ordering::Relaxed) {
+        if !(price.is_finite() && price > 0.0 && qty.is_finite() && qty > 0.0)
+            || at < self.floor.load(Ordering::Relaxed)
+        {
             return;
         }
-        let Ok(mut open) = self.open.lock() else { return };
+        let Ok(mut open) = self.open.lock() else {
+            return;
+        };
         let second = at - at.rem_euclid(1_000);
         let bars = open.entry(market.to_string()).or_default();
         bars.entry(second)
@@ -68,20 +72,32 @@ impl Seconds {
                     s.buy += qty;
                 }
             })
-            .or_insert(Second { open: price, high: price, low: price, close: price, volume: qty, buy: if buy { qty } else { 0.0 } });
+            .or_insert(Second {
+                open: price,
+                high: price,
+                low: price,
+                close: price,
+                volume: qty,
+                buy: if buy { qty } else { 0.0 },
+            });
     }
 
     /// Every minute with seconds in it, packed: the finished ones let go of,
     /// the one still filling kept to be written again.
     pub fn take(&self, now: i64) -> Vec<(String, i64, Vec<u8>)> {
         let filling = now - now.rem_euclid(60_000);
-        let Ok(mut open) = self.open.lock() else { return Vec::new() };
+        let Ok(mut open) = self.open.lock() else {
+            return Vec::new();
+        };
         self.floor.fetch_max(filling, Ordering::Relaxed);
         let mut out = Vec::new();
         for (market, bars) in open.iter_mut() {
             let mut minutes: BTreeMap<i64, Vec<(i64, Second)>> = BTreeMap::new();
             for (t, s) in bars.iter() {
-                minutes.entry(t - t.rem_euclid(60_000)).or_default().push((*t, *s));
+                minutes
+                    .entry(t - t.rem_euclid(60_000))
+                    .or_default()
+                    .push((*t, *s));
             }
             for (minute, seconds) in minutes {
                 out.push((market.clone(), minute, pack(minute, &seconds)));
@@ -118,19 +134,36 @@ pub fn unpack(minute: i64, bytes: &[u8]) -> Vec<(i64, Second)> {
     let mut r = varint::Reader::new(bytes);
     let mut last = 0;
     while !r.is_empty() {
-        let (Some(at), Some(o), Some(h), Some(l), Some(c), Some(v), Some(b)) = (r.u(), r.i(), r.u(), r.u(), r.i(), r.u(), r.u()) else { break };
+        let (Some(at), Some(o), Some(h), Some(l), Some(c), Some(v), Some(b)) =
+            (r.u(), r.i(), r.u(), r.u(), r.i(), r.u(), r.u())
+        else {
+            break;
+        };
         let open = last + o;
         let low = open - l as i64;
         let close = low + c;
         last = close;
         let p = |x: i64| x as f64 / PRICE;
-        out.push((minute + at as i64 * 1_000, Second { open: p(open), high: p(open + h as i64), low: p(low), close: p(close), volume: v as f64 / SCALE, buy: b as f64 / SCALE }));
+        out.push((
+            minute + at as i64 * 1_000,
+            Second {
+                open: p(open),
+                high: p(open + h as i64),
+                low: p(low),
+                close: p(close),
+                volume: v as f64 / SCALE,
+                buy: b as f64 / SCALE,
+            },
+        ));
     }
     out
 }
 
 /// Written down; what is older than a month is trimmed now and then (footprint::keep).
-pub async fn flush(client: &deadpool_postgres::Object, rows: &[(String, i64, Vec<u8>)]) -> anyhow::Result<()> {
+pub async fn flush(
+    client: &deadpool_postgres::Object,
+    rows: &[(String, i64, Vec<u8>)],
+) -> anyhow::Result<()> {
     for (market, minute, bytes) in rows {
         client
             .execute(
@@ -153,10 +186,14 @@ pub struct Ask {
 /// most, as `[time, open, high, low, close, volume, bought]`, oldest first.
 pub async fn bars(State(state): State<AppState>, Query(ask): Query<Ask>) -> ApiResult<Json<Value>> {
     if crate::footprint::tick_of(&ask.market).is_none() {
-        return Err(ApiError::bad_request("this server does not record that market's seconds"));
+        return Err(ApiError::bad_request(
+            "this server does not record that market's seconds",
+        ));
     }
     if ask.to < ask.from || ask.to - ask.from > MAX_MS {
-        return Err(ApiError::bad_request("ask for at most an hour of seconds at a time"));
+        return Err(ApiError::bad_request(
+            "ask for at most an hour of seconds at a time",
+        ));
     }
     let client = state.pool.get().await?;
     let rows = client
@@ -166,7 +203,14 @@ pub async fn bars(State(state): State<AppState>, Query(ask): Query<Ask>) -> ApiR
         )
         .await?;
     // The settled days from their files, the database's rows over them.
-    let mut minutes: std::collections::BTreeMap<i64, Vec<u8>> = crate::settled::get().map(|s| s.seconds.read(&ask.market, ask.from - ask.from.rem_euclid(60_000), ask.to).into_iter().collect()).unwrap_or_default();
+    let mut minutes: std::collections::BTreeMap<i64, Vec<u8>> = crate::settled::get()
+        .map(|s| {
+            s.seconds
+                .read(&ask.market, ask.from - ask.from.rem_euclid(60_000), ask.to)
+                .into_iter()
+                .collect()
+        })
+        .unwrap_or_default();
     for r in &rows {
         minutes.insert(r.get(0), r.get(1));
     }
@@ -177,7 +221,9 @@ pub async fn bars(State(state): State<AppState>, Query(ask): Query<Ask>) -> ApiR
         .map(|(t, s)| json!([t, s.open, s.high, s.low, s.close, s.volume, s.buy]))
         .collect();
     // The oldest second kept, so a chart knows when paging back is done.
-    Ok(Json(json!({ "market": ask.market, "kept": now_ms() - KEPT_MS, "bars": bars })))
+    Ok(Json(
+        json!({ "market": ask.market, "kept": now_ms() - KEPT_MS, "bars": bars }),
+    ))
 }
 
 #[cfg(test)]
@@ -198,18 +244,54 @@ mod tests {
         let rows = it.take(m + 61_500);
         assert_eq!(rows.len(), 2);
         let (_, minute, bytes) = &rows[0];
-        assert!(bytes.len() < 48, "three seconds in a few bytes each: {}", bytes.len());
+        assert!(
+            bytes.len() < 48,
+            "three seconds in a few bytes each: {}",
+            bytes.len()
+        );
         let read = unpack(*minute, bytes);
         assert_eq!(read.len(), 3);
-        assert_eq!(read[0], (m, Second { open: 84_000.1, high: 84_000.1, low: 83_999.7, close: 83_999.7, volume: 0.75, buy: 0.5 }));
+        assert_eq!(
+            read[0],
+            (
+                m,
+                Second {
+                    open: 84_000.1,
+                    high: 84_000.1,
+                    low: 83_999.7,
+                    close: 83_999.7,
+                    volume: 0.75,
+                    buy: 0.5
+                }
+            )
+        );
         assert_eq!(read[1].0, m + 1_000);
-        assert_eq!(read[2], (m + 59_000, Second { open: 84_001.25, high: 84_001.25, low: 84_001.25, close: 84_001.25, volume: 2.0, buy: 0.0 }));
+        assert_eq!(
+            read[2],
+            (
+                m + 59_000,
+                Second {
+                    open: 84_001.25,
+                    high: 84_001.25,
+                    low: 84_001.25,
+                    close: 84_001.25,
+                    volume: 2.0,
+                    buy: 0.0
+                }
+            )
+        );
 
         let again = it.take(m + 61_800);
         assert_eq!(again.len(), 1, "only the minute still filling is left");
         assert_eq!(again[0].1, m + 60_000);
-        assert!(it.take(m + 125_000).iter().all(|r| r.1 == m + 60_000) && it.take(m + 126_000).is_empty());
+        assert!(
+            it.take(m + 125_000).iter().all(|r| r.1 == m + 60_000)
+                && it.take(m + 126_000).is_empty()
+        );
         it.add("binance-perp:BTCUSDT", m + 62_000, 1.0, 1.0, true);
-        assert!(it.take(m + 127_000).is_empty(), "a late trade cannot overwrite a minute written for good");
+        assert!(
+            it.take(m + 127_000).is_empty(),
+            "a late trade cannot overwrite a minute written for good"
+        );
     }
 }

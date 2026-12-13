@@ -9,11 +9,11 @@
 //! prints, poor highs and lows, and how long each level has stayed untouched
 //! ("naked"). Painting only places it.
 
-use tradoor_core::num::Within;
 use tradoor_core::format::{format_price, format_turnover};
 use tradoor_core::indicators::profile::value_area;
-use tradoor_core::indicators::tpo::{tpo_session, TpoOptions, TpoSession};
-use tradoor_core::time::{civil, london, new_york, weekday, DAY, HOUR, MINUTE};
+use tradoor_core::indicators::tpo::{TpoOptions, TpoSession, tpo_session};
+use tradoor_core::num::Within;
+use tradoor_core::time::{DAY, HOUR, MINUTE, civil, london, new_york, weekday};
 use tradoor_core::{Candle, ChartTimeframe};
 
 use crate::color::Color;
@@ -44,7 +44,9 @@ const MAX_LETTER: f32 = 40.0;
 const LETTER_ALPHA: u8 = 0xc8;
 /// The narrowest profile, in pixels, its IB lines are drawn on.
 const MIN_IB_LINES: f32 = 60.0;
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /// How long a profile runs.
@@ -87,7 +89,11 @@ impl Period {
             Self::Day => timeframe < ChartTimeframe::D1,
             Self::Week => timeframe < ChartTimeframe::W1,
             Self::Month => timeframe < ChartTimeframe::Mo1,
-            _ => timeframe.source().interval.ms().is_some_and(|ms| ms * i64::from(timeframe.source().group) <= HOUR),
+            _ => timeframe
+                .source()
+                .interval
+                .ms()
+                .is_some_and(|ms| ms * i64::from(timeframe.source().group) <= HOUR),
         }
     }
 
@@ -119,18 +125,40 @@ impl Session {
                 let (a, b) = times.split_once('-')?;
                 let minutes = |s: &str| -> Option<i64> {
                     let s = s.replace(':', "");
-                    let (h, m) = (s.get(..2)?.parse::<i64>().ok()?, s.get(2..4)?.parse::<i64>().ok()?);
+                    let (h, m) = (
+                        s.get(..2)?.parse::<i64>().ok()?,
+                        s.get(2..4)?.parse::<i64>().ok()?,
+                    );
                     (s.len() == 4 && h <= 24 && m < 60 && h * 60 + m <= 1440).then_some(h * 60 + m)
                 };
-                Some(Self { start: minutes(a)?, end: minutes(b)?, color: Color::parse(&format!("#{color}"))? })
+                Some(Self {
+                    start: minutes(a)?,
+                    end: minutes(b)?,
+                    color: Color::parse(&format!("#{color}"))?,
+                })
             })
             .collect()
     }
 }
 
-const ASIA: Color = Color { r: 0xe3, g: 0xcd, b: 0x2a, a: 255 };
-const LONDON: Color = Color { r: 0xc8, g: 0x20, b: 0x2e, a: 255 };
-const NEW_YORK: Color = Color { r: 0x2f, g: 0x5b, b: 0xd8, a: 255 };
+const ASIA: Color = Color {
+    r: 0xe3,
+    g: 0xcd,
+    b: 0x2a,
+    a: 255,
+};
+const LONDON: Color = Color {
+    r: 0xc8,
+    g: 0x20,
+    b: 0x2e,
+    a: 255,
+};
+const NEW_YORK: Color = Color {
+    r: 0x2f,
+    g: 0x5b,
+    b: 0xd8,
+    a: 255,
+};
 
 /// A stretch of time one profile is built from.
 #[derive(Clone, Debug, PartialEq)]
@@ -148,7 +176,12 @@ fn windows(period: Period, sessions: &[Session], from: i64, to: i64) -> Vec<Wind
         let mut start = tf.align(from);
         while start <= to {
             let end = tf.end(start);
-            out.push(Window { start, end, name: "", color: None });
+            out.push(Window {
+                start,
+                end,
+                name: "",
+                color: None,
+            });
             start = end;
         }
         return out;
@@ -158,7 +191,12 @@ fn windows(period: Period, sessions: &[Session], from: i64, to: i64) -> Vec<Wind
     while day <= to {
         let mut push = |a: i64, b: i64, name: &'static str, color: Option<Color>| {
             if b > a {
-                out.push(Window { start: day + a * MINUTE, end: day + b * MINUTE, name, color });
+                out.push(Window {
+                    start: day + a * MINUTE,
+                    end: day + b * MINUTE,
+                    name,
+                    color,
+                });
             }
         };
         let (lo, lc) = london(day);
@@ -174,7 +212,11 @@ fn windows(period: Period, sessions: &[Session], from: i64, to: i64) -> Vec<Wind
             }
             _ => {
                 for s in sessions {
-                    let end = if s.end <= s.start { s.end + 24 * 60 } else { s.end };
+                    let end = if s.end <= s.start {
+                        s.end + 24 * 60
+                    } else {
+                        s.end
+                    };
                     push(s.start, end, "", Some(s.color));
                 }
             }
@@ -204,7 +246,9 @@ impl Edits {
     pub fn parse(raw: &str) -> Self {
         let mut e = Self::default();
         for pair in raw.split(';') {
-            let Some((key, list)) = pair.split_once('=') else { continue };
+            let Some((key, list)) = pair.split_once('=') else {
+                continue;
+            };
             let times = list.split(',').filter_map(|t| t.trim().parse::<i64>().ok());
             match key.trim() {
                 "e" => e.expanded.extend(times),
@@ -229,7 +273,12 @@ struct Piece {
 fn pieces(windows: Vec<Window>, edits: &Edits) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
     for w in windows {
-        let mut cuts: Vec<i64> = edits.splits.iter().copied().filter(|t| *t > w.start && *t < w.end).collect();
+        let mut cuts: Vec<i64> = edits
+            .splits
+            .iter()
+            .copied()
+            .filter(|t| *t > w.start && *t < w.end)
+            .collect();
         tradoor_core::sort::insertion_sort_by(&mut cuts, |a, b| a < b);
         cuts.dedup();
         let mut start = w.start;
@@ -239,7 +288,12 @@ fn pieces(windows: Vec<Window>, edits: &Edits) -> Vec<Piece> {
                     prev.ranges.push((start, end));
                     prev.merged = true;
                 }
-                _ => out.push(Piece { ranges: vec![(start, end)], name: w.name, color: w.color, merged: false }),
+                _ => out.push(Piece {
+                    ranges: vec![(start, end)],
+                    name: w.name,
+                    color: w.color,
+                    merged: false,
+                }),
             }
             start = end;
         }
@@ -366,7 +420,8 @@ pub enum VpMode {
     Delta,
 }
 
-pub const DEFAULT_SESSIONS: &str = "0000-0600#e3cd2a,0600-1200#c8202e,1200-2000#2f5bd8,2000-0000#2aa12a";
+pub const DEFAULT_SESSIONS: &str =
+    "0000-0600#e3cd2a,0600-1200#c8202e,1200-2000#2f5bd8,2000-0000#2aa12a";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -447,7 +502,9 @@ impl Settings {
     pub fn parse(raw: &str) -> Self {
         let mut s = Self::default();
         for pair in raw.split(';') {
-            let Some((key, value)) = pair.split_once('=') else { continue };
+            let Some((key, value)) = pair.split_once('=') else {
+                continue;
+            };
             s.set(key.trim(), value.trim());
         }
         s
@@ -460,8 +517,11 @@ impl Settings {
             _ => None,
         };
         let color = || Color::parse(v);
-        let count = |lo: usize, hi: usize| v.parse::<usize>().ok().filter(|n| (lo..=hi).contains(n));
-        let number = |lo: f64, hi: f64| tradoor_core::format::parse_number(v).filter(|n| (lo..=hi).contains(n));
+        let count =
+            |lo: usize, hi: usize| v.parse::<usize>().ok().filter(|n| (lo..=hi).contains(n));
+        let number = |lo: f64, hi: f64| {
+            tradoor_core::format::parse_number(v).filter(|n| (lo..=hi).contains(n))
+        };
         macro_rules! apply {
             ($slot:expr, $value:expr) => {
                 if let Some(x) = $value {
@@ -470,7 +530,10 @@ impl Settings {
             };
         }
         match key {
-            "rowTicks" => apply!(self.row_ticks, v.parse::<u32>().ok().filter(|n| *n <= 1_000_000)),
+            "rowTicks" => apply!(
+                self.row_ticks,
+                v.parse::<u32>().ok().filter(|n| *n <= 1_000_000)
+            ),
             "profileColor" => apply!(self.profile_color, color().map(Some)),
             "blockMode" => apply!(
                 self.block_mode,
@@ -493,7 +556,12 @@ impl Settings {
             "sessions" => self.sessions = Session::parse_list(v),
             "sessionHeader" => apply!(self.session_header, flag()),
             "poc" => apply!(self.poc, flag()),
-            "pocWidth" => apply!(self.poc_width, tradoor_core::format::parse_number(v).map(|n| n as f32).filter(|n| (1.0..=6.0).contains(n))),
+            "pocWidth" => apply!(
+                self.poc_width,
+                tradoor_core::format::parse_number(v)
+                    .map(|n| n as f32)
+                    .filter(|n| (1.0..=6.0).contains(n))
+            ),
             "pocColor" => apply!(self.poc_color, color().map(Some)),
             "pocRayColor" => apply!(self.poc_ray_color, color().map(Some)),
             "nakedPoc" => apply!(self.naked_poc, flag()),
@@ -570,8 +638,17 @@ impl Settings {
             va_pct: self.va_pct.to_bits(),
             ib_candles: self.ib_candles,
             spacing: self.spacing,
-            vp: (self.vp, self.vp_right, self.vp_width.to_bits(), self.vp_va_pct.to_bits()),
-            sessions: self.sessions.iter().map(|s| (s.start, s.end, s.color.r, s.color.g, s.color.b)).collect(),
+            vp: (
+                self.vp,
+                self.vp_right,
+                self.vp_width.to_bits(),
+                self.vp_va_pct.to_bits(),
+            ),
+            sessions: self
+                .sessions
+                .iter()
+                .map(|s| (s.start, s.end, s.color.r, s.color.g, s.color.b))
+                .collect(),
         }
     }
 }
@@ -700,7 +777,10 @@ pub struct Profile {
 impl Profile {
     /// Its lowest and highest row.
     fn bounds(&self) -> (i64, i64) {
-        (self.session.rows.first().map_or(0, |r| r.index), self.session.rows.last().map_or(0, |r| r.index))
+        (
+            self.session.rows.first().map_or(0, |r| r.index),
+            self.session.rows.last().map_or(0, |r| r.index),
+        )
     }
 }
 
@@ -738,21 +818,43 @@ struct Key {
     flow: (usize, i64, i64, u64),
 }
 
-fn key(period: Period, bars: &[Candle], flow: &[footprint::Bar], settings: &Settings, edits: &Edits) -> Key {
+fn key(
+    period: Period,
+    bars: &[Candle],
+    flow: &[footprint::Bar],
+    settings: &Settings,
+    edits: &Edits,
+) -> Key {
     Key {
         period,
         bars: bars.len(),
         first: bars.first().map_or(0, |b| b.open_time),
-        last: bars.last().map(|b| (b.open_time, b.high.to_bits(), b.low.to_bits())),
+        last: bars
+            .last()
+            .map(|b| (b.open_time, b.high.to_bits(), b.low.to_bits())),
         shape: settings.shape(),
         edits: edits.clone(),
-        flow: (flow.len(), flow.first().map_or(0, |b| b.time), flow.last().map_or(0, |b| b.time), flow.last().map_or(0, |b| b.levels.iter().map(|l| l.1 + l.2).sum::<f64>().to_bits())),
+        flow: (
+            flow.len(),
+            flow.first().map_or(0, |b| b.time),
+            flow.last().map_or(0, |b| b.time),
+            flow.last().map_or(0, |b| {
+                b.levels.iter().map(|l| l.1 + l.2).sum::<f64>().to_bits()
+            }),
+        ),
     }
 }
 
 impl Profiles {
     /// Whether these were built from exactly these bars and options.
-    pub fn fresh(&self, period: Period, bars: &[Candle], flow: &[footprint::Bar], settings: &Settings, edits: &Edits) -> bool {
+    pub fn fresh(
+        &self,
+        period: Period,
+        bars: &[Candle],
+        flow: &[footprint::Bar],
+        settings: &Settings,
+        edits: &Edits,
+    ) -> bool {
         self.key == key(period, bars, flow, settings, edits)
     }
 
@@ -768,8 +870,18 @@ impl Profiles {
 pub fn infer_tick(bars: &[Candle], decimals: usize) -> f64 {
     let base = 10f64.powi(-(decimals.min(12) as i32));
     let recent = &bars[bars.len().saturating_sub(400)..];
-    let on = |step: f64| recent.iter().all(|b| [b.open, b.high, b.low, b.close].iter().all(|p| ((p / step).round() * step - p).abs() < base * 0.01));
-    [100.0, 50.0, 25.0, 20.0, 10.0, 5.0, 2.0].into_iter().map(|m| base * m).find(|s| !recent.is_empty() && on(*s)).unwrap_or(base)
+    let on = |step: f64| {
+        recent.iter().all(|b| {
+            [b.open, b.high, b.low, b.close]
+                .iter()
+                .all(|p| ((p / step).round() * step - p).abs() < base * 0.01)
+        })
+    };
+    [100.0, 50.0, 25.0, 20.0, 10.0, 5.0, 2.0]
+        .into_iter()
+        .map(|m| base * m)
+        .find(|s| !recent.is_empty() && on(*s))
+        .unwrap_or(base)
 }
 
 /// Runs of rows where exactly one bracket traded, away from either end; and
@@ -790,9 +902,13 @@ fn single_runs(session: &TpoSession) -> (Vec<Band>, [Option<Band>; 2]) {
         };
     }
     out.extend(run);
-    let (bottom, top) = (session.rows.first().map_or(0, |r| r.index), session.rows.last().map_or(0, |r| r.index));
+    let (bottom, top) = (
+        session.rows.first().map_or(0, |r| r.index),
+        session.rows.last().map_or(0, |r| r.index),
+    );
     // At an end a run of single prints is a tail: excess, a good high or low.
-    let tail = |at_end: &dyn Fn(&Band) -> bool| out.iter().copied().find(|b| at_end(b) && b.1 > b.0);
+    let tail =
+        |at_end: &dyn Fn(&Band) -> bool| out.iter().copied().find(|b| at_end(b) && b.1 > b.0);
     let tails = [tail(&|b| b.0 == bottom), tail(&|b| b.1 == top)];
     out.retain(|(lo, hi)| *lo != bottom && *hi != top);
     (out, tails)
@@ -805,7 +921,11 @@ fn single_rows(runs: &[Band]) -> impl Iterator<Item = i64> + '_ {
 
 /// The first bar after `after` whose range reaches `low..=high`.
 fn touched(bars: &[Candle], after: usize, low: f64, high: f64) -> Option<usize> {
-    bars.iter().enumerate().skip(after + 1).find(|(_, b)| b.low <= high && b.high >= low).map(|(i, _)| i)
+    bars.iter()
+        .enumerate()
+        .skip(after + 1)
+        .find(|(_, b)| b.low <= high && b.high >= low)
+        .map(|(i, _)| i)
 }
 
 fn sign(x: f64) -> i32 {
@@ -836,12 +956,20 @@ fn shape_of(session: &TpoSession, singles: &[Band]) -> &'static str {
         return "D";
     }
     let under_row = |index: i64| under.iter().find(|u| u.0 >= index).map_or(below, |u| u.1);
-    if singles.iter().any(|&(lo, hi)| under_row(lo) as f64 >= total * 0.2 && (below - under_row(hi + 1)) as f64 >= total * 0.2) {
+    if singles.iter().any(|&(lo, hi)| {
+        under_row(lo) as f64 >= total * 0.2 && (below - under_row(hi + 1)) as f64 >= total * 0.2
+    }) {
         return "DD";
     }
     let at = (session.poc - session.low) / range;
     let middle = session.low + range / 2.0;
-    let upper = 1.0 - under_row(((middle - session.row_size / 2.0 - session.rows[0].price) / session.row_size).ceil() as i64 + session.rows[0].index) as f64 / total;
+    let upper = 1.0
+        - under_row(
+            ((middle - session.row_size / 2.0 - session.rows[0].price) / session.row_size).ceil()
+                as i64
+                + session.rows[0].index,
+        ) as f64
+            / total;
     if at >= 0.6 && upper > 0.55 {
         "P"
     } else if at <= 0.4 && upper < 0.45 {
@@ -857,7 +985,13 @@ fn shape_of(session: &TpoSession, singles: &[Band]) -> &'static str {
 /// `trend` initial balances high and closed in the quarter of its range that
 /// way, else Double Distribution when two distributions, else Normal Variation; past
 /// both, Neutral, Extreme when it closed beyond one and in its quarter.
-fn day_type(s: &TpoSession, close: f64, shape: &str, usual_ib: Option<f64>, rules: &Settings) -> Option<(&'static str, i8)> {
+fn day_type(
+    s: &TpoSession,
+    close: f64,
+    shape: &str,
+    usual_ib: Option<f64>,
+    rules: &Settings,
+) -> Option<(&'static str, i8)> {
     let (ibh, ibl) = s.initial_balance?;
     let ib = ibh - ibl;
     let range = s.high - s.low;
@@ -889,7 +1023,9 @@ fn day_type(s: &TpoSession, close: f64, shape: &str, usual_ib: Option<f64>, rule
 /// rule got: armed once they close back inside it for an hour (two brackets at
 /// least), reached once a later one trades to its far side.
 fn eighty_rule(brackets: &[Candle], vah: f64, val: f64) -> (Option<i8>, u8) {
-    let Some(first) = brackets.first() else { return (None, 0) };
+    let Some(first) = brackets.first() else {
+        return (None, 0);
+    };
     let side: i8 = if first.open > vah {
         1
     } else if first.open < val {
@@ -900,14 +1036,26 @@ fn eighty_rule(brackets: &[Candle], vah: f64, val: f64) -> (Option<i8>, u8) {
     if side == 0 {
         return (Some(0), 0);
     }
-    let step = brackets.get(1).map_or(HOUR, |b| (b.open_time - first.open_time).max(1));
+    let step = brackets
+        .get(1)
+        .map_or(HOUR, |b| (b.open_time - first.open_time).max(1));
     let need = (HOUR / step).max(2) as usize;
     let (mut state, mut inside) = (0, 0);
     for b in brackets {
-        if state == 1 && (if side > 0 { b.low <= val } else { b.high >= vah }) {
+        if state == 1
+            && (if side > 0 {
+                b.low <= val
+            } else {
+                b.high >= vah
+            })
+        {
             return (Some(side), 2);
         }
-        inside = if b.close >= val && b.close <= vah { inside + 1 } else { 0 };
+        inside = if b.close >= val && b.close <= vah {
+            inside + 1
+        } else {
+            0
+        };
         if inside >= need {
             state = 1;
         }
@@ -948,30 +1096,65 @@ fn row_size(bars: &[Candle], tick: f64, row_ticks: u32) -> f64 {
     let ticks = (raw / tick).max(1.0);
     let pow = 10f64.powi(ticks.log10().floor() as i32);
     let off = |a: f64| (a / ticks).max(ticks / a);
-    let best = [1.0, 2.0, 2.5, 5.0, 10.0].into_iter().map(|m| m * pow).min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap_or(1.0);
+    let best = [1.0, 2.0, 2.5, 5.0, 10.0]
+        .into_iter()
+        .map(|m| m * pow)
+        .min_by(|a, b| off(*a).total_cmp(&off(*b)))
+        .unwrap_or(1.0);
     tick * best.round().max(1.0)
 }
 
 /// Every profile of `bars` — the chart's own candles, sorted — cut by `period`.
 /// `tick` is the smallest price step, for row sizes in ticks; `flow` is what
 /// the footprint knows was bought and sold, by bar.
-pub fn build(bars: &[Candle], period: Period, tick: f64, flow: &[footprint::Bar], settings: &Settings, edits: &Edits) -> Option<Profiles> {
+pub fn build(
+    bars: &[Candle],
+    period: Period,
+    tick: f64,
+    flow: &[footprint::Bar],
+    settings: &Settings,
+    edits: &Edits,
+) -> Option<Profiles> {
     let (first_bar, last_bar) = (bars.first()?, bars.last()?);
-    let high = bars.iter().map(|b| b.high).fold(f64::NEG_INFINITY, f64::max);
+    let high = bars
+        .iter()
+        .map(|b| b.high)
+        .fold(f64::NEG_INFINITY, f64::max);
     let low = bars.iter().map(|b| b.low).fold(f64::INFINITY, f64::min);
     if !(high > low) {
         return None;
     }
     let row_size = row_size(bars, tick, settings.row_ticks);
     // Too fine a row for the range would be millions of rows: fall back to auto.
-    let row_size = if (high - low) / row_size > 20_000.0 { self::row_size(bars, tick, 0) } else { row_size };
+    let row_size = if (high - low) / row_size > 20_000.0 {
+        self::row_size(bars, tick, 0)
+    } else {
+        row_size
+    };
     let grid_low = (low / row_size).floor() * row_size;
-    let opts = TpoOptions { min_periods: 1, value_area_pct: settings.va_pct / 100.0, initial_balance_periods: settings.ib_candles, ..TpoOptions::new(row_size, grid_low) };
+    let opts = TpoOptions {
+        min_periods: 1,
+        value_area_pct: settings.va_pct / 100.0,
+        initial_balance_periods: settings.ib_candles,
+        ..TpoOptions::new(row_size, grid_low)
+    };
     let row_of = |price: f64| ((price - grid_low) / row_size).floor() as i64;
 
     // Bars to the piece that holds them; a bar outside every session belongs to none.
-    let pieces = pieces(windows(period, &settings.sessions, first_bar.open_time, last_bar.open_time), edits);
-    let mut ranges: Vec<(i64, i64, usize)> = pieces.iter().enumerate().flat_map(|(k, p)| p.ranges.iter().map(move |r| (r.0, r.1, k))).collect();
+    let pieces = pieces(
+        windows(
+            period,
+            &settings.sessions,
+            first_bar.open_time,
+            last_bar.open_time,
+        ),
+        edits,
+    );
+    let mut ranges: Vec<(i64, i64, usize)> = pieces
+        .iter()
+        .enumerate()
+        .flat_map(|(k, p)| p.ranges.iter().map(move |r| (r.0, r.1, k)))
+        .collect();
     tradoor_core::sort::insertion_sort_by(&mut ranges, |a, b| a.0 < b.0);
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); pieces.len()];
     let mut at = 0;
@@ -983,14 +1166,25 @@ pub fn build(bars: &[Candle], period: Period, tick: f64, flow: &[footprint::Bar]
             members[r.2].push(i);
         }
     }
-    let flow_at = |time: i64| flow.binary_search_by_key(&time, |f| f.time).ok().map(|i| &flow[i]);
+    let flow_at = |time: i64| {
+        flow.binary_search_by_key(&time, |f| f.time)
+            .ok()
+            .map(|i| &flow[i])
+    };
 
     let mut list = Vec::new();
     for (piece, indices) in pieces.into_iter().zip(members) {
-        let (Some(&first), Some(&last)) = (indices.first(), indices.last()) else { continue };
+        let (Some(&first), Some(&last)) = (indices.first(), indices.last()) else {
+            continue;
+        };
         let brackets: Vec<Candle> = indices.iter().map(|i| bars[*i]).collect();
-        let (start, end) = (piece.ranges.first().map_or(0, |r| r.0), piece.ranges.last().map_or(0, |r| r.1));
-        let Some(session) = tpo_session(&brackets, start, end, &opts) else { continue };
+        let (start, end) = (
+            piece.ranges.first().map_or(0, |r| r.0),
+            piece.ranges.last().map_or(0, |r| r.1),
+        );
+        let Some(session) = tpo_session(&brackets, start, end, &opts) else {
+            continue;
+        };
 
         let dense = |index: i64| session.rows.binary_search_by_key(&index, |r| r.index).ok();
         let mut volume = vec![0.0; session.rows.len()];
@@ -1005,60 +1199,112 @@ pub fn build(bars: &[Candle], period: Period, tick: f64, flow: &[footprint::Bar]
         }
         // Who took the volume, only when the footprint has every bracket: half a
         // profile's flow would read as the whole of it.
-        let flow = brackets.iter().all(|b| flow_at(b.open_time).is_some()).then(|| {
-            let mut rows = vec![(0.0, 0.0); session.rows.len()];
-            for b in &brackets {
-                for &(price, buy, sell) in flow_at(b.open_time).map(|f| f.levels.as_slice()).unwrap_or_default() {
-                    if let Some(i) = dense(row_of(price)) {
-                        rows[i].0 += buy;
-                        rows[i].1 += sell;
+        let flow = brackets
+            .iter()
+            .all(|b| flow_at(b.open_time).is_some())
+            .then(|| {
+                let mut rows = vec![(0.0, 0.0); session.rows.len()];
+                for b in &brackets {
+                    for &(price, buy, sell) in flow_at(b.open_time)
+                        .map(|f| f.levels.as_slice())
+                        .unwrap_or_default()
+                    {
+                        if let Some(i) = dense(row_of(price)) {
+                            rows[i].0 += buy;
+                            rows[i].1 += sell;
+                        }
                     }
                 }
-            }
-            rows
-        });
+                rows
+            });
 
         // The volume profile's own levels, over every row from bottom to top.
-        let (bottom, top) = (session.rows.first().map_or(0, |r| r.index), session.rows.last().map_or(0, |r| r.index));
+        let (bottom, top) = (
+            session.rows.first().map_or(0, |r| r.index),
+            session.rows.last().map_or(0, |r| r.index),
+        );
         let mut contiguous = vec![0.0; (top - bottom + 1) as usize];
         for (i, row) in session.rows.iter().enumerate() {
-            contiguous[(row.index - bottom) as usize] = flow.as_ref().map_or(volume[i], |f| f[i].0 + f[i].1);
+            contiguous[(row.index - bottom) as usize] =
+                flow.as_ref().map_or(volume[i], |f| f[i].0 + f[i].1);
         }
-        let busiest = contiguous.iter().enumerate().fold(0, |best, (i, v)| if *v > contiguous[best] { i } else { best });
+        let busiest =
+            contiguous.iter().enumerate().fold(
+                0,
+                |best, (i, v)| if *v > contiguous[best] { i } else { best },
+            );
         let (va_lo, va_hi) = value_area(&contiguous, busiest, settings.vp_va_pct / 100.0);
         let price_of = |offset: f64| grid_low + (bottom as f64 + offset) * row_size;
-        let (vp_poc, vp_vah, vp_val) = (price_of(busiest as f64 + 0.5), price_of(va_hi as f64 + 1.0), price_of(va_lo as f64));
+        let (vp_poc, vp_vah, vp_val) = (
+            price_of(busiest as f64 + 0.5),
+            price_of(va_hi as f64 + 1.0),
+            price_of(va_lo as f64),
+        );
 
         let (singles, tails) = single_runs(&session);
         let count = |index: i64| dense(index).map_or(0, |i| session.rows[i].periods.len());
         let (poor_high, poor_low) = (count(top) >= 2, count(bottom) >= 2);
-        let band = |(lo, hi): Band| (grid_low + lo as f64 * row_size, grid_low + (hi + 1) as f64 * row_size);
+        let band = |(lo, hi): Band| {
+            (
+                grid_low + lo as f64 * row_size,
+                grid_low + (hi + 1) as f64 * row_size,
+            )
+        };
         let ib = session.initial_balance;
-        let rotation = brackets.windows(2).map(|w| sign(w[1].high - w[0].high) + sign(w[1].low - w[0].low)).sum();
+        let rotation = brackets
+            .windows(2)
+            .map(|w| sign(w[1].high - w[0].high) + sign(w[1].low - w[0].low))
+            .sum();
         let shape = shape_of(&session, &singles);
-        let (open_vs, eighty) = list.last().map_or((None, 0), |prev: &Profile| eighty_rule(&brackets, prev.session.vah, prev.session.val));
+        let (open_vs, eighty) = list.last().map_or((None, 0), |prev: &Profile| {
+            eighty_rule(&brackets, prev.session.vah, prev.session.val)
+        });
         // The usual initial balance: the last ten days' mean, once there are three.
-        let (sum, n) = list.iter().rev().filter_map(|q: &Profile| q.session.initial_balance).take(10).fold((0.0, 0), |(sum, n), (h, l)| (sum + h - l, n + 1));
+        let (sum, n) = list
+            .iter()
+            .rev()
+            .filter_map(|q: &Profile| q.session.initial_balance)
+            .take(10)
+            .fold((0.0, 0), |(sum, n), (h, l)| (sum + h - l, n + 1));
         let usual_ib = (n >= 3).then(|| sum / f64::from(n));
         let close = brackets.last().map_or(session.poc, |b| b.close);
-        let day = if period == Period::Day { day_type(&session, close, shape, usual_ib, settings) } else { None };
-        let step = bars.len().checked_sub(2).map_or(0, |i| bars[i + 1].open_time - bars[i].open_time);
+        let day = if period == Period::Day {
+            day_type(&session, close, shape, usual_ib, settings)
+        } else {
+            None
+        };
+        let step = bars
+            .len()
+            .checked_sub(2)
+            .map_or(0, |i| bars[i + 1].open_time - bars[i].open_time);
         let developing = last + 1 == bars.len() && end > last_bar.open_time + step;
         let naked = Naked {
             poc: touched(bars, last, session.poc, session.poc),
             vah: touched(bars, last, session.vah, session.vah),
             val: touched(bars, last, session.val, session.val),
-            singles: single_rows(&singles).map(|r| band((r, r))).map(|(lo, hi)| touched(bars, last, lo, hi)).collect(),
+            singles: single_rows(&singles)
+                .map(|r| band((r, r)))
+                .map(|(lo, hi)| touched(bars, last, lo, hi))
+                .collect(),
             high: touched(bars, last, session.high, session.high),
             low: touched(bars, last, session.low, session.low),
             vp_poc: touched(bars, last, vp_poc, vp_poc),
             vp_vah: touched(bars, last, vp_vah, vp_vah),
             vp_val: touched(bars, last, vp_val, vp_val),
         };
-        let widest = session.rows.iter().map(|r| r.periods.len()).max().unwrap_or(1);
+        let widest = session
+            .rows
+            .iter()
+            .map(|r| r.periods.len())
+            .max()
+            .unwrap_or(1);
         let expanded = edits.expanded.contains(&start);
         let block_columns = if expanded { last - first + 1 } else { widest };
-        let vp_columns = if settings.vp && settings.vp_right { (widest as f64 * settings.vp_width).ceil() + 1.0 } else { 0.0 };
+        let vp_columns = if settings.vp && settings.vp_right {
+            (widest as f64 * settings.vp_width).ceil() + 1.0
+        } else {
+            0.0
+        };
         list.push(Profile {
             open: brackets.first().map_or(session.poc, |b| b.open),
             close: brackets.last().map_or(session.poc, |b| b.close),
@@ -1111,7 +1357,13 @@ pub fn build(bars: &[Candle], period: Period, tick: f64, flow: &[footprint::Bar]
         warp.push((to, column));
         edge = to;
     }
-    Some(Profiles { row_size, grid_low, list, warp, key: key(period, bars, flow, settings, edits) })
+    Some(Profiles {
+        row_size,
+        grid_low,
+        list,
+        warp,
+        key: key(period, bars, flow, settings, edits),
+    })
 }
 
 /// Where profiles are drawn and with what.
@@ -1142,7 +1394,12 @@ pub struct Tag {
 fn mix(a: Color, b: Color, t: f32) -> Color {
     let t = t.within(0.0, 1.0);
     let ch = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
-    Color { r: ch(a.r, b.r), g: ch(a.g, b.g), b: ch(a.b, b.b), a: ch(a.a, b.a) }
+    Color {
+        r: ch(a.r, b.r),
+        g: ch(a.g, b.g),
+        b: ch(a.b, b.b),
+        a: ch(a.a, b.a),
+    }
 }
 
 /// What a block stands for, which sets its colour.
@@ -1170,7 +1427,11 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
     // and the profile reads as rows rather than a comb of columns.
     let pitch = ((v.y)(p.grid_low) - (v.y)(p.grid_low + p.row_size)).abs();
     let slot = col.min(pitch);
-    let gap = if slot * dpr >= 3.0 { f.snap((slot * BLOCK_GAP).within(hair, MAX_GAP)).max(hair) } else { 0.0 };
+    let gap = if slot * dpr >= 3.0 {
+        f.snap((slot * BLOCK_GAP).within(hair, MAX_GAP)).max(hair)
+    } else {
+        0.0
+    };
     let block = (((col - gap) * dpr).floor() / dpr).max(hair);
     let merged = col * dpr < 1.5;
     let label_size = t.font_px - 2.0;
@@ -1178,7 +1439,11 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
     let text = !s.hide_text;
     // x where a level stops: the bar that traded back into it, or the chart's edge.
     let naked_end = |touch: Option<usize>| touch.map_or(plot_w, |i| touch_x(v, p, i));
-    let reach_naked = s.naked_poc || s.naked_va || s.naked_singles || s.naked_poor || (s.vp && (s.vp_naked_poc || s.vp_naked_va));
+    let reach_naked = s.naked_poc
+        || s.naked_va
+        || s.naked_singles
+        || s.naked_poor
+        || (s.vp && (s.vp_naked_poc || s.vp_naked_va));
 
     for (k, profile) in p.list.iter().enumerate() {
         let session = &profile.session;
@@ -1196,28 +1461,58 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
         let (bottom, top) = profile.bounds();
         let poc_row = row_of(session.poc);
         let (vah, val) = (session.vah, session.val);
-        let x_of = |j: usize, period: usize| x0 + (if profile.expanded { profile.offsets[period] } else { j }) as f32 * col;
+        let x_of = |j: usize, period: usize| {
+            x0 + (if profile.expanded {
+                profile.offsets[period]
+            } else {
+                j
+            }) as f32
+                * col
+        };
         // Where a row's blocks end, for a line that carries on from them.
         let row_end = |index: i64| -> f32 {
-            session.rows.binary_search_by_key(&index, |r| r.index).ok().map_or(x0, |i| {
-                let row = &session.rows[i];
-                row.periods.last().map_or(x0, |last| x_of(row.periods.len() - 1, *last) + col)
-            })
+            session
+                .rows
+                .binary_search_by_key(&index, |r| r.index)
+                .ok()
+                .map_or(x0, |i| {
+                    let row = &session.rows[i];
+                    row.periods
+                        .last()
+                        .map_or(x0, |last| x_of(row.periods.len() - 1, *last) + col)
+                })
         };
-        let line_end = |naked: bool, touch: Option<usize>| if naked { naked_end(touch) } else { slot_end };
+        let line_end =
+            |naked: bool, touch: Option<usize>| if naked { naked_end(touch) } else { slot_end };
         let outside = profile.color.unwrap_or(c.outside);
 
         // ---- under the blocks: the value area filled, single prints carried on
         if s.fill_va {
             let right = line_end(s.naked_va, profile.naked.vah.max(profile.naked.val));
-            f.rect(x0, (v.y)(vah), (right - x0).max(0.0), (v.y)(val) - (v.y)(vah), c.fill_va);
+            f.rect(
+                x0,
+                (v.y)(vah),
+                (right - x0).max(0.0),
+                (v.y)(val) - (v.y)(vah),
+                c.fill_va,
+            );
         }
-        let single_rows: Vec<i64> = if s.singles { single_rows(&profile.singles).collect() } else { Vec::new() };
+        let single_rows: Vec<i64> = if s.singles {
+            single_rows(&profile.singles).collect()
+        } else {
+            Vec::new()
+        };
         if s.singles {
             // Each row runs on until a bar trades into it, so a part left untouched carries on.
             for (r, touch) in single_rows.iter().zip(&profile.naked.singles) {
                 let (from, right) = (row_end(*r), line_end(s.naked_singles, *touch));
-                f.rect(from, y_top(*r), (right - from).max(0.0), y_bottom(*r) - y_top(*r), c.single_ray);
+                f.rect(
+                    from,
+                    y_top(*r),
+                    (right - from).max(0.0),
+                    y_bottom(*r) - y_top(*r),
+                    c.single_ray,
+                );
             }
         }
         if s.vp && !s.vp_right {
@@ -1238,7 +1533,10 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
             let mid = p.grid_low + (row.index as f64 + 0.5) * p.row_size;
             let role = if s.poc && row.index == poc_row {
                 Role::Poc
-            } else if s.poor && ((profile.poor_high && row.index == top) || (profile.poor_low && row.index == bottom)) {
+            } else if s.poor
+                && ((profile.poor_high && row.index == top)
+                    || (profile.poor_low && row.index == bottom))
+            {
                 Role::Poor
             } else if single_rows.contains(&row.index) {
                 Role::Single
@@ -1260,17 +1558,32 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
                     Role::Poor => return c.poor,
                     Role::Single => return c.single,
                     Role::Value => (c.va, DIM_VALUE),
-                    Role::Outside => (outside, if profile.color.is_some() { DIM_VALUE } else { DIM_OUTSIDE }),
+                    Role::Outside => (
+                        outside,
+                        if profile.color.is_some() {
+                            DIM_VALUE
+                        } else {
+                            DIM_OUTSIDE
+                        },
+                    ),
                 };
                 match s.block_mode {
-                    BlockMode::Brightness => mix(t.background, base, dim + (1.0 - dim) * period as f32 / last_period),
+                    BlockMode::Brightness => mix(
+                        t.background,
+                        base,
+                        dim + (1.0 - dim) * period as f32 / last_period,
+                    ),
                     BlockMode::Solid => base,
-                    BlockMode::HeatMap if role != Role::Poc => mix(s.heat_low, s.heat_high, count / max_count),
+                    BlockMode::HeatMap if role != Role::Poc => {
+                        mix(s.heat_low, s.heat_high, count / max_count)
+                    }
                     BlockMode::HeatMap => base,
-                    BlockMode::Candle if role != Role::Poc => match v.bars.get(profile.first + profile.offsets[period]) {
-                        Some(b) if b.close < b.open => t.study_down,
-                        _ => t.study_up,
-                    },
+                    BlockMode::Candle if role != Role::Poc => {
+                        match v.bars.get(profile.first + profile.offsets[period]) {
+                            Some(b) if b.close < b.open => t.study_down,
+                            _ => t.study_up,
+                        }
+                    }
                     BlockMode::Candle => base,
                 }
             };
@@ -1283,12 +1596,21 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
                     if x > plot_w {
                         break;
                     }
-                    let mean = (chunk.iter().sum::<usize>() as f32 / chunk.len() as f32).round() as usize;
-                    f.rect(x, top_y, (chunk.len() as f32 * col).max(hair), h, color_of(mean));
+                    let mean =
+                        (chunk.iter().sum::<usize>() as f32 / chunk.len() as f32).round() as usize;
+                    f.rect(
+                        x,
+                        top_y,
+                        (chunk.len() as f32 * col).max(hair),
+                        h,
+                        color_of(mean),
+                    );
                 }
             } else {
                 // Letters once a block holds one, growing with it: as big as its height and width allow.
-                let size = (h * 0.7).min(block * 0.7 * t.font_px / v.char_width.max(1.0)).min(MAX_LETTER);
+                let size = (h * 0.7)
+                    .min(block * 0.7 * t.font_px / v.char_width.max(1.0))
+                    .min(MAX_LETTER);
                 let letters = s.letters && size >= MIN_LETTER;
                 for (j, period) in row.periods.iter().enumerate() {
                     // Both edges on whole pixels and the gap taken off the right one,
@@ -1304,7 +1626,17 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
                         f.rect(x, top_y, block, h, color);
                         if letters {
                             let k = period % LETTERS.len();
-                            f.text(x + block / 2.0, top_y + h / 2.0, &LETTERS[k..k + 1], color.contrast_text().with_alpha(LETTER_ALPHA), Align::Center, Baseline::Middle, size, None, Some(v.plot));
+                            f.text(
+                                x + block / 2.0,
+                                top_y + h / 2.0,
+                                &LETTERS[k..k + 1],
+                                color.contrast_text().with_alpha(LETTER_ALPHA),
+                                Align::Center,
+                                Baseline::Middle,
+                                size,
+                                None,
+                                Some(v.plot),
+                            );
                         }
                     }
                 }
@@ -1322,17 +1654,39 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
         let label = |f: &mut Frame, right: f32, y: f32, name: &str, color: Color| {
             let width = name.len() as f32 * glyph + 6.0;
             if text && right - x0 >= width && right >= width {
-                f.text(right - 2.0, y + 2.0, name, color, Align::Right, Baseline::Top, label_size, None, Some(v.plot));
+                f.text(
+                    right - 2.0,
+                    y + 2.0,
+                    name,
+                    color,
+                    Align::Right,
+                    Baseline::Top,
+                    label_size,
+                    None,
+                    Some(v.plot),
+                );
             }
         };
         if s.va_rays || s.naked_va {
-            for (name, level, touch) in [("VAH", vah, profile.naked.vah), ("VAL", val, profile.naked.val)] {
+            for (name, level, touch) in [
+                ("VAH", vah, profile.naked.vah),
+                ("VAL", val, profile.naked.val),
+            ] {
                 let y = (v.y)(level);
                 if !(v.plot.y..=v.plot.bottom()).contains(&y) {
                     continue;
                 }
                 let right = line_end(s.naked_va, touch).min(plot_w);
-                f.dashed_line(x0.max(0.0), y, right, y, hair, c.va_ray.with_alpha(0x90), 4.0, 3.0);
+                f.dashed_line(
+                    x0.max(0.0),
+                    y,
+                    right,
+                    y,
+                    hair,
+                    c.va_ray.with_alpha(0x90),
+                    4.0,
+                    3.0,
+                );
                 label(f, right, y, name, c.va_ray.with_alpha(0xd0));
             }
         }
@@ -1346,19 +1700,39 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
                     label(f, right, y, "POC", c.poc_ray);
                 } else if text && right - from >= 4.0 * glyph + 12.0 {
                     // A tag, so it is not taken for the volume POC.
-                    f.text(right - 2.0, y, "TPOC", c.poc_ray.contrast_text(), Align::Right, Baseline::Middle, label_size, Some(c.poc_ray), Some(v.plot));
+                    f.text(
+                        right - 2.0,
+                        y,
+                        "TPOC",
+                        c.poc_ray.contrast_text(),
+                        Align::Right,
+                        Baseline::Middle,
+                        label_size,
+                        Some(c.poc_ray),
+                        Some(v.plot),
+                    );
                 }
             }
             if s.naked_poc && profile.naked.poc.is_none() {
-                tags.push(Tag { price: session.poc, color: c.poc_ray });
+                tags.push(Tag {
+                    price: session.poc,
+                    color: c.poc_ray,
+                });
             }
         }
         if s.poor {
-            for (poor, index, name, touch) in [(profile.poor_high, top, "poor high", profile.naked.high), (profile.poor_low, bottom, "poor low", profile.naked.low)] {
+            for (poor, index, name, touch) in [
+                (profile.poor_high, top, "poor high", profile.naked.high),
+                (profile.poor_low, bottom, "poor low", profile.naked.low),
+            ] {
                 if !poor {
                     continue;
                 }
-                let y = if index == top { y_top(index) } else { y_bottom(index) };
+                let y = if index == top {
+                    y_top(index)
+                } else {
+                    y_bottom(index)
+                };
                 let from = row_end(index);
                 let right = line_end(s.naked_poor, touch).min(plot_w);
                 if right > from {
@@ -1371,18 +1745,44 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
         // ---- the first brackets' range, by the profile, and the targets out from it
         let price = |x: f64| format_price(x, Some(v.decimals));
         if let (true, Some((h, l))) = (s.ib, profile.ib) {
-            f.rect(f.snap(x0 - 4.0), (v.y)(h), 2.0, ((v.y)(l) - (v.y)(h)).max(2.0), c.ib);
+            f.rect(
+                f.snap(x0 - 4.0),
+                (v.y)(h),
+                2.0,
+                ((v.y)(l) - (v.y)(h)).max(2.0),
+                c.ib,
+            );
             let range = h - l;
             let mut levels = vec![("IBH", h, 0xc0), ("IBL", l, 0xc0)];
             if s.ib_targets && range > 0.0 {
-                levels.extend([("IB 1.5x", h + range * 0.5, 0x80), ("IB 2x", h + range, 0x80), ("IB 1.5x", l - range * 0.5, 0x80), ("IB 2x", l - range, 0x80)]);
+                levels.extend([
+                    ("IB 1.5x", h + range * 0.5, 0x80),
+                    ("IB 2x", h + range, 0x80),
+                    ("IB 1.5x", l - range * 0.5, 0x80),
+                    ("IB 2x", l - range, 0x80),
+                ]);
             }
             for (name, level, alpha) in levels {
                 let y = (v.y)(level);
                 // Not on a profile too narrow to tell its lines apart.
                 if slot_end - x0 >= MIN_IB_LINES && (v.plot.y..=v.plot.bottom()).contains(&y) {
-                    f.dashed_line(x0.max(0.0), y, slot_end.min(plot_w), y, hair, c.ib.with_alpha(alpha), 2.0, 3.0);
-                    label(f, slot_end.min(plot_w), y, &format!("{name} {}", price(level)), c.ib);
+                    f.dashed_line(
+                        x0.max(0.0),
+                        y,
+                        slot_end.min(plot_w),
+                        y,
+                        hair,
+                        c.ib.with_alpha(alpha),
+                        2.0,
+                        3.0,
+                    );
+                    label(
+                        f,
+                        slot_end.min(plot_w),
+                        y,
+                        &format!("{name} {}", price(level)),
+                        c.ib,
+                    );
                 }
             }
         }
@@ -1400,22 +1800,48 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
             let y = (y_top(hi) + y_bottom(lo)) / 2.0;
             if text && (v.plot.y..=v.plot.bottom()).contains(&y) {
                 let from = (lo..=hi).map(row_end).fold(x0, f32::max) + 4.0;
-                let name = format!("{kind} {}–{} ({})", price(p.grid_low + lo as f64 * p.row_size), price(p.grid_low + (hi + 1) as f64 * p.row_size), hi - lo + 1);
+                let name = format!(
+                    "{kind} {}–{} ({})",
+                    price(p.grid_low + lo as f64 * p.row_size),
+                    price(p.grid_low + (hi + 1) as f64 * p.row_size),
+                    hi - lo + 1
+                );
                 if slot_end - from >= name.len() as f32 * glyph * 0.9 && from >= 0.0 {
-                    f.text(from, y, name, color, Align::Left, Baseline::Middle, label_size, None, Some(v.plot));
+                    f.text(
+                        from,
+                        y,
+                        name,
+                        color,
+                        Align::Left,
+                        Baseline::Middle,
+                        label_size,
+                        None,
+                        Some(v.plot),
+                    );
                 }
             }
         }
         if v.hovered == Some(k) {
             let (y0, y1) = ((v.y)(session.high), (v.y)(session.low));
-            f.stroke_rect(f.snap(x0) - 1.0, y0 - 1.0, blocks_right - x0 + 2.0, y1 - y0 + 2.0, 1.0, t.text.with_alpha(0xc0));
+            f.stroke_rect(
+                f.snap(x0) - 1.0,
+                y0 - 1.0,
+                blocks_right - x0 + 2.0,
+                y1 - y0 + 2.0,
+                1.0,
+                t.text.with_alpha(0xc0),
+            );
         }
         // ---- over the profile: its name and the header stats, read top down
         if text && x0 >= 0.0 {
             let mut lines: Vec<(String, Color)> = Vec::new();
             if s.day_type {
                 let forming = profile.developing && session.periods.len() <= s.ib_candles;
-                let kind = if forming { Some(("IB forming", 0)) } else { profile.day };
+                let kind = if forming {
+                    Some(("IB forming", 0))
+                } else {
+                    profile.day
+                };
                 if let Some((name, dir)) = kind {
                     let mut line = String::from(name);
                     line.push_str(["  ↓", "", "  ↑"][(dir + 1) as usize]);
@@ -1428,20 +1854,50 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
             let shape = s.stats && s.stat_shape;
             if s.session_header {
                 let c = civil(profile.start);
-                let name = if profile.name.is_empty() { format!("{} {:02}/{:02}", WEEKDAYS[weekday(profile.start) as usize], c.day, c.month0 + 1) } else { profile.name.to_string() };
+                let name = if profile.name.is_empty() {
+                    format!(
+                        "{} {:02}/{:02}",
+                        WEEKDAYS[weekday(profile.start) as usize],
+                        c.day,
+                        c.month0 + 1
+                    )
+                } else {
+                    profile.name.to_string()
+                };
                 lines.push((name, profile.color.unwrap_or(t.text)));
             }
             if shape {
                 lines.push((format!("{} shape", profile.shape), t.text));
             }
             if s.stats && s.stat_range {
-                lines.push((format!("R/F {:+} · Range {}", profile.rotation, price(session.high - session.low)), if profile.rotation < 0 { t.study_down } else { t.text.with_alpha(0xb0) }));
+                lines.push((
+                    format!(
+                        "R/F {:+} · Range {}",
+                        profile.rotation,
+                        price(session.high - session.low)
+                    ),
+                    if profile.rotation < 0 {
+                        t.study_down
+                    } else {
+                        t.text.with_alpha(0xb0)
+                    },
+                ));
             }
             if let (true, true, Some(side)) = (s.stats, s.stat_open, profile.open_vs) {
-                lines.push((format!("Open {} pVA", ["below", "inside", "above"][(side + 1) as usize]), t.text.with_alpha(0xb0)));
+                lines.push((
+                    format!(
+                        "Open {} pVA",
+                        ["below", "inside", "above"][(side + 1) as usize]
+                    ),
+                    t.text.with_alpha(0xb0),
+                ));
                 let prev = p.list.get(k.wrapping_sub(1)).map(|q| &q.session);
                 if let (1 | 2, Some(prev)) = (profile.eighty, prev) {
-                    let (arrow, name, level) = if side > 0 { ("↓", "pVAL", prev.val) } else { ("↑", "pVAH", prev.vah) };
+                    let (arrow, name, level) = if side > 0 {
+                        ("↓", "pVAL", prev.val)
+                    } else {
+                        ("↑", "pVAH", prev.vah)
+                    };
                     let done = if profile.eighty == 2 { " ✓" } else { "" };
                     lines.push((format!("80% {arrow} {name} {}{done}", price(level)), c.poc));
                 }
@@ -1449,18 +1905,35 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
             // All of it or none, on a profile too narrow to hold its longest line.
             let widest = lines.iter().map(|(l, _)| l.len()).max().unwrap_or(0) as f32;
             // Room up to the next profile, or the chart's edge after the last.
-            let room = p.list.get(k + 1).map_or(plot_w, |q| (v.edge_x)(q.first as f64)) - x0;
+            let room = p
+                .list
+                .get(k + 1)
+                .map_or(plot_w, |q| (v.edge_x)(q.first as f64))
+                - x0;
             if widest * glyph <= room || !(s.stats || s.day_type) {
                 let step = label_size + 2.0;
                 let mut y = y_top(top) - 3.0;
                 for (line, color) in lines.into_iter().rev() {
-                    f.text(x0, y, line, color, Align::Left, Baseline::Bottom, label_size, None, Some(v.plot));
+                    f.text(
+                        x0,
+                        y,
+                        line,
+                        color,
+                        Align::Left,
+                        Baseline::Bottom,
+                        label_size,
+                        None,
+                        Some(v.plot),
+                    );
                     y -= step;
                 }
             }
         }
         if s.vp && s.vp_naked_poc && s.vp_poc && profile.naked.vp_poc.is_none() {
-            tags.push(Tag { price: profile.vp_poc, color: c.vp_poc });
+            tags.push(Tag {
+                price: profile.vp_poc,
+                color: c.vp_poc,
+            });
         }
     }
     tags
@@ -1478,21 +1951,38 @@ fn row_block(f: &Frame, top: f32, bottom: f32, gap: f32) -> (f32, f32) {
 /// an expanded profile, else the left edge of the profile it is in, where its
 /// blocks start whichever bar printed them.
 fn touch_x(v: &View, p: &Profiles, i: usize) -> f32 {
-    let at = p.at_bar(i).map(|k| &p.list[k]).filter(|q| !q.expanded).map_or(i, |q| q.first);
+    let at = p
+        .at_bar(i)
+        .map(|k| &p.list[k])
+        .filter(|q| !q.expanded)
+        .map_or(i, |q| q.first);
     (v.edge_x)(at as f64)
 }
 
 /// One profile's volume by row, against the far side of its slot (or under
 /// its blocks, from the left), with its own levels.
 #[allow(clippy::too_many_arguments)]
-fn paint_volume(f: &mut Frame, v: &View, p: &Profiles, s: &Settings, profile: &Profile, x0: f32, slot_end: f32, under: bool) {
+fn paint_volume(
+    f: &mut Frame,
+    v: &View,
+    p: &Profiles,
+    s: &Settings,
+    profile: &Profile,
+    x0: f32,
+    slot_end: f32,
+    under: bool,
+) {
     let t = v.theme;
     let c = s.colors(t);
     let hair = 1.0 / f.dpr;
     let col = v.column;
     let length = (profile.widest as f64 * s.vp_width) as f32 * col;
     let anchor = if under { x0 } else { slot_end - hair };
-    let mode = if profile.flow.is_none() { VpMode::Total } else { s.vp_mode };
+    let mode = if profile.flow.is_none() {
+        VpMode::Total
+    } else {
+        s.vp_mode
+    };
     let rows: Vec<(i64, f64, f64)> = profile
         .session
         .rows
@@ -1521,11 +2011,19 @@ fn paint_volume(f: &mut Frame, v: &View, p: &Profiles, s: &Settings, profile: &P
             continue;
         }
         let height = bottom - top;
-        let gap = if height * f.dpr >= 3.0 { f.snap((height * BLOCK_GAP).within(hair, MAX_GAP)).max(hair) } else { 0.0 };
+        let gap = if height * f.dpr >= 3.0 {
+            f.snap((height * BLOCK_GAP).within(hair, MAX_GAP)).max(hair)
+        } else {
+            0.0
+        };
         let (top, h) = row_block(f, top, bottom, gap);
         // From the anchor outwards: right to left against the slot's end, or left to right.
         let mut bar = |from: f32, w: f32, color: Color| {
-            let x = if under { anchor + from } else { anchor - from - w };
+            let x = if under {
+                anchor + from
+            } else {
+                anchor - from - w
+            };
             f.rect(x, top, w.max(hair), h, color.with_alpha(alpha));
         };
         let w = length * (total / busiest) as f32;
@@ -1544,34 +2042,94 @@ fn paint_volume(f: &mut Frame, v: &View, p: &Profiles, s: &Settings, profile: &P
             VpMode::Total => bar(0.0, w, c.vp),
             VpMode::Delta => {
                 let d = buy - sell;
-                let wd = if widest_delta > 0.0 { length * (d.abs() / widest_delta) as f32 } else { 0.0 };
+                let wd = if widest_delta > 0.0 {
+                    length * (d.abs() / widest_delta) as f32
+                } else {
+                    0.0
+                };
                 bar(0.0, wd, if d >= 0.0 { c.vp_buy } else { c.vp_sell });
             }
         }
         if s.vp_labels && !s.vp_hide_text && height >= label_size + 1.0 {
-            let value = if mode == VpMode::Delta { buy - sell } else { total };
-            let (x, align) = if under { (anchor + 2.0, Align::Left) } else { (anchor - 2.0, Align::Right) };
-            f.text(x, (top + bottom) / 2.0, format_turnover(value), c.vp_label, align, Baseline::Middle, label_size, None, Some(v.plot));
+            let value = if mode == VpMode::Delta {
+                buy - sell
+            } else {
+                total
+            };
+            let (x, align) = if under {
+                (anchor + 2.0, Align::Left)
+            } else {
+                (anchor - 2.0, Align::Right)
+            };
+            f.text(
+                x,
+                (top + bottom) / 2.0,
+                format_turnover(value),
+                c.vp_label,
+                align,
+                Baseline::Middle,
+                label_size,
+                None,
+                Some(v.plot),
+            );
         }
     }
     let start = if under { x0 } else { anchor - length };
-    let line_end = |naked: bool, touch: Option<usize>| if naked { touch.map_or(v.plot.w, |i| touch_x(v, p, i)) } else { slot_end };
+    let line_end = |naked: bool, touch: Option<usize>| {
+        if naked {
+            touch.map_or(v.plot.w, |i| touch_x(v, p, i))
+        } else {
+            slot_end
+        }
+    };
     let text = !s.vp_hide_text;
     if s.vp_poc {
         let y = (v.y)(profile.vp_poc);
         let right = line_end(s.vp_naked_poc, profile.naked.vp_poc).min(v.plot.w);
         f.hline(start, right, y, 1.0, c.vp_poc);
         if text {
-            f.text(right - 2.0, y - 2.0, "VPOC", c.vp_poc, Align::Right, Baseline::Bottom, t.font_px - 2.0, None, Some(v.plot));
+            f.text(
+                right - 2.0,
+                y - 2.0,
+                "VPOC",
+                c.vp_poc,
+                Align::Right,
+                Baseline::Bottom,
+                t.font_px - 2.0,
+                None,
+                Some(v.plot),
+            );
         }
     }
     if s.vp_va_rays || s.vp_naked_va {
-        for (name, level, touch) in [("VAH", profile.vp_vah, profile.naked.vp_vah), ("VAL", profile.vp_val, profile.naked.vp_val)] {
+        for (name, level, touch) in [
+            ("VAH", profile.vp_vah, profile.naked.vp_vah),
+            ("VAL", profile.vp_val, profile.naked.vp_val),
+        ] {
             let y = (v.y)(level);
             let right = line_end(s.vp_naked_va, touch).min(v.plot.w);
-            f.dashed_line(start.max(0.0), y, right, y, hair, c.vp_va.with_alpha(0xa0), 2.0, 2.0);
+            f.dashed_line(
+                start.max(0.0),
+                y,
+                right,
+                y,
+                hair,
+                c.vp_va.with_alpha(0xa0),
+                2.0,
+                2.0,
+            );
             if text {
-                f.text(right - 2.0, y - 2.0, name, c.vp_va, Align::Right, Baseline::Bottom, t.font_px - 2.0, None, Some(v.plot));
+                f.text(
+                    right - 2.0,
+                    y - 2.0,
+                    name,
+                    c.vp_va,
+                    Align::Right,
+                    Baseline::Bottom,
+                    t.font_px - 2.0,
+                    None,
+                    Some(v.plot),
+                );
             }
         }
     }
@@ -1582,7 +2140,12 @@ pub fn axis_label(period: Period, shown: i64) -> String {
     let c = civil(shown);
     match period {
         Period::Month => format!("{} {}", MONTHS[c.month0 as usize], c.year),
-        _ => format!("{} {:02}/{:02}", WEEKDAYS[weekday(shown) as usize], c.day, c.month0 + 1),
+        _ => format!(
+            "{} {:02}/{:02}",
+            WEEKDAYS[weekday(shown) as usize],
+            c.day,
+            c.month0 + 1
+        ),
     }
 }
 
@@ -1606,18 +2169,33 @@ pub struct Hover {
 pub fn hover(p: &Profiles, s: &Settings, k: usize, bar: Option<(usize, i64)>) -> Option<Hover> {
     let profile = p.list.get(k)?;
     let session = &profile.session;
-    let mut prices = vec![("POC", session.poc), ("VAH", session.vah), ("VAL", session.val), ("High", session.high), ("Low", session.low)];
+    let mut prices = vec![
+        ("POC", session.poc),
+        ("VAH", session.vah),
+        ("VAL", session.val),
+        ("High", session.high),
+        ("Low", session.low),
+    ];
     if let (true, Some((h, l))) = (s.ib, profile.ib) {
         prices.extend([("IB high", h), ("IB low", l)]);
     }
     if s.vp {
-        prices.extend([("Volume POC", profile.vp_poc), ("Volume VAH", profile.vp_vah), ("Volume VAL", profile.vp_val)]);
+        prices.extend([
+            ("Volume POC", profile.vp_poc),
+            ("Volume VAH", profile.vp_vah),
+            ("Volume VAL", profile.vp_val),
+        ]);
     }
-    let split_at = bar.filter(|(b, _)| profile.expanded && *b > profile.first && *b <= profile.last).map(|(_, time)| time);
+    let split_at = bar
+        .filter(|(b, _)| profile.expanded && *b > profile.first && *b <= profile.last)
+        .map(|(_, time)| time);
     Some(Hover {
         start: profile.start,
         end: profile.end,
-        prev: k.checked_sub(1).and_then(|j| p.list.get(j)).map(|q| q.start),
+        prev: k
+            .checked_sub(1)
+            .and_then(|j| p.list.get(j))
+            .map(|q| q.start),
         next: p.list.get(k + 1).map(|q| q.start),
         expanded: profile.expanded,
         merged: profile.merged,
@@ -1632,21 +2210,50 @@ mod tests {
     use tradoor_core::time::utc;
 
     fn bar(i: i64, low: f64, high: f64, volume: f64) -> Candle {
-        Candle { open_time: i * HOUR, open: low, high, low, close: high, volume, quote_volume: None, taker_buy: None }
+        Candle {
+            open_time: i * HOUR,
+            open: low,
+            high,
+            low,
+            close: high,
+            volume,
+            quote_volume: None,
+            taker_buy: None,
+        }
     }
 
     #[test]
     fn settings_are_read_over_the_defaults_and_nonsense_is_skipped() {
-        let s = Settings::parse("blockMode=heatmap;vaPct=68;ibCandles=3;vpOrigin=left;poorColor=#112233;bogus=9;vaPct=999;sessions=0800-1630#ff0000");
+        let s = Settings::parse(
+            "blockMode=heatmap;vaPct=68;ibCandles=3;vpOrigin=left;poorColor=#112233;bogus=9;vaPct=999;sessions=0800-1630#ff0000",
+        );
         assert_eq!(s.block_mode, BlockMode::HeatMap);
-        assert_eq!(s.va_pct, 68.0, "an out-of-range value leaves the last good one");
+        assert_eq!(
+            s.va_pct, 68.0,
+            "an out-of-range value leaves the last good one"
+        );
         assert_eq!(s.ib_candles, 3);
         assert!(!s.vp_right);
         assert_eq!(s.poor_color, Some(Color::hex(0x112233)));
-        assert_eq!(Settings::default().va_color, None, "the theme's, until set by hand");
-        assert_eq!(s.sessions, vec![Session { start: 480, end: 990, color: Color::hex(0xff0000) }]);
+        assert_eq!(
+            Settings::default().va_color,
+            None,
+            "the theme's, until set by hand"
+        );
+        assert_eq!(
+            s.sessions,
+            vec![Session {
+                start: 480,
+                end: 990,
+                color: Color::hex(0xff0000)
+            }]
+        );
         assert_eq!(Settings::parse(""), Settings::default());
-        assert_eq!(Settings::default().sessions.len(), 4, "four sessions to start from");
+        assert_eq!(
+            Settings::default().sessions.len(),
+            4,
+            "four sessions to start from"
+        );
     }
 
     #[test]
@@ -1654,19 +2261,47 @@ mod tests {
         // A column and a row that fall between pixels, at one and two device pixels a CSS one.
         for dpr in [1.0, 2.0] {
             let bars = day();
-            let s = Settings { row_ticks: 10, ..Settings::default() };
+            let s = Settings {
+                row_ticks: 10,
+                ..Settings::default()
+            };
             let p = build_day(&bars, &s, &Edits::default());
             let theme = Theme::default();
             let (col, pitch) = (7.3_f32, 5.37_f32);
             let edge = |b: f64| 3.7 + b as f32 * col;
             let y = |price: f64| (130.0 - price) as f32 * pitch;
-            let v = View { plot: Rect { x: 0.0, y: 0.0, w: 3000.0, h: 1000.0 }, column: col, char_width: 6.0, theme: &theme, edge_x: &edge, y: &y, bars: &bars, hovered: None, decimals: 1 };
+            let v = View {
+                plot: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 3000.0,
+                    h: 1000.0,
+                },
+                column: col,
+                char_width: 6.0,
+                theme: &theme,
+                edge_x: &edge,
+                y: &y,
+                bars: &bars,
+                hovered: None,
+                decimals: 1,
+            };
             let mut f = Frame::default();
             f.begin(3000.0, 1000.0, dpr, theme.background);
             paint(&mut f, &v, &p, &s);
             // Each block is two triangles, twelve numbers: its corners read off the first.
-            let blocks: Vec<(f32, f32, f32, f32)> = f.positions.chunks(12).filter(|q| q.len() == 12).map(|q| (q[0], q[1], q[2] - q[0], q[5] - q[1])).filter(|&(_, _, w, h)| w > 3.0 && w <= col && h > 2.0 && h <= pitch).collect();
-            assert!(blocks.len() > 30, "the day's blocks are drawn: {}", blocks.len());
+            let blocks: Vec<(f32, f32, f32, f32)> = f
+                .positions
+                .chunks(12)
+                .filter(|q| q.len() == 12)
+                .map(|q| (q[0], q[1], q[2] - q[0], q[5] - q[1]))
+                .filter(|&(_, _, w, h)| w > 3.0 && w <= col && h > 2.0 && h <= pitch)
+                .collect();
+            assert!(
+                blocks.len() > 30,
+                "the day's blocks are drawn: {}",
+                blocks.len()
+            );
             let mut gaps_x = Vec::new();
             let mut gaps_y = Vec::new();
             for &(x, y, w, h) in &blocks {
@@ -1680,7 +2315,13 @@ mod tests {
                 }
             }
             assert!(!gaps_x.is_empty() && !gaps_y.is_empty());
-            assert!(gaps_x.iter().chain(&gaps_y).all(|g| (g - gaps_x[0]).abs() < 1e-3), "one gap at dpr {dpr}: {gaps_x:?} {gaps_y:?}");
+            assert!(
+                gaps_x
+                    .iter()
+                    .chain(&gaps_y)
+                    .all(|g| (g - gaps_x[0]).abs() < 1e-3),
+                "one gap at dpr {dpr}: {gaps_x:?} {gaps_y:?}"
+            );
         }
     }
 
@@ -1703,28 +2344,69 @@ mod tests {
         let mut bars = day();
         // Two brackets at the very top: a poor high.
         bars.push(bar(21, 111.0, 112.0, 10.0));
-        let s = Settings { row_ticks: 10, ..Settings::default() };
+        let s = Settings {
+            row_ticks: 10,
+            ..Settings::default()
+        };
         let p = build_day(&bars, &s, &Edits::default());
         assert_eq!(p.row_size, 1.0, "ten ticks of 0.1");
         let profile = &p.list[0];
         let session = &profile.session;
-        assert!(session.val >= 104.0 && session.vah <= 107.0, "value area around the fat middle: {}–{}", session.val, session.vah);
+        assert!(
+            session.val >= 104.0 && session.vah <= 107.0,
+            "value area around the fat middle: {}–{}",
+            session.val,
+            session.vah
+        );
         assert!(profile.poor_high, "two brackets share the high");
         assert!(!profile.poor_low, "the low is one bracket's");
-        let prices = |(lo, hi): Band| (p.grid_low + lo as f64 * p.row_size, p.grid_low + hi as f64 * p.row_size);
-        assert_eq!(profile.singles.iter().copied().map(prices).collect::<Vec<_>>(), vec![(108.0, 110.0)], "the run up the middle, not the tail at the bottom");
-        assert_eq!(profile.ib, Some((106.0, 100.0)), "the first two brackets' range");
+        let prices = |(lo, hi): Band| {
+            (
+                p.grid_low + lo as f64 * p.row_size,
+                p.grid_low + hi as f64 * p.row_size,
+            )
+        };
+        assert_eq!(
+            profile
+                .singles
+                .iter()
+                .copied()
+                .map(prices)
+                .collect::<Vec<_>>(),
+            vec![(108.0, 110.0)],
+            "the run up the middle, not the tail at the bottom"
+        );
+        assert_eq!(
+            profile.ib,
+            Some((106.0, 100.0)),
+            "the first two brackets' range"
+        );
     }
 
     #[test]
     fn tails_are_two_or_more_single_prints_at_an_end() {
-        let s = Settings { row_ticks: 10, ..Settings::default() };
+        let s = Settings {
+            row_ticks: 10,
+            ..Settings::default()
+        };
         let p = build_day(&day(), &s, &Edits::default());
         let profile = &p.list[0];
-        let prices = |(lo, hi): Band| (p.grid_low + lo as f64 * p.row_size, p.grid_low + hi as f64 * p.row_size);
-        assert_eq!(profile.tails[1].map(prices), Some((108.0, 112.0)), "the thin run to the high");
+        let prices = |(lo, hi): Band| {
+            (
+                p.grid_low + lo as f64 * p.row_size,
+                p.grid_low + hi as f64 * p.row_size,
+            )
+        };
+        assert_eq!(
+            profile.tails[1].map(prices),
+            Some((108.0, 112.0)),
+            "the thin run to the high"
+        );
         assert_eq!(profile.tails[0], None, "one row at the low is no tail");
-        assert!(profile.singles.is_empty(), "a tail is not a single print up the middle");
+        assert!(
+            profile.singles.is_empty(),
+            "a tail is not a single print up the middle"
+        );
     }
 
     #[test]
@@ -1732,9 +2414,18 @@ mod tests {
         let s = Settings::parse("ibTargets=0;tailLabels=0;spLabels=0;pocTag=0");
         assert!(!s.ib_targets && !s.tails && !s.sp_labels && !s.poc_tag);
         let d = Settings::default();
-        assert!(!d.ib && !d.tails && !d.poc_tag && !d.singles && !d.poor, "a clean profile to start with");
-        assert!(d.ib_targets && d.sp_labels, "named once their levels are turned on");
-        let on = Settings { row_ticks: 10, ..Settings::parse("ib=1;tailLabels=1;pocTag=1;singlePrints=1;poor=1") };
+        assert!(
+            !d.ib && !d.tails && !d.poc_tag && !d.singles && !d.poor,
+            "a clean profile to start with"
+        );
+        assert!(
+            d.ib_targets && d.sp_labels,
+            "named once their levels are turned on"
+        );
+        let on = Settings {
+            row_ticks: 10,
+            ..Settings::parse("ib=1;tailLabels=1;pocTag=1;singlePrints=1;poor=1")
+        };
 
         let mut bars = day();
         bars.push(bar(21, 111.0, 112.0, 10.0));
@@ -1742,12 +2433,36 @@ mod tests {
         let theme = Theme::default();
         let edge = |b: f64| b as f32 * 40.0;
         let y = |price: f64| (130.0 - price) as f32 * 20.0;
-        let v = View { plot: Rect { x: 0.0, y: 0.0, w: 3000.0, h: 1000.0 }, column: 40.0, char_width: 6.0, theme: &theme, edge_x: &edge, y: &y, bars: &bars, hovered: None, decimals: 1 };
+        let v = View {
+            plot: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 3000.0,
+                h: 1000.0,
+            },
+            column: 40.0,
+            char_width: 6.0,
+            theme: &theme,
+            edge_x: &edge,
+            y: &y,
+            bars: &bars,
+            hovered: None,
+            decimals: 1,
+        };
         let mut f = Frame::default();
         f.begin(3000.0, 1000.0, 1.0, theme.background);
         paint(&mut f, &v, &p, &on);
         let texts: Vec<&str> = f.texts.iter().map(|t| t.text.as_str()).collect();
-        for want in ["IBH 106.0", "IBL 100.0", "IB 1.5x 109.0", "IB 2x 112.0", "IB 2x 94.0", "SP 108.0–111.0 (3)", "TPOC", "poor high"] {
+        for want in [
+            "IBH 106.0",
+            "IBL 100.0",
+            "IB 1.5x 109.0",
+            "IB 2x 112.0",
+            "IB 2x 94.0",
+            "SP 108.0–111.0 (3)",
+            "TPOC",
+            "poor high",
+        ] {
             assert!(texts.contains(&want), "{want} in {texts:?}");
         }
     }
@@ -1756,27 +2471,63 @@ mod tests {
     fn header_stats_read_shape_rotation_open_and_the_eighty_percent_rule() {
         let mut bars = day();
         // Opens above yesterday's value area, closes back in it for two hours, then trades to its low.
-        bars.extend([bar(24, 109.0, 110.0, 10.0), bar(25, 105.0, 106.0, 10.0), bar(26, 105.0, 106.0, 10.0), bar(27, 103.0, 106.0, 10.0)]);
-        let s = Settings { row_ticks: 10, ..Settings::default() };
+        bars.extend([
+            bar(24, 109.0, 110.0, 10.0),
+            bar(25, 105.0, 106.0, 10.0),
+            bar(26, 105.0, 106.0, 10.0),
+            bar(27, 103.0, 106.0, 10.0),
+        ]);
+        let s = Settings {
+            row_ticks: 10,
+            ..Settings::default()
+        };
         let p = build_day(&bars, &s, &Edits::default());
         let (first, next) = (&p.list[0], &p.list[1]);
-        assert!(first.session.val > 103.0 && first.session.vah < 109.0, "{} {}", first.session.val, first.session.vah);
-        assert_eq!((first.open_vs, first.eighty), (None, 0), "nothing before the first");
+        assert!(
+            first.session.val > 103.0 && first.session.vah < 109.0,
+            "{} {}",
+            first.session.val,
+            first.session.vah
+        );
+        assert_eq!(
+            (first.open_vs, first.eighty),
+            (None, 0),
+            "nothing before the first"
+        );
         assert_eq!(next.open_vs, Some(1), "opened above");
         assert_eq!(next.eighty, 2, "armed, then on to the far side");
         assert_eq!(next.rotation, -3, "highs -1 0 0, lows -1 0 -1");
 
         let mut armed = day();
-        armed.extend([bar(24, 109.0, 110.0, 10.0), bar(25, 105.0, 106.0, 10.0), bar(26, 105.0, 106.0, 10.0)]);
-        assert_eq!(build_day(&armed, &s, &Edits::default()).list[1].eighty, 1, "armed, not reached");
+        armed.extend([
+            bar(24, 109.0, 110.0, 10.0),
+            bar(25, 105.0, 106.0, 10.0),
+            bar(26, 105.0, 106.0, 10.0),
+        ]);
+        assert_eq!(
+            build_day(&armed, &s, &Edits::default()).list[1].eighty,
+            1,
+            "armed, not reached"
+        );
         let mut once = day();
-        once.extend([bar(24, 109.0, 110.0, 10.0), bar(25, 105.0, 106.0, 10.0), bar(26, 103.0, 110.0, 10.0)]);
-        assert_eq!(build_day(&once, &s, &Edits::default()).list[1].eighty, 0, "an hour back inside comes first");
+        once.extend([
+            bar(24, 109.0, 110.0, 10.0),
+            bar(25, 105.0, 106.0, 10.0),
+            bar(26, 103.0, 110.0, 10.0),
+        ]);
+        assert_eq!(
+            build_day(&once, &s, &Edits::default()).list[1].eighty,
+            0,
+            "an hour back inside comes first"
+        );
     }
 
     #[test]
     fn shapes_from_where_the_brackets_sit() {
-        let s = Settings { row_ticks: 10, ..Settings::default() };
+        let s = Settings {
+            row_ticks: 10,
+            ..Settings::default()
+        };
         let shape = |bars: Vec<Candle>| build_day(&bars, &s, &Edits::default()).list[0].shape;
         // Most of the brackets high in the range.
         let mut p = vec![bar(0, 100.0, 110.0, 1.0)];
@@ -1798,96 +2549,313 @@ mod tests {
     #[test]
     fn header_stats_are_drawn_over_the_profile_when_on() {
         let mut bars = day();
-        bars.extend([bar(24, 109.0, 110.0, 10.0), bar(25, 105.0, 106.0, 10.0), bar(26, 105.0, 106.0, 10.0), bar(27, 103.0, 106.0, 10.0)]);
+        bars.extend([
+            bar(24, 109.0, 110.0, 10.0),
+            bar(25, 105.0, 106.0, 10.0),
+            bar(26, 105.0, 106.0, 10.0),
+            bar(27, 103.0, 106.0, 10.0),
+        ]);
         let texts = |raw: &str| {
-            let s = Settings { row_ticks: 10, ..Settings::parse(raw) };
+            let s = Settings {
+                row_ticks: 10,
+                ..Settings::parse(raw)
+            };
             let p = build_day(&bars, &s, &Edits::default());
             let theme = Theme::default();
             let edge = |b: f64| b as f32 * 40.0;
             let y = |price: f64| (130.0 - price) as f32 * 20.0;
-            let v = View { plot: Rect { x: 0.0, y: 0.0, w: 3000.0, h: 1000.0 }, column: 40.0, char_width: 6.0, theme: &theme, edge_x: &edge, y: &y, bars: &bars, hovered: None, decimals: 1 };
+            let v = View {
+                plot: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 3000.0,
+                    h: 1000.0,
+                },
+                column: 40.0,
+                char_width: 6.0,
+                theme: &theme,
+                edge_x: &edge,
+                y: &y,
+                bars: &bars,
+                hovered: None,
+                decimals: 1,
+            };
             let mut f = Frame::default();
             f.begin(3000.0, 1000.0, 1.0, theme.background);
             paint(&mut f, &v, &p, &s);
-            f.texts.iter().map(|t| t.text.clone()).collect::<Vec<String>>()
+            f.texts
+                .iter()
+                .map(|t| t.text.clone())
+                .collect::<Vec<String>>()
         };
         let on = texts("stats=1");
         for want in ["R/F -3 · Range 7.0", "Open above pVA"] {
             assert!(on.iter().any(|t| t == want), "{want} in {on:?}");
         }
-        assert!(on.iter().any(|t| t.starts_with("80% ↓ pVAL ") && t.ends_with('✓')), "{on:?}");
+        assert!(
+            on.iter()
+                .any(|t| t.starts_with("80% ↓ pVAL ") && t.ends_with('✓')),
+            "{on:?}"
+        );
         assert!(on.iter().any(|t| t.ends_with(" shape")), "{on:?}");
-        assert!(!texts("").iter().any(|t| t.contains("pVA") || t.contains("R/F")), "off by default");
-        assert!(!texts("stats=1;statOpen=0").iter().any(|t| t.contains("pVA")), "each line on its own");
+        assert!(
+            !texts("")
+                .iter()
+                .any(|t| t.contains("pVA") || t.contains("R/F")),
+            "off by default"
+        );
+        assert!(
+            !texts("stats=1;statOpen=0")
+                .iter()
+                .any(|t| t.contains("pVA")),
+            "each line on its own"
+        );
     }
 
     #[test]
     fn day_types_from_the_initial_balance_and_how_far_past_it() {
-        let s = Settings { row_ticks: 10, ..Settings::default() };
+        let s = Settings {
+            row_ticks: 10,
+            ..Settings::default()
+        };
         // Bars of one day, `(low, high)` an hour each, closing at their high.
-        let day = |d: i64, spans: &[(f64, f64)]| -> Vec<Candle> { spans.iter().enumerate().map(|(i, &(lo, hi))| bar(d * 24 + i as i64, lo, hi, 1.0)).collect() };
-        let kind = |bars: Vec<Candle>| build_day(&bars, &s, &Edits::default()).list.last().unwrap().day;
-        assert_eq!(kind(day(0, &[(100.0, 110.0), (100.0, 110.0), (102.0, 108.0), (102.0, 108.0)])), Some(("Normal", 0)), "never left its initial balance");
-        assert_eq!(kind(day(0, &[(100.0, 102.0), (100.0, 102.0), (101.0, 104.0), (103.0, 106.0), (105.0, 108.0), (107.0, 110.0)])), Some(("Trend", 1)), "five IBs high, closed at the top");
-        assert_eq!(kind(day(0, &[(100.0, 106.0), (100.0, 106.0), (104.0, 108.0)])), Some(("Normal Variation", 1)));
-        assert_eq!(kind(day(0, &[(100.0, 104.0), (100.0, 104.0), (103.0, 106.0), (98.0, 102.0)])), Some(("Neutral Center", 0)), "both ways, closed mid-range");
-        assert_eq!(kind(day(0, &[(100.0, 104.0), (100.0, 104.0), (98.0, 101.0), (101.0, 108.0)])), Some(("Neutral Extreme", 1)), "both ways, closed at the high");
-        let dd = day(0, &[(100.0, 105.0), (100.0, 105.0), (101.0, 104.0), (105.5, 107.5), (108.0, 110.0), (108.0, 110.0), (108.0, 110.0)]);
-        assert_eq!(kind(dd), Some(("Double Distribution", 1)), "two distributions, single prints between");
+        let day = |d: i64, spans: &[(f64, f64)]| -> Vec<Candle> {
+            spans
+                .iter()
+                .enumerate()
+                .map(|(i, &(lo, hi))| bar(d * 24 + i as i64, lo, hi, 1.0))
+                .collect()
+        };
+        let kind = |bars: Vec<Candle>| {
+            build_day(&bars, &s, &Edits::default())
+                .list
+                .last()
+                .unwrap()
+                .day
+        };
+        assert_eq!(
+            kind(day(
+                0,
+                &[
+                    (100.0, 110.0),
+                    (100.0, 110.0),
+                    (102.0, 108.0),
+                    (102.0, 108.0)
+                ]
+            )),
+            Some(("Normal", 0)),
+            "never left its initial balance"
+        );
+        assert_eq!(
+            kind(day(
+                0,
+                &[
+                    (100.0, 102.0),
+                    (100.0, 102.0),
+                    (101.0, 104.0),
+                    (103.0, 106.0),
+                    (105.0, 108.0),
+                    (107.0, 110.0)
+                ]
+            )),
+            Some(("Trend", 1)),
+            "five IBs high, closed at the top"
+        );
+        assert_eq!(
+            kind(day(0, &[(100.0, 106.0), (100.0, 106.0), (104.0, 108.0)])),
+            Some(("Normal Variation", 1))
+        );
+        assert_eq!(
+            kind(day(
+                0,
+                &[
+                    (100.0, 104.0),
+                    (100.0, 104.0),
+                    (103.0, 106.0),
+                    (98.0, 102.0)
+                ]
+            )),
+            Some(("Neutral Center", 0)),
+            "both ways, closed mid-range"
+        );
+        assert_eq!(
+            kind(day(
+                0,
+                &[
+                    (100.0, 104.0),
+                    (100.0, 104.0),
+                    (98.0, 101.0),
+                    (101.0, 108.0)
+                ]
+            )),
+            Some(("Neutral Extreme", 1)),
+            "both ways, closed at the high"
+        );
+        let dd = day(
+            0,
+            &[
+                (100.0, 105.0),
+                (100.0, 105.0),
+                (101.0, 104.0),
+                (105.5, 107.5),
+                (108.0, 110.0),
+                (108.0, 110.0),
+                (108.0, 110.0),
+            ],
+        );
+        assert_eq!(
+            kind(dd),
+            Some(("Double Distribution", 1)),
+            "two distributions, single prints between"
+        );
         // Three days of ten-wide initial balances, then one of two that stays inside it.
-        let mut quiet: Vec<Candle> = (0..3).flat_map(|d| day(d, &[(100.0, 110.0), (100.0, 110.0), (102.0, 108.0)])).collect();
+        let mut quiet: Vec<Candle> = (0..3)
+            .flat_map(|d| day(d, &[(100.0, 110.0), (100.0, 110.0), (102.0, 108.0)]))
+            .collect();
         quiet.extend(day(3, &[(104.0, 106.0), (104.0, 106.0), (104.5, 105.5)]));
-        assert_eq!(kind(quiet), Some(("Non-trend", 0)), "narrow against the usual");
-        let weekly = build(&day(0, &[(100.0, 102.0), (100.0, 102.0), (102.0, 110.0)]), Period::Week, 0.1, &[], &s, &Edits::default()).unwrap();
-        assert_eq!(weekly.list[0].day, None, "a day's type is a daily profile's alone");
+        assert_eq!(
+            kind(quiet),
+            Some(("Non-trend", 0)),
+            "narrow against the usual"
+        );
+        let weekly = build(
+            &day(0, &[(100.0, 102.0), (100.0, 102.0), (102.0, 110.0)]),
+            Period::Week,
+            0.1,
+            &[],
+            &s,
+            &Edits::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            weekly.list[0].day, None,
+            "a day's type is a daily profile's alone"
+        );
     }
 
     #[test]
     fn the_day_type_is_drawn_over_the_day_and_says_while_it_develops() {
         let texts = |bars: &[Candle]| {
-            let s = Settings { row_ticks: 10, day_type: true, ..Settings::default() };
+            let s = Settings {
+                row_ticks: 10,
+                day_type: true,
+                ..Settings::default()
+            };
             let p = build_day(bars, &s, &Edits::default());
             let theme = Theme::default();
             let edge = |b: f64| b as f32 * 40.0;
             let y = |price: f64| (130.0 - price) as f32 * 20.0;
-            let v = View { plot: Rect { x: 0.0, y: 0.0, w: 3000.0, h: 1000.0 }, column: 40.0, char_width: 6.0, theme: &theme, edge_x: &edge, y: &y, bars, hovered: None, decimals: 1 };
+            let v = View {
+                plot: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 3000.0,
+                    h: 1000.0,
+                },
+                column: 40.0,
+                char_width: 6.0,
+                theme: &theme,
+                edge_x: &edge,
+                y: &y,
+                bars,
+                hovered: None,
+                decimals: 1,
+            };
             let mut f = Frame::default();
             f.begin(3000.0, 1000.0, 1.0, theme.background);
             paint(&mut f, &v, &p, &s);
-            f.texts.iter().map(|t| t.text.clone()).collect::<Vec<String>>()
+            f.texts
+                .iter()
+                .map(|t| t.text.clone())
+                .collect::<Vec<String>>()
         };
-        let trend: Vec<Candle> = [(100.0, 102.0), (100.0, 102.0), (101.0, 106.0), (105.0, 110.0)].iter().enumerate().map(|(i, &(lo, hi))| bar(i as i64, lo, hi, 1.0)).collect();
-        assert!(texts(&trend).iter().any(|t| t == "Trend  ↑ (developing)"), "{:?}", texts(&trend));
+        let trend: Vec<Candle> = [
+            (100.0, 102.0),
+            (100.0, 102.0),
+            (101.0, 106.0),
+            (105.0, 110.0),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, &(lo, hi))| bar(i as i64, lo, hi, 1.0))
+        .collect();
+        assert!(
+            texts(&trend).iter().any(|t| t == "Trend  ↑ (developing)"),
+            "{:?}",
+            texts(&trend)
+        );
         assert!(texts(&trend[..2]).iter().any(|t| t == "IB forming"));
         let mut done = trend.clone();
         done.push(bar(23, 109.0, 110.0, 1.0));
         done.push(bar(24, 109.0, 110.0, 1.0));
-        assert!(texts(&done).iter().any(|t| t == "Trend  ↑"), "a day over is no longer developing: {:?}", texts(&done));
+        assert!(
+            texts(&done).iter().any(|t| t == "Trend  ↑"),
+            "a day over is no longer developing: {:?}",
+            texts(&done)
+        );
     }
 
     #[test]
     fn no_label_is_cut_at_the_left_edge() {
         let mut bars = day();
         bars.push(bar(21, 111.0, 112.0, 10.0));
-        let s = Settings { row_ticks: 10, stats: true, day_type: true, session_header: true, ib: true, poor: true, ..Settings::default() };
+        let s = Settings {
+            row_ticks: 10,
+            stats: true,
+            day_type: true,
+            session_header: true,
+            ib: true,
+            poor: true,
+            ..Settings::default()
+        };
         let p = build_day(&bars, &s, &Edits::default());
         let theme = Theme::default();
         let y = |price: f64| (130.0 - price) as f32 * 20.0;
         let drawn = |shift: f32| {
             let edge = move |b: f64| b as f32 * 40.0 - shift;
-            let v = View { plot: Rect { x: 0.0, y: 0.0, w: 3000.0, h: 1000.0 }, column: 40.0, char_width: 6.0, theme: &theme, edge_x: &edge, y: &y, bars: &bars, hovered: None, decimals: 1 };
+            let v = View {
+                plot: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 3000.0,
+                    h: 1000.0,
+                },
+                column: 40.0,
+                char_width: 6.0,
+                theme: &theme,
+                edge_x: &edge,
+                y: &y,
+                bars: &bars,
+                hovered: None,
+                decimals: 1,
+            };
             let mut f = Frame::default();
             f.begin(3000.0, 1000.0, 1.0, theme.background);
             paint(&mut f, &v, &p, &s);
-            f.texts.iter().map(|t| (t.text.clone(), t.x)).collect::<Vec<(String, f32)>>()
+            f.texts
+                .iter()
+                .map(|t| (t.text.clone(), t.x))
+                .collect::<Vec<(String, f32)>>()
         };
-        assert!(drawn(0.0).iter().any(|(t, _)| t.starts_with("IBH")), "{:?}", drawn(0.0));
+        assert!(
+            drawn(0.0).iter().any(|(t, _)| t.starts_with("IBH")),
+            "{:?}",
+            drawn(0.0)
+        );
         // The profile slid off the left bit by bit: no label ever starts left of the plot.
         let glyph = 6.0 * (theme.font_px - 2.0) / theme.font_px;
         for shift in (0..1200).step_by(10) {
             for (t, x) in drawn(shift as f32) {
-                let right_aligned = t.starts_with("IB") || t == "poor high" || t == "VAH" || t == "VAL" || t == "POC";
-                let left = if right_aligned { x - t.len() as f32 * glyph } else { x };
+                let right_aligned = t.starts_with("IB")
+                    || t == "poor high"
+                    || t == "VAH"
+                    || t == "VAL"
+                    || t == "POC";
+                let left = if right_aligned {
+                    x - t.len() as f32 * glyph
+                } else {
+                    x
+                };
                 assert!(left >= -1.0, "{t} starts at {left}, slid {shift}");
             }
         }
@@ -1899,9 +2867,16 @@ mod tests {
         bars.push(bar(21, 111.0, 112.0, 10.0));
         // The next day trades into the run's top row only.
         bars.push(bar(24, 110.5, 115.0, 10.0));
-        let s = Settings { row_ticks: 10, ..Settings::default() };
+        let s = Settings {
+            row_ticks: 10,
+            ..Settings::default()
+        };
         let p = build_day(&bars, &s, &Edits::default());
-        assert_eq!(p.list[0].naked.singles, vec![None, None, Some(22)], "the rows below it carry on");
+        assert_eq!(
+            p.list[0].naked.singles,
+            vec![None, None, Some(22)],
+            "the rows below it carry on"
+        );
     }
 
     #[test]
@@ -1910,14 +2885,36 @@ mod tests {
         for i in 24..30 {
             bars.push(bar(i, 109.0, 115.0, 5.0));
         }
-        let s = Settings { row_ticks: 10, ..Settings::default() };
+        let s = Settings {
+            row_ticks: 10,
+            ..Settings::default()
+        };
         let p = build_day(&bars, &s, &Edits::default());
         let next = &p.list[1];
         let theme = Theme::default();
         let edge = |b: f64| b as f32 * 10.0;
         let y = |_: f64| 0.0;
-        let v = View { plot: Rect { x: 0.0, y: 0.0, w: 1000.0, h: 500.0 }, column: 10.0, char_width: 6.0, theme: &theme, edge_x: &edge, y: &y, bars: &bars, hovered: None, decimals: 1 };
-        assert_eq!(touch_x(&v, &p, next.first + 3), edge(next.first as f64), "where its blocks start, not partway into them");
+        let v = View {
+            plot: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1000.0,
+                h: 500.0,
+            },
+            column: 10.0,
+            char_width: 6.0,
+            theme: &theme,
+            edge_x: &edge,
+            y: &y,
+            bars: &bars,
+            hovered: None,
+            decimals: 1,
+        };
+        assert_eq!(
+            touch_x(&v, &p, next.first + 3),
+            edge(next.first as f64),
+            "where its blocks start, not partway into them"
+        );
     }
 
     #[test]
@@ -1926,14 +2923,36 @@ mod tests {
         for i in 24..30 {
             bars.push(bar(i, 110.0, 115.0, 5.0));
         }
-        let s = Settings { row_ticks: 10, spacing: 3, ..Settings::default() };
+        let s = Settings {
+            row_ticks: 10,
+            spacing: 3,
+            ..Settings::default()
+        };
         let p = build_day(&bars, &s, &Edits::default());
         assert_eq!(p.list.len(), 2);
         let (a, b) = (&p.list[0], &p.list[1]);
-        assert_eq!(a.columns, (a.widest + 3) as f64, "its widest row and the space after it");
-        assert_eq!(p.warp, vec![(0.0, 0.0), (21.0, a.columns), (27.0, a.columns + b.columns)]);
-        let expanded = build_day(&bars, &s, &Edits { expanded: vec![0], ..Edits::default() });
-        assert_eq!(expanded.list[0].columns, 21.0 + 3.0, "expanded, a column a bracket");
+        assert_eq!(
+            a.columns,
+            (a.widest + 3) as f64,
+            "its widest row and the space after it"
+        );
+        assert_eq!(
+            p.warp,
+            vec![(0.0, 0.0), (21.0, a.columns), (27.0, a.columns + b.columns)]
+        );
+        let expanded = build_day(
+            &bars,
+            &s,
+            &Edits {
+                expanded: vec![0],
+                ..Edits::default()
+            },
+        );
+        assert_eq!(
+            expanded.list[0].columns,
+            21.0 + 3.0,
+            "expanded, a column a bracket"
+        );
     }
 
     #[test]
@@ -1944,9 +2963,23 @@ mod tests {
             bars.push(bar(i, 110.0, 115.0, 5.0));
         }
         bars.push(bar(30, 104.5, 111.0, 5.0));
-        let p = build_day(&bars, &Settings { row_ticks: 10, ..Settings::default() }, &Edits::default());
-        assert_eq!(p.list[0].naked.poc, Some(bars.len() - 1), "the POC is naked until the last bar reaches it");
-        assert_eq!(p.list[1].naked.poc, None, "today's POC has nothing after it yet");
+        let p = build_day(
+            &bars,
+            &Settings {
+                row_ticks: 10,
+                ..Settings::default()
+            },
+            &Edits::default(),
+        );
+        assert_eq!(
+            p.list[0].naked.poc,
+            Some(bars.len() - 1),
+            "the POC is naked until the last bar reaches it"
+        );
+        assert_eq!(
+            p.list[1].naked.poc, None,
+            "today's POC has nothing after it yet"
+        );
     }
 
     #[test]
@@ -1955,13 +2988,37 @@ mod tests {
         for i in 24..30 {
             bars.push(bar(i, 110.0, 115.0, 5.0));
         }
-        let s = Settings { row_ticks: 10, ..Settings::default() };
-        let merged = build_day(&bars, &s, &Edits { merged: vec![DAY], ..Edits::default() });
+        let s = Settings {
+            row_ticks: 10,
+            ..Settings::default()
+        };
+        let merged = build_day(
+            &bars,
+            &s,
+            &Edits {
+                merged: vec![DAY],
+                ..Edits::default()
+            },
+        );
         assert_eq!(merged.list.len(), 1, "the second day joined to the first");
         assert!(merged.list[0].merged && merged.list[0].session.periods.len() == bars.len());
-        let split = build_day(&bars, &s, &Edits { splits: vec![10 * HOUR], ..Edits::default() });
+        let split = build_day(
+            &bars,
+            &s,
+            &Edits {
+                splits: vec![10 * HOUR],
+                ..Edits::default()
+            },
+        );
         assert_eq!(split.list.len(), 3);
-        assert_eq!((split.list[0].start, split.list[1].start, split.list[1].session.periods.len()), (0, 10 * HOUR, 11));
+        assert_eq!(
+            (
+                split.list[0].start,
+                split.list[1].start,
+                split.list[1].session.periods.len()
+            ),
+            (0, 10 * HOUR, 11)
+        );
     }
 
     #[test]
@@ -1977,24 +3034,74 @@ mod tests {
         assert_eq!(new_york(summer), (810, 1200));
         assert_eq!((london(gap), new_york(gap).0), ((480, 990), 810));
         let day = windows(Period::Intraday, &[], winter, winter);
-        let names: Vec<_> = day.iter().filter(|w| w.start >= winter).map(|w| (w.name, (w.start - winter) / MINUTE, (w.end - winter) / MINUTE)).collect();
-        assert_eq!(names, vec![("Asia", 0, 480), ("London", 480, 870), ("New York", 870, 1440)]);
+        let names: Vec<_> = day
+            .iter()
+            .filter(|w| w.start >= winter)
+            .map(|w| {
+                (
+                    w.name,
+                    (w.start - winter) / MINUTE,
+                    (w.end - winter) / MINUTE,
+                )
+            })
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("Asia", 0, 480),
+                ("London", 480, 870),
+                ("New York", 870, 1440)
+            ]
+        );
     }
 
     #[test]
     fn custom_sessions_run_past_midnight_and_bars_outside_any_belong_to_none() {
-        let s = Settings { row_ticks: 10, sessions: Session::parse_list("2200-0200#ffffff"), ..Settings::default() };
-        let bars: Vec<Candle> = (0..48).map(|i| bar(i, 100.0 + (i % 5) as f64, 102.0 + (i % 5) as f64, 1.0)).collect();
+        let s = Settings {
+            row_ticks: 10,
+            sessions: Session::parse_list("2200-0200#ffffff"),
+            ..Settings::default()
+        };
+        let bars: Vec<Candle> = (0..48)
+            .map(|i| bar(i, 100.0 + (i % 5) as f64, 102.0 + (i % 5) as f64, 1.0))
+            .collect();
         let p = build(&bars, Period::Custom, 0.1, &[], &s, &Edits::default()).unwrap();
         let spans: Vec<_> = p.list.iter().map(|q| (q.first, q.last)).collect();
-        assert_eq!(spans, vec![(0, 1), (22, 25), (46, 47)], "22:00 to 02:00, the day before's into this one");
+        assert_eq!(
+            spans,
+            vec![(0, 1), (22, 25), (46, 47)],
+            "22:00 to 02:00, the day before's into this one"
+        );
     }
 
     #[test]
     fn the_tick_is_read_off_the_prices() {
-        let bars: Vec<Candle> = (0..50).map(|i| Candle { open_time: i, open: 100.0 + i as f64 * 0.1, high: 101.5, low: 99.3, close: 100.2, volume: 1.0, quote_volume: None, taker_buy: None }).collect();
-        assert!((infer_tick(&bars, 2) - 0.1).abs() < 1e-12, "two decimals shown, a tenth traded");
-        let halves: Vec<Candle> = bars.iter().map(|b| Candle { open: 100.5, high: 101.5, low: 99.0, close: 100.0, ..*b }).collect();
+        let bars: Vec<Candle> = (0..50)
+            .map(|i| Candle {
+                open_time: i,
+                open: 100.0 + i as f64 * 0.1,
+                high: 101.5,
+                low: 99.3,
+                close: 100.2,
+                volume: 1.0,
+                quote_volume: None,
+                taker_buy: None,
+            })
+            .collect();
+        assert!(
+            (infer_tick(&bars, 2) - 0.1).abs() < 1e-12,
+            "two decimals shown, a tenth traded"
+        );
+        let halves: Vec<Candle> = bars
+            .iter()
+            .map(|b| Candle {
+                open: 100.5,
+                high: 101.5,
+                low: 99.0,
+                close: 100.0,
+                ..*b
+            })
+            .collect();
         assert!((infer_tick(&halves, 2) - 0.5).abs() < 1e-12);
     }
 
@@ -2009,11 +3116,25 @@ mod tests {
     #[test]
     fn volume_profiles_split_buying_from_selling_when_the_footprint_has_every_bracket() {
         let bars: Vec<Candle> = (0..4).map(|i| bar(i, 100.0, 101.9, 10.0)).collect();
-        let flow: Vec<footprint::Bar> = bars.iter().map(|b| footprint::Bar { time: b.open_time, levels: vec![(100.0, 3.0, 1.0), (101.0, 1.0, 5.0)], ..footprint::Bar::default() }).collect();
-        let s = Settings { row_ticks: 10, vp: true, ..Settings::default() };
+        let flow: Vec<footprint::Bar> = bars
+            .iter()
+            .map(|b| footprint::Bar {
+                time: b.open_time,
+                levels: vec![(100.0, 3.0, 1.0), (101.0, 1.0, 5.0)],
+                ..footprint::Bar::default()
+            })
+            .collect();
+        let s = Settings {
+            row_ticks: 10,
+            vp: true,
+            ..Settings::default()
+        };
         let p = build(&bars, Period::Day, 0.1, &flow, &s, &Edits::default()).unwrap();
         assert_eq!(p.list[0].flow, Some(vec![(12.0, 4.0), (4.0, 20.0)]));
-        assert!((p.list[0].vp_poc - 101.5).abs() < 1e-9, "most traded at 101");
+        assert!(
+            (p.list[0].vp_poc - 101.5).abs() < 1e-9,
+            "most traded at 101"
+        );
         let partial = build(&bars, Period::Day, 0.1, &flow[1..], &s, &Edits::default()).unwrap();
         assert_eq!(partial.list[0].flow, None, "one bracket missing: no flow");
     }

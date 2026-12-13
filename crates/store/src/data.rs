@@ -6,18 +6,25 @@ use std::time::SystemTime;
 
 use tradoor_codec::manifest::{Manifest, PartitionInfo};
 use tradoor_codec::partition::gunzip;
-use tradoor_codec::{summarize, Period, TickCandles};
+use tradoor_codec::{Period, TickCandles, summarize};
 use tradoor_core::Interval;
 use tradoor_venues::MarketRef;
 
-use crate::{now_ms, sha256_hex, StoreError};
+use crate::{StoreError, now_ms, sha256_hex};
 
 /// The bases history is kept at. Every chart timeframe folds from one of them.
 /// Stored lengths. Minutes, hours and days for every market; five and fifteen
 /// minutes and four hours too where the exchange keeps few bars of each
 /// (Hyperliquid), so a chart at those lengths still reaches as far back as the
 /// exchange served them.
-pub const BASES: [Interval; 6] = [Interval::M1, Interval::M5, Interval::M15, Interval::H1, Interval::H4, Interval::D1];
+pub const BASES: [Interval; 6] = [
+    Interval::M1,
+    Interval::M5,
+    Interval::M15,
+    Interval::H1,
+    Interval::H4,
+    Interval::D1,
+];
 
 #[derive(Clone, Debug)]
 pub struct DataDir {
@@ -26,7 +33,9 @@ pub struct DataDir {
 
 impl DataDir {
     pub fn new(root: impl AsRef<Path>) -> Self {
-        Self { root: root.as_ref().to_path_buf() }
+        Self {
+            root: root.as_ref().to_path_buf(),
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -38,7 +47,9 @@ impl DataDir {
     }
 
     pub fn path(&self, market: &MarketRef, base: Interval, period: Period) -> PathBuf {
-        self.market_dir(market).join(base.as_str()).join(format!("{}.tdc.gz", period.name()))
+        self.market_dir(market)
+            .join(base.as_str())
+            .join(format!("{}.tdc.gz", period.name()))
     }
 
     pub fn manifest_path(&self, market: &MarketRef) -> PathBuf {
@@ -49,13 +60,27 @@ impl DataDir {
         self.path(market, base, period).is_file()
     }
 
-    pub fn modified(&self, market: &MarketRef, base: Interval, period: Period) -> Option<SystemTime> {
-        fs::metadata(self.path(market, base, period)).ok()?.modified().ok()
+    pub fn modified(
+        &self,
+        market: &MarketRef,
+        base: Interval,
+        period: Period,
+    ) -> Option<SystemTime> {
+        fs::metadata(self.path(market, base, period))
+            .ok()?
+            .modified()
+            .ok()
     }
 
     /// Written to a temporary name and renamed into place, so a reader never sees
     /// half a file and a crash never leaves one behind under the real name.
-    pub fn write(&self, market: &MarketRef, base: Interval, period: Period, ticks: &TickCandles) -> Result<(), StoreError> {
+    pub fn write(
+        &self,
+        market: &MarketRef,
+        base: Interval,
+        period: Period,
+        ticks: &TickCandles,
+    ) -> Result<(), StoreError> {
         let path = self.path(market, base, period);
         fs::create_dir_all(path.parent().expect("partition paths have a parent"))?;
         let tmp = path.with_extension("gz.tmp");
@@ -64,7 +89,12 @@ impl DataDir {
         Ok(())
     }
 
-    pub fn read(&self, market: &MarketRef, base: Interval, period: Period) -> Result<Option<TickCandles>, StoreError> {
+    pub fn read(
+        &self,
+        market: &MarketRef,
+        base: Interval,
+        period: Period,
+    ) -> Result<Option<TickCandles>, StoreError> {
         match fs::read(self.path(market, base, period)) {
             Ok(bytes) => Ok(Some(TickCandles::decode_gz(&bytes)?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -72,7 +102,12 @@ impl DataDir {
         }
     }
 
-    pub fn remove(&self, market: &MarketRef, base: Interval, period: Period) -> Result<(), StoreError> {
+    pub fn remove(
+        &self,
+        market: &MarketRef,
+        base: Interval,
+        period: Period,
+    ) -> Result<(), StoreError> {
         match fs::remove_file(self.path(market, base, period)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
@@ -89,7 +124,12 @@ impl DataDir {
         };
         let mut out: Vec<Period> = entries
             .filter_map(Result::ok)
-            .filter_map(|e| e.file_name().to_str()?.strip_suffix(".tdc.gz").and_then(Period::parse))
+            .filter_map(|e| {
+                e.file_name()
+                    .to_str()?
+                    .strip_suffix(".tdc.gz")
+                    .and_then(Period::parse)
+            })
             .collect();
         out.sort_by_key(|p| (p.start(), p.tier()));
         Ok(out)
@@ -98,9 +138,22 @@ impl DataDir {
     /// Every market with a directory under the data root.
     pub fn markets(&self) -> Result<Vec<MarketRef>, StoreError> {
         let mut out = Vec::new();
-        for venue in fs::read_dir(&self.root).into_iter().flatten().filter_map(Result::ok) {
-            for symbol in fs::read_dir(venue.path()).into_iter().flatten().filter_map(Result::ok) {
-                let (Some(v), Some(s)) = (venue.file_name().to_str().map(str::to_string), symbol.file_name().to_str().map(str::to_string)) else { continue };
+        for venue in fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+        {
+            for symbol in fs::read_dir(venue.path())
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+            {
+                let (Some(v), Some(s)) = (
+                    venue.file_name().to_str().map(str::to_string),
+                    symbol.file_name().to_str().map(str::to_string),
+                ) else {
+                    continue;
+                };
                 if let Some(m) = MarketRef::parse(&format!("{v}:{s}")) {
                     out.push(m);
                 }
@@ -131,7 +184,11 @@ impl DataDir {
                 bases.insert(base.as_str().to_string(), list);
             }
         }
-        let manifest = Manifest { market: market.to_string(), updated_at: now_ms(), bases };
+        let manifest = Manifest {
+            market: market.to_string(),
+            updated_at: now_ms(),
+            bases,
+        };
         let path = self.manifest_path(market);
         fs::create_dir_all(path.parent().expect("manifest has a parent"))?;
         let tmp = path.with_extension("json.tmp");

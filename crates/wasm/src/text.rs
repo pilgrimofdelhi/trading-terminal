@@ -30,13 +30,25 @@ pub struct TextLayer {
 }
 
 fn font(size: f32, bold: bool) -> String {
-    format!("{}{}px ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", if bold { "bold " } else { "" }, tradoor_core::format::plain(f64::from(size)))
+    format!(
+        "{}{}px ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace",
+        if bold { "bold " } else { "" },
+        tradoor_core::format::plain(f64::from(size))
+    )
 }
 
 impl TextLayer {
     pub fn new(canvas: OffscreenCanvas) -> Result<Self, JsValue> {
-        let ctx: Ctx = canvas.get_context("2d")?.ok_or("2D canvas is not available")?.dyn_into()?;
-        Ok(Self { canvas, ctx, marks: Vec::new(), bold: false })
+        let ctx: Ctx = canvas
+            .get_context("2d")?
+            .ok_or("2D canvas is not available")?
+            .dyn_into()?;
+        Ok(Self {
+            canvas,
+            ctx,
+            marks: Vec::new(),
+            bold: false,
+        })
     }
 
     /// Exchange `index`'s mark, one path a line as `tx|ty|scale|fill|d`. An
@@ -55,26 +67,49 @@ impl TextLayer {
                 let scale = tradoor_core::format::parse_number(parts.next()?)?;
                 let fill = parts.next()?.to_string();
                 let path = Path2d::new_with_path_string(parts.next()?).ok()?;
-                Some(MarkPath { path, fill, tx, ty, scale })
+                Some(MarkPath {
+                    path,
+                    fill,
+                    tx,
+                    ty,
+                    scale,
+                })
             })
             .collect();
-        self.marks[index] = Mark { paths, size: f64::from(box_size).max(1.0) };
+        self.marks[index] = Mark {
+            paths,
+            size: f64::from(box_size).max(1.0),
+        };
     }
 
     /// The exchange marks on the liquidation feed's rows.
     fn draw_marks(&self, frame: &Frame) {
         let ctx = &self.ctx;
         for icon in &frame.icons {
-            let Some(mark) = self.marks.get(usize::from(icon.mark)).filter(|m| !m.paths.is_empty()) else { continue };
+            let Some(mark) = self
+                .marks
+                .get(usize::from(icon.mark))
+                .filter(|m| !m.paths.is_empty())
+            else {
+                continue;
+            };
             ctx.save();
             if let Some(c) = icon.clip {
                 ctx.begin_path();
-                ctx.rect(f64::from(c.x), f64::from(c.y), f64::from(c.w), f64::from(c.h));
+                ctx.rect(
+                    f64::from(c.x),
+                    f64::from(c.y),
+                    f64::from(c.w),
+                    f64::from(c.h),
+                );
                 ctx.clip();
             }
             ctx.set_global_alpha(f64::from(icon.alpha) / 255.0);
             let size = f64::from(icon.size);
-            let _ = ctx.translate(f64::from(icon.x) - size / 2.0, f64::from(icon.y) - size / 2.0);
+            let _ = ctx.translate(
+                f64::from(icon.x) - size / 2.0,
+                f64::from(icon.y) - size / 2.0,
+            );
             let _ = ctx.scale(size / mark.size, size / mark.size);
             for p in &mark.paths {
                 ctx.save();
@@ -92,7 +127,9 @@ impl TextLayer {
     /// Axis labels are monospace, so one glyph's width sizes every label.
     pub fn char_width(&self, size: f32) -> f32 {
         self.ctx.set_font(&font(size, self.bold));
-        self.ctx.measure_text("0").map_or(size * 0.6, |m| m.width() as f32)
+        self.ctx
+            .measure_text("0")
+            .map_or(size * 0.6, |m| m.width() as f32)
     }
 
     pub fn draw(&mut self, frame: &Frame) {
@@ -113,7 +150,10 @@ impl TextLayer {
 
     /// The canvas at the frame's size and scale, and wiped if `clear`.
     fn begin(&self, frame: &Frame, clear: bool) {
-        let (w, h) = ((frame.width * frame.dpr).round().max(1.0) as u32, (frame.height * frame.dpr).round().max(1.0) as u32);
+        let (w, h) = (
+            (frame.width * frame.dpr).round().max(1.0) as u32,
+            (frame.height * frame.dpr).round().max(1.0) as u32,
+        );
         if self.canvas.width() != w {
             self.canvas.set_width(w);
         }
@@ -123,7 +163,8 @@ impl TextLayer {
         let dpr = f64::from(frame.dpr);
         let _ = self.ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
         if clear {
-            self.ctx.clear_rect(0.0, 0.0, f64::from(frame.width), f64::from(frame.height));
+            self.ctx
+                .clear_rect(0.0, 0.0, f64::from(frame.width), f64::from(frame.height));
         }
     }
 
@@ -148,7 +189,12 @@ impl TextLayer {
                 if let Some(c) = t.clip {
                     ctx.save();
                     ctx.begin_path();
-                    ctx.rect(f64::from(c.x), f64::from(c.y), f64::from(c.w), f64::from(c.h));
+                    ctx.rect(
+                        f64::from(c.x),
+                        f64::from(c.y),
+                        f64::from(c.w),
+                        f64::from(c.h),
+                    );
                     ctx.clip();
                 }
                 clip = t.clip;

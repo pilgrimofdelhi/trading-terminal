@@ -23,7 +23,7 @@ pub type Series = Vec<Option<f64>>;
 
 pub use cross::{cross_over, cross_under};
 pub use flow::bar_delta;
-pub use momentum::{macd, rsi, stoch_rsi, Macd, StochRsi};
-pub use pivots::{pivot_highs, pivot_lows, Pivot};
+pub use momentum::{Macd, StochRsi, macd, rsi, stoch_rsi};
+pub use pivots::{Pivot, pivot_highs, pivot_lows};
 pub use series::{change, combine, ema, exp_smooth, highest, lowest, rma, sma, stdev};
-pub use volatility::{atr, bollinger, true_range, Bollinger};
+pub use volatility::{Bollinger, atr, bollinger, true_range};

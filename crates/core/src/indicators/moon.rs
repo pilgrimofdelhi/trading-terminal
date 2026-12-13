@@ -17,10 +17,17 @@ const DELTA_T_MS: f64 = 69_000.0;
 /// and the library's weighs 8 kB of wasm.
 fn sine(degrees: f64) -> f64 {
     let a = degrees.rem_euclid(360.0);
-    let a = if a > 270.0 { a - 360.0 } else if a > 90.0 { 180.0 - a } else { a };
+    let a = if a > 270.0 {
+        a - 360.0
+    } else if a > 90.0 {
+        180.0 - a
+    } else {
+        a
+    };
     let x = a.to_radians();
     let x2 = x * x;
-    x * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0 * (1.0 - x2 / 72.0 * (1.0 - x2 / 110.0)))))
+    x * (1.0
+        - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0 * (1.0 - x2 / 72.0 * (1.0 - x2 / 110.0)))))
 }
 
 /// The instant of lunation `k`: new at a whole `k`, full halfway to the next.
@@ -33,8 +40,22 @@ fn phase_ms(k: f64) -> i64 {
     let moon = degrees(201.5643, 385.816_935_28, 0.010_758_2);
     let f = degrees(160.7108, 390.670_502_84, -0.001_611_8);
     let full = k.fract().abs() > 0.25;
-    let w: [f64; 7] = if full { [-0.40614, 0.17302, 0.01614, 0.01043, 0.00734, -0.00515, 0.00209] } else { [-0.40720, 0.17241, 0.01608, 0.01039, 0.00739, -0.00514, 0.00208] };
-    let corrections = w[0] * sin(moon) + w[1] * e * sin(m) + w[2] * sin(2.0 * moon) + w[3] * sin(2.0 * f) + w[4] * e * sin(moon - m) + w[5] * e * sin(moon + m) + w[6] * e * e * sin(2.0 * m);
+    let w: [f64; 7] = if full {
+        [
+            -0.40614, 0.17302, 0.01614, 0.01043, 0.00734, -0.00515, 0.00209,
+        ]
+    } else {
+        [
+            -0.40720, 0.17241, 0.01608, 0.01039, 0.00739, -0.00514, 0.00208,
+        ]
+    };
+    let corrections = w[0] * sin(moon)
+        + w[1] * e * sin(m)
+        + w[2] * sin(2.0 * moon)
+        + w[3] * sin(2.0 * f)
+        + w[4] * e * sin(moon - m)
+        + w[5] * e * sin(moon + m)
+        + w[6] * e * e * sin(2.0 * m);
     let jd = FIRST_NEW_MOON + SYNODIC_DAYS * k + 0.000_154_37 * t * t + corrections;
     ((jd - UNIX_EPOCH_JD) * DAY_MS - DELTA_T_MS) as i64
 }
@@ -65,7 +86,11 @@ mod tests {
 
     fn near(at: i64, day: &str, minutes: i64) {
         let want = parse_iso(day).unwrap() + minutes * 60_000;
-        assert!((at - want).abs() < 10 * 60_000, "{day}: off by {} s", (at - want) / 1000);
+        assert!(
+            (at - want).abs() < 10 * 60_000,
+            "{day}: off by {} s",
+            (at - want) / 1000
+        );
     }
 
     fn only(day: &str) -> (i64, bool) {
@@ -93,9 +118,16 @@ mod tests {
 
     #[test]
     fn a_year_holds_about_a_dozen_of_each_and_they_take_turns() {
-        let phases = moon_phases(parse_iso("2025-01-01").unwrap(), parse_iso("2026-01-01").unwrap());
+        let phases = moon_phases(
+            parse_iso("2025-01-01").unwrap(),
+            parse_iso("2026-01-01").unwrap(),
+        );
         assert!((24..=26).contains(&phases.len()), "{}", phases.len());
-        assert!(phases.windows(2).all(|w| w[1].0 > w[0].0 && w[0].1 != w[1].1));
+        assert!(
+            phases
+                .windows(2)
+                .all(|w| w[1].0 > w[0].0 && w[0].1 != w[1].1)
+        );
         assert!(moon_phases(0, 0).is_empty());
     }
 }

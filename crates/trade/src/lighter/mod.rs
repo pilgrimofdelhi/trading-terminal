@@ -95,16 +95,24 @@ fn unhex(s: &[u8]) -> Option<Vec<u8>> {
         b'A'..=b'F' => Some(c - b'A' + 10),
         _ => None,
     };
-    s.chunks(2).map(|p| Some(digit(p[0])? << 4 | digit(p[1])?)).collect()
+    s.chunks(2)
+        .map(|p| Some(digit(p[0])? << 4 | digit(p[1])?))
+        .collect()
 }
 
 fn base64(b: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::with_capacity(b.len().div_ceil(3) * 4);
     for c in b.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         for i in 0..4 {
-            s.push(if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+            s.push(if i <= c.len() {
+                A[(n >> (18 - 6 * i) & 63) as usize] as char
+            } else {
+                '='
+            });
         }
     }
     s
@@ -122,7 +130,10 @@ fn key(r: &Json) -> Result<Scalar, String> {
     let s = s.strip_prefix(b"0x").unwrap_or(s);
     let mut b = unhex(s).ok_or("the private key is not hex")?;
     if b.len() != 40 {
-        return Err(format!("invalid private key length. expected: 40 got: {}", b.len()));
+        return Err(format!(
+            "invalid private key length. expected: 40 got: {}",
+            b.len()
+        ));
     }
     let k = scalar_from_bytes(b.as_slice().try_into().unwrap());
     b.fill(0);
@@ -154,11 +165,26 @@ fn order(o: Option<&Json>, now_ms: i64) -> Result<[i64; 10], String> {
         int(o, "reduce", 0, U8)?,
         int(o, "trigger", 0, U32)?,
         // Below zero for the usual 28 days; 0 for an IOC order, which takes none.
-        if expiry < 0 { now_ms + 28 * 24 * 3_600_000 } else { expiry },
+        if expiry < 0 {
+            now_ms + 28 * 24 * 3_600_000
+        } else {
+            expiry
+        },
     ])
 }
 
-const ORDER_NAMES: [&str; 10] = ["MarketIndex", "ClientOrderIndex", "BaseAmount", "Price", "IsAsk", "Type", "TimeInForce", "ReduceOnly", "TriggerPrice", "OrderExpiry"];
+const ORDER_NAMES: [&str; 10] = [
+    "MarketIndex",
+    "ClientOrderIndex",
+    "BaseAmount",
+    "Price",
+    "IsAsk",
+    "Type",
+    "TimeInForce",
+    "ReduceOnly",
+    "TriggerPrice",
+    "OrderExpiry",
+];
 
 fn write_order(w: &mut Writer, o: &[i64; 10]) {
     for (n, v) in ORDER_NAMES.iter().zip(o) {
@@ -167,8 +193,23 @@ fn write_order(w: &mut Writer, o: &[i64; 10]) {
 }
 
 /// A transaction signed: its type, its JSON, its hash in hex.
-fn transaction(c: &Common, ty: u8, own: &[u64], body: impl FnOnce(&mut Writer), attribute: Option<i64>, sk: &Scalar, k: &Scalar) -> (u8, String, String, Fp5) {
-    let mut elems = vec![c.chain as u64, ty as u64, c.nonce as u64, c.expired_at as u64, c.account as u64, c.api_key as u64];
+fn transaction(
+    c: &Common,
+    ty: u8,
+    own: &[u64],
+    body: impl FnOnce(&mut Writer),
+    attribute: Option<i64>,
+    sk: &Scalar,
+    k: &Scalar,
+) -> (u8, String, String, Fp5) {
+    let mut elems = vec![
+        c.chain as u64,
+        ty as u64,
+        c.nonce as u64,
+        c.expired_at as u64,
+        c.account as u64,
+        c.api_key as u64,
+    ];
     elems.extend_from_slice(own);
     let mut hash = hash_to_fp5(&elems);
     if let Some(m) = attribute.filter(|m| *m != NIL_MARKET) {
@@ -228,11 +269,15 @@ fn handle(r: &Json, now_ms: i64, k: &Scalar) -> Result<Reply, String> {
             }
             let message = format!("{deadline}:{}:{}", c.account, c.api_key);
             // The message's bytes as little-endian eight-byte limbs, the last padded with zeros.
-            let limbs: Vec<u64> = message.as_bytes().chunks(8).map(|ch| {
-                let mut b = [0u8; 8];
-                b[..ch.len()].copy_from_slice(ch);
-                u64::from_le_bytes(b)
-            }).collect();
+            let limbs: Vec<u64> = message
+                .as_bytes()
+                .chunks(8)
+                .map(|ch| {
+                    let mut b = [0u8; 8];
+                    b[..ch.len()].copy_from_slice(ch);
+                    u64::from_le_bytes(b)
+                })
+                .collect();
             let sig = sign(&hash_to_fp5(&limbs), &sk, k);
             sk.fill(0);
             let token = format!("{message}:{}", hex(&sig));
@@ -243,13 +288,27 @@ fn handle(r: &Json, now_ms: i64, k: &Scalar) -> Result<Reply, String> {
                 Some(Json::Str(s)) => s.as_slice(),
                 _ => b"",
             };
-            let b = s.strip_prefix(b"0x").and_then(unhex).ok_or("the public key is not 0x and hex")?;
-            let pk: [u8; 40] = b.as_slice().try_into().map_err(|_| format!("a public key is 40 bytes, not {}", b.len()))?;
+            let b = s
+                .strip_prefix(b"0x")
+                .and_then(unhex)
+                .ok_or("the public key is not 0x and hex")?;
+            let pk: [u8; 40] = b
+                .as_slice()
+                .try_into()
+                .map_err(|_| format!("a public key is 40 bytes, not {}", b.len()))?;
             let e = from_bytes5(&pk);
-            let tx = transaction(&c, TX_CHANGE_PUB_KEY, &e, |w| {
-                w.str("PubKey", &base64(&pk));
-                w.str("L1Sig", "");
-            }, None, &sk, k);
+            let tx = transaction(
+                &c,
+                TX_CHANGE_PUB_KEY,
+                &e,
+                |w| {
+                    w.str("PubKey", &base64(&pk));
+                    w.str("L1Sig", "");
+                },
+                None,
+                &sk,
+                k,
+            );
             // What the owner's wallet signs, beside it (personal_sign): numbers as sixteen hex digits.
             let h16 = |v: u64| format!("0x{:016x}", v);
             let message = format!(
@@ -263,11 +322,25 @@ fn handle(r: &Json, now_ms: i64, k: &Scalar) -> Result<Reply, String> {
         }
         "order" => {
             let o = order(r.get("order"), now_ms)?;
-            (transaction(&c, TX_CREATE_ORDER, &o.map(|v| v as u64), |w| write_order(w, &o), None, &sk, k), None)
+            (
+                transaction(
+                    &c,
+                    TX_CREATE_ORDER,
+                    &o.map(|v| v as u64),
+                    |w| write_order(w, &o),
+                    None,
+                    &sk,
+                    k,
+                ),
+                None,
+            )
         }
         "grouped" => {
             let list = match r.get("orders") {
-                Some(Json::Arr(a)) => a.iter().map(|o| order(Some(o), now_ms)).collect::<Result<Vec<_>, _>>()?,
+                Some(Json::Arr(a)) => a
+                    .iter()
+                    .map(|o| order(Some(o), now_ms))
+                    .collect::<Result<Vec<_>, _>>()?,
                 _ => Vec::new(),
             };
             if list.is_empty() || list.len() > 3 {
@@ -280,43 +353,117 @@ fn handle(r: &Json, now_ms: i64, k: &Scalar) -> Result<Reply, String> {
                 agg = two_to_one(&agg, &hash_four(&o.map(|v| v as u64)));
             }
             let own = [grouping as u64, agg[0], agg[1], agg[2], agg[3]];
-            let tx = transaction(&c, TX_GROUPED, &own, |w| {
-                w.num("GroupingType", grouping);
-                w.array("Orders", list.iter(), |w, o| write_order(w, o));
-            }, None, &sk, k);
+            let tx = transaction(
+                &c,
+                TX_GROUPED,
+                &own,
+                |w| {
+                    w.num("GroupingType", grouping);
+                    w.array("Orders", list.iter(), |w, o| write_order(w, o));
+                },
+                None,
+                &sk,
+                k,
+            );
             (tx, None)
         }
         "cancel" => {
-            let (m, i) = (int(r, "market", i64::MIN, i64::MAX)?, int(r, "index", i64::MIN, i64::MAX)?);
-            (transaction(&c, TX_CANCEL_ORDER, &[m as u64, i as u64], |w| {
-                w.num("MarketIndex", m);
-                w.num("Index", i);
-            }, None, &sk, k), None)
+            let (m, i) = (
+                int(r, "market", i64::MIN, i64::MAX)?,
+                int(r, "index", i64::MIN, i64::MAX)?,
+            );
+            (
+                transaction(
+                    &c,
+                    TX_CANCEL_ORDER,
+                    &[m as u64, i as u64],
+                    |w| {
+                        w.num("MarketIndex", m);
+                        w.num("Index", i);
+                    },
+                    None,
+                    &sk,
+                    k,
+                ),
+                None,
+            )
         }
         "cancelAll" => {
             let tif = int(r, "cancelTif", 0, U8)?;
             let time = int(r, "cancelTime", i64::MIN, i64::MAX)?;
             let market = int(r, "cancelMarket", i64::MIN, i64::MAX)?;
-            (transaction(&c, TX_CANCEL_ALL, &[tif as u64, time as u64], |w| {
-                w.num("TimeInForce", tif);
-                w.num("Time", time);
-            }, (market >= 0).then_some(market), &sk, k), None)
+            (
+                transaction(
+                    &c,
+                    TX_CANCEL_ALL,
+                    &[tif as u64, time as u64],
+                    |w| {
+                        w.num("TimeInForce", tif);
+                        w.num("Time", time);
+                    },
+                    (market >= 0).then_some(market),
+                    &sk,
+                    k,
+                ),
+                None,
+            )
         }
         "modify" => {
-            let f = [int(r, "market", i64::MIN, i64::MAX)?, int(r, "index", i64::MIN, i64::MAX)?, int(r, "base", i64::MIN, i64::MAX)?, int(r, "price", 0, U32)?, int(r, "trigger", 0, U32)?];
-            (transaction(&c, TX_MODIFY_ORDER, &f.map(|v| v as u64), |w| {
-                for (n, v) in ["MarketIndex", "Index", "BaseAmount", "Price", "TriggerPrice"].iter().zip(f) {
-                    w.num(n, v);
-                }
-            }, None, &sk, k), None)
+            let f = [
+                int(r, "market", i64::MIN, i64::MAX)?,
+                int(r, "index", i64::MIN, i64::MAX)?,
+                int(r, "base", i64::MIN, i64::MAX)?,
+                int(r, "price", 0, U32)?,
+                int(r, "trigger", 0, U32)?,
+            ];
+            (
+                transaction(
+                    &c,
+                    TX_MODIFY_ORDER,
+                    &f.map(|v| v as u64),
+                    |w| {
+                        for (n, v) in [
+                            "MarketIndex",
+                            "Index",
+                            "BaseAmount",
+                            "Price",
+                            "TriggerPrice",
+                        ]
+                        .iter()
+                        .zip(f)
+                        {
+                            w.num(n, v);
+                        }
+                    },
+                    None,
+                    &sk,
+                    k,
+                ),
+                None,
+            )
         }
         "leverage" => {
-            let f = [int(r, "market", i64::MIN, i64::MAX)?, int(r, "fraction", 0, U16)?, int(r, "marginMode", 0, U8)?];
-            (transaction(&c, TX_UPDATE_LEVERAGE, &f.map(|v| v as u64), |w| {
-                w.num("MarketIndex", f[0]);
-                w.num("InitialMarginFraction", f[1]);
-                w.num("MarginMode", f[2]);
-            }, None, &sk, k), None)
+            let f = [
+                int(r, "market", i64::MIN, i64::MAX)?,
+                int(r, "fraction", 0, U16)?,
+                int(r, "marginMode", 0, U8)?,
+            ];
+            (
+                transaction(
+                    &c,
+                    TX_UPDATE_LEVERAGE,
+                    &f.map(|v| v as u64),
+                    |w| {
+                        w.num("MarketIndex", f[0]);
+                        w.num("InitialMarginFraction", f[1]);
+                        w.num("MarginMode", f[2]);
+                    },
+                    None,
+                    &sk,
+                    k,
+                ),
+                None,
+            )
         }
         _ => {
             sk.fill(0);

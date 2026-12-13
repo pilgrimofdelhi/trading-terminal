@@ -34,7 +34,11 @@ pub struct ProfileOptions {
 
 impl Default for ProfileOptions {
     fn default() -> Self {
-        Self { bins: 50, basis: ProfileBasis::Volume, value_area_pct: 0.7 }
+        Self {
+            bins: 50,
+            basis: ProfileBasis::Volume,
+            value_area_pct: 0.7,
+        }
     }
 }
 
@@ -53,12 +57,19 @@ pub struct SessionProfile {
     pub basis: ProfileBasis,
 }
 
-pub fn session_profile(candles: &[Candle], session_start: i64, opts: &ProfileOptions) -> Option<SessionProfile> {
+pub fn session_profile(
+    candles: &[Candle],
+    session_start: i64,
+    opts: &ProfileOptions,
+) -> Option<SessionProfile> {
     if candles.is_empty() {
         return None;
     }
     let bins = opts.bins.max(1);
-    let high = candles.iter().map(|c| c.high).fold(f64::NEG_INFINITY, f64::max);
+    let high = candles
+        .iter()
+        .map(|c| c.high)
+        .fold(f64::NEG_INFINITY, f64::max);
     let low = candles.iter().map(|c| c.low).fold(f64::INFINITY, f64::min);
     if !high.is_finite() || !low.is_finite() {
         return None;
@@ -106,11 +117,21 @@ pub fn session_profile(candles: &[Candle], session_start: i64, opts: &ProfileOpt
     })
 }
 
-fn add_candle(buckets: &mut [f64], candle: &Candle, low: f64, bucket_size: f64, basis: ProfileBasis) {
+fn add_candle(
+    buckets: &mut [f64],
+    candle: &Candle,
+    low: f64,
+    bucket_size: f64,
+    basis: ProfileBasis,
+) {
     let bins = buckets.len();
     let lo = candle.low.max(low);
     let hi = candle.high.min(low + bins as f64 * bucket_size);
-    let index = |price: f64| ((price - low) / bucket_size).floor().within(0.0, (bins - 1) as f64) as usize;
+    let index = |price: f64| {
+        ((price - low) / bucket_size)
+            .floor()
+            .within(0.0, (bins - 1) as f64) as usize
+    };
     let (first, last) = (index(lo), index(hi));
 
     if basis == ProfileBasis::Tpo {
@@ -147,7 +168,11 @@ pub fn value_area(buckets: &[f64], poc_index: usize, pct: f64) -> (usize, usize)
     if total <= 0.0 {
         return (poc_index, poc_index);
     }
-    let at = |i: i64| -> Option<f64> { usize::try_from(i).ok().and_then(|i| buckets.get(i).copied()) };
+    let at = |i: i64| -> Option<f64> {
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| buckets.get(i).copied())
+    };
     let n = buckets.len() as i64;
     let (mut lo, mut hi) = (poc_index as i64, poc_index as i64);
     let target = total * pct;
@@ -266,8 +291,16 @@ mod tests {
     #[test]
     fn empty_and_flat_sessions() {
         assert!(session_profile(&[], 0, &ProfileOptions::default()).is_none());
-        let p = session_profile(&session(&[(100.0, 100.0, 500.0), (100.0, 100.0, 500.0)], 0), 0, &ProfileOptions::default()).unwrap();
-        assert_eq!((p.poc, p.vah, p.val, p.bucket_size), (100.0, 100.0, 100.0, 0.0));
+        let p = session_profile(
+            &session(&[(100.0, 100.0, 500.0), (100.0, 100.0, 500.0)], 0),
+            0,
+            &ProfileOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            (p.poc, p.vah, p.val, p.bucket_size),
+            (100.0, 100.0, 100.0, 0.0)
+        );
     }
 
     #[test]
@@ -294,16 +327,58 @@ mod tests {
     #[test]
     fn wider_pct_is_wider_and_bases_differ() {
         let candles = humped(100.0, 24, 0);
-        let narrow = session_profile(&candles, 0, &ProfileOptions { value_area_pct: 0.5, ..Default::default() }).unwrap();
-        let wide = session_profile(&candles, 0, &ProfileOptions { value_area_pct: 0.9, ..Default::default() }).unwrap();
+        let narrow = session_profile(
+            &candles,
+            0,
+            &ProfileOptions {
+                value_area_pct: 0.5,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let wide = session_profile(
+            &candles,
+            0,
+            &ProfileOptions {
+                value_area_pct: 0.9,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(wide.vah - wide.val > narrow.vah - narrow.val);
 
-        let candles = session(&[(100.0, 101.0, 10.0), (100.0, 101.0, 10.0), (100.0, 101.0, 10.0), (110.0, 111.0, 5000.0), (110.0, 111.0, 5000.0), (110.0, 111.0, 5000.0)], 0);
+        let candles = session(
+            &[
+                (100.0, 101.0, 10.0),
+                (100.0, 101.0, 10.0),
+                (100.0, 101.0, 10.0),
+                (110.0, 111.0, 5000.0),
+                (110.0, 111.0, 5000.0),
+                (110.0, 111.0, 5000.0),
+            ],
+            0,
+        );
         let by_volume = session_profile(&candles, 0, &ProfileOptions::default()).unwrap();
-        let by_tpo = session_profile(&candles, 0, &ProfileOptions { basis: ProfileBasis::Tpo, ..Default::default() }).unwrap();
+        let by_tpo = session_profile(
+            &candles,
+            0,
+            &ProfileOptions {
+                basis: ProfileBasis::Tpo,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(by_volume.poc > 105.0 && by_tpo.poc < 105.0);
 
-        let p = session_profile(&session(&[(100.0, 200.0, 1000.0)], 0), 0, &ProfileOptions { bins: 10, ..Default::default() }).unwrap();
+        let p = session_profile(
+            &session(&[(100.0, 200.0, 1000.0)], 0),
+            0,
+            &ProfileOptions {
+                bins: 10,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(p.buckets.iter().filter(|b| **b > 0.0).count() >= 9);
     }
 
@@ -311,13 +386,15 @@ mod tests {
     fn sessions_group_and_thin_ones_drop() {
         let mut candles = humped(100.0, 24, 0);
         candles.extend(humped(110.0, 24, DAY));
-        let profiles = profile_by_session(&candles, ChartTimeframe::D1, &ProfileOptions::default(), 5);
+        let profiles =
+            profile_by_session(&candles, ChartTimeframe::D1, &ProfileOptions::default(), 5);
         assert_eq!(profiles.len(), 2);
         assert!(profiles[1].0 == DAY && profiles[1].1.poc > profiles[0].1.poc);
 
         let mut candles = humped(100.0, 24, 0);
         candles.extend(humped(110.0, 2, DAY));
-        let profiles = profile_by_session(&candles, ChartTimeframe::D1, &ProfileOptions::default(), 5);
+        let profiles =
+            profile_by_session(&candles, ChartTimeframe::D1, &ProfileOptions::default(), 5);
         assert_eq!(profiles.iter().map(|p| p.0).collect::<Vec<_>>(), [0]);
     }
 
@@ -327,6 +404,9 @@ mod tests {
         assert_eq!(session_start_back(mid_day2, ChartTimeframe::D1, 1), DAY);
         assert_eq!(session_start_back(mid_day2, ChartTimeframe::D1, 2), 0);
         let first_monday = 4 * DAY;
-        assert_eq!(session_start_back(first_monday + 3 * DAY, ChartTimeframe::W1, 1), first_monday - 7 * DAY);
+        assert_eq!(
+            session_start_back(first_monday + 3 * DAY, ChartTimeframe::W1, 1),
+            first_monday - 7 * DAY
+        );
     }
 }

@@ -35,6 +35,10 @@ export interface Health {
   /** The last day's delivered share of the volume, and its 20-day average, in percent (NSE). */
   delivery?: number | null;
   delivery_avg?: number | null;
+  /** The 20-day average daily range, in percent. */
+  adr?: number | null;
+  /** NSE's price band for the next day: "2", "5", "10", "20" or "No Band". */
+  band?: string | null;
   /** Its industry, sector and themes (assets/sectors). */
   industry?: string | null;
   sector?: string | null;

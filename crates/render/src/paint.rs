@@ -106,7 +106,11 @@ impl Frame {
         self.batches.clear();
         self.texts.clear();
         self.icons.clear();
-        self.batches.push(Batch { first: 0, count: 0, clip: None });
+        self.batches.push(Batch {
+            first: 0,
+            count: 0,
+            clip: None,
+        });
     }
 
     pub fn vertex_count(&self) -> usize {
@@ -122,7 +126,11 @@ impl Frame {
         if last.count == 0 {
             last.clip = clip;
         } else {
-            self.batches.push(Batch { first, count: 0, clip });
+            self.batches.push(Batch {
+                first,
+                count: 0,
+                clip,
+            });
         }
     }
 
@@ -132,10 +140,20 @@ impl Frame {
     /// triangle by its middle, and one across the whole width stays.
     pub fn swap_sides(&mut self, split: f32) {
         let width = self.width;
-        let shift = move |lo: f32, hi: f32| if lo < 1.0 && hi > width - 1.0 { 0.0 } else if lo + hi < split * 2.0 { width - split } else { -split };
+        let shift = move |lo: f32, hi: f32| {
+            if lo < 1.0 && hi > width - 1.0 {
+                0.0
+            } else if lo + hi < split * 2.0 {
+                width - split
+            } else {
+                -split
+            }
+        };
         // A clip on one side: the shift for all it holds, the clip moved with it.
         let side = |clip: &mut Option<Rect>| {
-            let r = clip.as_mut().filter(|r| r.x >= 1.0 || r.right() <= width - 1.0)?;
+            let r = clip
+                .as_mut()
+                .filter(|r| r.x >= 1.0 || r.right() <= width - 1.0)?;
             let d = shift(r.x, r.right());
             r.x += d;
             Some(d)
@@ -144,7 +162,12 @@ impl Frame {
             let whole = side(&mut b.clip);
             let (from, to) = (b.first as usize * 2, (b.first + b.count) as usize * 2);
             for tri in self.positions[from..to].chunks_exact_mut(6) {
-                let d = whole.unwrap_or_else(|| shift(tri[0].min(tri[2]).min(tri[4]), tri[0].max(tri[2]).max(tri[4])));
+                let d = whole.unwrap_or_else(|| {
+                    shift(
+                        tri[0].min(tri[2]).min(tri[4]),
+                        tri[0].max(tri[2]).max(tri[4]),
+                    )
+                });
                 tri[0] += d;
                 tri[2] += d;
                 tri[4] += d;
@@ -155,7 +178,12 @@ impl Frame {
                 let d = shift(t.x, t.x);
                 // The canvas's edge cut a label half off the plot; now the scale would show the rest.
                 if d > 0.0 && t.clip.is_none() {
-                    t.clip = Some(Rect { x: width - split, y: 0.0, w: split, h: self.height });
+                    t.clip = Some(Rect {
+                        x: width - split,
+                        y: 0.0,
+                        w: split,
+                        h: self.height,
+                    });
                 }
                 d
             });
@@ -168,7 +196,10 @@ impl Frame {
     fn vertex(&mut self, x: f32, y: f32, c: Color) {
         self.positions.extend_from_slice(&[x, y]);
         self.colors.extend_from_slice(&[c.r, c.g, c.b, c.a]);
-        self.batches.last_mut().expect("begin() pushes a batch").count += 1;
+        self.batches
+            .last_mut()
+            .expect("begin() pushes a batch")
+            .count += 1;
     }
 
     pub fn triangle(&mut self, a: (f32, f32), b: (f32, f32), c: (f32, f32), color: Color) {
@@ -193,7 +224,10 @@ impl Frame {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
-        for (a, b, c) in [((x, y, top), (x + w, y, top), (x, y + h, bottom)), ((x + w, y, top), (x + w, y + h, bottom), (x, y + h, bottom))] {
+        for (a, b, c) in [
+            ((x, y, top), (x + w, y, top), (x, y + h, bottom)),
+            ((x + w, y, top), (x + w, y + h, bottom), (x, y + h, bottom)),
+        ] {
             self.vertex(a.0, a.1, a.2);
             self.vertex(b.0, b.1, b.2);
             self.vertex(c.0, c.1, c.2);
@@ -230,8 +264,18 @@ impl Frame {
             return;
         }
         let (nx, ny) = (-dy / len * width / 2.0, dx / len * width / 2.0);
-        self.triangle((x0 + nx, y0 + ny), (x1 + nx, y1 + ny), (x0 - nx, y0 - ny), color);
-        self.triangle((x1 + nx, y1 + ny), (x1 - nx, y1 - ny), (x0 - nx, y0 - ny), color);
+        self.triangle(
+            (x0 + nx, y0 + ny),
+            (x1 + nx, y1 + ny),
+            (x0 - nx, y0 - ny),
+            color,
+        );
+        self.triangle(
+            (x1 + nx, y1 + ny),
+            (x1 - nx, y1 - ny),
+            (x0 - nx, y0 - ny),
+            color,
+        );
     }
 
     /// A line with soft edges where `smooth` is on and it is slanted; see `smooth`.
@@ -248,7 +292,11 @@ impl Frame {
         // One device pixel of fade each side, taken from the solid core so the
         // line covers as much as it did: core + two half-covered fades = width.
         let fade = 1.0 / self.dpr;
-        let solid = if width >= fade { color } else { color.with_alpha((f32::from(color.a) * width / fade) as u8) };
+        let solid = if width >= fade {
+            color
+        } else {
+            color.with_alpha((f32::from(color.a) * width / fade) as u8)
+        };
         let core = ((width - fade) / 2.0).max(0.0);
         let (ux, uy) = (-dy / len, dx / len);
         if core > 0.0 {
@@ -270,29 +318,62 @@ impl Frame {
     }
 
     /// `dashed_line` with `smooth_line`'s edges.
-    pub fn smooth_dashed_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color, dash: f32, gap: f32) {
+    pub fn smooth_dashed_line(
+        &mut self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        width: f32,
+        color: Color,
+        dash: f32,
+        gap: f32,
+    ) {
         let len = (x1 - x0).hypot(y1 - y0);
         if !self.smooth || x0 == x1 || y0 == y1 || len == 0.0 || !len.is_finite() {
             self.dashed_line(x0, y0, x1, y1, width, color, dash, gap);
             return;
         }
         let (ux, uy) = ((x1 - x0) / len, (y1 - y0) / len);
-        let Some((mut d, end)) = self.dashes_shown((x0, y0), (x1, y1), len, width, dash + gap) else { return };
+        let Some((mut d, end)) = self.dashes_shown((x0, y0), (x1, y1), len, width, dash + gap)
+        else {
+            return;
+        };
         while d < end {
             let e = (d + dash).min(len);
-            self.smooth_line(x0 + ux * d, y0 + uy * d, x0 + ux * e, y0 + uy * e, width, color);
+            self.smooth_line(
+                x0 + ux * d,
+                y0 + uy * d,
+                x0 + ux * e,
+                y0 + uy * e,
+                width,
+                color,
+            );
             d += dash + gap;
         }
     }
 
-    pub fn dashed_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color, dash: f32, gap: f32) {
+    pub fn dashed_line(
+        &mut self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        width: f32,
+        color: Color,
+        dash: f32,
+        gap: f32,
+    ) {
         let len = (x1 - x0).hypot(y1 - y0);
         if len == 0.0 || !len.is_finite() {
             return;
         }
         let (ux, uy) = ((x1 - x0) / len, (y1 - y0) / len);
         let horizontal = y0 == y1;
-        let Some((mut d, end)) = self.dashes_shown((x0, y0), (x1, y1), len, width, dash + gap) else { return };
+        let Some((mut d, end)) = self.dashes_shown((x0, y0), (x1, y1), len, width, dash + gap)
+        else {
+            return;
+        };
         while d < end {
             let e = (d + dash).min(len);
             if horizontal {
@@ -300,7 +381,14 @@ impl Frame {
             } else if x0 == x1 {
                 self.vline(x0, y0 + uy * d, y0 + uy * e, width, color);
             } else {
-                self.line(x0 + ux * d, y0 + uy * d, x0 + ux * e, y0 + uy * e, width, color);
+                self.line(
+                    x0 + ux * d,
+                    y0 + uy * d,
+                    x0 + ux * e,
+                    y0 + uy * e,
+                    width,
+                    color,
+                );
             }
             d += dash + gap;
         }
@@ -314,7 +402,10 @@ impl Frame {
             return false;
         }
         let (lo_x, hi_x, lo_y, hi_y) = (-width, self.width + width, -width, self.height + width);
-        (a.0 < lo_x && b.0 < lo_x) || (a.0 > hi_x && b.0 > hi_x) || (a.1 < lo_y && b.1 < lo_y) || (a.1 > hi_y && b.1 > hi_y)
+        (a.0 < lo_x && b.0 < lo_x)
+            || (a.0 > hi_x && b.0 > hi_x)
+            || (a.1 < lo_y && b.1 < lo_y)
+            || (a.1 > hi_y && b.1 > hi_y)
     }
 
     /// Where along a dashed line, from its start, the dashes on the frame run:
@@ -322,7 +413,14 @@ impl Frame {
     /// as the line moves — to where it leaves. A channel drawn days long on a
     /// minute chart reaches a hundred thousand pixels past the frame, and was
     /// dashed all the way, every frame.
-    fn dashes_shown(&self, (x0, y0): (f32, f32), (x1, y1): (f32, f32), len: f32, width: f32, period: f32) -> Option<(f32, f32)> {
+    fn dashes_shown(
+        &self,
+        (x0, y0): (f32, f32),
+        (x1, y1): (f32, f32),
+        len: f32,
+        width: f32,
+        period: f32,
+    ) -> Option<(f32, f32)> {
         if self.width <= 0.0 || self.height <= 0.0 || period <= 0.0 {
             return Some((0.0, len));
         }
@@ -330,7 +428,12 @@ impl Frame {
         // Liang–Barsky: the share of the line, 0 to 1, inside the frame and a margin.
         let (dx, dy) = (x1 - x0, y1 - y0);
         let (mut t0, mut t1) = (0.0f32, 1.0f32);
-        for (p, q) in [(-dx, x0 + m), (dx, self.width + m - x0), (-dy, y0 + m), (dy, self.height + m - y0)] {
+        for (p, q) in [
+            (-dx, x0 + m),
+            (dx, self.width + m - x0),
+            (-dy, y0 + m),
+            (dy, self.height + m - y0),
+        ] {
             if p == 0.0 {
                 if q < 0.0 {
                     return None;
@@ -390,7 +493,14 @@ impl Frame {
     /// A band between two lines sampled at the same x positions.
     /// A line through `points`, its dashes running on across the corners: bars
     /// closer together than a dash would otherwise draw it solid.
-    pub fn dashed_polyline(&mut self, points: &[(f32, f32)], width: f32, color: Color, dash: f32, gap: f32) {
+    pub fn dashed_polyline(
+        &mut self,
+        points: &[(f32, f32)],
+        width: f32,
+        color: Color,
+        dash: f32,
+        gap: f32,
+    ) {
         let (mut on, mut left) = (true, dash);
         for w in points.windows(2) {
             let (dx, dy) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
@@ -403,7 +513,14 @@ impl Frame {
             while d < len {
                 let step = left.min(len - d);
                 if on {
-                    self.line(w[0].0 + ux * d, w[0].1 + uy * d, w[0].0 + ux * (d + step), w[0].1 + uy * (d + step), width, color);
+                    self.line(
+                        w[0].0 + ux * d,
+                        w[0].1 + uy * d,
+                        w[0].0 + ux * (d + step),
+                        w[0].1 + uy * (d + step),
+                        width,
+                        color,
+                    );
                 }
                 d += step;
                 left -= step;
@@ -429,7 +546,12 @@ impl Frame {
         let mut at = (1.0, 0.0);
         for _ in 0..segments {
             let next = rotated(at, turn);
-            self.triangle((cx, cy), (cx + r * at.0, cy + r * at.1), (cx + r * next.0, cy + r * next.1), color);
+            self.triangle(
+                (cx, cy),
+                (cx + r * at.0, cy + r * at.1),
+                (cx + r * next.0, cy + r * next.1),
+                color,
+            );
             at = next;
         }
     }
@@ -443,8 +565,18 @@ impl Frame {
         for _ in 0..segments {
             let next = rotated(at, turn);
             let ((c0, s0), (c1, s1)) = (at, next);
-            self.triangle((cx + inner * c0, cy + inner * s0), (cx + outer * c0, cy + outer * s0), (cx + outer * c1, cy + outer * s1), color);
-            self.triangle((cx + inner * c0, cy + inner * s0), (cx + outer * c1, cy + outer * s1), (cx + inner * c1, cy + inner * s1), color);
+            self.triangle(
+                (cx + inner * c0, cy + inner * s0),
+                (cx + outer * c0, cy + outer * s0),
+                (cx + outer * c1, cy + outer * s1),
+                color,
+            );
+            self.triangle(
+                (cx + inner * c0, cy + inner * s0),
+                (cx + outer * c1, cy + outer * s1),
+                (cx + inner * c1, cy + inner * s1),
+                color,
+            );
             at = next;
         }
     }
@@ -458,15 +590,43 @@ impl Frame {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn text(&mut self, x: f32, y: f32, text: impl Into<String>, color: Color, align: Align, baseline: Baseline, size: f32, background: Option<Color>, clip: Option<Rect>) {
-        self.texts.push(TextCmd { x, y, text: text.into(), color, align, baseline, size, background, clip });
+    pub fn text(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: impl Into<String>,
+        color: Color,
+        align: Align,
+        baseline: Baseline,
+        size: f32,
+        background: Option<Color>,
+        clip: Option<Rect>,
+    ) {
+        self.texts.push(TextCmd {
+            x,
+            y,
+            text: text.into(),
+            color,
+            align,
+            baseline,
+            size,
+            background,
+            clip,
+        });
     }
 
     pub fn icon(&mut self, x: f32, y: f32, size: f32, alpha: u8, mark: u8, clip: Option<Rect>) {
         if alpha == 0 || size <= 0.0 {
             return;
         }
-        self.icons.push(IconCmd { x, y, size, alpha, mark, clip });
+        self.icons.push(IconCmd {
+            x,
+            y,
+            size,
+            alpha,
+            mark,
+            clip,
+        });
     }
 }
 
@@ -476,7 +636,10 @@ impl Frame {
 fn rotation(segments: usize) -> (f32, f32) {
     let x = std::f32::consts::TAU / segments as f32;
     let x2 = x * x;
-    (1.0 - x2 / 2.0 * (1.0 - x2 / 12.0 * (1.0 - x2 / 30.0)), x * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0))))
+    (
+        1.0 - x2 / 2.0 * (1.0 - x2 / 12.0 * (1.0 - x2 / 30.0)),
+        x * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0))),
+    )
 }
 
 fn rotated((c, s): (f32, f32), (dc, ds): (f32, f32)) -> (f32, f32) {
@@ -492,7 +655,12 @@ mod tests {
         let mut f = Frame::default();
         f.begin(100.0, 50.0, 1.0, Color::rgba(0xff));
         f.rect(0.0, 0.0, 100.0, 1.0, Color::rgba(0xffffffff));
-        f.clip(Some(Rect { x: 0.0, y: 0.0, w: 80.0, h: 50.0 }));
+        f.clip(Some(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 80.0,
+            h: 50.0,
+        }));
         f.rect(70.0, 10.0, 20.0, 5.0, Color::rgba(0xffffffff));
         f.clip(None);
         f.rect(82.0, 20.0, 16.0, 5.0, Color::rgba(0xffffffff));
@@ -532,15 +700,27 @@ mod tests {
             f.vertex_count() / 6
         };
         let mut f = Frame::default();
-        assert_eq!(dashes(&mut f, 0.0, 100.0, 1_000.0, 120.0), 101, "a line across the frame, dashed end to end");
+        assert_eq!(
+            dashes(&mut f, 0.0, 100.0, 1_000.0, 120.0),
+            101,
+            "a line across the frame, dashed end to end"
+        );
         // Two hundred thousand pixels long, from far off the left: what shows is dashed, not the rest.
         let long = dashes(&mut f, -199_000.0, 100.0, 1_000.0, 120.0);
         assert!((100..=104).contains(&long), "{long} dashes");
-        assert_eq!(dashes(&mut f, -5_000.0, -50.0, -10.0, -40.0), 0, "a line wholly off the frame draws nothing");
+        assert_eq!(
+            dashes(&mut f, -5_000.0, -50.0, -10.0, -40.0),
+            0,
+            "a line wholly off the frame draws nothing"
+        );
         // The pattern keeps its place along the line: a dash starts on a multiple of dash and gap from its start.
         f.begin(1_000.0, 500.0, 1.0, Color::hex(0));
         f.dashed_line(-1_005.0, 100.0, 1_000.0, 100.0, 1.0, white, 6.0, 4.0);
-        let first = f.positions.chunks(2).map(|p| p[0]).fold(f32::INFINITY, f32::min);
+        let first = f
+            .positions
+            .chunks(2)
+            .map(|p| p[0])
+            .fold(f32::INFINITY, f32::min);
         assert!(((first + 1_005.0) % 10.0).abs() < 1e-3, "starts at {first}");
     }
 
@@ -549,11 +729,16 @@ mod tests {
         let mut f = Frame::default();
         f.begin(1_000.0, 500.0, 1.0, Color::hex(0));
         // Ten thousand points from far off the left to the middle of the frame.
-        let points: Vec<(f32, f32)> = (0..10_000).map(|i| (-99_500.0 + i as f32 * 10.0, 200.0 + (i % 7) as f32)).collect();
+        let points: Vec<(f32, f32)> = (0..10_000)
+            .map(|i| (-99_500.0 + i as f32 * 10.0, 200.0 + (i % 7) as f32))
+            .collect();
         f.polyline(&points, 2.0, Color::hex(0xffffff));
         // Quads: a segment each, and a square at each joint between.
         let quads = f.vertex_count() / 6;
-        assert!((95..=105).contains(&quads), "{quads} drawn, of 9,999 segments and 9,998 joints");
+        assert!(
+            (95..=105).contains(&quads),
+            "{quads} drawn, of 9,999 segments and 9,998 joints"
+        );
     }
 
     #[test]
@@ -561,12 +746,25 @@ mod tests {
         let mut f = Frame::default();
         f.begin(100.0, 100.0, 2.0, Color::hex(0));
         f.rect(0.0, 0.0, 10.0, 10.0, Color::hex(0xffffff));
-        f.clip(Some(Rect { x: 0.0, y: 0.0, w: 50.0, h: 50.0 }));
-        f.clip(Some(Rect { x: 0.0, y: 0.0, w: 50.0, h: 50.0 }));
+        f.clip(Some(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 50.0,
+            h: 50.0,
+        }));
+        f.clip(Some(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 50.0,
+            h: 50.0,
+        }));
         f.rect(0.0, 0.0, 10.0, 10.0, Color::hex(0xffffff));
         f.rect(0.0, 0.0, 10.0, 10.0, Color::TRANSPARENT);
         assert_eq!(f.batches.len(), 2);
-        assert_eq!((f.batches[0].count, f.batches[1].first, f.batches[1].count), (6, 6, 6));
+        assert_eq!(
+            (f.batches[0].count, f.batches[1].first, f.batches[1].count),
+            (6, 6, 6)
+        );
         assert_eq!(f.colors.len(), f.positions.len() * 2);
     }
 

@@ -11,7 +11,9 @@ pub fn parse_decimal(s: &str) -> Option<(i64, u8)> {
         _ => (false, s),
     };
     let (int, frac) = body.split_once('.').unwrap_or((body, ""));
-    if (int.is_empty() && frac.is_empty()) || !int.bytes().chain(frac.bytes()).all(|c| c.is_ascii_digit()) {
+    if (int.is_empty() && frac.is_empty())
+        || !int.bytes().chain(frac.bytes()).all(|c| c.is_ascii_digit())
+    {
         return None;
     }
     let frac = frac.trim_end_matches('0');
@@ -22,7 +24,10 @@ pub fn parse_decimal(s: &str) -> Option<(i64, u8)> {
     for c in int.bytes().chain(frac.bytes()) {
         mantissa = mantissa.checked_mul(10)?.checked_add(i64::from(c - b'0'))?;
     }
-    Some((if negative { -mantissa } else { mantissa }, frac.len() as u8))
+    Some((
+        if negative { -mantissa } else { mantissa },
+        frac.len() as u8,
+    ))
 }
 
 pub fn pow10(scale: u8) -> Option<i64> {

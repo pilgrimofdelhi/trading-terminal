@@ -20,7 +20,7 @@ use tradoor_core::time::{civil, utc};
 use tradoor_core::{Candle, Interval};
 
 use crate::decimal::{parse_decimal, rescale, to_f64};
-use crate::varint::{put_i, put_u, Reader};
+use crate::varint::{Reader, put_i, put_u};
 
 pub const MAGIC: &[u8; 4] = b"TDC1";
 
@@ -88,11 +88,17 @@ pub struct TickCandles {
 }
 
 fn interval_code(i: Interval) -> u8 {
-    Interval::ALL.iter().position(|x| *x == i).expect("every interval is listed") as u8
+    Interval::ALL
+        .iter()
+        .position(|x| *x == i)
+        .expect("every interval is listed") as u8
 }
 
 fn interval_from(code: u8) -> Result<Interval, CodecError> {
-    Interval::ALL.get(usize::from(code)).copied().ok_or(CodecError::UnknownInterval(code))
+    Interval::ALL
+        .get(usize::from(code))
+        .copied()
+        .ok_or(CodecError::UnknownInterval(code))
 }
 
 fn month_index(ts: i64) -> i64 {
@@ -131,7 +137,12 @@ impl TickCandles {
     /// volume is taken as volume × close where it is missing): a stored minute
     /// file is about half the bytes without them.
     pub fn lean(&self) -> Self {
-        Self { quote_scale: 0, quote_volume: None, trades: None, ..self.clone() }
+        Self {
+            quote_scale: 0,
+            quote_volume: None,
+            trades: None,
+            ..self.clone()
+        }
     }
 
     /// Parse klines exactly. Scales are the finest precision any row carries;
@@ -140,7 +151,8 @@ impl TickCandles {
         let dec = |s: &str| parse_decimal(s).ok_or_else(|| CodecError::BadNumber(s.to_string()));
         let mut parsed = Vec::with_capacity(rows.len());
         let (mut ps, mut vs, mut qs) = (0u8, 0u8, 0u8);
-        let (mut has_quote, mut has_taker, mut has_trades) = (!rows.is_empty(), !rows.is_empty(), !rows.is_empty());
+        let (mut has_quote, mut has_taker, mut has_trades) =
+            (!rows.is_empty(), !rows.is_empty(), !rows.is_empty());
         for r in rows {
             let prices = [dec(r.open)?, dec(r.high)?, dec(r.low)?, dec(r.close)?];
             let volume = dec(r.volume)?;
@@ -155,24 +167,40 @@ impl TickCandles {
             parsed.push((r.open_time, prices, volume, quote, taker, r.trades));
         }
 
-        let mut out = Self { price_scale: ps, volume_scale: vs, quote_scale: qs, ..Self::empty(interval) };
+        let mut out = Self {
+            price_scale: ps,
+            volume_scale: vs,
+            quote_scale: qs,
+            ..Self::empty(interval)
+        };
         let (mut quote_col, mut taker_col, mut trades_col) = (Vec::new(), Vec::new(), Vec::new());
-        let scaled = |(m, s): (i64, u8), to: u8, raw: &str| rescale(m, s, to).ok_or_else(|| CodecError::BadNumber(raw.to_string()));
-        let unsigned = |v: i64, raw: &str| u64::try_from(v).map_err(|_| CodecError::BadNumber(raw.to_string()));
+        let scaled = |(m, s): (i64, u8), to: u8, raw: &str| {
+            rescale(m, s, to).ok_or_else(|| CodecError::BadNumber(raw.to_string()))
+        };
+        let unsigned = |v: i64, raw: &str| {
+            u64::try_from(v).map_err(|_| CodecError::BadNumber(raw.to_string()))
+        };
         for (r, (t, prices, volume, quote, taker, trades)) in rows.iter().zip(parsed) {
             out.open_time.push(t);
             out.open.push(scaled(prices[0], ps, r.open)?);
             out.high.push(scaled(prices[1], ps, r.high)?);
             out.low.push(scaled(prices[2], ps, r.low)?);
             out.close.push(scaled(prices[3], ps, r.close)?);
-            out.volume.push(unsigned(scaled(volume, vs, r.volume)?, r.volume)?);
+            out.volume
+                .push(unsigned(scaled(volume, vs, r.volume)?, r.volume)?);
             if has_quote {
                 let raw = r.quote_volume.unwrap_or_default();
-                quote_col.push(unsigned(scaled(quote.expect("column present"), qs, raw)?, raw)?);
+                quote_col.push(unsigned(
+                    scaled(quote.expect("column present"), qs, raw)?,
+                    raw,
+                )?);
             }
             if has_taker {
                 let raw = r.taker_buy_volume.unwrap_or_default();
-                taker_col.push(unsigned(scaled(taker.expect("column present"), vs, raw)?, raw)?);
+                taker_col.push(unsigned(
+                    scaled(taker.expect("column present"), vs, raw)?,
+                    raw,
+                )?);
             }
             if has_trades {
                 trades_col.push(trades.expect("column present"));
@@ -216,14 +244,21 @@ impl TickCandles {
         buf.extend_from_slice(MAGIC);
         buf.push(interval_code(self.interval));
         buf.extend_from_slice(&[self.price_scale, self.volume_scale, self.quote_scale]);
-        buf.push(u8::from(self.quote_volume.is_some()) | u8::from(self.taker_buy_volume.is_some()) << 1 | u8::from(self.trades.is_some()) << 2);
+        buf.push(
+            u8::from(self.quote_volume.is_some())
+                | u8::from(self.taker_buy_volume.is_some()) << 1
+                | u8::from(self.trades.is_some()) << 2,
+        );
         buf.extend_from_slice(&(n as u32).to_le_bytes());
         buf.extend_from_slice(&self.open_time.first().copied().unwrap_or(0).to_le_bytes());
         for w in self.open_time.windows(2) {
             put_u(&mut buf, self.steps_between(w[0], w[1])?);
         }
         for i in 0..n {
-            put_i(&mut buf, self.open[i] - if i == 0 { 0 } else { self.close[i - 1] });
+            put_i(
+                &mut buf,
+                self.open[i] - if i == 0 { 0 } else { self.close[i - 1] },
+            );
         }
         for i in 0..n {
             put_i(&mut buf, self.high[i] - self.open[i].max(self.close[i]));
@@ -234,7 +269,15 @@ impl TickCandles {
         for i in 0..n {
             put_i(&mut buf, self.close[i] - self.open[i]);
         }
-        for col in [Some(&self.volume), self.quote_volume.as_ref(), self.taker_buy_volume.as_ref(), self.trades.as_ref()].into_iter().flatten() {
+        for col in [
+            Some(&self.volume),
+            self.quote_volume.as_ref(),
+            self.taker_buy_volume.as_ref(),
+            self.trades.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
             for &v in col {
                 put_u(&mut buf, v);
             }
@@ -249,7 +292,12 @@ impl TickCandles {
             return Err(CodecError::BadMagic);
         }
         let interval = interval_from(r.u8().ok_or(t.clone())?)?;
-        let (price_scale, volume_scale, quote_scale, flags) = (r.u8().ok_or(t.clone())?, r.u8().ok_or(t.clone())?, r.u8().ok_or(t.clone())?, r.u8().ok_or(t.clone())?);
+        let (price_scale, volume_scale, quote_scale, flags) = (
+            r.u8().ok_or(t.clone())?,
+            r.u8().ok_or(t.clone())?,
+            r.u8().ok_or(t.clone())?,
+            r.u8().ok_or(t.clone())?,
+        );
         let n = r.u32_le().ok_or(t.clone())? as usize;
         let first = r.i64_le().ok_or(t.clone())?;
         // Every row costs at least 5 bytes, so a count the file cannot hold is
@@ -258,7 +306,12 @@ impl TickCandles {
             return Err(CodecError::Truncated);
         }
 
-        let mut out = Self { price_scale, volume_scale, quote_scale, ..Self::empty(interval) };
+        let mut out = Self {
+            price_scale,
+            volume_scale,
+            quote_scale,
+            ..Self::empty(interval)
+        };
         let mut time = first;
         for i in 0..n {
             if i > 0 {
@@ -273,7 +326,11 @@ impl TickCandles {
             }
             out.open_time.push(time);
         }
-        let mut signed = || (0..n).map(|_| r.i().ok_or(CodecError::Truncated)).collect::<Result<Vec<i64>, _>>();
+        let mut signed = || {
+            (0..n)
+                .map(|_| r.i().ok_or(CodecError::Truncated))
+                .collect::<Result<Vec<i64>, _>>()
+        };
         let (open_deltas, highs, lows, closes) = (signed()?, signed()?, signed()?, signed()?);
         // Undo the deltas in row order: an open depends on the previous close.
         for i in 0..n {
@@ -288,7 +345,10 @@ impl TickCandles {
             if !present {
                 return Ok(None);
             }
-            (0..n).map(|_| r.u().ok_or(CodecError::Truncated)).collect::<Result<Vec<_>, _>>().map(Some)
+            (0..n)
+                .map(|_| r.u().ok_or(CodecError::Truncated))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some)
         };
         out.volume = column(true)?.expect("volume is always present");
         out.quote_volume = column(flags & 1 != 0)?;
@@ -309,16 +369,39 @@ impl TickCandles {
                 low: to_f64(self.low[i], self.price_scale),
                 close: to_f64(self.close[i], self.price_scale),
                 volume: to_f64(self.volume[i] as i64, self.volume_scale),
-                quote_volume: self.quote_volume.as_ref().map(|q| to_f64(q[i] as i64, self.quote_scale)),
-                taker_buy: self.taker_buy_volume.as_ref().map(|q| to_f64(q[i] as i64, self.volume_scale)),
+                quote_volume: self
+                    .quote_volume
+                    .as_ref()
+                    .map(|q| to_f64(q[i] as i64, self.quote_scale)),
+                taker_buy: self
+                    .taker_buy_volume
+                    .as_ref()
+                    .map(|q| to_f64(q[i] as i64, self.volume_scale)),
             })
             .collect()
     }
 
-    fn rescaled(&self, price_scale: u8, volume_scale: u8, quote_scale: u8) -> Result<Self, CodecError> {
+    fn rescaled(
+        &self,
+        price_scale: u8,
+        volume_scale: u8,
+        quote_scale: u8,
+    ) -> Result<Self, CodecError> {
         let bad = || CodecError::BadNumber("value overflows when rescaled".to_string());
-        let p = |v: &[i64]| v.iter().map(|&x| rescale(x, self.price_scale, price_scale).ok_or_else(bad)).collect::<Result<Vec<_>, _>>();
-        let u = |v: &[u64], from: u8, to: u8| v.iter().map(|&x| rescale(x as i64, from, to).map(|y| y as u64).ok_or_else(bad)).collect::<Result<Vec<_>, _>>();
+        let p = |v: &[i64]| {
+            v.iter()
+                .map(|&x| rescale(x, self.price_scale, price_scale).ok_or_else(bad))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let u = |v: &[u64], from: u8, to: u8| {
+            v.iter()
+                .map(|&x| {
+                    rescale(x as i64, from, to)
+                        .map(|y| y as u64)
+                        .ok_or_else(bad)
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
         Ok(Self {
             interval: self.interval,
             price_scale,
@@ -330,8 +413,16 @@ impl TickCandles {
             low: p(&self.low)?,
             close: p(&self.close)?,
             volume: u(&self.volume, self.volume_scale, volume_scale)?,
-            quote_volume: self.quote_volume.as_deref().map(|q| u(q, self.quote_scale, quote_scale)).transpose()?,
-            taker_buy_volume: self.taker_buy_volume.as_deref().map(|q| u(q, self.volume_scale, volume_scale)).transpose()?,
+            quote_volume: self
+                .quote_volume
+                .as_deref()
+                .map(|q| u(q, self.quote_scale, quote_scale))
+                .transpose()?,
+            taker_buy_volume: self
+                .taker_buy_volume
+                .as_deref()
+                .map(|q| u(q, self.volume_scale, volume_scale))
+                .transpose()?,
             trades: self.trades.clone(),
         })
     }
@@ -339,24 +430,47 @@ impl TickCandles {
     /// Combine partitions of one interval into one, ordered by time. Where two
     /// carry the same bar the LATER part wins — a fresh fetch replaces a stale one.
     pub fn merge(parts: &[TickCandles]) -> Result<Option<Self>, CodecError> {
-        let Some(first) = parts.first() else { return Ok(None) };
+        let Some(first) = parts.first() else {
+            return Ok(None);
+        };
         if parts.iter().any(|p| p.interval != first.interval) {
             return Err(CodecError::MixedIntervals);
         }
         let ps = parts.iter().map(|p| p.price_scale).max().unwrap_or(0);
         let vs = parts.iter().map(|p| p.volume_scale).max().unwrap_or(0);
         let qs = parts.iter().map(|p| p.quote_scale).max().unwrap_or(0);
-        let scaled: Vec<Self> = parts.iter().map(|p| p.rescaled(ps, vs, qs)).collect::<Result<_, _>>()?;
+        let scaled: Vec<Self> = parts
+            .iter()
+            .map(|p| p.rescaled(ps, vs, qs))
+            .collect::<Result<_, _>>()?;
 
-        let mut rows: Vec<(i64, usize, usize)> = scaled.iter().enumerate().flat_map(|(p, part)| part.open_time.iter().enumerate().map(move |(i, &t)| (t, p, i))).collect();
+        let mut rows: Vec<(i64, usize, usize)> = scaled
+            .iter()
+            .enumerate()
+            .flat_map(|(p, part)| {
+                part.open_time
+                    .iter()
+                    .enumerate()
+                    .map(move |(i, &t)| (t, p, i))
+            })
+            .collect();
         // The last part holding a bar wins it. A column stays if every bar that
         // survives has it: an empty part, or one the others overwrite whole, has
         // no say in it.
         rows.sort_by_key(|&(t, p, i)| (t, std::cmp::Reverse((p, i))));
         rows.dedup_by_key(|r| r.0);
         let all = |f: fn(&Self) -> bool| rows.iter().all(|r| f(&scaled[r.1]));
-        let (has_quote, has_taker, has_trades) = (all(|p| p.quote_volume.is_some()), all(|p| p.taker_buy_volume.is_some()), all(|p| p.trades.is_some()));
-        let mut out = Self { price_scale: ps, volume_scale: vs, quote_scale: qs, ..Self::empty(first.interval) };
+        let (has_quote, has_taker, has_trades) = (
+            all(|p| p.quote_volume.is_some()),
+            all(|p| p.taker_buy_volume.is_some()),
+            all(|p| p.trades.is_some()),
+        );
+        let mut out = Self {
+            price_scale: ps,
+            volume_scale: vs,
+            quote_scale: qs,
+            ..Self::empty(first.interval)
+        };
         let (mut quote, mut taker, mut trades) = (Vec::new(), Vec::new(), Vec::new());
         for &(t, p, i) in &rows {
             let part = &scaled[p];
@@ -384,7 +498,9 @@ impl TickCandles {
 
     /// Bars with `from <= open_time < to`.
     pub fn slice(&self, from: i64, to: i64) -> Self {
-        let keep: Vec<usize> = (0..self.len()).filter(|&i| self.open_time[i] >= from && self.open_time[i] < to).collect();
+        let keep: Vec<usize> = (0..self.len())
+            .filter(|&i| self.open_time[i] >= from && self.open_time[i] < to)
+            .collect();
         self.select(&keep)
     }
 
@@ -412,7 +528,13 @@ impl TickCandles {
     /// close, summed volumes. Every bucket that has any bar is returned; whether
     /// a bucket is complete is the caller's question.
     pub fn aggregate(&self, to: Interval) -> Self {
-        let mut out = Self { interval: to, price_scale: self.price_scale, volume_scale: self.volume_scale, quote_scale: self.quote_scale, ..Self::empty(to) };
+        let mut out = Self {
+            interval: to,
+            price_scale: self.price_scale,
+            volume_scale: self.volume_scale,
+            quote_scale: self.quote_scale,
+            ..Self::empty(to)
+        };
         let (mut quote, mut taker, mut trades) = (Vec::new(), Vec::new(), Vec::new());
         for i in 0..self.len() {
             let bucket = to.align(self.open_time[i]);
@@ -459,7 +581,10 @@ impl TickCandles {
     pub fn encode_gz(&self) -> Result<Vec<u8>, CodecError> {
         use std::io::Write;
         let raw = self.encode()?;
-        let mut gz = flate2::write::GzEncoder::new(Vec::with_capacity(raw.len() / 3), flate2::Compression::best());
+        let mut gz = flate2::write::GzEncoder::new(
+            Vec::with_capacity(raw.len() / 3),
+            flate2::Compression::best(),
+        );
         gz.write_all(&raw).expect("writing to a Vec cannot fail");
         Ok(gz.finish().expect("writing to a Vec cannot fail"))
     }
@@ -473,20 +598,54 @@ impl TickCandles {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tradoor_core::time::{parse_iso, DAY, HOUR, MINUTE};
+    use tradoor_core::time::{DAY, HOUR, MINUTE, parse_iso};
 
-    fn raw(t: i64, o: &'static str, h: &'static str, l: &'static str, c: &'static str, v: &'static str) -> RawCandle<'static> {
-        RawCandle { open_time: t, open: o, high: h, low: l, close: c, volume: v, quote_volume: Some("1000.5"), taker_buy_volume: Some("0.25"), trades: Some(42) }
+    fn raw(
+        t: i64,
+        o: &'static str,
+        h: &'static str,
+        l: &'static str,
+        c: &'static str,
+        v: &'static str,
+    ) -> RawCandle<'static> {
+        RawCandle {
+            open_time: t,
+            open: o,
+            high: h,
+            low: l,
+            close: c,
+            volume: v,
+            quote_volume: Some("1000.5"),
+            taker_buy_volume: Some("0.25"),
+            trades: Some(42),
+        }
     }
 
     fn sample() -> TickCandles {
         let t0 = parse_iso("2026-09-13T00:00Z").unwrap();
-        TickCandles::from_raw(Interval::M1, &[
-            raw(t0, "64123.40", "64130.00", "64100.10", "64110.00", "12.345"),
-            raw(t0 + MINUTE, "64110.00", "64200.00", "64105.00", "64190.50", "3.1"),
-            // a gap of two minutes, and a price that falls
-            raw(t0 + 4 * MINUTE, "64190.50", "64191.00", "63000.00", "63001.25", "100"),
-        ])
+        TickCandles::from_raw(
+            Interval::M1,
+            &[
+                raw(t0, "64123.40", "64130.00", "64100.10", "64110.00", "12.345"),
+                raw(
+                    t0 + MINUTE,
+                    "64110.00",
+                    "64200.00",
+                    "64105.00",
+                    "64190.50",
+                    "3.1",
+                ),
+                // a gap of two minutes, and a price that falls
+                raw(
+                    t0 + 4 * MINUTE,
+                    "64190.50",
+                    "64191.00",
+                    "63000.00",
+                    "63001.25",
+                    "100",
+                ),
+            ],
+        )
         .unwrap()
     }
 
@@ -515,8 +674,18 @@ mod tests {
 
     #[test]
     fn months_encode_as_calendar_steps() {
-        let rows: Vec<String> = (0..14).map(|m| tradoor_core::time::iso_date(utc(2025, m, 1))).collect();
-        let raws: Vec<RawCandle> = rows.iter().map(|d| RawCandle { quote_volume: None, taker_buy_volume: None, trades: None, ..raw(parse_iso(d).unwrap(), "1", "2", "0.5", "1.5", "10") }).collect();
+        let rows: Vec<String> = (0..14)
+            .map(|m| tradoor_core::time::iso_date(utc(2025, m, 1)))
+            .collect();
+        let raws: Vec<RawCandle> = rows
+            .iter()
+            .map(|d| RawCandle {
+                quote_volume: None,
+                taker_buy_volume: None,
+                trades: None,
+                ..raw(parse_iso(d).unwrap(), "1", "2", "0.5", "1.5", "10")
+            })
+            .collect();
         let s = TickCandles::from_raw(Interval::Mo1, &raws).unwrap();
         assert_eq!(TickCandles::decode(&s.encode().unwrap()).unwrap(), s);
         assert_eq!(s.quote_volume, None);
@@ -525,30 +694,74 @@ mod tests {
     #[test]
     fn rejects_bad_input() {
         let t0 = parse_iso("2026-09-13").unwrap();
-        assert!(matches!(TickCandles::from_raw(Interval::M1, &[raw(t0 + 1, "1", "1", "1", "1", "1")]), Err(CodecError::Misaligned(_))));
-        assert!(matches!(TickCandles::from_raw(Interval::M1, &[raw(t0, "1", "1", "1", "1", "1"), raw(t0, "1", "1", "1", "1", "1")]), Err(CodecError::NotAscending(_))));
-        assert!(matches!(TickCandles::from_raw(Interval::M1, &[raw(t0, "1e3", "1", "1", "1", "1")]), Err(CodecError::BadNumber(_))));
+        assert!(matches!(
+            TickCandles::from_raw(Interval::M1, &[raw(t0 + 1, "1", "1", "1", "1", "1")]),
+            Err(CodecError::Misaligned(_))
+        ));
+        assert!(matches!(
+            TickCandles::from_raw(
+                Interval::M1,
+                &[
+                    raw(t0, "1", "1", "1", "1", "1"),
+                    raw(t0, "1", "1", "1", "1", "1")
+                ]
+            ),
+            Err(CodecError::NotAscending(_))
+        ));
+        assert!(matches!(
+            TickCandles::from_raw(Interval::M1, &[raw(t0, "1e3", "1", "1", "1", "1")]),
+            Err(CodecError::BadNumber(_))
+        ));
         assert_eq!(TickCandles::decode(b"nope"), Err(CodecError::BadMagic));
     }
 
     #[test]
     fn merge_rescales_dedupes_and_later_wins() {
         let t0 = parse_iso("2026-09-13").unwrap();
-        let a = TickCandles::from_raw(Interval::H1, &[raw(t0, "1.5", "2", "1", "1.5", "1"), raw(t0 + HOUR, "1.5", "2", "1", "1.5", "1")]).unwrap();
-        let b = TickCandles::from_raw(Interval::H1, &[raw(t0 + HOUR, "1.55", "2.25", "1", "2.125", "2"), raw(t0 + 2 * HOUR, "2", "2", "2", "2", "3")]).unwrap();
+        let a = TickCandles::from_raw(
+            Interval::H1,
+            &[
+                raw(t0, "1.5", "2", "1", "1.5", "1"),
+                raw(t0 + HOUR, "1.5", "2", "1", "1.5", "1"),
+            ],
+        )
+        .unwrap();
+        let b = TickCandles::from_raw(
+            Interval::H1,
+            &[
+                raw(t0 + HOUR, "1.55", "2.25", "1", "2.125", "2"),
+                raw(t0 + 2 * HOUR, "2", "2", "2", "2", "3"),
+            ],
+        )
+        .unwrap();
         let m = TickCandles::merge(&[a, b]).unwrap().unwrap();
         assert_eq!(m.price_scale, 3);
         assert_eq!(m.len(), 3);
         assert_eq!(m.to_candles()[1].close, 2.125);
         // Volume shares its scale with taker volume ("0.25"), so 1 is stored as 100.
-        assert_eq!(m.to_candles().iter().map(|c| c.volume).collect::<Vec<_>>(), [1.0, 2.0, 3.0]);
+        assert_eq!(
+            m.to_candles().iter().map(|c| c.volume).collect::<Vec<_>>(),
+            [1.0, 2.0, 3.0]
+        );
     }
 
     #[test]
     fn a_column_survives_a_part_that_has_no_say_in_it() {
         let t0 = parse_iso("2026-09-13").unwrap();
-        let full = TickCandles::from_raw(Interval::H1, &[raw(t0, "1", "2", "1", "1", "1"), raw(t0 + HOUR, "1", "2", "1", "1", "1")]).unwrap();
-        let bare = |t: i64| RawCandle { quote_volume: None, taker_buy_volume: None, trades: None, ..raw(t, "1", "2", "1", "1", "1") };
+        let full = TickCandles::from_raw(
+            Interval::H1,
+            &[
+                raw(t0, "1", "2", "1", "1", "1"),
+                raw(t0 + HOUR, "1", "2", "1", "1", "1"),
+            ],
+        )
+        .unwrap();
+        let bare = |t: i64| RawCandle {
+            quote_volume: None,
+            taker_buy_volume: None,
+            trades: None,
+            ..raw(t, "1", "2", "1", "1", "1")
+        };
         let empty = TickCandles::empty(Interval::H1);
 
         // Nothing on disk yet, then the exchange's bars: what a recent day is made of.
@@ -572,11 +785,22 @@ mod tests {
     #[test]
     fn aggregation_is_exact() {
         let t0 = parse_iso("2026-09-13").unwrap();
-        let rows: Vec<RawCandle> = (0..120).map(|i| raw(t0 + i * MINUTE, "0.1", "0.3", "0.1", "0.2", "0.1")).collect();
-        let hours = TickCandles::from_raw(Interval::M1, &rows).unwrap().aggregate(Interval::H1);
+        let rows: Vec<RawCandle> = (0..120)
+            .map(|i| raw(t0 + i * MINUTE, "0.1", "0.3", "0.1", "0.2", "0.1"))
+            .collect();
+        let hours = TickCandles::from_raw(Interval::M1, &rows)
+            .unwrap()
+            .aggregate(Interval::H1);
         assert_eq!(hours.len(), 2);
-        assert_eq!((hours.volume_scale, hours.volume.clone()), (2, vec![600, 600]));
-        assert_eq!(hours.to_candles()[0].volume, 6.0, "0.1 × 60 summed in ticks is exactly 6, not 5.999999999999");
+        assert_eq!(
+            (hours.volume_scale, hours.volume.clone()),
+            (2, vec![600, 600])
+        );
+        assert_eq!(
+            hours.to_candles()[0].volume,
+            6.0,
+            "0.1 × 60 summed in ticks is exactly 6, not 5.999999999999"
+        );
         assert_eq!(hours.trades, Some(vec![42 * 60, 42 * 60]));
         let days = hours.aggregate(Interval::D1);
         assert_eq!((days.len(), days.open_time[0]), (1, t0));
@@ -613,7 +837,12 @@ pub fn summarize(bytes: &[u8]) -> Result<Summary, CodecError> {
             }
         };
     }
-    Ok(Summary { interval, rows, first_open, last_open })
+    Ok(Summary {
+        interval,
+        rows,
+        first_open,
+        last_open,
+    })
 }
 
 /// Inflate a `.tdc.gz` file without decoding it.
@@ -621,6 +850,8 @@ pub fn summarize(bytes: &[u8]) -> Result<Summary, CodecError> {
 pub fn gunzip(bytes: &[u8]) -> Result<Vec<u8>, CodecError> {
     use std::io::Read;
     let mut raw = Vec::new();
-    flate2::read::GzDecoder::new(bytes).read_to_end(&mut raw).map_err(|_| CodecError::Truncated)?;
+    flate2::read::GzDecoder::new(bytes)
+        .read_to_end(&mut raw)
+        .map_err(|_| CodecError::Truncated)?;
     Ok(raw)
 }

@@ -22,10 +22,16 @@ enum Tok {
     End,
 }
 
-const SIGNS: [&str; 23] = ["==", "!=", "<=", ">=", "(", ")", "[", "]", "{", "}", ",", "?", ":", "+", "-", "*", "/", "%", "<", ">", "=", ";", "."];
+const SIGNS: [&str; 23] = [
+    "==", "!=", "<=", ">=", "(", ")", "[", "]", "{", "}", ",", "?", ":", "+", "-", "*", "/", "%",
+    "<", ">", "=", ";", ".",
+];
 
 /// The powers of ten a double holds exactly.
-const TENS: [f64; 23] = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22];
+const TENS: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
 
 /// `12.5` as a number: its digits, a whole number a double holds exactly, over a
 /// power of ten it also holds, so the one division rounds it right — as the
@@ -70,7 +76,10 @@ fn lex(src: &str) -> Result<Vec<(Tok, At)>, Error> {
     let mut round = 0usize;
     while i < chars.len() {
         if out.len() > MAX_TOKENS {
-            return Err(Error::at(At { line, col }, format!("a script is {MAX_TOKENS} words and signs at most")));
+            return Err(Error::at(
+                At { line, col },
+                format!("a script is {MAX_TOKENS} words and signs at most"),
+            ));
         }
         let c = chars[i];
         let at = At { line, col };
@@ -98,7 +107,14 @@ fn lex(src: &str) -> Result<Vec<(Tok, At)>, Error> {
                 i += 1;
             }
             let text: String = chars[start..i].iter().collect();
-            let Some(v) = decimal(&text) else { return Err(Error::at(at, format!("{text} is not a number Frost Script holds: digits and one point, 15 digits at most"))) };
+            let Some(v) = decimal(&text) else {
+                return Err(Error::at(
+                    at,
+                    format!(
+                        "{text} is not a number Frost Script holds: digits and one point, 15 digits at most"
+                    ),
+                ));
+            };
             col += (i - start) as u32;
             out.push((Tok::Num(v), at));
             continue;
@@ -122,7 +138,12 @@ fn lex(src: &str) -> Result<Vec<(Tok, At)>, Error> {
                 i += 1;
             }
             let digits: String = chars[start..i].iter().collect();
-            let Some(v) = hex_colour(&digits) else { return Err(Error::at(at, "a colour is written #rrggbb, #rgb or #rrggbbaa")) };
+            let Some(v) = hex_colour(&digits) else {
+                return Err(Error::at(
+                    at,
+                    "a colour is written #rrggbb, #rgb or #rrggbbaa",
+                ));
+            };
             col += (i - start + 1) as u32;
             out.push((Tok::Hex(v), at));
             continue;
@@ -154,7 +175,10 @@ fn lex(src: &str) -> Result<Vec<(Tok, At)>, Error> {
                 return Err(Error::at(at, "this text has no closing \""));
             }
             if text.chars().count() > MAX_TEXT {
-                return Err(Error::at(at, format!("a text is {MAX_TEXT} characters at most")));
+                return Err(Error::at(
+                    at,
+                    format!("a text is {MAX_TEXT} characters at most"),
+                ));
             }
             col += (i - begun + 2) as u32;
             out.push((Tok::Text(text), at));
@@ -230,12 +254,26 @@ impl Node {
             Expr::Back(_, n) | Expr::Neg(n) | Expr::Not(n) => n.depth,
             Expr::Binary(_, a, b) => a.depth.max(b.depth),
             Expr::Pick(c, a, b) => c.depth.max(a.depth).max(b.depth),
-            Expr::Call(_, args, named) => args.iter().chain(named.iter().map(|(_, n)| n)).map(|n| n.depth).max().unwrap_or(0),
+            Expr::Call(_, args, named) => args
+                .iter()
+                .chain(named.iter().map(|(_, n)| n))
+                .map(|n| n.depth)
+                .max()
+                .unwrap_or(0),
         };
         if usize::from(below) >= MAX_TREE {
-            return Err(Error::at(at, format!("this is more than {MAX_TREE} deep: give parts of it names of their own first")));
+            return Err(Error::at(
+                at,
+                format!(
+                    "this is more than {MAX_TREE} deep: give parts of it names of their own first"
+                ),
+            ));
         }
-        Ok(Node { expr, at, depth: below + 1 })
+        Ok(Node {
+            expr,
+            at,
+            depth: below + 1,
+        })
     }
 }
 
@@ -267,15 +305,38 @@ pub enum Stmt {
     /// Where the table sits: down (0 top, 1 middle, 2 bottom) and across (0 left, 1 centre, 2 right).
     Table(u8, u8),
     Input(Input),
-    Set { name: String, value: Node, keep: bool },
+    Set {
+        name: String,
+        value: Node,
+        keep: bool,
+    },
     /// `a, b = f(x)`: what a function gives back, each to its name.
-    SetMany { names: Vec<String>, value: Node },
-    If { arms: Vec<(Node, Vec<Line>)>, otherwise: Vec<Line> },
-    For { name: String, from: Node, to: Node, by: Option<Node>, body: Vec<Line> },
-    While { cond: Node, body: Vec<Line> },
+    SetMany {
+        names: Vec<String>,
+        value: Node,
+    },
+    If {
+        arms: Vec<(Node, Vec<Line>)>,
+        otherwise: Vec<Line>,
+    },
+    For {
+        name: String,
+        from: Node,
+        to: Node,
+        by: Option<Node>,
+        body: Vec<Line>,
+    },
+    While {
+        cond: Node,
+        body: Vec<Line>,
+    },
     Break,
     Continue,
-    Fn { name: String, params: Vec<String>, body: Vec<Line> },
+    Fn {
+        name: String,
+        params: Vec<String>,
+        body: Vec<Line>,
+    },
     Return(Vec<Node>),
     Do(Node),
 }
@@ -293,7 +354,11 @@ struct Parser {
 }
 
 pub fn parse(src: &str) -> Result<Vec<Line>, Error> {
-    let mut p = Parser { toks: lex(src)?, i: 0, depth: 0 };
+    let mut p = Parser {
+        toks: lex(src)?,
+        i: 0,
+        depth: 0,
+    };
     let lines = p.lines(false)?;
     Ok(lines)
 }
@@ -304,12 +369,16 @@ impl Parser {
     }
 
     fn at(&self) -> At {
-        self.toks.get(self.i).map_or(At { line: 1, col: 1 }, |t| t.1)
+        self.toks
+            .get(self.i)
+            .map_or(At { line: 1, col: 1 }, |t| t.1)
     }
 
     /// Where the word just read was.
     fn was(&self) -> At {
-        self.toks.get(self.i.saturating_sub(1)).map_or(self.at(), |t| t.1)
+        self.toks
+            .get(self.i.saturating_sub(1))
+            .map_or(self.at(), |t| t.1)
     }
 
     fn bump(&mut self) -> Tok {
@@ -353,7 +422,14 @@ impl Parser {
     /// Deeper by one, and an error past the limit: what stops a script of a thousand brackets.
     fn enter(&mut self) -> Result<(), Error> {
         self.depth += 1;
-        if self.depth > MAX_DEPTH { Err(Error::at(self.at(), format!("nested more than {MAX_DEPTH} deep"))) } else { Ok(()) }
+        if self.depth > MAX_DEPTH {
+            Err(Error::at(
+                self.at(),
+                format!("nested more than {MAX_DEPTH} deep"),
+            ))
+        } else {
+            Ok(())
+        }
     }
 
     fn skip_ends(&mut self) {
@@ -379,8 +455,14 @@ impl Parser {
             let at = self.at();
             let stmt = self.stmt()?;
             out.push(Line { stmt, at });
-            if !(matches!(self.peek(), Tok::End) || self.is_sign(";") || (block && self.is_sign("}"))) {
-                return Err(Error::at(self.at(), "one statement a line: this one goes on"));
+            if !(matches!(self.peek(), Tok::End)
+                || self.is_sign(";")
+                || (block && self.is_sign("}")))
+            {
+                return Err(Error::at(
+                    self.at(),
+                    "one statement a line: this one goes on",
+                ));
             }
         }
     }
@@ -410,13 +492,21 @@ impl Parser {
         let default = if let Tok::Text(first) = self.peek().clone() {
             self.i += 1;
             if !self.take_word("from") {
-                return Err(Error::at(self.at(), "a choice names what it is one of: input size = \"small\" from \"tiny\", \"small\", \"large\""));
+                return Err(Error::at(
+                    self.at(),
+                    "a choice names what it is one of: input size = \"small\" from \"tiny\", \"small\", \"large\"",
+                ));
             }
             let mut options = Vec::new();
             loop {
                 match self.bump() {
                     Tok::Text(t) => options.push(t),
-                    _ => return Err(Error::at(self.was(), "a choice in quotes was expected here")),
+                    _ => {
+                        return Err(Error::at(
+                            self.was(),
+                            "a choice in quotes was expected here",
+                        ));
+                    }
                 }
                 if !self.is_sign(",") {
                     break;
@@ -427,7 +517,14 @@ impl Parser {
         } else {
             Default::Value(self.unary()?)
         };
-        let mut input = Input { name, default, min: None, max: None, step: None, label: None };
+        let mut input = Input {
+            name,
+            default,
+            min: None,
+            max: None,
+            step: None,
+            label: None,
+        };
         loop {
             if self.take_word("min") {
                 input.min = Some(self.signed()?);
@@ -464,7 +561,12 @@ impl Parser {
                     "left" => across = 0,
                     "center" | "centre" => across = 1,
                     "right" => across = 2,
-                    _ => return Err(Error::at(self.at(), "table top right: top, middle or bottom, then left, center or right")),
+                    _ => {
+                        return Err(Error::at(
+                            self.at(),
+                            "table top right: top, middle or bottom, then left, center or right",
+                        ));
+                    }
                 }
                 self.i += 1;
             }
@@ -476,7 +578,11 @@ impl Parser {
         if self.take_word("state") {
             let name = self.name()?;
             self.expect_sign("=")?;
-            return Ok(Stmt::Set { name, value: self.expr()?, keep: true });
+            return Ok(Stmt::Set {
+                name,
+                value: self.expr()?,
+                keep: true,
+            });
         }
         if self.take_word("if") {
             let mut arms = vec![(self.expr()?, self.block()?)];
@@ -506,11 +612,24 @@ impl Parser {
                 return Err(Error::at(self.at(), "for i = 1 to 10"));
             }
             let to = self.expr()?;
-            let by = if self.take_word("by") { Some(self.expr()?) } else { None };
-            return Ok(Stmt::For { name, from, to, by, body: self.block()? });
+            let by = if self.take_word("by") {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            return Ok(Stmt::For {
+                name,
+                from,
+                to,
+                by,
+                body: self.block()?,
+            });
         }
         if self.take_word("while") {
-            return Ok(Stmt::While { cond: self.expr()?, body: self.block()? });
+            return Ok(Stmt::While {
+                cond: self.expr()?,
+                body: self.block()?,
+            });
         }
         if self.take_word("break") {
             return Ok(Stmt::Break);
@@ -525,7 +644,10 @@ impl Parser {
             while !self.is_sign(")") {
                 params.push(self.name()?);
                 if params.len() > MAX_ARGS {
-                    return Err(Error::at(self.at(), format!("{MAX_ARGS} arguments at most")));
+                    return Err(Error::at(
+                        self.at(),
+                        format!("{MAX_ARGS} arguments at most"),
+                    ));
                 }
                 if !self.is_sign(",") {
                     break;
@@ -533,7 +655,11 @@ impl Parser {
                 self.i += 1;
             }
             self.expect_sign(")")?;
-            return Ok(Stmt::Fn { name, params, body: self.block()? });
+            return Ok(Stmt::Fn {
+                name,
+                params,
+                body: self.block()?,
+            });
         }
         if self.take_word("return") {
             let mut values = Vec::new();
@@ -541,7 +667,10 @@ impl Parser {
                 loop {
                     values.push(self.expr()?);
                     if values.len() > 8 {
-                        return Err(Error::at(self.at(), "a function gives back 8 values at most"));
+                        return Err(Error::at(
+                            self.at(),
+                            "a function gives back 8 values at most",
+                        ));
                     }
                     if !self.is_sign(",") {
                         break;
@@ -551,13 +680,22 @@ impl Parser {
             }
             return Ok(Stmt::Return(values));
         }
-        if let (Tok::Word(w), Some((Tok::Sign(next), _))) = (self.peek().clone(), self.toks.get(self.i + 1)) {
+        if let (Tok::Word(w), Some((Tok::Sign(next), _))) =
+            (self.peek().clone(), self.toks.get(self.i + 1))
+        {
             if *next == "=" {
                 if crate::compile::is_keyword(&w) {
-                    return Err(Error::at(self.at(), format!("{w} is a word of the language, not a name")));
+                    return Err(Error::at(
+                        self.at(),
+                        format!("{w} is a word of the language, not a name"),
+                    ));
                 }
                 self.i += 2;
-                return Ok(Stmt::Set { name: w, value: self.expr()?, keep: false });
+                return Ok(Stmt::Set {
+                    name: w,
+                    value: self.expr()?,
+                    keep: false,
+                });
             }
             // `a, b = f(x)`: names, commas, then the sign.
             if *next == "," {
@@ -572,7 +710,10 @@ impl Parser {
                 }
                 if self.is_sign("=") && names.len() <= 8 {
                     self.i += 1;
-                    return Ok(Stmt::SetMany { names, value: self.expr()? });
+                    return Ok(Stmt::SetMany {
+                        names,
+                        value: self.expr()?,
+                    });
                 }
                 self.i = back;
             }
@@ -584,13 +725,18 @@ impl Parser {
     fn args(&mut self, at: At) -> Result<Args, Error> {
         let (mut args, mut named) = (Vec::new(), Vec::new());
         while !self.is_sign(")") {
-            if let (Tok::Word(w), Some((Tok::Sign("="), _))) = (self.peek().clone(), self.toks.get(self.i + 1)) {
+            if let (Tok::Word(w), Some((Tok::Sign("="), _))) =
+                (self.peek().clone(), self.toks.get(self.i + 1))
+            {
                 self.i += 2;
                 named.push((w, self.expr()?));
             } else if named.is_empty() {
                 args.push(self.expr()?);
             } else {
-                return Err(Error::at(self.at(), "what is given by name comes after what is given in order"));
+                return Err(Error::at(
+                    self.at(),
+                    "what is given by name comes after what is given in order",
+                ));
             }
             if args.len() + named.len() > MAX_ARGS {
                 return Err(Error::at(at, format!("{MAX_ARGS} arguments at most")));
@@ -612,7 +758,10 @@ impl Parser {
             let yes = self.expr()?;
             self.expect_sign(":")?;
             let no = self.expr()?;
-            Node::new(cond.at, Expr::Pick(Box::new(cond), Box::new(yes), Box::new(no)))?
+            Node::new(
+                cond.at,
+                Expr::Pick(Box::new(cond), Box::new(yes), Box::new(no)),
+            )?
         } else {
             cond
         };
@@ -624,7 +773,10 @@ impl Parser {
         let mut left = self.and()?;
         while self.take_word("or") {
             let right = self.and()?;
-            left = Node::new(left.at, Expr::Binary(Op::Or, Box::new(left), Box::new(right)))?;
+            left = Node::new(
+                left.at,
+                Expr::Binary(Op::Or, Box::new(left), Box::new(right)),
+            )?;
         }
         Ok(left)
     }
@@ -633,7 +785,10 @@ impl Parser {
         let mut left = self.not()?;
         while self.take_word("and") {
             let right = self.not()?;
-            left = Node::new(left.at, Expr::Binary(Op::And, Box::new(left), Box::new(right)))?;
+            left = Node::new(
+                left.at,
+                Expr::Binary(Op::And, Box::new(left), Box::new(right)),
+            )?;
         }
         Ok(left)
     }
@@ -729,7 +884,10 @@ impl Parser {
                     self.i += 1;
                     let method = self.name()?;
                     if !self.is_sign("(") {
-                        return Err(Error::at(self.at(), format!("{w}.{method}(…): a list's functions take brackets")));
+                        return Err(Error::at(
+                            self.at(),
+                            format!("{w}.{method}(…): a list's functions take brackets"),
+                        ));
                     }
                     self.i += 1;
                     let (mut args, named) = self.args(at)?;

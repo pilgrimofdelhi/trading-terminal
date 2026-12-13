@@ -9,21 +9,80 @@
 //! accept any JSON at all, and a row that cannot be rendered cannot be selected
 //! and deleted from the chart either — it becomes junk only psql can remove.
 
+use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::http::StatusCode;
-use axum::Json;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use tradoor_core::ChartTimeframe;
 use tradoor_venues::MarketRef;
 
-use crate::api::{owner, ApiError, ApiResult, AppState};
+use crate::api::{ApiError, ApiResult, AppState, owner};
 
 pub const KINDS: [&str; 62] = [
-    "path", "trendline", "horizontal", "vertical", "cross", "ray", "rect", "fib", "text", "measure", "long", "short", "brush", "channel", "circle", "disk", "ellipse", "triangle", "rotrect", "arc", "curve", "dcurve", "regression", "flat", "disjoint", "pitchfork", "schiff", "mschiff", "marker", "markup", "markdown", "pricelabel",
-    "pricenote", "callout", "flag", "pin", "fibext", "fibtime", "fibcircles", "fibfan", "gannbox", "gannfan", "signpost", "comment", "avwap", "vprofile", "avprofile", "barspattern",
-    "xabcd", "cypher", "headshoulders", "abcd", "tripattern", "threedrives", "elliott5", "elliott3", "elliotttri", "elliottwxy", "elliottwxyxz", "cyclic", "timecycles", "sine",
+    "path",
+    "trendline",
+    "horizontal",
+    "vertical",
+    "cross",
+    "ray",
+    "rect",
+    "fib",
+    "text",
+    "measure",
+    "long",
+    "short",
+    "brush",
+    "channel",
+    "circle",
+    "disk",
+    "ellipse",
+    "triangle",
+    "rotrect",
+    "arc",
+    "curve",
+    "dcurve",
+    "regression",
+    "flat",
+    "disjoint",
+    "pitchfork",
+    "schiff",
+    "mschiff",
+    "marker",
+    "markup",
+    "markdown",
+    "pricelabel",
+    "pricenote",
+    "callout",
+    "flag",
+    "pin",
+    "fibext",
+    "fibtime",
+    "fibcircles",
+    "fibfan",
+    "gannbox",
+    "gannfan",
+    "signpost",
+    "comment",
+    "avwap",
+    "vprofile",
+    "avprofile",
+    "barspattern",
+    "xabcd",
+    "cypher",
+    "headshoulders",
+    "abcd",
+    "tripattern",
+    "threedrives",
+    "elliott5",
+    "elliott3",
+    "elliotttri",
+    "elliottwxy",
+    "elliottwxyxz",
+    "cyclic",
+    "timecycles",
+    "sine",
 ];
 /// A style is a flat object of short settings; this bounds what one row may carry.
 pub const MAX_STYLE_BYTES: usize = 8 * 1024;
@@ -35,9 +94,15 @@ pub const MAX_PER_OWNER: i64 = 20_000;
 /// than an exact count.
 pub fn arity(kind: &str) -> Option<(usize, bool)> {
     Some(match kind {
-        "horizontal" | "vertical" | "cross" | "ray" | "text" | "circle" | "markup" | "markdown" | "pricelabel" | "flag" | "pin" | "signpost" | "comment" | "avwap" | "avprofile" => (1, false),
-        "trendline" | "rect" | "fib" | "measure" | "disk" | "ellipse" | "regression" | "marker" | "pricenote" | "callout" | "fibtime" | "fibcircles" | "fibfan" | "gannbox" | "gannfan" | "vprofile" | "cyclic" | "timecycles" | "sine" => (2, false),
-        "long" | "short" | "channel" | "triangle" | "rotrect" | "arc" | "curve" | "flat" | "disjoint" | "pitchfork" | "schiff" | "mschiff" | "fibext" | "barspattern" => (3, false),
+        "horizontal" | "vertical" | "cross" | "ray" | "text" | "circle" | "markup" | "markdown"
+        | "pricelabel" | "flag" | "pin" | "signpost" | "comment" | "avwap" | "avprofile" => {
+            (1, false)
+        }
+        "trendline" | "rect" | "fib" | "measure" | "disk" | "ellipse" | "regression" | "marker"
+        | "pricenote" | "callout" | "fibtime" | "fibcircles" | "fibfan" | "gannbox" | "gannfan"
+        | "vprofile" | "cyclic" | "timecycles" | "sine" => (2, false),
+        "long" | "short" | "channel" | "triangle" | "rotrect" | "arc" | "curve" | "flat"
+        | "disjoint" | "pitchfork" | "schiff" | "mschiff" | "fibext" | "barspattern" => (3, false),
         "dcurve" | "abcd" | "tripattern" | "elliott3" | "elliottwxy" => (4, false),
         "xabcd" | "cypher" => (5, false),
         "elliott5" | "elliotttri" | "elliottwxyxz" => (6, false),
@@ -65,24 +130,48 @@ pub struct DrawingInput {
 /// becomes the 400's message.
 pub fn parse_body(body: &Value) -> Result<DrawingInput, String> {
     let b = body.as_object().ok_or("body must be a JSON object")?;
-    let kind = b.get("kind").and_then(Value::as_str).filter(|k| KINDS.contains(k)).ok_or_else(|| {
-        format!("invalid kind: '{}'. Valid: {}", b.get("kind").map_or("undefined".into(), |k| k.as_str().map_or(k.to_string(), str::to_string)), KINDS.join(", "))
-    })?;
+    let kind = b
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|k| KINDS.contains(k))
+        .ok_or_else(|| {
+            format!(
+                "invalid kind: '{}'. Valid: {}",
+                b.get("kind").map_or("undefined".into(), |k| k
+                    .as_str()
+                    .map_or(k.to_string(), str::to_string)),
+                KINDS.join(", ")
+            )
+        })?;
     let points = parse_points(kind, b.get("points"))?;
     let style = parse_style(b.get("style"))?.unwrap_or_default();
-    let label = b.get("label").and_then(Value::as_str).map(str::trim).filter(|l| !l.is_empty()).map(str::to_string);
+    let label = b
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string);
     if kind == "text" && label.is_none() {
         return Err("a text drawing needs a label".into());
     }
-    Ok(DrawingInput { kind: kind.to_string(), points, style, label })
+    Ok(DrawingInput {
+        kind: kind.to_string(),
+        points,
+        style,
+        label,
+    })
 }
 
 /// A style object: flat, scalar values only, and small. `None` when absent; a
 /// non-object is read as no style, as before.
 pub fn parse_style(value: Option<&Value>) -> Result<Option<Map<String, Value>>, String> {
-    let Some(style) = value.and_then(Value::as_object) else { return Ok(None) };
+    let Some(style) = value.and_then(Value::as_object) else {
+        return Ok(None);
+    };
     if let Some((key, _)) = style.iter().find(|(_, v)| v.is_object() || v.is_array()) {
-        return Err(format!("style.{key} must be a string, number, boolean or null"));
+        return Err(format!(
+            "style.{key} must be a string, number, boolean or null"
+        ));
     }
     if serde_json::to_string(style).map_or(0, |s| s.len()) > MAX_STYLE_BYTES {
         return Err(format!("style may be at most {MAX_STYLE_BYTES} bytes"));
@@ -92,26 +181,42 @@ pub fn parse_style(value: Option<&Value>) -> Result<Option<Map<String, Value>>, 
 
 /// The anchors of a `kind`, counted and checked.
 pub fn parse_points(kind: &str, value: Option<&Value>) -> Result<Vec<Point>, String> {
-    let points = value.and_then(Value::as_array).ok_or("points must be an array")?;
+    let points = value
+        .and_then(Value::as_array)
+        .ok_or("points must be an array")?;
     let (expected, open_ended) = arity(kind).ok_or_else(|| format!("unknown kind: {kind}"))?;
     if open_ended {
         if points.len() < expected {
-            return Err(format!("a {kind} needs at least {expected} points, got {}", points.len()));
+            return Err(format!(
+                "a {kind} needs at least {expected} points, got {}",
+                points.len()
+            ));
         }
         if points.len() > MAX_POINTS {
-            return Err(format!("a {kind} may carry at most {MAX_POINTS} points, got {}", points.len()));
+            return Err(format!(
+                "a {kind} may carry at most {MAX_POINTS} points, got {}",
+                points.len()
+            ));
         }
     } else if points.len() != expected {
-        return Err(format!("a {kind} needs exactly {expected} point{}, got {}", if expected == 1 { "" } else { "s" }, points.len()));
+        return Err(format!(
+            "a {kind} needs exactly {expected} point{}, got {}",
+            if expected == 1 { "" } else { "s" },
+            points.len()
+        ));
     }
     let points = points
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            let p = p.as_object().ok_or_else(|| format!("points[{i}] must be an object with time and price"))?;
+            let p = p
+                .as_object()
+                .ok_or_else(|| format!("points[{i}] must be an object with time and price"))?;
             let finite = |key: &str| p.get(key).and_then(Value::as_f64).filter(|v| v.is_finite());
-            let time = finite("time").ok_or_else(|| format!("points[{i}].time must be a finite epoch-ms number"))?;
-            let price = finite("price").ok_or_else(|| format!("points[{i}].price must be a finite number"))?;
+            let time = finite("time")
+                .ok_or_else(|| format!("points[{i}].time must be a finite epoch-ms number"))?;
+            let price = finite("price")
+                .ok_or_else(|| format!("points[{i}].price must be a finite number"))?;
             Ok(Point { time, price })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -134,19 +239,33 @@ pub fn chart_market(raw: &str) -> Option<String> {
         return Some(market.to_string());
     }
     let (a, b) = raw.split_once('/')?;
-    let (a, b) = (MarketRef::parse(a)?.to_string(), MarketRef::parse(b)?.to_string());
+    let (a, b) = (
+        MarketRef::parse(a)?.to_string(),
+        MarketRef::parse(b)?.to_string(),
+    );
     (a != b).then(|| format!("{a}/{b}"))
 }
 
 impl Scope {
     fn validated(&self) -> ApiResult<(String, &str, &str)> {
-        let market = chart_market(&self.market).ok_or_else(|| ApiError::bad_request(format!("not a market: '{}' (expected venue:SYMBOL, or venue:A/venue:B)", self.market)))?;
-        ChartTimeframe::parse(&self.timeframe).ok_or_else(|| ApiError::bad_request(format!("invalid timeframe: '{}'", self.timeframe)))?;
+        let market = chart_market(&self.market).ok_or_else(|| {
+            ApiError::bad_request(format!(
+                "not a market: '{}' (expected venue:SYMBOL, or venue:A/venue:B)",
+                self.market
+            ))
+        })?;
+        ChartTimeframe::parse(&self.timeframe).ok_or_else(|| {
+            ApiError::bad_request(format!("invalid timeframe: '{}'", self.timeframe))
+        })?;
         let chart = match self.chart.as_deref() {
             None | Some("candles") => "candles",
             Some("tpo") => "tpo",
             Some("training") => "training",
-            Some(other) => return Err(ApiError::bad_request(format!("chart is candles, tpo or training, not '{other}'"))),
+            Some(other) => {
+                return Err(ApiError::bad_request(format!(
+                    "chart is candles, tpo or training, not '{other}'"
+                )));
+            }
         };
         Ok((market, &self.timeframe, chart))
     }
@@ -161,18 +280,35 @@ pub(crate) fn row_json(r: &tokio_postgres::Row) -> Value {
     })
 }
 
-pub async fn list(State(state): State<AppState>, headers: HeaderMap, Query(scope): Query<Scope>) -> ApiResult<Json<Value>> {
+pub async fn list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(scope): Query<Scope>,
+) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
     let (market, _, chart) = scope.validated()?;
     let client = state.pool.get().await?;
     let rows = client.query(&format!("SELECT {COLUMNS} FROM drawing WHERE owner = $1 AND market = $2 AND chart = $3 ORDER BY id"), &[&owner, &market, &chart]).await?;
     // Kinds this version no longer draws are left out rather than shipped to a
     // renderer that cannot show — or delete — them.
-    let drawings: Vec<Value> = rows.iter().filter(|r| KINDS.contains(&r.get::<_, &str>(3))).map(row_json).collect();
-    Ok(Json(json!({ "count": drawings.len(), "drawings": drawings })))
+    let drawings: Vec<Value> = rows
+        .iter()
+        .filter(|r| KINDS.contains(&r.get::<_, &str>(3)))
+        .map(row_json)
+        .collect();
+    Ok(Json(
+        json!({ "count": drawings.len(), "drawings": drawings }),
+    ))
 }
 
-pub async fn insert(client: &tokio_postgres::Client, owner: &str, market: &str, timeframe: &str, chart: &str, input: &DrawingInput) -> Result<tokio_postgres::Row, tokio_postgres::Error> {
+pub async fn insert(
+    client: &tokio_postgres::Client,
+    owner: &str,
+    market: &str,
+    timeframe: &str,
+    chart: &str,
+    input: &DrawingInput,
+) -> Result<tokio_postgres::Row, tokio_postgres::Error> {
     let points = serde_json::to_value(&input.points).expect("points serialise");
     let style = Value::Object(input.style.clone());
     client
@@ -183,17 +319,30 @@ pub async fn insert(client: &tokio_postgres::Client, owner: &str, market: &str, 
         .await
 }
 
-pub async fn create(State(state): State<AppState>, headers: HeaderMap, Query(scope): Query<Scope>, Json(body): Json<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+pub async fn create(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(scope): Query<Scope>,
+    Json(body): Json<Value>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
     let owner = owner(&headers)?;
     let (market, timeframe, chart) = scope.validated()?;
     let input = parse_body(&body).map_err(ApiError::bad_request)?;
     let client = state.pool.get().await?;
-    let held: i64 = client.query_one("SELECT count(*) FROM drawing WHERE owner = $1", &[&owner]).await?.get(0);
+    let held: i64 = client
+        .query_one("SELECT count(*) FROM drawing WHERE owner = $1", &[&owner])
+        .await?
+        .get(0);
     if held >= MAX_PER_OWNER {
-        return Err(ApiError::bad_request(format!("a browser may keep at most {MAX_PER_OWNER} drawings")));
+        return Err(ApiError::bad_request(format!(
+            "a browser may keep at most {MAX_PER_OWNER} drawings"
+        )));
     }
     if held == 0 && !crate::limits::new_owner(&state, &headers) {
-        return Err(ApiError(axum::http::StatusCode::TOO_MANY_REQUESTS, "too many new browser ids from this address; wait a while".into()));
+        return Err(ApiError(
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "too many new browser ids from this address; wait a while".into(),
+        ));
     }
     let row = insert(&client, &owner, &market, timeframe, chart, &input).await?;
     let drawing = row_json(&row);
@@ -205,12 +354,24 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Query(sco
 }
 
 /// Move, relabel or restyle one drawing. Its kind and its market never change.
-pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+pub async fn update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
-    let b = body.as_object().ok_or_else(|| ApiError::bad_request("body must be a JSON object"))?;
+    let b = body
+        .as_object()
+        .ok_or_else(|| ApiError::bad_request("body must be a JSON object"))?;
     let client = state.pool.get().await?;
     // Someone else's drawing is not found, not forbidden: its existence is not theirs to learn.
-    let row = client.query_opt("SELECT kind, label, chart FROM drawing WHERE id = $1 AND owner = $2", &[&id, &owner]).await?;
+    let row = client
+        .query_opt(
+            "SELECT kind, label, chart FROM drawing WHERE id = $1 AND owner = $2",
+            &[&id, &owner],
+        )
+        .await?;
     let row = row.ok_or_else(|| ApiError::not_found(format!("drawing {id} not found")))?;
     let kind: String = row.get(0);
     let chart: String = row.get(2);
@@ -226,17 +387,27 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
         None => None,
         Some(Value::Null) => Some(None),
         Some(value) => {
-            let text = value.as_str().map(str::trim).filter(|l| !l.is_empty()).ok_or_else(|| ApiError::bad_request("label must be a non-empty string, or null to clear it"))?;
+            let text = value
+                .as_str()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .ok_or_else(|| {
+                    ApiError::bad_request("label must be a non-empty string, or null to clear it")
+                })?;
             Some(Some(text.to_string()))
         }
     };
     let style = match b.get("style") {
         None => None,
-        Some(value) if value.is_object() => parse_style(Some(value)).map_err(ApiError::bad_request)?.map(Value::Object),
+        Some(value) if value.is_object() => parse_style(Some(value))
+            .map_err(ApiError::bad_request)?
+            .map(Value::Object),
         Some(_) => return Err(ApiError::bad_request("style must be an object")),
     };
     if points.is_none() && label.is_none() && style.is_none() {
-        return Err(ApiError::bad_request("nothing to change: send points, label or style"));
+        return Err(ApiError::bad_request(
+            "nothing to change: send points, label or style",
+        ));
     }
     if kind == "text" && matches!(label, Some(None)) {
         return Err(ApiError::bad_request("a text drawing needs a label"));
@@ -264,21 +435,40 @@ async fn journal(client: &tokio_postgres::Client, owner: &str, drawing: &Value) 
     }
 }
 
-pub async fn delete_one(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+pub async fn delete_one(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
     let client = state.pool.get().await?;
-    match client.execute("DELETE FROM drawing WHERE id = $1 AND owner = $2", &[&id, &owner]).await? {
+    match client
+        .execute(
+            "DELETE FROM drawing WHERE id = $1 AND owner = $2",
+            &[&id, &owner],
+        )
+        .await?
+    {
         0 => Err(ApiError::not_found(format!("drawing {id} not found"))),
         _ => Ok(Json(json!({ "id": id }))),
     }
 }
 
 /// Every drawing on one market's chart — on every timeframe, since each shows them all.
-pub async fn clear(State(state): State<AppState>, headers: HeaderMap, Query(scope): Query<Scope>) -> ApiResult<Json<Value>> {
+pub async fn clear(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(scope): Query<Scope>,
+) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
     let (market, _, chart) = scope.validated()?;
     let client = state.pool.get().await?;
-    let deleted = client.execute("DELETE FROM drawing WHERE owner = $1 AND market = $2 AND chart = $3", &[&owner, &market, &chart]).await?;
+    let deleted = client
+        .execute(
+            "DELETE FROM drawing WHERE owner = $1 AND market = $2 AND chart = $3",
+            &[&owner, &market, &chart],
+        )
+        .await?;
     Ok(Json(json!({ "deleted": deleted })))
 }
 
@@ -288,10 +478,24 @@ mod tests {
 
     #[test]
     fn a_ratio_chart_keeps_drawings_of_its_own() {
-        assert_eq!(chart_market("binance-perp:BTCUSDT").as_deref(), Some("binance-perp:BTCUSDT"));
-        assert_eq!(chart_market("bybit-perp:XPLUSDT/binance-spot:BTCUSDT").as_deref(), Some("bybit-perp:XPLUSDT/binance-spot:BTCUSDT"));
-        assert_eq!(chart_market("binance-perp:BTCUSDT/binance-perp:BTCUSDT"), None, "a market over itself is no ratio");
-        assert_eq!(chart_market("XPLUSDT/BTCUSDT"), None, "each side names its venue");
+        assert_eq!(
+            chart_market("binance-perp:BTCUSDT").as_deref(),
+            Some("binance-perp:BTCUSDT")
+        );
+        assert_eq!(
+            chart_market("bybit-perp:XPLUSDT/binance-spot:BTCUSDT").as_deref(),
+            Some("bybit-perp:XPLUSDT/binance-spot:BTCUSDT")
+        );
+        assert_eq!(
+            chart_market("binance-perp:BTCUSDT/binance-perp:BTCUSDT"),
+            None,
+            "a market over itself is no ratio"
+        );
+        assert_eq!(
+            chart_market("XPLUSDT/BTCUSDT"),
+            None,
+            "each side names its venue"
+        );
         assert_eq!(chart_market("binance-perp:BTCUSDT/"), None);
     }
 
@@ -306,38 +510,105 @@ mod tests {
 
     #[test]
     fn accepts_and_keeps_only_time_and_price() {
-        let ok = parse_body(&json!({ "kind": "trendline", "points": [point(), { "time": 1, "price": 63_000 }] })).unwrap();
+        let ok = parse_body(
+            &json!({ "kind": "trendline", "points": [point(), { "time": 1, "price": 63_000 }] }),
+        )
+        .unwrap();
         assert_eq!((ok.kind.as_str(), ok.points.len()), ("trendline", 2));
         let ok = parse_body(&json!({ "kind": "horizontal", "points": [{ "time": 1, "price": 2, "colour": "red" }] })).unwrap();
-        assert_eq!(ok.points, vec![Point { time: 1.0, price: 2.0 }]);
+        assert_eq!(
+            ok.points,
+            vec![Point {
+                time: 1.0,
+                price: 2.0
+            }]
+        );
     }
 
     #[test]
     fn names_what_is_wrong() {
         rejects(json!(null), "must be a JSON object");
-        rejects(json!({ "kind": "gann", "points": [point()] }), "invalid kind: 'gann'");
+        rejects(
+            json!({ "kind": "gann", "points": [point()] }),
+            "invalid kind: 'gann'",
+        );
         rejects(json!({ "points": [point()] }), "invalid kind");
-        rejects(json!({ "kind": "text", "points": [point()] }), "needs a label");
-        rejects(json!({ "kind": "text", "points": [point()], "label": "   " }), "needs a label");
-        rejects(json!({ "kind": "path", "points": [point()] }), "needs at least 2 points");
-        rejects(json!({ "kind": "brush", "points": vec![point(); 2001] }), "at most 2000 points");
-        rejects(json!({ "kind": "long", "points": [point(), point()] }), "needs exactly 3 points");
-        rejects(json!({ "kind": "horizontal", "points": [point(), point()] }), "needs exactly 1 point, got 2");
-        rejects(json!({ "kind": "horizontal", "points": [42] }), "points[0] must be an object");
-        rejects(json!({ "kind": "horizontal", "points": "nope" }), "points must be an array");
-        rejects(json!({ "kind": "horizontal", "points": [{ "time": 1 }] }), "price must be a finite");
-        rejects(json!({ "kind": "horizontal", "points": [{ "time": "1", "price": 1 }] }), "time must be a finite");
-        rejects(json!({ "kind": "trendline", "points": [point(), { "time": 1, "price": "x" }] }), "points[1].price");
+        rejects(
+            json!({ "kind": "text", "points": [point()] }),
+            "needs a label",
+        );
+        rejects(
+            json!({ "kind": "text", "points": [point()], "label": "   " }),
+            "needs a label",
+        );
+        rejects(
+            json!({ "kind": "path", "points": [point()] }),
+            "needs at least 2 points",
+        );
+        rejects(
+            json!({ "kind": "brush", "points": vec![point(); 2001] }),
+            "at most 2000 points",
+        );
+        rejects(
+            json!({ "kind": "long", "points": [point(), point()] }),
+            "needs exactly 3 points",
+        );
+        rejects(
+            json!({ "kind": "horizontal", "points": [point(), point()] }),
+            "needs exactly 1 point, got 2",
+        );
+        rejects(
+            json!({ "kind": "horizontal", "points": [42] }),
+            "points[0] must be an object",
+        );
+        rejects(
+            json!({ "kind": "horizontal", "points": "nope" }),
+            "points must be an array",
+        );
+        rejects(
+            json!({ "kind": "horizontal", "points": [{ "time": 1 }] }),
+            "price must be a finite",
+        );
+        rejects(
+            json!({ "kind": "horizontal", "points": [{ "time": "1", "price": 1 }] }),
+            "time must be a finite",
+        );
+        rejects(
+            json!({ "kind": "trendline", "points": [point(), { "time": 1, "price": "x" }] }),
+            "points[1].price",
+        );
     }
 
     #[test]
     fn style_and_label_normalise() {
-        assert!(parse_body(&json!({ "kind": "horizontal", "points": [point()], "style": [1, 2] })).unwrap().style.is_empty());
+        assert!(
+            parse_body(&json!({ "kind": "horizontal", "points": [point()], "style": [1, 2] }))
+                .unwrap()
+                .style
+                .is_empty()
+        );
         assert_eq!(parse_body(&json!({ "kind": "horizontal", "points": [point()], "style": { "color": "#fff", "width": 2 } })).unwrap().style.len(), 2);
-        rejects(json!({ "kind": "horizontal", "points": [point()], "style": { "levels": [1] } }), "style.levels must be");
-        rejects(json!({ "kind": "channel", "points": [point(), point()] }), "needs exactly 3 points");
-        assert_eq!(parse_body(&json!({ "kind": "horizontal", "points": [point()], "label": " R1 " })).unwrap().label.as_deref(), Some("R1"));
-        assert_eq!(parse_body(&json!({ "kind": "horizontal", "points": [point()], "label": "  " })).unwrap().label, None);
+        rejects(
+            json!({ "kind": "horizontal", "points": [point()], "style": { "levels": [1] } }),
+            "style.levels must be",
+        );
+        rejects(
+            json!({ "kind": "channel", "points": [point(), point()] }),
+            "needs exactly 3 points",
+        );
+        assert_eq!(
+            parse_body(&json!({ "kind": "horizontal", "points": [point()], "label": " R1 " }))
+                .unwrap()
+                .label
+                .as_deref(),
+            Some("R1")
+        );
+        assert_eq!(
+            parse_body(&json!({ "kind": "horizontal", "points": [point()], "label": "  " }))
+                .unwrap()
+                .label,
+            None
+        );
         for kind in KINDS {
             assert!(arity(kind).is_some_and(|(n, _)| n > 0), "{kind}");
         }

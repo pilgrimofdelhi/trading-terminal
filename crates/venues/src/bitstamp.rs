@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::catalog::{change, num, product, unique, Product};
-use crate::{shape, Venue, VenueError};
+use crate::catalog::{Product, change, num, product, unique};
+use crate::{Venue, VenueError, shape};
 
 pub const REST: &str = "https://www.bitstamp.net/api/v2";
 /// Quotes a spot pair is listed under here. Every perpetual is in USD.
@@ -22,13 +22,26 @@ pub fn tickers_url() -> String {
 
 /// Markets of `venue` that are trading. A day's volume is in coins, and its
 /// change runs from `open_24`, the price a day ago: `open` is today's, from 00:00 UTC.
-pub fn parse_products(venue: Venue, markets: &str, tickers: Option<&str>) -> Result<Vec<Product>, VenueError> {
-    let wanted = if venue == Venue::BitstampPerp { "PERPETUAL" } else { "SPOT" };
+pub fn parse_products(
+    venue: Venue,
+    markets: &str,
+    tickers: Option<&str>,
+) -> Result<Vec<Product>, VenueError> {
+    let wanted = if venue == Venue::BitstampPerp {
+        "PERPETUAL"
+    } else {
+        "SPOT"
+    };
     let tickers: Value = match tickers {
         Some(s) => serde_json::from_str(s)?,
         None => Value::Null,
     };
-    let tickers: HashMap<&str, &Value> = tickers.as_array().into_iter().flatten().filter_map(|t| Some((t["market"].as_str()?, t))).collect();
+    let tickers: HashMap<&str, &Value> = tickers
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| Some((t["market"].as_str()?, t)))
+        .collect();
     let markets: Value = serde_json::from_str(markets)?;
     let list = markets
         .as_array()
@@ -36,20 +49,40 @@ pub fn parse_products(venue: Venue, markets: &str, tickers: Option<&str>) -> Res
         .iter()
         .filter(|m| m["market_type"] == wanted && m["trading"] == "Enabled")
         .filter_map(|m| {
-            let (native, base, quote) = (m["market_symbol"].as_str()?, m["base_currency"].as_str()?, m["counter_currency"].as_str()?);
+            let (native, base, quote) = (
+                m["market_symbol"].as_str()?,
+                m["base_currency"].as_str()?,
+                m["counter_currency"].as_str()?,
+            );
             if !QUOTES.contains(&quote) {
                 return None;
             }
-            let day = m["name"].as_str().and_then(|name| tickers.get(name)).copied();
+            let day = m["name"]
+                .as_str()
+                .and_then(|name| tickers.get(name))
+                .copied();
             let last = day.and_then(|t| num(t.get("last")));
-            let turnover = day.and_then(|t| num(t.get("volume"))).zip(last).map(|(v, l)| v * l);
-            let decimals = m["counter_decimals"].as_u64().and_then(|d| u8::try_from(d).ok());
-            product(venue, base, quote, native, decimals, turnover, last, change(day.and_then(|t| num(t.get("open_24"))), last))
+            let turnover = day
+                .and_then(|t| num(t.get("volume")))
+                .zip(last)
+                .map(|(v, l)| v * l);
+            let decimals = m["counter_decimals"]
+                .as_u64()
+                .and_then(|d| u8::try_from(d).ok());
+            product(
+                venue,
+                base,
+                quote,
+                native,
+                decimals,
+                turnover,
+                last,
+                change(day.and_then(|t| num(t.get("open_24"))), last),
+            )
         })
         .collect();
     Ok(unique(list))
 }
-
 
 // ---------------------------------------------------------------- trades
 
@@ -59,17 +92,32 @@ pub use trades::TRADES;
 mod trades {
     use serde_json::Value;
 
-    use crate::feed::{millis, no_reply, num, Print, TradeFeed};
     use crate::Venue;
+    use crate::feed::{Print, TradeFeed, millis, no_reply, num};
 
-    pub const TRADES: TradeFeed = TradeFeed { urls, subscribe, ping, reply: no_reply, gzipped: false, most_symbols: usize::MAX, read };
+    pub const TRADES: TradeFeed = TradeFeed {
+        urls,
+        subscribe,
+        ping,
+        reply: no_reply,
+        gzipped: false,
+        most_symbols: usize::MAX,
+        read,
+    };
 
     fn urls(_: Venue) -> &'static [&'static str] {
         &["wss://ws.bitstamp.net"]
     }
 
     fn subscribe(_: Venue, symbols: &[String]) -> Vec<String> {
-        symbols.iter().map(|s| format!("{{\"event\":\"bts:subscribe\",\"data\":{{\"channel\":\"live_trades_{s}\"}}}}")).collect()
+        symbols
+            .iter()
+            .map(|s| {
+                format!(
+                    "{{\"event\":\"bts:subscribe\",\"data\":{{\"channel\":\"live_trades_{s}\"}}}}"
+                )
+            })
+            .collect()
     }
 
     fn ping(_: Venue) -> Option<String> {
@@ -80,11 +128,24 @@ mod trades {
         if frame["event"] != "trade" {
             return;
         }
-        let Some(symbol) = frame["channel"].as_str().and_then(|c| c.strip_prefix("live_trades_")) else { return };
+        let Some(symbol) = frame["channel"]
+            .as_str()
+            .and_then(|c| c.strip_prefix("live_trades_"))
+        else {
+            return;
+        };
         let d = &frame["data"];
-        let (Some(price), Some(qty)) = (num(&d["price"]), num(&d["amount"])) else { return };
+        let (Some(price), Some(qty)) = (num(&d["price"]), num(&d["amount"])) else {
+            return;
+        };
         // `type` 0 is a buy. Spot's `timestamp` is in seconds and a perpetual's in milliseconds.
-        into.push(Print { symbol, price, qty, buy: d["type"] == 0, at: millis(&d["microtimestamp"]) / 1000 });
+        into.push(Print {
+            symbol,
+            price,
+            qty,
+            buy: d["type"] == 0,
+            at: millis(&d["microtimestamp"]) / 1000,
+        });
     }
 }
 
@@ -106,12 +167,29 @@ mod tests {
     #[test]
     fn spot_and_perpetuals_come_apart_from_one_list() {
         let spot = parse_products(Venue::BitstampSpot, MARKETS, Some(TICKERS)).unwrap();
-        assert_eq!(spot.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(), ["bitstamp-spot:BTCUSD"], "not the disabled pair, nor one quoted in bitcoin");
-        assert_eq!((spot[0].native.as_deref(), spot[0].price_decimals, spot[0].last_price), (Some("btcusd"), Some(2), Some(78555.0)));
+        assert_eq!(
+            spot.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(),
+            ["bitstamp-spot:BTCUSD"],
+            "not the disabled pair, nor one quoted in bitcoin"
+        );
+        assert_eq!(
+            (
+                spot[0].native.as_deref(),
+                spot[0].price_decimals,
+                spot[0].last_price
+            ),
+            (Some("btcusd"), Some(2), Some(78555.0))
+        );
         assert_eq!(spot[0].quote_volume_24h, Some(2056.46582981 * 78555.0));
         let perps = parse_products(Venue::BitstampPerp, MARKETS, Some(TICKERS)).unwrap();
-        assert_eq!(perps.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(), ["bitstamp-perp:BTCUSD", "bitstamp-perp:GOLDUSD"]);
-        assert_eq!((perps[0].native.as_deref(), perps[0].kind), (Some("btcusd-perp"), "perp"));
+        assert_eq!(
+            perps.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(),
+            ["bitstamp-perp:BTCUSD", "bitstamp-perp:GOLDUSD"]
+        );
+        assert_eq!(
+            (perps[0].native.as_deref(), perps[0].kind),
+            (Some("btcusd-perp"), "perp")
+        );
     }
 
     #[test]
@@ -123,10 +201,12 @@ mod tests {
     #[test]
     fn the_list_stands_without_its_tickers() {
         let perps = parse_products(Venue::BitstampPerp, MARKETS, None).unwrap();
-        assert_eq!((perps.len(), perps[0].last_price, perps[1].price_decimals), (2, None, Some(1)));
+        assert_eq!(
+            (perps.len(), perps[0].last_price, perps[1].price_decimals),
+            (2, None, Some(1))
+        );
     }
 }
-
 
 // ---------------------------------------------------------------- candles
 
@@ -134,13 +214,23 @@ mod tests {
 pub const MAX_CANDLES: u32 = 1000;
 
 /// The bars of `native` (`btcusd`, `btcusd-perp`) from `from` on, `limit` of them.
-pub fn klines_url(native: &str, interval: tradoor_core::Interval, from: i64, limit: u32) -> Option<String> {
+pub fn klines_url(
+    native: &str,
+    interval: tradoor_core::Interval,
+    from: i64,
+    limit: u32,
+) -> Option<String> {
     use tradoor_core::Interval as I;
     let step = match interval {
-        I::M1 | I::M5 | I::M15 | I::M30 | I::H1 | I::H4 | I::H6 | I::H12 | I::D1 => interval.ms()? / 1000,
+        I::M1 | I::M5 | I::M15 | I::M30 | I::H1 | I::H4 | I::H6 | I::H12 | I::D1 => {
+            interval.ms()? / 1000
+        }
         _ => return None,
     };
-    Some(format!("{REST}/ohlc/{native}/?step={step}&limit={limit}&start={}", from.div_euclid(1000)))
+    Some(format!(
+        "{REST}/ohlc/{native}/?step={step}&limit={limit}&start={}",
+        from.div_euclid(1000)
+    ))
 }
 
 /// `{data: {ohlc: [{timestamp s, open, high, low, close, volume}]}}`. A minute
@@ -149,14 +239,38 @@ pub fn parse_klines(body: &str) -> Result<Vec<crate::OwnedKline>, VenueError> {
     let v: Value = serde_json::from_str(body)?;
     let Some(rows) = v["data"]["ohlc"].as_array() else {
         let message = v["errors"].to_string();
-        return Err(VenueError::Api { code: -1, message: if message == "null" { "Bitstamp refused the candle request".into() } else { message } });
+        return Err(VenueError::Api {
+            code: -1,
+            message: if message == "null" {
+                "Bitstamp refused the candle request".into()
+            } else {
+                message
+            },
+        });
     };
     let mut out = rows
         .iter()
         .map(|k| {
-            let s = |key: &str| k[key].as_str().map(str::to_string).ok_or_else(|| shape(format!("bitstamp candle {key}")));
-            let time: i64 = s("timestamp")?.parse().map_err(|_| shape("bitstamp candle time"))?;
-            Ok(crate::OwnedKline { open_time: time * 1000, open: s("open")?, high: s("high")?, low: s("low")?, close: s("close")?, volume: s("volume")?, quote_volume: None, taker_buy_volume: None, trades: None })
+            let s = |key: &str| {
+                k[key]
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| shape(format!("bitstamp candle {key}")))
+            };
+            let time: i64 = s("timestamp")?
+                .parse()
+                .map_err(|_| shape("bitstamp candle time"))?;
+            Ok(crate::OwnedKline {
+                open_time: time * 1000,
+                open: s("open")?,
+                high: s("high")?,
+                low: s("low")?,
+                close: s("close")?,
+                volume: s("volume")?,
+                quote_volume: None,
+                taker_buy_volume: None,
+                trades: None,
+            })
         })
         .collect::<Result<Vec<_>, VenueError>>()?;
     out.sort_by_key(|k| k.open_time);
@@ -171,8 +285,20 @@ mod candle_tests {
     fn candles() {
         let body = r#"{"data":{"pair":"BTC/USD","ohlc":[{"timestamp":"1667306760","open":"20551.00","high":"20560.00","low":"20551.00","close":"20560.00","volume":"2.18166882"}]}}"#;
         let k = parse_klines(body).unwrap();
-        assert_eq!((k[0].open_time, k[0].close.as_str(), k[0].volume.as_str()), (1_667_306_760_000, "20560.00", "2.18166882"));
-        assert_eq!(klines_url("btcusd", tradoor_core::Interval::H4, 1_667_306_760_000, 1000).unwrap(), "https://www.bitstamp.net/api/v2/ohlc/btcusd/?step=14400&limit=1000&start=1667306760");
+        assert_eq!(
+            (k[0].open_time, k[0].close.as_str(), k[0].volume.as_str()),
+            (1_667_306_760_000, "20560.00", "2.18166882")
+        );
+        assert_eq!(
+            klines_url(
+                "btcusd",
+                tradoor_core::Interval::H4,
+                1_667_306_760_000,
+                1000
+            )
+            .unwrap(),
+            "https://www.bitstamp.net/api/v2/ohlc/btcusd/?step=14400&limit=1000&start=1667306760"
+        );
         assert!(parse_klines(r#"{"errors":[{"field":"step","message":"bad"}]}"#).is_err());
     }
 }

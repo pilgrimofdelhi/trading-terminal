@@ -1,8 +1,8 @@
 //! RSI, Stochastic RSI, MACD — Pine Script definitions.
 
-use crate::num::Within;
-use super::series::{change, combine, ema, highest, lowest, rma, sma};
 use super::Series;
+use super::series::{change, combine, ema, highest, lowest, rma, sma};
+use crate::num::Within;
 
 /// `ta.rsi`. Wilder smoothing; the first value lands at index `len`, because the
 /// change series only starts on the second bar.
@@ -30,7 +30,13 @@ pub struct StochRsi {
 }
 
 /// Pine's "Stochastic RSI": the stochastic is taken over the RSI SERIES.
-pub fn stoch_rsi(src: &[Option<f64>], rsi_len: usize, stoch_len: usize, smooth_k: usize, smooth_d: usize) -> StochRsi {
+pub fn stoch_rsi(
+    src: &[Option<f64>],
+    rsi_len: usize,
+    stoch_len: usize,
+    smooth_k: usize,
+    smooth_d: usize,
+) -> StochRsi {
     let r = rsi(src, rsi_len);
     let (hi, lo) = (highest(&r, stoch_len), lowest(&r, stoch_len));
     let raw: Series = (0..src.len())
@@ -42,7 +48,11 @@ pub fn stoch_rsi(src: &[Option<f64>], rsi_len: usize, stoch_len: usize, smooth_k
         .collect();
     // Bounded 0..100 by definition; residual float error is clamped so it cannot
     // cross a threshold it mathematically cannot reach.
-    let clamp = |s: Series| -> Series { s.into_iter().map(|v| v.map(|v| v.within(0.0, 100.0))).collect() };
+    let clamp = |s: Series| -> Series {
+        s.into_iter()
+            .map(|v| v.map(|v| v.within(0.0, 100.0)))
+            .collect()
+    };
     let k = clamp(sma(&raw, smooth_k));
     let d = clamp(sma(&k, smooth_d));
     StochRsi { raw, k, d }
@@ -58,18 +68,32 @@ pub fn macd(src: &[Option<f64>], fast_len: usize, slow_len: usize, signal_len: u
     let line = combine(&ema(src, fast_len), &ema(src, slow_len), |f, s| f - s);
     let signal = ema(&line, signal_len);
     let histogram = combine(&line, &signal, |m, s| m - s);
-    Macd { macd: line, signal, histogram }
+    Macd {
+        macd: line,
+        signal,
+        histogram,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{assert_close, some, synthetic_closes, warmup_length, EPS};
+    use crate::fixtures::{EPS, assert_close, some, synthetic_closes, warmup_length};
 
     fn pine_rsi(src: &[f64], len: usize) -> Series {
-        let ch: Series = (0..src.len()).map(|i| (i > 0).then(|| src[i] - src[i - 1])).collect();
-        let up = rma(&ch.iter().map(|c| c.map(|c| c.max(0.0))).collect::<Vec<_>>(), len);
-        let down = rma(&ch.iter().map(|c| c.map(|c| -c.min(0.0))).collect::<Vec<_>>(), len);
+        let ch: Series = (0..src.len())
+            .map(|i| (i > 0).then(|| src[i] - src[i - 1]))
+            .collect();
+        let up = rma(
+            &ch.iter().map(|c| c.map(|c| c.max(0.0))).collect::<Vec<_>>(),
+            len,
+        );
+        let down = rma(
+            &ch.iter()
+                .map(|c| c.map(|c| -c.min(0.0)))
+                .collect::<Vec<_>>(),
+            len,
+        );
         (0..src.len())
             .map(|i| match (up[i], down[i]) {
                 (Some(_), Some(d)) if d == 0.0 => Some(100.0),
@@ -88,7 +112,12 @@ mod tests {
             (best.max(run), run)
         });
         assert!(longest.0 < 14);
-        assert!(rsi(&some(&closes), 14).into_iter().flatten().all(|v| v != 0.0 && v != 100.0));
+        assert!(
+            rsi(&some(&closes), 14)
+                .into_iter()
+                .flatten()
+                .all(|v| v != 0.0 && v != 100.0)
+        );
     }
 
     #[test]
@@ -99,7 +128,10 @@ mod tests {
         assert_close(out[4], 66.66666666666667, EPS);
         assert_close(out[5], 82.45614035087719, EPS);
         assert_close(out[6], 66.66666666666667, EPS);
-        assert_eq!(warmup_length(&rsi(&some(&synthetic_closes(100, 100.0)), 14)), 14);
+        assert_eq!(
+            warmup_length(&rsi(&some(&synthetic_closes(100, 100.0)), 14)),
+            14
+        );
     }
 
     #[test]
@@ -114,16 +146,36 @@ mod tests {
                 }
             }
         }
-        assert_close(rsi(&some(&[1., 2., 3., 4., 5., 6., 7., 8.]), 3)[7], 100.0, EPS);
-        assert_close(rsi(&some(&[8., 7., 6., 5., 4., 3., 2., 1.]), 3)[7], 0.0, EPS);
+        assert_close(
+            rsi(&some(&[1., 2., 3., 4., 5., 6., 7., 8.]), 3)[7],
+            100.0,
+            EPS,
+        );
+        assert_close(
+            rsi(&some(&[8., 7., 6., 5., 4., 3., 2., 1.]), 3)[7],
+            0.0,
+            EPS,
+        );
     }
 
     #[test]
     fn stoch_rsi_warmups_and_bounds() {
         let closes = some(&synthetic_closes(500, 100.0));
         let s = stoch_rsi(&closes, 14, 14, 3, 3);
-        assert_eq!((warmup_length(&s.raw), warmup_length(&s.k), warmup_length(&s.d)), (27, 29, 31));
-        assert!(s.k.iter().chain(&s.d).flatten().all(|v| (0.0..=100.0).contains(v)));
+        assert_eq!(
+            (
+                warmup_length(&s.raw),
+                warmup_length(&s.k),
+                warmup_length(&s.d)
+            ),
+            (27, 29, 31)
+        );
+        assert!(
+            s.k.iter()
+                .chain(&s.d)
+                .flatten()
+                .all(|v| (0.0..=100.0).contains(v))
+        );
         assert_eq!(s.raw[31..].iter().filter(|v| v.is_none()).count(), 0);
         let expected_k = sma(&s.raw, 3);
         for i in 0..closes.len() {
@@ -140,7 +192,18 @@ mod tests {
     fn macd_warmups_stack() {
         let closes = some(&synthetic_closes(200, 100.0));
         let m = macd(&closes, 12, 26, 9);
-        assert_eq!((warmup_length(&m.macd), warmup_length(&m.signal), warmup_length(&m.histogram)), (25, 33, 33));
-        assert_close(m.histogram[150], m.macd[150].unwrap() - m.signal[150].unwrap(), EPS);
+        assert_eq!(
+            (
+                warmup_length(&m.macd),
+                warmup_length(&m.signal),
+                warmup_length(&m.histogram)
+            ),
+            (25, 33, 33)
+        );
+        assert_close(
+            m.histogram[150],
+            m.macd[150].unwrap() - m.signal[150].unwrap(),
+            EPS,
+        );
     }
 }

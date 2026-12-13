@@ -47,12 +47,18 @@ pub fn quantize(size: f64) -> u32 {
     if !(size > 0.0) {
         return 0;
     }
-    ((1.0 + size * UNIT).log2() * PER_DOUBLING).round().clamp(1.0, f64::from(u32::MAX)) as u32
+    ((1.0 + size * UNIT).log2() * PER_DOUBLING)
+        .round()
+        .clamp(1.0, f64::from(u32::MAX)) as u32
 }
 
 /// A kept size back in coins.
 pub fn size_of(q: u32) -> f64 {
-    if q == 0 { 0.0 } else { ((f64::from(q) / PER_DOUBLING).exp2() - 1.0) / UNIT }
+    if q == 0 {
+        0.0
+    } else {
+        ((f64::from(q) / PER_DOUBLING).exp2() - 1.0) / UNIT
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -114,7 +120,10 @@ pub fn encode(columns: &[Column]) -> Vec<u8> {
         if run > 0 {
             varint::put_u(&mut out, run);
         }
-        varint::put_i(&mut out, i64::from(c.bid) - i64::from(before.map_or(0, |b| b.bid)));
+        varint::put_i(
+            &mut out,
+            i64::from(c.bid) - i64::from(before.map_or(0, |b| b.bid)),
+        );
         before = Some(c);
     }
     out
@@ -156,7 +165,11 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<Column>> {
             row += 1;
         }
         // Half the row: a doubling is PER_DOUBLING steps down.
-        let bid = if sided { (i64::from(before.map_or(0, |b| b.bid)) + r.i()?) as u32 } else { q[MID].saturating_sub(PER_DOUBLING as u32) };
+        let bid = if sided {
+            (i64::from(before.map_or(0, |b| b.bid)) + r.i()?) as u32
+        } else {
+            q[MID].saturating_sub(PER_DOUBLING as u32)
+        };
         out.push(Column { k, base, q, bid });
     }
     r.is_empty().then_some(out)
@@ -165,7 +178,11 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<Column>> {
 /// A column's kept size at global row `g`, 0 outside it.
 fn row_at(c: &Column, g: i64) -> u32 {
     let r = g - c.base;
-    if (0..ROWS as i64).contains(&r) { c.q.get(r as usize).copied().unwrap_or(0) } else { 0 }
+    if (0..ROWS as i64).contains(&r) {
+        c.q.get(r as usize).copied().unwrap_or(0)
+    } else {
+        0
+    }
 }
 
 /// Columns folded into wider ones `by` of them across, each the book as it
@@ -188,7 +205,12 @@ mod tests {
     use super::*;
 
     fn column(k: i64, base: i64, f: impl Fn(usize) -> f64) -> Column {
-        Column { k, base, q: (0..ROWS).map(|r| quantize(f(r))).collect(), bid: quantize(f(MID) / 3.0) }
+        Column {
+            k,
+            base,
+            q: (0..ROWS).map(|r| quantize(f(r))).collect(),
+            bid: quantize(f(MID) / 3.0),
+        }
     }
 
     #[test]
@@ -197,7 +219,10 @@ mod tests {
         assert_eq!(size_of(0), 0.0);
         for size in [0.01, 0.5, 3.2, 47.0, 1_250.0] {
             let back = size_of(quantize(size));
-            assert!((back / size - 1.0).abs() < 0.03, "{size} came back as {back}");
+            assert!(
+                (back / size - 1.0).abs() < 0.03,
+                "{size} came back as {back}"
+            );
         }
     }
 
@@ -205,13 +230,33 @@ mod tests {
     fn columns_come_back_as_they_went() {
         let a = column(1_000, 2_300, |r| if r % 7 == 0 { 1.5 } else { 0.2 });
         // The next, moved up two rows, a wall added; then a gap of three.
-        let b = column(1_001, 2_302, |r| if r == 100 { 40.0 } else if (r + 2) % 7 == 0 { 1.5 } else { 0.2 });
-        let c = column(1_005, 2_302, |r| if r == 100 { 40.0 } else if (r + 2) % 7 == 0 { 1.5 } else { 0.2 });
+        let b = column(1_001, 2_302, |r| {
+            if r == 100 {
+                40.0
+            } else if (r + 2) % 7 == 0 {
+                1.5
+            } else {
+                0.2
+            }
+        });
+        let c = column(1_005, 2_302, |r| {
+            if r == 100 {
+                40.0
+            } else if (r + 2) % 7 == 0 {
+                1.5
+            } else {
+                0.2
+            }
+        });
         let bytes = encode(&[a.clone(), b.clone(), c.clone()]);
         assert_eq!(decode(&bytes).unwrap(), vec![a, b, c.clone()]);
         // A column that did not change is a handful of bytes.
         let same = encode(&[c.clone(), Column { k: 1_006, ..c }]);
-        assert!(same.len() < encode(&[column(1_005, 2_302, |_| 1.0)]).len() + 6, "{}", same.len());
+        assert!(
+            same.len() < encode(&[column(1_005, 2_302, |_| 1.0)]).len() + 6,
+            "{}",
+            same.len()
+        );
         assert!(decode(&bytes[..bytes.len() - 1]).is_none());
         assert_eq!(decode(&encode(&[])).unwrap(), vec![]);
     }
@@ -220,20 +265,35 @@ mod tests {
     fn the_middle_row_keeps_its_bids_and_older_columns_still_read() {
         let mut a = column(7, 500, |r| if r == MID { 9.0 } else { 1.0 });
         a.bid = quantize(6.0);
-        let b = Column { k: 8, bid: quantize(2.0), ..a.clone() };
+        let b = Column {
+            k: 8,
+            bid: quantize(2.0),
+            ..a.clone()
+        };
         let back = decode(&encode(&[a.clone(), b.clone()])).unwrap();
         assert_eq!(back, vec![a.clone(), b]);
         let (bid, ask) = back[0].sides(MID);
-        assert!((bid - 6.0).abs() < 0.2 && (ask - 3.0).abs() < 0.3, "{bid} {ask}");
+        assert!(
+            (bid - 6.0).abs() < 0.2 && (ask - 3.0).abs() < 0.3,
+            "{bid} {ask}"
+        );
         assert_eq!(back[0].sides(MID - 1).1, 0.0, "under the price: bids alone");
         assert_eq!(back[0].sides(MID + 1).0, 0.0, "over it: asks alone");
         // The format before: a count, then the columns, no bids.
         let mut old = vec![1u8];
-        old.extend_from_slice(&encode(&[Column { bid: 0, ..a.clone() }])[3..]);
+        old.extend_from_slice(
+            &encode(&[Column {
+                bid: 0,
+                ..a.clone()
+            }])[3..],
+        );
         assert_eq!(old.pop(), Some(0), "no change of bids: a zero");
         let was = decode(&old).unwrap();
         assert_eq!(&was[0].q, &a.q);
-        assert!((size_of(was[0].bid) / size_of(a.q[MID]) - 0.5).abs() < 0.03, "half the row taken as bids");
+        assert!(
+            (size_of(was[0].bid) / size_of(a.q[MID]) - 0.5).abs() < 0.03,
+            "half the row taken as bids"
+        );
         assert!(decode(&[0, 9, 0]).is_none(), "a format not known");
     }
 

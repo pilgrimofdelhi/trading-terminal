@@ -8,15 +8,15 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::{Query, State};
 use axum::Json;
+use axum::extract::{Query, State};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::api::{ApiError, ApiResult, AppState};
 use crate::archive::{self, Archive, LONG_SHORT};
 use crate::liquidations::now_ms;
-use crate::open_interest::{self as oi, Coin, Http, BINANCE, BYBIT, OKX};
+use crate::open_interest::{self as oi, BINANCE, BYBIT, Coin, Http, OKX};
 
 const MINUTE: i64 = 60_000;
 const STEP: i64 = 5 * MINUTE;
@@ -46,21 +46,35 @@ impl Exchange {
 }
 
 fn num(v: &Value) -> Option<f64> {
-    v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_f64()).filter(|n: &f64| n.is_finite())
+    v.as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| v.as_f64())
+        .filter(|n: &f64| n.is_finite())
 }
 
 fn int(v: &Value) -> Option<i64> {
-    v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_i64())
+    v.as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| v.as_i64())
 }
 
 /// Binance's `globalLongShortAccountRatio`: the long share as a fraction.
 pub fn parse_binance(v: &Value) -> Vec<(i64, f64)> {
-    v.as_array().into_iter().flatten().filter_map(|p| Some((int(&p["timestamp"])?, num(&p["longAccount"])? * 100.0))).collect()
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((int(&p["timestamp"])?, num(&p["longAccount"])? * 100.0)))
+        .collect()
 }
 
 /// Bybit's `account-ratio`: `buyRatio` is the long share, newest first.
 pub fn parse_bybit(v: &Value) -> Vec<(i64, f64)> {
-    let mut out: Vec<(i64, f64)> = v["result"]["list"].as_array().into_iter().flatten().filter_map(|p| Some((int(&p["timestamp"])?, num(&p["buyRatio"])? * 100.0))).collect();
+    let mut out: Vec<(i64, f64)> = v["result"]["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((int(&p["timestamp"])?, num(&p["buyRatio"])? * 100.0)))
+        .collect();
     out.sort_by_key(|p| p.0);
     out
 }
@@ -110,8 +124,13 @@ async fn read(http: &Http, exchange: Exchange, coin: &Coin, from: i64, to: i64) 
                 break;
             }
         };
-        let Some(&(oldest, _)) = page.first() else { break };
-        out.extend(page.into_iter().filter(|(t, _)| *t >= from && *t < to && t % STEP == 0));
+        let Some(&(oldest, _)) = page.first() else {
+            break;
+        };
+        out.extend(
+            page.into_iter()
+                .filter(|(t, _)| *t >= from && *t < to && t % STEP == 0),
+        );
         if oldest >= end {
             break;
         }
@@ -132,8 +151,19 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    pub fn start(pool: deadpool_postgres::Pool, oi: Arc<oi::Recorder>, archive: Arc<Archive>, doh: &Arc<crate::dns::Doh>) -> anyhow::Result<Arc<Self>> {
-        let recorder = Arc::new(Self { pool, http: Http::new(doh)?, oi, archive, filled: Mutex::new(HashSet::new()) });
+    pub fn start(
+        pool: deadpool_postgres::Pool,
+        oi: Arc<oi::Recorder>,
+        archive: Arc<Archive>,
+        doh: &Arc<crate::dns::Doh>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let recorder = Arc::new(Self {
+            pool,
+            http: Http::new(doh)?,
+            oi,
+            archive,
+            filled: Mutex::new(HashSet::new()),
+        });
         tokio::spawn(recorder.clone().poll());
         Ok(recorder)
     }
@@ -150,8 +180,15 @@ impl Recorder {
             tokio::time::sleep(Duration::from_millis((next - now) as u64)).await;
             let now = now_ms();
             for name in self.oi.coins() {
-                let Some(coin) = Coin::parse(&name) else { continue };
-                if self.filled.lock().map(|mut f| f.insert(name.clone())).unwrap_or(false) {
+                let Some(coin) = Coin::parse(&name) else {
+                    continue;
+                };
+                if self
+                    .filled
+                    .lock()
+                    .map(|mut f| f.insert(name.clone()))
+                    .unwrap_or(false)
+                {
                     tokio::spawn(self.clone().backfill(coin.clone()));
                 }
                 for exchange in EXCHANGES {
@@ -164,7 +201,12 @@ impl Recorder {
         }
     }
 
-    async fn write(&self, coin: &str, exchange: Exchange, points: &[(i64, f64)]) -> Result<(), String> {
+    async fn write(
+        &self,
+        coin: &str,
+        exchange: Exchange,
+        points: &[(i64, f64)],
+    ) -> Result<(), String> {
         if points.is_empty() {
             return Ok(());
         }
@@ -228,21 +270,36 @@ pub struct Params {
 
 /// `GET /api/long-short?coin=BTC&step=3600000&from=…`: the share of accounts
 /// long on each exchange, percent, averaged in steps, oldest first.
-pub async fn history(State(state): State<AppState>, Query(p): Query<Params>) -> ApiResult<Json<Value>> {
-    let recorder = state.long_short.as_ref().ok_or_else(|| ApiError::not_found("the long/short ratio is not being recorded on this server"))?;
-    let coin = Coin::parse(&p.coin).ok_or_else(|| ApiError::bad_request("a coin is capital letters and digits, like BTC or 1000PEPE"))?;
+pub async fn history(
+    State(state): State<AppState>,
+    Query(p): Query<Params>,
+) -> ApiResult<Json<Value>> {
+    let recorder = state.long_short.as_ref().ok_or_else(|| {
+        ApiError::not_found("the long/short ratio is not being recorded on this server")
+    })?;
+    let coin = Coin::parse(&p.coin).ok_or_else(|| {
+        ApiError::bad_request("a coin is capital letters and digits, like BTC or 1000PEPE")
+    })?;
     if !oi::STEPS.contains(&p.step) || p.step < STEP {
-        return Err(ApiError::bad_request("step is one of 300000, 900000, 1800000, 3600000 or 86400000 ms"));
+        return Err(ApiError::bad_request(
+            "step is one of 300000, 900000, 1800000, 3600000 or 86400000 ms",
+        ));
     }
     let to = p.to.unwrap_or_else(now_ms);
     let from = p.from - p.from.rem_euclid(p.step);
     if to <= from || (to - from) / p.step > oi::MAX_BUCKETS {
-        return Err(ApiError::bad_request(format!("from..to must span 1 to {} steps", oi::MAX_BUCKETS)));
+        return Err(ApiError::bad_request(format!(
+            "from..to must span 1 to {} steps",
+            oi::MAX_BUCKETS
+        )));
     }
     let open_interest = recorder.open_interest();
     if !open_interest.coins().contains(&coin.name) {
         if !state.catalog.lists_perp(&coin.name).await {
-            return Err(ApiError::not_found(format!("no exchange lists a {} perpetual", coin.name)));
+            return Err(ApiError::not_found(format!(
+                "no exchange lists a {} perpetual",
+                coin.name
+            )));
         }
         open_interest.track(&coin.name).await;
     }
@@ -251,11 +308,20 @@ pub async fn history(State(state): State<AppState>, Query(p): Query<Params>) -> 
     let client = state.pool.get().await?;
     let closed = match state.archive.closed(&LONG_SHORT) {
         Some(c) => c,
-        None => client.query_one("SELECT MIN(time) FROM long_short WHERE coin = $1", &[&coin.name]).await?.get::<_, Option<i64>>(0).map_or(i64::MAX, |t| t - t.rem_euclid(DAY)),
+        None => client
+            .query_one(
+                "SELECT MIN(time) FROM long_short WHERE coin = $1",
+                &[&coin.name],
+            )
+            .await?
+            .get::<_, Option<i64>>(0)
+            .map_or(i64::MAX, |t| t - t.rem_euclid(DAY)),
     };
     let mut out: Vec<(i64, Vec<f64>)> = Vec::new();
     if from < closed {
-        let kept = state.archive.read(&LONG_SHORT, &coin.name, from, to.min(closed), p.step);
+        let kept = state
+            .archive
+            .read(&LONG_SHORT, &coin.name, from, to.min(closed), p.step);
         out = archive::buckets(&kept, p.step, 3, archive::Fold::Mean);
     }
     if to > closed {
@@ -266,7 +332,14 @@ pub async fn history(State(state): State<AppState>, Query(p): Query<Params>) -> 
                 &[&coin.name, &from.max(closed), &to, &p.step],
             )
             .await?;
-        out.extend(rows.iter().map(|r| (r.get::<_, i64>(0), (1..4).map(|i| r.get::<_, Option<f64>>(i).unwrap_or(f64::NAN)).collect())));
+        out.extend(rows.iter().map(|r| {
+            (
+                r.get::<_, i64>(0),
+                (1..4)
+                    .map(|i| r.get::<_, Option<f64>>(i).unwrap_or(f64::NAN))
+                    .collect(),
+            )
+        }));
     }
     let col = |i: usize| out.iter().map(|r| finite(r.1[i])).collect::<Vec<_>>();
     Ok(Json(json!({
@@ -295,18 +368,41 @@ mod tests {
     // Captured 2026-12-08.
     #[test]
     fn each_exchange_reads_as_the_share_long_oldest_first() {
-        let b = v(r#"[{"symbol":"BTCUSDT","longAccount":"0.6691","longShortRatio":"2.0221","shortAccount":"0.3309","timestamp":1796740800000},{"symbol":"BTCUSDT","longAccount":"0.6715","longShortRatio":"2.0441","shortAccount":"0.3285","timestamp":1796741100000}]"#);
+        let b = v(
+            r#"[{"symbol":"BTCUSDT","longAccount":"0.6691","longShortRatio":"2.0221","shortAccount":"0.3309","timestamp":1796740800000},{"symbol":"BTCUSDT","longAccount":"0.6715","longShortRatio":"2.0441","shortAccount":"0.3285","timestamp":1796741100000}]"#,
+        );
         let got = parse_binance(&b);
-        assert_eq!(got.iter().map(|p| p.0).collect::<Vec<_>>(), [1796740800000, 1796741100000]);
+        assert_eq!(
+            got.iter().map(|p| p.0).collect::<Vec<_>>(),
+            [1796740800000, 1796741100000]
+        );
         assert!((got[0].1 - 66.91).abs() < 1e-9);
-        let y = v(r#"{"retCode":0,"result":{"list":[{"symbol":"BTCUSDT","buyRatio":"0.6917","sellRatio":"0.3083","timestamp":"1796741100000"},{"symbol":"BTCUSDT","buyRatio":"0.6928","sellRatio":"0.3072","timestamp":"1796740800000"}]}}"#);
+        let y = v(
+            r#"{"retCode":0,"result":{"list":[{"symbol":"BTCUSDT","buyRatio":"0.6917","sellRatio":"0.3083","timestamp":"1796741100000"},{"symbol":"BTCUSDT","buyRatio":"0.6928","sellRatio":"0.3072","timestamp":"1796740800000"}]}}"#,
+        );
         let got = parse_bybit(&y);
         assert_eq!(got[0].0, 1796740800000);
         assert!((got[0].1 - 69.28).abs() < 1e-9);
-        let o = v(r#"{"code":"0","data":[["1796741100000","1.7812214019888963"],["1796740800000","3"]],"msg":""}"#);
+        let o = v(
+            r#"{"code":"0","data":[["1796741100000","1.7812214019888963"],["1796740800000","3"]],"msg":""}"#,
+        );
         let got = parse_okx(&o);
-        assert_eq!(got[0], (1796740800000, 75.0), "three longs to one short is 75% long");
-        assert!(parse_bybit(&v(r#"{"retCode":10001,"retMsg":"params error: symbol not support","result":{}}"#)).is_empty());
-        assert!(parse_okx(&v(r#"{"code":"51001","data":[],"msg":"Instrument ID doesn't exist."}"#)).is_empty());
+        assert_eq!(
+            got[0],
+            (1796740800000, 75.0),
+            "three longs to one short is 75% long"
+        );
+        assert!(
+            parse_bybit(&v(
+                r#"{"retCode":10001,"retMsg":"params error: symbol not support","result":{}}"#
+            ))
+            .is_empty()
+        );
+        assert!(
+            parse_okx(&v(
+                r#"{"code":"51001","data":[],"msg":"Instrument ID doesn't exist."}"#
+            ))
+            .is_empty()
+        );
     }
 }

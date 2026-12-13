@@ -29,12 +29,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context};
+use anyhow::{Context, anyhow, bail};
 use serde::{Deserialize, Serialize};
-use tradoor_codec::{Period, RawCandle, Tier, TickCandles};
-use tradoor_core::time::{civil_from_days, days_from_civil, DAY, HOUR, MINUTE};
+use tradoor_codec::{Period, RawCandle, TickCandles, Tier};
+use tradoor_core::time::{DAY, HOUR, MINUTE, civil_from_days, days_from_civil};
 use tradoor_core::{Candle, Interval};
-use tradoor_store::{now_ms, DataDir};
+use tradoor_store::{DataDir, now_ms};
 use tradoor_venues::{MarketRef, Product, Venue};
 
 use crate::dns::Doh;
@@ -104,7 +104,9 @@ impl Exch {
 
 /// The first day of the UDiFF layout; days before it are in the old one.
 const UDIFF_FROM: (i64, u32, u32) = (2024, 7, 8);
-const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+const MONTHS: [&str; 12] = [
+    "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+];
 /// The series kept: the main board's equities, normal (EQ) or trade-for-trade
 /// (BE, BZ), and the SME board's (SM, ST).
 const SERIES: [&str; 5] = ["EQ", "BE", "BZ", "SM", "ST"];
@@ -206,7 +208,11 @@ pub fn group_symbol(kind: &str, name: &str) -> String {
             s.push('_');
         }
     }
-    format!("{}_{}_SX", if kind == "sector" { "SEC" } else { "TH" }, s.trim_matches('_'))
+    format!(
+        "{}_{}_SX",
+        if kind == "sector" { "SEC" } else { "TH" },
+        s.trim_matches('_')
+    )
 }
 
 /// Each sector's and theme's equal-weight index, a day at a time: each stock's
@@ -229,7 +235,9 @@ impl GroupIndices {
         }
         let mut sums: HashMap<&str, ([f64; 4], u32)> = HashMap::new();
         for (key, bar) in bars {
-            let Some(groups) = self.member.get(key) else { continue };
+            let Some(groups) = self.member.get(key) else {
+                continue;
+            };
             if let Some(&prev) = self.last.get(key).filter(|p| **p > 0.0) {
                 let mv = |v: f64| (v / prev - 1.0).clamp(-0.25, 0.25);
                 let moves = [mv(bar.open), mv(bar.high), mv(bar.low), mv(bar.close)];
@@ -250,7 +258,11 @@ impl GroupIndices {
             let level = *self.level.get(g).unwrap_or(&1000.0);
             let [o, h, l, c] = sum.map(|v| level * (1.0 + v / f64::from(n)));
             self.level.insert(g.to_string(), c);
-            self.year.entry(g.to_string()).or_default().push((day * DAY, [o, h.max(o).max(c), l.min(o).min(c), c], f64::from(n)));
+            self.year.entry(g.to_string()).or_default().push((
+                day * DAY,
+                [o, h.max(o).max(c), l.min(o).min(c), c],
+                f64::from(n),
+            ));
         }
     }
 
@@ -261,7 +273,7 @@ impl GroupIndices {
 }
 
 /// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 9;
+const BUILT_WITH: u32 = 10;
 
 /// What other parts of the server read of a listed stock.
 pub struct StockRef {
@@ -279,6 +291,8 @@ struct Analysis {
     breadth: Option<axum::body::Bytes>,
     health: Option<axum::body::Bytes>,
     sectors: Option<axum::body::Bytes>,
+    /// Each NSE ticker's delivered share of its volume by day, oldest first: the chart's delivery pane.
+    delivery: Arc<HashMap<String, Vec<(i64, f64)>>>,
 }
 
 pub struct Bhavcopy {
@@ -296,13 +310,47 @@ pub struct Bhavcopy {
 impl Bhavcopy {
     /// From the kept files; `first` the first day to fetch, `YYYY-MM-DD`.
     pub fn open(data_dir: &Path, exch: Exch, first: &str) -> anyhow::Result<Self> {
-        let first = parse_day(first).ok_or_else(|| anyhow!("TRADOOR_BHAVCOPY_FROM is no date: {first}"))?;
+        let first =
+            parse_day(first).ok_or_else(|| anyhow!("TRADOOR_BHAVCOPY_FROM is no date: {first}"))?;
         let raw = data_dir.join("bhavcopy").join(exch.id());
         std::fs::create_dir_all(&raw)?;
-        let listing = std::fs::read(raw.join("stocks.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
-        let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json"), sectors: read("sectors.json") });
-        Ok(Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), generation: AtomicU64::new(0) })
+        let listing = std::fs::read(raw.join("stocks.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let read = |name: &str| {
+            std::fs::read(raw.join(name))
+                .ok()
+                .map(axum::body::Bytes::from)
+        };
+        let analysis = RwLock::new(Analysis {
+            screens: read("screens.json"),
+            breadth: read("breadth.json"),
+            health: read("health.json"),
+            sectors: read("sectors.json"),
+            delivery: Arc::default(),
+        });
+        let me = Self {
+            exch,
+            analysis,
+            raw,
+            dir: DataDir::new(data_dir.join("series")),
+            first,
+            listing: RwLock::new(listing),
+            bars: Mutex::new(HashMap::new()),
+            generation: AtomicU64::new(0),
+        };
+        // The delivery kept, for the chart's pane, before the first rebuild.
+        let year = me.delivery_by_ticker(DELIVERY_DAYS);
+        me.analysis
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .delivery = Arc::new(
+            year.into_iter()
+                .map(|(t, d)| (t, d.into_iter().map(|(day, pct, _)| (day, pct)).collect()))
+                .collect(),
+        );
+        Ok(me)
     }
 
     pub fn start(self: &Arc<Self>, doh: &Arc<Doh>) -> anyhow::Result<()> {
@@ -327,7 +375,11 @@ impl Bhavcopy {
             let wait = match self.pass(&http).await {
                 Ok(()) => PASS_EVERY,
                 Err(e) => {
-                    tracing::warn!(error = format!("{e:#}"), exchange = self.exch.label(), "reading the bhavcopy");
+                    tracing::warn!(
+                        error = format!("{e:#}"),
+                        exchange = self.exch.label(),
+                        "reading the bhavcopy"
+                    );
                     RETRY
                 }
             };
@@ -340,9 +392,16 @@ impl Bhavcopy {
     async fn pass(self: &Arc<Self>, http: &reqwest::Client) -> anyhow::Result<()> {
         let now = now_ms();
         let missing = self.missing();
-        let due: Vec<i64> = due_days(self.first, now).into_iter().filter(|&d| !missing.contains(&d) && self.day_file(d).is_none()).collect();
+        let due: Vec<i64> = due_days(self.first, now)
+            .into_iter()
+            .filter(|&d| !missing.contains(&d) && self.day_file(d).is_none())
+            .collect();
         if !due.is_empty() {
-            tracing::info!(days = due.len(), exchange = self.exch.label(), "fetching the bhavcopy");
+            tracing::info!(
+                days = due.len(),
+                exchange = self.exch.label(),
+                "fetching the bhavcopy"
+            );
         }
         let mut fresh = 0;
         let mut result = Ok(());
@@ -352,7 +411,12 @@ impl Bhavcopy {
                 Ok(false) => {}
                 Err(e) => {
                     // Said now, so a rebuild's own trouble below cannot hide it.
-                    tracing::warn!(error = format!("{e:#}"), day = compact(day), exchange = self.exch.label(), "fetching a bhavcopy day");
+                    tracing::warn!(
+                        error = format!("{e:#}"),
+                        day = compact(day),
+                        exchange = self.exch.label(),
+                        "fetching a bhavcopy day"
+                    );
                     result = Err(e);
                     break;
                 }
@@ -368,6 +432,10 @@ impl Bhavcopy {
             match self.fetch_delivery(http, now).await {
                 Ok(n) => fresh += n,
                 Err(e) => tracing::warn!(error = format!("{e:#}"), "reading NSE's delivery files"),
+            }
+            match self.fetch_bands(http).await {
+                Ok(n) => fresh += n,
+                Err(e) => tracing::warn!(error = format!("{e:#}"), "reading NSE's price bands"),
             }
         }
         let stale = {
@@ -387,7 +455,12 @@ impl Bhavcopy {
     async fn rebuild_now(self: &Arc<Self>) -> anyhow::Result<()> {
         let me = self.clone();
         let listing = tokio::task::spawn_blocking(move || me.rebuild()).await??;
-        tracing::info!(stocks = listing.stocks.len(), days = listing.days, exchange = self.exch.label(), "stocks built");
+        tracing::info!(
+            stocks = listing.stocks.len(),
+            days = listing.days,
+            exchange = self.exch.label(),
+            "stocks built"
+        );
         *self.listing.write().unwrap_or_else(|e| e.into_inner()) = listing;
         self.bars.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.generation.fetch_add(1, Ordering::Relaxed);
@@ -397,7 +470,11 @@ impl Bhavcopy {
     /// One day: kept and true when NSE has it; false when it has none.
     async fn fetch(&self, http: &reqwest::Client, day: i64, now: i64) -> anyhow::Result<bool> {
         for url in urls(self.exch, day) {
-            let resp = http.get(&url).send().await.with_context(|| format!("asking {url}"))?;
+            let resp = http
+                .get(&url)
+                .send()
+                .await
+                .with_context(|| format!("asking {url}"))?;
             let status = resp.status();
             if status == reqwest::StatusCode::NOT_FOUND {
                 continue;
@@ -407,11 +484,21 @@ impl Bhavcopy {
             }
             let bytes = resp.bytes().await?;
             // Read before it is kept: a page of the exchange's in place of the file is no day.
-            let rows = parse(&text_of(&bytes).with_context(|| format!("reading {url}"))?, self.exch)?;
+            let rows = parse(
+                &text_of(&bytes).with_context(|| format!("reading {url}"))?,
+                self.exch,
+            )?;
             if rows.is_empty() {
                 bail!("no equities in {url}");
             }
-            let path = self.day_path(day, if bytes.starts_with(b"PK") { "zip" } else { "csv" });
+            let path = self.day_path(
+                day,
+                if bytes.starts_with(b"PK") {
+                    "zip"
+                } else {
+                    "csv"
+                },
+            );
             std::fs::create_dir_all(path.parent().expect("a day's file has a folder"))?;
             let tmp = path.with_extension("tmp");
             std::fs::write(&tmp, &bytes)?;
@@ -420,7 +507,10 @@ impl Bhavcopy {
         }
         if now - day * DAY > MISSING_AFTER {
             use std::io::Write;
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(self.raw.join("missing.txt"))?;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.raw.join("missing.txt"))?;
             writeln!(f, "{}", compact(day))?;
         }
         Ok(false)
@@ -428,13 +518,20 @@ impl Bhavcopy {
 
     fn delivery_path(&self, day: i64) -> PathBuf {
         let (y, _, _) = civil_from_days(day);
-        self.raw.with_file_name("nse-delivery").join(y.to_string()).join(format!("{}.csv", compact(day)))
+        self.raw
+            .with_file_name("nse-delivery")
+            .join(y.to_string())
+            .join(format!("{}.csv", compact(day)))
     }
 
     /// The delivery files of the last `DELIVERY_DAYS` days kept that are not yet: how many came.
     async fn fetch_delivery(&self, http: &reqwest::Client, now: i64) -> anyhow::Result<usize> {
         let missing_list = self.raw.with_file_name("nse-delivery").join("missing.txt");
-        let missing: HashSet<i64> = std::fs::read_to_string(&missing_list).unwrap_or_default().lines().filter_map(|l| parse_compact(l.trim())).collect();
+        let missing: HashSet<i64> = std::fs::read_to_string(&missing_list)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| parse_compact(l.trim()))
+            .collect();
         let days = self.kept_days();
         let mut fresh = 0;
         for &day in days.iter().rev().take(DELIVERY_DAYS) {
@@ -442,13 +539,22 @@ impl Bhavcopy {
                 continue;
             }
             let (y, m, d) = civil_from_days(day);
-            let url = format!("https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{d:02}{m:02}{y:04}.csv");
-            let resp = http.get(&url).send().await.with_context(|| format!("asking {url}"))?;
+            let url = format!(
+                "https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{d:02}{m:02}{y:04}.csv"
+            );
+            let resp = http
+                .get(&url)
+                .send()
+                .await
+                .with_context(|| format!("asking {url}"))?;
             if resp.status() == reqwest::StatusCode::NOT_FOUND {
                 if now - day * DAY > MISSING_AFTER {
                     use std::io::Write;
                     std::fs::create_dir_all(missing_list.parent().expect("a folder"))?;
-                    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&missing_list)?;
+                    let mut f = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&missing_list)?;
                     writeln!(f, "{}", compact(day))?;
                 }
                 continue;
@@ -471,15 +577,78 @@ impl Bhavcopy {
         Ok(fresh)
     }
 
-    /// The last `DELIVERY_SCREENED` days' delivery by NSE ticker, oldest first.
-    fn delivery_by_ticker(&self) -> HashMap<String, Vec<(i64, f64, f64)>> {
+    /// Where NSE's price bands (circuit limits) are kept, a file per day they were read.
+    fn bands_dir(&self) -> PathBuf {
+        self.raw.with_file_name("nse-bands")
+    }
+
+    /// NSE's price bands, once for the newest day kept: 1 when they came.
+    async fn fetch_bands(&self, http: &reqwest::Client) -> anyhow::Result<usize> {
+        let Some(&newest) = self.kept_days().last() else {
+            return Ok(0);
+        };
+        let path = self.bands_dir().join(format!("{}.csv", compact(newest)));
+        if path.is_file() {
+            return Ok(0);
+        }
+        let url = "https://nsearchives.nseindia.com/content/equities/sec_list.csv";
+        let resp = http
+            .get(url)
+            .send()
+            .await
+            .with_context(|| format!("asking {url}"))?;
+        if !resp.status().is_success() {
+            bail!("{} from {url}", resp.status());
+        }
+        let text = resp.text().await?;
+        if parse_bands(&text).is_empty() {
+            bail!("no price bands in {url}");
+        }
+        std::fs::create_dir_all(self.bands_dir())?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(1)
+    }
+
+    /// The newest price bands kept, by NSE ticker: "2", "5", "10", "20" (percent) or "No Band".
+    fn bands(&self) -> HashMap<String, String> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(self.bands_dir())
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|f| f.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "csv"))
+            .collect();
+        files.sort();
+        files
+            .last()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|t| parse_bands(&t))
+            .unwrap_or_default()
+    }
+
+    /// One NSE stock's delivered share by day (days since the epoch), oldest first.
+    pub fn delivery_of(&self, ticker: &str) -> Option<Vec<(i64, f64)>> {
+        self.analysis
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .delivery
+            .get(ticker)
+            .cloned()
+    }
+
+    /// The last `days` days' delivery by NSE ticker, oldest first.
+    fn delivery_by_ticker(&self, days_wanted: usize) -> HashMap<String, Vec<(i64, f64, f64)>> {
         let mut out: HashMap<String, Vec<(i64, f64, f64)>> = HashMap::new();
         if self.exch != Exch::Nse {
             return out;
         }
         let days = self.kept_days();
-        for &day in days.iter().rev().take(DELIVERY_SCREENED).rev() {
-            let Ok(text) = std::fs::read_to_string(self.delivery_path(day)) else { continue };
+        for &day in days.iter().rev().take(days_wanted).rev() {
+            let Ok(text) = std::fs::read_to_string(self.delivery_path(day)) else {
+                continue;
+            };
             for (ticker, (pct, qty)) in parse_delivery(&text) {
                 out.entry(ticker).or_default().push((day, pct, qty));
             }
@@ -490,26 +659,48 @@ impl Bhavcopy {
     /// Where a day's file is kept: as the exchange served it, a zip or a CSV.
     fn day_path(&self, day: i64, ext: &str) -> PathBuf {
         let (y, _, _) = civil_from_days(day);
-        self.raw.join(y.to_string()).join(format!("{}.{ext}", compact(day)))
+        self.raw
+            .join(y.to_string())
+            .join(format!("{}.{ext}", compact(day)))
     }
 
     fn day_file(&self, day: i64) -> Option<PathBuf> {
-        ["zip", "csv"].into_iter().map(|ext| self.day_path(day, ext)).find(|p| p.is_file())
+        ["zip", "csv"]
+            .into_iter()
+            .map(|ext| self.day_path(day, ext))
+            .find(|p| p.is_file())
     }
 
     fn missing(&self) -> HashSet<i64> {
-        std::fs::read_to_string(self.raw.join("missing.txt")).unwrap_or_default().lines().filter_map(|l| parse_compact(l.trim())).collect()
+        std::fs::read_to_string(self.raw.join("missing.txt"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| parse_compact(l.trim()))
+            .collect()
     }
 
     /// The kept days, oldest first.
     fn kept_days(&self) -> Vec<i64> {
         let mut days = BTreeSet::new();
-        for year in std::fs::read_dir(&self.raw).into_iter().flatten().filter_map(Result::ok) {
+        for year in std::fs::read_dir(&self.raw)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+        {
             if !year.path().is_dir() {
                 continue;
             }
-            for f in std::fs::read_dir(year.path()).into_iter().flatten().filter_map(Result::ok) {
-                if let Some(day) = f.file_name().to_str().and_then(|n| n.strip_suffix(".zip").or_else(|| n.strip_suffix(".csv"))).and_then(parse_compact) {
+            for f in std::fs::read_dir(year.path())
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+            {
+                if let Some(day) = f
+                    .file_name()
+                    .to_str()
+                    .and_then(|n| n.strip_suffix(".zip").or_else(|| n.strip_suffix(".csv")))
+                    .and_then(parse_compact)
+                {
                     days.insert(day);
                 }
             }
@@ -518,7 +709,9 @@ impl Bhavcopy {
     }
 
     fn read_day(&self, day: i64) -> anyhow::Result<Vec<Row>> {
-        let path = self.day_file(day).ok_or_else(|| anyhow!("no file of {}", compact(day)))?;
+        let path = self
+            .day_file(day)
+            .ok_or_else(|| anyhow!("no file of {}", compact(day)))?;
         parse(&text_of(&std::fs::read(path)?)?, self.exch)
     }
 
@@ -529,7 +722,11 @@ impl Bhavcopy {
         for &day in &days {
             match self.read_day(day) {
                 Ok(rows) => chains.add_day(day, &rows),
-                Err(e) => tracing::warn!(error = format!("{e:#}"), day = compact(day), "reading a bhavcopy day"),
+                Err(e) => tracing::warn!(
+                    error = format!("{e:#}"),
+                    day = compact(day),
+                    "reading a bhavcopy day"
+                ),
             }
         }
         let newest = days.last().copied().unwrap_or(0);
@@ -551,32 +748,66 @@ impl Bhavcopy {
             let map = crate::sectors::Map::get();
             for (&k, st) in &listed {
                 let c = map.class_of(&st.ticker);
-                let mut groups: Vec<(String, String, &'static str)> = c.sector.iter().map(|s| (group_symbol("sector", s), s.clone(), "sector")).collect();
-                groups.extend(c.themes.iter().map(|t| (group_symbol("theme", t), t.clone(), "theme")));
+                let mut groups: Vec<(String, String, &'static str)> = c
+                    .sector
+                    .iter()
+                    .map(|s| (group_symbol("sector", s), s.clone(), "sector"))
+                    .collect();
+                groups.extend(
+                    c.themes
+                        .iter()
+                        .map(|t| (group_symbol("theme", t), t.clone(), "theme")),
+                );
                 for (symbol, name, kind) in &groups {
                     indexing.names.insert(symbol.clone(), (name.clone(), *kind));
                 }
-                indexing.member.insert(k, groups.into_iter().map(|g| g.0).collect());
+                indexing
+                    .member
+                    .insert(k, groups.into_iter().map(|g| g.0).collect());
             }
         }
         for (year, list) in by_year {
             let mut bars: HashMap<usize, Vec<(i64, [f64; 4], f64)>> = HashMap::new();
             for &day in &list {
-                let Ok(rows) = self.read_day(day) else { continue };
+                let Ok(rows) = self.read_day(day) else {
+                    continue;
+                };
                 let mut seen = HashSet::new();
                 let mut today = Vec::new();
                 for row in pick(&rows) {
-                    let Some(key) = chains.key_on(&row.symbol, &row.isin, day) else { continue };
+                    let Some(key) = chains.key_on(&row.symbol, &row.isin, day) else {
+                        continue;
+                    };
                     // One bar a stock a day, as `Chains::add_day` took it.
                     if !seen.insert(key) {
                         continue;
                     }
                     let f = chains.factor_after(key, day);
                     let p = |paise: i64| paise as f64 / 100.0 * f;
-                    let (open, high, low, close, volume) = (p(row.open), p(row.high), p(row.low), p(row.close), row.volume as f64 / f);
-                    today.push((key, screens::Bar { day, open, high: high.max(open).max(close), low: low.min(open).min(close), close, volume }));
+                    let (open, high, low, close, volume) = (
+                        p(row.open),
+                        p(row.high),
+                        p(row.low),
+                        p(row.close),
+                        row.volume as f64 / f,
+                    );
+                    today.push((
+                        key,
+                        screens::Bar {
+                            day,
+                            open,
+                            high: high.max(open).max(close),
+                            low: low.min(open).min(close),
+                            close,
+                            volume,
+                        },
+                    ));
                     if listed.contains_key(&key) {
-                        bars.entry(key).or_default().push((day * DAY, [open, high, low, close], volume));
+                        bars.entry(key).or_default().push((
+                            day * DAY,
+                            [open, high, low, close],
+                            volume,
+                        ));
                     }
                 }
                 if self.exch.has_screens() {
@@ -586,24 +817,45 @@ impl Bhavcopy {
             }
             let period = Period::containing(days_from_civil(year, 1, 1) * DAY, Tier::Year);
             for (symbol, rows) in indexing.take_year() {
-                let Some(market) = MarketRef::new(Venue::Index, &symbol) else { continue };
+                let Some(market) = MarketRef::new(Venue::Index, &symbol) else {
+                    continue;
+                };
                 if let Ok(ticks) = ticks_of(&rows) {
-                    if self.dir.read(&market, Interval::D1, period).ok().flatten().as_ref() != Some(&ticks.lean()) {
+                    if self
+                        .dir
+                        .read(&market, Interval::D1, period)
+                        .ok()
+                        .flatten()
+                        .as_ref()
+                        != Some(&ticks.lean())
+                    {
                         self.dir.write(&market, Interval::D1, period, &ticks)?;
                     }
                 }
             }
             for (key, rows) in bars {
-                let market = MarketRef::new(Venue::Index, &listed[&key].symbol).ok_or_else(|| anyhow!("{} is no symbol", listed[&key].symbol))?;
+                let market = MarketRef::new(Venue::Index, &listed[&key].symbol)
+                    .ok_or_else(|| anyhow!("{} is no symbol", listed[&key].symbol))?;
                 // One stock that cannot be written leaves the others to be.
                 let ticks = match ticks_of(&rows) {
                     Ok(ticks) => ticks,
                     Err(e) => {
-                        tracing::warn!(error = format!("{e:#}"), stock = listed[&key].symbol, "building a stock's year");
+                        tracing::warn!(
+                            error = format!("{e:#}"),
+                            stock = listed[&key].symbol,
+                            "building a stock's year"
+                        );
                         continue;
                     }
                 };
-                if self.dir.read(&market, Interval::D1, period).ok().flatten().as_ref() != Some(&ticks.lean()) {
+                if self
+                    .dir
+                    .read(&market, Interval::D1, period)
+                    .ok()
+                    .flatten()
+                    .as_ref()
+                    != Some(&ticks.lean())
+                {
                     self.dir.write(&market, Interval::D1, period, &ticks)?;
                 }
             }
@@ -613,9 +865,23 @@ impl Bhavcopy {
         }
         let mut stocks: Vec<Stock> = listed.into_values().collect();
         stocks.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-        let mut groups: Vec<GroupRef> = indexing.names.into_iter().map(|(symbol, (name, kind))| GroupRef { symbol, name, kind: kind.to_string() }).collect();
+        let mut groups: Vec<GroupRef> = indexing
+            .names
+            .into_iter()
+            .map(|(symbol, (name, kind))| GroupRef {
+                symbol,
+                name,
+                kind: kind.to_string(),
+            })
+            .collect();
         groups.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-        let listing = Listing { newest, days: days.len(), stocks, built_with: BUILT_WITH, groups };
+        let listing = Listing {
+            newest,
+            days: days.len(),
+            stocks,
+            built_with: BUILT_WITH,
+            groups,
+        };
         let tmp = self.raw.join("stocks.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec(&listing)?)?;
         std::fs::rename(&tmp, self.raw.join("stocks.json"))?;
@@ -624,9 +890,22 @@ impl Bhavcopy {
 
     /// The screens over the stocks traded on the newest day, and every day's
     /// breadth: written as `screens.json` and `breadth.json`, and held to serve.
-    fn analyse(&self, tracker: &mut Tracker, listed: &HashMap<usize, Stock>, newest: i64) -> anyhow::Result<()> {
-        let delivery = self.delivery_by_ticker();
-        let held: Vec<(usize, Vec<screens::Bar>)> = listed.keys().filter_map(|&k| tracker.bars_on(k, newest).map(|b| (k, b.to_vec()))).collect();
+    fn analyse(
+        &self,
+        tracker: &mut Tracker,
+        listed: &HashMap<usize, Stock>,
+        newest: i64,
+    ) -> anyhow::Result<()> {
+        let year = self.delivery_by_ticker(DELIVERY_DAYS);
+        let delivery: HashMap<&String, Vec<(i64, f64, f64)>> = year
+            .iter()
+            .map(|(t, d)| (t, d[d.len().saturating_sub(DELIVERY_SCREENED)..].to_vec()))
+            .collect();
+        let bands = self.bands();
+        let held: Vec<(usize, Vec<screens::Bar>)> = listed
+            .keys()
+            .filter_map(|&k| tracker.bars_on(k, newest).map(|b| (k, b.to_vec())))
+            .collect();
         let stocks: Vec<screens::Listed<'_>> = held
             .iter()
             .map(|(k, bars)| screens::Listed {
@@ -638,16 +917,32 @@ impl Bhavcopy {
             })
             .collect();
         // NIFTY 50's closes, as NSE's indices were last built (the same series folder): the RS screens' benchmark.
-        let bench: Option<HashMap<i64, f64>> = MarketRef::new(Venue::Index, "NIFTY_50_NSEI").map(|m| load(&self.dir, &m).to_candles().into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect()).filter(|m: &HashMap<i64, f64>| !m.is_empty());
+        let bench: Option<HashMap<i64, f64>> = MarketRef::new(Venue::Index, "NIFTY_50_NSEI")
+            .map(|m| {
+                load(&self.dir, &m)
+                    .to_candles()
+                    .into_iter()
+                    .map(|c| (c.open_time.div_euclid(DAY), c.close))
+                    .collect()
+            })
+            .filter(|m: &HashMap<i64, f64>| !m.is_empty());
         let found = screens::run(&stocks, bench.as_ref());
         // Each stock's industry, sector and themes, and every group's day (sectors.rs).
         let map = crate::sectors::Map::get();
-        let classes: HashMap<String, crate::sectors::Class> = stocks.iter().map(|s| (s.market.clone(), map.class_of(&s.ticker))).collect();
+        let classes: HashMap<String, crate::sectors::Class> = stocks
+            .iter()
+            .map(|s| (s.market.clone(), map.class_of(&s.ticker)))
+            .collect();
         let mut healths = screens::health(&stocks);
         for h in &mut healths {
             if let Some(c) = classes.get(&h.market) {
                 h.class = c.clone();
             }
+        }
+        let tickers: HashMap<&String, &String> =
+            stocks.iter().map(|s| (&s.market, &s.ticker)).collect();
+        for h in &mut healths {
+            h.band = tickers.get(&h.market).and_then(|t| bands.get(*t)).cloned();
         }
         let nifty3m = bench.as_ref().and_then(|b| {
             let mut days: Vec<(&i64, &f64)> = b.iter().collect();
@@ -655,48 +950,101 @@ impl Bhavcopy {
             let n = days.len();
             (n > 63).then(|| (days[n - 1].1 / days[n - 64].1 - 1.0) * 100.0)
         });
-        let sectors = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "nifty3m": nifty3m, "groups": crate::sectors::groups(&healths, &classes, nifty3m) }))?;
-        let health = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "stocks": healths }))?;
-        let screens = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "screens": found }))?;
-        let breadth = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "days": tracker.breadth }))?;
-        for (name, body) in [("screens.json", &screens), ("breadth.json", &breadth), ("health.json", &health), ("sectors.json", &sectors)] {
+        let sectors = serde_json::to_vec(
+            &serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "nifty3m": nifty3m, "groups": crate::sectors::groups(&healths, &classes, nifty3m) }),
+        )?;
+        let health = serde_json::to_vec(
+            &serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "stocks": healths }),
+        )?;
+        let screens = serde_json::to_vec(
+            &serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "screens": found }),
+        )?;
+        let breadth = serde_json::to_vec(
+            &serde_json::json!({ "exchange": self.exch.label(), "days": tracker.breadth }),
+        )?;
+        for (name, body) in [
+            ("screens.json", &screens),
+            ("breadth.json", &breadth),
+            ("health.json", &health),
+            ("sectors.json", &sectors),
+        ] {
             let tmp = self.raw.join(format!("{name}.tmp"));
             std::fs::write(&tmp, body)?;
             std::fs::rename(&tmp, self.raw.join(name))?;
         }
-        *self.analysis.write().unwrap_or_else(|e| e.into_inner()) = Analysis { screens: Some(screens.into()), breadth: Some(breadth.into()), health: Some(health.into()), sectors: Some(sectors.into()) };
+        *self.analysis.write().unwrap_or_else(|e| e.into_inner()) = Analysis {
+            screens: Some(screens.into()),
+            breadth: Some(breadth.into()),
+            health: Some(health.into()),
+            sectors: Some(sectors.into()),
+            delivery: Arc::new(
+                year.into_iter()
+                    .map(|(t, d)| (t, d.into_iter().map(|(day, pct, _)| (day, pct)).collect()))
+                    .collect(),
+            ),
+        };
         Ok(())
     }
 
     /// The screens as JSON, once the stocks have been built.
     pub fn screens(&self) -> Option<axum::body::Bytes> {
-        self.analysis.read().unwrap_or_else(|e| e.into_inner()).screens.clone()
+        self.analysis
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .screens
+            .clone()
     }
 
     /// Every day's breadth as JSON, once the stocks have been built.
     pub fn breadth(&self) -> Option<axum::body::Bytes> {
-        self.analysis.read().unwrap_or_else(|e| e.into_inner()).breadth.clone()
+        self.analysis
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .breadth
+            .clone()
     }
 
     /// Every sector's, industry's and theme's day as JSON (sectors.rs), once built.
     pub fn sectors(&self) -> Option<axum::body::Bytes> {
-        self.analysis.read().unwrap_or_else(|e| e.into_inner()).sectors.clone()
+        self.analysis
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .sectors
+            .clone()
     }
 
     /// Every stock's health as JSON (screens.rs `Health`), once built.
     pub fn health(&self) -> Option<axum::body::Bytes> {
-        self.analysis.read().unwrap_or_else(|e| e.into_inner()).health.clone()
+        self.analysis
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .health
+            .clone()
     }
 
     /// A listed stock's ticker, ISIN, BSE scrip code and corporate actions.
     pub fn stock_of(&self, symbol: &str) -> Option<StockRef> {
         let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
-        let s = &listing.stocks[listing.stocks.binary_search_by(|s| s.symbol.as_str().cmp(symbol)).ok()?];
-        Some(StockRef { ticker: s.ticker.clone(), isin: s.isin.clone(), code: s.code.clone(), actions: s.actions.clone() })
+        let s = &listing.stocks[listing
+            .stocks
+            .binary_search_by(|s| s.symbol.as_str().cmp(symbol))
+            .ok()?];
+        Some(StockRef {
+            ticker: s.ticker.clone(),
+            isin: s.isin.clone(),
+            code: s.code.clone(),
+            actions: s.actions.clone(),
+        })
     }
 
     /// The listed stocks' symbols by ISIN, by BSE scrip code, and by ticker.
-    pub fn maps(&self) -> (HashMap<String, String>, HashMap<String, String>, HashMap<String, String>) {
+    pub fn maps(
+        &self,
+    ) -> (
+        HashMap<String, String>,
+        HashMap<String, String>,
+        HashMap<String, String>,
+    ) {
         let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
         let mut by_isin = HashMap::new();
         let mut by_code = HashMap::new();
@@ -713,10 +1061,14 @@ impl Bhavcopy {
 
     /// The listed stock of an ISIN: its symbol here.
     pub fn symbol_of_isin(&self, isin: &str) -> Option<String> {
-        self.listing.read().unwrap_or_else(|e| e.into_inner()).stocks.iter().find(|s| s.isin == isin).map(|s| s.symbol.clone())
+        self.listing
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .stocks
+            .iter()
+            .find(|s| s.isin == isin)
+            .map(|s| s.symbol.clone())
     }
-
-
 
     pub fn exchange(&self) -> Exch {
         self.exch
@@ -725,12 +1077,24 @@ impl Bhavcopy {
     /// Whether `symbol` is a stock listed here.
     pub fn has(&self, symbol: &str) -> bool {
         let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
-        (symbol.ends_with(self.exch.suffix()) && listing.stocks.binary_search_by(|s| s.symbol.as_str().cmp(symbol)).is_ok()) || (symbol.ends_with("_SX") && listing.groups.iter().any(|g| g.symbol == symbol))
+        (symbol.ends_with(self.exch.suffix())
+            && listing
+                .stocks
+                .binary_search_by(|s| s.symbol.as_str().cmp(symbol))
+                .is_ok())
+            || (symbol.ends_with("_SX") && listing.groups.iter().any(|g| g.symbol == symbol))
     }
 
     /// A stock's bars of a length from `start` to `end`, as `Ihsg::bars`: the
     /// first `limit` of them when `start` is given, else the last. None shorter than a day.
-    pub fn bars(&self, symbol: &str, interval: Interval, start: Option<i64>, end: Option<i64>, limit: usize) -> Vec<Candle> {
+    pub fn bars(
+        &self,
+        symbol: &str,
+        interval: Interval,
+        start: Option<i64>,
+        end: Option<i64>,
+        limit: usize,
+    ) -> Vec<Candle> {
         if !self.has(symbol) {
             return Vec::new();
         }
@@ -739,7 +1103,9 @@ impl Bhavcopy {
             if let Some(days) = cache.get(symbol) {
                 days.clone()
             } else {
-                let Some(market) = MarketRef::new(Venue::Index, symbol) else { return Vec::new() };
+                let Some(market) = MarketRef::new(Venue::Index, symbol) else {
+                    return Vec::new();
+                };
                 let days = Arc::new(load(&self.dir, &market));
                 if cache.len() >= CACHED {
                     cache.clear();
@@ -754,10 +1120,18 @@ impl Bhavcopy {
             _ => return Vec::new(),
         };
         let from = start.map_or(0, |s| folded.partition_point(|c| c.open_time < s));
-        let to = end.map_or(folded.len(), |e| folded.partition_point(|c| c.open_time <= e)).max(from);
+        let to = end
+            .map_or(folded.len(), |e| {
+                folded.partition_point(|c| c.open_time <= e)
+            })
+            .max(from);
         let range = &folded[from..to];
         let cut = range.len().saturating_sub(limit);
-        if start.is_some() { range[..range.len() - cut].to_vec() } else { range[cut..].to_vec() }
+        if start.is_some() {
+            range[..range.len() - cut].to_vec()
+        } else {
+            range[cut..].to_vec()
+        }
     }
 
     /// The stocks as the symbol search lists them, and the sectors' and themes' indices.
@@ -771,7 +1145,15 @@ impl Bhavcopy {
             quote: "INR".to_string(),
             kind: "index",
             native: None,
-            name: Some(format!("{} · {} index, equal weight, daily", g.name, if g.kind == "sector" { "NSE sector" } else { "theme" })),
+            name: Some(format!(
+                "{} · {} index, equal weight, daily",
+                g.name,
+                if g.kind == "sector" {
+                    "NSE sector"
+                } else {
+                    "theme"
+                }
+            )),
             price_decimals: Some(2),
             quote_volume_24h: None,
             last_price: None,
@@ -797,8 +1179,15 @@ impl Bhavcopy {
                 price_decimals: Some(2),
                 quote_volume_24h: None,
                 last_price: Some(s.last),
-                change_pct: s.prev.filter(|p| *p != 0.0).map(|p| (s.last / p - 1.0) * 100.0),
-                class: Some(if self.exch == Exch::NseIndex { "index" } else { "stock" }),
+                change_pct: s
+                    .prev
+                    .filter(|p| *p != 0.0)
+                    .map(|p| (s.last / p - 1.0) * 100.0),
+                class: Some(if self.exch == Exch::NseIndex {
+                    "index"
+                } else {
+                    "stock"
+                }),
             })
             .chain(groups)
             .collect()
@@ -839,7 +1228,11 @@ impl Chains {
             let key = match (self.by_isin.get(&row.isin), self.by_symbol.get(&row.symbol)) {
                 (Some(&k), _) if !seen.contains(&k) => k,
                 (Some(_), _) => continue,
-                (None, Some(&k)) if seen.contains(&k) && day - self.chains[k].last_day <= SAME_STOCK_WITHIN => continue,
+                (None, Some(&k))
+                    if seen.contains(&k) && day - self.chains[k].last_day <= SAME_STOCK_WITHIN =>
+                {
+                    continue;
+                }
                 (None, Some(&k)) if day - self.chains[k].last_day <= SAME_STOCK_WITHIN => k,
                 _ => {
                     self.chains.push(Chain::default());
@@ -849,7 +1242,10 @@ impl Chains {
             seen.insert(key);
             self.by_isin.insert(row.isin.clone(), key);
             self.by_symbol.insert(row.symbol.clone(), key);
-            let spans = self.spans.entry((row.symbol.clone(), row.isin.clone())).or_default();
+            let spans = self
+                .spans
+                .entry((row.symbol.clone(), row.isin.clone()))
+                .or_default();
             if spans.last().is_none_or(|&(_, k)| k != key) {
                 spans.push((day, key));
             }
@@ -866,7 +1262,9 @@ impl Chains {
                 chain.name = row.name.clone();
             }
             // NSE's own previous close, adjusted on a split day, for the search's change.
-            chain.prev_close = (row.prev > 0).then_some(row.prev).or((chain.last_close > 0).then_some(chain.last_close));
+            chain.prev_close = (row.prev > 0)
+                .then_some(row.prev)
+                .or((chain.last_close > 0).then_some(chain.last_close));
             chain.last_close = row.close;
             chain.last_day = day;
         }
@@ -875,12 +1273,21 @@ impl Chains {
     /// The chain a row of `symbol` and `isin` on `day` belongs to.
     fn key_on(&self, symbol: &str, isin: &str, day: i64) -> Option<usize> {
         let spans = self.spans.get(&(symbol.to_string(), isin.to_string()))?;
-        spans.iter().rev().find(|(from, _)| *from <= day).map(|&(_, k)| k)
+        spans
+            .iter()
+            .rev()
+            .find(|(from, _)| *from <= day)
+            .map(|&(_, k)| k)
     }
 
     /// What a bar of `day` is scaled by: every factor that took effect after it.
     fn factor_after(&self, key: usize, day: i64) -> f64 {
-        self.chains[key].events.iter().filter(|(d, _)| *d > day).map(|(_, f)| f).product()
+        self.chains[key]
+            .events
+            .iter()
+            .filter(|(d, _)| *d > day)
+            .map(|(_, f)| f)
+            .product()
     }
 
     /// The chains traded within `LISTED_WITHIN` days of `newest`, by key; of
@@ -891,7 +1298,9 @@ impl Chains {
             if newest - c.last_day > LISTED_WITHIN || c.last_close <= 0 {
                 continue;
             }
-            let Some(symbol) = symbol_of(&c.ticker, suffix) else { continue };
+            let Some(symbol) = symbol_of(&c.ticker, suffix) else {
+                continue;
+            };
             match by_symbol.get(&symbol) {
                 Some(&other) if self.chains[other].last_day >= c.last_day => {}
                 _ => {
@@ -948,13 +1357,22 @@ fn pick(rows: &[Row]) -> Vec<&Row> {
     }
     let mut out: Vec<&Row> = best.into_values().collect();
     // The busiest first, so of two rows of one ISIN the one most traded is the day's.
-    out.sort_by(|a, b| b.volume.cmp(&a.volume).then_with(|| a.symbol.cmp(&b.symbol)));
+    out.sort_by(|a, b| {
+        b.volume
+            .cmp(&a.volume)
+            .then_with(|| a.symbol.cmp(&b.symbol))
+    });
     out
 }
 
 /// An exchange's ticker as a symbol here: NSE's `M&M` is `M_M_NS`, `BAJAJ-AUTO` `BAJAJ_AUTO_NS`.
 fn symbol_of(ticker: &str, suffix: &str) -> Option<String> {
-    let s: String = ticker.trim().to_ascii_uppercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let s: String = ticker
+        .trim()
+        .to_ascii_uppercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
     let s = format!("{s}{suffix}");
     MarketRef::new(Venue::Index, &s).map(|_| s)
 }
@@ -966,20 +1384,43 @@ fn ticks_of(rows: &[(i64, [f64; 4], f64)]) -> anyhow::Result<TickCandles> {
             let (o, c) = (*o, *c);
             let h = h.max(o).max(c);
             let l = l.min(o).min(c);
-            ([o, h, l, c].map(|p| format!("{p:.2}")), format!("{:.0}", v.max(0.0)))
+            (
+                [o, h, l, c].map(|p| format!("{p:.2}")),
+                format!("{:.0}", v.max(0.0)),
+            )
         })
         .collect();
     let raw: Vec<RawCandle<'_>> = rows
         .iter()
         .zip(&text)
-        .map(|((t, _, _), ([open, high, low, close], volume))| RawCandle { open_time: *t, open, high, low, close, volume, quote_volume: None, taker_buy_volume: None, trades: None })
+        .map(
+            |((t, _, _), ([open, high, low, close], volume))| RawCandle {
+                open_time: *t,
+                open,
+                high,
+                low,
+                close,
+                volume,
+                quote_volume: None,
+                taker_buy_volume: None,
+                trades: None,
+            },
+        )
         .collect();
     Ok(TickCandles::from_raw(Interval::D1, &raw)?)
 }
 
 fn load(dir: &DataDir, market: &MarketRef) -> TickCandles {
-    let parts: Vec<TickCandles> = dir.periods(market, Interval::D1).unwrap_or_default().into_iter().filter_map(|year| dir.read(market, Interval::D1, year).ok().flatten()).collect();
-    TickCandles::merge(&parts).ok().flatten().unwrap_or_else(|| TickCandles::empty(Interval::D1))
+    let parts: Vec<TickCandles> = dir
+        .periods(market, Interval::D1)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|year| dir.read(market, Interval::D1, year).ok().flatten())
+        .collect();
+    TickCandles::merge(&parts)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| TickCandles::empty(Interval::D1))
 }
 
 /// The days to have by `now`, oldest first: every day from `first` whose file
@@ -995,21 +1436,36 @@ fn urls(exch: Exch, day: i64) -> Vec<String> {
     let (y, m, d) = civil_from_days(day);
     let mon = MONTHS[(m - 1) as usize];
     if exch == Exch::NseIndex {
-        return vec![format!("https://nsearchives.nseindia.com/content/indices/ind_close_all_{d:02}{m:02}{y:04}.csv")];
+        return vec![format!(
+            "https://nsearchives.nseindia.com/content/indices/ind_close_all_{d:02}{m:02}{y:04}.csv"
+        )];
     }
     let (udiff, old) = match exch {
         Exch::Nse => (
-            format!("https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{y:04}{m:02}{d:02}_F_0000.csv.zip"),
-            format!("https://nsearchives.nseindia.com/content/historical/EQUITIES/{y}/{mon}/cm{d:02}{mon}{y}bhav.csv.zip"),
+            format!(
+                "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{y:04}{m:02}{d:02}_F_0000.csv.zip"
+            ),
+            format!(
+                "https://nsearchives.nseindia.com/content/historical/EQUITIES/{y}/{mon}/cm{d:02}{mon}{y}bhav.csv.zip"
+            ),
         ),
         Exch::Bse | Exch::NseIndex => (
-            format!("https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_{y:04}{m:02}{d:02}_F_0000.CSV"),
-            format!("https://www.bseindia.com/download/BhavCopy/Equity/EQ_ISINCODE_{d:02}{m:02}{:02}.zip", y % 100),
+            format!(
+                "https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_{y:04}{m:02}{d:02}_F_0000.CSV"
+            ),
+            format!(
+                "https://www.bseindia.com/download/BhavCopy/Equity/EQ_ISINCODE_{d:02}{m:02}{:02}.zip",
+                y % 100
+            ),
         ),
     };
     let (a, b, c) = UDIFF_FROM;
     let weekend = (day + 3).rem_euclid(7) >= 5;
-    let mut out = if day >= days_from_civil(a, b, c) { vec![udiff, old] } else { vec![old, udiff] };
+    let mut out = if day >= days_from_civil(a, b, c) {
+        vec![udiff, old]
+    } else {
+        vec![old, udiff]
+    };
     // A weekend is most likely no trading day: asked once, in its own layout.
     if weekend {
         out.truncate(1);
@@ -1035,7 +1491,10 @@ fn unzip(bytes: &[u8]) -> anyhow::Result<String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i)?;
-        if file.name().is_ok_and(|n| n.to_ascii_lowercase().ends_with(".csv")) {
+        if file
+            .name()
+            .is_ok_and(|n| n.to_ascii_lowercase().ends_with(".csv"))
+        {
             let mut text = String::new();
             file.read_to_string(&mut text)?;
             return Ok(text);
@@ -1050,11 +1509,23 @@ fn parse(text: &str, exch: Exch) -> anyhow::Result<Vec<Row>> {
         return parse_indices(text);
     }
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let header: Vec<String> = split(lines.next().ok_or_else(|| anyhow!("an empty bhavcopy"))?).into_iter().map(|h| h.trim().trim_start_matches('\u{feff}').to_string()).collect();
-    let col = |names: &[&str]| header.iter().position(|h| names.iter().any(|n| h.eq_ignore_ascii_case(n)));
-    let need = |names: &[&str]| col(names).ok_or_else(|| anyhow!("no {} column in the bhavcopy", names[0]));
+    let header: Vec<String> = split(lines.next().ok_or_else(|| anyhow!("an empty bhavcopy"))?)
+        .into_iter()
+        .map(|h| h.trim().trim_start_matches('\u{feff}').to_string())
+        .collect();
+    let col = |names: &[&str]| {
+        header
+            .iter()
+            .position(|h| names.iter().any(|n| h.eq_ignore_ascii_case(n)))
+    };
+    let need = |names: &[&str]| {
+        col(names).ok_or_else(|| anyhow!("no {} column in the bhavcopy", names[0]))
+    };
     // The ticker, else (BSE's old file, or a row without one) the scrip code.
-    let symbols: Vec<usize> = ["SYMBOL", "TckrSymb", "SC_CODE", "FinInstrmId"].iter().filter_map(|n| col(&[n])).collect();
+    let symbols: Vec<usize> = ["SYMBOL", "TckrSymb", "SC_CODE", "FinInstrmId"]
+        .iter()
+        .filter_map(|n| col(&[n]))
+        .collect();
     if symbols.is_empty() {
         bail!("no SYMBOL column in the bhavcopy");
     }
@@ -1084,14 +1555,26 @@ fn parse(text: &str, exch: Exch) -> anyhow::Result<Vec<Row>> {
         let get = |i: usize| f.get(i).map(|s| s.trim()).unwrap_or("");
         let keep = match exch {
             Exch::Nse => series.is_some_and(|s| SERIES.contains(&get(s))),
-            Exch::Bse => instrument.is_none_or(|i| get(i) == "STK") && scrip_type.is_none_or(|t| get(t) == "Q"),
+            Exch::Bse => {
+                instrument.is_none_or(|i| get(i) == "STK")
+                    && scrip_type.is_none_or(|t| get(t) == "Q")
+            }
             Exch::NseIndex => false,
         };
-        let Some(symbol) = symbols.iter().map(|&i| get(i)).find(|s| !s.is_empty()) else { continue };
+        let Some(symbol) = symbols.iter().map(|&i| get(i)).find(|s| !s.is_empty()) else {
+            continue;
+        };
         if !keep {
             continue;
         }
-        let (Some(o), Some(h), Some(l), Some(c)) = (paise(get(open)), paise(get(high)), paise(get(low)), paise(get(close))) else { continue };
+        let (Some(o), Some(h), Some(l), Some(c)) = (
+            paise(get(open)),
+            paise(get(high)),
+            paise(get(low)),
+            paise(get(close)),
+        ) else {
+            continue;
+        };
         if o <= 0 || c <= 0 {
             continue;
         }
@@ -1105,7 +1588,11 @@ fn parse(text: &str, exch: Exch) -> anyhow::Result<Vec<Row>> {
             low: l,
             close: c,
             prev: paise(get(prev)).unwrap_or(0),
-            volume: get(volume).parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).map_or(0, |v| v as u64),
+            volume: get(volume)
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map_or(0, |v| v as u64),
             code: code.map(|i| get(i).to_string()).filter(|c| !c.is_empty()),
         });
     }
@@ -1118,21 +1605,31 @@ fn parse(text: &str, exch: Exch) -> anyhow::Result<Vec<Row>> {
 /// (an index with no open) is its close.
 fn parse_indices(text: &str) -> anyhow::Result<Vec<Row>> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let header: Vec<String> = split(lines.next().ok_or_else(|| anyhow!("an empty index file"))?).into_iter().map(|h| h.trim().trim_start_matches('\u{feff}').to_ascii_lowercase()).collect();
+    let header: Vec<String> = split(lines.next().ok_or_else(|| anyhow!("an empty index file"))?)
+        .into_iter()
+        .map(|h| h.trim().trim_start_matches('\u{feff}').to_ascii_lowercase())
+        .collect();
     let col = |part: &str| header.iter().position(|h| h.contains(part));
     let name = col("name").ok_or_else(|| anyhow!("no Index Name column in the index file"))?;
-    let close = col("clos").ok_or_else(|| anyhow!("no Closing Index Value column in the index file"))?;
+    let close =
+        col("clos").ok_or_else(|| anyhow!("no Closing Index Value column in the index file"))?;
     let (open, high, low, volume) = (col("open"), col("high"), col("low"), col("volume"));
     let mut out = Vec::new();
     for line in lines {
         let f = split(line);
         let get = |i: usize| f.get(i).map(|s| s.trim()).unwrap_or("");
         let index = get(name);
-        let Some(c) = paise(get(close)).filter(|c| *c > 0) else { continue };
+        let Some(c) = paise(get(close)).filter(|c| *c > 0) else {
+            continue;
+        };
         if index.is_empty() {
             continue;
         }
-        let or_close = |i: Option<usize>| i.and_then(|i| paise(get(i))).filter(|v| *v > 0).unwrap_or(c);
+        let or_close = |i: Option<usize>| {
+            i.and_then(|i| paise(get(i)))
+                .filter(|v| *v > 0)
+                .unwrap_or(c)
+        };
         let (o, h, l) = (or_close(open), or_close(high), or_close(low));
         out.push(Row {
             symbol: index.to_string(),
@@ -1145,7 +1642,11 @@ fn parse_indices(text: &str) -> anyhow::Result<Vec<Row>> {
             close: c,
             prev: 0,
             code: None,
-            volume: volume.map(get).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0).map_or(0, |v| v as u64),
+            volume: volume
+                .map(get)
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map_or(0, |v| v as u64),
         });
     }
     Ok(out)
@@ -1155,10 +1656,22 @@ fn parse_indices(text: &str) -> anyhow::Result<Vec<Row>> {
 /// delivered share of its volume (DELIV_PER) and shares delivered (DELIV_QTY), by symbol.
 fn parse_delivery(text: &str) -> HashMap<String, (f64, f64)> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let Some(head) = lines.next() else { return HashMap::new() };
-    let header: Vec<String> = split(head).into_iter().map(|h| h.trim().trim_start_matches('\u{feff}').to_ascii_uppercase()).collect();
+    let Some(head) = lines.next() else {
+        return HashMap::new();
+    };
+    let header: Vec<String> = split(head)
+        .into_iter()
+        .map(|h| h.trim().trim_start_matches('\u{feff}').to_ascii_uppercase())
+        .collect();
     let col = |n: &str| header.iter().position(|h| h == n);
-    let (Some(symbol), Some(series), Some(pct), Some(qty)) = (col("SYMBOL"), col("SERIES"), col("DELIV_PER"), col("DELIV_QTY")) else { return HashMap::new() };
+    let (Some(symbol), Some(series), Some(pct), Some(qty)) = (
+        col("SYMBOL"),
+        col("SERIES"),
+        col("DELIV_PER"),
+        col("DELIV_QTY"),
+    ) else {
+        return HashMap::new();
+    };
     let mut out = HashMap::new();
     for line in lines {
         let f = split(line);
@@ -1168,6 +1681,38 @@ fn parse_delivery(text: &str) -> HashMap<String, (f64, f64)> {
         }
         if let (Ok(p), Ok(q)) = (get(pct).parse::<f64>(), get(qty).parse::<f64>()) {
             out.entry(get(symbol).to_string()).or_insert((p, q));
+        }
+    }
+    out
+}
+
+/// NSE's price band list (`sec_list.csv`): each equity's band by symbol, read by
+/// its header's names (Symbol, Series, Band) so a moved column still reads.
+fn parse_bands(text: &str) -> HashMap<String, String> {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let Some(head) = lines.next() else {
+        return HashMap::new();
+    };
+    let header: Vec<String> = split(head)
+        .into_iter()
+        .map(|h| h.trim().trim_start_matches('\u{feff}').to_ascii_uppercase())
+        .collect();
+    let col = |n: &str| header.iter().position(|h| h.contains(n));
+    let (Some(symbol), Some(band)) = (col("SYMBOL"), col("BAND")) else {
+        return HashMap::new();
+    };
+    let series = col("SERIES");
+    let mut out = HashMap::new();
+    for line in lines {
+        let f = split(line);
+        let get = |i: usize| f.get(i).map(|s| s.trim()).unwrap_or("");
+        if series.is_some_and(|s| !SERIES.contains(&get(s))) {
+            continue;
+        }
+        let b = get(band);
+        if !get(symbol).is_empty() && !b.is_empty() {
+            out.entry(get(symbol).to_string())
+                .or_insert_with(|| b.to_string());
         }
     }
     out
@@ -1210,14 +1755,23 @@ fn parse_compact(s: &str) -> Option<i64> {
     if s.len() != 8 || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    Some(days_from_civil(s[..4].parse().ok()?, s[4..6].parse().ok()?, s[6..].parse().ok()?))
+    Some(days_from_civil(
+        s[..4].parse().ok()?,
+        s[4..6].parse().ok()?,
+        s[6..].parse().ok()?,
+    ))
 }
 
 /// `2018-01-01`.
 fn parse_day(s: &str) -> Option<i64> {
     let mut p = s.trim().split('-');
-    let (y, m, d) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?.parse().ok()?);
-    (p.next().is_none() && (1..=12).contains(&m) && (1..=31).contains(&d)).then(|| days_from_civil(y, m, d))
+    let (y, m, d) = (
+        p.next()?.parse().ok()?,
+        p.next()?.parse().ok()?,
+        p.next()?.parse().ok()?,
+    );
+    (p.next().is_none() && (1..=12).contains(&m) && (1..=31).contains(&d))
+        .then(|| days_from_civil(y, m, d))
 }
 
 #[cfg(test)]
@@ -1238,22 +1792,54 @@ mod tests {
     fn both_layouts_read_by_their_headers() {
         let old = parse(OLD, Exch::Nse).unwrap();
         assert_eq!(old.len(), 2, "EQ only, neither a block deal nor a bond");
-        assert_eq!(old[0], Row { symbol: "RELIANCE".into(), isin: "INE002A01018".into(), name: None, series: "EQ".into(), open: 92050, high: 93000, low: 91525, close: 92510, prev: 91840, volume: 1_234_567, code: None });
+        assert_eq!(
+            old[0],
+            Row {
+                symbol: "RELIANCE".into(),
+                isin: "INE002A01018".into(),
+                name: None,
+                series: "EQ".into(),
+                open: 92050,
+                high: 93000,
+                low: 91525,
+                close: 92510,
+                prev: 91840,
+                volume: 1_234_567,
+                code: None
+            }
+        );
         assert_eq!(old[1].symbol, "M&M");
         let new = parse(UDIFF, Exch::Nse).unwrap();
         assert_eq!(new.len(), 2);
         assert_eq!(new[0].name.as_deref(), Some("RELIANCE INDUSTRIES LTD"));
-        assert_eq!((new[0].close, new[0].prev, new[0].volume), (319_025, 319_510, 4_567_890));
-        assert_eq!((new[1].name.as_deref(), new[1].series.as_str()), (Some("TINY, LTD"), "BE"), "a quoted comma is no new field");
+        assert_eq!(
+            (new[0].close, new[0].prev, new[0].volume),
+            (319_025, 319_510, 4_567_890)
+        );
+        assert_eq!(
+            (new[1].name.as_deref(), new[1].series.as_str()),
+            (Some("TINY, LTD"), "BE"),
+            "a quoted comma is no new field"
+        );
         assert!(parse("DATE,PRICE\n1,2\n", Exch::Nse).is_err());
     }
 
     #[test]
     fn urls_follow_the_layout_of_their_day() {
         let monday = days_from_civil(2024, 7, 8);
-        assert_eq!(urls(Exch::Nse, monday)[0], "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_20240708_F_0000.csv.zip");
-        assert_eq!(urls(Exch::Nse, monday - 3)[0], "https://nsearchives.nseindia.com/content/historical/EQUITIES/2024/JUL/cm05JUL2024bhav.csv.zip");
-        assert_eq!(urls(Exch::Nse, monday - 3).len(), 2, "a weekday is asked both ways");
+        assert_eq!(
+            urls(Exch::Nse, monday)[0],
+            "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_20240708_F_0000.csv.zip"
+        );
+        assert_eq!(
+            urls(Exch::Nse, monday - 3)[0],
+            "https://nsearchives.nseindia.com/content/historical/EQUITIES/2024/JUL/cm05JUL2024bhav.csv.zip"
+        );
+        assert_eq!(
+            urls(Exch::Nse, monday - 3).len(),
+            2,
+            "a weekday is asked both ways"
+        );
         assert_eq!(urls(Exch::Nse, monday - 1).len(), 1, "a Sunday once");
         assert_eq!(compact(monday), "20240708");
         assert_eq!(parse_compact("20240708"), Some(monday));
@@ -1264,14 +1850,21 @@ mod tests {
     #[test]
     fn a_day_is_due_once_published() {
         let day = days_from_civil(2026, 12, 11);
-        assert_eq!(due_days(day - 5, day * DAY + PUBLISHED - 1).last(), Some(&(day - 1)), "not before 19:00 in Mumbai");
+        assert_eq!(
+            due_days(day - 5, day * DAY + PUBLISHED - 1).last(),
+            Some(&(day - 1)),
+            "not before 19:00 in Mumbai"
+        );
         assert_eq!(due_days(day, day * DAY + PUBLISHED).last(), Some(&day));
     }
 
     #[test]
     fn symbols_are_safe() {
         assert_eq!(symbol_of("M&M", "_NS").as_deref(), Some("M_M_NS"));
-        assert_eq!(symbol_of("BAJAJ-AUTO", "_NS").as_deref(), Some("BAJAJ_AUTO_NS"));
+        assert_eq!(
+            symbol_of("BAJAJ-AUTO", "_NS").as_deref(),
+            Some("BAJAJ_AUTO_NS")
+        );
         assert_eq!(symbol_of("3MINDIA", "_NS").as_deref(), Some("3MINDIA_NS"));
     }
 
@@ -1284,7 +1877,19 @@ mod tests {
     }
 
     fn row(symbol: &str, isin: &str, close: i64, prev: i64) -> Row {
-        Row { symbol: symbol.into(), isin: isin.into(), name: None, series: "EQ".into(), open: close, high: close, low: close, close, prev, volume: 100, code: None }
+        Row {
+            symbol: symbol.into(),
+            isin: isin.into(),
+            name: None,
+            series: "EQ".into(),
+            open: close,
+            high: close,
+            low: close,
+            close,
+            prev,
+            volume: 100,
+            code: None,
+        }
     }
 
     #[test]
@@ -1302,11 +1907,18 @@ mod tests {
         assert_eq!(c.factor_after(k, 3), 1.0);
         let listed = c.listed(3, "_NS");
         assert_eq!(listed.len(), 1);
-        assert_eq!((listed[&k].symbol.as_str(), listed[&k].last, listed[&k].prev), ("NEWNAME_NS", 5.2, Some(5.05)));
+        assert_eq!(
+            (listed[&k].symbol.as_str(), listed[&k].last, listed[&k].prev),
+            ("NEWNAME_NS", 5.2, Some(5.05))
+        );
         // A symbol given to another company long after: a stock of its own.
         c.add_day(200, &[row("NEWNAME", "INE9", 50, 0)]);
         assert_ne!(c.key_on("NEWNAME", "INE9", 200), Some(k));
-        assert_eq!(c.listed(200, "_NS").len(), 1, "the old one is no longer traded");
+        assert_eq!(
+            c.listed(200, "_NS").len(),
+            1,
+            "the old one is no longer traded"
+        );
     }
 
     const BSE_OLD: &str = "SC_CODE,SC_NAME,SC_GROUP,SC_TYPE,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,NO_TRADES,NO_OF_SHRS,NET_TURNOV,TDCLOINDI,ISIN_CODE,TRADING_DATE,FILLER2,FILLER3\n\
@@ -1321,15 +1933,48 @@ mod tests {
     fn bse_files_read_both_layouts() {
         let old = parse(BSE_OLD, Exch::Bse).unwrap();
         assert_eq!(old.len(), 1, "equities only");
-        assert_eq!((old[0].symbol.as_str(), old[0].isin.as_str(), old[0].name.as_deref(), old[0].close, old[0].volume), ("500325", "INE002A01018", Some("RELIANCE INDS."), 92_550, 345_678), "the scrip code where there is no ticker");
+        assert_eq!(
+            (
+                old[0].symbol.as_str(),
+                old[0].isin.as_str(),
+                old[0].name.as_deref(),
+                old[0].close,
+                old[0].volume
+            ),
+            (
+                "500325",
+                "INE002A01018",
+                Some("RELIANCE INDS."),
+                92_550,
+                345_678
+            ),
+            "the scrip code where there is no ticker"
+        );
         assert_eq!(old[0].code.as_deref(), Some("500325"));
         let new = parse(BSE_UDIFF, Exch::Bse).unwrap();
-        assert_eq!(new.iter().map(|r| r.symbol.as_str()).collect::<Vec<_>>(), ["RELIANCE", "543999"], "a row with no ticker goes by its scrip code");
-        assert!(text_of(b"<html>blocked</html>").is_err(), "a page is no bhavcopy");
-        assert_eq!(text_of(BSE_UDIFF.as_bytes()).unwrap(), BSE_UDIFF, "BSE's UDiFF file is a plain CSV");
+        assert_eq!(
+            new.iter().map(|r| r.symbol.as_str()).collect::<Vec<_>>(),
+            ["RELIANCE", "543999"],
+            "a row with no ticker goes by its scrip code"
+        );
+        assert!(
+            text_of(b"<html>blocked</html>").is_err(),
+            "a page is no bhavcopy"
+        );
+        assert_eq!(
+            text_of(BSE_UDIFF.as_bytes()).unwrap(),
+            BSE_UDIFF,
+            "BSE's UDiFF file is a plain CSV"
+        );
         let monday = days_from_civil(2024, 7, 8);
-        assert_eq!(urls(Exch::Bse, monday)[0], "https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_20240708_F_0000.CSV");
-        assert_eq!(urls(Exch::Bse, monday - 3)[0], "https://www.bseindia.com/download/BhavCopy/Equity/EQ_ISINCODE_050724.zip");
+        assert_eq!(
+            urls(Exch::Bse, monday)[0],
+            "https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_20240708_F_0000.CSV"
+        );
+        assert_eq!(
+            urls(Exch::Bse, monday - 3)[0],
+            "https://www.bseindia.com/download/BhavCopy/Equity/EQ_ISINCODE_050724.zip"
+        );
         // The old file's scrip code and the new one's ticker are one stock, by ISIN: named by the ticker.
         let mut c = Chains::default();
         c.add_day(monday - 3, &old);
@@ -1337,7 +1982,10 @@ mod tests {
         let listed = c.listed(monday, Exch::Bse.suffix());
         let reliance = listed.values().find(|s| s.isin == "INE002A01018").unwrap();
         assert_eq!(reliance.symbol, "RELIANCE_BO");
-        assert_eq!(c.key_on("500325", "INE002A01018", monday - 3), c.key_on("RELIANCE", "INE002A01018", monday));
+        assert_eq!(
+            c.key_on("500325", "INE002A01018", monday - 3),
+            c.key_on("RELIANCE", "INE002A01018", monday)
+        );
     }
 
     #[test]
@@ -1347,28 +1995,79 @@ mod tests {
         busy.volume = 900;
         c.add_day(1, &[row("890001", "INE1", 1005, 990), busy.clone()]);
         let k = c.key_on("500001", "INE1", 1).unwrap();
-        assert_eq!(c.key_on("890001", "INE1", 1), None, "the quieter row of the same stock is left out");
+        assert_eq!(
+            c.key_on("890001", "INE1", 1),
+            None,
+            "the quieter row of the same stock is left out"
+        );
         assert_eq!(c.chains[k].last_close, 1000, "the busier row is the day");
-        c.add_day(2, &[row("890001", "INE1", 1012, 1000), row("500001", "INE1", 1010, 1000)]);
-        assert!(c.chains[k].events.is_empty(), "no split read into the second row");
+        c.add_day(
+            2,
+            &[
+                row("890001", "INE1", 1012, 1000),
+                row("500001", "INE1", 1010, 1000),
+            ],
+        );
+        assert!(
+            c.chains[k].events.is_empty(),
+            "no split read into the second row"
+        );
     }
 
     #[test]
     fn groups_index_their_stocks_alike() {
-        assert_eq!(group_symbol("sector", "Oil, Gas & Consumable Fuels"), "SEC_OIL_GAS_CONSUMABLE_FUELS_SX");
-        assert_eq!(group_symbol("theme", "Shipbuilding & Maritime"), "TH_SHIPBUILDING_MARITIME_SX");
+        assert_eq!(
+            group_symbol("sector", "Oil, Gas & Consumable Fuels"),
+            "SEC_OIL_GAS_CONSUMABLE_FUELS_SX"
+        );
+        assert_eq!(
+            group_symbol("theme", "Shipbuilding & Maritime"),
+            "TH_SHIPBUILDING_MARITIME_SX"
+        );
         let mut g = GroupIndices::default();
         for k in 0..4 {
             g.member.insert(k, vec!["SEC_X_SX".into()]);
         }
-        let bar = |day, close| screens::Bar { day, open: close, high: close, low: close, close, volume: 1.0 };
-        g.add_day(0, &[(0, bar(0, 100.0)), (1, bar(0, 100.0)), (2, bar(0, 100.0)), (3, bar(0, 100.0))]);
+        let bar = |day, close| screens::Bar {
+            day,
+            open: close,
+            high: close,
+            low: close,
+            close,
+            volume: 1.0,
+        };
+        g.add_day(
+            0,
+            &[
+                (0, bar(0, 100.0)),
+                (1, bar(0, 100.0)),
+                (2, bar(0, 100.0)),
+                (3, bar(0, 100.0)),
+            ],
+        );
         // Up 10%, 0, 0 and a bad print of +300% taken as +25%: the index moves their average.
-        g.add_day(1, &[(0, bar(1, 110.0)), (1, bar(1, 100.0)), (2, bar(1, 100.0)), (3, bar(1, 400.0))]);
+        g.add_day(
+            1,
+            &[
+                (0, bar(1, 110.0)),
+                (1, bar(1, 100.0)),
+                (2, bar(1, 100.0)),
+                (3, bar(1, 400.0)),
+            ],
+        );
         let year = g.take_year();
         let rows = &year["SEC_X_SX"];
         assert_eq!(rows.len(), 1, "the first day only sets each stock's close");
         assert!((rows[0].1[3] - 1000.0 * (1.0 + 0.35 / 4.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn bands_read_by_header() {
+        let text = "Symbol,Series,Security Name,Band,Remarks\nRELIANCE,EQ,Reliance Industries Ltd,No Band,\nTINY,BE,\"Tiny, Ltd\",5,\nGSEC1,GS,Some bond,2,\n";
+        let b = parse_bands(text);
+        assert_eq!(b.get("RELIANCE").map(String::as_str), Some("No Band"));
+        assert_eq!(b.get("TINY").map(String::as_str), Some("5"));
+        assert!(!b.contains_key("GSEC1"), "not an equity series");
     }
 
     #[test]
@@ -1379,7 +2078,10 @@ mod tests {
             GSEC, GB, 12-Dec-2026, 100, 100, 100, 100, 100, 100, 100, 10, 1, 1, 10, 100\n";
         let d = parse_delivery(text);
         assert_eq!(d.get("RELIANCE"), Some(&(62.0, 620_000.0)));
-        assert!(!d.contains_key("NIFTYBEES") && !d.contains_key("GSEC"), "no delivery, or not an equity");
+        assert!(
+            !d.contains_key("NIFTYBEES") && !d.contains_key("GSEC"),
+            "no delivery, or not an equity"
+        );
     }
 
     #[test]
@@ -1390,17 +2092,36 @@ mod tests {
             India VIX,08-07-2024,-,-,-,14.03,0.25,1.81,-,-,-,-,-\n";
         let rows = parse(text, Exch::NseIndex).unwrap();
         assert_eq!(rows.len(), 3);
-        assert_eq!((rows[0].symbol.as_str(), rows[0].close, rows[0].prev, rows[0].volume), ("Nifty 50", 2_432_055, 0, 252_418_553));
-        assert_eq!((rows[2].open, rows[2].high, rows[2].close), (1403, 1403, 1403), "no open: the close");
-        assert_eq!(symbol_of("Nifty 50", Exch::NseIndex.suffix()).as_deref(), Some("NIFTY_50_NSEI"));
-        assert_eq!(urls(Exch::NseIndex, days_from_civil(2024, 7, 8)), ["https://nsearchives.nseindia.com/content/indices/ind_close_all_08072024.csv"]);
+        assert_eq!(
+            (
+                rows[0].symbol.as_str(),
+                rows[0].close,
+                rows[0].prev,
+                rows[0].volume
+            ),
+            ("Nifty 50", 2_432_055, 0, 252_418_553)
+        );
+        assert_eq!(
+            (rows[2].open, rows[2].high, rows[2].close),
+            (1403, 1403, 1403),
+            "no open: the close"
+        );
+        assert_eq!(
+            symbol_of("Nifty 50", Exch::NseIndex.suffix()).as_deref(),
+            Some("NIFTY_50_NSEI")
+        );
+        assert_eq!(
+            urls(Exch::NseIndex, days_from_civil(2024, 7, 8)),
+            ["https://nsearchives.nseindia.com/content/indices/ind_close_all_08072024.csv"]
+        );
     }
 
     fn zip_of(name: &str, text: &str) -> Vec<u8> {
         use std::io::Write;
         let mut buf = std::io::Cursor::new(Vec::new());
         let mut z = zip::ZipWriter::new(&mut buf);
-        z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        z.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
         z.write_all(text.as_bytes()).unwrap();
         z.finish().unwrap();
         buf.into_inner()
@@ -1429,13 +2150,40 @@ mod tests {
         *b.listing.write().unwrap() = listing;
         assert!(b.has("ACME_NS") && !b.has("ACME"));
         let bars = b.bars("ACME_NS", Interval::D1, None, None, 10);
-        assert_eq!(bars.iter().map(|c| (c.open_time, c.high, c.close, c.volume)).collect::<Vec<_>>(), [(d1 * DAY, 105.0, 100.0, 2000.0), ((d1 + 1) * DAY, 104.0, 102.0, 2000.0)], "the older day halved, its volume doubled");
-        assert_eq!(std::fs::read_dir(root.join("series/index/ACME_NS/1d")).unwrap().count(), 2, "a file a year");
+        assert_eq!(
+            bars.iter()
+                .map(|c| (c.open_time, c.high, c.close, c.volume))
+                .collect::<Vec<_>>(),
+            [
+                (d1 * DAY, 105.0, 100.0, 2000.0),
+                ((d1 + 1) * DAY, 104.0, 102.0, 2000.0)
+            ],
+            "the older day halved, its volume doubled"
+        );
+        assert_eq!(
+            std::fs::read_dir(root.join("series/index/ACME_NS/1d"))
+                .unwrap()
+                .count(),
+            2,
+            "a file a year"
+        );
         let p = &b.products()[0];
-        assert_eq!((p.market.as_str(), p.base.as_str(), p.class), ("index:ACME_NS", "ACME", Some("stock")));
+        assert_eq!(
+            (p.market.as_str(), p.base.as_str(), p.class),
+            ("index:ACME_NS", "ACME", Some("stock"))
+        );
         assert!(p.change_pct.unwrap() > 0.0);
         // Opened again, the listing is read back.
-        assert_eq!(Bhavcopy::open(&root, Exch::Nse, "2018-01-01").unwrap().listing.read().unwrap().stocks.len(), 1);
+        assert_eq!(
+            Bhavcopy::open(&root, Exch::Nse, "2018-01-01")
+                .unwrap()
+                .listing
+                .read()
+                .unwrap()
+                .stocks
+                .len(),
+            1
+        );
         assert_eq!(b.bars("ACME_NS", Interval::H1, None, None, 10).len(), 0);
         std::fs::remove_dir_all(&root).unwrap();
     }

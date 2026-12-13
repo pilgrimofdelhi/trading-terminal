@@ -9,17 +9,17 @@
 //! side notices first wins; the other finds it already stopped and writes
 //! nothing.
 
-use tradoor_limits::Limited;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
+use tradoor_limits::Limited;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::watch;
-use tokio::time::{sleep, sleep_until, Instant};
+use tokio::time::{Instant, sleep, sleep_until};
 use tokio_tungstenite::tungstenite::Message;
 use tradoor_store::now_ms;
-use tradoor_venues::{woofi, MarketRef, Venue};
+use tradoor_venues::{MarketRef, Venue, woofi};
 
 use crate::alerts;
 use crate::catalog::Catalog;
@@ -93,7 +93,9 @@ pub fn fires(condition: &str, level: f64, prev: Option<f64>, cur: f64) -> bool {
         "less" => cur < level,
         "crossing_up" => prev.is_some_and(|p| p < level) && cur >= level,
         "crossing_down" => prev.is_some_and(|p| p > level) && cur <= level,
-        "crossing" => prev.is_some_and(|p| (p < level && cur >= level) || (p > level && cur <= level)),
+        "crossing" => {
+            prev.is_some_and(|p| (p < level && cur >= level) || (p > level && cur <= level))
+        }
         _ => false,
     }
 }
@@ -107,16 +109,30 @@ fn stale(at: i64, now: i64) -> bool {
 /// fire with no browser open: every one with a trade stream, which leaves out
 /// only the indices, which nothing trades.
 fn venues() -> impl Iterator<Item = Venue> {
-    Venue::ALL.into_iter().filter(|v| !stream_urls(*v).is_empty())
+    Venue::ALL
+        .into_iter()
+        .filter(|v| !stream_urls(*v).is_empty())
 }
 
 /// Follow every market with an active alert, for as long as the server runs.
 /// An exchange no alert names opens no socket: its task only waits.
-pub fn start(pool: deadpool_postgres::Pool, doh: Arc<Doh>, catalog: Arc<Catalog>, notify: Option<Arc<Notifier>>) {
+pub fn start(
+    pool: deadpool_postgres::Pool,
+    doh: Arc<Doh>,
+    catalog: Arc<Catalog>,
+    notify: Option<Arc<Notifier>>,
+) {
     let (tx, rx) = watch::channel(Arc::new(Vec::<Watched>::new()));
     tokio::spawn(refresh(pool.clone(), tx));
     for venue in venues() {
-        tokio::spawn(follow(venue, pool.clone(), doh.clone(), catalog.clone(), notify.clone(), rx.clone()));
+        tokio::spawn(follow(
+            venue,
+            pool.clone(),
+            doh.clone(),
+            catalog.clone(),
+            notify.clone(),
+            rx.clone(),
+        ));
     }
     tracing::info!(venues = ?venues().map(Venue::id).collect::<Vec<_>>(), "watching alerts");
 }
@@ -166,7 +182,17 @@ async fn read(pool: &deadpool_postgres::Pool) -> anyhow::Result<Vec<Watched>> {
             let market: String = r.get(2);
             let m = MarketRef::parse(&market)?;
             (!stream_urls(m.venue).is_empty()).then_some(())?;
-            Some(Watched { id: r.get(0), owner: r.get(1), market, venue: m.venue, symbol: m.symbol, condition: r.get(3), price: r.get(4), repeat: r.get(5), armed: r.get(6) })
+            Some(Watched {
+                id: r.get(0),
+                owner: r.get(1),
+                market,
+                venue: m.venue,
+                symbol: m.symbol,
+                condition: r.get(3),
+                price: r.get(4),
+                repeat: r.get(5),
+                armed: r.get(6),
+            })
         })
         .collect())
 }
@@ -174,7 +200,11 @@ async fn read(pool: &deadpool_postgres::Pool) -> anyhow::Result<Vec<Watched>> {
 /// The symbols one venue is asked for, in a settled order so an unchanged set
 /// never looks like a change.
 fn symbols_of(venue: Venue, alerts: &[Watched]) -> Vec<String> {
-    let mut symbols: Vec<String> = alerts.iter().filter(|a| a.venue == venue).map(|a| a.symbol.clone()).collect();
+    let mut symbols: Vec<String> = alerts
+        .iter()
+        .filter(|a| a.venue == venue)
+        .map(|a| a.symbol.clone())
+        .collect();
     symbols.sort_unstable();
     symbols.dedup();
     symbols.truncate(MAX_SYMBOLS.min(trades::most_symbols(venue)));
@@ -182,12 +212,23 @@ fn symbols_of(venue: Venue, alerts: &[Watched]) -> Vec<String> {
 }
 
 /// Keeps one exchange connected while any alert names it.
-async fn follow(venue: Venue, pool: deadpool_postgres::Pool, doh: Arc<Doh>, catalog: Arc<Catalog>, notify: Option<Arc<Notifier>>, mut alerts: watch::Receiver<Arc<Vec<Watched>>>) {
+async fn follow(
+    venue: Venue,
+    pool: deadpool_postgres::Pool,
+    doh: Arc<Doh>,
+    catalog: Arc<Catalog>,
+    notify: Option<Arc<Notifier>>,
+    mut alerts: watch::Receiver<Arc<Vec<Watched>>>,
+) {
     let urls = stream_urls(venue);
     if urls.is_empty() {
         return;
     }
-    let http = reqwest::Client::builder().dns_resolver(doh.resolver()).timeout(Duration::from_secs(20)).build().unwrap_or_default();
+    let http = reqwest::Client::builder()
+        .dns_resolver(doh.resolver())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap_or_default();
     let (mut attempt, mut at) = (0, 0);
     loop {
         let url = urls[at % urls.len()];
@@ -200,15 +241,37 @@ async fn follow(venue: Venue, pool: deadpool_postgres::Pool, doh: Arc<Doh>, cata
             continue;
         }
         let ended = if venue == Venue::WoofiPerp {
-            poll_session(venue, &symbols, &pool, &http, &catalog, notify.as_ref(), &mut alerts).await
+            poll_session(
+                venue,
+                &symbols,
+                &pool,
+                &http,
+                &catalog,
+                notify.as_ref(),
+                &mut alerts,
+            )
+            .await
         } else {
-            session(venue, url, &symbols, &pool, &doh, &catalog, notify.as_ref(), &mut alerts).await
+            session(
+                venue,
+                url,
+                &symbols,
+                &pool,
+                &doh,
+                &catalog,
+                notify.as_ref(),
+                &mut alerts,
+            )
+            .await
         };
         match ended {
             Ok(()) => attempt = 0,
             Err(e) => {
                 tracing::warn!(venue = venue.id(), url, error = %e, "alert stream lost");
-                sleep(Duration::from_secs(RETRY_SECS[attempt.min(RETRY_SECS.len() - 1)])).await;
+                sleep(Duration::from_secs(
+                    RETRY_SECS[attempt.min(RETRY_SECS.len() - 1)],
+                ))
+                .await;
                 (attempt, at) = (attempt + 1, at + 1);
             }
         }
@@ -228,16 +291,32 @@ async fn session(
 ) -> anyhow::Result<()> {
     // OKX and Hyperliquid answer in their own names, so ask in them and keep
     // the way back: a trade has to land on the market the alert names.
-    let native = if trades::renames(venue) { catalog.native_names(venue, symbols).await } else { HashMap::new() };
-    let ours: HashMap<String, String> = native.iter().map(|(ours, theirs)| (theirs.clone(), ours.clone())).collect();
-    let asked: Vec<String> = symbols.iter().map(|s| native.get(s).cloned().unwrap_or_else(|| s.clone())).collect();
+    let native = if trades::renames(venue) {
+        catalog.native_names(venue, symbols).await
+    } else {
+        HashMap::new()
+    };
+    let ours: HashMap<String, String> = native
+        .iter()
+        .map(|(ours, theirs)| (theirs.clone(), ours.clone()))
+        .collect();
+    let asked: Vec<String> = symbols
+        .iter()
+        .map(|s| native.get(s).cloned().unwrap_or_else(|| s.clone()))
+        .collect();
 
     let connect = doh.connect_ws(url);
-    let mut ws = tokio::time::timeout(Duration::from_secs(15), connect).await.map_err(|_| anyhow::anyhow!("connecting timed out"))??;
+    let mut ws = tokio::time::timeout(Duration::from_secs(15), connect)
+        .await
+        .map_err(|_| anyhow::anyhow!("connecting timed out"))??;
     for frame in trades::subscribe(venue, &asked) {
         ws.send(Message::text(frame)).await?;
     }
-    tracing::info!(venue = venue.id(), markets = symbols.len(), "watching alert prices");
+    tracing::info!(
+        venue = venue.id(),
+        markets = symbols.len(),
+        "watching alert prices"
+    );
 
     let (mut heard, mut traded) = (Instant::now(), Instant::now());
     let mut ping = tokio::time::interval(PING);
@@ -297,7 +376,13 @@ async fn session(
 
 /// One trade's price on a market with alerts: arms again what has gone back,
 /// fires what it reaches.
-async fn traded_at(market: &mut Market, fired: &mut HashSet<i64>, pool: &deadpool_postgres::Pool, notify: Option<&Arc<Notifier>>, price: f64) {
+async fn traded_at(
+    market: &mut Market,
+    fired: &mut HashSet<i64>,
+    pool: &deadpool_postgres::Pool,
+    notify: Option<&Arc<Notifier>>,
+    price: f64,
+) {
     let prev = market.last.replace(price);
     // An alert firing every time that fired is armed again once the price has gone back.
     if market.alerts.iter().any(|a| a.repeat && !a.armed) {
@@ -321,7 +406,16 @@ async fn traded_at(market: &mut Market, fired: &mut HashSet<i64>, pool: &deadpoo
         return;
     }
     market.fresh = false;
-    let due: Vec<Watched> = market.alerts.iter().filter(|a| a.armed && (a.repeat || !fired.contains(&a.id)) && fires(&a.condition, a.price, prev, price)).cloned().collect();
+    let due: Vec<Watched> = market
+        .alerts
+        .iter()
+        .filter(|a| {
+            a.armed
+                && (a.repeat || !fired.contains(&a.id))
+                && fires(&a.condition, a.price, prev, price)
+        })
+        .cloned()
+        .collect();
     for alert in due {
         // Once: done for this session. Every time: unarmed until the price goes back.
         if alert.repeat {
@@ -340,7 +434,14 @@ async fn traded_at(market: &mut Market, fired: &mut HashSet<i64>, pool: &deadpoo
 /// The alerts changed. False when the session has to start over: a market
 /// newly wanted needs asking for; one no longer wanted only goes quiet here,
 /// until they are more than the markets still wanted.
-fn alerts_changed(venue: Venue, symbols: &[String], ours: &HashMap<String, String>, alerts: &mut watch::Receiver<Arc<Vec<Watched>>>, markets: &mut Markets, fired: &mut HashSet<i64>) -> bool {
+fn alerts_changed(
+    venue: Venue,
+    symbols: &[String],
+    ours: &HashMap<String, String>,
+    alerts: &mut watch::Receiver<Arc<Vec<Watched>>>,
+    markets: &mut Markets,
+    fired: &mut HashSet<i64>,
+) -> bool {
     let list = alerts.borrow_and_update().clone();
     let now_wanted = symbols_of(venue, &list);
     let added = now_wanted.iter().any(|s| !symbols.contains(s));
@@ -368,9 +469,19 @@ async fn poll_session(
     alerts: &mut watch::Receiver<Arc<Vec<Watched>>>,
 ) -> anyhow::Result<()> {
     let native = catalog.native_names(venue, symbols).await;
-    let ours: HashMap<String, String> = native.iter().map(|(ours, theirs)| (theirs.clone(), ours.clone())).collect();
-    let asked: Vec<String> = symbols.iter().map(|s| native.get(s).cloned().unwrap_or_else(|| s.clone())).collect();
-    tracing::info!(venue = venue.id(), markets = symbols.len(), "watching alert prices from recent trades");
+    let ours: HashMap<String, String> = native
+        .iter()
+        .map(|(ours, theirs)| (theirs.clone(), ours.clone()))
+        .collect();
+    let asked: Vec<String> = symbols
+        .iter()
+        .map(|s| native.get(s).cloned().unwrap_or_else(|| s.clone()))
+        .collect();
+    tracing::info!(
+        venue = venue.id(),
+        markets = symbols.len(),
+        "watching alert prices from recent trades"
+    );
     let mut markets = Markets::of(venue, &ours, &alerts.borrow_and_update());
     let mut fired: HashSet<i64> = HashSet::new();
     let mut seen: HashMap<String, HashSet<(i64, u64, u64, bool)>> = HashMap::new();
@@ -422,7 +533,11 @@ impl Market {
         if self.fresh {
             return true;
         }
-        let (lo, hi) = if prev <= price { (prev, price) } else { (price, prev) };
+        let (lo, hi) = if prev <= price {
+            (prev, price)
+        } else {
+            (price, prev)
+        };
         let first = self.levels.partition_point(|l| *l < lo);
         self.levels.get(first).is_some_and(|l| *l <= hi)
     }
@@ -440,13 +555,26 @@ impl Markets {
 
     /// The alerts again, each under its market, keeping the prices heard.
     fn refill(&mut self, venue: Venue, ours: &HashMap<String, String>, list: &[Watched]) {
-        let theirs: HashMap<&str, &str> = ours.iter().map(|(t, o)| (o.as_str(), t.as_str())).collect();
+        let theirs: HashMap<&str, &str> =
+            ours.iter().map(|(t, o)| (o.as_str(), t.as_str())).collect();
         for market in self.0.values_mut() {
             market.alerts.clear();
         }
         for a in list.iter().filter(|a| a.venue == venue) {
-            let name = theirs.get(a.symbol.as_str()).copied().unwrap_or(a.symbol.as_str());
-            self.0.entry(name.to_string()).or_insert_with(|| Market { alerts: Vec::new(), levels: Vec::new(), last: None, fresh: true }).alerts.push(a.clone());
+            let name = theirs
+                .get(a.symbol.as_str())
+                .copied()
+                .unwrap_or(a.symbol.as_str());
+            self.0
+                .entry(name.to_string())
+                .or_insert_with(|| Market {
+                    alerts: Vec::new(),
+                    levels: Vec::new(),
+                    last: None,
+                    fresh: true,
+                })
+                .alerts
+                .push(a.clone());
         }
         self.0.retain(|_, m| !m.alerts.is_empty());
         for market in self.0.values_mut() {
@@ -462,16 +590,42 @@ impl Markets {
 }
 
 async fn rearm(pool: &deadpool_postgres::Pool, id: i64) -> anyhow::Result<()> {
-    pool.get().await?.execute("UPDATE alert SET armed = TRUE WHERE id = $1 AND active AND repeat AND NOT armed", &[&id]).await?;
+    pool.get()
+        .await?
+        .execute(
+            "UPDATE alert SET armed = TRUE WHERE id = $1 AND active AND repeat AND NOT armed",
+            &[&id],
+        )
+        .await?;
     Ok(())
 }
 
-async fn trigger(pool: &deadpool_postgres::Pool, notify: Option<&Arc<Notifier>>, alert: &Watched, value: f64, approach: Option<f64>) -> anyhow::Result<()> {
+async fn trigger(
+    pool: &deadpool_postgres::Pool,
+    notify: Option<&Arc<Notifier>>,
+    alert: &Watched,
+    value: f64,
+    approach: Option<f64>,
+) -> anyhow::Result<()> {
     let client = pool.get().await?;
     let now = now_ms();
-    let Some((fired, _)) = alerts::record_trigger(&client, &alert.owner, alert.id, value, now, approach).await? else { return Ok(()) };
+    let Some((fired, _)) =
+        alerts::record_trigger(&client, &alert.owner, alert.id, value, now, approach).await?
+    else {
+        return Ok(());
+    };
     tracing::info!(alert = alert.id, market = %alert.market, condition = %alert.condition, level = alert.price, value, "alert fired");
-    telegram::notify_fired(notify, &alert.owner, &fired, &fired.get::<_, String>(1), value, now, approach, None).await;
+    telegram::notify_fired(
+        notify,
+        &alert.owner,
+        &fired,
+        &fired.get::<_, String>(1),
+        value,
+        now,
+        approach,
+        None,
+    )
+    .await;
     Ok(())
 }
 
@@ -482,22 +636,47 @@ mod tests {
     #[test]
     fn an_alert_firing_every_time_is_armed_again_once_the_price_has_gone_back() {
         // 0.2% of 50 000 is 100.
-        assert!(!rearms("crossing_up", 50_000.0, 49_950.0) && rearms("crossing_up", 50_000.0, 49_900.0), "below, by the band");
-        assert!(!rearms("greater", 50_000.0, 50_500.0), "still above: not again");
+        assert!(
+            !rearms("crossing_up", 50_000.0, 49_950.0) && rearms("crossing_up", 50_000.0, 49_900.0),
+            "below, by the band"
+        );
+        assert!(
+            !rearms("greater", 50_000.0, 50_500.0),
+            "still above: not again"
+        );
         assert!(rearms("crossing_down", 50_000.0, 50_100.0) && !rearms("less", 50_000.0, 49_000.0));
-        assert!(rearms("crossing", 50_000.0, 49_900.0) && rearms("crossing", 50_000.0, 50_100.0) && !rearms("crossing", 50_000.0, 50_040.0));
+        assert!(
+            rearms("crossing", 50_000.0, 49_900.0)
+                && rearms("crossing", 50_000.0, 50_100.0)
+                && !rearms("crossing", 50_000.0, 50_040.0)
+        );
     }
 
     #[test]
     fn a_level_fires_the_way_the_page_fires_it() {
         assert!(fires("greater", 100.0, None, 101.0) && !fires("greater", 100.0, None, 100.0));
         assert!(fires("less", 100.0, Some(101.0), 99.0) && !fires("less", 100.0, None, 100.0));
-        assert!(!fires("crossing_up", 100.0, None, 101.0), "the first price only arms a cross");
-        assert!(fires("crossing_up", 100.0, Some(99.0), 100.0), "reaching the level counts");
+        assert!(
+            !fires("crossing_up", 100.0, None, 101.0),
+            "the first price only arms a cross"
+        );
+        assert!(
+            fires("crossing_up", 100.0, Some(99.0), 100.0),
+            "reaching the level counts"
+        );
         assert!(!fires("crossing_up", 100.0, Some(101.0), 102.0));
-        assert!(fires("crossing_down", 100.0, Some(101.0), 100.0) && !fires("crossing_down", 100.0, Some(99.0), 98.0));
-        assert!(fires("crossing", 100.0, Some(99.0), 101.0) && fires("crossing", 100.0, Some(101.0), 99.0));
-        assert!(!fires("crossing", 100.0, Some(101.0), 102.0) && !fires("nonsense", 100.0, Some(1.0), 200.0));
+        assert!(
+            fires("crossing_down", 100.0, Some(101.0), 100.0)
+                && !fires("crossing_down", 100.0, Some(99.0), 98.0)
+        );
+        assert!(
+            fires("crossing", 100.0, Some(99.0), 101.0)
+                && fires("crossing", 100.0, Some(101.0), 99.0)
+        );
+        assert!(
+            !fires("crossing", 100.0, Some(101.0), 102.0)
+                && !fires("nonsense", 100.0, Some(1.0), 200.0)
+        );
     }
 
     /// Needs a Postgres at DATABASE_URL with the schema applied; run with
@@ -506,11 +685,25 @@ mod tests {
     #[ignore = "needs a Postgres at DATABASE_URL"]
     async fn an_alert_fires_once_however_many_watchers_report_it() {
         let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
-        let pool = deadpool_postgres::Config { url: Some(url), ..Default::default() }.create_pool(Some(deadpool_postgres::Runtime::Tokio1), tokio_postgres::NoTls).unwrap();
+        let pool = deadpool_postgres::Config {
+            url: Some(url),
+            ..Default::default()
+        }
+        .create_pool(
+            Some(deadpool_postgres::Runtime::Tokio1),
+            tokio_postgres::NoTls,
+        )
+        .unwrap();
         const OWNER: &str = "zz-test-watcher";
         let client = pool.get().await.unwrap();
-        client.execute("DELETE FROM alert_log WHERE owner = $1", &[&OWNER]).await.unwrap();
-        client.execute("DELETE FROM alert WHERE owner = $1", &[&OWNER]).await.unwrap();
+        client
+            .execute("DELETE FROM alert_log WHERE owner = $1", &[&OWNER])
+            .await
+            .unwrap();
+        client
+            .execute("DELETE FROM alert WHERE owner = $1", &[&OWNER])
+            .await
+            .unwrap();
 
         let now = now_ms();
         let id: i64 = client
@@ -519,50 +712,134 @@ mod tests {
             .unwrap()
             .get(0);
 
-        let first = alerts::record_trigger(&client, OWNER, id, 101.0, now, Some(99.0)).await.unwrap();
+        let first = alerts::record_trigger(&client, OWNER, id, 101.0, now, Some(99.0))
+            .await
+            .unwrap();
         assert!(first.is_some(), "the price met the level");
-        let again = alerts::record_trigger(&client, OWNER, id, 102.0, now + 1, None).await.unwrap();
-        assert!(again.is_none(), "the page reporting the same cross writes nothing");
+        let again = alerts::record_trigger(&client, OWNER, id, 102.0, now + 1, None)
+            .await
+            .unwrap();
+        assert!(
+            again.is_none(),
+            "the page reporting the same cross writes nothing"
+        );
 
-        let row = client.query_one("SELECT active, trigger_price FROM alert WHERE id = $1", &[&id]).await.unwrap();
-        assert_eq!((row.get::<_, bool>(0), row.get::<_, f64>(1)), (false, 101.0));
-        let log = client.query_one("SELECT count(*), min(start_price) FROM alert_log WHERE owner = $1", &[&OWNER]).await.unwrap();
-        assert_eq!(log.get::<_, i64>(0), 1, "one line, from the watcher that got there first");
-        assert_eq!(log.get::<_, Option<f64>>(1), Some(99.0), "the price it came from, for an alert that kept none");
+        let row = client
+            .query_one(
+                "SELECT active, trigger_price FROM alert WHERE id = $1",
+                &[&id],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (row.get::<_, bool>(0), row.get::<_, f64>(1)),
+            (false, 101.0)
+        );
+        let log = client
+            .query_one(
+                "SELECT count(*), min(start_price) FROM alert_log WHERE owner = $1",
+                &[&OWNER],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            log.get::<_, i64>(0),
+            1,
+            "one line, from the watcher that got there first"
+        );
+        assert_eq!(
+            log.get::<_, Option<f64>>(1),
+            Some(99.0),
+            "the price it came from, for an alert that kept none"
+        );
 
-        client.execute("DELETE FROM alert_log WHERE owner = $1", &[&OWNER]).await.unwrap();
-        client.execute("DELETE FROM alert WHERE owner = $1", &[&OWNER]).await.unwrap();
+        client
+            .execute("DELETE FROM alert_log WHERE owner = $1", &[&OWNER])
+            .await
+            .unwrap();
+        client
+            .execute("DELETE FROM alert WHERE owner = $1", &[&OWNER])
+            .await
+            .unwrap();
     }
 
     fn watched(id: i64, venue: Venue, symbol: &str, condition: &str, price: f64) -> Watched {
-        Watched { id, owner: "o".into(), market: format!("{}:{symbol}", venue.id()), venue, symbol: symbol.into(), condition: condition.into(), price, repeat: false, armed: true }
+        Watched {
+            id,
+            owner: "o".into(),
+            market: format!("{}:{symbol}", venue.id()),
+            venue,
+            symbol: symbol.into(),
+            condition: condition.into(),
+            price,
+            repeat: false,
+            armed: true,
+        }
     }
 
     #[test]
     fn every_traded_venue_is_watched_bingx_and_blofin_too() {
         let all: Vec<Venue> = venues().collect();
-        assert!(all.contains(&Venue::BingxPerp) && all.contains(&Venue::BingxSpot) && all.contains(&Venue::BlofinPerp));
+        assert!(
+            all.contains(&Venue::BingxPerp)
+                && all.contains(&Venue::BingxSpot)
+                && all.contains(&Venue::BlofinPerp)
+        );
         assert!(!all.contains(&Venue::Index), "nothing trades on an index");
     }
 
     #[test]
     fn a_trade_looks_at_its_markets_alerts_only_when_it_reaches_a_level() {
-        let ours: HashMap<String, String> = [("BTC-USDT".to_string(), "BTCUSDT".to_string())].into();
-        let list = [watched(1, Venue::BlofinPerp, "BTCUSDT", "crossing_up", 100.0), watched(2, Venue::BlofinPerp, "BTCUSDT", "less", 90.0), watched(3, Venue::BingxPerp, "BTCUSDT", "greater", 1.0)];
+        let ours: HashMap<String, String> =
+            [("BTC-USDT".to_string(), "BTCUSDT".to_string())].into();
+        let list = [
+            watched(1, Venue::BlofinPerp, "BTCUSDT", "crossing_up", 100.0),
+            watched(2, Venue::BlofinPerp, "BTCUSDT", "less", 90.0),
+            watched(3, Venue::BingxPerp, "BTCUSDT", "greater", 1.0),
+        ];
         let mut markets = Markets::of(Venue::BlofinPerp, &ours, &list);
-        assert!(markets.get_mut("BTCUSDT").is_none(), "kept under BloFin's own name");
+        assert!(
+            markets.get_mut("BTCUSDT").is_none(),
+            "kept under BloFin's own name"
+        );
         let m = markets.get_mut("BTC-USDT").expect("the market");
-        assert_eq!((m.alerts.len(), m.levels.as_slice()), (2, &[90.0, 100.0][..]), "another exchange's alert is not here");
+        assert_eq!(
+            (m.alerts.len(), m.levels.as_slice()),
+            (2, &[90.0, 100.0][..]),
+            "another exchange's alert is not here"
+        );
         assert!(m.may_fire(None, 95.0), "a first price is looked at");
-        assert!(m.may_fire(Some(95.0), 96.0), "fresh alerts are looked at once");
+        assert!(
+            m.may_fire(Some(95.0), 96.0),
+            "fresh alerts are looked at once"
+        );
         m.fresh = false;
-        assert!(!m.may_fire(Some(95.0), 96.0), "between the levels nothing can fire");
-        assert!(m.may_fire(Some(99.0), 101.0) && m.may_fire(Some(91.0), 89.0) && m.may_fire(Some(99.0), 100.0), "reaching or passing a level is looked at");
-        assert!(!m.may_fire(Some(101.0), 150.0), "above every level, moving away");
+        assert!(
+            !m.may_fire(Some(95.0), 96.0),
+            "between the levels nothing can fire"
+        );
+        assert!(
+            m.may_fire(Some(99.0), 101.0)
+                && m.may_fire(Some(91.0), 89.0)
+                && m.may_fire(Some(99.0), 100.0),
+            "reaching or passing a level is looked at"
+        );
+        assert!(
+            !m.may_fire(Some(101.0), 150.0),
+            "above every level, moving away"
+        );
         markets.refill(Venue::BlofinPerp, &ours, &list[..1]);
-        assert_eq!(markets.get_mut("BTC-USDT").map(|m| (m.levels.clone(), m.fresh)), Some((vec![100.0], true)));
+        assert_eq!(
+            markets
+                .get_mut("BTC-USDT")
+                .map(|m| (m.levels.clone(), m.fresh)),
+            Some((vec![100.0], true))
+        );
         markets.refill(Venue::BlofinPerp, &ours, &[]);
-        assert!(markets.get_mut("BTC-USDT").is_none(), "a market whose alerts are gone is dropped");
+        assert!(
+            markets.get_mut("BTC-USDT").is_none(),
+            "a market whose alerts are gone is dropped"
+        );
     }
 
     #[test]
@@ -578,8 +855,16 @@ mod tests {
             repeat: false,
             armed: true,
         };
-        let list = [alert(1, Venue::BinancePerp, "BTCUSDT"), alert(2, Venue::BybitPerp, "SOLUSDT"), alert(3, Venue::BinancePerp, "BTCUSDT"), alert(4, Venue::BinancePerp, "ETHUSDT")];
-        assert_eq!(symbols_of(Venue::BinancePerp, &list), ["BTCUSDT", "ETHUSDT"]);
+        let list = [
+            alert(1, Venue::BinancePerp, "BTCUSDT"),
+            alert(2, Venue::BybitPerp, "SOLUSDT"),
+            alert(3, Venue::BinancePerp, "BTCUSDT"),
+            alert(4, Venue::BinancePerp, "ETHUSDT"),
+        ];
+        assert_eq!(
+            symbols_of(Venue::BinancePerp, &list),
+            ["BTCUSDT", "ETHUSDT"]
+        );
         assert_eq!(symbols_of(Venue::BybitPerp, &list), ["SOLUSDT"]);
         assert!(symbols_of(Venue::BybitSpot, &list).is_empty());
     }

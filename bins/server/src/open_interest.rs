@@ -13,15 +13,15 @@
 //! dollars are converted here, and a `1000PEPE` chart counts thousands of PEPE
 //! on every venue.
 
-use tradoor_limits::Limited;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tradoor_limits::Limited;
 
-use axum::extract::{Query, State};
 use axum::Json;
+use axum::extract::{Query, State};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::task::JoinSet;
 
 use crate::api::{ApiError, ApiResult, AppState};
@@ -48,7 +48,14 @@ pub(crate) const STALE_MS: i64 = 2 * 3_600_000;
 /// Coins a chart can start recording, beyond the configured ones.
 const MAX_COINS: usize = 40;
 /// Steps a chart may ask for; each divides the next, and an hour divides every bar.
-pub(crate) const STEPS: [i64; 6] = [MINUTE, FIVE_MINUTES, 15 * MINUTE, 30 * MINUTE, 60 * MINUTE, DAY];
+pub(crate) const STEPS: [i64; 6] = [
+    MINUTE,
+    FIVE_MINUTES,
+    15 * MINUTE,
+    30 * MINUTE,
+    60 * MINUTE,
+    DAY,
+];
 /// The most candles one request answers with.
 pub(crate) const MAX_BUCKETS: i64 = 20_000;
 
@@ -75,7 +82,23 @@ pub enum OiVenue {
 
 impl OiVenue {
     /// Stablecoin-margined first, then the coin-margined contracts.
-    pub const ALL: [OiVenue; 15] = [Self::BinanceUsdt, Self::BinanceUsdc, Self::BybitUsdt, Self::BybitUsdc, Self::OkxUsdt, Self::Deribit, Self::Hyperliquid, Self::BlofinUsdt, Self::BitfinexUsdt, Self::KrakenUsd, Self::HtxUsdt, Self::BinanceUsd, Self::BybitUsd, Self::OkxUsd, Self::HtxUsd];
+    pub const ALL: [OiVenue; 15] = [
+        Self::BinanceUsdt,
+        Self::BinanceUsdc,
+        Self::BybitUsdt,
+        Self::BybitUsdc,
+        Self::OkxUsdt,
+        Self::Deribit,
+        Self::Hyperliquid,
+        Self::BlofinUsdt,
+        Self::BitfinexUsdt,
+        Self::KrakenUsd,
+        Self::HtxUsdt,
+        Self::BinanceUsd,
+        Self::BybitUsd,
+        Self::OkxUsd,
+        Self::HtxUsd,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -125,7 +148,16 @@ impl OiVenue {
     /// Binance's coin-margined history disagrees with its live figure by more
     /// than double, so it is recorded from now on only.
     pub fn has_history(self) -> bool {
-        matches!(self, Self::BinanceUsdt | Self::BinanceUsdc | Self::BybitUsdt | Self::BybitUsdc | Self::OkxUsdt | Self::BybitUsd | Self::OkxUsd)
+        matches!(
+            self,
+            Self::BinanceUsdt
+                | Self::BinanceUsdc
+                | Self::BybitUsdt
+                | Self::BybitUsdc
+                | Self::OkxUsdt
+                | Self::BybitUsd
+                | Self::OkxUsd
+        )
     }
 
     /// How far back the exchange keeps an HOURLY history, beyond its
@@ -151,16 +183,33 @@ pub struct Coin {
 
 impl Coin {
     pub fn parse(name: &str) -> Option<Self> {
-        if name.is_empty() || name.len() > 20 || !name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+        if name.is_empty()
+            || name.len() > 20
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
             return None;
         }
         let digits = name.bytes().take_while(u8::is_ascii_digit).count();
         let (prefix, rest) = name.split_at(digits);
         // Only a power of ten of a hundred and up is a multiplier: 1INCH is a coin.
-        let mult = (prefix.len() >= 3 && prefix.starts_with('1') && prefix[1..].bytes().all(|b| b == b'0') && !rest.is_empty()).then(|| 10f64.powi(prefix.len() as i32 - 1));
+        let mult = (prefix.len() >= 3
+            && prefix.starts_with('1')
+            && prefix[1..].bytes().all(|b| b == b'0')
+            && !rest.is_empty())
+        .then(|| 10f64.powi(prefix.len() as i32 - 1));
         Some(match mult {
-            Some(m) => Self { name: name.to_string(), bare: rest.to_string(), mult: m },
-            None => Self { name: name.to_string(), bare: name.to_string(), mult: 1.0 },
+            Some(m) => Self {
+                name: name.to_string(),
+                bare: rest.to_string(),
+                mult: m,
+            },
+            None => Self {
+                name: name.to_string(),
+                bare: name.to_string(),
+                mult: 1.0,
+            },
         })
     }
 
@@ -187,11 +236,16 @@ pub(crate) const HYPERLIQUID: &str = "https://api.hyperliquid.xyz/info";
 
 /// Numbers arrive as strings or numbers.
 fn num(v: &Value) -> Option<f64> {
-    v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_f64()).filter(|n: &f64| n.is_finite())
+    v.as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| v.as_f64())
+        .filter(|n: &f64| n.is_finite())
 }
 
 fn int(v: &Value) -> Option<i64> {
-    v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_i64())
+    v.as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| v.as_i64())
 }
 
 pub fn parse_binance_current(v: &Value) -> Option<f64> {
@@ -256,14 +310,30 @@ pub fn parse_binance_coin(oi: &Value, premium: &Value, bare: &str) -> Option<f64
 
 /// `[{timestamp, sumOpenInterest}]`, oldest first.
 pub fn parse_binance_history(v: &Value) -> Vec<(i64, f64)> {
-    v.as_array().map(|rows| rows.iter().filter_map(|r| Some((int(&r["timestamp"])?, num(&r["sumOpenInterest"])?))).collect()).unwrap_or_default()
+    v.as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| Some((int(&r["timestamp"])?, num(&r["sumOpenInterest"])?)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Bybit's history is newest first, one-sided in `singleOpenInterest`.
 pub fn parse_bybit_history(v: &Value) -> Vec<(i64, f64)> {
     let mut out: Vec<(i64, f64)> = v["result"]["list"]
         .as_array()
-        .map(|rows| rows.iter().filter_map(|r| Some((int(&r["timestamp"])?, num(&r["singleOpenInterest"]).or_else(|| num(&r["openInterest"]).map(|o| o / 2.0))?))).collect())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| {
+                    Some((
+                        int(&r["timestamp"])?,
+                        num(&r["singleOpenInterest"])
+                            .or_else(|| num(&r["openInterest"]).map(|o| o / 2.0))?,
+                    ))
+                })
+                .collect()
+        })
         .unwrap_or_default();
     out.sort_by_key(|p| p.0);
     out
@@ -271,14 +341,28 @@ pub fn parse_bybit_history(v: &Value) -> Vec<(i64, f64)> {
 
 /// `[[ts, oi, oiCcy, oiUsd]]`, newest first; the coins are the third.
 pub fn parse_okx_history(v: &Value) -> Vec<(i64, f64)> {
-    let mut out: Vec<(i64, f64)> = v["data"].as_array().map(|rows| rows.iter().filter_map(|r| Some((int(&r[0])?, num(&r[2])?))).collect()).unwrap_or_default();
+    let mut out: Vec<(i64, f64)> = v["data"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| Some((int(&r[0])?, num(&r[2])?)))
+                .collect()
+        })
+        .unwrap_or_default();
     out.sort_by_key(|p| p.0);
     out
 }
 
 /// Bybit mark-price klines, `[[start, o, h, l, c]]`: the close of each five minutes.
 pub fn parse_bybit_marks(v: &Value) -> HashMap<i64, f64> {
-    v["result"]["list"].as_array().map(|rows| rows.iter().filter_map(|r| Some((int(&r[0])?, num(&r[4])?))).collect()).unwrap_or_default()
+    v["result"]["list"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| Some((int(&r[0])?, num(&r[4])?)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- fetching
@@ -289,7 +373,11 @@ pub struct Http {
 
 impl Http {
     pub fn new(doh: &Arc<crate::dns::Doh>) -> anyhow::Result<Self> {
-        let client = reqwest::Client::builder().dns_resolver(doh.resolver()).user_agent(concat!("Stonky/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(15)).build()?;
+        let client = reqwest::Client::builder()
+            .dns_resolver(doh.resolver())
+            .user_agent(concat!("Stonky/", env!("CARGO_PKG_VERSION")))
+            .timeout(Duration::from_secs(15))
+            .build()?;
         Ok(Self { client })
     }
 
@@ -298,7 +386,10 @@ impl Http {
         let status = resp.status();
         let body = resp.text().await.map_err(|e| e.to_string())?;
         if !status.is_success() {
-            return Err(format!("{status}: {}", body.chars().take(160).collect::<String>()));
+            return Err(format!(
+                "{status}: {}",
+                body.chars().take(160).collect::<String>()
+            ));
         }
         serde_json::from_str(&body).map_err(|e| e.to_string())
     }
@@ -308,7 +399,13 @@ impl Http {
     }
 
     pub(crate) async fn post(&self, url: &str, body: &Value) -> Result<Value, String> {
-        self.json(self.client.post(url).header("content-type", "application/json").body(body.to_string())).await
+        self.json(
+            self.client
+                .post(url)
+                .header("content-type", "application/json")
+                .body(body.to_string()),
+        )
+        .await
     }
 }
 
@@ -403,10 +500,21 @@ async fn current(http: &Http, venue: OiVenue, coin: &Coin, hyperliquid: &Option<
 
 /// History from `from` up to `to`, oldest first, paged backwards: five-minute
 /// points, or hourly ones where `hourly`.
-async fn history(http: &Http, venue: OiVenue, coin: &Coin, from: i64, to: i64, hourly: bool) -> Result<Vec<(i64, f64)>, String> {
+async fn history(
+    http: &Http,
+    venue: OiVenue,
+    coin: &Coin,
+    from: i64,
+    to: i64,
+    hourly: bool,
+) -> Result<Vec<(i64, f64)>, String> {
     let (name, bare) = (&coin.name, &coin.bare);
     let step = if hourly { HOUR } else { FIVE_MINUTES };
-    let (bybit_interval, mark_interval, okx_period) = if hourly { ("1h", "60", "1H") } else { ("5min", "5", "5m") };
+    let (bybit_interval, mark_interval, okx_period) = if hourly {
+        ("1h", "60", "1H")
+    } else {
+        ("5min", "5", "5m")
+    };
     let mut out: Vec<(i64, f64)> = Vec::new();
     let mut end = to;
     for _ in 0..80 {
@@ -417,7 +525,11 @@ async fn history(http: &Http, venue: OiVenue, coin: &Coin, from: i64, to: i64, h
             OiVenue::BinanceUsdt | OiVenue::BinanceUsdc => {
                 let start = (end - 500 * step).max(from);
                 let period = if hourly { "1h" } else { "5m" };
-                let quote = if venue == OiVenue::BinanceUsdt { "USDT" } else { "USDC" };
+                let quote = if venue == OiVenue::BinanceUsdt {
+                    "USDT"
+                } else {
+                    "USDC"
+                };
                 parse_binance_history(&http.get(&format!("{BINANCE}/futures/data/openInterestHist?symbol={name}{quote}&period={period}&limit=500&startTime={start}&endTime={end}")).await?)
             }
             OiVenue::BybitUsdt | OiVenue::BybitUsdc | OiVenue::BybitUsd => {
@@ -431,18 +543,28 @@ async fn history(http: &Http, venue: OiVenue, coin: &Coin, from: i64, to: i64, h
                 if venue == OiVenue::BybitUsd {
                     // Inverse open interest is in dollars: the mark price of the same moment makes it coins.
                     let marks = parse_bybit_marks(&http.get(&format!("{BYBIT}/v5/market/mark-price-kline?category=inverse&symbol={symbol}&interval={mark_interval}&limit=1000&start={start}&end={end}")).await?);
-                    oi.into_iter().filter_map(|(t, usd)| marks.get(&t).filter(|m| **m > 0.0).map(|m| (t, usd / m))).collect()
+                    oi.into_iter()
+                        .filter_map(|(t, usd)| {
+                            marks.get(&t).filter(|m| **m > 0.0).map(|m| (t, usd / m))
+                        })
+                        .collect()
                 } else {
                     oi
                 }
             }
             OiVenue::OkxUsdt | OiVenue::OkxUsd => {
-                let inst = if venue == OiVenue::OkxUsdt { format!("{bare}-USDT-SWAP") } else { format!("{bare}-USD-SWAP") };
+                let inst = if venue == OiVenue::OkxUsdt {
+                    format!("{bare}-USDT-SWAP")
+                } else {
+                    format!("{bare}-USD-SWAP")
+                };
                 parse_okx_history(&http.get(&format!("{OKX}/api/v5/rubik/stat/contracts/open-interest-history?instId={inst}&period={okx_period}&limit=100&end={end}")).await?).into_iter().map(|(t, c)| (t, c / coin.mult)).collect()
             }
             _ => return Ok(Vec::new()),
         };
-        let Some(&(oldest, _)) = page.first() else { break };
+        let Some(&(oldest, _)) = page.first() else {
+            break;
+        };
         out.extend(page.into_iter().filter(|(t, _)| *t >= from && *t < to));
         if oldest >= end {
             break;
@@ -479,14 +601,33 @@ pub struct Recorder {
 
 impl Recorder {
     /// Starts recording `configured` and every coin a chart asked for before.
-    pub async fn start(pool: deadpool_postgres::Pool, configured: Vec<String>, doh: &Arc<crate::dns::Doh>) -> anyhow::Result<Arc<Self>> {
+    pub async fn start(
+        pool: deadpool_postgres::Pool,
+        configured: Vec<String>,
+        doh: &Arc<crate::dns::Doh>,
+    ) -> anyhow::Result<Arc<Self>> {
         let client = pool.get().await?;
         for coin in &configured {
-            client.execute("INSERT INTO open_interest_coin (coin) VALUES ($1) ON CONFLICT DO NOTHING", &[coin]).await?;
+            client
+                .execute(
+                    "INSERT INTO open_interest_coin (coin) VALUES ($1) ON CONFLICT DO NOTHING",
+                    &[coin],
+                )
+                .await?;
         }
-        let coins: Vec<String> = client.query("SELECT coin FROM open_interest_coin ORDER BY added_at", &[]).await?.iter().map(|r| r.get(0)).collect();
+        let coins: Vec<String> = client
+            .query("SELECT coin FROM open_interest_coin ORDER BY added_at", &[])
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
         drop(client);
-        let recorder = Arc::new(Self { pool, http: Http::new(doh)?, coins: Mutex::new(coins.clone()), health: Mutex::new(HashMap::new()) });
+        let recorder = Arc::new(Self {
+            pool,
+            http: Http::new(doh)?,
+            coins: Mutex::new(coins.clone()),
+            health: Mutex::new(HashMap::new()),
+        });
         for coin in coins {
             tokio::spawn(recorder.clone().backfill(coin));
         }
@@ -503,7 +644,9 @@ impl Recorder {
     /// Starts recording a coin a chart asked for. False when the list is full.
     pub async fn track(self: &Arc<Self>, coin: &str) -> bool {
         {
-            let Ok(mut coins) = self.coins.lock() else { return false };
+            let Ok(mut coins) = self.coins.lock() else {
+                return false;
+            };
             if coins.iter().any(|c| c == coin) {
                 return true;
             }
@@ -513,14 +656,23 @@ impl Recorder {
             coins.push(coin.to_string());
         }
         if let Ok(client) = self.pool.get().await {
-            let _ = client.execute("INSERT INTO open_interest_coin (coin) VALUES ($1) ON CONFLICT DO NOTHING", &[&coin]).await;
+            let _ = client
+                .execute(
+                    "INSERT INTO open_interest_coin (coin) VALUES ($1) ON CONFLICT DO NOTHING",
+                    &[&coin],
+                )
+                .await;
         }
         tokio::spawn(self.clone().backfill(coin.to_string()));
         true
     }
 
     pub fn health(&self, coin: &str) -> Vec<VenueHealth> {
-        self.health.lock().ok().and_then(|h| h.get(coin).cloned()).unwrap_or_default()
+        self.health
+            .lock()
+            .ok()
+            .and_then(|h| h.get(coin).cloned())
+            .unwrap_or_default()
     }
 
     async fn poll(self: Arc<Self>) {
@@ -530,18 +682,35 @@ impl Recorder {
             every.tick().await;
             let now = now_ms();
             // One Hyperliquid call covers every coin.
-            let hyperliquid = self.http.post(HYPERLIQUID, &json!({ "type": "metaAndAssetCtxs" })).await.ok();
+            let hyperliquid = self
+                .http
+                .post(HYPERLIQUID, &json!({ "type": "metaAndAssetCtxs" }))
+                .await
+                .ok();
             let hyperliquid = Arc::new(hyperliquid);
             let mut rows: Vec<(String, &'static str, f64)> = Vec::new();
             for name in self.coins() {
-                let Some(coin) = Coin::parse(&name) else { continue };
-                let skip: Vec<&'static str> = self.health(&name).iter().filter(|h| h.state == "unlisted" && now - h.unlisted_at < UNLISTED_RETRY_MS).map(|h| h.venue).collect();
+                let Some(coin) = Coin::parse(&name) else {
+                    continue;
+                };
+                let skip: Vec<&'static str> = self
+                    .health(&name)
+                    .iter()
+                    .filter(|h| h.state == "unlisted" && now - h.unlisted_at < UNLISTED_RETRY_MS)
+                    .map(|h| h.venue)
+                    .collect();
                 let mut reads = JoinSet::new();
                 for venue in OiVenue::ALL.into_iter().filter(|v| !skip.contains(&v.id())) {
                     let (recorder, coin, hl) = (self.clone(), coin.clone(), hyperliquid.clone());
-                    reads.spawn(async move { (venue, current(&recorder.http, venue, &coin, &hl).await) });
+                    reads.spawn(async move {
+                        (venue, current(&recorder.http, venue, &coin, &hl).await)
+                    });
                 }
-                let mut health: Vec<VenueHealth> = self.health(&name).into_iter().filter(|h| skip.contains(&h.venue)).collect();
+                let mut health: Vec<VenueHealth> = self
+                    .health(&name)
+                    .into_iter()
+                    .filter(|h| skip.contains(&h.venue))
+                    .collect();
                 while let Some(Ok((venue, read))) = reads.join_next().await {
                     let (state, error, unlisted_at) = match read {
                         Reading::Coins(v) => {
@@ -551,7 +720,12 @@ impl Recorder {
                         Reading::Unlisted => ("unlisted", None, now),
                         Reading::Failed(e) => ("failing", Some(e), 0),
                     };
-                    health.push(VenueHealth { venue: venue.id(), state, error, unlisted_at });
+                    health.push(VenueHealth {
+                        venue: venue.id(),
+                        state,
+                        error,
+                        unlisted_at,
+                    });
                 }
                 health.sort_by_key(|h| OiVenue::ALL.iter().position(|v| v.id() == h.venue));
                 if let Ok(mut all) = self.health.lock() {
@@ -565,7 +739,12 @@ impl Recorder {
     }
 
     /// Rows at one time; the current minute's row is overwritten by each read.
-    async fn write(&self, rows: &[(String, &'static str, f64)], time: i64, overwrite: bool) -> Result<(), String> {
+    async fn write(
+        &self,
+        rows: &[(String, &'static str, f64)],
+        time: i64,
+        overwrite: bool,
+    ) -> Result<(), String> {
         if rows.is_empty() {
             return Ok(());
         }
@@ -574,7 +753,11 @@ impl Recorder {
         let venues: Vec<&str> = rows.iter().map(|r| r.1).collect();
         let values: Vec<f64> = rows.iter().map(|r| r.2).collect();
         let times = vec![time; rows.len()];
-        let conflict = if overwrite { "DO UPDATE SET oi = EXCLUDED.oi" } else { "DO NOTHING" };
+        let conflict = if overwrite {
+            "DO UPDATE SET oi = EXCLUDED.oi"
+        } else {
+            "DO NOTHING"
+        };
         client
             .execute(
                 &format!("INSERT INTO open_interest (coin, venue, time, oi) SELECT * FROM UNNEST($1::text[], $2::text[], $3::int8[], $4::float8[]) ON CONFLICT (coin, venue, time) {conflict}"),
@@ -588,7 +771,9 @@ impl Recorder {
     /// Fill what the exchanges still hold and this table does not: the month
     /// before recording began, and any gap since it last ran.
     async fn backfill(self: Arc<Self>, name: String) {
-        let Some(coin) = Coin::parse(&name) else { return };
+        let Some(coin) = Coin::parse(&name) else {
+            return;
+        };
         let now = now_ms();
         for venue in OiVenue::ALL.into_iter().filter(|v| v.has_history()) {
             let span: Option<(Option<i64>, Option<i64>)> = async {
@@ -618,12 +803,20 @@ impl Recorder {
             if let Some(reach) = venue.hourly_reach() {
                 let first = async {
                     let client = self.pool.get().await.ok()?;
-                    client.query_one("SELECT MIN(time) FROM open_interest WHERE coin = $1 AND venue = $2", &[&name, &venue.id()]).await.ok()?.get::<_, Option<i64>>(0)
+                    client
+                        .query_one(
+                            "SELECT MIN(time) FROM open_interest WHERE coin = $1 AND venue = $2",
+                            &[&name, &venue.id()],
+                        )
+                        .await
+                        .ok()?
+                        .get::<_, Option<i64>>(0)
                 }
                 .await;
                 let deep = now - reach;
                 if let Some(first) = first.filter(|f| *f > deep + HOUR) {
-                    self.fill(&coin, venue, deep, first - first.rem_euclid(HOUR), true).await;
+                    self.fill(&coin, venue, deep, first - first.rem_euclid(HOUR), true)
+                        .await;
                 }
             }
         }
@@ -636,7 +829,10 @@ impl Recorder {
             Ok(points) if !points.is_empty() => {
                 let n = points.len();
                 for chunk in points.chunks(2_000) {
-                    let rows: Vec<(String, &'static str, f64)> = chunk.iter().map(|(_, v)| (name.clone(), venue.id(), *v)).collect();
+                    let rows: Vec<(String, &'static str, f64)> = chunk
+                        .iter()
+                        .map(|(_, v)| (name.clone(), venue.id(), *v))
+                        .collect();
                     let times: Vec<i64> = chunk.iter().map(|(t, _)| *t).collect();
                     if let Err(e) = self.write_at(&rows, &times).await {
                         tracing::warn!(coin = %name, venue = venue.id(), error = %e, "backfill write failed");
@@ -645,12 +841,18 @@ impl Recorder {
                 tracing::info!(coin = %name, venue = venue.id(), points = n, hourly, "open interest backfilled");
             }
             Ok(_) => {}
-            Err(e) => tracing::warn!(coin = %name, venue = venue.id(), error = %e, hourly, "open interest backfill failed"),
+            Err(e) => {
+                tracing::warn!(coin = %name, venue = venue.id(), error = %e, hourly, "open interest backfill failed")
+            }
         }
     }
 
     /// Backfilled rows, each at its own time, never over a recorded one.
-    async fn write_at(&self, rows: &[(String, &'static str, f64)], times: &[i64]) -> Result<(), String> {
+    async fn write_at(
+        &self,
+        rows: &[(String, &'static str, f64)],
+        times: &[i64],
+    ) -> Result<(), String> {
         let client = self.pool.get().await.map_err(|e| e.to_string())?;
         let coins: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
         let venues: Vec<&str> = rows.iter().map(|r| r.1).collect();
@@ -673,7 +875,17 @@ impl Recorder {
             if let Ok(client) = self.pool.get().await {
                 let now = now_ms();
                 let sql = "DELETE FROM open_interest WHERE (time < $1 AND time % 300000 <> 0) OR (time < $2 AND time % 3600000 <> 0) OR time < $3";
-                if let Err(e) = client.execute(sql, &[&(now - KEEP_MINUTES_MS), &(now - KEEP_MS), &(now - KEEP_HOURLY_MS)]).await {
+                if let Err(e) = client
+                    .execute(
+                        sql,
+                        &[
+                            &(now - KEEP_MINUTES_MS),
+                            &(now - KEEP_MS),
+                            &(now - KEEP_HOURLY_MS),
+                        ],
+                    )
+                    .await
+                {
                     tracing::error!(error = %e, "trimming open interest");
                 }
                 // Thinning leaves the indexes' pages a fifth, then a twelfth full, and Postgres never
@@ -686,14 +898,23 @@ impl Recorder {
                     for row in client.query(left, &[]).await.unwrap_or_default() {
                         let name: String = row.get(0);
                         if name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                            if let Err(e) = client.batch_execute(&format!("DROP INDEX CONCURRENTLY IF EXISTS {name}")).await {
+                            if let Err(e) = client
+                                .batch_execute(&format!("DROP INDEX CONCURRENTLY IF EXISTS {name}"))
+                                .await
+                            {
                                 tracing::error!(error = %e, index = name, "dropping a half-built open interest index");
                             }
                         }
                     }
                     let started = std::time::Instant::now();
-                    match client.batch_execute("REINDEX TABLE CONCURRENTLY open_interest").await {
-                        Ok(()) => tracing::info!(seconds = started.elapsed().as_secs(), "open interest indexes rebuilt"),
+                    match client
+                        .batch_execute("REINDEX TABLE CONCURRENTLY open_interest")
+                        .await
+                    {
+                        Ok(()) => tracing::info!(
+                            seconds = started.elapsed().as_secs(),
+                            "open interest indexes rebuilt"
+                        ),
                         Err(e) => tracing::error!(error = %e, "rebuilding open interest indexes"),
                     }
                 }
@@ -717,7 +938,10 @@ pub struct Ohlc {
 /// Readings `(venue, time, oi)` in any order folded into each venue's candle per
 /// `step`, by bucket then venue. Done here, not in SQL: Postgres sorted a month
 /// of a coin's minutes to find each hour's first and last, three times the read.
-pub fn buckets(readings: impl IntoIterator<Item = (String, i64, f64)>, step: i64) -> Vec<(String, i64, Ohlc)> {
+pub fn buckets(
+    readings: impl IntoIterator<Item = (String, i64, f64)>,
+    step: i64,
+) -> Vec<(String, i64, Ohlc)> {
     // Per (venue, bucket): the candle and the times of its open and close.
     let mut at: HashMap<(String, i64), (Ohlc, i64, i64)> = HashMap::new();
     for (venue, time, oi) in readings {
@@ -735,9 +959,21 @@ pub fn buckets(readings: impl IntoIterator<Item = (String, i64, f64)>, step: i64
                     c.close = oi;
                 }
             })
-            .or_insert((Ohlc { open: oi, high: oi, low: oi, close: oi }, time, time));
+            .or_insert((
+                Ohlc {
+                    open: oi,
+                    high: oi,
+                    low: oi,
+                    close: oi,
+                },
+                time,
+                time,
+            ));
     }
-    let mut rows: Vec<(String, i64, Ohlc)> = at.into_iter().map(|((venue, b), (c, _, _))| (venue, b, c)).collect();
+    let mut rows: Vec<(String, i64, Ohlc)> = at
+        .into_iter()
+        .map(|((venue, b), (c, _, _))| (venue, b, c))
+        .collect();
     rows.sort_unstable_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
     rows
 }
@@ -751,14 +987,21 @@ pub fn buckets(readings: impl IntoIterator<Item = (String, i64, f64)>, step: i64
 /// first bucket are the base, and a venue that joins later is estimated before
 /// its first reading at the share of the base it held when it joined.
 /// `seed` is each venue's last reading before the first bucket.
-pub fn aggregate(rows: &[(String, i64, Ohlc)], seed: &HashMap<String, (i64, f64)>) -> Vec<(i64, Ohlc)> {
+pub fn aggregate(
+    rows: &[(String, i64, Ohlc)],
+    seed: &HashMap<String, (i64, f64)>,
+) -> Vec<(i64, Ohlc)> {
     let mut times: Vec<i64> = rows.iter().map(|r| r.1).collect();
     times.sort_unstable();
     times.dedup();
     if times.is_empty() {
         return Vec::new();
     }
-    let mut names: Vec<&str> = rows.iter().map(|r| r.0.as_str()).chain(seed.keys().map(String::as_str)).collect();
+    let mut names: Vec<&str> = rows
+        .iter()
+        .map(|r| r.0.as_str())
+        .chain(seed.keys().map(String::as_str))
+        .collect();
     names.sort_unstable();
     names.dedup();
     let at: HashMap<i64, usize> = times.iter().enumerate().map(|(i, t)| (*t, i)).collect();
@@ -766,7 +1009,10 @@ pub fn aggregate(rows: &[(String, i64, Ohlc)], seed: &HashMap<String, (i64, f64)
     // Each venue's candle in each bucket, its last close carried while recent.
     let mut grid: Vec<Vec<Option<Ohlc>>> = vec![vec![None; times.len()]; names.len()];
     for (venue, bucket, ohlc) in rows {
-        let v = names.iter().position(|n| n == venue).expect("every row's venue is named");
+        let v = names
+            .iter()
+            .position(|n| n == venue)
+            .expect("every row's venue is named");
         grid[v][at[bucket]] = Some(*ohlc);
     }
     for (v, name) in names.iter().enumerate() {
@@ -776,26 +1022,53 @@ pub fn aggregate(rows: &[(String, i64, Ohlc)], seed: &HashMap<String, (i64, f64)
                 Some(o) => last = Some((t, o.close)),
                 None => {
                     if let Some((_, close)) = last.filter(|(when, _)| t - when <= STALE_MS) {
-                        grid[v][b] = Some(Ohlc { open: close, high: close, low: close, close });
+                        grid[v][b] = Some(Ohlc {
+                            open: close,
+                            high: close,
+                            low: close,
+                            close,
+                        });
                     }
                 }
             }
         }
     }
 
-    let add = |a: Ohlc, b: Ohlc| Ohlc { open: a.open + b.open, high: a.high + b.high, low: a.low + b.low, close: a.close + b.close };
-    let zero = Ohlc { open: 0.0, high: 0.0, low: 0.0, close: 0.0 };
+    let add = |a: Ohlc, b: Ohlc| Ohlc {
+        open: a.open + b.open,
+        high: a.high + b.high,
+        low: a.low + b.low,
+        close: a.close + b.close,
+    };
+    let zero = Ohlc {
+        open: 0.0,
+        high: 0.0,
+        low: 0.0,
+        close: 0.0,
+    };
     // The base: whoever is there first. Buckets before anyone is there have no sum.
-    let Some(first) = (0..times.len()).find(|&b| grid.iter().any(|g| g[b].is_some())) else { return Vec::new() };
-    let base: Vec<usize> = (0..names.len()).filter(|&v| grid[v][first].is_some()).collect();
-    let base_sum: Vec<Ohlc> = (0..times.len()).map(|b| base.iter().filter_map(|&v| grid[v][b]).fold(zero, add)).collect();
+    let Some(first) = (0..times.len()).find(|&b| grid.iter().any(|g| g[b].is_some())) else {
+        return Vec::new();
+    };
+    let base: Vec<usize> = (0..names.len())
+        .filter(|&v| grid[v][first].is_some())
+        .collect();
+    let base_sum: Vec<Ohlc> = (0..times.len())
+        .map(|b| base.iter().filter_map(|&v| grid[v][b]).fold(zero, add))
+        .collect();
     // Each later venue's share of the base where it joined.
     let shares: Vec<(usize, usize, f64)> = (0..names.len())
         .filter(|v| !base.contains(v))
         .filter_map(|v| {
             let joined = (0..times.len()).find(|&b| grid[v][b].is_some())?;
             let base_close = base_sum[joined].close;
-            (base_close > 0.0).then(|| (v, joined, grid[v][joined].map_or(0.0, |o| o.close) / base_close))
+            (base_close > 0.0).then(|| {
+                (
+                    v,
+                    joined,
+                    grid[v][joined].map_or(0.0, |o| o.close) / base_close,
+                )
+            })
         })
         .collect();
 
@@ -805,7 +1078,12 @@ pub fn aggregate(rows: &[(String, i64, Ohlc)], seed: &HashMap<String, (i64, f64)
             for &(v, joined, share) in &shares {
                 let part = match grid[v][b] {
                     Some(o) => o,
-                    None if b < joined => Ohlc { open: base_sum[b].open * share, high: base_sum[b].high * share, low: base_sum[b].low * share, close: base_sum[b].close * share },
+                    None if b < joined => Ohlc {
+                        open: base_sum[b].open * share,
+                        high: base_sum[b].high * share,
+                        low: base_sum[b].low * share,
+                        close: base_sum[b].close * share,
+                    },
                     None => zero,
                 };
                 sum = add(sum, part);
@@ -827,19 +1105,38 @@ pub struct Params {
 
 /// `GET /api/open-interest?coin=BTC&step=3600000&from=…&venues=binance-usdt,…`:
 /// the summed open interest as candles of `step`, oldest first, in coins.
-pub async fn candles(State(state): State<AppState>, Query(p): Query<Params>) -> ApiResult<Json<Value>> {
-    let recorder = state.open_interest.as_ref().ok_or_else(|| ApiError::not_found("open interest is not being recorded on this server"))?;
-    let coin = Coin::parse(&p.coin).ok_or_else(|| ApiError::bad_request("a coin is capital letters and digits, like BTC or 1000PEPE"))?;
+pub async fn candles(
+    State(state): State<AppState>,
+    Query(p): Query<Params>,
+) -> ApiResult<Json<Value>> {
+    let recorder = state
+        .open_interest
+        .as_ref()
+        .ok_or_else(|| ApiError::not_found("open interest is not being recorded on this server"))?;
+    let coin = Coin::parse(&p.coin).ok_or_else(|| {
+        ApiError::bad_request("a coin is capital letters and digits, like BTC or 1000PEPE")
+    })?;
     if !STEPS.contains(&p.step) {
-        return Err(ApiError::bad_request("step is one of 60000, 300000, 900000, 1800000, 3600000 or 86400000 ms"));
+        return Err(ApiError::bad_request(
+            "step is one of 60000, 300000, 900000, 1800000, 3600000 or 86400000 ms",
+        ));
     }
     let to = p.to.unwrap_or_else(now_ms);
     let from = p.from - p.from.rem_euclid(p.step);
     if to <= from || (to - from) / p.step > MAX_BUCKETS {
-        return Err(ApiError::bad_request(format!("from..to must span 1 to {MAX_BUCKETS} steps")));
+        return Err(ApiError::bad_request(format!(
+            "from..to must span 1 to {MAX_BUCKETS} steps"
+        )));
     }
     let venues: Vec<OiVenue> = match &p.venues {
-        Some(list) => list.split(',').filter(|s| !s.is_empty()).map(|s| OiVenue::parse(s).ok_or_else(|| ApiError::bad_request(format!("unknown venue: {s}")))).collect::<Result<_, _>>()?,
+        Some(list) => list
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                OiVenue::parse(s)
+                    .ok_or_else(|| ApiError::bad_request(format!("unknown venue: {s}")))
+            })
+            .collect::<Result<_, _>>()?,
         None => OiVenue::ALL.to_vec(),
     };
     let ids: Vec<&str> = venues.iter().map(|v| v.id()).collect();
@@ -850,7 +1147,10 @@ pub async fn candles(State(state): State<AppState>, Query(p): Query<Params>) -> 
     } else if state.catalog.lists_perp(&coin.name).await {
         recorder.track(&coin.name).await
     } else {
-        return Err(ApiError::not_found(format!("no exchange lists a {} perpetual", coin.name)));
+        return Err(ApiError::not_found(format!(
+            "no exchange lists a {} perpetual",
+            coin.name
+        )));
     };
 
     // Charts opening a coin at once ask the same question (from is floored to the
@@ -866,7 +1166,10 @@ pub async fn candles(State(state): State<AppState>, Query(p): Query<Params>) -> 
     let readings = client
         .query("SELECT venue, time, oi FROM open_interest WHERE coin = $1 AND venue = ANY($2) AND time >= $3 AND time < $4", &[&coin.name, &ids, &from, &to])
         .await?;
-    let mut rows = buckets(readings.iter().map(|r| (r.get(0), r.get(1), r.get(2))), p.step);
+    let mut rows = buckets(
+        readings.iter().map(|r| (r.get(0), r.get(1), r.get(2))),
+        p.step,
+    );
     let seed: HashMap<String, (i64, f64)> = client
         .query(
             "SELECT DISTINCT ON (venue) venue, time, oi FROM open_interest
@@ -876,7 +1179,15 @@ pub async fn candles(State(state): State<AppState>, Query(p): Query<Params>) -> 
         )
         .await?
         .iter()
-        .map(|r| (r.get(0), (r.get::<_, i64>(1) - r.get::<_, i64>(1).rem_euclid(p.step), r.get(2))))
+        .map(|r| {
+            (
+                r.get(0),
+                (
+                    r.get::<_, i64>(1) - r.get::<_, i64>(1).rem_euclid(p.step),
+                    r.get(2),
+                ),
+            )
+        })
         .collect();
     // Each venue's first row from the key's own order, one index probe a venue: a
     // GROUP BY read every row of the coin, ~0.2 s for BTC on every 30 s poll.
@@ -891,16 +1202,37 @@ pub async fn candles(State(state): State<AppState>, Query(p): Query<Params>) -> 
         .filter_map(|r| Some((r.get(0), r.get::<_, Option<i64>>(1)?)))
         .collect();
     // Before each venue's first row in the database, the files' (kept past its 400 days, and backfilled).
-    let begins = |v: &OiVenue| since.get(v.id()).map_or(i64::MAX, |t| t - t.rem_euclid(p.step));
+    let begins = |v: &OiVenue| {
+        since
+            .get(v.id())
+            .map_or(i64::MAX, |t| t - t.rem_euclid(p.step))
+    };
     let earliest = venues.iter().map(begins).max().unwrap_or(i64::MAX);
     if from < earliest {
-        let read = state.archive.read(&crate::archive::OPEN_INTEREST, &coin.name, from, to.min(earliest), p.step);
+        let read = state.archive.read(
+            &crate::archive::OPEN_INTEREST,
+            &coin.name,
+            from,
+            to.min(earliest),
+            p.step,
+        );
         for venue in &venues {
-            let Some(col) = OiVenue::ALL.iter().position(|v| v == venue) else { continue };
+            let Some(col) = OiVenue::ALL.iter().position(|v| v == venue) else {
+                continue;
+            };
             let until = begins(venue);
             for (b, c) in crate::archive::candles(&read, col, p.step) {
                 if b < until {
-                    rows.push((venue.id().to_string(), b, Ohlc { open: c[0], high: c[1], low: c[2], close: c[3] }));
+                    rows.push((
+                        venue.id().to_string(),
+                        b,
+                        Ohlc {
+                            open: c[0],
+                            high: c[1],
+                            low: c[2],
+                            close: c[3],
+                        },
+                    ));
                 }
             }
         }
@@ -949,7 +1281,9 @@ fn recent(key: &AnswerKey) -> Option<Value> {
 }
 
 fn keep(key: AnswerKey, answer: Value) {
-    let Ok(mut answers) = ANSWERS.lock() else { return };
+    let Ok(mut answers) = ANSWERS.lock() else {
+        return;
+    };
     let answers = answers.get_or_insert_with(HashMap::new);
     answers.retain(|_, (at, _)| at.elapsed() < ANSWER_FOR);
     if answers.len() < 1_000 {
@@ -975,7 +1309,12 @@ mod tests {
             ],
             h,
         );
-        let o = |open, high, low, close| Ohlc { open, high, low, close };
+        let o = |open, high, low, close| Ohlc {
+            open,
+            high,
+            low,
+            close,
+        };
         assert_eq!(
             got,
             vec![
@@ -988,9 +1327,19 @@ mod tests {
 
     #[test]
     fn coins_and_multipliers() {
-        assert_eq!(Coin::parse("BTC").unwrap(), Coin { name: "BTC".into(), bare: "BTC".into(), mult: 1.0 });
+        assert_eq!(
+            Coin::parse("BTC").unwrap(),
+            Coin {
+                name: "BTC".into(),
+                bare: "BTC".into(),
+                mult: 1.0
+            }
+        );
         assert_eq!(Coin::parse("1000PEPE").unwrap().mult, 1000.0);
-        assert_eq!(Coin::parse("1000PEPE").unwrap().hyperliquid().as_deref(), Some("kPEPE"));
+        assert_eq!(
+            Coin::parse("1000PEPE").unwrap().hyperliquid().as_deref(),
+            Some("kPEPE")
+        );
         assert_eq!(Coin::parse("1INCH").unwrap().bare, "1INCH");
         assert_eq!(Coin::parse("1000000MOG").unwrap().mult, 1_000_000.0);
         assert!(Coin::parse("btc").is_none());
@@ -1000,7 +1349,10 @@ mod tests {
     // Captured 2026-09-23.
     #[test]
     fn current_readings_are_one_sided_coins() {
-        let v: Value = serde_json::from_str(r#"{"symbol":"BTCUSDT","openInterest":"106186.376","time":1790140941065}"#).unwrap();
+        let v: Value = serde_json::from_str(
+            r#"{"symbol":"BTCUSDT","openInterest":"106186.376","time":1790140941065}"#,
+        )
+        .unwrap();
         assert_eq!(parse_binance_current(&v), Some(106_186.376));
         let v: Value = serde_json::from_str(r#"{"retCode":0,"result":{"list":[{"symbol":"BTCUSDT","openInterest":"61800.723","singleOpenInterest":"30900.362","markPrice":"86800.00"}]}}"#).unwrap();
         assert_eq!(parse_bybit_ticker(&v), Some((30_900.362, 86_800.0)));
@@ -1009,7 +1361,13 @@ mod tests {
         // BloFin's, captured 2026-11-27: coins, not its contracts; an unlisted market is refused.
         let v: Value = serde_json::from_str(r#"{"code":"0","msg":"success","data":[{"instId":"PEPE-USDT","openInterest":"66101","openInterestCurrency":"661010000000","ts":"1795716240000"}]}"#).unwrap();
         assert_eq!(parse_blofin(&v), Some(661_010_000_000.0));
-        assert_eq!(parse_blofin(&serde_json::from_str(r#"{"code":"152002","msg":"Parameter instId error."}"#).unwrap()), None);
+        assert_eq!(
+            parse_blofin(
+                &serde_json::from_str(r#"{"code":"152002","msg":"Parameter instId error."}"#)
+                    .unwrap()
+            ),
+            None
+        );
         // Bitfinex's, captured 2026-12-08: coins in the nineteenth field; an unlisted market answers [].
         let v: Value = serde_json::from_str(r#"[["tBTCF0:USTF0",1796725860000,null,47557.57,47542,null,58185428.58,null,1796745600000,0.00018435,2891,null,0.00049571,null,null,47542.7069,null,null,10070.28257781,null,null,null,0.0005,0.0025]]"#).unwrap();
         assert_eq!(parse_bitfinex(&v), Some(10_070.282_577_81));
@@ -1017,42 +1375,89 @@ mod tests {
         // Kraken's and HTX's, captured 2026-12-08, and their answers for a market they do not list.
         let v = serde_json::json!({"result": "success", "ticker": {"symbol": "PF_XBTUSD", "markPrice": 47505.9, "openInterest": 2302.0969}});
         assert_eq!(parse_kraken(&v), Some(2302.0969));
-        assert_eq!(parse_kraken(&serde_json::json!({"result": "error", "error": "contractNotFound"})), None);
+        assert_eq!(
+            parse_kraken(&serde_json::json!({"result": "error", "error": "contractNotFound"})),
+            None
+        );
         let v = serde_json::json!({"status": "ok", "data": [{"volume": 1099158, "amount": "1099.158", "symbol": "BTC", "contract_code": "BTC-USDT"}]});
         assert_eq!(parse_htx(&v), Some(1099.158));
-        assert_eq!(parse_htx(&serde_json::json!({"status": "error", "err_code": 1014})), None);
+        assert_eq!(
+            parse_htx(&serde_json::json!({"status": "error", "err_code": 1014})),
+            None
+        );
         let v: Value = serde_json::from_str(r#"{"result":[{"instrument_name":"BTC-PERPETUAL","open_interest":851127620,"mark_price":86829.05}]}"#).unwrap();
         assert!((parse_deribit(&v).unwrap() - 9802.337).abs() < 0.01);
         let v: Value = serde_json::from_str(r#"[{"universe":[{"name":"BTC"},{"name":"kPEPE"}]},[{"openInterest":"46244.4424"},{"openInterest":"9"}]]"#).unwrap();
-        assert_eq!((parse_hyperliquid(&v, "BTC"), parse_hyperliquid(&v, "kPEPE"), parse_hyperliquid(&v, "ETH")), (Some(46_244.4424), Some(9.0), None));
-        let oi: Value = serde_json::from_str(r#"{"symbol":"BTCUSD_PERP","openInterest":"12102006"}"#).unwrap();
-        let premium: Value = serde_json::from_str(r#"[{"symbol":"BTCUSD_PERP","markPrice":"86744.89"}]"#).unwrap();
+        assert_eq!(
+            (
+                parse_hyperliquid(&v, "BTC"),
+                parse_hyperliquid(&v, "kPEPE"),
+                parse_hyperliquid(&v, "ETH")
+            ),
+            (Some(46_244.4424), Some(9.0), None)
+        );
+        let oi: Value =
+            serde_json::from_str(r#"{"symbol":"BTCUSD_PERP","openInterest":"12102006"}"#).unwrap();
+        let premium: Value =
+            serde_json::from_str(r#"[{"symbol":"BTCUSD_PERP","markPrice":"86744.89"}]"#).unwrap();
         assert!((parse_binance_coin(&oi, &premium, "BTC").unwrap() - 13_951.26).abs() < 0.01);
     }
 
     #[test]
     fn histories_come_back_oldest_first() {
         let v: Value = serde_json::from_str(r#"[{"sumOpenInterest":"106275.503","timestamp":1790140500000},{"sumOpenInterest":"106310.407","timestamp":1790140800000}]"#).unwrap();
-        assert_eq!(parse_binance_history(&v), vec![(1_790_140_500_000, 106_275.503), (1_790_140_800_000, 106_310.407)]);
+        assert_eq!(
+            parse_binance_history(&v),
+            vec![
+                (1_790_140_500_000, 106_275.503),
+                (1_790_140_800_000, 106_310.407)
+            ]
+        );
         let v: Value = serde_json::from_str(r#"{"retCode":0,"result":{"list":[{"openInterest":"61846.748","singleOpenInterest":"30923.374","timestamp":"1790140800000"},{"openInterest":"61781.966","singleOpenInterest":"30890.983","timestamp":"1790140500000"}]}}"#).unwrap();
-        assert_eq!(parse_bybit_history(&v), vec![(1_790_140_500_000, 30_890.983), (1_790_140_800_000, 30_923.374)]);
+        assert_eq!(
+            parse_bybit_history(&v),
+            vec![
+                (1_790_140_500_000, 30_890.983),
+                (1_790_140_800_000, 30_923.374)
+            ]
+        );
         let v: Value = serde_json::from_str(r#"{"code":"0","data":[["1790140500000","3004981.26","30049.8126","2611331719.92"],["1790140200000","3005435.61","30054.3561","2611849773.38"]]}"#).unwrap();
-        assert_eq!(parse_okx_history(&v), vec![(1_790_140_200_000, 30_054.3561), (1_790_140_500_000, 30_049.8126)]);
+        assert_eq!(
+            parse_okx_history(&v),
+            vec![
+                (1_790_140_200_000, 30_054.3561),
+                (1_790_140_500_000, 30_049.8126)
+            ]
+        );
         let v: Value = serde_json::from_str(r#"{"retCode":0,"result":{"list":[["1790140800000","86836.7","86879.48","86727","86783.06"]]}}"#).unwrap();
-        assert_eq!(parse_bybit_marks(&v).get(&1_790_140_800_000), Some(&86_783.06));
+        assert_eq!(
+            parse_bybit_marks(&v).get(&1_790_140_800_000),
+            Some(&86_783.06)
+        );
     }
 
     #[test]
     fn an_unknown_symbol_is_unlisted_not_failing() {
         assert_eq!(reading(Ok(Some(5.0))), Reading::Coins(5.0));
         assert_eq!(reading(Ok(None)), Reading::Unlisted);
-        assert_eq!(reading(Err("400 Bad Request: {\"code\":-1121}".into())), Reading::Unlisted);
-        assert!(matches!(reading(Err("error sending request".into())), Reading::Failed(_)));
+        assert_eq!(
+            reading(Err("400 Bad Request: {\"code\":-1121}".into())),
+            Reading::Unlisted
+        );
+        assert!(matches!(
+            reading(Err("error sending request".into())),
+            Reading::Failed(_)
+        ));
     }
 
     #[test]
     fn venues_are_summed_and_a_quiet_one_carries_forward() {
-        let c = |v: f64| Ohlc { open: v, high: v + 1.0, low: v - 1.0, close: v };
+        let c = |v: f64| Ohlc {
+            open: v,
+            high: v + 1.0,
+            low: v - 1.0,
+            close: v,
+        };
         let rows = vec![
             ("a".to_string(), 0, c(10.0)),
             ("b".to_string(), 0, c(20.0)),
@@ -1060,20 +1465,57 @@ mod tests {
             // b says nothing at 60 000: its 20 carries.
         ];
         let out = aggregate(&rows, &HashMap::new());
-        assert_eq!(out[0], (0, Ohlc { open: 30.0, high: 32.0, low: 28.0, close: 30.0 }));
-        assert_eq!(out[1], (60_000, Ohlc { open: 31.0, high: 32.0, low: 30.0, close: 31.0 }));
+        assert_eq!(
+            out[0],
+            (
+                0,
+                Ohlc {
+                    open: 30.0,
+                    high: 32.0,
+                    low: 28.0,
+                    close: 30.0
+                }
+            )
+        );
+        assert_eq!(
+            out[1],
+            (
+                60_000,
+                Ohlc {
+                    open: 31.0,
+                    high: 32.0,
+                    low: 30.0,
+                    close: 31.0
+                }
+            )
+        );
         // A seed counts from the first bucket; one older than STALE_MS does not.
-        let seed = HashMap::from([("c".to_string(), (-60_000, 5.0)), ("d".to_string(), (-STALE_MS - 60_000, 7.0))]);
+        let seed = HashMap::from([
+            ("c".to_string(), (-60_000, 5.0)),
+            ("d".to_string(), (-STALE_MS - 60_000, 7.0)),
+        ]);
         assert_eq!(aggregate(&rows, &seed)[0].1.close, 35.0);
     }
 
     #[test]
     fn a_venue_that_joins_later_is_estimated_before_it_did() {
-        let flat = |v: f64| Ohlc { open: v, high: v, low: v, close: v };
+        let flat = |v: f64| Ohlc {
+            open: v,
+            high: v,
+            low: v,
+            close: v,
+        };
         // `a` from the start at 100 then 200; `b` joins in the second bucket at 50 — a quarter of `a` there.
-        let rows = vec![("a".to_string(), 0, flat(100.0)), ("a".to_string(), 60_000, flat(200.0)), ("b".to_string(), 60_000, flat(50.0))];
+        let rows = vec![
+            ("a".to_string(), 0, flat(100.0)),
+            ("a".to_string(), 60_000, flat(200.0)),
+            ("b".to_string(), 60_000, flat(50.0)),
+        ];
         let out = aggregate(&rows, &HashMap::new());
-        assert_eq!(out[0].1.close, 125.0, "no cliff where b starts: it is a quarter of a before");
+        assert_eq!(
+            out[0].1.close, 125.0,
+            "no cliff where b starts: it is a quarter of a before"
+        );
         assert_eq!(out[1].1.close, 250.0);
     }
 }

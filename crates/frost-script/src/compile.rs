@@ -13,7 +13,9 @@ use tradoor_core::num::Within;
 
 use crate::syntax::{At, Default as Given, Expr, Input, Line, Node, Op, Stmt};
 use crate::{
-    Error, InputKind, InputSpec, PlotKind, PlotStyle, MAX_BACKGROUNDS, MAX_CHOICES, MAX_FILLS, MAX_FUNCTIONS, MAX_INPUTS, MAX_KEPT, MAX_LENGTH, MAX_LEVEL, MAX_LISTS, MAX_LOOKBACK, MAX_MARKS, MAX_NODES, MAX_PLOTS, MAX_TITLE, MAX_VARS, TABLE_COLUMNS, TABLE_ROWS,
+    Error, InputKind, InputSpec, MAX_BACKGROUNDS, MAX_CHOICES, MAX_FILLS, MAX_FUNCTIONS,
+    MAX_INPUTS, MAX_KEPT, MAX_LENGTH, MAX_LEVEL, MAX_LISTS, MAX_LOOKBACK, MAX_MARKS, MAX_NODES,
+    MAX_PLOTS, MAX_TITLE, MAX_VARS, PlotKind, PlotStyle, TABLE_COLUMNS, TABLE_ROWS,
 };
 
 /// A value every bar has.
@@ -197,9 +199,26 @@ impl Keep {
     /// About how many past values its state holds at most: what MAX_KEPT counts.
     fn held(self) -> usize {
         match self {
-            Keep::Sma(n) | Keep::Wma(n) | Keep::Stdev(n) | Keep::Dev(n) | Keep::Median(n) | Keep::Highest(n) | Keep::Lowest(n) | Keep::HighestBars(n) | Keep::LowestBars(n) | Keep::Sum(n) | Keep::Linreg(n) | Keep::Cci(n) => n,
-            Keep::Vwma(n) | Keep::Hma(n) | Keep::Mfi(n) | Keep::Stoch(n) | Keep::Correlation(n) => 2 * n,
-            Keep::Change(n) | Keep::Roc(n) | Keep::PercentRank(n) | Keep::Rising(n) | Keep::Falling(n) => n + 1,
+            Keep::Sma(n)
+            | Keep::Wma(n)
+            | Keep::Stdev(n)
+            | Keep::Dev(n)
+            | Keep::Median(n)
+            | Keep::Highest(n)
+            | Keep::Lowest(n)
+            | Keep::HighestBars(n)
+            | Keep::LowestBars(n)
+            | Keep::Sum(n)
+            | Keep::Linreg(n)
+            | Keep::Cci(n) => n,
+            Keep::Vwma(n) | Keep::Hma(n) | Keep::Mfi(n) | Keep::Stoch(n) | Keep::Correlation(n) => {
+                2 * n
+            }
+            Keep::Change(n)
+            | Keep::Roc(n)
+            | Keep::PercentRank(n)
+            | Keep::Rising(n)
+            | Keep::Falling(n) => n + 1,
             Keep::PivotHigh(l, r) | Keep::PivotLow(l, r) => l + r + 1,
             _ => 1,
         }
@@ -300,16 +319,58 @@ const CONSTS: [(&str, f64); 13] = [
 const ALERT_COLOUR: u32 = 0xff98_00ff;
 
 /// What a script draws along the bars, at its top level.
-const DRAWS: [&str; 12] = ["plot", "candles", "ohlc", "histogram", "hline", "fill", "mark", "alert", "background", "barcolor", "overlay", "title"];
+const DRAWS: [&str; 12] = [
+    "plot",
+    "candles",
+    "ohlc",
+    "histogram",
+    "hline",
+    "fill",
+    "mark",
+    "alert",
+    "background",
+    "barcolor",
+    "overlay",
+    "title",
+];
 /// Shapes it keeps and moves, anywhere.
 const SHAPES: [&str; 22] = [
-    "line", "label", "box", "delete", "set_x1", "set_y1", "set_x2", "set_y2", "set_xy1", "set_xy2", "set_x", "set_y", "set_xy", "set_text", "set_color", "set_textcolor", "set_width", "get_x1", "get_y1", "get_x2", "get_y2",
+    "line",
+    "label",
+    "box",
+    "delete",
+    "set_x1",
+    "set_y1",
+    "set_x2",
+    "set_y2",
+    "set_xy1",
+    "set_xy2",
+    "set_x",
+    "set_y",
+    "set_xy",
+    "set_text",
+    "set_color",
+    "set_textcolor",
+    "set_width",
+    "get_x1",
+    "get_y1",
+    "get_x2",
+    "get_y2",
     "get_text",
 ];
 const OTHERS: [&str; 6] = ["list", "cell", "table", "str", "duration", "barat"];
 /// A strategy's orders, at its top level: what a backtest fills (strategy.rs).
-const ORDERS: [(&str, Order); 5] = [("long", Order::Long), ("short", Order::Short), ("exit", Order::Exit), ("stop", Order::Stop), ("target", Order::Target)];
-const KEYWORDS: [&str; 18] = ["input", "state", "if", "else", "for", "to", "while", "break", "continue", "fn", "return", "and", "or", "not", "pane", "na", "true", "false"];
+const ORDERS: [(&str, Order); 5] = [
+    ("long", Order::Long),
+    ("short", Order::Short),
+    ("exit", Order::Exit),
+    ("stop", Order::Stop),
+    ("target", Order::Target),
+];
+const KEYWORDS: [&str; 18] = [
+    "input", "state", "if", "else", "for", "to", "while", "break", "continue", "fn", "return",
+    "and", "or", "not", "pane", "na", "true", "false",
+];
 
 pub fn is_keyword(w: &str) -> bool {
     KEYWORDS.contains(&w)
@@ -319,20 +380,50 @@ pub fn is_keyword(w: &str) -> bool {
 /// A name a variable, a setting or a parameter cannot take: a word of the language, or a value
 /// read by its name alone (a bar's, a colour, a constant), which the variable would hide.
 fn reserved(w: &str) -> bool {
-    is_keyword(w) || SERIES.iter().any(|(n, _)| *n == w) || COLOURS.iter().any(|(n, _)| *n == w) || CONSTS.iter().any(|(n, _)| *n == w) || w == "above" || w == "below"
+    is_keyword(w)
+        || SERIES.iter().any(|(n, _)| *n == w)
+        || COLOURS.iter().any(|(n, _)| *n == w)
+        || CONSTS.iter().any(|(n, _)| *n == w)
+        || w == "above"
+        || w == "below"
 }
 
 /// A built-in only ever called, as `rising(close, 3)`. A variable may share its name, as
 /// scripts written before it was added do: a call has brackets, and a variable has none.
 fn called(w: &str) -> bool {
-    MATH.iter().any(|(n, ..)| *n == w) || KEEPS.iter().any(|(n, ..)| *n == w) || DRAWS.contains(&w) || SHAPES.contains(&w) || OTHERS.contains(&w) || ORDERS.iter().any(|(n, _)| *n == w)
+    MATH.iter().any(|(n, ..)| *n == w)
+        || KEEPS.iter().any(|(n, ..)| *n == w)
+        || DRAWS.contains(&w)
+        || SHAPES.contains(&w)
+        || OTHERS.contains(&w)
+        || ORDERS.iter().any(|(n, _)| *n == w)
 }
 
-const PLOT_STYLES: [(&str, f64); 7] = [("line", 0.0), ("solid", 0.0), ("dashed", 1.0), ("dotted", 2.0), ("steps", 3.0), ("dots", 4.0), ("circles", 4.0)];
+const PLOT_STYLES: [(&str, f64); 7] = [
+    ("line", 0.0),
+    ("solid", 0.0),
+    ("dashed", 1.0),
+    ("dotted", 2.0),
+    ("steps", 3.0),
+    ("dots", 4.0),
+    ("circles", 4.0),
+];
 const LINE_STYLES: [(&str, f64); 3] = [("solid", 0.0), ("dashed", 1.0), ("dotted", 2.0)];
 const EXTENDS: [(&str, f64); 4] = [("none", 0.0), ("left", 1.0), ("right", 2.0), ("both", 3.0)];
-const PLACES: [(&str, f64); 5] = [("above", 0.0), ("below", 1.0), ("left", 2.0), ("right", 3.0), ("center", 4.0)];
-const SIZES: [(&str, f64); 5] = [("tiny", 0.0), ("small", 1.0), ("normal", 2.0), ("large", 3.0), ("huge", 3.0)];
+const PLACES: [(&str, f64); 5] = [
+    ("above", 0.0),
+    ("below", 1.0),
+    ("left", 2.0),
+    ("right", 3.0),
+    ("center", 4.0),
+];
+const SIZES: [(&str, f64); 5] = [
+    ("tiny", 0.0),
+    ("small", 1.0),
+    ("normal", 2.0),
+    ("large", 3.0),
+    ("huge", 3.0),
+];
 const YES_NO: [(&str, f64); 2] = [("true", 1.0), ("false", 0.0)];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -459,7 +550,14 @@ pub enum Field {
 }
 
 /// The functions that read another market, by name.
-const FIELDS: [(&str, Field); 6] = [("open", Field::Open), ("high", Field::High), ("low", Field::Low), ("close", Field::Close), ("volume", Field::Volume), ("delta", Field::Delta)];
+const FIELDS: [(&str, Field); 6] = [
+    ("open", Field::Open),
+    ("high", Field::High),
+    ("low", Field::Low),
+    ("close", Field::Close),
+    ("volume", Field::Volume),
+    ("delta", Field::Delta),
+];
 
 /// A text.
 #[derive(Clone, Debug, PartialEq)]
@@ -499,8 +597,19 @@ pub enum Run {
     StartText(usize, Tx),
     ListClear(usize),
     If(Vec<(Ex, Vec<Run>)>, Vec<Run>),
-    For { slot: usize, from: Ex, to: Ex, by: Option<Ex>, body: Vec<Run>, at: At },
-    While { cond: Ex, body: Vec<Run>, at: At },
+    For {
+        slot: usize,
+        from: Ex,
+        to: Ex,
+        by: Option<Ex>,
+        body: Vec<Run>,
+        at: At,
+    },
+    While {
+        cond: Ex,
+        body: Vec<Run>,
+        at: At,
+    },
     Break,
     Continue,
     Return(Vec<Ret>),
@@ -635,27 +744,57 @@ struct Compiler<'a> {
 
 /// `given` are the inputs' values in the order they are written; missing ones take their default.
 pub fn compile(lines: &[Line], given: &[f64]) -> Result<Program, Error> {
-    let mut c = Compiler { program: Program { table: (0, 2), ..Program::default() }, globals: Vec::new(), frames: Vec::new(), functions: Vec::new(), calling: Vec::new(), loops: 0, nodes: 0, level: 0, kept: 0 };
+    let mut c = Compiler {
+        program: Program {
+            table: (0, 2),
+            ..Program::default()
+        },
+        globals: Vec::new(),
+        frames: Vec::new(),
+        functions: Vec::new(),
+        calling: Vec::new(),
+        loops: 0,
+        nodes: 0,
+        level: 0,
+        kept: 0,
+    };
     for line in lines {
         match &line.stmt {
             Stmt::Input(input) => c.input(input, line.at, given)?,
             Stmt::Pane(own) => c.program.own_pane = *own,
             Stmt::Table(down, across) => c.program.table = (*down, *across),
             Stmt::Fn { name, params, body } => {
-                if reserved(name) || called(name) || c.functions.iter().any(|f| f.name == *name) || c.globals.iter().any(|(n, _)| n == name) {
-                    return Err(Error::at(line.at, format!("{name} is taken: give the function another name")));
+                if reserved(name)
+                    || called(name)
+                    || c.functions.iter().any(|f| f.name == *name)
+                    || c.globals.iter().any(|(n, _)| n == name)
+                {
+                    return Err(Error::at(
+                        line.at,
+                        format!("{name} is taken: give the function another name"),
+                    ));
                 }
                 if c.functions.len() >= MAX_FUNCTIONS {
-                    return Err(Error::at(line.at, format!("{MAX_FUNCTIONS} functions at most")));
+                    return Err(Error::at(
+                        line.at,
+                        format!("{MAX_FUNCTIONS} functions at most"),
+                    ));
                 }
                 for (i, p) in params.iter().enumerate() {
                     if reserved(p) || params[..i].contains(p) {
-                        return Err(Error::at(line.at, format!("{p} cannot be a parameter's name")));
+                        return Err(Error::at(
+                            line.at,
+                            format!("{p} cannot be a parameter's name"),
+                        ));
                     }
                 }
                 // Its shape checked here, called or not: what it works out is checked where it is called.
                 assigned(body, &mut Vec::new(), false, line.at)?;
-                c.functions.push(Function { name: name.clone(), params, body });
+                c.functions.push(Function {
+                    name: name.clone(),
+                    params,
+                    body,
+                });
             }
             _ => {}
         }
@@ -664,7 +803,10 @@ pub fn compile(lines: &[Line], given: &[f64]) -> Result<Program, Error> {
     assigned(lines, &mut later, true, line_of(lines))?;
     for name in later {
         if c.functions.iter().any(|f| f.name == name) {
-            return Err(Error::at(At { line: 0, col: 0 }, format!("{name} is a function: a variable needs another name")));
+            return Err(Error::at(
+                At { line: 0, col: 0 },
+                format!("{name} is a function: a variable needs another name"),
+            ));
         }
         if !c.globals.iter().any(|(n, _)| *n == name) {
             c.globals.push((name, Bind::Later));
@@ -705,7 +847,10 @@ fn assigned(lines: &[Line], out: &mut Vec<String>, top: bool, _at: At) -> Result
                 assigned(otherwise, out, false, line.at)?;
             }
             Stmt::Input(_) | Stmt::Pane(_) | Stmt::Table(..) | Stmt::Fn { .. } if !top => {
-                return Err(Error::at(line.at, "settings, functions, the pane and the table go at the top level, outside if, for and while"));
+                return Err(Error::at(
+                    line.at,
+                    "settings, functions, the pane and the table go at the top level, outside if, for and while",
+                ));
             }
             _ => {}
         }
@@ -760,7 +905,12 @@ fn channels(c: f64) -> Option<[f64; 4]> {
         return None;
     }
     let v = c as u32;
-    Some([(v >> 24) as f64, ((v >> 16) & 255) as f64, ((v >> 8) & 255) as f64, (v & 255) as f64])
+    Some([
+        (v >> 24) as f64,
+        ((v >> 16) & 255) as f64,
+        ((v >> 8) & 255) as f64,
+        (v & 255) as f64,
+    ])
 }
 
 pub fn math(f: Math, v: &[f64]) -> f64 {
@@ -794,15 +944,27 @@ pub fn math(f: Math, v: &[f64]) -> f64 {
             }
             match f {
                 Math::Avg => v.iter().sum::<f64>() / v.len() as f64,
-                _ => v.iter().copied().reduce(|x, y| if f == Math::Max { x.max(y) } else { x.min(y) }).unwrap_or(nan),
+                _ => v
+                    .iter()
+                    .copied()
+                    .reduce(|x, y| if f == Math::Max { x.max(y) } else { x.min(y) })
+                    .unwrap_or(nan),
             }
         }
         Math::Clamp => {
             let (lo, hi) = (b.unwrap_or(nan), v.get(2).copied().unwrap_or(nan));
-            if a.is_nan() || lo.is_nan() || hi.is_nan() { nan } else { a.max(lo).min(hi) }
+            if a.is_nan() || lo.is_nan() || hi.is_nan() {
+                nan
+            } else {
+                a.max(lo).min(hi)
+            }
         }
         Math::Nz => {
-            if a.is_nan() { b.unwrap_or(0.0) } else { a }
+            if a.is_nan() {
+                b.unwrap_or(0.0)
+            } else {
+                a
+            }
         }
         Math::IsNa => flag(a.is_nan()),
         Math::Sin => sin_cos(a).0,
@@ -814,24 +976,41 @@ pub fn math(f: Math, v: &[f64]) -> f64 {
         Math::Atan => atan(a),
         Math::Atan2 => atan2(a, b.unwrap_or(nan)),
         // An opacity from 0 to 1, as CSS writes it.
-        Math::Rgb => rgba(a, b.unwrap_or(nan), v.get(2).copied().unwrap_or(nan), v.get(3).map_or(255.0, |o| o.within(0.0, 1.0) * 255.0)),
+        Math::Rgb => rgba(
+            a,
+            b.unwrap_or(nan),
+            v.get(2).copied().unwrap_or(nan),
+            v.get(3).map_or(255.0, |o| o.within(0.0, 1.0) * 255.0),
+        ),
         Math::Alpha => match (channels(a), b) {
             (Some([r, g, bl, _]), Some(o)) => rgba(r, g, bl, o.within(0.0, 1.0) * 255.0),
             _ => nan,
         },
         Math::Gradient => {
             let (lo, hi) = (b.unwrap_or(nan), v.get(2).copied().unwrap_or(nan));
-            let (Some(c0), Some(c1)) = (v.get(3).copied().and_then(channels), v.get(4).copied().and_then(channels)) else { return nan };
+            let (Some(c0), Some(c1)) = (
+                v.get(3).copied().and_then(channels),
+                v.get(4).copied().and_then(channels),
+            ) else {
+                return nan;
+            };
             if a.is_nan() || lo.is_nan() || hi.is_nan() {
                 return nan;
             }
-            let t = if hi == lo { 1.0 } else { ((a - lo) / (hi - lo)).within(0.0, 1.0) };
+            let t = if hi == lo {
+                1.0
+            } else {
+                ((a - lo) / (hi - lo)).within(0.0, 1.0)
+            };
             let mix = |i: usize| c0[i] + (c1[i] - c0[i]) * t;
             rgba(mix(0), mix(1), mix(2), mix(3))
         }
         Math::Date => {
             let at = |i: usize| v.get(i).copied().unwrap_or(0.0);
-            if v.iter().any(|x| !x.is_finite()) || !(1.0..=12.0).contains(&b.unwrap_or(0.0)) || !(1.0..=31.0).contains(&at(2)) {
+            if v.iter().any(|x| !x.is_finite())
+                || !(1.0..=12.0).contains(&b.unwrap_or(0.0))
+                || !(1.0..=31.0).contains(&at(2))
+            {
                 return nan;
             }
             let days = tradoor_core::time::days_from_civil(a as i64, at(1) as u32, at(2) as u32);
@@ -850,8 +1029,20 @@ fn sin_cos(x: f64) -> (f64, f64) {
     let q = (x / FRAC_PI_2).round();
     let r = x - q * FRAC_PI_2;
     let r2 = r * r;
-    let s = r * (1.0 - r2 / 6.0 * (1.0 - r2 / 20.0 * (1.0 - r2 / 42.0 * (1.0 - r2 / 72.0 * (1.0 - r2 / 110.0 * (1.0 - r2 / 156.0))))));
-    let c = 1.0 - r2 / 2.0 * (1.0 - r2 / 12.0 * (1.0 - r2 / 30.0 * (1.0 - r2 / 56.0 * (1.0 - r2 / 90.0 * (1.0 - r2 / 132.0)))));
+    let s = r
+        * (1.0
+            - r2 / 6.0
+                * (1.0
+                    - r2 / 20.0
+                        * (1.0
+                            - r2 / 42.0
+                                * (1.0 - r2 / 72.0 * (1.0 - r2 / 110.0 * (1.0 - r2 / 156.0))))));
+    let c = 1.0
+        - r2 / 2.0
+            * (1.0
+                - r2 / 12.0
+                    * (1.0
+                        - r2 / 30.0 * (1.0 - r2 / 56.0 * (1.0 - r2 / 90.0 * (1.0 - r2 / 132.0)))));
     match (q as i64).rem_euclid(4) {
         0 => (s, c),
         1 => (c, -s),
@@ -869,7 +1060,11 @@ fn atan(x: f64) -> f64 {
     let (sign, a) = if x < 0.0 { (-1.0, -x) } else { (1.0, x) };
     let (outer, a) = if a > 1.0 { (true, 1.0 / a) } else { (false, a) };
     let root3 = 1.732_050_807_568_877_2;
-    let (base, a) = if a > 0.267_949_192_431_122_7 { (FRAC_PI_6, (a * root3 - 1.0) / (a + root3)) } else { (0.0, a) };
+    let (base, a) = if a > 0.267_949_192_431_122_7 {
+        (FRAC_PI_6, (a * root3 - 1.0) / (a + root3))
+    } else {
+        (0.0, a)
+    };
     let a2 = a * a;
     let mut term = a;
     let mut sum = 0.0;
@@ -927,9 +1122,18 @@ fn title_of(node: &Node, c: &Compiler) -> Option<String> {
 
 impl<'a> Compiler<'a> {
     /// One deeper, while `work` is done: past MAX_LEVEL, an error, whatever the stack.
-    fn deeper<T>(&mut self, at: At, work: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+    fn deeper<T>(
+        &mut self,
+        at: At,
+        work: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         if self.level >= MAX_LEVEL {
-            return Err(Error::at(at, format!("this nests more than {MAX_LEVEL} deep once its functions are written out where they are called: call them inside each other less")));
+            return Err(Error::at(
+                at,
+                format!(
+                    "this nests more than {MAX_LEVEL} deep once its functions are written out where they are called: call them inside each other less"
+                ),
+            ));
         }
         self.level += 1;
         let done = work(self);
@@ -941,7 +1145,10 @@ impl<'a> Compiler<'a> {
     fn hold(&mut self, values: usize, at: At) -> Result<(), Error> {
         self.kept += values;
         if self.kept > MAX_KEPT {
-            return Err(Error::at(at, "this script keeps more past values than Frost Script holds: shorter lengths, or fewer of them"));
+            return Err(Error::at(
+                at,
+                "this script keeps more past values than Frost Script holds: shorter lengths, or fewer of them",
+            ));
         }
         Ok(())
     }
@@ -949,36 +1156,73 @@ impl<'a> Compiler<'a> {
     fn grow(&mut self, at: At) -> Result<(), Error> {
         self.nodes += 1;
         if self.nodes > MAX_NODES {
-            return Err(Error::at(at, "this script grows too large once its functions are written out where they are called: call them less, or make them smaller"));
+            return Err(Error::at(
+                at,
+                "this script grows too large once its functions are written out where they are called: call them less, or make them smaller",
+            ));
         }
         Ok(())
     }
 
     fn input(&mut self, input: &Input, at: At, given: &[f64]) -> Result<(), Error> {
         if reserved(&input.name) || self.globals.iter().any(|(n, _)| *n == input.name) {
-            return Err(Error::at(at, format!("{} is taken: give the setting another name", input.name)));
+            return Err(Error::at(
+                at,
+                format!("{} is taken: give the setting another name", input.name),
+            ));
         }
         if self.program.inputs.len() >= MAX_INPUTS {
             return Err(Error::at(at, format!("{MAX_INPUTS} settings at most")));
         }
-        if input.label.as_ref().is_some_and(|l| l.chars().count() > MAX_TITLE) {
-            return Err(Error::at(at, format!("a setting's label is {MAX_TITLE} characters at most")));
+        if input
+            .label
+            .as_ref()
+            .is_some_and(|l| l.chars().count() > MAX_TITLE)
+        {
+            return Err(Error::at(
+                at,
+                format!("a setting's label is {MAX_TITLE} characters at most"),
+            ));
         }
-        let given = given.get(self.program.inputs.len()).copied().filter(|v| v.is_finite());
+        let given = given
+            .get(self.program.inputs.len())
+            .copied()
+            .filter(|v| v.is_finite());
         let label = input.label.clone().unwrap_or_else(|| input.name.clone());
-        let mut spec = InputSpec { name: input.name.clone(), label, kind: InputKind::Number, default: 0.0, min: None, max: None, step: 1.0, options: Vec::new(), value: 0.0 };
+        let mut spec = InputSpec {
+            name: input.name.clone(),
+            label,
+            kind: InputKind::Number,
+            default: 0.0,
+            min: None,
+            max: None,
+            step: 1.0,
+            options: Vec::new(),
+            value: 0.0,
+        };
         let bind = match &input.default {
             Given::Choice(first, options) => {
                 if options.len() < 2 || options.len() > MAX_CHOICES {
-                    return Err(Error::at(at, format!("a choice is one of 2 to {MAX_CHOICES}")));
+                    return Err(Error::at(
+                        at,
+                        format!("a choice is one of 2 to {MAX_CHOICES}"),
+                    ));
                 }
                 if options.iter().any(|o| o.chars().count() > MAX_TITLE) {
-                    return Err(Error::at(at, format!("a choice is {MAX_TITLE} characters at most")));
+                    return Err(Error::at(
+                        at,
+                        format!("a choice is {MAX_TITLE} characters at most"),
+                    ));
                 }
                 let Some(start) = options.iter().position(|o| o == first) else {
-                    return Err(Error::at(at, format!("\"{first}\" is not one of the choices it is from")));
+                    return Err(Error::at(
+                        at,
+                        format!("\"{first}\" is not one of the choices it is from"),
+                    ));
                 };
-                let pick = given.map_or(start, |v| (v.round().max(0.0) as usize).min(options.len() - 1));
+                let pick = given.map_or(start, |v| {
+                    (v.round().max(0.0) as usize).min(options.len() - 1)
+                });
                 spec.kind = InputKind::Choice;
                 spec.default = start as f64;
                 spec.value = pick as f64;
@@ -994,17 +1238,22 @@ impl<'a> Compiler<'a> {
                 };
                 let e = self.num(node, true)?;
                 let Some(default) = constant(&e).filter(|v| v.is_finite()) else {
-                    return Err(Error::at(at, "a setting starts at a number, true or false, a colour, a date, or a choice"));
+                    return Err(Error::at(
+                        at,
+                        "a setting starts at a number, true or false, a colour, a date, or a choice",
+                    ));
                 };
                 spec.kind = kind;
                 spec.default = default;
                 let value = match kind {
                     InputKind::Number => {
-                        let (min, max) = (input.min.unwrap_or(f64::MIN), input.max.unwrap_or(f64::MAX));
+                        let (min, max) =
+                            (input.min.unwrap_or(f64::MIN), input.max.unwrap_or(f64::MAX));
                         if min > max || !(min..=max).contains(&default) {
                             return Err(Error::at(at, "the default is not between min and max"));
                         }
-                        let whole = default.fract() == 0.0 && input.step.is_none_or(|s| s.fract() == 0.0);
+                        let whole =
+                            default.fract() == 0.0 && input.step.is_none_or(|s| s.fract() == 0.0);
                         spec.min = input.min;
                         spec.max = input.max;
                         spec.step = input.step.unwrap_or(if whole { 1.0 } else { 0.1 });
@@ -1012,7 +1261,10 @@ impl<'a> Compiler<'a> {
                         if whole { v.round() } else { v }
                     }
                     InputKind::Bool => flag(truth(given.unwrap_or(default))),
-                    InputKind::Colour => given.filter(|v| channels(*v).is_some()).unwrap_or(default).round(),
+                    InputKind::Colour => given
+                        .filter(|v| channels(*v).is_some())
+                        .unwrap_or(default)
+                        .round(),
                     _ => given.unwrap_or(default),
                 };
                 spec.value = value;
@@ -1032,7 +1284,10 @@ impl<'a> Compiler<'a> {
         {
             return Some(b.clone());
         }
-        self.globals.iter().find(|(n, _)| n == name).map(|(_, b)| b.clone())
+        self.globals
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, b)| b.clone())
     }
 
     /// A name bound where it is set: in the function being written out, or the script's.
@@ -1059,7 +1314,10 @@ impl<'a> Compiler<'a> {
 
     fn new_num(&mut self, at: At) -> Result<usize, Error> {
         if self.program.nums + self.program.texts >= MAX_VARS {
-            return Err(Error::at(at, format!("{MAX_VARS} variables at most, counting each call's own")));
+            return Err(Error::at(
+                at,
+                format!("{MAX_VARS} variables at most, counting each call's own"),
+            ));
         }
         self.program.nums += 1;
         Ok(self.program.nums - 1)
@@ -1067,7 +1325,10 @@ impl<'a> Compiler<'a> {
 
     fn new_text(&mut self, at: At) -> Result<usize, Error> {
         if self.program.nums + self.program.texts >= MAX_VARS {
-            return Err(Error::at(at, format!("{MAX_VARS} variables at most, counting each call's own")));
+            return Err(Error::at(
+                at,
+                format!("{MAX_VARS} variables at most, counting each call's own"),
+            ));
         }
         self.program.texts += 1;
         Ok(self.program.texts - 1)
@@ -1082,9 +1343,18 @@ impl<'a> Compiler<'a> {
                 self.put(name, Bind::Num(s));
                 Ok(s)
             }
-            Bind::Text(_) => Err(Error::at(at, format!("{name} holds a text: it cannot be set to a number"))),
-            Bind::List(_) => Err(Error::at(at, format!("{name} is a list: it cannot be set to a number"))),
-            _ => Err(Error::at(at, format!("{name} is a setting: it cannot be set here"))),
+            Bind::Text(_) => Err(Error::at(
+                at,
+                format!("{name} holds a text: it cannot be set to a number"),
+            )),
+            Bind::List(_) => Err(Error::at(
+                at,
+                format!("{name} is a list: it cannot be set to a number"),
+            )),
+            _ => Err(Error::at(
+                at,
+                format!("{name} is a setting: it cannot be set here"),
+            )),
         }
     }
 
@@ -1096,9 +1366,18 @@ impl<'a> Compiler<'a> {
                 self.put(name, Bind::Text(s));
                 Ok(s)
             }
-            Bind::Num(_) => Err(Error::at(at, format!("{name} holds a number: it cannot be set to a text"))),
-            Bind::List(_) => Err(Error::at(at, format!("{name} is a list: it cannot be set to a text"))),
-            _ => Err(Error::at(at, format!("{name} is a setting: it cannot be set here"))),
+            Bind::Num(_) => Err(Error::at(
+                at,
+                format!("{name} holds a number: it cannot be set to a text"),
+            )),
+            Bind::List(_) => Err(Error::at(
+                at,
+                format!("{name} is a list: it cannot be set to a text"),
+            )),
+            _ => Err(Error::at(
+                at,
+                format!("{name} is a setting: it cannot be set here"),
+            )),
         }
     }
 
@@ -1106,16 +1385,25 @@ impl<'a> Compiler<'a> {
     /// has none yet, as a Pine function's are); else the script's. Later where it is new.
     fn writable(&self, name: &str, at: At) -> Result<Bind, Error> {
         if reserved(name) {
-            return Err(Error::at(at, format!("{name} is built in: give the variable another name")));
+            return Err(Error::at(
+                at,
+                format!("{name} is built in: give the variable another name"),
+            ));
         }
         if self.functions.iter().any(|f| f.name == name) {
-            return Err(Error::at(at, format!("{name} is a function: a variable needs another name")));
+            return Err(Error::at(
+                at,
+                format!("{name} is a function: a variable needs another name"),
+            ));
         }
         let names = match self.frames.last() {
             Some(f) => &f.names,
             None => &self.globals,
         };
-        Ok(names.iter().find(|(n, _)| n == name).map_or(Bind::Later, |(_, b)| b.clone()))
+        Ok(names
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or(Bind::Later, |(_, b)| b.clone()))
     }
 
     // ---------------------------------------------------------------- statements
@@ -1131,17 +1419,34 @@ impl<'a> Compiler<'a> {
             self.grow(line.at)?;
             match &line.stmt {
                 Stmt::Pane(_) | Stmt::Input(_) | Stmt::Table(..) | Stmt::Fn { .. } => {}
-                Stmt::Set { name, value, keep } => out.extend(self.set(name, value, *keep, top, line.at)?),
+                Stmt::Set { name, value, keep } => {
+                    out.extend(self.set(name, value, *keep, top, line.at)?)
+                }
                 Stmt::SetMany { names, value } => {
                     let Expr::Call(f, args, named) = &value.expr else {
-                        return Err(Error::at(line.at, "a, b = f(…): several names take what a function of the script's gives back"));
+                        return Err(Error::at(
+                            line.at,
+                            "a, b = f(…): several names take what a function of the script's gives back",
+                        ));
                     };
                     let Some(index) = self.functions.iter().position(|x| x.name == *f) else {
-                        return Err(Error::at(line.at, format!("{f}(…) is not a function of this script's, giving back several values")));
+                        return Err(Error::at(
+                            line.at,
+                            format!(
+                                "{f}(…) is not a function of this script's, giving back several values"
+                            ),
+                        ));
                     };
                     let (body, rets) = self.inline(index, args, named, top, value.at)?;
                     if rets.len() != names.len() {
-                        return Err(Error::at(line.at, format!("{f}(…) gives back {} values, and {} names take them", rets.len(), names.len())));
+                        return Err(Error::at(
+                            line.at,
+                            format!(
+                                "{f}(…) gives back {} values, and {} names take them",
+                                rets.len(),
+                                names.len()
+                            ),
+                        ));
                     }
                     out.push(Run::Block(body));
                     for (name, ret) in names.iter().zip(rets) {
@@ -1166,7 +1471,13 @@ impl<'a> Compiler<'a> {
                     let otherwise = self.lines(otherwise, false)?;
                     out.push(Run::If(compiled, otherwise));
                 }
-                Stmt::For { name, from, to, by, body } => {
+                Stmt::For {
+                    name,
+                    from,
+                    to,
+                    by,
+                    body,
+                } => {
                     let slot = self.num_slot(name, line.at)?;
                     let (from, to) = (self.num(from, false)?, self.num(to, false)?);
                     let by = match by {
@@ -1176,16 +1487,32 @@ impl<'a> Compiler<'a> {
                     self.loops += 1;
                     let body = self.lines(body, false);
                     self.loops -= 1;
-                    out.push(Run::For { slot, from, to, by, body: body?, at: line.at });
+                    out.push(Run::For {
+                        slot,
+                        from,
+                        to,
+                        by,
+                        body: body?,
+                        at: line.at,
+                    });
                 }
                 Stmt::While { cond, body } => {
                     let cond = self.num(cond, false)?;
                     self.loops += 1;
                     let body = self.lines(body, false);
                     self.loops -= 1;
-                    out.push(Run::While { cond, body: body?, at: line.at });
+                    out.push(Run::While {
+                        cond,
+                        body: body?,
+                        at: line.at,
+                    });
                 }
-                Stmt::Break | Stmt::Continue if self.loops == 0 => return Err(Error::at(line.at, "break and continue go inside for or while")),
+                Stmt::Break | Stmt::Continue if self.loops == 0 => {
+                    return Err(Error::at(
+                        line.at,
+                        "break and continue go inside for or while",
+                    ));
+                }
                 Stmt::Break => out.push(Run::Break),
                 Stmt::Continue => out.push(Run::Continue),
                 Stmt::Return(values) => {
@@ -1203,8 +1530,15 @@ impl<'a> Compiler<'a> {
                     let frame_returns = self.frames.last().and_then(|f| f.returns.clone());
                     let slots = match frame_returns {
                         Some(known) => {
-                            if known.len() != rets.len() || known.iter().zip(&rets).any(|(a, b)| matches!(a, Ret::Num(..)) != matches!(b, Ret::Num(..))) {
-                                return Err(Error::at(line.at, "every return of a function gives back as many values, of the same kinds"));
+                            if known.len() != rets.len()
+                                || known.iter().zip(&rets).any(|(a, b)| {
+                                    matches!(a, Ret::Num(..)) != matches!(b, Ret::Num(..))
+                                })
+                            {
+                                return Err(Error::at(
+                                    line.at,
+                                    "every return of a function gives back as many values, of the same kinds",
+                                ));
                             }
                             known
                         }
@@ -1212,8 +1546,12 @@ impl<'a> Compiler<'a> {
                             let mut fresh = Vec::new();
                             for r in &rets {
                                 fresh.push(match r {
-                                    Ret::Num(..) => Ret::Num(self.new_num(line.at)?, Ex::Num(f64::NAN)),
-                                    Ret::Text(..) => Ret::Text(self.new_text(line.at)?, Tx::Lit(Rc::from(""))),
+                                    Ret::Num(..) => {
+                                        Ret::Num(self.new_num(line.at)?, Ex::Num(f64::NAN))
+                                    }
+                                    Ret::Text(..) => {
+                                        Ret::Text(self.new_text(line.at)?, Tx::Lit(Rc::from("")))
+                                    }
                                 });
                             }
                             if let Some(f) = self.frames.last_mut() {
@@ -1239,34 +1577,63 @@ impl<'a> Compiler<'a> {
         Ok(out)
     }
 
-    fn set(&mut self, name: &str, value: &Node, keep: bool, top: bool, at: At) -> Result<Vec<Run>, Error> {
+    fn set(
+        &mut self,
+        name: &str,
+        value: &Node,
+        keep: bool,
+        top: bool,
+        at: At,
+    ) -> Result<Vec<Run>, Error> {
         // A list: made here, or emptied again here.
         if let Expr::Call(f, args, _) = &value.expr
             && f == "list"
         {
             if !args.is_empty() {
-                return Err(Error::at(value.at, "list() starts empty: push what it holds"));
+                return Err(Error::at(
+                    value.at,
+                    "list() starts empty: push what it holds",
+                ));
             }
             return match self.writable(name, at)? {
-                Bind::List(id) => Ok(if keep { Vec::new() } else { vec![Run::ListClear(id)] }),
+                Bind::List(id) => Ok(if keep {
+                    Vec::new()
+                } else {
+                    vec![Run::ListClear(id)]
+                }),
                 Bind::Later => {
                     if self.program.lists >= MAX_LISTS {
-                        return Err(Error::at(at, format!("{MAX_LISTS} lists at most, counting each call's own")));
+                        return Err(Error::at(
+                            at,
+                            format!("{MAX_LISTS} lists at most, counting each call's own"),
+                        ));
                     }
                     self.program.lists += 1;
                     let id = self.program.lists - 1;
                     self.put(name, Bind::List(id));
-                    Ok(if keep { Vec::new() } else { vec![Run::ListClear(id)] })
+                    Ok(if keep {
+                        Vec::new()
+                    } else {
+                        vec![Run::ListClear(id)]
+                    })
                 }
-                _ => Err(Error::at(at, format!("{name} holds a value: a list needs a name of its own"))),
+                _ => Err(Error::at(
+                    at,
+                    format!("{name} holds a value: a list needs a name of its own"),
+                )),
             };
         }
         let value = self.any(value, top)?;
-        if keep && match &value {
-            Any::N(e) => has_keep(e),
-            _ => false,
-        } {
-            return Err(Error::at(at, "a state starts at a plain value, as state total = 0"));
+        if keep
+            && match &value {
+                Any::N(e) => has_keep(e),
+                _ => false,
+            }
+        {
+            return Err(Error::at(
+                at,
+                "a state starts at a plain value, as state total = 0",
+            ));
         }
         Ok(vec![match value {
             Any::N(e) => {
@@ -1289,22 +1656,42 @@ impl<'a> Compiler<'a> {
                     Run::SetText(slot, t)
                 }
             }
-            Any::L(_) => return Err(Error::at(at, "a list keeps its name: name = list() makes one")),
+            Any::L(_) => {
+                return Err(Error::at(
+                    at,
+                    "a list keeps its name: name = list() makes one",
+                ));
+            }
         }])
     }
 
     /// A line that is a call alone: drawing, a list or a shape changed, a cell set, a function of the script's.
     fn statement(&mut self, node: &Node, top: bool) -> Result<Vec<Run>, Error> {
         let Expr::Call(name, args, named) = &node.expr else {
-            return Err(Error::at(node.at, "this works out a value and keeps it nowhere: name it, as x = …"));
+            return Err(Error::at(
+                node.at,
+                "this works out a value and keeps it nowhere: name it, as x = …",
+            ));
         };
         // Anywhere, as Pine's strategy.entry is given inside an if: an order given on a bar stands for that bar.
         if let Some((_, order)) = ORDERS.iter().find(|(n, _)| *n == name.as_str()) {
-            return Ok(vec![self.order(node, name, *order, args, named, top && self.frames.is_empty())?]);
+            return Ok(vec![self.order(
+                node,
+                name,
+                *order,
+                args,
+                named,
+                top && self.frames.is_empty(),
+            )?]);
         }
         if DRAWS.contains(&name.as_str()) {
             if !top || !self.frames.is_empty() {
-                return Err(Error::at(node.at, format!("{name}(…) draws on every bar: put it at the script's top level, outside if, for, while and functions")));
+                return Err(Error::at(
+                    node.at,
+                    format!(
+                        "{name}(…) draws on every bar: put it at the script's top level, outside if, for, while and functions"
+                    ),
+                ));
             }
             return Ok(self.draw(node, name, args, named)?.into_iter().collect());
         }
@@ -1314,9 +1701,18 @@ impl<'a> Compiler<'a> {
                 [pos] if named.is_empty() => title_of(pos, self),
                 _ => None,
             };
-            let Some(words) = words else { return Err(Error::at(node.at, "table(\"top right\"): top, middle or bottom, then left, center or right")) };
+            let Some(words) = words else {
+                return Err(Error::at(
+                    node.at,
+                    "table(\"top right\"): top, middle or bottom, then left, center or right",
+                ));
+            };
             let (mut down, mut across) = (0u8, 2u8);
-            for w in words.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty()) {
+            for w in words
+                .to_ascii_lowercase()
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .filter(|w| !w.is_empty())
+            {
                 match w {
                     "top" => down = 0,
                     "middle" => down = 1,
@@ -1324,7 +1720,14 @@ impl<'a> Compiler<'a> {
                     "left" => across = 0,
                     "center" | "centre" => across = 1,
                     "right" => across = 2,
-                    _ => return Err(Error::at(node.at, format!("{w} is not a place for the table: top, middle or bottom, then left, center or right"))),
+                    _ => {
+                        return Err(Error::at(
+                            node.at,
+                            format!(
+                                "{w} is not a place for the table: top, middle or bottom, then left, center or right"
+                            ),
+                        ));
+                    }
                 }
             }
             self.program.table = (down, across);
@@ -1333,7 +1736,9 @@ impl<'a> Compiler<'a> {
         if name == "cell" {
             let spec = ["col", "row", "text", "color", "background"];
             let a = self.bind(node.at, name, &spec, args, named)?;
-            let (Some(col), Some(row)) = (a[0], a[1]) else { return Err(Error::at(node.at, shape(name, &spec))) };
+            let (Some(col), Some(row)) = (a[0], a[1]) else {
+                return Err(Error::at(node.at, shape(name, &spec)));
+            };
             let (col, row) = (self.num(col, false)?, self.num(row, false)?);
             let text = match a[2] {
                 Some(t) => self.text(t, false)?,
@@ -1352,11 +1757,21 @@ impl<'a> Compiler<'a> {
         if name.starts_with('.') || (SHAPES.contains(&name.as_str()) && !name.starts_with("get_")) {
             return Ok(vec![Run::Eval(self.num(node, top)?)]);
         }
-        Err(Error::at(node.at, format!("{name}(…) works out a value and keeps it nowhere: name it, as x = {name}(…)")))
+        Err(Error::at(
+            node.at,
+            format!("{name}(…) works out a value and keeps it nowhere: name it, as x = {name}(…)"),
+        ))
     }
 
     /// Positional, then named, into the order `spec` writes them.
-    fn bind<'n>(&self, at: At, name: &str, spec: &[&str], args: &'n [Node], named: &'n [(String, Node)]) -> Result<Vec<Option<&'n Node>>, Error> {
+    fn bind<'n>(
+        &self,
+        at: At,
+        name: &str,
+        spec: &[&str],
+        args: &'n [Node],
+        named: &'n [(String, Node)],
+    ) -> Result<Vec<Option<&'n Node>>, Error> {
         if args.len() > spec.len() {
             return Err(Error::at(at, shape(name, spec)));
         }
@@ -1368,7 +1783,10 @@ impl<'a> Compiler<'a> {
                 k => k,
             };
             let Some(i) = spec.iter().position(|s| *s == key) else {
-                return Err(Error::at(value.at, format!("{name}(…) has no {key}: {}", shape(name, spec))));
+                return Err(Error::at(
+                    value.at,
+                    format!("{name}(…) has no {key}: {}", shape(name, spec)),
+                ));
             };
             if out[i].is_some() {
                 return Err(Error::at(value.at, format!("{key} is given twice")));
@@ -1386,8 +1804,15 @@ impl<'a> Compiler<'a> {
     }
 
     /// A word of `words` where one is written, else a number: `place=below`, `style=dashed`, `place = up ? above : below`.
-    fn word(&mut self, node: Option<&Node>, words: &[(&str, f64)], otherwise: f64) -> Result<Ex, Error> {
-        let Some(node) = node else { return Ok(Ex::Num(otherwise)) };
+    fn word(
+        &mut self,
+        node: Option<&Node>,
+        words: &[(&str, f64)],
+        otherwise: f64,
+    ) -> Result<Ex, Error> {
+        let Some(node) = node else {
+            return Ok(Ex::Num(otherwise));
+        };
         match &node.expr {
             Expr::Name(w) => {
                 if let Some((_, v)) = words.iter().find(|(n, _)| n == w) {
@@ -1404,18 +1829,38 @@ impl<'a> Compiler<'a> {
             }
             Expr::Pick(c, a, b) => {
                 let c = self.num(c, false)?;
-                Ok(Ex::Pick(Box::new(c), Box::new(self.word(Some(a), words, otherwise)?), Box::new(self.word(Some(b), words, otherwise)?)))
+                Ok(Ex::Pick(
+                    Box::new(c),
+                    Box::new(self.word(Some(a), words, otherwise)?),
+                    Box::new(self.word(Some(b), words, otherwise)?),
+                ))
             }
             _ => self.num(node, false),
         }
     }
 
     /// A number the same on every bar, within a range.
-    fn fixed_num(&mut self, node: Option<&Node>, otherwise: f64, range: std::ops::RangeInclusive<f64>, what: &str) -> Result<f64, Error> {
-        let Some(node) = node else { return Ok(otherwise) };
+    fn fixed_num(
+        &mut self,
+        node: Option<&Node>,
+        otherwise: f64,
+        range: std::ops::RangeInclusive<f64>,
+        what: &str,
+    ) -> Result<f64, Error> {
+        let Some(node) = node else {
+            return Ok(otherwise);
+        };
         let e = self.num(node, true)?;
-        let (lo, hi) = (tradoor_core::format::plain(*range.start()), tradoor_core::format::plain(*range.end()));
-        constant(&e).filter(|v| range.contains(v)).ok_or_else(|| Error::at(node.at, format!("{what} is a number from {lo} to {hi}, the same on every bar")))
+        let (lo, hi) = (
+            tradoor_core::format::plain(*range.start()),
+            tradoor_core::format::plain(*range.end()),
+        );
+        constant(&e).filter(|v| range.contains(v)).ok_or_else(|| {
+            Error::at(
+                node.at,
+                format!("{what} is a number from {lo} to {hi}, the same on every bar"),
+            )
+        })
     }
 
     /// A colour the same on every bar, or none.
@@ -1429,7 +1874,13 @@ impl<'a> Compiler<'a> {
     }
 
     /// `plot(…)` and the others: what a script shows along the bars. A fill is drawn from its lines and runs nothing.
-    fn draw(&mut self, node: &Node, name: &str, args: &[Node], named: &[(String, Node)]) -> Result<Option<Run>, Error> {
+    fn draw(
+        &mut self,
+        node: &Node,
+        name: &str,
+        args: &[Node],
+        named: &[(String, Node)],
+    ) -> Result<Option<Run>, Error> {
         match name {
             "plot" | "histogram" | "hline" => {
                 let spec: &[&str] = match name {
@@ -1438,26 +1889,36 @@ impl<'a> Compiler<'a> {
                     _ => &["value", "title", "color", "width", "style"],
                 };
                 let a = self.bind(node.at, name, spec, args, named)?;
-                let Some(value_node) = a[0] else { return Err(Error::at(node.at, shape(name, spec))) };
+                let Some(value_node) = a[0] else {
+                    return Err(Error::at(node.at, shape(name, spec)));
+                };
                 if self.program.plots.len() >= MAX_PLOTS {
                     return Err(Error::at(node.at, format!("{MAX_PLOTS} lines at most")));
                 }
                 let title = match a[1] {
                     None => format!("Line {}", self.program.plots.len() + 1),
-                    Some(t) => title_of(t, self).ok_or_else(|| Error::at(t.at, "a title goes in quotes, as \"RSI\""))?,
+                    Some(t) => title_of(t, self)
+                        .ok_or_else(|| Error::at(t.at, "a title goes in quotes, as \"RSI\""))?,
                 };
                 if title.chars().count() > MAX_TITLE {
-                    return Err(Error::at(node.at, format!("a title is {MAX_TITLE} characters at most")));
+                    return Err(Error::at(
+                        node.at,
+                        format!("a title is {MAX_TITLE} characters at most"),
+                    ));
                 }
                 if self.program.plots.iter().any(|p| p.title == title) {
-                    return Err(Error::at(node.at, format!("two lines are called \"{title}\": give each its own title")));
+                    return Err(Error::at(
+                        node.at,
+                        format!("two lines are called \"{title}\": give each its own title"),
+                    ));
                 }
                 let (width_at, style_at, offset_at) = match name {
                     "plot" => (Some(3), Some(4), Some(5)),
                     "histogram" => (None, None, Some(3)),
                     _ => (Some(3), Some(4), None),
                 };
-                let width = self.fixed_num(width_at.and_then(|i| a[i]), 1.5, 0.5..=10.0, "a width")? as f32;
+                let width =
+                    self.fixed_num(width_at.and_then(|i| a[i]), 1.5, 0.5..=10.0, "a width")? as f32;
                 let style_default = if name == "hline" { 1.0 } else { 0.0 };
                 let style = match style_at.and_then(|i| a[i]) {
                     None => style_default,
@@ -1466,7 +1927,14 @@ impl<'a> Compiler<'a> {
                         constant(&e).ok_or_else(|| Error::at(n.at, "a style is line, steps, dots, dashed or dotted, the same on every bar"))?
                     }
                 };
-                let offset = self.fixed_num(offset_at.and_then(|i| a[i]), 0.0, -500.0..=500.0, "an offset")?.round() as i32;
+                let offset = self
+                    .fixed_num(
+                        offset_at.and_then(|i| a[i]),
+                        0.0,
+                        -500.0..=500.0,
+                        "an offset",
+                    )?
+                    .round() as i32;
                 let kind = match name {
                     "plot" => PlotKind::Line,
                     "histogram" => PlotKind::Histogram,
@@ -1484,7 +1952,9 @@ impl<'a> Compiler<'a> {
                 };
                 // A line named no colour takes the next of the chart's.
                 let color = match (color, &per_bar, kind) {
-                    (None, None, PlotKind::Line) => Some(COLOURS[[5, 3, 8, 6, 2, 0, 4, 9][self.program.plots.len() % 8]].1),
+                    (None, None, PlotKind::Line) => {
+                        Some(COLOURS[[5, 3, 8, 6, 2, 0, 4, 9][self.program.plots.len() % 8]].1)
+                    }
                     (None, None, PlotKind::Level) => Some(COLOURS[11].1),
                     (c, ..) => c,
                 };
@@ -1495,12 +1965,37 @@ impl<'a> Compiler<'a> {
                     4 => PlotStyle::Dots,
                     _ => PlotStyle::Line,
                 };
-                self.program.plots.push(PlotSpec { title, kind, style, color, width, offset, per_bar: per_bar.is_some() });
-                Ok(Some(Run::Plot(self.program.plots.len() - 1, value, per_bar)))
+                self.program.plots.push(PlotSpec {
+                    title,
+                    kind,
+                    style,
+                    color,
+                    width,
+                    offset,
+                    per_bar: per_bar.is_some(),
+                });
+                Ok(Some(Run::Plot(
+                    self.program.plots.len() - 1,
+                    value,
+                    per_bar,
+                )))
             }
             "candles" | "ohlc" => {
                 let ohlc = name == "ohlc";
-                let spec: &[&str] = if ohlc { &["open", "high", "low", "close", "title", "color"] } else { &["open", "high", "low", "close", "title", "color", "wickcolor", "bordercolor"] };
+                let spec: &[&str] = if ohlc {
+                    &["open", "high", "low", "close", "title", "color"]
+                } else {
+                    &[
+                        "open",
+                        "high",
+                        "low",
+                        "close",
+                        "title",
+                        "color",
+                        "wickcolor",
+                        "bordercolor",
+                    ]
+                };
                 let a = self.bind(node.at, name, spec, args, named)?;
                 let (Some(o), Some(h), Some(l), Some(c)) = (a[0], a[1], a[2], a[3]) else {
                     return Err(Error::at(node.at, shape(name, spec)));
@@ -1510,36 +2005,62 @@ impl<'a> Compiler<'a> {
                 }
                 let title = match a[4] {
                     None => (if ohlc { "Bars" } else { "Candles" }).to_string(),
-                    Some(t) => title_of(t, self).ok_or_else(|| Error::at(t.at, "a title goes in quotes, as \"Candles\""))?,
+                    Some(t) => title_of(t, self)
+                        .ok_or_else(|| Error::at(t.at, "a title goes in quotes, as \"Candles\""))?,
                 };
                 if title.chars().count() > MAX_TITLE {
-                    return Err(Error::at(node.at, format!("a title is {MAX_TITLE} characters at most")));
+                    return Err(Error::at(
+                        node.at,
+                        format!("a title is {MAX_TITLE} characters at most"),
+                    ));
                 }
-                let values = Box::new([self.num(o, true)?, self.num(h, true)?, self.num(l, true)?, self.num(c, true)?]);
+                let values = Box::new([
+                    self.num(o, true)?,
+                    self.num(h, true)?,
+                    self.num(l, true)?,
+                    self.num(c, true)?,
+                ]);
                 let mut paint = [None, None, None];
                 for (k, p) in paint.iter_mut().enumerate() {
                     *p = self.fixed_colour(a.get(5 + k).copied().flatten())?;
                 }
-                self.program.candles = Some(CandleSpec { title, ohlc, given: paint.each_ref().map(Option::is_some) });
+                self.program.candles = Some(CandleSpec {
+                    title,
+                    ohlc,
+                    given: paint.each_ref().map(Option::is_some),
+                });
                 Ok(Some(Run::Candles(values, Box::new(paint))))
             }
             "fill" => {
                 let spec = ["upper", "lower", "color"];
                 let a = self.bind(node.at, name, &spec, args, named)?;
-                let titles = (a[0].and_then(|n| title_of(n, self)), a[1].and_then(|n| title_of(n, self)));
+                let titles = (
+                    a[0].and_then(|n| title_of(n, self)),
+                    a[1].and_then(|n| title_of(n, self)),
+                );
                 let (Some(top), Some(bottom)) = titles else {
-                    return Err(Error::at(node.at, "fill(\"Upper\", \"Lower\", color): the titles of two lines above it"));
+                    return Err(Error::at(
+                        node.at,
+                        "fill(\"Upper\", \"Lower\", color): the titles of two lines above it",
+                    ));
                 };
                 let find = |t: &str| self.program.plots.iter().position(|p| p.title == t);
                 let (Some(ia), Some(ib)) = (find(&top), find(&bottom)) else {
-                    return Err(Error::at(node.at, "fill names two lines drawn above it, by their titles"));
+                    return Err(Error::at(
+                        node.at,
+                        "fill names two lines drawn above it, by their titles",
+                    ));
                 };
                 if self.program.fills.len() >= MAX_FILLS {
                     return Err(Error::at(node.at, format!("{MAX_FILLS} fills at most")));
                 }
                 let colour = match self.fixed_colour(a[2])? {
                     None => self.program.plots[ia].color.unwrap_or(COLOURS[5].1),
-                    Some(e) => Self::colour_of(&e).ok_or_else(|| Error::at(node.at, "a fill's colour is the same on every bar"))?.unwrap_or(0),
+                    Some(e) => Self::colour_of(&e)
+                        .ok_or_else(|| {
+                            Error::at(node.at, "a fill's colour is the same on every bar")
+                        })?
+                        .unwrap_or(0),
                 };
                 self.program.fills.push((ia, ib, colour));
                 Ok(None)
@@ -1547,10 +2068,27 @@ impl<'a> Compiler<'a> {
             // An alert draws a mark of its own, amber above the bar, and is told where it holds.
             "mark" | "alert" => {
                 let alert = name == "alert";
-                let spec = if alert { ["condition", "text", "", ""] } else { ["condition", "text", "place", "color"] };
-                let a = self.bind(node.at, name, &spec[..if alert { 2 } else { 4 }], args, named)?;
+                let spec = if alert {
+                    ["condition", "text", "", ""]
+                } else {
+                    ["condition", "text", "place", "color"]
+                };
+                let a = self.bind(
+                    node.at,
+                    name,
+                    &spec[..if alert { 2 } else { 4 }],
+                    args,
+                    named,
+                )?;
                 let Some(cond) = a[0] else {
-                    return Err(Error::at(node.at, if alert { "alert(condition, \"Text\"): told on a closed bar where the condition holds" } else { "mark(condition, \"Text\", above or below, color)" }));
+                    return Err(Error::at(
+                        node.at,
+                        if alert {
+                            "alert(condition, \"Text\"): told on a closed bar where the condition holds"
+                        } else {
+                            "mark(condition, \"Text\", above or below, color)"
+                        },
+                    ));
                 };
                 // Plain texts: a format's code weighs in the wasm.
                 const _: () = assert!(crate::MAX_ALERTS == 8 && MAX_MARKS == 16);
@@ -1566,13 +2104,27 @@ impl<'a> Compiler<'a> {
                         None => Tx::Lit(Rc::from("")),
                     };
                     let cond = self.num(cond, true)?;
-                    self.program.marks.push(MarkSpec { text: String::new(), above: true, color: ALERT_COLOUR });
+                    self.program.marks.push(MarkSpec {
+                        text: String::new(),
+                        above: true,
+                        color: ALERT_COLOUR,
+                    });
                     self.program.alerts.push(self.program.marks.len() - 1);
-                    return Ok(Some(Run::Alert(self.program.alerts.len() - 1, self.program.marks.len() - 1, cond, text)));
+                    return Ok(Some(Run::Alert(
+                        self.program.alerts.len() - 1,
+                        self.program.marks.len() - 1,
+                        cond,
+                        text,
+                    )));
                 }
                 let text = match a[1] {
                     None => String::new(),
-                    Some(t) => title_of(t, self).ok_or_else(|| Error::at(t.at, "a mark's text goes in quotes; for a text that changes, draw a label"))?,
+                    Some(t) => title_of(t, self).ok_or_else(|| {
+                        Error::at(
+                            t.at,
+                            "a mark's text goes in quotes; for a text that changes, draw a label",
+                        )
+                    })?,
                 };
                 if text.chars().count() > 12 {
                     return Err(Error::at(node.at, "a mark's text is 12 characters at most"));
@@ -1587,17 +2139,30 @@ impl<'a> Compiler<'a> {
                 };
                 let colour = match self.fixed_colour(a.get(3).copied().flatten())? {
                     None => COLOURS[if above { 2 } else { 0 }].1,
-                    Some(e) => Self::colour_of(&e).ok_or_else(|| Error::at(node.at, "a mark's colour is the same on every bar"))?.unwrap_or(0),
+                    Some(e) => Self::colour_of(&e)
+                        .ok_or_else(|| {
+                            Error::at(node.at, "a mark's colour is the same on every bar")
+                        })?
+                        .unwrap_or(0),
                 };
                 let cond = self.num(cond, true)?;
-                self.program.marks.push(MarkSpec { text, above, color: colour });
+                self.program.marks.push(MarkSpec {
+                    text,
+                    above,
+                    color: colour,
+                });
                 Ok(Some(Run::Mark(self.program.marks.len() - 1, cond)))
             }
             "background" => {
                 let a = self.bind(node.at, name, &["color"], args, named)?;
-                let Some(c) = a[0] else { return Err(Error::at(node.at, "background(color)")) };
+                let Some(c) = a[0] else {
+                    return Err(Error::at(node.at, "background(color)"));
+                };
                 if self.program.backgrounds >= crate::MAX_BACKGROUNDS {
-                    return Err(Error::at(node.at, format!("{MAX_BACKGROUNDS} backgrounds at most")));
+                    return Err(Error::at(
+                        node.at,
+                        format!("{MAX_BACKGROUNDS} backgrounds at most"),
+                    ));
                 }
                 let c = self.num(c, true)?;
                 self.program.backgrounds += 1;
@@ -1605,11 +2170,21 @@ impl<'a> Compiler<'a> {
                 Ok(Some(Run::Background(self.program.backgrounds - 1, c)))
             }
             "title" => {
-                let [t] = args else { return Err(Error::at(node.at, "title(text)")) };
+                let [t] = args else {
+                    return Err(Error::at(node.at, "title(text)"));
+                };
                 // Worked out once: a text of words and settings, never one that changes bar to bar.
-                let Tx::Lit(text) = self.text(t, true)? else { return Err(Error::at(t.at, "a title is written from texts and settings alone, the same on every bar")) };
+                let Tx::Lit(text) = self.text(t, true)? else {
+                    return Err(Error::at(
+                        t.at,
+                        "a title is written from texts and settings alone, the same on every bar",
+                    ));
+                };
                 if text.chars().count() > 2 * MAX_TITLE {
-                    return Err(Error::at(t.at, format!("a title is {} characters at most", 2 * MAX_TITLE)));
+                    return Err(Error::at(
+                        t.at,
+                        format!("a title is {} characters at most", 2 * MAX_TITLE),
+                    ));
                 }
                 if self.program.title.replace(text.to_string()).is_some() {
                     return Err(Error::at(node.at, "title(…) once a script"));
@@ -1618,14 +2193,26 @@ impl<'a> Compiler<'a> {
             }
             "overlay" => {
                 let a = self.bind(node.at, name, &["height", "gap"], args, named)?;
-                let Some(h) = a[0] else { return Err(Error::at(node.at, "overlay(height, gap)")) };
+                let Some(h) = a[0] else {
+                    return Err(Error::at(node.at, "overlay(height, gap)"));
+                };
                 // na: a pane of its own as ever, so a setting can choose.
                 let e = self.num(h, true)?;
                 if constant(&e).is_some_and(f64::is_nan) {
                     return Ok(None);
                 }
-                let height = self.fixed_num(Some(h), 0.0, 10.0..=80.0, "an overlay's height, in percent of the candle pane,")?;
-                let gap = self.fixed_num(a[1], 5.0, 0.0..=50.0, "the gap above an overlay, in percent of the candle pane,")?;
+                let height = self.fixed_num(
+                    Some(h),
+                    0.0,
+                    10.0..=80.0,
+                    "an overlay's height, in percent of the candle pane,",
+                )?;
+                let gap = self.fixed_num(
+                    a[1],
+                    5.0,
+                    0.0..=50.0,
+                    "the gap above an overlay, in percent of the candle pane,",
+                )?;
                 if self.program.overlay.replace((height, gap)).is_some() {
                     return Err(Error::at(node.at, "overlay(…) once a script"));
                 }
@@ -1634,7 +2221,9 @@ impl<'a> Compiler<'a> {
             }
             _ => {
                 let a = self.bind(node.at, name, &["color"], args, named)?;
-                let Some(c) = a[0] else { return Err(Error::at(node.at, "barcolor(color)")) };
+                let Some(c) = a[0] else {
+                    return Err(Error::at(node.at, "barcolor(color)"));
+                };
                 if self.program.bar_colors {
                     return Err(Error::at(node.at, "barcolor(…) once a script"));
                 }
@@ -1648,14 +2237,24 @@ impl<'a> Compiler<'a> {
 
     /// `long(condition, limit)`, `short(…)`, `exit(condition)`, `stop(price)`, `target(price)`, as often as wanted:
     /// an entry or exit given true anywhere on a bar is given, and a stop or target is the last one given.
-    fn order(&mut self, node: &Node, name: &str, order: Order, args: &[Node], named: &[(String, Node)], top: bool) -> Result<Run, Error> {
+    fn order(
+        &mut self,
+        node: &Node,
+        name: &str,
+        order: Order,
+        args: &[Node],
+        named: &[(String, Node)],
+        top: bool,
+    ) -> Result<Run, Error> {
         let spec: &[&str] = match order {
             Order::Long | Order::Short => &["condition", "limit"],
             Order::Exit => &["condition"],
             Order::Stop | Order::Target => &["price"],
         };
         let a = self.bind(node.at, name, spec, args, named)?;
-        let Some(first) = a[0] else { return Err(Error::at(node.at, shape(name, spec))) };
+        let Some(first) = a[0] else {
+            return Err(Error::at(node.at, shape(name, spec)));
+        };
         let value = self.num(first, top)?;
         let limit = match a.get(1).copied().flatten() {
             Some(n) => Some(self.num(n, top)?),
@@ -1671,20 +2270,38 @@ impl<'a> Compiler<'a> {
 
     /// The function written out here: its arguments bound to its parameters, its lines compiled
     /// afresh with names of their own, and the slots it gives back in.
-    fn inline(&mut self, index: usize, args: &[Node], named: &[(String, Node)], top: bool, at: At) -> Result<(Vec<Run>, Vec<Ret>), Error> {
+    fn inline(
+        &mut self,
+        index: usize,
+        args: &[Node],
+        named: &[(String, Node)],
+        top: bool,
+        at: At,
+    ) -> Result<(Vec<Run>, Vec<Ret>), Error> {
         let (name, params, body) = {
             let f = &self.functions[index];
             (f.name.clone(), f.params, f.body)
         };
         if self.calling.contains(&name) {
-            return Err(Error::at(at, format!("{name}(…) calls itself: a function may call others, but not itself")));
+            return Err(Error::at(
+                at,
+                format!("{name}(…) calls itself: a function may call others, but not itself"),
+            ));
         }
         let spec: Vec<&str> = params.iter().map(String::as_str).collect();
         let given = self.bind(at, &name, &spec, args, named)?;
-        let mut frame = Frame { names: Vec::new(), returns: None };
+        let mut frame = Frame {
+            names: Vec::new(),
+            returns: None,
+        };
         let mut start = Vec::new();
         for (param, node) in params.iter().zip(given) {
-            let Some(node) = node else { return Err(Error::at(at, format!("{} is not given", shape(&name, &spec)))) };
+            let Some(node) = node else {
+                return Err(Error::at(
+                    at,
+                    format!("{} is not given", shape(&name, &spec)),
+                ));
+            };
             let bind = match self.any(node, top)? {
                 Any::N(e) => match constant(&e) {
                     Some(v) => Bind::Const(v),
@@ -1724,7 +2341,10 @@ impl<'a> Compiler<'a> {
         match self.any(node, top)? {
             Any::N(e) => Ok(e),
             Any::T(_) => Err(Error::at(node.at, "this is a text, where a number goes")),
-            Any::L(_) => Err(Error::at(node.at, "this is a list, where a number goes: list.get(i) reads one of its values")),
+            Any::L(_) => Err(Error::at(
+                node.at,
+                "this is a list, where a number goes: list.get(i) reads one of its values",
+            )),
         }
     }
 
@@ -1752,9 +2372,24 @@ impl<'a> Compiler<'a> {
                 let target = match self.lookup(w) {
                     Some(Bind::Num(s)) => Target::Slot(s),
                     Some(Bind::Later) => Target::Slot(self.read_later(w, node.at)?),
-                    Some(Bind::Const(_)) => return Err(Error::at(node.at, format!("{w} is a setting, the same on every bar: it has no [n]"))),
-                    Some(Bind::Text(_) | Bind::ConstText(_)) => return Err(Error::at(node.at, format!("{w} is a text: only numbers are kept bar to bar for [n]"))),
-                    Some(Bind::List(_)) => return Err(Error::at(node.at, format!("{w} is a list: {w}.get(i) reads one of its values"))),
+                    Some(Bind::Const(_)) => {
+                        return Err(Error::at(
+                            node.at,
+                            format!("{w} is a setting, the same on every bar: it has no [n]"),
+                        ));
+                    }
+                    Some(Bind::Text(_) | Bind::ConstText(_)) => {
+                        return Err(Error::at(
+                            node.at,
+                            format!("{w} is a text: only numbers are kept bar to bar for [n]"),
+                        ));
+                    }
+                    Some(Bind::List(_)) => {
+                        return Err(Error::at(
+                            node.at,
+                            format!("{w} is a list: {w}.get(i) reads one of its values"),
+                        ));
+                    }
                     None => match SERIES.iter().find(|(n, _)| n == w) {
                         Some((_, s)) => Target::Bar(*s),
                         None => return Err(Error::at(node.at, format!("{w} is not known here"))),
@@ -1766,7 +2401,9 @@ impl<'a> Compiler<'a> {
                 let back = self.num(back, top)?;
                 if let Target::Slot(s) = target {
                     // As far back as it is ever read: a fixed n keeps n bars, one worked out on each bar keeps them all.
-                    let deep = constant(&back).filter(|v| v.is_finite() && *v >= 0.0).map_or(MAX_LOOKBACK, |v| (v.round() as usize).min(MAX_LOOKBACK));
+                    let deep = constant(&back)
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                        .map_or(MAX_LOOKBACK, |v| (v.round() as usize).min(MAX_LOOKBACK));
                     let had = self.program.remembered[s];
                     if deep > had {
                         self.hold(deep - had, node.at)?;
@@ -1781,13 +2418,31 @@ impl<'a> Compiler<'a> {
                 let (a, b) = (self.any(a, top)?, self.any(b, top)?);
                 match (op, a, b) {
                     (Op::Add, Any::T(x), Any::T(y)) => Any::T(join(x, y)),
-                    (Op::Add, Any::T(x), Any::N(y)) => Any::T(join(x, Tx::Num(Box::new(y), Fmt::Plain))),
-                    (Op::Add, Any::N(x), Any::T(y)) => Any::T(join(Tx::Num(Box::new(x), Fmt::Plain), y)),
-                    (Op::Eq | Op::Ne, Any::T(Tx::Lit(x)), Any::T(Tx::Lit(y))) => Any::N(Ex::Num(f64::from(u8::from((x == y) == (*op == Op::Eq))))),
-                    (Op::Eq | Op::Ne, Any::T(x), Any::T(y)) => Any::N(Ex::TextEq(*op == Op::Eq, Box::new(x), Box::new(y))),
+                    (Op::Add, Any::T(x), Any::N(y)) => {
+                        Any::T(join(x, Tx::Num(Box::new(y), Fmt::Plain)))
+                    }
+                    (Op::Add, Any::N(x), Any::T(y)) => {
+                        Any::T(join(Tx::Num(Box::new(x), Fmt::Plain), y))
+                    }
+                    (Op::Eq | Op::Ne, Any::T(Tx::Lit(x)), Any::T(Tx::Lit(y))) => {
+                        Any::N(Ex::Num(f64::from(u8::from((x == y) == (*op == Op::Eq)))))
+                    }
+                    (Op::Eq | Op::Ne, Any::T(x), Any::T(y)) => {
+                        Any::N(Ex::TextEq(*op == Op::Eq, Box::new(x), Box::new(y)))
+                    }
                     (_, Any::N(x), Any::N(y)) => Any::N(Ex::Bin(*op, Box::new(x), Box::new(y))),
-                    (_, Any::L(_), _) | (_, _, Any::L(_)) => return Err(Error::at(node.at, "a list is not worked out with: read its values with get(i), sum() or avg()")),
-                    _ => return Err(Error::at(node.at, "texts join with +, and compare with == and !=: str(x) writes a number as one")),
+                    (_, Any::L(_), _) | (_, _, Any::L(_)) => {
+                        return Err(Error::at(
+                            node.at,
+                            "a list is not worked out with: read its values with get(i), sum() or avg()",
+                        ));
+                    }
+                    _ => {
+                        return Err(Error::at(
+                            node.at,
+                            "texts join with +, and compare with == and !=: str(x) writes a number as one",
+                        ));
+                    }
                 }
             }
             Expr::Pick(c, a, b) => {
@@ -1805,9 +2460,22 @@ impl<'a> Compiler<'a> {
                         Some(v) => Any::T(if truth(v) { x } else { y }),
                         None => Any::T(Tx::Pick(Box::new(c), Box::new(x), Box::new(y))),
                     },
-                    (Any::T(x), Any::N(_)) if is_na(b) => Any::T(Tx::Pick(Box::new(c), Box::new(x), Box::new(Tx::Lit(Rc::from(""))))),
-                    (Any::N(_), Any::T(y)) if is_na(a) => Any::T(Tx::Pick(Box::new(c), Box::new(Tx::Lit(Rc::from(""))), Box::new(y))),
-                    _ => return Err(Error::at(node.at, "both sides of c ? a : b are numbers, or both are texts")),
+                    (Any::T(x), Any::N(_)) if is_na(b) => Any::T(Tx::Pick(
+                        Box::new(c),
+                        Box::new(x),
+                        Box::new(Tx::Lit(Rc::from(""))),
+                    )),
+                    (Any::N(_), Any::T(y)) if is_na(a) => Any::T(Tx::Pick(
+                        Box::new(c),
+                        Box::new(Tx::Lit(Rc::from(""))),
+                        Box::new(y),
+                    )),
+                    _ => {
+                        return Err(Error::at(
+                            node.at,
+                            "both sides of c ? a : b are numbers, or both are texts",
+                        ));
+                    }
                 }
             }
             Expr::Call(name, args, named) => self.call(node, name, args, named, top)?,
@@ -1841,39 +2509,74 @@ impl<'a> Compiler<'a> {
             return Ok(Any::N(Ex::Num(*v)));
         }
         // A label's place or size, kept in a variable as a script names it: place = up ? above : below.
-        if let Some((_, v)) = PLACES.iter().chain(SIZES.iter()).chain(EXTENDS.iter().filter(|(n, _)| *n == "both" || *n == "none")).find(|(n, _)| *n == w) {
+        if let Some((_, v)) = PLACES
+            .iter()
+            .chain(SIZES.iter())
+            .chain(EXTENDS.iter().filter(|(n, _)| *n == "both" || *n == "none"))
+            .find(|(n, _)| *n == w)
+        {
             return Ok(Any::N(Ex::Num(*v)));
         }
-        if MATH.iter().any(|(n, ..)| *n == w) || KEEPS.iter().any(|(n, ..)| *n == w) || self.functions.iter().any(|f| f.name == w) || SHAPES.contains(&w) {
+        if MATH.iter().any(|(n, ..)| *n == w)
+            || KEEPS.iter().any(|(n, ..)| *n == w)
+            || self.functions.iter().any(|f| f.name == w)
+            || SHAPES.contains(&w)
+        {
             return Err(Error::at(at, format!("{w} is a function: {w}(…)")));
         }
         Err(Error::at(at, format!("{w} is not known here")))
     }
 
-    fn call(&mut self, node: &Node, name: &str, args: &[Node], named: &[(String, Node)], top: bool) -> Result<Any, Error> {
+    fn call(
+        &mut self,
+        node: &Node,
+        name: &str,
+        args: &[Node],
+        named: &[(String, Node)],
+        top: bool,
+    ) -> Result<Any, Error> {
         if let Some(index) = self.functions.iter().position(|f| f.name == name) {
             let (body, rets) = self.inline(index, args, named, top, node.at)?;
             return match rets.as_slice() {
                 [Ret::Num(s, _)] => Ok(Any::N(Ex::Call(Box::new((body, *s))))),
                 [Ret::Text(s, _)] => Ok(Any::T(Tx::Call(Box::new((body, *s))))),
-                [] => Err(Error::at(node.at, format!("{name}(…) gives back nothing: call it on a line of its own"))),
-                _ => Err(Error::at(node.at, format!("{name}(…) gives back {} values: a, b = {name}(…) takes them", rets.len()))),
+                [] => Err(Error::at(
+                    node.at,
+                    format!("{name}(…) gives back nothing: call it on a line of its own"),
+                )),
+                _ => Err(Error::at(
+                    node.at,
+                    format!(
+                        "{name}(…) gives back {} values: a, b = {name}(…) takes them",
+                        rets.len()
+                    ),
+                )),
             };
         }
         if !named.is_empty() && !SHAPES.contains(&name) {
-            return Err(Error::at(named[0].1.at, format!("{name}(…) is given its values in order, not by name")));
+            return Err(Error::at(
+                named[0].1.at,
+                format!("{name}(…) is given its values in order, not by name"),
+            ));
         }
         if let Some(method) = name.strip_prefix('.') {
             return self.list_op(node, method, args);
         }
         match name {
-            "list" => return Err(Error::at(node.at, "a list is made on a line of its own: name = list()")),
+            "list" => {
+                return Err(Error::at(
+                    node.at,
+                    "a list is made on a line of its own: name = list()",
+                ));
+            }
             "str" => {
                 return match args {
                     [x] => Ok(Any::T(match self.any(x, top)? {
                         Any::T(t) => t,
                         Any::N(e) => Tx::Num(Box::new(e), Fmt::Plain),
-                        Any::L(_) => return Err(Error::at(x.at, "str(…) writes a number as a text")),
+                        Any::L(_) => {
+                            return Err(Error::at(x.at, "str(…) writes a number as a text"));
+                        }
                     })),
                     [x, d] => {
                         let (x, d) = (self.num(x, top)?, self.num(d, top)?);
@@ -1883,23 +2586,36 @@ impl<'a> Compiler<'a> {
                 };
             }
             "duration" => {
-                let [x] = args else { return Err(Error::at(node.at, "duration(milliseconds)")) };
+                let [x] = args else {
+                    return Err(Error::at(node.at, "duration(milliseconds)"));
+                };
                 let x = self.num(x, top)?;
                 return Ok(Any::T(Tx::Num(Box::new(x), Fmt::Duration)));
             }
             _ if (1..=2).contains(&args.len()) && FIELDS.iter().any(|(n, _)| *n == name) => {
-                let field = FIELDS.iter().find(|(n, _)| *n == name).map(|(_, f)| *f).unwrap_or(Field::Close);
+                let field = FIELDS
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, f)| *f)
+                    .unwrap_or(Field::Close);
                 let back = match args.get(1) {
                     Some(b) => self.num(b, top)?,
                     None => Ex::Num(0.0),
                 };
                 return match self.any(&args[0], top)? {
                     Any::T(market) => Ok(Any::N(Ex::Of(field, Box::new(market), Box::new(back)))),
-                    _ => Err(Error::at(args[0].at, format!("{name}(market) reads another market, named as \"bybit-perp\"; {name}(\"1D\", back) a higher timeframe of this one"))),
+                    _ => Err(Error::at(
+                        args[0].at,
+                        format!(
+                            "{name}(market) reads another market, named as \"bybit-perp\"; {name}(\"1D\", back) a higher timeframe of this one"
+                        ),
+                    )),
                 };
             }
             "barat" => {
-                let [t] = args else { return Err(Error::at(node.at, "barat(time)")) };
+                let [t] = args else {
+                    return Err(Error::at(node.at, "barat(time)"));
+                };
                 return Ok(Any::N(Ex::BarAt(Box::new(self.num(t, top)?))));
             }
             _ => {}
@@ -1909,25 +2625,54 @@ impl<'a> Compiler<'a> {
         }
         if let Some((_, f, least, most)) = MATH.iter().find(|(n, ..)| *n == name) {
             if args.len() < *least || args.len() > *most {
-                let takes = if least == most { format!("{least}") } else { format!("{least} to {most}") };
-                return Err(Error::at(node.at, format!("{name}(…) takes {takes} values")));
+                let takes = if least == most {
+                    format!("{least}")
+                } else {
+                    format!("{least} to {most}")
+                };
+                return Err(Error::at(
+                    node.at,
+                    format!("{name}(…) takes {takes} values"),
+                ));
             }
-            let args = args.iter().map(|a| self.num(a, top)).collect::<Result<Vec<_>, _>>()?;
+            let args = args
+                .iter()
+                .map(|a| self.num(a, top))
+                .collect::<Result<Vec<_>, _>>()?;
             return Ok(Any::N(Ex::Math(*f, args)));
         }
         if let Some((_, series, lengths)) = KEEPS.iter().find(|(n, ..)| *n == name) {
             if !top {
-                return Err(Error::at(node.at, format!("{name}(…) remembers past bars and so runs on every bar: call it outside if, for and while (work it out above, use it inside)")));
+                return Err(Error::at(
+                    node.at,
+                    format!(
+                        "{name}(…) remembers past bars and so runs on every bar: call it outside if, for and while (work it out above, use it inside)"
+                    ),
+                ));
             }
             return self.keep(node, name, args, *series, *lengths, top);
         }
         if DRAWS.contains(&name) || name == "cell" {
-            return Err(Error::at(node.at, format!("{name}(…) draws, and gives no value: a line of its own")));
+            return Err(Error::at(
+                node.at,
+                format!("{name}(…) draws, and gives no value: a line of its own"),
+            ));
         }
-        Err(Error::at(node.at, format!("{name}(…) is not a function here")))
+        Err(Error::at(
+            node.at,
+            format!("{name}(…) is not a function here"),
+        ))
     }
 
-    fn keep(&mut self, node: &Node, name: &str, args: &[Node], series: usize, lengths: usize, top: bool) -> Result<Any, Error> {
+    fn keep(
+        &mut self,
+        node: &Node,
+        name: &str,
+        args: &[Node],
+        series: usize,
+        lengths: usize,
+        top: bool,
+    ) -> Result<Any, Error> {
         // Pine's short forms: highest(length) reads the highs, pivothigh(left, right) too; change(x) is change(x, 1).
         let implicit = match (name, args.len()) {
             ("highest" | "highestbars", 1) | ("pivothigh", 2) => Some(Series::High),
@@ -1957,12 +2702,26 @@ impl<'a> Compiler<'a> {
                     };
                     self.hold(1, node.at)?;
                     self.program.sites.push(Keep::CvdOf);
-                    return Ok(Any::N(Ex::Keep(self.program.sites.len() - 1, vec![reset, Ex::Of(Field::Delta, Box::new(market), Box::new(Ex::Num(0.0)))])));
+                    return Ok(Any::N(Ex::Keep(
+                        self.program.sites.len() - 1,
+                        vec![
+                            reset,
+                            Ex::Of(Field::Delta, Box::new(market), Box::new(Ex::Num(0.0))),
+                        ],
+                    )));
                 }
-                _ => return Err(Error::at(node.at, "cvd(), cvd(condition), cvd(market) or cvd(market, condition)")),
+                _ => {
+                    return Err(Error::at(
+                        node.at,
+                        "cvd(), cvd(condition), cvd(market) or cvd(market, condition)",
+                    ));
+                }
             }
         } else if args.len() == series + lengths {
-            let values = args[..series].iter().map(|a| self.num(a, top)).collect::<Result<Vec<_>, _>>()?;
+            let values = args[..series]
+                .iter()
+                .map(|a| self.num(a, top))
+                .collect::<Result<Vec<_>, _>>()?;
             (values, args[series..].iter().collect())
         } else {
             let names: Vec<&str> = match series {
@@ -1976,14 +2735,25 @@ impl<'a> Compiler<'a> {
                 (_, 1) => &["length"],
                 _ => &[],
             };
-            return Err(Error::at(node.at, shape(name, &[names.as_slice(), tail].concat())));
+            return Err(Error::at(
+                node.at,
+                shape(name, &[names.as_slice(), tail].concat()),
+            ));
         };
         let mut fixed = Vec::new();
         for a in lens {
             let e = self.num(a, true)?;
-            let v = constant(&e).ok_or_else(|| Error::at(a.at, "a length is a number or a setting, the same on every bar"))?;
+            let v = constant(&e).ok_or_else(|| {
+                Error::at(
+                    a.at,
+                    "a length is a number or a setting, the same on every bar",
+                )
+            })?;
             if !(1.0..=crate::MAX_LENGTH as f64).contains(&v.round()) {
-                return Err(Error::at(a.at, format!("a length is from 1 to {MAX_LENGTH}")));
+                return Err(Error::at(
+                    a.at,
+                    format!("a length is from 1 to {MAX_LENGTH}"),
+                ));
             }
             fixed.push(v.round() as usize);
         }
@@ -2036,22 +2806,47 @@ impl<'a> Compiler<'a> {
         let list = match &args[0].expr {
             Expr::Name(w) => match self.lookup(w) {
                 Some(Bind::List(id)) => id,
-                _ => return Err(Error::at(node.at, format!("{w} is not a list: {w} = list() makes one"))),
+                _ => {
+                    return Err(Error::at(
+                        node.at,
+                        format!("{w} is not a list: {w} = list() makes one"),
+                    ));
+                }
             },
-            _ => return Err(Error::at(node.at, "a list's functions are called on its name")),
+            _ => {
+                return Err(Error::at(
+                    node.at,
+                    "a list's functions are called on its name",
+                ));
+            }
         };
         let Some((_, op, takes)) = LIST_OPS.iter().find(|(n, ..)| *n == method) else {
             let names: Vec<&str> = LIST_OPS.iter().map(|(n, ..)| *n).collect();
-            return Err(Error::at(node.at, format!("a list has no {method}(…): it has {}", names.join(", "))));
+            return Err(Error::at(
+                node.at,
+                format!("a list has no {method}(…): it has {}", names.join(", ")),
+            ));
         };
         if args.len() - 1 != *takes {
-            return Err(Error::at(node.at, format!(".{method}(…) takes {takes} values")));
+            return Err(Error::at(
+                node.at,
+                format!(".{method}(…) takes {takes} values"),
+            ));
         }
-        let values = args[1..].iter().map(|a| self.num(a, false)).collect::<Result<Vec<_>, _>>()?;
+        let values = args[1..]
+            .iter()
+            .map(|a| self.num(a, false))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Any::N(Ex::List(*op, list, values, node.at)))
     }
 
-    fn shape(&mut self, node: &Node, name: &str, args: &[Node], named: &[(String, Node)]) -> Result<Any, Error> {
+    fn shape(
+        &mut self,
+        node: &Node,
+        name: &str,
+        args: &[Node],
+        named: &[(String, Node)],
+    ) -> Result<Any, Error> {
         self.program.draws = true;
         let at = node.at;
         let op = match name {
@@ -2072,9 +2867,20 @@ impl<'a> Compiler<'a> {
                 return Ok(Any::N(Ex::Shape(ShapeOp::Line, v, None, at)));
             }
             "label" => {
-                let spec = ["x", "y", "text", "color", "textcolor", "place", "size", "box"];
+                let spec = [
+                    "x",
+                    "y",
+                    "text",
+                    "color",
+                    "textcolor",
+                    "place",
+                    "size",
+                    "box",
+                ];
                 let a = self.bind(at, name, &spec, args, named)?;
-                let (Some(x), Some(y)) = (a[0], a[1]) else { return Err(Error::at(at, shape(name, &spec))) };
+                let (Some(x), Some(y)) = (a[0], a[1]) else {
+                    return Err(Error::at(at, shape(name, &spec)));
+                };
                 let mut v = vec![self.num(x, false)?, self.num(y, false)?];
                 let text = match a[2] {
                     Some(t) => self.text(t, false)?,
@@ -2085,7 +2891,12 @@ impl<'a> Compiler<'a> {
                 v.push(self.word(a[5], &PLACES, 0.0)?);
                 v.push(self.word(a[6], &SIZES, 1.0)?);
                 v.push(self.word(a[7], &YES_NO, 1.0)?);
-                return Ok(Any::N(Ex::Shape(ShapeOp::Label, v, Some(Box::new(text)), at)));
+                return Ok(Any::N(Ex::Shape(
+                    ShapeOp::Label,
+                    v,
+                    Some(Box::new(text)),
+                    at,
+                )));
             }
             "box" => {
                 let spec = ["x1", "y1", "x2", "y2", "color", "border", "width"];
@@ -2103,7 +2914,9 @@ impl<'a> Compiler<'a> {
                 return Ok(Any::N(Ex::Shape(ShapeOp::Box, v, None, at)));
             }
             "get_text" => {
-                let [id] = args else { return Err(Error::at(at, "get_text(label)")) };
+                let [id] = args else {
+                    return Err(Error::at(at, "get_text(label)"));
+                };
                 return Ok(Any::T(Tx::Of(Box::new(self.num(id, false)?))));
             }
             "delete" => (ShapeOp::Delete, 0),
@@ -2186,7 +2999,9 @@ fn has_keep(e: &Ex) -> bool {
         Ex::Back(_, a, _) | Ex::Neg(a) | Ex::Not(a) | Ex::BarAt(a) | Ex::Of(_, _, a) => has_keep(a),
         Ex::Bin(_, a, b) => has_keep(a) || has_keep(b),
         Ex::Pick(c, a, b) => has_keep(c) || has_keep(a) || has_keep(b),
-        Ex::Math(_, args) | Ex::List(_, _, args, _) | Ex::Shape(_, args, _, _) => args.iter().any(has_keep),
+        Ex::Math(_, args) | Ex::List(_, _, args, _) | Ex::Shape(_, args, _, _) => {
+            args.iter().any(has_keep)
+        }
         _ => false,
     }
 }

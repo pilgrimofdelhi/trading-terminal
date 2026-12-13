@@ -272,7 +272,25 @@ impl Venue {
     pub fn kind(self) -> Kind {
         match self {
             // An index is no perpetual: nothing is funded or liquidated on it.
-            Self::BinanceSpot | Self::BybitSpot | Self::OkxSpot | Self::BitgetSpot | Self::KrakenSpot | Self::GateSpot | Self::AsterSpot | Self::HtxSpot | Self::BitfinexSpot | Self::CoinbaseSpot | Self::BitstampSpot | Self::BingxSpot | Self::UpbitSpot | Self::BithumbSpot | Self::KucoinSpot | Self::CryptocomSpot | Self::HashkeySpot | Self::PoloniexSpot | Self::Index => Kind::Spot,
+            Self::BinanceSpot
+            | Self::BybitSpot
+            | Self::OkxSpot
+            | Self::BitgetSpot
+            | Self::KrakenSpot
+            | Self::GateSpot
+            | Self::AsterSpot
+            | Self::HtxSpot
+            | Self::BitfinexSpot
+            | Self::CoinbaseSpot
+            | Self::BitstampSpot
+            | Self::BingxSpot
+            | Self::UpbitSpot
+            | Self::BithumbSpot
+            | Self::KucoinSpot
+            | Self::CryptocomSpot
+            | Self::HashkeySpot
+            | Self::PoloniexSpot
+            | Self::Index => Kind::Spot,
             _ => Kind::Perp,
         }
     }
@@ -294,12 +312,18 @@ pub struct MarketRef {
 }
 
 fn valid_symbol(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    !s.is_empty()
+        && s.len() <= 40
+        && s.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
 impl MarketRef {
     pub fn new(venue: Venue, symbol: &str) -> Option<Self> {
-        valid_symbol(symbol).then(|| Self { venue, symbol: symbol.to_string() })
+        valid_symbol(symbol).then(|| Self {
+            venue,
+            symbol: symbol.to_string(),
+        })
     }
 
     pub fn parse(s: &str) -> Option<Self> {
@@ -327,14 +351,34 @@ mod tests {
     #[test]
     fn refs_parse_and_refuse_paths() {
         let m = MarketRef::parse("binance-perp:BTCUSDT").unwrap();
-        assert_eq!((m.venue, m.symbol.as_str(), m.to_string(), m.dir()), (Venue::BinancePerp, "BTCUSDT", "binance-perp:BTCUSDT".to_string(), "binance-perp/BTCUSDT".to_string()));
+        assert_eq!(
+            (m.venue, m.symbol.as_str(), m.to_string(), m.dir()),
+            (
+                Venue::BinancePerp,
+                "BTCUSDT",
+                "binance-perp:BTCUSDT".to_string(),
+                "binance-perp/BTCUSDT".to_string()
+            )
+        );
         assert!(MarketRef::parse("binance-perp:../etc").is_none());
         assert!(MarketRef::parse("binance-perp:btcusdt").is_none());
-        assert_eq!(MarketRef::parse("kraken-spot:BTCUSD").unwrap().venue, Venue::KrakenSpot);
-        assert_eq!(MarketRef::parse("index:TOTAL2").map(|m| m.dir()), Some("index/TOTAL2".to_string()));
+        assert_eq!(
+            MarketRef::parse("kraken-spot:BTCUSD").unwrap().venue,
+            Venue::KrakenSpot
+        );
+        assert_eq!(
+            MarketRef::parse("index:TOTAL2").map(|m| m.dir()),
+            Some("index/TOTAL2".to_string())
+        );
         assert!(MarketRef::parse("nowhere-spot:BTCUSDT").is_none());
-        assert_eq!(MarketRef::parse("gate-perp:BTCUSDT").map(|m| (m.venue.exchange(), m.venue.kind())), Some((Exchange::Gate, Kind::Perp)));
-        assert_eq!(MarketRef::parse("coinbase-spot:BTCUSD").map(|m| m.venue.kind()), Some(Kind::Spot));
+        assert_eq!(
+            MarketRef::parse("gate-perp:BTCUSDT").map(|m| (m.venue.exchange(), m.venue.kind())),
+            Some((Exchange::Gate, Kind::Perp))
+        );
+        assert_eq!(
+            MarketRef::parse("coinbase-spot:BTCUSD").map(|m| m.venue.kind()),
+            Some(Kind::Spot)
+        );
         for v in Venue::ALL {
             assert_eq!(Venue::parse(v.id()), Some(v));
         }

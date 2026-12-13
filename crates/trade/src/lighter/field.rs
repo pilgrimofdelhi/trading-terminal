@@ -64,11 +64,23 @@ const W: u64 = 3;
 const ROOT: u64 = 1_041_288_259_238_279_555;
 
 pub(super) fn add5(a: &Fp5, b: &Fp5) -> Fp5 {
-    [add(a[0], b[0]), add(a[1], b[1]), add(a[2], b[2]), add(a[3], b[3]), add(a[4], b[4])]
+    [
+        add(a[0], b[0]),
+        add(a[1], b[1]),
+        add(a[2], b[2]),
+        add(a[3], b[3]),
+        add(a[4], b[4]),
+    ]
 }
 
 pub(super) fn sub5(a: &Fp5, b: &Fp5) -> Fp5 {
-    [sub(a[0], b[0]), sub(a[1], b[1]), sub(a[2], b[2]), sub(a[3], b[3]), sub(a[4], b[4])]
+    [
+        sub(a[0], b[0]),
+        sub(a[1], b[1]),
+        sub(a[2], b[2]),
+        sub(a[3], b[3]),
+        sub(a[4], b[4]),
+    ]
 }
 
 pub(super) fn double5(a: &Fp5) -> Fp5 {
@@ -77,7 +89,13 @@ pub(super) fn double5(a: &Fp5) -> Fp5 {
 
 /// Each limb times a base-field number.
 pub(super) fn scale5(a: &Fp5, k: u64) -> Fp5 {
-    [mul(a[0], k), mul(a[1], k), mul(a[2], k), mul(a[3], k), mul(a[4], k)]
+    [
+        mul(a[0], k),
+        mul(a[1], k),
+        mul(a[2], k),
+        mul(a[3], k),
+        mul(a[4], k),
+    ]
 }
 
 /// A sum of products in 128 bits and how many times it overflowed, reduced once:
@@ -140,7 +158,16 @@ pub(super) fn inv5(a: &Fp5) -> Fp5 {
     let e = mul5(&d, &frobenius(&d, 1));
     let f = mul5(&e, &frobenius(&e, 2));
     // a·f lies in GF(p): only its constant term is needed.
-    let g = add(mul(a[0], f[0]), mul(W, add(add(mul(a[1], f[4]), mul(a[2], f[3])), add(mul(a[3], f[2]), mul(a[4], f[1])))));
+    let g = add(
+        mul(a[0], f[0]),
+        mul(
+            W,
+            add(
+                add(mul(a[1], f[4]), mul(a[2], f[3])),
+                add(mul(a[3], f[2]), mul(a[4], f[1])),
+            ),
+        ),
+    );
     scale5(&f, inv(g))
 }
 

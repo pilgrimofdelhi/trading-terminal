@@ -42,7 +42,10 @@
 //! `TRADE` a trade (see `trade`), the equity a bar, and the bars decided as stopped.
 use std::cell::RefCell;
 
-use tradoor_frost_script::{backtest, describe, run, Bars, Other, Error, Exit, Funding, Inner, InputKind, Output, PlotKind, PlotStyle, Report, Settings, Size, Trade};
+use tradoor_frost_script::{
+    Bars, Error, Exit, Funding, Inner, InputKind, Other, Output, PlotKind, PlotStyle, Report,
+    Settings, Size, Trade, backtest, describe, run,
+};
 
 #[derive(Default)]
 struct Out {
@@ -61,12 +64,24 @@ pub const TRADE: usize = 17;
 /// A text on one field of a line: no tab, line break or other control character
 /// of a script's can end the field, or the line, or split a list of choices.
 fn clean(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// A text that keeps its line breaks, as ␟, and no other control character.
 fn multiline(s: &str) -> String {
-    s.chars().map(|c| if c == '\n' { '\u{1f}' } else if c.is_control() { ' ' } else { c }).collect()
+    s.chars()
+        .map(|c| {
+            if c == '\n' {
+                '\u{1f}'
+            } else if c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 fn colour(c: Option<u32>) -> String {
@@ -153,7 +168,11 @@ unsafe fn text<'a>(ptr: *const u8, len: usize) -> &'a str {
 /// # Safety
 /// As `text`, for `len` numbers.
 unsafe fn numbers<'a>(ptr: *const f64, len: usize) -> &'a [f64] {
-    if ptr.is_null() || len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(ptr, len) } }
+    if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    }
 }
 
 /// What a script draws, as the text and numbers the chart engine reads.
@@ -162,7 +181,19 @@ fn drawing(out: &Output, n: usize) -> (String, Vec<f64>) {
     row(&mut t, "pane", &[&u8::from(out.own_pane)]);
     let mut values = Vec::with_capacity((out.plots.len() + out.marks.len()) * n);
     for p in &out.plots {
-        row(&mut t, "plot", &[&kind(p.kind), &colour(p.color), &tenths(p.width), &style(p.style), &p.offset, &u8::from(p.colors.is_some()), &clean(&p.title)]);
+        row(
+            &mut t,
+            "plot",
+            &[
+                &kind(p.kind),
+                &colour(p.color),
+                &tenths(p.width),
+                &style(p.style),
+                &p.offset,
+                &u8::from(p.colors.is_some()),
+                &clean(&p.title),
+            ],
+        );
         values.extend_from_slice(&p.values);
         if let Some(c) = &p.colors {
             values.extend(c.iter().map(|c| f64::from(*c)));
@@ -170,7 +201,11 @@ fn drawing(out: &Output, n: usize) -> (String, Vec<f64>) {
     }
     if let Some(k) = &out.candles {
         let [a, b, c] = k.paint.each_ref().map(|p| u8::from(p.is_some()));
-        row(&mut t, "candles", &[&u8::from(k.ohlc), &a, &b, &c, &clean(&k.title)]);
+        row(
+            &mut t,
+            "candles",
+            &[&u8::from(k.ohlc), &a, &b, &c, &clean(&k.title)],
+        );
         for j in 0..4 {
             values.extend(k.bars.iter().map(|b| b[j]));
         }
@@ -182,7 +217,11 @@ fn drawing(out: &Output, n: usize) -> (String, Vec<f64>) {
         row(&mut t, "fill", &[&f.upper, &f.lower, &f.color]);
     }
     for m in &out.marks {
-        row(&mut t, "mark", &[&u8::from(m.above), &m.color, &clean(&m.text)]);
+        row(
+            &mut t,
+            "mark",
+            &[&u8::from(m.above), &m.color, &clean(&m.text)],
+        );
         values.extend(m.hits.iter().map(|h| if *h { 1.0 } else { 0.0 }));
     }
     for b in &out.backgrounds {
@@ -194,11 +233,26 @@ fn drawing(out: &Output, n: usize) -> (String, Vec<f64>) {
         values.extend(b.iter().map(|c| f64::from(*c)));
     }
     for l in &out.lines {
-        row(&mut t, "line", &[&l.color, &tenths(l.width), &l.style, &l.extend]);
+        row(
+            &mut t,
+            "line",
+            &[&l.color, &tenths(l.width), &l.style, &l.extend],
+        );
         values.extend([l.x1, l.y1, l.x2, l.y2]);
     }
     for l in &out.labels {
-        row(&mut t, "label", &[&l.color, &l.text_color, &l.place, &l.size, &u8::from(l.plain), &multiline(&l.text)]);
+        row(
+            &mut t,
+            "label",
+            &[
+                &l.color,
+                &l.text_color,
+                &l.place,
+                &l.size,
+                &u8::from(l.plain),
+                &multiline(&l.text),
+            ],
+        );
         values.extend([l.x, l.y]);
     }
     for b in &out.boxes {
@@ -208,14 +262,22 @@ fn drawing(out: &Output, n: usize) -> (String, Vec<f64>) {
     if let Some(table) = &out.table {
         row(&mut t, "table", &[&table.down, &table.across]);
         for c in &table.cells {
-            row(&mut t, "cell", &[&c.col, &c.row, &c.color, &c.background, &multiline(&c.text)]);
+            row(
+                &mut t,
+                "cell",
+                &[&c.col, &c.row, &c.color, &c.background, &multiline(&c.text)],
+            );
         }
     }
     if let Some(title) = &out.title {
         row(&mut t, "title", &[&clean(title)]);
     }
     if let Some((height, gap)) = out.overlay {
-        row(&mut t, "overlay", &[&(height.round() as u32), &(gap.round() as u32)]);
+        row(
+            &mut t,
+            "overlay",
+            &[&(height.round() as u32), &(gap.round() as u32)],
+        );
     }
     for w in &out.wanted {
         row(&mut t, "want", &[&clean(w)]);
@@ -224,7 +286,15 @@ fn drawing(out: &Output, n: usize) -> (String, Vec<f64>) {
         row(&mut t, "read", &[&clean(r)]);
     }
     for a in &out.alerts {
-        row(&mut t, "alert", &[&a.mark, &u8::from(a.text.is_some()), &clean(a.text.as_deref().unwrap_or(""))]);
+        row(
+            &mut t,
+            "alert",
+            &[
+                &a.mark,
+                &u8::from(a.text.is_some()),
+                &clean(a.text.as_deref().unwrap_or("")),
+            ],
+        );
     }
     (t, values)
 }
@@ -245,14 +315,57 @@ const COLUMNS: usize = 7;
 /// The pointers are the page's allocations, of the lengths given.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn fx_run(src: *const u8, src_len: usize, inputs: *const f64, inputs_len: usize, bars: *const f64, n: usize, decimals: u32, names: *const u8, names_len: usize, others: *const f64) -> u32 {
-    let (src, inputs, all, names) = unsafe { (text(src, src_len), numbers(inputs, inputs_len), numbers(bars, n.saturating_mul(COLUMNS)), text(names, names_len)) };
+pub unsafe extern "C" fn fx_run(
+    src: *const u8,
+    src_len: usize,
+    inputs: *const f64,
+    inputs_len: usize,
+    bars: *const f64,
+    n: usize,
+    decimals: u32,
+    names: *const u8,
+    names_len: usize,
+    others: *const f64,
+) -> u32 {
+    let (src, inputs, all, names) = unsafe {
+        (
+            text(src, src_len),
+            numbers(inputs, inputs_len),
+            numbers(bars, n.saturating_mul(COLUMNS)),
+            text(names, names_len),
+        )
+    };
     let names: Vec<&str> = names.split('\n').filter(|m| !m.is_empty()).collect();
     let theirs = unsafe { numbers(others, n.saturating_mul(6).saturating_mul(names.len())) };
     let column = |k: usize| all.get(k * n..(k + 1) * n).unwrap_or(&[]);
-    let their = |m: usize, k: usize| theirs.get((m * 6 + k) * n..(m * 6 + k + 1) * n).unwrap_or(&[]);
-    let others: Vec<Other> = names.iter().enumerate().map(|(m, market)| Other { market, open: their(m, 0), high: their(m, 1), low: their(m, 2), close: their(m, 3), volume: their(m, 4), buy: their(m, 5) }).collect();
-    let bars = Bars { time: column(0), open: column(1), high: column(2), low: column(3), close: column(4), volume: column(5), buy: column(6), others: &others };
+    let their = |m: usize, k: usize| {
+        theirs
+            .get((m * 6 + k) * n..(m * 6 + k + 1) * n)
+            .unwrap_or(&[])
+    };
+    let others: Vec<Other> = names
+        .iter()
+        .enumerate()
+        .map(|(m, market)| Other {
+            market,
+            open: their(m, 0),
+            high: their(m, 1),
+            low: their(m, 2),
+            close: their(m, 3),
+            volume: their(m, 4),
+            buy: their(m, 5),
+        })
+        .collect();
+    let bars = Bars {
+        time: column(0),
+        open: column(1),
+        high: column(2),
+        low: column(3),
+        close: column(4),
+        volume: column(5),
+        buy: column(6),
+        others: &others,
+    };
     let (text, values, ok) = match run(src, inputs, &bars, decimals.min(12) as u8) {
         Ok(out) => {
             let (t, values) = drawing(&out, n);
@@ -269,7 +382,8 @@ fn settings(v: &[f64]) -> Settings {
     let at = |i: usize| v.get(i).copied().unwrap_or(f64::NAN);
     let or = |i: usize, d: f64| if at(i).is_finite() { at(i) } else { d };
     let yes = |i: usize, d: bool| if at(i).is_finite() { at(i) != 0.0 } else { d };
-    let exit = |kind: usize, value: usize, target: bool| match (or(kind, 0.0) as u8, or(value, 0.0)) {
+    let exit = |kind: usize, value: usize, target: bool| match (or(kind, 0.0) as u8, or(value, 0.0))
+    {
         (1, x) if x > 0.0 => Exit::Pct(x),
         (2, x) if x > 0.0 => Exit::Atr(x),
         (3, x) if x > 0.0 && target => Exit::R(x),
@@ -326,7 +440,16 @@ fn trade(t: &Trade, out: &mut Vec<f64>) {
 
 fn report(r: &Report) -> Vec<f64> {
     let mut v = Vec::with_capacity(8 + r.trades.len() * TRADE + r.equity.len() + r.ambiguous.len());
-    v.extend([r.trades.len() as f64, r.equity.len() as f64, r.ambiguous.len() as f64, r.magnified as f64, r.skipped as f64, r.held as f64, f64::from(r.next), r.next_limit]);
+    v.extend([
+        r.trades.len() as f64,
+        r.equity.len() as f64,
+        r.ambiguous.len() as f64,
+        r.magnified as f64,
+        r.skipped as f64,
+        r.held as f64,
+        f64::from(r.next),
+        r.next_limit,
+    ]);
     for t in &r.trades {
         trade(t, &mut v);
     }
@@ -348,16 +471,68 @@ fn report(r: &Report) -> Vec<f64> {
 /// The pointers are the page's allocations, of the lengths given.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn fx_backtest(src: *const u8, src_len: usize, inputs: *const f64, inputs_len: usize, bars: *const f64, n: usize, decimals: u32, set: *const f64, set_len: usize, inner: *const f64, inner_n: usize, funding: *const f64, funding_n: usize) -> u32 {
-    let (src, inputs, all, set) = unsafe { (text(src, src_len), numbers(inputs, inputs_len), numbers(bars, n.saturating_mul(COLUMNS)), numbers(set, set_len)) };
-    let (low, rates) = unsafe { (numbers(inner, inner_n.saturating_mul(5)), numbers(funding, funding_n.saturating_mul(2))) };
+pub unsafe extern "C" fn fx_backtest(
+    src: *const u8,
+    src_len: usize,
+    inputs: *const f64,
+    inputs_len: usize,
+    bars: *const f64,
+    n: usize,
+    decimals: u32,
+    set: *const f64,
+    set_len: usize,
+    inner: *const f64,
+    inner_n: usize,
+    funding: *const f64,
+    funding_n: usize,
+) -> u32 {
+    let (src, inputs, all, set) = unsafe {
+        (
+            text(src, src_len),
+            numbers(inputs, inputs_len),
+            numbers(bars, n.saturating_mul(COLUMNS)),
+            numbers(set, set_len),
+        )
+    };
+    let (low, rates) = unsafe {
+        (
+            numbers(inner, inner_n.saturating_mul(5)),
+            numbers(funding, funding_n.saturating_mul(2)),
+        )
+    };
     let column = |k: usize| all.get(k * n..(k + 1) * n).unwrap_or(&[]);
-    let bars = Bars { time: column(0), open: column(1), high: column(2), low: column(3), close: column(4), volume: column(5), buy: column(6), others: &[] };
+    let bars = Bars {
+        time: column(0),
+        open: column(1),
+        high: column(2),
+        low: column(3),
+        close: column(4),
+        volume: column(5),
+        buy: column(6),
+        others: &[],
+    };
     let lower = |k: usize| low.get(k * inner_n..(k + 1) * inner_n).unwrap_or(&[]);
-    let inner = Inner { time: lower(0), open: lower(1), high: lower(2), low: lower(3), close: lower(4) };
+    let inner = Inner {
+        time: lower(0),
+        open: lower(1),
+        high: lower(2),
+        low: lower(3),
+        close: lower(4),
+    };
     let paid = |k: usize| rates.get(k * funding_n..(k + 1) * funding_n).unwrap_or(&[]);
-    let funding = Funding { time: paid(0), rate: paid(1) };
-    let (text, values, numbers, ok) = match backtest(src, inputs, &bars, decimals.min(12) as u8, settings(set), inner, funding) {
+    let funding = Funding {
+        time: paid(0),
+        rate: paid(1),
+    };
+    let (text, values, numbers, ok) = match backtest(
+        src,
+        inputs,
+        &bars,
+        decimals.min(12) as u8,
+        settings(set),
+        inner,
+        funding,
+    ) {
         Ok((out, r)) => {
             let (t, values) = drawing(&out, n);
             (t, values, report(&r), 1)
@@ -395,7 +570,20 @@ pub unsafe extern "C" fn fx_describe(src: *const u8, src_len: usize) -> u32 {
             let opt = |v: Option<f64>| v.map_or(String::new(), num);
             for i in &d.inputs {
                 let options: Vec<String> = i.options.iter().map(|o| clean(o)).collect();
-                row(&mut t, "input", &[&i.name, &num(i.default), &opt(i.min), &opt(i.max), &num(i.step), &clean(&i.label), &input_kind(i.kind), &options.join("\u{1f}")]);
+                row(
+                    &mut t,
+                    "input",
+                    &[
+                        &i.name,
+                        &num(i.default),
+                        &opt(i.min),
+                        &opt(i.max),
+                        &num(i.step),
+                        &clean(&i.label),
+                        &input_kind(i.kind),
+                        &options.join("\u{1f}"),
+                    ],
+                );
             }
             for (title, k, color) in &d.plots {
                 row(&mut t, "plot", &[&kind(*k), &colour(*color), &clean(title)]);
@@ -416,7 +604,12 @@ pub unsafe extern "C" fn fx_describe(src: *const u8, src_len: usize) -> u32 {
         }
         Err(e) => (error(&e), 0),
     };
-    OUT.with(|o| *o.borrow_mut() = Out { text, values: Vec::new() });
+    OUT.with(|o| {
+        *o.borrow_mut() = Out {
+            text,
+            values: Vec::new(),
+        }
+    });
     ok
 }
 

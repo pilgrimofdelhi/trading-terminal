@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::catalog::{change, num, product, tick_decimals, unique, Product};
-use crate::{shape, Venue, VenueError};
+use crate::catalog::{Product, change, num, product, tick_decimals, unique};
+use crate::{Venue, VenueError, shape};
 
 pub const SPOT_REST: &str = "https://api.huobi.pro";
 pub const PERP_REST: &str = "https://api.hbdm.com";
@@ -30,9 +30,18 @@ pub fn perp_tickers_url() -> String {
 }
 
 fn stats(body: Option<&str>, rows: &str, key: &str) -> Result<HashMap<String, Value>, VenueError> {
-    let Some(body) = body else { return Ok(HashMap::new()) };
+    let Some(body) = body else {
+        return Ok(HashMap::new());
+    };
     let v: Value = serde_json::from_str(body)?;
-    Ok(v[rows].as_array().map(|rows| rows.iter().filter_map(|r| Some((r[key].as_str()?.to_string(), r.clone()))).collect()).unwrap_or_default())
+    Ok(v[rows]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| Some((r[key].as_str()?.to_string(), r.clone())))
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 /// Online pairs in USDT or USDC. A ticker's `vol` is the quote's turnover and
@@ -52,7 +61,16 @@ pub fn parse_spot(symbols: &str, tickers: Option<&str>) -> Result<Vec<Product>, 
             }
             let t = stats.get(native);
             let last = t.and_then(|t| num(t.get("close")));
-            product(Venue::HtxSpot, &base.to_ascii_uppercase(), &quote.to_ascii_uppercase(), native, s["tpp"].as_u64().map(|d| d as u8), t.and_then(|t| num(t.get("vol"))), last, change(t.and_then(|t| num(t.get("open"))), last))
+            product(
+                Venue::HtxSpot,
+                &base.to_ascii_uppercase(),
+                &quote.to_ascii_uppercase(),
+                native,
+                s["tpp"].as_u64().map(|d| d as u8),
+                t.and_then(|t| num(t.get("vol"))),
+                last,
+                change(t.and_then(|t| num(t.get("open"))), last),
+            )
         })
         .collect();
     Ok(unique(list))
@@ -73,13 +91,24 @@ pub fn parse_perps(contracts: &str, tickers: Option<&str>) -> Result<Vec<Product
             let t = stats.get(code);
             let last = t.and_then(|t| num(t.get("close")));
             // The tick comes as a number; its plain spelling gives the decimals.
-            let tick = c.get("price_tick").and_then(|t| num(Some(t))).map(|t| format!("{t}"));
-            product(Venue::HtxPerp, base, quote, code, tick_decimals(tick.as_deref()), t.and_then(|t| num(t.get("trade_turnover"))), last, change(t.and_then(|t| num(t.get("open"))), last))
+            let tick = c
+                .get("price_tick")
+                .and_then(|t| num(Some(t)))
+                .map(|t| format!("{t}"));
+            product(
+                Venue::HtxPerp,
+                base,
+                quote,
+                code,
+                tick_decimals(tick.as_deref()),
+                t.and_then(|t| num(t.get("trade_turnover"))),
+                last,
+                change(t.and_then(|t| num(t.get("open"))), last),
+            )
         })
         .collect();
     Ok(unique(list))
 }
-
 
 // ---------------------------------------------------------------- trades
 
@@ -91,18 +120,33 @@ mod trades {
 
     use serde_json::json;
 
-    use crate::feed::{millis, no_ping, num, Print, TradeFeed};
     use crate::Venue;
+    use crate::feed::{Print, TradeFeed, millis, no_ping, num};
 
     /// Every frame gzipped, and a ping every few seconds that must be answered.
-    pub const TRADES: TradeFeed = TradeFeed { urls, subscribe, ping: no_ping, reply, gzipped: true, most_symbols: usize::MAX, read };
+    pub const TRADES: TradeFeed = TradeFeed {
+        urls,
+        subscribe,
+        ping: no_ping,
+        reply,
+        gzipped: true,
+        most_symbols: usize::MAX,
+        read,
+    };
 
     fn urls(venue: Venue) -> &'static [&'static str] {
-        if venue == Venue::HtxPerp { &["wss://api.hbdm.com/linear-swap-ws"] } else { &["wss://api.huobi.pro/ws"] }
+        if venue == Venue::HtxPerp {
+            &["wss://api.hbdm.com/linear-swap-ws"]
+        } else {
+            &["wss://api.huobi.pro/ws"]
+        }
     }
 
     fn subscribe(_: Venue, symbols: &[String]) -> Vec<String> {
-        symbols.iter().map(|s| format!("{{\"sub\":\"market.{s}.trade.detail\",\"id\":\"{s}\"}}")).collect()
+        symbols
+            .iter()
+            .map(|s| format!("{{\"sub\":\"market.{s}.trade.detail\",\"id\":\"{s}\"}}"))
+            .collect()
     }
 
     /// HTX pings, and closes a socket that does not answer.
@@ -115,11 +159,27 @@ mod trades {
     }
 
     fn read<'a>(_: Venue, frame: &'a Value, into: &mut Vec<Print<'a>>) {
-        let Some(symbol) = frame["ch"].as_str().and_then(|c| c.strip_prefix("market.")).and_then(|c| c.strip_suffix(".trade.detail")) else { return };
-        let Some(rows) = frame["tick"]["data"].as_array() else { return };
+        let Some(symbol) = frame["ch"]
+            .as_str()
+            .and_then(|c| c.strip_prefix("market."))
+            .and_then(|c| c.strip_suffix(".trade.detail"))
+        else {
+            return;
+        };
+        let Some(rows) = frame["tick"]["data"].as_array() else {
+            return;
+        };
         for r in rows {
-            let (Some(price), Some(qty)) = (num(&r["price"]), num(&r["amount"])) else { continue };
-            into.push(Print { symbol, price, qty, buy: r["direction"] == "buy", at: millis(&r["ts"]) });
+            let (Some(price), Some(qty)) = (num(&r["price"]), num(&r["amount"])) else {
+                continue;
+            };
+            into.push(Print {
+                symbol,
+                price,
+                qty,
+                buy: r["direction"] == "buy",
+                at: millis(&r["ts"]),
+            });
         }
     }
 }
@@ -130,11 +190,21 @@ pub use liquidations::LIQUIDATIONS;
 
 /// Its public liquidation stream (see feed). Gzipped frames on the notification socket.
 mod liquidations {
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
-    use crate::feed::{Hit, Lookup, LiquidationFeed, secs, number, int, value, hit, coin_of};
+    use crate::feed::{Hit, LiquidationFeed, Lookup, coin_of, hit, int, number, secs, value};
 
-    pub const LIQUIDATIONS: LiquidationFeed = LiquidationFeed { reply, silence: secs(60), gzip: true, ..LiquidationFeed::new("htx-perp", "wss://api.hbdm.com/linear-swap-notification", subscribe, parse) };
+    pub const LIQUIDATIONS: LiquidationFeed = LiquidationFeed {
+        reply,
+        silence: secs(60),
+        gzip: true,
+        ..LiquidationFeed::new(
+            "htx-perp",
+            "wss://api.hbdm.com/linear-swap-notification",
+            subscribe,
+            parse,
+        )
+    };
 
     fn subscribe(tickers: &[String], _: &Lookup) -> Vec<String> {
         tickers.iter().map(|t| json!({ "op": "sub", "topic": format!("public.{}-USDT.liquidation_orders", coin_of(t)) }).to_string()).collect()
@@ -149,8 +219,28 @@ mod liquidations {
     /// HTX's liquidation notification: `amount` in coins, a `sell` closes a long.
     pub fn parse(text: &str, _: &Lookup) -> Vec<Hit> {
         let v = value(text);
-        let Some(coin) = v["topic"].as_str().and_then(|t| t.strip_prefix("public.")).and_then(|t| t.strip_suffix("-USDT.liquidation_orders")) else { return Vec::new() };
-        v["data"].as_array().into_iter().flatten().filter_map(|d| hit("htx-perp", coin, int(&d["created_at"]), number(&d["price"]), number(&d["amount"]), d["direction"] == "sell")).collect()
+        let Some(coin) = v["topic"]
+            .as_str()
+            .and_then(|t| t.strip_prefix("public."))
+            .and_then(|t| t.strip_suffix("-USDT.liquidation_orders"))
+        else {
+            return Vec::new();
+        };
+        v["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| {
+                hit(
+                    "htx-perp",
+                    coin,
+                    int(&d["created_at"]),
+                    number(&d["price"]),
+                    number(&d["amount"]),
+                    d["direction"] == "sell",
+                )
+            })
+            .collect()
     }
 }
 
@@ -165,10 +255,22 @@ mod tests {
             {"sc":"btcusdt","bc":"btc","qc":"usdt","state":"online","tpp":2},
             {"sc":"ethbtc","bc":"eth","qc":"btc","state":"online","tpp":6},
             {"sc":"oldusdt","bc":"old","qc":"usdt","state":"offline","tpp":4}]}"#;
-        let tickers = r#"{"data":[{"symbol":"btcusdt","open":78000.0,"close":80253.17,"vol":203732585.05}]}"#;
+        let tickers =
+            r#"{"data":[{"symbol":"btcusdt","open":78000.0,"close":80253.17,"vol":203732585.05}]}"#;
         let p = parse_spot(symbols, Some(tickers)).unwrap();
-        assert_eq!(p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(), ["htx-spot:BTCUSDT"]);
-        assert_eq!((p[0].base.as_str(), p[0].native.as_deref(), p[0].price_decimals, p[0].quote_volume_24h), ("BTC", Some("btcusdt"), Some(2), Some(203732585.05)));
+        assert_eq!(
+            p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(),
+            ["htx-spot:BTCUSDT"]
+        );
+        assert_eq!(
+            (
+                p[0].base.as_str(),
+                p[0].native.as_deref(),
+                p[0].price_decimals,
+                p[0].quote_volume_24h
+            ),
+            ("BTC", Some("btcusdt"), Some(2), Some(203732585.05))
+        );
         assert!((p[0].change_pct.unwrap() - 2.8886).abs() < 0.001);
     }
 
@@ -179,11 +281,21 @@ mod tests {
             {"symbol":"GONE","contract_code":"GONE-USDT","price_tick":0.1,"contract_status":5,"contract_type":"swap"}]}"#;
         let tickers = r#"{"status":"ok","ticks":[{"contract_code":"BTC-USDT","open":"80000","close":"80800","trade_turnover":"661726768.13"}]}"#;
         let p = parse_perps(contracts, Some(tickers)).unwrap();
-        assert_eq!(p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(), ["htx-perp:BTCUSDT"]);
-        assert_eq!((p[0].native.as_deref(), p[0].price_decimals, p[0].quote_volume_24h, p[0].change_pct), (Some("BTC-USDT"), Some(1), Some(661726768.13), Some(1.0)));
+        assert_eq!(
+            p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(),
+            ["htx-perp:BTCUSDT"]
+        );
+        assert_eq!(
+            (
+                p[0].native.as_deref(),
+                p[0].price_decimals,
+                p[0].quote_volume_24h,
+                p[0].change_pct
+            ),
+            (Some("BTC-USDT"), Some(1), Some(661726768.13), Some(1.0))
+        );
     }
 }
-
 
 // ---------------------------------------------------------------- candles
 
@@ -194,7 +306,12 @@ const FIRST: i64 = 1_514_764_800_000;
 
 /// A perpetual's bars (`BTC-USDT`) opening in `[from, to]`. Its days open at
 /// midnight in Beijing, off Stonky's UTC days: those are rolled up instead.
-pub fn klines_url(contract: &str, interval: tradoor_core::Interval, from: i64, to: i64) -> Option<String> {
+pub fn klines_url(
+    contract: &str,
+    interval: tradoor_core::Interval,
+    from: i64,
+    to: i64,
+) -> Option<String> {
     use tradoor_core::Interval as I;
     let period = match interval {
         I::M1 => "1min",
@@ -207,7 +324,11 @@ pub fn klines_url(contract: &str, interval: tradoor_core::Interval, from: i64, t
     };
     // A window reaching before 2018 is refused outright, though nothing traded then.
     let (from, to) = (from.max(FIRST), to.max(FIRST));
-    Some(format!("https://api.hbdm.com/linear-swap-ex/market/history/kline?contract_code={contract}&period={period}&from={}&to={}", from.div_euclid(1000), to.div_euclid(1000)))
+    Some(format!(
+        "https://api.hbdm.com/linear-swap-ex/market/history/kline?contract_code={contract}&period={period}&from={}&to={}",
+        from.div_euclid(1000),
+        to.div_euclid(1000)
+    ))
 }
 
 /// A spot market's (`btcusdt`) latest 2,000 bars: HTX spot serves no older
@@ -223,7 +344,9 @@ pub fn spot_klines_url(symbol: &str, interval: tradoor_core::Interval) -> Option
         I::H4 => "4hour",
         _ => return None,
     };
-    Some(format!("https://api.huobi.pro/market/history/kline?symbol={symbol}&period={period}&size={MAX_CANDLES}"))
+    Some(format!(
+        "https://api.huobi.pro/market/history/kline?symbol={symbol}&period={period}&size={MAX_CANDLES}"
+    ))
 }
 
 /// `{status, data: [{id s, open, close, high, low, amount (coins), vol}]}`, spot and perpetuals alike.
@@ -231,7 +354,20 @@ pub fn parse_klines(body: &str) -> Result<Vec<crate::OwnedKline>, VenueError> {
     use crate::kline::{bar, coins, int, read_rows, refused};
     let v: Value = serde_json::from_str(body)?;
     if v["status"].as_str() != Some("ok") {
-        return Err(refused(v["err-msg"].as_str().unwrap_or("HTX refused the candle request")));
+        return Err(refused(
+            v["err-msg"]
+                .as_str()
+                .unwrap_or("HTX refused the candle request"),
+        ));
     }
-    read_rows(v["data"].as_array(), "htx candles", |k| bar(int(&k["id"])? * 1000, &k["open"], &k["high"], &k["low"], &k["close"], coins(&k["amount"])))
+    read_rows(v["data"].as_array(), "htx candles", |k| {
+        bar(
+            int(&k["id"])? * 1000,
+            &k["open"],
+            &k["high"],
+            &k["low"],
+            &k["close"],
+            coins(&k["amount"]),
+        )
+    })
 }

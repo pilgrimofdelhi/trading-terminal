@@ -1,6 +1,6 @@
 //! Where axis labels go.
 
-use tradoor_core::time::{civil, DAY};
+use tradoor_core::time::{DAY, civil};
 
 use crate::scale::{PriceScale, ScaleMode};
 
@@ -9,13 +9,20 @@ pub fn nice_step(raw: f64) -> f64 {
         return 1.0;
     }
     let pow = 10f64.powi(raw.log10().floor() as i32);
-    [1.0, 2.0, 2.5, 5.0, 10.0].into_iter().map(|m| m * pow).find(|s| *s >= raw * (1.0 - 1e-9)).unwrap_or(10.0 * pow)
+    [1.0, 2.0, 2.5, 5.0, 10.0]
+        .into_iter()
+        .map(|m| m * pow)
+        .find(|s| *s >= raw * (1.0 - 1e-9))
+        .unwrap_or(10.0 * pow)
 }
 
 /// Round numbers spaced about `gap` pixels apart. On a log axis they are placed
 /// evenly in log space and rounded to two significant figures.
 pub fn price_ticks(scale: &PriceScale, gap: f64) -> Vec<f64> {
-    let (p_top, p_bottom) = (scale.price(scale.top), scale.price(scale.top + scale.height));
+    let (p_top, p_bottom) = (
+        scale.price(scale.top),
+        scale.price(scale.top + scale.height),
+    );
     let (lo, hi) = (p_bottom.min(p_top), p_bottom.max(p_top));
     let count = (scale.height / gap).floor().max(1.0);
     let mut out = Vec::new();
@@ -29,12 +36,20 @@ pub fn price_ticks(scale: &PriceScale, gap: f64) -> Vec<f64> {
             }
         }
         ScaleMode::Log => {
-            let (tlo, thi) = (scale.transform(lo.max(1e-12)), scale.transform(hi.max(1e-12)));
+            let (tlo, thi) = (
+                scale.transform(lo.max(1e-12)),
+                scale.transform(hi.max(1e-12)),
+            );
             for k in 0..=count as usize {
                 let p = scale.untransform(tlo + (thi - tlo) * k as f64 / count);
                 let mag = 10f64.powi(p.log10().floor() as i32 - 1);
                 let rounded = (p / mag).round() * mag;
-                if rounded >= lo && rounded <= hi && out.last().is_none_or(|last: &f64| (rounded - last).abs() > mag * 0.5) {
+                if rounded >= lo
+                    && rounded <= hi
+                    && out
+                        .last()
+                        .is_none_or(|last: &f64| (rounded - last).abs() > mag * 0.5)
+                {
                     out.push(rounded);
                 }
             }
@@ -45,7 +60,10 @@ pub fn price_ticks(scale: &PriceScale, gap: f64) -> Vec<f64> {
 
 /// Decimals a tick step needs to be told apart from its neighbours.
 pub fn step_decimals(ticks: &[f64]) -> usize {
-    let step = ticks.windows(2).map(|w| (w[1] - w[0]).abs()).fold(f64::INFINITY, f64::min);
+    let step = ticks
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(f64::INFINITY, f64::min);
     if !step.is_finite() || step <= 0.0 {
         return 2;
     }
@@ -80,7 +98,9 @@ pub fn boundary_weight(prev: Option<i64>, t: i64) -> u8 {
     }
 }
 
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 pub fn tick_label(t: i64, weight: u8) -> String {
@@ -101,7 +121,12 @@ pub fn crosshair_label(t: i64, bar_ms: Option<i64>, monthly: bool) -> String {
     if monthly {
         return format!("{} '{yy:02}", MONTHS[c.month0 as usize]);
     }
-    let day = format!("{} {:02} {} '{yy:02}", DAYS[tradoor_core::time::weekday(t) as usize], c.day, MONTHS[c.month0 as usize]);
+    let day = format!(
+        "{} {:02} {} '{yy:02}",
+        DAYS[tradoor_core::time::weekday(t) as usize],
+        c.day,
+        MONTHS[c.month0 as usize]
+    );
     match bar_ms {
         Some(ms) if ms < 60_000 => format!("{day} {:02}:{:02}:{:02}", c.hour, c.minute, c.second),
         Some(ms) if ms < DAY => format!("{day} {:02}:{:02}", c.hour, c.minute),
@@ -116,9 +141,13 @@ pub fn pick_time_labels(candidates: &[(u8, f32, i64)], gap: f32) -> Vec<(f32, St
     // Candidates stand in order along the axis, so taking each weight in turn
     // needs no sort, and there are only a few weights.
     let heaviest = candidates.iter().map(|c| c.0).max().unwrap_or(0);
-    for &(weight, x, t) in (0..=heaviest).rev().flat_map(|w| candidates.iter().filter(move |c| c.0 == w)) {
+    for &(weight, x, t) in (0..=heaviest)
+        .rev()
+        .flat_map(|w| candidates.iter().filter(move |c| c.0 == w))
+    {
         let pos = taken.partition_point(|v| *v < x);
-        let clear = taken.get(pos).is_none_or(|n| n - x >= gap) && (pos == 0 || x - taken[pos - 1] >= gap);
+        let clear =
+            taken.get(pos).is_none_or(|n| n - x >= gap) && (pos == 0 || x - taken[pos - 1] >= gap);
         if clear {
             taken.insert(pos, x);
             out.push((x, tick_label(t, weight)));
@@ -155,16 +184,50 @@ mod tests {
     #[test]
     fn boundaries_rank_and_labels_space_out() {
         let t = |s| parse_iso(s).unwrap();
-        assert_eq!(boundary_weight(Some(t("2025-12-31T23:00Z")), t("2026-01-01")), 9);
-        assert_eq!(boundary_weight(Some(t("2026-08-31T23:00Z")), t("2026-09-01")), 8);
-        assert_eq!(boundary_weight(Some(t("2026-09-01T11:00Z")), t("2026-09-01T12:00Z")), 6);
-        assert_eq!(boundary_weight(Some(t("2026-09-01T12:00Z")), t("2026-09-01T12:00Z") + 15_000), 1);
-        assert_eq!(boundary_weight(Some(t("2026-09-01T12:00Z")), t("2026-09-01T12:00Z") + 5_000), 0);
+        assert_eq!(
+            boundary_weight(Some(t("2025-12-31T23:00Z")), t("2026-01-01")),
+            9
+        );
+        assert_eq!(
+            boundary_weight(Some(t("2026-08-31T23:00Z")), t("2026-09-01")),
+            8
+        );
+        assert_eq!(
+            boundary_weight(Some(t("2026-09-01T11:00Z")), t("2026-09-01T12:00Z")),
+            6
+        );
+        assert_eq!(
+            boundary_weight(
+                Some(t("2026-09-01T12:00Z")),
+                t("2026-09-01T12:00Z") + 15_000
+            ),
+            1
+        );
+        assert_eq!(
+            boundary_weight(Some(t("2026-09-01T12:00Z")), t("2026-09-01T12:00Z") + 5_000),
+            0
+        );
         assert_eq!(tick_label(t("2026-09-01"), 8), "Sep");
         assert_eq!(tick_label(t("2026-09-01T12:00Z") + 15_000, 1), "12:00:15");
-        let picked = pick_time_labels(&[(7, 100.0, t("2026-09-02")), (8, 120.0, t("2026-09-01")), (5, 200.0, t("2026-09-01T13:00Z"))], 60.0);
-        assert_eq!(picked.iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["Sep", "13:00"]);
-        assert_eq!(crosshair_label(t("2026-09-14T13:05Z"), Some(60_000), false), "Mon 14 Sep '26 13:05");
-        assert_eq!(crosshair_label(t("2026-09-14T13:05Z") + 7_000, Some(1_000), false), "Mon 14 Sep '26 13:05:07");
+        let picked = pick_time_labels(
+            &[
+                (7, 100.0, t("2026-09-02")),
+                (8, 120.0, t("2026-09-01")),
+                (5, 200.0, t("2026-09-01T13:00Z")),
+            ],
+            60.0,
+        );
+        assert_eq!(
+            picked.iter().map(|p| p.1.as_str()).collect::<Vec<_>>(),
+            ["Sep", "13:00"]
+        );
+        assert_eq!(
+            crosshair_label(t("2026-09-14T13:05Z"), Some(60_000), false),
+            "Mon 14 Sep '26 13:05"
+        );
+        assert_eq!(
+            crosshair_label(t("2026-09-14T13:05Z") + 7_000, Some(1_000), false),
+            "Mon 14 Sep '26 13:05:07"
+        );
     }
 }

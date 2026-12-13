@@ -18,21 +18,7 @@ import type { HoldingsPanelState } from '../workspace/model';
 import { marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { tl } from '../lib/i18n';
 import { screensOf } from './ScreenerPanel';
-
-const FRESH_MS = 10 * 60_000;
-let heldHealth: { at: number; answer: Promise<Map<string, Health>> } | null = null;
-
-function healthOf(): Promise<Map<string, Health>> {
-  if (heldHealth && Date.now() - heldHealth.at < FRESH_MS) return heldHealth.answer;
-  const answer = fetch('/api/stock-health?exchange=nse').then(async (res) => {
-    const body = (await res.json()) as { stocks?: Health[]; error?: string };
-    if (!res.ok || !body.stocks) throw new Error(body.error || `the server answered ${res.status}`);
-    return new Map(body.stocks.map((h) => [h.market, h]));
-  });
-  heldHealth = { at: Date.now(), answer };
-  answer.catch(() => (heldHealth = null));
-  return answer;
-}
+import { forgetHealth, healthOf } from '../lib/stock-info';
 
 /** NIFTY 50's daily closes, for its returns beside the holdings'. */
 async function niftyCloses(): Promise<number[]> {
@@ -68,7 +54,7 @@ type SortKey = 'weight' | 'pnlPct' | 'day' | 'rs' | 'offHigh' | 'risk';
 export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
   const [list, setList] = createSignal<Holding[]>(loadHoldings());
   const [tick, setTick] = createSignal(0);
-  const [health] = createResource(tick, () => healthOf());
+  const [health] = createResource(tick, () => healthOf('nse'));
   const [nifty] = createResource(tick, () => niftyCloses().catch(() => []));
   const [hits] = createResource(tick, () => screenHits());
   const [sort, setSort] = createSignal<SortKey>('weight');
@@ -198,7 +184,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
         </select>
         <span class="spacer" />
         <span class="sc-asof" data-tip="Your holdings are kept in this browser only; the server is never sent them">{tl('In this browser only')}</span>
-        <button class="iconbtn" data-tip="Ask the server again" aria-label={tl('Refresh')} onClick={() => ((heldHealth = null), setTick((n) => n + 1))}>
+        <button class="iconbtn" data-tip="Ask the server again" aria-label={tl('Refresh')} onClick={() => (forgetHealth(), setTick((n) => n + 1))}>
           <Icon name="reset" size={13} />
         </button>
         <Show when={list().length && props.panel.view === 'holdings'}>

@@ -30,7 +30,11 @@ struct Bar {
 
 /// A Parquet DECIMAL as plain decimal text, trailing zeros dropped (63.9230000000 → 63.923).
 fn decimal(bytes: &[u8], scale: i32) -> String {
-    let mut value: i128 = if bytes.first().is_some_and(|b| b & 0x80 != 0) { -1 } else { 0 };
+    let mut value: i128 = if bytes.first().is_some_and(|b| b & 0x80 != 0) {
+        -1
+    } else {
+        0
+    };
     for b in bytes {
         value = (value << 8) | i128::from(*b);
     }
@@ -40,7 +44,11 @@ fn decimal(bytes: &[u8], scale: i32) -> String {
     let padded = format!("{digits:0>width$}", width = scale + 1);
     let (int, frac) = padded.split_at(padded.len() - scale);
     let frac = frac.trim_end_matches('0');
-    let text = if frac.is_empty() { int.to_string() } else { format!("{int}.{frac}") };
+    let text = if frac.is_empty() {
+        int.to_string()
+    } else {
+        format!("{int}.{frac}")
+    };
     if negative { format!("-{text}") } else { text }
 }
 
@@ -59,18 +67,28 @@ fn read_day(body: Bytes, wanted: &[&str]) -> anyhow::Result<HashMap<String, Vec<
                 ("coin", Field::Str(s)) => coin = Some(s.as_str()),
                 ("asset_class", Field::Str(s)) => class = Some(s.as_str()),
                 (key @ ("open" | "high" | "low" | "close" | "volume"), Field::Decimal(d)) => {
-                    let i = ["open", "high", "low", "close", "volume"].iter().position(|k| k == &key).unwrap_or(0);
+                    let i = ["open", "high", "low", "close", "volume"]
+                        .iter()
+                        .position(|k| k == &key)
+                        .unwrap_or(0);
                     ohlcv[i] = Some(decimal(d.data(), d.scale()));
                 }
                 _ => {}
             }
         }
-        let (Some(coin), Some(time)) = (coin, time) else { continue };
+        let (Some(coin), Some(time)) = (coin, time) else {
+            continue;
+        };
         if class != Some("perp") || !wanted.contains(&coin) {
             continue;
         }
-        let [Some(o), Some(h), Some(l), Some(c), Some(v)] = ohlcv else { bail!("a {coin} bar without prices") };
-        out.entry(coin.to_string()).or_default().push(Bar { open_time: time, ohlcv: [o, h, l, c, v] });
+        let [Some(o), Some(h), Some(l), Some(c), Some(v)] = ohlcv else {
+            bail!("a {coin} bar without prices")
+        };
+        out.entry(coin.to_string()).or_default().push(Bar {
+            open_time: time,
+            ohlcv: [o, h, l, c, v],
+        });
     }
     for bars in out.values_mut() {
         bars.sort_by_key(|b| b.open_time);
@@ -80,32 +98,70 @@ fn read_day(body: Bytes, wanted: &[&str]) -> anyhow::Result<HashMap<String, Vec<
 
 /// Day files for `markets` (Hyperliquid perpetuals) from `from` to `to`, UTC days.
 /// Returns the days written.
-pub async fn import(data: &DataDir, markets: &[MarketRef], from: i64, to: i64) -> anyhow::Result<usize> {
+pub async fn import(
+    data: &DataDir,
+    markets: &[MarketRef],
+    from: i64,
+    to: i64,
+) -> anyhow::Result<usize> {
     if let Some(m) = markets.iter().find(|m| m.venue != Venue::HyperliquidPerp) {
         bail!("{m}: Hydromancer's copy is Hyperliquid's perpetuals only");
     }
-    let coins: Vec<(MarketRef, String)> = markets.iter().map(|m| (m.clone(), tradoor_venues::source::native_name(m.venue, &m.symbol))).collect();
-    let http = reqwest::Client::builder().user_agent("tradoor-backfill").build()?;
+    let coins: Vec<(MarketRef, String)> = markets
+        .iter()
+        .map(|m| {
+            (
+                m.clone(),
+                tradoor_venues::source::native_name(m.venue, &m.symbol),
+            )
+        })
+        .collect();
+    let http = reqwest::Client::builder()
+        .user_agent("tradoor-backfill")
+        .build()?;
     let mut written = 0;
     let mut day = Interval::D1.align(from);
     while day <= to {
         let period = Period::containing(day, Tier::Day);
-        let wanted: Vec<&str> = coins.iter().filter(|(m, _)| !data.exists(m, Interval::M1, period)).map(|(_, c)| c.as_str()).collect();
+        let wanted: Vec<&str> = coins
+            .iter()
+            .filter(|(m, _)| !data.exists(m, Interval::M1, period))
+            .map(|(_, c)| c.as_str())
+            .collect();
         if !wanted.is_empty() {
             let url = format!("{URL}{}.parquet", period.name());
             let resp = http.get(&url).send().await.with_context(|| url.clone())?;
             if resp.status() == reqwest::StatusCode::NOT_FOUND {
                 tracing::warn!(day = %period.name(), "not in Hydromancer's copy");
             } else {
-                let body = resp.error_for_status().with_context(|| url.clone())?.bytes().await?;
+                let body = resp
+                    .error_for_status()
+                    .with_context(|| url.clone())?
+                    .bytes()
+                    .await?;
                 let bars = read_day(body, &wanted)?;
                 for (market, coin) in &coins {
                     let Some(bars) = bars.get(coin) else { continue };
                     let rows: Vec<RawCandle<'_>> = bars
                         .iter()
-                        .map(|b| RawCandle { open_time: b.open_time, open: &b.ohlcv[0], high: &b.ohlcv[1], low: &b.ohlcv[2], close: &b.ohlcv[3], volume: &b.ohlcv[4], quote_volume: None, taker_buy_volume: None, trades: None })
+                        .map(|b| RawCandle {
+                            open_time: b.open_time,
+                            open: &b.ohlcv[0],
+                            high: &b.ohlcv[1],
+                            low: &b.ohlcv[2],
+                            close: &b.ohlcv[3],
+                            volume: &b.ohlcv[4],
+                            quote_volume: None,
+                            taker_buy_volume: None,
+                            trades: None,
+                        })
                         .collect();
-                    data.write(market, Interval::M1, period, &TickCandles::from_raw(Interval::M1, &rows)?)?;
+                    data.write(
+                        market,
+                        Interval::M1,
+                        period,
+                        &TickCandles::from_raw(Interval::M1, &rows)?,
+                    )?;
                     written += 1;
                 }
                 tracing::info!(day = %period.name(), markets = bars.len(), "day kept");
@@ -123,7 +179,10 @@ mod tests {
     #[test]
     fn parquet_decimals_read_as_plain_text() {
         // 63.923 at scale 10: 639230000000.
-        assert_eq!(decimal(&639_230_000_000i128.to_be_bytes()[8..], 10), "63.923");
+        assert_eq!(
+            decimal(&639_230_000_000i128.to_be_bytes()[8..], 10),
+            "63.923"
+        );
         assert_eq!(decimal(&[0x00, 0x64], 2), "1");
         assert_eq!(decimal(&5i128.to_be_bytes(), 10), "0.0000000005");
         assert_eq!(decimal(&(-150i128).to_be_bytes(), 2), "-1.5");

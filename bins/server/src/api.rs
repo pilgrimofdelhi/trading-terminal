@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
@@ -13,7 +13,11 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tradoor_store::DataDir;
 
-use crate::{account, alerts, catalog::Catalog, discord, drawings, econ, favourites, flow, footprint, footprint_history, heatmap, seconds, indices, journal, limits, liquidations, open_interest, relay, notify, push, session, signals, telegram, training, workspaces};
+use crate::{
+    account, alerts, catalog::Catalog, discord, drawings, econ, favourites, flow, footprint,
+    footprint_history, heatmap, indices, journal, limits, liquidations, notify, open_interest,
+    push, relay, seconds, session, signals, telegram, training, workspaces,
+};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -102,14 +106,20 @@ impl From<tokio_postgres::Error> for ApiError {
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> Self {
         tracing::error!(error = %e, "request");
-        Self(StatusCode::SERVICE_UNAVAILABLE, "the server could not do that just now".into())
+        Self(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the server could not do that just now".into(),
+        )
     }
 }
 
 impl From<deadpool_postgres::PoolError> for ApiError {
     fn from(e: deadpool_postgres::PoolError) -> Self {
         tracing::error!(error = %e, "pool");
-        Self(StatusCode::SERVICE_UNAVAILABLE, "database unavailable".into())
+        Self(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database unavailable".into(),
+        )
     }
 }
 
@@ -121,11 +131,16 @@ pub const OWNER_HEADER: &str = "x-tradoor-owner";
 /// Whose drawings and workspace a request is about. Long and random enough to
 /// be unguessable: knowing it is what makes them yours.
 pub fn owner(headers: &axum::http::HeaderMap) -> ApiResult<String> {
-    let id = headers.get(OWNER_HEADER).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let id = headers
+        .get(OWNER_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
     if valid_owner(id) {
         Ok(id.to_string())
     } else {
-        Err(ApiError::bad_request(format!("{OWNER_HEADER} must be this browser's id: 16 to 64 letters, digits and dashes")))
+        Err(ApiError::bad_request(format!(
+            "{OWNER_HEADER} must be this browser's id: 16 to 64 letters, digits and dashes"
+        )))
     }
 }
 
@@ -145,49 +160,123 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/health", get(health))
         .route("/presence", axum::routing::post(crate::presence::ping))
         // A message is far less than 4 KB: a body past that is refused before it is read.
-        .route("/messenger", get(crate::messenger::read).post(crate::messenger::send).layer(axum::extract::DefaultBodyLimit::max(crate::messenger::MAX_BODY)))
-        .route("/messenger/{id}/report", axum::routing::post(crate::messenger::report))
+        .route(
+            "/messenger",
+            get(crate::messenger::read)
+                .post(crate::messenger::send)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::messenger::MAX_BODY,
+                )),
+        )
+        .route(
+            "/messenger/{id}/report",
+            axum::routing::post(crate::messenger::report),
+        )
         .route("/admin/messenger", get(crate::messenger::moderate_list))
-        .route("/admin/messenger/{id}", axum::routing::post(crate::messenger::moderate).layer(axum::extract::DefaultBodyLimit::max(crate::messenger::MAX_BODY)))
-        .route("/admin/messenger-mode", axum::routing::post(crate::messenger::moderate_mode))
+        .route(
+            "/admin/messenger/{id}",
+            axum::routing::post(crate::messenger::moderate).layer(
+                axum::extract::DefaultBodyLimit::max(crate::messenger::MAX_BODY),
+            ),
+        )
+        .route(
+            "/admin/messenger-mode",
+            axum::routing::post(crate::messenger::moderate_mode),
+        )
         .route("/admin/status", get(crate::presence::status))
         .route("/admin/gate", get(crate::presence::gate))
         .route("/announcement", get(crate::announce::current))
-        .route("/admin/announcement", get(crate::announce::read).put(crate::announce::publish).delete(crate::announce::take_down))
+        .route(
+            "/admin/announcement",
+            get(crate::announce::read)
+                .put(crate::announce::publish)
+                .delete(crate::announce::take_down),
+        )
         .route("/promos", get(crate::promos::list))
         .route("/promos/{id}/image", get(crate::promos::image))
-        .route("/promos/{id}/seen", axum::routing::post(crate::promos::seen))
-        .route("/promos/{id}/click", axum::routing::post(crate::promos::click))
-        .route("/admin/promos", get(crate::promos::admin_list).post(crate::promos::create))
-        .route("/admin/promos/order", axum::routing::put(crate::promos::reorder))
-        .route("/admin/promos/{id}", axum::routing::put(crate::promos::update).delete(crate::promos::delete))
-        .route("/admin/promos/{id}/image", axum::routing::put(crate::promos::upload).layer(axum::extract::DefaultBodyLimit::max(crate::promos::MAX_IMAGE + 1024)))
+        .route(
+            "/promos/{id}/seen",
+            axum::routing::post(crate::promos::seen),
+        )
+        .route(
+            "/promos/{id}/click",
+            axum::routing::post(crate::promos::click),
+        )
+        .route(
+            "/admin/promos",
+            get(crate::promos::admin_list).post(crate::promos::create),
+        )
+        .route(
+            "/admin/promos/order",
+            axum::routing::put(crate::promos::reorder),
+        )
+        .route(
+            "/admin/promos/{id}",
+            axum::routing::put(crate::promos::update).delete(crate::promos::delete),
+        )
+        .route(
+            "/admin/promos/{id}/image",
+            axum::routing::put(crate::promos::upload).layer(axum::extract::DefaultBodyLimit::max(
+                crate::promos::MAX_IMAGE + 1024,
+            )),
+        )
         .route("/admin/scripts", get(crate::scripts::moderate_list))
         .route("/admin/script-alerts", get(crate::alerts::admin_scripts))
         .route("/admin/rule-alerts", get(crate::alerts::admin_rules))
-        .route("/admin/scripts/{id}", get(crate::scripts::moderate_read).post(crate::scripts::moderate))
-        .route("/scripts", get(crate::scripts::list).post(crate::scripts::create))
-        .route("/scripts/{id}", axum::routing::put(crate::scripts::update).delete(crate::scripts::delete))
+        .route(
+            "/admin/scripts/{id}",
+            get(crate::scripts::moderate_read).post(crate::scripts::moderate),
+        )
+        .route(
+            "/scripts",
+            get(crate::scripts::list).post(crate::scripts::create),
+        )
+        .route(
+            "/scripts/{id}",
+            axum::routing::put(crate::scripts::update).delete(crate::scripts::delete),
+        )
         .route("/community", get(crate::scripts::community))
         .route("/community/{id}", get(crate::scripts::community_script))
         .route("/markets", get(markets))
         .route("/catalog", get(catalog_wire))
         .route("/history", get(history))
-        .route("/drawings", get(drawings::list).post(drawings::create).delete(drawings::clear))
-        .route("/drawings/{id}", delete(drawings::delete_one).patch(drawings::update))
+        .route(
+            "/drawings",
+            get(drawings::list)
+                .post(drawings::create)
+                .delete(drawings::clear),
+        )
+        .route(
+            "/drawings/{id}",
+            delete(drawings::delete_one).patch(drawings::update),
+        )
         .route("/workspaces", get(workspaces::list))
-        .route("/workspaces/{id}", get(workspaces::get).put(workspaces::put).delete(workspaces::delete))
-        .route("/alerts", get(alerts::list).post(alerts::create).delete(alerts::clear))
+        .route(
+            "/workspaces/{id}",
+            get(workspaces::get)
+                .put(workspaces::put)
+                .delete(workspaces::delete),
+        )
+        .route(
+            "/alerts",
+            get(alerts::list).post(alerts::create).delete(alerts::clear),
+        )
         .route("/alerts/restart", axum::routing::post(alerts::restart_all))
         .route("/alerts/log", delete(alerts::clear_log))
-        .route("/alerts/{id}", delete(alerts::delete_one).patch(alerts::update))
+        .route(
+            "/alerts/{id}",
+            delete(alerts::delete_one).patch(alerts::update),
+        )
         .route("/econ", get(econ::calendar))
         .route("/flow", get(flow::state))
         .route("/flow/minutes", get(flow::minutes))
         .route("/signals", get(signals::list))
         .route("/signals/notify", axum::routing::put(signals::set_notify))
         .route("/signals/stats", get(signals::stats))
-        .route("/flow/coins/{coin}", axum::routing::put(flow::follow_coin).delete(flow::unfollow_coin))
+        .route(
+            "/flow/coins/{coin}",
+            axum::routing::put(flow::follow_coin).delete(flow::unfollow_coin),
+        )
         .route("/flow/{market}", axum::routing::put(flow::watch))
         .route("/footprint", get(footprint::bars))
         .route("/footprint/markets", get(footprint::recorded))
@@ -201,22 +290,45 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/account/signin/{code}", get(account::collected))
         .route("/account/session", delete(account::sign_out))
         .route("/account/sessions", delete(account::sign_out_everywhere))
-        .route("/account/username", axum::routing::put(crate::username::claim))
+        .route(
+            "/account/username",
+            axum::routing::put(crate::username::claim),
+        )
         .route("/account/favourites", get(favourites::list))
-        .route("/account/favourites/{kind}", axum::routing::put(favourites::add).delete(favourites::remove))
-        .route("/telegram", get(telegram::status).patch(telegram::set_clock))
+        .route(
+            "/account/favourites/{kind}",
+            axum::routing::put(favourites::add).delete(favourites::remove),
+        )
+        .route(
+            "/telegram",
+            get(telegram::status).patch(telegram::set_clock),
+        )
         .route("/telegram/link", axum::routing::post(telegram::link))
         .route("/telegram/test", axum::routing::post(telegram::test))
-        .route("/telegram/{chat_id}", delete(telegram::unlink).patch(telegram::set_muted))
+        .route(
+            "/telegram/{chat_id}",
+            delete(telegram::unlink).patch(telegram::set_muted),
+        )
         .route("/discord", get(discord::status).patch(discord::set_clock))
         .route("/discord/link", axum::routing::post(discord::link))
         .route("/discord/collect/{state}", get(discord::collect))
-        .route("/account/merge/{offer}", get(account::merge_offer).post(account::merge))
+        .route(
+            "/account/merge/{offer}",
+            get(account::merge_offer).post(account::merge),
+        )
         .route("/account/key/{provider}", delete(account::unlink))
         .route("/discord/test", axum::routing::post(discord::test))
         .route("/discord/callback", get(discord::callback))
-        .route("/discord/{user_id}", delete(discord::unlink).patch(discord::set_muted))
-        .route("/push", get(push::status).post(push::subscribe).patch(push::set_clock))
+        .route(
+            "/discord/{user_id}",
+            delete(discord::unlink).patch(discord::set_muted),
+        )
+        .route(
+            "/push",
+            get(push::status)
+                .post(push::subscribe)
+                .patch(push::set_clock),
+        )
         .route("/push/test", axum::routing::post(push::test))
         .route("/push/{id}", delete(push::unlink).patch(push::set_muted))
         .route("/liquidations/{ticker}", get(liquidations::stats))
@@ -231,40 +343,78 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/screens", get(indices::screens))
         .route("/breadth", get(indices::breadth))
         .route("/stock-health", get(indices::stock_health))
+        .route("/delivery", get(indices::delivery))
         .route("/sectors", get(indices::sectors))
         .route("/filings", get(indices::filings))
         .route("/chart-events", get(indices::chart_events))
         .route("/journal", get(journal::list).post(journal::create))
         .route("/journal/sync", axum::routing::post(journal::sync))
         .route("/journal/reviews", get(journal::reviews))
-        .route("/journal/reviews/{week}", axum::routing::put(journal::save_review))
-        .route("/journal/{id}", axum::routing::patch(journal::update).delete(journal::delete_one))
+        .route(
+            "/journal/reviews/{week}",
+            axum::routing::put(journal::save_review),
+        )
+        .route(
+            "/journal/{id}",
+            axum::routing::patch(journal::update).delete(journal::delete_one),
+        )
         .route("/training", get(training::state))
         .route("/training/orders", axum::routing::post(training::order))
-        .route("/training/orders/{id}", axum::routing::delete(training::cancel))
-        .route("/training/positions/{symbol}", axum::routing::patch(training::exits))
-        .route("/training/positions/{symbol}/close", axum::routing::post(training::close))
-        .route("/training/positions/{symbol}/reverse", axum::routing::post(training::reverse))
-        .route("/training/leverage/{symbol}", axum::routing::put(training::leverage))
+        .route(
+            "/training/orders/{id}",
+            axum::routing::delete(training::cancel),
+        )
+        .route(
+            "/training/positions/{symbol}",
+            axum::routing::patch(training::exits),
+        )
+        .route(
+            "/training/positions/{symbol}/close",
+            axum::routing::post(training::close),
+        )
+        .route(
+            "/training/positions/{symbol}/reverse",
+            axum::routing::post(training::reverse),
+        )
+        .route(
+            "/training/leverage/{symbol}",
+            axum::routing::put(training::leverage),
+        )
         .route("/training/reset", axum::routing::post(training::reset))
         .route("/training/trades", get(training::history))
         .route("/relay/rest", get(relay::rest).post(relay::rest_post))
         .route("/relay/ws", get(relay::ws))
-        .layer(middleware::from_fn_with_state(state.clone(), session::middleware))
-        .layer(middleware::from_fn_with_state(state.clone(), limits::middleware))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            session::middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            limits::middleware,
+        ))
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn(server_timing))
         .with_state(state);
 
-    let data = Router::new().fallback_service(ServeDir::new(data_dir)).layer(middleware::from_fn(cache_partitions));
+    let data = Router::new()
+        .fallback_service(ServeDir::new(data_dir))
+        .layer(middleware::from_fn(cache_partitions));
 
     let mut app = Router::new().nest("/api", api).nest("/data", data);
     if let Some(web) = web_dir {
         // The build's own `.br` and `.gz` beside each file, sent as they are.
-        let index = ServeFile::new(web.join("index.html")).precompressed_br().precompressed_gzip();
-        app = app.fallback_service(ServeDir::new(&web).precompressed_br().precompressed_gzip().fallback(index));
+        let index = ServeFile::new(web.join("index.html"))
+            .precompressed_br()
+            .precompressed_gzip();
+        app = app.fallback_service(
+            ServeDir::new(&web)
+                .precompressed_br()
+                .precompressed_gzip()
+                .fallback(index),
+        );
     }
-    app.layer(middleware::from_fn(security_headers)).layer(TraceLayer::new_for_http())
+    app.layer(middleware::from_fn(security_headers))
+        .layer(TraceLayer::new_for_http())
 }
 
 /// The server's own time on each API answer, as `Server-Timing: app;dur=…`, so
@@ -279,7 +429,12 @@ async fn server_timing(req: Request, next: Next) -> Response {
         res.headers_mut().insert("server-timing", value);
     }
     if ms > SLOW_MS {
-        tracing::warn!(path, ms = ms as u64, status = res.status().as_u16(), "slow answer");
+        tracing::warn!(
+            path,
+            ms = ms as u64,
+            status = res.status().as_u16(),
+            "slow answer"
+        );
     }
     res
 }
@@ -287,7 +442,12 @@ async fn server_timing(req: Request, next: Next) -> Response {
 /// A path as safe to log: its first two lowercase words, never what follows.
 /// Paths carry sign-in codes, Discord states, merge offers and chat ids.
 fn route_name(path: &str) -> String {
-    let words: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).take_while(|s| s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')).take(2).collect();
+    let words: Vec<&str> = path
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .take_while(|s| s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'))
+        .take(2)
+        .collect();
     format!("/{}", words.join("/"))
 }
 
@@ -296,8 +456,14 @@ fn route_name(path: &str) -> String {
 async fn security_headers(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("strict-origin-when-cross-origin"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     res
 }
@@ -307,8 +473,13 @@ async fn security_headers(req: Request, next: Next) -> Response {
 async fn cache_partitions(req: Request, next: Next) -> Response {
     let immutable = req.uri().path().ends_with(".tdc.gz");
     let mut res = next.run(req).await;
-    let value = if immutable { "public, max-age=31536000, immutable" } else { "no-cache" };
-    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+    let value = if immutable {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
     res
 }
 
@@ -317,13 +488,27 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
         Ok(client) => client.query_one("SELECT 1", &[]).await.is_ok(),
         Err(_) => false,
     };
-    let status = if db { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
-    (status, Json(json!({ "ok": db, "db": db, "local": state.local.is_some() })))
+    let status = if db {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status,
+        Json(json!({ "ok": db, "db": db, "local": state.local.is_some() })),
+    )
 }
 
 async fn markets(State(state): State<AppState>) -> Response {
     let body = state.catalog.get().await;
-    ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=300")], body.as_ref().clone()).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "public, max-age=300"),
+        ],
+        body.as_ref().clone(),
+    )
+        .into_response()
 }
 
 /// The compact catalogue (see `catalog`): compressed once per refresh, sent so
@@ -331,8 +516,15 @@ async fn markets(State(state): State<AppState>) -> Response {
 /// for the compression layer to gzip.
 async fn catalog_wire(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let wire = state.catalog.wire().await;
-    let takes_brotli = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|e| e.trim().starts_with("br")));
-    let kept = [(header::CONTENT_TYPE, "application/json"), (header::VARY, "accept-encoding"), (header::CACHE_CONTROL, "public, max-age=120")];
+    let takes_brotli = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|e| e.trim().starts_with("br")));
+    let kept = [
+        (header::CONTENT_TYPE, "application/json"),
+        (header::VARY, "accept-encoding"),
+        (header::CACHE_CONTROL, "public, max-age=120"),
+    ];
     if takes_brotli && !wire.brotli.is_empty() {
         (kept, [(header::CONTENT_ENCODING, "br")], wire.brotli).into_response()
     } else {
@@ -375,7 +567,10 @@ mod tests {
     #[test]
     fn logged_paths_keep_no_codes_or_ids() {
         assert_eq!(route_name("/account/signin/abcdefgh"), "/account/signin");
-        assert_eq!(route_name("/discord/collect/secretstate"), "/discord/collect");
+        assert_eq!(
+            route_name("/discord/collect/secretstate"),
+            "/discord/collect"
+        );
         assert_eq!(route_name("/account/merge/offer-xyz"), "/account/merge");
         assert_eq!(route_name("/telegram/123456789"), "/telegram");
         assert_eq!(route_name("/liquidations/BTCUSDT/live"), "/liquidations");
@@ -385,8 +580,20 @@ mod tests {
 
     #[test]
     fn a_log_carries_the_head_of_a_browser_id_and_no_more() {
-        assert!(valid_owner("e6a9ab8350808f3e8e1d6ae47f423b31") && !valid_owner("short") && !valid_owner("has spaces in it"));
-        assert_eq!(short_owner("e6a9ab8350808f3e8e1d6ae47f423b31"), "e6a9ab83", "eight characters name it without handing it over");
-        assert_eq!(short_owner("abc"), "abc", "and a malformed one is not cut mid-character");
+        assert!(
+            valid_owner("e6a9ab8350808f3e8e1d6ae47f423b31")
+                && !valid_owner("short")
+                && !valid_owner("has spaces in it")
+        );
+        assert_eq!(
+            short_owner("e6a9ab8350808f3e8e1d6ae47f423b31"),
+            "e6a9ab83",
+            "eight characters name it without handing it over"
+        );
+        assert_eq!(
+            short_owner("abc"),
+            "abc",
+            "and a malformed one is not cut mid-character"
+        );
     }
 }

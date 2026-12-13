@@ -10,10 +10,10 @@
 //! itself, a week or a month on.
 use std::sync::{Arc, RwLock};
 
-use axum::extract::State;
-use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
 use axum::Json;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tradoor_store::now_ms;
@@ -59,8 +59,20 @@ impl Board {
     /// The one up when the server last stopped, if any.
     pub async fn load(pool: deadpool_postgres::Pool) -> anyhow::Result<Arc<Self>> {
         let row = pool.get().await?.query_opt("SELECT id, title, body, link, tone, place, image, ends_at FROM announcement WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1", &[]).await?;
-        let current = row.map(|r| Announcement { id: r.get(0), title: r.get(1), body: r.get(2), link: r.get(3), tone: r.get(4), place: r.get(5), image: r.get(6), ends: r.get(7) });
-        Ok(Arc::new(Self { pool, current: RwLock::new(current) }))
+        let current = row.map(|r| Announcement {
+            id: r.get(0),
+            title: r.get(1),
+            body: r.get(2),
+            link: r.get(3),
+            tone: r.get(4),
+            place: r.get(5),
+            image: r.get(6),
+            ends: r.get(7),
+        });
+        Ok(Arc::new(Self {
+            pool,
+            current: RwLock::new(current),
+        }))
     }
 
     fn now(&self) -> Option<Announcement> {
@@ -99,16 +111,26 @@ struct Checked {
 
 /// An address the page may open or load: https, or one of the site's own files.
 fn address(raw: Option<&str>, own: bool) -> Result<Option<String>, ()> {
-    let Some(a) = raw.map(str::trim).filter(|a| !a.is_empty()) else { return Ok(None) };
+    let Some(a) = raw.map(str::trim).filter(|a| !a.is_empty()) else {
+        return Ok(None);
+    };
     let site = own && a.starts_with('/') && !a.starts_with("//") && !a.contains("..");
-    if !(a.starts_with("https://") || site) || a.len() > MAX_LINK || a.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '<' || c == '>' || c == '\\') {
+    if !(a.starts_with("https://") || site)
+        || a.len() > MAX_LINK
+        || a.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || c == '"' || c == '<' || c == '>' || c == '\\'
+        })
+    {
         return Err(());
     }
     Ok(Some(a.to_string()))
 }
 
 fn plain(s: &str) -> String {
-    s.trim().chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+    s.trim()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// The draft held to its limits, or why not.
@@ -120,8 +142,13 @@ fn checked(d: &Draft) -> Result<Checked, String> {
     if body.chars().count() > MAX_BODY {
         return Err(format!("the text is {MAX_BODY} characters at most"));
     }
-    let link = address(d.link.as_deref(), false).map_err(|()| format!("a link is an https:// address of {MAX_LINK} characters at most"))?;
-    let image = address(d.image.as_deref(), true).map_err(|()| format!("a picture is an https:// address or a /path on the site, {MAX_LINK} characters at most"))?;
+    let link = address(d.link.as_deref(), false)
+        .map_err(|()| format!("a link is an https:// address of {MAX_LINK} characters at most"))?;
+    let image = address(d.image.as_deref(), true).map_err(|()| {
+        format!(
+            "a picture is an https:// address or a /path on the site, {MAX_LINK} characters at most"
+        )
+    })?;
     let tone = match d.tone.as_deref() {
         None | Some("info") => "info",
         Some("warn") => "warn",
@@ -140,12 +167,24 @@ fn checked(d: &Draft) -> Result<Checked, String> {
         Some(n) if (1..=MAX_DAYS).contains(&n) => Some(n),
         Some(_) => return Err(format!("it runs 1 to {MAX_DAYS} days, or until taken down")),
     };
-    Ok(Checked { title, body, link, tone: tone.into(), place: place.into(), image, days })
+    Ok(Checked {
+        title,
+        body,
+        link,
+        tone: tone.into(),
+        place: place.into(),
+        image,
+        days,
+    })
 }
 
 /// `GET /api/announcement`: the one up, for every reader; a minute in caches.
 pub async fn current(State(state): State<AppState>) -> Response {
-    ([(header::CACHE_CONTROL, "public, max-age=60")], Json(json!({ "announcement": state.announcements.shown(now_ms()) }))).into_response()
+    (
+        [(header::CACHE_CONTROL, "public, max-age=60")],
+        Json(json!({ "announcement": state.announcements.shown(now_ms()) })),
+    )
+        .into_response()
 }
 
 /// `GET /api/admin/announcement`: the one up, and the last few, for the status page.
@@ -158,15 +197,31 @@ pub async fn read(State(state): State<AppState>, headers: HeaderMap) -> Response
         anyhow::Ok(rows.iter().map(|r| json!({ "id": r.get::<_, i64>(0), "title": r.get::<_, String>(1), "body": r.get::<_, String>(2), "link": r.get::<_, Option<String>>(3), "tone": r.get::<_, String>(4), "ended": r.get::<_, Option<i64>>(5), "place": r.get::<_, String>(6), "image": r.get::<_, Option<String>>(7), "ends": r.get::<_, Option<i64>>(8) })).collect::<Vec<_>>())
     };
     let past = past.await.unwrap_or_default();
-    ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "current": state.announcements.now(), "past": past }))).into_response()
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "current": state.announcements.now(), "past": past })),
+    )
+        .into_response()
 }
 
 /// `PUT /api/admin/announcement`: a new one up, in place of the last.
-pub async fn publish(State(state): State<AppState>, headers: HeaderMap, Json(draft): Json<Draft>) -> Response {
+pub async fn publish(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(draft): Json<Draft>,
+) -> Response {
     if let Some(answer) = refused(&state, &headers).await {
         return answer;
     }
-    let Checked { title, body, link, tone, place, image, days } = match checked(&draft) {
+    let Checked {
+        title,
+        body,
+        link,
+        tone,
+        place,
+        image,
+        days,
+    } = match checked(&draft) {
         Ok(v) => v,
         Err(why) => return ApiError::bad_request(why).into_response(),
     };
@@ -174,19 +229,37 @@ pub async fn publish(State(state): State<AppState>, headers: HeaderMap, Json(dra
     let ends = days.map(|d| id + d * DAY_MS);
     let put = async {
         let client = state.pool.get().await?;
-        client.execute("UPDATE announcement SET ended_at = $1 WHERE ended_at IS NULL", &[&id]).await?;
+        client
+            .execute(
+                "UPDATE announcement SET ended_at = $1 WHERE ended_at IS NULL",
+                &[&id],
+            )
+            .await?;
         client.execute("INSERT INTO announcement (id, title, body, link, tone, created_at, place, image, ends_at) VALUES ($1, $2, $3, $4, $5, $1, $6, $7, $8)", &[&id, &title, &body, &link, &tone, &place, &image, &ends]).await?;
         anyhow::Ok(())
     };
     if let Err(e) = put.await {
         return ApiError::from(e).into_response();
     }
-    let a = Announcement { id, title, body, link, tone, place, image, ends };
+    let a = Announcement {
+        id,
+        title,
+        body,
+        link,
+        tone,
+        place,
+        image,
+        ends,
+    };
     if let Ok(mut c) = state.announcements.current.write() {
         *c = Some(a.clone());
     }
     tracing::info!(id, "announcement up");
-    ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "current": a }))).into_response()
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "current": a })),
+    )
+        .into_response()
 }
 
 /// `DELETE /api/admin/announcement`: none up.
@@ -194,7 +267,20 @@ pub async fn take_down(State(state): State<AppState>, headers: HeaderMap) -> Res
     if let Some(answer) = refused(&state, &headers).await {
         return answer;
     }
-    let ended = async { anyhow::Ok(state.announcements.pool.get().await?.execute("UPDATE announcement SET ended_at = $1 WHERE ended_at IS NULL", &[&now_ms()]).await?) };
+    let ended = async {
+        anyhow::Ok(
+            state
+                .announcements
+                .pool
+                .get()
+                .await?
+                .execute(
+                    "UPDATE announcement SET ended_at = $1 WHERE ended_at IS NULL",
+                    &[&now_ms()],
+                )
+                .await?,
+        )
+    };
     if let Err(e) = ended.await {
         return ApiError::from(e).into_response();
     }
@@ -209,41 +295,126 @@ mod tests {
     use super::*;
 
     fn draft(title: &str, body: &str, link: Option<&str>, tone: Option<&str>) -> Draft {
-        Draft { title: title.into(), body: body.into(), link: link.map(str::to_string), tone: tone.map(str::to_string), place: None, image: None, days: None }
+        Draft {
+            title: title.into(),
+            body: body.into(),
+            link: link.map(str::to_string),
+            tone: tone.map(str::to_string),
+            place: None,
+            image: None,
+            days: None,
+        }
     }
 
     #[test]
     fn a_draft_is_text_and_an_https_link_alone() {
-        let ok = checked(&draft(" Stonky moved ", "Bookmarks\nstill work.", Some("https://tradoorterminal.com/doc.html"), None)).unwrap();
-        assert_eq!((ok.title.as_str(), ok.body.as_str(), ok.link.as_deref(), ok.tone.as_str(), ok.place.as_str()), ("Stonky moved", "Bookmarks still work.", Some("https://tradoorterminal.com/doc.html"), "info", "bar"));
+        let ok = checked(&draft(
+            " Stonky moved ",
+            "Bookmarks\nstill work.",
+            Some("https://tradoorterminal.com/doc.html"),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(
+            (
+                ok.title.as_str(),
+                ok.body.as_str(),
+                ok.link.as_deref(),
+                ok.tone.as_str(),
+                ok.place.as_str()
+            ),
+            (
+                "Stonky moved",
+                "Bookmarks still work.",
+                Some("https://tradoorterminal.com/doc.html"),
+                "info",
+                "bar"
+            )
+        );
         assert!(checked(&draft("", "x", None, None)).is_err());
         assert!(checked(&draft(&"t".repeat(81), "", None, None)).is_err());
         assert!(checked(&draft("t", &"b".repeat(401), None, None)).is_err());
-        assert!(checked(&draft("t", "", Some("javascript:alert(1)"), None)).is_err(), "no script for an address");
+        assert!(
+            checked(&draft("t", "", Some("javascript:alert(1)"), None)).is_err(),
+            "no script for an address"
+        );
         assert!(checked(&draft("t", "", Some("http://plain.example"), None)).is_err());
         assert!(checked(&draft("t", "", Some("https://a.example/\"><x"), None)).is_err());
-        assert!(checked(&draft("t", "", Some("/doc.html"), None)).is_err(), "a link goes out by https");
+        assert!(
+            checked(&draft("t", "", Some("/doc.html"), None)).is_err(),
+            "a link goes out by https"
+        );
         assert!(checked(&draft("t", "", None, Some("loud"))).is_err());
-        assert_eq!(checked(&draft("t", "", Some("  "), Some("warn"))).unwrap().link, None, "an empty link is none");
+        assert_eq!(
+            checked(&draft("t", "", Some("  "), Some("warn")))
+                .unwrap()
+                .link,
+            None,
+            "an empty link is none"
+        );
     }
 
     #[test]
     fn a_banner_has_a_picture_of_the_site_or_https_and_may_end_by_itself() {
-        let banner = |image: Option<&str>, days: Option<i64>| checked(&Draft { place: Some("centre".into()), image: image.map(str::to_string), days, ..draft("CVD Aggregated", "", None, None) });
+        let banner = |image: Option<&str>, days: Option<i64>| {
+            checked(&Draft {
+                place: Some("centre".into()),
+                image: image.map(str::to_string),
+                days,
+                ..draft("CVD Aggregated", "", None, None)
+            })
+        };
         let ok = banner(Some("/announce/cvd-aggregated.webp"), Some(7)).unwrap();
-        assert_eq!((ok.place.as_str(), ok.image.as_deref(), ok.days), ("centre", Some("/announce/cvd-aggregated.webp"), Some(7)));
-        assert_eq!(banner(Some("https://cdn.example/a.png"), Some(0)).unwrap().days, None, "0 days: until taken down");
-        for bad in ["//evil.example/a.png", "/../etc/passwd", "data:image/png;base64,AA", "/a b.png", "/a\\b.png"] {
+        assert_eq!(
+            (ok.place.as_str(), ok.image.as_deref(), ok.days),
+            ("centre", Some("/announce/cvd-aggregated.webp"), Some(7))
+        );
+        assert_eq!(
+            banner(Some("https://cdn.example/a.png"), Some(0))
+                .unwrap()
+                .days,
+            None,
+            "0 days: until taken down"
+        );
+        for bad in [
+            "//evil.example/a.png",
+            "/../etc/passwd",
+            "data:image/png;base64,AA",
+            "/a b.png",
+            "/a\\b.png",
+        ] {
             assert!(banner(Some(bad), None).is_err(), "{bad}");
         }
         assert!(banner(None, Some(93)).is_err(), "a quarter at most");
-        assert!(checked(&Draft { image: Some("/a.png".into()), ..draft("t", "", None, None) }).is_err(), "a picture in the bar");
-        assert!(checked(&Draft { place: Some("side".into()), ..draft("t", "", None, None) }).is_err());
+        assert!(
+            checked(&Draft {
+                image: Some("/a.png".into()),
+                ..draft("t", "", None, None)
+            })
+            .is_err(),
+            "a picture in the bar"
+        );
+        assert!(
+            checked(&Draft {
+                place: Some("side".into()),
+                ..draft("t", "", None, None)
+            })
+            .is_err()
+        );
     }
 
     #[test]
     fn one_past_its_end_is_not_shown() {
-        let a = Announcement { id: 1, title: "t".into(), body: String::new(), link: None, tone: "info".into(), place: "centre".into(), image: None, ends: Some(100) };
+        let a = Announcement {
+            id: 1,
+            title: "t".into(),
+            body: String::new(),
+            link: None,
+            tone: "info".into(),
+            place: "centre".into(),
+            image: None,
+            ends: Some(100),
+        };
         assert!(running(&a, 99) && !running(&a, 100));
         assert!(running(&Announcement { ends: None, ..a }, i64::MAX));
     }

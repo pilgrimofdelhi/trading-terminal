@@ -34,6 +34,7 @@ import { Icon, type IconName } from '../lib/icons';
 import { readJson, readPref, writePref } from '../lib/prefs';
 import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from '../lib/chart-view';
 import { candleStyles, LEGEND, WATERMARK } from '../lib/theme';
+import { classLine, facts, healthOf } from '../lib/stock-info';
 /** Loaded once a watermark is turned on: most charts never need it. */
 const Watermark = lazy(() => import('../components/Watermark'));
 /** The price scale's right-click menu, loaded the first time it is opened. */
@@ -449,6 +450,23 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     return got && got.market === market() ? got.list : [];
   };
   createEffect(() => send({ t: 'events', id: sid, marks: eventList().map((e) => ({ at: e.at, kind: EVENT_KIND[e.kind] ?? 3 })) }));
+
+  // ---------------------------------------------------------------- stock info and delivery
+  // An Indian stock's day from the server's health (lib/stock-info): the box at
+  // the top right of the price pane, and an NSE stock's Delivery % pane.
+  const [health] = createResource(
+    () => stockExchange(market()),
+    async (ex) => healthOf(ex === 'NSE' ? 'nse' : 'bse'),
+  );
+  const stockHealth = () => (health.error ? undefined : health()?.get(market()));
+  const [delivery] = createResource(
+    () => (stockExchange(market()) === 'NSE' && !props.panel.deliveryOff ? market() : null),
+    async (m) => ({ market: m, rows: await fetch(`/api/delivery?market=${encodeURIComponent(m)}`).then(async (res) => (res.ok ? ((await res.json()) as [number, number][]) : [])).catch(() => [] as [number, number][]) }),
+  );
+  createEffect(() => {
+    const got = delivery.error ? undefined : delivery();
+    send({ t: 'delivery', id: sid, rows: got && got.market === market() && !props.panel.deliveryOff && stockExchange(market()) === 'NSE' ? got.rows : [] });
+  });
   const hoveredEvent = () => {
     const at = legend()?.event;
     const e = at && eventList()[at.index];
@@ -1717,8 +1735,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       locked={chartView().lockIndicators}
       onToggle={() => toggleLayer(s.id)}
       // The strategy tester's rows: taken off by the tester, set in it.
-      onRemove={() => (s.id === 'bt' ? patchTester({ open: false, alerts: false }) : s.id === 'bt-trades' ? patchTester({ draw: false }) : removeStudy(s.id))}
-      onSettings={() => (s.id.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : editStudy(s.id))}
+      onRemove={() => (s.id === 'delivery' ? patchPanel(id, { deliveryOff: true }) : s.id === 'bt' ? patchTester({ open: false, alerts: false }) : s.id === 'bt-trades' ? patchTester({ draw: false }) : removeStudy(s.id))}
+      onSettings={() => (s.id === 'delivery' ? patchPanel(id, { infoShut: false }) : s.id.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : editStudy(s.id))}
       // VWAP levels are read off their labels: two dozen figures would fill the row.
       values={s.hidden || !shows(LEGEND.values) || s.id.startsWith('vwaplevels') ? [] : s.lines.filter((line) => !plotStyle(props.panel.studyStyles, s.id, line.id.slice(s.id.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
       stats={s.hidden || !shows(LEGEND.values) || plotStyle(props.panel.studyStyles, s.id, 'stats').off ? [] : s.stats}
@@ -1857,6 +1875,11 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             onClick={() => setPanelMarket(id, isRatio(market()) ? vsNiftyBase()! : `${market()}/${NIFTY}`)}
           >
             {tl('vs NIFTY')}
+          </button>
+        </Show>
+        <Show when={stockExchange(market())}>
+          <button class="tb" classList={{ on: !props.panel.infoShut }} data-tip="The stock’s info box: circuit limits, RS rating, relative volume, delivery, ADR, ATR, 52-week range, trend and sector" onClick={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })}>
+            {tl('Info')}
           </button>
         </Show>
         <span class="sep" />
@@ -2351,6 +2374,33 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           </Show>
           <Show when={editing() === null && selectedDrawing()}>
             {(d) => <DrawingToolbar drawing={d()} onRestyle={(patch) => restyle(d(), patch)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
+          </Show>
+          {/* An Indian stock's info box, top right of the price pane (lib/stock-info); "Info" in the header shows and hides it. */}
+          <Show when={!props.panel.infoShut && stockHealth()}>
+            {(h) => (
+              <div class="stock-info" style={props.panel.axisLeft || axisX() <= 0 ? { right: '8px' } : { right: `${(box?.clientWidth ?? 0) - axisX() + 8}px` }} onPointerDown={(e) => e.stopPropagation()}>
+                <div class="si-head">
+                  <span class="si-class" data-tip={(h().themes ?? []).length ? `Themes: ${(h().themes ?? []).join(', ')}` : 'Sector · industry'}>{classLine(h()) || '—'}</span>
+                  <button class="iconbtn" aria-label={tl('Hide')} data-tip="Hide the box — “Info” in the chart’s header brings it back" onClick={() => patchPanel(id, { infoShut: true })}>
+                    <Icon name="close" size={9} />
+                  </button>
+                </div>
+                <For each={facts(h())}>
+                  {(f) => (
+                    <div class="si-row" data-tip={f.tip}>
+                      <span>{tl(f.label)}</span>
+                      <b class={f.tone ?? ''}>{f.value}</b>
+                    </div>
+                  )}
+                </For>
+                <Show when={stockExchange(market()) === 'NSE'}>
+                  <label class="si-row si-toggle" data-tip="A pane under the chart: each day’s delivery %, teal when 1.3× its 20-day average (big hands buying to hold)">
+                    <span>{tl('Delivery pane')}</span>
+                    <input type="checkbox" checked={!props.panel.deliveryOff} onChange={(e) => patchPanel(id, { deliveryOff: e.currentTarget.checked ? undefined : true })} />
+                  </label>
+                </Show>
+              </div>
+            )}
           </Show>
           {/* Stonky's logo, bottom left of the price pane where the engine says it has room; a picture of the chart carries it too (lib/capture-title). */}
           <Show when={legend()?.mark}>{(m) => <span class="chart-logo" aria-hidden="true" style={{ left: `${m().x}px`, top: `${m().y}px` }} />}</Show>

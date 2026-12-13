@@ -128,6 +128,10 @@ export interface ChartPanelState extends PanelBase {
   paneShut?: string;
   /** The one pane over the others, which fold to their legends. */
   paneMax?: string;
+  /** An Indian stock's info box (circuit, RS, RVol…) folded away. */
+  infoShut?: boolean;
+  /** An NSE stock's Delivery % pane taken off. */
+  deliveryOff?: boolean;
   /** A line through the closes in place of the candles. */
   line?: boolean;
   /** The order book heatmap under the candles, and its settings, `key=value;…` (lib/heatmap). */
@@ -605,6 +609,8 @@ function readPanel(id: string, raw: unknown): Panel | null {
     p.pctApart = raw.pctApart === true;
     p.paneShut = typeof raw.paneShut === 'string' && raw.paneShut.length < 200 ? raw.paneShut : undefined;
     p.paneMax = typeof raw.paneMax === 'string' && raw.paneMax.length < 40 ? raw.paneMax : undefined;
+    p.infoShut = raw.infoShut === true || undefined;
+    p.deliveryOff = raw.deliveryOff === true || undefined;
     p.line = raw.line === true;
     p.heat = raw.heat === true;
     // Every setting and every exchange of Aggregate: some 300 characters, with room.

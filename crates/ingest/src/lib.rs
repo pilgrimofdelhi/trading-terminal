@@ -13,18 +13,24 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use tradoor_codec::{Period, TickCandles, Tier};
-use tradoor_core::time::DAY;
 use tradoor_core::Interval;
+use tradoor_core::time::DAY;
 use tradoor_store::{DataDir, Db};
 use tradoor_venues::kline::to_ticks;
-use tradoor_venues::source::{kline_source, native_name, served_since, Keeps, Request};
-use tradoor_venues::{binance, gate, Exchange, MarketRef, OwnedKline, Venue};
+use tradoor_venues::source::{Keeps, Request, kline_source, native_name, served_since};
+use tradoor_venues::{Exchange, MarketRef, OwnedKline, Venue, binance, gate};
 
 const MINUTE: i64 = 60_000;
 
 /// The lengths kept as an exchange that lets old bars go serves them, and
 /// rolled up from the minutes recorded after: what a chart reads them at.
-const KEPT_AS_SERVED: [Interval; 5] = [Interval::M5, Interval::M15, Interval::H1, Interval::H4, Interval::D1];
+const KEPT_AS_SERVED: [Interval; 5] = [
+    Interval::M5,
+    Interval::M15,
+    Interval::H1,
+    Interval::H4,
+    Interval::D1,
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum IngestError {
@@ -101,18 +107,37 @@ fn retry_delay(n: u32) -> i64 {
 /// `{columns: [.., "native", ..], markets: {venue: [[symbol, ..]]}}`: the
 /// markets whose exchange name is not Stonky's, by `venue:SYMBOL`.
 fn catalog_natives(body: &str) -> HashMap<String, String> {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return HashMap::new() };
-    let Some(at) = v["columns"].as_array().and_then(|c| c.iter().position(|c| c == "native")) else { return HashMap::new() };
-    let Some(venues) = v["markets"].as_object() else { return HashMap::new() };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return HashMap::new();
+    };
+    let Some(at) = v["columns"]
+        .as_array()
+        .and_then(|c| c.iter().position(|c| c == "native"))
+    else {
+        return HashMap::new();
+    };
+    let Some(venues) = v["markets"].as_object() else {
+        return HashMap::new();
+    };
     venues
         .iter()
-        .flat_map(|(venue, rows)| rows.as_array().into_iter().flatten().filter_map(move |r| Some((format!("{venue}:{}", r[0].as_str()?), r.get(at)?.as_str()?.to_string()))))
+        .flat_map(|(venue, rows)| {
+            rows.as_array().into_iter().flatten().filter_map(move |r| {
+                Some((
+                    format!("{venue}:{}", r[0].as_str()?),
+                    r.get(at)?.as_str()?.to_string(),
+                ))
+            })
+        })
         .collect()
 }
 
 fn day_periods(from: i64, to: i64) -> impl Iterator<Item = Period> {
     let first = Interval::D1.align(from);
-    (0..).map(move |i| first + i * DAY).take_while(move |&t| t < to).map(|t| Period::containing(t, Tier::Day))
+    (0..)
+        .map(move |i| first + i * DAY)
+        .take_while(move |&t| t < to)
+        .map(|t| Period::containing(t, Tier::Day))
 }
 
 fn next_month(p: Period) -> Period {
@@ -138,7 +163,11 @@ fn missing_ranges(have: &TickCandles, lo: i64, hi: i64) -> Vec<(i64, i64)> {
 /// Gaps BETWEEN bars held. Before the first bar a market may simply not have
 /// been listed yet, which is not a hole in anything.
 fn interior_gaps(have: &TickCandles) -> Vec<(i64, i64)> {
-    have.open_time.windows(2).filter(|w| w[1] - w[0] > MINUTE).map(|w| (w[0] + MINUTE, w[1])).collect()
+    have.open_time
+        .windows(2)
+        .filter(|w| w[1] - w[0] > MINUTE)
+        .map(|w| (w[0] + MINUTE, w[1]))
+        .collect()
 }
 
 fn merged(parts: &[TickCandles]) -> Result<TickCandles, IngestError> {
@@ -175,7 +204,13 @@ impl Ingest {
             .timeout(Duration::from_secs(90))
             .build()
             .map_err(|e| IngestError::Http(e.to_string()))?;
-        Ok(Self { http, data, config, retry: Mutex::new(HashMap::new()), natives: tokio::sync::OnceCell::new() })
+        Ok(Self {
+            http,
+            data,
+            config,
+            retry: Mutex::new(HashMap::new()),
+            natives: tokio::sync::OnceCell::new(),
+        })
     }
 
     /// Failures so far of a period still waiting for its next try.
@@ -199,7 +234,17 @@ impl Ingest {
     /// Neither stops the pass: the period is noted in `failures` and the next
     /// one is tried.
     #[allow(clippy::too_many_arguments)]
-    async fn period_minutes(&self, market: &MarketRef, period: Period, lo: i64, hi: i64, now: i64, stats: &mut SyncStats, db: &mut Option<&mut Db>, failures: &mut Vec<String>) -> Option<TickCandles> {
+    async fn period_minutes(
+        &self,
+        market: &MarketRef,
+        period: Period,
+        lo: i64,
+        hi: i64,
+        now: i64,
+        stats: &mut SyncStats,
+        db: &mut Option<&mut Db>,
+        failures: &mut Vec<String>,
+    ) -> Option<TickCandles> {
         let key = format!("{market} {}", period.name());
         if let Some(n) = self.waiting(&key, now) {
             failures.push(format!("{}: waiting after {n} failures", period.name()));
@@ -237,21 +282,37 @@ impl Ingest {
         for attempt in 0..6 {
             let builder = match request {
                 Request::Get(url) => self.http.get(url),
-                Request::Post { url, body } => self.http.post(url).header("content-type", "application/json").body(body.clone()),
+                Request::Post { url, body } => self
+                    .http
+                    .post(url)
+                    .header("content-type", "application/json")
+                    .body(body.clone()),
             };
             match tradoor_limits::send(builder).await {
                 Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => return Ok(None),
                 Ok(resp) if resp.status().is_success() => {
-                    return resp.bytes().await.map(|b| Some(b.to_vec())).map_err(|e| IngestError::Http(format!("{url}: {e}")));
+                    return resp
+                        .bytes()
+                        .await
+                        .map(|b| Some(b.to_vec()))
+                        .map_err(|e| IngestError::Http(format!("{url}: {e}")));
                 }
                 Ok(resp) => {
                     let status = resp.status();
                     if !status.is_server_error() || attempt == 5 {
-                        let body: String = resp.text().await.unwrap_or_default().chars().take(300).collect();
+                        let body: String = resp
+                            .text()
+                            .await
+                            .unwrap_or_default()
+                            .chars()
+                            .take(300)
+                            .collect();
                         return Err(IngestError::Http(format!("{status} from {url}: {body}")));
                     }
                 }
-                Err(e) if e.is_held() || attempt == 5 => return Err(IngestError::Http(format!("{url}: {e}"))),
+                Err(e) if e.is_held() || attempt == 5 => {
+                    return Err(IngestError::Http(format!("{url}: {e}")));
+                }
                 Err(e) => tracing::warn!(url, error = %e, "request failed"),
             }
             tracing::warn!(url, attempt, ?delay, "retrying");
@@ -262,12 +323,21 @@ impl Ingest {
     }
 
     /// One month or day of 1m klines from data.binance.vision, checksum-verified.
-    async fn archive(&self, market: &MarketRef, period: Period, stats: &mut SyncStats) -> Result<Option<TickCandles>, IngestError> {
+    async fn archive(
+        &self,
+        market: &MarketRef,
+        period: Period,
+        stats: &mut SyncStats,
+    ) -> Result<Option<TickCandles>, IngestError> {
         if !self.config.use_archives {
             return Ok(None);
         }
-        let Some(url) = binance::archive_url(market, Interval::M1, period) else { return Ok(None) };
-        let Some(zip) = self.get(&url).await? else { return Ok(None) };
+        let Some(url) = binance::archive_url(market, Interval::M1, period) else {
+            return Ok(None);
+        };
+        let Some(zip) = self.get(&url).await? else {
+            return Ok(None);
+        };
         if let Some(sum) = self.get(&format!("{url}.CHECKSUM")).await? {
             let expected = binance::parse_checksum(&String::from_utf8_lossy(&sum));
             if expected.as_deref() != Some(tradoor_store::sha256_hex(&zip).as_str()) {
@@ -275,8 +345,11 @@ impl Ingest {
             }
         }
         let csv = tokio::task::spawn_blocking(move || -> Result<String, IngestError> {
-            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip)).map_err(|e| IngestError::Archive(e.to_string()))?;
-            let mut file = archive.by_index(0).map_err(|e| IngestError::Archive(e.to_string()))?;
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip))
+                .map_err(|e| IngestError::Archive(e.to_string()))?;
+            let mut file = archive
+                .by_index(0)
+                .map_err(|e| IngestError::Archive(e.to_string()))?;
             let mut text = String::new();
             file.read_to_string(&mut text)?;
             Ok(text)
@@ -301,13 +374,24 @@ impl Ingest {
             return name.clone();
         }
         let natives = self.natives.get_or_init(|| self.read_catalog()).await;
-        natives.get(&key).cloned().unwrap_or_else(|| native_name(market.venue, &market.symbol))
+        natives
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| native_name(market.venue, &market.symbol))
     }
 
     /// The catalog's native names, by market; none where it cannot be read.
     async fn read_catalog(&self) -> HashMap<String, String> {
-        let Some(url) = &self.config.catalog else { return HashMap::new() };
-        let body = match self.http.get(url).send().await.and_then(reqwest::Response::error_for_status) {
+        let Some(url) = &self.config.catalog else {
+            return HashMap::new();
+        };
+        let body = match self
+            .http
+            .get(url)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+        {
             Ok(resp) => resp.text().await.unwrap_or_default(),
             Err(e) => {
                 tracing::warn!(url, error = %e, "catalog unreadable: exchange names guessed");
@@ -315,24 +399,46 @@ impl Ingest {
             }
         };
         let natives = catalog_natives(&body);
-        tracing::info!(url, names = natives.len(), "exchange names from the catalog");
+        tracing::info!(
+            url,
+            names = natives.len(),
+            "exchange names from the catalog"
+        );
         natives
     }
 
     /// Klines for `[from, to)`, a page-wide window a request, read the one way
     /// every exchange is (`tradoor_venues::source`).
-    async fn rest(&self, market: &MarketRef, interval: Interval, from: i64, to: i64, stats: &mut SyncStats) -> Result<Option<TickCandles>, IngestError> {
-        let step = interval.ms().expect("REST paging is only used for fixed intervals");
+    async fn rest(
+        &self,
+        market: &MarketRef,
+        interval: Interval,
+        from: i64,
+        to: i64,
+        stats: &mut SyncStats,
+    ) -> Result<Option<TickCandles>, IngestError> {
+        let step = interval
+            .ms()
+            .expect("REST paging is only used for fixed intervals");
         let Some(source) = kline_source(market.venue) else {
-            return Err(IngestError::Http(format!("{} has no candle source on the server", market.venue.id())));
+            return Err(IngestError::Http(format!(
+                "{} has no candle source on the server",
+                market.venue.id()
+            )));
         };
         let native = self.native(market).await;
         let mut parts = Vec::new();
         let mut cursor = from;
         while cursor < to {
             let end = (cursor + i64::from(source.page) * step).min(to);
-            let Some(mut request) = (source.request)(market, &native, interval, cursor, end - 1, source.page) else {
-                return Err(IngestError::Http(format!("{} serves no {} bars", market.venue.id(), interval.as_str())));
+            let Some(mut request) =
+                (source.request)(market, &native, interval, cursor, end - 1, source.page)
+            else {
+                return Err(IngestError::Http(format!(
+                    "{} serves no {} bars",
+                    market.venue.id(),
+                    interval.as_str()
+                )));
             };
             if let Request::Get(url) = &mut request {
                 if let Some(rest) = url.strip_prefix(binance::SPOT_REST) {
@@ -345,7 +451,10 @@ impl Ingest {
             for attempt in 0..4u32 {
                 tokio::time::sleep(self.config.pace).await;
                 stats.rest_requests += 1;
-                let body = self.ask(&request).await?.ok_or_else(|| IngestError::Http(format!("404 from {}", request.url())))?;
+                let body = self
+                    .ask(&request)
+                    .await?
+                    .ok_or_else(|| IngestError::Http(format!("404 from {}", request.url())))?;
                 match (source.parse)(market.venue, &String::from_utf8_lossy(&body)) {
                     Ok(read) => {
                         klines = read;
@@ -375,13 +484,26 @@ impl Ingest {
 
     /// The first day the exchange has any bar for, at or after `from`. Asking
     /// for years before a listing would otherwise cost a request per empty day.
-    async fn first_day(&self, market: &MarketRef, from: i64, to: i64, stats: &mut SyncStats) -> Result<Option<i64>, IngestError> {
+    async fn first_day(
+        &self,
+        market: &MarketRef,
+        from: i64,
+        to: i64,
+        stats: &mut SyncStats,
+    ) -> Result<Option<i64>, IngestError> {
         // Found by the longest bars the exchange serves: days, or where its days
         // are not UTC's (Deribit, HTX, Bithumb) four hours or hours. An exchange
         // with none of them (BingX spot) is read from `from` by minutes.
         let native = self.native(market).await;
-        let serves = |interval: Interval| kline_source(market.venue).is_some_and(|s| (s.request)(market, &native, interval, from, from, s.page).is_some());
-        let Some(probe) = [Interval::D1, Interval::H4, Interval::H1].into_iter().find(|&i| serves(i)) else {
+        let serves = |interval: Interval| {
+            kline_source(market.venue).is_some_and(|s| {
+                (s.request)(market, &native, interval, from, from, s.page).is_some()
+            })
+        };
+        let Some(probe) = [Interval::D1, Interval::H4, Interval::H1]
+            .into_iter()
+            .find(|&i| serves(i))
+        else {
             return Ok(Some(from));
         };
         let window = 900 * probe.ms().expect("fixed");
@@ -394,7 +516,10 @@ impl Ingest {
         while cursor < to {
             let end = (cursor + window).min(to);
             if let Some(bars) = self.rest(market, probe, cursor, end, stats).await? {
-                return Ok(bars.open_time.first().map(|&t| Interval::D1.align(t).max(from)));
+                return Ok(bars
+                    .open_time
+                    .first()
+                    .map(|&t| Interval::D1.align(t).max(from)));
             }
             cursor = end;
         }
@@ -403,7 +528,16 @@ impl Ingest {
 
     /// Closed 1m bars for `[lo, hi)` inside `period`: day files already on disk,
     /// then the archive, then REST for whatever is still missing.
-    async fn minutes(&self, market: &MarketRef, period: Period, lo: i64, hi: i64, now: i64, stats: &mut SyncStats, db: &mut Option<&mut Db>) -> Result<TickCandles, IngestError> {
+    async fn minutes(
+        &self,
+        market: &MarketRef,
+        period: Period,
+        lo: i64,
+        hi: i64,
+        now: i64,
+        stats: &mut SyncStats,
+        db: &mut Option<&mut Db>,
+    ) -> Result<TickCandles, IngestError> {
         let closed_hi = hi.min(Interval::M1.align(now));
         let mut parts = Vec::new();
         if matches!(period, Period::Month(..)) {
@@ -433,19 +567,25 @@ impl Ingest {
         // An exchange that keeps only its last bars is not asked for minutes
         // from before them: a stretch no source had (Hyperliquid's days before
         // the recorder, past Hydromancer's copy) would be asked again each pass.
-        let served_from = kline_source(market.venue).and_then(|s| s.keeps).map_or(i64::MIN, |k| now - k.span(MINUTE));
+        let served_from = kline_source(market.venue)
+            .and_then(|s| s.keeps)
+            .map_or(i64::MIN, |k| now - k.span(MINUTE));
         for (a, b) in missing_ranges(&have, lo, closed_hi) {
             if b <= served_from {
                 continue;
             }
-            if let Some(t) = self.rest(market, Interval::M1, a.max(served_from), b, stats).await? {
+            if let Some(t) = self
+                .rest(market, Interval::M1, a.max(served_from), b, stats)
+                .await?
+            {
                 parts.push(t);
             }
         }
         let have = merged(&parts)?.slice(lo, closed_hi);
         if let Some(db) = db.as_deref_mut() {
             for (a, b) in interior_gaps(&have) {
-                db.record_gap(market, "1m", a, b, "the exchange returned no bars").await?;
+                db.record_gap(market, "1m", a, b, "the exchange returned no bars")
+                    .await?;
                 stats.gaps += 1;
             }
         }
@@ -458,8 +598,14 @@ impl Ingest {
     /// Every stored file of `market` written again as files are written now:
     /// without the quote volume and trade counts the page never reads. Bars are
     /// unchanged. Returns the bytes before and after.
-    pub async fn rewrite_lean(&self, market: &MarketRef, db: Option<&mut Db>) -> Result<(u64, u64), IngestError> {
-        let size = |m: &tradoor_codec::manifest::Manifest| m.bases.values().flatten().map(|p| p.bytes).sum::<u64>();
+    pub async fn rewrite_lean(
+        &self,
+        market: &MarketRef,
+        db: Option<&mut Db>,
+    ) -> Result<(u64, u64), IngestError> {
+        let size = |m: &tradoor_codec::manifest::Manifest| {
+            m.bases.values().flatten().map(|p| p.bytes).sum::<u64>()
+        };
         let before = size(&self.data.write_manifest(market)?);
         for base in tradoor_store::BASES {
             for period in self.data.periods(market, base)? {
@@ -481,12 +627,21 @@ impl Ingest {
     fn fold_loose_days(&self, market: &MarketRef, now: i64) -> Result<u32, IngestError> {
         let mut by_month: HashMap<Period, Vec<Period>> = HashMap::new();
         for day in self.data.periods(market, Interval::M1)? {
-            if day.tier() == Tier::Day && day.month().is_closed(now) && self.data.exists(market, Interval::M1, day.month()) {
+            if day.tier() == Tier::Day
+                && day.month().is_closed(now)
+                && self.data.exists(market, Interval::M1, day.month())
+            {
                 by_month.entry(day.month()).or_default().push(day);
             }
         }
         for (month, days) in &by_month {
-            self.write_merged(market, Interval::M1, *month, TickCandles::empty(Interval::M1), days)?;
+            self.write_merged(
+                market,
+                Interval::M1,
+                *month,
+                TickCandles::empty(Interval::M1),
+                days,
+            )?;
             for day in days {
                 self.data.remove(market, Interval::M1, *day)?;
             }
@@ -499,7 +654,11 @@ impl Ingest {
     fn stored_from(&self, market: &MarketRef) -> Result<Option<i64>, IngestError> {
         for base in [Interval::D1, Interval::H4, Interval::H1] {
             for period in self.data.periods(market, base)? {
-                if let Some(first) = self.data.read(market, base, period)?.and_then(|t| t.open_time.first().copied()) {
+                if let Some(first) = self
+                    .data
+                    .read(market, base, period)?
+                    .and_then(|t| t.open_time.first().copied())
+                {
                     return Ok(Some(Interval::D1.align(first)));
                 }
             }
@@ -507,7 +666,13 @@ impl Ingest {
         Ok(None)
     }
 
-    pub async fn sync_market(&self, market: &MarketRef, from: i64, now: i64, mut db: Option<&mut Db>) -> Result<SyncStats, IngestError> {
+    pub async fn sync_market(
+        &self,
+        market: &MarketRef,
+        from: i64,
+        now: i64,
+        mut db: Option<&mut Db>,
+    ) -> Result<SyncStats, IngestError> {
         let mut stats = SyncStats::default();
         let today = Interval::D1.align(now);
         let requested = Interval::D1.align(from);
@@ -517,13 +682,20 @@ impl Ingest {
         // Probe for the listing only across a range nothing on disk covers: the
         // years before a market existed would otherwise cost a request per empty
         // day, on every pass.
-        let kept = self.data.periods(market, Interval::M1)?.first().map(|p| p.start());
+        let kept = self
+            .data
+            .periods(market, Interval::M1)?
+            .first()
+            .map(|p| p.start());
         let from = match (kept, self.stored_from(market)?) {
             (Some(start), _) if requested >= start => requested,
             // Asked for from before the listing (the tracked 2010): the stored
             // days already begin there, so no pass asks the exchange again.
             (_, Some(listed)) => listed.max(requested),
-            _ => match self.first_day(market, requested, kept.unwrap_or(today), &mut stats).await? {
+            _ => match self
+                .first_day(market, requested, kept.unwrap_or(today), &mut stats)
+                .await?
+            {
                 Some(listed) => listed.max(requested),
                 None => match kept {
                     Some(start) => start,
@@ -544,7 +716,8 @@ impl Ingest {
                 let horizon = Interval::D1.align(now - keeps.span(MINUTE)) + DAY;
                 let since = kept.unwrap_or(horizon).max(from);
                 for base in KEPT_AS_SERVED {
-                    self.served(market, base, from, since, keeps, now, &mut stats).await?;
+                    self.served(market, base, from, since, keeps, now, &mut stats)
+                        .await?;
                 }
                 since
             }
@@ -560,7 +733,18 @@ impl Ingest {
         while month.start() < today {
             if month.is_closed(now) {
                 if !self.data.exists(market, Interval::M1, month) {
-                    let fetched = self.period_minutes(market, month, from.max(month.start()), month.end(), now, &mut stats, &mut db, &mut failures).await;
+                    let fetched = self
+                        .period_minutes(
+                            market,
+                            month,
+                            from.max(month.start()),
+                            month.end(),
+                            now,
+                            &mut stats,
+                            &mut db,
+                            &mut failures,
+                        )
+                        .await;
                     if let Some(ticks) = fetched {
                         if !ticks.is_empty() {
                             self.data.write(market, Interval::M1, month, &ticks)?;
@@ -574,7 +758,18 @@ impl Ingest {
             } else {
                 for day in day_periods(from.max(month.start()), today) {
                     if !self.data.exists(market, Interval::M1, day) {
-                        let fetched = self.period_minutes(market, day, day.start(), day.end(), now, &mut stats, &mut db, &mut failures).await;
+                        let fetched = self
+                            .period_minutes(
+                                market,
+                                day,
+                                day.start(),
+                                day.end(),
+                                now,
+                                &mut stats,
+                                &mut db,
+                                &mut failures,
+                            )
+                            .await;
                         if let Some(ticks) = fetched.filter(|t| !t.is_empty()) {
                             self.data.write(market, Interval::M1, day, &ticks)?;
                             stats.files_written += 1;
@@ -585,7 +780,11 @@ impl Ingest {
             month = next_month(month);
         }
 
-        let bases: &[Interval] = if keeps.is_some() { &KEPT_AS_SERVED } else { &[Interval::H1, Interval::D1] };
+        let bases: &[Interval] = if keeps.is_some() {
+            &KEPT_AS_SERVED
+        } else {
+            &[Interval::H1, Interval::D1]
+        };
         for &base in bases {
             self.roll_up(market, base, from, today, now, &mut stats)?;
         }
@@ -606,11 +805,21 @@ impl Ingest {
     /// is stored. Each is kept in the file a roll-up would put it in, so the
     /// roll-ups of later minutes merge with it.
     #[allow(clippy::too_many_arguments)]
-    async fn served(&self, market: &MarketRef, base: Interval, from: i64, until: i64, keeps: Keeps, now: i64, stats: &mut SyncStats) -> Result<(), IngestError> {
+    async fn served(
+        &self,
+        market: &MarketRef,
+        base: Interval,
+        from: i64,
+        until: i64,
+        keeps: Keeps,
+        now: i64,
+        stats: &mut SyncStats,
+    ) -> Result<(), IngestError> {
         let step = base.ms().expect("hours and days are fixed");
         // A length the exchange does not serve (BingX spot's days) is only rolled up.
         let native = self.native(market).await;
-        let serves = kline_source(market.venue).is_some_and(|s| (s.request)(market, &native, base, from, from, s.page).is_some());
+        let serves = kline_source(market.venue)
+            .is_some_and(|s| (s.request)(market, &native, base, from, from, s.page).is_some());
         if !serves {
             // Its days from the 4 hours kept just before, on UTC's grid as they are.
             if base == Interval::D1 {
@@ -624,12 +833,21 @@ impl Ingest {
             None => base.align(now - keeps.span(step) + 2 * step).max(from),
         };
         // Gate's older bars are in its monthly files (hours, 4 hours).
-        let archived = if matches!(market.venue, Venue::GateSpot | Venue::GatePerp) && matches!(base, Interval::H1 | Interval::H4) { from } else { start };
+        let archived = if matches!(market.venue, Venue::GateSpot | Venue::GatePerp)
+            && matches!(base, Interval::H1 | Interval::H4)
+        {
+            from
+        } else {
+            start
+        };
         // Up to the oldest bar stored, which a pass before kept: once, but for
         // what no source had then (a file missing), asked again after a while
         // that doubles to a day.
         let stored = match self.data.periods(market, base)?.first() {
-            Some(p) => self.data.read(market, base, *p)?.and_then(|t| t.open_time.first().copied()),
+            Some(p) => self
+                .data
+                .read(market, base, *p)?
+                .and_then(|t| t.open_time.first().copied()),
             None => None,
         };
         let until = match stored {
@@ -643,14 +861,26 @@ impl Ingest {
         }
         let mut parts = Vec::new();
         if archived < start {
-            parts.extend(self.gate_archive(market, &native, base, archived, start.min(until), stats).await?);
+            parts.extend(
+                self.gate_archive(market, &native, base, archived, start.min(until), stats)
+                    .await?,
+            );
         }
         if start < until {
             parts.extend(self.rest(market, base, start, until, stats).await?);
         }
-        let reached = parts.iter().filter_map(|t| t.open_time.first().copied()).min();
-        self.settle(&key, stored.is_some() && reached.is_none_or(|t| t >= archived + DAY), now);
-        let Some(bars) = TickCandles::merge(&parts)? else { return Ok(()) };
+        let reached = parts
+            .iter()
+            .filter_map(|t| t.open_time.first().copied())
+            .min();
+        self.settle(
+            &key,
+            stored.is_some() && reached.is_none_or(|t| t >= archived + DAY),
+            now,
+        );
+        let Some(bars) = TickCandles::merge(&parts)? else {
+            return Ok(());
+        };
         let mut files: Vec<(Period, Vec<i64>)> = Vec::new();
         for &t in &bars.open_time {
             let p = Period::for_bar(base, t, now);
@@ -670,21 +900,45 @@ impl Ingest {
 
     /// Days folded from the stored 4 hours, for an exchange that serves no
     /// days (BingX spot, whose own start at 16:00): the closed ones not stored.
-    fn days_from_4h(&self, market: &MarketRef, now: i64, stats: &mut SyncStats) -> Result<(), IngestError> {
+    fn days_from_4h(
+        &self,
+        market: &MarketRef,
+        now: i64,
+        stats: &mut SyncStats,
+    ) -> Result<(), IngestError> {
         let mut parts = Vec::new();
         for p in self.data.periods(market, Interval::H4)? {
             parts.extend(self.data.read(market, Interval::H4, p)?);
         }
-        let Some(hours) = TickCandles::merge(&parts)? else { return Ok(()) };
+        let Some(hours) = TickCandles::merge(&parts)? else {
+            return Ok(());
+        };
         // Not a first day the 4 hours begin inside of: it would be part of one.
         let first = hours.open_time.first().copied().unwrap_or(0);
-        let whole = Interval::D1.align(first) + if Interval::D1.align(first) == first { 0 } else { DAY };
-        let days = hours.aggregate(Interval::D1).slice(whole, Interval::D1.align(now));
+        let whole = Interval::D1.align(first)
+            + if Interval::D1.align(first) == first {
+                0
+            } else {
+                DAY
+            };
+        let days = hours
+            .aggregate(Interval::D1)
+            .slice(whole, Interval::D1.align(now));
         let mut start = 0;
         while start < days.len() {
             let period = Period::for_bar(Interval::D1, days.open_time[start], now);
-            let end = days.open_time.iter().position(|&t| t >= period.end()).unwrap_or(days.len());
-            self.write_merged(market, Interval::D1, period, days.slice(period.start(), period.end()), &[])?;
+            let end = days
+                .open_time
+                .iter()
+                .position(|&t| t >= period.end())
+                .unwrap_or(days.len());
+            self.write_merged(
+                market,
+                Interval::D1,
+                period,
+                days.slice(period.start(), period.end()),
+                &[],
+            )?;
             stats.files_written += 1;
             start = end;
         }
@@ -693,22 +947,43 @@ impl Ingest {
 
     /// Gate's `base` bars in `[from, to)` from its monthly files: what its REST
     /// no longer keeps. A month with no file is a month before the listing.
-    async fn gate_archive(&self, market: &MarketRef, native: &str, base: Interval, from: i64, to: i64, stats: &mut SyncStats) -> Result<Option<TickCandles>, IngestError> {
+    async fn gate_archive(
+        &self,
+        market: &MarketRef,
+        native: &str,
+        base: Interval,
+        from: i64,
+        to: i64,
+        stats: &mut SyncStats,
+    ) -> Result<Option<TickCandles>, IngestError> {
         let contract = if market.venue == Venue::GatePerp {
-            let body = self.ask(&Request::Get(gate::contract_url(native))).await?.ok_or_else(|| IngestError::Http(format!("Gate has no contract {native}")))?;
-            Some(gate::contract_size(&String::from_utf8_lossy(&body)).ok_or_else(|| IngestError::Http(format!("Gate's contract {native} has no size")))?)
+            let body = self
+                .ask(&Request::Get(gate::contract_url(native)))
+                .await?
+                .ok_or_else(|| IngestError::Http(format!("Gate has no contract {native}")))?;
+            Some(
+                gate::contract_size(&String::from_utf8_lossy(&body)).ok_or_else(|| {
+                    IngestError::Http(format!("Gate's contract {native} has no size"))
+                })?,
+            )
         } else {
             None
         };
         let mut parts = Vec::new();
         let mut month = Period::containing(from, Tier::Month);
         while month.start() < to {
-            let Period::Month(y, m) = month else { unreachable!("a month") };
-            let Some(url) = gate::archive_url(market.venue, native, base, &format!("{y}{m:02}")) else { break };
+            let Period::Month(y, m) = month else {
+                unreachable!("a month")
+            };
+            let Some(url) = gate::archive_url(market.venue, native, base, &format!("{y}{m:02}"))
+            else {
+                break;
+            };
             tokio::time::sleep(self.config.pace).await;
             stats.rest_requests += 1;
             if let Some(gz) = self.ask(&Request::Get(url)).await? {
-                let csv = tradoor_codec::partition::gunzip(&gz).map_err(|e| IngestError::Http(format!("Gate's {y}-{m:02} file: {e}")))?;
+                let csv = tradoor_codec::partition::gunzip(&gz)
+                    .map_err(|e| IngestError::Http(format!("Gate's {y}-{m:02} file: {e}")))?;
                 let mut klines = gate::parse_archive(&String::from_utf8_lossy(&csv), contract)?;
                 klines.retain(|k| k.open_time >= from && k.open_time < to);
                 dedupe(&mut klines);
@@ -727,7 +1002,14 @@ impl Ingest {
     /// replaces (`replaced`) already hold: their bars stay where `fresh` has
     /// none. An exchange's own hours kept from before its minutes are not lost
     /// to a roll-up of the minutes that came after.
-    fn write_merged(&self, market: &MarketRef, base: Interval, target: Period, fresh: TickCandles, replaced: &[Period]) -> Result<(), IngestError> {
+    fn write_merged(
+        &self,
+        market: &MarketRef,
+        base: Interval,
+        target: Period,
+        fresh: TickCandles,
+        replaced: &[Period],
+    ) -> Result<(), IngestError> {
         let mut parts = Vec::new();
         for p in std::iter::once(&target).chain(replaced) {
             if let Some(t) = self.data.read(market, base, *p)? {
@@ -743,14 +1025,29 @@ impl Ingest {
     }
 
     /// Is `target` missing, or older than any 1m file it is built from?
-    fn stale(&self, market: &MarketRef, base: Interval, target: Period, sources: &[Period]) -> bool {
+    fn stale(
+        &self,
+        market: &MarketRef,
+        base: Interval,
+        target: Period,
+        sources: &[Period],
+    ) -> bool {
         match self.data.modified(market, base, target) {
             None => true,
-            Some(built) => sources.iter().any(|s| self.data.modified(market, Interval::M1, *s).is_some_and(|m| m > built)),
+            Some(built) => sources.iter().any(|s| {
+                self.data
+                    .modified(market, Interval::M1, *s)
+                    .is_some_and(|m| m > built)
+            }),
         }
     }
 
-    fn aggregate(&self, market: &MarketRef, base: Interval, sources: &[Period]) -> Result<Option<TickCandles>, IngestError> {
+    fn aggregate(
+        &self,
+        market: &MarketRef,
+        base: Interval,
+        sources: &[Period],
+    ) -> Result<Option<TickCandles>, IngestError> {
         let mut parts = Vec::new();
         for s in sources {
             if let Some(t) = self.data.read(market, Interval::M1, *s)? {
@@ -763,15 +1060,37 @@ impl Ingest {
     /// Hours and days from the stored minutes: a year file per closed year, a
     /// month file per closed month of this year, a day file per closed day of
     /// this month — and the finer files a coarser one replaces are removed.
-    fn roll_up(&self, market: &MarketRef, base: Interval, from: i64, today: i64, now: i64, stats: &mut SyncStats) -> Result<(), IngestError> {
-        let (first_year, this_year) = (Period::containing(from, Tier::Year), Period::containing(now, Tier::Year));
-        let Period::Year(y0) = first_year else { unreachable!() };
-        let Period::Year(y1) = this_year else { unreachable!() };
+    fn roll_up(
+        &self,
+        market: &MarketRef,
+        base: Interval,
+        from: i64,
+        today: i64,
+        now: i64,
+        stats: &mut SyncStats,
+    ) -> Result<(), IngestError> {
+        let (first_year, this_year) = (
+            Period::containing(from, Tier::Year),
+            Period::containing(now, Tier::Year),
+        );
+        let Period::Year(y0) = first_year else {
+            unreachable!()
+        };
+        let Period::Year(y1) = this_year else {
+            unreachable!()
+        };
         for y in y0..=y1 {
             let year = Period::Year(y);
-            let months: Vec<Period> = (1..=12).map(|m| Period::Month(y, m)).filter(|m| m.start() < today).collect();
+            let months: Vec<Period> = (1..=12)
+                .map(|m| Period::Month(y, m))
+                .filter(|m| m.start() < today)
+                .collect();
             if year.is_closed(now) {
-                let sources: Vec<Period> = months.iter().copied().filter(|m| self.data.exists(market, Interval::M1, *m)).collect();
+                let sources: Vec<Period> = months
+                    .iter()
+                    .copied()
+                    .filter(|m| self.data.exists(market, Interval::M1, *m))
+                    .collect();
                 if sources.is_empty() || !self.stale(market, base, year, &sources) {
                     continue;
                 }
@@ -786,9 +1105,12 @@ impl Ingest {
             }
             for month in months {
                 if month.is_closed(now) {
-                    if self.data.exists(market, Interval::M1, month) && self.stale(market, base, month, &[month]) {
+                    if self.data.exists(market, Interval::M1, month)
+                        && self.stale(market, base, month, &[month])
+                    {
                         if let Some(ticks) = self.aggregate(market, base, &[month])? {
-                            let days: Vec<Period> = day_periods(month.start(), month.end()).collect();
+                            let days: Vec<Period> =
+                                day_periods(month.start(), month.end()).collect();
                             self.write_merged(market, base, month, ticks, &days)?;
                             stats.files_written += 1;
                         }
@@ -798,7 +1120,9 @@ impl Ingest {
                     }
                 } else {
                     for day in day_periods(month.start(), today) {
-                        if self.data.exists(market, Interval::M1, day) && self.stale(market, base, day, &[day]) {
+                        if self.data.exists(market, Interval::M1, day)
+                            && self.stale(market, base, day, &[day])
+                        {
                             if let Some(ticks) = self.aggregate(market, base, &[day])? {
                                 self.write_merged(market, base, day, ticks, &[])?;
                                 stats.files_written += 1;
@@ -837,16 +1161,47 @@ mod tests {
         let jan = Period::Month(2026, 1);
         let first = jan.start() / MINUTE;
         // The month as a recorder pass folded it, the 1st only; the 17th written beside it after.
-        ingest.data.write(&market, Interval::M1, jan, &minutes(&[first, first + 1])).unwrap();
+        ingest
+            .data
+            .write(&market, Interval::M1, jan, &minutes(&[first, first + 1]))
+            .unwrap();
         let day = Period::Day(2026, 1, 17);
-        ingest.data.write(&market, Interval::M1, day, &minutes(&[day.start() / MINUTE])).unwrap();
+        ingest
+            .data
+            .write(
+                &market,
+                Interval::M1,
+                day,
+                &minutes(&[day.start() / MINUTE]),
+            )
+            .unwrap();
         // The open month's days are the recorder's own, left as they are.
         let open = Period::Day(2026, 2, 3);
-        ingest.data.write(&market, Interval::M1, open, &minutes(&[open.start() / MINUTE])).unwrap();
+        ingest
+            .data
+            .write(
+                &market,
+                Interval::M1,
+                open,
+                &minutes(&[open.start() / MINUTE]),
+            )
+            .unwrap();
         let now = Period::Month(2026, 2).start() + 5 * DAY;
         assert_eq!(ingest.fold_loose_days(&market, now).unwrap(), 1);
-        assert_eq!(ingest.data.read(&market, Interval::M1, jan).unwrap().unwrap().len(), 3, "the 17th is in the month");
-        assert!(!ingest.data.exists(&market, Interval::M1, day), "and its day file gone");
+        assert_eq!(
+            ingest
+                .data
+                .read(&market, Interval::M1, jan)
+                .unwrap()
+                .unwrap()
+                .len(),
+            3,
+            "the 17th is in the month"
+        );
+        assert!(
+            !ingest.data.exists(&market, Interval::M1, day),
+            "and its day file gone"
+        );
         assert!(ingest.data.exists(&market, Interval::M1, open));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -854,9 +1209,19 @@ mod tests {
     #[test]
     fn missing_and_interior_ranges() {
         let have = minutes(&[2, 3, 6]);
-        assert_eq!(missing_ranges(&have, 0, 8 * MINUTE), vec![(0, 2 * MINUTE), (4 * MINUTE, 6 * MINUTE), (7 * MINUTE, 8 * MINUTE)]);
+        assert_eq!(
+            missing_ranges(&have, 0, 8 * MINUTE),
+            vec![
+                (0, 2 * MINUTE),
+                (4 * MINUTE, 6 * MINUTE),
+                (7 * MINUTE, 8 * MINUTE)
+            ]
+        );
         assert_eq!(interior_gaps(&have), vec![(4 * MINUTE, 6 * MINUTE)]);
-        assert_eq!(missing_ranges(&TickCandles::empty(Interval::M1), 0, MINUTE), vec![(0, MINUTE)]);
+        assert_eq!(
+            missing_ranges(&TickCandles::empty(Interval::M1), 0, MINUTE),
+            vec![(0, MINUTE)]
+        );
     }
 
     #[test]
@@ -869,14 +1234,23 @@ mod tests {
                    1512367380000,466.00000000,466.00000000,466.00000000,466.00000000,0.66000000,1512367439999,307.56000000,2,0.66000000,307.56000000,276233.21342833\n";
         let (ticks, dropped) = archive_ticks(csv).unwrap();
         assert_eq!(dropped, 2);
-        assert_eq!(ticks.open_time, vec![1512367140000, 1512367200000, 1512367380000]);
+        assert_eq!(
+            ticks.open_time,
+            vec![1512367140000, 1512367200000, 1512367380000]
+        );
         // The minutes the dropped bars covered are left for REST to fill.
-        assert_eq!(missing_ranges(&ticks, 1512367140000, 1512367440000), vec![(1512367260000, 1512367380000)]);
+        assert_eq!(
+            missing_ranges(&ticks, 1512367140000, 1512367440000),
+            vec![(1512367260000, 1512367380000)]
+        );
     }
 
     #[test]
     fn a_failing_period_waits_longer_each_time() {
-        assert_eq!((retry_delay(1), retry_delay(2), retry_delay(20)), (20 * MINUTE, 40 * MINUTE, DAY));
+        assert_eq!(
+            (retry_delay(1), retry_delay(2), retry_delay(20)),
+            (20 * MINUTE, 40 * MINUTE, DAY)
+        );
         let ingest = Ingest::new(DataDir::new("unused"), Config::default()).unwrap();
         let key = "binance-spot:ETHUSDT 2017-12";
         assert_eq!(ingest.waiting(key, 0), None);
@@ -911,13 +1285,21 @@ mod tests {
         // Hyperliquid's own hours for the 1st and 2nd, kept as day files…
         for d in [1, 2] {
             let day = Period::Day(2026, 11, d);
-            ingest.write_merged(&market, Interval::H1, day, hours(day.start(), 24, 7), &[]).unwrap();
+            ingest
+                .write_merged(&market, Interval::H1, day, hours(day.start(), 24, 7), &[])
+                .unwrap();
         }
         // …and the month rolled up from minutes that begin on the 3rd.
         let days: Vec<Period> = day_periods(month.start(), month.end()).collect();
         let rolled = hours(Period::Day(2026, 11, 3).start(), 24 * 28, 9);
-        ingest.write_merged(&market, Interval::H1, month, rolled, &days).unwrap();
-        let kept = ingest.data.read(&market, Interval::H1, month).unwrap().unwrap();
+        ingest
+            .write_merged(&market, Interval::H1, month, rolled, &days)
+            .unwrap();
+        let kept = ingest
+            .data
+            .read(&market, Interval::H1, month)
+            .unwrap()
+            .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(kept.len(), 30 * 24, "every hour of the month");
         assert_eq!((kept.close[0], kept.close[47], kept.close[48]), (7, 7, 9));
@@ -926,7 +1308,14 @@ mod tests {
     #[test]
     fn day_periods_cover_the_range() {
         let days: Vec<Period> = day_periods(0, 3 * DAY).collect();
-        assert_eq!(days, vec![Period::Day(1970, 1, 1), Period::Day(1970, 1, 2), Period::Day(1970, 1, 3)]);
+        assert_eq!(
+            days,
+            vec![
+                Period::Day(1970, 1, 1),
+                Period::Day(1970, 1, 2),
+                Period::Day(1970, 1, 3)
+            ]
+        );
     }
 }
 
@@ -938,7 +1327,13 @@ mod catalog_tests {
     fn native_names_come_from_the_catalog_column() {
         let body = r#"{"columns":["symbol","base","quote","priceDecimals","quoteVolume24h","lastPrice","changePct","native"],"markets":{"deribit-perp":[["BTCUSD","BTC","USD",1,1.0,1.0,0.0,"BTC-PERPETUAL"]],"binance-perp":[["BTCUSDT","BTC","USDT",1,1.0,1.0,0.0]]}}"#;
         let n = catalog_natives(body);
-        assert_eq!(n.get("deribit-perp:BTCUSD").map(String::as_str), Some("BTC-PERPETUAL"));
-        assert!(!n.contains_key("binance-perp:BTCUSDT"), "a row without a native is named as Stonky names it");
+        assert_eq!(
+            n.get("deribit-perp:BTCUSD").map(String::as_str),
+            Some("BTC-PERPETUAL")
+        );
+        assert!(
+            !n.contains_key("binance-perp:BTCUSDT"),
+            "a row without a native is named as Stonky names it"
+        );
     }
 }

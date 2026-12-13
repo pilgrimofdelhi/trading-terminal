@@ -24,7 +24,13 @@ static OUT: Out = Out(UnsafeCell::new([0; 65]));
 
 fn put(bytes: &[u8]) {
     // SAFETY: one thread, and no reference to OUT is held across calls.
-    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), OUT.0.get().cast::<u8>(), bytes.len().min(65)) }
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            OUT.0.get().cast::<u8>(),
+            bytes.len().min(65),
+        )
+    }
 }
 
 /// The key, read and then wiped where the caller wrote it.
@@ -106,7 +112,15 @@ pub unsafe extern "C" fn tr_sign(digest: *const u8, key: *mut u8) -> u32 {
 /// # Safety
 /// `len` bytes at `action`, 20 at `vault` unless it is null, 32 at `key`, which are wiped.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tr_hl_sign(action: *const u8, len: usize, nonce: f64, vault: *const u8, expires: f64, mainnet: u32, key: *mut u8) -> u32 {
+pub unsafe extern "C" fn tr_hl_sign(
+    action: *const u8,
+    len: usize,
+    nonce: f64,
+    vault: *const u8,
+    expires: f64,
+    mainnet: u32,
+    key: *mut u8,
+) -> u32 {
     let mut k = unsafe { take_key(key) };
     // SAFETY: as the caller says.
     let packed = unsafe { std::slice::from_raw_parts(action, len) };
@@ -115,7 +129,13 @@ pub unsafe extern "C" fn tr_hl_sign(action: *const u8, len: usize, nonce: f64, v
         unsafe { std::ptr::copy_nonoverlapping(vault, a.as_mut_ptr(), 20) };
         a
     });
-    let digest = hyperliquid::l1_digest(packed, nonce as u64, v.as_ref(), (expires >= 0.0).then_some(expires as u64), mainnet != 0);
+    let digest = hyperliquid::l1_digest(
+        packed,
+        nonce as u64,
+        v.as_ref(),
+        (expires >= 0.0).then_some(expires as u64),
+        mainnet != 0,
+    );
     let s = sign(&digest, &k);
     k.fill(0);
     match s {

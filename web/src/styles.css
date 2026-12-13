@@ -2285,3 +2285,14 @@ textarea.jr-in { resize: vertical; line-height: 1.5; }
 .fp-split { display: flex; height: 5px; margin-bottom: 4px; border-radius: 2px; overflow: hidden; background: var(--border); }
 .fp-split .up { background: var(--bull); }
 .fp-split .down { background: var(--bear); }
+
+/* An Indian stock's info box on the chart (ChartPanel, lib/stock-info). */
+.stock-info { position: absolute; top: 34px; z-index: 4; min-width: 200px; max-width: 290px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface) 90%, transparent); font-size: 11px; line-height: 1.5; backdrop-filter: blur(4px); }
+.stock-info .si-head { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; }
+.stock-info .si-class { flex: 1; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stock-info .si-row { display: flex; justify-content: space-between; gap: 10px; }
+.stock-info .si-row span { color: var(--muted); }
+.stock-info .si-row b { font-weight: 500; font-variant-numeric: tabular-nums; }
+.stock-info .si-row b.up { color: var(--bull); }
+.stock-info .si-row b.down { color: var(--bear); }
+.stock-info .si-toggle { margin-top: 3px; padding-top: 3px; border-top: 1px solid var(--border); cursor: pointer; }

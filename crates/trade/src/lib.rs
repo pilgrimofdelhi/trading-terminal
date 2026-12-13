@@ -69,8 +69,16 @@ pub fn typed_digest(domain: &[u8; 32], message: &[u8; 32]) -> [u8; 32] {
 /// The separator of a domain named, with a version, a chain and the zero address
 /// as its contract — the only kind Hyperliquid and Aster sign with.
 pub fn domain(name: &str, version: &str, chain: u64) -> [u8; 32] {
-    let ty = keccak(b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
-    keccak_parts(&[&ty, &keccak(name.as_bytes()), &keccak(version.as_bytes()), &word(chain), &[0u8; 32]])
+    let ty = keccak(
+        b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)",
+    );
+    keccak_parts(&[
+        &ty,
+        &keccak(name.as_bytes()),
+        &keccak(version.as_bytes()),
+        &word(chain),
+        &[0u8; 32],
+    ])
 }
 
 #[cfg(test)]

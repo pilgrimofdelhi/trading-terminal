@@ -11,7 +11,11 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::{aster, binance, bingx, bitfinex, bitget, bithumb, bitstamp, bitunix, blofin, bybit, coinbase, cryptocom, deribit, gate, hashkey, htx, hyperliquid, kraken, kucoin, lighter, mexc, nado, okx, poloniex, upbit, woofi, Exchange, Venue};
+use crate::{
+    Exchange, Venue, aster, binance, bingx, bitfinex, bitget, bithumb, bitstamp, bitunix, blofin,
+    bybit, coinbase, cryptocom, deribit, gate, hashkey, htx, hyperliquid, kraken, kucoin, lighter,
+    mexc, nado, okx, poloniex, upbit, woofi,
+};
 
 /// One trade as both readers need it: what it cost, how much, and whether the
 /// aggressor was buying — the taker's side, which is what flow counts.
@@ -91,7 +95,11 @@ pub fn trades(venue: Venue) -> Option<&'static TradeFeed> {
 
 /// A time an exchange writes as a string of milliseconds, which Gate takes to six decimals.
 pub fn millis(v: &Value) -> i64 {
-    v.as_str().and_then(|t| t.parse::<f64>().ok()).map(|t| t as i64).or_else(|| v.as_i64()).unwrap_or_default()
+    v.as_str()
+        .and_then(|t| t.parse::<f64>().ok())
+        .map(|t| t as i64)
+        .or_else(|| v.as_i64())
+        .unwrap_or_default()
 }
 
 /// A price or a size, from a number or a string; none unless finite and above 0.
@@ -105,12 +113,19 @@ pub fn num(v: &Value) -> Option<f64> {
 
 /// `"A","B"` for a list of names inside a JSON frame.
 pub fn quoted(symbols: &[String]) -> String {
-    symbols.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(",")
+    symbols
+        .iter()
+        .map(|s| format!("\"{s}\""))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// `{"op":"subscribe","args":[…]}`, which OKX, Bybit, Bitget, BloFin and Bitunix take.
 pub fn op_subscribe(args: impl IntoIterator<Item = String>) -> String {
-    format!("{{\"op\":\"subscribe\",\"args\":[{}]}}", args.into_iter().collect::<Vec<_>>().join(","))
+    format!(
+        "{{\"op\":\"subscribe\",\"args\":[{}]}}",
+        args.into_iter().collect::<Vec<_>>().join(",")
+    )
 }
 
 /// An address to POST to for a socket's address, which KuCoin hands out with
@@ -123,7 +138,10 @@ pub const DEFLATE: &str = "deflate:";
 
 /// Seconds since 1970, for the exchanges that want the time in a frame.
 pub fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default()
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- liquidations
@@ -181,8 +199,23 @@ pub struct LiquidationFeed {
 
 impl LiquidationFeed {
     /// A stream that needs nothing but asking: no ping, no lookup, ten quiet minutes.
-    pub const fn new(id: &'static str, url: &'static str, subscribe: fn(&[String], &Lookup) -> Vec<String>, parse: fn(&str, &Lookup) -> Vec<Hit>) -> Self {
-        Self { id, url, subscribe, parse, reply: |_| None, ping: None, silence: secs(600), prepare: None, gzip: false }
+    pub const fn new(
+        id: &'static str,
+        url: &'static str,
+        subscribe: fn(&[String], &Lookup) -> Vec<String>,
+        parse: fn(&str, &Lookup) -> Vec<Hit>,
+    ) -> Self {
+        Self {
+            id,
+            url,
+            subscribe,
+            parse,
+            reply: |_| None,
+            ping: None,
+            silence: secs(600),
+            prepare: None,
+            gzip: false,
+        }
     }
 }
 
@@ -212,11 +245,17 @@ pub const fn secs(s: u64) -> Duration {
 
 /// A number from a number or a string, of either sign, when finite.
 pub fn number(v: &Value) -> Option<f64> {
-    v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_f64()).filter(|n: &f64| n.is_finite())
+    v.as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| v.as_f64())
+        .filter(|n: &f64| n.is_finite())
 }
 
 pub fn int(v: &Value) -> Option<i64> {
-    v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_i64()).or_else(|| v.as_f64().map(|f| f as i64))
+    v.as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| v.as_i64())
+        .or_else(|| v.as_f64().map(|f| f as i64))
 }
 
 /// A frame as JSON, or null.
@@ -225,20 +264,40 @@ pub fn value(text: &str) -> Value {
 }
 
 /// A hit, when it has a price and a size.
-pub fn hit(venue: &'static str, symbol: impl Into<String>, time: Option<i64>, price: Option<f64>, qty: Option<f64>, long: bool) -> Option<Hit> {
+pub fn hit(
+    venue: &'static str,
+    symbol: impl Into<String>,
+    time: Option<i64>,
+    price: Option<f64>,
+    qty: Option<f64>,
+    long: bool,
+) -> Option<Hit> {
     match (time, price, qty) {
-        (Some(time), Some(price), Some(qty)) if price > 0.0 && qty > 0.0 => Some(Hit { venue, symbol: symbol.into(), time, price, qty, long }),
+        (Some(time), Some(price), Some(qty)) if price > 0.0 && qty > 0.0 => Some(Hit {
+            venue,
+            symbol: symbol.into(),
+            time,
+            price,
+            qty,
+            long,
+        }),
         _ => None,
     }
 }
 
 /// The coin a ticker trades: `BTCUSDT` is BTC.
 pub fn coin_of(ticker: &str) -> &str {
-    ["USDT", "USDC", "USD"].iter().find_map(|q| ticker.strip_suffix(q)).filter(|c| !c.is_empty()).unwrap_or(ticker)
+    ["USDT", "USDC", "USD"]
+        .iter()
+        .find_map(|q| ticker.strip_suffix(q))
+        .filter(|c| !c.is_empty())
+        .unwrap_or(ticker)
 }
 
 pub fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 #[cfg(test)]
@@ -271,21 +330,39 @@ mod tests {
     #[test]
     fn binance_keeps_the_fill_price_and_a_forced_sell_is_a_long() {
         let hits = parse_binance(FORCE_ORDER);
-        assert_eq!(hits, [Hit { venue: "binance-perp", symbol: "BTCUSDT".into(), time: 1789531695983, price: 75363.5, qty: 0.706, long: false }]);
+        assert_eq!(
+            hits,
+            [Hit {
+                venue: "binance-perp",
+                symbol: "BTCUSDT".into(),
+                time: 1789531695983,
+                price: 75363.5,
+                qty: 0.706,
+                long: false
+            }]
+        );
         let sell = FORCE_ORDER.replace(r#""S":"BUY""#, r#""S":"SELL""#);
         assert!(parse_binance(&sell)[0].long, "a forced sell closes a long");
         // An order not filled yet has no average price; its limit stands in.
         let unfilled = FORCE_ORDER.replace(r#""ap":"75363.5""#, r#""ap":"0""#);
         assert_eq!(parse_binance(&unfilled)[0].price, 76781.0);
-        assert!(parse_binance(r#"{"result":null,"id":1}"#).is_empty(), "a subscribe answer is not a hit");
+        assert!(
+            parse_binance(r#"{"result":null,"id":1}"#).is_empty(),
+            "a subscribe answer is not a hit"
+        );
     }
 
     #[test]
     fn bybit_reads_a_batch_and_buy_is_a_long() {
-        let hits = parse_bybit(r#"{"topic":"allLiquidation.ETHUSDT","type":"snapshot","ts":1789532479754,"data":[{"T":1789532479393,"s":"ETHUSDT","S":"Buy","v":"8.5","p":"2401.3"},{"T":1789532479400,"s":"ETHUSDT","S":"Sell","v":"0","p":"2401.0"},{"T":1789532479500,"s":"ETHUSDT","S":"Sell","v":"1.25","p":"2400.9"}]}"#);
+        let hits = parse_bybit(
+            r#"{"topic":"allLiquidation.ETHUSDT","type":"snapshot","ts":1789532479754,"data":[{"T":1789532479393,"s":"ETHUSDT","S":"Buy","v":"8.5","p":"2401.3"},{"T":1789532479400,"s":"ETHUSDT","S":"Sell","v":"0","p":"2401.0"},{"T":1789532479500,"s":"ETHUSDT","S":"Sell","v":"1.25","p":"2400.9"}]}"#,
+        );
         assert_eq!(hits.len(), 2, "a zero-size row is not a hit");
         assert!(hits[0].long && !hits[1].long);
-        assert_eq!((hits[1].price, hits[1].qty, hits[1].time), (2400.9, 1.25, 1789532479500));
+        assert_eq!(
+            (hits[1].price, hits[1].qty, hits[1].time),
+            (2400.9, 1.25, 1789532479500)
+        );
         assert!(parse_bybit(r#"{"success":true,"ret_msg":"pong","op":"ping"}"#).is_empty());
     }
 
@@ -293,8 +370,17 @@ mod tests {
     fn subscriptions_ask_for_every_ticker() {
         let tickers = ["BTCUSDT".to_string(), "SOLUSDT".to_string()];
         let none = Lookup::default();
-        assert_eq!(binance_subscribe(&tickers, &none), [r#"{"id":1,"method":"SUBSCRIBE","params":["btcusdt@forceOrder","solusdt@forceOrder"]}"#]);
-        assert_eq!(bybit_subscribe(&tickers, &none).len(), 2, "one Bybit topic a frame");
+        assert_eq!(
+            binance_subscribe(&tickers, &none),
+            [
+                r#"{"id":1,"method":"SUBSCRIBE","params":["btcusdt@forceOrder","solusdt@forceOrder"]}"#
+            ]
+        );
+        assert_eq!(
+            bybit_subscribe(&tickers, &none).len(),
+            2,
+            "one Bybit topic a frame"
+        );
         assert!(bybit_subscribe(&tickers, &none)[1].contains("allLiquidation.SOLUSDT"));
     }
 
@@ -302,17 +388,39 @@ mod tests {
     #[test]
     fn okx_counts_contracts_in_coins_and_names_the_coin() {
         let text = r#"{"arg":{"channel":"liquidation-orders","instType":"SWAP"},"data":[{"details":[{"bkLoss":"0","bkPx":"0.068886","ccy":"","posSide":"long","side":"sell","sz":"22","ts":"1790139669517"}],"instFamily":"MUBARAK-USDT","instId":"MUBARAK-USDT-SWAP","instType":"SWAP","uly":"MUBARAK-USDT"}]}"#;
-        let lookup = Lookup { sizes: HashMap::from([("MUBARAK-USDT-SWAP".to_string(), 10.0)]), ..Lookup::default() };
-        assert_eq!((okx::LIQUIDATIONS.parse)(text, &lookup), [Hit { venue: "okx-perp", symbol: "MUBARAK".into(), time: 1790139669517, price: 0.068886, qty: 220.0, long: true }]);
-        assert!((okx::LIQUIDATIONS.parse)(text, &Lookup::default()).is_empty(), "no contract size, no hit");
+        let lookup = Lookup {
+            sizes: HashMap::from([("MUBARAK-USDT-SWAP".to_string(), 10.0)]),
+            ..Lookup::default()
+        };
+        assert_eq!(
+            (okx::LIQUIDATIONS.parse)(text, &lookup),
+            [Hit {
+                venue: "okx-perp",
+                symbol: "MUBARAK".into(),
+                time: 1790139669517,
+                price: 0.068886,
+                qty: 220.0,
+                long: true
+            }]
+        );
+        assert!(
+            (okx::LIQUIDATIONS.parse)(text, &Lookup::default()).is_empty(),
+            "no contract size, no hit"
+        );
         let sizes = okx::contract_sizes(&serde_json::from_str(r#"{"data":[{"instId":"BTC-USDT-SWAP","ctType":"linear","ctVal":"0.01"},{"instId":"BTC-USD-SWAP","ctType":"inverse","ctVal":"100"}]}"#).unwrap());
         assert_eq!(sizes, HashMap::from([("BTC-USDT-SWAP".to_string(), 0.01)]));
     }
 
     #[test]
     fn bitget_amount_is_dollars() {
-        let hits = (bitget::LIQUIDATIONS.parse)(r#"{"action":"update","arg":{"instType":"usdt-futures","topic":"liquidation"},"data":[{"symbol":"XAGUSDT","side":"buy","price":"66.04535931559","amount":"198.13607794677","ts":"1790141913473"}],"ts":1790141914550}"#, &Lookup::default());
-        assert_eq!((hits[0].symbol.as_str(), hits[0].long, hits[0].time), ("XAGUSDT", true, 1790141913473));
+        let hits = (bitget::LIQUIDATIONS.parse)(
+            r#"{"action":"update","arg":{"instType":"usdt-futures","topic":"liquidation"},"data":[{"symbol":"XAGUSDT","side":"buy","price":"66.04535931559","amount":"198.13607794677","ts":"1790141913473"}],"ts":1790141914550}"#,
+            &Lookup::default(),
+        );
+        assert_eq!(
+            (hits[0].symbol.as_str(), hits[0].long, hits[0].time),
+            ("XAGUSDT", true, 1790141913473)
+        );
         assert!((hits[0].qty * hits[0].price - 198.136).abs() < 0.001);
         assert!((bitget::LIQUIDATIONS.parse)("pong", &Lookup::default()).is_empty());
     }
@@ -320,66 +428,187 @@ mod tests {
     #[test]
     fn gate_sizes_are_signed_contracts() {
         // Shape from Gate's documentation.
-        let lookup = Lookup { sizes: HashMap::from([("BTC_USDT".to_string(), 0.0001)]), ..Lookup::default() };
-        let hits = (gate::LIQUIDATIONS.parse)(r#"{"channel":"futures.public_liquidates","event":"update","time":1790141905,"result":[{"price":86800.1,"size":-1200,"time_ms":1790141905119,"contract":"BTC_USDT"}]}"#, &lookup);
-        assert_eq!((hits[0].symbol.as_str(), hits[0].time, hits[0].price, hits[0].long), ("BTC", 1790141905119, 86800.1, true));
+        let lookup = Lookup {
+            sizes: HashMap::from([("BTC_USDT".to_string(), 0.0001)]),
+            ..Lookup::default()
+        };
+        let hits = (gate::LIQUIDATIONS.parse)(
+            r#"{"channel":"futures.public_liquidates","event":"update","time":1790141905,"result":[{"price":86800.1,"size":-1200,"time_ms":1790141905119,"contract":"BTC_USDT"}]}"#,
+            &lookup,
+        );
+        assert_eq!(
+            (
+                hits[0].symbol.as_str(),
+                hits[0].time,
+                hits[0].price,
+                hits[0].long
+            ),
+            ("BTC", 1790141905119, 86800.1, true)
+        );
         assert!((hits[0].qty - 0.12).abs() < 1e-12);
-        assert!((gate::LIQUIDATIONS.ping.unwrap().0)().contains("futures.ping") && (gate::LIQUIDATIONS.ping.unwrap().0)().contains("time"));
+        assert!(
+            (gate::LIQUIDATIONS.ping.unwrap().0)().contains("futures.ping")
+                && (gate::LIQUIDATIONS.ping.unwrap().0)().contains("time")
+        );
     }
 
     #[test]
     fn htx_answers_its_ping_and_reads_coins() {
-        assert_eq!(htx_reply(r#"{"op":"ping","ts":"1790141909985"}"#).as_deref(), Some(r#"{"op":"pong","ts":"1790141909985"}"#));
+        assert_eq!(
+            htx_reply(r#"{"op":"ping","ts":"1790141909985"}"#).as_deref(),
+            Some(r#"{"op":"pong","ts":"1790141909985"}"#)
+        );
         assert_eq!(htx_reply(r#"{"op":"notify"}"#), None);
         // Shape from HTX's documentation.
-        let hits = (htx::LIQUIDATIONS.parse)(r#"{"op":"notify","topic":"public.BTC-USDT.liquidation_orders","ts":1790141909985,"data":[{"contract_code":"BTC-USDT","symbol":"BTC","direction":"sell","offset":"close","volume":12,"amount":0.012,"trade_turnover":1041.6,"price":86800,"created_at":1790141909000}]}"#, &Lookup::default());
-        assert_eq!(hits, [Hit { venue: "htx-perp", symbol: "BTC".into(), time: 1790141909000, price: 86800.0, qty: 0.012, long: true }]);
+        let hits = (htx::LIQUIDATIONS.parse)(
+            r#"{"op":"notify","topic":"public.BTC-USDT.liquidation_orders","ts":1790141909985,"data":[{"contract_code":"BTC-USDT","symbol":"BTC","direction":"sell","offset":"close","volume":12,"amount":0.012,"trade_turnover":1041.6,"price":86800,"created_at":1790141909000}]}"#,
+            &Lookup::default(),
+        );
+        assert_eq!(
+            hits,
+            [Hit {
+                venue: "htx-perp",
+                symbol: "BTC".into(),
+                time: 1790141909000,
+                price: 86800.0,
+                qty: 0.012,
+                long: true
+            }]
+        );
     }
 
     #[test]
     fn bitfinex_skips_the_old_snapshot_and_repeats() {
         let old = r#"[33170,[["pos",194168355,1790140803684,null,"tARBF0:USTF0",-550,0.243825454545,null,0,1,null,null]]]"#;
-        assert!((bitfinex::LIQUIDATIONS.parse)(old, &Lookup::default()).is_empty(), "the snapshot is older than a minute");
+        assert!(
+            (bitfinex::LIQUIDATIONS.parse)(old, &Lookup::default()).is_empty(),
+            "the snapshot is older than a minute"
+        );
         let now = now_ms();
-        let fresh = format!(r#"[33170,["pos",194168356,{now},null,"tBTCF0:USTF0",0.5,86800,null,0,1,null,null]]"#);
+        let fresh = format!(
+            r#"[33170,["pos",194168356,{now},null,"tBTCF0:USTF0",0.5,86800,null,0,1,null,null]]"#
+        );
         let hits = (bitfinex::LIQUIDATIONS.parse)(&fresh, &Lookup::default());
-        assert_eq!((hits[0].symbol.as_str(), hits[0].qty, hits[0].long), ("BTC", 0.5, true));
-        let matched = format!(r#"[33170,["pos",194168356,{now},null,"tBTCF0:USTF0",0.5,86800,null,1,1,null,86790]]"#);
-        assert!((bitfinex::LIQUIDATIONS.parse)(&matched, &Lookup::default()).is_empty(), "the follow-up once it is matched");
+        assert_eq!(
+            (hits[0].symbol.as_str(), hits[0].qty, hits[0].long),
+            ("BTC", 0.5, true)
+        );
+        let matched = format!(
+            r#"[33170,["pos",194168356,{now},null,"tBTCF0:USTF0",0.5,86800,null,1,1,null,86790]]"#
+        );
+        assert!(
+            (bitfinex::LIQUIDATIONS.parse)(&matched, &Lookup::default()).is_empty(),
+            "the follow-up once it is matched"
+        );
         assert!((bitfinex::LIQUIDATIONS.parse)(r#"[33170,"hb"]"#, &Lookup::default()).is_empty());
     }
 
     #[test]
     fn lighter_reads_the_taker_position_before() {
         let text = r#"{"channel":"trade:1","liquidation_trades":[{"trade_id":31627652389,"type":"liquidation","market_id":1,"market_kind":"perps","size":"0.00521","price":"87249.8","usd_amount":"454.571458","is_maker_ask":true,"timestamp":1790138063949,"taker_position_size_before":"-0.00521"}],"trades":[],"type":"update/trade"}"#;
-        let lookup = Lookup { markets: HashMap::from([("BTC".to_string(), 1)]), ..Lookup::default() };
-        assert_eq!((lighter::LIQUIDATIONS.parse)(text, &lookup), [Hit { venue: "lighter-perp", symbol: "BTC".into(), time: 1790138063949, price: 87249.8, qty: 0.00521, long: false }]);
-        assert!((lighter::LIQUIDATIONS.parse)(&text.replace("update/trade", "subscribed/trade"), &lookup).is_empty(), "the snapshot on subscribing");
-        assert_eq!((lighter::LIQUIDATIONS.subscribe)(&["BTCUSDT".to_string(), "DOGEUSDT".to_string()], &lookup), [r#"{"channel":"trade/1","type":"subscribe"}"#]);
+        let lookup = Lookup {
+            markets: HashMap::from([("BTC".to_string(), 1)]),
+            ..Lookup::default()
+        };
+        assert_eq!(
+            (lighter::LIQUIDATIONS.parse)(text, &lookup),
+            [Hit {
+                venue: "lighter-perp",
+                symbol: "BTC".into(),
+                time: 1790138063949,
+                price: 87249.8,
+                qty: 0.00521,
+                long: false
+            }]
+        );
+        assert!(
+            (lighter::LIQUIDATIONS.parse)(
+                &text.replace("update/trade", "subscribed/trade"),
+                &lookup
+            )
+            .is_empty(),
+            "the snapshot on subscribing"
+        );
+        assert_eq!(
+            (lighter::LIQUIDATIONS.subscribe)(
+                &["BTCUSDT".to_string(), "DOGEUSDT".to_string()],
+                &lookup
+            ),
+            [r#"{"channel":"trade/1","type":"subscribe"}"#]
+        );
     }
 
     #[test]
     fn deribit_marks_the_liquidated_side() {
-        let trade = |liq: &str, dir: &str| format!(r#"{{"jsonrpc":"2.0","method":"subscription","params":{{"channel":"trades.BTC-PERPETUAL.100ms","data":[{{"timestamp":1790141905728,"price":86800.0,"amount":8680.0,"direction":"{dir}","instrument_name":"BTC-PERPETUAL","liquidation":"{liq}"}}]}}}}"#);
+        let trade = |liq: &str, dir: &str| {
+            format!(
+                r#"{{"jsonrpc":"2.0","method":"subscription","params":{{"channel":"trades.BTC-PERPETUAL.100ms","data":[{{"timestamp":1790141905728,"price":86800.0,"amount":8680.0,"direction":"{dir}","instrument_name":"BTC-PERPETUAL","liquidation":"{liq}"}}]}}}}"#
+            )
+        };
         let taker_sold = (deribit::LIQUIDATIONS.parse)(&trade("T", "sell"), &Lookup::default());
-        assert_eq!((taker_sold[0].symbol.as_str(), taker_sold[0].qty, taker_sold[0].long), ("BTC", 0.1, true));
-        assert!(!(deribit::LIQUIDATIONS.parse)(&trade("M", "sell"), &Lookup::default())[0].long, "the maker bought: a short closed out");
+        assert_eq!(
+            (
+                taker_sold[0].symbol.as_str(),
+                taker_sold[0].qty,
+                taker_sold[0].long
+            ),
+            ("BTC", 0.1, true)
+        );
+        assert!(
+            !(deribit::LIQUIDATIONS.parse)(&trade("M", "sell"), &Lookup::default())[0].long,
+            "the maker bought: a short closed out"
+        );
         let plain = r#"{"jsonrpc":"2.0","method":"subscription","params":{"channel":"trades.BTC-PERPETUAL.100ms","data":[{"timestamp":1790141905728,"price":86819.0,"amount":10.0,"direction":"sell","instrument_name":"BTC-PERPETUAL"}]}}"#;
-        assert!((deribit::LIQUIDATIONS.parse)(plain, &Lookup::default()).is_empty(), "an ordinary trade");
-        assert!((deribit::LIQUIDATIONS.reply)(r#"{"jsonrpc":"2.0","method":"heartbeat","params":{"type":"test_request"}}"#).is_some());
+        assert!(
+            (deribit::LIQUIDATIONS.parse)(plain, &Lookup::default()).is_empty(),
+            "an ordinary trade"
+        );
+        assert!(
+            (deribit::LIQUIDATIONS.reply)(
+                r#"{"jsonrpc":"2.0","method":"heartbeat","params":{"type":"test_request"}}"#
+            )
+            .is_some()
+        );
     }
 
     #[test]
     fn kraken_keeps_only_liquidation_trades() {
         let fill = r#"{"feed":"trade","product_id":"PF_XBTUSD","uid":"x","side":"sell","type":"fill","time":1790141853843,"qty":0.02,"price":86800,"seq":1}"#;
         assert!((kraken::LIQUIDATIONS.parse)(fill, &Lookup::default()).is_empty());
-        let hits = (kraken::LIQUIDATIONS.parse)(&fill.replace("\"fill\"", "\"liquidation\""), &Lookup::default());
-        assert_eq!(hits, [Hit { venue: "kraken-perp", symbol: "BTC".into(), time: 1790141853843, price: 86800.0, qty: 0.02, long: true }]);
-        assert!((kraken::LIQUIDATIONS.parse)(r#"{"feed":"trade_snapshot","product_id":"PF_SOLUSD","trades":[]}"#, &Lookup::default()).is_empty());
+        let hits = (kraken::LIQUIDATIONS.parse)(
+            &fill.replace("\"fill\"", "\"liquidation\""),
+            &Lookup::default(),
+        );
+        assert_eq!(
+            hits,
+            [Hit {
+                venue: "kraken-perp",
+                symbol: "BTC".into(),
+                time: 1790141853843,
+                price: 86800.0,
+                qty: 0.02,
+                long: true
+            }]
+        );
+        assert!(
+            (kraken::LIQUIDATIONS.parse)(
+                r#"{"feed":"trade_snapshot","product_id":"PF_SOLUSD","trades":[]}"#,
+                &Lookup::default()
+            )
+            .is_empty()
+        );
     }
 
     #[test]
     fn coins_of_tickers() {
-        assert_eq!([coin_of("BTCUSDT"), coin_of("ETHUSDC"), coin_of("SOLUSD"), coin_of("USDT")], ["BTC", "ETH", "SOL", "USDT"]);
+        assert_eq!(
+            [
+                coin_of("BTCUSDT"),
+                coin_of("ETHUSDC"),
+                coin_of("SOLUSD"),
+                coin_of("USDT")
+            ],
+            ["BTC", "ETH", "SOL", "USDT"]
+        );
     }
 }

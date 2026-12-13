@@ -46,7 +46,10 @@ struct Reader<'a> {
 
 /// Exact powers of ten: a decimal of up to fifteen digits over one of these is the
 /// same double the page's own parser gives.
-const POWERS: [f64; 23] = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22];
+const POWERS: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
 
 fn power(e: i32) -> f64 {
     let mut a = e.unsigned_abs() as usize;
@@ -60,7 +63,11 @@ fn power(e: i32) -> f64 {
 
 impl<'a> Reader<'a> {
     fn space(&mut self) {
-        while self.b.get(self.i).is_some_and(|c| matches!(c, b' ' | b'\n' | b'\r' | b'\t')) {
+        while self
+            .b
+            .get(self.i)
+            .is_some_and(|c| matches!(c, b' ' | b'\n' | b'\r' | b'\t'))
+        {
             self.i += 1;
         }
     }
@@ -78,7 +85,8 @@ impl<'a> Reader<'a> {
         let negative = b.get(self.i) == Some(&b'-');
         self.i += usize::from(negative);
         // Digits as a whole number while it is exact, as a double past that: the same value either way.
-        let (mut whole, mut mantissa, mut scale, mut digits, mut dot) = (0u64, 0.0f64, 0i32, 0u32, false);
+        let (mut whole, mut mantissa, mut scale, mut digits, mut dot) =
+            (0u64, 0.0f64, 0i32, 0u32, false);
         while let Some(&c) = b.get(self.i) {
             if c.is_ascii_digit() {
                 let d = u64::from(c - b'0');
@@ -116,7 +124,13 @@ impl<'a> Reader<'a> {
             }
             scale += if minus { -e } else { e };
         }
-        let v = if scale < 0 { mantissa / power(scale) } else if scale > 0 { mantissa * power(scale) } else { mantissa };
+        let v = if scale < 0 {
+            mantissa / power(scale)
+        } else if scale > 0 {
+            mantissa * power(scale)
+        } else {
+            mantissa
+        };
         Some(if negative { -v } else { v })
     }
 
@@ -228,7 +242,11 @@ impl<'a> Reader<'a> {
                 None
             }
             _ => {
-                while self.b.get(self.i).is_some_and(|c| !matches!(c, b',' | b'}' | b']')) {
+                while self
+                    .b
+                    .get(self.i)
+                    .is_some_and(|c| !matches!(c, b',' | b'}' | b']'))
+                {
                     self.i += 1;
                 }
                 Some(())
@@ -382,7 +400,9 @@ impl Minutes {
         // The minutes in time order, as the page sorts them; the server's are in order already.
         let mut order: Vec<usize> = (0..self.minutes.len()).collect();
         if self.minutes.windows(2).any(|w| w[1].0 < w[0].0) {
-            tradoor_core::sort::heap_sort_by(&mut order, |a, b| (self.minutes[*a].0, *a) < (self.minutes[*b].0, *b));
+            tradoor_core::sort::heap_sort_by(&mut order, |a, b| {
+                (self.minutes[*a].0, *a) < (self.minutes[*b].0, *b)
+            });
         }
         let step_of = |price: f64| (price / tick + 0.5).floor() as i64;
 
@@ -401,7 +421,9 @@ impl Minutes {
             let time = (self.minutes[order[i]].0 as i64).div_euclid(bar_ms) * bar_ms;
             let mut j = i;
             let (mut low, mut high) = (i64::MAX, i64::MIN);
-            while j < order.len() && (self.minutes[order[j]].0 as i64).div_euclid(bar_ms) * bar_ms == time {
+            while j < order.len()
+                && (self.minutes[order[j]].0 as i64).div_euclid(bar_ms) * bar_ms == time
+            {
                 let (_, start, n) = self.minutes[order[j]];
                 for k in 0..n {
                     let s = step_of(self.levels[(start + k) * 3]);
@@ -426,7 +448,8 @@ impl Minutes {
                 let mut net = 0.0;
                 for k in 0..n {
                     let at = (start + k) * 3;
-                    let (price, buy, sell) = (self.levels[at], self.levels[at + 1], self.levels[at + 2]);
+                    let (price, buy, sell) =
+                        (self.levels[at], self.levels[at + 1], self.levels[at + 2]);
                     let slot = (step_of(price) - low) as usize;
                     if seen[slot] == stamp {
                         sums[slot].0 += buy;
@@ -441,24 +464,44 @@ impl Minutes {
                 max = max.max(delta);
                 min = min.min(delta);
             }
-            let steps = (0..span).filter(|s| seen[*s] == stamp).map(|s| (low + s as i64, sums[s].0, sums[s].1)).collect();
-            bars.push(Bar { time, steps, max, min });
+            let steps = (0..span)
+                .filter(|s| seen[*s] == stamp)
+                .map(|s| (low + s as i64, sums[s].0, sums[s].1))
+                .collect();
+            bars.push(Bar {
+                time,
+                steps,
+                max,
+                min,
+            });
             i = j;
         }
 
         // One grouping for the lot, from a bar in the middle of the pack rather than the wildest.
         let fitted = !(ticks > 0.0);
         let given = by.filter(|b| *b > 0);
-        let mut by = given.unwrap_or(if fitted { 1 } else { (ticks + 0.5).floor().max(1.0) as i64 });
+        let mut by = given.unwrap_or(if fitted {
+            1
+        } else {
+            (ticks + 0.5).floor().max(1.0) as i64
+        });
         if fitted && given.is_none() {
-            let mut spans: Vec<i64> = bars.iter().map(|b| b.steps.last().map_or(0, |l| l.0 - b.steps[0].0 + 1)).collect();
+            let mut spans: Vec<i64> = bars
+                .iter()
+                .map(|b| b.steps.last().map_or(0, |l| l.0 - b.steps[0].0 + 1))
+                .collect();
             tradoor_core::sort::heap_sort_by(&mut spans, |a, b| a < b);
             let typical = spans.get(spans.len() * 4 / 5).copied().unwrap_or(0) as f64;
             while typical / by as f64 > MAX_FINE_ROWS {
                 by = coarser(by);
             }
         }
-        let mut out = vec![by as f64 * tick, f64::from(u8::from(fitted)), by as f64, bars.len() as f64];
+        let mut out = vec![
+            by as f64 * tick,
+            f64::from(u8::from(fitted)),
+            by as f64,
+            bars.len() as f64,
+        ];
         for bar in &bars {
             let head = out.len();
             out.extend_from_slice(&[bar.time as f64, 0.0, bar.max, bar.min]);
@@ -501,7 +544,13 @@ fn coarser(by: i64) -> i64 {
         power *= 10;
     }
     let head = by as f64 / power as f64;
-    (if head < 2.0 { 2 } else if head < 5.0 { 5 } else { 10 }) * power
+    (if head < 2.0 {
+        2
+    } else if head < 5.0 {
+        5
+    } else {
+        10
+    }) * power
 }
 
 thread_local! {
@@ -575,7 +624,9 @@ mod tests {
         let mut list = Vec::new();
         while i < out.len() {
             let n = out[i + 1] as usize;
-            let rows = (0..n).map(|r| [out[i + 4 + r * 3], out[i + 5 + r * 3], out[i + 6 + r * 3]]).collect();
+            let rows = (0..n)
+                .map(|r| [out[i + 4 + r * 3], out[i + 5 + r * 3], out[i + 6 + r * 3]])
+                .collect();
             list.push((out[i], rows, out[i + 2], out[i + 3]));
             i += 4 + n * 3;
         }
@@ -588,12 +639,23 @@ mod tests {
         let tick = m.add(br#"{"bars":[{"at":60000,"levels":[[100.0,1.5,0.5],[101.0,0.25,1e-1]],"trades":3},{"at":0,"trades":1,"levels":[[100.0,1,0],[102.0,0,2.5]]}],"market":"x","tick":1.0}"#);
         assert_eq!(tick, Some(1.0));
         let out = m.fold(300_000.0, false, 0.0, None).unwrap();
-        assert_eq!(&out[..4], &[1.0, 1.0, 1.0, 1.0], "grid, fitted, by, one bar");
+        assert_eq!(
+            &out[..4],
+            &[1.0, 1.0, 1.0, 1.0],
+            "grid, fitted, by, one bar"
+        );
         let b = bars(&out);
         // Minute 0 first (sorted): net 1 - 2.5 = -1.5; then +1.0 + 0.15 = -0.35.
         assert_eq!(b[0].0, 0.0);
-        assert_eq!(b[0].1, vec![[100.0, 2.5, 0.5], [101.0, 0.25, 0.1], [102.0, 0.0, 2.5]]);
-        assert!((b[0].2 - 0.0).abs() < 1e-12 && (b[0].3 + 1.5).abs() < 1e-12, "{:?}", (b[0].2, b[0].3));
+        assert_eq!(
+            b[0].1,
+            vec![[100.0, 2.5, 0.5], [101.0, 0.25, 0.1], [102.0, 0.0, 2.5]]
+        );
+        assert!(
+            (b[0].2 - 0.0).abs() < 1e-12 && (b[0].3 + 1.5).abs() < 1e-12,
+            "{:?}",
+            (b[0].2, b[0].3)
+        );
     }
 
     #[test]
@@ -611,12 +673,27 @@ mod tests {
         let mut a = Minutes::default();
         a.add(br#"{"tick":1,"bars":[{"at":0,"levels":[[100.0,1,0],[103.0,0,2]]},{"at":60000,"levels":[[101.0,0.5,0.25]]}]}"#).unwrap();
         let mut b = Minutes::default();
-        assert!(b.add_numbers(&[0.0, 2.0, 100.0, 1.0, 0.0, 103.0, 0.0, 2.0, 60_000.0, 1.0, 101.0, 0.5, 0.25], 1.0));
-        assert_eq!(a.fold(300_000.0, false, 0.0, None), b.fold(300_000.0, false, 0.0, None));
+        assert!(b.add_numbers(
+            &[
+                0.0, 2.0, 100.0, 1.0, 0.0, 103.0, 0.0, 2.0, 60_000.0, 1.0, 101.0, 0.5, 0.25
+            ],
+            1.0
+        ));
+        assert_eq!(
+            a.fold(300_000.0, false, 0.0, None),
+            b.fold(300_000.0, false, 0.0, None)
+        );
         let out = b.fold(300_000.0, false, 0.0, Some(2)).unwrap();
-        assert_eq!(&out[..3], &[2.0, 1.0, 2.0], "a grouping given is kept, the grid still fitted");
+        assert_eq!(
+            &out[..3],
+            &[2.0, 1.0, 2.0],
+            "a grouping given is kept, the grid still fitted"
+        );
         assert_eq!(bars(&out)[0].1, vec![[100.0, 1.5, 0.25], [102.0, 0.0, 2.0]]);
-        assert!(!b.add_numbers(&[0.0, 5.0, 1.0], 1.0), "five levels promised, none given");
+        assert!(
+            !b.add_numbers(&[0.0, 5.0, 1.0], 1.0),
+            "five levels promised, none given"
+        );
         assert_eq!(b.minutes.len(), 2);
     }
 
@@ -624,7 +701,14 @@ mod tests {
     fn a_fitted_grid_joins_rows_past_two_hundred_and_bad_answers_add_nothing() {
         let mut m = Minutes::default();
         let levels: Vec<String> = (0..450).map(|i| format!("[{}.0,1,0]", 1000 + i)).collect();
-        m.add(format!(r#"{{"tick":1,"bars":[{{"at":0,"levels":[{}]}}]}}"#, levels.join(",")).as_bytes()).unwrap();
+        m.add(
+            format!(
+                r#"{{"tick":1,"bars":[{{"at":0,"levels":[{}]}}]}}"#,
+                levels.join(",")
+            )
+            .as_bytes(),
+        )
+        .unwrap();
         let out = m.fold(60_000.0, false, 0.0, None).unwrap();
         assert_eq!(out[2], 5.0, "450 rows: by 2 is 225, by 5 is 90");
         assert_eq!(m.add(br#"{"tick":1,"bars":[{"at":5,"levels":[[1,2"#), None);

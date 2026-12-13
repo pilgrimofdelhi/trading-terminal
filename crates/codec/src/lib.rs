@@ -17,6 +17,6 @@ pub mod period;
 pub mod series;
 pub mod varint;
 
-pub use partition::{summarize, CodecError, RawCandle, Summary, TickCandles};
-pub use period::{max_tier, Period, Tier};
+pub use partition::{CodecError, RawCandle, Summary, TickCandles, summarize};
+pub use period::{Period, Tier, max_tier};
 pub use series::Series;
