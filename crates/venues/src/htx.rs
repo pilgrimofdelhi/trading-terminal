@@ -193,7 +193,7 @@ pub const MAX_CANDLES: u32 = 2000;
 const FIRST: i64 = 1_514_764_800_000;
 
 /// A perpetual's bars (`BTC-USDT`) opening in `[from, to]`. Its days open at
-/// midnight in Beijing, off tradoor's UTC days: those are rolled up instead.
+/// midnight in Beijing, off Stonky's UTC days: those are rolled up instead.
 pub fn klines_url(contract: &str, interval: tradoor_core::Interval, from: i64, to: i64) -> Option<String> {
     use tradoor_core::Interval as I;
     let period = match interval {

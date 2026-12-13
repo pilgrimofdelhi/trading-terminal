@@ -40,7 +40,7 @@ pub enum CodecError {
 impl std::fmt::Display for CodecError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::BadMagic => write!(f, "not a tradoor partition (bad magic)"),
+            Self::BadMagic => write!(f, "not a Stonky partition (bad magic)"),
             Self::Truncated => write!(f, "partition is truncated"),
             Self::TrailingBytes => write!(f, "partition has trailing bytes"),
             Self::UnknownInterval(c) => write!(f, "unknown interval code {c}"),

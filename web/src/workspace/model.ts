@@ -363,6 +363,17 @@ export const DEFAULT_WATCHLIST = [
   'index:OTHERS_D',
 ];
 
+/** The Indian market a first visit opens on: NSE's stocks are the server's own daily series (bins/server bhavcopy). */
+export const INDIA_MARKET = 'index:RELIANCE_NS';
+/** Large NSE stocks, then a few coins: what the India layout's watchlist starts with. */
+export const INDIA_WATCHLIST = [
+  '#India large caps',
+  ...['RELIANCE', 'HDFCBANK', 'ICICIBANK', 'INFY', 'TCS', 'BHARTIARTL', 'ITC', 'LT', 'SBIN', 'KOTAKBANK', 'AXISBANK', 'HINDUNILVR', 'BAJFINANCE', 'M_M', 'MARUTI', 'SUNPHARMA', 'TITAN', 'ULTRACEMCO', 'NTPC', 'POWERGRID', 'TATASTEEL', 'ASIANPAINT', 'HCLTECH', 'WIPRO', 'ONGC', 'COALINDIA', 'JSWSTEEL', 'NESTLEIND', 'BAJAJ_AUTO', 'ADANIENT'].map((t) => `index:${t}_NS`),
+  '#Crypto',
+  'binance-perp:BTCUSDT',
+  'binance-perp:ETHUSDT',
+];
+
 export const uid = (prefix: string): string => `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
 
 export function newPanel(type: PanelType, from?: Partial<Pick<PanelBase, 'link' | 'market' | 'timeframe'>>): Panel {
@@ -457,6 +468,20 @@ export function defaultWorkspace(): WorkspaceDoc {
     desktops: [],
     desktopsAt: 0,
   };
+  doc.desktops = [{ id: uid('desk'), name: '', savedAt: 0, root: doc.root, panels: doc.panels, theme: doc.theme }];
+  return doc;
+}
+
+/** What a first visit opens, and Reset to default: an NSE stock's daily chart, with the India watchlist and alerts beside it. */
+export function indiaWorkspace(): WorkspaceDoc {
+  const doc = defaultWorkspace();
+  const group = { link: 'green' as const, market: INDIA_MARKET, timeframe: '1d' };
+  const chart = newPanel('chart', group);
+  const watchlist = { ...(newPanel('watchlist', group) as WatchlistPanelState), markets: [...INDIA_WATCHLIST] };
+  const alerts = newPanel('alerts', group);
+  doc.root = { kind: 'split', id: uid('split'), dir: 'row', sizes: [0.78, 0.22], children: [tabsFor(chart), tabsFor(watchlist, alerts)] };
+  doc.panels = Object.fromEntries([chart, watchlist, alerts].map((p) => [p.id, p]));
+  doc.links.green = { market: INDIA_MARKET, timeframe: '1d' };
   doc.desktops = [{ id: uid('desk'), name: '', savedAt: 0, root: doc.root, panels: doc.panels, theme: doc.theme }];
   return doc;
 }

@@ -125,7 +125,7 @@ export const TPO_SECTIONS: readonly TpoSection[] = [
           { value: 'total', label: 'Total Volume' },
           { value: 'delta', label: 'Delta' },
         ],
-        'Bought and sold need the market’s trades, which tradoor records for a few markets; elsewhere it is total volume',
+        'Bought and sold need the market’s trades, which Stonky records for a few markets; elsewhere it is total volume',
       ),
       color('vpColor', 'Total Volume color'),
       choice('vpOrigin', 'Origin', [

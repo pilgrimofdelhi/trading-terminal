@@ -1,4 +1,4 @@
-//! Who has tradoor on screen, and how the server is doing, for its owner alone.
+//! Who has Stonky on screen, and how the server is doing, for its owner alone.
 //!
 //! A tab says it is here once a minute while it is shown (`POST /api/presence`):
 //! only its browser id and when, held in memory, and forgotten after a day or
@@ -203,7 +203,7 @@ impl Presence {
         Counts { online: online_ids.len(), recent: seen.values().filter(|at| now - **at < RECENT_MS).count(), today, online_ids }
     }
 
-    /// How many have tradoor on screen now, worked out at the last tick: a number, never who.
+    /// How many have Stonky on screen now, worked out at the last tick: a number, never who.
     pub fn online(&self) -> usize {
         self.online.load(Ordering::Relaxed)
     }
@@ -316,9 +316,9 @@ fn now_ms() -> i64 {
     crate::liquidations::now_ms()
 }
 
-/// `POST /api/presence`: this browser has tradoor on screen. Answered with how
+/// `POST /api/presence`: this browser has Stonky on screen. Answered with how
 /// many have it on screen now, for the count beside the messenger, and when
-/// tradoor's developer last wrote in it, for the dot on its button.
+/// Stonky's developer last wrote in it, for the dot on its button.
 pub async fn ping(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let id = owner(&headers)?;
     state.presence.here(&id, now_ms());

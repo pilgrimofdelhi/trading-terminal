@@ -1,7 +1,7 @@
 // Long/Short Ratio
 // Accounts long over accounts short on one coin's perpetuals: Binance, Bybit
 // and OKX averaged, or one of them. Above 1 more accounts hold longs, below 1
-// more hold shorts; or the share long, in percent. Recorded by the tradoor
+// more hold shorts; or the share long, in percent. Recorded by the Stonky
 // server every five minutes: as a script, close("longshort") and
 // volume("longshort"), the percentage long; "longshort-binance", "-bybit" and
 // "-okx" read one exchange.

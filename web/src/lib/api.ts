@@ -1,4 +1,4 @@
-/** The tradoor server: the market catalogue, drawings and workspaces. Candles
+/** The Stonky server: the market catalogue, drawings and workspaces. Candles
  *  do not come through here — they are files under /data and exchange REST. */
 import type { DrawingPoint } from '../engine/protocol';
 import type { Style } from './drawing-style';
@@ -28,7 +28,7 @@ async function request<T>(path: string, init: { method?: string; body?: unknown;
   try {
     res = method === 'GET' && !init.once ? await read(path, headers) : await fetch(path, { method, headers, body: init.body === undefined ? undefined : JSON.stringify(init.body) });
   } catch {
-    throw new ApiError(0, 'the tradoor server is not reachable');
+    throw new ApiError(0, 'the Stonky server is not reachable');
   }
   const text = await res.text();
   if (!text) return { status: res.status, body: null };
@@ -37,7 +37,7 @@ async function request<T>(path: string, init: { method?: string; body?: unknown;
     body = JSON.parse(text) as T;
   } catch {
     // A dev proxy with nothing behind it answers with plain text.
-    throw new ApiError(res.status, res.status >= 500 ? 'the tradoor server is not reachable' : `unexpected response (${res.status})`);
+    throw new ApiError(res.status, res.status >= 500 ? 'the Stonky server is not reachable' : `unexpected response (${res.status})`);
   }
   if (isSignedOut(res.status, body)) startOver(SIGNED_OUT);
   else if (res.status === 401 && (body as { local?: unknown } | null)?.local === true) signInLocally();
@@ -706,7 +706,7 @@ export interface CommunityScript {
 }
 
 /** A script as it is saved: a preview, when given, is the chart it is shared from. */
-/** One message in tradoor messenger: its sender's name, `@username` when signed, else a guest's. */
+/** One message in Stonky messenger: its sender's name, `@username` when signed, else a guest's. */
 export interface MessengerMessage {
   id: number;
   name: string;
@@ -759,7 +759,7 @@ export interface LiqMap {
 export const api = {
   /** This tab is on screen, for the count of those here now (lib/presence); answered with that count. */
   here: () => json<{ online: number; dev?: number }>('/api/presence', { method: 'POST' }),
-  /** tradoor messenger: the messages newer than `after` (none: the newest few; `before`: the few older than that), those taken down lately, and how many are here. */
+  /** Stonky messenger: the messages newer than `after` (none: the newest few; `before`: the few older than that), those taken down lately, and how many are here. */
   messenger: (after: number, before?: number) =>
     json<{ messages: MessengerMessage[]; more?: boolean; gone: number[]; online: number; accountsOnly?: boolean }>(before ? `/api/messenger?before=${before}` : `/api/messenger?after=${after}`),
   sendMessage: (text: string) => json<MessengerMessage>('/api/messenger', { method: 'POST', body: { text } }),

@@ -358,7 +358,7 @@ pub async fn merge(State(state): State<AppState>, headers: HeaderMap, Path(token
     tracing::info!(keep = crate::api::short_owner(&keep), joined = crate::api::short_owner(&drop), ended, "accounts joined");
     if let Some(notify) = &state.notify {
         let now = now_ms();
-        notify.send_to_owner(&keep, |offset| format!("Two Tradoor Terminal accounts were joined into this one — {}.\nEvery way you sign in now opens it. Not you? Sign out everywhere in Settings → Account.", telegram::stamp(now, offset))).await;
+        notify.send_to_owner(&keep, |offset| format!("Two Stonky accounts were joined into this one — {}.\nEvery way you sign in now opens it. Not you? Sign out everywhere in Settings → Account.", telegram::stamp(now, offset))).await;
     }
     // This browser was signed in to the one not kept: it gets a session of the kept one.
     let session = if keep == other {
@@ -410,7 +410,7 @@ pub async fn unlink(State(state): State<AppState>, headers: HeaderMap, Path(prov
     if let Some(notify) = &state.notify {
         let now = now_ms();
         let name = if provider == "discord" { "Discord" } else { "Telegram" };
-        notify.send_to_owner(&owner, |offset| format!("{name} was unlinked from your Tradoor Terminal account — {}.\nNot you? Sign out everywhere in Settings → Account.", telegram::stamp(now, offset))).await;
+        notify.send_to_owner(&owner, |offset| format!("{name} was unlinked from your Stonky account — {}.\nNot you? Sign out everywhere in Settings → Account.", telegram::stamp(now, offset))).await;
     }
     Ok(Json(json!({ "unlinked": provider, "signedOut": ended })))
 }

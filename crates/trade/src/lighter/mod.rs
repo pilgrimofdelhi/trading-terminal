@@ -1,4 +1,4 @@
-//! Lighter's signing, in Rust: what tradoor's order system signs on Lighter and
+//! Lighter's signing, in Rust: what Stonky's order system signs on Lighter and
 //! nothing more. Ported from Lighter's own Go library (elliottech/lighter-go and
 //! poseidon_crypto, Apache-2.0), which it is checked against byte for byte: the
 //! vectors in `vectors.json` were written by that library.

@@ -1,5 +1,5 @@
 /**
- * The indicators, in three tabs: tradoor's built-ins (starred ones first, then by
+ * The indicators, in three tabs: Stonky's built-ins (starred ones first, then by
  * what they are for), the Community's public Frost Scripts under their authors'
  * usernames, and the reader's own scripts. One search runs through all three, each
  * tab saying how many it matches. A click adds one with its usual settings and
@@ -63,7 +63,7 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
   const hidden = () => splitList(props.panel.hidden);
   const removed = () => splitList(props.panel.removed);
   const on = (kind: string) => active().filter((id) => id.split(':')[0] === kind);
-  /** tradoor's own scripts, listed and starred as the indicators they sit beside: no author's mark, nothing to copy. */
+  /** Stonky's own scripts, listed and starred as the indicators they sit beside: no author's mark, nothing to copy. */
   const ours = Object.entries(BUILT_IN).map(([id, b]): Listed => ({ id: `fx-${id}`, name: b.name, short: b.name, category: 'Flow and positioning', keywords: b.keywords, about: b.about, where: b.where, def: { kind: `fx-${id}`, short: b.name, group: 'formula', params: [] } }));
   const builtins = createMemo(() => [...(defs.state === 'ready' ? entries(defs()!) : []).filter((e) => !(props.panel.tpo && e.layer?.candles)), ...(defs.state === 'ready' ? ours : [])]);
   /** The reader's own scripts: added as any indicator is, with the settings they write. */
@@ -326,9 +326,9 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
             >
               <Show when={!communityError()} fallback={<p class="warn">{tl('▲ The Community did not load:')} {communityError()}</p>}>
                 <p>{community() ? tl('No public scripts yet. Make one of yours public in the editor, and it is listed here under your username.') : tl('Loading the Community…')}</p>
-                {/* The showcase is never empty: tradoor's own scripts are there, drawn live. */}
+                {/* The showcase is never empty: Stonky's own scripts are there, drawn live. */}
                 <a class="ind-hint" href="/community.html" target="_blank" rel="noopener">
-                  {tl('The showcase, with tradoor\'s own scripts ↗')}
+                  {tl('The showcase, with Stonky\'s own scripts ↗')}
                 </a>
               </Show>
             </Show>

@@ -69,7 +69,7 @@ const lighterRead: Read = async (keys) => {
   return new Map(got.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : [])));
 };
 
-/** The indices this server works out: every one of a length in one request. */
+/** The indices and stocks this server works out: those of a length together, 24 to a request. */
 const indexRead: Read = async (keys) => {
   const byLength = new Map<string, string[]>();
   for (const key of keys) {
@@ -77,8 +77,11 @@ const indexRead: Read = async (keys) => {
     byLength.set(interval, [...(byLength.get(interval) ?? []), symbol]);
   }
   const out = new Map<string, Bar[]>();
+  // The server answers 24 symbols a request at most (bins/server indices.rs): a long watchlist asks in parts.
+  const asks: [string, string[]][] = [];
+  for (const [interval, symbols] of byLength) for (let i = 0; i < symbols.length; i += 24) asks.push([interval, symbols.slice(i, i + 24)]);
   await Promise.all(
-    [...byLength].map(async ([interval, symbols]) => {
+    asks.map(async ([interval, symbols]) => {
       const res = await fetch(`/api/index/latest?interval=${interval}&symbols=${symbols.join(',')}`);
       if (!res.ok) return;
       for (const [symbol, bars] of Object.entries((await res.json()) as Record<string, Bar[]>)) out.set(`${symbol}|${interval}`, bars);

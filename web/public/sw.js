@@ -1,4 +1,4 @@
-// Tradoor Terminal's service worker: it shows the alerts the server pushes and
+// Stonky's service worker: it shows the alerts the server pushes and
 // opens the site when one is tapped. Nothing else. It has no fetch handler on
 // purpose, so it never caches or serves a page: loading stays the network's.
 
@@ -13,7 +13,7 @@ self.addEventListener('push', (event) => {
     data = { body: event.data ? event.data.text() : '' };
   }
   event.waitUntil(
-    self.registration.showNotification(data.title || 'Tradoor Terminal', {
+    self.registration.showNotification(data.title || 'Stonky', {
       body: data.body || '',
       icon: '/icon-192.png?v=3',
       data: { url: data.url || '/' },

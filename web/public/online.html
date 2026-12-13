@@ -5,9 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="dark">
-<title>Tradoor Terminal status</title>
+<title>Stonky status</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<script src="/moved.js"></script>
 <style>
   :root { --bg: #070907; --surface: #0d100e; --border: #232823; --text: #dfe6e0; --muted: #868c87; --dim: #565c57; --bull: #aafd35; --bear: #ff4d5f; --warn: #ffc247; --font: ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; }
   * { box-sizing: border-box; }
@@ -136,7 +135,7 @@
 <body>
 <main>
   <header>
-    <b>tradoor</b> status
+    <b>Stonky</b> status
     <span class="spacer"></span>
     <span class="when" id="when"></span>
     <button type="button" id="lock" hidden>Lock</button>
@@ -245,7 +244,7 @@
           <button type="submit" class="go">Publish</button>
         </div>
       </form>
-      <p class="note" id="an-note">A bar shows atop tradoor until a reader closes it. A banner shows in the centre: once to a signed-in reader, and on every visit to one signed out, until it ends or is taken down. A new one shows again to all.</p>
+      <p class="note" id="an-note">A bar shows atop Stonky until a reader closes it. A banner shows in the centre: once to a signed-in reader, and on every visit to one signed out, until it ends or is taken down. A new one shows again to all.</p>
     </div>
     </div>
     <div class="tab" id="tab-scripts" hidden>
@@ -301,7 +300,7 @@
         <button type="button" id="ra-refresh">Refresh</button>
       </div>
       <div id="ra-list" class="list"></div>
-      <p class="note">The newest 300. Server: weighed at each close with no page open (signed in, 15m and up, on the six exchanges the server reads); Browser: only while its owner has tradoor open. Read only.</p>
+      <p class="note">The newest 300. Server: weighed at each close with no page open (signed in, 15m and up, on the six exchanges the server reads); Browser: only while its owner has Stonky open. Read only.</p>
     </div>
     <div class="card scripts">
       <h2 id="sa-summary">Script alerts</h2>
@@ -310,12 +309,12 @@
         <button type="button" id="sa-refresh">Refresh</button>
       </div>
       <div id="sa-list" class="list"></div>
-      <p class="note">Alerts on a script's alert(…) calls, the newest 300. Server: weighed at each close with no page open (signed in, 15m and up, on the six exchanges the server reads); Browser: only while its author has tradoor open.</p>
+      <p class="note">Alerts on a script's alert(…) calls, the newest 300. Server: weighed at each close with no page open (signed in, 15m and up, on the six exchanges the server reads); Browser: only while its author has Stonky open.</p>
     </div>
     </div>
     <div class="tab" id="tab-messenger" hidden>
     <div class="card messenger">
-      <h2>tradoor messenger</h2>
+      <h2>Stonky messenger</h2>
       <details id="ms-fold" class="fold">
         <summary><span id="ms-summary">The messages</span></summary>
         <div class="bar">

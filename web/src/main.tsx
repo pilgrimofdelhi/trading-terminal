@@ -7,9 +7,7 @@ import { installTooltips } from './lib/tooltip';
 import { startLang } from './lib/i18n';
 import { collectDiscord, LOCAL_SIGN_IN } from './lib/owner';
 
-// On the old address public/moved.js, read before this, is already sending the visitor on: nothing to start.
-const leaving = ['tradoor.rsalianto.com', 'www.tradoorterminal.com'].includes(location.hostname);
-if (!leaving) start();
+start();
 
 function start(): void {
   // The language first: its words load while the page does.

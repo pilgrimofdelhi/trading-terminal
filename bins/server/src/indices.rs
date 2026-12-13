@@ -48,6 +48,7 @@ use tradoor_venues::{Product, Venue};
 
 use crate::api::{ApiError, ApiResult, AppState};
 use crate::dns::Doh;
+use crate::bhavcopy::Bhavcopy;
 use crate::ihsg::{self, Ihsg};
 
 const MINUTE: i64 = 60_000;
@@ -142,6 +143,8 @@ pub struct Indices {
     stable: Mutex<Option<f64>>,
     caps: Mutex<Caps>,
     ihsg: Ihsg,
+    /// NSE's and BSE's stocks, those the server reads.
+    stocks: Vec<Arc<Bhavcopy>>,
     /// Moves with every write: an answer worked out before it is stale.
     generation: AtomicU64,
     /// Answers by request, each with the generation it was worked out in.
@@ -160,14 +163,15 @@ struct Caps {
 }
 
 impl Indices {
-    pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, data_dir: &Path) -> anyhow::Result<Arc<Self>> {
-        let http = reqwest::Client::builder().dns_resolver(doh.resolver()).user_agent(concat!("tradoor/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(30)).build()?;
+    pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, data_dir: &Path, stocks: Vec<Arc<Bhavcopy>>) -> anyhow::Result<Arc<Self>> {
+        let http = reqwest::Client::builder().dns_resolver(doh.resolver()).user_agent(concat!("Stonky/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(30)).build()?;
         let indices = Arc::new(Self {
             pool,
             http,
             stable: Mutex::new(None),
             caps: Mutex::new(Caps::default()),
             ihsg: Ihsg::open(data_dir)?,
+            stocks,
             generation: AtomicU64::new(0),
             answers: std::sync::Mutex::new(HashMap::new()),
         });
@@ -464,7 +468,33 @@ impl Indices {
                 class: Some("index"),
             });
         }
+        for stocks in &self.stocks {
+            out.extend(stocks.products());
+        }
         out
+    }
+
+    /// An Indian stock's bars, as an index's are answered and kept.
+    fn stock_bars(&self, stocks: &Bhavcopy, symbol: &str, interval: &str, start: Option<i64>, end: Option<i64>, limit: i64) -> Result<Bytes, ApiError> {
+        let length = Interval::parse(interval).ok_or_else(|| ApiError::bad_request("no such bar length"))?;
+        let limit = limit.clamp(1, MAX_BARS);
+        let key = format!("{symbol}|{interval}|{start:?}|{end:?}|{limit}");
+        // The stocks' own rebuilds move the answers on too.
+        let generation = self.generation.load(Ordering::Relaxed).wrapping_add(stocks.generation.load(Ordering::Relaxed) << 32);
+        if let Some((g, body)) = self.answers.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            if *g == generation {
+                return Ok(body.clone());
+            }
+        }
+        let round = |v: f64| (v * 100.0).round() / 100.0;
+        let bars = stocks.bars(symbol, length, start, end, limit as usize);
+        let bars = bars.iter().map(|c| Value::from(vec![c.open_time as f64, round(c.open), round(c.high), round(c.low), round(c.close), c.volume])).collect();
+        Ok(self.answer(key, generation, bars))
+    }
+
+    /// The stocks, where `symbol` is one.
+    fn stock(&self, symbol: &str) -> Option<&Arc<Bhavcopy>> {
+        self.stocks.iter().find(|s| s.has(symbol))
     }
 }
 
@@ -866,6 +896,12 @@ pub struct Ask {
 /// `GET /api/index/candles?symbol=TOTAL2&interval=1h&end=&limit=`: an index's
 /// bars, as the exchanges answer theirs (see `Indices::bars`).
 pub async fn candles(State(state): State<AppState>, Query(ask): Query<Ask>) -> ApiResult<Response> {
+    if let Some(stocks) = state.indices.stock(&ask.symbol) {
+        if !matches!(ask.interval.as_str(), "1d" | "1w" | "1M") {
+            return Err(ApiError::bad_request("Indian stocks have daily bars only: choose 1D or longer"));
+        }
+        return Ok(json(state.indices.stock_bars(stocks, &ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500))?));
+    }
     let s = series(&ask.symbol).ok_or_else(|| ApiError::bad_request("no such index"))?;
     // Told to a chart; `latest` answers a watchlist's other indices instead, with none of its bars.
     if matches!(s.source, Source::Filed) && !matches!(ask.interval.as_str(), "1d" | "1w" | "1M") {
@@ -885,12 +921,22 @@ pub struct Latest {
 /// in one request. A symbol that is no index is left out.
 pub async fn latest(State(state): State<AppState>, Query(ask): Query<Latest>) -> ApiResult<Response> {
     let mut body = b"{".to_vec();
-    for (i, s) in ask.symbols.split(',').filter_map(series).take(LATEST_AT_MOST).enumerate() {
-        let bars = state.indices.bars(s, &ask.interval, None, None, 2).await?;
-        if i > 0 {
+    let mut first = true;
+    for symbol in ask.symbols.split(',').take(LATEST_AT_MOST) {
+        let bars = if let Some(s) = series(symbol) {
+            state.indices.bars(s, &ask.interval, None, None, 2).await?
+        } else if let Some(stocks) = state.indices.stock(symbol) {
+            // A stock has no bar shorter than a day: a watchlist's other lengths are its days.
+            let interval = if matches!(ask.interval.as_str(), "1w" | "1M") { ask.interval.as_str() } else { "1d" };
+            state.indices.stock_bars(stocks, symbol, interval, None, None, 2)?
+        } else {
+            continue;
+        };
+        if !first {
             body.push(b',');
         }
-        body.extend_from_slice(format!("\"{}\":", s.symbol).as_bytes());
+        first = false;
+        body.extend_from_slice(format!("\"{symbol}\":").as_bytes());
         body.extend_from_slice(&bars);
     }
     body.push(b'}');

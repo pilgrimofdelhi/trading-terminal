@@ -7,7 +7,7 @@
  * watchlists.
  */
 import { DEFAULT_MARKET } from '../lib/markets';
-import { bareChart, defaultWorkspace, LINK_COLORS, newPanel, tabsFor, uid, type ChartPanelState, type LayoutNode, type LinkColor, type LinkState, type Panel, type WatchlistPanelState, type WorkspaceDoc } from './model';
+import { bareChart, defaultWorkspace, indiaWorkspace, LINK_COLORS, newPanel, tabsFor, uid, type ChartPanelState, type LayoutNode, type LinkColor, type LinkState, type Panel, type WatchlistPanelState, type WorkspaceDoc } from './model';
 
 export interface LayoutPreset {
   id: string;
@@ -22,6 +22,15 @@ const links = (green: LinkState): Record<LinkColor, LinkState> => Object.fromEnt
 const byId = (...panels: Panel[]): Record<string, Panel> => Object.fromEntries(panels.map((p) => [p.id, p]));
 
 export const LAYOUTS: readonly LayoutPreset[] = [
+  {
+    id: 'india',
+    name: 'India',
+    note: 'An NSE stock on the daily chart, with Indian large caps and alerts beside it',
+    build: () => {
+      const d = indiaWorkspace();
+      return { root: d.root, panels: d.panels, links: d.links, sync: d.sync };
+    },
+  },
   {
     id: 'classic',
     name: 'Classic',

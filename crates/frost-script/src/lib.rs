@@ -1,4 +1,4 @@
-//! Frost Script: tradoor's own small language for indicators and strategies.
+//! Frost Script: Stonky's own small language for indicators and strategies.
 //!
 //! ```text
 //! // Relative Strength Index

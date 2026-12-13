@@ -1,4 +1,4 @@
-# Local Postgres for tradoor — its own container, separate from every other
+# Local Postgres for Stonky — its own container, separate from every other
 # project's database on this machine.
 services:
   postgres:

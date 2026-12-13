@@ -1,6 +1,6 @@
 # Frost Script
 
-tradoor's own language for indicators, alerts and strategies. A script reads the chart's candles and draws on the chart, tells an alert when a condition holds, or gives orders for a backtest; it has no way to reach the page, the network, storage or an account.
+Stonky's own language for indicators, alerts and strategies. A script reads the chart's candles and draws on the chart, tells an alert when a condition holds, or gives orders for a backtest; it has no way to reach the page, the network, storage or an account.
 
 ```
 input length = 20 min 2 max 500 "Length"
@@ -44,8 +44,8 @@ src/syntax.rs    text → tokens → tree; every node counts its depth as it is 
 src/compile.rs   the tree checked and written out: names, kinds, functions inlined per call
 src/run.rs       the per-bar machine, counting steps; lists are rings
 src/lib.rs       the limits, the output types, `run`, `run_alerts`, `backtest` and `describe`
-src/tests.rs     every built-in source against tradoor's own indicators, mistakes, limits, hostile scripts
-sources/*.frost  tradoor's built-in indicators written in Frost Script, EMA and SMA Cross with alerts, and a SuperTrend example
+src/tests.rs     every built-in source against Stonky's own indicators, mistakes, limits, hostile scripts
+sources/*.frost  Stonky's built-in indicators written in Frost Script, EMA and SMA Cross with alerts, and a SuperTrend example
 ```
 
 `crates/frost-script-wasm` is the browser's module: a C ABI of bytes and numbers, no imports, loaded by the chart's worker only when a chart has a script. The server checks saved scripts (`bins/server/src/scripts.rs`) and runs script alerts (`bins/server/src/rule_watch.rs`) with the same crate.
@@ -60,4 +60,4 @@ cargo test -p tradoor-frost-script
 
 ## License
 
-Part of tradoor, under the [GNU Affero General Public License, version 3](../../LICENSE).
+Part of Stonky, under the [GNU Affero General Public License, version 3](../../LICENSE).

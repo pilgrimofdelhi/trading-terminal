@@ -9,7 +9,7 @@ import { createStore, reconcile, unwrap } from 'solid-js/store';
 import { api, ApiError } from '../lib/api';
 import { identity } from '../lib/owner';
 import { readJson, readPref, writePref } from '../lib/prefs';
-import { defaultWorkspace, panelTimeframe, tabsOf, validate, type ChartPanelState, type LinkColor, type Panel, type SyncState, type WorkspaceDoc } from './model';
+import { indiaWorkspace, panelTimeframe, tabsOf, validate, type ChartPanelState, type LinkColor, type Panel, type SyncState, type WorkspaceDoc } from './model';
 import { aheadOf, keepMarkets, merge, merge3, moveTo, pack, sameDoc, unpack } from './desktops';
 import { allTimeframes } from '../lib/timeframes';
 
@@ -39,7 +39,7 @@ function readSession(): string | null {
 }
 
 const opened = unpack(
-  (localIsOurs(readPref(LOCAL_OWNER_KEY), identity()) ? validate(readJson(LOCAL_KEY)) : null) ?? defaultWorkspace(),
+  (localIsOurs(readPref(LOCAL_OWNER_KEY), identity()) ? validate(readJson(LOCAL_KEY)) : null) ?? indiaWorkspace(),
   readSession() ?? readPref('desktop'),
 );
 const [doc, setDoc] = createStore<WorkspaceDoc>(opened.doc);
@@ -339,7 +339,7 @@ export function setThemeValue(key: string, value: string | null): void {
 }
 
 export function resetWorkspace(): void {
-  update((d) => Object.assign(d, defaultWorkspace()));
+  update((d) => Object.assign(d, indiaWorkspace()));
 }
 
 // ---------------------------------------------------------------- server

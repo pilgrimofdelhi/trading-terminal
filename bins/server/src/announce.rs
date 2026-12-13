@@ -214,8 +214,8 @@ mod tests {
 
     #[test]
     fn a_draft_is_text_and_an_https_link_alone() {
-        let ok = checked(&draft(" tradoor moved ", "Bookmarks\nstill work.", Some("https://tradoorterminal.com/doc.html"), None)).unwrap();
-        assert_eq!((ok.title.as_str(), ok.body.as_str(), ok.link.as_deref(), ok.tone.as_str(), ok.place.as_str()), ("tradoor moved", "Bookmarks still work.", Some("https://tradoorterminal.com/doc.html"), "info", "bar"));
+        let ok = checked(&draft(" Stonky moved ", "Bookmarks\nstill work.", Some("https://tradoorterminal.com/doc.html"), None)).unwrap();
+        assert_eq!((ok.title.as_str(), ok.body.as_str(), ok.link.as_deref(), ok.tone.as_str(), ok.place.as_str()), ("Stonky moved", "Bookmarks still work.", Some("https://tradoorterminal.com/doc.html"), "info", "bar"));
         assert!(checked(&draft("", "x", None, None)).is_err());
         assert!(checked(&draft(&"t".repeat(81), "", None, None)).is_err());
         assert!(checked(&draft("t", &"b".repeat(401), None, None)).is_err());

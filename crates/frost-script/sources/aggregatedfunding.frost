@@ -3,7 +3,7 @@
 // interest: Binance, Bybit and OKX stablecoin swaps, Deribit and Hyperliquid.
 // In percent per eight hours, or any other number of hours; each bar the
 // average of the rates through it, or the rate where it closed: in the theme's
-// up colour where longs pay, its down colour where shorts do. Recorded by the tradoor server: as a script,
+// up colour where longs pay, its down colour where shorts do. Recorded by the Stonky server: as a script,
 // close("funding") and volume("funding"), its average.
 pane own
 input coin = "Chart" from "Chart", "BTC", "ETH", "SOL", "XRP", "BNB", "DOGE", "HYPE", "SUI", "ADA", "LINK", "AVAX", "XAU" "Coin"

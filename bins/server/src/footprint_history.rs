@@ -127,7 +127,7 @@ pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, data_dir: PathBuf, h
     }
     let http = reqwest::Client::builder()
         .dns_resolver(doh.resolver())
-        .user_agent(concat!("tradoor/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("Stonky/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(1_800))
         .build()?;
     tracing::info!(?asked, "reading footprint history from the archive");

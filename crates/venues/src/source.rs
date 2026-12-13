@@ -181,7 +181,7 @@ pub fn served_since(venue: Venue, base: Interval, now: i64) -> Option<Option<i64
     }
 }
 
-/// The source of an exchange's past bars, where tradoor reads them on the server.
+/// The source of an exchange's past bars, where Stonky reads them on the server.
 pub fn kline_source(venue: Venue) -> Option<KlineSource> {
     Some(match venue {
         Venue::BinanceSpot | Venue::BinancePerp => KlineSource { page: binance::max_klines(venue), keeps: None, request: binance_request, parse: |_, b| binance::parse_klines(b) },
@@ -225,9 +225,9 @@ pub fn kline_source(venue: Venue) -> Option<KlineSource> {
 /// Markets whose exchange name no rule gives.
 const NAMED: [(Venue, &str, &str); 1] = [(Venue::HyperliquidPerp, "GOLDUSD", "xyz:GOLD")];
 
-/// The exchange's own name for one of its markets from tradoor's (`BTCUSDT`),
+/// The exchange's own name for one of its markets from Stonky's (`BTCUSDT`),
 /// for the coin markets whose quote is plain: `BTC-USDT-SWAP` at OKX, `BTC-USDT`
-/// at BingX, `BTC` at Hyperliquid. Others keep tradoor's; a market named
+/// at BingX, `BTC` at Hyperliquid. Others keep Stonky's; a market named
 /// otherwise is given its name by hand (`tradoor-backfill --native`).
 pub fn native_name(venue: Venue, symbol: &str) -> String {
     // A deployer's market at Hyperliquid is named with its deployer.

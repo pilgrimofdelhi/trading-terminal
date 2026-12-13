@@ -21,7 +21,7 @@ export async function venueRows(ref: MarketRef, native: string, interval: string
   if (own) return own(ref.venue, native, interval, range, limit, getJson, ms);
   switch (ref.venue) {
     case 'index': {
-      // Worked out by the tradoor server, and asked of it: never relayed. The
+      // Worked out by the Stonky server, and asked of it: never relayed. The
       // latest bars are asked for without an end, so every chart asks alike
       // and the server's kept answer serves them all.
       let url = `/api/index/candles?symbol=${ref.symbol}&interval=${interval}&limit=${limit}`;

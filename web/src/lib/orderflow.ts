@@ -350,7 +350,7 @@ export class BookSync {
   }
 }
 
-/** An answer from an exchange, through the tradoor server where this network blocks it. */
+/** An answer from an exchange, through the Stonky server where this network blocks it. */
 async function rest(url: string): Promise<unknown> {
   const host = new URL(url).host;
   if (!isBlocked(host)) {

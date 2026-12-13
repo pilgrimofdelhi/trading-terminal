@@ -42,7 +42,7 @@ export function pageMarkets(a: Alert): string[] {
   return a.markets.filter((m) => !served.has(m) && (a.repeat || a.firedBars?.[m] === undefined));
 }
 
-/** An active alert that stops when the last tradoor tab closes: the server weighs none or only part of it. */
+/** An active alert that stops when the last Stonky tab closes: the server weighs none or only part of it. */
 export function leftToPage(a: Alert): boolean {
   if (!a.active || !onClose(a.condition) || !(a.rule || a.script) || !a.timeframe) return false;
   return a.markets ? pageMarkets(a).length > 0 : !a.served;

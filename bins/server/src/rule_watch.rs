@@ -55,7 +55,7 @@ pub const SCRIPT_WEIGHT: usize = 5;
 /// The shortest timeframe weighed here at all. Under it a series is read every
 /// minute or few, at every exchange, for every market anyone follows: that is
 /// the reader's own browser's work, which reads the exchanges itself, and an
-/// alert under it runs while a tradoor page is open.
+/// alert under it runs while a Stonky page is open.
 pub const RULE_MIN_MS: i64 = 15 * 60_000;
 /// Bars of an alert's timeframe a rule is weighed over: as many as the page weighs.
 const LOOKBACK: usize = 1000;

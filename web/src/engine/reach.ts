@@ -5,7 +5,7 @@
  * most of all — and not always by turning a call away: a socket or a request
  * can hang until the phone gives up on it a minute or two later. Whatever
  * talks to an exchange asks here first, so what one part of the page learned
- * the slow way the rest go straight past, to the tradoor server's relay. The
+ * the slow way the rest go straight past, to the Stonky server's relay. The
  * page and the chart engine's worker tell each other over a BroadcastChannel,
  * and the page keeps the list past a reload, which on a phone is often.
  *

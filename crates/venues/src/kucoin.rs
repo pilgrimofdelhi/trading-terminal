@@ -88,7 +88,7 @@ pub fn contract_sizes(body: &str) -> HashMap<String, f64> {
 pub fn socket_address(answer: &str) -> Option<String> {
     let v = data(answer).ok()?;
     let server = v["instanceServers"].get(0)?["endpoint"].as_str()?;
-    Some(format!("{server}?token={}&connectId=tradoor", v["token"].as_str()?))
+    Some(format!("{server}?token={}&connectId=Stonky", v["token"].as_str()?))
 }
 
 // ---------------------------------------------------------------- trades
@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn a_token_answer_is_a_socket_address() {
         let answer = r#"{"code":"200000","data":{"token":"abc=","instanceServers":[{"endpoint":"wss://ws-api-spot.kucoin.com/","encrypt":true,"protocol":"websocket","pingInterval":18000,"pingTimeout":10000}]}}"#;
-        assert_eq!(socket_address(answer).as_deref(), Some("wss://ws-api-spot.kucoin.com/?token=abc=&connectId=tradoor"));
+        assert_eq!(socket_address(answer).as_deref(), Some("wss://ws-api-spot.kucoin.com/?token=abc=&connectId=Stonky"));
     }
 
     #[test]

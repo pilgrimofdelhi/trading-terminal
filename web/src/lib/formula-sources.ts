@@ -62,7 +62,7 @@ export const SOURCES: Record<string, { name: string; source: string }> = {
 };
 
 /**
- * tradoor's own scripts the picker offers beside the built-in indicators, by id
+ * Stonky's own scripts the picker offers beside the built-in indicators, by id
  * (an id with a dot is never one the server gives): what the picker lists, and their text.
  */
 export const BUILT_IN: Record<string, { name: string; about: string; keywords: string; where: string }> = {
@@ -81,19 +81,19 @@ export const BUILT_IN: Record<string, { name: string; about: string; keywords: s
   'tradoor.aggregatedliquidations': {
     name: 'Aggregated Liquidations',
     where: 'own pane',
-    about: 'Positions closed out on every perpetual exchange, added up each bar: shorts above the line, longs below, in dollars or coins, or netted. Kept by the tradoor server for the coins it follows, from the day it began. A Frost Script: volume("liquidations-usd").',
+    about: 'Positions closed out on every perpetual exchange, added up each bar: shorts above the line, longs below, in dollars or coins, or netted. Kept by the Stonky server for the coins it follows, from the day it began. A Frost Script: volume("liquidations-usd").',
     keywords: 'aggregated liquidations liqs rekt long short squeeze forced exchanges combined dollars coins frost script',
   },
   'tradoor.aggregatedfunding': {
     name: 'Aggregated Funding',
     where: 'own pane',
-    about: 'One coin’s funding rate on Binance, Bybit, OKX, Deribit and Hyperliquid, each weighted by its open interest, in percent per eight hours or any hours you set: each bar’s average or its close. Recorded by the tradoor server. A Frost Script: close("funding").',
+    about: 'One coin’s funding rate on Binance, Bybit, OKX, Deribit and Hyperliquid, each weighted by its open interest, in percent per eight hours or any hours you set: each bar’s average or its close. Recorded by the Stonky server. A Frost Script: close("funding").',
     keywords: 'aggregated funding rate perpetual open interest weighted oi 8h hours average longs shorts pay exchanges frost script',
   },
   'tradoor.longshortratio': {
     name: 'Long/Short Ratio',
     where: 'own pane',
-    about: 'Accounts long over accounts short on Binance, Bybit and OKX perpetuals, averaged or one exchange, or the share long in percent. Recorded by the tradoor server every five minutes and kept from the day it began. A Frost Script: close("longshort").',
+    about: 'Accounts long over accounts short on Binance, Bybit and OKX perpetuals, averaged or one exchange, or the share long in percent. Recorded by the Stonky server every five minutes and kept from the day it began. A Frost Script: close("longshort").',
     keywords: 'long short ratio accounts positioning sentiment crowd longs shorts binance bybit okx frost script',
   },
   'tradoor.coinbasepremium': {
@@ -140,19 +140,19 @@ export const SCRIPTS: Record<string, string> = { 'tradoor.cvdaggregated': cvdagg
 export function builtIn(id: string): CommunityScript & { source: string } {
   const b = BUILT_IN[id];
   if (!b) throw Object.assign(new Error('no such script'), { status: 404 });
-  return { id, name: b.name, source: SCRIPTS[id]!, about: b.about, preview: null, username: 'tradoor', updated: 0, created: 0 };
+  return { id, name: b.name, source: SCRIPTS[id]!, about: b.about, preview: null, username: 'stonky', updated: 0, created: 0 };
 }
 
 /** The built-ins a script cannot be written for, and why: each reads what a script is not given. */
 export const UNWRITTEN: Record<string, string> = {
   liquidations: 'It reads the liquidations the exchanges report as they happen. A script is given the chart’s candles alone.',
   vpvr: 'It reads the bars on screen, which change as you scroll and zoom. A script works out each bar from the bars before it.',
-  oi: 'It is drawn by the chart itself, from the open interest the tradoor server records. A script reads the same with close("oi"), or open, high and low of it; "oi:ETH" another coin’s.',
+  oi: 'It is drawn by the chart itself, from the open interest the Stonky server records. A script reads the same with close("oi"), or open, high and low of it; "oi:ETH" another coin’s.',
   vwaplevels: 'It reads hourly and daily bars the chart loads beside its own, back to the start of last year, so a minute chart has the year’s levels. A script is given the chart’s own bars alone.',
   liqmap: 'It reads the server’s estimate of where open positions would be liquidated, worked out from every exchange’s open interest. A script is given the candles alone.',
 };
 
-/** To start from in the editor: the built-ins, and tradoor's own scripts. */
+/** To start from in the editor: the built-ins, and Stonky's own scripts. */
 export const EXAMPLES: { name: string; source: string }[] = [...Object.values(SOURCES), { name: 'CVD Aggregated', source: cvdaggregated }, { name: 'Aggregated Volume', source: aggregatedvolume }, { name: 'Aggregated Liquidations', source: aggregatedliquidations }, { name: 'Aggregated Funding', source: aggregatedfunding }, { name: 'Long/Short Ratio', source: longshortratio }, { name: 'Coinbase Premium', source: coinbasepremium }, { name: 'On-Balance Volume', source: obv }, { name: 'FVG Order Blocks', source: fvg }, { name: 'EMA Cross', source: emacross }, { name: 'SMA Cross', source: smacross }];
 
 export const NEW_FORMULA = `// My indicator

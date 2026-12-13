@@ -1,7 +1,7 @@
 // The owner's status page: reads /api/admin/status with the admin key every
 // fifteen seconds while shown. The key stays in this tab (sessionStorage) and
 // goes only in the Authorization header. Everything is written as text.
-// Two locks: the server first wants this browser's tradoor session to be the
+// Two locks: the server first wants this browser's Stonky session to be the
 // admin account's (signed in with Telegram), and only then the key. The key's
 // form is not even shown to another account.
 'use strict';
@@ -25,7 +25,7 @@
   };
   let key = stored();
   let timer = 0;
-  /** This browser's tradoor session, kept by the app on this origin once signed in. */
+  /** This browser's Stonky session, kept by the app on this origin once signed in. */
   const session = () => {
     try {
       const s = localStorage.getItem('tradoor:session') ?? '';
@@ -481,7 +481,7 @@
   $('ra-refresh').addEventListener('click', () => void alerts());
   $('ra-find').addEventListener('input', findRules);
 
-  // ---- tradoor messenger: the newest messages, each taken down, or all its sender's with a mute.
+  // ---- Stonky messenger: the newest messages, each taken down, or all its sender's with a mute.
   let messagesRead = 0;
   async function messages() {
     messagesRead = Date.now();

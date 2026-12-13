@@ -45,7 +45,7 @@ export type Venue =
   | 'nado-perp'
   | 'poloniex-spot'
   | 'poloniex-perp'
-  /** Series the tradoor server works out: the crypto market cap and its parts, the VIX. */
+  /** Series the Stonky server works out: the crypto market cap and its parts, the VIX. */
   | 'index';
 
 export const VENUES = [...['binance', 'bybit', 'okx', 'bitget', 'kraken', 'gate', 'aster', 'htx', 'bitfinex', 'bitstamp', 'bingx'].flatMap((e) => [`${e}-spot`, `${e}-perp`]), 'hyperliquid-perp', 'lighter-perp', 'deribit-perp', 'blofin-perp', 'bitunix-perp', 'coinbase-spot', ...['kucoin', 'cryptocom', 'hashkey', 'poloniex'].flatMap((e) => [`${e}-spot`, `${e}-perp`]), 'upbit-spot', 'bithumb-spot', 'mexc-perp', 'woofi-perp', 'nado-perp', 'index'] as readonly Venue[];

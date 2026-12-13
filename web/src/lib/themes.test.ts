@@ -32,7 +32,7 @@ Deno.test('every theme sets only colours a workspace has, as colours', () => {
       assert(ok, `${t.id}: ${k} = ${v}`);
     }
   }
-  assertEquals(THEMES[0]!.colors, {}, 'tradoor dark is the defaults themselves');
+  assertEquals(THEMES[0]!.colors, {}, 'Stonky dark is the defaults themselves');
 });
 
 Deno.test('a light theme says so, for the browser’s own controls', () => {

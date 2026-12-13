@@ -162,7 +162,7 @@ export function nextUrl(urls: readonly string[], index: number, dead: (url: stri
   return list[index % list.length]!;
 }
 
-/** Whether a stream arrives through the tradoor server rather than the exchange. */
+/** Whether a stream arrives through the Stonky server rather than the exchange. */
 export const isRelayed = (url: string): boolean => url.includes('/api/relay/ws');
 
 /**

@@ -390,7 +390,7 @@ pub unsafe extern "C" fn fx_describe(src: *const u8, src_len: usize) -> u32 {
         Ok(d) => {
             let mut t = String::new();
             row(&mut t, "pane", &[&u8::from(d.own_pane)]);
-            // Written by tradoor's own printer: the standard one weighs some 20 kB of wasm.
+            // Written by Stonky's own printer: the standard one weighs some 20 kB of wasm.
             let num = tradoor_core::format::plain;
             let opt = |v: Option<f64>| v.map_or(String::new(), num);
             for i in &d.inputs {

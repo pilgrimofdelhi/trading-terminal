@@ -26,7 +26,7 @@ use crate::js::{candles, columns, get, obj, opt, set, with_taker};
 
 #[wasm_bindgen(start)]
 pub fn start() {
-    std::panic::set_hook(Box::new(|info| web_sys::console::error_1(&JsValue::from_str(&format!("tradoor engine panic: {info}")))));
+    std::panic::set_hook(Box::new(|info| web_sys::console::error_1(&JsValue::from_str(&format!("Stonky engine panic: {info}")))));
 }
 
 fn timeframe(tf: &str) -> Result<ChartTimeframe, JsValue> {
@@ -98,8 +98,8 @@ impl ChartEngine {
     /// Draw the chart as it stands into `canvas` at `scale` the pixels, for a
     /// picture to keep. The 2D renderer draws it: a still costs nothing to draw
     /// slowly, and its pixels can be read back where a GPU canvas in a worker
-    /// cannot be counted on to hold them. `mark`: the tradoor mark in it, as a
-    /// picture passed on carries; a page of tradoor's own showing it leaves it out.
+    /// cannot be counted on to hold them. `mark`: the Stonky mark in it, as a
+    /// picture passed on carries; a page of Stonky's own showing it leaves it out.
     pub fn draw_into(&mut self, shapes: web_sys::OffscreenCanvas, labels: web_sys::OffscreenCanvas, scale: f32, now: f64, mark: bool) -> Result<(), JsValue> {
         let (width, height, dpr) = self.size;
         let mut surface = gl::Surface::Flat(gl::Flat::new(shapes)?);

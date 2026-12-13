@@ -24,7 +24,7 @@ struct Args {
     interval: u64,
     #[arg(long, env = "BINANCE_SPOT_REST", default_value = binance::SPOT_REST)]
     binance_spot_rest: String,
-    /// tradoor's market list, where exchanges' own names for markets are read
+    /// Stonky's market list, where exchanges' own names for markets are read
     /// (Deribit's BTC-PERPETUAL): the server's /api/catalog.
     #[arg(long, env = "TRADOOR_CATALOG_URL")]
     catalog: Option<String>,

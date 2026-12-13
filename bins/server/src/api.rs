@@ -26,7 +26,7 @@ pub struct AppState {
     /// What the owner tells every reader, from the status page.
     pub announcements: Arc<crate::announce::Board>,
     pub promos: Arc<crate::promos::Promos>,
-    /// tradoor messenger's room.
+    /// Stonky messenger's room.
     pub messenger: Arc<crate::messenger::Messenger>,
     pub data: DataDir,
     pub catalog: Arc<Catalog>,

@@ -84,7 +84,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
   const saved = () => (layer ? null : savedDefault(doc.studyDefaults, kind));
   const saveDefault = (next: StudyDefault | null) => update((d) => void (d.studyDefaults = withDefault(d.studyDefaults, kind, next)));
   const [menu, setMenu] = createSignal(false);
-  /** Whole: to what was saved as its default, or tradoor's own where none was or `own` says so; a layer's own numbers and styles forgotten. */
+  /** Whole: to what was saved as its default, or Stonky's own where none was or `own` says so; a layer's own numbers and styles forgotten. */
   const reset = (own: boolean) => {
     setMenu(false);
     setProblem(null);
@@ -104,7 +104,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
       patch({ studyStyles: next });
     }
   };
-  /** What is set now, as what it starts with when added to a chart; tradoor's own again is nothing to keep. */
+  /** What is set now, as what it starts with when added to a chart; Stonky's own again is nothing to keep. */
   const saveAsDefault = () => {
     setMenu(false);
     const now = values();
@@ -113,7 +113,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
     saveDefault(usual ? null : mine);
     toast({ tone: 'info', title: tlf('Saved as the default for {0}', about()?.name ?? kind), body: 'Added to a chart from now on, it starts with these inputs and styles' });
   };
-  /** tradoor's own inputs and styles, and the saved default forgotten. */
+  /** Stonky's own inputs and styles, and the saved default forgotten. */
   const forget = () => {
     saveDefault(null);
     reset(true);
@@ -405,7 +405,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
             <p class="dnote">
               {(() => {
                 const by = formula && !isOurs(kind) ? formulaOf(kind)?.by : undefined;
-                return by ? tlf("@{0}'s script from the Community, as it is written. Read it before you trade on it; open a copy to make one of your own.", by) : formula && !isOurs(kind) ? tl('Your script, as it is written.') : tl('How tradoor works it out, written in Frost Script with its usual settings. Open a copy to make a script of your own.');
+                return by ? tlf("@{0}'s script from the Community, as it is written. Read it before you trade on it; open a copy to make one of your own.", by) : formula && !isOurs(kind) ? tl('Your script, as it is written.') : tl('How Stonky works it out, written in Frost Script with its usual settings. Open a copy to make a script of your own.');
               })()}
             </p>
             <Show when={formula ? formulaOf(kind)?.about : undefined}>{(a) => <p class="fx-described">{a()}</p>}</Show>
@@ -451,7 +451,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
                 </Show>
                 <Show when={saved()}>
                   <button role="menuitem" data-tip="Forgets the saved default: its usual inputs and colours again" onClick={forget}>
-                    {tl('Back to tradoor’s defaults')}
+                    {tl('Back to Stonky’s defaults')}
                   </button>
                 </Show>
               </div>

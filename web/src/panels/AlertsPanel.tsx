@@ -280,7 +280,7 @@ export function AlertsPanel(props: { panel: AlertsPanelState }) {
       </Show>
       <Show when={tab() === 'alerts' && pageOnlyAlerts() > 0}>
         <div class="al-notice al-page-note">
-          {pageOnlyAlerts() === 1 ? tl('1 alert is') : `${pageOnlyAlerts()} ${tl('alerts are')}`} {tl('checked by this browser (under 15m, or past the server’s share): keep a tradoor tab open, or they stop.')}
+          {pageOnlyAlerts() === 1 ? tl('1 alert is') : `${pageOnlyAlerts()} ${tl('alerts are')}`} {tl('checked by this browser (under 15m, or past the server’s share): keep a Stonky tab open, or they stop.')}
         </div>
       </Show>
       <div class="toolbar">
@@ -471,10 +471,10 @@ export function AlertsPanel(props: { panel: AlertsPanelState }) {
                         served(a) === 'all'
                           ? 'The server weighs it at each close too: it fires with no page open'
                           : served(a) === 'some'
-                            ? 'The server weighs its markets on Binance, Bybit, OKX, Bitget, BingX and Hyperliquid; the rest only while a tradoor page is open'
+                            ? 'The server weighs its markets on Binance, Bybit, OKX, Bitget, BingX and Hyperliquid; the rest only while a Stonky page is open'
                             : pageOnly(a.timeframe ?? '')
-                              ? 'Under 15m: checked by this browser only, while a tradoor tab is open. It stops when the last one closes.'
-                              : 'Weighed only while a tradoor page is open: the server weighs a signed-in account’s first 100 markets, from 15m up, on Binance, Bybit, OKX, Bitget, BingX and Hyperliquid'
+                              ? 'Under 15m: checked by this browser only, while a Stonky tab is open. It stops when the last one closes.'
+                              : 'Weighed only while a Stonky page is open: the server weighs a signed-in account’s first 100 markets, from 15m up, on Binance, Bybit, OKX, Bitget, BingX and Hyperliquid'
                       }
                     >
                       • {served(a) === 'all' ? tl('Server') : served(a) === 'some' ? tl('Server, part') : tl('Page only')}

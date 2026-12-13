@@ -1,4 +1,4 @@
-/* tradoor — terminal chrome. Square, hairline borders, monospace, one accent.
+/* Stonky — terminal chrome. Square, hairline borders, monospace, one accent.
    Bold is spent on data, never on labels. */
 
 :root {
@@ -89,7 +89,7 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
 .shell { display: grid; grid-template-rows: 28px minmax(0, 1fr) 22px; height: 100%; }
 .topbar { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); background: var(--surface); min-width: 0; }
 .brand { display: flex; align-items: center; gap: 6px; padding: 0 9px 0 6px; color: var(--text); font-weight: 700; font-size: .59375rem; letter-spacing: 0.14em; }
-/* The name in two lines, TERMINAL spread to the width of TRADOOR above it. */
+/* The name in two lines, TERMINAL spread to the width of STONKY above it. */
 .brand-name { display: grid; gap: 3.5px; line-height: 1; }
 .brand-name b { font-weight: 700; font-size: .78125rem; letter-spacing: 0.12em; margin-right: -0.12em; }
 .brand-name i { display: flex; justify-content: space-between; font-style: normal; font-weight: 600; font-size: .5rem; letter-spacing: 0; opacity: 0.75; }
@@ -121,12 +121,12 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
 .statusbar .gh { --mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1C5.92 1 1 5.92 1 12c0 4.87 3.15 8.98 7.52 10.44.55.1.76-.23.76-.52l-.01-2.05c-2.77.51-3.48-.67-3.7-1.29-.13-.32-.66-1.3-1.13-1.56-.39-.2-.94-.71-.02-.73.87-.01 1.49.8 1.7 1.13.99 1.66 2.57 1.2 3.2.91.1-.72.39-1.2.7-1.47-2.45-.28-5-1.23-5-5.43 0-1.2.43-2.19 1.13-2.96-.11-.27-.5-1.4.11-2.91 0 0 .92-.29 3.02 1.13a10.2 10.2 0 0 1 5.5 0c2.1-1.43 3.03-1.13 3.03-1.13.6 1.51.22 2.64.11 2.91.7.77 1.13 1.75 1.13 2.96 0 4.22-2.57 5.16-5.02 5.43.4.34.74 1 .74 2.04l-.01 3.02c0 .29.2.63.75.52A11.02 11.02 0 0 0 23 12c0-6.08-4.92-11-11-11z'/%3E%3C/svg%3E"); color: color-mix(in oklab, var(--text) 80%, var(--surface)); }
 .statusbar .gh:hover { color: var(--text); }
 
-/* tradoor messenger: its button beside the GitHub mark, with how many are here, and its room above it. */
+/* Stonky messenger: its button beside the GitHub mark, with how many are here, and its room above it. */
 .statusbar .msgr-btn { position: relative; display: flex; align-items: center; gap: 5px; padding: 0 6px; height: 18px; border: 1px solid var(--border); color: var(--muted); font-size: .6875rem; }
 .statusbar .msgr-btn:hover, .statusbar .msgr-btn.on { color: var(--text); border-color: var(--primary); }
 .msgr-btn .dot, .msgr .live .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 6px color-mix(in oklab, var(--primary) 70%, transparent); }
 .msgr-btn .num { color: var(--text); font-variant-numeric: tabular-nums; }
-/* A message from tradoor's developer not seen in this browser yet (lib/presence). */
+/* A message from Stonky's developer not seen in this browser yet (lib/presence). */
 .msgr-btn .msgr-new { position: absolute; top: -3px; right: -3px; width: 7px; height: 7px; border-radius: 50%; background: var(--bear); box-shadow: 0 0 0 1.5px var(--bg); }
 .msgr { position: fixed; right: 8px; bottom: 30px; z-index: 70; display: flex; flex-direction: column; width: 340px; height: min(480px, calc(100dvh - 90px)); border: 1px solid var(--border); background: var(--surface); box-shadow: 0 16px 48px #000c; font-size: .75rem; white-space: normal; color: var(--text); }
 .msgr > header { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); color: var(--primary); }
@@ -1384,18 +1384,12 @@ table.venues tr.off td { color: var(--dim); }
 .held-alerts .short { display: none; }
 @media (max-width: 760px) { .held-alerts .long { display: none; } .held-alerts .short { display: inline; } }
 .alerts-btn .al-badge { position: absolute; top: 1px; right: -2px; margin: 0; }
-/* The tradoor owl over a live chart (components/ChartMark): it plays now and then, and opens the rewards. */
-.chart-mark { position: absolute; z-index: 5; display: block; width: 34px; height: 34px; padding: 0; border: 0; background: none; cursor: pointer; }
+/* The Stonky owl over a live chart (components/ChartMark): it plays now and then, and opens the rewards. */
 /* Perched, the logo across the box; in flight, one frame of the sprite (four side by side) in its
    place, its face on the logo's face; the raised wings and the downstroke reach past the box. */
-.chart-mark .fly { position: absolute; inset: 0; pointer-events: none; transition: filter 0.15s; }
-.chart-mark .perch { position: absolute; left: 0; top: 10.7%; width: 100%; height: auto; }
-.chart-mark .owl { position: absolute; left: -10.9%; top: -41.2%; width: 121.2%; height: 159.7%; background: url(/owl-fly.svg) 0 0 / 400% 100% no-repeat; opacity: 0; }
-.chart-mark:hover .fly { filter: brightness(1.3) drop-shadow(0 0 4px color-mix(in oklab, var(--primary) 45%, transparent)); }
 /* A phone's chart is small: the owl a little smaller too, kept on the same corner — the engine
    places it for 34px, so the 4px it lost go on top, and its foot stays 12px above the axis. */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .chart-mark { width: 30px; height: 30px; transform: translateY(4px); }
 }
 .alert-add { position: absolute; z-index: 6; display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 50%; color: var(--text); background: var(--surface-3); border: 1px solid var(--border); }
 .alert-add:hover { color: #fff; background: #22ab94; border-color: #22ab94; }
@@ -1483,129 +1477,6 @@ table.venues tr.off td { color: var(--dim); }
 .toast .x { display: flex; padding: 3px; color: var(--dim); }
 .toast .x:hover { color: var(--text); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
-
-/* ------------------------------------------------------------ partner exchanges */
-.mdrawer .ref-item svg { color: var(--primary); }
-/* What lies between the header and the footer scrolls, on a screen too short for all of it. */
-.ref-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.ref-body > .ref-sponsor:first-child { margin-top: 14px; }
-.ref-crypto { --t: #f7931a; margin: 0 14px 14px; }
-.ref-crypto > .ref-sponsor { width: 100%; margin: 0; font: inherit; text-align: left; cursor: pointer; }
-.ref-crypto .chev svg, .ref-crypto .go svg { transition: rotate 0.15s; }
-.ref-crypto.open .chev svg, .ref-crypto.open .go svg { rotate: 180deg; }
-.ref-wallets { border: 1px solid color-mix(in oklab, var(--t) 45%, transparent); border-top: 0; background: var(--surface-2); }
-.ref-wallet { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; padding: 6px 6px 8px 12px; }
-.ref-wallet + .ref-wallet { border-top: 1px solid var(--border); }
-.ref-wallet span { color: var(--text); font-size: .75rem; font-weight: 600; }
-.ref-wallet span i { margin-left: 4px; color: var(--t); font-size: .6875rem; font-style: normal; font-weight: 500; white-space: nowrap; }
-.ref-wallet code { grid-column: 1 / -1; font: inherit; font-size: .75rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: all; }
-.ref-wallet button { justify-content: center; width: 26px; height: 26px; padding: 0; }
-.ref-card .ref-wallet code { font-size: .6875rem; }
-/* The partner exchanges, one at a time until opened. */
-.ref-rotor { display: flex; align-items: center; gap: 10px; width: calc(100% - 28px); margin: 0 14px 8px; padding: 8px 10px; border: 1px solid color-mix(in oklab, var(--primary) 40%, transparent); background: color-mix(in oklab, var(--primary) 6%, var(--surface-2)); color: var(--text); font: inherit; cursor: pointer; transition: border-color 0.12s; }
-.ref-rotor:hover { border-color: var(--primary); }
-.ref-rotor .one { display: flex; flex: 1; align-items: center; gap: 9px; min-width: 0; font-weight: 600; text-align: left; animation: ref-in 0.3s ease-out; }
-.ref-rotor .go { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: .6875rem; white-space: nowrap; }
-.ref-rotor .go svg { transition: rotate 0.15s; }
-.ref-rotor.open .go svg { rotate: 180deg; }
-@keyframes ref-in { from { opacity: 0; translate: 0 4px; } }
-@media (prefers-reduced-motion: reduce) { .ref-rotor .one { animation: none; } }
-.ref-intro { margin: 0; padding: 12px 14px 10px; color: var(--muted); font-size: .75rem; line-height: 1.55; }
-.ref-list { display: flex; flex-direction: column; gap: 6px; padding: 0 14px 14px; }
-.ref-row { display: flex; align-items: center; gap: 12px; padding: 11px 12px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); text-decoration: none; transition: border-color 0.12s, background 0.12s; }
-.ref-row:hover { border-color: color-mix(in oklab, var(--primary) 55%, transparent); background: var(--surface-3); }
-.ref-row .xlogo { flex: none; }
-.ref-row .who { flex: 1; display: grid; gap: 4px; min-width: 0; }
-.ref-row .who b { display: flex; align-items: center; gap: 7px; font-size: .8125rem; font-weight: 600; }
-.ref-row.lead { border-color: color-mix(in oklab, var(--primary) 40%, transparent); background: color-mix(in oklab, var(--primary) 6%, var(--surface-2)); }
-.ref-row.lead .who span { white-space: normal; line-height: 1.45; }
-.ref-row .new, .ref-card .new, .ref-rotor .new { padding: 1px 5px; border: 1px solid color-mix(in oklab, var(--primary) 50%, transparent); color: var(--primary); font-size: .5625rem; font-style: normal; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; }
-.ref-row .who span { color: var(--muted); font-size: .6875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ref-row .go { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border: 1px solid color-mix(in oklab, var(--primary) 45%, transparent); color: var(--primary); font-size: .6875rem; white-space: nowrap; transition: background 0.12s, color 0.12s; }
-.ref-row:hover .go { background: var(--primary); color: var(--bg); }
-/* At the foot, and meant to be seen: GitHub Sponsors' own pink. */
-.ref-sponsor { display: flex; align-items: center; gap: 12px; margin: 0 14px 14px; padding: 11px 12px; border: 1px solid color-mix(in oklab, #db61a2 45%, transparent); background: color-mix(in oklab, #db61a2 7%, var(--surface-2)); color: var(--text); text-decoration: none; transition: border-color 0.12s, background 0.12s; }
-.ref-sponsor:hover { border-color: #db61a2; background: color-mix(in oklab, #db61a2 12%, var(--surface-2)); }
-.ref-sponsor .heart { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: color-mix(in oklab, #db61a2 18%, transparent); color: #db61a2; font-size: .9375rem; line-height: 1; }
-.ref-sponsor .who { flex: 1; display: grid; gap: 4px; min-width: 0; }
-.ref-sponsor .who b { font-size: .8125rem; font-weight: 600; }
-.ref-sponsor .who span { color: var(--muted); font-size: .6875rem; line-height: 1.45; }
-.ref-sponsor .go { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border: 1px solid color-mix(in oklab, #db61a2 55%, transparent); color: #db61a2; font-size: .6875rem; white-space: nowrap; transition: background 0.12s, color 0.12s; }
-.ref-sponsor:hover .go { background: #db61a2; color: #fff; }
-.ref footer span { color: var(--muted); }
-.ref-backers { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 14px 14px; color: var(--muted); font-size: .6875rem; }
-.ref-backers a { color: var(--text); text-decoration: none; }
-.ref-backers img { display: block; height: 18px; width: auto; }
-.ref-card { position: fixed; left: 12px; bottom: 34px; z-index: 79; width: min(330px, calc(100vw - 24px)); max-height: calc(100dvh - 80px); overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-top: 2px solid var(--primary); background: var(--surface); box-shadow: 0 14px 44px #000d; font-size: .75rem; animation: toast-in 0.25s ease-out; }
-.promo-card { position: fixed; right: 12px; bottom: 34px; z-index: 79; display: flex; flex-direction: column; --ar: 1; --h: min(280px, 34vh); width: clamp(240px, calc(var(--h) * var(--ar)), 340px); max-width: calc(100vw - 24px); max-height: calc(100dvh - 80px); border: 1px solid var(--border); background: var(--surface); box-shadow: 0 14px 44px #000d; font-size: .75rem; animation: toast-in 0.25s ease-out; }
-.promo-card > header { display: flex; align-items: center; padding: 6px 4px 6px 10px; }
-.promo-card .eyebrow { flex: 1; min-width: 0; overflow: hidden; color: var(--dim); font-size: .5625rem; letter-spacing: 0.12em; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap; }
-.promo-card .x { position: relative; display: grid; place-items: center; width: 22px; height: 22px; color: var(--muted); }
-.promo-card .x:hover:not(:disabled) { color: var(--text); }
-.promo-card .x.wait { color: var(--dim); cursor: default; }
-.promo-card .ring { position: absolute; inset: 0; width: 22px; height: 22px; transform: rotate(-90deg); fill: none; stroke: var(--primary); stroke-width: 1.6; stroke-dasharray: 53.4; animation: promo-ring 5s linear forwards; }
-@keyframes promo-ring { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 53.4; } }
-.promo-card .body { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-/* The whole picture, never cut: the card takes its shape, between a narrow and a wide limit. */
-.promo-card img { display: block; flex: none; width: 100%; aspect-ratio: var(--ar); max-height: var(--h); object-fit: contain; background: #000; }
-.promo-card .pic { display: block; flex: none; }
-.promo-card .words { padding: 8px 10px 0; }
-.promo-card .title { display: block; color: var(--text); font-size: .8125rem; font-weight: 600; line-height: 1.35; }
-.promo-card p { display: -webkit-box; margin: 5px 0 0; overflow: hidden; color: var(--muted); line-height: 1.5; white-space: pre-line; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.promo-card p.more { display: block; max-height: 40vh; overflow-y: auto; }
-.promo-card .toggle { padding: 2px 0; color: var(--dim); font-size: .6875rem; }
-.promo-card .toggle:hover { color: var(--text); }
-.promo-card .go { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 8px 10px 10px; padding: 7px 10px; background: var(--primary); color: var(--bg); font-weight: 600; text-decoration: none; }
-.promo-card .go:hover { filter: brightness(1.1); }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .promo-card:not(.open) { width: auto; left: 12px; }
-  .promo-card:not(.open) .body { flex-direction: row; align-items: center; gap: 10px; padding: 0 10px; cursor: pointer; }
-  .promo-card:not(.open) img { width: 52px; height: 52px; aspect-ratio: auto; }
-  .promo-card:not(.open) .words { padding: 0; min-width: 0; }
-  .promo-card:not(.open) .title { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-  .promo-card:not(.open) :is(p, .toggle) { display: none; }
-  .promo-card.open { --h: 46dvh; left: 12px; width: auto; max-width: 420px; margin: 0 auto; }
-}
-.ref-card > header { display: flex; align-items: center; padding: 8px 4px 0 12px; }
-.ref-card .eyebrow { display: flex; align-items: center; gap: 6px; flex: 1; color: var(--primary); font-size: .625rem; letter-spacing: 0.12em; text-transform: uppercase; }
-.ref-card .x { display: flex; padding: 5px; color: var(--dim); }
-.ref-card .x:hover { color: var(--text); }
-.ref-card p { margin: 6px 12px 12px; color: var(--muted); line-height: 1.55; }
-.ref-sponsor.trakteer { --t: #e5484d; }
-.ref-sponsor:is(.trakteer, .crypto) { border-color: color-mix(in oklab, var(--t) 45%, transparent); background: color-mix(in oklab, var(--t) 7%, var(--surface-2)); }
-.ref-sponsor:is(.trakteer, .crypto):hover { border-color: var(--t); background: color-mix(in oklab, var(--t) 12%, var(--surface-2)); }
-.ref-sponsor:is(.trakteer, .crypto) .heart { background: color-mix(in oklab, var(--t) 18%, transparent); color: var(--t); }
-.ref-sponsor:is(.trakteer, .crypto) .go { border-color: color-mix(in oklab, var(--t) 55%, transparent); color: var(--t); }
-.ref-sponsor:is(.trakteer, .crypto):hover .go { background: var(--t); color: #fff; }
-.ref-card .ref-sponsor { gap: 10px; margin: 0 12px; padding: 8px 10px; }
-.ref-card .ref-sponsor + .ref-sponsor { margin-top: 6px; }
-.ref-card .ref-crypto { margin: 6px 12px 0; }
-.ref-card .ref-crypto > .ref-sponsor { margin: 0; }
-/* A phone keeps the words for the text: the buttons beside it show only their mark. */
-@media (max-width: 520px) { .ref .ref-sponsor .go { gap: 0; padding: 6px; font-size: 0; } }
-.ref-card .ref-rotor { width: calc(100% - 24px); margin: 0 12px 6px; }
-.ref-card .ref-sponsor:is(.trakteer, .crypto) > svg, .ref-card .ref-sponsor .chev { color: var(--t); }
-.ref-card .ref-sponsor .chev { display: flex; flex: none; }
-.ref-card .ref-sponsor .heart { width: 24px; height: 24px; }
-.ref-card .ref-sponsor .heart svg { width: 13px; height: 13px; }
-.ref-card .ref-sponsor .who { gap: 3px; }
-.ref-card .ref-sponsor > svg { flex: none; color: #db61a2; }
-.ref-card p.or { margin: 12px 12px 8px; font-size: .6875rem; }
-.ref-card .pair { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 0 12px; }
-.ref-card .pair a { display: flex; align-items: center; justify-content: center; gap: 7px; height: 36px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); text-decoration: none; transition: border-color 0.12s, color 0.12s; }
-.ref-card .pair a svg:last-child { color: var(--dim); }
-.ref-card .pair a:last-child:nth-child(3n + 1) { grid-column: 1 / -1; }
-.ref-card .pair a:hover { border-color: color-mix(in oklab, var(--primary) 55%, transparent); color: var(--primary); }
-.ref-card > footer { display: flex; justify-content: flex-end; padding: 4px 6px 6px; }
-.ref-card .later { padding: 4px 6px; color: var(--dim); font-size: .6875rem; }
-.ref-card .later:hover { color: var(--text); }
-@media (prefers-reduced-motion: reduce) { .ref-card { animation: none; } }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .ref-card { left: 8px; right: 8px; bottom: 30px; width: auto; }
-  .ref-row .who span { white-space: normal; }
-  .dialog.ref > header .title { display: block; }
-  .ref-card .pair a { height: 42px; }
-}
 
 /* Signal: the screener's patterns, those that turned first. */
 .sig { position: relative; container-type: inline-size; }

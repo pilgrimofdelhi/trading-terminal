@@ -1,5 +1,5 @@
 /**
- * tradoor's Lighter signer (crates/trade, `lighter`), a module of its own with
+ * Stonky's Lighter signer (crates/trade, `lighter`), a module of its own with
  * nothing imported: a request of JSON in, the reply of JSON out, as
  * `{op, key, ...}` → `{txType, txInfo, txHash, messageToSign?}`, `{authToken}`,
  * `{privateKey, publicKey}` or `{error}`. The time and fresh random bytes (a

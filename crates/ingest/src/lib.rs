@@ -51,9 +51,9 @@ pub struct Config {
     /// Binance spot's REST, or its mirror where Binance is blocked.
     pub binance_spot_rest: String,
     /// The exchange's own names for markets it names otherwise than
-    /// `source::native_name` guesses, by tradoor's (`okx-perp:XAUTUSDT`).
+    /// `source::native_name` guesses, by Stonky's (`okx-perp:XAUTUSDT`).
     pub native: HashMap<String, String>,
-    /// tradoor's market list (`/api/catalog`), where each exchange's own name
+    /// Stonky's market list (`/api/catalog`), where each exchange's own name
     /// for a market is read: Deribit's `BTC-PERPETUAL`, Lighter's market number.
     pub catalog: Option<String>,
     pub use_archives: bool,
@@ -99,7 +99,7 @@ fn retry_delay(n: u32) -> i64 {
 }
 
 /// `{columns: [.., "native", ..], markets: {venue: [[symbol, ..]]}}`: the
-/// markets whose exchange name is not tradoor's, by `venue:SYMBOL`.
+/// markets whose exchange name is not Stonky's, by `venue:SYMBOL`.
 fn catalog_natives(body: &str) -> HashMap<String, String> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return HashMap::new() };
     let Some(at) = v["columns"].as_array().and_then(|c| c.iter().position(|c| c == "native")) else { return HashMap::new() };
@@ -171,7 +171,7 @@ fn archive_ticks(csv: &str) -> Result<(TickCandles, usize), IngestError> {
 impl Ingest {
     pub fn new(data: DataDir, config: Config) -> Result<Self, IngestError> {
         let http = reqwest::Client::builder()
-            .user_agent(concat!("tradoor/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Stonky/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(90))
             .build()
             .map_err(|e| IngestError::Http(e.to_string()))?;
@@ -939,6 +939,6 @@ mod catalog_tests {
         let body = r#"{"columns":["symbol","base","quote","priceDecimals","quoteVolume24h","lastPrice","changePct","native"],"markets":{"deribit-perp":[["BTCUSD","BTC","USD",1,1.0,1.0,0.0,"BTC-PERPETUAL"]],"binance-perp":[["BTCUSDT","BTC","USDT",1,1.0,1.0,0.0]]}}"#;
         let n = catalog_natives(body);
         assert_eq!(n.get("deribit-perp:BTCUSD").map(String::as_str), Some("BTC-PERPETUAL"));
-        assert!(!n.contains_key("binance-perp:BTCUSDT"), "a row without a native is named as tradoor names it");
+        assert!(!n.contains_key("binance-perp:BTCUSDT"), "a row without a native is named as Stonky names it");
     }
 }

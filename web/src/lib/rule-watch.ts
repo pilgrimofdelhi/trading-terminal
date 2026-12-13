@@ -15,7 +15,7 @@
  *
  * Closing the watching tab asks first while it weighs an alert nothing else
  * will: one under 15m, or one the server leaves to the page, with no other
- * tradoor tab in line to take the watch over.
+ * Stonky tab in line to take the watch over.
  */
 import { alertState, announce, pageMarkets, pageOnlyAlerts, recorded, upsert } from './alerts';
 import { onClose } from './alert-rules';
@@ -66,7 +66,7 @@ export function watchRules(): void {
   });
 }
 
-/** Whether another tradoor tab waits for the watch, and would go on with it. */
+/** Whether another Stonky tab waits for the watch, and would go on with it. */
 let othersInLine = false;
 
 async function lookForOthers(): Promise<void> {
