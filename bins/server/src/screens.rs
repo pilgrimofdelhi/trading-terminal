@@ -456,17 +456,91 @@ const RULES: &[(&str, &str, &str, &str, Rule)] = &[
     ("nr7", "Classic", "NR7", "The narrowest range of the last 7 days.", |c| c.nr7().then(|| (c.ti65().unwrap_or(0.0), String::new()))),
 ];
 
+/// The RS rating of a score among the liquid stocks' scores, sorted: 1 to 99.
+fn rate(sorted: &[f64], score: f64) -> u8 {
+    let below = sorted.partition_point(|v| *v < score);
+    (1 + below * 98 / sorted.len().saturating_sub(1).max(1)).min(99) as u8
+}
+
+/// The liquid stocks' RS scores, sorted, that every rating is placed among.
+fn rs_scores(stocks: &[Listed<'_>]) -> Vec<f64> {
+    let mut scores: Vec<f64> = stocks.iter().filter(|s| liquid(s.bars)).filter_map(|s| rs_score(s.bars)).collect();
+    scores.sort_by(f64::total_cmp);
+    scores
+}
+
+/// One stock's health, for a holdings view to read: where it stands against
+/// its averages, its year and the market. Every stock traded on the newest
+/// day, liquid or not; its RS rated among the liquid ones.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Health {
+    pub market: String,
+    pub close: f64,
+    /// The day's change, and over a month, three, six and a year, in percent.
+    pub change: f64,
+    pub ret1m: Option<f64>,
+    pub ret3m: Option<f64>,
+    pub ret6m: Option<f64>,
+    pub ret1y: Option<f64>,
+    pub sma50: Option<f64>,
+    pub sma200: Option<f64>,
+    /// Whether the 200-day average is higher than a month ago.
+    pub rising200: Option<bool>,
+    /// The highest high and lowest low of the last year, or of what is kept.
+    pub high52: f64,
+    pub low52: f64,
+    /// The 14-day average true range.
+    pub atr: Option<f64>,
+    pub rs: Option<u8>,
+    /// Minervini's trend template, the RS rating aside.
+    pub template: bool,
+    pub vol_ratio: Option<f64>,
+}
+
+/// Every stock's health (see `Health`).
+pub fn health(stocks: &[Listed<'_>]) -> Vec<Health> {
+    let scores = rs_scores(stocks);
+    stocks
+        .iter()
+        .filter(|s| s.bars.len() >= 2)
+        .map(|s| {
+            let b = s.bars;
+            let n = b.len();
+            let c = b[n - 1].close;
+            let ret = |back: usize| (n > back).then(|| (c / b[n - 1 - back].close - 1.0) * 100.0);
+            let year = &b[n.saturating_sub(YEAR)..];
+            let atr = (n > 15).then(|| {
+                b[n - 15..].windows(2).map(|w| (w[1].high - w[1].low).max((w[1].high - w[0].close).abs()).max((w[1].low - w[0].close).abs())).sum::<f64>() / 14.0
+            });
+            let ctx = Ctx { s: b, rs: None };
+            Health {
+                market: s.market.clone(),
+                close: c,
+                change: ret(1).unwrap_or(0.0),
+                ret1m: ret(21),
+                ret3m: ret(63),
+                ret6m: ret(126),
+                ret1y: ret(252),
+                sma50: sma(b, 50, 0),
+                sma200: sma(b, 200, 0),
+                rising200: sma(b, 200, 0).zip(sma(b, 200, 22)).map(|(now, then)| now > then),
+                high52: highest(year),
+                low52: lowest(year),
+                atr,
+                rs: rs_score(b).filter(|_| !scores.is_empty()).map(|v| rate(&scores, v)),
+                template: trend_template(b),
+                vol_ratio: if n > 2 { ctx.vol_ratio(50.min(n - 1)) } else { None },
+            }
+        })
+        .collect()
+}
+
 /// Every screen, run over the stocks given: those traded on the newest day.
 pub fn run(stocks: &[Listed<'_>]) -> Vec<Screen> {
     let usable: Vec<&Listed<'_>> = stocks.iter().filter(|s| s.bars.len() >= 30 && liquid(s.bars)).collect();
     // RS: each stock's score's place among all scored, 1 to 99.
-    let mut scores: Vec<(usize, f64)> = usable.iter().enumerate().filter_map(|(i, s)| rs_score(s.bars).map(|v| (i, v))).collect();
-    scores.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let mut rs: HashMap<usize, u8> = HashMap::new();
-    let count = scores.len();
-    for (rank, (i, _)) in scores.into_iter().enumerate() {
-        rs.insert(i, (1 + rank * 98 / count.saturating_sub(1).max(1)) as u8);
-    }
+    let scores = rs_scores(stocks);
+    let rs: HashMap<usize, u8> = usable.iter().enumerate().filter_map(|(i, s)| rs_score(s.bars).map(|v| (i, rate(&scores, v)))).collect();
     RULES
         .iter()
         .map(|&(id, group, name, about, rule)| {
@@ -562,6 +636,21 @@ mod tests {
         let last = t.breadth.last().unwrap();
         assert_eq!((last.day, last.stocks, last.advancing, last.up4), (2, 1, 1, 1), "the illiquid stock is not counted");
         assert!(t.bars_on(1, 2).is_some() && t.bars_on(1, 1).is_none());
+    }
+
+    #[test]
+    fn health_rates_every_stock_among_the_liquid() {
+        let riser: Vec<f64> = (0..300).map(|i| 100.0 * 1.004f64.powi(i)).collect();
+        let (up, flat) = (bars(&riser, 200_000.0), bars(&vec![100.0; 300], 200_000.0));
+        // Too thin to count among the liquid, but rated among them.
+        let thin = bars(&riser, 10.0);
+        let all = [listed(&up), listed(&flat), Listed { market: "index:THIN_NS".into(), ..listed(&thin) }];
+        let h = health(&all);
+        assert_eq!(h.len(), 3);
+        assert_eq!((h[0].rs, h[1].rs, h[2].rs), (Some(99), Some(1), Some(99)));
+        assert!(h[0].template && !h[1].template);
+        assert!(h[0].ret1y.unwrap() > 100.0 && h[0].rising200 == Some(true));
+        assert!((h[1].atr.unwrap() - 2.0).abs() < 1e-9, "a 2-point range a day");
     }
 
     #[test]

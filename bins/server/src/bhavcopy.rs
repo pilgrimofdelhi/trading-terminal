@@ -105,8 +105,9 @@ impl Exch {
 /// The first day of the UDiFF layout; days before it are in the old one.
 const UDIFF_FROM: (i64, u32, u32) = (2024, 7, 8);
 const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-/// The series kept: the main board's equities, normal (EQ) or trade-for-trade (BE, BZ).
-const SERIES: [&str; 3] = ["EQ", "BE", "BZ"];
+/// The series kept: the main board's equities, normal (EQ) or trade-for-trade
+/// (BE, BZ), and the SME board's (SM, ST).
+const SERIES: [&str; 5] = ["EQ", "BE", "BZ", "SM", "ST"];
 
 /// A day's file is looked for from 19:00 in Mumbai (UTC+5:30), when NSE has published it.
 const PUBLISHED: i64 = 13 * HOUR + 30 * MINUTE;
@@ -170,13 +171,14 @@ struct Listing {
 }
 
 /// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 2;
+const BUILT_WITH: u32 = 3;
 
 /// The screens and breadth as served, JSON already.
 #[derive(Default)]
 struct Analysis {
     screens: Option<axum::body::Bytes>,
     breadth: Option<axum::body::Bytes>,
+    health: Option<axum::body::Bytes>,
 }
 
 pub struct Bhavcopy {
@@ -199,7 +201,7 @@ impl Bhavcopy {
         std::fs::create_dir_all(&raw)?;
         let listing = std::fs::read(raw.join("stocks.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
-        let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json") });
+        let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json") });
         Ok(Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), generation: AtomicU64::new(0) })
     }
 
@@ -263,7 +265,10 @@ impl Bhavcopy {
         }
         let stale = {
             let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
-            let analysed = !self.exch.has_screens() || self.analysis.read().unwrap_or_else(|e| e.into_inner()).screens.is_some();
+            let analysed = !self.exch.has_screens() || {
+                let a = self.analysis.read().unwrap_or_else(|e| e.into_inner());
+                a.screens.is_some() && a.health.is_some()
+            };
             self.kept_days().len() != listing.days || listing.built_with != BUILT_WITH || !analysed
         };
         if fresh > 0 || stale {
@@ -433,14 +438,15 @@ impl Bhavcopy {
             .map(|(k, bars)| screens::Listed { market: format!("{}:{}", Venue::Index.id(), listed[k].symbol), ticker: listed[k].ticker.clone(), name: listed[k].name.clone(), bars })
             .collect();
         let found = screens::run(&stocks);
+        let health = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "stocks": screens::health(&stocks) }))?;
         let screens = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "screens": found }))?;
         let breadth = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "days": tracker.breadth }))?;
-        for (name, body) in [("screens.json", &screens), ("breadth.json", &breadth)] {
+        for (name, body) in [("screens.json", &screens), ("breadth.json", &breadth), ("health.json", &health)] {
             let tmp = self.raw.join(format!("{name}.tmp"));
             std::fs::write(&tmp, body)?;
             std::fs::rename(&tmp, self.raw.join(name))?;
         }
-        *self.analysis.write().unwrap_or_else(|e| e.into_inner()) = Analysis { screens: Some(screens.into()), breadth: Some(breadth.into()) };
+        *self.analysis.write().unwrap_or_else(|e| e.into_inner()) = Analysis { screens: Some(screens.into()), breadth: Some(breadth.into()), health: Some(health.into()) };
         Ok(())
     }
 
@@ -452,6 +458,11 @@ impl Bhavcopy {
     /// Every day's breadth as JSON, once the stocks have been built.
     pub fn breadth(&self) -> Option<axum::body::Bytes> {
         self.analysis.read().unwrap_or_else(|e| e.into_inner()).breadth.clone()
+    }
+
+    /// Every stock's health as JSON (screens.rs `Health`), once built.
+    pub fn health(&self) -> Option<axum::body::Bytes> {
+        self.analysis.read().unwrap_or_else(|e| e.into_inner()).health.clone()
     }
 
     pub fn exchange(&self) -> Exch {

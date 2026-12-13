@@ -15,7 +15,7 @@ const isSectionItem = (v: unknown): v is string => typeof v === 'string' && isSe
 import { allTimeframes, FAVORITE_TIMEFRAMES, isTimeframe, TIMEFRAMES, tfLonger, tfMs } from '../lib/timeframes';
 
 /** What a new panel can be. `tpo` is a preset: a chart drawn as TPO profiles. */
-export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth';
+export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings';
 
 /** How a footprint level reads, named as every footprint chart names them. */
 export const FOOTPRINT_MODES: readonly { value: string; label: string }[] = [
@@ -65,8 +65,8 @@ export function tpoFits(period: string, timeframe: string): boolean {
 export type LinkColor = 'green' | 'blue' | 'red' | 'yellow';
 
 export const LINK_COLORS: readonly LinkColor[] = ['green', 'blue', 'red', 'yellow'];
-export const PANEL_TYPES: readonly PanelType[] = ['chart', 'watchlist', 'screener', 'breadth', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
-export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth' };
+export const PANEL_TYPES: readonly PanelType[] = ['chart', 'watchlist', 'screener', 'breadth', 'holdings', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
+export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings' };
 
 interface PanelBase {
   id: string;
@@ -270,7 +270,14 @@ export interface BreadthPanelState extends PanelBase {
   exchange: 'nse' | 'bse';
 }
 
-export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState;
+/** A broker's holdings, kept in the browser; see panels/HoldingsPanel. */
+export interface HoldingsPanelState extends PanelBase {
+  type: 'holdings';
+  /** How each holding's stop is set (lib/holdings). */
+  stop: 'cost8' | 'sma50' | 'atr2';
+}
+
+export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState;
 
 export interface SplitNode {
   kind: 'split';
@@ -433,6 +440,8 @@ export function newPanel(type: PanelType, from?: Partial<Pick<PanelBase, 'link' 
       return { ...base, type, exchange: 'nse', screen: 'vol25-above-50' };
     case 'breadth':
       return { ...base, type, exchange: 'nse' };
+    case 'holdings':
+      return { ...base, type, stop: 'cost8' };
   }
 }
 
@@ -505,6 +514,7 @@ export function indiaWorkspace(): WorkspaceDoc {
   const alerts = newPanel('alerts', group);
   const screener = newPanel('screener', group);
   const breadth = newPanel('breadth', group);
+  const holdings = newPanel('holdings', group);
   // The chart over the market's breadth; the watchlist, screener and alerts beside them.
   doc.root = {
     kind: 'split',
@@ -512,11 +522,11 @@ export function indiaWorkspace(): WorkspaceDoc {
     dir: 'row',
     sizes: [0.72, 0.28],
     children: [
-      { kind: 'split', id: uid('split'), dir: 'column', sizes: [0.72, 0.28], children: [tabsFor(chart), tabsFor(breadth)] },
+      { kind: 'split', id: uid('split'), dir: 'column', sizes: [0.72, 0.28], children: [tabsFor(chart), tabsFor(breadth, holdings)] },
       tabsFor(watchlist, screener, alerts),
     ],
   };
-  doc.panels = Object.fromEntries([chart, watchlist, screener, alerts, breadth].map((p) => [p.id, p]));
+  doc.panels = Object.fromEntries([chart, watchlist, screener, alerts, breadth, holdings].map((p) => [p.id, p]));
   doc.links.green = { market: INDIA_MARKET, timeframe: '1d' };
   doc.desktops = [{ id: uid('desk'), name: '', savedAt: 0, root: doc.root, panels: doc.panels, theme: doc.theme }];
   return doc;
@@ -545,6 +555,7 @@ function readPanel(id: string, raw: unknown): Panel | null {
   p.id = id;
   if (p.type === 'econ') p.scope = raw.scope === 'core' ? 'core' : 'all';
   if (p.type === 'screener' || p.type === 'breadth') p.exchange = raw.exchange === 'bse' ? 'bse' : 'nse';
+  if (p.type === 'holdings' && (raw.stop === 'sma50' || raw.stop === 'atr2')) p.stop = raw.stop;
   if (p.type === 'screener' && typeof raw.screen === 'string' && raw.screen.length <= 40) p.screen = raw.screen;
   if (p.type === 'chart') {
     p.studies = str(raw.studies, p.studies);

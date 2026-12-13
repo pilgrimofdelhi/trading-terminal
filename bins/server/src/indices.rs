@@ -1123,3 +1123,10 @@ pub async fn breadth(State(state): State<AppState>, Query(ask): Query<ExchangeAs
     let body = stocks_of(&state, &ask)?.breadth().ok_or_else(|| ApiError::bad_request("the breadth is not built yet: the history is still being read"))?;
     Ok(daily_json(body))
 }
+
+/// `GET /api/stock-health?exchange=nse`: every stock's health (screens.rs `Health`),
+/// whole: a holdings view picks its own stocks from it, so they are never sent here.
+pub async fn stock_health(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
+    let body = stocks_of(&state, &ask)?.health().ok_or_else(|| ApiError::bad_request("the stocks' health is not built yet: the history is still being read"))?;
+    Ok(daily_json(body))
+}

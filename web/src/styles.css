@@ -814,6 +814,38 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .sc-note, .sc-note-h { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-note { color: var(--dim); }
 @container (max-width: 380px) { .sc-head, .sc-row { grid-template-columns: minmax(80px, 1fr) 62px 56px 30px; } .sc-head > :nth-child(4), .sc-row > :nth-child(4), .sc-note, .sc-note-h { display: none; } }
+/* Holdings: the sums, the benchmark, the allocation, then a row a holding. */
+.hd { container-type: inline-size; }
+.hd-stop { max-width: 190px; }
+.hd-empty p { margin: 4px 0; }
+.hd-sum { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+.hd-sum > div { display: grid; gap: 1px; }
+.hd-sum span { font-size: .5625rem; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; }
+.hd-sum b { font-size: .8125rem; font-weight: 600; color: var(--text); white-space: nowrap; }
+.hd-sum b i { font-style: normal; font-size: .6875rem; }
+.hd-sum b.bull, .hd-sum b.bull i { color: var(--bull); }
+.hd-sum b.bear, .hd-sum b.bear i { color: var(--bear); }
+.hd-bench { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 4px 10px; font-size: .6875rem; color: var(--muted); border-bottom: 1px solid var(--border); }
+.hd-span b { font-weight: 600; color: var(--text); }
+.hd-alloc { display: flex; height: 5px; margin: 0; background: var(--surface-2); }
+.hd-alloc span { height: 100%; min-width: 1px; }
+.hd-head, .hd-row { display: grid; grid-template-columns: minmax(96px, 1.2fr) 52px 60px 56px 58px 30px 52px 66px 74px minmax(0, 1.4fr); gap: 0 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
+.hd-head { position: sticky; top: 0; z-index: 1; color: var(--dim); background: var(--surface); border-bottom: 1px solid var(--border); }
+.hd-head > :nth-child(n+2):not(.sc-note-h) { text-align: right; }
+.hd-row { cursor: pointer; color: var(--muted); }
+.hd-row:hover { background: var(--surface-2); }
+.hd-row.active { background: var(--surface-3); }
+.hd-row.flagged { box-shadow: inset 2px 0 var(--warn); }
+.hd-row .sym { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); }
+.hd-row .sym .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hd-row .r { text-align: right; }
+.hd-flag { flex: none; padding: 0 4px; font-style: normal; font-weight: 700; color: var(--background, #000); background: var(--warn); border-radius: 2px; font-size: .5625rem; }
+.hd-trend { text-align: right; font-size: .625rem; }
+.hd-trend.strong { color: var(--bull); font-weight: 700; }
+.hd-trend.up { color: var(--bull); }
+.hd-trend.weak { color: var(--bear); }
+.hd-trend.flat, .hd-trend.unknown { color: var(--dim); }
+@container (max-width: 620px) { .hd-head, .hd-row { grid-template-columns: minmax(90px, 1fr) 50px 58px 54px 54px 30px 64px; } .hd-head > :nth-child(n+8), .hd-row > :nth-child(n+8) { display: none; } }
 /* Market breadth: Stockbee's Market Monitor, a row a day. */
 .br-table { width: 100%; border-collapse: collapse; font-size: .6875rem; }
 .br-table th { position: sticky; top: 0; z-index: 1; padding: 3px 6px; font-weight: 400; color: var(--dim); text-align: right; white-space: nowrap; background: var(--surface); border-bottom: 1px solid var(--border); }

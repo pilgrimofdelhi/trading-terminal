@@ -1,0 +1,209 @@
+/**
+ * Holdings: a broker's holdings file (Zerodha's Console export, or any CSV with
+ * an instrument, a quantity and an average cost), kept in this browser alone,
+ * and what is worked out of it against each stock's health (bins/server
+ * screens.rs `Health`), which the page asks for whole so the holdings are
+ * never sent anywhere.
+ */
+import { readPref, writePref } from './prefs';
+
+export interface Holding {
+  /** The broker's own name: `CELLECOR-SM`. */
+  instrument: string;
+  qty: number;
+  avg: number;
+}
+
+/** A stock's health as the server works it out. */
+export interface Health {
+  market: string;
+  close: number;
+  change: number;
+  ret1m: number | null;
+  ret3m: number | null;
+  ret6m: number | null;
+  ret1y: number | null;
+  sma50: number | null;
+  sma200: number | null;
+  rising200: boolean | null;
+  high52: number;
+  low52: number;
+  atr: number | null;
+  rs: number | null;
+  template: boolean;
+  vol_ratio: number | null;
+}
+
+export type StopRule = 'cost8' | 'sma50' | 'atr2';
+
+export const STOP_RULES: { id: StopRule; label: string; tip: string }[] = [
+  { id: 'cost8', label: '8% below cost', tip: 'Minervini’s rule: cut a loss before it passes 7–8% of what you paid' },
+  { id: 'sma50', label: 'Below 50-day', tip: 'Out on a close under the 50-day moving average' },
+  { id: 'atr2', label: '2× ATR', tip: 'Twice the 14-day average true range under the last close' },
+];
+
+const KEY = 'holdings';
+
+/** Split a CSV line, double quotes respected. */
+function fields(line: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]!;
+    if (c === '"' && quoted && line[i + 1] === '"') {
+      cur += '"';
+      i++;
+    } else if (c === '"') quoted = !quoted;
+    else if (c === ',' && !quoted) {
+      out.push(cur);
+      cur = '';
+    } else cur += c;
+  }
+  out.push(cur);
+  return out.map((f) => f.trim());
+}
+
+/** The holdings in a broker's CSV: Zerodha's columns, or any that name an instrument, a quantity and an average cost. */
+export function parseHoldings(text: string): Holding[] {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim());
+  const head = fields(lines[0] ?? '').map((h) => h.replace(/^﻿/, '').toLowerCase());
+  const col = (re: RegExp) => head.findIndex((h) => re.test(h));
+  const [name, qty, avg] = [col(/^(instrument|symbol|tradingsymbol|stock|scrip)/), col(/^(qty|quantity)/), col(/^(avg|average)/)];
+  if (name < 0 || qty < 0 || avg < 0) throw new Error('no Instrument, Qty. and Avg. cost columns: export Holdings from Zerodha Console as CSV');
+  const out: Holding[] = [];
+  for (const line of lines.slice(1)) {
+    const f = fields(line);
+    const h = { instrument: (f[name] ?? '').toUpperCase(), qty: Number((f[qty] ?? '').replace(/,/g, '')), avg: Number((f[avg] ?? '').replace(/,/g, '')) };
+    if (h.instrument && Number.isFinite(h.qty) && h.qty > 0 && Number.isFinite(h.avg) && h.avg >= 0) out.push(h);
+  }
+  return out;
+}
+
+/** The NSE stock a holding is: the broker's series suffix (`-SM`, `-BE`) dropped, named as the server names it. */
+export const marketOfHolding = (instrument: string): string => `index:${instrument.replace(/-(SM|ST|BE|BZ|EQ)$/, '').replace(/[^A-Z0-9]/g, '_')}_NS`;
+
+export function loadHoldings(): Holding[] {
+  try {
+    const list = JSON.parse(readPref(KEY) ?? '[]') as Holding[];
+    return Array.isArray(list) ? list.filter((h) => typeof h.instrument === 'string' && h.qty > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+export const saveHoldings = (list: Holding[]): void => writePref(KEY, JSON.stringify(list));
+
+/** One holding as the panel shows it. */
+export interface Position {
+  holding: Holding;
+  market: string;
+  health: Health | null;
+  invested: number;
+  value: number;
+  pnl: number;
+  pnlPct: number;
+  /** Its share of what the holdings are worth now, in percent. */
+  weight: number;
+  stop: number | null;
+  /** What is lost from today's price if the stop is hit; 0 where the price is already under it. */
+  risk: number;
+  /** In a word: strong (trend template), up (above a rising 200-day), weak (under the 200-day), or unknown. */
+  trend: 'strong' | 'up' | 'flat' | 'weak' | 'unknown';
+  /** From the year's high, in percent (negative). */
+  offHigh: number | null;
+  /** What wants a look: a loss past 8% under the 200-day, a position past 20% of the whole, no price. */
+  flags: string[];
+}
+
+export function stopOf(rule: StopRule, h: Holding, health: Health | null): number | null {
+  if (rule === 'cost8') return h.avg * 0.92;
+  if (!health) return null;
+  if (rule === 'sma50') return health.sma50;
+  return health.atr === null ? null : health.close - 2 * health.atr;
+}
+
+export function positions(list: Holding[], health: Map<string, Health>, rule: StopRule): Position[] {
+  const rows = list.map((holding) => {
+    const market = marketOfHolding(holding.instrument);
+    const hl = health.get(market) ?? null;
+    const price = hl?.close ?? 0;
+    const invested = holding.qty * holding.avg;
+    const value = holding.qty * price;
+    const stop = stopOf(rule, holding, hl);
+    const trend: Position['trend'] = !hl
+      ? 'unknown'
+      : hl.template
+        ? 'strong'
+        : hl.sma200 === null
+          ? 'unknown'
+          : hl.close > hl.sma200
+            ? hl.rising200
+              ? 'up'
+              : 'flat'
+            : 'weak';
+    return {
+      holding,
+      market,
+      health: hl,
+      invested,
+      value,
+      pnl: hl ? value - invested : 0,
+      pnlPct: hl && invested > 0 ? (value / invested - 1) * 100 : 0,
+      weight: 0,
+      stop,
+      risk: hl && stop !== null ? Math.max(0, (price - stop) * holding.qty) : 0,
+      trend,
+      offHigh: hl && hl.high52 > 0 ? (price / hl.high52 - 1) * 100 : null,
+      flags: [] as string[],
+    };
+  });
+  const total = rows.reduce((a, r) => a + r.value, 0);
+  for (const r of rows) {
+    r.weight = total > 0 ? (r.value / total) * 100 : 0;
+    if (!r.health) r.flags.push('No price: suspended, renamed or not on NSE');
+    if (r.health && r.pnlPct <= -8 && r.trend === 'weak') r.flags.push('Down more than 8% and under its 200-day average');
+    if (r.weight > 20) r.flags.push(`${r.weight.toFixed(0)}% of the portfolio in one stock`);
+  }
+  return rows;
+}
+
+export interface Summary {
+  invested: number;
+  value: number;
+  pnl: number;
+  pnlPct: number;
+  /** Today's move of what is held, in rupees. */
+  day: number;
+  risk: number;
+  /** The holdings' weighted price return over each span, as held now: not what was earned since buying. */
+  returns: Record<'1M' | '3M' | '6M' | '1Y', number | null>;
+}
+
+export function summarise(rows: Position[]): Summary {
+  const priced = rows.filter((r) => r.health);
+  const invested = priced.reduce((a, r) => a + r.invested, 0);
+  const value = priced.reduce((a, r) => a + r.value, 0);
+  const day = priced.reduce((a, r) => a + r.value - r.value / (1 + r.health!.change / 100), 0);
+  const weighted = (pick: (h: Health) => number | null) => {
+    const have = priced.filter((r) => pick(r.health!) !== null);
+    const worth = have.reduce((a, r) => a + r.value, 0);
+    return worth > 0 && have.length > 0 ? have.reduce((a, r) => a + (r.value / worth) * pick(r.health!)!, 0) : null;
+  };
+  return {
+    invested,
+    value,
+    pnl: value - invested,
+    pnlPct: invested > 0 ? (value / invested - 1) * 100 : 0,
+    day,
+    risk: rows.reduce((a, r) => a + r.risk, 0),
+    returns: { '1M': weighted((h) => h.ret1m), '3M': weighted((h) => h.ret3m), '6M': weighted((h) => h.ret6m), '1Y': weighted((h) => h.ret1y) },
+  };
+}
+
+/** Returns over the same spans from a series' daily closes, oldest first: a benchmark's. */
+export function returnsOf(closes: number[]): Summary['returns'] {
+  const n = closes.length;
+  const back = (d: number) => (n > d ? (closes[n - 1]! / closes[n - 1 - d]! - 1) * 100 : null);
+  return { '1M': back(21), '3M': back(63), '6M': back(126), '1Y': back(252) };
+}
