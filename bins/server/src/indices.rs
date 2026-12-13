@@ -1193,23 +1193,38 @@ impl Indices {
         let own = nse.and_then(|b| b.stock_of(symbol)).or_else(|| bse.and_then(|b| b.stock_of(symbol))).ok_or_else(|| anyhow!("{symbol} is no stock listed here"))?;
         let nse_stock = nse.and_then(|b| b.symbol_of_isin(&own.isin)).and_then(|s| nse.and_then(|b| b.stock_of(&s)));
         let bse_stock = bse.and_then(|b| b.symbol_of_isin(&own.isin)).and_then(|s| bse.and_then(|b| b.stock_of(&s)));
+        // BSE first, always: every NSE stock is listed there too. Its scrip code from the BSE
+        // stocks built here, else BSE's own list of securities, by ISIN or ticker.
+        let ticker = nse_stock.as_ref().map_or(own.ticker.clone(), |n| n.ticker.clone());
+        let code = bse_stock.as_ref().and_then(|b| b.code.clone()).or_else(|| filings.bse_code(&own.isin, &ticker));
         let mut list = Vec::new();
         let mut notes = Vec::new();
-        if let Some(n) = &nse_stock {
-            match filings.company(&n.ticker).await {
-                Ok(l) => list.extend(l),
-                Err(e) => notes.push(format!("NSE did not answer: {e:#}")),
-            }
-        }
-        if let Some(code) = bse_stock.as_ref().and_then(|b| b.code.clone()) {
+        let mut answered = false;
+        if let Some(code) = code {
             match filings.company_bse(&code).await {
-                Ok(l) => list.extend(l),
+                Ok(l) => {
+                    answered = true;
+                    list.extend(l);
+                }
                 Err(e) => notes.push(format!("BSE did not answer: {e:#}")),
             }
+        } else {
+            notes.push("no BSE scrip code is known for it yet".to_string());
         }
-        if list.is_empty() && !notes.is_empty() {
+        // NSE besides, while it answers the server; it is left alone for hours once it turns it away.
+        if nse_stock.is_some() && filings.nse_open() {
+            match filings.company(&ticker).await {
+                Ok(l) => {
+                    answered = true;
+                    list.extend(l);
+                }
+                Err(e) => tracing::info!(error = format!("{e:#}"), "NSE's announcements: BSE's stand alone"),
+            }
+        }
+        if !answered && !notes.is_empty() {
             return Err(anyhow!(notes.join("; ")));
         }
+        let notes = if answered { Vec::new() } else { notes };
         Ok((self.place(list), notes))
     }
 }
@@ -1260,7 +1275,9 @@ pub async fn chart_events(State(state): State<AppState>, Query(ask): Query<Event
     let stock = state.indices.stocks.iter().find_map(|s| s.stock_of(symbol)).ok_or_else(|| ApiError::bad_request("no such stock"))?;
     // BSE's corporate actions by ex-date: dividends, bonuses, splits, rights and buybacks.
     let mut listed: Vec<crate::filings::Action> = Vec::new();
-    if let (Some(filings), Some(code)) = (state.indices.filings.clone(), state.indices.bse_code_of(&stock.isin)) {
+    let filings_reader = state.indices.filings.clone();
+    let code = state.indices.bse_code_of(&stock.isin).or_else(|| filings_reader.as_ref().and_then(|f| f.bse_code(&stock.isin, &stock.ticker)));
+    if let (Some(filings), Some(code)) = (filings_reader, code) {
         match filings.actions_bse(&code).await {
             Ok(a) => listed = a,
             Err(e) => tracing::warn!(error = format!("{e:#}"), "reading BSE's corporate actions"),
