@@ -1293,7 +1293,30 @@ pub async fn filings(State(state): State<AppState>, Query(ask): Query<FilingsAsk
     let filings = state.indices.filings.clone().ok_or_else(|| ApiError::bad_request("announcements are read with NSE's stocks (TRADOOR_BHAVCOPY=nse)"))?;
     let (list, notes) = match ask.market.as_deref() {
         Some(m) => state.indices.company_filings(m).await.map_err(|e| ApiError::bad_request(format!("{e:#}")))?,
-        None => (state.indices.place(filings.recent(ask.category.as_deref().filter(|c| !c.is_empty() && *c != "all"), ask.days.unwrap_or(7), 5000)), Vec::new()),
+        None => {
+            let category = ask.category.as_deref().filter(|c| !c.is_empty() && *c != "all");
+            let days = ask.days.unwrap_or(7).clamp(1, 90);
+            let mut list = filings.recent(category, days, 5000);
+            // The days NSE's daily announcements files hold that the feed did not: the feed
+            // began today, the files go back years. One the feed has for that day stands instead.
+            if let Some(nse) = state.indices.exchange(crate::bhavcopy::Exch::Nse) {
+                let had: std::collections::HashSet<(String, i64, String)> = list.iter().filter(|f| f.exchange == "NSE").map(|f| (f.symbol.clone(), (f.at + crate::filings::IST).div_euclid(DAY), f.subject.to_ascii_lowercase())).collect();
+                let from = (tradoor_store::now_ms() + crate::filings::IST).div_euclid(DAY) - days;
+                for (ticker, name, day, subject, text) in nse.announcements_since(from) {
+                    if had.contains(&(ticker.clone(), day, subject.to_ascii_lowercase())) {
+                        continue;
+                    }
+                    let kind = crate::filings::category_of(&subject, &text);
+                    if category.is_some_and(|c| c != kind) {
+                        continue;
+                    }
+                    list.push(crate::filings::Filing { company: name.unwrap_or_else(|| ticker.clone()), symbol: ticker, exchange: "NSE", market: None, at: day * DAY + 12 * HOUR - crate::filings::IST, category: kind, subject, text, link: None });
+                }
+                list.sort_by(|a, b| b.at.cmp(&a.at));
+                list.truncate(5000);
+            }
+            (state.indices.place(list), Vec::new())
+        }
     };
     let body = serde_json::to_vec(&serde_json::json!({ "filings": list, "notes": notes })).map_err(|e| ApiError::bad_request(e.to_string()))?;
     Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=120")], Bytes::from(body)).into_response())

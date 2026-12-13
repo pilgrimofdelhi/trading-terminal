@@ -642,6 +642,23 @@ impl Bhavcopy {
         Ok(())
     }
 
+    /// Every listed company's announcements from NSE's daily files of the days kept
+    /// since `from` (days since the epoch): ticker, name, day, subject, summary.
+    pub fn announcements_since(&self, from: i64) -> Vec<(String, Option<String>, i64, String, String)> {
+        let names: HashMap<String, Option<String>> = self.listing.read().unwrap_or_else(|e| e.into_inner()).stocks.iter().map(|s| (s.ticker.clone(), s.name.clone())).collect();
+        let mut out = Vec::new();
+        for day in self.kept_days().into_iter().rev().take_while(|d| *d >= from) {
+            let (y, _, _) = civil_from_days(day);
+            let Ok(text) = std::fs::read_to_string(self.an_dir().join(y.to_string()).join(format!("{}.txt", compact(day)))) else { continue };
+            for (ticker, subject, summary) in parse_an(&text) {
+                if let Some(name) = names.get(&ticker) {
+                    out.push((ticker, name.clone(), day, subject, summary));
+                }
+            }
+        }
+        out
+    }
+
     /// One NSE stock's announcements from NSE's daily files: day, subject and summary, newest first.
     pub fn announcements_of(&self, ticker: &str) -> Vec<(i64, String, String)> {
         let name: String = ticker.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
