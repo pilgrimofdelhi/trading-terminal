@@ -2275,7 +2275,7 @@ textarea.jr-in { resize: vertical; line-height: 1.5; }
 .flow-lens { width: 200px; }
 .ev-lens { width: 260px; }
 .ev-title { display: block; margin-top: 2px; font-size: .6875rem; color: var(--text); }
-.ev-text { margin: 3px 0 0; font-size: .625rem; line-height: 1.4; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+.ev-text { margin: 3px 0 0; font-size: .625rem; line-height: 1.4; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 9; white-space: pre-line; -webkit-box-orient: vertical; overflow: hidden; }
 .ev-more { margin: 4px 0 0; font-size: .5625rem; }
 .flow-lens-where { display: flex; align-items: center; gap: 5px; }
 .flow-lens-big { margin-bottom: 6px; font-weight: 700; font-size: .8125rem; }
