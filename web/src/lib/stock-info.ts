@@ -122,3 +122,20 @@ export function deliveryDrawing(times: ArrayLike<number>, rows: readonly (readon
   const meta = ['pane\t1', 'plot\thistogram\t-\t10\t0\t0\t1\tDelivery %', `plot\tline\t${AVG}\t12\t0\t0\t0\t20-bar avg`].join('\n');
   return { meta, values };
 }
+
+/** The info box's line on how the price took its results: the last reaction and the average size of the last eight. */
+export function resultsFact(events: readonly { kind: string; at: number; reaction?: number }[]): Fact | null {
+  const r = events.filter((e) => e.kind === 'results' && typeof e.reaction === 'number').sort((a, b) => a.at - b.at);
+  if (!r.length) return null;
+  const last = r[r.length - 1]!;
+  const recent = r.slice(-8);
+  const avg = recent.reduce((a, e) => a + Math.abs(e.reaction!), 0) / recent.length;
+  const ups = recent.filter((e) => e.reaction! > 0).length;
+  const day = new Date(last.at).toLocaleDateString('en-IN', { month: 'short', year: '2-digit', timeZone: 'UTC' });
+  return {
+    label: 'Results move',
+    value: `${last.reaction! > 0 ? '+' : ''}${last.reaction!.toFixed(1)}% (${day}) · avg ±${avg.toFixed(1)}%`,
+    tip: `How the price took its results: the close before to the close the day after. The last (${day}), and the average size over the last ${recent.length}, ${ups} of them up. A big average means results days move it a lot: size down into them.`,
+    tone: last.reaction! > 0 ? 'up' : 'down',
+  };
+}

@@ -34,7 +34,7 @@ import { Icon, type IconName } from '../lib/icons';
 import { readJson, readPref, writePref } from '../lib/prefs';
 import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from '../lib/chart-view';
 import { candleStyles, LEGEND, WATERMARK } from '../lib/theme';
-import { classLine, facts, healthOf } from '../lib/stock-info';
+import { classLine, facts, healthOf, resultsFact } from '../lib/stock-info';
 import { financialsOf, keyFigures } from '../lib/financials';
 /** Loaded once a watermark is turned on: most charts never need it. */
 const Watermark = lazy(() => import('../components/Watermark'));
@@ -2422,7 +2422,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                     <Icon name="close" size={9} />
                   </button>
                 </div>
-                <For each={[...facts(h()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : [])]}>
+                <For each={[...facts(h()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : []), ...[resultsFact(eventList())].filter((f): f is NonNullable<typeof f> => f !== null)]}>
                   {(f) => (
                     <div class="si-row" data-tip={f.tip}>
                       <span>{tl(f.label)}</span>

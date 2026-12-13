@@ -1385,9 +1385,26 @@ pub async fn chart_events(State(state): State<AppState>, Query(ask): Query<Event
     if let Ok((list, _)) = state.indices.company_filings(&ask.market).await {
         events.extend(day_marks(list.iter().filter(|f| matches!(f.category, "order" | "results" | "board") || (f.category == "dividend" && listed.is_empty()))));
     }
+    // Each results day's price reaction: the close before it to the close the day after.
+    let closes = state.indices.stocks.iter().find(|b| b.stock_of(symbol).is_some()).map(|b| b.daily_closes(symbol)).unwrap_or_default();
+    for e in events.iter_mut().filter(|e| e["kind"] == "results") {
+        let day = e["at"].as_i64().unwrap_or(0).div_euclid(DAY);
+        if let Some(r) = reaction(&closes, day) {
+            e["reaction"] = serde_json::json!((r * 10.0).round() / 10.0);
+        }
+    }
     events.sort_by_key(|e| e["at"].as_i64().unwrap_or(0));
     let body = serde_json::to_vec(&serde_json::json!({ "events": events })).map_err(|e| ApiError::bad_request(e.to_string()))?;
     Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=600")], Bytes::from(body)).into_response())
+}
+
+/// The move around a day, in percent: the last close before it to the close of the
+/// first trading day after it (results come out in the evening as often as not).
+fn reaction(closes: &[(i64, f64)], day: i64) -> Option<f64> {
+    let i = closes.partition_point(|c| c.0 < day);
+    let before = closes.get(i.checked_sub(1)?)?.1;
+    let after = closes.iter().skip(i).find(|c| c.0 > day)?.1;
+    (before > 0.0).then(|| (after / before - 1.0) * 100.0)
 }
 
 /// Filings as chart marks, one a kind a day (Mumbai's): the first's subject, then
@@ -1422,6 +1439,14 @@ fn day_marks<'a>(list: impl Iterator<Item = &'a crate::filings::Filing>) -> Vec<
 
 #[cfg(test)]
 mod event_tests {
+    #[test]
+    fn results_reaction_spans_the_day() {
+        let closes = [(10, 100.0), (11, 102.0), (12, 110.0), (14, 108.0)];
+        assert_eq!(super::reaction(&closes, 11).map(|r| r.round()), Some(10.0), "100 before, 110 the day after");
+        assert_eq!(super::reaction(&closes, 13).map(|r| (r * 10.0).round()), Some(-18.0), "a holiday: 110 before, 108 after");
+        assert_eq!(super::reaction(&closes, 14), None, "no day after yet");
+    }
+
     #[test]
     fn a_day_s_filings_are_one_mark() {
         let f = |at: i64, cat: &'static str, subject: &str, text: &str, ex: &'static str| crate::filings::Filing { symbol: "X".into(), exchange: ex, market: None, company: "X".into(), at, subject: subject.into(), text: text.into(), link: None, category: cat };

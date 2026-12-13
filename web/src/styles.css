@@ -2334,3 +2334,34 @@ textarea.jr-in { resize: vertical; line-height: 1.5; }
 .fk-dii { --fk: #b57cff; }
 .fk-public { --fk: #8a8f98; }
 .fin-table tr.fk-income td:first-child, .fin-table tr.fk-asset td:first-child { color: color-mix(in srgb, var(--fk) 70%, var(--text)); }
+
+/* Top Picks (ScreenerPanel): the score, its parts, tags and stop under each row. */
+.sc-market { margin: 0 8px 4px; padding: 4px 6px; border-radius: 4px; font-size: 10px; background: color-mix(in srgb, var(--bull) 12%, transparent); }
+.sc-market.warn { background: color-mix(in srgb, var(--warn, #f0b429) 16%, transparent); }
+.sc-pk { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; padding: 2px 0 4px 18px; font-size: 10px; color: var(--muted); }
+.sc-score { position: relative; width: 70px; height: 12px; border-radius: 3px; background: color-mix(in srgb, var(--text) 10%, transparent); overflow: hidden; }
+.sc-score i { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--bull) 60%, transparent); }
+.sc-score b { position: relative; padding-left: 4px; color: var(--text); font-size: 10px; line-height: 12px; }
+.sc-tag { padding: 0 5px; border-radius: 3px; font-weight: 600; color: #0b0d0b; background: #8a8f98; }
+.sc-tag-burst { background: #ff8a65; }
+.sc-tag-breakout-ready { background: #26c281; }
+.sc-tag-pullback { background: #4c8dff; }
+.sc-part b { font-weight: 500; color: var(--text); }
+.sc-part b.bull { color: var(--bull); }
+.sc-part b.bear { color: var(--bear); }
+.sc-stop b { color: var(--text); font-weight: 500; }
+.sc-why { flex-basis: 100%; }
+
+/* Sector rotation (components/RotationChart). */
+.rrg { flex: 1; min-height: 0; overflow: auto; padding: 4px 8px; }
+.rrg-svg { width: 100%; height: calc(100% - 22px); min-height: 220px; display: block; }
+.rrg-axis { stroke: var(--border); stroke-width: 1; }
+.rrg-q { font-size: 11px; font-weight: 600; }
+.rrg-lab { font-size: 10px; fill: var(--muted); }
+.rrg-name { font-size: 11px; fill: var(--text); pointer-events: none; }
+.rrg-g { cursor: pointer; }
+.rrg-g:hover circle { stroke: var(--text); stroke-width: 1; }
+.rrg-note { font-size: 10px; margin: 4px 0; }
+.ev-react { margin: 3px 0 0; font-size: .625rem; }
+.ev-react b.bull { color: var(--bull); }
+.ev-react b.bear { color: var(--bear); }
