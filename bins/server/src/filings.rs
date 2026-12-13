@@ -154,18 +154,21 @@ fn other_kind() -> &'static str {
     "other"
 }
 
+/// What an action is, from BSE's words or NSE's short ones (its PR files'
+/// `bc`): `INTDIV - RS 3 PER SH`, `FVSPLT FRM RS 10 TO RS 2`, `CNSLDATNRE1 TO RS10`,
+/// `RIGHTS97:1000@PRMRS140/-`, `BUY BACK`, `BONUS 1:1`.
 pub fn action_kind(purpose: &str) -> &'static str {
     let p = purpose.to_ascii_lowercase();
-    if p.contains("dividend") {
-        "dividend"
-    } else if p.contains("bonus") {
+    if p.contains("bonus") {
         "bonus"
-    } else if p.contains("split") || p.contains("sub-division") || p.contains("subdivision") {
+    } else if p.contains("split") || p.contains("splt") || p.contains("sub-division") || p.contains("subdivision") || p.contains("consolidat") || p.contains("cnsldatn") {
         "split"
-    } else if p.contains("right") {
-        "rights"
     } else if p.contains("buy back") || p.contains("buyback") {
         "buyback"
+    } else if p.contains("right") {
+        "rights"
+    } else if p.contains("dividend") || p.contains("div ") || p.contains("div-") || p.contains("intdiv") || p.starts_with("div") || p.contains("spl div") || p.contains("fnldiv") {
+        "dividend"
     } else {
         "other"
     }
@@ -883,6 +886,25 @@ mod tests {
         assert_eq!(bse[0].link.as_deref(), Some("https://www.bseindia.com/xml-data/corpfiling/AttachLive/abc.pdf"));
         assert_eq!(bse[0].at, parse_sort_date("2026-12-13 11:02:46").unwrap());
         assert_eq!(category_of("Shareholding", "nothing"), "other");
+    }
+
+    #[test]
+    fn nse_s_short_purposes_are_known() {
+        for (purpose, kind) in [
+            ("INTDIV - RS 3 PER SH", "dividend"),
+            ("INT DIV - RE 0.50 PER SH", "dividend"),
+            ("DIV - RE 0.75 PER SH", "dividend"),
+            ("Interim Dividend - Rs. - 18.0000", "dividend"),
+            ("FVSPLT FRM RS 10 TO RS 2", "split"),
+            ("FV SPLT FRM RS 5 TO RE 1", "split"),
+            ("CNSLDATNRE1 TO RS10", "split"),
+            ("BONUS 5:1", "bonus"),
+            ("RIGHTS97:1000@PRMRS140/-", "rights"),
+            ("BUY BACK", "buyback"),
+            ("MERGER/DEMERGER", "other"),
+        ] {
+            assert_eq!(action_kind(purpose), kind, "{purpose}");
+        }
     }
 
     #[test]

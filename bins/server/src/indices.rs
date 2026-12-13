@@ -1237,6 +1237,31 @@ impl Indices {
             if !saved.is_empty() || filings.feed_live() {
                 answered = true;
             }
+            // Older ones from NSE's daily announcements files (its PR zips, kept from 2018):
+            // their day only, no hour or PDF; one the feed has for that day stands instead.
+            let had: std::collections::HashSet<(i64, String)> = saved.iter().map(|f| ((f.at + crate::filings::IST).div_euclid(DAY), f.subject.to_ascii_lowercase())).collect();
+            let archived = nse.map(|b| b.announcements_of(&n.ticker)).unwrap_or_default();
+            if !archived.is_empty() {
+                answered = true;
+            }
+            let company = n.name.clone().unwrap_or_else(|| n.ticker.clone());
+            for (day, subject, text) in archived {
+                if had.contains(&(day, subject.to_ascii_lowercase())) {
+                    continue;
+                }
+                list.push(crate::filings::Filing {
+                    symbol: n.ticker.clone(),
+                    exchange: "NSE",
+                    market: None,
+                    company: company.clone(),
+                    // Noon in Mumbai: the files give the day only.
+                    at: day * DAY + 12 * HOUR - crate::filings::IST,
+                    category: crate::filings::category_of(&subject, &text),
+                    subject,
+                    text,
+                    link: None,
+                });
+            }
             list.extend(saved);
         }
         if !answered && !notes.is_empty() {
