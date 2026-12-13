@@ -99,6 +99,12 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
     return out.sort((a, b) => val(b) - val(a));
   });
   const sum = createMemo(() => summarise(rows()));
+  /** The holdings' worth by sector, in percent, largest first; unknown last. */
+  const bySector = createMemo(() => {
+    const out = new Map<string, number>();
+    for (const r of rows()) if (r.weight > 0) out.set(r.health?.sector ?? 'Unclassified', (out.get(r.health?.sector ?? 'Unclassified') ?? 0) + r.weight);
+    return [...out].sort((a, b) => (a[0] === 'Unclassified' ? 1 : b[0] === 'Unclassified' ? -1 : b[1] - a[1]));
+  });
   const bench = createMemo(() => returnsOf(nifty.error ? [] : (nifty() ?? [])));
 
   const importFile = async (f: File | undefined) => {
@@ -281,6 +287,17 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
             {(r, i) => <span style={{ width: `${r.weight}%`, background: `hsl(${(i() * 47) % 360} 55% 52%)` }} data-tip={`${symbolOf(r.market)} · ${r.weight.toFixed(1)}%`} />}
           </For>
         </div>
+        <Show when={bySector().length}>
+          <div class="hd-sectors" data-tip="What the holdings are worth by sector (assets/sectors), largest first">
+            <For each={bySector()}>
+              {([sector, weight]) => (
+                <span class="hd-sector">
+                  {sector} <b class="num">{weight.toFixed(0)}%</b>
+                </span>
+              )}
+            </For>
+          </div>
+        </Show>
         <div class="sc-list">
           <div class="hd-head">
             <span>{tl('Stock')}</span>
@@ -297,7 +314,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           </div>
           <For each={rows()}>
             {(r) => (
-              <div class="hd-row" classList={{ active: marketOf(props.panel) === r.market, flagged: r.flags.length > 0 }} onClick={() => open(r.market)} data-tip={[`${r.holding.instrument}: ${r.holding.qty} at ₹${r.holding.avg.toFixed(2)}${r.health ? `, now ₹${r.health.close.toFixed(2)}` : ''}`, ...(r.health?.delivery != null ? [`delivery ${r.health.delivery.toFixed(0)}% (20-day average ${r.health.delivery_avg?.toFixed(0) ?? '–'}%)`] : []), ...r.flags].join(' · ')}>
+              <div class="hd-row" classList={{ active: marketOf(props.panel) === r.market, flagged: r.flags.length > 0 }} onClick={() => open(r.market)} data-tip={[`${r.holding.instrument}: ${r.holding.qty} at ₹${r.holding.avg.toFixed(2)}${r.health ? `, now ₹${r.health.close.toFixed(2)}` : ''}`, ...(r.health?.sector ? [`${r.health.sector}${r.health.industry ? ` · ${r.health.industry}` : ''}${r.health.themes?.length ? ` · ${r.health.themes.join(', ')}` : ''}`] : []), ...(r.health?.delivery != null ? [`delivery ${r.health.delivery.toFixed(0)}% (20-day average ${r.health.delivery_avg?.toFixed(0) ?? '–'}%)`] : []), ...r.flags].join(' · ')}>
                 <span class="sym">
                   <MarketLogo market={r.market} size={13} />
                   <span class="name">{symbolOf(r.market)}</span>

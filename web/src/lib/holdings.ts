@@ -35,6 +35,10 @@ export interface Health {
   /** The last day's delivered share of the volume, and its 20-day average, in percent (NSE). */
   delivery?: number | null;
   delivery_avg?: number | null;
+  /** Its industry, sector and themes (assets/sectors). */
+  industry?: string | null;
+  sector?: string | null;
+  themes?: string[];
 }
 
 export type StopRule = 'cost8' | 'sma50' | 'atr2';

@@ -23,6 +23,7 @@ export interface ScreenHit {
   vol_ratio: number;
   rs: number | null;
   note: string;
+  sector?: string;
 }
 
 export interface Screen {
@@ -83,8 +84,10 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
     for (const s of got()?.screens ?? []) out.set(s.group, [...(out.get(s.group) ?? []), s]);
     return [...out];
   });
+  const [sector, setSector] = createSignal('');
+  const sectorsHere = createMemo(() => [...new Set((screen()?.hits ?? []).map((h) => h.sector).filter((s): s is string => !!s))].sort());
   const hits = createMemo(() => {
-    const list = [...(screen()?.hits ?? [])];
+    const list = (screen()?.hits ?? []).filter((h) => !sector() || h.sector === sector());
     const key = sort();
     if (key !== 'screen') list.sort((a, b) => (b[key] ?? -1) - (a[key] ?? -1));
     return list;
@@ -125,6 +128,12 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
             )}
           </For>
         </select>
+        <Show when={sectorsHere().length}>
+          <select class="sc-pick sc-sector" value={sector()} onChange={(e) => setSector(e.currentTarget.value)} aria-label={tl('Sector')} data-tip="Only this sector’s stocks">
+            <option value="">{tl('All sectors')}</option>
+            <For each={sectorsHere()}>{(s) => <option value={s}>{s}</option>}</For>
+          </select>
+        </Show>
         <span class="spacer" />
         <Show when={asOf()}>
           <span class="sc-asof" data-tip="The trading day the screens ran on: after each evening's Bhavcopy">{asOf()}</span>
