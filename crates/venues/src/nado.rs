@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::catalog::{Product, decimals_of, num, product, unique};
-use crate::{Venue, VenueError, shape};
+use crate::catalog::{decimals_of, num, product, unique, Product};
+use crate::{shape, Venue, VenueError};
 
 pub const ARCHIVE: &str = "https://api.prod.nado.xyz/archive/v2";
 
@@ -24,10 +24,7 @@ pub fn tickers_url() -> String {
 /// bridged USDT.
 pub fn parse_perps(symbols: &str, tickers: Option<&str>) -> Result<Vec<Product>, VenueError> {
     let stats: HashMap<u64, Value> = match tickers.map(serde_json::from_str::<Value>) {
-        Some(Ok(Value::Object(rows))) => rows
-            .into_iter()
-            .filter_map(|(_, r)| Some((r["product_id"].as_u64()?, r)))
-            .collect(),
+        Some(Ok(Value::Object(rows))) => rows.into_iter().filter_map(|(_, r)| Some((r["product_id"].as_u64()?, r))).collect(),
         _ => HashMap::new(),
     };
     let v: Value = serde_json::from_str(symbols)?;
@@ -38,20 +35,9 @@ pub fn parse_perps(symbols: &str, tickers: Option<&str>) -> Result<Vec<Product>,
         .filter_map(|s| {
             let id = s["product_id"].as_u64()?;
             let base = s["symbol"].as_str()?.strip_suffix("-PERP")?;
-            let tick = num(s.get("price_increment_x18"))
-                .map(|t| t / 1e18)
-                .and_then(decimals_of);
+            let tick = num(s.get("price_increment_x18")).map(|t| t / 1e18).and_then(decimals_of);
             let t = stats.get(&id);
-            product(
-                Venue::NadoPerp,
-                base,
-                "USDT",
-                &id.to_string(),
-                tick,
-                t.and_then(|t| num(t.get("quote_volume"))),
-                t.and_then(|t| num(t.get("last_price"))),
-                t.and_then(|t| num(t.get("price_change_percent_24h"))),
-            )
+            product(Venue::NadoPerp, base, "USDT", &id.to_string(), tick, t.and_then(|t| num(t.get("quote_volume"))), t.and_then(|t| num(t.get("last_price"))), t.and_then(|t| num(t.get("price_change_percent_24h"))))
         })
         .collect();
     products.sort_by(|a, b| a.native.cmp(&b.native));
@@ -81,19 +67,11 @@ mod trades {
 
     use serde_json::Value;
 
-    use super::{SOCKET, millis, x18};
+    use super::{millis, x18, SOCKET};
+    use crate::feed::{no_reply, Print, TradeFeed};
     use crate::Venue;
-    use crate::feed::{Print, TradeFeed, no_reply};
 
-    pub const TRADES: TradeFeed = TradeFeed {
-        urls,
-        subscribe,
-        ping,
-        reply: no_reply,
-        gzipped: false,
-        most_symbols: usize::MAX,
-        read,
-    };
+    pub const TRADES: TradeFeed = TradeFeed { urls, subscribe, ping, reply: no_reply, gzipped: false, most_symbols: usize::MAX, read };
 
     fn urls(_: Venue) -> &'static [&'static str] {
         &[SOCKET]
@@ -109,33 +87,17 @@ mod trades {
     }
 
     /// Product numbers as names, so a trade can name its market as the others do.
-    static NAMES: LazyLock<Vec<String>> =
-        LazyLock::new(|| (0..4096).map(|n: u32| n.to_string()).collect());
+    static NAMES: LazyLock<Vec<String>> = LazyLock::new(|| (0..4096).map(|n: u32| n.to_string()).collect());
 
     /// `is_taker_buyer` says the side; the taker's size is the trade's.
     fn read<'a>(_: Venue, frame: &'a Value, into: &mut Vec<Print<'a>>) {
         if frame["type"] != "trade" {
             return;
         }
-        let Some(symbol) = frame["product_id"]
-            .as_u64()
-            .and_then(|id| NAMES.get(usize::try_from(id).ok()?))
-        else {
-            return;
-        };
-        let (Some(price), Some(qty)) =
-            (x18(&frame["price"]), x18(&frame["taker_qty"]).map(f64::abs))
-        else {
-            return;
-        };
+        let Some(symbol) = frame["product_id"].as_u64().and_then(|id| NAMES.get(usize::try_from(id).ok()?)) else { return };
+        let (Some(price), Some(qty)) = (x18(&frame["price"]), x18(&frame["taker_qty"]).map(f64::abs)) else { return };
         if price > 0.0 && qty > 0.0 {
-            into.push(Print {
-                symbol: symbol.as_str(),
-                price,
-                qty,
-                buy: frame["is_taker_buyer"] == true,
-                at: millis(&frame["timestamp"]).unwrap_or_default(),
-            });
+            into.push(Print { symbol: symbol.as_str(), price, qty, buy: frame["is_taker_buyer"] == true, at: millis(&frame["timestamp"]).unwrap_or_default() });
         }
     }
 }
@@ -149,23 +111,17 @@ pub use liquidations::LIQUIDATIONS;
 mod liquidations {
     use serde_json::Value;
 
-    use super::{SOCKET, millis, x18};
-    use crate::feed::{Hit, LiquidationFeed, Lookup, Prepare, hit, secs, value};
+    use super::{millis, x18, SOCKET};
+    use crate::feed::{hit, secs, value, Hit, LiquidationFeed, Lookup, Prepare};
 
     pub const LIQUIDATIONS: LiquidationFeed = LiquidationFeed {
         ping: Some((|| r#"{"method":"ping","id":0}"#.into(), secs(30))),
-        prepare: Some(Prepare {
-            url: "https://api.prod.nado.xyz/archive/v2/symbols",
-            read: |v, lookup| lookup.markets = markets(v),
-        }),
+        prepare: Some(Prepare { url: "https://api.prod.nado.xyz/archive/v2/symbols", read: |v, lookup| lookup.markets = markets(v) }),
         ..LiquidationFeed::new("nado-perp", SOCKET, subscribe, parse)
     };
 
     fn subscribe(_: &[String], _: &Lookup) -> Vec<String> {
-        vec![
-            r#"{"method":"subscribe","stream":{"type":"liquidation","product_id":null},"id":1}"#
-                .into(),
-        ]
+        vec![r#"{"method":"subscribe","stream":{"type":"liquidation","product_id":null},"id":1}"#.into()]
     }
 
     /// A positive amount was a long closed out.
@@ -182,14 +138,7 @@ mod liquidations {
             .filter_map(|id| {
                 let id = id.as_u64()? as u32;
                 let coin = lookup.markets.iter().find(|(_, m)| **m == id)?.0.clone();
-                hit(
-                    "nado-perp",
-                    coin,
-                    millis(&v["timestamp"]),
-                    x18(&v["price"]),
-                    Some(amount.abs()),
-                    amount > 0.0,
-                )
+                hit("nado-perp", coin, millis(&v["timestamp"]), x18(&v["price"]), Some(amount.abs()), amount > 0.0)
             })
             .collect()
     }
@@ -200,12 +149,7 @@ mod liquidations {
             .into_iter()
             .flatten()
             .filter(|(_, s)| s["type"] == "perp")
-            .filter_map(|(_, s)| {
-                Some((
-                    s["symbol"].as_str()?.strip_suffix("-PERP")?.to_string(),
-                    s["product_id"].as_u64()? as u32,
-                ))
-            })
+            .filter_map(|(_, s)| Some((s["symbol"].as_str()?.strip_suffix("-PERP")?.to_string(), s["product_id"].as_u64()? as u32)))
             .collect()
     }
 }
@@ -223,14 +167,8 @@ mod tests {
             "OLD-PERP":{"type":"perp","product_id":9,"symbol":"OLD-PERP","price_increment_x18":"1","trading_status":"not_tradable"}}"#;
         let tickers = r#"{"BTC-PERP_USDT0":{"product_id":2,"ticker_id":"BTC-PERP_USDT0","base_currency":"BTC-PERP","quote_currency":"USDT0","last_price":47443.0,"base_volume":3707.86245,"quote_volume":175475647.09254923,"price_change_percent_24h":-0.3978505572532146}}"#;
         let p = parse_perps(symbols, Some(tickers)).unwrap();
-        assert_eq!(
-            p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(),
-            ["nado-perp:BTCUSDT"]
-        );
-        assert_eq!(
-            (p[0].native.as_deref(), p[0].price_decimals, p[0].last_price),
-            (Some("2"), Some(0), Some(47443.0))
-        );
+        assert_eq!(p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(), ["nado-perp:BTCUSDT"]);
+        assert_eq!((p[0].native.as_deref(), p[0].price_decimals, p[0].last_price), (Some("2"), Some(0), Some(47443.0)));
     }
 
     // Captured 2026-12-09 from its socket.
@@ -241,41 +179,20 @@ mod tests {
         (TRADES.read)(Venue::NadoPerp, &frame, &mut prints);
         assert_eq!(prints.len(), 1);
         let p = prints[0];
-        assert_eq!(
-            (p.symbol, p.price, p.buy, p.at),
-            ("2", 47620.0, true, 1796757731852)
-        );
+        assert_eq!((p.symbol, p.price, p.buy, p.at), ("2", 47620.0, true, 1796757731852));
         assert!((p.qty - 0.0021).abs() < 1e-12);
-        assert_eq!(
-            (TRADES.subscribe)(Venue::NadoPerp, &["2".into()]),
-            [r#"{"method":"subscribe","stream":{"type":"trade","product_id":2},"id":2}"#]
-        );
-        assert!(
-            (TRADES.urls)(Venue::NadoPerp)[0].starts_with(crate::feed::DEFLATE),
-            "it opens compressed only"
-        );
+        assert_eq!((TRADES.subscribe)(Venue::NadoPerp, &["2".into()]), [r#"{"method":"subscribe","stream":{"type":"trade","product_id":2},"id":2}"#]);
+        assert!((TRADES.urls)(Venue::NadoPerp)[0].starts_with(crate::feed::DEFLATE), "it opens compressed only");
     }
 
     #[test]
     fn a_liquidation_is_named_by_coin() {
         let lookup = Lookup { markets: liquidations::markets(&serde_json::from_str(r#"{"BTC-PERP":{"type":"perp","product_id":2,"symbol":"BTC-PERP"},"USDT0":{"type":"spot","product_id":0,"symbol":"USDT0"}}"#).unwrap()), ..Lookup::default() };
-        let hits = (LIQUIDATIONS.parse)(
-            r#"{"type":"liquidation","timestamp":"1796757731852082957","product_ids":[2],"price":"47000000000000000000000","amount":"-500000000000000000"}"#,
-            &lookup,
-        );
-        assert_eq!(
-            hits,
-            [Hit {
-                venue: "nado-perp",
-                symbol: "BTC".into(),
-                time: 1796757731852,
-                price: 47000.0,
-                qty: 0.5,
-                long: false
-            }]
-        );
+        let hits = (LIQUIDATIONS.parse)(r#"{"type":"liquidation","timestamp":"1796757731852082957","product_ids":[2],"price":"47000000000000000000000","amount":"-500000000000000000"}"#, &lookup);
+        assert_eq!(hits, [Hit { venue: "nado-perp", symbol: "BTC".into(), time: 1796757731852, price: 47000.0, qty: 0.5, long: false }]);
     }
 }
+
 
 // ---------------------------------------------------------------- candles
 
@@ -292,11 +209,7 @@ pub fn candles_body(id: &str, interval: tradoor_core::Interval, to: i64) -> Opti
         return None;
     }
     let id: u64 = id.parse().ok()?;
-    Some(format!(
-        r#"{{"candlesticks":{{"product_id":{id},"granularity":{},"max_time":{},"limit":{MAX_CANDLES}}}}}"#,
-        interval.ms()? / 1000,
-        to.div_euclid(1000)
-    ))
+    Some(format!(r#"{{"candlesticks":{{"product_id":{id},"granularity":{},"max_time":{},"limit":{MAX_CANDLES}}}}}"#, interval.ms()? / 1000, to.div_euclid(1000)))
 }
 
 /// An `_x18` integer as decimal text: the number times 10^18.
@@ -309,36 +222,18 @@ fn x18_text(v: &Value) -> Option<String> {
     let padded = format!("{digits:0>19}");
     let (whole, frac) = padded.split_at(padded.len() - 18);
     let whole = whole.trim_start_matches('0');
-    let text = format!(
-        "{}{}.{frac}",
-        if negative { "-" } else { "" },
-        if whole.is_empty() { "0" } else { whole }
-    );
+    let text = format!("{}{}.{frac}", if negative { "-" } else { "" }, if whole.is_empty() { "0" } else { whole });
     crate::kline::rounded(&text)
 }
 
 /// `{candlesticks: [{timestamp s, open_x18, high_x18, low_x18, close_x18, volume}]}`, volume x18 coins.
 pub fn parse_klines(body: &str) -> Result<Vec<crate::OwnedKline>, VenueError> {
-    use crate::kline::{OwnedKline, int, read_rows, refused};
+    use crate::kline::{int, read_rows, refused, OwnedKline};
     let v: Value = serde_json::from_str(body)?;
     let Some(rows) = v["candlesticks"].as_array() else {
-        return Err(refused(
-            v["error"]
-                .as_str()
-                .unwrap_or("Nado refused the candle request"),
-        ));
+        return Err(refused(v["error"].as_str().unwrap_or("Nado refused the candle request")));
     };
     read_rows(Some(rows), "nado candles", |k| {
-        Some(OwnedKline {
-            open_time: int(&k["timestamp"])? * 1000,
-            open: x18_text(&k["open_x18"])?,
-            high: x18_text(&k["high_x18"])?,
-            low: x18_text(&k["low_x18"])?,
-            close: x18_text(&k["close_x18"])?,
-            volume: x18_text(&k["volume"])?,
-            quote_volume: None,
-            taker_buy_volume: None,
-            trades: None,
-        })
+        Some(OwnedKline { open_time: int(&k["timestamp"])? * 1000, open: x18_text(&k["open_x18"])?, high: x18_text(&k["high_x18"])?, low: x18_text(&k["low_x18"])?, close: x18_text(&k["close_x18"])?, volume: x18_text(&k["volume"])?, quote_volume: None, taker_buy_volume: None, trades: None })
     })
 }

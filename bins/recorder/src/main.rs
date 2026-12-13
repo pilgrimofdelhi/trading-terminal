@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::Parser;
 use tradoor_ingest::{Config, Ingest};
-use tradoor_store::{DataDir, Db, now_ms};
+use tradoor_store::{now_ms, DataDir, Db};
 use tradoor_venues::binance;
 
 #[derive(Parser)]
@@ -39,18 +39,9 @@ async fn main() -> anyhow::Result<()> {
     // This process's share of every exchange's allowance: see tradoor_limits.
     tradoor_limits::init(tradoor_limits::Role::Recorder);
     let args = Args::parse();
-    let mut db = Db::connect(&args.database_url)
-        .await
-        .context("connecting to Postgres")?;
+    let mut db = Db::connect(&args.database_url).await.context("connecting to Postgres")?;
     db.migrate().await?;
-    let ingest = Ingest::new(
-        DataDir::new(&args.data_dir),
-        Config {
-            binance_spot_rest: args.binance_spot_rest.clone(),
-            catalog: args.catalog.clone(),
-            ..Config::default()
-        },
-    )?;
+    let ingest = Ingest::new(DataDir::new(&args.data_dir), Config { binance_spot_rest: args.binance_spot_rest.clone(), catalog: args.catalog.clone(), ..Config::default() })?;
 
     // Docker stops the container with SIGTERM and kills it ten seconds later, so
     // stop at once, mid-pass too: files are written under a temporary name and
@@ -59,29 +50,13 @@ async fn main() -> anyhow::Result<()> {
         loop {
             for tracked in db.tracked_markets().await? {
                 let id = db.start_run("recorder", Some(&tracked.market)).await?;
-                let result = ingest
-                    .sync_market(
-                        &tracked.market,
-                        tracked.history_from,
-                        now_ms(),
-                        Some(&mut db),
-                    )
-                    .await;
-                let stats = result
-                    .as_ref()
-                    .map(|s| serde_json::to_value(s).unwrap_or_default())
-                    .unwrap_or_default();
+                let result = ingest.sync_market(&tracked.market, tracked.history_from, now_ms(), Some(&mut db)).await;
+                let stats = result.as_ref().map(|s| serde_json::to_value(s).unwrap_or_default()).unwrap_or_default();
                 // One market failing — an exchange down, a delisting — must not stop the rest.
                 if let Err(e) = &result {
                     tracing::error!(market = %tracked.market, error = %e, "sync failed");
                 }
-                db.finish_run(
-                    id,
-                    result.is_ok(),
-                    stats,
-                    result.err().map(|e| e.to_string()),
-                )
-                .await?;
+                db.finish_run(id, result.is_ok(), stats, result.err().map(|e| e.to_string())).await?;
             }
             if args.once {
                 return Ok(());
@@ -102,8 +77,7 @@ async fn main() -> anyhow::Result<()> {
 async fn shutdown() {
     #[cfg(unix)]
     {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("SIGTERM handler");
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
             _ = term.recv() => {}

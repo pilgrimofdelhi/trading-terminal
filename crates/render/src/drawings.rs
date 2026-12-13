@@ -1,10 +1,10 @@
 //! Drawing tools: what each kind is, how it is styled, and how it is painted.
 
-use tradoor_core::ChartTimeframe;
+use tradoor_core::num::Within;
 use tradoor_core::format::fixed;
 use tradoor_core::format::{format_billions, format_compact, format_price};
-use tradoor_core::num::Within;
 use tradoor_core::studies::Group;
+use tradoor_core::ChartTimeframe;
 
 use crate::color::Color;
 use crate::geometry::{distance_to_drawing, distance_to_segment};
@@ -266,35 +266,8 @@ impl DrawingKind {
     /// Anchors the kind takes — the minimum for a path or brush.
     pub fn arity(self) -> usize {
         match self {
-            Self::Horizontal
-            | Self::Vertical
-            | Self::Cross
-            | Self::Ray
-            | Self::Text
-            | Self::Circle
-            | Self::MarkUp
-            | Self::MarkDown
-            | Self::PriceLabel
-            | Self::Flag
-            | Self::Pin
-            | Self::Signpost
-            | Self::Comment
-            | Self::AnchoredVwap
-            | Self::AnchoredProfile => 1,
-            Self::Long
-            | Self::Short
-            | Self::Channel
-            | Self::Triangle
-            | Self::RotRect
-            | Self::Arc
-            | Self::Curve
-            | Self::Flat
-            | Self::Disjoint
-            | Self::Pitchfork
-            | Self::Schiff
-            | Self::ModSchiff
-            | Self::FibExt
-            | Self::BarsPattern => 3,
+            Self::Horizontal | Self::Vertical | Self::Cross | Self::Ray | Self::Text | Self::Circle | Self::MarkUp | Self::MarkDown | Self::PriceLabel | Self::Flag | Self::Pin | Self::Signpost | Self::Comment | Self::AnchoredVwap | Self::AnchoredProfile => 1,
+            Self::Long | Self::Short | Self::Channel | Self::Triangle | Self::RotRect | Self::Arc | Self::Curve | Self::Flat | Self::Disjoint | Self::Pitchfork | Self::Schiff | Self::ModSchiff | Self::FibExt | Self::BarsPattern => 3,
             Self::DCurve => 4,
             k if k.is_pattern() => k.turn_labels().len(),
             _ => 2,
@@ -303,26 +276,11 @@ impl DrawingKind {
 
     /// A chart pattern or an Elliott wave: turns joined in order, each named.
     pub fn is_pattern(self) -> bool {
-        matches!(
-            self,
-            Self::Xabcd
-                | Self::Cypher
-                | Self::HeadShoulders
-                | Self::Abcd
-                | Self::TrianglePattern
-                | Self::ThreeDrives
-        ) || self.is_wave()
+        matches!(self, Self::Xabcd | Self::Cypher | Self::HeadShoulders | Self::Abcd | Self::TrianglePattern | Self::ThreeDrives) || self.is_wave()
     }
 
     pub fn is_wave(self) -> bool {
-        matches!(
-            self,
-            Self::Elliott5
-                | Self::Elliott3
-                | Self::ElliottTri
-                | Self::ElliottWxy
-                | Self::ElliottWxyxz
-        )
+        matches!(self, Self::Elliott5 | Self::Elliott3 | Self::ElliottTri | Self::ElliottWxy | Self::ElliottWxyxz)
     }
 
     /// A pattern's name for each of its turns, one a click; blank for those not named.
@@ -427,17 +385,11 @@ impl Level {
         s.split('|')
             .filter_map(|item| {
                 let mut parts = item.split(',');
-                let value = tradoor_core::format::parse_number(parts.next()?.trim())
-                    .filter(|v| v.is_finite())?;
+                let value = tradoor_core::format::parse_number(parts.next()?.trim()).filter(|v| v.is_finite())?;
                 let on = parts.next().is_none_or(|p| p.trim() != "0");
                 let color = parts.next().and_then(Color::parse);
                 let dash = parts.next().map_or(Dash::Solid, |d| Dash::parse(d.trim()));
-                Some(Level {
-                    value,
-                    on,
-                    color,
-                    dash,
-                })
+                Some(Level { value, on, color, dash })
             })
             .collect()
     }
@@ -469,21 +421,7 @@ pub struct FibStyle {
 
 impl Default for FibStyle {
     fn default() -> Self {
-        Self {
-            trend: true,
-            trend_width: 1.0,
-            trend_dash: Dash::Dashed,
-            reverse: false,
-            prices: true,
-            ratios: true,
-            percent: false,
-            label_h: 0,
-            label_v: 0,
-            text: true,
-            text_h: 1,
-            text_v: 1,
-            log: false,
-        }
+        Self { trend: true, trend_width: 1.0, trend_dash: Dash::Dashed, reverse: false, prices: true, ratios: true, percent: false, label_h: 0, label_v: 0, text: true, text_h: 1, text_v: 1, log: false }
     }
 }
 
@@ -511,26 +449,12 @@ impl LineSpec {
         let mut parts = s.split(',').map(str::trim);
         let on = parts.next().is_none_or(|p| p != "0");
         let color = parts.next().and_then(Color::parse);
-        let width = parts
-            .next()
-            .and_then(tradoor_core::format::parse_number)
-            .filter(|w| *w > 0.0)
-            .map_or(1.0, |w| w.min(8.0) as f32);
-        Self {
-            on,
-            color,
-            width,
-            dash: parts.next().map_or(Dash::Solid, Dash::parse),
-        }
+        let width = parts.next().and_then(tradoor_core::format::parse_number).filter(|w| *w > 0.0).map_or(1.0, |w| w.min(8.0) as f32);
+        Self { on, color, width, dash: parts.next().map_or(Dash::Solid, Dash::parse) }
     }
 
     const fn off() -> Self {
-        Self {
-            on: false,
-            color: None,
-            width: 1.0,
-            dash: Dash::Solid,
-        }
+        Self { on: false, color: None, width: 1.0, dash: Dash::Solid }
     }
 }
 
@@ -592,10 +516,7 @@ impl Default for ProfileStyle {
             down: None,
             va_up: None,
             va_down: None,
-            poc: LineSpec {
-                on: true,
-                ..LineSpec::off()
-            },
+            poc: LineSpec { on: true, ..LineSpec::off() },
             vah: LineSpec::off(),
             val: LineSpec::off(),
             dev_poc: LineSpec::off(),
@@ -742,11 +663,7 @@ impl DrawingStyle {
                         let kind = *f.next()?.as_bytes().first()?;
                         let price = tradoor_core::format::parse_number(f.next()?)?;
                         let percent = tradoor_core::format::parse_number(f.next()?)?;
-                        (matches!(kind, b't' | b'c' | b'a')
-                            && price.is_finite()
-                            && percent > 0.0
-                            && percent <= 1000.0)
-                            .then_some((kind, price, percent))
+                        (matches!(kind, b't' | b'c' | b'a') && price.is_finite() && percent > 0.0 && percent <= 1000.0).then_some((kind, price, percent))
                     })
                     .take(12)
                     .collect()
@@ -766,15 +683,11 @@ impl DrawingStyle {
                     _ => ProfileVolume::UpDown,
                 }
             }
-            "valueArea" => {
-                self.profile.value_area = num().map_or(70.0, |v| v.within(1.0, 100.0)) / 100.0
-            }
+            "valueArea" => self.profile.value_area = num().map_or(70.0, |v| v.within(1.0, 100.0)) / 100.0,
             "profileOn" => self.profile.bars = flag(),
             "values" => self.profile.values = flag(),
             "valuesColor" => self.profile.values_color = color(),
-            "profileWidth" => {
-                self.profile.width = num().map_or(30.0, |v| v.within(1.0, 100.0)) as f32 / 100.0
-            }
+            "profileWidth" => self.profile.width = num().map_or(30.0, |v| v.within(1.0, 100.0)) as f32 / 100.0,
             "placement" => self.profile.right = Some(value == "right"),
             "upColor" => self.profile.up = color(),
             "downColor" => self.profile.down = color(),
@@ -787,20 +700,7 @@ impl DrawingStyle {
             "devVa" => self.profile.dev_va = LineSpec::parse(value),
             "boxColor" => self.profile.box_color = color(),
             "scaleLabels" => self.profile.scale_labels = Some(flag()),
-            "pane" => {
-                self.pane = [
-                    Group::Pct,
-                    Group::Stoch,
-                    Group::Macd,
-                    Group::Atr,
-                    Group::Oi,
-                    Group::Delta,
-                    Group::Cvd,
-                    Group::Volume,
-                ]
-                .into_iter()
-                .find(|g| g.as_str() == value)
-            }
+            "pane" => self.pane = [Group::Pct, Group::Stoch, Group::Macd, Group::Atr, Group::Oi, Group::Delta, Group::Cvd, Group::Volume].into_iter().find(|g| g.as_str() == value),
             _ => {}
         }
     }
@@ -812,12 +712,7 @@ impl DrawingStyle {
         // The usual defaults: a channel's quarter lines hidden and its middle
         // dashed; a fib's levels each in their own colour.
         let blue = Some(Color::hex(0x2962ff));
-        let lvl = |value: f64, on: bool, color: Option<Color>, dash: Dash| Level {
-            value,
-            on,
-            color,
-            dash,
-        };
+        let lvl = |value: f64, on: bool, color: Option<Color>, dash: Dash| Level { value, on, color, dash };
         match kind {
             DrawingKind::Channel => vec![
                 lvl(-0.25, false, blue, Dash::Solid),
@@ -828,17 +723,7 @@ impl DrawingStyle {
                 lvl(1.0, true, None, Dash::Solid),
                 lvl(1.25, false, blue, Dash::Solid),
             ],
-            _ => FIB_DEFAULTS
-                .iter()
-                .map(|&(v, c)| {
-                    lvl(
-                        f64::from(v) / 1000.0,
-                        c >> 24 == 1,
-                        Some(Color::hex(c & 0xff_ffff)),
-                        Dash::Solid,
-                    )
-                })
-                .collect(),
+            _ => FIB_DEFAULTS.iter().map(|&(v, c)| lvl(f64::from(v) / 1000.0, c >> 24 == 1, Some(Color::hex(c & 0xff_ffff)), Dash::Solid)).collect(),
         }
     }
 
@@ -848,27 +733,11 @@ impl DrawingStyle {
         if let Some(bands) = &self.bands {
             return bands.clone();
         }
-        [
-            (1.0, true, 0x4caf50),
-            (2.0, false, 0x808000),
-            (3.0, false, 0x00897b),
-        ]
-        .into_iter()
-        .map(|(value, on, c)| Level {
-            value,
-            on,
-            color: Some(Color::hex(c)),
-            dash: Dash::Solid,
-        })
-        .collect()
+        [(1.0, true, 0x4caf50), (2.0, false, 0x808000), (3.0, false, 0x00897b)].into_iter().map(|(value, on, c)| Level { value, on, color: Some(Color::hex(c)), dash: Dash::Solid }).collect()
     }
 
     fn extends(&self, kind: DrawingKind) -> (bool, bool) {
-        (
-            self.extend_left.unwrap_or(false),
-            self.extend_right
-                .unwrap_or(matches!(kind, DrawingKind::Fib | DrawingKind::FibExt)),
-        )
+        (self.extend_left.unwrap_or(false), self.extend_right.unwrap_or(matches!(kind, DrawingKind::Fib | DrawingKind::FibExt)))
     }
 }
 
@@ -887,14 +756,7 @@ pub struct DrawingShape {
 
 impl DrawingShape {
     pub fn new(id: Option<i64>, kind: DrawingKind, points: Vec<Anchor>) -> Self {
-        Self {
-            id,
-            kind,
-            points,
-            label: None,
-            style: DrawingStyle::default(),
-            timeframe: None,
-        }
+        Self { id, kind, points, label: None, style: DrawingStyle::default(), timeframe: None }
     }
 }
 
@@ -987,15 +849,9 @@ impl Placed<'_> {
     /// and its price. An extension lays its first move off from its third point.
     fn fib_levels(&self) -> Vec<(Level, f32, f64)> {
         let style = &self.shape.style;
-        let (Some(&a), Some(&b)) = (self.points.first(), self.points.get(1)) else {
-            return Vec::new();
-        };
+        let (Some(&a), Some(&b)) = (self.points.first(), self.points.get(1)) else { return Vec::new() };
         let ext = self.shape.kind == DrawingKind::FibExt;
-        let o = if ext {
-            self.points.get(2).copied().unwrap_or(a)
-        } else {
-            a
-        };
+        let o = if ext { self.points.get(2).copied().unwrap_or(a) } else { a };
         let (p0, p1) = (self.price(0), self.price(1));
         let op = if ext { self.price(2) } else { p0 };
         // Reversed: a retracement from its second end, an extension laid off the other way.
@@ -1006,24 +862,12 @@ impl Placed<'_> {
         };
         let priced = from_p.is_finite() && start.is_finite() && end.is_finite();
         let log = style.fib.log && priced && from_p > 0.0 && start > 0.0 && end > 0.0;
-        let mut on: Vec<Level> = style
-            .levels_for(self.shape.kind)
-            .into_iter()
-            .filter(|l| l.on)
-            .collect();
+        let mut on: Vec<Level> = style.levels_for(self.shape.kind).into_iter().filter(|l| l.on).collect();
         tradoor_core::sort::insertion_sort_by(&mut on, |p, q| p.value < q.value);
         on.into_iter()
             .map(|l| {
-                let price = if log {
-                    from_p * ((end / start).ln() * l.value).exp()
-                } else {
-                    from_p + (end - start) * l.value
-                };
-                let y = if priced {
-                    self.y(price)
-                } else {
-                    from_y + rise_y * l.value as f32
-                };
+                let price = if log { from_p * ((end / start).ln() * l.value).exp() } else { from_p + (end - start) * l.value };
+                let y = if priced { self.y(price) } else { from_y + rise_y * l.value as f32 };
                 (l, y, price)
             })
             .collect()
@@ -1039,27 +883,15 @@ impl Placed<'_> {
     /// Offset on screen, not in price, so the lines stay parallel as drawn on a
     /// log scale too.
     fn channel_line(&self, f: f64) -> Option<((f32, f32), (f32, f32))> {
-        let (a, b, c) = (
-            self.points.first()?,
-            self.points.get(1)?,
-            self.points.get(2)?,
-        );
-        let t = if (b.0 - a.0).abs() > f32::EPSILON {
-            (c.0 - a.0) / (b.0 - a.0)
-        } else {
-            0.0
-        };
+        let (a, b, c) = (self.points.first()?, self.points.get(1)?, self.points.get(2)?);
+        let t = if (b.0 - a.0).abs() > f32::EPSILON { (c.0 - a.0) / (b.0 - a.0) } else { 0.0 };
         let offset = (c.1 - (a.1 + (b.1 - a.1) * t)) * f as f32;
         Some(((a.0, a.1 + offset), (b.0, b.1 + offset)))
     }
 
     /// A position box: left and right edges, and the entry, stop and target rows.
     fn position_box(&self) -> Option<(f32, f32, f32, f32, f32)> {
-        let (a, b, c) = (
-            self.points.first()?,
-            self.points.get(1)?,
-            self.points.get(2)?,
-        );
+        let (a, b, c) = (self.points.first()?, self.points.get(1)?, self.points.get(2)?);
         let left = a.0.min(b.0).min(c.0);
         let right = a.0.max(b.0).max(c.0).max(left + MIN_POSITION_WIDTH);
         Some((left, right, a.1, b.1, c.1))
@@ -1075,9 +907,7 @@ pub fn handles(d: &Placed<'_>) -> Vec<(f32, f32)> {
     match d.shape.kind {
         DrawingKind::Brush => Vec::new(),
         DrawingKind::Long | DrawingKind::Short => match d.position_box() {
-            Some((left, right, entry, stop, target)) => {
-                vec![(left, entry), (left, stop), (left, target), (right, entry)]
-            }
+            Some((left, right, entry, stop, target)) => vec![(left, entry), (left, stop), (left, target), (right, entry)],
             None => d.points.clone(),
         },
         DrawingKind::Channel => match d.channel_line(1.0) {
@@ -1090,16 +920,7 @@ pub fn handles(d: &Placed<'_>) -> Vec<(f32, f32)> {
         DrawingKind::Rect if d.points.len() >= 2 => {
             let (a, b) = (d.points[0], d.points[1]);
             let (mx, my) = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-            vec![
-                a,
-                b,
-                (a.0, b.1),
-                (b.0, a.1),
-                (a.0, my),
-                (b.0, my),
-                (mx, a.1),
-                (mx, b.1),
-            ]
+            vec![a, b, (a.0, b.1), (b.0, a.1), (a.0, my), (b.0, my), (mx, a.1), (mx, b.1)]
         }
         _ => d.points.clone(),
     }
@@ -1125,17 +946,13 @@ pub fn outline(kind: DrawingKind, p: &[(f32, f32)]) -> Option<(Vec<(f32, f32)>, 
         }
         pts
     };
-    let sample =
-        |f: &dyn Fn(f32) -> (f32, f32)| (0..=32).map(|i| f(i as f32 / 32.0)).collect::<Vec<_>>();
+    let sample = |f: &dyn Fn(f32) -> (f32, f32)| (0..=32).map(|i| f(i as f32 / 32.0)).collect::<Vec<_>>();
     Some(match kind {
         DrawingKind::Disk => {
             let r = (b.0 - a.0).hypot(b.1 - a.1);
             (round(a, r, r), true)
         }
-        DrawingKind::Ellipse => (
-            round(mid(a, b), (b.0 - a.0).abs() / 2.0, (b.1 - a.1).abs() / 2.0),
-            true,
-        ),
+        DrawingKind::Ellipse => (round(mid(a, b), (b.0 - a.0).abs() / 2.0, (b.1 - a.1).abs() / 2.0), true),
         DrawingKind::Triangle => (vec![a, b, *p.get(2)?], true),
         DrawingKind::RotRect => {
             let c = *p.get(2)?;
@@ -1145,39 +962,21 @@ pub fn outline(kind: DrawingKind, p: &[(f32, f32)]) -> Option<(Vec<(f32, f32)>, 
             }
             let n = (-(b.1 - a.1) / len, (b.0 - a.0) / len);
             let h = (c.0 - a.0) * n.0 + (c.1 - a.1) * n.1;
-            (
-                vec![
-                    a,
-                    b,
-                    (b.0 + n.0 * h, b.1 + n.1 * h),
-                    (a.0 + n.0 * h, a.1 + n.1 * h),
-                ],
-                true,
-            )
+            (vec![a, b, (b.0 + n.0 * h, b.1 + n.1 * h), (a.0 + n.0 * h, a.1 + n.1 * h)], true)
         }
         DrawingKind::Arc | DrawingKind::Curve | DrawingKind::DCurve => {
             let c = *p.get(2)?;
             // An arc passes through its third point halfway; a curve only leans towards it.
-            let k = if kind == DrawingKind::Arc {
-                (2.0 * c.0 - (a.0 + b.0) / 2.0, 2.0 * c.1 - (a.1 + b.1) / 2.0)
-            } else {
-                c
-            };
+            let k = if kind == DrawingKind::Arc { (2.0 * c.0 - (a.0 + b.0) / 2.0, 2.0 * c.1 - (a.1 + b.1) / 2.0) } else { c };
             let pts = match p.get(3) {
                 Some(&k2) if kind == DrawingKind::DCurve => sample(&|t| {
                     let u = 1.0 - t;
                     let (w0, w1, w2, w3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-                    (
-                        w0 * a.0 + w1 * k.0 + w2 * k2.0 + w3 * b.0,
-                        w0 * a.1 + w1 * k.1 + w2 * k2.1 + w3 * b.1,
-                    )
+                    (w0 * a.0 + w1 * k.0 + w2 * k2.0 + w3 * b.0, w0 * a.1 + w1 * k.1 + w2 * k2.1 + w3 * b.1)
                 }),
                 _ => sample(&|t| {
                     let u = 1.0 - t;
-                    (
-                        u * u * a.0 + 2.0 * u * t * k.0 + t * t * b.0,
-                        u * u * a.1 + 2.0 * u * t * k.1 + t * t * b.1,
-                    )
+                    (u * u * a.0 + 2.0 * u * t * k.0 + t * t * b.0, u * u * a.1 + 2.0 * u * t * k.1 + t * t * b.1)
                 }),
             };
             (pts, false)
@@ -1196,28 +995,18 @@ pub fn figure(d: &Placed<'_>) -> Option<Figure> {
     let kind = d.shape.kind;
     if kind == DrawingKind::Regression {
         let f = d.fit?;
-        return Some((
-            vec![(f[0], f[1]), (f[2], f[3]), (f[4], f[5])],
-            Some([f[2], f[3], f[5], f[4]]),
-        ));
+        return Some((vec![(f[0], f[1]), (f[2], f[3]), (f[4], f[5])], Some([f[2], f[3], f[5], f[4]])));
     }
     // Out from `a` through `to`, as far as the plot's edge the way it runs.
     let ray = |to: (f32, f32)| {
         let (dx, dy) = (to.0 - a.0, to.1 - a.1);
         let edge = if dx >= 0.0 { d.plot.right() } else { d.plot.x };
-        let t = if dx.abs() > 0.5 {
-            ((edge - a.0) / dx).max(1.0)
-        } else {
-            1.0
-        };
+        let t = if dx.abs() > 0.5 { ((edge - a.0) / dx).max(1.0) } else { 1.0 };
         (a, (a.0 + dx * t, a.1 + dy * t))
     };
     match kind {
         DrawingKind::FibFan => {
-            let mut lines: Vec<_> = FAN_RATIOS
-                .iter()
-                .map(|r| ray((b.0, a.1 + (b.1 - a.1) * r)))
-                .collect();
+            let mut lines: Vec<_> = FAN_RATIOS.iter().map(|r| ray((b.0, a.1 + (b.1 - a.1) * r))).collect();
             lines.extend(FAN_RATIOS.iter().map(|r| ray((a.0 + (b.0 - a.0) * r, b.1))));
             lines.insert(0, ray(b));
             return Some((lines, None));
@@ -1245,10 +1034,7 @@ pub fn figure(d: &Placed<'_>) -> Option<Figure> {
     }
     let c = *p.get(2)?;
     Some(match kind {
-        DrawingKind::Flat => (
-            vec![(a, b), ((a.0, c.1), (b.0, c.1))],
-            Some([a, b, (b.0, c.1), (a.0, c.1)]),
-        ),
+        DrawingKind::Flat => (vec![(a, b), ((a.0, c.1), (b.0, c.1))], Some([a, b, (b.0, c.1), (a.0, c.1)])),
         DrawingKind::Disjoint => {
             let end = (c.0 + (b.0 - a.0), c.1 - (b.1 - a.1));
             (vec![(a, b), (c, end)], Some([a, b, end, c]))
@@ -1264,18 +1050,11 @@ pub fn figure(d: &Placed<'_>) -> Option<Figure> {
             let (dx, dy) = (m.0 - pivot.0, m.1 - pivot.1);
             // Out to the plot's right edge, or as far again as it came where it runs left.
             let reach = |from: (f32, f32)| {
-                let t = if dx > 0.5 {
-                    ((d.plot.right() - from.0) / dx).max(1.0)
-                } else {
-                    2.0
-                };
+                let t = if dx > 0.5 { ((d.plot.right() - from.0) / dx).max(1.0) } else { 2.0 };
                 (from.0 + dx * t, from.1 + dy * t)
             };
             let (eb, ec) = (reach(b), reach(c));
-            (
-                vec![(pivot, reach(pivot)), (b, eb), (c, ec), (b, c)],
-                Some([b, eb, ec, c]),
-            )
+            (vec![(pivot, reach(pivot)), (b, eb), (c, ec), (b, c)], Some([b, eb, ec, c]))
         }
     })
 }
@@ -1291,12 +1070,7 @@ type Guide = ((f32, f32), (f32, f32), Option<[usize; 4]>);
 /// A pattern's ratio guides, by its turns: from, to, then the ratio's `i`, `j`, `k`, `l`.
 fn ratio_guides(kind: DrawingKind) -> &'static [[u8; 6]] {
     match kind {
-        DrawingKind::Xabcd => &[
-            [0, 2, 1, 2, 0, 1],
-            [1, 3, 2, 3, 1, 2],
-            [2, 4, 3, 4, 2, 3],
-            [0, 4, 1, 4, 0, 1],
-        ],
+        DrawingKind::Xabcd => &[[0, 2, 1, 2, 0, 1], [1, 3, 2, 3, 1, 2], [2, 4, 3, 4, 2, 3], [0, 4, 1, 4, 0, 1]],
         DrawingKind::Cypher => &[[0, 2, 1, 2, 0, 1], [1, 3, 3, 0, 1, 0], [0, 4, 3, 4, 3, 0]],
         DrawingKind::Abcd => &[[0, 2, 1, 2, 0, 1], [1, 3, 2, 3, 1, 2]],
         DrawingKind::ThreeDrives => &[[1, 3, 3, 2, 1, 2], [3, 5, 5, 4, 3, 4]],
@@ -1324,16 +1098,8 @@ fn guides(kind: DrawingKind, p: &[(f32, f32)], plot: Rect) -> Vec<Guide> {
         // On to where the sides meet if they close ahead, but no further than the plot.
         let far = p.iter().map(|q| q.0).fold(f32::MIN, f32::max);
         let (s0, s1) = (slope(p[0], p[2]), slope(p[1], p[3]));
-        let meet = if (s0 - s1).abs() > 1e-6 {
-            ((p[1].1 - s1 * p[1].0) - (p[0].1 - s0 * p[0].0)) / (s0 - s1)
-        } else {
-            far
-        };
-        let x = if meet > far {
-            meet.min(plot.right())
-        } else {
-            far
-        };
+        let meet = if (s0 - s1).abs() > 1e-6 { ((p[1].1 - s1 * p[1].0) - (p[0].1 - s0 * p[0].0)) / (s0 - s1) } else { far };
+        let x = if meet > far { meet.min(plot.right()) } else { far };
         out.push((p[0], at(0, 2, x), None));
         out.push((p[1], at(1, 3, x), None));
     }
@@ -1341,11 +1107,7 @@ fn guides(kind: DrawingKind, p: &[(f32, f32)], plot: Rect) -> Vec<Guide> {
 }
 
 fn slope(a: (f32, f32), b: (f32, f32)) -> f32 {
-    if (b.0 - a.0).abs() < f32::EPSILON {
-        0.0
-    } else {
-        (b.1 - a.1) / (b.0 - a.0)
-    }
+    if (b.0 - a.0).abs() < f32::EPSILON { 0.0 } else { (b.1 - a.1) / (b.0 - a.0) }
 }
 
 /// The triangles a pattern fills, by its turns: a harmonic's two legs, a head and shoulders' head.
@@ -1369,16 +1131,7 @@ fn is_peak(p: &[(f32, f32)], i: usize) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_pattern(
-    frame: &mut Frame,
-    d: &Placed<'_>,
-    plot: Rect,
-    color: Color,
-    width: f32,
-    dash: Dash,
-    fill: Option<Color>,
-    font: f32,
-) {
+fn paint_pattern(frame: &mut Frame, d: &Placed<'_>, plot: Rect, color: Color, width: f32, dash: Dash, fill: Option<Color>, font: f32) {
     let kind = d.shape.kind;
     let p = &d.points;
     let style = &d.shape.style;
@@ -1399,17 +1152,7 @@ fn paint_pattern(
             let r = (price(i) - price(j)).abs() / (price(k) - price(l)).abs();
             if r.is_finite() {
                 let m = mid(a, b);
-                frame.text(
-                    m.0,
-                    m.1,
-                    fixed(r, 3),
-                    style.text_color.unwrap_or(ink),
-                    Align::Center,
-                    Baseline::Middle,
-                    font,
-                    Some(color),
-                    Some(plot),
-                );
+                frame.text(m.0, m.1, fixed(r, 3), style.text_color.unwrap_or(ink), Align::Center, Baseline::Middle, font, Some(color), Some(plot));
             }
         }
     }
@@ -1421,40 +1164,15 @@ fn paint_pattern(
         frame.polyline(p, width, color);
     }
     let wave = kind.is_wave();
-    for (i, name) in kind
-        .turn_labels()
-        .iter()
-        .enumerate()
-        .filter(|(i, n)| *i < p.len() && !n.is_empty())
-    {
+    for (i, name) in kind.turn_labels().iter().enumerate().filter(|(i, n)| *i < p.len() && !n.is_empty()) {
         let up = is_peak(p, i);
         let (x, y) = p[i];
         let y = y + if up { -6.0 } else { 6.0 };
         let baseline = if up { Baseline::Bottom } else { Baseline::Top };
         if wave {
-            frame.text(
-                x,
-                y,
-                *name,
-                style.text_color.unwrap_or(color),
-                Align::Center,
-                baseline,
-                font,
-                None,
-                Some(plot),
-            );
+            frame.text(x, y, *name, style.text_color.unwrap_or(color), Align::Center, baseline, font, None, Some(plot));
         } else {
-            frame.text(
-                x,
-                y,
-                *name,
-                style.text_color.unwrap_or(ink),
-                Align::Center,
-                baseline,
-                font,
-                Some(color),
-                Some(plot),
-            );
+            frame.text(x, y, *name, style.text_color.unwrap_or(ink), Align::Center, baseline, font, Some(color), Some(plot));
         }
     }
 }
@@ -1462,37 +1180,19 @@ fn paint_pattern(
 fn pattern_distance(d: &Placed<'_>, cursor: (f32, f32), plot: Rect) -> f32 {
     let p = &d.points;
     let kind = d.shape.kind;
-    let lines = p
-        .windows(2)
-        .map(|w| distance_to_segment(cursor, w[0], w[1]));
-    let guide = guides(kind, p, plot)
-        .into_iter()
-        .map(|(a, b, _)| distance_to_segment(cursor, a, b));
+    let lines = p.windows(2).map(|w| distance_to_segment(cursor, w[0], w[1]));
+    let guide = guides(kind, p, plot).into_iter().map(|(a, b, _)| distance_to_segment(cursor, a, b));
     let near = lines.chain(guide).fold(f32::INFINITY, f32::min);
-    let inside = d.shape.style.fill_on.unwrap_or(true)
-        && !kind.is_wave()
-        && pattern_fills(kind)
-            .iter()
-            .any(|t| t[2] < p.len() && inside_convex(&[p[t[0]], p[t[1]], p[t[2]]], cursor));
+    let inside = d.shape.style.fill_on.unwrap_or(true) && !kind.is_wave() && pattern_fills(kind).iter().any(|t| t[2] < p.len() && inside_convex(&[p[t[0]], p[t[1]], p[t[2]]], cursor));
     if inside { 0.0 } else { near }
 }
 
 /// The steps `n` for which `x0 + n·step` falls on the plot, from `min` on, at most `cap` of them.
-fn steps_on(
-    x0: f32,
-    step: f32,
-    plot: Rect,
-    min: Option<f32>,
-    cap: usize,
-) -> impl Iterator<Item = f32> {
+fn steps_on(x0: f32, step: f32, plot: Rect, min: Option<f32>, cap: usize) -> impl Iterator<Item = f32> {
     let (t0, t1) = ((plot.x - x0) / step, (plot.right() - x0) / step);
     let (lo, hi) = (t0.min(t1).ceil(), t0.max(t1).floor());
     let lo = min.map_or(lo, |m| lo.max(m));
-    let count = if step.abs() < 0.5 || !(hi >= lo) {
-        0
-    } else {
-        ((hi - lo) as usize + 1).min(cap)
-    };
+    let count = if step.abs() < 0.5 || !(hi >= lo) { 0 } else { ((hi - lo) as usize + 1).min(cap) };
     (0..count).map(move |i| lo + i as f32)
 }
 
@@ -1502,9 +1202,7 @@ fn cycle_xs(a: (f32, f32), b: (f32, f32), plot: Rect) -> Vec<f32> {
     if step.abs() < 2.0 {
         return vec![a.0, b.0];
     }
-    steps_on(a.0, step, plot, Some(0.0), 2000)
-        .map(|n| a.0 + n * step)
-        .collect()
+    steps_on(a.0, step, plot, Some(0.0), 2000).map(|n| a.0 + n * step).collect()
 }
 
 /// Time cycles' arcs on screen, end to end across the plot: each a span wide
@@ -1519,11 +1217,7 @@ fn time_arcs(a: (f32, f32), b: (f32, f32), plot: Rect) -> Vec<Vec<(f32, f32)>> {
     let rise = b.1 - a.1;
     let ry = if rise.abs() > 4.0 { rise } else { -rx };
     // Arcs whose middles lie within half a span of the plot.
-    let wide = Rect {
-        x: plot.x - span,
-        w: plot.w + 2.0 * span,
-        ..plot
-    };
+    let wide = Rect { x: plot.x - span, w: plot.w + 2.0 * span, ..plot };
     steps_on(a.0 + rx, span, wide, None, 1000)
         .map(|n| {
             let cx = a.0 + rx + n * span;
@@ -1565,28 +1259,18 @@ fn sine_points(a: (f32, f32), b: (f32, f32), plot: Rect) -> Vec<(f32, f32)> {
 }
 
 fn polyline_distance(pts: &[(f32, f32)], cursor: (f32, f32)) -> f32 {
-    pts.windows(2)
-        .map(|w| distance_to_segment(cursor, w[0], w[1]))
-        .fold(f32::INFINITY, f32::min)
+    pts.windows(2).map(|w| distance_to_segment(cursor, w[0], w[1])).fold(f32::INFINITY, f32::min)
 }
 
 /// A fib time zone's lines: the Fibonacci numbers of its first span on from
 /// its start, as far as the plot reaches.
 fn fib_times(x0: f32, span: f32, plot: Rect) -> impl Iterator<Item = (u32, f32)> {
-    [0u32, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233]
-        .into_iter()
-        .map(move |n| (n, x0 + span * n as f32))
-        .take_while(move |(n, x)| {
-            *n == 0 || (span.abs() > 0.5 && *x >= plot.x && *x <= plot.right())
-        })
+    [0u32, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233].into_iter().map(move |n| (n, x0 + span * n as f32)).take_while(move |(n, x)| *n == 0 || (span.abs() > 0.5 && *x >= plot.x && *x <= plot.right()))
 }
 
 fn centre(pts: &[(f32, f32)]) -> (f32, f32) {
     let n = pts.len().max(1) as f32;
-    (
-        pts.iter().map(|p| p.0).sum::<f32>() / n,
-        pts.iter().map(|p| p.1).sum::<f32>() / n,
-    )
+    (pts.iter().map(|p| p.0).sum::<f32>() / n, pts.iter().map(|p| p.1).sum::<f32>() / n)
 }
 
 /// Inside a convex outline: on the same side of every edge.
@@ -1610,14 +1294,8 @@ fn angle_degrees(rise: f32, run: f32) -> f32 {
         return if rise >= 0.0 { 90.0 } else { -90.0 };
     }
     let z = rise / run;
-    let atan = |z: f32| {
-        core::f32::consts::FRAC_PI_4 * z - z * (z.abs() - 1.0) * (0.2447 + 0.0663 * z.abs())
-    };
-    let r = if z.abs() <= 1.0 {
-        atan(z)
-    } else {
-        z.signum() * core::f32::consts::FRAC_PI_2 - atan(1.0 / z)
-    };
+    let atan = |z: f32| core::f32::consts::FRAC_PI_4 * z - z * (z.abs() - 1.0) * (0.2447 + 0.0663 * z.abs());
+    let r = if z.abs() <= 1.0 { atan(z) } else { z.signum() * core::f32::consts::FRAC_PI_2 - atan(1.0 / z) };
     r * (180.0 / core::f32::consts::PI)
 }
 
@@ -1635,13 +1313,7 @@ fn mid(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
 }
 
 /// A segment carried out to the plot's edges on the sides asked for.
-fn extend(
-    a: (f32, f32),
-    b: (f32, f32),
-    plot: Rect,
-    left: bool,
-    right: bool,
-) -> ((f32, f32), (f32, f32)) {
+fn extend(a: (f32, f32), b: (f32, f32), plot: Rect, left: bool, right: bool) -> ((f32, f32), (f32, f32)) {
     let dx = b.0 - a.0;
     if dx.abs() < f32::EPSILON {
         return (a, b);
@@ -1649,18 +1321,13 @@ fn extend(
     let slope = (b.1 - a.1) / dx;
     let at = |x: f32| (x, a.1 + (x - a.0) * slope);
     let (l, r) = if a.0 <= b.0 { (a, b) } else { (b, a) };
-    (
-        if left { at(plot.x) } else { l },
-        if right { at(plot.right()) } else { r },
-    )
+    (if left { at(plot.x) } else { l }, if right { at(plot.right()) } else { r })
 }
 
 fn stroke(frame: &mut Frame, a: (f32, f32), b: (f32, f32), width: f32, color: Color, dash: Dash) {
     match dash {
         Dash::Dashed => frame.smooth_dashed_line(a.0, a.1, b.0, b.1, width, color, 6.0, 4.0),
-        Dash::Dotted => {
-            frame.smooth_dashed_line(a.0, a.1, b.0, b.1, width, color, width.max(1.5), 3.0)
-        }
+        Dash::Dotted => frame.smooth_dashed_line(a.0, a.1, b.0, b.1, width, color, width.max(1.5), 3.0),
         Dash::Solid if a.1 == b.1 => frame.hline(a.0, b.0, a.1, width, color),
         Dash::Solid => frame.smooth_line(a.0, a.1, b.0, b.1, width, color),
     }
@@ -1679,50 +1346,25 @@ fn trace(frame: &mut Frame, points: &[(f32, f32)], width: f32, color: Color, das
 /// POC, the value area's high, its low. `(spec, price, y, colour)`.
 fn profile_lines(d: &Placed<'_>, pr: &Profile, color: Color) -> [(LineSpec, f64, f32, Color); 3] {
     let p = &d.shape.style.profile;
-    let (vah, val) = (
-        pr.rows.get(pr.va.1).map_or(0.0, |r| r.0),
-        pr.rows.get(pr.va.0).map_or(0.0, |r| r.1),
-    );
-    [
-        (p.poc, pr.levels[0], pr.mid(pr.poc), color),
-        (p.vah, pr.levels[1], vah, color.with_alpha(170)),
-        (p.val, pr.levels[2], val, color.with_alpha(170)),
-    ]
+    let (vah, val) = (pr.rows.get(pr.va.1).map_or(0.0, |r| r.0), pr.rows.get(pr.va.0).map_or(0.0, |r| r.1));
+    [(p.poc, pr.levels[0], pr.mid(pr.poc), color), (p.vah, pr.levels[1], vah, color.with_alpha(170)), (p.val, pr.levels[2], val, color.with_alpha(170))]
 }
 
 /// What a profile puts on the price scale: the price and colour of each of its lines drawn.
 pub fn profile_tags(d: &Placed<'_>, theme: &Theme) -> Vec<(f64, Color)> {
-    let Some(pr) = &d.profile else {
-        return Vec::new();
-    };
+    let Some(pr) = &d.profile else { return Vec::new() };
     let style = &d.shape.style;
-    if !style
-        .profile
-        .scale_labels
-        .unwrap_or(d.shape.kind == DrawingKind::AnchoredProfile)
-        || style.pane.is_some()
-    {
+    if !style.profile.scale_labels.unwrap_or(d.shape.kind == DrawingKind::AnchoredProfile) || style.pane.is_some() {
         return Vec::new();
     }
     let color = style.color.unwrap_or(theme.drawing);
-    profile_lines(d, pr, color)
-        .into_iter()
-        .filter(|l| l.0.on)
-        .map(|(spec, price, _, c)| (price, spec.color.unwrap_or(c)))
-        .collect()
+    profile_lines(d, pr, color).into_iter().filter(|l| l.0.on).map(|(spec, price, _, c)| (price, spec.color.unwrap_or(c))).collect()
 }
 
 /// A volume profile: its box, its rows from the box's left or right edge
 /// (buying and selling side by side, together, or one less the other), the
 /// value area's rows the stronger, then its lines.
-fn paint_profile(
-    frame: &mut Frame,
-    d: &Placed<'_>,
-    plot: Rect,
-    theme: &Theme,
-    color: Color,
-    font: f32,
-) {
+fn paint_profile(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme, color: Color, font: f32) {
     let Some(pr) = &d.profile else { return };
     let p = &d.shape.style.profile;
     let (x0, x1, top, bottom) = (pr.x0, pr.x1, pr.top(), pr.bottom());
@@ -1731,12 +1373,7 @@ fn paint_profile(
         frame.rect(x0, top, x1 - x0, bottom - top, box_color);
     }
     if d.selected || d.hovered || d.draft {
-        for (a, b) in [
-            ((x0, top), (x1, top)),
-            ((x1, top), (x1, bottom)),
-            ((x1, bottom), (x0, bottom)),
-            ((x0, bottom), (x0, top)),
-        ] {
+        for (a, b) in [((x0, top), (x1, top)), ((x1, top), (x1, bottom)), ((x1, bottom), (x0, bottom)), ((x0, bottom), (x0, top))] {
             stroke(frame, a, b, 1.0, color.with_alpha(120), Dash::Dotted);
         }
     }
@@ -1748,39 +1385,19 @@ fn paint_profile(
     if p.bars {
         let reach = (x1 - x0) * p.width;
         let delta = p.volume == ProfileVolume::Delta;
-        let most = pr
-            .rows
-            .iter()
-            .map(|r| if delta { (r.2 - r.3).abs() } else { r.2 + r.3 })
-            .fold(0.0, f64::max);
-        let (up, down) = (
-            p.up.unwrap_or(theme.study_up.with_alpha(90)),
-            p.down.unwrap_or(theme.study_down.with_alpha(90)),
-        );
-        let (va_up, va_down) = (
-            p.va_up.unwrap_or(theme.study_up.with_alpha(190)),
-            p.va_down.unwrap_or(theme.study_down.with_alpha(190)),
-        );
+        let most = pr.rows.iter().map(|r| if delta { (r.2 - r.3).abs() } else { r.2 + r.3 }).fold(0.0, f64::max);
+        let (up, down) = (p.up.unwrap_or(theme.study_up.with_alpha(90)), p.down.unwrap_or(theme.study_down.with_alpha(90)));
+        let (va_up, va_down) = (p.va_up.unwrap_or(theme.study_up.with_alpha(190)), p.va_down.unwrap_or(theme.study_down.with_alpha(190)));
         let size = font.min(11.0);
         for (i, &(t, b, buy, sell)) in pr.rows.iter().enumerate().filter(|_| most > 0.0) {
-            let (cu, cd) = if i >= pr.va.0 && i <= pr.va.1 {
-                (va_up, va_down)
-            } else {
-                (up, down)
-            };
+            let (cu, cd) = if i >= pr.va.0 && i <= pr.va.1 { (va_up, va_down) } else { (up, down) };
             // A pixel between rows while there is room for one, so each stands apart.
             let h = (b - t - if b - t > 3.0 { 1.0 } else { 0.0 }).max(1.0);
             let len = |v: f64| (v / most) as f32 * reach;
             let (parts, figure) = match p.volume {
                 ProfileVolume::UpDown => ([(len(buy), cu), (len(sell), cd)], buy + sell),
                 ProfileVolume::Total => ([(len(buy + sell), cu), (0.0, cd)], buy + sell),
-                ProfileVolume::Delta => (
-                    [
-                        (len((buy - sell).abs()), if buy >= sell { cu } else { cd }),
-                        (0.0, cd),
-                    ],
-                    buy - sell,
-                ),
+                ProfileVolume::Delta => ([(len((buy - sell).abs()), if buy >= sell { cu } else { cd }), (0.0, cd)], buy - sell),
             };
             let mut at = 0.0;
             for (w, c) in parts.into_iter().filter(|(w, _)| *w > 0.0) {
@@ -1791,47 +1408,16 @@ fn paint_profile(
                 let text = format_compact(figure);
                 let tone = p.values_color.unwrap_or(theme.text);
                 if right {
-                    frame.text(
-                        edge - at - 3.0,
-                        (t + b) / 2.0,
-                        text,
-                        tone,
-                        Align::Right,
-                        Baseline::Middle,
-                        size,
-                        None,
-                        Some(plot),
-                    );
+                    frame.text(edge - at - 3.0, (t + b) / 2.0, text, tone, Align::Right, Baseline::Middle, size, None, Some(plot));
                 } else {
-                    frame.text(
-                        x0 + at + 3.0,
-                        (t + b) / 2.0,
-                        text,
-                        tone,
-                        Align::Left,
-                        Baseline::Middle,
-                        size,
-                        None,
-                        Some(plot),
-                    );
+                    frame.text(x0 + at + 3.0, (t + b) / 2.0, text, tone, Align::Left, Baseline::Middle, size, None, Some(plot));
                 }
             }
         }
     }
-    let end = if anchored || d.shape.style.extend_right.unwrap_or(false) {
-        plot.right()
-    } else {
-        x1
-    };
+    let end = if anchored || d.shape.style.extend_right.unwrap_or(false) { plot.right() } else { x1 };
     for (spec, _, y, c) in profile_lines(d, pr, color).into_iter().filter(|l| l.0.on) {
-        stroke(
-            frame,
-            (x0, y),
-            (end, y),
-            spec.width,
-            spec.color.unwrap_or(c),
-            spec.dash,
-        );
+        stroke(frame, (x0, y), (end, y), spec.width, spec.color.unwrap_or(c), spec.dash);
     }
     // As they stood bar by bar: steps, each level held until the next bar moves it.
     let steps = |pick: &dyn Fn(&(f32, f32, f32, f32)) -> f32| {
@@ -1845,13 +1431,7 @@ fn paint_profile(
         out
     };
     if p.dev_poc.on {
-        trace(
-            frame,
-            &steps(&|q| q.1),
-            p.dev_poc.width,
-            p.dev_poc.color.unwrap_or(color.with_alpha(160)),
-            p.dev_poc.dash,
-        );
+        trace(frame, &steps(&|q| q.1), p.dev_poc.width, p.dev_poc.color.unwrap_or(color.with_alpha(160)), p.dev_poc.dash);
     }
     if p.dev_va.on {
         let c = p.dev_va.color.unwrap_or(color.with_alpha(160));
@@ -1869,22 +1449,8 @@ fn arrow(frame: &mut Frame, from: (f32, f32), tip: (f32, f32), width: f32, color
     let (ux, uy) = (dx / len, dy / len);
     let size = 7.0 + width * 1.5;
     let back = (tip.0 - ux * size, tip.1 - uy * size);
-    frame.smooth_line(
-        tip.0,
-        tip.1,
-        back.0 - uy * size * 0.5,
-        back.1 + ux * size * 0.5,
-        width,
-        color,
-    );
-    frame.smooth_line(
-        tip.0,
-        tip.1,
-        back.0 + uy * size * 0.5,
-        back.1 - ux * size * 0.5,
-        width,
-        color,
-    );
+    frame.smooth_line(tip.0, tip.1, back.0 - uy * size * 0.5, back.1 + ux * size * 0.5, width, color);
+    frame.smooth_line(tip.0, tip.1, back.0 + uy * size * 0.5, back.1 - ux * size * 0.5, width, color);
 }
 
 fn pct(from: f64, to: f64) -> f64 {
@@ -1907,56 +1473,23 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
     let style = &d.shape.style;
     let kind = d.shape.kind;
     let base = style.color.unwrap_or(theme.drawing);
-    let color = if d.selected && style.color.is_none() {
-        theme.drawing_selected
-    } else {
-        base
-    };
+    let color = if d.selected && style.color.is_none() { theme.drawing_selected } else { base };
     let width = style.width.unwrap_or(1.5) + if d.selected { 0.5 } else { 0.0 };
-    let dash = if d.draft && style.dash == Dash::Solid {
-        Dash::Dashed
-    } else {
-        style.dash
-    };
+    let dash = if d.draft && style.dash == Dash::Solid { Dash::Dashed } else { style.dash };
     let font = style.text_size.unwrap_or(theme.font_px - 1.0);
     let text_color = style.text_color.unwrap_or(color);
-    let fill = if style.fill_on.unwrap_or(true) {
-        Some(style.fill.unwrap_or(base.with_alpha(26)))
-    } else {
-        None
-    };
+    let fill = if style.fill_on.unwrap_or(true) { Some(style.fill.unwrap_or(base.with_alpha(26))) } else { None };
     let prices: Vec<f64> = d.shape.points.iter().map(|p| p.price).collect();
-    let fp = |v: f64| {
-        if d.billions {
-            format_billions(v, 0.0)
-        } else {
-            format_price(v, Some(d.precision))
-        }
+    let fp = |v: f64| if d.billions { format_billions(v, 0.0) } else { format_price(v, Some(d.precision)) };
+    let label = |frame: &mut Frame, x: f32, y: f32, text: String, align: Align, baseline: Baseline| {
+        frame.text(x, y, text, text_color, align, baseline, font, style.text_bg, Some(plot));
     };
-    let label =
-        |frame: &mut Frame, x: f32, y: f32, text: String, align: Align, baseline: Baseline| {
-            frame.text(
-                x,
-                y,
-                text,
-                text_color,
-                align,
-                baseline,
-                font,
-                style.text_bg,
-                Some(plot),
-            );
-        };
     let (b, c) = (d.points.get(1).copied(), d.points.get(2).copied());
     let (ext_left, ext_right) = style.extends(kind);
 
     match (kind, b, c) {
         (DrawingKind::Path | DrawingKind::Brush, _, _) => {
-            let w = if kind == DrawingKind::Brush {
-                width + 0.5
-            } else {
-                width
-            };
+            let w = if kind == DrawingKind::Brush { width + 0.5 } else { width };
             if kind == DrawingKind::Brush && dash == Dash::Solid {
                 // Solid while it is drawn too: a dashed brush stroke reads as broken.
                 frame.ribbon(&d.points, w, color);
@@ -1972,58 +1505,21 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             }
         }
         // Marks at one point: an arrow at a bar, a flag, a pin, a price's tag.
-        (
-            DrawingKind::MarkUp
-            | DrawingKind::MarkDown
-            | DrawingKind::Flag
-            | DrawingKind::Pin
-            | DrawingKind::PriceLabel,
-            _,
-            _,
-        ) => {
+        (DrawingKind::MarkUp | DrawingKind::MarkDown | DrawingKind::Flag | DrawingKind::Pin | DrawingKind::PriceLabel, _, _) => {
             let (x, y) = a;
             match kind {
                 // A fill's arrow at its bar: slim, a fine stem under a small head, out of the candles' way.
                 DrawingKind::MarkUp | DrawingKind::MarkDown if style.at_bar => {
-                    let c = style.color.unwrap_or(if kind == DrawingKind::MarkUp {
-                        theme.study_up
-                    } else {
-                        theme.study_down
-                    });
-                    let s = if kind == DrawingKind::MarkUp {
-                        1.0
-                    } else {
-                        -1.0
-                    };
+                    let c = style.color.unwrap_or(if kind == DrawingKind::MarkUp { theme.study_up } else { theme.study_down });
+                    let s = if kind == DrawingKind::MarkUp { 1.0 } else { -1.0 };
                     frame.triangle((x, y), (x - 4.5, y + 7.0 * s), (x + 4.5, y + 7.0 * s), c);
-                    stroke(
-                        frame,
-                        (x, y + 6.0 * s),
-                        (x, y + 16.0 * s),
-                        1.5,
-                        c,
-                        Dash::Solid,
-                    );
+                    stroke(frame, (x, y + 6.0 * s), (x, y + 16.0 * s), 1.5, c, Dash::Solid);
                 }
                 DrawingKind::MarkUp | DrawingKind::MarkDown => {
-                    let c = style.color.unwrap_or(if kind == DrawingKind::MarkUp {
-                        theme.study_up
-                    } else {
-                        theme.study_down
-                    });
-                    let s = if kind == DrawingKind::MarkUp {
-                        1.0
-                    } else {
-                        -1.0
-                    };
+                    let c = style.color.unwrap_or(if kind == DrawingKind::MarkUp { theme.study_up } else { theme.study_down });
+                    let s = if kind == DrawingKind::MarkUp { 1.0 } else { -1.0 };
                     frame.triangle((x, y), (x - 8.0, y + 10.0 * s), (x + 8.0, y + 10.0 * s), c);
-                    frame.rect(
-                        x - 3.0,
-                        if s > 0.0 { y + 10.0 } else { y - 22.0 },
-                        6.0,
-                        12.0,
-                        c,
-                    );
+                    frame.rect(x - 3.0, if s > 0.0 { y + 10.0 } else { y - 22.0 }, 6.0, 12.0, c);
                 }
                 DrawingKind::Flag => {
                     stroke(frame, (x, y), (x, y - 26.0), 1.5, color, Dash::Solid);
@@ -2036,51 +1532,20 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
                 }
                 _ => {
                     frame.triangle((x - 5.0, y - 9.0), (x + 5.0, y - 9.0), (x, y - 2.0), color);
-                    frame.text(
-                        x,
-                        y - 9.0,
-                        fp(prices[0]),
-                        color.contrast_text(),
-                        Align::Center,
-                        Baseline::Bottom,
-                        font,
-                        Some(color),
-                        Some(plot),
-                    );
+                    frame.text(x, y - 9.0, fp(prices[0]), color.contrast_text(), Align::Center, Baseline::Bottom, font, Some(color), Some(plot));
                 }
             }
             if let (Some(text), false) = (&d.shape.label, kind == DrawingKind::PriceLabel) {
-                label(
-                    frame,
-                    x + 12.0,
-                    y - 16.0,
-                    text.clone(),
-                    Align::Left,
-                    Baseline::Middle,
-                );
+                label(frame, x + 12.0, y - 16.0, text.clone(), Align::Left, Baseline::Middle);
             }
         }
         // A level, a time, or both through one point.
         (DrawingKind::Horizontal | DrawingKind::Cross | DrawingKind::Vertical, _, _) => {
             if kind != DrawingKind::Vertical {
-                stroke(
-                    frame,
-                    (plot.x, a.1),
-                    (plot.right(), a.1),
-                    width,
-                    color,
-                    dash,
-                );
+                stroke(frame, (plot.x, a.1), (plot.right(), a.1), width, color, dash);
             }
             if kind != DrawingKind::Horizontal {
-                stroke(
-                    frame,
-                    (a.0, plot.y),
-                    (a.0, plot.bottom()),
-                    width,
-                    color,
-                    dash,
-                );
+                stroke(frame, (a.0, plot.y), (a.0, plot.bottom()), width, color, dash);
             }
             if style.label_right && kind == DrawingKind::Horizontal {
                 // Name and price as one, at the right end, by the price axis.
@@ -2091,65 +1556,24 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
                     _ => String::new(),
                 };
                 if !text.is_empty() {
-                    label(
-                        frame,
-                        plot.right() - 6.0,
-                        a.1 - 3.0,
-                        text,
-                        Align::Right,
-                        Baseline::Bottom,
-                    );
+                    label(frame, plot.right() - 6.0, a.1 - 3.0, text, Align::Right, Baseline::Bottom);
                 }
             } else {
                 if let Some(text) = &d.shape.label {
-                    label(
-                        frame,
-                        plot.x + 6.0,
-                        a.1 - 3.0,
-                        text.clone(),
-                        Align::Left,
-                        Baseline::Bottom,
-                    );
+                    label(frame, plot.x + 6.0, a.1 - 3.0, text.clone(), Align::Left, Baseline::Bottom);
                 }
                 if style.price_labels {
-                    frame.text(
-                        plot.right() - 4.0,
-                        a.1 - 2.0,
-                        fp(prices[0]),
-                        text_color,
-                        Align::Right,
-                        Baseline::Bottom,
-                        font,
-                        None,
-                        Some(plot),
-                    );
+                    frame.text(plot.right() - 4.0, a.1 - 2.0, fp(prices[0]), text_color, Align::Right, Baseline::Bottom, font, None, Some(plot));
                 }
             }
         }
         (DrawingKind::Ray, _, _) => {
             stroke(frame, a, (plot.right(), a.1), width, color, dash);
             if let Some(text) = &d.shape.label {
-                label(
-                    frame,
-                    a.0 + 6.0,
-                    a.1 - 3.0,
-                    text.clone(),
-                    Align::Left,
-                    Baseline::Bottom,
-                );
+                label(frame, a.0 + 6.0, a.1 - 3.0, text.clone(), Align::Left, Baseline::Bottom);
             }
             if style.price_labels {
-                frame.text(
-                    a.0 + 6.0,
-                    a.1 + 2.0,
-                    fp(prices[0]),
-                    text_color,
-                    Align::Left,
-                    Baseline::Top,
-                    font,
-                    None,
-                    Some(plot),
-                );
+                frame.text(a.0 + 6.0, a.1 + 2.0, fp(prices[0]), text_color, Align::Left, Baseline::Top, font, None, Some(plot));
             }
         }
         (DrawingKind::Circle, _, _) => {
@@ -2158,17 +1582,7 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             }
             frame.ring(a.0, a.1, CIRCLE_PX, width, color);
             if let Some(text) = &d.shape.label {
-                frame.text(
-                    a.0,
-                    a.1,
-                    text.clone(),
-                    text_color,
-                    Align::Center,
-                    Baseline::Middle,
-                    font,
-                    None,
-                    Some(plot),
-                );
+                frame.text(a.0, a.1, text.clone(), text_color, Align::Center, Baseline::Middle, font, None, Some(plot));
             }
         }
         (DrawingKind::Text, _, _) => {
@@ -2180,90 +1594,40 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             let lines: Vec<&str> = text.lines().collect();
             for (i, line) in lines.iter().enumerate() {
                 let y = a.1 - 2.0 - (lines.len() - 1 - i) as f32 * (size + 4.0);
-                frame.text(
-                    a.0 + 6.0,
-                    y,
-                    *line,
-                    style.text_color.unwrap_or(color),
-                    Align::Left,
-                    Baseline::Bottom,
-                    size,
-                    style.text_bg,
-                    Some(plot),
-                );
+                frame.text(a.0 + 6.0, y, *line, style.text_color.unwrap_or(color), Align::Left, Baseline::Bottom, size, style.text_bg, Some(plot));
             }
         }
         (DrawingKind::Rect, Some(b), _) => {
             if let Some(fill) = fill {
-                frame.rect(
-                    a.0.min(b.0),
-                    a.1.min(b.1),
-                    (b.0 - a.0).abs(),
-                    (b.1 - a.1).abs(),
-                    fill,
-                );
+                frame.rect(a.0.min(b.0), a.1.min(b.1), (b.0 - a.0).abs(), (b.1 - a.1).abs(), fill);
             }
             let (l, r, t, btm) = (a.0.min(b.0), a.0.max(b.0), a.1.min(b.1), a.1.max(b.1));
-            let (l2, r2) = (
-                if ext_left { plot.x } else { l },
-                if ext_right { plot.right() } else { r },
-            );
+            let (l2, r2) = (if ext_left { plot.x } else { l }, if ext_right { plot.right() } else { r });
             stroke(frame, (l2, t), (r2, t), width, color, dash);
             stroke(frame, (l2, btm), (r2, btm), width, color, dash);
             stroke(frame, (l, t), (l, btm), width, color, dash);
             stroke(frame, (r, t), (r, btm), width, color, dash);
             if style.middle {
-                stroke(
-                    frame,
-                    (l2, (t + btm) / 2.0),
-                    (r2, (t + btm) / 2.0),
-                    width.min(1.0),
-                    color,
-                    Dash::Dashed,
-                );
+                stroke(frame, (l2, (t + btm) / 2.0), (r2, (t + btm) / 2.0), width.min(1.0), color, Dash::Dashed);
             }
             if let Some(text) = &d.shape.label {
-                label(
-                    frame,
-                    l + 4.0,
-                    t + 3.0,
-                    text.clone(),
-                    Align::Left,
-                    Baseline::Top,
-                );
+                label(frame, l + 4.0, t + 3.0, text.clone(), Align::Left, Baseline::Top);
             }
         }
         (DrawingKind::Fib | DrawingKind::FibExt, Some(b), _) => {
-            let o = if kind == DrawingKind::FibExt {
-                c.unwrap_or(a)
-            } else {
-                a
-            };
+            let o = if kind == DrawingKind::FibExt { c.unwrap_or(a) } else { a };
             let fib = style.fib;
             let (left, right) = (a.0.min(b.0).min(o.0), a.0.max(b.0).max(o.0));
-            let (x0, x1) = (
-                if ext_left { plot.x } else { left },
-                if ext_right { plot.right() } else { right },
-            );
+            let (x0, x1) = (if ext_left { plot.x } else { left }, if ext_right { plot.right() } else { right });
             let on = d.fib_levels();
             if let Some(fill) = fill.filter(|_| style.fill_on == Some(true)) {
                 for pair in on.windows(2) {
                     let (y0, y1) = (pair[0].1, pair[1].1);
-                    frame.rect(
-                        x0,
-                        y0.min(y1),
-                        x1 - x0,
-                        (y1 - y0).abs(),
-                        pair[0].0.color.unwrap_or(fill).with_alpha(fill.a),
-                    );
+                    frame.rect(x0, y0.min(y1), x1 - x0, (y1 - y0).abs(), pair[0].0.color.unwrap_or(fill).with_alpha(fill.a));
                 }
             }
             if fib.trend && !d.draft {
-                let tc = if style.color.is_some() {
-                    color
-                } else {
-                    color.with_alpha(110)
-                };
+                let tc = if style.color.is_some() { color } else { color.with_alpha(110) };
                 stroke(frame, a, b, fib.trend_width, tc, fib.trend_dash);
                 if kind == DrawingKind::FibExt {
                     stroke(frame, b, o, fib.trend_width, tc, fib.trend_dash);
@@ -2282,31 +1646,14 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             };
             let labels = style.level_labels.unwrap_or(true);
             for (level, y, price) in &on {
-                let c = level
-                    .color
-                    .unwrap_or(if level.value == 0.0 || level.value == 1.0 {
-                        color
-                    } else {
-                        color.with_alpha(180)
-                    });
-                stroke(
-                    frame,
-                    (x0, *y),
-                    (x1, *y),
-                    width,
-                    c,
-                    if d.draft { Dash::Dashed } else { level.dash },
-                );
+                let c = level.color.unwrap_or(if level.value == 0.0 || level.value == 1.0 { color } else { color.with_alpha(180) });
+                stroke(frame, (x0, *y), (x1, *y), width, c, if d.draft { Dash::Dashed } else { level.dash });
                 if !labels || !(fib.ratios || fib.prices) {
                     continue;
                 }
                 let mut text = String::new();
                 if fib.ratios {
-                    text = trim_level(if fib.percent {
-                        level.value * 100.0
-                    } else {
-                        level.value
-                    });
+                    text = trim_level(if fib.percent { level.value * 100.0 } else { level.value });
                     if fib.percent {
                         text.push('%');
                     }
@@ -2321,24 +1668,9 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
                         text.push(')');
                     }
                 }
-                frame.text(
-                    lx,
-                    y + dy,
-                    text,
-                    style.text_color.unwrap_or(c),
-                    lalign,
-                    lbase,
-                    font,
-                    None,
-                    Some(plot),
-                );
+                frame.text(lx, y + dy, text, style.text_color.unwrap_or(c), lalign, lbase, font, None, Some(plot));
             }
-            if let (true, Some(text), Some(first), Some(last)) = (
-                fib.text,
-                d.shape.label.as_ref().filter(|t| !t.is_empty()),
-                on.first(),
-                on.last(),
-            ) {
+            if let (true, Some(text), Some(first), Some(last)) = (fib.text, d.shape.label.as_ref().filter(|t| !t.is_empty()), on.first(), on.last()) {
                 let (top, bottom) = (first.1.min(last.1), first.1.max(last.1));
                 let (tx, talign) = across(fib.text_h);
                 let (ty, tbase) = match fib.text_v {
@@ -2352,40 +1684,14 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
         (DrawingKind::FibTime, Some(b), _) => {
             let span = b.0 - a.0;
             for (n, x) in fib_times(a.0, span, plot) {
-                stroke(
-                    frame,
-                    (x, plot.y),
-                    (x, plot.bottom()),
-                    width.min(1.5),
-                    color,
-                    if n == 0 { Dash::Solid } else { dash },
-                );
-                frame.text(
-                    x + 3.0,
-                    plot.y + 3.0,
-                    fixed(f64::from(n), 0),
-                    text_color,
-                    Align::Left,
-                    Baseline::Top,
-                    font,
-                    None,
-                    Some(plot),
-                );
+                stroke(frame, (x, plot.y), (x, plot.bottom()), width.min(1.5), color, if n == 0 { Dash::Solid } else { dash });
+                frame.text(x + 3.0, plot.y + 3.0, fixed(f64::from(n), 0), text_color, Align::Left, Baseline::Top, font, None, Some(plot));
             }
         }
-        (k, Some(_), _) if k.is_pattern() => {
-            paint_pattern(frame, d, plot, color, width, dash, fill, font)
-        }
+        (k, Some(_), _) if k.is_pattern() => paint_pattern(frame, d, plot, color, width, dash, fill, font),
         (DrawingKind::CyclicLines, Some(b), _) => {
             for (i, x) in cycle_xs(a, b, plot).into_iter().enumerate() {
-                stroke(
-                    frame,
-                    (x, plot.y),
-                    (x, plot.bottom()),
-                    width,
-                    color,
-                    if i == 0 { Dash::Solid } else { dash },
-                );
+                stroke(frame, (x, plot.y), (x, plot.bottom()), width, color, if i == 0 { Dash::Solid } else { dash });
             }
         }
         (DrawingKind::TimeCycles, Some(b), _) => {
@@ -2403,21 +1709,11 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
                 stroke(frame, a, b, width, color, Dash::Dashed);
             }
         }
-        (DrawingKind::SineLine, Some(b), _) => {
-            trace(frame, &sine_points(a, b, plot), width, color, dash)
-        }
+        (DrawingKind::SineLine, Some(b), _) => trace(frame, &sine_points(a, b, plot), width, color, dash),
         (DrawingKind::Measure, Some(b), _) => {
             let up = prices[1] >= prices[0];
-            let tone = style
-                .color
-                .unwrap_or(if up { theme.reward } else { theme.risk });
-            frame.rect(
-                a.0.min(b.0),
-                a.1.min(b.1),
-                (b.0 - a.0).abs(),
-                (b.1 - a.1).abs(),
-                style.fill.unwrap_or(tone.with_alpha(40)),
-            );
+            let tone = style.color.unwrap_or(if up { theme.reward } else { theme.risk });
+            frame.rect(a.0.min(b.0), a.1.min(b.1), (b.0 - a.0).abs(), (b.1 - a.1).abs(), style.fill.unwrap_or(tone.with_alpha(40)));
             let mid_y = (a.1 + b.1) / 2.0;
             let mid_x = (a.0 + b.0) / 2.0;
             // A price range has only its rise, a date range only its run.
@@ -2436,83 +1732,31 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             let ticks = ((to - from) / 10f64.powi(-(d.precision as i32))).round();
             let bar_text = format!("{bars} bar{}", if bars == 1 { "" } else { "s" });
             let text = match (time, price) {
-                (false, _) => format!(
-                    "{sign}{} ({sign}{}%) {sign}{}",
-                    fp(to - from),
-                    fixed(pct(from, to), 2),
-                    fixed(ticks, 0)
-                ),
+                (false, _) => format!("{sign}{} ({sign}{}%) {sign}{}", fp(to - from), fixed(pct(from, to), 2), fixed(ticks, 0)),
                 (_, false) => bar_text,
-                _ => format!(
-                    "{sign}{} ({sign}{}%) {sign}{}, {bar_text}",
-                    fp(to - from),
-                    fixed(pct(from, to), 2),
-                    fixed(ticks, 0)
-                ),
+                _ => format!("{sign}{} ({sign}{}%) {sign}{}, {bar_text}", fp(to - from), fixed(pct(from, to), 2), fixed(ticks, 0)),
             };
-            let y = if up {
-                a.1.min(b.1) - 6.0
-            } else {
-                a.1.max(b.1) + 6.0
-            };
-            frame.text(
-                mid_x,
-                y,
-                text,
-                tone.contrast_text(),
-                Align::Center,
-                if up { Baseline::Bottom } else { Baseline::Top },
-                font,
-                Some(tone),
-                Some(plot),
-            );
+            let y = if up { a.1.min(b.1) - 6.0 } else { a.1.max(b.1) + 6.0 };
+            frame.text(mid_x, y, text, tone.contrast_text(), Align::Center, if up { Baseline::Bottom } else { Baseline::Top }, font, Some(tone), Some(plot));
         }
-        (DrawingKind::Long | DrawingKind::Short, Some(_), Some(_)) => {
-            paint_position(frame, d, plot, theme, font)
-        }
+        (DrawingKind::Long | DrawingKind::Short, Some(_), Some(_)) => paint_position(frame, d, plot, theme, font),
         (DrawingKind::Channel, Some(b), None) => stroke(frame, a, b, width, color, dash),
         (DrawingKind::Channel, Some(_), Some(_)) => {
             let levels = style.levels_for(kind);
-            let line = |f: f64| {
-                d.channel_line(f)
-                    .map(|(p, q)| extend(p, q, plot, ext_left, ext_right))
-            };
+            let line = |f: f64| d.channel_line(f).map(|(p, q)| extend(p, q, plot, ext_left, ext_right));
             if let (Some(fill), Some((p0, q0)), Some((p1, q1))) = (fill, line(0.0), line(1.0)) {
                 // Two triangles: the band between the main lines.
                 frame.triangle(p0, q0, q1, fill);
                 frame.triangle(p0, q1, p1, fill);
             }
-            for level in levels
-                .iter()
-                .filter(|l| l.on || l.value == 0.0 || l.value == 1.0)
-            {
-                let Some((p, q)) = line(level.value) else {
-                    continue;
-                };
+            for level in levels.iter().filter(|l| l.on || l.value == 0.0 || l.value == 1.0) {
+                let Some((p, q)) = line(level.value) else { continue };
                 let main = level.value == 0.0 || level.value == 1.0;
-                let c = level.color.unwrap_or(if main {
-                    color
-                } else {
-                    theme.drawing_selected.with_alpha(200)
-                });
-                stroke(
-                    frame,
-                    p,
-                    q,
-                    if main { width } else { width.min(1.5) },
-                    c,
-                    if d.draft { Dash::Dashed } else { level.dash },
-                );
+                let c = level.color.unwrap_or(if main { color } else { theme.drawing_selected.with_alpha(200) });
+                stroke(frame, p, q, if main { width } else { width.min(1.5) }, c, if d.draft { Dash::Dashed } else { level.dash });
             }
             if let (Some(text), Some((p, q))) = (&d.shape.label, line(1.0)) {
-                label(
-                    frame,
-                    (p.0 + q.0) / 2.0,
-                    (p.1 + q.1) / 2.0 - 4.0,
-                    text.clone(),
-                    Align::Center,
-                    Baseline::Bottom,
-                );
+                label(frame, (p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0 - 4.0, text.clone(), Align::Center, Baseline::Bottom);
             }
         }
         (DrawingKind::Marker, Some(b), _) => {
@@ -2524,11 +1768,8 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
                 let half = 2.0 + width;
                 let base = (b.0 - ux * head, b.1 - uy * head);
                 let (nx, ny) = (-uy, ux);
-                let q = |p: (f32, f32), w: f32| {
-                    ((p.0 + nx * w, p.1 + ny * w), (p.0 - nx * w, p.1 - ny * w))
-                };
-                let ((a1, a2), (b1, b2), (h1, h2)) =
-                    (q(a, half), q(base, half), q(base, head * 0.6));
+                let q = |p: (f32, f32), w: f32| ((p.0 + nx * w, p.1 + ny * w), (p.0 - nx * w, p.1 - ny * w));
+                let ((a1, a2), (b1, b2), (h1, h2)) = (q(a, half), q(base, half), q(base, head * 0.6));
                 frame.triangle(a1, a2, b1, color);
                 frame.triangle(b1, a2, b2, color);
                 frame.triangle(b, h1, h2, color);
@@ -2538,45 +1779,19 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             stroke(frame, a, b, width.min(1.5), color, dash);
             frame.circle(a.0, a.1, 2.5, color);
             if kind == DrawingKind::PriceNote {
-                frame.text(
-                    b.0,
-                    b.1,
-                    fp(prices[0]),
-                    color.contrast_text(),
-                    Align::Center,
-                    Baseline::Middle,
-                    font,
-                    Some(color),
-                    Some(plot),
-                );
+                frame.text(b.0, b.1, fp(prices[0]), color.contrast_text(), Align::Center, Baseline::Middle, font, Some(color), Some(plot));
             } else if let Some(text) = &d.shape.label {
                 // A line of the note each, stacked down from where the box was put.
                 let size = style.text_size.unwrap_or(font);
                 for (i, line) in text.split('\n').enumerate() {
-                    frame.text(
-                        b.0,
-                        b.1 + i as f32 * (size + 4.0),
-                        line,
-                        style.text_color.unwrap_or(color.contrast_text()),
-                        Align::Left,
-                        Baseline::Middle,
-                        size,
-                        Some(style.text_bg.unwrap_or(color)),
-                        Some(plot),
-                    );
+                    frame.text(b.0, b.1 + i as f32 * (size + 4.0), line, style.text_color.unwrap_or(color.contrast_text()), Align::Left, Baseline::Middle, size, Some(style.text_bg.unwrap_or(color)), Some(plot));
                 }
             }
         }
         (DrawingKind::AnchoredVwap, _, _) => {
             let line: Vec<(f32, f32)> = d.series.iter().map(|p| (p.0, p.1)).collect();
             let bands = style.vwap_bands();
-            let edge = |j: usize| -> Vec<(f32, f32)> {
-                line.iter()
-                    .zip(&d.bands)
-                    .map(|(p, b)| (p.0, b[j]))
-                    .filter(|p| p.1.is_finite())
-                    .collect()
-            };
+            let edge = |j: usize| -> Vec<(f32, f32)> { line.iter().zip(&d.bands).map(|(p, b)| (p.0, b[j])).filter(|p| p.1.is_finite()).collect() };
             // The bands' backgrounds first, each over the one outside it, so the middle is the deepest.
             if let Some(fill) = fill {
                 for j in (0..3).rev().filter(|j| bands.get(*j).is_some_and(|b| b.on)) {
@@ -2585,28 +1800,12 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             }
             for (j, band) in bands.iter().enumerate().take(3).filter(|(_, b)| b.on) {
                 for k in [2 * j, 2 * j + 1] {
-                    trace(
-                        frame,
-                        &edge(k),
-                        width.min(1.5),
-                        band.color.unwrap_or(color),
-                        band.dash,
-                    );
+                    trace(frame, &edge(k), width.min(1.5), band.color.unwrap_or(color), band.dash);
                 }
             }
             trace(frame, &line, width, color, dash);
             if let Some(end) = line.last() {
-                frame.text(
-                    end.0 + 4.0,
-                    end.1,
-                    "VWAP",
-                    text_color,
-                    Align::Left,
-                    Baseline::Middle,
-                    font,
-                    None,
-                    Some(plot),
-                );
+                frame.text(end.0 + 4.0, end.1, "VWAP", text_color, Align::Left, Baseline::Middle, font, None, Some(plot));
             }
             // The anchor on the line itself: the VWAP of its own bar.
             let at = line.first().copied().unwrap_or(a);
@@ -2615,154 +1814,58 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
         (DrawingKind::BarsPattern, Some(b), _) => {
             // The copied range marked where it was taken from; the copy, a wick and a body a bar, where it was put.
             let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
-            stroke(
-                frame,
-                (x0, a.1),
-                (x1, a.1),
-                1.0,
-                color.with_alpha(110),
-                Dash::Dotted,
-            );
+            stroke(frame, (x0, a.1), (x1, a.1), 1.0, color.with_alpha(110), Dash::Dotted);
             let body = (d.bar_px * 0.6).max(1.0);
             for pair in d.series.chunks(2) {
                 if let [(x, high, low), (_, open, close)] = pair {
                     let up = close <= open;
                     let tone = if up { theme.study_up } else { theme.study_down }.with_alpha(120);
                     frame.rect(x - 0.5, *high, 1.0, (low - high).max(1.0), tone);
-                    frame.rect(
-                        x - body / 2.0,
-                        open.min(*close),
-                        body,
-                        (open - close).abs().max(1.0),
-                        tone,
-                    );
+                    frame.rect(x - body / 2.0, open.min(*close), body, (open - close).abs().max(1.0), tone);
                 }
             }
         }
-        (DrawingKind::VolumeProfile | DrawingKind::AnchoredProfile, _, _) => {
-            paint_profile(frame, d, plot, theme, color, font)
-        }
+        (DrawingKind::VolumeProfile | DrawingKind::AnchoredProfile, _, _) => paint_profile(frame, d, plot, theme, color, font),
         (DrawingKind::FibCircles, Some(b), _) => {
             let r = (b.0 - a.0).hypot(b.1 - a.1);
             stroke(frame, a, b, 1.0, color.with_alpha(110), Dash::Dashed);
             for k in RING_RATIOS {
                 if let Some((mut ring, _)) = outline(DrawingKind::Disk, &[a, (a.0 + r * k, a.1)]) {
                     ring.push(ring[0]);
-                    frame.polyline(
-                        &ring,
-                        width.min(1.5),
-                        if k == 1.0 {
-                            color
-                        } else {
-                            color.with_alpha(170)
-                        },
-                    );
+                    frame.polyline(&ring, width.min(1.5), if k == 1.0 { color } else { color.with_alpha(170) });
                 }
-                frame.text(
-                    a.0 + r * k + 3.0,
-                    a.1 - 2.0,
-                    trim_level(f64::from(k)),
-                    text_color,
-                    Align::Left,
-                    Baseline::Bottom,
-                    font,
-                    None,
-                    Some(plot),
-                );
+                frame.text(a.0 + r * k + 3.0, a.1 - 2.0, trim_level(f64::from(k)), text_color, Align::Left, Baseline::Bottom, font, None, Some(plot));
             }
         }
         (DrawingKind::Signpost | DrawingKind::Comment, _, _) => {
             let (x, y) = a;
             let text = d.shape.label.clone().unwrap_or_default();
-            let (bg, fg) = (
-                style.text_bg.unwrap_or(color),
-                style.text_color.unwrap_or(color.contrast_text()),
-            );
+            let (bg, fg) = (style.text_bg.unwrap_or(color), style.text_color.unwrap_or(color.contrast_text()));
             if kind == DrawingKind::Signpost {
                 stroke(frame, (x, y), (x, y - 30.0), 1.5, color, Dash::Solid);
                 frame.circle(x, y, 3.0, color);
-                frame.text(
-                    x,
-                    y - 30.0,
-                    text,
-                    fg,
-                    Align::Center,
-                    Baseline::Bottom,
-                    font,
-                    Some(bg),
-                    Some(plot),
-                );
+                frame.text(x, y - 30.0, text, fg, Align::Center, Baseline::Bottom, font, Some(bg), Some(plot));
             } else {
                 frame.triangle((x, y), (x + 4.0, y - 10.0), (x + 12.0, y - 10.0), bg);
-                frame.text(
-                    x,
-                    y - 10.0,
-                    text,
-                    fg,
-                    Align::Left,
-                    Baseline::Bottom,
-                    font,
-                    Some(bg),
-                    Some(plot),
-                );
+                frame.text(x, y - 10.0, text, fg, Align::Left, Baseline::Bottom, font, Some(bg), Some(plot));
             }
         }
-        (
-            DrawingKind::Regression
-            | DrawingKind::Flat
-            | DrawingKind::Disjoint
-            | DrawingKind::Pitchfork
-            | DrawingKind::Schiff
-            | DrawingKind::ModSchiff
-            | DrawingKind::FibFan
-            | DrawingKind::GannBox
-            | DrawingKind::GannFan,
-            Some(_),
-            _,
-        ) if figure(d).is_some() => {
-            let Some((lines, band)) = figure(d) else {
-                return;
-            };
+        (DrawingKind::Regression | DrawingKind::Flat | DrawingKind::Disjoint | DrawingKind::Pitchfork | DrawingKind::Schiff | DrawingKind::ModSchiff | DrawingKind::FibFan | DrawingKind::GannBox | DrawingKind::GannFan, Some(_), _) if figure(d).is_some() => {
+            let Some((lines, band)) = figure(d) else { return };
             if let (Some(q), Some(fill)) = (band, fill) {
                 frame.triangle(q[0], q[1], q[2], fill);
                 frame.triangle(q[0], q[2], q[3], fill);
             }
             for (i, (p, q)) in lines.iter().enumerate() {
                 // The first is the main line; the rest are its guides, a touch lighter.
-                stroke(
-                    frame,
-                    *p,
-                    *q,
-                    if i == 0 { width } else { width.min(1.5) },
-                    color,
-                    dash,
-                );
+                stroke(frame, *p, *q, if i == 0 { width } else { width.min(1.5) }, color, dash);
             }
             if let (Some(text), Some((p, q))) = (&d.shape.label, lines.first()) {
-                label(
-                    frame,
-                    (p.0 + q.0) / 2.0,
-                    (p.1 + q.1) / 2.0 - 4.0,
-                    text.clone(),
-                    Align::Center,
-                    Baseline::Bottom,
-                );
+                label(frame, (p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0 - 4.0, text.clone(), Align::Center, Baseline::Bottom);
             }
         }
-        (
-            DrawingKind::Disk
-            | DrawingKind::Ellipse
-            | DrawingKind::Triangle
-            | DrawingKind::RotRect
-            | DrawingKind::Arc
-            | DrawingKind::Curve
-            | DrawingKind::DCurve,
-            Some(b),
-            _,
-        ) if outline(kind, &d.points).is_some() => {
-            let Some((pts, closed)) = outline(kind, &d.points) else {
-                return;
-            };
+        (DrawingKind::Disk | DrawingKind::Ellipse | DrawingKind::Triangle | DrawingKind::RotRect | DrawingKind::Arc | DrawingKind::Curve | DrawingKind::DCurve, Some(b), _) if outline(kind, &d.points).is_some() => {
+            let Some((pts, closed)) = outline(kind, &d.points) else { return };
             if let (true, Some(fill)) = (closed, fill) {
                 // Every closed shape here is convex: a fan from its middle fills it.
                 let m = centre(&pts);
@@ -2783,14 +1886,7 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             }
             if let Some(text) = &d.shape.label {
                 let at = if closed { centre(&pts) } else { mid(a, b) };
-                label(
-                    frame,
-                    at.0,
-                    at.1,
-                    text.clone(),
-                    Align::Center,
-                    Baseline::Middle,
-                );
+                label(frame, at.0, at.1, text.clone(), Align::Center, Baseline::Middle);
             }
         }
         (_, Some(b), _) => {
@@ -2810,88 +1906,27 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             if style.angle && (b.0 - a.0).hypot(b.1 - a.1) > 1.0 {
                 // A level line out from the first end, the side the line runs, and the angle between them.
                 let side = if b.0 >= a.0 { 1.0 } else { -1.0 };
-                stroke(
-                    frame,
-                    a,
-                    (a.0 + 48.0 * side, a.1),
-                    width.min(1.0),
-                    color,
-                    Dash::Dashed,
-                );
+                stroke(frame, a, (a.0 + 48.0 * side, a.1), width.min(1.0), color, Dash::Dashed);
                 let deg = angle_degrees(a.1 - b.1, (b.0 - a.0) * side);
                 let at = (a.0 + 54.0 * side, a.1 + if deg >= 0.0 { -2.0 } else { 2.0 });
-                frame.text(
-                    at.0,
-                    at.1,
-                    format!("{}°", fixed(f64::from(deg), 1)),
-                    text_color,
-                    if side > 0.0 {
-                        Align::Left
-                    } else {
-                        Align::Right
-                    },
-                    if deg >= 0.0 {
-                        Baseline::Bottom
-                    } else {
-                        Baseline::Top
-                    },
-                    font,
-                    None,
-                    Some(plot),
-                );
+                frame.text(at.0, at.1, format!("{}°", fixed(f64::from(deg), 1)), text_color, if side > 0.0 { Align::Left } else { Align::Right }, if deg >= 0.0 { Baseline::Bottom } else { Baseline::Top }, font, None, Some(plot));
             }
             if style.price_labels {
                 for (i, pt) in [a, b].iter().enumerate() {
                     let above = pt.1 <= [a, b][1 - i].1;
-                    frame.text(
-                        pt.0,
-                        pt.1 + if above { -6.0 } else { 6.0 },
-                        fp(prices[i]),
-                        color.contrast_text(),
-                        Align::Center,
-                        if above {
-                            Baseline::Bottom
-                        } else {
-                            Baseline::Top
-                        },
-                        font,
-                        Some(color),
-                        Some(plot),
-                    );
+                    frame.text(pt.0, pt.1 + if above { -6.0 } else { 6.0 }, fp(prices[i]), color.contrast_text(), Align::Center, if above { Baseline::Bottom } else { Baseline::Top }, font, Some(color), Some(plot));
                 }
             }
             if let Some(text) = &d.shape.label {
-                label(
-                    frame,
-                    (a.0 + b.0) / 2.0,
-                    (a.1 + b.1) / 2.0 - 4.0,
-                    text.clone(),
-                    Align::Center,
-                    Baseline::Bottom,
-                );
+                label(frame, (a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0 - 4.0, text.clone(), Align::Center, Baseline::Bottom);
             }
             if style.stats && !d.draft {
                 let (from, to) = (prices[0], prices[1]);
                 let sign = if to >= from { "+" } else { "" };
                 let bars = d.bars.abs();
-                let text = format!(
-                    "{sign}{} ({sign}{}%), {bars} bar{}",
-                    fp(to - from),
-                    fixed(pct(from, to), 2),
-                    if bars == 1 { "" } else { "s" }
-                );
+                let text = format!("{sign}{} ({sign}{}%), {bars} bar{}", fp(to - from), fixed(pct(from, to), 2), if bars == 1 { "" } else { "s" });
                 let right = if b.0 >= a.0 { b } else { a };
-                frame.text(
-                    right.0 + 8.0,
-                    right.1,
-                    text,
-                    text_color,
-                    Align::Left,
-                    Baseline::Middle,
-                    font,
-                    Some(theme.background.with_alpha(210)),
-                    Some(plot),
-                );
+                frame.text(right.0 + 8.0, right.1, text, text_color, Align::Left, Baseline::Middle, font, Some(theme.background.with_alpha(210)), Some(plot));
             }
         }
         _ => {}
@@ -2921,17 +1956,9 @@ fn trim_level(v: f64) -> String {
 fn position_coins(style: &DrawingStyle, entry: f64, stop: f64) -> f64 {
     let risk_per = (entry - stop).abs();
     if style.by_margin {
-        if entry > 0.0 {
-            style.margin.unwrap_or(100.0) * style.leverage.unwrap_or(1.0) / entry
-        } else {
-            0.0
-        }
+        if entry > 0.0 { style.margin.unwrap_or(100.0) * style.leverage.unwrap_or(1.0) / entry } else { 0.0 }
     } else if risk_per > 0.0 {
-        let risk = if style.risk_cash {
-            style.risk.unwrap_or(10.0)
-        } else {
-            style.account.unwrap_or(1000.0) * style.risk.unwrap_or(1.0) / 100.0
-        };
+        let risk = if style.risk_cash { style.risk.unwrap_or(10.0) } else { style.account.unwrap_or(1000.0) * style.risk.unwrap_or(1.0) / 100.0 };
         risk / risk_per
     } else {
         0.0
@@ -2941,9 +1968,7 @@ fn position_coins(style: &DrawingStyle, entry: f64, stop: f64) -> f64 {
 /// The long and short position: a target box and a stop box either
 /// side of the entry, with the quantity it holds and what that makes.
 fn paint_position(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme, font: f32) {
-    let Some((left, right, entry_y, stop_y, target_y)) = d.position_box() else {
-        return;
-    };
+    let Some((left, right, entry_y, stop_y, target_y)) = d.position_box() else { return };
     let style = &d.shape.style;
     let long = d.shape.kind == DrawingKind::Long;
     let (entry, stop, target) = (d.price(0), d.price(1), d.price(2));
@@ -2953,20 +1978,8 @@ fn paint_position(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme, 
     let stop_fill = style.stop_fill.unwrap_or(stop_line.with_alpha(56));
     let w = right - left;
 
-    frame.rect(
-        left,
-        target_y.min(entry_y),
-        w,
-        (target_y - entry_y).abs(),
-        profit_fill,
-    );
-    frame.rect(
-        left,
-        stop_y.min(entry_y),
-        w,
-        (stop_y - entry_y).abs(),
-        stop_fill,
-    );
+    frame.rect(left, target_y.min(entry_y), w, (target_y - entry_y).abs(), profit_fill);
+    frame.rect(left, stop_y.min(entry_y), w, (stop_y - entry_y).abs(), stop_fill);
     let entry_line = style.color.unwrap_or(Color::hex(0x9598a1));
     frame.hline(left, right, entry_y, 1.0, entry_line);
     if d.selected {
@@ -2977,22 +1990,8 @@ fn paint_position(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme, 
     // trade drawn where it went says which and how it did (web journal/picture.ts).
     if let Some(text) = &d.shape.label {
         let (top, bottom) = (target_y.min(stop_y), target_y.max(stop_y));
-        let (y, baseline) = if top - font - 6.0 < plot.y {
-            (bottom + 4.0, Baseline::Top)
-        } else {
-            (top - 4.0, Baseline::Bottom)
-        };
-        frame.text(
-            left,
-            y,
-            text.clone(),
-            theme.text,
-            Align::Left,
-            baseline,
-            font,
-            None,
-            Some(plot),
-        );
+        let (y, baseline) = if top - font - 6.0 < plot.y { (bottom + 4.0, Baseline::Top) } else { (top - 4.0, Baseline::Bottom) };
+        frame.text(left, y, text.clone(), theme.text, Align::Left, baseline, font, None, Some(plot));
     }
     // Its legs, those its prices allow (bins/server journal, `legs_of`): a
     // dashed line each across the box, named once the figures are up.
@@ -3017,17 +2016,7 @@ fn paint_position(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme, 
         let y = d.y(p);
         frame.dashed_line(left, y, right, y, 1.0, color, 4.0, 3.0);
         if figures {
-            frame.text(
-                right - 4.0,
-                y - 2.0,
-                format!("{name} {}%", trim_level(percent)),
-                color,
-                Align::Right,
-                Baseline::Bottom,
-                font,
-                None,
-                Some(plot),
-            );
+            frame.text(right - 4.0, y - 2.0, format!("{name} {}%", trim_level(percent)), color, Align::Right, Baseline::Bottom, font, None, Some(plot));
         }
     }
     // The figures come up under the pointer, or once selected.
@@ -3040,102 +2029,41 @@ fn paint_position(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme, 
     let reward_per = (target - entry).abs();
     let lot = style.lot.unwrap_or(1.0);
     let qty = position_coins(style, entry, stop) / lot;
-    let rr = if risk_per > 0.0 {
-        reward_per / risk_per
-    } else {
-        0.0
-    };
-    let fp = |v: f64| {
-        if d.billions {
-            format_billions(v, 0.0)
-        } else {
-            format_price(v, Some(d.precision))
-        }
-    };
+    let rr = if risk_per > 0.0 { reward_per / risk_per } else { 0.0 };
+    let fp = |v: f64| if d.billions { format_billions(v, 0.0) } else { format_price(v, Some(d.precision)) };
     let cx = left + w / 2.0;
     let text = style.text_color;
     let tag = |frame: &mut Frame, y: f32, s: String, bg: Color, baseline: Baseline| {
-        frame.text(
-            cx,
-            y,
-            s,
-            text.unwrap_or(bg.contrast_text()),
-            Align::Center,
-            baseline,
-            font,
-            Some(bg),
-            Some(plot),
-        );
+        frame.text(cx, y, s, text.unwrap_or(bg.contrast_text()), Align::Center, baseline, font, Some(bg), Some(plot));
     };
     let line = |name: &str, price: f64, amount: f64| {
         let move_pct = pct(entry, price).abs();
         let ticks = ((price - entry).abs() / tick).round();
         if style.compact {
-            format!(
-                "{} ({}%) {}",
-                fp(price),
-                fixed(move_pct, 2),
-                significant(amount)
-            )
+            format!("{} ({}%) {}", fp(price), fixed(move_pct, 2), significant(amount))
         } else {
-            format!(
-                "{name}: {} ({}%) {}, Amount: {}",
-                fp(price),
-                fixed(move_pct, 2),
-                fixed(ticks, 0),
-                significant(amount)
-            )
+            format!("{name}: {} ({}%) {}, Amount: {}", fp(price), fixed(move_pct, 2), fixed(ticks, 0), significant(amount))
         }
     };
     let target_above = target_y <= entry_y;
     // What running to the target makes and to the stop loses, the legs on the way filled.
     let dir = if long { 1.0 } else { -1.0 };
     let made = |end: f64| run_to(entry, end, qty * lot, &legs, dir).abs();
-    tag(
-        frame,
-        target_y + if target_above { -5.0 } else { 5.0 },
-        line("Target", target, made(target)),
-        profit_line,
-        if target_above {
-            Baseline::Bottom
-        } else {
-            Baseline::Top
-        },
-    );
-    tag(
-        frame,
-        stop_y + if target_above { 5.0 } else { -5.0 },
-        line("Stop", stop, made(stop)),
-        stop_line,
-        if target_above {
-            Baseline::Top
-        } else {
-            Baseline::Bottom
-        },
-    );
+    tag(frame, target_y + if target_above { -5.0 } else { 5.0 }, line("Target", target, made(target)), profit_line, if target_above { Baseline::Bottom } else { Baseline::Top });
+    tag(frame, stop_y + if target_above { 5.0 } else { -5.0 }, line("Stop", stop, made(stop)), stop_line, if target_above { Baseline::Top } else { Baseline::Bottom });
 
     let qty = qty_text(qty, style.qty_decimals);
     let (first, second) = match d.last.filter(|_| !d.draft) {
         Some(last) if !style.compact => {
             let pnl = (last - entry) * if long { 1.0 } else { -1.0 } * lot;
             let q = tradoor_core::format::parse_number(&qty).unwrap_or(0.0);
-            (
-                format!("Open P&L: {}, Qty: {qty}", significant(pnl * q)),
-                format!("Risk/Reward Ratio: {}", fixed(rr, 2)),
-            )
+            (format!("Open P&L: {}, Qty: {qty}", significant(pnl * q)), format!("Risk/Reward Ratio: {}", fixed(rr, 2)))
         }
         _ if style.compact => (qty.clone(), fixed(rr, 2)),
-        _ => (
-            format!("Qty: {qty}"),
-            format!("Risk/Reward Ratio: {}", fixed(rr, 2)),
-        ),
+        _ => (format!("Qty: {qty}"), format!("Risk/Reward Ratio: {}", fixed(rr, 2))),
     };
     let grey = Color::hex(0x9598a1);
-    let (up, down) = if target_above {
-        (Baseline::Top, Baseline::Top)
-    } else {
-        (Baseline::Bottom, Baseline::Bottom)
-    };
+    let (up, down) = if target_above { (Baseline::Top, Baseline::Top) } else { (Baseline::Bottom, Baseline::Bottom) };
     let row = font + 5.0;
     if target_above {
         tag(frame, entry_y + 4.0, first, grey, up);
@@ -3193,24 +2121,16 @@ pub fn distance(d: &Placed<'_>, cursor: (f32, f32), plot: Rect) -> f32 {
         },
         DrawingKind::Channel if d.points.len() >= 3 => {
             let levels = style.levels_for(kind);
-            let line = |f: f64| {
-                d.channel_line(f)
-                    .map(|(p, q)| extend(p, q, plot, ext_left, ext_right))
-            };
+            let line = |f: f64| d.channel_line(f).map(|(p, q)| extend(p, q, plot, ext_left, ext_right));
             let mut best = levels
                 .iter()
                 .filter(|l| l.on || l.value == 0.0 || l.value == 1.0)
                 .filter_map(|l| line(l.value))
                 .map(|(p, q)| distance_to_segment(cursor, p, q))
                 .fold(f32::INFINITY, f32::min);
-            if let (true, Some((p0, q0)), Some((p1, _))) =
-                (style.fill_on.unwrap_or(true), line(0.0), line(1.0))
-            {
+            if let (true, Some((p0, q0)), Some((p1, _))) = (style.fill_on.unwrap_or(true), line(0.0), line(1.0)) {
                 let span = q0.0 - p0.0;
-                if span.abs() > f32::EPSILON
-                    && (cursor.0 - p0.0) / span >= 0.0
-                    && (cursor.0 - p0.0) / span <= 1.0
-                {
+                if span.abs() > f32::EPSILON && (cursor.0 - p0.0) / span >= 0.0 && (cursor.0 - p0.0) / span <= 1.0 {
                     let t = (cursor.0 - p0.0) / span;
                     let y0 = p0.1 + (q0.1 - p0.1) * t;
                     let y1 = y0 + (p1.1 - p0.1);
@@ -3222,172 +2142,68 @@ pub fn distance(d: &Placed<'_>, cursor: (f32, f32), plot: Rect) -> f32 {
             best
         }
         k if k.is_pattern() => pattern_distance(d, cursor, plot),
-        DrawingKind::CyclicLines if d.points.len() >= 2 => cycle_xs(d.points[0], d.points[1], plot)
-            .into_iter()
-            .map(|x| (cursor.0 - x).abs())
-            .fold(f32::INFINITY, f32::min),
-        DrawingKind::TimeCycles if d.points.len() >= 2 => time_arcs(d.points[0], d.points[1], plot)
-            .iter()
-            .map(|arc| polyline_distance(arc, cursor))
-            .fold(
-                distance_to_segment(cursor, d.points[0], d.points[1]),
-                f32::min,
-            ),
-        DrawingKind::SineLine if d.points.len() >= 2 => {
-            polyline_distance(&sine_points(d.points[0], d.points[1], plot), cursor)
-        }
+        DrawingKind::CyclicLines if d.points.len() >= 2 => cycle_xs(d.points[0], d.points[1], plot).into_iter().map(|x| (cursor.0 - x).abs()).fold(f32::INFINITY, f32::min),
+        DrawingKind::TimeCycles if d.points.len() >= 2 => time_arcs(d.points[0], d.points[1], plot).iter().map(|arc| polyline_distance(arc, cursor)).fold(distance_to_segment(cursor, d.points[0], d.points[1]), f32::min),
+        DrawingKind::SineLine if d.points.len() >= 2 => polyline_distance(&sine_points(d.points[0], d.points[1], plot), cursor),
         DrawingKind::FibTime if d.points.len() >= 2 => {
             let (a, b) = (d.points[0], d.points[1]);
-            fib_times(a.0, b.0 - a.0, plot)
-                .map(|(_, x)| (cursor.0 - x).abs())
-                .fold(f32::INFINITY, f32::min)
+            fib_times(a.0, b.0 - a.0, plot).map(|(_, x)| (cursor.0 - x).abs()).fold(f32::INFINITY, f32::min)
         }
         DrawingKind::Fib | DrawingKind::FibExt if d.points.len() >= 2 => {
             let (a, b) = (d.points[0], d.points[1]);
-            let o = if kind == DrawingKind::FibExt {
-                d.points.get(2).copied().unwrap_or(a)
-            } else {
-                a
-            };
+            let o = if kind == DrawingKind::FibExt { d.points.get(2).copied().unwrap_or(a) } else { a };
             let (left, right) = (a.0.min(b.0).min(o.0), a.0.max(b.0).max(o.0));
-            let (x0, x1) = (
-                if ext_left { plot.x } else { left },
-                if ext_right { plot.right() } else { right },
-            );
+            let (x0, x1) = (if ext_left { plot.x } else { left }, if ext_right { plot.right() } else { right });
             if cursor.0 < x0 - 4.0 || cursor.0 > x1 + 4.0 {
                 return f32::INFINITY;
             }
-            d.fib_levels()
-                .iter()
-                .map(|(_, y, _)| (cursor.1 - y).abs())
-                .fold(f32::INFINITY, f32::min)
+            d.fib_levels().iter().map(|(_, y, _)| (cursor.1 - y).abs()).fold(f32::INFINITY, f32::min)
         }
         DrawingKind::Trendline if d.points.len() >= 2 => {
             let (p, q) = extend(d.points[0], d.points[1], plot, ext_left, ext_right);
             distance_to_segment(cursor, p, q)
         }
-        DrawingKind::Disk
-        | DrawingKind::Ellipse
-        | DrawingKind::Triangle
-        | DrawingKind::RotRect
-        | DrawingKind::Arc
-        | DrawingKind::Curve
-        | DrawingKind::DCurve => match outline(kind, &d.points) {
+        DrawingKind::Disk | DrawingKind::Ellipse | DrawingKind::Triangle | DrawingKind::RotRect | DrawingKind::Arc | DrawingKind::Curve | DrawingKind::DCurve => match outline(kind, &d.points) {
             Some((pts, closed)) => {
                 let n = pts.len();
                 let edges = if closed { n } else { n - 1 };
-                let near = (0..edges)
-                    .map(|i| distance_to_segment(cursor, pts[i], pts[(i + 1) % n]))
-                    .fold(f32::INFINITY, f32::min);
-                if closed && style.fill_on.unwrap_or(true) && inside_convex(&pts, cursor) {
-                    0.0
-                } else {
-                    near
-                }
+                let near = (0..edges).map(|i| distance_to_segment(cursor, pts[i], pts[(i + 1) % n])).fold(f32::INFINITY, f32::min);
+                if closed && style.fill_on.unwrap_or(true) && inside_convex(&pts, cursor) { 0.0 } else { near }
             }
             None => f32::INFINITY,
         },
-        DrawingKind::BarsPattern => d
-            .series
-            .chunks(2)
-            .filter_map(|p| p.first())
-            .map(|&(x, h, l)| {
-                if cursor.1 >= h && cursor.1 <= l {
-                    (cursor.0 - x).abs()
-                } else {
-                    f32::INFINITY
-                }
-            })
-            .fold(f32::INFINITY, f32::min)
-            .min(
-                d.points
-                    .iter()
-                    .map(|p| (cursor.0 - p.0).hypot(cursor.1 - p.1))
-                    .fold(f32::INFINITY, f32::min),
-            ),
-        DrawingKind::AnchoredVwap => d
-            .series
-            .windows(2)
-            .map(|w| distance_to_segment(cursor, (w[0].0, w[0].1), (w[1].0, w[1].1)))
-            .fold(
-                ((cursor.0 - d.points[0].0).hypot(cursor.1 - d.points[0].1) - 4.0).max(0.0),
-                f32::min,
-            ),
+        DrawingKind::BarsPattern => d.series.chunks(2).filter_map(|p| p.first()).map(|&(x, h, l)| if cursor.1 >= h && cursor.1 <= l { (cursor.0 - x).abs() } else { f32::INFINITY }).fold(f32::INFINITY, f32::min).min(d.points.iter().map(|p| (cursor.0 - p.0).hypot(cursor.1 - p.1)).fold(f32::INFINITY, f32::min)),
+        DrawingKind::AnchoredVwap => d.series.windows(2).map(|w| distance_to_segment(cursor, (w[0].0, w[0].1), (w[1].0, w[1].1))).fold(((cursor.0 - d.points[0].0).hypot(cursor.1 - d.points[0].1) - 4.0).max(0.0), f32::min),
         DrawingKind::VolumeProfile | DrawingKind::AnchoredProfile => match &d.profile {
             Some(pr) => {
                 // An anchored one's rows stand against the price scale: picked up there too.
-                let x1 = if kind == DrawingKind::AnchoredProfile
-                    && style.profile.right.unwrap_or(true)
-                {
-                    plot.right()
-                } else {
-                    pr.x1
-                };
+                let x1 = if kind == DrawingKind::AnchoredProfile && style.profile.right.unwrap_or(true) { plot.right() } else { pr.x1 };
                 let (x0, t, b) = (pr.x0, pr.top(), pr.bottom());
-                let near = d
-                    .points
-                    .first()
-                    .map_or(f32::INFINITY, |p| (cursor.0 - p.0).hypot(cursor.1 - p.1));
-                if cursor.0 >= x0 && cursor.0 <= x1 && cursor.1 >= t && cursor.1 <= b {
-                    0.0
-                } else {
-                    near.min(distance_to_segment(cursor, (x0, t), (x0, b)))
-                        .min(distance_to_segment(cursor, (x1, t), (x1, b)))
-                }
+                let near = d.points.first().map_or(f32::INFINITY, |p| (cursor.0 - p.0).hypot(cursor.1 - p.1));
+                if cursor.0 >= x0 && cursor.0 <= x1 && cursor.1 >= t && cursor.1 <= b { 0.0 } else { near.min(distance_to_segment(cursor, (x0, t), (x0, b))).min(distance_to_segment(cursor, (x1, t), (x1, b))) }
             }
-            None => d
-                .points
-                .iter()
-                .map(|p| (cursor.0 - p.0).hypot(cursor.1 - p.1))
-                .fold(f32::INFINITY, f32::min),
+            None => d.points.iter().map(|p| (cursor.0 - p.0).hypot(cursor.1 - p.1)).fold(f32::INFINITY, f32::min),
         },
         DrawingKind::FibCircles if d.points.len() >= 2 => {
             let (a, b) = (d.points[0], d.points[1]);
-            let (r, at) = (
-                (b.0 - a.0).hypot(b.1 - a.1),
-                (cursor.0 - a.0).hypot(cursor.1 - a.1),
-            );
-            RING_RATIOS
-                .iter()
-                .map(|k| (at - r * k).abs())
-                .fold(f32::INFINITY, f32::min)
+            let (r, at) = ((b.0 - a.0).hypot(b.1 - a.1), (cursor.0 - a.0).hypot(cursor.1 - a.1));
+            RING_RATIOS.iter().map(|k| (at - r * k).abs()).fold(f32::INFINITY, f32::min)
         }
         DrawingKind::Signpost | DrawingKind::Comment => {
             let (x, y) = d.points[0];
             ((cursor.0 - x).hypot(cursor.1 - (y - 22.0)) - 18.0).max(0.0)
         }
-        DrawingKind::Regression
-        | DrawingKind::Flat
-        | DrawingKind::Disjoint
-        | DrawingKind::Pitchfork
-        | DrawingKind::Schiff
-        | DrawingKind::ModSchiff
-        | DrawingKind::FibFan
-        | DrawingKind::GannBox
-        | DrawingKind::GannFan => match figure(d) {
+        DrawingKind::Regression | DrawingKind::Flat | DrawingKind::Disjoint | DrawingKind::Pitchfork | DrawingKind::Schiff | DrawingKind::ModSchiff | DrawingKind::FibFan | DrawingKind::GannBox | DrawingKind::GannFan => match figure(d) {
             Some((lines, band)) => {
-                let near = lines
-                    .iter()
-                    .map(|(p, q)| distance_to_segment(cursor, *p, *q))
-                    .fold(f32::INFINITY, f32::min);
+                let near = lines.iter().map(|(p, q)| distance_to_segment(cursor, *p, *q)).fold(f32::INFINITY, f32::min);
                 match band {
-                    Some(q)
-                        if style.fill_on.unwrap_or(true)
-                            && (inside_convex(&[q[0], q[1], q[2]], cursor)
-                                || inside_convex(&[q[0], q[2], q[3]], cursor)) =>
-                    {
-                        0.0
-                    }
+                    Some(q) if style.fill_on.unwrap_or(true) && (inside_convex(&[q[0], q[1], q[2]], cursor) || inside_convex(&[q[0], q[2], q[3]], cursor)) => 0.0,
                     _ => near,
                 }
             }
             None => f32::INFINITY,
         },
-        DrawingKind::MarkUp
-        | DrawingKind::MarkDown
-        | DrawingKind::Flag
-        | DrawingKind::Pin
-        | DrawingKind::PriceLabel => {
+        DrawingKind::MarkUp | DrawingKind::MarkDown | DrawingKind::Flag | DrawingKind::Pin | DrawingKind::PriceLabel => {
             let (x, y) = d.points[0];
             let at = match kind {
                 DrawingKind::MarkUp => (x, y + 11.0),
@@ -3397,24 +2213,14 @@ pub fn distance(d: &Placed<'_>, cursor: (f32, f32), plot: Rect) -> f32 {
             };
             ((cursor.0 - at.0).hypot(cursor.1 - at.1) - 12.0).max(0.0)
         }
-        DrawingKind::Marker | DrawingKind::PriceNote | DrawingKind::Callout
-            if d.points.len() >= 2 =>
-        {
+        DrawingKind::Marker | DrawingKind::PriceNote | DrawingKind::Callout if d.points.len() >= 2 => {
             let (a, b) = (d.points[0], d.points[1]);
-            let tag = if kind == DrawingKind::Marker {
-                f32::INFINITY
-            } else {
-                ((cursor.0 - b.0).hypot(cursor.1 - b.1) - 16.0).max(0.0)
-            };
+            let tag = if kind == DrawingKind::Marker { f32::INFINITY } else { ((cursor.0 - b.0).hypot(cursor.1 - b.1) - 16.0).max(0.0) };
             distance_to_segment(cursor, a, b).min(tag)
         }
         DrawingKind::Vertical => (cursor.0 - d.points[0].0).abs(),
-        DrawingKind::Cross => (cursor.0 - d.points[0].0)
-            .abs()
-            .min((cursor.1 - d.points[0].1).abs()),
-        DrawingKind::Circle => {
-            ((cursor.0 - d.points[0].0).hypot(cursor.1 - d.points[0].1) - CIRCLE_PX).max(0.0)
-        }
+        DrawingKind::Cross => (cursor.0 - d.points[0].0).abs().min((cursor.1 - d.points[0].1).abs()),
+        DrawingKind::Circle => ((cursor.0 - d.points[0].0).hypot(cursor.1 - d.points[0].1) - CIRCLE_PX).max(0.0),
         _ => distance_to_drawing(kind, &d.points, cursor, &FIB_LEVELS),
     }
 }
@@ -3428,39 +2234,16 @@ mod tests {
         let s = DrawingStyle::from_pairs([("legs", "t,110,50|a,95,100|x,1,1|c,96")]);
         assert_eq!(s.legs, vec![(b't', 110.0, 50.0), (b'a', 95.0, 100.0)]);
         assert_eq!(run_to(100.0, 120.0, 2.0, &[], 1.0), 40.0);
-        assert_eq!(
-            run_to(100.0, 120.0, 2.0, &s.legs, 1.0),
-            30.0,
-            "half taken at 110, half run to 120; the add is not on the way"
-        );
-        assert_eq!(
-            run_to(100.0, 90.0, 2.0, &s.legs, 1.0),
-            -30.0,
-            "two more coins at 95, all four stopped at 90"
-        );
-        assert_eq!(
-            run_to(100.0, 90.0, 1.0, &[(b'c', 95.0, 50.0)], -1.0),
-            7.5,
-            "a short gains as it falls"
-        );
+        assert_eq!(run_to(100.0, 120.0, 2.0, &s.legs, 1.0), 30.0, "half taken at 110, half run to 120; the add is not on the way");
+        assert_eq!(run_to(100.0, 90.0, 2.0, &s.legs, 1.0), -30.0, "two more coins at 95, all four stopped at 90");
+        assert_eq!(run_to(100.0, 90.0, 1.0, &[(b'c', 95.0, 50.0)], -1.0), 7.5, "a short gains as it falls");
     }
 
     #[test]
     fn an_angle_is_near_the_library_s() {
-        for (rise, run) in [
-            (1.0, 1.0),
-            (1.0, 3.0),
-            (-2.0, 1.0),
-            (5.0, 0.2),
-            (0.0, 1.0),
-            (-0.3, 4.0),
-        ] {
+        for (rise, run) in [(1.0, 1.0), (1.0, 3.0), (-2.0, 1.0), (5.0, 0.2), (0.0, 1.0), (-0.3, 4.0)] {
             let exact = (rise as f32).atan2(run).to_degrees();
-            assert!(
-                (angle_degrees(rise, run) - exact).abs() < 0.1,
-                "{rise}/{run}: {} vs {exact}",
-                angle_degrees(rise, run)
-            );
+            assert!((angle_degrees(rise, run) - exact).abs() < 0.1, "{rise}/{run}: {} vs {exact}", angle_degrees(rise, run));
         }
         assert_eq!(angle_degrees(3.0, 0.0), 90.0);
     }
@@ -3469,43 +2252,16 @@ mod tests {
     fn shapes_are_traced_where_they_are_drawn() {
         let (pts, closed) = outline(DrawingKind::Disk, &[(100.0, 100.0), (150.0, 100.0)]).unwrap();
         assert!(closed && pts.len() == ROUND_STEPS);
-        assert!(
-            pts.iter()
-                .all(|p| ((p.0 - 100.0).hypot(p.1 - 100.0) - 50.0).abs() < 0.05),
-            "every point 50px out, after 48 turns too"
-        );
+        assert!(pts.iter().all(|p| ((p.0 - 100.0).hypot(p.1 - 100.0) - 50.0).abs() < 0.05), "every point 50px out, after 48 turns too");
         let (pts, _) = outline(DrawingKind::Ellipse, &[(0.0, 0.0), (200.0, 100.0)]).unwrap();
-        assert!(
-            (pts[0].0 - 200.0).abs() < 0.01 && (pts[0].1 - 50.0).abs() < 0.01,
-            "{:?}",
-            pts[0]
-        );
-        assert!(
-            (pts[12].0 - 100.0).abs() < 0.05 && (pts[12].1 - 100.0).abs() < 0.05,
-            "a quarter round: {:?}",
-            pts[12]
-        );
-        let (pts, _) = outline(
-            DrawingKind::RotRect,
-            &[(0.0, 0.0), (100.0, 0.0), (50.0, 30.0)],
-        )
-        .unwrap();
+        assert!((pts[0].0 - 200.0).abs() < 0.01 && (pts[0].1 - 50.0).abs() < 0.01, "{:?}", pts[0]);
+        assert!((pts[12].0 - 100.0).abs() < 0.05 && (pts[12].1 - 100.0).abs() < 0.05, "a quarter round: {:?}", pts[12]);
+        let (pts, _) = outline(DrawingKind::RotRect, &[(0.0, 0.0), (100.0, 0.0), (50.0, 30.0)]).unwrap();
         assert_eq!(pts[2], (100.0, 30.0));
-        let (pts, closed) =
-            outline(DrawingKind::Arc, &[(0.0, 0.0), (100.0, 0.0), (50.0, 40.0)]).unwrap();
-        assert!(
-            !closed && (pts[16].0 - 50.0).abs() < 0.01 && (pts[16].1 - 40.0).abs() < 0.01,
-            "through its third point: {:?}",
-            pts[16]
-        );
-        assert!(inside_convex(
-            &[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)],
-            (5.0, 5.0)
-        ));
-        assert!(!inside_convex(
-            &[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)],
-            (15.0, 5.0)
-        ));
+        let (pts, closed) = outline(DrawingKind::Arc, &[(0.0, 0.0), (100.0, 0.0), (50.0, 40.0)]).unwrap();
+        assert!(!closed && (pts[16].0 - 50.0).abs() < 0.01 && (pts[16].1 - 40.0).abs() < 0.01, "through its third point: {:?}", pts[16]);
+        assert!(inside_convex(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], (5.0, 5.0)));
+        assert!(!inside_convex(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], (15.0, 5.0)));
     }
 
     #[test]
@@ -3515,57 +2271,20 @@ mod tests {
         assert_eq!(DrawingKind::Elliott5.arity(), 6);
         assert_eq!(DrawingKind::ElliottWxy.arity(), 4);
         assert_eq!(DrawingKind::SineLine.arity(), 2);
-        let plot = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 400.0,
-            h: 300.0,
-        };
-        let zig = [
-            (10.0, 200.0),
-            (60.0, 100.0),
-            (110.0, 150.0),
-            (160.0, 80.0),
-            (210.0, 130.0),
-        ];
+        let plot = Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 };
+        let zig = [(10.0, 200.0), (60.0, 100.0), (110.0, 150.0), (160.0, 80.0), (210.0, 130.0)];
         assert!(is_peak(&zig, 1) && !is_peak(&zig, 2) && !is_peak(&zig, 0));
         assert_eq!(guides(DrawingKind::Xabcd, &zig, plot).len(), 4);
-        assert_eq!(
-            guides(DrawingKind::Xabcd, &zig[..3], plot).len(),
-            1,
-            "only the guides whose turns are placed"
-        );
+        assert_eq!(guides(DrawingKind::Xabcd, &zig[..3], plot).len(), 1, "only the guides whose turns are placed");
         let tri = [(0.0, 100.0), (50.0, 200.0), (100.0, 120.0), (150.0, 180.0)];
         let sides = guides(DrawingKind::TrianglePattern, &tri, plot);
-        assert!(
-            (sides[0].1.0 - sides[1].1.0).abs() < 0.01 && (sides[0].1.1 - sides[1].1.1).abs() < 0.5,
-            "the sides meet: {sides:?}"
-        );
-        assert_eq!(
-            cycle_xs((100.0, 0.0), (150.0, 0.0), plot),
-            vec![100.0, 150.0, 200.0, 250.0, 300.0, 350.0, 400.0]
-        );
+        assert!((sides[0].1.0 - sides[1].1.0).abs() < 0.01 && (sides[0].1.1 - sides[1].1.1).abs() < 0.5, "the sides meet: {sides:?}");
+        assert_eq!(cycle_xs((100.0, 0.0), (150.0, 0.0), plot), vec![100.0, 150.0, 200.0, 250.0, 300.0, 350.0, 400.0]);
         let arcs = time_arcs((100.0, 200.0), (140.0, 200.0), plot);
-        assert!(
-            arcs.len() >= 10
-                && arcs
-                    .iter()
-                    .any(|a| (a[0].0 - 140.0).abs() < 0.01 && (a[12].1 - 180.0).abs() < 0.1),
-            "a semicircle 20 up"
-        );
+        assert!(arcs.len() >= 10 && arcs.iter().any(|a| (a[0].0 - 140.0).abs() < 0.01 && (a[12].1 - 180.0).abs() < 0.1), "a semicircle 20 up");
         let wave = sine_points((100.0, 50.0), (140.0, 150.0), plot);
-        let near = |x: f32| {
-            wave.iter()
-                .min_by(|p, q| (p.0 - x).abs().total_cmp(&(q.0 - x).abs()))
-                .unwrap()
-                .1
-        };
-        assert!(
-            (near(100.0) - 50.0).abs() < 0.5
-                && (near(140.0) - 150.0).abs() < 0.5
-                && (near(340.0) - 50.0).abs() < 1.0,
-            "crest, trough, crest again"
-        );
+        let near = |x: f32| wave.iter().min_by(|p, q| (p.0 - x).abs().total_cmp(&(q.0 - x).abs())).unwrap().1;
+        assert!((near(100.0) - 50.0).abs() < 0.5 && (near(140.0) - 150.0).abs() < 0.5 && (near(340.0) - 50.0).abs() < 1.0, "crest, trough, crest again");
         assert!(wave.first().unwrap().0 <= 0.0 && wave.last().unwrap().0 >= 400.0);
     }
 
@@ -3583,77 +2302,19 @@ mod tests {
 
     #[test]
     fn styles_read_from_strings() {
-        let margin =
-            DrawingStyle::from_pairs([("sizeBy", "margin"), ("margin", "200"), ("leverage", "5")]);
-        assert_eq!(
-            position_coins(&margin, 100.0, 90.0),
-            position_coins(&margin, 100.0, 50.0),
-            "the stop moves what it risks, not its size"
-        );
+        let margin = DrawingStyle::from_pairs([("sizeBy", "margin"), ("margin", "200"), ("leverage", "5")]);
+        assert_eq!(position_coins(&margin, 100.0, 90.0), position_coins(&margin, 100.0, 50.0), "the stop moves what it risks, not its size");
         assert_eq!(position_coins(&margin, 100.0, 90.0), 10.0);
-        assert_eq!(
-            position_coins(
-                &DrawingStyle::from_pairs([("riskUnit", "cash"), ("risk", "20")]),
-                100.0,
-                90.0
-            ),
-            2.0,
-            "its risk over its stop"
-        );
-        let s = DrawingStyle::from_pairs([
-            ("color", "#ff0000"),
-            ("width", "3"),
-            ("dash", "dotted"),
-            ("extendRight", "1"),
-            ("levels", "0,1|0.5,0,#00ff00,dashed|bad"),
-            ("riskUnit", "cash"),
-            ("nope", "x"),
-        ]);
+        assert_eq!(position_coins(&DrawingStyle::from_pairs([("riskUnit", "cash"), ("risk", "20")]), 100.0, 90.0), 2.0, "its risk over its stop");
+        let s = DrawingStyle::from_pairs([("color", "#ff0000"), ("width", "3"), ("dash", "dotted"), ("extendRight", "1"), ("levels", "0,1|0.5,0,#00ff00,dashed|bad"), ("riskUnit", "cash"), ("nope", "x")]);
         assert_eq!(s.color, Some(Color::hex(0xff0000)));
-        assert_eq!(
-            (s.width, s.dash, s.extend_right, s.risk_cash),
-            (Some(3.0), Dash::Dotted, Some(true), true)
-        );
+        assert_eq!((s.width, s.dash, s.extend_right, s.risk_cash), (Some(3.0), Dash::Dotted, Some(true), true));
         let levels = s.levels.unwrap();
         assert_eq!(levels.len(), 2);
-        assert_eq!(
-            levels[1],
-            Level {
-                value: 0.5,
-                on: false,
-                color: Some(Color::hex(0x00ff00)),
-                dash: Dash::Dashed
-            }
-        );
-        let f = DrawingStyle::from_pairs([
-            ("trendOn", "0"),
-            ("trendDash", "dotted"),
-            ("reverse", "1"),
-            ("levelsAs", "percent"),
-            ("labelH", "right"),
-            ("labelV", "middle"),
-            ("textV", "bottom"),
-            ("logLevels", "1"),
-        ])
-        .fib;
-        assert_eq!(
-            (
-                f.trend,
-                f.trend_dash,
-                f.reverse,
-                f.percent,
-                f.label_h,
-                f.label_v,
-                f.text_h,
-                f.text_v,
-                f.log
-            ),
-            (false, Dash::Dotted, true, true, 2, 1, 1, 2, true)
-        );
-        assert_eq!(
-            DrawingStyle::default().levels_for(DrawingKind::Fib).len(),
-            24
-        );
+        assert_eq!(levels[1], Level { value: 0.5, on: false, color: Some(Color::hex(0x00ff00)), dash: Dash::Dashed });
+        let f = DrawingStyle::from_pairs([("trendOn", "0"), ("trendDash", "dotted"), ("reverse", "1"), ("levelsAs", "percent"), ("labelH", "right"), ("labelV", "middle"), ("textV", "bottom"), ("logLevels", "1")]).fib;
+        assert_eq!((f.trend, f.trend_dash, f.reverse, f.percent, f.label_h, f.label_v, f.text_h, f.text_v, f.log), (false, Dash::Dotted, true, true, 2, 1, 1, 2, true));
+        assert_eq!(DrawingStyle::default().levels_for(DrawingKind::Fib).len(), 24);
         assert_eq!(trim_level(0.618), "0.618");
         assert_eq!(trim_level(1.0), "1");
     }

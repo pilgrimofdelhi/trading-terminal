@@ -14,10 +14,7 @@ pub(super) enum Json {
 impl Json {
     pub(super) fn get(&self, key: &str) -> Option<&Json> {
         match self {
-            Json::Obj(fields) => fields
-                .iter()
-                .find(|(k, _)| k == key.as_bytes())
-                .map(|(_, v)| v),
+            Json::Obj(fields) => fields.iter().find(|(k, _)| k == key.as_bytes()).map(|(_, v)| v),
             _ => None,
         }
     }
@@ -130,10 +127,7 @@ impl Reader<'_> {
         let start = self.i;
         let mut n: i128 = 0;
         while let Some(c @ b'0'..=b'9') = self.b.get(self.i).copied() {
-            n = n
-                .checked_mul(10)
-                .and_then(|n| n.checked_add((c - b'0') as i128))
-                .ok_or("a number in the request is too large")?;
+            n = n.checked_mul(10).and_then(|n| n.checked_add((c - b'0') as i128)).ok_or("a number in the request is too large")?;
             self.i += 1;
         }
         if self.i == start {
@@ -164,9 +158,7 @@ impl Reader<'_> {
                         b'f' => out.push(12),
                         b'u' => {
                             let h = self.b.get(self.i..self.i + 4).ok_or(BAD)?;
-                            let code =
-                                u32::from_str_radix(std::str::from_utf8(h).map_err(|_| BAD)?, 16)
-                                    .map_err(|_| BAD)?;
+                            let code = u32::from_str_radix(std::str::from_utf8(h).map_err(|_| BAD)?, 16).map_err(|_| BAD)?;
                             self.i += 4;
                             let ch = char::from_u32(code).unwrap_or('\u{fffd}');
                             out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
@@ -196,9 +188,7 @@ pub(super) struct Writer {
 
 impl Writer {
     pub(super) fn new() -> Writer {
-        Writer {
-            s: String::from("{"),
-        }
+        Writer { s: String::from("{") }
     }
 
     fn name(&mut self, n: &str) {
@@ -239,12 +229,7 @@ impl Writer {
     }
 
     /// An array of objects, each written by `item`.
-    pub(super) fn array<T>(
-        &mut self,
-        n: &str,
-        items: impl Iterator<Item = T>,
-        item: impl Fn(&mut Writer, T),
-    ) {
+    pub(super) fn array<T>(&mut self, n: &str, items: impl Iterator<Item = T>, item: impl Fn(&mut Writer, T)) {
         self.name(n);
         self.s.push('[');
         for (i, x) in items.enumerate() {

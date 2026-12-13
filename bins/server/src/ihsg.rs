@@ -12,14 +12,14 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::RwLock;
 
 use anyhow::{anyhow, bail};
 use serde_json::Value;
-use tradoor_codec::{Period, RawCandle, TickCandles, Tier};
+use tradoor_codec::{Period, RawCandle, Tier, TickCandles};
 use tradoor_core::{Candle, Interval};
-use tradoor_store::{DataDir, now_ms};
+use tradoor_store::{now_ms, DataDir};
 use tradoor_venues::{MarketRef, Venue};
 
 pub const SYMBOL: &str = "IHSG";
@@ -82,16 +82,9 @@ impl Ihsg {
     /// Another series of Yahoo's daily bars, kept the same way: `SENSEX`.
     pub fn open_as(data_dir: &Path, symbol: &'static str) -> anyhow::Result<Self> {
         let dir = DataDir::new(data_dir.join("series"));
-        let market =
-            MarketRef::new(Venue::Index, symbol).ok_or_else(|| anyhow!("{symbol} is no symbol"))?;
+        let market = MarketRef::new(Venue::Index, symbol).ok_or_else(|| anyhow!("{symbol} is no symbol"))?;
         let days = load(&dir, &market);
-        Ok(Self {
-            symbol,
-            dir,
-            market,
-            days: RwLock::new(days),
-            read: AtomicI64::new(0),
-        })
+        Ok(Self { symbol, dir, market, days: RwLock::new(days), read: AtomicI64::new(0) })
     }
 
     pub fn symbol(&self) -> &'static str {
@@ -107,15 +100,8 @@ impl Ihsg {
     /// Read Yahoo and keep the closed days that are new or corrected.
     pub async fn refresh(&self, http: &reqwest::Client) -> anyhow::Result<()> {
         let now = now_ms();
-        let range = if now - self.read.load(Ordering::Relaxed) > STALE {
-            WHOLE
-        } else {
-            RECENT
-        };
-        let url = format!(
-            "{}&{range}",
-            CHART.replace("{ticker}", ticker_of(self.symbol))
-        );
+        let range = if now - self.read.load(Ordering::Relaxed) > STALE { WHOLE } else { RECENT };
+        let url = format!("{}&{range}", CHART.replace("{ticker}", ticker_of(self.symbol)));
         let resp = http.get(&url).send().await?;
         let status = resp.status();
         let body = resp.text().await?;
@@ -133,13 +119,8 @@ impl Ihsg {
             return Ok(());
         }
         let old = self.days.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let all = TickCandles::merge(&[old.clone(), fresh.clone()])?
-            .ok_or_else(|| anyhow!("nothing to merge"))?;
-        let mut years: Vec<Period> = fresh
-            .open_time
-            .iter()
-            .map(|&t| Period::containing(t, Tier::Year))
-            .collect();
+        let all = TickCandles::merge(&[old.clone(), fresh.clone()])?.ok_or_else(|| anyhow!("nothing to merge"))?;
+        let mut years: Vec<Period> = fresh.open_time.iter().map(|&t| Period::containing(t, Tier::Year)).collect();
         years.dedup();
         for year in years {
             let part = all.slice(year.start(), year.end());
@@ -154,13 +135,7 @@ impl Ihsg {
     /// The bars of a length opening from `start` to `end`: the first `limit`
     /// of them when `start` is given, else the last. Counted in bars rather
     /// than time, so a holiday leaves no answer empty. None shorter than a day.
-    pub fn bars(
-        &self,
-        interval: Interval,
-        start: Option<i64>,
-        end: Option<i64>,
-        limit: usize,
-    ) -> Vec<Candle> {
+    pub fn bars(&self, interval: Interval, start: Option<i64>, end: Option<i64>, limit: usize) -> Vec<Candle> {
         let days = self.days.read().unwrap_or_else(|e| e.into_inner());
         let folded = match interval {
             Interval::D1 => days.to_candles(),
@@ -168,18 +143,10 @@ impl Ihsg {
             _ => return Vec::new(),
         };
         let from = start.map_or(0, |s| folded.partition_point(|c| c.open_time < s));
-        let to = end
-            .map_or(folded.len(), |e| {
-                folded.partition_point(|c| c.open_time <= e)
-            })
-            .max(from);
+        let to = end.map_or(folded.len(), |e| folded.partition_point(|c| c.open_time <= e)).max(from);
         let range = &folded[from..to];
         let cut = range.len().saturating_sub(limit);
-        if start.is_some() {
-            range[..range.len() - cut].to_vec()
-        } else {
-            range[cut..].to_vec()
-        }
+        if start.is_some() { range[..range.len() - cut].to_vec() } else { range[cut..].to_vec() }
     }
 }
 
@@ -196,10 +163,7 @@ fn load(dir: &DataDir, market: &MarketRef) -> TickCandles {
             }
         })
         .collect();
-    TickCandles::merge(&parts)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| TickCandles::empty(Interval::D1))
+    TickCandles::merge(&parts).ok().flatten().unwrap_or_else(|| TickCandles::empty(Interval::D1))
 }
 
 /// Yahoo's chart answer as the days closed by `now`, to the index's two
@@ -212,50 +176,21 @@ fn yahoo_days(answer: &Value, now: i64) -> anyhow::Result<TickCandles> {
         bail!("no bars in Yahoo's answer: {}", answer["chart"]["error"]);
     }
     // A range with no trading in it has no times at all.
-    let Some(times) = result["timestamp"].as_array() else {
-        return Ok(TickCandles::empty(Interval::D1));
-    };
+    let Some(times) = result["timestamp"].as_array() else { return Ok(TickCandles::empty(Interval::D1)) };
     // By day: of two rows of one, the later is the newer.
     let mut days = BTreeMap::new();
     for (i, t) in times.iter().enumerate() {
         let price = |key: &str| quote[key][i].as_f64().filter(|v| v.is_finite() && *v > 0.0);
-        let (Some(t), Some(open), Some(high), Some(low), Some(close)) = (
-            t.as_i64(),
-            price("open"),
-            price("high"),
-            price("low"),
-            price("close"),
-        ) else {
-            continue;
-        };
+        let (Some(t), Some(open), Some(high), Some(low), Some(close)) = (t.as_i64(), price("open"), price("high"), price("low"), price("close")) else { continue };
         let day = Interval::D1.align(t * 1000);
         if closed(day, now) {
-            let prices = [
-                open,
-                high.max(open).max(close),
-                low.min(open).min(close),
-                close,
-            ]
-            .map(|p| format!("{p:.2}"));
-            days.insert(
-                day,
-                (prices, quote["volume"][i].as_u64().unwrap_or(0).to_string()),
-            );
+            let prices = [open, high.max(open).max(close), low.min(open).min(close), close].map(|p| format!("{p:.2}"));
+            days.insert(day, (prices, quote["volume"][i].as_u64().unwrap_or(0).to_string()));
         }
     }
     let rows: Vec<RawCandle<'_>> = days
         .iter()
-        .map(|(t, ([open, high, low, close], volume))| RawCandle {
-            open_time: *t,
-            open,
-            high,
-            low,
-            close,
-            volume,
-            quote_volume: None,
-            taker_buy_volume: None,
-            trades: None,
-        })
+        .map(|(t, ([open, high, low, close], volume))| RawCandle { open_time: *t, open, high, low, close, volume, quote_volume: None, taker_buy_volume: None, trades: None })
         .collect();
     Ok(TickCandles::from_raw(Interval::D1, &rows)?)
 }
@@ -276,25 +211,11 @@ mod tests {
 
     #[test]
     fn only_closed_days_are_read() {
-        let rows = answer(
-            &[OPEN - 2 * 86_400, OPEN - 86_400, OPEN, OPEN + 25_203],
-            &[Some(5263.22509765625), None, Some(5270.0), Some(5338.458)],
-        );
+        let rows = answer(&[OPEN - 2 * 86_400, OPEN - 86_400, OPEN, OPEN + 25_203], &[Some(5263.22509765625), None, Some(5270.0), Some(5338.458)]);
         let trading = yahoo_days(&rows, FRIDAY + 8 * HOUR).unwrap().to_candles();
-        assert_eq!(
-            trading
-                .iter()
-                .map(|c| (c.open_time, c.close, c.volume))
-                .collect::<Vec<_>>(),
-            [(FRIDAY - 2 * DAY, 5263.23, 7.0)],
-            "no holiday, not the day still trading"
-        );
+        assert_eq!(trading.iter().map(|c| (c.open_time, c.close, c.volume)).collect::<Vec<_>>(), [(FRIDAY - 2 * DAY, 5263.23, 7.0)], "no holiday, not the day still trading");
         let after = yahoo_days(&rows, FRIDAY + 10 * HOUR).unwrap().to_candles();
-        assert_eq!(
-            after.last().map(|c| (c.open_time, c.close)),
-            Some((FRIDAY, 5338.46)),
-            "closed, with the day's newest row"
-        );
+        assert_eq!(after.last().map(|c| (c.open_time, c.close)), Some((FRIDAY, 5338.46)), "closed, with the day's newest row");
         assert!(yahoo_days(&serde_json::json!({ "chart": { "result": null, "error": { "code": "Not Found" } } }), FRIDAY).is_err());
     }
 
@@ -304,72 +225,24 @@ mod tests {
         let ihsg = Ihsg::open(&root).unwrap();
         // 31 December 2025, then Thursday and Friday of the week above.
         let times = [1_767_164_400, OPEN - 86_400, OPEN];
-        ihsg.keep(
-            yahoo_days(
-                &answer(&times, &[Some(10.0), Some(12.0), Some(11.0)]),
-                i64::MAX / 2,
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        ihsg.keep(yahoo_days(&answer(&times, &[Some(10.0), Some(12.0), Some(11.0)]), i64::MAX / 2).unwrap()).unwrap();
         // A correction of Friday.
-        ihsg.keep(yahoo_days(&answer(&[OPEN], &[Some(9.0)]), i64::MAX / 2).unwrap())
-            .unwrap();
+        ihsg.keep(yahoo_days(&answer(&[OPEN], &[Some(9.0)]), i64::MAX / 2).unwrap()).unwrap();
         let again = Ihsg::open(&root).unwrap();
-        assert_eq!(
-            again
-                .bars(Interval::D1, None, None, 10)
-                .iter()
-                .map(|c| c.close)
-                .collect::<Vec<_>>(),
-            [10.0, 12.0, 9.0]
-        );
-        assert_eq!(
-            again
-                .bars(Interval::W1, None, None, 1)
-                .iter()
-                .map(|c| (c.open, c.close))
-                .collect::<Vec<_>>(),
-            [(12.0, 9.0)]
-        );
-        assert_eq!(
-            again.bars(Interval::D1, Some(0), None, 1)[0].close,
-            10.0,
-            "from a start, the first"
-        );
-        assert_eq!(
-            again.bars(Interval::D1, None, Some(FRIDAY - DAY), 10).len(),
-            2
-        );
-        assert!(
-            again.bars(Interval::H1, None, None, 10).is_empty()
-                && again
-                    .bars(Interval::D1, Some(i64::MAX), Some(0), 10)
-                    .is_empty()
-        );
-        assert_eq!(
-            std::fs::read_dir(root.join("series/index/IHSG/1d"))
-                .unwrap()
-                .count(),
-            2,
-            "a file a year"
-        );
+        assert_eq!(again.bars(Interval::D1, None, None, 10).iter().map(|c| c.close).collect::<Vec<_>>(), [10.0, 12.0, 9.0]);
+        assert_eq!(again.bars(Interval::W1, None, None, 1).iter().map(|c| (c.open, c.close)).collect::<Vec<_>>(), [(12.0, 9.0)]);
+        assert_eq!(again.bars(Interval::D1, Some(0), None, 1)[0].close, 10.0, "from a start, the first");
+        assert_eq!(again.bars(Interval::D1, None, Some(FRIDAY - DAY), 10).len(), 2);
+        assert!(again.bars(Interval::H1, None, None, 10).is_empty() && again.bars(Interval::D1, Some(i64::MAX), Some(0), 10).is_empty());
+        assert_eq!(std::fs::read_dir(root.join("series/index/IHSG/1d")).unwrap().count(), 2, "a file a year");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn reads_come_due_after_jakarta_closes() {
         assert_eq!(last_due(FRIDAY + 10 * HOUR), FRIDAY + 10 * HOUR);
-        assert_eq!(
-            last_due(FRIDAY + 10 * HOUR - 1),
-            FRIDAY - DAY + 13 * HOUR,
-            "not before the close: yesterday's second"
-        );
+        assert_eq!(last_due(FRIDAY + 10 * HOUR - 1), FRIDAY - DAY + 13 * HOUR, "not before the close: yesterday's second");
         assert_eq!(last_due(FRIDAY + 14 * HOUR), FRIDAY + 13 * HOUR);
-        assert_eq!(
-            last_due(FRIDAY + 3 * DAY + 9 * HOUR),
-            FRIDAY + 13 * HOUR,
-            "none over the weekend, nor Monday before the close"
-        );
+        assert_eq!(last_due(FRIDAY + 3 * DAY + 9 * HOUR), FRIDAY + 13 * HOUR, "none over the weekend, nor Monday before the close");
     }
 }

@@ -5,10 +5,7 @@
 
 use tradoor_render::Frame;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{
-    OffscreenCanvas, WebGl2RenderingContext as GL, WebGlBuffer, WebGlProgram, WebGlShader,
-    WebGlUniformLocation, WebGlVertexArrayObject, WebglLoseContext,
-};
+use web_sys::{OffscreenCanvas, WebGl2RenderingContext as GL, WebGlBuffer, WebGlProgram, WebGlShader, WebGlUniformLocation, WebGlVertexArrayObject, WebglLoseContext};
 
 const VERTEX: &str = "#version 300 es
 layout(location = 0) in vec2 a_pos;
@@ -54,46 +51,26 @@ fn compile(gl: &GL, kind: u32, source: &str) -> Result<WebGlShader, JsValue> {
     let shader = gl.create_shader(kind).ok_or("could not create a shader")?;
     gl.shader_source(&shader, source);
     gl.compile_shader(&shader);
-    if gl
-        .get_shader_parameter(&shader, GL::COMPILE_STATUS)
-        .as_bool()
-        != Some(true)
-    {
-        return Err(JsValue::from_str(
-            &gl.get_shader_info_log(&shader).unwrap_or_default(),
-        ));
+    if gl.get_shader_parameter(&shader, GL::COMPILE_STATUS).as_bool() != Some(true) {
+        return Err(JsValue::from_str(&gl.get_shader_info_log(&shader).unwrap_or_default()));
     }
     Ok(shader)
 }
 
 /// The program, vertex array and buffers a frame is drawn with: made with the
 /// context, and again when a lost context is given back.
-type Parts = (
-    WebGlProgram,
-    WebGlVertexArrayObject,
-    WebGlBuffer,
-    WebGlBuffer,
-    Option<WebGlUniformLocation>,
-);
+type Parts = (WebGlProgram, WebGlVertexArrayObject, WebGlBuffer, WebGlBuffer, Option<WebGlUniformLocation>);
 
 fn parts(gl: &GL) -> Result<Parts, JsValue> {
     let program = gl.create_program().ok_or("could not create a program")?;
     gl.attach_shader(&program, &compile(gl, GL::VERTEX_SHADER, VERTEX)?);
     gl.attach_shader(&program, &compile(gl, GL::FRAGMENT_SHADER, FRAGMENT)?);
     gl.link_program(&program);
-    if gl
-        .get_program_parameter(&program, GL::LINK_STATUS)
-        .as_bool()
-        != Some(true)
-    {
-        return Err(JsValue::from_str(
-            &gl.get_program_info_log(&program).unwrap_or_default(),
-        ));
+    if gl.get_program_parameter(&program, GL::LINK_STATUS).as_bool() != Some(true) {
+        return Err(JsValue::from_str(&gl.get_program_info_log(&program).unwrap_or_default()));
     }
 
-    let vao = gl
-        .create_vertex_array()
-        .ok_or("could not create a vertex array")?;
+    let vao = gl.create_vertex_array().ok_or("could not create a vertex array")?;
     gl.bind_vertex_array(Some(&vao));
     let positions = gl.create_buffer().ok_or("could not create a buffer")?;
     gl.bind_buffer(GL::ARRAY_BUFFER, Some(&positions));
@@ -105,12 +82,7 @@ fn parts(gl: &GL) -> Result<Parts, JsValue> {
     gl.vertex_attrib_pointer_with_i32(1, 4, GL::UNSIGNED_BYTE, true, 0, 0);
 
     gl.enable(GL::BLEND);
-    gl.blend_func_separate(
-        GL::SRC_ALPHA,
-        GL::ONE_MINUS_SRC_ALPHA,
-        GL::ONE,
-        GL::ONE_MINUS_SRC_ALPHA,
-    );
+    gl.blend_func_separate(GL::SRC_ALPHA, GL::ONE_MINUS_SRC_ALPHA, GL::ONE, GL::ONE_MINUS_SRC_ALPHA);
     let u_size = gl.get_uniform_location(&program, "u_size");
     Ok((program, vao, positions, colors, u_size))
 }
@@ -118,43 +90,19 @@ fn parts(gl: &GL) -> Result<Parts, JsValue> {
 impl Gl {
     pub fn new(canvas: OffscreenCanvas) -> Result<Self, JsValue> {
         let options = js_sys::Object::new();
-        for (key, value) in [
-            ("antialias", true),
-            ("alpha", true),
-            ("depth", false),
-            ("stencil", false),
-            ("preserveDrawingBuffer", false),
-        ] {
+        for (key, value) in [("antialias", true), ("alpha", true), ("depth", false), ("stencil", false), ("preserveDrawingBuffer", false)] {
             js_sys::Reflect::set(&options, &key.into(), &value.into())?;
         }
-        let gl: GL = canvas
-            .get_context_with_context_options("webgl2", &options)?
-            .ok_or("WebGL2 is not available in this browser")?
-            .dyn_into()?;
+        let gl: GL = canvas.get_context_with_context_options("webgl2", &options)?.ok_or("WebGL2 is not available in this browser")?.dyn_into()?;
         let (program, vao, positions, colors, u_size) = parts(&gl)?;
-        Ok(Self {
-            canvas,
-            gl,
-            program,
-            vao,
-            positions,
-            colors,
-            u_size,
-            capacity: 0,
-        })
+        Ok(Self { canvas, gl, program, vao, positions, colors, u_size, capacity: 0 })
     }
 
     /// The context back after the browser took it — iOS takes a page's when it
     /// is put away or short of memory. Nothing made on it before survives, so
     /// it is all made again, and the next frame fills the buffers anew.
     pub fn restore(&mut self) -> Result<(), JsValue> {
-        (
-            self.program,
-            self.vao,
-            self.positions,
-            self.colors,
-            self.u_size,
-        ) = parts(&self.gl)?;
+        (self.program, self.vao, self.positions, self.colors, self.u_size) = parts(&self.gl)?;
         self.capacity = 0;
         Ok(())
     }
@@ -165,10 +113,7 @@ impl Gl {
         if gl.is_context_lost() {
             return;
         }
-        let (w, h) = (
-            (frame.width * frame.dpr).round().max(1.0) as u32,
-            (frame.height * frame.dpr).round().max(1.0) as u32,
-        );
+        let (w, h) = ((frame.width * frame.dpr).round().max(1.0) as u32, (frame.height * frame.dpr).round().max(1.0) as u32);
         if self.canvas.width() != w {
             self.canvas.set_width(w);
         }
@@ -181,12 +126,7 @@ impl Gl {
         // See-through where the page draws a layer under the chart (the order book
         // heatmap). The canvas is premultiplied: a clear background is clear in every channel.
         let a = f32::from(bg.a) / 255.0;
-        gl.clear_color(
-            f32::from(bg.r) / 255.0 * a,
-            f32::from(bg.g) / 255.0 * a,
-            f32::from(bg.b) / 255.0 * a,
-            a,
-        );
+        gl.clear_color(f32::from(bg.r) / 255.0 * a, f32::from(bg.g) / 255.0 * a, f32::from(bg.b) / 255.0 * a, a);
         gl.clear(GL::COLOR_BUFFER_BIT);
         let vertices = frame.vertex_count();
         if vertices == 0 {
@@ -206,20 +146,12 @@ impl Gl {
             let colors = js_sys::Uint8Array::view(&frame.colors);
             gl.bind_buffer(GL::ARRAY_BUFFER, Some(&self.positions));
             if grow {
-                gl.buffer_data_with_i32(
-                    GL::ARRAY_BUFFER,
-                    (self.capacity * 8) as i32,
-                    GL::DYNAMIC_DRAW,
-                );
+                gl.buffer_data_with_i32(GL::ARRAY_BUFFER, (self.capacity * 8) as i32, GL::DYNAMIC_DRAW);
             }
             gl.buffer_sub_data_with_i32_and_array_buffer_view(GL::ARRAY_BUFFER, 0, &positions);
             gl.bind_buffer(GL::ARRAY_BUFFER, Some(&self.colors));
             if grow {
-                gl.buffer_data_with_i32(
-                    GL::ARRAY_BUFFER,
-                    (self.capacity * 4) as i32,
-                    GL::DYNAMIC_DRAW,
-                );
+                gl.buffer_data_with_i32(GL::ARRAY_BUFFER, (self.capacity * 4) as i32, GL::DYNAMIC_DRAW);
             }
             gl.buffer_sub_data_with_i32_and_array_buffer_view(GL::ARRAY_BUFFER, 0, &colors);
         }
@@ -231,12 +163,7 @@ impl Gl {
                     gl.enable(GL::SCISSOR_TEST);
                     let x = (c.x * frame.dpr).floor();
                     let y = ((frame.height - c.bottom()) * frame.dpr).floor();
-                    gl.scissor(
-                        x as i32,
-                        y as i32,
-                        (c.w * frame.dpr).ceil().max(0.0) as i32,
-                        (c.h * frame.dpr).ceil().max(0.0) as i32,
-                    );
+                    gl.scissor(x as i32, y as i32, (c.w * frame.dpr).ceil().max(0.0) as i32, (c.h * frame.dpr).ceil().max(0.0) as i32);
                 }
                 None => gl.disable(GL::SCISSOR_TEST),
             }
@@ -254,19 +181,13 @@ pub struct Flat {
 
 impl Flat {
     pub fn new(canvas: OffscreenCanvas) -> Result<Self, JsValue> {
-        let ctx = canvas
-            .get_context("2d")?
-            .ok_or("neither WebGL2 nor a 2D canvas is available in this browser")?
-            .dyn_into()?;
+        let ctx = canvas.get_context("2d")?.ok_or("neither WebGL2 nor a 2D canvas is available in this browser")?.dyn_into()?;
         Ok(Self { canvas, ctx })
     }
 
     pub fn draw(&mut self, frame: &Frame) {
         let ctx = &self.ctx;
-        let (w, h) = (
-            (frame.width * frame.dpr).round().max(1.0) as u32,
-            (frame.height * frame.dpr).round().max(1.0) as u32,
-        );
+        let (w, h) = ((frame.width * frame.dpr).round().max(1.0) as u32, (frame.height * frame.dpr).round().max(1.0) as u32);
         if self.canvas.width() != w {
             self.canvas.set_width(w);
         }
@@ -288,12 +209,7 @@ pub fn fill_triangles(ctx: &web_sys::OffscreenCanvasRenderingContext2d, frame: &
         ctx.save();
         if let Some(clip) = batch.clip {
             ctx.begin_path();
-            ctx.rect(
-                f64::from(clip.x),
-                f64::from(clip.y),
-                f64::from(clip.w),
-                f64::from(clip.h),
-            );
+            ctx.rect(f64::from(clip.x), f64::from(clip.y), f64::from(clip.w), f64::from(clip.h));
             ctx.clip();
         }
         let (first, last) = (batch.first as usize, (batch.first + batch.count) as usize);
@@ -308,13 +224,7 @@ pub fn fill_triangles(ctx: &web_sys::OffscreenCanvasRenderingContext2d, frame: &
                 if run.is_some() {
                     ctx.fill();
                 }
-                ctx.set_fill_style_str(&format!(
-                    "rgba({},{},{},{})",
-                    color[0],
-                    color[1],
-                    color[2],
-                    tradoor_core::format::fixed(f64::from(color[3]) / 255.0, 3)
-                ));
+                ctx.set_fill_style_str(&format!("rgba({},{},{},{})", color[0], color[1], color[2], tradoor_core::format::fixed(f64::from(color[3]) / 255.0, 3)));
                 ctx.begin_path();
                 run = Some(color);
             }
@@ -324,11 +234,7 @@ pub fn fill_triangles(ctx: &web_sys::OffscreenCanvasRenderingContext2d, frame: &
             // the nonzero rule, where two that overlap turning opposite ways cancel
             // out. A line's joints are squares turning against it, and a brush
             // stroke came out of a picture in dashes.
-            let (b, d) = if (b.0 - a.0) * (d.1 - a.1) < (b.1 - a.1) * (d.0 - a.0) {
-                (d, b)
-            } else {
-                (b, d)
-            };
+            let (b, d) = if (b.0 - a.0) * (d.1 - a.1) < (b.1 - a.1) * (d.0 - a.0) { (d, b) } else { (b, d) };
             ctx.move_to(a.0, a.1);
             ctx.line_to(b.0, b.1);
             ctx.line_to(d.0, d.1);

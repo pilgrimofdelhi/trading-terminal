@@ -31,33 +31,13 @@ pub struct Kind {
 }
 
 /// Coins long, coins short, then the same in dollars, summed over the exchanges.
-pub const LIQUIDATIONS: Kind = Kind {
-    name: "liquidations",
-    step: MINUTE,
-    scales: &[4, 4, 2, 2],
-    fold: Fold::Sum,
-};
+pub const LIQUIDATIONS: Kind = Kind { name: "liquidations", step: MINUTE, scales: &[4, 4, 2, 2], fold: Fold::Sum };
 /// The percentage of accounts long on Binance, Bybit and OKX.
-pub const LONG_SHORT: Kind = Kind {
-    name: "long-short",
-    step: 5 * MINUTE,
-    scales: &[4, 4, 4],
-    fold: Fold::Mean,
-};
+pub const LONG_SHORT: Kind = Kind { name: "long-short", step: 5 * MINUTE, scales: &[4, 4, 4], fold: Fold::Mean };
 /// The open-interest-weighted funding rate, percent per eight hours.
-pub const FUNDING: Kind = Kind {
-    name: "funding",
-    step: HOUR,
-    scales: &[6],
-    fold: Fold::Mean,
-};
+pub const FUNDING: Kind = Kind { name: "funding", step: HOUR, scales: &[6], fold: Fold::Mean };
 /// Each venue's open interest in coins, in `open_interest::OiVenue::ALL` order.
-pub const OPEN_INTEREST: Kind = Kind {
-    name: "open-interest",
-    step: HOUR,
-    scales: &[4; 15],
-    fold: Fold::Last,
-};
+pub const OPEN_INTEREST: Kind = Kind { name: "open-interest", step: HOUR, scales: &[4; 15], fold: Fold::Last };
 
 pub fn step_name(step: i64) -> String {
     match step {
@@ -98,17 +78,9 @@ pub fn period(step: i64, time: i64) -> (String, i64, i64) {
         (format!("{y:04}-{m:02}-{d:02}"), start, start + DAY)
     } else if step < DAY {
         let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
-        (
-            format!("{y:04}-{m:02}"),
-            days_from_civil(y, m, 1) * DAY,
-            days_from_civil(ny, nm, 1) * DAY,
-        )
+        (format!("{y:04}-{m:02}"), days_from_civil(y, m, 1) * DAY, days_from_civil(ny, nm, 1) * DAY)
     } else {
-        (
-            format!("{y:04}"),
-            days_from_civil(y, 1, 1) * DAY,
-            days_from_civil(y + 1, 1, 1) * DAY,
-        )
+        (format!("{y:04}"), days_from_civil(y, 1, 1) * DAY, days_from_civil(y + 1, 1, 1) * DAY)
     }
 }
 
@@ -154,9 +126,7 @@ pub struct Archive {
 
 impl Archive {
     pub fn new(data_dir: &Path) -> Self {
-        Self {
-            root: data_dir.join("metrics"),
-        }
+        Self { root: data_dir.join("metrics") }
     }
 
     fn dir(&self, kind: &Kind, coin: &str, step: i64) -> PathBuf {
@@ -185,11 +155,7 @@ impl Archive {
     /// The end of the last day closed into the files, every coin's: the
     /// database holds what follows.
     pub fn closed(&self, kind: &Kind) -> Option<i64> {
-        std::fs::read_to_string(self.marker(kind))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
+        std::fs::read_to_string(self.marker(kind)).ok()?.trim().parse().ok()
     }
 
     pub fn mark_closed(&self, kind: &Kind, end: i64) -> anyhow::Result<()> {
@@ -226,14 +192,7 @@ impl Archive {
 
     /// `rows` (all at `step`) merged into their files. Where a file has a row
     /// at the same time, `over` decides which wins: the new rows, or the kept.
-    pub fn put(
-        &self,
-        kind: &Kind,
-        coin: &str,
-        step: i64,
-        rows: &Series,
-        over: bool,
-    ) -> anyhow::Result<()> {
+    pub fn put(&self, kind: &Kind, coin: &str, step: i64, rows: &Series, over: bool) -> anyhow::Result<()> {
         let mut i = 0;
         while i < rows.len() {
             let (name, start, end) = period(step, rows.time[i]);
@@ -254,13 +213,7 @@ impl Archive {
     /// A closed day as recorded (rows at the kind's own step, all within the
     /// day): into its files over anything kept there, rolled into its hours
     /// and its day. The day is marked closed once every coin's is in.
-    pub fn close_day(
-        &self,
-        kind: &Kind,
-        coin: &str,
-        day: i64,
-        rows: &Series,
-    ) -> anyhow::Result<()> {
+    pub fn close_day(&self, kind: &Kind, coin: &str, day: i64, rows: &Series) -> anyhow::Result<()> {
         let rows = rows.slice(day, day + DAY);
         if !rows.is_empty() {
             if kind.step < HOUR {
@@ -291,22 +244,12 @@ impl Archive {
 
     fn read_level(&self, kind: &Kind, coin: &str, step: i64, from: i64, to: i64) -> Series {
         let mut out = Series::empty(step, kind.scales);
-        let Ok(entries) = std::fs::read_dir(self.dir(kind, coin, step)) else {
-            return out;
-        };
-        let mut names: Vec<String> = entries
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter_map(|n| n.strip_suffix(".tds.gz").map(str::to_string))
-            .collect();
+        let Ok(entries) = std::fs::read_dir(self.dir(kind, coin, step)) else { return out };
+        let mut names: Vec<String> = entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter_map(|n| n.strip_suffix(".tds.gz").map(str::to_string)).collect();
         names.sort();
         for name in names {
             // A period's start from its name; files wholly outside the range are not opened.
-            let start = match name
-                .split('-')
-                .map(|p| p.parse::<i64>().ok())
-                .collect::<Option<Vec<_>>>()
-                .as_deref()
-            {
+            let start = match name.split('-').map(|p| p.parse::<i64>().ok()).collect::<Option<Vec<_>>>().as_deref() {
                 Some([y]) => days_from_civil(*y, 1, 1) * DAY,
                 Some([y, m]) => days_from_civil(*y, *m, 1) * DAY,
                 Some([y, m, d]) => days_from_civil(*y, *m, *d) * DAY,
@@ -316,9 +259,7 @@ impl Archive {
             if s != start || end <= from || start >= to {
                 continue;
             }
-            if let Some(part) =
-                Self::read_file(&self.dir(kind, coin, step).join(format!("{name}.tds.gz")))
-            {
+            if let Some(part) = Self::read_file(&self.dir(kind, coin, step).join(format!("{name}.tds.gz"))) {
                 out = out.merge(&part.slice(from, to));
             }
         }
@@ -328,14 +269,7 @@ impl Archive {
     /// The kept rows from `from` to `to`, for reading in steps of `want`: the
     /// longest level not longer than it, and where that level has not begun
     /// yet, the longer ones. Each row comes with the step it covers.
-    pub fn read(
-        &self,
-        kind: &Kind,
-        coin: &str,
-        from: i64,
-        to: i64,
-        want: i64,
-    ) -> Vec<(i64, i64, Vec<f64>)> {
+    pub fn read(&self, kind: &Kind, coin: &str, from: i64, to: i64, want: i64) -> Vec<(i64, i64, Vec<f64>)> {
         let levels = Self::levels(kind);
         let first = levels.iter().rposition(|&s| s <= want).unwrap_or(0);
         let mut out: Vec<(i64, i64, Vec<f64>)> = Vec::new();
@@ -362,16 +296,9 @@ impl Archive {
         Self::levels(kind)
             .into_iter()
             .filter_map(|step| {
-                let mut names: Vec<String> = std::fs::read_dir(self.dir(kind, coin, step))
-                    .ok()?
-                    .filter_map(|e| e.ok()?.file_name().into_string().ok())
-                    .filter(|n| n.ends_with(".tds.gz"))
-                    .collect();
+                let mut names: Vec<String> = std::fs::read_dir(self.dir(kind, coin, step)).ok()?.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.ends_with(".tds.gz")).collect();
                 names.sort();
-                names.iter().find_map(|n| {
-                    Self::read_file(&self.dir(kind, coin, step).join(n))
-                        .and_then(|s| s.time.first().copied())
-                })
+                names.iter().find_map(|n| Self::read_file(&self.dir(kind, coin, step).join(n)).and_then(|s| s.time.first().copied()))
             })
             .min()
     }
@@ -439,23 +366,12 @@ pub fn start(pool: deadpool_postgres::Pool, archive: std::sync::Arc<Archive>) {
 /// Open interest's hourly rows past the database's five weeks, into the files and out of
 /// the table: a day recorded here is in them already, a backfilled one goes in under it.
 /// The chart reads the files before a venue's first row, the liquidation map the table.
-async fn file_old_open_interest(
-    pool: &deadpool_postgres::Pool,
-    archive: &Archive,
-) -> anyhow::Result<()> {
+async fn file_old_open_interest(pool: &deadpool_postgres::Pool, archive: &Archive) -> anyhow::Result<()> {
     let client = pool.get().await?;
     let before = crate::liquidations::now_ms() - crate::open_interest::KEEP_MS;
     let before = before - before.rem_euclid(DAY);
     // A coin at a time: the first run carries a year of every coin's hours.
-    let coins: Vec<String> = client
-        .query(
-            "SELECT DISTINCT coin FROM open_interest WHERE time < $1",
-            &[&before],
-        )
-        .await?
-        .iter()
-        .map(|r| r.get(0))
-        .collect();
+    let coins: Vec<String> = client.query("SELECT DISTINCT coin FROM open_interest WHERE time < $1", &[&before]).await?.iter().map(|r| r.get(0)).collect();
     let width = OPEN_INTEREST.scales.len();
     let mut moved = 0;
     for coin in &coins {
@@ -464,12 +380,7 @@ async fn file_old_open_interest(
         for r in &rows {
             let time: i64 = r.get(0);
             let venue: String = r.get(1);
-            let Some(col) = crate::open_interest::OiVenue::ALL
-                .iter()
-                .position(|v| v.id() == venue)
-            else {
-                continue;
-            };
+            let Some(col) = crate::open_interest::OiVenue::ALL.iter().position(|v| v.id() == venue) else { continue };
             if series.time.last() != Some(&time) {
                 series.push(time, &vec![f64::NAN; width]);
             }
@@ -477,43 +388,22 @@ async fn file_old_open_interest(
             series.cols[col][at] = r.get(2);
         }
         archive.add(&OPEN_INTEREST, coin, HOUR, &series)?;
-        moved += client
-            .execute(
-                "DELETE FROM open_interest WHERE coin = $1 AND time < $2",
-                &[coin, &before],
-            )
-            .await?;
+        moved += client.execute("DELETE FROM open_interest WHERE coin = $1 AND time < $2", &[coin, &before]).await?;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     if moved > 0 {
-        tracing::info!(
-            rows = moved,
-            coins = coins.len(),
-            "open interest past five weeks moved into the metric files"
-        );
+        tracing::info!(rows = moved, coins = coins.len(), "open interest past five weeks moved into the metric files");
     }
     Ok(())
 }
 
-async fn close(
-    pool: &deadpool_postgres::Pool,
-    archive: &Archive,
-    source: &Source,
-) -> anyhow::Result<()> {
+async fn close(pool: &deadpool_postgres::Pool, archive: &Archive, source: &Source) -> anyhow::Result<()> {
     let kind = source.kind;
     let client = pool.get().await?;
-    let table = source.drop.unwrap_or(if source.venues {
-        "open_interest"
-    } else {
-        "funding"
-    });
+    let table = source.drop.unwrap_or(if source.venues { "open_interest" } else { "funding" });
     let mut day = match archive.closed(kind) {
         Some(end) => end,
-        None => match client
-            .query_one(&format!("SELECT MIN(time) FROM {table}"), &[])
-            .await?
-            .get::<_, Option<i64>>(0)
-        {
+        None => match client.query_one(&format!("SELECT MIN(time) FROM {table}"), &[]).await?.get::<_, Option<i64>>(0) {
             Some(t) => t - t.rem_euclid(DAY),
             None => return Ok(()),
         },
@@ -534,17 +424,12 @@ async fn close(
             let row: Vec<f64> = if source.venues {
                 let mut row = vec![f64::NAN; width];
                 let venue: String = r.get(2);
-                if let Some(i) = crate::open_interest::OiVenue::ALL
-                    .iter()
-                    .position(|v| v.id() == venue)
-                {
+                if let Some(i) = crate::open_interest::OiVenue::ALL.iter().position(|v| v.id() == venue) {
                     row[i] = r.get(3);
                 }
                 row
             } else {
-                (0..width)
-                    .map(|c| r.get::<_, Option<f64>>(c + 2).unwrap_or(f64::NAN))
-                    .collect()
+                (0..width).map(|c| r.get::<_, Option<f64>>(c + 2).unwrap_or(f64::NAN)).collect()
             };
             let t = time - time.rem_euclid(kind.step);
             // Venue rows come venue by venue: a time already there takes the venue in.
@@ -563,16 +448,7 @@ async fn close(
             if source.venues {
                 let mut order: Vec<usize> = (0..series.len()).collect();
                 order.sort_by_key(|&i| series.time[i]);
-                series = Series {
-                    step: series.step,
-                    scales: series.scales.clone(),
-                    time: order.iter().map(|&i| series.time[i]).collect(),
-                    cols: series
-                        .cols
-                        .iter()
-                        .map(|c| order.iter().map(|&i| c[i]).collect())
-                        .collect(),
-                };
+                series = Series { step: series.step, scales: series.scales.clone(), time: order.iter().map(|&i| series.time[i]).collect(), cols: series.cols.iter().map(|c| order.iter().map(|&i| c[i]).collect()).collect() };
             }
             archive.close_day(kind, &coin, day, &series)?;
         }
@@ -582,36 +458,23 @@ async fn close(
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     if let Some(table) = source.drop {
-        client
-            .execute(&format!("DELETE FROM {table} WHERE time < $1"), &[&day])
-            .await?;
+        client.execute(&format!("DELETE FROM {table} WHERE time < $1"), &[&day]).await?;
     }
     if closed > 0 {
-        tracing::info!(
-            kind = kind.name,
-            days = closed,
-            "days closed into the metric files"
-        );
+        tracing::info!(kind = kind.name, days = closed, "days closed into the metric files");
     }
     Ok(())
 }
 
 /// Rows read back, folded into `step`: per column, `how` over the rows in each
 /// step. Rows longer than `step` stand in the step they open.
-pub fn buckets(
-    rows: &[(i64, i64, Vec<f64>)],
-    step: i64,
-    width: usize,
-    how: Fold,
-) -> Vec<(i64, Vec<f64>)> {
+pub fn buckets(rows: &[(i64, i64, Vec<f64>)], step: i64, width: usize, how: Fold) -> Vec<(i64, Vec<f64>)> {
     let mut s = Series::empty(1, &vec![0; width]);
     for (t, _, row) in rows {
         s.push(*t, row);
     }
     let folded = fold(&s, step, how);
-    (0..folded.len())
-        .map(|r| (folded.time[r], folded.row(r)))
-        .collect()
+    (0..folded.len()).map(|r| (folded.time[r], folded.row(r))).collect()
 }
 
 /// One column of rows read back as candles of `step`: open, high, low, close
@@ -658,72 +521,26 @@ mod tests {
     #[ignore = "needs a Postgres at DATABASE_URL"]
     async fn old_open_interest_is_filed_then_dropped() {
         let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
-        let pool = deadpool_postgres::Config {
-            url: Some(url),
-            ..Default::default()
-        }
-        .create_pool(
-            Some(deadpool_postgres::Runtime::Tokio1),
-            tokio_postgres::NoTls,
-        )
-        .unwrap();
+        let pool = deadpool_postgres::Config { url: Some(url), ..Default::default() }.create_pool(Some(deadpool_postgres::Runtime::Tokio1), tokio_postgres::NoTls).unwrap();
         let client = pool.get().await.unwrap();
         const C: &str = "ZZTEST";
-        client
-            .execute("DELETE FROM open_interest WHERE coin = $1", &[&C])
-            .await
-            .unwrap();
+        client.execute("DELETE FROM open_interest WHERE coin = $1", &[&C]).await.unwrap();
         let now = crate::liquidations::now_ms();
-        let hour = |ago_days: i64| {
-            let t = now - ago_days * DAY;
-            t - t.rem_euclid(HOUR)
-        };
-        for (t, venue, oi) in [
-            (hour(60), "binance-usdt", 10.0),
-            (hour(60), "bybit-usdt", 20.0),
-            (hour(50), "binance-usdt", 11.0),
-            (hour(3), "binance-usdt", 12.0),
-        ] {
-            client
-                .execute(
-                    "INSERT INTO open_interest (coin, venue, time, oi) VALUES ($1, $2, $3, $4)",
-                    &[&C, &venue, &t, &oi],
-                )
-                .await
-                .unwrap();
+        let hour = |ago_days: i64| { let t = now - ago_days * DAY; t - t.rem_euclid(HOUR) };
+        for (t, venue, oi) in [(hour(60), "binance-usdt", 10.0), (hour(60), "bybit-usdt", 20.0), (hour(50), "binance-usdt", 11.0), (hour(3), "binance-usdt", 12.0)] {
+            client.execute("INSERT INTO open_interest (coin, venue, time, oi) VALUES ($1, $2, $3, $4)", &[&C, &venue, &t, &oi]).await.unwrap();
         }
         let dir = std::env::temp_dir().join(format!("tradoor-oi-files-{}", std::process::id()));
         let archive = Archive::new(&dir);
         file_old_open_interest(&pool, &archive).await.unwrap();
 
-        let left: Vec<i64> = client
-            .query("SELECT time FROM open_interest WHERE coin = $1", &[&C])
-            .await
-            .unwrap()
-            .iter()
-            .map(|r| r.get(0))
-            .collect();
-        client
-            .execute("DELETE FROM open_interest WHERE coin = $1", &[&C])
-            .await
-            .unwrap();
+        let left: Vec<i64> = client.query("SELECT time FROM open_interest WHERE coin = $1", &[&C]).await.unwrap().iter().map(|r| r.get(0)).collect();
+        client.execute("DELETE FROM open_interest WHERE coin = $1", &[&C]).await.unwrap();
         let filed = archive.read(&OPEN_INTEREST, C, 0, i64::MAX, HOUR);
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(left, [hour(3)], "the recent row stays in the table");
-        let at = |t: i64| {
-            filed
-                .iter()
-                .find(|r| r.0 == t && r.1 == HOUR)
-                .map(|r| r.2.clone())
-                .expect("filed")
-        };
-        let (binance, bybit) = (
-            0,
-            crate::open_interest::OiVenue::ALL
-                .iter()
-                .position(|v| *v == crate::open_interest::OiVenue::BybitUsdt)
-                .unwrap(),
-        );
+        let at = |t: i64| filed.iter().find(|r| r.0 == t && r.1 == HOUR).map(|r| r.2.clone()).expect("filed");
+        let (binance, bybit) = (0, crate::open_interest::OiVenue::ALL.iter().position(|v| *v == crate::open_interest::OiVenue::BybitUsdt).unwrap());
         assert_eq!((at(hour(60))[binance], at(hour(60))[bybit]), (10.0, 20.0));
         assert_eq!(at(hour(50))[binance], 11.0);
     }
@@ -732,23 +549,12 @@ mod tests {
     fn periods_are_days_months_and_years() {
         // 2026-12-08 10:41 UTC.
         let t = 1_796_726_460_000;
-        assert_eq!(
-            period(MINUTE, t),
-            ("2026-12-08".into(), 1_796_688_000_000, 1_796_774_400_000)
-        );
+        assert_eq!(period(MINUTE, t), ("2026-12-08".into(), 1_796_688_000_000, 1_796_774_400_000));
         assert_eq!(period(HOUR, t).0, "2026-12");
         assert_eq!(period(HOUR, t).2, days_from_civil(2027, 1, 1) * DAY);
         assert_eq!(period(DAY, t).0, "2026");
         assert_eq!(civil(days_from_civil(2024, 2, 29)), (2024, 2, 29));
-        assert_eq!(
-            [
-                step_name(MINUTE),
-                step_name(5 * MINUTE),
-                step_name(HOUR),
-                step_name(DAY)
-            ],
-            ["1m", "5m", "1h", "1d"]
-        );
+        assert_eq!([step_name(MINUTE), step_name(5 * MINUTE), step_name(HOUR), step_name(DAY)], ["1m", "5m", "1h", "1d"]);
     }
 
     #[test]
@@ -791,48 +597,19 @@ mod tests {
         let mut f = Series::empty(HOUR, FUNDING.scales);
         f.push(day + DAY + HOUR, &[0.02]);
         a.close_day(&FUNDING, "BTC", day + DAY, &f).unwrap();
-        assert_eq!(
-            a.read(&FUNDING, "BTC", 0, 30 * DAY, HOUR)
-                .iter()
-                .map(|r| r.2[0])
-                .collect::<Vec<_>>(),
-            [0.01, 0.02]
-        );
+        assert_eq!(a.read(&FUNDING, "BTC", 0, 30 * DAY, HOUR).iter().map(|r| r.2[0]).collect::<Vec<_>>(), [0.01, 0.02]);
 
         // Hours: the recorded hour replaced the kept one; the backfilled day stands before it.
         let read = a.read(&LIQUIDATIONS, "BTC", 0, 30 * DAY, HOUR);
-        assert_eq!(
-            read.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(),
-            [(19 * DAY, DAY), (day, HOUR)]
-        );
+        assert_eq!(read.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(), [(19 * DAY, DAY), (day, HOUR)]);
         assert_eq!(read[1].2, [1.5, 2.0, 150.0, 200.0]);
         // Minutes where recorded; the day before them from its day file.
         let read = a.read(&LIQUIDATIONS, "BTC", 0, 30 * DAY, MINUTE);
-        assert_eq!(
-            read.iter().map(|r| r.0).collect::<Vec<_>>(),
-            [19 * DAY, day + MINUTE, day + 2 * MINUTE]
-        );
-        assert_eq!(
-            buckets(&read, DAY, 4, Fold::Sum),
-            [
-                (19 * DAY, vec![10.0, 20.0, 1000.0, 2000.0]),
-                (day, vec![1.5, 2.0, 150.0, 200.0])
-            ]
-        );
+        assert_eq!(read.iter().map(|r| r.0).collect::<Vec<_>>(), [19 * DAY, day + MINUTE, day + 2 * MINUTE]);
+        assert_eq!(buckets(&read, DAY, 4, Fold::Sum), [(19 * DAY, vec![10.0, 20.0, 1000.0, 2000.0]), (day, vec![1.5, 2.0, 150.0, 200.0])]);
         assert_eq!(a.since(&LIQUIDATIONS, "BTC"), Some(19 * DAY));
-        let rows = [
-            (0, HOUR, vec![2.0]),
-            (HOUR, HOUR, vec![f64::NAN]),
-            (2 * HOUR, HOUR, vec![4.0]),
-            (DAY, DAY, vec![1.0]),
-        ];
-        assert_eq!(
-            candles(&rows, 0, DAY),
-            [
-                (0, [2.0, 4.0, 2.0, 4.0, 3.0]),
-                (DAY, [1.0, 1.0, 1.0, 1.0, 1.0])
-            ]
-        );
+        let rows = [(0, HOUR, vec![2.0]), (HOUR, HOUR, vec![f64::NAN]), (2 * HOUR, HOUR, vec![4.0]), (DAY, DAY, vec![1.0])];
+        assert_eq!(candles(&rows, 0, DAY), [(0, [2.0, 4.0, 2.0, 4.0, 3.0]), (DAY, [1.0, 1.0, 1.0, 1.0, 1.0])]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -27,14 +27,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde_json::{Value, json};
+use axum::Json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::api::{ApiResult, AppState, owner};
+use crate::api::{owner, ApiResult, AppState};
 use crate::limits::{self, Rate};
 
 /// On screen within this long counts as here now.
@@ -52,16 +52,8 @@ const KEEP_MS: i64 = 7 * DAY_MS;
 /// A key shorter than this is refused, and the page stays off.
 const MIN_KEY: usize = 32;
 /// Wrong keys from one address, and from every address together.
-const WRONG_KEY: Rate = Rate {
-    name: "admin-wrong",
-    per_min: 3.0,
-    burst: 10.0,
-};
-const WRONG_KEYS: Rate = Rate {
-    name: "admin-wrong-all",
-    per_min: 20.0,
-    burst: 40.0,
-};
+const WRONG_KEY: Rate = Rate { name: "admin-wrong", per_min: 3.0, burst: 10.0 };
+const WRONG_KEYS: Rate = Rate { name: "admin-wrong-all", per_min: 20.0, burst: 40.0 };
 
 pub struct Presence {
     seen: Mutex<HashMap<String, i64>>,
@@ -104,9 +96,7 @@ impl Presence {
         let key = match key.len() {
             0 => None,
             n if n < MIN_KEY => {
-                tracing::warn!(
-                    "TRADOOR_ADMIN_KEY is shorter than {MIN_KEY} characters: the status page stays off"
-                );
+                tracing::warn!("TRADOOR_ADMIN_KEY is shorter than {MIN_KEY} characters: the status page stays off");
                 None
             }
             _ => Some(key.to_string()),
@@ -128,23 +118,11 @@ impl Presence {
     }
 
     fn new(key: Option<String>) -> Self {
-        Self {
-            seen: Mutex::new(HashMap::new()),
-            peak: Mutex::new((0, 0, 0)),
-            key,
-            started: now_ms(),
-            up: Instant::now(),
-            online: AtomicUsize::new(0),
-            sample: Mutex::new((0, 0)),
-            day: Mutex::new((0, HashSet::new())),
-            unwritten: Mutex::new(Vec::new()),
-        }
+        Self { seen: Mutex::new(HashMap::new()), peak: Mutex::new((0, 0, 0)), key, started: now_ms(), up: Instant::now(), online: AtomicUsize::new(0), sample: Mutex::new((0, 0)), day: Mutex::new((0, HashSet::new())), unwritten: Mutex::new(Vec::new()) }
     }
 
     fn here(&self, id: &str, now: i64) {
-        let Ok(mut seen) = self.seen.lock() else {
-            return;
-        };
+        let Ok(mut seen) = self.seen.lock() else { return };
         if seen.len() < MAX_BROWSERS || seen.contains_key(id) {
             seen.insert(id.to_string(), now);
         }
@@ -159,9 +137,7 @@ impl Presence {
     /// `h` counted in `day`: true when it is new there. A later day starts the
     /// count again; an earlier one is past.
     fn mark(&self, day: i64, h: Hash) -> bool {
-        let Ok(mut today) = self.day.lock() else {
-            return false;
-        };
+        let Ok(mut today) = self.day.lock() else { return false };
         if day > today.0 {
             *today = (day, HashSet::new());
         }
@@ -170,11 +146,7 @@ impl Presence {
 
     /// How many browsers were seen today, UTC.
     fn today(&self, now: i64) -> usize {
-        self.day
-            .lock()
-            .ok()
-            .filter(|d| d.0 == now.div_euclid(DAY_MS))
-            .map_or(0, |d| d.1.len())
+        self.day.lock().ok().filter(|d| d.0 == now.div_euclid(DAY_MS)).map_or(0, |d| d.1.len())
     }
 
     /// Today's browsers and peak as the database has them, after a restart.
@@ -182,9 +154,7 @@ impl Presence {
         let day = now.div_euclid(DAY_MS);
         let read = async {
             let client = pool.get().await?;
-            let ids = client
-                .query("SELECT id FROM presence_day WHERE day = $1", &[&day])
-                .await?;
+            let ids = client.query("SELECT id FROM presence_day WHERE day = $1", &[&day]).await?;
             let peak = client.query_opt("SELECT online, at FROM presence_sample WHERE at >= $1 ORDER BY online DESC, at LIMIT 1", &[&(day * DAY_MS)]).await?;
             anyhow::Ok((ids, peak))
         };
@@ -208,11 +178,7 @@ impl Presence {
 
     /// Browsers first seen today since the last write, written; days before yesterday let go.
     async fn write_today(&self, pool: &deadpool_postgres::Pool, now: i64) {
-        let new = self
-            .unwritten
-            .lock()
-            .map(|mut u| std::mem::take(&mut *u))
-            .unwrap_or_default();
+        let new = self.unwritten.lock().map(|mut u| std::mem::take(&mut *u)).unwrap_or_default();
         if new.is_empty() {
             return;
         }
@@ -221,9 +187,7 @@ impl Presence {
         let write = async {
             let client = pool.get().await?;
             client.execute("INSERT INTO presence_day (day, id) SELECT $1, unnest($2::bytea[]) ON CONFLICT DO NOTHING", &[&day, &ids]).await?;
-            client
-                .execute("DELETE FROM presence_day WHERE day < $1", &[&(day - 1)])
-                .await?;
+            client.execute("DELETE FROM presence_day WHERE day < $1", &[&(day - 1)]).await?;
             anyhow::Ok(())
         };
         if let Err(e) = write.await {
@@ -232,31 +196,11 @@ impl Presence {
     }
 
     fn counts(&self, now: i64) -> Counts {
-        let Ok(seen) = self.seen.lock() else {
-            return Counts {
-                online: 0,
-                recent: 0,
-                today: 0,
-                online_ids: Vec::new(),
-            };
-        };
+        let Ok(seen) = self.seen.lock() else { return Counts { online: 0, recent: 0, today: 0, online_ids: Vec::new() } };
         let day = now - now.rem_euclid(DAY_MS);
-        let online_ids: Vec<String> = seen
-            .iter()
-            .filter(|(_, at)| now - **at < ONLINE_MS)
-            .map(|(id, _)| id.clone())
-            .collect();
-        let today = seen
-            .values()
-            .filter(|at| **at >= day)
-            .count()
-            .max(self.today(now));
-        Counts {
-            online: online_ids.len(),
-            recent: seen.values().filter(|at| now - **at < RECENT_MS).count(),
-            today,
-            online_ids,
-        }
+        let online_ids: Vec<String> = seen.iter().filter(|(_, at)| now - **at < ONLINE_MS).map(|(id, _)| id.clone()).collect();
+        let today = seen.values().filter(|at| **at >= day).count().max(self.today(now));
+        Counts { online: online_ids.len(), recent: seen.values().filter(|at| now - **at < RECENT_MS).count(), today, online_ids }
     }
 
     /// How many have Stonky on screen now, worked out at the last tick: a number, never who.
@@ -283,9 +227,7 @@ impl Presence {
             seen.retain(|_, at| now - *at < DAY_MS);
         }
         let at = now - now.rem_euclid(SAMPLE_MS);
-        let Ok(mut sample) = self.sample.lock() else {
-            return None;
-        };
+        let Ok(mut sample) = self.sample.lock() else { return None };
         let ended = (sample.0 != at && sample.0 != 0).then_some(*sample);
         if sample.0 != at {
             *sample = (at, 0);
@@ -302,11 +244,7 @@ impl Presence {
     /// Whether `headers` carry the key: false when there is none to carry.
     fn admits(&self, headers: &HeaderMap) -> bool {
         let Some(key) = &self.key else { return false };
-        let given = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .unwrap_or("");
+        let given = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
         same(given.as_bytes(), key.as_bytes())
     }
 }
@@ -322,12 +260,7 @@ async fn keep_sample(pool: &deadpool_postgres::Pool, at: i64, online: usize) {
     let write = async {
         let client = pool.get().await?;
         client.execute("INSERT INTO presence_sample (at, online) VALUES ($1, $2) ON CONFLICT (at) DO UPDATE SET online = GREATEST(presence_sample.online, EXCLUDED.online)", &[&at, &(online as i32)]).await?;
-        client
-            .execute(
-                "DELETE FROM presence_sample WHERE at < $1",
-                &[&(at - KEEP_MS)],
-            )
-            .await?;
+        client.execute("DELETE FROM presence_sample WHERE at < $1", &[&(at - KEEP_MS)]).await?;
         anyhow::Ok(())
     };
     if let Err(e) = write.await {
@@ -338,20 +271,8 @@ async fn keep_sample(pool: &deadpool_postgres::Pool, at: i64, online: usize) {
 /// The last day's points, oldest first, the five minutes under way last: `[at, online]`.
 async fn history(state: &AppState, now: i64) -> Vec<[i64; 2]> {
     let read = async {
-        let rows = state
-            .pool
-            .get()
-            .await?
-            .query(
-                "SELECT at, online FROM presence_sample WHERE at >= $1 ORDER BY at",
-                &[&(now - DAY_MS)],
-            )
-            .await?;
-        anyhow::Ok(
-            rows.iter()
-                .map(|r| [r.get::<_, i64>(0), r.get::<_, i32>(1) as i64])
-                .collect::<Vec<_>>(),
-        )
+        let rows = state.pool.get().await?.query("SELECT at, online FROM presence_sample WHERE at >= $1 ORDER BY at", &[&(now - DAY_MS)]).await?;
+        anyhow::Ok(rows.iter().map(|r| [r.get::<_, i64>(0), r.get::<_, i32>(1) as i64]).collect::<Vec<_>>())
     };
     let mut points = read.await.unwrap_or_else(|e| {
         tracing::warn!(error = %e, "admin status: the presence history");
@@ -401,9 +322,7 @@ fn now_ms() -> i64 {
 pub async fn ping(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let id = owner(&headers)?;
     state.presence.here(&id, now_ms());
-    Ok(Json(
-        json!({ "online": state.presence.online().max(1), "dev": state.messenger.dev_at() }),
-    ))
+    Ok(Json(json!({ "online": state.presence.online().max(1), "dev": state.messenger.dev_at() })))
 }
 
 /// The admin account's username: the only account the status page answers.
@@ -415,12 +334,7 @@ async fn admin_session(state: &AppState, headers: &HeaderMap) -> bool {
     if state.local.is_some() {
         return true;
     }
-    let Some(token) = headers
-        .get(crate::session::SESSION_HEADER)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return false;
-    };
+    let Some(token) = headers.get(crate::session::SESSION_HEADER).and_then(|v| v.to_str().ok()) else { return false };
     let key = crate::session::hash(token);
     if state.sessions.live_hash(&key).is_none() {
         return false;
@@ -443,18 +357,9 @@ async fn admin_session(state: &AppState, headers: &HeaderMap) -> bool {
 }
 
 /// A refusal counted against the wrong-key limits: past a few a minute, not even read.
-fn wrong(
-    state: &AppState,
-    headers: &HeaderMap,
-    status: StatusCode,
-    error: &str,
-    what: &str,
-) -> Response {
+fn wrong(state: &AppState, headers: &HeaderMap, status: StatusCode, error: &str, what: &str) -> Response {
     let ip = limits::client(headers);
-    let allowed = ip
-        .as_deref()
-        .is_none_or(|ip| state.limits.take(WRONG_KEY, ip))
-        && state.limits.take(WRONG_KEYS, "all");
+    let allowed = ip.as_deref().is_none_or(|ip| state.limits.take(WRONG_KEY, ip)) && state.limits.take(WRONG_KEYS, "all");
     if !allowed {
         return limits::too_many("wrong keys");
     }
@@ -470,24 +375,12 @@ pub async fn refused(state: &AppState, headers: &HeaderMap) -> Option<Response> 
         return Some(StatusCode::NOT_FOUND.into_response());
     }
     if !admin_session(state, headers).await {
-        return Some(wrong(
-            state,
-            headers,
-            StatusCode::FORBIDDEN,
-            "not the admin account",
-            "an admin request from another account",
-        ));
+        return Some(wrong(state, headers, StatusCode::FORBIDDEN, "not the admin account", "an admin request from another account"));
     }
     if state.presence.admits(headers) {
         return None;
     }
-    Some(wrong(
-        state,
-        headers,
-        StatusCode::UNAUTHORIZED,
-        "wrong key",
-        "a wrong admin key",
-    ))
+    Some(wrong(state, headers, StatusCode::UNAUTHORIZED, "wrong key", "a wrong admin key"))
 }
 
 /// `GET /api/admin/gate`: whether this browser is signed in as the admin
@@ -499,13 +392,7 @@ pub async fn gate(State(state): State<AppState>, headers: HeaderMap) -> Response
     if admin_session(&state, &headers).await {
         return Json(json!({ "admin": true })).into_response();
     }
-    wrong(
-        &state,
-        &headers,
-        StatusCode::FORBIDDEN,
-        "not the admin account",
-        "an admin request from another account",
-    )
+    wrong(&state, &headers, StatusCode::FORBIDDEN, "not the admin account", "an admin request from another account")
 }
 
 /// `GET /api/admin/status`: the counts and the server's state, for the key's holder.
@@ -516,22 +403,8 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Respon
     let presence = &state.presence;
     let now = now_ms();
     let counts = presence.counts(now);
-    let signed_in = counts
-        .online_ids
-        .iter()
-        .filter(|id| state.sessions.is_account(id))
-        .count();
-    let peak = presence
-        .peak
-        .lock()
-        .map(|p| {
-            if p.0 == now.div_euclid(DAY_MS) {
-                (p.1.max(counts.online), p.2)
-            } else {
-                (counts.online, now)
-            }
-        })
-        .unwrap_or((counts.online, now));
+    let signed_in = counts.online_ids.iter().filter(|id| state.sessions.is_account(id)).count();
+    let peak = presence.peak.lock().map(|p| if p.0 == now.div_euclid(DAY_MS) { (p.1.max(counts.online), p.2) } else { (counts.online, now) }).unwrap_or((counts.online, now));
     let (db_ok, db_ms, telegram) = telegram_counts(&state, now).await;
     let scripts = crate::scripts::counts(&state, now).await;
     let (discord, push) = notify_counts(&state, now).await;
@@ -639,10 +512,7 @@ async fn notify_counts(state: &AppState, now: i64) -> (Value, Value) {
         Ok(counts) => counts,
         Err(e) => {
             tracing::warn!(error = %e, "admin status: notification counts");
-            (
-                json!({ "bot": state.discord.is_some() }),
-                json!({ "running": state.push.is_some() }),
-            )
+            (json!({ "bot": state.discord.is_some() }), json!({ "running": state.push.is_some() }))
         }
     }
 }
@@ -650,14 +520,7 @@ async fn notify_counts(state: &AppState, now: i64) -> (Value, Value) {
 /// This process's resident memory, from Linux's own account of it.
 fn memory_mb() -> Option<f64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let kb: f64 = status
-        .lines()
-        .find_map(|l| l.strip_prefix("VmRSS:"))?
-        .trim()
-        .trim_end_matches("kB")
-        .trim()
-        .parse()
-        .ok()?;
+    let kb: f64 = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
     Some((kb / 102.4).round() / 10.0)
 }
 
@@ -685,31 +548,16 @@ mod tests {
         p.here("c", now - 11 * 3_600_000);
         p.here("d", now - 13 * 3_600_000);
         let c = p.counts(now);
-        assert_eq!(
-            (c.online, c.recent, c.today),
-            (1, 2, 3),
-            "d was seen yesterday, UTC"
-        );
+        assert_eq!((c.online, c.recent, c.today), (1, 2, 3), "d was seen yesterday, UTC");
         p.here("a", now);
-        assert_eq!(
-            p.counts(now).online,
-            1,
-            "one browser once, however often it says so"
-        );
+        assert_eq!(p.counts(now).online, 1, "one browser once, however often it says so");
 
         p.tick(now);
         assert_eq!(p.peak.lock().unwrap().1, 1);
         p.tick(now + DAY_MS + 1);
-        assert!(
-            p.seen.lock().unwrap().is_empty(),
-            "a day without a word lets a browser go"
-        );
+        assert!(p.seen.lock().unwrap().is_empty(), "a day without a word lets a browser go");
         assert_eq!(p.peak.lock().unwrap().1, 0, "a new day starts its own peak");
-        assert_eq!(
-            p.counts(now + 2 * 3_600_000).today,
-            3,
-            "today's count outlives the browsers let go"
-        );
+        assert_eq!(p.counts(now + 2 * 3_600_000).today, 3, "today's count outlives the browsers let go");
     }
 
     #[test]
@@ -722,10 +570,7 @@ mod tests {
         p.here("b", now);
         assert_eq!(p.today(now), 2);
         assert_eq!(p.unwritten.lock().unwrap().len(), 2, "each written once");
-        assert!(
-            !p.mark(day, hash("a")),
-            "known from before a restart: not again"
-        );
+        assert!(!p.mark(day, hash("a")), "known from before a restart: not again");
         assert!(p.mark(day, hash("c")));
         assert!(!p.mark(day - 1, hash("d")), "yesterday is past");
         p.here("a", now + DAY_MS);
@@ -744,11 +589,7 @@ mod tests {
         assert_eq!(p.tick(at + 60_000), None);
         assert_eq!(p.sampling(), Some((at, 2)), "the most so far, not the last");
         p.here("a", at + SAMPLE_MS);
-        assert_eq!(
-            p.tick(at + SAMPLE_MS),
-            Some((at, 2)),
-            "ended, it is handed on to be kept"
-        );
+        assert_eq!(p.tick(at + SAMPLE_MS), Some((at, 2)), "ended, it is handed on to be kept");
         assert_eq!(p.sampling(), Some((at + SAMPLE_MS, 1)));
         assert_eq!(p.tick(at + SAMPLE_MS + 30_000), None, "once");
     }
@@ -780,25 +621,12 @@ mod tests {
         assert!(!p.admits(&with(&format!("Bearer {key}x"))));
         assert!(!p.admits(&with(&key)), "without the scheme");
         assert!(!p.admits(&HeaderMap::new()));
-        assert!(
-            !presence(None).admits(&with("Bearer ")),
-            "no key set admits nobody, an empty one included"
-        );
+        assert!(!presence(None).admits(&with("Bearer ")), "no key set admits nobody, an empty one included");
     }
 
     #[tokio::test]
     async fn a_short_key_leaves_the_page_off() {
-        let pool = || {
-            deadpool_postgres::Config {
-                url: Some("postgres://nobody@127.0.0.1:1/none".into()),
-                ..Default::default()
-            }
-            .create_pool(
-                Some(deadpool_postgres::Runtime::Tokio1),
-                tokio_postgres::NoTls,
-            )
-            .unwrap()
-        };
+        let pool = || deadpool_postgres::Config { url: Some("postgres://nobody@127.0.0.1:1/none".into()), ..Default::default() }.create_pool(Some(deadpool_postgres::Runtime::Tokio1), tokio_postgres::NoTls).unwrap();
         assert!(Presence::start("short", pool()).key.is_none());
         assert!(Presence::start("", pool()).key.is_none());
         assert!(Presence::start(&"x".repeat(MIN_KEY), pool()).key.is_some());

@@ -9,20 +9,14 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use crate::compile::{
-    Ex, Field, Fmt, Keep, ListOp, Order, Program, Ret, Run, Series, ShapeOp, Target, Tx, math,
-};
+use crate::compile::{math, Ex, Field, Fmt, Keep, ListOp, Order, Program, Ret, Run, Series, ShapeOp, Target, Tx};
 use crate::strategy::{Broker, Report, Signals};
 use crate::syntax::{At, Op};
-use crate::{
-    Alerted, Bars, BoxArt, Candles, Cell, Error, Fill, LabelArt, LineArt, MAX_AHEAD, MAX_BOXES,
-    MAX_LABELS, MAX_LINES, MAX_LIST, MAX_LOOKBACK, MAX_LOOP, MAX_MARKETS, MAX_STEPS,
-    MAX_TIMEFRAMES, Mark, Output, Plot, TABLE_COLUMNS, TABLE_ROWS, Table,
-};
+use crate::{Bars, BoxArt, Candles, Cell, Alerted, Error, Fill, LabelArt, LineArt, Mark, Output, Plot, Table, MAX_AHEAD, MAX_BOXES, MAX_LABELS, MAX_LINES, MAX_LIST, MAX_LOOKBACK, MAX_LOOP, MAX_MARKETS, MAX_STEPS, MAX_TIMEFRAMES, TABLE_COLUMNS, TABLE_ROWS};
 use tradoor_core::format::fixed;
-use tradoor_core::num::Within;
 use tradoor_core::studies::{FROM_EDGE, RIGHT_EDGE};
-use tradoor_core::time::{DAY, civil, month_index, week_index, weekday, year_of};
+use tradoor_core::num::Within;
+use tradoor_core::time::{civil, month_index, week_index, weekday, year_of, DAY};
 
 const NA: f64 = f64::NAN;
 /// A text a script makes is cut at this many characters.
@@ -38,11 +32,7 @@ fn flag(b: bool) -> f64 {
 
 /// A colour a script holds, as the four bytes it is; none, where it has no value.
 fn colour(v: f64) -> u32 {
-    if (0.0..=4_294_967_295.0).contains(&v) {
-        v as u32
-    } else {
-        0
-    }
+    if (0.0..=4_294_967_295.0).contains(&v) { v as u32 } else { 0 }
 }
 
 /// The simple average, as the chart's: a running sum, worked out afresh every `len` bars so it does not drift.
@@ -57,13 +47,7 @@ struct Sma {
 
 impl Sma {
     fn new(len: usize) -> Self {
-        Self {
-            len,
-            window: VecDeque::new(),
-            sum: 0.0,
-            run: 0,
-            since: 0,
-        }
+        Self { len, window: VecDeque::new(), sum: 0.0, run: 0, since: 0 }
     }
 
     fn step(&mut self, v: f64) -> f64 {
@@ -105,13 +89,7 @@ struct Smooth {
 
 impl Smooth {
     fn new(len: usize, alpha: f64) -> Self {
-        Self {
-            len,
-            alpha,
-            prev: None,
-            sum: 0.0,
-            run: 0,
-        }
+        Self { len, alpha, prev: None, sum: 0.0, run: 0 }
     }
 
     fn step(&mut self, v: f64) -> f64 {
@@ -148,10 +126,7 @@ struct Window {
 
 impl Window {
     fn new(len: usize) -> Self {
-        Self {
-            len,
-            values: VecDeque::new(),
-        }
+        Self { len, values: VecDeque::new() }
     }
 
     /// Whether it is full after this value; a value missing starts it again.
@@ -202,11 +177,7 @@ struct Wma(Window);
 
 impl Wma {
     fn step(&mut self, v: f64) -> f64 {
-        if self.0.push(v) {
-            self.0.weighted()
-        } else {
-            NA
-        }
+        if self.0.push(v) { self.0.weighted() } else { NA }
     }
 }
 
@@ -216,11 +187,7 @@ enum State {
     Smooth(Smooth),
     Wma(Wma),
     Vwma(Sma, Sma),
-    Hma {
-        half: Wma,
-        full: Wma,
-        out: Wma,
-    },
+    Hma { half: Wma, full: Wma, out: Wma },
     Stdev(Sma),
     Dev(Sma),
     Median(Window),
@@ -229,40 +196,20 @@ enum State {
     HighestBars(Window),
     LowestBars(Window),
     Sum(Window),
-    Rsi {
-        prev: f64,
-        gain: Smooth,
-        loss: Smooth,
-    },
+    Rsi { prev: f64, gain: Smooth, loss: Smooth },
     Atr(Smooth),
     Change(Past),
     Roc(Past),
     Linreg(Window),
     Cci(Sma),
-    Mfi {
-        prev: f64,
-        up: Window,
-        down: Window,
-    },
-    Stoch {
-        high: Window,
-        low: Window,
-    },
+    Mfi { prev: f64, up: Window, down: Window },
+    Stoch { high: Window, low: Window },
     Correlation(Window, Window),
     PercentRank(Past),
     Rising(Past),
     Falling(Past),
-    Pivot {
-        left: usize,
-        past: Past,
-        high: bool,
-    },
-    Cross {
-        a: f64,
-        b: f64,
-        over: bool,
-        under: bool,
-    },
+    Pivot { left: usize, past: Past, high: bool },
+    Cross { a: f64, b: f64, over: bool, under: bool },
     BarsSince(Option<f64>),
     ValueWhen(f64),
     Changed(Option<f64>),
@@ -285,21 +232,14 @@ impl State {
     fn new(k: Keep) -> Self {
         let ema = |len: usize| Smooth::new(len, 2.0 / (len as f64 + 1.0));
         let rma = |len: usize| Smooth::new(len, 1.0 / len as f64);
-        let past = |len: usize| Past {
-            len,
-            values: VecDeque::new(),
-        };
+        let past = |len: usize| Past { len, values: VecDeque::new() };
         match k {
             Keep::Sma(n) => State::Sma(Sma::new(n)),
             Keep::Ema(n) => State::Smooth(ema(n)),
             Keep::Rma(n) => State::Smooth(rma(n)),
             Keep::Wma(n) => State::Wma(Wma(Window::new(n))),
             Keep::Vwma(n) => State::Vwma(Sma::new(n), Sma::new(n)),
-            Keep::Hma(n) => State::Hma {
-                half: Wma(Window::new((n / 2).max(1))),
-                full: Wma(Window::new(n)),
-                out: Wma(Window::new(((n as f64).sqrt().floor() as usize).max(1))),
-            },
+            Keep::Hma(n) => State::Hma { half: Wma(Window::new((n / 2).max(1))), full: Wma(Window::new(n)), out: Wma(Window::new(((n as f64).sqrt().floor() as usize).max(1))) },
             Keep::Stdev(n) => State::Stdev(Sma::new(n)),
             Keep::Dev(n) => State::Dev(Sma::new(n)),
             Keep::Median(n) => State::Median(Window::new(n)),
@@ -308,57 +248,23 @@ impl State {
             Keep::HighestBars(n) => State::HighestBars(Window::new(n)),
             Keep::LowestBars(n) => State::LowestBars(Window::new(n)),
             Keep::Sum(n) => State::Sum(Window::new(n)),
-            Keep::Rsi(n) => State::Rsi {
-                prev: NA,
-                gain: rma(n),
-                loss: rma(n),
-            },
+            Keep::Rsi(n) => State::Rsi { prev: NA, gain: rma(n), loss: rma(n) },
             Keep::Atr(n) => State::Atr(rma(n)),
             Keep::Change(n) => State::Change(past(n + 1)),
             Keep::Roc(n) => State::Roc(past(n + 1)),
             Keep::Linreg(n) => State::Linreg(Window::new(n)),
             Keep::Cci(n) => State::Cci(Sma::new(n)),
-            Keep::Mfi(n) => State::Mfi {
-                prev: NA,
-                up: Window::new(n),
-                down: Window::new(n),
-            },
-            Keep::Stoch(n) => State::Stoch {
-                high: Window::new(n),
-                low: Window::new(n),
-            },
+            Keep::Mfi(n) => State::Mfi { prev: NA, up: Window::new(n), down: Window::new(n) },
+            Keep::Stoch(n) => State::Stoch { high: Window::new(n), low: Window::new(n) },
             Keep::Correlation(n) => State::Correlation(Window::new(n), Window::new(n)),
             Keep::PercentRank(n) => State::PercentRank(past(n + 1)),
             Keep::Rising(n) => State::Rising(past(n + 1)),
             Keep::Falling(n) => State::Falling(past(n + 1)),
-            Keep::PivotHigh(l, r) => State::Pivot {
-                left: l,
-                past: past(l + r + 1),
-                high: true,
-            },
-            Keep::PivotLow(l, r) => State::Pivot {
-                left: l,
-                past: past(l + r + 1),
-                high: false,
-            },
-            Keep::CrossOver => State::Cross {
-                a: NA,
-                b: NA,
-                over: true,
-                under: false,
-            },
-            Keep::CrossUnder => State::Cross {
-                a: NA,
-                b: NA,
-                over: false,
-                under: true,
-            },
-            Keep::Cross => State::Cross {
-                a: NA,
-                b: NA,
-                over: true,
-                under: true,
-            },
+            Keep::PivotHigh(l, r) => State::Pivot { left: l, past: past(l + r + 1), high: true },
+            Keep::PivotLow(l, r) => State::Pivot { left: l, past: past(l + r + 1), high: false },
+            Keep::CrossOver => State::Cross { a: NA, b: NA, over: true, under: false },
+            Keep::CrossUnder => State::Cross { a: NA, b: NA, over: false, under: true },
+            Keep::Cross => State::Cross { a: NA, b: NA, over: true, under: true },
             Keep::BarsSince => State::BarsSince(None),
             Keep::ValueWhen => State::ValueWhen(NA),
             Keep::Changed => State::Changed(None),
@@ -395,11 +301,7 @@ impl State {
                 let mut xs: Vec<f64> = w.values.iter().copied().collect();
                 tradoor_core::sort::heap_sort_by(&mut xs, |x, y| x < y);
                 let m = xs.len() / 2;
-                let v = if xs.len() % 2 == 1 {
-                    xs[m]
-                } else {
-                    (xs[m - 1] + xs[m]) / 2.0
-                };
+                let v = if xs.len() % 2 == 1 { xs[m] } else { (xs[m - 1] + xs[m]) / 2.0 };
                 (v, (w.len * 8) as u64)
             }
             State::Highest(w) => extreme(w, a, true),
@@ -415,11 +317,7 @@ impl State {
             State::Rsi { prev, gain, loss } => {
                 let d = a - *prev;
                 *prev = a;
-                let (up, down) = if d.is_nan() {
-                    (NA, NA)
-                } else {
-                    (d.max(0.0), (-d).max(0.0))
-                };
+                let (up, down) = if d.is_nan() { (NA, NA) } else { (d.max(0.0), (-d).max(0.0)) };
                 let (g, l) = (gain.step(up), loss.step(down));
                 let v = if g.is_nan() || l.is_nan() {
                     NA
@@ -450,11 +348,7 @@ impl State {
                     sxx += x * x;
                 }
                 let denom = n * sxx - sx * sx;
-                let slope = if denom == 0.0 {
-                    0.0
-                } else {
-                    (n * sxy - sx * sy) / denom
-                };
+                let slope = if denom == 0.0 { 0.0 } else { (n * sxy - sx * sy) / denom };
                 let intercept = (sy - slope * sx) / n;
                 (intercept + slope * (n - 1.0), w.len as u64)
             }
@@ -463,16 +357,8 @@ impl State {
                 if mean.is_nan() {
                     return (NA, 1);
                 }
-                let dev: f64 =
-                    s.window.iter().map(|v| (v - mean).abs()).sum::<f64>() / s.len as f64;
-                (
-                    if dev == 0.0 {
-                        0.0
-                    } else {
-                        (a - mean) / (0.015 * dev)
-                    },
-                    s.len as u64,
-                )
+                let dev: f64 = s.window.iter().map(|v| (v - mean).abs()).sum::<f64>() / s.len as f64;
+                (if dev == 0.0 { 0.0 } else { (a - mean) / (0.015 * dev) }, s.len as u64)
             }
             State::Mfi { prev, up, down } => {
                 let d = a - *prev;
@@ -483,40 +369,20 @@ impl State {
                     return (NA, 1);
                 }
                 let flow = a * ctx.volume;
-                let (u, dn) = (
-                    if d > 0.0 { flow } else { 0.0 },
-                    if d < 0.0 { flow } else { 0.0 },
-                );
+                let (u, dn) = (if d > 0.0 { flow } else { 0.0 }, if d < 0.0 { flow } else { 0.0 });
                 if !(up.push(u) & down.push(dn)) {
                     return (NA, 1);
                 }
                 let (su, sd): (f64, f64) = (up.values.iter().sum(), down.values.iter().sum());
-                (
-                    if sd == 0.0 {
-                        100.0
-                    } else {
-                        100.0 - 100.0 / (1.0 + su / sd)
-                    },
-                    up.len as u64,
-                )
+                (if sd == 0.0 { 100.0 } else { 100.0 - 100.0 / (1.0 + su / sd) }, up.len as u64)
             }
             State::Stoch { high, low } => {
                 let full = high.push(b) & low.push(c);
                 if !full || a.is_nan() {
                     return (NA, 1);
                 }
-                let (hh, ll) = (
-                    high.values.iter().copied().fold(f64::MIN, f64::max),
-                    low.values.iter().copied().fold(f64::MAX, f64::min),
-                );
-                (
-                    if hh == ll {
-                        NA
-                    } else {
-                        100.0 * (a - ll) / (hh - ll)
-                    },
-                    high.len as u64,
-                )
+                let (hh, ll) = (high.values.iter().copied().fold(f64::MIN, f64::max), low.values.iter().copied().fold(f64::MAX, f64::min));
+                (if hh == ll { NA } else { 100.0 * (a - ll) / (hh - ll) }, high.len as u64)
             }
             State::Correlation(wa, wb) => {
                 let full = wa.push(a) & wb.push(b);
@@ -524,24 +390,14 @@ impl State {
                     return (NA, 1);
                 }
                 let n = wa.len as f64;
-                let (ma, mb) = (
-                    wa.values.iter().sum::<f64>() / n,
-                    wb.values.iter().sum::<f64>() / n,
-                );
+                let (ma, mb) = (wa.values.iter().sum::<f64>() / n, wb.values.iter().sum::<f64>() / n);
                 let (mut cov, mut va, mut vb) = (0.0, 0.0, 0.0);
                 for (x, y) in wa.values.iter().zip(&wb.values) {
                     cov += (x - ma) * (y - mb);
                     va += (x - ma) * (x - ma);
                     vb += (y - mb) * (y - mb);
                 }
-                (
-                    if va == 0.0 || vb == 0.0 {
-                        NA
-                    } else {
-                        cov / (va * vb).sqrt()
-                    },
-                    wa.len as u64,
-                )
+                (if va == 0.0 || vb == 0.0 { NA } else { cov / (va * vb).sqrt() }, wa.len as u64)
             }
             State::PercentRank(p) => {
                 p.push(a);
@@ -564,31 +420,17 @@ impl State {
                 if centre.is_nan() {
                     return (NA, 1);
                 }
-                let pivot = past
-                    .values
-                    .iter()
-                    .enumerate()
-                    .filter(|(k, _)| k != left)
-                    .all(|(_, v)| !v.is_nan() && if *high { *v < centre } else { *v > centre });
+                let pivot = past.values.iter().enumerate().filter(|(k, _)| k != left).all(|(_, v)| !v.is_nan() && if *high { *v < centre } else { *v > centre });
                 (if pivot { centre } else { NA }, past.len as u64)
             }
-            State::Cross {
-                a: pa,
-                b: pb,
-                over,
-                under,
-            } => {
+            State::Cross { a: pa, b: pb, over, under } => {
                 let up = *over && a > b && *pa <= *pb;
                 let down = *under && a < b && *pa >= *pb;
                 (*pa, *pb) = (a, b);
                 (flag(up || down), 1)
             }
             State::BarsSince(count) => {
-                *count = if truth(a) {
-                    Some(0.0)
-                } else {
-                    count.map(|c| c + 1.0)
-                };
+                *count = if truth(a) { Some(0.0) } else { count.map(|c| c + 1.0) };
                 (count.unwrap_or(NA), 1)
             }
             State::ValueWhen(last) => {
@@ -649,16 +491,9 @@ fn deviation(s: &mut Sma, a: f64, absolute: bool) -> (f64, u64) {
     if mean.is_nan() {
         return (NA, 1);
     }
-    let acc: f64 = if absolute {
-        s.window.iter().map(|v| (v - mean).abs()).sum()
-    } else {
-        s.window.iter().map(|v| (v - mean) * (v - mean)).sum()
-    };
+    let acc: f64 = if absolute { s.window.iter().map(|v| (v - mean).abs()).sum() } else { s.window.iter().map(|v| (v - mean) * (v - mean)).sum() };
     let n = s.len as f64;
-    (
-        if absolute { acc / n } else { (acc / n).sqrt() },
-        s.len as u64,
-    )
+    (if absolute { acc / n } else { (acc / n).sqrt() }, s.len as u64)
 }
 
 /// Bars back to the extreme, as Pine gives it: 0 or less, the newest of a tie.
@@ -682,16 +517,7 @@ fn moved(p: &mut Past, a: f64, percent: bool) -> (f64, u64) {
         return (NA, 1);
     }
     let old = p.values.front().copied().unwrap_or(NA);
-    (
-        if !percent {
-            a - old
-        } else if old == 0.0 {
-            NA
-        } else {
-            100.0 * (a - old) / old
-        },
-        1,
-    )
+    (if !percent { a - old } else if old == 0.0 { NA } else { 100.0 * (a - old) / old }, 1)
 }
 
 /// Above (or below) every one of the `len` values before it.
@@ -701,11 +527,7 @@ fn trend(p: &mut Past, a: f64, rising: bool) -> (f64, u64) {
         return (0.0, 1);
     }
     let mut before = p.values.iter().take(p.len - 1);
-    let hit = if rising {
-        before.all(|v| a > *v)
-    } else {
-        before.all(|v| a < *v)
-    };
+    let hit = if rising { before.all(|v| a > *v) } else { before.all(|v| a < *v) };
     (flag(hit), p.len as u64)
 }
 
@@ -864,8 +686,7 @@ impl Frame {
     /// From the times and open, high, low, close and volume columns.
     fn build(time: &[f64], cols: [&[f64]; 5], period: Period) -> Self {
         let n = time.len();
-        let (mut of, mut so_far, mut ends) =
-            (Vec::with_capacity(n), Vec::with_capacity(n), Vec::new());
+        let (mut of, mut so_far, mut ends) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::new());
         let mut key = i64::MIN;
         let mut c = [NA; 5];
         for (i, t) in time.iter().enumerate() {
@@ -903,13 +724,7 @@ impl Frame {
 
 /// The bar length of `bars`: the commonest gap among the first ones.
 pub fn interval_of(bars: &Bars) -> f64 {
-    let mut gaps: Vec<f64> = bars
-        .time
-        .windows(2)
-        .take(21)
-        .map(|w| w[1] - w[0])
-        .filter(|g| *g > 0.0)
-        .collect();
+    let mut gaps: Vec<f64> = bars.time.windows(2).take(21).map(|w| w[1] - w[0]).filter(|g| *g > 0.0).collect();
     tradoor_core::sort::insertion_sort_by(&mut gaps, |a, b| a < b);
     gaps.get(gaps.len() / 2).copied().unwrap_or(NA)
 }
@@ -920,13 +735,7 @@ pub fn run(p: &Program, bars: &Bars, decimals: u8, limit: u64) -> Result<Output,
 }
 
 /// Run as a strategy: its orders filled by `broker` as the bars go by.
-pub fn run_with<'a>(
-    p: &Program,
-    bars: &'a Bars<'a>,
-    decimals: u8,
-    broker: Option<Broker<'a>>,
-    limit: u64,
-) -> Result<(Output, Option<Report>), Error> {
+pub fn run_with<'a>(p: &Program, bars: &'a Bars<'a>, decimals: u8, broker: Option<Broker<'a>>, limit: u64) -> Result<(Output, Option<Report>), Error> {
     let limit = limit.min(MAX_STEPS);
     let n = bars.len();
     let interval = interval_of(bars);
@@ -948,18 +757,9 @@ pub fn run_with<'a>(
         looping: Vec::new(),
         alerts: vec![None; p.alerts.len()],
         plots: vec![vec![NA; n]; p.plots.len()],
-        plot_colors: p
-            .plots
-            .iter()
-            .map(|s| s.per_bar.then(|| vec![0; n]))
-            .collect(),
+        plot_colors: p.plots.iter().map(|s| s.per_bar.then(|| vec![0; n])).collect(),
         candles: p.candles.as_ref().map(|_| vec![[NA; 4]; n]),
-        candle_paint: [0, 1, 2].map(|k| {
-            p.candles
-                .as_ref()
-                .filter(|c| c.given[k])
-                .map(|_| vec![0; n])
-        }),
+        candle_paint: [0, 1, 2].map(|k| p.candles.as_ref().filter(|c| c.given[k]).map(|_| vec![0; n])),
         marks: vec![vec![false; n]; p.marks.len()],
         backgrounds: vec![vec![0; n]; p.backgrounds],
         bar_colors: p.bar_colors.then(|| vec![0; n]),
@@ -1010,117 +810,25 @@ pub fn run_with<'a>(
         .iter()
         .zip(m.plots)
         .zip(m.plot_colors)
-        .map(|((s, values), colors)| Plot {
-            title: s.title.clone(),
-            kind: s.kind,
-            style: s.style,
-            color: s.color,
-            width: s.width,
-            offset: s.offset,
-            values,
-            colors,
-        })
+        .map(|((s, values), colors)| Plot { title: s.title.clone(), kind: s.kind, style: s.style, color: s.color, width: s.width, offset: s.offset, values, colors })
         .collect();
-    let candles = p
-        .candles
-        .as_ref()
-        .zip(m.candles)
-        .map(|(spec, bars)| Candles {
-            title: spec.title.clone(),
-            ohlc: spec.ohlc,
-            bars,
-            paint: m.candle_paint,
-        });
-    let marks = p
-        .marks
-        .iter()
-        .zip(m.marks)
-        .map(|(s, hits)| Mark {
-            text: s.text.clone(),
-            above: s.above,
-            color: s.color,
-            hits,
-        })
-        .collect();
-    let fills = p
-        .fills
-        .iter()
-        .map(|(upper, lower, color)| Fill {
-            upper: *upper,
-            lower: *lower,
-            color: *color,
-        })
-        .collect();
+    let candles = p.candles.as_ref().zip(m.candles).map(|(spec, bars)| Candles { title: spec.title.clone(), ohlc: spec.ohlc, bars, paint: m.candle_paint });
+    let marks = p.marks.iter().zip(m.marks).map(|(s, hits)| Mark { text: s.text.clone(), above: s.above, color: s.color, hits }).collect();
+    let fills = p.fills.iter().map(|(upper, lower, color)| Fill { upper: *upper, lower: *lower, color: *color }).collect();
     let reach = |x: f64| reach(x, n);
     let ok = |v: &[f64]| v.iter().all(|x| x.is_finite());
-    let lines = m
-        .shapes
-        .lines
-        .into_iter()
-        .map(|(_, l)| l)
-        .filter(|l| ok(&[l.x1, l.y1, l.x2, l.y2]))
-        .map(|l| {
-            let (x1, x2) = span(l.x1, l.x2, n);
-            LineArt { x1, x2, ..l }
-        })
-        .collect();
-    let labels = m
-        .shapes
-        .labels
-        .into_iter()
-        .map(|(_, l)| l)
-        .filter(|l| ok(&[l.x, l.y]))
-        .map(|l| LabelArt { x: reach(l.x), ..l })
-        .collect();
-    let boxes = m
-        .shapes
-        .boxes
-        .into_iter()
-        .map(|(_, b)| b)
-        .filter(|b| ok(&[b.x1, b.y1, b.x2, b.y2]))
-        .map(|b| {
-            let (x1, x2) = span(b.x1, b.x2, n);
-            BoxArt { x1, x2, ..b }
-        })
-        .collect();
-    let table = (!m.cells.is_empty()).then_some(Table {
-        down: p.table.0,
-        across: p.table.1,
-        cells: m.cells,
-    });
+    let lines = m.shapes.lines.into_iter().map(|(_, l)| l).filter(|l| ok(&[l.x1, l.y1, l.x2, l.y2])).map(|l| {
+        let (x1, x2) = span(l.x1, l.x2, n);
+        LineArt { x1, x2, ..l }
+    }).collect();
+    let labels = m.shapes.labels.into_iter().map(|(_, l)| l).filter(|l| ok(&[l.x, l.y])).map(|l| LabelArt { x: reach(l.x), ..l }).collect();
+    let boxes = m.shapes.boxes.into_iter().map(|(_, b)| b).filter(|b| ok(&[b.x1, b.y1, b.x2, b.y2])).map(|b| {
+        let (x1, x2) = span(b.x1, b.x2, n);
+        BoxArt { x1, x2, ..b }
+    }).collect();
+    let table = (!m.cells.is_empty()).then_some(Table { down: p.table.0, across: p.table.1, cells: m.cells });
     let report = m.broker.map(|b| b.finish(bars));
-    Ok((
-        Output {
-            own_pane: p.own_pane,
-            plots,
-            candles,
-            fills,
-            marks,
-            backgrounds: m.backgrounds,
-            bar_colors: m.bar_colors,
-            lines,
-            labels,
-            boxes,
-            table,
-            wanted: m.wanted.iter().map(|w| w.to_string()).collect(),
-            read: bars
-                .others
-                .iter()
-                .zip(&m.read)
-                .filter(|(_, r)| **r)
-                .map(|(o, _)| o.market.to_string())
-                .collect(),
-            overlay: p.overlay,
-            title: p.title.clone(),
-            alerts: p
-                .alerts
-                .iter()
-                .zip(m.alerts)
-                .map(|(&mark, text)| Alerted { mark, text })
-                .collect(),
-        },
-        report,
-    ))
+    Ok((Output { own_pane: p.own_pane, plots, candles, fills, marks, backgrounds: m.backgrounds, bar_colors: m.bar_colors, lines, labels, boxes, table, wanted: m.wanted.iter().map(|w| w.to_string()).collect(), read: bars.others.iter().zip(&m.read).filter(|(_, r)| **r).map(|(o, _)| o.market.to_string()).collect(), overlay: p.overlay, title: p.title.clone(), alerts: p.alerts.iter().zip(m.alerts).map(|(&mark, text)| Alerted { mark, text }).collect() }, report))
 }
 
 /// A shape's place kept in reach: up to `MAX_AHEAD` bars either side of the bars, or, counted from
@@ -1170,16 +878,10 @@ impl Machine<'_> {
         if self.steps > self.limit {
             // Where it was when it ran out: the loop running then (or the list work named), and how far through the bars.
             let hint = match (at, self.looping.last()) {
-                (None, Some(_)) => {
-                    ", this loop most likely: make it go round fewer times, or do less each round"
-                }
+                (None, Some(_)) => ", this loop most likely: make it go round fewer times, or do less each round",
                 _ => ": fewer loops, or shorter ones",
             };
-            let message = format!(
-                "this script takes too long to work out{hint} (it ran out on bar {} of {})",
-                self.i + 1,
-                self.n
-            );
+            let message = format!("this script takes too long to work out{hint} (it ran out on bar {} of {})", self.i + 1, self.n);
             return Err(match at.or(self.looping.last().copied()) {
                 Some(at) => Error::at(at, message),
                 None => Error::whole(message),
@@ -1228,14 +930,7 @@ impl Machine<'_> {
                         return Ok(flow);
                     }
                 }
-                Run::For {
-                    slot,
-                    from,
-                    to,
-                    by,
-                    body,
-                    at,
-                } => {
+                Run::For { slot, from, to, by, body, at } => {
                     let (from, to) = (self.ex(from)?.round(), self.ex(to)?.round());
                     let by = match by {
                         Some(b) => self.ex(b)?,
@@ -1244,18 +939,11 @@ impl Machine<'_> {
                     if by == 0.0 || by.is_nan() {
                         return Err(Error::at(*at, "a loop's by is a number other than 0"));
                     }
-                    if from.is_nan()
-                        || to.is_nan()
-                        || (by > 0.0 && to < from)
-                        || (by < 0.0 && to > from)
-                    {
+                    if from.is_nan() || to.is_nan() || (by > 0.0 && to < from) || (by < 0.0 && to > from) {
                         continue;
                     }
                     if ((to - from) / by).floor() + 1.0 > MAX_LOOP as f64 {
-                        return Err(Error::at(
-                            *at,
-                            format!("a loop goes round {MAX_LOOP} times at most"),
-                        ));
+                        return Err(Error::at(*at, format!("a loop goes round {MAX_LOOP} times at most")));
                     }
                     let mut k = from;
                     self.looping.push(*at);
@@ -1279,10 +967,7 @@ impl Machine<'_> {
                     while truth(self.ex(cond)?) {
                         rounds += 1;
                         if rounds > MAX_LOOP {
-                            return Err(Error::at(
-                                *at,
-                                format!("a loop goes round {MAX_LOOP} times at most"),
-                            ));
+                            return Err(Error::at(*at, format!("a loop goes round {MAX_LOOP} times at most")));
                         }
                         match self.lines(body)? {
                             Flow::Break => break,
@@ -1322,23 +1007,13 @@ impl Machine<'_> {
                     }
                     if let Some(c) = c {
                         let c = colour(self.ex(c)?);
-                        if let Some(cell) = self
-                            .plot_colors
-                            .get_mut(*index)
-                            .and_then(|p| p.as_mut())
-                            .and_then(|p| p.get_mut(self.i))
-                        {
+                        if let Some(cell) = self.plot_colors.get_mut(*index).and_then(|p| p.as_mut()).and_then(|p| p.get_mut(self.i)) {
                             *cell = c;
                         }
                     }
                 }
                 Run::Candles(ohlc, paint) => {
-                    let bar = [
-                        self.ex(&ohlc[0])?,
-                        self.ex(&ohlc[1])?,
-                        self.ex(&ohlc[2])?,
-                        self.ex(&ohlc[3])?,
-                    ];
+                    let bar = [self.ex(&ohlc[0])?, self.ex(&ohlc[1])?, self.ex(&ohlc[2])?, self.ex(&ohlc[3])?];
                     let i = self.i;
                     if let Some(cell) = self.candles.as_mut().and_then(|c| c.get_mut(i)) {
                         *cell = bar;
@@ -1346,8 +1021,7 @@ impl Machine<'_> {
                     for (k, e) in paint.iter().enumerate() {
                         let Some(e) = e else { continue };
                         let c = colour(self.ex(e)?);
-                        if let Some(cell) = self.candle_paint[k].as_mut().and_then(|c| c.get_mut(i))
-                        {
+                        if let Some(cell) = self.candle_paint[k].as_mut().and_then(|c| c.get_mut(i)) {
                             *cell = c;
                         }
                     }
@@ -1373,11 +1047,7 @@ impl Machine<'_> {
                 }
                 Run::Background(index, e) => {
                     let c = colour(self.ex(e)?);
-                    if let Some(cell) = self
-                        .backgrounds
-                        .get_mut(*index)
-                        .and_then(|b| b.get_mut(self.i))
-                    {
+                    if let Some(cell) = self.backgrounds.get_mut(*index).and_then(|b| b.get_mut(self.i)) {
                         *cell = c;
                     }
                 }
@@ -1392,19 +1062,11 @@ impl Machine<'_> {
                     let (col, row) = (self.ex(col)?.round(), self.ex(row)?.round());
                     let text = self.tx(text)?;
                     let (color, background) = (self.ex(color)?, self.ex(background)?);
-                    if !(0.0..TABLE_COLUMNS as f64).contains(&col)
-                        || !(0.0..TABLE_ROWS as f64).contains(&row)
-                    {
+                    if !(0.0..TABLE_COLUMNS as f64).contains(&col) || !(0.0..TABLE_ROWS as f64).contains(&row) {
                         continue;
                     }
                     let (col, row) = (col as u8, row as u8);
-                    let cell = Cell {
-                        col,
-                        row,
-                        text: text.to_string(),
-                        color: if color.is_nan() { 0 } else { colour(color) },
-                        background: colour(background),
-                    };
+                    let cell = Cell { col, row, text: text.to_string(), color: if color.is_nan() { 0 } else { colour(color) }, background: colour(background) };
                     match self.cells.iter_mut().find(|c| c.col == col && c.row == row) {
                         Some(c) => *c = cell,
                         None => self.cells.push(cell),
@@ -1449,9 +1111,7 @@ impl Machine<'_> {
         if market.is_empty() {
             return Ok(NA);
         }
-        let Some(k) = self.other(market)? else {
-            return Ok(NA);
-        };
+        let Some(k) = self.other(market)? else { return Ok(NA) };
         let o = &self.bars.others[k];
         let at = |xs: &[f64]| xs.get(i).copied().unwrap_or(NA);
         Ok(match field {
@@ -1465,14 +1125,7 @@ impl Machine<'_> {
                 if close.is_nan() {
                     return Ok(NA);
                 }
-                tradoor_core::indicators::bar_delta(
-                    volume,
-                    Some(at(o.buy)).filter(|v| *v >= 0.0),
-                    high,
-                    low,
-                    close,
-                )
-                .0
+                tradoor_core::indicators::bar_delta(volume, Some(at(o.buy)).filter(|v| *v >= 0.0), high, low, close).0
             }
         })
     }
@@ -1482,9 +1135,7 @@ impl Machine<'_> {
         let Some(k) = self.bars.others.iter().position(|o| o.market == market) else {
             if !self.wanted.iter().any(|w| &**w == market) {
                 if self.wanted.len() + self.bars.others.len() >= MAX_MARKETS {
-                    return Err(Error::whole(format!(
-                        "a script reads {MAX_MARKETS} other markets at most"
-                    )));
+                    return Err(Error::whole(format!("a script reads {MAX_MARKETS} other markets at most")));
                 }
                 self.wanted.push(Rc::from(market));
             }
@@ -1497,49 +1148,33 @@ impl Machine<'_> {
     /// The chart's own bars, or another market's (`market`, not empty), as `period`'s candles: the one
     /// this bar is in, so far, or `back` closed ones before it. A period no longer than the chart's
     /// bar is the bars themselves.
-    fn higher(
-        &mut self,
-        field: Field,
-        name: &Rc<str>,
-        market: &str,
-        period: Period,
-        back: f64,
-    ) -> Result<f64, Error> {
+    fn higher(&mut self, field: Field, name: &Rc<str>, market: &str, period: Period, back: f64) -> Result<f64, Error> {
         let column = match field {
             Field::Open => 0,
             Field::High => 1,
             Field::Low => 2,
             Field::Close => 3,
             Field::Volume => 4,
-            Field::Delta => {
-                return Err(Error::whole(format!(
-                    "delta and cvd read another market, not a timeframe: \"{name}\""
-                )));
-            }
+            Field::Delta => return Err(Error::whole(format!("delta and cvd read another market, not a timeframe: \"{name}\""))),
         };
         let k = match self.frames.iter().position(|(n, _)| n == name) {
             Some(k) => k,
             None => {
                 if self.frames.len() >= MAX_TIMEFRAMES {
-                    return Err(Error::whole(format!(
-                        "a script reads {MAX_TIMEFRAMES} timeframes at most"
-                    )));
+                    return Err(Error::whole(format!("a script reads {MAX_TIMEFRAMES} timeframes at most")));
                 }
                 let b = self.bars;
                 let cols = if market.is_empty() {
                     [b.open, b.high, b.low, b.close, b.volume]
                 } else {
                     // Built once that market is given: until then, na.
-                    let Some(o) = self.other(market)? else {
-                        return Ok(NA);
-                    };
+                    let Some(o) = self.other(market)? else { return Ok(NA) };
                     let o = &b.others[o];
                     [o.open, o.high, o.low, o.close, o.volume]
                 };
                 // Built once, over every bar.
                 self.count(self.n as u64 * 4, None)?;
-                self.frames
-                    .push((name.clone(), Frame::build(b.time, cols, period)));
+                self.frames.push((name.clone(), Frame::build(b.time, cols, period)));
                 self.frames.len() - 1
             }
         };
@@ -1553,9 +1188,7 @@ impl Machine<'_> {
         Ok(if back == 0 {
             f.so_far[i][column]
         } else {
-            (g as usize)
-                .checked_sub(back)
-                .map_or(NA, |j| f.ends[j][column])
+            (g as usize).checked_sub(back).map_or(NA, |j| f.ends[j][column])
         })
     }
 
@@ -1605,14 +1238,8 @@ impl Machine<'_> {
             Series::Interval => self.interval,
             Series::Tick => 10f64.powi(-i32::from(self.decimals)),
             Series::Decimals => f64::from(self.decimals),
-            Series::InLong => self
-                .broker
-                .as_ref()
-                .map_or(0.0, |b| flag(b.side_at(i) > 0.0)),
-            Series::InShort => self
-                .broker
-                .as_ref()
-                .map_or(0.0, |b| flag(b.side_at(i) < 0.0)),
+            Series::InLong => self.broker.as_ref().map_or(0.0, |b| flag(b.side_at(i) > 0.0)),
+            Series::InShort => self.broker.as_ref().map_or(0.0, |b| flag(b.side_at(i) < 0.0)),
             Series::EntryPrice => self.broker.as_ref().map_or(NA, |b| b.entry_at(i)),
             Series::BarsHeld => self.broker.as_ref().map_or(NA, |b| b.held_at(i)),
         }
@@ -1633,22 +1260,14 @@ impl Machine<'_> {
                     return Err(Error::at(*at, "[n] looks back: n is 0 or more"));
                 }
                 if k > MAX_LOOKBACK as f64 {
-                    return Err(Error::at(
-                        *at,
-                        format!("[n] looks back {MAX_LOOKBACK} bars at most"),
-                    ));
+                    return Err(Error::at(*at, format!("[n] looks back {MAX_LOOKBACK} bars at most")));
                 }
                 let k = k as usize;
                 match target {
                     _ if k > self.i => NA,
                     Target::Bar(s) => self.series(*s, self.i - k),
                     Target::Slot(s) if k == 0 => self.nums.get(*s).copied().unwrap_or(NA),
-                    Target::Slot(s) => self
-                        .past
-                        .get(*s)
-                        .and_then(|p| p.len().checked_sub(k).and_then(|j| p.get(j)))
-                        .copied()
-                        .unwrap_or(NA),
+                    Target::Slot(s) => self.past.get(*s).and_then(|p| p.len().checked_sub(k).and_then(|j| p.get(j))).copied().unwrap_or(NA),
                 }
             }
             Ex::Neg(a) => -self.ex(a)?,
@@ -1675,14 +1294,8 @@ impl Machine<'_> {
                 for (slot, a) in v.iter_mut().zip(args) {
                     *slot = self.ex(a)?;
                 }
-                let ctx = Ctx {
-                    tr: self.series(Series::Tr, self.i),
-                    volume: self.series(Series::Volume, self.i),
-                    delta: self.delta(self.i),
-                };
-                let Some(state) = self.states.get_mut(*site) else {
-                    return Ok(NA);
-                };
+                let ctx = Ctx { tr: self.series(Series::Tr, self.i), volume: self.series(Series::Volume, self.i), delta: self.delta(self.i) };
+                let Some(state) = self.states.get_mut(*site) else { return Ok(NA) };
                 let (v, steps) = state.step(v, &ctx);
                 self.count(steps, None)?;
                 v
@@ -1711,30 +1324,14 @@ impl Machine<'_> {
                 // "bybit-perp@1h", "binance-spot:ETH@USDT@1h": another market's timeframe, a count
                 // after its last @ (a letter there is a quote: "coinbase-spot@USD"). Read as bytes:
                 // slicing a text brings in a panic's formatting.
-                let at = market
-                    .as_bytes()
-                    .iter()
-                    .rposition(|b| *b == b'@')
-                    .filter(|at| {
-                        market
-                            .as_bytes()
-                            .get(at + 1)
-                            .is_some_and(u8::is_ascii_digit)
-                    });
+                let at = market.as_bytes().iter().rposition(|b| *b == b'@').filter(|at| market.as_bytes().get(at + 1).is_some_and(u8::is_ascii_digit));
                 let (who, frame) = match at {
-                    Some(at) => (
-                        market.get(..at).unwrap_or(""),
-                        market.get(at + 1..).unwrap_or(""),
-                    ),
+                    Some(at) => (market.get(..at).unwrap_or(""), market.get(at + 1..).unwrap_or("")),
                     None => ("", &*market),
                 };
                 match Period::parse(frame) {
                     Some(period) => self.higher(*field, &market, who, period, back)?,
-                    None if back != 0.0 => {
-                        return Err(Error::whole(format!(
-                            "{market}: a timeframe such as \"4h\", \"1D\", \"1W\" or \"1M\" takes a count back; another market is read on this bar alone"
-                        )));
-                    }
+                    None if back != 0.0 => return Err(Error::whole(format!("{market}: a timeframe such as \"4h\", \"1D\", \"1W\" or \"1M\" takes a count back; another market is read on this bar alone"))),
                     None => self.of(*field, &market)?,
                 }
             }
@@ -1751,11 +1348,7 @@ impl Machine<'_> {
         self.count(1, None)?;
         Ok(match t {
             Tx::Lit(s) => s.clone(),
-            Tx::Slot(s) => self
-                .texts
-                .get(*s)
-                .cloned()
-                .unwrap_or_else(|| self.empty.clone()),
+            Tx::Slot(s) => self.texts.get(*s).cloned().unwrap_or_else(|| self.empty.clone()),
             Tx::Join(parts) => {
                 let mut out = String::new();
                 for p in parts {
@@ -1774,11 +1367,7 @@ impl Machine<'_> {
                     Fmt::Plain => plain(v),
                     Fmt::Fixed(d) => {
                         let d = self.ex(d)?;
-                        if v.is_nan() {
-                            "NaN".to_string()
-                        } else {
-                            fixed(v, d.round().within(0.0, 10.0) as usize)
-                        }
+                        if v.is_nan() { "NaN".to_string() } else { fixed(v, d.round().within(0.0, 10.0) as usize) }
                     }
                     Fmt::Duration if v.is_nan() => "NaN".to_string(),
                     Fmt::Duration => tradoor_core::studies::format_duration(v),
@@ -1791,8 +1380,7 @@ impl Machine<'_> {
             Tx::Of(e) => {
                 let id = self.ex(e)?;
                 match parts(id) {
-                    Some((serial, 2)) => find(&mut self.shapes.labels, serial)
-                        .map_or_else(|| self.empty.clone(), |l| Rc::from(l.text.as_str())),
+                    Some((serial, 2)) => find(&mut self.shapes.labels, serial).map_or_else(|| self.empty.clone(), |l| Rc::from(l.text.as_str())),
                     _ => self.empty.clone(),
                 }
             }
@@ -1817,22 +1405,13 @@ impl Machine<'_> {
             let i = i.round();
             let k = if i < 0.0 { room as f64 + i } else { i };
             if k.is_nan() || k < 0.0 || k >= room as f64 {
-                return Err(Error::at(
-                    at,
-                    format!("{} is not a place in this list of {len}", plain(i)),
-                ));
+                return Err(Error::at(at, format!("{} is not a place in this list of {len}", plain(i))));
             }
             Ok(k as usize)
         };
         // Charged by how much of the list each goes over or moves: either end is free.
         let steps = match op {
-            ListOp::Sum
-            | ListOp::Avg
-            | ListOp::IndexOf
-            | ListOp::Includes
-            | ListOp::Reverse
-            | ListOp::Insert
-            | ListOp::Remove => len as u64 / 8,
+            ListOp::Sum | ListOp::Avg | ListOp::IndexOf | ListOp::Includes | ListOp::Reverse | ListOp::Insert | ListOp::Remove => len as u64 / 8,
             ListOp::Min | ListOp::Max => len as u64 / 4,
             ListOp::Sort => len as u64 * 10,
             _ => 0,
@@ -1863,10 +1442,7 @@ impl Machine<'_> {
             ListOp::Insert => {
                 let k = index(v[0], len + 1)?;
                 if xs.len() >= MAX_LIST {
-                    return Err(Error::at(
-                        at,
-                        format!("a list holds {MAX_LIST} values at most"),
-                    ));
+                    return Err(Error::at(at, format!("a list holds {MAX_LIST} values at most")));
                 }
                 xs.insert(k, v[1]);
                 NA
@@ -1883,44 +1459,19 @@ impl Machine<'_> {
             ListOp::First => xs.front().copied().unwrap_or(NA),
             ListOp::Last => xs.back().copied().unwrap_or(NA),
             ListOp::Sum | ListOp::Avg => {
-                let (sum, count) = xs
-                    .iter()
-                    .filter(|x| !x.is_nan())
-                    .fold((0.0, 0usize), |(s, c), x| (s + x, c + 1));
+                let (sum, count) = xs.iter().filter(|x| !x.is_nan()).fold((0.0, 0usize), |(s, c), x| (s + x, c + 1));
                 match (op, count) {
                     (ListOp::Avg, 0) => NA,
                     (ListOp::Avg, c) => sum / c as f64,
                     _ => sum,
                 }
             }
-            ListOp::Min | ListOp::Max => xs
-                .iter()
-                .copied()
-                .filter(|x| !x.is_nan())
-                .reduce(|a, b| {
-                    if op == ListOp::Max {
-                        a.max(b)
-                    } else {
-                        a.min(b)
-                    }
-                })
-                .unwrap_or(NA),
-            ListOp::IndexOf => xs
-                .iter()
-                .position(|x| *x == v[0])
-                .map_or(-1.0, |p| p as f64),
+            ListOp::Min | ListOp::Max => xs.iter().copied().filter(|x| !x.is_nan()).reduce(|a, b| if op == ListOp::Max { a.max(b) } else { a.min(b) }).unwrap_or(NA),
+            ListOp::IndexOf => xs.iter().position(|x| *x == v[0]).map_or(-1.0, |p| p as f64),
             ListOp::Includes => flag(xs.contains(&v[0])),
             ListOp::Sort => {
                 // Missing values last.
-                tradoor_core::sort::heap_sort_by(xs.make_contiguous(), |a, b| {
-                    if a.is_nan() {
-                        false
-                    } else if b.is_nan() {
-                        true
-                    } else {
-                        a < b
-                    }
-                });
+                tradoor_core::sort::heap_sort_by(xs.make_contiguous(), |a, b| if a.is_nan() { false } else if b.is_nan() { true } else { a < b });
                 NA
             }
             ListOp::Reverse => {
@@ -1932,13 +1483,7 @@ impl Machine<'_> {
         Ok(value)
     }
 
-    fn shape(
-        &mut self,
-        op: ShapeOp,
-        args: &[Ex],
-        text: Option<&Tx>,
-        _at: At,
-    ) -> Result<f64, Error> {
+    fn shape(&mut self, op: ShapeOp, args: &[Ex], text: Option<&Tx>, _at: At) -> Result<f64, Error> {
         // A shape made, found or let go is a few steps' work.
         self.count(4, None)?;
         let mut v = [NA; 8];
@@ -1950,37 +1495,13 @@ impl Machine<'_> {
             None => None,
         };
         let s = &mut self.shapes;
-        let width = |w: f64| {
-            if w.is_finite() {
-                w.within(0.5, 10.0) as f32
-            } else {
-                1.0
-            }
-        };
-        let small = |w: f64, top: f64| {
-            if w.is_finite() {
-                w.round().within(0.0, top) as u8
-            } else {
-                0
-            }
-        };
+        let width = |w: f64| if w.is_finite() { w.within(0.5, 10.0) as f32 } else { 1.0 };
+        let small = |w: f64, top: f64| if w.is_finite() { w.round().within(0.0, top) as u8 } else { 0 };
         match op {
             ShapeOp::Line => {
                 let serial = s.next;
                 s.next += 1;
-                s.lines.push_back((
-                    serial,
-                    LineArt {
-                        x1: v[0],
-                        y1: v[1],
-                        x2: v[2],
-                        y2: v[3],
-                        color: colour(v[4]),
-                        width: width(v[5]),
-                        style: small(v[6], 2.0),
-                        extend: small(v[7], 3.0),
-                    },
-                ));
+                s.lines.push_back((serial, LineArt { x1: v[0], y1: v[1], x2: v[2], y2: v[3], color: colour(v[4]), width: width(v[5]), style: small(v[6], 2.0), extend: small(v[7], 3.0) }));
                 if s.lines.len() > MAX_LINES {
                     s.lines.pop_front();
                 }
@@ -1990,19 +1511,7 @@ impl Machine<'_> {
                 let serial = s.next;
                 s.next += 1;
                 let text = text.map_or_else(String::new, |t| t.to_string());
-                s.labels.push_back((
-                    serial,
-                    LabelArt {
-                        x: v[0],
-                        y: v[1],
-                        text,
-                        color: colour(v[2]),
-                        text_color: colour(v[3]),
-                        place: small(v[4], 4.0),
-                        size: small(v[5], 3.0),
-                        plain: !truth(v[6]),
-                    },
-                ));
+                s.labels.push_back((serial, LabelArt { x: v[0], y: v[1], text, color: colour(v[2]), text_color: colour(v[3]), place: small(v[4], 4.0), size: small(v[5], 3.0), plain: !truth(v[6]) }));
                 if s.labels.len() > MAX_LABELS {
                     s.labels.pop_front();
                 }
@@ -2011,18 +1520,7 @@ impl Machine<'_> {
             ShapeOp::Box => {
                 let serial = s.next;
                 s.next += 1;
-                s.boxes.push_back((
-                    serial,
-                    BoxArt {
-                        x1: v[0],
-                        y1: v[1],
-                        x2: v[2],
-                        y2: v[3],
-                        fill: colour(v[4]),
-                        border: colour(v[5]),
-                        width: width(v[6]),
-                    },
-                ));
+                s.boxes.push_back((serial, BoxArt { x1: v[0], y1: v[1], x2: v[2], y2: v[3], fill: colour(v[4]), border: colour(v[5]), width: width(v[6]) }));
                 if s.boxes.len() > MAX_BOXES {
                     s.boxes.pop_front();
                 }
@@ -2031,9 +1529,7 @@ impl Machine<'_> {
             _ => {}
         }
         // A shape already let go, or never one, is left alone: as Pine leaves it.
-        let Some((serial, kind)) = parts(v[0]) else {
-            return Ok(NA);
-        };
+        let Some((serial, kind)) = parts(v[0]) else { return Ok(NA) };
         let (a, b) = (v[1], v[2]);
         Ok(match kind {
             1 => {
@@ -2043,9 +1539,7 @@ impl Machine<'_> {
                     }
                     return Ok(NA);
                 }
-                let Some(l) = find(&mut s.lines, serial) else {
-                    return Ok(NA);
-                };
+                let Some(l) = find(&mut s.lines, serial) else { return Ok(NA) };
                 match op {
                     ShapeOp::SetX1 => l.x1 = a,
                     ShapeOp::SetY1 => l.y1 = a,
@@ -2070,9 +1564,7 @@ impl Machine<'_> {
                     }
                     return Ok(NA);
                 }
-                let Some(l) = find(&mut s.labels, serial) else {
-                    return Ok(NA);
-                };
+                let Some(l) = find(&mut s.labels, serial) else { return Ok(NA) };
                 match op {
                     ShapeOp::SetX1 => l.x = a,
                     ShapeOp::SetY1 => l.y = a,
@@ -2093,9 +1585,7 @@ impl Machine<'_> {
                     }
                     return Ok(NA);
                 }
-                let Some(bx) = find(&mut s.boxes, serial) else {
-                    return Ok(NA);
-                };
+                let Some(bx) = find(&mut s.boxes, serial) else { return Ok(NA) };
                 match op {
                     ShapeOp::SetX1 => bx.x1 = a,
                     ShapeOp::SetY1 => bx.y1 = a,

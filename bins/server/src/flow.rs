@@ -19,23 +19,23 @@
 //! followers was here in the last two weeks; then its streams are closed, so
 //! what the server reads stays what someone wants.
 
+use tradoor_limits::Limited;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tradoor_limits::Limited;
 
-use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
+use axum::Json;
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{Value, json};
-use tokio::time::{Instant, sleep, sleep_until};
+use serde_json::{json, Value};
+use tokio::time::{sleep, sleep_until, Instant};
 use tokio_tungstenite::tungstenite::Message;
 use tradoor_core::format::{format_price, format_turnover};
 use tradoor_store::now_ms;
-use tradoor_venues::{MarketRef, Venue, woofi};
+use tradoor_venues::{woofi, MarketRef, Venue};
 
-use crate::api::{ApiError, ApiResult, AppState, owner};
+use crate::api::{owner, ApiError, ApiResult, AppState};
 use crate::catalog::Catalog;
 use crate::dns::Doh;
 use crate::notify::Notifier;
@@ -140,10 +140,7 @@ const MAX_THRESHOLD: f64 = 1e10;
 
 /// BTC's markets, in the order the panel shows them.
 fn btc_markets() -> Vec<String> {
-    MARKETS
-        .iter()
-        .map(|(market, _)| (*market).to_string())
-        .collect()
+    MARKETS.iter().map(|(market, _)| (*market).to_string()).collect()
 }
 
 /// BTC's thresholds, measured once and written down.
@@ -153,10 +150,7 @@ fn fixed_threshold(market: &str) -> Option<f64> {
 
 /// A coin as a chart names it, its symbol less the quote: `ETH`, `1000PEPE`.
 fn valid_coin(coin: &str) -> bool {
-    (1..=20).contains(&coin.len())
-        && coin
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    (1..=20).contains(&coin.len()) && coin.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
 
 /// Where a coin is looked for: each venue BTC is followed on, quoted as BTC
@@ -167,10 +161,7 @@ fn candidates(coin: &str) -> Vec<[String; 2]> {
         .filter_map(|(market, _)| {
             let (venue, symbol) = market.split_once(':')?;
             let quote = symbol.strip_prefix(ALWAYS)?;
-            Some([
-                format!("{venue}:{coin}{quote}"),
-                format!("{venue}:1000{coin}{quote}"),
-            ])
+            Some([format!("{venue}:{coin}{quote}"), format!("{venue}:1000{coin}{quote}")])
         })
         .collect()
 }
@@ -179,29 +170,15 @@ fn candidates(coin: &str) -> Vec<[String; 2]> {
 /// catalogue lists.
 async fn coin_markets(catalog: &Catalog, coin: &str) -> Vec<String> {
     let candidates = candidates(coin);
-    let listed = catalog
-        .listed(&candidates.iter().flatten().cloned().collect::<Vec<_>>())
-        .await;
-    candidates
-        .into_iter()
-        .filter_map(|pair| pair.into_iter().find(|m| listed.contains(m)))
-        .collect()
+    let listed = catalog.listed(&candidates.iter().flatten().cloned().collect::<Vec<_>>()).await;
+    candidates.into_iter().filter_map(|pair| pair.into_iter().find(|m| listed.contains(m))).collect()
 }
 
 /// A size rounded to one, two or five of its power of ten, as a person would set it.
 fn round_size(usd: f64) -> f64 {
     let power = 10f64.powf(usd.log10().floor());
     let lead = usd / power;
-    power
-        * if lead < 1.5 {
-            1.0
-        } else if lead < 3.5 {
-            2.0
-        } else if lead < 7.5 {
-            5.0
-        } else {
-            10.0
-        }
+    power * if lead < 1.5 { 1.0 } else if lead < 3.5 { 2.0 } else if lead < 7.5 { 5.0 } else { 10.0 }
 }
 
 /// What a trade was worth. Mostly a size is coins, and the money is price
@@ -219,17 +196,7 @@ fn notional(venue: Venue, symbol: &str, price: f64, qty: f64, contract: f64) -> 
 }
 
 fn in_contracts(venue: Venue) -> bool {
-    matches!(
-        venue,
-        Venue::OkxPerp
-            | Venue::GatePerp
-            | Venue::HtxPerp
-            | Venue::BlofinPerp
-            | Venue::KucoinPerp
-            | Venue::MexcPerp
-            | Venue::HashkeyPerp
-            | Venue::PoloniexPerp
-    )
+    matches!(venue, Venue::OkxPerp | Venue::GatePerp | Venue::HtxPerp | Venue::BlofinPerp | Venue::KucoinPerp | Venue::MexcPerp | Venue::HashkeyPerp | Venue::PoloniexPerp)
 }
 
 /// A coin recorded besides BTC: on which markets, and whether it is one of
@@ -264,11 +231,7 @@ struct Live {
 
 impl Live {
     fn delta(&self, since: i64) -> f64 {
-        self.recent
-            .iter()
-            .filter(|(at, _)| *at >= since)
-            .map(|(_, usd)| usd)
-            .sum()
+        self.recent.iter().filter(|(at, _)| *at >= since).map(|(_, usd)| usd).sum()
     }
 }
 
@@ -299,17 +262,8 @@ pub struct Flow {
 }
 
 impl Flow {
-    pub fn start(
-        pool: deadpool_postgres::Pool,
-        doh: Arc<Doh>,
-        catalog: Arc<Catalog>,
-        notify: Option<Arc<Notifier>>,
-    ) -> Arc<Self> {
-        let http = reqwest::Client::builder()
-            .dns_resolver(doh.resolver())
-            .timeout(Duration::from_secs(20))
-            .build()
-            .unwrap_or_default();
+    pub fn start(pool: deadpool_postgres::Pool, doh: Arc<Doh>, catalog: Arc<Catalog>, notify: Option<Arc<Notifier>>) -> Arc<Self> {
+        let http = reqwest::Client::builder().dns_resolver(doh.resolver()).timeout(Duration::from_secs(20)).build().unwrap_or_default();
         let flow = Arc::new(Self {
             pool,
             doh,
@@ -327,10 +281,7 @@ impl Flow {
         });
         if let Ok(mut streams) = flow.streams.lock() {
             for market in btc_markets() {
-                streams.insert(
-                    market.clone(),
-                    tokio::spawn(follow(market, flow.clone())).abort_handle(),
-                );
+                streams.insert(market.clone(), tokio::spawn(follow(market, flow.clone())).abort_handle());
             }
         }
         tokio::spawn(keep(flow.clone()));
@@ -341,9 +292,7 @@ impl Flow {
 
     /// How many coins readers asked for are recorded now: the server's room is `MAX_COINS`.
     fn recorded(&self) -> i64 {
-        self.coins
-            .lock()
-            .map_or(0, |c| c.iter().filter(|f| !f.fixed).count() as i64)
+        self.coins.lock().map_or(0, |c| c.iter().filter(|f| !f.fixed).count() as i64)
     }
 
     /// Every market followed: BTC's, then each coin's in the order they were asked for.
@@ -366,20 +315,10 @@ impl Flow {
         }
         let mut out = set.clone();
         for watch in &set {
-            let Some(group) = groups.iter().find(|g| g.contains(&watch.market)) else {
-                continue;
-            };
+            let Some(group) = groups.iter().find(|g| g.contains(&watch.market)) else { continue };
             for market in group {
-                if !out
-                    .iter()
-                    .any(|w| w.owner == watch.owner && w.market == *market)
-                {
-                    out.push(Watch {
-                        owner: watch.owner.clone(),
-                        market: market.clone(),
-                        threshold: self.default_threshold(market),
-                        notify: false,
-                    });
+                if !out.iter().any(|w| w.owner == watch.owner && w.market == *market) {
+                    out.push(Watch { owner: watch.owner.clone(), market: market.clone(), threshold: self.default_threshold(market), notify: false });
                 }
             }
         }
@@ -395,11 +334,7 @@ impl Flow {
         if coin == ALWAYS {
             return btc_markets();
         }
-        self.coins
-            .lock()
-            .ok()
-            .and_then(|c| c.iter().find(|f| f.coin == coin).map(|f| f.markets.clone()))
-            .unwrap_or_default()
+        self.coins.lock().ok().and_then(|c| c.iter().find(|f| f.coin == coin).map(|f| f.markets.clone())).unwrap_or_default()
     }
 
     /// Brings the streams in line with the coins asked for: a coin someone
@@ -426,27 +361,18 @@ impl Flow {
         let mut coins = Vec::new();
         for coin in wanted {
             // Where a coin trades is asked of the catalogue once, not every pass.
-            let markets = match held
-                .iter()
-                .find(|f| f.coin == coin && !f.markets.is_empty())
-            {
+            let markets = match held.iter().find(|f| f.coin == coin && !f.markets.is_empty()) {
                 Some(f) => f.markets.clone(),
                 None => coin_markets(&self.catalog, &coin).await,
             };
             let fixed = permanent(&coin);
-            coins.push(Followed {
-                coin,
-                markets,
-                fixed,
-            });
+            coins.push(Followed { coin, markets, fixed });
         }
         if let Ok(mut held) = self.coins.lock() {
             *held = coins;
         }
         let wanted = self.followed();
-        let Ok(mut streams) = self.streams.lock() else {
-            return Ok(());
-        };
+        let Ok(mut streams) = self.streams.lock() else { return Ok(()) };
         streams.retain(|market, stream| {
             let keep = wanted.contains(market);
             if !keep {
@@ -457,10 +383,7 @@ impl Flow {
         });
         for market in wanted {
             if !streams.contains_key(&market) {
-                streams.insert(
-                    market.clone(),
-                    tokio::spawn(follow(market, self.clone())).abort_handle(),
-                );
+                streams.insert(market.clone(), tokio::spawn(follow(market, self.clone())).abort_handle());
             }
         }
         Ok(())
@@ -478,10 +401,7 @@ impl Flow {
             )
             .await?;
         if let Ok(mut typical) = self.typical.lock() {
-            *typical = rows
-                .iter()
-                .map(|r| (r.get::<_, String>(0), r.get::<_, f64>(1)))
-                .collect();
+            *typical = rows.iter().map(|r| (r.get::<_, String>(0), r.get::<_, f64>(1))).collect();
         }
         Ok(())
     }
@@ -490,25 +410,14 @@ impl Flow {
     /// BTC's sizes as measured, another coin's three times its usual minute.
     fn default_threshold(&self, market: &str) -> f64 {
         fixed_threshold(market).unwrap_or_else(|| {
-            let usual = self
-                .typical
-                .lock()
-                .ok()
-                .and_then(|t| t.get(market).copied())
-                .unwrap_or(0.0);
-            if usual > 0.0 {
-                round_size(3.0 * usual).clamp(MIN_THRESHOLD, MAX_THRESHOLD)
-            } else {
-                FRESH_THRESHOLD
-            }
+            let usual = self.typical.lock().ok().and_then(|t| t.get(market).copied()).unwrap_or(0.0);
+            if usual > 0.0 { round_size(3.0 * usual).clamp(MIN_THRESHOLD, MAX_THRESHOLD) } else { FRESH_THRESHOLD }
         })
     }
 
     /// One trade, counted to the side that took it.
     fn record(&self, market: &str, print: &Print<'_>, usd: f64, at: i64) {
-        let Ok(mut live) = self.live.lock() else {
-            return;
-        };
+        let Ok(mut live) = self.live.lock() else { return };
         let entry = live.entry(market.to_string()).or_default();
         let minute = at - at.rem_euclid(60_000);
         if entry.minute != minute {
@@ -522,21 +431,12 @@ impl Flow {
         }
         entry.trades += 1;
         entry.price = print.price;
-        entry
-            .recent
-            .push_back((at, if print.buy { usd } else { -usd }));
-        while entry
-            .recent
-            .front()
-            .is_some_and(|(t, _)| *t < at - WINDOW_MS)
-        {
+        entry.recent.push_back((at, if print.buy { usd } else { -usd }));
+        while entry.recent.front().is_some_and(|(t, _)| *t < at - WINDOW_MS) {
             entry.recent.pop_front();
         }
         if let Ok(mut pending) = self.pending.lock() {
-            pending.insert(
-                (market.to_string(), minute),
-                (entry.buy, entry.sell, entry.trades, entry.price),
-            );
+            pending.insert((market.to_string(), minute), (entry.buy, entry.sell, entry.trades, entry.price));
         }
     }
 
@@ -545,28 +445,10 @@ impl Flow {
     /// exchange did not say: the market is then not read until it does.
     async fn contract_size(&self, venue: Venue, native: &str) -> Option<f64> {
         let key = format!("{}:{native}", venue.id());
-        if let Some(size) = self
-            .contracts
-            .lock()
-            .ok()
-            .and_then(|c| c.get(&key).copied())
-        {
+        if let Some(size) = self.contracts.lock().ok().and_then(|c| c.get(&key).copied()) {
             return Some(size);
         }
-        let get = |url: String| async move {
-            serde_json::from_str::<Value>(
-                &self
-                    .http
-                    .get(url)
-                    .send_limited()
-                    .await
-                    .ok()?
-                    .text()
-                    .await
-                    .ok()?,
-            )
-            .ok()
-        };
+        let get = |url: String| async move { serde_json::from_str::<Value>(&self.http.get(url).send_limited().await.ok()?.text().await.ok()?).ok() };
         let size = match venue {
             Venue::OkxPerp => {
                 let sizes = tradoor_venues::okx::contract_sizes(&get("https://www.okx.com/api/v5/public/instruments?instType=SWAP".into()).await?);
@@ -604,11 +486,7 @@ impl Flow {
             .into_iter()
             .map(|market| {
                 let entry = live.as_ref().and_then(|l| l.get(&market));
-                (
-                    market,
-                    entry.map_or(0.0, |e| e.delta(since)),
-                    entry.map_or(0.0, |e| e.price),
-                )
+                (market, entry.map_or(0.0, |e| e.delta(since)), entry.map_or(0.0, |e| e.price))
             })
             .collect()
     }
@@ -627,9 +505,7 @@ fn contract_of(body: &Value, venue: Venue) -> Option<f64> {
 
 /// Keeps one exchange connected for as long as the server runs.
 async fn follow(market: String, flow: Arc<Flow>) {
-    let Some(venue) = MarketRef::parse(&market).map(|m| m.venue) else {
-        return;
-    };
+    let Some(venue) = MarketRef::parse(&market).map(|m| m.venue) else { return };
     if venue == Venue::WoofiPerp {
         return poll_woofi(market, flow).await;
     }
@@ -649,10 +525,7 @@ async fn follow(market: String, flow: Arc<Flow>) {
         // put: waited out like an error, so an exchange that turns us away is
         // not asked again many times a second.
         if ended.is_err() || started.elapsed() < STEADY {
-            sleep(Duration::from_secs(
-                RETRY_SECS[attempt.min(RETRY_SECS.len() - 1)],
-            ))
-            .await;
+            sleep(Duration::from_secs(RETRY_SECS[attempt.min(RETRY_SECS.len() - 1)])).await;
             (attempt, at) = (attempt + 1, at + 1);
         } else {
             attempt = 0;
@@ -664,46 +537,25 @@ async fn follow(market: String, flow: Arc<Flow>) {
 /// away whoever has no account there. A trade is counted once, by what the
 /// answer before held; the first answer only sets where counting starts.
 async fn poll_woofi(market: String, flow: Arc<Flow>) {
-    let symbol = MarketRef::parse(&market)
-        .map(|m| m.symbol)
-        .unwrap_or_default();
+    let symbol = MarketRef::parse(&market).map(|m| m.symbol).unwrap_or_default();
     let mut seen: Option<HashSet<(i64, u64, u64, bool)>> = None;
     let mut attempt = 0;
     loop {
-        let theirs = flow
-            .catalog
-            .native_names(Venue::WoofiPerp, std::slice::from_ref(&symbol))
-            .await
-            .get(&symbol)
-            .cloned();
+        let theirs = flow.catalog.native_names(Venue::WoofiPerp, std::slice::from_ref(&symbol)).await.get(&symbol).cloned();
         let read = async {
             let theirs = theirs.ok_or_else(|| anyhow::anyhow!("no native name for {symbol}"))?;
-            let body = flow
-                .http
-                .get(woofi::recent_trades_url(&theirs, WOOFI_PAGE))
-                .send_limited()
-                .await?
-                .error_for_status()?
-                .text()
-                .await?;
+            let body = flow.http.get(woofi::recent_trades_url(&theirs, WOOFI_PAGE)).send_limited().await?.error_for_status()?.text().await?;
             anyhow::Ok(woofi::parse_recent_trades(&body)?)
         };
         match read.await {
             Ok(rows) => {
                 attempt = 0;
-                let key =
-                    |t: &woofi::RecentTrade| (t.at, t.price.to_bits(), t.qty.to_bits(), t.buy);
+                let key = |t: &woofi::RecentTrade| (t.at, t.price.to_bits(), t.qty.to_bits(), t.buy);
                 let now = now_ms();
                 if let Some(before) = &seen {
                     // Oldest first, so the minute's last price is the newest.
                     for t in rows.iter().rev().filter(|t| !before.contains(&key(t))) {
-                        let print = Print {
-                            symbol: &symbol,
-                            price: t.price,
-                            qty: t.qty,
-                            buy: t.buy,
-                            at: t.at,
-                        };
+                        let print = Print { symbol: &symbol, price: t.price, qty: t.qty, buy: t.buy, at: t.at };
                         flow.record(&market, &print, t.price * t.qty, now);
                     }
                 } else {
@@ -714,10 +566,7 @@ async fn poll_woofi(market: String, flow: Arc<Flow>) {
             }
             Err(e) => {
                 tracing::warn!(venue = "woofi-perp", error = %e, "flow poll failed");
-                sleep(Duration::from_secs(
-                    RETRY_SECS[attempt.min(RETRY_SECS.len() - 1)],
-                ))
-                .await;
+                sleep(Duration::from_secs(RETRY_SECS[attempt.min(RETRY_SECS.len() - 1)])).await;
                 attempt += 1;
             }
         }
@@ -725,34 +574,23 @@ async fn poll_woofi(market: String, flow: Arc<Flow>) {
 }
 
 async fn session(market: &str, venue: Venue, url: &str, flow: &Flow) -> anyhow::Result<()> {
-    let symbol = MarketRef::parse(market)
-        .map(|m| m.symbol)
-        .unwrap_or_default();
+    let symbol = MarketRef::parse(market).map(|m| m.symbol).unwrap_or_default();
     // Asked for in the exchange's own name, and answered in it: OKX says
     // BTC-USDT-SWAP, Hyperliquid BTC, Kraken PF_XBTUSD.
     let theirs = if trades::renames(venue) {
-        flow.catalog
-            .native_names(venue, std::slice::from_ref(&symbol))
-            .await
-            .get(&symbol)
-            .cloned()
-            .unwrap_or_else(|| symbol.clone())
+        flow.catalog.native_names(venue, std::slice::from_ref(&symbol)).await.get(&symbol).cloned().unwrap_or_else(|| symbol.clone())
     } else {
         symbol.clone()
     };
     // What one contract holds, where a size is not coins.
     let contract = if in_contracts(venue) {
-        flow.contract_size(venue, &theirs)
-            .await
-            .ok_or_else(|| anyhow::anyhow!("no contract size for {theirs}"))?
+        flow.contract_size(venue, &theirs).await.ok_or_else(|| anyhow::anyhow!("no contract size for {theirs}"))?
     } else {
         1.0
     };
 
     let connect = flow.doh.connect_ws(url);
-    let mut ws = tokio::time::timeout(Duration::from_secs(15), connect)
-        .await
-        .map_err(|_| anyhow::anyhow!("connecting timed out"))??;
+    let mut ws = tokio::time::timeout(Duration::from_secs(15), connect).await.map_err(|_| anyhow::anyhow!("connecting timed out"))??;
     for frame in trades::subscribe(venue, std::slice::from_ref(&theirs)) {
         ws.send(Message::text(frame)).await?;
     }
@@ -840,17 +678,14 @@ async fn keep(flow: Arc<Flow>) {
 
 async fn write_minutes(flow: &Flow) -> anyhow::Result<()> {
     let rows: Vec<((String, i64), (f64, f64, i64, f64))> = {
-        let Ok(mut pending) = flow.pending.lock() else {
-            return Ok(());
-        };
+        let Ok(mut pending) = flow.pending.lock() else { return Ok(()) };
         pending.drain().collect()
     };
     if rows.is_empty() {
         return Ok(());
     }
     let client = flow.pool.get().await?;
-    let (markets, minutes): (Vec<String>, Vec<i64>) =
-        rows.iter().map(|((m, t), _)| (m.clone(), *t)).unzip();
+    let (markets, minutes): (Vec<String>, Vec<i64>) = rows.iter().map(|((m, t), _)| (m.clone(), *t)).unzip();
     let (buys, sells): (Vec<f64>, Vec<f64>) = rows.iter().map(|(_, (b, s, _, _))| (*b, *s)).unzip();
     let counts: Vec<i64> = rows.iter().map(|(_, (_, _, n, _))| *n).collect();
     let prices: Vec<f64> = rows.iter().map(|(_, (_, _, _, p))| *p).collect();
@@ -868,35 +703,16 @@ async fn write_minutes(flow: &Flow) -> anyhow::Result<()> {
 async fn trim(pool: &deadpool_postgres::Pool) -> anyhow::Result<()> {
     let client = pool.get().await?;
     let cutoff = now_ms() - KEPT_MS;
-    client
-        .execute("DELETE FROM flow_minute WHERE minute < $1", &[&cutoff])
-        .await?;
-    client
-        .execute("DELETE FROM flow_event WHERE at < $1", &[&cutoff])
-        .await?;
-    client
-        .execute("DELETE FROM flow_follow WHERE ends_at < $1", &[&cutoff])
-        .await?;
+    client.execute("DELETE FROM flow_minute WHERE minute < $1", &[&cutoff]).await?;
+    client.execute("DELETE FROM flow_event WHERE at < $1", &[&cutoff]).await?;
+    client.execute("DELETE FROM flow_follow WHERE ends_at < $1", &[&cutoff]).await?;
     Ok(())
 }
 
 async fn read_watches(pool: &deadpool_postgres::Pool) -> anyhow::Result<Vec<Watch>> {
     let client = pool.get().await?;
-    let rows = client
-        .query(
-            "SELECT owner, market, threshold_usd, notify FROM flow_watch",
-            &[],
-        )
-        .await?;
-    Ok(rows
-        .iter()
-        .map(|r| Watch {
-            owner: r.get(0),
-            market: r.get(1),
-            threshold: r.get(2),
-            notify: r.get(3),
-        })
-        .collect())
+    let rows = client.query("SELECT owner, market, threshold_usd, notify FROM flow_watch", &[]).await?;
+    Ok(rows.iter().map(|r| Watch { owner: r.get(0), market: r.get(1), threshold: r.get(2), notify: r.get(3) }).collect())
 }
 
 /// Weighs each market's last minute against what each reader asked for. A
@@ -907,19 +723,13 @@ async fn weigh(flow: Arc<Flow>) {
         sleep(WEIGH).await;
         let now = flow.now();
         for watch in flow.weighed() {
-            let Some((_, delta, price)) = now.iter().find(|(m, _, _)| *m == watch.market) else {
-                continue;
-            };
+            let Some((_, delta, price)) = now.iter().find(|(m, _, _)| *m == watch.market) else { continue };
             let (delta, price) = (*delta, *price);
             let buying = delta > 0.0;
             let key = (watch.owner.clone(), watch.market.clone(), buying);
             let loud = delta.abs() >= watch.threshold;
             let calm = delta.abs() < watch.threshold / 2.0;
-            let said = flow
-                .said
-                .lock()
-                .map(|s| s.contains_key(&key))
-                .unwrap_or(false);
+            let said = flow.said.lock().map(|s| s.contains_key(&key)).unwrap_or(false);
             if calm {
                 if let Ok(mut s) = flow.said.lock() {
                     s.remove(&key);
@@ -964,25 +774,8 @@ async fn report(flow: &Flow, watch: &Watch, delta: f64, price: f64) -> anyhow::R
 
 /// What a crossing says, in the page's own wording and the reader's hours.
 pub fn flow_text(market: &str, delta: f64, price: f64, at: i64, offset: i32) -> String {
-    let (way, side) = if delta > 0.0 {
-        ("🟢", "bought")
-    } else {
-        ("🔴", "sold")
-    };
-    let name = MarketRef::parse(market).map_or_else(
-        || market.to_string(),
-        |m| {
-            format!(
-                "{} {}",
-                m.symbol,
-                if m.venue.id().ends_with("perp") {
-                    "perp"
-                } else {
-                    "spot"
-                }
-            )
-        },
-    );
+    let (way, side) = if delta > 0.0 { ("🟢", "bought") } else { ("🔴", "sold") };
+    let name = MarketRef::parse(market).map_or_else(|| market.to_string(), |m| format!("{} {}", m.symbol, if m.venue.id().ends_with("perp") { "perp" } else { "spot" }));
     format!(
         "{way} {name} — {} net {side} in a minute\nprice {} — {}",
         format_turnover(delta.abs()),
@@ -1027,16 +820,10 @@ fn keep_sums(coin: &str, sums: &DaySums) {
 /// now and over the last day, this reader's settings and the crossings they
 /// were told about there, and the coins this reader follows. A coin that is
 /// not theirs, or not recorded, answers with BTC's, which always is.
-pub async fn state(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<StateQuery>,
-) -> ApiResult<Json<Value>> {
+pub async fn state(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StateQuery>) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
     let Some(flow) = state.flow.as_ref() else {
-        return Ok(Json(
-            json!({ "watching": false, "markets": [], "watches": [], "events": [] }),
-        ));
+        return Ok(Json(json!({ "watching": false, "markets": [], "watches": [], "events": [] })));
     };
     let client = state.pool.get().await?;
     let now = now_ms();
@@ -1049,11 +836,7 @@ pub async fn state(
         .collect::<Vec<_>>();
     let asked = q.coin.unwrap_or_default().trim().to_ascii_uppercase();
     let theirs = permanent(&asked) || mine.iter().any(|(coin, _)| *coin == asked);
-    let coin = if theirs && !flow.markets_of(&asked).is_empty() {
-        asked
-    } else {
-        ALWAYS.to_string()
-    };
+    let coin = if theirs && !flow.markets_of(&asked).is_empty() { asked } else { ALWAYS.to_string() };
     let wanted = flow.markets_of(&coin);
     // The day's sums are everyone's: every open Flow panel asks every five
     // seconds, and each sum reads a day of minutes on every market of the coin.
@@ -1070,25 +853,12 @@ pub async fn state(
                             sum(buy_usd - sell_usd) FILTER (WHERE minute >= $5) AS h12,
                             sum(buy_usd - sell_usd) AS day
                      FROM flow_minute WHERE minute >= $6 AND market = ANY($7) GROUP BY market",
-                    &[
-                        &(now - 5 * 60_000),
-                        &(now - 15 * 60_000),
-                        &(now - 3_600_000),
-                        &(now - 4 * 3_600_000),
-                        &(now - 12 * 3_600_000),
-                        &(now - 24 * 3_600_000),
-                        &wanted,
-                    ],
+                    &[&(now - 5 * 60_000), &(now - 15 * 60_000), &(now - 3_600_000), &(now - 4 * 3_600_000), &(now - 12 * 3_600_000), &(now - 24 * 3_600_000), &wanted],
                 )
                 .await?;
             let sums: HashMap<String, [f64; 6]> = sums
                 .iter()
-                .map(|r| {
-                    (
-                        r.get::<_, String>(0),
-                        [1, 2, 3, 4, 5, 6].map(|at| r.get::<_, Option<f64>>(at).unwrap_or(0.0)),
-                    )
-                })
+                .map(|r| (r.get::<_, String>(0), [1, 2, 3, 4, 5, 6].map(|at| r.get::<_, Option<f64>>(at).unwrap_or(0.0))))
                 .collect();
             keep_sums(&coin, &sums);
             sums
@@ -1127,11 +897,7 @@ pub async fn state(
     // room for yet is listed, and says it is not recorded.
     let mut coins = vec![json!({ "coin": ALWAYS, "until": null, "fixed": true })];
     if let Ok(held) = flow.coins.lock() {
-        coins.extend(
-            held.iter()
-                .filter(|c| c.fixed && !c.markets.is_empty())
-                .map(|c| json!({ "coin": c.coin, "until": null, "fixed": true })),
-        );
+        coins.extend(held.iter().filter(|c| c.fixed && !c.markets.is_empty()).map(|c| json!({ "coin": c.coin, "until": null, "fixed": true })));
     }
     coins.extend(mine.iter().map(|(coin, until)| json!({ "coin": coin, "until": until, "recorded": !flow.markets_of(coin).is_empty() })));
     Ok(Json(json!({
@@ -1156,27 +922,15 @@ pub struct FollowQuery {
 /// the next day (the default), the next week, or until it is stopped — from
 /// now, if it already is. A signed-in reader's own list, of up to seven; a coin
 /// someone else follows is recorded already and takes none of the server's room.
-pub async fn follow_coin(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(coin): Path<String>,
-    Query(q): Query<FollowQuery>,
-) -> ApiResult<Json<Value>> {
+pub async fn follow_coin(State(state): State<AppState>, headers: HeaderMap, Path(coin): Path<String>, Query(q): Query<FollowQuery>) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
-    let flow = state
-        .flow
-        .as_ref()
-        .ok_or_else(|| ApiError::not_found("this server follows no flow"))?;
+    let flow = state.flow.as_ref().ok_or_else(|| ApiError::not_found("this server follows no flow"))?;
     if !state.sessions.is_account(&owner) {
-        return Err(ApiError::forbidden(
-            "sign in with Telegram to follow another coin's flow",
-        ));
+        return Err(ApiError::forbidden("sign in with Telegram to follow another coin's flow"));
     }
     let coin = coin.trim().to_ascii_uppercase();
     if !valid_coin(&coin) {
-        return Err(ApiError::bad_request(
-            "a coin is its ticker less the quote, like ETH or 1000PEPE",
-        ));
+        return Err(ApiError::bad_request("a coin is its ticker less the quote, like ETH or 1000PEPE"));
     }
     if permanent(&coin) {
         return Err(ApiError::bad_request(format!("{coin} is always followed")));
@@ -1190,9 +944,7 @@ pub async fn follow_coin(
     };
     let markets = coin_markets(&flow.catalog, &coin).await;
     if markets.is_empty() {
-        return Err(ApiError::bad_request(format!(
-            "none of the exchanges flow is read from lists {coin}"
-        )));
+        return Err(ApiError::bad_request(format!("none of the exchanges flow is read from lists {coin}")));
     }
     let client = state.pool.get().await?;
     let others: i64 = client
@@ -1200,14 +952,10 @@ pub async fn follow_coin(
         .await?
         .get(0);
     if others >= PER_READER {
-        return Err(ApiError::bad_request(format!(
-            "you follow {PER_READER} coins already — stop one first"
-        )));
+        return Err(ApiError::bad_request(format!("you follow {PER_READER} coins already — stop one first")));
     }
     if flow.markets_of(&coin).is_empty() && flow.recorded() >= MAX_COINS {
-        return Err(ApiError::bad_request(format!(
-            "this server records {MAX_COINS} coins already — follow one of those, or try again later"
-        )));
+        return Err(ApiError::bad_request(format!("this server records {MAX_COINS} coins already — follow one of those, or try again later")));
     }
     // A coin still followed keeps its place in the list; one that lapsed comes back at the end.
     client
@@ -1219,46 +967,24 @@ pub async fn follow_coin(
         )
         .await?;
     // Here now, whatever the hourly note of it says yet: the coin is recorded from this pass.
-    client
-        .execute(
-            "UPDATE account SET seen_at = $2 WHERE owner = $1",
-            &[&owner, &now],
-        )
-        .await?;
+    client.execute("UPDATE account SET seen_at = $2 WHERE owner = $1", &[&owner, &now]).await?;
     if let Err(e) = flow.sync().await {
         tracing::warn!(error = %e, "following the coins asked for");
     }
     tracing::info!(coin, markets = markets.len(), until = ?ends_at, "following a coin's flow");
-    Ok(Json(
-        json!({ "coin": coin, "until": ends_at, "markets": markets }),
-    ))
+    Ok(Json(json!({ "coin": coin, "until": ends_at, "markets": markets })))
 }
 
 /// `DELETE /api/flow/coins/{coin}`: take a coin off this reader's list before its
 /// time is up. It is still recorded while anyone else follows it.
-pub async fn unfollow_coin(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(coin): Path<String>,
-) -> ApiResult<Json<Value>> {
+pub async fn unfollow_coin(State(state): State<AppState>, headers: HeaderMap, Path(coin): Path<String>) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
-    let flow = state
-        .flow
-        .as_ref()
-        .ok_or_else(|| ApiError::not_found("this server follows no flow"))?;
+    let flow = state.flow.as_ref().ok_or_else(|| ApiError::not_found("this server follows no flow"))?;
     let coin = coin.trim().to_ascii_uppercase();
     if permanent(&coin) {
         return Err(ApiError::bad_request(format!("{coin} is always followed")));
     }
-    state
-        .pool
-        .get()
-        .await?
-        .execute(
-            "DELETE FROM flow_follow WHERE owner = $1 AND coin = $2",
-            &[&owner, &coin],
-        )
-        .await?;
+    state.pool.get().await?.execute("DELETE FROM flow_follow WHERE owner = $1 AND coin = $2", &[&owner, &coin]).await?;
     if let Err(e) = flow.sync().await {
         tracing::warn!(error = %e, "following the coins asked for");
     }
@@ -1268,24 +994,13 @@ pub async fn unfollow_coin(
 
 /// `GET /api/flow/minutes?market=…`: the minutes of the last two days whose
 /// flow ran harder than this reader's threshold, for the chart to mark.
-pub async fn minutes(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<MinutesQuery>,
-) -> ApiResult<Json<Value>> {
+pub async fn minutes(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<MinutesQuery>) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
     let Some(flow) = state.flow.as_ref().filter(|f| f.follows(&q.market)) else {
-        return Ok(Json(
-            json!({ "market": q.market, "thresholdUsd": 0.0, "minutes": [] }),
-        ));
+        return Ok(Json(json!({ "market": q.market, "thresholdUsd": 0.0, "minutes": [] })));
     };
     let client = state.pool.get().await?;
-    let watch = client
-        .query_opt(
-            "SELECT threshold_usd FROM flow_watch WHERE owner = $1 AND market = $2",
-            &[&owner, &q.market],
-        )
-        .await?;
+    let watch = client.query_opt("SELECT threshold_usd FROM flow_watch WHERE owner = $1 AND market = $2", &[&owner, &q.market]).await?;
     let threshold = watch.map_or_else(|| flow.default_threshold(&q.market), |r| r.get::<_, f64>(0));
     let rows = client
         .query(
@@ -1296,9 +1011,7 @@ pub async fn minutes(
         )
         .await?;
     let minutes: Vec<Value> = rows.iter().map(|r| json!({ "at": r.get::<_, i64>(0), "deltaUsd": r.get::<_, f64>(1), "price": r.get::<_, f64>(2), "buyUsd": r.get::<_, f64>(3), "sellUsd": r.get::<_, f64>(4) })).collect();
-    Ok(Json(
-        json!({ "market": q.market, "thresholdUsd": threshold, "minutes": minutes }),
-    ))
+    Ok(Json(json!({ "market": q.market, "thresholdUsd": threshold, "minutes": minutes })))
 }
 
 #[derive(serde::Deserialize)]
@@ -1307,25 +1020,14 @@ pub struct MinutesQuery {
 }
 
 /// `PUT /api/flow/{market}`: what this reader wants of one market.
-pub async fn watch(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(market): Path<String>,
-    Json(body): Json<Value>,
-) -> ApiResult<Json<Value>> {
+pub async fn watch(State(state): State<AppState>, headers: HeaderMap, Path(market): Path<String>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
     let Some(flow) = state.flow.as_ref().filter(|f| f.follows(&market)) else {
-        return Err(ApiError::bad_request(
-            "this server does not follow that market's flow",
-        ));
+        return Err(ApiError::bad_request("this server does not follow that market's flow"));
     };
-    let threshold = body["thresholdUsd"]
-        .as_f64()
-        .unwrap_or_else(|| flow.default_threshold(&market));
+    let threshold = body["thresholdUsd"].as_f64().unwrap_or_else(|| flow.default_threshold(&market));
     if !(MIN_THRESHOLD..=MAX_THRESHOLD).contains(&threshold) {
-        return Err(ApiError::bad_request(format!(
-            "thresholdUsd must be between {MIN_THRESHOLD} and {MAX_THRESHOLD}"
-        )));
+        return Err(ApiError::bad_request(format!("thresholdUsd must be between {MIN_THRESHOLD} and {MAX_THRESHOLD}")));
     }
     let notify = body["notify"].as_bool().unwrap_or(true);
     let client = state.pool.get().await?;
@@ -1336,9 +1038,7 @@ pub async fn watch(
             &[&owner, &market, &threshold, &notify],
         )
         .await?;
-    Ok(Json(
-        json!({ "market": market, "thresholdUsd": threshold, "notify": notify }),
-    ))
+    Ok(Json(json!({ "market": market, "thresholdUsd": threshold, "notify": notify })))
 }
 
 #[cfg(test)]
@@ -1349,26 +1049,10 @@ mod tests {
     fn each_market_is_measured_against_its_own_size() {
         let markets = btc_markets();
         assert_eq!(markets.len(), 36);
-        assert!(
-            markets.contains(&"binance-perp:BTCUSDT".to_string())
-                && markets.contains(&"hyperliquid-perp:BTCUSD".to_string())
-        );
-        assert!(
-            markets
-                .iter()
-                .all(|m| MarketRef::parse(m)
-                    .is_some_and(|r| !trades::stream_urls(r.venue).is_empty())),
-            "every one of them has a stream to read"
-        );
-        assert!(
-            fixed_threshold("binance-perp:BTCUSDT") > fixed_threshold("binance-spot:BTCUSDT"),
-            "a perpetual turns over more, so it takes more to speak"
-        );
-        assert_eq!(
-            fixed_threshold("binance-perp:ETHUSDT"),
-            None,
-            "another coin's is measured, not written down"
-        );
+        assert!(markets.contains(&"binance-perp:BTCUSDT".to_string()) && markets.contains(&"hyperliquid-perp:BTCUSD".to_string()));
+        assert!(markets.iter().all(|m| MarketRef::parse(m).is_some_and(|r| !trades::stream_urls(r.venue).is_empty())), "every one of them has a stream to read");
+        assert!(fixed_threshold("binance-perp:BTCUSDT") > fixed_threshold("binance-spot:BTCUSDT"), "a perpetual turns over more, so it takes more to speak");
+        assert_eq!(fixed_threshold("binance-perp:ETHUSDT"), None, "another coin's is measured, not written down");
     }
 
     #[test]
@@ -1376,37 +1060,12 @@ mod tests {
         let found = candidates("ETH");
         assert_eq!(found.len(), MARKETS.len(), "ETH on every market BTC is");
         assert_eq!(candidates("SOL").len(), MARKETS.len(), "and a reader's own");
-        assert!(
-            found.iter().any(|pair| pair[0] == "deribit-perp:ETHUSD")
-                && found.iter().any(|pair| pair[0] == "coinbase-spot:ETHUSD")
-        );
-        assert_eq!(
-            found[0],
-            [
-                "binance-spot:ETHUSDT".to_string(),
-                "binance-spot:1000ETHUSDT".to_string()
-            ]
-        );
-        assert!(
-            found
-                .iter()
-                .any(|pair| pair[0] == "hyperliquid-perp:ETHUSD"),
-            "quoted as BTC is there"
-        );
-        assert!(
-            found
-                .iter()
-                .flatten()
-                .all(|m| MarketRef::parse(m).is_some()),
-            "and every one a market the streams can read"
-        );
+        assert!(found.iter().any(|pair| pair[0] == "deribit-perp:ETHUSD") && found.iter().any(|pair| pair[0] == "coinbase-spot:ETHUSD"));
+        assert_eq!(found[0], ["binance-spot:ETHUSDT".to_string(), "binance-spot:1000ETHUSDT".to_string()]);
+        assert!(found.iter().any(|pair| pair[0] == "hyperliquid-perp:ETHUSD"), "quoted as BTC is there");
+        assert!(found.iter().flatten().all(|m| MarketRef::parse(m).is_some()), "and every one a market the streams can read");
         assert!(valid_coin("XPL") && valid_coin("1000PEPE"));
-        assert!(
-            !valid_coin("")
-                && !valid_coin("eth")
-                && !valid_coin("BTC/USD")
-                && !valid_coin("ABCDEFGHIJKLMNOPQRSTU")
-        );
+        assert!(!valid_coin("") && !valid_coin("eth") && !valid_coin("BTC/USD") && !valid_coin("ABCDEFGHIJKLMNOPQRSTU"));
     }
 
     #[test]
@@ -1419,69 +1078,17 @@ mod tests {
 
     #[test]
     fn a_contract_is_not_a_coin() {
-        assert_eq!(
-            notional(Venue::BinancePerp, "BTCUSDT", 80_000.0, 0.5, 1.0),
-            40_000.0
-        );
-        assert_eq!(
-            notional(Venue::OkxPerp, "BTC-USDT-SWAP", 80_000.0, 50.0, 0.01),
-            40_000.0,
-            "fifty contracts of a hundredth of a coin"
-        );
-        assert_eq!(
-            notional(Venue::GatePerp, "BTC_USDT", 80_000.0, 5_000.0, 0.0001),
-            40_000.0,
-            "Gate's contract is a ten-thousandth"
-        );
-        assert_eq!(
-            notional(Venue::DeribitPerp, "BTC-PERPETUAL", 80_000.0, 40_000.0, 1.0),
-            40_000.0,
-            "Deribit counts dollars"
-        );
-        assert_eq!(
-            notional(Venue::DeribitPerp, "BTC_USDC-PERPETUAL", 80_000.0, 0.5, 1.0),
-            40_000.0,
-            "but coins on its USDC ones"
-        );
-        assert_eq!(
-            contract_of(&json!({"quanto_multiplier": "0.0001"}), Venue::GatePerp),
-            Some(0.0001)
-        );
-        assert_eq!(
-            contract_of(&json!({"data": [{"contract_size": 0.001}]}), Venue::HtxPerp),
-            Some(0.001)
-        );
-        assert_eq!(
-            contract_of(
-                &json!({"data": [{"contractValue": "0.001"}]}),
-                Venue::BlofinPerp
-            ),
-            Some(0.001)
-        );
-        assert_eq!(
-            notional(Venue::MexcPerp, "BTC_USDT", 80_000.0, 5_000.0, 0.0001),
-            40_000.0,
-            "and MEXC's"
-        );
-        for venue in [
-            Venue::KrakenPerp,
-            Venue::HyperliquidPerp,
-            Venue::BitgetPerp,
-            Venue::KrakenSpot,
-            Venue::BingxPerp,
-            Venue::AsterPerp,
-            Venue::BitfinexPerp,
-            Venue::CoinbaseSpot,
-            Venue::CryptocomPerp,
-            Venue::WoofiPerp,
-            Venue::NadoPerp,
-        ] {
-            assert_eq!(
-                notional(venue, "BTCUSDT", 80_000.0, 0.5, 1.0),
-                40_000.0,
-                "{} counts its sizes in coins",
-                venue.id()
-            );
+        assert_eq!(notional(Venue::BinancePerp, "BTCUSDT", 80_000.0, 0.5, 1.0), 40_000.0);
+        assert_eq!(notional(Venue::OkxPerp, "BTC-USDT-SWAP", 80_000.0, 50.0, 0.01), 40_000.0, "fifty contracts of a hundredth of a coin");
+        assert_eq!(notional(Venue::GatePerp, "BTC_USDT", 80_000.0, 5_000.0, 0.0001), 40_000.0, "Gate's contract is a ten-thousandth");
+        assert_eq!(notional(Venue::DeribitPerp, "BTC-PERPETUAL", 80_000.0, 40_000.0, 1.0), 40_000.0, "Deribit counts dollars");
+        assert_eq!(notional(Venue::DeribitPerp, "BTC_USDC-PERPETUAL", 80_000.0, 0.5, 1.0), 40_000.0, "but coins on its USDC ones");
+        assert_eq!(contract_of(&json!({"quanto_multiplier": "0.0001"}), Venue::GatePerp), Some(0.0001));
+        assert_eq!(contract_of(&json!({"data": [{"contract_size": 0.001}]}), Venue::HtxPerp), Some(0.001));
+        assert_eq!(contract_of(&json!({"data": [{"contractValue": "0.001"}]}), Venue::BlofinPerp), Some(0.001));
+        assert_eq!(notional(Venue::MexcPerp, "BTC_USDT", 80_000.0, 5_000.0, 0.0001), 40_000.0, "and MEXC's");
+        for venue in [Venue::KrakenPerp, Venue::HyperliquidPerp, Venue::BitgetPerp, Venue::KrakenSpot, Venue::BingxPerp, Venue::AsterPerp, Venue::BitfinexPerp, Venue::CoinbaseSpot, Venue::CryptocomPerp, Venue::WoofiPerp, Venue::NadoPerp] {
+            assert_eq!(notional(venue, "BTCUSDT", 80_000.0, 0.5, 1.0), 40_000.0, "{} counts its sizes in coins", venue.id());
         }
     }
 
@@ -1489,18 +1096,10 @@ mod tests {
     fn the_window_slides_and_counts_each_side() {
         let doh = crate::dns::Doh::new().unwrap();
         let flow = Flow {
-            pool: deadpool_postgres::Config {
-                url: Some("postgres://nobody@127.0.0.1:1/none".into()),
-                ..Default::default()
-            }
-            .create_pool(
-                Some(deadpool_postgres::Runtime::Tokio1),
-                tokio_postgres::NoTls,
-            )
-            .unwrap(),
-            catalog: Arc::new(
-                crate::catalog::Catalog::new("https://api.binance.com".into(), &doh).unwrap(),
-            ),
+            pool: deadpool_postgres::Config { url: Some("postgres://nobody@127.0.0.1:1/none".into()), ..Default::default() }
+                .create_pool(Some(deadpool_postgres::Runtime::Tokio1), tokio_postgres::NoTls)
+                .unwrap(),
+            catalog: Arc::new(crate::catalog::Catalog::new("https://api.binance.com".into(), &doh).unwrap()),
             http: reqwest::Client::new(),
             doh,
             notify: None,
@@ -1515,13 +1114,7 @@ mod tests {
         };
         let market = "binance-perp:BTCUSDT";
         let at = 1_800_000_000_000;
-        let print = |price: f64, qty: f64, buy: bool| Print {
-            symbol: "BTCUSDT",
-            price,
-            qty,
-            buy,
-            at,
-        };
+        let print = |price: f64, qty: f64, buy: bool| Print { symbol: "BTCUSDT", price, qty, buy, at };
         flow.record(market, &print(100.0, 30.0, true), 3_000.0, at);
         flow.record(market, &print(100.0, 10.0, false), 1_000.0, at + 1_000);
         {
@@ -1529,40 +1122,22 @@ mod tests {
             let entry = live.get(market).unwrap();
             assert_eq!((entry.buy, entry.sell, entry.trades), (3_000.0, 1_000.0, 2));
             assert_eq!(entry.delta(at), 2_000.0, "bought less sold");
-            assert_eq!(
-                entry.delta(at + 500),
-                -1_000.0,
-                "the window drops what fell out of it"
-            );
+            assert_eq!(entry.delta(at + 500), -1_000.0, "the window drops what fell out of it");
         }
         // A trade a minute later starts the minute afresh and slides the window.
         flow.record(market, &print(100.0, 1.0, true), 100.0, at + 70_000);
         let live = flow.live.lock().unwrap();
         let entry = live.get(market).unwrap();
-        assert_eq!(
-            (entry.buy, entry.sell, entry.trades),
-            (100.0, 0.0, 1),
-            "a new minute counts from nothing"
-        );
-        assert_eq!(
-            entry.recent.len(),
-            1,
-            "the older trades are out of the window"
-        );
+        assert_eq!((entry.buy, entry.sell, entry.trades), (100.0, 0.0, 1), "a new minute counts from nothing");
+        assert_eq!(entry.recent.len(), 1, "the older trades are out of the window");
     }
 
     #[test]
     fn a_crossing_reads_as_a_sentence() {
         let at = tradoor_core::time::parse_iso("2026-09-25T04:05:00Z").unwrap();
         let bought = flow_text("binance-perp:BTCUSDT", 5_400_000.0, 84_150.0, at, 8 * 60);
-        assert_eq!(
-            bought,
-            "🟢 BTCUSDT perp — 5.4M net bought in a minute\nprice 84,150.00 — 2026-09-25 12:05 UTC+8"
-        );
+        assert_eq!(bought, "🟢 BTCUSDT perp — 5.4M net bought in a minute\nprice 84,150.00 — 2026-09-25 12:05 UTC+8");
         let sold = flow_text("binance-spot:BTCUSDT", -1_250_000.0, 84_000.0, at, 0);
-        assert!(
-            sold.starts_with("🔴 BTCUSDT spot — 1.2M net sold in a minute"),
-            "{sold}"
-        );
+        assert!(sold.starts_with("🔴 BTCUSDT spot — 1.2M net sold in a minute"), "{sold}");
     }
 }

@@ -10,13 +10,7 @@ macro_rules! within {
         impl Within for $t {
             #[inline]
             fn within(self, low: Self, high: Self) -> Self {
-                if self < low {
-                    low
-                } else if self > high {
-                    high
-                } else {
-                    self
-                }
+                if self < low { low } else if self > high { high } else { self }
             }
         }
     };

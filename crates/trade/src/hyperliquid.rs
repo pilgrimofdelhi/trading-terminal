@@ -10,12 +10,7 @@
 use crate::{domain, keccak, keccak_parts, typed_digest};
 
 /// The hash of a packed action, its nonce, a vault it acts for, and an expiry.
-pub fn action_hash(
-    packed: &[u8],
-    nonce: u64,
-    vault: Option<&[u8; 20]>,
-    expires_after: Option<u64>,
-) -> [u8; 32] {
+pub fn action_hash(packed: &[u8], nonce: u64, vault: Option<&[u8; 20]>, expires_after: Option<u64>) -> [u8; 32] {
     let mut data = Vec::with_capacity(packed.len() + 38);
     data.extend_from_slice(packed);
     data.extend_from_slice(&nonce.to_be_bytes());
@@ -42,12 +37,6 @@ pub fn agent_digest(connection: &[u8; 32], mainnet: bool) -> [u8; 32] {
 }
 
 /// The digest to sign for a packed action: its hash, then as the phantom agent.
-pub fn l1_digest(
-    packed: &[u8],
-    nonce: u64,
-    vault: Option<&[u8; 20]>,
-    expires_after: Option<u64>,
-    mainnet: bool,
-) -> [u8; 32] {
+pub fn l1_digest(packed: &[u8], nonce: u64, vault: Option<&[u8; 20]>, expires_after: Option<u64>, mainnet: bool) -> [u8; 32] {
     agent_digest(&action_hash(packed, nonce, vault, expires_after), mainnet)
 }

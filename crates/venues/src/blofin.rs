@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::catalog::{Product, change, num, product, tick_decimals, tradfi_class, unique};
-use crate::{Venue, VenueError, shape};
+use crate::catalog::{change, num, product, tick_decimals, tradfi_class, unique, Product};
+use crate::{shape, Venue, VenueError};
 
 pub const REST: &str = "https://openapi.blofin.com";
 
@@ -22,18 +22,9 @@ pub fn tickers_url() -> String {
 fn data(body: &str) -> Result<Vec<Value>, VenueError> {
     let v: Value = serde_json::from_str(body)?;
     if v["code"] != "0" {
-        return Err(VenueError::Api {
-            code: v["code"]
-                .as_str()
-                .and_then(|c| c.parse().ok())
-                .unwrap_or(-1),
-            message: v["msg"].as_str().unwrap_or_default().to_string(),
-        });
+        return Err(VenueError::Api { code: v["code"].as_str().and_then(|c| c.parse().ok()).unwrap_or(-1), message: v["msg"].as_str().unwrap_or_default().to_string() });
     }
-    v["data"]
-        .as_array()
-        .cloned()
-        .ok_or_else(|| shape("blofin data"))
+    v["data"].as_array().cloned().ok_or_else(|| shape("blofin data"))
 }
 
 /// Live linear perpetuals in the dollar's stablecoins, with the ticker table's
@@ -41,37 +32,19 @@ fn data(body: &str) -> Result<Vec<Value>, VenueError> {
 /// commodities and indices are listed too, marked as such.
 pub fn parse_perps(instruments: &str, tickers: Option<&str>) -> Result<Vec<Product>, VenueError> {
     let stats: HashMap<String, Value> = match tickers {
-        Some(t) => data(t)?
-            .into_iter()
-            .filter_map(|r| Some((r["instId"].as_str()?.to_string(), r)))
-            .collect(),
+        Some(t) => data(t)?.into_iter().filter_map(|r| Some((r["instId"].as_str()?.to_string(), r))).collect(),
         None => HashMap::new(),
     };
     let list = data(instruments)?
         .iter()
-        .filter(|i| {
-            i["state"] == "live"
-                && i["contractType"] == "linear"
-                && matches!(i["settleCurrency"].as_str(), Some("USDT" | "USDC"))
-        })
+        .filter(|i| i["state"] == "live" && i["contractType"] == "linear" && matches!(i["settleCurrency"].as_str(), Some("USDT" | "USDC")))
         .filter_map(|i| {
             let native = i["instId"].as_str()?;
             let (base, quote) = (i["baseCurrency"].as_str()?, i["quoteCurrency"].as_str()?);
             let t = stats.get(native);
             let last = t.and_then(|t| num(t.get("last")));
-            let volume = t
-                .and_then(|t| num(t.get("volCurrency24h")))
-                .map(|v| v * last.unwrap_or(0.0));
-            let mut p = product(
-                Venue::BlofinPerp,
-                base,
-                quote,
-                native,
-                tick_decimals(i["tickSize"].as_str()),
-                volume,
-                last,
-                change(t.and_then(|t| num(t.get("open24h"))), last),
-            )?;
+            let volume = t.and_then(|t| num(t.get("volCurrency24h"))).map(|v| v * last.unwrap_or(0.0));
+            let mut p = product(Venue::BlofinPerp, base, quote, native, tick_decimals(i["tickSize"].as_str()), volume, last, change(t.and_then(|t| num(t.get("open24h"))), last))?;
             let hint = match i["assetClass"].as_str() {
                 Some("Stocks") => Some("stock"),
                 Some("Commodities") => Some("commodity"),
@@ -85,6 +58,7 @@ pub fn parse_perps(instruments: &str, tickers: Option<&str>) -> Result<Vec<Produ
     Ok(unique(list))
 }
 
+
 // ---------------------------------------------------------------- trades
 
 pub use trades::TRADES;
@@ -93,20 +67,12 @@ pub use trades::TRADES;
 mod trades {
     use serde_json::Value;
 
-    use crate::Venue;
-    use crate::feed::{Print, TradeFeed, millis, no_reply, num};
+    use crate::feed::{millis, no_reply, num, Print, TradeFeed};
     use crate::okx::trades_as_okx as okx;
+    use crate::Venue;
 
     /// OKX's frames, with BloFin's names: sizes are contracts, as OKX's swaps' are.
-    pub const TRADES: TradeFeed = TradeFeed {
-        urls,
-        subscribe: okx::subscribe,
-        ping: okx::ping,
-        reply: no_reply,
-        gzipped: false,
-        most_symbols: usize::MAX,
-        read,
-    };
+    pub const TRADES: TradeFeed = TradeFeed { urls, subscribe: okx::subscribe, ping: okx::ping, reply: no_reply, gzipped: false, most_symbols: usize::MAX, read };
 
     fn urls(_: Venue) -> &'static [&'static str] {
         &["wss://openapi.blofin.com/ws/public"]
@@ -116,22 +82,10 @@ mod trades {
         if frame["arg"]["channel"] != "trades" {
             return;
         }
-        let Some(rows) = frame["data"].as_array() else {
-            return;
-        };
+        let Some(rows) = frame["data"].as_array() else { return };
         for r in rows {
-            let (Some(symbol), Some(price), Some(qty)) =
-                (r["instId"].as_str(), num(&r["price"]), num(&r["size"]))
-            else {
-                continue;
-            };
-            into.push(Print {
-                symbol,
-                price,
-                qty,
-                buy: r["side"] == "buy",
-                at: millis(&r["ts"]),
-            });
+            let (Some(symbol), Some(price), Some(qty)) = (r["instId"].as_str(), num(&r["price"]), num(&r["size"])) else { continue };
+            into.push(Print { symbol, price, qty, buy: r["side"] == "buy", at: millis(&r["ts"]) });
         }
     }
 }
@@ -151,27 +105,14 @@ mod tests {
             {"instId":"OLD-USDT","baseCurrency":"OLD","quoteCurrency":"USDT","contractValue":"1","assetClass":"Crypto","tickSize":"0.0001","instType":"SWAP","contractType":"linear","state":"suspend","settleCurrency":"USDT"}]}"#;
         let tickers = r#"{"code":"0","msg":"success","data":[{"instId":"BTC-USDT","last":"60454.9","open24h":"59336.2","volCurrency24h":"3128.3714","vol24h":"3128371.4"}]}"#;
         let p = parse_perps(instruments, Some(tickers)).unwrap();
-        assert_eq!(
-            p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(),
-            [
-                "blofin-perp:BTCUSDT",
-                "blofin-perp:BTCUSDC",
-                "blofin-perp:NKEUSDT"
-            ],
-            "the inverse contract and the suspended one stay out"
-        );
-        assert_eq!(
-            (p[0].native.as_deref(), p[0].price_decimals, p[0].last_price),
-            (Some("BTC-USDT"), Some(1), Some(60454.9))
-        );
-        assert!(
-            (p[0].quote_volume_24h.unwrap() - 3128.3714 * 60454.9).abs() < 1e-3,
-            "coins times the price"
-        );
+        assert_eq!(p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(), ["blofin-perp:BTCUSDT", "blofin-perp:BTCUSDC", "blofin-perp:NKEUSDT"], "the inverse contract and the suspended one stay out");
+        assert_eq!((p[0].native.as_deref(), p[0].price_decimals, p[0].last_price), (Some("BTC-USDT"), Some(1), Some(60454.9)));
+        assert!((p[0].quote_volume_24h.unwrap() - 3128.3714 * 60454.9).abs() < 1e-3, "coins times the price");
         assert!((p[0].change_pct.unwrap() - 1.885).abs() < 1e-3);
         assert_eq!((p[0].class, p[2].class), (None, Some("stock")));
     }
 }
+
 
 // ---------------------------------------------------------------- candles
 
@@ -180,12 +121,7 @@ pub const MAX_CANDLES: u32 = 1440;
 
 /// The bars of `inst` (`BTC-USDT`) opening in `[from, to]`, paged as OKX pages:
 /// `after` the newest wanted plus one, `before` the oldest less one.
-pub fn klines_url(
-    inst: &str,
-    interval: tradoor_core::Interval,
-    from: i64,
-    to: i64,
-) -> Option<String> {
+pub fn klines_url(inst: &str, interval: tradoor_core::Interval, from: i64, to: i64) -> Option<String> {
     use tradoor_core::Interval as I;
     let bar = match interval {
         I::M1 => "1m",
@@ -197,11 +133,7 @@ pub fn klines_url(
         I::D1 => "1D",
         _ => return None,
     };
-    Some(format!(
-        "https://openapi.blofin.com/api/v1/market/candles?instId={inst}&bar={bar}&limit={MAX_CANDLES}&after={}&before={}",
-        to + 1,
-        from - 1
-    ))
+    Some(format!("https://openapi.blofin.com/api/v1/market/candles?instId={inst}&bar={bar}&limit={MAX_CANDLES}&after={}&before={}", to + 1, from - 1))
 }
 
 /// `{code, data: [[ts, o, h, l, c, contracts, coins, quote, confirm]]}`, newest first.
@@ -209,13 +141,7 @@ pub fn parse_klines(body: &str) -> Result<Vec<crate::OwnedKline>, VenueError> {
     use crate::kline::{bar, coins, int, read_rows, refused};
     let v: Value = serde_json::from_str(body)?;
     if v["code"].as_str() != Some("0") {
-        return Err(refused(
-            v["msg"]
-                .as_str()
-                .unwrap_or("BloFin refused the candle request"),
-        ));
+        return Err(refused(v["msg"].as_str().unwrap_or("BloFin refused the candle request")));
     }
-    read_rows(v["data"].as_array(), "blofin candles", |r| {
-        bar(int(&r[0])?, &r[1], &r[2], &r[3], &r[4], coins(&r[6]))
-    })
+    read_rows(v["data"].as_array(), "blofin candles", |r| bar(int(&r[0])?, &r[1], &r[2], &r[3], &r[4], coins(&r[6])))
 }

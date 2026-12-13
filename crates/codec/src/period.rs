@@ -5,8 +5,8 @@
 //! day; at month end the days are rolled into a month file, and for hourly and
 //! daily bars months are rolled into a year at year end.
 
+use tradoor_core::time::{civil, utc, DAY};
 use tradoor_core::Interval;
-use tradoor_core::time::{DAY, civil, utc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tier {
@@ -27,11 +27,7 @@ pub enum Period {
 /// of them would be a large download to look at one afternoon — while hours and
 /// days roll up to a year.
 pub fn max_tier(base: Interval) -> Tier {
-    if base == Interval::M1 {
-        Tier::Month
-    } else {
-        Tier::Year
-    }
+    if base == Interval::M1 { Tier::Month } else { Tier::Year }
 }
 
 impl Period {
@@ -92,11 +88,7 @@ impl Period {
             }
         }
         let month = Self::containing(open_time, Tier::Month);
-        if month.is_closed(now) {
-            month
-        } else {
-            Self::containing(open_time, Tier::Day)
-        }
+        if month.is_closed(now) { month } else { Self::containing(open_time, Tier::Day) }
     }
 
     pub fn name(self) -> String {
@@ -109,19 +101,11 @@ impl Period {
 
     pub fn parse(s: &str) -> Option<Self> {
         let parts: Vec<&str> = s.split('-').collect();
-        let num = |p: &str, len: usize| {
-            (p.len() == len && p.bytes().all(|b| b.is_ascii_digit()))
-                .then(|| p.parse::<i64>().ok())
-                .flatten()
-        };
+        let num = |p: &str, len: usize| (p.len() == len && p.bytes().all(|b| b.is_ascii_digit())).then(|| p.parse::<i64>().ok()).flatten();
         let period = match parts.as_slice() {
             [y] => Self::Year(num(y, 4)?),
             [y, m] => Self::Month(num(y, 4)?, u32::try_from(num(m, 2)?).ok()?),
-            [y, m, d] => Self::Day(
-                num(y, 4)?,
-                u32::try_from(num(m, 2)?).ok()?,
-                u32::try_from(num(d, 2)?).ok()?,
-            ),
+            [y, m, d] => Self::Day(num(y, 4)?, u32::try_from(num(m, 2)?).ok()?, u32::try_from(num(d, 2)?).ok()?),
             _ => return None,
         };
         // Reject 2026-13 and 2026-02-30 by round-tripping through the calendar.
@@ -136,11 +120,7 @@ mod tests {
 
     #[test]
     fn names_round_trip_and_reject_impossible_dates() {
-        for p in [
-            Period::Year(2026),
-            Period::Month(2026, 2),
-            Period::Day(2024, 2, 29),
-        ] {
+        for p in [Period::Year(2026), Period::Month(2026, 2), Period::Day(2024, 2, 29)] {
             assert_eq!(Period::parse(&p.name()), Some(p));
         }
         assert_eq!(Period::parse("2026-13"), None);
@@ -152,22 +132,10 @@ mod tests {
     fn bars_go_to_the_coarsest_closed_period() {
         let now = parse_iso("2026-09-14T08:00Z").unwrap();
         let bar = |s| parse_iso(s).unwrap();
-        assert_eq!(
-            Period::for_bar(Interval::M1, bar("2025-03-02T10:00Z"), now),
-            Period::Month(2025, 3)
-        );
-        assert_eq!(
-            Period::for_bar(Interval::H1, bar("2025-03-02T10:00Z"), now),
-            Period::Year(2025)
-        );
-        assert_eq!(
-            Period::for_bar(Interval::H1, bar("2026-08-02T10:00Z"), now),
-            Period::Month(2026, 8)
-        );
-        assert_eq!(
-            Period::for_bar(Interval::D1, bar("2026-09-13"), now),
-            Period::Day(2026, 9, 13)
-        );
+        assert_eq!(Period::for_bar(Interval::M1, bar("2025-03-02T10:00Z"), now), Period::Month(2025, 3));
+        assert_eq!(Period::for_bar(Interval::H1, bar("2025-03-02T10:00Z"), now), Period::Year(2025));
+        assert_eq!(Period::for_bar(Interval::H1, bar("2026-08-02T10:00Z"), now), Period::Month(2026, 8));
+        assert_eq!(Period::for_bar(Interval::D1, bar("2026-09-13"), now), Period::Day(2026, 9, 13));
         assert_eq!(Period::Month(2026, 12).end(), bar("2027-01-01"));
     }
 }

@@ -15,28 +15,14 @@ use tradoor_venues::MarketRef;
 use crate::drawings::{insert, parse_body};
 
 pub async fn run(pool: &deadpool_postgres::Pool, file: &Path, owner: &str) -> anyhow::Result<()> {
-    let text = tokio::fs::read_to_string(file)
-        .await
-        .with_context(|| format!("reading {}", file.display()))?;
+    let text = tokio::fs::read_to_string(file).await.with_context(|| format!("reading {}", file.display()))?;
     let client = pool.get().await?;
     let (mut imported, mut skipped) = (0, 0);
-    for (n, line) in text
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-    {
+    for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
         let result = (|| -> Result<_, String> {
             let v: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
-            let market = v
-                .get("market")
-                .and_then(Value::as_str)
-                .and_then(MarketRef::parse)
-                .ok_or("market must be venue:SYMBOL")?;
-            let timeframe = v
-                .get("timeframe")
-                .and_then(Value::as_str)
-                .filter(|t| ChartTimeframe::parse(t).is_some())
-                .ok_or("invalid timeframe")?;
+            let market = v.get("market").and_then(Value::as_str).and_then(MarketRef::parse).ok_or("market must be venue:SYMBOL")?;
+            let timeframe = v.get("timeframe").and_then(Value::as_str).filter(|t| ChartTimeframe::parse(t).is_some()).ok_or("invalid timeframe")?;
             Ok((market.to_string(), timeframe.to_string(), parse_body(&v)?))
         })();
         match result {

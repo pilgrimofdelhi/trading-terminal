@@ -8,23 +8,11 @@ use super::poseidon::hash_to_fp5;
 /// A scalar: five little-endian 64-bit limbs, below n.
 pub(super) type Scalar = [u64; 5];
 
-const N: Scalar = [
-    0xE80F_D996_948B_FFE1,
-    0xE888_5C39_D724_A09C,
-    0x7FFF_FFE6_CFB8_0639,
-    0x7FFF_FFF1_0000_0016,
-    0x7FFF_FFFD_8000_0007,
-];
+const N: Scalar = [0xE80F_D996_948B_FFE1, 0xE888_5C39_D724_A09C, 0x7FFF_FFE6_CFB8_0639, 0x7FFF_FFF1_0000_0016, 0x7FFF_FFFD_8000_0007];
 /// -1/n mod 2^64.
 const N0I: u64 = 0xD78B_EF72_057B_7BDF;
 /// 2^640 mod n.
-const R2: Scalar = [
-    0xA010_01DC_E33D_C739,
-    0x6C32_28D3_3F62_ACCF,
-    0xD1D7_96CC_91CF_8525,
-    0xAADF_FF5D_1574_C1D8,
-    0x4ACA_13B2_8CA2_51F5,
-];
+const R2: Scalar = [0xA010_01DC_E33D_C739, 0x6C32_28D3_3F62_ACCF, 0xD1D7_96CC_91CF_8525, 0xAADF_FF5D_1574_C1D8, 0x4ACA_13B2_8CA2_51F5];
 
 fn add_inner(a: &Scalar, b: &Scalar) -> Scalar {
     let mut r = [0u64; 5];
@@ -136,20 +124,9 @@ struct Point {
     t: Fp5,
 }
 
-const NEUTRAL: Point = Point {
-    x: ZERO5,
-    z: ONE5,
-    u: ZERO5,
-    t: ONE5,
-};
+const NEUTRAL: Point = Point { x: ZERO5, z: ONE5, u: ZERO5, t: ONE5 };
 const GENERATOR: Point = Point {
-    x: [
-        12883135586176881569,
-        4356519642755055268,
-        5248930565894896907,
-        2165973894480315022,
-        2448410071095648785,
-    ],
+    x: [12883135586176881569, 4356519642755055268, 5248930565894896907, 2165973894480315022, 2448410071095648785],
     z: ONE5,
     u: ONE5,
     t: [4, 0, 0, 0, 0],
@@ -165,14 +142,8 @@ impl Point {
         let t2 = mul5(&self.z, &q.z);
         let t3 = mul5(&self.u, &q.u);
         let t4 = mul5(&self.t, &q.t);
-        let t5 = sub5(
-            &mul5(&add5(&self.x, &self.z), &add5(&q.x, &q.z)),
-            &add5(&t1, &t2),
-        );
-        let t6 = sub5(
-            &mul5(&add5(&self.u, &self.t), &add5(&q.u, &q.t)),
-            &add5(&t3, &t4),
-        );
+        let t5 = sub5(&mul5(&add5(&self.x, &self.z), &add5(&q.x, &q.z)), &add5(&t1, &t2));
+        let t6 = sub5(&mul5(&add5(&self.u, &self.t), &add5(&q.u, &q.t)), &add5(&t3, &t4));
         let t7 = add5(&t1, &mul5(&t2, &B));
         let t8 = mul5(&t4, &t7);
         let t9 = mul5(&t3, &add5(&mul5(&t5, &B2), &double5(&t7)));
@@ -213,12 +184,7 @@ fn pick(table: &[Point; 16], i: u64) -> Point {
     let mut out = NEUTRAL;
     for (j, p) in table.iter().enumerate() {
         let mask = 0u64.wrapping_sub((j as u64 == i) as u64);
-        for (o, s) in [
-            (&mut out.x, &p.x),
-            (&mut out.z, &p.z),
-            (&mut out.u, &p.u),
-            (&mut out.t, &p.t),
-        ] {
+        for (o, s) in [(&mut out.x, &p.x), (&mut out.z, &p.z), (&mut out.u, &p.u), (&mut out.t, &p.t)] {
             for k in 0..5 {
                 o[k] ^= mask & (o[k] ^ s[k]);
             }

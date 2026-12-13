@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::catalog::{Product, decimals_of, num, product, tick_decimals, unique};
-use crate::{Venue, VenueError, shape};
+use crate::catalog::{decimals_of, num, product, tick_decimals, unique, Product};
+use crate::{shape, Venue, VenueError};
 
 pub const SPOT_REST: &str = "https://api.kucoin.com";
 pub const FUTURES_REST: &str = "https://api-futures.kucoin.com";
@@ -30,13 +30,7 @@ pub fn contracts_url() -> String {
 fn data(body: &str) -> Result<Value, VenueError> {
     let v: Value = serde_json::from_str(body)?;
     if v["code"] != "200000" {
-        return Err(VenueError::Api {
-            code: v["code"]
-                .as_str()
-                .and_then(|c| c.parse().ok())
-                .unwrap_or(-1),
-            message: v["msg"].as_str().unwrap_or_default().to_string(),
-        });
+        return Err(VenueError::Api { code: v["code"].as_str().and_then(|c| c.parse().ok()).unwrap_or(-1), message: v["msg"].as_str().unwrap_or_default().to_string() });
     }
     Ok(v["data"].clone())
 }
@@ -50,12 +44,7 @@ fn coin(name: &str) -> &str {
 /// fraction) and turnover (`volValue`).
 pub fn parse_spot(list: &str, tickers: Option<&str>) -> Result<Vec<Product>, VenueError> {
     let stats: HashMap<String, Value> = match tickers.map(data) {
-        Some(Ok(v)) => v["ticker"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|t| Some((t["symbol"].as_str()?.to_string(), t.clone())))
-            .collect(),
+        Some(Ok(v)) => v["ticker"].as_array().into_iter().flatten().filter_map(|t| Some((t["symbol"].as_str()?.to_string(), t.clone()))).collect(),
         _ => HashMap::new(),
     };
     let list = data(list)?;
@@ -68,16 +57,7 @@ pub fn parse_spot(list: &str, tickers: Option<&str>) -> Result<Vec<Product>, Ven
             let native = s["symbol"].as_str()?;
             let t = stats.get(native);
             let change = t.and_then(|t| num(t.get("changeRate"))).map(|r| r * 100.0);
-            product(
-                Venue::KucoinSpot,
-                s["baseCurrency"].as_str()?,
-                s["quoteCurrency"].as_str()?,
-                native,
-                tick_decimals(s["priceIncrement"].as_str()),
-                t.and_then(|t| num(t.get("volValue"))),
-                t.and_then(|t| num(t.get("last"))),
-                change,
-            )
+            product(Venue::KucoinSpot, s["baseCurrency"].as_str()?, s["quoteCurrency"].as_str()?, native, tick_decimals(s["priceIncrement"].as_str()), t.and_then(|t| num(t.get("volValue"))), t.and_then(|t| num(t.get("last"))), change)
         })
         .collect();
     Ok(unique(products))
@@ -90,24 +70,10 @@ pub fn parse_perps(body: &str) -> Result<Vec<Product>, VenueError> {
         .as_array()
         .ok_or_else(|| shape("kucoin contracts"))?
         .iter()
-        .filter(|c| {
-            c["status"] == "Open"
-                && c["isInverse"] == false
-                && c["type"] == "FFWCSX"
-                && matches!(c["quoteCurrency"].as_str(), Some("USDT" | "USDC"))
-        })
+        .filter(|c| c["status"] == "Open" && c["isInverse"] == false && c["type"] == "FFWCSX" && matches!(c["quoteCurrency"].as_str(), Some("USDT" | "USDC")))
         .filter_map(|c| {
             let change = num(c.get("priceChgPct")).map(|r| r * 100.0);
-            product(
-                Venue::KucoinPerp,
-                coin(c["baseCurrency"].as_str()?),
-                c["quoteCurrency"].as_str()?,
-                c["symbol"].as_str()?,
-                num(c.get("tickSize")).and_then(decimals_of),
-                num(c.get("turnoverOf24h")),
-                num(c.get("lastTradePrice")),
-                change,
-            )
+            product(Venue::KucoinPerp, coin(c["baseCurrency"].as_str()?), c["quoteCurrency"].as_str()?, c["symbol"].as_str()?, num(c.get("tickSize")).and_then(decimals_of), num(c.get("turnoverOf24h")), num(c.get("lastTradePrice")), change)
         })
         .collect();
     Ok(unique(products))
@@ -115,23 +81,14 @@ pub fn parse_perps(body: &str) -> Result<Vec<Product>, VenueError> {
 
 /// The coins in each perpetual's contract, by its name.
 pub fn contract_sizes(body: &str) -> HashMap<String, f64> {
-    data(body)
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .into_iter()
-        .flatten()
-        .filter_map(|c| Some((c["symbol"].as_str()?.to_string(), num(c.get("multiplier"))?)))
-        .collect()
+    data(body).ok().and_then(|v| v.as_array().cloned()).into_iter().flatten().filter_map(|c| Some((c["symbol"].as_str()?.to_string(), num(c.get("multiplier"))?))).collect()
 }
 
 /// The socket address in a token answer: its first server, with the token.
 pub fn socket_address(answer: &str) -> Option<String> {
     let v = data(answer).ok()?;
     let server = v["instanceServers"].get(0)?["endpoint"].as_str()?;
-    Some(format!(
-        "{server}?token={}&connectId=Stonky",
-        v["token"].as_str()?
-    ))
+    Some(format!("{server}?token={}&connectId=Stonky", v["token"].as_str()?))
 }
 
 // ---------------------------------------------------------------- trades
@@ -142,43 +99,20 @@ pub use trades::TRADES;
 mod trades {
     use serde_json::Value;
 
+    use crate::feed::{no_reply, num, Print, TradeFeed};
     use crate::Venue;
-    use crate::feed::{Print, TradeFeed, no_reply, num};
 
-    pub const TRADES: TradeFeed = TradeFeed {
-        urls,
-        subscribe,
-        ping,
-        reply: no_reply,
-        gzipped: false,
-        most_symbols: 100,
-        read,
-    };
+    pub const TRADES: TradeFeed = TradeFeed { urls, subscribe, ping, reply: no_reply, gzipped: false, most_symbols: 100, read };
 
     /// Token addresses: the socket's own is in their answer (see feed's `BULLET`).
     fn urls(venue: Venue) -> &'static [&'static str] {
-        if venue == Venue::KucoinPerp {
-            &["bullet:https://api-futures.kucoin.com/api/v1/bullet-public"]
-        } else {
-            &["bullet:https://api.kucoin.com/api/v1/bullet-public"]
-        }
+        if venue == Venue::KucoinPerp { &["bullet:https://api-futures.kucoin.com/api/v1/bullet-public"] } else { &["bullet:https://api.kucoin.com/api/v1/bullet-public"] }
     }
 
     /// Spot takes a list a topic; futures, one market a topic.
     fn subscribe(venue: Venue, symbols: &[String]) -> Vec<String> {
-        let frame = |topic: String| {
-            format!(
-                "{{\"id\":\"{topic}\",\"type\":\"subscribe\",\"topic\":\"{topic}\",\"response\":true}}"
-            )
-        };
-        if venue == Venue::KucoinPerp {
-            symbols
-                .iter()
-                .map(|s| frame(format!("/contractMarket/execution:{s}")))
-                .collect()
-        } else {
-            vec![frame(format!("/market/match:{}", symbols.join(",")))]
-        }
+        let frame = |topic: String| format!("{{\"id\":\"{topic}\",\"type\":\"subscribe\",\"topic\":\"{topic}\",\"response\":true}}");
+        if venue == Venue::KucoinPerp { symbols.iter().map(|s| frame(format!("/contractMarket/execution:{s}"))).collect() } else { vec![frame(format!("/market/match:{}", symbols.join(",")))] }
     }
 
     /// A socket that has not pinged in its interval, eighteen seconds, is closed.
@@ -192,22 +126,9 @@ mod trades {
             return;
         }
         let d = &frame["data"];
-        let (Some(symbol), Some(price), Some(qty)) =
-            (d["symbol"].as_str(), num(&d["price"]), num(&d["size"]))
-        else {
-            return;
-        };
-        let ns = d["ts"]
-            .as_i64()
-            .or_else(|| d["time"].as_str().and_then(|t| t.parse().ok()))
-            .unwrap_or_default();
-        into.push(Print {
-            symbol,
-            price,
-            qty,
-            buy: d["side"] == "buy",
-            at: ns / 1_000_000,
-        });
+        let (Some(symbol), Some(price), Some(qty)) = (d["symbol"].as_str(), num(&d["price"]), num(&d["size"])) else { return };
+        let ns = d["ts"].as_i64().or_else(|| d["time"].as_str().and_then(|t| t.parse().ok())).unwrap_or_default();
+        into.push(Print { symbol, price, qty, buy: d["side"] == "buy", at: ns / 1_000_000 });
     }
 }
 
@@ -222,24 +143,12 @@ mod tests {
         let symbols = r#"{"code":"200000","data":[{"symbol":"BTC-USDT","baseCurrency":"BTC","quoteCurrency":"USDT","priceIncrement":"0.1","enableTrading":true},{"symbol":"OLD-USDT","baseCurrency":"OLD","quoteCurrency":"USDT","priceIncrement":"0.1","enableTrading":false}]}"#;
         let tickers = r#"{"code":"200000","data":{"time":1796727460034,"ticker":[{"symbol":"BTC-USDT","changeRate":"-0.0076","last":"47450.1","volValue":"151855349.6"}]}}"#;
         let s = parse_spot(symbols, Some(tickers)).unwrap();
-        assert_eq!(
-            s.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(),
-            ["kucoin-spot:BTCUSDT"]
-        );
-        assert_eq!(
-            (s[0].native.as_deref(), s[0].price_decimals, s[0].last_price),
-            (Some("BTC-USDT"), Some(1), Some(47450.1))
-        );
+        assert_eq!(s.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(), ["kucoin-spot:BTCUSDT"]);
+        assert_eq!((s[0].native.as_deref(), s[0].price_decimals, s[0].last_price), (Some("BTC-USDT"), Some(1), Some(47450.1)));
         let contracts = r#"{"code":"200000","data":[{"symbol":"XBTUSDTM","baseCurrency":"XBT","quoteCurrency":"USDT","status":"Open","type":"FFWCSX","multiplier":0.001,"tickSize":0.1,"lastTradePrice":47449.9,"priceChgPct":-0.0037,"turnoverOf24h":801663877.8836,"isInverse":false},{"symbol":"XBTUSDM","baseCurrency":"XBT","quoteCurrency":"USD","status":"Open","type":"FFWCSX","multiplier":-1,"isInverse":true}]}"#;
         let p = parse_perps(contracts).unwrap();
-        assert_eq!(
-            p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(),
-            ["kucoin-perp:BTCUSDT"]
-        );
-        assert_eq!(
-            (p[0].native.as_deref(), p[0].price_decimals, p[0].change_pct),
-            (Some("XBTUSDTM"), Some(1), Some(-0.37))
-        );
+        assert_eq!(p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(), ["kucoin-perp:BTCUSDT"]);
+        assert_eq!((p[0].native.as_deref(), p[0].price_decimals, p[0].change_pct), (Some("XBTUSDTM"), Some(1), Some(-0.37)));
         assert_eq!(contract_sizes(contracts).get("XBTUSDTM"), Some(&0.001));
         assert!(parse_perps(r#"{"code":"400100","msg":"busy"}"#).is_err());
     }
@@ -247,10 +156,7 @@ mod tests {
     #[test]
     fn a_token_answer_is_a_socket_address() {
         let answer = r#"{"code":"200000","data":{"token":"abc=","instanceServers":[{"endpoint":"wss://ws-api-spot.kucoin.com/","encrypt":true,"protocol":"websocket","pingInterval":18000,"pingTimeout":10000}]}}"#;
-        assert_eq!(
-            socket_address(answer).as_deref(),
-            Some("wss://ws-api-spot.kucoin.com/?token=abc=&connectId=Stonky")
-        );
+        assert_eq!(socket_address(answer).as_deref(), Some("wss://ws-api-spot.kucoin.com/?token=abc=&connectId=Stonky"));
     }
 
     #[test]
@@ -260,27 +166,10 @@ mod tests {
         let mut out = Vec::new();
         (TRADES.read)(Venue::KucoinSpot, &spot, &mut out);
         (TRADES.read)(Venue::KucoinPerp, &perp, &mut out);
-        assert_eq!(
-            out,
-            [
-                Print {
-                    symbol: "BTC-USDT",
-                    price: 47650.1,
-                    qty: 0.002,
-                    buy: false,
-                    at: 1796727841450
-                },
-                Print {
-                    symbol: "XBTUSDTM",
-                    price: 47646.4,
-                    qty: 3.0,
-                    buy: true,
-                    at: 1796727841450
-                }
-            ]
-        );
+        assert_eq!(out, [Print { symbol: "BTC-USDT", price: 47650.1, qty: 0.002, buy: false, at: 1796727841450 }, Print { symbol: "XBTUSDTM", price: 47646.4, qty: 3.0, buy: true, at: 1796727841450 }]);
     }
 }
+
 
 // ---------------------------------------------------------------- candles
 
@@ -290,22 +179,14 @@ pub const SPOT_CANDLES: u32 = 1500;
 pub const FUTURES_CANDLES: u32 = 200;
 
 /// The bars of `symbol` (`BTC-USDT`, `XBTUSDTM`) opening in `[from, to]`.
-pub fn klines_url(
-    venue: Venue,
-    symbol: &str,
-    interval: tradoor_core::Interval,
-    from: i64,
-    to: i64,
-) -> Option<String> {
+pub fn klines_url(venue: Venue, symbol: &str, interval: tradoor_core::Interval, from: i64, to: i64) -> Option<String> {
     use tradoor_core::Interval as I;
     let minutes = match interval {
         I::M1 | I::M5 | I::M15 | I::M30 | I::H1 | I::H4 | I::D1 => interval.ms()? / 60_000,
         _ => return None,
     };
     if venue == Venue::KucoinPerp {
-        return Some(format!(
-            "https://api-futures.kucoin.com/api/v1/kline/query?symbol={symbol}&granularity={minutes}&from={from}&to={to}"
-        ));
+        return Some(format!("https://api-futures.kucoin.com/api/v1/kline/query?symbol={symbol}&granularity={minutes}&from={from}&to={to}"));
     }
     let name = match interval {
         I::H1 => "1hour".to_string(),
@@ -313,11 +194,7 @@ pub fn klines_url(
         I::D1 => "1day".to_string(),
         _ => format!("{minutes}min"),
     };
-    Some(format!(
-        "https://api.kucoin.com/api/v1/market/candles?type={name}&symbol={symbol}&startAt={}&endAt={}",
-        from.div_euclid(1000),
-        to.div_euclid(1000) + 1
-    ))
+    Some(format!("https://api.kucoin.com/api/v1/market/candles?type={name}&symbol={symbol}&startAt={}&endAt={}", from.div_euclid(1000), to.div_euclid(1000) + 1))
 }
 
 /// Spot `[[time s, open, close, high, low, coins, turnover]]`, newest first;
@@ -327,26 +204,11 @@ pub fn parse_klines(venue: Venue, body: &str) -> Result<Vec<crate::OwnedKline>, 
     use crate::kline::{bar, coins, coins_of, int, read_rows, refused};
     let v: Value = serde_json::from_str(body)?;
     if v["code"].as_str() != Some("200000") {
-        return Err(refused(
-            v["msg"]
-                .as_str()
-                .unwrap_or("KuCoin refused the candle request"),
-        ));
+        return Err(refused(v["msg"].as_str().unwrap_or("KuCoin refused the candle request")));
     }
     if venue == Venue::KucoinPerp {
-        read_rows(v["data"].as_array(), "kucoin futures candles", |k| {
-            bar(
-                int(&k[0])?,
-                &k[1],
-                &k[2],
-                &k[3],
-                &k[4],
-                coins_of(&k[6], &k[4]),
-            )
-        })
+        read_rows(v["data"].as_array(), "kucoin futures candles", |k| bar(int(&k[0])?, &k[1], &k[2], &k[3], &k[4], coins_of(&k[6], &k[4])))
     } else {
-        read_rows(v["data"].as_array(), "kucoin candles", |k| {
-            bar(int(&k[0])? * 1000, &k[1], &k[3], &k[4], &k[2], coins(&k[5]))
-        })
+        read_rows(v["data"].as_array(), "kucoin candles", |k| bar(int(&k[0])? * 1000, &k[1], &k[3], &k[4], &k[2], coins(&k[5])))
     }
 }

@@ -14,10 +14,10 @@
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
-use serde_json::{Value, json};
+use axum::Json;
+use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 use tradoor_core::format::{format_price, price_precision};
@@ -26,7 +26,7 @@ use tradoor_store::now_ms;
 use tradoor_venues::MarketRef;
 
 use crate::account;
-use crate::api::{ApiError, ApiResult, AppState, owner};
+use crate::api::{owner, ApiError, ApiResult, AppState};
 use crate::dns::Doh;
 
 /// How long a link code is good for: long enough to walk to the phone.
@@ -61,6 +61,7 @@ pub struct Chat {
     pub muted: bool,
 }
 
+
 pub struct Telegram {
     http: reqwest::Client,
     token: String,
@@ -73,25 +74,10 @@ pub struct Telegram {
 }
 
 impl Telegram {
-    pub fn start(
-        pool: deadpool_postgres::Pool,
-        token: String,
-        doh: &Arc<Doh>,
-        sessions: Arc<crate::session::Sessions>,
-    ) -> anyhow::Result<Arc<Self>> {
-        let http = reqwest::Client::builder()
-            .dns_resolver(doh.resolver())
-            .timeout(Duration::from_secs(POLL_SECS + 15))
-            .build()?;
+    pub fn start(pool: deadpool_postgres::Pool, token: String, doh: &Arc<Doh>, sessions: Arc<crate::session::Sessions>) -> anyhow::Result<Arc<Self>> {
+        let http = reqwest::Client::builder().dns_resolver(doh.resolver()).timeout(Duration::from_secs(POLL_SECS + 15)).build()?;
         let (out, rx) = mpsc::channel(QUEUE);
-        let telegram = Arc::new(Self {
-            http,
-            token,
-            pool,
-            sessions,
-            bot: RwLock::new(None),
-            out,
-        });
+        let telegram = Arc::new(Self { http, token, pool, sessions, bot: RwLock::new(None), out });
         tokio::spawn(send_queued(telegram.clone(), rx));
         tokio::spawn(sweep(telegram.clone()));
         tokio::spawn(poll(telegram.clone()));
@@ -107,16 +93,7 @@ impl Telegram {
     /// logged without the URL.
     async fn call(&self, method: &str, body: Value) -> anyhow::Result<Value> {
         let url = format!("https://api.telegram.org/bot{}/{method}", self.token);
-        let res = self
-            .http
-            .post(url)
-            .header("content-type", "application/json")
-            .body(body.to_string())
-            .send()
-            .await
-            .map_err(|e| {
-                anyhow::anyhow!("{method}: {}", strip_token(&e.to_string(), &self.token))
-            })?;
+        let res = self.http.post(url).header("content-type", "application/json").body(body.to_string()).send().await.map_err(|e| anyhow::anyhow!("{method}: {}", strip_token(&e.to_string(), &self.token)))?;
         let body: Value = serde_json::from_slice(&res.bytes().await?)?;
         // Too many: Telegram says how long to wait, and every message waits that long.
         if let Some(wait) = body["parameters"]["retry_after"].as_u64() {
@@ -124,29 +101,14 @@ impl Telegram {
             sleep(Duration::from_secs(wait.min(60))).await;
         }
         if body["ok"] != true {
-            anyhow::bail!(
-                "{method}: {}",
-                body["description"]
-                    .as_str()
-                    .unwrap_or("Telegram refused it")
-            );
+            anyhow::bail!("{method}: {}", body["description"].as_str().unwrap_or("Telegram refused it"));
         }
         Ok(body["result"].clone())
     }
 
     /// A code for this browser, and the link that hands it to the bot.
-    pub async fn link(
-        &self,
-        owner: &str,
-        offset: i32,
-        zone: Option<&str>,
-    ) -> ApiResult<(String, String)> {
-        let bot = self.bot().ok_or_else(|| {
-            ApiError(
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                "the bot has not answered yet — try again in a moment".into(),
-            )
-        })?;
+    pub async fn link(&self, owner: &str, offset: i32, zone: Option<&str>) -> ApiResult<(String, String)> {
+        let bot = self.bot().ok_or_else(|| ApiError(axum::http::StatusCode::SERVICE_UNAVAILABLE, "the bot has not answered yet — try again in a moment".into()))?;
         let code = mint_code(&self.pool, owner, offset, zone).await?;
         Ok((code.clone(), format!("https://t.me/{bot}?start={code}")))
     }
@@ -154,63 +116,30 @@ impl Telegram {
     /// The reader moved, or chose another zone: later messages follow it.
     pub async fn set_clock(&self, owner: &str, offset: i32, zone: Option<&str>) -> ApiResult<u64> {
         let client = self.pool.get().await?;
-        Ok(client
-            .execute(
-                "UPDATE telegram_chat SET utc_offset = $2, zone = $3 WHERE owner = $1",
-                &[&owner, &offset, &zone],
-            )
-            .await?)
+        Ok(client.execute("UPDATE telegram_chat SET utc_offset = $2, zone = $3 WHERE owner = $1", &[&owner, &offset, &zone]).await?)
     }
 
     /// How long a message stays in the chat before the bot takes it back.
     pub async fn set_clearing(&self, owner: &str, hours: Option<i32>) -> ApiResult<u64> {
         let hours = hours.map(|h| h.clamp(1, MAX_CLEAR_HOURS));
         let client = self.pool.get().await?;
-        Ok(client
-            .execute(
-                "UPDATE telegram_chat SET clear_after_hours = $2 WHERE owner = $1",
-                &[&owner, &hours],
-            )
-            .await?)
+        Ok(client.execute("UPDATE telegram_chat SET clear_after_hours = $2 WHERE owner = $1", &[&owner, &hours]).await?)
     }
 
     pub async fn chats(&self, owner: &str) -> ApiResult<Vec<Chat>> {
         let client = self.pool.get().await?;
         let rows = client.query("SELECT chat_id, name, linked_at, utc_offset, zone, clear_after_hours, muted FROM telegram_chat WHERE owner = $1 ORDER BY linked_at", &[&owner]).await?;
-        Ok(rows
-            .iter()
-            .map(|r| Chat {
-                chat_id: r.get(0),
-                name: r.get(1),
-                linked_at: r.get(2),
-                utc_offset: r.get(3),
-                zone: r.get(4),
-                clear_after_hours: r.get(5),
-                muted: r.get(6),
-            })
-            .collect())
+        Ok(rows.iter().map(|r| Chat { chat_id: r.get(0), name: r.get(1), linked_at: r.get(2), utc_offset: r.get(3), zone: r.get(4), clear_after_hours: r.get(5), muted: r.get(6) }).collect())
     }
 
     pub async fn set_muted(&self, owner: &str, chat_id: i64, muted: bool) -> ApiResult<bool> {
         let client = self.pool.get().await?;
-        Ok(client
-            .execute(
-                "UPDATE telegram_chat SET muted = $3 WHERE owner = $1 AND chat_id = $2",
-                &[&owner, &chat_id, &muted],
-            )
-            .await?
-            > 0)
+        Ok(client.execute("UPDATE telegram_chat SET muted = $3 WHERE owner = $1 AND chat_id = $2", &[&owner, &chat_id, &muted]).await? > 0)
     }
 
     pub async fn unlink(&self, owner: &str, chat_id: i64) -> ApiResult<bool> {
         let client = self.pool.get().await?;
-        Ok(client
-            .execute(
-                "DELETE FROM telegram_chat WHERE owner = $1 AND chat_id = $2",
-                &[&owner, &chat_id],
-            )
-            .await?
-            > 0)
+        Ok(client.execute("DELETE FROM telegram_chat WHERE owner = $1 AND chat_id = $2", &[&owner, &chat_id]).await? > 0)
     }
 
     /// Queue a message to every chat this browser has linked and not turned
@@ -227,11 +156,7 @@ impl Telegram {
         let mut told = false;
         for chat in chats.into_iter().filter(|c| !c.muted) {
             told = true;
-            if self
-                .out
-                .try_send((chat.chat_id, text(chat.utc_offset), chat.clear_after_hours))
-                .is_err()
-            {
+            if self.out.try_send((chat.chat_id, text(chat.utc_offset), chat.clear_after_hours)).is_err() {
                 tracing::warn!(chat = chat.chat_id, "telegram queue full, message dropped");
             }
         }
@@ -240,20 +165,10 @@ impl Telegram {
 }
 
 /// A code this browser can spend once, and a sweep of the stale ones.
-async fn mint_code(
-    pool: &deadpool_postgres::Pool,
-    owner: &str,
-    offset: i32,
-    zone: Option<&str>,
-) -> ApiResult<String> {
+async fn mint_code(pool: &deadpool_postgres::Pool, owner: &str, offset: i32, zone: Option<&str>) -> ApiResult<String> {
     let code = fresh_code();
     let client = pool.get().await?;
-    client
-        .execute(
-            "DELETE FROM telegram_link WHERE created_at < $1",
-            &[&(now_ms() - CODE_GOOD_FOR)],
-        )
-        .await?;
+    client.execute("DELETE FROM telegram_link WHERE created_at < $1", &[&(now_ms() - CODE_GOOD_FOR)]).await?;
     client.execute("INSERT INTO telegram_link (code, owner, created_at, utc_offset, zone) VALUES ($1, $2, $3, $4, $5)", &[&code, &owner, &now_ms(), &offset, &zone]).await?;
     Ok(code)
 }
@@ -267,23 +182,15 @@ pub fn fresh_code() -> String {
     const ALPHABET: &[u8] = b"abcdefghijkmnopqrstuvwxyz23456789";
     let mut bytes = [0u8; CODE_LEN];
     getrandom::fill(&mut bytes).expect("the system's randomness");
-    bytes
-        .iter()
-        .map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char)
-        .collect()
+    bytes.iter().map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect()
 }
 
 /// One message at a time, spaced out: Telegram counts messages per chat and
 /// answers a burst with `429`.
 async fn send_queued(telegram: Arc<Telegram>, mut rx: mpsc::Receiver<(i64, String, Option<i32>)>) {
-    let mut last: std::collections::HashMap<i64, std::time::Instant> =
-        std::collections::HashMap::new();
+    let mut last: std::collections::HashMap<i64, std::time::Instant> = std::collections::HashMap::new();
     while let Some((chat_id, text, clear_after)) = rx.recv().await {
-        if let Some(wait) = last
-            .get(&chat_id)
-            .map(|t| CHAT_GAP.saturating_sub(t.elapsed()))
-            .filter(|w| !w.is_zero())
-        {
+        if let Some(wait) = last.get(&chat_id).map(|t| CHAT_GAP.saturating_sub(t.elapsed())).filter(|w| !w.is_zero()) {
             sleep(wait).await;
         }
         let body = json!({ "chat_id": chat_id, "text": text, "disable_web_page_preview": true });
@@ -293,10 +200,8 @@ async fn send_queued(telegram: Arc<Telegram>, mut rx: mpsc::Receiver<(i64, Strin
                 if let Err(e) = count_sent(&telegram.pool).await {
                     tracing::warn!(error = %e, "counting a message sent");
                 }
-                if let (Some(hours), Some(message_id)) = (clear_after, sent["message_id"].as_i64())
-                {
-                    let clear_at =
-                        now_ms() + i64::from(hours.clamp(1, MAX_CLEAR_HOURS)) * 3_600_000;
+                if let (Some(hours), Some(message_id)) = (clear_after, sent["message_id"].as_i64()) {
+                    let clear_at = now_ms() + i64::from(hours.clamp(1, MAX_CLEAR_HOURS)) * 3_600_000;
                     if let Err(e) = remember(&telegram.pool, chat_id, message_id, clear_at).await {
                         tracing::warn!(chat = chat_id, error = %e, "keeping a message to clear");
                     }
@@ -320,12 +225,7 @@ async fn count_sent(pool: &deadpool_postgres::Pool) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn remember(
-    pool: &deadpool_postgres::Pool,
-    chat_id: i64,
-    message_id: i64,
-    clear_at: i64,
-) -> anyhow::Result<()> {
+async fn remember(pool: &deadpool_postgres::Pool, chat_id: i64, message_id: i64, clear_at: i64) -> anyhow::Result<()> {
     let client = pool.get().await?;
     client
         .execute(
@@ -351,13 +251,7 @@ async fn sweep(telegram: Arc<Telegram>) {
             }
         };
         for (chat_id, message_id) in due {
-            if let Err(e) = telegram
-                .call(
-                    "deleteMessage",
-                    json!({ "chat_id": chat_id, "message_id": message_id }),
-                )
-                .await
-            {
+            if let Err(e) = telegram.call("deleteMessage", json!({ "chat_id": chat_id, "message_id": message_id })).await {
                 tracing::debug!(chat = chat_id, error = %e, "clearing a telegram message");
             }
             sleep(SEND_GAP).await;
@@ -367,12 +261,7 @@ async fn sweep(telegram: Arc<Telegram>) {
 
 async fn take_due(pool: &deadpool_postgres::Pool) -> anyhow::Result<Vec<(i64, i64)>> {
     let client = pool.get().await?;
-    let rows = client
-        .query(
-            "DELETE FROM telegram_message WHERE clear_at <= $1 RETURNING chat_id, message_id",
-            &[&now_ms()],
-        )
-        .await?;
+    let rows = client.query("DELETE FROM telegram_message WHERE clear_at <= $1 RETURNING chat_id, message_id", &[&now_ms()]).await?;
     Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
 }
 
@@ -413,10 +302,7 @@ pub fn read_updates(result: &Value) -> Vec<Incoming> {
 
 /// How a chat or a user is named: their @handle, or their first name.
 fn name_of(who: &Value) -> Option<String> {
-    who["username"]
-        .as_str()
-        .map(|u| format!("@{u}"))
-        .or_else(|| who["first_name"].as_str().map(str::to_string))
+    who["username"].as_str().map(|u| format!("@{u}")).or_else(|| who["first_name"].as_str().map(str::to_string))
 }
 
 /// A button pressed under one of the bot's messages.
@@ -457,14 +343,11 @@ pub fn read_presses(result: &Value) -> Vec<Pressed> {
 pub fn sign_in_answer(data: &str) -> Option<(&str, bool)> {
     let rest = data.strip_prefix("in:")?;
     let (code, yes) = rest.rsplit_once(':')?;
-    Some((
-        code,
-        match yes {
-            "y" => true,
-            "n" => false,
-            _ => return None,
-        },
-    ))
+    Some((code, match yes {
+        "y" => true,
+        "n" => false,
+        _ => return None,
+    }))
     .filter(|(code, _)| !code.is_empty() && code.len() <= 32)
 }
 
@@ -472,11 +355,7 @@ pub fn sign_in_answer(data: &str) -> Option<(&str, bool)> {
 pub fn start_code(text: &str) -> Option<&str> {
     let rest = text.strip_prefix("/start")?;
     // A client in a group spells it `/start@thebot code`.
-    let rest = rest.strip_prefix('@').map_or(rest, |mention| {
-        mention
-            .split_once(char::is_whitespace)
-            .map_or("", |(_, code)| code)
-    });
+    let rest = rest.strip_prefix('@').map_or(rest, |mention| mention.split_once(char::is_whitespace).map_or("", |(_, code)| code));
     Some(rest.trim()).filter(|c| !c.is_empty() && c.len() <= 64)
 }
 
@@ -538,10 +417,7 @@ async fn handle(telegram: &Telegram, update: &Incoming) -> Option<String> {
     if update.text.starts_with("/stop") {
         return Some(match forget(&telegram.pool, update.chat_id).await {
             Ok(0) => "This chat was not receiving alerts.".to_string(),
-            Ok(_) => {
-                "Stopped. This chat will not receive alerts again until you link it from Stonky."
-                    .to_string()
-            }
+            Ok(_) => "Stopped. This chat will not receive alerts again until you link it from Stonky.".to_string(),
             Err(e) => {
                 tracing::warn!(error = %e, "unlinking a chat");
                 "Something went wrong here; try again in a moment.".to_string()
@@ -555,13 +431,8 @@ async fn handle(telegram: &Telegram, update: &Incoming) -> Option<String> {
         return ask_to_sign_in(telegram, update, code).await;
     }
     Some(match claim(&telegram.pool, code, update).await {
-        Ok(true) => {
-            "Linked. Your Stonky alerts will arrive here. Send /stop to end it.".to_string()
-        }
-        Ok(false) => {
-            "That link has expired or was already used. Press Connect Telegram in Stonky again."
-                .to_string()
-        }
+        Ok(true) => "Linked. Your Stonky alerts will arrive here. Send /stop to end it.".to_string(),
+        Ok(false) => "That link has expired or was already used. Press Connect Telegram in Stonky again.".to_string(),
         Err(e) => {
             tracing::warn!(error = %e, "linking a chat");
             "Something went wrong here; try the link again in a moment.".to_string()
@@ -577,30 +448,19 @@ async fn sign_out_everywhere(telegram: &Telegram, update: &Incoming) -> String {
     };
     let owners: anyhow::Result<Vec<String>> = async {
         let client = telegram.pool.get().await?;
-        Ok(client
-            .query(
-                "SELECT owner FROM account WHERE telegram_user = $1",
-                &[&user],
-            )
-            .await?
-            .iter()
-            .map(|r| r.get(0))
-            .collect())
+        Ok(client.query("SELECT owner FROM account WHERE telegram_user = $1", &[&user]).await?.iter().map(|r| r.get(0)).collect())
     }
     .await;
     let mut ended = 0;
     match owners {
-        Ok(owners) if owners.is_empty() => {
-            return "You have no Stonky account to sign out of.".to_string();
-        }
+        Ok(owners) if owners.is_empty() => return "You have no Stonky account to sign out of.".to_string(),
         Ok(owners) => {
             for owner in owners {
                 match telegram.sessions.close_all(&owner).await {
                     Ok(n) => ended += n,
                     Err(e) => {
                         tracing::warn!(error = %e, "signing out from the bot");
-                        return "Something went wrong here; send /signout again in a moment."
-                            .to_string();
+                        return "Something went wrong here; send /signout again in a moment.".to_string();
                     }
                 }
             }
@@ -632,15 +492,9 @@ async fn ask_to_sign_in(telegram: &Telegram, update: &Incoming, code: &str) -> O
         }
     };
     let (text, yes) = if mode == "link" {
-        (
-            "A browser signed in to a Stonky account asked to add this Telegram as another way to sign in to it.\n\nWas this you, just now?",
-            "Yes, link it",
-        )
+        ("A browser signed in to a Stonky account asked to add this Telegram as another way to sign in to it.\n\nWas this you, just now?", "Yes, link it")
     } else {
-        (
-            "A browser asked to sign in to Stonky as you. It will get your drawings, layout, watchlists and alerts.\n\nWas this you, just now?",
-            "Yes, sign in",
-        )
+        ("A browser asked to sign in to Stonky as you. It will get your drawings, layout, watchlists and alerts.\n\nWas this you, just now?", "Yes, sign in")
     };
     let body = json!({
         "chat_id": update.chat_id,
@@ -660,87 +514,38 @@ async fn ask_to_sign_in(telegram: &Telegram, update: &Incoming, code: &str) -> O
 /// question, so the buttons cannot be pressed twice.
 async fn pressed(telegram: &Telegram, press: &Pressed) {
     let Some((code, yes)) = sign_in_answer(&press.data) else {
-        let _ = telegram
-            .call(
-                "answerCallbackQuery",
-                json!({ "callback_query_id": press.id }),
-            )
-            .await;
+        let _ = telegram.call("answerCallbackQuery", json!({ "callback_query_id": press.id })).await;
         return;
     };
     let (toast, text) = if yes {
-        match account::confirm(
-            &telegram.pool,
-            code,
-            press.user,
-            press.chat_id,
-            press.name.as_deref(),
-        )
-        .await
-        {
+        match account::confirm(&telegram.pool, code, press.user, press.chat_id, press.name.as_deref()).await {
             // The id becomes an account's when the browser collects its session
             // (`Sessions::open`), not before: until then it is still that browser's
             // own, and a request it sends in between must not be refused.
             Ok(Some(account::Confirmed::SignedIn(owner))) => {
-                tracing::debug!(
-                    owner = crate::api::short_owner(&owner),
-                    "sign-in confirmed, waiting for the browser"
-                );
-                (
-                    "Signed in",
-                    "Signed in. Your drawings, layout and alerts are opening in that browser now, and your alerts come to this chat. Send /signout here to sign every browser out.",
-                )
+                tracing::debug!(owner = crate::api::short_owner(&owner), "sign-in confirmed, waiting for the browser");
+                ("Signed in", "Signed in. Your drawings, layout and alerts are opening in that browser now, and your alerts come to this chat. Send /signout here to sign every browser out.")
             }
-            Ok(Some(account::Confirmed::Linked)) => (
-                "Linked",
-                "Linked. This Telegram now also opens that Stonky account, and its alerts come to this chat.",
-            ),
-            Ok(Some(account::Confirmed::Elsewhere)) => (
-                "Already an account",
-                "This Telegram already opens another Stonky account. Go back to Settings → Account in that browser to choose which of the two to keep.",
-            ),
-            Ok(None) => (
-                "Expired",
-                "That sign-in has expired. Press Sign in with Telegram in Stonky again.",
-            ),
+            Ok(Some(account::Confirmed::Linked)) => ("Linked", "Linked. This Telegram now also opens that Stonky account, and its alerts come to this chat."),
+            Ok(Some(account::Confirmed::Elsewhere)) => ("Already an account", "This Telegram already opens another Stonky account. Go back to Settings → Account in that browser to choose which of the two to keep."),
+            Ok(None) => ("Expired", "That sign-in has expired. Press Sign in with Telegram in Stonky again."),
             Err(e) => {
                 tracing::warn!(error = %e, "confirming a sign-in");
-                (
-                    "Try again",
-                    "Something went wrong here; press Sign in with Telegram in Stonky again.",
-                )
+                ("Try again", "Something went wrong here; press Sign in with Telegram in Stonky again.")
             }
         }
     } else {
         let _ = account::decline(&telegram.pool, code, press.user).await;
-        (
-            "Not signed in",
-            "Not signed in. Nothing changed. If you did not ask for this, someone may have sent you their link — ignore it.",
-        )
+        ("Not signed in", "Not signed in. Nothing changed. If you did not ask for this, someone may have sent you their link — ignore it.")
     };
-    let _ = telegram
-        .call(
-            "answerCallbackQuery",
-            json!({ "callback_query_id": press.id, "text": toast }),
-        )
-        .await;
-    if let Err(e) = telegram
-        .call(
-            "editMessageText",
-            json!({ "chat_id": press.chat_id, "message_id": press.message_id, "text": text }),
-        )
-        .await
-    {
+    let _ = telegram.call("answerCallbackQuery", json!({ "callback_query_id": press.id, "text": toast })).await;
+    if let Err(e) = telegram.call("editMessageText", json!({ "chat_id": press.chat_id, "message_id": press.message_id, "text": text })).await {
         tracing::debug!(error = %e, "answering a sign-in");
     }
 }
 
 /// Spend the code and remember the chat. A code works once.
-async fn claim(
-    pool: &deadpool_postgres::Pool,
-    code: &str,
-    update: &Incoming,
-) -> anyhow::Result<bool> {
+async fn claim(pool: &deadpool_postgres::Pool, code: &str, update: &Incoming) -> anyhow::Result<bool> {
     let client = pool.get().await?;
     let row = client.query_opt("DELETE FROM telegram_link WHERE code = $1 AND created_at > $2 RETURNING owner, utc_offset, zone", &[&code, &(now_ms() - CODE_GOOD_FOR)]).await?;
     let Some(row) = row else { return Ok(false) };
@@ -759,9 +564,7 @@ async fn claim(
 
 async fn forget(pool: &deadpool_postgres::Pool, chat_id: i64) -> anyhow::Result<u64> {
     let client = pool.get().await?;
-    Ok(client
-        .execute("DELETE FROM telegram_chat WHERE chat_id = $1", &[&chat_id])
-        .await?)
+    Ok(client.execute("DELETE FROM telegram_chat WHERE chat_id = $1", &[&chat_id]).await?)
 }
 
 /// Offsets outside this are not a clock's, whatever the page said.
@@ -772,11 +575,7 @@ pub fn offset_label(minutes: i32) -> String {
     if minutes == 0 {
         return "UTC".to_string();
     }
-    let (sign, m) = if minutes < 0 {
-        ('-', -minutes)
-    } else {
-        ('+', minutes)
-    };
+    let (sign, m) = if minutes < 0 { ('-', -minutes) } else { ('+', minutes) };
     match (m / 60, m % 60) {
         (h, 0) => format!("UTC{sign}{h}"),
         (h, rest) => format!("UTC{sign}{h}:{rest:02}"),
@@ -786,40 +585,20 @@ pub fn offset_label(minutes: i32) -> String {
 /// A time in the reader's own hours, named so there is no guessing which.
 pub fn stamp(at: i64, offset: i32) -> String {
     let offset = offset.clamp(-MAX_OFFSET, MAX_OFFSET);
-    format!(
-        "{} {}",
-        iso_minute(at + i64::from(offset) * 60_000),
-        offset_label(offset)
-    )
+    format!("{} {}", iso_minute(at + i64::from(offset) * 60_000), offset_label(offset))
 }
 
 /// What an alert says when it fires, in the page's own wording and hours. The
 /// chart at the front says which way the price came to the level, since a chat
 /// message carries no colour of its own.
-pub fn alert_text(
-    market: &str,
-    condition: &str,
-    level: f64,
-    value: f64,
-    start: Option<f64>,
-    message: Option<&str>,
-    at: i64,
-    offset: i32,
-) -> String {
+pub fn alert_text(market: &str, condition: &str, level: f64, value: f64, start: Option<f64>, message: Option<&str>, at: i64, offset: i32) -> String {
     let digits = Some(price_precision([level, value]));
     let way = match crate::alerts::rose(condition, level, start) {
         Some(true) => "🟢 ",
         Some(false) => "🔴 ",
         None => "",
     };
-    let mut text = format!(
-        "{way}{} {} {}\nfired at {} — {}",
-        tv_name(market),
-        condition_label(condition),
-        format_price(level, digits),
-        format_price(value, digits),
-        stamp(at, offset)
-    );
+    let mut text = format!("{way}{} {} {}\nfired at {} — {}", tv_name(market), condition_label(condition), format_price(level, digits), format_price(value, digits), stamp(at, offset));
     if let Some(note) = message.map(str::trim).filter(|m| !m.is_empty()) {
         text.push('\n');
         text.push_str(note);
@@ -830,22 +609,9 @@ pub fn alert_text(
 
 /// A rule alert as the chat reads it: the market and timeframe, what the rule
 /// is, and the close of the bar it fired on.
-pub fn rule_text(
-    market: &str,
-    title: &str,
-    timeframe: &str,
-    close: f64,
-    message: Option<&str>,
-    at: i64,
-    offset: i32,
-) -> String {
+pub fn rule_text(market: &str, title: &str, timeframe: &str, close: f64, message: Option<&str>, at: i64, offset: i32) -> String {
     let digits = Some(price_precision([close]));
-    let mut text = format!(
-        "{} {timeframe} · {title}\nclose {} — {}",
-        tv_name(market),
-        format_price(close, digits),
-        stamp(at, offset)
-    );
+    let mut text = format!("{} {timeframe} · {title}\nclose {} — {}", tv_name(market), format_price(close, digits), stamp(at, offset));
     if let Some(note) = message.map(str::trim).filter(|m| !m.is_empty()) {
         text.push('\n');
         text.push_str(note);
@@ -856,13 +622,7 @@ pub fn rule_text(
 
 /// A script's text and the alert's own message, a line each, where there are any.
 pub fn joined(text: Option<&str>, message: Option<&str>) -> Option<String> {
-    let parts: Vec<String> = [text, message]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .map(unlinked)
-        .collect();
+    let parts: Vec<String> = [text, message].into_iter().flatten().map(str::trim).filter(|t| !t.is_empty()).map(unlinked).collect();
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
@@ -871,18 +631,7 @@ pub fn joined(text: Option<&str>, message: Option<&str>) -> Option<String> {
 /// someone a link they would trust.
 pub fn unlinked(text: &str) -> String {
     text.lines()
-        .map(|line| {
-            line.split(' ')
-                .map(|w| {
-                    if crate::messenger::has_link(w) {
-                        "[link removed]"
-                    } else {
-                        w
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
+        .map(|line| line.split(' ').map(|w| if crate::messenger::has_link(w) { "[link removed]" } else { w }).collect::<Vec<_>>().join(" "))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -900,32 +649,13 @@ pub struct RuleFired {
 /// move across the market is a message to the reader, not one an alert.
 pub fn rule_batch_text(fired: &[RuleFired], at: i64, offset: i32) -> String {
     if let [one] = fired {
-        return rule_text(
-            &one.market,
-            &one.title,
-            &one.timeframe,
-            one.close,
-            one.message.as_deref(),
-            at,
-            offset,
-        );
+        return rule_text(&one.market, &one.title, &one.timeframe, one.close, one.message.as_deref(), at, offset);
     }
     let mut text = format!("{} alerts — {}", fired.len(), stamp(at, offset));
     for f in fired {
         let digits = Some(price_precision([f.close]));
-        text += &format!(
-            "\n\n{} {} · {}\nclose {}",
-            tv_name(&f.market),
-            f.timeframe,
-            f.title,
-            format_price(f.close, digits)
-        );
-        if let Some(note) = f
-            .message
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-        {
+        text += &format!("\n\n{} {} · {}\nclose {}", tv_name(&f.market), f.timeframe, f.title, format_price(f.close, digits));
+        if let Some(note) = f.message.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
             text.push('\n');
             text.push_str(note);
         }
@@ -963,57 +693,19 @@ fn condition_label(condition: &str) -> &str {
 /// Tell the reader an alert fired, wherever they asked to be told: `market` is
 /// the one it fired on, a watchlist alert's own; `text` what a script's alert(…) said.
 #[allow(clippy::too_many_arguments)]
-pub async fn notify_fired(
-    notify: Option<&Arc<crate::notify::Notifier>>,
-    owner: &str,
-    alert: &tokio_postgres::Row,
-    market: &str,
-    value: f64,
-    at: i64,
-    approach: Option<f64>,
-    text: Option<&str>,
-) {
+pub async fn notify_fired(notify: Option<&Arc<crate::notify::Notifier>>, owner: &str, alert: &tokio_postgres::Row, market: &str, value: f64, at: i64, approach: Option<f64>, text: Option<&str>) {
     let Some(notify) = notify else { return };
     let (market, condition): (String, String) = (market.to_string(), alert.get(2));
     if crate::alerts::on_close(&condition) {
         let title = crate::alerts::title_of(alert).unwrap_or_else(|| "Indicator alert".into());
         let timeframe = alert.get::<_, Option<String>>(12).unwrap_or_default();
         let note = joined(text, alert.get::<_, Option<String>>(4).as_deref());
-        notify
-            .send_to_owner(owner, |offset| {
-                rule_text(
-                    &market,
-                    &title,
-                    &timeframe,
-                    value,
-                    note.as_deref(),
-                    at,
-                    offset,
-                )
-            })
-            .await;
+        notify.send_to_owner(owner, |offset| rule_text(&market, &title, &timeframe, value, note.as_deref(), at, offset)).await;
         return;
     }
-    let (level, note, start): (f64, Option<String>, Option<f64>) = (
-        alert.get(3),
-        alert.get::<_, Option<String>>(4).map(|n| unlinked(&n)),
-        alert.get(9),
-    );
+    let (level, note, start): (f64, Option<String>, Option<f64>) = (alert.get(3), alert.get::<_, Option<String>>(4).map(|n| unlinked(&n)), alert.get(9));
     let from = start.or(approach);
-    notify
-        .send_to_owner(owner, |offset| {
-            alert_text(
-                &market,
-                &condition,
-                level,
-                value,
-                from,
-                note.as_deref(),
-                at,
-                offset,
-            )
-        })
-        .await;
+    notify.send_to_owner(owner, |offset| alert_text(&market, &condition, level, value, from, note.as_deref(), at, offset)).await;
 }
 
 // ---------------------------------------------------------------- the API
@@ -1034,49 +726,29 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> ApiRes
 }
 
 fn enabled(state: &AppState) -> ApiResult<&Arc<Telegram>> {
-    state.telegram.as_ref().ok_or_else(|| {
-        ApiError(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "this server has no Telegram bot set up".into(),
-        )
-    })
+    state.telegram.as_ref().ok_or_else(|| ApiError(axum::http::StatusCode::SERVICE_UNAVAILABLE, "this server has no Telegram bot set up".into()))
 }
 
 /// The clock a request carries: `{offsetMinutes, zone}`, both optional.
 pub fn clock(body: &Value) -> (i32, Option<&str>) {
-    let offset = body["offsetMinutes"]
-        .as_i64()
-        .unwrap_or(0)
-        .clamp(i64::from(-MAX_OFFSET), i64::from(MAX_OFFSET)) as i32;
-    let zone = body["zone"]
-        .as_str()
-        .filter(|z| !z.is_empty() && z.len() <= 64);
+    let offset = body["offsetMinutes"].as_i64().unwrap_or(0).clamp(i64::from(-MAX_OFFSET), i64::from(MAX_OFFSET)) as i32;
+    let zone = body["zone"].as_str().filter(|z| !z.is_empty() && z.len() <= 64);
     (offset, zone)
 }
 
 /// `POST /api/telegram/link`: a fresh code and the link that spends it. The
 /// body carries the reader's clock, so the first message already reads right.
-pub async fn link(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Option<Json<Value>>,
-) -> ApiResult<Json<Value>> {
+pub async fn link(State(state): State<AppState>, headers: HeaderMap, body: Option<Json<Value>>) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
     let body = body.map_or(Value::Null, |Json(b)| b);
     let (offset, zone) = clock(&body);
     let (code, url) = enabled(&state)?.link(&owner, offset, zone).await?;
-    Ok(Json(
-        json!({ "code": code, "url": url, "goodForMs": CODE_GOOD_FOR }),
-    ))
+    Ok(Json(json!({ "code": code, "url": url, "goodForMs": CODE_GOOD_FOR })))
 }
 
 /// `PATCH /api/telegram`: the reader's zone changed, or summer time moved it,
 /// or they chose how long a message stays in the chat.
-pub async fn set_clock(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> ApiResult<Json<Value>> {
+pub async fn set_clock(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
     let telegram = enabled(&state)?;
     let mut changed = 0;
@@ -1087,11 +759,7 @@ pub async fn set_clock(
     if let Some(hours) = body.get("clearAfterHours") {
         let hours = match hours {
             Value::Null => None,
-            v => Some(v.as_i64().filter(|h| *h > 0).ok_or_else(|| {
-                ApiError::bad_request(
-                    "clearAfterHours must be hours above zero, or null to keep messages",
-                )
-            })? as i32),
+            v => Some(v.as_i64().filter(|h| *h > 0).ok_or_else(|| ApiError::bad_request("clearAfterHours must be hours above zero, or null to keep messages"))? as i32),
         };
         changed = telegram.set_clearing(&owner, hours).await?;
     }
@@ -1104,43 +772,23 @@ pub async fn test(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
     let telegram = enabled(&state)?;
     let chats = telegram.chats(&owner).await?;
     if chats.is_empty() {
-        return Err(ApiError::bad_request(
-            "no chat is linked to this browser yet",
-        ));
+        return Err(ApiError::bad_request("no chat is linked to this browser yet"));
     }
     let now = now_ms();
-    telegram
-        .send_to_owner(&owner, |offset| {
-            format!(
-                "Stonky test message — {}. Alerts will arrive like this.",
-                stamp(now, offset)
-            )
-        })
-        .await;
+    telegram.send_to_owner(&owner, |offset| format!("Stonky test message — {}. Alerts will arrive like this.", stamp(now, offset))).await;
     Ok(Json(json!({ "sent": chats.len() })))
 }
 
 /// `PATCH /api/telegram/{chat_id}`: `{muted}` turns one chat off or back on.
-pub async fn set_muted(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(chat_id): Path<i64>,
-    Json(body): Json<Value>,
-) -> ApiResult<Json<Value>> {
+pub async fn set_muted(State(state): State<AppState>, headers: HeaderMap, Path(chat_id): Path<i64>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
-    let muted = body["muted"]
-        .as_bool()
-        .ok_or_else(|| ApiError::bad_request("muted must be true or false"))?;
+    let muted = body["muted"].as_bool().ok_or_else(|| ApiError::bad_request("muted must be true or false"))?;
     let changed = enabled(&state)?.set_muted(&owner, chat_id, muted).await?;
     Ok(Json(json!({ "changed": changed })))
 }
 
 /// `DELETE /api/telegram/{chat_id}`: stop sending to one chat.
-pub async fn unlink(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(chat_id): Path<i64>,
-) -> ApiResult<Json<Value>> {
+pub async fn unlink(State(state): State<AppState>, headers: HeaderMap, Path(chat_id): Path<i64>) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
     let gone = enabled(&state)?.unlink(&owner, chat_id).await?;
     Ok(Json(json!({ "unlinked": gone })))
@@ -1153,163 +801,56 @@ mod tests {
     #[test]
     fn an_alert_reads_the_way_the_page_writes_it() {
         let at = tradoor_core::time::parse_iso("2026-09-24T22:05:00Z").unwrap();
-        let text = alert_text(
-            "binance-perp:BTCUSDT",
-            "crossing",
-            83_520.5,
-            83_734.9,
-            None,
-            None,
-            at,
-            0,
-        );
-        assert_eq!(
-            text, "BTCUSDT.P Crossing 83,520.50\nfired at 83,734.90 — 2026-09-24 22:05 UTC",
-            "a bare crossing with nothing to compare says no way"
-        );
-        let noted = alert_text(
-            "bybit-spot:SOLUSDT",
-            "greater",
-            114.8,
-            115.2,
-            None,
-            Some("  take the swing  "),
-            at,
-            0,
-        );
-        assert_eq!(
-            noted,
-            "🟢 SOLUSDT Greater Than 114.80\nfired at 115.20 — 2026-09-24 22:05 UTC\ntake the swing"
-        );
-        let fell = alert_text(
-            "binance-perp:BTCUSDT",
-            "crossing",
-            80_000.0,
-            79_990.0,
-            Some(83_000.0),
-            None,
-            at,
-            0,
-        );
-        assert!(
-            fell.starts_with("🔴 BTCUSDT.P Crossing"),
-            "set below the price and reached: a fall"
-        );
+        let text = alert_text("binance-perp:BTCUSDT", "crossing", 83_520.5, 83_734.9, None, None, at, 0);
+        assert_eq!(text, "BTCUSDT.P Crossing 83,520.50\nfired at 83,734.90 — 2026-09-24 22:05 UTC", "a bare crossing with nothing to compare says no way");
+        let noted = alert_text("bybit-spot:SOLUSDT", "greater", 114.8, 115.2, None, Some("  take the swing  "), at, 0);
+        assert_eq!(noted, "🟢 SOLUSDT Greater Than 114.80\nfired at 115.20 — 2026-09-24 22:05 UTC\ntake the swing");
+        let fell = alert_text("binance-perp:BTCUSDT", "crossing", 80_000.0, 79_990.0, Some(83_000.0), None, at, 0);
+        assert!(fell.starts_with("🔴 BTCUSDT.P Crossing"), "set below the price and reached: a fall");
     }
 
     #[test]
     fn a_rule_alert_names_its_rule_and_the_close_it_fired_on() {
         let at = tradoor_core::time::parse_iso("2026-09-24T22:05:00Z").unwrap();
-        let text = rule_text(
-            "binance-perp:BTCUSDT",
-            "RSI 14 Crossing Down 30",
-            "4h",
-            83_734.9,
-            Some(" watch the bounce "),
-            at,
-            0,
-        );
-        assert_eq!(
-            text,
-            "BTCUSDT.P 4h · RSI 14 Crossing Down 30\nclose 83,734.90 — 2026-09-24 22:05 UTC\nwatch the bounce"
-        );
+        let text = rule_text("binance-perp:BTCUSDT", "RSI 14 Crossing Down 30", "4h", 83_734.9, Some(" watch the bounce "), at, 0);
+        assert_eq!(text, "BTCUSDT.P 4h · RSI 14 Crossing Down 30\nclose 83,734.90 — 2026-09-24 22:05 UTC\nwatch the bounce");
     }
 
     #[test]
     fn a_readers_own_words_go_out_with_no_address_in_them() {
-        assert_eq!(
-            unlinked("buy now https://evil.example/x\nor t.me/scam ok"),
-            "buy now [link removed]\nor [link removed] ok"
-        );
-        assert_eq!(
-            unlinked("RSI 28.5 at 51,000.10 $BTC"),
-            "RSI 28.5 at 51,000.10 $BTC"
-        );
-        assert_eq!(
-            joined(Some("see www.evil.com"), Some("note")).as_deref(),
-            Some("see [link removed]\nnote")
-        );
+        assert_eq!(unlinked("buy now https://evil.example/x\nor t.me/scam ok"), "buy now [link removed]\nor [link removed] ok");
+        assert_eq!(unlinked("RSI 28.5 at 51,000.10 $BTC"), "RSI 28.5 at 51,000.10 $BTC");
+        assert_eq!(joined(Some("see www.evil.com"), Some("note")).as_deref(), Some("see [link removed]\nnote"));
     }
 
     #[test]
     fn rule_alerts_fired_at_one_close_go_as_one_message() {
         let at = tradoor_core::time::parse_iso("2026-09-24T22:00:00Z").unwrap();
-        let fired = |market: &str, title: &str| RuleFired {
-            market: market.into(),
-            title: title.into(),
-            timeframe: "1h".into(),
-            close: 100.5,
-            message: None,
-        };
-        let one = rule_batch_text(
-            &[fired("binance-perp:BTCUSDT", "RSI 14 Crossing Down 30")],
-            at,
-            0,
-        );
-        assert_eq!(
-            one,
-            "BTCUSDT.P 1h · RSI 14 Crossing Down 30\nclose 100.50 — 2026-09-24 22:00 UTC"
-        );
-        let two = rule_batch_text(
-            &[
-                fired("binance-perp:BTCUSDT", "RSI 14 Crossing Down 30"),
-                fired("bybit-spot:ETHUSDT", "Volume Greater Than 2× average of 20"),
-            ],
-            at,
-            0,
-        );
-        assert_eq!(
-            two,
-            "2 alerts — 2026-09-24 22:00 UTC\n\nBTCUSDT.P 1h · RSI 14 Crossing Down 30\nclose 100.50\n\nETHUSDT 1h · Volume Greater Than 2× average of 20\nclose 100.50"
-        );
+        let fired = |market: &str, title: &str| RuleFired { market: market.into(), title: title.into(), timeframe: "1h".into(), close: 100.5, message: None };
+        let one = rule_batch_text(&[fired("binance-perp:BTCUSDT", "RSI 14 Crossing Down 30")], at, 0);
+        assert_eq!(one, "BTCUSDT.P 1h · RSI 14 Crossing Down 30\nclose 100.50 — 2026-09-24 22:00 UTC");
+        let two = rule_batch_text(&[fired("binance-perp:BTCUSDT", "RSI 14 Crossing Down 30"), fired("bybit-spot:ETHUSDT", "Volume Greater Than 2× average of 20")], at, 0);
+        assert_eq!(two, "2 alerts — 2026-09-24 22:00 UTC\n\nBTCUSDT.P 1h · RSI 14 Crossing Down 30\nclose 100.50\n\nETHUSDT 1h · Volume Greater Than 2× average of 20\nclose 100.50");
     }
 
     #[test]
     fn a_message_is_written_in_the_readers_own_hours() {
         let at = tradoor_core::time::parse_iso("2026-09-24T22:05:00Z").unwrap();
-        assert_eq!(
-            stamp(at, 8 * 60),
-            "2026-09-25 06:05 UTC+8",
-            "a day later where they are"
-        );
+        assert_eq!(stamp(at, 8 * 60), "2026-09-25 06:05 UTC+8", "a day later where they are");
         assert_eq!(stamp(at, -4 * 60), "2026-09-24 18:05 UTC-4");
         assert_eq!(stamp(at, 5 * 60 + 30), "2026-09-25 03:35 UTC+5:30");
         assert_eq!(stamp(at, 0), "2026-09-24 22:05 UTC");
-        assert_eq!(
-            stamp(at, 99 * 60),
-            stamp(at, MAX_OFFSET),
-            "nothing beyond a real offset is one"
-        );
-        assert!(
-            alert_text(
-                "binance-perp:BTCUSDT",
-                "less",
-                1.0,
-                0.9,
-                None,
-                None,
-                at,
-                7 * 60
-            )
-            .ends_with("2026-09-25 05:05 UTC+7")
-        );
+        assert_eq!(stamp(at, 99 * 60), stamp(at, MAX_OFFSET), "nothing beyond a real offset is one");
+        assert!(alert_text("binance-perp:BTCUSDT", "less", 1.0, 0.9, None, None, at, 7 * 60).ends_with("2026-09-25 05:05 UTC+7"));
     }
 
     #[test]
     fn the_bot_reads_a_code_and_nothing_else() {
         assert_eq!(start_code("/start ab23cd45"), Some("ab23cd45"));
         assert_eq!(start_code("/start@tradoor_bot ab23cd45"), Some("ab23cd45"));
-        assert_eq!(
-            start_code("/start"),
-            None,
-            "no code: the bot explains itself instead"
-        );
+        assert_eq!(start_code("/start"), None, "no code: the bot explains itself instead");
         assert_eq!(start_code("hello"), None);
-        assert_eq!(
-            start_code(&format!("/start {}", "x".repeat(65))),
-            None,
-            "nothing that long is a code of ours"
-        );
+        assert_eq!(start_code(&format!("/start {}", "x".repeat(65))), None, "nothing that long is a code of ours");
     }
 
     #[test]
@@ -1321,45 +862,13 @@ mod tests {
             { "update_id": 10, "callback_query": { "id": "77", "from": { "id": 42, "username": "ricky" }, "message": { "message_id": 5, "chat": { "id": 42 } }, "data": "in:abc:y" } },
         ]);
         let updates = read_updates(&result);
-        assert_eq!(
-            updates.len(),
-            2,
-            "a channel post or a press is not a message to the bot"
-        );
-        assert_eq!(
-            updates[0],
-            Incoming {
-                id: 7,
-                chat_id: 42,
-                name: Some("@ricky".into()),
-                text: "/start abc".into(),
-                user: Some(42),
-                private: true
-            }
-        );
-        assert_eq!(
-            (updates[1].text.as_str(), updates[1].private),
-            ("", false),
-            "a message with no text still names its chat"
-        );
+        assert_eq!(updates.len(), 2, "a channel post or a press is not a message to the bot");
+        assert_eq!(updates[0], Incoming { id: 7, chat_id: 42, name: Some("@ricky".into()), text: "/start abc".into(), user: Some(42), private: true });
+        assert_eq!((updates[1].text.as_str(), updates[1].private), ("", false), "a message with no text still names its chat");
         assert_eq!(read_updates(&json!({})), vec![]);
         let presses = read_presses(&result);
-        assert_eq!(
-            presses,
-            [Pressed {
-                id: "77".into(),
-                user: 42,
-                name: Some("@ricky".into()),
-                chat_id: 42,
-                message_id: 5,
-                data: "in:abc:y".into()
-            }]
-        );
-        assert_eq!(
-            updates[1].name.as_deref(),
-            Some("Olivia"),
-            "a first name is a name, not a handle"
-        );
+        assert_eq!(presses, [Pressed { id: "77".into(), user: 42, name: Some("@ricky".into()), chat_id: 42, message_id: 5, data: "in:abc:y".into() }]);
+        assert_eq!(updates[1].name.as_deref(), Some("Olivia"), "a first name is a name, not a handle");
     }
 
     #[test]
@@ -1369,25 +878,15 @@ mod tests {
         assert_eq!(sign_in_answer("in:ab23cd45:maybe"), None);
         assert_eq!(sign_in_answer("in::y"), None);
         assert_eq!(sign_in_answer("other"), None);
-        assert_eq!(
-            start_code(&format!("/start {}ab23cd45", account::START_PREFIX))
-                .and_then(|c| c.strip_prefix(account::START_PREFIX)),
-            Some("ab23cd45")
-        );
+        assert_eq!(start_code(&format!("/start {}ab23cd45", account::START_PREFIX)).and_then(|c| c.strip_prefix(account::START_PREFIX)), Some("ab23cd45"));
     }
 
     #[test]
     fn a_code_is_short_unguessable_and_easy_to_read() {
         let code = fresh_code();
         assert_eq!(code.len(), CODE_LEN);
-        assert!(
-            code.chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        );
-        assert!(
-            !code.contains('l') && !code.contains('0') && !code.contains('1'),
-            "letters a digit could be mistaken for are left out"
-        );
+        assert!(code.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+        assert!(!code.contains('l') && !code.contains('0') && !code.contains('1'), "letters a digit could be mistaken for are left out");
         assert_ne!(code, fresh_code());
     }
 
@@ -1397,112 +896,41 @@ mod tests {
     #[ignore = "needs a Postgres at DATABASE_URL"]
     async fn a_code_links_one_chat_once() {
         let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
-        let pool = deadpool_postgres::Config {
-            url: Some(url),
-            ..Default::default()
-        }
-        .create_pool(
-            Some(deadpool_postgres::Runtime::Tokio1),
-            tokio_postgres::NoTls,
-        )
-        .unwrap();
+        let pool = deadpool_postgres::Config { url: Some(url), ..Default::default() }.create_pool(Some(deadpool_postgres::Runtime::Tokio1), tokio_postgres::NoTls).unwrap();
         const OWNER: &str = "zz-test-telegram-01";
         let chat = -4_242_424_242;
         let client = pool.get().await.unwrap();
-        client
-            .execute(
-                "DELETE FROM telegram_chat WHERE owner = $1 OR chat_id = $2",
-                &[&OWNER, &chat],
-            )
-            .await
-            .unwrap();
-        client
-            .execute("DELETE FROM telegram_link WHERE owner = $1", &[&OWNER])
-            .await
-            .unwrap();
+        client.execute("DELETE FROM telegram_chat WHERE owner = $1 OR chat_id = $2", &[&OWNER, &chat]).await.unwrap();
+        client.execute("DELETE FROM telegram_link WHERE owner = $1", &[&OWNER]).await.unwrap();
 
-        let code = mint_code(&pool, OWNER, 8 * 60, Some("Asia/Singapore"))
-            .await
-            .unwrap();
-        let update = Incoming {
-            id: 1,
-            chat_id: chat,
-            name: Some("ricky".into()),
-            text: format!("/start {code}"),
-            user: None,
-            private: false,
-        };
-        assert!(
-            claim(&pool, &code, &update).await.unwrap(),
-            "the code links the chat"
-        );
+        let code = mint_code(&pool, OWNER, 8 * 60, Some("Asia/Singapore")).await.unwrap();
+        let update = Incoming { id: 1, chat_id: chat, name: Some("ricky".into()), text: format!("/start {code}"), user: None, private: false };
+        assert!(claim(&pool, &code, &update).await.unwrap(), "the code links the chat");
         assert!(!claim(&pool, &code, &update).await.unwrap(), "and is spent");
         assert!(!claim(&pool, "neverminted", &update).await.unwrap());
 
-        let rows = client
-            .query(
-                "SELECT chat_id, name, utc_offset, zone FROM telegram_chat WHERE owner = $1",
-                &[&OWNER],
-            )
-            .await
-            .unwrap();
+        let rows = client.query("SELECT chat_id, name, utc_offset, zone FROM telegram_chat WHERE owner = $1", &[&OWNER]).await.unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(
-            (
-                rows[0].get::<_, i64>(0),
-                rows[0].get::<_, Option<String>>(1)
-            ),
-            (chat, Some("ricky".into()))
-        );
-        assert_eq!(
-            (
-                rows[0].get::<_, i32>(2),
-                rows[0].get::<_, Option<String>>(3)
-            ),
-            (8 * 60, Some("Asia/Singapore".into())),
-            "the clock the link carried"
-        );
+        assert_eq!((rows[0].get::<_, i64>(0), rows[0].get::<_, Option<String>>(1)), (chat, Some("ricky".into())));
+        assert_eq!((rows[0].get::<_, i32>(2), rows[0].get::<_, Option<String>>(3)), (8 * 60, Some("Asia/Singapore".into())), "the clock the link carried");
 
         // A message kept for clearing goes when its time is up, and only then.
         remember(&pool, chat, 501, now_ms() - 1_000).await.unwrap();
-        remember(&pool, chat, 502, now_ms() + 3_600_000)
-            .await
-            .unwrap();
+        remember(&pool, chat, 502, now_ms() + 3_600_000).await.unwrap();
         let due = take_due(&pool).await.unwrap();
         assert_eq!(due, [(chat, 501)], "only the one whose time has passed");
         assert_eq!(take_due(&pool).await.unwrap(), [], "and it is taken once");
-        client
-            .execute("DELETE FROM telegram_message WHERE chat_id = $1", &[&chat])
-            .await
-            .unwrap();
+        client.execute("DELETE FROM telegram_message WHERE chat_id = $1", &[&chat]).await.unwrap();
 
         assert_eq!(forget(&pool, chat).await.unwrap(), 1, "/stop ends it");
-        let left: i64 = client
-            .query_one(
-                "SELECT count(*) FROM telegram_chat WHERE owner = $1",
-                &[&OWNER],
-            )
-            .await
-            .unwrap()
-            .get(0);
+        let left: i64 = client.query_one("SELECT count(*) FROM telegram_chat WHERE owner = $1", &[&OWNER]).await.unwrap().get(0);
         assert_eq!(left, 0);
-        client
-            .execute("DELETE FROM telegram_link WHERE owner = $1", &[&OWNER])
-            .await
-            .unwrap();
+        client.execute("DELETE FROM telegram_link WHERE owner = $1", &[&OWNER]).await.unwrap();
     }
 
     #[test]
     fn the_token_never_reaches_a_log_line() {
         let token = "123456:AAHsecret";
-        assert_eq!(
-            strip_token(
-                &format!(
-                    "error sending request for url (https://api.telegram.org/bot{token}/getMe)"
-                ),
-                token
-            ),
-            "error sending request for url (https://api.telegram.org/bot…/getMe)"
-        );
+        assert_eq!(strip_token(&format!("error sending request for url (https://api.telegram.org/bot{token}/getMe)"), token), "error sending request for url (https://api.telegram.org/bot…/getMe)");
     }
 }

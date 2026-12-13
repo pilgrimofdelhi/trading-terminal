@@ -4,7 +4,7 @@
 //! row may leave any column out. See docs/format.md for the byte layout.
 
 use crate::partition::CodecError;
-use crate::varint::{Reader, put_u};
+use crate::varint::{put_u, Reader};
 
 pub const SERIES_MAGIC: &[u8; 4] = b"TDS1";
 
@@ -28,12 +28,7 @@ fn pow10(scale: u8) -> f64 {
 
 impl Series {
     pub fn empty(step: i64, scales: &[u8]) -> Self {
-        Self {
-            step,
-            scales: scales.to_vec(),
-            time: Vec::new(),
-            cols: vec![Vec::new(); scales.len()],
-        }
+        Self { step, scales: scales.to_vec(), time: Vec::new(), cols: vec![Vec::new(); scales.len()] }
     }
 
     pub fn len(&self) -> usize {
@@ -106,10 +101,7 @@ impl Series {
         if r.take(4) != Some(SERIES_MAGIC.as_slice()) {
             return Err(CodecError::BadMagic);
         }
-        let step = r
-            .take(4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .ok_or(CodecError::Truncated)? as i64;
+        let step = r.take(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok_or(CodecError::Truncated)? as i64;
         let n_cols = r.u8().ok_or(CodecError::Truncated)? as usize;
         let scales = r.take(n_cols).ok_or(CodecError::Truncated)?.to_vec();
         let count = r.u32_le().ok_or(CodecError::Truncated)? as usize;
@@ -146,24 +138,14 @@ impl Series {
         if !r.is_empty() {
             return Err(CodecError::TrailingBytes);
         }
-        Ok(Self {
-            step,
-            scales,
-            time,
-            cols,
-        })
+        Ok(Self { step, scales, time, cols })
     }
 
     /// The rows from `from` (inclusive) to `to` (exclusive).
     pub fn slice(&self, from: i64, to: i64) -> Self {
         let a = self.time.partition_point(|&t| t < from);
         let b = self.time.partition_point(|&t| t < to).max(a);
-        Self {
-            step: self.step,
-            scales: self.scales.clone(),
-            time: self.time[a..b].to_vec(),
-            cols: self.cols.iter().map(|c| c[a..b].to_vec()).collect(),
-        }
+        Self { step: self.step, scales: self.scales.clone(), time: self.time[a..b].to_vec(), cols: self.cols.iter().map(|c| c[a..b].to_vec()).collect() }
     }
 
     /// Both series' rows; where both have a time, `self`'s row is kept, its
@@ -177,15 +159,7 @@ impl Series {
             let (a, b) = (self.time.get(i).copied(), other.time.get(j).copied());
             match (a, b) {
                 (Some(ta), Some(tb)) if ta == tb => {
-                    let row: Vec<f64> = (0..width)
-                        .map(|c| {
-                            if at(self, i, c).is_finite() {
-                                at(self, i, c)
-                            } else {
-                                at(other, j, c)
-                            }
-                        })
-                        .collect();
+                    let row: Vec<f64> = (0..width).map(|c| if at(self, i, c).is_finite() { at(self, i, c) } else { at(other, j, c) }).collect();
                     out.push(ta, &row);
                     i += 1;
                     j += 1;
@@ -213,10 +187,7 @@ impl Series {
     pub fn encode_gz(&self) -> Result<Vec<u8>, CodecError> {
         use std::io::Write;
         let raw = self.encode()?;
-        let mut gz = flate2::write::GzEncoder::new(
-            Vec::with_capacity(raw.len() / 3),
-            flate2::Compression::best(),
-        );
+        let mut gz = flate2::write::GzEncoder::new(Vec::with_capacity(raw.len() / 3), flate2::Compression::best());
         gz.write_all(&raw).expect("writing to a Vec cannot fail");
         Ok(gz.finish().expect("writing to a Vec cannot fail"))
     }
@@ -240,14 +211,7 @@ mod tests {
     }
 
     fn same(a: &Series, b: &Series) -> bool {
-        a.step == b.step
-            && a.scales == b.scales
-            && a.time == b.time
-            && a.cols.iter().zip(&b.cols).all(|(x, y)| {
-                x.iter()
-                    .zip(y)
-                    .all(|(p, q)| (p - q).abs() < 1e-9 || (p.is_nan() && q.is_nan()))
-            })
+        a.step == b.step && a.scales == b.scales && a.time == b.time && a.cols.iter().zip(&b.cols).all(|(x, y)| x.iter().zip(y).all(|(p, q)| (p - q).abs() < 1e-9 || (p.is_nan() && q.is_nan())))
     }
 
     #[test]
@@ -256,10 +220,7 @@ mod tests {
         let back = Series::decode(&s.encode().unwrap()).unwrap();
         assert!(same(&s, &back), "{back:?}");
         let empty = Series::empty(3_600_000, &[2]);
-        assert!(same(
-            &empty,
-            &Series::decode(&empty.encode().unwrap()).unwrap()
-        ));
+        assert!(same(&empty, &Series::decode(&empty.encode().unwrap()).unwrap()));
     }
 
     #[test]
@@ -291,15 +252,7 @@ mod tests {
         let mut s = Series::empty(60_000, &[4, 4, 2, 2]);
         for m in 0..1440i64 {
             if m % 3 == 0 {
-                s.push(
-                    m * 60_000,
-                    &[
-                        (m % 7) as f64 * 0.013,
-                        (m % 5) as f64 * 0.021,
-                        (m % 7) as f64 * 1234.56,
-                        (m % 5) as f64 * 2345.67,
-                    ],
-                );
+                s.push(m * 60_000, &[(m % 7) as f64 * 0.013, (m % 5) as f64 * 0.021, (m % 7) as f64 * 1234.56, (m % 5) as f64 * 2345.67]);
             }
         }
         let gz = s.encode_gz().unwrap();

@@ -34,11 +34,7 @@ pub fn parse_number(s: &str) -> Option<f64> {
         }
         scale += s.get(i + 1..)?.parse::<i32>().ok()?;
     }
-    let v = if scale < 0 {
-        mantissa / 10f64.powi(-scale)
-    } else {
-        mantissa * 10f64.powi(scale)
-    };
+    let v = if scale < 0 { mantissa / 10f64.powi(-scale) } else { mantissa * 10f64.powi(scale) };
     Some(if negative { -v } else { v })
 }
 
@@ -47,14 +43,7 @@ pub fn parse_number(s: &str) -> Option<f64> {
 /// digits past what a double holds right, and nothing here asks for those.
 pub fn fixed(v: f64, decimals: usize) -> String {
     if !v.is_finite() {
-        return (if v.is_nan() {
-            "NaN"
-        } else if v > 0.0 {
-            "inf"
-        } else {
-            "-inf"
-        })
-        .to_string();
+        return (if v.is_nan() { "NaN" } else if v > 0.0 { "inf" } else { "-inf" }).to_string();
     }
     let a = v.abs();
     let sign = if v.is_sign_negative() { "-" } else { "" };
@@ -73,9 +62,7 @@ pub fn fixed(v: f64, decimals: usize) -> String {
     let lost = ((fh * sh - product) + fh * sl + fl * sh) + fl * sl;
     let mut part = product.floor();
     let past_half = (product - (part + 0.5)) + lost;
-    if past_half > 0.0
-        || (past_half == 0.0 && (if decimals == 0 { whole } else { part }) % 2.0 == 1.0)
-    {
+    if past_half > 0.0 || (past_half == 0.0 && (if decimals == 0 { whole } else { part }) % 2.0 == 1.0) {
         part += 1.0;
     }
     let (mut int, mut part) = (whole as u64, part as u64);
@@ -83,11 +70,7 @@ pub fn fixed(v: f64, decimals: usize) -> String {
         int += 1;
         part = 0;
     }
-    if decimals == 0 {
-        format!("{sign}{int}")
-    } else {
-        format!("{sign}{int}.{part:0decimals$}")
-    }
+    if decimals == 0 { format!("{sign}{int}") } else { format!("{sign}{int}.{part:0decimals$}") }
 }
 
 /// `v` with the decimals it carries: `50`, `2.5`.
@@ -102,12 +85,10 @@ pub fn decimals_of(v: f64) -> usize {
         return 0;
     }
     let a = v.abs();
-    (0..17)
-        .find(|d| {
-            let scale = 10f64.powi(*d);
-            (a * scale).round() / scale == a
-        })
-        .map_or(17, |d| d as usize)
+    (0..17).find(|d| {
+        let scale = 10f64.powi(*d);
+        (a * scale).round() / scale == a
+    }).map_or(17, |d| d as usize)
 }
 
 /// The precision an instrument trades at, from PRICES ONLY — an indicator carries
@@ -152,9 +133,7 @@ pub fn format_price(v: f64, digits: Option<usize>) -> String {
     }
     let d = digits.unwrap_or_else(|| price_decimals(v));
     let text = fixed(v.abs(), d);
-    let (int, frac) = text
-        .split_once('.')
-        .map_or((text.as_str(), None), |(i, f)| (i, Some(f)));
+    let (int, frac) = text.split_once('.').map_or((text.as_str(), None), |(i, f)| (i, Some(f)));
     let mut grouped = String::with_capacity(text.len() + int.len() / 3 + 1);
     if v < 0.0 {
         grouped.push('-');
@@ -181,19 +160,7 @@ pub fn format_billions(v: f64, step: f64) -> String {
     }
     let (mut out, unit) = if v.abs() >= 1000.0 {
         let close = step > 0.0 && step < 10.0;
-        (
-            fixed(
-                v / 1000.0,
-                if close && step < 1.0 {
-                    4
-                } else if close {
-                    3
-                } else {
-                    2
-                },
-            ),
-            'T',
-        )
+        (fixed(v / 1000.0, if close && step < 1.0 { 4 } else if close { 3 } else { 2 }), 'T')
     } else {
         (fixed(v, 2), 'B')
     };
@@ -211,14 +178,8 @@ type Band = [u8; 4];
 fn banded(v: f64, bands: &[Band]) -> String {
     let ten = |e: u8| 10f64.powi(i32::from(e));
     let a = v.abs();
-    let mut k = bands
-        .iter()
-        .position(|b| a >= ten(b[0]))
-        .unwrap_or(bands.len() - 1);
-    while k > 0
-        && parse_number(&fixed(a / ten(bands[k][1]), usize::from(bands[k][2])))
-            .is_some_and(|r| r * ten(bands[k][1]) >= ten(bands[k - 1][0]))
-    {
+    let mut k = bands.iter().position(|b| a >= ten(b[0])).unwrap_or(bands.len() - 1);
+    while k > 0 && parse_number(&fixed(a / ten(bands[k][1]), usize::from(bands[k][2]))).is_some_and(|r| r * ten(bands[k][1]) >= ten(bands[k - 1][0])) {
         k -= 1;
     }
     let [_, unit, decimals, letter] = bands[k];
@@ -229,13 +190,7 @@ fn banded(v: f64, bands: &[Band]) -> String {
     out
 }
 
-const TURNOVER: [Band; 5] = [
-    [12, 12, 1, b'T'],
-    [9, 9, 1, b'B'],
-    [6, 6, 1, b'M'],
-    [3, 3, 0, b'K'],
-    [0, 0, 0, 0],
-];
+const TURNOVER: [Band; 5] = [[12, 12, 1, b'T'], [9, 9, 1, b'B'], [6, 6, 1, b'M'], [3, 3, 0, b'K'], [0, 0, 0, 0]];
 
 /// `27.4M`, `1.2B`.
 pub fn format_turnover(v: f64) -> String {
@@ -247,18 +202,10 @@ pub fn format_turnover(v: f64) -> String {
 
 /// Each unit in three bands, so a figure keeps four digits whatever its size.
 const COMPACT: [Band; 13] = [
-    [14, 12, 1, b'T'],
-    [13, 12, 2, b'T'],
-    [12, 12, 3, b'T'],
-    [11, 9, 1, b'B'],
-    [10, 9, 2, b'B'],
-    [9, 9, 3, b'B'],
-    [8, 6, 1, b'M'],
-    [7, 6, 2, b'M'],
-    [6, 6, 3, b'M'],
-    [5, 3, 1, b'K'],
-    [4, 3, 2, b'K'],
-    [3, 3, 3, b'K'],
+    [14, 12, 1, b'T'], [13, 12, 2, b'T'], [12, 12, 3, b'T'],
+    [11, 9, 1, b'B'], [10, 9, 2, b'B'], [9, 9, 3, b'B'],
+    [8, 6, 1, b'M'], [7, 6, 2, b'M'], [6, 6, 3, b'M'],
+    [5, 3, 1, b'K'], [4, 3, 2, b'K'], [3, 3, 3, b'K'],
     [0, 0, 2, 0],
 ];
 
@@ -276,12 +223,7 @@ pub fn format_countdown(ms: i64) -> String {
         return "00:00".to_string();
     }
     let total = ms / 1000;
-    let (days, hours, minutes, seconds) = (
-        total / 86_400,
-        total % 86_400 / 3600,
-        total % 3600 / 60,
-        total % 60,
-    );
+    let (days, hours, minutes, seconds) = (total / 86_400, total % 86_400 / 3600, total % 3600 / 60, total % 60);
     if days > 999 {
         // A bar years long (a reader's own 120M) keeps to the width of the price scale.
         format!("{}y", days / 365)
@@ -300,33 +242,7 @@ mod tests {
     fn fixed_writes_what_the_standard_printer_writes() {
         use super::{fixed, plain};
         let mut x = 12345u32;
-        let mut values = vec![
-            0.0,
-            -0.0,
-            0.5,
-            1.5,
-            2.5,
-            0.25,
-            0.75,
-            0.125,
-            1.005,
-            1.115,
-            0.999,
-            9.995,
-            99.95,
-            999.5,
-            80515.1,
-            62685.1,
-            0.00000012,
-            1e-9,
-            1234567.891,
-            1e15,
-            -0.001,
-            -2.5,
-            0.05,
-            0.15,
-            0.35,
-        ];
+        let mut values = vec![0.0, -0.0, 0.5, 1.5, 2.5, 0.25, 0.75, 0.125, 1.005, 1.115, 0.999, 9.995, 99.95, 999.5, 80515.1, 62685.1, 0.00000012, 1e-9, 1234567.891, 1e15, -0.001, -2.5, 0.05, 0.15, 0.35];
         for _ in 0..4000 {
             x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
             let digits = (x >> 8) % 1_000_000;
@@ -342,41 +258,16 @@ mod tests {
         for v in [50.0, 2.5, 0.3, 1000.0, 255.0, 0.25, 14.0, 0.0] {
             assert_eq!(plain(v), v.to_string());
         }
-        assert_eq!(
-            (fixed(f64::NAN, 2), fixed(f64::INFINITY, 2)),
-            ("NaN".to_string(), "inf".to_string())
-        );
+        assert_eq!((fixed(f64::NAN, 2), fixed(f64::INFINITY, 2)), ("NaN".to_string(), "inf".to_string()));
     }
 
     #[test]
     fn numbers_read_as_the_standard_parser_reads_them() {
         use super::parse_number;
-        for s in [
-            "0",
-            "1",
-            "-1",
-            "+2.5",
-            "0.1",
-            "0.3",
-            "1.15",
-            "80515.10",
-            ".5",
-            "5.",
-            "1e3",
-            "1E3",
-            "1e-7",
-            "1.5e-8",
-            "-2.5e2",
-            "0.00000012",
-            "123456789.123456",
-            "1000000000",
-            "999999999999999",
-        ] {
+        for s in ["0", "1", "-1", "+2.5", "0.1", "0.3", "1.15", "80515.10", ".5", "5.", "1e3", "1E3", "1e-7", "1.5e-8", "-2.5e2", "0.00000012", "123456789.123456", "1000000000", "999999999999999"] {
             assert_eq!(parse_number(s), s.parse::<f64>().ok(), "{s}");
         }
-        for s in [
-            "", "-", "+", ".", "abc", "1.2.3", "1e", "1e+", "12px", "--1", "nan", "inf", " 1",
-        ] {
+        for s in ["", "-", "+", ".", "abc", "1.2.3", "1e", "1e+", "12px", "--1", "nan", "inf", " 1"] {
             assert_eq!(parse_number(s), None, "{s}");
         }
     }
@@ -412,23 +303,8 @@ mod tests {
 
     #[test]
     fn decimals_see_through_exponents() {
-        assert_eq!(
-            (
-                decimals_of(62685.12),
-                decimals_of(0.2479),
-                decimals_of(0.0062015),
-                decimals_of(100.0)
-            ),
-            (2, 4, 7, 0)
-        );
-        assert_eq!(
-            (
-                decimals_of(0.00000012),
-                decimals_of(1e-7),
-                decimals_of(2.85e-6)
-            ),
-            (8, 7, 8)
-        );
+        assert_eq!((decimals_of(62685.12), decimals_of(0.2479), decimals_of(0.0062015), decimals_of(100.0)), (2, 4, 7, 0));
+        assert_eq!((decimals_of(0.00000012), decimals_of(1e-7), decimals_of(2.85e-6)), (8, 7, 8));
     }
 
     #[test]
@@ -458,11 +334,7 @@ mod tests {
         assert_eq!(format_billions(1746.9, 0.0), "1.75T");
         assert_eq!(format_billions(761.8, 0.0), "761.80B");
         assert_eq!(format_billions(-37.2, 0.0), "-37.20B");
-        assert_eq!(
-            format_billions(1745.0, 5.0),
-            "1.745T",
-            "labels five billion apart stay apart"
-        );
+        assert_eq!(format_billions(1745.0, 5.0), "1.745T", "labels five billion apart stay apart");
         assert_eq!(format_billions(f64::NAN, 0.0), "—");
     }
 
@@ -471,19 +343,9 @@ mod tests {
         assert_eq!(format_countdown(12_000), "00:12");
         assert_eq!(format_countdown(72_000), "01:12");
         assert_eq!(format_countdown(59 * 60_000 + 59_000), "59:59");
-        assert_eq!(
-            format_countdown(2 * 3_600_000 + 5 * 60_000 + 33_000),
-            "2:05:33"
-        );
+        assert_eq!(format_countdown(2 * 3_600_000 + 5 * 60_000 + 33_000), "2:05:33");
         assert_eq!(format_countdown(3 * 86_400_000 + 4 * 3_600_000), "3d 04h");
-        assert_eq!(
-            format_countdown(1_095 * 86_400_000),
-            "3y",
-            "a bar years long keeps to the price scale's width"
-        );
-        assert_eq!(
-            (format_countdown(0), format_countdown(-5_000)),
-            ("00:00".to_string(), "00:00".to_string())
-        );
+        assert_eq!(format_countdown(1_095 * 86_400_000), "3y", "a bar years long keeps to the price scale's width");
+        assert_eq!((format_countdown(0), format_countdown(-5_000)), ("00:00".to_string(), "00:00".to_string()));
     }
 }

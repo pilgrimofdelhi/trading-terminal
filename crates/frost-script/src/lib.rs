@@ -25,9 +25,7 @@ mod run;
 mod strategy;
 mod syntax;
 
-pub use strategy::{
-    Exit, Funding, Inner, MAX_ASKED, MAX_TRADES, Reason, Report, Settings, Size, Trade,
-};
+pub use strategy::{Exit, Funding, Inner, Reason, Report, Settings, Size, Trade, MAX_ASKED, MAX_TRADES};
 pub use syntax::At;
 
 /// The longest script, in bytes.
@@ -58,11 +56,7 @@ pub const MAX_ALERTS: usize = 8;
 /// Steps a run for an alert may take: one at a close, over the bars it needs.
 pub const ALERT_STEPS: u64 = 5_000_000;
 // The chart keys each line, fill and mark a script draws for its style, and its candles' close as a line more.
-const _: () = assert!(
-    tradoor_core::studies::FORMULA_LINES.len() > MAX_PLOTS
-        && tradoor_core::studies::FORMULA_FILLS.len() >= MAX_FILLS
-        && tradoor_core::studies::FORMULA_MARKS.len() >= MAX_MARKS
-);
+const _: () = assert!(tradoor_core::studies::FORMULA_LINES.len() > MAX_PLOTS && tradoor_core::studies::FORMULA_FILLS.len() >= MAX_FILLS && tradoor_core::studies::FORMULA_MARKS.len() >= MAX_MARKS);
 pub const MAX_BACKGROUNDS: usize = 4;
 /// Variables, counting each use of a function's own.
 pub const MAX_VARS: usize = 1_000;
@@ -107,29 +101,17 @@ pub struct Error {
 
 impl Error {
     pub(crate) fn at(at: At, message: impl Into<String>) -> Self {
-        Self {
-            line: at.line,
-            col: at.col,
-            message: message.into(),
-        }
+        Self { line: at.line, col: at.col, message: message.into() }
     }
 
     pub(crate) fn whole(message: impl Into<String>) -> Self {
-        Self {
-            line: 0,
-            col: 0,
-            message: message.into(),
-        }
+        Self { line: 0, col: 0, message: message.into() }
     }
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.line == 0 {
-            write!(f, "{}", self.message)
-        } else {
-            write!(f, "line {}: {}", self.line, self.message)
-        }
+        if self.line == 0 { write!(f, "{}", self.message) } else { write!(f, "line {}: {}", self.line, self.message) }
     }
 }
 
@@ -382,9 +364,7 @@ pub struct Description {
 
 fn program(src: &str, inputs: &[f64]) -> Result<compile::Program, Error> {
     if src.len() > MAX_SOURCE {
-        return Err(Error::whole(format!(
-            "a script is {MAX_SOURCE} characters at most"
-        )));
+        return Err(Error::whole(format!("a script is {MAX_SOURCE} characters at most")));
     }
     compile::compile(&syntax::parse(src)?, inputs)
 }
@@ -394,17 +374,10 @@ pub fn describe(src: &str) -> Result<Description, Error> {
     let p = program(src, &[])?;
     Ok(Description {
         own_pane: p.own_pane,
-        plots: p
-            .plots
-            .iter()
-            .map(|s| (s.title.clone(), s.kind, s.color))
-            .collect(),
+        plots: p.plots.iter().map(|s| (s.title.clone(), s.kind, s.color)).collect(),
         marks: p.marks.iter().map(|m| m.text.clone()).collect(),
         draws: p.draws,
-        strategy: p
-            .orders
-            .iter()
-            .any(|o| matches!(o, compile::Order::Long | compile::Order::Short)),
+        strategy: p.orders.iter().any(|o| matches!(o, compile::Order::Long | compile::Order::Short)),
         alerts: p.alerts.len(),
         inputs: p.inputs,
     })
@@ -414,16 +387,7 @@ pub fn describe(src: &str) -> Result<Description, Error> {
 /// `decimals` is how many a price of this market is written with, for `price(x)` and `tick`.
 pub fn run(src: &str, inputs: &[f64], bars: &Bars, decimals: u8) -> Result<Output, Error> {
     let n = bars.len();
-    if [
-        bars.time.len(),
-        bars.open.len(),
-        bars.high.len(),
-        bars.low.len(),
-        bars.volume.len(),
-    ]
-    .iter()
-    .any(|l| *l != n)
-    {
+    if [bars.time.len(), bars.open.len(), bars.high.len(), bars.low.len(), bars.volume.len()].iter().any(|l| *l != n) {
         return Err(Error::whole("the bars' columns differ in length"));
     }
     if n > MAX_BARS {
@@ -435,24 +399,9 @@ pub fn run(src: &str, inputs: &[f64], bars: &Bars, decimals: u8) -> Result<Outpu
 /// Run for its alerts, as the server weighs one at a close: as `run`, ending
 /// with an error past `steps`, and refused for a script that reads other
 /// markets, which are not given here.
-pub fn run_alerts(
-    src: &str,
-    inputs: &[f64],
-    bars: &Bars,
-    decimals: u8,
-    steps: u64,
-) -> Result<Output, Error> {
+pub fn run_alerts(src: &str, inputs: &[f64], bars: &Bars, decimals: u8, steps: u64) -> Result<Output, Error> {
     let n = bars.len();
-    if [
-        bars.time.len(),
-        bars.open.len(),
-        bars.high.len(),
-        bars.low.len(),
-        bars.volume.len(),
-    ]
-    .iter()
-    .any(|l| *l != n)
-    {
+    if [bars.time.len(), bars.open.len(), bars.high.len(), bars.low.len(), bars.volume.len()].iter().any(|l| *l != n) {
         return Err(Error::whole("the bars' columns differ in length"));
     }
     if n > MAX_BARS {
@@ -460,9 +409,7 @@ pub fn run_alerts(
     }
     let p = program(src, inputs)?;
     if p.alerts.is_empty() {
-        return Err(Error::whole(
-            "this script has no alert(condition, \"Text\")",
-        ));
+        return Err(Error::whole("this script has no alert(condition, \"Text\")"));
     }
     let out = run::run(&p, bars, decimals.min(12), steps)?;
     if !out.wanted.is_empty() {
@@ -473,40 +420,17 @@ pub fn run_alerts(
 
 /// Run as a strategy over `bars`: its orders filled as the settings say, a bar's order of high and
 /// low read from `inner` where it holds the bars inside it, a perpetual's `funding` paid as it settles.
-pub fn backtest<'a>(
-    src: &str,
-    inputs: &[f64],
-    bars: &'a Bars<'a>,
-    decimals: u8,
-    settings: Settings,
-    inner: Inner<'a>,
-    funding: Funding<'a>,
-) -> Result<(Output, Report), Error> {
+pub fn backtest<'a>(src: &str, inputs: &[f64], bars: &'a Bars<'a>, decimals: u8, settings: Settings, inner: Inner<'a>, funding: Funding<'a>) -> Result<(Output, Report), Error> {
     let n = bars.len();
-    if [
-        bars.time.len(),
-        bars.open.len(),
-        bars.high.len(),
-        bars.low.len(),
-        bars.volume.len(),
-    ]
-    .iter()
-    .any(|l| *l != n)
-    {
+    if [bars.time.len(), bars.open.len(), bars.high.len(), bars.low.len(), bars.volume.len()].iter().any(|l| *l != n) {
         return Err(Error::whole("the bars' columns differ in length"));
     }
     if n > MAX_BARS {
         return Err(Error::whole(format!("{MAX_BARS} bars at most")));
     }
     let p = program(src, inputs)?;
-    if !p
-        .orders
-        .iter()
-        .any(|o| matches!(o, compile::Order::Long | compile::Order::Short))
-    {
-        return Err(Error::whole(
-            "a strategy enters with long(condition) or short(condition)",
-        ));
+    if !p.orders.iter().any(|o| matches!(o, compile::Order::Long | compile::Order::Short)) {
+        return Err(Error::whole("a strategy enters with long(condition) or short(condition)"));
     }
     let broker = strategy::Broker::new(settings, inner, funding, run::interval_of(bars), n);
     let (out, report) = run::run_with(&p, bars, decimals.min(12), Some(broker), MAX_STEPS)?;

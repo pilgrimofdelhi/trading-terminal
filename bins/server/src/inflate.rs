@@ -7,7 +7,7 @@
 
 use std::io;
 use std::pin::Pin;
-use std::task::{Context, Poll, ready};
+use std::task::{ready, Context, Poll};
 
 use flate2::{Decompress, FlushDecompress, Status};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -26,10 +26,7 @@ pub struct Inflating<S> {
 
 impl<S> Inflating<S> {
     pub fn new(inner: S, deflate: bool) -> Self {
-        Self {
-            inner,
-            deflate: deflate.then(Box::default),
-        }
+        Self { inner, deflate: deflate.then(Box::default) }
     }
 }
 
@@ -49,15 +46,7 @@ struct Deflate {
 
 impl Default for Deflate {
     fn default() -> Self {
-        Self {
-            handshake: true,
-            raw: Vec::new(),
-            out: Vec::new(),
-            sent: 0,
-            inflater: Decompress::new(false),
-            partial: None,
-            ended: false,
-        }
+        Self { handshake: true, raw: Vec::new(), out: Vec::new(), sent: 0, inflater: Decompress::new(false), partial: None, ended: false }
     }
 }
 
@@ -85,10 +74,7 @@ fn frame(raw: &[u8]) -> io::Result<Option<Frame>> {
         }
         127 if raw.len() >= 10 => {
             at = 10;
-            usize::try_from(u64::from_be_bytes(
-                raw[2..10].try_into().map_err(|_| invalid("frame length"))?,
-            ))
-            .map_err(|_| invalid("frame too long"))?
+            usize::try_from(u64::from_be_bytes(raw[2..10].try_into().map_err(|_| invalid("frame length"))?)).map_err(|_| invalid("frame too long"))?
         }
         126 | 127 => return Ok(None),
         n => n as usize,
@@ -97,29 +83,18 @@ fn frame(raw: &[u8]) -> io::Result<Option<Frame>> {
         return Err(invalid("frame too long"));
     }
     let mask = if raw[1] & 0x80 != 0 {
-        let Some(key) = raw.get(at..at + 4) else {
-            return Ok(None);
-        };
+        let Some(key) = raw.get(at..at + 4) else { return Ok(None) };
         at += 4;
         Some([key[0], key[1], key[2], key[3]])
     } else {
         None
     };
-    let Some(body) = raw.get(at..at + len) else {
-        return Ok(None);
-    };
+    let Some(body) = raw.get(at..at + len) else { return Ok(None) };
     let mut payload = body.to_vec();
     if let Some(key) = mask {
-        payload
-            .iter_mut()
-            .enumerate()
-            .for_each(|(i, b)| *b ^= key[i % 4]);
+        payload.iter_mut().enumerate().for_each(|(i, b)| *b ^= key[i % 4]);
     }
-    Ok(Some(Frame {
-        first: raw[0],
-        payload,
-        size: at + len,
-    }))
+    Ok(Some(Frame { first: raw[0], payload, size: at + len }))
 }
 
 /// A frame from the server's side: final, unmasked, no reserved bits.
@@ -143,15 +118,12 @@ impl Deflate {
     /// Hands on the answer, then every whole frame read so far.
     fn process(&mut self) -> io::Result<()> {
         if self.handshake {
-            let Some(end) = self.raw.windows(4).position(|w| w == b"\r\n\r\n") else {
-                return Ok(());
-            };
+            let Some(end) = self.raw.windows(4).position(|w| w == b"\r\n\r\n") else { return Ok(()) };
             self.out.extend(self.raw.drain(..end + 4));
             self.handshake = false;
         }
         while let Some(f) = frame(&self.raw)? {
-            let (fin, compressed, opcode) =
-                (f.first & 0x80 != 0, f.first & 0x40 != 0, f.first & 0x0f);
+            let (fin, compressed, opcode) = (f.first & 0x80 != 0, f.first & 0x40 != 0, f.first & 0x0f);
             if compressed && matches!(opcode, 1 | 2) {
                 if fin {
                     let data = self.inflate(f.payload)?;
@@ -189,19 +161,13 @@ impl Deflate {
                 out.reserve(out.capacity().max(4096));
             }
             let (before_in, before_out) = (self.inflater.total_in(), out.len());
-            let status = self
-                .inflater
-                .decompress_vec(&data[used..], &mut out, FlushDecompress::Sync)
-                .map_err(io::Error::other)?;
+            let status = self.inflater.decompress_vec(&data[used..], &mut out, FlushDecompress::Sync).map_err(io::Error::other)?;
             used += (self.inflater.total_in() - before_in) as usize;
             if out.len() > MOST {
                 return Err(invalid("message too long"));
             }
             let stuck = self.inflater.total_in() == before_in && out.len() == before_out;
-            if status == Status::StreamEnd
-                || (used >= data.len() && out.len() < out.capacity())
-                || (stuck && out.len() < out.capacity())
-            {
+            if status == Status::StreamEnd || (used >= data.len() && out.len() < out.capacity()) || (stuck && out.len() < out.capacity()) {
                 return Ok(out);
             }
         }
@@ -209,15 +175,9 @@ impl Deflate {
 }
 
 impl<S: AsyncRead + Unpin> AsyncRead for Inflating<S> {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        let Some(d) = this.deflate.as_mut() else {
-            return Pin::new(&mut this.inner).poll_read(cx, buf);
-        };
+        let Some(d) = this.deflate.as_mut() else { return Pin::new(&mut this.inner).poll_read(cx, buf) };
         loop {
             if d.sent < d.out.len() {
                 let n = (d.out.len() - d.sent).min(buf.remaining());
@@ -246,19 +206,11 @@ impl<S: AsyncRead + Unpin> AsyncRead for Inflating<S> {
 }
 
 impl<S: AsyncWrite + Unpin> AsyncWrite for Inflating<S> {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
     }
 
-    fn poll_write_vectored(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        bufs: &[io::IoSlice<'_>],
-    ) -> Poll<io::Result<usize>> {
+    fn poll_write_vectored(self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
         Pin::new(&mut self.get_mut().inner).poll_write_vectored(cx, bufs)
     }
 
@@ -279,8 +231,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Inflating<S> {
 mod tests {
     use std::io::Write;
 
-    use flate2::Compression;
     use flate2::write::DeflateEncoder;
+    use flate2::Compression;
 
     use super::*;
 
@@ -330,10 +282,7 @@ mod tests {
     #[test]
     fn plain_frames_and_lengths_pass() {
         let long = "x".repeat(70_000);
-        let mut d = Deflate {
-            handshake: false,
-            ..Deflate::default()
-        };
+        let mut d = Deflate { handshake: false, ..Deflate::default() };
         let mut frames = Vec::new();
         plain(1, b"hello", &mut frames);
         plain(1, long.as_bytes(), &mut frames);

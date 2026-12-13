@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::catalog::{Product, change, decimals_of, num, product, unique};
-use crate::{Venue, VenueError, shape};
+use crate::catalog::{change, decimals_of, num, product, unique, Product};
+use crate::{shape, Venue, VenueError};
 
 pub const REST: &str = "https://api.orderly.org";
 
@@ -24,25 +24,16 @@ pub fn futures_url() -> String {
 fn rows(body: &str) -> Result<Vec<Value>, VenueError> {
     let v: Value = serde_json::from_str(body)?;
     if v["success"] != true {
-        return Err(VenueError::Api {
-            code: v["code"].as_i64().unwrap_or(-1),
-            message: v["message"].as_str().unwrap_or_default().to_string(),
-        });
+        return Err(VenueError::Api { code: v["code"].as_i64().unwrap_or(-1), message: v["message"].as_str().unwrap_or_default().to_string() });
     }
-    v["data"]["rows"]
-        .as_array()
-        .cloned()
-        .ok_or_else(|| shape("orderly rows"))
+    v["data"]["rows"].as_array().cloned().ok_or_else(|| shape("orderly rows"))
 }
 
 /// Active perpetuals, named by `display_symbol_name`, with the last price,
 /// the day's open and turnover (`24h_amount`).
 pub fn parse_perps(info: &str, futures: Option<&str>) -> Result<Vec<Product>, VenueError> {
     let stats: HashMap<String, Value> = match futures.map(rows) {
-        Some(Ok(rows)) => rows
-            .into_iter()
-            .filter_map(|r| Some((r["symbol"].as_str()?.to_string(), r)))
-            .collect(),
+        Some(Ok(rows)) => rows.into_iter().filter_map(|r| Some((r["symbol"].as_str()?.to_string(), r))).collect(),
         _ => HashMap::new(),
     };
     let products = rows(info)?
@@ -51,22 +42,10 @@ pub fn parse_perps(info: &str, futures: Option<&str>) -> Result<Vec<Product>, Ve
         .filter_map(|m| {
             let native = m["symbol"].as_str()?;
             let quote = native.split('_').nth(2)?;
-            let base = m["display_symbol_name"]
-                .as_str()
-                .filter(|b| !b.is_empty())
-                .or_else(|| native.split('_').nth(1))?;
+            let base = m["display_symbol_name"].as_str().filter(|b| !b.is_empty()).or_else(|| native.split('_').nth(1))?;
             let t = stats.get(native);
             let last = t.and_then(|t| num(t.get("24h_close")));
-            product(
-                Venue::WoofiPerp,
-                base,
-                quote,
-                native,
-                num(m.get("quote_tick")).and_then(decimals_of),
-                t.and_then(|t| num(t.get("24h_amount"))),
-                last,
-                change(t.and_then(|t| num(t.get("24h_open"))), last),
-            )
+            product(Venue::WoofiPerp, base, quote, native, num(m.get("quote_tick")).and_then(decimals_of), t.and_then(|t| num(t.get("24h_amount"))), last, change(t.and_then(|t| num(t.get("24h_open"))), last))
         })
         .collect();
     Ok(unique(products))
@@ -97,14 +76,7 @@ pub fn parse_recent_trades(body: &str) -> Result<Vec<RecentTrade>, VenueError> {
     let num = crate::feed::num;
     Ok(rows(body)?
         .iter()
-        .filter_map(|r| {
-            Some(RecentTrade {
-                at: r["executed_timestamp"].as_i64()?,
-                price: num(&r["executed_price"])?,
-                qty: num(&r["executed_quantity"])?,
-                buy: r["side"] == "BUY",
-            })
-        })
+        .filter_map(|r| Some(RecentTrade { at: r["executed_timestamp"].as_i64()?, price: num(&r["executed_price"])?, qty: num(&r["executed_quantity"])?, buy: r["side"] == "BUY" }))
         .collect())
 }
 
@@ -112,28 +84,17 @@ pub fn parse_recent_trades(body: &str) -> Result<Vec<RecentTrade>, VenueError> {
 mod trades {
     use serde_json::Value;
 
+    use crate::feed::{no_ping, num, Print, TradeFeed};
     use crate::Venue;
-    use crate::feed::{Print, TradeFeed, no_ping, num};
 
-    pub const TRADES: TradeFeed = TradeFeed {
-        urls,
-        subscribe,
-        ping: no_ping,
-        reply,
-        gzipped: false,
-        most_symbols: 100,
-        read,
-    };
+    pub const TRADES: TradeFeed = TradeFeed { urls, subscribe, ping: no_ping, reply, gzipped: false, most_symbols: 100, read };
 
     fn urls(_: Venue) -> &'static [&'static str] {
         &["wss://ws-evm.orderly.org/ws/stream/tradoor"]
     }
 
     fn subscribe(_: Venue, symbols: &[String]) -> Vec<String> {
-        symbols
-            .iter()
-            .map(|s| format!("{{\"id\":\"{s}\",\"event\":\"subscribe\",\"topic\":\"{s}@trade\"}}"))
-            .collect()
+        symbols.iter().map(|s| format!("{{\"id\":\"{s}\",\"event\":\"subscribe\",\"topic\":\"{s}@trade\"}}")).collect()
     }
 
     /// Orderly pings; a socket that does not answer is closed.
@@ -144,25 +105,12 @@ mod trades {
 
     /// One trade a frame; `side` is the taker's.
     fn read<'a>(_: Venue, frame: &'a Value, into: &mut Vec<Print<'a>>) {
-        if !frame["topic"]
-            .as_str()
-            .is_some_and(|t| t.ends_with("@trade"))
-        {
+        if !frame["topic"].as_str().is_some_and(|t| t.ends_with("@trade")) {
             return;
         }
         let d = &frame["data"];
-        let (Some(symbol), Some(price), Some(qty)) =
-            (d["symbol"].as_str(), num(&d["price"]), num(&d["size"]))
-        else {
-            return;
-        };
-        into.push(Print {
-            symbol,
-            price,
-            qty,
-            buy: d["side"] == "BUY",
-            at: frame["ts"].as_i64().unwrap_or_default(),
-        });
+        let (Some(symbol), Some(price), Some(qty)) = (d["symbol"].as_str(), num(&d["price"]), num(&d["size"])) else { return };
+        into.push(Print { symbol, price, qty, buy: d["side"] == "BUY", at: frame["ts"].as_i64().unwrap_or_default() });
     }
 }
 
@@ -177,24 +125,8 @@ mod tests {
         let info = r#"{"success":true,"data":{"rows":[{"symbol":"PERP_BTC_USDC","display_symbol_name":"BTC","quote_tick":0.1,"status":"ACTIVE"},{"symbol":"PERP_AAPL_USDC_mythos","display_symbol_name":"AAPL","quote_tick":0.01,"status":"ACTIVE"},{"symbol":"PERP_OLD_USDC","display_symbol_name":"OLD","quote_tick":0.1,"status":"DELISTED"}]}}"#;
         let futures = r#"{"success":true,"data":{"rows":[{"symbol":"PERP_BTC_USDC","24h_open":47546.7,"24h_close":47452.4,"24h_amount":4547574.728837}]}}"#;
         let p = parse_perps(info, Some(futures)).unwrap();
-        assert_eq!(
-            p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(),
-            ["woofi-perp:BTCUSDC", "woofi-perp:AAPLUSDC"]
-        );
-        assert_eq!(
-            (
-                p[0].native.as_deref(),
-                p[0].price_decimals,
-                p[0].last_price,
-                p[0].quote_volume_24h
-            ),
-            (
-                Some("PERP_BTC_USDC"),
-                Some(1),
-                Some(47452.4),
-                Some(4547574.728837)
-            )
-        );
+        assert_eq!(p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(), ["woofi-perp:BTCUSDC", "woofi-perp:AAPLUSDC"]);
+        assert_eq!((p[0].native.as_deref(), p[0].price_decimals, p[0].last_price, p[0].quote_volume_24h), (Some("PERP_BTC_USDC"), Some(1), Some(47452.4), Some(4547574.728837)));
         assert_eq!(p[1].native.as_deref(), Some("PERP_AAPL_USDC_mythos"));
     }
 
@@ -202,27 +134,8 @@ mod tests {
     fn recent_trades_newest_first() {
         let body = r#"{"success":true,"data":{"rows":[{"symbol":"PERP_BTC_USDC","side":"SELL","executed_price":47441.0,"executed_quantity":0.06805,"executed_timestamp":1796766522091},{"symbol":"PERP_BTC_USDC","side":"BUY","executed_price":47444.1,"executed_quantity":"0.12160","executed_timestamp":1796766488054}]},"timestamp":1796766540000}"#;
         let t = parse_recent_trades(body).unwrap();
-        assert_eq!(
-            t,
-            [
-                RecentTrade {
-                    at: 1796766522091,
-                    price: 47441.0,
-                    qty: 0.06805,
-                    buy: false
-                },
-                RecentTrade {
-                    at: 1796766488054,
-                    price: 47444.1,
-                    qty: 0.1216,
-                    buy: true
-                }
-            ]
-        );
-        assert_eq!(
-            recent_trades_url("PERP_BTC_USDC", 100),
-            "https://api.orderly.org/v1/public/market_trades?symbol=PERP_BTC_USDC&limit=100"
-        );
+        assert_eq!(t, [RecentTrade { at: 1796766522091, price: 47441.0, qty: 0.06805, buy: false }, RecentTrade { at: 1796766488054, price: 47444.1, qty: 0.1216, buy: true }]);
+        assert_eq!(recent_trades_url("PERP_BTC_USDC", 100), "https://api.orderly.org/v1/public/market_trades?symbol=PERP_BTC_USDC&limit=100");
     }
 
     #[test]
@@ -230,19 +143,7 @@ mod tests {
         let frame: Value = serde_json::from_str(r#"{"topic":"PERP_ETH_USDC@trade","ts":1796727749366,"data":{"symbol":"PERP_ETH_USDC","price":1453.34,"size":0.0547,"side":"SELL"}}"#).unwrap();
         let mut out = Vec::new();
         (TRADES.read)(Venue::WoofiPerp, &frame, &mut out);
-        assert_eq!(
-            out,
-            [Print {
-                symbol: "PERP_ETH_USDC",
-                price: 1453.34,
-                qty: 0.0547,
-                buy: false,
-                at: 1796727749366
-            }]
-        );
-        assert_eq!(
-            (TRADES.reply)(Venue::WoofiPerp, r#"{"event":"ping","ts":1}"#).as_deref(),
-            Some(r#"{"event":"pong"}"#)
-        );
+        assert_eq!(out, [Print { symbol: "PERP_ETH_USDC", price: 1453.34, qty: 0.0547, buy: false, at: 1796727749366 }]);
+        assert_eq!((TRADES.reply)(Venue::WoofiPerp, r#"{"event":"ping","ts":1}"#).as_deref(), Some(r#"{"event":"pong"}"#));
     }
 }

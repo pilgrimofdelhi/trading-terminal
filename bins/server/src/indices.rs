@@ -26,12 +26,12 @@
 //! polling the same latest bars cost the database one query a minute, not one
 //! each — and `latest` answers a whole watchlist's indices in one request.
 
+use tradoor_limits::Limited;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
-use tradoor_limits::Limited;
 
 use anyhow::{anyhow, bail};
 use axum::body::Bytes;
@@ -41,14 +41,14 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Mutex;
-use tradoor_core::Interval;
 use tradoor_core::time::{iso_date, parse_iso};
+use tradoor_core::Interval;
 use tradoor_store::now_ms;
 use tradoor_venues::{Product, Venue};
 
 use crate::api::{ApiError, ApiResult, AppState};
-use crate::bhavcopy::Bhavcopy;
 use crate::dns::Doh;
+use crate::bhavcopy::Bhavcopy;
 use crate::ihsg::{self, Ihsg};
 
 const MINUTE: i64 = 60_000;
@@ -111,90 +111,18 @@ enum Source {
 /// Capitalisations in billions of dollars, so a chart's scale reads `2,756.79`
 /// rather than thirteen digits; shares in percent.
 const SERIES: [Series; 12] = [
-    Series {
-        symbol: "TOTAL",
-        name: "Crypto total market cap, $B",
-        quote: "USD",
-        decimals: 2,
-        source: Source::Cap("total / 1e9"),
-    },
-    Series {
-        symbol: "TOTAL2",
-        name: "Crypto market cap less Bitcoin, $B",
-        quote: "USD",
-        decimals: 2,
-        source: Source::Cap("(total - btc) / 1e9"),
-    },
-    Series {
-        symbol: "TOTAL3",
-        name: "Crypto market cap less Bitcoin and Ether, $B",
-        quote: "USD",
-        decimals: 2,
-        source: Source::Cap("(total - btc - eth) / 1e9"),
-    },
-    Series {
-        symbol: "TOTALES",
-        name: "Crypto market cap less stablecoins, $B",
-        quote: "USD",
-        decimals: 2,
-        source: Source::Cap("(total - stable) / 1e9"),
-    },
-    Series {
-        symbol: "OTHERS",
-        name: "Crypto market cap less the ten largest, $B",
-        quote: "USD",
-        decimals: 2,
-        source: Source::Cap("(total - top10) / 1e9"),
-    },
-    Series {
-        symbol: "OTHERS_D",
-        name: "Share outside the ten largest, %",
-        quote: "%",
-        decimals: 2,
-        source: Source::Cap("(total - top10) / total * 100"),
-    },
-    Series {
-        symbol: "BTC_D",
-        name: "Bitcoin dominance, %",
-        quote: "%",
-        decimals: 2,
-        source: Source::Cap("btc / total * 100"),
-    },
-    Series {
-        symbol: "ETH_D",
-        name: "Ether dominance, %",
-        quote: "%",
-        decimals: 2,
-        source: Source::Cap("eth / total * 100"),
-    },
-    Series {
-        symbol: "USDT_D",
-        name: "Tether dominance, %",
-        quote: "%",
-        decimals: 2,
-        source: Source::Cap("usdt / total * 100"),
-    },
-    Series {
-        symbol: "VIX",
-        name: "Cboe Volatility Index, delayed",
-        quote: "",
-        decimals: 2,
-        source: Source::Quoted,
-    },
-    Series {
-        symbol: ihsg::SYMBOL,
-        name: "IDX Composite, Indonesia, daily",
-        quote: "IDR",
-        decimals: 2,
-        source: Source::Filed,
-    },
-    Series {
-        symbol: ihsg::SENSEX,
-        name: "BSE Sensex, India, daily",
-        quote: "INR",
-        decimals: 2,
-        source: Source::Filed,
-    },
+    Series { symbol: "TOTAL", name: "Crypto total market cap, $B", quote: "USD", decimals: 2, source: Source::Cap("total / 1e9") },
+    Series { symbol: "TOTAL2", name: "Crypto market cap less Bitcoin, $B", quote: "USD", decimals: 2, source: Source::Cap("(total - btc) / 1e9") },
+    Series { symbol: "TOTAL3", name: "Crypto market cap less Bitcoin and Ether, $B", quote: "USD", decimals: 2, source: Source::Cap("(total - btc - eth) / 1e9") },
+    Series { symbol: "TOTALES", name: "Crypto market cap less stablecoins, $B", quote: "USD", decimals: 2, source: Source::Cap("(total - stable) / 1e9") },
+    Series { symbol: "OTHERS", name: "Crypto market cap less the ten largest, $B", quote: "USD", decimals: 2, source: Source::Cap("(total - top10) / 1e9") },
+    Series { symbol: "OTHERS_D", name: "Share outside the ten largest, %", quote: "%", decimals: 2, source: Source::Cap("(total - top10) / total * 100") },
+    Series { symbol: "BTC_D", name: "Bitcoin dominance, %", quote: "%", decimals: 2, source: Source::Cap("btc / total * 100") },
+    Series { symbol: "ETH_D", name: "Ether dominance, %", quote: "%", decimals: 2, source: Source::Cap("eth / total * 100") },
+    Series { symbol: "USDT_D", name: "Tether dominance, %", quote: "%", decimals: 2, source: Source::Cap("usdt / total * 100") },
+    Series { symbol: "VIX", name: "Cboe Volatility Index, delayed", quote: "", decimals: 2, source: Source::Quoted },
+    Series { symbol: ihsg::SYMBOL, name: "IDX Composite, Indonesia, daily", quote: "IDR", decimals: 2, source: Source::Filed },
+    Series { symbol: ihsg::SENSEX, name: "BSE Sensex, India, daily", quote: "INR", decimals: 2, source: Source::Filed },
 ];
 
 fn series(symbol: &str) -> Option<&'static Series> {
@@ -239,27 +167,14 @@ struct Caps {
 }
 
 impl Indices {
-    pub fn start(
-        pool: deadpool_postgres::Pool,
-        doh: &Arc<Doh>,
-        data_dir: &Path,
-        stocks: Vec<Arc<Bhavcopy>>,
-        filings: Option<Arc<crate::filings::Filings>>,
-    ) -> anyhow::Result<Arc<Self>> {
-        let http = reqwest::Client::builder()
-            .dns_resolver(doh.resolver())
-            .user_agent(concat!("Stonky/", env!("CARGO_PKG_VERSION")))
-            .timeout(Duration::from_secs(30))
-            .build()?;
+    pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, data_dir: &Path, stocks: Vec<Arc<Bhavcopy>>, filings: Option<Arc<crate::filings::Filings>>) -> anyhow::Result<Arc<Self>> {
+        let http = reqwest::Client::builder().dns_resolver(doh.resolver()).user_agent(concat!("Stonky/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(30)).build()?;
         let indices = Arc::new(Self {
             pool,
             http,
             stable: Mutex::new(None),
             caps: Mutex::new(Caps::default()),
-            filed: vec![
-                Ihsg::open(data_dir)?,
-                Ihsg::open_as(data_dir, ihsg::SENSEX)?,
-            ],
+            filed: vec![Ihsg::open(data_dir)?, Ihsg::open_as(data_dir, ihsg::SENSEX)?],
             stocks,
             filings,
             generation: AtomicU64::new(0),
@@ -315,11 +230,7 @@ impl Indices {
                         self.generation.fetch_add(1, Ordering::Relaxed);
                     }
                     Err(e) => {
-                        tracing::warn!(
-                            error = format!("{e:#}"),
-                            series = filed.symbol(),
-                            "reading a daily series from Yahoo"
-                        );
+                        tracing::warn!(error = format!("{e:#}"), series = filed.symbol(), "reading a daily series from Yahoo");
                         wait = 15 * READ_EVERY;
                     }
                 }
@@ -340,12 +251,7 @@ impl Indices {
 
     async fn read_stablecoins(&self) -> anyhow::Result<()> {
         let list: Value = serde_json::from_str(&self.text(STABLECOINS).await?)?;
-        let worth: f64 = list
-            .as_array()
-            .ok_or_else(|| anyhow!("no stablecoin list"))?
-            .iter()
-            .filter_map(|c| c["market_cap"].as_f64())
-            .sum();
+        let worth: f64 = list.as_array().ok_or_else(|| anyhow!("no stablecoin list"))?.iter().filter_map(|c| c["market_cap"].as_f64()).sum();
         if worth > 0.0 {
             *self.stable.lock().await = Some(worth);
         }
@@ -356,14 +262,8 @@ impl Indices {
     /// figures — or its figures as they are, until they have been paired with the coins.
     async fn read_market_cap(&self) -> anyhow::Result<()> {
         let (global, list) = tokio::join!(self.text(GLOBAL), self.text(COINS));
-        let global = global
-            .ok()
-            .and_then(|b| serde_json::from_str::<Value>(&b).ok())
-            .and_then(|v| market_cap(&v["data"]));
-        let coins = list
-            .ok()
-            .and_then(|b| serde_json::from_str::<Value>(&b).ok())
-            .and_then(|v| coins_of(&v));
+        let global = global.ok().and_then(|b| serde_json::from_str::<Value>(&b).ok()).and_then(|v| market_cap(&v["data"]));
+        let coins = list.ok().and_then(|b| serde_json::from_str::<Value>(&b).ok()).and_then(|v| coins_of(&v));
         let minute = now_ms().div_euclid(MINUTE) * MINUTE;
         let (at, cap) = {
             let mut caps = self.caps.lock().await;
@@ -385,22 +285,12 @@ impl Indices {
                 (Some(scale), Some(c)) => (minute, scale.of(&c)),
                 // Its figures as they are would step from the scaled ones: no minute rather than a step.
                 (Some(_), None) => bail!("CoinGecko's coins did not answer"),
-                (None, _) => {
-                    global.ok_or_else(|| anyhow!("neither of CoinGecko's answers came"))?
-                }
+                (None, _) => global.ok_or_else(|| anyhow!("neither of CoinGecko's answers came"))?,
             };
             match caps.last {
-                Some((t, last))
-                    if at - t <= 10 * MINUTE
-                        && caps.held < HELD_AT_MOST
-                        && out_of_line(&last, &cap) =>
-                {
+                Some((t, last)) if at - t <= 10 * MINUTE && caps.held < HELD_AT_MOST && out_of_line(&last, &cap) => {
                     caps.held += 1;
-                    tracing::warn!(
-                        ?last,
-                        ?cap,
-                        "a market cap minute out of line with the last: held back"
-                    );
+                    tracing::warn!(?last, ?cap, "a market cap minute out of line with the last: held back");
                     return Ok(());
                 }
                 _ => {
@@ -431,25 +321,13 @@ impl Indices {
     /// CoinGecko does.
     async fn read_cap_history(&self) -> anyhow::Result<()> {
         let client = self.pool.get().await?;
-        let oldest: Option<i64> = client
-            .query_one("SELECT min(at) FROM market_cap", &[])
-            .await?
-            .get(0);
+        let oldest: Option<i64> = client.query_one("SELECT min(at) FROM market_cap", &[]).await?.get(0);
         if oldest.is_none_or(|at| at < now_ms() - HISTORY_DAYS / 2 * DAY) {
             return Ok(());
         }
         let Some(first) = client.query_opt("SELECT at, total, btc, eth, usdt, stable FROM market_cap WHERE top10 IS NOT NULL ORDER BY at LIMIT 1", &[]).await? else { return Ok(()) };
         let recorded: i64 = first.get(0);
-        let joint = (
-            Cap {
-                total: first.get(1),
-                btc: first.get(2),
-                eth: first.get(3),
-                usdt: first.get(4),
-                top10: 0.0,
-            },
-            first.get::<_, Option<f64>>(5),
-        );
+        let joint = (Cap { total: first.get(1), btc: first.get(2), eth: first.get(3), usdt: first.get(4), top10: 0.0 }, first.get::<_, Option<f64>>(5));
         drop(client);
         let from = (now_ms().div_euclid(DAY) - HISTORY_DAYS) * DAY;
         let url = format!("{CAP_HISTORY}{}T00:00:00Z", iso_date(from));
@@ -461,23 +339,10 @@ impl Indices {
         let days = cap_days(&serde_json::from_str(&caps?)?);
         let stable = pegged_days(&serde_json::from_str(&stable?)?);
         let usdt = pegged_days(&serde_json::from_str(&usdt?)?);
-        let days: Vec<(i64, Cap, f64)> = days
-            .into_iter()
-            .filter_map(|(at, cap)| {
-                Some((
-                    at,
-                    Cap {
-                        usdt: *usdt.get(&at.div_euclid(DAY))?,
-                        ..cap
-                    },
-                    *stable.get(&at.div_euclid(DAY))?,
-                ))
-            })
-            .collect();
+        let days: Vec<(i64, Cap, f64)> =
+            days.into_iter().filter_map(|(at, cap)| Some((at, Cap { usdt: *usdt.get(&at.div_euclid(DAY))?, ..cap }, *stable.get(&at.div_euclid(DAY))?))).collect();
         let rows = met(days, recorded, joint);
-        let Some(first) = rows.first().map(|r| r.0) else {
-            bail!("no days before the recording in CoinMarketCap's answer")
-        };
+        let Some(first) = rows.first().map(|r| r.0) else { bail!("no days before the recording in CoinMarketCap's answer") };
         let col = |f: fn(&(i64, Cap, f64)) -> f64| rows.iter().map(f).collect::<Vec<f64>>();
         let client = self.pool.get().await?;
         client
@@ -488,13 +353,8 @@ impl Indices {
             )
             .await?;
         drop(client);
-        self.roll_up_between(first, recorded.div_euclid(HOUR) * HOUR)
-            .await?;
-        tracing::info!(
-            days = rows.len(),
-            from = iso_date(first),
-            "read the market cap's year before the recording"
-        );
+        self.roll_up_between(first, recorded.div_euclid(HOUR) * HOUR).await?;
+        tracing::info!(days = rows.len(), from = iso_date(first), "read the market cap's year before the recording");
         Ok(())
     }
 
@@ -503,16 +363,9 @@ impl Indices {
     async fn roll_up(&self, hour: Option<i64>) -> anyhow::Result<()> {
         let from = match hour {
             Some(h) => h,
-            None => self
-                .pool
-                .get()
-                .await?
-                .query_one("SELECT coalesce(max(open_time), 0) FROM index_hour", &[])
-                .await?
-                .get(0),
+            None => self.pool.get().await?.query_one("SELECT coalesce(max(open_time), 0) FROM index_hour", &[]).await?.get(0),
         };
-        self.roll_up_between(from, hour.map_or(i64::MAX, |h| h + HOUR))
-            .await
+        self.roll_up_between(from, hour.map_or(i64::MAX, |h| h + HOUR)).await
     }
 
     /// Each cap series' hourly bars from the moments from `from` to before `to`.
@@ -543,13 +396,7 @@ impl Indices {
         }
         let client = self.pool.get().await?;
         // The whole history the first time; after that the last week, which a correction may touch.
-        let latest: Option<i64> = client
-            .query_one(
-                "SELECT max(open_time) FROM index_bar WHERE symbol = 'VIX' AND final",
-                &[],
-            )
-            .await?
-            .get(0);
+        let latest: Option<i64> = client.query_one("SELECT max(open_time) FROM index_bar WHERE symbol = 'VIX' AND final", &[]).await?.get(0);
         let from = latest.map_or(i64::MIN, |t| t - 7 * DAY);
         let fresh: Vec<&Bar> = bars.iter().filter(|b| b.open_time >= from).collect();
         let col = |f: fn(&Bar) -> f64| fresh.iter().map(|b| f(b)).collect::<Vec<f64>>();
@@ -588,9 +435,7 @@ impl Indices {
     /// The series as the symbol search lists them, each with its latest value
     /// and its change over a day.
     pub async fn products(&self) -> Vec<Product> {
-        let Ok(client) = self.pool.get().await else {
-            return Vec::new();
-        };
+        let Ok(client) = self.pool.get().await else { return Vec::new() };
         let mut out = Vec::new();
         for s in &SERIES {
             let quote = match s.source {
@@ -627,10 +472,7 @@ impl Indices {
                 price_decimals: Some(s.decimals),
                 quote_volume_24h: None,
                 last_price: last,
-                change_pct: last
-                    .zip(before)
-                    .filter(|(_, b)| *b != 0.0)
-                    .map(|(l, b)| (l / b - 1.0) * 100.0),
+                change_pct: last.zip(before).filter(|(_, b)| *b != 0.0).map(|(l, b)| (l / b - 1.0) * 100.0),
                 class: Some("index"),
             });
         }
@@ -641,49 +483,20 @@ impl Indices {
     }
 
     /// An Indian stock's bars, as an index's are answered and kept.
-    fn stock_bars(
-        &self,
-        stocks: &Bhavcopy,
-        symbol: &str,
-        interval: &str,
-        start: Option<i64>,
-        end: Option<i64>,
-        limit: i64,
-    ) -> Result<Bytes, ApiError> {
-        let length =
-            Interval::parse(interval).ok_or_else(|| ApiError::bad_request("no such bar length"))?;
+    fn stock_bars(&self, stocks: &Bhavcopy, symbol: &str, interval: &str, start: Option<i64>, end: Option<i64>, limit: i64) -> Result<Bytes, ApiError> {
+        let length = Interval::parse(interval).ok_or_else(|| ApiError::bad_request("no such bar length"))?;
         let limit = limit.clamp(1, MAX_BARS);
         let key = format!("{symbol}|{interval}|{start:?}|{end:?}|{limit}");
         // The stocks' own rebuilds move the answers on too.
-        let generation = self
-            .generation
-            .load(Ordering::Relaxed)
-            .wrapping_add(stocks.generation.load(Ordering::Relaxed) << 32);
-        if let Some((g, body)) = self
-            .answers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-        {
+        let generation = self.generation.load(Ordering::Relaxed).wrapping_add(stocks.generation.load(Ordering::Relaxed) << 32);
+        if let Some((g, body)) = self.answers.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             if *g == generation {
                 return Ok(body.clone());
             }
         }
         let round = |v: f64| (v * 100.0).round() / 100.0;
         let bars = stocks.bars(symbol, length, start, end, limit as usize);
-        let bars = bars
-            .iter()
-            .map(|c| {
-                Value::from(vec![
-                    c.open_time as f64,
-                    round(c.open),
-                    round(c.high),
-                    round(c.low),
-                    round(c.close),
-                    c.volume,
-                ])
-            })
-            .collect();
+        let bars = bars.iter().map(|c| Value::from(vec![c.open_time as f64, round(c.open), round(c.high), round(c.low), round(c.close), c.volume])).collect();
         Ok(self.answer(key, generation, bars))
     }
 
@@ -709,40 +522,17 @@ struct Cap {
 }
 
 fn market_cap(data: &Value) -> Option<(i64, Cap)> {
-    let counted = data["total_market_cap"]["usd"]
-        .as_f64()
-        .filter(|t| *t > 0.0)?;
+    let counted = data["total_market_cap"]["usd"].as_f64().filter(|t| *t > 0.0)?;
     let shares = data["market_cap_percentage"].as_object()?;
     // What CoinGecko counts some hours of the day and not others, taken out whenever it is in.
-    let left_out: f64 = NO_COINS
-        .iter()
-        .filter_map(|(_, key)| shares.get(*key).and_then(Value::as_f64))
-        .sum::<f64>()
-        * counted
-        / 100.0;
+    let left_out: f64 = NO_COINS.iter().filter_map(|(_, key)| shares.get(*key).and_then(Value::as_f64)).sum::<f64>() * counted / 100.0;
     let total = counted - left_out;
-    let part =
-        |coin: &str| shares.get(coin).and_then(Value::as_f64).unwrap_or(0.0) * counted / 100.0;
-    let mut largest: Vec<f64> = shares
-        .iter()
-        .filter(|(k, _)| NO_COINS.iter().all(|(_, key)| key != k))
-        .filter_map(|(_, v)| v.as_f64())
-        .collect();
+    let part = |coin: &str| shares.get(coin).and_then(Value::as_f64).unwrap_or(0.0) * counted / 100.0;
+    let mut largest: Vec<f64> = shares.iter().filter(|(k, _)| NO_COINS.iter().all(|(_, key)| key != k)).filter_map(|(_, v)| v.as_f64()).collect();
     largest.sort_by(|a, b| b.total_cmp(a));
     let top10 = largest.iter().take(10).sum::<f64>() * counted / 100.0;
-    let at = data["updated_at"]
-        .as_i64()
-        .map_or_else(now_ms, |s| s * 1000);
-    Some((
-        at,
-        Cap {
-            total,
-            btc: part("btc"),
-            eth: part("eth"),
-            usdt: part("usdt"),
-            top10,
-        },
-    ))
+    let at = data["updated_at"].as_i64().map_or_else(now_ms, |s| s * 1000);
+    Some((at, Cap { total, btc: part("btc"), eth: part("eth"), usdt: part("usdt"), top10 }))
 }
 
 /// Listed by CoinGecko but no crypto market's: tokenised loans and the like,
@@ -777,13 +567,7 @@ fn coins_of(list: &Value) -> Option<Coins> {
         .filter_map(cap)
         .collect();
     caps.sort_by(|a, b| b.total_cmp(a));
-    Some(Coins {
-        all: caps.iter().sum(),
-        btc,
-        eth,
-        usdt,
-        top10: caps.iter().take(10).sum(),
-    })
+    Some(Coins { all: caps.iter().sum(), btc, eth, usdt, top10: caps.iter().take(10).sum() })
 }
 
 /// What CoinGecko's figures were to the coins' worth at each of its updates
@@ -800,32 +584,13 @@ impl Scale {
         if self.ratios.back().is_some_and(|(t, _)| *t >= at) {
             return;
         }
-        let r = |figure: f64, worth: f64| {
-            if figure > 0.0 && worth > 0.0 {
-                Some(figure / worth)
-            } else {
-                None
-            }
-        };
-        let (Some(total), Some(btc), Some(eth), Some(usdt), Some(top10)) = (
-            r(cap.total, coins.all),
-            r(cap.btc, coins.btc),
-            r(cap.eth, coins.eth),
-            r(cap.usdt, coins.usdt),
-            r(cap.top10, coins.top10),
-        ) else {
+        let r = |figure: f64, worth: f64| if figure > 0.0 && worth > 0.0 { Some(figure / worth) } else { None };
+        let (Some(total), Some(btc), Some(eth), Some(usdt), Some(top10)) =
+            (r(cap.total, coins.all), r(cap.btc, coins.btc), r(cap.eth, coins.eth), r(cap.usdt, coins.usdt), r(cap.top10, coins.top10))
+        else {
             return;
         };
-        self.ratios.push_back((
-            at,
-            Cap {
-                total,
-                btc,
-                eth,
-                usdt,
-                top10,
-            },
-        ));
+        self.ratios.push_back((at, Cap { total, btc, eth, usdt, top10 }));
         while self.ratios.front().is_some_and(|(t, _)| *t < at - DAY) {
             self.ratios.pop_front();
         }
@@ -839,19 +604,9 @@ impl Scale {
             let mut v: Vec<f64> = self.ratios.iter().map(|(_, c)| f(c)).collect();
             v.sort_by(f64::total_cmp);
             let n = v.len();
-            if n % 2 == 1 {
-                v[n / 2]
-            } else {
-                (v[n / 2 - 1] + v[n / 2]) / 2.0
-            }
+            if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
         };
-        Some(Ratios(Cap {
-            total: of(|c| c.total),
-            btc: of(|c| c.btc),
-            eth: of(|c| c.eth),
-            usdt: of(|c| c.usdt),
-            top10: of(|c| c.top10),
-        }))
+        Some(Ratios(Cap { total: of(|c| c.total), btc: of(|c| c.btc), eth: of(|c| c.eth), usdt: of(|c| c.usdt), top10: of(|c| c.top10) }))
     }
 }
 
@@ -862,24 +617,14 @@ struct Ratios(Cap);
 impl Ratios {
     fn of(&self, c: &Coins) -> Cap {
         let r = self.0;
-        Cap {
-            total: c.all * r.total,
-            btc: c.btc * r.btc,
-            eth: c.eth * r.eth,
-            usdt: c.usdt * r.usdt,
-            top10: c.top10 * r.top10,
-        }
+        Cap { total: c.all * r.total, btc: c.btc * r.btc, eth: c.eth * r.eth, usdt: c.usdt * r.usdt, top10: c.top10 * r.top10 }
     }
 }
 
 /// Whether a part moved further than a minute moves it.
 fn out_of_line(last: &Cap, now: &Cap) -> bool {
     let far = |a: f64, b: f64| a > 0.0 && (b / a - 1.0).abs() > STEP_AT_MOST;
-    far(last.total, now.total)
-        || far(last.btc, now.btc)
-        || far(last.eth, now.eth)
-        || far(last.usdt, now.usdt)
-        || far(last.top10, now.top10)
+    far(last.total, now.total) || far(last.btc, now.btc) || far(last.eth, now.eth) || far(last.usdt, now.usdt) || far(last.top10, now.top10)
 }
 
 /// A worth has no session to open: each bar opens where the one before
@@ -898,21 +643,9 @@ fn from_last_close(bars: &mut [(i64, f64, f64, f64, f64)]) {
 /// The days before `recorded`, each part scaled by what the recording's first
 /// figures are to the day they fall in (the last before them, if it is not
 /// there): the history meets the recording rather than stepping to it.
-fn met(
-    days: Vec<(i64, Cap, f64)>,
-    recorded: i64,
-    (cap, stable): (Cap, Option<f64>),
-) -> Vec<(i64, Cap, f64)> {
-    let Some(&(_, then, then_stable)) = days.iter().filter(|d| d.0 <= recorded).next_back() else {
-        return Vec::new();
-    };
-    let ratio = |now: f64, then: f64| {
-        if now > 0.0 && then > 0.0 {
-            now / then
-        } else {
-            1.0
-        }
-    };
+fn met(days: Vec<(i64, Cap, f64)>, recorded: i64, (cap, stable): (Cap, Option<f64>)) -> Vec<(i64, Cap, f64)> {
+    let Some(&(_, then, then_stable)) = days.iter().filter(|d| d.0 <= recorded).next_back() else { return Vec::new() };
+    let ratio = |now: f64, then: f64| if now > 0.0 && then > 0.0 { now / then } else { 1.0 };
     let r = Cap {
         total: ratio(cap.total, then.total),
         btc: ratio(cap.btc, then.btc),
@@ -923,64 +656,32 @@ fn met(
     let rs = stable.map_or(1.0, |s| ratio(s, then_stable));
     days.into_iter()
         .filter(|d| d.0 < recorded)
-        .map(|(at, c, s)| {
-            (
-                at,
-                Cap {
-                    total: c.total * r.total,
-                    btc: c.btc * r.btc,
-                    eth: c.eth * r.eth,
-                    usdt: c.usdt * r.usdt,
-                    top10: 0.0,
-                },
-                s * rs,
-            )
-        })
+        .map(|(at, c, s)| (at, Cap { total: c.total * r.total, btc: c.btc * r.btc, eth: c.eth * r.eth, usdt: c.usdt * r.usdt, top10: 0.0 }, s * rs))
         .collect()
 }
 
 /// CoinMarketCap's daily figures: each day's total worth, and Bitcoin's and
 /// Ether's from their shares (Tether's is filled in from DefiLlama).
 fn cap_days(v: &Value) -> Vec<(i64, Cap)> {
-    let Some(quotes) = v["data"]["quotes"].as_array() else {
-        return Vec::new();
-    };
+    let Some(quotes) = v["data"]["quotes"].as_array() else { return Vec::new() };
     quotes
         .iter()
         .filter_map(|q| {
             let at = parse_iso(q["timestamp"].as_str()?.get(..19)?)?;
-            let total = q["quote"]["USD"]["total_market_cap"]
-                .as_f64()
-                .filter(|t| *t > 0.0)?;
+            let total = q["quote"]["USD"]["total_market_cap"].as_f64().filter(|t| *t > 0.0)?;
             let share = |key: &str| q[key].as_f64().map(|p| p * total / 100.0);
-            Some((
-                at,
-                Cap {
-                    total,
-                    btc: share("btc_dominance")?,
-                    eth: share("eth_dominance")?,
-                    usdt: 0.0,
-                    top10: 0.0,
-                },
-            ))
+            Some((at, Cap { total, btc: share("btc_dominance")?, eth: share("eth_dominance")?, usdt: 0.0, top10: 0.0 }))
         })
         .collect()
 }
 
 /// DefiLlama's stablecoin history: dollars in circulation by day since the epoch.
 fn pegged_days(v: &Value) -> HashMap<i64, f64> {
-    let Some(days) = v.as_array() else {
-        return HashMap::new();
-    };
+    let Some(days) = v.as_array() else { return HashMap::new() };
     days.iter()
         .filter_map(|d| {
-            let at = d["date"]
-                .as_str()
-                .and_then(|t| t.parse::<i64>().ok())
-                .or_else(|| d["date"].as_i64())?;
-            let worth = d["totalCirculatingUSD"]["peggedUSD"]
-                .as_f64()
-                .filter(|w| *w > 0.0)?;
+            let at = d["date"].as_str().and_then(|t| t.parse::<i64>().ok()).or_else(|| d["date"].as_i64())?;
+            let worth = d["totalCirculatingUSD"]["peggedUSD"].as_f64().filter(|w| *w > 0.0)?;
             Some((at.div_euclid(86_400), worth))
         })
         .collect()
@@ -1012,21 +713,10 @@ fn eastern_time(text: &str) -> Option<i64> {
     let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
     let (year, month, day) = (d.next()??, d.next()??, d.next()??);
     let mut t = time.split(':').map(|p| p.parse::<i64>().ok());
-    let local = days_from_civil(year, month, day) * DAY
-        + t.next()?? * HOUR
-        + t.next()?? * MINUTE
-        + t.next()?? * 1000;
+    let local = days_from_civil(year, month, day) * DAY + t.next()?? * HOUR + t.next()?? * MINUTE + t.next()?? * 1000;
     let sunday_from = |day: i64| day + (7 - (day + 4).rem_euclid(7)) % 7;
-    let summer = (sunday_from(days_from_civil(year, 3, 1)) + 7) * DAY + 2 * HOUR
-        ..sunday_from(days_from_civil(year, 11, 1)) * DAY + 2 * HOUR;
-    Some(
-        local
-            + if summer.contains(&local) {
-                4 * HOUR
-            } else {
-                5 * HOUR
-            },
-    )
+    let summer = (sunday_from(days_from_civil(year, 3, 1)) + 7) * DAY + 2 * HOUR..sunday_from(days_from_civil(year, 11, 1)) * DAY + 2 * HOUR;
+    Some(local + if summer.contains(&local) { 4 * HOUR } else { 5 * HOUR })
 }
 
 /// `DATE,OPEN,HIGH,LOW,CLOSE` with dates as `MM/DD/YYYY`, oldest first.
@@ -1037,13 +727,7 @@ fn cboe_history(text: &str) -> Vec<Bar> {
             let mut date = cols.next()?.split('/').map(|p| p.parse::<i64>().ok());
             let (month, day, year) = (date.next()??, date.next()??, date.next()??);
             let mut num = || cols.next()?.parse::<f64>().ok().filter(|v| *v > 0.0);
-            Some(Bar {
-                open_time: days_from_civil(year, month, day) * DAY,
-                open: num()?,
-                high: num()?,
-                low: num()?,
-                close: num()?,
-            })
+            Some(Bar { open_time: days_from_civil(year, month, day) * DAY, open: num()?, high: num()?, low: num()?, close: num()? })
         })
         .collect()
 }
@@ -1105,9 +789,7 @@ impl Step {
     fn opening(self, at: &str) -> String {
         match self {
             Step::Fixed(ms, offset) => format!("(({at} - {offset}) / {ms}) * {ms} + {offset}"),
-            Step::Month => format!(
-                "(extract(epoch FROM date_trunc('month', to_timestamp({at} / 1000.0) AT TIME ZONE 'UTC')) * 1000)::bigint"
-            ),
+            Step::Month => format!("(extract(epoch FROM date_trunc('month', to_timestamp({at} / 1000.0) AT TIME ZONE 'UTC')) * 1000)::bigint"),
         }
     }
 }
@@ -1116,14 +798,7 @@ impl Indices {
     /// An index's bars as JSON, `[open time, open, high, low, close, volume]`,
     /// oldest first, the forming one with them — from `start` on when it is
     /// given, else the newest up to `end` — kept until the next write.
-    async fn bars(
-        &self,
-        s: &'static Series,
-        interval: &str,
-        start: Option<i64>,
-        end: Option<i64>,
-        limit: i64,
-    ) -> Result<Bytes, ApiError> {
+    async fn bars(&self, s: &'static Series, interval: &str, start: Option<i64>, end: Option<i64>, limit: i64) -> Result<Bytes, ApiError> {
         let step = step_of(interval).ok_or_else(|| ApiError::bad_request("no such bar length"))?;
         let limit = limit.clamp(1, MAX_BARS);
         // An end at or past the forming bar's opening asks for the latest bars:
@@ -1134,23 +809,14 @@ impl Indices {
         });
         let key = format!("{}|{interval}|{start:?}|{end:?}|{limit}", s.symbol);
         let generation = self.generation.load(Ordering::Relaxed);
-        if let Some((g, body)) = self
-            .answers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-        {
+        if let Some((g, body)) = self.answers.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             if *g == generation {
                 return Ok(body.clone());
             }
         }
         // The moments the bars asked for can hold: a bar more either side, cut to `limit` below.
         let (from, to) = match (start, end) {
-            (Some(start), end) => (
-                start,
-                end.unwrap_or(i64::MAX / 2)
-                    .min(start + (limit + 1) * step.span()),
-            ),
+            (Some(start), end) => (start, end.unwrap_or(i64::MAX / 2).min(start + (limit + 1) * step.span())),
             (None, end) => {
                 let end = end.unwrap_or_else(now_ms);
                 (end - (limit + 1) * step.span(), end + step.span())
@@ -1179,74 +845,27 @@ impl Indices {
             )
         };
         if let Source::Filed = s.source {
-            let length = Interval::parse(interval)
-                .ok_or_else(|| ApiError::bad_request("no such bar length"))?;
-            let bars = self
-                .filed(s.symbol)
-                .map(|f| f.bars(length, start, end, limit as usize))
-                .unwrap_or_default();
-            let bars = bars
-                .iter()
-                .map(|c| {
-                    Value::from(vec![
-                        c.open_time as f64,
-                        s.round(c.open),
-                        s.round(c.high),
-                        s.round(c.low),
-                        s.round(c.close),
-                        c.volume,
-                    ])
-                })
-                .collect();
+            let length = Interval::parse(interval).ok_or_else(|| ApiError::bad_request("no such bar length"))?;
+            let bars = self.filed(s.symbol).map(|f| f.bars(length, start, end, limit as usize)).unwrap_or_default();
+            let bars = bars.iter().map(|c| Value::from(vec![c.open_time as f64, s.round(c.open), s.round(c.high), s.round(c.low), s.round(c.close), c.volume])).collect();
             return Ok(self.answer(key, generation, bars));
         }
         let client = self.pool.get().await?;
         let rows = match s.source {
-            Source::Cap(_) if hourly => {
-                client
-                    .query(&rolled("index_hour"), &[&from, &to, &s.symbol])
-                    .await?
-            }
-            Source::Cap(expr) => {
-                client
-                    .query(&points("market_cap", expr, ""), &[&from, &to])
-                    .await?
-            }
-            Source::Quoted if intraday => {
-                client
-                    .query(
-                        &points("index_tick", "value", "AND symbol = $3"),
-                        &[&from, &to, &s.symbol],
-                    )
-                    .await?
-            }
-            Source::Quoted => {
-                client
-                    .query(&rolled("index_bar"), &[&from, &to, &s.symbol])
-                    .await?
-            }
+            Source::Cap(_) if hourly => client.query(&rolled("index_hour"), &[&from, &to, &s.symbol]).await?,
+            Source::Cap(expr) => client.query(&points("market_cap", expr, ""), &[&from, &to]).await?,
+            Source::Quoted if intraday => client.query(&points("index_tick", "value", "AND symbol = $3"), &[&from, &to, &s.symbol]).await?,
+            Source::Quoted => client.query(&rolled("index_bar"), &[&from, &to, &s.symbol]).await?,
             Source::Filed => unreachable!("answered from memory above"),
         };
-        let mut ohlc: Vec<(i64, f64, f64, f64, f64)> = rows
-            .iter()
-            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
-            .collect();
+        let mut ohlc: Vec<(i64, f64, f64, f64, f64)> = rows.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))).collect();
         if let Source::Cap(_) = s.source {
             from_last_close(&mut ohlc);
         }
         let mut bars: Vec<Value> = ohlc
             .iter()
             .filter(|b| start.is_none_or(|start| b.0 >= start) && end.is_none_or(|end| b.0 <= end))
-            .map(|b| {
-                Value::from(vec![
-                    b.0 as f64,
-                    s.round(b.1),
-                    s.round(b.2),
-                    s.round(b.3),
-                    s.round(b.4),
-                    0.0,
-                ])
-            })
+            .map(|b| Value::from(vec![b.0 as f64, s.round(b.1), s.round(b.2), s.round(b.3), s.round(b.4), 0.0]))
             .collect();
         let keep = limit as usize;
         if start.is_some() {
@@ -1275,14 +894,7 @@ impl Indices {
 /// cacheable there) answers the visitors near it without the trip here, and a
 /// browser polling every fifteen asks afresh each time.
 fn json(body: Bytes) -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, "public, max-age=10, s-maxage=15"),
-        ],
-        body,
-    )
-        .into_response()
+    ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=10, s-maxage=15")], body).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1299,39 +911,16 @@ pub struct Ask {
 pub async fn candles(State(state): State<AppState>, Query(ask): Query<Ask>) -> ApiResult<Response> {
     if let Some(stocks) = state.indices.stock(&ask.symbol) {
         if !matches!(ask.interval.as_str(), "1d" | "1w" | "1M") {
-            return Err(ApiError::bad_request(
-                "Indian stocks have daily bars only: choose 1D or longer",
-            ));
+            return Err(ApiError::bad_request("Indian stocks have daily bars only: choose 1D or longer"));
         }
-        return Ok(json(state.indices.stock_bars(
-            stocks,
-            &ask.symbol,
-            &ask.interval,
-            ask.start,
-            ask.end,
-            ask.limit.unwrap_or(500),
-        )?));
+        return Ok(json(state.indices.stock_bars(stocks, &ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500))?));
     }
     let s = series(&ask.symbol).ok_or_else(|| ApiError::bad_request("no such index"))?;
     // Told to a chart; `latest` answers a watchlist's other indices instead, with none of its bars.
     if matches!(s.source, Source::Filed) && !matches!(ask.interval.as_str(), "1d" | "1w" | "1M") {
-        return Err(ApiError::bad_request(format!(
-            "{} has daily bars only: choose 1D or longer",
-            s.symbol
-        )));
+        return Err(ApiError::bad_request(format!("{} has daily bars only: choose 1D or longer", s.symbol)));
     }
-    Ok(json(
-        state
-            .indices
-            .bars(
-                s,
-                &ask.interval,
-                ask.start,
-                ask.end,
-                ask.limit.unwrap_or(500),
-            )
-            .await?,
-    ))
+    Ok(json(state.indices.bars(s, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500)).await?))
 }
 
 #[derive(Deserialize)]
@@ -1343,10 +932,7 @@ pub struct Latest {
 /// `GET /api/index/latest?symbols=TOTAL,VIX&interval=1d`: each index's last
 /// two bars, the forming one last, by symbol — every index a watchlist shows,
 /// in one request. A symbol that is no index is left out.
-pub async fn latest(
-    State(state): State<AppState>,
-    Query(ask): Query<Latest>,
-) -> ApiResult<Response> {
+pub async fn latest(State(state): State<AppState>, Query(ask): Query<Latest>) -> ApiResult<Response> {
     let mut body = b"{".to_vec();
     let mut first = true;
     for symbol in ask.symbols.split(',').take(LATEST_AT_MOST) {
@@ -1354,14 +940,8 @@ pub async fn latest(
             state.indices.bars(s, &ask.interval, None, None, 2).await?
         } else if let Some(stocks) = state.indices.stock(symbol) {
             // A stock has no bar shorter than a day: a watchlist's other lengths are its days.
-            let interval = if matches!(ask.interval.as_str(), "1w" | "1M") {
-                ask.interval.as_str()
-            } else {
-                "1d"
-            };
-            state
-                .indices
-                .stock_bars(stocks, symbol, interval, None, None, 2)?
+            let interval = if matches!(ask.interval.as_str(), "1w" | "1M") { ask.interval.as_str() } else { "1d" };
+            state.indices.stock_bars(stocks, symbol, interval, None, None, 2)?
         } else {
             continue;
         };
@@ -1390,72 +970,30 @@ mod tests {
         let days = cap_days(&caps);
         assert_eq!(days.len(), 1);
         assert_eq!(days[0].0, parse_iso("2025-12-10").unwrap());
-        assert_eq!(
-            (days[0].1.total, days[0].1.btc, days[0].1.eth),
-            (2000.0, 1200.0, 200.0)
-        );
+        assert_eq!((days[0].1.total, days[0].1.btc, days[0].1.eth), (2000.0, 1200.0, 200.0));
         let pegged: Value = serde_json::from_str(r#"[{"date": "1765324800", "totalCirculatingUSD": {"peggedUSD": 180.5}}, {"date": "1765411200", "totalCirculatingUSD": {}}]"#).unwrap();
         let pegged = pegged_days(&pegged);
-        assert_eq!(
-            pegged.get(&(parse_iso("2025-12-10").unwrap() / DAY)),
-            Some(&180.5)
-        );
+        assert_eq!(pegged.get(&(parse_iso("2025-12-10").unwrap() / DAY)), Some(&180.5));
         assert_eq!(pegged.len(), 1);
     }
 
     #[test]
     fn the_year_before_meets_the_recording() {
-        let cap = |total: f64| Cap {
-            total,
-            btc: total / 2.0,
-            eth: total / 10.0,
-            usdt: total / 20.0,
-            top10: 0.0,
-        };
-        let days = vec![
-            (0, cap(100.0), 10.0),
-            (DAY, cap(200.0), 20.0),
-            (2 * DAY, cap(400.0), 40.0),
-        ];
-        let joint = (
-            Cap {
-                total: 300.0,
-                btc: 150.0,
-                eth: 30.0,
-                usdt: 15.0,
-                top10: 1.0,
-            },
-            Some(30.0),
-        );
+        let cap = |total: f64| Cap { total, btc: total / 2.0, eth: total / 10.0, usdt: total / 20.0, top10: 0.0 };
+        let days = vec![(0, cap(100.0), 10.0), (DAY, cap(200.0), 20.0), (2 * DAY, cap(400.0), 40.0)];
+        let joint = (Cap { total: 300.0, btc: 150.0, eth: 30.0, usdt: 15.0, top10: 1.0 }, Some(30.0));
         let rows = met(days, DAY + HOUR, joint);
         assert_eq!(rows.len(), 2);
         let (at, c, s) = rows[1];
-        assert_eq!(
-            (at, c.total, c.btc, c.eth, c.usdt, s),
-            (DAY, 300.0, 150.0, 30.0, 15.0, 30.0)
-        );
-        assert_eq!(
-            (rows[0].1.total, rows[0].1.btc, rows[0].2),
-            (150.0, 75.0, 15.0)
-        );
+        assert_eq!((at, c.total, c.btc, c.eth, c.usdt, s), (DAY, 300.0, 150.0, 30.0, 15.0, 30.0));
+        assert_eq!((rows[0].1.total, rows[0].1.btc, rows[0].2), (150.0, 75.0, 15.0));
     }
 
     #[test]
     fn a_worth_opens_where_it_last_closed() {
-        let mut bars = vec![
-            (0, 5.0, 5.0, 5.0, 5.0),
-            (1, 7.0, 7.0, 7.0, 7.0),
-            (2, 6.0, 6.5, 5.5, 6.0),
-        ];
+        let mut bars = vec![(0, 5.0, 5.0, 5.0, 5.0), (1, 7.0, 7.0, 7.0, 7.0), (2, 6.0, 6.5, 5.5, 6.0)];
         from_last_close(&mut bars);
-        assert_eq!(
-            bars,
-            vec![
-                (0, 5.0, 5.0, 5.0, 5.0),
-                (1, 5.0, 7.0, 5.0, 7.0),
-                (2, 7.0, 7.0, 5.5, 6.0)
-            ]
-        );
+        assert_eq!(bars, vec![(0, 5.0, 5.0, 5.0, 5.0), (1, 5.0, 7.0, 5.0, 7.0), (2, 7.0, 7.0, 5.5, 6.0)]);
     }
 
     #[test]
@@ -1463,11 +1001,7 @@ mod tests {
         assert_eq!(days_from_civil(1970, 1, 1), 0);
         assert_eq!(days_from_civil(2000, 3, 1), 11_017);
         assert_eq!(days_from_civil(2026, 10, 16) * DAY, 1_792_108_800_000);
-        assert_eq!(
-            (days_from_civil(2026, 10, 12) * DAY - MONDAY) % (7 * DAY),
-            0,
-            "a Monday opens a week"
-        );
+        assert_eq!((days_from_civil(2026, 10, 12) * DAY - MONDAY) % (7 * DAY), 0, "a Monday opens a week");
     }
 
     #[test]
@@ -1475,38 +1009,16 @@ mod tests {
         let text = "DATE,OPEN,HIGH,LOW,CLOSE\n01/02/1990,17.240000,17.240000,17.240000,17.240000\n10/16/2026,16.020000,22.310000,15.720000,19.990000\n";
         let bars = cboe_history(text);
         assert_eq!(bars.len(), 2, "the header is no bar");
-        assert_eq!(
-            bars[1],
-            Bar {
-                open_time: 1_792_108_800_000,
-                open: 16.02,
-                high: 22.31,
-                low: 15.72,
-                close: 19.99
-            }
-        );
+        assert_eq!(bars[1], Bar { open_time: 1_792_108_800_000, open: 16.02, high: 22.31, low: 15.72, close: 19.99 });
     }
 
     #[test]
     fn the_quote_is_the_day_of_its_last_trade() {
         let data: Value = serde_json::from_str(r#"{"current_price": 19.99, "open": 15.81, "high": 22.31, "low": 15.72, "last_trade_time": "2026-10-16T16:15:01"}"#).unwrap();
-        assert_eq!(
-            cboe_quote(&data),
-            Some(Bar {
-                open_time: 1_792_108_800_000,
-                open: 15.81,
-                high: 22.31,
-                low: 15.72,
-                close: 19.99
-            })
-        );
+        assert_eq!(cboe_quote(&data), Some(Bar { open_time: 1_792_108_800_000, open: 15.81, high: 22.31, low: 15.72, close: 19.99 }));
         let early: Value = serde_json::from_str(r#"{"current_price": 18.5, "open": 0, "high": 0, "low": 0, "last_trade_time": "2026-10-19T03:20:00"}"#).unwrap();
         let bar = cboe_quote(&early).unwrap();
-        assert_eq!(
-            (bar.open, bar.high, bar.low),
-            (18.5, 18.5, 18.5),
-            "before the open, the price is all of the bar"
-        );
+        assert_eq!((bar.open, bar.high, bar.low), (18.5, 18.5, 18.5), "before the open, the price is all of the bar");
     }
 
     #[test]
@@ -1518,32 +1030,14 @@ mod tests {
         .unwrap();
         let (at, cap) = market_cap(&data).unwrap();
         assert_eq!(at, 1_792_235_000_000);
-        assert_eq!(
-            cap,
-            Cap {
-                total: 2000.0,
-                btc: 1200.0,
-                eth: 200.0,
-                usdt: 100.0,
-                top10: 1740.0
-            }
-        );
+        assert_eq!(cap, Cap { total: 2000.0, btc: 1200.0, eth: 200.0, usdt: 100.0, top10: 1740.0 });
         // The hours CoinGecko counts the loan pool in: out of the total and the ten largest.
         let counted: Value = serde_json::from_str(
             r#"{"total_market_cap": {"usd": 2000.0}, "updated_at": 1792235000,
                 "market_cap_percentage": {"btc": 60.0, "eth": 10.0, "usdt": 5.0, "figr_heloc": 4.0, "bnb": 3.0, "xrp": 2.0, "usdc": 2.0, "sol": 2.0, "trx": 1.0, "doge": 1.0}}"#,
         )
         .unwrap();
-        assert_eq!(
-            market_cap(&counted).unwrap().1,
-            Cap {
-                total: 1920.0,
-                btc: 1200.0,
-                eth: 200.0,
-                usdt: 100.0,
-                top10: 1720.0
-            }
-        );
+        assert_eq!(market_cap(&counted).unwrap().1, Cap { total: 1920.0, btc: 1200.0, eth: 200.0, usdt: 100.0, top10: 1720.0 });
     }
 
     #[test]
@@ -1553,60 +1047,22 @@ mod tests {
                 {"id": "dust", "market_cap": null}, {"id": "glitch", "market_cap": 235000000.0}, {"id": "figure-heloc", "market_cap": 29.0}]"#,
         )
         .unwrap();
-        assert_eq!(
-            coins_of(&list),
-            Some(Coins {
-                all: 2000.0,
-                btc: 1600.0,
-                eth: 300.0,
-                usdt: 100.0,
-                top10: 2000.0
-            })
-        );
-        let no_tether: Value = serde_json::from_str(
-            r#"[{"id": "bitcoin", "market_cap": 1600.0}, {"id": "ethereum", "market_cap": 300.0}]"#,
-        )
-        .unwrap();
-        assert_eq!(
-            coins_of(&no_tether),
-            None,
-            "a list missing a part is no list"
-        );
+        assert_eq!(coins_of(&list), Some(Coins { all: 2000.0, btc: 1600.0, eth: 300.0, usdt: 100.0, top10: 2000.0 }));
+        let no_tether: Value = serde_json::from_str(r#"[{"id": "bitcoin", "market_cap": 1600.0}, {"id": "ethereum", "market_cap": 300.0}]"#).unwrap();
+        assert_eq!(coins_of(&no_tether), None, "a list missing a part is no list");
     }
 
     #[test]
     fn coingecko_s_recounts_move_no_bar() {
-        let coins = Coins {
-            all: 2000.0,
-            btc: 1000.0,
-            eth: 200.0,
-            usdt: 100.0,
-            top10: 1600.0,
-        };
-        let figures = |total: f64, btc: f64| Cap {
-            total,
-            btc,
-            eth: 200.0,
-            usdt: 100.0,
-            top10: 1600.0,
-        };
+        let coins = Coins { all: 2000.0, btc: 1000.0, eth: 200.0, usdt: 100.0, top10: 1600.0 };
+        let figures = |total: f64, btc: f64| Cap { total, btc, eth: 200.0, usdt: 100.0, top10: 1600.0 };
         let mut scale = Scale::default();
         // Most of the day CoinGecko counts the whole at 0.97 of the coins; for a few hours at 0.99.
-        for (i, total) in [1940.0, 1940.0, 1980.0, 1940.0, 1980.0, 1940.0, 1940.0]
-            .into_iter()
-            .enumerate()
-        {
+        for (i, total) in [1940.0, 1940.0, 1980.0, 1940.0, 1980.0, 1940.0, 1940.0].into_iter().enumerate() {
             scale.add(i as i64 * 10 * MINUTE, &figures(total, 1000.0), &coins);
         }
-        let cap = scale.median().unwrap().of(&Coins {
-            all: 2200.0,
-            btc: 1100.0,
-            ..coins
-        });
-        assert!(
-            (cap.total - 2134.0).abs() < 1e-9 && (cap.btc - 1100.0).abs() < 1e-9,
-            "{cap:?}"
-        );
+        let cap = scale.median().unwrap().of(&Coins { all: 2200.0, btc: 1100.0, ..coins });
+        assert!((cap.total - 2134.0).abs() < 1e-9 && (cap.btc - 1100.0).abs() < 1e-9, "{cap:?}");
         // The same figures again are no new update; a day on, the first are let go.
         scale.add(6 * 10 * MINUTE, &figures(2000.0, 1000.0), &coins);
         assert_eq!(scale.ratios.len(), 7);
@@ -1616,58 +1072,19 @@ mod tests {
 
     #[test]
     fn a_minute_far_from_the_last_is_out_of_line() {
-        let last = Cap {
-            total: 1750.0,
-            btc: 968.0,
-            eth: 180.0,
-            usdt: 171.0,
-            top10: 1500.0,
-        };
-        assert!(!out_of_line(
-            &last,
-            &Cap {
-                total: 1760.0,
-                btc: 975.0,
-                ..last
-            }
-        ));
-        assert!(out_of_line(
-            &last,
-            &Cap {
-                total: 237_553.0,
-                ..last
-            }
-        ));
+        let last = Cap { total: 1750.0, btc: 968.0, eth: 180.0, usdt: 171.0, top10: 1500.0 };
+        assert!(!out_of_line(&last, &Cap { total: 1760.0, btc: 975.0, ..last }));
+        assert!(out_of_line(&last, &Cap { total: 237_553.0, ..last }));
         assert!(out_of_line(&last, &Cap { btc: 11.0, ..last }));
     }
 
     #[test]
     fn new_york_s_clock_reads_as_utc() {
-        assert_eq!(
-            eastern_time("2026-10-16T16:15:01"),
-            Some(days_from_civil(2026, 10, 16) * DAY + 20 * HOUR + 15 * MINUTE + 1000),
-            "October: daylight time, four hours behind"
-        );
-        assert_eq!(
-            eastern_time("2026-12-01T09:30:00"),
-            Some(days_from_civil(2026, 12, 1) * DAY + 14 * HOUR + 30 * MINUTE),
-            "December: standard time, five behind"
-        );
-        assert_eq!(
-            eastern_time("2026-03-08T01:59:00"),
-            Some(days_from_civil(2026, 3, 8) * DAY + 6 * HOUR + 59 * MINUTE),
-            "just before the clocks go forward"
-        );
-        assert_eq!(
-            eastern_time("2026-03-08T03:00:00"),
-            Some(days_from_civil(2026, 3, 8) * DAY + 7 * HOUR),
-            "and after"
-        );
-        assert_eq!(
-            eastern_time("2026-11-01T02:30:00"),
-            Some(days_from_civil(2026, 11, 1) * DAY + 7 * HOUR + 30 * MINUTE),
-            "back on standard time"
-        );
+        assert_eq!(eastern_time("2026-10-16T16:15:01"), Some(days_from_civil(2026, 10, 16) * DAY + 20 * HOUR + 15 * MINUTE + 1000), "October: daylight time, four hours behind");
+        assert_eq!(eastern_time("2026-12-01T09:30:00"), Some(days_from_civil(2026, 12, 1) * DAY + 14 * HOUR + 30 * MINUTE), "December: standard time, five behind");
+        assert_eq!(eastern_time("2026-03-08T01:59:00"), Some(days_from_civil(2026, 3, 8) * DAY + 6 * HOUR + 59 * MINUTE), "just before the clocks go forward");
+        assert_eq!(eastern_time("2026-03-08T03:00:00"), Some(days_from_civil(2026, 3, 8) * DAY + 7 * HOUR), "and after");
+        assert_eq!(eastern_time("2026-11-01T02:30:00"), Some(days_from_civil(2026, 11, 1) * DAY + 7 * HOUR + 30 * MINUTE), "back on standard time");
         assert_eq!(eastern_time("yesterday"), None);
     }
 
@@ -1676,16 +1093,8 @@ mod tests {
         assert_eq!(step_of("4h"), Some(Step::Fixed(4 * 3_600_000, 0)));
         assert_eq!(step_of("1w"), Some(Step::Fixed(7 * DAY, MONDAY)));
         assert_eq!(step_of("3d"), None, "folded by the page from days");
-        assert_eq!(
-            Step::Fixed(7 * DAY, MONDAY).opening("at"),
-            format!("((at - {MONDAY}) / {}) * {} + {MONDAY}", 7 * DAY, 7 * DAY)
-        );
-        assert!(
-            SERIES
-                .iter()
-                .all(|s| tradoor_venues::MarketRef::new(Venue::Index, s.symbol).is_some()),
-            "every symbol is a market's"
-        );
+        assert_eq!(Step::Fixed(7 * DAY, MONDAY).opening("at"), format!("((at - {MONDAY}) / {}) * {} + {MONDAY}", 7 * DAY, 7 * DAY));
+        assert!(SERIES.iter().all(|s| tradoor_venues::MarketRef::new(Venue::Index, s.symbol).is_some()), "every symbol is a market's");
         assert_eq!(series("BTC_D").unwrap().round(59.30406459), 59.3);
     }
 }
@@ -1697,93 +1106,42 @@ pub struct ExchangeAsk {
 
 /// The stocks of the exchange asked for (`nse` when none is named), as the server reads them.
 fn stocks_of(state: &AppState, ask: &ExchangeAsk) -> Result<Arc<Bhavcopy>, ApiError> {
-    let exch = crate::bhavcopy::Exch::parse(ask.exchange.as_deref().unwrap_or("nse"))
-        .ok_or_else(|| ApiError::bad_request("no such exchange: nse or bse"))?;
-    state
-        .indices
-        .stocks
-        .iter()
-        .find(|s| s.exchange() == exch)
-        .cloned()
-        .ok_or_else(|| {
-            ApiError::bad_request(
-                "this server does not read that exchange's Bhavcopy (TRADOOR_BHAVCOPY)",
-            )
-        })
+    let exch = crate::bhavcopy::Exch::parse(ask.exchange.as_deref().unwrap_or("nse")).ok_or_else(|| ApiError::bad_request("no such exchange: nse or bse"))?;
+    state.indices.stocks.iter().find(|s| s.exchange() == exch).cloned().ok_or_else(|| ApiError::bad_request("this server does not read that exchange's Bhavcopy (TRADOOR_BHAVCOPY)"))
 }
 
 /// What changes once a day may be kept a few minutes.
 fn daily_json(body: Bytes) -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, "public, max-age=300"),
-        ],
-        body,
-    )
-        .into_response()
+    ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=300")], body).into_response()
 }
 
 /// `GET /api/screens?exchange=nse`: every premade screen run over the newest day's stocks (screens.rs).
-pub async fn screens(
-    State(state): State<AppState>,
-    Query(ask): Query<ExchangeAsk>,
-) -> ApiResult<Response> {
-    let body = stocks_of(&state, &ask)?.screens().ok_or_else(|| {
-        ApiError::bad_request("the screens are not built yet: the history is still being read")
-    })?;
+pub async fn screens(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
+    let body = stocks_of(&state, &ask)?.screens().ok_or_else(|| ApiError::bad_request("the screens are not built yet: the history is still being read"))?;
     Ok(daily_json(body))
 }
 
 /// `GET /api/breadth?exchange=nse`: the market's breadth, a row a trading day (screens.rs).
-pub async fn breadth(
-    State(state): State<AppState>,
-    Query(ask): Query<ExchangeAsk>,
-) -> ApiResult<Response> {
-    let body = stocks_of(&state, &ask)?.breadth().ok_or_else(|| {
-        ApiError::bad_request("the breadth is not built yet: the history is still being read")
-    })?;
+pub async fn breadth(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
+    let body = stocks_of(&state, &ask)?.breadth().ok_or_else(|| ApiError::bad_request("the breadth is not built yet: the history is still being read"))?;
     Ok(daily_json(body))
 }
 
 /// `GET /api/stock-health?exchange=nse`: every stock's health (screens.rs `Health`),
 /// whole: a holdings view picks its own stocks from it, so they are never sent here.
-pub async fn stock_health(
-    State(state): State<AppState>,
-    Query(ask): Query<ExchangeAsk>,
-) -> ApiResult<Response> {
-    let body = stocks_of(&state, &ask)?.health().ok_or_else(|| {
-        ApiError::bad_request(
-            "the stocks' health is not built yet: the history is still being read",
-        )
-    })?;
+pub async fn stock_health(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
+    let body = stocks_of(&state, &ask)?.health().ok_or_else(|| ApiError::bad_request("the stocks' health is not built yet: the history is still being read"))?;
     Ok(daily_json(body))
 }
 
 /// `GET /api/delivery?market=index:RELIANCE_NS`: an NSE stock's delivered share of
 /// its volume by day for the last year, `[[ms, percent], ...]` oldest first.
-pub async fn delivery(
-    State(state): State<AppState>,
-    Query(ask): Query<EventsAsk>,
-) -> ApiResult<Response> {
+pub async fn delivery(State(state): State<AppState>, Query(ask): Query<EventsAsk>) -> ApiResult<Response> {
     let symbol = ask.market.strip_prefix("index:").unwrap_or(&ask.market);
-    let nse = state
-        .indices
-        .exchange(crate::bhavcopy::Exch::Nse)
-        .ok_or_else(|| ApiError::bad_request("NSE's stocks are not read here"))?;
-    let days = nse
-        .stock_of(symbol)
-        .and_then(|s| nse.delivery_of(&s.ticker))
-        .unwrap_or_default();
-    let rows: Vec<[f64; 2]> = days
-        .iter()
-        .map(|&(day, pct)| [(day * DAY) as f64, pct])
-        .collect();
-    Ok(daily_json(
-        serde_json::to_vec(&rows)
-            .map_err(|e| ApiError::bad_request(e.to_string()))?
-            .into(),
-    ))
+    let nse = state.indices.exchange(crate::bhavcopy::Exch::Nse).ok_or_else(|| ApiError::bad_request("NSE's stocks are not read here"))?;
+    let days = nse.stock_of(symbol).and_then(|s| nse.delivery_of(&s.ticker)).unwrap_or_default();
+    let rows: Vec<[f64; 2]> = days.iter().map(|&(day, pct)| [(day * DAY) as f64, pct]).collect();
+    Ok(daily_json(serde_json::to_vec(&rows).map_err(|e| ApiError::bad_request(e.to_string()))?.into()))
 }
 
 #[derive(Deserialize)]
@@ -1805,26 +1163,15 @@ impl Indices {
     fn place(&self, mut list: Vec<crate::filings::Filing>) -> Vec<crate::filings::Filing> {
         use crate::bhavcopy::Exch;
         let empty = (HashMap::new(), HashMap::new(), HashMap::new());
-        let (nse_isin, _, nse_ticker) = self
-            .exchange(Exch::Nse)
-            .map(|b| b.maps())
-            .unwrap_or_else(|| empty.clone());
-        let (_, bse_code, _) = self
-            .exchange(Exch::Bse)
-            .map(|b| b.maps())
-            .unwrap_or_else(|| empty.clone());
+        let (nse_isin, _, nse_ticker) = self.exchange(Exch::Nse).map(|b| b.maps()).unwrap_or_else(|| empty.clone());
+        let (_, bse_code, _) = self.exchange(Exch::Bse).map(|b| b.maps()).unwrap_or_else(|| empty.clone());
         let bse = self.exchange(Exch::Bse);
         for f in &mut list {
             f.market = match f.exchange {
                 "NSE" => nse_ticker.get(&f.symbol).map(|s| format!("index:{s}")),
                 _ => bse_code.get(&f.symbol).map(|bo| {
-                    let isin = bse
-                        .and_then(|b| b.stock_of(bo))
-                        .map(|s| s.isin)
-                        .unwrap_or_default();
-                    nse_isin
-                        .get(&isin)
-                        .map_or_else(|| format!("index:{bo}"), |ns| format!("index:{ns}"))
+                    let isin = bse.and_then(|b| b.stock_of(bo)).map(|s| s.isin).unwrap_or_default();
+                    nse_isin.get(&isin).map_or_else(|| format!("index:{bo}"), |ns| format!("index:{ns}"))
                 }),
             };
         }
@@ -1832,20 +1179,10 @@ impl Indices {
         let mut nse_at: HashMap<(String, &'static str), Vec<i64>> = HashMap::new();
         for f in list.iter().filter(|f| f.exchange == "NSE") {
             if let Some(m) = &f.market {
-                nse_at
-                    .entry((m.clone(), f.category))
-                    .or_default()
-                    .push(f.at);
+                nse_at.entry((m.clone(), f.category)).or_default().push(f.at);
             }
         }
-        list.retain(|f| {
-            f.exchange == "NSE"
-                || f.market.as_ref().is_none_or(|m| {
-                    !nse_at
-                        .get(&(m.clone(), f.category))
-                        .is_some_and(|ats| ats.iter().any(|a| (a - f.at).abs() <= 2 * 3_600_000))
-                })
-        });
+        list.retain(|f| f.exchange == "NSE" || f.market.as_ref().is_none_or(|m| !nse_at.get(&(m.clone(), f.category)).is_some_and(|ats| ats.iter().any(|a| (a - f.at).abs() <= 2 * 3_600_000))));
         list
     }
 
@@ -1857,36 +1194,19 @@ impl Indices {
 
     /// One company's filings on both exchanges, newest first, and what an
     /// exchange that did not answer said: one exchange's filings stand alone.
-    async fn company_filings(
-        &self,
-        market: &str,
-    ) -> anyhow::Result<(Vec<crate::filings::Filing>, Vec<String>)> {
+    async fn company_filings(&self, market: &str) -> anyhow::Result<(Vec<crate::filings::Filing>, Vec<String>)> {
         use crate::bhavcopy::Exch;
-        let filings = self.filings.clone().ok_or_else(|| {
-            anyhow!("announcements are read with NSE's stocks (TRADOOR_BHAVCOPY=nse)")
-        })?;
+        let filings = self.filings.clone().ok_or_else(|| anyhow!("announcements are read with NSE's stocks (TRADOOR_BHAVCOPY=nse)"))?;
         let symbol = market.strip_prefix("index:").unwrap_or(market);
         let (nse, bse) = (self.exchange(Exch::Nse), self.exchange(Exch::Bse));
         // The company's NSE ticker and BSE scrip code, whichever exchange's stock it is, by its ISIN.
-        let own = nse
-            .and_then(|b| b.stock_of(symbol))
-            .or_else(|| bse.and_then(|b| b.stock_of(symbol)))
-            .ok_or_else(|| anyhow!("{symbol} is no stock listed here"))?;
-        let nse_stock = nse
-            .and_then(|b| b.symbol_of_isin(&own.isin))
-            .and_then(|s| nse.and_then(|b| b.stock_of(&s)));
-        let bse_stock = bse
-            .and_then(|b| b.symbol_of_isin(&own.isin))
-            .and_then(|s| bse.and_then(|b| b.stock_of(&s)));
+        let own = nse.and_then(|b| b.stock_of(symbol)).or_else(|| bse.and_then(|b| b.stock_of(symbol))).ok_or_else(|| anyhow!("{symbol} is no stock listed here"))?;
+        let nse_stock = nse.and_then(|b| b.symbol_of_isin(&own.isin)).and_then(|s| nse.and_then(|b| b.stock_of(&s)));
+        let bse_stock = bse.and_then(|b| b.symbol_of_isin(&own.isin)).and_then(|s| bse.and_then(|b| b.stock_of(&s)));
         // BSE first, always: every NSE stock is listed there too. Its scrip code from the BSE
         // stocks built here, else BSE's own list of securities, by ISIN or ticker.
-        let ticker = nse_stock
-            .as_ref()
-            .map_or(own.ticker.clone(), |n| n.ticker.clone());
-        let code = bse_stock
-            .as_ref()
-            .and_then(|b| b.code.clone())
-            .or_else(|| filings.bse_code(&own.isin, &ticker));
+        let ticker = nse_stock.as_ref().map_or(own.ticker.clone(), |n| n.ticker.clone());
+        let code = bse_stock.as_ref().and_then(|b| b.code.clone()).or_else(|| filings.bse_code(&own.isin, &ticker));
         let mut list = Vec::new();
         let mut notes = Vec::new();
         let mut answered = false;
@@ -1908,10 +1228,7 @@ impl Indices {
                     answered = true;
                     list.extend(l);
                 }
-                Err(e) => tracing::info!(
-                    error = format!("{e:#}"),
-                    "NSE's announcements: BSE's stand alone"
-                ),
+                Err(e) => tracing::info!(error = format!("{e:#}"), "NSE's announcements: BSE's stand alone"),
             }
         }
         if !answered && !notes.is_empty() {
@@ -1925,42 +1242,14 @@ impl Indices {
 /// `GET /api/filings?market=index:RVNL_NS`: one company's announcements on NSE
 /// and BSE, newest first; with no market, every company's of the last `days`
 /// (7 by default), of one `category` (`order`, `results`…) where named. See filings.rs.
-pub async fn filings(
-    State(state): State<AppState>,
-    Query(ask): Query<FilingsAsk>,
-) -> ApiResult<Response> {
-    let filings = state.indices.filings.clone().ok_or_else(|| {
-        ApiError::bad_request("announcements are read with NSE's stocks (TRADOOR_BHAVCOPY=nse)")
-    })?;
+pub async fn filings(State(state): State<AppState>, Query(ask): Query<FilingsAsk>) -> ApiResult<Response> {
+    let filings = state.indices.filings.clone().ok_or_else(|| ApiError::bad_request("announcements are read with NSE's stocks (TRADOOR_BHAVCOPY=nse)"))?;
     let (list, notes) = match ask.market.as_deref() {
-        Some(m) => state
-            .indices
-            .company_filings(m)
-            .await
-            .map_err(|e| ApiError::bad_request(format!("{e:#}")))?,
-        None => (
-            state.indices.place(
-                filings.recent(
-                    ask.category
-                        .as_deref()
-                        .filter(|c| !c.is_empty() && *c != "all"),
-                    ask.days.unwrap_or(7),
-                    5000,
-                ),
-            ),
-            Vec::new(),
-        ),
+        Some(m) => state.indices.company_filings(m).await.map_err(|e| ApiError::bad_request(format!("{e:#}")))?,
+        None => (state.indices.place(filings.recent(ask.category.as_deref().filter(|c| !c.is_empty() && *c != "all"), ask.days.unwrap_or(7), 5000)), Vec::new()),
     };
-    let body = serde_json::to_vec(&serde_json::json!({ "filings": list, "notes": notes }))
-        .map_err(|e| ApiError::bad_request(e.to_string()))?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, "public, max-age=120"),
-        ],
-        Bytes::from(body),
-    )
-        .into_response())
+    let body = serde_json::to_vec(&serde_json::json!({ "filings": list, "notes": notes })).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=120")], Bytes::from(body)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -1974,33 +1263,16 @@ fn action_words(f: f64) -> (String, String) {
     let near = |v: f64| (v - v.round()).abs() < 0.03;
     if f < 1.0 && near(n) && n.round() >= 2.0 {
         let k = n.round() as i64;
-        (
-            format!("1:{} bonus or 1-for-{k} split", k - 1),
-            format!(
-                "Prices before it are scaled by {f:.4}: the same holding is now {k} shares for each one."
-            ),
-        )
+        (format!("1:{} bonus or 1-for-{k} split", k - 1), format!("Prices before it are scaled by {f:.4}: the same holding is now {k} shares for each one."))
     } else if f < 1.0 && near(n * 2.0) {
         let (a, b) = ((n * 2.0).round() as i64, 2);
-        (
-            format!("{}:{b} bonus or split", a - b),
-            format!("Prices before it are scaled by {f:.4}."),
-        )
+        (format!("{}:{b} bonus or split", a - b), format!("Prices before it are scaled by {f:.4}."))
     } else if f < 1.0 && f > 0.85 {
-        (
-            "Rights issue or other adjustment".into(),
-            format!("NSE adjusted the previous close; prices before it are scaled by {f:.4}."),
-        )
+        ("Rights issue or other adjustment".into(), format!("NSE adjusted the previous close; prices before it are scaled by {f:.4}."))
     } else if f > 1.0 && near(f) {
-        (
-            format!("{}-for-1 consolidation", f.round() as i64),
-            format!("Prices before it are scaled by {f:.2}."),
-        )
+        (format!("{}-for-1 consolidation", f.round() as i64), format!("Prices before it are scaled by {f:.2}."))
     } else {
-        (
-            "Corporate action".into(),
-            format!("Prices before it are scaled by {f:.4}."),
-        )
+        ("Corporate action".into(), format!("Prices before it are scaled by {f:.4}."))
     }
 }
 
@@ -2008,25 +1280,13 @@ fn action_words(f: f64) -> (String, String) {
 /// oldest first: its splits, bonuses and rights from the Bhavcopy, and its
 /// orders, results, board meetings and dividends from the announcements, each
 /// on the day it fell (in Mumbai), with what it was.
-pub async fn chart_events(
-    State(state): State<AppState>,
-    Query(ask): Query<EventsAsk>,
-) -> ApiResult<Response> {
+pub async fn chart_events(State(state): State<AppState>, Query(ask): Query<EventsAsk>) -> ApiResult<Response> {
     let symbol = ask.market.strip_prefix("index:").unwrap_or(&ask.market);
-    let stock = state
-        .indices
-        .stocks
-        .iter()
-        .find_map(|s| s.stock_of(symbol))
-        .ok_or_else(|| ApiError::bad_request("no such stock"))?;
+    let stock = state.indices.stocks.iter().find_map(|s| s.stock_of(symbol)).ok_or_else(|| ApiError::bad_request("no such stock"))?;
     // BSE's corporate actions by ex-date: dividends, bonuses, splits, rights and buybacks.
     let mut listed: Vec<crate::filings::Action> = Vec::new();
     let filings_reader = state.indices.filings.clone();
-    let code = state.indices.bse_code_of(&stock.isin).or_else(|| {
-        filings_reader
-            .as_ref()
-            .and_then(|f| f.bse_code(&stock.isin, &stock.ticker))
-    });
+    let code = state.indices.bse_code_of(&stock.isin).or_else(|| filings_reader.as_ref().and_then(|f| f.bse_code(&stock.isin, &stock.ticker)));
     if let (Some(filings), Some(code)) = (filings_reader, code) {
         match filings.actions_bse(&code).await {
             Ok(a) => listed = a,
@@ -2040,10 +1300,7 @@ pub async fn chart_events(
         .collect();
     // A split or bonus read from the prices, where BSE lists none within a few days of it: BSE's words say more.
     for &(day, f) in &stock.actions {
-        if listed
-            .iter()
-            .any(|a| matches!(a.kind, "bonus" | "split" | "rights") && (a.day - day).abs() <= 5)
-        {
+        if listed.iter().any(|a| matches!(a.kind, "bonus" | "split" | "rights") && (a.day - day).abs() <= 5) {
             continue;
         }
         let (title, text) = action_words(f);
@@ -2052,25 +1309,14 @@ pub async fn chart_events(
     // Announcements as well where they can be read; the actions stand without them. A dividend is
     // marked on its ex-date above, so its announcement is left to the Announcements panel.
     if let Ok((list, _)) = state.indices.company_filings(&ask.market).await {
-        for f in list.iter().filter(|f| {
-            matches!(f.category, "order" | "results" | "board")
-                || (f.category == "dividend" && listed.is_empty())
-        }) {
+        for f in list.iter().filter(|f| matches!(f.category, "order" | "results" | "board") || (f.category == "dividend" && listed.is_empty())) {
             let day = (f.at + crate::filings::IST).div_euclid(DAY);
             events.push(serde_json::json!({ "at": day * DAY, "kind": f.category, "title": f.subject, "text": f.text, "link": f.link, "exchange": f.exchange }));
         }
     }
     events.sort_by_key(|e| e["at"].as_i64().unwrap_or(0));
-    let body = serde_json::to_vec(&serde_json::json!({ "events": events }))
-        .map_err(|e| ApiError::bad_request(e.to_string()))?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, "public, max-age=600"),
-        ],
-        Bytes::from(body),
-    )
-        .into_response())
+    let body = serde_json::to_vec(&serde_json::json!({ "events": events })).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=600")], Bytes::from(body)).into_response())
 }
 
 #[cfg(test)]
@@ -2080,21 +1326,13 @@ mod event_tests {
         assert_eq!(super::action_words(0.5).0, "1:1 bonus or 1-for-2 split");
         assert_eq!(super::action_words(0.1).0, "1:9 bonus or 1-for-10 split");
         assert_eq!(super::action_words(0.4).0, "3:2 bonus or split");
-        assert_eq!(
-            super::action_words(0.97).0,
-            "Rights issue or other adjustment"
-        );
+        assert_eq!(super::action_words(0.97).0, "Rights issue or other adjustment");
         assert_eq!(super::action_words(10.0).0, "10-for-1 consolidation");
     }
 }
 
 /// `GET /api/sectors?exchange=nse`: every sector's, industry's and theme's day (sectors.rs).
-pub async fn sectors(
-    State(state): State<AppState>,
-    Query(ask): Query<ExchangeAsk>,
-) -> ApiResult<Response> {
-    let body = stocks_of(&state, &ask)?.sectors().ok_or_else(|| {
-        ApiError::bad_request("the sectors are not built yet: the history is still being read")
-    })?;
+pub async fn sectors(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
+    let body = stocks_of(&state, &ask)?.sectors().ok_or_else(|| ApiError::bad_request("the sectors are not built yet: the history is still being read"))?;
     Ok(daily_json(body))
 }

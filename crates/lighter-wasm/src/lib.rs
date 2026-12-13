@@ -43,12 +43,7 @@ pub extern "C" fn lt_out() -> *const u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lt_call(req: *mut u8, len: usize, random: *mut u8, now: f64) -> usize {
     // SAFETY: as the caller says.
-    let (r, rnd) = unsafe {
-        (
-            std::slice::from_raw_parts_mut(req, len),
-            &mut *(random as *mut [u8; 80]),
-        )
-    };
+    let (r, rnd) = unsafe { (std::slice::from_raw_parts_mut(req, len), &mut *(random as *mut [u8; 80])) };
     let reply = tradoor_trade::lighter::call(r, now as i64, rnd);
     r.fill(0);
     rnd.fill(0);

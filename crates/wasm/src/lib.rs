@@ -26,9 +26,7 @@ use crate::js::{candles, columns, get, obj, opt, set, with_taker};
 
 #[wasm_bindgen(start)]
 pub fn start() {
-    std::panic::set_hook(Box::new(|info| {
-        web_sys::console::error_1(&JsValue::from_str(&format!("Stonky engine panic: {info}")))
-    }));
+    std::panic::set_hook(Box::new(|info| web_sys::console::error_1(&JsValue::from_str(&format!("Stonky engine panic: {info}")))));
 }
 
 fn timeframe(tf: &str) -> Result<ChartTimeframe, JsValue> {
@@ -44,10 +42,7 @@ fn style(value: &JsValue) -> DrawingStyle {
             let e = Array::from(&e);
             let key = e.get(0).as_string()?;
             let v = e.get(1);
-            let text = v
-                .as_string()
-                .or_else(|| v.as_f64().map(tradoor_core::format::plain))
-                .or_else(|| v.as_bool().map(|b| if b { "1".into() } else { "0".into() }))?;
+            let text = v.as_string().or_else(|| v.as_f64().map(tradoor_core::format::plain)).or_else(|| v.as_bool().map(|b| if b { "1".into() } else { "0".into() }))?;
             Some((key, text))
         })
         .collect();
@@ -72,31 +67,14 @@ impl ChartEngine {
     #[wasm_bindgen(constructor)]
     /// `flat` draws shapes with the 2D canvas even where WebGL2 is there — the
     /// path older iPhones take, forced so it can be looked at anywhere.
-    pub fn new(
-        gl_canvas: web_sys::OffscreenCanvas,
-        text_canvas: web_sys::OffscreenCanvas,
-        feed_canvas: web_sys::OffscreenCanvas,
-        tf: &str,
-        flat: bool,
-    ) -> Result<ChartEngine, JsValue> {
+    pub fn new(gl_canvas: web_sys::OffscreenCanvas, text_canvas: web_sys::OffscreenCanvas, feed_canvas: web_sys::OffscreenCanvas, tf: &str, flat: bool) -> Result<ChartEngine, JsValue> {
         let mut chart = Chart::new(timeframe(tf)?);
         let text = text::TextLayer::new(text_canvas)?;
         let feed = text::TextLayer::new(feed_canvas)?;
         chart.set_char_width(text.char_width(chart.theme().font_px));
-        let gl = if flat {
-            gl::Surface::Flat(gl::Flat::new(gl_canvas)?)
-        } else {
-            gl::Surface::new(gl_canvas)?
-        };
+        let gl = if flat { gl::Surface::Flat(gl::Flat::new(gl_canvas)?) } else { gl::Surface::new(gl_canvas)? };
         chart.set_smooth_lines(matches!(gl, gl::Surface::Gpu(_)));
-        Ok(Self {
-            chart,
-            gl,
-            text,
-            feed,
-            size: (0.0, 0.0, 1.0),
-            feed_blank: false,
-        })
+        Ok(Self { chart, gl, text, feed, size: (0.0, 0.0, 1.0), feed_blank: false })
     }
 
     /// The shapes' GPU context is back after the browser took it away: made
@@ -122,14 +100,7 @@ impl ChartEngine {
     /// slowly, and its pixels can be read back where a GPU canvas in a worker
     /// cannot be counted on to hold them. `mark`: the Stonky mark in it, as a
     /// picture passed on carries; a page of Stonky's own showing it leaves it out.
-    pub fn draw_into(
-        &mut self,
-        shapes: web_sys::OffscreenCanvas,
-        labels: web_sys::OffscreenCanvas,
-        scale: f32,
-        now: f64,
-        mark: bool,
-    ) -> Result<(), JsValue> {
+    pub fn draw_into(&mut self, shapes: web_sys::OffscreenCanvas, labels: web_sys::OffscreenCanvas, scale: f32, now: f64, mark: bool) -> Result<(), JsValue> {
         let (width, height, dpr) = self.size;
         let mut surface = gl::Surface::Flat(gl::Flat::new(shapes)?);
         let mut text = text::TextLayer::new(labels)?;
@@ -157,35 +128,15 @@ impl ChartEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn set_candles(
-        &mut self,
-        time: &[f64],
-        open: &[f64],
-        high: &[f64],
-        low: &[f64],
-        close: &[f64],
-        volume: &[f64],
-        buy: &[f64],
-    ) {
-        self.chart.set_candles(with_taker(
-            candles(time, open, high, low, close, volume),
-            buy,
-        ));
+    pub fn set_candles(&mut self, time: &[f64], open: &[f64], high: &[f64], low: &[f64], close: &[f64], volume: &[f64], buy: &[f64]) {
+        self.chart.set_candles(with_taker(candles(time, open, high, low, close, volume), buy));
     }
 
     /// The daily bars the chart's own were folded from, for key levels that open
     /// inside a bar longer than a day. Empty clears them.
-    pub fn set_days(
-        &mut self,
-        time: &[f64],
-        open: &[f64],
-        high: &[f64],
-        low: &[f64],
-        close: &[f64],
-    ) {
+    pub fn set_days(&mut self, time: &[f64], open: &[f64], high: &[f64], low: &[f64], close: &[f64]) {
         let volume = vec![0.0; time.len()];
-        self.chart
-            .set_days(candles(time, open, high, low, close, &volume));
+        self.chart.set_days(candles(time, open, high, low, close, &volume));
     }
 
     /// A formula's lines, fills and marks from the formula module, a bar each of the chart's closed bars, and with `live` the forming one.
@@ -200,38 +151,12 @@ impl ChartEngine {
 
     /// VWAP levels' hourly bars, or with `daily` their daily ones.
     #[allow(clippy::too_many_arguments)]
-    pub fn set_level_bars(
-        &mut self,
-        daily: bool,
-        time: &[f64],
-        open: &[f64],
-        high: &[f64],
-        low: &[f64],
-        close: &[f64],
-        volume: &[f64],
-    ) {
-        self.chart
-            .set_level_bars(daily, candles(time, open, high, low, close, volume));
+    pub fn set_level_bars(&mut self, daily: bool, time: &[f64], open: &[f64], high: &[f64], low: &[f64], close: &[f64], volume: &[f64]) {
+        self.chart.set_level_bars(daily, candles(time, open, high, low, close, volume));
     }
 
-    pub fn set_live(
-        &mut self,
-        open_time: f64,
-        open: f64,
-        high: f64,
-        low: f64,
-        close: f64,
-        volume: f64,
-    ) {
-        self.chart.set_live(Some(LiveBar {
-            open_time: open_time as i64,
-            open,
-            high,
-            low,
-            close,
-            volume,
-            closed: false,
-        }));
+    pub fn set_live(&mut self, open_time: f64, open: f64, high: f64, low: f64, close: f64, volume: f64) {
+        self.chart.set_live(Some(LiveBar { open_time: open_time as i64, open, high, low, close, volume, closed: false }));
     }
 
     pub fn clear_live(&mut self) {
@@ -260,34 +185,13 @@ impl ChartEngine {
 
     /// The liquidation levels study's ladder from the server: dollars a row, `step` apart from `low`.
     pub fn set_liq_levels(&mut self, low: f64, step: f64, long: &[f64], short: &[f64]) {
-        self.chart.set_liq_levels(tradoor_render::chart::LiqLadder {
-            low,
-            step,
-            long: long.to_vec(),
-            short: short.to_vec(),
-        });
+        self.chart.set_liq_levels(tradoor_render::chart::LiqLadder { low, step, long: long.to_vec(), short: short.to_vec() });
     }
 
     /// Summed open interest from the server: candles of one step, oldest first.
-    pub fn set_open_interest(
-        &mut self,
-        time: &[f64],
-        open: &[f64],
-        high: &[f64],
-        low: &[f64],
-        close: &[f64],
-    ) {
-        let n = time
-            .len()
-            .min(open.len())
-            .min(high.len())
-            .min(low.len())
-            .min(close.len());
-        self.chart.set_open_interest(
-            (0..n)
-                .map(|i| (time[i] as i64, [open[i], high[i], low[i], close[i]]))
-                .collect(),
-        );
+    pub fn set_open_interest(&mut self, time: &[f64], open: &[f64], high: &[f64], low: &[f64], close: &[f64]) {
+        let n = time.len().min(open.len()).min(high.len()).min(low.len()).min(close.len());
+        self.chart.set_open_interest((0..n).map(|i| (time[i] as i64, [open[i], high[i], low[i], close[i]])).collect());
     }
 
     pub fn set_styles(&mut self, raw: &str) {
@@ -328,8 +232,7 @@ impl ChartEngine {
 
     /// Negative clears the override.
     pub fn set_price_decimals(&mut self, decimals: i32) {
-        self.chart
-            .set_price_decimals(usize::try_from(decimals).ok());
+        self.chart.set_price_decimals(usize::try_from(decimals).ok());
     }
 
     /// Prices counted in billions, written `1.75T` and `761.80B`: the market-cap indices.
@@ -363,8 +266,7 @@ impl ChartEngine {
     }
 
     pub fn set_message(&mut self, message: &str) {
-        self.chart
-            .set_message((!message.is_empty()).then(|| message.to_string()));
+        self.chart.set_message((!message.is_empty()).then(|| message.to_string()));
     }
 
     /// `[{id, kind, points: [{time, price}], label, style: {key: string}}]`.
@@ -375,12 +277,7 @@ impl ChartEngine {
                 let kind = DrawingKind::parse(&get(&v, "kind")?.as_string()?)?;
                 let points = Array::from(&get(&v, "points")?)
                     .iter()
-                    .filter_map(|p| {
-                        Some(Anchor {
-                            time: get(&p, "time")?.as_f64()?,
-                            price: get(&p, "price")?.as_f64()?,
-                        })
-                    })
+                    .filter_map(|p| Some(Anchor { time: get(&p, "time")?.as_f64()?, price: get(&p, "price")?.as_f64()? }))
                     .collect();
                 Some(DrawingShape {
                     id: get(&v, "id").and_then(|i| i.as_f64()).map(|i| i as i64),
@@ -388,9 +285,7 @@ impl ChartEngine {
                     points,
                     label: get(&v, "label").and_then(|l| l.as_string()),
                     style: get(&v, "style").map_or_else(DrawingStyle::default, |s| style(&s)),
-                    timeframe: get(&v, "timeframe")
-                        .and_then(|t| t.as_string())
-                        .and_then(|t| ChartTimeframe::parse(&t)),
+                    timeframe: get(&v, "timeframe").and_then(|t| t.as_string()).and_then(|t| ChartTimeframe::parse(&t)),
                 })
             })
             .collect();
@@ -404,11 +299,7 @@ impl ChartEngine {
 
     /// An empty string selects the pointer; `style` is what the new drawing will get.
     pub fn set_tool(&mut self, tool: &str, tool_style: &JsValue) {
-        let s = if tool_style.is_object() {
-            style(tool_style)
-        } else {
-            DrawingStyle::default()
-        };
+        let s = if tool_style.is_object() { style(tool_style) } else { DrawingStyle::default() };
         self.chart.set_tool_styled(DrawingKind::parse(tool), s);
     }
 
@@ -511,9 +402,7 @@ impl ChartEngine {
     }
 
     pub fn bar_time_at(&self, x: f32) -> Option<f64> {
-        self.chart
-            .bar_time_at(self.chart.chart_x(x))
-            .map(|t| t as f64)
+        self.chart.bar_time_at(self.chart.chart_x(x)).map(|t| t as f64)
     }
 
     pub fn show_newest(&mut self) {
@@ -547,9 +436,7 @@ impl ChartEngine {
 
     /// The reader's drawing under a right-click, -1 when none.
     pub fn drawing_menu_at(&self, x: f32, y: f32) -> f64 {
-        self.chart
-            .drawing_menu_at(self.chart.chart_x(x), y)
-            .map_or(-1.0, |id| id as f64)
+        self.chart.drawing_menu_at(self.chart.chart_x(x), y).map_or(-1.0, |id| id as f64)
     }
 
     pub fn cursor(&self) -> String {
@@ -577,8 +464,7 @@ impl ChartEngine {
         // Over a chart drawn anew, whose panes may have moved, or as a hit moves.
         if chart || self.chart.needs_feed(now) {
             let frame = self.chart.render_feed(now);
-            let blank =
-                frame.vertex_count() == 0 && frame.texts.is_empty() && frame.icons.is_empty();
+            let blank = frame.vertex_count() == 0 && frame.texts.is_empty() && frame.icons.is_empty();
             // No hit to show, and none shown: the canvas is left as it is rather than wiped and drawn again.
             if !(blank && self.feed_blank) {
                 self.feed.draw_layer(frame, true);
@@ -601,10 +487,7 @@ impl ChartEngine {
                         if let Some(group) = pane {
                             set(&o, "pane", group.as_str());
                         }
-                        let list: Array = points
-                            .iter()
-                            .map(|p| JsValue::from(js::point(p.time, p.price)))
-                            .collect();
+                        let list: Array = points.iter().map(|p| JsValue::from(js::point(p.time, p.price))).collect();
                         set(&o, "points", list);
                     }
                     Event::SelectionChanged(id) => {
@@ -618,10 +501,7 @@ impl ChartEngine {
                     Event::DrawingChanged { id, points } => {
                         set(&o, "type", "drawingChanged");
                         set(&o, "id", id as f64);
-                        let list: Array = points
-                            .iter()
-                            .map(|p| JsValue::from(js::point(p.time, p.price)))
-                            .collect();
+                        let list: Array = points.iter().map(|p| JsValue::from(js::point(p.time, p.price))).collect();
                         set(&o, "points", list);
                     }
                     Event::EditRequested(id) => {
@@ -791,14 +671,7 @@ impl ChartEngine {
 
     /// The days a stock's chart marks, as `[at, kind, …]`: see `EventMark`.
     pub fn set_events(&mut self, flat: &[f64]) {
-        let marks = flat
-            .chunks_exact(2)
-            .filter(|c| c[0].is_finite())
-            .map(|c| tradoor_render::chart::EventMark {
-                at: c[0] as i64,
-                kind: c[1].clamp(0.0, 255.0) as u8,
-            })
-            .collect();
+        let marks = flat.chunks_exact(2).filter(|c| c[0].is_finite()).map(|c| tradoor_render::chart::EventMark { at: c[0] as i64, kind: c[1].clamp(0.0, 255.0) as u8 }).collect();
         self.chart.set_events(marks);
     }
 
@@ -807,11 +680,7 @@ impl ChartEngine {
         let marks = flat
             .chunks_exact(3)
             .filter(|c| c[1].is_finite() && c[1] > 0.0 && c[2].is_finite())
-            .map(|c| tradoor_render::chart::FlowMark {
-                at: c[0] as i64,
-                price: c[1],
-                usd: c[2],
-            })
+            .map(|c| tradoor_render::chart::FlowMark { at: c[0] as i64, price: c[1], usd: c[2] })
             .collect();
         self.chart.set_flow(marks);
     }
@@ -837,12 +706,7 @@ impl ChartEngine {
                 .collect::<Vec<_>>();
             i = end;
             if !levels.is_empty() {
-                bars.push(tradoor_render::footprint::Bar {
-                    time,
-                    levels,
-                    max_delta,
-                    min_delta,
-                });
+                bars.push(tradoor_render::footprint::Bar { time, levels, max_delta, min_delta });
             }
         }
         self.chart.set_footprint(bars, grid, fitted);
@@ -916,22 +780,8 @@ pub fn bar_start(tf: &str, t: f64) -> Result<f64, JsValue> {
 /// Fold candles into a chart timeframe, dropping a bucket that has not closed.
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
-pub fn fold_candles(
-    tf: &str,
-    time: &[f64],
-    open: &[f64],
-    high: &[f64],
-    low: &[f64],
-    close: &[f64],
-    volume: &[f64],
-    buy: &[f64],
-    now: f64,
-) -> Result<Object, JsValue> {
-    Ok(columns(&fold(
-        &with_taker(candles(time, open, high, low, close, volume), buy),
-        timeframe(tf)?,
-        now as i64,
-    )))
+pub fn fold_candles(tf: &str, time: &[f64], open: &[f64], high: &[f64], low: &[f64], close: &[f64], volume: &[f64], buy: &[f64], now: f64) -> Result<Object, JsValue> {
+    Ok(columns(&fold(&with_taker(candles(time, open, high, low, close, volume), buy), timeframe(tf)?, now as i64)))
 }
 
 /// Where a timeframe's bars come from: `{interval, group, base, live, barMs, baseMs}`.
@@ -946,11 +796,7 @@ pub fn timeframe_info(name: &str) -> Result<Object, JsValue> {
     set(&o, "group", source.group);
     set(&o, "base", tf.history_base().as_str());
     set(&o, "live", tf.live_interval().as_str());
-    set(
-        &o,
-        "barMs",
-        approx(source.interval) * f64::from(source.group),
-    );
+    set(&o, "barMs", approx(source.interval) * f64::from(source.group));
     set(&o, "baseMs", approx(tf.history_base()));
     set(&o, "intervalMs", approx(source.interval));
     Ok(o)
@@ -994,38 +840,16 @@ pub struct LiveFeedEngine {
 impl LiveFeedEngine {
     #[wasm_bindgen(constructor)]
     pub fn new(tf: &str) -> Result<LiveFeedEngine, JsValue> {
-        Ok(Self {
-            feed: LiveFeed::new(timeframe(tf)?),
-        })
+        Ok(Self { feed: LiveFeed::new(timeframe(tf)?) })
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn apply_kline(
-        &mut self,
-        open_time: f64,
-        open: f64,
-        high: f64,
-        low: f64,
-        close: f64,
-        volume: f64,
-        last_trade_id: f64,
-        closed: bool,
-    ) -> bool {
-        self.feed.apply_kline(Kline {
-            open_time: open_time as i64,
-            open,
-            high,
-            low,
-            close,
-            volume,
-            last_trade_id: last_trade_id as i64,
-            closed,
-        })
+    pub fn apply_kline(&mut self, open_time: f64, open: f64, high: f64, low: f64, close: f64, volume: f64, last_trade_id: f64, closed: bool) -> bool {
+        self.feed.apply_kline(Kline { open_time: open_time as i64, open, high, low, close, volume, last_trade_id: last_trade_id as i64, closed })
     }
 
     pub fn apply_trade(&mut self, time: f64, price: f64, qty: f64, last_trade_id: f64) -> bool {
-        self.feed
-            .apply_trade(time as i64, price, qty, last_trade_id as i64)
+        self.feed.apply_trade(time as i64, price, qty, last_trade_id as i64)
     }
 
     /// `{time, open, high, low, close, volume, closed}` or null.
@@ -1083,9 +907,7 @@ pub fn indicator_values(
 ) -> Result<JsValue, JsValue> {
     let tf = timeframe(tf)?;
     let bars = candles(time, open, high, low, close, volume);
-    let Some(last) = bars.last() else {
-        return Ok(JsValue::NULL);
-    };
+    let Some(last) = bars.last() else { return Ok(JsValue::NULL) };
     let engine = engine_series(&bars);
     let closes: Vec<Option<f64>> = bars.iter().map(|c| Some(c.close)).collect();
     let (r, s) = (rsi(&closes, 14), stoch_rsi(&closes, 14, 14, 3, 3));
@@ -1102,11 +924,7 @@ pub fn indicator_values(
     let profile = match profile_spec_for(tf) {
         None => JsValue::NULL,
         Some(spec) => {
-            let basis = if basis == "tpo" {
-                ProfileBasis::Tpo
-            } else {
-                ProfileBasis::Volume
-            };
+            let basis = if basis == "tpo" { ProfileBasis::Tpo } else { ProfileBasis::Volume };
             let source = candles(src_time, src_open, src_high, src_low, src_close, src_volume);
             let overlay = profile_overlay(&bars, &source, spec, basis);
             let p = obj();
@@ -1140,12 +958,7 @@ fn alert_lines(flat: &[f64]) -> Vec<tradoor_render::chart::AlertLine> {
             let mut line = tradoor_render::chart::AlertLine::at(c[0] as i64, c[1]);
             if c[2] > 0.0 && c[2] <= f64::from(u32::MAX) {
                 let v = c[2] as u32;
-                line.color = Some(tradoor_render::color::Color {
-                    r: (v >> 24) as u8,
-                    g: (v >> 16) as u8,
-                    b: (v >> 8) as u8,
-                    a: v as u8,
-                });
+                line.color = Some(tradoor_render::color::Color { r: (v >> 24) as u8, g: (v >> 16) as u8, b: (v >> 8) as u8, a: v as u8 });
             }
             line.dash = match c[3] as u8 {
                 1 => Dash::Solid,
@@ -1168,36 +981,11 @@ mod tests {
 
     #[test]
     fn alert_lines_read_their_style_off_the_flat_array() {
-        let lines = alert_lines(&[
-            7.0,
-            84_345.0,
-            0.0,
-            0.0,
-            0.0,
-            8.0,
-            84_000.0,
-            f64::from(0xf236_4580_u32),
-            1.0,
-            2.0,
-        ]);
-        assert_eq!(
-            lines[0],
-            AlertLine::at(7, 84_345.0),
-            "nothing set: the default line"
-        );
-        assert_eq!(
-            lines[1].color,
-            Some(Color {
-                r: 0xf2,
-                g: 0x36,
-                b: 0x45,
-                a: 0x80
-            })
-        );
+        let lines = alert_lines(&[7.0, 84_345.0, 0.0, 0.0, 0.0, 8.0, 84_000.0, f64::from(0xf236_4580_u32), 1.0, 2.0]);
+        assert_eq!(lines[0], AlertLine::at(7, 84_345.0), "nothing set: the default line");
+        assert_eq!(lines[1].color, Some(Color { r: 0xf2, g: 0x36, b: 0x45, a: 0x80 }));
         assert_eq!((lines[1].dash, lines[1].width), (Dash::Solid, 2.0));
-        assert!(
-            alert_lines(&[7.0, 84_345.0]).is_empty(),
-            "the old two-number form is not misread"
-        );
+        assert!(alert_lines(&[7.0, 84_345.0]).is_empty(), "the old two-number form is not misread");
     }
 }
+

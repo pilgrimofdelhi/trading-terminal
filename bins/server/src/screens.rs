@@ -113,10 +113,7 @@ pub struct Tracker {
 impl Tracker {
     /// One day's bars, a stock's key with each: kept, and the day's breadth counted.
     pub fn add_day(&mut self, day: i64, bars: &[(usize, Bar)]) {
-        let mut b = BreadthDay {
-            day,
-            ..Default::default()
-        };
+        let mut b = BreadthDay { day, ..Default::default() };
         for &(key, bar) in bars {
             let kept = self.bars.entry(key).or_default();
             kept.push_back(bar);
@@ -154,10 +151,8 @@ impl Tracker {
             }
             if n > YEAR {
                 let before = &s[n - YEAR..n - 1];
-                b.highs +=
-                    u32::from(bar.high > before.iter().map(|x| x.high).fold(f64::MIN, f64::max));
-                b.lows +=
-                    u32::from(bar.low < before.iter().map(|x| x.low).fold(f64::MAX, f64::min));
+                b.highs += u32::from(bar.high > before.iter().map(|x| x.high).fold(f64::MIN, f64::max));
+                b.lows += u32::from(bar.low < before.iter().map(|x| x.low).fold(f64::MAX, f64::min));
             }
         }
         if b.stocks > 0 {
@@ -219,11 +214,7 @@ fn rsi(s: &[Bar]) -> Option<f64> {
         up = (up * 13.0 + d.max(0.0)) / 14.0;
         down = (down * 13.0 + (-d).max(0.0)) / 14.0;
     }
-    Some(if down == 0.0 {
-        100.0
-    } else {
-        100.0 - 100.0 / (1.0 + up / down)
-    })
+    Some(if down == 0.0 { 100.0 } else { 100.0 - 100.0 / (1.0 + up / down) })
 }
 
 /// The year's weighted performance, as relative-strength ratings rank it: the
@@ -243,52 +234,27 @@ fn rs_score(s: &[Bar]) -> Option<f64> {
 /// within 25% of its high.
 fn trend_template(s: &[Bar]) -> bool {
     let n = s.len();
-    let (Some(a50), Some(a150), Some(a200), Some(a200_then)) = (
-        sma(s, 50, 0),
-        sma(s, 150, 0),
-        sma(s, 200, 0),
-        sma(s, 200, 22),
-    ) else {
-        return false;
-    };
+    let (Some(a50), Some(a150), Some(a200), Some(a200_then)) = (sma(s, 50, 0), sma(s, 150, 0), sma(s, 200, 0), sma(s, 200, 22)) else { return false };
     if n < YEAR {
         return false;
     }
     let c = s[n - 1].close;
     let year = &s[n - YEAR..];
-    c > a150
-        && c > a200
-        && a150 > a200
-        && a200 > a200_then
-        && a50 > a150
-        && a50 > a200
-        && c > a50
-        && c >= 1.3 * lowest(year)
-        && c >= 0.75 * highest(year)
+    c > a150 && c > a200 && a150 > a200 && a200 > a200_then && a50 > a150 && a50 > a200 && c > a50 && c >= 1.3 * lowest(year) && c >= 0.75 * highest(year)
 }
 
 /// A flag: a pole that rose `gain` or more in at most `pole_most` days to its
 /// high, then `flag` days (between its bounds) since that high, none falling
 /// more than `depth` below it, quieter than the pole, closing in the flag's
 /// upper half. The pole's gain, the flag's days and its depth.
-fn flag(
-    s: &[Bar],
-    gain: f64,
-    pole_most: usize,
-    flag_days: (usize, usize),
-    depth: f64,
-) -> Option<(f64, usize, f64)> {
+fn flag(s: &[Bar], gain: f64, pole_most: usize, flag_days: (usize, usize), depth: f64) -> Option<(f64, usize, f64)> {
     let n = s.len();
     let window = flag_days.1 + 1;
     if n < pole_most + window + 1 {
         return None;
     }
     // The high the flag hangs from: the highest within the flag's longest reach, not today.
-    let (top, &top_bar) = s[n - window..n - 1]
-        .iter()
-        .enumerate()
-        .max_by(|a, b| a.1.high.total_cmp(&b.1.high))
-        .map(|(i, b)| (n - window + i, b))?;
+    let (top, &top_bar) = s[n - window..n - 1].iter().enumerate().max_by(|a, b| a.1.high.total_cmp(&b.1.high)).map(|(i, b)| (n - window + i, b))?;
     let days = n - 1 - top;
     if days < flag_days.0 {
         return None;
@@ -299,11 +265,9 @@ fn flag(
     let flag = &s[top + 1..];
     let floor = lowest(flag);
     let fall = 1.0 - floor / top_bar.high;
-    let quiet = flag.iter().map(|b| b.volume).sum::<f64>() / flag.len() as f64
-        <= pole.iter().map(|b| b.volume).sum::<f64>() / pole.len() as f64;
+    let quiet = flag.iter().map(|b| b.volume).sum::<f64>() / flag.len() as f64 <= pole.iter().map(|b| b.volume).sum::<f64>() / pole.len() as f64;
     let upper = s[n - 1].close >= floor + 0.5 * (top_bar.high - floor);
-    (rise >= gain && fall <= depth && quiet && upper && s[n - 1].close <= top_bar.high)
-        .then_some((rise, days, fall))
+    (rise >= gain && fall <= depth && quiet && upper && s[n - 1].close <= top_bar.high).then_some((rise, days, fall))
 }
 
 /// The longest stretch of the last 25 to 60 days whose range is 15% or less of its high: weeks and depth.
@@ -343,9 +307,7 @@ impl Ctx<'_> {
         (self.last().close / self.prev().close - 1.0) * 100.0
     }
     fn vol_ratio(&self, len: usize) -> Option<f64> {
-        avg_volume(self.s, len)
-            .filter(|a| *a > 0.0)
-            .map(|a| self.last().volume / a)
+        avg_volume(self.s, len).filter(|a| *a > 0.0).map(|a| self.last().volume / a)
     }
     fn ti65(&self) -> Option<f64> {
         Some(sma(self.s, 7, 0)? / sma(self.s, 65, 0)?)
@@ -378,13 +340,8 @@ impl Ctx<'_> {
     /// The stock's RS line against NIFTY 50 (its close over NIFTY's), on the days both have, oldest first.
     fn rs_line(&self) -> Option<Vec<f64>> {
         let bench = self.bench?;
-        let line: Vec<f64> = self
-            .s
-            .iter()
-            .filter_map(|b| bench.get(&b.day).filter(|n| **n > 0.0).map(|n| b.close / n))
-            .collect();
-        (line.len() > YEAR && self.s.last().is_some_and(|b| bench.contains_key(&b.day)))
-            .then_some(line)
+        let line: Vec<f64> = self.s.iter().filter_map(|b| bench.get(&b.day).filter(|n| **n > 0.0).map(|n| b.close / n)).collect();
+        (line.len() > YEAR && self.s.last().is_some_and(|b| bench.contains_key(&b.day))).then_some(line)
     }
 
     /// The stock's return less NIFTY's over `back` trading days, in percentage points.
@@ -406,447 +363,165 @@ fn price(v: f64) -> String {
 }
 
 const RULES: &[(&str, &str, &str, &str, Rule)] = &[
-    (
-        "vol25-above-50",
-        "Yours",
-        "Volume 2.5× · above 50-day",
-        "Volume at least 2.5 times its 50-day average, closing above the 50-day moving average.",
-        |c| {
-            let r = c.vol_ratio(50)?;
-            (r >= 2.5 && c.last().close > sma(c.s, 50, 0)?).then(|| (r, format!("{r:.1}× volume")))
-        },
-    ),
-    (
-        "burst4",
-        "Stockbee",
-        "4% breakout (momentum burst)",
-        "Up 4% or more on the day, on more volume than the day before (100,000 shares at least), closing in the top 30% of the day's range.",
-        |c| {
-            let (l, p) = (c.last(), c.prev());
-            let top = l.high == l.low || (l.close - l.low) / (l.high - l.low) >= 0.7;
-            (l.close >= p.close * 1.04 && l.volume > p.volume && l.volume >= 100_000.0 && top)
-                .then(|| (c.change(), format!("+{:.1}%", c.change())))
-        },
-    ),
-    (
-        "burst4-down",
-        "Stockbee",
-        "4% breakdown",
-        "Down 4% or more on the day, on more volume than the day before (100,000 shares at least).",
-        |c| {
-            let (l, p) = (c.last(), c.prev());
-            (l.close <= p.close * 0.96 && l.volume > p.volume && l.volume >= 100_000.0)
-                .then(|| (-c.change(), format!("{:.1}%", c.change())))
-        },
-    ),
-    (
-        "episodic-pivot",
-        "Stockbee",
-        "Episodic pivot",
-        "Opened 8% or more above the day before's close, on at least 3 times its 50-day average volume: a gap on news.",
-        |c| {
-            let r = c.vol_ratio(50)?;
-            let gap = (c.last().open / c.prev().close - 1.0) * 100.0;
-            (gap >= 8.0 && r >= 3.0).then(|| (r, format!("gap +{gap:.1}%, {r:.1}× volume")))
-        },
-    ),
-    (
-        "ti65",
-        "Stockbee",
-        "TI65 strong trend",
-        "The 7-day average close at least 5% above the 65-day average (TI65 ≥ 1.05): stocks in a strong uptrend.",
-        |c| {
-            let t = c.ti65()?;
-            (t >= 1.05).then(|| (t, format!("TI65 {t:.2}")))
-        },
-    ),
-    (
-        "anticipation",
-        "Stockbee",
-        "Anticipation",
-        "In a strong trend (TI65 ≥ 1.05), a quiet day within 1% of the last close, its range the narrowest in 7 days or inside the day before, within 10% of the 20-day high: set up for the next burst.",
-        |c| {
-            let t = c.ti65()?;
-            let n = c.s.len();
-            let near = c.last().close >= 0.9 * highest(&c.s[n.saturating_sub(20)..]);
-            (t >= 1.05 && c.change().abs() <= 1.0 && (c.nr7() || c.inside()) && near).then(|| {
-                (
-                    t,
-                    format!(
-                        "TI65 {t:.2}{}",
-                        if c.nr7() { ", NR7" } else { ", inside day" }
-                    ),
-                )
-            })
-        },
-    ),
-    (
-        "trend-template",
-        "Minervini",
-        "Trend template",
-        "Minervini's trend template: price above the 150- and 200-day averages, the 200-day rising for a month, the 50-day above both, price above the 50-day, 30% above the 52-week low and within 25% of the high, RS rating 70 or more.",
-        |c| {
-            let rs = c.rs.filter(|_| c.template_rs())?;
-            Some((f64::from(rs), format!("RS {rs}")))
-        },
-    ),
-    (
-        "vcp",
-        "Minervini",
-        "VCP (volatility contraction)",
-        "Trend template stocks whose last 45 days tightened in three steps, each 15-day range narrower than the one before, the last 10% or less, volume drying up (10-day average below 80% of the 50-day), within 5% of the base's high: the pivot.",
-        |c| {
-            let n = c.s.len();
-            if !c.template_rs() || n < 60 {
-                return None;
-            }
-            let range = |p: &[Bar]| 1.0 - lowest(p) / highest(p);
-            let (a, b, d) = (
-                range(&c.s[n - 45..n - 30]),
-                range(&c.s[n - 30..n - 15]),
-                range(&c.s[n - 15..]),
-            );
-            let quiet = c.s[n - 10..].iter().map(|x| x.volume).sum::<f64>() / 10.0
-                <= 0.8 * avg_volume(c.s, 50)?;
-            let pivot = highest(&c.s[n - 45..]);
-            (a > b && b > d && d <= 0.10 && quiet && c.last().close >= 0.95 * pivot).then(|| {
-                (
-                    -d,
-                    format!("pivot {}, last range {:.1}%", price(pivot), d * 100.0),
-                )
-            })
-        },
-    ),
-    (
-        "pivot-breakout",
-        "Minervini",
-        "Pivot breakout",
-        "Trend template stocks closing above their highest high of the 20 days before, on volume at least 40% above the 50-day average.",
-        |c| {
-            let n = c.s.len();
-            let r = c.vol_ratio(50)?;
-            let pivot = highest(&c.s[n - 21..n - 1]);
-            (c.template_rs() && c.last().close > pivot && r >= 1.4)
-                .then(|| (r, format!("over {} on {r:.1}× volume", price(pivot))))
-        },
-    ),
-    (
-        "htf",
-        "Minervini",
-        "High tight flag",
-        "Up 90% or more within 8 weeks to a high, then 10 to 25 days of flag no more than 25% deep, on less volume than the run, closing in the flag's upper half.",
-        |c| {
-            let (rise, days, fall) = flag(c.s, 0.9, 40, (10, 25), 0.25)?;
-            Some((
-                rise,
-                format!(
-                    "pole +{:.0}%, flag {days}d, -{:.0}%",
-                    rise * 100.0,
-                    fall * 100.0
-                ),
-            ))
-        },
-    ),
-    (
-        "bull-flag",
-        "Minervini",
-        "Bull flag",
-        "Up 20% or more within 5 weeks to a high, then 3 to 15 days of flag no more than 12% deep, on less volume than the run, closing in the flag's upper half.",
-        |c| {
-            let (rise, days, fall) = flag(c.s, 0.2, 25, (3, 15), 0.12)?;
-            Some((
-                rise,
-                format!(
-                    "pole +{:.0}%, flag {days}d, -{:.0}%",
-                    rise * 100.0,
-                    fall * 100.0
-                ),
-            ))
-        },
-    ),
-    (
-        "flat-base",
-        "Minervini",
-        "Flat base",
-        "In an uptrend (above the 200-day average, the 50-day above the 200-day), 5 to 12 weeks moving within 15% of the base's high, closing within 5% of it.",
-        |c| {
-            let (len, depth) = flat_base(c.s)?;
-            let n = c.s.len();
-            let up = c.last().close > sma(c.s, 200, 0)? && sma(c.s, 50, 0)? > sma(c.s, 200, 0)?;
-            let near = c.last().close >= 0.95 * highest(&c.s[n - len..]);
-            (up && near).then(|| {
-                (
-                    len as f64,
-                    format!("{} weeks, {:.0}% deep", len / 5, depth * 100.0),
-                )
-            })
-        },
-    ),
-    (
-        "tight-range",
-        "Minervini",
-        "Tight range",
-        "The last 10 days within 6% of their high, above the 50-day average: coiling.",
-        |c| {
-            let n = c.s.len();
-            let part = &c.s[n.checked_sub(10)?..];
-            let depth = 1.0 - lowest(part) / highest(part);
-            (depth <= 0.06 && c.last().close > sma(c.s, 50, 0)?)
-                .then(|| (-depth, format!("{:.1}% range", depth * 100.0)))
-        },
-    ),
-    (
-        "pocket-pivot",
-        "Minervini",
-        "Pocket pivot",
-        "An up day above the 50-day average on more volume than any down day of the 10 days before.",
-        |c| {
-            let n = c.s.len();
-            let downs = c.s[n.checked_sub(11)?..n - 1]
-                .windows(2)
-                .filter(|w| w[1].close < w[0].close)
-                .map(|w| w[1].volume)
-                .fold(0.0, f64::max);
-            let r = c.vol_ratio(50)?;
-            (c.last().close > c.prev().close
-                && c.last().volume > downs
-                && c.last().close > sma(c.s, 50, 0)?)
-            .then(|| (r, format!("{r:.1}× volume")))
-        },
-    ),
-    (
-        "strongest-vs-nifty",
-        "Relative strength",
-        "Strongest vs NIFTY",
-        "Beating NIFTY 50 the most: the stock's return less NIFTY's over 3 months (half the weight), 6 months (30%) and a year (20%), above zero.",
-        |c| {
-            let (q, h, y) = (c.vs_nifty(63)?, c.vs_nifty(126)?, c.vs_nifty(252)?);
-            let score = 0.5 * q + 0.3 * h + 0.2 * y;
-            (score > 0.0).then(|| {
-                (
-                    score,
-                    format!("{q:+.0} / {h:+.0} / {y:+.0} pts vs NIFTY (3M/6M/1Y)"),
-                )
-            })
-        },
-    ),
-    (
-        "rs-new-high",
-        "Relative strength",
-        "RS line at a new high",
-        "The stock's RS line against NIFTY 50 (its close over NIFTY's) at its highest of the last 52 weeks: leading the market.",
-        |c| {
-            let line = c.rs_line()?;
-            let n = line.len();
-            let top = line[n - YEAR..n - 1]
-                .iter()
-                .copied()
-                .fold(f64::MIN, f64::max);
-            (line[n - 1] > top).then(|| {
-                (
-                    c.vs_nifty(63).unwrap_or(0.0),
-                    format!("{:+.0} pts vs NIFTY (3M)", c.vs_nifty(63).unwrap_or(0.0)),
-                )
-            })
-        },
-    ),
-    (
-        "rs-leads-price",
-        "Relative strength",
-        "RS line leads price",
-        "The RS line against NIFTY 50 at a 52-week high while the price is still more than 5% under its own 52-week high: strength showing before the breakout, as Minervini and IBD watch for.",
-        |c| {
-            let line = c.rs_line()?;
-            let n = line.len();
-            let top = line[n - YEAR..n - 1]
-                .iter()
-                .copied()
-                .fold(f64::MIN, f64::max);
-            let s = c.s.len();
-            let high = highest(&c.s[s.saturating_sub(YEAR)..]);
-            let off = (c.last().close / high - 1.0) * 100.0;
-            (line[n - 1] > top && off < -5.0)
-                .then(|| (off, format!("price {off:.0}% under its high")))
-        },
-    ),
-    (
-        "high-delivery-up",
-        "Delivery",
-        "High delivery, price up",
-        "60% or more of the day's volume taken as delivery, up 2% or more, on at least 1.5 times the 50-day average volume: buyers taking the shares home.",
-        |c| {
-            let (pct, _) = c.delivered()?;
-            let r = c.vol_ratio(50)?;
-            (pct >= 60.0 && c.change() >= 2.0 && r >= 1.5)
-                .then(|| (pct, format!("{pct:.0}% delivered, {r:.1}× volume")))
-        },
-    ),
-    (
-        "delivery-spike",
-        "Delivery",
-        "Delivery spike",
-        "Shares delivered at least 3 times their average of the 20 days before, on an up day.",
-        |c| {
-            let (pct, qty) = c.delivered()?;
-            let ratio = qty / c.delivered_avg(20).filter(|a| *a > 0.0)?;
-            (ratio >= 3.0 && c.change() > 0.0)
-                .then(|| (ratio, format!("{ratio:.1}× delivery, {pct:.0}% delivered")))
-        },
-    ),
-    (
-        "vol-spike",
-        "Classic",
-        "Volume spike",
-        "Volume at least twice its 20-day average.",
-        |c| {
-            let r = c.vol_ratio(20)?;
-            (r >= 2.0).then(|| (r, format!("{r:.1}× volume")))
-        },
-    ),
-    (
-        "high52",
-        "Classic",
-        "52-week high",
-        "A high above every high of the 52 weeks before.",
-        |c| {
-            let n = c.s.len();
-            (n > YEAR && c.last().high > highest(&c.s[n - YEAR..n - 1]))
-                .then(|| (c.change(), String::new()))
-        },
-    ),
-    (
-        "low52",
-        "Classic",
-        "52-week low",
-        "A low below every low of the 52 weeks before.",
-        |c| {
-            let n = c.s.len();
-            (n > YEAR && c.last().low < lowest(&c.s[n - YEAR..n - 1]))
-                .then(|| (-c.change(), String::new()))
-        },
-    ),
-    (
-        "breakout20",
-        "Classic",
-        "20-day breakout",
-        "A close above the highest high of the 20 days before.",
-        |c| {
-            let n = c.s.len();
-            let top = highest(&c.s[n.checked_sub(21)?..n - 1]);
-            (c.last().close > top).then(|| (c.change(), format!("over {}", price(top))))
-        },
-    ),
-    (
-        "breakout50",
-        "Classic",
-        "50-day breakout",
-        "A close above the highest high of the 50 days before.",
-        |c| {
-            let n = c.s.len();
-            let top = highest(&c.s[n.checked_sub(51)?..n - 1]);
-            (c.last().close > top).then(|| (c.change(), format!("over {}", price(top))))
-        },
-    ),
-    (
-        "golden-cross",
-        "Classic",
-        "Golden cross",
-        "The 50-day average crossed above the 200-day average today.",
-        |c| {
-            (sma(c.s, 50, 0)? > sma(c.s, 200, 0)? && sma(c.s, 50, 1)? <= sma(c.s, 200, 1)?)
-                .then(|| (c.change(), String::new()))
-        },
-    ),
-    (
-        "death-cross",
-        "Classic",
-        "Death cross",
-        "The 50-day average crossed below the 200-day average today.",
-        |c| {
-            (sma(c.s, 50, 0)? < sma(c.s, 200, 0)? && sma(c.s, 50, 1)? >= sma(c.s, 200, 1)?)
-                .then(|| (-c.change(), String::new()))
-        },
-    ),
-    (
-        "rsi-oversold",
-        "Classic",
-        "RSI oversold",
-        "14-day RSI below 30.",
-        |c| {
-            let r = rsi(c.s)?;
-            (r < 30.0).then(|| (-r, format!("RSI {r:.1}")))
-        },
-    ),
-    (
-        "rsi-overbought",
-        "Classic",
-        "RSI overbought",
-        "14-day RSI above 70.",
-        |c| {
-            let r = rsi(c.s)?;
-            (r > 70.0).then(|| (r, format!("RSI {r:.1}")))
-        },
-    ),
-    (
-        "near-200",
-        "Classic",
-        "Near a rising 200-day",
-        "Within 2% of a 200-day average that is higher than a month ago: a pullback to support.",
-        |c| {
-            let a = sma(c.s, 200, 0)?;
-            let off = (c.last().close / a - 1.0) * 100.0;
-            (off.abs() <= 2.0 && a > sma(c.s, 200, 22)?)
-                .then(|| (-off.abs(), format!("{off:+.1}% from the 200-day")))
-        },
-    ),
-    (
-        "gap-up",
-        "Classic",
-        "Gap up",
-        "Opened 3% or more above the day before's close.",
-        |c| {
-            let gap = (c.last().open / c.prev().close - 1.0) * 100.0;
-            (gap >= 3.0).then(|| (gap, format!("gap +{gap:.1}%")))
-        },
-    ),
-    (
-        "gap-down",
-        "Classic",
-        "Gap down",
-        "Opened 3% or more below the day before's close.",
-        |c| {
-            let gap = (c.last().open / c.prev().close - 1.0) * 100.0;
-            (gap <= -3.0).then(|| (-gap, format!("gap {gap:.1}%")))
-        },
-    ),
-    (
-        "gainers",
-        "Classic",
-        "Top gainers",
-        "The day's 50 largest rises.",
-        |c| (c.change() > 0.0).then(|| (c.change(), String::new())),
-    ),
-    (
-        "losers",
-        "Classic",
-        "Top losers",
-        "The day's 50 largest falls.",
-        |c| (c.change() < 0.0).then(|| (-c.change(), String::new())),
-    ),
-    (
-        "inside-day",
-        "Classic",
-        "Inside day",
-        "The day's range inside the day before's.",
-        |c| c.inside().then(|| (c.ti65().unwrap_or(0.0), String::new())),
-    ),
-    (
-        "nr7",
-        "Classic",
-        "NR7",
-        "The narrowest range of the last 7 days.",
-        |c| c.nr7().then(|| (c.ti65().unwrap_or(0.0), String::new())),
-    ),
+    ("vol25-above-50", "Yours", "Volume 2.5× · above 50-day", "Volume at least 2.5 times its 50-day average, closing above the 50-day moving average.", |c| {
+        let r = c.vol_ratio(50)?;
+        (r >= 2.5 && c.last().close > sma(c.s, 50, 0)?).then(|| (r, format!("{r:.1}× volume")))
+    }),
+    ("burst4", "Stockbee", "4% breakout (momentum burst)", "Up 4% or more on the day, on more volume than the day before (100,000 shares at least), closing in the top 30% of the day's range.", |c| {
+        let (l, p) = (c.last(), c.prev());
+        let top = l.high == l.low || (l.close - l.low) / (l.high - l.low) >= 0.7;
+        (l.close >= p.close * 1.04 && l.volume > p.volume && l.volume >= 100_000.0 && top).then(|| (c.change(), format!("+{:.1}%", c.change())))
+    }),
+    ("burst4-down", "Stockbee", "4% breakdown", "Down 4% or more on the day, on more volume than the day before (100,000 shares at least).", |c| {
+        let (l, p) = (c.last(), c.prev());
+        (l.close <= p.close * 0.96 && l.volume > p.volume && l.volume >= 100_000.0).then(|| (-c.change(), format!("{:.1}%", c.change())))
+    }),
+    ("episodic-pivot", "Stockbee", "Episodic pivot", "Opened 8% or more above the day before's close, on at least 3 times its 50-day average volume: a gap on news.", |c| {
+        let r = c.vol_ratio(50)?;
+        let gap = (c.last().open / c.prev().close - 1.0) * 100.0;
+        (gap >= 8.0 && r >= 3.0).then(|| (r, format!("gap +{gap:.1}%, {r:.1}× volume")))
+    }),
+    ("ti65", "Stockbee", "TI65 strong trend", "The 7-day average close at least 5% above the 65-day average (TI65 ≥ 1.05): stocks in a strong uptrend.", |c| {
+        let t = c.ti65()?;
+        (t >= 1.05).then(|| (t, format!("TI65 {t:.2}")))
+    }),
+    ("anticipation", "Stockbee", "Anticipation", "In a strong trend (TI65 ≥ 1.05), a quiet day within 1% of the last close, its range the narrowest in 7 days or inside the day before, within 10% of the 20-day high: set up for the next burst.", |c| {
+        let t = c.ti65()?;
+        let n = c.s.len();
+        let near = c.last().close >= 0.9 * highest(&c.s[n.saturating_sub(20)..]);
+        (t >= 1.05 && c.change().abs() <= 1.0 && (c.nr7() || c.inside()) && near).then(|| (t, format!("TI65 {t:.2}{}", if c.nr7() { ", NR7" } else { ", inside day" })))
+    }),
+    ("trend-template", "Minervini", "Trend template", "Minervini's trend template: price above the 150- and 200-day averages, the 200-day rising for a month, the 50-day above both, price above the 50-day, 30% above the 52-week low and within 25% of the high, RS rating 70 or more.", |c| {
+        let rs = c.rs.filter(|_| c.template_rs())?;
+        Some((f64::from(rs), format!("RS {rs}")))
+    }),
+    ("vcp", "Minervini", "VCP (volatility contraction)", "Trend template stocks whose last 45 days tightened in three steps, each 15-day range narrower than the one before, the last 10% or less, volume drying up (10-day average below 80% of the 50-day), within 5% of the base's high: the pivot.", |c| {
+        let n = c.s.len();
+        if !c.template_rs() || n < 60 {
+            return None;
+        }
+        let range = |p: &[Bar]| 1.0 - lowest(p) / highest(p);
+        let (a, b, d) = (range(&c.s[n - 45..n - 30]), range(&c.s[n - 30..n - 15]), range(&c.s[n - 15..]));
+        let quiet = c.s[n - 10..].iter().map(|x| x.volume).sum::<f64>() / 10.0 <= 0.8 * avg_volume(c.s, 50)?;
+        let pivot = highest(&c.s[n - 45..]);
+        (a > b && b > d && d <= 0.10 && quiet && c.last().close >= 0.95 * pivot).then(|| (-d, format!("pivot {}, last range {:.1}%", price(pivot), d * 100.0)))
+    }),
+    ("pivot-breakout", "Minervini", "Pivot breakout", "Trend template stocks closing above their highest high of the 20 days before, on volume at least 40% above the 50-day average.", |c| {
+        let n = c.s.len();
+        let r = c.vol_ratio(50)?;
+        let pivot = highest(&c.s[n - 21..n - 1]);
+        (c.template_rs() && c.last().close > pivot && r >= 1.4).then(|| (r, format!("over {} on {r:.1}× volume", price(pivot))))
+    }),
+    ("htf", "Minervini", "High tight flag", "Up 90% or more within 8 weeks to a high, then 10 to 25 days of flag no more than 25% deep, on less volume than the run, closing in the flag's upper half.", |c| {
+        let (rise, days, fall) = flag(c.s, 0.9, 40, (10, 25), 0.25)?;
+        Some((rise, format!("pole +{:.0}%, flag {days}d, -{:.0}%", rise * 100.0, fall * 100.0)))
+    }),
+    ("bull-flag", "Minervini", "Bull flag", "Up 20% or more within 5 weeks to a high, then 3 to 15 days of flag no more than 12% deep, on less volume than the run, closing in the flag's upper half.", |c| {
+        let (rise, days, fall) = flag(c.s, 0.2, 25, (3, 15), 0.12)?;
+        Some((rise, format!("pole +{:.0}%, flag {days}d, -{:.0}%", rise * 100.0, fall * 100.0)))
+    }),
+    ("flat-base", "Minervini", "Flat base", "In an uptrend (above the 200-day average, the 50-day above the 200-day), 5 to 12 weeks moving within 15% of the base's high, closing within 5% of it.", |c| {
+        let (len, depth) = flat_base(c.s)?;
+        let n = c.s.len();
+        let up = c.last().close > sma(c.s, 200, 0)? && sma(c.s, 50, 0)? > sma(c.s, 200, 0)?;
+        let near = c.last().close >= 0.95 * highest(&c.s[n - len..]);
+        (up && near).then(|| (len as f64, format!("{} weeks, {:.0}% deep", len / 5, depth * 100.0)))
+    }),
+    ("tight-range", "Minervini", "Tight range", "The last 10 days within 6% of their high, above the 50-day average: coiling.", |c| {
+        let n = c.s.len();
+        let part = &c.s[n.checked_sub(10)?..];
+        let depth = 1.0 - lowest(part) / highest(part);
+        (depth <= 0.06 && c.last().close > sma(c.s, 50, 0)?).then(|| (-depth, format!("{:.1}% range", depth * 100.0)))
+    }),
+    ("pocket-pivot", "Minervini", "Pocket pivot", "An up day above the 50-day average on more volume than any down day of the 10 days before.", |c| {
+        let n = c.s.len();
+        let downs = c.s[n.checked_sub(11)?..n - 1].windows(2).filter(|w| w[1].close < w[0].close).map(|w| w[1].volume).fold(0.0, f64::max);
+        let r = c.vol_ratio(50)?;
+        (c.last().close > c.prev().close && c.last().volume > downs && c.last().close > sma(c.s, 50, 0)?).then(|| (r, format!("{r:.1}× volume")))
+    }),
+    ("strongest-vs-nifty", "Relative strength", "Strongest vs NIFTY", "Beating NIFTY 50 the most: the stock's return less NIFTY's over 3 months (half the weight), 6 months (30%) and a year (20%), above zero.", |c| {
+        let (q, h, y) = (c.vs_nifty(63)?, c.vs_nifty(126)?, c.vs_nifty(252)?);
+        let score = 0.5 * q + 0.3 * h + 0.2 * y;
+        (score > 0.0).then(|| (score, format!("{q:+.0} / {h:+.0} / {y:+.0} pts vs NIFTY (3M/6M/1Y)")))
+    }),
+    ("rs-new-high", "Relative strength", "RS line at a new high", "The stock's RS line against NIFTY 50 (its close over NIFTY's) at its highest of the last 52 weeks: leading the market.", |c| {
+        let line = c.rs_line()?;
+        let n = line.len();
+        let top = line[n - YEAR..n - 1].iter().copied().fold(f64::MIN, f64::max);
+        (line[n - 1] > top).then(|| (c.vs_nifty(63).unwrap_or(0.0), format!("{:+.0} pts vs NIFTY (3M)", c.vs_nifty(63).unwrap_or(0.0))))
+    }),
+    ("rs-leads-price", "Relative strength", "RS line leads price", "The RS line against NIFTY 50 at a 52-week high while the price is still more than 5% under its own 52-week high: strength showing before the breakout, as Minervini and IBD watch for.", |c| {
+        let line = c.rs_line()?;
+        let n = line.len();
+        let top = line[n - YEAR..n - 1].iter().copied().fold(f64::MIN, f64::max);
+        let s = c.s.len();
+        let high = highest(&c.s[s.saturating_sub(YEAR)..]);
+        let off = (c.last().close / high - 1.0) * 100.0;
+        (line[n - 1] > top && off < -5.0).then(|| (off, format!("price {off:.0}% under its high")))
+    }),
+    ("high-delivery-up", "Delivery", "High delivery, price up", "60% or more of the day's volume taken as delivery, up 2% or more, on at least 1.5 times the 50-day average volume: buyers taking the shares home.", |c| {
+        let (pct, _) = c.delivered()?;
+        let r = c.vol_ratio(50)?;
+        (pct >= 60.0 && c.change() >= 2.0 && r >= 1.5).then(|| (pct, format!("{pct:.0}% delivered, {r:.1}× volume")))
+    }),
+    ("delivery-spike", "Delivery", "Delivery spike", "Shares delivered at least 3 times their average of the 20 days before, on an up day.", |c| {
+        let (pct, qty) = c.delivered()?;
+        let ratio = qty / c.delivered_avg(20).filter(|a| *a > 0.0)?;
+        (ratio >= 3.0 && c.change() > 0.0).then(|| (ratio, format!("{ratio:.1}× delivery, {pct:.0}% delivered")))
+    }),
+    ("vol-spike", "Classic", "Volume spike", "Volume at least twice its 20-day average.", |c| {
+        let r = c.vol_ratio(20)?;
+        (r >= 2.0).then(|| (r, format!("{r:.1}× volume")))
+    }),
+    ("high52", "Classic", "52-week high", "A high above every high of the 52 weeks before.", |c| {
+        let n = c.s.len();
+        (n > YEAR && c.last().high > highest(&c.s[n - YEAR..n - 1])).then(|| (c.change(), String::new()))
+    }),
+    ("low52", "Classic", "52-week low", "A low below every low of the 52 weeks before.", |c| {
+        let n = c.s.len();
+        (n > YEAR && c.last().low < lowest(&c.s[n - YEAR..n - 1])).then(|| (-c.change(), String::new()))
+    }),
+    ("breakout20", "Classic", "20-day breakout", "A close above the highest high of the 20 days before.", |c| {
+        let n = c.s.len();
+        let top = highest(&c.s[n.checked_sub(21)?..n - 1]);
+        (c.last().close > top).then(|| (c.change(), format!("over {}", price(top))))
+    }),
+    ("breakout50", "Classic", "50-day breakout", "A close above the highest high of the 50 days before.", |c| {
+        let n = c.s.len();
+        let top = highest(&c.s[n.checked_sub(51)?..n - 1]);
+        (c.last().close > top).then(|| (c.change(), format!("over {}", price(top))))
+    }),
+    ("golden-cross", "Classic", "Golden cross", "The 50-day average crossed above the 200-day average today.", |c| {
+        (sma(c.s, 50, 0)? > sma(c.s, 200, 0)? && sma(c.s, 50, 1)? <= sma(c.s, 200, 1)?).then(|| (c.change(), String::new()))
+    }),
+    ("death-cross", "Classic", "Death cross", "The 50-day average crossed below the 200-day average today.", |c| {
+        (sma(c.s, 50, 0)? < sma(c.s, 200, 0)? && sma(c.s, 50, 1)? >= sma(c.s, 200, 1)?).then(|| (-c.change(), String::new()))
+    }),
+    ("rsi-oversold", "Classic", "RSI oversold", "14-day RSI below 30.", |c| {
+        let r = rsi(c.s)?;
+        (r < 30.0).then(|| (-r, format!("RSI {r:.1}")))
+    }),
+    ("rsi-overbought", "Classic", "RSI overbought", "14-day RSI above 70.", |c| {
+        let r = rsi(c.s)?;
+        (r > 70.0).then(|| (r, format!("RSI {r:.1}")))
+    }),
+    ("near-200", "Classic", "Near a rising 200-day", "Within 2% of a 200-day average that is higher than a month ago: a pullback to support.", |c| {
+        let a = sma(c.s, 200, 0)?;
+        let off = (c.last().close / a - 1.0) * 100.0;
+        (off.abs() <= 2.0 && a > sma(c.s, 200, 22)?).then(|| (-off.abs(), format!("{off:+.1}% from the 200-day")))
+    }),
+    ("gap-up", "Classic", "Gap up", "Opened 3% or more above the day before's close.", |c| {
+        let gap = (c.last().open / c.prev().close - 1.0) * 100.0;
+        (gap >= 3.0).then(|| (gap, format!("gap +{gap:.1}%")))
+    }),
+    ("gap-down", "Classic", "Gap down", "Opened 3% or more below the day before's close.", |c| {
+        let gap = (c.last().open / c.prev().close - 1.0) * 100.0;
+        (gap <= -3.0).then(|| (-gap, format!("gap {gap:.1}%")))
+    }),
+    ("gainers", "Classic", "Top gainers", "The day's 50 largest rises.", |c| (c.change() > 0.0).then(|| (c.change(), String::new()))),
+    ("losers", "Classic", "Top losers", "The day's 50 largest falls.", |c| (c.change() < 0.0).then(|| (-c.change(), String::new()))),
+    ("inside-day", "Classic", "Inside day", "The day's range inside the day before's.", |c| c.inside().then(|| (c.ti65().unwrap_or(0.0), String::new()))),
+    ("nr7", "Classic", "NR7", "The narrowest range of the last 7 days.", |c| c.nr7().then(|| (c.ti65().unwrap_or(0.0), String::new()))),
 ];
 
 /// The RS rating of a score among the liquid stocks' scores, sorted: 1 to 99.
@@ -857,11 +532,7 @@ fn rate(sorted: &[f64], score: f64) -> u8 {
 
 /// The liquid stocks' RS scores, sorted, that every rating is placed among.
 fn rs_scores(stocks: &[Listed<'_>]) -> Vec<f64> {
-    let mut scores: Vec<f64> = stocks
-        .iter()
-        .filter(|s| liquid(s.bars))
-        .filter_map(|s| rs_score(s.bars))
-        .collect();
+    let mut scores: Vec<f64> = stocks.iter().filter(|s| liquid(s.bars)).filter_map(|s| rs_score(s.bars)).collect();
     scores.sort_by(f64::total_cmp);
     scores
 }
@@ -917,22 +588,9 @@ pub fn health(stocks: &[Listed<'_>]) -> Vec<Health> {
             let ret = |back: usize| (n > back).then(|| (c / b[n - 1 - back].close - 1.0) * 100.0);
             let year = &b[n.saturating_sub(YEAR)..];
             let atr = (n > 15).then(|| {
-                b[n - 15..]
-                    .windows(2)
-                    .map(|w| {
-                        (w[1].high - w[1].low)
-                            .max((w[1].high - w[0].close).abs())
-                            .max((w[1].low - w[0].close).abs())
-                    })
-                    .sum::<f64>()
-                    / 14.0
+                b[n - 15..].windows(2).map(|w| (w[1].high - w[1].low).max((w[1].high - w[0].close).abs()).max((w[1].low - w[0].close).abs())).sum::<f64>() / 14.0
             });
-            let ctx = Ctx {
-                s: b,
-                rs: None,
-                bench: None,
-                delivery: &s.delivery,
-            };
+            let ctx = Ctx { s: b, rs: None, bench: None, delivery: &s.delivery };
             Health {
                 market: s.market.clone(),
                 close: c,
@@ -943,36 +601,20 @@ pub fn health(stocks: &[Listed<'_>]) -> Vec<Health> {
                 ret1y: ret(252),
                 sma50: sma(b, 50, 0),
                 sma200: sma(b, 200, 0),
-                rising200: sma(b, 200, 0)
-                    .zip(sma(b, 200, 22))
-                    .map(|(now, then)| now > then),
+                rising200: sma(b, 200, 0).zip(sma(b, 200, 22)).map(|(now, then)| now > then),
                 high52: highest(year),
                 low52: lowest(year),
                 atr,
-                rs: rs_score(b)
-                    .filter(|_| !scores.is_empty())
-                    .map(|v| rate(&scores, v)),
+                rs: rs_score(b).filter(|_| !scores.is_empty()).map(|v| rate(&scores, v)),
                 template: trend_template(b),
-                vol_ratio: if n > 2 {
-                    ctx.vol_ratio(50.min(n - 1))
-                } else {
-                    None
-                },
+                vol_ratio: if n > 2 { ctx.vol_ratio(50.min(n - 1)) } else { None },
                 class: crate::sectors::Class::default(),
-                adr: (n >= 20).then(|| {
-                    b[n - 20..]
-                        .iter()
-                        .filter(|x| x.low > 0.0)
-                        .map(|x| (x.high / x.low - 1.0) * 100.0)
-                        .sum::<f64>()
-                        / 20.0
-                }),
+                adr: (n >= 20).then(|| b[n - 20..].iter().filter(|x| x.low > 0.0).map(|x| (x.high / x.low - 1.0) * 100.0).sum::<f64>() / 20.0),
                 band: None,
                 delivery: ctx.delivered().map(|d| d.0),
                 delivery_avg: {
                     let part = &s.delivery[s.delivery.len().saturating_sub(20)..];
-                    (!part.is_empty())
-                        .then(|| part.iter().map(|d| d.1).sum::<f64>() / part.len() as f64)
+                    (!part.is_empty()).then(|| part.iter().map(|d| d.1).sum::<f64>() / part.len() as f64)
                 },
             }
         })
@@ -982,17 +624,10 @@ pub fn health(stocks: &[Listed<'_>]) -> Vec<Health> {
 /// Every screen, run over the stocks given: those traded on the newest day;
 /// `bench` NIFTY 50's close by day, for the relative-strength screens.
 pub fn run(stocks: &[Listed<'_>], bench: Option<&HashMap<i64, f64>>) -> Vec<Screen> {
-    let usable: Vec<&Listed<'_>> = stocks
-        .iter()
-        .filter(|s| s.bars.len() >= 30 && liquid(s.bars))
-        .collect();
+    let usable: Vec<&Listed<'_>> = stocks.iter().filter(|s| s.bars.len() >= 30 && liquid(s.bars)).collect();
     // RS: each stock's score's place among all scored, 1 to 99.
     let scores = rs_scores(stocks);
-    let rs: HashMap<usize, u8> = usable
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| rs_score(s.bars).map(|v| (i, rate(&scores, v))))
-        .collect();
+    let rs: HashMap<usize, u8> = usable.iter().enumerate().filter_map(|(i, s)| rs_score(s.bars).map(|v| (i, rate(&scores, v)))).collect();
     RULES
         .iter()
         .map(|&(id, group, name, about, rule)| {
@@ -1000,12 +635,7 @@ pub fn run(stocks: &[Listed<'_>], bench: Option<&HashMap<i64, f64>>) -> Vec<Scre
                 .iter()
                 .enumerate()
                 .filter_map(|(i, s)| {
-                    let c = Ctx {
-                        s: s.bars,
-                        rs: rs.get(&i).copied(),
-                        bench,
-                        delivery: &s.delivery,
-                    };
+                    let c = Ctx { s: s.bars, rs: rs.get(&i).copied(), bench, delivery: &s.delivery };
                     let (key, note) = rule(&c)?;
                     let last = c.last();
                     Some((
@@ -1026,18 +656,8 @@ pub fn run(stocks: &[Listed<'_>], bench: Option<&HashMap<i64, f64>>) -> Vec<Scre
                 })
                 .collect();
             hits.sort_by(|a, b| b.0.total_cmp(&a.0));
-            let most = if matches!(id, "gainers" | "losers") {
-                50
-            } else {
-                MOST
-            };
-            Screen {
-                id,
-                group,
-                name,
-                about,
-                hits: hits.into_iter().take(most).map(|(_, h)| h).collect(),
-            }
+            let most = if matches!(id, "gainers" | "losers") { 50 } else { MOST };
+            Screen { id, group, name, about, hits: hits.into_iter().take(most).map(|(_, h)| h).collect() }
         })
         .collect()
 }
@@ -1048,35 +668,15 @@ mod tests {
 
     /// Bars from closes, each day's range 1% either side, volume `v`.
     fn bars(closes: &[f64], v: f64) -> Vec<Bar> {
-        closes
-            .iter()
-            .enumerate()
-            .map(|(i, &c)| Bar {
-                day: i as i64,
-                open: c,
-                high: c * 1.01,
-                low: c * 0.99,
-                close: c,
-                volume: v,
-            })
-            .collect()
+        closes.iter().enumerate().map(|(i, &c)| Bar { day: i as i64, open: c, high: c * 1.01, low: c * 0.99, close: c, volume: v }).collect()
     }
 
     fn listed(bars: &[Bar]) -> Listed<'_> {
-        Listed {
-            market: "index:TEST_NS".into(),
-            ticker: "TEST".into(),
-            name: None,
-            bars,
-            delivery: Vec::new(),
-        }
+        Listed { market: "index:TEST_NS".into(), ticker: "TEST".into(), name: None, bars, delivery: Vec::new() }
     }
 
     fn hit(screens: &[Screen], id: &str) -> bool {
-        screens
-            .iter()
-            .find(|s| s.id == id)
-            .is_some_and(|s| !s.hits.is_empty())
+        screens.iter().find(|s| s.id == id).is_some_and(|s| !s.hits.is_empty())
     }
 
     #[test]
@@ -1090,25 +690,10 @@ mod tests {
         b[n - 1].volume = 600_000.0;
         b[n - 1].high = last;
         let weak = bars(&vec![100.0; 301], 200_000.0);
-        let screens = run(
-            &[
-                listed(&b),
-                Listed {
-                    market: "index:FLAT_NS".into(),
-                    ..listed(&weak)
-                },
-            ],
-            None,
-        );
+        let screens = run(&[listed(&b), Listed { market: "index:FLAT_NS".into(), ..listed(&weak) }], None);
         assert!(hit(&screens, "burst4"), "4% on more volume, at the high");
-        assert!(
-            hit(&screens, "trend-template"),
-            "a steady riser, RS above the flat one"
-        );
-        assert!(
-            hit(&screens, "vol25-above-50"),
-            "3× volume above the 50-day"
-        );
+        assert!(hit(&screens, "trend-template"), "a steady riser, RS above the flat one");
+        assert!(hit(&screens, "vol25-above-50"), "3× volume above the 50-day");
         let tt = screens.iter().find(|s| s.id == "trend-template").unwrap();
         assert_eq!(tt.hits.len(), 1, "not the flat one");
         assert!(!hit(&screens, "burst4-down"));
@@ -1120,45 +705,12 @@ mod tests {
         let riser: Vec<f64> = (0..300).map(|i| 100.0 * 1.003f64.powi(i)).collect();
         let (up, flat) = (bars(&riser, 200_000.0), bars(&vec![100.0; 300], 200_000.0));
         let bench: HashMap<i64, f64> = (0..300).map(|d| (d, 20_000.0)).collect();
-        let screens = run(
-            &[
-                listed(&up),
-                Listed {
-                    market: "index:FLAT_NS".into(),
-                    ..listed(&flat)
-                },
-            ],
-            Some(&bench),
-        );
-        let of = |id: &str| {
-            screens
-                .iter()
-                .find(|s| s.id == id)
-                .unwrap()
-                .hits
-                .iter()
-                .map(|h| h.market.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            of("strongest-vs-nifty"),
-            ["index:TEST_NS"],
-            "only the one beating NIFTY"
-        );
+        let screens = run(&[listed(&up), Listed { market: "index:FLAT_NS".into(), ..listed(&flat) }], Some(&bench));
+        let of = |id: &str| screens.iter().find(|s| s.id == id).unwrap().hits.iter().map(|h| h.market.clone()).collect::<Vec<_>>();
+        assert_eq!(of("strongest-vs-nifty"), ["index:TEST_NS"], "only the one beating NIFTY");
         assert_eq!(of("rs-new-high"), ["index:TEST_NS"]);
-        assert!(
-            of("rs-leads-price").is_empty(),
-            "the price is at its high too"
-        );
-        assert!(
-            run(&[listed(&up)], None)
-                .iter()
-                .find(|s| s.id == "rs-new-high")
-                .unwrap()
-                .hits
-                .is_empty(),
-            "no NIFTY, no RS line"
-        );
+        assert!(of("rs-leads-price").is_empty(), "the price is at its high too");
+        assert!(run(&[listed(&up)], None).iter().find(|s| s.id == "rs-new-high").unwrap().hits.is_empty(), "no NIFTY, no RS line");
     }
 
     #[test]
@@ -1172,14 +724,8 @@ mod tests {
             bar.volume = 400_000.0;
         }
         let (rise, days, fall) = flag(&b, 0.2, 25, (3, 15), 0.12).expect("a bull flag");
-        assert!(
-            rise > 0.25 && days == 5 && fall < 0.06,
-            "{rise} {days} {fall}"
-        );
-        assert!(
-            flag(&b, 0.9, 40, (10, 25), 0.25).is_none(),
-            "not a high tight flag"
-        );
+        assert!(rise > 0.25 && days == 5 && fall < 0.06, "{rise} {days} {fall}");
+        assert!(flag(&b, 0.9, 40, (10, 25), 0.25).is_none(), "not a high tight flag");
     }
 
     #[test]
@@ -1187,40 +733,10 @@ mod tests {
         let mut t = Tracker::default();
         for day in 0..3 {
             let c = if day == 2 { 105.0 } else { 100.0 };
-            t.add_day(
-                day,
-                &[
-                    (
-                        1,
-                        Bar {
-                            day,
-                            open: c,
-                            high: c,
-                            low: c,
-                            close: c,
-                            volume: 100_000.0,
-                        },
-                    ),
-                    (
-                        2,
-                        Bar {
-                            day,
-                            open: 5.0,
-                            high: 5.0,
-                            low: 5.0,
-                            close: 5.0,
-                            volume: 1.0,
-                        },
-                    ),
-                ],
-            );
+            t.add_day(day, &[(1, Bar { day, open: c, high: c, low: c, close: c, volume: 100_000.0 }), (2, Bar { day, open: 5.0, high: 5.0, low: 5.0, close: 5.0, volume: 1.0 })]);
         }
         let last = t.breadth.last().unwrap();
-        assert_eq!(
-            (last.day, last.stocks, last.advancing, last.up4),
-            (2, 1, 1, 1),
-            "the illiquid stock is not counted"
-        );
+        assert_eq!((last.day, last.stocks, last.advancing, last.up4), (2, 1, 1, 1), "the illiquid stock is not counted");
         assert!(t.bars_on(1, 2).is_some() && t.bars_on(1, 1).is_none());
     }
 
@@ -1230,23 +746,13 @@ mod tests {
         let (up, flat) = (bars(&riser, 200_000.0), bars(&vec![100.0; 300], 200_000.0));
         // Too thin to count among the liquid, but rated among them.
         let thin = bars(&riser, 10.0);
-        let all = [
-            listed(&up),
-            listed(&flat),
-            Listed {
-                market: "index:THIN_NS".into(),
-                ..listed(&thin)
-            },
-        ];
+        let all = [listed(&up), listed(&flat), Listed { market: "index:THIN_NS".into(), ..listed(&thin) }];
         let h = health(&all);
         assert_eq!(h.len(), 3);
         assert_eq!((h[0].rs, h[1].rs, h[2].rs), (Some(99), Some(1), Some(99)));
         assert!(h[0].template && !h[1].template);
         assert!(h[0].ret1y.unwrap() > 100.0 && h[0].rising200 == Some(true));
-        assert!(
-            (h[1].atr.unwrap() - 2.0).abs() < 1e-9,
-            "a 2-point range a day"
-        );
+        assert!((h[1].atr.unwrap() - 2.0).abs() < 1e-9, "a 2-point range a day");
     }
 
     #[test]
@@ -1257,24 +763,9 @@ mod tests {
         let n = b.len();
         b[n - 1].volume = 400_000.0;
         let mut l = listed(&b);
-        l.delivery = (0..n as i64)
-            .map(|d| {
-                (
-                    d,
-                    if d == n as i64 - 1 { 70.0 } else { 30.0 },
-                    if d == n as i64 - 1 {
-                        280_000.0
-                    } else {
-                        60_000.0
-                    },
-                )
-            })
-            .collect();
+        l.delivery = (0..n as i64).map(|d| (d, if d == n as i64 - 1 { 70.0 } else { 30.0 }, if d == n as i64 - 1 { 280_000.0 } else { 60_000.0 })).collect();
         let screens = run(&[l], None);
-        assert!(
-            hit(&screens, "high-delivery-up"),
-            "70% delivered, up 3% on 2× volume"
-        );
+        assert!(hit(&screens, "high-delivery-up"), "70% delivered, up 3% on 2× volume");
         assert!(hit(&screens, "delivery-spike"), "4.7× the shares delivered");
     }
 

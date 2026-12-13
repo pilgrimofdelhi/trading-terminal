@@ -45,11 +45,7 @@ pub struct LiveFeed {
 
 impl LiveFeed {
     pub fn new(timeframe: ChartTimeframe) -> Self {
-        Self {
-            timeframe,
-            bar: None,
-            last_trade_id: -1,
-        }
+        Self { timeframe, bar: None, last_trade_id: -1 }
     }
 
     pub fn current(&self) -> Option<LiveBar> {
@@ -61,28 +57,14 @@ impl LiveFeed {
         if !k.close.is_finite() {
             return false;
         }
-        let fresh = LiveBar {
-            open_time: k.open_time,
-            open: k.open,
-            high: k.high,
-            low: k.low,
-            close: k.close,
-            volume: k.volume,
-            closed: k.closed,
-        };
+        let fresh = LiveBar { open_time: k.open_time, open: k.open, high: k.high, low: k.low, close: k.close, volume: k.volume, closed: k.closed };
         match self.bar {
             // The final kline for a bar the tape has already left.
             Some(bar) if k.open_time < bar.open_time => return false,
             Some(bar) if k.open_time == bar.open_time && k.last_trade_id < self.last_trade_id => {
                 // A snapshot from before trades we already folded: it may widen the
                 // extremes and correct the open, never rewind close or volume.
-                self.bar = Some(LiveBar {
-                    high: fresh.high.max(bar.high),
-                    low: fresh.low.min(bar.low),
-                    close: bar.close,
-                    volume: fresh.volume.max(bar.volume),
-                    ..fresh
-                });
+                self.bar = Some(LiveBar { high: fresh.high.max(bar.high), low: fresh.low.min(bar.low), close: bar.close, volume: fresh.volume.max(bar.volume), ..fresh });
             }
             _ => {
                 self.bar = Some(fresh);
@@ -106,26 +88,12 @@ impl LiveFeed {
             if time >= self.timeframe.end(end) {
                 return false;
             }
-            self.bar = Some(LiveBar {
-                open_time: end,
-                open: price,
-                high: price,
-                low: price,
-                close: price,
-                volume: qty,
-                closed: false,
-            });
+            self.bar = Some(LiveBar { open_time: end, open: price, high: price, low: price, close: price, volume: qty, closed: false });
         } else {
             if bar.closed {
                 return false;
             }
-            self.bar = Some(LiveBar {
-                high: bar.high.max(price),
-                low: bar.low.min(price),
-                close: price,
-                volume: bar.volume + if qty.is_finite() { qty } else { 0.0 },
-                ..bar
-            });
+            self.bar = Some(LiveBar { high: bar.high.max(price), low: bar.low.min(price), close: price, volume: bar.volume + if qty.is_finite() { qty } else { 0.0 }, ..bar });
         }
         self.last_trade_id = self.last_trade_id.max(last_trade_id);
         true
@@ -135,7 +103,7 @@ impl LiveFeed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::{MINUTE, utc};
+    use crate::time::{utc, MINUTE};
 
     const M15: i64 = 15 * MINUTE;
 
@@ -143,26 +111,8 @@ mod tests {
         utc(2026, 7, 14) + 13 * 3_600_000 + 30 * MINUTE
     }
 
-    fn kline(
-        open_time: i64,
-        o: f64,
-        h: f64,
-        l: f64,
-        c: f64,
-        v: f64,
-        last: i64,
-        closed: bool,
-    ) -> Kline {
-        Kline {
-            open_time,
-            open: o,
-            high: h,
-            low: l,
-            close: c,
-            volume: v,
-            last_trade_id: last,
-            closed,
-        }
+    fn kline(open_time: i64, o: f64, h: f64, l: f64, c: f64, v: f64, last: i64, closed: bool) -> Kline {
+        Kline { open_time, open: o, high: h, low: l, close: c, volume: v, last_trade_id: last, closed }
     }
 
     #[test]
@@ -171,18 +121,7 @@ mod tests {
         feed.apply_kline(kline(t(), 100.0, 101.0, 99.0, 100.0, 5.0, 1000, false));
         feed.apply_trade(t() + 1_000, 102.0, 2.0, 1001);
         feed.apply_trade(t() + 2_000, 98.0, 3.0, 1002);
-        assert_eq!(
-            feed.current(),
-            Some(LiveBar {
-                open_time: t(),
-                open: 100.0,
-                high: 102.0,
-                low: 98.0,
-                close: 98.0,
-                volume: 10.0,
-                closed: false
-            })
-        );
+        assert_eq!(feed.current(), Some(LiveBar { open_time: t(), open: 100.0, high: 102.0, low: 98.0, close: 98.0, volume: 10.0, closed: false }));
     }
 
     #[test]
@@ -211,18 +150,7 @@ mod tests {
         let mut feed = LiveFeed::new(ChartTimeframe::M15);
         feed.apply_kline(kline(t(), 100.0, 101.0, 99.0, 100.0, 5.0, 1000, false));
         feed.apply_trade(t() + M15 + 10, 107.0, 2.0, 1020);
-        assert_eq!(
-            feed.current(),
-            Some(LiveBar {
-                open_time: t() + M15,
-                open: 107.0,
-                high: 107.0,
-                low: 107.0,
-                close: 107.0,
-                volume: 2.0,
-                closed: false
-            })
-        );
+        assert_eq!(feed.current(), Some(LiveBar { open_time: t() + M15, open: 107.0, high: 107.0, low: 107.0, close: 107.0, volume: 2.0, closed: false }));
         feed.apply_kline(kline(t(), 100.0, 101.0, 99.0, 100.0, 5.0, 1000, true));
         assert_eq!(feed.current().unwrap().open_time, t() + M15);
 

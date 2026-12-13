@@ -11,56 +11,56 @@ mod account;
 mod alert_watch;
 mod alerts;
 mod announce;
+mod promos;
 mod api;
-mod archive;
-mod bhavcopy;
 mod catalog;
 mod discord;
 mod dns;
-mod drawings;
 mod drives;
+mod drawings;
 mod econ;
 mod favourites;
-mod filings;
 mod flow;
 mod footprint;
-mod footprint_history;
-mod footprint_lighter;
-mod funding;
 mod heatmap;
 mod heatmap_history;
-mod history_import;
-mod hl_liquidations;
+mod footprint_history;
+mod footprint_lighter;
+mod seconds;
+mod settled;
 mod ihsg;
+mod bhavcopy;
+mod screens;
+mod sectors;
+mod filings;
 mod import;
-mod indices;
+mod hl_liquidations;
 mod inflate;
+mod indices;
 mod journal;
 mod limits;
 mod liq_map;
-mod liquidations;
 mod local;
-mod long_short;
 mod messenger;
 mod notify;
+mod liquidations;
+mod long_short;
 mod open_interest;
+mod archive;
+mod funding;
+mod history_import;
 mod presence;
-mod promos;
 mod push;
-mod relay;
-mod research;
-mod rule_watch;
-mod screens;
 mod scripts;
-mod seconds;
-mod sectors;
+mod username;
+mod relay;
+mod rule_watch;
+mod research;
 mod session;
-mod settled;
 mod signals;
 mod telegram;
 mod trades;
 mod training;
-mod username;
 mod workspaces;
 
 use std::net::SocketAddr;
@@ -79,12 +79,7 @@ struct Cli {
     command: Option<Command>,
     #[arg(long, env = "DATABASE_URL", global = true, hide_env_values = true)]
     database_url: Option<String>,
-    #[arg(
-        long,
-        env = "TRADOOR_DATA_DIR",
-        default_value = "./data",
-        global = true
-    )]
+    #[arg(long, env = "TRADOOR_DATA_DIR", default_value = "./data", global = true)]
     data_dir: PathBuf,
     #[arg(long, env = "TRADOOR_BIND", default_value = "127.0.0.1:8080")]
     bind: SocketAddr,
@@ -95,49 +90,24 @@ struct Cli {
     binance_spot_rest: String,
     /// Tickers whose liquidations are kept for 24 hours, gathered from every
     /// perpetual exchange. An empty list turns the collection off.
-    #[arg(
-        long,
-        env = "TRADOOR_LIQUIDATIONS",
-        default_value = "BTCUSDT,ETHUSDT,SOLUSDT,XAUUSDT",
-        value_delimiter = ','
-    )]
+    #[arg(long, env = "TRADOOR_LIQUIDATIONS", default_value = "BTCUSDT,ETHUSDT,SOLUSDT,XAUUSDT", value_delimiter = ',')]
     liquidations: Vec<String>,
     /// Coins whose open interest is recorded from the start; a chart asking for
     /// another adds it. An empty list turns the recording off.
-    #[arg(
-        long,
-        env = "TRADOOR_OPEN_INTEREST",
-        default_value = "BTC,ETH,SOL,XAU",
-        value_delimiter = ','
-    )]
+    #[arg(long, env = "TRADOOR_OPEN_INTEREST", default_value = "BTC,ETH,SOL,XAU", value_delimiter = ',')]
     open_interest: Vec<String>,
     /// A Telegram bot's token (from @BotFather), for alerts sent to a chat.
     /// Without it the Telegram section of Settings says it is not set up.
-    #[arg(
-        long,
-        env = "TRADOOR_TELEGRAM_TOKEN",
-        default_value = "",
-        hide_env_values = true
-    )]
+    #[arg(long, env = "TRADOOR_TELEGRAM_TOKEN", default_value = "", hide_env_values = true)]
     telegram_token: String,
     /// A Discord bot (discord.com/developers): its token, the application's
     /// client id and secret, and the server readers are added to so the bot may
     /// write to them. Without all four the Discord section says it is not set up.
-    #[arg(
-        long,
-        env = "TRADOOR_DISCORD_TOKEN",
-        default_value = "",
-        hide_env_values = true
-    )]
+    #[arg(long, env = "TRADOOR_DISCORD_TOKEN", default_value = "", hide_env_values = true)]
     discord_token: String,
     #[arg(long, env = "TRADOOR_DISCORD_CLIENT_ID", default_value = "")]
     discord_client_id: String,
-    #[arg(
-        long,
-        env = "TRADOOR_DISCORD_CLIENT_SECRET",
-        default_value = "",
-        hide_env_values = true
-    )]
+    #[arg(long, env = "TRADOOR_DISCORD_CLIENT_SECRET", default_value = "", hide_env_values = true)]
     discord_client_secret: String,
     #[arg(long, env = "TRADOOR_DISCORD_GUILD_ID", default_value = "")]
     discord_guild_id: String,
@@ -148,22 +118,12 @@ struct Cli {
     /// Footprint history to read from Binance's archive of every trade, as
     /// market@first-day — binance-perp:BTCUSDT@2026-01-01 — a month at a time.
     /// Empty reads none: the history is then what the server recorded itself.
-    #[arg(
-        long,
-        env = "TRADOOR_FOOTPRINT_HISTORY",
-        default_value = "",
-        value_delimiter = ','
-    )]
+    #[arg(long, env = "TRADOOR_FOOTPRINT_HISTORY", default_value = "", value_delimiter = ',')]
     footprint_history: Vec<String>,
     /// A key of 32 characters or more opens the owner's status page
     /// (/online.html): readers on screen, Telegram accounts, the server's state.
     /// Without one the page has nothing to read.
-    #[arg(
-        long,
-        env = "TRADOOR_ADMIN_KEY",
-        default_value = "",
-        hide_env_values = true
-    )]
+    #[arg(long, env = "TRADOOR_ADMIN_KEY", default_value = "", hide_env_values = true)]
     admin_key: String,
     /// Local mode: a server of one's own, with no Telegram or Discord bot to
     /// sign in through. It keeps one account, its owner's, and answers nobody
@@ -172,12 +132,7 @@ struct Cli {
     local_mode: bool,
     /// In local mode, the password other devices sign in with: 12 characters
     /// or more. Without it only the machine the server runs on gets in.
-    #[arg(
-        long,
-        env = "TRADOOR_LOCAL_PASSWORD",
-        default_value = "",
-        hide_env_values = true
-    )]
+    #[arg(long, env = "TRADOOR_LOCAL_PASSWORD", default_value = "", hide_env_values = true)]
     local_password: String,
     /// Indian stocks from the exchanges' end-of-day files: `nse`, `bse` or
     /// `nse,bse`. Empty reads none. For personal use: see bhavcopy.rs.
@@ -242,36 +197,16 @@ const WORK_CONNECTIONS: usize = 12;
 /// defaults were two connections a core and no limit on either, and with three
 /// hundred readers at once every request waited behind the one before it until
 /// none was answered at all.
-fn pool(
-    url: &str,
-    size: usize,
-    statement_ms: Option<u64>,
-) -> anyhow::Result<deadpool_postgres::Pool> {
+fn pool(url: &str, size: usize, statement_ms: Option<u64>) -> anyhow::Result<deadpool_postgres::Pool> {
     let secs = |s| Some(std::time::Duration::from_secs(s));
     deadpool_postgres::Config {
         url: Some(url.to_string()),
         // A transaction left open cannot hold its connection either.
-        options: statement_ms.map(|ms| {
-            format!(
-                "-c statement_timeout={ms} -c idle_in_transaction_session_timeout={}",
-                3 * ms
-            )
-        }),
-        pool: Some(deadpool_postgres::PoolConfig {
-            max_size: size,
-            timeouts: deadpool_postgres::Timeouts {
-                wait: secs(10),
-                create: secs(10),
-                recycle: secs(5),
-            },
-            ..Default::default()
-        }),
+        options: statement_ms.map(|ms| format!("-c statement_timeout={ms} -c idle_in_transaction_session_timeout={}", 3 * ms)),
+        pool: Some(deadpool_postgres::PoolConfig { max_size: size, timeouts: deadpool_postgres::Timeouts { wait: secs(10), create: secs(10), recycle: secs(5) }, ..Default::default() }),
         ..Default::default()
     }
-    .create_pool(
-        Some(deadpool_postgres::Runtime::Tokio1),
-        tokio_postgres::NoTls,
-    )
+    .create_pool(Some(deadpool_postgres::Runtime::Tokio1), tokio_postgres::NoTls)
     .context("creating the connection pool")
 }
 
@@ -288,34 +223,21 @@ async fn main() -> anyhow::Result<()> {
     tradoor_limits::init(tradoor_limits::Role::Server);
     let cli = Cli::parse();
     match &cli.command {
-        Some(Command::ImportHistory(ImportStep::Fetch { coins, out })) => {
-            return history_import::fetch(coins, out).await;
-        }
-        Some(Command::ImportHistory(ImportStep::Merge { from })) => {
-            return history_import::merge(from, &cli.data_dir);
-        }
+        Some(Command::ImportHistory(ImportStep::Fetch { coins, out })) => return history_import::fetch(coins, out).await,
+        Some(Command::ImportHistory(ImportStep::Merge { from })) => return history_import::merge(from, &cli.data_dir),
         _ => {}
     }
     if let Some(Command::SignalResearch { out, coins, bars }) = &cli.command {
         return research::run(cli.binance_spot_rest.clone(), out, *coins, *bars).await;
     }
-    let database_url = cli
-        .database_url
-        .clone()
-        .context("DATABASE_URL is required")?;
+    let database_url = cli.database_url.clone().context("DATABASE_URL is required")?;
 
     // Migrations run on a dedicated connection before the pool opens, so every
     // pooled connection starts on the current schema.
-    let mut db = Db::connect(&database_url)
-        .await
-        .context("connecting to Postgres")?;
+    let mut db = Db::connect(&database_url).await.context("connecting to Postgres")?;
     db.migrate().await?;
 
-    let pool = pool(
-        &database_url,
-        REQUEST_CONNECTIONS,
-        Some(REQUEST_STATEMENT_MS),
-    )?;
+    let pool = pool(&database_url, REQUEST_CONNECTIONS, Some(REQUEST_STATEMENT_MS))?;
 
     match cli.command.unwrap_or(Command::Serve) {
         Command::ImportDrawings { file, owner } => {
@@ -324,64 +246,32 @@ async fn main() -> anyhow::Result<()> {
             }
             import::run(&pool, &file, &owner).await
         }
-        Command::SignalResearch { .. } | Command::ImportHistory(_) => {
-            unreachable!("run before the database")
-        }
+        Command::SignalResearch { .. } | Command::ImportHistory(_) => unreachable!("run before the database"),
         Command::Adopt { owner } => {
             if !api::valid_owner(&owner) {
-                anyhow::bail!(
-                    "a browser id is 16 to 64 letters, digits and dashes — copy it from Settings"
-                );
+                anyhow::bail!("a browser id is 16 to 64 letters, digits and dashes — copy it from Settings");
             }
             let client = pool.get().await?;
-            let drawings = client
-                .execute("UPDATE drawing SET owner = $1 WHERE owner = ''", &[&owner])
-                .await?;
+            let drawings = client.execute("UPDATE drawing SET owner = $1 WHERE owner = ''", &[&owner]).await?;
             // The browser's own workspace, if it saved one, stays; the old shared one is dropped then.
             let workspaces = client.execute("UPDATE workspace w SET owner = $1 WHERE owner = '' AND NOT EXISTS (SELECT 1 FROM workspace o WHERE o.owner = $1 AND o.id = w.id)", &[&owner]).await?;
-            tracing::info!(
-                drawings,
-                workspaces,
-                owner = api::short_owner(&owner),
-                "adopted"
-            );
+            tracing::info!(drawings, workspaces, owner = api::short_owner(&owner), "adopted");
             Ok(())
         }
         Command::Serve => {
-            let tickers: Vec<String> = cli
-                .liquidations
-                .iter()
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect();
+            let tickers: Vec<String> = cli.liquidations.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
             if let Some(bad) = tickers.iter().find(|t| !liquidations::is_ticker(t)) {
-                anyhow::bail!(
-                    "TRADOOR_LIQUIDATIONS: {bad:?} is not a ticker — write them like BTCUSDT,ETHUSDT"
-                );
+                anyhow::bail!("TRADOOR_LIQUIDATIONS: {bad:?} is not a ticker — write them like BTCUSDT,ETHUSDT");
             }
             let doh = dns::Doh::new()?;
-            let coins: Vec<String> = cli
-                .open_interest
-                .iter()
-                .map(|c| c.trim().to_string())
-                .filter(|c| !c.is_empty())
-                .collect();
-            if let Some(bad) = coins
-                .iter()
-                .find(|c| open_interest::Coin::parse(c).is_none())
-            {
-                anyhow::bail!(
-                    "TRADOOR_OPEN_INTEREST: {bad:?} is not a coin — write them like BTC,ETH,1000PEPE"
-                );
+            let coins: Vec<String> = cli.open_interest.iter().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+            if let Some(bad) = coins.iter().find(|c| open_interest::Coin::parse(c).is_none()) {
+                anyhow::bail!("TRADOOR_OPEN_INTEREST: {bad:?} is not a coin — write them like BTC,ETH,1000PEPE");
             }
             // Background work has connections of its own, so a burst of readers and a
             // recorder's writes never wait on each other; its queries may run long.
             let work = self::pool(&database_url, WORK_CONNECTIONS, None)?;
-            let open_interest = if coins.is_empty() {
-                None
-            } else {
-                Some(open_interest::Recorder::start(work.clone(), coins, &doh).await?)
-            };
+            let open_interest = if coins.is_empty() { None } else { Some(open_interest::Recorder::start(work.clone(), coins, &doh).await?) };
             let funding = match &open_interest {
                 Some(oi) => Some(funding::Recorder::start(work.clone(), oi.clone(), &doh)?),
                 None => None,
@@ -389,12 +279,7 @@ async fn main() -> anyhow::Result<()> {
             let archive = Arc::new(archive::Archive::new(&cli.data_dir));
             archive::start(work.clone(), archive.clone());
             let long_short = match &open_interest {
-                Some(oi) => Some(long_short::Recorder::start(
-                    work.clone(),
-                    oi.clone(),
-                    archive.clone(),
-                    &doh,
-                )?),
+                Some(oi) => Some(long_short::Recorder::start(work.clone(), oi.clone(), archive.clone(), &doh)?),
                 None => None,
             };
             let token = cli.telegram_token.trim().to_string();
@@ -403,13 +288,9 @@ async fn main() -> anyhow::Result<()> {
             let promos = promos::Promos::load(pool.clone()).await?;
             let messenger = messenger::Messenger::load(pool.clone()).await?;
             let local = if cli.local_mode {
-                let local = local::Local::start(&pool, &sessions, cli.local_password.trim())
-                    .await
-                    .context("starting local mode")?;
+                let local = local::Local::start(&pool, &sessions, cli.local_password.trim()).await.context("starting local mode")?;
                 if local.has_password() {
-                    tracing::info!(
-                        "local mode: browsers here and elsewhere sign in with the password"
-                    );
+                    tracing::info!("local mode: browsers here and elsewhere sign in with the password");
                 } else if cli.bind.ip().is_loopback() {
                     tracing::info!(addr = %cli.bind, "local mode: browsers on this machine sign in at once");
                 } else {
@@ -419,44 +300,16 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 None
             };
-            let telegram = if token.is_empty() {
-                None
-            } else {
-                Some(telegram::Telegram::start(
-                    pool.clone(),
-                    token,
-                    &doh,
-                    sessions.clone(),
-                )?)
-            };
-            let discord_keys = [
-                &cli.discord_token,
-                &cli.discord_client_id,
-                &cli.discord_client_secret,
-                &cli.discord_guild_id,
-            ]
-            .map(|k| k.trim().to_string());
+            let telegram = if token.is_empty() { None } else { Some(telegram::Telegram::start(pool.clone(), token, &doh, sessions.clone())?) };
+            let discord_keys = [&cli.discord_token, &cli.discord_client_id, &cli.discord_client_secret, &cli.discord_guild_id].map(|k| k.trim().to_string());
             let discord = if discord_keys.iter().any(|k| k.is_empty()) {
                 None
             } else {
                 let [token, client_id, secret, guild] = discord_keys;
-                Some(discord::Discord::start(
-                    pool.clone(),
-                    token,
-                    client_id,
-                    secret,
-                    guild,
-                    &doh,
-                )?)
+                Some(discord::Discord::start(pool.clone(), token, client_id, secret, guild, &doh)?)
             };
             // Web push needs no keys of anyone's: a server that cannot start it still serves.
-            let push = match push::Push::start(
-                pool.clone(),
-                &doh,
-                Some(cli.site_url.trim()).filter(|s| !s.is_empty()),
-            )
-            .await
-            {
+            let push = match push::Push::start(pool.clone(), &doh, Some(cli.site_url.trim()).filter(|s| !s.is_empty())).await {
                 Ok(push) => Some(push),
                 Err(e) => {
                     tracing::warn!(error = %e, "web push not started");
@@ -467,15 +320,8 @@ async fn main() -> anyhow::Result<()> {
             let catalog = Arc::new(catalog::Catalog::new(cli.binance_spot_rest.clone(), &doh)?);
             let mut bhavcopy = Vec::new();
             let mut wanted: Vec<bhavcopy::Exch> = Vec::new();
-            for name in cli
-                .bhavcopy
-                .split(',')
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-            {
-                let exch = bhavcopy::Exch::parse(name).ok_or_else(|| {
-                    anyhow::anyhow!("TRADOOR_BHAVCOPY: {name} is not read; nse and bse are")
-                })?;
+            for name in cli.bhavcopy.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                let exch = bhavcopy::Exch::parse(name).ok_or_else(|| anyhow::anyhow!("TRADOOR_BHAVCOPY: {name} is not read; nse and bse are"))?;
                 wanted.push(exch);
                 // NSE's indices come with its stocks.
                 if exch == bhavcopy::Exch::Nse {
@@ -484,60 +330,32 @@ async fn main() -> anyhow::Result<()> {
             }
             wanted.dedup();
             for exch in wanted {
-                let b = Arc::new(bhavcopy::Bhavcopy::open(
-                    &cli.data_dir,
-                    exch,
-                    &cli.bhavcopy_from,
-                )?);
+                let b = Arc::new(bhavcopy::Bhavcopy::open(&cli.data_dir, exch, &cli.bhavcopy_from)?);
                 b.start(&doh)?;
                 bhavcopy.push(b);
             }
             // Company announcements come with NSE's stocks.
-            let filings = if bhavcopy.iter().any(|b| b.exchange() == bhavcopy::Exch::Nse) {
-                Some(filings::Filings::start(&cli.data_dir, &doh)?)
-            } else {
-                None
-            };
-            let indices =
-                indices::Indices::start(pool.clone(), &doh, &cli.data_dir, bhavcopy, filings)?;
+            let filings = if bhavcopy.iter().any(|b| b.exchange() == bhavcopy::Exch::Nse) { Some(filings::Filings::start(&cli.data_dir, &doh)?) } else { None };
+            let indices = indices::Indices::start(pool.clone(), &doh, &cli.data_dir, bhavcopy, filings)?;
             catalog.list_indices(indices.clone());
             catalog.keep_fresh();
             let econ = econ::Calendar::start(&doh)?;
             alert_watch::start(work.clone(), doh.clone(), catalog.clone(), notify.clone());
             rule_watch::start(work.clone(), &doh, catalog.clone(), notify.clone());
-            let flow = Some(flow::Flow::start(
-                work.clone(),
-                doh.clone(),
-                catalog.clone(),
-                notify.clone(),
-            ));
+            let flow = Some(flow::Flow::start(work.clone(), doh.clone(), catalog.clone(), notify.clone()));
             footprint::Footprint::start(work.clone(), doh.clone(), catalog.clone());
             settled::start(work.clone(), &cli.data_dir);
             heatmap::Heatmap::start(work.clone(), doh.clone());
             heatmap_history::start(work.clone(), doh.clone());
-            let history: Vec<String> = cli
-                .footprint_history
-                .iter()
-                .map(|h| h.trim().to_string())
-                .filter(|h| !h.is_empty())
-                .collect();
-            footprint_history::start(
-                work.clone(),
-                &doh,
-                cli.data_dir.join("footprint-archive"),
-                history,
-            )?;
+            let history: Vec<String> = cli.footprint_history.iter().map(|h| h.trim().to_string()).filter(|h| !h.is_empty()).collect();
+            footprint_history::start(work.clone(), &doh, cli.data_dir.join("footprint-archive"), history)?;
             journal::start(work.clone(), &doh, catalog.clone());
             let site = Some(cli.site_url.trim().to_string()).filter(|s| !s.is_empty());
             signals::start(work.clone(), &doh, catalog.clone(), notify.clone(), site);
             let training = training::Live::new();
             training::start(work.clone(), doh.clone(), training.clone());
             let presence = presence::Presence::start(&cli.admin_key, work.clone());
-            let liq_map = if open_interest.is_some() {
-                Some(liq_map::LiqMap::new(&doh, DataDir::new(&cli.data_dir))?)
-            } else {
-                None
-            };
+            let liq_map = if open_interest.is_some() { Some(liq_map::LiqMap::new(&doh, DataDir::new(&cli.data_dir))?) } else { None };
             let state = api::AppState {
                 liq_map,
                 econ,
@@ -550,8 +368,7 @@ async fn main() -> anyhow::Result<()> {
                 discord,
                 push,
                 notify,
-                liquidations: (!tickers.is_empty())
-                    .then(|| liquidations::Collector::start(work.clone(), tickers, doh.clone())),
+                liquidations: (!tickers.is_empty()).then(|| liquidations::Collector::start(work.clone(), tickers, doh.clone())),
                 pool,
                 work,
                 presence,
@@ -568,9 +385,7 @@ async fn main() -> anyhow::Result<()> {
                 local,
             };
             let app = api::router(state, cli.data_dir.clone(), cli.web_dir.clone());
-            let listener = tokio::net::TcpListener::bind(cli.bind)
-                .await
-                .with_context(|| format!("binding {}", cli.bind))?;
+            let listener = tokio::net::TcpListener::bind(cli.bind).await.with_context(|| format!("binding {}", cli.bind))?;
             tracing::info!(addr = %cli.bind, "listening");
             // Docker stops the container with SIGTERM and kills it ten seconds later;
             // answering at once keeps a deploy's gap to the new server's start-up.
@@ -583,11 +398,7 @@ async fn main() -> anyhow::Result<()> {
             });
             let mut grace = stopped.clone();
             // Local mode tells this machine's browsers by the connection's own address.
-            let serve = axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(async move {
+            let serve = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(async move {
                 let mut stopped = stopped;
                 let _ = stopped.wait_for(|s| *s).await;
             });
@@ -607,8 +418,7 @@ async fn main() -> anyhow::Result<()> {
 async fn shutdown() {
     #[cfg(unix)]
     {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("SIGTERM handler");
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
             _ = term.recv() => {}

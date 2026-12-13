@@ -8,9 +8,9 @@ use serde_json::Value;
 
 use tradoor_core::Interval;
 
-use crate::catalog::{Product, decimals_of, num, product, unique};
+use crate::catalog::{decimals_of, num, product, unique, Product};
 use crate::kline::OwnedKline;
-use crate::{Kind, Venue, VenueError, shape};
+use crate::{shape, Kind, Venue, VenueError};
 
 pub const REST: &str = "https://open-api.bingx.com";
 /// Quotes a market is listed under here.
@@ -32,9 +32,7 @@ pub fn spot_symbols_url() -> String {
 
 /// The spot table wants the time it is asked at.
 pub fn spot_tickers_url() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
     format!("{REST}/openApi/spot/v1/ticker/24hr?timestamp={now}")
 }
 
@@ -42,21 +40,13 @@ pub fn spot_tickers_url() -> String {
 fn rows(body: &str, what: &'static str) -> Result<Vec<Value>, VenueError> {
     let v: Value = serde_json::from_str(body)?;
     let data = &v["data"];
-    let list = data
-        .as_array()
-        .or_else(|| data["symbols"].as_array())
-        .ok_or_else(|| shape(what))?;
+    let list = data.as_array().or_else(|| data["symbols"].as_array()).ok_or_else(|| shape(what))?;
     Ok(list.clone())
 }
 
 fn by_symbol(body: Option<&str>) -> Result<HashMap<String, Value>, VenueError> {
-    let Some(body) = body else {
-        return Ok(HashMap::new());
-    };
-    Ok(rows(body, "bingx tickers")?
-        .into_iter()
-        .filter_map(|r| Some((r["symbol"].as_str()?.to_string(), r)))
-        .collect())
+    let Some(body) = body else { return Ok(HashMap::new()) };
+    Ok(rows(body, "bingx tickers")?.into_iter().filter_map(|r| Some((r["symbol"].as_str()?.to_string(), r))).collect())
 }
 
 /// `-1.62%` on spot, `-1.61` on the perpetuals.
@@ -85,16 +75,7 @@ pub fn parse_spot(symbols: &str, tickers: Option<&str>) -> Result<Vec<Product>, 
             if !stats.is_empty() && turnover.unwrap_or(0.0) < SPOT_MIN_TURNOVER {
                 return None;
             }
-            product(
-                Venue::BingxSpot,
-                base,
-                quote,
-                name,
-                s["tickSize"].as_f64().and_then(decimals_of),
-                turnover,
-                t.and_then(|t| num(t.get("lastPrice"))),
-                t.and_then(|t| percent(t.get("priceChangePercent"))),
-            )
+            product(Venue::BingxSpot, base, quote, name, s["tickSize"].as_f64().and_then(decimals_of), turnover, t.and_then(|t| num(t.get("lastPrice"))), t.and_then(|t| percent(t.get("priceChangePercent"))))
         })
         .collect();
     Ok(unique(list))
@@ -114,19 +95,8 @@ pub fn parse_perps(contracts: &str, tickers: Option<&str>) -> Result<Vec<Product
                 return None;
             }
             let t = stats.get(name);
-            let decimals = c["pricePrecision"]
-                .as_u64()
-                .and_then(|d| u8::try_from(d).ok());
-            product(
-                Venue::BingxPerp,
-                base,
-                quote,
-                name,
-                decimals,
-                t.and_then(|t| num(t.get("quoteVolume"))),
-                t.and_then(|t| num(t.get("lastPrice"))),
-                t.and_then(|t| percent(t.get("priceChangePercent"))),
-            )
+            let decimals = c["pricePrecision"].as_u64().and_then(|d| u8::try_from(d).ok());
+            product(Venue::BingxPerp, base, quote, name, decimals, t.and_then(|t| num(t.get("quoteVolume"))), t.and_then(|t| num(t.get("lastPrice"))), t.and_then(|t| percent(t.get("priceChangePercent"))))
         })
         .collect();
     Ok(unique(list))
@@ -143,77 +113,49 @@ pub fn max_candles(_: Venue) -> u32 {
 pub fn serves(venue: Venue, interval: Interval) -> bool {
     match interval {
         Interval::S1 => false,
-        Interval::H6 | Interval::H12 | Interval::D1 | Interval::W1 | Interval::Mo1 => {
-            venue.kind() == Kind::Perp
-        }
+        Interval::H6 | Interval::H12 | Interval::D1 | Interval::W1 | Interval::Mo1 => venue.kind() == Kind::Perp,
         _ => true,
     }
 }
 
 /// `limit` bars of `native` (`BTC-USDT`) up to `end`.
-pub fn klines_url(
-    venue: Venue,
-    native: &str,
-    interval: Interval,
-    end: i64,
-    limit: u32,
-) -> Option<String> {
+pub fn klines_url(venue: Venue, native: &str, interval: Interval, end: i64, limit: u32) -> Option<String> {
     if !serves(venue, interval) {
         return None;
     }
     let limit = limit.min(max_candles(venue));
     let name = interval.as_str();
     Some(if venue.kind() == Kind::Perp {
-        format!(
-            "{REST}/openApi/swap/v3/quote/klines?symbol={native}&interval={name}&limit={limit}&endTime={end}"
-        )
+        format!("{REST}/openApi/swap/v3/quote/klines?symbol={native}&interval={name}&limit={limit}&endTime={end}")
     } else {
         let start = end - i64::from(limit) * interval.ms()?;
-        format!(
-            "{REST}/openApi/spot/v2/market/kline?symbol={native}&interval={name}&startTime={start}&endTime={end}&limit={limit}"
-        )
+        format!("{REST}/openApi/spot/v2/market/kline?symbol={native}&interval={name}&startTime={start}&endTime={end}&limit={limit}")
     })
 }
 
 /// A field that BingX sends as text in one table and a number in the other.
 fn text(v: &Value) -> Option<String> {
-    v.as_str()
-        .map(str::to_string)
-        .or_else(|| v.as_f64().map(|n| n.to_string()))
+    v.as_str().map(str::to_string).or_else(|| v.as_f64().map(|n| n.to_string()))
 }
 
 /// Futures bars are objects, spot bars `[t, o, h, l, c, volume, closeTime, quoteVolume]`; returned oldest first.
 pub fn parse_klines(body: &str) -> Result<Vec<OwnedKline>, VenueError> {
     let v: Value = serde_json::from_str(body)?;
     if v["code"].as_i64().is_some_and(|c| c != 0) {
-        return Err(VenueError::Api {
-            code: v["code"].as_i64().unwrap_or(-1),
-            message: v["msg"].as_str().unwrap_or_default().to_string(),
-        });
+        return Err(VenueError::Api { code: v["code"].as_i64().unwrap_or(-1), message: v["msg"].as_str().unwrap_or_default().to_string() });
     }
     let list = v["data"].as_array().ok_or_else(|| shape("bingx candles"))?;
     // Throttled, BingX answers code 0, no bars and a message ("请稍后重试", try
     // again later): a refusal, never an empty stretch of history.
-    if let Some(message) = v["msg"]
-        .as_str()
-        .filter(|m| !m.is_empty() && list.is_empty())
-    {
-        return Err(VenueError::Api {
-            code: 0,
-            message: message.to_string(),
-        });
+    if let Some(message) = v["msg"].as_str().filter(|m| !m.is_empty() && list.is_empty()) {
+        return Err(VenueError::Api { code: 0, message: message.to_string() });
     }
     let mut out = list
         .iter()
         .map(|k| {
-            let field = |key: &str, i: usize| {
-                text(if k.is_array() { &k[i] } else { &k[key] })
-                    .ok_or_else(|| shape(format!("bingx candle {key}")))
-            };
+            let field = |key: &str, i: usize| text(if k.is_array() { &k[i] } else { &k[key] }).ok_or_else(|| shape(format!("bingx candle {key}")));
             Ok(OwnedKline {
-                open_time: (if k.is_array() { &k[0] } else { &k["time"] })
-                    .as_i64()
-                    .ok_or_else(|| shape("bingx candle time"))?,
+                open_time: (if k.is_array() { &k[0] } else { &k["time"] }).as_i64().ok_or_else(|| shape("bingx candle time"))?,
                 open: field("open", 1)?,
                 high: field("high", 2)?,
                 low: field("low", 3)?,
@@ -229,6 +171,7 @@ pub fn parse_klines(body: &str) -> Result<Vec<OwnedKline>, VenueError> {
     Ok(out)
 }
 
+
 // ---------------------------------------------------------------- trades
 
 pub use trades::TRADES;
@@ -239,33 +182,18 @@ mod trades {
 
     use serde_json::json;
 
+    use crate::feed::{millis, num, Print, TradeFeed};
     use crate::Venue;
-    use crate::feed::{Print, TradeFeed, millis, num};
 
     /// Gzipped frames on both sockets.
-    pub const TRADES: TradeFeed = TradeFeed {
-        urls,
-        subscribe,
-        ping,
-        reply,
-        gzipped: true,
-        most_symbols: usize::MAX,
-        read,
-    };
+    pub const TRADES: TradeFeed = TradeFeed { urls, subscribe, ping, reply, gzipped: true, most_symbols: usize::MAX, read };
 
     fn urls(venue: Venue) -> &'static [&'static str] {
-        if venue == Venue::BingxPerp {
-            &["wss://open-api-swap.bingx.com/swap-market"]
-        } else {
-            &["wss://open-api-ws.bingx.com/market"]
-        }
+        if venue == Venue::BingxPerp { &["wss://open-api-swap.bingx.com/swap-market"] } else { &["wss://open-api-ws.bingx.com/market"] }
     }
 
     fn subscribe(_: Venue, symbols: &[String]) -> Vec<String> {
-        symbols
-            .iter()
-            .map(|s| format!("{{\"id\":\"{s}\",\"reqType\":\"sub\",\"dataType\":\"{s}@trade\"}}"))
-            .collect()
+        symbols.iter().map(|s| format!("{{\"id\":\"{s}\",\"reqType\":\"sub\",\"dataType\":\"{s}@trade\"}}")).collect()
     }
 
     /// Its perpetuals close a socket that sends no Pong for half a minute; one
@@ -284,38 +212,20 @@ mod trades {
         }
         let frame: Value = serde_json::from_str(text).ok()?;
         if venue == Venue::BingxSpot {
-            return Some(
-                json!({ "pong": frame.get("ping")?, "time": frame.get("time")? }).to_string(),
-            );
+            return Some(json!({ "pong": frame.get("ping")?, "time": frame.get("time")? }).to_string());
         }
         Some(json!({ "pong": frame.get("ping")? }).to_string())
     }
 
     /// A perpetual's trades come as a list, a spot pair's one at a time; `m` is a sale.
     fn read<'a>(_: Venue, frame: &'a Value, into: &mut Vec<Print<'a>>) {
-        if !frame["dataType"]
-            .as_str()
-            .is_some_and(|t| t.ends_with("@trade"))
-        {
+        if !frame["dataType"].as_str().is_some_and(|t| t.ends_with("@trade")) {
             return;
         }
         let data = &frame["data"];
-        for r in data
-            .as_array()
-            .map_or_else(|| std::slice::from_ref(data), Vec::as_slice)
-        {
-            let (Some(symbol), Some(price), Some(qty)) =
-                (r["s"].as_str(), num(&r["p"]), num(&r["q"]))
-            else {
-                continue;
-            };
-            into.push(Print {
-                symbol,
-                price,
-                qty,
-                buy: r["m"] != true,
-                at: millis(&r["T"]),
-            });
+        for r in data.as_array().map_or_else(|| std::slice::from_ref(data), Vec::as_slice) {
+            let (Some(symbol), Some(price), Some(qty)) = (r["s"].as_str(), num(&r["p"]), num(&r["q"])) else { continue };
+            into.push(Print { symbol, price, qty, buy: r["m"] != true, at: millis(&r["T"]) });
         }
     }
 }
@@ -326,13 +236,7 @@ mod tests {
     #[test]
     fn a_throttled_page_is_a_refusal_not_an_empty_stretch() {
         assert!(parse_klines(r#"{"code":0,"msg":"请稍后重试","data":[]}"#).is_err());
-        assert_eq!(
-            parse_klines(r#"{"code":0,"msg":"","data":[]}"#)
-                .unwrap()
-                .len(),
-            0,
-            "a stretch with no trades is still empty"
-        );
+        assert_eq!(parse_klines(r#"{"code":0,"msg":"","data":[]}"#).unwrap().len(), 0, "a stretch with no trades is still empty");
     }
     use super::*;
 
@@ -348,31 +252,8 @@ mod tests {
             {"contractId":"6","symbol":"SHUT-USDT","pricePrecision":4,"currency":"USDT","asset":"SHUT","status":1,"apiStateOpen":"false"}]}"#;
         let tickers = r#"{"code":0,"msg":"","data":[{"symbol":"BTC-USDT","priceChangePercent":"-1.61","lastPrice":"64014.8","quoteVolume":"1630363151.73"}]}"#;
         let p = parse_perps(contracts, Some(tickers)).unwrap();
-        assert_eq!(
-            p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(),
-            [
-                "bingx-perp:BTCUSDT",
-                "bingx-perp:1000PEPEUSDT",
-                "bingx-perp:ETHUSDC"
-            ],
-            "the forex contract, the closed one and the one taking no orders stay out"
-        );
-        assert_eq!(
-            (
-                p[0].native.as_deref(),
-                p[0].price_decimals,
-                p[0].last_price,
-                p[0].change_pct,
-                p[0].quote_volume_24h
-            ),
-            (
-                Some("BTC-USDT"),
-                Some(1),
-                Some(64014.8),
-                Some(-1.61),
-                Some(1630363151.73)
-            )
-        );
+        assert_eq!(p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(), ["bingx-perp:BTCUSDT", "bingx-perp:1000PEPEUSDT", "bingx-perp:ETHUSDC"], "the forex contract, the closed one and the one taking no orders stay out");
+        assert_eq!((p[0].native.as_deref(), p[0].price_decimals, p[0].last_price, p[0].change_pct, p[0].quote_volume_24h), (Some("BTC-USDT"), Some(1), Some(64014.8), Some(-1.61), Some(1630363151.73)));
     }
 
     #[test]
@@ -389,56 +270,23 @@ mod tests {
             {"symbol":"THIN-USDT","lastPrice":0.5,"priceChangePercent":"0%","quoteVolume":900.0},
             {"symbol":"ETH-BTC","lastPrice":0.03,"priceChangePercent":"0%","quoteVolume":90000.0}]}"#;
         let p = parse_spot(symbols, Some(tickers)).unwrap();
-        assert_eq!(
-            p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(),
-            ["bingx-spot:BTCUSDT", "bingx-spot:PEPEUSDT"],
-            "the thin pair, the coin pair and the offline one stay out"
-        );
-        assert_eq!(
-            (p[0].native.as_deref(), p[0].price_decimals, p[0].change_pct),
-            (Some("BTC-USDT"), Some(2), Some(-1.62))
-        );
+        assert_eq!(p.iter().map(|p| p.market.as_str()).collect::<Vec<_>>(), ["bingx-spot:BTCUSDT", "bingx-spot:PEPEUSDT"], "the thin pair, the coin pair and the offline one stay out");
+        assert_eq!((p[0].native.as_deref(), p[0].price_decimals, p[0].change_pct), (Some("BTC-USDT"), Some(2), Some(-1.62)));
         assert_eq!(p[1].price_decimals, Some(8));
-        assert_eq!(
-            parse_spot(symbols, None).unwrap().len(),
-            3,
-            "no ticker table, no turnover to go by"
-        );
+        assert_eq!(parse_spot(symbols, None).unwrap().len(), 3, "no ticker table, no turnover to go by");
     }
     #[test]
     fn candles_read_from_either_table_oldest_first() {
         let perp = r#"{"code":0,"msg":"","data":[{"open":"51363.6","close":"51390.6","high":"51600.8","low":"51306.9","volume":"118.5881","time":1796369400000},{"open":"51000","close":"51363.6","high":"51400","low":"50990","volume":"200.5","time":1796368500000}]}"#;
         let k = parse_klines(perp).unwrap();
-        assert_eq!(
-            k.iter().map(|k| k.open_time).collect::<Vec<_>>(),
-            [1796368500000, 1796369400000]
-        );
-        assert_eq!(
-            (
-                k[1].open.as_str(),
-                k[1].close.as_str(),
-                k[1].volume.as_str()
-            ),
-            ("51363.6", "51390.6", "118.5881")
-        );
+        assert_eq!(k.iter().map(|k| k.open_time).collect::<Vec<_>>(), [1796368500000, 1796369400000]);
+        assert_eq!((k[1].open.as_str(), k[1].close.as_str(), k[1].volume.as_str()), ("51363.6", "51390.6", "118.5881"));
         let spot = r#"{"code":0,"timestamp":1796369779219,"data":[[1796367600000,51482.07,51623.32,51080.00,51422.05,114.583252,1796371199999,5870618.00],[1796364000000,51537.36,52673.13,51292.88,51482.07,157.217356,1796367599999,8165329.57]]}"#;
         let k = parse_klines(spot).unwrap();
-        assert_eq!(
-            (
-                k[0].open_time,
-                k[0].high.as_str(),
-                k[0].quote_volume.as_deref()
-            ),
-            (1796364000000, "52673.13", Some("8165329.57"))
-        );
-        assert!(matches!(
-            parse_klines(r#"{"code":100400,"msg":"this api is not exist","data":null}"#),
-            Err(VenueError::Api { code: 100400, .. })
-        ));
+        assert_eq!((k[0].open_time, k[0].high.as_str(), k[0].quote_volume.as_deref()), (1796364000000, "52673.13", Some("8165329.57")));
+        assert!(matches!(parse_klines(r#"{"code":100400,"msg":"this api is not exist","data":null}"#), Err(VenueError::Api { code: 100400, .. })));
         assert!(serves(Venue::BingxPerp, Interval::D1) && !serves(Venue::BingxSpot, Interval::D1));
-        assert_eq!(
-            klines_url(Venue::BingxSpot, "BTC-USDT", Interval::H1, 7_200_000, 2).unwrap(),
-            "https://open-api.bingx.com/openApi/spot/v2/market/kline?symbol=BTC-USDT&interval=1h&startTime=0&endTime=7200000&limit=2"
-        );
+        assert_eq!(klines_url(Venue::BingxSpot, "BTC-USDT", Interval::H1, 7_200_000, 2).unwrap(), "https://open-api.bingx.com/openApi/spot/v2/market/kline?symbol=BTC-USDT&interval=1h&startTime=0&endTime=7200000&limit=2");
     }
+
 }

@@ -21,8 +21,8 @@
 //! ```
 use std::cell::RefCell;
 
-use tradoor_core::Candle;
 use tradoor_core::rules::Rule;
+use tradoor_core::Candle;
 
 thread_local! {
     static FIRED: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
@@ -34,14 +34,7 @@ pub fn check(rule: &str, bars: &[Candle]) -> Result<(Rule, Vec<f64>), String> {
     let failed = |e: tradoor_core::rules::RuleError| format!("{}: {}", e.what, e.token);
     let rule = Rule::parse(rule).map_err(failed)?;
     let studies = rule.compute(bars, &Default::default());
-    let fired = rule
-        .evaluate(bars, &studies)
-        .map_err(failed)?
-        .iter()
-        .zip(bars)
-        .filter(|(f, _)| **f)
-        .map(|(_, c)| c.open_time as f64)
-        .collect();
+    let fired = rule.evaluate(bars, &studies).map_err(failed)?.iter().zip(bars).filter(|(f, _)| **f).map(|(_, c)| c.open_time as f64).collect();
     Ok((rule, fired))
 }
 
@@ -86,19 +79,9 @@ pub unsafe extern "C" fn rl_free(ptr: *mut u8, len: usize) {
 /// # Safety
 /// `rule` holds `rule_len` bytes and `bars` seven times `n` numbers, both from `rl_alloc`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rl_check(
-    rule: *const u8,
-    rule_len: usize,
-    bars: *const f64,
-    n: usize,
-) -> i32 {
-    let rule =
-        std::str::from_utf8(unsafe { std::slice::from_raw_parts(rule, rule_len) }).unwrap_or("");
-    let f = if n == 0 {
-        &[][..]
-    } else {
-        unsafe { std::slice::from_raw_parts(bars, n * 7) }
-    };
+pub unsafe extern "C" fn rl_check(rule: *const u8, rule_len: usize, bars: *const f64, n: usize) -> i32 {
+    let rule = std::str::from_utf8(unsafe { std::slice::from_raw_parts(rule, rule_len) }).unwrap_or("");
+    let f = if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(bars, n * 7) } };
     match check(rule, &bars_of(f, n)) {
         Ok((rule, fired)) => {
             let count = fired.len() as i32;
@@ -135,23 +118,9 @@ mod tests {
 
     #[test]
     fn reads_bars_off_seven_columns() {
-        let f = [
-            1.0, 2.0, 10.0, 11.0, 12.0, 13.0, 9.0, 10.0, 11.0, 12.0, 5.0, 6.0, -1.0, 3.0,
-        ];
+        let f = [1.0, 2.0, 10.0, 11.0, 12.0, 13.0, 9.0, 10.0, 11.0, 12.0, 5.0, 6.0, -1.0, 3.0];
         let bars = bars_of(&f, 2);
-        assert_eq!(
-            bars[1],
-            Candle {
-                open_time: 2,
-                open: 11.0,
-                high: 13.0,
-                low: 10.0,
-                close: 12.0,
-                volume: 6.0,
-                quote_volume: None,
-                taker_buy: Some(3.0)
-            }
-        );
+        assert_eq!(bars[1], Candle { open_time: 2, open: 11.0, high: 13.0, low: 10.0, close: 12.0, volume: 6.0, quote_volume: None, taker_buy: Some(3.0) });
         assert_eq!(bars[0].taker_buy, None);
     }
 
@@ -170,10 +139,6 @@ mod tests {
         let (rule, fired) = check("close  crossing_down 10", &bars_of(&f, 5)).unwrap();
         assert_eq!(fired, [2000.0]);
         assert_eq!(rule.to_text(), "close crossing_down 10");
-        assert!(
-            check("close above 10", &bars_of(&f, 5))
-                .unwrap_err()
-                .starts_with("not a condition")
-        );
+        assert!(check("close above 10", &bars_of(&f, 5)).unwrap_err().starts_with("not a condition"));
     }
 }

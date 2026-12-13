@@ -10,11 +10,11 @@
 pub mod candle;
 pub mod chart;
 pub mod format;
+pub mod num;
+pub mod sort;
 pub mod indicators;
 pub mod live;
-pub mod num;
 pub mod rules;
-pub mod sort;
 pub mod studies;
 pub mod time;
 pub mod timeframe;
@@ -33,10 +33,7 @@ pub(crate) mod fixtures {
     pub fn assert_close(actual: Option<f64>, expected: f64, eps: f64) {
         let actual = actual.unwrap_or_else(|| panic!("got None, expected {expected}"));
         let diff = (actual - expected).abs();
-        assert!(
-            diff <= eps,
-            "got {actual}, expected {expected} (diff {diff})"
-        );
+        assert!(diff <= eps, "got {actual}, expected {expected} (diff {diff})");
     }
 
     pub fn warmup_length(series: &[Option<f64>]) -> usize {

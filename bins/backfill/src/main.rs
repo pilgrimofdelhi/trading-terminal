@@ -12,8 +12,8 @@ use std::time::Instant;
 use anyhow::Context;
 use clap::Parser;
 use tradoor_ingest::{Config, Ingest};
-use tradoor_store::{DataDir, Db, now_ms};
-use tradoor_venues::{MarketRef, binance};
+use tradoor_store::{now_ms, DataDir, Db};
+use tradoor_venues::{binance, MarketRef};
 
 #[derive(Parser)]
 #[command(about = "Download and store candle history")]
@@ -68,11 +68,7 @@ async fn main() -> anyhow::Result<()> {
     let markets = args
         .markets
         .iter()
-        .map(|m| {
-            MarketRef::parse(m).with_context(|| {
-                format!("not a market: {m} (expected venue:SYMBOL, e.g. binance-perp:BTCUSDT)")
-            })
-        })
+        .map(|m| MarketRef::parse(m).with_context(|| format!("not a market: {m} (expected venue:SYMBOL, e.g. binance-perp:BTCUSDT)")))
         .collect::<anyhow::Result<Vec<_>>>()?;
 
     let mut db = match &args.database_url {
@@ -83,30 +79,13 @@ async fn main() -> anyhow::Result<()> {
         }
         None => None,
     };
-    let native = args
-        .native
-        .iter()
-        .map(|n| {
-            n.split_once('=')
-                .map(|(m, name)| (m.to_string(), name.to_string()))
-                .with_context(|| format!("--native {n}: expected venue:SYMBOL=NAME"))
-        })
-        .collect::<anyhow::Result<_>>()?;
-    let config = Config {
-        binance_spot_rest: args.binance_spot_rest.clone(),
-        use_archives: !args.no_archives,
-        native,
-        catalog: args.catalog.clone(),
-        ..Config::default()
-    };
+    let native = args.native.iter().map(|n| n.split_once('=').map(|(m, name)| (m.to_string(), name.to_string())).with_context(|| format!("--native {n}: expected venue:SYMBOL=NAME"))).collect::<anyhow::Result<_>>()?;
+    let config = Config { binance_spot_rest: args.binance_spot_rest.clone(), use_archives: !args.no_archives, native, catalog: args.catalog.clone(), ..Config::default() };
     let ingest = Ingest::new(DataDir::new(&args.data_dir), config)?;
 
     if args.lean {
         for market in &markets {
-            let (before, after) = ingest
-                .rewrite_lean(market, db.as_mut())
-                .await
-                .with_context(|| format!("rewriting {market}"))?;
+            let (before, after) = ingest.rewrite_lean(market, db.as_mut()).await.with_context(|| format!("rewriting {market}"))?;
             tracing::info!(%market, before, after, "rewritten lean");
         }
         return Ok(());
@@ -114,13 +93,7 @@ async fn main() -> anyhow::Result<()> {
 
     if args.hydromancer {
         let first = tradoor_core::time::parse_iso(hydromancer::FIRST).expect("a date");
-        let days = hydromancer::import(
-            ingest.data(),
-            &markets,
-            from.max(first),
-            now_ms() - 86_400_000,
-        )
-        .await?;
+        let days = hydromancer::import(ingest.data(), &markets, from.max(first), now_ms() - 86_400_000).await?;
         tracing::info!(days, "Hydromancer's minutes kept");
     }
 
@@ -135,21 +108,10 @@ async fn main() -> anyhow::Result<()> {
             None => None,
         };
         let started = Instant::now();
-        let result = ingest
-            .sync_market(market, from, now_ms(), db.as_mut())
-            .await;
+        let result = ingest.sync_market(market, from, now_ms(), db.as_mut()).await;
         if let (Some(db), Some(id)) = (db.as_ref(), run) {
-            let stats = result
-                .as_ref()
-                .map(|s| serde_json::to_value(s).unwrap_or_default())
-                .unwrap_or_default();
-            db.finish_run(
-                id,
-                result.is_ok(),
-                stats,
-                result.as_ref().err().map(ToString::to_string),
-            )
-            .await?;
+            let stats = result.as_ref().map(|s| serde_json::to_value(s).unwrap_or_default()).unwrap_or_default();
+            db.finish_run(id, result.is_ok(), stats, result.as_ref().err().map(ToString::to_string)).await?;
         }
         match result {
             Ok(stats) => {
@@ -159,9 +121,7 @@ async fn main() -> anyhow::Result<()> {
                 tracing::info!(%market, elapsed = ?started.elapsed(), ?stats, "backfill finished");
             }
             Err(e) => {
-                if let (true, Some(db), tradoor_ingest::IngestError::Periods(_)) =
-                    (args.track, db.as_ref(), &e)
-                {
+                if let (true, Some(db), tradoor_ingest::IngestError::Periods(_)) = (args.track, db.as_ref(), &e) {
                     db.track(market, from).await?;
                 }
                 tracing::error!(%market, error = %e, "backfill failed, moving on");
@@ -170,12 +130,7 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     if !failed.is_empty() {
-        anyhow::bail!(
-            "{} of {} markets failed: {}",
-            failed.len(),
-            markets.len(),
-            failed.join(" ")
-        );
+        anyhow::bail!("{} of {} markets failed: {}", failed.len(), markets.len(), failed.join(" "));
     }
     Ok(())
 }

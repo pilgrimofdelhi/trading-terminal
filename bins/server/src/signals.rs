@@ -21,23 +21,23 @@
 //! every coin's bars, bar by bar and seeing nothing past the bar a scan would
 //! have read, for what the record would have been.
 
+use tradoor_limits::Limited;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tradoor_limits::Limited;
 
 use anyhow::{anyhow, bail};
-use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
+use axum::Json;
 use futures_util::StreamExt;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tradoor_core::format::format_price;
 use tradoor_core::{Candle, Interval};
 use tradoor_store::now_ms;
-use tradoor_venues::{Exchange, MarketRef, OwnedKline, binance, bybit};
+use tradoor_venues::{binance, bybit, Exchange, MarketRef, OwnedKline};
 
-use crate::api::{ApiError, ApiResult, AppState, owner};
+use crate::api::{owner, ApiError, ApiResult, AppState};
 use crate::catalog::Catalog;
 use crate::dns::Doh;
 use crate::drives::{self, Fill, Found, Hit, Plan, Point, Setup, Side};
@@ -103,11 +103,7 @@ impl Frame {
     }
 
     fn rules(self) -> drives::Rules {
-        if self == Frame::H4 {
-            drives::Rules::FOUR_HOURS
-        } else {
-            drives::Rules::LONGER
-        }
+        if self == Frame::H4 { drives::Rules::FOUR_HOURS } else { drives::Rules::LONGER }
     }
 }
 
@@ -150,28 +146,10 @@ struct Screener {
     site: Option<String>,
 }
 
-pub fn start(
-    pool: deadpool_postgres::Pool,
-    doh: &Arc<Doh>,
-    catalog: Arc<Catalog>,
-    notify: Option<Arc<Notifier>>,
-    site: Option<String>,
-) {
-    let http = reqwest::Client::builder()
-        .dns_resolver(doh.resolver())
-        .timeout(Duration::from_secs(20))
-        .build()
-        .unwrap_or_default();
-    let site = site
-        .map(|s| s.trim_end_matches('/').to_string())
-        .filter(|s| s.starts_with("http"));
-    let screener = Arc::new(Screener {
-        pool,
-        http,
-        catalog,
-        notify,
-        site,
-    });
+pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, catalog: Arc<Catalog>, notify: Option<Arc<Notifier>>, site: Option<String>) {
+    let http = reqwest::Client::builder().dns_resolver(doh.resolver()).timeout(Duration::from_secs(20)).build().unwrap_or_default();
+    let site = site.map(|s| s.trim_end_matches('/').to_string()).filter(|s| s.starts_with("http"));
+    let screener = Arc::new(Screener { pool, http, catalog, notify, site });
     tokio::spawn(screener.clone().run());
     tokio::spawn(screener.watch());
 }
@@ -190,19 +168,10 @@ impl Screener {
             // A restart within the same four hours does not scan again, unless
             // the rules have changed since that scan.
             let done = match self.pool.get().await {
-                Ok(client) => client
-                    .query_opt(
-                        "SELECT bar, version FROM signal_scan ORDER BY bar DESC LIMIT 1",
-                        &[],
-                    )
-                    .await
-                    .ok()
-                    .flatten(),
+                Ok(client) => client.query_opt("SELECT bar, version FROM signal_scan ORDER BY bar DESC LIMIT 1", &[]).await.ok().flatten(),
                 Err(_) => None,
             };
-            if done.is_none_or(|d| {
-                d.get::<_, i64>(0) < bar || d.get::<_, Option<i32>>(1) != Some(VERSION)
-            }) {
+            if done.is_none_or(|d| d.get::<_, i64>(0) < bar || d.get::<_, Option<i32>>(1) != Some(VERSION)) {
                 if let Err(e) = self.scan(bar).await {
                     tracing::warn!(error = %e, "signal scan");
                 }
@@ -223,15 +192,8 @@ impl Screener {
         if markets.is_empty() {
             bail!("the catalogue lists no perpetuals yet");
         }
-        let jobs: Vec<(String, Frame)> = markets
-            .iter()
-            .flat_map(|m| Frame::ALL.map(|frame| (m.clone(), frame)))
-            .collect();
-        let results: Vec<(
-            String,
-            Frame,
-            anyhow::Result<(Vec<Candle>, Option<Vec<f64>>)>,
-        )> = futures_util::stream::iter(jobs)
+        let jobs: Vec<(String, Frame)> = markets.iter().flat_map(|m| Frame::ALL.map(|frame| (m.clone(), frame))).collect();
+        let results: Vec<(String, Frame, anyhow::Result<(Vec<Candle>, Option<Vec<f64>>)>)> = futures_util::stream::iter(jobs)
             .map(|(market, frame)| async move {
                 let bars = self.bars(&market, frame, bar, BARS).await;
                 (market, frame, bars)
@@ -247,9 +209,7 @@ impl Screener {
                 Ok((bars, taker)) => {
                     for side in [Side::Bear, Side::Bull] {
                         // A pattern found is ahead of a setup on the same side; setups are the four hours' alone.
-                        if let Some(f) =
-                            drives::find_with(&bars, taker.as_deref(), side, frame.rules())
-                        {
+                        if let Some(f) = drives::find_with(&bars, taker.as_deref(), side, frame.rules()) {
                             patterns.push((market.clone(), frame, f));
                         } else if frame == Frame::H4 {
                             if let Some(setup) = drives::setup(&bars, taker.as_deref(), side) {
@@ -259,19 +219,14 @@ impl Screener {
                     }
                     held.entry(frame).or_default().insert(market, bars);
                 }
-                Err(e) => {
-                    tracing::debug!(%market, frame = frame.id(), error = %e, "signal scan: bars not read")
-                }
+                Err(e) => tracing::debug!(%market, frame = frame.id(), error = %e, "signal scan: bars not read"),
             }
         }
         // Entered at the newest close there is: the four hours', whatever the pattern's length.
         let found: Vec<(String, Frame, Found, f64)> = patterns
             .into_iter()
             .map(|(market, frame, f)| {
-                let price = held_of(&held, Frame::H4, &market)
-                    .or_else(|| held_of(&held, frame, &market))
-                    .and_then(|b| b.last())
-                    .map_or(0.0, |c| c.close);
+                let price = held_of(&held, Frame::H4, &market).or_else(|| held_of(&held, frame, &market)).and_then(|b| b.last()).map_or(0.0, |c| c.close);
                 (market, frame, f, price)
             })
             .collect();
@@ -280,13 +235,7 @@ impl Screener {
         if let Err(e) = self.end(bar, &held).await {
             tracing::warn!(error = %e, "saying why patterns ended");
         }
-        tracing::info!(
-            markets = read,
-            found = found.len(),
-            setups = setups.len(),
-            secs = (now_ms() - started) / 1000,
-            "signal scan"
-        );
+        tracing::info!(markets = read, found = found.len(), setups = setups.len(), secs = (now_ms() - started) / 1000, "signal scan");
         if let Err(e) = self.settle(bar, &held).await {
             tracing::warn!(error = %e, "weighing the patterns that turned");
         }
@@ -311,24 +260,14 @@ impl Screener {
             .await?;
         for row in gone {
             let (id, market, third_at): (i64, String, i64) = (row.get(0), row.get(1), row.get(3));
-            let side = if row.get::<_, String>(2) == "bull" {
-                Side::Bull
-            } else {
-                Side::Bear
-            };
+            let side = if row.get::<_, String>(2) == "bull" { Side::Bull } else { Side::Bear };
             let frame = Frame::of(&row.get::<_, String>(4));
             // Its coin no longer among those screened; or still standing, an older pattern on the coin listed in its place.
             let why = match held_of(held, frame, &market) {
                 None => "unread",
-                Some(bars) => drives::ended(bars, side, third_at, frame.rules())
-                    .map_or("replaced", |e| e.id()),
+                Some(bars) => drives::ended(bars, side, third_at, frame.rules()).map_or("replaced", |e| e.id()),
             };
-            client
-                .execute(
-                    "UPDATE signal SET ended_why = $2 WHERE id = $1",
-                    &[&id, &why],
-                )
-                .await?;
+            client.execute("UPDATE signal SET ended_why = $2 WHERE id = $1", &[&id, &why]).await?;
         }
         Ok(())
     }
@@ -346,13 +285,8 @@ impl Screener {
             )
             .await?;
         for row in open {
-            let (id, market, drives, found_bar): (i64, String, Value, i64) =
-                (row.get(0), row.get(1), row.get(3), row.get(4));
-            let side = if row.get::<_, String>(2) == "bull" {
-                Side::Bull
-            } else {
-                Side::Bear
-            };
+            let (id, market, drives, found_bar): (i64, String, Value, i64) = (row.get(0), row.get(1), row.get(3), row.get(4));
+            let side = if row.get::<_, String>(2) == "bull" { Side::Bull } else { Side::Bear };
             let frame = Frame::of(&row.get::<_, String>(5));
             let step = frame.step();
             let fetched;
@@ -366,41 +300,17 @@ impl Screener {
                     Err(_) => continue,
                 },
             };
-            let (Some(third_at), Some(extreme)) =
-                (drives[2]["at"].as_i64(), drives[2]["price"].as_f64())
-            else {
-                continue;
-            };
+            let (Some(third_at), Some(extreme)) = (drives[2]["at"].as_i64(), drives[2]["price"].as_f64()) else { continue };
             // The newest bar closed when the pattern was first seen.
-            let (Some(third), Some(seen)) = (
-                bars.iter().position(|k| k.open_time == third_at),
-                bars.iter().rposition(|k| k.open_time + step <= found_bar),
-            ) else {
-                continue;
-            };
+            let (Some(third), Some(seen)) = (bars.iter().position(|k| k.open_time == third_at), bars.iter().rposition(|k| k.open_time + step <= found_bar)) else { continue };
             // The first take-profit, which ends the wait for the limit if price gets there first.
-            let Some(lv) = pattern_levels(side, extreme, &drives, bars) else {
-                continue;
-            };
-            let Some((limit, fill)) =
-                drives::limit_entry(bars, side, third, extreme, lv.tp[0], seen)
-            else {
-                continue;
-            };
+            let Some(lv) = pattern_levels(side, extreme, &drives, bars) else { continue };
+            let Some((limit, fill)) = drives::limit_entry(bars, side, third, extreme, lv.tp[0], seen) else { continue };
             let until = bars[seen].open_time + step * (1 + drives::LIMIT_BARS as i64);
             let (mut entry_at, mut entry, mut o) = (None, None, None);
-            if let Fill::At {
-                bar: from,
-                price,
-                within,
-            } = fill
-            {
+            if let Fill::At { bar: from, price, within } = fill {
                 let lv = pattern_levels(side, price, &drives, bars).unwrap_or(lv);
-                (entry_at, entry, o) = (
-                    Some(bars[from - 1].open_time + step),
-                    Some(price),
-                    Some(drives::play(side, price, lv, &bars[from..], within)),
-                );
+                (entry_at, entry, o) = (Some(bars[from - 1].open_time + step), Some(price), Some(drives::play(side, price, lv, &bars[from..], within)));
             }
             let outcome = match (fill, o) {
                 (Fill::Missed, _) => Some("missed"),
@@ -408,9 +318,7 @@ impl Screener {
                 _ => None,
             };
             // The trade's prices at its entry: the limit, or better where price opened past it.
-            let levels = levels_json(
-                pattern_levels(side, entry.unwrap_or(limit), &drives, bars).unwrap_or(lv),
-            );
+            let levels = levels_json(pattern_levels(side, entry.unwrap_or(limit), &drives, bars).unwrap_or(lv));
             client
                 .execute(
                     "UPDATE signal SET limit_price = $2, limit_until = $3, limit_levels = $4, limit_at = $5, limit_entry = $6, limit_outcome = $7,
@@ -435,9 +343,7 @@ impl Screener {
                 &[&bar, &now_ms(), &LIMIT_SCORE],
             )
             .await?;
-        let Some(notify) = self.notify.as_ref().filter(|_| !set.is_empty()) else {
-            return Ok(());
-        };
+        let Some(notify) = self.notify.as_ref().filter(|_| !set.is_empty()) else { return Ok(()) };
         let mut limits: Vec<Limit> = set
             .iter()
             .map(|r| Limit {
@@ -451,22 +357,13 @@ impl Screener {
                 levels: levels_of(&r.get::<_, Option<Value>>(7)),
                 filled: r.get::<_, Option<f64>>(8).is_some(),
                 frame: Frame::of(&r.get::<_, String>(10)),
-                link: self.pattern_link(
-                    r.get(9),
-                    &r.get::<_, String>(0),
-                    Frame::of(&r.get::<_, String>(10)),
-                ),
+                link: self.pattern_link(r.get(9), &r.get::<_, String>(0), Frame::of(&r.get::<_, String>(10))),
             })
             .collect();
         limits.sort_by_key(|l| (l.frame == Frame::H4, -l.score));
-        for reader in client
-            .query("SELECT owner FROM signal_watch WHERE limits", &[])
-            .await?
-        {
+        for reader in client.query("SELECT owner FROM signal_watch WHERE limits", &[]).await? {
             let owner: String = reader.get(0);
-            notify
-                .send_to_owner(&owner, |offset| limit_text(&limits, bar, offset))
-                .await;
+            notify.send_to_owner(&owner, |offset| limit_text(&limits, bar, offset)).await;
         }
         Ok(())
     }
@@ -479,11 +376,7 @@ impl Screener {
             .await?;
         for row in open {
             let (id, market, entry_at): (i64, String, i64) = (row.get(0), row.get(1), row.get(3));
-            let side = if row.get::<_, String>(2) == "bull" {
-                Side::Bull
-            } else {
-                Side::Bear
-            };
+            let side = if row.get::<_, String>(2) == "bull" { Side::Bull } else { Side::Bear };
             // Weighed on its own length's bars: a day's pattern over the days after it.
             let frame = Frame::of(&row.get::<_, String>(7));
             // A coin that has left the two hundred is still followed to its end.
@@ -498,18 +391,10 @@ impl Screener {
                     Err(_) => continue,
                 },
             };
-            let after: Vec<Candle> = bars
-                .iter()
-                .filter(|k| k.open_time >= entry_at)
-                .cloned()
-                .collect();
+            let after: Vec<Candle> = bars.iter().filter(|k| k.open_time >= entry_at).cloned().collect();
             let entry: f64 = row.get(4);
             // A trade entered before its prices were kept has them worked out from its bars.
-            let Some(lv) = levels_of(&row.get::<_, Option<Value>>(6))
-                .or_else(|| pattern_levels(side, entry, &row.get(5), bars))
-            else {
-                continue;
-            };
+            let Some(lv) = levels_of(&row.get::<_, Option<Value>>(6)).or_else(|| pattern_levels(side, entry, &row.get(5), bars)) else { continue };
             let o = drives::outcome(side, entry, lv, &after);
             let decided = o.result != Hit::Open;
             client
@@ -534,53 +419,26 @@ impl Screener {
 
     async fn touches(&self) -> anyhow::Result<()> {
         let client = self.pool.get().await?;
-        let Some(latest) = client
-            .query_one("SELECT max(bar) FROM signal_scan", &[])
-            .await?
-            .get::<_, Option<i64>>(0)
-        else {
-            return Ok(());
-        };
+        let Some(latest) = client.query_one("SELECT max(bar) FROM signal_scan", &[]).await?.get::<_, Option<i64>>(0) else { return Ok(()) };
         let rows = client
             .query("SELECT market, side, drives, atr, clear, until_at, pullback, deltas IS NOT NULL FROM signal_setup WHERE seen_bar = $1 AND touched_at IS NULL", &[&latest])
             .await?;
         if rows.is_empty() {
             return Ok(());
         }
-        let setups: Vec<(String, Setup, bool)> = rows
-            .iter()
-            .filter_map(|r| {
-                Some((
-                    r.get(0),
-                    setup_of(
-                        &r.get::<_, String>(1),
-                        &r.get(2),
-                        r.get(3),
-                        r.get(4),
-                        r.get(5),
-                        r.get(6),
-                    )?,
-                    r.get(7),
-                ))
-            })
-            .collect();
+        let setups: Vec<(String, Setup, bool)> =
+            rows.iter().filter_map(|r| Some((r.get(0), setup_of(&r.get::<_, String>(1), &r.get(2), r.get(3), r.get(4), r.get(5), r.get(6))?, r.get(7)))).collect();
         let prices = self.prices(setups.iter().map(|(m, _, _)| m.as_str())).await;
         let now = now_ms();
         let mut reached = Vec::new();
         for (market, setup, measured) in setups {
-            let Some(&price) = prices.get(&market) else {
-                continue;
-            };
+            let Some(&price) = prices.get(&market) else { continue };
             if !setup.touched(price, now) {
                 continue;
             }
             let lv = touch_levels(&setup, price);
             // The push into the line so far, beside the pushes into the two drives.
-            let third = if measured {
-                self.push_now(&market, &setup).await
-            } else {
-                None
-            };
+            let third = if measured { self.push_now(&market, &setup).await } else { None };
             let marked = client
                 .execute(
                     "UPDATE signal_setup SET touched_at = $5, touch_price = $6, levels = $7, deltas = deltas || COALESCE($8, '[]'::jsonb)
@@ -593,21 +451,10 @@ impl Screener {
                 reached.push((market, setup, price, lv));
             }
         }
-        let Some(notify) = self.notify.as_ref().filter(|_| !reached.is_empty()) else {
-            return Ok(());
-        };
-        for reader in client
-            .query("SELECT owner FROM signal_watch WHERE touch", &[])
-            .await?
-        {
+        let Some(notify) = self.notify.as_ref().filter(|_| !reached.is_empty()) else { return Ok(()) };
+        for reader in client.query("SELECT owner FROM signal_watch WHERE touch", &[]).await? {
             let owner: String = reader.get(0);
-            notify
-                .send_to_owner(&owner, |offset| {
-                    touch_text(&reached, now, offset, |market, at| {
-                        self.touch_link(market, at)
-                    })
-                })
-                .await;
+            notify.send_to_owner(&owner, |offset| touch_text(&reached, now, offset, |market, at| self.touch_link(market, at))).await;
         }
         Ok(())
     }
@@ -624,36 +471,17 @@ impl Screener {
         let refs: Vec<MarketRef> = markets.filter_map(MarketRef::parse).collect();
         let mut out = HashMap::new();
         if refs.iter().any(|m| m.venue.exchange() == Exchange::Binance) {
-            if let Ok(list) = self
-                .json(&format!("{}/fapi/v1/ticker/price", binance::PERP_REST))
-                .await
-            {
+            if let Ok(list) = self.json(&format!("{}/fapi/v1/ticker/price", binance::PERP_REST)).await {
                 for t in list.as_array().into_iter().flatten() {
-                    if let (Some(symbol), Some(price)) = (
-                        t["symbol"].as_str(),
-                        t["price"].as_str().and_then(|p| p.parse::<f64>().ok()),
-                    ) {
+                    if let (Some(symbol), Some(price)) = (t["symbol"].as_str(), t["price"].as_str().and_then(|p| p.parse::<f64>().ok())) {
                         out.insert(format!("binance-perp:{symbol}"), price);
                     }
                 }
             }
         }
-        for m in refs
-            .iter()
-            .filter(|m| m.venue.exchange() == Exchange::Bybit)
-        {
-            if let Ok(v) = self
-                .json(&format!(
-                    "{}/v5/market/tickers?category=linear&symbol={}",
-                    bybit::REST,
-                    m.symbol
-                ))
-                .await
-            {
-                if let Some(price) = v["result"]["list"][0]["lastPrice"]
-                    .as_str()
-                    .and_then(|p| p.parse::<f64>().ok())
-                {
+        for m in refs.iter().filter(|m| m.venue.exchange() == Exchange::Bybit) {
+            if let Ok(v) = self.json(&format!("{}/v5/market/tickers?category=linear&symbol={}", bybit::REST, m.symbol)).await {
+                if let Some(price) = v["result"]["list"][0]["lastPrice"].as_str().and_then(|p| p.parse::<f64>().ok()) {
                     out.insert(format!("bybit-perp:{}", m.symbol), price);
                 }
             }
@@ -685,18 +513,8 @@ impl Screener {
         for row in open {
             let market: String = row.get(0);
             let side: String = row.get(1);
-            let (first_at, second_at, touched_at, entry): (i64, i64, i64, f64) =
-                (row.get(2), row.get(3), row.get(8), row.get(9));
-            let Some(mut setup) = setup_of(
-                &side,
-                &row.get(4),
-                row.get(5),
-                row.get(6),
-                row.get(7),
-                row.get(10),
-            ) else {
-                continue;
-            };
+            let (first_at, second_at, touched_at, entry): (i64, i64, i64, f64) = (row.get(2), row.get(3), row.get(8), row.get(9));
+            let Some(mut setup) = setup_of(&side, &row.get(4), row.get(5), row.get(6), row.get(7), row.get(10)) else { continue };
             let fetched;
             let bars = match held_of(held, Frame::H4, &market) {
                 Some(bars) => bars,
@@ -711,25 +529,11 @@ impl Screener {
             let touch_bar = touched_at.div_euclid(STEP) * STEP;
             // A touch from before its pullback was kept has it read from the bars.
             if !setup.pullback.is_finite() {
-                let pullback = bars
-                    .iter()
-                    .filter(|k| k.open_time > second_at && k.open_time < touch_bar);
-                setup.pullback = if setup.side == Side::Bull {
-                    pullback.map(|k| k.high).fold(f64::NEG_INFINITY, f64::max)
-                } else {
-                    pullback.map(|k| k.low).fold(f64::INFINITY, f64::min)
-                };
+                let pullback = bars.iter().filter(|k| k.open_time > second_at && k.open_time < touch_bar);
+                setup.pullback = if setup.side == Side::Bull { pullback.map(|k| k.high).fold(f64::NEG_INFINITY, f64::max) } else { pullback.map(|k| k.low).fold(f64::INFINITY, f64::min) };
             }
-            let Some(lv) =
-                levels_of(&row.get::<_, Option<Value>>(11)).or_else(|| touch_levels(&setup, entry))
-            else {
-                continue;
-            };
-            let after: Vec<Candle> = bars
-                .iter()
-                .filter(|k| k.open_time >= touch_bar)
-                .cloned()
-                .collect();
+            let Some(lv) = levels_of(&row.get::<_, Option<Value>>(11)).or_else(|| touch_levels(&setup, entry)) else { continue };
+            let after: Vec<Candle> = bars.iter().filter(|k| k.open_time >= touch_bar).cloned().collect();
             let o = drives::touch_outcome(setup.side, entry, lv, &after);
             let target = lv.tp[0];
             // What the scans made of the two drives: a pattern, and whether it turned.
@@ -754,19 +558,9 @@ impl Screener {
     }
 
     async fn replay_due(&self) -> bool {
-        let Ok(client) = self.pool.get().await else {
-            return false;
-        };
-        match client
-            .query_opt(
-                "SELECT at, version FROM signal_backtest_run ORDER BY at DESC LIMIT 1",
-                &[],
-            )
-            .await
-        {
-            Ok(Some(run)) => {
-                run.get::<_, i32>(1) != VERSION || run.get::<_, i64>(0) < now_ms() - REPLAY_EVERY_MS
-            }
+        let Ok(client) = self.pool.get().await else { return false };
+        match client.query_opt("SELECT at, version FROM signal_backtest_run ORDER BY at DESC LIMIT 1", &[]).await {
+            Ok(Some(run)) => run.get::<_, i32>(1) != VERSION || run.get::<_, i64>(0) < now_ms() - REPLAY_EVERY_MS,
             Ok(None) => true,
             Err(_) => false,
         }
@@ -781,21 +575,8 @@ impl Screener {
             bail!("the catalogue lists no perpetuals yet");
         }
         let results: Vec<(String, anyhow::Result<(Vec<Candle>, Option<Vec<f64>>)>)> =
-            futures_util::stream::iter(markets)
-                .map(|market| async move {
-                    (
-                        market.clone(),
-                        self.bars(&market, Frame::H4, bar, HISTORY_BARS).await,
-                    )
-                })
-                .buffer_unordered(2)
-                .collect()
-                .await;
-        let from = results
-            .iter()
-            .filter_map(|(_, bars)| bars.as_ref().ok()?.0.first().map(|c| c.open_time))
-            .min()
-            .unwrap_or(bar);
+            futures_util::stream::iter(markets).map(|market| async move { (market.clone(), self.bars(&market, Frame::H4, bar, HISTORY_BARS).await) }).buffer_unordered(2).collect().await;
+        let from = results.iter().filter_map(|(_, bars)| bars.as_ref().ok()?.0.first().map(|c| c.open_time)).min().unwrap_or(bar);
         // The record's two halves, to see whether a plan holds up in both.
         let middle = from + (bar - from) / 2;
         let mut read = 0;
@@ -811,104 +592,38 @@ impl Screener {
                         touches.push(&market, side, bars[t.at].open_time, &t);
                     }
                     for plan in Plan::ALL {
-                        let lv = drives::plan_levels(
-                            plan,
-                            side,
-                            t.entry,
-                            t.entry,
-                            t.pullback,
-                            t.setup.atr,
-                        );
+                        let lv = drives::plan_levels(plan, side, t.entry, t.entry, t.pullback, t.setup.atr);
                         let o = drives::play(side, t.entry, lv, &bars[t.at..], true);
-                        plans.add(
-                            plan,
-                            "touch",
-                            side,
-                            None,
-                            bars[t.at].open_time >= middle,
-                            &o,
-                        );
+                        plans.add(plan, "touch", side, None, bars[t.at].open_time >= middle, &o);
                     }
                 }
                 for (at, f) in drives::history(&bars, taker.as_deref(), side) {
                     let entry = bars[at].close;
                     for plan in Plan::ALL {
-                        let lv =
-                            drives::plan_levels(plan, side, entry, f.extreme, f.pullback, f.atr);
+                        let lv = drives::plan_levels(plan, side, entry, f.extreme, f.pullback, f.atr);
                         let o = drives::play(side, entry, lv, &bars[at + 1..], false);
-                        plans.add(
-                            plan,
-                            "pattern",
-                            side,
-                            Some(&f),
-                            bars[at].open_time >= middle,
-                            &o,
-                        );
+                        plans.add(plan, "pattern", side, Some(&f), bars[at].open_time >= middle, &o);
                     }
-                    let o = drives::outcome(
-                        side,
-                        entry,
-                        drives::levels(side, entry, f.extreme, f.pullback, f.atr),
-                        &bars[at + 1..],
-                    );
+                    let o = drives::outcome(side, entry, drives::levels(side, entry, f.extreme, f.pullback, f.atr), &bars[at + 1..]);
                     if o.result == Hit::Open {
                         continue;
                     }
-                    rows.push(
-                        "pattern",
-                        &market,
-                        side,
-                        bars[at].open_time + STEP,
-                        entry,
-                        &f,
-                        Some(&o),
-                    );
+                    rows.push("pattern", &market, side, bars[at].open_time + STEP, entry, &f, Some(&o));
                 }
                 // The limit each pattern's first scan would have set, and the trade if price came back to it.
                 for (seen, f) in drives::sightings(&bars, taker.as_deref(), side) {
                     let tp1 = drives::levels(side, f.extreme, f.extreme, f.pullback, f.atr).tp[0];
-                    let Some((limit, fill)) =
-                        drives::limit_entry(&bars, side, f.drives[2].index, f.extreme, tp1, seen)
-                    else {
-                        continue;
-                    };
+                    let Some((limit, fill)) = drives::limit_entry(&bars, side, f.drives[2].index, f.extreme, tp1, seen) else { continue };
                     match fill {
                         Fill::Waiting => {}
-                        Fill::Missed => rows.push(
-                            "limit",
-                            &market,
-                            side,
-                            bars[seen].open_time + STEP,
-                            limit,
-                            &f,
-                            None,
-                        ),
-                        Fill::At {
-                            bar: from,
-                            price,
-                            within,
-                        } => {
+                        Fill::Missed => rows.push("limit", &market, side, bars[seen].open_time + STEP, limit, &f, None),
+                        Fill::At { bar: from, price, within } => {
                             let entry_at = bars[from - 1].open_time + STEP;
                             for plan in Plan::ALL {
-                                let lv = drives::plan_levels(
-                                    plan, side, price, f.extreme, f.pullback, f.atr,
-                                );
-                                plans.add(
-                                    plan,
-                                    "limit",
-                                    side,
-                                    Some(&f),
-                                    entry_at >= middle,
-                                    &drives::play(side, price, lv, &bars[from..], within),
-                                );
+                                let lv = drives::plan_levels(plan, side, price, f.extreme, f.pullback, f.atr);
+                                plans.add(plan, "limit", side, Some(&f), entry_at >= middle, &drives::play(side, price, lv, &bars[from..], within));
                             }
-                            let o = drives::play(
-                                side,
-                                price,
-                                drives::levels(side, price, f.extreme, f.pullback, f.atr),
-                                &bars[from..],
-                                within,
-                            );
+                            let o = drives::play(side, price, drives::levels(side, price, f.extreme, f.pullback, f.atr), &bars[from..], within);
                             if o.result != Hit::Open {
                                 rows.push("limit", &market, side, entry_at, price, &f, Some(&o));
                             }
@@ -939,37 +654,20 @@ impl Screener {
             &[&at, &touches.market, &touches.side, &touches.at, &touches.entry, &touches.target, &touches.became, &touches.outcome, &touches.bars, &touches.ret, &touches.best, &touches.worst],
         )
         .await?;
-        tx.execute("DELETE FROM signal_backtest_run WHERE at <> $1", &[&at])
-            .await?;
+        tx.execute("DELETE FROM signal_backtest_run WHERE at <> $1", &[&at]).await?;
         tx.commit().await?;
-        tracing::info!(
-            markets = read,
-            patterns = rows.market.len(),
-            touches = touches.market.len(),
-            secs = (now_ms() - started) / 1000,
-            "signal replay"
-        );
+        tracing::info!(markets = read, patterns = rows.market.len(), touches = touches.market.len(), secs = (now_ms() - started) / 1000, "signal replay");
         Ok(())
     }
 
     /// A market's last `count` closed bars of `frame` up to `bar`, oldest first,
     /// with each bar's taker buy volume where the exchange reports it.
-    async fn bars(
-        &self,
-        market: &str,
-        frame: Frame,
-        bar: i64,
-        count: u32,
-    ) -> anyhow::Result<(Vec<Candle>, Option<Vec<f64>>)> {
+    async fn bars(&self, market: &str, frame: Frame, bar: i64, count: u32) -> anyhow::Result<(Vec<Candle>, Option<Vec<f64>>)> {
         let m = MarketRef::parse(market).ok_or_else(|| anyhow!("{market} is not a market"))?;
         let exchange = m.venue.exchange();
         let url = match exchange {
-            Exchange::Binance => {
-                binance::klines_url(binance::PERP_REST, &m, frame.interval(), None, None, count)
-            }
-            Exchange::Bybit => {
-                bybit::klines_url(bybit::REST, &m, frame.interval(), None, None, count)
-            }
+            Exchange::Binance => binance::klines_url(binance::PERP_REST, &m, frame.interval(), None, None, count),
+            Exchange::Bybit => bybit::klines_url(bybit::REST, &m, frame.interval(), None, None, count),
             _ => bail!("only Binance and Bybit are screened"),
         };
         let resp = self.http.get(&url).send_limited().await?;
@@ -978,23 +676,13 @@ impl Screener {
         if !status.is_success() {
             bail!("{status} from {url}");
         }
-        let mut klines = if exchange == Exchange::Binance {
-            binance::parse_klines(&body)?
-        } else {
-            bybit::parse_klines(&body)?
-        };
+        let mut klines = if exchange == Exchange::Binance { binance::parse_klines(&body)? } else { bybit::parse_klines(&body)? };
         klines.retain(|k| k.open_time.saturating_add(frame.step()) <= bar);
         candles_of(&klines)
     }
 
     /// The scan and what it found, a pattern seen before keeping the bar it first turned on.
-    async fn keep(
-        &self,
-        bar: i64,
-        read: usize,
-        found: &[(String, Frame, Found, f64)],
-        setups: &[(String, Setup)],
-    ) -> anyhow::Result<()> {
+    async fn keep(&self, bar: i64, read: usize, found: &[(String, Frame, Found, f64)], setups: &[(String, Setup)]) -> anyhow::Result<()> {
         let mut client = self.pool.get().await?;
         let tx = client.transaction().await?;
         tx.execute(
@@ -1004,29 +692,14 @@ impl Screener {
         )
         .await?;
         // A bar scanned again: what it saw before counts as seen by the scan before, until seen again.
-        tx.execute(
-            "UPDATE signal SET seen_bar = $1 - $2 WHERE seen_bar = $1",
-            &[&bar, &STEP],
-        )
-        .await?;
-        tx.execute(
-            "UPDATE signal_setup SET seen_bar = $1 - $2 WHERE seen_bar = $1",
-            &[&bar, &STEP],
-        )
-        .await?;
+        tx.execute("UPDATE signal SET seen_bar = $1 - $2 WHERE seen_bar = $1", &[&bar, &STEP]).await?;
+        tx.execute("UPDATE signal_setup SET seen_bar = $1 - $2 WHERE seen_bar = $1", &[&bar, &STEP]).await?;
         for (market, frame, f, price) in found {
-            let drives = Value::Array(
-                f.drives
-                    .iter()
-                    .map(|d| json!({ "at": d.at, "price": d.price }))
-                    .collect(),
-            );
+            let drives = Value::Array(f.drives.iter().map(|d| json!({ "at": d.at, "price": d.price })).collect());
             let (turned_at, turn_price) = (f.turn.map(|t| t.at), f.turn.map(|t| t.price));
             // Entered where the first scan to see it turned read up to, at the live plan's prices.
             let (entry_at, entry) = (f.turn.map(|_| bar), f.turn.map(|_| *price));
-            let levels = f
-                .turn
-                .map(|_| levels_json(drives::levels(f.side, *price, f.extreme, f.pullback, f.atr)));
+            let levels = f.turn.map(|_| levels_json(drives::levels(f.side, *price, f.extreme, f.pullback, f.atr)));
             let pushes = f.pushes.as_ref().map(|p| pushes_json(p));
             tx.execute(
                 "INSERT INTO signal (kind, market, side, timeframe, third_at, drives, turned_at, turn_price, score, divergence, price, found_bar, seen_bar, entry_at, entry, levels, delta_divergence, delta_against, deltas)
@@ -1043,13 +716,7 @@ impl Screener {
             .await?;
         }
         for (market, setup) in setups {
-            let drives = Value::Array(
-                setup
-                    .drives
-                    .iter()
-                    .map(|d| json!({ "at": d.at, "price": d.price }))
-                    .collect(),
-            );
+            let drives = Value::Array(setup.drives.iter().map(|d| json!({ "at": d.at, "price": d.price })).collect());
             // Once price has reached the line, the push into it is kept beside the first two.
             let pushes = setup.pushes.as_ref().map(|p| pushes_json(p));
             tx.execute(
@@ -1064,26 +731,10 @@ impl Screener {
             .await?;
         }
         // A setup price never reached goes after two days; one it did stays, for the record.
-        tx.execute(
-            "DELETE FROM signal_setup WHERE seen_bar < $1 AND touched_at IS NULL",
-            &[&(bar - 2 * 24 * 3_600_000)],
-        )
-        .await?;
-        tx.execute(
-            "DELETE FROM signal_setup WHERE seen_bar < $1",
-            &[&(bar - KEPT_MS)],
-        )
-        .await?;
-        tx.execute(
-            "DELETE FROM signal WHERE seen_bar < $1",
-            &[&(bar - KEPT_MS)],
-        )
-        .await?;
-        tx.execute(
-            "DELETE FROM signal_scan WHERE bar < $1",
-            &[&(bar - KEPT_MS)],
-        )
-        .await?;
+        tx.execute("DELETE FROM signal_setup WHERE seen_bar < $1 AND touched_at IS NULL", &[&(bar - 2 * 24 * 3_600_000)]).await?;
+        tx.execute("DELETE FROM signal_setup WHERE seen_bar < $1", &[&(bar - KEPT_MS)]).await?;
+        tx.execute("DELETE FROM signal WHERE seen_bar < $1", &[&(bar - KEPT_MS)]).await?;
+        tx.execute("DELETE FROM signal_scan WHERE bar < $1", &[&(bar - KEPT_MS)]).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1100,30 +751,20 @@ impl Screener {
                 &[&bar, &now_ms(), &Frame::D1.step()],
             )
             .await?;
-        let Some(notify) = self.notify.as_ref().filter(|_| !turned.is_empty()) else {
-            return Ok(());
-        };
+        let Some(notify) = self.notify.as_ref().filter(|_| !turned.is_empty()) else { return Ok(()) };
         let mut lines: Vec<Told> = turned
             .iter()
             .map(|r| Told {
                 market: r.get(0),
                 bull: r.get::<_, String>(1) == "bull",
-                drives: r
-                    .get::<_, Value>(2)
-                    .as_array()
-                    .map(|d| d.iter().filter_map(|p| p["price"].as_f64()).collect())
-                    .unwrap_or_default(),
+                drives: r.get::<_, Value>(2).as_array().map(|d| d.iter().filter_map(|p| p["price"].as_f64()).collect()).unwrap_or_default(),
                 score: r.get(3),
                 divergence: r.get(4),
                 price: r.get(5),
                 levels: levels_of(&r.get::<_, Option<Value>>(6)),
                 delta_divergence: r.get::<_, Option<bool>>(7) == Some(true),
                 frame: Frame::of(&r.get::<_, String>(9)),
-                link: self.pattern_link(
-                    r.get(8),
-                    &r.get::<_, String>(0),
-                    Frame::of(&r.get::<_, String>(9)),
-                ),
+                link: self.pattern_link(r.get(8), &r.get::<_, String>(0), Frame::of(&r.get::<_, String>(9))),
             })
             // Telegram hears of the best of them: a score of 70 or more, and the day's and the week's whatever theirs.
             .filter(|t| t.score >= TOLD_SCORE || t.frame != Frame::H4)
@@ -1133,14 +774,9 @@ impl Screener {
         }
         // The day's and the week's first, the strong kind.
         lines.sort_by_key(|t| (t.frame == Frame::H4, -t.score));
-        for reader in client
-            .query("SELECT owner FROM signal_watch WHERE notify", &[])
-            .await?
-        {
+        for reader in client.query("SELECT owner FROM signal_watch WHERE notify", &[]).await? {
             let owner: String = reader.get(0);
-            notify
-                .send_to_owner(&owner, |offset| signal_text(&lines, bar, offset))
-                .await;
+            notify.send_to_owner(&owner, |offset| signal_text(&lines, bar, offset)).await;
         }
         Ok(())
     }
@@ -1150,26 +786,19 @@ impl Screener {
     /// The link that opens a pattern on the site: its chart, at its length,
     /// with it drawn — or, once it has left the list, its chart all the same.
     fn pattern_link(&self, id: i64, market: &str, frame: Frame) -> Option<String> {
-        self.site
-            .as_ref()
-            .map(|site| format!("{site}/?signal={id}&market={market}&tf={}", frame.id()))
+        self.site.as_ref().map(|site| format!("{site}/?signal={id}&market={market}&tf={}", frame.id()))
     }
 
     /// The link that opens a touch of a line on the site.
     fn touch_link(&self, market: &str, at: i64) -> Option<String> {
-        self.site
-            .as_ref()
-            .map(|site| format!("{site}/?market={market}&tf=4h&touched={at}"))
+        self.site.as_ref().map(|site| format!("{site}/?market={market}&tf=4h&touched={at}"))
     }
 }
 
 /// Klines as candles, oldest first, with each bar's taker buy volume where
 /// the exchange reports it — all of them or none.
 pub(crate) fn candles_of(klines: &[OwnedKline]) -> anyhow::Result<(Vec<Candle>, Option<Vec<f64>>)> {
-    let taker = klines
-        .iter()
-        .map(|k| k.taker_buy_volume.as_deref()?.parse::<f64>().ok())
-        .collect::<Option<Vec<f64>>>();
+    let taker = klines.iter().map(|k| k.taker_buy_volume.as_deref()?.parse::<f64>().ok()).collect::<Option<Vec<f64>>>();
     let candles = klines
         .iter()
         .map(|k| {
@@ -1198,45 +827,15 @@ fn frame_label(frame: Frame) -> &'static str {
 }
 
 /// A setup as the table keeps it; one kept before its pullback was has none.
-fn setup_of(
-    side: &str,
-    drives: &Value,
-    atr: f64,
-    clear: f64,
-    until: i64,
-    pullback: Option<f64>,
-) -> Option<Setup> {
-    let point = |i: usize| {
-        Some(Point {
-            index: 0,
-            at: drives[i]["at"].as_i64()?,
-            price: drives[i]["price"].as_f64()?,
-        })
-    };
-    let side = if side == "bull" {
-        Side::Bull
-    } else {
-        Side::Bear
-    };
-    Some(Setup {
-        side,
-        drives: [point(0)?, point(1)?],
-        atr,
-        clear,
-        until,
-        pullback: pullback.unwrap_or(f64::NAN),
-        pushes: None,
-    })
+fn setup_of(side: &str, drives: &Value, atr: f64, clear: f64, until: i64, pullback: Option<f64>) -> Option<Setup> {
+    let point = |i: usize| Some(Point { index: 0, at: drives[i]["at"].as_i64()?, price: drives[i]["price"].as_f64()? });
+    let side = if side == "bull" { Side::Bull } else { Side::Bear };
+    Some(Setup { side, drives: [point(0)?, point(1)?], atr, clear, until, pullback: pullback.unwrap_or(f64::NAN), pushes: None })
 }
 
 /// The pushes into the drives as the tables keep them and the panel reads them.
 fn pushes_json(pushes: &[drives::Push]) -> Value {
-    Value::Array(
-        pushes
-            .iter()
-            .map(|p| json!({ "usd": p.usd, "share": p.share }))
-            .collect(),
-    )
+    Value::Array(pushes.iter().map(|p| json!({ "usd": p.usd, "share": p.share })).collect())
 }
 
 /// Whether the push into the third drive kept less of the volume the
@@ -1256,65 +855,34 @@ fn levels_json(lv: drives::Levels) -> Value {
 fn levels_of(value: &Option<Value>) -> Option<drives::Levels> {
     let v = value.as_ref()?;
     let tp = |i: usize| v["tp"][i].as_f64();
-    Some(drives::Levels {
-        tp: [tp(0)?, tp(1)?, tp(2)?],
-        sl: v["sl"].as_f64()?,
-    })
+    Some(drives::Levels { tp: [tp(0)?, tp(1)?, tp(2)?], sl: v["sl"].as_f64()? })
 }
 
 /// The live plan's prices for price at a setup's line: the touch is the third
 /// drive's extreme so far, its leg begun at the pullback after the second.
 fn touch_levels(setup: &Setup, price: f64) -> Option<drives::Levels> {
-    setup
-        .pullback
-        .is_finite()
-        .then(|| drives::levels(setup.side, price, price, setup.pullback, setup.atr))
+    setup.pullback.is_finite().then(|| drives::levels(setup.side, price, price, setup.pullback, setup.atr))
 }
 
 /// The live plan's prices for a pattern entered before they were kept, from
 /// its bars: the pullback between the second drive and the third, and the ATR
 /// at the third.
-fn pattern_levels(
-    side: Side,
-    entry: f64,
-    drives: &Value,
-    bars: &[Candle],
-) -> Option<drives::Levels> {
+fn pattern_levels(side: Side, entry: f64, drives: &Value, bars: &[Candle]) -> Option<drives::Levels> {
     let at = |i: usize| drives[i]["at"].as_i64();
     let (second, third, extreme) = (at(1)?, at(2)?, drives[2]["price"].as_f64()?);
-    let between = bars
-        .iter()
-        .filter(|k| k.open_time > second && k.open_time < third);
-    let pullback = if side == Side::Bull {
-        between.map(|k| k.high).fold(f64::NEG_INFINITY, f64::max)
-    } else {
-        between.map(|k| k.low).fold(f64::INFINITY, f64::min)
-    };
+    let between = bars.iter().filter(|k| k.open_time > second && k.open_time < third);
+    let pullback = if side == Side::Bull { between.map(|k| k.high).fold(f64::NEG_INFINITY, f64::max) } else { between.map(|k| k.low).fold(f64::INFINITY, f64::min) };
     let i = bars.iter().position(|k| k.open_time == third)?;
     let atr = tradoor_core::indicators::atr(bars, 14)[i]?;
-    pullback
-        .is_finite()
-        .then(|| drives::levels(side, entry, extreme, pullback, atr))
+    pullback.is_finite().then(|| drives::levels(side, entry, extreme, pullback, atr))
 }
 
 /// What the screener says when price reaches a setup's line, in the reader's own hours.
-fn touch_text(
-    reached: &[(String, Setup, f64, Option<drives::Levels>)],
-    at: i64,
-    offset: i32,
-    link: impl Fn(&str, i64) -> Option<String>,
-) -> String {
+fn touch_text(reached: &[(String, Setup, f64, Option<drives::Levels>)], at: i64, offset: i32, link: impl Fn(&str, i64) -> Option<String>) -> String {
     let mut text = format!("📐 Three drives · 4h — {} at the line\n", reached.len());
     for (market, setup, price, levels) in reached.iter().take(TOLD_AT_MOST) {
-        let name = MarketRef::parse(market).map_or_else(
-            || market.clone(),
-            |m| format!("{} ({})", m.symbol, m.venue.label()),
-        );
-        let (dot, way, what) = if setup.side == Side::Bull {
-            ("🟢", "bullish", "a third low")
-        } else {
-            ("🔴", "bearish", "a third high")
-        };
+        let name = MarketRef::parse(market).map_or_else(|| market.clone(), |m| format!("{} ({})", m.symbol, m.venue.label()));
+        let (dot, way, what) = if setup.side == Side::Bull { ("🟢", "bullish", "a third low") } else { ("🔴", "bearish", "a third high") };
         text += &format!(
             "\n{dot} {name} — {way}: {what} at the line\n   drives {} → {} · line {} · now {}\n{}{}",
             price_text(setup.drives[0].price),
@@ -1325,10 +893,7 @@ fn touch_text(
             link(market, at).map_or_else(String::new, |l| format!("   {l}\n")),
         );
     }
-    text + &format!(
-        "\nNot confirmed until the four-hour bars close · {}",
-        telegram::stamp(at, offset)
-    )
+    text + &format!("\nNot confirmed until the four-hour bars close · {}", telegram::stamp(at, offset))
 }
 
 /// Replayed trades, a column each, for one insert: entered at the turn
@@ -1354,16 +919,7 @@ struct Replayed {
 }
 
 impl Replayed {
-    fn push(
-        &mut self,
-        kind: &'static str,
-        market: &str,
-        side: Side,
-        entry_at: i64,
-        entry: f64,
-        f: &Found,
-        o: Option<&drives::Outcome>,
-    ) {
+    fn push(&mut self, kind: &'static str, market: &str, side: Side, entry_at: i64, entry: f64, f: &Found, o: Option<&drives::Outcome>) {
         self.kind.push(kind);
         self.market.push(market.to_string());
         self.side.push(side.id());
@@ -1388,28 +944,9 @@ impl Replayed {
 /// each sign it carries — RSI divergence, delta divergence, a sold third drive
 /// — with the best score band and delta divergence together. A limit is set
 /// before the turn adds its fifteen to the score, so its bands are fifteen lower.
-fn groups_of(
-    kind: &str,
-    score: i32,
-    divergence: bool,
-    delta_divergence: Option<bool>,
-    delta_against: Option<bool>,
-) -> Vec<&'static str> {
-    let ((top, top_id, top_ddiv), (mid, mid_id), low_id) = if kind == "limit" {
-        ((55, "55", "55ddiv"), (40, "40"), "u40")
-    } else {
-        ((70, "70", "70ddiv"), (50, "50"), "0")
-    };
-    let mut groups = vec![
-        "all",
-        if score >= top {
-            top_id
-        } else if score >= mid {
-            mid_id
-        } else {
-            low_id
-        },
-    ];
+fn groups_of(kind: &str, score: i32, divergence: bool, delta_divergence: Option<bool>, delta_against: Option<bool>) -> Vec<&'static str> {
+    let ((top, top_id, top_ddiv), (mid, mid_id), low_id) = if kind == "limit" { ((55, "55", "55ddiv"), (40, "40"), "u40") } else { ((70, "70", "70ddiv"), (50, "50"), "0") };
+    let mut groups = vec!["all", if score >= top { top_id } else if score >= mid { mid_id } else { low_id }];
     if divergence {
         groups.push("div");
     }
@@ -1428,12 +965,7 @@ fn groups_of(
 /// The score a trade is cut by: a limit's is the score before the turn adds
 /// its fifteen, as the scan that set it saw it.
 fn score_of(kind: &str, f: &Found) -> i32 {
-    f.score as i32
-        - if kind == "limit" && f.turn.is_some() {
-            15
-        } else {
-            0
-        }
+    f.score as i32 - if kind == "limit" && f.turn.is_some() { 15 } else { 0 }
 }
 
 /// One plan's record over the replay, in one cut of it.
@@ -1457,30 +989,11 @@ struct Plans(std::collections::BTreeMap<(usize, &'static str, &'static str, &'st
 
 impl Plans {
     /// One trade under `plan`; a pattern's score and divergence put it in its groups too.
-    fn add(
-        &mut self,
-        plan: Plan,
-        kind: &'static str,
-        side: Side,
-        pattern: Option<&Found>,
-        late: bool,
-        o: &drives::Outcome,
-    ) {
+    fn add(&mut self, plan: Plan, kind: &'static str, side: Side, pattern: Option<&Found>, late: bool, o: &drives::Outcome) {
         if o.result == Hit::Open {
             return;
         }
-        let groups = pattern.map_or_else(
-            || vec!["all"],
-            |f| {
-                groups_of(
-                    kind,
-                    score_of(kind, f),
-                    f.divergence,
-                    f.delta_divergence,
-                    f.delta_against,
-                )
-            },
-        );
+        let groups = pattern.map_or_else(|| vec!["all"], |f| groups_of(kind, score_of(kind, f), f.divergence, f.delta_divergence, f.delta_against));
         let order = Plan::ALL.iter().position(|p| *p == plan).unwrap_or(0);
         for group in groups {
             let t = self.0.entry((order, kind, side.id(), group)).or_default();
@@ -1556,8 +1069,7 @@ impl TouchesReplayed {
         self.side.push(side.id());
         self.at.push(at);
         self.entry.push(t.entry);
-        self.target
-            .push(drives::levels(side, t.entry, t.entry, t.pullback, t.setup.atr).tp[0]);
+        self.target.push(drives::levels(side, t.entry, t.entry, t.pullback, t.setup.atr).tp[0]);
         self.became.push(t.became.id());
         self.outcome.push(t.outcome.result.id());
         self.bars.push(t.outcome.bars as i32);
@@ -1601,56 +1113,24 @@ struct Limit {
 
 /// What the screener says of the limit entries a scan set, in the reader's own hours.
 fn limit_text(limits: &[Limit], bar: i64, offset: i32) -> String {
-    let mut text = format!(
-        "🎯 Three drives — {} limit {}\n",
-        limits.len(),
-        if limits.len() == 1 {
-            "entry"
-        } else {
-            "entries"
-        }
-    );
+    let mut text = format!("🎯 Three drives — {} limit {}\n", limits.len(), if limits.len() == 1 { "entry" } else { "entries" });
     for l in limits.iter().take(TOLD_AT_MOST) {
-        let name = MarketRef::parse(&l.market).map_or_else(
-            || l.market.clone(),
-            |m| format!("{} ({})", m.symbol, m.venue.label()),
-        );
+        let name = MarketRef::parse(&l.market).map_or_else(|| l.market.clone(), |m| format!("{} ({})", m.symbol, m.venue.label()));
         let divergence = match (l.divergence, l.delta_divergence) {
             (true, true) => " · RSI and delta divergence",
             (true, false) => " · RSI divergence",
             (false, true) => " · delta divergence",
             (false, false) => "",
         };
-        let wait = if l.filled {
-            "price is past it: fills at once".to_string()
-        } else {
-            format!("until {}", telegram::stamp(l.until, offset))
-        };
-        let levels = l
-            .levels
-            .map_or_else(String::new, |lv| format!("   {}\n", levels_text(lv)));
-        let link = l
-            .link
-            .as_ref()
-            .map_or_else(String::new, |link| format!("   {link}\n"));
-        text += &format!(
-            "\n🔴 {name} · {} — bearish, score {}{divergence}\n   limit sell {} · now {} · {wait}\n{levels}{link}",
-            frame_label(l.frame),
-            l.score,
-            price_text(l.limit),
-            price_text(l.price)
-        );
+        let wait = if l.filled { "price is past it: fills at once".to_string() } else { format!("until {}", telegram::stamp(l.until, offset)) };
+        let levels = l.levels.map_or_else(String::new, |lv| format!("   {}\n", levels_text(lv)));
+        let link = l.link.as_ref().map_or_else(String::new, |link| format!("   {link}\n"));
+        text += &format!("\n🔴 {name} · {} — bearish, score {}{divergence}\n   limit sell {} · now {} · {wait}\n{levels}{link}", frame_label(l.frame), l.score, price_text(l.limit), price_text(l.price));
     }
     if limits.len() > TOLD_AT_MOST {
-        text += &format!(
-            "\n…and {} more in the Signal panel\n",
-            limits.len() - TOLD_AT_MOST
-        );
+        text += &format!("\n…and {} more in the Signal panel\n", limits.len() - TOLD_AT_MOST);
     }
-    text + &format!(
-        "\nHalf way back up from the low since the third drive; off if TP1 comes first · {}",
-        telegram::stamp(bar, offset)
-    )
+    text + &format!("\nHalf way back up from the low since the third drive; off if TP1 comes first · {}", telegram::stamp(bar, offset))
 }
 
 /// A price to five figures, as a chart of it would read: 13.600, 1,580.00.
@@ -1661,59 +1141,28 @@ fn price_text(price: f64) -> String {
 
 /// A trade's prices, as a message names them.
 fn levels_text(lv: drives::Levels) -> String {
-    format!(
-        "TP {} / {} / {} · SL {}",
-        price_text(lv.tp[0]),
-        price_text(lv.tp[1]),
-        price_text(lv.tp[2]),
-        price_text(lv.sl)
-    )
+    format!("TP {} / {} / {} · SL {}", price_text(lv.tp[0]), price_text(lv.tp[1]), price_text(lv.tp[2]), price_text(lv.sl))
 }
 
 /// What the screener says when patterns turn, in the reader's own hours.
 fn signal_text(turned: &[Told], bar: i64, offset: i32) -> String {
     let mut text = format!("🔔 Three drives — {} turned\n", turned.len());
     for t in turned.iter().take(TOLD_AT_MOST) {
-        let name = MarketRef::parse(&t.market).map_or_else(
-            || t.market.clone(),
-            |m| format!("{} ({})", m.symbol, m.venue.label()),
-        );
-        let drives = t
-            .drives
-            .iter()
-            .map(|p| price_text(*p))
-            .collect::<Vec<_>>()
-            .join(" → ");
-        let (dot, way) = if t.bull {
-            ("🟢", "bullish")
-        } else {
-            ("🔴", "bearish")
-        };
+        let name = MarketRef::parse(&t.market).map_or_else(|| t.market.clone(), |m| format!("{} ({})", m.symbol, m.venue.label()));
+        let drives = t.drives.iter().map(|p| price_text(*p)).collect::<Vec<_>>().join(" → ");
+        let (dot, way) = if t.bull { ("🟢", "bullish") } else { ("🔴", "bearish") };
         let divergence = match (t.divergence, t.delta_divergence) {
             (true, true) => " · RSI and delta divergence",
             (true, false) => " · RSI divergence",
             (false, true) => " · delta divergence",
             (false, false) => "",
         };
-        let levels = t
-            .levels
-            .map_or_else(String::new, |lv| format!("   {}\n", levels_text(lv)));
-        let link = t
-            .link
-            .as_ref()
-            .map_or_else(String::new, |l| format!("   {l}\n"));
-        text += &format!(
-            "\n{dot} {name} · {} — {way}, score {}{divergence}\n   drives {drives} · now {}\n{levels}{link}",
-            frame_label(t.frame),
-            t.score,
-            price_text(t.price)
-        );
+        let levels = t.levels.map_or_else(String::new, |lv| format!("   {}\n", levels_text(lv)));
+        let link = t.link.as_ref().map_or_else(String::new, |l| format!("   {l}\n"));
+        text += &format!("\n{dot} {name} · {} — {way}, score {}{divergence}\n   drives {drives} · now {}\n{levels}{link}", frame_label(t.frame), t.score, price_text(t.price));
     }
     if turned.len() > TOLD_AT_MOST {
-        text += &format!(
-            "\n…and {} more in the Signal panel\n",
-            turned.len() - TOLD_AT_MOST
-        );
+        text += &format!("\n…and {} more in the Signal panel\n", turned.len() - TOLD_AT_MOST);
     }
     text + &format!("\n{}", telegram::stamp(bar, offset))
 }
@@ -1725,30 +1174,14 @@ fn signal_text(turned: &[Told], bar: i64, offset: i32) -> String {
 pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
     let client = state.pool.get().await?;
-    let watch = client
-        .query_opt(
-            "SELECT notify, touch, limits FROM signal_watch WHERE owner = $1",
-            &[&owner],
-        )
-        .await?;
-    let (notify, notify_touch, notify_limits) = watch.map_or((false, false, false), |r| {
-        (
-            r.get::<_, bool>(0),
-            r.get::<_, bool>(1),
-            r.get::<_, bool>(2),
-        )
-    });
+    let watch = client.query_opt("SELECT notify, touch, limits FROM signal_watch WHERE owner = $1", &[&owner]).await?;
+    let (notify, notify_touch, notify_limits) = watch.map_or((false, false, false), |r| (r.get::<_, bool>(0), r.get::<_, bool>(1), r.get::<_, bool>(2)));
     let linked = match state.notify.as_ref() {
         Some(notify) => notify.linked(&owner).await?,
         None => false,
     };
     let now = now_ms();
-    let scan = client
-        .query_opt(
-            "SELECT bar, at, markets FROM signal_scan ORDER BY bar DESC LIMIT 1",
-            &[],
-        )
-        .await?;
+    let scan = client.query_opt("SELECT bar, at, markets FROM signal_scan ORDER BY bar DESC LIMIT 1", &[]).await?;
     let row = |r: &tokio_postgres::Row| {
         json!({
             "levels": r.get::<_, Option<Value>>(16),
@@ -1836,16 +1269,11 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
                     &[&bar, &(6 * STEP)],
                 )
                 .await?;
-            (
-                now.iter().map(row).collect::<Vec<_>>(),
-                gone.iter().map(row).collect::<Vec<_>>(),
-                touches,
-            )
+            (now.iter().map(row).collect::<Vec<_>>(), gone.iter().map(row).collect::<Vec<_>>(), touches)
         }
         None => (Vec::new(), Vec::new(), Vec::new()),
     };
-    let (ended_touches, touches): (Vec<Value>, Vec<Value>) =
-        touches.into_iter().partition(|t| !t["outcome"].is_null());
+    let (ended_touches, touches): (Vec<Value>, Vec<Value>) = touches.into_iter().partition(|t| !t["outcome"].is_null());
     Ok(Json(json!({
         "scannedAt": scan.as_ref().map(|s| s.get::<_, i64>(1)),
         "bar": scan.as_ref().map(|s| s.get::<_, i64>(0)),
@@ -1893,45 +1321,16 @@ fn takes(outcome: &str) -> usize {
 /// average result over the whole position, with the furthest price went
 /// either way. Limits price never came back to count only as `seen`.
 fn summarize(played: &[Played], kind: &str) -> Vec<Value> {
-    let groups: [&str; 8] = if kind == "limit" {
-        [
-            "all", "55", "40", "u40", "div", "ddiv", "55ddiv", "dagainst",
-        ]
-    } else {
-        ["all", "70", "50", "0", "div", "ddiv", "70ddiv", "dagainst"]
-    };
+    let groups: [&str; 8] = if kind == "limit" { ["all", "55", "40", "u40", "div", "ddiv", "55ddiv", "dagainst"] } else { ["all", "70", "50", "0", "div", "ddiv", "70ddiv", "dagainst"] };
     let mut out = Vec::new();
     for side in ["bear", "bull"] {
         for group in groups {
-            let cut: Vec<&Played> = played
-                .iter()
-                .filter(|p| {
-                    p.side == side
-                        && groups_of(
-                            kind,
-                            p.score,
-                            p.divergence,
-                            p.delta_divergence,
-                            p.delta_against,
-                        )
-                        .contains(&group)
-                })
-                .collect();
-            let rows: Vec<&Played> = cut
-                .iter()
-                .copied()
-                .filter(|p| p.outcome != "missed")
-                .collect();
+            let cut: Vec<&Played> = played.iter().filter(|p| p.side == side && groups_of(kind, p.score, p.divergence, p.delta_divergence, p.delta_against).contains(&group)).collect();
+            let rows: Vec<&Played> = cut.iter().copied().filter(|p| p.outcome != "missed").collect();
             let n = rows.len();
             let count = |o: &str| rows.iter().filter(|p| p.outcome == o).count();
             let reached = |tp: usize| rows.iter().filter(|p| takes(&p.outcome) >= tp).count();
-            let mean = |f: fn(&Played) -> f64| {
-                if n == 0 {
-                    0.0
-                } else {
-                    rows.iter().map(|p| f(p)).sum::<f64>() / n as f64
-                }
-            };
+            let mean = |f: fn(&Played) -> f64| if n == 0 { 0.0 } else { rows.iter().map(|p| f(p)).sum::<f64>() / n as f64 };
             out.push(json!({
                 "side": side,
                 "group": group,
@@ -1971,13 +1370,7 @@ fn summarize_touches(reached: &[Reached]) -> Vec<Value> {
             let rows: Vec<&Reached> = reached.iter().filter(|r| r.side == *side).collect();
             let n = rows.len();
             let count = |f: &dyn Fn(&Reached) -> bool| rows.iter().filter(|r| f(r)).count();
-            let mean = |f: fn(&Reached) -> f64| {
-                if n == 0 {
-                    0.0
-                } else {
-                    rows.iter().map(|r| f(r)).sum::<f64>() / n as f64
-                }
-            };
+            let mean = |f: fn(&Reached) -> f64| if n == 0 { 0.0 } else { rows.iter().map(|r| f(r)).sum::<f64>() / n as f64 };
             json!({
                 "side": side,
                 "n": n,
@@ -2031,14 +1424,7 @@ pub async fn stats(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
         }
         None => Value::Null,
     };
-    let reached = |r: &tokio_postgres::Row| Reached {
-        side: r.get(0),
-        became: r.get(1),
-        outcome: r.get(2),
-        ret: r.get(3),
-        best: r.get(4),
-        worst: r.get(5),
-    };
+    let reached = |r: &tokio_postgres::Row| Reached { side: r.get(0), became: r.get(1), outcome: r.get(2), ret: r.get(3), best: r.get(4), worst: r.get(5) };
     let touches_replayed = match backtest["at"].as_i64() {
         Some(run) => summarize_touches(&client.query("SELECT side, became, outcome, ret, best, worst FROM signal_touch_backtest WHERE run = $1", &[&run]).await?.iter().map(reached).collect::<Vec<_>>()),
         None => Vec::new(),
@@ -2154,21 +1540,11 @@ pub async fn stats(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
 /// whether this reader is told on Telegram when a pattern turns, when price
 /// reaches a setup's line, and of the limit entries a scan sets. Any may be
 /// left out to keep it as it is.
-pub async fn set_notify(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> ApiResult<Json<Value>> {
+pub async fn set_notify(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
     let owner = owner(&headers)?;
-    let (notify, touch, limits) = (
-        body["notify"].as_bool(),
-        body["touch"].as_bool(),
-        body["limits"].as_bool(),
-    );
+    let (notify, touch, limits) = (body["notify"].as_bool(), body["touch"].as_bool(), body["limits"].as_bool());
     if notify.is_none() && touch.is_none() && limits.is_none() {
-        return Err(ApiError::bad_request(
-            "notify, touch or limits must be true or false",
-        ));
+        return Err(ApiError::bad_request("notify, touch or limits must be true or false"));
     }
     let row = state
         .pool
@@ -2181,9 +1557,7 @@ pub async fn set_notify(
             &[&owner, &notify, &touch, &limits],
         )
         .await?;
-    Ok(Json(
-        json!({ "notify": row.get::<_, bool>(0), "touch": row.get::<_, bool>(1), "limits": row.get::<_, bool>(2) }),
-    ))
+    Ok(Json(json!({ "notify": row.get::<_, bool>(0), "touch": row.get::<_, bool>(1), "limits": row.get::<_, bool>(2) })))
 }
 
 #[cfg(test)]
@@ -2194,58 +1568,20 @@ mod tests {
     fn a_scan_reads_up_to_the_bar_that_has_settled() {
         let close = 1_790_928_000_000; // a four-hour boundary
         assert_eq!(close % STEP, 0);
-        assert_eq!(
-            settled(close + 30_000),
-            close - STEP,
-            "half a minute after a close, that bar is still settling"
-        );
+        assert_eq!(settled(close + 30_000), close - STEP, "half a minute after a close, that bar is still settling");
         assert_eq!(settled(close + SETTLE_MS), close);
         assert_eq!(settled(close + STEP - 1), close);
     }
 
     #[test]
     fn the_record_counts_each_side_by_score_and_divergence() {
-        let p = |side: &str, score: i32, divergence: bool, outcome: &str, ret: f64| Played {
-            side: side.into(),
-            score,
-            divergence,
-            outcome: outcome.into(),
-            ret,
-            best: ret.max(0.0),
-            worst: ret.min(0.0),
-            delta_divergence: None,
-            delta_against: None,
-        };
-        let played = [
-            p("bear", 80, true, "tp3", 5.25),
-            p("bear", 75, false, "stop", -4.0),
-            p("bear", 40, true, "expired", 1.0),
-            p("bear", 60, false, "tp1", 1.5),
-            p("bull", 55, false, "tp2", 3.0),
-        ];
+        let p = |side: &str, score: i32, divergence: bool, outcome: &str, ret: f64| Played { side: side.into(), score, divergence, outcome: outcome.into(), ret, best: ret.max(0.0), worst: ret.min(0.0), delta_divergence: None, delta_against: None };
+        let played = [p("bear", 80, true, "tp3", 5.25), p("bear", 75, false, "stop", -4.0), p("bear", 40, true, "expired", 1.0), p("bear", 60, false, "tp1", 1.5), p("bull", 55, false, "tp2", 3.0)];
         let groups = summarize(&played, "pattern");
-        let find = |side: &str, group: &str| {
-            groups
-                .iter()
-                .find(|g| g["side"] == side && g["group"] == group)
-                .unwrap()
-                .clone()
-        };
+        let find = |side: &str, group: &str| groups.iter().find(|g| g["side"] == side && g["group"] == group).unwrap().clone();
         let all = find("bear", "all");
-        assert_eq!(
-            (
-                all["n"].as_u64(),
-                all["tp1"].as_u64(),
-                all["tp2"].as_u64(),
-                all["tp3"].as_u64()
-            ),
-            (Some(4), Some(2), Some(1), Some(1)),
-            "a take-profit counts every one before it"
-        );
-        assert_eq!(
-            (all["stop"].as_u64(), all["expired"].as_u64()),
-            (Some(1), Some(1))
-        );
+        assert_eq!((all["n"].as_u64(), all["tp1"].as_u64(), all["tp2"].as_u64(), all["tp3"].as_u64()), (Some(4), Some(2), Some(1), Some(1)), "a take-profit counts every one before it");
+        assert_eq!((all["stop"].as_u64(), all["expired"].as_u64()), (Some(1), Some(1)));
         assert!((all["ret"].as_f64().unwrap() - 3.75 / 4.0).abs() < 1e-9);
         assert_eq!(find("bear", "70")["n"].as_u64(), Some(2));
         assert_eq!(find("bear", "div")["tp3"].as_u64(), Some(1));
@@ -2255,56 +1591,19 @@ mod tests {
 
     #[test]
     fn the_touches_count_what_they_became_and_how_they_went() {
-        let r = |side: &str, became: &str, outcome: &str, ret: f64| Reached {
-            side: side.into(),
-            became: became.into(),
-            outcome: outcome.into(),
-            ret,
-            best: 0.0,
-            worst: 0.0,
-        };
-        let groups = summarize_touches(&[
-            r("bear", "turned", "tp2", 3.0),
-            r("bear", "pattern", "stop", -3.5),
-            r("bear", "none", "expired", 0.5),
-            r("bull", "none", "stop", -2.0),
-        ]);
+        let r = |side: &str, became: &str, outcome: &str, ret: f64| Reached { side: side.into(), became: became.into(), outcome: outcome.into(), ret, best: 0.0, worst: 0.0 };
+        let groups = summarize_touches(&[r("bear", "turned", "tp2", 3.0), r("bear", "pattern", "stop", -3.5), r("bear", "none", "expired", 0.5), r("bull", "none", "stop", -2.0)]);
         let bear = &groups[0];
-        assert_eq!(
-            (
-                bear["n"].as_u64(),
-                bear["pattern"].as_u64(),
-                bear["turned"].as_u64()
-            ),
-            (Some(3), Some(2), Some(1))
-        );
-        assert_eq!(
-            (
-                bear["tp1"].as_u64(),
-                bear["tp2"].as_u64(),
-                bear["tp3"].as_u64(),
-                bear["stop"].as_u64()
-            ),
-            (Some(1), Some(1), Some(0), Some(1))
-        );
+        assert_eq!((bear["n"].as_u64(), bear["pattern"].as_u64(), bear["turned"].as_u64()), (Some(3), Some(2), Some(1)));
+        assert_eq!((bear["tp1"].as_u64(), bear["tp2"].as_u64(), bear["tp3"].as_u64(), bear["stop"].as_u64()), (Some(1), Some(1), Some(0), Some(1)));
         assert!(bear["ret"].as_f64().unwrap().abs() < 1e-9);
         assert_eq!(groups[1]["n"].as_u64(), Some(1));
     }
 
     #[test]
     fn the_plans_are_tallied_by_kind_side_and_group_and_by_half() {
-        let o = |result: Hit, ret: f64| drives::Outcome {
-            result,
-            bars: 1,
-            ret,
-            best: 0.0,
-            worst: 0.0,
-        };
-        let point = Point {
-            index: 0,
-            at: 0,
-            price: 1.0,
-        };
+        let o = |result: Hit, ret: f64| drives::Outcome { result, bars: 1, ret, best: 0.0, worst: 0.0 };
+        let point = Point { index: 0, at: 0, price: 1.0 };
         let found = |score: u32, divergence: bool, delta_divergence: Option<bool>| Found {
             side: Side::Bear,
             drives: [point; 3],
@@ -2319,85 +1618,21 @@ mod tests {
             pushes: None,
         };
         let mut plans = Plans::default();
-        plans.add(
-            Plan::Fib,
-            "pattern",
-            Side::Bear,
-            Some(&found(80, true, Some(true))),
-            false,
-            &o(Hit::Tp2, 3.0),
-        );
-        plans.add(
-            Plan::Fib,
-            "pattern",
-            Side::Bear,
-            Some(&found(40, false, None)),
-            true,
-            &o(Hit::Stop, -4.0),
-        );
-        plans.add(
-            Plan::Fib,
-            "pattern",
-            Side::Bear,
-            Some(&found(40, false, Some(false))),
-            true,
-            &o(Hit::Open, 0.0),
-        );
-        plans.add(
-            Plan::Fixed,
-            "touch",
-            Side::Bull,
-            None,
-            false,
-            &o(Hit::Tp3, 5.0),
-        );
+        plans.add(Plan::Fib, "pattern", Side::Bear, Some(&found(80, true, Some(true))), false, &o(Hit::Tp2, 3.0));
+        plans.add(Plan::Fib, "pattern", Side::Bear, Some(&found(40, false, None)), true, &o(Hit::Stop, -4.0));
+        plans.add(Plan::Fib, "pattern", Side::Bear, Some(&found(40, false, Some(false))), true, &o(Hit::Open, 0.0));
+        plans.add(Plan::Fixed, "touch", Side::Bull, None, false, &o(Hit::Tp3, 5.0));
         let rows = plans.json();
-        let find = |plan: &str, kind: &str, side: &str, group: &str| {
-            rows.as_array()
-                .unwrap()
-                .iter()
-                .find(|r| {
-                    r["plan"] == plan
-                        && r["kind"] == kind
-                        && r["side"] == side
-                        && r["group"] == group
-                })
-                .cloned()
-        };
+        let find = |plan: &str, kind: &str, side: &str, group: &str| rows.as_array().unwrap().iter().find(|r| r["plan"] == plan && r["kind"] == kind && r["side"] == side && r["group"] == group).cloned();
         let all = find("fib", "pattern", "bear", "all").unwrap();
-        assert_eq!(
-            (
-                all["n"].as_u64(),
-                all["tp1"].as_u64(),
-                all["tp2"].as_u64(),
-                all["stop"].as_u64()
-            ),
-            (Some(2), Some(1), Some(1), Some(1)),
-            "an open trade is not counted"
-        );
+        assert_eq!((all["n"].as_u64(), all["tp1"].as_u64(), all["tp2"].as_u64(), all["stop"].as_u64()), (Some(2), Some(1), Some(1), Some(1)), "an open trade is not counted");
         assert_eq!(all["halves"], json!([3.0, -4.0]));
-        assert_eq!(
-            find("fib", "pattern", "bear", "70").unwrap()["n"].as_u64(),
-            Some(1)
-        );
-        assert_eq!(
-            find("fib", "pattern", "bear", "div").unwrap()["n"].as_u64(),
-            Some(1)
-        );
-        assert_eq!(
-            find("fib", "pattern", "bear", "70ddiv").unwrap()["n"].as_u64(),
-            Some(1),
-            "score 70+ with delta divergence"
-        );
+        assert_eq!(find("fib", "pattern", "bear", "70").unwrap()["n"].as_u64(), Some(1));
+        assert_eq!(find("fib", "pattern", "bear", "div").unwrap()["n"].as_u64(), Some(1));
+        assert_eq!(find("fib", "pattern", "bear", "70ddiv").unwrap()["n"].as_u64(), Some(1), "score 70+ with delta divergence");
         assert!(find("fib", "pattern", "bear", "dagainst").is_none());
-        assert_eq!(
-            find("fixed", "touch", "bull", "all").unwrap()["tp3"].as_u64(),
-            Some(1)
-        );
-        assert!(
-            find("fixed", "touch", "bull", "70").is_none(),
-            "a touch has no score"
-        );
+        assert_eq!(find("fixed", "touch", "bull", "all").unwrap()["tp3"].as_u64(), Some(1));
+        assert!(find("fixed", "touch", "bull", "70").is_none(), "a touch has no score");
         assert_eq!(rows[0]["plan"], "fixed", "in the plans' own order");
     }
 
@@ -2411,47 +1646,23 @@ mod tests {
             price: 180.0,
             limit: 184.5,
             until: 30 * STEP,
-            levels: Some(drives::Levels {
-                tp: [176.0, 170.0, 160.0],
-                sl: 193.6,
-            }),
+            levels: Some(drives::Levels { tp: [176.0, 170.0, 160.0], sl: 193.6 }),
             filled,
             frame: Frame::H4,
             link: Some("https://tradoor.example/?signal=7".into()),
         };
         let text = limit_text(&[limit(false)], 24 * STEP, 0);
-        assert!(
-            text.starts_with("🎯 Three drives — 1 limit entry\n"),
-            "{text}"
-        );
+        assert!(text.starts_with("🎯 Three drives — 1 limit entry\n"), "{text}");
         assert!(text.contains("🔴 AAVEUSDT (Binance Perp) · 4H — bearish, score 58 · RSI and delta divergence\n   limit sell 184.50 · now 180.00 · until "), "{text}");
-        assert!(
-            text.contains(
-                "   TP 176.00 / 170.00 / 160.00 · SL 193.60\n   https://tradoor.example/?signal=7\n"
-            ),
-            "{text}"
-        );
-        assert!(
-            limit_text(&[limit(true)], 24 * STEP, 0).contains("· price is past it: fills at once")
-        );
+        assert!(text.contains("   TP 176.00 / 170.00 / 160.00 · SL 193.60\n   https://tradoor.example/?signal=7\n"), "{text}");
+        assert!(limit_text(&[limit(true)], 24 * STEP, 0).contains("· price is past it: fills at once"));
     }
 
     #[test]
     fn a_touch_reads_as_a_message() {
         let setup = Setup {
             side: Side::Bear,
-            drives: [
-                Point {
-                    index: 0,
-                    at: 0,
-                    price: 0.0266,
-                },
-                Point {
-                    index: 0,
-                    at: 100 * STEP,
-                    price: 0.0287,
-                },
-            ],
+            drives: [Point { index: 0, at: 0, price: 0.0266 }, Point { index: 0, at: 100 * STEP, price: 0.0287 }],
             atr: 0.0005,
             clear: 0.02895,
             until: 300 * STEP,
@@ -2459,41 +1670,14 @@ mod tests {
             pushes: None,
         };
         let lv = touch_levels(&setup, 0.02925);
-        let text = touch_text(
-            &[("binance-perp:YGGUSDT".into(), setup, 0.02925, lv)],
-            130 * STEP,
-            7 * 60,
-            |market, at| {
-                Some(format!(
-                    "https://tradoor.example/?market={market}&tf=4h&touched={at}"
-                ))
-            },
-        );
-        assert!(
-            text.contains(&format!(
-                "   https://tradoor.example/?market=binance-perp:YGGUSDT&tf=4h&touched={}\n",
-                130 * STEP
-            )),
-            "{text}"
-        );
-        assert!(
-            text.starts_with("📐 Three drives · 4h — 1 at the line\n"),
-            "{text}"
-        );
+        let text = touch_text(&[("binance-perp:YGGUSDT".into(), setup, 0.02925, lv)], 130 * STEP, 7 * 60, |market, at| Some(format!("https://tradoor.example/?market={market}&tf=4h&touched={at}")));
+        assert!(text.contains(&format!("   https://tradoor.example/?market=binance-perp:YGGUSDT&tf=4h&touched={}\n", 130 * STEP)), "{text}");
+        assert!(text.starts_with("📐 Three drives · 4h — 1 at the line\n"), "{text}");
         assert!(text.contains("🔴 YGGUSDT (Binance Perp) — bearish: a third high at the line\n   drives 0.026600 → 0.028700 · line 0.029330 · now 0.029250"), "{text}");
-        assert!(
-            text.contains("· SL 0.030000\n"),
-            "the stop an ATR and a half over the touch: {text}"
-        );
+        assert!(text.contains("· SL 0.030000\n"), "the stop an ATR and a half over the touch: {text}");
         let tp1 = lv.unwrap().tp[0];
-        assert!(
-            (tp1 - (0.02925 - 0.382 * 0.00225)).abs() < 1e-12,
-            "the first take-profit 38.2% back down the leg from the pullback"
-        );
-        assert!(
-            text.contains("Not confirmed until the four-hour bars close"),
-            "{text}"
-        );
+        assert!((tp1 - (0.02925 - 0.382 * 0.00225)).abs() < 1e-12, "the first take-profit 38.2% back down the leg from the pullback");
+        assert!(text.contains("Not confirmed until the four-hour bars close"), "{text}");
     }
 
     #[test]
@@ -2506,36 +1690,19 @@ mod tests {
                 score: 86,
                 divergence: true,
                 price: 15.1,
-                levels: Some(drives::Levels {
-                    tp: [14.647, 14.194, 13.741],
-                    sl: 16.353,
-                }),
+                levels: Some(drives::Levels { tp: [14.647, 14.194, 13.741], sl: 16.353 }),
                 delta_divergence: false,
                 frame: Frame::D1,
                 link: Some("https://tradoor.example/?signal=12".into()),
             },
-            Told {
-                market: "bybit-perp:ZECUSDT".into(),
-                bull: true,
-                drives: vec![1580.0, 1520.0, 1490.0],
-                score: 70,
-                divergence: false,
-                price: 1510.0,
-                levels: None,
-                delta_divergence: true,
-                frame: Frame::H4,
-                link: None,
-            },
+            Told { market: "bybit-perp:ZECUSDT".into(), bull: true, drives: vec![1580.0, 1520.0, 1490.0], score: 70, divergence: false, price: 1510.0, levels: None, delta_divergence: true, frame: Frame::H4, link: None },
         ];
         let text = signal_text(&turned, 1_790_928_000_000, 7 * 60);
         assert!(text.starts_with("🔔 Three drives — 2 turned\n"), "{text}");
         assert!(text.contains("🔴 LINKUSDT (Binance Perp) · 1D ⭐ — bearish, score 86 · RSI divergence\n   drives 13.600 → 14.400 → 15.800 · now 15.100"), "{text}");
         assert!(text.contains("   TP 14.647 / 14.194 / 13.741 · SL 16.353\n   https://tradoor.example/?signal=12\n"), "the link that opens it: {text}");
         assert!(text.contains("🟢 ZECUSDT (Bybit Perp) · 4H — bullish, score 70 · delta divergence\n   drives 1,580.00 → 1,520.00 → 1,490.00"), "{text}");
-        assert!(
-            text.contains("   TP 14.647 / 14.194 / 13.741 · SL 16.353\n"),
-            "the trade's own prices: {text}"
-        );
+        assert!(text.contains("   TP 14.647 / 14.194 / 13.741 · SL 16.353\n"), "the trade's own prices: {text}");
         assert!(text.ends_with("UTC+7"), "{text}");
     }
 }

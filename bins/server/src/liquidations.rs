@@ -6,33 +6,28 @@
 //! None of it is on the request path: an exchange that is down only shows in the
 //! status the API reports next to the totals.
 
+use tradoor_limits::Limited;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tradoor_limits::Limited;
 
-use axum::Json;
 use axum::extract::{Path, Query, State};
+use axum::Json;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc};
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{sleep, sleep_until, Instant};
 use tokio_tungstenite::tungstenite::Message;
 
-pub use tradoor_venues::feed::{Hit, coin_of, now_ms};
-use tradoor_venues::feed::{LIQUIDATION_FEEDS, LiquidationFeed, Lookup};
+use tradoor_venues::feed::{LiquidationFeed, Lookup, LIQUIDATION_FEEDS};
+pub use tradoor_venues::feed::{coin_of, now_ms, Hit};
 
 use crate::api::{ApiError, ApiResult, AppState};
 
 pub const DAY_MS: i64 = 86_400_000;
 /// The totals the panel shows, shortest first.
-const WINDOWS: [(&str, i64); 4] = [
-    ("1h", 3_600_000),
-    ("4h", 14_400_000),
-    ("12h", 43_200_000),
-    ("24h", DAY_MS),
-];
+const WINDOWS: [(&str, i64); 4] = [("1h", 3_600_000), ("4h", 14_400_000), ("12h", 43_200_000), ("24h", DAY_MS)];
 /// Seconds between reconnects, growing while an exchange stays unreachable.
 const RETRY_SECS: [u64; 5] = [1, 3, 5, 10, 30];
 /// How long a minute's sums stay in the database at most: closed days move to
@@ -48,9 +43,7 @@ const BATCH: usize = 500;
 
 /// A ticker as the server takes it: `BTCUSDT`, the same spelling on every exchange.
 pub fn is_ticker(s: &str) -> bool {
-    (2..=30).contains(&s.len())
-        && s.bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    (2..=30).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -82,51 +75,17 @@ pub struct Collector {
 impl Collector {
     /// Starts following `tickers` on every exchange. Returns at once; the work
     /// runs on the runtime for as long as the server does.
-    pub fn start(
-        pool: deadpool_postgres::Pool,
-        tickers: Vec<String>,
-        doh: Arc<crate::dns::Doh>,
-    ) -> Arc<Self> {
+    pub fn start(pool: deadpool_postgres::Pool, tickers: Vec<String>, doh: Arc<crate::dns::Doh>) -> Arc<Self> {
         let started = now_ms();
-        let states = LIQUIDATION_FEEDS
-            .iter()
-            .map(|v| v.id)
-            .chain([tradoor_venues::hyperliquid::LIQUIDATION_VENUE])
-            .map(|venue| VenueState {
-                venue,
-                state: "connecting",
-                since: started,
-                error: None,
-            })
-            .collect();
-        let http = reqwest::Client::builder()
-            .dns_resolver(doh.resolver())
-            .timeout(Duration::from_secs(20))
-            .build()
-            .ok();
-        let collector = Arc::new(Self {
-            tickers,
-            started,
-            states: Mutex::new(states),
-            doh: Some(doh),
-            http,
-            live: broadcast::channel(1024).0,
-            answers: Default::default(),
-        });
+        let states = LIQUIDATION_FEEDS.iter().map(|v| v.id).chain([tradoor_venues::hyperliquid::LIQUIDATION_VENUE]).map(|venue| VenueState { venue, state: "connecting", since: started, error: None }).collect();
+        let http = reqwest::Client::builder().dns_resolver(doh.resolver()).timeout(Duration::from_secs(20)).build().ok();
+        let collector = Arc::new(Self { tickers, started, states: Mutex::new(states), doh: Some(doh), http, live: broadcast::channel(1024).0, answers: Default::default() });
         let (tx, rx) = mpsc::channel(8_192);
         tokio::spawn(write(pool, rx));
         for venue in LIQUIDATION_FEEDS {
-            tokio::spawn(follow(
-                venue,
-                venue.url.to_string(),
-                collector.clone(),
-                tx.clone(),
-            ));
+            tokio::spawn(follow(venue, venue.url.to_string(), collector.clone(), tx.clone()));
         }
-        tokio::spawn(crate::hl_liquidations::follow(
-            collector.clone(),
-            tx.clone(),
-        ));
+        tokio::spawn(crate::hl_liquidations::follow(collector.clone(), tx.clone()));
         tracing::info!(tickers = ?collector.tickers, "collecting liquidations");
         collector
     }
@@ -149,9 +108,7 @@ impl Collector {
     }
 
     pub(crate) fn set(&self, venue: &str, state: &'static str, error: Option<String>) {
-        let Ok(mut states) = self.states.lock() else {
-            return;
-        };
+        let Ok(mut states) = self.states.lock() else { return };
         if let Some(s) = states.iter_mut().find(|s| s.venue == venue) {
             if s.state != state {
                 s.since = now_ms();
@@ -180,27 +137,17 @@ async fn follow(venue: &'static LiquidationFeed, url: String, collector: Arc<Col
         };
         tracing::warn!(venue = venue.id, error = %error, "liquidation stream lost");
         collector.set(venue.id, "retrying", Some(error));
-        sleep(Duration::from_secs(
-            RETRY_SECS[attempt.min(RETRY_SECS.len() - 1)],
-        ))
-        .await;
+        sleep(Duration::from_secs(RETRY_SECS[attempt.min(RETRY_SECS.len() - 1)])).await;
         attempt += 1;
     }
 }
 
 /// One connection. `Ok(true)` when the exchange ended it and it is worth
 /// reconnecting; `Ok(false)` when the writer has gone and so should we.
-async fn session(
-    venue: &LiquidationFeed,
-    url: &str,
-    collector: &Collector,
-    tx: &Tx,
-) -> anyhow::Result<bool> {
+async fn session(venue: &LiquidationFeed, url: &str, collector: &Collector, tx: &Tx) -> anyhow::Result<bool> {
     let connect = collector.connect_ws(url);
     let lookup = prepare(venue, collector).await?;
-    let mut ws = tokio::time::timeout(Duration::from_secs(15), connect)
-        .await
-        .map_err(|_| anyhow::anyhow!("connecting timed out"))??;
+    let mut ws = tokio::time::timeout(Duration::from_secs(15), connect).await.map_err(|_| anyhow::anyhow!("connecting timed out"))??;
     for frame in (venue.subscribe)(&collector.tickers, &lookup) {
         ws.send(Message::text(frame)).await?;
     }
@@ -250,18 +197,8 @@ async fn session(
 /// every connection, so a new listing is picked up on the next reconnect.
 async fn prepare(venue: &LiquidationFeed, collector: &Collector) -> anyhow::Result<Lookup> {
     let mut lookup = Lookup::default();
-    let (Some(http), Some(prepare)) = (collector.http.as_ref(), venue.prepare) else {
-        return Ok(lookup);
-    };
-    let answer: Value = serde_json::from_str(
-        &http
-            .get(prepare.url)
-            .send_limited()
-            .await?
-            .error_for_status()?
-            .text()
-            .await?,
-    )?;
+    let (Some(http), Some(prepare)) = (collector.http.as_ref(), venue.prepare) else { return Ok(lookup) };
+    let answer: Value = serde_json::from_str(&http.get(prepare.url).send_limited().await?.error_for_status()?.text().await?)?;
     (prepare.read)(&answer, &mut lookup);
     Ok(lookup)
 }
@@ -359,12 +296,7 @@ const LATE_MS: i64 = 10 * 60_000;
 pub fn minutes(rows: &[(String, Hit)], now: i64) -> Vec<((String, i64), Minute)> {
     let mut sums: HashMap<(String, i64), Minute> = HashMap::new();
     for (ticker, h) in rows.iter().filter(|(_, h)| now - h.time <= LATE_MS) {
-        let m = sums
-            .entry((
-                coin_of(ticker).to_string(),
-                h.time - h.time.rem_euclid(60_000),
-            ))
-            .or_default();
+        let m = sums.entry((coin_of(ticker).to_string(), h.time - h.time.rem_euclid(60_000))).or_default();
         if h.long {
             m.long_qty += h.qty;
             m.long_usd += h.qty * h.price;
@@ -376,10 +308,7 @@ pub fn minutes(rows: &[(String, Hit)], now: i64) -> Vec<((String, i64), Minute)>
     sums.into_iter().collect()
 }
 
-async fn add_minutes(
-    pool: &deadpool_postgres::Pool,
-    sums: &[((String, i64), Minute)],
-) -> Result<(), String> {
+async fn add_minutes(pool: &deadpool_postgres::Pool, sums: &[((String, i64), Minute)]) -> Result<(), String> {
     if sums.is_empty() {
         return Ok(());
     }
@@ -387,12 +316,7 @@ async fn add_minutes(
     let coins: Vec<&str> = sums.iter().map(|((c, _), _)| c.as_str()).collect();
     let times: Vec<i64> = sums.iter().map(|((_, t), _)| *t).collect();
     let col = |f: fn(&Minute) -> f64| sums.iter().map(|(_, m)| f(m)).collect::<Vec<f64>>();
-    let (lq, sq, lu, su) = (
-        col(|m| m.long_qty),
-        col(|m| m.short_qty),
-        col(|m| m.long_usd),
-        col(|m| m.short_usd),
-    );
+    let (lq, sq, lu, su) = (col(|m| m.long_qty), col(|m| m.short_qty), col(|m| m.long_usd), col(|m| m.short_usd));
     client
         .execute(
             "INSERT INTO liquidation_minute (coin, time, long_qty, short_qty, long_usd, short_usd)
@@ -409,20 +333,8 @@ async fn add_minutes(
 async fn trim_old(pool: &deadpool_postgres::Pool) -> Result<(), String> {
     let client = pool.get().await.map_err(|e| e.to_string())?;
     let now = now_ms();
-    let gone = client
-        .execute(
-            "DELETE FROM liquidation WHERE time < $1",
-            &[&(now - DAY_MS)],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-    client
-        .execute(
-            "DELETE FROM liquidation_minute WHERE time < $1",
-            &[&(now - MINUTES_KEPT_MS)],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+    let gone = client.execute("DELETE FROM liquidation WHERE time < $1", &[&(now - DAY_MS)]).await.map_err(|e| e.to_string())?;
+    client.execute("DELETE FROM liquidation_minute WHERE time < $1", &[&(now - MINUTES_KEPT_MS)]).await.map_err(|e| e.to_string())?;
     if gone > 0 {
         tracing::debug!(rows = gone, "trimmed liquidations older than a day");
     }
@@ -440,11 +352,7 @@ pub struct WindowTotal {
 }
 
 /// A ticker's four totals as of `now`, every exchange together.
-async fn totals(
-    client: &tokio_postgres::Client,
-    ticker: &str,
-    now: i64,
-) -> Result<Vec<WindowTotal>, tokio_postgres::Error> {
+async fn totals(client: &tokio_postgres::Client, ticker: &str, now: i64) -> Result<Vec<WindowTotal>, tokio_postgres::Error> {
     let rows = client
         .query(
             "SELECT w.name,
@@ -456,24 +364,10 @@ async fn totals(
              LEFT JOIN liquidation l ON l.ticker = $1 AND l.time >= $4 - w.span AND l.time <= $4
              GROUP BY w.name, w.span
              ORDER BY w.span",
-            &[
-                &ticker,
-                &WINDOWS.map(|w| w.0).to_vec(),
-                &WINDOWS.map(|w| w.1).to_vec(),
-                &now,
-            ],
+            &[&ticker, &WINDOWS.map(|w| w.0).to_vec(), &WINDOWS.map(|w| w.1).to_vec(), &now],
         )
         .await?;
-    Ok(rows
-        .iter()
-        .map(|r| WindowTotal {
-            window: r.get(0),
-            long_usd: r.get(1),
-            short_usd: r.get(2),
-            longs: r.get(3),
-            shorts: r.get(4),
-        })
-        .collect())
+    Ok(rows.iter().map(|r| WindowTotal { window: r.get(0), long_usd: r.get(1), short_usd: r.get(2), longs: r.get(3), shorts: r.get(4) }).collect())
 }
 
 /// How long one reading of a ticker's stats is handed out. Every Liquidations
@@ -496,39 +390,19 @@ impl Answer {
     pub(crate) fn new(plain: Vec<u8>) -> Self {
         use std::io::Write;
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
-        let gzip = gz
-            .write_all(&plain)
-            .and_then(|()| gz.finish())
-            .unwrap_or_default();
+        let gzip = gz.write_all(&plain).and_then(|()| gz.finish()).unwrap_or_default();
         let mut brotli = Vec::new();
-        let params = brotli::enc::BrotliEncoderParams {
-            quality: 6,
-            lgwin: 22,
-            ..Default::default()
-        };
+        let params = brotli::enc::BrotliEncoderParams { quality: 6, lgwin: 22, ..Default::default() };
         let _ = brotli::BrotliCompress(&mut std::io::Cursor::new(&plain), &mut brotli, &params);
-        Self {
-            at: Instant::now(),
-            plain: plain.into(),
-            gzip: gzip.into(),
-            brotli: brotli.into(),
-        }
+        Self { at: Instant::now(), plain: plain.into(), gzip: gzip.into(), brotli: brotli.into() }
     }
 
     /// The best the asker takes: brotli, gzip, or as it is.
     pub(crate) fn send(self, headers: &axum::http::HeaderMap) -> axum::response::Response {
         use axum::http::header;
         use axum::response::IntoResponse;
-        let takes = |e: &str| {
-            headers
-                .get(header::ACCEPT_ENCODING)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.split(',').any(|x| x.trim().starts_with(e)))
-        };
-        let kept = [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::VARY, "accept-encoding"),
-        ];
+        let takes = |e: &str| headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|x| x.trim().starts_with(e)));
+        let kept = [(header::CONTENT_TYPE, "application/json"), (header::VARY, "accept-encoding")];
         if takes("br") && !self.brotli.is_empty() {
             (kept, [(header::CONTENT_ENCODING, "br")], self.brotli).into_response()
         } else if takes("gzip") && !self.gzip.is_empty() {
@@ -542,42 +416,21 @@ impl Answer {
 /// `GET /api/liquidations/{ticker}`: the 1H, 4H, 12H and 24H totals across
 /// every exchange, how each exchange's connection is, and the latest hits —
 /// read from the database at most every `STATS_FRESH`, whoever asks.
-pub async fn stats(
-    State(state): State<AppState>,
-    headers: axum::http::HeaderMap,
-    Path(ticker): Path<String>,
-) -> ApiResult<axum::response::Response> {
+pub async fn stats(State(state): State<AppState>, headers: axum::http::HeaderMap, Path(ticker): Path<String>) -> ApiResult<axum::response::Response> {
     use axum::response::IntoResponse;
     if !is_ticker(&ticker) {
-        return Err(ApiError::bad_request(
-            "a ticker is letters and digits, like BTCUSDT",
-        ));
+        return Err(ApiError::bad_request("a ticker is letters and digits, like BTCUSDT"));
     }
-    let Some(collector) = state
-        .liquidations
-        .as_ref()
-        .filter(|c| c.tickers.contains(&ticker))
-    else {
-        let tickers = state
-            .liquidations
-            .as_ref()
-            .map(|c| c.tickers.clone())
-            .unwrap_or_default();
-        return Ok(
-            Json(json!({ "ticker": ticker, "tracked": false, "tickers": tickers })).into_response(),
-        );
+    let Some(collector) = state.liquidations.as_ref().filter(|c| c.tickers.contains(&ticker)) else {
+        let tickers = state.liquidations.as_ref().map(|c| c.tickers.clone()).unwrap_or_default();
+        return Ok(Json(json!({ "ticker": ticker, "tracked": false, "tickers": tickers })).into_response());
     };
     // Held while reading: those asking meanwhile wait for this answer rather than read it too.
     let mut answers = collector.answers.lock().await;
     let answer = match answers.get(&ticker) {
         Some(answer) if answer.at.elapsed() < STATS_FRESH => answer.clone(),
         _ => {
-            let answer = Answer::new(
-                read_stats(&state, collector, &ticker)
-                    .await?
-                    .to_string()
-                    .into_bytes(),
-            );
+            let answer = Answer::new(read_stats(&state, collector, &ticker).await?.to_string().into_bytes());
             answers.insert(ticker, answer.clone());
             answer
         }
@@ -590,13 +443,7 @@ async fn read_stats(state: &AppState, collector: &Collector, ticker: &str) -> Ap
     let now = now_ms();
     let client = state.pool.get().await?;
     let windows = totals(&client, ticker, now).await?;
-    let oldest: Option<i64> = client
-        .query_one(
-            "SELECT MIN(time) FROM liquidation WHERE ticker = $1",
-            &[&ticker],
-        )
-        .await?
-        .get(0);
+    let oldest: Option<i64> = client.query_one("SELECT MIN(time) FROM liquidation WHERE ticker = $1", &[&ticker]).await?.get(0);
     let recent = client.query("SELECT venue, time, price, qty, usd, long FROM liquidation WHERE ticker = $1 ORDER BY time DESC, id DESC LIMIT $2", &[&ticker, &RECENT_ROWS]).await?;
 
     Ok(json!({
@@ -622,19 +469,10 @@ async fn read_stats(state: &AppState, collector: &Collector, ticker: &str) -> Ap
 /// `GET /api/liquidations/{ticker}/live`: every hit on every exchange as it
 /// arrives, as server-sent events — one `hit` event each, and a `venues` event
 /// with the exchanges' connections every ten seconds.
-pub async fn live(
-    State(state): State<AppState>,
-    headers: axum::http::HeaderMap,
-    Path(ticker): Path<String>,
-) -> Result<axum::response::Response, ApiError> {
-    use axum::response::IntoResponse;
+pub async fn live(State(state): State<AppState>, headers: axum::http::HeaderMap, Path(ticker): Path<String>) -> Result<axum::response::Response, ApiError> {
     use axum::response::sse::{Event, KeepAlive, Sse};
-    let collector = state
-        .liquidations
-        .as_ref()
-        .filter(|c| c.tickers.contains(&ticker))
-        .ok_or_else(|| ApiError::not_found(format!("{ticker} is not followed on this server")))?
-        .clone();
+    use axum::response::IntoResponse;
+    let collector = state.liquidations.as_ref().filter(|c| c.tickers.contains(&ticker)).ok_or_else(|| ApiError::not_found(format!("{ticker} is not followed on this server")))?.clone();
     // A stream a chart, a handful an address; the place is freed when the stream ends.
     let held = match crate::limits::client(&headers) {
         Some(ip) => match state.limits.hold("live", &ip, crate::limits::LIVE_STREAMS) {
@@ -645,33 +483,26 @@ pub async fn live(
     };
     let rx = collector.live.subscribe();
     let venues = tokio::time::interval(Duration::from_secs(10));
-    let stream = futures_util::stream::unfold(
-        (rx, venues, collector, ticker, held),
-        |(mut rx, mut venues, collector, ticker, held)| async move {
-            loop {
-                tokio::select! {
-                    got = rx.recv() => match got {
-                        Ok((t, hit)) if t == ticker => {
-                            let data = json!({ "venue": hit.venue, "time": hit.time, "price": hit.price, "qty": hit.qty, "usd": hit.price * hit.qty, "long": hit.long });
-                            return Some((Ok::<Event, std::convert::Infallible>(Event::default().event("hit").data(data.to_string())), (rx, venues, collector, ticker, held)));
-                        }
-                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(broadcast::error::RecvError::Closed) => return None,
-                    },
-                    _ = venues.tick() => {
-                        let data = serde_json::to_string(&collector.states()).unwrap_or_default();
-                        return Some((Ok(Event::default().event("venues").data(data)), (rx, venues, collector, ticker, held)));
+    let stream = futures_util::stream::unfold((rx, venues, collector, ticker, held), |(mut rx, mut venues, collector, ticker, held)| async move {
+        loop {
+            tokio::select! {
+                got = rx.recv() => match got {
+                    Ok((t, hit)) if t == ticker => {
+                        let data = json!({ "venue": hit.venue, "time": hit.time, "price": hit.price, "qty": hit.qty, "usd": hit.price * hit.qty, "long": hit.long });
+                        return Some((Ok::<Event, std::convert::Infallible>(Event::default().event("hit").data(data.to_string())), (rx, venues, collector, ticker, held)));
                     }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                },
+                _ = venues.tick() => {
+                    let data = serde_json::to_string(&collector.states()).unwrap_or_default();
+                    return Some((Ok(Event::default().event("venues").data(data)), (rx, venues, collector, ticker, held)));
                 }
             }
-        },
-    );
+        }
+    });
     // nginx would otherwise hold the stream back in its buffer.
-    Ok((
-        [("x-accel-buffering", "no")],
-        Sse::new(stream).keep_alive(KeepAlive::default()),
-    )
-        .into_response())
+    Ok(([("x-accel-buffering", "no")], Sse::new(stream).keep_alive(KeepAlive::default())).into_response())
 }
 
 #[derive(serde::Deserialize)]
@@ -686,53 +517,29 @@ pub struct HistoryParams {
 /// liquidations on every exchange, summed in steps, oldest first: longs and
 /// shorts closed out, in coins and in dollars. `since` is when the server began
 /// keeping them; a step since then that is missing had none.
-pub async fn history(
-    State(state): State<AppState>,
-    Query(p): Query<HistoryParams>,
-) -> ApiResult<Json<Value>> {
-    let collector = state
-        .liquidations
-        .as_ref()
-        .ok_or_else(|| ApiError::not_found("liquidations are not being kept on this server"))?;
+pub async fn history(State(state): State<AppState>, Query(p): Query<HistoryParams>) -> ApiResult<Json<Value>> {
+    let collector = state.liquidations.as_ref().ok_or_else(|| ApiError::not_found("liquidations are not being kept on this server"))?;
     if !collector.tickers.iter().any(|t| coin_of(t) == p.coin) {
         let kept: Vec<&str> = collector.tickers.iter().map(|t| coin_of(t)).collect();
-        return Err(ApiError::not_found(format!(
-            "liquidations are kept for {} only",
-            kept.join(", ")
-        )));
+        return Err(ApiError::not_found(format!("liquidations are kept for {} only", kept.join(", "))));
     }
     if !STEPS.contains(&p.step) {
-        return Err(ApiError::bad_request(
-            "step is one of 60000, 300000, 900000, 1800000, 3600000 or 86400000 ms",
-        ));
+        return Err(ApiError::bad_request("step is one of 60000, 300000, 900000, 1800000, 3600000 or 86400000 ms"));
     }
     let to = p.to.unwrap_or_else(now_ms);
     let from = p.from - p.from.rem_euclid(p.step);
     if to <= from || (to - from) / p.step > MAX_BUCKETS {
-        return Err(ApiError::bad_request(format!(
-            "from..to must span 1 to {MAX_BUCKETS} steps"
-        )));
+        return Err(ApiError::bad_request(format!("from..to must span 1 to {MAX_BUCKETS} steps")));
     }
     // Closed days from the files, the rest from the database.
     let kind = &crate::archive::LIQUIDATIONS;
     let client = state.pool.get().await?;
-    let mut since: Option<i64> = client
-        .query_one(
-            "SELECT MIN(time) FROM liquidation_minute WHERE coin = $1",
-            &[&p.coin],
-        )
-        .await?
-        .get(0);
+    let mut since: Option<i64> = client.query_one("SELECT MIN(time) FROM liquidation_minute WHERE coin = $1", &[&p.coin]).await?.get(0);
     // Before any day is closed, the files hold what came before the database's first day.
-    let closed = state
-        .archive
-        .closed(kind)
-        .unwrap_or_else(|| since.map_or(i64::MAX, |t| t - t.rem_euclid(DAY_MS)));
+    let closed = state.archive.closed(kind).unwrap_or_else(|| since.map_or(i64::MAX, |t| t - t.rem_euclid(DAY_MS)));
     let mut out: Vec<(i64, Vec<f64>)> = Vec::new();
     if from < closed {
-        let kept = state
-            .archive
-            .read(kind, &p.coin, from, to.min(closed), p.step);
+        let kept = state.archive.read(kind, &p.coin, from, to.min(closed), p.step);
         out = crate::archive::buckets(&kept, p.step, 4, crate::archive::Fold::Sum);
     }
     if let Some(kept) = state.archive.since(kind, &p.coin) {
@@ -746,12 +553,7 @@ pub async fn history(
                 &[&p.coin, &from.max(closed), &to, &p.step],
             )
             .await?;
-        out.extend(rows.iter().map(|r| {
-            (
-                r.get::<_, i64>(0),
-                (1..5).map(|i| r.get::<_, f64>(i)).collect(),
-            )
-        }));
+        out.extend(rows.iter().map(|r| (r.get::<_, i64>(0), (1..5).map(|i| r.get::<_, f64>(i)).collect())));
     }
     let col = |i: usize| out.iter().map(|r| r.1[i]).collect::<Vec<_>>();
     Ok(Json(json!({
@@ -776,91 +578,44 @@ mod tests {
 
     #[test]
     fn stats_are_sent_compressed_once_as_the_asker_takes_them() {
-        use axum::http::{HeaderMap, HeaderValue, header};
+        use axum::http::{header, HeaderMap, HeaderValue};
         let plain = br#"{"ticker":"BTCUSDT","tracked":true,"recent":[]}"#.repeat(50);
         let answer = Answer::new(plain.clone());
         let ask = |enc: &str| {
             let mut h = HeaderMap::new();
             h.insert(header::ACCEPT_ENCODING, HeaderValue::from_str(enc).unwrap());
-            answer
-                .clone()
-                .send(&h)
-                .headers()
-                .get(header::CONTENT_ENCODING)
-                .map(|v| v.to_str().unwrap().to_string())
+            answer.clone().send(&h).headers().get(header::CONTENT_ENCODING).map(|v| v.to_str().unwrap().to_string())
         };
         assert_eq!(ask("gzip, deflate, br"), Some("br".into()));
         assert_eq!(ask("gzip"), Some("gzip".into()));
         assert_eq!(ask("identity"), None);
         let mut back = Vec::new();
-        std::io::Read::read_to_end(
-            &mut flate2::read::GzDecoder::new(&answer.gzip[..]),
-            &mut back,
-        )
-        .unwrap();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&answer.gzip[..]), &mut back).unwrap();
         assert_eq!(back, plain, "the gzip is the answer");
         assert!(answer.brotli.len() < plain.len() / 5);
     }
 
     #[test]
     fn hits_add_up_by_coin_and_minute() {
-        let hit = |time: i64, long: bool, qty: f64| Hit {
-            venue: "binance-perp",
-            symbol: "BTCUSDT".into(),
-            time,
-            price: 100.0,
-            qty,
-            long,
-        };
-        let rows = vec![
-            ("BTCUSDT".to_string(), hit(60_001, true, 1.0)),
-            ("BTCUSDC".to_string(), hit(119_999, false, 2.0)),
-            ("BTCUSDT".to_string(), hit(120_000, true, 3.0)),
-        ];
+        let hit = |time: i64, long: bool, qty: f64| Hit { venue: "binance-perp", symbol: "BTCUSDT".into(), time, price: 100.0, qty, long };
+        let rows = vec![("BTCUSDT".to_string(), hit(60_001, true, 1.0)), ("BTCUSDC".to_string(), hit(119_999, false, 2.0)), ("BTCUSDT".to_string(), hit(120_000, true, 3.0))];
         let mut sums = minutes(&rows, 120_000);
         let late = minutes(&rows, 119_999 + LATE_MS);
-        assert!(
-            late.iter().all(|(_, m)| m.long_qty != 1.0) && late.len() == 2,
-            "the hit at 60 001 arrived late: left out"
-        );
-        sums.sort_by_key(|s| s.0.1);
-        assert_eq!(
-            sums[0],
-            (
-                ("BTC".to_string(), 60_000),
-                Minute {
-                    long_qty: 1.0,
-                    short_qty: 2.0,
-                    long_usd: 100.0,
-                    short_usd: 200.0
-                }
-            )
-        );
+        assert!(late.iter().all(|(_, m)| m.long_qty != 1.0) && late.len() == 2, "the hit at 60 001 arrived late: left out");
+        sums.sort_by_key(|s| s.0 .1);
+        assert_eq!(sums[0], (("BTC".to_string(), 60_000), Minute { long_qty: 1.0, short_qty: 2.0, long_usd: 100.0, short_usd: 200.0 }));
         assert_eq!(sums[1].1.long_qty, 3.0);
     }
 
     #[test]
     fn coins_of_tickers() {
-        assert_eq!(
-            [
-                coin_of("BTCUSDT"),
-                coin_of("ETHUSDC"),
-                coin_of("SOLUSD"),
-                coin_of("USDT")
-            ],
-            ["BTC", "ETH", "SOL", "USDT"]
-        );
+        assert_eq!([coin_of("BTCUSDT"), coin_of("ETHUSDC"), coin_of("SOLUSD"), coin_of("USDT")], ["BTC", "ETH", "SOL", "USDT"]);
     }
 
     #[test]
     fn tickers_are_plain_symbols() {
         assert!(is_ticker("BTCUSDT") && is_ticker("1000PEPEUSDT"));
-        assert!(
-            !is_ticker("btcusdt")
-                && !is_ticker("BTC-USDT")
-                && !is_ticker("B")
-                && !is_ticker("DROP TABLE")
-        );
+        assert!(!is_ticker("btcusdt") && !is_ticker("BTC-USDT") && !is_ticker("B") && !is_ticker("DROP TABLE"));
     }
 
     /// The write, the trim and the totals against a real database — the SQL and
@@ -870,74 +625,34 @@ mod tests {
     #[ignore = "needs a Postgres at DATABASE_URL"]
     async fn hits_are_written_totalled_and_trimmed_to_a_day() {
         let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
-        let pool = deadpool_postgres::Config {
-            url: Some(url),
-            ..Default::default()
-        }
-        .create_pool(
-            Some(deadpool_postgres::Runtime::Tokio1),
-            tokio_postgres::NoTls,
-        )
-        .unwrap();
+        let pool = deadpool_postgres::Config { url: Some(url), ..Default::default() }.create_pool(Some(deadpool_postgres::Runtime::Tokio1), tokio_postgres::NoTls).unwrap();
         const T: &str = "ZZTESTUSDT";
         let client = pool.get().await.unwrap();
-        client
-            .execute("DELETE FROM liquidation WHERE ticker = $1", &[&T])
-            .await
-            .unwrap();
+        client.execute("DELETE FROM liquidation WHERE ticker = $1", &[&T]).await.unwrap();
 
         let now = now_ms();
-        let hit = |venue: &'static str, ago: i64, price: f64, qty: f64, long: bool| {
-            (
-                T.to_string(),
-                Hit {
-                    venue,
-                    symbol: T.into(),
-                    time: now - ago,
-                    price,
-                    qty,
-                    long,
-                },
-            )
-        };
+        let hit = |venue: &'static str, ago: i64, price: f64, qty: f64, long: bool| (T.to_string(), Hit { venue, symbol: T.into(), time: now - ago, price, qty, long });
         let mut batch = vec![
-            hit("binance-perp", 10 * 60_000, 100.0, 2.0, true), // $200 long, 10 minutes ago
-            hit("bybit-perp", 2 * 3_600_000, 50.0, 3.0, false), // $150 short, 2 hours ago
-            hit("bybit-perp", 11 * 3_600_000, 10.0, 1.0, true), // $10 long, 11 hours ago
+            hit("binance-perp", 10 * 60_000, 100.0, 2.0, true),     // $200 long, 10 minutes ago
+            hit("bybit-perp", 2 * 3_600_000, 50.0, 3.0, false),     // $150 short, 2 hours ago
+            hit("bybit-perp", 11 * 3_600_000, 10.0, 1.0, true),     // $10 long, 11 hours ago
             hit("binance-perp", 25 * 3_600_000, 1000.0, 1.0, true), // a day and an hour ago
         ];
         insert(&pool, &mut batch).await;
         assert!(batch.is_empty(), "the batch is taken");
 
         let before = totals(&client, T, now).await.unwrap();
-        assert_eq!(
-            before.iter().map(|w| w.window.as_str()).collect::<Vec<_>>(),
-            ["1h", "4h", "12h", "24h"]
-        );
-        assert_eq!(
-            (before[0].long_usd, before[0].short_usd, before[0].longs),
-            (200.0, 0.0, 1),
-            "1h: the recent long only"
-        );
-        assert_eq!(
-            (before[1].long_usd, before[1].short_usd, before[1].shorts),
-            (200.0, 150.0, 1),
-            "4h: both exchanges together"
-        );
+        assert_eq!(before.iter().map(|w| w.window.as_str()).collect::<Vec<_>>(), ["1h", "4h", "12h", "24h"]);
+        assert_eq!((before[0].long_usd, before[0].short_usd, before[0].longs), (200.0, 0.0, 1), "1h: the recent long only");
+        assert_eq!((before[1].long_usd, before[1].short_usd, before[1].shorts), (200.0, 150.0, 1), "4h: both exchanges together");
         assert_eq!(before[2].long_usd, 210.0, "12h");
         assert_eq!(before[3].long_usd, 210.0, "24h leaves out the day-old hit");
 
         trim_old(&pool).await.unwrap();
-        let left: i64 = client
-            .query_one("SELECT COUNT(*) FROM liquidation WHERE ticker = $1", &[&T])
-            .await
-            .unwrap()
-            .get(0);
-        client
-            .execute("DELETE FROM liquidation WHERE ticker = $1", &[&T])
-            .await
-            .unwrap();
+        let left: i64 = client.query_one("SELECT COUNT(*) FROM liquidation WHERE ticker = $1", &[&T]).await.unwrap().get(0);
+        client.execute("DELETE FROM liquidation WHERE ticker = $1", &[&T]).await.unwrap();
         assert_eq!(left, 3, "the trim removed only what is older than a day");
+
     }
 
     /// A whole session against a stand-in exchange: it subscribes, passes on a
@@ -951,12 +666,8 @@ mod tests {
             let (socket, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
             let subscribe = ws.next().await.unwrap().unwrap().into_text().unwrap();
-            ws.send(Message::text(r#"{"result":null,"id":1}"#))
-                .await
-                .unwrap();
-            ws.send(Message::text(FORCE_ORDER.replace("BTCUSDT", "DOGEUSDT")))
-                .await
-                .unwrap();
+            ws.send(Message::text(r#"{"result":null,"id":1}"#)).await.unwrap();
+            ws.send(Message::text(FORCE_ORDER.replace("BTCUSDT", "DOGEUSDT"))).await.unwrap();
             ws.send(Message::text(FORCE_ORDER)).await.unwrap();
             ws.close(None).await.unwrap();
             subscribe.to_string()
@@ -965,30 +676,17 @@ mod tests {
         let collector = Collector {
             tickers: vec!["BTCUSDT".into()],
             started: now_ms(),
-            states: Mutex::new(vec![VenueState {
-                venue: "binance-perp",
-                state: "connecting",
-                since: 0,
-                error: None,
-            }]),
+            states: Mutex::new(vec![VenueState { venue: "binance-perp", state: "connecting", since: 0, error: None }]),
             doh: None,
             http: None,
             live: broadcast::channel(8).0,
             answers: Default::default(),
         };
         let (tx, mut rx) = mpsc::channel(8);
-        let reconnect = session(LIQUIDATION_FEEDS[0], &url, &collector, &tx)
-            .await
-            .unwrap();
+        let reconnect = session(LIQUIDATION_FEEDS[0], &url, &collector, &tx).await.unwrap();
 
-        assert!(
-            reconnect,
-            "the exchange closed it, so it is worth reconnecting"
-        );
-        assert_eq!(
-            exchange.await.unwrap(),
-            r#"{"id":1,"method":"SUBSCRIBE","params":["btcusdt@forceOrder"]}"#
-        );
+        assert!(reconnect, "the exchange closed it, so it is worth reconnecting");
+        assert_eq!(exchange.await.unwrap(), r#"{"id":1,"method":"SUBSCRIBE","params":["btcusdt@forceOrder"]}"#);
         let (ticker, hit) = rx.try_recv().expect("the BTCUSDT hit came through");
         assert_eq!((ticker.as_str(), hit.price), ("BTCUSDT", 75363.5));
         assert!(rx.try_recv().is_err(), "DOGEUSDT is not followed");

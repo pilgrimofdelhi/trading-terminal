@@ -32,15 +32,8 @@ pub const MIN_BAR_SPACING: f64 = 0.5;
 const ZOOM_FLOOR: f64 = 80.0;
 
 /// Where `v` falls along the knots' `from` side, read off their `to` side.
-fn through(
-    knots: &[(f64, f64)],
-    v: f64,
-    from: impl Fn(&(f64, f64)) -> f64,
-    to: impl Fn(&(f64, f64)) -> f64,
-) -> f64 {
-    let (Some(first), Some(last)) = (knots.first(), knots.last()) else {
-        return v;
-    };
+fn through(knots: &[(f64, f64)], v: f64, from: impl Fn(&(f64, f64)) -> f64, to: impl Fn(&(f64, f64)) -> f64) -> f64 {
+    let (Some(first), Some(last)) = (knots.first(), knots.last()) else { return v };
     if v <= from(first) {
         return to(first) - (from(first) - v);
     }
@@ -50,24 +43,12 @@ fn through(
     let i = knots.partition_point(|k| from(k) <= v).max(1);
     let (a, b) = (&knots[i - 1], &knots[i]);
     let span = from(b) - from(a);
-    to(a)
-        + if span > 0.0 {
-            (v - from(a)) / span * (to(b) - to(a))
-        } else {
-            0.0
-        }
+    to(a) + if span > 0.0 { (v - from(a)) / span * (to(b) - to(a)) } else { 0.0 }
 }
 
 impl TimeScale {
     pub fn new() -> Self {
-        Self {
-            bar_spacing: 6.0,
-            right_offset: 2.0,
-            width: 0.0,
-            bars: 0,
-            min_spacing: MIN_BAR_SPACING,
-            warp: Vec::new(),
-        }
+        Self { bar_spacing: 6.0, right_offset: 2.0, width: 0.0, bars: 0, min_spacing: MIN_BAR_SPACING, warp: Vec::new() }
     }
 
     /// The widest a column may get: two across the plot.
@@ -124,8 +105,7 @@ impl TimeScale {
     }
 
     pub fn nearest_bar(&self, x: f64) -> Option<usize> {
-        (self.bars > 0)
-            .then(|| self.logical(x).round().within(0.0, (self.bars - 1) as f64) as usize)
+        (self.bars > 0).then(|| self.logical(x).round().within(0.0, (self.bars - 1) as f64) as usize)
     }
 
     /// Keep what is under `x` under `x` while the spacing changes.
@@ -166,8 +146,7 @@ impl TimeScale {
             return;
         }
         let (a, b) = (self.column(from.min(to)), self.column(from.max(to)));
-        self.bar_spacing = (self.width / (b - a + 1.0 + 2.0 * margin))
-            .within(self.min_spacing, self.max_spacing());
+        self.bar_spacing = (self.width / (b - a + 1.0 + 2.0 * margin)).within(self.min_spacing, self.max_spacing());
         let right = (a + b) / 2.0 + self.width / self.bar_spacing / 2.0 - 0.5;
         self.right_offset = right - self.column(self.bars as f64 - 1.0);
         self.clamp();
@@ -180,8 +159,7 @@ impl TimeScale {
         }
         let n = self.bars as f64;
         let columns = self.edge_column(n) - self.edge_column(n - count.max(1.0));
-        self.bar_spacing =
-            (self.width / (columns.max(1.0) + margin)).within(self.min_spacing, self.max_spacing());
+        self.bar_spacing = (self.width / (columns.max(1.0) + margin)).within(self.min_spacing, self.max_spacing());
         self.right_offset = margin;
         self.clamp();
     }
@@ -230,14 +208,7 @@ pub struct PriceScale {
 
 impl PriceScale {
     pub fn new(mode: ScaleMode, top: f64, height: f64, margins: (f64, f64)) -> Self {
-        Self {
-            mode,
-            top,
-            height,
-            margins,
-            range: (0.0, 1.0),
-            invert: false,
-        }
+        Self { mode, top, height, margins, range: (0.0, 1.0), invert: false }
     }
 
     pub fn transform(&self, price: f64) -> f64 {
@@ -270,10 +241,7 @@ impl PriceScale {
 
     fn inner(&self) -> (f64, f64) {
         let (mt, mb) = self.margins;
-        (
-            self.top + mt * self.height,
-            (self.height * (1.0 - mt - mb)).max(1.0),
-        )
+        (self.top + mt * self.height, (self.height * (1.0 - mt - mb)).max(1.0))
     }
 
     pub fn y(&self, price: f64) -> f64 {
@@ -317,14 +285,7 @@ mod tests {
     use super::*;
 
     fn scale() -> TimeScale {
-        TimeScale {
-            bar_spacing: 10.0,
-            right_offset: 2.0,
-            width: 1000.0,
-            bars: 500,
-            min_spacing: MIN_BAR_SPACING,
-            warp: Vec::new(),
-        }
+        TimeScale { bar_spacing: 10.0, right_offset: 2.0, width: 1000.0, bars: 500, min_spacing: MIN_BAR_SPACING, warp: Vec::new() }
     }
 
     #[test]
@@ -333,10 +294,7 @@ mod tests {
         for l in [-3.5, 0.0, 250.25, 499.0, 510.0] {
             assert!((t.logical(t.x(l)) - l).abs() < 1e-9);
         }
-        assert!(
-            (t.x(499.0) - (1000.0 - 25.0)).abs() < 1e-9,
-            "the last bar sits 2.5 bars from the edge"
-        );
+        assert!((t.x(499.0) - (1000.0 - 25.0)).abs() < 1e-9, "the last bar sits 2.5 bars from the edge");
         assert_eq!(t.nearest_bar(t.x(123.2)), Some(123));
     }
 
@@ -357,30 +315,21 @@ mod tests {
         t.zoom_at(x, 1e9);
         t.clamp();
         assert_eq!(t.bar_spacing, 500.0, "two bars across a 1000px plot");
-        assert!(
-            (t.x(499.0) - x).abs() < 1e-9,
-            "clamping did not push it away"
-        );
+        assert!((t.x(499.0) - x).abs() < 1e-9, "clamping did not push it away");
     }
 
     #[test]
     fn panning_is_clamped_so_bars_stay_visible() {
         let mut t = scale();
         t.pan(1e9);
-        assert!(
-            t.visible().0 <= (t.bars - 3) as f64,
-            "bars remain on the left"
-        );
+        assert!(t.visible().0 <= (t.bars - 3) as f64, "bars remain on the left");
         t.pan(-1e12);
         assert!(t.visible().1 >= 2.0, "bars remain on the right");
     }
 
     /// Ten bars squeezed into two columns, the rest a column each.
     fn warped() -> TimeScale {
-        TimeScale {
-            warp: vec![(100.0, 100.0), (110.0, 102.0)],
-            ..scale()
-        }
+        TimeScale { warp: vec![(100.0, 100.0), (110.0, 102.0)], ..scale() }
     }
 
     #[test]
@@ -389,40 +338,18 @@ mod tests {
         for l in [-3.5, 0.0, 99.7, 104.2, 109.9, 250.25, 499.0, 510.0] {
             assert!((t.logical(t.x(l)) - l).abs() < 1e-9, "{l}");
         }
-        assert!(
-            (t.edge_x(110.0) - t.edge_x(100.0) - 20.0).abs() < 1e-9,
-            "ten bars in two columns of 10px"
-        );
-        assert!(
-            (t.edge_x(120.0) - t.edge_x(110.0) - 100.0).abs() < 1e-9,
-            "past the warp, a column a bar"
-        );
-        assert!(
-            (t.x(499.0) - (1000.0 - 25.0)).abs() < 1e-9,
-            "the right edge is held in columns as before"
-        );
-        assert!(
-            (t.edge_x(300.0) - (t.x(300.0) - 5.0)).abs() < 1e-9,
-            "an edge is half a column left of its bar's centre"
-        );
-        assert_eq!(
-            t.nearest_bar(t.edge_x(105.0) + 0.1),
-            Some(105),
-            "just right of an edge is the bar it starts"
-        );
+        assert!((t.edge_x(110.0) - t.edge_x(100.0) - 20.0).abs() < 1e-9, "ten bars in two columns of 10px");
+        assert!((t.edge_x(120.0) - t.edge_x(110.0) - 100.0).abs() < 1e-9, "past the warp, a column a bar");
+        assert!((t.x(499.0) - (1000.0 - 25.0)).abs() < 1e-9, "the right edge is held in columns as before");
+        assert!((t.edge_x(300.0) - (t.x(300.0) - 5.0)).abs() < 1e-9, "an edge is half a column left of its bar's centre");
+        assert_eq!(t.nearest_bar(t.edge_x(105.0) + 0.1), Some(105), "just right of an edge is the bar it starts");
     }
 
     #[test]
     fn showing_the_last_bars_counts_their_columns() {
-        let mut t = TimeScale {
-            warp: vec![(400.0, 400.0), (500.0, 410.0)],
-            ..scale()
-        };
+        let mut t = TimeScale { warp: vec![(400.0, 400.0), (500.0, 410.0)], ..scale() };
         t.show_last(100.0, 10.0);
-        assert!(
-            (t.bar_spacing - 50.0).abs() < 1e-9,
-            "a hundred bars in ten columns, plus ten of room"
-        );
+        assert!((t.bar_spacing - 50.0).abs() < 1e-9, "a hundred bars in ten columns, plus ten of room");
     }
 
     #[test]
@@ -443,10 +370,7 @@ mod tests {
 
         let mut l = PriceScale::new(ScaleMode::Log, 0.0, 100.0, (0.0, 0.0));
         l.fit(10.0, 1000.0);
-        assert!(
-            (l.y(100.0) - 50.0).abs() < 1e-9,
-            "100 is halfway between 10 and 1000 on a log axis"
-        );
+        assert!((l.y(100.0) - 50.0).abs() < 1e-9, "100 is halfway between 10 and 1000 on a log axis");
         assert!((l.price(50.0) - 100.0).abs() < 1e-9);
 
         let mut flat = PriceScale::new(ScaleMode::Normal, 0.0, 100.0, (0.0, 0.0));

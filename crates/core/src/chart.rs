@@ -1,12 +1,10 @@
 //! What the chart draws besides the reader's own studies: the EMA 12/25 ribbon
 //! and its crosses, EMA 200, the prior-session market profile, and TPO sessions.
 
-use crate::indicators::profile::{
-    ProfileBasis, ProfileOptions, profile_by_session, session_start_back,
-};
-use crate::indicators::{Series, cross_over, cross_under, ema};
-use crate::time::{DAY, WEEK};
+use crate::indicators::profile::{profile_by_session, session_start_back, ProfileBasis, ProfileOptions};
+use crate::indicators::{cross_over, cross_under, ema, Series};
 use crate::{Candle, ChartTimeframe, Interval};
+use crate::time::{DAY, WEEK};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cross {
@@ -28,32 +26,18 @@ pub fn engine_series(candles: &[Candle]) -> EngineSeries {
 }
 
 /// The same with the reader's lengths: the ribbon's fast and slow, and the long average.
-pub fn engine_series_with(
-    candles: &[Candle],
-    (fast, slow, long): (usize, usize, usize),
-) -> EngineSeries {
+pub fn engine_series_with(candles: &[Candle], (fast, slow, long): (usize, usize, usize)) -> EngineSeries {
     let close: Series = candles.iter().map(|c| Some(c.close)).collect();
     let (ema12, ema25) = (ema(&close, fast), ema(&close, slow));
     let (up, down) = (cross_over(&ema12, &ema25), cross_under(&ema12, &ema25));
     let crosses = (0..candles.len())
         .filter_map(|i| match (up[i], down[i]) {
-            (Some(true), _) => Some(Cross {
-                index: i,
-                bull: true,
-            }),
-            (_, Some(true)) => Some(Cross {
-                index: i,
-                bull: false,
-            }),
+            (Some(true), _) => Some(Cross { index: i, bull: true }),
+            (_, Some(true)) => Some(Cross { index: i, bull: false }),
             _ => None,
         })
         .collect();
-    EngineSeries {
-        ema200: ema(&close, long),
-        ema12,
-        ema25,
-        crosses,
-    }
+    EngineSeries { ema200: ema(&close, long), ema12, ema25, crosses }
 }
 
 /// Which session a timeframe's profile describes (a 1d, 1w or 1M one), and which candles build it.
@@ -93,37 +77,15 @@ pub struct ProfileOverlay {
 
 /// Prior-session levels, index-aligned with `candles`. The level on bar i comes
 /// from the session BEFORE the one bar i sits in, so it can never move.
-pub fn profile_overlay(
-    candles: &[Candle],
-    source: &[Candle],
-    spec: ProfileSpec,
-    basis: ProfileBasis,
-) -> ProfileOverlay {
+pub fn profile_overlay(candles: &[Candle], source: &[Candle], spec: ProfileSpec, basis: ProfileBasis) -> ProfileOverlay {
     let n = candles.len();
-    let mut out = ProfileOverlay {
-        vah: vec![None; n],
-        val: vec![None; n],
-        poc: vec![None; n],
-        covered: 0,
-    };
+    let mut out = ProfileOverlay { vah: vec![None; n], val: vec![None; n], poc: vec![None; n], covered: 0 };
     if source.is_empty() {
         return out;
     }
-    let profiles = profile_by_session(
-        source,
-        spec.session,
-        &ProfileOptions {
-            basis,
-            ..Default::default()
-        },
-        PROFILE_MIN_BARS,
-    );
+    let profiles = profile_by_session(source, spec.session, &ProfileOptions { basis, ..Default::default() }, PROFILE_MIN_BARS);
     for (i, c) in candles.iter().enumerate() {
-        if let Some((_, p)) = profiles
-            .binary_search_by_key(&session_start_back(c.open_time, spec.session, 1), |e| e.0)
-            .ok()
-            .map(|at| &profiles[at])
-        {
+        if let Some((_, p)) = profiles.binary_search_by_key(&session_start_back(c.open_time, spec.session, 1), |e| e.0).ok().map(|at| &profiles[at]) {
             out.vah[i] = Some(p.vah);
             out.val[i] = Some(p.val);
             out.poc[i] = Some(p.poc);
@@ -139,9 +101,7 @@ mod tests {
 
     #[test]
     fn crosses_are_found_by_index() {
-        let closes: Vec<f64> = (0..120)
-            .map(|i| 100.0 + ((i as f64) / 9.0).sin() * 10.0)
-            .collect();
+        let closes: Vec<f64> = (0..120).map(|i| 100.0 + ((i as f64) / 9.0).sin() * 10.0).collect();
         let candles = crate::fixtures::candles_from_closes(&closes, 1.0);
         let s = engine_series(&candles);
         assert!(!s.crosses.is_empty());

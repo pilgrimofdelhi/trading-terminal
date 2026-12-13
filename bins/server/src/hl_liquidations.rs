@@ -9,18 +9,18 @@
 //! minute is let go. Small liquidations are missed; the large ones that move a
 //! market are not.
 
+use tradoor_limits::Limited;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tradoor_limits::Limited;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{sleep, sleep_until, Instant};
 use tokio_tungstenite::tungstenite::Message;
-use tradoor_venues::hyperliquid::{self, LIQUIDATION_VENUE, TakerOrder};
+use tradoor_venues::hyperliquid::{self, TakerOrder, LIQUIDATION_VENUE};
 
-use crate::liquidations::{Collector, Hit, coin_of};
+use crate::liquidations::{coin_of, Collector, Hit};
 
 const SOCKET: &str = "wss://api.hyperliquid.xyz/ws";
 /// The smallest order asked about, in dollars.
@@ -56,19 +56,14 @@ pub async fn follow(collector: Arc<Collector>, tx: Tx) {
         if started.elapsed() > STALE {
             attempt = 0;
         }
-        sleep(Duration::from_secs(
-            RETRY_SECS[attempt.min(RETRY_SECS.len() - 1)],
-        ))
-        .await;
+        sleep(Duration::from_secs(RETRY_SECS[attempt.min(RETRY_SECS.len() - 1)])).await;
         attempt += 1;
     }
 }
 
 /// Passes a hit on as the other exchanges' are, to the ticker it belongs to.
 async fn pass(collector: &Collector, tx: &Tx, hit: Hit) {
-    let Some(ticker) = collector.tickers.iter().find(|t| coin_of(t) == hit.symbol) else {
-        return;
-    };
+    let Some(ticker) = collector.tickers.iter().find(|t| coin_of(t) == hit.symbol) else { return };
     let _ = collector.live.send((ticker.clone(), hit.clone()));
     let _ = tx.send((ticker.clone(), hit)).await;
 }
@@ -77,18 +72,11 @@ async fn session(collector: &Arc<Collector>, tx: &Tx) -> anyhow::Result<()> {
     // Hyperliquid resets the socket on a coin it does not list (XAU), so
     // only those it lists are asked for, looked up on every connection.
     let listed = listed(collector).await?;
-    let mut coins: Vec<&str> = collector
-        .tickers
-        .iter()
-        .map(|t| coin_of(t))
-        .filter(|c| listed.iter().any(|l| l == c))
-        .collect();
+    let mut coins: Vec<&str> = collector.tickers.iter().map(|t| coin_of(t)).filter(|c| listed.iter().any(|l| l == c)).collect();
     coins.sort_unstable();
     coins.dedup();
     let connect = collector.connect_ws(SOCKET);
-    let mut ws = tokio::time::timeout(Duration::from_secs(15), connect)
-        .await
-        .map_err(|_| anyhow::anyhow!("connecting timed out"))??;
+    let mut ws = tokio::time::timeout(Duration::from_secs(15), connect).await.map_err(|_| anyhow::anyhow!("connecting timed out"))??;
     for frame in hyperliquid::liquidation_subscribe(&coins) {
         ws.send(Message::text(frame)).await?;
     }
@@ -174,45 +162,16 @@ async fn session(collector: &Arc<Collector>, tx: &Tx) -> anyhow::Result<()> {
 
 /// The taker's fills at that moment, and the liquidation among them, if any.
 async fn ask(collector: &Collector, order: &TakerOrder) -> anyhow::Result<Vec<Hit>> {
-    let http = collector
-        .http()
-        .ok_or_else(|| anyhow::anyhow!("no http client"))?;
-    let body = http
-        .post(hyperliquid::INFO)
-        .header("content-type", "application/json")
-        .body(hyperliquid::fills_at(&order.taker, order.time))
-        .send_limited()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
+    let http = collector.http().ok_or_else(|| anyhow::anyhow!("no http client"))?;
+    let body = http.post(hyperliquid::INFO).header("content-type", "application/json").body(hyperliquid::fills_at(&order.taker, order.time)).send_limited().await?.error_for_status()?.text().await?;
     let fills: Value = serde_json::from_str(&body)?;
-    Ok(hyperliquid::liquidation_hits(&fills, true)
-        .into_iter()
-        .filter(|h| h.symbol == order.coin)
-        .collect())
+    Ok(hyperliquid::liquidation_hits(&fills, true).into_iter().filter(|h| h.symbol == order.coin).collect())
 }
 
 /// The coins Hyperliquid lists, by its own names.
 async fn listed(collector: &Collector) -> anyhow::Result<Vec<String>> {
-    let http = collector
-        .http()
-        .ok_or_else(|| anyhow::anyhow!("no http client"))?;
-    let body = http
-        .post(hyperliquid::INFO)
-        .header("content-type", "application/json")
-        .body(r#"{"type":"meta"}"#)
-        .send_limited()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
+    let http = collector.http().ok_or_else(|| anyhow::anyhow!("no http client"))?;
+    let body = http.post(hyperliquid::INFO).header("content-type", "application/json").body(r#"{"type":"meta"}"#).send_limited().await?.error_for_status()?.text().await?;
     let meta: Value = serde_json::from_str(&body)?;
-    Ok(meta["universe"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|c| c["isDelisted"] != true)
-        .filter_map(|c| Some(c["name"].as_str()?.to_string()))
-        .collect())
+    Ok(meta["universe"].as_array().into_iter().flatten().filter(|c| c["isDelisted"] != true).filter_map(|c| Some(c["name"].as_str()?.to_string())).collect())
 }

@@ -75,9 +75,6 @@ mod tests {
     fn insertion_keeps_equal_items_in_order() {
         let mut v = scrambled(500);
         insertion_sort_by(&mut v, |a, b| a.0 < b.0);
-        assert!(
-            v.windows(2)
-                .all(|w| w[0].0 < w[1].0 || (w[0].0 == w[1].0 && w[0].1 < w[1].1))
-        );
+        assert!(v.windows(2).all(|w| w[0].0 < w[1].0 || (w[0].0 == w[1].0 && w[0].1 < w[1].1)));
     }
 }

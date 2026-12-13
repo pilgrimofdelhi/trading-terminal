@@ -8,7 +8,7 @@
 mod data;
 mod db;
 
-pub use data::{BASES, DataDir};
+pub use data::{DataDir, BASES};
 pub use db::{Db, TrackedMarket};
 
 #[derive(Debug, thiserror::Error)]
@@ -35,7 +35,5 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }

@@ -9,7 +9,7 @@
 //! only way they agree with each other.
 
 use crate::candle::Candle;
-use crate::time::{DAY, FIRST_MONDAY_OFFSET, HOUR, MINUTE, SECOND, WEEK, civil, utc};
+use crate::time::{civil, utc, DAY, FIRST_MONDAY_OFFSET, HOUR, MINUTE, SECOND, WEEK};
 
 /// An interval an exchange publishes klines at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -34,18 +34,8 @@ pub enum Interval {
 impl Interval {
     /// A stored partition names its interval by its place here: new ones go last.
     pub const ALL: [Interval; 13] = [
-        Self::M1,
-        Self::M5,
-        Self::M15,
-        Self::M30,
-        Self::H1,
-        Self::H2,
-        Self::H4,
-        Self::H6,
-        Self::H12,
-        Self::D1,
-        Self::W1,
-        Self::Mo1,
+        Self::M1, Self::M5, Self::M15, Self::M30, Self::H1, Self::H2,
+        Self::H4, Self::H6, Self::H12, Self::D1, Self::W1, Self::Mo1,
         Self::S1,
     ];
 
@@ -189,28 +179,12 @@ impl ChartTimeframe {
 
     /// The built-in ones, shortest first.
     pub const ALL: [ChartTimeframe; 22] = [
-        Self::S1,
-        Self::S5,
-        Self::S15,
-        Self::S30,
-        Self::M1,
-        Self::M5,
-        Self::M15,
-        Self::M30,
-        Self::H1,
-        Self::H2,
-        Self::H4,
-        Self::H6,
-        Self::H12,
-        Self::D1,
-        Self::D2,
-        Self::D3,
-        Self::W1,
-        Self::W2,
-        Self::Mo1,
-        Self::Mo3,
-        Self::Mo6,
-        Self::Mo12,
+        Self::S1, Self::S5, Self::S15, Self::S30,
+        Self::M1, Self::M5, Self::M15, Self::M30,
+        Self::H1, Self::H2, Self::H4, Self::H6, Self::H12,
+        Self::D1, Self::D2, Self::D3,
+        Self::W1, Self::W2,
+        Self::Mo1, Self::Mo3, Self::Mo6, Self::Mo12,
     ];
 
     /// A count, 1 to 999,999, and a unit: `s`, `m`, `h`, `d`, `w` or `M`. A
@@ -221,11 +195,7 @@ impl ChartTimeframe {
     /// year 0. `web/src/lib/timeframes.ts` checks the same rules.
     pub fn parse(s: &str) -> Option<Self> {
         let (&unit, digits) = s.as_bytes().split_last()?;
-        if digits.is_empty()
-            || digits.len() > 6
-            || digits[0] == b'0'
-            || !digits.iter().all(u8::is_ascii_digit)
-        {
+        if digits.is_empty() || digits.len() > 6 || digits[0] == b'0' || !digits.iter().all(u8::is_ascii_digit) {
             return None;
         }
         let n = digits.iter().fold(0, |n, d| n * 10 + u32::from(d - b'0'));
@@ -240,14 +210,8 @@ impl ChartTimeframe {
             _ => return None,
         };
         let len = i64::from(n) * unit_ms;
-        let interval = family
-            .iter()
-            .copied()
-            .find(|i| i.ms().is_none_or(|ms| len % ms == 0))?;
-        Some(tf(
-            interval,
-            interval.ms().map_or(n, |ms| (len / ms) as u32),
-        ))
+        let interval = family.iter().copied().find(|i| i.ms().is_none_or(|ms| len % ms == 0))?;
+        Some(tf(interval, interval.ms().map_or(n, |ms| (len / ms) as u32)))
     }
 
     /// The spelling `parse` reads: `15s`, `7m`, `3h`, `1d`, `2w`, `3M`.
@@ -277,10 +241,7 @@ impl ChartTimeframe {
     }
 
     pub fn source(self) -> Source {
-        Source {
-            interval: self.interval,
-            group: self.group,
-        }
+        Source { interval: self.interval, group: self.group }
     }
 
     /// About how long a bar lasts, a month as thirty days.
@@ -292,11 +253,7 @@ impl ChartTimeframe {
     /// for a folded one — the exchange publishes nothing shaped like it — the
     /// days its history is kept at, combined into the bar as they stream.
     pub fn live_interval(self) -> Interval {
-        if self.group == 1 {
-            self.interval
-        } else {
-            self.history_base()
-        }
+        if self.group == 1 { self.interval } else { self.history_base() }
     }
 
     /// The resolution stored history is kept at for this timeframe. Everything
@@ -306,9 +263,7 @@ impl ChartTimeframe {
         match self.interval {
             Interval::S1 => Interval::S1,
             Interval::M1 | Interval::M5 | Interval::M15 | Interval::M30 => Interval::M1,
-            Interval::H1 | Interval::H2 | Interval::H4 | Interval::H6 | Interval::H12 => {
-                Interval::H1
-            }
+            Interval::H1 | Interval::H2 | Interval::H4 | Interval::H6 | Interval::H12 => Interval::H1,
             _ => Interval::D1,
         }
     }
@@ -331,11 +286,7 @@ impl ChartTimeframe {
             }
             fixed => {
                 let ms = fixed.ms().expect("fixed interval") * group;
-                let from = if ms < DAY {
-                    ts.div_euclid(DAY) * DAY
-                } else {
-                    0
-                };
+                let from = if ms < DAY { ts.div_euclid(DAY) * DAY } else { 0 };
                 from + (ts - from).div_euclid(ms) * ms
             }
         }
@@ -352,11 +303,7 @@ impl ChartTimeframe {
             Interval::W1 => open_time + group * WEEK,
             fixed => {
                 let ms = fixed.ms().expect("fixed interval") * group;
-                if ms < DAY {
-                    (open_time + ms).min(open_time.div_euclid(DAY) * DAY + DAY)
-                } else {
-                    open_time + ms
-                }
+                if ms < DAY { (open_time + ms).min(open_time.div_euclid(DAY) * DAY + DAY) } else { open_time + ms }
             }
         }
     }
@@ -422,30 +369,9 @@ mod tests {
     #[test]
     fn a_folded_bars_buyers_are_known_only_if_every_bar_in_it_says() {
         let day = 86_400_000;
-        let bar = |d: i64, taker_buy| Candle {
-            open_time: d * day,
-            open: 1.0,
-            high: 1.0,
-            low: 1.0,
-            close: 1.0,
-            volume: 10.0,
-            quote_volume: None,
-            taker_buy,
-        };
-        let folded = fold(
-            &[
-                bar(0, Some(3.0)),
-                bar(1, Some(4.0)),
-                bar(2, Some(5.0)),
-                bar(3, None),
-            ],
-            ChartTimeframe::D2,
-            10 * day,
-        );
-        assert_eq!(
-            folded.iter().map(|c| c.taker_buy).collect::<Vec<_>>(),
-            [Some(7.0), None]
-        );
+        let bar = |d: i64, taker_buy| Candle { open_time: d * day, open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 10.0, quote_volume: None, taker_buy };
+        let folded = fold(&[bar(0, Some(3.0)), bar(1, Some(4.0)), bar(2, Some(5.0)), bar(3, None)], ChartTimeframe::D2, 10 * day);
+        assert_eq!(folded.iter().map(|c| c.taker_buy).collect::<Vec<_>>(), [Some(7.0), None]);
     }
     use crate::time::{iso_minute, parse_iso, weekday};
 
@@ -458,30 +384,15 @@ mod tests {
             .enumerate()
             .map(|(i, d)| {
                 let i = i as f64;
-                Candle {
-                    open_time: t(d),
-                    open: i,
-                    high: i + 1.0,
-                    low: i - 1.0,
-                    close: i,
-                    volume: 1.0,
-                    quote_volume: None,
-                    taker_buy: None,
-                }
+                Candle { open_time: t(d), open: i, high: i + 1.0, low: i - 1.0, close: i, volume: 1.0, quote_volume: None, taker_buy: None }
             })
             .collect()
     }
 
     #[test]
     fn hours_anchor_to_the_epoch() {
-        assert_eq!(
-            iso_minute(ChartTimeframe::H2.align(t("2026-09-12T13:59:00Z"))),
-            "2026-09-12 12:00"
-        );
-        assert_eq!(
-            iso_minute(ChartTimeframe::H2.align(t("2026-09-12T14:00:00Z"))),
-            "2026-09-12 14:00"
-        );
+        assert_eq!(iso_minute(ChartTimeframe::H2.align(t("2026-09-12T13:59:00Z"))), "2026-09-12 12:00");
+        assert_eq!(iso_minute(ChartTimeframe::H2.align(t("2026-09-12T14:00:00Z"))), "2026-09-12 14:00");
     }
 
     #[test]
@@ -502,10 +413,7 @@ mod tests {
     fn month_multiples_land_on_quarters_halves_and_years() {
         assert_eq!(ChartTimeframe::Mo3.align(t("2026-05-17")), t("2026-04-01"));
         assert_eq!(ChartTimeframe::Mo6.align(t("2026-05-17")), t("2026-01-01"));
-        assert_eq!(
-            ChartTimeframe::Mo12.align(t("2026-12-31T23:59:59Z")),
-            t("2026-01-01")
-        );
+        assert_eq!(ChartTimeframe::Mo12.align(t("2026-12-31T23:59:59Z")), t("2026-01-01"));
     }
 
     #[test]
@@ -517,63 +425,33 @@ mod tests {
 
     #[test]
     fn folds_pairs_taking_first_open_last_close_and_extremes() {
-        let out = fold(
-            &daily(&["2026-09-10", "2026-09-11", "2026-09-12", "2026-09-13"]),
-            ChartTimeframe::D2,
-            t("2026-09-15"),
-        );
+        let out = fold(&daily(&["2026-09-10", "2026-09-11", "2026-09-12", "2026-09-13"]), ChartTimeframe::D2, t("2026-09-15"));
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].open_time, t("2026-09-10"));
-        assert_eq!(
-            (
-                out[0].open,
-                out[0].close,
-                out[0].high,
-                out[0].low,
-                out[0].volume
-            ),
-            (0.0, 1.0, 2.0, -1.0, 2.0)
-        );
+        assert_eq!((out[0].open, out[0].close, out[0].high, out[0].low, out[0].volume), (0.0, 1.0, 2.0, -1.0, 2.0));
     }
 
     #[test]
     fn the_forming_bucket_is_dropped() {
-        let out = fold(
-            &daily(&["2026-09-10", "2026-09-11", "2026-09-12"]),
-            ChartTimeframe::D2,
-            t("2026-09-13T10:00Z"),
-        );
+        let out = fold(&daily(&["2026-09-10", "2026-09-11", "2026-09-12"]), ChartTimeframe::D2, t("2026-09-13T10:00Z"));
         assert_eq!(out.len(), 1);
-        let out = fold(
-            &daily(&["2026-09-10", "2026-09-11", "2026-09-12"]),
-            ChartTimeframe::D1,
-            t("2026-09-12T10:00Z"),
-        );
+        let out = fold(&daily(&["2026-09-10", "2026-09-11", "2026-09-12"]), ChartTimeframe::D1, t("2026-09-12T10:00Z"));
         assert_eq!(out.len(), 2);
     }
 
     #[test]
     fn a_bucket_missing_bars_is_kept_once_closed() {
-        let out = fold(
-            &daily(&["2026-09-10", "2026-09-13"]),
-            ChartTimeframe::D2,
-            t("2026-09-20"),
-        );
+        let out = fold(&daily(&["2026-09-10", "2026-09-13"]), ChartTimeframe::D2, t("2026-09-20"));
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].volume, 1.0);
     }
 
     #[test]
     fn weekly_folded_from_days_matches_monday_boundaries() {
-        let days: Vec<String> = (0..14)
-            .map(|i| crate::time::iso_date(t("2026-08-31") + i * DAY))
-            .collect();
+        let days: Vec<String> = (0..14).map(|i| crate::time::iso_date(t("2026-08-31") + i * DAY)).collect();
         let refs: Vec<&str> = days.iter().map(String::as_str).collect();
         let out = fold(&daily(&refs), ChartTimeframe::W1, t("2026-09-20"));
-        assert_eq!(
-            out.iter().map(|c| c.open_time).collect::<Vec<_>>(),
-            vec![t("2026-08-31"), t("2026-09-07")]
-        );
+        assert_eq!(out.iter().map(|c| c.open_time).collect::<Vec<_>>(), vec![t("2026-08-31"), t("2026-09-07")]);
     }
 
     #[test]
@@ -583,11 +461,7 @@ mod tests {
         assert_eq!(ChartTimeframe::Mo12.source().group, 12);
         assert_eq!(ChartTimeframe::D3.live_interval(), Interval::D1);
         assert_eq!(ChartTimeframe::W1.live_interval(), Interval::W1);
-        assert_eq!(
-            ChartTimeframe::W2.live_interval(),
-            Interval::D1,
-            "built from the days its history is kept at, not from weeks"
-        );
+        assert_eq!(ChartTimeframe::W2.live_interval(), Interval::D1, "built from the days its history is kept at, not from weeks");
         assert_eq!(ChartTimeframe::Mo3.live_interval(), Interval::D1);
     }
 
@@ -596,16 +470,12 @@ mod tests {
         for tf in ChartTimeframe::ALL {
             assert_eq!(ChartTimeframe::parse(&tf.name()), Some(tf), "{}", tf.name());
         }
-        assert!(
-            ChartTimeframe::ALL.windows(2).all(|w| w[0] < w[1]),
-            "shortest first"
-        );
+        assert!(ChartTimeframe::ALL.windows(2).all(|w| w[0] < w[1]), "shortest first");
     }
 
     #[test]
     fn a_readers_own_is_folded_from_the_longest_interval_that_divides_it() {
-        let src =
-            |s: &str| ChartTimeframe::parse(s).map(|tf| (tf.source().interval, tf.source().group));
+        let src = |s: &str| ChartTimeframe::parse(s).map(|tf| (tf.source().interval, tf.source().group));
         assert_eq!(src("7m"), Some((Interval::M1, 7)));
         assert_eq!(src("10m"), Some((Interval::M5, 2)));
         assert_eq!(src("45m"), Some((Interval::M15, 3)));
@@ -615,39 +485,23 @@ mod tests {
         assert_eq!(src("5d"), Some((Interval::D1, 5)));
         assert_eq!(src("3w"), Some((Interval::W1, 3)));
         assert_eq!(src("2M"), Some((Interval::Mo1, 2)));
-        assert_eq!(
-            ChartTimeframe::parse("2h"),
-            Some(ChartTimeframe::H2),
-            "the built-in, not one of hours"
-        );
+        assert_eq!(ChartTimeframe::parse("2h"), Some(ChartTimeframe::H2), "the built-in, not one of hours");
         assert_eq!(ChartTimeframe::parse("12M"), Some(ChartTimeframe::Mo12));
-        for s in [
-            "90m", "7m", "690m", "23h", "18M", "365d", "52w", "24M", "105m", "1000m", "36h",
-            "500d", "999999M",
-        ] {
-            assert_eq!(
-                ChartTimeframe::parse(s)
-                    .map(ChartTimeframe::name)
-                    .as_deref(),
-                Some(s)
-            );
+        for s in ["90m", "7m", "690m", "23h", "18M", "365d", "52w", "24M", "105m", "1000m", "36h", "500d", "999999M"] {
+            assert_eq!(ChartTimeframe::parse(s).map(ChartTimeframe::name).as_deref(), Some(s));
         }
     }
 
     #[test]
     fn lengths_spelt_another_way_or_out_of_reach_are_refused() {
-        for s in [
-            "", "m", "M", "0m", "07m", "60m", "120m", "1440m", "24h", "48h", "1000000M", "7x",
-            "7 m", "-7m", "1.5h", "7é",
-        ] {
+        for s in ["", "m", "M", "0m", "07m", "60m", "120m", "1440m", "24h", "48h", "1000000M", "7x", "7 m", "-7m", "1.5h", "7é"] {
             assert_eq!(ChartTimeframe::parse(s), None, "{s}");
         }
     }
 
     #[test]
     fn seconds_fold_from_one_second_bars_and_a_minute_is_spelt_in_minutes() {
-        let src =
-            |s: &str| ChartTimeframe::parse(s).map(|tf| (tf.source().interval, tf.source().group));
+        let src = |s: &str| ChartTimeframe::parse(s).map(|tf| (tf.source().interval, tf.source().group));
         assert_eq!(src("1s"), Some((Interval::S1, 1)));
         assert_eq!(src("2s"), Some((Interval::S1, 2)));
         assert_eq!(src("45s"), Some((Interval::S1, 45)));
@@ -656,24 +510,13 @@ mod tests {
             assert_eq!(ChartTimeframe::parse(s), None, "{s}");
         }
         for s in ["1s", "2s", "10s", "30s", "45s", "90s"] {
-            assert_eq!(
-                ChartTimeframe::parse(s)
-                    .map(ChartTimeframe::name)
-                    .as_deref(),
-                Some(s)
-            );
+            assert_eq!(ChartTimeframe::parse(s).map(ChartTimeframe::name).as_deref(), Some(s));
         }
         assert_eq!(ChartTimeframe::S30.history_base(), Interval::S1);
         assert_eq!(ChartTimeframe::S30.live_interval(), Interval::S1);
         assert!(ChartTimeframe::S30 < ChartTimeframe::M1);
-        assert_eq!(
-            ChartTimeframe::S5.align(t("2026-09-12T13:59:58Z") + 500),
-            t("2026-09-12T13:59:55Z")
-        );
-        assert_eq!(
-            ChartTimeframe::S5.end(t("2026-09-12T13:59:55Z")),
-            t("2026-09-12T14:00:00Z")
-        );
+        assert_eq!(ChartTimeframe::S5.align(t("2026-09-12T13:59:58Z") + 500), t("2026-09-12T13:59:55Z"));
+        assert_eq!(ChartTimeframe::S5.end(t("2026-09-12T13:59:55Z")), t("2026-09-12T14:00:00Z"));
     }
 
     #[test]
@@ -687,62 +530,33 @@ mod tests {
     fn a_bar_shorter_than_a_day_starts_over_at_midnight() {
         let m7 = ChartTimeframe::parse("7m").unwrap();
         // 1440 = 205 × 7 + 5: the day's last bar is five minutes long.
-        assert_eq!(
-            m7.align(t("2026-09-12T23:58:00Z")),
-            t("2026-09-12T23:55:00Z")
-        );
+        assert_eq!(m7.align(t("2026-09-12T23:58:00Z")), t("2026-09-12T23:55:00Z"));
         assert_eq!(m7.end(t("2026-09-12T23:55:00Z")), t("2026-09-13"));
         assert_eq!(m7.align(t("2026-09-13T00:06:59Z")), t("2026-09-13"));
-        assert_eq!(
-            m7.align(t("2026-09-13T00:07:00Z")),
-            t("2026-09-13T00:07:00Z")
-        );
+        assert_eq!(m7.align(t("2026-09-13T00:07:00Z")), t("2026-09-13T00:07:00Z"));
         let h5 = ChartTimeframe::parse("5h").unwrap();
         assert_eq!(h5.align(t("2026-09-13T21:00Z")), t("2026-09-13T20:00Z"));
         assert_eq!(h5.end(t("2026-09-13T20:00Z")), t("2026-09-14"));
         let d5 = ChartTimeframe::parse("5d").unwrap();
-        assert_eq!(
-            d5.end(d5.align(t("2026-09-13"))) - d5.align(t("2026-09-13")),
-            5 * DAY
-        );
+        assert_eq!(d5.end(d5.align(t("2026-09-13"))) - d5.align(t("2026-09-13")), 5 * DAY);
     }
 
     #[test]
     fn a_readers_own_folds_from_its_source() {
         let m7 = ChartTimeframe::parse("7m").unwrap();
         let bars: Vec<Candle> = (0..20)
-            .map(|i| Candle {
-                open_time: t("2026-09-13") + i * MINUTE,
-                open: 1.0,
-                high: 1.0 + i as f64,
-                low: 1.0,
-                close: 1.0,
-                volume: 1.0,
-                quote_volume: None,
-                taker_buy: None,
-            })
+            .map(|i| Candle { open_time: t("2026-09-13") + i * MINUTE, open: 1.0, high: 1.0 + i as f64, low: 1.0, close: 1.0, volume: 1.0, quote_volume: None, taker_buy: None })
             .collect();
         let out = fold(&bars, m7, t("2026-09-14"));
-        assert_eq!(
-            out.iter()
-                .map(|c| (c.open_time - t("2026-09-13")) / MINUTE)
-                .collect::<Vec<_>>(),
-            [0, 7, 14]
-        );
-        assert_eq!(
-            out.iter().map(|c| c.volume).collect::<Vec<_>>(),
-            [7.0, 7.0, 6.0]
-        );
+        assert_eq!(out.iter().map(|c| (c.open_time - t("2026-09-13")) / MINUTE).collect::<Vec<_>>(), [0, 7, 14]);
+        assert_eq!(out.iter().map(|c| c.volume).collect::<Vec<_>>(), [7.0, 7.0, 6.0]);
         assert_eq!(out[1].high, 14.0);
     }
 
     #[test]
     fn a_bar_of_a_day_or_more_counts_from_the_epoch_however_long() {
         let h36 = ChartTimeframe::parse("36h").unwrap();
-        assert_eq!(
-            (h36.source().interval, h36.source().group),
-            (Interval::H12, 3)
-        );
+        assert_eq!((h36.source().interval, h36.source().group), (Interval::H12, 3));
         assert_eq!(h36.align(t("2026-09-13T10:00Z")) % (36 * HOUR), 0);
         let m120 = ChartTimeframe::parse("120M").unwrap();
         assert_eq!(m120.align(t("2026-09-13")), t("2020-01-01"));
@@ -750,17 +564,8 @@ mod tests {
         let far = ChartTimeframe::parse("999999M").unwrap();
         let start = far.align(t("2026-09-13"));
         assert!(start <= t("2026-09-13") && far.end(start) > t("2026-09-13"));
-        assert_eq!(
-            weekday(
-                ChartTimeframe::parse("999999w")
-                    .unwrap()
-                    .align(t("2026-09-13"))
-            ),
-            1
-        );
-        assert!(
-            ChartTimeframe::parse("999999m").unwrap() < ChartTimeframe::parse("999999w").unwrap()
-        );
+        assert_eq!(weekday(ChartTimeframe::parse("999999w").unwrap().align(t("2026-09-13"))), 1);
+        assert!(ChartTimeframe::parse("999999m").unwrap() < ChartTimeframe::parse("999999w").unwrap());
     }
 
     #[test]
@@ -773,18 +578,9 @@ mod tests {
     #[test]
     fn the_countdown_boundary_is_the_period_now_is_in() {
         let now = t("2026-09-13T14:37:12Z");
-        assert_eq!(
-            ChartTimeframe::H4.end(ChartTimeframe::H4.align(now)),
-            t("2026-09-13T16:00Z")
-        );
+        assert_eq!(ChartTimeframe::H4.end(ChartTimeframe::H4.align(now)), t("2026-09-13T16:00Z"));
         let now = t("2026-09-13T06:00Z");
-        assert_eq!(
-            ChartTimeframe::D2.end(ChartTimeframe::D2.align(now)),
-            t("2026-09-14")
-        );
-        assert_eq!(
-            ChartTimeframe::Mo1.end(ChartTimeframe::Mo1.align(t("2026-02-10"))),
-            t("2026-03-01")
-        );
+        assert_eq!(ChartTimeframe::D2.end(ChartTimeframe::D2.align(now)), t("2026-09-14"));
+        assert_eq!(ChartTimeframe::Mo1.end(ChartTimeframe::Mo1.align(t("2026-02-10"))), t("2026-03-01"));
     }
 }

@@ -101,14 +101,7 @@ pub fn iso_date(ms: i64) -> String {
 /// `2026-09-14 13:05`, the resolution a candle boundary needs.
 pub fn iso_minute(ms: i64) -> String {
     let c = civil(ms);
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}",
-        c.year,
-        c.month0 + 1,
-        c.day,
-        c.hour,
-        c.minute
-    )
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", c.year, c.month0 + 1, c.day, c.hour, c.minute)
 }
 
 /// Parse `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM` or `YYYY-MM-DDTHH:MM:SS`, optionally
@@ -176,7 +169,11 @@ pub fn london(day: i64) -> (i64, i64) {
 
 /// Minutes New York is behind UTC on the day starting at `day`.
 pub fn new_york_behind(day: i64) -> i64 {
-    if new_york_summer(day) { 4 * 60 } else { 5 * 60 }
+    if new_york_summer(day) {
+        4 * 60
+    } else {
+        5 * 60
+    }
 }
 
 /// New York's open and close on a day, in minutes past midnight UTC.
@@ -200,11 +197,7 @@ mod tests {
     #[test]
     fn the_epoch_is_a_thursday() {
         assert_eq!(weekday(0), 4);
-        assert_eq!(
-            weekday(parse_iso("2026-09-14").unwrap()),
-            1,
-            "2026-09-14 is a Monday"
-        );
+        assert_eq!(weekday(parse_iso("2026-09-14").unwrap()), 1, "2026-09-14 is a Monday");
     }
 
     #[test]
@@ -217,19 +210,13 @@ mod tests {
     #[test]
     fn parses_the_shapes_it_claims_to() {
         assert_eq!(parse_iso("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(
-            parse_iso("1970-01-02T01:02Z"),
-            Some(DAY + HOUR + 2 * MINUTE)
-        );
+        assert_eq!(parse_iso("1970-01-02T01:02Z"), Some(DAY + HOUR + 2 * MINUTE));
         assert_eq!(parse_iso("2026-09-14+07:00"), None);
         assert_eq!(parse_iso("2026-13-01"), None);
     }
 
     #[test]
     fn formats_minutes() {
-        assert_eq!(
-            iso_minute(parse_iso("2026-09-14T13:05:59Z").unwrap()),
-            "2026-09-14 13:05"
-        );
+        assert_eq!(iso_minute(parse_iso("2026-09-14T13:05:59Z").unwrap()), "2026-09-14 13:05");
     }
 }
