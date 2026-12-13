@@ -88,11 +88,13 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
 /* ------------------------------------------------------------ shell */
 .shell { display: grid; grid-template-rows: 28px minmax(0, 1fr) 22px; height: 100%; }
 .topbar { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); background: var(--surface); min-width: 0; }
-.brand img { display: block; }
+/* Stonky's letters (a white cut-out) in the theme's text colour, so they read on any theme. */
+.brand-logo, .chart-logo { display: block; background: var(--text); -webkit-mask: url(/stonky-logo.png) center / contain no-repeat; mask: url(/stonky-logo.png) center / contain no-repeat; }
+.brand-logo { width: 62px; height: 20px; }
 /* A company's logo where an exchange's mark would be: round like the marks. */
 .stock-logo { flex: none; border-radius: 50%; object-fit: cover; }
 /* Stonky's logo on every chart, bottom left of the price pane: seen, never in the way of a click. */
-.chart-logo { position: absolute; z-index: 5; height: 26px; width: auto; opacity: 0.9; pointer-events: none; user-select: none; }
+.chart-logo { position: absolute; z-index: 5; width: 80px; height: 26px; opacity: 0.85; pointer-events: none; user-select: none; }
 .brand { display: flex; align-items: center; gap: 6px; padding: 0 9px 0 6px; color: var(--text); font-weight: 700; font-size: .59375rem; letter-spacing: 0.14em; }
 .topbar .item { display: flex; align-items: center; gap: 6px; padding: 0 9px; border-left: 1px solid var(--border); font-size: .6875rem; color: var(--muted); white-space: nowrap; }
 .topbar button.item:hover { color: var(--primary); background: var(--surface-2); }

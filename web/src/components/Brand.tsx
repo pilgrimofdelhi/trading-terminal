@@ -2,7 +2,7 @@
 export function Brand() {
   return (
     <div class="brand">
-      <img src="/stonky-logo.png" width="57" height="22" alt="Stonky" />
+      <span class="brand-logo" role="img" aria-label="Stonky" />
     </div>
   );
 }

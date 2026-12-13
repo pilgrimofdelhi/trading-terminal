@@ -90,9 +90,20 @@ export async function titled({ picture, px }: { picture: ImageBitmap; px: number
   });
   // The logo, where the live chart has it (the engine leaves it out of the picture).
   if (mark && title.mark) {
-    ctx.globalAlpha = 0.9;
-    ctx.drawImage(mark, title.mark.x, title.mark.y, LOGO_HIGH * (mark.naturalWidth / mark.naturalHeight), LOGO_HIGH);
-    ctx.globalAlpha = 1;
+    // The letters in the theme's text colour, as the live chart shows them: tinted on a canvas of their own.
+    const w = LOGO_HIGH * (mark.naturalWidth / mark.naturalHeight);
+    const tint = document.createElement('canvas');
+    [tint.width, tint.height] = [Math.ceil(w * px), Math.ceil(LOGO_HIGH * px)];
+    const t = tint.getContext('2d');
+    if (t) {
+      t.drawImage(mark, 0, 0, tint.width, tint.height);
+      t.globalCompositeOperation = 'source-in';
+      t.fillStyle = text;
+      t.fillRect(0, 0, tint.width, tint.height);
+      ctx.globalAlpha = 0.85;
+      ctx.drawImage(tint, title.mark.x, title.mark.y, w, LOGO_HIGH);
+      ctx.globalAlpha = 1;
+    }
   }
   return new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('the picture was not made'))), 'image/png'));
 }

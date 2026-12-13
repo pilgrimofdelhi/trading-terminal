@@ -2300,7 +2300,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             {(d) => <DrawingToolbar drawing={d()} onRestyle={(patch) => restyle(d(), patch)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
           </Show>
           {/* Stonky's logo, bottom left of the price pane where the engine says it has room; a picture of the chart carries it too (lib/capture-title). */}
-          <Show when={legend()?.mark}>{(m) => <img class="chart-logo" src="/stonky-logo.png" alt="" draggable={false} style={{ left: `${m().x}px`, top: `${m().y}px` }} />}</Show>
+          <Show when={legend()?.mark}>{(m) => <span class="chart-logo" aria-hidden="true" style={{ left: `${m().x}px`, top: `${m().y}px` }} />}</Show>
           <Show when={clock()}>
             {(c) => (
               <button
