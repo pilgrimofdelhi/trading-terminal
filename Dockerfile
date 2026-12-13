@@ -45,6 +45,8 @@ COPY bins bins
 COPY migrations migrations
 COPY scripts scripts
 COPY web web
+# Company logos the web build copies in (web/logos.ts).
+COPY assets assets
 RUN cargo build --release --locked -p tradoor-server -p tradoor-recorder -p tradoor-backfill
 RUN ./scripts/build-wasm.sh
 # The site's public address, for its canonical URL, preview image and sitemap (web/site.ts).
