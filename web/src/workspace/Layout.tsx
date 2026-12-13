@@ -3,7 +3,7 @@
  * by dragging a tab onto another group's centre or edge — or onto a tab
  * strip, between its tabs, which reorders them.
  */
-import { createEffect, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from 'solid-js';
+import { createEffect, createSignal, ErrorBoundary, For, Match, onCleanup, Show, Switch, type JSX } from 'solid-js';
 import { pointerDrag } from '../lib/drag';
 import { lazy } from '../lib/lazy';
 import { chartControllers, controllersChanged, covered, dragging, setDragging, setMobile, setSharedRail } from '../app/ui';
@@ -369,8 +369,40 @@ function LinkButton(props: { panel: Panel }) {
   );
 }
 
+/** A panel that fails as it draws says why, rather than going blank, and can be started afresh. */
 export function PanelView(props: { panel: Panel }) {
-  const p = props.panel;
+  return (
+    <ErrorBoundary
+      fallback={(err, reset) => (
+        <div class="empty panel-error">
+          <p>{tl('This panel hit an error:')}</p>
+          <p class="dim">{String((err as Error)?.message ?? err)}</p>
+          <p>
+            <button class="tb on" onClick={reset}>
+              {tl('Try again')}
+            </button>{' '}
+            <Show when={props.panel.type === 'holdings'}>
+              <button
+                class="tb"
+                data-tip="Forget the holdings and tradebook saved in this browser, then try again — you import them afresh"
+                onClick={() => {
+                  for (const k of ['tradoor:holdings', 'tradoor:tradebook']) localStorage.removeItem(k);
+                  reset();
+                }}
+              >
+                {tl('Clear saved holdings and try again')}
+              </button>
+            </Show>
+          </p>
+        </div>
+      )}
+    >
+      {panelOf(props.panel)}
+    </ErrorBoundary>
+  );
+}
+
+function panelOf(p: Panel) {
   switch (p.type) {
     case 'chart':
       return <ChartPanel panel={p} />;
