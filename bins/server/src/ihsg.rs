@@ -23,8 +23,18 @@ use tradoor_store::{now_ms, DataDir};
 use tradoor_venues::{MarketRef, Venue};
 
 pub const SYMBOL: &str = "IHSG";
+/// BSE's Sensex, read the same way from Yahoo's `^BSESN`.
+pub const SENSEX: &str = "SENSEX";
 
-const CHART: &str = "https://query1.finance.yahoo.com/v8/finance/chart/%5EJKSE?interval=1d";
+const CHART: &str = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1d";
+
+/// Yahoo's ticker for each series read this way, URL-escaped.
+fn ticker_of(symbol: &str) -> &'static str {
+    match symbol {
+        SENSEX => "%5EBSESN",
+        _ => "%5EJKSE",
+    }
+}
 /// Yahoo's first bar is 6 April 1990; a `period2` past any date asks up to now.
 const WHOLE: &str = "period1=639000000&period2=9999999999";
 /// Enough to cover the longest holiday and any late correction.
@@ -55,6 +65,7 @@ fn last_due(now: i64) -> i64 {
 }
 
 pub struct Ihsg {
+    symbol: &'static str,
     dir: DataDir,
     market: MarketRef,
     days: RwLock<TickCandles>,
@@ -65,10 +76,19 @@ pub struct Ihsg {
 impl Ihsg {
     /// What the files hold; one that cannot be read is left out until Yahoo is next read whole.
     pub fn open(data_dir: &Path) -> anyhow::Result<Self> {
+        Self::open_as(data_dir, SYMBOL)
+    }
+
+    /// Another series of Yahoo's daily bars, kept the same way: `SENSEX`.
+    pub fn open_as(data_dir: &Path, symbol: &'static str) -> anyhow::Result<Self> {
         let dir = DataDir::new(data_dir.join("series"));
-        let market = MarketRef::new(Venue::Index, SYMBOL).ok_or_else(|| anyhow!("{SYMBOL} is no symbol"))?;
+        let market = MarketRef::new(Venue::Index, symbol).ok_or_else(|| anyhow!("{symbol} is no symbol"))?;
         let days = load(&dir, &market);
-        Ok(Self { dir, market, days: RwLock::new(days), read: AtomicI64::new(0) })
+        Ok(Self { symbol, dir, market, days: RwLock::new(days), read: AtomicI64::new(0) })
+    }
+
+    pub fn symbol(&self) -> &'static str {
+        self.symbol
     }
 
     /// Whether a read has come due since the last one that worked.
@@ -81,7 +101,7 @@ impl Ihsg {
     pub async fn refresh(&self, http: &reqwest::Client) -> anyhow::Result<()> {
         let now = now_ms();
         let range = if now - self.read.load(Ordering::Relaxed) > STALE { WHOLE } else { RECENT };
-        let url = format!("{CHART}&{range}");
+        let url = format!("{}&{range}", CHART.replace("{ticker}", ticker_of(self.symbol)));
         let resp = http.get(&url).send().await?;
         let status = resp.status();
         let body = resp.text().await?;

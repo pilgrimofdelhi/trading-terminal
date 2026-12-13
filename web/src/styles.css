@@ -88,11 +88,13 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
 /* ------------------------------------------------------------ shell */
 .shell { display: grid; grid-template-rows: 28px minmax(0, 1fr) 22px; height: 100%; }
 .topbar { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); background: var(--surface); min-width: 0; }
-.brand img { display: block; }
+/* Stonky's letters (a white cut-out) in the theme's text colour, so they read on any theme. */
+.brand-logo, .chart-logo { display: block; background: var(--text); -webkit-mask: url(/stonky-logo.png) center / contain no-repeat; mask: url(/stonky-logo.png) center / contain no-repeat; }
+.brand-logo { width: 62px; height: 20px; }
 /* A company's logo where an exchange's mark would be: round like the marks. */
 .stock-logo { flex: none; border-radius: 50%; object-fit: cover; }
 /* Stonky's logo on every chart, bottom left of the price pane: seen, never in the way of a click. */
-.chart-logo { position: absolute; z-index: 5; height: 26px; width: auto; opacity: 0.9; pointer-events: none; user-select: none; }
+.chart-logo { position: absolute; z-index: 5; width: 80px; height: 26px; opacity: 0.85; pointer-events: none; user-select: none; }
 .brand { display: flex; align-items: center; gap: 6px; padding: 0 9px 0 6px; color: var(--text); font-weight: 700; font-size: .59375rem; letter-spacing: 0.14em; }
 .topbar .item { display: flex; align-items: center; gap: 6px; padding: 0 9px; border-left: 1px solid var(--border); font-size: .6875rem; color: var(--muted); white-space: nowrap; }
 .topbar button.item:hover { color: var(--primary); background: var(--surface-2); }
@@ -793,6 +795,34 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .wl { container-type: inline-size; }
 /* The US economic calendar. A bar down the left marks the releases markets wait for. */
 .ec { container-type: inline-size; }
+/* Screener: a screen's stocks, its rule above them. */
+.sc { container-type: inline-size; }
+.sc-pick { min-width: 0; max-width: 260px; flex: 1 1 auto; height: 22px; padding: 0 4px; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); font: inherit; font-size: .6875rem; }
+.sc-asof, .br-note { font-size: .625rem; color: var(--dim); white-space: nowrap; }
+.sc-about { margin: 0; padding: 4px 10px 6px; font-size: .625rem; line-height: 1.45; color: var(--muted); border-bottom: 1px solid var(--border); }
+.sc-list, .br-list { position: relative; flex: 1; min-height: 0; overflow: auto; }
+.sc-head, .sc-row { display: grid; grid-template-columns: minmax(84px, 1.1fr) 64px 58px 42px 30px minmax(0, 1.4fr); gap: 0 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
+.sc-head { position: sticky; top: 0; z-index: 1; color: var(--dim); background: var(--surface); border-bottom: 1px solid var(--border); }
+.sc-sort { padding: 0; color: inherit; background: none; border: 0; font: inherit; text-align: right; cursor: pointer; }
+.sc-sort.on, .sc-sort:hover { color: var(--text); }
+.sc-row { cursor: pointer; color: var(--muted); }
+.sc-row:hover { background: var(--surface-2); }
+.sc-row.active { background: var(--surface-3); }
+.sc-row .sym { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); }
+.sc-row .sym .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-row .r { text-align: right; }
+.sc-note, .sc-note-h { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-note { color: var(--dim); }
+@container (max-width: 380px) { .sc-head, .sc-row { grid-template-columns: minmax(80px, 1fr) 62px 56px 30px; } .sc-head > :nth-child(4), .sc-row > :nth-child(4), .sc-note, .sc-note-h { display: none; } }
+/* Market breadth: Stockbee's Market Monitor, a row a day. */
+.br-table { width: 100%; border-collapse: collapse; font-size: .6875rem; }
+.br-table th { position: sticky; top: 0; z-index: 1; padding: 3px 6px; font-weight: 400; color: var(--dim); text-align: right; white-space: nowrap; background: var(--surface); border-bottom: 1px solid var(--border); }
+.br-table th:first-child, .br-table td:first-child { text-align: left; }
+.br-table td { padding: 2px 6px; text-align: right; color: var(--muted); white-space: nowrap; }
+.br-table tr:hover td { background: var(--surface-2); }
+.br-table td.bull { color: var(--bull); font-weight: 600; }
+.br-table td.bear { color: var(--bear); font-weight: 600; }
+.br-date { color: var(--text) !important; }
 .ec-next { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 10px; padding: 7px 10px 7px 12px; border-bottom: 1px solid var(--border); box-shadow: inset 2px 0 var(--surface-3); }
 .ec-next.core { box-shadow: inset 2px 0 var(--warn); }
 .ec-next-name { overflow: hidden; font-size: .8125rem; font-weight: 600; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }

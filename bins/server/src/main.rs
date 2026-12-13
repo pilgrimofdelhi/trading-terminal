@@ -30,6 +30,7 @@ mod seconds;
 mod settled;
 mod ihsg;
 mod bhavcopy;
+mod screens;
 mod import;
 mod hl_liquidations;
 mod inflate;
@@ -316,8 +317,17 @@ async fn main() -> anyhow::Result<()> {
             let notify = notify::Notifier::new(telegram.clone(), discord.clone(), push.clone());
             let catalog = Arc::new(catalog::Catalog::new(cli.binance_spot_rest.clone(), &doh)?);
             let mut bhavcopy = Vec::new();
+            let mut wanted: Vec<bhavcopy::Exch> = Vec::new();
             for name in cli.bhavcopy.split(',').map(str::trim).filter(|n| !n.is_empty()) {
                 let exch = bhavcopy::Exch::parse(name).ok_or_else(|| anyhow::anyhow!("TRADOOR_BHAVCOPY: {name} is not read; nse and bse are"))?;
+                wanted.push(exch);
+                // NSE's indices come with its stocks.
+                if exch == bhavcopy::Exch::Nse {
+                    wanted.push(bhavcopy::Exch::NseIndex);
+                }
+            }
+            wanted.dedup();
+            for exch in wanted {
                 let b = Arc::new(bhavcopy::Bhavcopy::open(&cli.data_dir, exch, &cli.bhavcopy_from)?);
                 b.start(&doh)?;
                 bhavcopy.push(b);

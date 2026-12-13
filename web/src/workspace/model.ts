@@ -15,7 +15,7 @@ const isSectionItem = (v: unknown): v is string => typeof v === 'string' && isSe
 import { allTimeframes, FAVORITE_TIMEFRAMES, isTimeframe, TIMEFRAMES, tfLonger, tfMs } from '../lib/timeframes';
 
 /** What a new panel can be. `tpo` is a preset: a chart drawn as TPO profiles. */
-export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions';
+export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth';
 
 /** How a footprint level reads, named as every footprint chart names them. */
 export const FOOTPRINT_MODES: readonly { value: string; label: string }[] = [
@@ -65,8 +65,8 @@ export function tpoFits(period: string, timeframe: string): boolean {
 export type LinkColor = 'green' | 'blue' | 'red' | 'yellow';
 
 export const LINK_COLORS: readonly LinkColor[] = ['green', 'blue', 'red', 'yellow'];
-export const PANEL_TYPES: readonly PanelType[] = ['chart', 'watchlist', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
-export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet' };
+export const PANEL_TYPES: readonly PanelType[] = ['chart', 'watchlist', 'screener', 'breadth', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
+export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth' };
 
 interface PanelBase {
   id: string;
@@ -256,7 +256,21 @@ export interface PositionsPanelState extends PanelBase {
   type: 'positions';
 }
 
-export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState;
+/** Premade stock screens over the newest day; see panels/ScreenerPanel. */
+export interface ScreenerPanelState extends PanelBase {
+  type: 'screener';
+  exchange: 'nse' | 'bse';
+  /** The screen shown, by the server's id; the first when it has no such screen. */
+  screen: string;
+}
+
+/** The market's breadth, a row a day; see panels/BreadthPanel. */
+export interface BreadthPanelState extends PanelBase {
+  type: 'breadth';
+  exchange: 'nse' | 'bse';
+}
+
+export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState;
 
 export interface SplitNode {
   kind: 'split';
@@ -365,8 +379,14 @@ export const DEFAULT_WATCHLIST = [
 
 /** The Indian market a first visit opens on: NSE's stocks are the server's own daily series (bins/server bhavcopy). */
 export const INDIA_MARKET = 'index:RELIANCE_NS';
-/** Large NSE stocks, then a few coins: what the India layout's watchlist starts with. */
+/** NSE's indices as the server names them (bhavcopy.rs, `ind_close_all`): `Nifty IT` is NIFTY_IT_NSEI. */
+const NSE_INDICES = ['NIFTY 50', 'NIFTY BANK', 'NIFTY MIDCAP 100', 'NIFTY SMALLCAP 100', 'NIFTY IT', 'NIFTY AUTO', 'NIFTY PHARMA', 'NIFTY FMCG', 'NIFTY METAL', 'NIFTY REALTY', 'NIFTY ENERGY', 'NIFTY PSU BANK', 'NIFTY FINANCIAL SERVICES', 'INDIA VIX'];
+
+/** India's indices and sectors, large NSE stocks, then a few coins: what the India layout's watchlist starts with. */
 export const INDIA_WATCHLIST = [
+  '#Indices',
+  'index:SENSEX',
+  ...NSE_INDICES.map((n) => `index:${n.replace(/ /g, '_')}_NSEI`),
   '#India large caps',
   ...['RELIANCE', 'HDFCBANK', 'ICICIBANK', 'INFY', 'TCS', 'BHARTIARTL', 'ITC', 'LT', 'SBIN', 'KOTAKBANK', 'AXISBANK', 'HINDUNILVR', 'BAJFINANCE', 'M_M', 'MARUTI', 'SUNPHARMA', 'TITAN', 'ULTRACEMCO', 'NTPC', 'POWERGRID', 'TATASTEEL', 'ASIANPAINT', 'HCLTECH', 'WIPRO', 'ONGC', 'COALINDIA', 'JSWSTEEL', 'NESTLEIND', 'BAJAJ_AUTO', 'ADANIENT'].map((t) => `index:${t}_NS`),
   '#Crypto',
@@ -409,6 +429,10 @@ export function newPanel(type: PanelType, from?: Partial<Pick<PanelBase, 'link' 
       return { ...base, type };
     case 'positions':
       return { ...base, type };
+    case 'screener':
+      return { ...base, type, exchange: 'nse', screen: 'vol25-above-50' };
+    case 'breadth':
+      return { ...base, type, exchange: 'nse' };
   }
 }
 
@@ -472,15 +496,27 @@ export function defaultWorkspace(): WorkspaceDoc {
   return doc;
 }
 
-/** What a first visit opens, and Reset to default: an NSE stock's daily chart, with the India watchlist and alerts beside it. */
+/** What a first visit opens, and Reset to default: an NSE stock's daily chart over the market's breadth, with the India watchlist, the screener and alerts beside it. */
 export function indiaWorkspace(): WorkspaceDoc {
   const doc = defaultWorkspace();
   const group = { link: 'green' as const, market: INDIA_MARKET, timeframe: '1d' };
   const chart = newPanel('chart', group);
   const watchlist = { ...(newPanel('watchlist', group) as WatchlistPanelState), markets: [...INDIA_WATCHLIST] };
   const alerts = newPanel('alerts', group);
-  doc.root = { kind: 'split', id: uid('split'), dir: 'row', sizes: [0.78, 0.22], children: [tabsFor(chart), tabsFor(watchlist, alerts)] };
-  doc.panels = Object.fromEntries([chart, watchlist, alerts].map((p) => [p.id, p]));
+  const screener = newPanel('screener', group);
+  const breadth = newPanel('breadth', group);
+  // The chart over the market's breadth; the watchlist, screener and alerts beside them.
+  doc.root = {
+    kind: 'split',
+    id: uid('split'),
+    dir: 'row',
+    sizes: [0.72, 0.28],
+    children: [
+      { kind: 'split', id: uid('split'), dir: 'column', sizes: [0.72, 0.28], children: [tabsFor(chart), tabsFor(breadth)] },
+      tabsFor(watchlist, screener, alerts),
+    ],
+  };
+  doc.panels = Object.fromEntries([chart, watchlist, screener, alerts, breadth].map((p) => [p.id, p]));
   doc.links.green = { market: INDIA_MARKET, timeframe: '1d' };
   doc.desktops = [{ id: uid('desk'), name: '', savedAt: 0, root: doc.root, panels: doc.panels, theme: doc.theme }];
   return doc;
@@ -508,6 +544,8 @@ function readPanel(id: string, raw: unknown): Panel | null {
   });
   p.id = id;
   if (p.type === 'econ') p.scope = raw.scope === 'core' ? 'core' : 'all';
+  if (p.type === 'screener' || p.type === 'breadth') p.exchange = raw.exchange === 'bse' ? 'bse' : 'nse';
+  if (p.type === 'screener' && typeof raw.screen === 'string' && raw.screen.length <= 40) p.screen = raw.screen;
   if (p.type === 'chart') {
     p.studies = str(raw.studies, p.studies);
     p.hidden = str(raw.hidden, '');

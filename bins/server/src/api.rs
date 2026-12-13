@@ -228,6 +228,8 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/long-short", get(crate::long_short::history))
         .route("/index/candles", get(indices::candles))
         .route("/index/latest", get(indices::latest))
+        .route("/screens", get(indices::screens))
+        .route("/breadth", get(indices::breadth))
         .route("/journal", get(journal::list).post(journal::create))
         .route("/journal/sync", axum::routing::post(journal::sync))
         .route("/journal/reviews", get(journal::reviews))

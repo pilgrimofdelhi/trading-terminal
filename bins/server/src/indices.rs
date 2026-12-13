@@ -110,7 +110,7 @@ enum Source {
 
 /// Capitalisations in billions of dollars, so a chart's scale reads `2,756.79`
 /// rather than thirteen digits; shares in percent.
-const SERIES: [Series; 11] = [
+const SERIES: [Series; 12] = [
     Series { symbol: "TOTAL", name: "Crypto total market cap, $B", quote: "USD", decimals: 2, source: Source::Cap("total / 1e9") },
     Series { symbol: "TOTAL2", name: "Crypto market cap less Bitcoin, $B", quote: "USD", decimals: 2, source: Source::Cap("(total - btc) / 1e9") },
     Series { symbol: "TOTAL3", name: "Crypto market cap less Bitcoin and Ether, $B", quote: "USD", decimals: 2, source: Source::Cap("(total - btc - eth) / 1e9") },
@@ -122,6 +122,7 @@ const SERIES: [Series; 11] = [
     Series { symbol: "USDT_D", name: "Tether dominance, %", quote: "%", decimals: 2, source: Source::Cap("usdt / total * 100") },
     Series { symbol: "VIX", name: "Cboe Volatility Index, delayed", quote: "", decimals: 2, source: Source::Quoted },
     Series { symbol: ihsg::SYMBOL, name: "IDX Composite, Indonesia, daily", quote: "IDR", decimals: 2, source: Source::Filed },
+    Series { symbol: ihsg::SENSEX, name: "BSE Sensex, India, daily", quote: "INR", decimals: 2, source: Source::Filed },
 ];
 
 fn series(symbol: &str) -> Option<&'static Series> {
@@ -142,7 +143,8 @@ pub struct Indices {
     /// The stablecoins' worth as last read, carried into each row until the next.
     stable: Mutex<Option<f64>>,
     caps: Mutex<Caps>,
-    ihsg: Ihsg,
+    /// Daily series read from Yahoo and kept in files: IHSG and the Sensex.
+    filed: Vec<Ihsg>,
     /// NSE's and BSE's stocks, those the server reads.
     stocks: Vec<Arc<Bhavcopy>>,
     /// Moves with every write: an answer worked out before it is stale.
@@ -170,13 +172,15 @@ impl Indices {
             http,
             stable: Mutex::new(None),
             caps: Mutex::new(Caps::default()),
-            ihsg: Ihsg::open(data_dir)?,
+            filed: vec![Ihsg::open(data_dir)?, Ihsg::open_as(data_dir, ihsg::SENSEX)?],
             stocks,
             generation: AtomicU64::new(0),
             answers: std::sync::Mutex::new(HashMap::new()),
         });
         tokio::spawn(indices.clone().run());
-        tokio::spawn(indices.clone().run_ihsg());
+        for i in 0..indices.filed.len() {
+            tokio::spawn(indices.clone().run_filed(i));
+        }
         Ok(indices)
     }
 
@@ -213,16 +217,17 @@ impl Indices {
     /// Apart from the rest, so a slow answer of Yahoo's holds up no other
     /// series: after Jakarta's close, and again a quarter hour after a read
     /// that failed.
-    async fn run_ihsg(self: Arc<Self>) {
+    async fn run_filed(self: Arc<Self>, i: usize) {
+        let filed = &self.filed[i];
         loop {
             let mut wait = READ_EVERY;
-            if self.ihsg.due(now_ms()) {
-                match self.ihsg.refresh(&self.http).await {
+            if filed.due(now_ms()) {
+                match filed.refresh(&self.http).await {
                     Ok(()) => {
                         self.generation.fetch_add(1, Ordering::Relaxed);
                     }
                     Err(e) => {
-                        tracing::warn!(error = format!("{e:#}"), "reading IHSG");
+                        tracing::warn!(error = format!("{e:#}"), series = filed.symbol(), "reading a daily series from Yahoo");
                         wait = 15 * READ_EVERY;
                     }
                 }
@@ -446,7 +451,7 @@ impl Indices {
                     .ok()
                     .map(|r| (r.get::<_, Option<f64>>(0), r.get::<_, Option<f64>>(1))),
                 Source::Filed => {
-                    let mut days = self.ihsg.bars(Interval::D1, None, None, 2).into_iter().rev().map(|c| c.close);
+                    let mut days = self.filed(s.symbol).map(|f| f.bars(Interval::D1, None, None, 2)).unwrap_or_default().into_iter().rev().map(|c| c.close);
                     Some((days.next(), days.next()))
                 }
             };
@@ -490,6 +495,11 @@ impl Indices {
         let bars = stocks.bars(symbol, length, start, end, limit as usize);
         let bars = bars.iter().map(|c| Value::from(vec![c.open_time as f64, round(c.open), round(c.high), round(c.low), round(c.close), c.volume])).collect();
         Ok(self.answer(key, generation, bars))
+    }
+
+    /// The daily series kept in files under `symbol`.
+    fn filed(&self, symbol: &str) -> Option<&Ihsg> {
+        self.filed.iter().find(|f| f.symbol() == symbol)
     }
 
     /// The stocks, where `symbol` is one.
@@ -833,7 +843,7 @@ impl Indices {
         };
         if let Source::Filed = s.source {
             let length = Interval::parse(interval).ok_or_else(|| ApiError::bad_request("no such bar length"))?;
-            let bars = self.ihsg.bars(length, start, end, limit as usize);
+            let bars = self.filed(s.symbol).map(|f| f.bars(length, start, end, limit as usize)).unwrap_or_default();
             let bars = bars.iter().map(|c| Value::from(vec![c.open_time as f64, s.round(c.open), s.round(c.high), s.round(c.low), s.round(c.close), c.volume])).collect();
             return Ok(self.answer(key, generation, bars));
         }
@@ -905,7 +915,7 @@ pub async fn candles(State(state): State<AppState>, Query(ask): Query<Ask>) -> A
     let s = series(&ask.symbol).ok_or_else(|| ApiError::bad_request("no such index"))?;
     // Told to a chart; `latest` answers a watchlist's other indices instead, with none of its bars.
     if matches!(s.source, Source::Filed) && !matches!(ask.interval.as_str(), "1d" | "1w" | "1M") {
-        return Err(ApiError::bad_request("IHSG has daily bars only: choose 1D or longer"));
+        return Err(ApiError::bad_request(format!("{} has daily bars only: choose 1D or longer", s.symbol)));
     }
     Ok(json(state.indices.bars(s, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500)).await?))
 }
@@ -1084,4 +1094,32 @@ mod tests {
         assert!(SERIES.iter().all(|s| tradoor_venues::MarketRef::new(Venue::Index, s.symbol).is_some()), "every symbol is a market's");
         assert_eq!(series("BTC_D").unwrap().round(59.30406459), 59.3);
     }
+}
+
+#[derive(Deserialize)]
+pub struct ExchangeAsk {
+    exchange: Option<String>,
+}
+
+/// The stocks of the exchange asked for (`nse` when none is named), as the server reads them.
+fn stocks_of(state: &AppState, ask: &ExchangeAsk) -> Result<Arc<Bhavcopy>, ApiError> {
+    let exch = crate::bhavcopy::Exch::parse(ask.exchange.as_deref().unwrap_or("nse")).ok_or_else(|| ApiError::bad_request("no such exchange: nse or bse"))?;
+    state.indices.stocks.iter().find(|s| s.exchange() == exch).cloned().ok_or_else(|| ApiError::bad_request("this server does not read that exchange's Bhavcopy (TRADOOR_BHAVCOPY)"))
+}
+
+/// What changes once a day may be kept a few minutes.
+fn daily_json(body: Bytes) -> Response {
+    ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=300")], body).into_response()
+}
+
+/// `GET /api/screens?exchange=nse`: every premade screen run over the newest day's stocks (screens.rs).
+pub async fn screens(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
+    let body = stocks_of(&state, &ask)?.screens().ok_or_else(|| ApiError::bad_request("the screens are not built yet: the history is still being read"))?;
+    Ok(daily_json(body))
+}
+
+/// `GET /api/breadth?exchange=nse`: the market's breadth, a row a trading day (screens.rs).
+pub async fn breadth(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
+    let body = stocks_of(&state, &ask)?.breadth().ok_or_else(|| ApiError::bad_request("the breadth is not built yet: the history is still being read"))?;
+    Ok(daily_json(body))
 }

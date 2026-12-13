@@ -94,6 +94,8 @@ export function symbolOf(ref: string): string {
   if (legs) return `${symbolOf(legs[0])}/${symbolOf(legs[1])}`;
   const m = parseMarket(ref);
   if (!m) return ref;
+  // An NSE index by its name: `NIFTY_50_NSEI` is NIFTY 50.
+  if (m.venue === 'index' && m.symbol.endsWith('_NSEI')) return m.symbol.slice(0, -5).replace(/_/g, ' ');
   // An index is named with its dot: `BTC_D` is BTC.D.
   return m.venue === 'index' ? m.symbol.replace(/_/g, '.') : m.symbol;
 }
@@ -110,6 +112,8 @@ export function venueLabel(ref: string): string {
   if (legs) return `${venueLabel(legs[0])} / ${venueLabel(legs[1])}`;
   const stock = stockExchange(ref);
   if (stock) return stock;
+  if (/^index:[A-Z0-9_]+_NSEI$/.test(ref)) return 'NSE';
+  if (ref === 'index:SENSEX') return 'BSE';
   const m = parseMarket(ref);
   // `Binance` for spot, `Binance Perp` for the perpetuals.
   return m ? EXCHANGE_NAME[m.venue.split('-')[0]!] + (m.venue.endsWith('perp') ? ' Perp' : '') : '';
