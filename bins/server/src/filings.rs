@@ -102,7 +102,8 @@ pub fn parse(answer: &Value) -> Vec<Filing> {
             Some(Filing {
                 company: s("sm_name").unwrap_or(&symbol).to_string(),
                 category: category_of(&subject, &text),
-                link: s("attchmntFile").filter(|l| l.starts_with("https://")).map(str::to_string),
+                // A full address, or (as some of NSE's answers give it) a file on its archive.
+                link: s("attchmntFile").filter(|l| *l != "-").map(|l| if l.starts_with("https://") { l.to_string() } else { format!("https://nsearchives.nseindia.com/corporate/ANNC/{l}") }),
                 symbol,
                 at,
                 subject,
@@ -236,7 +237,15 @@ impl Filings {
         if jar.is_empty() {
             bail!("nseindia.com set no cookies ({})", resp.status());
         }
-        let c = jar.join("; ");
+        let mut c = jar.join("; ");
+        // A second page, as a browser goes on to one, sets the rest of what the API looks for.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if let Ok(more) = self.http.get(REFERER).header(reqwest::header::ACCEPT, "text/html").header(reqwest::header::REFERER, HOME).header(reqwest::header::COOKIE, &c).send().await {
+            let extra: Vec<String> = more.headers().get_all(reqwest::header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()).filter_map(|v| v.split(';').next()).map(str::to_string).collect();
+            if !extra.is_empty() {
+                c = format!("{c}; {}", extra.join("; "));
+            }
+        }
         *self.cookies.lock().unwrap_or_else(|e| e.into_inner()) = Some((now_ms(), c.clone()));
         Ok(c)
     }
