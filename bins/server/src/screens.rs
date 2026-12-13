@@ -570,6 +570,8 @@ pub struct Health {
     pub adr: Option<f64>,
     /// NSE's price band (circuit limit) for the next day: "2", "5", "10", "20" or "No Band"; set where the stocks are built.
     pub band: Option<String>,
+    /// Market capitalisation in crores of rupees (NSE's shares × the close); set where the stocks are built.
+    pub mcap: Option<f64>,
     /// Its industry, sector and themes (sectors.rs), set where the stocks are built.
     #[serde(flatten)]
     pub class: crate::sectors::Class,
@@ -611,6 +613,7 @@ pub fn health(stocks: &[Listed<'_>]) -> Vec<Health> {
                 class: crate::sectors::Class::default(),
                 adr: (n >= 20).then(|| b[n - 20..].iter().filter(|x| x.low > 0.0).map(|x| (x.high / x.low - 1.0) * 100.0).sum::<f64>() / 20.0),
                 band: None,
+                mcap: None,
                 delivery: ctx.delivered().map(|d| d.0),
                 delivery_avg: {
                     let part = &s.delivery[s.delivery.len().saturating_sub(20)..];

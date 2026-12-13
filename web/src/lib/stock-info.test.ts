@@ -28,10 +28,11 @@ Deno.test('the drawing holds a histogram, its colours and the average', () => {
 });
 
 Deno.test('facts read a stock’s health', () => {
-  const h = { market: 'index:X_NS', close: 200, change: 1, ret1m: null, ret3m: null, ret6m: null, ret1y: null, sma50: 190, sma200: 150, rising200: true, high52: 210, low52: 100, atr: 6, rs: 85, template: true, vol_ratio: 2, delivery: 55, delivery_avg: 40, adr: 3.2, band: '20' } as Health;
+  const h = { market: 'index:X_NS', close: 200, change: 1, ret1m: null, ret3m: null, ret6m: null, ret1y: null, sma50: 190, sma200: 150, rising200: true, high52: 210, low52: 100, atr: 6, rs: 85, template: true, vol_ratio: 2, delivery: 55, delivery_avg: 40, adr: 3.2, band: '20', mcap: 123456 } as Health;
   const got = Object.fromEntries(facts(h).map((f) => [f.label, f.value]));
   assertEquals(got.Circuit, '20% · 160.0 – 240.0');
   assertEquals(got.RS, '85');
   assertEquals(got.RVol, '2.0×');
   assertEquals(got.Trend, 'Stage 2 ✓');
+  assertEquals(got['M.Cap'], '₹1.23 L Cr · Large');
 });

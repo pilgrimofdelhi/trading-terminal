@@ -1231,6 +1231,14 @@ impl Indices {
                 Err(e) => tracing::info!(error = format!("{e:#}"), "NSE's announcements: BSE's stand alone"),
             }
         }
+        // What was kept of it: NSE's days and its RSS feed's items, saved as they came.
+        if let Some(n) = &nse_stock {
+            let saved = filings.saved(&n.ticker);
+            if !saved.is_empty() || filings.feed_live() {
+                answered = true;
+            }
+            list.extend(saved);
+        }
         if !answered && !notes.is_empty() {
             return Err(anyhow!(notes.join("; ")));
         }
@@ -1283,11 +1291,13 @@ fn action_words(f: f64) -> (String, String) {
 pub async fn chart_events(State(state): State<AppState>, Query(ask): Query<EventsAsk>) -> ApiResult<Response> {
     let symbol = ask.market.strip_prefix("index:").unwrap_or(&ask.market);
     let stock = state.indices.stocks.iter().find_map(|s| s.stock_of(symbol)).ok_or_else(|| ApiError::bad_request("no such stock"))?;
-    // BSE's corporate actions by ex-date: dividends, bonuses, splits, rights and buybacks.
-    let mut listed: Vec<crate::filings::Action> = Vec::new();
+    // Corporate actions by ex-date: NSE's, from its daily PR files kept here; else BSE's.
+    let nse = state.indices.exchange(crate::bhavcopy::Exch::Nse);
+    let nse_ticker = nse.and_then(|b| b.symbol_of_isin(&stock.isin)).and_then(|s| nse.and_then(|b| b.stock_of(&s))).map(|s| s.ticker);
+    let mut listed: Vec<crate::filings::Action> = nse_ticker.as_deref().and_then(|t| nse.map(|b| b.actions_of(t))).unwrap_or_default().into_iter().map(|(day, purpose)| crate::filings::Action { day, kind: crate::filings::action_kind(&purpose), purpose }).collect();
     let filings_reader = state.indices.filings.clone();
     let code = state.indices.bse_code_of(&stock.isin).or_else(|| filings_reader.as_ref().and_then(|f| f.bse_code(&stock.isin, &stock.ticker)));
-    if let (Some(filings), Some(code)) = (filings_reader, code) {
+    if let (true, Some(filings), Some(code)) = (listed.is_empty(), filings_reader, code) {
         match filings.actions_bse(&code).await {
             Ok(a) => listed = a,
             Err(e) => tracing::warn!(error = format!("{e:#}"), "reading BSE's corporate actions"),
@@ -1296,7 +1306,7 @@ pub async fn chart_events(State(state): State<AppState>, Query(ask): Query<Event
     let mut events: Vec<Value> = listed
         .iter()
         .filter(|a| matches!(a.kind, "dividend" | "bonus" | "split" | "rights"))
-        .map(|a| serde_json::json!({ "at": a.day * DAY, "kind": if a.kind == "dividend" { "dividend" } else { "split" }, "title": format!("Ex-date: {}", a.purpose), "text": "", "link": Value::Null, "exchange": "BSE" }))
+        .map(|a| serde_json::json!({ "at": a.day * DAY, "kind": match a.kind { "dividend" => "dividend", "bonus" => "bonus", _ => "split" }, "title": format!("Ex-date: {}", a.purpose), "text": "", "link": Value::Null }))
         .collect();
     // A split or bonus read from the prices, where BSE lists none within a few days of it: BSE's words say more.
     for &(day, f) in &stock.actions {

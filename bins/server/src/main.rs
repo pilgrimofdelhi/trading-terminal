@@ -335,7 +335,7 @@ async fn main() -> anyhow::Result<()> {
                 bhavcopy.push(b);
             }
             // Company announcements come with NSE's stocks.
-            let filings = if bhavcopy.iter().any(|b| b.exchange() == bhavcopy::Exch::Nse) { Some(filings::Filings::start(&cli.data_dir, &doh)?) } else { None };
+            let filings = if bhavcopy.iter().any(|b| b.exchange() == bhavcopy::Exch::Nse) { Some(filings::Filings::start(&cli.data_dir, &doh, bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Nse).cloned())?) } else { None };
             let indices = indices::Indices::start(pool.clone(), &doh, &cli.data_dir, bhavcopy, filings)?;
             catalog.list_indices(indices.clone());
             catalog.keep_fresh();

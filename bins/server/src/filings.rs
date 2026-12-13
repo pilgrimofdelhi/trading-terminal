@@ -9,6 +9,11 @@
 //! from 08:00 to midnight in Mumbai; one company's older filings are asked for
 //! when they are, and kept a few hours. Each is given a category from its
 //! subject and summary, an order won among them.
+//!
+//! When NSE's site and BSE's API turn the server away (as they do from many
+//! homes), NSE's own RSS feed of announcements on its archive server is read
+//! every pass instead and its equities' items are kept in the same day files,
+//! so the days build up and are never asked for again.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -28,7 +33,13 @@ const HOME: &str = "https://www.nseindia.com/";
 const API: &str = "https://www.nseindia.com/api/corporate-announcements?index=equities";
 const REFERER: &str = "https://www.nseindia.com/companies-listing/corporate-filings-announcements";
 /// Days kept of every company's filings.
-const RECENT_DAYS: i64 = 30;
+const RECENT_DAYS: i64 = 90;
+/// NSE's RSS feed of the latest announcements, on the archive server its Bhavcopy comes from.
+const RSS: &str = "https://nsearchives.nseindia.com/content/RSS/Online_announcements.xml";
+/// After BSE turns the server away, it is asked again this much later.
+const BSE_BACK_OFF: i64 = HOUR;
+/// One scrip's corporate actions from BSE, kept as a file, read again this often.
+const ACTIONS_EVERY: i64 = 7 * DAY;
 /// Of BSE's, fewer: each day is many pages.
 const BSE_BACK: i64 = 5;
 /// Mumbai is UTC+5:30.
@@ -128,14 +139,19 @@ const BSE_API: &str = "https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGe
 const BSE_ACTIONS: &str = "https://api.bseindia.com/BseIndiaAPI/api/DefaultData/w";
 
 /// A corporate action as BSE lists it: its ex-date and what it is.
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Action {
     /// The ex-date, days since the epoch.
     pub day: i64,
     /// BSE's words: "Interim Dividend - Rs. - 18.0000", "Bonus issue 1:1".
     pub purpose: String,
     /// `dividend`, `bonus`, `split`, `rights`, `buyback` or `other`.
+    #[serde(skip_deserializing, default = "other_kind")]
     pub kind: &'static str,
+}
+
+fn other_kind() -> &'static str {
+    "other"
 }
 
 pub fn action_kind(purpose: &str) -> &'static str {
@@ -235,6 +251,61 @@ fn parse_sort_date(s: &str) -> Option<i64> {
 }
 
 /// `13-Dec-2026 18:30:15`, in Mumbai.
+/// One item of NSE's RSS feed of announcements.
+#[derive(Debug, PartialEq)]
+pub struct RssItem {
+    pub company: String,
+    pub link: String,
+    pub subject: String,
+    pub text: String,
+    /// `08-NOV-2026 14:53:00`, as NSE's answers write `an_dt`.
+    pub an_dt: String,
+    /// The ticker the attachment's file name starts with (`RELIANCE_08112026…pdf`), if any.
+    pub file_ticker: Option<String>,
+}
+
+fn unescape(s: &str) -> String {
+    let s = s.trim();
+    let s = s.strip_prefix("<![CDATA[").and_then(|x| x.strip_suffix("]]>")).unwrap_or(s);
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&#39;", "'").replace("&amp;", "&").trim().to_string()
+}
+
+/// NSE's RSS feed: title (the company), link (the filing), description (its
+/// summary, then `|SUBJECT: …`) and pubDate (`08-NOV-2026 14:53`, Mumbai's time).
+pub fn parse_rss(xml: &str) -> Vec<RssItem> {
+    let tag = |item: &str, name: &str| -> Option<String> {
+        let open = format!("<{name}>");
+        let start = item.find(&open)? + open.len();
+        let end = item[start..].find(&format!("</{name}>"))? + start;
+        Some(unescape(&item[start..end]))
+    };
+    xml.split("<item>")
+        .skip(1)
+        .filter_map(|item| {
+            let item = item.split("</item>").next()?;
+            let company = tag(item, "title")?;
+            let link = tag(item, "link").unwrap_or_default();
+            let description = tag(item, "description").unwrap_or_default();
+            let (text, subject) = match description.rsplit_once("|SUBJECT:") {
+                Some((t, s)) => (t.trim().to_string(), s.trim().to_string()),
+                None => (description.clone(), "Announcement".to_string()),
+            };
+            let date = tag(item, "pubDate")?;
+            let an_dt = if date.matches(':').count() == 1 { format!("{date}:00") } else { date };
+            let file = link.rsplit('/').next().unwrap_or("");
+            let file_ticker = file.split('_').next().filter(|t| file.contains('_') && !t.is_empty()).map(|t| t.to_ascii_uppercase());
+            Some(RssItem { company, link, subject, text, an_dt, file_ticker })
+        })
+        .collect()
+}
+
+/// A company's name as matched between NSE's feed and its Bhavcopy: letters and
+/// digits only, upper case, without a trailing LIMITED or LTD.
+pub fn name_key(name: &str) -> String {
+    let k: String = name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_uppercase();
+    k.strip_suffix("LIMITED").or_else(|| k.strip_suffix("LTD")).unwrap_or(&k).to_string()
+}
+
 fn parse_an_dt(s: &str) -> Option<i64> {
     const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
     let (date, time) = s.split_once(' ').unwrap_or((s, "00:00:00"));
@@ -272,6 +343,12 @@ pub struct Filings {
     nse_blocked_until: AtomicI64,
     /// BSE's active equity scrips: code, ticker, ISIN, industry.
     bse_scrips: RwLock<Vec<Scrip>>,
+    /// Until when BSE is left alone after turning the server away.
+    bse_blocked_until: AtomicI64,
+    /// When NSE's RSS feed was last read, ms; 0 before.
+    rss_at: AtomicI64,
+    /// NSE's stocks, to give each RSS item its ticker.
+    nse: Option<Arc<crate::bhavcopy::Bhavcopy>>,
 }
 
 /// One of BSE's listed equities, from its list of securities.
@@ -292,7 +369,7 @@ const NSE_BACK_OFF: i64 = 6 * HOUR;
 const SCRIPS_EVERY: i64 = 7 * DAY;
 
 impl Filings {
-    pub fn start(data_dir: &std::path::Path, doh: &Arc<Doh>) -> anyhow::Result<Arc<Self>> {
+    pub fn start(data_dir: &std::path::Path, doh: &Arc<Doh>, nse: Option<Arc<crate::bhavcopy::Bhavcopy>>) -> anyhow::Result<Arc<Self>> {
         let dir = data_dir.join("filings").join("nse");
         std::fs::create_dir_all(&dir)?;
         let bse_dir = data_dir.join("filings").join("bse");
@@ -302,7 +379,7 @@ impl Filings {
             .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
             .timeout(Duration::from_secs(30))
             .build()?;
-        let me = Arc::new(Self { dir, bse_dir, http, cookies: Mutex::new(None), recent: RwLock::new(Vec::new()), companies: Mutex::new(HashMap::new()), actions: Mutex::new(HashMap::new()), nse_blocked_until: AtomicI64::new(0), bse_scrips: RwLock::new(Vec::new()) });
+        let me = Arc::new(Self { dir, bse_dir, http, cookies: Mutex::new(None), recent: RwLock::new(Vec::new()), companies: Mutex::new(HashMap::new()), actions: Mutex::new(HashMap::new()), nse_blocked_until: AtomicI64::new(0), bse_scrips: RwLock::new(Vec::new()), bse_blocked_until: AtomicI64::new(0), rss_at: AtomicI64::new(0), nse });
         if let Ok(bytes) = std::fs::read(me.scrips_path()) {
             if let Ok(list) = serde_json::from_slice::<Vec<Scrip>>(&bytes) {
                 *me.bse_scrips.write().unwrap_or_else(|e| e.into_inner()) = list;
@@ -379,6 +456,11 @@ impl Filings {
                     }
                 }
                 backfilled = true;
+            }
+            // NSE's RSS feed, every pass and whatever the hour: its latest items, kept.
+            match self.fetch_rss().await {
+                Ok(n) => changed |= n > 0,
+                Err(e) => tracing::warn!(error = format!("{e:#}"), "reading NSE's announcements feed"),
             }
             if awake {
                 match self.fetch_day(today).await {
@@ -480,6 +562,7 @@ impl Filings {
 
     /// One question of BSE's: no cookies, its own site as Origin and Referer.
     async fn ask_bse(&self, query: &[(&str, String)]) -> anyhow::Result<Value> {
+        self.bse_ready()?;
         // Digits, letters and the minus of `-1` only, as every value here is: no escaping wanted.
         let q: Vec<String> = query.iter().map(|(k, v)| format!("{k}={}", v.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>())).collect();
         let url = format!("{BSE_API}?{}", q.join("&"));
@@ -495,6 +578,7 @@ impl Filings {
         let status = resp.status();
         let body = resp.text().await?;
         if !status.is_success() {
+            self.bse_refused(status);
             bail!("{status} from BSE's announcements");
         }
         serde_json::from_str(&body).with_context(|| format!("BSE's answer is no JSON: {}", body.chars().take(80).collect::<String>()))
@@ -562,6 +646,7 @@ impl Filings {
 
     /// BSE's list of active equities, a group at a time, kept as a file.
     async fn fetch_scrips(&self) -> anyhow::Result<()> {
+        self.bse_ready()?;
         let mut all: Vec<Scrip> = Vec::new();
         for group in BSE_GROUPS {
             let url = format!("{BSE_SCRIPS}?Group={group}&Scripcode=&industry=&segment=Equity&status=Active");
@@ -575,6 +660,7 @@ impl Filings {
                 .await
                 .context("asking BSE's list of securities")?;
             if !resp.status().is_success() {
+                self.bse_refused(resp.status());
                 bail!("{} from BSE's list of securities", resp.status());
             }
             let body: Value = serde_json::from_str(&resp.text().await?).unwrap_or(Value::Null);
@@ -601,16 +687,40 @@ impl Filings {
         list.iter().find(|s| !isin.is_empty() && s.isin == isin).or_else(|| list.iter().find(|s| s.id.eq_ignore_ascii_case(ticker))).map(|s| s.code.clone())
     }
 
-    /// One BSE scrip's corporate actions by ex-date, from 2018 to a year ahead, kept a day.
+    /// One BSE scrip's corporate actions by ex-date, from 2018 to a year ahead:
+    /// kept as a file and read again a week on; the kept ones when BSE refuses.
     pub async fn actions_bse(&self, code: &str) -> anyhow::Result<Vec<Action>> {
+        let code: String = code.chars().filter(char::is_ascii_digit).collect();
         let key = format!("actions:{code}");
         if let Some((at, l)) = self.actions.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             if now_ms() - at < DAY {
                 return Ok((**l).clone());
             }
         }
+        let path = self.bse_dir.with_file_name("bse-actions").join(format!("{code}.json"));
+        let kept: Option<Vec<Action>> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Vec<Action>>(&b).ok()).map(|l| l.into_iter().map(|a| Action { kind: action_kind(&a.purpose), ..a }).collect());
+        let fresh = std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| (e.as_millis() as i64) < ACTIONS_EVERY));
+        if let Some(l) = kept.as_ref().filter(|_| fresh || self.bse_ready().is_err()) {
+            return Ok(l.clone());
+        }
+        match self.ask_actions_bse(&code).await {
+            Ok(got) => {
+                std::fs::create_dir_all(path.parent().expect("a folder"))?;
+                std::fs::write(&path, serde_json::to_vec(&got)?)?;
+                let mut held = self.actions.lock().unwrap_or_else(|e| e.into_inner());
+                if held.len() > 500 {
+                    held.clear();
+                }
+                held.insert(key, (now_ms(), Arc::new(got.clone())));
+                Ok(got)
+            }
+            Err(e) => kept.ok_or(e),
+        }
+    }
+
+    async fn ask_actions_bse(&self, code: &str) -> anyhow::Result<Vec<Action>> {
+        self.bse_ready()?;
         let today = (now_ms() + IST).div_euclid(DAY);
-        let code: String = code.chars().filter(char::is_ascii_digit).collect();
         let url = format!("{BSE_ACTIONS}?ddlcategorys=E&ddlindustrys=&segment=0&strSearch=D&Fdate=20180101&TDate={}&Purposecode=&scripcode={code}", compact(today + 365));
         let resp = self
             .http
@@ -624,15 +734,78 @@ impl Filings {
         let status = resp.status();
         let body = resp.text().await?;
         if !status.is_success() {
+            self.bse_refused(status);
             bail!("{status} from BSE's corporate actions");
         }
-        let got = parse_actions(&serde_json::from_str(&body).with_context(|| format!("BSE's answer is no JSON: {}", body.chars().take(80).collect::<String>()))?);
-        let mut held = self.actions.lock().unwrap_or_else(|e| e.into_inner());
-        if held.len() > 500 {
-            held.clear();
+        Ok(parse_actions(&serde_json::from_str(&body).with_context(|| format!("BSE's answer is no JSON: {}", body.chars().take(80).collect::<String>()))?))
+    }
+
+    /// Whether BSE may be asked: not within an hour of turning the server away.
+    fn bse_ready(&self) -> anyhow::Result<()> {
+        if now_ms() < self.bse_blocked_until.load(Ordering::Relaxed) {
+            bail!("BSE turned the server away lately; it is asked again within the hour");
         }
-        held.insert(key, (now_ms(), Arc::new(got.clone())));
-        Ok(got)
+        Ok(())
+    }
+
+    fn bse_refused(&self, status: reqwest::StatusCode) {
+        if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            self.bse_blocked_until.store(now_ms() + BSE_BACK_OFF, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether NSE's RSS feed was read within the last hour: the saved filings stand for a company then.
+    pub fn feed_live(&self) -> bool {
+        now_ms() - self.rss_at.load(Ordering::Relaxed) < HOUR
+    }
+
+    /// NSE's RSS feed read: its equities' items, given their tickers, added to the
+    /// day files they fall in (kept as NSE's own answers are): how many were new.
+    async fn fetch_rss(&self) -> anyhow::Result<usize> {
+        let Some(nse) = &self.nse else { return Ok(0) };
+        let resp = self.http.get(RSS).header(reqwest::header::REFERER, "https://www.nseindia.com/").send().await.context("asking NSE's announcements feed")?;
+        if !resp.status().is_success() {
+            bail!("{} from NSE's announcements feed", resp.status());
+        }
+        let xml = resp.text().await?;
+        let items = parse_rss(&xml);
+        if items.is_empty() && !xml.contains("<rss") {
+            bail!("NSE's announcements feed is no RSS");
+        }
+        self.rss_at.store(now_ms(), Ordering::Relaxed);
+        let (by_ticker, by_name) = nse.ticker_names();
+        let mut days: HashMap<i64, Vec<Value>> = HashMap::new();
+        for it in items {
+            let ticker = it.file_ticker.as_deref().filter(|t| by_ticker.contains(*t)).map(str::to_string).or_else(|| by_name.get(&name_key(&it.company)).cloned());
+            let (Some(ticker), Some(at)) = (ticker, parse_an_dt(&it.an_dt)) else { continue };
+            let day = (at + IST).div_euclid(DAY);
+            days.entry(day).or_default().push(serde_json::json!({ "symbol": ticker, "desc": it.subject, "attchmntText": it.text, "attchmntFile": it.link, "sm_name": it.company, "an_dt": it.an_dt }));
+        }
+        let mut new = 0;
+        for (day, rows) in days {
+            let path = self.dir.join(format!("{}.json", compact(day)));
+            let mut kept: Vec<Value> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            let key = |r: &Value| (r["symbol"].as_str().unwrap_or("").to_string(), r["desc"].as_str().unwrap_or("").to_string(), r["attchmntFile"].as_str().unwrap_or("").to_string());
+            let mut seen: std::collections::HashSet<_> = kept.iter().map(key).collect();
+            let before = kept.len();
+            for r in rows {
+                if seen.insert(key(&r)) {
+                    kept.push(r);
+                }
+            }
+            if kept.len() > before {
+                new += kept.len() - before;
+                let tmp = path.with_extension("tmp");
+                std::fs::write(&tmp, serde_json::to_vec(&kept)?)?;
+                std::fs::rename(&tmp, &path)?;
+            }
+        }
+        Ok(new)
+    }
+
+    /// The kept filings of one NSE ticker (NSE's own days and its RSS feed's), newest first.
+    pub fn saved(&self, ticker: &str) -> Vec<Filing> {
+        self.recent.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| f.exchange == "NSE" && f.symbol == ticker).cloned().collect()
     }
 
     /// The recent days' filings, newest first: of one category, or all.
@@ -710,5 +883,17 @@ mod tests {
         assert_eq!(bse[0].link.as_deref(), Some("https://www.bseindia.com/xml-data/corpfiling/AttachLive/abc.pdf"));
         assert_eq!(bse[0].at, parse_sort_date("2026-12-13 11:02:46").unwrap());
         assert_eq!(category_of("Shareholding", "nothing"), "other");
+    }
+
+    #[test]
+    fn nse_s_feed_reads() {
+        let xml = r#"<rss><channel><title>NSE</title><item><title>Rail Vikas Nigam Limited</title><link>https://nsearchives.nseindia.com/corporate/RVNL_08112026145306_LOA.pdf</link><description>Rail Vikas Nigam Limited has informed the Exchange regarding Letter of Award &amp; contract |SUBJECT: Bagging/Receiving of orders/contracts</description><pubDate>08-NOV-2026 14:53</pubDate></item><item><title>Varanasi Nagar Nigam</title><link>https://nsearchives.nseindia.com/corporate/VNN1234_x.pdf</link><description>Interest |SUBJECT: Payment</description><pubDate>08-NOV-2026 14:50</pubDate></item></channel></rss>"#;
+        let items = parse_rss(xml);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].subject, "Bagging/Receiving of orders/contracts");
+        assert_eq!(items[0].text, "Rail Vikas Nigam Limited has informed the Exchange regarding Letter of Award & contract");
+        assert_eq!(items[0].file_ticker.as_deref(), Some("RVNL"));
+        assert_eq!(parse_an_dt(&items[0].an_dt), parse_sort_date("2026-11-08 14:53:00"));
+        assert_eq!(name_key("Rail Vikas Nigam Limited"), name_key("RAIL VIKAS NIGAM LTD"));
     }
 }

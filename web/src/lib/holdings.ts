@@ -39,6 +39,8 @@ export interface Health {
   adr?: number | null;
   /** NSE's price band for the next day: "2", "5", "10", "20" or "No Band". */
   band?: string | null;
+  /** Market capitalisation, ₹ crores (NSE's shares × the close). */
+  mcap?: number | null;
   /** Its industry, sector and themes (assets/sectors). */
   industry?: string | null;
   sector?: string | null;

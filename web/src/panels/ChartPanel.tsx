@@ -780,7 +780,23 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const pointer = (kind: PointerKind, e: MouseEvent) => {
     const p = local(e);
     const touch = 'pointerType' in e && (e as PointerEvent).pointerType === 'touch';
-    send({ t: 'pointer', id: sid, kind, x: p.x, y: p.y, button: e.button, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, touch });
+    // Shift began a quick measure: held on, it is no constraint of it.
+    send({ t: 'pointer', id: sid, kind, x: p.x, y: p.y, button: e.button, shift: e.shiftKey && !shiftMeasure, ctrl: e.ctrlKey || e.metaKey, touch });
+  };
+
+  // ---- shift + drag (or shift + click, then click): a measure of the % between two
+  // points, as TradingView's; shown until the next click, never saved.
+  let shiftMeasure = false;
+  const [quickMeasure, setQuickMeasure] = createSignal<{ points: DrawingPoint[]; pane?: string } | null>(null);
+  const startMeasure = () => {
+    shiftMeasure = true;
+    setQuickMeasure(null);
+    send({ t: 'tool', id: sid, value: 'measure', style: defaultStyle('measure') });
+  };
+  const endMeasure = (points: DrawingPoint[] | null, pane?: string) => {
+    shiftMeasure = false;
+    if (points) setQuickMeasure({ points, pane });
+    send({ t: 'tool', id: sid, value: offline() === null ? engineKind(tool()) : '', style: tool() ? defaultStyle(tool()) : {} });
   };
 
   // ---- hold: one finger kept still is the crosshair.
@@ -884,6 +900,12 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       key: (key) => {
         if (key === 'Escape' && replayPicking()) {
           cancelReplayPick();
+          return Promise.resolve(true);
+        }
+        if (key === 'Escape' && (quickMeasure() || shiftMeasure)) {
+          setQuickMeasure(null);
+          if (shiftMeasure) endMeasure(null);
+          void call('key', { id: sid, key });
           return Promise.resolve(true);
         }
         return call('key', { id: sid, key });
@@ -1073,6 +1095,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           .filter((d) => visibleOn(d.style, tf) && !d.style.hidden)
           .map((d) => ({ id: d.id, kind: d.kind, points: d.points, label: d.label, style: view.lockDrawings ? { ...d.style, locked: true } : d.style, timeframe: d.timeframe })),
         ...(p ? patternParts(p).map((d, i) => ({ id: -1_000_000 - i, ...d, style: { ...d.style, locked: true } })) : []),
+        ...(quickMeasure() ? [{ id: -4_000_000, kind: 'measure', points: quickMeasure()!.points, label: null, style: { ...defaultStyle('measure'), ...(quickMeasure()!.pane ? { pane: quickMeasure()!.pane } : {}), locked: true } }] : []),
         ...(view.hidePositions ? [] : (traded()?.parts ?? [])).map((d, i) => ({ id: -3_000_000 - i, ...d, style: { ...d.style, locked: true } })),
         // The order system's lines that a drag acts on stay unlocked (`live`); the rest the pointer passes through.
         ...(props.training?.overlay() ?? (view.hidePositions ? [] : liveShapes()[market()]) ?? []).map((d, i) => ({ id: -2_000_000 - i, ...d, style: { ...d.style, locked: !d.style.live } })),
@@ -1526,6 +1549,10 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     switch (e.type) {
       case 'drawingCreated': {
         const { points, pane } = e;
+        if (shiftMeasure && e.kind === 'measure') {
+          endMeasure(points, pane);
+          break;
+        }
         // A note and a callout ask for their words first.
         if (e.kind === 'text' || e.kind === 'callout' || e.kind === 'signpost' || e.kind === 'comment') setOverlay({ kind: 'note', save: (label) => void createDrawing(e.kind, points, label, pane) });
         // A preset (a ray, an extended line) is saved as its kind with the preset's look.
@@ -2182,6 +2209,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               }
               if (spent) return;
             }
+            // A quick measure shown goes at the next click; shift with no tool armed starts one.
+            if (quickMeasure() && !shiftMeasure) setQuickMeasure(null);
+            if (e.shiftKey && e.button === 0 && e.pointerType !== 'touch' && !tool() && !shiftMeasure) startMeasure();
             pointer('down', e);
           }}
           onPointerMove={(e) => {
@@ -2539,6 +2569,10 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             </div>
             <Show when={!props.panel.legendShut}>
               <For each={layers()}>{(layer) => <LayerRow label={named(layerLabel(layer.id, layer.label))} off={hidden().has(layer.id) || chartView().hideIndicators} locked={chartView().lockIndicators} onToggle={() => toggleLayer(layer.id)} onRemove={() => removeLayer(layer.id)} onSettings={() => editStudy(layer.id)} />}</For>
+              {/* An Indian stock's info box, turned on and off from its eye like an indicator. */}
+              <Show when={stockExchange(market())}>
+                <LayerRow label={tl('Info box')} off={!!props.panel.infoShut} locked={chartView().lockIndicators} onToggle={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })} />
+              </Show>
             </Show>
             <For each={props.panel.legendShut ? [] : topStudies()}>{(s) => studyRow(s)}</For>
             {/* The list's own handle, under it: folded, the count is all that

@@ -209,6 +209,11 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
         fallback={
           <div class="empty hd-empty" style={{ display: props.panel.view === 'holdings' ? undefined : 'none' }}>
             <p>{tl('Import your holdings to see their health, risk and returns against NIFTY.')}</p>
+            <p>
+              <button class="tb on" onClick={() => file.click()}>
+                {tl('Import holdings CSV')}
+              </button>
+            </p>
             <p class="dim">{tl('In Zerodha: Console → Portfolio → Holdings → Download, as CSV. The file stays in this browser.')}</p>
           </div>
         }
