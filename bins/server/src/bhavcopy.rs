@@ -180,7 +180,7 @@ struct Listing {
 }
 
 /// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 4;
+const BUILT_WITH: u32 = 5;
 
 /// What other parts of the server read of a listed stock.
 pub struct StockRef {
@@ -455,7 +455,9 @@ impl Bhavcopy {
             .iter()
             .map(|(k, bars)| screens::Listed { market: format!("{}:{}", Venue::Index.id(), listed[k].symbol), ticker: listed[k].ticker.clone(), name: listed[k].name.clone(), bars })
             .collect();
-        let found = screens::run(&stocks);
+        // NIFTY 50's closes, as NSE's indices were last built (the same series folder): the RS screens' benchmark.
+        let bench: Option<HashMap<i64, f64>> = MarketRef::new(Venue::Index, "NIFTY_50_NSEI").map(|m| load(&self.dir, &m).to_candles().into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect()).filter(|m: &HashMap<i64, f64>| !m.is_empty());
+        let found = screens::run(&stocks, bench.as_ref());
         let health = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "stocks": screens::health(&stocks) }))?;
         let screens = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "screens": found }))?;
         let breadth = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "days": tracker.breadth }))?;
