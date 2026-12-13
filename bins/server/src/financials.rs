@@ -57,6 +57,32 @@ pub struct Company {
     /// The top ratios as shown: `Market Cap` → `₹ 42,818 Cr.`.
     pub ratios: Vec<(String, String)>,
     pub tables: BTreeMap<String, Table>,
+    /// Both pages were read and the more recent kept (a stale consolidated page is not trusted alone).
+    #[serde(default)]
+    pub compared: bool,
+}
+
+/// A consolidated page whose latest quarter is older than this is read beside the standalone one.
+const QUARTERS_STALE: i64 = 270 * DAY;
+
+/// The day (since the epoch) a period's column ends: `Sep 2026` is 30 Sep 2026; `TTM` none.
+fn period_end(col: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (m, y) = col.trim().split_once(' ')?;
+    let m = MONTHS.iter().position(|x| x.eq_ignore_ascii_case(m))? as u32 + 1;
+    let y: i64 = y.trim().parse().ok()?;
+    let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+    Some(tradoor_core::time::days_from_civil(ny, nm, 1) - 1)
+}
+
+/// The end of a company's latest quarter on its page, days since the epoch.
+fn latest_quarter(c: &Company) -> Option<i64> {
+    c.tables.get("quarters")?.columns.iter().filter_map(|col| period_end(col)).max()
+}
+
+/// Whether a page's quarters stop long before `now` (ms).
+fn stale_quarters(c: &Company, now: i64) -> bool {
+    latest_quarter(c).is_none_or(|d| now - d * DAY > QUARTERS_STALE)
 }
 
 pub struct Financials {
@@ -119,6 +145,10 @@ impl Financials {
         if now_ms() - c.fetched_at > STALE {
             return true;
         }
+        // Kept from a stale consolidated page before both were compared: read again, once.
+        if c.consolidated && !c.compared && stale_quarters(c, now_ms()) {
+            return true;
+        }
         let read_day = (c.fetched_at + crate::filings::IST).div_euclid(DAY);
         self.nse.announcements_of(&c.ticker).iter().take_while(|(day, ..)| *day >= read_day).any(|(_, subject, text)| crate::filings::category_of(subject, text) == "results")
     }
@@ -171,7 +201,7 @@ impl Financials {
                 code.push_str(&format!("%{b:02X}"));
             }
         }
-        let mut got = None;
+        let mut pages: Vec<Company> = Vec::new();
         for (url, consolidated) in [(format!("https://www.screener.in/company/{code}/consolidated/"), true), (format!("https://www.screener.in/company/{code}/"), false)] {
             let (status, html) = self.get(&url).await?;
             if status == reqwest::StatusCode::NOT_FOUND {
@@ -181,14 +211,23 @@ impl Financials {
                 bail!("{status} from {url}");
             }
             let mut c = parse_page(&html);
-            // A company with no group files its figures alone: the plain page has them.
-            if c.tables.get("quarters").is_none_or(|t| t.columns.is_empty() || t.rows.iter().all(|r| r.values.iter().all(Option::is_none))) && consolidated {
-                continue;
-            }
             c.consolidated = consolidated;
-            got = Some(c);
-            break;
+            let empty = c.tables.get("quarters").is_none_or(|t| t.columns.is_empty() || t.rows.is_empty());
+            // A current consolidated page is the one; a stale or empty one is set beside the standalone page.
+            let done = consolidated && !empty && !stale_quarters(&c, now_ms());
+            if !empty {
+                pages.push(c);
+            }
+            if done {
+                break;
+            }
         }
+        let compared = pages.len() > 1 || pages.first().is_some_and(|c| !c.consolidated);
+        // The more recent quarters win; the group's figures where both are as recent.
+        let got = pages.into_iter().max_by_key(|c| (latest_quarter(c).unwrap_or(i64::MIN), c.consolidated)).map(|mut c| {
+            c.compared = compared;
+            c
+        });
         let mut c = got.ok_or_else(|| anyhow::anyhow!("no page on screener.in for {ticker}"))?;
         c.ticker = ticker.to_string();
         c.fetched_at = now_ms();
@@ -290,6 +329,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn periods_end_where_they_should() {
+        assert_eq!(period_end("Sep 2026"), Some(tradoor_core::time::days_from_civil(2026, 9, 30)));
+        assert_eq!(period_end("Dec 2021"), Some(tradoor_core::time::days_from_civil(2021, 12, 31)));
+        assert_eq!(period_end("TTM"), None);
+        let mut c = Company::default();
+        c.tables.insert("quarters".into(), Table { columns: vec!["Dec 2021".into()], rows: vec![] });
+        let now = tradoor_core::time::days_from_civil(2026, 12, 13) * DAY;
+        assert!(stale_quarters(&c, now), "MACPOWER's consolidated page stopped in 2021");
+        c.tables.get_mut("quarters").unwrap().columns.push("Sep 2026".into());
+        assert!(!stale_quarters(&c, now));
+    }
+
+    #[test]
     fn a_company_page_reads() {
         let html = r#"<ul id="top-ratios">
   <li class="flex"><span class="name"> Market Cap </span><span class="nowrap value">₹ <span class="number">42,818</span> Cr.</span></li>
@@ -306,5 +358,6 @@ mod tests {
         assert_eq!(q.rows[1], Row { label: "OPM %".into(), values: vec![Some(25.0), None] });
     }
 }
+
 
 

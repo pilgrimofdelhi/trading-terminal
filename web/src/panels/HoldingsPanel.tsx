@@ -40,7 +40,10 @@ async function screenHits(): Promise<Map<string, string[]>> {
 
 const inr = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
 const rupees = (v: number) => `${v < 0 ? '−' : ''}₹${inr.format(Math.abs(v))}`;
-const signed = (v: number | null, digits = 1) => (v === null ? '–' : `${v > 0 ? '+' : ''}${v.toFixed(digits)}%`);
+/** A change in percent, signed; a figure missing (null, undefined or not a number) shows as a dash. */
+const signed = (v: number | null | undefined, digits = 1) => (v == null || !Number.isFinite(v) ? '–' : `${v > 0 ? '+' : ''}${v.toFixed(digits)}%`);
+/** A figure to `digits` places, a dash where there is none. */
+const fixed = (v: number | null | undefined, digits: number) => (v == null || !Number.isFinite(v) ? '–' : v.toFixed(digits));
 const TREND: Record<Position['trend'], [string, string]> = {
   strong: ['Strong', 'Passes Minervini’s trend template'],
   up: ['Uptrend', 'Above a rising 200-day average'],
@@ -275,7 +278,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
         </div>
         <div class="hd-alloc" aria-hidden="true">
           <For each={rows().filter((r) => r.weight > 0)}>
-            {(r, i) => <span style={{ width: `${r.weight}%`, background: `hsl(${(i() * 47) % 360} 55% 52%)` }} data-tip={`${symbolOf(r.market)} · ${r.weight.toFixed(1)}%`} />}
+            {(r, i) => <span style={{ width: `${r.weight}%`, background: `hsl(${(i() * 47) % 360} 55% 52%)` }} data-tip={`${symbolOf(r.market)} · ${fixed(r.weight, 1)}%`} />}
           </For>
         </div>
         <Show when={bySector().length}>
@@ -283,7 +286,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
             <For each={bySector()}>
               {([sector, weight]) => (
                 <span class="hd-sector">
-                  {sector} <b class="num">{weight.toFixed(0)}%</b>
+                  {sector} <b class="num">{fixed(weight, 0)}%</b>
                 </span>
               )}
             </For>
@@ -305,7 +308,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           </div>
           <For each={rows()}>
             {(r) => (
-              <div class="hd-row" classList={{ active: marketOf(props.panel) === r.market, flagged: r.flags.length > 0 }} onClick={() => open(r.market)} data-tip={[`${r.holding.instrument}: ${r.holding.qty} at ₹${r.holding.avg.toFixed(2)}${r.health ? `, now ₹${r.health.close.toFixed(2)}` : ''}`, ...(r.health?.sector ? [`${r.health.sector}${r.health.industry ? ` · ${r.health.industry}` : ''}${r.health.themes?.length ? ` · ${r.health.themes.join(', ')}` : ''}`] : []), ...(r.health?.delivery != null ? [`delivery ${r.health.delivery.toFixed(0)}% (20-day average ${r.health.delivery_avg?.toFixed(0) ?? '–'}%)`] : []), ...r.flags].join(' · ')}>
+              <div class="hd-row" classList={{ active: marketOf(props.panel) === r.market, flagged: r.flags.length > 0 }} onClick={() => open(r.market)} data-tip={[`${r.holding.instrument}: ${r.holding.qty} at ₹${fixed(r.holding.avg, 2)}${r.health ? `, now ₹${fixed(r.health.close, 2)}` : ''}`, ...(r.health?.sector ? [`${r.health.sector}${r.health.industry ? ` · ${r.health.industry}` : ''}${r.health.themes?.length ? ` · ${r.health.themes.join(', ')}` : ''}`] : []), ...(r.health?.delivery != null ? [`delivery ${fixed(r.health.delivery, 0)}% (20-day average ${fixed(r.health.delivery_avg, 0)}%)`] : []), ...r.flags].join(' · ')}>
                 <span class="sym">
                   <MarketLogo market={r.market} size={13} />
                   <span class="name">{symbolOf(r.market)}</span>
@@ -313,7 +316,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
                     <i class="hd-flag">!</i>
                   </Show>
                 </span>
-                <span class="num r">{r.weight.toFixed(1)}%</span>
+                <span class="num r">{fixed(r.weight, 1)}%</span>
                 <span class="num r" classList={{ bull: r.pnlPct > 0, bear: r.pnlPct < 0 }}>{r.health ? signed(r.pnlPct) : '–'}</span>
                 <span class="num r" classList={{ bull: (r.health?.change ?? 0) > 0, bear: (r.health?.change ?? 0) < 0 }}>{r.health ? signed(r.health.change, 2) : '–'}</span>
                 <span class={`hd-trend ${r.trend}`} data-tip={TREND[r.trend][1]}>{TREND[r.trend][0]}</span>
@@ -327,7 +330,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
                     return h.long > 0 ? `${h.long}/${h.qty}` : h.next ? `${tl('from')} ${DATE(h.next)}` : '–';
                   })()}
                 </span>
-                <span class="num r" classList={{ bear: !!r.health && r.stop !== null && r.health.close < r.stop }}>{r.stop === null ? '–' : r.stop.toFixed(2)}</span>
+                <span class="num r" classList={{ bear: !!r.health && r.stop !== null && r.health.close < r.stop }}>{fixed(r.stop, 2)}</span>
                 <span class="num r">{r.risk > 0 ? rupees(r.risk) : '–'}</span>
                 <span class="sc-note">{(hits() ?? new Map<string, string[]>()).get(r.market)?.join(', ') ?? ''}</span>
               </div>
@@ -400,10 +403,10 @@ function Gains(props: { book: Book | null; fy: string | null; onFy: (fy: string 
                   <span class={`gn-kind ${c.kind}`}>{c.other ? tl('Other') : tl(KIND[c.kind])}</span>
                   <span class="num r">{c.qty}</span>
                   <span class="num r">
-                    {DATE(c.buyDate)} · {c.buyPrice.toFixed(2)}
+                    {DATE(c.buyDate)} · {fixed(c.buyPrice, 2)}
                   </span>
                   <span class="num r">
-                    {DATE(c.sellDate)} · {c.sellPrice.toFixed(2)}
+                    {DATE(c.sellDate)} · {fixed(c.sellPrice, 2)}
                   </span>
                   <span class="num r" classList={{ bull: c.gain > 0, bear: c.gain < 0 }}>{rupees(c.gain)}</span>
                 </div>
@@ -420,7 +423,7 @@ function Gains(props: { book: Book | null; fy: string | null; onFy: (fy: string 
                   <span class="num r">{u.qty}</span>
                   <span class="num r dim">–</span>
                   <span class="num r">
-                    {DATE(u.date)} · {u.price.toFixed(2)}
+                    {DATE(u.date)} · {fixed(u.price, 2)}
                   </span>
                   <span class="num r dim">{rupees(u.qty * u.price)}</span>
                 </div>

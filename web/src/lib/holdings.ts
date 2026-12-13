@@ -99,7 +99,8 @@ export const marketOfHolding = (instrument: string): string => `index:${instrume
 export function loadHoldings(): Holding[] {
   try {
     const list = JSON.parse(readPref(KEY) ?? '[]') as Holding[];
-    return Array.isArray(list) ? list.filter((h) => typeof h.instrument === 'string' && h.qty > 0) : [];
+    // Figures read back as numbers whatever was kept: a holding without them is left out.
+    return Array.isArray(list) ? list.map((h) => ({ instrument: String(h?.instrument ?? ''), qty: Number(h?.qty), avg: Number(h?.avg) })).filter((h) => h.instrument && h.qty > 0 && Number.isFinite(h.avg)) : [];
   } catch {
     return [];
   }
