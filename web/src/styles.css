@@ -864,6 +864,25 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .rc-row.off { box-shadow: inset 2px 0 var(--warn); }
 .rc-why { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hd-lt { white-space: nowrap; }
+/* Announcements: kinds to filter by, then a filing a card. */
+.fl-kinds { display: flex; flex-wrap: wrap; gap: 3px; padding: 4px 8px 6px; border-bottom: 1px solid var(--border); }
+.fl-kind { padding: 1px 7px; font: inherit; font-size: .625rem; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; cursor: pointer; }
+.fl-kind i { margin-left: 4px; font-style: normal; color: var(--dim); }
+.fl-kind.on { color: var(--background, #000); background: var(--primary); border-color: var(--primary); }
+.fl-kind.on i { color: inherit; }
+.fl-kind.order:not(.on) { color: var(--bull); }
+.fl-item { padding: 6px 10px 7px; border-bottom: 1px solid var(--border); font-size: .6875rem; }
+.fl-item.order { box-shadow: inset 2px 0 var(--bull); }
+.fl-item header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 2px; }
+.fl-sym { padding: 0; font: inherit; font-weight: 700; color: var(--text); background: none; border: 0; cursor: pointer; }
+.fl-sym:hover { color: var(--primary); }
+.fl-tag { padding: 0 5px; font-size: .5625rem; color: var(--muted); background: var(--surface-3); border-radius: 2px; text-transform: uppercase; letter-spacing: .04em; }
+.fl-tag.order { color: var(--background, #000); background: var(--bull); }
+.fl-tag.results, .fl-tag.board { color: var(--info); }
+.fl-tag.dividend, .fl-tag.bonus { color: var(--warn); }
+.fl-pdf { margin-left: auto; font-size: .625rem; color: var(--info); text-decoration: none; }
+.fl-subject { display: block; font-weight: 600; color: var(--text); }
+.fl-text { margin: 2px 0 0; color: var(--muted); line-height: 1.45; }
 /* Market breadth: Stockbee's Market Monitor, a row a day. */
 .br-table { width: 100%; border-collapse: collapse; font-size: .6875rem; }
 .br-table th { position: sticky; top: 0; z-index: 1; padding: 3px 6px; font-weight: 400; color: var(--dim); text-align: right; white-space: nowrap; background: var(--surface); border-bottom: 1px solid var(--border); }

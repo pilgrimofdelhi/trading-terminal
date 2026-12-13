@@ -1,0 +1,344 @@
+//! Company announcements filed with NSE: orders won, results, board meetings,
+//! dividends, ratings and the rest, read from the JSON behind nseindia.com's
+//! Corporate Filings page. It is not an official feed: it wants the cookies a
+//! visit to the site's home page sets, and it may change or turn this server
+//! away; read only when NSE's Bhavcopy is.
+//!
+//! The last `RECENT_DAYS` days of every company are kept, a file a day under
+//! `{data}/filings/nse/{YYYYMMDD}.json`, today's read again every quarter hour
+//! from 08:00 to midnight in Mumbai; one company's older filings are asked for
+//! when they are, and kept a few hours. Each is given a category from its
+//! subject and summary, an order won among them.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use anyhow::{bail, Context};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tradoor_core::time::{civil_from_days, DAY, HOUR, MINUTE};
+use tradoor_store::now_ms;
+
+use crate::dns::Doh;
+
+const HOME: &str = "https://www.nseindia.com/";
+const API: &str = "https://www.nseindia.com/api/corporate-announcements?index=equities";
+const REFERER: &str = "https://www.nseindia.com/companies-listing/corporate-filings-announcements";
+/// Days kept of every company's filings.
+const RECENT_DAYS: i64 = 30;
+/// Mumbai is UTC+5:30.
+const IST: i64 = 5 * HOUR + 30 * MINUTE;
+const POLL: Duration = Duration::from_secs(15 * 60);
+/// One company's older filings, kept this long once asked for.
+const COMPANY_FOR: i64 = 6 * HOUR;
+/// A summary longer than this is cut: the filing itself is a link away.
+const TEXT_MOST: usize = 600;
+
+/// One filing.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Filing {
+    /// NSE's ticker: `M&M`.
+    pub symbol: String,
+    pub company: String,
+    /// When it was filed, milliseconds since the epoch.
+    pub at: i64,
+    /// NSE's subject: "Outcome of Board Meeting", "Bagging/Receiving of orders/contracts".
+    pub subject: String,
+    /// The company's own summary.
+    pub text: String,
+    /// The filing as filed, a PDF on NSE's archive.
+    pub link: Option<String>,
+    pub category: &'static str,
+}
+
+/// What a filing is about, from its subject and summary: the first that fits.
+const CATEGORIES: &[(&str, &[&str])] = &[
+    ("order", &["bagging", "receiving of order", "order received", "orders received", "work order", "purchase order", "letter of award", "letter of acceptance", "loa ", "contract award", "awarded", "secured an order", "receipt of order"]),
+    ("results", &["financial result", "quarterly result", "audited result", "unaudited result"]),
+    ("board", &["board meeting", "outcome of board"]),
+    ("dividend", &["dividend"]),
+    ("bonus", &["bonus", "split", "sub-division", "subdivision"]),
+    ("rating", &["credit rating", "rating"]),
+    ("deal", &["acquisition", "amalgamation", "merger", "scheme of arrangement", "joint venture", "investment in"]),
+    ("fundraise", &["preferential", "qip", "rights issue", "allotment", "warrants", "fund raising", "raising of funds"]),
+    ("insider", &["sast", "insider trading", "regulation 29", "regulation 31", "reg. 29", "reg. 31", "pledge", "encumbrance"]),
+    ("meeting", &["analyst", "investor meet", "earnings call", "conference call", "investor presentation"]),
+    ("agm", &["agm", "egm", "annual general", "extra-ordinary general", "postal ballot", "e-voting"]),
+];
+
+pub fn category_of(subject: &str, text: &str) -> &'static str {
+    let subject = subject.to_ascii_lowercase();
+    let text = text.to_ascii_lowercase();
+    // The subject first: a summary mentions much it is not about.
+    for &(name, words) in CATEGORIES {
+        if words.iter().any(|w| subject.contains(w)) {
+            return name;
+        }
+    }
+    // An order is often filed under "General Updates": its summary says so.
+    if CATEGORIES[0].1.iter().any(|w| text.contains(w)) {
+        return "order";
+    }
+    "other"
+}
+
+/// NSE's answer as filings, whatever of its fields it carries.
+pub fn parse(answer: &Value) -> Vec<Filing> {
+    let rows = answer.as_array().or_else(|| answer["data"].as_array()).cloned().unwrap_or_default();
+    rows.iter()
+        .filter_map(|r| {
+            let s = |k: &str| r[k].as_str().map(str::trim).filter(|v| !v.is_empty());
+            let symbol = s("symbol")?.to_string();
+            let subject = s("desc").or(s("subject")).unwrap_or("Announcement").to_string();
+            let mut text = s("attchmntText").or(s("text")).unwrap_or("").replace(['\r', '\n'], " ");
+            if text.len() > TEXT_MOST {
+                let cut = (0..=TEXT_MOST).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
+                text.truncate(cut);
+                text.push('…');
+            }
+            let at = s("sort_date").and_then(parse_sort_date).or_else(|| s("an_dt").and_then(parse_an_dt))?;
+            Some(Filing {
+                company: s("sm_name").unwrap_or(&symbol).to_string(),
+                category: category_of(&subject, &text),
+                link: s("attchmntFile").filter(|l| l.starts_with("https://")).map(str::to_string),
+                symbol,
+                at,
+                subject,
+                text,
+            })
+        })
+        .collect()
+}
+
+/// `2026-12-13 18:30:15`, in Mumbai.
+fn parse_sort_date(s: &str) -> Option<i64> {
+    let (date, time) = s.split_once(' ').unwrap_or((s, "00:00:00"));
+    let day = tradoor_core::time::parse_iso(date)?;
+    let mut t = time.split(':').map(|p| p.parse::<i64>().ok());
+    let (h, m, sec) = (t.next().flatten().unwrap_or(0), t.next().flatten().unwrap_or(0), t.next().flatten().unwrap_or(0));
+    Some(day + h * HOUR + m * MINUTE + sec * 1000 - IST)
+}
+
+/// `13-Dec-2026 18:30:15`, in Mumbai.
+fn parse_an_dt(s: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+    let (date, time) = s.split_once(' ').unwrap_or((s, "00:00:00"));
+    let mut p = date.split('-');
+    let (d, mon, y) = (p.next()?.parse::<u32>().ok()?, p.next()?.to_ascii_uppercase(), p.next()?.parse::<i64>().ok()?);
+    let m = MONTHS.iter().position(|x| *x == mon)? as u32 + 1;
+    parse_sort_date(&format!("{y:04}-{m:02}-{d:02} {time}"))
+}
+
+/// `13-12-2026`, as NSE's dates are asked.
+fn ddmmyyyy(day: i64) -> String {
+    let (y, m, d) = civil_from_days(day);
+    format!("{d:02}-{m:02}-{y:04}")
+}
+
+fn compact(day: i64) -> String {
+    let (y, m, d) = civil_from_days(day);
+    format!("{y:04}{m:02}{d:02}")
+}
+
+pub struct Filings {
+    dir: PathBuf,
+    http: reqwest::Client,
+    /// The cookies NSE's home page set, sent with each question.
+    cookies: Mutex<Option<(i64, String)>>,
+    /// The recent days' filings, newest first.
+    recent: RwLock<Vec<Filing>>,
+    /// One company's filings asked for, with when.
+    companies: Mutex<HashMap<String, (i64, Arc<Vec<Filing>>)>>,
+}
+
+impl Filings {
+    pub fn start(data_dir: &std::path::Path, doh: &Arc<Doh>) -> anyhow::Result<Arc<Self>> {
+        let dir = data_dir.join("filings").join("nse");
+        std::fs::create_dir_all(&dir)?;
+        let http = reqwest::Client::builder()
+            .dns_resolver(doh.resolver())
+            .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        let me = Arc::new(Self { dir, http, cookies: Mutex::new(None), recent: RwLock::new(Vec::new()), companies: Mutex::new(HashMap::new()) });
+        me.load();
+        tokio::spawn(me.clone().run());
+        Ok(me)
+    }
+
+    /// The kept days, read back at start.
+    fn load(&self) {
+        let today = (now_ms() + IST).div_euclid(DAY);
+        let mut all = Vec::new();
+        for day in today - RECENT_DAYS..=today {
+            if let Ok(bytes) = std::fs::read(self.dir.join(format!("{}.json", compact(day)))) {
+                if let Ok(list) = serde_json::from_slice::<Vec<Value>>(&bytes) {
+                    all.extend(parse(&Value::Array(list)));
+                }
+            }
+        }
+        self.set_recent(all);
+    }
+
+    fn set_recent(&self, mut all: Vec<Filing>) {
+        all.sort_by(|a, b| b.at.cmp(&a.at));
+        all.dedup_by(|a, b| a.symbol == b.symbol && a.at == b.at && a.subject == b.subject);
+        *self.recent.write().unwrap_or_else(|e| e.into_inner()) = all;
+    }
+
+    async fn run(self: Arc<Self>) {
+        let mut backfilled = false;
+        loop {
+            let now = now_ms() + IST;
+            let today = now.div_euclid(DAY);
+            let awake = now.rem_euclid(DAY) >= 8 * HOUR;
+            let mut changed = false;
+            if !backfilled {
+                for day in today - RECENT_DAYS..today {
+                    if self.dir.join(format!("{}.json", compact(day))).is_file() {
+                        continue;
+                    }
+                    match self.fetch_day(day).await {
+                        Ok(()) => changed = true,
+                        Err(e) => {
+                            tracing::warn!(error = format!("{e:#}"), day = compact(day), "reading NSE's announcements");
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                backfilled = true;
+            }
+            if awake {
+                match self.fetch_day(today).await {
+                    Ok(()) => changed = true,
+                    Err(e) => tracing::warn!(error = format!("{e:#}"), "reading NSE's announcements"),
+                }
+            }
+            if changed {
+                self.load();
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// The cookies NSE's home page sets, kept for half an hour.
+    async fn cookies(&self) -> anyhow::Result<String> {
+        if let Some((at, c)) = self.cookies.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            if now_ms() - at < 30 * MINUTE {
+                return Ok(c);
+            }
+        }
+        let resp = self.http.get(HOME).header(reqwest::header::ACCEPT, "text/html").send().await.context("visiting nseindia.com")?;
+        let jar: Vec<String> = resp.headers().get_all(reqwest::header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()).filter_map(|v| v.split(';').next()).map(str::to_string).collect();
+        if jar.is_empty() {
+            bail!("nseindia.com set no cookies ({})", resp.status());
+        }
+        let c = jar.join("; ");
+        *self.cookies.lock().unwrap_or_else(|e| e.into_inner()) = Some((now_ms(), c.clone()));
+        Ok(c)
+    }
+
+    async fn ask(&self, query: &str) -> anyhow::Result<Value> {
+        for attempt in 0..2 {
+            let cookies = self.cookies().await?;
+            let url = format!("{API}{query}");
+            let resp = self
+                .http
+                .get(&url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .header(reqwest::header::REFERER, REFERER)
+                .header(reqwest::header::COOKIE, cookies)
+                .send()
+                .await
+                .with_context(|| format!("asking {url}"))?;
+            let status = resp.status();
+            if (status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN) && attempt == 0 {
+                // The cookies went stale: new ones, once.
+                *self.cookies.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                continue;
+            }
+            if !status.is_success() {
+                bail!("{status} from {url}");
+            }
+            let body = resp.text().await.with_context(|| format!("reading {url}"))?;
+            return serde_json::from_str(&body).with_context(|| format!("NSE's answer is no JSON: {}", body.chars().take(80).collect::<String>()));
+        }
+        bail!("NSE turned the announcements away twice")
+    }
+
+    /// One day's filings of every company, kept as NSE gave them.
+    async fn fetch_day(&self, day: i64) -> anyhow::Result<()> {
+        let d = ddmmyyyy(day);
+        let answer = self.ask(&format!("&from_date={d}&to_date={d}")).await?;
+        let rows = answer.as_array().cloned().or_else(|| answer["data"].as_array().cloned()).ok_or_else(|| anyhow::anyhow!("no list in NSE's answer"))?;
+        let path = self.dir.join(format!("{}.json", compact(day)));
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&rows)?)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    /// The recent days' filings, newest first: of one category, or all.
+    pub fn recent(&self, category: Option<&str>, days: i64, most: usize) -> Vec<Filing> {
+        let from = now_ms() - days.clamp(1, RECENT_DAYS) * DAY;
+        self.recent.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| f.at >= from && category.is_none_or(|c| f.category == c)).take(most).cloned().collect()
+    }
+
+    /// One company's filings, newest first: NSE asked for its whole list the
+    /// first time, the recent days' joined to it.
+    pub async fn company(&self, symbol: &str) -> anyhow::Result<Vec<Filing>> {
+        let held = self.companies.lock().unwrap_or_else(|e| e.into_inner()).get(symbol).filter(|(at, _)| now_ms() - at < COMPANY_FOR).map(|(_, l)| l.clone());
+        let mut list: Vec<Filing> = match held {
+            Some(l) => (*l).clone(),
+            None => {
+                let mut q = String::from("&symbol=");
+                for b in symbol.bytes() {
+                    if b.is_ascii_alphanumeric() || b == b'-' {
+                        q.push(b as char);
+                    } else {
+                        q.push_str(&format!("%{b:02X}"));
+                    }
+                }
+                let got = parse(&self.ask(&q).await?);
+                let mut companies = self.companies.lock().unwrap_or_else(|e| e.into_inner());
+                if companies.len() > 200 {
+                    companies.clear();
+                }
+                companies.insert(symbol.to_string(), (now_ms(), Arc::new(got.clone())));
+                got
+            }
+        };
+        list.extend(self.recent.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| f.symbol == symbol).cloned());
+        list.sort_by(|a, b| b.at.cmp(&a.at));
+        list.dedup_by(|a, b| a.at == b.at && a.subject == b.subject);
+        Ok(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nse_s_answer_reads_and_is_sorted_into_kinds() {
+        let answer = serde_json::json!([
+            { "symbol": "RVNL", "desc": "Bagging/Receiving of orders/contracts", "attchmntText": "Rail Vikas Nigam Limited has informed the Exchange regarding receipt of Letter of Award from Central Railway", "attchmntFile": "https://nsearchives.nseindia.com/corporate/RVNL_13122026.pdf", "sm_name": "Rail Vikas Nigam Limited", "an_dt": "13-Dec-2026 18:30:15", "sort_date": "2026-12-13 18:30:15" },
+            { "symbol": "M&M", "desc": "General Updates", "attchmntText": "The company has secured an order worth Rs 500 crore", "an_dt": "12-Dec-2026 10:00:00" },
+            { "symbol": "TCS", "desc": "Outcome of Board Meeting", "attchmntText": "Financial results for the quarter", "sort_date": "2026-12-11 16:00:00" },
+            { "desc": "no symbol" },
+        ]);
+        let got = parse(&answer);
+        assert_eq!(got.len(), 3);
+        assert_eq!((got[0].symbol.as_str(), got[0].category, got[0].company.as_str()), ("RVNL", "order", "Rail Vikas Nigam Limited"));
+        assert_eq!(got[0].at, parse_sort_date("2026-12-13 18:30:15").unwrap());
+        assert_eq!(got[0].at % DAY, 13 * HOUR + 15_000, "18:30:15 in Mumbai is 13:00:15 UTC");
+        assert_eq!((got[1].category, got[1].link.as_ref()), ("order", None), "an order filed as a general update");
+        assert_eq!(got[1].at, parse_an_dt("12-Dec-2026 10:00:00").unwrap());
+        assert_eq!(got[2].category, "board");
+        assert_eq!(category_of("Dividend", ""), "dividend");
+        assert_eq!(category_of("Shareholding", "nothing"), "other");
+    }
+}

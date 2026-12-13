@@ -147,6 +147,8 @@ pub struct Indices {
     filed: Vec<Ihsg>,
     /// NSE's and BSE's stocks, those the server reads.
     stocks: Vec<Arc<Bhavcopy>>,
+    /// NSE's company announcements, read with its stocks.
+    filings: Option<Arc<crate::filings::Filings>>,
     /// Moves with every write: an answer worked out before it is stale.
     generation: AtomicU64,
     /// Answers by request, each with the generation it was worked out in.
@@ -165,7 +167,7 @@ struct Caps {
 }
 
 impl Indices {
-    pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, data_dir: &Path, stocks: Vec<Arc<Bhavcopy>>) -> anyhow::Result<Arc<Self>> {
+    pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, data_dir: &Path, stocks: Vec<Arc<Bhavcopy>>, filings: Option<Arc<crate::filings::Filings>>) -> anyhow::Result<Arc<Self>> {
         let http = reqwest::Client::builder().dns_resolver(doh.resolver()).user_agent(concat!("Stonky/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(30)).build()?;
         let indices = Arc::new(Self {
             pool,
@@ -174,6 +176,7 @@ impl Indices {
             caps: Mutex::new(Caps::default()),
             filed: vec![Ihsg::open(data_dir)?, Ihsg::open_as(data_dir, ihsg::SENSEX)?],
             stocks,
+            filings,
             generation: AtomicU64::new(0),
             answers: std::sync::Mutex::new(HashMap::new()),
         });
@@ -1129,4 +1132,30 @@ pub async fn breadth(State(state): State<AppState>, Query(ask): Query<ExchangeAs
 pub async fn stock_health(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
     let body = stocks_of(&state, &ask)?.health().ok_or_else(|| ApiError::bad_request("the stocks' health is not built yet: the history is still being read"))?;
     Ok(daily_json(body))
+}
+
+#[derive(Deserialize)]
+pub struct FilingsAsk {
+    /// A stock as the page names it (`index:M_M_NS`), or NSE's ticker (`M&M`).
+    market: Option<String>,
+    category: Option<String>,
+    days: Option<i64>,
+}
+
+/// `GET /api/filings?market=index:RVNL_NS`: one company's announcements, newest
+/// first; with no market, every company's of the last `days` (7 by default),
+/// of one `category` (`order`, `results`…) where named. See filings.rs.
+pub async fn filings(State(state): State<AppState>, Query(ask): Query<FilingsAsk>) -> ApiResult<Response> {
+    let filings = state.indices.filings.clone().ok_or_else(|| ApiError::bad_request("announcements are read with NSE's stocks (TRADOOR_BHAVCOPY=nse)"))?;
+    let list = match ask.market.as_deref() {
+        Some(m) => {
+            let symbol = m.strip_prefix("index:").unwrap_or(m);
+            // The page's symbol to NSE's ticker: M_M_NS is M&M.
+            let ticker = state.indices.stocks.iter().find_map(|s| s.ticker_of(symbol)).unwrap_or_else(|| symbol.trim_end_matches("_NS").to_string());
+            filings.company(&ticker).await.map_err(|e| ApiError::bad_request(format!("NSE did not answer: {e:#}")))?
+        }
+        None => filings.recent(ask.category.as_deref().filter(|c| !c.is_empty() && *c != "all"), ask.days.unwrap_or(7), 2000),
+    };
+    let body = serde_json::to_vec(&serde_json::json!({ "filings": list })).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=120")], Bytes::from(body)).into_response())
 }

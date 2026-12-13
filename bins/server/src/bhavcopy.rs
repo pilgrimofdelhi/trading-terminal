@@ -465,6 +465,12 @@ impl Bhavcopy {
         self.analysis.read().unwrap_or_else(|e| e.into_inner()).health.clone()
     }
 
+    /// The exchange's own ticker of a listed stock: `M_M_NS` is `M&M`.
+    pub fn ticker_of(&self, symbol: &str) -> Option<String> {
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        listing.stocks.binary_search_by(|s| s.symbol.as_str().cmp(symbol)).ok().map(|i| listing.stocks[i].ticker.clone())
+    }
+
     pub fn exchange(&self) -> Exch {
         self.exch
     }
