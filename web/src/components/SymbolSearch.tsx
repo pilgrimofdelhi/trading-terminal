@@ -8,8 +8,8 @@ import { call } from '../engine/client';
 import { catalog, errorText, type Product } from '../lib/api';
 import { lastOf, watchDay } from '../lib/day-feed';
 import { formatPct, formatPrice, formatTurnover, marketPrice, priceDecimals } from '../lib/format';
-import { ExchangeLogo, exchangeOfVenue, LIVE_EXCHANGES, type ExchangeId } from '../lib/exchanges';
-import { isChartMarket, isMarket, ratioOf, symbolOf, venueLabel } from '../lib/markets';
+import { ExchangeLogo, exchangeOfVenue, LIVE_EXCHANGES, MarketLogo, type ExchangeId } from '../lib/exchanges';
+import { isChartMarket, isMarket, ratioOf, stockExchange, symbolOf, venueLabel } from '../lib/markets';
 import { categoriesOf, inCategory, popularity, rank, type Category, type Kind, type Sort } from '../lib/symbol-rank';
 import { tl, tlf } from '../lib/i18n';
 import { Icon } from '../lib/icons';
@@ -350,8 +350,8 @@ export function SymbolSearch(props: {
                         </Show>
                       </span>
                       <span class="venue" style={{ 'min-width': '84px' }}>
-                        <ExchangeLogo exchange={exchangeOfVenue(p.venue)} size={13} />
-                        <span class="venue-name">{exchangeOfVenue(p.venue).name}</span>
+                        <MarketLogo market={p.market} size={13} />
+                        <span class="venue-name">{stockExchange(p.market) ?? exchangeOfVenue(p.venue).name}</span>
                       </span>
                       <span class="badge" classList={{ bull: p.kind === 'perp' }}>
                         {p.kind.toUpperCase()}

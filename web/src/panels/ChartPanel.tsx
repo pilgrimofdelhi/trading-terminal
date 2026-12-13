@@ -1910,6 +1910,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         >
           <Icon name="camera" size={13} />
         </button>
+        <button class="tb" data-tip="Download a 4K picture of this chart (PNG)" aria-label={tl('Download a picture of this chart')} onClick={() => capture(true)}>
+          <Icon name="download" size={13} />
+        </button>
         <span class="spacer" />
         {/* Beside the stream's badge, where a chart that did not load is looked at; never over the bars. */}
         <Show when={stuck()}>
@@ -2296,6 +2299,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           <Show when={editing() === null && selectedDrawing()}>
             {(d) => <DrawingToolbar drawing={d()} onRestyle={(patch) => restyle(d(), patch)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
           </Show>
+          {/* Stonky's logo, bottom left of the price pane where the engine says it has room; a picture of the chart carries it too (lib/capture-title). */}
+          <Show when={legend()?.mark}>{(m) => <img class="chart-logo" src="/stonky-logo.png" alt="" draggable={false} style={{ left: `${m().x}px`, top: `${m().y}px` }} />}</Show>
           <Show when={clock()}>
             {(c) => (
               <button

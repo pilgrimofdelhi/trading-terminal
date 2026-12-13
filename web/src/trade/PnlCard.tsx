@@ -105,7 +105,7 @@ export function PnlCard(props: { account: AccountRef; position: Position; mark: 
   onMount(() => {
     const img = new Image();
     img.onload = () => setLogo(img);
-    img.src = '/logo.svg';
+    img.src = '/favicon.png';
   });
   createEffect(() => draw(canvas, props.position, props.account, props.mark, money(), prices(), logo()));
   const blob = () => new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/png'));

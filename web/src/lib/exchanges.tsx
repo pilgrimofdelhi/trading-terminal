@@ -6,7 +6,7 @@
 import { createSignal, Show, type Component, type JSX } from 'solid-js';
 import { Dynamic, For } from 'solid-js/web';
 import type { ExchangeMark } from './exchange-marks';
-import { parseMarket, ratioLegs, venueLabel, type Venue } from './markets';
+import { parseMarket, ratioLegs, stockExchange, venueLabel, type Venue } from './markets';
 
 export type ExchangeId = 'binance' | 'bybit' | 'okx' | 'bitget' | 'hyperliquid' | 'kraken' | 'lighter' | 'index' | 'gate' | 'htx' | 'bitfinex' | 'aster' | 'deribit' | 'coinbase' | 'bitstamp' | 'bingx' | 'blofin' | 'bitunix' | 'upbit' | 'bithumb' | 'kucoin' | 'cryptocom' | 'hashkey' | 'mexc' | 'woofi' | 'nado' | 'poloniex';
 
@@ -95,11 +95,52 @@ export function ExchangeLogo(props: { exchange: ExchangeDef; size?: number }) {
   return <Dynamic component={props.exchange.Logo} size={props.size} />;
 }
 
-/** PERP, SPOT or INDEX: what a market is, as its row says it. */
+/** PERP, SPOT, EQ (an Indian stock) or INDEX: what a market is, as its row says it. */
 export const kindLabel = (market: string): string => {
   const venue = parseMarket(market)?.venue;
-  return venue === 'index' ? 'INDEX' : venue?.endsWith('perp') ? 'PERP' : 'SPOT';
+  return stockExchange(market) ? 'EQ' : venue === 'index' ? 'INDEX' : venue?.endsWith('perp') ? 'PERP' : 'SPOT';
 };
+
+/**
+ * An Indian stock's own logo, where Stonky has one (web/logos.ts copies them from
+ * assets/company-logo/NSE): `index:M_M_NS` is /logos/nse/M_M.svg. A BSE stock's
+ * ticker is mostly NSE's, so it looks there too.
+ */
+export function stockLogoUrl(market: string): string | null {
+  if (!stockExchange(market)) return null;
+  return `/logos/nse/${parseMarket(market)!.symbol.slice(0, -3)}.svg`;
+}
+
+/** Logos that would not load, so each is asked for once. */
+const missingLogos = new Set<string>();
+
+/** A market's mark: an Indian stock's company logo where there is one, else its exchange's. */
+export function MarketLogo(props: { market: string; size?: number }) {
+  const [broken, setBroken] = createSignal(0);
+  const url = () => {
+    broken();
+    const u = stockLogoUrl(props.market);
+    return u && !missingLogos.has(u) ? u : null;
+  };
+  return (
+    <Show when={url()} fallback={<ExchangeLogo exchange={exchangeOfVenue(parseMarket(props.market)?.venue ?? 'binance')} size={props.size} />}>
+      {(u) => (
+        <img
+          class="xlogo stock-logo"
+          src={u()}
+          width={props.size ?? 14}
+          height={props.size ?? 14}
+          alt=""
+          draggable={false}
+          onError={() => {
+            missingLogos.add(u());
+            setBroken((n) => n + 1);
+          }}
+        />
+      )}
+    </Show>
+  );
+}
 
 /** Logo, optionally the exchange's name, and its kind — for a ratio, each
  *  of its markets' logos either side of the stroke. */
@@ -121,10 +162,17 @@ export function VenueTag(props: { market: string; name?: boolean; size?: number 
 function OneVenue(props: { market: string; name?: boolean; size?: number }) {
   const ref = () => parseMarket(props.market);
   const exchange = () => exchangeOfVenue(ref()?.venue ?? 'binance');
+  const stock = () => stockExchange(props.market);
+  const tip = () => {
+    const r = ref();
+    if (!r) return undefined;
+    if (stock()) return `${stock()} stock · end-of-day bars from its Bhavcopy`;
+    return r.venue === 'index' ? 'Worked out by the Stonky server' : `${exchange().name} ${r.venue.endsWith('perp') ? 'perpetual' : 'spot'}`;
+  };
   return (
-    <span class="venue" data-tip={ref() ? (ref()!.venue === 'index' ? 'Worked out by the Stonky server' : `${exchange().name} ${ref()!.venue.endsWith('perp') ? 'perpetual' : 'spot'}`) : undefined}>
-      <ExchangeLogo exchange={exchange()} size={props.size} />
-      {props.name ? <span class="venue-name">{exchange().name}</span> : null}
+    <span class="venue" data-tip={tip()}>
+      <MarketLogo market={props.market} size={props.size} />
+      {props.name ? <span class="venue-name">{stock() ?? exchange().name}</span> : null}
       <span class="kind">{kindLabel(props.market)}</span>
     </span>
   );

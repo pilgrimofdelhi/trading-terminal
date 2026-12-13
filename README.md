@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="web/public/logo-full-dark.svg">
-    <img src="web/public/logo-full.svg" width="260" alt="Stonky">
-  </picture>
+  <img src="assets/logo/stonky.png" width="320" alt="Stonky">
 </p>
 
 <p align="center"><b>A trading terminal in the browser for Indian stocks, with crypto alongside.</b></p>

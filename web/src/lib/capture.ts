@@ -37,7 +37,7 @@ export interface CaptureTitle {
   up: boolean;
   /** When the picture was taken, or the replay's time. */
   time: string;
-  /** Where the owl goes, as the live chart has it (CSS pixels); none where the pane is too small. */
+  /** Where Stonky's logo goes, as the live chart has it (CSS pixels); none where the pane is too small. */
   mark?: { x: number; y: number };
 }
 

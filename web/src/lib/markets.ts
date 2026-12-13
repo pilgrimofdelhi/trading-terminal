@@ -98,9 +98,18 @@ export function symbolOf(ref: string): string {
   return m.venue === 'index' ? m.symbol.replace(/_/g, '.') : m.symbol;
 }
 
+/** An Indian stock's exchange, `NSE` or `BSE`, from its symbol (`index:RELIANCE_NS`); null for anything else. */
+export function stockExchange(ref: string): 'NSE' | 'BSE' | null {
+  const m = parseMarket(ref);
+  if (m?.venue !== 'index') return null;
+  return m.symbol.endsWith('_NS') ? 'NSE' : m.symbol.endsWith('_BO') ? 'BSE' : null;
+}
+
 export function venueLabel(ref: string): string {
   const legs = ratioLegs(ref);
   if (legs) return `${venueLabel(legs[0])} / ${venueLabel(legs[1])}`;
+  const stock = stockExchange(ref);
+  if (stock) return stock;
   const m = parseMarket(ref);
   // `Binance` for spot, `Binance Perp` for the perpetuals.
   return m ? EXCHANGE_NAME[m.venue.split('-')[0]!] + (m.venue.endsWith('perp') ? ' Perp' : '') : '';

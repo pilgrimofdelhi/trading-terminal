@@ -217,6 +217,8 @@ impl Bhavcopy {
                 Ok(true) => fresh += 1,
                 Ok(false) => {}
                 Err(e) => {
+                    // Said now, so a rebuild's own trouble below cannot hide it.
+                    tracing::warn!(error = format!("{e:#}"), day = compact(day), exchange = self.exch.label(), "fetching a bhavcopy day");
                     result = Err(e);
                     break;
                 }
@@ -339,9 +341,11 @@ impl Bhavcopy {
             let mut bars: HashMap<usize, Vec<(i64, [f64; 4], f64)>> = HashMap::new();
             for &day in &list {
                 let Ok(rows) = self.read_day(day) else { continue };
+                let mut seen = HashSet::new();
                 for row in pick(&rows) {
                     let Some(key) = chains.key_on(&row.symbol, &row.isin, day) else { continue };
-                    if !listed.contains_key(&key) {
+                    // One bar a stock a day, as `Chains::add_day` took it.
+                    if !listed.contains_key(&key) || !seen.insert(key) {
                         continue;
                     }
                     let f = chains.factor_after(key, day);
@@ -352,7 +356,14 @@ impl Bhavcopy {
             let period = Period::containing(days_from_civil(year, 1, 1) * DAY, Tier::Year);
             for (key, rows) in bars {
                 let market = MarketRef::new(Venue::Index, &listed[&key].symbol).ok_or_else(|| anyhow!("{} is no symbol", listed[&key].symbol))?;
-                let ticks = ticks_of(&rows)?;
+                // One stock that cannot be written leaves the others to be.
+                let ticks = match ticks_of(&rows) {
+                    Ok(ticks) => ticks,
+                    Err(e) => {
+                        tracing::warn!(error = format!("{e:#}"), stock = listed[&key].symbol, "building a stock's year");
+                        continue;
+                    }
+                };
                 if self.dir.read(&market, Interval::D1, period).ok().flatten().as_ref() != Some(&ticks.lean()) {
                     self.dir.write(&market, Interval::D1, period, &ticks)?;
                 }
@@ -458,15 +469,21 @@ struct Chain {
 
 impl Chains {
     fn add_day(&mut self, day: i64, rows: &[Row]) {
+        // Two rows of one stock in a day (BSE lists some ISINs under two scrip
+        // codes): the first, the busier one as `pick` orders them, is the day.
+        let mut seen = HashSet::new();
         for row in pick(rows) {
             let key = match (self.by_isin.get(&row.isin), self.by_symbol.get(&row.symbol)) {
-                (Some(&k), _) => k,
+                (Some(&k), _) if !seen.contains(&k) => k,
+                (Some(_), _) => continue,
+                (None, Some(&k)) if seen.contains(&k) && day - self.chains[k].last_day <= SAME_STOCK_WITHIN => continue,
                 (None, Some(&k)) if day - self.chains[k].last_day <= SAME_STOCK_WITHIN => k,
                 _ => {
                     self.chains.push(Chain::default());
                     self.chains.len() - 1
                 }
             };
+            seen.insert(key);
             self.by_isin.insert(row.isin.clone(), key);
             self.by_symbol.insert(row.symbol.clone(), key);
             let spans = self.spans.entry((row.symbol.clone(), row.isin.clone())).or_default();
@@ -549,7 +566,7 @@ fn factor(last_close: i64, prev: i64) -> Option<f64> {
     (0.01..=100.0).contains(&f).then_some(f)
 }
 
-/// The rows kept, one a symbol: EQ before BE before BZ.
+/// The rows kept, one a symbol (EQ before BE before BZ), busiest first.
 fn pick(rows: &[Row]) -> Vec<&Row> {
     let mut best: HashMap<&str, &Row> = HashMap::new();
     let rank = |s: &str| SERIES.iter().position(|x| *x == s).unwrap_or(usize::MAX);
@@ -562,7 +579,8 @@ fn pick(rows: &[Row]) -> Vec<&Row> {
         }
     }
     let mut out: Vec<&Row> = best.into_values().collect();
-    out.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+    // The busiest first, so of two rows of one ISIN the one most traded is the day's.
+    out.sort_by(|a, b| b.volume.cmp(&a.volume).then_with(|| a.symbol.cmp(&b.symbol)));
     out
 }
 
@@ -877,6 +895,19 @@ mod tests {
         let reliance = listed.values().find(|s| s.isin == "INE002A01018").unwrap();
         assert_eq!(reliance.symbol, "RELIANCE_BO");
         assert_eq!(c.key_on("500325", "INE002A01018", monday - 3), c.key_on("RELIANCE", "INE002A01018", monday));
+    }
+
+    #[test]
+    fn one_isin_under_two_codes_is_one_bar_a_day() {
+        let mut c = Chains::default();
+        let mut busy = row("500001", "INE1", 1000, 990);
+        busy.volume = 900;
+        c.add_day(1, &[row("890001", "INE1", 1005, 990), busy.clone()]);
+        let k = c.key_on("500001", "INE1", 1).unwrap();
+        assert_eq!(c.key_on("890001", "INE1", 1), None, "the quieter row of the same stock is left out");
+        assert_eq!(c.chains[k].last_close, 1000, "the busier row is the day");
+        c.add_day(2, &[row("890001", "INE1", 1012, 1000), row("500001", "INE1", 1010, 1000)]);
+        assert!(c.chains[k].events.is_empty(), "no split read into the second row");
     }
 
     fn zip_of(name: &str, text: &str) -> Vec<u8> {

@@ -4,7 +4,7 @@
  * chunk, loaded the first time a watermark is turned on.
  */
 import { Show } from 'solid-js';
-import { ExchangeLogo, exchangeOfVenue } from '../lib/exchanges';
+import { MarketLogo } from '../lib/exchanges';
 import { isRatio, parseMarket, symbolOf, venueLabel } from '../lib/markets';
 import { WATERMARK } from '../lib/theme';
 import { tfLabel } from '../lib/timeframes';
@@ -40,7 +40,7 @@ export default function Watermark(props: { market: string; timeframe: string; le
       <Show when={has('logo') || has('symbol')}>
         <div class="wm-main">
           <Show when={has('logo') && !isRatio(props.market)}>
-            <ExchangeLogo exchange={exchangeOfVenue(parseMarket(props.market)?.venue ?? '')} size={44} />
+            <MarketLogo market={props.market} size={44} />
           </Show>
           {has('symbol') ? symbolOf(props.market) : ''}
         </div>

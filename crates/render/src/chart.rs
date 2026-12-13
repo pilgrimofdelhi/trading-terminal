@@ -41,6 +41,8 @@ const FEW_BARS: f64 = 30.0;
 const MAX_SHOWN_SHORT_BARS: f64 = 1_500.0;
 const SHORT_BAR_MS: i64 = 15 * 60_000;
 const RIGHT_MARGIN_BARS: f64 = 2.0;
+/// The Stonky logo's height on the chart, in CSS pixels; the page draws it (`Legend::mark`).
+const MARK: f32 = 26.0;
 
 /// Whether a study's figures move with the forming bar. VWAP levels read their
 /// own hourly and daily bars; volume delta waits for a bar's buyers, which only
@@ -79,6 +81,12 @@ fn splice(whole: &mut Series, part: &Series, from: usize) -> bool {
     }
     whole[from + mid..].copy_from_slice(&part[mid..]);
     true
+}
+
+/// Where the logo stands: bottom left of the price pane, where it has room —
+/// above `bottom`, the footprint's stats table where it is shown.
+fn mark_at(plot: Rect, bottom: f32) -> Option<(f32, f32)> {
+    (plot.w >= 160.0 && bottom - plot.y >= 110.0).then(|| (plot.x + 12.0, bottom - 12.0 - MARK))
 }
 
 /// How many bars past the last one a key level still in force runs, unless its settings say otherwise.
@@ -3943,7 +3951,7 @@ impl Chart {
                 .tpo_hovered()
                 .filter(|_| self.tool.is_none())
                 .and_then(|(k, bar)| tpo::hover(self.tpo_profiles.as_ref()?, &self.tpo_settings, k, self.bar(bar).map(|b| (bar, b.time)))),
-            mark: None,
+            mark: mark_at(pane.plot, self.table_top().unwrap_or(pane.plot.bottom())).filter(|_| self.page_mark).map(|(x, y)| (self.page_x(x), y, self.theme.ribbon_fast, self.theme.bear)),
             panes: self.stacked().into_iter().map(|(g, y, over)| (g.as_str(), y, over)).collect(),
         }
     }
@@ -7341,6 +7349,19 @@ mod tests {
 
         c.set_loading(false);
         assert_eq!(c.render(1_800_000_000_000).positions.len(), bright.positions.len(), "and lifts when the candles land");
+    }
+
+    #[test]
+    fn the_logo_stands_bottom_left_of_the_price_pane_where_the_page_draws_it() {
+        let mut c = chart();
+        c.set_page_mark(true);
+        c.render(1_800_000_000_000);
+        let price = c.panes[0].plot;
+        let (x, y, _, _) = c.legend().mark.expect("the page is told where");
+        assert_eq!((x, y), (c.page_x(price.x + 12.0), price.bottom() - 12.0 - MARK));
+        c.set_page_mark(false);
+        c.render(1_800_000_000_000);
+        assert_eq!(c.legend().mark, None, "not where the page does not draw it");
     }
 
     #[test]

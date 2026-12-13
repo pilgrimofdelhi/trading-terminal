@@ -21,7 +21,7 @@ import { catalog, type Catalog } from '../lib/api';
 import { useDismiss } from '../lib/dismiss';
 import { formatPct, formatVolume, marketPrice, priceDecimals } from '../lib/format';
 import { Icon } from '../lib/icons';
-import { ExchangeLogo, exchangeOfVenue, kindLabel } from '../lib/exchanges';
+import { kindLabel, MarketLogo } from '../lib/exchanges';
 import { parseMarket, symbolOf, venueLabel } from '../lib/markets';
 import { blockOf, FLAG_COLORS, FLAGS, freshName, isSection, move, SECTION_NAME_MAX, sectionEnd, sectionName, sectionStops, visible } from '../lib/watchlist';
 import type { WatchlistPanelState } from '../workspace/model';
@@ -385,7 +385,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
               >
                 <Show when={flags()[item]}>{(c) => <span class="flag" style={{ background: FLAG_COLORS[c()] }} />}</Show>
                 <span class="sym">
-                  <ExchangeLogo exchange={exchangeOfVenue(parseMarket(item)?.venue ?? 'binance')} size={13} />
+                  <MarketLogo market={item} size={13} />
                   <span class="name">{symbolOf(item)}</span>
                   <span class="kind">{kindLabel(item)}</span>
                 </span>
