@@ -126,6 +126,11 @@ impl Financials {
             if !self.due(&c) {
                 return Ok(c);
             }
+            // Kept from a stale consolidated page: wrong, not just old, so read now (the
+            // standalone page beside it); the kept one stands if that fails.
+            if c.consolidated && !c.compared && stale_quarters(&c, now_ms()) {
+                return Ok(self.read(ticker).await.unwrap_or(c));
+            }
             // Out of date: what is kept now, the new page soon.
             self.want(ticker);
             return Ok(c);

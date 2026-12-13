@@ -6,7 +6,7 @@
  */
 import { createResource, For, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
-import { financialsOf, keyFigures } from '../lib/financials';
+import { financialsOf, keyFigures, shownRows, shownValue, type RowKind } from '../lib/financials';
 import { stockExchange, symbolOf } from '../lib/markets';
 import type { FinancialsPanelState } from '../workspace/model';
 import { marketOf, patchPanel } from '../workspace/store';
@@ -21,8 +21,17 @@ const VIEWS = [
   { id: 'shareholding', label: 'Shareholding' },
 ] as const;
 
-/** Newest first: the latest quarter or year at the left. */
-const figure = (v: number | null, label: string) => (v === null ? '' : /%|growth|days|payout/i.test(label) || Math.abs(v) < 100 ? v.toLocaleString('en-IN', { maximumFractionDigits: 2 }) : Math.round(v).toLocaleString('en-IN'));
+/** Each tab's colour key: what its lines' colours stand for. */
+const KEY: Record<string, [RowKind, string][]> = {
+  quarters: [['income', 'Income'], ['cost', 'Costs'], ['profit', 'Profit (red if a loss)'], ['margin', 'Margins'], ['growth', 'Growth']],
+  'profit-loss': [['income', 'Income'], ['cost', 'Costs'], ['profit', 'Profit (red if a loss)'], ['margin', 'Margins'], ['growth', 'Growth']],
+  'balance-sheet': [['equity', 'Equity'], ['debt', 'Debt'], ['liability', 'Other liabilities'], ['asset', 'Assets']],
+  'cash-flow': [['operating', 'Operating'], ['investing', 'Investing'], ['financing', 'Financing'], ['cash', 'Net / free cash']],
+  ratios: [['days', 'Working-capital days'], ['return', 'Returns']],
+  shareholding: [['promoter', 'Promoters'], ['fii', 'FIIs'], ['dii', 'DIIs'], ['public', 'Public']],
+};
+/** Lines whose sign is their colour: a loss, an outflow or a fall reads red. */
+const SIGNED: RowKind[] = ['profit', 'growth', 'cash', 'operating'];
 
 export function FinancialsPanel(props: { panel: FinancialsPanelState }) {
   const market = () => marketOf(props.panel);
@@ -53,6 +62,17 @@ export function FinancialsPanel(props: { panel: FinancialsPanelState }) {
                     )}
                   </For>
                 </div>
+                <div class="fin-key">
+                  <For each={KEY[props.panel.view] ?? []}>
+                    {([kind, label]) => (
+                      <span class={`fin-k fk-${kind}`}>
+                        <i />
+                        {tl(label)}
+                      </span>
+                    )}
+                  </For>
+                  <span class="dim">{tl('Newest first · ₹ Cr unless marked · italic: worked out here')}</span>
+                </div>
                 <Show when={table()} fallback={<div class="empty"><p class="dim">{tl('Not on its page.')}</p></div>}>
                   {(t) => (
                     <div class="fin-table">
@@ -64,11 +84,20 @@ export function FinancialsPanel(props: { panel: FinancialsPanelState }) {
                           </tr>
                         </thead>
                         <tbody>
-                          <For each={t().rows}>
+                          <For each={shownRows(props.panel.view, t())}>
                             {(r) => (
-                              <tr classList={{ strong: /^(Sales|Revenue|Net Profit|Operating Profit|Total)/.test(r.label) }}>
-                                <td>{r.label}</td>
-                                <For each={[...r.values].reverse()}>{(v) => <td class="num" classList={{ bear: v !== null && v < 0 }}>{figure(v, r.label)}</td>}</For>
+                              <tr class={`fk-${r.kind}`} classList={{ strong: /^(Sales|Revenue|Net Profit|Operating Profit|Total|Free Cash)/.test(r.label), derived: !!r.derived }}>
+                                <td>
+                                  <i class="fin-dot" />
+                                  {r.label}
+                                </td>
+                                <For each={[...r.values].reverse()}>
+                                  {(v) => (
+                                    <td class="num" classList={{ bull: SIGNED.includes(r.kind) && v !== null && v > 0, bear: v !== null && v < 0 }}>
+                                      {shownValue(v, r)}
+                                    </td>
+                                  )}
+                                </For>
                               </tr>
                             )}
                           </For>

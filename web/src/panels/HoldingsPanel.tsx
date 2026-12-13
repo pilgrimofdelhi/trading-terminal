@@ -249,6 +249,10 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
             <span>{tl('Risk to stops')}</span>
             <b class="num bear">{rupees(sum().risk)}</b>
           </div>
+          <div data-tip="Profit or loss against what you paid if every stop is hit: each stock sold at its stop (a stop above today’s price counts as today’s price)">
+            <span>{tl('P&L at stops')}</span>
+            <b class="num" classList={{ bull: sum().atStops > 0, bear: sum().atStops < 0 }}>{rupees(sum().atStops)}</b>
+          </div>
           <Show when={totalXirr() !== null}>
             <div data-tip="The tradebook’s annual return (XIRR): every matched buy and sale on its day, intraday gains, and what is still open at today’s price. Sales with no known cost are left out; charges are not counted.">
               <span>{tl('XIRR, all trades')}</span>

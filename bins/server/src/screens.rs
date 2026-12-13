@@ -550,6 +550,9 @@ pub struct Health {
     pub ret3m: Option<f64>,
     pub ret6m: Option<f64>,
     pub ret1y: Option<f64>,
+    /// The 20-day average, for a stop under it.
+    #[serde(default)]
+    pub sma20: Option<f64>,
     pub sma50: Option<f64>,
     pub sma200: Option<f64>,
     /// Whether the 200-day average is higher than a month ago.
@@ -601,6 +604,7 @@ pub fn health(stocks: &[Listed<'_>]) -> Vec<Health> {
                 ret3m: ret(63),
                 ret6m: ret(126),
                 ret1y: ret(252),
+                sma20: sma(b, 20, 0),
                 sma50: sma(b, 50, 0),
                 sma200: sma(b, 200, 0),
                 rising200: sma(b, 200, 0).zip(sma(b, 200, 22)).map(|(now, then)| now > then),

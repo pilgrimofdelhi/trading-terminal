@@ -74,3 +74,80 @@ export function keyFigures(c: Company): Fact[] {
   }
   return out;
 }
+
+/** What a line is, for its colour and how its figures read. */
+export type RowKind = 'income' | 'cost' | 'profit' | 'growth' | 'margin' | 'equity' | 'debt' | 'liability' | 'asset' | 'operating' | 'investing' | 'financing' | 'cash' | 'days' | 'return' | 'promoter' | 'fii' | 'dii' | 'public' | 'count' | 'plain';
+
+export interface ShownRow {
+  label: string;
+  kind: RowKind;
+  /** Percent figures (margins, growth, holdings, returns) read with a `%`; days with `d`. */
+  unit: '' | '%' | 'd';
+  values: (number | null)[];
+  /** Worked out here, not on the company's page. */
+  derived?: boolean;
+}
+
+const KINDS: [RegExp, RowKind, ShownRow['unit']][] = [
+  [/growth/i, 'growth', '%'],
+  [/^(sales|revenue|total income|other income)/i, 'income', ''],
+  [/^(expenses|interest|depreciation|tax)\b(?!.*%)/i, 'cost', ''],
+  [/(opm|margin|tax %|payout|%$)/i, 'margin', '%'],
+  [/^(operating profit|financing profit|profit before tax|net profit|eps)/i, 'profit', ''],
+  [/^(equity capital|reserves)/i, 'equity', ''],
+  [/^borrowings/i, 'debt', ''],
+  [/^(other liabilities|total liabilities|deposits)/i, 'liability', ''],
+  [/^(fixed assets|cwip|investments|other assets|total assets)/i, 'asset', ''],
+  [/operating activity/i, 'operating', ''],
+  [/investing activity/i, 'investing', ''],
+  [/financing activity/i, 'financing', ''],
+  [/(net cash flow|free cash flow|cfo)/i, 'cash', ''],
+  [/days|cycle/i, 'days', 'd'],
+  [/^(roce|roe)/i, 'return', '%'],
+  [/^promoters/i, 'promoter', '%'],
+  [/^fiis/i, 'fii', '%'],
+  [/^diis/i, 'dii', '%'],
+  [/^(public|government|others)/i, 'public', '%'],
+  [/no\. of shareholders/i, 'count', ''],
+];
+
+export function kindOf(label: string): { kind: RowKind; unit: ShownRow['unit'] } {
+  for (const [re, kind, unit] of KINDS) if (re.test(label)) return { kind, unit: unit === '' && /%/.test(label) ? '%' : unit };
+  return { kind: 'plain', unit: /%/.test(label) ? '%' : '' };
+}
+
+/** Growth of a line against `back` periods before, in percent; none where the base is not above 0. */
+function growthRow(values: (number | null)[], back: number): (number | null)[] {
+  return values.map((v, i) => {
+    const then = i >= back ? values[i - back] : null;
+    return v !== null && then != null && then > 0 ? Math.round((v / then - 1) * 1000) / 10 : null;
+  });
+}
+
+/**
+ * A table's lines as the panel shows them: each with its kind and unit, and the
+ * growth Screener leaves out worked in under its line (quarterly against the
+ * same quarter a year before, yearly against the year before).
+ */
+export function shownRows(section: string, t: FinTable): ShownRow[] {
+  const out: ShownRow[] = [];
+  const back = section === 'quarters' ? 4 : section === 'profit-loss' ? 1 : 0;
+  const has = (re: RegExp) => t.rows.some((r) => re.test(r.label));
+  for (const r of t.rows) {
+    out.push({ label: r.label, values: r.values, ...kindOf(r.label) });
+    if (!back) continue;
+    // Yearly figures end with TTM: its growth is against the last full year, so left as Screener has it.
+    if (/^(sales|revenue)$/i.test(r.label) && !has(/sales growth|revenue growth/i)) out.push({ label: back === 4 ? 'YoY Sales growth' : 'Sales growth', kind: 'growth', unit: '%', values: growthRow(r.values, back), derived: true });
+    if (/^net profit$/i.test(r.label) && !has(/profit growth/i)) out.push({ label: back === 4 ? 'YoY Profit growth' : 'Profit growth', kind: 'growth', unit: '%', values: growthRow(r.values, back), derived: true });
+  }
+  return out;
+}
+
+/** A figure as the panel writes it: crores in Indian grouping, percent signed where it is growth. */
+export function shownValue(v: number | null, row: Pick<ShownRow, 'kind' | 'unit'>): string {
+  if (v === null || !Number.isFinite(v)) return '';
+  if (row.kind === 'growth') return `${v > 0 ? '+' : ''}${v.toLocaleString('en-IN', { maximumFractionDigits: 1 })}%`;
+  if (row.unit === '%') return `${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}%`;
+  if (row.unit === 'd') return `${Math.round(v).toLocaleString('en-IN')}d`;
+  return Math.abs(v) < 100 ? v.toLocaleString('en-IN', { maximumFractionDigits: 2 }) : Math.round(v).toLocaleString('en-IN');
+}

@@ -2309,3 +2309,28 @@ textarea.jr-in { resize: vertical; line-height: 1.5; }
 .fin-table td:first-child, .fin-table th:first-child { text-align: left; position: sticky; left: 0; background: var(--surface); }
 .fin-table tr.strong td { font-weight: 600; }
 .fin-table td.bear { color: var(--bear); }
+.fin-table td.bull { color: var(--bull); }
+.fin-table tr.derived td:first-child { font-style: italic; }
+.fin-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: middle; background: var(--fk, transparent); }
+.fin-key { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; padding: 4px 8px; font-size: 10px; color: var(--muted); }
+.fin-k i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: middle; background: var(--fk); }
+.fk-income { --fk: #4c8dff; }
+.fk-cost { --fk: #f0a35e; }
+.fk-profit { --fk: #26c281; }
+.fk-margin { --fk: #b57cff; }
+.fk-growth { --fk: #2dd4bf; }
+.fk-equity { --fk: #26c281; }
+.fk-debt { --fk: #ef5350; }
+.fk-liability { --fk: #f0a35e; }
+.fk-asset { --fk: #4c8dff; }
+.fk-operating { --fk: #26c281; }
+.fk-investing { --fk: #4c8dff; }
+.fk-financing { --fk: #f0a35e; }
+.fk-cash { --fk: #b57cff; }
+.fk-days { --fk: #f0b429; }
+.fk-return { --fk: #26c281; }
+.fk-promoter { --fk: #f0b429; }
+.fk-fii { --fk: #4c8dff; }
+.fk-dii { --fk: #b57cff; }
+.fk-public { --fk: #8a8f98; }
+.fin-table tr.fk-income td:first-child, .fin-table tr.fk-asset td:first-child { color: color-mix(in srgb, var(--fk) 70%, var(--text)); }

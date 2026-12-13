@@ -278,7 +278,7 @@ export interface BreadthPanelState extends PanelBase {
 export interface HoldingsPanelState extends PanelBase {
   type: 'holdings';
   /** How each holding's stop is set (lib/holdings). */
-  stop: 'cost8' | 'sma50' | 'atr2';
+  stop: 'cost8' | 'cost6' | 'ltp6' | 'sma20' | 'sma50' | 'atr2';
   /** The holdings, the gains realised from the tradebook, or the two compared. */
   view: 'holdings' | 'gains' | 'reconcile';
 }
@@ -594,7 +594,7 @@ function readPanel(id: string, raw: unknown): Panel | null {
   p.id = id;
   if (p.type === 'econ') p.scope = raw.scope === 'core' ? 'core' : 'all';
   if (p.type === 'screener' || p.type === 'breadth') p.exchange = raw.exchange === 'bse' ? 'bse' : 'nse';
-  if (p.type === 'holdings' && (raw.stop === 'sma50' || raw.stop === 'atr2')) p.stop = raw.stop;
+  if (p.type === 'holdings' && ['cost6', 'ltp6', 'sma20', 'sma50', 'atr2'].includes(raw.stop as string)) p.stop = raw.stop as typeof p.stop;
   if (p.type === 'holdings' && (raw.view === 'gains' || raw.view === 'reconcile')) p.view = raw.view;
   if (p.type === 'sectors') {
     if (raw.view === 'industry' || raw.view === 'theme') p.view = raw.view;

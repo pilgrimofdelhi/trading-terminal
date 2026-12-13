@@ -1145,7 +1145,7 @@ pub async fn financials(State(state): State<AppState>, Query(ask): Query<EventsA
     // A BSE listing of a company NSE lists too reads as NSE's.
     let ticker = nse.stock_of(symbol).map(|s| s.ticker).or_else(|| state.indices.stocks.iter().find_map(|b| b.stock_of(symbol)).and_then(|s| nse.symbol_of_isin(&s.isin)).and_then(|n| nse.stock_of(&n)).map(|s| s.ticker)).ok_or_else(|| ApiError::bad_request("financials are read for NSE's stocks"))?;
     let company = reader.company(&ticker).await.map_err(|e| ApiError::bad_request(format!("screener.in did not answer: {e:#}")))?;
-    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "private, max-age=600")], serde_json::to_vec(&company).map_err(|e| ApiError::bad_request(e.to_string()))?).into_response())
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "private, max-age=60")], serde_json::to_vec(&company).map_err(|e| ApiError::bad_request(e.to_string()))?).into_response())
 }
 
 /// `GET /api/delivery?market=index:RELIANCE_NS`: an NSE stock's delivered share of

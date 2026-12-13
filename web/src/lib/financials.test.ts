@@ -1,4 +1,4 @@
-import { assertEquals } from 'jsr:@std/assert';
+import { assert, assertEquals } from 'jsr:@std/assert';
 import { keyFigures, line, type Company } from './financials.ts';
 
 const c: Company = {
@@ -25,4 +25,24 @@ Deno.test('key figures are worked out', () => {
   assertEquals(got['Qtr YoY'], 'Sales +25% · Profit +50%');
   assertEquals(got['Debt/Equity'], '0.25');
   assertEquals(got.Promoters, '34.5% (-0.10)');
+});
+
+Deno.test('lines are given kinds, units and the growth left out', async () => {
+  const { kindOf, shownRows, shownValue } = await import('./financials.ts');
+  assertEquals(kindOf('Sales'), { kind: 'income', unit: '' });
+  assertEquals(kindOf('OPM %'), { kind: 'margin', unit: '%' });
+  assertEquals(kindOf('YoY Sales growth'), { kind: 'growth', unit: '%' });
+  assertEquals(kindOf('Net Profit'), { kind: 'profit', unit: '' });
+  assertEquals(kindOf('Borrowings'), { kind: 'debt', unit: '' });
+  assertEquals(kindOf('Debtor Days'), { kind: 'days', unit: 'd' });
+  assertEquals(kindOf('Promoters'), { kind: 'promoter', unit: '%' });
+  assertEquals(kindOf('Cash from Operating Activity'), { kind: 'operating', unit: '' });
+  const rows = shownRows('quarters', c.tables.quarters!);
+  const profitGrowth = rows.find((r) => r.label === 'YoY Profit growth')!;
+  assertEquals(profitGrowth.values, [null, null, null, null, 50]);
+  assert(rows.find((r) => r.label === 'YoY Sales growth')!.derived);
+  assertEquals(shownValue(50, profitGrowth), '+50%');
+  assertEquals(shownValue(-12.5, profitGrowth), '-12.5%');
+  assertEquals(shownValue(24, { kind: 'margin', unit: '%' }), '24%');
+  assertEquals(shownValue(123456, { kind: 'income', unit: '' }), '1,23,456');
 });
