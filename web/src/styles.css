@@ -88,11 +88,12 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
 /* ------------------------------------------------------------ shell */
 .shell { display: grid; grid-template-rows: 28px minmax(0, 1fr) 22px; height: 100%; }
 .topbar { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); background: var(--surface); min-width: 0; }
+.brand img { display: block; }
+/* A company's logo where an exchange's mark would be: round like the marks. */
+.stock-logo { flex: none; border-radius: 50%; object-fit: cover; }
+/* Stonky's logo on every chart, bottom left of the price pane: seen, never in the way of a click. */
+.chart-logo { position: absolute; z-index: 5; height: 26px; width: auto; opacity: 0.9; pointer-events: none; user-select: none; }
 .brand { display: flex; align-items: center; gap: 6px; padding: 0 9px 0 6px; color: var(--text); font-weight: 700; font-size: .59375rem; letter-spacing: 0.14em; }
-/* The name in two lines, TERMINAL spread to the width of STONKY above it. */
-.brand-name { display: grid; gap: 3.5px; line-height: 1; }
-.brand-name b { font-weight: 700; font-size: .78125rem; letter-spacing: 0.12em; margin-right: -0.12em; }
-.brand-name i { display: flex; justify-content: space-between; font-style: normal; font-weight: 600; font-size: .5rem; letter-spacing: 0; opacity: 0.75; }
 .topbar .item { display: flex; align-items: center; gap: 6px; padding: 0 9px; border-left: 1px solid var(--border); font-size: .6875rem; color: var(--muted); white-space: nowrap; }
 .topbar button.item:hover { color: var(--primary); background: var(--surface-2); }
 .topbar button.item.on { color: var(--bg); background: var(--primary); }
@@ -185,7 +186,7 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
    whole line box: digits and capitals carry no descender, so a line box leaves
    the space under them empty and the text reads a pixel or two high — plain to
    see beside a chip's border. A browser without `text-box` keeps today's look. */
-.brand b, .brand i span, .topbar .item span, .topbar .item kbd, .statusbar span, .statusbar .ver, .tab span, .live .num, .live .state { text-box: trim-both cap alphabetic; }
+.topbar .item span, .topbar .item kbd, .statusbar span, .statusbar .ver, .tab span, .live .num, .live .state { text-box: trim-both cap alphabetic; }
 /* So does a label beside the icon it is centred with, and a chip's text in its border. */
 button:has(> svg) > span, .venue-name, .sig-score .div { text-box: trim-both cap alphabetic; }
 .banner { padding: 3px 8px; border-bottom: 1px solid var(--border); background: color-mix(in oklab, var(--bear) 12%, transparent); color: var(--bear); font-size: .6875rem; }
