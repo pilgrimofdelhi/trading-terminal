@@ -3,7 +3,7 @@
  * NSE or BSE stocks (bins/server screens.rs), one at a time, its rule written
  * under it. A row opens its stock on the linked chart, or the chart last used.
  */
-import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { formatVolume } from '../lib/format';
 import { Icon } from '../lib/icons';
@@ -64,14 +64,23 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
     () => [props.panel.exchange, tick()] as const,
     ([exchange]) => screensOf(exchange),
   );
+  // A resource that failed throws when read: everything below reads it through this, which does not.
+  const got = () => (data.error ? undefined : data());
+  const failed = () => (data.error ? String((data.error as Error)?.message ?? data.error) : null);
+  // Still being built on the server: asked again each minute until it is.
+  createEffect(() => {
+    if (!failed()) return;
+    const again = setTimeout(() => setTick((n) => n + 1), 60_000);
+    onCleanup(() => clearTimeout(again));
+  });
   const [sort, setSort] = createSignal<SortKey>('screen');
   const screen = createMemo(() => {
-    const list = data()?.screens ?? [];
+    const list = got()?.screens ?? [];
     return list.find((s) => s.id === props.panel.screen) ?? list[0];
   });
   const groups = createMemo(() => {
     const out = new Map<string, Screen[]>();
-    for (const s of data()?.screens ?? []) out.set(s.group, [...(out.get(s.group) ?? []), s]);
+    for (const s of got()?.screens ?? []) out.set(s.group, [...(out.get(s.group) ?? []), s]);
     return [...out];
   });
   const hits = createMemo(() => {
@@ -81,7 +90,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
     return list;
   });
   const asOf = () => {
-    const at = data()?.asOf;
+    const at = got()?.asOf;
     return at ? new Date(at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '';
   };
 
@@ -134,15 +143,8 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
       </div>
       <Show when={screen()}>{(s) => <p class="sc-about">{s().about}</p>}</Show>
       <div class="sc-list">
-        <Show
-          when={!data.error}
-          fallback={
-            <div class="empty warn">
-              {tl('Screens not loaded:')} {String((data.error as Error)?.message ?? data.error)}
-            </div>
-          }
-        >
-          <Show when={data()} fallback={<div class="empty">{tl('Reading the screens')}</div>}>
+        <Show when={!failed()} fallback={<div class="empty warn">{tl('Screens not loaded:')} {failed()}</div>}>
+          <Show when={got()} fallback={<div class="empty">{tl('Reading the screens')}</div>}>
             <div class="sc-head">
               <span>{tl('Stock')}</span>
               {head('close', tl('Close'), 'Sort by price')}

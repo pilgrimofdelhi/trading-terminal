@@ -6,7 +6,7 @@
  * against decliners. Counted over the liquid NSE or BSE stocks (bins/server
  * screens.rs). A figure leaning one way is coloured that way.
  */
-import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { Icon } from '../lib/icons';
 import type { BreadthPanelState } from '../workspace/model';
@@ -63,9 +63,18 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
     () => [props.panel.exchange, tick()] as const,
     ([exchange]) => breadthOf(exchange),
   );
+  // A resource that failed throws when read: everything below reads it through this, which does not.
+  const got = () => (data.error ? undefined : data());
+  const failed = () => (data.error ? String((data.error as Error)?.message ?? data.error) : null);
+  // Still being built on the server: asked again each minute until it is.
+  createEffect(() => {
+    if (!failed()) return;
+    const again = setTimeout(() => setTick((n) => n + 1), 60_000);
+    onCleanup(() => clearTimeout(again));
+  });
   const [span, setSpan] = createSignal<'30' | '60' | '250'>('60');
   const rows = createMemo(() => {
-    const days = data() ?? [];
+    const days = got() ?? [];
     const out = days.map((d, i) => ({
       d,
       r5: ratio(sumBack(days, i, 5, (x) => x.up4), sumBack(days, i, 5, (x) => x.down4)),
@@ -114,8 +123,8 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
         </button>
       </div>
       <div class="br-list">
-        <Show when={!data.error} fallback={<div class="empty warn">{tl('Breadth not loaded:')} {String((data.error as Error)?.message ?? data.error)}</div>}>
-          <Show when={data()} fallback={<div class="empty">{tl('Reading the breadth')}</div>}>
+        <Show when={!failed()} fallback={<div class="empty warn">{tl('Breadth not loaded:')} {failed()}</div>}>
+          <Show when={got()} fallback={<div class="empty">{tl('Reading the breadth')}</div>}>
             <table class="br-table">
               <thead>
                 <tr>

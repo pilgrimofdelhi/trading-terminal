@@ -162,7 +162,15 @@ struct Listing {
     /// How many day files it was built from.
     days: usize,
     stocks: Vec<Stock>,
+    /// What built it (`BUILT_WITH`): an older build is done again, so what a
+    /// new server works out (the screens, the breadth) is there without
+    /// waiting for the next day's file.
+    #[serde(default)]
+    built_with: u32,
 }
+
+/// Raised whenever a rebuild would work out something new.
+const BUILT_WITH: u32 = 2;
 
 /// The screens and breadth as served, JSON already.
 #[derive(Default)]
@@ -255,7 +263,8 @@ impl Bhavcopy {
         }
         let stale = {
             let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
-            self.kept_days().len() != listing.days
+            let analysed = !self.exch.has_screens() || self.analysis.read().unwrap_or_else(|e| e.into_inner()).screens.is_some();
+            self.kept_days().len() != listing.days || listing.built_with != BUILT_WITH || !analysed
         };
         if fresh > 0 || stale {
             self.rebuild_now().await?;
@@ -408,7 +417,7 @@ impl Bhavcopy {
         }
         let mut stocks: Vec<Stock> = listed.into_values().collect();
         stocks.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-        let listing = Listing { newest, days: days.len(), stocks };
+        let listing = Listing { newest, days: days.len(), stocks, built_with: BUILT_WITH };
         let tmp = self.raw.join("stocks.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec(&listing)?)?;
         std::fs::rename(&tmp, self.raw.join("stocks.json"))?;
