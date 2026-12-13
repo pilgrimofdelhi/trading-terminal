@@ -99,7 +99,7 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
           items={[
             { id: 'sector', label: tl('Sectors'), tip: 'NSE’s 22 sectors' },
             { id: 'industry', label: tl('Industries'), tip: 'The industries of the Screener and StockEdge lists' },
-            { id: 'theme', label: tl('Themes'), tip: 'Defence, Railways, Renewables, PSU, EMS, Capital Markets' },
+            { id: 'theme', label: tl('Themes'), tip: '37 themes across sectors: Defence, Railways, Renewables, PSU, Banks, Capital Markets, EMS, Electrification, Infrastructure, Housing, EV, Hospitals, FMCG, Sugar & Ethanol and more (assets/sectors/themes.csv)' },
           ]}
           value={props.panel.view}
           onChange={(view) => patchPanel(props.panel.id, { view, chosen: '' })}

@@ -4,6 +4,8 @@
 //! - `screener-industries.csv` and `stockedge-industries.csv`: an industry a
 //!   row and its NSE tickers, Screener's names taken first, StockEdge's for
 //!   the stocks Screener's do not name;
+//! - `stockedge-to-screener.csv`: each of StockEdge's industry names as one
+//!   of Screener's, so every stock is named in Screener's words;
 //! - `industry-sectors.csv`: each industry's sector, one of the 22 of NSE's
 //!   industry classification (the SEBI-mandated one);
 //! - `themes.csv`: each theme, the industries all of whose stocks are in it
@@ -23,6 +25,7 @@ use crate::screens::Health;
 
 const SCREENER: &str = include_str!("../../../assets/sectors/screener-industries.csv");
 const STOCKEDGE: &str = include_str!("../../../assets/sectors/stockedge-industries.csv");
+const FOLD: &str = include_str!("../../../assets/sectors/stockedge-to-screener.csv");
 const SECTORS: &str = include_str!("../../../assets/sectors/industry-sectors.csv");
 const THEMES: &str = include_str!("../../../assets/sectors/themes.csv");
 
@@ -67,12 +70,14 @@ pub struct Class {
 }
 
 impl Map {
-    pub fn parse(screener: &str, stockedge: &str, sectors: &str, themes: &str) -> Self {
+    pub fn parse(screener: &str, stockedge: &str, fold: &str, sectors: &str, themes: &str) -> Self {
+        let fold: HashMap<String, String> = rows(fold).filter_map(|r| Some((r.first()?.clone(), r.get(1)?.clone()))).collect();
         let mut industry_of = HashMap::new();
-        // StockEdge's first, then Screener's over them: Screener's names stand where both name a stock.
-        for text in [stockedge, screener] {
+        // StockEdge's first, in Screener's words, then Screener's over them: Screener's stand where both name a stock.
+        for (text, folded) in [(stockedge, true), (screener, false)] {
             for r in rows(text) {
                 let (Some(industry), Some(symbols)) = (r.first(), r.get(1)) else { continue };
+                let industry = if folded { fold.get(industry).cloned().unwrap_or_else(|| industry.clone()) } else { industry.clone() };
                 for s in symbols.split_whitespace() {
                     industry_of.insert(s.to_ascii_uppercase(), industry.clone());
                 }
@@ -94,7 +99,7 @@ impl Map {
     /// The map the files under `assets/sectors/` make, read once.
     pub fn get() -> &'static Map {
         static MAP: OnceLock<Map> = OnceLock::new();
-        MAP.get_or_init(|| Map::parse(SCREENER, STOCKEDGE, SECTORS, THEMES))
+        MAP.get_or_init(|| Map::parse(SCREENER, STOCKEDGE, FOLD, SECTORS, THEMES))
     }
 
     pub fn class_of(&self, ticker: &str) -> Class {
@@ -188,13 +193,15 @@ mod tests {
         let map = Map::parse(
             "industry,symbols\nAerospace & Defense,HAL BEL\nRailway Wagons,TITAGARH\n",
             "industry,symbols\nDefence,HAL\nPlastic Products,SUPREMEIND\n",
-            "industry,sector\nAerospace & Defense,Capital Goods\nRailway Wagons,Capital Goods\nPlastic Products,Capital Goods\n",
+            "stockedge,screener\nPlastic Products,Plastic Products - Industrial\n",
+            "industry,sector\nAerospace & Defense,Capital Goods\nRailway Wagons,Capital Goods\nPlastic Products - Industrial,Capital Goods\n",
             "theme,industries,symbols\nDefence,Aerospace & Defense,PARAS\nRailways,Railway Wagons,RVNL\nPSU,,HAL\n",
         );
         let hal = map.class_of("HAL");
         assert_eq!((hal.industry.as_deref(), hal.sector.as_deref()), (Some("Aerospace & Defense"), Some("Capital Goods")), "Screener's name over StockEdge's");
         assert_eq!(hal.themes, ["Defence", "PSU"]);
-        assert_eq!(map.class_of("SUPREMEIND").industry.as_deref(), Some("Plastic Products"), "StockEdge's where Screener has none");
+        assert_eq!(map.class_of("SUPREMEIND").industry.as_deref(), Some("Plastic Products - Industrial"), "StockEdge's where Screener has none, in Screener's words");
+        assert_eq!(map.class_of("SUPREMEIND").sector.as_deref(), Some("Capital Goods"));
         assert_eq!(map.class_of("PARAS").themes, ["Defence"], "named in a theme, with no industry");
         assert_eq!(map.class_of("TITAGARH").themes, ["Railways"]);
         assert_eq!(map.class_of("NOPE"), Class::default());
@@ -205,7 +212,8 @@ mod tests {
         let map = Map::get();
         assert!(map.industry_of.len() > 2000, "{} stocks", map.industry_of.len());
         assert_eq!(map.sector_of.values().collect::<HashSet<_>>().len(), 22, "NSE's 22 sectors");
-        assert_eq!(map.themes.len(), 6);
+        assert!(map.themes.len() >= 30, "{} themes", map.themes.len());
+        assert!(map.industry_of.values().collect::<HashSet<_>>().len() <= 190, "Screener's names only");
         assert!(map.class_of("RVNL").themes.contains(&"Railways".to_string()));
         assert!(map.industry_of.values().all(|i| map.sector_of.contains_key(i)), "every industry has its sector");
     }

@@ -184,7 +184,7 @@ struct Listing {
 }
 
 /// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 7;
+const BUILT_WITH: u32 = 8;
 
 /// What other parts of the server read of a listed stock.
 pub struct StockRef {
