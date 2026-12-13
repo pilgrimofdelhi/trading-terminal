@@ -28,8 +28,10 @@ const API: &str = "https://www.nseindia.com/api/corporate-announcements?index=eq
 const REFERER: &str = "https://www.nseindia.com/companies-listing/corporate-filings-announcements";
 /// Days kept of every company's filings.
 const RECENT_DAYS: i64 = 30;
+/// Of BSE's, fewer: each day is many pages.
+const BSE_BACK: i64 = 5;
 /// Mumbai is UTC+5:30.
-const IST: i64 = 5 * HOUR + 30 * MINUTE;
+pub const IST: i64 = 5 * HOUR + 30 * MINUTE;
 const POLL: Duration = Duration::from_secs(15 * 60);
 /// One company's older filings, kept this long once asked for.
 const COMPANY_FOR: i64 = 6 * HOUR;
@@ -39,8 +41,13 @@ const TEXT_MOST: usize = 600;
 /// One filing.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Filing {
-    /// NSE's ticker: `M&M`.
+    /// NSE's ticker (`M&M`), or BSE's scrip code (`500325`).
     pub symbol: String,
+    /// `NSE` or `BSE`.
+    pub exchange: &'static str,
+    /// The stock as the page names it (`index:M_M_NS`), where it is listed here.
+    #[serde(default)]
+    pub market: Option<String>,
     pub company: String,
     /// When it was filed, milliseconds since the epoch.
     pub at: i64,
@@ -100,6 +107,8 @@ pub fn parse(answer: &Value) -> Vec<Filing> {
             }
             let at = s("sort_date").and_then(parse_sort_date).or_else(|| s("an_dt").and_then(parse_an_dt))?;
             Some(Filing {
+                exchange: "NSE",
+                market: None,
                 company: s("sm_name").unwrap_or(&symbol).to_string(),
                 category: category_of(&subject, &text),
                 // A full address, or (as some of NSE's answers give it) a file on its archive.
@@ -111,6 +120,49 @@ pub fn parse(answer: &Value) -> Vec<Filing> {
             })
         })
         .collect()
+}
+
+const BSE_API: &str = "https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGetData/w";
+const BSE_PDF: &str = "https://www.bseindia.com/xml-data/corpfiling/AttachLive/";
+/// Pages of BSE's answer read at most: fifty filings a page.
+const BSE_PAGES: u32 = 40;
+
+/// BSE's answer (`Table`) as filings: its scrip code as the symbol.
+pub fn parse_bse(answer: &Value) -> Vec<Filing> {
+    let rows = answer["Table"].as_array().cloned().unwrap_or_default();
+    rows.iter()
+        .filter_map(|r| {
+            let s = |k: &str| r[k].as_str().map(str::trim).filter(|v| !v.is_empty());
+            let code = r["SCRIP_CD"].as_i64().map(|c| c.to_string()).or_else(|| s("SCRIP_CD").map(str::to_string))?;
+            let subject = s("NEWSSUB").or(s("HEADLINE")).unwrap_or("Announcement").to_string();
+            let headline = s("HEADLINE").unwrap_or("").replace(['\r', '\n'], " ");
+            let mut text = if headline == subject { String::new() } else { headline };
+            if text.len() > TEXT_MOST {
+                let cut = (0..=TEXT_MOST).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
+                text.truncate(cut);
+                text.push('…');
+            }
+            let at = s("DT_TM").or(s("NEWS_DT")).and_then(parse_bse_time)?;
+            let kind = format!("{} {} {subject}", s("CATEGORYNAME").unwrap_or(""), s("SUBCATNAME").unwrap_or(""));
+            Some(Filing {
+                company: s("SLONGNAME").unwrap_or(&code).to_string(),
+                exchange: "BSE",
+                market: None,
+                category: category_of(&kind, &text),
+                link: s("ATTACHMENTNAME").map(|a| format!("{BSE_PDF}{a}")),
+                symbol: code,
+                at,
+                subject,
+                text,
+            })
+        })
+        .collect()
+}
+
+/// `2026-06-25T11:02:46.533`, in Mumbai.
+fn parse_bse_time(s: &str) -> Option<i64> {
+    let s = s.split('.').next()?.replace('T', " ");
+    parse_sort_date(&s)
 }
 
 /// `2026-12-13 18:30:15`, in Mumbai.
@@ -145,6 +197,8 @@ fn compact(day: i64) -> String {
 
 pub struct Filings {
     dir: PathBuf,
+    /// BSE's days, beside NSE's.
+    bse_dir: PathBuf,
     http: reqwest::Client,
     /// The cookies NSE's home page set, sent with each question.
     cookies: Mutex<Option<(i64, String)>>,
@@ -158,12 +212,14 @@ impl Filings {
     pub fn start(data_dir: &std::path::Path, doh: &Arc<Doh>) -> anyhow::Result<Arc<Self>> {
         let dir = data_dir.join("filings").join("nse");
         std::fs::create_dir_all(&dir)?;
+        let bse_dir = data_dir.join("filings").join("bse");
+        std::fs::create_dir_all(&bse_dir)?;
         let http = reqwest::Client::builder()
             .dns_resolver(doh.resolver())
             .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
             .timeout(Duration::from_secs(30))
             .build()?;
-        let me = Arc::new(Self { dir, http, cookies: Mutex::new(None), recent: RwLock::new(Vec::new()), companies: Mutex::new(HashMap::new()) });
+        let me = Arc::new(Self { dir, bse_dir, http, cookies: Mutex::new(None), recent: RwLock::new(Vec::new()), companies: Mutex::new(HashMap::new()) });
         me.load();
         tokio::spawn(me.clone().run());
         Ok(me)
@@ -179,13 +235,18 @@ impl Filings {
                     all.extend(parse(&Value::Array(list)));
                 }
             }
+            if let Ok(bytes) = std::fs::read(self.bse_dir.join(format!("{}.json", compact(day)))) {
+                if let Ok(list) = serde_json::from_slice::<Vec<Value>>(&bytes) {
+                    all.extend(parse_bse(&serde_json::json!({ "Table": list })));
+                }
+            }
         }
         self.set_recent(all);
     }
 
     fn set_recent(&self, mut all: Vec<Filing>) {
         all.sort_by(|a, b| b.at.cmp(&a.at));
-        all.dedup_by(|a, b| a.symbol == b.symbol && a.at == b.at && a.subject == b.subject);
+        all.dedup_by(|a, b| a.exchange == b.exchange && a.symbol == b.symbol && a.at == b.at && a.subject == b.subject);
         *self.recent.write().unwrap_or_else(|e| e.into_inner()) = all;
     }
 
@@ -210,12 +271,29 @@ impl Filings {
                     }
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
+                // BSE's days are many pages each: the last few only.
+                for day in today - BSE_BACK..today {
+                    if self.bse_dir.join(format!("{}.json", compact(day))).is_file() {
+                        continue;
+                    }
+                    match self.fetch_bse_day(day).await {
+                        Ok(()) => changed = true,
+                        Err(e) => {
+                            tracing::warn!(error = format!("{e:#}"), day = compact(day), "reading BSE's announcements");
+                            break;
+                        }
+                    }
+                }
                 backfilled = true;
             }
             if awake {
                 match self.fetch_day(today).await {
                     Ok(()) => changed = true,
                     Err(e) => tracing::warn!(error = format!("{e:#}"), "reading NSE's announcements"),
+                }
+                match self.fetch_bse_day(today).await {
+                    Ok(()) => changed = true,
+                    Err(e) => tracing::warn!(error = format!("{e:#}"), "reading BSE's announcements"),
                 }
             }
             if changed {
@@ -290,6 +368,84 @@ impl Filings {
         Ok(())
     }
 
+    /// One question of BSE's: no cookies, its own site as Origin and Referer.
+    async fn ask_bse(&self, query: &[(&str, String)]) -> anyhow::Result<Value> {
+        // Digits, letters and the minus of `-1` only, as every value here is: no escaping wanted.
+        let q: Vec<String> = query.iter().map(|(k, v)| format!("{k}={}", v.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>())).collect();
+        let url = format!("{BSE_API}?{}", q.join("&"));
+        let resp = self
+            .http
+            .get(&url)
+            .header(reqwest::header::ACCEPT, "application/json, text/plain, */*")
+            .header(reqwest::header::ORIGIN, "https://www.bseindia.com")
+            .header(reqwest::header::REFERER, "https://www.bseindia.com/")
+            .send()
+            .await
+            .context("asking BSE's announcements")?;
+        let status = resp.status();
+        let body = resp.text().await?;
+        if !status.is_success() {
+            bail!("{status} from BSE's announcements");
+        }
+        serde_json::from_str(&body).with_context(|| format!("BSE's answer is no JSON: {}", body.chars().take(80).collect::<String>()))
+    }
+
+    /// Every page of BSE's filings of a range, of one scrip or all: the rows as BSE gave them.
+    async fn bse_rows(&self, from: i64, to: i64, scrip: Option<&str>) -> anyhow::Result<Vec<Value>> {
+        let mut rows = Vec::new();
+        for page in 1..=BSE_PAGES {
+            let answer = self
+                .ask_bse(&[
+                    ("pageno", page.to_string()),
+                    ("strCat", "-1".to_string()),
+                    ("strPrevDate", compact(from)),
+                    ("strScrip", scrip.unwrap_or("").into()),
+                    ("strSearch", "P".into()),
+                    ("strToDate", compact(to)),
+                    ("strType", "C".into()),
+                    ("subcategory", "-1".into()),
+                ])
+                .await?;
+            let got = answer["Table"].as_array().cloned().unwrap_or_default();
+            let total = answer["Table1"][0]["ROWCNT"].as_u64().unwrap_or(0) as usize;
+            let empty = got.is_empty();
+            rows.extend(got);
+            if empty || rows.len() >= total {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        Ok(rows)
+    }
+
+    async fn fetch_bse_day(&self, day: i64) -> anyhow::Result<()> {
+        let rows = self.bse_rows(day, day, None).await?;
+        let path = self.bse_dir.join(format!("{}.json", compact(day)));
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&rows)?)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    /// One BSE scrip's filings of the last two years, newest first, kept a few hours.
+    pub async fn company_bse(&self, code: &str) -> anyhow::Result<Vec<Filing>> {
+        let key = format!("bse:{code}");
+        if let Some((at, l)) = self.companies.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            if now_ms() - at < COMPANY_FOR {
+                return Ok((**l).clone());
+            }
+        }
+        let today = (now_ms() + IST).div_euclid(DAY);
+        let mut got = parse_bse(&serde_json::json!({ "Table": self.bse_rows(today - 730, today, Some(code)).await? }));
+        got.sort_by(|a, b| b.at.cmp(&a.at));
+        let mut companies = self.companies.lock().unwrap_or_else(|e| e.into_inner());
+        if companies.len() > 200 {
+            companies.clear();
+        }
+        companies.insert(key, (now_ms(), Arc::new(got.clone())));
+        Ok(got)
+    }
+
     /// The recent days' filings, newest first: of one category, or all.
     pub fn recent(&self, category: Option<&str>, days: i64, most: usize) -> Vec<Filing> {
         let from = now_ms() - days.clamp(1, RECENT_DAYS) * DAY;
@@ -320,7 +476,7 @@ impl Filings {
                 got
             }
         };
-        list.extend(self.recent.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| f.symbol == symbol).cloned());
+        list.extend(self.recent.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| f.exchange == "NSE" && f.symbol == symbol).cloned());
         list.sort_by(|a, b| b.at.cmp(&a.at));
         list.dedup_by(|a, b| a.at == b.at && a.subject == b.subject);
         Ok(list)
@@ -348,6 +504,13 @@ mod tests {
         assert_eq!(got[1].at, parse_an_dt("12-Dec-2026 10:00:00").unwrap());
         assert_eq!(got[2].category, "board");
         assert_eq!(category_of("Dividend", ""), "dividend");
+        let bse = parse_bse(&serde_json::json!({ "Table": [
+            { "NEWSID": "x", "SCRIP_CD": 543287, "SLONGNAME": "Veefin Solutions Ltd", "HEADLINE": "Veefin bags order worth Rs 12 crore", "NEWSSUB": "Announcement under Regulation 30 (LODR)-Bagging/Receiving of Orders/Contracts", "CATEGORYNAME": "Company Update", "SUBCATNAME": "Award of Order / Receipt of Order", "ATTACHMENTNAME": "abc.pdf", "DT_TM": "2026-12-13T11:02:46.533" }
+        ], "Table1": [{ "ROWCNT": 1 }] }));
+        assert_eq!(bse.len(), 1);
+        assert_eq!((bse[0].symbol.as_str(), bse[0].exchange, bse[0].category), ("543287", "BSE", "order"));
+        assert_eq!(bse[0].link.as_deref(), Some("https://www.bseindia.com/xml-data/corpfiling/AttachLive/abc.pdf"));
+        assert_eq!(bse[0].at, parse_sort_date("2026-12-13 11:02:46").unwrap());
         assert_eq!(category_of("Shareholding", "nothing"), "other");
     }
 }

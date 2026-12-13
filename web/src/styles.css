@@ -880,6 +880,8 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .fl-tag.order { color: var(--background, #000); background: var(--bull); }
 .fl-tag.results, .fl-tag.board { color: var(--info); }
 .fl-tag.dividend, .fl-tag.bonus { color: var(--warn); }
+.fl-exch { font-size: .5625rem; }
+.fl-sym:disabled { cursor: default; color: var(--muted); }
 .fl-pdf { margin-left: auto; font-size: .625rem; color: var(--info); text-decoration: none; }
 .fl-subject { display: block; font-weight: 600; color: var(--text); }
 .fl-text { margin: 2px 0 0; color: var(--muted); line-height: 1.45; }
@@ -2249,6 +2251,10 @@ textarea.jr-in { resize: vertical; line-height: 1.5; }
 /* The footprint's magnifier: the heatmap's lens, narrower, a bar of who took the row. */
 .fp-lens { width: 180px; }
 .flow-lens { width: 200px; }
+.ev-lens { width: 260px; }
+.ev-title { display: block; margin-top: 2px; font-size: .6875rem; color: var(--text); }
+.ev-text { margin: 3px 0 0; font-size: .625rem; line-height: 1.4; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+.ev-more { margin: 4px 0 0; font-size: .5625rem; }
 .flow-lens-where { display: flex; align-items: center; gap: 5px; }
 .flow-lens-big { margin-bottom: 6px; font-weight: 700; font-size: .8125rem; }
 .flow-lens-big .dim { font-weight: 400; font-size: .625rem; }

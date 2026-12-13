@@ -141,6 +141,8 @@ struct Row {
     close: i64,
     prev: i64,
     volume: u64,
+    /// BSE's scrip code (`500325`), where the file gives one.
+    code: Option<String>,
 }
 
 /// A stock as the search lists it.
@@ -154,6 +156,13 @@ struct Stock {
     isin: String,
     last: f64,
     prev: Option<f64>,
+    /// BSE's scrip code, for its announcements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+    /// Splits, bonuses and rights read from the previous closes: the day each
+    /// took effect and the factor older prices were scaled by.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    actions: Vec<(i64, f64)>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -171,7 +180,16 @@ struct Listing {
 }
 
 /// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 3;
+const BUILT_WITH: u32 = 4;
+
+/// What other parts of the server read of a listed stock.
+pub struct StockRef {
+    pub ticker: String,
+    pub isin: String,
+    pub code: Option<String>,
+    /// Days since the epoch and the factor older prices were scaled by.
+    pub actions: Vec<(i64, f64)>,
+}
 
 /// The screens and breadth as served, JSON already.
 #[derive(Default)]
@@ -465,11 +483,35 @@ impl Bhavcopy {
         self.analysis.read().unwrap_or_else(|e| e.into_inner()).health.clone()
     }
 
-    /// The exchange's own ticker of a listed stock: `M_M_NS` is `M&M`.
-    pub fn ticker_of(&self, symbol: &str) -> Option<String> {
+    /// A listed stock's ticker, ISIN, BSE scrip code and corporate actions.
+    pub fn stock_of(&self, symbol: &str) -> Option<StockRef> {
         let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
-        listing.stocks.binary_search_by(|s| s.symbol.as_str().cmp(symbol)).ok().map(|i| listing.stocks[i].ticker.clone())
+        let s = &listing.stocks[listing.stocks.binary_search_by(|s| s.symbol.as_str().cmp(symbol)).ok()?];
+        Some(StockRef { ticker: s.ticker.clone(), isin: s.isin.clone(), code: s.code.clone(), actions: s.actions.clone() })
     }
+
+    /// The listed stocks' symbols by ISIN, by BSE scrip code, and by ticker.
+    pub fn maps(&self) -> (HashMap<String, String>, HashMap<String, String>, HashMap<String, String>) {
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        let mut by_isin = HashMap::new();
+        let mut by_code = HashMap::new();
+        let mut by_ticker = HashMap::new();
+        for st in &listing.stocks {
+            by_isin.insert(st.isin.clone(), st.symbol.clone());
+            if let Some(c) = &st.code {
+                by_code.insert(c.clone(), st.symbol.clone());
+            }
+            by_ticker.insert(st.ticker.clone(), st.symbol.clone());
+        }
+        (by_isin, by_code, by_ticker)
+    }
+
+    /// The listed stock of an ISIN: its symbol here.
+    pub fn symbol_of_isin(&self, isin: &str) -> Option<String> {
+        self.listing.read().unwrap_or_else(|e| e.into_inner()).stocks.iter().find(|s| s.isin == isin).map(|s| s.symbol.clone())
+    }
+
+
 
     pub fn exchange(&self) -> Exch {
         self.exch
@@ -563,6 +605,7 @@ struct Chain {
     prev_close: Option<i64>,
     /// Days a split, bonus or rights issue took effect, with the factor.
     events: Vec<(i64, f64)>,
+    code: Option<String>,
 }
 
 impl Chains {
@@ -593,6 +636,9 @@ impl Chains {
                 chain.events.push((day, f));
             }
             chain.ticker = row.symbol.clone();
+            if row.code.is_some() {
+                chain.code = row.code.clone();
+            }
             chain.isin = row.isin.clone();
             if row.name.is_some() {
                 chain.name = row.name.clone();
@@ -642,6 +688,8 @@ impl Chains {
                     isin: c.isin.clone(),
                     last: c.last_close as f64 / 100.0,
                     prev: c.prev_close.map(|p| p as f64 / 100.0),
+                    code: c.code.clone(),
+                    actions: c.events.clone(),
                 };
                 (k, stock)
             })
@@ -803,6 +851,11 @@ fn parse(text: &str, exch: Exch) -> anyhow::Result<Vec<Row>> {
     let volume = need(&["TOTTRDQTY", "TtlTradgVol", "NO_OF_SHRS"])?;
     let isin = need(&["ISIN", "ISIN_CODE"])?;
     let name = col(&["FinInstrmNm", "SC_NAME"]);
+    // BSE's scrip code: its own column in the old file, the instrument id in UDiFF.
+    let code = match exch {
+        Exch::Bse => col(&["SC_CODE", "FinInstrmId"]),
+        _ => None,
+    };
     let mut out = Vec::new();
     for line in lines {
         let f = split(line);
@@ -831,6 +884,7 @@ fn parse(text: &str, exch: Exch) -> anyhow::Result<Vec<Row>> {
             close: c,
             prev: paise(get(prev)).unwrap_or(0),
             volume: get(volume).parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).map_or(0, |v| v as u64),
+            code: code.map(|i| get(i).to_string()).filter(|c| !c.is_empty()),
         });
     }
     Ok(out)
@@ -868,6 +922,7 @@ fn parse_indices(text: &str) -> anyhow::Result<Vec<Row>> {
             low: l.min(o).min(c),
             close: c,
             prev: 0,
+            code: None,
             volume: volume.map(get).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0).map_or(0, |v| v as u64),
         });
     }
@@ -939,7 +994,7 @@ mod tests {
     fn both_layouts_read_by_their_headers() {
         let old = parse(OLD, Exch::Nse).unwrap();
         assert_eq!(old.len(), 2, "EQ only, neither a block deal nor a bond");
-        assert_eq!(old[0], Row { symbol: "RELIANCE".into(), isin: "INE002A01018".into(), name: None, series: "EQ".into(), open: 92050, high: 93000, low: 91525, close: 92510, prev: 91840, volume: 1_234_567 });
+        assert_eq!(old[0], Row { symbol: "RELIANCE".into(), isin: "INE002A01018".into(), name: None, series: "EQ".into(), open: 92050, high: 93000, low: 91525, close: 92510, prev: 91840, volume: 1_234_567, code: None });
         assert_eq!(old[1].symbol, "M&M");
         let new = parse(UDIFF, Exch::Nse).unwrap();
         assert_eq!(new.len(), 2);
@@ -985,7 +1040,7 @@ mod tests {
     }
 
     fn row(symbol: &str, isin: &str, close: i64, prev: i64) -> Row {
-        Row { symbol: symbol.into(), isin: isin.into(), name: None, series: "EQ".into(), open: close, high: close, low: close, close, prev, volume: 100 }
+        Row { symbol: symbol.into(), isin: isin.into(), name: None, series: "EQ".into(), open: close, high: close, low: close, close, prev, volume: 100, code: None }
     }
 
     #[test]
@@ -1023,6 +1078,7 @@ mod tests {
         let old = parse(BSE_OLD, Exch::Bse).unwrap();
         assert_eq!(old.len(), 1, "equities only");
         assert_eq!((old[0].symbol.as_str(), old[0].isin.as_str(), old[0].name.as_deref(), old[0].close, old[0].volume), ("500325", "INE002A01018", Some("RELIANCE INDS."), 92_550, 345_678), "the scrip code where there is no ticker");
+        assert_eq!(old[0].code.as_deref(), Some("500325"));
         let new = parse(BSE_UDIFF, Exch::Bse).unwrap();
         assert_eq!(new.iter().map(|r| r.symbol.as_str()).collect::<Vec<_>>(), ["RELIANCE", "543999"], "a row with no ticker goes by its scrip code");
         assert!(text_of(b"<html>blocked</html>").is_err(), "a page is no bhavcopy");

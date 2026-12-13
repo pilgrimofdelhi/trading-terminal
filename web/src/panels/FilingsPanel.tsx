@@ -15,6 +15,10 @@ import { tl } from '../lib/i18n';
 
 export interface Filing {
   symbol: string;
+  /** `NSE` or `BSE`. */
+  exchange?: string;
+  /** The stock as the page names it, where it is listed here. */
+  market?: string | null;
   company: string;
   at: number;
   subject: string;
@@ -47,8 +51,8 @@ async function ask(url: string): Promise<Filing[]> {
   return body.filings;
 }
 
-/** The page's market of an NSE ticker as the server names it: `M&M` is index:M_M_NS. */
-const marketOfTicker = (symbol: string) => marketOfHolding(symbol.toUpperCase());
+/** The filing's stock: as the server placed it, else (an NSE filing) by its ticker. */
+const marketOfFiling = (f: Filing) => f.market ?? (f.exchange === 'BSE' ? null : marketOfHolding(f.symbol.toUpperCase()));
 
 export function FilingsPanel(props: { panel: FilingsPanelState }) {
   const stock = () => {
@@ -68,7 +72,10 @@ export function FilingsPanel(props: { panel: FilingsPanelState }) {
     let rows = got() ?? [];
     if (props.panel.scope === 'holdings') {
       const held = new Set(loadHoldings().map((h) => marketOfHolding(h.instrument)));
-      rows = rows.filter((f) => held.has(marketOfTicker(f.symbol)));
+      rows = rows.filter((f) => {
+        const m = marketOfFiling(f);
+        return m !== null && held.has(m);
+      });
     }
     const kind = props.panel.category;
     return kind === 'all' ? rows : rows.filter((f) => f.category === kind);
@@ -90,8 +97,8 @@ export function FilingsPanel(props: { panel: FilingsPanelState }) {
       <div class="toolbar">
         <Segmented
           items={[
-            { id: 'stock', label: tl('This stock'), tip: 'Every announcement of the linked chart’s NSE stock' },
-            { id: 'all', label: tl('All stocks'), tip: 'Every company’s announcements of the last 7 days' },
+            { id: 'stock', label: tl('This stock'), tip: 'Every announcement of the linked chart’s stock, on NSE and BSE' },
+            { id: 'all', label: tl('All stocks'), tip: 'Every company’s announcements of the last 7 days (BSE’s of the last 5)' },
             { id: 'holdings', label: tl('My holdings'), tip: 'The last 30 days’ announcements of the holdings imported in the Holdings panel' },
           ]}
           value={props.panel.scope}
@@ -113,7 +120,7 @@ export function FilingsPanel(props: { panel: FilingsPanelState }) {
         </For>
       </div>
       <div class="sc-list">
-        <Show when={!(props.panel.scope === 'stock' && !stock())} fallback={<div class="empty">{tl('Open an NSE stock on the linked chart to see its announcements.')}</div>}>
+        <Show when={!(props.panel.scope === 'stock' && !stock())} fallback={<div class="empty">{tl('Open an NSE or BSE stock on the linked chart to see its announcements.')}</div>}>
           <Show when={!failed()} fallback={<div class="empty warn">{tl('Announcements not loaded:')} {failed()}</div>}>
             <Show when={got()} fallback={<div class="empty">{tl('Reading the announcements')}</div>}>
               <For each={shown()} fallback={<div class="empty">{tl('No announcements of this kind.')}</div>}>
@@ -122,11 +129,12 @@ export function FilingsPanel(props: { panel: FilingsPanelState }) {
                     <header>
                       <span class="num dim">{when(f.at)}</span>
                       <Show when={props.panel.scope !== 'stock'}>
-                        <button class="fl-sym" data-tip={f.company} onClick={() => open(marketOfTicker(f.symbol))}>
-                          {f.symbol}
+                        <button class="fl-sym" data-tip={f.company} disabled={!marketOfFiling(f)} onClick={() => marketOfFiling(f) && open(marketOfFiling(f)!)}>
+                          {marketOfFiling(f) ? symbolOf(marketOfFiling(f)!) : f.company}
                         </button>
                       </Show>
                       <span class={`fl-tag ${f.category}`}>{tl(KIND_NAME.get(f.category) ?? 'Other')}</span>
+                      <Show when={f.exchange}>{(x) => <span class="dim fl-exch">{x()}</span>}</Show>
                       <Show when={f.link}>
                         {(href) => (
                           <a class="fl-pdf" href={href()} target="_blank" rel="noopener" data-tip="The filing as filed, on NSE">

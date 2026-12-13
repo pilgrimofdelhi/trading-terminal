@@ -598,6 +598,16 @@ impl ChartEngine {
             }
             None => set(&o, "flow", JsValue::NULL),
         }
+        match l.event {
+            Some((index, x, y)) => {
+                let m = obj();
+                set(&m, "index", index as f64);
+                set(&m, "x", f64::from(x));
+                set(&m, "y", f64::from(y));
+                set(&o, "event", m);
+            }
+            None => set(&o, "event", JsValue::NULL),
+        }
         match l.footprint {
             Some(cell) => {
                 let c = obj();
@@ -657,6 +667,12 @@ impl ChartEngine {
     /// `[id, price, rgba, dash, width, …]`: see `alert_lines`.
     pub fn set_alerts(&mut self, flat: &[f64]) {
         self.chart.set_alerts(alert_lines(flat));
+    }
+
+    /// The days a stock's chart marks, as `[at, kind, …]`: see `EventMark`.
+    pub fn set_events(&mut self, flat: &[f64]) {
+        let marks = flat.chunks_exact(2).filter(|c| c[0].is_finite()).map(|c| tradoor_render::chart::EventMark { at: c[0] as i64, kind: c[1].clamp(0.0, 255.0) as u8 }).collect();
+        self.chart.set_events(marks);
     }
 
     /// Minutes whose taker flow ran hard, as `[at, price, usd, …]`, oldest first.

@@ -1871,6 +1871,9 @@ function handle(msg: ToWorker): void {
     case 'footprintOptions':
       slot.engine.set_footprint_options(msg.value);
       break;
+    case 'events':
+      slot.engine.set_events(Float64Array.from(msg.marks.flatMap((m) => [m.at, m.kind])));
+      break;
     case 'flow':
       slot.engine.set_flow(Float64Array.from(msg.marks.flatMap((m) => [m.at, m.price, m.usd])));
       break;
