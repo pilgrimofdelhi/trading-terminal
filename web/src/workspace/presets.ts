@@ -25,7 +25,7 @@ export const LAYOUTS: readonly LayoutPreset[] = [
   {
     id: 'india',
     name: 'India',
-    note: 'An NSE stock on the daily chart, with Indian large caps and alerts beside it',
+    note: 'An NSE stock on the daily chart over the market’s breadth; Indian indices and large caps, the screener and alerts beside it',
     build: () => {
       const d = indiaWorkspace();
       return { root: d.root, panels: d.panels, links: d.links, sync: d.sync };
