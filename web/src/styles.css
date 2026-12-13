@@ -886,6 +886,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .fl-subject { display: block; font-weight: 600; color: var(--text); }
 .fl-text { margin: 2px 0 0; color: var(--muted); line-height: 1.45; }
 /* Sectors: a tile a group, coloured by the metric chosen, then the chosen one's stocks. */
+.sx-chosen { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .sx-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 4px; padding: 6px 8px; }
 .sx-tile { display: grid; gap: 2px; min-height: 58px; padding: 6px 7px; text-align: left; font: inherit; color: var(--text); border: 1px solid var(--border); border-radius: 3px; cursor: pointer; }
 .sx-tile.on { outline: 2px solid var(--primary); outline-offset: -1px; }

@@ -44,7 +44,7 @@ import { liquidationVenues } from '../lib/liquidation-venues';
 import { formatAlertTime, formatClock, formatDateTime, formatFileTime, timeZone, zoneLabel } from '../lib/timezone';
 import { dropOwner, numberOf, plotStyle, serializeStyles, splitList, withoutLayer } from '../lib/study-style';
 import { NAKED_TIP, serializeTpo, TPO_PRESET_TIPS, TPO_PRESETS, tpoPreset, tpoValue, withTpoPreset, withTpoValue } from '../lib/tpo-settings';
-import { isRatio, stockExchange, symbolOf, venueLabel } from '../lib/markets';
+import { isGroupIndex, isRatio, stockExchange, symbolOf, venueLabel } from '../lib/markets';
 import { publishStudies } from '../lib/chart-studies';
 import { alertState, createAlert, deleteAlert, digitsFor, editAlert, styleAlert, titleOf } from '../lib/alerts';
 import { toast } from '../lib/toasts';
@@ -1849,7 +1849,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         <VenueTag market={market()} name />
         <WatchlistToggle market={market()} />
         {/* An Indian stock against NIFTY 50: its RS line, the ratio of the two; pressed again, the stock alone. */}
-        <Show when={stockExchange(vsNiftyBase() ?? '')}>
+        <Show when={stockExchange(vsNiftyBase() ?? '') || isGroupIndex(vsNiftyBase() ?? '')}>
           <button
             class="tb vs-nifty"
             classList={{ on: isRatio(market()) }}

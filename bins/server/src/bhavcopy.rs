@@ -181,10 +181,87 @@ struct Listing {
     /// waiting for the next day's file.
     #[serde(default)]
     built_with: u32,
+    /// Each sector's and theme's index, built with NSE's stocks.
+    #[serde(default)]
+    groups: Vec<GroupRef>,
+}
+
+/// A sector's or theme's index as the search lists it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+struct GroupRef {
+    /// `SEC_CAPITAL_GOODS_SX`, `TH_DEFENCE_SX`.
+    symbol: String,
+    name: String,
+    /// `sector` or `theme`.
+    kind: String,
+}
+
+/// A sector's or theme's index symbol: `SEC_CAPITAL_GOODS_SX`, `TH_SHIPBUILDING_MARITIME_SX`.
+pub fn group_symbol(kind: &str, name: &str) -> String {
+    let mut s = String::new();
+    for c in name.to_ascii_uppercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            s.push(c);
+        } else if !s.ends_with('_') {
+            s.push('_');
+        }
+    }
+    format!("{}_{}_SX", if kind == "sector" { "SEC" } else { "TH" }, s.trim_matches('_'))
+}
+
+/// Each sector's and theme's equal-weight index, a day at a time: each stock's
+/// move from its last close at the open, high, low and close, averaged over the
+/// group's stocks that traded (a move past 25% is taken as 25%, a bad print not
+/// to swing it), compounded from 1,000. A group of fewer than three stocks that day keeps its level.
+#[derive(Default)]
+struct GroupIndices {
+    member: HashMap<usize, Vec<String>>,
+    names: HashMap<String, (String, &'static str)>,
+    last: HashMap<usize, f64>,
+    level: HashMap<String, f64>,
+    year: HashMap<String, Vec<(i64, [f64; 4], f64)>>,
+}
+
+impl GroupIndices {
+    fn add_day(&mut self, day: i64, bars: &[(usize, screens::Bar)]) {
+        if self.member.is_empty() {
+            return;
+        }
+        let mut sums: HashMap<&str, ([f64; 4], u32)> = HashMap::new();
+        for (key, bar) in bars {
+            let Some(groups) = self.member.get(key) else { continue };
+            if let Some(&prev) = self.last.get(key).filter(|p| **p > 0.0) {
+                let mv = |v: f64| (v / prev - 1.0).clamp(-0.25, 0.25);
+                let moves = [mv(bar.open), mv(bar.high), mv(bar.low), mv(bar.close)];
+                for g in groups {
+                    let e = sums.entry(g.as_str()).or_insert(([0.0; 4], 0));
+                    for i in 0..4 {
+                        e.0[i] += moves[i];
+                    }
+                    e.1 += 1;
+                }
+            }
+            self.last.insert(*key, bar.close);
+        }
+        for (g, (sum, n)) in sums {
+            if n < 3 {
+                continue;
+            }
+            let level = *self.level.get(g).unwrap_or(&1000.0);
+            let [o, h, l, c] = sum.map(|v| level * (1.0 + v / f64::from(n)));
+            self.level.insert(g.to_string(), c);
+            self.year.entry(g.to_string()).or_default().push((day * DAY, [o, h.max(o).max(c), l.min(o).min(c), c], f64::from(n)));
+        }
+    }
+
+    /// The year's bars of each index, taken.
+    fn take_year(&mut self) -> HashMap<String, Vec<(i64, [f64; 4], f64)>> {
+        std::mem::take(&mut self.year)
+    }
 }
 
 /// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 8;
+const BUILT_WITH: u32 = 9;
 
 /// What other parts of the server read of a listed stock.
 pub struct StockRef {
@@ -468,6 +545,20 @@ impl Bhavcopy {
         }
         // Every stock's last year as the days go by, for the breadth and the screens (screens.rs).
         let mut tracker = Tracker::default();
+        // Each sector's and theme's index (NSE's stocks only): the stocks it holds now, by key.
+        let mut indexing = GroupIndices::default();
+        if self.exch == Exch::Nse {
+            let map = crate::sectors::Map::get();
+            for (&k, st) in &listed {
+                let c = map.class_of(&st.ticker);
+                let mut groups: Vec<(String, String, &'static str)> = c.sector.iter().map(|s| (group_symbol("sector", s), s.clone(), "sector")).collect();
+                groups.extend(c.themes.iter().map(|t| (group_symbol("theme", t), t.clone(), "theme")));
+                for (symbol, name, kind) in &groups {
+                    indexing.names.insert(symbol.clone(), (name.clone(), *kind));
+                }
+                indexing.member.insert(k, groups.into_iter().map(|g| g.0).collect());
+            }
+        }
         for (year, list) in by_year {
             let mut bars: HashMap<usize, Vec<(i64, [f64; 4], f64)>> = HashMap::new();
             for &day in &list {
@@ -491,8 +582,17 @@ impl Bhavcopy {
                 if self.exch.has_screens() {
                     tracker.add_day(day, &today);
                 }
+                indexing.add_day(day, &today);
             }
             let period = Period::containing(days_from_civil(year, 1, 1) * DAY, Tier::Year);
+            for (symbol, rows) in indexing.take_year() {
+                let Some(market) = MarketRef::new(Venue::Index, &symbol) else { continue };
+                if let Ok(ticks) = ticks_of(&rows) {
+                    if self.dir.read(&market, Interval::D1, period).ok().flatten().as_ref() != Some(&ticks.lean()) {
+                        self.dir.write(&market, Interval::D1, period, &ticks)?;
+                    }
+                }
+            }
             for (key, rows) in bars {
                 let market = MarketRef::new(Venue::Index, &listed[&key].symbol).ok_or_else(|| anyhow!("{} is no symbol", listed[&key].symbol))?;
                 // One stock that cannot be written leaves the others to be.
@@ -513,7 +613,9 @@ impl Bhavcopy {
         }
         let mut stocks: Vec<Stock> = listed.into_values().collect();
         stocks.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-        let listing = Listing { newest, days: days.len(), stocks, built_with: BUILT_WITH };
+        let mut groups: Vec<GroupRef> = indexing.names.into_iter().map(|(symbol, (name, kind))| GroupRef { symbol, name, kind: kind.to_string() }).collect();
+        groups.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+        let listing = Listing { newest, days: days.len(), stocks, built_with: BUILT_WITH, groups };
         let tmp = self.raw.join("stocks.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec(&listing)?)?;
         std::fs::rename(&tmp, self.raw.join("stocks.json"))?;
@@ -622,7 +724,8 @@ impl Bhavcopy {
 
     /// Whether `symbol` is a stock listed here.
     pub fn has(&self, symbol: &str) -> bool {
-        symbol.ends_with(self.exch.suffix()) && self.listing.read().unwrap_or_else(|e| e.into_inner()).stocks.binary_search_by(|s| s.symbol.as_str().cmp(symbol)).is_ok()
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        (symbol.ends_with(self.exch.suffix()) && listing.stocks.binary_search_by(|s| s.symbol.as_str().cmp(symbol)).is_ok()) || (symbol.ends_with("_SX") && listing.groups.iter().any(|g| g.symbol == symbol))
     }
 
     /// A stock's bars of a length from `start` to `end`, as `Ihsg::bars`: the
@@ -657,9 +760,24 @@ impl Bhavcopy {
         if start.is_some() { range[..range.len() - cut].to_vec() } else { range[cut..].to_vec() }
     }
 
-    /// The stocks as the symbol search lists them.
+    /// The stocks as the symbol search lists them, and the sectors' and themes' indices.
     pub fn products(&self) -> Vec<Product> {
         let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        let groups = listing.groups.iter().map(|g| Product {
+            market: format!("{}:{}", Venue::Index.id(), g.symbol),
+            venue: Venue::Index.id(),
+            symbol: g.symbol.clone(),
+            base: g.name.clone(),
+            quote: "INR".to_string(),
+            kind: "index",
+            native: None,
+            name: Some(format!("{} · {} index, equal weight, daily", g.name, if g.kind == "sector" { "NSE sector" } else { "theme" })),
+            price_decimals: Some(2),
+            quote_volume_24h: None,
+            last_price: None,
+            change_pct: None,
+            class: Some("index"),
+        });
         listing
             .stocks
             .iter()
@@ -682,6 +800,7 @@ impl Bhavcopy {
                 change_pct: s.prev.filter(|p| *p != 0.0).map(|p| (s.last / p - 1.0) * 100.0),
                 class: Some(if self.exch == Exch::NseIndex { "index" } else { "stock" }),
             })
+            .chain(groups)
             .collect()
     }
 }
@@ -1232,6 +1351,24 @@ mod tests {
         assert_eq!(c.chains[k].last_close, 1000, "the busier row is the day");
         c.add_day(2, &[row("890001", "INE1", 1012, 1000), row("500001", "INE1", 1010, 1000)]);
         assert!(c.chains[k].events.is_empty(), "no split read into the second row");
+    }
+
+    #[test]
+    fn groups_index_their_stocks_alike() {
+        assert_eq!(group_symbol("sector", "Oil, Gas & Consumable Fuels"), "SEC_OIL_GAS_CONSUMABLE_FUELS_SX");
+        assert_eq!(group_symbol("theme", "Shipbuilding & Maritime"), "TH_SHIPBUILDING_MARITIME_SX");
+        let mut g = GroupIndices::default();
+        for k in 0..4 {
+            g.member.insert(k, vec!["SEC_X_SX".into()]);
+        }
+        let bar = |day, close| screens::Bar { day, open: close, high: close, low: close, close, volume: 1.0 };
+        g.add_day(0, &[(0, bar(0, 100.0)), (1, bar(0, 100.0)), (2, bar(0, 100.0)), (3, bar(0, 100.0))]);
+        // Up 10%, 0, 0 and a bad print of +300% taken as +25%: the index moves their average.
+        g.add_day(1, &[(0, bar(1, 110.0)), (1, bar(1, 100.0)), (2, bar(1, 100.0)), (3, bar(1, 400.0))]);
+        let year = g.take_year();
+        let rows = &year["SEC_X_SX"];
+        assert_eq!(rows.len(), 1, "the first day only sets each stock's close");
+        assert!((rows[0].1[3] - 1000.0 * (1.0 + 0.35 / 4.0)).abs() < 1e-9);
     }
 
     #[test]

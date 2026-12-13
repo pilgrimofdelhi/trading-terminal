@@ -94,11 +94,23 @@ export function symbolOf(ref: string): string {
   if (legs) return `${symbolOf(legs[0])}/${symbolOf(legs[1])}`;
   const m = parseMarket(ref);
   if (!m) return ref;
+  // A sector's or theme's index by its name: `SEC_CAPITAL_GOODS_SX` is CAPITAL GOODS.
+  if (m.venue === 'index' && m.symbol.endsWith('_SX')) return m.symbol.replace(/^(SEC|TH)_/, '').slice(0, -3).replace(/_/g, ' ');
   // An NSE index by its name: `NIFTY_50_NSEI` is NIFTY 50.
   if (m.venue === 'index' && m.symbol.endsWith('_NSEI')) return m.symbol.slice(0, -5).replace(/_/g, ' ');
   // An index is named with its dot: `BTC_D` is BTC.D.
   return m.venue === 'index' ? m.symbol.replace(/_/g, '.') : m.symbol;
 }
+
+/** A sector's or theme's equal-weight index (bins/server bhavcopy.rs `group_symbol`): `SEC_CAPITAL_GOODS_SX`. */
+export const groupIndexOf = (kind: 'sector' | 'theme', name: string): string =>
+  `index:${kind === 'sector' ? 'SEC' : 'TH'}_${name
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_|_$/g, '')}_SX`;
+
+/** Whether a market is a sector's or theme's index. */
+export const isGroupIndex = (ref: string): boolean => /^index:(SEC|TH)_[A-Z0-9_]+_SX$/.test(ref);
 
 /** An Indian stock's exchange, `NSE` or `BSE`, from its symbol (`index:RELIANCE_NS`); null for anything else. */
 export function stockExchange(ref: string): 'NSE' | 'BSE' | null {
@@ -113,6 +125,8 @@ export function venueLabel(ref: string): string {
   const stock = stockExchange(ref);
   if (stock) return stock;
   if (/^index:[A-Z0-9_]+_NSEI$/.test(ref)) return 'NSE';
+  if (/^index:SEC_[A-Z0-9_]+_SX$/.test(ref)) return 'Sector';
+  if (/^index:TH_[A-Z0-9_]+_SX$/.test(ref)) return 'Theme';
   if (ref === 'index:SENSEX') return 'BSE';
   const m = parseMarket(ref);
   // `Binance` for spot, `Binance Perp` for the perpetuals.

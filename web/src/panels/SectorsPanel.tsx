@@ -10,7 +10,7 @@ import { Segmented } from '../components/controls';
 import { MarketLogo } from '../lib/exchanges';
 import type { Health } from '../lib/holdings';
 import { Icon } from '../lib/icons';
-import { symbolOf } from '../lib/markets';
+import { groupIndexOf, symbolOf } from '../lib/markets';
 import type { SectorsPanelState } from '../workspace/model';
 import { marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { tl } from '../lib/i18n';
@@ -137,8 +137,16 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
             <Show when={chosen()}>
               {(g) => (
                 <>
-                  <div class="gn-sub">
-                    {g().name} · {stocks().length} {tl('stocks, best day first')}
+                  <div class="gn-sub sx-chosen">
+                    <span>
+                      {g().name} · {stocks().length} {tl('stocks, best day first')}
+                    </span>
+                    <Show when={g().kind !== 'industry'}>
+                      <button class="tb" data-tip="Chart this group's equal-weight index since 2018 on the linked chart; vs NIFTY there shows its strength against the market" onClick={() => open(groupIndexOf(g().kind as 'sector' | 'theme', g().name))}>
+                        <Icon name="path" size={12} />
+                        <span>{tl('Chart its index')}</span>
+                      </button>
+                    </Show>
                   </div>
                   <div class="sx-row sx-head">
                     <span>{tl('Stock')}</span>
