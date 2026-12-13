@@ -121,6 +121,10 @@ const RETRY: Duration = Duration::from_secs(15 * 60);
 const PASS_EVERY: Duration = Duration::from_secs(10 * 60);
 /// New days fetched before the stocks are rebuilt mid-pass, so a long first backfill shows as it goes.
 const REBUILD_EVERY: usize = 250;
+/// NSE's delivery files kept: the last year of trading days.
+const DELIVERY_DAYS: usize = 260;
+/// Days of delivery the screens read.
+const DELIVERY_SCREENED: usize = 40;
 /// A stock not traded in this many days of the newest file is left out of the search.
 const LISTED_WITHIN: i64 = 14;
 /// A symbol seen again within this many days with a new ISIN is the same stock (a split).
@@ -180,7 +184,7 @@ struct Listing {
 }
 
 /// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 5;
+const BUILT_WITH: u32 = 6;
 
 /// What other parts of the server read of a listed stock.
 pub struct StockRef {
@@ -281,6 +285,13 @@ impl Bhavcopy {
             }
             tokio::time::sleep(PAUSE).await;
         }
+        // NSE's delivery files, the last year of the days kept: a new one rebuilds the screens.
+        if self.exch == Exch::Nse && result.is_ok() {
+            match self.fetch_delivery(http, now).await {
+                Ok(n) => fresh += n,
+                Err(e) => tracing::warn!(error = format!("{e:#}"), "reading NSE's delivery files"),
+            }
+        }
         let stale = {
             let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
             let analysed = !self.exch.has_screens() || {
@@ -335,6 +346,67 @@ impl Bhavcopy {
             writeln!(f, "{}", compact(day))?;
         }
         Ok(false)
+    }
+
+    fn delivery_path(&self, day: i64) -> PathBuf {
+        let (y, _, _) = civil_from_days(day);
+        self.raw.with_file_name("nse-delivery").join(y.to_string()).join(format!("{}.csv", compact(day)))
+    }
+
+    /// The delivery files of the last `DELIVERY_DAYS` days kept that are not yet: how many came.
+    async fn fetch_delivery(&self, http: &reqwest::Client, now: i64) -> anyhow::Result<usize> {
+        let missing_list = self.raw.with_file_name("nse-delivery").join("missing.txt");
+        let missing: HashSet<i64> = std::fs::read_to_string(&missing_list).unwrap_or_default().lines().filter_map(|l| parse_compact(l.trim())).collect();
+        let days = self.kept_days();
+        let mut fresh = 0;
+        for &day in days.iter().rev().take(DELIVERY_DAYS) {
+            if missing.contains(&day) || self.delivery_path(day).is_file() {
+                continue;
+            }
+            let (y, m, d) = civil_from_days(day);
+            let url = format!("https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{d:02}{m:02}{y:04}.csv");
+            let resp = http.get(&url).send().await.with_context(|| format!("asking {url}"))?;
+            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                if now - day * DAY > MISSING_AFTER {
+                    use std::io::Write;
+                    std::fs::create_dir_all(missing_list.parent().expect("a folder"))?;
+                    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&missing_list)?;
+                    writeln!(f, "{}", compact(day))?;
+                }
+                continue;
+            }
+            if !resp.status().is_success() {
+                bail!("{} from {url}", resp.status());
+            }
+            let text = resp.text().await?;
+            if parse_delivery(&text).is_empty() {
+                bail!("no delivery rows in {url}");
+            }
+            let path = self.delivery_path(day);
+            std::fs::create_dir_all(path.parent().expect("a day's file has a folder"))?;
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, text)?;
+            std::fs::rename(&tmp, &path)?;
+            fresh += 1;
+            tokio::time::sleep(PAUSE).await;
+        }
+        Ok(fresh)
+    }
+
+    /// The last `DELIVERY_SCREENED` days' delivery by NSE ticker, oldest first.
+    fn delivery_by_ticker(&self) -> HashMap<String, Vec<(i64, f64, f64)>> {
+        let mut out: HashMap<String, Vec<(i64, f64, f64)>> = HashMap::new();
+        if self.exch != Exch::Nse {
+            return out;
+        }
+        let days = self.kept_days();
+        for &day in days.iter().rev().take(DELIVERY_SCREENED).rev() {
+            let Ok(text) = std::fs::read_to_string(self.delivery_path(day)) else { continue };
+            for (ticker, (pct, qty)) in parse_delivery(&text) {
+                out.entry(ticker).or_default().push((day, pct, qty));
+            }
+        }
+        out
     }
 
     /// Where a day's file is kept: as the exchange served it, a zip or a CSV.
@@ -450,10 +522,17 @@ impl Bhavcopy {
     /// The screens over the stocks traded on the newest day, and every day's
     /// breadth: written as `screens.json` and `breadth.json`, and held to serve.
     fn analyse(&self, tracker: &mut Tracker, listed: &HashMap<usize, Stock>, newest: i64) -> anyhow::Result<()> {
+        let delivery = self.delivery_by_ticker();
         let held: Vec<(usize, Vec<screens::Bar>)> = listed.keys().filter_map(|&k| tracker.bars_on(k, newest).map(|b| (k, b.to_vec()))).collect();
         let stocks: Vec<screens::Listed<'_>> = held
             .iter()
-            .map(|(k, bars)| screens::Listed { market: format!("{}:{}", Venue::Index.id(), listed[k].symbol), ticker: listed[k].ticker.clone(), name: listed[k].name.clone(), bars })
+            .map(|(k, bars)| screens::Listed {
+                market: format!("{}:{}", Venue::Index.id(), listed[k].symbol),
+                ticker: listed[k].ticker.clone(),
+                name: listed[k].name.clone(),
+                bars,
+                delivery: delivery.get(&listed[k].ticker).cloned().unwrap_or_default(),
+            })
             .collect();
         // NIFTY 50's closes, as NSE's indices were last built (the same series folder): the RS screens' benchmark.
         let bench: Option<HashMap<i64, f64>> = MarketRef::new(Venue::Index, "NIFTY_50_NSEI").map(|m| load(&self.dir, &m).to_candles().into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect()).filter(|m: &HashMap<i64, f64>| !m.is_empty());
@@ -931,6 +1010,28 @@ fn parse_indices(text: &str) -> anyhow::Result<Vec<Row>> {
     Ok(out)
 }
 
+/// NSE's full bhavcopy with delivery (`sec_bhavdata_full`): each equity's
+/// delivered share of its volume (DELIV_PER) and shares delivered (DELIV_QTY), by symbol.
+fn parse_delivery(text: &str) -> HashMap<String, (f64, f64)> {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let Some(head) = lines.next() else { return HashMap::new() };
+    let header: Vec<String> = split(head).into_iter().map(|h| h.trim().trim_start_matches('\u{feff}').to_ascii_uppercase()).collect();
+    let col = |n: &str| header.iter().position(|h| h == n);
+    let (Some(symbol), Some(series), Some(pct), Some(qty)) = (col("SYMBOL"), col("SERIES"), col("DELIV_PER"), col("DELIV_QTY")) else { return HashMap::new() };
+    let mut out = HashMap::new();
+    for line in lines {
+        let f = split(line);
+        let get = |i: usize| f.get(i).map(|s| s.trim()).unwrap_or("");
+        if !SERIES.contains(&get(series)) {
+            continue;
+        }
+        if let (Ok(p), Ok(q)) = (get(pct).parse::<f64>(), get(qty).parse::<f64>()) {
+            out.entry(get(symbol).to_string()).or_insert((p, q));
+        }
+    }
+    out
+}
+
 /// A CSV line's fields, double quotes respected.
 fn split(line: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -1109,6 +1210,17 @@ mod tests {
         assert_eq!(c.chains[k].last_close, 1000, "the busier row is the day");
         c.add_day(2, &[row("890001", "INE1", 1012, 1000), row("500001", "INE1", 1010, 1000)]);
         assert!(c.chains[k].events.is_empty(), "no split read into the second row");
+    }
+
+    #[test]
+    fn delivery_reads_by_symbol() {
+        let text = "SYMBOL, SERIES, DATE1, PREV_CLOSE, OPEN_PRICE, HIGH_PRICE, LOW_PRICE, LAST_PRICE, CLOSE_PRICE, AVG_PRICE, TTL_TRD_QNTY, TURNOVER_LACS, NO_OF_TRADES, DELIV_QTY, DELIV_PER\n\
+            RELIANCE, EQ, 12-Dec-2026, 1500, 1505, 1520, 1495, 1510, 1512, 1508, 1000000, 15080, 50000, 620000, 62.00\n\
+            NIFTYBEES, EQ, 12-Dec-2026, 295, 296, 297, 294, 296, 296, 296, 500000, 1480, 9000, -, -\n\
+            GSEC, GB, 12-Dec-2026, 100, 100, 100, 100, 100, 100, 100, 10, 1, 1, 10, 100\n";
+        let d = parse_delivery(text);
+        assert_eq!(d.get("RELIANCE"), Some(&(62.0, 620_000.0)));
+        assert!(!d.contains_key("NIFTYBEES") && !d.contains_key("GSEC"), "no delivery, or not an equity");
     }
 
     #[test]

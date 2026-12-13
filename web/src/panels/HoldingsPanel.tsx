@@ -297,7 +297,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           </div>
           <For each={rows()}>
             {(r) => (
-              <div class="hd-row" classList={{ active: marketOf(props.panel) === r.market, flagged: r.flags.length > 0 }} onClick={() => open(r.market)} data-tip={[`${r.holding.instrument}: ${r.holding.qty} at ₹${r.holding.avg.toFixed(2)}${r.health ? `, now ₹${r.health.close.toFixed(2)}` : ''}`, ...r.flags].join(' · ')}>
+              <div class="hd-row" classList={{ active: marketOf(props.panel) === r.market, flagged: r.flags.length > 0 }} onClick={() => open(r.market)} data-tip={[`${r.holding.instrument}: ${r.holding.qty} at ₹${r.holding.avg.toFixed(2)}${r.health ? `, now ₹${r.health.close.toFixed(2)}` : ''}`, ...(r.health?.delivery != null ? [`delivery ${r.health.delivery.toFixed(0)}% (20-day average ${r.health.delivery_avg?.toFixed(0) ?? '–'}%)`] : []), ...r.flags].join(' · ')}>
                 <span class="sym">
                   <MarketLogo market={r.market} size={13} />
                   <span class="name">{symbolOf(r.market)}</span>

@@ -32,6 +32,9 @@ export interface Health {
   rs: number | null;
   template: boolean;
   vol_ratio: number | null;
+  /** The last day's delivered share of the volume, and its 20-day average, in percent (NSE). */
+  delivery?: number | null;
+  delivery_avg?: number | null;
 }
 
 export type StopRule = 'cost8' | 'sma50' | 'atr2';
