@@ -78,6 +78,9 @@ pub struct Hit {
     pub rs: Option<u8>,
     /// What the screen measured: "RSI 27.4", "pivot 1,234.50".
     pub note: String,
+    /// The stock's sector, for the page to filter by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sector: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -563,6 +566,9 @@ pub struct Health {
     /// The last day's delivered share of the volume, in percent, and its 20-day average.
     pub delivery: Option<f64>,
     pub delivery_avg: Option<f64>,
+    /// Its industry, sector and themes (sectors.rs), set where the stocks are built.
+    #[serde(flatten)]
+    pub class: crate::sectors::Class,
 }
 
 /// Every stock's health (see `Health`).
@@ -598,6 +604,7 @@ pub fn health(stocks: &[Listed<'_>]) -> Vec<Health> {
                 rs: rs_score(b).filter(|_| !scores.is_empty()).map(|v| rate(&scores, v)),
                 template: trend_template(b),
                 vol_ratio: if n > 2 { ctx.vol_ratio(50.min(n - 1)) } else { None },
+                class: crate::sectors::Class::default(),
                 delivery: ctx.delivered().map(|d| d.0),
                 delivery_avg: {
                     let part = &s.delivery[s.delivery.len().saturating_sub(20)..];
@@ -637,6 +644,7 @@ pub fn run(stocks: &[Listed<'_>], bench: Option<&HashMap<i64, f64>>) -> Vec<Scre
                             vol_ratio: c.vol_ratio(50).unwrap_or(0.0),
                             rs: c.rs,
                             note,
+                            sector: crate::sectors::Map::get().class_of(&s.ticker).sector,
                         },
                     ))
                 })

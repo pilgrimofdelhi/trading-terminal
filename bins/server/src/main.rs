@@ -31,6 +31,7 @@ mod settled;
 mod ihsg;
 mod bhavcopy;
 mod screens;
+mod sectors;
 mod filings;
 mod import;
 mod hl_liquidations;

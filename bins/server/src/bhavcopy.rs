@@ -184,7 +184,7 @@ struct Listing {
 }
 
 /// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 6;
+const BUILT_WITH: u32 = 7;
 
 /// What other parts of the server read of a listed stock.
 pub struct StockRef {
@@ -201,6 +201,7 @@ struct Analysis {
     screens: Option<axum::body::Bytes>,
     breadth: Option<axum::body::Bytes>,
     health: Option<axum::body::Bytes>,
+    sectors: Option<axum::body::Bytes>,
 }
 
 pub struct Bhavcopy {
@@ -223,7 +224,7 @@ impl Bhavcopy {
         std::fs::create_dir_all(&raw)?;
         let listing = std::fs::read(raw.join("stocks.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
-        let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json") });
+        let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json"), sectors: read("sectors.json") });
         Ok(Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), generation: AtomicU64::new(0) })
     }
 
@@ -296,7 +297,7 @@ impl Bhavcopy {
             let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
             let analysed = !self.exch.has_screens() || {
                 let a = self.analysis.read().unwrap_or_else(|e| e.into_inner());
-                a.screens.is_some() && a.health.is_some()
+                a.screens.is_some() && a.health.is_some() && a.sectors.is_some()
             };
             self.kept_days().len() != listing.days || listing.built_with != BUILT_WITH || !analysed
         };
@@ -537,15 +538,31 @@ impl Bhavcopy {
         // NIFTY 50's closes, as NSE's indices were last built (the same series folder): the RS screens' benchmark.
         let bench: Option<HashMap<i64, f64>> = MarketRef::new(Venue::Index, "NIFTY_50_NSEI").map(|m| load(&self.dir, &m).to_candles().into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect()).filter(|m: &HashMap<i64, f64>| !m.is_empty());
         let found = screens::run(&stocks, bench.as_ref());
-        let health = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "stocks": screens::health(&stocks) }))?;
+        // Each stock's industry, sector and themes, and every group's day (sectors.rs).
+        let map = crate::sectors::Map::get();
+        let classes: HashMap<String, crate::sectors::Class> = stocks.iter().map(|s| (s.market.clone(), map.class_of(&s.ticker))).collect();
+        let mut healths = screens::health(&stocks);
+        for h in &mut healths {
+            if let Some(c) = classes.get(&h.market) {
+                h.class = c.clone();
+            }
+        }
+        let nifty3m = bench.as_ref().and_then(|b| {
+            let mut days: Vec<(&i64, &f64)> = b.iter().collect();
+            days.sort_by_key(|d| *d.0);
+            let n = days.len();
+            (n > 63).then(|| (days[n - 1].1 / days[n - 64].1 - 1.0) * 100.0)
+        });
+        let sectors = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "nifty3m": nifty3m, "groups": crate::sectors::groups(&healths, &classes, nifty3m) }))?;
+        let health = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "stocks": healths }))?;
         let screens = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "screens": found }))?;
         let breadth = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "days": tracker.breadth }))?;
-        for (name, body) in [("screens.json", &screens), ("breadth.json", &breadth), ("health.json", &health)] {
+        for (name, body) in [("screens.json", &screens), ("breadth.json", &breadth), ("health.json", &health), ("sectors.json", &sectors)] {
             let tmp = self.raw.join(format!("{name}.tmp"));
             std::fs::write(&tmp, body)?;
             std::fs::rename(&tmp, self.raw.join(name))?;
         }
-        *self.analysis.write().unwrap_or_else(|e| e.into_inner()) = Analysis { screens: Some(screens.into()), breadth: Some(breadth.into()), health: Some(health.into()) };
+        *self.analysis.write().unwrap_or_else(|e| e.into_inner()) = Analysis { screens: Some(screens.into()), breadth: Some(breadth.into()), health: Some(health.into()), sectors: Some(sectors.into()) };
         Ok(())
     }
 
@@ -557,6 +574,11 @@ impl Bhavcopy {
     /// Every day's breadth as JSON, once the stocks have been built.
     pub fn breadth(&self) -> Option<axum::body::Bytes> {
         self.analysis.read().unwrap_or_else(|e| e.into_inner()).breadth.clone()
+    }
+
+    /// Every sector's, industry's and theme's day as JSON (sectors.rs), once built.
+    pub fn sectors(&self) -> Option<axum::body::Bytes> {
+        self.analysis.read().unwrap_or_else(|e| e.into_inner()).sectors.clone()
     }
 
     /// Every stock's health as JSON (screens.rs `Health`), once built.

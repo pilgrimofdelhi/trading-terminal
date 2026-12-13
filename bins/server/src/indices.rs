@@ -1303,3 +1303,9 @@ mod event_tests {
         assert_eq!(super::action_words(10.0).0, "10-for-1 consolidation");
     }
 }
+
+/// `GET /api/sectors?exchange=nse`: every sector's, industry's and theme's day (sectors.rs).
+pub async fn sectors(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
+    let body = stocks_of(&state, &ask)?.sectors().ok_or_else(|| ApiError::bad_request("the sectors are not built yet: the history is still being read"))?;
+    Ok(daily_json(body))
+}
