@@ -149,6 +149,7 @@ pub struct Indices {
     stocks: Vec<Arc<Bhavcopy>>,
     /// NSE's company announcements, read with its stocks.
     filings: Option<Arc<crate::filings::Filings>>,
+    financials: Option<Arc<crate::financials::Financials>>,
     /// Moves with every write: an answer worked out before it is stale.
     generation: AtomicU64,
     /// Answers by request, each with the generation it was worked out in.
@@ -167,7 +168,7 @@ struct Caps {
 }
 
 impl Indices {
-    pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, data_dir: &Path, stocks: Vec<Arc<Bhavcopy>>, filings: Option<Arc<crate::filings::Filings>>) -> anyhow::Result<Arc<Self>> {
+    pub fn start(pool: deadpool_postgres::Pool, doh: &Arc<Doh>, data_dir: &Path, stocks: Vec<Arc<Bhavcopy>>, filings: Option<Arc<crate::filings::Filings>>, financials: Option<Arc<crate::financials::Financials>>) -> anyhow::Result<Arc<Self>> {
         let http = reqwest::Client::builder().dns_resolver(doh.resolver()).user_agent(concat!("Stonky/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(30)).build()?;
         let indices = Arc::new(Self {
             pool,
@@ -177,6 +178,7 @@ impl Indices {
             filed: vec![Ihsg::open(data_dir)?, Ihsg::open_as(data_dir, ihsg::SENSEX)?],
             stocks,
             filings,
+            financials,
             generation: AtomicU64::new(0),
             answers: std::sync::Mutex::new(HashMap::new()),
         });
@@ -1132,6 +1134,18 @@ pub async fn breadth(State(state): State<AppState>, Query(ask): Query<ExchangeAs
 pub async fn stock_health(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
     let body = stocks_of(&state, &ask)?.health().ok_or_else(|| ApiError::bad_request("the stocks' health is not built yet: the history is still being read"))?;
     Ok(daily_json(body))
+}
+
+/// `GET /api/financials?market=index:SAILIFE_NS`: an NSE company's financials
+/// (financials.rs `Company`), read from screener.in now if not kept yet.
+pub async fn financials(State(state): State<AppState>, Query(ask): Query<EventsAsk>) -> ApiResult<Response> {
+    let symbol = ask.market.strip_prefix("index:").unwrap_or(&ask.market);
+    let reader = state.indices.financials.clone().ok_or_else(|| ApiError::bad_request("financials are read with NSE's stocks"))?;
+    let nse = state.indices.exchange(crate::bhavcopy::Exch::Nse).ok_or_else(|| ApiError::bad_request("NSE's stocks are not read here"))?;
+    // A BSE listing of a company NSE lists too reads as NSE's.
+    let ticker = nse.stock_of(symbol).map(|s| s.ticker).or_else(|| state.indices.stocks.iter().find_map(|b| b.stock_of(symbol)).and_then(|s| nse.symbol_of_isin(&s.isin)).and_then(|n| nse.stock_of(&n)).map(|s| s.ticker)).ok_or_else(|| ApiError::bad_request("financials are read for NSE's stocks"))?;
+    let company = reader.company(&ticker).await.map_err(|e| ApiError::bad_request(format!("screener.in did not answer: {e:#}")))?;
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "private, max-age=600")], serde_json::to_vec(&company).map_err(|e| ApiError::bad_request(e.to_string()))?).into_response())
 }
 
 /// `GET /api/delivery?market=index:RELIANCE_NS`: an NSE stock's delivered share of

@@ -35,6 +35,7 @@ import { readJson, readPref, writePref } from '../lib/prefs';
 import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from '../lib/chart-view';
 import { candleStyles, LEGEND, WATERMARK } from '../lib/theme';
 import { classLine, facts, healthOf } from '../lib/stock-info';
+import { financialsOf, keyFigures } from '../lib/financials';
 /** Loaded once a watermark is turned on: most charts never need it. */
 const Watermark = lazy(() => import('../components/Watermark'));
 /** The price scale's right-click menu, loaded the first time it is opened. */
@@ -459,6 +460,12 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     async (ex) => healthOf(ex === 'NSE' ? 'nse' : 'bse'),
   );
   const stockHealth = () => (health.error ? undefined : health()?.get(market()));
+  // Its financials from screener.in (lib/financials), once the box is open: P/E, ROE, growth, debt, promoters.
+  const [finRes] = createResource(
+    () => (!props.panel.infoShut && stockExchange(market()) ? market() : null),
+    async (m) => ({ market: m, company: await financialsOf(m) }),
+  );
+  const financials = () => (finRes.error ? undefined : finRes());
   const [delivery] = createResource(
     () => (stockExchange(market()) === 'NSE' && props.panel.deliveryPane ? market() : null),
     async (m) => ({ market: m, rows: await fetch(`/api/delivery?market=${encodeURIComponent(m)}`).then(async (res) => (res.ok ? ((await res.json()) as [number, number][]) : [])).catch(() => [] as [number, number][]) }),
@@ -2415,7 +2422,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                     <Icon name="close" size={9} />
                   </button>
                 </div>
-                <For each={facts(h())}>
+                <For each={[...facts(h()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : [])]}>
                   {(f) => (
                     <div class="si-row" data-tip={f.tip}>
                       <span>{tl(f.label)}</span>

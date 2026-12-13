@@ -1,0 +1,310 @@
+//! Each NSE company's financials, read slowly from its public page on
+//! screener.in (the pages its robots.txt leaves open), for this server's own
+//! reader only: kept as a file a company under `{data}/financials/`, read once
+//! and again only after the company files new results (NSE's announcements
+//! say so) or a month on. One page every `GAP`, the biggest companies first; a
+//! company asked for by the page goes ahead of the rest. Screener turning the
+//! server away leaves it alone for an hour.
+//!
+//! A page gives the top ratios (market cap, P/E, ROCE, ROE…) and its tables:
+//! quarterly results, profit and loss, balance sheet, cash flow, ratios and
+//! shareholding, each a row of periods and a row of figures a line.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{bail, Context};
+use serde::{Deserialize, Serialize};
+use tradoor_core::time::{DAY, HOUR};
+use tradoor_store::now_ms;
+
+use crate::bhavcopy::Bhavcopy;
+use crate::dns::Doh;
+
+/// Between two pages asked for.
+const GAP: Duration = Duration::from_secs(15);
+/// A company's page is read again after this long, new results or not.
+const STALE: i64 = 30 * DAY;
+/// After Screener turns the server away.
+const BACK_OFF: i64 = HOUR;
+/// The tables read, by their section's id on the page.
+const SECTIONS: [&str; 6] = ["quarters", "profit-loss", "balance-sheet", "cash-flow", "ratios", "shareholding"];
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Table {
+    /// The periods: `Dec 2023`, `Mar 2025`, `TTM`.
+    pub columns: Vec<String>,
+    pub rows: Vec<Row>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Row {
+    pub label: String,
+    /// A figure a period: crores of rupees, or percent where the line is one.
+    pub values: Vec<Option<f64>>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Company {
+    pub ticker: String,
+    /// When its page was read, ms.
+    pub fetched_at: i64,
+    /// The group's figures (consolidated), or the company's alone where it files no others.
+    pub consolidated: bool,
+    /// The top ratios as shown: `Market Cap` → `₹ 42,818 Cr.`.
+    pub ratios: Vec<(String, String)>,
+    pub tables: BTreeMap<String, Table>,
+}
+
+pub struct Financials {
+    dir: PathBuf,
+    http: reqwest::Client,
+    nse: Arc<Bhavcopy>,
+    /// Tickers asked for by the page, read before the rest.
+    wanted: Mutex<VecDeque<String>>,
+    /// When the last page was asked for, ms: the gap is kept across the queue and the page's asks.
+    last_ask: tokio::sync::Mutex<i64>,
+    blocked_until: AtomicI64,
+}
+
+impl Financials {
+    pub fn start(data_dir: &std::path::Path, doh: &Arc<Doh>, nse: Arc<Bhavcopy>) -> anyhow::Result<Arc<Self>> {
+        let dir = data_dir.join("financials");
+        std::fs::create_dir_all(&dir)?;
+        let http = reqwest::Client::builder()
+            .dns_resolver(doh.resolver())
+            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        let me = Arc::new(Self { dir, http, nse, wanted: Mutex::new(VecDeque::new()), last_ask: tokio::sync::Mutex::new(0), blocked_until: AtomicI64::new(0) });
+        tokio::spawn(me.clone().run());
+        Ok(me)
+    }
+
+    fn path(&self, ticker: &str) -> PathBuf {
+        let name: String = ticker.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        self.dir.join(format!("{name}.json"))
+    }
+
+    /// A company's kept financials, if read.
+    pub fn kept(&self, ticker: &str) -> Option<Company> {
+        std::fs::read(self.path(ticker)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+    }
+
+    /// A company's financials: the kept ones, or its page read now (put ahead of the queue).
+    pub async fn company(&self, ticker: &str) -> anyhow::Result<Company> {
+        if let Some(c) = self.kept(ticker) {
+            if !self.due(&c) {
+                return Ok(c);
+            }
+            // Out of date: what is kept now, the new page soon.
+            self.want(ticker);
+            return Ok(c);
+        }
+        self.read(ticker).await
+    }
+
+    fn want(&self, ticker: &str) {
+        let mut q = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
+        if !q.iter().any(|t| t == ticker) {
+            q.push_back(ticker.to_string());
+        }
+    }
+
+    /// Whether a kept company wants reading again: a month on, or results filed since.
+    fn due(&self, c: &Company) -> bool {
+        if now_ms() - c.fetched_at > STALE {
+            return true;
+        }
+        let read_day = (c.fetched_at + crate::filings::IST).div_euclid(DAY);
+        self.nse.announcements_of(&c.ticker).iter().take_while(|(day, ..)| *day >= read_day).any(|(_, subject, text)| crate::filings::category_of(subject, text) == "results")
+    }
+
+    async fn run(self: Arc<Self>) {
+        // A while after start, the stocks built first.
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        loop {
+            let next = self.wanted.lock().unwrap_or_else(|e| e.into_inner()).pop_front().or_else(|| self.nse.tickers_by_size().into_iter().find(|t| self.kept(t).is_none_or(|c| self.due(&c))));
+            match next {
+                Some(t) => {
+                    if let Err(e) = self.read(&t).await {
+                        tracing::warn!(error = format!("{e:#}"), ticker = t, "reading a company's financials from screener.in");
+                    }
+                }
+                None => tokio::time::sleep(Duration::from_secs(30 * 60)).await,
+            }
+        }
+    }
+
+    /// Waits out the gap since the last page, then asks for this one.
+    async fn get(&self, url: &str) -> anyhow::Result<(reqwest::StatusCode, String)> {
+        let blocked = self.blocked_until.load(Ordering::Relaxed);
+        if now_ms() < blocked {
+            let wait = (blocked - now_ms()).max(0) as u64;
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+        }
+        let mut last = self.last_ask.lock().await;
+        let since = now_ms() - *last;
+        let gap = GAP.as_millis() as i64;
+        if since < gap {
+            tokio::time::sleep(Duration::from_millis((gap - since) as u64)).await;
+        }
+        *last = now_ms();
+        let resp = self.http.get(url).header(reqwest::header::ACCEPT, "text/html").send().await.with_context(|| format!("asking {url}"))?;
+        let status = resp.status();
+        if matches!(status.as_u16(), 403 | 429 | 503) {
+            self.blocked_until.store(now_ms() + BACK_OFF, Ordering::Relaxed);
+        }
+        Ok((status, resp.text().await.unwrap_or_default()))
+    }
+
+    /// A company's page read (the group's figures, else its own) and kept.
+    async fn read(&self, ticker: &str) -> anyhow::Result<Company> {
+        let mut code = String::new();
+        for b in ticker.bytes() {
+            if b.is_ascii_alphanumeric() || b == b'-' {
+                code.push(b as char);
+            } else {
+                code.push_str(&format!("%{b:02X}"));
+            }
+        }
+        let mut got = None;
+        for (url, consolidated) in [(format!("https://www.screener.in/company/{code}/consolidated/"), true), (format!("https://www.screener.in/company/{code}/"), false)] {
+            let (status, html) = self.get(&url).await?;
+            if status == reqwest::StatusCode::NOT_FOUND {
+                continue;
+            }
+            if !status.is_success() {
+                bail!("{status} from {url}");
+            }
+            let mut c = parse_page(&html);
+            // A company with no group files its figures alone: the plain page has them.
+            if c.tables.get("quarters").is_none_or(|t| t.columns.is_empty() || t.rows.iter().all(|r| r.values.iter().all(Option::is_none))) && consolidated {
+                continue;
+            }
+            c.consolidated = consolidated;
+            got = Some(c);
+            break;
+        }
+        let mut c = got.ok_or_else(|| anyhow::anyhow!("no page on screener.in for {ticker}"))?;
+        c.ticker = ticker.to_string();
+        c.fetched_at = now_ms();
+        let path = self.path(ticker);
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&c)?)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(c)
+    }
+}
+
+/// Text of an HTML fragment: tags out, entities read, spaces folded.
+fn text_of(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    let out = out.replace("&nbsp;", " ").replace("&amp;", "&").replace("&#39;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">");
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Each `<tag …>…</tag>` inside `html`, its inner HTML.
+fn elements<'a>(html: &'a str, tag: &str) -> Vec<&'a str> {
+    let (open, close) = (format!("<{tag}"), format!("</{tag}>"));
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(i) = rest.find(&open) {
+        let after = &rest[i + open.len()..];
+        // `<th` is not `<thead`.
+        if !after.starts_with(|c: char| c == '>' || c.is_whitespace()) {
+            rest = after;
+            continue;
+        }
+        let Some(gt) = after.find('>') else { break };
+        let body = &after[gt + 1..];
+        let Some(end) = body.find(&close) else { break };
+        out.push(&body[..end]);
+        rest = &body[end + close.len()..];
+    }
+    out
+}
+
+/// A figure as Screener shows it: `1,234`, `-56`, `25%`, `12.5`; none for a blank.
+fn number(s: &str) -> Option<f64> {
+    let t: String = s.chars().filter(|c| !matches!(c, ',' | '%' | '₹' | ' ')).collect();
+    t.parse().ok()
+}
+
+/// A company's page read: its top ratios and tables.
+pub fn parse_page(html: &str) -> Company {
+    let mut c = Company::default();
+    if let Some(i) = html.find("id=\"top-ratios\"") {
+        let end = html[i..].find("</ul>").map_or(html.len(), |e| i + e);
+        for li in elements(&html[i..end], "li") {
+            let name = elements(li, "span").first().map(|s| text_of(s)).unwrap_or_default();
+            let whole = text_of(li);
+            let value = whole.strip_prefix(&name).unwrap_or(&whole).trim().to_string();
+            if !name.is_empty() {
+                c.ratios.push((name, value));
+            }
+        }
+    }
+    for id in SECTIONS {
+        let Some(i) = html.find(&format!("id=\"{id}\"")) else { continue };
+        let Some(t0) = html[i..].find("<table").map(|t| i + t) else { continue };
+        let Some(t1) = html[t0..].find("</table>").map(|t| t0 + t) else { continue };
+        let table = &html[t0..t1];
+        let head = elements(table, "thead").first().copied().unwrap_or("");
+        let columns: Vec<String> = elements(head, "th").iter().skip(1).map(|h| text_of(h)).collect();
+        let body = elements(table, "tbody").first().copied().unwrap_or(table);
+        let rows = elements(body, "tr")
+            .iter()
+            .filter_map(|tr| {
+                let cells = elements(tr, "td");
+                // A line's own name, its note (`CFO/EBITDA Share of operating profit…`) left out.
+                let first = cells.first()?;
+                let own = first.split("<span class=\"has-tooltip").next().unwrap_or(first);
+                let label = text_of(own).trim_end_matches('+').trim().to_string();
+                let values: Vec<Option<f64>> = cells[1..].iter().map(|v| number(&text_of(v))).collect();
+                (!label.is_empty() && values.iter().any(Option::is_some)).then_some(Row { label, values })
+            })
+            .collect();
+        c.tables.insert(id.to_string(), Table { columns, rows });
+    }
+    c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_company_page_reads() {
+        let html = r#"<ul id="top-ratios">
+  <li class="flex"><span class="name"> Market Cap </span><span class="nowrap value">₹ <span class="number">42,818</span> Cr.</span></li>
+  <li class="flex"><span class="name"> Stock P/E </span><span class="nowrap value"><span class="number">112</span></span></li>
+</ul>
+<section id="quarters"><table class="data-table"><thead><tr><th class="text"></th><th data-date-key="2023-12-31"> Dec 2023 </th><th> Mar 2024 </th></tr></thead>
+<tbody><tr><td class="text"><button>Sales&nbsp;<span>+</span></button></td><td> 384 </td><td> 1,439 </td></tr>
+<tr><td class="text">OPM %</td><td> 25% </td><td></td></tr></tbody></table></section>"#;
+        let c = parse_page(html);
+        assert_eq!(c.ratios, [("Market Cap".to_string(), "₹ 42,818 Cr.".to_string()), ("Stock P/E".to_string(), "112".to_string())]);
+        let q = &c.tables["quarters"];
+        assert_eq!(q.columns, ["Dec 2023", "Mar 2024"]);
+        assert_eq!(q.rows[0], Row { label: "Sales".into(), values: vec![Some(384.0), Some(1439.0)] });
+        assert_eq!(q.rows[1], Row { label: "OPM %".into(), values: vec![Some(25.0), None] });
+    }
+}
+
+

@@ -2296,3 +2296,16 @@ textarea.jr-in { resize: vertical; line-height: 1.5; }
 .stock-info .si-row b.up { color: var(--bull); }
 .stock-info .si-row b.down { color: var(--bear); }
 .stock-info .si-toggle { margin-top: 3px; padding-top: 3px; border-top: 1px solid var(--border); cursor: pointer; }
+
+/* Financials panel (panels/FinancialsPanel). */
+.fin { display: flex; flex-direction: column; height: 100%; min-height: 0; font-size: 11px; }
+.fin-head { display: flex; gap: 8px; align-items: baseline; padding: 4px 8px; }
+.fin-facts { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 2px 8px 6px; border-bottom: 1px solid var(--border); }
+.fin-fact b { font-weight: 500; font-variant-numeric: tabular-nums; }
+.fin-table { overflow: auto; flex: 1; min-height: 0; }
+.fin-table table { border-collapse: collapse; width: max-content; min-width: 100%; }
+.fin-table th, .fin-table td { padding: 3px 8px; text-align: right; white-space: nowrap; border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent); }
+.fin-table th { position: sticky; top: 0; background: var(--surface); color: var(--muted); font-weight: 500; }
+.fin-table td:first-child, .fin-table th:first-child { text-align: left; position: sticky; left: 0; background: var(--surface); }
+.fin-table tr.strong td { font-weight: 600; }
+.fin-table td.bear { color: var(--bear); }

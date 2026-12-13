@@ -934,6 +934,15 @@ impl Bhavcopy {
         Some(StockRef { ticker: s.ticker.clone(), name: s.name.clone(), isin: s.isin.clone(), code: s.code.clone(), actions: s.actions.clone() })
     }
 
+    /// The listed stocks' tickers, the biggest first (NSE's shares × the last close; those with none last).
+    pub fn tickers_by_size(&self) -> Vec<String> {
+        let shares = self.shares();
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        let mut list: Vec<(f64, String)> = listing.stocks.iter().map(|s| (shares.get(&s.ticker).map_or(0.0, |n| n * s.last), s.ticker.clone())).collect();
+        list.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        list.into_iter().map(|(_, t)| t).collect()
+    }
+
     /// The listed stocks' tickers, and each ticker by its name's key (filings.rs `name_key`).
     pub fn ticker_names(&self) -> (std::collections::HashSet<String>, HashMap<String, String>) {
         let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
