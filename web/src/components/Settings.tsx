@@ -1491,7 +1491,7 @@ function BrokerSection() {
   return (
     <>
       <h2>{tl('Broker (Dhan)')}</h2>
-      <p class="lead">{tl('Dhan streams live NSE prices and downloads intraday history. Its access token lasts 24 hours, so paste a new one each morning before the market opens.')}</p>
+      <p class="lead">{tl('Dhan streams live NSE prices and downloads intraday history. Its access token lasts 24 hours. Stonky renews it by itself about three hours before it runs out, as long as your Mac is awake then; if it sleeps past that or renewal fails, paste a new one here.')}</p>
       <div class="set-card">
         <BrokerPanel />
       </div>
@@ -1502,7 +1502,7 @@ function BrokerSection() {
           <li>{tl('Go to Profile → Trading & Data APIs (DhanHQ) → Access token, and generate a new one. It is valid for 24 hours.')}</li>
           <li>{tl('Copy the whole token, paste it in the box above and press Save token.')}</li>
         </ol>
-        <p class="note">{tl('Your Client ID is set once in the .env file on your Mac (TRADOOR_DHAN_CLIENT_ID). The token goes to your Stonky server only; this browser does not keep it. Stonky also reminds you an hour before it runs out, wherever you get its notifications.')}</p>
+        <p class="note">{tl('Your Client ID is set once in the .env file on your Mac (TRADOOR_DHAN_CLIENT_ID). The token goes to your Stonky server only; this browser does not keep it. If renewal has not worked an hour before the token runs out, Stonky tells you wherever you get its notifications.')}</p>
       </div>
     </>
   );

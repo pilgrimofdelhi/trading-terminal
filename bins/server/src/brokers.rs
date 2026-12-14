@@ -9,6 +9,14 @@
 //! The adapter's feed is read by the LiveHub (live.rs), which writes what it
 //! sees of it here (`set_feed`) for the status answer.
 //!
+//! The token is renewed before it runs out (`RenewToken`, while it is still
+//! valid): from `RENEW_BEFORE_MS` before, then every `RENEW_RETRY_MS` after a
+//! failure, never once it has run out; `TRADOOR_DHAN_AUTO_RENEW=false` turns
+//! this off. A renewal that works is logged and told to nobody; one that has
+//! not worked an hour before the end turns the hour's warning into "renewal
+//! failed, paste a new token" (`expiry_warning`). The server must be running
+//! (the Mac awake) to renew: one asleep past the end needs a pasted token.
+//!
 //! Only the server's owner (`Caller::Owner`: local mode's account, or the
 //! account `TRADOOR_OWNER` names) may set the token or upload the MTF list.
 //!
@@ -24,12 +32,15 @@
 //!   "feed": { "state": "live", "subscribed": 812 },   // or connecting, down, authExpired, idle; null before the hub starts
 //!   "live": true,                                     // ticks are flowing now
 //!   "subscribed": 812, "wanted": 812, "max": 1000,
-//!   "backfill": { … }                                 // intraday_backfill::progress(), or null
+//!   "backfill": { … },                                // intraday_backfill::progress(), or null
+//!   "renew": { "enabled": true, "lastAttempt": 1797289200000, "lastOk": 1797289200000,
+//!              "lastError": null, "nextAttempt": 1797364800000 }  // epoch ms or null; lastError in plain words
 //! }] }
 //! ```
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -44,6 +55,12 @@ use crate::api::{ApiError, ApiResult, AppState};
 pub const MAX_TOKEN: usize = 8 * 1024;
 /// How long before a token runs out the account is told.
 pub const WARN_BEFORE_MS: i64 = 60 * 60_000;
+/// How long before a token runs out it is renewed.
+pub const RENEW_BEFORE_MS: i64 = 3 * 60 * 60_000;
+/// After a failed renewal, the wait before the next (longer when Dhan asks).
+pub const RENEW_RETRY_MS: i64 = 15 * 60_000;
+/// How often the renewal task looks at the token.
+const RENEW_CHECK: Duration = Duration::from_secs(60);
 
 /// Every broker the server knows, set up or not, and NSE's calendar.
 pub struct Brokers {
@@ -59,6 +76,74 @@ pub struct Brokers {
     owner: Option<String>,
     owner_file: Option<PathBuf>,
     told: Mutex<Told>,
+    renew: Mutex<Renew>,
+}
+
+/// The token's renewal: what was tried and when to try next.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Renew {
+    enabled: bool,
+    last_attempt: Option<i64>,
+    last_ok: Option<i64>,
+    /// Why the last try failed, in plain words; cleared by a success or a pasted token.
+    last_error: Option<String>,
+    /// No try before this: after a failure, `RENEW_RETRY_MS` or what Dhan asked.
+    not_before: Option<i64>,
+    /// The expiry of the token a try failed for.
+    failed_for: Option<i64>,
+    /// The expiry of a token Dhan refused to renew: not asked again for it.
+    stop_for: Option<i64>,
+}
+
+impl Renew {
+    /// When the token running out at `info` is to be renewed: `RENEW_BEFORE_MS`
+    /// before it does, or after the wait a failure set; never once it has run
+    /// out, nor for a token Dhan refused. `None`: not at all.
+    fn next(&self, info: TokenInfo, now: i64) -> Option<i64> {
+        let exp = info.expires_at.filter(|&at| self.enabled && info.valid && at > now)?;
+        if self.stop_for == Some(exp) {
+            return None;
+        }
+        let at = (exp - RENEW_BEFORE_MS).max(self.not_before.unwrap_or(i64::MIN));
+        (at < exp).then_some(at)
+    }
+
+    fn json(&self, info: TokenInfo, now: i64) -> Value {
+        json!({
+            "enabled": self.enabled,
+            "lastAttempt": self.last_attempt,
+            "lastOk": self.last_ok,
+            "lastError": self.last_error,
+            "nextAttempt": self.next(info, now).map(|at| at.max(now)),
+        })
+    }
+}
+
+/// Why a renewal failed, in plain words: no token, and nothing of Dhan's
+/// answer beyond its status and code.
+fn renew_reason(e: &BrokerError) -> String {
+    match e {
+        BrokerError::Auth { expired: true } => "Dhan says the token has expired".into(),
+        BrokerError::Auth { expired: false } => "Dhan refused to renew this token".into(),
+        BrokerError::RateLimited { .. } => "Dhan asked to wait (too many requests)".into(),
+        BrokerError::Network(_) => "Dhan could not be reached".into(),
+        BrokerError::Upstream { status, code, .. } if code.is_empty() => format!("Dhan answered with an error ({status})"),
+        BrokerError::Upstream { status, code, .. } => format!("Dhan answered with an error ({status}, {code})"),
+        BrokerError::Decode(_) => "Dhan's answer could not be read".into(),
+        // Our own checks of the new token: plain already, and free of it.
+        BrokerError::Config(msg) => msg.clone(),
+        BrokerError::Unsupported(_) => "this broker cannot renew its token".into(),
+        BrokerError::NotFound(_) => "Dhan has no renewal for this account".into(),
+    }
+}
+
+/// `15 Dec 18:40 IST`.
+fn ist_text(ms: i64) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let ist = ms + 330 * 60_000;
+    let (_, m, d) = tradoor_core::time::civil_from_days(ist.div_euclid(86_400_000));
+    let mins = ist.rem_euclid(86_400_000) / 60_000;
+    format!("{d} {} {:02}:{:02} IST", MONTHS[(m as usize).saturating_sub(1) % 12], mins / 60, mins % 60)
 }
 
 /// The broker that streams NSE (Dhan, or a fake one in tests).
@@ -149,7 +234,12 @@ impl Brokers {
         if owner.as_deref().is_some_and(|o| !crate::api::valid_owner(o)) {
             tracing::error!("TRADOOR_OWNER is not an account id (16 to 64 letters, digits and dashes): nobody may set the broker token");
         }
-        Arc::new(Self { dhan, clock, feed: Mutex::default(), notify_owner: RwLock::new(told), owner, owner_file, told: Mutex::default() })
+        let auto_renew = dhan.as_ref().and_then(|d| d.config.as_ref()).is_some_and(|c| c.auto_renew);
+        if dhan.is_some() && !auto_renew {
+            tracing::info!("Dhan token renewal is off (TRADOOR_DHAN_AUTO_RENEW=false): paste a new token daily");
+        }
+        let renew = Mutex::new(Renew { enabled: auto_renew, ..Renew::default() });
+        Arc::new(Self { dhan, clock, feed: Mutex::default(), notify_owner: RwLock::new(told), owner, owner_file, told: Mutex::default(), renew })
     }
 
     /// One broker, `adapter`, as Dhan's slot: for tests.
@@ -163,13 +253,20 @@ impl Brokers {
             owner: None,
             owner_file: None,
             told: Mutex::default(),
+            renew: Mutex::new(Renew { enabled: true, ..Renew::default() }),
         })
+    }
+
+    /// Turns renewal on or off (tests; the server reads `TRADOOR_DHAN_AUTO_RENEW`).
+    #[cfg(test)]
+    pub fn set_auto_renew(&self, on: bool) {
+        self.renew.lock().unwrap_or_else(|e| e.into_inner()).enabled = on;
     }
 
     /// No broker at all.
     #[cfg(test)]
     pub fn none() -> Arc<Self> {
-        Arc::new(Self { dhan: None, clock: NseClock::new(), feed: Mutex::default(), notify_owner: RwLock::new(None), owner: None, owner_file: None, told: Mutex::default() })
+        Arc::new(Self { dhan: None, clock: NseClock::new(), feed: Mutex::default(), notify_owner: RwLock::new(None), owner: None, owner_file: None, told: Mutex::default(), renew: Mutex::default() })
     }
 
     /// The broker streaming NSE, if any is set up: the LiveHub's and the backfill's.
@@ -221,11 +318,11 @@ impl Brokers {
                     "wanted": feed.wanted,
                     "max": feed.max,
                     "backfill": crate::intraday_backfill::progress(),
+                    "renew": self.renew.lock().unwrap_or_else(|e| e.into_inner()).json(d.adapter.token(), now_ms),
                 })
             }
             None => json!({ "id": dhan::ID, "name": "Dhan", "configured": false }),
         };
-        let _ = now_ms;
         json!({ "brokers": [dhan] })
     }
 
@@ -251,6 +348,10 @@ impl Brokers {
         })?;
         tracing::info!(broker = id, expires_at = info.expires_at, by = crate::api::short_owner(owner), "broker token set");
         *self.told.lock().unwrap_or_else(|e| e.into_inner()) = Told::default();
+        {
+            let mut r = self.renew.lock().unwrap_or_else(|e| e.into_inner());
+            *r = Renew { enabled: r.enabled, last_attempt: r.last_attempt, last_ok: r.last_ok, ..Renew::default() };
+        }
         *self.notify_owner.write().unwrap_or_else(|e| e.into_inner()) = Some(owner.to_string());
         if let Some(path) = &self.owner_file
             && let Err(e) = tradoor_brokers::config::write_private(path, owner.as_bytes())
@@ -277,9 +378,82 @@ impl Brokers {
         if told.expiry == Some(at) {
             return None;
         }
-        told.expiry = Some(at);
         let mins = ((at - now_ms).max(0) + 59_999) / 60_000;
-        Some(format!("Your Dhan access token runs out in {mins} min. Paste a new one in Settings → Broker to keep NSE's live prices flowing."))
+        let renew = self.renew.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if !renew.enabled {
+            told.expiry = Some(at);
+            return Some(format!("Your Dhan access token runs out in {mins} min. Paste a new one in Settings → Broker to keep NSE's live prices flowing."));
+        }
+        // Renewing: told once a try for this token failed, or with 45 minutes left whatever the reason.
+        if renew.failed_for != Some(at) && at - now_ms > WARN_BEFORE_MS - RENEW_RETRY_MS {
+            return None;
+        }
+        told.expiry = Some(at);
+        let why = renew.last_error.filter(|_| renew.failed_for == Some(at)).map(|e| format!(" ({e})")).unwrap_or_default();
+        Some(format!("Your Dhan access token could not be renewed automatically{why} and runs out in {mins} min. Paste a new one in Settings → Broker to keep NSE's live prices flowing."))
+    }
+
+    /// When the token is to be renewed next; `None`: not at all (off, no
+    /// token, run out, or refused by Dhan).
+    pub fn next_renewal(&self, now_ms: i64) -> Option<i64> {
+        let d = self.dhan.as_ref()?;
+        self.renew.lock().unwrap_or_else(|e| e.into_inner()).next(d.adapter.token(), now_ms)
+    }
+
+    /// Renews the token when it is due (`next_renewal`), and records how it
+    /// went. `None` when nothing was due; else whether it worked. Never asks
+    /// with a token that has run out.
+    pub async fn renew_if_due(&self, now_ms: i64) -> Option<bool> {
+        let d = self.dhan.as_ref()?;
+        let before = d.adapter.token();
+        if self.next_renewal(now_ms).is_none_or(|at| at > now_ms) {
+            return None;
+        }
+        self.renew.lock().unwrap_or_else(|e| e.into_inner()).last_attempt = Some(now_ms);
+        let result = d.adapter.renew_token().await;
+        let mut r = self.renew.lock().unwrap_or_else(|e| e.into_inner());
+        match result {
+            Ok(info) => {
+                tracing::info!(expires_at = info.expires_at, "Dhan token renewed, valid until {}", info.expires_at.map_or_else(|| "an unknown time".into(), ist_text));
+                *r = Renew { enabled: r.enabled, last_attempt: r.last_attempt, last_ok: Some(now_ms), ..Renew::default() };
+                drop(r);
+                *self.told.lock().unwrap_or_else(|e| e.into_inner()) = Told::default();
+                Some(true)
+            }
+            Err(e) => {
+                let wait = match &e {
+                    BrokerError::RateLimited { retry_ms } => (*retry_ms as i64).max(RENEW_RETRY_MS),
+                    _ => RENEW_RETRY_MS,
+                };
+                r.last_error = Some(renew_reason(&e));
+                r.not_before = Some(now_ms + wait);
+                r.failed_for = before.expires_at;
+                // A token Dhan refuses will not renew by asking again (and bad tries count against the address).
+                if matches!(e, BrokerError::Auth { .. } | BrokerError::Unsupported(_)) {
+                    r.stop_for = before.expires_at;
+                }
+                tracing::warn!(error = %e, retry_at = r.next(before, now_ms), "Dhan token renewal failed");
+                Some(false)
+            }
+        }
+    }
+
+    /// Renews the token whenever due, checking every minute from now (at
+    /// start too). Off when `TRADOOR_DHAN_AUTO_RENEW=false` or no broker is set up.
+    pub fn spawn_renewal(self: &Arc<Self>) {
+        let enabled = self.dhan.is_some() && self.renew.lock().unwrap_or_else(|e| e.into_inner()).enabled;
+        if !enabled {
+            return;
+        }
+        let brokers = self.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(RENEW_CHECK);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                every.tick().await;
+                brokers.renew_if_due(tradoor_brokers::now_ms()).await;
+            }
+        });
     }
 
     /// The warning to send when the feed refused the token, once until a new one is set.
@@ -415,6 +589,8 @@ mod tests {
         assert_eq!(d["caps"]["orders"], false);
         assert_eq!(d["feed"], Value::Null);
         assert_eq!(d["live"], false);
+        // An unreadable token is never renewed.
+        assert_eq!(d["renew"], json!({ "enabled": true, "lastAttempt": null, "lastOk": null, "lastError": null, "nextAttempt": null }));
         b.set_feed(|f| {
             f.status = Some(FeedStatus::Live { subscribed: 3 });
             f.subscribed = 3;
@@ -494,6 +670,7 @@ mod tests {
         let now = tradoor_brokers::now_ms();
         let fake = FakeBroker::new().with_token(TokenInfo { valid: true, expires_at: Some(now + 2 * WARN_BEFORE_MS) });
         let b = Brokers::with_adapter(Arc::new(fake));
+        b.set_auto_renew(false);
         assert!(b.expiry_warning(now).is_none(), "two hours left: quiet");
         let soon = now + WARN_BEFORE_MS + 60_000;
         let msg = b.expiry_warning(soon).unwrap();
@@ -504,6 +681,206 @@ mod tests {
         // A new token resets both.
         assert!(b.put_token("fake", Caller::Owner, Some(ME), jwt(now / 1000 + 3600 * 30).as_bytes()).is_ok());
         assert!(b.auth_warning().is_some());
+    }
+
+    const H: i64 = 3_600_000;
+    const MIN: i64 = 60_000;
+
+    fn renewing(exp: i64, answers: Vec<Result<TokenInfo, BrokerError>>) -> (Arc<Brokers>, Arc<FakeBroker>) {
+        let fake = Arc::new(FakeBroker::new().with_token(TokenInfo { valid: true, expires_at: Some(exp) }).with_renewals(answers));
+        (Brokers::with_adapter(fake.clone()), fake)
+    }
+
+    #[tokio::test]
+    async fn the_token_is_renewed_under_three_hours_and_retried_after_a_failure() {
+        let t0 = 1_797_000_000_000;
+        let exp = t0 + 4 * H;
+        let renewed = TokenInfo { valid: true, expires_at: Some(exp + 24 * H) };
+        let (b, fake) = renewing(exp, vec![Err(BrokerError::Network("reset".into())), Ok(renewed)]);
+        // Four hours left, and just over three: not yet.
+        assert_eq!(b.renew_if_due(t0).await, None);
+        assert_eq!(b.renew_if_due(exp - RENEW_BEFORE_MS - 1).await, None);
+        assert_eq!(b.next_renewal(t0), Some(exp - RENEW_BEFORE_MS));
+        assert_eq!(fake.renew_calls(), 0);
+        // Three hours left: tried; it fails.
+        let first = exp - RENEW_BEFORE_MS;
+        assert_eq!(b.renew_if_due(first).await, Some(false));
+        let r = b.status(first, true)["brokers"][0]["renew"].clone();
+        assert_eq!(r, json!({ "enabled": true, "lastAttempt": first, "lastOk": null, "lastError": "Dhan could not be reached", "nextAttempt": first + RENEW_RETRY_MS }));
+        // Not again for fifteen minutes.
+        assert_eq!(b.renew_if_due(first + RENEW_RETRY_MS - 1).await, None);
+        assert_eq!(fake.renew_calls(), 1);
+        // Then again; it works, and nothing is due until three hours before the new expiry.
+        let second = first + RENEW_RETRY_MS;
+        assert_eq!(b.renew_if_due(second).await, Some(true));
+        assert_eq!(fake.renew_calls(), 2);
+        let r = b.status(second, true)["brokers"][0]["renew"].clone();
+        assert_eq!(r, json!({ "enabled": true, "lastAttempt": second, "lastOk": second, "lastError": null, "nextAttempt": exp + 24 * H - RENEW_BEFORE_MS }));
+        assert_eq!(b.renew_if_due(second + MIN).await, None);
+        // Renewed: no warning at the old token's last hour, nor later.
+        assert!(b.expiry_warning(exp - 30 * MIN).is_none());
+        // Anyone but the owner is not told of renewal.
+        assert!(b.status(second, false)["brokers"][0].get("renew").is_none());
+    }
+
+    #[tokio::test]
+    async fn at_start_a_token_with_little_left_is_renewed_at_once_and_an_expired_one_never() {
+        let now = 1_797_000_000_000;
+        let (b, fake) = renewing(now + 2 * H, vec![Ok(TokenInfo { valid: true, expires_at: Some(now + 26 * H) })]);
+        assert_eq!(b.renew_if_due(now).await, Some(true), "the first check, at start");
+        assert_eq!(fake.renew_calls(), 1);
+
+        let (b, fake) = renewing(now - 1, vec![Ok(TokenInfo { valid: true, expires_at: Some(now + 24 * H) })]);
+        assert_eq!(b.renew_if_due(now).await, None, "run out: Dhan renews only a valid token");
+        assert_eq!(b.next_renewal(now), None);
+        // A failure retried right up to the end, never after it.
+        let (b, fake2) = renewing(now + 20 * MIN, vec![Err(BrokerError::Network("x".into()))]);
+        assert_eq!(b.renew_if_due(now).await, Some(false));
+        assert_eq!(b.next_renewal(now), Some(now + RENEW_RETRY_MS));
+        assert_eq!(b.renew_if_due(now + RENEW_RETRY_MS).await, Some(false));
+        assert_eq!(b.next_renewal(now + RENEW_RETRY_MS), None, "the next try would be past the end");
+        assert_eq!(b.renew_if_due(now + 2 * RENEW_RETRY_MS).await, None);
+        assert_eq!((fake.renew_calls(), fake2.renew_calls()), (0, 2));
+        let fake3 = Arc::new(FakeBroker::new().with_token(TokenInfo { valid: false, expires_at: Some(now + H) }).with_renewals(vec![Ok(TokenInfo::NONE)]));
+        let b = Brokers::with_adapter(fake3.clone());
+        assert_eq!(b.renew_if_due(now).await, None, "a token known bad");
+        assert_eq!(fake3.renew_calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn rate_limits_and_refusals_are_respected() {
+        let now = 1_797_000_000_000;
+        let (b, fake) = renewing(now + 2 * H, vec![Err(BrokerError::RateLimited { retry_ms: 40 * MIN as u64 }), Err(BrokerError::RateLimited { retry_ms: 1 })]);
+        assert_eq!(b.renew_if_due(now).await, Some(false));
+        assert_eq!(b.next_renewal(now), Some(now + 40 * MIN), "Dhan's wait, when longer");
+        assert_eq!(b.renew_if_due(now + 40 * MIN).await, Some(false));
+        assert_eq!(b.next_renewal(now + 40 * MIN), Some(now + 55 * MIN), "never sooner than fifteen minutes");
+        assert_eq!(fake.renew_calls(), 2);
+
+        // Dhan refuses this token: not asked again for it...
+        let (b, fake) = renewing(now + 2 * H, vec![Err(BrokerError::Auth { expired: false })]);
+        assert_eq!(b.renew_if_due(now).await, Some(false));
+        assert_eq!(b.next_renewal(now + H), None);
+        assert_eq!(b.renew_if_due(now + H).await, None);
+        assert_eq!(fake.renew_calls(), 1);
+        let r = b.status(now, true)["brokers"][0]["renew"].clone();
+        assert_eq!((r["lastError"].clone(), r["nextAttempt"].clone()), (json!("Dhan refused to renew this token"), Value::Null));
+        // ...and the hour's warning says renewal failed.
+        let msg = b.expiry_warning(now + H + MIN).unwrap();
+        assert!(msg.contains("could not be renewed automatically (Dhan refused to renew this token)") && msg.contains("59 min") && msg.contains("Paste a new one"), "{msg}");
+        assert!(b.expiry_warning(now + H + 2 * MIN).is_none(), "once");
+        // A pasted token starts afresh.
+        let pasted = tradoor_brokers::now_ms() / 1000 + 30 * 3600;
+        b.put_token("fake", Caller::Owner, Some(ME), jwt(pasted).as_bytes()).unwrap();
+        let r = b.status(now, true)["brokers"][0]["renew"].clone();
+        assert_eq!(r["lastError"], Value::Null);
+        assert!(r["nextAttempt"].is_i64());
+    }
+
+    #[tokio::test]
+    async fn renewal_can_be_turned_off() {
+        let now = 1_797_000_000_000;
+        let (b, fake) = renewing(now + H, vec![Ok(TokenInfo { valid: true, expires_at: Some(now + 25 * H) })]);
+        b.set_auto_renew(false);
+        assert_eq!(b.renew_if_due(now).await, None);
+        assert_eq!(fake.renew_calls(), 0);
+        assert_eq!(b.status(now, true)["brokers"][0]["renew"], json!({ "enabled": false, "lastAttempt": null, "lastOk": null, "lastError": null, "nextAttempt": null }));
+        // Off, the hour's warning is the old one.
+        let msg = b.expiry_warning(now).unwrap();
+        assert!(msg.starts_with("Your Dhan access token runs out in 60 min"), "{msg}");
+        // TRADOOR_DHAN_AUTO_RENEW=false reaches the server through the config.
+        let dir = temp_dir();
+        let config = DhanConfig::new("CLIENT-1100", "", &dir).unwrap().with_auto_renew(false);
+        assert_eq!(Brokers::new(Some(config), &dir, None).status(now, true)["brokers"][0]["renew"]["enabled"], false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn without_a_try_the_warning_waits_for_renewal_then_comes() {
+        let now = 1_797_000_000_000;
+        let (b, _) = renewing(now + 2 * H, vec![Ok(TokenInfo { valid: true, expires_at: Some(now + 26 * H) })]);
+        // An hour left and no try yet (the server just woke): renewal has its chance first.
+        assert!(b.expiry_warning(now + H).is_none());
+        // With 45 minutes left and still not renewed, the owner is told all the same.
+        let msg = b.expiry_warning(now + H + RENEW_RETRY_MS).unwrap();
+        assert!(msg.contains("could not be renewed automatically and runs out in 45 min"), "{msg}");
+    }
+
+    /// The real adapter against a local RenewToken: the new token is saved and
+    /// used, and appears in no answer and no log line.
+    #[tokio::test]
+    async fn a_renewed_token_is_saved_and_never_shown() {
+        use std::io::Write;
+        use axum::routing::get;
+
+        #[derive(Clone, Default)]
+        struct Logs(Arc<Mutex<Vec<u8>>>);
+        impl Write for Logs {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = Logs::default();
+        let sink = logs.clone();
+        let subscriber = tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_writer(move || sink.clone()).finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        // Other tests' threads may have cached "nobody listens" for these call sites.
+        tracing::callsite::rebuild_interest_cache();
+
+        let e = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let now = tradoor_brokers::now_ms();
+        let old = format!("{}.{}.T0xE", e.encode(r#"{"alg":"HS512"}"#), e.encode(format!(r#"{{"exp":{},"dhanClientId":"1100000001"}}"#, now / 1000 + 2 * 3600)));
+        let new = format!("{}.{}.TkVX", e.encode(r#"{"alg":"HS512"}"#), e.encode(format!(r#"{{"exp":{},"dhanClientId":"1100000001"}}"#, now / 1000 + 26 * 3600)));
+        let answer = json!({ "dhanClientId": "1100000001", "dhanClientName": "X", "dhanClientUcc": "Y", "givenPowerOfAttorney": false, "accessToken": new, "expiryTime": "2030-01-01T09:00:00.000" }).to_string();
+        // `access-token` and `dhanClientId` of each request.
+        type Heard = Vec<(Option<String>, Option<String>)>;
+        let heard: Arc<Mutex<Heard>> = Arc::default();
+        let h = heard.clone();
+        let app = axum::Router::new().route(
+            "/v2/RenewToken",
+            get(move |headers: HeaderMap| {
+                let (h, answer) = (h.clone(), answer.clone());
+                async move {
+                    let get = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
+                    h.lock().unwrap().push((get("access-token"), get("dhanClientId")));
+                    answer
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let dir = temp_dir();
+        let urls = tradoor_brokers::DhanUrls { rest: format!("http://{addr}/v2"), feed: "ws://127.0.0.1:9".into(), instruments: "http://127.0.0.1:9/x".into() };
+        let config = DhanConfig::new("1100000001", &old, &dir).unwrap().with_urls(urls);
+        let b = Brokers::new(Some(config), &dir, None);
+        assert_eq!(b.renew_if_due(now).await, Some(true));
+        assert_eq!(heard.lock().unwrap().clone(), vec![(Some(old.clone()), Some("1100000001".to_string()))]);
+        let info = b.dhan.as_ref().unwrap().adapter.token();
+        assert_eq!(info.expires_at, Some((now / 1000 + 26 * 3600) * 1000));
+        assert!(std::fs::read_to_string(dir.join("secrets/dhan/token.json")).unwrap().contains(&new));
+        let status = b.status(now, true);
+        assert_eq!(status["brokers"][0]["tokenSource"], "saved");
+        assert_eq!(status["brokers"][0]["renew"]["lastOk"], now);
+        let text = status.to_string();
+        let logged = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        // What was logged (other tests' threads can keep a call site's line from this capture, so its presence is not asserted).
+        for secret in [&old, &new, &"1100000001".to_string()] {
+            assert!(!text.contains(secret.as_str()) && !logged.contains(secret.as_str()), "{text}\n{logged}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn times_are_told_in_ist() {
+        // 2026-12-15 13:10 UTC = 18:40 IST.
+        let ms = tradoor_brokers::IstDate::from_ymd(2026, 12, 15).unwrap().at_minute(18 * 60 + 40);
+        assert_eq!(ist_text(ms), "15 Dec 18:40 IST");
     }
 
     #[test]

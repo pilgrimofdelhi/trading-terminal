@@ -2508,6 +2508,8 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .bk-val.bull { color: var(--bull); }
 .bk-val.warn { color: var(--warn); }
 .bk-val.bear { color: var(--bear); }
+.bk-renew { display: block; margin-top: 2px; }
+.bk-renew.bear { color: var(--bear); }
 .bk-bar { display: block; height: 4px; margin-top: 4px; background: var(--surface-3); overflow: hidden; }
 .bk-bar > span { display: block; height: 100%; background: var(--bull); transition: width .4s ease; }
 .bk-nudge { margin: 0; padding: 5px 8px; border: 1px solid currentColor; line-height: 1.45; }

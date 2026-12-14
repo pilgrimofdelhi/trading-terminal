@@ -25,6 +25,12 @@ pub trait Broker: Send + Sync {
     /// A new token (pasted daily). Saved where the adapter keeps it; a feed
     /// down for `AuthExpired` reconnects with it.
     fn set_token(&self, token: Secret) -> Result<TokenInfo>;
+    /// Trades the token in use, while still valid, for a fresh one from the
+    /// broker, saved and used from now on as a pasted one is. `Unsupported`
+    /// by default.
+    fn renew_token(&self) -> BoxFuture<'_, Result<TokenInfo>> {
+        unsupported("renewing the token")
+    }
 }
 
 /// Instruments, a live feed and intraday history.

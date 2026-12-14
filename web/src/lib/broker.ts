@@ -36,6 +36,15 @@ export interface Backfill {
   etaSec: number | null;
 }
 
+/** The token's automatic renewal (owner only): epoch ms, the error in plain words. */
+export interface Renew {
+  enabled: boolean;
+  lastAttempt: number | null;
+  lastOk: number | null;
+  lastError: string | null;
+  nextAttempt: number | null;
+}
+
 export interface Broker {
   id: string;
   name: string;
@@ -51,6 +60,7 @@ export interface Broker {
   wanted?: number;
   max?: number;
   backfill?: Backfill | null;
+  renew?: Renew | null;
 }
 
 export interface NseSession {
@@ -148,6 +158,25 @@ export function untilText(token: Broker['token'], now: number, offsetMin: number
   const w = wall(at, offsetMin);
   if (!token?.valid || at <= now) return `expired ${w.day} ${w.hm}`;
   return `valid until ${w.day} ${w.hm} · ${leftText(at - now)}`;
+}
+
+/** `today 18:40`, or `14 Dec 18:40` on another day, in the wall clock `offsetMin` east of UTC. */
+function dayTime(ms: number, now: number, offsetMin: number): string {
+  const w = wall(ms, offsetMin);
+  return `${wall(now, offsetMin).day === w.day ? 'today' : w.day} ${w.hm}`;
+}
+
+/**
+ * The renewal, a line: `Auto-renew: on · renewed today 18:40`, or
+ * `Auto-renew failed: reason — paste a new token`. Null from a server that does not renew.
+ */
+export function renewText(r: Renew | null | undefined, now: number, offsetMin: number): { text: string; failed: boolean } | null {
+  if (!r) return null;
+  if (!r.enabled) return { text: 'Auto-renew: off · paste a new token each day', failed: false };
+  if (r.lastError) return { text: `Auto-renew failed: ${r.lastError} — paste a new token`, failed: true };
+  if (typeof r.lastOk === 'number') return { text: `Auto-renew: on · renewed ${dayTime(r.lastOk, now, offsetMin)}`, failed: false };
+  if (typeof r.nextAttempt === 'number') return { text: `Auto-renew: on · renews ${dayTime(r.nextAttempt, now, offsetMin)}`, failed: false };
+  return { text: 'Auto-renew: on', failed: false };
 }
 
 /** The token can no longer be used: none, refused, or run out. Not known (false) to anyone but the owner, bar a refused one. */

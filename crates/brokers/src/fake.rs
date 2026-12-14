@@ -27,6 +27,9 @@ pub struct FakeBroker {
     receiver: Mutex<Option<mpsc::Receiver<FeedEvent>>>,
     /// Each history request, as asked: instrument, interval, from, to.
     calls: Mutex<Vec<(InstrumentId, Interval, i64, i64)>>,
+    /// What `renew_token` answers, in order; the last repeats. Empty: `Unsupported`.
+    renewals: Mutex<Vec<Result<TokenInfo>>>,
+    renew_calls: Mutex<usize>,
 }
 
 impl Default for FakeBroker {
@@ -55,7 +58,20 @@ impl FakeBroker {
             sender,
             receiver: Mutex::new(Some(receiver)),
             calls: Mutex::new(Vec::new()),
+            renewals: Mutex::new(Vec::new()),
+            renew_calls: Mutex::new(0),
         }
+    }
+
+    /// What `renew_token` answers, in order, the last repeating. An `Ok` becomes the token in use.
+    pub fn with_renewals(self, answers: Vec<Result<TokenInfo>>) -> Self {
+        *self.renewals.lock().unwrap() = answers;
+        self
+    }
+
+    /// How many times `renew_token` was called.
+    pub fn renew_calls(&self) -> usize {
+        *self.renew_calls.lock().unwrap()
     }
 
     pub fn with_caps(mut self, caps: Capabilities) -> Self {
@@ -121,6 +137,24 @@ impl Broker for FakeBroker {
         }
         *self.token.lock().unwrap() = info;
         Ok(info)
+    }
+
+    fn renew_token(&self) -> BoxFuture<'_, Result<TokenInfo>> {
+        Box::pin(async move {
+            *self.renew_calls.lock().unwrap() += 1;
+            let answer = {
+                let mut answers = self.renewals.lock().unwrap();
+                match answers.len() {
+                    0 => Err(BrokerError::Unsupported("renewing the token")),
+                    1 => answers[0].clone(),
+                    _ => answers.remove(0),
+                }
+            };
+            if let Ok(info) = &answer {
+                *self.token.lock().unwrap() = *info;
+            }
+            answer
+        })
     }
 }
 

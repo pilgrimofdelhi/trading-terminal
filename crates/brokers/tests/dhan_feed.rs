@@ -97,7 +97,8 @@ async fn mock(refuse: Option<u16>) -> (String, mpsc::UnboundedReceiver<Conn>, Ar
 }
 
 fn tokens(dir_name: &str) -> Arc<TokenStore> {
-    let dir = std::env::temp_dir().join(format!("tradoor-dhan-feed-{dir_name}-{}-{}", std::process::id(), tradoor_brokers::now_ms()));
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!("tradoor-dhan-feed-{dir_name}-{}-{}-{}", std::process::id(), tradoor_brokers::now_ms(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
     Arc::new(DhanConfig::new("1100000000", TOKEN, &dir).unwrap().tokens())
 }
 
@@ -328,4 +329,38 @@ async fn the_adapter_streams_its_instruments() {
     let t = next_tick(&mut rx).await;
     assert_eq!((&*t.market, t.ltp, t.cum_volume), ("index:RELIANCE_NS", 1283.7, 10));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_renewed_token_leaves_a_live_connection_alone_and_is_used_when_the_old_one_is_refused() {
+    use base64::Engine;
+    let (url, mut conns, attempts) = mock(None).await;
+    let (tx, mut rx) = mpsc::channel(1024);
+    let store = tokens("renewed");
+    let feed = Feed::new(fast(&url), store.clone(), directory(), tx);
+    feed.set_wanted(&ids(&["NSE_EQ:2885"]));
+    let mut c = next_conn(&mut conns).await;
+    c.requests_for(1).await;
+    assert_eq!(next_status(&mut rx).await, FeedStatus::Connecting);
+    assert_eq!(next_status(&mut rx).await, FeedStatus::Live { subscribed: 1 });
+
+    // Renewed: saved, but the live connection carries on.
+    let e = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let renewed = format!("{}.{}.c2ln", e.encode(r#"{"alg":"HS512"}"#), e.encode(format!(r#"{{"exp":{}}}"#, tradoor_brokers::now_ms() / 1000 + 24 * 3600)));
+    store.save(Secret::new(renewed.clone()), tradoor_brokers::now_ms()).unwrap();
+    feed.token_renewed();
+    assert!(timeout(Duration::from_millis(300), rx.recv()).await.is_err(), "no status change: still live");
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1, "not reconnected");
+
+    // Dhan ends it for the old token: connected again with the new one, no AuthExpired.
+    c.send(encode::disconnect(807));
+    assert_eq!(next_status(&mut rx).await, FeedStatus::Connecting);
+    let mut c = next_conn(&mut conns).await;
+    assert!(c.query.contains(&format!("token={renewed}")), "the renewed token");
+    c.requests_for(1).await;
+    assert_eq!(next_status(&mut rx).await, FeedStatus::Live { subscribed: 1 });
+
+    // Refused again with no newer token: that one is final.
+    c.send(encode::disconnect(807));
+    assert_eq!(next_status(&mut rx).await, FeedStatus::AuthExpired);
 }

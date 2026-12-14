@@ -162,6 +162,10 @@ struct Cli {
     /// container, outside every folder `/data` serves.
     #[arg(long, env = "TRADOOR_SECRETS_DIR")]
     secrets_dir: Option<PathBuf>,
+    /// Renew Dhan's access token automatically before it runs out (while the
+    /// server runs); `false` turns it off.
+    #[arg(long, env = "TRADOOR_DHAN_AUTO_RENEW", default_value = "true")]
+    dhan_auto_renew: String,
     /// The server owner's account id (Settings → Account), who alone may set
     /// the broker's token and upload the MTF list. Not needed in local mode,
     /// whose one account is the owner; without it elsewhere nobody may.
@@ -406,8 +410,9 @@ async fn main() -> anyhow::Result<()> {
             if let Err(e) = tradoor_brokers::config::private_dir(&secrets) {
                 tracing::warn!(error = %e, dir = %secrets.display(), "the secrets folder could not be made");
             }
-            let dhan = tradoor_brokers::DhanConfig::new(&cli.dhan_client_id, &cli.dhan_access_token, &cli.data_dir).map(|c| c.with_urls(tradoor_brokers::DhanUrls::from_env()).with_secrets_dir(&secrets));
+            let dhan = tradoor_brokers::DhanConfig::new(&cli.dhan_client_id, &cli.dhan_access_token, &cli.data_dir).map(|c| c.with_urls(tradoor_brokers::DhanUrls::from_env()).with_secrets_dir(&secrets).with_auto_renew(tradoor_brokers::config::flag_on(Some(&cli.dhan_auto_renew))));
             let brokers = brokers::Brokers::new(dhan, &cli.data_dir, Some(cli.owner.clone()));
+            brokers.spawn_renewal();
             let intraday = intraday::Intraday::open(&cli.data_dir);
             let live = live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max);
             intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe);

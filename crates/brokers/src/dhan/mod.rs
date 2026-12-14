@@ -130,6 +130,38 @@ impl Dhan {
         self.tokens.source()
     }
 
+    /// Renews the token in use ([`Rest::renew_token`]) and keeps the new one
+    /// when it is a JWT for this client id that runs out later than the old:
+    /// saved as a pasted one is (`TokenStore::save`: 0600, written whole), so
+    /// REST uses it at once. A connected feed is left alone and takes the new
+    /// token at its next connection; one waiting after a refused token
+    /// connects with it now ([`Feed::token_renewed`]). Logs the new expiry,
+    /// never the token.
+    pub async fn renew(&self) -> Result<TokenInfo> {
+        let before = self.tokens.info(crate::now_ms());
+        let renewal = self.rest.renew_token().await?;
+        if renewal.client_matches == Some(false) {
+            return Err(BrokerError::Config("Dhan's renewal answer names another client id than the one this server is set up with; the token was not changed".into()));
+        }
+        let now = crate::now_ms();
+        let after = crate::config::token_info(&renewal.token, now);
+        if let (Some(old), Some(new)) = (before.expires_at, after.expires_at)
+            && new <= old
+        {
+            return Err(BrokerError::Config("the renewed token does not run out later than the one in use; it was not kept".into()));
+        }
+        // Refused unless a JWT, unexpired, and (when it names one) for this client id.
+        let info = self.tokens.save(renewal.token, now)?;
+        if let (Some(listed), Some(exp)) = (renewal.expiry_time, info.expires_at)
+            && (listed - exp).abs() > 10 * 60_000
+        {
+            // `expiryTime` is read as IST; a large gap says that reading is wrong. The JWT's `exp` is used.
+            tracing::debug!(listed, exp, "Dhan: the renewal's expiryTime and the token's exp differ");
+        }
+        self.feed.token_renewed();
+        Ok(info)
+    }
+
     fn install(&self, list: Vec<Instrument>) {
         let mut directory = HashMap::with_capacity(list.len());
         for i in &list {
@@ -207,6 +239,10 @@ impl Broker for Dhan {
         let info = self.tokens.save(token, crate::now_ms())?;
         self.feed.token_changed();
         Ok(info)
+    }
+
+    fn renew_token(&self) -> BoxFuture<'_, Result<TokenInfo>> {
+        Box::pin(self.renew())
     }
 }
 

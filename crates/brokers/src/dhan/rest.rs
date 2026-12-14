@@ -11,6 +11,10 @@
 //!   series end with a flat bar at the time of the latest tick, after hours.
 //! - Every request carries `access-token`; only `/marketfeed/*` needs
 //!   `client-id`, so nothing else is sent it. Neither is ever logged.
+//! - `GET /RenewToken` ([`Rest::renew_token`]) trades the token in use, while
+//!   it is still valid, for one valid 24 h more. Its client id goes in a header
+//!   named `dhanClientId`, not `client-id`. Asked once, never retried here: the
+//!   server's scheduler (bins/server `brokers.rs`) decides when to ask again.
 //! - Errors come in three shapes (`errorCode`, `{"data"|"Data":{code:msg}}`,
 //!   `RL001`): a 401 or DH-901/807/808/809 is the token, a 429/805/DH-904 is
 //!   too many, anything else is the broker's own.
@@ -162,6 +166,36 @@ pub struct Ohlc {
     pub close: f64,
 }
 
+/// What `RenewToken` answered: the new token, and what it says of it.
+/// `Debug` shows no token (it is a `Secret`) and no client id.
+#[derive(Debug)]
+pub struct Renewal {
+    pub token: Secret,
+    /// `expiryTime` read as IST wall-clock time (it carries no zone), epoch
+    /// ms; `None` when absent or unreadable. The JWT's `exp` is what counts.
+    pub expiry_time: Option<i64>,
+    /// Whether the answer named the client id this server is set up with
+    /// (`None`: it named none).
+    pub client_matches: Option<bool>,
+}
+
+/// `2025-01-01T09:00:00.000` (IST, no zone; fraction optional) as epoch ms.
+pub fn ist_datetime_ms(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let (date, time) = s.split_once('T').or_else(|| s.split_once(' '))?;
+    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, dd) = (d.next()??, d.next()??, d.next()??);
+    let time = time.split('.').next()?;
+    let mut t = time.split(':').map(|p| p.parse::<i64>().ok());
+    let (h, mi) = (t.next()??, t.next()??);
+    let sec = t.next().flatten().unwrap_or(0);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&dd) || h > 23 || mi > 59 || sec > 60 {
+        return None;
+    }
+    let day = tradoor_core::time::days_from_civil(y, m as u32, dd as u32);
+    Some(day * DAY + (h * 60 + mi) * MINUTE + sec * 1000 - IST_MS)
+}
+
 /// Dhan's REST client.
 pub struct Rest {
     http: reqwest::Client,
@@ -233,6 +267,53 @@ impl Rest {
                 r => return r,
             }
         }
+    }
+
+    /// `GET /RenewToken` with the token in use: a new token, 24 h more.
+    /// docs/brokers/dhan-api.md §1.3. Dhan renews only a token still valid,
+    /// so none is sent once ours has run out (`Auth { expired: true }`).
+    /// Asked once (no retry: the caller schedules the next try). The answer
+    /// holds the new token, so neither it nor its body is ever logged or put
+    /// in an error. Nothing is saved here: [`super::Dhan::renew_token`] checks
+    /// the token and saves it.
+    ///
+    /// Unverified against Dhan (a live call would replace the owner's token):
+    /// whether the old token stops working once renewed, and how often this
+    /// may be asked. The docs say only tokens generated on Dhan Web renew.
+    pub async fn renew_token(&self) -> Result<Renewal> {
+        let token = self.tokens.current().ok_or(BrokerError::Auth { expired: false })?;
+        if !crate::config::token_info(&token, crate::now_ms()).valid {
+            return Err(BrokerError::Auth { expired: true });
+        }
+        let req = self
+            .http
+            .get(format!("{}/RenewToken", self.base))
+            .header("access-token", token.expose())
+            .header("dhanClientId", self.client_id.expose())
+            .header("accept", "application/json");
+        let resp = match tradoor_limits::send(req).await {
+            Ok(r) => r,
+            Err(tradoor_limits::Error::Held { until, .. }) => return Err(BrokerError::RateLimited { retry_ms: (until - tradoor_limits::now_ms()).max(1) as u64 }),
+            Err(tradoor_limits::Error::Http(e)) => return Err(BrokerError::Network(e.without_url().to_string())),
+        };
+        let status = resp.status().as_u16();
+        let text = resp.text().await.map_err(|e| BrokerError::Network(e.without_url().to_string()))?;
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let token = v.get("accessToken").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
+        let failed = matches!(v.get("status").and_then(Value::as_str), Some("failed" | "failure"));
+        let token = match token {
+            Some(t) if (200..300).contains(&status) && !failed => Secret::new(t),
+            // An error answer: read for its code alone. A body holding a token is never read into an error.
+            _ if v.get("accessToken").is_none() && (!(200..300).contains(&status) || failed) => {
+                let e = error_of(status, &text, 15 * 60_000);
+                tracing::warn!(status, error = %e, "Dhan refused to renew the token");
+                return Err(e);
+            }
+            _ => return Err(BrokerError::Decode("the renewal answer held no new token".into())),
+        };
+        let client_matches = v.get("dhanClientId").and_then(|c| c.as_str().map(str::to_string).or_else(|| c.as_i64().map(|n| n.to_string()))).map(|c| c.trim() == self.client_id.expose());
+        let expiry_time = v.get("expiryTime").and_then(Value::as_str).and_then(ist_datetime_ms);
+        Ok(Renewal { token, expiry_time, client_matches })
     }
 
     /// One intraday request: bars of `minutes` from `from` to `to` (IST day
@@ -385,6 +466,17 @@ mod tests {
         assert_eq!(error_of(429, "<html>", 5), BrokerError::RateLimited { retry_ms: 5 });
         assert_eq!(error_of(401, "", 0), BrokerError::Auth { expired: false });
         assert!(matches!(error_of(502, "bad gateway", 0), BrokerError::Upstream { status: 502, .. }));
+    }
+
+    #[test]
+    fn expiry_time_is_read_as_ist() {
+        // 2025-01-01 09:00 IST = 03:30 UTC.
+        let at = days_from_civil(2025, 1, 1) * DAY + (3 * 60 + 30) * MINUTE;
+        assert_eq!(ist_datetime_ms("2025-01-01T09:00:00.000"), Some(at));
+        assert_eq!(ist_datetime_ms("2025-01-01T09:00:00"), Some(at));
+        assert_eq!(ist_datetime_ms("2025-01-01 09:00"), Some(at));
+        assert_eq!(ist_datetime_ms("2025-13-01T09:00:00"), None);
+        assert_eq!(ist_datetime_ms("tomorrow"), None);
     }
 
     #[test]

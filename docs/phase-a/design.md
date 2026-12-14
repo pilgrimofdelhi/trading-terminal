@@ -57,7 +57,7 @@ pub struct Capabilities { live_ticks, max_live: usize, sub_batch: usize,
   account_read, orders, order_kinds, mtf, paper }
 pub enum BrokerError { Auth { expired }, RateLimited { retry_ms }, Unsupported(&'static str), NotFound(String), Upstream { status, code, msg }, Network(String), Decode(String) }
 
-pub trait Broker: Send + Sync { id(); caps(); token() -> TokenInfo; set_token(Secret) -> Result<TokenInfo> }
+pub trait Broker: Send + Sync { id(); caps(); token() -> TokenInfo; set_token(Secret) -> Result<TokenInfo>; renew_token() -> Result<TokenInfo> /* default Unsupported */ }
 pub trait MarketData: Broker {
   instruments() -> BoxFuture<Result<Vec<Instrument>>>;   // daily refresh
   resolve(market) -> Option<Instrument>;
@@ -79,7 +79,8 @@ pub trait PriceSource: Send + Sync { fn last(&self, market:&str) -> Option<(f64,
 **Token handling:**
 - A token pasted in the UI is saved to `{secrets}/dhan/token.json` (mode 0600; `TRADOOR_SECRETS_DIR`, default `{data}/secrets`, never served by `/data`). Of it and the environment variable's, the valid one that runs out later is used. Only the server's owner may paste it: local mode's account, else `TRADOOR_OWNER`.
 - Expiry is read from the JWT `exp` claim.
-- The server warns through `notify::Notifier` 60 min before expiry and on `AuthExpired`.
+- Automatic renewal (`TRADOOR_DHAN_AUTO_RENEW`, default `true`): once a valid token has under 3 h left, the server calls `GET /v2/RenewToken` (headers `access-token`, `dhanClientId`), checked every minute and at start; a failure is retried every 15 min (longer when Dhan rate-limits), never after expiry, and not for a token Dhan refused. The new token must be a JWT for the configured client id that runs out later than the old; it is saved like a pasted one. A connected feed keeps going and uses it at its next connection. The owner's `/api/broker/status` carries `renew: {enabled, lastAttempt, lastOk, lastError, nextAttempt}`. The server must be running (the Mac awake) when renewal is due.
+- The server warns through `notify::Notifier` on `AuthExpired`, and 60 min before expiry when the token was not renewed: "renewal failed, paste a new token" (with renewal off: "paste a new token"). A successful renewal is logged with its new expiry, never the token, and told to nobody.
 
 ## (c) Data flows
 **Live:**
@@ -188,7 +189,7 @@ The work runs in three waves:
 3. **Wave 3:** 5, 6, 9, then 10, 11, 12, 15.
 
 ## (i) Risks
-- The token must be pasted daily. Check whether Dhan offers RenewToken.
+- The token is renewed automatically with `GET /v2/RenewToken` (see "Token handling"); a token whose renewal failed, or that ran out while the server was not running (Mac asleep), must still be pasted.
 - Two Dhan facts must be confirmed with fixtures: whether LTT is in IST, and whether intraday history is adjusted for corporate actions.
 - NSE's official close is a VWAP, not the last traded price. The live 1d bar is replaced by bhavcopy each evening.
 - The first backfill is about 7,500 requests, roughly an hour at 2 requests/s.

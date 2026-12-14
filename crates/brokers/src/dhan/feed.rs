@@ -7,6 +7,10 @@
 //!   changes, and everything again after a reconnect. One connection carries
 //!   5,000 instruments; more are not subscribed (Dhan allows five connections,
 //!   but the server's live cap is far under one).
+//! - A renewed token (`token_renewed`) leaves a live connection alone: the
+//!   new one is used at the next connection. Should Dhan end the connection
+//!   for the old token (807-809) after a renewal, the feed connects again with
+//!   the new one at once, without reporting `AuthExpired`.
 //! - Reconnects with exponential backoff (1 s to 60 s, reset once a connection
 //!   has lived a minute). Dhan pings every 10 s; a connection silent for 40 s
 //!   is dropped and made again.
@@ -274,6 +278,8 @@ struct Shared {
     wanted: Mutex<Vec<InstrumentId>>,
     wanted_gen: AtomicU64,
     token_gen: AtomicU64,
+    /// Bumped by a renewed token: no reconnect, but a refusal of an older token is not final.
+    renew_gen: AtomicU64,
     wake: Notify,
     closed: AtomicBool,
     started: AtomicBool,
@@ -306,6 +312,7 @@ impl Feed {
             wanted: Mutex::new(Vec::new()),
             wanted_gen: AtomicU64::new(0),
             token_gen: AtomicU64::new(0),
+            renew_gen: AtomicU64::new(0),
             wake: Notify::new(),
             closed: AtomicBool::new(false),
             started: AtomicBool::new(false),
@@ -342,6 +349,14 @@ impl Feed {
     /// A new token was saved: reconnect with it, also after `AuthExpired`.
     pub fn token_changed(&self) {
         self.shared.bump(&self.shared.token_gen);
+        self.ensure_started();
+    }
+
+    /// The token was renewed: a live connection carries on with the token it
+    /// was made with (the next connection uses the new one); a feed stopped
+    /// on a refused token tries the new one now.
+    pub fn token_renewed(&self) {
+        self.shared.bump(&self.shared.renew_gen);
         self.ensure_started();
     }
 }
@@ -425,18 +440,19 @@ async fn pause(shared: &Shared, d: Duration, token_gen: u64) {
 async fn run(task: Task, shared: Arc<Shared>) {
     let Task { config, tokens, directory, tx } = task;
     let mut backoff = config.min_backoff;
-    // The token generation a refusal was for: nothing until it changes.
-    let mut refused: Option<u64> = None;
+    // The token generations (set, renewed) a refusal was for: nothing until either changes.
+    let mut refused: Option<(u64, u64)> = None;
     let mut ticks = Ticks::default();
     loop {
         if shared.closed.load(Ordering::SeqCst) {
             return;
         }
         let token_gen = shared.token_gen.load(Ordering::SeqCst);
+        let gens = (token_gen, shared.renew_gen.load(Ordering::SeqCst));
         let token = tokens.current();
-        if refused == Some(token_gen) || token.is_none() {
-            if refused != Some(token_gen) {
-                refused = Some(token_gen);
+        if refused == Some(gens) || token.is_none() {
+            if refused != Some(gens) {
+                refused = Some(gens);
                 status(&tx, FeedStatus::AuthExpired).await;
             }
             shared.wake.notified().await;
@@ -466,9 +482,14 @@ async fn run(task: Task, shared: Arc<Shared>) {
                 backoff = config.min_backoff;
             }
             End::TokenChanged => backoff = config.min_backoff,
+            End::Auth if shared.renew_gen.load(Ordering::SeqCst) != gens.1 || shared.token_gen.load(Ordering::SeqCst) != gens.0 => {
+                // The token was replaced while this connection used the old one: try the new one.
+                tracing::info!("Dhan feed: the old token was refused; connecting with the new one");
+                backoff = config.min_backoff;
+            }
             End::Auth => {
                 tracing::warn!("Dhan feed: the token was refused; waiting for a new one");
-                refused = Some(token_gen);
+                refused = Some(gens);
                 status(&tx, FeedStatus::AuthExpired).await;
             }
             End::Down { reason, lived } => {

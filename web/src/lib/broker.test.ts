@@ -1,7 +1,7 @@
 /// <reference lib="deno.ns" />
 /// <reference lib="dom" />
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { backfillText, type Backfill, type Broker, cleanToken, etaText, feedText, hoursLeft, jwtExpiry, leftText, lightOf, needsToken, type NseSession, saveError, sessionText, setToken, tokenProblem, untilText } from './broker.ts';
+import { backfillText, type Backfill, type Broker, cleanToken, etaText, feedText, hoursLeft, jwtExpiry, leftText, lightOf, needsToken, type NseSession, renewText, saveError, sessionText, setToken, tokenProblem, untilText } from './broker.ts';
 
 const H = 3_600_000;
 // Monday 14 Dec 2026, 11:00 IST.
@@ -209,4 +209,22 @@ Deno.test('setToken sends the cleaned token to the server alone, and keeps it no
   } finally {
     globalThis.fetch = real;
   }
+});
+
+Deno.test('the renewal line says on, renewed, or failed, in plain words', () => {
+  const IST = 330;
+  // Renewed at 18:40 IST today (13:10 UTC); now 19:00 IST.
+  const now = Date.UTC(2026, 11, 14, 13, 30);
+  const ok = Date.UTC(2026, 11, 14, 13, 10);
+  const base = { enabled: true, lastAttempt: ok, lastOk: ok, lastError: null, nextAttempt: ok + 21 * H };
+  assertEquals(renewText(base, now, IST), { text: 'Auto-renew: on · renewed today 18:40', failed: false });
+  assertEquals(renewText({ ...base, lastOk: ok - 24 * H }, now, IST)?.text, 'Auto-renew: on · renewed 13 Dec 18:40');
+  assertEquals(renewText({ ...base, lastError: 'Dhan refused to renew this token', nextAttempt: null }, now, IST), { text: 'Auto-renew failed: Dhan refused to renew this token — paste a new token', failed: true });
+  // Not yet renewed: when it will be.
+  assertEquals(renewText({ ...base, lastAttempt: null, lastOk: null, nextAttempt: now + 2 * H }, now, IST)?.text, 'Auto-renew: on · renews today 21:00');
+  assertEquals(renewText({ ...base, lastOk: null, nextAttempt: null }, now, IST)?.text, 'Auto-renew: on');
+  assertEquals(renewText({ ...base, enabled: false }, now, IST), { text: 'Auto-renew: off · paste a new token each day', failed: false });
+  // A server that does not renew says nothing of it.
+  assertEquals(renewText(undefined, now, IST), null);
+  assertEquals(renewText(dhan().renew, now, IST), null);
 });

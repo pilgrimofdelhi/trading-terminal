@@ -29,6 +29,8 @@ pub const ENV_ACCESS_TOKEN: &str = "TRADOOR_DHAN_ACCESS_TOKEN";
 pub const ENV_REST_URL: &str = "TRADOOR_DHAN_REST_URL";
 pub const ENV_FEED_URL: &str = "TRADOOR_DHAN_FEED_URL";
 pub const ENV_INSTRUMENTS_URL: &str = "TRADOOR_DHAN_INSTRUMENTS_URL";
+/// `false` stops the token being renewed before it runs out (on by default).
+pub const ENV_AUTO_RENEW: &str = "TRADOOR_DHAN_AUTO_RENEW";
 /// The folder secrets are kept in, outside what `/data` serves.
 pub const ENV_SECRETS_DIR: &str = "TRADOOR_SECRETS_DIR";
 /// `{data}/secrets`: where secrets are kept when `TRADOOR_SECRETS_DIR` is not set.
@@ -79,6 +81,14 @@ pub struct DhanConfig {
     pub dir: PathBuf,
     /// `{secrets}/dhan`: the saved token, and whom to tell of it.
     pub secrets: PathBuf,
+    /// Renew the token before it runs out (`TRADOOR_DHAN_AUTO_RENEW`, on by default).
+    pub auto_renew: bool,
+}
+
+/// A yes/no setting: off for `false`, `0`, `no` and `off` (any case), on for
+/// anything else, unset or blank included.
+pub fn flag_on(value: Option<&str>) -> bool {
+    !value.map(|v| v.trim().to_ascii_lowercase()).is_some_and(|v| matches!(v.as_str(), "false" | "0" | "no" | "off"))
 }
 
 impl DhanConfig {
@@ -95,7 +105,14 @@ impl DhanConfig {
             urls: DhanUrls::default(),
             dir: data_dir.join("brokers").join("dhan"),
             secrets: data_dir.join(DEFAULT_SECRETS).join("dhan"),
+            auto_renew: true,
         })
+    }
+
+    /// Whether the token is renewed before it runs out.
+    pub fn with_auto_renew(mut self, on: bool) -> Self {
+        self.auto_renew = on;
+        self
     }
 
     /// Secrets kept under `dir` (`TRADOOR_SECRETS_DIR`) rather than `{data}/secrets`.
@@ -108,7 +125,7 @@ impl DhanConfig {
     pub fn from_lookup(data_dir: &Path, lookup: impl Fn(&str) -> Option<String>) -> Option<Self> {
         let id = lookup(ENV_CLIENT_ID).unwrap_or_default();
         let token = lookup(ENV_ACCESS_TOKEN).unwrap_or_default();
-        let mut config = Self::new(&id, &token, data_dir)?.with_urls(DhanUrls::from_lookup(&lookup));
+        let mut config = Self::new(&id, &token, data_dir)?.with_urls(DhanUrls::from_lookup(&lookup)).with_auto_renew(flag_on(lookup(ENV_AUTO_RENEW).as_deref()));
         if let Some(dir) = lookup(ENV_SECRETS_DIR).map(|d| d.trim().to_string()).filter(|d| !d.is_empty()) {
             config = config.with_secrets_dir(Path::new(&dir));
         }
@@ -416,6 +433,16 @@ pub(crate) mod tests {
         assert_eq!(c.token_path(), Path::new("/var/lib/tradoor-secrets/dhan/token.json"));
         assert_eq!(c.dir, Path::new("/data/brokers/dhan"), "the instrument lists stay with the data");
         assert!(!format!("{c:?}").contains("1100"), "the client id stays out of Debug");
+        assert!(c.auto_renew, "renewal is on unless turned off");
+    }
+
+    #[test]
+    fn auto_renew_is_turned_off_by_the_environment() {
+        for (value, on) in [("false", false), (" FALSE ", false), ("0", false), ("off", false), ("no", false), ("true", true), ("1", true), ("", true)] {
+            let env: HashMap<&str, &str> = [(ENV_CLIENT_ID, "1100"), (ENV_AUTO_RENEW, value)].into();
+            assert_eq!(DhanConfig::from_lookup(Path::new("/data"), |k| env.get(k).map(|v| v.to_string())).unwrap().auto_renew, on, "{value:?}");
+        }
+        assert!(flag_on(None));
     }
 
     #[test]

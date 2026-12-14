@@ -74,7 +74,9 @@ async fn serve(mock: Mock) -> String {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("tradoor-dhan-rest-{name}-{}-{}", std::process::id(), tradoor_brokers::now_ms()));
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!("tradoor-dhan-rest-{name}-{}-{}-{}", std::process::id(), tradoor_brokers::now_ms(), N.fetch_add(1, Ordering::SeqCst)));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
@@ -267,4 +269,150 @@ async fn account_and_orders_stay_unsupported() {
     let req = OrderRequest { market: "index:RELIANCE_NS".into(), side: Side::Buy, qty: 1, kind: OrderKind::Market, product: Product::Cnc, price: None, trigger: None, tag: "t".into() };
     assert!(matches!(dhan.place(req).await, Err(BrokerError::Unsupported(_))));
     assert!(dhan.set_token(Secret::new("not-a-jwt")).is_err(), "a token that is not one is refused");
+}
+
+// ---- RenewToken ----------------------------------------------------------------
+
+const CLIENT: &str = "1100000000";
+
+/// A JWT whose payload is `claims`; the signature is junk, as it is never checked.
+fn jwt(claims: &str) -> String {
+    use base64::Engine;
+    let e = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    format!("{}.{}.c2lnbmF0dXJl", e.encode(r#"{"alg":"HS512","typ":"JWT"}"#), e.encode(claims))
+}
+
+/// A Dhan token for `client` running out `hours` from now.
+fn token_for(client: &str, hours: i64) -> String {
+    jwt(&format!(r#"{{"iss":"dhan","exp":{},"dhanClientId":"{client}"}}"#, tradoor_brokers::now_ms() / 1000 + hours * 3600))
+}
+
+/// A request: method, path, and every header by name.
+type Request = (String, String, Vec<(String, String)>);
+
+/// What the RenewToken mock heard, and what it answers.
+#[derive(Clone, Default)]
+struct RenewMock {
+    heard: Arc<Mutex<Vec<Request>>>,
+    answer: Arc<Mutex<(u16, String)>>,
+}
+
+async fn renew_answer(State(mock): State<RenewMock>, method: axum::http::Method, uri: axum::http::Uri, headers: HeaderMap) -> (StatusCode, String) {
+    let all = headers.iter().map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string())).collect();
+    mock.heard.lock().unwrap().push((method.to_string(), uri.path().to_string(), all));
+    let (status, body) = mock.answer.lock().unwrap().clone();
+    (StatusCode::from_u16(status).unwrap(), body)
+}
+
+/// A Dhan adapter whose token is `current` (from the environment), talking to a RenewToken mock answering `status`, `body`.
+async fn renewing(name: &str, current: &str, status: u16, body: &str) -> (Dhan, RenewMock, PathBuf) {
+    let mock = RenewMock { heard: Arc::default(), answer: Arc::new(Mutex::new((status, body.to_string()))) };
+    let app = Router::new().route("/v2/RenewToken", get(renew_answer).post(renew_answer)).with_state(mock.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = temp_dir(name);
+    let config = DhanConfig::new(CLIENT, current, &dir).unwrap().with_urls(DhanUrls { rest: format!("http://{addr}/v2"), feed: "ws://127.0.0.1:9".into(), instruments: "http://127.0.0.1:9/x".into() });
+    (Dhan::new(config).unwrap(), mock, dir)
+}
+
+fn renewal(token: &str) -> String {
+    serde_json::json!({ "dhanClientId": CLIENT, "dhanClientName": "JOHN DOE", "dhanClientUcc": "ABCD12345E", "givenPowerOfAttorney": true, "accessToken": token, "expiryTime": "2030-01-01T09:00:00.000" }).to_string()
+}
+
+#[tokio::test]
+async fn renew_sends_the_token_and_dhan_client_id_and_saves_the_new_token() {
+    let old = token_for(CLIENT, 2);
+    let new = token_for(CLIENT, 26);
+    let (dhan, mock, dir) = renewing("renew-ok", &old, 200, &renewal(&new)).await;
+    let before = dhan.token();
+    let info = dhan.renew_token().await.unwrap();
+    assert!(info.valid && info.expires_at > before.expires_at);
+    assert_eq!(dhan.token(), info, "used from now on");
+    assert_eq!(dhan.token_source(), tradoor_brokers::TokenSource::Saved);
+
+    let heard = mock.heard.lock().unwrap().clone();
+    assert_eq!(heard.len(), 1);
+    let (method, path, headers) = &heard[0];
+    assert_eq!((method.as_str(), path.as_str()), ("GET", "/v2/RenewToken"));
+    let header = |k: &str| headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    assert_eq!(header("access-token"), Some(old.clone()), "the token in use, in `access-token`");
+    // HTTP/1 header names travel lower-cased; `dhanClientId` is what is sent.
+    assert_eq!(header("dhanclientid"), Some(CLIENT.to_string()), "the client id in `dhanClientId`");
+    assert_eq!(header("client-id"), None, "not the market-quote header");
+
+    // Saved in the secrets folder, readable by this user only, and read back at the next start.
+    let file = dir.join("secrets/dhan/token.json");
+    assert!(std::fs::read_to_string(&file).unwrap().contains(&new));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let again = DhanConfig::new(CLIENT, &old, &dir).unwrap().tokens();
+    assert_eq!(again.current().unwrap().expose(), new);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn renew_errors_map_and_keep_the_old_token() {
+    let old = token_for(CLIENT, 2);
+    for (status, body, want) in [
+        (401, r#"{"errorType":"Invalid_Authentication","errorCode":"DH-901","errorMessage":"Client ID or user generated access token is invalid or expired."}"#, BrokerError::Auth { expired: true }),
+        (401, r#"{"data":{"807":"Access token is expired"},"status":"failed"}"#, BrokerError::Auth { expired: true }),
+        (401, r#"{"data":{"809":"Access token is invalid"},"status":"failed"}"#, BrokerError::Auth { expired: false }),
+        (401, "", BrokerError::Auth { expired: false }),
+        (429, r#"{"data":{"805":"Too many requests"},"status":"failed"}"#, BrokerError::RateLimited { retry_ms: 15 * 60_000 }),
+    ] {
+        let (dhan, _, dir) = renewing("renew-err", &old, status, body).await;
+        let before = dhan.token();
+        assert_eq!(dhan.renew_token().await.unwrap_err(), want, "{status} {body}");
+        assert_eq!(dhan.token(), before);
+        assert!(!dir.join("secrets/dhan/token.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let (dhan, _, dir) = renewing("renew-500", &old, 500, "oops").await;
+    assert!(matches!(dhan.renew_token().await.unwrap_err(), BrokerError::Upstream { status: 500, .. }));
+    let _ = std::fs::remove_dir_all(&dir);
+    // A 200 without a token, or with junk for one.
+    for body in [r#"{"dhanClientId":"1100000000"}"#.to_string(), "not json".into(), renewal("not-a-jwt")] {
+        let (dhan, _, dir) = renewing("renew-junk", &old, 200, &body).await;
+        assert!(matches!(dhan.renew_token().await.unwrap_err(), BrokerError::Decode(_) | BrokerError::Config(_)), "{body}");
+        assert!(!dir.join("secrets/dhan/token.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[tokio::test]
+async fn an_expired_token_is_never_sent_to_renew() {
+    let (dhan, mock, dir) = renewing("renew-expired", &token_for(CLIENT, -1), 200, &renewal(&token_for(CLIENT, 24))).await;
+    assert_eq!(dhan.renew_token().await.unwrap_err(), BrokerError::Auth { expired: true });
+    assert!(mock.heard.lock().unwrap().is_empty(), "Dhan renews only a valid token: not asked");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_renewed_token_for_another_client_is_refused() {
+    let old = token_for(CLIENT, 2);
+    // The new token's own claim names another client.
+    let other = token_for("1100000009", 26);
+    let (dhan, _, dir) = renewing("renew-other", &old, 200, &renewal(&other)).await;
+    let err = dhan.renew_token().await.unwrap_err();
+    assert!(matches!(&err, BrokerError::Config(m) if !m.contains("1100000009") && !m.contains(&other)), "{err:?}");
+    assert!(!dir.join("secrets/dhan/token.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+    // The answer names another client, whatever the token says.
+    let body = renewal(&token_for(CLIENT, 26)).replace(r#""dhanClientId":"1100000000""#, r#""dhanClientId":"1100000009""#);
+    let (dhan, _, dir) = renewing("renew-other-body", &old, 200, &body).await;
+    assert!(matches!(dhan.renew_token().await.unwrap_err(), BrokerError::Config(_)));
+    assert!(!dir.join("secrets/dhan/token.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+    // One that runs out no later than the current one, or has run out.
+    for new in [token_for(CLIENT, 1), token_for(CLIENT, -1)] {
+        let (dhan, _, dir) = renewing("renew-short", &old, 200, &renewal(&new)).await;
+        let err = dhan.renew_token().await.unwrap_err();
+        assert!(matches!(&err, BrokerError::Config(m) if !m.contains(&new)), "{err:?}");
+        assert!(!err.to_string().contains(&new));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

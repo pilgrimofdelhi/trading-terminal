@@ -7,7 +7,7 @@
  */
 import { createSignal, onCleanup, Show } from 'solid-js';
 import { setOverlay, setSettingsSection } from '../app/ui';
-import { backfillText, broker, feedText, lightOf, loaded, needsToken, now, nse, sessionText, setToken, tokenExpired, untilText, watchBroker, wall } from '../lib/broker';
+import { backfillText, broker, feedText, lightOf, loaded, needsToken, now, nse, renewText, sessionText, setToken, tokenExpired, untilText, watchBroker, wall } from '../lib/broker';
 import { useDismiss } from '../lib/dismiss';
 import { session } from '../lib/owner';
 import { offsetMinutes, timeZone } from '../lib/timezone';
@@ -68,6 +68,7 @@ export function BrokerPanel() {
         const at = () => b().token?.expiresAt;
         const offset = () => offsetMinutes(timeZone(), at() ?? now());
         const history = () => backfillText(b().backfill);
+        const renew = () => renewText(b().renew, now(), offsetMinutes(timeZone(), now()));
         return (
           <div class="bk-panel">
             <Show when={b().owner !== false} fallback={<p class="bk-none dim">Only this server’s owner sees the token and can paste a new one.</p>}>
@@ -78,6 +79,7 @@ export function BrokerPanel() {
                   <Show when={b().tokenSource === 'env'}>
                     <span class="dim"> · from the .env file</span>
                   </Show>
+                  <Show when={renew()}>{(r) => <span class="bk-renew" classList={{ bear: r().failed, dim: !r().failed }}>{r().text}</span>}</Show>
                 </span>
               </div>
             </Show>
