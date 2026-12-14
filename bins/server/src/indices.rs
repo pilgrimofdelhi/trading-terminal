@@ -956,7 +956,17 @@ pub struct Ask {
 /// bars, as the exchanges answer theirs (see `Indices::bars`).
 pub async fn candles(State(state): State<AppState>, headers: HeaderMap, Query(ask): Query<Ask>) -> ApiResult<Response> {
     // NSE's bars shorter than a day, from the intraday store, to an account only.
-    if let Some(body) = intraday_blocking(&state, signed_in(&state, &headers), &ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500)).await? {
+    let account = signed_in(&state, &headers);
+    // A stock or index the backfill has not reached (or a range it has not):
+    // fetched now, ahead of the night's run, waited for ~8 s at most; what is
+    // kept is answered after, and the chart's next request gets the rest.
+    if account && crate::intraday::serves(&ask.symbol) && let Some(b) = crate::intraday_backfill::handle() {
+        let fill = b.fill(&ask.symbol, &ask.interval, ask.start, ask.end, crate::intraday_backfill::ON_DEMAND_WAIT).await;
+        if fill != crate::intraday_backfill::Fill::Kept {
+            tracing::debug!(symbol = ask.symbol, interval = ask.interval, ?fill, "intraday bars fetched on demand");
+        }
+    }
+    if let Some(body) = intraday_blocking(&state, account, &ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500)).await? {
         return Ok(private_json(body));
     }
     if let Some(stocks) = state.indices.stock(&ask.symbol) {

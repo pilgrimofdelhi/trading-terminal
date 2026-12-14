@@ -1,15 +1,26 @@
-//! The overnight intraday history download: the turnover universe's 5m bars,
-//! resumable, within the broker's allowance (docs/phase-a/design.md, (c)
+//! The overnight intraday history download: NSE's stocks' and indices' 5m
+//! bars, resumable, within the broker's allowance (docs/phase-a/design.md, (c)
 //! History, (d), WP11).
 //!
 //! What is fetched:
-//! - 5m bars, a year back, of NSE's busiest `universe` stocks by their last 20
-//!   sessions' turnover (`TRADOOR_INTRADAY_UNIVERSE`, 1,500 by default) and of
-//!   NSE's indices the adapter can resolve;
+//! - 5m bars, a year back, of every NSE stock the bhavcopy lists (all its
+//!   series, the SME board's included), busiest by their last 20 sessions'
+//!   turnover first, and of NSE's indices the adapter can resolve.
+//!   `TRADOOR_INTRADAY_UNIVERSE` caps the stocks (empty or 0: all of them, the
+//!   default). A stock listed since the last run joins the next one, its year
+//!   fetched; the others are only topped up;
 //! - 1m bars, 90 days back, of the focus set (`set_focus`: the shortlist and
 //!   positions), nightly;
-//! - 1m bars of a market asked for on demand (`request_1m`), at once, market
-//!   hours or not: a small queue, each market in it once.
+//! - on demand (`request_1m`, `request_5m`; a chart asking `/api/index/candles`
+//!   for bars not fetched yet, `fill`): a market's 1m bars 90 days back or its
+//!   5m bars a year back, at once, market hours or not: a small queue
+//!   (`QUEUE_CAP`), each market and base in it once, served before the run's
+//!   next request.
+//!
+//! What it costs, all of NSE's ~3,500 stocks: the first run asks ~17,500
+//! windows (five 90-day windows each), ~2.5 hours at Dhan's 2 requests a
+//! second, longer while the market is open (a request every ~1.5 s); each
+//! night's top-up ~3,500, ~30 minutes. ~350 MB a year of 5m bars on disk.
 //!
 //! When: nightly from 16:30 IST on a trading day, and at start when the last
 //! completed day is not in yet. While the market is open (09:00 to 15:35 IST on
@@ -27,7 +38,8 @@
 //! anyone's older ones. One request at a time: the adapter's own limiter
 //! (`tradoor-limits`, 2 a second for Dhan) sets the pace.
 //!
-//! When it goes wrong: a market the adapter cannot resolve is skipped; a
+//! When it goes wrong: a market the adapter cannot resolve is skipped (the
+//! run logs up to 30 of them, and the status shows them: `skippedSample`); a
 //! refused request is recorded on its cursor and not asked again for a while
 //! (an hour, doubling to a week); a rate limit is waited out as the broker
 //! says; a network error is retried thrice. A refused token stops everything
@@ -48,8 +60,18 @@ use crate::brokers::Brokers;
 use crate::indices::Indices;
 use crate::intraday::{self, Intraday};
 
-/// Stocks kept in intraday history by default (`TRADOOR_INTRADAY_UNIVERSE`).
-pub const DEFAULT_UNIVERSE: usize = 1500;
+/// NSE stocks kept in intraday history by default (`TRADOOR_INTRADAY_UNIVERSE`):
+/// 0, every one the bhavcopy lists. ~3,500 stocks: a first run of ~17,500
+/// requests (~2.5 h at 2 a second, longer in market hours), then ~3,500 a
+/// night (~30 min), and ~350 MB a year on disk.
+pub const DEFAULT_UNIVERSE: usize = 0;
+/// Markets the on-demand queue holds at most: more are refused until it drains.
+pub const QUEUE_CAP: usize = 50;
+/// How long `/api/index/candles` waits for an on-demand fetch (a year of 5m
+/// bars is five requests) before it answers what is kept.
+pub const ON_DEMAND_WAIT: Duration = Duration::from_secs(8);
+/// Markets the broker does not list, named in a run's log and its status.
+const SKIPPED_SAMPLE: usize = 30;
 /// Sessions the universe's turnover is averaged over.
 const TURNOVER_DAYS: usize = 20;
 /// How far back 5m bars are kept, in calendar days.
@@ -91,7 +113,9 @@ pub struct BackfillProgress {
     pub errors: usize,
     /// Markets left out of this run: the broker does not list them.
     pub skipped: usize,
-    /// Markets waiting in the on-demand 1m queue.
+    /// Up to 30 of them, by symbol (`NIFTY_ALPHA_50_NSEI`).
+    pub skipped_sample: Vec<String>,
+    /// Markets waiting in the on-demand queue.
     pub queued: usize,
     /// When the last run finished, epoch ms.
     pub last_run: Option<i64>,
@@ -198,8 +222,11 @@ pub struct Backfill {
     state: Mutex<State>,
     progress: Mutex<BackfillProgress>,
     focus: Mutex<Vec<String>>,
-    queue: Mutex<VecDeque<String>>,
+    /// The on-demand queue: symbol and base, the one served first until done.
+    queue: Mutex<VecDeque<(String, Interval)>>,
     wake: Notify,
+    /// Told whenever a market leaves the queue, for `fill`'s waiters.
+    served: Notify,
     /// Requests a run may make before it stops (tests).
     limit: Option<usize>,
     /// Whether runs go on while the market is open, at a gentler pace
@@ -239,18 +266,53 @@ pub fn progress() -> Option<BackfillProgress> {
     HANDLE.get().map(|b| b.progress())
 }
 
-/// NSE's top `n` stocks by 20-session turnover, then NSE's indices.
-fn universe_of(indices: &Indices, n: usize) -> Vec<String> {
+/// Every NSE stock the bhavcopy lists, by 20-session turnover (the first
+/// `cap` only when `cap` is not 0), then NSE's indices.
+fn universe_of(indices: &Indices, cap: usize) -> Vec<String> {
     use crate::bhavcopy::Exch;
-    let mut out: Vec<String> = Vec::new();
+    let (mut tickers, mut by_ticker, mut index_symbols) = (Vec::new(), std::collections::HashMap::new(), Vec::new());
     if let Some(nse) = indices.exchange(Exch::Nse) {
-        let by_ticker = nse.maps().2;
-        out.extend(nse.tickers_by_turnover(TURNOVER_DAYS).into_iter().filter_map(|t| by_ticker.get(&t).cloned()).take(n));
+        by_ticker = nse.maps().2;
+        tickers = nse.tickers_by_turnover(TURNOVER_DAYS);
     }
     if let Some(ix) = indices.exchange(Exch::NseIndex) {
-        out.extend(ix.products().into_iter().map(|p| p.symbol).filter(|s| s.ends_with("_NSEI")));
+        index_symbols = ix.products().into_iter().map(|p| p.symbol).collect();
     }
+    ranked_universe(tickers, &by_ticker, index_symbols, cap)
+}
+
+/// The universe from NSE's tickers busiest first (every listed one, traded
+/// or not), their symbols by ticker, and the index products: the stocks (the
+/// first `cap`, or all when it is 0), then the NSE indices.
+fn ranked_universe(tickers: Vec<String>, by_ticker: &std::collections::HashMap<String, String>, index_symbols: Vec<String>, cap: usize) -> Vec<String> {
+    let cap = if cap == 0 { usize::MAX } else { cap };
+    let mut out: Vec<String> = tickers.into_iter().filter_map(|t| by_ticker.get(&t).cloned()).take(cap).collect();
+    out.extend(index_symbols.into_iter().filter(|s| s.ends_with("_NSEI")));
     out
+}
+
+/// `TRADOOR_INTRADAY_UNIVERSE` as clap reads it: a number of stocks, empty or
+/// 0 for all of them.
+pub fn parse_universe(s: &str) -> Result<usize, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(DEFAULT_UNIVERSE);
+    }
+    s.replace('_', "").parse().map_err(|_| format!("{s:?} is no number of stocks (empty or 0: all of them)"))
+}
+
+/// How an on-demand fetch (`Backfill::fill`) went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fill {
+    /// The bars asked for are fetched already, or none will be (no NSE
+    /// market, a length not kept, a market resting after a failure).
+    Kept,
+    /// Fetched while the caller waited.
+    Fetched,
+    /// Still queued when the wait ran out: the next request gets the rest.
+    TimedOut,
+    /// Not queued: the queue is full, or the broker does not list the market.
+    Refused,
 }
 
 /// A market as stored (`RELIANCE_NS`) from either spelling (`index:RELIANCE_NS`),
@@ -344,6 +406,7 @@ impl Backfill {
             focus: Mutex::new(Vec::new()),
             queue: Mutex::new(VecDeque::new()),
             wake: Notify::new(),
+            served: Notify::new(),
             limit: None,
             in_hours: !matches!(std::env::var("TRADOOR_BACKFILL_IN_MARKET_HOURS").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "false" | "0" | "no" | "off"),
         })
@@ -366,19 +429,89 @@ impl Backfill {
     }
 
     /// Fetches a market's 1m bars, 90 days back, as soon as may be, market
-    /// hours or not. False when it is no market kept here or is queued already.
-    #[allow(dead_code)] // asked for by charts on
+    /// hours or not. False when it is no market kept here, the broker does not
+    /// list it, it is queued already or the queue is full.
     pub fn request_1m(&self, market: &str) -> bool {
+        self.request(market, Interval::M1)
+    }
+
+    /// Fetches a market's 5m bars, a year back, as soon as may be, market
+    /// hours or not: a chart of a stock the run has not reached (or left
+    /// out). False as `request_1m`.
+    pub fn request_5m(&self, market: &str) -> bool {
+        self.request(market, Interval::M5)
+    }
+
+    fn request(&self, market: &str, base: Interval) -> bool {
         let Some(symbol) = symbol_of(market) else { return false };
+        let Some(md) = (self.adapter)() else { return false };
+        if md.resolve(&format!("index:{symbol}")).is_none() {
+            return false;
+        }
         {
             let mut q = lock(&self.queue);
-            if q.contains(&symbol) {
+            if q.len() >= QUEUE_CAP || q.iter().any(|(s, b)| *s == symbol && *b == base) {
                 return false;
             }
-            q.push_back(symbol);
+            q.push_back((symbol, base));
         }
         self.wake.notify_one();
         true
+    }
+
+    fn queued(&self, symbol: &str, base: Interval) -> bool {
+        lock(&self.queue).iter().any(|(s, b)| s == symbol && *b == base)
+    }
+
+    /// Whether a chart of `symbol`'s `base` bars from `from` on (its latest
+    /// when `None`) needs a fetch: none was made, the last completed day is
+    /// missing, or `from` is older than what was fetched yet within the depth.
+    /// Not while the market rests after a failure.
+    fn wants(&self, symbol: &str, base: Interval, from: Option<i64>, depth_days: i64, now: i64) -> bool {
+        let cursor = self.cursor(&format!("{symbol}/{}", base.as_str()));
+        if cursor.retry_at.is_some_and(|t| t > now) {
+            return false;
+        }
+        let end = self.end_at(now);
+        match cursor.span {
+            None => true,
+            Some((lo, hi)) => hi < end || from.is_some_and(|f| f.max(end - depth_days * DAY) < lo),
+        }
+    }
+
+    /// Makes sure a chart's bars are fetched before it is answered: when the
+    /// market's base for `interval` (5m, or 1m for a length that is no whole
+    /// number of five minutes) lacks what `start`/`end` asks, queues it and
+    /// waits `wait` at most for it to be served. One market a call.
+    pub async fn fill(&self, market: &str, interval: &str, start: Option<i64>, end: Option<i64>, wait: Duration) -> Fill {
+        let Some(symbol) = symbol_of(market) else { return Fill::Kept };
+        let Some(tf) = intraday::timeframe(interval).filter(|_| !matches!(interval, "1d" | "1w" | "1M")) else { return Fill::Kept };
+        let base = if (tf.approx_ms() / MINUTE) % 5 == 0 { Interval::M5 } else { Interval::M1 };
+        let Some(md) = (self.adapter)() else { return Fill::Kept };
+        let Some(spec) = md.caps().history.clone().filter(|h| h.serves(base)) else { return Fill::Kept };
+        let depth = if base == Interval::M1 { DEPTH_1M } else { DEPTH_5M };
+        let depth = if spec.depth_days > 0 { depth.min(i64::from(spec.depth_days)) } else { depth };
+        if !self.queued(&symbol, base) {
+            if !self.wants(&symbol, base, start.or(end), depth, (self.now)()) {
+                return Fill::Kept;
+            }
+            let asked = if base == Interval::M5 { self.request_5m(&symbol) } else { self.request_1m(&symbol) };
+            if !asked && !self.queued(&symbol, base) {
+                return Fill::Refused;
+            }
+        }
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let told = self.served.notified();
+            tokio::pin!(told);
+            told.as_mut().enable();
+            if !self.queued(&symbol, base) {
+                return Fill::Fetched;
+            }
+            if tokio::time::timeout_at(deadline, told).await.is_err() {
+                return Fill::TimedOut;
+            }
+        }
     }
 
     /// Whether a run may go at `now`: always when runs go on in market hours,
@@ -556,17 +689,20 @@ impl Backfill {
         }
     }
 
-    /// The on-demand 1m queue, all of it. Stops at a refused token, leaving
+    /// The on-demand queue, all of it. Stops at a refused token, leaving
     /// the market it was on queued.
     pub(crate) async fn serve_queue(&self, md: &dyn MarketData) -> Outcome {
         let Some(spec) = md.caps().history.clone() else { return Outcome::NoHistory };
         let chunk = i64::from(spec.max_days_per_request.max(1)) * DAY;
+        let depth = |d: i64| if spec.depth_days > 0 { d.min(i64::from(spec.depth_days)) } else { d };
         loop {
-            let Some(symbol) = lock(&self.queue).front().cloned() else { return Outcome::Done };
-            if let Some(job) = spec.serves(Interval::M1).then(|| Self::job(md, &symbol, Interval::M1, DEPTH_1M)).flatten() {
+            let Some((symbol, base)) = lock(&self.queue).front().cloned() else { return Outcome::Done };
+            let depth_days = depth(if base == Interval::M1 { DEPTH_1M } else { DEPTH_5M });
+            if let Some(job) = spec.serves(base).then(|| Self::job(md, &symbol, base, depth_days)).flatten() {
                 let end = self.end_at((self.now)());
                 let target = end - job.depth_days * DAY;
-                for _ in 0..4 {
+                // A year of 5m bars is five windows of Dhan's 90 days; one spare.
+                for _ in 0..=(job.depth_days * DAY / chunk + 1) {
                     let Some((from, to)) = next_window(self.cursor(&job.key).span, end, target, chunk) else { break };
                     if !self.has_session(from, to) {
                         self.record_ok(&job.key, from, to);
@@ -584,6 +720,7 @@ impl Backfill {
                 self.save();
             }
             lock(&self.queue).pop_front();
+            self.served.notify_waiters();
         }
     }
 
@@ -604,11 +741,17 @@ impl Backfill {
         let focus = lock(&self.focus).clone();
         let mut jobs = Vec::new();
         let mut skipped = 0;
+        let mut skipped_sample = Vec::new();
         if spec.serves(Interval::M5) {
             for s in &symbols {
                 match Self::job(md, s, Interval::M5, depth(DEPTH_5M)) {
                     Some(j) => jobs.push(j),
-                    None => skipped += 1,
+                    None => {
+                        skipped += 1;
+                        if skipped_sample.len() < SKIPPED_SAMPLE {
+                            skipped_sample.push(s.clone());
+                        }
+                    }
                 }
             }
         }
@@ -621,15 +764,16 @@ impl Backfill {
             return Outcome::NoInstruments;
         }
         if skipped > 0 {
-            tracing::info!(skipped, "intraday backfill: markets the broker does not list, left out");
+            tracing::info!(skipped, sample = skipped_sample.join(", "), "intraday backfill: markets the broker does not list, left out");
         }
 
         let held = |key: &str| lock(&self.state).cursors.get(key).and_then(|c| c.retry_at).is_some_and(|t| t > started_ms);
         let total: usize = jobs.iter().filter(|j| !held(&j.key)).map(|j| remaining(self.cursor(&j.key).span, end, end - j.depth_days * DAY, chunk)).sum();
         {
             let mut p = lock(&self.progress);
-            *p = BackfillProgress { running: true, phase: Phase::Running, total, skipped, last_run: p.last_run, next_run: Some(started_ms), eta_sec: Some((total as f64 * SECS_PER_REQUEST) as u64), ..Default::default() };
+            *p = BackfillProgress { running: true, phase: Phase::Running, total, skipped, skipped_sample, last_run: p.last_run, next_run: Some(started_ms), eta_sec: Some((total as f64 * SECS_PER_REQUEST) as u64), ..Default::default() };
         }
+        // All of NSE's ~3,500 stocks: ~17,500 requests the first run (~2.5 h), ~3,500 a night after (~30 min).
         tracing::info!(markets = jobs.len(), requests = total, eta_min = (total as f64 * SECS_PER_REQUEST / 60.0).round() as u64, "intraday backfill starting");
 
         let clock = Instant::now();
@@ -883,20 +1027,35 @@ mod tests {
         }
     }
 
+    type Slot = Arc<Mutex<Option<Arc<dyn MarketData>>>>;
+
     struct Rig {
         backfill: Arc<Backfill>,
         now: Arc<AtomicI64>,
         intraday: Arc<Intraday>,
+        /// What the backfill reads as the broker's adapter: none until `attach`.
+        adapter: Slot,
+        /// What it reads as the universe: changed between runs as a listing would.
+        universe: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Rig {
+        fn attach(&self, md: &Arc<Scripted>) {
+            *lock(&self.adapter) = Some(md.clone() as Arc<dyn MarketData>);
+        }
     }
 
     fn rig(dir: &Path, universe: &[&str], now: i64) -> Rig {
         let clock = Arc::new(AtomicI64::new(now));
         let c = clock.clone();
-        let universe: Vec<String> = universe.iter().map(|s| s.to_string()).collect();
+        let universe = Arc::new(Mutex::new(universe.iter().map(|s| s.to_string()).collect::<Vec<_>>()));
+        let u = universe.clone();
+        let adapter: Slot = Arc::new(Mutex::new(None));
+        let a = adapter.clone();
         let intraday = Intraday::open(dir);
-        let mut backfill = Backfill::new(dir, intraday.clone(), NseClock::new(), Box::new(|| None), Box::new(move || universe.clone()), Box::new(move || c.load(Ordering::Relaxed)));
+        let mut backfill = Backfill::new(dir, intraday.clone(), NseClock::new(), Box::new(move || lock(&a).clone()), Box::new(move || lock(&u).clone()), Box::new(move || c.load(Ordering::Relaxed)));
         Arc::get_mut(&mut backfill).expect("fresh").in_hours = false;
-        Rig { backfill, now: clock, intraday }
+        Rig { backfill, now: clock, intraday, adapter, universe }
     }
 
     fn froms(calls: &[(String, Interval, i64, i64)]) -> Vec<(i64, i64)> {
@@ -947,6 +1106,7 @@ mod tests {
         assert_eq!(kept.last().unwrap().open_time, ist(2026, 12, 14, 9, 15));
         let p = r.backfill.progress();
         assert_eq!((p.running, p.phase, p.done, p.total, p.errors, p.skipped), (false, Phase::Idle, 10, 10, 0, 1));
+        assert_eq!(p.skipped_sample, vec!["NOPE_NS".to_string()], "named, for the owner's status");
         assert!(p.last_run.is_some());
         assert!(!r.backfill.behind(r.now.load(Ordering::Relaxed)));
         assert!(tmp.0.join("intraday/backfill.json").exists());
@@ -1067,6 +1227,7 @@ mod tests {
         assert_eq!(b.next_run(monday(10, 0)), monday(15, 35), "behind: from the close");
 
         let md = Scripted::new(fake());
+        r.attach(&md);
         assert_eq!(b.pass(&*md).await, Outcome::Stopped);
         assert!(md.calls().is_empty());
         assert_eq!(b.progress().phase, Phase::MarketHours);
@@ -1090,12 +1251,15 @@ mod tests {
         let tmp = temp("focus");
         let r = rig(&tmp.0, &["TCS_NS"], ist(2026, 12, 14, 20, 0));
         let b = &r.backfill;
+        let md = Scripted::new(fake());
+        assert!(!b.request_1m("index:RELIANCE_NS"), "no broker yet");
+        r.attach(&md);
         assert!(b.request_1m("index:RELIANCE_NS"));
         assert!(!b.request_1m("index:RELIANCE_NS"), "queued already");
         assert!(!b.request_1m("RELIANCE_NS"), "either spelling");
         assert!(!b.request_1m("binance:BTCUSDT"), "not kept here");
+        assert!(!b.request_1m("index:NOPE_NS"), "the broker does not list it");
         assert_eq!(b.progress().queued, 1);
-        let md = Scripted::new(fake());
         assert_eq!(b.serve_queue(&*md).await, Outcome::Done);
         assert_eq!(md.calls().len(), 1);
         // Asked again when up to date: queued, but no request.
@@ -1114,11 +1278,147 @@ mod tests {
     }
 
     #[test]
+    fn the_universe_is_every_listed_stock_busiest_first_then_the_indices() {
+        let by_ticker: std::collections::HashMap<String, String> =
+            [("RELIANCE", "RELIANCE_NS"), ("PANACHE", "PANACHE_NS"), ("SHUKRAMED", "SHUKRAMED_NS"), ("M&M", "M_M_NS")].into_iter().map(|(t, s)| (t.to_string(), s.to_string())).collect();
+        // Busiest first, as `tickers_by_turnover` gives them: the untraded SME stock last, a ticker no longer listed left out.
+        let tickers = || ["RELIANCE", "M&M", "GONE", "PANACHE", "SHUKRAMED"].map(String::from).to_vec();
+        let indices = || ["NIFTY_50_NSEI", "NIFTY_BANK_NSEI", "IT_SECTOR"].map(String::from).to_vec();
+        assert_eq!(ranked_universe(tickers(), &by_ticker, indices(), 0), ["RELIANCE_NS", "M_M_NS", "PANACHE_NS", "SHUKRAMED_NS", "NIFTY_50_NSEI", "NIFTY_BANK_NSEI"]);
+        assert_eq!(ranked_universe(tickers(), &by_ticker, indices(), 2), ["RELIANCE_NS", "M_M_NS", "NIFTY_50_NSEI", "NIFTY_BANK_NSEI"], "a cap keeps the busiest, and every index");
+        assert_eq!(ranked_universe(tickers(), &by_ticker, indices(), 100).len(), 6);
+        assert_eq!(DEFAULT_UNIVERSE, 0, "all of them unless capped");
+        assert_eq!(parse_universe(""), Ok(0));
+        assert_eq!(parse_universe("  "), Ok(0));
+        assert_eq!(parse_universe("1_500"), Ok(1500));
+        assert!(parse_universe("all").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_stock_listed_since_is_fetched_next_run_without_the_others_again() {
+        let tmp = temp("listed");
+        let r = rig(&tmp.0, &["RELIANCE_NS"], ist(2026, 12, 11, 20, 0));
+        let md = Scripted::new(fake());
+        assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+        let first = md.calls().len();
+        assert_eq!(first, 5);
+
+        // Monday: TCS is listed (the bhavcopy's universe has it now).
+        r.universe.lock().unwrap().push("TCS_NS".into());
+        r.now.store(ist(2026, 12, 14, 20, 0), Ordering::Relaxed);
+        assert!(r.backfill.behind(r.now.load(Ordering::Relaxed)));
+        assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+        let calls = &md.calls()[first..];
+        let end = midnight(2026, 12, 15);
+        let rel: Vec<_> = calls.iter().filter(|c| c.0 == "RELIANCE_NS").map(|c| (c.2, c.3)).collect();
+        assert_eq!(rel, vec![(midnight(2026, 12, 12), end)], "RELIANCE topped up only");
+        let tcs: Vec<_> = calls.iter().filter(|c| c.0 == "TCS_NS").map(|c| (c.2, c.3)).collect();
+        assert_eq!(tcs.len(), 5, "TCS's year");
+        assert_eq!((tcs[0], tcs[4].0), ((end - 90 * DAY, end), end - 365 * DAY));
+        assert!(r.intraday.read("TCS_NS", Interval::M5, 0, i64::MAX).unwrap().len() > 250);
+    }
+
+    #[tokio::test]
+    async fn on_demand_5m_is_queued_once_and_served_in_market_hours() {
+        let tmp = temp("on-demand-5m");
+        let monday = |h, m| ist(2026, 12, 14, h, m);
+        let r = rig(&tmp.0, &[], monday(10, 0));
+        let b = &r.backfill;
+        let md = Scripted::new(fake());
+        r.attach(&md);
+        assert!(b.request_5m("RELIANCE_NS"));
+        assert!(!b.request_5m("index:RELIANCE_NS"), "queued already");
+        assert!(b.request_1m("RELIANCE_NS"), "its minutes are another job");
+        assert!(!b.request_5m("index:NOPE_NS"), "the broker does not list it");
+        assert!(!b.request_5m("binance:BTCUSDT"), "not kept here");
+        assert_eq!(b.progress().queued, 2);
+        assert!(!b.allowed(monday(10, 0)), "the run itself waits for the close");
+        assert_eq!(b.serve_queue(&*md).await, Outcome::Done);
+        let fri = midnight(2026, 12, 12);
+        let fives: Vec<_> = md.calls().iter().filter(|c| c.1 == Interval::M5).map(|c| (c.2, c.3)).collect();
+        assert_eq!(fives.len(), 5, "a year, five windows: {fives:?}");
+        assert_eq!((fives[0], fives[4].0), ((fri - 90 * DAY, fri), fri - 365 * DAY));
+        assert_eq!(md.calls().iter().filter(|c| c.1 == Interval::M1).count(), 1);
+        assert_eq!(b.progress().queued, 0);
+        assert!(b.cursor("RELIANCE_NS/5m").span == Some((fri - 365 * DAY, fri)));
+    }
+
+    #[test]
+    fn the_on_demand_queue_is_capped() {
+        let tmp = temp("cap");
+        let r = rig(&tmp.0, &[], ist(2026, 12, 14, 10, 0));
+        let many: Vec<Instrument> = (0..QUEUE_CAP + 5).map(|i| instrument(&format!("S{i}_NS"), &format!("NSE_EQ:{i}"))).collect();
+        r.attach(&Scripted::new(FakeBroker::new().with_instruments(many)));
+        for i in 0..QUEUE_CAP {
+            assert!(r.backfill.request_5m(&format!("S{i}_NS")), "{i}");
+        }
+        assert!(!r.backfill.request_5m(&format!("S{QUEUE_CAP}_NS")), "full");
+        assert!(!r.backfill.request_1m("S0_NS"), "full for minutes too");
+        assert_eq!(r.backfill.progress().queued, QUEUE_CAP);
+    }
+
+    #[tokio::test]
+    async fn a_chart_waits_for_its_bars_and_gets_them() {
+        let tmp = temp("fill");
+        let monday = |h, m| ist(2026, 12, 14, h, m);
+        let r = rig(&tmp.0, &[], monday(11, 0));
+        let md = Scripted::new(fake());
+        r.attach(&md);
+        tokio::spawn(r.backfill.clone().run());
+        let wait = Duration::from_secs(5);
+        let daily = intraday::Daily::default();
+
+        // 15m: the year of 5m bars, fetched while the chart waits, in market hours.
+        assert_eq!(r.backfill.fill("RELIANCE_NS", "15m", None, None, wait).await, Fill::Fetched);
+        assert_eq!(md.calls().iter().filter(|c| c.1 == Interval::M5).count(), 5);
+        let bars = r.intraday.bars("RELIANCE_NS", intraday::timeframe("15m").unwrap(), None, None, 500, &daily);
+        assert!(bars.len() > 250, "{}", bars.len());
+        // Asked again, or for an hour's bars: kept, nothing asked.
+        assert_eq!(r.backfill.fill("RELIANCE_NS", "1h", None, None, wait).await, Fill::Kept);
+        assert_eq!(r.backfill.fill("RELIANCE_NS", "5m", Some(midnight(2025, 1, 1)), None, wait).await, Fill::Kept, "older than the depth");
+        assert_eq!(md.calls().len(), 5);
+        // 1m: the minutes' queue, the same way.
+        assert_eq!(r.backfill.fill("RELIANCE_NS", "1m", None, None, wait).await, Fill::Fetched);
+        assert_eq!(md.calls().iter().filter(|c| c.1 == Interval::M1).count(), 1);
+        assert!(!r.intraday.bars("RELIANCE_NS", intraday::timeframe("1m").unwrap(), None, None, 500, &daily).is_empty());
+        // Not an NSE market, a daily length, a market the broker does not list.
+        assert_eq!(r.backfill.fill("BTCUSDT", "5m", None, None, wait).await, Fill::Kept);
+        assert_eq!(r.backfill.fill("TCS_NS", "1d", None, None, wait).await, Fill::Kept);
+        assert_eq!(r.backfill.fill("NOPE_NS", "5m", None, None, wait).await, Fill::Refused);
+    }
+
+    #[tokio::test]
+    async fn a_chart_waits_no_longer_than_it_may() {
+        let tmp = temp("fill-timeout");
+        let r = rig(&tmp.0, &[], ist(2026, 12, 14, 11, 0));
+        let md = Scripted::new(fake());
+        r.attach(&md);
+        // No run serving the queue: the wait runs out, the market stays queued.
+        let started = Instant::now();
+        assert_eq!(r.backfill.fill("TCS_NS", "5m", None, None, Duration::from_millis(100)).await, Fill::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(r.backfill.progress().queued, 1);
+        // The next request waits on the same job, not a second one.
+        assert_eq!(r.backfill.fill("TCS_NS", "15m", None, None, Duration::from_millis(10)).await, Fill::TimedOut);
+        assert_eq!(r.backfill.progress().queued, 1);
+        // Once served, the chart's re-poll is answered from the store at once.
+        assert_eq!(r.backfill.serve_queue(&*md).await, Outcome::Done);
+        assert_eq!(r.backfill.fill("TCS_NS", "5m", None, None, Duration::from_millis(10)).await, Fill::Kept);
+        // A range older than the first window fetched, within the year: asked again.
+        let fri = midnight(2026, 12, 12);
+        assert_eq!(r.backfill.cursor("TCS_NS/5m").span, Some((fri - 365 * DAY, fri)));
+        lock(&r.backfill.state).cursors.get_mut("TCS_NS/5m").unwrap().span = Some((fri - 90 * DAY, fri));
+        assert_eq!(r.backfill.fill("TCS_NS", "5m", None, Some(fri - 100 * DAY), Duration::from_millis(10)).await, Fill::TimedOut);
+        assert_eq!(r.backfill.fill("TCS_NS", "5m", None, Some(fri - 10 * DAY), Duration::from_millis(10)).await, Fill::TimedOut, "still queued: waits on it");
+    }
+
+    #[test]
     fn progress_reads_as_the_status_shows_it() {
         let p = BackfillProgress { running: true, phase: Phase::WaitingForToken, done: 3, total: 10, eta_sec: Some(4), ..Default::default() };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["phase"], "waiting-for-token");
         assert_eq!(v["etaSec"], 4);
         assert!(v.get("lastRun").is_some() && v.get("nextRun").is_some());
+        assert_eq!(v["skippedSample"], serde_json::json!([]));
     }
 }

@@ -176,8 +176,9 @@ struct Cli {
     /// Markets streamed live from the broker at once, at most.
     #[arg(long, env = "TRADOOR_LIVE_MAX", default_value_t = live::DEFAULT_MAX)]
     live_max: usize,
-    /// NSE stocks, by turnover, whose intraday history is downloaded overnight.
-    #[arg(long, env = "TRADOOR_INTRADAY_UNIVERSE", default_value_t = intraday_backfill::DEFAULT_UNIVERSE)]
+    /// NSE stocks, by turnover, whose intraday history is downloaded
+    /// overnight: empty or 0 (the default) for every stock the bhavcopy lists.
+    #[arg(long, env = "TRADOOR_INTRADAY_UNIVERSE", default_value = "", value_parser = intraday_backfill::parse_universe)]
     intraday_universe: usize,
 }
 
@@ -519,5 +520,15 @@ mod tests {
             assert!(f.would_enable(target, &Level::INFO), "{target}");
         }
         assert!(f.would_enable("tradoor_server::live", &Level::INFO));
+    }
+
+    #[test]
+    fn an_empty_intraday_universe_is_all_of_it() {
+        use clap::Parser;
+        // `${TRADOOR_INTRADAY_UNIVERSE:-}` in compose: set, but empty.
+        let all = super::Cli::try_parse_from(["tradoor", "--intraday-universe", ""]).unwrap();
+        assert_eq!(all.intraday_universe, 0);
+        assert_eq!(super::Cli::try_parse_from(["tradoor", "--intraday-universe", " 1500 "]).unwrap().intraday_universe, 1500);
+        assert!(super::Cli::try_parse_from(["tradoor", "--intraday-universe", "lots"]).is_err());
     }
 }

@@ -74,7 +74,7 @@ pub trait PriceSource: Send + Sync { fn last(&self, market:&str) -> Option<(f64,
 **Config (environment variables):**
 - `TRADOOR_DHAN_CLIENT_ID` and `TRADOOR_DHAN_ACCESS_TOKEN`, hidden with `hide_env_values`.
 - `TRADOOR_LIVE_MAX`: default 1000.
-- `TRADOOR_INTRADAY_UNIVERSE`: default 1500.
+- `TRADOOR_INTRADAY_UNIVERSE`: a cap on the NSE stocks kept, by turnover; empty or 0 (the default) for every stock the bhavcopy lists.
 
 **Token handling:**
 - A token pasted in the UI is saved to `{secrets}/dhan/token.json` (mode 0600; `TRADOOR_SECRETS_DIR`, default `{data}/secrets`, never served by `/data`). Of it and the environment variable's, the valid one that runs out later is used. Only the server's owner may paste it: local mode's account, else `TRADOOR_OWNER`.
@@ -127,7 +127,7 @@ GET /api/index/candles?symbol=X_NS&interval=5m -> intraday.rs: stored base ∪ t
 - `{data}/nse/sessions.json`.
 - **Paper state:** in memory plus a JSON snapshot for Phase A. Phase C adds a SQL migration.
 
-Size estimate: 1,500 stocks × 1 year of 5m bars ≈ 150 MB.
+Size estimate: ~3,500 stocks × 1 year of 5m bars ≈ 350 MB. The first download is ~17,500 requests (~2.5 h at 2 a second), a night's top-up ~3,500 (~30 min). A chart of a stock not fetched yet fetches its year on demand (`/api/index/candles` waits ~8 s for it).
 
 ## (e) API
 | Route | Purpose |
