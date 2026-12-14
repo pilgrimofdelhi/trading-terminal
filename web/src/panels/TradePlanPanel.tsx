@@ -1,0 +1,567 @@
+/**
+ * Trade Plan (Phase C, PAPER only): today's shortlist and what the rules see
+ * in each name, the paper positions, the risk limits, and the 15:00 carry
+ * review. Orders go to Stonky's paper broker, never to Dhan. See lib/trade
+ * and docs/trading-rulebook.md.
+ */
+import { createMemo, createSignal, For, Index, type JSX, onCleanup, Show } from 'solid-js';
+import { Confirm, nseStocks, PaperBadge } from '../components/OrderTicket';
+import {
+  api,
+  CHECKS,
+  type Check,
+  type ItemMode,
+  type ItemProduct,
+  istDate,
+  loadAll,
+  mergePlan,
+  type Mode,
+  nseFinder,
+  overrideOpen,
+  parseShortlist,
+  pct,
+  plan,
+  type PlanItem,
+  type Position,
+  positions,
+  price,
+  review,
+  reviewShown,
+  risk,
+  riskView,
+  rText,
+  rupees,
+  type Result,
+  saveSettings,
+  savePlan,
+  setManualTicket,
+  settings,
+  statusText,
+  stopProblem,
+  troubleOfLoad,
+  valueOf,
+  watchTrade,
+} from '../lib/trade';
+import type { TradePlanPanelState } from '../workspace/model';
+import { setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
+
+const MODES: { id: Mode; label: string; tip: string }[] = [
+  { id: 'off', label: 'Off', tip: 'The rules watch but propose nothing' },
+  { id: 'confirm', label: 'One-tap confirm', tip: 'The rules propose each trade as a ticket; nothing is bought until you confirm it' },
+  { id: 'auto', label: 'Auto', tip: 'The rules place paper orders by themselves' },
+];
+
+const CHECK_LABEL: Record<Check, string> = {
+  mtf: 'MTF-eligible',
+  rMultiple: 'In profit ≥ 1R',
+  closeInRange: 'Strong close',
+  noEvents: 'No results soon',
+  marketOk: 'Market OK',
+  margin: 'Margin OK',
+};
+
+interface Ask {
+  title: string;
+  body: JSX.Element;
+  yes: string;
+  danger?: boolean;
+  run(): Promise<Result<unknown>>;
+}
+
+export function TradePlanPanel(props: { panel: TradePlanPanelState }) {
+  onCleanup(watchTrade());
+  const [now, setNow] = createSignal(Date.now());
+  const clock = setInterval(() => setNow(Date.now()), 1_000);
+  onCleanup(() => clearInterval(clock));
+
+  const s = () => valueOf(settings());
+  const items = () => valueOf(plan())?.items ?? [];
+  const pos = () => valueOf(positions()) ?? [];
+  const date = () => istDate(now());
+  const trouble = () => troubleOfLoad(plan()) ?? troubleOfLoad(settings());
+  const blocked = () => {
+    const t = trouble();
+    return t && (t.kind === 'signed-out' || t.kind === 'not-owner' || t.kind === 'not-found') ? t : null;
+  };
+
+  // The one question asked at a time, and its answer.
+  const [ask, setAsk] = createSignal<Ask | null>(null);
+  const [busy, setBusy] = createSignal(false);
+  const [askError, setAskError] = createSignal<string | null>(null);
+  const question = (a: Ask) => {
+    setAskError(null);
+    setAsk(a);
+  };
+  const answer = async () => {
+    const a = ask();
+    if (!a) return;
+    setBusy(true);
+    const got = await a.run();
+    setBusy(false);
+    if (got.ok) {
+      setAsk(null);
+      void loadAll();
+    } else setAskError(got.trouble.text);
+  };
+
+  const open = (market: string) => {
+    if (props.panel.link) return setLinkMarket(props.panel.link, market);
+    const chart = targetChart();
+    if (chart) setPanelMarket(chart.id, market);
+  };
+
+  const [modeError, setModeError] = createSignal<string | null>(null);
+  const setMode = (mode: Mode) => {
+    const cur = s();
+    if (!cur || cur.mode === mode) return;
+    const run = () => saveSettings({ ...cur, mode });
+    if (mode === 'auto')
+      return question({
+        title: 'Turn on Auto?',
+        body: (
+          <>
+            <p>
+              In <b>Auto</b> the rules place <b>paper</b> orders by themselves whenever a stock on the shortlist meets every entry rule. No ticket asks you first.
+            </p>
+            <p class="dim">Still paper only: nothing reaches Dhan. The risk limits and the kill switch work as always.</p>
+          </>
+        ),
+        yes: 'Yes, turn on Auto',
+        run,
+      });
+    void run().then((got) => setModeError(got.ok ? null : got.trouble.text));
+  };
+
+  const kill = () =>
+    question({
+      title: 'Kill switch',
+      body: (
+        <>
+          <p>
+            <b>Exit all paper intraday positions and stop trading for today.</b>
+          </p>
+          <p class="dim">Open paper orders are cancelled and the mode is set to Off until tomorrow. Carried (MTF) positions are kept.</p>
+        </>
+      ),
+      yes: 'Exit all and stop',
+      danger: true,
+      run: () => api.kill(),
+    });
+
+  return (
+    <div class="panelcol tp">
+      <div class="toolbar tp-bar">
+        <b class="tp-date" data-tip="Today in Mumbai">
+          {date()}
+        </b>
+        <div class="tp-modes" role="radiogroup" aria-label="Trading mode for today">
+          <For each={MODES}>
+            {(m) => (
+              <button role="radio" aria-checked={s()?.mode === m.id} classList={{ on: s()?.mode === m.id, [`tp-mode-${m.id}`]: true }} data-tip={m.tip} disabled={!s()} onClick={() => setMode(m.id)}>
+                {m.label}
+              </button>
+            )}
+          </For>
+        </div>
+        <PaperBadge />
+        <span class="spacer" />
+        <button class="tp-btn" disabled={!!blocked()} onClick={() => setManualTicket({})} data-tip="A paper order of your own, through the same risk checks">
+          + New order
+        </button>
+        <button class="tp-btn tp-kill" disabled={!!blocked()} onClick={kill} data-tip="Exit all paper intraday positions and stop trading for today">
+          Kill switch
+        </button>
+      </div>
+      <Show
+        when={!blocked() && plan().kind !== 'loading'}
+        fallback={
+          <div class="empty">
+            <Show when={blocked()} fallback={<p>Loading the trade plan…</p>}>
+              {(t) => (
+                <>
+                  <p>{t().text}</p>
+                  <button class="btn" onClick={() => void loadAll()}>
+                    Try again
+                  </button>
+                </>
+              )}
+            </Show>
+          </div>
+        }
+      >
+        <Show when={trouble() ?? (modeError() ? { text: modeError()! } : null)}>{(t) => <div class="tp-notice">{t().text}</div>}</Show>
+        <div class="tp-body">
+          <RiskBar />
+          <Shortlist items={items()} date={date()} onOpen={open} />
+          <Positions rows={pos()} onOpen={open} ask={question} />
+          <Show when={reviewShown(now(), valueOf(review())?.length ?? 0, s()?.reviewAt)}>
+            <Review now={now()} ask={question} />
+          </Show>
+        </div>
+      </Show>
+      <Show when={ask()}>
+        {(a) => <Confirm title={a().title} body={a().body} yes={a().yes} danger={a().danger} busy={busy()} error={askError()} onYes={() => void answer()} onClose={() => setAsk(null)} />}
+      </Show>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- risk
+
+function Bar(props: { label: string; value: string; fill: number; tone: string; tip: string }) {
+  return (
+    <div class="tp-meter" data-tip={props.tip}>
+      <div class="tp-meter-top">
+        <span>{props.label}</span>
+        <b class={`tp-${props.tone}`}>{props.value}</b>
+      </div>
+      <div class="tp-track">
+        <i class={`tp-fill tp-${props.tone}`} style={{ width: `${props.fill}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function RiskBar() {
+  const view = createMemo(() => {
+    const r = valueOf(risk());
+    const s = valueOf(settings());
+    return r && s ? { r, v: riskView(r, s) } : null;
+  });
+  return (
+    <section class="tp-risk">
+      <Show when={view()} fallback={<p class="dim tp-pad">Risk figures are loading…</p>}>
+        {(x) => (
+          <>
+            <Show when={x().r.locked}>
+              <div class="tp-locked" role="alert">
+                <b>LOCKED</b> · no new trades today{x().r.lockReason ? `: ${x().r.lockReason}` : ''}
+              </div>
+            </Show>
+            <div class="tp-meters">
+              <Bar label="Open risk" value={`${rupees(x().v.open.rs)} · ${pct(x().v.open.pct)} of ${pct(x().v.open.limit, 1)}`} fill={x().v.open.fill} tone={x().v.open.tone} tip="What all open trades lose if every stop is hit, against the open-risk limit. Moving a stop to breakeven frees it; profit does not." />
+              <Bar label="Daily loss" value={`${rupees(x().v.loss.rs)} · ${pct(x().v.loss.pct)} of ${pct(x().v.loss.limit, 1)}`} fill={x().v.loss.fill} tone={x().v.loss.tone} tip="Today’s booked losses plus the worst case at current stops. At the limit, no new entries today." />
+              <Bar label="MTF value" value={`${rupees(x().v.mtf.rs)} · ${x().v.mtf.x.toFixed(2)}× of ${x().v.mtf.cap}×`} fill={x().v.mtf.fill} tone={x().v.mtf.tone} tip="All carried (MTF) positions together, as a multiple of capital, against its cap" />
+              <div class="tp-gap" data-tip="What all positions held overnight lose if the market opens this much lower. Shown, not capped.">
+                <span>Overnight</span>
+                <b>{x().v.gap}</b>
+              </div>
+            </div>
+          </>
+        )}
+      </Show>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- shortlist
+
+function Shortlist(props: { items: PlanItem[]; date: string; onOpen(m: string): void }) {
+  const [pasting, setPasting] = createSignal(false);
+  const [text, setText] = createSignal('');
+  const [unmatched, setUnmatched] = createSignal<string[]>([]);
+  const [error, setError] = createSignal<string | null>(null);
+  const [saving, setSaving] = createSignal(false);
+
+  const save = async (next: { market: string; mode: ItemMode; product: ItemProduct }[]) => {
+    setSaving(true);
+    setError(null);
+    const got = await savePlan(props.date, next);
+    setSaving(false);
+    if (!got.ok) setError(got.trouble.text);
+    return got.ok;
+  };
+  const paste = async (replace: boolean) => {
+    const find = nseFinder(await nseStocks());
+    const got = parseShortlist(text(), find);
+    setUnmatched(got.unmatched);
+    if (!got.markets.length) return setError(got.unmatched.length ? 'None of these names matched an NSE stock.' : 'Paste some symbols first.');
+    if (await save(mergePlan(props.items, got.markets, replace))) {
+      setText('');
+      if (!got.unmatched.length) setPasting(false);
+    }
+  };
+  const change = (market: string, patch: Partial<{ mode: ItemMode; product: ItemProduct }>) =>
+    void save(props.items.map((i) => ({ market: i.market, mode: i.mode, product: i.product, ...(i.market === market ? patch : {}) })));
+  const remove = (market: string) => void save(props.items.filter((i) => i.market !== market).map((i) => ({ market: i.market, mode: i.mode, product: i.product })));
+
+  return (
+    <section class="tp-sec">
+      <header class="tp-sec-head">
+        <h3>
+          Shortlist <i class="dim">{props.items.length}</i>
+        </h3>
+        <span class="spacer" />
+        <button class="tp-btn" classList={{ on: pasting() }} onClick={() => setPasting(!pasting())}>
+          Paste shortlist
+        </button>
+      </header>
+      <Show when={pasting()}>
+        <div class="tp-paste">
+          <textarea class="tp-text" rows={3} placeholder={'RELIANCE, M&M, BAJAJ-AUTO\nor one per line, NSE:TCS works too'} value={text()} onInput={(e) => setText(e.currentTarget.value)} />
+          <div class="tp-paste-actions">
+            <button class="tp-btn tp-primary" disabled={saving()} onClick={() => void paste(false)} data-tip="Add these to today’s shortlist">
+              {saving() ? 'Saving…' : 'Add'}
+            </button>
+            <button class="tp-btn" disabled={saving()} onClick={() => void paste(true)} data-tip="Today’s shortlist becomes exactly these names">
+              Replace list
+            </button>
+            <Show when={unmatched().length}>
+              <span class="tp-warn">Not matched: {unmatched().join(', ')}</span>
+            </Show>
+          </div>
+        </div>
+      </Show>
+      <Show when={error()}>{(e) => <div class="tp-notice">{e()}</div>}</Show>
+      <Show when={props.items.length} fallback={<p class="dim tp-pad">No stocks planned for today. Paste your shortlist (10–15 names) to start.</p>}>
+        <div class="tp-scroll">
+          <div class="tp-table tp-list">
+            <div class="tp-row tp-head">
+              <span>Symbol</span>
+              <span>MTF</span>
+              <span>Mode</span>
+              <span>Product</span>
+              <span class="r">PDH</span>
+              <span class="r">LTP</span>
+              <span class="r">To PDH</span>
+              <span class="r">RVol</span>
+              <span>Status</span>
+              <span class="r" data-tip="Entries today">#</span>
+              <span />
+            </div>
+            <Index each={props.items}>
+              {(i) => (
+                <div class="tp-row" classList={{ [`tp-st-${i().state.status}`]: true }}>
+                  <button class="tp-sym" onClick={() => props.onOpen(i().market)} data-tip="Open on the chart">
+                    {i().symbol}
+                  </button>
+                  <span>
+                    <span class="tp-mtf" classList={{ on: i().mtf.eligible }} data-tip={i().mtf.eligible ? `On the MTF list${i().mtf.leverage ? ` (${i().mtf.leverage}×)` : ''}: can be carried overnight` : 'Not on the MTF list: intraday only'}>
+                      {i().mtf.eligible ? '✓' : '✗'}
+                    </span>
+                  </span>
+                  <select value={i().mode} onChange={(e) => change(i().market, { mode: e.currentTarget.value as ItemMode })} aria-label={`Mode for ${i().symbol}`}>
+                    <option value="inherit">Day’s mode</option>
+                    <option value="confirm">Confirm</option>
+                    <option value="auto">Auto</option>
+                    <option value="off">Off</option>
+                  </select>
+                  <select value={i().product} onChange={(e) => change(i().market, { product: e.currentTarget.value as ItemProduct })} aria-label={`Product for ${i().symbol}`}>
+                    <option value="auto">Auto</option>
+                    <option value="mis">MIS only</option>
+                    <option value="swing">Swing</option>
+                  </select>
+                  <span class="num r">{price(i().state.pdh)}</span>
+                  <span class="num r">{price(i().state.ltp)}</span>
+                  <span class="num r" classList={{ bull: (i().state.distPct ?? -1) >= 0 }}>
+                    {pct(i().state.distPct, 1)}
+                  </span>
+                  <span class="num r" classList={{ 'tp-rvol-hi': (i().state.rvol ?? 0) >= 2 }}>
+                    {i().state.rvol === null ? '–' : `${i().state.rvol!.toFixed(1)}×`}
+                  </span>
+                  <span class="tp-status" data-tip={statusText(i().state)}>
+                    <i class={`tp-chip tp-${i().state.status}`}>{i().state.status.replace('-', ' ')}</i>
+                    <span class="tp-why">{statusText(i().state).split(' · ').slice(1).join(' · ')}</span>
+                  </span>
+                  <span class="num r">{i().state.entries}</span>
+                  <button class="tp-x" aria-label={`Remove ${i().symbol}`} data-tip="Remove from today’s shortlist" onClick={() => remove(i().market)}>
+                    ✕
+                  </button>
+                </div>
+              )}
+            </Index>
+          </div>
+        </div>
+      </Show>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- positions
+
+function Positions(props: { rows: Position[]; onOpen(m: string): void; ask(a: Ask): void }) {
+  const sorted = () => [...props.rows].sort((a, b) => Number(a.status === 'closed') - Number(b.status === 'closed') || b.opened - a.opened);
+  const [editing, setEditing] = createSignal<string | null>(null);
+  const [draft, setDraft] = createSignal('');
+  const [error, setError] = createSignal<string | null>(null);
+
+  const raise = (p: Position) => {
+    const next = Number(draft());
+    const problem = stopProblem(p, next);
+    if (problem) return setError(problem);
+    setError(null);
+    setEditing(null);
+    props.ask({
+      title: 'Raise the stop?',
+      body: (
+        <p>
+          Move the stop of <b>{p.symbol}</b> from {price(p.stop)} up to <b>{price(next)}</b>. A stop can only go up.
+        </p>
+      ),
+      yes: 'Raise stop',
+      run: () => api.moveStop(p.id, next),
+    });
+  };
+  const exit = (p: Position) =>
+    props.ask({
+      title: `Exit ${p.symbol}?`,
+      body: (
+        <p>
+          Sell all <b>{p.qty}</b> {p.symbol} at the market (paper). P&L now: <b>{rupees(p.pnl, 0, true)}</b>.
+        </p>
+      ),
+      yes: 'Exit position',
+      danger: true,
+      run: () => api.exit(p.id, undefined),
+    });
+
+  return (
+    <section class="tp-sec">
+      <header class="tp-sec-head">
+        <h3>
+          Positions <i class="dim">{props.rows.filter((p) => p.status === 'open').length} open</i>
+        </h3>
+        <PaperBadge />
+      </header>
+      <Show when={error()}>{(e) => <div class="tp-notice">{e()}</div>}</Show>
+      <Show when={props.rows.length} fallback={<p class="dim tp-pad">No paper positions today.</p>}>
+        <div class="tp-scroll">
+          <div class="tp-table tp-pos">
+            <div class="tp-row tp-head">
+              <span>Symbol</span>
+              <span>Product</span>
+              <span class="r">Qty</span>
+              <span class="r">Entry</span>
+              <span class="r">Stop</span>
+              <span class="r">LTP</span>
+              <span class="r">P&L</span>
+              <span class="r">R</span>
+              <span data-tip="Partial booked">Part.</span>
+              <span data-tip="Trailing stop active">Trail</span>
+              <span class="r" data-tip="Worst and best move against / for the trade since entry">MAE / MFE</span>
+              <span />
+            </div>
+            <Index each={sorted()}>
+              {(p) => (
+                <div class="tp-row" classList={{ 'tp-closed': p().status === 'closed' }} data-tip={p().status === 'closed' && p().exitReason ? `Closed: ${p().exitReason}` : undefined}>
+                  <button class="tp-sym" onClick={() => props.onOpen(p().market)}>
+                    {p().symbol}
+                  </button>
+                  <span>
+                    <span class="tp-badge" classList={{ mtf: p().product === 'mtf' }}>
+                      {p().product === 'mtf' ? 'MTF' : 'MIS'}
+                    </span>
+                  </span>
+                  <span class="num r">{p().qty}</span>
+                  <span class="num r">{price(p().entry)}</span>
+                  <span class="num r">
+                    <Show
+                      when={editing() === p().id}
+                      fallback={
+                        <button class="tp-stop" disabled={p().status === 'closed'} data-tip={p().status === 'open' ? 'Raise the stop' : undefined} onClick={() => (setDraft(p().stop.toFixed(2)), setError(null), setEditing(p().id))}>
+                          {price(p().stop)}
+                          <Show when={p().status === 'open'}> ✎</Show>
+                        </button>
+                      }
+                    >
+                      <span class="tp-stop-edit">
+                        <input class="box" type="number" step={0.05} value={draft()} onInput={(e) => setDraft(e.currentTarget.value)} onKeyDown={(e) => (e.key === 'Enter' ? raise(p()) : e.key === 'Escape' ? setEditing(null) : undefined)} ref={(el) => queueMicrotask(() => el.select())} />
+                        <button class="tp-btn" onClick={() => raise(p())}>
+                          Raise
+                        </button>
+                      </span>
+                    </Show>
+                  </span>
+                  <span class="num r">{price(p().ltp)}</span>
+                  <span class="num r" classList={{ bull: p().pnl > 0, bear: p().pnl < 0 }}>
+                    {rupees(p().pnl, 0, true)}
+                  </span>
+                  <span class="num r" classList={{ bull: (p().rMultiple ?? 0) > 0, bear: (p().rMultiple ?? 0) < 0 }}>
+                    {rText(p().rMultiple)}
+                  </span>
+                  <span>{p().partialDone ? '✓' : '–'}</span>
+                  <span>{p().trailing ? '✓' : '–'}</span>
+                  <span class="num r tp-small">
+                    {price(p().mae)} / {price(p().mfe)}
+                  </span>
+                  <span>
+                    <Show when={p().status === 'open'} fallback={<span class="dim tp-small">{p().exitReason ?? 'closed'}</span>}>
+                      <button class="tp-btn tp-exit" onClick={() => exit(p())}>
+                        Exit
+                      </button>
+                    </Show>
+                  </span>
+                </div>
+              )}
+            </Index>
+          </div>
+        </div>
+      </Show>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- 15:00 review
+
+function Review(props: { now: number; ask(a: Ask): void }) {
+  const rows = () => valueOf(review()) ?? [];
+  const byId = createMemo(() => new Map((valueOf(positions()) ?? []).map((p) => [p.id, p])));
+  const canOverride = () => overrideOpen(props.now, valueOf(settings())?.squareOff);
+  const decide = (id: string, symbol: string, carry: boolean) =>
+    props.ask({
+      title: carry ? `Carry ${symbol} overnight?` : `Square off ${symbol}?`,
+      body: <p>{carry ? `${symbol} will be converted to MTF and held overnight (paper), whatever the rules said.` : `${symbol} will be closed by square-off (paper), whatever the rules said.`}</p>,
+      yes: carry ? 'Carry to MTF' : 'Square off',
+      danger: !carry,
+      run: () => api.decide(id, carry),
+    });
+  return (
+    <section class="tp-sec">
+      <header class="tp-sec-head">
+        <h3>15:00 review</h3>
+        <span class="dim tp-small">Carry to MTF only if every check holds; otherwise square off by {valueOf(settings())?.squareOff ?? '15:15'}.</span>
+      </header>
+      <Show when={rows().length} fallback={<p class="dim tp-pad">No open positions to review yet.</p>}>
+        <For each={rows()}>
+          {(r) => {
+            const symbol = () => byId().get(r.positionId)?.symbol ?? r.market.replace(/^index:|_NS$/g, '');
+            return (
+              <div class="tp-review" classList={{ carry: r.carry }}>
+                <div class="tp-review-top">
+                  <b class="tp-sym-text">{symbol()}</b>
+                  <span class="tp-verdict" classList={{ bull: r.carry, bear: !r.carry }}>
+                    {r.carry ? '✓ Carry to MTF' : '✗ Square off'}
+                  </span>
+                  <span class="dim tp-small">{r.decidedBy === 'owner' ? 'your choice' : 'by the rules'}</span>
+                  <span class="spacer" />
+                  <Show when={canOverride()} fallback={<span class="dim tp-small">Overrides closed at square-off</span>}>
+                    <div class="tp-modes tp-override">
+                      <button classList={{ on: r.carry }} onClick={() => !r.carry && decide(r.positionId, symbol(), true)}>
+                        Carry
+                      </button>
+                      <button classList={{ on: !r.carry }} onClick={() => r.carry && decide(r.positionId, symbol(), false)}>
+                        Square off
+                      </button>
+                    </div>
+                  </Show>
+                </div>
+                <div class="tp-checks">
+                  <For each={CHECKS}>
+                    {(c) => (
+                      <span class="tp-check" classList={{ ok: r.checks[c] === true, no: r.checks[c] === false }}>
+                        {r.checks[c] === true ? '✓' : r.checks[c] === false ? '✗' : '?'} {CHECK_LABEL[c]}
+                      </span>
+                    )}
+                  </For>
+                </div>
+                <Show when={r.reasons.length}>
+                  <p class="tp-reasons">{r.reasons.join(' · ')}</p>
+                </Show>
+              </div>
+            );
+          }}
+        </For>
+      </Show>
+    </section>
+  );
+}

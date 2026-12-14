@@ -69,6 +69,8 @@ const BrokerStatus = lazy(() => import('../components/BrokerStatus').then((m) =>
 const TpoSettings = lazy(() => import('../components/TpoSettings').then((m) => ({ default: m.TpoSettings })));
 const Journal = lazy(() => import('../journal/Journal').then((m) => ({ default: m.Journal })));
 const Training = lazy(() => import('../training/Training').then((m) => ({ default: m.Training })));
+/** Paper order tickets (Phase C): the pop-up that appears wherever the app is open, and the manual ticket. */
+const TicketHost = lazy(() => import('../components/OrderTicket'));
 const NoteInput = lazy(() => import('../components/NoteInput').then((m) => ({ default: m.NoteInput })));
 ready(SymbolSearch, Settings, CommandPalette, IndicatorPicker, Help, LayoutPicker, LayoutsMenu, TpoSettings, NoteInput);
 
@@ -701,6 +703,7 @@ export function App() {
       <Show when={editing()} keyed>
         {(e) => <FormulaEditor id={e.id} seed={e.seed} panelId={e.panelId} />}
       </Show>
+      <TicketHost />
       <Toasts />
     </div>
   );
