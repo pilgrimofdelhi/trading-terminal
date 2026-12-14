@@ -1297,7 +1297,7 @@ pub struct FilingsAsk {
 }
 
 impl Indices {
-    fn exchange(&self, e: crate::bhavcopy::Exch) -> Option<&Arc<Bhavcopy>> {
+    pub(crate) fn exchange(&self, e: crate::bhavcopy::Exch) -> Option<&Arc<Bhavcopy>> {
         self.stocks.iter().find(|s| s.exchange() == e)
     }
 

@@ -45,6 +45,12 @@ impl Brokers {
         Arc::new(Self { dhan })
     }
 
+    /// The adapter serving market data, once one is built (WP9 fills this in);
+    /// the backfill polls it.
+    pub fn market_data(&self) -> Option<Arc<dyn tradoor_brokers::MarketData>> {
+        None
+    }
+
     /// No broker at all.
     #[cfg(test)]
     pub fn none() -> Arc<Self> {
