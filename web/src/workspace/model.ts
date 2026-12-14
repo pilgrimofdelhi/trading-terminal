@@ -15,7 +15,7 @@ const isSectionItem = (v: unknown): v is string => typeof v === 'string' && isSe
 import { allTimeframes, FAVORITE_TIMEFRAMES, isTimeframe, TIMEFRAMES, tfLonger, tfMs } from '../lib/timeframes';
 
 /** What a new panel can be. `tpo` is a preset: a chart drawn as TPO profiles. */
-export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings' | 'sectors' | 'financials' | 'pulse' | 'stock360';
+export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings' | 'sectors' | 'financials' | 'pulse' | 'stock360' | 'account';
 
 /** How a footprint level reads, named as every footprint chart names them. */
 export const FOOTPRINT_MODES: readonly { value: string; label: string }[] = [
@@ -65,8 +65,8 @@ export function tpoFits(period: string, timeframe: string): boolean {
 export type LinkColor = 'green' | 'blue' | 'red' | 'yellow';
 
 export const LINK_COLORS: readonly LinkColor[] = ['green', 'blue', 'red', 'yellow'];
-export const PANEL_TYPES: readonly PanelType[] = ['chart', 'pulse', 'stock360', 'watchlist', 'screener', 'breadth', 'sectors', 'holdings', 'filings', 'financials', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
-export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements', sectors: 'Sectors', financials: 'Financials', pulse: 'Market Pulse', stock360: 'Stock 360' };
+export const PANEL_TYPES: readonly PanelType[] = ['chart', 'pulse', 'stock360', 'watchlist', 'screener', 'breadth', 'sectors', 'holdings', 'account', 'filings', 'financials', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
+export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements', sectors: 'Sectors', financials: 'Financials', pulse: 'Market Pulse', stock360: 'Stock 360', account: 'Account (Dhan)' };
 
 interface PanelBase {
   id: string;
@@ -279,6 +279,14 @@ export interface HoldingsPanelState extends PanelBase {
   stop: 'cost8' | 'cost6' | 'ltp6' | 'sma20' | 'sma50' | 'atr2';
   /** The holdings, the gains realised from the tradebook, or the two compared. */
   view: 'holdings' | 'gains' | 'reconcile';
+  /** Where the holdings come from: the owner's Dhan account, or the CSV kept in this browser. Unset: Dhan where the account answers, else the CSV. */
+  source?: 'dhan' | 'csv';
+}
+
+/** The owner's broker account, read-only; see panels/AccountPanel. */
+export interface AccountPanelState extends PanelBase {
+  type: 'account';
+  tab: 'positions' | 'holdings' | 'orders' | 'trades' | 'funds';
 }
 
 /** Company announcements filed with NSE; see panels/FilingsPanel. */
@@ -317,7 +325,7 @@ export interface SectorsPanelState extends PanelBase {
   rotation?: boolean;
 }
 
-export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState | PulsePanelState | Stock360PanelState;
+export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState | PulsePanelState | Stock360PanelState | AccountPanelState;
 
 export interface SplitNode {
   kind: 'split';
@@ -492,6 +500,8 @@ export function newPanel(type: PanelType, from?: Partial<Pick<PanelBase, 'link' 
       return { ...base, type };
     case 'stock360':
       return { ...base, type };
+    case 'account':
+      return { ...base, type, tab: 'positions' };
   }
 }
 
@@ -620,6 +630,8 @@ function readPanel(id: string, raw: unknown): Panel | null {
   if (p.type === 'screener' || p.type === 'breadth') p.exchange = raw.exchange === 'bse' ? 'bse' : 'nse';
   if (p.type === 'holdings' && ['cost6', 'ltp6', 'sma20', 'sma50', 'atr2'].includes(raw.stop as string)) p.stop = raw.stop as typeof p.stop;
   if (p.type === 'holdings' && (raw.view === 'gains' || raw.view === 'reconcile')) p.view = raw.view;
+  if (p.type === 'holdings' && (raw.source === 'dhan' || raw.source === 'csv')) p.source = raw.source;
+  if (p.type === 'account' && ['holdings', 'orders', 'trades', 'funds'].includes(raw.tab as string)) p.tab = raw.tab as typeof p.tab;
   if (p.type === 'sectors') {
     if (raw.view === 'industry' || raw.view === 'theme') p.view = raw.view;
     if (raw.metric === 'ret1m' || raw.metric === 'vs_nifty3m' || raw.metric === 'above50') p.metric = raw.metric;

@@ -39,6 +39,8 @@ const Stock360Panel = lazy(() => import('../panels/Stock360Panel').then((m) => (
 const PulsePanel = lazy(() => import('../panels/PulsePanel').then((m) => ({ default: m.PulsePanel })));
 const FinancialsPanel = lazy(() => import('../panels/FinancialsPanel').then((m) => ({ default: m.FinancialsPanel })));
 const HoldingsPanel = lazy(() => import('../panels/HoldingsPanel').then((m) => ({ default: m.HoldingsPanel })));
+// The owner's broker account: its own chunk, fetched only when the panel is opened.
+const AccountPanel = lazy(() => import('../panels/AccountPanel').then((m) => ({ default: m.AccountPanel })));
 const BreadthPanel = lazy(() => import('../panels/BreadthPanel').then((m) => ({ default: m.BreadthPanel })));
 
 /** Smallest a cell may be dragged to, in pixels. */
@@ -51,7 +53,7 @@ export function panelTitle(p: Panel): string {
   if (p.type === 'flow') return tl('Flow');
   if (p.type === 'signals') return tl('Signal');
   if (p.type === 'econ' || p.type === 'positions') return tl(PANEL_TITLE[p.type]);
-  if (p.type === 'holdings' || p.type === 'sectors' || p.type === 'pulse') return tl(PANEL_TITLE[p.type]);
+  if (p.type === 'holdings' || p.type === 'sectors' || p.type === 'pulse' || p.type === 'account') return tl(PANEL_TITLE[p.type]);
   if (p.type === 'stock360') return `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}`;
   if (p.type === 'financials') return `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}`;
   if (p.type === 'filings') return p.scope === 'stock' ? `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}` : tl(PANEL_TITLE[p.type]);
@@ -447,6 +449,8 @@ function panelOf(p: Panel) {
       return <PulsePanel panel={p} />;
     case 'stock360':
       return <Stock360Panel panel={p} />;
+    case 'account':
+      return <AccountPanel panel={p} />;
     case 'trade':
     case 'positions':
       return <Trading panel={p} />;

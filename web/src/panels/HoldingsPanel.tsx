@@ -5,8 +5,11 @@
  * whole loses if every stop is hit, today's screens it turned up in, and the
  * holdings' returns beside NIFTY 50's. The file never leaves the browser: the
  * server sends every stock's health, and the holdings are picked from it here.
+ * Or, for the server's owner, the holdings of the Dhan account (lib/account):
+ * the source switch picks, Dhan by default where the account answers.
  */
-import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
+import { createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
+import { accountState, holdingsOfAccount, holdingsSource, watchAccount } from '../lib/account';
 import { Segmented } from '../components/controls';
 import { analyse, flowsOf, isLong, loadTrades, mergeTrades, parseTradebook, saveTrades, xirr, type Book, type Closed, type Open, type Trade } from '../lib/tradebook';
 import { MarketLogo } from '../lib/exchanges';
@@ -55,7 +58,30 @@ const TREND: Record<Position['trend'], [string, string]> = {
 type SortKey = 'weight' | 'pnlPct' | 'day' | 'rs' | 'offHigh' | 'risk';
 
 export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
-  const [list, setList] = createSignal<Holding[]>(loadHoldings());
+  const [csv, setCsv] = createSignal<Holding[]>(loadHoldings());
+  // The Dhan account, asked while the panel may show it: a CSV chosen asks nothing.
+  const [askDhan, setAskDhan] = createSignal(props.panel.source !== 'csv');
+  let stopDhan: (() => void) | null = askDhan() ? watchAccount() : null;
+  onCleanup(() => stopDhan?.());
+  const dhan = () => {
+    const s = accountState();
+    return s.kind === 'ok' ? s.account : s.kind === 'error' ? (s.account ?? null) : null;
+  };
+  const source = () => holdingsSource(props.panel.source, dhan() !== null);
+  const dhanList = createMemo(() => holdingsOfAccount(dhan()?.holdings ?? []));
+  const list = () => (source() === 'dhan' ? dhanList() : csv());
+  const setList = (l: Holding[]) => setCsv(l);
+  const pickSource = (s: 'dhan' | 'csv') => {
+    patchPanel(props.panel.id, { source: s });
+    if (s === 'dhan' && !askDhan()) {
+      setAskDhan(true);
+      stopDhan = watchAccount();
+    }
+  };
+  const dhanTrouble = () => {
+    const s = accountState();
+    return s.kind === 'error' ? s.trouble.text : s.kind === 'loading' ? 'Loading your Dhan account…' : null;
+  };
   const [tick, setTick] = createSignal(0);
   const [health] = createResource(tick, () => healthOf('nse'));
   const [nifty] = createResource(tick, () => niftyCloses().catch(() => []));
@@ -103,6 +129,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
       if (got.length === 0) throw new Error('no holdings in the file');
       saveHoldings(got);
       setList(got);
+      if (source() !== 'csv') patchPanel(props.panel.id, { source: 'csv' });
       toast({ tone: 'info', title: `${got.length} holdings read`, body: 'Kept in this browser only.' }, 4_000);
     } catch (e) {
       toast({ tone: 'warn', title: 'Holdings not read', body: e instanceof Error ? e.message : String(e) });
@@ -165,9 +192,17 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
       <input ref={file} type="file" accept=".csv,text/csv" hidden onChange={(e) => void importFile(e.currentTarget.files?.[0])} />
       <input ref={tradeFiles} type="file" accept=".csv,text/csv" multiple hidden onChange={(e) => void importTrades(e.currentTarget.files)} />
       <div class="toolbar">
-        <button class="tb" data-tip="Zerodha Console → Portfolio → Holdings → Download (CSV). Any CSV with Instrument, Qty. and Avg. cost columns reads." onClick={() => file.click()}>
+        <Segmented
+          items={[
+            { id: 'dhan' as const, label: tl('Dhan (live)'), tip: 'Your holdings from the Dhan account connected to this server (owner only)' },
+            { id: 'csv' as const, label: tl('CSV import'), tip: 'A holdings file you imported, kept in this browser only' },
+          ]}
+          value={source()}
+          onChange={pickSource}
+        />
+        <button class="tb" style={{ display: source() === 'csv' ? undefined : 'none' }} data-tip="Zerodha Console → Portfolio → Holdings → Download (CSV). Any CSV with Instrument, Qty. and Avg. cost columns reads." onClick={() => file.click()}>
           <Icon name="folder" size={13} />
-          <span>{list().length ? tl('Import again') : tl('Import holdings CSV')}</span>
+          <span>{csv().length ? tl('Import again') : tl('Import holdings CSV')}</span>
         </button>
         <button class="tb" data-tip="Zerodha Console → Reports → Tradebook → Equity, one financial year a file: choose all of them at once. Read again any time; a trade is kept once." onClick={() => tradeFiles.click()}>
           <Icon name="folder" size={13} />
@@ -186,11 +221,13 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           <For each={STOP_RULES}>{(r) => <option value={r.id}>{`${tl('Stop')}: ${r.label}`}</option>}</For>
         </select>
         <span class="spacer" />
-        <span class="sc-asof" data-tip="Your holdings are kept in this browser only; the server is never sent them">{tl('In this browser only')}</span>
+        <Show when={source() === 'csv'} fallback={<span class="sc-asof" data-tip="Read from your Dhan account through this server; refreshed by itself">{tl('From Dhan')}</span>}>
+          <span class="sc-asof" data-tip="Your holdings are kept in this browser only; the server is never sent them">{tl('In this browser only')}</span>
+        </Show>
         <button class="iconbtn" data-tip="Ask the server again" aria-label={tl('Refresh')} onClick={() => (forgetHealth(), setTick((n) => n + 1))}>
           <Icon name="reset" size={13} />
         </button>
-        <Show when={list().length && props.panel.view === 'holdings'}>
+        <Show when={source() === 'csv' && csv().length && props.panel.view === 'holdings'}>
           <button class="iconbtn" data-tip="Forget these holdings" aria-label={tl('Forget these holdings')} onClick={clear}>
             <Icon name="trash" size={13} />
           </button>
@@ -211,9 +248,13 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
         when={props.panel.view === 'holdings' && list().length}
         fallback={
           <div class="empty hd-empty" style={{ display: props.panel.view === 'holdings' ? undefined : 'none' }}>
+            <Show when={source() === 'dhan'}>
+              <p>{dhanTrouble() ?? tl('No holdings in your Dhan account.')}</p>
+              <p class="dim">{tl('Or use a holdings file instead:')}</p>
+            </Show>
             <p>{tl('Import your holdings to see their health, risk and returns against NIFTY.')}</p>
             <p>
-              <button class="tb on" onClick={() => file.click()}>
+              <button class="tb on" onClick={() => (source() === 'dhan' && pickSource('csv'), file.click())}>
                 {tl('Import holdings CSV')}
               </button>
             </p>
