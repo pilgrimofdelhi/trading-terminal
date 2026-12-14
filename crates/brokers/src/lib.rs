@@ -28,9 +28,12 @@ pub mod dhan;
 #[cfg(feature = "fake")]
 pub mod fake;
 
+pub use bars::{BarsConfig, TickAggregator};
 pub use caps::{Capabilities, HistorySpec};
+pub use clock::{IstDate, NseClock, SessionState};
 pub use config::{DhanConfig, DhanUrls, TokenSource, TokenStore};
 pub use error::{BrokerError, Result};
+pub use rvol::{RvolBaseline, RvolReading};
 pub use traits::{Account, Adapter, BoxFuture, Broker, MarketData, Orders, PriceSource};
 pub use types::{
     Fill, FeedEvent, FeedStatus, Funds, Holding, Instrument, InstrumentId, OrderId, OrderKind, OrderModify, OrderRequest, OrderState, OrderStatus, Position, Product, Secret,
