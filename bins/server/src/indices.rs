@@ -494,16 +494,44 @@ impl Indices {
         let limit = limit.clamp(1, MAX_BARS);
         let key = format!("{symbol}|{interval}|{start:?}|{end:?}|{limit}");
         // The stocks' own rebuilds move the answers on too.
-        let generation = self.generation.load(Ordering::Relaxed).wrapping_add(stocks.generation.load(Ordering::Relaxed) << 32);
+        // BSE's too, for an NSE stock's history before it listed there (`stitched_bars`).
+        let bse_gen = self.exchange(crate::bhavcopy::Exch::Bse).map_or(0, |b| b.generation.load(Ordering::Relaxed));
+        let generation = self.generation.load(Ordering::Relaxed).wrapping_add(stocks.generation.load(Ordering::Relaxed) << 32).wrapping_add(bse_gen << 48);
         if let Some((g, body)) = self.answers.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             if *g == generation {
                 return Ok(body.clone());
             }
         }
         let round = |v: f64| (v * 100.0).round() / 100.0;
-        let bars = stocks.bars(symbol, length, start, end, limit as usize);
+        let bars = self.stitched_bars(stocks, symbol, length, start, end, limit as usize);
         let bars = bars.iter().map(|c| Value::from(vec![c.open_time as f64, round(c.open), round(c.high), round(c.low), round(c.close), c.volume])).collect();
         Ok(self.answer(key, generation, bars))
+    }
+
+    /// An NSE stock's bars, and before its first on NSE, its company's on BSE where it
+    /// traded there first (listed on BSE, moved to NSE later): one chart of its whole
+    /// history. Prices are alike across the two; BSE's volumes are smaller.
+    fn stitched_bars(&self, stocks: &Bhavcopy, symbol: &str, length: Interval, start: Option<i64>, end: Option<i64>, limit: usize) -> Vec<tradoor_core::Candle> {
+        let bars = stocks.bars(symbol, length, start, end, limit);
+        if stocks.exchange() != crate::bhavcopy::Exch::Nse {
+            return bars;
+        }
+        let Some(first) = stocks.bars(symbol, length, Some(i64::MIN), None, 1).first().map(|c| c.open_time) else { return bars };
+        // Only where the bars asked for reach back past NSE's first.
+        // Without a start, NSE's run short of the limit: it has no more going back.
+        let reaches = match start {
+            Some(s) => s < first,
+            None => bars.len() < limit,
+        };
+        if !reaches {
+            return bars;
+        }
+        let Some(bse) = self.exchange(crate::bhavcopy::Exch::Bse) else { return bars };
+        let Some(own) = stocks.stock_of(symbol) else { return bars };
+        let Some(bo) = bse.symbol_of_isin(&own.isin) else { return bars };
+        let before = end.map_or(first - 1, |e| e.min(first - 1));
+        let older = bse.bars(&bo, length, start, Some(before), limit.saturating_sub(if start.is_some() { 0 } else { bars.len() }));
+        join_older(older, bars, first, start.is_some(), limit)
     }
 
     /// The daily series kept in files under `symbol`.
@@ -1331,6 +1359,20 @@ pub struct EventsAsk {
     market: String,
 }
 
+/// Older bars (BSE's) before newer (NSE's from `first`), `limit` of them: the first
+/// `limit` where the ask had a start, else the last.
+fn join_older(mut older: Vec<tradoor_core::Candle>, newer: Vec<tradoor_core::Candle>, first: i64, from_start: bool, limit: usize) -> Vec<tradoor_core::Candle> {
+    older.retain(|c| c.open_time < first);
+    older.extend(newer);
+    if from_start {
+        older.truncate(limit);
+    } else {
+        let cut = older.len().saturating_sub(limit);
+        older.drain(..cut);
+    }
+    older
+}
+
 /// A split, bonus or rights issue in words, from the factor older prices were scaled by.
 fn action_words(f: f64) -> (String, String) {
     let n = 1.0 / f;
@@ -1443,6 +1485,17 @@ fn day_marks<'a>(list: impl Iterator<Item = &'a crate::filings::Filing>) -> Vec<
 
 #[cfg(test)]
 mod event_tests {
+    #[test]
+    fn bse_history_runs_on_into_nse() {
+        let c = |t: i64| tradoor_core::Candle { open_time: t, open: 1.0, high: 1.0, low: 1.0, close: t as f64, volume: 1.0, quote_volume: None, taker_buy: None };
+        let bse = vec![c(1), c(2), c(3), c(4)];
+        let nse = vec![c(4), c(5), c(6)];
+        let times = |v: Vec<tradoor_core::Candle>| v.iter().map(|x| x.open_time).collect::<Vec<_>>();
+        assert_eq!(times(super::join_older(bse.clone(), nse.clone(), 4, false, 10)), [1, 2, 3, 4, 5, 6], "BSE's day 4 left to NSE");
+        assert_eq!(times(super::join_older(bse.clone(), nse.clone(), 4, false, 4)), [3, 4, 5, 6], "the latest four");
+        assert_eq!(times(super::join_older(bse, nse, 4, true, 4)), [1, 2, 3, 4], "from the start, the first four");
+    }
+
     #[test]
     fn results_reaction_spans_the_day() {
         let closes = [(10, 100.0), (11, 102.0), (12, 110.0), (14, 108.0)];
