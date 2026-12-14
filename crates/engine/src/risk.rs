@@ -121,11 +121,14 @@ impl RiskBook {
     /// Locks the book if the daily loss figure has reached its limit; true if locked.
     pub fn update_lock(&mut self, s: &Settings, positions: &[Position]) -> bool {
         if self.lock.is_none() {
+            // Locks once the figure goes past the limit (a full book of trades whose
+            // stops add up to exactly the limit is allowed), or once realised
+            // losses alone reach it.
             let worst = self.daily_worst(positions);
             let limit = pct(s.capital, s.daily_loss_pct);
-            if worst >= limit - RS_EPS {
+            if worst > limit + RS_EPS || (-self.realised) >= limit - RS_EPS {
                 self.lock = Some(format!(
-                    "Daily loss limit hit: {} ({:.2}% of capital) ≥ {}%; no new entries today",
+                    "Daily loss limit hit: {} ({:.2}% of capital) past {}%; no new entries today",
                     rs(worst),
                     worst / s.capital * 100.0,
                     s.daily_loss_pct
@@ -171,10 +174,10 @@ impl RiskBook {
         }
         let worst = self.daily_worst(positions) + new_risk;
         let limit = pct(s.capital, s.daily_loss_pct);
-        if worst >= limit - RS_EPS {
+        if worst > limit + RS_EPS {
             return Err(Blocked::new(
                 BlockKind::DailyLoss,
-                format!("If this trade and every open one hit their stops, today's loss would be {} ({:.2}%), reaching the {}% daily limit", rs(worst), worst / s.capital * 100.0, s.daily_loss_pct),
+                format!("If this trade and every open one hit their stops, today's loss would be {} ({:.2}%), over the {}% daily limit", rs(worst), worst / s.capital * 100.0, s.daily_loss_pct),
             ));
         }
         Ok(())
@@ -205,11 +208,11 @@ mod tests {
     fn open_risk_blocks_beyond_two_percent() {
         let s = Settings::default(); // capital 10L: open risk cap 20,000, daily 20,000
         let mut book = RiskBook::new();
-        // 3 open at 5,000 each = 15,000; another 5,000 makes 20,000 = the daily figure → daily block.
+        // 3 open at 5,000 each = 15,000; a fourth 5,000 fills both limits exactly: allowed.
         let ps = [pos(100.0, 99.0, 5000), pos(100.0, 99.0, 5000), pos(100.0, 99.0, 5000)];
-        let err = book.check_entry(&s, &ps, 5000.0).unwrap_err();
-        assert_eq!(err.kind, BlockKind::DailyLoss);
-        // A bigger daily limit leaves the open-risk cap to bite.
+        assert!(book.check_entry(&s, &ps, 5000.0).is_ok());
+        assert_eq!(book.check_entry(&s, &ps, 5000.01).unwrap_err().kind, BlockKind::OpenRisk);
+        // A bigger daily limit leaves the open-risk cap to bite the same way.
         let s2 = Settings { daily_loss_pct: 5.0, ..Settings::default() };
         let err = book.check_entry(&s2, &ps, 5000.01).unwrap_err();
         assert_eq!(err.kind, BlockKind::OpenRisk);
@@ -222,7 +225,12 @@ mod tests {
     fn breakeven_frees_risk_for_a_new_entry() {
         let s = Settings::default();
         let mut book = RiskBook::new();
-        let mut ps = vec![pos(100.0, 99.0, 5000), pos(100.0, 99.0, 5000), pos(100.0, 99.0, 5000)];
+        // Four trades at 0.5% each fill the 2% exactly: the fourth is allowed.
+        let ps3 = vec![pos(100.0, 99.0, 5000), pos(100.0, 99.0, 5000), pos(100.0, 99.0, 5000)];
+        assert!(book.check_entry(&s, &ps3, 5000.0).is_ok());
+        // With a realised loss on the day, the same fourth goes past the limit.
+        book.add_realised(-1000.0);
+        let mut ps = ps3;
         assert_eq!(book.check_entry(&s, &ps, 5000.0).unwrap_err().kind, BlockKind::DailyLoss);
         ps[0].stop = 100.0;
         assert!(book.check_entry(&s, &ps, 5000.0).is_ok());
@@ -234,13 +242,14 @@ mod tests {
         let mut book = RiskBook::new();
         book.add_realised(-12_000.0);
         book.add_realised(2_000.0); // net −10,000
-        let mut ps = vec![pos(100.0, 98.0, 5000)]; // worst 10,000 → 20,000 = 2%
+        let exact = vec![pos(100.0, 98.0, 5000)]; // worst 10,000 → 20,000 = exactly 2%: not past it
+        assert!(!book.snapshot(&s, &exact).locked);
+        let mut ps = vec![pos(100.0, 97.8, 5000)]; // worst 11,000 → 21,000 = 2.1%
         let snap = book.snapshot(&s, &ps);
         assert!(snap.locked);
-        assert_eq!(snap.daily_worst, 20_000.0);
-        assert_eq!(snap.daily_loss_pct, 2.0);
+        assert!((snap.daily_worst - 21_000.0).abs() < 1e-6);
         assert_eq!(snap.daily_realised, -10_000.0);
-        assert!(snap.lock_reason.as_deref().unwrap().starts_with("Daily loss limit hit: 20000.00 (2.00% of capital)"));
+        assert!(snap.lock_reason.as_deref().unwrap().starts_with("Daily loss limit hit: 21000.00 (2.10% of capital)"));
         // The stop moves to breakeven: the figure drops, the lock stays.
         ps[0].stop = 100.0;
         let err = book.check_entry(&s, &ps, 100.0).unwrap_err();
@@ -268,7 +277,8 @@ mod tests {
         let mut book = RiskBook::new();
         book.add_realised(-14_999.0);
         assert!(book.check_entry(&s, &[], 5000.0).is_ok());
-        assert_eq!(book.check_entry(&s, &[], 5001.0).unwrap_err().kind, BlockKind::DailyLoss);
+        assert!(book.check_entry(&s, &[], 5001.0).is_ok(), "exactly the limit");
+        assert_eq!(book.check_entry(&s, &[], 5002.0).unwrap_err().kind, BlockKind::DailyLoss);
         assert!(!book.update_lock(&s, &[]));
         book.add_realised(-5001.0);
         assert!(book.update_lock(&s, &[]));
