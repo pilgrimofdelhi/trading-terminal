@@ -172,24 +172,24 @@ function mockFetch(answers: Record<string, () => Response>, asked: string[] = []
 }
 
 Deno.test('fetching: the account, or what stopped it', async () => {
-  const ok = await fetchAccount(mockFetch({ '/api/account': () => Response.json(ANSWER) }));
+  const ok = await fetchAccount(mockFetch({ '/api/broker/account': () => Response.json(ANSWER) }));
   assert('account' in ok && ok.account.positions.length === 3);
   for (const [status, kind] of [[401, 'signed-out'], [403, 'not-owner'], [404, 'no-broker'], [501, 'no-broker'], [500, 'server']] as const) {
-    const got = await fetchAccount(mockFetch({ '/api/account': () => new Response('no', { status }) }));
+    const got = await fetchAccount(mockFetch({ '/api/broker/account': () => new Response('no', { status }) }));
     assertEquals('trouble' in got && got.trouble.kind, kind);
   }
   const off = await fetchAccount(mockFetch({}));
   assertEquals('trouble' in off && off.trouble.kind, 'offline');
-  const junk = await fetchAccount(mockFetch({ '/api/account': () => new Response('<html>', { status: 200 }) }));
+  const junk = await fetchAccount(mockFetch({ '/api/broker/account': () => new Response('<html>', { status: 200 }) }));
   assertEquals('trouble' in junk && junk.trouble.kind, 'server');
 });
 
 Deno.test('refresh asks the server to sync, then reads again; a server error keeps the figures, signing out drops them', async () => {
   const asked: string[] = [];
   let status = 200;
-  const f = mockFetch({ '/api/account/refresh': () => new Response(null, { status: 204 }), '/api/account': () => (status === 200 ? Response.json(ANSWER) : new Response('', { status })) }, asked);
+  const f = mockFetch({ '/api/broker/account/refresh': () => new Response(null, { status: 204 }), '/api/broker/account': () => (status === 200 ? Response.json(ANSWER) : new Response('', { status })) }, asked);
   await refreshAccount(f);
-  assertEquals(asked, ['POST /api/account/refresh', 'GET /api/account']);
+  assertEquals(asked, ['POST /api/broker/account/refresh', 'GET /api/broker/account']);
   assertEquals(accountState().kind, 'ok');
   status = 500;
   await loadAccount(f);

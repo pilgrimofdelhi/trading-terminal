@@ -1,6 +1,6 @@
 /**
  * The owner's broker account (Dhan), read-only: funds, today's positions,
- * holdings, orders and trades, as `GET /api/account` answers them (bins/server).
+ * holdings, orders and trades, as `GET /api/broker/account` answers them (bins/server).
  * Asked every 10 s while a panel that shows it is on screen and NSE is open,
  * every 5 minutes otherwise; `refreshAccount` asks the server to sync at once.
  *
@@ -413,7 +413,7 @@ export type AccountState = { kind: 'loading' } | { kind: 'ok'; account: Account 
 export async function fetchAccount(fetcher: typeof fetch = fetch): Promise<{ account: Account } | { trouble: Trouble }> {
   let res: Response;
   try {
-    res = await fetcher('/api/account', { headers: authHeaders() });
+    res = await fetcher('/api/broker/account', { headers: authHeaders() });
   } catch {
     return { trouble: { kind: 'offline', text: 'Cannot reach the server. Check the connection; it will try again by itself.' } };
   }
@@ -461,7 +461,7 @@ export async function refreshAccount(fetcher: typeof fetch = fetch): Promise<voi
   if (syncing()) return;
   setSyncing(true);
   try {
-    await fetcher('/api/account/refresh', { method: 'POST', headers: authHeaders() }).catch(() => undefined);
+    await fetcher('/api/broker/account/refresh', { method: 'POST', headers: authHeaders() }).catch(() => undefined);
     await loadAccount(fetcher);
   } finally {
     setSyncing(false);
