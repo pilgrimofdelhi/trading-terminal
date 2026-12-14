@@ -24,6 +24,8 @@ export interface ScreenHit {
   rs: number | null;
   note: string;
   sector?: string;
+  /** Top Picks only (bins/server screens.rs `Pick`). */
+  pick?: { score: number; parts: [string, number, number][]; tags: string[]; stop: number; risk: number; why: string };
 }
 
 export interface Screen {
@@ -32,6 +34,8 @@ export interface Screen {
   name: string;
   about: string;
   hits: ScreenHit[];
+  /** A word on the market (Top Picks). */
+  market?: string;
 }
 
 interface Screens {
@@ -85,7 +89,8 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
     return [...out];
   });
   const [sector, setSector] = createSignal('');
-  const sectorsHere = createMemo(() => [...new Set((screen()?.hits ?? []).map((h) => h.sector).filter((s): s is string => !!s))].sort());
+  // Every sector any screen found a stock in today, so the list is the same whichever screen is open.
+  const sectorsHere = createMemo(() => [...new Set((got()?.screens ?? []).flatMap((s) => s.hits.map((h) => h.sector)).filter((s): s is string => !!s))].sort());
   const hits = createMemo(() => {
     const list = (screen()?.hits ?? []).filter((h) => !sector() || h.sector === sector());
     const key = sort();
@@ -119,6 +124,9 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
           value={props.panel.exchange}
           onChange={(exchange) => patchPanel(props.panel.id, { exchange })}
         />
+        <button class="tb" classList={{ on: screen()?.id === 'top-picks' }} data-tip="Top Picks: the day’s best 15, scored on RS, earnings, setup, demand and sector together (NSE)" onClick={() => patchPanel(props.panel.id, { screen: 'top-picks', exchange: 'nse' })}>
+          ★ {tl('Top Picks')}
+        </button>
         <select class="sc-pick" value={screen()?.id ?? ''} onChange={(e) => patchPanel(props.panel.id, { screen: e.currentTarget.value })} aria-label={tl('Screen')}>
           <For each={groups()}>
             {([group, list]) => (
@@ -151,6 +159,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
         </button>
       </div>
       <Show when={screen()}>{(s) => <p class="sc-about">{s().about}</p>}</Show>
+      <Show when={screen()?.market}>{(m) => <p class="sc-market" classList={{ warn: /under its 50 and 200|careful|choosy/.test(m()) }}>{m()}</p>}</Show>
       <div class="sc-list">
         <Show when={!failed()} fallback={<div class="empty warn">{tl('Screens not loaded:')} {failed()}</div>}>
           <Show when={got()} fallback={<div class="empty">{tl('Reading the screens')}</div>}>
@@ -179,6 +188,29 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
                   </span>
                   <span class="num r" classList={{ bull: (h.rs ?? 0) >= 80 }}>{h.rs ?? '–'}</span>
                   <span class="sc-note">{h.note}</span>
+                  <Show when={h.pick}>
+                    {(p) => (
+                      <div class="sc-pk">
+                        <div class="sc-score" data-tip={`Score ${p().score} of 100`}>
+                          <i style={{ width: `${p().score}%` }} />
+                          <b>{p().score.toFixed(0)}</b>
+                        </div>
+                        <For each={p().tags}>{(t) => <span class={`sc-tag sc-tag-${t.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{tl(t)}</span>}</For>
+                        <For each={p().parts}>
+                          {([name, got, of]) => (
+                            <span class="sc-part" data-tip={`${name}: ${got} of ${of}`}>
+                              {tl(name)} <b classList={{ bull: got >= of * 0.7, bear: got <= of * 0.2 }}>{got.toFixed(0)}</b>
+                              <span class="dim">/{of}</span>
+                            </span>
+                          )}
+                        </For>
+                        <span class="sc-stop" data-tip="A stop under the last 5 days’ lows, or 1.5× ATR under the close, whichever is nearer; the risk is how far that is">
+                          {tl('Stop')} <b>{p().stop.toFixed(2)}</b> <span class="bear">−{p().risk.toFixed(1)}%</span>
+                        </span>
+                        <span class="sc-why dim">{p().why}</span>
+                      </div>
+                    )}
+                  </Show>
                 </div>
               )}
             </For>

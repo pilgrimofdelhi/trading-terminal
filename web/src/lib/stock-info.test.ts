@@ -1,5 +1,5 @@
 import { assert, assertEquals } from 'jsr:@std/assert';
-import { circuit, deliveryBars, deliveryDrawing, facts } from './stock-info.ts';
+import { circuit, deliveryBars, deliveryDrawing, facts, resultsFact } from './stock-info.ts';
 import type { Health } from './holdings.ts';
 
 const DAY = 86_400_000;
@@ -35,4 +35,10 @@ Deno.test('facts read a stock’s health', () => {
   assertEquals(got.RVol, '2.0×');
   assertEquals(got.Trend, 'Stage 2 ✓');
   assertEquals(got['M.Cap'], '₹1.23 L Cr · Large');
+});
+
+Deno.test('the results line reads the last reaction and the average size', () => {
+  const f = resultsFact([{ kind: 'results', at: Date.UTC(2026, 7, 10), reaction: -4 }, { kind: 'order', at: 0 }, { kind: 'results', at: Date.UTC(2026, 10, 12), reaction: 6 }]);
+  assertEquals(f?.value, '+6.0% (Nov 26) · avg ±5.0%');
+  assertEquals(resultsFact([{ kind: 'order', at: 0 }]), null);
 });

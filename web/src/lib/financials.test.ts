@@ -40,6 +40,8 @@ Deno.test('lines are given kinds, units and the growth left out', async () => {
   const rows = shownRows('quarters', c.tables.quarters!);
   const profitGrowth = rows.find((r) => r.label === 'YoY Profit growth')!;
   assertEquals(profitGrowth.values, [null, null, null, null, 50]);
+  assertEquals(rows.find((r) => r.label === 'QoQ Sales growth')!.values, [null, 10, 9.1, 8.3, -3.8]);
+  assertEquals(rows.find((r) => r.label === 'QoQ Profit growth')!.values, [null, 10, 9.1, 8.3, 15.4]);
   assert(rows.find((r) => r.label === 'YoY Sales growth')!.derived);
   assertEquals(shownValue(50, profitGrowth), '+50%');
   assertEquals(shownValue(-12.5, profitGrowth), '-12.5%');

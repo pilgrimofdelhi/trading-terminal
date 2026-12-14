@@ -1380,10 +1380,17 @@ pub async fn chart_events(State(state): State<AppState>, Query(ask): Query<Event
     }
     // Announcements as well where they can be read; the actions stand without them. A dividend is
     // marked on its ex-date above, so its announcement is left to the Announcements panel.
+    // One mark a kind a day: the same filing comes from NSE's feed, its daily file and BSE, and
+    // a company often files an order twice (its PDF and its XBRL); the mark lists each once.
     if let Ok((list, _)) = state.indices.company_filings(&ask.market).await {
-        for f in list.iter().filter(|f| matches!(f.category, "order" | "results" | "board") || (f.category == "dividend" && listed.is_empty())) {
-            let day = (f.at + crate::filings::IST).div_euclid(DAY);
-            events.push(serde_json::json!({ "at": day * DAY, "kind": f.category, "title": f.subject, "text": f.text, "link": f.link, "exchange": f.exchange }));
+        events.extend(day_marks(list.iter().filter(|f| matches!(f.category, "order" | "results" | "board") || (f.category == "dividend" && listed.is_empty()))));
+    }
+    // Each results day's price reaction: the close before it to the close the day after.
+    let closes = state.indices.stocks.iter().find(|b| b.stock_of(symbol).is_some()).map(|b| b.daily_closes(symbol)).unwrap_or_default();
+    for e in events.iter_mut().filter(|e| e["kind"] == "results") {
+        let day = e["at"].as_i64().unwrap_or(0).div_euclid(DAY);
+        if let Some(r) = reaction(&closes, day) {
+            e["reaction"] = serde_json::json!((r * 10.0).round() / 10.0);
         }
     }
     events.sort_by_key(|e| e["at"].as_i64().unwrap_or(0));
@@ -1391,8 +1398,72 @@ pub async fn chart_events(State(state): State<AppState>, Query(ask): Query<Event
     Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=600")], Bytes::from(body)).into_response())
 }
 
+/// The move around a day, in percent: the last close before it to the close of the
+/// first trading day after it (results come out in the evening as often as not).
+fn reaction(closes: &[(i64, f64)], day: i64) -> Option<f64> {
+    let i = closes.partition_point(|c| c.0 < day);
+    let before = closes.get(i.checked_sub(1)?)?.1;
+    let after = closes.iter().skip(i).find(|c| c.0 > day)?.1;
+    (before > 0.0).then(|| (after / before - 1.0) * 100.0)
+}
+
+/// Filings as chart marks, one a kind a day (Mumbai's): the first's subject, then
+/// each distinct filing of the day once, under the first's link.
+fn day_marks<'a>(list: impl Iterator<Item = &'a crate::filings::Filing>) -> Vec<Value> {
+    let mut order: Vec<(i64, &'static str)> = Vec::new();
+    let mut by: HashMap<(i64, &'static str), (Vec<&'a crate::filings::Filing>, std::collections::HashSet<String>)> = HashMap::new();
+    for f in list {
+        let key = ((f.at + crate::filings::IST).div_euclid(DAY), f.category);
+        let entry = by.entry(key).or_insert_with(|| {
+            order.push(key);
+            (Vec::new(), std::collections::HashSet::new())
+        });
+        // The same filing again, whichever source: its words without case, spaces or `-XBRL`.
+        let words: String = format!("{} {}", f.subject.replace("-XBRL", ""), f.text).to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        if entry.1.insert(words) {
+            entry.0.push(f);
+        }
+    }
+    order
+        .into_iter()
+        .map(|key| {
+            let (fs, _) = &by[&key];
+            let first = fs[0];
+            let text = if fs.len() == 1 { first.text.clone() } else { fs.iter().map(|f| if f.text.is_empty() { format!("• {}", f.subject) } else { format!("• {}: {}", f.subject, f.text) }).collect::<Vec<_>>().join("\n") };
+            let title = if fs.len() == 1 { first.subject.clone() } else { format!("{} (+{} more)", first.subject, fs.len() - 1) };
+            let link = fs.iter().find_map(|f| f.link.clone());
+            serde_json::json!({ "at": key.0 * DAY, "kind": key.1, "title": title, "text": text, "link": link, "exchange": first.exchange })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod event_tests {
+    #[test]
+    fn results_reaction_spans_the_day() {
+        let closes = [(10, 100.0), (11, 102.0), (12, 110.0), (14, 108.0)];
+        assert_eq!(super::reaction(&closes, 11).map(|r| r.round()), Some(10.0), "100 before, 110 the day after");
+        assert_eq!(super::reaction(&closes, 13).map(|r| (r * 10.0).round()), Some(-18.0), "a holiday: 110 before, 108 after");
+        assert_eq!(super::reaction(&closes, 14), None, "no day after yet");
+    }
+
+    #[test]
+    fn a_day_s_filings_are_one_mark() {
+        let f = |at: i64, cat: &'static str, subject: &str, text: &str, ex: &'static str| crate::filings::Filing { symbol: "X".into(), exchange: ex, market: None, company: "X".into(), at, subject: subject.into(), text: text.into(), link: None, category: cat };
+        let day = 20_000 * super::DAY;
+        let list = [
+            f(day + 3_600_000, "order", "Bagging/Receiving of orders/contracts", "Order from NTPC", "NSE"),
+            f(day + 3_700_000, "order", "Bagging/Receiving of orders/contracts-XBRL", "Order from NTPC", "NSE"),
+            f(day + 4_000_000, "order", "Bagging/Receiving of Orders/Contracts", "order from ntpc", "BSE"),
+            f(day + 5_000_000, "order", "Bagging/Receiving of orders/contracts", "Second order from Railways", "NSE"),
+            f(day + 5_000_000, "board", "Board Meeting Intimation", "Results on Friday", "NSE"),
+        ];
+        let marks = super::day_marks(list.iter());
+        assert_eq!(marks.len(), 2, "one order mark, one board mark");
+        assert_eq!(marks[0]["title"], "Bagging/Receiving of orders/contracts (+1 more)");
+        assert!(marks[0]["text"].as_str().unwrap().contains("Railways"));
+    }
+
     #[test]
     fn actions_read_as_words() {
         assert_eq!(super::action_words(0.5).0, "1:1 bonus or 1-for-2 split");

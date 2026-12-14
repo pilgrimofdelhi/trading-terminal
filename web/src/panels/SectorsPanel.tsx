@@ -14,6 +14,7 @@ import { groupIndexOf, symbolOf } from '../lib/markets';
 import type { SectorsPanelState } from '../workspace/model';
 import { marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { tl } from '../lib/i18n';
+import { RotationChart } from '../components/RotationChart';
 
 interface Group {
   kind: 'sector' | 'industry' | 'theme';
@@ -104,7 +105,12 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
           value={props.panel.view}
           onChange={(view) => patchPanel(props.panel.id, { view, chosen: '' })}
         />
-        <Segmented items={METRICS.map((m) => ({ id: m.id, label: m.label, tip: m.tip }))} value={props.panel.metric} onChange={(metric) => patchPanel(props.panel.id, { metric })} />
+        <Show when={!props.panel.rotation}>
+          <Segmented items={METRICS.map((m) => ({ id: m.id, label: m.label, tip: m.tip }))} value={props.panel.metric} onChange={(metric) => patchPanel(props.panel.id, { metric })} />
+        </Show>
+        <button class="tb" classList={{ on: !!props.panel.rotation }} data-tip="Sector rotation: which groups are leading, weakening, lagging or improving against NIFTY, with their last 6 weeks’ path" onClick={() => patchPanel(props.panel.id, { rotation: !props.panel.rotation || undefined })}>
+          {tl('Rotation')}
+        </button>
         <span class="spacer" />
         <button
           class="iconbtn"
@@ -118,7 +124,12 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
           <Icon name="reset" size={13} />
         </button>
       </div>
-      <div class="sc-list">
+      <Show when={props.panel.rotation}>
+        <Show when={props.panel.view !== 'industry'} fallback={<div class="empty">{tl('Rotation is drawn for Sectors and Themes: 190 industries would be unreadable.')}</div>}>
+          <RotationChart kind={props.panel.view as 'sector' | 'theme'} names={(got()?.[0] ?? []).filter((g) => g.kind === props.panel.view).map((g) => g.name)} onOpen={open} />
+        </Show>
+      </Show>
+      <div class="sc-list" style={{ display: props.panel.rotation ? 'none' : undefined }}>
         <Show when={!failed()} fallback={<div class="empty warn">{tl('Sectors not loaded:')} {failed()}</div>}>
           <Show when={got()} fallback={<div class="empty">{tl('Reading the sectors')}</div>}>
             <div class="sx-grid">

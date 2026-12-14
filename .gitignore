@@ -16,3 +16,4 @@ web/src/wasm/lighter
 # A local-mode database backup (README, Local mode).
 tradoor-backup*.sql
 web/public/logos
+backups/

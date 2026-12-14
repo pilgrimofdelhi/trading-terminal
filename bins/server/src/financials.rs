@@ -366,3 +366,92 @@ mod tests {
 
 
 
+
+/// A company's figures the screens read, worked out of its kept page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Fundamentals {
+    /// The latest quarter: `Sep 2026`.
+    pub quarter: String,
+    /// Growth against the same quarter a year before, in percent: the latest, and the two quarters before it.
+    pub sales_yoy: Option<f64>,
+    pub profit_yoy: Option<f64>,
+    pub profit_yoy_prev: Option<f64>,
+    pub profit_yoy_prev2: Option<f64>,
+    /// The latest quarter's net profit, and the same quarter's a year before (crores).
+    pub profit: Option<f64>,
+    pub profit_year_ago: Option<f64>,
+    pub roe: Option<f64>,
+    pub roce: Option<f64>,
+    pub pe: Option<f64>,
+    pub debt_equity: Option<f64>,
+}
+
+impl Fundamentals {
+    /// Out of a company's page; none where it has no quarters.
+    pub fn of(c: &Company) -> Option<Self> {
+        let q = c.tables.get("quarters")?;
+        let line = |t: &Table, names: &[&str]| t.rows.iter().find(|r| names.iter().any(|n| r.label.eq_ignore_ascii_case(n))).map(|r| r.values.clone());
+        let sales = line(q, &["Sales", "Revenue"]);
+        let profit = line(q, &["Net Profit"]);
+        let at = |xs: &Option<Vec<Option<f64>>>, back: usize| xs.as_ref().and_then(|v| v.len().checked_sub(1 + back).and_then(|i| v[i]));
+        let yoy = |xs: &Option<Vec<Option<f64>>>, back: usize| match (at(xs, back), at(xs, back + 4)) {
+            (Some(now), Some(then)) if then > 0.0 => Some((now / then - 1.0) * 100.0),
+            _ => None,
+        };
+        let ratio = |name: &str| c.ratios.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).and_then(|(_, v)| v.chars().filter(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == '-').collect::<String>().parse::<f64>().ok());
+        let debt_equity = c.tables.get("balance-sheet").and_then(|bs| {
+            let last = |names: &[&str]| line(bs, names).and_then(|v| v.last().copied().flatten());
+            let equity = last(&["Equity Capital"]).unwrap_or(0.0) + last(&["Reserves"]).unwrap_or(0.0);
+            (equity > 0.0).then(|| last(&["Borrowings"]).unwrap_or(0.0) / equity)
+        });
+        Some(Self {
+            quarter: q.columns.last().cloned().unwrap_or_default(),
+            sales_yoy: yoy(&sales, 0),
+            profit_yoy: yoy(&profit, 0),
+            profit_yoy_prev: yoy(&profit, 1),
+            profit_yoy_prev2: yoy(&profit, 2),
+            profit: at(&profit, 0),
+            profit_year_ago: at(&profit, 4),
+            roe: ratio("ROE"),
+            roce: ratio("ROCE"),
+            pe: ratio("Stock P/E"),
+            debt_equity,
+        })
+    }
+}
+
+/// Every kept company's fundamentals, by NSE ticker, read from `{data}/financials/`.
+pub fn kept_fundamentals(data_dir: &std::path::Path) -> std::collections::HashMap<String, Fundamentals> {
+    let mut out = std::collections::HashMap::new();
+    for f in std::fs::read_dir(data_dir.join("financials")).into_iter().flatten().filter_map(Result::ok) {
+        if f.path().extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let Some(c) = std::fs::read(f.path()).ok().and_then(|b| serde_json::from_slice::<Company>(&b).ok()) else { continue };
+        if let Some(fun) = Fundamentals::of(&c) {
+            out.insert(c.ticker.clone(), fun);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod fundamentals_tests {
+    use super::*;
+
+    #[test]
+    fn fundamentals_are_worked_out() {
+        let mut c = Company { ratios: vec![("ROE".into(), "15.4 %".into()), ("ROCE".into(), "19.6 %".into()), ("Stock P/E".into(), "112".into())], ..Company::default() };
+        let row = |label: &str, v: &[f64]| Row { label: label.into(), values: v.iter().map(|x| Some(*x)).collect() };
+        c.tables.insert("quarters".into(), Table { columns: (1..=7).map(|i| format!("Q{i}")).collect(), rows: vec![row("Sales", &[100., 100., 100., 100., 110., 120., 150.]), row("Net Profit", &[10., 10., 10., 10., 11., 13., 20.])] });
+        c.tables.insert("balance-sheet".into(), Table { columns: vec!["Mar".into()], rows: vec![row("Equity Capital", &[10.]), row("Reserves", &[90.]), row("Borrowings", &[25.])] });
+        let f = Fundamentals::of(&c).unwrap();
+        assert_eq!(f.quarter, "Q7");
+        assert_eq!(f.sales_yoy.map(|v| v.round()), Some(50.0));
+        assert_eq!(f.profit_yoy.map(|v| v.round()), Some(100.0));
+        assert_eq!(f.profit_yoy_prev.map(|v| v.round()), Some(30.0));
+        assert_eq!(f.profit_yoy_prev2.map(|v| v.round()), Some(10.0));
+        assert_eq!((f.roe, f.roce, f.pe), (Some(15.4), Some(19.6), Some(112.0)));
+        assert_eq!(f.debt_equity, Some(0.25));
+    }
+}

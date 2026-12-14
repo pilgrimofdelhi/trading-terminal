@@ -305,6 +305,8 @@ export interface SectorsPanelState extends PanelBase {
   metric: 'change' | 'ret1m' | 'vs_nifty3m' | 'above50';
   /** The tile whose stocks are listed; none when empty. */
   chosen: string;
+  /** The rotation chart in place of the tiles (sectors and themes). */
+  rotation?: boolean;
 }
 
 export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState;
@@ -467,7 +469,7 @@ export function newPanel(type: PanelType, from?: Partial<Pick<PanelBase, 'link' 
     case 'positions':
       return { ...base, type };
     case 'screener':
-      return { ...base, type, exchange: 'nse', screen: 'vol25-above-50' };
+      return { ...base, type, exchange: 'nse', screen: 'top-picks' };
     case 'breadth':
       return { ...base, type, exchange: 'nse' };
     case 'holdings':
@@ -600,6 +602,7 @@ function readPanel(id: string, raw: unknown): Panel | null {
     if (raw.view === 'industry' || raw.view === 'theme') p.view = raw.view;
     if (raw.metric === 'ret1m' || raw.metric === 'vs_nifty3m' || raw.metric === 'above50') p.metric = raw.metric;
     if (typeof raw.chosen === 'string' && raw.chosen.length <= 120) p.chosen = raw.chosen;
+    p.rotation = raw.rotation === true || undefined;
   }
   if (p.type === 'financials' && ['profit-loss', 'balance-sheet', 'cash-flow', 'ratios', 'shareholding'].includes(raw.view as string)) p.view = raw.view as typeof p.view;
   if (p.type === 'filings') {

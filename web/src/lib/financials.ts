@@ -137,8 +137,13 @@ export function shownRows(section: string, t: FinTable): ShownRow[] {
     out.push({ label: r.label, values: r.values, ...kindOf(r.label) });
     if (!back) continue;
     // Yearly figures end with TTM: its growth is against the last full year, so left as Screener has it.
-    if (/^(sales|revenue)$/i.test(r.label) && !has(/sales growth|revenue growth/i)) out.push({ label: back === 4 ? 'YoY Sales growth' : 'Sales growth', kind: 'growth', unit: '%', values: growthRow(r.values, back), derived: true });
-    if (/^net profit$/i.test(r.label) && !has(/profit growth/i)) out.push({ label: back === 4 ? 'YoY Profit growth' : 'Profit growth', kind: 'growth', unit: '%', values: growthRow(r.values, back), derived: true });
+    const sales = /^(sales|revenue)$/i.test(r.label);
+    const profit = /^net profit$/i.test(r.label);
+    if (sales && !has(/^(yoy )?(sales|revenue) growth/i)) out.push({ label: back === 4 ? 'YoY Sales growth' : 'Sales growth', kind: 'growth', unit: '%', values: growthRow(r.values, back), derived: true });
+    if (profit && !has(/^(yoy )?profit growth/i)) out.push({ label: back === 4 ? 'YoY Profit growth' : 'Profit growth', kind: 'growth', unit: '%', values: growthRow(r.values, back), derived: true });
+    // Quarterly: also against the quarter just before.
+    if (back === 4 && sales) out.push({ label: 'QoQ Sales growth', kind: 'growth', unit: '%', values: growthRow(r.values, 1), derived: true });
+    if (back === 4 && profit) out.push({ label: 'QoQ Profit growth', kind: 'growth', unit: '%', values: growthRow(r.values, 1), derived: true });
   }
   return out;
 }

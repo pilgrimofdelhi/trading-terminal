@@ -268,7 +268,7 @@ impl GroupIndices {
 }
 
 /// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 12;
+const BUILT_WITH: u32 = 13;
 
 /// What other parts of the server read of a listed stock.
 pub struct StockRef {
@@ -869,7 +869,9 @@ impl Bhavcopy {
         let bands = self.bands();
         let shares = self.shares();
         let held: Vec<(usize, Vec<screens::Bar>)> = listed.keys().filter_map(|&k| tracker.bars_on(k, newest).map(|b| (k, b.to_vec()))).collect();
-        let stocks: Vec<screens::Listed<'_>> = held
+        // Each company's figures where screener.in's page has been read (financials.rs): NSE's only.
+        let mut fundamentals = if self.exch == Exch::Nse { self.raw.parent().and_then(|b| b.parent()).map(crate::financials::kept_fundamentals).unwrap_or_default() } else { HashMap::new() };
+        let mut stocks: Vec<screens::Listed<'_>> = held
             .iter()
             .map(|(k, bars)| screens::Listed {
                 market: format!("{}:{}", Venue::Index.id(), listed[k].symbol),
@@ -877,11 +879,12 @@ impl Bhavcopy {
                 name: listed[k].name.clone(),
                 bars,
                 delivery: delivery.get(&listed[k].ticker).cloned().unwrap_or_default(),
+                fin: fundamentals.remove(&listed[k].ticker),
+                group: None,
             })
             .collect();
         // NIFTY 50's closes, as NSE's indices were last built (the same series folder): the RS screens' benchmark.
         let bench: Option<HashMap<i64, f64>> = MarketRef::new(Venue::Index, "NIFTY_50_NSEI").map(|m| load(&self.dir, &m).to_candles().into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect()).filter(|m: &HashMap<i64, f64>| !m.is_empty());
-        let found = screens::run(&stocks, bench.as_ref());
         // Each stock's industry, sector and themes, and every group's day (sectors.rs).
         let map = crate::sectors::Map::get();
         let classes: HashMap<String, crate::sectors::Class> = stocks.iter().map(|s| (s.market.clone(), map.class_of(&s.ticker))).collect();
@@ -903,7 +906,15 @@ impl Bhavcopy {
             let n = days.len();
             (n > 63).then(|| (days[n - 1].1 / days[n - 64].1 - 1.0) * 100.0)
         });
-        let sectors = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "nifty3m": nifty3m, "groups": crate::sectors::groups(&healths, &classes, nifty3m) }))?;
+        let groups = crate::sectors::groups(&healths, &classes, nifty3m);
+        // Each stock's industry's (else sector's) three months against NIFTY, for Top Picks.
+        let strength: HashMap<(&str, &str), f64> = groups.iter().filter_map(|g| Some(((g.kind, g.name.as_str()), g.vs_nifty3m?))).collect();
+        for st in &mut stocks {
+            let c = classes.get(&st.market);
+            st.group = c.and_then(|c| c.industry.as_deref().and_then(|i| strength.get(&("industry", i))).or_else(|| c.sector.as_deref().and_then(|s| strength.get(&("sector", s))))).copied();
+        }
+        let found = screens::run(&stocks, bench.as_ref());
+        let sectors = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "nifty3m": nifty3m, "groups": groups }))?;
         let health = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "stocks": healths }))?;
         let screens = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "screens": found }))?;
         let breadth = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "days": tracker.breadth }))?;
@@ -990,6 +1001,11 @@ impl Bhavcopy {
     }
 
 
+
+    /// A listed stock's (or index's) daily closes as kept: day (since the epoch) and close, oldest first.
+    pub fn daily_closes(&self, symbol: &str) -> Vec<(i64, f64)> {
+        MarketRef::new(Venue::Index, symbol).map(|m| load(&self.dir, &m).to_candles().into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect()).unwrap_or_default()
+    }
 
     pub fn exchange(&self) -> Exch {
         self.exch

@@ -81,6 +81,24 @@ pub struct Hit {
     /// The stock's sector, for the page to filter by.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sector: Option<String>,
+    /// Top Picks only: the score out of 100, its parts, the setup's tags and a stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<Pick>,
+}
+
+/// How a stock scored for Top Picks (see `top_picks`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Pick {
+    pub score: f64,
+    /// Each part's points and what it was out of: RS, Earnings, Setup, Demand, Sector, Screens.
+    pub parts: Vec<(String, f64, f64)>,
+    /// `Burst`, `Breakout-ready`, `Pullback`: what kind of entry the chart offers.
+    pub tags: Vec<String>,
+    /// A stop under the last few days' lows (or 1.5 ATR, the nearer), and how far that is, in percent.
+    pub stop: f64,
+    pub risk: f64,
+    /// The figures behind it: `Profit +45% · Sales +22% (Sep 2026)`, or why there are none.
+    pub why: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -90,6 +108,9 @@ pub struct Screen {
     pub name: &'static str,
     pub about: &'static str,
     pub hits: Vec<Hit>,
+    /// A word on the market, where the screen gives one (Top Picks: NIFTY's trend and breadth).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market: Option<String>,
 }
 
 /// The stock a screen is run on: its name and its bars, oldest first.
@@ -101,6 +122,10 @@ pub struct Listed<'a> {
     /// Its delivery by day, oldest first, where NSE's delivery files have it:
     /// the day, the delivered share of what traded (percent), and the shares delivered.
     pub delivery: Vec<(i64, f64, f64)>,
+    /// Its financials' figures, where screener.in's page has been read (financials.rs).
+    pub fin: Option<crate::financials::Fundamentals>,
+    /// Its industry's (else sector's) three months against NIFTY 50, in points.
+    pub group: Option<f64>,
 }
 
 /// Every stock's last bars, kept as the days go by, and the breadth counted from them.
@@ -294,6 +319,7 @@ struct Ctx<'a> {
     /// NIFTY 50's close by day, where the server has it.
     bench: Option<&'a HashMap<i64, f64>>,
     delivery: &'a [(i64, f64, f64)],
+    fin: Option<&'a crate::financials::Fundamentals>,
 }
 
 impl Ctx<'_> {
@@ -522,7 +548,199 @@ const RULES: &[(&str, &str, &str, &str, Rule)] = &[
     ("losers", "Classic", "Top losers", "The day's 50 largest falls.", |c| (c.change() < 0.0).then(|| (-c.change(), String::new()))),
     ("inside-day", "Classic", "Inside day", "The day's range inside the day before's.", |c| c.inside().then(|| (c.ti65().unwrap_or(0.0), String::new()))),
     ("nr7", "Classic", "NR7", "The narrowest range of the last 7 days.", |c| c.nr7().then(|| (c.ti65().unwrap_or(0.0), String::new()))),
+    // Growth: the company's own figures (screener.in's page, financials.rs), its price as well where it says so.
+    ("earnings-growth", "Growth", "Earnings growth", "The latest quarter's net profit up 25% or more on the same quarter a year before, and sales up 15% or more.", |c| {
+        let f = c.fin?;
+        let (p, sa) = (f.profit_yoy?, f.sales_yoy?);
+        (p >= 25.0 && sa >= 15.0).then(|| (p, format!("Profit {p:+.0}% · Sales {sa:+.0}% ({})", f.quarter)))
+    }),
+    ("earnings-acceleration", "Growth", "Earnings acceleration", "Profit growth (on the same quarter a year before) rising three quarters running, and positive: the quarters are getting better faster.", |c| {
+        let f = c.fin?;
+        let (a, b, d) = (f.profit_yoy?, f.profit_yoy_prev?, f.profit_yoy_prev2?);
+        (a > b && b > d && a > 0.0).then(|| (a - d, format!("Profit YoY {d:+.0}% → {b:+.0}% → {a:+.0}%")))
+    }),
+    ("growth-leaders", "Growth", "Growth leaders (CAN SLIM)", "Profit up 25% or more on a year before, RS rating 80 or more, above the 50-day and within 15% of the year's high: the best businesses the market is already buying.", |c| {
+        let f = c.fin?;
+        let p = f.profit_yoy?;
+        let rs = c.rs?;
+        let off = (1.0 - c.last().close / highest(&c.s[c.s.len().saturating_sub(YEAR)..])) * 100.0;
+        (p >= 25.0 && rs >= 80 && off <= 15.0 && c.last().close > sma(c.s, 50, 0)?).then(|| (f64::from(rs) + p.min(200.0) / 10.0, format!("Profit {p:+.0}% · RS {rs} · {off:.0}% off high")))
+    }),
+    ("quality", "Growth", "Quality compounders", "ROE and ROCE 18% or more, debt under half of equity, above a rising 200-day: strong businesses in an uptrend.", |c| {
+        let f = c.fin?;
+        let (roe, roce) = (f.roe?, f.roce?);
+        let a = sma(c.s, 200, 0)?;
+        (roe >= 18.0 && roce >= 18.0 && f.debt_equity.is_none_or(|d| d < 0.5) && c.last().close > a && a > sma(c.s, 200, 22)?).then(|| (roce, format!("ROE {roe:.0}% · ROCE {roce:.0}%{}", f.debt_equity.map_or(String::new(), |d| format!(" · D/E {d:.2}")))))
+    }),
+    ("turnaround", "Growth", "Turnaround", "A profit this quarter after a loss in the same quarter a year before.", |c| {
+        let f = c.fin?;
+        let (now, then) = (f.profit?, f.profit_year_ago?);
+        (now > 0.0 && then < 0.0).then(|| (now - then, format!("Net profit {then:.0} → {now:.0} Cr ({})", f.quarter)))
+    }),
 ];
+
+/// Screens that say nothing for buying: left out of the Top Picks' count.
+const BEARISH: &[&str] = &["burst4-down", "gap-down", "losers", "rsi-overbought", "rsi-oversold", "low52", "death-cross"];
+
+/// The 14-day average true range.
+fn atr(s: &[Bar]) -> Option<f64> {
+    let n = s.len();
+    (n > 15).then(|| s[n - 15..].windows(2).map(|w| (w[1].high - w[1].low).max((w[1].high - w[0].close).abs()).max((w[1].low - w[0].close).abs())).sum::<f64>() / 14.0)
+}
+
+/// The average daily range, (high / low − 1) in percent, of the `len` days ending `back` days before the last.
+fn adr(s: &[Bar], len: usize, back: usize) -> Option<f64> {
+    let end = s.len().checked_sub(back)?;
+    let start = end.checked_sub(len)?;
+    let part = &s[start..end];
+    Some(part.iter().filter(|b| b.low > 0.0).map(|b| (b.high / b.low - 1.0) * 100.0).sum::<f64>() / len as f64)
+}
+
+/// Top Picks: the liquid stocks in an uptrend with RS 70 or more, within 25% of
+/// the year's high and not shrinking (where their figures are known), scored out
+/// of 100 and the best 15 kept, each with its parts, its setup and a stop.
+///
+/// - RS (25): the rating above 70.
+/// - Earnings (25): the quarter's profit and sales growth on a year before, its
+///   acceleration, ROE and ROCE. None for a company whose page is not read yet.
+/// - Setup (20): how near the year's high, and how much the daily range has
+///   tightened (the last 10 days' against the 50 before).
+/// - Demand (15): volume on up days against down days over 20, delivery above
+///   its average, the day's volume.
+/// - Sector (10): its industry's three months against NIFTY.
+/// - Screens (5): a point for each other buying screen it is in.
+fn top_picks(usable: &[&Listed<'_>], rs: &HashMap<usize, u8>, bench: Option<&HashMap<i64, f64>>, screens: &[Screen]) -> Screen {
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    for sc in screens.iter().filter(|sc| !BEARISH.contains(&sc.id) && !matches!(sc.id, "gainers" | "inside-day" | "nr7")) {
+        for h in &sc.hits {
+            *seen.entry(h.market.as_str()).or_default() += 1;
+        }
+    }
+    let clamp = |v: f64, most: f64| v.clamp(0.0, most);
+    let mut picks: Vec<(f64, Hit)> = usable
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let c = Ctx { s: s.bars, rs: rs.get(&i).copied(), bench, delivery: &s.delivery, fin: s.fin.as_ref() };
+            let b = c.s;
+            let last = c.last();
+            let rating = c.rs?;
+            let (a20, a50) = (sma(b, 20, 0)?, sma(b, 50, 0)?);
+            let a200 = sma(b, 200, 0);
+            let high = highest(&b[b.len().saturating_sub(YEAR)..]);
+            let off = (1.0 - last.close / high) * 100.0;
+            // The gates: a leader in an uptrend, near its highs, its business not shrinking.
+            if rating < 70 || last.close < a50 || a200.is_some_and(|a| a50 < a) || off > 25.0 {
+                return None;
+            }
+            if let Some(f) = &c.fin {
+                if f.profit_yoy.is_some_and(|p| p < 0.0) || f.sales_yoy.is_some_and(|v| v < 0.0) {
+                    return None;
+                }
+            }
+            let p_rs = clamp((f64::from(rating) - 70.0) / 29.0 * 25.0, 25.0);
+            let (p_earn, why) = match &c.fin {
+                Some(f) => {
+                    let mut e = clamp(f.profit_yoy.unwrap_or(0.0) / 100.0 * 10.0, 10.0) + clamp(f.sales_yoy.unwrap_or(0.0) / 50.0 * 6.0, 6.0);
+                    if f.profit_yoy.zip(f.profit_yoy_prev).is_some_and(|(a, b)| a > b) {
+                        e += 4.0;
+                    }
+                    if f.roe.is_some_and(|r| r >= 15.0) {
+                        e += 2.5;
+                    }
+                    if f.roce.is_some_and(|r| r >= 15.0) {
+                        e += 2.5;
+                    }
+                    let g = |v: Option<f64>| v.map_or("–".to_string(), |v| format!("{v:+.0}%"));
+                    (e, format!("Profit {} · Sales {} ({}){}", g(f.profit_yoy), g(f.sales_yoy), f.quarter, f.roce.map_or(String::new(), |r| format!(" · ROCE {r:.0}%"))))
+                }
+                None => (0.0, "Financials not read yet: scored on price alone".to_string()),
+            };
+            let tight = adr(b, 10, 0).zip(adr(b, 50, 10)).filter(|(_, then)| *then > 0.0).map(|(now, then)| now / then);
+            let p_setup = clamp((25.0 - off) / 25.0 * 10.0, 10.0) + tight.map_or(0.0, |t| clamp((1.0 - t) * 20.0, 10.0));
+            let from = b.len().saturating_sub(21);
+            let (mut up, mut down) = (0.0, 0.0);
+            for w in b[from..].windows(2) {
+                if w[1].close >= w[0].close { up += w[1].volume } else { down += w[1].volume }
+            }
+            let ud = if down > 0.0 { up / down } else { 2.0 };
+            let mut p_demand = clamp((ud - 1.0) * 8.0, 8.0);
+            if let (Some((pct, _)), Some(avg)) = (c.delivered(), {
+                let part = &c.delivery[c.delivery.len().saturating_sub(21)..c.delivery.len().saturating_sub(1)];
+                (!part.is_empty()).then(|| part.iter().map(|d| d.1).sum::<f64>() / part.len() as f64)
+            }) {
+                if pct >= avg * 1.2 {
+                    p_demand += 4.0;
+                }
+            }
+            if c.vol_ratio(50).is_some_and(|r| r >= 1.5) && c.change() > 0.0 {
+                p_demand += 3.0;
+            }
+            let p_sector = s.group.map_or(5.0, |g| clamp(5.0 + g / 2.0, 10.0));
+            let n_seen = seen.get(s.market.as_str()).copied().unwrap_or(0) as f64;
+            let p_screens = clamp(n_seen, 5.0);
+            let score = p_rs + p_earn + p_setup + p_demand + p_sector + p_screens;
+            // The setup: a burst under way or coiled for one, a breakout near, or a pullback to buy.
+            let mut tags = Vec::new();
+            let high20 = highest(&b[b.len().saturating_sub(20)..]);
+            if (c.change() >= 4.0 && last.volume > c.prev().volume) || ((c.nr7() || c.inside()) && last.close > a20 && last.close >= high20 * 0.95) {
+                tags.push("Burst".to_string());
+            }
+            if off <= 5.0 && tight.is_some_and(|t| t < 0.8) {
+                tags.push("Breakout-ready".to_string());
+            }
+            if (last.close / a20 - 1.0).abs() <= 0.03 && last.close < high20 * 0.95 {
+                tags.push("Pullback".to_string());
+            }
+            let low5 = b[b.len().saturating_sub(5)..].iter().map(|x| x.low).fold(f64::MAX, f64::min);
+            let stop = atr(b).map_or(low5, |a| low5.max(last.close - 1.5 * a)).min(last.close * 0.99);
+            let risk = (1.0 - stop / last.close) * 100.0;
+            let parts = vec![("RS".to_string(), p_rs, 25.0), ("Earnings".to_string(), p_earn, 25.0), ("Setup".to_string(), p_setup, 20.0), ("Demand".to_string(), p_demand, 15.0), ("Sector".to_string(), p_sector, 10.0), ("Screens".to_string(), p_screens, 5.0)];
+            let round = |v: f64| (v * 10.0).round() / 10.0;
+            Some((
+                score,
+                Hit {
+                    market: s.market.clone(),
+                    ticker: s.ticker.clone(),
+                    name: s.name.clone(),
+                    close: last.close,
+                    change: c.change(),
+                    volume: last.volume,
+                    vol_ratio: c.vol_ratio(50).unwrap_or(0.0),
+                    rs: c.rs,
+                    note: format!("Score {:.0}{}", score, if tags.is_empty() { String::new() } else { format!(" · {}", tags.join(", ")) }),
+                    sector: crate::sectors::Map::get().class_of(&s.ticker).sector,
+                    pick: Some(Pick { score: round(score), parts: parts.into_iter().map(|(n, v, m)| (n, round(v), m)).collect(), tags, stop: (stop * 100.0).round() / 100.0, risk: round(risk), why }),
+                },
+            ))
+        })
+        .collect();
+    picks.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // The market, from NIFTY 50: above its 50 and 200-day averages, or not.
+    let market = bench.and_then(|bench| {
+        let mut days: Vec<(&i64, &f64)> = bench.iter().collect();
+        days.sort_by_key(|d| *d.0);
+        let closes: Vec<f64> = days.iter().map(|d| *d.1).collect();
+        let n = closes.len();
+        let avg = |len: usize| (n >= len).then(|| closes[n - len..].iter().sum::<f64>() / len as f64);
+        let (a50, a200) = (avg(50)?, avg(200)?);
+        let last = closes[n - 1];
+        Some(match (last > a50, last > a200) {
+            (true, true) => format!("NIFTY above its 50 and 200-day averages: a market for buying breakouts."),
+            (false, true) => format!("NIFTY under its 50-day, above its 200-day: be choosy, smaller size."),
+            (true, false) => format!("NIFTY above its 50-day but under its 200-day: a bounce in a downtrend, careful."),
+            (false, false) => format!("NIFTY under its 50 and 200-day averages: most breakouts fail now; little or no buying."),
+        })
+    });
+    Screen {
+        id: "top-picks",
+        group: "Best",
+        name: "Top Picks",
+        about: "The best 15 of the day: liquid NSE stocks in an uptrend (above the 50-day, the 50 above the 200), RS 70 or more, within 25% of the year's high and not shrinking, scored out of 100 on RS (25), earnings growth and quality (25), setup — near the high and tightening (20), demand — up-day volume and delivery (15), sector strength (10) and the other buying screens it is in (5). Tags: Burst (a 4% day or coiled near the 20-day high, for 3–6 day trades), Breakout-ready (within 5% of the high and tight), Pullback (back at the 20-day in an uptrend). A shortlist to check, not advice.",
+        hits: picks.into_iter().take(15).map(|(_, h)| h).collect(),
+        market,
+    }
+}
 
 /// The RS rating of a score among the liquid stocks' scores, sorted: 1 to 99.
 fn rate(sorted: &[f64], score: f64) -> u8 {
@@ -595,7 +813,7 @@ pub fn health(stocks: &[Listed<'_>]) -> Vec<Health> {
             let atr = (n > 15).then(|| {
                 b[n - 15..].windows(2).map(|w| (w[1].high - w[1].low).max((w[1].high - w[0].close).abs()).max((w[1].low - w[0].close).abs())).sum::<f64>() / 14.0
             });
-            let ctx = Ctx { s: b, rs: None, bench: None, delivery: &s.delivery };
+            let ctx = Ctx { s: b, rs: None, bench: None, delivery: &s.delivery, fin: None };
             Health {
                 market: s.market.clone(),
                 close: c,
@@ -635,14 +853,14 @@ pub fn run(stocks: &[Listed<'_>], bench: Option<&HashMap<i64, f64>>) -> Vec<Scre
     // RS: each stock's score's place among all scored, 1 to 99.
     let scores = rs_scores(stocks);
     let rs: HashMap<usize, u8> = usable.iter().enumerate().filter_map(|(i, s)| rs_score(s.bars).map(|v| (i, rate(&scores, v)))).collect();
-    RULES
+    let screens = RULES
         .iter()
         .map(|&(id, group, name, about, rule)| {
             let mut hits: Vec<(f64, Hit)> = usable
                 .iter()
                 .enumerate()
                 .filter_map(|(i, s)| {
-                    let c = Ctx { s: s.bars, rs: rs.get(&i).copied(), bench, delivery: &s.delivery };
+                    let c = Ctx { s: s.bars, rs: rs.get(&i).copied(), bench, delivery: &s.delivery, fin: s.fin.as_ref() };
                     let (key, note) = rule(&c)?;
                     let last = c.last();
                     Some((
@@ -658,15 +876,20 @@ pub fn run(stocks: &[Listed<'_>], bench: Option<&HashMap<i64, f64>>) -> Vec<Scre
                             rs: c.rs,
                             note,
                             sector: crate::sectors::Map::get().class_of(&s.ticker).sector,
+                            pick: None,
                         },
                     ))
                 })
                 .collect();
             hits.sort_by(|a, b| b.0.total_cmp(&a.0));
             let most = if matches!(id, "gainers" | "losers") { 50 } else { MOST };
-            Screen { id, group, name, about, hits: hits.into_iter().take(most).map(|(_, h)| h).collect() }
+            Screen { id, group, name, about, hits: hits.into_iter().take(most).map(|(_, h)| h).collect(), market: None }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let picks = top_picks(&usable, &rs, bench, &screens);
+    let mut all = vec![picks];
+    all.extend(screens);
+    all
 }
 
 #[cfg(test)]
@@ -679,11 +902,69 @@ mod tests {
     }
 
     fn listed(bars: &[Bar]) -> Listed<'_> {
-        Listed { market: "index:TEST_NS".into(), ticker: "TEST".into(), name: None, bars, delivery: Vec::new() }
+        Listed { market: "index:TEST_NS".into(), ticker: "TEST".into(), name: None, bars, delivery: Vec::new(), fin: None, group: None }
     }
 
     fn hit(screens: &[Screen], id: &str) -> bool {
         screens.iter().find(|s| s.id == id).is_some_and(|s| !s.hits.is_empty())
+    }
+
+    #[test]
+    fn many_random_stocks_with_and_without_figures_never_panic() {
+        // A cheap random walk, the same every run.
+        let mut seed = 42u64;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as f64) / f64::from(u32::MAX)
+        };
+        let all: Vec<Vec<Bar>> = (0..300)
+            .map(|k| {
+                let drift = (k as f64 - 150.0) / 100_000.0;
+                let mut c = 100.0 + k as f64;
+                (0..260)
+                    .map(|i| {
+                        let o = c;
+                        c *= 1.0 + drift * 20.0 + (rnd() - 0.5) * 0.012;
+                        Bar { day: i, open: o, high: o.max(c) * (1.0 + rnd() * 0.01), low: o.min(c) * (1.0 - rnd() * 0.01), close: c, volume: 100_000.0 + rnd() * 900_000.0 }
+                    })
+                    .collect()
+            })
+            .collect();
+        let fin = |k: usize| (k % 3 != 0).then(|| crate::financials::Fundamentals { quarter: "Sep 2026".into(), sales_yoy: Some(k as f64 % 40.0), profit_yoy: Some(k as f64 % 90.0 - 10.0), profit_yoy_prev: (k % 2 == 0).then_some(5.0), profit_yoy_prev2: None, profit: Some(1.0), profit_year_ago: Some(-1.0), roe: Some(18.0), roce: None, pe: Some(30.0), debt_equity: Some(0.2) });
+        let stocks: Vec<Listed<'_>> = all
+            .iter()
+            .enumerate()
+            .map(|(k, b)| Listed { market: format!("index:S{k}_NS"), ticker: format!("S{k}"), name: None, bars: b, delivery: if k % 5 == 0 { vec![(258, 40.0, 1.0), (259, 70.0, 2.0)] } else { Vec::new() }, fin: fin(k), group: (k % 4 != 0).then_some(k as f64 % 20.0 - 10.0) })
+            .collect();
+        let bench: HashMap<i64, f64> = (0..260).map(|d| (d, 100.0 + d as f64 * 0.05)).collect();
+        let screens = run(&stocks, Some(&bench));
+        let picks = screens.iter().find(|s| s.id == "top-picks").unwrap();
+        assert!(!picks.hits.is_empty() && picks.hits.len() <= 15, "{}", picks.hits.len());
+        assert!(picks.market.is_some());
+        assert!(picks.hits.windows(2).all(|w| w[0].pick.as_ref().unwrap().score >= w[1].pick.as_ref().unwrap().score));
+    }
+
+    #[test]
+    fn top_picks_score_a_growing_leader_and_skip_the_rest() {
+        let mut closes: Vec<f64> = (0..300).map(|i| 100.0 * 1.004f64.powi(i)).collect();
+        let last = *closes.last().unwrap() * 1.05;
+        closes.push(last);
+        let mut b = bars(&closes, 200_000.0);
+        let n = b.len();
+        b[n - 1].volume = 600_000.0;
+        b[n - 1].high = last;
+        let flat = bars(&vec![100.0; 301], 200_000.0);
+        let fin = crate::financials::Fundamentals { quarter: "Sep 2026".into(), sales_yoy: Some(30.0), profit_yoy: Some(60.0), profit_yoy_prev: Some(40.0), roe: Some(20.0), roce: Some(22.0), ..Default::default() };
+        let leader = Listed { fin: Some(fin), group: Some(8.0), ..listed(&b) };
+        let screens = run(&[leader, Listed { market: "index:FLAT_NS".into(), ..listed(&flat) }], None);
+        let picks = screens.iter().find(|s| s.id == "top-picks").unwrap();
+        assert_eq!(picks.hits.len(), 1, "the flat one is no pick");
+        let p = picks.hits[0].pick.as_ref().unwrap();
+        assert!(p.score > 50.0, "{p:?}");
+        assert!(p.tags.contains(&"Burst".to_string()), "{p:?}");
+        assert!(p.stop < picks.hits[0].close && p.risk > 0.0);
+        assert!(p.why.starts_with("Profit +60% · Sales +30% (Sep 2026)"));
+        assert!(hit(&screens, "earnings-growth") && hit(&screens, "earnings-acceleration") == false, "two quarters known, not three");
     }
 
     #[test]

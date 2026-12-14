@@ -34,7 +34,7 @@ import { Icon, type IconName } from '../lib/icons';
 import { readJson, readPref, writePref } from '../lib/prefs';
 import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from '../lib/chart-view';
 import { candleStyles, LEGEND, WATERMARK } from '../lib/theme';
-import { classLine, facts, healthOf } from '../lib/stock-info';
+import { classLine, facts, healthOf, resultsFact } from '../lib/stock-info';
 import { financialsOf, keyFigures } from '../lib/financials';
 /** Loaded once a watermark is turned on: most charts never need it. */
 const Watermark = lazy(() => import('../components/Watermark'));
@@ -1552,6 +1552,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     setLiveShapes({ ...liveShapes() });
   }
 
+  /** When the engine last opened a drawing on a double click: that double click is the drawing's, not the layout's. */
+  let editAskedAt = 0;
   function onEvent(e: ChartEvent): void {
     switch (e.type) {
       case 'drawingCreated': {
@@ -1574,6 +1576,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         else void changeDrawing(e.id, { points: e.points });
         break;
       case 'editRequested':
+        editAskedAt = Date.now();
         if (e.id >= 0) setEditing(e.id);
         break;
       case 'delete':
@@ -2023,6 +2026,12 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         <button class="tb" data-tip="Download a 4K picture of this chart (PNG)" aria-label={tl('Download a picture of this chart')} onClick={() => capture(true)}>
           <Icon name="download" size={13} />
         </button>
+        {/* With more than one thing on screen: this chart alone, and back (or double-click the chart). */}
+        <Show when={!props.training && !mobile() && doc.root.kind === 'split'}>
+          <button class="tb maxbtn" classList={{ on: isMaximized() }} aria-label={isMaximized() ? tl('Minimize, back to the layout') : tl('Maximize this chart')} data-tip={isMaximized() ? 'Back to the layout · alt ↵ · or double-click the chart' : 'This chart alone, filling the workspace · alt ↵ · or double-click the chart'} onClick={() => toggleMaximized(id)}>
+            <Icon name={isMaximized() ? 'minimize' : 'maximize'} size={13} />
+          </button>
+        </Show>
         <span class="spacer" />
         {/* Beside the stream's badge, where a chart that did not load is looked at; never over the bars. */}
         <Show when={stuck()}>
@@ -2274,7 +2283,19 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             }
             pointer('leave', e);
           }}
-          onDblClick={(e) => pointer('dblclick', e)}
+          onDblClick={(e) => {
+            pointer('dblclick', e);
+            // On the bare chart (not an axis, a drawing or a tool), a double click fills the
+            // workspace with it, and another brings the layout back.
+            const p = local(e);
+            const onAxis = props.panel.axisLeft ? p.x < plotLeft() : axisX() > 0 && p.x > axisX();
+            const onTime = p.y > (box?.clientHeight ?? 0) - 28;
+            if (props.training || mobile() || doc.root.kind !== 'split' || tool() !== '' || onAxis || onTime) return;
+            const asked = Date.now();
+            setTimeout(() => {
+              if (editAskedAt < asked) toggleMaximized(id);
+            }, 80);
+          }}
           onContextMenu={(e) => {
             e.preventDefault();
             if (fingerLast) return;
@@ -2422,7 +2443,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                     <Icon name="close" size={9} />
                   </button>
                 </div>
-                <For each={[...facts(h()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : [])]}>
+                <For each={[...facts(h()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : []), ...[resultsFact(eventList())].filter((f): f is NonNullable<typeof f> => f !== null)]}>
                   {(f) => (
                     <div class="si-row" data-tip={f.tip}>
                       <span>{tl(f.label)}</span>
@@ -2997,19 +3018,6 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           {status().loading ? tl('loading… · ') : ''}
           {status().bars.toLocaleString('en-US')} {tl('bars')}{status().source ? ` · ${tlx('source', status().source!)}` : ''} · {zoneLabel()}
         </span>
-        {/* With more than one thing on screen: this chart alone, and back. */}
-        <Show when={!props.training && !mobile() && doc.root.kind === 'split'}>
-          <button
-            class="tb maxbtn"
-            classList={{ on: isMaximized() }}
-            aria-label={isMaximized() ? tl('Minimize, back to the layout') : tl('Maximize this chart')}
-            data-tip={isMaximized() ? 'Back to the layout · alt ↵' : 'This chart alone, filling the workspace · alt ↵'}
-            onClick={() => toggleMaximized(id)}
-          >
-            <Icon name={isMaximized() ? 'minimize' : 'maximize'} size={11} />
-            <span>{isMaximized() ? tl('Minimize') : tl('Maximize')}</span>
-          </button>
-        </Show>
         <span class="sep" />
         <button
           class="tb"

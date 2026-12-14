@@ -180,8 +180,8 @@ pub struct EventMark {
 /// board meeting, a dividend, a bonus or split announced.
 const EVENT_KINDS: [(&str, u32); 6] = [("S", 0xb57cff), ("O", 0x26c281), ("R", 0x4c8dff), ("B", 0x8a8f98), ("D", 0xf0b429), ("B", 0xff8a65)];
 const EVENT_R: f32 = 6.5;
-/// The kinds named on a tag rather than lettered: split, dividend, bonus.
-const EVENT_WORDS: [Option<&str>; 6] = [Some("Split"), None, None, None, Some("Dividend"), Some("Bonus")];
+/// The kinds named on a tag rather than lettered: split and bonus (a dividend is a `D` disc).
+const EVENT_WORDS: [Option<&str>; 6] = [Some("Split"), None, None, None, None, Some("Bonus")];
 
 /// An active price alert, drawn as a level across the price pane.
 #[derive(Clone, Copy, Debug, PartialEq)]
