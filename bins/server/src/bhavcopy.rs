@@ -552,6 +552,11 @@ impl Bhavcopy {
         Ok(1)
     }
 
+    /// One NSE ticker's newest price band (see `bands`).
+    pub fn band_of(&self, ticker: &str) -> Option<String> {
+        self.bands().remove(ticker)
+    }
+
     /// The newest price bands kept, by NSE ticker: "2", "5", "10", "20" (percent) or "No Band".
     fn bands(&self) -> HashMap<String, String> {
         let mut files: Vec<PathBuf> = std::fs::read_dir(self.bands_dir()).into_iter().flatten().filter_map(Result::ok).map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "csv")).collect();

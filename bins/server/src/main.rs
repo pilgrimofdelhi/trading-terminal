@@ -14,6 +14,7 @@ mod announce;
 mod promos;
 mod api;
 mod catalog;
+mod circuit;
 mod discord;
 mod dns;
 mod drives;

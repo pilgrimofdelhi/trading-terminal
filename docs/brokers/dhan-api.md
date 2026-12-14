@@ -145,7 +145,7 @@ Doc: https://docs.dhanhq.co/api/v2/instruments
 
 How this differs from the documented column table:
 - **Missing:** all `SELL_*` columns.
-- **Extra:** `SM_UPPER_LIMIT`, `SM_LOWER_LIMIT` (circuit band, rupees), `SM_FREEZE_QTY` (`-1` on BSE).
+- **Extra:** `SM_UPPER_LIMIT`, `SM_LOWER_LIMIT` (circuit band, rupees), `SM_FREEZE_QTY` (`-1` on BSE). The limits are the **publishing day's session's**: RELIANCE's 1413.10 / 1156.30 in the file read 2026-12-14 (after the close) are the 11th's close 1284.70 ± 10%, rounded inward to the 0.10 tick — not the next session's. Indices carry 0 / 0. The file does not follow a band NSE revises intraday. [Verified against the daily-history fixture]
 - **Equity rows:** `UNDERLYING_SECURITY_ID` is empty, and **`UNDERLYING_SYMBOL` holds the trading symbol**.
 - **Index rows:** `ISIN` is `NA`, and `UNDERLYING_SECURITY_ID` equals the own ID.
 - `EXPIRY_FLAG` is `NA` for equities.

@@ -850,7 +850,7 @@ pub mod tests {
     }
 
     pub fn instrument(market: &str, id: &str, segment: Segment) -> Instrument {
-        Instrument { id: InstrumentId::new(id), market: market.into(), segment, ticker: market.trim_start_matches("index:").into(), isin: None, tick: 0.05, lot: 1 }
+        Instrument { id: InstrumentId::new(id), market: market.into(), segment, ticker: market.trim_start_matches("index:").into(), isin: None, tick: 0.05, lot: 1, limits: None }
     }
 
     pub fn tick(market: &str, ms: i64, ltp: f64, cum: u64) -> Tick {

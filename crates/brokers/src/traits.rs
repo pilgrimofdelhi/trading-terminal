@@ -40,6 +40,11 @@ pub trait MarketData: Broker {
     /// The instrument of a terminal market (`"index:RELIANCE_NS"`), from the
     /// list last fetched.
     fn resolve(&self, market: &str) -> Option<Instrument>;
+    /// The day (`YYYYMMDD`, IST) of the list `resolve` reads, where the
+    /// broker's list is a daily one: its instruments' `limits` are that day's.
+    fn list_day(&self) -> Option<String> {
+        None
+    }
     /// The instruments the feed should stream, all of them, replacing the last
     /// set. The adapter subscribes the difference, and everything again after
     /// a reconnect.

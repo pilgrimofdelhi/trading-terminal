@@ -66,10 +66,11 @@ pub fn capabilities() -> Capabilities {
     }
 }
 
-/// The last instrument list, by market.
+/// The last instrument list, by market, and the day it is of (`YYYYMMDD`).
 #[derive(Default)]
 struct Index {
     by_market: HashMap<String, Instrument>,
+    day: Option<String>,
 }
 
 /// The Dhan adapter.
@@ -111,7 +112,7 @@ impl Dhan {
         let dhan = Self { caps: capabilities(), config, tokens, http, rest, store, index: RwLock::default(), directory, feed, receiver: Mutex::new(Some(rx)) };
         if let Some((day, list)) = dhan.store.load() {
             tracing::info!(day, instruments = list.len(), "Dhan: instrument list read from disk");
-            dhan.install(list);
+            dhan.install(&day, list);
         }
         Ok(dhan)
     }
@@ -162,7 +163,7 @@ impl Dhan {
         Ok(info)
     }
 
-    fn install(&self, list: Vec<Instrument>) {
+    fn install(&self, day: &str, list: Vec<Instrument>) {
         let mut directory = HashMap::with_capacity(list.len());
         for i in &list {
             if let Some(key) = feed_key(&i.id) {
@@ -174,22 +175,30 @@ impl Dhan {
         }
         if let Ok(mut idx) = self.index.write() {
             idx.by_market = list.into_iter().map(|i| (i.market.clone(), i)).collect();
+            idx.day = Some(day.to_string());
         }
     }
 
-    /// Today's list: from disk when today's is saved, else downloaded, parsed
-    /// and saved; the last saved one when the download fails.
-    async fn load_instruments(&self) -> Result<Vec<Instrument>> {
+    /// Today's list and its day: from disk when today's is saved, else
+    /// downloaded, parsed and saved; the last saved one when the download fails.
+    async fn load_instruments(&self) -> Result<(String, Vec<Instrument>)> {
         let day = instruments::list_day(crate::now_ms());
         if let Some(list) = self.store.load_day(&day) {
-            return Ok(list);
+            // Saved before price limits were kept: read again from the day's raw list.
+            if !list.iter().any(|i| i.limits.is_some())
+                && let Ok(again) = self.store.parse_raw(&day)
+                && again.iter().any(|i| i.limits.is_some())
+            {
+                return Ok((day, again));
+            }
+            return Ok((day, list));
         }
         match self.download(&day).await {
-            Ok(list) => Ok(list),
+            Ok(list) => Ok((day, list)),
             Err(e) => match self.store.load() {
                 Some((saved, list)) => {
                     tracing::warn!(error = %e, saved, "Dhan: instrument list download failed; using the last saved");
-                    Ok(list)
+                    Ok((saved, list))
                 }
                 None => Err(e),
             },
@@ -249,14 +258,18 @@ impl Broker for Dhan {
 impl MarketData for Dhan {
     fn instruments(&self) -> BoxFuture<'_, Result<Vec<Instrument>>> {
         Box::pin(async move {
-            let list = self.load_instruments().await?;
-            self.install(list.clone());
+            let (day, list) = self.load_instruments().await?;
+            self.install(&day, list.clone());
             Ok(list)
         })
     }
 
     fn resolve(&self, market: &str) -> Option<Instrument> {
         self.index.read().ok()?.by_market.get(market).cloned()
+    }
+
+    fn list_day(&self) -> Option<String> {
+        self.index.read().ok()?.day.clone()
     }
 
     fn set_wanted(&self, ids: &[InstrumentId]) {

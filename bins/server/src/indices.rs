@@ -540,7 +540,7 @@ impl Indices {
     }
 
     /// The stocks, where `symbol` is one.
-    fn stock(&self, symbol: &str) -> Option<&Arc<Bhavcopy>> {
+    pub(crate) fn stock(&self, symbol: &str) -> Option<&Arc<Bhavcopy>> {
         self.stocks.iter().find(|s| s.has(symbol))
     }
 

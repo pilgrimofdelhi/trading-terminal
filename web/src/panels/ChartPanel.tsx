@@ -34,9 +34,9 @@ import { Icon, type IconName } from '../lib/icons';
 import { readJson, readPref, writePref } from '../lib/prefs';
 import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from '../lib/chart-view';
 import { candleStyles, LEGEND, WATERMARK } from '../lib/theme';
-import { classLine, facts, healthOf, resultsFact } from '../lib/stock-info';
+import { circuitOf, classLine, facts, healthOf, resultsFact, withCircuit } from '../lib/stock-info';
 import { watchRvol, withLiveRvol, type RvolReading } from '../lib/rvol';
-import { authHeaders } from '../lib/owner';
+import { authHeaders, session } from '../lib/owner';
 import { loadMtf, mtfChip, mtfOf } from '../lib/mtf';
 import { financialsOf, keyFigures } from '../lib/financials';
 import { calendarOf, nextResults, whenFrom } from '../lib/calendar';
@@ -480,6 +480,16 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     if (props.panel.infoShut || stockExchange(m) !== 'NSE') return;
     onCleanup(watchRvol(m, (r) => setLiveRvol(r), authHeaders));
   });
+  // Dhan's exact circuit limits for today, for a signed-in account (lib/stock-info
+  // `circuitOf`): in place of the bhavcopy's band row when the server has them.
+  const [circuitRes] = createResource(
+    () => (!props.panel.infoShut && stockExchange(market()) && session() ? market() : null),
+    async (m) => ({ market: m, answer: await circuitOf(m, authHeaders()) }),
+  );
+  const circuitAnswer = () => {
+    const got = circuitRes.error ? undefined : circuitRes();
+    return got && got.market === market() ? got.answer : null;
+  };
   // On the broker's MTF list (lib/mtf): a chip in the box's head, for NSE stocks.
   const [mtfList] = createResource(
     () => (!props.panel.infoShut && stockExchange(market()) === 'NSE' ? true : null),
@@ -2514,7 +2524,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                     <Icon name="close" size={9} />
                   </button>
                 </div>
-                <For each={[...withLiveRvol(facts(h()), liveRvol()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : []), ...[resultsFact(eventList())].filter((f): f is NonNullable<typeof f> => f !== null), ...nextResultsFact()]}>
+                <For each={[...withLiveRvol(withCircuit(facts(h()), circuitAnswer(), price()?.price), liveRvol()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : []), ...[resultsFact(eventList())].filter((f): f is NonNullable<typeof f> => f !== null), ...nextResultsFact()]}>
                   {(f) => (
                     <div class="si-row" data-tip={f.tip}>
                       <span>{tl(f.label)}</span>

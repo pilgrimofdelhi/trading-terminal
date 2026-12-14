@@ -243,6 +243,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/screens", get(indices::screens))
         .route("/breadth", get(indices::breadth))
         .route("/stock-health", get(indices::stock_health))
+        .route("/circuit", get(crate::circuit::limits))
         .route("/delivery", get(indices::delivery))
         .route("/financials", get(indices::financials))
         .route("/calendar", get(indices::calendar))

@@ -209,6 +209,7 @@ mod tests {
             isin: Some("INE002A01018".into()),
             tick: 0.1,
             lot: 1,
+            limits: None,
         }
     }
 

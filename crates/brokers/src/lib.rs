@@ -38,8 +38,8 @@ pub use error::{BrokerError, Result};
 pub use rvol::{RvolBaseline, RvolReading};
 pub use traits::{Account, Adapter, BoxFuture, Broker, MarketData, Orders, PriceSource};
 pub use types::{
-    Fill, FeedEvent, FeedStatus, Funds, Holding, Instrument, InstrumentId, OrderId, OrderKind, OrderModify, OrderRequest, OrderState, OrderStatus, Position, Product, Secret,
-    Segment, Side, Tick, TokenInfo,
+    Fill, FeedEvent, FeedStatus, Funds, Holding, Instrument, InstrumentId, OrderId, OrderKind, OrderModify, OrderRequest, OrderState, OrderStatus, Position, PriceLimits, Product,
+    Secret, Segment, Side, Tick, TokenInfo,
 };
 
 /// Re-exported so adapters and callers name one `Candle` and one `Interval`.

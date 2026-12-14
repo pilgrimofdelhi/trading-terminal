@@ -804,7 +804,7 @@ mod tests {
     }
 
     fn instrument(symbol: &str, id: &str) -> Instrument {
-        Instrument { id: InstrumentId::new(id), market: format!("index:{symbol}"), segment: Segment::NseEq, ticker: symbol.trim_end_matches("_NS").into(), isin: None, tick: 0.05, lot: 1 }
+        Instrument { id: InstrumentId::new(id), market: format!("index:{symbol}"), segment: Segment::NseEq, ticker: symbol.trim_end_matches("_NS").into(), isin: None, tick: 0.05, lot: 1, limits: None }
     }
 
     /// A bar at 09:15 IST of every weekday from 2025-11-01 to 2026-12-31.

@@ -58,6 +58,21 @@ pub struct Instrument {
     /// Tick size, in rupees.
     pub tick: f64,
     pub lot: u32,
+    /// The day's price band (circuit limits) where the broker's list gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<PriceLimits>,
+}
+
+/// A stock's price limits for one session, in rupees, as a broker's daily
+/// list gives them (Dhan's `SM_UPPER_LIMIT`, `SM_LOWER_LIMIT`, `SM_FREEZE_QTY`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PriceLimits {
+    pub upper: f64,
+    pub lower: f64,
+    /// The largest quantity one order may ask; `None` where none is set (BSE's `-1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze_qty: Option<u64>,
 }
 
 /// One trade print (or quote update) from a live feed.

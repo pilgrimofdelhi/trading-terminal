@@ -17,6 +17,12 @@
 //!
 //! Tick sizes are in paise for tradables and rupees for indices; `Instrument`
 //! carries rupees.
+//!
+//! The detailed file also gives each equity's price band for the day it is
+//! published on (`SM_UPPER_LIMIT`, `SM_LOWER_LIMIT`, in rupees: the previous
+//! close ± the band, rounded inward to the tick) and its freeze quantity
+//! (`SM_FREEZE_QTY`, `-1` on BSE): kept as `Instrument::limits`. NSE can
+//! revise a band during the session; the file does not follow that.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -26,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use tradoor_core::time::{DAY, MINUTE, civil_from_days};
 
 use crate::error::{BrokerError, Result};
-use crate::types::{Instrument, InstrumentId, Segment};
+use crate::types::{Instrument, InstrumentId, PriceLimits, Segment};
 
 /// NSE indices the terminal shows: Dhan's trading symbol, its security id as
 /// of 2026-12-14 (checked against the list at load), and the market's symbol.
@@ -80,6 +86,10 @@ struct Cols {
     tick: usize,
     kind: usize,
     isin: Option<usize>,
+    /// The detailed file's only.
+    upper: Option<usize>,
+    lower: Option<usize>,
+    freeze: Option<usize>,
 }
 
 impl Cols {
@@ -100,6 +110,9 @@ impl Cols {
             tick: need(&["SEM_TICK_SIZE", "TICK_SIZE"])?,
             kind: need(&["SEM_EXCH_INSTRUMENT_TYPE", "INSTRUMENT_TYPE"])?,
             isin: find(&["ISIN"]),
+            upper: find(&["SM_UPPER_LIMIT"]),
+            lower: find(&["SM_LOWER_LIMIT"]),
+            freeze: find(&["SM_FREEZE_QTY"]),
         })
     }
 }
@@ -130,6 +143,17 @@ pub fn fields(line: &str) -> Vec<std::borrow::Cow<'_, str>> {
     out
 }
 
+/// A row's price limits: both in rupees, upper above lower above nothing;
+/// the freeze quantity where it is a positive count.
+fn limits_of(upper: Option<f64>, lower: Option<f64>, freeze: Option<f64>) -> Option<PriceLimits> {
+    let (upper, lower) = (upper?, lower?);
+    if !(lower > 0.0 && upper > lower) {
+        return None;
+    }
+    let freeze_qty = freeze.filter(|q| *q >= 1.0 && *q < u64::MAX as f64).map(|q| q.round() as u64);
+    Some(PriceLimits { upper, lower, freeze_qty })
+}
+
 /// The terminal's instruments in a scrip master, in file order.
 pub fn parse(text: &str) -> Result<Vec<Instrument>> {
     let mut lines = text.lines();
@@ -153,6 +177,7 @@ pub fn parse(text: &str) -> Result<Vec<Instrument>> {
         }
         let num = |i: usize| f[i].trim().parse::<f64>().ok().filter(|v| v.is_finite());
         let isin = cols.isin.map(|i| f[i].trim()).filter(|s| s.len() == 12).map(str::to_string);
+        let opt = |c: Option<usize>| c.filter(|&i| i < f.len()).and_then(num);
         let (segment, api_seg, market, tick, is_share) = match (exch, seg, instr) {
             ("NSE" | "BSE", "E", "EQUITY") if kind == "ES" || kind == "ETF" => {
                 let (segment, api_seg, suffix) = if exch == "NSE" { (Segment::NseEq, NSE_EQ, "_NS") } else { (Segment::BseEq, BSE_EQ, "_BO") };
@@ -180,7 +205,8 @@ pub fn parse(text: &str) -> Result<Vec<Instrument>> {
         };
         let market = format!("index:{market}");
         let lot = num(cols.lot).map_or(1, |l| l.round().clamp(1.0, u32::MAX as f64) as u32);
-        let inst = Instrument { id: instrument_id(api_seg, id), market: market.clone(), segment, ticker: symbol.to_string(), isin, tick, lot };
+        let limits = if segment == Segment::Index { None } else { limits_of(opt(cols.upper), opt(cols.lower), opt(cols.freeze)) };
+        let inst = Instrument { id: instrument_id(api_seg, id), market: market.clone(), segment, ticker: symbol.to_string(), isin, tick, lot, limits };
         match by_market.get(&market) {
             // A pinned index wins over another index named the same way.
             Some(&(at, was_share)) => {
@@ -407,6 +433,68 @@ mod tests {
                 assert_eq!((&c.id, c.tick, c.lot), (&i.id, i.tick, i.lot), "{}", i.market);
             }
         }
+    }
+
+    #[test]
+    fn the_detailed_list_keeps_each_equitys_price_limits() {
+        let list = parse(DETAILED).unwrap();
+        let m = by_market(&list);
+        let lim = |market: &str| m[market].limits.unwrap_or_else(|| panic!("{market} has limits"));
+        assert_eq!(lim("index:RELIANCE_NS"), PriceLimits { upper: 1413.1, lower: 1156.3, freeze_qty: Some(67662) });
+        assert_eq!(lim("index:M_M_NS"), PriceLimits { upper: 3828.0, lower: 3132.0, freeze_qty: Some(28601) });
+        assert_eq!(lim("index:NIFTYBEES_NS"), PriceLimits { upper: 325.55, lower: 266.37, freeze_qty: Some(337759) });
+        // The share's, not the NCD's (120000 / 80000) that shares its ticker.
+        assert_eq!(lim("index:MOTHERSON_NS"), PriceLimits { upper: 186.17, lower: 152.33, freeze_qty: Some(580494) });
+        // BSE's own limits; its freeze quantity is -1: none.
+        assert_eq!(lim("index:RELIANCE_BO"), PriceLimits { upper: 1410.4, lower: 1154.0, freeze_qty: None });
+        assert_eq!(m["index:NIFTY_50_NSEI"].limits, None, "an index has no band");
+        assert!(parse(COMPACT).unwrap().iter().all(|i| i.limits.is_none()), "the compact list has no limits");
+    }
+
+    /// The fixture's file was read on 2026-12-14 (after the close); RELIANCE's
+    /// last daily close before it, Friday the 11th's, is 1284.7. Its limits are
+    /// that close ± 10%, rounded inward to the 0.10 tick: the 14th's session's
+    /// band, in rupees, not the next one's.
+    #[test]
+    fn the_limits_are_the_days_band_on_the_previous_close() {
+        #[derive(Deserialize)]
+        struct Daily {
+            close: Vec<f64>,
+            timestamp: Vec<f64>,
+        }
+        let daily: Daily = serde_json::from_str(include_str!("../../tests/fixtures/dhan/daily-reliance-20261201-20261212.json")).unwrap();
+        let (prev, at) = (*daily.close.last().unwrap(), *daily.timestamp.last().unwrap() as i64 * 1000);
+        // Daily bars open at 00:00 IST: 18:30 UTC the day before.
+        assert_eq!(list_day(at + 330 * MINUTE + 9 * 60 * MINUTE), "20261211");
+        let rel = parse(DETAILED).unwrap().into_iter().find(|i| i.market == "index:RELIANCE_NS").unwrap().limits.unwrap();
+        let tick = 0.1;
+        assert!((rel.upper - (prev * 1.10 / tick).floor() * tick).abs() < 1e-6, "{} on {prev}", rel.upper);
+        assert!((rel.lower - (prev * 0.90 / tick).ceil() * tick).abs() < 1e-6, "{} on {prev}", rel.lower);
+    }
+
+    #[test]
+    fn odd_limits_are_left_out() {
+        assert_eq!(limits_of(Some(110.0), Some(90.0), Some(-1.0)), Some(PriceLimits { upper: 110.0, lower: 90.0, freeze_qty: None }));
+        assert_eq!(limits_of(Some(110.0), Some(90.0), Some(500.0)).and_then(|l| l.freeze_qty), Some(500));
+        assert_eq!(limits_of(Some(0.0), Some(0.0), Some(1.0)), None, "an index's zeros");
+        assert_eq!(limits_of(Some(90.0), Some(110.0), None), None, "upside down");
+        assert_eq!(limits_of(None, Some(90.0), None), None);
+        // A row cut short of the limit columns keeps the stock, without limits.
+        let head = "EXCH_ID,SEGMENT,SECURITY_ID,ISIN,INSTRUMENT,UNDERLYING_SECURITY_ID,UNDERLYING_SYMBOL,SYMBOL_NAME,DISPLAY_NAME,INSTRUMENT_TYPE,SERIES,LOT_SIZE,SM_EXPIRY_DATE,STRIKE_PRICE,OPTION_TYPE,TICK_SIZE,SM_UPPER_LIMIT,SM_LOWER_LIMIT,SM_FREEZE_QTY";
+        let list = parse(&format!("{head}\nNSE,E,2885,INE002A01018,EQUITY,,RELIANCE,RELIANCE INDUSTRIES LTD,Reliance Industries,ES,EQ,1.0,,,,10.0000\nNSE,E,1,INE000A01018,EQUITY,,TINY,TINY LTD,Tiny,ES,BE,1.0,,,,1.0000,5.25,4.75,-1\n")).unwrap();
+        let m = by_market(&list);
+        assert_eq!(m["index:RELIANCE_NS"].limits, None);
+        assert_eq!(m["index:TINY_NS"].limits, Some(PriceLimits { upper: 5.25, lower: 4.75, freeze_qty: None }));
+    }
+
+    #[test]
+    fn a_list_saved_before_limits_were_kept_still_reads() {
+        let old = r#"{"day":"20261211","instruments":[{"id":"NSE_EQ:2885","market":"index:RELIANCE_NS","segment":"nseEq","ticker":"RELIANCE","isin":null,"tick":0.1,"lot":1}]}"#;
+        let saved: Saved = serde_json::from_str(old).unwrap();
+        assert_eq!(saved.instruments[0].limits, None);
+        let list = parse(DETAILED).unwrap();
+        let back: Saved = serde_json::from_slice(&serde_json::to_vec(&Saved { day: "20261214".into(), instruments: list.clone() }).unwrap()).unwrap();
+        assert_eq!(back.instruments, list, "limits survive the save");
     }
 
     #[test]
