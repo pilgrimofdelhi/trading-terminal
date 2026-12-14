@@ -800,7 +800,9 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .sc { container-type: inline-size; }
 .sc-pick { min-width: 0; max-width: 260px; flex: 1 1 auto; height: 22px; padding: 0 4px; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); font: inherit; font-size: .6875rem; }
 .sc-asof, .br-note { font-size: .625rem; color: var(--dim); white-space: nowrap; }
-.sc-about { margin: 0; padding: 4px 10px 6px; font-size: .625rem; line-height: 1.45; color: var(--muted); border-bottom: 1px solid var(--border); }
+.sc-about { margin: 0; padding: 4px 10px 6px; font-size: .625rem; line-height: 1.45; color: var(--muted); border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.sc-about.open { white-space: normal; }
+.sc-about-more { color: var(--text); }
 .sc-list, .br-list { position: relative; flex: 1; min-height: 0; overflow: auto; }
 .sc-head, .sc-row { display: grid; grid-template-columns: minmax(84px, 1.1fr) 64px 58px 42px 30px minmax(0, 1.4fr); gap: 0 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
 .sc-head { position: sticky; top: 0; z-index: 1; color: var(--dim); background: var(--surface); border-bottom: 1px solid var(--border); }
@@ -2380,7 +2382,10 @@ textarea.jr-in { resize: vertical; line-height: 1.5; }
 /* Financials panel (panels/FinancialsPanel). */
 .fin { display: flex; flex-direction: column; height: 100%; min-height: 0; font-size: 0.6875rem; }
 .fin-head { display: flex; gap: 8px; align-items: baseline; padding: 4px 8px; }
-.fin-facts { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 2px 8px 6px; border-bottom: 1px solid var(--border); }
+.fin-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 3px 18px; padding: 4px 8px 6px; border-bottom: 1px solid var(--border); }
+.fin-fact { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; min-width: 0; border-bottom: 1px dotted var(--border); padding: 1px 0; }
+.fin-fact .dim { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fin-fact b { white-space: nowrap; text-align: right; }
 .fin-fact b { font-weight: 500; font-variant-numeric: tabular-nums; }
 .fin-table { overflow: auto; flex: 1; min-height: 0; }
 .fin-table table { border-collapse: collapse; width: max-content; min-width: 100%; }

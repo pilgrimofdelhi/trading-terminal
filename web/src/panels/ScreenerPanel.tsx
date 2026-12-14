@@ -64,6 +64,7 @@ export async function screensOf(exchange: string): Promise<Screens> {
 type SortKey = 'screen' | 'change' | 'vol_ratio' | 'rs' | 'close';
 
 export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
+  const [aboutOpen, setAboutOpen] = createSignal(false);
   const [tick, setTick] = createSignal(0);
   const [data] = createResource(
     () => [props.panel.exchange, tick()] as const,
@@ -158,7 +159,13 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
           <Icon name="reset" size={13} />
         </button>
       </div>
-      <Show when={screen()}>{(s) => <p class="sc-about">{s().about}</p>}</Show>
+      <Show when={screen()}>
+        {(s) => (
+          <p class="sc-about" classList={{ open: aboutOpen() }} data-tip={aboutOpen() ? undefined : s().about} onClick={() => setAboutOpen((v) => !v)} title={aboutOpen() ? 'Click to fold' : undefined}>
+            <span class="sc-about-more">{aboutOpen() ? '▾' : '▸'}</span> {s().about}
+          </p>
+        )}
+      </Show>
       <Show when={screen()?.market}>{(m) => <p class="sc-market" classList={{ warn: /under its 50 and 200|careful|choosy/.test(m()) }}>{m()}</p>}</Show>
       <div class="sc-list">
         <Show when={!failed()} fallback={<div class="empty warn">{tl('Screens not loaded:')} {failed()}</div>}>
