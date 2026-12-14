@@ -2302,6 +2302,13 @@ textarea.jr-in { resize: vertical; line-height: 1.5; }
 .stock-info .si-row b { font-weight: 500; font-variant-numeric: tabular-nums; }
 .stock-info .si-row b.up { color: var(--bull); }
 .stock-info .si-row b.down { color: var(--bear); }
+/* The MTF chip (lib/mtf): in the chart's info box and Stock 360's head. */
+.mtf-chip { flex: none; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; font-size: 0.625rem; line-height: 1.5; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; cursor: default; }
+.mtf-chip.mtf-on { color: var(--bull); border-color: color-mix(in srgb, var(--bull) 35%, var(--border)); }
+.mtf-chip.mtf-off { color: var(--dim); }
+.s3-title .mtf-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mtf-set .mtf-file { display: none; }
+.mtf-set .mtf-misses { max-height: 6.5em; overflow: auto; font-size: 0.6875rem; word-break: break-word; }
 .stock-info .si-toggle { margin-top: 3px; padding-top: 3px; border-top: 1px solid var(--border); cursor: pointer; }
 
 /* Financials panel (panels/FinancialsPanel). */

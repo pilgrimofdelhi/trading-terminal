@@ -1,7 +1,7 @@
 import { setSettingsSection, settingsSection, setSmoothZoom, smoothZoom } from '../app/ui';
-import { createSignal, For, type JSX, lazy, onCleanup, Show } from 'solid-js';
+import { createResource, createSignal, For, type JSX, lazy, onCleanup, Show } from 'solid-js';
 import { api, type DiscordStatus, errorText, json, type PushStatus, type TelegramStatus } from '../lib/api';
-import { OWNER_PATTERN, ownerId, session, switchOwner } from '../lib/owner';
+import { authHeaders, OWNER_PATTERN, ownerId, session, switchOwner } from '../lib/owner';
 import { ALL_EXCHANGES, ExchangeLogo } from '../lib/exchanges';
 import { Icon, type IconName } from '../lib/icons';
 import { deviceZone, LOCAL_ZONE, offsetLabel, offsetMinutes, TIME_ZONE_KEY, timeZone } from '../lib/timezone';
@@ -22,6 +22,7 @@ import { liquidationShape, PER_SECOND, SOUND_IDS, SOUND_MIN_USD, tradeShape, typ
 import { setSoundPrefs, soundPrefs } from '../lib/sound-prefs';
 import { playSound, SOUND_NAMES } from '../lib/sounds';
 import { pointerDrag } from '../lib/drag';
+import { loadMtf, uploadMtf, type MtfUpload } from '../lib/mtf';
 
 function Swatch(props: { name: string; label: string; fallback: string }) {
   const value = () => doc.theme[props.name] ?? props.fallback;
@@ -1419,6 +1420,71 @@ function OwnerRows() {
   );
 }
 
+/**
+ * The MTF list (lib/mtf, bins/server mtf.rs): which NSE stocks the broker
+ * funds on margin, as the chart's info box and Stock 360 mark them. The server
+ * reads Dhan's each morning; an account can upload its own broker's instead.
+ */
+function MtfSection() {
+  const [list, { refetch }] = createResource(() => loadMtf());
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+  const [done, setDone] = createSignal<MtfUpload | null>(null);
+  let file!: HTMLInputElement;
+  const send = async (f: File | undefined) => {
+    if (!f) return;
+    setBusy(true);
+    setError(null);
+    setDone(null);
+    try {
+      setDone(await uploadMtf(await f.text(), authHeaders()));
+      void refetch();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+      file.value = '';
+    }
+  };
+  const from = (source: string | null) => (source === 'dhan' ? tl('read from Dhan’s daily instrument list') : source === 'upload' ? tl('uploaded') : '');
+  return (
+    <>
+      <h3 class="set-sub">{tl('MTF list')}</h3>
+      <p class="lead">{tl('MTF (margin trading facility) lets the broker fund part of a delivery buy. Stocks on the list show “MTF ✓” with their leverage in the chart’s info box and in Stock 360; others show “MTF ✗”. The server reads Dhan’s list every morning (a stock counts when Dhan funds it above 1×).')}</p>
+      <div class="set-card mtf-set">
+        <Row label="MTF list" tip="What the server holds now: the latest list, kept one file a day">
+          <span class="num">
+            {list.loading ? '…' : list.error ? errorText(list.error) : list()?.asOf ? tlf('{0} stocks, as of {1}', list()!.count, list()!.asOf!) + ` · ${from(list()!.source)}` : tl('None yet')}
+          </span>
+        </Row>
+        <Row label="Upload" tip="A CSV with a Symbol (or Trading Symbol, Stock, ISIN, company name) column and, if it has one, a Leverage or Margin % column; or a plain list of NSE symbols, one a line. It replaces today’s list; Dhan’s is read again tomorrow morning">
+          <div class="set-actions">
+            <button class="btn" disabled={busy()} onClick={() => file.click()}>
+              {busy() ? tl('Uploading…') : tl('Upload CSV')}
+            </button>
+            <span class="dim">{tl('Your broker’s list, CSV or one symbol a line')}</span>
+          </div>
+          <input class="mtf-file" type="file" accept=".csv,.txt,text/csv,text/plain" ref={file} onChange={(e) => void send(e.currentTarget.files?.[0])} />
+        </Row>
+        <Show when={error()}>{(e) => <div class="warn">▲ {e()}</div>}</Show>
+        <Show when={done()}>
+          {(d) => (
+            <>
+              <div class="dim">{tlf('Saved: {0} stocks matched NSE symbols, {1} did not.', d().matched, d().unmatchedCount)}</div>
+              <Show when={d().unmatched.length}>
+                <div class="dim mtf-misses" data-tip="Rows that are no NSE stock the server knows: check their spelling, or that the list is NSE’s">
+                  {tl('Not matched:')} {d().unmatched.join(', ')}
+                  {d().unmatchedCount > d().unmatched.length ? ' …' : ''}
+                </div>
+              </Show>
+            </>
+          )}
+        </Show>
+      </div>
+    </>
+  );
+}
+
 const SECTIONS: { id: string; label: string; icon: IconName; short?: string }[] = [
   { id: 'account', label: 'Account', icon: 'user' },
   { id: 'telegram', label: 'Notifications', icon: 'alarm', short: 'Notify' },
@@ -1506,6 +1572,7 @@ export function Settings(props: { onClose(): void }) {
             <Show when={section() === 'trading'}>
               <Show when={tradingOpen()} fallback={<p class="dim">{tl('Sign in (Account, above) to add trading accounts.')}</p>}>
                 <TradingSettings />
+                <MtfSection />
               </Show>
             </Show>
             <Show when={section() === 'general'}>
