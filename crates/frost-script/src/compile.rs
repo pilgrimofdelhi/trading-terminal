@@ -53,6 +53,10 @@ pub enum Series {
     /// Its position's entry price, and the bars since; na while flat.
     EntryPrice,
     BarsHeld,
+    /// An NSE stock's delivery that day: the share of its volume taken into demat, in percent, and
+    /// the shares. Given by the page as the market `crate::DELIVERY`, and asked for as one is.
+    Delivery,
+    Delivered,
 }
 
 const SERIES: [(&str, Series); 31] = [
@@ -88,6 +92,10 @@ const SERIES: [(&str, Series); 31] = [
     ("entryprice", Series::EntryPrice),
     ("barsheld", Series::BarsHeld),
 ];
+
+/// Bar values added after scripts were written that may name a variable the same: read by
+/// their name alone where no variable, setting or parameter of the script's takes it.
+const STOCK: [(&str, Series); 2] = [("delivery", Series::Delivery), ("delivered", Series::Delivered)];
 
 /// Worked out from its arguments alone, anywhere.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1755,7 +1763,7 @@ impl<'a> Compiler<'a> {
                     Some(Bind::Const(_)) => return Err(Error::at(node.at, format!("{w} is a setting, the same on every bar: it has no [n]"))),
                     Some(Bind::Text(_) | Bind::ConstText(_)) => return Err(Error::at(node.at, format!("{w} is a text: only numbers are kept bar to bar for [n]"))),
                     Some(Bind::List(_)) => return Err(Error::at(node.at, format!("{w} is a list: {w}.get(i) reads one of its values"))),
-                    None => match SERIES.iter().find(|(n, _)| n == w) {
+                    None => match SERIES.iter().chain(&STOCK).find(|(n, _)| n == w) {
                         Some((_, s)) => Target::Bar(*s),
                         None => return Err(Error::at(node.at, format!("{w} is not known here"))),
                     },
@@ -1831,7 +1839,7 @@ impl<'a> Compiler<'a> {
                 Bind::Later => Any::N(Ex::Slot(self.read_later(w, at)?)),
             });
         }
-        if let Some((_, s)) = SERIES.iter().find(|(n, _)| *n == w) {
+        if let Some((_, s)) = SERIES.iter().chain(&STOCK).find(|(n, _)| *n == w) {
             return Ok(Any::N(Ex::Bar(*s)));
         }
         if let Some((_, c)) = COLOURS.iter().find(|(n, _)| *n == w) {

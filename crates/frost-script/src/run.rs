@@ -12,7 +12,7 @@ use std::rc::Rc;
 use crate::compile::{math, Ex, Field, Fmt, Keep, ListOp, Order, Program, Ret, Run, Series, ShapeOp, Target, Tx};
 use crate::strategy::{Broker, Report, Signals};
 use crate::syntax::{At, Op};
-use crate::{Bars, BoxArt, Candles, Cell, Alerted, Error, Fill, LabelArt, LineArt, Mark, Output, Plot, Table, MAX_AHEAD, MAX_BOXES, MAX_LABELS, MAX_LINES, MAX_LIST, MAX_LOOKBACK, MAX_LOOP, MAX_MARKETS, MAX_STEPS, MAX_TIMEFRAMES, TABLE_COLUMNS, TABLE_ROWS};
+use crate::{Bars, BoxArt, Candles, Cell, Alerted, Error, DELIVERY, Fill, LabelArt, LineArt, Mark, Output, Plot, Table, MAX_AHEAD, MAX_BOXES, MAX_LABELS, MAX_LINES, MAX_LIST, MAX_LOOKBACK, MAX_LOOP, MAX_MARKETS, MAX_STEPS, MAX_TIMEFRAMES, TABLE_COLUMNS, TABLE_ROWS};
 use tradoor_core::format::fixed;
 use tradoor_core::studies::{FROM_EDGE, RIGHT_EDGE};
 use tradoor_core::num::Within;
@@ -1242,7 +1242,20 @@ impl Machine<'_> {
             Series::InShort => self.broker.as_ref().map_or(0.0, |b| flag(b.side_at(i) < 0.0)),
             Series::EntryPrice => self.broker.as_ref().map_or(NA, |b| b.entry_at(i)),
             Series::BarsHeld => self.broker.as_ref().map_or(NA, |b| b.held_at(i)),
+            // Read by `bar`, as another market is.
+            Series::Delivery | Series::Delivered => NA,
         }
+    }
+
+    /// Bar `i`'s value: delivery read from what the page gives as the market `DELIVERY`, its
+    /// close the percent and its volume the shares, and asked for where it gives none.
+    fn bar(&mut self, s: Series, i: usize) -> Result<f64, Error> {
+        if !matches!(s, Series::Delivery | Series::Delivered) {
+            return Ok(self.series(s, i));
+        }
+        let Some(k) = self.other(DELIVERY)? else { return Ok(NA) };
+        let o = &self.bars.others[k];
+        Ok(if s == Series::Delivery { o.close } else { o.volume }.get(i).copied().unwrap_or(NA))
     }
 
     fn ex(&mut self, e: &Ex) -> Result<f64, Error> {
@@ -1250,7 +1263,7 @@ impl Machine<'_> {
         Ok(match e {
             Ex::Num(v) => *v,
             Ex::Slot(s) => self.nums.get(*s).copied().unwrap_or(NA),
-            Ex::Bar(s) => self.series(*s, self.i),
+            Ex::Bar(s) => self.bar(*s, self.i)?,
             Ex::Back(target, back, at) => {
                 let k = self.ex(back)?.round();
                 if k.is_nan() {
@@ -1265,7 +1278,7 @@ impl Machine<'_> {
                 let k = k as usize;
                 match target {
                     _ if k > self.i => NA,
-                    Target::Bar(s) => self.series(*s, self.i - k),
+                    Target::Bar(s) => self.bar(*s, self.i - k)?,
                     Target::Slot(s) if k == 0 => self.nums.get(*s).copied().unwrap_or(NA),
                     Target::Slot(s) => self.past.get(*s).and_then(|p| p.len().checked_sub(k).and_then(|j| p.get(j))).copied().unwrap_or(NA),
                 }

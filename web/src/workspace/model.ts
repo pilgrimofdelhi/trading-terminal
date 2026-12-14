@@ -130,8 +130,6 @@ export interface ChartPanelState extends PanelBase {
   paneMax?: string;
   /** An Indian stock's info box (circuit, RS, RVol…) folded away. */
   infoShut?: boolean;
-  /** An NSE stock's Delivery % pane shown under the chart (off unless asked for: the info box has the figure). */
-  deliveryPane?: boolean;
   /** A line through the closes in place of the candles. */
   line?: boolean;
   /** The order book heatmap under the candles, and its settings, `key=value;…` (lib/heatmap). */
@@ -601,6 +599,15 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 const str = (v: unknown, fallback: string): string => (typeof v === 'string' ? v : fallback);
 const isLink = (v: unknown): v is LinkColor => LINK_COLORS.includes(v as LinkColor);
 
+/** The Delivery % indicator (lib/formula-sources `tradoor.delivery`): where the info box's Delivery pane was. */
+export const DELIVERY_STUDY = 'fx-tradoor.delivery';
+
+/** `studies` with the Delivery % indicator added, unless it is there already. */
+export function withDelivery(studies: string): string {
+  const ids = studies.split(',').filter(Boolean);
+  return ids.some((s) => s.split(':')[0] === DELIVERY_STUDY) ? studies : [...ids, DELIVERY_STUDY].join(',');
+}
+
 function readPanel(id: string, raw: unknown): Panel | null {
   if (!isObj(raw) || !PANEL_TYPES.includes(raw.type as PanelType)) return null;
   const p = newPanel(raw.type as PanelType, {
@@ -638,7 +645,8 @@ function readPanel(id: string, raw: unknown): Panel | null {
     p.paneShut = typeof raw.paneShut === 'string' && raw.paneShut.length < 200 ? raw.paneShut : undefined;
     p.paneMax = typeof raw.paneMax === 'string' && raw.paneMax.length < 40 ? raw.paneMax : undefined;
     p.infoShut = raw.infoShut === true || undefined;
-    p.deliveryPane = raw.deliveryPane === true || undefined;
+    // The info box's Delivery pane, ticked: the Delivery % indicator in its place, once.
+    if (raw.deliveryPane === true) p.studies = withDelivery(p.studies);
     p.line = raw.line === true;
     p.heat = raw.heat === true;
     // Every setting and every exchange of Aggregate: some 300 characters, with room.

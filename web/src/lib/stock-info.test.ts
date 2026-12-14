@@ -1,30 +1,11 @@
 import { assert, assertEquals } from 'jsr:@std/assert';
-import { bandOf, circuit, type CircuitAnswer, deliveryBars, deliveryDrawing, dhanCircuitFacts, facts, resultsFact, rupees, withCircuit } from './stock-info.ts';
+import { bandOf, circuit, type CircuitAnswer, dhanCircuitFacts, facts, resultsFact, rupees, withCircuit } from './stock-info.ts';
 import type { Health } from './holdings.ts';
-
-const DAY = 86_400_000;
 
 Deno.test('circuit limits come from the band, none for F&O stocks', () => {
   assertEquals(circuit(100, '5'), { upper: 105, lower: 95, band: 5 });
   assertEquals(circuit(100, 'No Band'), null);
   assertEquals(circuit(100, null), null);
-});
-
-Deno.test('delivery lines up with daily and weekly bars', () => {
-  const rows: [number, number][] = [[0, 40], [DAY, 60], [2 * DAY, 50], [7 * DAY, 30]];
-  const daily = deliveryBars([0, DAY, 2 * DAY, 3 * DAY], rows);
-  assertEquals([...daily.pct].slice(0, 3), [40, 60, 50]);
-  assert(Number.isNaN(daily.pct[3]!), 'no file that day');
-  assertEquals(daily.avg[2], 50);
-  const weekly = deliveryBars([0, 7 * DAY], rows, 7 * DAY);
-  assertEquals([...weekly.pct], [50, 30]);
-});
-
-Deno.test('the drawing holds a histogram, its colours and the average', () => {
-  const d = deliveryDrawing([0, DAY], [[0, 40], [DAY, 90]]);
-  assertEquals(d.values.length, 6);
-  assert(d.meta.startsWith('pane\t1\nplot\thistogram'));
-  assert(d.values[3] !== d.values[2], 'a high day is coloured apart');
 });
 
 Deno.test('facts read a stock’s health', () => {

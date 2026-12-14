@@ -2311,7 +2311,6 @@ textarea.jr-in { resize: vertical; line-height: 1.5; }
 .s3-title .mtf-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .mtf-set .mtf-file { display: none; }
 .mtf-set .mtf-misses { max-height: 6.5em; overflow: auto; font-size: 0.6875rem; word-break: break-word; }
-.stock-info .si-toggle { margin-top: 3px; padding-top: 3px; border-top: 1px solid var(--border); cursor: pointer; }
 
 /* Financials panel (panels/FinancialsPanel). */
 .fin { display: flex; flex-direction: column; height: 100%; min-height: 0; font-size: 0.6875rem; }

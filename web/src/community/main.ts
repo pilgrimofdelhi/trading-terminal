@@ -47,7 +47,9 @@ const OWN_SOURCES = import.meta.glob<string>('../../../crates/frost-script/sourc
 /** An example in the editor rather than one of the built-ins. */
 const NOT_BUILT_IN = new Set(['ema200']);
 /** The timeframe each is best seen on; the rest on the hour. */
-const OWN_TIMEFRAMES: Record<string, string> = { sessions: '15m', vwap: '15m', moon: '1d', ichimoku: '4h', swingmap: '4h', fvg: '4h' };
+const OWN_TIMEFRAMES: Record<string, string> = { sessions: '15m', vwap: '15m', moon: '1d', ichimoku: '4h', swingmap: '4h', fvg: '4h', delivery: '1d' };
+/** The market each is seen on, where not Bitcoin: Delivery % reads an NSE stock's. */
+const OWN_MARKETS: Record<string, string> = { delivery: 'index:RELIANCE_NS' };
 
 function ownScripts(): Full[] {
   return Object.entries(OWN_SOURCES)
@@ -64,7 +66,7 @@ function ownScripts(): Full[] {
       const name = colon > 0 ? first.slice(0, colon) : first;
       const sub = colon > 0 ? first.slice(colon + 2) : '';
       const about = [sub && `${sub[0]!.toUpperCase()}${sub.slice(1)}.`, rest.join(' ')].filter(Boolean).join(' ');
-      return [{ id: `tradoor${kind}`, kind, name, username: 'stonky', updated: 0, created: 0, about, preview: { market: 'binance-perp:BTCUSDT', timeframe: OWN_TIMEFRAMES[kind] ?? '1h', inputs: [] }, source }];
+      return [{ id: `tradoor${kind}`, kind, name, username: 'stonky', updated: 0, created: 0, about, preview: { market: OWN_MARKETS[kind] ?? 'binance-perp:BTCUSDT', timeframe: OWN_TIMEFRAMES[kind] ?? '1h', inputs: [] }, source }];
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 }

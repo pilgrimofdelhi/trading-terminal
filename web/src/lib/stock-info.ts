@@ -1,7 +1,7 @@
 /**
  * An Indian stock's facts for the chart's info box, from the server's daily
- * health (bins/server screens.rs `Health`), and its delivery % lined up with
- * the chart's bars for the Delivery pane.
+ * health (bins/server screens.rs `Health`). Its delivery by day is the Delivery %
+ * indicator (crates/frost-script sources/delivery.frost).
  */
 import type { Health } from './holdings';
 
@@ -157,58 +157,6 @@ export function withCircuit(facts: readonly Fact[], c: CircuitAnswer | null | un
 /** Sector · industry · themes, as one line. */
 export function classLine(h: Health): string {
   return [h.sector, h.industry && h.industry !== h.sector ? h.industry : null].filter(Boolean).join(' · ');
-}
-
-const DAY_MS = 86_400_000;
-
-/**
- * Delivery % for each bar from its opening time to the next bar's (the last
- * for `barMs`): the average of the days in it, NaN where none. `avg` is the
- * 20-bar average of those known.
- */
-export function deliveryBars(times: ArrayLike<number>, rows: readonly (readonly [number, number])[], barMs = DAY_MS): { pct: Float64Array; avg: Float64Array } {
-  const n = times.length;
-  const pct = new Float64Array(n).fill(NaN);
-  const avg = new Float64Array(n).fill(NaN);
-  let r = 0;
-  for (let i = 0; i < n; i++) {
-    const from = times[i]!;
-    const to = i + 1 < n ? times[i + 1]! : from + barMs;
-    while (r < rows.length && rows[r]![0] < from) r++;
-    let [sum, count] = [0, 0];
-    for (let k = r; k < rows.length && rows[k]![0] < to; k++) {
-      sum += rows[k]![1];
-      count++;
-    }
-    if (count > 0) pct[i] = sum / count;
-  }
-  const window: number[] = [];
-  for (let i = 0; i < n; i++) {
-    if (Number.isNaN(pct[i]!)) continue;
-    window.push(pct[i]!);
-    if (window.length > 20) window.shift();
-    avg[i] = window.reduce((a, b) => a + b, 0) / window.length;
-  }
-  return { pct, avg };
-}
-
-/** 0xRRGGBBAA, as a formula's colours reach the engine. */
-const word = (r: number, g: number, b: number, a = 255) => ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
-const HIGH = word(38, 166, 154, 200);
-const USUAL = word(120, 123, 134, 150);
-const AVG = word(255, 167, 38);
-
-/** The Delivery pane as a formula drawing: its meta and values (crates/render `set_formula`). */
-export function deliveryDrawing(times: ArrayLike<number>, rows: readonly (readonly [number, number])[], barMs = DAY_MS): { meta: string; values: Float64Array } {
-  const { pct, avg } = deliveryBars(times, rows, barMs);
-  const n = times.length;
-  const values = new Float64Array(n * 3);
-  values.set(pct, 0);
-  // Above 1.3× its average: teal, else grey.
-  for (let i = 0; i < n; i++) values[n + i] = !Number.isNaN(pct[i]!) && !Number.isNaN(avg[i]!) && pct[i]! > avg[i]! * 1.3 ? HIGH : USUAL;
-  values.set(avg, 2 * n);
-  const meta = ['pane\t1', 'plot\thistogram\t-\t10\t0\t0\t1\tDelivery %', `plot\tline\t${AVG}\t12\t0\t0\t0\t20-bar avg`].join('\n');
-  return { meta, values };
 }
 
 /** The info box's line on how the price took its results: the last reaction and the average size of the last eight. */

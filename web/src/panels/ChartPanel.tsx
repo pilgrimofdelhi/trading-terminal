@@ -464,9 +464,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   };
   createEffect(() => send({ t: 'events', id: sid, marks: eventList().map((e) => ({ at: e.at, kind: EVENT_KIND[e.kind] ?? 3 })) }));
 
-  // ---------------------------------------------------------------- stock info and delivery
+  // ---------------------------------------------------------------- stock info
   // An Indian stock's day from the server's health (lib/stock-info): the box at
-  // the top right of the price pane, and an NSE stock's Delivery % pane.
+  // the top right of the price pane. Its delivery by day is the Delivery % indicator.
   const [health] = createResource(
     () => stockExchange(market()),
     async (ex) => healthOf(ex === 'NSE' ? 'nse' : 'bse'),
@@ -515,14 +515,6 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const m = nextResults(meetings.error ? [] : (meetings() ?? []), market());
     return m ? [{ label: 'Next results', value: whenFrom(m.at), tip: `NSE lists its board meeting: ${m.purpose}`, tone: 'up' as const }] : [];
   };
-  const [delivery] = createResource(
-    () => (stockExchange(market()) === 'NSE' && props.panel.deliveryPane ? market() : null),
-    async (m) => ({ market: m, rows: await fetch(`/api/delivery?market=${encodeURIComponent(m)}`).then(async (res) => (res.ok ? ((await res.json()) as [number, number][]) : [])).catch(() => [] as [number, number][]) }),
-  );
-  createEffect(() => {
-    const got = delivery.error ? undefined : delivery();
-    send({ t: 'delivery', id: sid, rows: got && got.market === market() && props.panel.deliveryPane && stockExchange(market()) === 'NSE' ? got.rows : [] });
-  });
   const hoveredEvent = () => {
     const at = legend()?.event;
     const e = at && eventList()[at.index];
@@ -1821,8 +1813,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       locked={chartView().lockIndicators}
       onToggle={() => toggleLayer(s.id)}
       // The strategy tester's rows: taken off by the tester, set in it.
-      onRemove={() => (s.id === 'delivery' ? patchPanel(id, { deliveryPane: undefined }) : s.id === 'bt' ? patchTester({ open: false, alerts: false }) : s.id === 'bt-trades' ? patchTester({ draw: false }) : removeStudy(s.id))}
-      onSettings={() => (s.id === 'delivery' ? patchPanel(id, { infoShut: false }) : s.id.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : editStudy(s.id))}
+      onRemove={() => (s.id === 'bt' ? patchTester({ open: false, alerts: false }) : s.id === 'bt-trades' ? patchTester({ draw: false }) : removeStudy(s.id))}
+      onSettings={() => (s.id.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : editStudy(s.id))}
       // VWAP levels are read off their labels: two dozen figures would fill the row.
       values={s.hidden || !shows(LEGEND.values) || s.id.startsWith('vwaplevels') ? [] : s.lines.filter((line) => !plotStyle(props.panel.studyStyles, s.id, line.id.slice(s.id.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
       stats={s.hidden || !shows(LEGEND.values) || plotStyle(props.panel.studyStyles, s.id, 'stats').off ? [] : s.stats}
@@ -2532,12 +2524,6 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                     </div>
                   )}
                 </For>
-                <Show when={stockExchange(market()) === 'NSE'}>
-                  <label class="si-row si-toggle" data-tip="A pane under the chart: each day’s delivery %, teal when 1.3× its 20-day average (big hands buying to hold)">
-                    <span>{tl('Delivery pane')}</span>
-                    <input type="checkbox" checked={!!props.panel.deliveryPane} onChange={(e) => patchPanel(id, { deliveryPane: e.currentTarget.checked || undefined })} />
-                  </label>
-                </Show>
               </div>
             )}
           </Show>

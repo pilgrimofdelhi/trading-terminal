@@ -1,7 +1,7 @@
 /// <reference lib="deno.ns" />
 /** Moving panels: onto a group, beside it, and among a strip's tabs. */
 import { assertEquals } from 'jsr:@std/assert@1';
-import { defaultWorkspace, movePanel, newPanel, panelTimeframe, tabsOf, validate, type ChartPanelState, type FlowPanelState, type LayoutNode, type WorkspaceDoc } from './model.ts';
+import { defaultWorkspace, movePanel, newPanel, panelTimeframe, tabsOf, validate, withDelivery, type ChartPanelState, type FlowPanelState, type LayoutNode, type WorkspaceDoc } from './model.ts';
 
 const types = (doc: WorkspaceDoc, n: LayoutNode): string => (n.kind === 'tabs' ? `[${n.panels.map((p) => doc.panels[p]!.type).join(',')}]` : `${n.dir}(${n.children.map((c) => types(doc, c)).join(' ')})`);
 const idOf = (doc: WorkspaceDoc, type: string) => Object.values(doc.panels).find((p) => p.type === type)!.id;
@@ -99,4 +99,21 @@ Deno.test("a Flow panel's sort is kept, and only a column it has", () => {
   assertEquals(sort(undefined), undefined, 'none: the server\'s order');
   assertEquals(sort({ by: 'price', dir: 1 }), undefined);
   assertEquals(sort({ by: 'h1', dir: 2 }), undefined);
+});
+
+Deno.test('a chart that had the info box’s Delivery pane ticked gets the Delivery % indicator in its place, once', () => {
+  const read = (saved: Record<string, unknown>) => {
+    const doc = defaultWorkspace();
+    const chart = Object.values(doc.panels).find((p) => p.type === 'chart')!;
+    const back = validate(JSON.parse(JSON.stringify({ ...doc, panels: { ...doc.panels, [chart.id]: { ...chart, ...saved } } })))!;
+    return back.panels[chart.id] as ChartPanelState & { deliveryPane?: unknown };
+  };
+  const ticked = read({ studies: 'ema:50', deliveryPane: true });
+  assertEquals(ticked.studies, 'ema:50,fx-tradoor.delivery');
+  assertEquals('deliveryPane' in ticked, false, 'the old field is dropped, so a layout saved again does not add it twice');
+  assertEquals(read({ studies: ticked.studies }).studies, 'ema:50,fx-tradoor.delivery', 'read again: still once');
+  assertEquals(read({ studies: 'fx-tradoor.delivery:30,ema:50', deliveryPane: true }).studies, 'fx-tradoor.delivery:30,ema:50', 'already there, with its own settings');
+  assertEquals(read({ studies: '', deliveryPane: true }).studies, 'fx-tradoor.delivery');
+  assertEquals(read({ studies: 'ema:50', deliveryPane: false }).studies, 'ema:50');
+  assertEquals(withDelivery('rsi:14'), 'rsi:14,fx-tradoor.delivery');
 });

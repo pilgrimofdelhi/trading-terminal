@@ -7,6 +7,7 @@
  */
 import { assertEquals } from 'jsr:@std/assert@1';
 import { labelOf, othersOf } from './formula-meta.ts';
+import { DELIVERY } from './delivery.ts';
 
 interface Exports {
   memory: WebAssembly.Memory;
@@ -73,6 +74,26 @@ Deno.test('another market is asked for by name, then read from six columns after
   assertEquals([[...wanted], [...read]], [[], ['bybit-perp', 'okx-spot:ETH']]);
   assertEquals(second.values.slice(0, 4), [2, 4, 0, 0]);
   assertEquals(second.values.slice(4, 8).every(Number.isNaN), true);
+});
+
+Deno.test('delivery is asked for only by a script that reads it, under the name engine/delivery serves, then read as a market', () => {
+  const time = [0, 1, 2].map((i) => 1_765_152_000_000 + i * 86_400_000);
+  const bars = [time, [100, 100, 100], [110, 110, 110], [90, 90, 90], [100, 100, 100], [10, 10, 10], [-1, -1, -1]];
+  const asks = (src: string, names = '', others: number[][] = []) => {
+    const out = run(src, bars, names, others);
+    assertEquals(out.ok, true, out.text);
+    const [wanted, read] = [new Set<string>(), new Set<string>()];
+    othersOf(out.text, wanted, read);
+    return { wanted: [...wanted], read: [...read], values: out.values };
+  };
+  assertEquals(asks('pane own\nplot(close, "C")').wanted, [], 'a script that does not read it asks nothing');
+  const src = 'pane own\nplot(delivery, "D")\nplot(delivered, "Q")';
+  assertEquals(asks(src).wanted, [DELIVERY]);
+  const nan = Number.NaN;
+  const pct = [40, nan, 70];
+  const given = asks(src, DELIVERY, [pct, pct, pct, pct, [1000, nan, 9000], [nan, nan, nan]]);
+  assertEquals([given.wanted, given.read], [[], [DELIVERY]]);
+  assertEquals([given.values[0], given.values[2], given.values[3], given.values[5]], [40, 70, 1000, 9000]);
 });
 
 Deno.test('a script that names itself is named so in the legend, its author kept', () => {

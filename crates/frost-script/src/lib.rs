@@ -77,6 +77,9 @@ pub const MAX_STEPS: u64 = 40_000_000;
 pub const MAX_BARS: usize = 100_000;
 /// Other markets one script reads: `cvd("bybit-perp")`.
 pub const MAX_MARKETS: usize = 40;
+/// What the page gives as a market's bars for `delivery` and `delivered`: an NSE stock's day,
+/// its close the share delivered in percent and its volume the shares, on each bar of that day.
+pub const DELIVERY: &str = "delivery";
 /// Higher timeframes one script reads: `high("1D", 1)`.
 pub const MAX_TIMEFRAMES: usize = 8;
 pub const MAX_LISTS: usize = 32;
@@ -412,6 +415,9 @@ pub fn run_alerts(src: &str, inputs: &[f64], bars: &Bars, decimals: u8, steps: u
         return Err(Error::whole("this script has no alert(condition, \"Text\")"));
     }
     let out = run::run(&p, bars, decimals.min(12), steps)?;
+    if out.wanted.iter().any(|w| w == DELIVERY) {
+        return Err(Error::whole("an alert's script reads its own bars alone: delivery and delivered are read on a chart"));
+    }
     if !out.wanted.is_empty() {
         return Err(Error::whole("an alert's script reads its own market alone"));
     }
