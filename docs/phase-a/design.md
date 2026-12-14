@@ -77,7 +77,7 @@ pub trait PriceSource: Send + Sync { fn last(&self, market:&str) -> Option<(f64,
 - `TRADOOR_INTRADAY_UNIVERSE`: default 1500.
 
 **Token handling:**
-- A token pasted in the UI is saved to `{data}/brokers/dhan/token.json` (mode 0600) and overrides the environment variable.
+- A token pasted in the UI is saved to `{secrets}/dhan/token.json` (mode 0600; `TRADOOR_SECRETS_DIR`, default `{data}/secrets`, never served by `/data`). Of it and the environment variable's, the valid one that runs out later is used. Only the server's owner may paste it: local mode's account, else `TRADOOR_OWNER`.
 - Expiry is read from the JWT `exp` claim.
 - The server warns through `notify::Notifier` 60 min before expiry and on `AuthExpired`.
 
@@ -119,7 +119,8 @@ GET /api/index/candles?symbol=X_NS&interval=5m -> intraday.rs: stored base ∪ t
 
 ## (d) Storage
 - `{data}/series/index/{SYM}/{1m|5m}/{YYYY|YYYY-MM|YYYY-MM-DD}.tdc.gz`. Write no manifest: the browser reads through the API, which applies the session gate.
-- `{data}/brokers/dhan/instruments/{YYYYMMDD}.csv.gz`, `instruments.json` and `token.json`.
+- `{data}/brokers/dhan/instruments/{YYYYMMDD}.csv.gz` and `instruments.json`; the token in `{secrets}/dhan/token.json`.
+- `/data` serves only `/{venue}/{SYM}/manifest.json` and `/{venue}/{SYM}/{base}/{period}.tdc.gz`, and never an NSE market's 1m/5m bars (bins/server `api::public_data_path`).
 - `{data}/intraday/backfill.json` and `{data}/intraday/rvol/{YYYYMMDD}.json`.
 - `{data}/mtf/{YYYYMMDD}.json` and `current.json`.
 - `{data}/nse/sessions.json`.

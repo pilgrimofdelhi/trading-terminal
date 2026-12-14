@@ -10,7 +10,7 @@
 //! `TRADOOR_MTF_URL` names another URL in the same format, or `off` to read
 //! none. dhan.co/mtf-stocks-list itself is a web page and is never scraped.
 //!
-//! **Upload.** An account can upload a list instead (or as well): a CSV with a
+//! **Upload.** The server's owner (`brokers::Caller`) can upload a list instead (or as well): a CSV with a
 //! symbol, ISIN or company-name column and an optional leverage or margin %
 //! column, a plain list of symbols one per line, or Dhan's instrument CSV
 //! itself. Rows are matched to the NSE tickers of the bhavcopy's
@@ -32,7 +32,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::api::{owner, ApiError, ApiResult, AppState};
+use crate::api::{ApiError, ApiResult, AppState};
 use crate::dns::Doh;
 
 /// The most an uploaded list may be.
@@ -196,10 +196,10 @@ impl Mtf {
         }
     }
 
-    /// An upload, from an account only.
-    fn take(&self, is_account: bool, body: &[u8], now: i64) -> ApiResult<Value> {
-        if !is_account {
-            return Err(ApiError::forbidden("sign in to upload the MTF list"));
+    /// An upload, from the server's owner only.
+    fn take(&self, caller: crate::brokers::Caller, body: &[u8], now: i64) -> ApiResult<Value> {
+        if caller != crate::brokers::Caller::Owner {
+            return Err(ApiError::forbidden("only this server's owner may upload the MTF list"));
         }
         let text = decode(body);
         if text.trim().is_empty() {
@@ -244,11 +244,12 @@ pub async fn current(State(state): State<AppState>) -> Response {
     ([(header::CACHE_CONTROL, "public, max-age=300")], Json(state.mtf.answer())).into_response()
 }
 
-/// `POST /api/mtf/upload`: a broker's MTF list as CSV or one symbol a line; an account only.
+/// `POST /api/mtf/upload`: a broker's MTF list as CSV or one symbol a line;
+/// the server's owner only (`brokers::caller_of`).
 /// Answers `{saved, asOf, count, matched, unmatched:[...], unmatchedCount, skipped, format}`.
 pub async fn upload(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> ApiResult<Json<Value>> {
-    let is_account = owner(&headers).is_ok_and(|o| state.sessions.is_account(&o));
-    state.mtf.take(is_account, &body, tradoor_store::now_ms()).map(Json)
+    let (caller, _) = crate::brokers::caller_of(&state, &headers).await;
+    state.mtf.take(caller, &body, tradoor_store::now_ms()).map(Json)
 }
 
 // ---------------------------------------------------------------- days
@@ -712,10 +713,10 @@ NSE,E,7777,INE777X01010,ETF,,NIFTYBEES,NIPPON ETF,Nifty Bees,ETF,EQ,1.0,,,,1.000
         let m = Mtf::new(&dir);
         assert_eq!(m.answer(), json!({ "asOf": null, "source": null, "count": 0, "stocks": {} }));
         let now = 1_797_235_200_000; // 2026-12-14 08:00 UTC, 13:30 IST
-        let err = m.take(false, b"RELIANCE\n", now).unwrap_err();
+        let err = m.take(crate::brokers::Caller::Account, b"RELIANCE\n", now).unwrap_err();
         assert_eq!(err.0, axum::http::StatusCode::FORBIDDEN);
 
-        let got = m.take(true, b"Symbol,Leverage\nRELIANCE,5\nM&M,4x\nBAJAJ AUTO,\nWHOKNOWS,3\n", now).unwrap();
+        let got = m.take(crate::brokers::Caller::Owner, b"Symbol,Leverage\nRELIANCE,5\nM&M,4x\nBAJAJ AUTO,\nWHOKNOWS,3\n", now).unwrap();
         assert_eq!(got["saved"], true);
         assert_eq!(got["asOf"], "2026-12-14");
         assert_eq!(got["matched"], 3);
@@ -732,11 +733,11 @@ NSE,E,7777,INE777X01010,ETF,,NIFTYBEES,NIPPON ETF,Nifty Bees,ETF,EQ,1.0,,,,1.000
         assert_eq!(Mtf::new(&dir).answer()["count"], 3);
 
         // Nothing matching keeps nothing.
-        let err = m.take(true, b"FOO\nBAR\n", now).unwrap_err();
+        let err = m.take(crate::brokers::Caller::Owner, b"FOO\nBAR\n", now).unwrap_err();
         assert_eq!(err.0, axum::http::StatusCode::BAD_REQUEST);
         assert!(err.1.contains("FOO"), "{}", err.1);
         assert_eq!(m.answer()["count"], 3);
-        assert_eq!(m.take(true, b"  \n", now).unwrap_err().0, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(m.take(crate::brokers::Caller::Owner, b"  \n", now).unwrap_err().0, axum::http::StatusCode::BAD_REQUEST);
         let _ = std::fs::remove_dir_all(dir);
     }
 

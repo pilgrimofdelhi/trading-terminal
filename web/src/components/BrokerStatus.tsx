@@ -70,15 +70,17 @@ export function BrokerPanel() {
         const history = () => backfillText(b().backfill);
         return (
           <div class="bk-panel">
-            <div class="bk-row">
-              <span class="bk-key">Token</span>
-              <span class="bk-val" classList={{ bear: expired(), warn: soon() }}>
-                {untilText(b().token, now(), offset())}
-                <Show when={b().tokenSource === 'env'}>
-                  <span class="dim"> · from the .env file</span>
-                </Show>
-              </span>
-            </div>
+            <Show when={b().owner !== false} fallback={<p class="bk-none dim">Only this server’s owner sees the token and can paste a new one.</p>}>
+              <div class="bk-row">
+                <span class="bk-key">Token</span>
+                <span class="bk-val" classList={{ bear: expired(), warn: soon() }}>
+                  {untilText(b().token, now(), offset())}
+                  <Show when={b().tokenSource === 'env'}>
+                    <span class="dim"> · from the .env file</span>
+                  </Show>
+                </span>
+              </div>
+            </Show>
             <div class="bk-row">
               <span class="bk-key">Live feed</span>
               <span class="bk-val" classList={{ bull: b().feed?.state === 'live', bear: b().feed?.state === 'down' || b().feed?.state === 'authExpired' }}>
@@ -109,7 +111,9 @@ export function BrokerPanel() {
                 {expired() ? 'The token has expired: live NSE prices are stopped until you paste a new one below.' : 'The token runs out soon: paste a new one below to keep live prices flowing.'}
               </p>
             </Show>
-            <TokenPaste />
+            <Show when={b().owner !== false}>
+              <TokenPaste />
+            </Show>
           </div>
         );
       }}
@@ -133,7 +137,7 @@ function TokenPaste() {
       box.value = '';
       setFilled(false);
       const until = r.expiresAt ? wall(r.expiresAt, offsetMinutes(timeZone(), r.expiresAt)) : null;
-      setSaid({ ok: true, text: until ? `Saved. Dhan accepted the token: it is good until ${until.day} ${until.hm}.` : 'Saved. Dhan accepted the token.' });
+      setSaid({ ok: true, text: until ? `Token saved (valid until ${until.day} ${until.hm}). The live feed will confirm it at the next connection.` : 'Token saved. The live feed will confirm it at the next connection.' });
     } else setSaid({ ok: false, text: r.message });
   };
   return (

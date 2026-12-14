@@ -1424,7 +1424,7 @@ function OwnerRows() {
 /**
  * The MTF list (lib/mtf, bins/server mtf.rs): which NSE stocks the broker
  * funds on margin, as the chart's info box and Stock 360 mark them. The server
- * reads Dhan's each morning; an account can upload its own broker's instead.
+ * reads Dhan's each morning; the server's owner can upload their own broker's instead.
  */
 function MtfSection() {
   const [list, { refetch }] = createResource(() => loadMtf());

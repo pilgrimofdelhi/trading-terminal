@@ -1,8 +1,13 @@
 //! A broker's settings and its access token.
 //!
 //! Dhan's token lasts a day and is pasted in the UI. One pasted is saved to
-//! `{data}/brokers/dhan/token.json`, readable by this user alone (0600), and
-//! wins over `TRADOOR_DHAN_ACCESS_TOKEN`. When it runs out is read from the
+//! `{secrets}/dhan/token.json`, readable by this user alone (0600, in a 0700
+//! folder), and wins over `TRADOOR_DHAN_ACCESS_TOKEN`. `{secrets}` is
+//! `TRADOOR_SECRETS_DIR`, by default `{data}/secrets`: kept with the data (so
+//! a container's data volume keeps it across restarts) but never served, as
+//! `/data` serves the candle partitions alone (bins/server `api.rs`). A token
+//! saved by an older version at `{data}/brokers/dhan/token.json` is moved there
+//! at start and the old file deleted. When it runs out is read from the
 //! JWT's `exp` claim, decoded and **not verified**: only Dhan can verify it,
 //! and it refuses a bad one anyway.
 //!
@@ -22,6 +27,10 @@ pub const ENV_ACCESS_TOKEN: &str = "TRADOOR_DHAN_ACCESS_TOKEN";
 pub const ENV_REST_URL: &str = "TRADOOR_DHAN_REST_URL";
 pub const ENV_FEED_URL: &str = "TRADOOR_DHAN_FEED_URL";
 pub const ENV_INSTRUMENTS_URL: &str = "TRADOOR_DHAN_INSTRUMENTS_URL";
+/// The folder secrets are kept in, outside what `/data` serves.
+pub const ENV_SECRETS_DIR: &str = "TRADOOR_SECRETS_DIR";
+/// `{data}/secrets`: where secrets are kept when `TRADOOR_SECRETS_DIR` is not set.
+pub const DEFAULT_SECRETS: &str = "secrets";
 
 /// Where Dhan is reached. Tests point these at local mocks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,8 +73,10 @@ pub struct DhanConfig {
     /// The token from the environment, which a saved one overrides.
     pub env_token: Option<Secret>,
     pub urls: DhanUrls,
-    /// `{data}/brokers/dhan`: the token, the instrument lists.
+    /// `{data}/brokers/dhan`: the instrument lists.
     pub dir: PathBuf,
+    /// `{secrets}/dhan`: the saved token, and whom to tell of it.
+    pub secrets: PathBuf,
 }
 
 impl DhanConfig {
@@ -81,14 +92,25 @@ impl DhanConfig {
             env_token: (!token.is_empty()).then(|| Secret::new(token)),
             urls: DhanUrls::default(),
             dir: data_dir.join("brokers").join("dhan"),
+            secrets: data_dir.join(DEFAULT_SECRETS).join("dhan"),
         })
+    }
+
+    /// Secrets kept under `dir` (`TRADOOR_SECRETS_DIR`) rather than `{data}/secrets`.
+    pub fn with_secrets_dir(mut self, dir: &Path) -> Self {
+        self.secrets = dir.join("dhan");
+        self
     }
 
     /// From `TRADOOR_DHAN_*`, read through `lookup` (tests pass a map).
     pub fn from_lookup(data_dir: &Path, lookup: impl Fn(&str) -> Option<String>) -> Option<Self> {
         let id = lookup(ENV_CLIENT_ID).unwrap_or_default();
         let token = lookup(ENV_ACCESS_TOKEN).unwrap_or_default();
-        Some(Self::new(&id, &token, data_dir)?.with_urls(DhanUrls::from_lookup(&lookup)))
+        let mut config = Self::new(&id, &token, data_dir)?.with_urls(DhanUrls::from_lookup(&lookup));
+        if let Some(dir) = lookup(ENV_SECRETS_DIR).map(|d| d.trim().to_string()).filter(|d| !d.is_empty()) {
+            config = config.with_secrets_dir(Path::new(&dir));
+        }
+        Some(config)
     }
 
     /// From the process's environment.
@@ -102,12 +124,23 @@ impl DhanConfig {
     }
 
     pub fn token_path(&self) -> PathBuf {
+        self.secrets.join("token.json")
+    }
+
+    /// Where versions before the secrets folder saved the token: under the
+    /// served data folder. Moved from at start (`tokens`).
+    pub fn legacy_token_path(&self) -> PathBuf {
         self.dir.join("token.json")
     }
 
-    /// The token store: the saved token if there is one, else the environment's.
+    /// The token store: the saved token if there is one, else the
+    /// environment's. A token saved where older versions kept it is moved
+    /// into the secrets folder first.
     pub fn tokens(&self) -> TokenStore {
-        TokenStore::load(self.token_path(), self.env_token.clone())
+        if let Err(e) = move_private(&self.legacy_token_path(), &self.token_path()) {
+            tracing::error!(error = %e, "the saved broker token could not be moved to the secrets folder");
+        }
+        TokenStore::load(self.token_path(), self.env_token.clone()).for_client(self.client_id.clone())
     }
 }
 
@@ -134,6 +167,8 @@ pub struct TokenStore {
     path: PathBuf,
     env: Option<Secret>,
     saved: RwLock<Option<Secret>>,
+    /// The client id a pasted token's `dhanClientId` must name, when it names one.
+    client_id: Option<Secret>,
 }
 
 impl TokenStore {
@@ -151,7 +186,13 @@ impl TokenStore {
             },
             Err(_) => None,
         };
-        Self { path, env, saved: RwLock::new(saved) }
+        Self { path, env, saved: RwLock::new(saved), client_id: None }
+    }
+
+    /// A store that refuses a token issued to another client id than `client_id`.
+    pub fn for_client(mut self, client_id: Secret) -> Self {
+        self.client_id = Some(client_id);
+        self
     }
 
     /// The token to use: the saved one, else the environment's.
@@ -177,6 +218,15 @@ impl TokenStore {
     /// it is a JWT with an `exp` claim that has not passed.
     pub fn save(&self, token: Secret, now_ms: i64) -> Result<TokenInfo> {
         let token = Secret::new(token.expose().trim());
+        if !token.expose().bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'=')) {
+            return Err(BrokerError::Config("that is not an access token: it holds characters a token never has".into()));
+        }
+        if let (Some(want), Some(got)) = (&self.client_id, jwt_claim(token.expose(), "dhanClientId")) {
+            let got = got.as_str().map(str::to_string).or_else(|| got.as_i64().map(|n| n.to_string())).unwrap_or_default();
+            if got.trim() != want.expose() {
+                return Err(BrokerError::Config("that access token was issued to another Dhan client id than the one this server is set up with".into()));
+            }
+        }
         let info = token_info(&token, now_ms);
         if info.expires_at.is_none() {
             return Err(BrokerError::Config("that is not an access token: no expiry could be read from it".into()));
@@ -193,15 +243,43 @@ impl TokenStore {
     }
 }
 
+/// Moves a private file from where an older version kept it (`from`) to
+/// `to`, mode 0600, and deletes the old one. When both are there the newer
+/// place wins and the old file is deleted all the same. Nothing at `from`:
+/// nothing done.
+pub fn move_private(from: &Path, to: &Path) -> std::io::Result<()> {
+    let bytes = match std::fs::read(from) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !to.exists() {
+        write_private(to, &bytes)?;
+        tracing::info!(to = %to.display(), "a saved secret moved out of the data folder");
+    }
+    std::fs::remove_file(from)
+}
+
+/// Makes `dir` and its parents, the last readable by this user only (0700).
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 /// Writes `bytes` to `path` readable by this user only, replacing it whole.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        private_dir(dir)?;
     }
-    let tmp = path.with_extension("json.tmp");
+    let tmp = unique_tmp(path);
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -214,25 +292,44 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    f.write_all(bytes)?;
-    f.sync_all()?;
+    let written = f.write_all(bytes).and_then(|_| f.sync_all());
     drop(f);
-    std::fs::rename(&tmp, path)
+    match written.and_then(|_| std::fs::rename(&tmp, path)) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+/// A temporary name beside `path` no other writer uses: this process's id and
+/// a counter, so two saves at once never write the same file.
+pub fn unique_tmp(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
 }
 
 /// The `exp` claim of a JWT, as epoch milliseconds, read without verifying
 /// the signature. `None` when it is not a JWT or carries no `exp`.
 pub fn jwt_expiry_ms(token: &str) -> Option<i64> {
+    let exp = jwt_claim(token, "exp")?;
+    let secs = exp.as_i64().or_else(|| exp.as_f64().map(|f| f as i64))?;
+    secs.checked_mul(1000)
+}
+
+/// A claim of a JWT's payload, read without verifying the signature.
+pub fn jwt_claim(token: &str, name: &str) -> Option<serde_json::Value> {
     let mut parts = token.trim().split('.');
     let (_header, payload, _sig) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() {
         return None;
     }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
-    let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let exp = claims.get("exp")?;
-    let secs = exp.as_i64().or_else(|| exp.as_f64().map(|f| f as i64))?;
-    secs.checked_mul(1000)
+    let mut claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    claims.get_mut(name).map(serde_json::Value::take)
 }
 
 /// What can be told of a token without asking the broker: valid while its
@@ -256,7 +353,9 @@ pub(crate) mod tests {
     }
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tradoor-brokers-{name}-{}-{}", std::process::id(), crate::now_ms()));
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("tradoor-brokers-{name}-{}-{}-{}", std::process::id(), crate::now_ms(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -299,7 +398,11 @@ pub(crate) mod tests {
         assert!(c.env_token.is_none());
         assert_eq!(c.urls.rest, "http://127.0.0.1:9/v2");
         assert_eq!(c.urls.feed, DhanUrls::default().feed);
-        assert_eq!(c.token_path(), Path::new("/data/brokers/dhan/token.json"));
+        assert_eq!(c.token_path(), Path::new("/data/secrets/dhan/token.json"), "outside every folder /data serves");
+        let env: HashMap<&str, &str> = [(ENV_CLIENT_ID, "1100"), (ENV_SECRETS_DIR, "/var/lib/tradoor-secrets")].into();
+        let c = DhanConfig::from_lookup(dir, |k| env.get(k).map(|v| v.to_string())).unwrap();
+        assert_eq!(c.token_path(), Path::new("/var/lib/tradoor-secrets/dhan/token.json"));
+        assert_eq!(c.dir, Path::new("/data/brokers/dhan"), "the instrument lists stay with the data");
         assert!(!format!("{c:?}").contains("1100"), "the client id stays out of Debug");
     }
 
@@ -332,6 +435,51 @@ pub(crate) mod tests {
         let again = config.tokens();
         assert_eq!(again.source(), TokenSource::Saved);
         assert_eq!(again.current().unwrap().expose(), pasted);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_token_saved_under_the_data_folder_is_moved_to_the_secrets_folder() {
+        let dir = temp_dir("legacy");
+        let config = DhanConfig::new("1100", "", &dir).unwrap();
+        let pasted = jwt(r#"{"exp":4102444800}"#);
+        let old = dir.join("brokers/dhan/token.json");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, format!(r#"{{"token":"{pasted}","savedAt":1}}"#)).unwrap();
+        let store = config.tokens();
+        assert_eq!(store.current().unwrap().expose(), pasted, "read from its new place");
+        assert!(!old.exists(), "the copy /data could reach is gone");
+        assert!(config.token_path().is_file());
+        assert!(config.token_path().starts_with(dir.join("secrets")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(config.token_path()).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(config.token_path().parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        // Both there (an old version ran again): the secrets folder's wins, the old one goes.
+        std::fs::write(&old, r#"{"token":"stale.stale.stale","savedAt":1}"#).unwrap();
+        assert_eq!(config.tokens().current().unwrap().expose(), pasted);
+        assert!(!old.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_token_for_another_client_or_with_odd_characters_is_refused() {
+        let dir = temp_dir("client");
+        let store = DhanConfig::new("1100000001", "", &dir).unwrap().tokens();
+        let other = jwt(r#"{"exp":4102444800,"dhanClientId":"1100000002"}"#);
+        assert!(matches!(store.save(Secret::new(other), 0), Err(BrokerError::Config(m)) if !m.contains("1100")), "and the reason names no id");
+        // The auditor's: a token carrying URL metacharacters.
+        let e = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let odd = format!("x&clientId=OTHER.{}.sig#frag", e.encode(r#"{"exp":4102444800}"#));
+        assert!(matches!(store.save(Secret::new(odd), 0), Err(BrokerError::Config(_))));
+        assert!(matches!(store.save(Secret::new(format!("{} x", jwt(r#"{"exp":4102444800}"#))), 0), Err(BrokerError::Config(_))), "an inner space");
+        assert_eq!(store.source(), TokenSource::None, "nothing was saved");
+        // Its own id, as a string or a number, and a token naming none: taken.
+        assert!(store.save(Secret::new(jwt(r#"{"exp":4102444800,"dhanClientId":"1100000001"}"#)), 0).is_ok());
+        assert!(store.save(Secret::new(jwt(r#"{"exp":4102444800,"dhanClientId":1100000001}"#)), 0).is_ok());
+        assert!(store.save(Secret::new(jwt(r#"{"exp":4102444800}"#)), 0).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -8,7 +8,7 @@
  * Read by the top bar's dot (components/BrokerStatus.tsx) and Settings → Broker.
  */
 import { createSignal } from 'solid-js';
-import { authHeaders } from './owner';
+import { authHeaders, session } from './owner';
 import { everyVisible } from './visible-poll';
 
 export type FeedState = 'live' | 'connecting' | 'down' | 'authExpired' | 'idle';
@@ -40,6 +40,8 @@ export interface Broker {
   id: string;
   name: string;
   configured: boolean;
+  /** Whether this browser is signed in as the server's owner: only then are the token and the details told. */
+  owner?: boolean;
   token?: { valid: boolean; expiresAt: number | null };
   tokenSource?: 'env' | 'saved' | 'none' | null;
   caps?: Record<string, unknown>;
@@ -148,15 +150,16 @@ export function untilText(token: Broker['token'], now: number, offsetMin: number
   return `valid until ${w.day} ${w.hm} · ${leftText(at - now)}`;
 }
 
-/** The token can no longer be used: none, refused, or run out. */
+/** The token can no longer be used: none, refused, or run out. Not known (false) to anyone but the owner, bar a refused one. */
 export function tokenExpired(b: Broker, now: number): boolean {
+  if (b.owner === false) return b.feed?.state === 'authExpired';
   const t = b.token;
   return !t?.valid || (typeof t.expiresAt === 'number' && t.expiresAt <= now) || b.feed?.state === 'authExpired';
 }
 
 /** Whether to nudge the owner to paste a new token: expired, or under two hours left. */
 export function needsToken(b: Broker, now: number): boolean {
-  if (!b.configured) return false;
+  if (!b.configured || b.owner === false) return false;
   if (tokenExpired(b, now)) return true;
   const at = b.token?.expiresAt;
   return typeof at === 'number' && at - now < REMIND_MS;
@@ -183,6 +186,7 @@ export function lightOf(b: Broker | null | undefined, now: number): Light | null
   const feed = b.feed;
   if (tokenExpired(b, now)) {
     const none = !b.token?.expiresAt && b.tokenSource === 'none';
+    if (b.owner === false) return { tone: 'bear', label: 'Dhan token expired', tip: 'NSE live prices are stopped until the server’s owner pastes a new access token.', remind };
     return { tone: 'bear', label: none ? 'Dhan needs a token' : 'Dhan token expired', tip: 'NSE live prices are stopped. Click to paste a new access token.', remind };
   }
   const soon = remind ? ` The token runs out soon (${leftText((b.token?.expiresAt ?? now) - now)}): paste a new one.` : '';
@@ -267,7 +271,8 @@ export function backfillText(b: Backfill | null | undefined): { text: string; pa
 /** The server's words for a refused token, in plain ones. */
 export function saveError(status: number, message: string): string {
   if (status === 0) return 'The Stonky server is not reachable. Check it is running, then try again.';
-  if (status === 401) return 'Sign in first (Settings → Account): only your signed-in account can set the token.';
+  if (status === 401) return 'Sign in first (Settings → Account): only the server owner’s signed-in account can set the token.';
+  if (status === 403) return 'Only this server’s owner can set the token (the account named in TRADOOR_OWNER, or local mode’s account).';
   if (status === 404) return 'Dhan is not set up on this server: add your Client ID to the .env file first.';
   if (status === 400) return `Dhan's token was not accepted: it could not be read or has already expired. Copy the whole token again${message ? ` (${message})` : ''}.`;
   return `The token was not saved${message ? `: ${message}` : ''}. Try again in a minute.`;
@@ -292,7 +297,8 @@ let asking: Promise<void> | null = null;
 export function refresh(): Promise<void> {
   asking ??= (async () => {
     try {
-      const res = await fetch('/api/broker/status');
+      // Signed in, the owner is told the token's state too; signed out, no id is sent (local mode would refuse it).
+      const res = await fetch('/api/broker/status', { headers: session() ? authHeaders() : {} });
       const body = (await res.json()) as { brokers?: Broker[] };
       const d = body.brokers?.find((b) => b.id === 'dhan') ?? body.brokers?.[0] ?? null;
       setBroker(d);

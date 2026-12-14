@@ -117,6 +117,17 @@ Deno.test('the reminder shows under two hours left, and on an expired token', ()
   assert(l.tip.includes('1h 30m left'), l.tip);
 });
 
+Deno.test('anyone but the owner sees the feed alone, never a token nudge', () => {
+  const pub: Broker = { id: 'dhan', name: 'Dhan', configured: true, owner: false, caps: { liveTicks: true }, feed: { state: 'live' }, live: true };
+  assertEquals(needsToken(pub, NOW), false);
+  const l = lightOf(pub, NOW)!;
+  assertEquals([l.tone, l.label, l.remind], ['bull', 'Dhan live', false]);
+  assertEquals(lightOf({ ...pub, feed: { state: 'idle' } }, NOW)!.label, 'Dhan idle');
+  const refused = lightOf({ ...pub, feed: { state: 'authExpired' } }, NOW)!;
+  assertEquals([refused.tone, refused.remind], ['bear', false]);
+  assert(refused.tip.includes('owner'), refused.tip);
+});
+
 Deno.test('the feed line', () => {
   assertEquals(feedText(dhan()), 'Live · 812 stocks streaming (up to 1,000)');
   assertEquals(feedText(dhan({ feed: null })), 'Starting…');
@@ -164,6 +175,7 @@ Deno.test('a refused save is said plainly', () => {
   assert(saveError(400, 'token expired').includes('already expired'));
   assert(saveError(0, '').includes('not reachable'));
   assert(saveError(404, '').includes('.env'));
+  assert(saveError(403, 'only this server\'s owner may set a broker\'s token').includes('owner'));
 });
 
 Deno.test('setToken sends the cleaned token to the server alone, and keeps it nowhere', async () => {

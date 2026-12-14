@@ -154,9 +154,19 @@ struct Cli {
     #[arg(long, env = "TRADOOR_DHAN_CLIENT_ID", default_value = "", hide_env_values = true)]
     dhan_client_id: String,
     /// Dhan's access token (it lasts a day). One pasted in Settings is saved
-    /// under the data directory and wins over this.
+    /// in the secrets folder and used while it runs out later than this one.
     #[arg(long, env = "TRADOOR_DHAN_ACCESS_TOKEN", default_value = "", hide_env_values = true)]
     dhan_access_token: String,
+    /// Where secrets (the broker's saved token) are kept: never served. By
+    /// default `{data-dir}/secrets`, inside the data volume so they outlive a
+    /// container, outside every folder `/data` serves.
+    #[arg(long, env = "TRADOOR_SECRETS_DIR")]
+    secrets_dir: Option<PathBuf>,
+    /// The server owner's account id (Settings → Account), who alone may set
+    /// the broker's token and upload the MTF list. Not needed in local mode,
+    /// whose one account is the owner; without it elsewhere nobody may.
+    #[arg(long, env = "TRADOOR_OWNER", default_value = "")]
+    owner: String,
     /// Markets streamed live from the broker at once, at most.
     #[arg(long, env = "TRADOOR_LIVE_MAX", default_value_t = live::DEFAULT_MAX)]
     live_max: usize,
@@ -388,8 +398,12 @@ async fn main() -> anyhow::Result<()> {
             let presence = presence::Presence::start(&cli.admin_key, work.clone());
             let liq_map = if open_interest.is_some() { Some(liq_map::LiqMap::new(&doh, DataDir::new(&cli.data_dir))?) } else { None };
             // A broker only when its client id was given: without one the server runs as before.
-            let dhan = tradoor_brokers::DhanConfig::new(&cli.dhan_client_id, &cli.dhan_access_token, &cli.data_dir).map(|c| c.with_urls(tradoor_brokers::DhanUrls::from_env()));
-            let brokers = brokers::Brokers::new(dhan, &cli.data_dir);
+            let secrets = cli.secrets_dir.clone().unwrap_or_else(|| cli.data_dir.join(tradoor_brokers::config::DEFAULT_SECRETS));
+            if let Err(e) = tradoor_brokers::config::private_dir(&secrets) {
+                tracing::warn!(error = %e, dir = %secrets.display(), "the secrets folder could not be made");
+            }
+            let dhan = tradoor_brokers::DhanConfig::new(&cli.dhan_client_id, &cli.dhan_access_token, &cli.data_dir).map(|c| c.with_urls(tradoor_brokers::DhanUrls::from_env()).with_secrets_dir(&secrets));
+            let brokers = brokers::Brokers::new(dhan, &cli.data_dir, Some(cli.owner.clone()));
             let intraday = intraday::Intraday::open(&cli.data_dir);
             let live = live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max);
             intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe);

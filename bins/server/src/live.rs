@@ -937,10 +937,10 @@ pub mod tests {
         assert!(matches!(rx.recv().await.unwrap(), LiveEvent::Bar { bar, .. } if bar.open_time == at(10, 1, 0)));
         // Status changes reach the broker's status and subscribers; auth expiry warns once.
         assert!(r.hub.on_event(FeedEvent::Status(FeedStatus::Live { subscribed: 1 })).is_none());
-        assert_eq!(r.brokers.status(0)["brokers"][0]["feed"]["state"], "live");
+        assert_eq!(r.brokers.status(0, true)["brokers"][0]["feed"]["state"], "live");
         assert!(r.hub.on_event(FeedEvent::Status(FeedStatus::AuthExpired)).is_some());
         assert!(r.hub.on_event(FeedEvent::Status(FeedStatus::AuthExpired)).is_none());
-        assert_eq!(r.brokers.status(0)["brokers"][0]["live"], false);
+        assert_eq!(r.brokers.status(0, true)["brokers"][0]["live"], false);
     }
 
     #[tokio::test]
@@ -999,13 +999,13 @@ pub mod tests {
         r.hub.plan_once().await;
         let ids: Vec<String> = r.fake.wanted().into_iter().map(|i| i.0).collect();
         assert_eq!(ids, ["IDX_I:13", "IDX_I:25", "NSE_EQ:11536", "NSE_EQ:1594", "NSE_EQ:3045"], "indices (majors first), shortlist, watchlist, demand; turnover past the cap");
-        let s = r.brokers.status(0);
+        let s = r.brokers.status(0, true);
         assert_eq!((s["brokers"][0]["wanted"].clone(), s["brokers"][0]["max"].clone()), (serde_json::json!(5), serde_json::json!(5)));
         // After the close: nothing wanted, the state kept.
         r.clock.store(at(15, 40, 0), Ordering::SeqCst);
         r.hub.plan_once().await;
         assert!(r.fake.wanted().is_empty());
-        assert_eq!(r.brokers.status(0)["brokers"][0]["feed"]["state"], "idle");
+        assert_eq!(r.brokers.status(0, true)["brokers"][0]["feed"]["state"], "idle");
         assert!(r.hub.planned().is_empty());
     }
 }
