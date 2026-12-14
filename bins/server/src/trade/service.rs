@@ -1614,7 +1614,14 @@ impl Trade {
     /// The service from its files under `{data_dir}/trade` (none: a fresh paper account).
     pub fn open(data_dir: &Path, hub: Option<Arc<LiveHub>>, info: Arc<dyn MarketInfo>, clock: NseClock, now: Clock) -> Arc<Self> {
         let store = Store::new(data_dir);
-        let settings: Settings = Store::read(&store.settings_path()).and_then(|b| serde_json::from_slice(&b).ok()).filter(|s: &Settings| s.validate().is_ok()).unwrap_or_default();
+        let settings: Settings = Store::read(&store.settings_path()).and_then(|b| serde_json::from_slice(&b).ok())
+            // A ticket life saved before the 600 s cap is brought under it rather than losing every setting.
+            .map(|mut s: Settings| {
+                s.ticket_ttl_sec = s.ticket_ttl_sec.clamp(1, 600);
+                s
+            })
+            .filter(|s: &Settings| s.validate().is_ok())
+            .unwrap_or_default();
         let prices: Arc<dyn PriceSource> = Arc::new(Prices(hub.clone()));
         let (st, broker, generation, legacy) = read_book(&store, &prices);
         let broker = broker.unwrap_or_else(|| PaperBroker::new(PaperConfig { capital: settings.capital, ..PaperConfig::default() }, prices.clone()));
