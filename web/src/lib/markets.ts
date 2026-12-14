@@ -89,6 +89,12 @@ export const isChartMarket = (v: unknown): v is string => typeof v === 'string' 
 
 export const ratioOf = (a: string, b: string): string => `${a}/${b}`;
 
+/** Each NSE stock's own ticker by its symbol here (`M_M_NS` is M&M): the catalogue's, as read. */
+const NSE_TICKERS = new Map<string, string>();
+export function noteTicker(symbol: string, ticker: string): void {
+  NSE_TICKERS.set(symbol, ticker);
+}
+
 export function symbolOf(ref: string): string {
   const legs = ratioLegs(ref);
   if (legs) return `${symbolOf(legs[0])}/${symbolOf(legs[1])}`;
@@ -98,6 +104,9 @@ export function symbolOf(ref: string): string {
   if (m.venue === 'index' && m.symbol.endsWith('_SX')) return m.symbol.replace(/^(SEC|TH|IND)_/, '').slice(0, -3).replace(/_/g, ' ');
   // An NSE index by its name: `NIFTY_50_NSEI` is NIFTY 50.
   if (m.venue === 'index' && m.symbol.endsWith('_NSEI')) return m.symbol.slice(0, -5).replace(/_/g, ' ');
+  // An NSE stock by its ticker alone: `WELSPUNLIV_NS` is WELSPUNLIV, `M_M_NS` M&M once the
+  // catalogue is read (a dash till then, the commoner of the two a symbol here stands for).
+  if (m.venue === 'index' && m.symbol.endsWith('_NS')) return NSE_TICKERS.get(m.symbol) ?? m.symbol.slice(0, -3).replace(/_/g, '-');
   // An index is named with its dot: `BTC_D` is BTC.D.
   return m.venue === 'index' ? m.symbol.replace(/_/g, '.') : m.symbol;
 }
