@@ -2486,3 +2486,45 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .pl-row b { white-space: nowrap; flex: none; }
 .pl-row .pl-name { flex: 1; }
 .pl-when { margin-left: auto; white-space: nowrap; flex: none; }
+
+/* Broker status (components/BrokerStatus.tsx): the top bar's dot, its popover, Settings → Broker. */
+.bk-at { position: relative; display: flex; }
+.bk-btn { position: relative; }
+.bk-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+.bk-dot.bull { background: var(--bull); box-shadow: 0 0 0 2px color-mix(in oklab, var(--bull) 22%, transparent); }
+.bk-dot.warn { background: var(--warn); }
+.bk-dot.bear { background: var(--bear); box-shadow: 0 0 0 2px color-mix(in oklab, var(--bear) 25%, transparent); }
+.bk-dot.pulse { animation: pulse 2.4s ease-in-out infinite; }
+.bk-note { font-size: .625rem; }
+.bk-remind { display: inline-grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; background: var(--warn); color: #000; font-size: .5625rem; font-weight: 700; line-height: 1; }
+.bk-dot.bear ~ .bk-remind { background: var(--bear); color: #fff; }
+.bk-pop { position: absolute; z-index: 45; top: 100%; right: 0; width: 340px; max-width: calc(100vw - 16px); padding: 10px 12px; border: 1px solid var(--border); background: var(--surface); box-shadow: 0 8px 28px #000a; font-size: .6875rem; color: var(--muted); white-space: normal; }
+.bk-panel { display: flex; flex-direction: column; gap: 7px; }
+.bk-row { display: flex; align-items: baseline; gap: 10px; }
+.bk-key { flex: 0 0 64px; color: var(--dim); font-size: .625rem; letter-spacing: 0.06em; text-transform: uppercase; }
+.bk-val { flex: 1; min-width: 0; color: var(--text); line-height: 1.45; overflow-wrap: anywhere; }
+.bk-val.bull { color: var(--bull); }
+.bk-val.warn { color: var(--warn); }
+.bk-val.bear { color: var(--bear); }
+.bk-bar { display: block; height: 4px; margin-top: 4px; background: var(--surface-3); overflow: hidden; }
+.bk-bar > span { display: block; height: 100%; background: var(--bull); transition: width .4s ease; }
+.bk-nudge { margin: 0; padding: 5px 8px; border: 1px solid currentColor; line-height: 1.45; }
+.bk-nudge.warn { background: color-mix(in oklab, var(--warn) 8%, transparent); }
+.bk-nudge.bear { background: color-mix(in oklab, var(--bear) 8%, transparent); }
+.bk-paste { display: flex; flex-direction: column; gap: 5px; padding-top: 7px; border-top: 1px solid var(--border); }
+.bk-box { width: 100%; min-height: 54px; padding: 5px 7px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; font-size: .6875rem; line-height: 1.4; resize: vertical; word-break: break-all; }
+.bk-box:focus { border-color: var(--primary); outline: 0; }
+.bk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.bk-said { margin: 0; line-height: 1.45; }
+.bk-none { margin: 0; line-height: 1.5; }
+.bk-foot { margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--border); }
+.bk-link { padding: 0; color: var(--muted); font-size: .6875rem; text-decoration: underline; text-underline-offset: 2px; }
+.bk-link:hover { color: var(--primary); }
+.bk-steps { margin: 0; padding-left: 18px; line-height: 1.6; color: var(--muted); }
+.set-card .bk-key { flex-basis: 90px; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .bk-label, .bk-note { display: none; }
+  .bk-pop { position: fixed; top: 40px; right: 8px; left: 8px; width: auto; }
+  .bk-box { font-size: 1rem; }
+}
+@media (max-width: 1100px) { .bk-note { display: none; } }

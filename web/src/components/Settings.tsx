@@ -23,6 +23,7 @@ import { setSoundPrefs, soundPrefs } from '../lib/sound-prefs';
 import { playSound, SOUND_NAMES } from '../lib/sounds';
 import { pointerDrag } from '../lib/drag';
 import { loadMtf, uploadMtf, type MtfUpload } from '../lib/mtf';
+import { BrokerPanel } from './BrokerStatus';
 
 function Swatch(props: { name: string; label: string; fallback: string }) {
   const value = () => doc.theme[props.name] ?? props.fallback;
@@ -1485,11 +1486,34 @@ function MtfSection() {
   );
 }
 
+/** The broker that streams NSE (Dhan): its state and the daily token, the same as the top bar's dot. */
+function BrokerSection() {
+  return (
+    <>
+      <h2>{tl('Broker (Dhan)')}</h2>
+      <p class="lead">{tl('Dhan streams live NSE prices and downloads intraday history. Its access token lasts 24 hours, so paste a new one each morning before the market opens.')}</p>
+      <div class="set-card">
+        <BrokerPanel />
+      </div>
+      <div class="set-card">
+        <h3>{tl('How to get a new token')}</h3>
+        <ol class="bk-steps">
+          <li>{tl('Open Dhan on the web (web.dhan.co) and log in.')}</li>
+          <li>{tl('Go to Profile → Trading & Data APIs (DhanHQ) → Access token, and generate a new one. It is valid for 24 hours.')}</li>
+          <li>{tl('Copy the whole token, paste it in the box above and press Save token.')}</li>
+        </ol>
+        <p class="note">{tl('Your Client ID is set once in the .env file on your Mac (TRADOOR_DHAN_CLIENT_ID). The token goes to your Stonky server only; this browser does not keep it. Stonky also reminds you an hour before it runs out, wherever you get its notifications.')}</p>
+      </div>
+    </>
+  );
+}
+
 const SECTIONS: { id: string; label: string; icon: IconName; short?: string }[] = [
   { id: 'account', label: 'Account', icon: 'user' },
   { id: 'telegram', label: 'Notifications', icon: 'alarm', short: 'Notify' },
   // Signed in with Telegram only: an account to keep the trading accounts with.
   { id: 'trading', label: 'Trading accounts', icon: 'layers', short: 'Trading' },
+  { id: 'broker', label: 'Broker (Dhan)', icon: 'link', short: 'Broker' },
   { id: 'general', label: 'General', icon: 'settings' },
   { id: 'themes', label: 'Themes', icon: 'droplet' },
   { id: 'layouts', label: 'Layouts', icon: 'layout' },
@@ -1574,6 +1598,9 @@ export function Settings(props: { onClose(): void }) {
                 <TradingSettings />
                 <MtfSection />
               </Show>
+            </Show>
+            <Show when={section() === 'broker'}>
+              <BrokerSection />
             </Show>
             <Show when={section() === 'general'}>
               <GeneralSection />
