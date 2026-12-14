@@ -12,8 +12,9 @@
 //!   hours or not: a small queue, each market in it once.
 //!
 //! When: nightly from 16:30 IST on a trading day, and at start when the last
-//! completed day is not in yet. Never while the market is open (09:00 to 15:35
-//! IST on a trading day) but for the on-demand queue. Only completed days are
+//! completed day is not in yet. While the market is open (09:00 to 15:35 IST on
+//! a trading day) runs go on at a gentler pace, unless
+//! TRADOOR_BACKFILL_IN_MARKET_HOURS is off: then only the on-demand queue does. Only completed days are
 //! asked for; today's bars are LiveHub's until the night's run replaces them
 //! (`Intraday::write`: a bar written again replaces the kept one).
 //!
@@ -61,6 +62,8 @@ const NIGHTLY_MIN: u32 = 16 * 60 + 30;
 const GATE_BEFORE_OPEN_MIN: u32 = 15;
 /// …through five minutes past the close.
 const GATE_AFTER_CLOSE_MIN: u32 = 5;
+/// Extra wait before each request of a run while the market is open.
+const MARKET_HOURS_GAP_MS: u64 = 1_000;
 /// The cursors are written at most this often while a run goes, and at its end.
 const SAVE_EVERY_MS: i64 = 15_000;
 /// A token refused is tried again after this long even if it did not change.
@@ -199,6 +202,9 @@ pub struct Backfill {
     wake: Notify,
     /// Requests a run may make before it stops (tests).
     limit: Option<usize>,
+    /// Whether runs go on while the market is open, at a gentler pace
+    /// (`TRADOOR_BACKFILL_IN_MARKET_HOURS`, on unless `false`/`0`/`no`/`off`).
+    in_hours: bool,
 }
 
 static HANDLE: OnceLock<Arc<Backfill>> = OnceLock::new();
@@ -339,6 +345,7 @@ impl Backfill {
             queue: Mutex::new(VecDeque::new()),
             wake: Notify::new(),
             limit: None,
+            in_hours: !matches!(std::env::var("TRADOOR_BACKFILL_IN_MARKET_HOURS").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "false" | "0" | "no" | "off"),
         })
     }
 
@@ -374,8 +381,18 @@ impl Backfill {
         true
     }
 
-    /// Whether a run may go at `now`: not from 09:00 to five past the close on a trading day.
+    /// Whether a run may go at `now`: always when runs go on in market hours,
+    /// else not from 09:00 to five past the close on a trading day.
     pub(crate) fn allowed(&self, now: i64) -> bool {
+        self.in_hours || !self.market_hours(now)
+    }
+
+    /// Whether `now` is from 09:00 to five past the close on a trading day.
+    pub(crate) fn market_hours(&self, now: i64) -> bool {
+        !self.outside_hours(now)
+    }
+
+    fn outside_hours(&self, now: i64) -> bool {
         let date = IstDate::of_ms(now);
         let Some(h) = self.clock.hours(date) else { return true };
         let from = h.pre_open.map_or(h.open.0, |p| p.0).min(h.open.0.saturating_sub(GATE_BEFORE_OPEN_MIN));
@@ -651,6 +668,11 @@ impl Backfill {
                     return stop(Outcome::Stopped, Phase::Idle);
                 }
                 lock(&self.progress).current = Some(format!("{} {}", job.symbol, job.base.as_str()));
+                // While the market is open: a request every ~1.5 s at most, leaving the
+                // broker's budget to the live side and the on-demand queue.
+                if self.market_hours(now) {
+                    tokio::time::sleep(std::time::Duration::from_millis(MARKET_HOURS_GAP_MS)).await;
+                }
                 match self.fetch(md, job, from, to).await {
                     Ok(n) => bars += n,
                     Err(BrokerError::Auth { expired }) => {
@@ -872,7 +894,8 @@ mod tests {
         let c = clock.clone();
         let universe: Vec<String> = universe.iter().map(|s| s.to_string()).collect();
         let intraday = Intraday::open(dir);
-        let backfill = Backfill::new(dir, intraday.clone(), NseClock::new(), Box::new(|| None), Box::new(move || universe.clone()), Box::new(move || c.load(Ordering::Relaxed)));
+        let mut backfill = Backfill::new(dir, intraday.clone(), NseClock::new(), Box::new(|| None), Box::new(move || universe.clone()), Box::new(move || c.load(Ordering::Relaxed)));
+        Arc::get_mut(&mut backfill).expect("fresh").in_hours = false;
         Rig { backfill, now: clock, intraday }
     }
 
@@ -1016,6 +1039,17 @@ mod tests {
         r.now.store(ist(2026, 12, 15, 20, 0), Ordering::Relaxed);
         assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
         assert_eq!(md.calls().iter().filter(|c| c.0 == "TCS_NS").count(), 6);
+    }
+
+    #[test]
+    fn runs_go_on_in_market_hours_when_allowed() {
+        let tmp = temp("in-hours");
+        let monday = |h, m| ist(2026, 12, 14, h, m);
+        let mut r = rig(&tmp.0, &["RELIANCE_NS"], monday(10, 0));
+        Arc::get_mut(&mut r.backfill).expect("fresh").in_hours = true;
+        assert!(r.backfill.market_hours(monday(10, 0)));
+        assert!(r.backfill.allowed(monday(10, 0)), "market hours, but runs may go on");
+        assert!(!r.backfill.market_hours(monday(16, 0)));
     }
 
     #[tokio::test]
