@@ -9,3 +9,13 @@ Deno.test("a sector's or theme's index is named as the server names it, and show
   assertEquals([venueLabel('index:SEC_CAPITAL_GOODS_SX'), venueLabel('index:TH_DEFENCE_SX')], ['Sector', 'Theme']);
   assertEquals([isGroupIndex('index:TH_DEFENCE_SX'), isGroupIndex('index:RELIANCE_NS')], [true, false]);
 });
+
+Deno.test('an Indian stock shows as its ticker alone, NSE’s or BSE’s', async () => {
+  const { noteTicker } = await import('./markets.ts');
+  assertEquals(symbolOf('index:WELSPUNLIV_NS'), 'WELSPUNLIV');
+  assertEquals(symbolOf('index:BAJAJ_AUTO_NS'), 'BAJAJ-AUTO');
+  noteTicker('M_M_NS', 'M&M');
+  assertEquals(symbolOf('index:M_M_NS'), 'M&M');
+  assertEquals(symbolOf('index:VEEFIN_BO'), 'VEEFIN');
+  assertEquals(symbolOf('index:RELIANCE_NS/index:NIFTY_50_NSEI'), 'RELIANCE/NIFTY 50');
+});

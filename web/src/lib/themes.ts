@@ -1,6 +1,6 @@
 /**
  * Themes: every colour a workspace can override (lib/theme), picked whole in
- * Settings. Stonky dark is the defaults themselves; the rest follow themes
+ * Settings. Stonky is the defaults themselves; the rest follow themes
  * traders share, whose chart colours they keep — background, grid, axis text, crosshair, candles — with a page around
  * the chart to match, light or dark.
  */
@@ -32,7 +32,14 @@ const CLASSIC_STUDIES = { study0: '#2962FF', study1: '#9C27B0', study2: '#FF9800
 const PASTEL_STUDIES = { study0: '#5B7DB1', study1: '#A78BCB', study2: '#E0A458', study3: '#6CB4A8', study4: '#D98BA3', study5: '#8FBF7A' };
 
 export const THEMES: readonly ThemePreset[] = [
-  { id: 'tradoor-dark', name: 'Stonky dark', note: 'The terminal as it comes: lime on near-black', colors: {} },
+  { id: 'tradoor-dark', name: 'Stonky', note: 'The terminal as it comes: Crayons Dark’s greys, lime and red for up and down, the classic chart', colors: {} },
+  {
+    id: 'stonky-lime',
+    name: 'Stonky Lime (classic)',
+    note: 'The first look: a lime accent on green-black',
+    // The chart as it comes; only the page around it differs from Stonky.
+    colors: { ...Object.fromEntries(CHART_THEME.filter((t) => /^#[0-9a-f]{6}$/i.test(t.value)).map((t) => [t.name, t.value])), 'ui.primary': '#aafd35', 'ui.bg': '#070907', 'ui.surface': '#0d100e', 'ui.border': '#232823', 'ui.text': '#dfe6e0' },
+  },
   {
     id: 'canvas',
     name: 'Canvas',

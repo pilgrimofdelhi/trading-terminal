@@ -13,7 +13,7 @@ use std::collections::{HashMap, VecDeque};
 use serde::{Deserialize, Serialize};
 
 /// Bars kept a stock: a year of trading days and a little more.
-const KEPT: usize = 260;
+pub const KEPT: usize = 260;
 /// A trading year.
 const YEAR: usize = 252;
 const MIN_PRICE: f64 = 20.0;
