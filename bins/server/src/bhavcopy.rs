@@ -303,6 +303,8 @@ pub struct Bhavcopy {
     analysis: RwLock<Analysis>,
     /// Moves with every rebuild.
     pub generation: AtomicU64,
+    /// NSE's: BSE's stocks, where a company traded before it listed on NSE (`analyse`).
+    older: RwLock<Option<Arc<Bhavcopy>>>,
 }
 
 impl Bhavcopy {
@@ -314,12 +316,17 @@ impl Bhavcopy {
         let listing = std::fs::read(raw.join("stocks.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
         let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json"), sectors: read("sectors.json"), delivery: Arc::default(), actions: Arc::default() });
-        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), generation: AtomicU64::new(0) };
+        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None) };
         // The delivery kept, for the chart's pane, before the first rebuild.
         let year = me.delivery_by_ticker(DELIVERY_DAYS);
         me.analysis.write().unwrap_or_else(|e| e.into_inner()).delivery = Arc::new(year.into_iter().map(|(t, d)| (t, d.into_iter().map(|(day, pct, _)| (day, pct)).collect())).collect());
         me.load_actions();
         Ok(me)
+    }
+
+    /// NSE's stocks given BSE's: a company's BSE days before its first on NSE count in the screens and RS.
+    pub fn set_older(&self, bse: Arc<Bhavcopy>) {
+        *self.older.write().unwrap_or_else(|e| e.into_inner()) = Some(bse);
     }
 
     pub fn start(self: &Arc<Self>, doh: &Arc<Doh>) -> anyhow::Result<()> {
@@ -868,7 +875,23 @@ impl Bhavcopy {
         let delivery: HashMap<&String, Vec<(i64, f64, f64)>> = year.iter().map(|(t, d)| (t, d[d.len().saturating_sub(DELIVERY_SCREENED)..].to_vec())).collect();
         let bands = self.bands();
         let shares = self.shares();
-        let held: Vec<(usize, Vec<screens::Bar>)> = listed.keys().filter_map(|&k| tracker.bars_on(k, newest).map(|b| (k, b.to_vec()))).collect();
+        let mut held: Vec<(usize, Vec<screens::Bar>)> = listed.keys().filter_map(|&k| tracker.bars_on(k, newest).map(|b| (k, b.to_vec()))).collect();
+        // A company new to NSE that traded on BSE before: its BSE days ahead of its first on NSE,
+        // up to the year the screens and RS read, so it is screened and rated on its whole history.
+        let older = self.older.read().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(bse) = older.filter(|_| self.exch == Exch::Nse) {
+            for (k, bars) in &mut held {
+                let (Some(first), true) = (bars.first().map(|b| b.day), bars.len() < screens::KEPT) else { continue };
+                let Some(bo) = bse.symbol_of_isin(&listed[k].isin) else { continue };
+                let before: Vec<screens::Bar> = bse
+                    .bars(&bo, Interval::D1, None, Some(first * DAY - 1), screens::KEPT - bars.len())
+                    .into_iter()
+                    .map(|c| screens::Bar { day: c.open_time.div_euclid(DAY), open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume })
+                    .filter(|b| b.day < first)
+                    .collect();
+                bars.splice(0..0, before);
+            }
+        }
         // Each company's figures where screener.in's page has been read (financials.rs): NSE's only.
         let mut fundamentals = if self.exch == Exch::Nse { self.raw.parent().and_then(|b| b.parent()).map(crate::financials::kept_fundamentals).unwrap_or_default() } else { HashMap::new() };
         let mut stocks: Vec<screens::Listed<'_>> = held
