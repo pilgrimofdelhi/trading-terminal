@@ -668,12 +668,28 @@ export function sizeByRisk(s: Pick<TradeSettings, 'capital' | 'riskPct' | 'maxNo
   return { qty, riskRs: qty * perShare, notional: qty * entry, capped: byNotional < byRisk };
 }
 
+/**
+ * The rulebook's stop for a buy at `entry`: the farthest below it of today's
+ * low, `minStopPct` and `atrStopMult` × daily ATR (so never closer than
+ * `minStopPct`), down to a tick. What the manual ticket fills in; null with no entry.
+ */
+export function ruleStop(s: Pick<TradeSettings, 'minStopPct' | 'atrStopMult'>, entry: number, dayLow: number | null, atrDaily: number | null, tick = 0.05): number | null {
+  if (!(entry > 0)) return null;
+  let stop = entry * (1 - s.minStopPct / 100);
+  if (atrDaily !== null && atrDaily > 0) stop = Math.min(stop, entry - s.atrStopMult * atrDaily);
+  if (dayLow !== null && dayLow > 0) stop = Math.min(stop, dayLow);
+  const floored = Math.floor(stop / tick + 1e-9) * tick;
+  return floored > 0 ? Math.round(floored * 100) / 100 : null;
+}
+
 /** What is wrong with a manual order before it is sent, in plain words; null when it can go. */
 export function orderProblem(o: ManualOrder): string | null {
   if (!o.market) return 'Pick a stock first.';
   if (!(o.qty >= 1) || !Number.isInteger(o.qty)) return 'Quantity must be a whole number of shares, at least 1.';
   if ((o.kind === 'limit' || o.kind === 'sl') && !(o.price && o.price > 0)) return 'Enter a limit price.';
   if ((o.kind === 'sl' || o.kind === 'slm') && !(o.trigger && o.trigger > 0)) return 'Enter a trigger price.';
+  // An intraday or MTF buy is a managed position: its stop goes to the broker once filled.
+  if (o.side === 'buy' && o.product !== 'cnc' && !(o.stop && o.stop > 0)) return 'A stop is required for an intraday or MTF buy.';
   if (o.stop !== undefined) {
     const ref = o.price ?? o.trigger;
     if (ref && o.side === 'buy' && o.stop >= ref) return 'The stop must be below the entry for a buy.';
@@ -811,7 +827,7 @@ export const FIELDS: readonly Field[] = [
   n('marketMaxDropPct', '15:00 review & MTF', 'Market fall limit', '% today', 'Do not carry if NIFTY 50 is down more than this today.', 0.1, 10, 0.1),
   n('mtfMaxCapitalX', '15:00 review & MTF', 'MTF total cap', '× capital', 'All carried (MTF) positions together stay under this.', 0.5, 10, 0.1),
   n('gapPct', '15:00 review & MTF', 'Gap shown', '%', 'The overnight gap the risk bar prices (“a 5% gap down costs ₹X”).', 1, 50, 1),
-  n('ticketTtlSec', 'Tickets', 'Ticket lasts', 'seconds', 'An order ticket you have not confirmed expires after this.', 15, 900, 5),
+  n('ticketTtlSec', 'Tickets', 'Ticket lasts', 'seconds', 'An order ticket you have not confirmed expires after this.', 15, 600, 5),
 ];
 
 /** The form's figures checked against each field's range; the first problem in words, or null. */

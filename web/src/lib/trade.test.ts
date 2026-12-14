@@ -17,6 +17,7 @@ import {
   nextLoad,
   nseFinder,
   orderProblem,
+  ruleStop,
   overrideOpen,
   paperCashText,
   paperResetNotice,
@@ -270,7 +271,12 @@ Deno.test('manual orders: size by risk, the notional cap, and problems in words'
   assert(sizeByRisk(DEFAULT_SETTINGS, 1000, 998).capped);
   assertEquals(sizeByRisk(DEFAULT_SETTINGS, 1000, 1010).qty, 0, 'a stop above a buy sizes nothing');
   assertEquals(sizeByRisk(DEFAULT_SETTINGS, 1000, 1020, 'sell').qty, 250);
-  const base = { market: 'index:TCS_NS', side: 'buy' as const, qty: 10, kind: 'limit' as const, price: 4000, product: 'intraday' as const };
+  const bare = { market: 'index:TCS_NS', side: 'buy' as const, qty: 10, kind: 'limit' as const, price: 4000, product: 'intraday' as const };
+  assertEquals(orderProblem(bare), 'A stop is required for an intraday or MTF buy.');
+  assertEquals(orderProblem({ ...bare, product: 'mtf' }), 'A stop is required for an intraday or MTF buy.');
+  assertEquals(orderProblem({ ...bare, product: 'cnc' }), null, 'a CNC buy is not managed');
+  assertEquals(orderProblem({ ...bare, side: 'sell' }), null, 'a sell needs no stop');
+  const base = { ...bare, stop: 3960 };
   assertEquals(orderProblem(base), null);
   assertEquals(orderProblem({ ...base, market: '' }), 'Pick a stock first.');
   assertEquals(orderProblem({ ...base, qty: 2.5 }), 'Quantity must be a whole number of shares, at least 1.');
@@ -278,6 +284,16 @@ Deno.test('manual orders: size by risk, the notional cap, and problems in words'
   assertEquals(orderProblem({ ...base, kind: 'slm', price: undefined }), 'Enter a trigger price.');
   assertEquals(orderProblem({ ...base, stop: 4010 }), 'The stop must be below the entry for a buy.');
   assertEquals(orderProblem({ ...base, kind: 'market', price: undefined }), null);
+});
+
+Deno.test('the rule stop: farthest of today\'s low, 1% and 0.5 × daily ATR, down to a tick', () => {
+  // 1,000: 1% → 990; ATR 30 → 985; a day low of 980 is farthest.
+  assertEquals(ruleStop(DEFAULT_SETTINGS, 1000, 980, 30), 980);
+  assertEquals(ruleStop(DEFAULT_SETTINGS, 1000, 995, 30), 985);
+  assertEquals(ruleStop(DEFAULT_SETTINGS, 1000, 995, 10), 990);
+  assertEquals(ruleStop(DEFAULT_SETTINGS, 1000, null, null), 990, 'never closer than 1%');
+  assertEquals(ruleStop(DEFAULT_SETTINGS, 101.6, 1000, null), 100.55, '100.584 down to a tick; a day low above it is ignored');
+  assertEquals(ruleStop(DEFAULT_SETTINGS, 0, 980, 30), null);
 });
 
 Deno.test('a stop only goes up, and stays under the last price', () => {

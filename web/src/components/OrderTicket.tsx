@@ -29,6 +29,7 @@ import {
   type OrderKind,
   plan,
   price,
+  ruleStop,
   rupees,
   secondsLeft,
   setManualTicket,
@@ -284,6 +285,8 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
   const [px, setPx] = createSignal('');
   const [trigger, setTrigger] = createSignal('');
   const [stop, setStop] = createSignal('');
+  // The rule stop is filled in for a buy until the owner types one.
+  const [stopTyped, setStopTyped] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [note, setNote] = createSignal<string | null>(null);
@@ -301,6 +304,17 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
     return fromPlan ?? list().find((s) => s.market === m)?.last ?? null;
   };
   const entry = () => (kind() === 'market' ? ltp() ?? undefined : kind() === 'slm' ? numOr(trigger()) : numOr(px()));
+  const suggested = () => {
+    const s = valueOf(settings());
+    const e = entry();
+    if (!s || !e || side() !== 'buy') return null;
+    const st = valueOf(plan())?.items.find((i) => i.market === market())?.state;
+    return ruleStop(s, e, st?.dayLow ?? null, st?.atrDaily ?? null);
+  };
+  createEffect(() => {
+    const v = suggested();
+    if (!stopTyped() && v !== null) setStop(String(v));
+  });
   const order = (): ManualOrder => {
     const o: ManualOrder = { market: market(), side: side(), qty: Number(qty()), kind: kind(), product: product() };
     if (kind() === 'limit' || kind() === 'sl') o.price = numOr(px());
@@ -398,7 +412,15 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
           <Show when={kind() === 'sl' || kind() === 'slm'}>
             <Num label="Trigger" value={trigger()} onInput={setTrigger} />
           </Show>
-          <Num label="Stop" value={stop()} onInput={setStop} tip="Where the trade is wrong: a stop order is placed there once filled" />
+          <Num
+            label="Stop"
+            value={stop()}
+            onInput={(v) => {
+              setStopTyped(true);
+              setStop(v);
+            }}
+            tip="Needed for a buy: a stop order is placed there once filled. Filled in with the rule stop (the farthest of today’s low, 1% and 0.5 × daily ATR below the entry); you can change it."
+          />
         </div>
         <div class="tk-row">
           <Num label="Quantity" value={qty()} onInput={setQty} step={1} />

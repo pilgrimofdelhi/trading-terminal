@@ -140,9 +140,12 @@ export function TradePlanPanel(props: { panel: TradePlanPanelState }) {
       body: (
         <>
           <p>
-            <b>Exit all paper intraday positions and stop trading for today.</b>
+            <b>Exit all paper intraday positions and take no new buys today.</b>
           </p>
-          <p class="dim">Open paper orders are cancelled and the mode is set to Off until tomorrow. Carried (MTF) positions are kept.</p>
+          <p class="dim">
+            Open paper orders are cancelled and the mode is set to Off until tomorrow: no tickets, no automatic entries and no manual buys. Carried (MTF) positions are kept, each with one stop for all its shares. You can still exit positions and raise
+            stops.
+          </p>
         </>
       ),
       yes: 'Exit all and stop',
@@ -171,7 +174,7 @@ export function TradePlanPanel(props: { panel: TradePlanPanelState }) {
         <button class="tp-btn" disabled={!!blocked()} onClick={() => setManualTicket({})} data-tip="A paper order of your own, through the same risk checks">
           + New order
         </button>
-        <button class="tp-btn tp-kill" disabled={!!blocked()} onClick={kill} data-tip="Exit all paper intraday positions and stop trading for today">
+        <button class="tp-btn tp-kill" disabled={!!blocked()} onClick={kill} data-tip="Exit all paper intraday positions and take no new buys today (exits and stop raises still work)">
           Kill switch
         </button>
       </div>
