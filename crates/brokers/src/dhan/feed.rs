@@ -384,7 +384,7 @@ async fn status(tx: &mpsc::Sender<FeedEvent>, s: FeedStatus) {
 }
 
 /// An error, without the URL it was about.
-fn describe(e: &tungstenite::Error) -> String {
+pub(crate) fn describe(e: &tungstenite::Error) -> String {
     use tungstenite::Error as E;
     match e {
         E::Http(r) => format!("HTTP {}", r.status().as_u16()),
@@ -400,7 +400,7 @@ fn describe(e: &tungstenite::Error) -> String {
 
 /// The feed URL with a path: `wss://api-feed.dhan.co` asks for `/` (as the
 /// SDK's client does), never an empty path.
-fn with_path(url: &str) -> String {
+pub(crate) fn with_path(url: &str) -> String {
     let base = url.trim_end_matches('/');
     match base.split_once("://") {
         Some((_, rest)) if rest.contains('/') => base.to_string(),
@@ -410,7 +410,7 @@ fn with_path(url: &str) -> String {
 
 /// `s` percent-encoded for a URL's query: anything but letters, digits and
 /// `-._~`, so a token cannot add or change a parameter.
-fn query_value(s: &str) -> String {
+pub(crate) fn query_value(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
@@ -519,7 +519,7 @@ fn items(ids: &[&InstrumentId]) -> Vec<(String, String)> {
     ids.iter().filter_map(|id| split_id(id).map(|(s, n)| (s.to_string(), n.to_string()))).collect()
 }
 
-type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+pub(crate) type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 #[allow(clippy::too_many_arguments)]
 async fn session(ws: Ws, config: &FeedConfig, shared: &Shared, directory: &Directory, tx: &mpsc::Sender<FeedEvent>, ticks: &mut Ticks, token_gen: u64) -> End {

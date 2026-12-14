@@ -15,6 +15,7 @@
 //! ```
 
 pub mod account;
+pub mod depth;
 pub mod feed;
 pub mod instruments;
 pub mod packets;
@@ -27,6 +28,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tradoor_core::{Candle, Interval};
 
+use self::depth::{DepthConfig, DepthEvent, DepthFeed};
 use self::feed::{Directory, Feed, FeedConfig, Target, feed_key};
 use self::instruments::Store;
 use self::rest::Rest;
@@ -41,6 +43,8 @@ pub const ID: &str = "dhan";
 
 /// Events waiting in the feed's channel before ticks are dropped.
 pub const CHANNEL: usize = 16_384;
+/// Depth events waiting before book sides are dropped (a side replaces the last, so dropping one loses little).
+pub const DEPTH_CHANNEL: usize = 4_096;
 
 /// What Dhan does: live ticks, intraday history and the account, read only;
 /// no orders. Figures from docs/brokers/dhan-api.md.
@@ -89,6 +93,9 @@ pub struct Dhan {
     directory: Directory,
     feed: Feed,
     receiver: Mutex<Option<mpsc::Receiver<FeedEvent>>>,
+    /// The 20- and 200-level depth feeds (the server's heatmap), idle until asked.
+    depth: DepthFeed,
+    depth_receiver: Mutex<Option<mpsc::Receiver<DepthEvent>>>,
 }
 
 impl Dhan {
@@ -102,6 +109,12 @@ impl Dhan {
 
     /// [`Dhan::new`] with the feed's settings given (tests shorten its waits).
     pub fn with_feed(config: DhanConfig, feed: FeedConfig) -> Result<Self> {
+        let depth = DepthConfig::new(config.client_id.clone());
+        Self::with_feeds(config, feed, depth)
+    }
+
+    /// [`Dhan::with_feed`] with the depth feeds' settings given too.
+    pub fn with_feeds(config: DhanConfig, feed: FeedConfig, depth: DepthConfig) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .connect_timeout(Duration::from_secs(15))
@@ -113,12 +126,37 @@ impl Dhan {
         let directory: Directory = Arc::default();
         let (tx, rx) = mpsc::channel(CHANNEL);
         let feed = Feed::new(feed, tokens.clone(), directory.clone(), tx);
-        let dhan = Self { caps: capabilities(), config, tokens, http, rest, store, index: RwLock::default(), directory, feed, receiver: Mutex::new(Some(rx)) };
+        let (depth_tx, depth_rx) = mpsc::channel(DEPTH_CHANNEL);
+        let depth = DepthFeed::new(depth, tokens.clone(), directory.clone(), depth_tx);
+        let dhan = Self {
+            caps: capabilities(),
+            config,
+            tokens,
+            http,
+            rest,
+            store,
+            index: RwLock::default(),
+            directory,
+            feed,
+            receiver: Mutex::new(Some(rx)),
+            depth,
+            depth_receiver: Mutex::new(Some(depth_rx)),
+        };
         if let Some((day, list)) = dhan.store.load() {
             tracing::info!(day, instruments = list.len(), "Dhan: instrument list read from disk");
             dhan.install(&day, list);
         }
         Ok(dhan)
+    }
+
+    /// The depth feeds: what the 20- and 200-level connections carry.
+    pub fn depth(&self) -> &DepthFeed {
+        &self.depth
+    }
+
+    /// The depth feeds' events, taken once (the server's depth book).
+    pub fn depth_events(&self) -> Option<mpsc::Receiver<DepthEvent>> {
+        self.depth_receiver.lock().ok()?.take()
     }
 
     /// The REST client, for the market quote and single requests.
@@ -164,6 +202,7 @@ impl Dhan {
             tracing::debug!(listed, exp, "Dhan: the renewal's expiryTime and the token's exp differ");
         }
         self.feed.token_renewed();
+        self.depth.token_renewed();
         Ok(info)
     }
 
@@ -270,6 +309,7 @@ impl Broker for Dhan {
     fn set_token(&self, token: Secret) -> Result<TokenInfo> {
         let info = self.tokens.save(token, crate::now_ms())?;
         self.feed.token_changed();
+        self.depth.token_changed();
         Ok(info)
     }
 
