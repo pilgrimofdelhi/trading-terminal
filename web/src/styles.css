@@ -2374,10 +2374,10 @@ textarea.jr-in { resize: vertical; line-height: 1.5; }
 .rrg-bench { display: flex; gap: 6px; align-items: center; font-size: 0.625rem; padding: 2px 0 4px; }
 
 /* Market Pulse (panels/PulsePanel). */
-.pulse .pl-session { font-size: .6875rem; color: var(--muted); }
-.pulse .pl-session.bull { color: var(--bull); }
-.pulse .pl-session.warn { color: var(--warn); }
-.pulse .pl-asof { font-size: .625rem; margin-right: 6px; }
+.mkt-pulse .pl-session { font-size: .6875rem; color: var(--muted); }
+.mkt-pulse .pl-session.bull { color: var(--bull); }
+.mkt-pulse .pl-session.warn { color: var(--warn); }
+.mkt-pulse .pl-asof { font-size: .625rem; margin-right: 6px; }
 .pl-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 8px; }
 .pl-indices { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 6px; margin-bottom: 8px; }
 .pl-ix { display: grid; grid-template-columns: 1fr auto; gap: 1px 6px; align-items: baseline; padding: 6px 8px; text-align: left; color: var(--text); font: inherit; background: var(--surface-2); border: 1px solid var(--border); cursor: pointer; }

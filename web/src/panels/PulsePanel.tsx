@@ -109,7 +109,7 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
   };
 
   return (
-    <div class="panelcol pulse">
+    <div class="panelcol mkt-pulse">
       <div class="toolbar">
         <span class="pl-session" classList={{ bull: session().state === 'open', warn: session().state === 'pre-open' }} data-tip="NSE’s session by the Mumbai clock: pre-open 09:00–09:15, open 09:15–15:30, Monday to Friday (exchange holidays not known here)">
           ● NSE {session().state === 'open' ? tl('Open') : session().state === 'pre-open' ? tl('Pre-open') : tl('Closed')} · {session().ist} IST
