@@ -16,6 +16,7 @@ tradoor-limits = { path = "crates/limits" }
 tradoor-render = { path = "crates/render" }
 tradoor-frost-script = { path = "crates/frost-script" }
 tradoor-brokers = { path = "crates/brokers" }
+tradoor-engine = { path = "crates/engine" }
 
 [profile.release]
 lto = true

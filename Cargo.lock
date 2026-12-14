@@ -2855,6 +2855,15 @@ name = "tradoor-core"
 version = "0.12.1"
 
 [[package]]
+name = "tradoor-engine"
+version = "0.12.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tradoor-core",
+]
+
+[[package]]
 name = "tradoor-footprint-wasm"
 version = "0.12.1"
 dependencies = [
