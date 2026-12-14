@@ -62,7 +62,7 @@ export function BreadthCharts(props: { days: readonly BreadthDayLike[] }) {
           </For>
         </svg>
       </div>
-      <div class="bc-card" data-tip="The share of stocks within 5% of their 52-week high (green) and of their low (red)">
+      <div class="bc-card" data-tip="The share of stocks within 20% of their 52-week high (green) and within 20% of their low (red). A stock in a narrow range can be near both.">
         <div class="bc-head">
           <span>{tl('Near 52w hi/lo')}</span>
           <Show when={known()} fallback={<b class="dim">–</b>}>

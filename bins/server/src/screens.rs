@@ -64,7 +64,7 @@ pub struct BreadthDay {
     pub above20: u32,
     #[serde(default)]
     pub of20: u32,
-    /// Within 5% of their 52-week high, or of their low, of those with a year behind them.
+    /// Within 20% of their 52-week high, or of their low, of those with a year behind them.
     #[serde(default)]
     pub near_high: u32,
     #[serde(default)]
@@ -196,8 +196,8 @@ impl Tracker {
                 b.lows += u32::from(bar.low < before.iter().map(|x| x.low).fold(f64::MAX, f64::min));
                 let year = &s[n - YEAR..];
                 b.of52 += 1;
-                b.near_high += u32::from(c >= highest(year) * 0.95);
-                b.near_low += u32::from(c <= lowest(year) * 1.05);
+                b.near_high += u32::from(c >= highest(year) * 0.8);
+                b.near_low += u32::from(c <= lowest(year) * 1.2);
             }
         }
         if b.stocks > 0 {
