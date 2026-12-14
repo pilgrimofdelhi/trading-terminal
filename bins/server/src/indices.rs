@@ -1666,7 +1666,9 @@ mod intraday_tests {
 
     /// A store holding RELIANCE's 5m session of 2026-12-09 at 200 and 2026-12-10 at 100, a two-for-one split between.
     fn fixture() -> (Temp, Arc<Intraday>) {
-        let root = std::env::temp_dir().join(format!("tradoor-indices-intraday-{}-{}", std::process::id(), now_ms()));
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("tradoor-indices-intraday-{}-{}-{n}", std::process::id(), now_ms()));
         let store = Intraday::with_adjust(&root, Adjust::Auto);
         for (day, close) in [("2026-12-09", 200.0), ("2026-12-10", 100.0)] {
             let open = parse_iso(day).unwrap() + crate::intraday::NSE_ANCHOR;
