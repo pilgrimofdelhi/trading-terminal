@@ -1,4 +1,614 @@
-//! Dhan's live market feed WebSocket: subscribe in batches, resubscribe after
-//! a reconnect, surface `AuthExpired`.
-//
-// WP6: fill in.
+//! Dhan's live market feed: one WebSocket, the wanted instruments subscribed in
+//! Quote mode, binary packets turned into `Tick`s. docs/brokers/dhan-api.md §5.
+//!
+//! - Connects to `{feed}?version=2&token=…&clientId=…&authType=2`. The URL
+//!   holds the token, so it is never logged; errors are described without it.
+//! - Subscribes in messages of 100, the difference whenever the wanted set
+//!   changes, and everything again after a reconnect. One connection carries
+//!   5,000 instruments; more are not subscribed (Dhan allows five connections,
+//!   but the server's live cap is far under one).
+//! - Reconnects with exponential backoff (1 s to 60 s, reset once a connection
+//!   has lived a minute). Dhan pings every 10 s; a connection silent for 40 s
+//!   is dropped and made again.
+//! - A refused token (disconnect 807/808/809, or HTTP 401/403 at the
+//!   handshake) emits `AuthExpired` and stops trying until a new token is set:
+//!   Dhan blocks an address after ten bad attempts.
+//! - `TRADOOR_DHAN_RECORD=dir` writes every binary frame to
+//!   `dir/dhan-feed-{ms}.bin` ([`read_recording`] reads them back), for fixtures.
+//!
+//! Unverified against the live feed (the token rides in the URL, so it could
+//! not be tried through the proxy): the last trade time's base. The SDK reads
+//! it as seconds of IST wall-clock, not true UTC; the first in-session tick
+//! decides which, and until then IST is assumed (see [`LttBase`]).
+
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::sync::{Notify, mpsc};
+use tokio_tungstenite::tungstenite::{self, Message};
+use tradoor_core::time::MINUTE;
+
+use super::instruments::split_id;
+use super::packets::{self, Body, Mode, Packet, segment_code, segment_name};
+use super::rest::{IST_MS, in_session};
+use crate::config::TokenStore;
+use crate::types::{FeedEvent, FeedStatus, InstrumentId, Secret, Tick};
+
+/// Instruments one connection carries.
+pub const MAX_PER_CONNECTION: usize = 5000;
+/// The environment variable naming a directory to record raw frames in.
+pub const ENV_RECORD: &str = "TRADOOR_DHAN_RECORD";
+
+/// How the feed connects and paces itself.
+#[derive(Clone, Debug)]
+pub struct FeedConfig {
+    /// `wss://api-feed.dhan.co`, without the query.
+    pub url: String,
+    pub client_id: Secret,
+    pub mode: Mode,
+    pub max_instruments: usize,
+    pub min_backoff: Duration,
+    pub max_backoff: Duration,
+    /// A connection this long without a frame (pings included) is made again.
+    pub stale: Duration,
+    /// A connection this long lived resets the backoff.
+    pub healthy: Duration,
+    pub record_dir: Option<PathBuf>,
+}
+
+impl FeedConfig {
+    pub fn new(url: impl Into<String>, client_id: Secret) -> Self {
+        Self {
+            url: url.into(),
+            client_id,
+            mode: Mode::Quote,
+            max_instruments: MAX_PER_CONNECTION,
+            min_backoff: Duration::from_secs(1),
+            max_backoff: Duration::from_secs(60),
+            stale: Duration::from_secs(40),
+            healthy: Duration::from_secs(60),
+            record_dir: std::env::var_os(ENV_RECORD).filter(|v| !v.is_empty()).map(PathBuf::from),
+        }
+    }
+}
+
+/// What a packet's instrument is to the terminal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub market: Arc<str>,
+    /// Tick size in rupees: f32 prices are rounded to it.
+    pub tick: f64,
+}
+
+/// Instruments by (feed segment number, security id).
+pub type Directory = Arc<RwLock<HashMap<(u8, u32), Target>>>;
+
+/// An `InstrumentId`'s feed key.
+pub fn feed_key(id: &InstrumentId) -> Option<(u8, u32)> {
+    let (seg, sec) = split_id(id)?;
+    Some((segment_code(seg)?, sec.parse().ok()?))
+}
+
+/// What the last trade time counts from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LttBase {
+    /// Not yet seen in session: read as IST, the SDK's reading.
+    Unknown,
+    /// Seconds since 1970-01-01 00:00 IST: 19,800 s ahead of true epoch.
+    Ist,
+    Utc,
+}
+
+/// A price as f32 on the wire, to its tick.
+pub fn round_to(v: f32, tick: f64) -> f64 {
+    let v = v as f64;
+    if tick.is_nan() || tick <= 0.0 {
+        return v;
+    }
+    ((v / tick).round() * tick * 1e6).round() / 1e6
+}
+
+/// Packets to ticks: the previous close and the day's volume carried between
+/// packets, a rising sequence per market, the trade time's base.
+pub struct Ticks {
+    pub ltt_base: LttBase,
+    seq: HashMap<Arc<str>, u64>,
+    prev_close: HashMap<(u8, u32), f64>,
+    volume: HashMap<(u8, u32), u64>,
+}
+
+impl Default for Ticks {
+    fn default() -> Self {
+        Self { ltt_base: LttBase::Unknown, seq: HashMap::new(), prev_close: HashMap::new(), volume: HashMap::new() }
+    }
+}
+
+impl Ticks {
+    /// A trade time in epoch ms UTC, learning its base from an in-session tick.
+    pub fn ltt_ms(&mut self, ltt: u32, now_ms: i64) -> i64 {
+        let t = i64::from(ltt) * 1000;
+        if self.ltt_base == LttBase::Unknown && ltt > 0 && in_session(now_ms) {
+            let ahead = t - now_ms;
+            if (IST_MS - 10 * MINUTE..=IST_MS + 2 * MINUTE).contains(&ahead) {
+                self.ltt_base = LttBase::Ist;
+            } else if (-10 * MINUTE..=2 * MINUTE).contains(&ahead) {
+                self.ltt_base = LttBase::Utc;
+            }
+            if self.ltt_base != LttBase::Unknown {
+                tracing::info!(base = ?self.ltt_base, "Dhan feed: last trade times read");
+            }
+        }
+        match self.ltt_base {
+            LttBase::Utc => t,
+            LttBase::Ist | LttBase::Unknown => t - IST_MS,
+        }
+    }
+
+    /// The tick a packet makes, if it makes one.
+    pub fn on_packet(&mut self, p: &Packet, target: &Target, now_ms: i64) -> Option<Tick> {
+        let key = (p.header.segment, p.header.security_id);
+        let (ltp, ltq, ltt, volume, day_ohl, atp) = match &p.body {
+            Body::PrevClose { close, .. } => {
+                if *close > 0.0 {
+                    self.prev_close.insert(key, round_to(*close, target.tick));
+                }
+                return None;
+            }
+            Body::Ticker { ltp, ltt } => (*ltp, 0, *ltt, None, None, None),
+            Body::Quote(q) => (q.ltp, q.ltq, q.ltt, Some(q.volume), Some([q.open, q.high, q.low]), Some(q.atp)),
+            Body::Full(f) => {
+                let q = &f.quote;
+                (q.ltp, q.ltq, q.ltt, Some(q.volume), Some([q.open, q.high, q.low]), Some(q.atp))
+            }
+            _ => return None,
+        };
+        if !ltp.is_finite() || ltp <= 0.0 {
+            return None;
+        }
+        if let Some(v) = volume {
+            self.volume.insert(key, u64::from(v));
+        }
+        let ltt_ms = if ltt > 0 { self.ltt_ms(ltt, now_ms) } else { now_ms };
+        let seq = self.seq.entry(target.market.clone()).or_default();
+        *seq += 1;
+        Some(Tick {
+            market: target.market.clone(),
+            ltp: round_to(ltp, target.tick),
+            ltq: u32::from(ltq),
+            ltt_ms,
+            cum_volume: self.volume.get(&key).copied().unwrap_or(0),
+            day_ohl: day_ohl.filter(|[o, h, l]| *o > 0.0 && *h > 0.0 && *l > 0.0).map(|ohl| ohl.map(|v| round_to(v, target.tick))),
+            prev_close: self.prev_close.get(&key).copied(),
+            atp: atp.filter(|a| *a > 0.0).map(|a| round_to(a, target.tick)),
+            seq: *seq,
+        })
+    }
+}
+
+/// Frames recorded by `TRADOOR_DHAN_RECORD`: (receive time ms, frame).
+pub fn read_recording(mut b: &[u8]) -> Vec<(i64, Vec<u8>)> {
+    let mut out = Vec::new();
+    while b.len() >= 12 {
+        let at = i64::from_le_bytes(b[..8].try_into().unwrap_or_default());
+        let len = u32::from_le_bytes(b[8..12].try_into().unwrap_or_default()) as usize;
+        if b.len() < 12 + len {
+            break;
+        }
+        out.push((at, b[12..12 + len].to_vec()));
+        b = &b[12 + len..];
+    }
+    out
+}
+
+struct Shared {
+    wanted: Mutex<Vec<InstrumentId>>,
+    wanted_gen: AtomicU64,
+    token_gen: AtomicU64,
+    wake: Notify,
+    closed: AtomicBool,
+    started: AtomicBool,
+}
+
+impl Shared {
+    fn bump(&self, counter: &AtomicU64) {
+        counter.fetch_add(1, Ordering::SeqCst);
+        self.wake.notify_one();
+    }
+}
+
+/// The feed's handle. Its task starts on the first `set_wanted` (inside a
+/// Tokio runtime) and stops when the handle is dropped.
+pub struct Feed {
+    shared: Arc<Shared>,
+    start: Mutex<Option<Task>>,
+}
+
+struct Task {
+    config: FeedConfig,
+    tokens: Arc<TokenStore>,
+    directory: Directory,
+    tx: mpsc::Sender<FeedEvent>,
+}
+
+impl Feed {
+    pub fn new(config: FeedConfig, tokens: Arc<TokenStore>, directory: Directory, tx: mpsc::Sender<FeedEvent>) -> Self {
+        let shared = Arc::new(Shared {
+            wanted: Mutex::new(Vec::new()),
+            wanted_gen: AtomicU64::new(0),
+            token_gen: AtomicU64::new(0),
+            wake: Notify::new(),
+            closed: AtomicBool::new(false),
+            started: AtomicBool::new(false),
+        });
+        Self { shared, start: Mutex::new(Some(Task { config, tokens, directory, tx })) }
+    }
+
+    fn ensure_started(&self) {
+        if self.shared.started.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!("Dhan feed: not inside a Tokio runtime yet; starts on the next change");
+            return;
+        };
+        if let Some(task) = self.start.lock().ok().and_then(|mut s| s.take()) {
+            self.shared.started.store(true, Ordering::SeqCst);
+            handle.spawn(run(task, self.shared.clone()));
+        }
+    }
+
+    /// Streams `ids` from now on, in order of priority (past the connection's
+    /// limit the last are left out), replacing the last set.
+    pub fn set_wanted(&self, ids: &[InstrumentId]) {
+        let mut seen = HashSet::new();
+        let list: Vec<InstrumentId> = ids.iter().filter(|id| seen.insert((*id).clone())).cloned().collect();
+        if let Ok(mut w) = self.shared.wanted.lock() {
+            *w = list;
+        }
+        self.shared.bump(&self.shared.wanted_gen);
+        self.ensure_started();
+    }
+
+    /// A new token was saved: reconnect with it, also after `AuthExpired`.
+    pub fn token_changed(&self) {
+        self.shared.bump(&self.shared.token_gen);
+        self.ensure_started();
+    }
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        self.shared.closed.store(true, Ordering::SeqCst);
+        self.shared.wake.notify_one();
+    }
+}
+
+/// How a connection ended.
+enum End {
+    Closed,
+    TokenChanged,
+    Auth,
+    Down { reason: String, lived: Duration },
+}
+
+async fn status(tx: &mpsc::Sender<FeedEvent>, s: FeedStatus) {
+    let _ = tx.send_timeout(FeedEvent::Status(s), Duration::from_secs(2)).await;
+}
+
+/// An error, without the URL it was about.
+fn describe(e: &tungstenite::Error) -> String {
+    use tungstenite::Error as E;
+    match e {
+        E::Http(r) => format!("HTTP {}", r.status().as_u16()),
+        E::Io(e) => format!("io: {}", e.kind()),
+        E::ConnectionClosed | E::AlreadyClosed => "connection closed".into(),
+        E::Tls(_) => "TLS error".into(),
+        E::Url(_) => "bad feed URL".into(),
+        E::Protocol(p) => format!("protocol: {p}"),
+        E::Capacity(c) => format!("capacity: {c}"),
+        _ => "websocket error".into(),
+    }
+}
+
+/// The feed URL with a path: `wss://api-feed.dhan.co` asks for `/` (as the
+/// SDK's client does), never an empty path.
+fn with_path(url: &str) -> String {
+    let base = url.trim_end_matches('/');
+    match base.split_once("://") {
+        Some((_, rest)) if rest.contains('/') => base.to_string(),
+        _ => format!("{base}/"),
+    }
+}
+
+/// Sleeps `d`, or less when the token changes or the feed is closed.
+async fn pause(shared: &Shared, d: Duration, token_gen: u64) {
+    let until = tokio::time::Instant::now() + d;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(until) => return,
+            _ = shared.wake.notified() => {
+                if shared.closed.load(Ordering::SeqCst) || shared.token_gen.load(Ordering::SeqCst) != token_gen {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+async fn run(task: Task, shared: Arc<Shared>) {
+    let Task { config, tokens, directory, tx } = task;
+    let mut backoff = config.min_backoff;
+    // The token generation a refusal was for: nothing until it changes.
+    let mut refused: Option<u64> = None;
+    let mut ticks = Ticks::default();
+    loop {
+        if shared.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let token_gen = shared.token_gen.load(Ordering::SeqCst);
+        let token = tokens.current();
+        if refused == Some(token_gen) || token.is_none() {
+            if refused != Some(token_gen) {
+                refused = Some(token_gen);
+                status(&tx, FeedStatus::AuthExpired).await;
+            }
+            shared.wake.notified().await;
+            continue;
+        }
+        let Some(token) = token else { continue };
+        if shared.wanted.lock().map(|w| w.is_empty()).unwrap_or(true) {
+            shared.wake.notified().await;
+            continue;
+        }
+        status(&tx, FeedStatus::Connecting).await;
+        let url = format!("{}?version=2&token={}&clientId={}&authType=2", with_path(&config.url), token.expose(), config.client_id.expose());
+        let end = match tokio::time::timeout(Duration::from_secs(20), tokio_tungstenite::connect_async(url.as_str())).await {
+            Err(_) => End::Down { reason: "connect timed out".into(), lived: Duration::ZERO },
+            Ok(Err(tungstenite::Error::Http(r))) if matches!(r.status().as_u16(), 401 | 403) => End::Auth,
+            Ok(Err(e)) => End::Down { reason: format!("connect: {}", describe(&e)), lived: Duration::ZERO },
+            Ok(Ok((ws, _))) => {
+                drop(url);
+                session(ws, &config, &shared, &directory, &tx, &mut ticks, token_gen).await
+            }
+        };
+        match end {
+            End::Closed => return,
+            End::TokenChanged => backoff = config.min_backoff,
+            End::Auth => {
+                tracing::warn!("Dhan feed: the token was refused; waiting for a new one");
+                refused = Some(token_gen);
+                status(&tx, FeedStatus::AuthExpired).await;
+            }
+            End::Down { reason, lived } => {
+                if lived >= config.healthy {
+                    backoff = config.min_backoff;
+                }
+                tracing::warn!(%reason, retry_s = backoff.as_secs_f64(), "Dhan feed down");
+                status(&tx, FeedStatus::Down { reason, retry_in_ms: backoff.as_millis() as i64 }).await;
+                pause(&shared, backoff, token_gen).await;
+                backoff = (backoff * 2).min(config.max_backoff);
+            }
+        }
+    }
+}
+
+/// The wanted set, capped, as feed items in order.
+fn wanted_now(shared: &Shared, max: usize) -> Vec<InstrumentId> {
+    let w = shared.wanted.lock().map(|w| w.clone()).unwrap_or_default();
+    let usable: Vec<InstrumentId> = w.into_iter().filter(|id| feed_key(id).is_some()).collect();
+    if usable.len() > max {
+        tracing::warn!(wanted = usable.len(), max, "Dhan feed: more instruments wanted than one connection carries; the last are left out");
+    }
+    usable.into_iter().take(max).collect()
+}
+
+fn items(ids: &[&InstrumentId]) -> Vec<(String, String)> {
+    ids.iter().filter_map(|id| split_id(id).map(|(s, n)| (s.to_string(), n.to_string()))).collect()
+}
+
+type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+#[allow(clippy::too_many_arguments)]
+async fn session(ws: Ws, config: &FeedConfig, shared: &Shared, directory: &Directory, tx: &mpsc::Sender<FeedEvent>, ticks: &mut Ticks, token_gen: u64) -> End {
+    let born = Instant::now();
+    let (mut sink, mut stream) = ws.split();
+    let mut subscribed: Vec<InstrumentId> = Vec::new();
+    let mut wanted_gen = u64::MAX;
+    let mut last_frame = Instant::now();
+    let mut check = tokio::time::interval(Duration::from_millis((config.stale.as_millis() as u64 / 4).clamp(50, 5_000)));
+    let mut record = config.record_dir.as_ref().and_then(|dir| {
+        let _ = std::fs::create_dir_all(dir);
+        let path = dir.join(format!("dhan-feed-{}.bin", crate::now_ms()));
+        std::fs::File::create(&path).map_err(|e| tracing::warn!(error = %e, "Dhan feed: cannot record frames")).ok()
+    });
+    let down = |reason: String| End::Down { reason, lived: born.elapsed() };
+
+    loop {
+        // Subscribe the difference whenever the wanted set changed (and at first).
+        let now_gen = shared.wanted_gen.load(Ordering::SeqCst);
+        if now_gen != wanted_gen {
+            wanted_gen = now_gen;
+            let want = wanted_now(shared, config.max_instruments);
+            let want_set: HashSet<&InstrumentId> = want.iter().collect();
+            let had: HashSet<&InstrumentId> = subscribed.iter().collect();
+            let gone: Vec<&InstrumentId> = subscribed.iter().filter(|id| !want_set.contains(id)).collect();
+            let new: Vec<&InstrumentId> = want.iter().filter(|id| !had.contains(id)).collect();
+            let mut msgs = packets::requests(config.mode.unsubscribe_code(), &items(&gone));
+            msgs.extend(packets::requests(config.mode.subscribe_code(), &items(&new)));
+            for m in msgs {
+                if let Err(e) = sink.send(Message::text(m)).await {
+                    return down(format!("subscribe: {}", describe(&e)));
+                }
+            }
+            subscribed = want;
+            status(tx, FeedStatus::Live { subscribed: subscribed.len() }).await;
+        }
+
+        tokio::select! {
+            msg = stream.next() => {
+                last_frame = Instant::now();
+                match msg {
+                    None => return down("closed by Dhan".into()),
+                    Some(Err(e)) => return down(describe(&e)),
+                    Some(Ok(Message::Binary(b))) => {
+                        if let Some(f) = record.as_mut() {
+                            let mut head = crate::now_ms().to_le_bytes().to_vec();
+                            head.extend_from_slice(&(b.len() as u32).to_le_bytes());
+                            if f.write_all(&head).and_then(|_| f.write_all(&b)).is_err() {
+                                record = None;
+                            }
+                        }
+                        let frame = packets::decode_frame(&b);
+                        if frame.unread > 0 {
+                            tracing::debug!(unread = frame.unread, len = b.len(), "Dhan feed: part of a frame not read");
+                        }
+                        let now = crate::now_ms();
+                        let mut out = Vec::new();
+                        {
+                            let dir = directory.read().unwrap_or_else(|e| e.into_inner());
+                            for p in &frame.packets {
+                                match &p.body {
+                                    Body::Disconnect { reason } => {
+                                        let reason = *reason;
+                                        tracing::warn!(reason, "Dhan feed: disconnected by the server");
+                                        if matches!(reason, 807..=809) {
+                                            return End::Auth;
+                                        }
+                                        return down(format!("Dhan disconnected: {reason}{}", if reason == 805 { " (too many connections)" } else { "" }));
+                                    }
+                                    Body::MarketStatus { raw } => tracing::info!(?raw, segment = ?segment_name(p.header.segment), "Dhan feed: market status"),
+                                    Body::Unknown { raw } => tracing::debug!(code = p.header.code, len = raw.len(), "Dhan feed: unknown packet"),
+                                    _ => {
+                                        if let Some(target) = dir.get(&(p.header.segment, p.header.security_id)) {
+                                            out.extend(ticks.on_packet(p, target, now));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for t in out {
+                            if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(FeedEvent::Tick(t)) {
+                                tracing::debug!("Dhan feed: event channel full; a tick dropped");
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(frame))) => return down(format!("closed by Dhan{}", frame.map(|f| format!(": {} {}", u16::from(f.code), f.reason)).unwrap_or_default())),
+                    Some(Ok(Message::Text(t))) => tracing::debug!(len = t.len(), "Dhan feed: text frame"),
+                    Some(Ok(_)) => {}
+                }
+            }
+            _ = shared.wake.notified() => {
+                if shared.closed.load(Ordering::SeqCst) {
+                    let _ = sink.send(Message::text(packets::DISCONNECT_REQUEST)).await;
+                    let _ = sink.close().await;
+                    return End::Closed;
+                }
+                if shared.token_gen.load(Ordering::SeqCst) != token_gen {
+                    let _ = sink.close().await;
+                    return End::TokenChanged;
+                }
+            }
+            _ = check.tick() => {
+                if last_frame.elapsed() > config.stale {
+                    return down(format!("no data for {} s", config.stale.as_secs()));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dhan::packets::{Header, Quote};
+    use tradoor_core::time::{DAY, days_from_civil};
+
+    fn target() -> Target {
+        Target { market: "index:RELIANCE_NS".into(), tick: 0.1 }
+    }
+
+    fn quote_packet(ltp: f32, ltt: u32, volume: u32) -> Packet {
+        Packet {
+            header: Header { code: 4, len: 50, segment: 1, security_id: 2885 },
+            body: Body::Quote(Quote { ltp, ltq: 5, ltt, atp: 1284.12, volume, open: 1285.5, high: 1294.1, low: 1276.8, ..Default::default() }),
+        }
+    }
+
+    #[test]
+    fn prices_round_to_the_tick() {
+        assert_eq!(round_to(1283.7, 0.1), 1283.7);
+        assert_eq!(round_to(25931.55, 0.05), 25931.55);
+        assert_eq!(round_to(14.97, 0.0025), 14.97);
+        assert_eq!(round_to(3.5, 0.0), 3.5);
+    }
+
+    #[test]
+    fn quotes_make_ticks_with_the_previous_close() {
+        let mut t = Ticks { ltt_base: LttBase::Utc, ..Default::default() };
+        let prev = Packet { header: Header { code: 6, len: 16, segment: 1, security_id: 2885 }, body: Body::PrevClose { close: 1280.0, oi: 0 } };
+        assert_eq!(t.on_packet(&prev, &target(), 0), None);
+        let tick = t.on_packet(&quote_packet(1283.7, 1_797_241_799, 9_000_000), &target(), 0).unwrap();
+        assert_eq!(&*tick.market, "index:RELIANCE_NS");
+        assert_eq!((tick.ltp, tick.ltq, tick.ltt_ms, tick.cum_volume, tick.seq), (1283.7, 5, 1_797_241_799_000, 9_000_000, 1));
+        assert_eq!(tick.day_ohl, Some([1285.5, 1294.1, 1276.8]));
+        assert_eq!((tick.prev_close, tick.atp), (Some(1280.0), Some(1284.1)));
+        // A ticker packet carries the volume last known.
+        let ticker = Packet { header: Header { code: 2, len: 16, segment: 1, security_id: 2885 }, body: Body::Ticker { ltp: 1284.0, ltt: 1_797_241_800 } };
+        let tick = t.on_packet(&ticker, &target(), 0).unwrap();
+        assert_eq!((tick.cum_volume, tick.seq, tick.day_ohl), (9_000_000, 2, None));
+        // No price, no tick.
+        assert_eq!(t.on_packet(&quote_packet(0.0, 1, 1), &target(), 0), None);
+    }
+
+    #[test]
+    fn the_trade_time_base_is_learnt_in_session() {
+        // 2026-12-14 10:00 IST = 04:30 UTC.
+        let now = days_from_civil(2026, 12, 14) * DAY + 270 * MINUTE;
+        let mut ist = Ticks::default();
+        assert_eq!(ist.ltt_base, LttBase::Unknown);
+        let sent = ((now + IST_MS) / 1000) as u32;
+        assert_eq!(ist.ltt_ms(sent, now), now);
+        assert_eq!(ist.ltt_base, LttBase::Ist);
+
+        let mut utc = Ticks::default();
+        assert_eq!(utc.ltt_ms((now / 1000 - 2) as u32, now), now - 2000);
+        assert_eq!(utc.ltt_base, LttBase::Utc);
+
+        // Out of session nothing is learnt; IST is assumed.
+        let evening = days_from_civil(2026, 12, 14) * DAY + 14 * 60 * MINUTE;
+        let mut t = Ticks::default();
+        assert_eq!(t.ltt_ms(1_000, evening), 1_000_000 - IST_MS);
+        assert_eq!(t.ltt_base, LttBase::Unknown);
+    }
+
+    #[test]
+    fn recordings_read_back() {
+        let mut b = Vec::new();
+        for (at, frame) in [(5i64, vec![1u8, 2, 3]), (6, vec![])] {
+            b.extend_from_slice(&at.to_le_bytes());
+            b.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+            b.extend_from_slice(&frame);
+        }
+        b.extend_from_slice(&[0; 5]);
+        assert_eq!(read_recording(&b), vec![(5, vec![1, 2, 3]), (6, vec![])]);
+    }
+
+    #[test]
+    fn the_url_gets_a_path() {
+        assert_eq!(with_path("wss://api-feed.dhan.co"), "wss://api-feed.dhan.co/");
+        assert_eq!(with_path("ws://127.0.0.1:9/"), "ws://127.0.0.1:9/");
+        assert_eq!(with_path("ws://127.0.0.1:9/feed"), "ws://127.0.0.1:9/feed");
+    }
+
+    #[test]
+    fn ids_key_the_feed() {
+        assert_eq!(feed_key(&InstrumentId::new("NSE_EQ:2885")), Some((1, 2885)));
+        assert_eq!(feed_key(&InstrumentId::new("IDX_I:13")), Some((0, 13)));
+        assert_eq!(feed_key(&InstrumentId::new("XX:1")), None);
+    }
+}

@@ -2826,7 +2826,9 @@ dependencies = [
 name = "tradoor-brokers"
 version = "0.12.1"
 dependencies = [
+ "axum",
  "base64 0.22.1",
+ "flate2",
  "futures-util",
  "reqwest",
  "serde",

@@ -91,6 +91,10 @@ pub enum Bucket {
     Orderly,
     Nado,
     Lighter,
+    /// DhanHQ's data APIs (charts): 5 a second for the address.
+    Dhan,
+    /// DhanHQ's market quote (`/marketfeed/*`): one a second, hard.
+    DhanQuote,
 }
 
 /// The bucket a host's requests count in; `None` for a host that counts
@@ -128,8 +132,18 @@ pub fn bucket(host: &str) -> Option<Bucket> {
         "api.orderly.org" => Orderly,
         "api.prod.nado.xyz" | "gateway.prod.nado.xyz" => Nado,
         "mainnet.zklighter.elliot.ai" => Lighter,
+        "api.dhan.co" => Dhan,
         _ => return None,
     })
+}
+
+/// The bucket of a request, by host and path: where one host counts two
+/// allowances apart (Dhan's market quote apart from its charts).
+pub fn bucket_of(host: &str, path: &str) -> Option<Bucket> {
+    match bucket(host)? {
+        Bucket::Dhan if path.contains("/marketfeed/") => Some(Bucket::DhanQuote),
+        b => Some(b),
+    }
 }
 
 impl Bucket {
@@ -162,6 +176,20 @@ impl Bucket {
             Blofin => 500.0,
             Bitunix | Hashkey | Orderly | Nado => 300.0,
             Lighter => 240.0,
+            // Five a second for data APIs; four here, so the server's half is two.
+            Dhan => 240.0,
+            // One a second, and a second call within ~300 ms is refused (2026-12-14).
+            DhanQuote => 60.0,
+        }
+    }
+
+    /// The most room that may pile up, where an exchange counts by the second
+    /// and a burst of the usual two seconds' worth would be refused.
+    fn burst(self) -> Option<f64> {
+        match self {
+            Bucket::Dhan => Some(2.0),
+            Bucket::DhanQuote => Some(1.0),
+            _ => None,
         }
     }
 
@@ -198,6 +226,8 @@ impl Bucket {
             Orderly => "orderly",
             Nado => "nado",
             Lighter => "lighter",
+            Dhan => "dhan",
+            DhanQuote => "dhan-quote",
         }
     }
 
@@ -361,6 +391,9 @@ impl Book {
     /// The most room that piles up unused: two seconds of it, as OKX counts
     /// twenty requests in two seconds, and never less than one heavy request.
     fn capacity(&self, bucket: Bucket) -> f64 {
+        if let Some(burst) = bucket.burst() {
+            return burst.min(self.budget(bucket)).max(1.0);
+        }
         (self.budget(bucket) / 30.0).max(f64::min(105.0, self.budget(bucket)))
     }
 
@@ -503,7 +536,7 @@ pub async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response,
 pub async fn send_within(request: reqwest::RequestBuilder, patience: Duration) -> Result<reqwest::Response, Error> {
     let (client, request) = request.build_split();
     let request = request?;
-    let Some(bucket) = request.url().host_str().and_then(bucket) else {
+    let Some(bucket) = request.url().host_str().and_then(|h| bucket_of(h, request.url().path())) else {
         return Ok(client.execute(request).await?);
     };
     let book = &book().1;
@@ -541,14 +574,14 @@ impl Limited for reqwest::RequestBuilder {
 
 /// An exchange's own "too many" inside a 200 answer, for the bucket of `url`.
 pub fn told_to_wait(url: &str) {
-    if let Some(bucket) = reqwest::Url::parse(url).ok().as_ref().and_then(|u| u.host_str()).and_then(bucket) {
+    if let Some(bucket) = reqwest::Url::parse(url).ok().as_ref().and_then(|u| bucket_of(u.host_str()?, u.path())) {
         book().1.told_to_wait(bucket, now_ms());
     }
 }
 
 /// Whether the bucket of `url` is paused now, for callers that skip work rather than wait.
 pub fn paused(url: &str) -> bool {
-    reqwest::Url::parse(url).ok().as_ref().and_then(|u| u.host_str()).and_then(bucket).is_some_and(|b| book().1.paused_until(b, now_ms()).is_some())
+    reqwest::Url::parse(url).ok().as_ref().and_then(|u| bucket_of(u.host_str()?, u.path())).is_some_and(|b| book().1.paused_until(b, now_ms()).is_some())
 }
 
 #[cfg(test)]
@@ -562,6 +595,27 @@ mod tests {
         assert_eq!(bucket("fapi.binance.com"), Some(Bucket::BinanceFutures));
         assert_eq!(bucket("data.binance.vision"), None, "the archive CDN counts nothing");
         assert_eq!(bucket("api.telegram.org"), None);
+        assert_eq!(bucket_of("api.dhan.co", "/v2/charts/intraday"), Some(Bucket::Dhan));
+        assert_eq!(bucket_of("api.dhan.co", "/v2/marketfeed/ltp"), Some(Bucket::DhanQuote));
+        assert_eq!(bucket_of("images.dhan.co", "/api-data/api-scrip-master.csv"), None, "the instrument list counts nothing");
+    }
+
+    #[test]
+    fn dhan_goes_by_the_second() {
+        // The server's half: two chart requests a second, never a burst past two.
+        let book = Book::new(Role::Server.share());
+        let mut sent = 0;
+        let mut now = T;
+        while now < T + 10_000 {
+            if let Ok(0) = book.reserve(Bucket::Dhan, 1.0, now, 0) {
+                sent += 1;
+            }
+            now += 10;
+        }
+        assert!((20..=22).contains(&sent), "{sent} in ten seconds");
+        assert_eq!(book.reserve(Bucket::DhanQuote, 1.0, T, 0), Ok(0));
+        assert!(book.reserve(Bucket::DhanQuote, 1.0, T + 300, 0).is_err(), "a second quote within the second waits");
+        assert!(book.reserve(Bucket::DhanQuote, 1.0, T + 300, 5_000).unwrap() >= 1_000);
     }
 
     #[test]

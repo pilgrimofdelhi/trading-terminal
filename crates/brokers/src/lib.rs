@@ -25,6 +25,8 @@ pub mod types;
 
 #[cfg(feature = "dhan")]
 pub mod dhan;
+#[cfg(feature = "dhan")]
+pub use dhan::Dhan;
 #[cfg(feature = "fake")]
 pub mod fake;
 

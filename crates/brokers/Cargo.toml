@@ -9,7 +9,7 @@ rust-version.workspace = true
 [features]
 default = ["dhan"]
 # Dhan's REST and feed adapter (WP4-6).
-dhan = ["dep:reqwest", "dep:tokio-tungstenite", "dep:tradoor-limits"]
+dhan = ["dep:reqwest", "dep:tokio-tungstenite", "dep:tradoor-limits", "dep:flate2", "tokio/rt", "tokio/net", "tokio/macros"]
 # FakeBroker, for tests of this crate and of the server.
 fake = []
 
@@ -17,6 +17,7 @@ fake = []
 tradoor-core.workspace = true
 tradoor-limits = { workspace = true, optional = true }
 base64 = "0.22.1"
+flate2 = { version = "1.1.10", optional = true }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink"] }
 reqwest = { version = "0.13.5", optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -27,4 +28,6 @@ tokio-tungstenite = { version = "0.28.0", default-features = false, features = [
 tracing = "0.1.44"
 
 [dev-dependencies]
-tokio = { version = "1.53.1", features = ["macros", "rt", "sync", "time"] }
+axum = "0.8.9"
+reqwest = "0.13.5"
+tokio = { version = "1.53.1", features = ["macros", "rt", "rt-multi-thread", "net", "sync", "time"] }
