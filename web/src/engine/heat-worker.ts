@@ -28,7 +28,9 @@ export type HeatIn =
   | { t: 'drop'; id: string }
   | { t: 'col'; market: string; time: number; step: number; mid: number; base: number; sizes: Float32Array; bid: number; reach?: [number, number] }
   | { t: 'hover'; id: string; x: number; y: number; grid: number }
-  | { t: 'keep'; on: boolean; days: number };
+  | { t: 'keep'; on: boolean; days: number }
+  /** How this browser is known to the server: an NSE stock's recorded book is its owner's alone. */
+  | { t: 'auth'; headers: Record<string, string> };
 
 export interface HeatHover {
   /** The columns shown, oldest first, and how long each covers. */
@@ -108,6 +110,11 @@ const served: Promise<Map<string, number>> = fetch('/api/heatmap/markets')
   .then((b: { markets?: { market: string; step: number }[] }) => new Map((b.markets ?? []).map((m) => [m.market, m.step])))
   .catch(() => new Map());
 
+/** The page's sign-in headers, for an NSE stock's recorded book (bins/server depth.rs). */
+let auth: Record<string, string> = {};
+/** An NSE stock: its book recorded by the server from Dhan's depth, at the step the server names. */
+const nseStock = (market: string) => /^index:[A-Z0-9_]+_NS$/.test(market);
+
 /** A market's tapes in the module, by `market|width`. */
 const tapes = new Map<string, number>();
 const key = (market: string, ms: number) => `${market}|${ms}`;
@@ -157,10 +164,14 @@ function tapeOf(market: string, ms: number): number {
     ready.add(tape);
     filled();
     // And what the server recorded of the chart's own market, folded to this width, behind both.
-    const step = (await served).get(own);
+    const nse = nseStock(own);
+    let step = nse ? 0 : (await served).get(own);
     if (step === undefined || !alive()) return;
-    const res = await fetch(`/api/heatmap?market=${encodeURIComponent(own)}&from=${now - COLUMNS * ms}&to=${now}&every=${ms}`).catch(() => null);
+    const span = `market=${encodeURIComponent(own)}&from=${now - COLUMNS * ms}&to=${now}&every=${ms}`;
+    const res = await fetch(nse ? `/api/depth/history?${span}` : `/api/heatmap?${span}`, nse ? { headers: auth } : undefined).catch(() => null);
     if (!res?.ok || !res.body) return;
+    if (nse) step = Number(res.headers.get('x-heat-step'));
+    if (!(step > 0)) return;
     const bytes = new Uint8Array(await new Response(res.body.pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer().catch(() => new ArrayBuffer(0)));
     if (!alive() || bytes.length === 0) return;
     bytesIn(bytes);
@@ -475,7 +486,8 @@ function handle(m: HeatIn): void {
   } else if (m.t === 'keep') {
     keeping = { on: m.on, days: m.days };
     tidy();
-  } else if (m.t === 'hover') say({ t: 'hover', id: m.id, cell: charts.get(m.id)?.hover(m.x, m.y, m.grid) ?? null });
+  } else if (m.t === 'auth') auth = m.headers;
+  else if (m.t === 'hover') say({ t: 'hover', id: m.id, cell: charts.get(m.id)?.hover(m.x, m.y, m.grid) ?? null });
 }
 
 // Messages wait for the module, in the order they came.

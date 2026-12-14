@@ -24,6 +24,7 @@ import { playSound, SOUND_NAMES } from '../lib/sounds';
 import { pointerDrag } from '../lib/drag';
 import { loadMtf, uploadMtf, type MtfUpload } from '../lib/mtf';
 import { BrokerPanel } from './BrokerStatus';
+import { DepthRecordings } from './DepthRecordings';
 import { DEFAULT_SETTINGS, FIELD_GROUPS, FIELDS, type Field, loadSettings, type Mode, paperResetNotice, paperResetOffer, resetSettings, rupees, saveSettings, settings as tradeSettings, settingsProblem, troubleOfLoad, type TradeSettings, valueOf } from '../lib/trade';
 import { PaperResetButton } from './PaperReset';
 
@@ -1496,6 +1497,9 @@ function BrokerSection() {
       <p class="lead">{tl('Dhan streams live NSE prices and downloads intraday history. Its access token lasts 24 hours. Stonky renews it by itself about three hours before it runs out, as long as your Mac is awake then; if it sleeps past that or renewal fails, paste a new one here.')}</p>
       <div class="set-card">
         <BrokerPanel />
+      </div>
+      <div class="set-card">
+        <DepthRecordings />
       </div>
       <div class="set-card">
         <h3>{tl('How to get a new token')}</h3>

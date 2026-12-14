@@ -558,6 +558,7 @@ Implementation notes and unverified points:
 - Disconnect: the docs say header + i16 code at offset 12. The SDK instead reads the u32 at offset 8 (`fulldepth.py:363`). Ambiguous.
 - 200-level variant: `wss://full-depth-api.dhan.co/twohundreddepth?...`, **1 instrument per connection**. Subscribe with `{"RequestCode":23,"ExchangeSegment":"NSE_EQ","SecurityId":"1333"}`. Header bytes 8–11 hold the **number of rows** to read.
 - The doc page shows disconnect as `{"RequestCode":11}`, while the SDK sends 12. Use 12 and expect the close.
+- Implemented in `crates/brokers/src/dhan/depth.rs` (both disconnect layouts read; 200-level rows from bytes 8–11, else the length field); the heatmap built on it is docs/phase-a/heatmap.md.
 
 ---
 

@@ -937,4 +937,55 @@ pub mod tests {
         assert!(r.book.frame("index:RELIANCE_NS", "RELIANCE_NS", &mut sent).is_none(), "once per column");
         assert!(r.book.knows("index:RELIANCE_NS") && !r.book.knows("index:NIFTY_50_NSEI") && !r.book.knows("index:INFY_NS"));
     }
+
+    /// A day of a liquid stock's book, as the recorder writes it: the bytes it takes.
+    fn a_day_on_disk(levels: usize, rows_per_level: f64) -> u64 {
+        let dir = temp_dir().join("size");
+        let path = dir.join("day.heat");
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (step, tick) = (0.2, 0.1 * rows_per_level);
+        let mut mid = 1283.75;
+        let mut qty: Vec<(u32, u32)> = (0..levels).map(|_| ((50.0 + rnd() * 3_000.0) as u32, (50.0 + rnd() * 3_000.0) as u32)).collect();
+        let mut block = Vec::new();
+        // 09:00 to 15:35: 7,900 columns.
+        for k in 0..7_900i64 {
+            if rnd() < 0.3 {
+                mid += if rnd() < 0.5 { -tick } else { tick };
+            }
+            for q in qty.iter_mut() {
+                if rnd() < 0.4 {
+                    q.0 = (50.0 + rnd() * 3_000.0) as u32;
+                }
+                if rnd() < 0.4 {
+                    q.1 = (50.0 + rnd() * 3_000.0) as u32;
+                }
+            }
+            let bids: Vec<Level> = qty.iter().enumerate().map(|(i, q)| Level { price: mid - tick / 2.0 - i as f64 * tick, qty: q.0, orders: 1 }).collect();
+            let asks: Vec<Level> = qty.iter().enumerate().map(|(i, q)| Level { price: mid + tick / 2.0 + i as f64 * tick, qty: q.1, orders: 1 }).collect();
+            block.push(column(k, &bids, &asks, step).unwrap().0);
+            if block.len() == 100 {
+                append(&path, step, &std::mem::take(&mut block)).unwrap();
+            }
+        }
+        append(&path, step, &block).unwrap();
+        let len = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(read_day(&std::fs::read(&path).unwrap()).unwrap().1.len(), 7_900);
+        let _ = std::fs::remove_dir_all(dir);
+        len
+    }
+
+    #[test]
+    fn a_day_of_columns_takes_well_under_a_megabyte() {
+        let twenty = a_day_on_disk(20, 1.0);
+        let full = a_day_on_disk(200, 1.0);
+        println!("a day on disk: 20 levels {twenty} bytes, 200 levels {full} bytes");
+        assert!(twenty < 1_000_000, "{twenty}");
+        assert!(full < 2_500_000, "{full}");
+    }
 }

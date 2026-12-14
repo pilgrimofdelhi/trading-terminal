@@ -24,6 +24,8 @@ import { tfMs } from '../lib/timeframes';
 import { formatClock } from '../lib/timezone';
 import { Segmented, Switch, Tabs } from './controls';
 import { tl, tlf } from '../lib/i18n';
+import { holdDepth, isNseStock } from '../lib/nse-depth';
+import { authHeaders, session } from '../lib/owner';
 
 let worker: Worker | null = null;
 const hovers = new Map<string, (cell: HeatHover | null) => void>();
@@ -32,6 +34,8 @@ const levelsOf = new Map<string, (levels: HeatLevels) => void>();
 function heat(): Worker {
   if (worker) return worker;
   worker = new Worker(new URL('../engine/heat-worker.ts', import.meta.url), { type: 'module', name: 'tradoor-heatmap' });
+  // An NSE stock's recorded book is the owner's: the worker asks for it as this browser.
+  worker.postMessage({ t: 'auth', headers: authHeaders() } satisfies HeatIn);
   worker.onmessage = (e: MessageEvent<HeatOut>) => {
     const m = e.data;
     if (m.t === 'hover') hovers.get(m.id)?.(m.cell);
@@ -76,12 +80,37 @@ function rowsOf(market: string, fresh: number): number {
  */
 const recorders = new Map<string, { users: number; stop: () => void }>();
 
+/** Why an NSE stock's book is not coming (not signed in, not the owner…), by market; none while it is. */
+const [depthNotes, setDepthNotes] = createSignal<Record<string, string>>({});
+const noteDepth = (market: string, why: string | null) => {
+  if ((depthNotes()[market] ?? null) === why) return;
+  const next = { ...depthNotes() };
+  if (why === null) delete next[market];
+  else next[market] = why;
+  setDepthNotes(next);
+};
+
+/** An NSE stock's book: the server samples it (Dhan's 20 or 200 levels) and sends each column ready. */
+function recordNse(market: string): { users: number; stop: () => void } {
+  const stop = holdDepth(
+    market.slice('index:'.length),
+    (c) => {
+      noteDepth(market, null);
+      post({ t: 'col', market, time: c.time, step: c.step, mid: c.mid, base: c.base, sizes: c.sizes, bid: c.bid }, [c.sizes.buffer]);
+    },
+    (why) => noteDepth(market, why),
+    session,
+  );
+  return { users: 0, stop };
+}
+
 /** The tape a chart's markets make: its own market's name alone, or every one of them joined. */
 export const tapeKey = (markets: readonly string[]): string => markets.join('+');
 
 function record(markets: readonly string[]): () => void {
   const key = tapeKey(markets);
   let r = recorders.get(key);
+  if (!r && isNseStock(markets[0]!)) recorders.set(key, (r = recordNse(markets[0]!)));
   if (!r) {
     const flows = markets.map((m) => holdFlow(m));
     let step = 0;
@@ -268,8 +297,11 @@ export function Heatmap(own: HeatmapProps) {
   // The other exchanges' markets of this coin, as the catalogue lists them, for Aggregate.
   const [products, setProducts] = createSignal<readonly Product[]>([]);
   void catalog().then((c) => setProducts(c.products), () => undefined);
+  /** An NSE stock: its book is the server's (Dhan's depth), no other exchange's to sum. */
+  const nse = () => isNseStock(props.market);
   /** Every venue with a book, and the chart's coin's market there, where it is listed. */
   const listed = createMemo(() => {
+    if (nse()) return [];
     const own = parseMarket(props.market)?.venue;
     return VENUES.filter((v) => v !== 'index').map((venue) => ({ venue, market: venue === own ? props.market : resolveOther(venue, props.market, products()) })).flatMap((v) => (v.market === null ? [] : [{ venue: v.venue as Venue, market: v.market }]));
   });
@@ -315,7 +347,7 @@ export function Heatmap(own: HeatmapProps) {
   const unit = (v: number) => {
     const s = settings();
     const n = s.compact ? short(v) : Math.round(v).toLocaleString('en-US');
-    return s.quote ? `$${n}` : n;
+    return s.quote ? `${nse() ? '₹' : '$'}${n}` : n;
   };
   const ramp = () => `linear-gradient(90deg, ${colors().filter((_, i) => i % 32 === 0 || i === 255).map(css).join(', ')})`;
 
@@ -373,6 +405,14 @@ export function Heatmap(own: HeatmapProps) {
 
   return (
     <>
+      <Show when={nse() && depthNotes()[props.market]}>
+        {(why) => (
+          <div class="heatbar" onPointerDown={(e) => e.stopPropagation()}>
+            <b>{tl('Heatmap')}</b>
+            <span class="dim">{why()}</span>
+          </div>
+        )}
+      </Show>
       <Show when={settings().toolbar}>
         <div class="heatbar" onPointerDown={(e) => e.stopPropagation()}>
           <b>{tl('Heatmap')}</b>
@@ -401,12 +441,15 @@ export function Heatmap(own: HeatmapProps) {
                 items={[
                   { id: 'general', label: tl('General') },
                   { id: 'interaction', label: tl('Interaction') },
-                  { id: 'aggregate', label: `${tl('Aggregate')}${markets().length > 1 ? ` ${markets().length}` : ''}` },
+                  ...(nse() ? [] : [{ id: 'aggregate' as const, label: `${tl('Aggregate')}${markets().length > 1 ? ` ${markets().length}` : ''}` }]),
                 ]}
                 value={tab()}
                 onChange={setTab}
               />
             </div>
+            <Show when={nse()}>
+              <p class="dim heat-note">{depthNotes()[props.market] ?? tl('NSE: Dhan’s order book, 200 levels a side for the chart opened last and 20 for the others, in market hours. The trade plan’s stocks are recorded for replay (Settings → Broker).')}</p>
+            </Show>
             <Show when={tab() === 'general'}>
               <Choice label="Resolution" value={settings().resolution} options={[['hd', 'HD'], ['sd', 'SD']] as const} set={(resolution) => change({ resolution })} tip="HD: a cell a row of the book, for lower timeframes. SD: four rows a cell, for higher ones" />
               <div class="heat-row heat-maps">
