@@ -11,7 +11,7 @@
  * until its stream speaks; the price then glows the way it moved, fading out
  * once it rests.
  */
-import { batch, createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
+import { batch, createEffect, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
 import { pointerDrag } from '../lib/drag';
 import { createStore } from 'solid-js/store';
 import { mobile, setOverlay } from '../app/ui';
@@ -27,6 +27,10 @@ import { blockOf, FLAG_COLORS, FLAGS, freshName, isSection, move, SECTION_NAME_M
 import type { WatchlistPanelState } from '../workspace/model';
 import { doc, marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart, timeframeOf } from '../workspace/store';
 import { tl, tlf } from '../lib/i18n';
+import { sparkOf, sparkPath } from '../lib/sparks';
+import { healthOf } from '../lib/stock-info';
+import type { Health } from '../lib/holdings';
+import { screensOf } from './ScreenerPanel';
 
 interface Row {
   last: number;
@@ -60,6 +64,17 @@ const DRAG_PX = 4;
 export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
   const id = props.panel.id;
   const [rows, setRows] = createStore<Record<string, Row>>({});
+  // Indian stocks' RS, distance from the year's high and Top Picks tag, from the server's daily build.
+  const [health] = createResource(async () => {
+    const [nse, bse] = await Promise.all([healthOf('nse').catch(() => new Map<string, Health>()), healthOf('bse').catch(() => new Map<string, Health>())]);
+    return new Map([...bse, ...nse]);
+  });
+  const [picks] = createResource(async () => {
+    const s = await screensOf('nse').catch(() => null);
+    return new Map((s?.screens.find((x) => x.id === 'top-picks')?.hits ?? []).map((h) => [h.market, h.pick?.tags ?? []]));
+  });
+  const healthOfRow = (m: string) => (health.error ? undefined : health()?.get(m));
+  const tagsOf = (m: string) => (picks.error ? undefined : picks()?.get(m));
   const [products, setProducts] = createSignal<Catalog | null>(null);
   const [menu, setMenu] = createSignal<{ x: number; y: number; item: string | null } | null>(null);
   const [editing, setEditing] = createSignal<string | null>(null);
@@ -322,12 +337,15 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
       </div>
       <div class="wl-head">
         <span>{tl('Symbol')}</span>
+        <span class="r spark-h" data-tip="Indian stocks and indices: the last month’s daily closes">
+          1M
+        </span>
         <span class="r">{tl('Last')}</span>
         <span class="r chg" data-tip="Change since the day's open, 00:00 UTC">
           {tl('Chg%')}
         </span>
-        <span class="r vol" data-tip="Volume since 00:00 UTC, in the base coin">
-          {tl('Vol')}
+        <span class="r vol" data-tip="Crypto: volume since 00:00 UTC, in the base coin. Indian stocks: RS rating, 1–99 (80 and up leads)">
+          {tl('Vol')}/RS
         </span>
       </div>
       <div class="scroll wl-list" ref={list} onContextMenu={(e) => openMenu(e, null)}>
@@ -376,7 +394,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
                 class="wl-row"
                 data-item={item}
                 classList={{ active: item === current(), dragging: moving(item) }}
-                data-tip={`${symbolOf(item)} · ${venueLabel(item)}`}
+                data-tip={[`${symbolOf(item)} · ${venueLabel(item)}`, ...(healthOfRow(item) ? [`RS ${healthOfRow(item)!.rs ?? '–'}`, `${((1 - healthOfRow(item)!.close / healthOfRow(item)!.high52) * 100).toFixed(1)}% under the 52-week high`] : []), ...(tagsOf(item)?.length ? [`Top Pick: ${tagsOf(item)!.join(', ')}`] : [])].join(' · ')}
                 onPointerDown={(e) => onDown(e, item)}
                 onPointerEnter={() => warm(item)}
                 onPointerLeave={() => clearTimeout(hoverTimer)}
@@ -388,16 +406,37 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
                   <MarketLogo market={item} size={13} />
                   <span class="name">{symbolOf(item)}</span>
                   <span class="kind">{kindLabel(item)}</span>
+                  <For each={tagsOf(item) ?? []}>{(t) => <span class={`sc-tag wl-tag sc-tag-${t.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{t === 'Breakout-ready' ? 'BO' : t}</span>}</For>
                 </span>
+                {(() => {
+                  const [line] = createResource(() => item, sparkOf);
+                  const xs = () => (line.error ? [] : (line() ?? []));
+                  return (
+                    <svg class="wl-spark" viewBox="0 0 46 14" preserveAspectRatio="none" aria-hidden="true">
+                      <path d={sparkPath(xs(), 46, 14)} classList={{ up: xs().length > 1 && xs().at(-1)! >= xs()[0]!, down: xs().length > 1 && xs().at(-1)! < xs()[0]! }} />
+                    </svg>
+                  );
+                })()}
                 <span class="num r muted last" classList={{ stale: rows[item]?.stale, up: rows[item]?.move === 1, down: rows[item]?.move === -1 }}>
                   {rows[item] ? marketPrice(item, rows[item]!.last, digits(item, rows[item]!.last)) : '—'}
                 </span>
                 <span class="num r chg" classList={{ stale: rows[item]?.stale, bull: (changePct(rows[item]) ?? 0) > 0, bear: (changePct(rows[item]) ?? 0) < 0, dim: changePct(rows[item]) === null }}>
                   {formatPct(changePct(rows[item]))}
                 </span>
-                <span class="num r vol muted" classList={{ stale: rows[item]?.stale }}>
-                  {formatVolume(rows[item]?.day?.volume)}
-                </span>
+                <Show
+                  when={healthOfRow(item)}
+                  fallback={
+                    <span class="num r vol muted" classList={{ stale: rows[item]?.stale }}>
+                      {formatVolume(rows[item]?.day?.volume)}
+                    </span>
+                  }
+                >
+                  {(x) => (
+                    <span class="num r vol" classList={{ bull: (x().rs ?? 0) >= 80, muted: (x().rs ?? 0) < 80 }}>
+                      {x().rs ?? '–'}
+                    </span>
+                  )}
+                </Show>
                 <button
                   class="x"
                   data-tip="Remove from the watchlist"

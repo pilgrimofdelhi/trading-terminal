@@ -1168,6 +1168,51 @@ pub async fn stock_health(State(state): State<AppState>, Query(ask): Query<Excha
     Ok(daily_json(body))
 }
 
+/// `GET /api/calendar`: the board meetings NSE lists from today on, soonest first —
+/// results among them — each with the stock as the page names it.
+pub async fn calendar(State(state): State<AppState>) -> ApiResult<Response> {
+    let nse = state.indices.exchange(crate::bhavcopy::Exch::Nse).ok_or_else(|| ApiError::bad_request("NSE's stocks are not read here"))?;
+    let today = (tradoor_store::now_ms() + crate::filings::IST).div_euclid(DAY);
+    let (_, _, by_ticker) = nse.maps();
+    let rows: Vec<Value> = nse
+        .meetings_from(today)
+        .into_iter()
+        .map(|(ticker, day, purpose)| {
+            let results = purpose.to_ascii_lowercase().contains("financial result");
+            serde_json::json!({ "market": by_ticker.get(&ticker).map(|s| format!("index:{s}")), "ticker": ticker, "at": day * DAY, "purpose": purpose, "results": results })
+        })
+        .collect();
+    let body = serde_json::to_vec(&serde_json::json!({ "meetings": rows })).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=600")], Bytes::from(body)).into_response())
+}
+
+/// `GET /api/deals?market=index:AFIL_NS` (one stock's, all kept) or `?days=1` (every
+/// stock's, the last days'): NSE's bulk and block deals, newest first.
+pub async fn deals(State(state): State<AppState>, Query(ask): Query<DealsAsk>) -> ApiResult<Response> {
+    let nse = state.indices.exchange(crate::bhavcopy::Exch::Nse).ok_or_else(|| ApiError::bad_request("NSE's stocks are not read here"))?;
+    let (_, _, by_ticker) = nse.maps();
+    let ticker = match &ask.market {
+        Some(m) => Some(nse.stock_of(m.strip_prefix("index:").unwrap_or(m)).map(|s| s.ticker).ok_or_else(|| ApiError::bad_request("deals are kept for NSE's stocks"))?),
+        None => None,
+    };
+    let today = (tradoor_store::now_ms() + crate::filings::IST).div_euclid(DAY);
+    let from = if ticker.is_some() { 0 } else { today - ask.days.unwrap_or(3).clamp(1, 60) };
+    let rows: Vec<Value> = nse
+        .deals(ticker.as_deref(), from)
+        .into_iter()
+        .take(500)
+        .map(|d| serde_json::json!({ "market": by_ticker.get(&d.symbol).map(|s| format!("index:{s}")), "ticker": d.symbol, "at": d.day * DAY, "client": d.client, "buy": d.buy, "qty": d.qty, "price": d.price, "kind": d.kind }))
+        .collect();
+    let body = serde_json::to_vec(&serde_json::json!({ "deals": rows })).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=600")], Bytes::from(body)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct DealsAsk {
+    market: Option<String>,
+    days: Option<i64>,
+}
+
 /// `GET /api/financials?market=index:SAILIFE_NS`: an NSE company's financials
 /// (financials.rs `Company`), read from screener.in now if not kept yet.
 pub async fn financials(State(state): State<AppState>, Query(ask): Query<EventsAsk>) -> ApiResult<Response> {
@@ -1430,6 +1475,21 @@ pub async fn chart_events(State(state): State<AppState>, Query(ask): Query<Event
     // a company often files an order twice (its PDF and its XBRL); the mark lists each once.
     if let Ok((list, _)) = state.indices.company_filings(&ask.market).await {
         events.extend(day_marks(list.iter().filter(|f| matches!(f.category, "order" | "results" | "board") || (f.category == "dividend" && listed.is_empty()))));
+    }
+    // Bulk and block deals, a mark a day: who bought and sold, the largest first.
+    if let Some(nse) = state.indices.exchange(crate::bhavcopy::Exch::Nse) {
+        if let Some(t) = nse.stock_of(symbol).map(|s| s.ticker) {
+            let mut by_day: std::collections::BTreeMap<i64, Vec<crate::bhavcopy::Deal>> = std::collections::BTreeMap::new();
+            for d in nse.deals(Some(&t), 0) {
+                by_day.entry(d.day).or_default().push(d);
+            }
+            for (day, list) in by_day {
+                let crore = |d: &crate::bhavcopy::Deal| d.qty * d.price / 1e7;
+                let (bought, sold): (f64, f64) = list.iter().fold((0.0, 0.0), |(b, s), d| if d.buy { (b + crore(d), s) } else { (b, s + crore(d)) });
+                let text = list.iter().map(|d| format!("• {} {} {:.0} shares at {:.2} ({} deal, ₹{:.1} Cr)", if d.buy { "BUY" } else { "SELL" }, d.client, d.qty, d.price, d.kind, crore(d))).collect::<Vec<_>>().join("\n");
+                events.push(serde_json::json!({ "at": day * DAY, "kind": "deal", "title": format!("Bulk/block deals: bought ₹{bought:.1} Cr, sold ₹{sold:.1} Cr"), "text": text, "link": Value::Null, "exchange": "NSE" }));
+            }
+        }
     }
     // Each results day's price reaction: the close before it to the close the day after.
     let closes = state.indices.stocks.iter().find(|b| b.stock_of(symbol).is_some()).map(|b| b.daily_closes(symbol)).unwrap_or_default();

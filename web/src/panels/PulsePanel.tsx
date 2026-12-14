@@ -8,13 +8,14 @@
  */
 import { createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
 import { MarketLogo } from '../lib/exchanges';
-import { loadHoldings, positions, summarise, type Health } from '../lib/holdings';
+import { loadHoldings, marketOfHolding, positions, summarise, type Health } from '../lib/holdings';
+import { calendarOf, dealCrores, dealsOf, whenFrom } from '../lib/calendar';
 import { symbolOf } from '../lib/markets';
 import { sessionAt } from '../lib/market-clock';
 import { healthOf } from '../lib/stock-info';
 import { tl } from '../lib/i18n';
 import type { PulsePanelState } from '../workspace/model';
-import { setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
+import { doc, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { screensOf } from './ScreenerPanel';
 
 const INDICES: [string, string][] = [
@@ -84,9 +85,23 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
   const [screens] = createResource(tick, () => screensOf('nse'));
   const [news] = createResource(tick, () => json<{ filings: Filing[] }>('/api/filings?days=1').then((f) => f.filings));
   const [health] = createResource(tick, () => healthOf('nse').catch(() => new Map<string, Health>()));
+  const [meetings] = createResource(tick, () => calendarOf());
+  const [deals] = createResource(tick, () => dealsOf(null, 3));
 
   /** A resource's value, none while it failed: one source down leaves the rest of the panel standing. */
   const ok = <T,>(r: { (): T | undefined; error: unknown }) => (r.error ? undefined : r());
+  // Your stocks: the holdings' and every watchlist's, starred and first in the calendar.
+  const mine = createMemo(() => new Set([...loadHoldings().map((h) => marketOfHolding(h.instrument)), ...Object.values(doc.panels).flatMap((p) => (p.type === 'watchlist' ? p.markets : []))]));
+  const upcoming = createMemo(() => {
+    const week = Date.now() + 7 * 86_400_000;
+    const list = (ok(meetings) ?? []).filter((m) => m.results && m.at <= week && m.market);
+    return [...list.filter((m) => mine().has(m.market!)), ...list.filter((m) => !mine().has(m.market!))].slice(0, 12);
+  });
+  const bigDeals = createMemo(() => {
+    const list = ok(deals) ?? [];
+    const latest = list[0]?.at;
+    return list.filter((d) => d.at === latest).sort((a, b) => dealCrores(b) - dealCrores(a)).slice(0, 10);
+  });
   const picks = createMemo(() => (ok(screens)?.screens.find((s) => s.id === 'top-picks')?.hits ?? []).slice(0, 10));
   const marketNote = createMemo(() => ok(screens)?.screens.find((s) => s.id === 'top-picks')?.market);
   const orders = createMemo(() => (ok(news) ?? []).filter((f) => f.category === 'order').slice(0, 8));
@@ -111,8 +126,8 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
   return (
     <div class="panelcol mkt-pulse">
       <div class="toolbar">
-        <span class="pl-session" classList={{ bull: session().state === 'open', warn: session().state === 'pre-open' }} data-tip="NSE’s session by the Mumbai clock: pre-open 09:00–09:15, open 09:15–15:30, Monday to Friday (exchange holidays not known here)">
-          ● NSE {session().state === 'open' ? tl('Open') : session().state === 'pre-open' ? tl('Pre-open') : tl('Closed')} · {session().ist} IST
+        <span class="pl-session" classList={{ bull: session().state === 'open', warn: session().state === 'pre-open' }} data-tip="NSE’s session by the Mumbai clock: pre-open 09:00–09:15, open 09:15–15:30, Monday to Friday, closed on NSE's trading holidays (2027's tentative until NSE publishes them)">
+          ● NSE {session().state === 'open' ? tl('Open') : session().state === 'pre-open' ? tl('Pre-open') : session().holiday ? `${tl('Closed')}: ${session().holiday}` : tl('Closed')} · {session().ist} IST
           <Show when={session().next}>
             <span class="dim"> · {tl('opens')} {session().next}</span>
           </Show>
@@ -241,6 +256,42 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
                     </span>
                     <span class="num" classList={{ bull: h.change > 0, bear: h.change < 0 }}>{signed(h.change)}</span>
                     <span class="num dim">RS {h.rs ?? '–'}</span>
+                  </button>
+                )}
+              </For>
+            </Show>
+          </section>
+          <section class="pl-card">
+            <h4>
+              {tl('Results this week')} <span class="dim">★ {tl('yours')}</span>
+            </h4>
+            <Show when={upcoming().length} fallback={<p class="dim">{tl('No results meetings listed for the week.')}</p>}>
+              <For each={upcoming()}>
+                {(m) => (
+                  <button class="pl-row pl-link" onClick={() => open(m.market)} data-tip={m.purpose}>
+                    <span class="pl-sym">
+                      {mine().has(m.market!) ? '★ ' : ''}
+                      {symbolOf(m.market!)}
+                    </span>
+                    <span class="pl-when dim">{whenFrom(m.at)}</span>
+                  </button>
+                )}
+              </For>
+            </Show>
+          </section>
+          <section class="pl-card">
+            <h4>
+              {tl('Bulk & block deals')} <span class="dim">{bigDeals()[0] ? new Date(bigDeals()[0]!.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : ''}</span>
+            </h4>
+            <Show when={bigDeals().length} fallback={<p class="dim">{tl('None kept yet: they are read each evening from today on.')}</p>}>
+              <For each={bigDeals()}>
+                {(d) => (
+                  <button class="pl-row pl-link" onClick={() => open(d.market)} data-tip={`${d.client}: ${d.buy ? 'bought' : 'sold'} ${d.qty.toLocaleString('en-IN')} at ${d.price} (${d.kind} deal)`}>
+                    <span class="pl-sym">{d.market ? symbolOf(d.market) : d.ticker}</span>
+                    <span class="pl-name dim">{d.client}</span>
+                    <b class="num" classList={{ bull: d.buy, bear: !d.buy }}>
+                      {d.buy ? 'B' : 'S'} ₹{dealCrores(d).toFixed(1)} Cr
+                    </b>
                   </button>
                 )}
               </For>

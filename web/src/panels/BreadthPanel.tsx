@@ -6,6 +6,7 @@
  * against decliners. Counted over the liquid NSE or BSE stocks (bins/server
  * screens.rs). A figure leaning one way is coloured that way.
  */
+import { BreadthCharts } from '../components/BreadthCharts';
 import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { Icon } from '../lib/icons';
@@ -30,6 +31,11 @@ export interface BreadthDay {
   of200: number;
   highs: number;
   lows: number;
+  above20?: number;
+  of20?: number;
+  near_high?: number;
+  near_low?: number;
+  of52?: number;
 }
 
 const DAY_MS = 86_400_000;
@@ -125,6 +131,7 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
       <div class="br-list">
         <Show when={!failed()} fallback={<div class="empty warn">{tl('Breadth not loaded:')} {failed()}</div>}>
           <Show when={got()} fallback={<div class="empty">{tl('Reading the breadth')}</div>}>
+            <BreadthCharts days={(got() ?? []).slice(-Number(span()))} />
             <table class="br-table">
               <thead>
                 <tr>

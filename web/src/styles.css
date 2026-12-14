@@ -966,7 +966,12 @@ input.box:focus { border-color: var(--primary); outline: 0; }
   .ec-cols, .ec-row { grid-template-columns: 40px minmax(0, 1fr) 62px; }
   .ec-f { display: none; }
 }
-.wl-head, .wl-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px 54px 50px; gap: 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
+.wl-head, .wl-row { display: grid; grid-template-columns: minmax(0, 1fr) 46px 72px 54px 50px; gap: 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
+.wl-spark { width: 46px; height: 14px; display: block; }
+.wl-spark path { fill: none; stroke-width: 1.2; vector-effect: non-scaling-stroke; }
+.wl-spark path.up { stroke: var(--bull); }
+.wl-spark path.down { stroke: var(--bear); }
+.wl-tag { font-size: .5625rem; padding: 0 3px; line-height: 1.3; }
 .wl-head { flex: none; color: var(--dim); border-bottom: 1px solid var(--border); }
 .wl-list { position: relative; }
 .wl-row { position: relative; cursor: pointer; user-select: none; }
@@ -993,6 +998,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .wl-flags { display: flex; gap: 6px; padding: 6px 8px; }
 .menu .wl-flags button.swatch { width: 14px; height: 14px; padding: 0; border-radius: 50%; background: var(--flag); outline-offset: 2px; }
 .menu .wl-flags button.swatch:hover, .menu .wl-flags button.swatch.on { outline: 2px solid var(--flag); background: var(--flag); }
+@container (max-width: 340px) { .wl-head, .wl-row { grid-template-columns: minmax(0, 1fr) 72px 54px 50px; } .wl .wl-spark, .wl .spark-h { display: none; } }
 @container (max-width: 290px) { .wl-head, .wl-row { grid-template-columns: minmax(0, 1fr) 72px 54px; } .wl .vol { display: none; } }
 @container (max-width: 250px) { .wl-row .kind { display: none; } }
 @container (max-width: 180px) { .wl-head, .wl-row { grid-template-columns: minmax(0, 1fr) 72px; } .wl .chg { display: none; } }
@@ -2417,3 +2423,59 @@ textarea.jr-in { resize: vertical; line-height: 1.5; }
 select.tb.vs-nifty { appearance: none; -webkit-appearance: none; field-sizing: content; width: auto; min-width: 0; flex: 0 0 auto; padding: 0 6px; background: none; border: 0; color: var(--muted); font: inherit; cursor: pointer; }
 select.tb.vs-nifty.on { color: var(--bg); background: var(--primary); }
 select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
+
+/* Stock 360 (panels/Stock360Panel): the Market Pulse cards, and its own parts. */
+.s3-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.s3-title { display: flex; flex-direction: column; min-width: 0; }
+.s3-title b { font-size: 1rem; }
+.s3-title .dim { font-size: .6875rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s3-price { margin-left: auto; display: flex; align-items: baseline; gap: 10px; font-size: .75rem; }
+.s3-price b { font-size: 1.125rem; font-weight: 500; }
+.s3-themes { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.s3-band { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: .6875rem; }
+.s3-bar { position: relative; flex: 0 0 160px; height: 4px; background: linear-gradient(90deg, var(--bear), var(--surface-3), var(--bull)); }
+.s3-bar i { position: absolute; top: -3px; width: 2px; height: 10px; background: var(--text); }
+.s3-line { width: 100%; height: 60px; display: block; }
+.s3-line path { fill: none; stroke-width: 1.4; vector-effect: non-scaling-stroke; }
+.s3-line path.up { stroke: var(--bull); }
+.s3-line path.down { stroke: var(--bear); }
+.s3-bars { width: 100%; height: 40px; display: block; }
+.s3-bars rect { fill: color-mix(in srgb, var(--info) 70%, transparent); }
+.s3-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 3px 14px; }
+.s3-fact { display: flex; justify-content: space-between; gap: 8px; }
+.s3-fact b { font-weight: 500; font-variant-numeric: tabular-nums; text-align: right; }
+.s3-fact b.up { color: var(--bull); }
+.s3-fact b.down { color: var(--bear); }
+.s3-table { width: 100%; border-collapse: collapse; }
+.s3-table th, .s3-table td { white-space: nowrap; }
+.pl-card:has(> .s3-table) { overflow-x: auto; }
+.s3-table th { color: var(--dim); font-weight: 500; text-align: right; padding: 2px 4px; }
+.s3-table td { padding: 2px 4px; text-align: right; }
+.s3-table th:first-child, .s3-table td:first-child { text-align: left; }
+.s3-peers tbody tr { cursor: pointer; }
+.s3-peers tbody tr:hover { background: var(--surface-2); }
+.s3-peers tr.me td { color: var(--primary); font-weight: 600; }
+.s3-filing { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.s3-filing a { color: var(--text); text-decoration: none; }
+.s3-filing a:hover { text-decoration: underline; }
+
+/* Breadth charts (components/BreadthCharts), above the breadth table. */
+.bc { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.bc-card { border: 1px solid var(--border); background: var(--surface); padding: 4px 6px; min-width: 0; }
+.bc-head { display: flex; justify-content: space-between; align-items: baseline; font-size: .6875rem; color: var(--muted); margin-bottom: 2px; }
+.bc-head b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.bc-head b.bull, .bc-head .bull { color: var(--bull); }
+.bc-head b.bear, .bc-head .bear { color: var(--bear); }
+.bc-svg { width: 100%; height: 64px; display: block; }
+.bc-mid { stroke: var(--border); stroke-dasharray: 2 2; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.bc-line { stroke-width: 1.3; vector-effect: non-scaling-stroke; }
+.bc-hi { stroke: var(--bull); }
+.bc-lo { stroke: var(--bear); }
+.bc-up { fill: var(--bull); }
+.bc-down { fill: var(--bear); }
+.s3-next { margin: 0 0 6px; font-size: .6875rem; color: var(--muted); }
+.s3-next b { color: var(--warn); font-weight: 500; }
+.s3-client { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.pl-row b { white-space: nowrap; flex: none; }
+.pl-row .pl-name { flex: 1; }
+.pl-when { margin-left: auto; white-space: nowrap; flex: none; }
