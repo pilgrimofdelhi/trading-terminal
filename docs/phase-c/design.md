@@ -36,8 +36,12 @@ GET → `{date, items:[{market, symbol, mode, product, mtf:{eligible:bool, lever
 `POST /api/trade/positions/{id}/exit` (optional `{qty}`), `POST /api/trade/positions/{id}/stop` `{stop}` (up only unless `force`).
 
 ## Risk & review
-`GET /api/trade/risk` → `{capital, openRisk, openRiskPct, dailyRealised, dailyWorst, dailyLossPct, locked:bool, lockReason, mtfValue, mtfCapitalX, gapLoss:{pct:5, rs}}`
+`GET /api/trade/risk` → `{capital, openRisk, openRiskPct, dailyRealised, dailyWorst, dailyLossPct, locked:bool, lockReason, mtfValue, mtfCapitalX, gapLoss:{pct:5, rs}, paper:{capital, cash, equity, available, flat:bool}}` (`paper`: the PaperBroker's own starting cash and money now)
 `GET /api/trade/review` → `[{positionId, market, carry:bool, checks:{mtf, rMultiple, closeInRange, noEvents, marketOk, margin}, reasons:[string], decidedBy:"rules"|"owner"}]`; `POST /api/trade/review/{positionId}` `{carry:bool}` overrides before 15:15.
 `POST /api/trade/kill` → cancel all paper orders, exit all intraday positions, set mode "off" for the day.
+
+## Paper account reset
+The PaperBroker's starting cash is fixed when the account is made; changing `capital` in the settings does not change it. `PUT /api/trade/settings` answers the settings plus `paperCapital` (the paper account's starting cash) and `paperFlat`, so the web can offer a reset when they differ.
+`POST /api/trade/paper/reset` (optional body `{capital?, force?}`; `capital` defaults to the settings') → `{ok:true, capital}`. While a paper position is open or an order works: 409 "Exit or close your paper positions first", unless `force:true`, which first cancels every paper order and closes every paper position at the last price (each journalled: `paperCancel`, the engine's `exit`/`closed`, `paperFill` with `reset:true`; 409 if a position has no price, nothing done). The account it replaces (`state.json`, `paper.json`) is kept in `{data}/trade/archive/{YYYYMMDD-HHMMSS-mmm}/` (0700/0600); a fresh PaperBroker with the capital (the old one's fill config kept), a new risk book, no positions, tickets or per-market counters; settings, today's plan, the kill switch and the day's schedule stay. Journal: `{"type":"paperReset", capital, at, forced}`.
 
 All routes: owner only (same check as `PUT /api/broker/{id}/token`): 401 signed out, 403 others. Live updates: the web polls every 2 s while the Trade Plan panel is visible (market hours), 30 s otherwise.

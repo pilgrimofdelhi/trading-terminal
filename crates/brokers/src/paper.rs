@@ -306,6 +306,11 @@ impl PaperBroker {
         Ok(st.orders[at].state.clone())
     }
 
+    /// The orders still working (open, pending or part-filled), oldest first.
+    pub fn open_orders(&self) -> Vec<OrderState> {
+        self.lock().orders.iter().filter(|o| is_open(o.state.status)).map(|o| o.state.clone()).collect()
+    }
+
     /// A trade at `ltp` in `market` at `ts`: fills the open orders there that
     /// it reaches, oldest first. Answers the fills it made.
     pub fn on_price(&self, market: &str, ltp: f64, ts: i64) -> Vec<Fill> {
@@ -873,6 +878,19 @@ mod tests {
         let a = b.account();
         assert!(close(a.realised, -20.0), "{a:?}");
         assert!(close(a.used, 0.0));
+    }
+
+    #[test]
+    fn open_orders_lists_only_the_working_ones() {
+        let (prices, b) = setup(PaperConfig::default());
+        prices.set(R, 1000.0, T0);
+        let filled = b.place_order(market(Side::Buy, 1, Product::Intraday, "f"));
+        let resting = b.place_order(limit(Side::Buy, 1, 900.0, "r"));
+        let cancelled = b.place_order(limit(Side::Buy, 1, 890.0, "c"));
+        b.cancel_order(&cancelled.id).unwrap();
+        assert_eq!(filled.status, OrderStatus::Filled);
+        let open: Vec<OrderId> = b.open_orders().into_iter().map(|o| o.id).collect();
+        assert_eq!(open, vec![resting.id]);
     }
 
     /// The auditor's: a CNC SL-M buy blocks its margin at the trigger; a gap

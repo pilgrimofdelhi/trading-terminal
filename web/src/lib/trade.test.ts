@@ -18,15 +18,20 @@ import {
   nseFinder,
   orderProblem,
   overrideOpen,
+  paperCashText,
+  paperResetNotice,
+  paperResetOffer,
   parsePlan,
   parsePositions,
   parseReview,
   parseRisk,
+  parseSaved,
   parseSettings,
   parseShortlist,
   parseTickets,
   pollEvery,
   reasonOf,
+  resetQuestion,
   resetSettings,
   reviewShown,
   riskBar,
@@ -307,4 +312,54 @@ Deno.test('the Trade Plan panel is a panel type: in the menu, titled, and kept t
   addPanel(doc, panel, null, 'right');
   const again = validate(JSON.parse(JSON.stringify(doc)))!;
   assertEquals(again.panels[panel.id]?.type, 'tradeplan');
+});
+
+Deno.test('paper reset: the client sends nothing, or the capital and force; 409 says to close positions first', async () => {
+  const asked: { url: string; init?: RequestInit }[] = [];
+  const f = mockFetch({ '/api/trade/paper/reset': () => Response.json({ ok: true, capital: 500000 }) }, asked);
+  const plain = await api.resetPaper({}, f);
+  assert(plain.ok);
+  assertEquals(plain.value, { capital: 500000 });
+  assertEquals(asked[0]!.init?.method, 'POST');
+  assertEquals(asked[0]!.init?.body, undefined, 'no body: the settings’ capital');
+  await api.resetPaper({ capital: 250000 }, f);
+  assertEquals(JSON.parse(asked[1]!.init!.body as string), { capital: 250000 });
+  await api.resetPaper({ capital: 250000, force: true }, f);
+  assertEquals(JSON.parse(asked[2]!.init!.body as string), { capital: 250000, force: true });
+  assert('x-tradoor-owner' in (asked[2]!.init!.headers as Record<string, string>) || 'x-tradoor-session' in (asked[2]!.init!.headers as Record<string, string>), 'owner-authenticated');
+  const refused = await api.resetPaper({}, mockFetch({ '/api/trade/paper/reset': () => Response.json({ error: 'Exit or close your paper positions first' }, { status: 409 }) }));
+  assert(!refused.ok);
+  assertEquals(refused.trouble.status, 409);
+  assertStringIncludes(refused.trouble.text, 'Exit or close your paper positions first');
+  const odd = await api.resetPaper({}, mockFetch({ '/api/trade/paper/reset': () => Response.json({ capital: 1 }) }));
+  assert(!odd.ok, 'no ok: not a reset');
+});
+
+Deno.test('paper reset: the question in plain words, and the close-first one while positions are open', () => {
+  const flat = resetQuestion(500000, true);
+  assertEquals(flat.text, "Start the paper account again with ₹5,00,000? Today's paper trades stay in the journal.");
+  assertEquals([flat.yes, flat.force], ['Reset paper account', false]);
+  const open = resetQuestion(1_000_000, false);
+  assertEquals(open.text, "Start the paper account again with ₹10,00,000? Today's paper trades stay in the journal.");
+  assertEquals([open.yes, open.force], ['Close positions and reset', true]);
+  assertStringIncludes(open.note, 'sold at the last price');
+});
+
+Deno.test('paper reset: a saved capital the paper account does not have is offered, with the notice', () => {
+  const saved = parseSaved({ ...DEFAULT_SETTINGS, capital: 500000, paperCapital: 1000000, paperFlat: true })!;
+  assertEquals([saved.settings.capital, saved.paperCapital, saved.paperFlat], [500000, 1000000, true]);
+  const offer = paperResetOffer(saved)!;
+  assertEquals(offer, { from: 1000000, to: 500000 });
+  assertEquals(paperResetNotice(offer), 'Paper account still has ₹10,00,000 — Reset paper account to start with ₹5,00,000');
+  assertEquals(paperResetOffer(parseSaved({ ...DEFAULT_SETTINGS, paperCapital: 1000000 })!), null, 'the same capital: nothing to offer');
+  assertEquals(paperResetOffer(parseSaved({ ...DEFAULT_SETTINGS, capital: 5 })!), null, 'an older server says nothing');
+  assertEquals(parseSaved(null), null);
+});
+
+Deno.test('paper cash in the risk bar: cash, and equity while positions are open', () => {
+  const r = parseRisk({ capital: 1_000_000, paper: { capital: 1_000_000, cash: 1_012_345.4, equity: 1_015_000, available: 900_000, flat: false } })!;
+  assertEquals(r.paper, { capital: 1_000_000, cash: 1_012_345.4, equity: 1_015_000, available: 900_000, flat: false });
+  assertEquals(paperCashText(r.paper!), 'Paper cash ₹10,12,345 · equity ₹10,15,000');
+  assertEquals(paperCashText({ ...r.paper!, equity: r.paper!.cash }), 'Paper cash ₹10,12,345');
+  assertEquals(parseRisk({ capital: 1 })!.paper, null, 'an older server');
 });

@@ -169,6 +169,25 @@ export interface Risk {
   mtfValue: number;
   mtfCapitalX: number;
   gapLoss: { pct: number; rs: number };
+  /** The paper account's own money: its starting cash, cash now and equity (cash + open P&L); null from an older server. */
+  paper: PaperMoney | null;
+}
+
+export interface PaperMoney {
+  capital: number;
+  cash: number;
+  equity: number;
+  available: number;
+  /** No paper position open, no order working. */
+  flat: boolean;
+}
+
+/** `PUT /api/trade/settings`'s answer: the settings, and the paper account's starting cash beside them. */
+export interface SavedSettings {
+  settings: TradeSettings;
+  /** Null from an older server. */
+  paperCapital: number | null;
+  paperFlat: boolean;
 }
 
 export const CHECKS = ['mtf', 'rMultiple', 'closeInRange', 'noEvents', 'marketOk', 'margin'] as const;
@@ -346,8 +365,18 @@ export function parseRisk(raw: unknown): Risk | null {
     mtfValue: num(raw.mtfValue),
     mtfCapitalX: num(raw.mtfCapitalX),
     gapLoss: { pct: num(g.pct, 5), rs: num(g.rs) },
+    paper: isObj(raw.paper) ? { capital: num(raw.paper.capital), cash: num(raw.paper.cash), equity: num(raw.paper.equity), available: num(raw.paper.available), flat: raw.paper.flat === true } : null,
   };
 }
+
+export function parseSaved(raw: unknown): SavedSettings | null {
+  const settings = parseSettings(raw);
+  if (!settings || !isObj(raw)) return null;
+  return { settings, paperCapital: numOrNull(raw.paperCapital), paperFlat: raw.paperFlat === true };
+}
+
+/** `{ok, capital}` of a paper reset. */
+export const parseReset = (raw: unknown): { capital: number } | null => (isObj(raw) && raw.ok === true ? { capital: num(raw.capital) } : null);
 
 export function parseReview(raw: unknown): ReviewRow[] {
   return list(raw, (o) => {
@@ -434,7 +463,7 @@ const enc = encodeURIComponent;
 
 export const api = {
   settings: (f?: typeof fetch) => call('/settings', {}, parseSettings, f),
-  saveSettings: (s: TradeSettings, f?: typeof fetch) => call('/settings', { method: 'PUT', body: { ...s, paper: true } }, parseSettings, f),
+  saveSettings: (s: TradeSettings, f?: typeof fetch) => call('/settings', { method: 'PUT', body: { ...s, paper: true } }, parseSaved, f),
   plan: (date: string, f?: typeof fetch) => call(`/plan?date=${enc(date)}`, {}, parsePlan, f),
   savePlan: (date: string, items: { market: string; mode: ItemMode; product: ItemProduct }[], f?: typeof fetch) => call('/plan', { method: 'PUT', body: { date, items } }, (r) => parsePlan(r) ?? { date, items: [] }, f),
   tickets: (f?: typeof fetch) => call('/tickets', {}, parseTickets, f),
@@ -449,6 +478,11 @@ export const api = {
   review: (f?: typeof fetch) => call('/review', {}, parseReview, f),
   decide: (positionId: string, carry: boolean, f?: typeof fetch) => call(`/review/${enc(positionId)}`, { method: 'POST', body: { carry }, notFound: 'That position is no longer open.' }, ok, f),
   kill: (f?: typeof fetch) => call('/kill', { method: 'POST' }, ok, f),
+  /** A fresh paper account; `force` closes what is open first. 409 while something is open and not forced. */
+  resetPaper: (o: { capital?: number; force?: boolean } = {}, f?: typeof fetch) => {
+    const body = { ...(o.capital === undefined ? {} : { capital: o.capital }), ...(o.force ? { force: true } : {}) };
+    return call('/paper/reset', { method: 'POST', body: Object.keys(body).length ? body : undefined }, parseReset, f);
+  },
 };
 
 // ---------------------------------------------------------------- the shortlist
@@ -559,6 +593,34 @@ export function riskView(r: Risk, s: Pick<TradeSettings, 'openRiskPct' | 'dailyL
     loss: { rs: loss.rs, pct: loss.pct, limit: s.dailyLossPct, ...riskBar(loss.pct, s.dailyLossPct) },
     mtf: { rs: r.mtfValue, x: r.mtfCapitalX, cap: s.mtfMaxCapitalX, ...riskBar(r.mtfCapitalX, s.mtfMaxCapitalX) },
     gap: `${fixed(r.gapLoss.pct, 0)}% gap down costs ${rupees(r.gapLoss.rs, 0)}`,
+  };
+}
+
+/** `Paper cash ₹10,12,345 · equity ₹10,15,000`: equity only while it differs. */
+export function paperCashText(p: PaperMoney): string {
+  const cash = `Paper cash ${rupees(p.cash)}`;
+  return Math.abs(p.equity - p.cash) >= 0.5 ? `${cash} · equity ${rupees(p.equity)}` : cash;
+}
+
+// ---------------------------------------------------------------- resetting the paper account
+
+/** After a save: the paper account's capital when it differs from the capital saved (the reset to offer), else null. */
+export const paperResetOffer = (saved: SavedSettings): { from: number; to: number } | null =>
+  saved.paperCapital !== null && Math.abs(saved.paperCapital - saved.settings.capital) >= 0.5 ? { from: saved.paperCapital, to: saved.settings.capital } : null;
+
+/** The notice in Settings → Trading rules after a changed capital is saved. */
+export const paperResetNotice = (o: { from: number; to: number }): string => `Paper account still has ${rupees(o.from)} — Reset paper account to start with ${rupees(o.to)}`;
+
+/** The reset's question: plain while the account is flat; with positions open or orders working, it closes them first. */
+export function resetQuestion(capital: number, flat: boolean): { title: string; text: string; note: string; yes: string; force: boolean } {
+  const text = `Start the paper account again with ${rupees(capital)}? Today's paper trades stay in the journal.`;
+  if (flat) return { title: 'Reset paper account', text, note: 'Paper positions, risk figures and today’s per-stock counts start again. Your settings and today’s shortlist stay.', yes: 'Reset paper account', force: false };
+  return {
+    title: 'Close positions and reset?',
+    text,
+    note: 'Paper positions are open or orders are working: every paper order is cancelled and every paper position is sold at the last price first.',
+    yes: 'Close positions and reset',
+    force: true,
   };
 }
 
@@ -833,10 +895,17 @@ export async function loadTickets(): Promise<void> {
 /** Mark a ticket answered here so it leaves the screen at once. */
 export const markAnswered = (id: string): void => void setAnswered(new Set([...answered(), id]));
 
-/** Save settings, keeping the answer. */
-export async function saveSettings(s: TradeSettings): Promise<Result<TradeSettings>> {
+/** Save settings, keeping the answer (and the paper account's capital beside it). */
+export async function saveSettings(s: TradeSettings): Promise<Result<SavedSettings>> {
   const got = await api.saveSettings(s);
-  if (got.ok) setSettings({ kind: 'ok', value: got.value });
+  if (got.ok) setSettings({ kind: 'ok', value: got.value.settings });
+  return got;
+}
+
+/** Reset the paper account, then show what the server now holds. */
+export async function resetPaper(o: { capital?: number; force?: boolean }): Promise<Result<{ capital: number }>> {
+  const got = await api.resetPaper(o);
+  if (got.ok) void loadAll();
   return got;
 }
 

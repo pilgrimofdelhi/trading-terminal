@@ -33,6 +33,11 @@
 //! on a restart; open positions are reconciled with the paper broker's (a
 //! mismatch is logged).
 //!
+//! **Reset** (`POST /api/trade/paper/reset`): a fresh `PaperBroker` of a new
+//! capital once the account is flat (or, forced, after every order is
+//! cancelled and every position closed at the last price); the account it
+//! replaced is kept in `archive/{YYYYMMDD-HHMMSS-mmm}/`.
+//!
 //! **Logs** carry counts and kinds only: no amount, symbol or id.
 
 pub mod api;

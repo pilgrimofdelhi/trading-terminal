@@ -6,6 +6,7 @@
  */
 import { createMemo, createSignal, For, Index, type JSX, onCleanup, Show } from 'solid-js';
 import { Confirm, nseStocks, PaperBadge } from '../components/OrderTicket';
+import { PaperResetButton } from '../components/PaperReset';
 import {
   api,
   CHECKS,
@@ -18,6 +19,7 @@ import {
   type Mode,
   nseFinder,
   overrideOpen,
+  paperCashText,
   parseShortlist,
   pct,
   plan,
@@ -164,6 +166,7 @@ export function TradePlanPanel(props: { panel: TradePlanPanelState }) {
           </For>
         </div>
         <PaperBadge />
+        <Show when={s()}>{(cur) => <PaperResetButton capital={cur().capital} flat={valueOf(risk())?.paper?.flat ?? true} label="Reset paper" disabled={!!blocked()} />}</Show>
         <span class="spacer" />
         <button class="tp-btn" disabled={!!blocked()} onClick={() => setManualTicket({})} data-tip="A paper order of your own, through the same risk checks">
           + New order
@@ -246,6 +249,14 @@ function RiskBar() {
                 <span>Overnight</span>
                 <b>{x().v.gap}</b>
               </div>
+              <Show when={x().r.paper}>
+                {(p) => (
+                  <div class="tp-gap" data-tip={`The paper account started with ${rupees(p().capital)}. Cash is that plus booked P&L less MTF interest; equity adds open P&L.`}>
+                    <span>Paper account</span>
+                    <b>{paperCashText(p())}</b>
+                  </div>
+                )}
+              </Show>
             </div>
           </>
         )}

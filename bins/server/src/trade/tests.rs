@@ -264,7 +264,9 @@ async fn a_full_day_confirm_ticket_partial_breakeven_trail_and_exit() {
     assert_eq!(t.paper_orders_open(), 0);
     assert_eq!(t.trade.with(|i| i.broker.positions_detail().iter().map(|b| b.qty).sum::<i64>()), 0, "flat at the paper broker");
     let risk = t.trade.risk_view();
-    assert_eq!(keys(&risk), sorted(&["capital", "openRisk", "openRiskPct", "dailyRealised", "dailyWorst", "dailyLossPct", "locked", "lockReason", "mtfValue", "mtfCapitalX", "gapLoss"]));
+    assert_eq!(keys(&risk), sorted(&["capital", "openRisk", "openRiskPct", "dailyRealised", "dailyWorst", "dailyLossPct", "locked", "lockReason", "mtfValue", "mtfCapitalX", "gapLoss", "paper"]));
+    assert_eq!(keys(&risk["paper"]), sorted(&["capital", "cash", "equity", "available", "flat"]));
+    assert_eq!(risk["paper"]["flat"], true);
     assert!(risk["dailyRealised"].as_f64().unwrap() > 0.0);
     assert_eq!(risk["openRisk"], 0.0);
     // Journal: the engine's lines and the fills.
@@ -661,7 +663,7 @@ async fn the_api_is_the_owner_s_alone_and_answers_json() {
         assert_eq!(http.get(url(p)).header("x-who", "other").send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN, "{p}");
         assert_eq!(http.get(url(p)).header("x-who", "owner").send().await.unwrap().status(), reqwest::StatusCode::OK, "{p}");
     }
-    for p in ["/kill", "/tickets/x/reject", "/orders", "/review/x", "/positions/x/exit"] {
+    for p in ["/kill", "/tickets/x/reject", "/orders", "/review/x", "/positions/x/exit", "/paper/reset"] {
         assert_eq!(http.post(url(p)).header("x-who", "other").send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN, "{p}");
         assert_eq!(http.post(url(p)).send().await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED, "{p}");
     }
@@ -673,6 +675,8 @@ async fn the_api_is_the_owner_s_alone_and_answers_json() {
     assert_eq!(res.status(), reqwest::StatusCode::OK);
     let s: Value = res.text().await.unwrap().parse().unwrap();
     assert_eq!((s["capital"].clone(), s["mode"].clone(), s["entryEnd"].clone(), s["riskPct"].clone()), (json!(500000.0), json!("auto"), json!("13:30"), json!(0.5)));
+    // The paper account still has the capital it started with: the web can offer a reset.
+    assert_eq!((s["paperCapital"].clone(), s["paperFlat"].clone()), (json!(1000000.0), json!(true)));
     let bad = http.put(url("/settings")).header("x-who", "owner").header("content-type", "application/json").body(json!({ "paper": false }).to_string()).send().await.unwrap();
     assert_eq!(bad.status(), reqwest::StatusCode::BAD_REQUEST);
     // A plan PUT answers the GET form.
@@ -692,4 +696,195 @@ async fn the_api_is_the_owner_s_alone_and_answers_json() {
     assert!(res.text().await.unwrap().parse::<Value>().unwrap()["error"].is_string());
     let risk: Value = http.get(url("/risk")).header("x-who", "owner").send().await.unwrap().text().await.unwrap().parse().unwrap();
     assert_eq!(risk["gapLoss"], json!({ "pct": 5.0, "rs": 0.0 }));
+    // A paper reset: no body takes the settings' capital; a bad one is refused.
+    let reset = |body: Option<Value>| {
+        let r = http.post(url("/paper/reset")).header("x-who", "owner");
+        match body {
+            Some(b) => r.header("content-type", "application/json").body(b.to_string()),
+            None => r,
+        }
+        .send()
+    };
+    let res = reset(Some(json!({ "capital": -5 }))).await.unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::BAD_REQUEST);
+    let res = reset(None).await.unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    assert_eq!(res.text().await.unwrap().parse::<Value>().unwrap(), json!({ "ok": true, "capital": 500000.0 }));
+    let res = reset(Some(json!({ "capital": 250000 }))).await.unwrap();
+    assert_eq!(res.text().await.unwrap().parse::<Value>().unwrap(), json!({ "ok": true, "capital": 250000.0 }));
+    let s: Value = http.put(url("/settings")).header("x-who", "owner").header("content-type", "application/json").body(json!({ "capital": 250000 }).to_string()).send().await.unwrap().text().await.unwrap().parse().unwrap();
+    assert_eq!(s["paperCapital"], s["capital"]);
+}
+
+// ---------------------------------------------------------------- resetting the paper account
+
+/// The folders of `archive/`, oldest first.
+fn archives(t: &T) -> Vec<std::path::PathBuf> {
+    let mut v: Vec<std::path::PathBuf> = std::fs::read_dir(t.trade.store_dir().join("archive")).map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[tokio::test]
+async fn a_flat_paper_account_resets_to_a_new_capital_and_survives_a_restart() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    let id = t.position(A)["id"].as_str().unwrap().to_string();
+    t.tick(A, 10, 20, 0, 103.0).await;
+    t.trade.exit(&id, None).unwrap();
+    assert_eq!(t.position(A)["status"], "closed");
+    let before = t.trade.risk_view();
+    assert!(before["dailyRealised"].as_f64().unwrap() > 0.0);
+    assert_eq!(before["paper"]["capital"], 1_000_000.0);
+    assert!(before["paper"]["cash"].as_f64().unwrap() > 1_000_000.0, "{before}");
+    assert_eq!(before["paper"]["flat"], true);
+    // Settings saved with another capital: the paper account keeps its own until reset.
+    t.trade.put_settings(Settings { mode: Mode::Auto, capital: 400_000.0, ..Settings::default() }).unwrap();
+    assert_eq!(t.trade.paper_capital(), (1_000_000.0, true));
+    t.r.clock.store(ms(MON, 10, 30, 0), Ordering::SeqCst);
+    // No capital given: the settings'.
+    assert_eq!(t.trade.reset_paper(None, false).unwrap(), json!({ "ok": true, "capital": 400000.0 }));
+    assert_eq!(t.trade.paper_capital(), (400_000.0, true));
+    let risk = t.trade.risk_view();
+    assert_eq!((risk["dailyRealised"].clone(), risk["openRisk"].clone(), risk["locked"].clone()), (json!(0.0), json!(0.0), json!(false)), "a fresh book: {risk}");
+    assert_eq!((risk["paper"]["capital"].clone(), risk["paper"]["cash"].clone(), risk["paper"]["equity"].clone()), (json!(400000.0), json!(400000.0), json!(400000.0)));
+    assert!(t.positions().is_empty(), "today's paper trades are in the journal, not the book");
+    assert!(t.trade.tickets_view().as_array().unwrap().is_empty());
+    // The plan and the settings stay; the per-market counters start again.
+    let item = t.item(A).await;
+    assert_eq!((item["state"]["entries"].clone(), item["state"]["status"].clone()), (json!(0), json!("waiting")), "{item}");
+    assert_eq!(t.trade.settings().capital, 400_000.0);
+    assert_eq!(t.trade.settings().mode, Mode::Auto);
+    // Another capital than the settings'.
+    t.r.clock.store(ms(MON, 10, 31, 0), Ordering::SeqCst);
+    assert_eq!(t.trade.reset_paper(Some(750_000.0), false).unwrap()["capital"], 750000.0);
+    assert_eq!(t.trade.paper_capital().0, 750_000.0);
+    assert_eq!(t.trade.settings().capital, 400_000.0, "the settings are the owner's to change");
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, 2e12] {
+        assert_eq!(t.trade.reset_paper(Some(bad), false).unwrap_err().0, axum::http::StatusCode::BAD_REQUEST, "{bad}");
+    }
+    t.trade.flush().await;
+    // The journal keeps the day's trades and both resets.
+    let lines = t.journal(MON);
+    assert!(lines.iter().any(|l| l["type"] == "fill"));
+    let resets: Vec<&Value> = lines.iter().filter(|l| l["type"] == "paperReset").collect();
+    assert_eq!(resets.len(), 2);
+    assert_eq!((resets[0]["capital"].clone(), resets[0]["at"].clone(), resets[0]["forced"].clone()), (json!(400000.0), json!(ms(MON, 10, 30, 0)), json!(false)));
+    let last_fill = lines.iter().rposition(|l| l["type"] == "closed").unwrap();
+    assert!(lines.iter().position(|l| l["type"] == "paperReset").unwrap() > last_fill, "in order");
+    // The accounts replaced are kept aside, private.
+    let kept = archives(&t);
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert_eq!(kept[0].file_name().unwrap().to_str().unwrap(), "20261214-103000-000");
+    let old: Value = serde_json::from_slice(&std::fs::read(kept[0].join("paper.json")).unwrap()).unwrap();
+    assert_eq!(old["config"]["capital"], 1_000_000.0);
+    assert!(old["state"]["realised"].as_f64().unwrap() > 0.0);
+    let old_state: Value = serde_json::from_slice(&std::fs::read(kept[0].join("state.json")).unwrap()).unwrap();
+    assert_eq!(old_state["positions"].as_array().unwrap().len(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&t.trade.store_dir().join("archive")), 0o700);
+        assert_eq!(mode(&kept[0]), 0o700);
+        assert_eq!(mode(&kept[0].join("paper.json")), 0o600);
+        assert_eq!(mode(&kept[0].join("state.json")), 0o600);
+    }
+    assert!(!crate::api::public_data_path("/trade/archive/20261214-103000-000/paper.json"));
+    // A restart: the fresh account comes back, not the old one.
+    t.trade = T::open_trade(&t.r, t.info.clone());
+    t.trade.refresh_daily().await;
+    assert_eq!(t.trade.paper_capital(), (750_000.0, true));
+    assert!(t.positions().is_empty());
+    assert_eq!(t.trade.risk_view()["dailyRealised"], 0.0);
+    assert_eq!(t.trade.plan_view(MON).await["items"].as_array().unwrap().len(), 1);
+    assert_eq!(t.item(A).await["state"]["entries"], 0);
+    // And it trades from the new cash.
+    t.walk(A, 10 * 60 + 32, 10 * 60 + 38, |_| 99.5).await;
+    t.tick(A, 10, 39, 30, 101.5).await;
+    t.tick(A, 10, 40, 5, 101.6).await;
+    assert_eq!(t.position(A)["status"], "open", "{}", t.item(A).await);
+    assert_eq!(t.trade.paper_capital(), (750_000.0, false));
+}
+
+#[tokio::test]
+async fn a_reset_is_refused_with_positions_open_and_forced_it_closes_and_journals_them() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    assert_eq!(t.position(A)["status"], "open");
+    // An unmanaged CNC buy and a resting order too.
+    t.tick(B, 10, 6, 0, 199.0).await;
+    t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 10, kind: "market".into(), price: None, trigger: None, product: "cnc".into(), stop: None }).unwrap();
+    t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 5, kind: "limit".into(), price: Some(190.0), trigger: None, product: "cnc".into(), stop: None }).unwrap();
+    assert_eq!(t.paper_orders_open(), 2, "A's stop and B's limit");
+    assert_eq!(t.trade.risk_view()["paper"]["flat"], false);
+    assert_eq!(t.trade.paper_capital(), (1_000_000.0, false));
+    // Refused: nothing changes.
+    let err = t.trade.reset_paper(None, false).unwrap_err();
+    assert_eq!((err.0, err.1.as_str()), (axum::http::StatusCode::CONFLICT, "Exit or close your paper positions first"));
+    assert_eq!(t.position(A)["status"], "open");
+    assert_eq!(t.paper_orders_open(), 2);
+    t.trade.flush().await;
+    assert!(archives(&t).is_empty());
+    // Forced: orders cancelled, positions sold at the last price, then the reset.
+    t.tick(A, 10, 7, 0, 102.0).await;
+    let realised_a = (102.0 - 101.6) * 1818.0;
+    assert_eq!(t.trade.reset_paper(Some(300_000.0), true).unwrap(), json!({ "ok": true, "capital": 300000.0 }));
+    assert!(t.positions().is_empty());
+    assert_eq!(t.trade.paper_capital(), (300_000.0, true));
+    assert_eq!(t.trade.with(|i| i.broker.open_orders().len()), 0);
+    t.trade.flush().await;
+    let lines = t.journal(MON);
+    let cancels: Vec<&Value> = lines.iter().filter(|l| l["type"] == "paperCancel" && l["reset"] == true).collect();
+    assert_eq!(cancels.len(), 2, "{lines:?}");
+    let fills: Vec<&Value> = lines.iter().filter(|l| l["type"] == "paperFill" && l["reset"] == true).collect();
+    assert_eq!(fills.len(), 2);
+    let fill_a = fills.iter().find(|l| l["market"] == A).unwrap();
+    assert_eq!((fill_a["side"].clone(), fill_a["qty"].clone(), fill_a["price"].clone(), fill_a["product"].clone()), (json!("sell"), json!(1818), json!(102.0), json!("intraday")));
+    let fill_b = fills.iter().find(|l| l["market"] == B).unwrap();
+    assert_eq!((fill_b["qty"].clone(), fill_b["product"].clone()), (json!(10), json!("cnc")));
+    assert!(lines.iter().any(|l| l["type"] == "exit" && l["reason"] == "manual"));
+    let closed = lines.iter().find(|l| l["type"] == "closed").unwrap();
+    assert_eq!(closed["market"], A);
+    let reset = lines.iter().find(|l| l["type"] == "paperReset").unwrap();
+    assert_eq!((reset["capital"].clone(), reset["forced"].clone()), (json!(300000.0), json!(true)));
+    // The account kept aside is the one after the closings: flat, its P&L booked.
+    let kept = archives(&t);
+    assert_eq!(kept.len(), 1);
+    let old: Value = serde_json::from_slice(&std::fs::read(kept[0].join("paper.json")).unwrap()).unwrap();
+    assert!(old["state"]["positions"].as_array().unwrap().iter().all(|b| b["qty"] == 0), "{}", old["state"]["positions"]);
+    assert!((old["state"]["realised"].as_f64().unwrap() - realised_a).abs() < 0.01, "{}", old["state"]["realised"]);
+    let old_state: Value = serde_json::from_slice(&std::fs::read(kept[0].join("state.json")).unwrap()).unwrap();
+    assert_eq!(old_state["positions"][0]["p"]["status"], "closed");
+    // Flat now: a plain reset works.
+    t.r.clock.store(ms(MON, 10, 8, 0), Ordering::SeqCst);
+    assert!(t.trade.reset_paper(None, false).is_ok());
+}
+
+struct NoPrices;
+
+impl tradoor_brokers::PriceSource for NoPrices {
+    fn last(&self, _market: &str) -> Option<(f64, i64)> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn a_forced_reset_with_no_price_for_a_position_changes_nothing() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    // The paper broker has no price for A (as after a restart, before the feed is back).
+    t.trade.with(|i| i.broker = tradoor_brokers::paper::PaperBroker::restore(&i.broker.snapshot().unwrap(), Arc::new(NoPrices)).unwrap());
+    let err = t.trade.reset_paper(None, true).unwrap_err();
+    assert_eq!(err.0, axum::http::StatusCode::CONFLICT);
+    assert!(err.1.starts_with("No live price for AAA"), "{}", err.1);
+    assert_eq!(t.position(A)["status"], "open");
+    assert_eq!(t.paper_orders_open(), 1, "the stop stays");
+    assert_eq!(t.trade.paper_capital(), (1_000_000.0, false));
+    t.trade.flush().await;
+    assert!(archives(&t).is_empty());
+    assert!(!t.journal(MON).iter().any(|l| l["type"] == "paperReset" || l["reset"] == true));
 }

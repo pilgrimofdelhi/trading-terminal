@@ -26,6 +26,8 @@ pub struct Store {
 enum Write_ {
     Whole(PathBuf, Vec<u8>),
     Append(PathBuf, String),
+    /// A folder made readable by this user only (0700).
+    Dir(PathBuf),
     Barrier(oneshot::Sender<()>),
 }
 
@@ -39,6 +41,7 @@ impl Store {
                 let done = tokio::task::spawn_blocking(move || match w {
                     Write_::Whole(path, bytes) => tradoor_brokers::config::write_private(&path, &bytes).map_err(|e| ("a file", e)),
                     Write_::Append(path, text) => append_private(&path, &text).map_err(|e| ("the journal", e)),
+                    Write_::Dir(path) => tradoor_brokers::config::private_dir(&path).map_err(|e| ("a folder", e)),
                     Write_::Barrier(tx) => {
                         let _ = tx.send(());
                         Ok(())
@@ -80,6 +83,11 @@ impl Store {
         self.dir.join("journal").join(format!("{}.jsonl", ymd(date)))
     }
 
+    /// `archive/{stamp}/`: where a paper reset keeps the account it replaced.
+    pub fn archive_dir(&self, stamp: &str) -> PathBuf {
+        self.dir.join("archive").join(stamp)
+    }
+
     /// A file's bytes, if it is there (blocking).
     pub fn read(path: &Path) -> Option<Vec<u8>> {
         std::fs::read(path).ok()
@@ -93,6 +101,14 @@ impl Store {
         if !text.is_empty() {
             let _ = self.tx.send(Write_::Append(path, text));
         }
+    }
+
+    /// Makes a folder and its parent `archive/` (or whatever it is) 0700, in order with the writes.
+    pub fn private_dir(&self, path: PathBuf) {
+        if let Some(parent) = path.parent() {
+            let _ = self.tx.send(Write_::Dir(parent.to_path_buf()));
+        }
+        let _ = self.tx.send(Write_::Dir(path));
     }
 
     /// Waits for every write asked before it.

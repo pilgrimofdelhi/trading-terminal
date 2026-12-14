@@ -24,7 +24,8 @@ import { playSound, SOUND_NAMES } from '../lib/sounds';
 import { pointerDrag } from '../lib/drag';
 import { loadMtf, uploadMtf, type MtfUpload } from '../lib/mtf';
 import { BrokerPanel } from './BrokerStatus';
-import { DEFAULT_SETTINGS, FIELD_GROUPS, FIELDS, type Field, loadSettings, type Mode, resetSettings, rupees, saveSettings, settings as tradeSettings, settingsProblem, troubleOfLoad, type TradeSettings, valueOf } from '../lib/trade';
+import { DEFAULT_SETTINGS, FIELD_GROUPS, FIELDS, type Field, loadSettings, type Mode, paperResetNotice, paperResetOffer, resetSettings, rupees, saveSettings, settings as tradeSettings, settingsProblem, troubleOfLoad, type TradeSettings, valueOf } from '../lib/trade';
+import { PaperResetButton } from './PaperReset';
 
 function Swatch(props: { name: string; label: string; fallback: string }) {
   const value = () => doc.theme[props.name] ?? props.fallback;
@@ -1515,6 +1516,8 @@ function TradingRulesSection() {
   const [draft, setDraft] = createSignal<TradeSettings | null>(null);
   const [state, setState] = createSignal<{ tone: 'dim' | 'warn' | 'bull'; text: string } | null>(null);
   const [saving, setSaving] = createSignal(false);
+  // A saved capital the paper account does not have yet: the reset to offer.
+  const [offer, setOffer] = createSignal<{ from: number; to: number; flat: boolean } | null>(null);
   // The form starts from what the server holds, once it has answered.
   const form = () => draft() ?? valueOf(tradeSettings());
   const trouble = () => (valueOf(tradeSettings()) ? null : troubleOfLoad(tradeSettings()));
@@ -1535,6 +1538,8 @@ function TradingRulesSection() {
     if (got.ok) {
       setDraft(null);
       setState({ tone: 'bull', text: 'Saved. The rules use these figures from now on.' });
+      const o = paperResetOffer(got.value);
+      setOffer(o && { ...o, flat: got.value.paperFlat });
     } else setState({ tone: 'warn', text: got.trouble.text });
   };
   const reset = () => {
@@ -1623,6 +1628,22 @@ function TradingRulesSection() {
               </button>
             </div>
             <Show when={state()}>{(st) => <p class={`tr-state ${st().tone}`}>{st().text}</p>}</Show>
+            <Show when={offer()}>
+              {(o) => (
+                <div class="tr-state warn tr-paper-reset">
+                  <span>{paperResetNotice(o())}</span>{' '}
+                  <PaperResetButton
+                    class="btn"
+                    capital={o().to}
+                    flat={o().flat}
+                    onDone={(c) => {
+                      setOffer(null);
+                      setState({ tone: 'bull', text: `The paper account starts again with ${rupees(c)}.` });
+                    }}
+                  />
+                </div>
+              )}
+            </Show>
           </div>
         )}
       </Show>

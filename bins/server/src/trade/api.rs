@@ -1,7 +1,7 @@
 //! `/api/trade/*` (docs/phase-c/design.md), the server's owner only: 401
 //! signed out, 403 for any other account (`brokers::owner_only`, the token
 //! PUT's check). Bodies are JSON; the POSTs whose body is optional
-//! (`confirm`, `reject`, `exit`, `kill`) take none at all too. A rule that
+//! (`confirm`, `reject`, `exit`, `kill`, `paper/reset`) take none at all too. A rule that
 //! blocks an order answers 409 with its reason as `{error}`.
 
 use std::sync::Arc;
@@ -48,6 +48,7 @@ pub fn router<S>(api: TradeApi) -> Router<S> {
         .route("/review", get(review))
         .route("/review/{id}", post(review_set))
         .route("/kill", post(kill))
+        .route("/paper/reset", post(paper_reset))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .with_state(api)
 }
@@ -74,10 +75,20 @@ async fn settings_get(State(api): State<TradeApi>, headers: HeaderMap) -> ApiRes
     Ok(Json(api.trade.settings()))
 }
 
-async fn settings_put(State(api): State<TradeApi>, headers: HeaderMap, bytes: Bytes) -> ApiResult<Json<Settings>> {
+/// The settings saved, with `paperCapital` (the paper account's starting
+/// cash) and `paperFlat`: a capital that differs from it can be offered as a
+/// paper reset.
+async fn settings_put(State(api): State<TradeApi>, headers: HeaderMap, bytes: Bytes) -> ApiResult<Json<Value>> {
     owner(&api, headers).await?;
     let s: Settings = needed(&bytes)?;
-    api.trade.put_settings(s).map(Json)
+    let saved = api.trade.put_settings(s)?;
+    let (paper_capital, flat) = api.trade.paper_capital();
+    let mut v = serde_json::to_value(saved).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    if let Some(o) = v.as_object_mut() {
+        o.insert("paperCapital".into(), paper_capital.into());
+        o.insert("paperFlat".into(), flat.into());
+    }
+    Ok(Json(v))
 }
 
 #[derive(Deserialize)]
@@ -187,4 +198,18 @@ async fn review_set(State(api): State<TradeApi>, headers: HeaderMap, Path(id): P
 async fn kill(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     owner(&api, headers).await?;
     Ok(Json(api.trade.kill()))
+}
+
+#[derive(Deserialize)]
+struct ResetBody {
+    capital: Option<f64>,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn paper_reset(State(api): State<TradeApi>, headers: HeaderMap, bytes: Bytes) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    let b = body::<ResetBody>(&bytes)?;
+    let (capital, force) = b.map_or((None, false), |b| (b.capital, b.force));
+    api.trade.reset_paper(capital, force).map(Json)
 }

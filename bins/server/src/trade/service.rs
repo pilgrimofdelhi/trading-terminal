@@ -1122,6 +1122,103 @@ impl Inner {
         self.mark();
     }
 
+    /// Whether the paper account holds no position and works no order.
+    fn paper_flat(&self) -> bool {
+        !self.st.positions.iter().any(|p| p.p.is_open()) && self.st.pending.is_empty() && self.broker.positions_detail().iter().all(|b| b.qty == 0) && self.broker.open_orders().is_empty()
+    }
+
+    /// The paper account's money: `paper` in `GET /api/trade/risk`.
+    fn paper_json(&self) -> Value {
+        let a = self.broker.account();
+        let m = tradoor_engine::price::money;
+        json!({ "capital": m(a.capital), "cash": m(a.cash), "equity": m(a.cash + a.unrealised), "available": m(a.available), "flat": self.paper_flat() })
+    }
+
+    /// A forced reset's first step: every working paper order cancelled, then
+    /// every paper position closed at the last price (a market order), each
+    /// journalled. Refused, with nothing done, while a position has no price.
+    fn close_all(&mut self, env: &Env) -> Result<(), String> {
+        let held = self.broker.positions_detail();
+        if let Some(b) = held.iter().find(|b| b.qty != 0 && b.ltp.is_none()) {
+            return Err(format!("No live price for {} yet: it cannot be closed now", symbol(&b.market)));
+        }
+        let s = self.settings.clone();
+        self.st.tickets.clear();
+        // A fill an order of ours already had counts first.
+        let ids: Vec<String> = self.st.orders.keys().cloned().collect();
+        for id in ids {
+            if let Ok(st) = self.broker.order(&OrderId(id))
+                && st.status == OrderStatus::Filled
+            {
+                for o in self.fill_of_state(env, &st) {
+                    self.apply(env, o);
+                }
+            }
+        }
+        for o in self.broker.open_orders() {
+            if self.broker.cancel_order(&o.id).is_ok() {
+                self.journal_value(env, json!({ "type": "paperCancel", "ts": env.now, "market": o.request.market, "orderId": o.id.0, "reset": true }));
+            }
+        }
+        self.st.pending.clear();
+        for b in self.broker.positions_detail().into_iter().filter(|b| b.qty != 0) {
+            let side = if b.qty > 0 { Side::Sell } else { Side::Buy };
+            let tag = format!("reset:{}:{}:{}", b.market, serde_json::to_value(b.product).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(), env.now);
+            let st = self.broker.place_order(OrderRequest { market: b.market.clone(), side, qty: b.qty.unsigned_abs() as u32, kind: OrderKind::Market, product: b.product, price: None, trigger: None, tag });
+            if st.status != OrderStatus::Filled {
+                return Err(format!("The paper broker could not close {}: {}", symbol(&b.market), st.message.unwrap_or_default()));
+            }
+            self.st.handled.insert(st.id.0.clone());
+            let price = st.avg_price.unwrap_or(0.0);
+            let mut left = st.filled_qty;
+            for idx in 0..self.st.positions.len() {
+                let p = &self.st.positions[idx].p;
+                if left == 0 || !p.is_open() || p.market != b.market || bproduct(p.product) != b.product {
+                    continue;
+                }
+                let q = left.min(p.qty);
+                left -= q;
+                if self.st.positions[idx].p.exit.is_none() {
+                    // Its actions are not carried out: the market order above is the exit.
+                    let out = self.st.positions[idx].p.exit(ExitReason::Manual, env.now, &s);
+                    for ev in &out.events {
+                        self.journal(env, ev);
+                    }
+                }
+                let out = self.st.positions[idx].p.on_fill(OrderRole::Exit, q, price, st.updated_ms);
+                if !self.st.positions[idx].p.is_open() {
+                    self.closed(env, idx);
+                }
+                for ev in &out.events {
+                    self.journal(env, ev);
+                }
+                self.st.risk.add_realised(out.realised);
+            }
+            self.journal_value(env, json!({ "type": "paperFill", "ts": st.updated_ms, "market": b.market, "orderId": st.id.0, "side": if side == Side::Buy { "buy" } else { "sell" }, "qty": st.filled_qty, "price": price, "product": b.product, "reset": true }));
+        }
+        self.mark();
+        Ok(())
+    }
+
+    /// A fresh paper account of `capital`: the book, tickets, positions and
+    /// the day's per-market counters start again; settings, the plan, the
+    /// kill switch and the day's schedule stay.
+    fn reset_paper(&mut self, env: &Env, capital: f64, forced: bool) {
+        let config = PaperConfig { capital, ..self.broker.config().clone() };
+        self.broker = PaperBroker::new(config, self.prices.clone());
+        let st = &mut self.st;
+        st.risk = RiskBook::new();
+        st.positions.clear();
+        st.pending.clear();
+        st.tickets.clear();
+        st.items.clear();
+        st.orders.clear();
+        st.handled.clear();
+        st.reviews.clear();
+        self.journal_value(env, json!({ "type": "paperReset", "ts": env.now, "at": env.now, "capital": capital, "forced": forced }));
+        self.mark();
+    }
+
     /// Positions against the paper broker's: mismatches logged (counts only).
     fn reconcile(&mut self) {
         let mut want: HashMap<(String, BProduct), i64> = HashMap::new();
@@ -1803,7 +1900,58 @@ impl Trade {
         let s = inner.settings.clone();
         let positions = inner.open_positions();
         let snap = inner.st.risk.snapshot(&s, &positions);
-        serde_json::to_value(snap).unwrap_or(Value::Null)
+        let mut v = serde_json::to_value(snap).unwrap_or(Value::Null);
+        if let Some(o) = v.as_object_mut() {
+            o.insert("paper".into(), inner.paper_json());
+        }
+        v
+    }
+
+    /// The paper account's starting cash and whether it is flat: `paperCapital`
+    /// and `paperFlat` in `PUT /api/trade/settings`'s answer, so the web can
+    /// offer a reset when the capital saved differs.
+    pub fn paper_capital(&self) -> (f64, bool) {
+        let inner = self.lock();
+        (inner.broker.config().capital, inner.paper_flat())
+    }
+
+    /// `POST /api/trade/paper/reset`: a fresh paper account of `capital` (the
+    /// settings' when `None`). Refused (409) while a position is open or an
+    /// order works, unless `force`: then every order is cancelled and every
+    /// position closed at the last price first. The account it replaces is
+    /// kept in `archive/{stamp}/` (`state.json`, `paper.json`).
+    pub fn reset_paper(&self, capital: Option<f64>, force: bool) -> Result<Value, ApiError> {
+        let env = self.env();
+        let mut inner = self.lock();
+        let capital = capital.unwrap_or(inner.settings.capital);
+        if !(capital.is_finite() && capital > 0.0 && capital <= 1e12) {
+            return Err(ApiError::bad_request(format!("capital must be more than 0 and at most 1e12 (got {capital})")));
+        }
+        if !inner.paper_flat() {
+            if !force {
+                return Err(conflict("Exit or close your paper positions first"));
+            }
+            let closed = inner.close_all(&env);
+            if let Err(why) = closed.and_then(|()| if inner.paper_flat() { Ok(()) } else { Err("Some paper positions or orders are still open: try again".into()) }) {
+                self.after(&mut inner);
+                return Err(conflict(why));
+            }
+        }
+        // The account it replaces, as it is now (closings included), kept aside.
+        let (state, paper) = match (serde_json::to_vec(&inner.st), inner.broker.snapshot()) {
+            (Ok(state), Ok(paper)) => (state, paper),
+            _ => return Err(ApiError(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "the paper account could not be saved aside".into())),
+        };
+        // Its journal lines so far go to the day's file before the reset's.
+        self.save(&mut inner, false);
+        let dir = self.store.archive_dir(&archive_stamp(env.now));
+        self.store.private_dir(dir.clone());
+        self.store.write(dir.join("state.json"), state);
+        self.store.write(dir.join("paper.json"), paper.into_bytes());
+        inner.reset_paper(&env, capital, force);
+        tracing::info!(forced = force, "trade: the paper account was reset");
+        self.after(&mut inner);
+        Ok(json!({ "ok": true, "capital": capital }))
     }
 
     pub fn review_view(&self) -> Value {
@@ -1858,6 +2006,14 @@ impl Trade {
     pub fn with<T>(&self, f: impl FnOnce(&mut Inner) -> T) -> T {
         f(&mut self.lock())
     }
+}
+
+/// An archive folder's name: the IST time, `YYYYMMDD-HHMMSS-mmm`.
+fn archive_stamp(now: i64) -> String {
+    let ist = now + 19_800_000;
+    let of_day = ist.rem_euclid(86_400_000);
+    let (h, m, s, ms) = (of_day / 3_600_000, of_day / 60_000 % 60, of_day / 1000 % 60, of_day % 1000);
+    format!("{}-{h:02}{m:02}{s:02}-{ms:03}", super::store::ymd(IstDate::of_ms(now)))
 }
 
 /// `POST /api/trade/orders`'s body.
