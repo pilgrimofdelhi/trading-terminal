@@ -307,9 +307,17 @@ impl AccountSync {
                 Ok(()) => {
                     lock(&self.state).done.insert(*g, now);
                 }
+                // One group failing does not keep the others from being read; a
+                // refused token stops them all.
                 Err(e) => {
-                    failed = Some(e);
-                    break;
+                    let auth = matches!(e, BrokerError::Auth { .. });
+                    tracing::warn!(group = ?g, reason = %reason(&e), "Dhan account read failed");
+                    if failed.is_none() || auth {
+                        failed = Some(e);
+                    }
+                    if auth {
+                        break;
+                    }
                 }
             }
         }
