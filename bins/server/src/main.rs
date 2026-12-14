@@ -30,6 +30,7 @@ mod seconds;
 mod settled;
 mod ihsg;
 mod bhavcopy;
+mod brokers;
 mod screens;
 mod sectors;
 mod filings;
@@ -38,11 +39,16 @@ mod import;
 mod hl_liquidations;
 mod inflate;
 mod indices;
+mod intraday;
+mod intraday_backfill;
 mod journal;
 mod limits;
 mod liq_map;
+mod live;
+mod live_ws;
 mod local;
 mod messenger;
+mod mtf;
 mod notify;
 mod liquidations;
 mod long_short;
@@ -56,6 +62,7 @@ mod scripts;
 mod username;
 mod relay;
 mod rule_watch;
+mod rvol;
 mod research;
 mod session;
 mod signals;
@@ -142,6 +149,20 @@ struct Cli {
     /// The first day of the bhavcopy history fetched, YYYY-MM-DD.
     #[arg(long, env = "TRADOOR_BHAVCOPY_FROM", default_value = "2018-01-01")]
     bhavcopy_from: String,
+    /// A Dhan account's client id, for NSE's live ticks and intraday history.
+    /// Without it no broker is set up and NSE's stocks stay end-of-day.
+    #[arg(long, env = "TRADOOR_DHAN_CLIENT_ID", default_value = "", hide_env_values = true)]
+    dhan_client_id: String,
+    /// Dhan's access token (it lasts a day). One pasted in Settings is saved
+    /// under the data directory and wins over this.
+    #[arg(long, env = "TRADOOR_DHAN_ACCESS_TOKEN", default_value = "", hide_env_values = true)]
+    dhan_access_token: String,
+    /// Markets streamed live from the broker at once, at most.
+    #[arg(long, env = "TRADOOR_LIVE_MAX", default_value_t = live::DEFAULT_MAX)]
+    live_max: usize,
+    /// NSE stocks, by turnover, whose intraday history is downloaded overnight.
+    #[arg(long, env = "TRADOOR_INTRADAY_UNIVERSE", default_value_t = intraday_backfill::DEFAULT_UNIVERSE)]
+    intraday_universe: usize,
 }
 
 #[derive(Subcommand)]
@@ -366,6 +387,14 @@ async fn main() -> anyhow::Result<()> {
             training::start(work.clone(), doh.clone(), training.clone());
             let presence = presence::Presence::start(&cli.admin_key, work.clone());
             let liq_map = if open_interest.is_some() { Some(liq_map::LiqMap::new(&doh, DataDir::new(&cli.data_dir))?) } else { None };
+            // A broker only when its client id was given: without one the server runs as before.
+            let dhan = tradoor_brokers::DhanConfig::new(&cli.dhan_client_id, &cli.dhan_access_token, &cli.data_dir).map(|c| c.with_urls(tradoor_brokers::DhanUrls::from_env()));
+            let brokers = brokers::Brokers::new(dhan);
+            let intraday = intraday::Intraday::open(&cli.data_dir);
+            let live = live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max);
+            intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe);
+            let rvol = rvol::Rvol::start(live.clone(), &intraday, &cli.data_dir);
+            let mtf = mtf::Mtf::open(&cli.data_dir, &doh);
             let state = api::AppState {
                 liq_map,
                 econ,
@@ -393,6 +422,11 @@ async fn main() -> anyhow::Result<()> {
                 promos,
                 messenger,
                 local,
+                brokers,
+                live,
+                intraday,
+                rvol,
+                mtf,
             };
             let app = api::router(state, cli.data_dir.clone(), cli.web_dir.clone());
             let listener = tokio::net::TcpListener::bind(cli.bind).await.with_context(|| format!("binding {}", cli.bind))?;

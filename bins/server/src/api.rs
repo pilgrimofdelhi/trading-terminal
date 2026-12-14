@@ -65,6 +65,19 @@ pub struct AppState {
     pub econ: Arc<econ::Calendar>,
     /// Local mode's account and password; absent on a public server.
     pub local: Option<Arc<crate::local::Local>>,
+    /// Brokers and their tokens; each absent one is not set up.
+    pub brokers: Arc<crate::brokers::Brokers>,
+    /// The broker's live feed made into bars; absent with no broker feed.
+    #[allow(dead_code)] // read from WP9 on
+    pub live: Option<Arc<crate::live::LiveHub>>,
+    /// Stored intraday bars of NSE's stocks.
+    #[allow(dead_code)] // read from WP7 on
+    pub intraday: Arc<crate::intraday::Intraday>,
+    #[allow(dead_code)] // read from WP12 on
+    pub rvol: Arc<crate::rvol::Rvol>,
+    /// Which stocks take margin trading.
+    #[allow(dead_code)] // read from WP13 on
+    pub mtf: Arc<crate::mtf::Mtf>,
 }
 
 /// An error with the status it answers with. The message goes to the client,
@@ -252,6 +265,13 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/training/leverage/{symbol}", axum::routing::put(training::leverage))
         .route("/training/reset", axum::routing::post(training::reset))
         .route("/training/trades", get(training::history))
+        .route("/broker/status", get(crate::brokers::status))
+        .route("/broker/{id}/token", axum::routing::put(crate::brokers::set_token).layer(axum::extract::DefaultBodyLimit::max(crate::brokers::MAX_TOKEN)))
+        .route("/live/ws", get(crate::live_ws::ws))
+        .route("/rvol", get(crate::rvol::rows))
+        .route("/nse/session", get(crate::brokers::nse_session))
+        .route("/mtf", get(crate::mtf::current))
+        .route("/mtf/upload", axum::routing::post(crate::mtf::upload).layer(axum::extract::DefaultBodyLimit::max(crate::mtf::MAX_UPLOAD)))
         .route("/relay/rest", get(relay::rest).post(relay::rest_post))
         .route("/relay/ws", get(relay::ws))
         .layer(middleware::from_fn_with_state(state.clone(), session::middleware))

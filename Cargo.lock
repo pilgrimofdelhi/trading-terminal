@@ -2823,6 +2823,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "tradoor-brokers"
+version = "0.12.1"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "tradoor-core",
+ "tradoor-limits",
+]
+
+[[package]]
 name = "tradoor-codec"
 version = "0.12.1"
 dependencies = [
@@ -2957,6 +2974,7 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+ "tradoor-brokers",
  "tradoor-codec",
  "tradoor-core",
  "tradoor-frost-script",
