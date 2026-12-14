@@ -115,6 +115,8 @@ const PUBLISHED: i64 = 13 * HOUR + 30 * MINUTE;
 const MISSING_AFTER: i64 = 4 * DAY;
 /// Between two requests to NSE.
 const PAUSE: Duration = Duration::from_millis(700);
+/// Between BSE's days.
+const BSE_PAUSE: Duration = Duration::from_secs(2);
 /// After a pass that failed.
 const RETRY: Duration = Duration::from_secs(15 * 60);
 /// Between passes otherwise.
@@ -268,7 +270,7 @@ impl GroupIndices {
 }
 
 /// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 13;
+const BUILT_WITH: u32 = 14;
 
 /// What other parts of the server read of a listed stock.
 pub struct StockRef {
@@ -364,7 +366,8 @@ impl Bhavcopy {
     async fn pass(self: &Arc<Self>, http: &reqwest::Client) -> anyhow::Result<()> {
         let now = now_ms();
         let missing = self.missing();
-        let due: Vec<i64> = due_days(self.first, now).into_iter().filter(|&d| !missing.contains(&d) && self.day_file(d).is_none()).collect();
+        // Newest first: the days that matter most arrive first, the history fills in behind them.
+        let due: Vec<i64> = due_days(self.first, now).into_iter().rev().filter(|&d| !missing.contains(&d) && self.day_file(d).is_none()).collect();
         if !due.is_empty() {
             tracing::info!(days = due.len(), exchange = self.exch.label(), "fetching the bhavcopy");
         }
@@ -385,7 +388,8 @@ impl Bhavcopy {
                 self.rebuild_now().await?;
                 fresh = 0;
             }
-            tokio::time::sleep(PAUSE).await;
+            // BSE's site is gentler with a slower pace.
+            tokio::time::sleep(if self.exch == Exch::Bse { BSE_PAUSE } else { PAUSE }).await;
         }
         // NSE's delivery files, the last year of the days kept: a new one rebuilds the screens.
         if self.exch == Exch::Nse && result.is_ok() {
@@ -442,10 +446,19 @@ impl Bhavcopy {
                 bail!("{status} from {url}");
             }
             let bytes = resp.bytes().await?;
-            // Read before it is kept: a page of the exchange's in place of the file is no day.
-            let rows = parse(&text_of(&bytes).with_context(|| format!("reading {url}"))?, self.exch)?;
-            if rows.is_empty() {
-                bail!("no equities in {url}");
+            // Read before it is kept: a page of the exchange's in place of the file, or a file
+            // with no equities, is no day at this address. Tried at the next, then the day is
+            // counted missing (below): an error here would stop every pass at this day for good.
+            match text_of(&bytes).and_then(|t| parse(&t, self.exch)) {
+                Ok(rows) if !rows.is_empty() => {}
+                Ok(_) => {
+                    tracing::info!(url, "no equities in the file: taken as no day here");
+                    continue;
+                }
+                Err(e) => {
+                    tracing::info!(url, error = format!("{e:#}"), "not a bhavcopy: taken as no day here");
+                    continue;
+                }
             }
             let path = self.day_path(day, if bytes.starts_with(b"PK") { "zip" } else { "csv" });
             std::fs::create_dir_all(path.parent().expect("a day's file has a folder"))?;

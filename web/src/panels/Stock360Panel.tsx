@@ -91,8 +91,10 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
   const quarters = createMemo(() => {
     const q = ok(fin)?.tables.quarters;
     if (!q) return null;
-    const pick = (name: string) => (line(q, name) ?? []).slice(-6);
-    return { cols: q.columns.slice(-6), sales: pick('Sales').length ? pick('Sales') : pick('Revenue'), profit: pick('Net Profit'), opm: pick('OPM %') };
+    // The last five quarters; a bank's margin is its financing margin (no OPM on its page).
+    const pick = (name: string) => (line(q, name) ?? []).slice(-5);
+    const bank = !line(q, 'OPM %') && !!line(q, 'Financing Margin %');
+    return { cols: q.columns.slice(-5), sales: pick('Sales').length ? pick('Sales') : pick('Revenue'), profit: pick('Net Profit'), opm: bank ? pick('Financing Margin %') : pick('OPM %'), margin: bank ? 'Fin. margin' : 'OPM' };
   });
   const reactions = createMemo(() => (ok(events) ?? []).filter((e) => e.kind === 'results' && typeof e.reaction === 'number').sort((a, b) => b.at - a.at).slice(0, 8));
   const peers = createMemo(() => {
@@ -224,7 +226,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                         <For each={q().profit}>{(v) => <td class="num" classList={{ bear: (v ?? 0) < 0 }}>{v == null ? '' : Math.round(v).toLocaleString('en-IN')}</td>}</For>
                       </tr>
                       <tr>
-                        <td>{tl('OPM')}</td>
+                        <td>{tl(q().margin)}</td>
                         <For each={q().opm}>{(v) => <td class="num">{v == null ? '' : `${v}%`}</td>}</For>
                       </tr>
                     </tbody>

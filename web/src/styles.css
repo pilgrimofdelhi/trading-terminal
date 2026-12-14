@@ -2447,6 +2447,8 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .s3-fact b.up { color: var(--bull); }
 .s3-fact b.down { color: var(--bear); }
 .s3-table { width: 100%; border-collapse: collapse; }
+.s3-table th, .s3-table td { white-space: nowrap; }
+.pl-card:has(> .s3-table) { overflow-x: auto; }
 .s3-table th { color: var(--dim); font-weight: 500; text-align: right; padding: 2px 4px; }
 .s3-table td { padding: 2px 4px; text-align: right; }
 .s3-table th:first-child, .s3-table td:first-child { text-align: left; }
@@ -2456,3 +2458,18 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .s3-filing { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
 .s3-filing a { color: var(--text); text-decoration: none; }
 .s3-filing a:hover { text-decoration: underline; }
+
+/* Breadth charts (components/BreadthCharts), above the breadth table. */
+.bc { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.bc-card { border: 1px solid var(--border); background: var(--surface); padding: 4px 6px; min-width: 0; }
+.bc-head { display: flex; justify-content: space-between; align-items: baseline; font-size: .6875rem; color: var(--muted); margin-bottom: 2px; }
+.bc-head b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.bc-head b.bull, .bc-head .bull { color: var(--bull); }
+.bc-head b.bear, .bc-head .bear { color: var(--bear); }
+.bc-svg { width: 100%; height: 64px; display: block; }
+.bc-mid { stroke: var(--border); stroke-dasharray: 2 2; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.bc-line { stroke-width: 1.3; vector-effect: non-scaling-stroke; }
+.bc-hi { stroke: var(--bull); }
+.bc-lo { stroke: var(--bear); }
+.bc-up { fill: var(--bull); }
+.bc-down { fill: var(--bear); }

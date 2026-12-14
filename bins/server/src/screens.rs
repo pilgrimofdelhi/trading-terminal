@@ -59,6 +59,18 @@ pub struct BreadthDay {
     /// At a new 52-week high or low.
     pub highs: u32,
     pub lows: u32,
+    /// Above their 20-day average, of those with 20 days behind them.
+    #[serde(default)]
+    pub above20: u32,
+    #[serde(default)]
+    pub of20: u32,
+    /// Within 5% of their 52-week high, or of their low, of those with a year behind them.
+    #[serde(default)]
+    pub near_high: u32,
+    #[serde(default)]
+    pub near_low: u32,
+    #[serde(default)]
+    pub of52: u32,
 }
 
 /// A stock a screen found.
@@ -166,6 +178,10 @@ impl Tracker {
                 b.up13x34 += u32::from(c >= m * 1.13);
                 b.down13x34 += u32::from(c <= m * 0.87);
             }
+            if let Some(a) = sma(s, 20, 0) {
+                b.of20 += 1;
+                b.above20 += u32::from(c > a);
+            }
             if let Some(a) = sma(s, 50, 0) {
                 b.of50 += 1;
                 b.above50 += u32::from(c > a);
@@ -178,6 +194,10 @@ impl Tracker {
                 let before = &s[n - YEAR..n - 1];
                 b.highs += u32::from(bar.high > before.iter().map(|x| x.high).fold(f64::MIN, f64::max));
                 b.lows += u32::from(bar.low < before.iter().map(|x| x.low).fold(f64::MAX, f64::min));
+                let year = &s[n - YEAR..];
+                b.of52 += 1;
+                b.near_high += u32::from(c >= highest(year) * 0.95);
+                b.near_low += u32::from(c <= lowest(year) * 1.05);
             }
         }
         if b.stocks > 0 {
