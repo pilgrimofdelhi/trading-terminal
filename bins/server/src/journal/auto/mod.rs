@@ -63,7 +63,8 @@ const REFRESH_EVERY: Duration = Duration::from_secs(30);
 /// Pictures kept per refresh, the oldest missing first.
 const BARS_PER_ROUND: usize = 10;
 
-/// Where 5-min bars come from: the intraday store (unadjusted: the prices traded).
+/// Where 5-min bars come from: the intraday store (unadjusted: the prices
+/// traded). `symbol` is the store's: the market without `index:` (`AAA_NS`).
 pub trait BarSource: Send + Sync {
     fn bars5(&self, symbol: &str, from: i64, to: i64) -> Vec<Candle>;
 }
@@ -144,6 +145,8 @@ pub struct AutoJournal {
     cache: Mutex<Option<(Sig, Arc<Book>)>>,
     /// One edit at a time: read, change, write.
     edits: Mutex<()>,
+    /// Trades whose picture the store had no bars for, this run: not asked again every round.
+    no_bars: Mutex<HashSet<String>>,
 }
 
 fn lines_of(dir: &Path) -> Vec<(String, String)> {
@@ -178,7 +181,7 @@ fn file_id(id: &str) -> String {
 
 impl AutoJournal {
     pub fn new(data_dir: &Path, bars: Option<Arc<dyn BarSource>>, now: Arc<dyn Fn() -> i64 + Send + Sync>) -> Arc<Self> {
-        Arc::new(Self { data_dir: data_dir.to_path_buf(), bars, now, cache: Mutex::new(None), edits: Mutex::new(()) })
+        Arc::new(Self { data_dir: data_dir.to_path_buf(), bars, now, cache: Mutex::new(None), edits: Mutex::new(()), no_bars: Mutex::new(HashSet::new()) })
     }
 
     /// The service with the server's intraday store; its refresh started (the backfill first).
@@ -345,7 +348,8 @@ impl AutoJournal {
         }
         let Some(src) = &self.bars else { return Vec::new() };
         let (from, to) = self.window(r);
-        let bars: Vec<Candle> = src.bars5(&r.symbol, from, to).into_iter().filter(|c| c.open_time >= from && c.open_time <= to).collect();
+        let store_symbol = r.market.strip_prefix("index:").unwrap_or(&r.market);
+        let bars: Vec<Candle> = src.bars5(store_symbol, from, to).into_iter().filter(|c| c.open_time >= from && c.open_time <= to).collect();
         if r.is_closed() && self.now() > to && !bars.is_empty() {
             let rows: Vec<[f64; 6]> = bars.iter().map(|c| [c.open_time as f64, c.open, c.high, c.low, c.close, c.volume]).collect();
             if let Ok(bytes) = serde_json::to_vec(&rows) {
@@ -355,17 +359,24 @@ impl AutoJournal {
         bars
     }
 
-    /// Keeps the pictures of closed trades that have none yet; how many.
+    /// Keeps the pictures of closed trades that have none yet, [`BARS_PER_ROUND`]
+    /// tries a round; how many were kept.
     fn keep_bars(&self, book: &Book) -> usize {
         if self.bars.is_none() {
             return 0;
         }
-        let mut kept = 0;
-        for r in book.records.iter().filter(|r| r.is_closed() && !self.bars_path(&r.id).exists()) {
-            if kept >= BARS_PER_ROUND || self.now() <= self.window(r).1 {
+        let (mut tried, mut kept) = (0, 0);
+        for r in book.records.iter().filter(|r| r.is_closed()) {
+            if tried >= BARS_PER_ROUND {
+                break;
+            }
+            if self.now() <= self.window(r).1 || self.no_bars.lock().unwrap_or_else(|e| e.into_inner()).contains(&r.id) || self.bars_path(&r.id).exists() {
                 continue;
             }
-            if !self.bars(r).is_empty() {
+            tried += 1;
+            if self.bars(r).is_empty() {
+                self.no_bars.lock().unwrap_or_else(|e| e.into_inner()).insert(r.id.clone());
+            } else {
                 kept += 1;
             }
         }

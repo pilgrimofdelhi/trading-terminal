@@ -45,10 +45,11 @@ impl Drop for Rig {
 }
 
 #[derive(Default)]
-struct FakeBars(Mutex<Vec<Candle>>);
+struct FakeBars(Mutex<Vec<Candle>>, Mutex<Vec<String>>);
 
 impl BarSource for FakeBars {
-    fn bars5(&self, _symbol: &str, from: i64, to: i64) -> Vec<Candle> {
+    fn bars5(&self, symbol: &str, from: i64, to: i64) -> Vec<Candle> {
+        self.1.lock().unwrap().push(symbol.to_string());
         self.0.lock().unwrap().iter().filter(|c| c.open_time >= from && c.open_time <= to).cloned().collect()
     }
 }
@@ -517,6 +518,7 @@ fn a_trade_s_bars_are_kept_once_its_day_is_over() {
     // During the day: read, not kept.
     r.now.store(at(mon(), 13, 0), Ordering::SeqCst);
     assert_eq!(r.j.bars(&rec).len(), 3, "09:15 to 15:30 only");
+    assert_eq!(src.1.lock().unwrap().last().map(String::as_str), Some("AAA_NS"), "the store's symbol");
     assert!(!r.dir.join("journal/bars/paper-20261214-AAA-1.json").exists());
     // After the close: kept, and read back from the file even when the store has changed.
     r.now.store(at(mon(), 16, 0), Ordering::SeqCst);
@@ -525,6 +527,14 @@ fn a_trade_s_bars_are_kept_once_its_day_is_over() {
     src.0.lock().unwrap().clear();
     let kept = r.j.bars(&rec);
     assert_eq!((kept.len(), kept[0].open_time, kept[0].close), (3, at(mon(), 9, 15), 100.0));
+    // The background round: a trade the store has nothing for is tried once, not every round.
+    r.paper(mon(), &stopped(mon(), "20261214-BBB-1", B, "manual", 1, 13));
+    let book = r.j.fresh();
+    let asked = src.1.lock().unwrap().len();
+    assert_eq!(r.j.keep_bars(&book), 0);
+    assert_eq!(src.1.lock().unwrap().len(), asked + 1, "BBB asked once; AAA's picture is kept");
+    assert_eq!(r.j.keep_bars(&book), 0);
+    assert_eq!(src.1.lock().unwrap().len(), asked + 1, "not again");
 }
 
 // ---------------------------------------------------------------- the HTTP API
