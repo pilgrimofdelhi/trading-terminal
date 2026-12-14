@@ -233,7 +233,7 @@ struct Outcome {
 
 fn write(dir: &Path, name: &str, body: &[u8]) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{name}.tmp"));
+    let tmp = tradoor_brokers::config::unique_tmp(&dir.join(name));
     std::fs::write(&tmp, body)?;
     std::fs::rename(&tmp, dir.join(name))?;
     Ok(())

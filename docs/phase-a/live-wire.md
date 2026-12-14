@@ -8,8 +8,9 @@ Every message is one JSON text frame.
 Live data is served to a signed-in account only (Dhan's data must not be redistributed).
 - A browser cannot set headers on a WebSocket, so it sends its session token as the first message: `{"op":"auth","session":"<x-tradoor-session token>"}`. The token travels in a frame, never in the URL, so it does not end up in access logs.
 - A client that can set headers (`x-tradoor-session`) is signed in from the start.
-- Until the socket is signed in, every topic is refused.
-- One address may hold 8 sockets at once. One socket may hold 600 topics.
+- Until the socket is signed in, every topic is refused. A socket not signed in within 10 s is closed.
+- A signed-in socket's session is checked again every minute. Once it has ended (signed out here or elsewhere) the server sends `{"e":"…","code":"auth"}` and a state frame with `"auth":false`, then closes the socket.
+- One address may hold 8 sockets at once: the address the proxy names (`cf-connecting-ip`, `x-real-ip`), else the connection's own. The server holds 256 at most. One socket may hold 600 topics.
 
 ## Client to server
 | Message | Meaning |
@@ -84,7 +85,7 @@ When a topic's bar has closed since its last frame, that bar is sent once more w
 ## Fallback
 `StreamHub` routes `index` klines and trades for `_NS`/`_NSEI` symbols to this stream when all of the following hold:
 - The page is signed in.
-- `/api/broker/status` lists a configured broker with `caps.liveTicks`.
+- `/api/broker/status` lists a configured broker with `caps.liveTicks` (told to anyone; the token and the rest only to the server's owner).
 - The length is 1m to 1d.
 
 Otherwise klines go to the old poller (`/api/index/latest` every 15 s).

@@ -84,7 +84,8 @@ struct Cols {
 
 impl Cols {
     fn of(header: &str) -> Result<Self> {
-        let names: Vec<&str> = header.trim_end_matches(['\r', '\n']).split(',').map(str::trim).collect();
+        let cells = fields(header.trim_end_matches(['\r', '\n']));
+        let names: Vec<&str> = cells.iter().map(|c| c.trim()).collect();
         let find = |either: &[&str]| names.iter().position(|n| either.contains(n));
         let need = |either: &[&str]| find(either).ok_or_else(|| BrokerError::Decode(format!("instrument list: no {} column", either[0])));
         Ok(Self {
@@ -103,6 +104,32 @@ impl Cols {
     }
 }
 
+/// A CSV line's fields: a field in double quotes may hold commas, and `""`
+/// inside it is one quote. A line with no quote is split as it is, borrowed.
+pub fn fields(line: &str) -> Vec<std::borrow::Cow<'_, str>> {
+    use std::borrow::Cow;
+    if !line.contains('"') {
+        return line.split(',').map(Cow::Borrowed).collect();
+    }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cur.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => out.push(Cow::Owned(std::mem::take(&mut cur))),
+            c => cur.push(c),
+        }
+    }
+    out.push(Cow::Owned(cur));
+    out
+}
+
 /// The terminal's instruments in a scrip master, in file order.
 pub fn parse(text: &str) -> Result<Vec<Instrument>> {
     let mut lines = text.lines();
@@ -115,7 +142,8 @@ pub fn parse(text: &str) -> Result<Vec<Instrument>> {
     let pinned: HashMap<&str, (u32, &str)> = NSE_INDICES.iter().map(|(sym, id, m)| (*sym, (*id, *m))).collect();
 
     for line in lines {
-        let f: Vec<&str> = line.trim_end_matches('\r').split(',').collect();
+        let cells = fields(line.trim_end_matches('\r'));
+        let f: Vec<&str> = cells.iter().map(AsRef::as_ref).collect();
         if f.len() <= want {
             continue;
         }
@@ -277,6 +305,27 @@ mod tests {
 
     fn by_market(list: &[Instrument]) -> HashMap<&str, &Instrument> {
         list.iter().map(|i| (i.market.as_str(), i)).collect()
+    }
+
+    #[test]
+    fn quoted_fields_keep_their_commas() {
+        assert_eq!(fields("a,b,,c"), ["a", "b", "", "c"]);
+        assert_eq!(fields(r#"1,"FOO, BAR LTD","say ""hi""",x"#), ["1", "FOO, BAR LTD", r#"say "hi""#, "x"]);
+        assert_eq!(fields(r#""""#), [""]);
+    }
+
+    /// The auditor's: a company name with a comma in it once shifted every
+    /// later column, and the stock was dropped.
+    #[test]
+    fn a_quoted_comma_in_a_name_keeps_the_stock() {
+        let head = "EXCH_ID,SEGMENT,SECURITY_ID,ISIN,INSTRUMENT,UNDERLYING_SECURITY_ID,UNDERLYING_SYMBOL,SYMBOL_NAME,DISPLAY_NAME,INSTRUMENT_TYPE,SERIES,LOT_SIZE,SM_EXPIRY_DATE,STRIKE_PRICE,OPTION_TYPE,TICK_SIZE";
+        let ok = "NSE,E,2885,INE002A01018,EQUITY,,RELIANCE,RELIANCE INDUSTRIES LTD,Reliance Industries,ES,EQ,1.0,,,,10.0000";
+        let comma = "NSE,E,9999,INE999A01018,EQUITY,,FOOCO,\"FOO, BAR LTD\",Foo Bar,ES,EQ,1.0,,,,5.0000";
+        let list = parse(&format!("{head}\n{ok}\n{comma}\n")).unwrap();
+        let m = by_market(&list);
+        let foo = m.get("index:FOOCO_NS").expect("kept");
+        assert_eq!((foo.id.0.as_str(), foo.tick, foo.isin.as_deref()), ("NSE_EQ:9999", 0.05, Some("INE999A01018")));
+        assert!(m.contains_key("index:RELIANCE_NS"));
     }
 
     #[test]

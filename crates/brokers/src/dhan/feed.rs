@@ -393,6 +393,20 @@ fn with_path(url: &str) -> String {
     }
 }
 
+/// `s` percent-encoded for a URL's query: anything but letters, digits and
+/// `-._~`, so a token cannot add or change a parameter.
+fn query_value(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// Sleeps `d`, or less when the token changes or the feed is closed.
 async fn pause(shared: &Shared, d: Duration, token_gen: u64) {
     let until = tokio::time::Instant::now() + d;
@@ -434,7 +448,7 @@ async fn run(task: Task, shared: Arc<Shared>) {
             continue;
         }
         status(&tx, FeedStatus::Connecting).await;
-        let url = format!("{}?version=2&token={}&clientId={}&authType=2", with_path(&config.url), token.expose(), config.client_id.expose());
+        let url = format!("{}?version=2&token={}&clientId={}&authType=2", with_path(&config.url), query_value(token.expose()), query_value(config.client_id.expose()));
         let end = match tokio::time::timeout(Duration::from_secs(20), tokio_tungstenite::connect_async(url.as_str())).await {
             Err(_) => End::Down { reason: "connect timed out".into(), lived: Duration::ZERO },
             Ok(Err(tungstenite::Error::Http(r))) if matches!(r.status().as_u16(), 401 | 403) => End::Auth,
@@ -743,6 +757,12 @@ mod tests {
         }
         b.extend_from_slice(&[0; 5]);
         assert_eq!(read_recording(&b), vec![(5, vec![1, 2, 3]), (6, vec![])]);
+    }
+
+    #[test]
+    fn the_token_and_client_id_are_encoded_in_the_url() {
+        assert_eq!(query_value("eyJ.a-b_c~d"), "eyJ.a-b_c~d");
+        assert_eq!(query_value("x&clientId=OTHER#f g+/="), "x%26clientId%3DOTHER%23f%20g%2B%2F%3D");
     }
 
     #[test]

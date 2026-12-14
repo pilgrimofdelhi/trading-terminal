@@ -28,6 +28,10 @@
 //! - Cash is capital + realised P&L − MTF interest; available is cash − used.
 //!   Unrealised P&L is not counted as available.
 //! - An order whose new margin is more than available is rejected.
+//! - Margin is checked again at the fill, at the fill price: an SL-M that
+//!   triggers on a gap fills further from its trigger than its blocked margin
+//!   allowed for, and is rejected then (status `Rejected`, the reason in
+//!   `message`) if available cash does not cover it, rather than overdrawing.
 //! - CNC and MTF cannot sell short: a sell beyond the long quantity (less sells
 //!   already resting) is rejected. Intraday may go short.
 //! - Each (market, product) is its own position, so MIS, CNC and MTF in one
@@ -503,6 +507,18 @@ impl PaperBroker {
         };
         let Some(price) = price else { return };
         let req = order.state.request.clone();
+        // Margin again at the fill price, the order's own blocked margin freed for it.
+        let held = st.positions.iter().find(|b| b.market == req.market && b.product == req.product).map_or(0, |b| b.qty);
+        let need = opening_qty(held, req.side, req.qty) as f64 * price / self.config.leverage(req.product, &req.market);
+        let available = self.config.capital + st.realised - st.interest - self.used_except(st, Some(at));
+        let order = &mut st.orders[at];
+        if need > available + 1e-9 {
+            order.state.status = OrderStatus::Rejected;
+            order.state.message = Some(format!("insufficient funds at the fill: margin {need:.2} needed at {price}, {available:.2} available"));
+            order.state.updated_ms = ts;
+            order.blocked = 0.0;
+            return;
+        }
         order.state.status = OrderStatus::Filled;
         order.state.filled_qty = req.qty;
         order.state.avg_price = Some(price);
@@ -788,6 +804,31 @@ mod tests {
         let a = b.account();
         assert!(close(a.realised, -20.0), "{a:?}");
         assert!(close(a.used, 0.0));
+    }
+
+    /// The auditor's: a CNC SL-M buy blocks its margin at the trigger; a gap
+    /// far past it once filled anyway and overdrew the account.
+    #[test]
+    fn a_gapped_slm_fill_beyond_the_cash_is_rejected_at_the_fill() {
+        let (prices, b) = setup(PaperConfig { capital: 10_000.0, ..Default::default() });
+        prices.set(R, 100.0, T0);
+        let mut slm = req(R, Side::Buy, 99, OrderKind::SlM, Product::Cnc, "a");
+        slm.trigger = Some(101.0);
+        let o = b.place_order(slm);
+        assert_eq!(o.status, OrderStatus::Open, "{o:?}");
+        let fills = tick(&prices, &b, R, 150.0, T0 + 1_000);
+        assert!(fills.is_empty());
+        let o = b.order(&o.id).unwrap();
+        assert_eq!(o.status, OrderStatus::Rejected);
+        assert!(o.message.as_deref().unwrap_or_default().contains("insufficient funds at the fill"), "{o:?}");
+        let a = b.account();
+        assert!(a.available >= 0.0 && close(a.used, 0.0), "{a:?}");
+        // A smaller gap the cash covers fills.
+        let mut slm = req(R, Side::Buy, 60, OrderKind::SlM, Product::Cnc, "b");
+        slm.trigger = Some(151.0);
+        let o = b.place_order(slm);
+        assert_eq!(tick(&prices, &b, R, 160.0, T0 + 2_000).len(), 1);
+        assert_eq!(b.order(&o.id).unwrap().status, OrderStatus::Filled);
     }
 
     #[test]

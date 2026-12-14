@@ -208,7 +208,7 @@ impl Rvol {
         let path = self.file(date);
         let wrote = (|| -> std::io::Result<()> {
             std::fs::create_dir_all(&self.dir)?;
-            let tmp = path.with_extension("json.tmp");
+            let tmp = tradoor_brokers::config::unique_tmp(&path);
             std::fs::write(&tmp, serde_json::to_vec(&file).unwrap_or_default())?;
             std::fs::rename(&tmp, &path)
         })();

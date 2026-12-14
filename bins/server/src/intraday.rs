@@ -102,6 +102,10 @@ pub struct Intraday {
     meta: PathBuf,
     /// What is known of the broker's REST 09:15 bar; also guards the notes' files.
     calibration: Mutex<Calibration>,
+    /// Held around every merge into the store: LiveHub's flush and the
+    /// backfill both write, and a month's roll-up read by one while the other
+    /// writes it would lose bars.
+    writing: Mutex<()>,
 }
 
 /// A market's day as LiveHub saw its open: the pre-open auction's volume and
@@ -168,7 +172,7 @@ impl Intraday {
     pub fn with_adjust(data_dir: &Path, adjust: Adjust) -> Arc<Self> {
         let meta = data_dir.join("intraday");
         let calibration = std::fs::read(meta.join("meta.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Arc::new(Self { dir: DataDir::new(data_dir.join("series")), live: RwLock::new(None), adjust, meta, calibration: Mutex::new(calibration) })
+        Arc::new(Self { dir: DataDir::new(data_dir.join("series")), live: RwLock::new(None), adjust, meta, calibration: Mutex::new(calibration), writing: Mutex::new(()) })
     }
 
     /// Whether the broker's REST 09:15 bar holds the pre-open auction's
@@ -323,6 +327,7 @@ impl Intraday {
             .map(|(&t, [open, high, low, close, volume])| RawCandle { open_time: t, open, high, low, close, volume, quote_volume: None, taker_buy_volume: None, trades: None })
             .collect();
         let ticks = TickCandles::from_raw(base, &raw)?;
+        let _one_at_a_time = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         self.dir.merge_write(&market, base, &ticks, now).with_context(|| format!("keeping {symbol}'s {} bars", base.as_str()))?;
         Ok(raw.len())
     }
@@ -507,6 +512,21 @@ mod tests {
 
     fn t(s: &str) -> i64 {
         parse_iso(s).unwrap()
+    }
+
+    #[test]
+    fn writes_at_once_from_many_threads_all_land() {
+        let (_dir, s) = store("race", Adjust::Off);
+        // The live flush and the backfill writing a closed month at once: each rolls the days into one file.
+        let days: Vec<String> = (1..=12).map(|d| format!("2026-11-{d:02}")).collect();
+        std::thread::scope(|scope| {
+            for d in &days {
+                let s = s.clone();
+                scope.spawn(move || s.write_at("RELIANCE_NS", Interval::M5, &session(d, Interval::M5, 100.0), t("2026-12-20T12:00Z")).unwrap());
+            }
+        });
+        let kept = s.read("RELIANCE_NS", Interval::M5, 0, i64::MAX).unwrap();
+        assert_eq!(kept.len(), days.len() * 75, "every day's bars kept");
     }
 
     #[test]

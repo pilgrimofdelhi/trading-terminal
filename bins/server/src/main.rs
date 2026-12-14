@@ -250,7 +250,11 @@ async fn main() -> anyhow::Result<()> {
     unsafe {
         libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
     }
-    tracing_subscriber::fmt().with_target(false).init();
+    {
+        use tracing_subscriber::layer::SubscriberExt;
+        use tracing_subscriber::util::SubscriberInitExt;
+        tracing_subscriber::fmt().with_target(false).finish().with(log_filter()).init();
+    }
     // This process's share of every exchange's allowance: see tradoor_limits.
     tradoor_limits::init(tradoor_limits::Role::Server);
     let cli = Cli::parse();
@@ -472,6 +476,15 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
+/// What is logged: INFO and up; the WebSocket and HTTP clients' own logs
+/// never below INFO, whatever else changes, as at DEBUG and TRACE they write
+/// the URLs they open, and the broker's feed URL carries its token.
+fn log_filter() -> tracing_subscriber::filter::Targets {
+    use tracing_subscriber::filter::LevelFilter;
+    let capped = ["tungstenite", "tokio_tungstenite", "hyper", "hyper_util", "reqwest", "h2"];
+    capped.into_iter().fold(tracing_subscriber::filter::Targets::new().with_default(LevelFilter::INFO), |f, target| f.with_target(target, LevelFilter::INFO))
+}
+
 /// SIGTERM (docker stop) or Ctrl+C.
 async fn shutdown() {
     #[cfg(unix)]
@@ -484,4 +497,18 @@ async fn shutdown() {
     }
     #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_feed_url_cannot_reach_the_log() {
+        use tracing::Level;
+        let f = super::log_filter();
+        for target in ["tungstenite::handshake::client", "tokio_tungstenite", "hyper_util::client::legacy::connect::http", "reqwest::connect"] {
+            assert!(!f.would_enable(target, &Level::DEBUG) && !f.would_enable(target, &Level::TRACE), "{target}");
+            assert!(f.would_enable(target, &Level::INFO), "{target}");
+        }
+        assert!(f.would_enable("tradoor_server::live", &Level::INFO));
+    }
 }

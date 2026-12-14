@@ -2,7 +2,9 @@
 //!
 //! Dhan's token lasts a day and is pasted in the UI. One pasted is saved to
 //! `{secrets}/dhan/token.json`, readable by this user alone (0600, in a 0700
-//! folder), and wins over `TRADOOR_DHAN_ACCESS_TOKEN`. `{secrets}` is
+//! folder). Of it and `TRADOOR_DHAN_ACCESS_TOKEN`, the valid one that runs
+//! out later is used: a fresh token put in the environment and a restart
+//! win over yesterday's pasted one. `{secrets}` is
 //! `TRADOOR_SECRETS_DIR`, by default `{data}/secrets`: kept with the data (so
 //! a container's data volume keeps it across restarts) but never served, as
 //! `/data` serves the candle partitions alone (bins/server `api.rs`). A token
@@ -195,19 +197,29 @@ impl TokenStore {
         self
     }
 
-    /// The token to use: the saved one, else the environment's.
+    /// The token to use and where it came from: of the saved one and the
+    /// environment's, the valid one that runs out later; the saved one when
+    /// neither is valid (or only it is set).
+    fn pick(&self, now_ms: i64) -> Option<(Secret, TokenSource)> {
+        let saved = self.saved.read().ok().and_then(|s| s.clone());
+        match (saved, self.env.clone()) {
+            (Some(saved), Some(env)) => {
+                let (s, e) = (token_info(&saved, now_ms), token_info(&env, now_ms));
+                if e.valid && (!s.valid || e.expires_at > s.expires_at) { Some((env, TokenSource::Env)) } else { Some((saved, TokenSource::Saved)) }
+            }
+            (Some(saved), None) => Some((saved, TokenSource::Saved)),
+            (None, Some(env)) => Some((env, TokenSource::Env)),
+            (None, None) => None,
+        }
+    }
+
+    /// The token to use (`pick`).
     pub fn current(&self) -> Option<Secret> {
-        self.saved.read().ok().and_then(|s| s.clone()).or_else(|| self.env.clone())
+        self.pick(crate::now_ms()).map(|(t, _)| t)
     }
 
     pub fn source(&self) -> TokenSource {
-        if self.saved.read().is_ok_and(|s| s.is_some()) {
-            TokenSource::Saved
-        } else if self.env.is_some() {
-            TokenSource::Env
-        } else {
-            TokenSource::None
-        }
+        self.pick(crate::now_ms()).map_or(TokenSource::None, |(_, s)| s)
     }
 
     pub fn info(&self, now_ms: i64) -> TokenInfo {
@@ -480,6 +492,27 @@ pub(crate) mod tests {
         assert!(store.save(Secret::new(jwt(r#"{"exp":4102444800,"dhanClientId":"1100000001"}"#)), 0).is_ok());
         assert!(store.save(Secret::new(jwt(r#"{"exp":4102444800,"dhanClientId":1100000001}"#)), 0).is_ok());
         assert!(store.save(Secret::new(jwt(r#"{"exp":4102444800}"#)), 0).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_token_that_runs_out_later_is_used() {
+        let dir = temp_dir("later");
+        let far = jwt(r#"{"exp":4102444800}"#);
+        // Yesterday's pasted token is saved; today's is put in the environment and the server restarted.
+        let store = DhanConfig::new("1100", "", &dir).unwrap().tokens();
+        store.save(Secret::new(jwt(r#"{"exp":4000000000}"#)), 0).unwrap();
+        let store = DhanConfig::new("1100", &far, &dir).unwrap().tokens();
+        assert_eq!((store.current().unwrap().expose(), store.source()), (far.as_str(), TokenSource::Env));
+        // A pasted one that runs out later wins again.
+        let later = jwt(r#"{"exp":4200000000}"#);
+        store.save(Secret::new(later.clone()), 0).unwrap();
+        assert_eq!((store.current().unwrap().expose(), store.source()), (later.as_str(), TokenSource::Saved));
+        // An expired environment token never wins over a valid saved one, nor junk.
+        let store = DhanConfig::new("1100", &jwt(r#"{"exp":1}"#), &dir).unwrap().tokens();
+        assert_eq!(store.source(), TokenSource::Saved);
+        let store = DhanConfig::new("1100", "junk", &dir).unwrap().tokens();
+        assert_eq!(store.source(), TokenSource::Saved);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

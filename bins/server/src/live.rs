@@ -61,8 +61,10 @@ pub const DEMAND_KEEP_MS: i64 = 10 * 60_000;
 pub const EVENTS: usize = 16_384;
 /// The instrument list is fetched again each day at this IST minute (08:35).
 const REFRESH_MIN: u32 = 8 * 60 + 35;
-/// The indices streamed first, in this order; the rest of the broker's after.
-const MAJOR_INDICES: &[&str] = &["index:NIFTY_50_NSEI", "index:NIFTY_BANK_NSEI", "index:NIFTY_FIN_SERVICE_NSEI", "index:NIFTY_MIDCAP_100_NSEI", "index:NIFTY_SMALLCAP_100_NSEI", "index:INDIA_VIX_NSEI"];
+/// With no instrument list at all, the download is tried again this often at most.
+const REFRESH_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
+/// The indices streamed first, in this order (the names `dhan::instruments::NSE_INDICES` gives them); the rest of the broker's after.
+const MAJOR_INDICES: &[&str] = &["index:NIFTY_50_NSEI", "index:NIFTY_BANK_NSEI", "index:NIFTY_FINANCIAL_SERVICES_NSEI", "index:NIFTY_MIDCAP_100_NSEI", "index:NIFTY_SMALLCAP_100_NSEI", "index:INDIA_VIX_NSEI"];
 
 /// What the hub tells in-process subscribers.
 #[derive(Clone, Debug, PartialEq)]
@@ -320,14 +322,10 @@ impl LiveHub {
         });
         let hub = self.clone();
         tokio::spawn(async move {
+            let mut failures = 0;
             loop {
-                hub.refresh_instruments().await;
-                let now = (hub.now)();
-                let mut next = IstDate::of_ms(now).at_minute(REFRESH_MIN);
-                if next <= now {
-                    next = IstDate::of_ms(now).add_days(1).at_minute(REFRESH_MIN);
-                }
-                tokio::time::sleep(Duration::from_millis((next - now).max(60_000) as u64)).await;
+                failures = if hub.refresh_instruments().await { 0 } else { failures + 1 };
+                tokio::time::sleep(next_refresh_in(failures, (hub.now)())).await;
             }
         });
         let hub = self.clone();
@@ -541,13 +539,19 @@ impl LiveHub {
         }
     }
 
-    async fn refresh_instruments(&self) {
+    /// Reads the broker's instrument list (the last saved one when the
+    /// download fails); false when there is none at all.
+    async fn refresh_instruments(&self) -> bool {
         match self.md.instruments().await {
             Ok(list) => {
                 self.set_indices(list.iter().filter(|i| i.segment == Segment::Index).map(|i| i.market.clone()).collect());
                 self.replan.notify_one();
+                true
             }
-            Err(e) => tracing::warn!(error = %e, "the broker's instrument list could not be read"),
+            Err(e) => {
+                tracing::warn!(error = %e, "the broker's instrument list could not be read; trying again soon");
+                false
+            }
         }
     }
 
@@ -699,6 +703,21 @@ impl LiveHub {
         }
         tracing::debug!(markets = n, "live bars flushed");
     }
+}
+
+/// How long until the instrument list is read again: the next 08:35 IST once
+/// one was read; after `failures` in a row with none at all, 30 s doubling to
+/// `REFRESH_RETRY_MAX`, so a download that failed at start does not leave the
+/// feed without a list until the next morning.
+fn next_refresh_in(failures: u32, now: i64) -> Duration {
+    if failures > 0 {
+        return (Duration::from_secs(30) * 2u32.saturating_pow(failures - 1).min(64)).min(REFRESH_RETRY_MAX);
+    }
+    let mut next = IstDate::of_ms(now).at_minute(REFRESH_MIN);
+    if next <= now {
+        next = IstDate::of_ms(now).add_days(1).at_minute(REFRESH_MIN);
+    }
+    Duration::from_millis((next - now).max(60_000) as u64)
 }
 
 /// Sends `msg` to the account that set the token, or logs it when none can be told.
@@ -907,6 +926,24 @@ pub mod tests {
         let capped: Vec<String> = plan(&input, 4, resolve).into_iter().map(|(m, _)| m).collect();
         assert_eq!(capped, ["index:NIFTY_50_NSEI", "index:SENSEX", "index:HDFCBANK_NS", "index:TCS_NS"]);
         assert_eq!(plan(&input, 0, resolve), vec![]);
+    }
+
+    #[test]
+    fn a_missing_instrument_list_is_tried_again_soon() {
+        assert_eq!(next_refresh_in(1, at(10, 0, 0)), Duration::from_secs(30));
+        assert_eq!(next_refresh_in(2, at(10, 0, 0)), Duration::from_secs(60));
+        assert_eq!(next_refresh_in(9, at(10, 0, 0)), REFRESH_RETRY_MAX);
+        assert_eq!(next_refresh_in(u32::MAX, at(10, 0, 0)), REFRESH_RETRY_MAX);
+        // Read: the next morning's 08:35 IST.
+        assert_eq!(next_refresh_in(0, at(10, 0, 0)), Duration::from_millis((at(8, 35, 0) + 86_400_000 - at(10, 0, 0)) as u64));
+    }
+
+    #[test]
+    fn the_major_indices_are_the_broker_s_names() {
+        let known: Vec<String> = tradoor_brokers::dhan::instruments::NSE_INDICES.iter().map(|(_, _, m)| format!("index:{m}")).collect();
+        for m in MAJOR_INDICES {
+            assert!(known.contains(&m.to_string()), "{m} is no market the broker's list makes");
+        }
     }
 
     #[test]

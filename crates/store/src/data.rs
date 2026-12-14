@@ -19,6 +19,16 @@ use crate::{now_ms, sha256_hex, StoreError};
 /// exchange served them.
 pub const BASES: [Interval; 6] = [Interval::M1, Interval::M5, Interval::M15, Interval::H1, Interval::H4, Interval::D1];
 
+/// A temporary name beside `path` that no other writer uses (this process's
+/// id and a counter), hidden and not ending in `.tdc.gz`, so no reader lists
+/// it as a partition and two writes at once never share one.
+pub fn unique_tmp(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
+}
+
 #[derive(Clone, Debug)]
 pub struct DataDir {
     root: PathBuf,
@@ -58,9 +68,11 @@ impl DataDir {
     pub fn write(&self, market: &MarketRef, base: Interval, period: Period, ticks: &TickCandles) -> Result<(), StoreError> {
         let path = self.path(market, base, period);
         fs::create_dir_all(path.parent().expect("partition paths have a parent"))?;
-        let tmp = path.with_extension("gz.tmp");
+        let tmp = unique_tmp(&path);
         fs::write(&tmp, ticks.lean().encode_gz()?)?;
-        fs::rename(&tmp, &path)?;
+        fs::rename(&tmp, &path).inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })?;
         Ok(())
     }
 
@@ -192,9 +204,11 @@ impl DataDir {
         let manifest = Manifest { market: market.to_string(), updated_at: now_ms(), bases };
         let path = self.manifest_path(market);
         fs::create_dir_all(path.parent().expect("manifest has a parent"))?;
-        let tmp = path.with_extension("json.tmp");
+        let tmp = unique_tmp(&path);
         fs::write(&tmp, serde_json::to_vec(&manifest)?)?;
-        fs::rename(&tmp, &path)?;
+        fs::rename(&tmp, &path).inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })?;
         Ok(manifest)
     }
 }
@@ -214,7 +228,8 @@ mod tests {
     }
 
     fn temp(name: &str) -> (Temp, DataDir) {
-        let root = std::env::temp_dir().join(format!("tradoor-store-{name}-{}-{}", std::process::id(), now_ms()));
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!("tradoor-store-{name}-{}-{}-{}", std::process::id(), now_ms(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
         (Temp(root.clone()), DataDir::new(root))
     }
 
@@ -238,6 +253,18 @@ mod tests {
 
     fn market() -> MarketRef {
         MarketRef::new(Venue::Index, "RELIANCE_NS").unwrap()
+    }
+
+    #[test]
+    fn temporary_names_are_unique_and_never_partitions() {
+        let (_tmp, dir) = temp("names");
+        let path = dir.path(&market(), Interval::M5, Period::for_bar(Interval::M5, t("2026-12-14T04:00Z"), t("2026-12-14T05:00Z")));
+        let (a, b) = (unique_tmp(&path), unique_tmp(&path));
+        assert_ne!(a, b);
+        assert!(!a.to_string_lossy().ends_with(".tdc.gz") && a.parent() == path.parent());
+        dir.write(&market(), Interval::M5, Period::for_bar(Interval::M5, t("2026-12-14T04:00Z"), t("2026-12-14T05:00Z")), &bars(Interval::M5, &[t("2026-12-14T04:00Z")], 100)).unwrap();
+        let left: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().filter_map(Result::ok).map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), 1, "no temporary file left: {left:?}");
     }
 
     #[test]

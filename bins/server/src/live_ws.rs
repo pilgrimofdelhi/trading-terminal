@@ -13,13 +13,19 @@
 //!   last frame is sent once more, final (`"x":true`), before the next one.
 //! - A socket that says nothing for a minute is closed (the browser pings
 //!   every 15 s).
+//! - A socket not signed in within 10 s is closed; a signed-in one has its
+//!   session checked again every minute and is closed once it has ended
+//!   (signed out). One address (the proxy's `cf-connecting-ip`/`x-real-ip`,
+//!   else the connection's own) holds at most 8 sockets, the server 256.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use std::net::SocketAddr;
+
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
@@ -38,29 +44,46 @@ pub const SILENT: Duration = Duration::from_secs(60);
 pub const MAX_TOPICS: usize = 600;
 /// Sockets one address may hold: one per tab, a few tabs.
 pub const PER_ADDRESS: usize = 8;
+/// Sockets the server holds at once, everyone's.
+pub const MAX_SOCKETS: usize = 256;
+/// A socket not signed in this long after it opened is closed.
+pub const AUTH_WITHIN: Duration = Duration::from_secs(10);
+/// How often a signed-in socket's session is checked again.
+pub const RECHECK: Duration = Duration::from_secs(60);
 /// The largest message taken from a browser.
 const MAX_MESSAGE: usize = 64 * 1024;
 
 /// Whether a session token is a signed-in account's.
 pub type Auth = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-pub async fn ws(State(state): State<AppState>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+/// A socket's waits: `AUTH_WITHIN` and `RECHECK` (tests shorten them).
+#[derive(Clone, Copy, Debug)]
+pub struct Timing {
+    pub auth_within: Duration,
+    pub recheck: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self { auth_within: AUTH_WITHIN, recheck: RECHECK }
+    }
+}
+
+pub async fn ws(State(state): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
     let Some(hub) = state.live.clone() else {
         return ApiError(StatusCode::SERVICE_UNAVAILABLE, "this server streams no live prices".into()).into_response();
     };
-    let held = match crate::limits::client(&headers) {
-        Some(ip) => match state.limits.hold("live-ws", &ip, PER_ADDRESS) {
-            Some(held) => Some(held),
-            None => return crate::limits::too_many("live streams open"),
-        },
-        None => None,
-    };
-    let signed_in = crate::brokers::account_of(&state, &headers).is_some();
+    // Behind the proxy, the address it names; without one, the connection's own.
+    let ip = crate::limits::client(&headers).unwrap_or_else(|| peer.ip().to_string());
+    let Some(all) = state.limits.hold("live-ws-all", "*", MAX_SOCKETS) else { return crate::limits::too_many("live streams open") };
+    let Some(mine) = state.limits.hold("live-ws", &ip, PER_ADDRESS) else { return crate::limits::too_many("live streams open") };
+    // Signed in from the start by its header: that session is the one checked again.
+    let session = headers.get(crate::session::SESSION_HEADER).and_then(|v| v.to_str().ok()).map(str::to_string).filter(|_| crate::brokers::account_of(&state, &headers).is_some());
     let sessions = state.sessions.clone();
     let auth: Auth = Arc::new(move |token: &str| sessions.owner_of(token).is_some_and(|o| sessions.is_account(&o)));
     upgrade.max_message_size(MAX_MESSAGE).max_frame_size(MAX_MESSAGE).on_upgrade(move |socket| async move {
-        let _held = held;
-        serve(socket, hub, signed_in, auth).await;
+        let _held = (all, mine);
+        serve(socket, hub, session, auth, Timing::default()).await;
     })
 }
 
@@ -158,12 +181,18 @@ fn state_frame(hub: &LiveHub, authed: bool) -> Value {
     json!({ "s": { "feed": state, "live": feed.live(), "auth": authed } })
 }
 
-/// One browser's socket, until it closes or falls silent.
-pub async fn serve(socket: WebSocket, hub: Arc<LiveHub>, mut authed: bool, auth: Auth) {
+/// One browser's socket, until it closes, falls silent, is not signed in in
+/// time, or its session ends. `session`: the token it was signed in with
+/// from the start (its header), if any.
+pub async fn serve(socket: WebSocket, hub: Arc<LiveHub>, mut session: Option<String>, auth: Auth, timing: Timing) {
     let (mut tx, mut rx) = socket.split();
     let mut held: HashMap<String, Held> = HashMap::new();
     let mut push = tokio::time::interval(PUSH_EVERY);
     push.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut recheck = tokio::time::interval_at(tokio::time::Instant::now() + timing.recheck, timing.recheck);
+    recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let opened = Instant::now();
+    let mut authed = session.is_some();
     let mut heard = Instant::now();
     let mut state = state_frame(&hub, authed);
     let send = |v: &Value| Message::text(v.to_string());
@@ -185,7 +214,10 @@ pub async fn serve(socket: WebSocket, hub: Arc<LiveHub>, mut authed: bool, auth:
                     Some("ping") => out.push(json!({ "op": "pong" })),
                     Some("auth") => {
                         let token = msg.get("session").and_then(|s| s.as_str()).unwrap_or_default();
-                        authed = authed || (!token.is_empty() && auth(token));
+                        if !authed && !token.is_empty() && auth(token) {
+                            authed = true;
+                            session = Some(token.to_string());
+                        }
                         if !authed {
                             out.push(json!({ "e": "sign in to see NSE's live prices", "code": "auth" }));
                         }
@@ -236,8 +268,18 @@ pub async fn serve(socket: WebSocket, hub: Arc<LiveHub>, mut authed: bool, auth:
                     }
                 }
             }
+            _ = recheck.tick() => {
+                // Signed out since (here or on another device): the stream stops.
+                if session.as_deref().is_some_and(|t| !auth(t)) {
+                    let bye = [json!({ "e": "this session has ended: sign in again", "code": "auth" }), json!({ "s": { "feed": state["s"]["feed"].clone(), "live": state["s"]["live"].clone(), "auth": false } })];
+                    for v in &bye {
+                        let _ = tx.send(send(v)).await;
+                    }
+                    break;
+                }
+            }
             _ = push.tick() => {
-                if heard.elapsed() > SILENT {
+                if heard.elapsed() > SILENT || (!authed && opened.elapsed() > timing.auth_within) {
                     break;
                 }
                 let now_state = state_frame(&hub, authed);
@@ -287,13 +329,17 @@ mod tests {
     }
 
     async fn serve_on_a_port(r: &Rig, authed: bool) -> String {
+        serve_with(r, authed, Arc::new(|t: &str| t == "good-session"), Timing::default()).await
+    }
+
+    async fn serve_with(r: &Rig, authed: bool, auth: Auth, timing: Timing) -> String {
         let hub = r.hub.clone();
-        let auth: Auth = Arc::new(|t: &str| t == "good-session");
         let app = Router::new().route(
             "/ws",
             get(move |up: WebSocketUpgrade| {
                 let (hub, auth) = (hub.clone(), auth.clone());
-                async move { up.on_upgrade(move |s| serve(s, hub, authed, auth)) }
+                let session = authed.then(|| "good-session".to_string());
+                async move { up.on_upgrade(move |s| serve(s, hub, session, auth, timing)) }
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -363,6 +409,49 @@ mod tests {
         r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(10, 5, 9), 91.0, 2_100)));
         let got = read_for(&mut ws, 700).await;
         assert!(got.iter().all(|v| v.get("k").is_none()) && got.iter().any(|v| v.get("t").is_some()), "{got:?}");
+    }
+
+    /// Whether the server closed the socket within `ms`.
+    async fn closed_within(ws: &mut Client, ms: u64) -> bool {
+        let until = tokio::time::Instant::now() + Duration::from_millis(ms);
+        loop {
+            match tokio::time::timeout_at(until, ws.next()).await {
+                Err(_) => return false,
+                Ok(None | Some(Err(_)) | Some(Ok(Msg::Close(_)))) => return true,
+                Ok(Some(Ok(_))) => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_socket_not_signed_in_in_time_is_closed() {
+        let r = rig(vec![instrument("index:RELIANCE_NS", "NSE_EQ:2885", Segment::NseEq)], Lists::default(), 10, at(10, 1, 0));
+        let timing = Timing { auth_within: Duration::from_millis(300), recheck: RECHECK };
+        let url = serve_with(&r, false, Arc::new(|t: &str| t == "good-session"), timing).await;
+        let (mut idle, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
+        // Pinging keeps it from falling silent, not from being closed.
+        send(&mut idle, json!({ "op": "ping" })).await;
+        assert!(closed_within(&mut idle, 1_500).await, "closed without signing in");
+        let (mut good, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
+        send(&mut good, json!({ "op": "auth", "session": "good-session" })).await;
+        assert!(!closed_within(&mut good, 1_000).await, "signed in: kept");
+    }
+
+    #[tokio::test]
+    async fn a_socket_is_closed_once_its_session_ends() {
+        let r = rig(vec![instrument("index:RELIANCE_NS", "NSE_EQ:2885", Segment::NseEq)], Lists::default(), 10, at(10, 1, 0));
+        let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let l = live.clone();
+        let auth: Auth = Arc::new(move |t: &str| t == "good-session" && l.load(std::sync::atomic::Ordering::SeqCst));
+        let timing = Timing { auth_within: AUTH_WITHIN, recheck: Duration::from_millis(200) };
+        let url = serve_with(&r, false, auth, timing).await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
+        send(&mut ws, json!({ "op": "auth", "session": "good-session" })).await;
+        assert!(!closed_within(&mut ws, 600).await, "checked again and still signed in");
+        live.store(false, std::sync::atomic::Ordering::SeqCst);
+        let got = read_for(&mut ws, 800).await;
+        assert!(got.iter().any(|v| v["code"] == "auth"), "{got:?}");
+        assert!(closed_within(&mut ws, 500).await, "signed out: closed");
     }
 
     #[tokio::test]

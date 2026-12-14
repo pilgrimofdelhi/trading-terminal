@@ -956,7 +956,7 @@ pub struct Ask {
 /// bars, as the exchanges answer theirs (see `Indices::bars`).
 pub async fn candles(State(state): State<AppState>, headers: HeaderMap, Query(ask): Query<Ask>) -> ApiResult<Response> {
     // NSE's bars shorter than a day, from the intraday store, to an account only.
-    if let Some(body) = intraday_answer(&state.intraday, signed_in(&state, &headers), &ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500), || state.indices.daily_of(&ask.symbol))? {
+    if let Some(body) = intraday_blocking(&state, signed_in(&state, &headers), &ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500)).await? {
         return Ok(private_json(body));
     }
     if let Some(stocks) = state.indices.stock(&ask.symbol) {
@@ -991,7 +991,7 @@ pub async fn latest(State(state): State<AppState>, headers: HeaderMap, Query(ask
     for symbol in ask.symbols.split(',').take(LATEST_AT_MOST) {
         let bars = if let Some(s) = series(symbol) {
             state.indices.bars(s, &ask.interval, None, None, 2).await?
-        } else if let Some(bars) = intraday_answer(&state.intraday, account, symbol, &ask.interval, None, None, 2, || state.indices.daily_of(symbol)).ok().flatten() {
+        } else if let Some(bars) = intraday_blocking(&state, account, symbol, &ask.interval, None, None, 2).await.ok().flatten() {
             private = true;
             bars
         } else if let Some(stocks) = state.indices.stock(symbol) {
@@ -1030,22 +1030,27 @@ fn live_day(state: &AppState, account: bool, symbol: &str) -> Option<tradoor_cor
     snap.day.filter(|_| snap.date == Some(today))
 }
 
-/// Daily rows (`[t, o, h, l, c, v]`, oldest first) with `day` as the last:
-/// over the row of its day, or after the rows, the two last kept.
+/// Daily rows (`[t, o, h, l, c, v]`, oldest first) with `day` after them,
+/// the two last kept, while the bhavcopy lacks its day. Once the bhavcopy has
+/// it, its official row stands (NSE's close is a VWAP, not the last trade)
+/// and the rows are left as they are.
 fn splice_day(rows: &Bytes, day: &tradoor_core::Candle) -> Bytes {
     let Ok(Value::Array(mut rows)) = serde_json::from_slice::<Value>(rows) else { return rows.clone() };
     let round = |v: f64| (v * 100.0).round() / 100.0;
     let row = Value::from(vec![day.open_time as f64, round(day.open), round(day.high), round(day.low), round(day.close), day.volume.round()]);
     let last_t = rows.last().and_then(|r| r.get(0)).and_then(Value::as_f64).map(|t| t as i64);
     match last_t {
-        Some(t) if t == day.open_time => *rows.last_mut().expect("a last row") = row,
-        Some(t) if t > day.open_time => return Bytes::from(serde_json::to_vec(&rows).unwrap_or_default()),
+        Some(t) if t >= day.open_time => return rows_bytes(&rows),
         _ => rows.push(row),
     }
     if rows.len() > 2 {
         rows.drain(..rows.len() - 2);
     }
-    Bytes::from(serde_json::to_vec(&rows).unwrap_or_default())
+    rows_bytes(&rows)
+}
+
+fn rows_bytes(rows: &[Value]) -> Bytes {
+    Bytes::from(serde_json::to_vec(rows).unwrap_or_default())
 }
 
 /// Whether the request is a signed-in account's (`session::middleware` wrote it over the browser's id).
@@ -1057,6 +1062,18 @@ fn signed_in(state: &AppState, headers: &HeaderMap) -> bool {
 /// for anyone else, nor for a cache between.
 fn private_json(body: Bytes) -> Response {
     ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "private, max-age=10"), (header::VARY, "x-tradoor-session")], body).into_response()
+}
+
+/// `intraday_answer` off the async threads: it reads the store's files and the bhavcopy's.
+async fn intraday_blocking(state: &AppState, account: bool, symbol: &str, interval: &str, start: Option<i64>, end: Option<i64>, limit: i64) -> Result<Option<Bytes>, ApiError> {
+    // Nothing to read for what is not an NSE market's intraday length, or refused.
+    if !crate::intraday::serves(symbol) || crate::intraday::timeframe(interval).is_none() || matches!(interval, "1d" | "1w" | "1M") || !account {
+        return intraday_answer(&state.intraday, account, symbol, interval, start, end, limit, crate::intraday::Daily::default);
+    }
+    let (intraday, indices, symbol, interval) = (state.intraday.clone(), state.indices.clone(), symbol.to_string(), interval.to_string());
+    tokio::task::spawn_blocking(move || intraday_answer(&intraday, account, &symbol, &interval, start, end, limit, || indices.daily_of(&symbol)))
+        .await
+        .map_err(|e| ApiError::from(anyhow::anyhow!("intraday bars: {e}")))?
 }
 
 /// An NSE stock's or index's bars shorter than a day (`intraday::serves`,
@@ -1750,8 +1767,8 @@ mod intraday_tests {
         let read = |b: Bytes| serde_json::from_slice::<Value>(&b).unwrap();
         // Today's bhavcopy is not in yet: the live day after yesterday's.
         assert_eq!(read(splice_day(&rows, &day(2 * 86_400_000, 11.111))), serde_json::json!([[86_400_000.0, 1.5, 2, 1, 1.8, 20], [172_800_000.0, 10.0, 12.0, 9.0, 11.11, 1234.0]]));
-        // It is: the live one over it.
-        assert_eq!(read(splice_day(&rows, &day(86_400_000, 11.0))), serde_json::json!([[0.0, 1, 2, 0.5, 1.5, 10], [86_400_000.0, 10.0, 12.0, 9.0, 11.0, 1234.0]]));
+        // It is: its official row stands, the live day never replaces it.
+        assert_eq!(read(splice_day(&rows, &day(86_400_000, 11.0))), read(rows.clone()));
         // A live day older than the bhavcopy's last: left as it was.
         assert_eq!(read(splice_day(&rows, &day(0, 11.0))), read(rows.clone()));
     }
