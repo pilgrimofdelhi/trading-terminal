@@ -841,6 +841,13 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .hd-row .sym .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hd-row .r { text-align: right; }
 .hd-flag { flex: none; padding: 0 4px; font-style: normal; font-weight: 700; color: var(--background, #000); background: var(--warn); border-radius: 2px; font-size: .5625rem; }
+.hold-brk-b { flex: none; padding: 0 3px; font-style: normal; font-weight: 700; font-size: .5rem; line-height: 1.4; border-radius: 2px; color: var(--dim); border: 1px solid var(--border); }
+.hold-brk-b.dhan { color: var(--primary); }
+.hold-brk-tog { flex: none; width: 12px; padding: 0; border: 0; background: none; color: var(--dim); font-size: .625rem; cursor: pointer; }
+.hold-brk-tog:hover { color: var(--text); }
+.hold-brk-leg { display: flex; align-items: center; gap: 8px; padding: 1px 8px 1px 26px; font-size: .625rem; color: var(--dim); background: var(--surface); }
+.hold-brk-leg > span:nth-child(2) { min-width: 48px; color: var(--text); }
+.hold-brk-note { padding: 3px 10px; font-size: .625rem; color: var(--warn); border-bottom: 1px solid var(--border); }
 .hd-trend { text-align: right; font-size: .625rem; }
 .hd-trend.strong { color: var(--bull); font-weight: 700; }
 .hd-trend.up { color: var(--bull); }

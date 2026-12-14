@@ -204,8 +204,8 @@ Deno.test('refresh asks the server to sync, then reads again; a server error kee
 Deno.test('the Holdings panel reads Dhan holdings as its own, named as the server names each stock', () => {
   const list = holdingsOfAccount(account().holdings);
   assertEquals(list, [
-    { instrument: 'M_M', qty: 10, avg: 2000 },
-    { instrument: 'SGBDEC25', qty: 4, avg: 5000 },
+    { instrument: 'M_M', qty: 10, avg: 2000, isin: 'INE101A01026' },
+    { instrument: 'SGBDEC25', qty: 4, avg: 5000, isin: 'IN0020200000' },
   ]);
   const health = new Map<string, Health>([['index:M_M_NS', { market: 'index:M_M_NS', close: 2100, change: 1, ret1m: 1, ret3m: 1, ret6m: 1, ret1y: 1, sma50: 1900, sma200: 1800, rising200: true, high52: 2300, low52: 1500, atr: 40, rs: 70, template: false, vol_ratio: 1 }]]);
   const rows = holdingPositions(list, health, 'cost8');
@@ -214,6 +214,19 @@ Deno.test('the Holdings panel reads Dhan holdings as its own, named as the serve
   assertEquals(holdingsOfAccount([{ ...account().holdings[0]!, qty: 0 }]), [], 'nothing held, nothing listed');
   // Dhan where the account answers, the CSV where not; a choice made stands.
   assertEquals([holdingsSource(undefined, true), holdingsSource(undefined, false), holdingsSource('csv', true), holdingsSource('dhan', false)], ['dhan', 'csv', 'csv', 'dhan']);
+  assertEquals([holdingsSource('both', true), holdingsSource('both', false)], ['both', 'both'], 'Both stands, whatever answers');
+});
+
+Deno.test('the Holdings panel keeps Both as its source through a save; anything else read is dropped', () => {
+  const doc = indiaWorkspace();
+  const hold = Object.values(doc.panels).find((p) => p.type === 'holdings') as HoldingsPanelState;
+  assertEquals(hold.source, undefined, 'the default stays: Dhan where it answers, else the CSV');
+  hold.source = 'both';
+  const again = validate(JSON.parse(JSON.stringify(doc)))!;
+  assertEquals((again.panels[hold.id] as HoldingsPanelState).source, 'both');
+  const bad = JSON.parse(JSON.stringify(doc));
+  bad.panels[hold.id].source = 'all';
+  assertEquals((validate(bad)!.panels[hold.id] as HoldingsPanelState).source, undefined);
 });
 
 Deno.test('the Account panel is a panel type: in the menu, titled, and kept through a save', () => {

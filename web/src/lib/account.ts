@@ -395,14 +395,14 @@ export function holdingsOfAccount(rows: readonly AccountHolding[]): Holding[] {
     .map((h) => {
       // `index:M_M_NS` back to `M_M`, which the panel names again as the same market.
       const fromMarket = h.market?.startsWith('index:') && h.market.endsWith('_NS') ? h.market.slice(6, -3) : '';
-      return { instrument: (fromMarket || h.symbol).toUpperCase(), qty: h.qty, avg: h.avgCost };
+      return { instrument: (fromMarket || h.symbol).toUpperCase(), qty: h.qty, avg: h.avgCost, ...(h.isin ? { isin: h.isin.toUpperCase() } : {}) };
     })
     .filter((h) => h.instrument && h.qty > 0 && Number.isFinite(h.avg));
 }
 
-export type HoldingsSource = 'dhan' | 'csv';
+export type HoldingsSource = 'dhan' | 'csv' | 'both';
 
-/** The source the Holdings panel shows: the one chosen, else Dhan where the account answered, else the CSV. */
+/** The source the Holdings panel shows: the one chosen (Both is Dhan's and the CSV's together), else Dhan where the account answered, else the CSV. */
 export const holdingsSource = (chosen: HoldingsSource | undefined, dhanAnswered: boolean): HoldingsSource => chosen ?? (dhanAnswered ? 'dhan' : 'csv');
 
 // ---------------------------------------------------------------- asking the server

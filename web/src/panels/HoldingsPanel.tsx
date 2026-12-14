@@ -6,7 +6,8 @@
  * holdings' returns beside NIFTY 50's. The file never leaves the browser: the
  * server sends every stock's health, and the holdings are picked from it here.
  * Or, for the server's owner, the holdings of the Dhan account (lib/account):
- * the source switch picks, Dhan by default where the account answers.
+ * the source switch picks, Dhan by default where the account answers; Both puts
+ * the two in one table, a stock a row (lib/holdings mergeHoldings).
  */
 import { createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
 import { accountState, holdingsOfAccount, holdingsSource, watchAccount } from '../lib/account';
@@ -14,7 +15,7 @@ import { Segmented } from '../components/controls';
 import { analyse, flowsOf, isLong, loadTrades, mergeTrades, parseTradebook, saveTrades, xirr, type Book, type Closed, type Open, type Trade } from '../lib/tradebook';
 import { MarketLogo } from '../lib/exchanges';
 import { Icon } from '../lib/icons';
-import { loadHoldings, parseHoldings, positions, returnsOf, saveHoldings, STOP_RULES, summarise, type Health, type Holding, type Position, type StopRule } from '../lib/holdings';
+import { loadHoldings, mergeHoldings, parseHoldings, positions, returnsOf, saveHoldings, STOP_RULES, summarise, type Health, type Holding, type Merged, type Position, type StopRule } from '../lib/holdings';
 import { symbolOf } from '../lib/markets';
 import { toast } from '../lib/toasts';
 import type { HoldingsPanelState } from '../workspace/model';
@@ -69,11 +70,12 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
   };
   const source = () => holdingsSource(props.panel.source, dhan() !== null);
   const dhanList = createMemo(() => holdingsOfAccount(dhan()?.holdings ?? []));
-  const list = () => (source() === 'dhan' ? dhanList() : csv());
+  const both = createMemo(() => mergeHoldings(dhanList(), csv()));
+  const list = (): Holding[] => (source() === 'dhan' ? dhanList() : source() === 'both' ? both() : csv());
   const setList = (l: Holding[]) => setCsv(l);
-  const pickSource = (s: 'dhan' | 'csv') => {
+  const pickSource = (s: 'dhan' | 'csv' | 'both') => {
     patchPanel(props.panel.id, { source: s });
-    if (s === 'dhan' && !askDhan()) {
+    if (s !== 'csv' && !askDhan()) {
       setAskDhan(true);
       stopDhan = watchAccount();
     }
@@ -82,6 +84,19 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
     const s = accountState();
     return s.kind === 'error' ? s.trouble.text : s.kind === 'loading' ? 'Loading your Dhan account…' : null;
   };
+  /** In Both, what is missing from the table: a source not there. */
+  const bothNotice = () => [...(dhan() ? [] : [accountState().kind === 'loading' ? tl('Dhan loading…') : tl('Dhan not connected')]), ...(csv().length ? [] : [tl('Zerodha CSV not imported')])].join(' · ');
+  /** Merged rows opened to show each broker's part, by market. */
+  const [opened, setOpened] = createSignal<ReadonlySet<string>>(new Set());
+  const toggle = (market: string) =>
+    setOpened((o) => {
+      const n = new Set(o);
+      if (!n.delete(market)) n.add(market);
+      return n;
+    });
+  const BROKER = { dhan: ['D', 'Dhan'], zerodha: ['Z', 'Zerodha'] } as const;
+  const legsOf = (h: Holding) => (source() === 'both' ? ((h as Merged).legs ?? []) : []);
+  const legTip = (h: Holding) => `${h.qty} at ₹${fixed(h.avg, 2)}`;
   const [tick, setTick] = createSignal(0);
   const [health] = createResource(tick, () => healthOf('nse'));
   const [nifty] = createResource(tick, () => niftyCloses().catch(() => []));
@@ -129,7 +144,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
       if (got.length === 0) throw new Error('no holdings in the file');
       saveHoldings(got);
       setList(got);
-      if (source() !== 'csv') patchPanel(props.panel.id, { source: 'csv' });
+      if (source() === 'dhan') patchPanel(props.panel.id, { source: 'csv' });
       toast({ tone: 'info', title: `${got.length} holdings read`, body: 'Kept in this browser only.' }, 4_000);
     } catch (e) {
       toast({ tone: 'warn', title: 'Holdings not read', body: e instanceof Error ? e.message : String(e) });
@@ -160,7 +175,9 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
     setTrades([]);
   };
   /** Of a holding's open lots in the tradebook: when the oldest was bought, and how much is long-term now. */
-  const heldOf = (instrument: string): { since: string; long: number; qty: number; next: string | null } | null => {
+  const heldOf = (h: Holding): { since: string; long: number; qty: number; next: string | null } | null => {
+    // The tradebook is Zerodha's: in Both, the stock as the Zerodha file names it.
+    const instrument = legsOf(h).find((l) => l.broker === 'zerodha')?.holding.instrument ?? h.instrument;
     const o: Open | undefined = openBy().get(instrument.replace(/-(SM|ST|BE|BZ|EQ)$/, ''));
     if (!o?.lots.length) return null;
     const long = o.lots.filter((l) => isLong(l.date, today)).reduce((a, l) => a + l.qty, 0);
@@ -169,7 +186,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
     return { since: o.lots[0]!.date, long, qty: o.qty, next };
   };
   const clear = () => {
-    if (!confirm('Forget the holdings kept in this browser?')) return;
+    if (!confirm(source() === 'both' ? 'Forget the Zerodha CSV holdings kept in this browser? Dhan’s stay.' : 'Forget the holdings kept in this browser?')) return;
     saveHoldings([]);
     setList([]);
   };
@@ -196,13 +213,14 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           items={[
             { id: 'dhan' as const, label: tl('Dhan (live)'), tip: 'Your holdings from the Dhan account connected to this server (owner only)' },
             { id: 'csv' as const, label: tl('Zerodha CSV'), tip: 'A Zerodha (Console) holdings file you imported, kept in this browser only' },
+            { id: 'both' as const, label: tl('Both'), tip: 'Dhan and the Zerodha CSV in one table: a stock held at both is one row, its quantities added and its cost averaged by quantity' },
           ]}
           value={source()}
           onChange={pickSource}
         />
-        <button class="tb" style={{ display: source() === 'csv' ? undefined : 'none' }} data-tip="Zerodha Console → Portfolio → Holdings → Download (CSV). Any CSV with Instrument, Qty. and Avg. cost columns reads." onClick={() => file.click()}>
+        <button class="tb" style={{ display: source() === 'dhan' ? 'none' : undefined }} data-tip="Zerodha Console → Portfolio → Holdings → Download (CSV). Any CSV with Instrument, Qty. and Avg. cost columns reads." onClick={() => file.click()}>
           <Icon name="folder" size={13} />
-          <span>{csv().length ? tl('Import again') : tl('Import holdings CSV')}</span>
+          <span>{source() === 'both' ? (csv().length ? tl('Import Zerodha CSV again') : tl('Import Zerodha CSV')) : csv().length ? tl('Import again') : tl('Import holdings CSV')}</span>
         </button>
         <button class="tb" data-tip="Zerodha Console → Reports → Tradebook → Equity, one financial year a file: choose all of them at once. Read again any time; a trade is kept once." onClick={() => tradeFiles.click()}>
           <Icon name="folder" size={13} />
@@ -221,14 +239,16 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           <For each={STOP_RULES}>{(r) => <option value={r.id}>{`${tl('Stop')}: ${r.label}`}</option>}</For>
         </select>
         <span class="spacer" />
-        <Show when={source() === 'csv'} fallback={<span class="sc-asof" data-tip="Read from your Dhan account through this server; refreshed by itself">{tl('From Dhan')}</span>}>
-          <span class="sc-asof" data-tip="Your holdings are kept in this browser only; the server is never sent them">{tl('In this browser only')}</span>
+        <Show when={source() !== 'dhan'} fallback={<span class="sc-asof" data-tip="Read from your Dhan account through this server; refreshed by itself">{tl('From Dhan')}</span>}>
+          <span class="sc-asof" data-tip={source() === 'both' ? 'Dhan read through this server; the Zerodha file kept in this browser only, never sent to the server' : 'Your holdings are kept in this browser only; the server is never sent them'}>
+            {source() === 'both' ? tl('Dhan + Zerodha CSV') : tl('In this browser only')}
+          </span>
         </Show>
         <button class="iconbtn" data-tip="Ask the server again" aria-label={tl('Refresh')} onClick={() => (forgetHealth(), setTick((n) => n + 1))}>
           <Icon name="reset" size={13} />
         </button>
-        <Show when={source() === 'csv' && csv().length && props.panel.view === 'holdings'}>
-          <button class="iconbtn" data-tip="Forget these holdings" aria-label={tl('Forget these holdings')} onClick={clear}>
+        <Show when={source() !== 'dhan' && csv().length && props.panel.view === 'holdings'}>
+          <button class="iconbtn" data-tip={source() === 'both' ? 'Forget the Zerodha CSV holdings' : 'Forget these holdings'} aria-label={source() === 'both' ? tl('Forget the Zerodha CSV holdings') : tl('Forget these holdings')} onClick={clear}>
             <Icon name="trash" size={13} />
           </button>
         </Show>
@@ -242,13 +262,14 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
         <Gains book={book()} fy={fy()} onFy={setFy} open={open} />
       </Show>
       <Show when={props.panel.view === 'reconcile'}>
-        <Reconcile book={book()} holdings={list()} />
+        {/* The tradebook is Zerodha's: in Both, it is set against the Zerodha file alone, not Dhan's holdings. */}
+        <Reconcile book={book()} holdings={source() === 'both' ? csv() : list()} note={source() === 'both' ? tl('Both: the Zerodha CSV only, as the tradebook is Zerodha’s.') : ''} />
       </Show>
       <Show
         when={props.panel.view === 'holdings' && list().length}
         fallback={
           <div class="empty hd-empty" style={{ display: props.panel.view === 'holdings' ? undefined : 'none' }}>
-            <Show when={source() === 'dhan'}>
+            <Show when={source() !== 'csv'}>
               <p>{dhanTrouble() ?? tl('No holdings in your Dhan account.')}</p>
               <p class="dim">{tl('Or use a holdings file instead:')}</p>
             </Show>
@@ -262,6 +283,9 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           </div>
         }
       >
+        <Show when={source() === 'both' && bothNotice()}>
+          <div class="hold-brk-note" data-tip={dhan() ? undefined : (dhanTrouble() ?? undefined)}>{bothNotice()}</div>
+        </Show>
         <Show when={health.error}>
           <div class="empty warn">{tl('Stock health not loaded:')} {String((health.error as Error)?.message ?? health.error)}</div>
         </Show>
@@ -353,10 +377,23 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           </div>
           <For each={rows()}>
             {(r) => (
+              <>
               <div class="hd-row" classList={{ active: marketOf(props.panel) === r.market, flagged: r.flags.length > 0 }} onClick={() => open(r.market)} data-tip={[`${r.holding.instrument}: ${r.holding.qty} at ₹${fixed(r.holding.avg, 2)}${r.health ? `, now ₹${fixed(r.health.close, 2)}` : ''}`, ...(r.health?.sector ? [`${r.health.sector}${r.health.industry ? ` · ${r.health.industry}` : ''}${r.health.themes?.length ? ` · ${r.health.themes.join(', ')}` : ''}`] : []), ...(r.health?.delivery != null ? [`delivery ${fixed(r.health.delivery, 0)}% (20-day average ${fixed(r.health.delivery_avg, 0)}%)`] : []), ...r.flags].join(' · ')}>
                 <span class="sym">
+                  <Show when={legsOf(r.holding).length > 1}>
+                    <button class="hold-brk-tog" aria-expanded={opened().has(r.market)} aria-label={tl('Each broker’s part')} data-tip="Each broker’s part" onClick={(e) => (e.stopPropagation(), toggle(r.market))}>
+                      {opened().has(r.market) ? '▾' : '▸'}
+                    </button>
+                  </Show>
                   <MarketLogo market={r.market} size={13} />
                   <span class="name">{symbolOf(r.market)}</span>
+                  <For each={(['dhan', 'zerodha'] as const).filter((b) => legsOf(r.holding).some((l) => l.broker === b))}>
+                    {(b) => (
+                      <i class={`hold-brk-b ${b}`} data-tip={`${BROKER[b][1]}: ${legsOf(r.holding).filter((l) => l.broker === b).map((l) => legTip(l.holding)).join(' + ')}`}>
+                        {BROKER[b][0]}
+                      </i>
+                    )}
+                  </For>
                   <Show when={r.flags.length}>
                     <i class="hd-flag">!</i>
                   </Show>
@@ -367,9 +404,9 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
                 <span class={`hd-trend ${r.trend}`} data-tip={TREND[r.trend][1]}>{TREND[r.trend][0]}</span>
                 <span class="num r" classList={{ bull: (r.health?.rs ?? 0) >= 80, bear: r.health?.rs !== null && r.health?.rs !== undefined && r.health.rs < 30 }}>{r.health?.rs ?? '–'}</span>
                 <span class="num r">{signed(r.offHigh, 0)}</span>
-                <span class="num r hd-lt" data-tip={heldOf(r.holding.instrument) ? `Held since ${heldOf(r.holding.instrument)!.since} (tradebook)` : 'Not in the tradebook'}>
+                <span class="num r hd-lt" data-tip={heldOf(r.holding) ? `Held since ${heldOf(r.holding)!.since} (tradebook)` : 'Not in the tradebook'}>
                   {(() => {
-                    const h = heldOf(r.holding.instrument);
+                    const h = heldOf(r.holding);
                     if (!h) return '–';
                     if (h.long >= h.qty) return tl('all');
                     return h.long > 0 ? `${h.long}/${h.qty}` : h.next ? `${tl('from')} ${DATE(h.next)}` : '–';
@@ -379,6 +416,23 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
                 <span class="num r">{r.risk > 0 ? rupees(r.risk) : '–'}</span>
                 <span class="sc-note">{(hits() ?? new Map<string, string[]>()).get(r.market)?.join(', ') ?? ''}</span>
               </div>
+              <Show when={legsOf(r.holding).length > 1 && opened().has(r.market)}>
+                <For each={legsOf(r.holding)}>
+                  {(l) => {
+                    const pnl = () => (r.health ? (r.health.close / l.holding.avg - 1) * 100 : null);
+                    return (
+                      <div class="hold-brk-leg">
+                        <i class={`hold-brk-b ${l.broker}`}>{BROKER[l.broker][0]}</i>
+                        <span>{BROKER[l.broker][1]}</span>
+                        <span class="num">{legTip(l.holding)}</span>
+                        <span class="num dim">{rupees(l.holding.qty * l.holding.avg)}</span>
+                        <span class="num" classList={{ bull: (pnl() ?? 0) > 0, bear: (pnl() ?? 0) < 0 }}>{signed(pnl())}</span>
+                      </div>
+                    );
+                  }}
+                </For>
+              </Show>
+              </>
             )}
           </For>
         </div>
@@ -482,7 +536,7 @@ function Gains(props: { book: Book | null; fy: string | null; onFy: (fy: string 
 }
 
 /** The holdings file against what the tradebook leaves open, each difference with what usually explains it. */
-function Reconcile(props: { book: Book | null; holdings: Holding[] }) {
+function Reconcile(props: { book: Book | null; holdings: Holding[]; note: string }) {
   const rows = createMemo(() => {
     const b = props.book;
     if (!b) return [];
@@ -509,6 +563,7 @@ function Reconcile(props: { book: Book | null; holdings: Holding[] }) {
     <Show when={props.book} fallback={<div class="empty hd-empty"><p>{tl('Import both the holdings file and the tradebook to compare them.')}</p></div>}>
       <div class="sc-list">
         <p class="sc-about">
+          {props.note ? `${props.note} ` : ''}
           {off().length === 0 ? tl('Every holding matches what the tradebook leaves open.') : `${off().length} ${tl('of')} ${rows().length} ${tl('differ. The tradebook only has trades: what came in another way is not in it, and a trade after its last day is not either.')}`}
         </p>
         <div class="rc-row rc-head">
