@@ -72,7 +72,7 @@ pub struct AppState {
     /// Stored intraday bars of NSE's stocks.
     #[allow(dead_code)] // read from WP7 on
     pub intraday: Arc<crate::intraday::Intraday>,
-    #[allow(dead_code)] // read from WP12 on
+    /// Time-of-day relative volume of NSE's stocks.
     pub rvol: Arc<crate::rvol::Rvol>,
     /// Which stocks take margin trading.
     #[allow(dead_code)] // read from WP13 on

@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! MarketData::events() ─► ingest task ─► per market TickAggregator (1m bars, day OHLC, cum volume)
-//!                                          ├─► broadcast<LiveEvent>   (subscribe(): RVol, later triggers/paper)
+//!                                          ├─► broadcast<LiveEvent>   (subscribe(): later triggers/paper)
 //!                                          ├─► LiveBars for intraday.rs (today's 1m bars under the stored ones)
 //!                                          ├─► PriceSource (last price)
 //!                                          ├─► flush task: today's 1m and 5m bars to the intraday store every 5 min and at the close
@@ -29,9 +29,10 @@
 //! across restarts: the server's clock in seconds × 2^20, or the last id + 1
 //! when that is not more. It is what the browser's `lastTradeId` compares.
 //!
-//! For RVol (WP12): [`LiveHub::subscribe`] gives every tick (with the day's
-//! cumulative volume) and closed 1m bar; [`LiveHub::snapshot`] a market's
-//! last price, cumulative volume, day bar and previous close at any time.
+//! RVol (rvol.rs) reads today's 5m bars with [`LiveHub::bars`] when asked.
+//! [`LiveHub::subscribe`] gives every tick (with the day's cumulative volume)
+//! and closed 1m bar; [`LiveHub::snapshot`] a market's last price, cumulative
+//! volume, day bar and previous close at any time.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -369,7 +370,7 @@ impl LiveHub {
     }
 
     /// Every tick and closed bar from now on, and the feed's state changes.
-    #[allow(dead_code)] // read by RVol (WP12)
+    #[allow(dead_code)] // for the trigger engine and the paper broker (later work packages)
     pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
         self.tx.subscribe()
     }

@@ -393,7 +393,7 @@ async fn main() -> anyhow::Result<()> {
             let intraday = intraday::Intraday::open(&cli.data_dir);
             let live = live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max);
             intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe);
-            let rvol = rvol::Rvol::start(live.clone(), &intraday, &cli.data_dir);
+            let rvol = rvol::Rvol::start(live.clone(), &intraday, &brokers.clock, &cli.data_dir);
             let mtf = mtf::Mtf::open(&cli.data_dir, &doh);
             let state = api::AppState {
                 liq_map,

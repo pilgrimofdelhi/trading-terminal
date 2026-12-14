@@ -257,6 +257,7 @@ fn token_of(body: &[u8]) -> Option<Secret> {
 }
 
 /// An answer for what a later work package fills in.
+#[allow(dead_code)] // for the stubs of work packages still to come
 pub fn not_implemented(what: &str) -> ApiError {
     ApiError(StatusCode::NOT_IMPLEMENTED, format!("{what} is not implemented yet"))
 }
