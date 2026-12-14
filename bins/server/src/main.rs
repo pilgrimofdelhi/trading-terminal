@@ -65,6 +65,7 @@ mod username;
 mod relay;
 mod rule_watch;
 mod rvol;
+mod trade;
 mod research;
 mod session;
 mod signals;
@@ -422,6 +423,8 @@ async fn main() -> anyhow::Result<()> {
             let rvol = rvol::Rvol::start(live.clone(), &intraday, &brokers.clock, &cli.data_dir);
             let account = broker_account::AccountSync::start(&brokers, live.clone(), &cli.data_dir);
             let mtf = mtf::Mtf::open(&cli.data_dir, &doh);
+            // Phase C: paper trading only; its orders go to its own PaperBroker.
+            let trade = trade::start(&cli.data_dir, live.clone(), trade::ServerInfo { indices: indices.clone(), intraday: intraday.clone(), mtf: mtf.clone(), rvol: rvol.clone() }, &brokers.clock);
             let state = api::AppState {
                 liq_map,
                 econ,
@@ -455,7 +458,9 @@ async fn main() -> anyhow::Result<()> {
                 rvol,
                 mtf,
                 account,
+                trade,
             };
+            let trade_at_exit = state.trade.clone();
             let app = api::router(state, cli.data_dir.clone(), cli.web_dir.clone());
             let listener = tokio::net::TcpListener::bind(cli.bind).await.with_context(|| format!("binding {}", cli.bind))?;
             tracing::info!(addr = %cli.bind, "listening");
@@ -467,6 +472,8 @@ async fn main() -> anyhow::Result<()> {
                 shutdown().await;
                 tracing::info!("shutting down");
                 let _ = stop.send(true);
+                // The paper positions and account, written before the process ends.
+                trade_at_exit.flush().await;
             });
             let mut grace = stopped.clone();
             // Local mode tells this machine's browsers by the connection's own address.

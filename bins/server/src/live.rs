@@ -248,6 +248,8 @@ pub struct LiveHub {
     tx: broadcast::Sender<LiveEvent>,
     demand: Mutex<Demand>,
     positions: RwLock<Vec<String>>,
+    /// The paper trading service's markets (plan items, open positions): streamed with the positions.
+    trade: RwLock<Vec<String>>,
     indices: RwLock<Vec<String>>,
     /// What the last plan wanted, markets in order; `None` while idle.
     planned: RwLock<Option<Vec<String>>>,
@@ -285,6 +287,7 @@ impl LiveHub {
             tx,
             demand: Mutex::default(),
             positions: RwLock::default(),
+            trade: RwLock::default(),
             indices: RwLock::default(),
             planned: RwLock::new(None),
             replan: Notify::new(),
@@ -383,7 +386,6 @@ impl LiveHub {
     }
 
     /// Every tick and closed bar from now on, and the feed's state changes.
-    #[allow(dead_code)] // for the trigger engine and the paper broker (later work packages)
     pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
         self.tx.subscribe()
     }
@@ -445,6 +447,26 @@ impl LiveHub {
     pub fn set_positions(&self, markets: Vec<String>) {
         *self.positions.write().unwrap_or_else(|e| e.into_inner()) = markets;
         self.replan.notify_one();
+    }
+
+    /// Phase C: the trade plan's markets and the paper positions', streamed
+    /// with the account's positions and given the backfill's focus. Kept apart
+    /// from `set_positions`, so neither replaces the other's list.
+    pub fn set_trade_markets(&self, markets: Vec<String>) {
+        let changed = {
+            let mut held = self.trade.write().unwrap_or_else(|e| e.into_inner());
+            let changed = *held != markets;
+            *held = markets;
+            changed
+        };
+        if changed {
+            self.replan.notify_one();
+        }
+    }
+
+    /// The instrument's tick size, when the broker lists it.
+    pub fn tick_size(&self, market: &str) -> Option<f64> {
+        self.md.resolve(market).map(|i| i.tick).filter(|t| t.is_finite() && *t > 0.0)
     }
 
     /// One feed event taken; a message for the account when there is one to send.
@@ -579,11 +601,13 @@ impl LiveHub {
             return;
         }
         let (shortlist, watchlists, turnover) = tokio::join!(self.sources.shortlist(), self.sources.watchlists(), self.sources.turnover());
+        let trade = self.trade.read().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(b) = crate::intraday_backfill::handle() {
-            b.set_focus(&shortlist);
+            b.set_focus(&trade.iter().chain(shortlist.iter()).cloned().collect::<Vec<_>>());
         }
         let indices = self.indices.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let positions = self.positions.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut positions = self.positions.read().unwrap_or_else(|e| e.into_inner()).clone();
+        positions.extend(trade);
         let demand = self.demand.lock().unwrap_or_else(|e| e.into_inner()).list(now);
         let input = PlanInput { indices: &indices, positions: &positions, shortlist: &shortlist, watchlists: &watchlists, demand: &demand, turnover: &turnover };
         let chosen = plan(&input, self.cap(), |m| self.md.resolve(m).map(|i| i.id));

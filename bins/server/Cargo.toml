@@ -13,6 +13,7 @@ tradoor-codec = { workspace = true, features = ["gzip", "manifest"] }
 tradoor-venues.workspace = true
 tradoor-limits.workspace = true
 tradoor-brokers.workspace = true
+tradoor-engine.workspace = true
 tradoor-store = { path = "../../crates/store" }
 anyhow = "1.0.104"
 axum = { version = "0.8.9", features = ["ws"] }

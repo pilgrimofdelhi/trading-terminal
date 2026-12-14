@@ -1,0 +1,190 @@
+//! `/api/trade/*` (docs/phase-c/design.md), the server's owner only: 401
+//! signed out, 403 for any other account (`brokers::owner_only`, the token
+//! PUT's check). Bodies are JSON; the POSTs whose body is optional
+//! (`confirm`, `reject`, `exit`, `kill`) take none at all too. A rule that
+//! blocks an order answers 409 with its reason as `{error}`.
+
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use tradoor_brokers::{BoxFuture, IstDate};
+use tradoor_engine::Settings;
+
+use super::service::{ManualOrder, PlanItem, Trade};
+use crate::api::{ApiError, ApiResult};
+use crate::brokers::{owner_only, Caller};
+
+/// The most a request's body may be.
+pub const MAX_BODY: usize = 64 * 1024;
+
+/// Who a request is from (`brokers::caller_of` in the server).
+pub type Auth = Arc<dyn Fn(HeaderMap) -> BoxFuture<'static, (Caller, Option<String>)> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct TradeApi {
+    pub trade: Arc<Trade>,
+    pub auth: Auth,
+}
+
+pub fn router<S>(api: TradeApi) -> Router<S> {
+    Router::new()
+        .route("/settings", get(settings_get).put(settings_put))
+        .route("/plan", get(plan_get).put(plan_put))
+        .route("/tickets", get(tickets))
+        .route("/tickets/{id}/confirm", post(confirm))
+        .route("/tickets/{id}/reject", post(reject))
+        .route("/orders", post(order))
+        .route("/positions", get(positions))
+        .route("/positions/{id}/exit", post(exit))
+        .route("/positions/{id}/stop", post(stop))
+        .route("/risk", get(risk))
+        .route("/review", get(review))
+        .route("/review/{id}", post(review_set))
+        .route("/kill", post(kill))
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
+        .with_state(api)
+}
+
+async fn owner(api: &TradeApi, headers: HeaderMap) -> ApiResult<()> {
+    let (caller, account) = (api.auth)(headers).await;
+    owner_only(caller, account.as_deref(), "use paper trading").map(|_| ())
+}
+
+/// A JSON body, or `None` for an empty one.
+fn body<T: DeserializeOwned>(bytes: &[u8]) -> ApiResult<Option<T>> {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    serde_json::from_slice(bytes).map(Some).map_err(|e| ApiError::bad_request(format!("the body is not what was expected: {e}")))
+}
+
+fn needed<T: DeserializeOwned>(bytes: &[u8]) -> ApiResult<T> {
+    body(bytes)?.ok_or_else(|| ApiError::bad_request("a JSON body is needed"))
+}
+
+async fn settings_get(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Settings>> {
+    owner(&api, headers).await?;
+    Ok(Json(api.trade.settings()))
+}
+
+async fn settings_put(State(api): State<TradeApi>, headers: HeaderMap, bytes: Bytes) -> ApiResult<Json<Settings>> {
+    owner(&api, headers).await?;
+    let s: Settings = needed(&bytes)?;
+    api.trade.put_settings(s).map(Json)
+}
+
+#[derive(Deserialize)]
+struct DateAsk {
+    date: Option<String>,
+}
+
+fn date_of(s: Option<&str>, now: i64) -> ApiResult<IstDate> {
+    match s.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(IstDate::of_ms(now)),
+        Some(d) => d.parse().map_err(ApiError::bad_request),
+    }
+}
+
+async fn plan_get(State(api): State<TradeApi>, headers: HeaderMap, Query(ask): Query<DateAsk>) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    let date = date_of(ask.date.as_deref(), api.trade.now())?;
+    Ok(Json(api.trade.plan_view(date).await))
+}
+
+#[derive(Deserialize)]
+struct PlanBody {
+    date: Option<String>,
+    items: Vec<PlanItem>,
+}
+
+async fn plan_put(State(api): State<TradeApi>, headers: HeaderMap, bytes: Bytes) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    let b: PlanBody = needed(&bytes)?;
+    let date = date_of(b.date.as_deref(), api.trade.now())?;
+    api.trade.put_plan(date, b.items).await?;
+    Ok(Json(api.trade.plan_view(date).await))
+}
+
+async fn tickets(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    Ok(Json(api.trade.tickets_view()))
+}
+
+#[derive(Deserialize)]
+struct QtyBody {
+    qty: Option<u32>,
+}
+
+async fn confirm(State(api): State<TradeApi>, headers: HeaderMap, Path(id): Path<String>, bytes: Bytes) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    let qty = body::<QtyBody>(&bytes)?.and_then(|b| b.qty);
+    api.trade.confirm(&id, qty).map(Json)
+}
+
+async fn reject(State(api): State<TradeApi>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    api.trade.reject(&id).map(Json)
+}
+
+async fn order(State(api): State<TradeApi>, headers: HeaderMap, bytes: Bytes) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    let o: ManualOrder = needed(&bytes)?;
+    api.trade.order(o).map(Json)
+}
+
+async fn positions(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    Ok(Json(api.trade.positions_view()))
+}
+
+async fn exit(State(api): State<TradeApi>, headers: HeaderMap, Path(id): Path<String>, bytes: Bytes) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    let qty = body::<QtyBody>(&bytes)?.and_then(|b| b.qty);
+    api.trade.exit(&id, qty).map(Json)
+}
+
+#[derive(Deserialize)]
+struct StopBody {
+    stop: f64,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn stop(State(api): State<TradeApi>, headers: HeaderMap, Path(id): Path<String>, bytes: Bytes) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    let b: StopBody = needed(&bytes)?;
+    api.trade.set_stop(&id, b.stop, b.force).map(Json)
+}
+
+async fn risk(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    Ok(Json(api.trade.risk_view()))
+}
+
+async fn review(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    Ok(Json(api.trade.review_view()))
+}
+
+#[derive(Deserialize)]
+struct CarryBody {
+    carry: bool,
+}
+
+async fn review_set(State(api): State<TradeApi>, headers: HeaderMap, Path(id): Path<String>, bytes: Bytes) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    let b: CarryBody = needed(&bytes)?;
+    api.trade.override_review(&id, b.carry).map(Json)
+}
+
+async fn kill(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    Ok(Json(api.trade.kill()))
+}

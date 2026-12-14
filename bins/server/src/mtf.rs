@@ -188,6 +188,14 @@ impl Mtf {
         Ok(outcome)
     }
 
+    /// A market (`index:M_M_NS` or `M_M_NS`) on the current list: `None` when
+    /// it is not on it, else its leverage when the list gave one (paper trading's carry review).
+    pub fn lookup(&self, market: &str) -> Option<Option<f64>> {
+        let symbol = market.strip_prefix("index:").unwrap_or(market);
+        let current = self.current.read().unwrap_or_else(|e| e.into_inner());
+        current.as_ref()?.stocks.values().find(|e| e.symbol.as_deref() == Some(symbol)).map(|e| e.leverage)
+    }
+
     /// What `GET /api/mtf` answers.
     fn answer(&self) -> Value {
         match self.current.read().unwrap_or_else(|e| e.into_inner()).as_ref() {

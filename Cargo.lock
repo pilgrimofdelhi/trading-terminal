@@ -2988,6 +2988,7 @@ dependencies = [
  "tradoor-brokers",
  "tradoor-codec",
  "tradoor-core",
+ "tradoor-engine",
  "tradoor-frost-script",
  "tradoor-limits",
  "tradoor-store",

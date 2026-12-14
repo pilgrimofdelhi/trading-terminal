@@ -534,7 +534,13 @@ pub fn not_implemented(what: &str) -> ApiError {
 /// can do, the subscriptions and the backfill. Never the token or client id.
 pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Json<Value> {
     let (caller, _) = caller_of(&state, &headers).await;
-    Json(state.brokers.status(tradoor_brokers::now_ms(), caller == Caller::Owner))
+    let owner = caller == Caller::Owner;
+    let mut v = state.brokers.status(tradoor_brokers::now_ms(), owner);
+    if owner {
+        // Phase C: the paper trading service's state, `{mode, paper: true, openPositions, locked}`.
+        v["trade"] = state.trade.status();
+    }
+    Json(v)
 }
 
 /// The account a request is from, if it is a signed-in one.

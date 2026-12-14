@@ -79,6 +79,8 @@ pub struct AppState {
     /// Which stocks take margin trading.
     #[allow(dead_code)] // read from WP13 on
     pub mtf: Arc<crate::mtf::Mtf>,
+    /// Phase C's paper trading service (`/api/trade/*`, the owner's alone).
+    pub trade: Arc<crate::trade::Trade>,
 }
 
 /// An error with the status it answers with. The message goes to the client,
@@ -155,7 +157,14 @@ pub fn short_owner(id: &str) -> &str {
 }
 
 pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> Router {
+    let who = state.clone();
+    let auth: crate::trade::api::Auth = Arc::new(move |headers: HeaderMap| {
+        let state = who.clone();
+        Box::pin(async move { crate::brokers::caller_of(&state, &headers).await })
+    });
+    let trade = crate::trade::api::router(crate::trade::api::TradeApi { trade: state.trade.clone(), auth });
     let api = Router::new()
+        .nest("/trade", trade)
         .route("/health", get(health))
         .route("/presence", axum::routing::post(crate::presence::ping))
         // A message is far less than 4 KB: a body past that is refused before it is read.
