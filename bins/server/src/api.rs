@@ -74,6 +74,8 @@ pub struct AppState {
     pub intraday: Arc<crate::intraday::Intraday>,
     /// Time-of-day relative volume of NSE's stocks.
     pub rvol: Arc<crate::rvol::Rvol>,
+    /// The broker account, read only; absent when no broker's account is read.
+    pub account: Option<Arc<crate::broker_account::AccountSync>>,
     /// Which stocks take margin trading.
     #[allow(dead_code)] // read from WP13 on
     pub mtf: Arc<crate::mtf::Mtf>,
@@ -266,6 +268,8 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/training/reset", axum::routing::post(training::reset))
         .route("/training/trades", get(training::history))
         .route("/broker/status", get(crate::brokers::status))
+        .route("/broker/account", get(crate::broker_account::get))
+        .route("/broker/account/refresh", axum::routing::post(crate::broker_account::refresh))
         .route("/broker/{id}/token", axum::routing::put(crate::brokers::set_token).layer(axum::extract::DefaultBodyLimit::max(crate::brokers::MAX_TOKEN)))
         .route("/live/ws", get(crate::live_ws::ws))
         .route("/rvol", get(crate::rvol::rows))
@@ -471,6 +475,8 @@ mod tests {
             "/intraday/rvol/20261214.json",
             "/mtf/current.json",
             "/nse/sessions.json",
+            "/account/snapshot.json",
+            "/account/trades/20261214.jsonl",
             "/series/index/RELIANCE_NS/5m/2026-12-14.tdc.gz",
             "/index/RELIANCE_NS/5m/2026-12-14.tdc.gz",
             "/index/RELIANCE_NS/1m/2026-12.tdc.gz",

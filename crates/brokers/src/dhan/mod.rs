@@ -1,9 +1,10 @@
 //! Dhan (feature `dhan`). Protocol facts: docs/brokers/dhan-api.md.
 //!
 //! [`Dhan`] implements `MarketData`: the instrument list ([`instruments`]),
-//! the live feed ([`feed`], [`packets`]) and history ([`rest`]). `Account`
-//! and `Orders` keep their `Unsupported` defaults: nothing here places,
-//! changes or reads an order.
+//! the live feed ([`feed`], [`packets`]) and history ([`rest`]); and
+//! `Account`, read only ([`account`]): funds, positions, holdings, the day's
+//! order and trade books, by `GET` alone. `Orders` keeps its `Unsupported`
+//! defaults: nothing here places, changes, converts or cancels an order.
 //!
 //! ```ignore
 //! let config = DhanConfig::from_env(&data_dir)?;     // None: Dhan not set up
@@ -13,6 +14,7 @@
 //! dhan.set_wanted(&ids);                              // starts the feed
 //! ```
 
+pub mod account;
 pub mod feed;
 pub mod instruments;
 pub mod packets;
@@ -32,7 +34,7 @@ use crate::caps::{Capabilities, HistorySpec};
 use crate::config::{DhanConfig, TokenStore};
 use crate::error::{BrokerError, Result};
 use crate::traits::{Account, BoxFuture, Broker, MarketData, Orders};
-use crate::types::{FeedEvent, Instrument, InstrumentId, Secret, TokenInfo};
+use crate::types::{BookOrder, FeedEvent, Funds, Holding, Instrument, InstrumentId, Position, Secret, TokenInfo, Trade};
 
 /// The broker id, in routes and paths.
 pub const ID: &str = "dhan";
@@ -40,7 +42,7 @@ pub const ID: &str = "dhan";
 /// Events waiting in the feed's channel before ticks are dropped.
 pub const CHANNEL: usize = 16_384;
 
-/// What Dhan does in Phase A: live ticks and intraday history; no account,
+/// What Dhan does: live ticks, intraday history and the account, read only;
 /// no orders. Figures from docs/brokers/dhan-api.md.
 pub fn capabilities() -> Capabilities {
     Capabilities {
@@ -58,7 +60,7 @@ pub fn capabilities() -> Capabilities {
             // Data APIs allow 5 a second; the `dhan` bucket gives the server 2.
             per_sec: 2.0,
         }),
-        account_read: false,
+        account_read: true,
         orders: false,
         order_kinds: Vec::new(),
         mtf: false,
@@ -70,6 +72,8 @@ pub fn capabilities() -> Capabilities {
 #[derive(Default)]
 struct Index {
     by_market: HashMap<String, Instrument>,
+    /// `NSE_EQ:2885` → `index:RELIANCE_NS`.
+    by_id: HashMap<String, String>,
     day: Option<String>,
 }
 
@@ -174,6 +178,7 @@ impl Dhan {
             *d = directory;
         }
         if let Ok(mut idx) = self.index.write() {
+            idx.by_id = list.iter().map(|i| (i.id.0.clone(), i.market.clone())).collect();
             idx.by_market = list.into_iter().map(|i| (i.market.clone(), i)).collect();
             idx.day = Some(day.to_string());
         }
@@ -203,6 +208,24 @@ impl Dhan {
                 None => Err(e),
             },
         }
+    }
+
+    /// The terminal's market of an account row: by segment and security id
+    /// from the instrument list, else, for an equity, by its trading symbol
+    /// (`index:{SYMBOL}_NS` / `_BO`) when the list has that market. `None`
+    /// when neither knows it.
+    pub fn market_of(&self, segment: &str, security_id: &str, symbol: &str) -> Option<String> {
+        let idx = self.index.read().ok()?;
+        if let Some(m) = idx.by_id.get(&format!("{segment}:{security_id}")) {
+            return Some(m.clone());
+        }
+        let suffix = match segment {
+            instruments::NSE_EQ => "_NS",
+            instruments::BSE_EQ => "_BO",
+            _ => return None,
+        };
+        let market = format!("index:{}", instruments::symbol_of(symbol, suffix)?);
+        idx.by_market.contains_key(&market).then_some(market)
     }
 
     async fn download(&self, day: &str) -> Result<Vec<Instrument>> {
@@ -285,5 +308,34 @@ impl MarketData for Dhan {
     }
 }
 
-impl Account for Dhan {}
+/// Read only: `GET` alone, counted in the `dhan-account` bucket.
+impl Account for Dhan {
+    fn funds(&self) -> BoxFuture<'_, Result<Funds>> {
+        Box::pin(async move { account::funds(&self.rest.get("/fundlimit").await?) })
+    }
+
+    /// An empty list, also when Dhan answers `DH-907` for none.
+    fn holdings(&self) -> BoxFuture<'_, Result<Vec<Holding>>> {
+        Box::pin(async move {
+            match self.rest.get("/holdings").await {
+                Ok(body) => account::holdings(&body, &|seg, id, sym| self.market_of(seg, id, sym)),
+                Err(BrokerError::Upstream { code, .. }) if code == rest::NO_DATA => Ok(Vec::new()),
+                Err(e) => Err(e),
+            }
+        })
+    }
+
+    fn positions(&self) -> BoxFuture<'_, Result<Vec<Position>>> {
+        Box::pin(async move { account::positions(&self.rest.get("/positions").await?, &|seg, id, sym| self.market_of(seg, id, sym)) })
+    }
+
+    fn orders_today(&self) -> BoxFuture<'_, Result<Vec<BookOrder>>> {
+        Box::pin(async move { account::orders(&self.rest.get("/orders").await?, &|seg, id, sym| self.market_of(seg, id, sym)) })
+    }
+
+    fn trades_today(&self) -> BoxFuture<'_, Result<Vec<Trade>>> {
+        Box::pin(async move { account::trades(&self.rest.get("/trades").await?, &|seg, id, sym| self.market_of(seg, id, sym)) })
+    }
+}
+
 impl Orders for Dhan {}

@@ -34,7 +34,8 @@
 //!   "subscribed": 812, "wanted": 812, "max": 1000,
 //!   "backfill": { … },                                // intraday_backfill::progress(), or null
 //!   "renew": { "enabled": true, "lastAttempt": 1797289200000, "lastOk": 1797289200000,
-//!              "lastError": null, "nextAttempt": 1797364800000 }  // epoch ms or null; lastError in plain words
+//!              "lastError": null, "nextAttempt": 1797364800000 }, // epoch ms or null; lastError in plain words
+//!   "account": { "lastSync": 1797289200000, "ok": true, "error": null }  // broker_account's reads; null before the first
 //! }] }
 //! ```
 
@@ -77,6 +78,8 @@ pub struct Brokers {
     owner_file: Option<PathBuf>,
     told: Mutex<Told>,
     renew: Mutex<Renew>,
+    /// The account sync's last word (`broker_account`): `{lastSync, ok, error}`.
+    account: Mutex<Option<Value>>,
 }
 
 /// The token's renewal: what was tried and when to try next.
@@ -239,7 +242,7 @@ impl Brokers {
             tracing::info!("Dhan token renewal is off (TRADOOR_DHAN_AUTO_RENEW=false): paste a new token daily");
         }
         let renew = Mutex::new(Renew { enabled: auto_renew, ..Renew::default() });
-        Arc::new(Self { dhan, clock, feed: Mutex::default(), notify_owner: RwLock::new(told), owner, owner_file, told: Mutex::default(), renew })
+        Arc::new(Self { dhan, clock, feed: Mutex::default(), notify_owner: RwLock::new(told), owner, owner_file, told: Mutex::default(), renew, account: Mutex::default() })
     }
 
     /// One broker, `adapter`, as Dhan's slot: for tests.
@@ -254,6 +257,7 @@ impl Brokers {
             owner_file: None,
             told: Mutex::default(),
             renew: Mutex::new(Renew { enabled: true, ..Renew::default() }),
+            account: Mutex::default(),
         })
     }
 
@@ -266,7 +270,7 @@ impl Brokers {
     /// No broker at all.
     #[cfg(test)]
     pub fn none() -> Arc<Self> {
-        Arc::new(Self { dhan: None, clock: NseClock::new(), feed: Mutex::default(), notify_owner: RwLock::new(None), owner: None, owner_file: None, told: Mutex::default(), renew: Mutex::default() })
+        Arc::new(Self { dhan: None, clock: NseClock::new(), feed: Mutex::default(), notify_owner: RwLock::new(None), owner: None, owner_file: None, told: Mutex::default(), renew: Mutex::default(), account: Mutex::default() })
     }
 
     /// The broker streaming NSE, if any is set up: the LiveHub's and the backfill's.
@@ -282,6 +286,11 @@ impl Brokers {
     /// The LiveHub's update of the feed's state.
     pub fn set_feed(&self, change: impl FnOnce(&mut FeedView)) {
         change(&mut self.feed.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    /// The account sync's state, for the owner's status answer.
+    pub fn set_account(&self, status: Value) {
+        *self.account.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
     }
 
     /// The status answer. `full` (the server's owner) adds the token's
@@ -319,6 +328,7 @@ impl Brokers {
                     "max": feed.max,
                     "backfill": crate::intraday_backfill::progress(),
                     "renew": self.renew.lock().unwrap_or_else(|e| e.into_inner()).json(d.adapter.token(), now_ms),
+                    "account": self.account.lock().unwrap_or_else(|e| e.into_inner()).clone(),
                 })
             }
             None => json!({ "id": dhan::ID, "name": "Dhan", "configured": false }),

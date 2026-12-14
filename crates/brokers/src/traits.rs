@@ -6,7 +6,7 @@ use tradoor_core::{Candle, Interval};
 
 use crate::caps::Capabilities;
 use crate::error::{BrokerError, Result};
-use crate::types::{FeedEvent, Fill, Funds, Holding, Instrument, InstrumentId, OrderId, OrderModify, OrderRequest, OrderState, Position, Secret, TokenInfo};
+use crate::types::{BookOrder, FeedEvent, Funds, Holding, Instrument, InstrumentId, OrderId, OrderModify, OrderRequest, OrderState, Position, Secret, TokenInfo, Trade};
 
 /// A boxed future, so the traits stay object safe.
 pub type BoxFuture<'a, T> = futures_util::future::BoxFuture<'a, T>;
@@ -56,7 +56,8 @@ pub trait MarketData: Broker {
     fn history<'a>(&'a self, instrument: &'a Instrument, interval: Interval, from_ms: i64, to_ms: i64) -> BoxFuture<'a, Result<Vec<Candle>>>;
 }
 
-/// The account, read only (Phase B). Every method defaults to `Unsupported`.
+/// The account, read only (Phase B): nothing here changes anything at the
+/// broker. Every method defaults to `Unsupported`.
 pub trait Account: Broker {
     fn funds(&self) -> BoxFuture<'_, Result<Funds>> {
         unsupported("funds")
@@ -67,10 +68,12 @@ pub trait Account: Broker {
     fn positions(&self) -> BoxFuture<'_, Result<Vec<Position>>> {
         unsupported("positions")
     }
-    fn orders_today(&self) -> BoxFuture<'_, Result<Vec<OrderState>>> {
+    /// The day's order book, every platform's orders.
+    fn orders_today(&self) -> BoxFuture<'_, Result<Vec<BookOrder>>> {
         unsupported("orders")
     }
-    fn trades_today(&self) -> BoxFuture<'_, Result<Vec<Fill>>> {
+    /// The day's trade book.
+    fn trades_today(&self) -> BoxFuture<'_, Result<Vec<Trade>>> {
         unsupported("trades")
     }
 }

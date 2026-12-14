@@ -291,11 +291,13 @@ async fn the_detailed_list_gives_the_days_price_limits() {
 }
 
 #[tokio::test]
-async fn account_and_orders_stay_unsupported() {
-    use tradoor_brokers::{Account, Orders, OrderKind, OrderRequest, Product, Side};
+async fn orders_stay_unsupported() {
+    use tradoor_brokers::{Orders, OrderId, OrderKind, OrderModify, OrderRequest, Product, Side};
     let dhan = Dhan::new(config("http://127.0.0.1:9", &temp_dir("unsupported"), "/x")).unwrap();
-    assert!(!dhan.caps().orders && !dhan.caps().account_read);
-    assert!(matches!(dhan.funds().await, Err(BrokerError::Unsupported(_))));
+    assert!(!dhan.caps().orders && dhan.caps().account_read, "the account is read; no order is placed");
+    let id = OrderId("1".into());
+    assert!(matches!(dhan.modify(&id, OrderModify::default()).await, Err(BrokerError::Unsupported(_))));
+    assert!(matches!(dhan.cancel(&id).await, Err(BrokerError::Unsupported(_))));
     let req = OrderRequest { market: "index:RELIANCE_NS".into(), side: Side::Buy, qty: 1, kind: OrderKind::Market, product: Product::Cnc, price: None, trigger: None, tag: "t".into() };
     assert!(matches!(dhan.place(req).await, Err(BrokerError::Unsupported(_))));
     assert!(dhan.set_token(Secret::new("not-a-jwt")).is_err(), "a token that is not one is refused");

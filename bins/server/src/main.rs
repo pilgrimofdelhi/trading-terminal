@@ -31,6 +31,7 @@ mod seconds;
 mod settled;
 mod ihsg;
 mod bhavcopy;
+mod broker_account;
 mod brokers;
 mod screens;
 mod sectors;
@@ -418,6 +419,7 @@ async fn main() -> anyhow::Result<()> {
             let live = live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max);
             intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe);
             let rvol = rvol::Rvol::start(live.clone(), &intraday, &brokers.clock, &cli.data_dir);
+            let account = broker_account::AccountSync::start(&brokers, live.clone(), &cli.data_dir);
             let mtf = mtf::Mtf::open(&cli.data_dir, &doh);
             let state = api::AppState {
                 liq_map,
@@ -451,6 +453,7 @@ async fn main() -> anyhow::Result<()> {
                 intraday,
                 rvol,
                 mtf,
+                account,
             };
             let app = api::router(state, cli.data_dir.clone(), cli.web_dir.clone());
             let listener = tokio::net::TcpListener::bind(cli.bind).await.with_context(|| format!("binding {}", cli.bind))?;

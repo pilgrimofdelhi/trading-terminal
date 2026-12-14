@@ -15,6 +15,10 @@
 //!   it is still valid, for one valid 24 h more. Its client id goes in a header
 //!   named `dhanClientId`, not `client-id`. Asked once, never retried here: the
 //!   server's scheduler (bins/server `brokers.rs`) decides when to ask again.
+//! - The account's read-only calls (`GET /fundlimit`, `/positions`,
+//!   `/holdings`, `/orders`, `/trades`) go through [`Rest::get`]; their
+//!   answers are read in `dhan::account`. Nothing here places, changes or
+//!   cancels an order.
 //! - Errors come in three shapes (`errorCode`, `{"data"|"Data":{code:msg}}`,
 //!   `RL001`): a 401 or DH-901/807/808/809 is the token, a 429/805/DH-904 is
 //!   too many, anything else is the broker's own.
@@ -42,6 +46,8 @@ pub const SESSION_CLOSE: i64 = (15 * 60 + 30) * MINUTE;
 pub const MAX_INTRADAY_DAYS: i64 = 90;
 /// Instruments one market-quote request may carry.
 pub const MAX_QUOTE_IDS: usize = 1000;
+/// Dhan's "no data" error code, which an empty holdings list may answer with.
+pub const NO_DATA: &str = "DH-907";
 
 /// The IST calendar day of an instant, as days since 1970-01-01.
 pub fn ist_day(ms: i64) -> i64 {
@@ -220,15 +226,16 @@ impl Rest {
         self
     }
 
-    async fn post_once(&self, path: &str, body: &Value, client_id: bool, attempt: u32) -> Result<String> {
+    /// One request: a POST of `body`, or a GET when there is none.
+    async fn send_once(&self, path: &str, body: Option<&Value>, client_id: bool, attempt: u32) -> Result<String> {
         let token = self.tokens.current().ok_or(BrokerError::Auth { expired: false })?;
-        let mut req = self
-            .http
-            .post(format!("{}{path}", self.base))
-            .header("access-token", token.expose())
-            .header("accept", "application/json")
-            .header("content-type", "application/json")
-            .body(body.to_string());
+        let url = format!("{}{path}", self.base);
+        let mut req = match body {
+            Some(body) => self.http.post(url).header("content-type", "application/json").body(body.to_string()),
+            None => self.http.get(url),
+        }
+        .header("access-token", token.expose())
+        .header("accept", "application/json");
         if client_id {
             req = req.header("client-id", self.client_id.expose());
         }
@@ -239,10 +246,14 @@ impl Rest {
         };
         let status = resp.status().as_u16();
         let text = resp.text().await.map_err(|e| BrokerError::Network(e.without_url().to_string()))?;
-        let failed = text.contains("\"status\":\"failed\"") || text.contains("\"status\":\"failure\"");
+        let failed = text.contains("\"status\":\"failed\"") || text.contains("\"status\":\"failure\"")
+            // An account read answering 200 with an error object instead of its list.
+            || (body.is_none() && text.trim_start().starts_with('{') && text.contains("\"errorCode\""));
         if !(200..300).contains(&status) || failed {
             let e = error_of(status, &text, self.backoff_ms << attempt.min(10));
-            if !matches!(e, BrokerError::RateLimited { .. }) {
+            // DH-907 ("no data") is how an empty holdings list may answer: not worth a warning.
+            let quiet = matches!(&e, BrokerError::RateLimited { .. }) || matches!(&e, BrokerError::Upstream { code, .. } if code == NO_DATA);
+            if !quiet {
                 tracing::warn!(path, status, error = %e, "Dhan refused a request");
             }
             return Err(e);
@@ -250,11 +261,11 @@ impl Rest {
         Ok(text)
     }
 
-    /// POSTs `body` to `path`, retrying what is worth retrying.
-    async fn post(&self, path: &str, body: &Value, client_id: bool) -> Result<String> {
+    /// Sends to `path` (POST with a body, else GET), retrying what is worth retrying.
+    async fn send(&self, path: &str, body: Option<&Value>, client_id: bool) -> Result<String> {
         let mut attempt = 0;
         loop {
-            match self.post_once(path, body, client_id, attempt).await {
+            match self.send_once(path, body, client_id, attempt).await {
                 Err(e) if e.is_transient() && attempt < self.attempts => {
                     let wait = match e {
                         BrokerError::RateLimited { retry_ms } => retry_ms,
@@ -267,6 +278,17 @@ impl Rest {
                 r => return r,
             }
         }
+    }
+
+    /// POSTs `body` to `path`, retrying what is worth retrying.
+    async fn post(&self, path: &str, body: &Value, client_id: bool) -> Result<String> {
+        self.send(path, Some(body), client_id).await
+    }
+
+    /// GETs `path` (`/positions`): the account's read-only calls, counted in
+    /// the `dhan-account` bucket. Nothing sent here changes anything.
+    pub async fn get(&self, path: &str) -> Result<String> {
+        self.send(path, None, false).await
     }
 
     /// `GET /RenewToken` with the token in use: a new token, 24 h more.

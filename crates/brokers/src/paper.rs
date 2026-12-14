@@ -54,7 +54,7 @@ use serde::{Deserialize, Serialize};
 use crate::caps::Capabilities;
 use crate::error::{BrokerError, Result};
 use crate::traits::{Account, BoxFuture, Broker, Orders, PriceSource};
-use crate::types::{Fill, Funds, Holding, OrderId, OrderKind, OrderModify, OrderRequest, OrderState, OrderStatus, Position, Product, Secret, Side, TokenInfo};
+use crate::types::{BookOrder, Fill, Funds, Holding, OrderId, OrderKind, OrderModify, OrderRequest, OrderState, OrderStatus, Position, Product, Secret, Side, TokenInfo, Trade};
 
 /// IST is UTC+05:30, in milliseconds.
 const IST_OFFSET_MS: i64 = 19_800_000;
@@ -89,7 +89,7 @@ impl PaperConfig {
     pub fn leverage(&self, product: Product, market: &str) -> f64 {
         let lev = match product {
             Product::Cnc => 1.0,
-            Product::Intraday => self.mis_leverage,
+            Product::Intraday | Product::Margin => self.mis_leverage,
             Product::Mtf => self.mtf_leverage.get(market).copied().unwrap_or(self.mtf_default_leverage),
         };
         lev.max(1.0)
@@ -685,7 +685,7 @@ impl Account for PaperBroker {
     fn funds(&self) -> BoxFuture<'_, Result<Funds>> {
         Box::pin(async move {
             let a = self.account();
-            Ok(Funds { available: a.available, used: a.used })
+            Ok(Funds { available: a.available, used: a.used, ..Funds::default() })
         })
     }
 
@@ -693,7 +693,7 @@ impl Account for PaperBroker {
     fn holdings(&self) -> BoxFuture<'_, Result<Vec<Holding>>> {
         Box::pin(async move {
             let st = self.lock();
-            Ok(st.positions.iter().filter(|b| b.product == Product::Cnc && b.qty > 0).map(|b| Holding { market: b.market.clone(), qty: b.qty as u32, avg_price: b.avg_price }).collect())
+            Ok(st.positions.iter().filter(|b| b.product == Product::Cnc && b.qty > 0).map(|b| paper_holding(&b.market, b.qty, b.avg_price)).collect())
         })
     }
 
@@ -701,16 +701,85 @@ impl Account for PaperBroker {
     fn positions(&self) -> BoxFuture<'_, Result<Vec<Position>>> {
         Box::pin(async move {
             let st = self.lock();
-            Ok(st.positions.iter().map(|b| Position { market: b.market.clone(), product: b.product, qty: b.qty, avg_price: b.avg_price, realised: b.realised }).collect())
+            Ok(st.positions.iter().map(|b| Position::simple(b.market.clone(), b.product, b.qty, b.avg_price, b.realised)).collect())
         })
     }
 
-    fn orders_today(&self) -> BoxFuture<'_, Result<Vec<OrderState>>> {
-        Box::pin(async move { Ok(self.lock().orders.iter().map(|o| o.state.clone()).collect()) })
+    fn orders_today(&self) -> BoxFuture<'_, Result<Vec<BookOrder>>> {
+        Box::pin(async move { Ok(self.lock().orders.iter().map(|o| book_order(&o.state)).collect()) })
     }
 
-    fn trades_today(&self) -> BoxFuture<'_, Result<Vec<Fill>>> {
-        Box::pin(async move { Ok(self.lock().fills.clone()) })
+    fn trades_today(&self) -> BoxFuture<'_, Result<Vec<Trade>>> {
+        Box::pin(async move {
+            let st = self.lock();
+            let product = |id: &OrderId| st.orders.iter().find(|o| &o.state.id == id).map_or(Product::Intraday, |o| o.state.request.product);
+            Ok(st
+                .fills
+                .iter()
+                .enumerate()
+                .map(|(n, f)| Trade {
+                    id: format!("{}-{n}", f.order_id.0),
+                    order_id: f.order_id.0.clone(),
+                    market: Some(f.market.clone()),
+                    symbol: f.market.trim_start_matches("index:").to_string(),
+                    exchange: "NSE".into(),
+                    side: f.side,
+                    qty: i64::from(f.qty),
+                    price: f.price,
+                    product: product(&f.order_id),
+                    time_ms: Some(f.time_ms),
+                })
+                .collect())
+        })
+    }
+}
+
+/// A paper CNC position as a holding.
+fn paper_holding(market: &str, qty: i64, avg_price: f64) -> Holding {
+    Holding {
+        market: Some(market.to_string()),
+        symbol: market.trim_start_matches("index:").to_string(),
+        exchange: "NSE".into(),
+        qty,
+        dp_qty: qty,
+        available_qty: qty,
+        avg_price,
+        ..Holding::default()
+    }
+}
+
+/// A paper order as an order book's row.
+fn book_order(o: &OrderState) -> BookOrder {
+    let r = &o.request;
+    let filled = i64::from(o.filled_qty);
+    let status = match o.status {
+        OrderStatus::Pending => "pending",
+        OrderStatus::Open => "open",
+        OrderStatus::PartiallyFilled => "partial",
+        OrderStatus::Filled => "traded",
+        OrderStatus::Cancelled => "cancelled",
+        OrderStatus::Rejected => "rejected",
+    };
+    BookOrder {
+        id: o.id.0.clone(),
+        market: Some(r.market.clone()),
+        symbol: r.market.trim_start_matches("index:").to_string(),
+        exchange: "NSE".into(),
+        side: r.side,
+        qty: i64::from(r.qty),
+        filled_qty: filled,
+        remaining_qty: (i64::from(r.qty) - filled).max(0),
+        price: r.price.unwrap_or(0.0),
+        trigger_price: r.trigger.unwrap_or(0.0),
+        avg_price: o.avg_price.unwrap_or(0.0),
+        kind: Some(r.kind),
+        product: r.product,
+        validity: "DAY".into(),
+        status: status.into(),
+        time_ms: Some(o.updated_ms),
+        updated_ms: Some(o.updated_ms),
+        error: o.message.clone(),
+        tag: Some(r.tag.clone()),
     }
 }
 
@@ -1200,7 +1269,7 @@ mod tests {
 
         let funds = account.funds().await.unwrap();
         assert!(close(funds.used, 2000.0) && close(funds.available, 998_000.0));
-        assert_eq!(account.holdings().await.unwrap(), vec![Holding { market: R.into(), qty: 10, avg_price: 200.0 }]);
+        assert_eq!(account.holdings().await.unwrap(), vec![paper_holding(R, 10, 200.0)]);
         assert_eq!(account.positions().await.unwrap()[0].qty, 10);
         assert_eq!(account.orders_today().await.unwrap().len(), 2);
         assert_eq!(account.trades_today().await.unwrap().len(), 1);

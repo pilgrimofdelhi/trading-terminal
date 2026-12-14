@@ -1,0 +1,5 @@
+[
+{"exchange":"ALL","tradingSymbol":"RELIANCE","securityId":"2885","isin":"INE002A01018","totalQty":12,"dpQty":10,"t1Qty":2,"mtf_t1_qty":0,"mtf_qty":0,"availableQty":10,"collateralQty":0,"avgCostPrice":1200.0,"lastTradedPrice":1300.0},
+{"exchange":"BSE","tradingSymbol":"INFY","securityId":"500209","isin":"INE009A01021","totalQty":"3","dpQty":"3","t1Qty":"0","mtf_t1_qty":"1","mtf_qty":"2","availableQty":"3","collateralQty":"1","avgCostPrice":"1450.5","lastTradedPrice":"1500"},
+{"exchange":"ALL","tradingSymbol":"NEWLISTING","securityId":"777777","isin":"INE000000000","totalQty":1,"dpQty":1,"t1Qty":0,"availableQty":1,"collateralQty":0,"avgCostPrice":10.0,"lastTradedPrice":0}
+]

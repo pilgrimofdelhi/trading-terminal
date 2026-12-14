@@ -95,7 +95,13 @@ pub enum Bucket {
     Dhan,
     /// DhanHQ's market quote (`/marketfeed/*`): one a second, hard.
     DhanQuote,
+    /// DhanHQ's non-trading reads (funds, positions, holdings, order and
+    /// trade books, profile): twenty a second for the address.
+    DhanAccount,
 }
+
+/// Dhan's account reads, by the last part of their path (`/v2/positions`).
+const DHAN_ACCOUNT: [&str; 7] = ["fundlimit", "positions", "holdings", "orders", "trades", "profile", "killswitch"];
 
 /// The bucket a host's requests count in; `None` for a host that counts
 /// nothing of ours (a CDN archive, a host that is not an exchange).
@@ -142,6 +148,7 @@ pub fn bucket(host: &str) -> Option<Bucket> {
 pub fn bucket_of(host: &str, path: &str) -> Option<Bucket> {
     match bucket(host)? {
         Bucket::Dhan if path.contains("/marketfeed/") => Some(Bucket::DhanQuote),
+        Bucket::Dhan if path.trim_end_matches('/').split('/').nth(2).is_some_and(|p| DHAN_ACCOUNT.contains(&p)) => Some(Bucket::DhanAccount),
         b => Some(b),
     }
 }
@@ -180,6 +187,8 @@ impl Bucket {
             Dhan => 240.0,
             // One a second, and a second call within ~300 ms is refused (2026-12-14).
             DhanQuote => 60.0,
+            // Twenty a second for non-trading APIs; ten here, so the server's half is five.
+            DhanAccount => 600.0,
         }
     }
 
@@ -189,6 +198,7 @@ impl Bucket {
         match self {
             Bucket::Dhan => Some(2.0),
             Bucket::DhanQuote => Some(1.0),
+            Bucket::DhanAccount => Some(5.0),
             _ => None,
         }
     }
@@ -228,6 +238,7 @@ impl Bucket {
             Lighter => "lighter",
             Dhan => "dhan",
             DhanQuote => "dhan-quote",
+            DhanAccount => "dhan-account",
         }
     }
 
@@ -598,6 +609,24 @@ mod tests {
         assert_eq!(bucket_of("api.dhan.co", "/v2/charts/intraday"), Some(Bucket::Dhan));
         assert_eq!(bucket_of("api.dhan.co", "/v2/marketfeed/ltp"), Some(Bucket::DhanQuote));
         assert_eq!(bucket_of("images.dhan.co", "/api-data/api-scrip-master.csv"), None, "the instrument list counts nothing");
+        for path in ["/v2/fundlimit", "/v2/positions", "/v2/holdings", "/v2/orders", "/v2/trades", "/v2/orders/123"] {
+            assert_eq!(bucket_of("api.dhan.co", path), Some(Bucket::DhanAccount), "{path}");
+        }
+        assert_eq!(bucket_of("api.dhan.co", "/v2/charts/historical"), Some(Bucket::Dhan));
+    }
+
+    #[test]
+    fn dhan_account_reads_go_five_a_second() {
+        let book = Book::new(Role::Server.share());
+        let mut sent = 0;
+        let mut now = T;
+        while now < T + 10_000 {
+            if let Ok(0) = book.reserve(Bucket::DhanAccount, 1.0, now, 0) {
+                sent += 1;
+            }
+            now += 10;
+        }
+        assert!((50..=56).contains(&sent), "{sent} in ten seconds");
     }
 
     #[test]
