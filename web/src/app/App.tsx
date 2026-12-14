@@ -607,7 +607,10 @@ export function App() {
   return (
     <div class="shell">
       <header class="topbar">
-        <Brand />
+        {/* Home: out of the journal or paper trading, back to the workspace. */}
+        <button class="brand-home" data-tip="Home: back to the workspace" aria-label={tl('Home')} onClick={() => (setJournalOpen(false), setTrainingOpen(false), closeOverlay())}>
+          <Brand />
+        </button>
         <button class="item" data-tip="Commands (/ or Ctrl K)" onClick={() => setOverlay({ kind: 'palette' })}>
           <Icon name="command" size={12} /> <span>{tl('Commands')}</span> <kbd>/</kbd>
         </button>

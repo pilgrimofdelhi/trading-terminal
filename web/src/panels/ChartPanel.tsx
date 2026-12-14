@@ -110,6 +110,11 @@ function chartEvents(market: string): Promise<StockEvent[]> {
 /** Each kind as the engine numbers its marks (EVENT_KINDS in crates/render). */
 /** NIFTY 50 as the server names it (bins/server bhavcopy.rs, NSE's indices). */
 const NIFTY = 'index:NIFTY_50_NSEI';
+/** The indices a stock's chart can be drawn against (its RS line). */
+const BENCHMARKS = [
+  { market: NIFTY, label: 'NIFTY 50' },
+  { market: 'index:NIFTY_SMALLCAP_100_NSEI', label: 'Smallcap 100' },
+];
 const EVENT_KIND: Record<string, number> = { split: 0, order: 1, results: 2, board: 3, dividend: 4, bonus: 5 };
 const FootprintLens = lazy(() => import('../components/FootprintLens').then((m) => ({ default: m.FootprintLens })));
 const Heatmap = lazy(() => import('../components/Heatmap').then((m) => ({ default: m.Heatmap })));
@@ -436,8 +441,11 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** The stock under a "vs NIFTY" ratio, or the stock itself: what the button turns on and off. */
   const vsNiftyBase = () => {
     const m = market();
-    return m.endsWith(`/${NIFTY}`) ? m.slice(0, -NIFTY.length - 1) : isRatio(m) ? null : m;
+    const b = BENCHMARKS.find((x) => m.endsWith(`/${x.market}`));
+    return b ? m.slice(0, -b.market.length - 1) : isRatio(m) ? null : m;
   };
+  /** The index the chart's stock is drawn against, if it is. */
+  const benchmark = () => BENCHMARKS.find((x) => market().endsWith(`/${x.market}`))?.market ?? '';
 
   // ---------------------------------------------------------------- event marks
   // An Indian stock's splits and bonuses, and its orders, results, board
@@ -1904,15 +1912,19 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         <VenueTag market={market()} name />
         <WatchlistToggle market={market()} />
         {/* An Indian stock against NIFTY 50: its RS line, the ratio of the two; pressed again, the stock alone. */}
+        {/* An Indian stock against an index: its RS line, the ratio of the two; or the stock alone. */}
         <Show when={stockExchange(vsNiftyBase() ?? '') || isGroupIndex(vsNiftyBase() ?? '')}>
-          <button
+          <select
             class="tb vs-nifty"
-            classList={{ on: isRatio(market()) }}
-            data-tip={isRatio(market()) ? 'Back to the stock alone' : 'The stock against NIFTY 50: its RS line (its price over NIFTY’s). Rising means it beats the market.'}
-            onClick={() => setPanelMarket(id, isRatio(market()) ? vsNiftyBase()! : `${market()}/${NIFTY}`)}
+            classList={{ on: benchmark() !== '' }}
+            value={benchmark()}
+            aria-label={tl('Compare with an index')}
+            data-tip="The stock against an index: its RS line (its price over the index’s). Rising means it beats that index. Small and mid caps are best judged against the Smallcap index."
+            onChange={(e) => setPanelMarket(id, e.currentTarget.value ? `${vsNiftyBase()!}/${e.currentTarget.value}` : vsNiftyBase()!)}
           >
-            {tl('vs NIFTY')}
-          </button>
+            <option value="">{tl('Stock alone')}</option>
+            <For each={BENCHMARKS}>{(b) => <option value={b.market}>{`vs ${b.label}`}</option>}</For>
+          </select>
         </Show>
         <Show when={stockExchange(market())}>
           <button class="tb" classList={{ on: !props.panel.infoShut }} data-tip="The stock’s info box: circuit limits, RS rating, relative volume, delivery, ADR, ATR, 52-week range, trend and sector" onClick={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })}>
