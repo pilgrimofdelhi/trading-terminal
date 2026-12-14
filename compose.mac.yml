@@ -44,6 +44,7 @@ services:
       # Optional: a Dhan account for NSE's live ticks and intraday history.
       TRADOOR_DHAN_CLIENT_ID: ${TRADOOR_DHAN_CLIENT_ID:-}
       TRADOOR_DHAN_ACCESS_TOKEN: ${TRADOOR_DHAN_ACCESS_TOKEN:-}
+      TRADOOR_DHAN_AUTO_RENEW: ${TRADOOR_DHAN_AUTO_RENEW:-true}
       # A token pasted in Settings is kept in /data/secrets: in the data volume, so it
       # outlives the container, and never served. Local mode's account is the owner.
     ports:
