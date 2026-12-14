@@ -94,11 +94,12 @@ export const FONT_BOLD = { name: 'fontBold', value: '0' };
 export const SCHEME = { name: 'ui.scheme', css: '--scheme' };
 
 export const UI_THEME: readonly (ThemeKey & { css: string })[] = [
-  { name: 'ui.primary', css: '--primary', label: 'Accent', value: '#aafd35' },
-  { name: 'ui.bg', css: '--bg', label: 'Page', value: '#070907' },
-  { name: 'ui.surface', css: '--surface', label: 'Panels', value: '#0d100e' },
-  { name: 'ui.border', css: '--border', label: 'Borders', value: '#232823' },
-  { name: 'ui.text', css: '--text', label: 'Text', value: '#dfe6e0' },
+  // Stonky's own: Crayons Dark's neutral greys and white accent, with Tradoor's lime and red for up and down.
+  { name: 'ui.primary', css: '--primary', label: 'Accent', value: '#f7f7f7' },
+  { name: 'ui.bg', css: '--bg', label: 'Page', value: '#080808' },
+  { name: 'ui.surface', css: '--surface', label: 'Panels', value: '#0f0f0f' },
+  { name: 'ui.border', css: '--border', label: 'Borders', value: '#242424' },
+  { name: 'ui.text', css: '--text', label: 'Text', value: '#e6e6e6' },
   { name: 'ui.bull', css: '--bull', label: 'Up', value: '#aafd35' },
   { name: 'ui.bear', css: '--bear', label: 'Down', value: '#ff4d5f' },
 ];

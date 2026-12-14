@@ -2,16 +2,16 @@
    Bold is spent on data, never on labels. */
 
 :root {
-  --primary: #aafd35;
-  --bg: #070907;
-  --surface: #0d100e;
+  --primary: #f7f7f7;
+  --bg: #080808;
+  --surface: #0f0f0f;
   /* The shades between are mixed from the page and its text, so a theme that
      sets those — light or dark — gets them to match. */
   --surface-2: color-mix(in oklab, var(--surface), var(--text) 4%);
   --surface-3: color-mix(in oklab, var(--surface), var(--text) 8%);
-  --border: #232823;
+  --border: #242424;
   --grid: color-mix(in oklab, var(--surface), var(--text) 5%);
-  --text: #dfe6e0;
+  --text: #e6e6e6;
   --muted: color-mix(in oklab, var(--text) 55%, var(--surface));
   --dim: color-mix(in oklab, var(--text) 33%, var(--surface));
   --bull: #aafd35;
