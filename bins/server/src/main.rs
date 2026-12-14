@@ -46,6 +46,7 @@ mod intraday_backfill;
 mod journal;
 mod limits;
 mod liq_map;
+mod depth;
 mod live;
 mod live_ws;
 mod local;
@@ -425,7 +426,10 @@ async fn main() -> anyhow::Result<()> {
             let mtf = mtf::Mtf::open(&cli.data_dir, &doh);
             // Phase C: paper trading only; its orders go to its own PaperBroker.
             let trade = trade::start(&cli.data_dir, live.clone(), trade::ServerInfo { indices: indices.clone(), intraday: intraday.clone(), mtf: mtf.clone(), rvol: rvol.clone() }, &brokers.clock);
+            // NSE's order book heatmap: Dhan's depth feeds, recorded under {data}/depth (private).
+            let depth = depth::DepthBook::start(&brokers, live.clone(), &cli.data_dir);
             let state = api::AppState {
+                depth,
                 liq_map,
                 econ,
                 open_interest,
@@ -461,6 +465,7 @@ async fn main() -> anyhow::Result<()> {
                 trade,
             };
             let trade_at_exit = state.trade.clone();
+            let depth_at_exit = state.depth.clone();
             let app = api::router(state, cli.data_dir.clone(), cli.web_dir.clone());
             let listener = tokio::net::TcpListener::bind(cli.bind).await.with_context(|| format!("binding {}", cli.bind))?;
             tracing::info!(addr = %cli.bind, "listening");
@@ -474,6 +479,8 @@ async fn main() -> anyhow::Result<()> {
                 let _ = stop.send(true);
                 // The paper positions and account, written before the process ends.
                 trade_at_exit.flush().await;
+                // The depth columns not yet written.
+                depth_at_exit.flush().await;
             });
             let mut grace = stopped.clone();
             // Local mode tells this machine's browsers by the connection's own address.

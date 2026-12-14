@@ -6,7 +6,9 @@
 //!   that can send `x-tradoor-session` is signed in from the start),
 //!   `{"op":"sub"|"unsub","topics":["k:RELIANCE_NS:5m","t:RELIANCE_NS"]}`,
 //!   `{"op":"ping"}`.
-//! - Out: `{"k":{…}}`, `{"t":{…}}`, `{"s":{…}}` (state), `{"e":"…","topic":"…"}`
+//!   `d:RELIANCE_NS` is a stock's order book heatmap column every 3 s
+//!   (depth.rs), for the server's owner alone.
+//! - Out: `{"k":{…}}`, `{"t":{…}}`, `{"d":{…}}`, `{"s":{…}}` (state), `{"e":"…","topic":"…"}`
 //!   (a refused topic), `{"op":"pong"}`.
 //! - Each topic is sent at most twice a second: what changed in between is
 //!   coalesced into its latest state. A kline whose bar has closed since the
@@ -81,10 +83,43 @@ pub async fn ws(State(state): State<AppState>, ConnectInfo(peer): ConnectInfo<So
     let session = headers.get(crate::session::SESSION_HEADER).and_then(|v| v.to_str().ok()).map(str::to_string).filter(|_| crate::brokers::account_of(&state, &headers).is_some());
     let sessions = state.sessions.clone();
     let auth: Auth = Arc::new(move |token: &str| sessions.owner_of(token).is_some_and(|o| sessions.is_account(&o)));
+    // The order book is the server's owner's alone: local mode's account, or TRADOOR_OWNER.
+    let local_owner = match &state.local {
+        Some(_) => crate::local::owner_id(&state.pool).await.ok(),
+        None => None,
+    };
+    let (sessions, brokers) = (state.sessions.clone(), state.brokers.clone());
+    let owner: Auth = Arc::new(move |token: &str| sessions.owner_of(token).is_some_and(|a| sessions.is_account(&a) && brokers.caller(Some(&a), local_owner.as_deref()) == crate::brokers::Caller::Owner));
+    let depth = Some(DepthAccess { book: state.depth.clone(), owner });
     upgrade.max_message_size(MAX_MESSAGE).max_frame_size(MAX_MESSAGE).on_upgrade(move |socket| async move {
         let _held = (all, mine);
-        serve(socket, hub, session, auth, Timing::default()).await;
+        serve(socket, hub, session, auth, Timing::default(), depth).await;
     })
+}
+
+/// The order book heatmap's columns, and who may have them.
+#[derive(Clone)]
+pub struct DepthAccess {
+    pub book: Arc<crate::depth::DepthBook>,
+    /// Whether a session token is the server's owner's.
+    pub owner: Auth,
+}
+
+/// `d:{SYM}`: an NSE stock's market and symbol; `None` for another kind of topic.
+pub fn depth_topic(s: &str) -> Option<Result<(String, String), &'static str>> {
+    let sym = s.strip_prefix("d:")?;
+    let market = format!("index:{sym}");
+    Some(match crate::depth::symbol_of(&market) {
+        Some(_) => Ok((market, sym.to_string())),
+        None => Err("only NSE's stocks have a depth heatmap"),
+    })
+}
+
+/// A `d:` topic held: its market, symbol and the column last sent.
+struct DepthHeld {
+    market: String,
+    symbol: String,
+    sent: Option<i64>,
 }
 
 /// What a topic is of.
@@ -184,9 +219,10 @@ fn state_frame(hub: &LiveHub, authed: bool) -> Value {
 /// One browser's socket, until it closes, falls silent, is not signed in in
 /// time, or its session ends. `session`: the token it was signed in with
 /// from the start (its header), if any.
-pub async fn serve(socket: WebSocket, hub: Arc<LiveHub>, mut session: Option<String>, auth: Auth, timing: Timing) {
+pub async fn serve(socket: WebSocket, hub: Arc<LiveHub>, mut session: Option<String>, auth: Auth, timing: Timing, depth: Option<DepthAccess>) {
     let (mut tx, mut rx) = socket.split();
     let mut held: HashMap<String, Held> = HashMap::new();
+    let mut books: HashMap<String, DepthHeld> = HashMap::new();
     let mut push = tokio::time::interval(PUSH_EVERY);
     push.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut recheck = tokio::time::interval_at(tokio::time::Instant::now() + timing.recheck, timing.recheck);
@@ -231,9 +267,35 @@ pub async fn serve(socket: WebSocket, hub: Arc<LiveHub>, mut session: Option<Str
                                 if let Some(h) = held.remove(t) {
                                     hub.demand_remove(h.topic.market());
                                 }
+                                if let (Some(h), Some(d)) = (books.remove(t), &depth) {
+                                    d.book.unwatch(&h.market);
+                                }
                                 continue;
                             }
-                            if held.contains_key(t) {
+                            if held.contains_key(t) || books.contains_key(t) {
+                                continue;
+                            }
+                            if let Some(parsed) = depth_topic(t) {
+                                let refused = if !authed {
+                                    Some("sign in to see NSE's live prices")
+                                } else if held.len() + books.len() >= MAX_TOPICS {
+                                    Some("too many topics on one socket")
+                                } else {
+                                    match (parsed, &depth) {
+                                        (Err(why), _) => Some(why),
+                                        (Ok(_), None) => Some("this server streams no order book"),
+                                        (Ok(_), Some(d)) if !session.as_deref().is_some_and(|s| (d.owner)(s)) => Some("only this server's owner sees NSE's order book"),
+                                        (Ok((market, _)), Some(d)) if !d.book.knows(&market) => Some("the broker streams no depth for this market"),
+                                        (Ok((market, symbol)), Some(d)) => {
+                                            d.book.watch(&market);
+                                            books.insert(t.to_string(), DepthHeld { market, symbol, sent: None });
+                                            None
+                                        }
+                                    }
+                                };
+                                if let Some(why) = refused {
+                                    out.push(json!({ "e": why, "topic": t }));
+                                }
                                 continue;
                             }
                             let refused = if !authed {
@@ -289,7 +351,10 @@ pub async fn serve(socket: WebSocket, hub: Arc<LiveHub>, mut session: Option<Str
                         break;
                     }
                 }
-                let due: Vec<Value> = held.values_mut().flat_map(|h| frames(&hub, h)).collect();
+                let mut due: Vec<Value> = held.values_mut().flat_map(|h| frames(&hub, h)).collect();
+                if let Some(d) = &depth {
+                    due.extend(books.values_mut().filter_map(|h| d.book.frame(&h.market, &h.symbol, &mut h.sent)));
+                }
                 for v in &due {
                     if tx.send(send(v)).await.is_err() {
                         break 'socket;
@@ -300,6 +365,11 @@ pub async fn serve(socket: WebSocket, hub: Arc<LiveHub>, mut session: Option<Str
     }
     for h in held.values() {
         hub.demand_remove(h.topic.market());
+    }
+    if let Some(d) = &depth {
+        for h in books.values() {
+            d.book.unwatch(&h.market);
+        }
     }
     let _ = tx.close().await;
 }
@@ -333,13 +403,16 @@ mod tests {
     }
 
     async fn serve_with(r: &Rig, authed: bool, auth: Auth, timing: Timing) -> String {
+        serve_depth(r, authed.then(|| "good-session".to_string()), auth, timing, None).await
+    }
+
+    async fn serve_depth(r: &Rig, session: Option<String>, auth: Auth, timing: Timing, depth: Option<DepthAccess>) -> String {
         let hub = r.hub.clone();
         let app = Router::new().route(
             "/ws",
             get(move |up: WebSocketUpgrade| {
-                let (hub, auth) = (hub.clone(), auth.clone());
-                let session = authed.then(|| "good-session".to_string());
-                async move { up.on_upgrade(move |s| serve(s, hub, session, auth, timing)) }
+                let (hub, auth, depth, session) = (hub.clone(), auth.clone(), depth.clone(), session.clone());
+                async move { up.on_upgrade(move |s| serve(s, hub, session, auth, timing, depth)) }
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -476,5 +549,53 @@ mod tests {
         assert_eq!(ks, [("1d".to_string(), crate::live::tests::MON.utc_midnight_ms()), ("1m".to_string(), at(10, 0, 0))]);
         // The browser looking is demand for the planner.
         r.hub.demand_remove("index:RELIANCE_NS");
+    }
+
+    #[test]
+    fn depth_topics_parse() {
+        assert_eq!(depth_topic("d:RELIANCE_NS"), Some(Ok(("index:RELIANCE_NS".to_string(), "RELIANCE_NS".to_string()))));
+        assert!(matches!(depth_topic("d:NIFTY_50_NSEI"), Some(Err(_))));
+        assert!(matches!(depth_topic("d:../X_NS"), Some(Err(_))));
+        assert_eq!(depth_topic("t:RELIANCE_NS"), None);
+    }
+
+    #[tokio::test]
+    async fn the_order_book_streams_to_the_owner_alone() {
+        use tradoor_brokers::dhan::depth::{Depth, DepthEvent, Level};
+        let r = rig(vec![instrument("index:RELIANCE_NS", "NSE_EQ:2885", Segment::NseEq)], Lists::default(), 10, at(10, 1, 0));
+        let d = crate::depth::tests::rig(at(10, 0, 0));
+        let auth: Auth = Arc::new(|t: &str| t == "good-session" || t == "owner-session");
+        let owner: Auth = Arc::new(|t: &str| t == "owner-session");
+        let access = DepthAccess { book: d.book.clone(), owner };
+        // Signed in, not the owner: refused.
+        let url = serve_depth(&r, None, auth.clone(), Timing::default(), Some(access.clone())).await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
+        send(&mut ws, json!({ "op": "auth", "session": "good-session" })).await;
+        send(&mut ws, json!({ "op": "sub", "topics": ["d:RELIANCE_NS"] })).await;
+        let got = read_for(&mut ws, 300).await;
+        assert!(got.iter().any(|v| v["topic"] == "d:RELIANCE_NS" && v["e"].as_str().unwrap().contains("owner")), "{got:?}");
+        // The owner: watched (its feeds planned), and each column sent once.
+        let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
+        send(&mut ws, json!({ "op": "auth", "session": "owner-session" })).await;
+        send(&mut ws, json!({ "op": "sub", "topics": ["d:RELIANCE_NS", "d:TCS_NS", "d:NIFTY_50_NSEI"] })).await;
+        let got = read_for(&mut ws, 300).await;
+        let bad: Vec<&str> = got.iter().filter_map(|v| v["topic"].as_str()).collect();
+        assert_eq!(bad, ["d:NIFTY_50_NSEI"], "TCS is known to the depth book's broker; an index is not a stock: {got:?}");
+        let now = at(10, 0, 0);
+        for (bid, p) in [(true, 1283.6), (false, 1283.8)] {
+            d.book.on_event(DepthEvent::Side { market: "index:RELIANCE_NS".into(), depth: Depth::TwoHundred, bid, levels: vec![Level { price: p, qty: 100, orders: 1 }], at_ms: now });
+        }
+        d.book.plan(now);
+        assert_eq!(d.calls.full.lock().unwrap().last().unwrap().as_deref(), Some("NSE_EQ:2885"), "one chart takes the 200 levels");
+        d.book.sample(now);
+        let got = read_for(&mut ws, 1_200).await;
+        let frames: Vec<&Value> = got.iter().filter_map(|v| v.get("d")).collect();
+        assert_eq!(frames.len(), 1, "{got:?}");
+        assert_eq!((frames[0]["s"].as_str(), frames[0]["T"].as_i64()), (Some("RELIANCE_NS"), Some(now)));
+        // Closed: let go of.
+        ws.close(None).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        d.book.plan(now + 6 * 60_000);
+        assert_eq!(d.calls.full.lock().unwrap().last().unwrap(), &None, "five minutes after the chart went");
     }
 }

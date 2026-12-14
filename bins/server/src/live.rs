@@ -464,6 +464,11 @@ impl LiveHub {
         }
     }
 
+    /// The trade plan's markets and the paper positions', as `set_trade_markets` last gave them (the depth recorder's shortlist).
+    pub fn trade_markets(&self) -> Vec<String> {
+        self.trade.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// The instrument's tick size, when the broker lists it.
     pub fn tick_size(&self, market: &str) -> Option<f64> {
         self.md.resolve(market).map(|i| i.tick).filter(|t| t.is_finite() && *t > 0.0)

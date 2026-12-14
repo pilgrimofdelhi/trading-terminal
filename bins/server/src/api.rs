@@ -81,6 +81,8 @@ pub struct AppState {
     pub mtf: Arc<crate::mtf::Mtf>,
     /// Phase C's paper trading service (`/api/trade/*`, the owner's alone).
     pub trade: Arc<crate::trade::Trade>,
+    /// NSE's order book heatmap: Dhan's depth, streamed and recorded (the owner's alone).
+    pub depth: Arc<crate::depth::DepthBook>,
 }
 
 /// An error with the status it answers with. The message goes to the client,
@@ -281,6 +283,8 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/broker/account/refresh", axum::routing::post(crate::broker_account::refresh))
         .route("/broker/{id}/token", axum::routing::put(crate::brokers::set_token).layer(axum::extract::DefaultBodyLimit::max(crate::brokers::MAX_TOKEN)))
         .route("/live/ws", get(crate::live_ws::ws))
+        .route("/depth/history", get(crate::depth::history))
+        .route("/depth/recordings", get(crate::depth::recordings).put(crate::depth::set_recordings).delete(crate::depth::delete_recordings))
         .route("/rvol", get(crate::rvol::rows))
         .route("/nse/session", get(crate::brokers::nse_session))
         .route("/mtf", get(crate::mtf::current))

@@ -278,6 +278,11 @@ impl Brokers {
         self.dhan.as_ref().map(Dhan::market_data)
     }
 
+    /// Dhan's own adapter (not a fake): its depth feeds.
+    pub fn dhan_adapter(&self) -> Option<Arc<tradoor_brokers::Dhan>> {
+        self.dhan.as_ref().and_then(|d| d.real.clone())
+    }
+
     /// What the LiveHub sees of the feed now.
     pub fn feed(&self) -> FeedView {
         self.feed.lock().unwrap_or_else(|e| e.into_inner()).clone()
