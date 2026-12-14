@@ -997,7 +997,15 @@ pub async fn latest(State(state): State<AppState>, headers: HeaderMap, Query(ask
         } else if let Some(stocks) = state.indices.stock(symbol) {
             // A stock has no bar shorter than a day: a watchlist's other lengths are its days.
             let interval = if matches!(ask.interval.as_str(), "1w" | "1M") { ask.interval.as_str() } else { "1d" };
-            state.indices.stock_bars(stocks, symbol, interval, None, None, 2)?
+            let bars = state.indices.stock_bars(stocks, symbol, interval, None, None, 2)?;
+            // An account's NSE day, live: the forming daily bar from the broker's feed over the bhavcopy's.
+            match live_day(&state, account, symbol).filter(|_| interval == "1d") {
+                Some(day) => {
+                    private = true;
+                    splice_day(&bars, &day)
+                }
+                None => bars,
+            }
         } else {
             continue;
         };
@@ -1010,6 +1018,34 @@ pub async fn latest(State(state): State<AppState>, headers: HeaderMap, Query(ask
     }
     body.push(b'}');
     Ok(if private { private_json(Bytes::from(body)) } else { json(Bytes::from(body)) })
+}
+
+/// Today's daily bar of an NSE market from the live feed, for an account only.
+fn live_day(state: &AppState, account: bool, symbol: &str) -> Option<tradoor_core::Candle> {
+    if !account || !crate::intraday::serves(symbol) {
+        return None;
+    }
+    let snap = state.live.as_ref()?.snapshot(&format!("index:{symbol}"))?;
+    let today = tradoor_brokers::IstDate::of_ms(tradoor_store::now_ms());
+    snap.day.filter(|_| snap.date == Some(today))
+}
+
+/// Daily rows (`[t, o, h, l, c, v]`, oldest first) with `day` as the last:
+/// over the row of its day, or after the rows, the two last kept.
+fn splice_day(rows: &Bytes, day: &tradoor_core::Candle) -> Bytes {
+    let Ok(Value::Array(mut rows)) = serde_json::from_slice::<Value>(rows) else { return rows.clone() };
+    let round = |v: f64| (v * 100.0).round() / 100.0;
+    let row = Value::from(vec![day.open_time as f64, round(day.open), round(day.high), round(day.low), round(day.close), day.volume.round()]);
+    let last_t = rows.last().and_then(|r| r.get(0)).and_then(Value::as_f64).map(|t| t as i64);
+    match last_t {
+        Some(t) if t == day.open_time => *rows.last_mut().expect("a last row") = row,
+        Some(t) if t > day.open_time => return Bytes::from(serde_json::to_vec(&rows).unwrap_or_default()),
+        _ => rows.push(row),
+    }
+    if rows.len() > 2 {
+        rows.drain(..rows.len() - 2);
+    }
+    Bytes::from(serde_json::to_vec(&rows).unwrap_or_default())
 }
 
 /// Whether the request is a signed-in account's (`session::middleware` wrote it over the browser's id).
@@ -1299,6 +1335,11 @@ pub struct FilingsAsk {
 impl Indices {
     pub(crate) fn exchange(&self, e: crate::bhavcopy::Exch) -> Option<&Arc<Bhavcopy>> {
         self.stocks.iter().find(|s| s.exchange() == e)
+    }
+
+    /// NSE's stocks, when the server reads them: the live planner's shortlist and turnover.
+    pub fn nse_stocks(&self) -> Option<Arc<Bhavcopy>> {
+        self.exchange(crate::bhavcopy::Exch::Nse).cloned()
     }
 
     /// Each filing's stock as the page names it: NSE's where the company is
@@ -1700,6 +1741,19 @@ mod intraday_tests {
         assert_eq!(bars[7][4], 100.0);
         let fifteen = rows(intraday_answer(&store, true, "RELIANCE_NS", "15m", Some(parse_iso("2026-12-10T00:00Z").unwrap()), None, 2, split).unwrap().unwrap());
         assert_eq!(fifteen.iter().map(|r| r[0] as i64).collect::<Vec<_>>(), [parse_iso("2026-12-10T03:45Z").unwrap(), parse_iso("2026-12-10T04:00Z").unwrap()]);
+    }
+
+    #[test]
+    fn the_live_day_replaces_or_follows_the_bhavcopy_days() {
+        let day = |t: i64, c: f64| tradoor_core::Candle { open_time: t, open: 10.0, high: 12.0, low: 9.0, close: c, volume: 1234.4, quote_volume: None, taker_buy: None };
+        let rows = Bytes::from(serde_json::to_vec(&serde_json::json!([[0.0, 1, 2, 0.5, 1.5, 10], [86_400_000.0, 1.5, 2, 1, 1.8, 20]])).unwrap());
+        let read = |b: Bytes| serde_json::from_slice::<Value>(&b).unwrap();
+        // Today's bhavcopy is not in yet: the live day after yesterday's.
+        assert_eq!(read(splice_day(&rows, &day(2 * 86_400_000, 11.111))), serde_json::json!([[86_400_000.0, 1.5, 2, 1, 1.8, 20], [172_800_000.0, 10.0, 12.0, 9.0, 11.11, 1234.0]]));
+        // It is: the live one over it.
+        assert_eq!(read(splice_day(&rows, &day(86_400_000, 11.0))), serde_json::json!([[0.0, 1, 2, 0.5, 1.5, 10], [86_400_000.0, 10.0, 12.0, 9.0, 11.0, 1234.0]]));
+        // A live day older than the bhavcopy's last: left as it was.
+        assert_eq!(read(splice_day(&rows, &day(0, 11.0))), read(rows.clone()));
     }
 
     #[test]

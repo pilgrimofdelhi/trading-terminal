@@ -1,25 +1,1010 @@
 //! LiveHub: the broker's feed made into today's bars and last prices, and the
 //! planner choosing which markets stream (docs/phase-a/design.md, (c)).
-//
-// WP9: fill in. Until then there is no hub and nothing streams.
-#![allow(dead_code)]
+//!
+//! ```text
+//! MarketData::events() ─► ingest task ─► per market TickAggregator (1m bars, day OHLC, cum volume)
+//!                                          ├─► broadcast<LiveEvent>   (subscribe(): RVol, later triggers/paper)
+//!                                          ├─► LiveBars for intraday.rs (today's 1m bars under the stored ones)
+//!                                          ├─► PriceSource (last price)
+//!                                          ├─► flush task: today's 1m and 5m bars to the intraday store every 5 min and at the close
+//!                                          └─► live_ws.rs reads `kline`/`snapshot` per topic, at most twice a second
+//! planner task (every 5 min, and when demand changes) ─► MarketData::set_wanted
+//! ```
+//!
+//! **Last trade time.** The Dhan adapter already turns the feed's LTT into
+//! true UTC (dhan/feed.rs `LttBase`: learnt from the first in-session tick,
+//! IST assumed until then). Exactly one place may correct it, so the
+//! aggregators here are built with `ltt_is_ist_shifted: false`.
+//!
+//! **Restarts.** A market's aggregator is seeded with today's 1m bars kept in
+//! the intraday store (the last flush) before its first tick, so a restart
+//! mid-session neither loses the morning nor counts its volume twice.
+//!
+//! **Hours.** The feed runs from NSE's pre-open (09:00 IST) to five minutes
+//! past the close on a trading day (`NseClock`; a special session by its own
+//! hours). Outside, nothing is wanted, the adapter lets the connection go, and
+//! the last state is kept for the evening's charts.
+//!
+//! **Ids.** Every change to a market's bars gets a new id that only rises, also
+//! across restarts: the server's clock in seconds × 2^20, or the last id + 1
+//! when that is not more. It is what the browser's `lastTradeId` compares.
+//!
+//! For RVol (WP12): [`LiveHub::subscribe`] gives every tick (with the day's
+//! cumulative volume) and closed 1m bar; [`LiveHub::snapshot`] a market's
+//! last price, cumulative volume, day bar and previous close at any time.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use tokio::sync::{broadcast, mpsc, Notify};
+use tradoor_brokers::bars::Ingest;
+use tradoor_brokers::{BarsConfig, BoxFuture, FeedEvent, FeedStatus, InstrumentId, IstDate, MarketData, NseClock, PriceSource, Segment, Tick, TickAggregator};
+use tradoor_core::time::MINUTE;
+use tradoor_core::{Candle, ChartTimeframe, Interval};
 
 use crate::brokers::Brokers;
 use crate::indices::Indices;
-use crate::intraday::Intraday;
+use crate::intraday::{Intraday, LiveBars};
 use crate::notify::Notifier;
 
 /// Markets streamed at once by default (`TRADOOR_LIVE_MAX`).
 pub const DEFAULT_MAX: usize = 1000;
+/// A forming 1m bar is closed this long after its minute when no tick closed it.
+pub const CLOSE_GRACE_MS: i64 = 2_000;
+pub const FLUSH_EVERY: Duration = Duration::from_secs(5 * 60);
+pub const PLAN_EVERY: Duration = Duration::from_secs(5 * 60);
+/// A browser's market is kept streaming this long after its last viewer left.
+pub const DEMAND_KEEP_MS: i64 = 10 * 60_000;
+/// Events kept for a slow subscriber before it is told it lagged.
+pub const EVENTS: usize = 16_384;
+/// The instrument list is fetched again each day at this IST minute (08:35).
+const REFRESH_MIN: u32 = 8 * 60 + 35;
+/// The indices streamed first, in this order; the rest of the broker's after.
+const MAJOR_INDICES: &[&str] = &["index:NIFTY_50_NSEI", "index:NIFTY_BANK_NSEI", "index:NIFTY_FIN_SERVICE_NSEI", "index:NIFTY_MIDCAP_100_NSEI", "index:NIFTY_SMALLCAP_100_NSEI", "index:INDIA_VIX_NSEI"];
 
-pub struct LiveHub {}
+/// What the hub tells in-process subscribers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LiveEvent {
+    /// A tick that changed a market's bars.
+    Tick(LiveTick),
+    /// A 1m bar closed (by the next minute's tick or by the clock).
+    Bar { market: Arc<str>, bar: Candle },
+    Status(FeedStatus),
+}
+
+/// One tick, as the hub took it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveTick {
+    /// `index:RELIANCE_NS`.
+    pub market: Arc<str>,
+    pub price: f64,
+    pub qty: u32,
+    /// Trade time, true epoch ms.
+    pub time_ms: i64,
+    /// The day's volume so far, as the feed counts it (pre-open included).
+    pub cum_volume: u64,
+    /// The market's change id (see the module docs).
+    pub id: i64,
+}
+
+/// A market as the hub holds it now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    pub market: String,
+    /// The IST date the figures are of.
+    pub date: Option<IstDate>,
+    /// Last traded price and its time (epoch ms), in session.
+    pub last: Option<(f64, i64)>,
+    pub cum_volume: u64,
+    /// Today's daily bar: open time UTC midnight of the IST date.
+    pub day: Option<Candle>,
+    pub prev_close: Option<f64>,
+    pub atp: Option<f64>,
+    pub id: i64,
+}
+
+struct Market {
+    agg: TickAggregator,
+    /// The change id, and the aggregator seq it is for.
+    id: i64,
+    id_seq: u64,
+    /// The aggregator seq last written to the store.
+    flushed_seq: u64,
+}
+
+impl Market {
+    fn new(agg: TickAggregator) -> Self {
+        Self { agg, id: 0, id_seq: u64::MAX, flushed_seq: 0 }
+    }
+
+    /// The change id, moved on if the bars changed since it was given.
+    fn touch(&mut self, now_ms: i64) -> i64 {
+        if self.agg.seq() != self.id_seq {
+            self.id_seq = self.agg.seq();
+            self.id = (self.id + 1).max(now_ms.div_euclid(1000) << 20);
+        }
+        self.id
+    }
+}
+
+/// Browsers' markets: how many look at each, and when it was last asked for or left.
+#[derive(Default)]
+struct Demand {
+    held: HashMap<String, (usize, i64)>,
+}
+
+impl Demand {
+    /// True when the market was not wanted before.
+    fn add(&mut self, market: &str, now: i64) -> bool {
+        let e = self.held.entry(market.to_string()).or_insert((0, i64::MIN / 2));
+        let new = e.0 == 0 && now - e.1 > DEMAND_KEEP_MS;
+        e.0 += 1;
+        e.1 = now;
+        new
+    }
+
+    fn remove(&mut self, market: &str, now: i64) {
+        if let Some(e) = self.held.get_mut(market) {
+            e.0 = e.0.saturating_sub(1);
+            e.1 = now;
+        }
+    }
+
+    /// Held markets first, then those left most recently, within the last ten minutes.
+    fn list(&mut self, now: i64) -> Vec<String> {
+        self.held.retain(|_, (n, at)| *n > 0 || now - *at <= DEMAND_KEEP_MS);
+        let mut v: Vec<(&String, &(usize, i64))> = self.held.iter().collect();
+        v.sort_by(|a, b| (b.1 .0 > 0).cmp(&(a.1 .0 > 0)).then(b.1 .1.cmp(&a.1 .1)).then(a.0.cmp(b.0)));
+        v.into_iter().map(|(m, _)| m.clone()).collect()
+    }
+}
+
+/// Where the planner's lists come from, besides the hub's own (indices,
+/// positions, browser demand).
+pub trait PlanSources: Send + Sync {
+    /// The day's shortlist (Top Picks), markets.
+    fn shortlist(&self) -> BoxFuture<'_, Vec<String>>;
+    /// Markets on accounts' watchlists, the most watched first.
+    fn watchlists(&self) -> BoxFuture<'_, Vec<String>>;
+    /// NSE's stocks by turnover, markets, the most traded first.
+    fn turnover(&self) -> BoxFuture<'_, Vec<String>>;
+}
+
+/// The planner's lists, in priority order.
+#[derive(Default)]
+pub struct PlanInput<'a> {
+    pub indices: &'a [String],
+    pub positions: &'a [String],
+    pub shortlist: &'a [String],
+    pub watchlists: &'a [String],
+    pub demand: &'a [String],
+    pub turnover: &'a [String],
+}
+
+/// The markets to stream, at most `cap`, in priority order: indices,
+/// positions, shortlist, watchlists, browser demand, turnover. Each once; a
+/// market the broker does not know (or not NSE's, but for indices) is skipped.
+pub fn plan(input: &PlanInput<'_>, cap: usize, resolve: impl Fn(&str) -> Option<InstrumentId>) -> Vec<(String, InstrumentId)> {
+    let mut out: Vec<(String, InstrumentId)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let tiers: [(&[String], bool); 6] = [(input.indices, true), (input.positions, false), (input.shortlist, false), (input.watchlists, false), (input.demand, false), (input.turnover, false)];
+    for (list, any) in tiers {
+        for m in list {
+            if out.len() >= cap {
+                return out;
+            }
+            if !any && !m.strip_prefix("index:").is_some_and(crate::intraday::serves) {
+                continue;
+            }
+            if !seen.insert(m.as_str()) {
+                continue;
+            }
+            if let Some(id) = resolve(m) {
+                out.push((m.clone(), id));
+            }
+        }
+    }
+    out
+}
+
+/// Whether the feed should run at `now`: from the pre-open to five minutes
+/// past the close of a trading day.
+pub fn feed_hours(clock: &NseClock, now: i64) -> bool {
+    let date = IstDate::of_ms(now);
+    let Some(h) = clock.hours(date) else { return false };
+    let from = date.at_minute(h.pre_open.unwrap_or(h.open).0);
+    let to = date.at_minute(h.close.0) + 5 * MINUTE;
+    (from..to).contains(&now)
+}
+
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+pub struct LiveHub {
+    md: Arc<dyn MarketData>,
+    brokers: Arc<Brokers>,
+    intraday: Arc<Intraday>,
+    sources: Arc<dyn PlanSources>,
+    cfg: BarsConfig,
+    markets: Mutex<HashMap<Arc<str>, Market>>,
+    tx: broadcast::Sender<LiveEvent>,
+    demand: Mutex<Demand>,
+    positions: RwLock<Vec<String>>,
+    indices: RwLock<Vec<String>>,
+    /// What the last plan wanted, markets in order; `None` while idle.
+    planned: RwLock<Option<Vec<String>>>,
+    replan: Notify,
+    max: usize,
+    now: Clock,
+}
 
 impl LiveHub {
     /// The hub, when a broker with a live feed is set up; `max` caps the
-    /// markets streamed (`min(max, caps.max_live)`).
-    pub fn start(_brokers: &Arc<Brokers>, _intraday: &Arc<Intraday>, _indices: &Arc<Indices>, _work: deadpool_postgres::Pool, _notify: Option<Arc<Notifier>>, _max: usize) -> Option<Arc<Self>> {
-        None
+    /// markets streamed (`min(max, caps.max_live)`). Starts its tasks and
+    /// gives the intraday store today's bars.
+    pub fn start(brokers: &Arc<Brokers>, intraday: &Arc<Intraday>, indices: &Arc<Indices>, work: deadpool_postgres::Pool, notify: Option<Arc<Notifier>>, max: usize) -> Option<Arc<Self>> {
+        let md = brokers.market_data()?;
+        if !md.caps().live_ticks {
+            return None;
+        }
+        let events = md.events()?;
+        let sources = Arc::new(ServerSources { indices: indices.clone(), pool: work, turnover: Mutex::new(None) });
+        let hub = Self::new(md, brokers.clone(), intraday.clone(), sources, max, Arc::new(tradoor_brokers::now_ms));
+        hub.spawn(events, notify);
+        Some(hub)
+    }
+
+    /// The hub, its tasks not started (tests drive it by hand).
+    pub fn new(md: Arc<dyn MarketData>, brokers: Arc<Brokers>, intraday: Arc<Intraday>, sources: Arc<dyn PlanSources>, max: usize, now: Clock) -> Arc<Self> {
+        let (tx, _) = broadcast::channel(EVENTS);
+        let hub = Arc::new(Self {
+            md,
+            brokers,
+            intraday: intraday.clone(),
+            sources,
+            cfg: BarsConfig { ltt_is_ist_shifted: false, ..BarsConfig::default() },
+            markets: Mutex::default(),
+            tx,
+            demand: Mutex::default(),
+            positions: RwLock::default(),
+            indices: RwLock::default(),
+            planned: RwLock::new(None),
+            replan: Notify::new(),
+            max,
+            now,
+        });
+        let cap = hub.cap();
+        hub.brokers.set_feed(|f| f.max = cap);
+        intraday.set_live(hub.clone());
+        hub
+    }
+
+    fn spawn(self: &Arc<Self>, mut events: mpsc::Receiver<FeedEvent>, notify: Option<Arc<Notifier>>) {
+        let hub = self.clone();
+        let told = notify.clone();
+        tokio::spawn(async move {
+            let mut close = tokio::time::interval(Duration::from_secs(1));
+            close.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    ev = events.recv() => match ev {
+                        Some(ev) => {
+                            if let Some(msg) = hub.on_event(ev) {
+                                tell(&hub.brokers, told.as_deref(), msg).await;
+                            }
+                        }
+                        None => {
+                            tracing::warn!("the broker's feed ended");
+                            return;
+                        }
+                    },
+                    _ = close.tick() => hub.close_due((hub.now)()),
+                }
+            }
+        });
+        let hub = self.clone();
+        tokio::spawn(async move {
+            loop {
+                hub.refresh_instruments().await;
+                let now = (hub.now)();
+                let mut next = IstDate::of_ms(now).at_minute(REFRESH_MIN);
+                if next <= now {
+                    next = IstDate::of_ms(now).add_days(1).at_minute(REFRESH_MIN);
+                }
+                tokio::time::sleep(Duration::from_millis((next - now).max(60_000) as u64)).await;
+            }
+        });
+        let hub = self.clone();
+        tokio::spawn(async move {
+            loop {
+                hub.plan_once().await;
+                tokio::select! {
+                    _ = tokio::time::sleep(PLAN_EVERY) => {}
+                    _ = hub.replan.notified() => tokio::time::sleep(Duration::from_secs(1)).await,
+                }
+            }
+        });
+        let hub = self.clone();
+        tokio::spawn(async move {
+            let mut closed_day: Option<IstDate> = None;
+            let mut every = tokio::time::interval(FLUSH_EVERY);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut check = tokio::time::interval(Duration::from_secs(30));
+            loop {
+                tokio::select! {
+                    _ = every.tick() => hub.flush().await,
+                    _ = check.tick() => {
+                        let now = (hub.now)();
+                        let today = IstDate::of_ms(now);
+                        // At the close: the last bars closed and kept, once a day.
+                        if closed_day != Some(today) && hub.brokers.clock.session_close_ms(today).is_some_and(|c| now >= c + MINUTE) {
+                            closed_day = Some(today);
+                            hub.close_due(now + MINUTE + CLOSE_GRACE_MS);
+                            hub.flush().await;
+                        }
+                    }
+                }
+            }
+        });
+        let hub = self.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                every.tick().await;
+                if let Some(msg) = hub.brokers.expiry_warning((hub.now)()) {
+                    tell(&hub.brokers, notify.as_deref(), msg).await;
+                }
+            }
+        });
+    }
+
+    /// `min(TRADOOR_LIVE_MAX, caps.max_live)`.
+    pub fn cap(&self) -> usize {
+        self.max.min(self.md.caps().max_live)
+    }
+
+    /// What the hub sees of the broker's feed now.
+    pub fn feed(&self) -> crate::brokers::FeedView {
+        self.brokers.feed()
+    }
+
+    /// Every tick and closed bar from now on, and the feed's state changes.
+    #[allow(dead_code)] // read by RVol (WP12)
+    pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
+        self.tx.subscribe()
+    }
+
+    /// A market (`index:RELIANCE_NS`) as the hub holds it now; `None` when
+    /// nothing was streamed for it since the start.
+    pub fn snapshot(&self, market: &str) -> Option<Snapshot> {
+        let markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
+        let m = markets.get(market)?;
+        Some(Snapshot {
+            market: market.to_string(),
+            date: m.agg.day(),
+            last: m.agg.last(),
+            cum_volume: m.agg.cum_volume(),
+            day: m.agg.daily(),
+            prev_close: m.agg.prev_close(),
+            atp: m.agg.atp(),
+            id: m.id,
+        })
+    }
+
+    /// A market's change id; moves whenever its bars do.
+    pub fn version(&self, market: &str) -> Option<i64> {
+        self.markets.lock().unwrap_or_else(|e| e.into_inner()).get(market).map(|m| m.id)
+    }
+
+    /// A market's bars at `tf` held now (today's, the forming one last), and the change id.
+    pub fn bars(&self, market: &str, tf: ChartTimeframe) -> Option<(Vec<Candle>, i64)> {
+        let markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
+        let m = markets.get(market)?;
+        Some((m.agg.fold(tf), m.id))
+    }
+
+    /// Whether the broker knows a market (it can be streamed).
+    pub fn knows(&self, market: &str) -> bool {
+        self.md.resolve(market).is_some()
+    }
+
+    /// The markets the last plan streams; empty while idle.
+    pub fn planned(&self) -> Vec<String> {
+        self.planned.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+    }
+
+    /// A browser looks at `market`: streamed while it does and ten minutes after.
+    pub fn demand_add(&self, market: &str) {
+        let new = self.demand.lock().unwrap_or_else(|e| e.into_inner()).add(market, (self.now)());
+        if new && !self.planned().iter().any(|m| m == market) {
+            self.replan.notify_one();
+        }
+    }
+
+    pub fn demand_remove(&self, market: &str) {
+        self.demand.lock().unwrap_or_else(|e| e.into_inner()).remove(market, (self.now)());
+    }
+
+    /// Phase B: the account's positions and holdings, streamed before the shortlist.
+    #[allow(dead_code)]
+    pub fn set_positions(&self, markets: Vec<String>) {
+        *self.positions.write().unwrap_or_else(|e| e.into_inner()) = markets;
+        self.replan.notify_one();
+    }
+
+    /// One feed event taken; a message for the account when there is one to send.
+    pub fn on_event(&self, ev: FeedEvent) -> Option<String> {
+        match ev {
+            FeedEvent::Tick(t) => {
+                self.on_tick(&t);
+                None
+            }
+            FeedEvent::Status(s) => {
+                let subscribed = match &s {
+                    FeedStatus::Live { subscribed } => Some(*subscribed),
+                    _ => None,
+                };
+                self.brokers.set_feed(|f| {
+                    f.status = Some(s.clone());
+                    if let Some(n) = subscribed {
+                        f.subscribed = n;
+                    }
+                });
+                let _ = self.tx.send(LiveEvent::Status(s.clone()));
+                match s {
+                    FeedStatus::AuthExpired => {
+                        tracing::warn!("the broker refused its token: no live prices until a new one is set");
+                        self.brokers.auth_warning()
+                    }
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    fn aggregator(&self, market: Arc<str>, date: Option<IstDate>) -> TickAggregator {
+        let mut agg = TickAggregator::new(market, self.cfg);
+        let clock = &self.brokers.clock;
+        if let Some(d) = date.filter(|d| clock.is_special(*d))
+            && let (Some(open), Some(close)) = (clock.session_open_ms(d), clock.session_close_ms(d))
+        {
+            agg.set_session(d, open, close);
+        }
+        agg
+    }
+
+    fn on_tick(&self, t: &Tick) {
+        let now = (self.now)();
+        let event = {
+            let mut markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
+            if !markets.contains_key(&t.market) {
+                let agg = self.aggregator(t.market.clone(), Some(IstDate::of_ms(t.ltt_ms)));
+                markets.insert(t.market.clone(), Market::new(agg));
+            }
+            let m = markets.get_mut(&t.market).expect("just put there");
+            match m.agg.ingest(t) {
+                Ingest::Updated { closed } => {
+                    let id = m.touch(now);
+                    let time_ms = m.agg.last().map_or(t.ltt_ms, |(_, at)| at);
+                    Some((LiveTick { market: t.market.clone(), price: t.ltp, qty: t.ltq, time_ms, cum_volume: m.agg.cum_volume(), id }, closed))
+                }
+                Ingest::Ignored(_) => None,
+            }
+        };
+        if let Some((tick, closed)) = event {
+            let market = tick.market.clone();
+            let _ = self.tx.send(LiveEvent::Tick(tick));
+            if let Some(bar) = closed {
+                let _ = self.tx.send(LiveEvent::Bar { market, bar });
+            }
+        }
+    }
+
+    /// Closes the forming bars whose minute is past, for markets that stopped trading.
+    pub fn close_due(&self, now: i64) {
+        let wall = (self.now)();
+        let closed: Vec<(Arc<str>, Candle)> = {
+            let mut markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
+            markets
+                .iter_mut()
+                .filter_map(|(k, m)| {
+                    let bar = m.agg.close_due(now, CLOSE_GRACE_MS)?;
+                    m.touch(wall);
+                    Some((k.clone(), bar))
+                })
+                .collect()
+        };
+        for (market, bar) in closed {
+            let _ = self.tx.send(LiveEvent::Bar { market, bar });
+        }
+    }
+
+    async fn refresh_instruments(&self) {
+        match self.md.instruments().await {
+            Ok(list) => {
+                self.set_indices(list.iter().filter(|i| i.segment == Segment::Index).map(|i| i.market.clone()).collect());
+                self.replan.notify_one();
+            }
+            Err(e) => tracing::warn!(error = %e, "the broker's instrument list could not be read"),
+        }
+    }
+
+    /// The broker's indices: the majors first, then the rest by name.
+    pub fn set_indices(&self, mut list: Vec<String>) {
+        let rank = |m: &str| MAJOR_INDICES.iter().position(|x| *x == m).unwrap_or(MAJOR_INDICES.len());
+        list.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.cmp(b)));
+        list.dedup();
+        *self.indices.write().unwrap_or_else(|e| e.into_inner()) = list;
+    }
+
+    /// Plans now: the markets to stream, or none outside market hours.
+    pub async fn plan_once(&self) {
+        let now = (self.now)();
+        if !feed_hours(&self.brokers.clock, now) {
+            let was = self.planned.write().unwrap_or_else(|e| e.into_inner()).take();
+            if was.is_some() {
+                tracing::info!("NSE is closed: the live feed rests until the next pre-open");
+                self.md.set_wanted(&[]);
+            }
+            self.brokers.set_feed(|f| {
+                f.idle = true;
+                f.wanted = 0;
+            });
+            return;
+        }
+        let (shortlist, watchlists, turnover) = tokio::join!(self.sources.shortlist(), self.sources.watchlists(), self.sources.turnover());
+        if let Some(b) = crate::intraday_backfill::handle() {
+            b.set_focus(&shortlist);
+        }
+        let indices = self.indices.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let positions = self.positions.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let demand = self.demand.lock().unwrap_or_else(|e| e.into_inner()).list(now);
+        let input = PlanInput { indices: &indices, positions: &positions, shortlist: &shortlist, watchlists: &watchlists, demand: &demand, turnover: &turnover };
+        let chosen = plan(&input, self.cap(), |m| self.md.resolve(m).map(|i| i.id));
+        let markets: Vec<String> = chosen.iter().map(|(m, _)| m.clone()).collect();
+        self.ensure(&markets, IstDate::of_ms(now)).await;
+        let changed = self.planned.read().unwrap_or_else(|e| e.into_inner()).as_ref() != Some(&markets);
+        if changed {
+            let ids: Vec<InstrumentId> = chosen.into_iter().map(|(_, id)| id).collect();
+            tracing::info!(markets = ids.len(), "live feed planned");
+            self.md.set_wanted(&ids);
+            *self.planned.write().unwrap_or_else(|e| e.into_inner()) = Some(markets.clone());
+        }
+        let n = markets.len();
+        self.brokers.set_feed(|f| {
+            f.idle = false;
+            f.wanted = n;
+        });
+    }
+
+    /// An aggregator for each market that has none, seeded with today's 1m
+    /// bars kept in the store (a restart mid-session).
+    async fn ensure(&self, markets: &[String], today: IstDate) {
+        let missing: Vec<String> = {
+            let held = self.markets.lock().unwrap_or_else(|e| e.into_inner());
+            markets.iter().filter(|m| !held.contains_key(m.as_str())).cloned().collect()
+        };
+        if missing.is_empty() {
+            return;
+        }
+        let Some((open, close)) = self.brokers.clock.session_open_ms(today).zip(self.brokers.clock.session_close_ms(today)) else { return };
+        let intraday = self.intraday.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            missing
+                .into_iter()
+                .map(|m| {
+                    let bars = m.strip_prefix("index:").map(|s| intraday.read(s, Interval::M1, open, close + 1).unwrap_or_default()).unwrap_or_default();
+                    (m, bars)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        let mut held = self.markets.lock().unwrap_or_else(|e| e.into_inner());
+        let now = (self.now)();
+        for (m, bars) in read {
+            let key: Arc<str> = Arc::from(m.as_str());
+            if held.contains_key(&key) {
+                continue;
+            }
+            let mut agg = self.aggregator(key.clone(), Some(today));
+            if !bars.is_empty() {
+                agg.seed(today, &bars, None);
+            }
+            let mut market = Market::new(agg);
+            market.flushed_seq = market.agg.seq();
+            market.touch(now);
+            held.insert(key, market);
+        }
+    }
+
+    /// Today's 1m and 5m bars of every market that changed since its last
+    /// flush, written to the intraday store.
+    pub async fn flush(&self) {
+        let today = IstDate::of_ms((self.now)());
+        let work: Vec<(String, u64, Vec<Candle>, Vec<Candle>)> = {
+            let markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
+            markets
+                .iter()
+                .filter(|(_, m)| m.agg.day() == Some(today) && m.agg.seq() != m.flushed_seq)
+                .filter_map(|(k, m)| Some((k.strip_prefix("index:")?.to_string(), m.agg.seq(), m.agg.bars(), m.agg.fold(ChartTimeframe::M5))))
+                .collect()
+        };
+        if work.is_empty() {
+            return;
+        }
+        let intraday = self.intraday.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            let mut done = Vec::new();
+            for (symbol, seq, ones, fives) in work {
+                let wrote = intraday.write(&symbol, Interval::M1, &ones).and_then(|_| intraday.write(&symbol, Interval::M5, &fives));
+                match wrote {
+                    Ok(_) => done.push((format!("index:{symbol}"), seq)),
+                    Err(e) => tracing::warn!(error = format!("{e:#}"), symbol, "today's live bars not kept"),
+                }
+            }
+            done
+        })
+        .await
+        .unwrap_or_default();
+        let n = done.len();
+        let mut markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
+        for (m, seq) in done {
+            if let Some(m) = markets.get_mut(m.as_str()) {
+                m.flushed_seq = seq;
+            }
+        }
+        tracing::debug!(markets = n, "live bars flushed");
+    }
+}
+
+/// Sends `msg` to the account that set the token, or logs it when none can be told.
+async fn tell(brokers: &Brokers, notify: Option<&Notifier>, msg: String) {
+    match (notify, brokers.notify_owner()) {
+        (Some(n), Some(owner)) => n.send_to_owner(&owner, |_| msg.clone()).await,
+        _ => tracing::warn!(%msg, "broker warning: no account to tell"),
+    }
+}
+
+impl PriceSource for LiveHub {
+    fn last(&self, market: &str) -> Option<(f64, i64)> {
+        self.markets.lock().unwrap_or_else(|e| e.into_inner()).get(market)?.agg.last()
+    }
+}
+
+impl LiveBars for LiveHub {
+    fn today(&self, symbol: &str) -> Vec<Candle> {
+        let today = IstDate::of_ms((self.now)());
+        let markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
+        markets.get(format!("index:{symbol}").as_str()).filter(|m| m.agg.day() == Some(today)).map(|m| m.agg.bars()).unwrap_or_default()
+    }
+}
+
+/// The server's lists: Top Picks from the screens, accounts' watchlists from
+/// their workspaces, and NSE's turnover from the bhavcopy.
+struct ServerSources {
+    indices: Arc<Indices>,
+    pool: deadpool_postgres::Pool,
+    /// The turnover list, worked out once a day.
+    turnover: Mutex<Option<(IstDate, Vec<String>)>>,
+}
+
+/// An NSE ticker's market, as the bhavcopy names it (`M&M` → `index:M_M_NS`).
+pub fn nse_market(ticker: &str) -> String {
+    let s: String = ticker.trim().to_ascii_uppercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    format!("index:{s}_NS")
+}
+
+/// The Top Picks' markets in a screens answer (`/api/screens`).
+pub fn top_picks(screens: &[u8]) -> Vec<String> {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(screens) else { return Vec::new() };
+    let Some(list) = v.get("screens").and_then(|s| s.as_array()) else { return Vec::new() };
+    list.iter()
+        .filter(|s| s.get("id").and_then(|i| i.as_str()) == Some("top-picks"))
+        .flat_map(|s| s.get("hits").and_then(|h| h.as_array()).cloned().unwrap_or_default())
+        .filter_map(|h| h.get("market").and_then(|m| m.as_str()).map(str::to_string))
+        .collect()
+}
+
+/// Watchlists' markets, the most watched first, from the panels' `markets` lists.
+pub fn watched(lists: &[serde_json::Value]) -> Vec<String> {
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for list in lists {
+        for m in list.as_array().into_iter().flatten().filter_map(|m| m.as_str()) {
+            if m.strip_prefix("index:").is_some_and(crate::intraday::serves) {
+                *count.entry(m).or_default() += 1;
+            }
+        }
+    }
+    let mut v: Vec<(&str, usize)> = count.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    v.into_iter().map(|(m, _)| m.to_string()).collect()
+}
+
+impl PlanSources for ServerSources {
+    fn shortlist(&self) -> BoxFuture<'_, Vec<String>> {
+        Box::pin(async move { self.indices.nse_stocks().and_then(|b| b.screens()).map(|s| top_picks(&s)).unwrap_or_default() })
+    }
+
+    fn watchlists(&self) -> BoxFuture<'_, Vec<String>> {
+        Box::pin(async move {
+            // Signed-in accounts' watchlists, of workspaces used in the last month.
+            const SQL: &str = "SELECT p.value->'markets' FROM workspace w \
+                CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(w.doc->'panels') = 'object' THEN w.doc->'panels' ELSE '{}'::jsonb END) p \
+                WHERE p.value->>'type' = 'watchlist' AND w.owner IN (SELECT owner FROM account) AND w.updated_at > now() - interval '30 days'";
+            let rows = async {
+                let client = self.pool.get().await?;
+                let rows = client.query(SQL, &[]).await?;
+                anyhow::Ok(rows.iter().filter_map(|r| r.try_get::<_, serde_json::Value>(0).ok()).collect::<Vec<_>>())
+            };
+            match rows.await {
+                Ok(lists) => watched(&lists),
+                Err(e) => {
+                    tracing::warn!(error = %e, "reading watchlists for the live feed");
+                    Vec::new()
+                }
+            }
+        })
+    }
+
+    fn turnover(&self) -> BoxFuture<'_, Vec<String>> {
+        Box::pin(async move {
+            let today = IstDate::of_ms(tradoor_brokers::now_ms());
+            if let Some((day, list)) = self.turnover.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                && *day == today
+            {
+                return list.clone();
+            }
+            let Some(nse) = self.indices.nse_stocks() else { return Vec::new() };
+            let list: Vec<String> = tokio::task::spawn_blocking(move || nse.tickers_by_turnover(20).iter().map(|t| nse_market(t)).collect()).await.unwrap_or_default();
+            *self.turnover.lock().unwrap_or_else(|e| e.into_inner()) = Some((today, list.clone()));
+            list
+        })
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+
+    use tradoor_brokers::fake::FakeBroker;
+    use tradoor_brokers::{Instrument, Segment};
+
+    use super::*;
+
+    static DIRS: AtomicU64 = AtomicU64::new(0);
+
+    /// 2026-12-14, a Monday.
+    pub const MON: IstDate = IstDate(20_801);
+
+    pub fn at(h: u32, m: u32, s: i64) -> i64 {
+        MON.at_minute(h * 60 + m) + s * 1000
+    }
+
+    pub fn temp_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("tradoor-server-live-{}-{}", std::process::id(), DIRS.fetch_add(1, Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    pub fn instrument(market: &str, id: &str, segment: Segment) -> Instrument {
+        Instrument { id: InstrumentId::new(id), market: market.into(), segment, ticker: market.trim_start_matches("index:").into(), isin: None, tick: 0.05, lot: 1 }
+    }
+
+    pub fn tick(market: &str, ms: i64, ltp: f64, cum: u64) -> Tick {
+        Tick { market: Arc::from(market), ltp, ltq: 5, ltt_ms: ms, cum_volume: cum, day_ohl: None, prev_close: Some(99.0), atp: None, seq: 0 }
+    }
+
+    #[derive(Default)]
+    pub struct Lists {
+        pub shortlist: Vec<String>,
+        pub watchlists: Vec<String>,
+        pub turnover: Vec<String>,
+    }
+
+    impl PlanSources for Lists {
+        fn shortlist(&self) -> BoxFuture<'_, Vec<String>> {
+            Box::pin(async move { self.shortlist.clone() })
+        }
+        fn watchlists(&self) -> BoxFuture<'_, Vec<String>> {
+            Box::pin(async move { self.watchlists.clone() })
+        }
+        fn turnover(&self) -> BoxFuture<'_, Vec<String>> {
+            Box::pin(async move { self.turnover.clone() })
+        }
+    }
+
+    pub struct Rig {
+        pub hub: Arc<LiveHub>,
+        pub fake: Arc<FakeBroker>,
+        pub brokers: Arc<Brokers>,
+        pub intraday: Arc<Intraday>,
+        pub clock: Arc<AtomicI64>,
+        pub dir: std::path::PathBuf,
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    pub fn rig(instruments: Vec<Instrument>, lists: Lists, max: usize, now: i64) -> Rig {
+        let dir = temp_dir();
+        let fake = Arc::new(FakeBroker::new().with_instruments(instruments));
+        let brokers = Brokers::with_adapter(fake.clone());
+        let intraday = Intraday::with_adjust(&dir, crate::intraday::Adjust::Off);
+        let clock = Arc::new(AtomicI64::new(now));
+        let c = clock.clone();
+        let hub = LiveHub::new(fake.clone(), brokers.clone(), intraday.clone(), Arc::new(lists), max, Arc::new(move || c.load(Ordering::SeqCst)));
+        Rig { hub, fake, brokers, intraday, clock, dir }
+    }
+
+    fn reliance() -> Instrument {
+        instrument("index:RELIANCE_NS", "NSE_EQ:2885", Segment::NseEq)
+    }
+
+    #[test]
+    fn the_plan_fills_by_priority_up_to_the_cap() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let indices = s(&["index:NIFTY_50_NSEI", "index:SENSEX"]);
+        let positions = s(&["index:HDFCBANK_NS"]);
+        let shortlist = s(&["index:TCS_NS", "index:HDFCBANK_NS"]);
+        let watch = s(&["index:INFY_NS", "binance-perp:BTCUSDT", "index:TATA_BO"]);
+        let demand = s(&["index:ITC_NS"]);
+        let turnover = s(&["index:RELIANCE_NS", "index:UNKNOWN_NS", "index:SBIN_NS"]);
+        let input = PlanInput { indices: &indices, positions: &positions, shortlist: &shortlist, watchlists: &watch, demand: &demand, turnover: &turnover };
+        let resolve = |m: &str| (m != "index:UNKNOWN_NS").then(|| InstrumentId::new(format!("ID:{m}")));
+        let all: Vec<String> = plan(&input, 100, resolve).into_iter().map(|(m, _)| m).collect();
+        assert_eq!(
+            all,
+            ["index:NIFTY_50_NSEI", "index:SENSEX", "index:HDFCBANK_NS", "index:TCS_NS", "index:INFY_NS", "index:ITC_NS", "index:RELIANCE_NS", "index:SBIN_NS"],
+            "by tier, each once, BSE stocks, crypto and unknown markets left out"
+        );
+        let capped: Vec<String> = plan(&input, 4, resolve).into_iter().map(|(m, _)| m).collect();
+        assert_eq!(capped, ["index:NIFTY_50_NSEI", "index:SENSEX", "index:HDFCBANK_NS", "index:TCS_NS"]);
+        assert_eq!(plan(&input, 0, resolve), vec![]);
+    }
+
+    #[test]
+    fn browser_demand_is_counted_and_kept_ten_minutes() {
+        let mut d = Demand::default();
+        assert!(d.add("index:A_NS", 1_000));
+        assert!(!d.add("index:A_NS", 1_000));
+        assert!(d.add("index:B_NS", 2_000));
+        d.remove("index:A_NS", 3_000);
+        assert_eq!(d.list(3_000), ["index:A_NS", "index:B_NS"], "still held by one");
+        d.remove("index:A_NS", 4_000);
+        assert_eq!(d.list(4_000), ["index:B_NS", "index:A_NS"], "held ones first, then the last left");
+        d.remove("index:B_NS", 5_000);
+        assert_eq!(d.list(4_000 + DEMAND_KEEP_MS), ["index:B_NS", "index:A_NS"]);
+        assert_eq!(d.list(4_001 + DEMAND_KEEP_MS), ["index:B_NS"], "ten minutes after the last viewer left, gone");
+        assert!(d.add("index:A_NS", 5_000 + 2 * DEMAND_KEEP_MS), "wanted again");
+    }
+
+    #[test]
+    fn the_feed_runs_from_the_pre_open_to_just_after_the_close() {
+        let clock = NseClock::new();
+        assert!(!feed_hours(&clock, at(8, 59, 59)));
+        assert!(feed_hours(&clock, at(9, 0, 0)));
+        assert!(feed_hours(&clock, at(15, 34, 59)));
+        assert!(!feed_hours(&clock, at(15, 35, 0)));
+        // Christmas, and a Saturday.
+        assert!(!feed_hours(&clock, MON.add_days(11).at_minute(11 * 60)));
+        assert!(!feed_hours(&clock, MON.add_days(5).at_minute(11 * 60)));
+    }
+
+    #[test]
+    fn lists_are_read_from_the_screens_and_watchlists() {
+        let screens = serde_json::json!({ "screens": [
+            { "id": "rsi", "hits": [{ "market": "index:X_NS" }] },
+            { "id": "top-picks", "hits": [{ "market": "index:TCS_NS" }, { "market": "index:INFY_NS" }] }
+        ]});
+        assert_eq!(top_picks(&serde_json::to_vec(&screens).unwrap()), ["index:TCS_NS", "index:INFY_NS"]);
+        assert!(top_picks(b"junk").is_empty());
+        let lists = [serde_json::json!(["index:INFY_NS", "#Banks", "index:SBIN_NS", "binance-perp:BTCUSDT"]), serde_json::json!(["index:SBIN_NS", "index:NIFTY_50_NSEI"]), serde_json::json!(null)];
+        assert_eq!(watched(&lists), ["index:SBIN_NS", "index:INFY_NS", "index:NIFTY_50_NSEI"]);
+        assert_eq!(nse_market("M&M"), "index:M_M_NS");
+        assert_eq!(nse_market("BAJAJ-AUTO"), "index:BAJAJ_AUTO_NS");
+    }
+
+    #[tokio::test]
+    async fn ticks_make_bars_prices_and_events() {
+        let r = rig(vec![reliance()], Lists::default(), 10, at(10, 0, 30));
+        let mut rx = r.hub.subscribe();
+        r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(10, 0, 0), 100.0, 1_000)));
+        r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(10, 0, 20), 101.0, 1_200)));
+        let LiveEvent::Tick(first) = rx.recv().await.unwrap() else { panic!("a tick") };
+        assert_eq!((first.price, first.cum_volume, first.time_ms), (100.0, 1_000, at(10, 0, 0)));
+        let LiveEvent::Tick(second) = rx.recv().await.unwrap() else { panic!("a tick") };
+        assert!(second.id > first.id, "ids rise");
+        assert!(second.id >= (at(10, 0, 30) / 1000) << 20, "ids start from the clock");
+        // An ignored tick (pre-open) says nothing.
+        r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(9, 5, 0), 50.0, 1_300)));
+        // The next minute closes the bar.
+        r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(10, 1, 2), 102.0, 1_500)));
+        assert!(matches!(rx.recv().await.unwrap(), LiveEvent::Tick(t) if t.price == 102.0));
+        let LiveEvent::Bar { market, bar } = rx.recv().await.unwrap() else { panic!("a closed bar") };
+        assert_eq!((&*market, bar.open_time, bar.close, bar.volume), ("index:RELIANCE_NS", at(10, 0, 0), 101.0, 1_200.0));
+
+        assert_eq!(r.hub.last("index:RELIANCE_NS"), Some((102.0, at(10, 1, 2))));
+        let snap = r.hub.snapshot("index:RELIANCE_NS").unwrap();
+        assert_eq!((snap.cum_volume, snap.prev_close, snap.date), (1_500, Some(99.0), Some(MON)));
+        assert_eq!(snap.day.unwrap().open_time, MON.utc_midnight_ms());
+        // The clock closes a bar no tick closed.
+        r.hub.close_due(at(10, 2, 3));
+        assert!(matches!(rx.recv().await.unwrap(), LiveEvent::Bar { bar, .. } if bar.open_time == at(10, 1, 0)));
+        // Status changes reach the broker's status and subscribers; auth expiry warns once.
+        assert!(r.hub.on_event(FeedEvent::Status(FeedStatus::Live { subscribed: 1 })).is_none());
+        assert_eq!(r.brokers.status(0)["brokers"][0]["feed"]["state"], "live");
+        assert!(r.hub.on_event(FeedEvent::Status(FeedStatus::AuthExpired)).is_some());
+        assert!(r.hub.on_event(FeedEvent::Status(FeedStatus::AuthExpired)).is_none());
+        assert_eq!(r.brokers.status(0)["brokers"][0]["live"], false);
+    }
+
+    #[tokio::test]
+    async fn todays_bars_join_the_intraday_store_and_are_flushed_to_it() {
+        let r = rig(vec![reliance()], Lists::default(), 10, at(10, 12, 0));
+        for i in 0..10_i64 {
+            r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(10, 0, 0) + i * MINUTE, 100.0 + i as f64, 100 * (i as u64 + 1))));
+        }
+        // LiveBars: today's 1m bars, the forming last.
+        let today = r.hub.today("RELIANCE_NS");
+        assert_eq!(today.len(), 10);
+        assert!(r.hub.today("TCS_NS").is_empty());
+        // Served with the store: 5m bars from the live 1m ones.
+        let five = r.intraday.bars("RELIANCE_NS", ChartTimeframe::M5, None, None, 10, &crate::intraday::Daily::default());
+        assert_eq!(five.iter().map(|c| c.open_time).collect::<Vec<_>>(), [at(10, 0, 0), at(10, 5, 0)]);
+        // Not yet kept.
+        assert!(r.intraday.read("RELIANCE_NS", Interval::M1, 0, i64::MAX).unwrap().is_empty());
+        r.hub.flush().await;
+        let ones = r.intraday.read("RELIANCE_NS", Interval::M1, 0, i64::MAX).unwrap();
+        assert_eq!(ones.len(), 10);
+        assert_eq!(ones[3].close, 103.0);
+        let fives = r.intraday.read("RELIANCE_NS", Interval::M5, 0, i64::MAX).unwrap();
+        assert_eq!(fives.iter().map(|c| (c.open_time, c.volume)).collect::<Vec<_>>(), [(at(10, 0, 0), 500.0), (at(10, 5, 0), 500.0)]);
+        // A market another day's is not today's.
+        r.clock.store(at(10, 12, 0) + 86_400_000, Ordering::SeqCst);
+        assert!(r.hub.today("RELIANCE_NS").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_restart_mid_session_seeds_from_the_store() {
+        let r = rig(vec![reliance()], Lists { turnover: vec!["index:RELIANCE_NS".into()], ..Default::default() }, 10, at(10, 30, 0));
+        let bar = |m: u32, v: f64| Candle { open_time: at(10, m, 0), open: 100.0, high: 101.0, low: 99.0, close: 100.5, volume: v, quote_volume: None, taker_buy: None };
+        r.intraday.write("RELIANCE_NS", Interval::M1, &[bar(0, 300.0), bar(1, 200.0)]).unwrap();
+        r.hub.plan_once().await;
+        assert_eq!(r.fake.wanted(), [InstrumentId::new("NSE_EQ:2885")]);
+        assert_eq!(r.hub.today("RELIANCE_NS").len(), 2, "the morning, from the store");
+        // The feed's count includes the 500 kept: only what is new lands in the bar.
+        r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(10, 30, 5), 101.0, 650)));
+        assert_eq!(r.hub.today("RELIANCE_NS").last().unwrap().volume, 150.0);
+    }
+
+    #[tokio::test]
+    async fn the_planner_streams_by_priority_in_hours_and_rests_outside() {
+        let instruments = vec![
+            instrument("index:NIFTY_BANK_NSEI", "IDX_I:25", Segment::Index),
+            instrument("index:NIFTY_50_NSEI", "IDX_I:13", Segment::Index),
+            reliance(),
+            instrument("index:TCS_NS", "NSE_EQ:11536", Segment::NseEq),
+            instrument("index:INFY_NS", "NSE_EQ:1594", Segment::NseEq),
+            instrument("index:SBIN_NS", "NSE_EQ:3045", Segment::NseEq),
+        ];
+        let lists = Lists { shortlist: vec!["index:TCS_NS".into()], watchlists: vec!["index:INFY_NS".into()], turnover: vec!["index:RELIANCE_NS".into(), "index:SBIN_NS".into()] };
+        let r = rig(instruments, lists, 5, at(9, 30, 0));
+        r.hub.refresh_instruments().await;
+        r.hub.demand_add("index:SBIN_NS");
+        r.hub.plan_once().await;
+        let ids: Vec<String> = r.fake.wanted().into_iter().map(|i| i.0).collect();
+        assert_eq!(ids, ["IDX_I:13", "IDX_I:25", "NSE_EQ:11536", "NSE_EQ:1594", "NSE_EQ:3045"], "indices (majors first), shortlist, watchlist, demand; turnover past the cap");
+        let s = r.brokers.status(0);
+        assert_eq!((s["brokers"][0]["wanted"].clone(), s["brokers"][0]["max"].clone()), (serde_json::json!(5), serde_json::json!(5)));
+        // After the close: nothing wanted, the state kept.
+        r.clock.store(at(15, 40, 0), Ordering::SeqCst);
+        r.hub.plan_once().await;
+        assert!(r.fake.wanted().is_empty());
+        assert_eq!(r.brokers.status(0)["brokers"][0]["feed"]["state"], "idle");
+        assert!(r.hub.planned().is_empty());
     }
 }

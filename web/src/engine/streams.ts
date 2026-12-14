@@ -476,6 +476,8 @@ export class StreamHub {
   private extra: Awaited<ReturnType<typeof loadMore>> | null = null;
   private poller: InstanceType<Awaited<ReturnType<typeof loadMore>>['Poller']> | null = null;
   private indexPoller: InstanceType<Awaited<ReturnType<typeof loadMore>>['Poller']> | null = null;
+  /** NSE's live prices from the Stonky server's broker feed (venues/stonky/live). */
+  private stonky: Connection | null = null;
 
   subscribe(venue: Venue, spec: StreamSpec, listener: StreamListener): () => void {
     const socket = socketOf(venue, spec);
@@ -499,11 +501,14 @@ export class StreamHub {
     }
     // An index is the server's own: its bars are asked for, and it has nothing else to stream.
     if (venue === 'index' && this.extra) {
+      const extra = this.extra;
+      this.indexPoller ??= extra.indexPoller();
+      // NSE's stocks and indices: live from the server's broker feed where it has one, the poller otherwise.
+      if (extra.isNseLive(spec.symbol) && (spec.kind === 'kline' || spec.kind === 'trades')) return extra.nseLive(spec, listener, this.indexPoller, () => (this.stonky ??= new Connection(extra.stonkyLive())));
       if (spec.kind !== 'kline') {
         listener.state('stalled', false);
         return () => {};
       }
-      this.indexPoller ??= this.extra.indexPoller();
       return this.indexPoller.add(spec.symbol, spec.interval, listener);
     }
     let conn = this.connections.get(socket);

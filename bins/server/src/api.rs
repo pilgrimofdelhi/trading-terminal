@@ -68,7 +68,6 @@ pub struct AppState {
     /// Brokers and their tokens; each absent one is not set up.
     pub brokers: Arc<crate::brokers::Brokers>,
     /// The broker's live feed made into bars; absent with no broker feed.
-    #[allow(dead_code)] // read from WP9 on
     pub live: Option<Arc<crate::live::LiveHub>>,
     /// Stored intraday bars of NSE's stocks.
     #[allow(dead_code)] // read from WP7 on

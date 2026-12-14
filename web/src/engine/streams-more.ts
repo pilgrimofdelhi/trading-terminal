@@ -10,6 +10,7 @@ import * as hyperliquid from '../venues/hyperliquid/candles';
 import * as kraken from '../venues/kraken/candles';
 import * as lighter from '../venues/lighter/candles';
 import { type Protocol, type StreamListener } from './streams';
+export { isNseLive, nseLive, stonkyLive } from '../venues/stonky/live';
 
 
 

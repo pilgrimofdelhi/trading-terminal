@@ -389,7 +389,7 @@ async fn main() -> anyhow::Result<()> {
             let liq_map = if open_interest.is_some() { Some(liq_map::LiqMap::new(&doh, DataDir::new(&cli.data_dir))?) } else { None };
             // A broker only when its client id was given: without one the server runs as before.
             let dhan = tradoor_brokers::DhanConfig::new(&cli.dhan_client_id, &cli.dhan_access_token, &cli.data_dir).map(|c| c.with_urls(tradoor_brokers::DhanUrls::from_env()));
-            let brokers = brokers::Brokers::new(dhan);
+            let brokers = brokers::Brokers::new(dhan, &cli.data_dir);
             let intraday = intraday::Intraday::open(&cli.data_dir);
             let live = live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max);
             intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe);

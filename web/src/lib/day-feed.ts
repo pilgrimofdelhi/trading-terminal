@@ -5,6 +5,8 @@
  */
 import { createStore, unwrap } from 'solid-js/store';
 import { StreamHub, type StreamListener } from '../engine/streams';
+import { setIndexAuth } from '../engine/index-auth';
+import { authHeaders } from './owner';
 import { parseMarket } from './markets';
 import { nativeOf } from './native';
 import { readPref, writePref } from './prefs';
@@ -70,6 +72,8 @@ export const lastOf = (market: string): { close: number; live: boolean } | undef
 export function watchDay(market: string, onDay: (day: Day) => void, trades = false): () => void {
   const ref = parseMarket(market);
   if (!ref) return () => {};
+  // The page's own hub asks the server as this browser: NSE's live day is an account's.
+  setIndexAuth(authHeaders());
   const offs: (() => void)[] = [];
   let live = true;
   let latest = 0;
@@ -107,7 +111,9 @@ export function watchDay(market: string, onDay: (day: Day) => void, trades = fal
   void nativeOf(market).then((symbol) => {
     if (!live) return;
     offs.push(hub.subscribe(ref.venue, { kind: 'kline', symbol, interval: '1d' }, listener));
-    if (trades && ref.venue.startsWith('binance')) offs.push(hub.subscribe(ref.venue, { kind: 'trades', symbol }, listener));
+    // NSE's markets streamed from the server's broker feed: every trade moves the price.
+    const nse = ref.venue === 'index' && /_NS$|_NSEI$/.test(symbol);
+    if ((trades && ref.venue.startsWith('binance')) || nse) offs.push(hub.subscribe(ref.venue, { kind: 'trades', symbol }, listener));
   }, () => {});
   return () => {
     live = false;

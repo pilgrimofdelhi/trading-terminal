@@ -291,6 +291,9 @@ impl Drop for Feed {
 /// How a connection ended.
 enum End {
     Closed,
+    /// Nothing is wanted any more (outside market hours): the connection is
+    /// let go, and none is made until something is wanted again.
+    Idle,
     TokenChanged,
     Auth,
     Down { reason: String, lived: Duration },
@@ -361,7 +364,7 @@ async fn run(task: Task, shared: Arc<Shared>) {
             continue;
         }
         let Some(token) = token else { continue };
-        if shared.wanted.lock().map(|w| w.is_empty()).unwrap_or(true) {
+        if shared.wanted.lock().map(|w| !w.iter().any(|id| feed_key(id).is_some())).unwrap_or(true) {
             shared.wake.notified().await;
             continue;
         }
@@ -378,6 +381,10 @@ async fn run(task: Task, shared: Arc<Shared>) {
         };
         match end {
             End::Closed => return,
+            End::Idle => {
+                tracing::info!("Dhan feed: nothing wanted; disconnected until something is");
+                backoff = config.min_backoff;
+            }
             End::TokenChanged => backoff = config.min_backoff,
             End::Auth => {
                 tracing::warn!("Dhan feed: the token was refused; waiting for a new one");
@@ -446,6 +453,11 @@ async fn session(ws: Ws, config: &FeedConfig, shared: &Shared, directory: &Direc
                 }
             }
             subscribed = want;
+            if subscribed.is_empty() {
+                let _ = sink.send(Message::text(packets::DISCONNECT_REQUEST)).await;
+                let _ = sink.close().await;
+                return End::Idle;
+            }
             status(tx, FeedStatus::Live { subscribed: subscribed.len() }).await;
         }
 

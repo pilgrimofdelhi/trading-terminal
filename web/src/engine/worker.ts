@@ -1140,7 +1140,8 @@ class Slot {
       if (off || gen !== this.gen) return;
       this.cleanup.push(hub.subscribe(ref.venue, { kind: 'kline', symbol, interval: streamed, quiet: lacksUtcOf(this.market) }, listener));
       // Binance's kline publishes about once a second; trades fill in between.
-      if (ref.venue.startsWith('binance')) this.cleanup.push(hub.subscribe(ref.venue, { kind: 'trades', symbol }, listener));
+      // NSE's markets on the server's live stream: its trades between the twice-a-second klines.
+      if (ref.venue.startsWith('binance') || (ref.venue === 'index' && /_NS$|_NSEI$/.test(symbol))) this.cleanup.push(hub.subscribe(ref.venue, { kind: 'trades', symbol }, listener));
     });
   }
 

@@ -125,6 +125,11 @@ impl Dhan {
         &self.config
     }
 
+    /// Where the token in use came from: pasted and saved, or the environment.
+    pub fn token_source(&self) -> crate::config::TokenSource {
+        self.tokens.source()
+    }
+
     fn install(&self, list: Vec<Instrument>) {
         let mut directory = HashMap::with_capacity(list.len());
         for i in &list {
