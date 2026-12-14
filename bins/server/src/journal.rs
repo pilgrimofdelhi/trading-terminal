@@ -27,6 +27,9 @@
 //! journal then follows it to any device it signs in on. One not signed in
 //! draws positions as before, and none is written down.
 
+/// Stonky's automatic trade journal of paper and Dhan trades (Phase D): another thing, kept beside this one.
+pub mod auto;
+
 use tradoor_limits::Limited;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hasher};

@@ -83,6 +83,8 @@ pub struct AppState {
     pub trade: Arc<crate::trade::Trade>,
     /// NSE's order book heatmap: Dhan's depth, streamed and recorded (the owner's alone).
     pub depth: Arc<crate::depth::DepthBook>,
+    /// Stonky's automatic trade journal (`/api/journal/{trades,stats,export.csv}`, the owner's alone).
+    pub auto_journal: Arc<crate::journal::auto::AutoJournal>,
 }
 
 /// An error with the status it answers with. The message goes to the client,
@@ -164,9 +166,11 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         let state = who.clone();
         Box::pin(async move { crate::brokers::caller_of(&state, &headers).await })
     });
-    let trade = crate::trade::api::router(crate::trade::api::TradeApi { trade: state.trade.clone(), auth });
+    let trade = crate::trade::api::router(crate::trade::api::TradeApi { trade: state.trade.clone(), auth: auth.clone() });
+    let auto_journal = crate::journal::auto::api::router(crate::journal::auto::api::JournalApi { journal: state.auto_journal.clone(), auth });
     let api = Router::new()
         .nest("/trade", trade)
+        .merge(auto_journal)
         .route("/health", get(health))
         .route("/presence", axum::routing::post(crate::presence::ping))
         // A message is far less than 4 KB: a body past that is refused before it is read.

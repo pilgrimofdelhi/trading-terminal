@@ -428,8 +428,11 @@ async fn main() -> anyhow::Result<()> {
             let trade = trade::start(&cli.data_dir, live.clone(), trade::ServerInfo { indices: indices.clone(), intraday: intraday.clone(), mtf: mtf.clone(), rvol: rvol.clone() }, &brokers.clock);
             // NSE's order book heatmap: Dhan's depth feeds, recorded under {data}/depth (private).
             let depth = depth::DepthBook::start(&brokers, live.clone(), &cli.data_dir);
+            // The automatic trade journal: built from the paper journal and Dhan's trade book, under {data}/journal (private).
+            let auto_journal = journal::auto::AutoJournal::start(&cli.data_dir, intraday.clone());
             let state = api::AppState {
                 depth,
+                auto_journal,
                 liq_map,
                 econ,
                 open_interest,

@@ -300,6 +300,20 @@ async fn a_full_day_confirm_ticket_partial_breakeven_trail_and_exit() {
     }
     assert_eq!(lines.iter().filter(|l| l["type"] == "fill").count(), 3, "entry, partial, trail stop");
     assert!(lines.iter().any(|l| l["type"] == "stopMove" && l["why"] == "trail"));
+    assert!(lines.iter().any(|l| l["type"] == "entryOrder" && l["origin"] == "ticket" && l["pdh"] == 100.0 && l["rvol"] == 2.5));
+    // The trade journal makes one record of it, with nothing typed in.
+    let j = crate::journal::auto::AutoJournal::new(&t.r.dir, None, Arc::new(tradoor_brokers::now_ms));
+    let book = j.fresh();
+    assert_eq!(book.records.len(), 1, "{:?}", book.records);
+    let rec = &book.records[0];
+    assert_eq!((rec.template.as_str(), rec.origin.as_str(), rec.product_path.as_str(), rec.status.as_str()), ("PDH breakout", "ticket", "MIS", "closed"));
+    assert_eq!((rec.qty, rec.entry_price, rec.planned_entry, rec.initial_stop, rec.stop_basis.as_deref()), (1818.0, Some(101.6), Some(101.75), Some(99.0), Some("dayLow")));
+    assert_eq!((rec.slippage_rs, rec.risk_rs, rec.rvol, rec.above_pdh_pct), (Some(-272.7), Some(4726.8), Some(2.5), Some(1.6)));
+    assert_eq!((rec.partials.len(), rec.exit_reason.as_deref()), (1, Some("trail")));
+    assert_eq!(rec.pnl_gross, p["pnl"].as_f64());
+    assert!((rec.r_multiple.unwrap() - p["rMultiple"].as_f64().unwrap()).abs() < 0.01);
+    assert!(rec.stop_moves.iter().map(|m| m.why.as_str()).collect::<Vec<_>>().starts_with(&["initial", "breakeven", "trail"]));
+    assert!(rec.pnl_net.unwrap() < rec.pnl_gross.unwrap());
     // Files: private and never served.
     #[cfg(unix)]
     {
@@ -1265,6 +1279,13 @@ async fn mtf_interest_counts_in_the_daily_figure() {
     t.trade.flush().await;
     let charged: f64 = t.journal(MON.add_days(1)).iter().filter(|l| l["type"] == "mtfInterest").map(|l| l["charged"].as_f64().unwrap()).sum();
     assert!(charged > 0.0 && (realised + charged).abs() < 0.01, "{realised} {charged}");
+    // Each MTF book's share, with its position: the trade journal's per-trade interest.
+    let line = t.journal(MON.add_days(1)).into_iter().find(|l| l["type"] == "mtfInterest").unwrap();
+    let pos = line["items"][0]["positionId"].as_str().expect("the position holding it").to_string();
+    assert!((line["items"][0]["charged"].as_f64().unwrap() - charged).abs() < 1e-9);
+    let book = crate::journal::auto::AutoJournal::new(&t.r.dir, None, Arc::new(tradoor_brokers::now_ms)).fresh();
+    let rec = book.get(&format!("paper-{pos}")).expect("a record of the carried position");
+    assert!((rec.interest - crate::journal::auto::record::money(charged)).abs() < 0.011 && rec.carried && rec.product_path == "MIS→MTF", "{rec:?}");
 }
 
 /// Low-5: the state and the paper account are one file; a state lost beside
