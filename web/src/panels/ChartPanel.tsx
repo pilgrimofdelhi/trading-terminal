@@ -36,6 +36,7 @@ import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from
 import { candleStyles, LEGEND, WATERMARK } from '../lib/theme';
 import { classLine, facts, healthOf, resultsFact } from '../lib/stock-info';
 import { financialsOf, keyFigures } from '../lib/financials';
+import { calendarOf, nextResults, whenFrom } from '../lib/calendar';
 /** Loaded once a watermark is turned on: most charts never need it. */
 const Watermark = lazy(() => import('../components/Watermark'));
 /** The price scale's right-click menu, loaded the first time it is opened. */
@@ -115,7 +116,7 @@ const BENCHMARKS = [
   { market: NIFTY, label: 'NIFTY 50' },
   { market: 'index:NIFTY_SMALLCAP_100_NSEI', label: 'Smallcap 100' },
 ];
-const EVENT_KIND: Record<string, number> = { split: 0, order: 1, results: 2, board: 3, dividend: 4, bonus: 5 };
+const EVENT_KIND: Record<string, number> = { split: 0, order: 1, results: 2, board: 3, dividend: 4, bonus: 5, deal: 6 };
 const FootprintLens = lazy(() => import('../components/FootprintLens').then((m) => ({ default: m.FootprintLens })));
 const Heatmap = lazy(() => import('../components/Heatmap').then((m) => ({ default: m.Heatmap })));
 const StrategyTester = lazy(() => import('../components/StrategyTester').then((m) => ({ default: m.StrategyTester })));
@@ -474,6 +475,15 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     async (m) => ({ market: m, company: await financialsOf(m) }),
   );
   const financials = () => (finRes.error ? undefined : finRes());
+  // NSE's listed board meetings: the stock's next results, for the info box.
+  const [meetings] = createResource(
+    () => (!props.panel.infoShut && stockExchange(market()) ? true : null),
+    () => calendarOf().catch(() => []),
+  );
+  const nextResultsFact = () => {
+    const m = nextResults(meetings.error ? [] : (meetings() ?? []), market());
+    return m ? [{ label: 'Next results', value: whenFrom(m.at), tip: `NSE lists its board meeting: ${m.purpose}`, tone: 'up' as const }] : [];
+  };
   const [delivery] = createResource(
     () => (stockExchange(market()) === 'NSE' && props.panel.deliveryPane ? market() : null),
     async (m) => ({ market: m, rows: await fetch(`/api/delivery?market=${encodeURIComponent(m)}`).then(async (res) => (res.ok ? ((await res.json()) as [number, number][]) : [])).catch(() => [] as [number, number][]) }),
@@ -2476,7 +2486,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                     <Icon name="close" size={9} />
                   </button>
                 </div>
-                <For each={[...facts(h()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : []), ...[resultsFact(eventList())].filter((f): f is NonNullable<typeof f> => f !== null)]}>
+                <For each={[...facts(h()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : []), ...[resultsFact(eventList())].filter((f): f is NonNullable<typeof f> => f !== null), ...nextResultsFact()]}>
                   {(f) => (
                     <div class="si-row" data-tip={f.tip}>
                       <span>{tl(f.label)}</span>

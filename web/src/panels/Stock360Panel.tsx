@@ -9,6 +9,7 @@
 import { createMemo, createResource, For, Show } from 'solid-js';
 import { MarketLogo } from '../lib/exchanges';
 import { financialsOf, keyFigures, line } from '../lib/financials';
+import { calendarOf, dealCrores, dealsOf, nextResults, whenFrom } from '../lib/calendar';
 import type { Health } from '../lib/holdings';
 import { stockExchange, symbolOf } from '../lib/markets';
 import { circuit, classLine, facts, healthOf, resultsFact } from '../lib/stock-info';
@@ -80,6 +81,9 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
       return { price: own.map((r) => r[1]), rs };
     },
   );
+  const [meetings] = createResource(() => calendarOf().catch(() => []));
+  const nextMeeting = () => nextResults(ok(meetings) ?? [], market());
+  const [stockDeals] = createResource(() => (exch() === 'NSE' ? market() : null), (m) => dealsOf(m));
   const [groups] = createResource(() => json<{ groups: Group[] }>('/api/sectors?exchange=nse').then((b) => b.groups).catch(() => [] as Group[]));
 
   const allFacts = createMemo(() => {
@@ -134,6 +138,13 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
               )}
             </Show>
           </div>
+          <Show when={nextMeeting()}>
+            {(m) => (
+              <p class="s3-next" data-tip={m().purpose}>
+                {tl('Next results')}: <b>{whenFrom(m().at)}</b>
+              </p>
+            )}
+          </Show>
           <Show when={h()?.themes?.length}>
             <div class="s3-themes">
               <For each={h()!.themes}>{(t) => <span class="sc-tag">{t}</span>}</For>
@@ -286,6 +297,41 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                           <td class="num" classList={{ bull: (p.rs ?? 0) >= 80 }}>{p.rs ?? '–'}</td>
                           <td class="num">{p.high52 > 0 ? signed((p.close / p.high52 - 1) * 100, 0) : '–'}</td>
                           <td class="num">{crores(p.mcap)}</td>
+                        </tr>
+                      )}
+                    </For>
+                  </tbody>
+                </table>
+              </Show>
+            </section>
+            <section class="pl-card pl-wide">
+              <h4>
+                {tl('Bulk & block deals')} <span class="dim">{tl('kept from the day Stonky began reading them')}</span>
+              </h4>
+              <Show when={(ok(stockDeals) ?? []).length} fallback={<p class="dim">{tl('None kept for this stock.')}</p>}>
+                <table class="s3-table">
+                  <thead>
+                    <tr>
+                      <th>{tl('Day')}</th>
+                      <th>{tl('Client')}</th>
+                      <th>{tl('Side')}</th>
+                      <th>{tl('Shares')}</th>
+                      <th>{tl('Price')}</th>
+                      <th>₹ Cr</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <For each={(ok(stockDeals) ?? []).slice(0, 20)}>
+                      {(d) => (
+                        <tr>
+                          <td>{day(d.at)}</td>
+                          <td class="s3-client" style={{ 'text-align': 'left' }}>
+                            {d.client} <span class="dim">{d.kind}</span>
+                          </td>
+                          <td classList={{ bull: d.buy, bear: !d.buy }}>{d.buy ? 'BUY' : 'SELL'}</td>
+                          <td class="num">{d.qty.toLocaleString('en-IN')}</td>
+                          <td class="num">{d.price.toFixed(2)}</td>
+                          <td class="num">{dealCrores(d).toFixed(1)}</td>
                         </tr>
                       )}
                     </For>
