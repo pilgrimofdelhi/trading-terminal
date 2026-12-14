@@ -195,7 +195,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
         <Segmented
           items={[
             { id: 'dhan' as const, label: tl('Dhan (live)'), tip: 'Your holdings from the Dhan account connected to this server (owner only)' },
-            { id: 'csv' as const, label: tl('CSV import'), tip: 'A holdings file you imported, kept in this browser only' },
+            { id: 'csv' as const, label: tl('Zerodha CSV'), tip: 'A Zerodha (Console) holdings file you imported, kept in this browser only' },
           ]}
           value={source()}
           onChange={pickSource}
