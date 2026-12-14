@@ -30,6 +30,8 @@ export interface Fact {
   value: string;
   tip: string;
   tone?: 'up' | 'down';
+  /** A class of its own for the value, e.g. live RVol's `rv-hot` (lib/rvol). */
+  cls?: string;
 }
 
 /** ₹ crores, as Indian markets write it: `₹1.23 L Cr` from a lakh crore, else `₹12,345 Cr`. */

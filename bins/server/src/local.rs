@@ -105,6 +105,11 @@ impl Local {
     }
 }
 
+/// The local account's id now, for what only the server's owner may do.
+pub async fn owner_id(pool: &deadpool_postgres::Pool) -> anyhow::Result<String> {
+    Ok(owner(&*pool.get().await?).await?)
+}
+
 /// The id the owner's things are kept under, read each time: joining the
 /// account with a Telegram one (`account::merge`) may have moved it.
 async fn owner(client: &tokio_postgres::Client) -> Result<String, tokio_postgres::Error> {

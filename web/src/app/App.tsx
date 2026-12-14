@@ -64,6 +64,8 @@ const Settings = lazy(() => import('../components/Settings').then((m) => ({ defa
 const LayoutPicker = lazy(() => import('../components/LayoutPicker').then((m) => ({ default: m.LayoutPicker })));
 const Desktops = lazy(() => import('../components/Desktops').then((m) => ({ default: m.Desktops })));
 const LayoutsMenu = lazy(() => import('../components/LayoutsMenu').then((m) => ({ default: m.LayoutsMenu })));
+/** The broker's dot (Dhan): its code arrives just after the page's, and it shows only when a broker is set up. */
+const BrokerStatus = lazy(() => import('../components/BrokerStatus').then((m) => ({ default: m.BrokerStatus })));
 const TpoSettings = lazy(() => import('../components/TpoSettings').then((m) => ({ default: m.TpoSettings })));
 const Journal = lazy(() => import('../journal/Journal').then((m) => ({ default: m.Journal })));
 const Training = lazy(() => import('../training/Training').then((m) => ({ default: m.Training })));
@@ -648,6 +650,7 @@ export function App() {
             <LayoutPicker onClose={() => setTopMenu(null)} />
           </Show>
         </span>
+        <BrokerStatus />
         <Health />
         <Show when={pageOnlyAlerts()}>
           {(n) => (

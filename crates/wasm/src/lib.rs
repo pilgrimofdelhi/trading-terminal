@@ -16,7 +16,7 @@ use tradoor_core::indicators::profile::ProfileBasis;
 use tradoor_core::indicators::{rsi, stoch_rsi};
 use tradoor_core::live::{Kline, LiveBar, LiveFeed};
 use tradoor_core::studies::STUDIES;
-use tradoor_core::timeframe::fold;
+use tradoor_core::timeframe::fold_at;
 use tradoor_core::{ChartTimeframe, Interval};
 use tradoor_render::drawings::Dash;
 use tradoor_render::{Anchor, Chart, DrawingKind, DrawingShape, DrawingStyle, Event, Magnet};
@@ -215,6 +215,12 @@ impl ChartEngine {
     /// The reader's time zone, as minutes east of UTC.
     pub fn set_utc_offset(&mut self, minutes: i32) {
         self.chart.set_utc_offset(minutes);
+    }
+
+    /// Where the market's session opens, ms after UTC midnight: 0 for crypto,
+    /// 03:45 for NSE. Its countdown and future slots then match `bar_start`.
+    pub fn set_session_anchor(&mut self, anchor: f64) {
+        self.chart.set_session_anchor(anchor as i64);
     }
 
     /// `1d`, `1w`, `1M`, `asia`, `london`, `ny`, `intraday` or `custom` draws
@@ -771,17 +777,20 @@ pub fn decode_partition(bytes: &[u8]) -> Result<Object, JsValue> {
 }
 
 /// Where the chart bar holding `t` opens: a 2D bar on even days from the
-/// epoch, a 2W one on every other Monday, a 3M one on the quarter.
+/// epoch, a 2W one on every other Monday, a 3M one on the quarter. `anchor`,
+/// ms after UTC midnight, is where the market's session opens: a bar shorter
+/// than a day counts from it (`ChartTimeframe::align_at`). Left out, it is 0.
 #[wasm_bindgen]
-pub fn bar_start(tf: &str, t: f64) -> Result<f64, JsValue> {
-    Ok(timeframe(tf)?.align(t as i64) as f64)
+pub fn bar_start(tf: &str, t: f64, anchor: Option<f64>) -> Result<f64, JsValue> {
+    Ok(timeframe(tf)?.align_at(t as i64, anchor.unwrap_or(0.0) as i64) as f64)
 }
 
 /// Fold candles into a chart timeframe, dropping a bucket that has not closed.
+/// `anchor` as for `bar_start`.
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
-pub fn fold_candles(tf: &str, time: &[f64], open: &[f64], high: &[f64], low: &[f64], close: &[f64], volume: &[f64], buy: &[f64], now: f64) -> Result<Object, JsValue> {
-    Ok(columns(&fold(&with_taker(candles(time, open, high, low, close, volume), buy), timeframe(tf)?, now as i64)))
+pub fn fold_candles(tf: &str, time: &[f64], open: &[f64], high: &[f64], low: &[f64], close: &[f64], volume: &[f64], buy: &[f64], now: f64, anchor: Option<f64>) -> Result<Object, JsValue> {
+    Ok(columns(&fold_at(&with_taker(candles(time, open, high, low, close, volume), buy), timeframe(tf)?, now as i64, anchor.unwrap_or(0.0) as i64)))
 }
 
 /// Where a timeframe's bars come from: `{interval, group, base, live, barMs, baseMs}`.
@@ -838,9 +847,10 @@ pub struct LiveFeedEngine {
 
 #[wasm_bindgen]
 impl LiveFeedEngine {
+    /// `anchor` as for `bar_start`.
     #[wasm_bindgen(constructor)]
-    pub fn new(tf: &str) -> Result<LiveFeedEngine, JsValue> {
-        Ok(Self { feed: LiveFeed::new(timeframe(tf)?) })
+    pub fn new(tf: &str, anchor: Option<f64>) -> Result<LiveFeedEngine, JsValue> {
+        Ok(Self { feed: LiveFeed::anchored(timeframe(tf)?, anchor.unwrap_or(0.0) as i64) })
     }
 
     #[allow(clippy::too_many_arguments)]

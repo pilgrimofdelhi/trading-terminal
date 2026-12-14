@@ -13,6 +13,7 @@ import { calendarOf, dealCrores, dealsOf, nextResults, whenFrom } from '../lib/c
 import type { Health } from '../lib/holdings';
 import { stockExchange, symbolOf } from '../lib/markets';
 import { circuit, classLine, facts, healthOf, resultsFact } from '../lib/stock-info';
+import { loadMtf, mtfChip, mtfOf } from '../lib/mtf';
 import { tl } from '../lib/i18n';
 import type { Stock360PanelState } from '../workspace/model';
 import { marketOf, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
@@ -85,6 +86,13 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
   const nextMeeting = () => nextResults(ok(meetings) ?? [], market());
   const [stockDeals] = createResource(() => (exch() === 'NSE' ? market() : null), (m) => dealsOf(m));
   const [groups] = createResource(() => json<{ groups: Group[] }>('/api/sectors?exchange=nse').then((b) => b.groups).catch(() => [] as Group[]));
+  // On the broker's MTF list or not (lib/mtf): the chip by the name.
+  const [mtfList] = createResource(() => loadMtf().catch(() => null));
+  const mtf = () => {
+    const list = ok(mtfList);
+    const state = list ? mtfOf(list, market()) : null;
+    return list && state ? mtfChip(state, list) : null;
+  };
 
   const allFacts = createMemo(() => {
     const x = h();
@@ -123,7 +131,16 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
           <div class="s3-head">
             <MarketLogo market={market()} size={22} />
             <div class="s3-title">
-              <b>{symbolOf(market())}</b>
+              <span class="mtf-row">
+                <b>{symbolOf(market())}</b>
+                <Show when={mtf()}>
+                  {(c) => (
+                    <span class="mtf-chip" classList={{ 'mtf-on': c().on, 'mtf-off': !c().on }} data-tip={c().tip}>
+                      {c().text}
+                    </span>
+                  )}
+                </Show>
+              </span>
               <span class="dim">
                 {exch()} · {h() ? classLine(h()!) : ''}
               </span>

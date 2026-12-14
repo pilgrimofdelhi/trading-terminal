@@ -3,12 +3,14 @@
  * first market on one of them so the rest of the app does not carry them.
  */
 import { INTERVALS } from './intervals';
+import { indexAuth } from './index-auth';
 import * as okx from '../venues/okx/candles';
 import * as bitget from '../venues/bitget/candles';
 import * as hyperliquid from '../venues/hyperliquid/candles';
 import * as kraken from '../venues/kraken/candles';
 import * as lighter from '../venues/lighter/candles';
 import { type Protocol, type StreamListener } from './streams';
+export { isNseLive, nseLive, stonkyLive } from '../venues/stonky/live';
 
 
 
@@ -82,7 +84,7 @@ const indexRead: Read = async (keys) => {
   for (const [interval, symbols] of byLength) for (let i = 0; i < symbols.length; i += 24) asks.push([interval, symbols.slice(i, i + 24)]);
   await Promise.all(
     asks.map(async ([interval, symbols]) => {
-      const res = await fetch(`/api/index/latest?interval=${interval}&symbols=${symbols.join(',')}`);
+      const res = await fetch(`/api/index/latest?interval=${interval}&symbols=${symbols.join(',')}`, { headers: indexAuth() });
       if (!res.ok) return;
       for (const [symbol, bars] of Object.entries((await res.json()) as Record<string, Bar[]>)) out.set(`${symbol}|${interval}`, bars);
     }),

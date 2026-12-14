@@ -1,0 +1,276 @@
+//! Dhan (feature `dhan`). Protocol facts: docs/brokers/dhan-api.md.
+//!
+//! [`Dhan`] implements `MarketData`: the instrument list ([`instruments`]),
+//! the live feed ([`feed`], [`packets`]) and history ([`rest`]). `Account`
+//! and `Orders` keep their `Unsupported` defaults: nothing here places,
+//! changes or reads an order.
+//!
+//! ```ignore
+//! let config = DhanConfig::from_env(&data_dir)?;     // None: Dhan not set up
+//! let dhan: Arc<dyn Adapter> = Arc::new(Dhan::new(config)?);
+//! dhan.instruments().await?;                          // daily; resolve() reads it
+//! let rx = dhan.events().unwrap();                    // the LiveHub's
+//! dhan.set_wanted(&ids);                              // starts the feed
+//! ```
+
+pub mod feed;
+pub mod instruments;
+pub mod packets;
+pub mod rest;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use tradoor_core::{Candle, Interval};
+
+use self::feed::{Directory, Feed, FeedConfig, Target, feed_key};
+use self::instruments::Store;
+use self::rest::Rest;
+use crate::caps::{Capabilities, HistorySpec};
+use crate::config::{DhanConfig, TokenStore};
+use crate::error::{BrokerError, Result};
+use crate::traits::{Account, BoxFuture, Broker, MarketData, Orders};
+use crate::types::{FeedEvent, Instrument, InstrumentId, Secret, TokenInfo};
+
+/// The broker id, in routes and paths.
+pub const ID: &str = "dhan";
+
+/// Events waiting in the feed's channel before ticks are dropped.
+pub const CHANNEL: usize = 16_384;
+
+/// What Dhan does in Phase A: live ticks and intraday history; no account,
+/// no orders. Figures from docs/brokers/dhan-api.md.
+pub fn capabilities() -> Capabilities {
+    Capabilities {
+        live_ticks: true,
+        // One connection carries 5,000 (Dhan allows five a user; one is used).
+        max_live: feed::MAX_PER_CONNECTION,
+        sub_batch: packets::MAX_PER_MESSAGE,
+        history: Some(HistorySpec {
+            // `history` also serves 1d, from the daily endpoint; the terminal's
+            // daily bars come from the bhavcopy, so it is not offered here.
+            intervals: vec![Interval::M1, Interval::M5, Interval::M15, Interval::H1],
+            max_days_per_request: rest::MAX_INTRADAY_DAYS as u32,
+            // "The last 5 years"; in practice back to 2018-01-01.
+            depth_days: 5 * 365,
+            // Data APIs allow 5 a second; the `dhan` bucket gives the server 2.
+            per_sec: 2.0,
+        }),
+        account_read: false,
+        orders: false,
+        order_kinds: Vec::new(),
+        mtf: false,
+        paper: false,
+    }
+}
+
+/// The last instrument list, by market.
+#[derive(Default)]
+struct Index {
+    by_market: HashMap<String, Instrument>,
+}
+
+/// The Dhan adapter.
+pub struct Dhan {
+    caps: Capabilities,
+    config: DhanConfig,
+    tokens: Arc<TokenStore>,
+    http: reqwest::Client,
+    rest: Rest,
+    store: Store,
+    index: RwLock<Index>,
+    directory: Directory,
+    feed: Feed,
+    receiver: Mutex<Option<mpsc::Receiver<FeedEvent>>>,
+}
+
+impl Dhan {
+    /// The adapter, with the instrument list last saved (so `resolve` answers
+    /// at once) and the feed idle until `set_wanted`. Call inside a Tokio
+    /// runtime, or the feed starts at the first `set_wanted` made in one.
+    pub fn new(config: DhanConfig) -> Result<Self> {
+        let feed = FeedConfig::new(config.urls.feed.clone(), config.client_id.clone());
+        Self::with_feed(config, feed)
+    }
+
+    /// [`Dhan::new`] with the feed's settings given (tests shorten its waits).
+    pub fn with_feed(config: DhanConfig, feed: FeedConfig) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| BrokerError::Config(format!("http client: {e}")))?;
+        let tokens = Arc::new(config.tokens());
+        let rest = Rest::new(http.clone(), config.urls.rest.clone(), tokens.clone(), config.client_id.clone());
+        let store = Store::new(&config.dir);
+        let directory: Directory = Arc::default();
+        let (tx, rx) = mpsc::channel(CHANNEL);
+        let feed = Feed::new(feed, tokens.clone(), directory.clone(), tx);
+        let dhan = Self { caps: capabilities(), config, tokens, http, rest, store, index: RwLock::default(), directory, feed, receiver: Mutex::new(Some(rx)) };
+        if let Some((day, list)) = dhan.store.load() {
+            tracing::info!(day, instruments = list.len(), "Dhan: instrument list read from disk");
+            dhan.install(list);
+        }
+        Ok(dhan)
+    }
+
+    /// The REST client, for the market quote and single requests.
+    pub fn rest(&self) -> &Rest {
+        &self.rest
+    }
+
+    pub fn config(&self) -> &DhanConfig {
+        &self.config
+    }
+
+    /// Where the token in use came from: pasted and saved, or the environment.
+    pub fn token_source(&self) -> crate::config::TokenSource {
+        self.tokens.source()
+    }
+
+    /// Renews the token in use ([`Rest::renew_token`]) and keeps the new one
+    /// when it is a JWT for this client id that runs out later than the old:
+    /// saved as a pasted one is (`TokenStore::save`: 0600, written whole), so
+    /// REST uses it at once. A connected feed is left alone and takes the new
+    /// token at its next connection; one waiting after a refused token
+    /// connects with it now ([`Feed::token_renewed`]). Logs the new expiry,
+    /// never the token.
+    pub async fn renew(&self) -> Result<TokenInfo> {
+        let before = self.tokens.info(crate::now_ms());
+        let renewal = self.rest.renew_token().await?;
+        if renewal.client_matches == Some(false) {
+            return Err(BrokerError::Config("Dhan's renewal answer names another client id than the one this server is set up with; the token was not changed".into()));
+        }
+        let now = crate::now_ms();
+        let after = crate::config::token_info(&renewal.token, now);
+        if let (Some(old), Some(new)) = (before.expires_at, after.expires_at)
+            && new <= old
+        {
+            return Err(BrokerError::Config("the renewed token does not run out later than the one in use; it was not kept".into()));
+        }
+        // Refused unless a JWT, unexpired, and (when it names one) for this client id.
+        let info = self.tokens.save(renewal.token, now)?;
+        if let (Some(listed), Some(exp)) = (renewal.expiry_time, info.expires_at)
+            && (listed - exp).abs() > 10 * 60_000
+        {
+            // `expiryTime` is read as IST; a large gap says that reading is wrong. The JWT's `exp` is used.
+            tracing::debug!(listed, exp, "Dhan: the renewal's expiryTime and the token's exp differ");
+        }
+        self.feed.token_renewed();
+        Ok(info)
+    }
+
+    fn install(&self, list: Vec<Instrument>) {
+        let mut directory = HashMap::with_capacity(list.len());
+        for i in &list {
+            if let Some(key) = feed_key(&i.id) {
+                directory.insert(key, Target { market: Arc::from(i.market.as_str()), tick: i.tick });
+            }
+        }
+        if let Ok(mut d) = self.directory.write() {
+            *d = directory;
+        }
+        if let Ok(mut idx) = self.index.write() {
+            idx.by_market = list.into_iter().map(|i| (i.market.clone(), i)).collect();
+        }
+    }
+
+    /// Today's list: from disk when today's is saved, else downloaded, parsed
+    /// and saved; the last saved one when the download fails.
+    async fn load_instruments(&self) -> Result<Vec<Instrument>> {
+        let day = instruments::list_day(crate::now_ms());
+        if let Some(list) = self.store.load_day(&day) {
+            return Ok(list);
+        }
+        match self.download(&day).await {
+            Ok(list) => Ok(list),
+            Err(e) => match self.store.load() {
+                Some((saved, list)) => {
+                    tracing::warn!(error = %e, saved, "Dhan: instrument list download failed; using the last saved");
+                    Ok(list)
+                }
+                None => Err(e),
+            },
+        }
+    }
+
+    async fn download(&self, day: &str) -> Result<Vec<Instrument>> {
+        let url = &self.config.urls.instruments;
+        let resp = self.http.get(url).timeout(Duration::from_secs(300)).send().await.map_err(|e| BrokerError::Network(e.to_string()))?;
+        let status = resp.status().as_u16();
+        if status != 200 {
+            return Err(BrokerError::Upstream { status, code: String::new(), msg: "instrument list".into() });
+        }
+        let raw = resp.bytes().await.map_err(|e| BrokerError::Network(e.to_string()))?;
+        let store = self.store.clone();
+        let day = day.to_string();
+        tokio::task::spawn_blocking(move || {
+            let list = instruments::parse(&String::from_utf8_lossy(&raw))?;
+            if list.is_empty() {
+                return Err(BrokerError::Decode("instrument list: nothing the terminal trades".into()));
+            }
+            if let Err(e) = store.save(&day, &raw, &list) {
+                tracing::warn!(error = %e, "Dhan: instrument list not saved");
+            }
+            tracing::info!(day, instruments = list.len(), "Dhan: instrument list downloaded");
+            Ok(list)
+        })
+        .await
+        .map_err(|e| BrokerError::Decode(format!("instrument list: {e}")))?
+    }
+}
+
+impl Broker for Dhan {
+    fn id(&self) -> &'static str {
+        ID
+    }
+
+    fn caps(&self) -> &Capabilities {
+        &self.caps
+    }
+
+    fn token(&self) -> TokenInfo {
+        self.tokens.info(crate::now_ms())
+    }
+
+    fn set_token(&self, token: Secret) -> Result<TokenInfo> {
+        let info = self.tokens.save(token, crate::now_ms())?;
+        self.feed.token_changed();
+        Ok(info)
+    }
+
+    fn renew_token(&self) -> BoxFuture<'_, Result<TokenInfo>> {
+        Box::pin(self.renew())
+    }
+}
+
+impl MarketData for Dhan {
+    fn instruments(&self) -> BoxFuture<'_, Result<Vec<Instrument>>> {
+        Box::pin(async move {
+            let list = self.load_instruments().await?;
+            self.install(list.clone());
+            Ok(list)
+        })
+    }
+
+    fn resolve(&self, market: &str) -> Option<Instrument> {
+        self.index.read().ok()?.by_market.get(market).cloned()
+    }
+
+    fn set_wanted(&self, ids: &[InstrumentId]) {
+        self.feed.set_wanted(ids);
+    }
+
+    fn events(&self) -> Option<mpsc::Receiver<FeedEvent>> {
+        self.receiver.lock().ok()?.take()
+    }
+
+    fn history<'a>(&'a self, instrument: &'a Instrument, interval: Interval, from_ms: i64, to_ms: i64) -> BoxFuture<'a, Result<Vec<Candle>>> {
+        Box::pin(self.rest.history(instrument, interval, from_ms, to_ms))
+    }
+}
+
+impl Account for Dhan {}
+impl Orders for Dhan {}

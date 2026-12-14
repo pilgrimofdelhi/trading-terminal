@@ -41,6 +41,12 @@ services:
       # NSE's stocks and BSE's (BSE's the ones NSE does not list): override in .env.
       TRADOOR_BHAVCOPY: ${TRADOOR_BHAVCOPY:-nse,bse}
       TRADOOR_BHAVCOPY_FROM: ${TRADOOR_BHAVCOPY_FROM:-2018-01-01}
+      # Optional: a Dhan account for NSE's live ticks and intraday history.
+      TRADOOR_DHAN_CLIENT_ID: ${TRADOOR_DHAN_CLIENT_ID:-}
+      TRADOOR_DHAN_ACCESS_TOKEN: ${TRADOOR_DHAN_ACCESS_TOKEN:-}
+      TRADOOR_DHAN_AUTO_RENEW: ${TRADOOR_DHAN_AUTO_RENEW:-true}
+      # A token pasted in Settings is kept in /data/secrets: in the data volume, so it
+      # outlives the container, and never served. Local mode's account is the owner.
     ports:
       - "127.0.0.1:${TRADOOR_PORT:-8080}:8080"
     volumes:

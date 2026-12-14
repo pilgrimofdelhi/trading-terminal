@@ -1091,6 +1091,18 @@ impl Bhavcopy {
         list.into_iter().map(|(_, t)| t).collect()
     }
 
+    /// The listed stocks' tickers, the most traded first: by average traded
+    /// value (close × volume) over the last `days` sessions kept, a session a
+    /// stock did not trade counting as none. For the intraday backfill's universe.
+    #[allow(dead_code)] // read from WP11 on
+    pub fn tickers_by_turnover(&self, days: usize) -> Vec<String> {
+        let kept = self.kept_days();
+        let sessions: Vec<Vec<Row>> = kept[kept.len().saturating_sub(days)..].iter().filter_map(|&d| self.read_day(d).ok()).collect();
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        let listed: HashSet<&str> = listing.stocks.iter().map(|s| s.ticker.as_str()).collect();
+        by_turnover(&sessions, &listed)
+    }
+
     /// The listed stocks' tickers, and each ticker by its name's key (filings.rs `name_key`).
     pub fn ticker_names(&self) -> (std::collections::HashSet<String>, HashMap<String, String>) {
         let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
@@ -1341,6 +1353,22 @@ fn factor(last_close: i64, prev: i64) -> Option<f64> {
     }
     let f = prev as f64 / last_close as f64;
     (0.01..=100.0).contains(&f).then_some(f)
+}
+
+/// `listed` tickers by their average traded value over `sessions`, the most first.
+fn by_turnover(sessions: &[Vec<Row>], listed: &HashSet<&str>) -> Vec<String> {
+    let mut value: HashMap<&str, f64> = listed.iter().map(|t| (*t, 0.0)).collect();
+    for rows in sessions {
+        for row in pick(rows) {
+            if let Some(v) = value.get_mut(row.symbol.as_str()) {
+                *v += row.close as f64 / 100.0 * row.volume as f64;
+            }
+        }
+    }
+    let n = sessions.len().max(1) as f64;
+    let mut list: Vec<(f64, &str)> = value.into_iter().map(|(t, v)| (v / n, t)).collect();
+    list.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    list.into_iter().map(|(_, t)| t.to_string()).collect()
 }
 
 /// The rows kept, one a symbol (EQ before BE before BZ), busiest first.
@@ -1875,6 +1903,22 @@ mod tests {
 
     fn row(symbol: &str, isin: &str, close: i64, prev: i64) -> Row {
         Row { symbol: symbol.into(), isin: isin.into(), name: None, series: "EQ".into(), open: close, high: close, low: close, close, prev, volume: 100, code: None }
+    }
+
+    #[test]
+    fn the_most_traded_come_first() {
+        let mut big = row("BIG", "INE0000000B1", 1_000, 0);
+        big.volume = 1_000;
+        let mut busy = row("BUSY", "INE0000000C1", 100, 0);
+        busy.volume = 50_000;
+        let mut gone = row("GONE", "INE0000000D1", 100_000, 0);
+        gone.volume = 1_000_000;
+        let mut once = row("ONCE", "INE0000000E1", 10_000, 0);
+        once.volume = 1_500;
+        let sessions = vec![vec![big.clone(), busy.clone(), gone, once], vec![big, busy]];
+        let listed: HashSet<&str> = ["BIG", "BUSY", "ONCE", "QUIET"].into_iter().collect();
+        // BUSY 50,000 a day, BIG 10,000, ONCE 150,000 over two sessions is 75,000; GONE is not listed.
+        assert_eq!(by_turnover(&sessions, &listed), ["ONCE", "BUSY", "BIG", "QUIET"]);
     }
 
     #[test]

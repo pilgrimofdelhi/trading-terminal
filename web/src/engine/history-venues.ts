@@ -10,6 +10,7 @@ import * as hyperliquid from '../venues/hyperliquid/candles';
 import * as kraken from '../venues/kraken/candles';
 import * as lighter from '../venues/lighter/candles';
 import { intervalMs, type Range, type Row } from './exchange-rest';
+import { indexAuth } from './index-auth';
 
 /** Each exchange's candle pages, from its module (venues/). Bitget's, which gather pages of two kinds, are in the newer exchanges' file. */
 const ROWS: Record<string, Rows> = { okx: okx.rows, hyperliquid: hyperliquid.rows, kraken: kraken.rows, lighter: lighter.rows };
@@ -27,7 +28,7 @@ export async function venueRows(ref: MarketRef, native: string, interval: string
       let url = `/api/index/candles?symbol=${ref.symbol}&interval=${interval}&limit=${limit}`;
       if (range.start !== undefined) url += `&start=${range.start}`;
       if (range.end !== undefined) url += `&end=${range.end}`;
-      const res = await fetch(url);
+      const res = await fetch(url, { headers: indexAuth() });
       const body = (await res.json()) as Row[] | { error?: string };
       if (!Array.isArray(body)) throw new Error(body.error || `the index answered ${res.status}`);
       return body;

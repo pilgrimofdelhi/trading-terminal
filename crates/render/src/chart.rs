@@ -590,6 +590,9 @@ pub struct Chart {
     liquidations: Vec<Liquidation>,
     /// Added to a time before it is written on the axis: the reader's time zone.
     utc_offset: i64,
+    /// Where the market's session opens, ms after UTC midnight: intraday bars
+    /// count from it (`ChartTimeframe::align_at`). 0 for markets that never close.
+    session_anchor: i64,
     /// `Some(period)` draws TPO profiles, one a period, in place of candles.
     tpo: Option<tpo::Period>,
     tpo_settings: tpo::Settings,
@@ -726,6 +729,7 @@ impl Chart {
             tails: Vec::new(),
             liquidations: Vec::new(),
             utc_offset: 0,
+            session_anchor: 0,
             tpo: None,
             tpo_settings: tpo::Settings::default(),
             tpo_edits: tpo::Edits::default(),
@@ -1320,6 +1324,15 @@ impl Chart {
         let offset = i64::from(minutes.clamp(-14 * 60, 14 * 60)) * 60_000;
         if offset != self.utc_offset {
             self.utc_offset = offset;
+            self.touch();
+        }
+    }
+
+    /// Where the market's session opens, ms after UTC midnight, for the
+    /// countdown and the empty slots past the last bar to agree with the bars.
+    pub fn set_session_anchor(&mut self, anchor: i64) {
+        if anchor != self.session_anchor {
+            self.session_anchor = anchor;
             self.touch();
         }
     }
@@ -2792,7 +2805,7 @@ impl Chart {
             let (mut t, mut i) = (last.time, n);
             loop {
                 let x = self.time.x(i as f64) as f32;
-                let next = self.timeframe.end(t);
+                let next = self.timeframe.end_at(t, self.session_anchor);
                 if x >= plot_w || next <= t {
                     break;
                 }
@@ -3261,7 +3274,7 @@ impl Chart {
         let p = self.precision();
         badges.push(Badge { pane: 0, y: last_y, text: self.price_text(last.close, 0.0), bg: last_color, fg: last_color.contrast_text(), mark: None });
         if !self.replay {
-            let close_at = self.timeframe.end(self.timeframe.align(now));
+            let close_at = self.timeframe.end_at(self.timeframe.align_at(now, self.session_anchor), self.session_anchor);
             badges.push(Badge { pane: 0, y: last_y + badge_h, text: format_countdown(close_at - now), bg: t.countdown_background, fg: t.countdown_text, mark: None });
         }
         for tag in &tpo_tags {
@@ -3764,7 +3777,7 @@ impl Chart {
         let logical = time_to_logical(&self.times, time)?;
         let longer = shape.timeframe.is_some_and(|tf| bar_span(tf) < bar_span(self.timeframe));
         let newest = self.bar(self.total_bars().checked_sub(1)?)?.time;
-        let held = self.times.first().is_some_and(|first| time >= *first) && time < self.timeframe.end(newest) as f64;
+        let held = self.times.first().is_some_and(|first| time >= *first) && time < self.timeframe.end_at(newest, self.session_anchor) as f64;
         Some(if longer && held { logical.floor() } else { logical })
     }
 
@@ -4994,13 +5007,13 @@ impl Chart {
         if slot >= n {
             let mut t = self.bar((n - 1) as usize)?.time;
             for _ in 0..(slot - n + 1).min(100_000) {
-                t = self.timeframe.end(t);
+                t = self.timeframe.end_at(t, self.session_anchor);
             }
             return Some(t);
         }
         let first = self.bar(0)?.time;
-        let step = self.bar(1).map_or(self.timeframe.end(first) - first, |b| b.time - first);
-        Some(self.timeframe.align(first + slot * step))
+        let step = self.bar(1).map_or(self.timeframe.end_at(first, self.session_anchor) - first, |b| b.time - first);
+        Some(self.timeframe.align_at(first + slot * step, self.session_anchor))
     }
 
     fn zoom_price(&mut self, pane: usize, factor: f64) {

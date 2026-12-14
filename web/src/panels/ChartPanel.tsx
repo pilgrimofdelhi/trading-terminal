@@ -35,6 +35,9 @@ import { readJson, readPref, writePref } from '../lib/prefs';
 import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from '../lib/chart-view';
 import { candleStyles, LEGEND, WATERMARK } from '../lib/theme';
 import { classLine, facts, healthOf, resultsFact } from '../lib/stock-info';
+import { watchRvol, withLiveRvol, type RvolReading } from '../lib/rvol';
+import { authHeaders } from '../lib/owner';
+import { loadMtf, mtfChip, mtfOf } from '../lib/mtf';
 import { financialsOf, keyFigures } from '../lib/financials';
 import { calendarOf, nextResults, whenFrom } from '../lib/calendar';
 /** Loaded once a watermark is turned on: most charts never need it. */
@@ -469,6 +472,24 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     async (ex) => healthOf(ex === 'NSE' ? 'nse' : 'bse'),
   );
   const stockHealth = () => (health.error ? undefined : health()?.get(market()));
+  // Time-of-day RVol, live while NSE is open (lib/rvol): in the box in place of the day's figure.
+  const [liveRvol, setLiveRvol] = createSignal<RvolReading | null>(null);
+  createEffect(() => {
+    const m = market();
+    setLiveRvol(null);
+    if (props.panel.infoShut || stockExchange(m) !== 'NSE') return;
+    onCleanup(watchRvol(m, (r) => setLiveRvol(r), authHeaders));
+  });
+  // On the broker's MTF list (lib/mtf): a chip in the box's head, for NSE stocks.
+  const [mtfList] = createResource(
+    () => (!props.panel.infoShut && stockExchange(market()) === 'NSE' ? true : null),
+    () => loadMtf().catch(() => null),
+  );
+  const mtfState = () => {
+    const list = mtfList.error ? null : mtfList();
+    const state = list ? mtfOf(list, market()) : null;
+    return list && state ? mtfChip(state, list) : null;
+  };
   // Its financials from screener.in (lib/financials), once the box is open: P/E, ROE, growth, debt, promoters.
   const [finRes] = createResource(
     () => (!props.panel.infoShut && stockExchange(market()) ? market() : null),
@@ -2482,15 +2503,22 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               <div class="stock-info" style={props.panel.axisLeft || axisX() <= 0 ? { right: '8px' } : { right: `${(box?.clientWidth ?? 0) - axisX() + 8}px` }} onPointerDown={(e) => e.stopPropagation()}>
                 <div class="si-head">
                   <span class="si-class" data-tip={(h().themes ?? []).length ? `Themes: ${(h().themes ?? []).join(', ')}` : 'Sector · industry'}>{classLine(h()) || '—'}</span>
+                  <Show when={mtfState()}>
+                    {(c) => (
+                      <span class="mtf-chip" classList={{ 'mtf-on': c().on, 'mtf-off': !c().on }} data-tip={c().tip}>
+                        {c().text}
+                      </span>
+                    )}
+                  </Show>
                   <button class="iconbtn" aria-label={tl('Hide')} data-tip="Hide the box — “Info” in the chart’s header brings it back" onClick={() => patchPanel(id, { infoShut: true })}>
                     <Icon name="close" size={9} />
                   </button>
                 </div>
-                <For each={[...facts(h()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : []), ...[resultsFact(eventList())].filter((f): f is NonNullable<typeof f> => f !== null), ...nextResultsFact()]}>
+                <For each={[...withLiveRvol(facts(h()), liveRvol()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : []), ...[resultsFact(eventList())].filter((f): f is NonNullable<typeof f> => f !== null), ...nextResultsFact()]}>
                   {(f) => (
                     <div class="si-row" data-tip={f.tip}>
                       <span>{tl(f.label)}</span>
-                      <b class={f.tone ?? ''}>{f.value}</b>
+                      <b class={[f.tone, 'cls' in f ? f.cls : undefined].filter(Boolean).join(' ')}>{f.value}</b>
                     </div>
                   )}
                 </For>

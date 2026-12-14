@@ -1,0 +1,33 @@
+[package]
+name = "tradoor-brokers"
+description = "Brokers behind one set of traits: market data, account and orders. Dhan first; no axum, no order placing."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["dhan"]
+# Dhan's REST and feed adapter (WP4-6).
+dhan = ["dep:reqwest", "dep:tokio-tungstenite", "dep:tradoor-limits", "dep:flate2", "tokio/rt", "tokio/net", "tokio/macros"]
+# FakeBroker, for tests of this crate and of the server.
+fake = []
+
+[dependencies]
+tradoor-core.workspace = true
+tradoor-limits = { workspace = true, optional = true }
+base64 = "0.22.1"
+flate2 = { version = "1.1.10", optional = true }
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink"] }
+reqwest = { version = "0.13.5", optional = true }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+thiserror = "2.0.20"
+tokio = { version = "1.53.1", features = ["sync", "time"] }
+tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["connect", "rustls-tls-native-roots"], optional = true }
+tracing = "0.1.44"
+
+[dev-dependencies]
+axum = "0.8.9"
+reqwest = "0.13.5"
+tokio = { version = "1.53.1", features = ["macros", "rt", "rt-multi-thread", "net", "sync", "time"] }

@@ -30,6 +30,7 @@ mod seconds;
 mod settled;
 mod ihsg;
 mod bhavcopy;
+mod brokers;
 mod screens;
 mod sectors;
 mod filings;
@@ -38,11 +39,16 @@ mod import;
 mod hl_liquidations;
 mod inflate;
 mod indices;
+mod intraday;
+mod intraday_backfill;
 mod journal;
 mod limits;
 mod liq_map;
+mod live;
+mod live_ws;
 mod local;
 mod messenger;
+mod mtf;
 mod notify;
 mod liquidations;
 mod long_short;
@@ -56,6 +62,7 @@ mod scripts;
 mod username;
 mod relay;
 mod rule_watch;
+mod rvol;
 mod research;
 mod session;
 mod signals;
@@ -142,6 +149,34 @@ struct Cli {
     /// The first day of the bhavcopy history fetched, YYYY-MM-DD.
     #[arg(long, env = "TRADOOR_BHAVCOPY_FROM", default_value = "2018-01-01")]
     bhavcopy_from: String,
+    /// A Dhan account's client id, for NSE's live ticks and intraday history.
+    /// Without it no broker is set up and NSE's stocks stay end-of-day.
+    #[arg(long, env = "TRADOOR_DHAN_CLIENT_ID", default_value = "", hide_env_values = true)]
+    dhan_client_id: String,
+    /// Dhan's access token (it lasts a day). One pasted in Settings is saved
+    /// in the secrets folder and used while it runs out later than this one.
+    #[arg(long, env = "TRADOOR_DHAN_ACCESS_TOKEN", default_value = "", hide_env_values = true)]
+    dhan_access_token: String,
+    /// Where secrets (the broker's saved token) are kept: never served. By
+    /// default `{data-dir}/secrets`, inside the data volume so they outlive a
+    /// container, outside every folder `/data` serves.
+    #[arg(long, env = "TRADOOR_SECRETS_DIR")]
+    secrets_dir: Option<PathBuf>,
+    /// Renew Dhan's access token automatically before it runs out (while the
+    /// server runs); `false` turns it off.
+    #[arg(long, env = "TRADOOR_DHAN_AUTO_RENEW", default_value = "true")]
+    dhan_auto_renew: String,
+    /// The server owner's account id (Settings → Account), who alone may set
+    /// the broker's token and upload the MTF list. Not needed in local mode,
+    /// whose one account is the owner; without it elsewhere nobody may.
+    #[arg(long, env = "TRADOOR_OWNER", default_value = "")]
+    owner: String,
+    /// Markets streamed live from the broker at once, at most.
+    #[arg(long, env = "TRADOOR_LIVE_MAX", default_value_t = live::DEFAULT_MAX)]
+    live_max: usize,
+    /// NSE stocks, by turnover, whose intraday history is downloaded overnight.
+    #[arg(long, env = "TRADOOR_INTRADAY_UNIVERSE", default_value_t = intraday_backfill::DEFAULT_UNIVERSE)]
+    intraday_universe: usize,
 }
 
 #[derive(Subcommand)]
@@ -219,7 +254,11 @@ async fn main() -> anyhow::Result<()> {
     unsafe {
         libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
     }
-    tracing_subscriber::fmt().with_target(false).init();
+    {
+        use tracing_subscriber::layer::SubscriberExt;
+        use tracing_subscriber::util::SubscriberInitExt;
+        tracing_subscriber::fmt().with_target(false).finish().with(log_filter()).init();
+    }
     // This process's share of every exchange's allowance: see tradoor_limits.
     tradoor_limits::init(tradoor_limits::Role::Server);
     let cli = Cli::parse();
@@ -366,6 +405,19 @@ async fn main() -> anyhow::Result<()> {
             training::start(work.clone(), doh.clone(), training.clone());
             let presence = presence::Presence::start(&cli.admin_key, work.clone());
             let liq_map = if open_interest.is_some() { Some(liq_map::LiqMap::new(&doh, DataDir::new(&cli.data_dir))?) } else { None };
+            // A broker only when its client id was given: without one the server runs as before.
+            let secrets = cli.secrets_dir.clone().unwrap_or_else(|| cli.data_dir.join(tradoor_brokers::config::DEFAULT_SECRETS));
+            if let Err(e) = tradoor_brokers::config::private_dir(&secrets) {
+                tracing::warn!(error = %e, dir = %secrets.display(), "the secrets folder could not be made");
+            }
+            let dhan = tradoor_brokers::DhanConfig::new(&cli.dhan_client_id, &cli.dhan_access_token, &cli.data_dir).map(|c| c.with_urls(tradoor_brokers::DhanUrls::from_env()).with_secrets_dir(&secrets).with_auto_renew(tradoor_brokers::config::flag_on(Some(&cli.dhan_auto_renew))));
+            let brokers = brokers::Brokers::new(dhan, &cli.data_dir, Some(cli.owner.clone()));
+            brokers.spawn_renewal();
+            let intraday = intraday::Intraday::open(&cli.data_dir);
+            let live = live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max);
+            intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe);
+            let rvol = rvol::Rvol::start(live.clone(), &intraday, &brokers.clock, &cli.data_dir);
+            let mtf = mtf::Mtf::open(&cli.data_dir, &doh);
             let state = api::AppState {
                 liq_map,
                 econ,
@@ -393,6 +445,11 @@ async fn main() -> anyhow::Result<()> {
                 promos,
                 messenger,
                 local,
+                brokers,
+                live,
+                intraday,
+                rvol,
+                mtf,
             };
             let app = api::router(state, cli.data_dir.clone(), cli.web_dir.clone());
             let listener = tokio::net::TcpListener::bind(cli.bind).await.with_context(|| format!("binding {}", cli.bind))?;
@@ -424,6 +481,15 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
+/// What is logged: INFO and up; the WebSocket and HTTP clients' own logs
+/// never below INFO, whatever else changes, as at DEBUG and TRACE they write
+/// the URLs they open, and the broker's feed URL carries its token.
+fn log_filter() -> tracing_subscriber::filter::Targets {
+    use tracing_subscriber::filter::LevelFilter;
+    let capped = ["tungstenite", "tokio_tungstenite", "hyper", "hyper_util", "reqwest", "h2"];
+    capped.into_iter().fold(tracing_subscriber::filter::Targets::new().with_default(LevelFilter::INFO), |f, target| f.with_target(target, LevelFilter::INFO))
+}
+
 /// SIGTERM (docker stop) or Ctrl+C.
 async fn shutdown() {
     #[cfg(unix)]
@@ -436,4 +502,18 @@ async fn shutdown() {
     }
     #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_feed_url_cannot_reach_the_log() {
+        use tracing::Level;
+        let f = super::log_filter();
+        for target in ["tungstenite::handshake::client", "tokio_tungstenite", "hyper_util::client::legacy::connect::http", "reqwest::connect"] {
+            assert!(!f.would_enable(target, &Level::DEBUG) && !f.would_enable(target, &Level::TRACE), "{target}");
+            assert!(f.would_enable(target, &Level::INFO), "{target}");
+        }
+        assert!(f.would_enable("tradoor_server::live", &Level::INFO));
+    }
 }

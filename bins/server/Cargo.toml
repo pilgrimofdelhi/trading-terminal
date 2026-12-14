@@ -12,6 +12,7 @@ getrandom = "0.3.4"
 tradoor-codec = { workspace = true, features = ["gzip", "manifest"] }
 tradoor-venues.workspace = true
 tradoor-limits.workspace = true
+tradoor-brokers.workspace = true
 tradoor-store = { path = "../../crates/store" }
 anyhow = "1.0.104"
 axum = { version = "0.8.9", features = ["ws"] }
@@ -35,6 +36,9 @@ tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 brotli = "9.0.0"
 flate2 = "1.1.10"
+
+[dev-dependencies]
+tradoor-brokers = { workspace = true, features = ["fake"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2.191"
