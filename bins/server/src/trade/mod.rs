@@ -25,13 +25,16 @@
 //!
 //! **Files** (`{data}/trade/`, 0600 in a 0700 folder, written whole through a
 //! temporary file, outside what `/data` serves: `api::public_data_path`):
-//! `settings.json`, `plan/{YYYYMMDD}.json`, `state.json` (positions, pending
-//! entries, tickets, the risk book, per-market entry counters, the kill
-//! switch's mode override), `paper.json` (the PaperBroker's snapshot, written
-//! with `state.json` from one moment) and `journal/{YYYYMMDD}.jsonl` (the
-//! engine's `JournalEvent` lines and the paper fills). Everything comes back
-//! on a restart; open positions are reconciled with the paper broker's (a
-//! mismatch is logged).
+//! `settings.json`, `plan/{YYYYMMDD}.json`, `book.json` (`{generation, state,
+//! paper}` in one file, so the two can never be of different moments: the
+//! state is the positions, pending entries, tickets, the risk book, per-market
+//! entry counters and the kill switch's mode override; paper is the
+//! PaperBroker's snapshot) and `journal/{YYYYMMDD}.jsonl` (the engine's
+//! `JournalEvent` lines and the paper fills). Everything comes back on a
+//! restart, and the positions are then made to agree with the paper broker's
+//! books, which are the truth (`Inner::reconcile`: cut, adopted at a rule
+//! stop, missing stops placed again; tag counters moved past every tag the
+//! broker has). The older `state.json` + `paper.json` pair is read once and removed.
 //!
 //! **Reset** (`POST /api/trade/paper/reset`): a fresh `PaperBroker` of a new
 //! capital once the account is flat (or, forced, after every order is
@@ -63,10 +66,11 @@ pub const NIFTY: &str = "index:NIFTY_50_NSEI";
 pub trait MarketInfo: Send + Sync {
     /// The stock's completed daily bars before `today`, oldest first (PDH, daily ATR).
     fn daily(&self, market: &str, today: IstDate) -> Vec<Candle>;
-    /// The stock's last 5-min bars of the sessions before `today`, oldest first (the trail's warm-up).
+    /// The stock's last 5-min bars of the sessions before `today`, oldest
+    /// first, split-adjusted as the charts show them (the trail's warm-up).
     fn recent_5m(&self, market: &str, today: IstDate) -> Vec<Candle>;
-    /// NIFTY 50's daily closes before `today`, oldest first.
-    fn nifty_closes(&self, today: IstDate) -> Vec<f64>;
+    /// NIFTY 50's daily closes before `today` with their dates, oldest first.
+    fn nifty_closes(&self, today: IstDate) -> Vec<(IstDate, f64)>;
     /// The stock's results and board-meeting dates from `today` on, `YYYY-MM-DD`.
     fn events(&self, market: &str, today: IstDate) -> Vec<String>;
     /// `None`: not MTF-eligible; else its leverage, when the list gives one.
@@ -99,7 +103,11 @@ impl MarketInfo for ServerInfo {
 
     fn recent_5m(&self, market: &str, today: IstDate) -> Vec<Candle> {
         let symbol = symbol_of(market);
-        let mut bars = self.intraday.read(symbol, Interval::M5, today.add_days(-10).at_minute(0), today.at_minute(0)).unwrap_or_default();
+        // The charts' read: adjusted for splits and bonuses by the daily bars, so a
+        // warm-up across a corporate action is in today's prices.
+        let midnight = today.at_minute(0);
+        let mut bars = self.intraday.bars(symbol, tradoor_core::ChartTimeframe::M5, Some(today.add_days(-10).at_minute(0)), Some(midnight), 2_000, &self.indices.daily_of(symbol));
+        bars.retain(|c| c.open_time < midnight);
         let keep = 120;
         if bars.len() > keep {
             bars.drain(..bars.len() - keep);
@@ -107,9 +115,9 @@ impl MarketInfo for ServerInfo {
         bars
     }
 
-    fn nifty_closes(&self, today: IstDate) -> Vec<f64> {
+    fn nifty_closes(&self, today: IstDate) -> Vec<(IstDate, f64)> {
         let Some(nse) = self.indices.nse_stocks() else { return Vec::new() };
-        nse.daily_closes(symbol_of(NIFTY)).into_iter().filter(|(day, _)| *day < today.0).map(|(_, c)| c).collect()
+        nse.daily_closes(symbol_of(NIFTY)).into_iter().filter(|(day, _)| *day < today.0).map(|(day, c)| (IstDate(day), c)).collect()
     }
 
     fn events(&self, market: &str, today: IstDate) -> Vec<String> {

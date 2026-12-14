@@ -80,7 +80,7 @@ async fn settings_get(State(api): State<TradeApi>, headers: HeaderMap) -> ApiRes
 /// paper reset.
 async fn settings_put(State(api): State<TradeApi>, headers: HeaderMap, bytes: Bytes) -> ApiResult<Json<Value>> {
     owner(&api, headers).await?;
-    let s: Settings = needed(&bytes)?;
+    let s = merged(&api.trade.settings(), needed(&bytes)?)?;
     let saved = api.trade.put_settings(s)?;
     let (paper_capital, flat) = api.trade.paper_capital();
     let mut v = serde_json::to_value(saved).map_err(|e| ApiError::bad_request(e.to_string()))?;
@@ -89,6 +89,17 @@ async fn settings_put(State(api): State<TradeApi>, headers: HeaderMap, bytes: By
         o.insert("paperFlat".into(), flat.into());
     }
     Ok(Json(v))
+}
+
+/// The settings saved with the fields of `body` over them: a partial body
+/// changes only what it names (the whole object works as before).
+fn merged(current: &Settings, body: Value) -> ApiResult<Settings> {
+    let Value::Object(fields) = body else { return Err(ApiError::bad_request("the settings must be a JSON object")) };
+    let mut v = serde_json::to_value(current).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    if let Some(o) = v.as_object_mut() {
+        o.extend(fields);
+    }
+    serde_json::from_value(v).map_err(|e| ApiError::bad_request(format!("the body is not what was expected: {e}")))
 }
 
 #[derive(Deserialize)]

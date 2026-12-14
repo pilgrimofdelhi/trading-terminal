@@ -28,6 +28,8 @@ enum Write_ {
     Append(PathBuf, String),
     /// A folder made readable by this user only (0700).
     Dir(PathBuf),
+    /// A file removed, if it is there.
+    Remove(PathBuf),
     Barrier(oneshot::Sender<()>),
 }
 
@@ -42,6 +44,10 @@ impl Store {
                     Write_::Whole(path, bytes) => tradoor_brokers::config::write_private(&path, &bytes).map_err(|e| ("a file", e)),
                     Write_::Append(path, text) => append_private(&path, &text).map_err(|e| ("the journal", e)),
                     Write_::Dir(path) => tradoor_brokers::config::private_dir(&path).map_err(|e| ("a folder", e)),
+                    Write_::Remove(path) => match std::fs::remove_file(&path) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(("an old file", e)),
+                        _ => Ok(()),
+                    },
                     Write_::Barrier(tx) => {
                         let _ = tx.send(());
                         Ok(())
@@ -71,10 +77,18 @@ impl Store {
         self.dir.join("plan").join(format!("{}.json", ymd(date)))
     }
 
+    /// The state and the paper account together, of one moment:
+    /// `{generation, state, paper}`, replaced whole on each write.
+    pub fn book_path(&self) -> PathBuf {
+        self.dir.join("book.json")
+    }
+
+    /// The state alone, as it was kept before `book.json` (read once, then removed).
     pub fn state_path(&self) -> PathBuf {
         self.dir.join("state.json")
     }
 
+    /// The paper account alone, as it was kept before `book.json` (read once, then removed).
     pub fn paper_path(&self) -> PathBuf {
         self.dir.join("paper.json")
     }
@@ -101,6 +115,10 @@ impl Store {
         if !text.is_empty() {
             let _ = self.tx.send(Write_::Append(path, text));
         }
+    }
+
+    pub fn remove(&self, path: PathBuf) {
+        let _ = self.tx.send(Write_::Remove(path));
     }
 
     /// Makes a folder and its parent `archive/` (or whatever it is) 0700, in order with the writes.

@@ -27,6 +27,8 @@ struct FakeInfo {
     daily: Mutex<HashMap<String, Vec<Candle>>>,
     recent: Mutex<HashMap<String, Vec<Candle>>>,
     nifty: Mutex<Vec<f64>>,
+    /// The last daily bar's day of every market and NIFTY: the previous trading day of `today` unless set.
+    last_day: Mutex<Option<IstDate>>,
     events: Mutex<HashMap<String, Vec<String>>>,
     mtf: Mutex<HashMap<String, Option<f64>>>,
     rvol: Mutex<HashMap<String, f64>>,
@@ -34,13 +36,18 @@ struct FakeInfo {
 
 impl MarketInfo for FakeInfo {
     fn daily(&self, market: &str, today: IstDate) -> Vec<Candle> {
-        self.daily.lock().unwrap().get(market).cloned().unwrap_or_default().into_iter().filter(|c| c.open_time < today.utc_midnight_ms()).collect()
+        // The fixture's bars, dated back from the day the bhavcopy has (yesterday's trading day).
+        let bars = self.daily.lock().unwrap().get(market).cloned().unwrap_or_default();
+        let days = self.days_before(today, bars.len());
+        bars.into_iter().zip(days).map(|(c, d)| Candle { open_time: d.utc_midnight_ms(), ..c }).collect()
     }
     fn recent_5m(&self, market: &str, _today: IstDate) -> Vec<Candle> {
         self.recent.lock().unwrap().get(market).cloned().unwrap_or_default()
     }
-    fn nifty_closes(&self, _today: IstDate) -> Vec<f64> {
-        self.nifty.lock().unwrap().clone()
+    fn nifty_closes(&self, today: IstDate) -> Vec<(IstDate, f64)> {
+        let closes = self.nifty.lock().unwrap().clone();
+        let days = self.days_before(today, closes.len());
+        days.into_iter().zip(closes).collect()
     }
     fn events(&self, market: &str, _today: IstDate) -> Vec<String> {
         self.events.lock().unwrap().get(market).cloned().unwrap_or_default()
@@ -51,6 +58,21 @@ impl MarketInfo for FakeInfo {
     fn rvol(&self, markets: &[String]) -> HashMap<String, f64> {
         let r = self.rvol.lock().unwrap();
         markets.iter().filter_map(|m| Some((m.clone(), *r.get(m)?))).collect()
+    }
+}
+
+impl FakeInfo {
+    /// `n` trading days, oldest first, up to the last day the bhavcopy has.
+    fn days_before(&self, today: IstDate, n: usize) -> Vec<IstDate> {
+        let clock = NseClock::new();
+        let last = self.last_day.lock().unwrap().or_else(|| clock.prev_trading_day(today)).unwrap();
+        let mut days = vec![last];
+        while days.len() < n {
+            days.push(clock.prev_trading_day(*days.last().unwrap()).unwrap());
+        }
+        days.truncate(n);
+        days.reverse();
+        days
     }
 }
 
@@ -282,12 +304,12 @@ async fn a_full_day_confirm_ticket_partial_breakeven_trail_and_exit() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        for f in ["state.json", "paper.json", "settings.json", "plan/20261214.json", "journal/20261214.jsonl"] {
+        for f in ["book.json", "settings.json", "plan/20261214.json", "journal/20261214.jsonl"] {
             let mode = std::fs::metadata(t.trade.store_dir().join(f)).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "{f}");
         }
     }
-    for p in ["/trade/state.json", "/trade/paper.json", "/trade/journal/20261214.jsonl", "/trade/settings.json", "/trade/plan/20261214.json"] {
+    for p in ["/trade/book.json", "/trade/state.json", "/trade/paper.json", "/trade/journal/20261214.jsonl", "/trade/settings.json", "/trade/plan/20261214.json"] {
         assert!(!crate::api::public_data_path(p), "{p}");
     }
     // The hub streams the plan's markets (with the account's positions, apart from them).
@@ -461,9 +483,9 @@ async fn an_mtf_position_is_re_stopped_each_morning_and_exits_on_a_gap() {
     assert_eq!(carried["product"], "mtf");
     let carry_stop = carried["stop"].as_f64().unwrap();
     assert_eq!(carry_stop, 99.0, "the carry day's low");
-    // The close: the day rolls; stops were day orders.
+    // The close: the day rolls; stops were day orders, so the carried one is placed again at once.
     t.timer(15, 36, 0).await;
-    assert_eq!(t.paper_orders_open(), 0);
+    assert_eq!(t.paper_orders_open(), 1, "one stop for the night");
     // Tuesday: a new book; at the first tick after the open, the stop goes in again.
     t.day = MON.add_days(1);
     t.timer(9, 0, 0).await;
@@ -578,7 +600,7 @@ async fn manual_orders_tickets_and_stops() {
     let bad = t.trade.order(ManualOrder { market: "binance:BTCUSDT".into(), side: "buy".into(), qty: 5, kind: "market".into(), price: None, trigger: None, product: "intraday".into(), stop: None }).unwrap_err();
     assert_eq!(bad.0, axum::http::StatusCode::BAD_REQUEST);
     // Notional cap.
-    let big = t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 3000, kind: "limit".into(), price: Some(199.0), trigger: None, product: "intraday".into(), stop: None }).unwrap_err();
+    let big = t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 3000, kind: "limit".into(), price: Some(199.0), trigger: None, product: "intraday".into(), stop: Some(190.0) }).unwrap_err();
     assert_eq!(big.0, axum::http::StatusCode::CONFLICT);
     assert!(big.1.starts_with("Notional"));
     // Settings: validated.
@@ -677,6 +699,13 @@ async fn the_api_is_the_owner_s_alone_and_answers_json() {
     assert_eq!((s["capital"].clone(), s["mode"].clone(), s["entryEnd"].clone(), s["riskPct"].clone()), (json!(500000.0), json!("auto"), json!("13:30"), json!(0.5)));
     // The paper account still has the capital it started with: the web can offer a reset.
     assert_eq!((s["paperCapital"].clone(), s["paperFlat"].clone()), (json!(1000000.0), json!(true)));
+    // A partial body changes what it names only; an empty one changes nothing.
+    let put = |body: Value| http.put(url("/settings")).header("x-who", "owner").header("content-type", "application/json").body(body.to_string()).send();
+    let s: Value = put(json!({ "riskPct": 0.4 })).await.unwrap().text().await.unwrap().parse().unwrap();
+    assert_eq!((s["capital"].clone(), s["mode"].clone(), s["entryEnd"].clone(), s["riskPct"].clone()), (json!(500000.0), json!("auto"), json!("13:30"), json!(0.4)));
+    let s: Value = put(json!({})).await.unwrap().text().await.unwrap().parse().unwrap();
+    assert_eq!((s["capital"].clone(), s["riskPct"].clone()), (json!(500000.0), json!(0.4)));
+    assert_eq!(put(json!([1])).await.unwrap().status(), reqwest::StatusCode::BAD_REQUEST);
     let bad = http.put(url("/settings")).header("x-who", "owner").header("content-type", "application/json").body(json!({ "paper": false }).to_string()).send().await.unwrap();
     assert_eq!(bad.status(), reqwest::StatusCode::BAD_REQUEST);
     // A plan PUT answers the GET form.
@@ -887,4 +916,424 @@ async fn a_forced_reset_with_no_price_for_a_position_changes_nothing() {
     t.trade.flush().await;
     assert!(archives(&t).is_empty());
     assert!(!t.journal(MON).iter().any(|l| l["type"] == "paperReset" || l["reset"] == true));
+}
+
+// ---------------------------------------------------------------- audit regressions (Phase C audit, inverted proofs)
+
+fn mbuy(market: &str, qty: u32, kind: &str, price: Option<f64>, product: &str, stop: Option<f64>) -> ManualOrder {
+    ManualOrder { market: market.into(), side: "buy".into(), qty, kind: kind.into(), price, trigger: None, product: product.into(), stop }
+}
+
+fn msell(market: &str, qty: u32, kind: &str, price: Option<f64>, product: &str) -> ManualOrder {
+    ManualOrder { market: market.into(), side: "sell".into(), qty, kind: kind.into(), price, trigger: None, product: product.into(), stop: None }
+}
+
+fn paper_qty(t: &T, m: &str, product: tradoor_brokers::Product) -> i64 {
+    t.trade.with(|i| i.broker.positions_detail().iter().filter(|b| b.market == m && b.product == product).map(|b| b.qty).sum())
+}
+
+/// The paper broker's working stop orders of a market: (product, qty, trigger).
+fn stops_of(t: &T, m: &str) -> Vec<(tradoor_brokers::Product, u32, f64)> {
+    t.trade.with(|i| i.broker.open_orders().into_iter().filter(|o| o.request.market == m && o.request.kind == tradoor_brokers::OrderKind::Sl).map(|o| (o.request.product, o.request.qty, o.request.trigger.unwrap_or_default())).collect())
+}
+
+/// A carried MTF position in A, the day after: Tuesday 09:05, before the open.
+async fn mtf_before_tuesday_open(t: &mut T) {
+    two_positions_to_review(t).await;
+    t.timer(15, 0, 0).await;
+    t.timer(15, 15, 0).await;
+    assert_eq!(t.position(A)["product"], "mtf");
+    t.timer(15, 36, 0).await;
+    t.day = MON.add_days(1);
+    t.timer(9, 0, 0).await;
+    t.timer(9, 5, 0).await;
+}
+
+/// F1 (Medium-1): a ticket is confirmed only inside the entry window (a minute's
+/// grace for the bar that closes at entryEnd); 55 minutes later it is refused.
+#[tokio::test]
+async fn a_ticket_is_not_confirmed_after_the_entry_window() {
+    let s = Settings { mode: Mode::Confirm, ticket_ttl_sec: 600, ..Settings::default() };
+    let mut t = T::new(s).await;
+    assert_eq!(t.trade.put_settings(Settings { ticket_ttl_sec: 3600, ..Settings::default() }).unwrap_err().0, axum::http::StatusCode::BAD_REQUEST, "at most 600 s");
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto), (B, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.tick(A, 9, 16, 0, 99.0).await;
+    t.tick(A, 13, 55, 10, 101.0).await;
+    t.tick(A, 13, 59, 30, 101.5).await;
+    t.tick(A, 14, 0, 5, 101.6).await;
+    let tk = t.trade.tickets_view()[0].clone();
+    assert!(tk["id"].is_string(), "a ticket on the 13:55 bar: {tk}");
+    t.tick(A, 14, 9, 0, 101.6).await;
+    let err = t.trade.confirm(tk["id"].as_str().unwrap(), None).unwrap_err();
+    assert_eq!(err.0, axum::http::StatusCode::CONFLICT);
+    assert!(err.1.starts_with("Entries are taken from 09:15 to 14:00"), "{}", err.1);
+    assert!(t.position(A).is_null());
+    // B's ticket on the same bar, confirmed within the grace: taken.
+    t.tick(B, 9, 16, 0, 199.0).await;
+    t.tick(B, 13, 59, 30, 202.0).await;
+    t.tick(B, 14, 0, 6, 202.1).await;
+    let tk = t.trade.tickets_view().as_array().unwrap().iter().find(|k| k["market"] == B).cloned().unwrap();
+    t.tick(B, 14, 0, 40, 202.1).await;
+    t.trade.confirm(tk["id"].as_str().unwrap(), None).unwrap();
+    assert_eq!(t.position(B)["status"], "open");
+}
+
+/// F1b (High-3): no manual intraday or MTF buy after the square-off (or before
+/// 09:15); one before it is taken.
+#[tokio::test]
+async fn a_manual_buy_after_the_square_off_is_refused() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.timer(9, 12, 0).await;
+    let early = t.trade.order(mbuy(B, 100, "limit", Some(199.0), "intraday", Some(196.0))).unwrap_err();
+    assert_eq!(early.0, axum::http::StatusCode::CONFLICT);
+    assert!(early.1.starts_with("Intraday and MTF buys are taken from 09:15 to the square-off (15:15)"), "{}", early.1);
+    t.timer(15, 15, 0).await;
+    t.tick(B, 15, 25, 0, 199.0).await;
+    let late = t.trade.order(mbuy(B, 100, "market", None, "intraday", Some(196.0))).unwrap_err();
+    assert_eq!(late.0, axum::http::StatusCode::CONFLICT);
+    assert!(t.position(B).is_null());
+    t.timer(15, 36, 0).await;
+    assert_eq!(paper_qty(&t, B, tradoor_brokers::Product::Intraday), 0);
+}
+
+/// High-3: an intraday position still open at the day's close (its square-off
+/// missed) is squared off then, not held overnight.
+#[tokio::test]
+async fn an_intraday_position_still_open_at_the_close_is_squared_off() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.tick(B, 15, 10, 0, 199.0).await;
+    t.trade.order(mbuy(B, 100, "market", None, "intraday", Some(196.0))).unwrap();
+    assert_eq!(t.position(B)["status"], "open");
+    // The 15:15 square-off did not happen (as if the server were busy then).
+    t.trade.with(|i| i.st.squared = Some(MON));
+    t.timer(15, 36, 0).await;
+    let p = t.position(B);
+    assert_eq!((p["status"].clone(), p["exitReason"].clone()), (json!("closed"), json!("squareOff")), "{p}");
+    assert_eq!(paper_qty(&t, B, tradoor_brokers::Product::Intraday), 0);
+}
+
+/// F2 (High-2): an intraday buy needs a stop; an unmanaged (CNC) holding counts
+/// in open risk at a rule stop, and its realised loss counts toward the daily
+/// limit, which then locks the day.
+#[tokio::test]
+async fn manual_buys_need_a_stop_and_unmanaged_holdings_count_in_the_risk_book() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    let err = t.trade.order(mbuy(B, 2400, "market", None, "intraday", None)).unwrap_err();
+    assert_eq!(err.0, axum::http::StatusCode::CONFLICT);
+    assert!(err.1.starts_with("A stop is required"), "{}", err.1);
+    let err = t.trade.order(mbuy(A, 10, "market", None, "mtf", None)).unwrap_err();
+    assert!(err.1.contains("No live price") || err.1.starts_with("A stop is required"), "{}", err.1);
+    // CNC: unmanaged, at a rule stop: B's ATR 8 → 0.5 × 8 = 4 below 199 → 195.
+    let o = t.trade.order(mbuy(B, 2400, "market", None, "cnc", None)).unwrap();
+    assert_eq!(o["status"], "filled");
+    assert!(t.position(B).is_null(), "not a managed position");
+    // Its daily figures are read with the next second's timer.
+    t.timer(10, 0, 1).await;
+    assert!(t.trade.with(|i| i.markets()).contains(&B.to_string()));
+    let r = t.trade.risk_view();
+    let open = r["openRisk"].as_f64().unwrap();
+    assert!((open - 2400.0 * (199.0 - 195.0)).abs() < 1.0, "{r}");
+    // A second one passes (1.92% open); 300 more would not (2.04% > 2%).
+    t.trade.order(mbuy(B, 2400, "market", None, "cnc", None)).unwrap();
+    let third = t.trade.order(mbuy(B, 300, "market", None, "cnc", None)).unwrap_err();
+    assert!(third.1.starts_with("Open risk would be"), "{}", third.1);
+    t.tick(B, 10, 30, 0, 190.0).await;
+    let o = t.trade.order(msell(B, 4800, "market", None, "cnc")).unwrap();
+    assert_eq!(o["status"], "filled");
+    let r = t.trade.risk_view();
+    assert!((r["dailyRealised"].as_f64().unwrap() - (190.0 - 199.0) * 4800.0).abs() < 1.0, "{r}");
+    assert_eq!(r["locked"], true, "{r}");
+    t.tick(A, 10, 31, 0, 101.0).await;
+    let err = t.trade.order(mbuy(A, 100, "market", None, "intraday", Some(100.0))).unwrap_err();
+    assert!(err.1.starts_with("Daily loss limit hit"), "{}", err.1);
+    t.trade.flush().await;
+    assert!(t.journal(MON).iter().any(|l| l["type"] == "paperFill" && l["manual"] == true && l["realised"].as_f64().is_some_and(|r| r < 0.0)));
+}
+
+/// F3 (Medium-2): manual sells never go short: what is held less what is
+/// already on sell orders, in every product.
+#[tokio::test]
+async fn manual_sells_never_go_short() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    // Unmanaged intraday shares (as from before buys needed a stop).
+    t.trade.with(|i| i.broker.place_order(tradoor_brokers::OrderRequest { market: B.into(), side: tradoor_brokers::Side::Buy, qty: 100, kind: tradoor_brokers::OrderKind::Market, product: tradoor_brokers::Product::Intraday, price: None, trigger: None, tag: "legacy".into() }));
+    t.trade.order(msell(B, 100, "limit", Some(205.0), "intraday")).unwrap();
+    let second = t.trade.order(msell(B, 100, "limit", Some(205.0), "intraday")).unwrap_err();
+    assert_eq!(second.0, axum::http::StatusCode::CONFLICT);
+    assert!(second.1.contains("100 already on sell orders"), "{}", second.1);
+    t.tick(B, 10, 5, 0, 206.0).await;
+    assert_eq!(paper_qty(&t, B, tradoor_brokers::Product::Intraday), 0, "flat, not short");
+    let cnc = t.trade.order(msell(B, 1, "market", None, "cnc")).unwrap_err();
+    assert_eq!(cnc.0, axum::http::StatusCode::CONFLICT);
+}
+
+/// F4 (High-1): an MTF stop raised before the open, then the open: one stop
+/// order, changed in place, and the position stays.
+#[tokio::test]
+async fn an_mtf_stop_raised_before_the_open_keeps_the_position() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    mtf_before_tuesday_open(&mut t).await;
+    let p = t.position(A);
+    let (id, qty) = (p["id"].as_str().unwrap().to_string(), p["qty"].as_u64().unwrap() as u32);
+    assert_eq!(stops_of(&t, A), [(tradoor_brokers::Product::Mtf, qty, 99.0)], "placed again after the close");
+    t.trade.set_stop(&id, 100.0, false).unwrap();
+    assert_eq!(stops_of(&t, A), [(tradoor_brokers::Product::Mtf, qty, 100.0)], "changed, not a second order");
+    t.tick(A, 9, 15, 5, 103.0).await;
+    let p = t.position(A);
+    assert_eq!((p["status"].clone(), p["exitReason"].clone()), (json!("open"), Value::Null), "{p}");
+    assert_eq!(stops_of(&t, A), [(tradoor_brokers::Product::Mtf, qty, 100.0)]);
+}
+
+/// F4b (High-1, Low-3): the kill switch before the open keeps an MTF position
+/// with one stop for every share (a working trim dropped first), and keeps it
+/// through the open; stop raises still work after the kill.
+#[tokio::test]
+async fn the_kill_switch_before_the_open_keeps_an_mtf_position_with_one_stop() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    mtf_before_tuesday_open(&mut t).await;
+    let p = t.position(A);
+    let (id, qty) = (p["id"].as_str().unwrap().to_string(), p["qty"].as_u64().unwrap() as u32);
+    // A trim working (as after a carry over the risk cap).
+    t.trade.with(|i| i.st.positions.iter_mut().find(|p| p.p.market == A).unwrap().p.partial = Some(tradoor_engine::position::PendingPartial { qty: 100, limit: 110.0 }));
+    t.trade.kill();
+    assert_eq!(stops_of(&t, A), [(tradoor_brokers::Product::Mtf, qty, 99.0)], "every share");
+    t.tick(A, 9, 15, 5, 103.0).await;
+    let p = t.position(A);
+    assert_eq!((p["status"].clone(), p["qty"].clone()), (json!("open"), json!(qty)), "{p}");
+    assert_eq!(stops_of(&t, A).len(), 1);
+    t.trade.set_stop(&id, 100.0, false).unwrap();
+    assert_eq!(stops_of(&t, A), [(tradoor_brokers::Product::Mtf, qty, 100.0)]);
+}
+
+/// High-1: a stop refused because the shares are on another sell order (an
+/// orphan stop) is reconciled, never an exit.
+#[tokio::test]
+async fn a_stop_refused_for_shares_on_sell_orders_is_reconciled_not_an_exit() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    mtf_before_tuesday_open(&mut t).await;
+    let p = t.position(A);
+    let (id, qty) = (p["id"].as_str().unwrap().to_string(), p["qty"].as_u64().unwrap() as u32);
+    // The stop is lost to us, and an orphan holds every share at the broker.
+    t.trade.with(|i| {
+        i.st.orders.clear();
+        for o in i.broker.open_orders() {
+            let _ = i.broker.cancel_order(&o.id);
+        }
+        i.broker.place_order(tradoor_brokers::OrderRequest { market: A.into(), side: tradoor_brokers::Side::Sell, qty, kind: tradoor_brokers::OrderKind::Sl, product: tradoor_brokers::Product::Mtf, price: Some(98.0), trigger: Some(98.5), tag: "orphan".into() })
+    });
+    t.trade.set_stop(&id, 100.0, false).unwrap();
+    assert_eq!(t.position(A)["status"], "open");
+    assert_eq!(stops_of(&t, A), [(tradoor_brokers::Product::Mtf, qty, 100.0)]);
+    t.trade.flush().await;
+    assert!(t.journal(MON.add_days(1)).iter().any(|l| l["type"] == "stopReconciled" && l["placed"] == qty));
+}
+
+/// F5 (Medium-1): a ticket confirmed after the price fell under its stop is refused.
+#[tokio::test]
+async fn a_stale_ticket_below_its_stop_is_refused() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    let tk = t.trade.tickets_view()[0].clone();
+    t.tick(A, 10, 6, 30, 98.0).await;
+    let err = t.trade.confirm(tk["id"].as_str().unwrap(), None).unwrap_err();
+    assert_eq!(err.0, axum::http::StatusCode::CONFLICT);
+    assert!(err.1.contains("at or below the ticket's stop 99.00"), "{}", err.1);
+    assert!(t.position(A).is_null());
+    assert_eq!(t.trade.with(|i| i.broker.positions_detail().len()), 0);
+}
+
+/// Medium-1: a confirm checks the mode (item and day) and PDH + maxAbovePdhPct
+/// again, and sizes at the price now.
+#[tokio::test]
+async fn a_confirm_checks_the_mode_and_the_price_again() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    let id = t.trade.tickets_view()[0]["id"].as_str().unwrap().to_string();
+    // Too far above PDH now: 103.5 → limit 103.65 > 103.
+    t.tick(A, 10, 5, 30, 103.5).await;
+    let err = t.trade.confirm(&id, None).unwrap_err();
+    assert!(err.1.contains("above PDH 100.00 (max 3%)"), "{}", err.1);
+    // The item set off after the ticket.
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    let id = t.trade.tickets_view()[0]["id"].as_str().unwrap().to_string();
+    t.trade.with(|i| i.plan.items[0].mode = ItemMode::Off);
+    assert!(t.trade.confirm(&id, None).unwrap_err().1.starts_with("The mode is Off"));
+    // The day's mode set off.
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    let id = t.trade.tickets_view()[0]["id"].as_str().unwrap().to_string();
+    t.trade.put_settings(settings(Mode::Off)).unwrap();
+    assert!(t.trade.confirm(&id, None).unwrap_err().1.starts_with("The mode is Off"));
+    // Sized again at the price now: 101.0 → limit 101.15, stop 99 → 5,000 / 2.15 = 2,325, capped at the ticket's 1,818.
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    let id = t.trade.tickets_view()[0]["id"].as_str().unwrap().to_string();
+    t.tick(A, 10, 5, 40, 101.0).await;
+    t.trade.confirm(&id, None).unwrap();
+    let p = t.position(A);
+    assert_eq!((p["qty"].clone(), p["entry"].clone(), p["stop"].clone()), (json!(1818), json!(101.0), json!(99.0)), "{p}");
+}
+
+/// F6 (Low-1): after the kill switch, no manual buy today; a sell of what is held still works.
+#[tokio::test]
+async fn no_manual_buy_after_the_kill_switch() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    t.trade.order(mbuy(B, 10, "market", None, "cnc", None)).unwrap();
+    t.trade.kill();
+    for o in [mbuy(B, 100, "market", None, "intraday", Some(196.0)), mbuy(B, 10, "market", None, "cnc", None)] {
+        let err = t.trade.order(o).unwrap_err();
+        assert_eq!(err.0, axum::http::StatusCode::CONFLICT);
+        assert!(err.1.starts_with("The kill switch is on: no new buys today"), "{}", err.1);
+    }
+    assert_eq!(t.trade.order(msell(B, 10, "market", None, "cnc")).unwrap()["status"], "filled");
+}
+
+/// Medium-3: with the previous trading day's bar missing, the item is blocked
+/// with the day named and takes no entry; once the bar is in, it trades.
+#[tokio::test]
+async fn no_entry_on_stale_daily_bars() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    // The bhavcopy has Thursday, not Friday (the trading day before Monday).
+    *t.info.last_day.lock().unwrap() = Some(MON.add_days(-4));
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    let a = t.item(A).await;
+    assert_eq!(a["state"]["status"], "blocked", "{a}");
+    assert_eq!(a["state"]["reason"], "No data for 2026-12-11: no entry until its daily bar is in");
+    assert_eq!(a["state"]["pdh"], Value::Null, "never an older day's high");
+    assert!(t.position(A).is_null());
+    // Friday's bar comes in: read again within a minute, and the next bar signals.
+    *t.info.last_day.lock().unwrap() = None;
+    t.timer(10, 6, 30).await;
+    assert_eq!(t.item(A).await["state"]["pdh"], 100.0);
+    t.walk(A, 10 * 60 + 7, 10 * 60 + 10, |_| 101.6).await;
+    assert_eq!(t.position(A)["status"], "open", "{}", t.item(A).await);
+}
+
+/// Low-2: the owner's carry still needs MTF eligibility.
+#[tokio::test]
+async fn the_owner_cannot_carry_a_stock_that_is_not_mtf_eligible() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    t.info.mtf.lock().unwrap().clear();
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    t.tick(A, 14, 58, 0, 104.5).await;
+    t.timer(15, 0, 0).await;
+    let id = t.position(A)["id"].as_str().unwrap().to_string();
+    let err = t.trade.override_review(&id, true).unwrap_err();
+    assert_eq!(err.0, axum::http::StatusCode::CONFLICT);
+    assert_eq!(err.1, "It cannot be carried: it is not on the MTF list");
+    t.trade.override_review(&id, false).unwrap();
+    t.timer(15, 15, 0).await;
+    assert_eq!(t.position(A)["exitReason"], "squareOff");
+}
+
+/// Info (decision): a stop-out at breakeven allows the one re-entry.
+#[tokio::test]
+async fn a_breakeven_stop_out_allows_the_re_entry() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    let id = t.position(A)["id"].as_str().unwrap().to_string();
+    t.tick(A, 10, 6, 0, 103.0).await;
+    t.trade.set_stop(&id, 101.6, false).unwrap();
+    t.tick(A, 10, 7, 0, 101.5).await;
+    let p = t.position(A);
+    assert_eq!((p["status"].clone(), p["exitReason"].clone()), (json!("closed"), json!("breakeven")), "{p}");
+    t.walk(A, 10 * 60 + 8, 10 * 60 + 15, |_| 101.6).await;
+    assert_eq!(t.item(A).await["state"]["entries"], 2, "{}", t.item(A).await);
+}
+
+/// Info: MTF interest is a realised cost of the day.
+#[tokio::test]
+async fn mtf_interest_counts_in_the_daily_figure() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    mtf_before_tuesday_open(&mut t).await;
+    t.tick(A, 9, 15, 5, 103.0).await;
+    assert_eq!(t.trade.risk_view()["dailyRealised"], 0.0);
+    t.timer(15, 36, 0).await;
+    let realised = t.trade.risk_view()["dailyRealised"].as_f64().unwrap();
+    t.trade.flush().await;
+    let charged: f64 = t.journal(MON.add_days(1)).iter().filter(|l| l["type"] == "mtfInterest").map(|l| l["charged"].as_f64().unwrap()).sum();
+    assert!(charged > 0.0 && (realised + charged).abs() < 0.01, "{realised} {charged}");
+}
+
+/// Low-5: the state and the paper account are one file; a state lost beside
+/// a good paper account is rebuilt from its books (a managed position, with a
+/// stop), and no tag of the day is used again.
+#[tokio::test]
+async fn a_lost_state_is_rebuilt_from_the_paper_books_and_tags_are_never_reused() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    let old = t.position(A);
+    t.trade.flush().await;
+    let dir = t.trade.store_dir().to_path_buf();
+    assert!(!dir.join("state.json").exists() && !dir.join("paper.json").exists());
+    let mut book: Value = serde_json::from_slice(&std::fs::read(dir.join("book.json")).unwrap()).unwrap();
+    assert!(book["generation"].as_u64().unwrap() > 0);
+    // The state part is lost; the paper account is fine.
+    book["state"] = json!({});
+    std::fs::write(dir.join("book.json"), book.to_string()).unwrap();
+    t.trade = T::open_trade(&t.r, t.info.clone());
+    let p = t.position(A);
+    assert_eq!((p["status"].clone(), p["qty"].clone(), p["entry"].clone(), p["product"].clone()), (json!("open"), old["qty"].clone(), old["entry"].clone(), json!("intraday")), "{p}");
+    assert_ne!(p["id"], old["id"], "a new id");
+    assert_eq!(stops_of(&t, A), [(tradoor_brokers::Product::Intraday, 1818, 99.0)], "the broker's working stop, adopted: not a second one");
+    assert_eq!(p["stop"], 99.0);
+    let tags: Vec<String> = t.trade.with(|i| i.broker.orders().into_iter().map(|o| o.request.tag).collect());
+    let mut unique = tags.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), tags.len(), "{tags:?}");
+    t.trade.flush().await;
+    assert!(t.journal(MON).iter().any(|l| l["type"] == "reconciled" && l["adopted"] == old["qty"]));
+}
+
+/// Low-5: the older `state.json` + `paper.json` are read once, then replaced by `book.json`.
+#[tokio::test]
+async fn the_old_two_files_are_read_once_and_replaced() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    let before = t.positions();
+    t.trade.flush().await;
+    let dir = t.trade.store_dir().to_path_buf();
+    let book: Value = serde_json::from_slice(&std::fs::read(dir.join("book.json")).unwrap()).unwrap();
+    std::fs::write(dir.join("state.json"), book["state"].to_string()).unwrap();
+    std::fs::write(dir.join("paper.json"), book["paper"].to_string()).unwrap();
+    std::fs::remove_file(dir.join("book.json")).unwrap();
+    t.trade = T::open_trade(&t.r, t.info.clone());
+    assert_eq!(t.positions(), before);
+    assert_eq!(stops_of(&t, A).len(), 1);
+    t.trade.flush().await;
+    assert!(dir.join("book.json").exists());
+    assert!(!dir.join("state.json").exists() && !dir.join("paper.json").exists());
+}
+
+/// High-1: an MTF position's partial goes in after its stop comes down to the
+/// rest (the MTF book refuses a sell over held less what is on sell orders).
+#[tokio::test]
+async fn an_mtf_partial_sells_after_the_stop_comes_down() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.info.mtf.lock().unwrap().insert(B.into(), Some(4.0));
+    t.plan(&[(B, ItemMode::Off, ItemProduct::Auto)]).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    t.trade.order(mbuy(B, 100, "market", None, "mtf", Some(196.0))).unwrap();
+    let p = t.position(B);
+    assert_eq!((p["product"].clone(), p["status"].clone()), (json!("mtf"), json!("open")), "{p}");
+    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Mtf, 100, 196.0)]);
+    t.tick(B, 10, 30, 0, 207.0).await;
+    let p = t.position(B);
+    assert_eq!((p["qty"].clone(), p["partialDone"].clone(), p["stop"].clone()), (json!(50), json!(true), json!(199.0)), "{p}");
+    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Mtf, 50, 199.0)]);
 }
