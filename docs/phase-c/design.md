@@ -5,9 +5,13 @@ Rules: docs/trading-rulebook.md (authoritative). Everything in Phase C trades th
 ## Pieces
 1. **`crates/engine`** (`tradoor-engine`), pure logic, no IO: rules/settings, indicators (EMA, Wilder ATR, reuse tradoor-core where it exists), entry evaluation, stop & sizing, risk limits, position manager (partial, breakeven, trail, square-off), 15:00 carry review, MTF overnight stop. Deterministic, clock injected, fully unit-tested.
 2. **Server `bins/server/src/trade/`**: stores settings, plan, positions, tickets; drives the engine from LiveHub (ticks, 1m→5m bars), RVol, daily bars (PDH, daily ATR, NIFTY 50 50-day average), calendar (results/board meetings), MTF list; places orders on the PaperBroker; persists to `{data}/trade/` (private); owner-only API below; journal events to `{data}/trade/journal/{YYYYMMDD}.jsonl`.
+   - **Daily inputs** (PDH, daily ATR, previous day's low, NIFTY closes) must be the **previous trading day's** (NseClock). If that day's bar is missing, the item is `blocked` with reason "No data for YYYY-MM-DD…", no entry is taken on older figures, and the bars are read again every minute until they come. Trail warm-up 5-min bars are split-adjusted as the charts show them.
+   - **Files**: `book.json` holds the state and the PaperBroker's snapshot of one moment (`{generation, state, paper}`, replaced whole); the older `state.json` + `paper.json` pair is read once and removed. On a restart the positions are made to agree with the paper broker's books (the truth): a position holding more than its book is cut, intraday/MTF shares no position holds become a managed position (keeping a stop the broker still works, else at a rule stop), and every open position gets a stop if it has none (journal `reconciled`). Order-tag counters are moved past every tag the broker has that day: a tag is never reused.
+   - **Stops**: one broker-side stop order per position. Moving it changes that order (cancel-then-place if a change is refused), never adds a second. A stop refused because the shares are already on sell orders is reconciled (orphan stops cancelled, journal `stopReconciled`), never turned into an exit. After each close every carried position's stop is placed again (day orders expire); the next morning changes it.
 3. **Web**: Trade Plan panel, order ticket pop-up, paper positions & risk bar, settings section.
 
 ## Settings (`GET/PUT /api/trade/settings`)
+`PUT` merges the body over the saved settings: a partial body changes only the fields it names (the whole object works as before); the result is validated.
 ```
 { "capital": 1000000, "paper": true, "mode": "confirm"|"auto"|"off",
   "riskPct": 0.5, "maxNotionalPct": 50, "openRiskPct": 2, "dailyLossPct": 2,
@@ -26,10 +30,13 @@ GET → `{date, items:[{market, symbol, mode, product, mtf:{eligible:bool, lever
 
 ## Tickets (one-tap confirm)
 `GET /api/trade/tickets` → `[{id, market, symbol, side:"buy", qty, entryLimit, stop, slLimit, riskRs, riskPct, notional, rvol, reason, created, expires}]`
-`POST /api/trade/tickets/{id}/confirm` (optional body `{qty}` to reduce), `POST /api/trade/tickets/{id}/reject`. Unconfirmed tickets expire after `ticketTtlSec`.
+`POST /api/trade/tickets/{id}/confirm` (optional body `{qty}` to reduce), `POST /api/trade/tickets/{id}/reject`. Unconfirmed tickets expire after `ticketTtlSec` (at most 600).
+A confirm is checked again at the tap (409 with the reason, the ticket dropped, journal `ticketRefused`): the item's and the day's mode not Off and the kill switch not on; inside the entry window (until `entryEnd` plus one minute, so the bar that closes at `entryEnd` can be taken); daily bars present; the last price above the ticket's stop and its entry limit not more than `maxAbovePdhPct` above PDH. The entry limit, stop and qty are sized again at the price now (never more than the ticket's qty). A working entry order (signal or ticket) is cancelled unfilled at `min(placed + ticketTtlSec, entryEnd + 1 min)`.
 
 ## Manual orders
 `POST /api/trade/orders` `{market, side, qty, kind:"limit"|"market"|"sl"|"slm", price?, trigger?, product:"intraday"|"mtf"|"cnc", stop?}`: goes through the same risk checks (blocked → 409 with reason).
+- **Buys.** An intraday or MTF buy needs `stop` (409 "A stop is required…"; the web ticket fills in the rule stop: the farthest of today's low, `minStopPct` and `atrStopMult` × daily ATR) and becomes a managed position like a signal's. Intraday and MTF buys are taken from 09:15 to `squareOff` on trading days (only automatic entries keep to `entryEnd`); CNC buys during the session. A CNC buy stays unmanaged, but every paper holding no managed position accounts for counts in the risk book: open risk at a rule stop below its average price, and its realised P&L in the daily figure. No buy after the kill switch.
+- **Sells.** Long-only: a sell is at most what is held in that product less what is already on sell orders (409 otherwise), and not while a managed position is open in the stock (exit it from Positions).
 
 ## Positions (paper)
 `GET /api/trade/positions` → `[{id, market, symbol, product:"intraday"|"mtf", qty, entry, initialStop, stop, slLimit, ltp, pnl, r, rMultiple, partialDone, trailing:bool, carried:bool, mae, mfe, opened, status:"open"|"closed", exitReason?}]`
@@ -37,8 +44,9 @@ GET → `{date, items:[{market, symbol, mode, product, mtf:{eligible:bool, lever
 
 ## Risk & review
 `GET /api/trade/risk` → `{capital, openRisk, openRiskPct, dailyRealised, dailyWorst, dailyLossPct, locked:bool, lockReason, mtfValue, mtfCapitalX, gapLoss:{pct:5, rs}, paper:{capital, cash, equity, available, flat:bool}}` (`paper`: the PaperBroker's own starting cash and money now)
-`GET /api/trade/review` → `[{positionId, market, carry:bool, checks:{mtf, rMultiple, closeInRange, noEvents, marketOk, margin}, reasons:[string], decidedBy:"rules"|"owner"}]`; `POST /api/trade/review/{positionId}` `{carry:bool}` overrides before 15:15.
-`POST /api/trade/kill` → cancel all paper orders, exit all intraday positions, set mode "off" for the day.
+`GET /api/trade/review` → `[{positionId, market, carry:bool, checks:{mtf, rMultiple, closeInRange, noEvents, marketOk, margin}, reasons:[string], decidedBy:"rules"|"owner"}]`; `POST /api/trade/review/{positionId}` `{carry:bool}` overrides before 15:15; carrying still needs MTF eligibility and the margin (409 with the reason otherwise).
+`POST /api/trade/kill` → cancel all paper orders, exit all intraday positions, set mode "off" for the day: no tickets, automatic entries or manual buys until tomorrow; exits and stop raises still work. Each MTF position is kept with one stop for all its shares (a working trim dropped; a working exit sent again).
+`dailyRealised` includes the realised P&L of unmanaged sales and the MTF interest charged that day (a cost). Intraday positions still open at the day's close (a missed square-off) are squared off then; one left without a price exits at the next session's first price.
 
 ## Paper account reset
 The PaperBroker's starting cash is fixed when the account is made; changing `capital` in the settings does not change it. `PUT /api/trade/settings` answers the settings plus `paperCapital` (the paper account's starting cash) and `paperFlat`, so the web can offer a reset when they differ.

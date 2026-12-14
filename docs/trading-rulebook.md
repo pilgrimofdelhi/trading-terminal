@@ -7,7 +7,7 @@ These are the rules the trade engine follows once Phase C is built. It is a pers
 | Capital | A fixed number in Settings. The owner can change it daily |
 | Universe | The owner's daily manual shortlist of 10–15 names, pasted into **Trade Plan**. Each name is marked MTF-eligible ✓/✗ from Dhan's MTF list |
 | Per-stock override | Auto / MIS only / Swing |
-| Entry | All three must hold: price crosses the previous day's high (PDH; gap-ups allowed); a 5-min candle closes above PDH; time-of-day RVol ≥ 2. Window 09:15–14:00, with no new trades after 14:00. Skip if price is more than 3% above PDH. One re-entry per stock per day |
+| Entry | All three must hold: price crosses the previous day's high (PDH; gap-ups allowed); a 5-min candle closes above PDH; time-of-day RVol ≥ 2. Window 09:15–14:00, with no new automatic trades after 14:00 (a ticket is confirmed only inside the window, checked again at the tap). Skip if price is more than 3% above PDH. PDH, daily ATR and the previous low are the previous trading day's: no entry if that day's bar is missing. One re-entry per stock per day, only after a stop-out: a stop hit at any level (breakeven included) counts; trail and target exits do not |
 | Stop | The farthest of: today's low at entry, 1% below entry, 0.5×daily ATR(14) below entry (so never closer than 1%). Placed at the broker as **SL-Limit**: trigger at the stop, limit 0.5% below; if price gaps past the limit, exit with an aggressive limit |
 | Size | 0.5% of capital at risk ÷ stop distance. Notional per trade is capped at 50% of capital, and size is also limited by margin (no liquidity cap). Leverage is allowed within these limits |
 | Open risk | The sum of (entry − current stop) × qty must be ≤ 2% of capital. Unrealised profit does not free risk; moving the stop to breakeven or higher does |
@@ -19,8 +19,10 @@ These are the rules the trade engine follows once Phase C is built. It is a pers
 | MTF total | No limit on position count; total MTF value up to 2–2.5× capital |
 | Overnight risk | Show gap exposure only (for example, "a 5% gap down costs ₹X"). No cap |
 | Modes | The manual order ticket is always available. One-tap confirm and full auto can each be set per day or per stock |
+| Manual orders | Long-only. An intraday or MTF buy needs a stop (the ticket fills in the rule stop) and is then managed like any trade; buys are taken from 09:15 to the square-off. Sells never go short. Every holding counts in the risk limits |
 | Journal | Logged automatically: fills, slippage, stop moves, MIS→MTF decisions with reasons, R-multiple, MAE/MFE, MTF interest and screenshots. Daily and weekly stats by template and tag |
-| Safety | A broker-side stop on every fill, a kill switch, reconciliation with the broker on restart, idempotent orders, and paper mode first |
+| Safety | A broker-side stop on every fill (one stop order per position, changed in place), a kill switch (intraday out, no new buys for the day, MTF kept with its stop; exits and stop raises still allowed), reconciliation with the broker on restart (the broker's books win), idempotent orders, and paper mode first |
+| Daily loss | MTF interest counts as a realised cost of the day |
 
 ## Phases
 | Phase | Scope |
