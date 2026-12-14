@@ -18,8 +18,9 @@
 //!
 //! Unverified against the live feed (the token rides in the URL, so it could
 //! not be tried through the proxy): the last trade time's base. The SDK reads
-//! it as seconds of IST wall-clock, not true UTC; the first in-session tick
-//! decides which, and until then IST is assumed (see [`LttBase`]).
+//! it as seconds of IST wall-clock, not true UTC. It is learnt from fresh
+//! evidence only, again each IST day and after each reconnect (see
+//! [`LttBase`], [`Ticks::ltt_ms_of`]).
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -97,7 +98,7 @@ pub fn feed_key(id: &InstrumentId) -> Option<(u8, u32)> {
 /// What the last trade time counts from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LttBase {
-    /// Not yet seen in session: read as IST, the SDK's reading.
+    /// Not yet decided this day and connection.
     Unknown,
     /// Seconds since 1970-01-01 00:00 IST: 19,800 s ahead of true epoch.
     Ist,
@@ -113,10 +114,25 @@ pub fn round_to(v: f32, tick: f64) -> f64 {
     ((v / tick).round() * tick * 1e6).round() / 1e6
 }
 
+/// A trade time agrees with the clock under a reading when it lands this
+/// close to now: it was made in the last few minutes.
+pub const LTT_AGREE: i64 = 3 * MINUTE;
+/// Instruments (an index counting twice) whose fresh trade times must agree
+/// before the base is decided.
+pub const LTT_VOTES: u32 = 5;
+
 /// Packets to ticks: the previous close and the day's volume carried between
 /// packets, a rising sequence per market, the trade time's base.
 pub struct Ticks {
+    /// The base decided this IST day and connection; `Unknown` until then.
     pub ltt_base: LttBase,
+    /// What a trade time that is not fresh is read as while `ltt_base` is
+    /// unknown: the base decided last, IST (the SDK's reading) before any.
+    pub assumed: LttBase,
+    /// The IST day `ltt_base` was decided on.
+    day: i64,
+    /// Fresh evidence so far: each instrument's last vote (`true` for IST) and its weight.
+    votes: HashMap<(u8, u32), (bool, u32)>,
     seq: HashMap<Arc<str>, u64>,
     prev_close: HashMap<(u8, u32), f64>,
     volume: HashMap<(u8, u32), u64>,
@@ -124,28 +140,77 @@ pub struct Ticks {
 
 impl Default for Ticks {
     fn default() -> Self {
-        Self { ltt_base: LttBase::Unknown, seq: HashMap::new(), prev_close: HashMap::new(), volume: HashMap::new() }
+        Self { ltt_base: LttBase::Unknown, assumed: LttBase::Ist, day: i64::MIN, votes: HashMap::new(), seq: HashMap::new(), prev_close: HashMap::new(), volume: HashMap::new() }
     }
 }
 
 impl Ticks {
-    /// A trade time in epoch ms UTC, learning its base from an in-session tick.
+    /// Forget the decided base and learn it again from fresh ticks: at each
+    /// reconnect (the server may have changed) and each new IST day.
+    pub fn relearn(&mut self) {
+        if self.ltt_base != LttBase::Unknown {
+            self.assumed = self.ltt_base;
+        }
+        self.ltt_base = LttBase::Unknown;
+        self.votes.clear();
+    }
+
+    /// A trade time in epoch ms UTC (`ltt_ms_of` for an instrument unknown).
     pub fn ltt_ms(&mut self, ltt: u32, now_ms: i64) -> i64 {
+        self.ltt_ms_of((u8::MAX, 0), ltt, now_ms)
+    }
+
+    /// A trade time in epoch ms UTC, from instrument `key`'s packet.
+    ///
+    /// The base is decided from fresh evidence only. In session, a trade time
+    /// that lands within `LTT_AGREE` of now under one reading is a vote for
+    /// it; one further from now under both readings is stale (an illiquid
+    /// stock's last trade, minutes or hours old) and ignored. Once
+    /// `LTT_VOTES` instruments (an index, which trades every second, counting
+    /// twice) vote one way and four times as many as the other, that is the
+    /// base for the rest of the IST day and the connection. Until then a fresh trade time is read the way
+    /// it lands near now, and any other as `assumed`.
+    pub fn ltt_ms_of(&mut self, key: (u8, u32), ltt: u32, now_ms: i64) -> i64 {
         let t = i64::from(ltt) * 1000;
-        if self.ltt_base == LttBase::Unknown && ltt > 0 && in_session(now_ms) {
-            let ahead = t - now_ms;
-            if (IST_MS - 10 * MINUTE..=IST_MS + 2 * MINUTE).contains(&ahead) {
-                self.ltt_base = LttBase::Ist;
-            } else if (-10 * MINUTE..=2 * MINUTE).contains(&ahead) {
-                self.ltt_base = LttBase::Utc;
-            }
-            if self.ltt_base != LttBase::Unknown {
-                tracing::info!(base = ?self.ltt_base, "Dhan feed: last trade times read");
+        let day = (now_ms + IST_MS).div_euclid(tradoor_core::time::DAY);
+        if day != self.day {
+            self.day = day;
+            self.relearn();
+        }
+        let (as_utc, as_ist) = (t, t - IST_MS);
+        let near = |at: i64, within: i64| (at - now_ms).abs() <= within;
+        let fresh = if near(as_ist, LTT_AGREE) {
+            Some(LttBase::Ist)
+        } else if near(as_utc, LTT_AGREE) {
+            Some(LttBase::Utc)
+        } else {
+            None
+        };
+        if let (LttBase::Unknown, true, Some(base)) = (self.ltt_base, ltt > 0 && in_session(now_ms), fresh) {
+            let weight = if key.0 == 0 { 2 } else { 1 };
+            self.votes.insert(key, (base == LttBase::Ist, weight));
+            let (ist, utc) = self.votes.values().fold((0, 0), |(i, u), (is_ist, w)| if *is_ist { (i + w, u) } else { (i, u + w) });
+            let decided = if ist >= LTT_VOTES && ist >= 4 * utc {
+                LttBase::Ist
+            } else if utc >= LTT_VOTES && utc >= 4 * ist {
+                LttBase::Utc
+            } else {
+                LttBase::Unknown
+            };
+            if decided != LttBase::Unknown {
+                self.ltt_base = decided;
+                self.assumed = decided;
+                self.votes.clear();
+                tracing::info!(base = ?decided, ist, utc, "Dhan feed: last trade times read");
             }
         }
-        match self.ltt_base {
-            LttBase::Utc => t,
-            LttBase::Ist | LttBase::Unknown => t - IST_MS,
+        let base = match self.ltt_base {
+            LttBase::Unknown => fresh.unwrap_or(self.assumed),
+            known => known,
+        };
+        match base {
+            LttBase::Utc => as_utc,
+            LttBase::Ist | LttBase::Unknown => as_ist,
         }
     }
 
@@ -173,7 +238,7 @@ impl Ticks {
         if let Some(v) = volume {
             self.volume.insert(key, u64::from(v));
         }
-        let ltt_ms = if ltt > 0 { self.ltt_ms(ltt, now_ms) } else { now_ms };
+        let ltt_ms = if ltt > 0 { self.ltt_ms_of(key, ltt, now_ms) } else { now_ms };
         let seq = self.seq.entry(target.market.clone()).or_default();
         *seq += 1;
         Some(Tick {
@@ -376,6 +441,7 @@ async fn run(task: Task, shared: Arc<Shared>) {
             Ok(Err(e)) => End::Down { reason: format!("connect: {}", describe(&e)), lived: Duration::ZERO },
             Ok(Ok((ws, _))) => {
                 drop(url);
+                ticks.relearn();
                 session(ws, &config, &shared, &directory, &tx, &mut ticks, token_gen).await
             }
         };
@@ -577,25 +643,94 @@ mod tests {
         assert_eq!(t.on_packet(&quote_packet(0.0, 1, 1), &target(), 0), None);
     }
 
+    /// The trade time a stock sends at `at` under `base`.
+    fn sent(at: i64, base: LttBase) -> u32 {
+        ((if base == LttBase::Ist { at + IST_MS } else { at }) / 1000) as u32
+    }
+
     #[test]
     fn the_trade_time_base_is_learnt_in_session() {
         // 2026-12-14 10:00 IST = 04:30 UTC.
         let now = days_from_civil(2026, 12, 14) * DAY + 270 * MINUTE;
-        let mut ist = Ticks::default();
-        assert_eq!(ist.ltt_base, LttBase::Unknown);
-        let sent = ((now + IST_MS) / 1000) as u32;
-        assert_eq!(ist.ltt_ms(sent, now), now);
-        assert_eq!(ist.ltt_base, LttBase::Ist);
-
-        let mut utc = Ticks::default();
-        assert_eq!(utc.ltt_ms((now / 1000 - 2) as u32, now), now - 2000);
-        assert_eq!(utc.ltt_base, LttBase::Utc);
+        for base in [LttBase::Ist, LttBase::Utc] {
+            let mut t = Ticks::default();
+            for id in 0..LTT_VOTES {
+                assert_eq!(t.ltt_base, LttBase::Unknown, "{base:?}: one instrument's ticks are not enough, {id} so far");
+                // Fresh ticks are read right before the base is decided, too.
+                assert_eq!(t.ltt_ms_of((1, id), sent(now - 2000, base), now), now - 2000);
+                assert_eq!(t.ltt_ms_of((1, id), sent(now - 1000, base), now), now - 1000, "the same instrument again is one vote");
+            }
+            assert_eq!(t.ltt_base, base);
+        }
+        // An index counts twice.
+        let mut t = Ticks::default();
+        for id in 0..3 {
+            t.ltt_ms_of((0, id), sent(now, LttBase::Utc), now);
+        }
+        assert_eq!(t.ltt_base, LttBase::Utc);
 
         // Out of session nothing is learnt; IST is assumed.
         let evening = days_from_civil(2026, 12, 14) * DAY + 14 * 60 * MINUTE;
         let mut t = Ticks::default();
         assert_eq!(t.ltt_ms(1_000, evening), 1_000_000 - IST_MS);
         assert_eq!(t.ltt_base, LttBase::Unknown);
+    }
+
+    /// The auditor's: an illiquid stock's first in-session tick at 14:50 IST
+    /// carries its 09:20 trade. It once fixed the base as UTC for good, so
+    /// every fresh tick after landed 5.5 h ahead and was dropped.
+    #[test]
+    fn a_stale_first_tick_teaches_nothing() {
+        let d = crate::IstDate::from_ymd(2026, 12, 14).unwrap();
+        let now = d.at_minute(14 * 60 + 50);
+        let stale = d.at_minute(9 * 60 + 20);
+        let mut t = Ticks::default();
+        // IST-based feed: the stale tick's raw time reads as 14:50 IST under UTC.
+        t.on_packet(&quote_packet(100.0, sent(stale, LttBase::Ist), 10), &target(), now).unwrap();
+        assert_eq!(t.ltt_base, LttBase::Unknown, "one tick decides nothing, though one reading of it lands on now");
+        // Other illiquid stocks' stale ticks, hours old under both readings: no evidence either way.
+        for (id, minute) in [(1000u32, 9 * 60 + 31), (1001, 10 * 60 + 2), (1002, 11 * 60 + 45), (1003, 12 * 60 + 10), (1004, 13 * 60), (1005, 14 * 60 + 5)] {
+            let at = d.at_minute(minute);
+            assert_eq!(t.ltt_ms_of((1, id), sent(at, LttBase::Ist), now), at, "read as the assumed IST: its real time");
+        }
+        assert_eq!(t.ltt_base, LttBase::Unknown);
+        // Fresh ticks of liquid stocks decide.
+        for id in 0..LTT_VOTES {
+            let fresh = t.ltt_ms_of((1, id), sent(now - 5_000, LttBase::Ist), now);
+            assert_eq!(fresh, now - 5_000);
+        }
+        assert_eq!(t.ltt_base, LttBase::Ist);
+        // The fresh tick the auditor sent then lands on now, not 5.5 h ahead.
+        let fresh = t.on_packet(&quote_packet(100.0, sent(now, LttBase::Ist), 20), &target(), now).unwrap();
+        assert_eq!(fresh.ltt_ms, now);
+    }
+
+    #[test]
+    fn the_base_is_learnt_again_each_day_and_connection() {
+        let d = crate::IstDate::from_ymd(2026, 12, 14).unwrap();
+        let now = d.at_minute(10 * 60);
+        let mut t = Ticks::default();
+        for id in 0..LTT_VOTES {
+            t.ltt_ms_of((1, id), sent(now, LttBase::Utc), now);
+        }
+        assert_eq!(t.ltt_base, LttBase::Utc);
+        // A reconnect: undecided again, the last base assumed meanwhile.
+        t.relearn();
+        assert_eq!((t.ltt_base, t.assumed), (LttBase::Unknown, LttBase::Utc));
+        let old = d.at_minute(9 * 60 + 20);
+        assert_eq!(t.ltt_ms_of((1, 99), sent(old, LttBase::Utc), now), old, "stale: read as assumed");
+        // The next IST day, the server now sends IST.
+        let next = crate::IstDate::from_ymd(2026, 12, 15).unwrap().at_minute(10 * 60);
+        for base in [LttBase::Utc, LttBase::Ist] {
+            let mut t = Ticks::default();
+            for id in 0..LTT_VOTES {
+                t.ltt_ms_of((1, id), sent(now, LttBase::Utc), now);
+            }
+            for id in 0..LTT_VOTES {
+                assert_eq!(t.ltt_ms_of((1, id), sent(next, base), next), next);
+            }
+            assert_eq!(t.ltt_base, base, "decided afresh on the 15th");
+        }
     }
 
     #[test]

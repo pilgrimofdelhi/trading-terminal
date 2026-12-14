@@ -17,6 +17,9 @@
 //!   stored ones. Not the feed's cumulative count, which also holds the
 //!   pre-open and post-close sessions' trades: the bars count what the
 //!   baseline's bars count (see `tradoor_brokers::rvol` on the 09:15 bar).
+//!   The live bars leave the pre-open auction out; its volume is added back
+//!   when the broker's REST 09:15 bars, which make the baseline, were found
+//!   to hold it (`Intraday::rest_0915_includes_preopen`, false until learnt).
 //! - **Readings** are worked out per request; nothing runs per tick.
 
 use std::collections::{BTreeMap, HashMap};
@@ -228,7 +231,17 @@ impl Rvol {
         let ours = |c: &Candle| IstDate::of_ms(c.open_time) == today && slot_of(c.open_time).is_some() && c.volume.is_finite() && c.volume > 0.0;
         let live: Vec<Candle> = self.live.as_ref().and_then(|h| h.bars(&format!("index:{symbol}"), ChartTimeframe::M5)).map(|(b, _)| b).unwrap_or_default().into_iter().filter(ours).collect();
         let bars = if live.is_empty() { self.intraday.read(symbol, Interval::M5, today.at_minute(0), today.add_days(1).at_minute(0)).unwrap_or_default() } else { live };
-        bars.iter().filter(|c| ours(c)).map(|c| c.volume).sum()
+        bars.iter().filter(|c| ours(c)).map(|c| c.volume).sum::<f64>() + self.pre_open(symbol, today)
+    }
+
+    /// The pre-open auction's volume of `symbol` today when the baseline's
+    /// REST 09:15 bars count it, else 0: LiveHub's, else its note of the day.
+    fn pre_open(&self, symbol: &str, today: IstDate) -> f64 {
+        if !self.intraday.rest_0915_includes_preopen() {
+            return 0.0;
+        }
+        let live = self.live.as_ref().and_then(|h| h.snapshot(&format!("index:{symbol}"))).filter(|s| s.date == Some(today)).and_then(|s| s.pre_open);
+        live.or_else(|| self.intraday.open_note(symbol, today).map(|n| n.pre_open)).unwrap_or(0) as f64
     }
 
     /// The readings for `markets` (`index:RELIANCE_NS` or `RELIANCE_NS`) now:
@@ -473,8 +486,7 @@ mod tests {
         let f = fixture(Some(r.hub.clone()), Some(r.intraday.clone()), at(9, 25, 0));
         // The pre-open: its ticks make no bar.
         r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(9, 7, 0), 99.0, 700)));
-        // In the session: 09:15 (the auction's 700 come with the first tick, as
-        // in the stored bars), 09:20, and the forming 09:24.
+        // In the session: 09:15 (the auction's 700 kept out of it), 09:20, and the forming 09:24.
         r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(9, 15, 0), 100.0, 900)));
         r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(9, 21, 0), 100.0, 1_000)));
         r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(9, 24, 30), 100.0, 1_050)));
@@ -482,8 +494,12 @@ mod tests {
         r.intraday.write("RELIANCE_NS", Interval::M5, &[Candle { volume: 99_999.0, ..session(MON, 0.0)[0] }]).unwrap();
         let v = f.rvol.readings(&markets(&["index:RELIANCE_NS"]));
         let row = &v["rows"]["index:RELIANCE_NS"];
-        // 09:25: two slots expected, 200.
-        assert_eq!((row["cumVol"].clone(), row["expected"].clone(), row["rvol"].clone()), (json!(1_050.0), json!(200.0), json!(5.25)));
+        // 09:25: two slots expected, 200; the pre-open not counted while REST's bars are not known to hold it.
+        assert_eq!((row["cumVol"].clone(), row["expected"].clone(), row["rvol"].clone()), (json!(350.0), json!(200.0), json!(1.75)));
+        // Learnt that they do: the auction's 700 count too, as they do in the baseline's days.
+        r.intraday.set_rest_0915_includes_preopen(true);
+        let row = f.rvol.readings(&markets(&["index:RELIANCE_NS"]))["rows"]["index:RELIANCE_NS"].clone();
+        assert_eq!((row["cumVol"].clone(), row["rvol"].clone()), (json!(1_050.0), json!(5.25)));
         // Post-close prints raise the feed's count, not the bars.
         r.clock.store(at(15, 50, 0), Ordering::SeqCst);
         f.clock.store(at(15, 50, 0), Ordering::SeqCst);

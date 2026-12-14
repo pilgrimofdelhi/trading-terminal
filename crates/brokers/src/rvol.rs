@@ -12,7 +12,9 @@
 //!   it compares with the whole day.
 //!
 //! Compare like with like: if the baseline's 09:15 bar carries the pre-open
-//! auction (as REST 5m bars may), so should today's count.
+//! auction (as REST 5m bars may), so should today's count. The live bars
+//! leave it out (`TickAggregator::pre_open_volume`); bins/server learns which
+//! REST does and adds it back when it does.
 
 use serde::{Deserialize, Serialize};
 use tradoor_core::Candle;

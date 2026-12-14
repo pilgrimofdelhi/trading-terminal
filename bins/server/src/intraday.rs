@@ -14,6 +14,16 @@
 //! Bars outside 09:15 to 15:30 IST are left out (Dhan gives indices a bar
 //! at the time of the last tick, hours after the close).
 //!
+//! The pre-open auction: LiveHub's bars leave its volume out of the 09:15
+//! bar (`TickAggregator::pre_open_volume`), and note it with that day's live
+//! 09:15 5m bar (`note_opens`, `{data}/intraday/preopen/{YYYYMMDD}.json`).
+//! Whether the broker's REST 09:15 bar holds it is not documented: when the
+//! backfill writes a REST day that has a note, the two are compared
+//! (`calibrate`) and the answer kept in `{data}/intraday/meta.json` as
+//! `rest_0915_includes_preopen`, decided by the majority once three days
+//! told (false until then). RVol adds the pre-open to today's count when it
+//! is true, so today is counted as the baseline's days were.
+//!
 //! Corporate actions: the daily bars (bhavcopy.rs) are back-adjusted for
 //! splits, bonuses and rights. Whether Dhan's intraday history is adjusted is
 //! not known (dhan-api.md); a day fetched before an ex-date cannot be anyway.
@@ -24,8 +34,8 @@
 //! are, `off` never.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{anyhow, Context};
 use tradoor_codec::{RawCandle, TickCandles};
@@ -34,6 +44,8 @@ use tradoor_core::timeframe::fold_at;
 use tradoor_core::{Candle, ChartTimeframe, Interval};
 use tradoor_store::{now_ms, DataDir};
 use tradoor_venues::{MarketRef, Venue};
+use serde::{Deserialize, Serialize};
+use tradoor_brokers::IstDate;
 
 /// Where NSE's session opens, ms after UTC midnight: 09:15 IST. Bars shorter
 /// than a day count from it, so an hour opens at 09:15, 10:15…
@@ -86,6 +98,49 @@ pub struct Intraday {
     dir: DataDir,
     live: RwLock<Option<Arc<dyn LiveBars>>>,
     adjust: Adjust,
+    /// `{data}/intraday`: the pre-open notes and `meta.json` (never served).
+    meta: PathBuf,
+    /// What is known of the broker's REST 09:15 bar; also guards the notes' files.
+    calibration: Mutex<Calibration>,
+}
+
+/// A market's day as LiveHub saw its open: the pre-open auction's volume and
+/// its live 09:15 5m bar's (the pre-open left out), once that bar closed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenNote {
+    pub pre_open: u64,
+    pub open5m: Option<f64>,
+}
+
+/// `{data}/intraday/meta.json`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Calibration {
+    /// Whether the broker's REST 09:15 5m bar counts the pre-open auction's
+    /// volume; `None` until learnt.
+    pub rest_0915_includes_preopen: Option<bool>,
+    /// Days whose REST bar matched the live bar with the pre-open, and without.
+    #[serde(default)]
+    pub with: u32,
+    #[serde(default)]
+    pub without: u32,
+}
+
+/// Days of comparison before `rest_0915_includes_preopen` is decided.
+const CALIBRATION_DAYS: u32 = 3;
+/// Pre-open notes kept this many days.
+const NOTE_DAYS: i64 = 10;
+
+/// What one day says: `Some(true)` when the REST 09:15 bar (`rest`) matches
+/// the live one (`live`, pre-open left out) with the pre-open (`pre`) added,
+/// `Some(false)` without it, `None` when the pre-open is too small to tell or
+/// neither matches.
+pub fn open_vote(rest: f64, live: f64, pre: f64) -> Option<bool> {
+    if !(pre > 0.0 && rest.is_finite() && live.is_finite()) {
+        return None;
+    }
+    let (with, without) = ((rest - (live + pre)).abs(), (rest - live).abs());
+    (with.min(without) <= pre / 2.0).then_some(with < without)
 }
 
 /// The lengths served from intraday bars: a whole number of minutes, shorter than a day.
@@ -111,7 +166,116 @@ impl Intraday {
     }
 
     pub fn with_adjust(data_dir: &Path, adjust: Adjust) -> Arc<Self> {
-        Arc::new(Self { dir: DataDir::new(data_dir.join("series")), live: RwLock::new(None), adjust })
+        let meta = data_dir.join("intraday");
+        let calibration = std::fs::read(meta.join("meta.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Arc::new(Self { dir: DataDir::new(data_dir.join("series")), live: RwLock::new(None), adjust, meta, calibration: Mutex::new(calibration) })
+    }
+
+    /// Whether the broker's REST 09:15 bar holds the pre-open auction's
+    /// volume, as learnt (`calibrate`); false until it is.
+    pub fn rest_0915_includes_preopen(&self) -> bool {
+        self.calibration.lock().unwrap_or_else(|e| e.into_inner()).rest_0915_includes_preopen.unwrap_or(false)
+    }
+
+    #[cfg(test)]
+    pub fn set_rest_0915_includes_preopen(&self, v: bool) {
+        self.calibration.lock().unwrap_or_else(|e| e.into_inner()).rest_0915_includes_preopen = Some(v);
+    }
+
+    #[cfg(test)]
+    pub fn calibration(&self) -> Calibration {
+        self.calibration.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn notes_path(&self, day: IstDate) -> PathBuf {
+        let (y, m, d) = day.ymd();
+        self.meta.join("preopen").join(format!("{y:04}{m:02}{d:02}.json"))
+    }
+
+    fn read_notes(&self, day: IstDate) -> BTreeMap<String, OpenNote> {
+        std::fs::read(self.notes_path(day)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn write_json(path: &Path, value: &impl Serialize) -> anyhow::Result<()> {
+        let dir = path.parent().ok_or_else(|| anyhow!("no folder"))?;
+        std::fs::create_dir_all(dir)?;
+        let tmp = tradoor_brokers::config::unique_tmp(path);
+        std::fs::write(&tmp, serde_json::to_vec(value)?)?;
+        std::fs::rename(&tmp, path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
+        Ok(())
+    }
+
+    /// Keep LiveHub's notes of `day`'s open (a note's 09:15 bar, once known,
+    /// is kept over one without), and drop the notes of days long gone.
+    pub fn note_opens(&self, day: IstDate, notes: &[(String, OpenNote)]) -> anyhow::Result<()> {
+        if notes.is_empty() {
+            return Ok(());
+        }
+        let _guard = self.calibration.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = self.read_notes(day);
+        for (symbol, note) in notes {
+            let e = kept.entry(symbol.clone()).or_default();
+            e.pre_open = note.pre_open;
+            e.open5m = note.open5m.or(e.open5m);
+        }
+        Self::write_json(&self.notes_path(day), &kept)?;
+        if let Ok(list) = std::fs::read_dir(self.meta.join("preopen")) {
+            for f in list.flatten() {
+                let name = f.file_name().to_string_lossy().into_owned();
+                let old = name.strip_suffix(".json").and_then(|d| format!("{}-{}-{}", d.get(..4)?, d.get(4..6)?, d.get(6..)?).parse::<IstDate>().ok()).is_some_and(|d| d.0 < day.0 - NOTE_DAYS);
+                if old {
+                    let _ = std::fs::remove_file(f.path());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// LiveHub's note of `symbol`'s open on `day`, if it made one.
+    pub fn open_note(&self, symbol: &str, day: IstDate) -> Option<OpenNote> {
+        let _guard = self.calibration.lock().unwrap_or_else(|e| e.into_inner());
+        self.read_notes(day).remove(symbol)
+    }
+
+    /// Compare the broker's REST 5m bars of `symbol` with LiveHub's notes of
+    /// the same days' opens: each day with a note and a 09:15 bar is a vote
+    /// on `rest_0915_includes_preopen` (logged), counted once, its note then
+    /// dropped. Decided by the majority once `CALIBRATION_DAYS` voted.
+    pub fn calibrate(&self, symbol: &str, rest: &[Candle]) {
+        let opens: Vec<(IstDate, f64)> = rest.iter().filter(|c| c.open_time.rem_euclid(DAY) == NSE_ANCHOR).map(|c| (IstDate::of_ms(c.open_time), c.volume)).collect();
+        if opens.is_empty() {
+            return;
+        }
+        let mut cal = self.calibration.lock().unwrap_or_else(|e| e.into_inner());
+        let before = cal.clone();
+        for (day, rest_vol) in opens {
+            let mut notes = self.read_notes(day);
+            let Some(OpenNote { pre_open, open5m: Some(live) }) = notes.get(symbol).copied() else { continue };
+            let vote = open_vote(rest_vol, live, pre_open as f64);
+            tracing::info!(symbol, %day, rest = rest_vol, live, pre_open, vote = ?vote, "REST 09:15 bar compared with the live one (true: it holds the pre-open)");
+            match vote {
+                Some(true) => cal.with += 1,
+                Some(false) => cal.without += 1,
+                None => {}
+            }
+            notes.remove(symbol);
+            if let Err(e) = Self::write_json(&self.notes_path(day), &notes) {
+                tracing::warn!(error = format!("{e:#}"), "dropping a used pre-open note");
+            }
+        }
+        if cal.with + cal.without >= CALIBRATION_DAYS && cal.with != cal.without {
+            cal.rest_0915_includes_preopen = Some(cal.with > cal.without);
+        }
+        if *cal != before {
+            if cal.rest_0915_includes_preopen != before.rest_0915_includes_preopen {
+                tracing::info!(includes = ?cal.rest_0915_includes_preopen, with = cal.with, without = cal.without, "learnt whether REST's 09:15 bar holds the pre-open");
+            }
+            if let Err(e) = Self::write_json(&self.meta.join("meta.json"), &*cal) {
+                tracing::warn!(error = format!("{e:#}"), "keeping intraday/meta.json");
+            }
+        }
     }
 
     /// Today's bars from now on come from `live` (LiveHub, once its feed is up).
@@ -336,12 +500,54 @@ mod tests {
     }
 
     fn store(name: &str, adjust: Adjust) -> (Temp, Arc<Intraday>) {
-        let root = std::env::temp_dir().join(format!("tradoor-intraday-{name}-{}-{}", std::process::id(), now_ms()));
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!("tradoor-intraday-{name}-{}-{}-{}", std::process::id(), now_ms(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
         (Temp(root.clone()), Intraday::with_adjust(&root, adjust))
     }
 
     fn t(s: &str) -> i64 {
         parse_iso(s).unwrap()
+    }
+
+    #[test]
+    fn a_day_votes_on_whether_rest_holds_the_pre_open() {
+        assert_eq!(open_vote(1_500.0, 1_000.0, 500.0), Some(true));
+        assert_eq!(open_vote(1_020.0, 1_000.0, 500.0), Some(false));
+        assert_eq!(open_vote(1_480.0, 1_000.0, 500.0), Some(true), "near enough");
+        assert_eq!(open_vote(5_000.0, 1_000.0, 500.0), None, "neither");
+        assert_eq!(open_vote(1_000.0, 1_000.0, 0.0), None, "no pre-open, nothing to tell");
+    }
+
+    #[test]
+    fn the_rest_open_bar_is_calibrated_against_the_live_notes() {
+        let (dir, s) = store("calibrate", Adjust::Off);
+        assert!(!s.rest_0915_includes_preopen(), "false until learnt");
+        let days = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"];
+        for d in days {
+            let day: IstDate = d.parse().unwrap();
+            s.note_opens(day, &[("RELIANCE_NS".into(), OpenNote { pre_open: 500, open5m: None })]).unwrap();
+            s.note_opens(day, &[("RELIANCE_NS".into(), OpenNote { pre_open: 500, open5m: Some(1_000.0) })]).unwrap();
+            assert_eq!(s.open_note("RELIANCE_NS", day), Some(OpenNote { pre_open: 500, open5m: Some(1_000.0) }));
+        }
+        // REST's bars hold the pre-open on two days: not yet three.
+        for d in &days[..2] {
+            s.calibrate("RELIANCE_NS", &[bar(t(d) + NSE_ANCHOR, 100.0, 1_500.0), bar(t(d) + NSE_ANCHOR + 5 * MINUTE, 100.0, 900.0)]);
+        }
+        assert_eq!(s.calibration().rest_0915_includes_preopen, None);
+        // The same day again counts once: its note is gone.
+        s.calibrate("RELIANCE_NS", &[bar(t(days[0]) + NSE_ANCHOR, 100.0, 1_500.0)]);
+        assert_eq!((s.calibration().with, s.calibration().without), (2, 0));
+        s.calibrate("RELIANCE_NS", &[bar(t(days[2]) + NSE_ANCHOR, 100.0, 1_510.0)]);
+        assert!(s.rest_0915_includes_preopen());
+        // Kept: a restart reads it back from the folder /data never serves.
+        let again = Intraday::with_adjust(&dir.0, Adjust::Off);
+        assert!(again.rest_0915_includes_preopen());
+        assert!(dir.0.join("intraday/meta.json").is_file());
+        assert!(!crate::api::public_data_path("/intraday/meta.json"));
+        // A day without the pre-open, then the majority still says with.
+        again.calibrate("RELIANCE_NS", &[bar(t(days[3]) + NSE_ANCHOR, 100.0, 1_000.0)]);
+        assert_eq!((again.calibration().with, again.calibration().without), (3, 1));
+        assert!(again.rest_0915_includes_preopen());
     }
 
     fn bar(at: i64, close: f64, volume: f64) -> Candle {

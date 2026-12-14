@@ -8,10 +8,18 @@
 //!   only rises: a smaller one (a stale packet, a replay after reconnecting)
 //!   adds nothing and is not taken as the new level, so nothing is counted
 //!   twice. A new IST day starts the count again from zero.
-//! - The first tick of the day counts its whole cumulative volume, pre-open
-//!   auction included, into its bar unless the day was [seeded](TickAggregator::seed)
-//!   with what is already known (after a restart mid-session, seed first, or
-//!   the morning's volume lands in one bar).
+//! - The pre-open auction's volume (09:00–09:15 IST) is kept out of the
+//!   bars: the highest cumulative count of the day's ticks from before the
+//!   open is the [pre-open volume](TickAggregator::pre_open_volume), and the
+//!   bars count from it. Whether a broker's REST 09:15 bar holds it is learnt
+//!   elsewhere (bins/server `intraday.rs`). Without a tick from before the
+//!   open (a start after 09:15) the pre-open volume is not known and the first
+//!   tick counts its whole cumulative volume into its bar, unless the day was
+//!   [seeded](TickAggregator::seed) with what is already known (after a
+//!   restart mid-session, seed first, or the morning's volume lands in one bar).
+//! - A tick more than [`MAX_AHEAD_MS`] ahead of the wall clock is refused by
+//!   [`TickAggregator::ingest_at`]: one corrupt trade time would otherwise
+//!   start a day still to come and leave today's ticks "past".
 //! - Only ticks in the session count: 09:15:00 to 15:30:00 IST by default
 //!   (a 15:30:00 print goes to the 15:29 bar). Pre-open and post-close ticks
 //!   are ignored, but still tell the daily bar its open, high and low.
@@ -40,6 +48,9 @@ use tradoor_core::{Candle, ChartTimeframe, Interval};
 
 use crate::clock::{CLOSE_MIN, IST_OFFSET_MS, IstDate, NSE_ANCHOR_MS, OPEN_MIN};
 use crate::types::Tick;
+
+/// How far ahead of the wall clock a tick's time may be (clock skew).
+pub const MAX_AHEAD_MS: i64 = 5 * MINUTE;
 
 /// How far an IST-shifted LTT is ahead of the true one.
 pub const LTT_IST_SHIFT_MS: i64 = IST_OFFSET_MS;
@@ -94,6 +105,8 @@ pub enum Skip {
     OutsideSession,
     /// From a day already gone.
     PastDay,
+    /// Further ahead of the wall clock than `MAX_AHEAD_MS`.
+    Future,
 }
 
 /// What a tick did.
@@ -120,6 +133,9 @@ pub struct TickAggregator {
     counted: Option<u64>,
     /// The highest cumulative volume seen today, session or not.
     cum_seen: u64,
+    /// The highest cumulative volume of today's ticks from before the open,
+    /// when any came: the pre-open auction's.
+    pre_open: Option<u64>,
     day_ohl: Option<[f64; 3]>,
     prev_close: Option<f64>,
     atp: Option<f64>,
@@ -140,6 +156,7 @@ impl TickAggregator {
             forming: None,
             counted: None,
             cum_seen: 0,
+            pre_open: None,
             day_ohl: None,
             prev_close: None,
             atp: None,
@@ -176,6 +193,12 @@ impl TickAggregator {
     /// The day's volume so far as the feed counts it (pre-open included).
     pub fn cum_volume(&self) -> u64 {
         self.cum_seen
+    }
+
+    /// The volume traded before the open (the pre-open auction), kept out of
+    /// the bars; `None` when no tick from before the open was seen today.
+    pub fn pre_open_volume(&self) -> Option<u64> {
+        self.pre_open
     }
 
     pub fn prev_close(&self) -> Option<f64> {
@@ -245,7 +268,18 @@ impl TickAggregator {
         self.seq = seq;
     }
 
-    /// Take one tick.
+    /// Take one tick, refusing one more than `MAX_AHEAD_MS` ahead of `now_ms`
+    /// (the wall clock): what the live feed's ticks go through.
+    pub fn ingest_at(&mut self, tick: &Tick, now_ms: i64) -> Ingest {
+        let t = correct_ltt(tick.ltt_ms, self.cfg.ltt_is_ist_shifted);
+        if t > now_ms.saturating_add(MAX_AHEAD_MS) {
+            return Ingest::Ignored(Skip::Future);
+        }
+        self.ingest(tick)
+    }
+
+    /// Take one tick, whatever its time (replays and tests; the live feed's go
+    /// through [`Self::ingest_at`]).
     pub fn ingest(&mut self, tick: &Tick) -> Ingest {
         let t = correct_ltt(tick.ltt_ms, self.cfg.ltt_is_ist_shifted);
         if tick.ltt_ms <= 0 || !tick.ltp.is_finite() || tick.ltp <= 0.0 {
@@ -268,8 +302,15 @@ impl TickAggregator {
         }
         self.cum_seen = self.cum_seen.max(tick.cum_volume);
         let (open, close) = self.window;
+        if t < open && self.counted.is_none() {
+            self.pre_open = Some(self.pre_open.unwrap_or(0).max(tick.cum_volume));
+        }
         if t < open || t > close {
             return Ingest::Ignored(Skip::OutsideSession);
+        }
+        if self.counted.is_none() {
+            // The first in-session tick: count from the pre-open's volume.
+            self.counted = self.pre_open;
         }
 
         let minute = t.div_euclid(MINUTE).min((close - 1).div_euclid(MINUTE)) * MINUTE;
@@ -398,8 +439,9 @@ mod tests {
         a.ingest(&tick(at(9, 15, 59), 101.0, 1_400));
         let Ingest::Updated { closed: Some(bar) } = a.ingest(&tick(at(9, 16, 5), 101.5, 1_450)) else { panic!("closed") };
         assert_eq!(bar.open_time, at(9, 15, 0));
-        // The first tick counts its whole cumulative volume (pre-open included).
+        // No tick from before the open: the first counts its whole cumulative volume.
         assert_eq!(ohlcv(&bar), (100.0, 102.0, 99.0, 101.0, 1_400.0));
+        assert_eq!(a.pre_open_volume(), None);
         assert_eq!(a.completed().len(), 1);
         assert_eq!(ohlcv(a.forming().unwrap()), (101.5, 101.5, 101.5, 101.5, 50.0));
         assert_eq!(a.bars().len(), 2);
@@ -451,19 +493,57 @@ mod tests {
         pre.day_ohl = Some([98.0, 98.0, 98.0]);
         assert_eq!(a.ingest(&pre), Ingest::Ignored(Skip::OutsideSession));
         assert!(a.bars().is_empty());
-        // The first in-session tick still counts the auction's volume.
+        // The auction's volume stays out of the 09:15 bar, kept apart.
         a.ingest(&tick(at(9, 15, 0), 99.0, 900));
-        assert_eq!(a.forming().unwrap().volume, 900.0);
+        assert_eq!(a.forming().unwrap().volume, 200.0);
+        assert_eq!(a.pre_open_volume(), Some(700));
         // 15:30:00 itself is the last instant: into the 15:29 bar.
         a.ingest(&tick(at(15, 30, 0), 100.0, 2_000));
         assert_eq!(a.forming().unwrap().open_time, at(15, 29, 0));
         assert_eq!(a.ingest(&tick(at(15, 30, 1), 100.0, 2_100)), Ingest::Ignored(Skip::OutsideSession));
         assert_eq!(a.ingest(&tick(at(15, 45, 0), 100.0, 2_500)), Ingest::Ignored(Skip::OutsideSession));
         assert_eq!(a.forming().unwrap().volume, 1_100.0);
+        assert_eq!(a.bars().iter().map(|c| c.volume).sum::<f64>(), 1_300.0, "the session's bars: the day less the pre-open");
         // The feed's count still says the day's whole volume.
         assert_eq!(a.cum_volume(), 2_500);
         assert_eq!(a.ingest(&tick(0, 100.0, 1)), Ingest::Ignored(Skip::Invalid));
         assert_eq!(a.ingest(&tick(at(10, 0, 0), f64::NAN, 1)), Ingest::Ignored(Skip::Invalid));
+    }
+
+    #[test]
+    fn the_pre_open_is_the_last_count_before_the_open() {
+        let mut a = agg();
+        // Order entry with no trade yet, then the auction's match.
+        a.ingest(&tick(at(9, 2, 0), 98.0, 0));
+        assert_eq!(a.pre_open_volume(), Some(0));
+        a.ingest(&tick(at(9, 8, 0), 98.5, 5_000));
+        a.ingest(&tick(at(9, 8, 1), 98.5, 4_000));
+        assert_eq!(a.pre_open_volume(), Some(5_000), "the highest count, not the last packet's");
+        a.ingest(&tick(at(9, 15, 2), 99.0, 5_300));
+        a.ingest(&tick(at(9, 16, 0), 99.5, 5_400));
+        assert_eq!(a.bars().iter().map(|c| c.volume).collect::<Vec<_>>(), [300.0, 100.0]);
+        // A late pre-open packet after the open changes nothing.
+        a.ingest(&tick(at(9, 9, 0), 98.0, 5_100));
+        assert_eq!(a.pre_open_volume(), Some(5_000));
+        assert_eq!(a.daily().unwrap().volume, 5_400.0, "the day's bar keeps the whole count");
+        // The next day starts unknown again.
+        a.ingest(&tick(at(9, 15, 0) + DAY, 100.0, 50));
+        assert_eq!(a.pre_open_volume(), None);
+    }
+
+    /// The auditor's: one tick with a time far ahead (u32::MAX seconds) once
+    /// started 2106 and left every tick of today "past".
+    #[test]
+    fn a_tick_from_the_future_is_refused() {
+        let mut a = agg();
+        let now = at(10, 1, 0);
+        assert!(matches!(a.ingest_at(&tick(at(10, 0, 0), 100.0, 10), now), Ingest::Updated { .. }));
+        assert_eq!(a.ingest_at(&tick(u32::MAX as i64 * 1000, 100.0, 20), now), Ingest::Ignored(Skip::Future));
+        assert_eq!(a.ingest_at(&tick(now + MAX_AHEAD_MS + 1, 100.0, 20), now), Ingest::Ignored(Skip::Future));
+        assert_eq!(a.day(), Some(MON));
+        assert!(matches!(a.ingest_at(&tick(at(10, 1, 0), 101.0, 30), now), Ingest::Updated { .. }));
+        assert!(matches!(a.ingest_at(&tick(now + MAX_AHEAD_MS, 101.0, 40), now), Ingest::Updated { .. }), "within the skew allowed");
+        assert_eq!(a.bars().len(), 3);
     }
 
     #[test]

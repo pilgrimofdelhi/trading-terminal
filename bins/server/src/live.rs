@@ -102,6 +102,8 @@ pub struct Snapshot {
     pub day: Option<Candle>,
     pub prev_close: Option<f64>,
     pub atp: Option<f64>,
+    /// The pre-open auction's volume, kept out of the bars; `None` when not seen.
+    pub pre_open: Option<u64>,
     pub id: i64,
 }
 
@@ -112,11 +114,24 @@ struct Market {
     id_seq: u64,
     /// The aggregator seq last written to the store.
     flushed_seq: u64,
+    /// The day's open as last noted for the REST calibration (`Intraday::note_opens`).
+    noted: Option<(IstDate, crate::intraday::OpenNote)>,
 }
 
 impl Market {
     fn new(agg: TickAggregator) -> Self {
-        Self { agg, id: 0, id_seq: u64::MAX, flushed_seq: 0 }
+        Self { agg, id: 0, id_seq: u64::MAX, flushed_seq: 0, noted: None }
+    }
+
+    /// Today's open to note: the pre-open's volume, and the live 09:15 5m
+    /// bar's once it closed (`now` past 09:20). `None` when it is not known
+    /// or was noted already.
+    fn open_note(&self, today: IstDate, now: i64) -> Option<crate::intraday::OpenNote> {
+        let pre_open = self.agg.pre_open_volume().filter(|_| self.agg.day() == Some(today))?;
+        let open = today.at_minute(tradoor_brokers::clock::OPEN_MIN);
+        let open5m = (now >= open + 5 * MINUTE).then(|| self.agg.fold(ChartTimeframe::M5).into_iter().find(|c| c.open_time == open).map(|c| c.volume)).flatten();
+        let note = crate::intraday::OpenNote { pre_open, open5m };
+        (self.noted != Some((today, note))).then_some(note)
     }
 
     /// The change id, moved on if the bars changed since it was given.
@@ -388,6 +403,7 @@ impl LiveHub {
             day: m.agg.daily(),
             prev_close: m.agg.prev_close(),
             atp: m.agg.atp(),
+            pre_open: m.agg.pre_open_volume(),
             id: m.id,
         })
     }
@@ -476,6 +492,10 @@ impl LiveHub {
 
     fn on_tick(&self, t: &Tick) {
         let now = (self.now)();
+        if t.ltt_ms > now.saturating_add(tradoor_brokers::bars::MAX_AHEAD_MS) {
+            tracing::debug!(market = %t.market, ahead_ms = t.ltt_ms - now, "a tick from the future refused");
+            return;
+        }
         let event = {
             let mut markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
             if !markets.contains_key(&t.market) {
@@ -483,7 +503,8 @@ impl LiveHub {
                 markets.insert(t.market.clone(), Market::new(agg));
             }
             let m = markets.get_mut(&t.market).expect("just put there");
-            match m.agg.ingest(t) {
+            // A tick far ahead of the clock (a corrupt trade time) is refused: it would end today.
+            match m.agg.ingest_at(t, now) {
                 Ingest::Updated { closed } => {
                     let id = m.touch(now);
                     let time_ms = m.agg.last().map_or(t.ltt_ms, |(_, at)| at);
@@ -622,15 +643,36 @@ impl LiveHub {
     /// Today's 1m and 5m bars of every market that changed since its last
     /// flush, written to the intraday store.
     pub async fn flush(&self) {
-        let today = IstDate::of_ms((self.now)());
-        let work: Vec<(String, u64, Vec<Candle>, Vec<Candle>)> = {
+        let now = (self.now)();
+        let today = IstDate::of_ms(now);
+        type Work = Vec<(String, u64, Vec<Candle>, Vec<Candle>)>;
+        let (work, notes): (Work, Vec<(String, crate::intraday::OpenNote)>) = {
             let markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
-            markets
+            let work = markets
                 .iter()
                 .filter(|(_, m)| m.agg.day() == Some(today) && m.agg.seq() != m.flushed_seq)
                 .filter_map(|(k, m)| Some((k.strip_prefix("index:")?.to_string(), m.agg.seq(), m.agg.bars(), m.agg.fold(ChartTimeframe::M5))))
-                .collect()
+                .collect();
+            let notes = markets.iter().filter_map(|(k, m)| Some((k.strip_prefix("index:")?.to_string(), m.open_note(today, now)?))).collect();
+            (work, notes)
         };
+        if !notes.is_empty() {
+            let intraday = self.intraday.clone();
+            let list = notes.clone();
+            let kept = tokio::task::spawn_blocking(move || intraday.note_opens(today, &list)).await;
+            match kept {
+                Ok(Ok(())) => {
+                    let mut markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
+                    for (symbol, note) in notes {
+                        if let Some(m) = markets.get_mut(format!("index:{symbol}").as_str()) {
+                            m.noted = Some((today, note));
+                        }
+                    }
+                }
+                Ok(Err(e)) => tracing::warn!(error = format!("{e:#}"), "the pre-open notes not kept"),
+                Err(e) => tracing::warn!(error = %e, "the pre-open notes not kept"),
+            }
+        }
         if work.is_empty() {
             return;
         }
@@ -967,6 +1009,33 @@ pub mod tests {
         // A market another day's is not today's.
         r.clock.store(at(10, 12, 0) + 86_400_000, Ordering::SeqCst);
         assert!(r.hub.today("RELIANCE_NS").is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_pre_open_stays_out_of_the_open_bar_and_is_noted() {
+        let r = rig(vec![reliance()], Lists::default(), 10, at(9, 10, 0));
+        r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(9, 8, 0), 99.0, 4_000)));
+        r.clock.store(at(9, 16, 0), Ordering::SeqCst);
+        r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(9, 15, 10), 100.0, 4_300)));
+        r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(9, 19, 10), 100.0, 4_600)));
+        assert_eq!(r.hub.snapshot("index:RELIANCE_NS").unwrap().pre_open, Some(4_000));
+        assert_eq!(r.hub.today("RELIANCE_NS").iter().map(|c| c.volume).sum::<f64>(), 600.0);
+        r.hub.flush().await;
+        assert_eq!(r.intraday.open_note("RELIANCE_NS", MON), Some(crate::intraday::OpenNote { pre_open: 4_000, open5m: None }), "the 09:15 bar is still forming");
+        r.clock.store(at(9, 21, 0), Ordering::SeqCst);
+        r.hub.flush().await;
+        assert_eq!(r.intraday.open_note("RELIANCE_NS", MON), Some(crate::intraday::OpenNote { pre_open: 4_000, open5m: Some(600.0) }));
+    }
+
+    /// The auditor's: one tick with a corrupt time (2106) no longer ends the day.
+    #[tokio::test]
+    async fn a_tick_from_the_future_is_dropped() {
+        let r = rig(vec![reliance()], Lists::default(), 10, at(10, 0, 30));
+        r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(10, 0, 0), 100.0, 1_000)));
+        r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", u32::MAX as i64 * 1000, 100.0, 1_100)));
+        r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(10, 0, 20), 101.0, 1_200)));
+        assert_eq!(r.hub.snapshot("index:RELIANCE_NS").unwrap().date, Some(MON));
+        assert_eq!(r.hub.last("index:RELIANCE_NS"), Some((101.0, at(10, 0, 20))));
     }
 
     #[tokio::test]

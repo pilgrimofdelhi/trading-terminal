@@ -495,7 +495,19 @@ impl Backfill {
         loop {
             match md.history(&job.instrument, job.base, from, to).await {
                 Ok(bars) => {
-                    return match self.intraday.write(&job.symbol, job.base, &bars) {
+                    // Off the async threads: a month's file is read, merged and written.
+                    let (intraday, symbol, base) = (self.intraday.clone(), job.symbol.clone(), job.base);
+                    let kept = tokio::task::spawn_blocking(move || {
+                        let n = intraday.write(&symbol, base, &bars)?;
+                        // A REST day LiveHub saw open tells whether REST's 09:15 bar holds the pre-open.
+                        if base == Interval::M5 {
+                            intraday.calibrate(&symbol, &bars);
+                        }
+                        anyhow::Ok(n)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(anyhow::anyhow!("writing task: {e}")));
+                    return match kept {
                         Ok(n) => {
                             self.record_ok(&job.key, from, to);
                             Ok(n)
