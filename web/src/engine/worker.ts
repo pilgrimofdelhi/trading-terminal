@@ -25,6 +25,7 @@ import { followLiquidations } from '../lib/liquidation-feed';
 import { serverTicker } from '../lib/liquidation-venues';
 import { coinOf, oiVenues, OpenInterestFeed } from './open-interest';
 import { liqQuery } from './liq-levels';
+import { setIndexAuth } from './index-auth';
 import { StreamHub, type KlineMsg, type SocketState, type StreamListener, type StreamMsg } from './streams';
 import { onWake } from './reach';
 import { LevelFeed } from './vwap-levels';
@@ -1733,6 +1734,10 @@ function handle(msg: ToWorker): void {
   }
   if (msg.t === 'call') {
     void answer(msg.req, msg.name, msg.args);
+    return;
+  }
+  if (msg.t === 'auth') {
+    setIndexAuth(msg.headers);
     return;
   }
   if (msg.t === 'timeZone') {

@@ -4,6 +4,7 @@
  */
 import { createStore } from 'solid-js/store';
 import { nextPrice, type LastPrice } from '../lib/last-price';
+import { authHeaders } from '../lib/owner';
 import type { CallName, ChartBars, Calls, ChartEvent, ChartStatus, FromWorker, Legend, ReplayState, StudyDefinition, StudyMeta, ToWorker } from './protocol';
 
 export interface SlotHandlers {
@@ -98,6 +99,8 @@ function engine(): Worker {
     dispatch(e.data);
   };
   worker.onerror = (e) => fail(e.message || 'the chart engine stopped');
+  // Signing in or out loads the page again: the headers of this load serve the worker's life.
+  worker.postMessage({ t: 'auth', headers: authHeaders() } satisfies ToWorker);
   return worker;
 }
 

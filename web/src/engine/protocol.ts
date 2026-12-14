@@ -398,6 +398,8 @@ export type ToWorker =
   | { t: 'marks'; list: { index: number; box: number; spec: string }[] }
   /** The reader's time zone, minutes east of UTC, for every chart. */
   | { t: 'timeZone'; offsetMinutes: number }
+  /** The headers the server knows this browser by, for its index bars (index-auth). */
+  | { t: 'auth'; headers: Record<string, string> }
   /** Development only: fake liquidations, so the ping design can be judged. */
   | { t: 'demoLiquidations'; id: string; perMinute: number }
   /** Development only: the chart's GPU context lost as iOS loses it, and back after `ms` (never when negative). */

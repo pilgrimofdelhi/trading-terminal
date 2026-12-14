@@ -36,7 +36,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail};
 use axum::body::Bytes;
 use axum::extract::{Query, State};
-use axum::http::header;
+use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::Value;
@@ -543,6 +543,18 @@ impl Indices {
     fn stock(&self, symbol: &str) -> Option<&Arc<Bhavcopy>> {
         self.stocks.iter().find(|s| s.has(symbol))
     }
+
+    /// What an NSE stock's daily bars say for adjusting its intraday ones:
+    /// its corporate actions, and where it has any, its adjusted closes.
+    pub fn daily_of(&self, symbol: &str) -> crate::intraday::Daily {
+        let Some(stocks) = self.stock(symbol) else { return crate::intraday::Daily::default() };
+        let actions = stocks.stock_of(symbol).map(|s| s.actions).unwrap_or_default();
+        if actions.is_empty() {
+            return crate::intraday::Daily::default();
+        }
+        let closes = stocks.bars(symbol, Interval::D1, None, None, usize::MAX).into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect();
+        crate::intraday::Daily { actions, closes }
+    }
 }
 
 /// What CoinGecko's `/global` says, in dollars, and when it says it.
@@ -942,7 +954,11 @@ pub struct Ask {
 
 /// `GET /api/index/candles?symbol=TOTAL2&interval=1h&end=&limit=`: an index's
 /// bars, as the exchanges answer theirs (see `Indices::bars`).
-pub async fn candles(State(state): State<AppState>, Query(ask): Query<Ask>) -> ApiResult<Response> {
+pub async fn candles(State(state): State<AppState>, headers: HeaderMap, Query(ask): Query<Ask>) -> ApiResult<Response> {
+    // NSE's bars shorter than a day, from the intraday store, to an account only.
+    if let Some(body) = intraday_answer(&state.intraday, signed_in(&state, &headers), &ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500), || state.indices.daily_of(&ask.symbol))? {
+        return Ok(private_json(body));
+    }
     if let Some(stocks) = state.indices.stock(&ask.symbol) {
         if !matches!(ask.interval.as_str(), "1d" | "1w" | "1M") {
             return Err(ApiError::bad_request("Indian stocks have daily bars only: choose 1D or longer"));
@@ -966,12 +982,18 @@ pub struct Latest {
 /// `GET /api/index/latest?symbols=TOTAL,VIX&interval=1d`: each index's last
 /// two bars, the forming one last, by symbol — every index a watchlist shows,
 /// in one request. A symbol that is no index is left out.
-pub async fn latest(State(state): State<AppState>, Query(ask): Query<Latest>) -> ApiResult<Response> {
+pub async fn latest(State(state): State<AppState>, headers: HeaderMap, Query(ask): Query<Latest>) -> ApiResult<Response> {
     let mut body = b"{".to_vec();
     let mut first = true;
+    // A signed-out reader's NSE stocks are their days, as before intraday bars were kept.
+    let account = signed_in(&state, &headers);
+    let mut private = false;
     for symbol in ask.symbols.split(',').take(LATEST_AT_MOST) {
         let bars = if let Some(s) = series(symbol) {
             state.indices.bars(s, &ask.interval, None, None, 2).await?
+        } else if let Some(bars) = intraday_answer(&state.intraday, account, symbol, &ask.interval, None, None, 2, || state.indices.daily_of(symbol)).ok().flatten() {
+            private = true;
+            bars
         } else if let Some(stocks) = state.indices.stock(symbol) {
             // A stock has no bar shorter than a day: a watchlist's other lengths are its days.
             let interval = if matches!(ask.interval.as_str(), "1w" | "1M") { ask.interval.as_str() } else { "1d" };
@@ -987,7 +1009,38 @@ pub async fn latest(State(state): State<AppState>, Query(ask): Query<Latest>) ->
         body.extend_from_slice(&bars);
     }
     body.push(b'}');
-    Ok(json(Bytes::from(body)))
+    Ok(if private { private_json(Bytes::from(body)) } else { json(Bytes::from(body)) })
+}
+
+/// Whether the request is a signed-in account's (`session::middleware` wrote it over the browser's id).
+fn signed_in(state: &AppState, headers: &HeaderMap) -> bool {
+    crate::api::owner(headers).is_ok_and(|owner| state.sessions.is_account(&owner))
+}
+
+/// As `json`, kept by the reader's browser alone: the broker's data is not
+/// for anyone else, nor for a cache between.
+fn private_json(body: Bytes) -> Response {
+    ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "private, max-age=10"), (header::VARY, "x-tradoor-session")], body).into_response()
+}
+
+/// An NSE stock's or index's bars shorter than a day (`intraday::serves`,
+/// `intraday::timeframe`), as JSON rows like `stock_bars`', from the
+/// intraday store, adjusted with what `daily` gives; `[]` where none are kept.
+/// `None` for any other request, left to the daily path as it was. Refused
+/// unless `account`: the broker's data is served to a signed-in account only.
+#[allow(clippy::too_many_arguments)]
+fn intraday_answer(intraday: &crate::intraday::Intraday, account: bool, symbol: &str, interval: &str, start: Option<i64>, end: Option<i64>, limit: i64, daily: impl FnOnce() -> crate::intraday::Daily) -> Result<Option<Bytes>, ApiError> {
+    if !crate::intraday::serves(symbol) || matches!(interval, "1d" | "1w" | "1M") {
+        return Ok(None);
+    }
+    let Some(tf) = crate::intraday::timeframe(interval) else { return Ok(None) };
+    if !account {
+        return Err(ApiError(axum::http::StatusCode::UNAUTHORIZED, "sign in to see Indian stocks' bars shorter than a day".into()));
+    }
+    let round = |v: f64| (v * 100.0).round() / 100.0;
+    let bars = intraday.bars(symbol, tf, start, end, limit.clamp(1, MAX_BARS) as usize, &daily());
+    let rows: Vec<Value> = bars.iter().map(|c| Value::from(vec![c.open_time as f64, round(c.open), round(c.high), round(c.low), round(c.close), c.volume.round()])).collect();
+    Ok(Some(Bytes::from(serde_json::to_vec(&Value::Array(rows)).unwrap_or_default())))
 }
 
 #[cfg(test)]
@@ -1595,4 +1648,81 @@ mod event_tests {
 pub async fn sectors(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
     let body = stocks_of(&state, &ask)?.sectors().ok_or_else(|| ApiError::bad_request("the sectors are not built yet: the history is still being read"))?;
     Ok(daily_json(body))
+}
+
+#[cfg(test)]
+mod intraday_tests {
+    use super::*;
+    use crate::intraday::{Adjust, Daily, Intraday};
+    use tradoor_core::Candle;
+
+    struct Temp(std::path::PathBuf);
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A store holding RELIANCE's 5m session of 2026-12-09 at 200 and 2026-12-10 at 100, a two-for-one split between.
+    fn fixture() -> (Temp, Arc<Intraday>) {
+        let root = std::env::temp_dir().join(format!("tradoor-indices-intraday-{}-{}", std::process::id(), now_ms()));
+        let store = Intraday::with_adjust(&root, Adjust::Auto);
+        for (day, close) in [("2026-12-09", 200.0), ("2026-12-10", 100.0)] {
+            let open = parse_iso(day).unwrap() + crate::intraday::NSE_ANCHOR;
+            let bars: Vec<Candle> = (0..75).map(|i| Candle { open_time: open + i * 5 * MINUTE, open: close, high: close, low: close, close, volume: 10.0, quote_volume: None, taker_buy: None }).collect();
+            store.write("RELIANCE_NS", Interval::M5, &bars).unwrap();
+        }
+        (Temp(root), store)
+    }
+
+    fn split() -> Daily {
+        let day = parse_iso("2026-12-10").unwrap().div_euclid(DAY);
+        Daily { actions: vec![(day, 0.5)], closes: HashMap::from([(day - 1, 100.0), (day, 100.0)]) }
+    }
+
+    fn rows(body: Bytes) -> Vec<Vec<f64>> {
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[test]
+    fn an_account_gets_hours_from_09_15_split_adjusted() {
+        let (_tmp, store) = fixture();
+        let body = intraday_answer(&store, true, "RELIANCE_NS", "1h", None, None, 500, split).unwrap().unwrap();
+        let bars = rows(body);
+        assert_eq!(bars.len(), 14);
+        assert_eq!(bars[0][0] as i64, parse_iso("2026-12-09T03:45Z").unwrap(), "09:15 IST");
+        assert_eq!(bars[1][0] as i64, parse_iso("2026-12-09T04:45Z").unwrap());
+        assert_eq!(bars[0][4], 100.0, "the day before the split is halved");
+        assert_eq!(bars[0][5], 240.0, "and its volume doubled");
+        assert_eq!(bars[7][4], 100.0);
+        let fifteen = rows(intraday_answer(&store, true, "RELIANCE_NS", "15m", Some(parse_iso("2026-12-10T00:00Z").unwrap()), None, 2, split).unwrap().unwrap());
+        assert_eq!(fifteen.iter().map(|r| r[0] as i64).collect::<Vec<_>>(), [parse_iso("2026-12-10T03:45Z").unwrap(), parse_iso("2026-12-10T04:00Z").unwrap()]);
+    }
+
+    #[test]
+    fn intraday_is_for_accounts_only() {
+        let (_tmp, store) = fixture();
+        let refused = intraday_answer(&store, false, "RELIANCE_NS", "5m", None, None, 500, Daily::default).unwrap_err();
+        assert_eq!(refused.0, axum::http::StatusCode::UNAUTHORIZED);
+        assert_eq!(intraday_answer(&store, false, "NIFTY_50_NSEI", "1m", None, None, 500, Daily::default).unwrap_err().0, axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn none_kept_is_empty() {
+        let (_tmp, store) = fixture();
+        assert_eq!(intraday_answer(&store, true, "TCS_NS", "5m", None, None, 500, Daily::default).unwrap().unwrap().as_ref(), b"[]");
+    }
+
+    #[test]
+    fn days_and_other_markets_keep_the_daily_path() {
+        let (_tmp, store) = fixture();
+        let never = || -> Daily { panic!("the daily path reads no actions here") };
+        for interval in ["1d", "1w", "1M", "2d", "30s"] {
+            assert!(intraday_answer(&store, false, "RELIANCE_NS", interval, None, None, 500, never).unwrap().is_none(), "{interval}");
+        }
+        for symbol in ["RELIANCE_BO", "SEC_BANKS_SX", "TOTAL2", "VIX"] {
+            assert!(intraday_answer(&store, false, symbol, "5m", None, None, 500, never).unwrap().is_none(), "{symbol}");
+        }
+    }
 }
