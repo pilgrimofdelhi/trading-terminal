@@ -478,8 +478,12 @@ impl Indices {
                 class: Some("index"),
             });
         }
+        // A company listed on both exchanges is searched for as NSE's: BSE's own listing of
+        // it would show twice under one name. BSE's are the companies NSE does not list.
+        let on_nse: std::collections::HashSet<String> = self.exchange(crate::bhavcopy::Exch::Nse).map(|b| b.maps().0.into_keys().collect()).unwrap_or_default();
         for stocks in &self.stocks {
-            out.extend(stocks.products());
+            let bse = stocks.exchange() == crate::bhavcopy::Exch::Bse;
+            out.extend(stocks.products().into_iter().filter(|p| !bse || !stocks.stock_of(&p.symbol).is_some_and(|s| on_nse.contains(&s.isin))));
         }
         out
     }

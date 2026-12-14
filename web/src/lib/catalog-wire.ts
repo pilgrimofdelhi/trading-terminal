@@ -38,7 +38,7 @@ export function readWire(wire: Wire): Listing {
       if (r[name] != null) p.name = r[name] as string;
       if (cls >= 0 && r[cls] != null) p.class = r[cls] as Product['class'];
       // An NSE stock's own ticker, for its name on screen.
-      if (venue === 'index' && p.symbol.endsWith('_NS') && p.base) noteTicker(p.symbol, p.base);
+      if (venue === 'index' && (p.symbol.endsWith('_NS') || p.symbol.endsWith('_BO')) && p.base) noteTicker(p.symbol, p.base);
       products.push(p);
     }
   }

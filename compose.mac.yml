@@ -38,7 +38,8 @@ services:
       MALLOC_ARENA_MAX: "2"
       TRADOOR_LOCAL_MODE: "true"
       TRADOOR_LOCAL_PASSWORD: ${TRADOOR_LOCAL_PASSWORD:?set TRADOOR_LOCAL_PASSWORD in .env (12 characters or more)}
-      TRADOOR_BHAVCOPY: ${TRADOOR_BHAVCOPY:-nse}
+      # NSE's stocks and BSE's (BSE's the ones NSE does not list): override in .env.
+      TRADOOR_BHAVCOPY: ${TRADOOR_BHAVCOPY:-nse,bse}
       TRADOOR_BHAVCOPY_FROM: ${TRADOOR_BHAVCOPY_FROM:-2018-01-01}
     ports:
       - "127.0.0.1:${TRADOOR_PORT:-8080}:8080"
