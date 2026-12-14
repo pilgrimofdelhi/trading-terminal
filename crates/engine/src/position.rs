@@ -18,8 +18,10 @@
 //! - **Carry** (15:00, see [`crate::review`]): to MTF, stop to the carry day's
 //!   low, trimmed so the carried risk is at most `riskPct` of capital.
 //! - **MTF mornings**: stop = max(stop, previous completed day's low); stops
-//!   are day orders, so it is placed afresh each morning. An open at or below
-//!   it exits with an aggressive limit.
+//!   are day orders, so the server places one again after each close, and the
+//!   morning's stop changes that one ([`Action::ModifyStop`], which places it
+//!   when none is working): one stop order per position, never two. An open at
+//!   or below it exits with an aggressive limit.
 //! - **MAE/MFE**: the lowest and highest prices seen since entry.
 
 use serde::{Deserialize, Serialize};
@@ -66,6 +68,16 @@ pub enum ExitReason {
     SquareOff,
     Manual,
     Kill,
+}
+
+impl ExitReason {
+    /// Whether the trade ended at its stop, whatever level the stop stood at
+    /// (the initial one, breakeven, a carry or overnight stop, or past it on a
+    /// gap): what allows the day's one re-entry. The trail, the target, the
+    /// square-off and the owner's or the kill switch's exits do not.
+    pub fn is_stop_out(self) -> bool {
+        matches!(self, ExitReason::Stop | ExitReason::Breakeven | ExitReason::StopGap | ExitReason::GapOpen)
+    }
 }
 
 /// A working sell order of the engine's own (not the stop).
@@ -520,7 +532,8 @@ impl Position {
     }
 
     /// An MTF position at a new session's open (`open` the first price):
-    /// stop = max(stop, `prev_day_low`), placed afresh; at or below it, exit.
+    /// stop = max(stop, `prev_day_low`), the working stop changed to it (or
+    /// placed, when none works); at or below it, exit.
     pub fn on_session_open(&mut self, open: f64, prev_day_low: f64, now_ms: i64, s: &Settings) -> Outcome {
         let mut out = Outcome::default();
         if !self.is_open() || self.product != Product::Mtf || !(open.is_finite() && open > 0.0) {
@@ -545,7 +558,7 @@ impl Position {
             self.set_stop_level(to, s);
             out.events.push(self.stop_event(now_ms, StopMoveWhy::Overnight, Some(from)));
         }
-        out.actions.push(Action::PlaceStop { position_id: self.id.clone(), market: self.market.clone(), qty: self.stop_qty(), trigger: self.stop, limit: self.sl_limit });
+        out.actions.push(self.modify_stop_action());
         out
     }
 }
@@ -855,11 +868,11 @@ pub(crate) mod tests {
         // (open, previous completed day's low) → actions, stop after
         let days: &[(f64, f64, &[&str], f64)] = &[
             // Night 1: the carry day's low again.
-            (103.0, 99.5, &["place-stop 1000 99.5/99"], 99.5),
+            (103.0, 99.5, &["modify-stop 1000 99.5/99"], 99.5),
             // Day 2's low 101: up.
-            (106.0, 101.0, &["place-stop 1000 101/100.45"], 101.0),
+            (106.0, 101.0, &["modify-stop 1000 101/100.45"], 101.0),
             // Day 3's low 99: never down.
-            (104.0, 99.0, &["place-stop 1000 101/100.45"], 101.0),
+            (104.0, 99.0, &["modify-stop 1000 101/100.45"], 101.0),
             // Opens at 100.50, below the 101 stop: aggressive exit, 100.5 × 0.98 = 98.49 → 98.45.
             (100.5, 102.0, &["exit 1000@98.45 GapOpen gap"], 101.0),
         ];
@@ -874,6 +887,17 @@ pub(crate) mod tests {
         // An MIS position ignores mornings.
         let mut q = pos(100.0, 99.0, 10);
         assert!(q.on_session_open(101.0, 100.0, 1, &s).actions.is_empty());
+    }
+
+    #[test]
+    fn a_stop_hit_at_any_level_is_a_stop_out_and_the_trail_is_not() {
+        use ExitReason::*;
+        for r in [Stop, Breakeven, StopGap, GapOpen] {
+            assert!(r.is_stop_out(), "{r:?}");
+        }
+        for r in [Trail, Target, SquareOff, Manual, Kill] {
+            assert!(!r.is_stop_out(), "{r:?}");
+        }
     }
 
     #[test]

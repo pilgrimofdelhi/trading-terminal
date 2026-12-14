@@ -122,7 +122,8 @@ pub struct Settings {
     pub mtf_max_capital_x: f64,
     /// The gap the overnight exposure figure assumes.
     pub gap_pct: f64,
-    /// An unconfirmed ticket expires after this.
+    /// An unconfirmed ticket expires after this (at most 600 s: a confirm is
+    /// checked again against the price, but a ticket should not outlive its bar by much).
     pub ticket_ttl_sec: u32,
 }
 
@@ -174,6 +175,9 @@ impl fmt::Display for SettingsError {
 }
 
 impl std::error::Error for SettingsError {}
+
+/// The longest a ticket may wait for the owner, seconds.
+pub const MAX_TICKET_TTL_SEC: u32 = 600;
 
 /// The regular session, IST.
 const OPEN: HhMm = HhMm::new(9, 15);
@@ -227,8 +231,8 @@ impl Settings {
         if self.event_days > 30 {
             errs.push(format!("eventDays must be at most 30 (got {})", self.event_days));
         }
-        if !(1..=3600).contains(&self.ticket_ttl_sec) {
-            errs.push(format!("ticketTtlSec must be 1 to 3600 (got {})", self.ticket_ttl_sec));
+        if !(1..=MAX_TICKET_TTL_SEC).contains(&self.ticket_ttl_sec) {
+            errs.push(format!("ticketTtlSec must be 1 to {MAX_TICKET_TTL_SEC} (got {})", self.ticket_ttl_sec));
         }
         let times = [("entryStart", self.entry_start), ("entryEnd", self.entry_end), ("reviewAt", self.review_at), ("squareOff", self.square_off)];
         for (name, t) in times {
@@ -305,6 +309,7 @@ mod tests {
             (|s| s.trail_ema = 0, "trailEma"),
             (|s| s.market_sma = 0, "marketSma"),
             (|s| s.ticket_ttl_sec = 0, "ticketTtlSec"),
+            (|s| s.ticket_ttl_sec = 601, "ticketTtlSec must be 1 to 600"),
             (|s| s.entry_start = HhMm::new(9, 0), "entryStart (09:00) must be within the session"),
             (|s| s.entry_end = HhMm::new(9, 15), "entryStart (09:15) must be before entryEnd"),
             (|s| s.entry_end = HhMm::new(15, 5), "entryEnd (15:05) must not be after reviewAt"),

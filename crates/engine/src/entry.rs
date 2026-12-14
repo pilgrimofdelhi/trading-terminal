@@ -10,6 +10,12 @@
 //!
 //! "Too far above PDH" is a skip for that bar, not for the day: if the price
 //! comes back within the band and a bar closes above PDH with RVol, it signals.
+//!
+//! A ticket confirmed later is checked again at the moment of the tap
+//! ([`confirm_problem`]): still inside the window (plus [`ENTRY_GRACE_MS`], so
+//! the bar that closes at `entryEnd` can still be taken), the price above the
+//! ticket's stop and not too far above PDH. An entry order working unfilled
+//! is cancelled at the same time ([`entry_deadline`]).
 
 use serde::{Deserialize, Serialize};
 use tradoor_core::Candle;
@@ -245,6 +251,42 @@ pub fn evaluate_bar(s: &Settings, i: &EntryInput, bar: &Candle) -> EntryEval {
     })
 }
 
+/// How long after `entryEnd` a signal's entry may still be confirmed or
+/// placed: the 5-min bar that closes at `entryEnd` is in the window, and its
+/// signal reaches the server a moment later.
+pub const ENTRY_GRACE_MS: i64 = MINUTE;
+
+/// When an entry signalled (or confirmed) at `now_ms` stops working: its
+/// time to live, but never past `entryEnd` (+ [`ENTRY_GRACE_MS`]) of that day.
+pub fn entry_deadline(s: &Settings, now_ms: i64, ttl_ms: i64) -> i64 {
+    let day_start = now_ms - ist_ms_of_day(now_ms);
+    (now_ms + ttl_ms).min(day_start + s.entry_end.ms() + ENTRY_GRACE_MS)
+}
+
+/// Why a ticket with stop `stop` may not be confirmed at `now_ms` with the
+/// market as `i` says; `None`: it may. The entry window, a previous day's
+/// high, the last price above the stop, and the entry limit at the price now
+/// not more than `maxAbovePdhPct` above PDH.
+pub fn confirm_problem(s: &Settings, i: &EntryInput, stop: f64, now_ms: i64) -> Option<String> {
+    let tod = ist_ms_of_day(now_ms);
+    if tod < s.entry_start.ms() || tod > s.entry_end.ms() + ENTRY_GRACE_MS {
+        return Some(format!("Entries are taken from {} to {}: not now", s.entry_start, s.entry_end));
+    }
+    if !(i.pdh.is_finite() && i.pdh > 0.0) {
+        return Some("No previous day's high: no entry".into());
+    }
+    if !(i.last.is_finite() && i.last > 0.0) {
+        return Some("No last price yet".into());
+    }
+    if i.last <= stop {
+        return Some(format!("The price {} is at or below the ticket's stop {}: not entered", rs(i.last), rs(stop)));
+    }
+    if let Some(EntryEval::Status { reason, .. }) = too_far(s, i, entry_limit(s, i)) {
+        return Some(reason);
+    }
+    None
+}
+
 /// On a tick: never a signal, only the status to show.
 pub fn evaluate_tick(s: &Settings, i: &EntryInput, now_ms: i64) -> EntryEval {
     if let Some(ev) = gate(s, i, now_ms) {
@@ -366,6 +408,44 @@ pub(crate) mod tests {
         }
         // 14:00:30 is after 14:00.
         assert_eq!(evaluate_tick(&s, &input(), at(14, 0) + 30_000).item_status(), ItemStatus::Skipped);
+    }
+
+    #[test]
+    fn a_confirm_is_checked_again_at_the_tap() {
+        let s = Settings::default();
+        // (edit, time, stop, refusal fragment; "" = fine)
+        type Edit = fn(&mut EntryInput);
+        let cases: &[(Edit, i64, f64, &str)] = &[
+            (|_| {}, at(10, 0), 990.0, ""),
+            // The 13:55 bar's ticket, a moment after 14:00: still in.
+            (|_| {}, at(14, 0) + 30_000, 990.0, ""),
+            (|_| {}, at(14, 1) + 1, 990.0, "Entries are taken from 09:15 to 14:00"),
+            (|_| {}, at(14, 55), 990.0, "Entries are taken from 09:15 to 14:00"),
+            (|_| {}, at(9, 10), 990.0, "Entries are taken from 09:15"),
+            (|i| i.last = 990.0, at(10, 0), 990.0, "at or below the ticket's stop 990.00"),
+            (|i| i.last = 980.0, at(10, 0), 990.0, "at or below the ticket's stop"),
+            (|i| i.last = 1040.0, at(10, 0), 990.0, "above PDH 1000.00 (max 3%)"),
+            (|i| i.pdh = 0.0, at(10, 0), 990.0, "No previous day's high"),
+            // Back under PDH but above the stop: the owner's call.
+            (|i| i.last = 998.0, at(10, 0), 990.0, ""),
+        ];
+        for (k, (edit, now, stop, frag)) in cases.iter().enumerate() {
+            let mut i = input();
+            edit(&mut i);
+            match (confirm_problem(&s, &i, *stop, *now), *frag) {
+                (None, "") => {}
+                (Some(why), f) if !f.is_empty() => assert!(why.contains(f), "case {k}: {f:?} not in {why:?}"),
+                (got, f) => panic!("case {k}: want {f:?}, got {got:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_entry_never_works_past_the_window() {
+        let s = Settings::default();
+        assert_eq!(entry_deadline(&s, at(10, 0), 120_000), at(10, 2));
+        assert_eq!(entry_deadline(&s, at(13, 59), 120_000), at(14, 1));
+        assert_eq!(entry_deadline(&s, at(14, 0) + 5_000, 600_000), at(14, 1));
     }
 
     #[test]

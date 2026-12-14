@@ -306,6 +306,11 @@ impl PaperBroker {
         Ok(st.orders[at].state.clone())
     }
 
+    /// Today's orders, every status, oldest first (the day's are dropped by [`Self::roll_day`]).
+    pub fn orders(&self) -> Vec<OrderState> {
+        self.lock().orders.iter().map(|o| o.state.clone()).collect()
+    }
+
     /// The orders still working (open, pending or part-filled), oldest first.
     pub fn open_orders(&self) -> Vec<OrderState> {
         self.lock().orders.iter().filter(|o| is_open(o.state.status)).map(|o| o.state.clone()).collect()
@@ -878,6 +883,19 @@ mod tests {
         let a = b.account();
         assert!(close(a.realised, -20.0), "{a:?}");
         assert!(close(a.used, 0.0));
+    }
+
+    #[test]
+    fn orders_lists_the_day_s_orders_until_the_roll() {
+        let (prices, b) = setup(PaperConfig::default());
+        prices.set(R, 100.0, 1);
+        b.place_order(market(Side::Buy, 10, Product::Intraday, "a"));
+        b.place_order(limit(Side::Buy, 10, 90.0, "b"));
+        let tags: Vec<String> = b.orders().into_iter().map(|o| o.request.tag).collect();
+        assert_eq!(tags, ["a", "b"]);
+        assert_eq!(b.open_orders().len(), 1);
+        b.roll_day();
+        assert!(b.orders().is_empty());
     }
 
     #[test]
