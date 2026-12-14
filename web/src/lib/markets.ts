@@ -128,6 +128,22 @@ export function stockExchange(ref: string): 'NSE' | 'BSE' | null {
   return m.symbol.endsWith('_NS') ? 'NSE' : m.symbol.endsWith('_BO') ? 'BSE' : null;
 }
 
+/** NSE's open, 09:15 IST, as ms after UTC midnight (03:45 UTC). */
+export const NSE_SESSION_ANCHOR = 13_500_000;
+
+/**
+ * Where a market's intraday bars start counting, as ms after UTC midnight, for the
+ * engine's `bar_start` and `fold_candles`: an NSE or BSE stock or an NSE index
+ * (`index:` and `_NS`, `_BO` or `_NSEI`) opens its 30m and hourly bars at 09:15 IST;
+ * anything else, 0, the epoch's hours. A ratio of two Indian markets is one.
+ */
+export function sessionAnchor(ref: string): number {
+  const legs = ratioLegs(ref);
+  if (legs) return legs.every((leg) => sessionAnchor(leg) === NSE_SESSION_ANCHOR) ? NSE_SESSION_ANCHOR : 0;
+  const m = parseMarket(ref);
+  return m?.venue === 'index' && (stockExchange(ref) !== null || m.symbol.endsWith('_NSEI')) ? NSE_SESSION_ANCHOR : 0;
+}
+
 export function venueLabel(ref: string): string {
   const legs = ratioLegs(ref);
   if (legs) return `${venueLabel(legs[0])} / ${venueLabel(legs[1])}`;

@@ -272,6 +272,16 @@ impl ChartTimeframe {
     /// the data: a 2-day bar must not shift when the window scrolls. A bar shorter
     /// than a day starts over at each UTC midnight, so a 7m day ends on a 5m bar.
     pub fn align(self, ts: i64) -> i64 {
+        self.align_at(ts, 0)
+    }
+
+    /// `align` for a market whose session opens `anchor` ms after UTC midnight:
+    /// a bar shorter than a day starts over at the anchor instead of at midnight.
+    /// NSE's 09:15 IST is 03:45 UTC, so an anchor of 3h45m opens its 30m, 1h, 2h
+    /// and 4h bars at 09:15 (45 minutes would do for 30m and 1h, not for 2h and
+    /// 4h). Days, weeks and months are the calendar's whatever the market. An
+    /// anchor of 0 is `align`.
+    pub fn align_at(self, ts: i64, anchor: i64) -> i64 {
         let group = i64::from(self.group);
         match self.interval {
             Interval::Mo1 => {
@@ -286,7 +296,8 @@ impl ChartTimeframe {
             }
             fixed => {
                 let ms = fixed.ms().expect("fixed interval") * group;
-                let from = if ms < DAY { ts.div_euclid(DAY) * DAY } else { 0 };
+                let anchor = if ms < DAY { anchor.rem_euclid(DAY) } else { 0 };
+                let from = if ms < DAY { (ts - anchor).div_euclid(DAY) * DAY + anchor } else { 0 };
                 from + (ts - from).div_euclid(ms) * ms
             }
         }
@@ -294,6 +305,12 @@ impl ChartTimeframe {
 
     /// The instant a period stops accepting trades — the next period's start.
     pub fn end(self, open_time: i64) -> i64 {
+        self.end_at(open_time, 0)
+    }
+
+    /// `end` for bars aligned with `align_at(_, anchor)`: a bar shorter than a
+    /// day is cut at the anchor's next day boundary instead of at midnight.
+    pub fn end_at(self, open_time: i64, anchor: i64) -> i64 {
         let group = i64::from(self.group);
         match self.interval {
             Interval::Mo1 => {
@@ -303,7 +320,8 @@ impl ChartTimeframe {
             Interval::W1 => open_time + group * WEEK,
             fixed => {
                 let ms = fixed.ms().expect("fixed interval") * group;
-                if ms < DAY { (open_time + ms).min(open_time.div_euclid(DAY) * DAY + DAY) } else { open_time + ms }
+                let anchor = anchor.rem_euclid(DAY);
+                if ms < DAY { (open_time + ms).min((open_time - anchor).div_euclid(DAY) * DAY + anchor + DAY) } else { open_time + ms }
             }
         }
     }
@@ -330,9 +348,14 @@ impl Ord for ChartTimeframe {
 /// would sit under it arguing. A bucket missing bars inside it is kept — a gap in
 /// the tape is not a reason to hide the period.
 pub fn fold(source: &[Candle], tf: ChartTimeframe, now: i64) -> Vec<Candle> {
+    fold_at(source, tf, now, 0)
+}
+
+/// `fold` with buckets aligned by `ChartTimeframe::align_at(_, anchor)`.
+pub fn fold_at(source: &[Candle], tf: ChartTimeframe, now: i64, anchor: i64) -> Vec<Candle> {
     let mut out: Vec<Candle> = Vec::new();
     for candle in source {
-        let start = tf.align(candle.open_time);
+        let start = tf.align_at(candle.open_time, anchor);
         let quote = candle.quote_volume.unwrap_or(candle.volume * candle.close);
         match out.last_mut() {
             Some(bucket) if bucket.open_time == start => {
@@ -356,7 +379,7 @@ pub fn fold(source: &[Candle], tf: ChartTimeframe, now: i64) -> Vec<Candle> {
             }),
         }
     }
-    while out.last().is_some_and(|c| tf.end(c.open_time) > now) {
+    while out.last().is_some_and(|c| tf.end_at(c.open_time, anchor) > now) {
         out.pop();
     }
     out
@@ -582,5 +605,99 @@ mod tests {
         let now = t("2026-09-13T06:00Z");
         assert_eq!(ChartTimeframe::D2.end(ChartTimeframe::D2.align(now)), t("2026-09-14"));
         assert_eq!(ChartTimeframe::Mo1.end(ChartTimeframe::Mo1.align(t("2026-02-10"))), t("2026-03-01"));
+    }
+
+    /// 09:15 IST, NSE's open, as an offset from UTC midnight.
+    const NSE: i64 = 3 * HOUR + 45 * MINUTE;
+
+    fn opens(tf: ChartTimeframe, anchor: i64) -> Vec<String> {
+        // One NSE session, 09:15 to 15:29 IST, a bar a minute.
+        let mut out: Vec<String> = Vec::new();
+        for m in 0..375 {
+            let open = iso_minute(tf.align_at(t("2026-09-14T03:45:00Z") + m * MINUTE, anchor));
+            if out.last() != Some(&open) {
+                out.push(open);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn nse_hours_open_at_quarter_past_nine_ist() {
+        assert_eq!(opens(ChartTimeframe::H1, NSE), [
+            "2026-09-14 03:45", "2026-09-14 04:45", "2026-09-14 05:45", "2026-09-14 06:45",
+            "2026-09-14 07:45", "2026-09-14 08:45", "2026-09-14 09:45",
+        ]);
+        assert_eq!(opens(ChartTimeframe::H2, NSE), ["2026-09-14 03:45", "2026-09-14 05:45", "2026-09-14 07:45", "2026-09-14 09:45"]);
+        assert_eq!(opens(ChartTimeframe::H4, NSE), ["2026-09-14 03:45", "2026-09-14 07:45"]);
+        assert_eq!(&opens(ChartTimeframe::M30, NSE)[..3], ["2026-09-14 03:45", "2026-09-14 04:15", "2026-09-14 04:45"]);
+        assert_eq!(opens(ChartTimeframe::M30, NSE).len(), 13);
+        assert_eq!(ChartTimeframe::H1.end_at(t("2026-09-14T09:45Z"), NSE), t("2026-09-14T10:45Z"));
+        assert_eq!(ChartTimeframe::H1.end_at(ChartTimeframe::H1.align_at(t("2026-09-14T04:50Z"), NSE), NSE), t("2026-09-14T05:45Z"), "the countdown runs to 11:15 IST");
+    }
+
+    #[test]
+    fn an_anchor_leaves_bars_it_divides_and_bars_of_a_day_or_more_alone() {
+        let mut x: i64 = 0x2545_f491_4f6c_dd1d;
+        for _ in 0..2000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let ts = t("2026-09-14") + x.rem_euclid(400 * DAY) - 200 * DAY;
+            for tf in [ChartTimeframe::M1, ChartTimeframe::M5, ChartTimeframe::M15] {
+                assert_eq!(tf.align_at(ts, NSE), tf.align(ts), "{}", tf.name());
+            }
+            for tf in [ChartTimeframe::D1, ChartTimeframe::D2, ChartTimeframe::D3, ChartTimeframe::W1, ChartTimeframe::W2, ChartTimeframe::Mo1, ChartTimeframe::Mo3] {
+                assert_eq!(tf.align_at(ts, NSE), tf.align(ts), "{}", tf.name());
+                assert_eq!(tf.end_at(tf.align(ts), NSE), tf.end(tf.align(ts)), "{}", tf.name());
+            }
+        }
+        assert_eq!(ChartTimeframe::D1.align_at(t("2026-09-14T03:00Z"), NSE), t("2026-09-14"));
+    }
+
+    /// The old arithmetic, kept to show anchor 0 is it to the millisecond.
+    fn align_before_anchors(tf: ChartTimeframe, ts: i64) -> i64 {
+        match tf.interval {
+            Interval::Mo1 | Interval::W1 => tf.align(ts),
+            fixed => {
+                let ms = fixed.ms().unwrap() * i64::from(tf.group);
+                let from = if ms < DAY { ts.div_euclid(DAY) * DAY } else { 0 };
+                from + (ts - from).div_euclid(ms) * ms
+            }
+        }
+    }
+
+    #[test]
+    fn anchor_zero_is_the_epochs_alignment() {
+        let mut x: i64 = 0x1234_5678_9abc_def1;
+        let own: Vec<ChartTimeframe> = ["7m", "45m", "90m", "3h", "5h", "36h", "5d"].iter().map(|s| ChartTimeframe::parse(s).unwrap()).collect();
+        for _ in 0..2000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let ts = x.rem_euclid(4_000_000_000_000) - 1_000_000_000_000;
+            for tf in ChartTimeframe::ALL.iter().chain(&own).copied() {
+                assert_eq!(tf.align_at(ts, 0), align_before_anchors(tf, ts), "{} {ts}", tf.name());
+                let open = tf.align(ts);
+                assert_eq!(tf.end_at(open, 0), tf.end(open), "{} {ts}", tf.name());
+            }
+        }
+    }
+
+    #[test]
+    fn nse_minutes_fold_into_hours_from_quarter_past_nine() {
+        let bars: Vec<Candle> = (0..375)
+            .map(|i| Candle { open_time: t("2026-09-14T03:45Z") + i * MINUTE, open: i as f64, high: i as f64, low: i as f64, close: i as f64, volume: 1.0, quote_volume: None, taker_buy: None })
+            .collect();
+        let out = fold_at(&bars, ChartTimeframe::H1, t("2026-09-15"), NSE);
+        assert_eq!(out.iter().map(|c| iso_minute(c.open_time)).collect::<Vec<_>>(), [
+            "2026-09-14 03:45", "2026-09-14 04:45", "2026-09-14 05:45", "2026-09-14 06:45",
+            "2026-09-14 07:45", "2026-09-14 08:45", "2026-09-14 09:45",
+        ]);
+        assert_eq!(out.iter().map(|c| c.volume).collect::<Vec<_>>(), [60.0, 60.0, 60.0, 60.0, 60.0, 60.0, 15.0]);
+        assert_eq!((out[0].open, out[0].close), (0.0, 59.0));
+        // The 15:15 bar is still forming at 15:29:59 IST.
+        assert_eq!(fold_at(&bars, ChartTimeframe::H1, t("2026-09-14T10:00Z"), NSE).len(), 6);
+        assert_eq!(fold(&bars, ChartTimeframe::M5, t("2026-09-15")), fold_at(&bars, ChartTimeframe::M5, t("2026-09-15"), NSE));
     }
 }

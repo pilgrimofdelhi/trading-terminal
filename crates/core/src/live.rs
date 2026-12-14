@@ -37,6 +37,8 @@ pub struct Kline {
 
 pub struct LiveFeed {
     timeframe: ChartTimeframe,
+    /// The session anchor bars are aligned at (`ChartTimeframe::align_at`).
+    anchor: i64,
     bar: Option<LiveBar>,
     /// How far into the tape the bar accounts for — what tells a fresh kline from
     /// a second-old snapshot that would drag the price backwards.
@@ -45,7 +47,12 @@ pub struct LiveFeed {
 
 impl LiveFeed {
     pub fn new(timeframe: ChartTimeframe) -> Self {
-        Self { timeframe, bar: None, last_trade_id: -1 }
+        Self::anchored(timeframe, 0)
+    }
+
+    /// A feed whose bars are aligned with `ChartTimeframe::align_at(_, anchor)`.
+    pub fn anchored(timeframe: ChartTimeframe, anchor: i64) -> Self {
+        Self { timeframe, anchor, bar: None, last_trade_id: -1 }
     }
 
     pub fn current(&self) -> Option<LiveBar> {
@@ -81,11 +88,11 @@ impl LiveFeed {
         if !price.is_finite() {
             return false;
         }
-        let end = self.timeframe.end(bar.open_time);
+        let end = self.timeframe.end_at(bar.open_time, self.anchor);
         if time >= end {
             // Only one bar is rolled: past that the pair was silent for a whole
             // bar, and the next kline reseeds instead of guessing.
-            if time >= self.timeframe.end(end) {
+            if time >= self.timeframe.end_at(end, self.anchor) {
                 return false;
             }
             self.bar = Some(LiveBar { open_time: end, open: price, high: price, low: price, close: price, volume: qty, closed: false });
@@ -122,6 +129,17 @@ mod tests {
         feed.apply_trade(t() + 1_000, 102.0, 2.0, 1001);
         feed.apply_trade(t() + 2_000, 98.0, 3.0, 1002);
         assert_eq!(feed.current(), Some(LiveBar { open_time: t(), open: 100.0, high: 102.0, low: 98.0, close: 98.0, volume: 10.0, closed: false }));
+    }
+
+    #[test]
+    fn an_anchored_hour_rolls_at_the_sessions_quarter_past() {
+        let (open, hour) = (utc(2026, 8, 14) + 4 * 3_600_000 + 45 * MINUTE, 3_600_000);
+        let mut feed = LiveFeed::anchored(ChartTimeframe::H1, 3 * hour + 45 * MINUTE);
+        feed.apply_kline(kline(open, 100.0, 100.0, 100.0, 100.0, 1.0, 1, false));
+        feed.apply_trade(open + hour - 1, 101.0, 1.0, 2);
+        assert_eq!(feed.current().unwrap().open_time, open);
+        feed.apply_trade(open + hour, 102.0, 1.0, 3);
+        assert_eq!(feed.current().unwrap().open_time, open + hour);
     }
 
     #[test]

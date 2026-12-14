@@ -13,7 +13,7 @@ import { demoHit } from '../lib/demo';
 import { same } from '../lib/same';
 import { errorText } from '../lib/error-text';
 import { PERP_MARKS, markIndex } from '../lib/mark-order';
-import { inBillions, parseMarket, ratioLegs, type MarketRef } from '../lib/markets';
+import { inBillions, parseMarket, ratioLegs, sessionAnchor, type MarketRef } from '../lib/markets';
 import { concatCols, emptyCols, formingRows, intervalMs, lowerBound, openSeries, rangeCols, readKept, sameCols, sliceCols, type CandleSeries, type Cols } from './history';
 import type { RatioSeries } from './ratio';
 import type { TradeSeries } from './seconds';
@@ -221,7 +221,7 @@ async function openChartSeries(market: string, tf: TfInfo): Promise<CandleSeries
   }
   if (!legs) return openSeries(market, tf.base, tf.interval);
   const [a, b] = await Promise.all(legs.map((leg) => openSeries(leg, tf.base, tf.interval)));
-  const fold = (c: Cols) => fold_candles(tf.timeframe, c.time, c.open, c.high, c.low, c.close, c.volume, c.buy, Date.now()) as unknown as Cols;
+  const fold = (c: Cols) => fold_candles(tf.timeframe, c.time, c.open, c.high, c.low, c.close, c.volume, c.buy, Date.now(), sessionAnchor(market)) as unknown as Cols;
   // Loaded only here: a chart of one market never pays for it.
   const { RatioSeries } = await import('./ratio');
   return new RatioSeries([a!, b!], tf.timeframe, fold, (leg, bars) => baseBars(leg, tf, bars));
@@ -231,12 +231,12 @@ async function openChartSeries(market: string, tf: TfInfo): Promise<CandleSeries
  * Shorter klines combined into the chart's forming bar: the parts of it
  * already closed come from the loaded history, the rest as they stream.
  */
-function combiner(timeframe: string, history: Cols): (k: KlineMsg) => KlineMsg | null {
+function combiner(timeframe: string, history: Cols, anchor: number): (k: KlineMsg) => KlineMsg | null {
   const parts = new Map<number, KlineMsg>();
   let open = Number.NEGATIVE_INFINITY;
   return (k) => {
     // The engine's own calendar, so a 2D, 2W or 3M bar opens where its folded history does.
-    const start = bar_start(timeframe, k.openTime);
+    const start = bar_start(timeframe, k.openTime, anchor);
     if (start < open) return null;
     if (start > open) {
       open = start;
@@ -267,6 +267,8 @@ class Slot {
   private readonly takers = new Map<number, number>();
   private market = '';
   private timeframe = '';
+  /** Where the market's session opens, ms after UTC midnight: what its intraday bars count from. */
+  private anchor = 0;
   private bars = CHART_BARS;
   /** Bars a backtest asked to be held, past the usual: the window keeps them. */
   private depth = 0;
@@ -606,19 +608,19 @@ class Slot {
   /** Markets the formulas asked for loaded, and the ones none read any more let go. */
   private wantOthers(wanted: Set<string>, read: Set<string> | null, bars: number): void {
     if (!this.others) {
-      const [gen, tf] = [this.gen, info(this.timeframe)];
+      const [gen, tf, anchor] = [this.gen, info(this.timeframe), this.anchor];
       this.others = new OtherMarkets(this.market, {
         hub,
         base: tf.base,
         interval: tf.interval,
         live: tf.live,
         group: tf.group,
-        fold: (c) => fold_candles(tf.timeframe, c.time, c.open, c.high, c.low, c.close, c.volume, c.buy, Date.now()) as unknown as Cols,
+        fold: (c) => fold_candles(tf.timeframe, c.time, c.open, c.high, c.low, c.close, c.volume, c.buy, Date.now(), anchor) as unknown as Cols,
         // The chart's own market read by a script (CVD Aggregated's Binance on a Binance chart) is
         // the chart's own series: deepened to the chart's bars, it gave the chart more, which
         // asked for more again, to the whole history (60,000 1h bars, each run over all of them).
         need: (series, n) => (series === this.series ? 0 : baseBars(series, tf, n)),
-        combiner: (history) => combiner(tf.timeframe, history),
+        combiner: (history) => combiner(tf.timeframe, history, anchor),
         due: () => gen === this.gen && this.formulasDue(),
       });
     }
@@ -836,6 +838,8 @@ class Slot {
     this.reached = 0;
     this.market = market;
     this.timeframe = timeframe;
+    this.anchor = sessionAnchor(market);
+    this.engine.set_session_anchor(this.anchor);
     this.bars = bars;
     this.depth = 0;
     this.closed = emptyCols();
@@ -906,8 +910,8 @@ class Slot {
   private seed(gen: number, tf: TfInfo): void {
     const ref = parseMarket(this.market);
     if (!ref || ratioLegs(this.market) || this.series?.source === 'trades') return;
-    const feed = (this.feed ??= new LiveFeedEngine(this.timeframe));
-    const start = bar_start(this.timeframe, Date.now());
+    const feed = (this.feed ??= new LiveFeedEngine(this.timeframe, this.anchor));
+    const start = bar_start(this.timeframe, Date.now(), this.anchor);
     void formingRows(this.market, marketInterval(this.market, ref.venue, tf.live), start)
       .then((rows) => {
         if (gen !== this.gen || rows.length === 0 || feed.bar() !== null) return;
@@ -953,7 +957,7 @@ class Slot {
       this.rest = rest;
     }
     const c = this.tail(series);
-    const folded = fold_candles(this.timeframe, c.time, c.open, c.high, c.low, c.close, c.volume, c.buy, Date.now()) as unknown as Cols;
+    const folded = fold_candles(this.timeframe, c.time, c.open, c.high, c.low, c.close, c.volume, c.buy, Date.now(), this.anchor) as unknown as Cols;
     const last = folded.time.length > 0 ? folded.time[folded.time.length - 1]! : Number.NEGATIVE_INFINITY;
     this.foldedLast = last;
     // A ratio has no exchange's tick to keep to: its decimals come from its own
@@ -1094,13 +1098,13 @@ class Slot {
       this.cleanup.push(() => clearInterval(timer));
       return;
     }
-    const feed = (this.feed ??= new LiveFeedEngine(this.timeframe));
+    const feed = (this.feed ??= new LiveFeedEngine(this.timeframe, this.anchor));
     // A bar of several days streams them, and an exchange without this length
     // a shorter one: either is combined here into the chart's bar.
     // A folded bar streams the length its history is held at: a 45m one read
     // from 15m bars hears the forming 15m bar whole, not the last minute of it.
     const streamed = tf.group > 1 && this.series ? this.series.interval : marketInterval(this.market, ref.venue, tf.live);
-    const combine = streamed !== tf.live || tf.group > 1 ? combiner(this.timeframe, this.series?.cols ?? emptyCols()) : null;
+    const combine = streamed !== tf.live || tf.group > 1 ? combiner(this.timeframe, this.series?.cols ?? emptyCols(), this.anchor) : null;
     const listener: StreamListener = {
       message: (m: StreamMsg) => {
         if (gen !== this.gen) return;
@@ -1145,7 +1149,7 @@ class Slot {
    * whenever both stand on the same bar. It is live when both are.
    */
   private startRatioLive(gen: number, tf: TfInfo, legs: [string, string], series: RatioSeries): void {
-    const feed = new LiveFeedEngine(this.timeframe);
+    const feed = new LiveFeedEngine(this.timeframe, this.anchor);
     this.feed = feed;
     let off = false;
     this.cleanup.push(() => {
@@ -1154,7 +1158,7 @@ class Slot {
     legs.forEach((leg, i) => {
       const ref = parseMarket(leg) as MarketRef;
       const streamed = marketInterval(leg, ref.venue, tf.live);
-      const combine = streamed !== tf.live || tf.group > 1 ? combiner(this.timeframe, series.legs[i]!.cols) : null;
+      const combine = streamed !== tf.live || tf.group > 1 ? combiner(this.timeframe, series.legs[i]!.cols, this.anchor) : null;
       const listener: StreamListener = {
         message: (m: StreamMsg) => {
           if (gen !== this.gen || m.kind !== 'kline') return;
@@ -1261,14 +1265,14 @@ class Slot {
 
   /** How many of the closed bars a replay has reached: those whole before its cursor. */
   private replayEnd(): number {
-    return lowerBound(this.closed.time, bar_start(this.timeframe, this.replayAt!));
+    return lowerBound(this.closed.time, bar_start(this.timeframe, this.replayAt!, this.anchor));
   }
 
   /** The bar a replay's cursor stands inside, as far as its base bars have come. */
   private replayBar(): Bar | null {
     const c = this.series?.cols;
     if (!c || this.replayAt === null) return null;
-    const time = bar_start(this.timeframe, this.replayAt);
+    const time = bar_start(this.timeframe, this.replayAt, this.anchor);
     const from = lowerBound(c.time, time);
     const to = lowerBound(c.time, this.replayAt);
     if (from >= to) return null;
@@ -1292,7 +1296,7 @@ class Slot {
   private nextBar(time: number): number {
     const t = this.closed.time;
     const i = lowerBound(t, time + 1);
-    return i < t.length ? t[i]! : bar_start(this.timeframe, Date.now());
+    return i < t.length ? t[i]! : bar_start(this.timeframe, Date.now(), this.anchor);
   }
 
   private postReplay(): void {
@@ -1300,7 +1304,7 @@ class Slot {
     post({
       t: 'replay',
       id: this.id,
-      value: { at, ended: at !== null && at >= bar_start(this.timeframe, Date.now()), base: this.series ? intervalMs(this.series.interval) : 0 },
+      value: { at, ended: at !== null && at >= bar_start(this.timeframe, Date.now(), this.anchor), base: this.series ? intervalMs(this.series.interval) : 0 },
     });
   }
 
@@ -1313,7 +1317,7 @@ class Slot {
 
   /** The newest bar shown with a replay's cursor at `at`. */
   private newestAt(at: number): number {
-    const start = bar_start(this.timeframe, at);
+    const start = bar_start(this.timeframe, at, this.anchor);
     return start < at ? start : (this.closed.time[lowerBound(this.closed.time, start) - 1] ?? start);
   }
 
@@ -1342,7 +1346,8 @@ class Slot {
   replayStep(ms: number): void {
     const at = this.replayAt;
     if (at !== null && this.closed.time.length > 0) {
-      const next = Math.min(bar_start(this.timeframe, Date.now()), ms > 0 ? (Math.floor(at / ms) + 1) * ms : this.nextBar(at));
+      const from = ms > 0 ? this.anchor % ms : 0;
+      const next = Math.min(bar_start(this.timeframe, Date.now(), this.anchor), ms > 0 ? (Math.floor((at - from) / ms) + 1) * ms + from : this.nextBar(at));
       if (next > at) this.replayMove(at, next);
     }
     this.postReplay();
@@ -1532,7 +1537,7 @@ async function valuesCall({ market, timeframe, basis, profile = true, bars: want
   let src: Awaited<ReturnType<typeof hold>> | null = null;
   try {
     const c = chart.series.cols;
-    const bars = fold_candles(timeframe, c.time, c.open, c.high, c.low, c.close, c.volume, c.buy, Date.now()) as unknown as Cols;
+    const bars = fold_candles(timeframe, c.time, c.open, c.high, c.low, c.close, c.volume, c.buy, Date.now(), sessionAnchor(market)) as unknown as Cols;
     let s = emptyCols();
     if (spec) {
       // Enough source bars to cover the prior session of the last bar, and the view.
@@ -1594,7 +1599,7 @@ const calls: Handlers = {
     const held = await hold(market, timeframe, bars);
     try {
       const c = held.series.cols;
-      const k = lastBars(fold_candles(timeframe, c.time, c.open, c.high, c.low, c.close, c.volume, c.buy, Date.now()) as unknown as Cols, bars);
+      const k = lastBars(fold_candles(timeframe, c.time, c.open, c.high, c.low, c.close, c.volume, c.buy, Date.now(), sessionAnchor(market)) as unknown as Cols, bars);
       return { ...copyBars(k), barMs: held.tf.barMs, decimals: precisionOf(k) };
     } finally {
       held.release();
