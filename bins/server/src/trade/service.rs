@@ -303,6 +303,10 @@ impl Inner {
         self.journal.push((env.today(), v.to_string()));
     }
 
+    fn journal_value_at(&mut self, day: IstDate, v: Value) {
+        self.journal.push((day, v.to_string()));
+    }
+
     /// The day's mode for a plan item: the kill switch, then the item, then the settings.
     fn mode_of(&self, env: &Env, item: &PlanItem) -> Mode {
         if self.st.mode_off == Some(env.today()) {
@@ -856,7 +860,7 @@ impl Inner {
 
     /// Places an entry buy for a new position `pos_id`.
     #[allow(clippy::too_many_arguments)]
-    fn place_entry(&mut self, env: &Env, pos_id: String, market: &str, plan: OrderPlan, kind: OrderKind, trigger: Option<f64>, product: ItemProduct, mtf: bool, entry_no: u32, expires: Option<i64>) -> Result<(OrderState, Vec<Outcome>), String> {
+    fn place_entry(&mut self, env: &Env, pos_id: String, market: &str, plan: OrderPlan, kind: OrderKind, trigger: Option<f64>, product: ItemProduct, mtf: bool, entry_no: u32, expires: Option<i64>, origin: &str) -> Result<(OrderState, Vec<Outcome>), String> {
         let price = match kind {
             OrderKind::Limit | OrderKind::Sl => Some(plan.entry_limit),
             _ => None,
@@ -867,6 +871,10 @@ impl Inner {
             return Err(format!("The paper broker refused the order: {}", st.message.clone().unwrap_or_default()));
         }
         self.st.orders.insert(st.id.0.clone(), OrderRef { market: market.to_string(), pos_id: Some(pos_id.clone()), role: Some(OrderRole::Entry) });
+        // Where the entry came from, for the trade journal (journal/auto): before its fill's lines.
+        let pdh = self.daily.get(market).and_then(|d| d.pdh);
+        let rvol = self.st.items.get(market).and_then(|i| i.rvol);
+        self.journal_value(env, json!({ "type": "entryOrder", "ts": env.now, "market": market, "positionId": pos_id, "origin": origin, "entryNo": entry_no, "qty": plan.qty, "limit": plan.entry_limit, "stop": plan.stop, "stopBasis": plan.stop_basis, "riskRs": plan.risk_rs, "riskPct": plan.risk_pct, "product": if mtf { "mtf" } else { "intraday" }, "pdh": pdh, "rvol": rvol }));
         self.st.pending.push(PendingEntry { pos_id, market: market.to_string(), plan, order_id: st.id.0.clone(), placed: env.now, expires, product, mtf, entry_no });
         self.mark();
         let outs = if st.status == OrderStatus::Filled { self.fill_of_state(env, &st) } else { Vec::new() };
@@ -943,7 +951,7 @@ impl Inner {
             Ok(plan) if mode == Mode::Auto => {
                 let id = self.next_id(env, &market);
                 let expires = Some(entry_deadline(&s, env.now, s.ticket_ttl_sec as i64 * 1000));
-                match self.place_entry(env, id, &market, plan, OrderKind::Limit, None, item.product, false, sig.entry_no, expires) {
+                match self.place_entry(env, id, &market, plan, OrderKind::Limit, None, item.product, false, sig.entry_no, expires, "auto") {
                     Ok((_, outs)) => {
                         if !self.open_in(&market) {
                             self.set_status(&market, ItemStatus::InTrade, Some(format!("Entry working: {}", sig.reason)));
@@ -1071,6 +1079,7 @@ impl Inner {
         if !gone.is_empty() {
             self.st.tickets.retain(|t| t.expires > now);
             for t in gone {
+                self.journal_value(env, json!({ "type": "ticketExpired", "ts": now, "market": t.market, "ticketId": t.id }));
                 self.set_status(&t.market, ItemStatus::Armed, Some("The ticket expired unconfirmed".into()));
             }
             self.mark();
@@ -1094,6 +1103,7 @@ impl Inner {
                     let _ = self.broker.cancel_order(&oid);
                 }
                 self.st.pending.retain(|p| p.pos_id != e.pos_id);
+                self.journal_value(env, json!({ "type": "entryCancelled", "ts": now, "market": e.market, "positionId": e.pos_id, "late": late }));
                 self.set_status(&e.market, ItemStatus::Armed, Some(if late { "The entry did not fill in time: cancelled".into() } else { "The entry order ended unfilled".into() }));
                 self.mark();
             }
@@ -1263,9 +1273,24 @@ impl Inner {
                 self.st.positions[idx].day_low = Some((day, l));
             }
         }
+        let before: HashMap<String, f64> = self.broker.positions_detail().into_iter().filter(|b| b.product == BProduct::Mtf).map(|b| (b.market, b.interest)).collect();
         let charged = self.broker.accrue_mtf_interest(env.now);
         if charged > 0.0 {
-            self.journal_value(env, json!({ "type": "mtfInterest", "ts": env.now, "charged": charged }));
+            // Each book's share, with the managed position that holds it (the journal's per-trade interest).
+            let items: Vec<Value> = self
+                .broker
+                .positions_detail()
+                .into_iter()
+                .filter(|b| b.product == BProduct::Mtf)
+                .filter_map(|b| {
+                    let c = b.interest - before.get(&b.market).copied().unwrap_or(0.0);
+                    (c > 1e-9).then(|| {
+                        let pos = self.st.positions.iter().find(|p| p.p.is_open() && p.p.market == b.market && p.p.product == Product::Mtf).map(|p| p.p.id.clone());
+                        json!({ "market": b.market, "positionId": pos, "charged": c })
+                    })
+                })
+                .collect();
+            self.journal_value(env, json!({ "type": "mtfInterest", "ts": env.now, "charged": charged, "items": items }));
         }
         self.book_costs();
         self.broker.roll_day();
@@ -1551,9 +1576,10 @@ impl Inner {
                 (p.stop, p.initial_stop, p.sl_limit) = (trigger, trigger, limit);
                 self.st.orders.insert(o.id.0.clone(), OrderRef { market: b.market.clone(), pos_id: Some(id.clone()), role: Some(OrderRole::Stop) });
             }
+            let (entry, stop, product) = (p.entry, p.initial_stop, p.product);
             self.st.positions.push(Pos { p, product: ItemProduct::Auto, entry_no: 1, plan, trail: Trail5m::new(s.trail_ema), session_day: Some(env.today()), day_low: None, n: 1 });
             adopted += 1;
-            self.journal_value(env, json!({ "type": "reconciled", "ts": env.now, "market": b.market, "positionId": id, "adopted": qty }));
+            self.journal_value(env, json!({ "type": "reconciled", "ts": env.now, "market": b.market, "positionId": id, "adopted": qty, "entry": entry, "stop": stop, "product": product }));
         }
         // Every open position keeps a stop at the paper broker.
         let mut stops = 0;
@@ -2065,7 +2091,7 @@ impl Trade {
         inner.st.tickets.remove(at);
         let pos_id = inner.next_id(&env, &t.market);
         let expires = Some(entry_deadline(&s, env.now, s.ticket_ttl_sec as i64 * 1000));
-        let res = inner.place_entry(&env, pos_id.clone(), &t.market, plan, OrderKind::Limit, None, t.product, false, t.entry_no, expires);
+        let res = inner.place_entry(&env, pos_id.clone(), &t.market, plan, OrderKind::Limit, None, t.product, false, t.entry_no, expires, "ticket");
         let answer = match res {
             Ok((st, outs)) => {
                 if !inner.open_in(&t.market) {
@@ -2089,6 +2115,8 @@ impl Trade {
         let mut inner = self.lock();
         let at = inner.st.tickets.iter().position(|t| t.id == id).ok_or_else(|| ApiError::not_found("no such ticket: it expired or was already handled"))?;
         let t = inner.st.tickets.remove(at);
+        let now = self.now();
+        inner.journal_value_at(IstDate::of_ms(now), json!({ "type": "ticketRejected", "ts": now, "market": t.market, "ticketId": t.id }));
         inner.set_status(&t.market, ItemStatus::Skipped, Some("Ticket rejected".into()));
         inner.mark();
         self.after(&mut inner);
@@ -2220,7 +2248,7 @@ impl Trade {
                     let pos_id = inner.next_id(&env, &market);
                     let entry_no = inner.st.items.get(&market).map_or(0, |i| i.entries) + 1;
                     let trigger = o.trigger;
-                    let res = inner.place_entry(&env, pos_id.clone(), &market, plan, kind, trigger, ItemProduct::Auto, product == BProduct::Mtf, entry_no, None);
+                    let res = inner.place_entry(&env, pos_id.clone(), &market, plan, kind, trigger, ItemProduct::Auto, product == BProduct::Mtf, entry_no, None, "manual");
                     match res {
                         Ok((st, outs)) => {
                             for out in outs {
