@@ -7,7 +7,7 @@
  */
 import { createSignal, onCleanup, Show } from 'solid-js';
 import { setOverlay, setSettingsSection } from '../app/ui';
-import { backfillText, broker, feedText, lightOf, loaded, needsToken, now, nse, renewText, sessionText, setToken, tokenExpired, untilText, watchBroker, wall } from '../lib/broker';
+import { backfillText, broker, feedText, lightOf, loaded, needsToken, now, nse, pasteOpen, renewText, sessionText, setToken, tokenExpired, tokenLine, watchBroker, wall } from '../lib/broker';
 import { useDismiss } from '../lib/dismiss';
 import { session } from '../lib/owner';
 import { offsetMinutes, timeZone } from '../lib/timezone';
@@ -74,8 +74,8 @@ export function BrokerPanel() {
             <Show when={b().owner !== false} fallback={<p class="bk-none dim">Only this server’s owner sees the token and can paste a new one.</p>}>
               <div class="bk-row">
                 <span class="bk-key">Token</span>
-                <span class="bk-val" classList={{ bear: expired(), warn: soon() }}>
-                  {untilText(b().token, now(), offset())}
+                <span class="bk-val" classList={{ bear: tokenLine(b(), now(), offset()).tone === 'bear', warn: tokenLine(b(), now(), offset()).tone === 'warn', bull: tokenLine(b(), now(), offset()).tone === 'bull', dim: tokenLine(b(), now(), offset()).tone === 'dim' }}>
+                  {tokenLine(b(), now(), offset()).text}
                   <Show when={b().tokenSource === 'env'}>
                     <span class="dim"> · from the .env file</span>
                   </Show>
@@ -110,11 +110,15 @@ export function BrokerPanel() {
             </Show>
             <Show when={expired() || soon()}>
               <p class="bk-nudge" classList={{ bear: expired(), warn: soon() }}>
-                {expired() ? 'The token has expired: live NSE prices are stopped until you paste a new one below.' : 'The token runs out soon: paste a new one below to keep live prices flowing.'}
+                {b().tokenCheck?.state === 'rejected'
+                  ? 'Dhan rejected this token (a newer one generated on Dhan replaces the old): live NSE prices and the history download are stopped until you paste the new one below.'
+                  : expired()
+                    ? 'The token has expired: live NSE prices are stopped until you paste a new one below.'
+                    : 'The token runs out soon: paste a new one below to keep live prices flowing.'}
               </p>
             </Show>
             <Show when={b().owner !== false}>
-              <TokenPaste />
+              <TokenPaste open={pasteOpen(b(), now())} />
             </Show>
           </div>
         );
@@ -124,8 +128,9 @@ export function BrokerPanel() {
 }
 
 /** The paste box. What is typed lives in the box alone, and is cleared once saved. */
-function TokenPaste() {
+function TokenPaste(props: { open: boolean }) {
   let box!: HTMLTextAreaElement;
+  const [shown, setShown] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [filled, setFilled] = createSignal(false);
   const [said, setSaid] = createSignal<{ ok: boolean; text: string } | null>(null);
@@ -139,43 +144,69 @@ function TokenPaste() {
       box.value = '';
       setFilled(false);
       const until = r.expiresAt ? wall(r.expiresAt, offsetMinutes(timeZone(), r.expiresAt)) : null;
-      setSaid({ ok: true, text: until ? `Token saved (valid until ${until.day} ${until.hm}). The live feed will confirm it at the next connection.` : 'Token saved. The live feed will confirm it at the next connection.' });
+      setSaid({ ok: true, text: until ? `Token saved (valid until ${until.day} ${until.hm}).` : 'Token saved.' });
     } else setSaid({ ok: false, text: r.message });
   };
+  /** After a save, what Dhan made of the token, as the status now says. */
+  const checked = () => {
+    const c = broker()?.tokenCheck;
+    if (c?.state === 'ok') return { tone: 'bull', text: 'Dhan accepted it ✓' };
+    if (c?.state === 'rejected') return { tone: 'bear', text: `${c.error || 'Dhan rejected it'}.` };
+    if (c?.error) return { tone: 'warn', text: `Not confirmed yet: ${c.error}.` };
+    return { tone: 'dim', text: 'Checking with Dhan…' };
+  };
   return (
-    <div class="bk-paste">
-      <label class="bk-key" for="bk-token">
-        Paste new token
-      </label>
-      <textarea
-        id="bk-token"
-        ref={box}
-        class="bk-box"
-        rows={3}
-        placeholder="Paste today's Dhan access token here"
-        autocomplete="off"
-        autocapitalize="off"
-        spellcheck={false}
-        onInput={(e) => {
-          setFilled(e.currentTarget.value.trim().length > 0);
-          setSaid(null);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-            e.preventDefault();
-            void save();
-          }
-        }}
-      />
-      <div class="bk-actions">
-        <button class="btn" disabled={busy() || !filled()} onClick={() => void save()}>
-          {busy() ? 'Saving…' : 'Save token'}
-        </button>
-        <Show when={!session()}>
-          <span class="dim">Sign in first (Settings → Account).</span>
+    <Show
+      when={props.open || shown() || said()}
+      fallback={
+        <div class="bk-actions">
+          <button class="btn" data-tip="The token works: open the box only to paste a newer one" onClick={() => setShown(true)}>
+            Replace token
+          </button>
+        </div>
+      }
+    >
+      <div class="bk-paste">
+        <label class="bk-key" for="bk-token">
+          {props.open ? 'Paste new token' : 'Replace token'}
+        </label>
+        <textarea
+          id="bk-token"
+          ref={box}
+          class="bk-box"
+          rows={3}
+          placeholder="Paste today's Dhan access token here"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck={false}
+          onInput={(e) => {
+            setFilled(e.currentTarget.value.trim().length > 0);
+            setSaid(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              void save();
+            }
+          }}
+        />
+        <div class="bk-actions">
+          <button class="btn" disabled={busy() || !filled()} onClick={() => void save()}>
+            {busy() ? 'Saving…' : 'Save token'}
+          </button>
+          <Show when={!session()}>
+            <span class="dim">Sign in first (Settings → Account).</span>
+          </Show>
+        </div>
+        <Show when={said()}>
+          {(s) => (
+            <p class={`bk-said ${s().ok ? checked().tone : 'bear'}`}>
+              {s().text}
+              <Show when={s().ok}> {checked().text}</Show>
+            </p>
+          )}
         </Show>
       </div>
-      <Show when={said()}>{(s) => <p class={`bk-said ${s().ok ? 'bull' : 'bear'}`}>{s().text}</p>}</Show>
-    </div>
+    </Show>
   );
 }

@@ -426,6 +426,7 @@ async fn main() -> anyhow::Result<()> {
             let dhan = tradoor_brokers::DhanConfig::new(&cli.dhan_client_id, &cli.dhan_access_token, &cli.data_dir).map(|c| c.with_urls(tradoor_brokers::DhanUrls::from_env()).with_secrets_dir(&secrets).with_auto_renew(tradoor_brokers::config::flag_on(Some(&cli.dhan_auto_renew))));
             let brokers = brokers::Brokers::new(dhan, &cli.data_dir, Some(cli.owner.clone()));
             brokers.spawn_renewal();
+            brokers.spawn_token_check();
             let intraday = intraday::Intraday::open(&cli.data_dir);
             // Replay mode (development only, `TRADOOR_REPLAY`): past bars as the feed, on a clock of their own.
             let replay = replay::Replay::from_env()?;

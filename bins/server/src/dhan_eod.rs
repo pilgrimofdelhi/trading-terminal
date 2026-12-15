@@ -124,8 +124,11 @@ pub struct Eod {
     now: Now,
     status: Mutex<EodStatus>,
     /// The day and stage last written, and when a failed take may be tried again.
-    done: Mutex<(Option<(i64, Stage)>, i64, u32)>,
+    done: Mutex<Done>,
 }
+
+/// The day and stage last written, when a failed take may be tried again, and the failures in a row.
+type Done = (Option<(i64, Stage)>, i64, u32);
 
 static HANDLE: OnceLock<Arc<Eod>> = OnceLock::new();
 
@@ -185,10 +188,8 @@ impl Eod {
         loop {
             let now = (self.now)();
             let retry_at = self.done.lock().unwrap_or_else(|e| e.into_inner()).1;
-            if now >= retry_at {
-                if let Some((day, stage)) = self.due(now) {
-                    self.take(day, stage).await;
-                }
+            if let Some((day, stage)) = self.due(now).filter(|_| now >= retry_at) {
+                self.take(day, stage).await;
             }
             tokio::time::sleep(TICK).await;
         }

@@ -86,6 +86,44 @@ pub struct Brokers {
     renew: Mutex<Renew>,
     /// The account sync's last word (`broker_account`): `{lastSync, ok, error}`.
     account: Mutex<Option<Value>>,
+    /// What Dhan last answered of the token in use (`check_token`).
+    check: Mutex<TokenCheck>,
+    /// Told when a token is pasted or renewed: checked at once.
+    check_now: tokio::sync::Notify,
+}
+
+/// Whether Dhan takes the token in use, from a real answer of its own (`GET
+/// /fundlimit`, read-only): asked once a token is set or renewed, and every
+/// `CHECK_EVERY_MS` after.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TokenCheck {
+    /// The expiry of the token checked: a new token has not been.
+    for_exp: Option<i64>,
+    /// Dhan took it (`Some(true)`), refused it (`Some(false)`), or could not be asked (`None`).
+    ok: Option<bool>,
+    at: Option<i64>,
+    /// Why not, in plain words.
+    error: Option<String>,
+}
+
+/// How often the token in use is checked with Dhan.
+pub const CHECK_EVERY_MS: i64 = 10 * 60_000;
+
+impl TokenCheck {
+    /// `{state, at, error}` for the token `info`: `ok` (Dhan took it), `rejected`, `checking`
+    /// (not asked yet, or Dhan could not be asked: `error` says why), or `none` (no token).
+    fn json(&self, info: TokenInfo) -> Value {
+        if !info.valid {
+            return json!({ "state": if info.expires_at.is_none() { "none" } else { "expired" }, "at": null, "error": null });
+        }
+        let mine = self.for_exp == info.expires_at && self.at.is_some();
+        let state = match (mine, self.ok) {
+            (true, Some(true)) => "ok",
+            (true, Some(false)) => "rejected",
+            _ => "checking",
+        };
+        json!({ "state": state, "at": if mine { self.at } else { None }, "error": if mine { self.error.clone() } else { None } })
+    }
 }
 
 /// The token's renewal: what was tried and when to try next.
@@ -286,7 +324,7 @@ impl Brokers {
             tracing::info!("Dhan token renewal is off (TRADOOR_DHAN_AUTO_RENEW=false): paste a new token daily");
         }
         let renew = Mutex::new(Renew { enabled: auto_renew, ..Renew::default() });
-        Arc::new(Self { dhan, clock, feed: Mutex::default(), notify_owner: RwLock::new(told), owner, owner_file, told: Mutex::default(), renew, account: Mutex::default() })
+        Arc::new(Self { dhan, clock, feed: Mutex::default(), notify_owner: RwLock::new(told), owner, owner_file, told: Mutex::default(), renew, account: Mutex::default(), check: Mutex::default(), check_now: tokio::sync::Notify::new() })
     }
 
     /// One broker, `adapter`, as Dhan's slot: for tests.
@@ -302,6 +340,8 @@ impl Brokers {
             told: Mutex::default(),
             renew: Mutex::new(Renew { enabled: true, ..Renew::default() }),
             account: Mutex::default(),
+            check: Mutex::default(),
+            check_now: tokio::sync::Notify::new(),
         })
     }
 
@@ -314,7 +354,7 @@ impl Brokers {
     /// No broker at all.
     #[cfg(test)]
     pub fn none() -> Arc<Self> {
-        Arc::new(Self { dhan: None, clock: NseClock::new(), feed: Mutex::default(), notify_owner: RwLock::new(None), owner: None, owner_file: None, told: Mutex::default(), renew: Mutex::default(), account: Mutex::default() })
+        Arc::new(Self { dhan: None, clock: NseClock::new(), feed: Mutex::default(), notify_owner: RwLock::new(None), owner: None, owner_file: None, told: Mutex::default(), renew: Mutex::default(), account: Mutex::default(), check: Mutex::default(), check_now: tokio::sync::Notify::new() })
     }
 
     /// The broker streaming NSE, if any is set up: the LiveHub's and the backfill's.
@@ -369,6 +409,7 @@ impl Brokers {
                     "owner": true,
                     "token": d.adapter.token(),
                     "tokenSource": d.token_source(),
+                    "tokenCheck": self.check.lock().unwrap_or_else(|e| e.into_inner()).json(d.adapter.token()),
                     "caps": d.adapter.caps(),
                     "feed": feed.json(),
                     "live": feed.live(),
@@ -409,6 +450,8 @@ impl Brokers {
         tracing::info!(broker = id, expires_at = info.expires_at, by = crate::api::short_owner(owner), "broker token set");
         // The history download, waiting for a token or resting markets a dead one was refused: on at once.
         crate::intraday_backfill::token_changed();
+        // Asked of Dhan at once (`spawn_token_check`): the status says within seconds whether it works.
+        self.check_now.notify_one();
         *self.told.lock().unwrap_or_else(|e| e.into_inner()) = Told::default();
         {
             let mut r = self.renew.lock().unwrap_or_else(|e| e.into_inner());
@@ -480,6 +523,7 @@ impl Brokers {
                 *r = Renew { enabled: r.enabled, last_attempt: r.last_attempt, last_ok: Some(now_ms), ..Renew::default() };
                 drop(r);
                 *self.told.lock().unwrap_or_else(|e| e.into_inner()) = Told::default();
+                self.check_now.notify_one();
                 Some(true)
             }
             Err(e) => {
@@ -521,6 +565,57 @@ impl Brokers {
             loop {
                 every.tick().await;
                 brokers.renew_if_due(tradoor_brokers::now_ms()).await;
+            }
+        });
+    }
+
+    /// Asks Dhan whether it takes the token in use (`GET /fundlimit`, read-only) and
+    /// records the answer: `Some(true)` taken, `Some(false)` refused, `None` not asked
+    /// (no token) or no answer (Dhan unreachable, a broker with no account reads).
+    pub async fn check_token(&self, now_ms: i64) -> Option<bool> {
+        let d = self.dhan.as_ref()?;
+        let info = d.adapter.token();
+        if !info.valid {
+            return None;
+        }
+        let answer = d.adapter.funds().await;
+        let (ok, error) = match answer {
+            Ok(_) => (Some(true), None),
+            Err(BrokerError::Auth { expired: true }) => (Some(false), Some("Dhan says this token has expired".to_string())),
+            Err(BrokerError::Auth { expired: false }) => (Some(false), Some("Dhan rejected this token (Invalid Token)".to_string())),
+            Err(BrokerError::Unsupported(_)) => return None,
+            Err(e) => (None, Some(renew_reason(&e).replace("the renewal request", "the check"))),
+        };
+        if ok == Some(false) {
+            tracing::warn!(expires_at = info.expires_at, "Dhan rejected the token in use");
+        }
+        *self.check.lock().unwrap_or_else(|e| e.into_inner()) = TokenCheck { for_exp: info.expires_at, ok, at: Some(now_ms), error };
+        ok
+    }
+
+    /// Whether the token in use is due a check at `now_ms`: never checked, a new one, or `CHECK_EVERY_MS` on.
+    fn check_due(&self, now_ms: i64) -> bool {
+        let Some(d) = self.dhan.as_ref() else { return false };
+        let info = d.adapter.token();
+        let c = self.check.lock().unwrap_or_else(|e| e.into_inner());
+        info.valid && (c.for_exp != info.expires_at || c.at.is_none_or(|at| now_ms - at >= CHECK_EVERY_MS))
+    }
+
+    /// Checks the token with Dhan whenever due, and at once when one is pasted or renewed.
+    pub fn spawn_token_check(self: &Arc<Self>) {
+        if self.dhan.is_none() {
+            return;
+        }
+        let brokers = self.clone();
+        tokio::spawn(async move {
+            loop {
+                if brokers.check_due(tradoor_brokers::now_ms()) {
+                    brokers.check_token(tradoor_brokers::now_ms()).await;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+                    _ = brokers.check_now.notified() => {}
+                }
             }
         });
     }
@@ -764,6 +859,40 @@ mod tests {
     fn renewing(exp: i64, answers: Vec<Result<TokenInfo, BrokerError>>) -> (Arc<Brokers>, Arc<FakeBroker>) {
         let fake = Arc::new(FakeBroker::new().with_token(TokenInfo { valid: true, expires_at: Some(exp) }).with_renewals(answers));
         (Brokers::with_adapter(fake.clone()), fake)
+    }
+
+    #[tokio::test]
+    async fn the_token_is_checked_with_dhan_and_the_status_says_how_it_went() {
+        let now = 1_797_000_000_000;
+        let (b, fake) = renewing(now + 20 * H, vec![]);
+        let check = |b: &Brokers| b.status(now, true)["brokers"][0]["tokenCheck"].clone();
+        assert_eq!(check(&b)["state"], "checking", "not asked yet");
+        assert!(b.check_due(now));
+        fake.set_account(tradoor_brokers::fake::FakeAccount::default());
+        assert_eq!(b.check_token(now).await, Some(true));
+        assert_eq!(check(&b), json!({ "state": "ok", "at": now, "error": null }));
+        assert!(!b.check_due(now + MIN) && b.check_due(now + CHECK_EVERY_MS));
+        // Dhan's DH-906 "Invalid Token" (read as the token) or a 401: rejected, in plain words.
+        fake.set_account(tradoor_brokers::fake::FakeAccount { error: Some(BrokerError::Auth { expired: false }), ..Default::default() });
+        assert_eq!(b.check_token(now + MIN).await, Some(false));
+        assert_eq!(check(&b), json!({ "state": "rejected", "at": now + MIN, "error": "Dhan rejected this token (Invalid Token)" }));
+        // Dhan out of reach: not known, the reason said.
+        fake.set_account(tradoor_brokers::fake::FakeAccount { error: Some(BrokerError::Network("down".into())), ..Default::default() });
+        assert_eq!(b.check_token(now + 2 * MIN).await, None);
+        assert_eq!(check(&b)["state"], "checking");
+        assert_eq!(check(&b)["error"], "Dhan could not be reached");
+        // A new token: checking again, at once.
+        fake.set_account(tradoor_brokers::fake::FakeAccount::default());
+        b.put_token("fake", Caller::Owner, Some(ME), jwt(tradoor_brokers::now_ms() / 1000 + 30 * 3600).as_bytes()).unwrap();
+        let now2 = tradoor_brokers::now_ms();
+        assert_eq!(b.status(now2, true)["brokers"][0]["tokenCheck"]["state"], "checking");
+        assert!(b.check_due(now2));
+        assert_eq!(b.check_token(now2).await, Some(true));
+        assert_eq!(b.status(now2, true)["brokers"][0]["tokenCheck"]["state"], "ok");
+        // No token at all.
+        let none = Brokers::with_adapter(Arc::new(FakeBroker::new().with_token(TokenInfo::NONE)));
+        assert_eq!(none.status(now, true)["brokers"][0]["tokenCheck"]["state"], "none");
+        assert_eq!(none.check_token(now).await, None);
     }
 
     #[tokio::test]

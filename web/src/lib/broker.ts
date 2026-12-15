@@ -63,6 +63,8 @@ export interface Broker {
   owner?: boolean;
   token?: { valid: boolean; expiresAt: number | null };
   tokenSource?: 'env' | 'saved' | 'none' | null;
+  /** What Dhan last answered of the token in use (a read-only call, at once after a paste, then every 10 min). */
+  tokenCheck?: TokenCheck | null;
   caps?: Record<string, unknown>;
   feed?: BrokerFeed | null;
   live?: boolean;
@@ -71,6 +73,13 @@ export interface Broker {
   max?: number;
   backfill?: Backfill | null;
   renew?: Renew | null;
+}
+
+/** `ok`: Dhan takes it; `rejected`: Dhan refused it; `checking`: not asked yet (or Dhan out of reach: `error`); `none`, `expired`. */
+export interface TokenCheck {
+  state: 'ok' | 'rejected' | 'checking' | 'none' | 'expired';
+  at: number | null;
+  error: string | null;
 }
 
 export interface NseSession {
@@ -193,7 +202,35 @@ export function renewText(r: Renew | null | undefined, now: number, offsetMin: n
 export function tokenExpired(b: Broker, now: number): boolean {
   if (b.owner === false) return b.feed?.state === 'authExpired';
   const t = b.token;
-  return !t?.valid || (typeof t.expiresAt === 'number' && t.expiresAt <= now) || b.feed?.state === 'authExpired';
+  // A feed that refused an older token: Dhan's own answer to the one in use since says more.
+  const feedRefused = b.feed?.state === 'authExpired' && b.tokenCheck?.state !== 'ok' && b.tokenCheck?.state !== 'checking';
+  return !t?.valid || (typeof t.expiresAt === 'number' && t.expiresAt <= now) || b.tokenCheck?.state === 'rejected' || feedRefused;
+}
+
+/** `2 min ago`, `just now`. */
+function agoText(ms: number): string {
+  const mins = Math.floor(ms / 60_000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  return `${Math.floor(mins / 60)}h ago`;
+}
+
+/** The token, a line and its tone: working, being checked, rejected, expired, or none. */
+export function tokenLine(b: Broker, now: number, offsetMin: number): { tone: Tone | 'dim'; text: string } {
+  const t = b.token;
+  const c = b.tokenCheck;
+  const until = untilText(t, now, offsetMin);
+  if (!t?.valid && typeof t?.expiresAt !== 'number') return { tone: 'bear', text: 'No token: paste one below' };
+  if (!t?.valid || (typeof t.expiresAt === 'number' && t.expiresAt <= now)) return { tone: 'bear', text: `Token ${until}: paste a new one` };
+  if (c?.state === 'rejected') return { tone: 'bear', text: `${c.error || 'Dhan rejected this token'}: paste a new one` };
+  if (c?.state === 'ok') return { tone: needsToken(b, now) ? 'warn' : 'bull', text: `Token ✓ working · ${until}${c.at ? ` (checked ${agoText(now - c.at)})` : ''}` };
+  if (c?.error) return { tone: 'warn', text: `Token saved, not confirmed: ${c.error} · ${until}` };
+  return { tone: 'dim', text: `Token saved, checking with Dhan… · ${until}` };
+}
+
+/** Whether the paste box shows open: no token, or one rejected, expired or running out; else behind "Replace token". */
+export function pasteOpen(b: Broker, now: number): boolean {
+  return needsToken(b, now) || b.tokenCheck?.state === 'rejected';
 }
 
 /** Whether to nudge the owner to paste a new token: expired, or under two hours left. */
@@ -225,6 +262,7 @@ export function lightOf(b: Broker | null | undefined, now: number): Light | null
   const feed = b.feed;
   if (tokenExpired(b, now)) {
     const none = !b.token?.expiresAt && b.tokenSource === 'none';
+    if (b.owner !== false && b.token?.valid && b.tokenCheck?.state === 'rejected') return { tone: 'bear', label: 'Dhan token rejected', tip: `${b.tokenCheck.error || 'Dhan rejected the token'}. Click to paste a new access token.`, remind };
     if (b.owner === false) return { tone: 'bear', label: 'Dhan token expired', tip: 'NSE live prices are stopped until the server’s owner pastes a new access token.', remind };
     return { tone: 'bear', label: none ? 'Dhan needs a token' : 'Dhan token expired', tip: 'NSE live prices are stopped. Click to paste a new access token.', remind };
   }
@@ -406,6 +444,8 @@ export async function setToken(text: string, id = 'dhan'): Promise<SaveResult> {
   const body = (await res.json().catch(() => null)) as { valid?: boolean; expiresAt?: number | null; error?: string } | null;
   if (!res.ok) return { ok: false, message: saveError(res.status, typeof body?.error === 'string' ? body.error : '') };
   void refresh();
+  // The server asks Dhan at once: its answer is in the status a moment later.
+  for (const ms of [1500, 4000, 8000]) setTimeout(() => void refresh(), ms);
   if (body?.valid === false) return { ok: false, message: saveError(400, '') };
   return { ok: true, expiresAt: typeof body?.expiresAt === 'number' ? body.expiresAt : null };
 }
