@@ -313,6 +313,13 @@ const click = (sel) => async (page) => {
   await page.locator(sel).first().click({ timeout: 4000 });
   await page.waitForTimeout(1500);
 };
+/** Two groups, the lower one short (a fifth of the workspace): where the add-panel menu has least room. */
+const SHORT_GROUP = {
+  ...workspaceWith({ type: 'chart' }),
+  root: { kind: 'split', id: 'split-audit', dir: 'column', sizes: [0.8, 0.2], children: [{ kind: 'tabs', id: 'tabs-audit', panels: ['p-audit'], active: 'p-audit' }, { kind: 'tabs', id: 'tabs-low', panels: ['p-low'], active: 'p-low' }] },
+  panels: { 'p-audit': { link: 'green', market: MOCK_STOCK, timeframe: '1d', type: 'chart' }, 'p-low': { link: 'green', market: MOCK_STOCK, timeframe: '1d', type: 'watchlist', markets: LONG_WATCHLIST } },
+};
+
 const SCENES = [
   ['workspace', 'body', async () => {}],
   ['broker-popover', '.bk-pop', click('.bk-btn')],
@@ -333,17 +340,69 @@ const SCENES = [
     await page.waitForTimeout(1200);
   }],
   ['settings', '.dialog.settings', click('.item.icon[data-tip="Settings and colours"]')],
+  // A trade's details over the journal in its drawer: the mini chart above its figures, never over them.
+  ['journal-detail', '.jr-drawer', async (page) => {
+    await click('.tsb-btn[aria-label="Journal"]')(page);
+    await page.locator('.sdr .jr-trades tr.pick').first().click({ timeout: 4000 });
+    await page.waitForTimeout(1500);
+  }, { doc: workspaceWith({ type: 'chart' }), check: chartClearOfFigures }],
+  // The add-panel menu of a short group at the bottom: over the page, every module reachable by scrolling it.
+  ['add-menu-short', '.tabtools .menu', async (page) => {
+    await page.locator('.tabs').last().locator('.tabtools .iconbtn').first().click({ timeout: 4000 });
+    await page.waitForTimeout(400);
+  }, { doc: SHORT_GROUP, check: addMenuReach }],
 ];
 
-async function auditScene(browser, screen, viewport, extra, [scene, root, open]) {
+const issue = (kind, sig, px, text = '') => ({ kind, sig, px: Math.round(px), text, extra: '' });
+
+/** The journal's trade drawer: its mini chart ends above the figures that follow it. */
+async function chartClearOfFigures(page) {
+  const [chart, figs] = await Promise.all(['.jr-drawer .jr-chart canvas', '.jr-drawer .jr-figs'].map((s) => page.locator(s).first().boundingBox()));
+  if (!chart || !figs) return [issue('missing', 'jr-chart canvas / jr-figs', 0)];
+  return chart.y + chart.height > figs.y + 1 ? [issue('overlap', '.jr-chart canvas over .jr-figs', chart.y + chart.height - figs.y)] : [];
+}
+
+/**
+ * The add-panel menu: inside the window, its last module reachable by scrolling it; closed by Escape, by a click
+ * outside it and by the window resizing.
+ */
+async function addMenuReach(page) {
+  const out = [];
+  const menu = page.locator('.tabtools .menu');
+  const vp = viewportOf(page);
+  const box = await menu.boundingBox();
+  if (!box) return [issue('missing', '.tabtools .menu', 0)];
+  if (box.y < -1 || box.y + box.height > vp.height + 1) out.push(issue('outside', '.tabtools .menu (window)', Math.max(-box.y, box.y + box.height - vp.height)));
+  await menu.evaluate((m) => (m.scrollTop = m.scrollHeight));
+  const last = await menu.locator('button').last().boundingBox();
+  if (!last || last.y + last.height > box.y + box.height + 1 || last.y + last.height > vp.height + 1) out.push(issue('clipped', '.tabtools .menu last module', last ? last.y + last.height - Math.min(vp.height, box.y + box.height) : 0));
+  const reopen = async () => {
+    await page.locator('.tabs').last().locator('.tabtools .iconbtn').first().click();
+    await page.waitForTimeout(250);
+  };
+  const shut = async (how, act) => {
+    if (!(await menu.count())) await reopen();
+    await act();
+    await page.waitForTimeout(250);
+    if (await menu.count()) out.push(issue('stays', `.tabtools .menu after ${how}`, 0));
+  };
+  await shut('Escape', () => page.keyboard.press('Escape'));
+  await shut('a click outside', () => page.mouse.click(vp.width / 3, vp.height / 3));
+  await shut('a window resize', () => page.setViewportSize({ width: vp.width - 40, height: vp.height - 20 }));
+  await page.setViewportSize(vp);
+  return out;
+}
+
+async function auditScene(browser, screen, viewport, extra, [scene, root, open, more = {}]) {
   const { context, page } = await newPage(browser, viewport, extra);
   // Every section opens as a drawer only when the layout does not hold it: the drawers on a chart alone.
-  if (scene.startsWith('drawer-') || scene === 'order-ticket')
+  const doc = more.doc ?? (scene.startsWith('drawer-') || scene === 'order-ticket' ? workspaceWith({ type: 'chart' }) : null);
+  if (doc)
     await context.addInitScript((doc) => {
       if (sessionStorage.getItem('audit-doc')) return;
       sessionStorage.setItem('audit-doc', '1');
       localStorage.setItem('tradoor:workspace', JSON.stringify(doc));
-    }, workspaceWith({ type: 'chart' }));
+    }, doc);
   await page.goto(BASE, { waitUntil: 'load' });
   await page.waitForTimeout(3000);
   try {
@@ -362,6 +421,7 @@ async function auditScene(browser, screen, viewport, extra, [scene, root, open])
   };
   record(name, await page.evaluate(inspect, root), screen);
   await shoot();
+  if (more.check) record(name, { issues: await more.check(page), scrollers: [] }, screen);
   // Settings: every section of it.
   if (scene === 'settings') {
     const n = await page.locator('.set-nav button').count();

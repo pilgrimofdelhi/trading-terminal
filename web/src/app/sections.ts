@@ -77,8 +77,11 @@ export function routeOf(type: PanelType, panels: Readonly<Record<string, Panel>>
 /** The id the drawer keeps a section's panel under while it is not pinned. */
 export const drawerId = (type: PanelType): string => `drawer-${type}`;
 
+/** The drawer's width before it is ever dragged: 720px, or 55% of a narrower window so the charts keep most of it. */
+export const defaultDrawerWidth = (windowWidth: number): number => Math.min(720, Math.round(windowWidth * 0.55));
+
 /** Pixels the drawer may be dragged to: at least this, and at most the window less room for the charts. */
 export function drawerWidth(want: number, windowWidth: number): number {
   const max = Math.max(360, windowWidth - 240);
-  return Math.round(Math.min(max, Math.max(360, Number.isFinite(want) ? want : 720)));
+  return Math.round(Math.min(max, Math.max(360, Number.isFinite(want) ? want : defaultDrawerWidth(windowWidth))));
 }

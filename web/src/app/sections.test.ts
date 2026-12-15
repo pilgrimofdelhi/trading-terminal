@@ -2,7 +2,7 @@
 /** The top bar's trading group: what is on it, its keys, and where each section opens. */
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { addPanel, defaultWorkspace, indiaWorkspace, newPanel, PANEL_TITLE, PANEL_TYPES, removePanel, tabsOf, type WorkspaceDoc } from '../workspace/model.ts';
-import { drawerId, drawerWidth, keyText, MORE, routeOf, SECTIONS, sectionOfKey } from './sections.ts';
+import { defaultDrawerWidth, drawerId, drawerWidth, keyText, MORE, routeOf, SECTIONS, sectionOfKey } from './sections.ts';
 
 const key = (code: string, mods: Partial<Record<'altKey' | 'shiftKey' | 'ctrlKey' | 'metaKey', boolean>> = { altKey: true, shiftKey: true }) => ({ altKey: false, shiftKey: false, ctrlKey: false, metaKey: false, key: '', code, ...mods });
 
@@ -73,4 +73,7 @@ Deno.test('the drawer keeps one panel a section, and a width that leaves the cha
   assertEquals(drawerWidth(100, 1600), 360);
   assertEquals(drawerWidth(Number.NaN, 1600), 720);
   assertEquals(drawerWidth(720, 500), 360, 'a narrow window: the least it can be');
+  assertEquals(defaultDrawerWidth(1600), 720);
+  assertEquals(defaultDrawerWidth(1280), 704, 'a narrower window: 55% of it');
+  assertEquals(drawerWidth(Number.NaN, 1280), 704);
 });

@@ -232,6 +232,21 @@ function TabsView(props: { node: TabsNode }) {
     });
   };
   useDismiss(adding, () => setAdding(false));
+  // Placed once, by its button: a window resized or a page scrolled under it (not the menu's own list) closes it.
+  let menu: HTMLDivElement | undefined;
+  createEffect(() => {
+    if (!adding()) return;
+    const close = () => setAdding(false);
+    const onScroll = (e: Event) => {
+      if (!(e.target instanceof Node && menu?.contains(e.target))) close();
+    };
+    addEventListener('resize', close);
+    addEventListener('scroll', onScroll, true);
+    onCleanup(() => {
+      removeEventListener('resize', close);
+      removeEventListener('scroll', onScroll, true);
+    });
+  });
   const active = () => doc.panels[props.node.active];
   const focused = () => props.node.panels.includes(focusedPanelId() ?? '');
 
@@ -294,7 +309,7 @@ function TabsView(props: { node: TabsNode }) {
             <Icon name="splitDown" size={12} />
           </button>
           <Show when={adding()}>
-            <div class="menu" style={menuAt()} onPointerDown={(e) => e.stopPropagation()}>
+            <div class="menu" ref={menu} style={menuAt()} onPointerDown={(e) => e.stopPropagation()}>
               <For each={PANEL_TYPES}>
                 {(type) => (
                   <button onClick={() => addHere(type, 'center')}>

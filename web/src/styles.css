@@ -2516,7 +2516,9 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .tp-paste-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
 .tp-warn { font-size: .6875rem; color: var(--warn); }
 .tp-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.tp-table { min-width: max-content; }
+/* As wide as the panel, and only as wide as its columns' least when the panel is narrower (scrolling then): at its
+   max-content a status's whole reason widened it past every drawer. */
+.tp-table { min-width: min-content; }
 .tp-row { display: grid; gap: 0 8px; align-items: center; padding: 2px 10px; font-size: .6875rem; color: var(--muted); white-space: nowrap; }
 .tp-row:not(.tp-head):hover { background: var(--surface-2); }
 .tp-row .r { text-align: right; }
@@ -2561,6 +2563,26 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .tp-check.no { color: var(--bear); border-color: color-mix(in oklab, var(--bear) 40%, transparent); }
 .tp-reasons { margin: 3px 0 0; font-size: .625rem; line-height: 1.4; color: var(--muted); }
 @container (max-width: 520px) { .tp-modes button { padding: 1px 5px; } .tp-why { display: none; } }
+/* Narrower panels (the section drawer is 720px) drop the columns read least, keeping Symbol, LTP, Status and P&L:
+   the shortlist its PDH and entry count, then MTF and RVol, then its two selects; positions their partial, trail
+   and MAE / MFE, then qty, entry and product. Each step sets the tracks again, as a hidden cell takes no track. */
+@container (max-width: 900px) {
+  .tp-list .tp-row { grid-template-columns: minmax(76px, 1fr) 28px 96px 82px 66px 54px 44px minmax(110px, 3fr) 18px; }
+  .tp-list .tp-row > :is(:nth-child(5), :nth-child(10)) { display: none; }
+  .tp-pos .tp-row { grid-template-columns: minmax(76px, 1fr) 8ch 44px 66px 96px 66px 13ch 48px 54px; }
+  .tp-pos .tp-row > :is(:nth-child(9), :nth-child(10), :nth-child(11)) { display: none; }
+}
+@container (max-width: 660px) {
+  .tp-list .tp-row { grid-template-columns: minmax(12ch, 1fr) 92px 78px 66px 54px minmax(90px, 2fr) 18px; }
+  .tp-list .tp-row > :is(:nth-child(2), :nth-child(8)) { display: none; }
+  .tp-pos .tp-row { grid-template-columns: minmax(12ch, 1fr) 96px 66px 13ch 48px 54px; }
+  .tp-pos .tp-row > :is(:nth-child(2), :nth-child(3), :nth-child(4)) { display: none; }
+}
+@container (max-width: 480px) {
+  .tp-list .tp-row { grid-template-columns: minmax(12ch, 1fr) 66px 54px minmax(80px, 2fr) 18px; }
+  .tp-list .tp-row > :is(:nth-child(3), :nth-child(4)) { display: none; }
+  .tp-pos .tp-row { grid-template-columns: minmax(10ch, 1fr) 88px 62px 12ch 44px 48px; }
+}
 /* Order tickets (paper): the pop-up for the rules' tickets, the manual ticket and the questions before anything final. */
 .tk-pop { position: fixed; right: 16px; bottom: 36px; z-index: 60; width: min(380px, calc(100vw - 24px)); border: 1px solid var(--info); background: var(--surface); box-shadow: 0 16px 48px #000c; outline: 0; }
 .tk-pop:focus-visible { outline: 2px solid var(--info); }

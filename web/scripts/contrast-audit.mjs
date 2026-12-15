@@ -207,6 +207,12 @@ const SCENES = [
     });
     await page.waitForTimeout(200);
   }],
+  ['journal-detail', '.jr-drawer', { type: 'chart' }, async (page) => {
+    await click('.tsb-btn[aria-label="Journal"]', 2000)(page);
+    await page.locator('.sdr .jr-trades tr.pick').first().click({ timeout: 4000 });
+    await page.waitForTimeout(1500);
+  }],
+  ['add-menu', '.tabtools .menu', { type: 'chart' }, click('.tabs .tabtools .iconbtn', 600)],
   ['heat-menu', '.heatmenu', { type: 'chart', heat: true }, click('.tb.heat-btn', 800)],
   ['settings', '.dialog.settings', null, click('.item.icon[data-tip="Settings and colours"]')],
   ['mobile', 'body', { type: 'chart' }, async () => {}, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }],
@@ -305,6 +311,10 @@ function install(chartBg) {
       for (const pseudo of ['::after', '::before']) {
         const ps = getComputedStyle(e, pseudo);
         if (ps.content === 'none' || ps.position !== 'absolute' || ps.display === 'none') continue;
+        // A small mark (the journal timeline's dot) is not behind the text.
+        const pw = parseFloat(ps.width);
+        const ph = parseFloat(ps.height);
+        if ((pw < e.clientWidth * 0.9) || (ph < e.clientHeight * 0.9)) continue;
         const pc = rgba(ps.backgroundColor);
         const po = Number(ps.opacity) * opacityOf(e);
         if (pc[3] * po > 0.01) layers.push([pc[0], pc[1], pc[2], pc[3] * po]);
