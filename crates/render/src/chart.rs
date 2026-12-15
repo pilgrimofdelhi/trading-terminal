@@ -643,6 +643,8 @@ pub struct Chart {
     formulas: Vec<ComputedStudy>,
     hidden: Hidden,
     log_scale: bool,
+    /// The price axis written in percent from the first bar in view, its scale regular.
+    percent_scale: bool,
     /// The price pane upside down.
     invert_scale: bool,
     /// The price scale at the left edge: drawn as usual, then the sides swapped.
@@ -761,6 +763,7 @@ impl Chart {
             formulas: Vec::new(),
             hidden: Hidden::default(),
             log_scale: false,
+            percent_scale: false,
             invert_scale: false,
             axis_left: false,
             pane_order: Vec::new(),
@@ -1684,6 +1687,14 @@ impl Chart {
         }
     }
 
+    /// The price axis in percent from the first bar in view; a logarithmic scale gives way to it.
+    pub fn set_percent_scale(&mut self, percent: bool) {
+        if percent != self.percent_scale {
+            self.percent_scale = percent;
+            self.touch();
+        }
+    }
+
     pub fn set_invert_scale(&mut self, invert: bool) {
         if invert != self.invert_scale {
             self.invert_scale = invert;
@@ -2116,6 +2127,41 @@ impl Chart {
         self.studies.iter().chain(&self.formulas).filter(|s| !self.hidden.contains(&s.id)).enumerate()
     }
 
+    /// What a percentage scale counts from: the close of the first bar in view.
+    fn percent_base(&self) -> Option<f64> {
+        if !self.percent_scale {
+            return None;
+        }
+        let n = self.total_bars();
+        let first = self.time.visible().0.ceil().within(0.0, n.saturating_sub(1) as f64) as usize;
+        self.bar(first).map(|b| b.close).filter(|c| c.is_finite() && *c > 0.0)
+    }
+
+    /// A price as a percentage scale writes it: `+2.50%`, `0.00%`, `-1.25%`.
+    fn percent_text(base: f64, v: f64) -> String {
+        let pct = (v / base - 1.0) * 100.0;
+        let pct = if pct.abs() < 0.005 { 0.0 } else { pct };
+        if pct > 0.0 { format!("+{pct:.2}%") } else { format!("{pct:.2}%") }
+    }
+
+    /// Where a pane's axis labels and grid lines go: round values about the chart's
+    /// `tickGap` apart (50 pixels unless set), the price pane's in whole ticks of the
+    /// market, or in round percentages from the first bar in view on a percentage scale.
+    fn axis_ticks(&self, pane: &PaneView) -> Vec<f64> {
+        let gap = self.styles.number("chart", "tickGap", 50.0).within(30.0, 120.0);
+        if pane.group != Group::Price {
+            return ticks::price_ticks(&pane.scale, gap, 0.0);
+        }
+        if let Some(base) = self.percent_base().filter(|_| pane.scale.mode == ScaleMode::Normal) {
+            let (a, b) = (pane.scale.price(pane.scale.top), pane.scale.price(pane.scale.top + pane.scale.height));
+            let (lo, hi) = ((a.min(b) / base - 1.0) * 100.0, (a.max(b) / base - 1.0) * 100.0);
+            let px = pane.scale.height.abs() / (hi - lo).max(f64::MIN_POSITIVE);
+            return ticks::linear_ticks(lo, hi, px, gap, 0.01).into_iter().map(|pct| base * (1.0 + pct / 100.0)).collect();
+        }
+        let unit = if self.billions { 0.0 } else { 10f64.powi(-(self.precision() as i32)) };
+        ticks::price_ticks(&pane.scale, gap, unit)
+    }
+
     fn total_bars(&self) -> usize {
         self.candles.len() + usize::from(self.live.is_some())
     }
@@ -2203,7 +2249,7 @@ impl Chart {
             let w = self.weight(*g);
             let h = if w <= 0.0 { 0.0 } else if i == last { avail - y } else { ((f64::from(avail) * w / total) as f32).max(MIN_PANE_HEIGHT) };
             let state = self.pane_state[g];
-            let mode = if *g == Group::Price && self.log_scale { ScaleMode::Log } else { ScaleMode::Normal };
+            let mode = if *g == Group::Price && self.log_scale && !self.percent_scale { ScaleMode::Log } else { ScaleMode::Normal };
             let mut margins = state.margins;
             if *g == Group::Price {
                 // The reader's room above and below the bars, in percent of the pane.
@@ -2857,7 +2903,7 @@ impl Chart {
             let axes = self.styles.number("chart", "gridAxes", 0.0);
             for pane in self.panes.iter().filter(|p| !p.over && axes != 2.0) {
                 f.clip(Some(pane.plot));
-                for v in ticks::price_ticks(&pane.scale, 30.0) {
+                for v in self.axis_ticks(pane) {
                     f.hline(0.0, plot_w, pane.scale.y(v) as f32, 1.0, color);
                 }
             }
@@ -2933,6 +2979,10 @@ impl Chart {
         let part = |key: &str| self.styles.of("price", key);
         let (body_style, wick_up, wick_down, border_up, border_down) = (part("body"), part("wickUp"), part("wickDown"), part("borderUp"), part("borderDown"));
         let by_previous = self.styles.number("price", "prev", 0.0) == 1.0;
+        // Hollow: rising candles drawn as their outline alone, falling ones filled.
+        let hollow = self.styles.number("price", "hollow", 0.0) == 1.0;
+        // What the line goes through: 0 the closes, 1 opens, 2 highs, 3 lows, 4 (H+L)/2, 5 (H+L+C)/3, 6 (O+H+L+C)/4.
+        let source = self.styles.number("price", "lineSource", 0.0);
         let bordered = border_up.width.is_some() && !border_up.off;
         // A bar past each edge too, so the line runs off the plot rather than stopping short of it.
         for i in (i0.saturating_sub(usize::from(as_line))..=i1 + usize::from(as_line)).filter(|_| !tpo && !foot) {
@@ -2940,7 +2990,16 @@ impl Chart {
             let s = &price.scale;
             let x = f.snap(self.time.x(i as f64) as f32);
             if as_line {
-                closes.push((x, s.y(b.close) as f32));
+                let v = match source as i32 {
+                    1 => b.open,
+                    2 => b.high,
+                    3 => b.low,
+                    4 => (b.high + b.low) / 2.0,
+                    5 => (b.high + b.low + b.close) / 3.0,
+                    6 => (b.open + b.high + b.low + b.close) / 4.0,
+                    _ => b.close,
+                };
+                closes.push((x, s.y(v) as f32));
                 continue;
             }
             // The bar before a forming one is the newest closed: either way, a candle held.
@@ -2971,14 +3030,27 @@ impl Chart {
                 }
             }
             let h = (bottom - top).max(1.0 / dpr);
-            if !body_style.off {
+            let open = hollow && up;
+            if !body_style.off && !open {
                 f.crisp_rect(x - body / 2.0, top, body, h, fill);
             }
-            if bordered || b.live {
+            if bordered || b.live || open {
                 f.stroke_rect(x - body / 2.0, top, body, h, 1.0 / dpr, if bordered { tone(border_up, border_down) } else { base });
             }
         }
-        f.polyline(&closes, line.width.unwrap_or(2.0), line.color.unwrap_or(Color::hex(0x2962ff)));
+        let line_color = line.color.unwrap_or(Color::hex(0x2962ff));
+        // An area: the line's colour, faint, filled down to the foot of the pane.
+        let area = self.styles.of("price", "area");
+        if as_line && area.width.is_some() && !area.off {
+            let shade = area.color.unwrap_or(line_color).with_alpha(0x38);
+            let foot = price.plot.bottom();
+            for w in closes.windows(2) {
+                let ((x0, y0), (x1, y1)) = (w[0], w[1]);
+                f.triangle((x0, y0), (x1, y1), (x0, foot), shade);
+                f.triangle((x1, y1), (x1, foot), (x0, foot), shade);
+            }
+        }
+        f.polyline(&closes, line.width.unwrap_or(2.0), line_color);
         if foot {
             // A thin candle at the left of every slot, the cells beside it: a
             // bar the server never recorded still says where it went.
@@ -3272,10 +3344,25 @@ impl Chart {
         };
         f.clip(None);
         if let Some(slot) = hover_slot {
+            // Dashed unless the chart asks for solid or dotted lines, or thicker ones.
+            let style = self.styles.of("chart", "crosshair");
+            let width = style.width.unwrap_or(1.0);
+            let (dash, gap) = match style.pattern {
+                Some(Pattern::Solid) => (0.0, 0.0),
+                Some(Pattern::Dotted) => (width.max(1.5), 3.0),
+                _ => (4.0, 4.0),
+            };
+            let line = |f: &mut Frame, x0: f32, y0: f32, x1: f32, y1: f32| {
+                if dash == 0.0 {
+                    if x0 == x1 { f.vline(x0, y0, y1, width, t.crosshair) } else { f.hline(x0, x1, y0, width, t.crosshair) }
+                } else {
+                    f.dashed_line(x0, y0, x1, y1, width, t.crosshair, dash, gap);
+                }
+            };
             let x = f.snap(self.time.x(slot as f64) as f32);
-            f.dashed_line(x, 0.0, x, avail, 1.0, t.crosshair, 4.0, 4.0);
+            line(f, x, 0.0, x, avail);
             if let Some((_, cy)) = hover.filter(|(_, cy)| self.pane_at(*cy).is_some()) {
-                f.dashed_line(0.0, cy, plot_w, cy, 1.0, t.crosshair, 4.0, 4.0);
+                line(f, 0.0, cy, plot_w, cy);
             }
         }
 
@@ -3303,8 +3390,12 @@ impl Chart {
         }
         let mut badges: Vec<Badge> = Vec::new();
         let p = self.precision();
-        badges.push(Badge { pane: 0, y: last_y, text: self.price_text(last.close, 0.0), bg: last_color, fg: last_color.contrast_text(), mark: None });
-        if !self.replay {
+        // The last price's tag and the countdown under it, each off where the chart says so.
+        let last_badge = !self.styles.of("price", "lastBadge").off;
+        if last_badge {
+            badges.push(Badge { pane: 0, y: last_y, text: self.price_text(last.close, 0.0), bg: last_color, fg: last_color.contrast_text(), mark: None });
+        }
+        if !self.replay && !self.styles.of("chart", "countdown").off {
             let close_at = self.timeframe.end_at(self.timeframe.align_at(now, self.session_anchor), self.session_anchor);
             badges.push(Badge { pane: 0, y: last_y + badge_h, text: format_countdown(close_at - now), bg: t.countdown_background, fg: t.countdown_text, mark: None });
         }
@@ -3356,15 +3447,16 @@ impl Chart {
         let overlaid = self.panes.iter().filter(|p| p.over).map(|p| p.plot.y).fold(f32::INFINITY, f32::min);
         for (pi, pane) in self.panes.iter().enumerate().filter(|(_, p)| !p.over) {
             let axis = Rect { x: plot_w, y: pane.plot.y, w: self.axis_width, h: pane.plot.h };
-            // A label every 30 to 60 pixels, as dense as the badges between them allow.
-            let ticks = ticks::price_ticks(&pane.scale, 30.0);
+            // A label every 35 to 70 pixels, as dense as the badges between them allow.
+            let ticks = self.axis_ticks(pane);
+            let percent = self.percent_base().filter(|_| pane.group == Group::Price && pane.scale.mode == ScaleMode::Normal);
             let decimals = match pane.group {
                 Group::Price => p,
                 Group::Pct | Group::Stoch => 2,
                 _ => ticks::step_decimals(&ticks).max(2),
             };
             let step = if ticks.len() > 1 { (ticks[1] - ticks[0]).abs() } else { 0.0 };
-            let label = |v: f64| if pane.group == Group::Price && self.billions { format_billions(v, step) } else if matches!(pane.group, Group::Oi | Group::Delta | Group::Cvd | Group::Volume) || matches!(pane.group, Group::Formula(_)) && v.abs() >= 1e4 { format_compact(v) } else { format_price(v, Some(decimals)) };
+            let label = |v: f64| if let Some(base) = percent { Self::percent_text(base, v) } else if pane.group == Group::Price && self.billions { format_billions(v, step) } else if matches!(pane.group, Group::Oi | Group::Delta | Group::Cvd | Group::Volume) || matches!(pane.group, Group::Formula(_)) && v.abs() >= 1e4 { format_compact(v) } else { format_price(v, Some(decimals)) };
             for v in ticks {
                 let y = pane.scale.y(v) as f32;
                 let near_badge = badges.iter().any(|b| b.pane == pi && (b.y - y).abs() < badge_h);
@@ -3414,7 +3506,11 @@ impl Chart {
             let pane = self.panes[pi];
             f.crisp_rect(plot_w + 1.0, cy - badge_h / 2.0, self.axis_width - 1.0, badge_h, t.label_background);
             let value = snapped.filter(|_| pi == 0).unwrap_or_else(|| pane.scale.price(f64::from(cy)));
-            f.text(plot_w + 6.0, cy, self.format_value(pane.group, value), t.countdown_text.readable_on(t.label_background), Align::Left, Baseline::Middle, font, None, None);
+            let text = match self.percent_base().filter(|_| pi == 0) {
+                Some(base) => Self::percent_text(base, value),
+                None => self.format_value(pane.group, value),
+            };
+            f.text(plot_w + 6.0, cy, text, t.countdown_text.readable_on(t.label_background), Align::Left, Baseline::Middle, font, None, None);
         }
 
         // ---- time labels
@@ -5994,7 +6090,7 @@ mod tests {
     }
 
     #[test]
-    fn the_price_axis_has_a_label_every_thirty_to_sixty_pixels_and_none_on_an_overlay() {
+    fn the_price_axis_has_a_label_every_thirty_five_to_seventy_pixels_and_none_on_an_overlay() {
         let mut c = chart();
         let labels = |c: &mut Chart| {
             let plot_w = c.plot_width();
@@ -6007,16 +6103,108 @@ mod tests {
             ys
         };
         let ys = labels(&mut c);
-        assert!(ys.len() >= 8, "{ys:?}");
+        assert!(ys.len() >= 6, "{ys:?}");
         let gaps: Vec<f32> = ys.windows(2).map(|w| w[1] - w[0]).collect();
-        assert!(gaps.iter().all(|g| *g >= 29.0), "{gaps:?}");
-        assert!(gaps.iter().filter(|g| **g > 61.0).count() <= 2, "only where a badge took one out: {gaps:?}");
+        assert!(gaps.iter().all(|g| *g >= 34.0), "{gaps:?}");
+        assert!(gaps.iter().filter(|g| **g > 72.0).count() <= 2, "only where a badge took one out: {gaps:?}");
         let n = c.candles().len();
         let values: Vec<f64> = (0..n).map(|i| i as f64).collect();
         c.set_formula("fx-a", "Perp", "pane\t1\noverlay\t30\t5\nplot\tline\t-\t15\t0\t0\t0\tBybit\n", &values, false);
         c.render(1_800_000_000_000);
         let band = c.panes.iter().find(|p| p.over).copied().expect("the overlay");
         assert!(labels(&mut c).iter().all(|y| *y < band.plot.y), "no price written beside the overlay");
+    }
+
+    /// The tick labels written beside the price pane, top first.
+    fn axis_texts(c: &mut Chart) -> Vec<String> {
+        c.render(1_800_000_000_000);
+        let plot_w = c.plot_width();
+        let bottom = c.panes[0].plot.bottom();
+        let text = Theme::default().text;
+        let frame = c.render(1_800_000_000_000);
+        let mut labels: Vec<(f32, String)> = frame.texts.iter().filter(|t| (t.x - (plot_w + 6.0)).abs() < 0.5 && t.color == text && t.y < bottom).map(|t| (t.y, t.text.clone())).collect();
+        labels.sort_by(|a, b| a.0.total_cmp(&b.0));
+        labels.into_iter().map(|l| l.1).collect()
+    }
+
+    /// A RELIANCE-like daily chart: ₹1,150 to ₹1,420, on the owner's scale, regular and logarithmic.
+    #[test]
+    fn a_stock_around_twelve_hundred_reads_every_fifty_rupees_on_either_scale() {
+        for log in [false, true] {
+            let mut c = Chart::new(ChartTimeframe::H1);
+            c.resize(900.0, 420.0, 1.0);
+            let bars: Vec<Candle> = candles(300).into_iter().enumerate().map(|(i, b)| {
+                let p = 1_285.0 + (i as f64 / 23.0).sin() * 120.0;
+                Candle { open: p - 4.0, high: p + 15.0, low: p - 15.0, close: p + 4.0, ..b }
+            }).collect();
+            c.set_candles(bars);
+            c.set_price_decimals(Some(2));
+            c.set_log_scale(log);
+            let labels = axis_texts(&mut c);
+            assert!(labels.len() >= 6, "log {log}: {labels:?}");
+            let values: Vec<f64> = labels.iter().map(|l| l.replace(',', "").parse().unwrap()).collect();
+            assert!(values.windows(2).all(|w| (w[0] - w[1] - 50.0).abs() < 1e-9 || (w[0] - w[1] - 100.0).abs() < 1e-9), "every fifty, or a hundred where a badge took one: log {log}: {labels:?}");
+            assert!(values.iter().all(|v| v % 50.0 == 0.0), "{labels:?}");
+        }
+    }
+
+    #[test]
+    fn a_percentage_scale_writes_round_percentages_from_the_first_bar_in_view() {
+        let mut c = chart();
+        c.set_percent_scale(true);
+        let labels = axis_texts(&mut c);
+        assert!(labels.len() >= 5 && labels.iter().all(|l| l.ends_with('%')), "{labels:?}");
+        let pct: Vec<f64> = labels.iter().map(|l| l.trim_end_matches('%').parse().unwrap()).collect();
+        let step = pct[0] - pct[1];
+        assert!(step > 0.0 && pct.windows(2).all(|w| ((w[0] - w[1]) / step).fract().abs() < 1e-6), "round steps: {labels:?}");
+        assert!(labels.iter().any(|l| l.starts_with('+')) || labels.iter().any(|l| l.starts_with('-')), "{labels:?}");
+        c.set_percent_scale(false);
+        assert!(axis_texts(&mut c).iter().all(|l| !l.ends_with('%')));
+    }
+
+    #[test]
+    fn the_chart_sets_how_dense_its_price_labels_are() {
+        let mut c = chart();
+        let normal = axis_texts(&mut c).len();
+        c.set_styles("chart/tickGap=32");
+        let dense = axis_texts(&mut c).len();
+        c.set_styles("chart/tickGap=120");
+        let sparse = axis_texts(&mut c).len();
+        assert!(dense > normal && sparse < normal, "{dense} {normal} {sparse}");
+    }
+
+    #[test]
+    fn the_chart_settings_hide_the_last_price_tag_and_countdown_and_hollow_the_rising_candles() {
+        let mut c = chart();
+        let now = 1_800_000_000_000;
+        let tags = |c: &mut Chart| {
+            let plot_w = c.plot_width();
+            let text = Theme::default().text;
+            c.render(now).texts.iter().filter(|t| t.x >= plot_w && t.color != text).count()
+        };
+        let both = tags(&mut c);
+        c.set_styles("price/lastBadge=,1,1");
+        assert_eq!(tags(&mut c), both - 1, "the last price's tag gone");
+        c.set_styles("price/lastBadge=,1,1;chart/countdown=,1,1");
+        assert_eq!(tags(&mut c), both - 2, "and the countdown");
+        let t = Theme::default();
+        let filled = painted(c.render(now), t.bull.with_alpha(t.candle_alpha));
+        c.set_styles("price/hollow=1");
+        let hollow = painted(c.render(now), t.bull.with_alpha(t.candle_alpha));
+        assert!(hollow < filled && hollow > 0, "rising candles outlined, not filled: {hollow} of {filled}");
+    }
+
+    #[test]
+    fn a_line_goes_through_the_price_it_is_asked_for_and_fills_under_it_as_an_area() {
+        let mut c = chart();
+        let now = 1_800_000_000_000;
+        c.set_styles("price/line=#2962ff,2");
+        let closes = c.render(now).positions.clone();
+        c.set_styles("price/line=#2962ff,2;price/lineSource=2");
+        assert_ne!(c.render(now).positions, closes, "through the highs");
+        c.set_styles("price/line=#2962ff,2;price/area=,1");
+        let shade = Color::hex(0x2962ff).with_alpha(0x38);
+        assert!(painted(c.render(now), shade) > 0, "the area under it");
     }
 
     #[test]
