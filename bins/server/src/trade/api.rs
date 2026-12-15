@@ -1,7 +1,9 @@
 //! `/api/trade/*` (docs/phase-c/design.md), the server's owner only: 401
 //! signed out, 403 for any other account (`brokers::owner_only`, the token
 //! PUT's check). Bodies are JSON; the POSTs whose body is optional
-//! (`confirm`, `reject`, `exit`, `kill`, `paper/reset`) take none at all too. A rule that
+//! (`confirm`, `reject`, `exit`, `kill`, `paper/reset`) take none at all too.
+//! The chart's order ticket (docs/brokers/order-fields.md) places, lists,
+//! cancels and moves paper orders here: nothing reaches a real broker. A rule that
 //! blocks an order answers 409 with its reason as `{error}`.
 
 use std::sync::Arc;
@@ -40,10 +42,13 @@ pub fn router<S>(api: TradeApi) -> Router<S> {
         .route("/tickets", get(tickets))
         .route("/tickets/{id}/confirm", post(confirm))
         .route("/tickets/{id}/reject", post(reject))
-        .route("/orders", post(order))
+        .route("/orders", get(orders).post(order))
+        .route("/orders/{id}/cancel", post(cancel_order))
+        .route("/orders/{id}/modify", post(modify_order))
         .route("/positions", get(positions))
         .route("/positions/{id}/exit", post(exit))
         .route("/positions/{id}/stop", post(stop))
+        .route("/positions/{id}/target", post(target))
         .route("/risk", get(risk))
         .route("/review", get(review))
         .route("/review/{id}", post(review_set))
@@ -159,6 +164,39 @@ async fn order(State(api): State<TradeApi>, headers: HeaderMap, bytes: Bytes) ->
     owner(&api, headers).await?;
     let o: ManualOrder = needed(&bytes)?;
     api.trade.order(o).map(Json)
+}
+
+async fn orders(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    Ok(Json(api.trade.orders_view()))
+}
+
+async fn cancel_order(State(api): State<TradeApi>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    api.trade.cancel_order(&id).map(Json)
+}
+
+#[derive(Deserialize)]
+struct ModifyBody {
+    price: Option<f64>,
+    trigger: Option<f64>,
+}
+
+async fn modify_order(State(api): State<TradeApi>, headers: HeaderMap, Path(id): Path<String>, bytes: Bytes) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    let b: ModifyBody = needed(&bytes)?;
+    api.trade.modify_order(&id, b.price, b.trigger).map(Json)
+}
+
+#[derive(Deserialize)]
+struct TargetBody {
+    target: Option<f64>,
+}
+
+async fn target(State(api): State<TradeApi>, headers: HeaderMap, Path(id): Path<String>, bytes: Bytes) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    let b: TargetBody = needed(&bytes)?;
+    api.trade.set_target(&id, b.target).map(Json)
 }
 
 async fn positions(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {

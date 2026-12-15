@@ -383,7 +383,7 @@ async fn open_risk_blocks_a_second_entry() {
     t.trade.flush().await;
     assert!(t.journal(MON).iter().any(|l| l["type"] == "blocked" && l["kind"] == "openRisk"));
     // A manual order is checked the same way: 409 with the reason.
-    let err = t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 100, kind: "limit".into(), price: Some(202.0), trigger: None, product: "intraday".into(), stop: Some(198.0) }).unwrap_err();
+    let err = t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 100, kind: "limit".into(), price: Some(202.0), trigger: None, product: "intraday".into(), stop: Some(198.0), ..Default::default() }).unwrap_err();
     assert_eq!(err.0, axum::http::StatusCode::CONFLICT);
     assert!(err.1.starts_with("Open risk would be"), "{}", err.1);
 }
@@ -411,7 +411,7 @@ async fn the_daily_loss_limit_locks_the_day() {
     let b = t.item(B).await;
     assert_eq!(b["state"]["status"], "blocked");
     assert!(b["state"]["reason"].as_str().unwrap().starts_with("Daily loss limit hit"), "{b}");
-    let err = t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 10, kind: "market".into(), price: None, trigger: None, product: "intraday".into(), stop: Some(198.0) }).unwrap_err();
+    let err = t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 10, kind: "market".into(), price: None, trigger: None, product: "intraday".into(), stop: Some(198.0), ..Default::default() }).unwrap_err();
     assert_eq!(err.0, axum::http::StatusCode::CONFLICT);
 }
 
@@ -533,7 +533,7 @@ async fn the_kill_switch_cancels_exits_and_turns_the_day_off() {
     assert_eq!(t.paper_orders_open(), 1);
     // A manual resting order too.
     t.tick(B, 10, 6, 0, 199.0).await;
-    let o = t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 10, kind: "limit".into(), price: Some(190.0), trigger: None, product: "cnc".into(), stop: None }).unwrap();
+    let o = t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 10, kind: "limit".into(), price: Some(190.0), trigger: None, product: "cnc".into(), stop: None, ..Default::default() }).unwrap();
     assert_eq!(o["status"], "open");
     assert_eq!(t.paper_orders_open(), 2);
     t.trade.kill();
@@ -590,7 +590,7 @@ async fn manual_orders_tickets_and_stops() {
     assert_eq!(t.trade.confirm(&id, None).unwrap_err().0, axum::http::StatusCode::NOT_FOUND);
     // A manual buy with a stop: a managed position.
     t.tick(B, 10, 6, 0, 199.0).await;
-    let o = t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 100, kind: "market".into(), price: None, trigger: None, product: "intraday".into(), stop: Some(196.0) }).unwrap();
+    let o = t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 100, kind: "market".into(), price: None, trigger: None, product: "intraday".into(), stop: Some(196.0), ..Default::default() }).unwrap();
     assert_eq!(o["status"], "filled");
     let b = t.position(B);
     assert_eq!((b["qty"].clone(), b["stop"].clone(), b["entry"].clone()), (json!(100), json!(196.0), json!(199.0)));
@@ -609,12 +609,12 @@ async fn manual_orders_tickets_and_stops() {
     assert_eq!((t.position(B)["status"].clone(), t.position(B)["exitReason"].clone()), (json!("closed"), json!("manual")));
     assert_eq!(t.trade.exit(&bid, None).unwrap_err().0, axum::http::StatusCode::NOT_FOUND);
     // No short sells; bad bodies refused.
-    let short = t.trade.order(ManualOrder { market: B.into(), side: "sell".into(), qty: 5, kind: "market".into(), price: None, trigger: None, product: "intraday".into(), stop: None }).unwrap_err();
+    let short = t.trade.order(ManualOrder { market: B.into(), side: "sell".into(), qty: 5, kind: "market".into(), price: None, trigger: None, product: "intraday".into(), stop: None, ..Default::default() }).unwrap_err();
     assert_eq!(short.0, axum::http::StatusCode::CONFLICT);
-    let bad = t.trade.order(ManualOrder { market: "binance:BTCUSDT".into(), side: "buy".into(), qty: 5, kind: "market".into(), price: None, trigger: None, product: "intraday".into(), stop: None }).unwrap_err();
+    let bad = t.trade.order(ManualOrder { market: "binance:BTCUSDT".into(), side: "buy".into(), qty: 5, kind: "market".into(), price: None, trigger: None, product: "intraday".into(), stop: None, ..Default::default() }).unwrap_err();
     assert_eq!(bad.0, axum::http::StatusCode::BAD_REQUEST);
     // Notional cap.
-    let big = t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 3000, kind: "limit".into(), price: Some(199.0), trigger: None, product: "intraday".into(), stop: Some(190.0) }).unwrap_err();
+    let big = t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 3000, kind: "limit".into(), price: Some(199.0), trigger: None, product: "intraday".into(), stop: Some(190.0), ..Default::default() }).unwrap_err();
     assert_eq!(big.0, axum::http::StatusCode::CONFLICT);
     assert!(big.1.starts_with("Notional"));
     // Settings: validated.
@@ -658,7 +658,7 @@ async fn positions_answer_the_design_keys() {
     let p = t.position(A);
     assert_eq!(
         keys(&p),
-        sorted(&["id", "market", "symbol", "product", "qty", "entry", "initialStop", "stop", "slLimit", "ltp", "pnl", "r", "rMultiple", "partialDone", "trailing", "carried", "mae", "mfe", "opened", "status", "exitReason"])
+        sorted(&["id", "market", "symbol", "product", "qty", "entry", "initialStop", "stop", "slLimit", "ltp", "pnl", "r", "rMultiple", "partialDone", "trailing", "carried", "mae", "mfe", "opened", "status", "exitReason", "target"])
     );
     assert_eq!(p["exitReason"], Value::Null);
     let status = t.trade.status();
@@ -693,13 +693,13 @@ async fn the_api_is_the_owner_s_alone_and_answers_json() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let http = reqwest::Client::new();
     let url = |p: &str| format!("http://{addr}/api/trade{p}");
-    let gets = ["/settings", "/plan", "/plan?date=2026-12-14", "/tickets", "/positions", "/risk", "/review"];
+    let gets = ["/settings", "/plan", "/plan?date=2026-12-14", "/tickets", "/orders", "/positions", "/risk", "/review"];
     for p in gets {
         assert_eq!(http.get(url(p)).send().await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED, "{p}");
         assert_eq!(http.get(url(p)).header("x-who", "other").send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN, "{p}");
         assert_eq!(http.get(url(p)).header("x-who", "owner").send().await.unwrap().status(), reqwest::StatusCode::OK, "{p}");
     }
-    for p in ["/kill", "/tickets/x/reject", "/orders", "/review/x", "/positions/x/exit", "/paper/reset"] {
+    for p in ["/kill", "/tickets/x/reject", "/orders", "/orders/x/cancel", "/orders/x/modify", "/positions/x/target", "/review/x", "/positions/x/exit", "/paper/reset"] {
         assert_eq!(http.post(url(p)).header("x-who", "other").send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN, "{p}");
         assert_eq!(http.post(url(p)).send().await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED, "{p}");
     }
@@ -859,8 +859,8 @@ async fn a_reset_is_refused_with_positions_open_and_forced_it_closes_and_journal
     assert_eq!(t.position(A)["status"], "open");
     // An unmanaged CNC buy and a resting order too.
     t.tick(B, 10, 6, 0, 199.0).await;
-    t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 10, kind: "market".into(), price: None, trigger: None, product: "cnc".into(), stop: None }).unwrap();
-    t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 5, kind: "limit".into(), price: Some(190.0), trigger: None, product: "cnc".into(), stop: None }).unwrap();
+    t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 10, kind: "market".into(), price: None, trigger: None, product: "cnc".into(), stop: None, ..Default::default() }).unwrap();
+    t.trade.order(ManualOrder { market: B.into(), side: "buy".into(), qty: 5, kind: "limit".into(), price: Some(190.0), trigger: None, product: "cnc".into(), stop: None, ..Default::default() }).unwrap();
     assert_eq!(t.paper_orders_open(), 2, "A's stop and B's limit");
     assert_eq!(t.trade.risk_view()["paper"]["flat"], false);
     assert_eq!(t.trade.paper_capital(), (1_000_000.0, false));
@@ -935,11 +935,11 @@ async fn a_forced_reset_with_no_price_for_a_position_changes_nothing() {
 // ---------------------------------------------------------------- audit regressions (Phase C audit, inverted proofs)
 
 fn mbuy(market: &str, qty: u32, kind: &str, price: Option<f64>, product: &str, stop: Option<f64>) -> ManualOrder {
-    ManualOrder { market: market.into(), side: "buy".into(), qty, kind: kind.into(), price, trigger: None, product: product.into(), stop }
+    ManualOrder { market: market.into(), side: "buy".into(), qty, kind: kind.into(), price, trigger: None, product: product.into(), stop, ..Default::default() }
 }
 
 fn msell(market: &str, qty: u32, kind: &str, price: Option<f64>, product: &str) -> ManualOrder {
-    ManualOrder { market: market.into(), side: "sell".into(), qty, kind: kind.into(), price, trigger: None, product: product.into(), stop: None }
+    ManualOrder { market: market.into(), side: "sell".into(), qty, kind: kind.into(), price, trigger: None, product: product.into(), stop: None, ..Default::default() }
 }
 
 fn paper_qty(t: &T, m: &str, product: tradoor_brokers::Product) -> i64 {
@@ -1552,4 +1552,82 @@ async fn a_manual_mtf_buy_off_the_plan_uses_the_mtf_lists_leverage_and_its_own_s
     t.trade.flush().await;
     let order = t.journal(MON).into_iter().find(|l| l["type"] == "entryOrder" && l["market"] == B).unwrap();
     assert_eq!(order["stopBasis"], "manual", "{order}");
+}
+
+/// The chart's order ticket on paper (docs/brokers/order-fields.md): a
+/// bracketed buy (stop and target) is a managed position that sells itself at
+/// the target; working orders are listed, moved and cancelled; IOC cancels
+/// what does not fill at once; a tag twice is one order; AMO is refused.
+#[tokio::test]
+async fn the_chart_ticket_places_moves_and_cancels_paper_orders() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    // A limit buy under the price with a stop and a target, tagged: working.
+    let ticket = |tag: &str| ManualOrder { tag: Some(tag.into()), target: Some(206.0), validity: Some("day".into()), ..mbuy(B, 100, "limit", Some(198.0), "intraday", Some(196.0)) };
+    let o = t.trade.order(ticket("st-1")).unwrap();
+    assert_eq!(o["status"], "open", "{o}");
+    let id = o["orderId"].as_str().unwrap().to_string();
+    // The same tag again: the same order, not a second one.
+    let again = t.trade.order(ticket("st-1")).unwrap();
+    assert_eq!((again["orderId"].clone(), again["repeat"].clone()), (json!(id), json!(true)));
+    let list = t.trade.orders_view();
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    let row = &list[0];
+    assert_eq!((row["side"].clone(), row["kind"].clone(), row["price"].clone(), row["role"].clone(), row["stop"].clone(), row["target"].clone()), (json!("buy"), json!("limit"), json!(198.0), json!("entry"), json!(196.0), json!(206.0)));
+    // Dragged on the chart: the entry moves; past its target or with too much risk, refused.
+    assert_eq!(t.trade.modify_order(&id, Some(207.0), None).unwrap_err().0, axum::http::StatusCode::CONFLICT);
+    t.trade.modify_order(&id, Some(198.52), None).unwrap();
+    assert_eq!(t.trade.orders_view()[0]["price"], 198.5, "on a tick");
+    // Filled when the price comes down: a managed position with its stop at the broker and the target held.
+    t.tick(B, 10, 1, 0, 198.4).await;
+    let p = t.position(B);
+    assert_eq!((p["status"].clone(), p["stop"].clone(), p["target"].clone()), (json!("open"), json!(196.0), json!(206.0)), "{p}");
+    let pid = p["id"].as_str().unwrap().to_string();
+    let stops: Vec<Value> = t.trade.orders_view().as_array().unwrap().iter().filter(|o| o["role"] == "stop").cloned().collect();
+    assert_eq!(stops.len(), 1);
+    // A stop order is not cancelled or moved as an order: its position's stop is.
+    let sid = stops[0]["id"].as_str().unwrap();
+    assert_eq!(t.trade.cancel_order(sid).unwrap_err().0, axum::http::StatusCode::CONFLICT);
+    assert_eq!(t.trade.modify_order(sid, None, Some(197.0)).unwrap_err().0, axum::http::StatusCode::CONFLICT);
+    // The target line dragged: moved; under the price refused.
+    assert_eq!(t.trade.set_target(&pid, Some(198.0)).unwrap_err().0, axum::http::StatusCode::CONFLICT);
+    t.trade.set_target(&pid, Some(205.0)).unwrap();
+    // Reached: the whole position is sold.
+    t.tick(B, 10, 2, 0, 205.2).await;
+    t.tick(B, 10, 2, 30, 205.3).await;
+    let p = t.position(B);
+    assert_eq!((p["status"].clone(), p["exitReason"].clone()), (json!("closed"), json!("target")), "{p}");
+    assert!(t.trade.orders_view().as_array().unwrap().is_empty(), "the stop went with it");
+
+    // A plain CNC limit far under the price: cancelled from the chart's ×.
+    let o = t.trade.order(mbuy(B, 5, "limit", Some(150.0), "cnc", None)).unwrap();
+    let id = o["orderId"].as_str().unwrap().to_string();
+    t.trade.modify_order(&id, Some(151.0), None).unwrap();
+    t.trade.cancel_order(&id).unwrap();
+    assert_eq!(t.trade.cancel_order(&id).unwrap_err().0, axum::http::StatusCode::NOT_FOUND);
+    // IOC: not marketable, cancelled at once; marketable, filled.
+    let o = t.trade.order(ManualOrder { validity: Some("ioc".into()), ..mbuy(B, 5, "limit", Some(150.0), "cnc", None) }).unwrap();
+    assert_eq!((o["status"].clone(), o["message"].clone()), (json!("cancelled"), json!("IOC: not filled at once, so cancelled")));
+    let o = t.trade.order(ManualOrder { validity: Some("ioc".into()), ..mbuy(B, 5, "limit", Some(210.0), "cnc", None) }).unwrap();
+    assert_eq!(o["status"], "filled");
+    // An IOC managed entry that does not fill: its position never opens.
+    let o = t.trade.order(ManualOrder { validity: Some("ioc".into()), ..mbuy(B, 10, "limit", Some(190.0), "intraday", Some(185.0)) }).unwrap();
+    assert_eq!(o["status"], "cancelled");
+    assert!(t.trade.with(|i| i.st.pending.is_empty()));
+    // Refused: AMO, IOC on a stop order, a target without a stop or on a sell, disclosed over qty.
+    for (bad, why) in [
+        (ManualOrder { amo: true, ..mbuy(B, 5, "limit", Some(150.0), "cnc", None) }, "After-market"),
+        (ManualOrder { validity: Some("ioc".into()), trigger: Some(201.0), ..mbuy(B, 5, "slm", None, "cnc", None) }, "IOC"),
+        (ManualOrder { target: Some(210.0), ..mbuy(B, 5, "limit", Some(198.0), "cnc", None) }, "a target goes with a stop"),
+        (ManualOrder { target: Some(190.0), ..mbuy(B, 5, "limit", Some(198.0), "intraday", Some(195.0)) }, "above the entry"),
+        (ManualOrder { disclosed_qty: Some(10), ..mbuy(B, 5, "limit", Some(198.0), "cnc", None) }, "disclosed"),
+        (ManualOrder { tag: Some("has spaces!".into()), ..mbuy(B, 5, "limit", Some(198.0), "cnc", None) }, "tag"),
+    ] {
+        let e = t.trade.order(bad).unwrap_err();
+        assert_eq!(e.0, axum::http::StatusCode::BAD_REQUEST, "{}", e.1);
+        assert!(e.1.contains(why), "{} ≠ {why}", e.1);
+    }
+    t.trade.flush().await;
+    assert!(t.journal(MON).iter().any(|l| l["type"] == "paperCancel" && l["ioc"] == true));
+    assert!(t.journal(MON).iter().any(|l| l["type"] == "exit" && l["reason"] == "target"));
 }

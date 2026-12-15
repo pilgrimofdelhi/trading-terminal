@@ -138,6 +138,11 @@ pub struct Position {
     pub closed: Option<i64>,
     pub status: PositionStatus,
     pub exit_reason: Option<ExitReason>,
+    /// The owner's take-profit (the chart ticket's target): the whole position
+    /// is sold once the price reaches it. Held here, not at the broker: the
+    /// shares are already on the stop order, and one sell order per share.
+    #[serde(default)]
+    pub target: Option<f64>,
 }
 
 impl Position {
@@ -173,6 +178,7 @@ impl Position {
             closed: None,
             status: PositionStatus::Open,
             exit_reason: None,
+            target: None,
         };
         let mut out = Outcome::default();
         out.events.push(JournalEvent::Fill {
@@ -325,6 +331,10 @@ impl Position {
         if self.stop_triggered {
             return out;
         }
+        if self.target.is_some_and(|t| ltp >= t - EPS) {
+            self.start_exit(ExitReason::Target, sell_limit(ltp, s.entry_limit_pct, self.tick), false, now_ms, &mut out);
+            return out;
+        }
         if !self.partial_done && ltp >= self.entry * (1.0 + s.partial_at_pct / 100.0) - EPS {
             self.partial_done = true;
             let qty = whole(self.qty as f64 * s.partial_frac).max(1).min(self.qty);
@@ -463,6 +473,25 @@ impl Position {
             self.start_exit(reason, sell_limit(self.ltp, s.entry_limit_pct, self.tick), false, now_ms, &mut out);
         }
         out
+    }
+
+    /// The owner's take-profit (`POST /api/trade/positions/{id}/target`), or
+    /// none: above the last price, on a tick; reached, the whole position is sold.
+    pub fn set_target(&mut self, target: Option<f64>) -> Result<(), String> {
+        if !self.is_open() {
+            return Err("The position is closed".into());
+        }
+        if let Some(t) = target {
+            let to = (t / self.tick).ceil() * self.tick;
+            let to = (to * 100.0).round() / 100.0;
+            if !(to.is_finite() && to > self.ltp + EPS) {
+                return Err(format!("A target must be above the last price {}", rs(self.ltp)));
+            }
+            self.target = Some(to);
+        } else {
+            self.target = None;
+        }
+        Ok(())
     }
 
     /// The owner sets the stop (`POST /api/trade/positions/{id}/stop`): up only
@@ -712,6 +741,29 @@ pub(crate) mod tests {
         assert_eq!(p.exit_reason, Some(ExitReason::Breakeven));
         assert!((p.r_multiple() - 2.05).abs() < 1e-9);
         assert!(matches!(out.events.last(), Some(JournalEvent::Closed { reason: ExitReason::Breakeven, .. })));
+    }
+
+    #[test]
+    fn the_owners_target_sells_the_whole_position_once_reached() {
+        let s = Settings::default();
+        let mut p = pos(100.0, 99.0, 100);
+        // On a tick, above the price; none clears it.
+        assert!(p.set_target(Some(99.5)).is_err());
+        p.set_target(Some(102.01)).unwrap();
+        assert_eq!(p.target, Some(102.05));
+        assert!(p.on_tick(102.0, 1, &s).actions.is_empty());
+        let out = p.on_tick(102.05, 2, &s);
+        assert_eq!(actions(&out), ["exit 100@101.9 Target"]);
+        assert!(matches!(out.events[0], JournalEvent::Exit { reason: ExitReason::Target, .. }));
+        // Before the partial's +4%: a target under it comes first; none set, the partial as before.
+        let mut q = pos(100.0, 99.0, 100);
+        q.set_target(Some(103.0)).unwrap();
+        q.set_target(None).unwrap();
+        assert!(q.on_tick(103.5, 1, &s).actions.is_empty());
+        // An older position (no target in its JSON) reads as none.
+        let mut v = serde_json::to_value(&q).unwrap();
+        v.as_object_mut().unwrap().remove("target");
+        assert_eq!(serde_json::from_value::<Position>(v).unwrap().target, None);
     }
 
     #[test]

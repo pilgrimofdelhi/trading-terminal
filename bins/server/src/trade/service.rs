@@ -119,6 +119,9 @@ pub struct PendingEntry {
     /// An MTF buy (a manual one, or a swing item's): the position starts as MTF.
     pub mtf: bool,
     pub entry_no: u32,
+    /// The owner's take-profit (a chart ticket's target), set on the position at the fill.
+    #[serde(default)]
+    pub target: Option<f64>,
 }
 
 /// A managed position and what the server keeps with it.
@@ -181,6 +184,9 @@ pub struct State {
     pub reviewed: Option<IstDate>,
     pub squared: Option<IstDate>,
     pub closed: Option<IstDate>,
+    /// The day's manual orders by the caller's tag (the ticket's idempotency
+    /// key) and what was answered: the same tag again is the same order.
+    pub client_tags: BTreeMap<String, (IstDate, Value)>,
 }
 
 /// A market's figures from its daily bars and lists, read once a day.
@@ -918,6 +924,7 @@ impl Inner {
             p.product = Product::Mtf;
             p.carried = true;
         }
+        p.target = e.target;
         let mut trail = Trail5m::new(s.trail_ema);
         let today = env.today();
         let mut seed: Vec<Candle> = self.daily.get(&e.market).map(|d| d.recent_5m.clone()).unwrap_or_default();
@@ -980,7 +987,7 @@ impl Inner {
         let pdh = self.daily.get(market).and_then(|d| d.pdh);
         let rvol = self.st.items.get(market).and_then(|i| i.rvol);
         self.journal_value(env, json!({ "type": "entryOrder", "ts": env.now, "market": market, "positionId": pos_id, "origin": origin, "entryNo": entry_no, "qty": plan.qty, "limit": plan.entry_limit, "stop": plan.stop, "stopBasis": plan.stop_basis, "riskRs": plan.risk_rs, "riskPct": plan.risk_pct, "product": if mtf { "mtf" } else { "intraday" }, "pdh": pdh, "rvol": rvol }));
-        self.st.pending.push(PendingEntry { pos_id, market: market.to_string(), plan, order_id: st.id.0.clone(), placed: env.now, expires, product, mtf, entry_no });
+        self.st.pending.push(PendingEntry { pos_id, market: market.to_string(), plan, order_id: st.id.0.clone(), placed: env.now, expires, product, mtf, entry_no, target: None });
         self.mark();
         let outs = if st.status == OrderStatus::Filled { self.fill_of_state(env, &st) } else { Vec::new() };
         Ok((st, outs))
@@ -2269,6 +2276,32 @@ impl Trade {
         let env = self.env();
         let mut inner = self.lock();
         let s = inner.settings.clone();
+        let today = env.today();
+        // The caller's key: the same tag the same day is the order already placed.
+        let tag = o.tag.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+        if let Some(t) = &tag {
+            if t.len() > 40 || !t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':')) {
+                return Err(ApiError::bad_request("tag must be at most 40 letters, digits, -, _ or :"));
+            }
+            if let Some((day, answer)) = inner.st.client_tags.get(t)
+                && *day == today
+            {
+                let mut a = answer.clone();
+                a["repeat"] = json!(true);
+                return Ok(a);
+            }
+        }
+        if o.amo {
+            return Err(ApiError::bad_request("After-market orders arrive with live brokers (Phase E): paper orders are taken in the session"));
+        }
+        let ioc = match o.validity.as_deref().unwrap_or("day") {
+            "day" => false,
+            "ioc" => true,
+            _ => return Err(ApiError::bad_request("validity must be day or ioc")),
+        };
+        if o.disclosed_qty.is_some_and(|d| d > o.qty) {
+            return Err(ApiError::bad_request("the disclosed quantity is more than the order's"));
+        }
         let market = o.market.trim().to_string();
         if !market.strip_prefix("index:").is_some_and(|m| m.ends_with("_NS") && m.len() > 3) {
             return Err(ApiError::bad_request("market must be an NSE stock (index:SYMBOL_NS)"));
@@ -2296,6 +2329,15 @@ impl Trade {
         if matches!(kind, OrderKind::Sl | OrderKind::SlM) && positive(o.trigger).is_none() {
             return Err(ApiError::bad_request("an SL or SL-M order needs a trigger"));
         }
+        if ioc && matches!(kind, OrderKind::Sl | OrderKind::SlM) {
+            return Err(ApiError::bad_request("IOC is for market and limit orders"));
+        }
+        if o.target.is_some() && (o.side != "buy" || o.stop.is_none() || product == BProduct::Cnc) {
+            return Err(ApiError::bad_request("a target goes with a stop on an intraday or MTF buy (a managed position)"));
+        }
+        if o.target.is_some_and(|t| !(t.is_finite() && t > 0.0)) {
+            return Err(ApiError::bad_request("the target must be a price"));
+        }
         let tick = env.tick(&market);
         let last = env.last(&market);
         let reference = match kind {
@@ -2304,8 +2346,10 @@ impl Trade {
             OrderKind::Market => last,
         }
         .ok_or_else(|| conflict("No live price for this stock yet"))?;
-        let today = env.today();
-        let answer = match o.side.as_str() {
+        if o.target.is_some_and(|t| t <= reference) {
+            return Err(ApiError::bad_request("the target must be above the entry price"));
+        }
+        let mut answer = match o.side.as_str() {
             "buy" => {
                 if inner.st.mode_off == Some(today) {
                     return Err(conflict("The kill switch is on: no new buys today (exits and stop raises still work)"));
@@ -2391,6 +2435,14 @@ impl Trade {
                             for out in outs {
                                 inner.apply(&env, out);
                             }
+                            if let Some(t) = o.target {
+                                if let Some(e) = inner.st.pending.iter_mut().find(|e| e.pos_id == pos_id) {
+                                    e.target = Some(t);
+                                } else if let Some(i) = inner.pos_index(&pos_id) {
+                                    let _ = inner.st.positions[i].p.set_target(Some(t));
+                                }
+                                inner.mark();
+                            }
                             json!({ "ok": true, "orderId": st.id.0, "status": st.status, "positionId": pos_id, "message": st.message })
                         }
                         Err(why) => return Err(conflict(why)),
@@ -2412,8 +2464,165 @@ impl Trade {
             }
             _ => return Err(ApiError::bad_request("side must be buy or sell")),
         };
+        // IOC: what did not fill at once is cancelled (an entry's position with it).
+        if ioc && let Some(id) = answer["orderId"].as_str().map(str::to_string) {
+            let oid = OrderId(id.clone());
+            if inner.broker.order(&oid).is_ok_and(|st| is_open(st.status)) && inner.broker.cancel_order(&oid).is_ok() {
+                inner.journal_value(&env, json!({ "type": "paperCancel", "ts": env.now, "market": market, "orderId": id, "ioc": true }));
+                inner.expire(&env);
+                answer["status"] = json!("cancelled");
+                answer["message"] = json!("IOC: not filled at once, so cancelled");
+            }
+        }
+        if let Some(t) = tag {
+            inner.st.client_tags.retain(|_, (d, _)| *d == today);
+            inner.st.client_tags.insert(t, (today, answer.clone()));
+            inner.mark();
+        }
         self.after(&mut inner);
         Ok(answer)
+    }
+
+    /// The paper orders working now (`GET /api/trade/orders`), for the chart's
+    /// order lines: each with its position and role where it is a managed one's.
+    pub fn orders_view(&self) -> Value {
+        let inner = self.lock();
+        let mut list: Vec<Value> = inner
+            .broker
+            .open_orders()
+            .into_iter()
+            .filter_map(|st| {
+                let r = inner.st.orders.get(&st.id.0)?;
+                let target = r.pos_id.as_ref().and_then(|id| inner.st.pending.iter().find(|e| &e.pos_id == id)).and_then(|e| e.target);
+                let stop = r.pos_id.as_ref().and_then(|id| inner.st.pending.iter().find(|e| &e.pos_id == id)).map(|e| e.plan.stop);
+                Some(json!({
+                    "id": st.id.0,
+                    "market": st.request.market,
+                    "symbol": symbol(&st.request.market),
+                    "side": st.request.side,
+                    "qty": st.request.qty,
+                    "filledQty": st.filled_qty,
+                    "kind": match st.request.kind { OrderKind::Limit => "limit", OrderKind::Market => "market", OrderKind::Sl => "sl", OrderKind::SlM => "slm" },
+                    "price": st.request.price,
+                    "trigger": st.request.trigger,
+                    "product": st.request.product,
+                    "status": st.status,
+                    "positionId": r.pos_id,
+                    "role": r.role.map(role_name),
+                    "stop": stop,
+                    "target": target,
+                    "updated": st.updated_ms,
+                }))
+            })
+            .collect();
+        list.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        Value::Array(list)
+    }
+
+    /// `POST /api/trade/orders/{id}/cancel`: a manual order, or a managed
+    /// position's entry still working (the position never opens). A managed
+    /// position's stop or exits are not cancelled here: move the stop or exit.
+    pub fn cancel_order(&self, id: &str) -> Result<Value, ApiError> {
+        let env = self.env();
+        let mut inner = self.lock();
+        let r = inner.st.orders.get(id).cloned().ok_or_else(|| ApiError::not_found("no such paper order"))?;
+        let oid = OrderId(id.to_string());
+        if !inner.broker.order(&oid).is_ok_and(|st| is_open(st.status)) {
+            return Err(ApiError::not_found("That order is no longer working"));
+        }
+        if r.role.is_some_and(|role| role != OrderRole::Entry) {
+            return Err(conflict("This order belongs to a managed position: move its stop or exit it from Positions"));
+        }
+        inner.broker.cancel_order(&oid).map_err(|e| conflict(e.to_string()))?;
+        inner.journal_value(&env, json!({ "type": "paperCancel", "ts": env.now, "market": r.market, "orderId": id, "owner": true }));
+        inner.expire(&env);
+        inner.mark();
+        self.after(&mut inner);
+        Ok(json!({ "ok": true }))
+    }
+
+    /// `POST /api/trade/orders/{id}/modify` `{price?, trigger?}`: a working
+    /// manual order, or a managed entry (its risk to the stop checked again,
+    /// as at its placing). Dragging an order line on the chart lands here.
+    pub fn modify_order(&self, id: &str, price: Option<f64>, trigger: Option<f64>) -> Result<Value, ApiError> {
+        let env = self.env();
+        let mut inner = self.lock();
+        let s = inner.settings.clone();
+        let r = inner.st.orders.get(id).cloned().ok_or_else(|| ApiError::not_found("no such paper order"))?;
+        let oid = OrderId(id.to_string());
+        let st = inner.broker.order(&oid).ok().filter(|st| is_open(st.status)).ok_or_else(|| ApiError::not_found("That order is no longer working"))?;
+        if r.role.is_some_and(|role| role != OrderRole::Entry) {
+            return Err(conflict("This order belongs to a managed position: move its stop from Positions or the chart's stop line"));
+        }
+        let positive = |v: Option<f64>| v.filter(|p| p.is_finite() && *p > 0.0);
+        let tick = env.tick(&st.request.market);
+        let on_tick = |v: f64| (v / tick).round() * tick;
+        let price = positive(price).map(on_tick).map(money);
+        let trigger = positive(trigger).map(on_tick).map(money);
+        let kind = st.request.kind;
+        let price = price.filter(|_| matches!(kind, OrderKind::Limit | OrderKind::Sl));
+        let trigger = trigger.filter(|_| matches!(kind, OrderKind::Sl | OrderKind::SlM));
+        if price.is_none() && trigger.is_none() {
+            return Err(ApiError::bad_request("nothing to change: a limit order takes a price, a stop order a trigger"));
+        }
+        if let Some(at) = r.pos_id.as_ref().and_then(|pid| inner.st.pending.iter().position(|e| &e.pos_id == pid)) {
+            // An entry: the new price against its stop and target, and the risk cap.
+            let e = inner.st.pending[at].clone();
+            let reference = match kind {
+                OrderKind::SlM => trigger.or(st.request.trigger),
+                _ => price.or(st.request.price),
+            }
+            .unwrap_or(e.plan.entry_limit);
+            if reference <= e.plan.stop {
+                return Err(conflict("The entry must stay above its stop"));
+            }
+            if e.target.is_some_and(|t| reference >= t) {
+                return Err(conflict("The entry must stay below its target"));
+            }
+            let risk_rs = (reference - e.plan.stop) * e.plan.qty as f64;
+            let cap = s.capital * s.risk_pct / 100.0;
+            if risk_rs > cap + 1e-6 {
+                return Err(conflict(format!("Risk {risk_rs:.2} would be over {}% of capital ({cap:.2})", s.risk_pct)));
+            }
+            let p = &mut inner.st.pending[at].plan;
+            p.entry_limit = reference;
+            p.risk_per_share = reference - p.stop;
+            p.risk_rs = risk_rs;
+            p.risk_pct = risk_rs / s.capital * 100.0;
+            p.notional = reference * p.qty as f64;
+        }
+        let out = inner.broker.modify_order(&oid, OrderModify { price, trigger, ..OrderModify::default() }).map_err(|e| conflict(e.to_string()))?;
+        inner.mark();
+        if out.status == OrderStatus::Filled {
+            for o in inner.fill_of_state(&env, &out) {
+                inner.apply(&env, o);
+            }
+        }
+        self.after(&mut inner);
+        Ok(json!({ "ok": true, "status": out.status }))
+    }
+
+    /// `POST /api/trade/positions/{id}/target` `{target}` (null clears): the
+    /// owner's take-profit on a managed position, or on its entry still working.
+    pub fn set_target(&self, id: &str, target: Option<f64>) -> Result<Value, ApiError> {
+        let mut inner = self.lock();
+        if let Some(e) = inner.st.pending.iter_mut().find(|e| e.pos_id == id) {
+            if let Some(t) = target
+                && !(t.is_finite() && t > e.plan.entry_limit)
+            {
+                return Err(conflict("The target must be above the entry price"));
+            }
+            e.target = target;
+        } else {
+            let idx = inner.pos_index(id).filter(|&i| inner.st.positions[i].p.is_open()).ok_or_else(|| ApiError::not_found("no such open position"))?;
+            if inner.st.positions[idx].p.exit.is_some() {
+                return Err(conflict("An exit is already working"));
+            }
+            inner.st.positions[idx].p.set_target(target).map_err(conflict)?;
+        }
+        inner.mark();
+        self.after(&mut inner);
+        Ok(json!({ "ok": true }))
     }
 
     /// A paper order with no managed position.
@@ -2670,8 +2879,10 @@ fn archive_stamp(now: i64) -> String {
     format!("{}-{h:02}{m:02}{s:02}-{ms:03}", super::store::ymd(IstDate::of_ms(now)))
 }
 
-/// `POST /api/trade/orders`'s body.
-#[derive(Clone, Debug, Deserialize)]
+/// `POST /api/trade/orders`'s body: the paper broker's mapping of the chart
+/// ticket's broker-agnostic order (`tradoor_brokers::order_model`,
+/// docs/brokers/order-fields.md).
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManualOrder {
     pub market: String,
@@ -2685,6 +2896,21 @@ pub struct ManualOrder {
     pub product: String,
     #[serde(default)]
     pub stop: Option<f64>,
+    /// The owner's take-profit for the managed position (with `stop`).
+    #[serde(default)]
+    pub target: Option<f64>,
+    /// `day` (default) or `ioc`.
+    #[serde(default)]
+    pub validity: Option<String>,
+    /// Checked (at most the qty), not used: the paper broker shows no book.
+    #[serde(default)]
+    pub disclosed_qty: Option<u32>,
+    /// After-market: refused on paper (live brokers, Phase E).
+    #[serde(default)]
+    pub amo: bool,
+    /// The caller's idempotency key.
+    #[serde(default)]
+    pub tag: Option<String>,
 }
 
 fn position_json(p: &Pos) -> Value {
@@ -2712,5 +2938,6 @@ fn position_json(p: &Pos) -> Value {
         "opened": q.opened,
         "status": q.status,
         "exitReason": q.exit_reason,
+        "target": q.target,
     })
 }
