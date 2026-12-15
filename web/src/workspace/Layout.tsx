@@ -374,7 +374,17 @@ function LinkButton(props: { panel: Panel }) {
         setPanelLink(props.panel.id, next());
       }}
     >
-      <Icon name="link" size={11} stroke={2.2} />
+      {/* Stonky's group mark: a filled tile in the group's colour; a dashed outline when unlinked. */}
+      <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true">
+        {props.panel.link ? (
+          <>
+            <rect x="1" y="1" width="10" height="10" rx="2.5" fill="currentColor" />
+            <rect x="4" y="4" width="4" height="4" rx="1" fill="var(--bg)" />
+          </>
+        ) : (
+          <rect x="1.5" y="1.5" width="9" height="9" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.2 1.6" />
+        )}
+      </svg>
     </button>
   );
 }
