@@ -1736,6 +1736,20 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** The panes besides the price pane, each with its own legend and buttons. */
   const paneGroups = createMemo(() => paneStack().filter((g) => g !== 'price'), [], { equals: (a, b) => a.join() === b.join() });
   const priceTop = () => paneTops().get('price') ?? 0;
+  /**
+   * Where the info box sits: right of the plot, under the price legend when the
+   * plot is too narrow for both side by side, and never past the price pane's
+   * foot (it scrolls instead). `--si-right` lets the stylesheet keep its width
+   * inside the plot.
+   */
+  const [legendBox, setLegendBox] = createSignal({ height: 0, rows: 0 });
+  const infoBoxPlace = (right: string): Record<string, string> => {
+    // Side by side while the legend's rows end left of where the box begins.
+    const narrow = axisX() > 0 && legendBox().rows + 8 > axisX() - 8 - Math.min(290, axisX() - 16);
+    const top = narrow ? priceTop() + legendBox().height + 10 : Math.max(34, priceTop() + 34);
+    const room = priceBottom() - top - 6;
+    return { right, '--si-right': right, top: `${top}px`, ...(room > 0 ? { 'max-height': `${Math.max(90, room)}px` } : {}) };
+  };
   /** Where the price pane ends: the next pane's top, or the time axis. */
   const priceBottom = () => Math.min(...[...paneTops().values()].filter((t) => t > priceTop() + 1), (box?.clientHeight ?? 0) - 26);
   /** A pane shown at all: with one maximized, the others have no height, nor legends or buttons. */
@@ -2502,7 +2516,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           {/* An Indian stock's info box, top right of the price pane (lib/stock-info); "Info" in the header shows and hides it. */}
           <Show when={!props.panel.infoShut && stockHealth()}>
             {(h) => (
-              <div class="stock-info" style={props.panel.axisLeft || axisX() <= 0 ? { right: '8px' } : { right: `${(box?.clientWidth ?? 0) - axisX() + 8}px` }} onPointerDown={(e) => e.stopPropagation()}>
+              <div class="stock-info" style={infoBoxPlace(props.panel.axisLeft || axisX() <= 0 ? '8px' : `${(box?.clientWidth ?? 0) - axisX() + 8}px`)} onPointerDown={(e) => e.stopPropagation()}>
                 <div class="si-head">
                   <span class="si-class" data-tip={(h().themes ?? []).length ? `Themes: ${(h().themes ?? []).join(', ')}` : 'Sector · industry'}>{classLine(h()) || '—'}</span>
                   <Show when={mtfState()}>
@@ -2624,7 +2638,15 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           <Show when={doc.theme[WATERMARK.on] === '1' && axisX() > 0 && paneShown('price')}>
             <Watermark market={market()} timeframe={timeframe()} left={plotLeft()} width={axisX()} top={priceTop()} height={priceBottom() - priceTop()} />
           </Show>
-          <div class="legend" style={{ left: plotLeft() ? `${plotLeft() + 6}px` : undefined, top: priceTop() ? `${priceTop() + 4}px` : undefined, display: paneShown('price') ? undefined : 'none' }}>
+          <div
+            class="legend"
+            ref={(el) => {
+              const seen = new ResizeObserver(() => setLegendBox({ height: el.offsetHeight, rows: el.offsetLeft + Math.max(0, ...[...el.querySelectorAll<HTMLElement>(':scope > .layer')].map((r) => r.offsetLeft + r.offsetWidth)) }));
+              seen.observe(el);
+              onCleanup(() => seen.disconnect());
+            }}
+            style={{ left: plotLeft() ? `${plotLeft() + 6}px` : undefined, top: priceTop() ? `${priceTop() + 4}px` : undefined, display: paneShown('price') ? undefined : 'none' }}
+          >
             <div class="line">
               <span class="title" classList={{ inuse: props.paired && !props.barless }}>{symbolOf(market())}</span>
               <span class="dim where">

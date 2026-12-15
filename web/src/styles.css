@@ -783,9 +783,13 @@ input.box:focus { border-color: var(--primary); outline: 0; }
   .legend .line .where, .legend .line .vol { display: none; }
   /* The symbol and the bar's change on one line, the four prices smaller on the next. */
   .legend .line { gap: 0 8px; }
-  .legend .line .ohlc { order: 1; flex-basis: 100%; gap: 6px; font-size: .625rem; }
+  .legend .line .ohlc { order: 1; flex-basis: 100%; flex-wrap: wrap; gap: 0 6px; font-size: .625rem; }
+  .legend .layer { flex-wrap: wrap; max-width: 100%; }
 }
-.rangebar { display: flex; align-items: center; gap: 1px; flex: 0 0 22px; height: 22px; padding: 0 4px; border-top: 1px solid var(--border); background: var(--surface-2); font-size: .6875rem; white-space: nowrap; overflow: hidden; }
+/* Like the toolbar: past its folds it scrolls sideways rather than cutting off the axis buttons. */
+.rangebar { display: flex; align-items: center; gap: 1px; flex: 0 0 22px; height: 22px; padding: 0 4px; border-top: 1px solid var(--border); background: var(--surface-2); font-size: .6875rem; white-space: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.rangebar::-webkit-scrollbar { display: none; }
+.rangebar > * { flex-shrink: 0; }
 .rangebar .tb { padding: 1px 5px; font-size: .625rem; color: var(--dim); }
 /* Picked, on the accent: the page's colour, as everywhere else, not the faint grey of the rest. */
 .rangebar .tb.on { color: var(--bg); }
@@ -2132,10 +2136,14 @@ table.venues tr.off td { color: var(--dim); }
 .fp-split .down { background: var(--bear); }
 
 /* An Indian stock's info box on the chart (ChartPanel, lib/stock-info). */
-.stock-info { position: absolute; top: 34px; z-index: 4; min-width: 200px; max-width: 290px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface) 90%, transparent); font-size: 0.6875rem; line-height: 1.5; backdrop-filter: blur(4px); }
+/* Never wider than the plot left of the price axis (`--si-right`, set beside `right`), nor taller than the chart: it scrolls. */
+.stock-info { position: absolute; top: 34px; z-index: 4; min-width: min(200px, calc(100% - var(--si-right, 8px) - 8px)); max-width: min(290px, calc(100% - var(--si-right, 8px) - 8px)); max-height: calc(100% - 44px); overflow-y: auto; scrollbar-width: thin; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface) 90%, transparent); font-size: 0.6875rem; line-height: 1.5; backdrop-filter: blur(4px); }
 .stock-info .si-head { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; }
 .stock-info .si-class { flex: 1; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stock-info .si-row { display: flex; justify-content: space-between; gap: 10px; }
+.stock-info .si-row span { flex: none; }
+.stock-info .si-row b { min-width: 0; text-align: right; overflow-wrap: anywhere; }
+.stock-info .si-head .iconbtn { flex: none; min-width: 16px; min-height: 16px; justify-content: center; }
 .stock-info .si-row span { color: var(--muted); }
 .stock-info .si-row b { font-weight: 500; font-variant-numeric: tabular-nums; }
 .stock-info .si-row b.up { color: var(--bull); }
