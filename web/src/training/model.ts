@@ -8,7 +8,7 @@
 import type { DrawingPoint } from '../engine/protocol';
 import { json } from '../lib/api';
 import type { Style } from '../lib/drawing-style';
-import type { Trade } from '../journal/model';
+import type { Trade } from '../position/trades';
 
 export const TRAINING_MARKETS = ['binance-perp:BTCUSDT', 'binance-perp:ETHUSDT', 'binance-perp:SOLUSDT'] as const;
 export const symbolOfMarket = (market: string): string => market.split(':')[1] ?? market;

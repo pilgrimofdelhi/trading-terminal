@@ -3,7 +3,6 @@
  * canvases. The page sends input and settings; this sends back only what the
  * page shows in the DOM — legend, cursor, events and status.
  */
-import { deliveryDrawing } from '../lib/stock-info';
 import init, { ChartEngine, LiveFeedEngine, bar_start, decode_partition, fold_candles, indicator_values, profile_spec, study_catalog, timeframe_info } from '../wasm/pkg/tradoor_wasm.js';
 import wasmUrl from '../wasm/pkg/tradoor_wasm_bg.wasm?url';
 import secondsUrl from './seconds.ts?worker&url';
@@ -361,8 +360,6 @@ class Slot {
   private watching = false;
   /** The formula ids its drawing goes under now. */
   private strategyIds: string[] = [];
-  /** The Delivery pane's days (lib/stock-info), empty when none. */
-  private deliveryRows: [number, number][] = [];
   private readonly openInterest = new OpenInterestFeed((steps) => {
     this.engine.set_open_interest(steps.time, steps.open, steps.high, steps.low, steps.close);
     this.metaDirty = true;
@@ -505,7 +502,7 @@ class Slot {
   }
 
   private keepFormulas(): void {
-    this.engine.keep_formulas([...this.formulas.map((f) => f.id), ...this.strategyIds, ...(this.deliveryRows.length ? ['delivery'] : [])].join(','));
+    this.engine.keep_formulas([...this.formulas.map((f) => f.id), ...this.strategyIds].join(','));
   }
 
   /** The chart's closed bars to the page, now and as they change, while its strategy tester runs. */
@@ -526,19 +523,6 @@ class Slot {
     this.strategyIds = [...(own ? ['bt'] : []), ...(trades ? ['bt-trades'] : [])];
     this.keepFormulas();
     this.metaDirty = true;
-  }
-
-  /** The Delivery pane: the stock's days lined up with the bars held, drawn as a formula of its own. */
-  setDelivery(rows: [number, number][]): void {
-    this.deliveryRows = rows;
-    this.runFormulas();
-  }
-
-  private drawDelivery(): void {
-    const k = this.formulaBars;
-    if (!this.deliveryRows.length || !k) return;
-    const d = deliveryDrawing(k.time, this.deliveryRows, info(this.timeframe).barMs);
-    this.engine.set_formula('delivery', 'Delivery %', d.meta, d.values, false);
   }
 
   /** At least `bars` closed bars held, for a backtest over a longer stretch: read behind those held, the view kept. */
@@ -567,7 +551,6 @@ class Slot {
     clearTimeout(this.formulaTimer);
     this.formulaTimer = undefined;
     this.keepFormulas();
-    this.drawDelivery();
     const closed = this.formulaBars;
     const run = this.running();
     if (run.length === 0 || !closed) {
@@ -614,6 +597,7 @@ class Slot {
         hub,
         base: tf.base,
         interval: tf.interval,
+        barMs: tf.barMs,
         live: tf.live,
         group: tf.group,
         fold: (c) => fold_candles(tf.timeframe, c.time, c.open, c.high, c.low, c.close, c.volume, c.buy, Date.now(), anchor) as unknown as Cols,
@@ -1141,7 +1125,7 @@ class Slot {
       this.cleanup.push(hub.subscribe(ref.venue, { kind: 'kline', symbol, interval: streamed, quiet: lacksUtcOf(this.market) }, listener));
       // Binance's kline publishes about once a second; trades fill in between.
       // NSE's markets on the server's live stream: its trades between the twice-a-second klines.
-      if (ref.venue.startsWith('binance') || (ref.venue === 'index' && /_NS$|_NSEI$/.test(symbol))) this.cleanup.push(hub.subscribe(ref.venue, { kind: 'trades', symbol }, listener));
+      if (ref.venue.startsWith('binance') || (ref.venue === 'index' && /_NS$|_NSEI$|_BSEI$|^SENSEX$|^BANKEX$/.test(symbol))) this.cleanup.push(hub.subscribe(ref.venue, { kind: 'trades', symbol }, listener));
     });
   }
 
@@ -1494,7 +1478,8 @@ class Slot {
         post({ t: 'legend', id: this.id, value: legend });
       }
       const e = this.engine;
-      this.heat?.postMessage([e.visible_from(), e.right_room(), e.bar_time_at(0) ?? NaN, e.bar_time_at(1e9) ?? NaN, e.price_at(0), e.price_at(500), e.price_at(1000), legend.axisX, legend.panes[legend.panes.findIndex((p: { group: string }) => p.group === 'price') + 1]?.top]);
+      // Then where the bars in view start a run of time: a stock's nights and weekends lie between its bars, not under them.
+      if (this.heat) this.heat.postMessage([e.visible_from(), e.right_room(), e.bar_time_at(0) ?? NaN, e.bar_time_at(1e9) ?? NaN, e.price_at(0), e.price_at(500), e.price_at(1000), legend.axisX, legend.panes[legend.panes.findIndex((p: { group: string }) => p.group === 'price') + 1]?.top, ...e.time_runs(info(this.timeframe).barMs)]);
       this.askOlderFootprint();
       this.flushEvents();
     }
@@ -1901,9 +1886,6 @@ function handle(msg: ToWorker): void {
       break;
     case 'events':
       slot.engine.set_events(Float64Array.from(msg.marks.flatMap((m) => [m.at, m.kind])));
-      break;
-    case 'delivery':
-      slot.setDelivery(msg.rows);
       break;
     case 'flow':
       slot.engine.set_flow(Float64Array.from(msg.marks.flatMap((m) => [m.at, m.price, m.usd])));

@@ -12,6 +12,8 @@ export interface Holding {
   instrument: string;
   qty: number;
   avg: number;
+  /** The ISIN, where the broker gives one: the surest way to tell two brokers hold the same stock. */
+  isin?: string;
 }
 
 /** A stock's health as the server works it out. */
@@ -87,12 +89,14 @@ export function parseHoldings(text: string): Holding[] {
   const lines = text.split(/\r?\n/).filter((l) => l.trim());
   const head = fields(lines[0] ?? '').map((h) => h.replace(/^﻿/, '').toLowerCase());
   const col = (re: RegExp) => head.findIndex((h) => re.test(h));
-  const [name, qty, avg] = [col(/^(instrument|symbol|tradingsymbol|stock|scrip)/), col(/^(qty|quantity)/), col(/^(avg|average)/)];
+  const [name, qty, avg, isin] = [col(/^(instrument|symbol|tradingsymbol|stock|scrip)/), col(/^(qty|quantity)/), col(/^(avg|average)/), col(/^isin/)];
   if (name < 0 || qty < 0 || avg < 0) throw new Error('no Instrument, Qty. and Avg. cost columns: export Holdings from Zerodha Console as CSV');
   const out: Holding[] = [];
   for (const line of lines.slice(1)) {
     const f = fields(line);
-    const h = { instrument: (f[name] ?? '').toUpperCase(), qty: Number((f[qty] ?? '').replace(/,/g, '')), avg: Number((f[avg] ?? '').replace(/,/g, '')) };
+    const h: Holding = { instrument: (f[name] ?? '').toUpperCase(), qty: Number((f[qty] ?? '').replace(/,/g, '')), avg: Number((f[avg] ?? '').replace(/,/g, '')) };
+    const code = isin < 0 ? '' : (f[isin] ?? '').toUpperCase();
+    if (code) h.isin = code;
     if (h.instrument && Number.isFinite(h.qty) && h.qty > 0 && Number.isFinite(h.avg) && h.avg >= 0) out.push(h);
   }
   return out;
@@ -105,13 +109,55 @@ export function loadHoldings(): Holding[] {
   try {
     const list = JSON.parse(readPref(KEY) ?? '[]') as Holding[];
     // Figures read back as numbers whatever was kept: a holding without them is left out.
-    return Array.isArray(list) ? list.map((h) => ({ instrument: String(h?.instrument ?? ''), qty: Number(h?.qty), avg: Number(h?.avg) })).filter((h) => h.instrument && h.qty > 0 && Number.isFinite(h.avg)) : [];
+    return Array.isArray(list)
+      ? list.map((h): Holding => ({ instrument: String(h?.instrument ?? ''), qty: Number(h?.qty), avg: Number(h?.avg), ...(typeof h?.isin === 'string' && h.isin ? { isin: h.isin } : {}) })).filter((h) => h.instrument && h.qty > 0 && Number.isFinite(h.avg))
+      : [];
   } catch {
     return [];
   }
 }
 
 export const saveHoldings = (list: Holding[]): void => writePref(KEY, JSON.stringify(list));
+
+export type Broker = 'dhan' | 'zerodha';
+
+/** One broker's part of a holding shown combined. */
+export interface Leg {
+  broker: Broker;
+  holding: Holding;
+}
+
+/** A holding of both brokers' put together: the quantities added, the cost averaged by quantity, each broker's part kept. */
+export interface Merged extends Holding {
+  legs: Leg[];
+}
+
+/**
+ * Dhan's holdings and Zerodha's as one list, a stock a row: two holdings are the
+ * same stock when their ISINs match or, where either has none, when they name
+ * the same NSE stock (the series suffix dropped). Two different ISINs are two
+ * stocks whatever their names. Named as Dhan names it where Dhan holds it (the
+ * live account's current name), else as the file does.
+ */
+export function mergeHoldings(dhan: readonly Holding[], zerodha: readonly Holding[]): Merged[] {
+  const out: (Merged & { market: string })[] = [];
+  const legs: Leg[] = [...dhan.map((holding) => ({ broker: 'dhan' as const, holding })), ...zerodha.map((holding) => ({ broker: 'zerodha' as const, holding }))];
+  for (const leg of legs) {
+    const h = leg.holding;
+    const market = marketOfHolding(h.instrument);
+    const same = out.find((m) => (m.isin && h.isin ? m.isin === h.isin : m.market === market));
+    if (!same) {
+      out.push({ instrument: h.instrument, qty: h.qty, avg: h.avg, ...(h.isin ? { isin: h.isin } : {}), legs: [leg], market });
+      continue;
+    }
+    const qty = same.qty + h.qty;
+    same.avg = qty > 0 ? (same.qty * same.avg + h.qty * h.avg) / qty : 0;
+    same.qty = qty;
+    same.isin ??= h.isin;
+    same.legs.push(leg);
+  }
+  return out.map(({ market: _, ...m }) => m);
+}
 
 /** One holding as the panel shows it. */
 export interface Position {

@@ -24,6 +24,9 @@ import { playSound, SOUND_NAMES } from '../lib/sounds';
 import { pointerDrag } from '../lib/drag';
 import { loadMtf, uploadMtf, type MtfUpload } from '../lib/mtf';
 import { BrokerPanel } from './BrokerStatus';
+import { DepthRecordings } from './DepthRecordings';
+import { DEFAULT_SETTINGS, FIELD_GROUPS, FIELDS, type Field, loadSettings, type Mode, paperResetNotice, paperResetOffer, resetSettings, rupees, saveSettings, settings as tradeSettings, settingsProblem, troubleOfLoad, type TradeSettings, valueOf } from '../lib/trade';
+import { PaperResetButton } from './PaperReset';
 
 function Swatch(props: { name: string; label: string; fallback: string }) {
   const value = () => doc.theme[props.name] ?? props.fallback;
@@ -1496,6 +1499,9 @@ function BrokerSection() {
         <BrokerPanel />
       </div>
       <div class="set-card">
+        <DepthRecordings />
+      </div>
+      <div class="set-card">
         <h3>{tl('How to get a new token')}</h3>
         <ol class="bk-steps">
           <li>{tl('Open Dhan on the web (web.dhan.co) and log in.')}</li>
@@ -1508,12 +1514,154 @@ function BrokerSection() {
   );
 }
 
+/** Settings → Trading rules: the paper-trading rules (lib/trade, docs/trading-rulebook.md), each with a line on what it does. */
+function TradingRulesSection() {
+  void loadSettings();
+  const [draft, setDraft] = createSignal<TradeSettings | null>(null);
+  const [state, setState] = createSignal<{ tone: 'dim' | 'warn' | 'bull'; text: string } | null>(null);
+  const [saving, setSaving] = createSignal(false);
+  // A saved capital the paper account does not have yet: the reset to offer.
+  const [offer, setOffer] = createSignal<{ from: number; to: number; flat: boolean } | null>(null);
+  // The form starts from what the server holds, once it has answered.
+  const form = () => draft() ?? valueOf(tradeSettings());
+  const trouble = () => (valueOf(tradeSettings()) ? null : troubleOfLoad(tradeSettings()));
+  const set = (key: keyof TradeSettings, value: unknown) => {
+    const cur = form();
+    if (!cur) return;
+    setDraft({ ...cur, [key]: value });
+    setState(null);
+  };
+  const save = async () => {
+    const f = form();
+    if (!f) return;
+    const problem = settingsProblem(f);
+    if (problem) return setState({ tone: 'warn', text: problem });
+    setSaving(true);
+    const got = await saveSettings(f);
+    setSaving(false);
+    if (got.ok) {
+      setDraft(null);
+      setState({ tone: 'bull', text: 'Saved. The rules use these figures from now on.' });
+      const o = paperResetOffer(got.value);
+      setOffer(o && { ...o, flat: got.value.paperFlat });
+    } else setState({ tone: 'warn', text: got.trouble.text });
+  };
+  const reset = () => {
+    const f = form();
+    if (f && confirm('Put every rule back to the rulebook’s figures? Your capital and today’s mode stay. Nothing is saved until you press Save.')) {
+      setDraft(resetSettings(f));
+      setState({ tone: 'dim', text: 'Defaults filled in. Press Save to keep them.' });
+    }
+  };
+  const fieldRow = (f: Field) => (
+    <div class="tr-row">
+      <label class="tr-label" for={`tr-${f.key}`}>
+        {f.label}
+      </label>
+      <div class="tr-input">
+        <input
+          id={`tr-${f.key}`}
+          class="box"
+          type={f.kind === 'time' ? 'time' : 'number'}
+          min={f.min}
+          max={f.max}
+          step={f.step}
+          value={String(form()![f.key])}
+          onInput={(e) => set(f.key, f.kind === 'time' ? e.currentTarget.value : e.currentTarget.value === '' ? Number.NaN : Number(e.currentTarget.value))}
+        />
+        <span class="tr-unit">{f.unit}</span>
+      </div>
+      <p class="tr-help">
+        {f.help} <span class="dim">Rulebook: {String(DEFAULT_SETTINGS[f.key])}</span>
+      </p>
+    </div>
+  );
+  return (
+    <>
+      <h3 class="set-sub">{tl('Trading rules')}</h3>
+      <p class="lead">
+        <span class="tp-paper">PAPER · no real orders</span> {tl('The rules the Trade Plan follows (docs/trading-rulebook.md). Every order goes to Stonky’s paper broker, never to Dhan.')}
+      </p>
+      <Show when={form()} fallback={<p class="dim">{trouble()?.text ?? tl('Loading the trading rules…')}</p>}>
+        {(f) => (
+          <div class="tr">
+            <div class="set-card tr-capital">
+              <label class="tr-label" for="tr-capital">
+                {tl('Capital')}
+              </label>
+              <div class="tr-input">
+                <span class="tr-unit">₹</span>
+                <input id="tr-capital" class="box tr-big" type="number" min={1000} step={1000} value={f().capital} onInput={(e) => set('capital', e.currentTarget.value === '' ? Number.NaN : Number(e.currentTarget.value))} />
+                <b class="tr-words">{rupees(f().capital)}</b>
+              </div>
+              <p class="tr-help">{tl('Every trade is sized from this: risk per trade, the open-risk and daily-loss limits are all a share of it. Change it any day.')}</p>
+            </div>
+            <For each={FIELD_GROUPS}>
+              {(g) => (
+                <div class="set-card">
+                  <h3>{tl(g)}</h3>
+                  <For each={FIELDS.filter((x) => x.group === g && x.key !== 'capital')}>{fieldRow}</For>
+                  <Show when={g === 'Tickets'}>
+                    <div class="tr-row">
+                      <label class="tr-label" for="tr-mode">
+                        {tl('Today’s mode')}
+                      </label>
+                      <div class="tr-input">
+                        <select id="tr-mode" class="box" value={f().mode} onChange={(e) => set('mode', e.currentTarget.value as Mode)}>
+                          <option value="off">{tl('Off')}</option>
+                          <option value="confirm">{tl('One-tap confirm')}</option>
+                          <option value="auto">{tl('Auto')}</option>
+                        </select>
+                      </div>
+                      <p class="tr-help">{tl('Off: watch only. One-tap confirm: each trade waits for your OK on a ticket. Auto: paper orders go in by themselves. Also on the Trade Plan panel.')}</p>
+                    </div>
+                  </Show>
+                </div>
+              )}
+            </For>
+            <div class="set-actions tr-actions">
+              <button class="btn primary" disabled={saving()} onClick={() => void save()}>
+                {saving() ? tl('Saving…') : tl('Save')}
+              </button>
+              <button class="btn" disabled={!draft()} onClick={() => (setDraft(null), setState(null))}>
+                {tl('Undo changes')}
+              </button>
+              <span class="spacer" />
+              <button class="btn danger" onClick={reset}>
+                {tl('Reset to defaults')}
+              </button>
+            </div>
+            <Show when={state()}>{(st) => <p class={`tr-state ${st().tone}`}>{st().text}</p>}</Show>
+            <Show when={offer()}>
+              {(o) => (
+                <div class="tr-state warn tr-paper-reset">
+                  <span>{paperResetNotice(o())}</span>{' '}
+                  <PaperResetButton
+                    class="btn"
+                    capital={o().to}
+                    flat={o().flat}
+                    onDone={(c) => {
+                      setOffer(null);
+                      setState({ tone: 'bull', text: `The paper account starts again with ${rupees(c)}.` });
+                    }}
+                  />
+                </div>
+              )}
+            </Show>
+          </div>
+        )}
+      </Show>
+    </>
+  );
+}
+
 const SECTIONS: { id: string; label: string; icon: IconName; short?: string }[] = [
   { id: 'account', label: 'Account', icon: 'user' },
   { id: 'telegram', label: 'Notifications', icon: 'alarm', short: 'Notify' },
   // Signed in with Telegram only: an account to keep the trading accounts with.
   { id: 'trading', label: 'Trading accounts', icon: 'layers', short: 'Trading' },
   { id: 'broker', label: 'Broker (Dhan)', icon: 'link', short: 'Broker' },
+  { id: 'rules', label: 'Trading rules', icon: 'candles', short: 'Rules' },
   { id: 'general', label: 'General', icon: 'settings' },
   { id: 'themes', label: 'Themes', icon: 'droplet' },
   { id: 'layouts', label: 'Layouts', icon: 'layout' },
@@ -1601,6 +1749,9 @@ export function Settings(props: { onClose(): void }) {
             </Show>
             <Show when={section() === 'broker'}>
               <BrokerSection />
+            </Show>
+            <Show when={section() === 'rules'}>
+              <TradingRulesSection />
             </Show>
             <Show when={section() === 'general'}>
               <GeneralSection />

@@ -1,6 +1,7 @@
 //! FakeBroker (feature `fake`): scripted instruments and history, and a channel
 //! to push feed events through, for tests of this crate and of the server. It
-//! reads no network. `Account` and `Orders` keep their `Unsupported` defaults.
+//! reads no network. `Account` answers what is scripted with `with_account`
+//! (`Unsupported` until then); `Orders` keeps its `Unsupported` defaults.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -12,7 +13,7 @@ use crate::caps::{Capabilities, HistorySpec};
 use crate::config::token_info;
 use crate::error::{BrokerError, Result};
 use crate::traits::{Account, BoxFuture, Broker, MarketData, Orders};
-use crate::types::{FeedEvent, Instrument, InstrumentId, Secret, TokenInfo};
+use crate::types::{BookOrder, FeedEvent, Funds, Holding, Instrument, InstrumentId, Position, Secret, TokenInfo, Trade};
 
 /// How many events wait in the feed's channel before `push` waits.
 pub const CHANNEL: usize = 4096;
@@ -30,6 +31,20 @@ pub struct FakeBroker {
     /// What `renew_token` answers, in order; the last repeats. Empty: `Unsupported`.
     renewals: Mutex<Vec<Result<TokenInfo>>>,
     renew_calls: Mutex<usize>,
+    account: Mutex<Option<FakeAccount>>,
+    /// Each account read, by name (`"funds"`, `"positions"`, …), in order.
+    account_calls: Mutex<Vec<&'static str>>,
+}
+
+/// What the fake's `Account` answers. With `error` set, every read fails with it.
+#[derive(Clone, Debug, Default)]
+pub struct FakeAccount {
+    pub funds: Funds,
+    pub holdings: Vec<Holding>,
+    pub positions: Vec<Position>,
+    pub orders: Vec<BookOrder>,
+    pub trades: Vec<Trade>,
+    pub error: Option<BrokerError>,
 }
 
 impl Default for FakeBroker {
@@ -60,6 +75,34 @@ impl FakeBroker {
             calls: Mutex::new(Vec::new()),
             renewals: Mutex::new(Vec::new()),
             renew_calls: Mutex::new(0),
+            account: Mutex::new(None),
+            account_calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The account its `Account` reads answer.
+    pub fn with_account(self, account: FakeAccount) -> Self {
+        self.set_account(account);
+        self
+    }
+
+    /// Changes what the account reads answer from now on.
+    pub fn set_account(&self, account: FakeAccount) {
+        *self.account.lock().unwrap() = Some(account);
+    }
+
+    /// The account reads made so far, by name, in order.
+    pub fn account_calls(&self) -> Vec<&'static str> {
+        self.account_calls.lock().unwrap().clone()
+    }
+
+    fn read<T>(&self, what: &'static str, f: impl FnOnce(&FakeAccount) -> T) -> Result<T> {
+        self.account_calls.lock().unwrap().push(what);
+        let account = self.account.lock().unwrap();
+        let a = account.as_ref().ok_or(BrokerError::Unsupported(what))?;
+        match &a.error {
+            Some(e) => Err(e.clone()),
+            None => Ok(f(a)),
         }
     }
 
@@ -189,7 +232,23 @@ impl MarketData for FakeBroker {
     }
 }
 
-impl Account for FakeBroker {}
+impl Account for FakeBroker {
+    fn funds(&self) -> BoxFuture<'_, Result<Funds>> {
+        Box::pin(async move { self.read("funds", |a| a.funds) })
+    }
+    fn holdings(&self) -> BoxFuture<'_, Result<Vec<Holding>>> {
+        Box::pin(async move { self.read("holdings", |a| a.holdings.clone()) })
+    }
+    fn positions(&self) -> BoxFuture<'_, Result<Vec<Position>>> {
+        Box::pin(async move { self.read("positions", |a| a.positions.clone()) })
+    }
+    fn orders_today(&self) -> BoxFuture<'_, Result<Vec<BookOrder>>> {
+        Box::pin(async move { self.read("orders", |a| a.orders.clone()) })
+    }
+    fn trades_today(&self) -> BoxFuture<'_, Result<Vec<Trade>>> {
+        Box::pin(async move { self.read("trades", |a| a.trades.clone()) })
+    }
+}
 impl Orders for FakeBroker {}
 
 #[cfg(test)]
@@ -209,6 +268,7 @@ mod tests {
             isin: Some("INE002A01018".into()),
             tick: 0.1,
             lot: 1,
+            limits: None,
         }
     }
 
@@ -250,10 +310,21 @@ mod tests {
         assert_eq!(fake.wanted().len(), 2);
 
         fake.push(FeedEvent::Status(FeedStatus::Live { subscribed: 2 })).await;
-        let tick = Tick { market: "index:RELIANCE_NS".into(), ltp: 1400.5, ltq: 10, ltt_ms: 1, cum_volume: 10, day_ohl: None, prev_close: None, atp: None, seq: 1 };
+        let tick = Tick { market: "index:RELIANCE_NS".into(), ltp: 1400.5, ltq: 10, ltt_ms: 1, cum_volume: 10, day_ohl: None, prev_close: None, atp: None, seq: 1, book_qty: None };
         fake.sender().send(FeedEvent::Tick(tick.clone())).await.unwrap();
         assert_eq!(rx.recv().await, Some(FeedEvent::Status(FeedStatus::Live { subscribed: 2 })));
         assert_eq!(rx.recv().await, Some(FeedEvent::Tick(tick)));
+    }
+
+    #[tokio::test]
+    async fn the_account_answers_what_is_scripted() {
+        let fake = Arc::new(FakeBroker::new().with_account(FakeAccount { funds: Funds { available: 5.0, ..Funds::default() }, ..FakeAccount::default() }));
+        let account: Arc<dyn Account> = fake.clone();
+        assert_eq!(account.funds().await.unwrap().available, 5.0);
+        assert!(account.positions().await.unwrap().is_empty());
+        fake.set_account(FakeAccount { error: Some(BrokerError::Auth { expired: true }), ..FakeAccount::default() });
+        assert_eq!(account.trades_today().await, Err(BrokerError::Auth { expired: true }));
+        assert_eq!(fake.account_calls(), vec!["funds", "positions", "trades"]);
     }
 
     #[tokio::test]

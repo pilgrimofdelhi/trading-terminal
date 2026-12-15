@@ -9,13 +9,13 @@
 import { DEFAULT_MARKET, isChartMarket, isMarket, VENUES, type Venue } from '../lib/markets';
 import { readStyles, type StudyStyles } from '../lib/study-style';
 import { parseView } from '../lib/chart-view';
-import { FLAGS, isSection, SECTION_NAME_MAX, sectionName } from '../lib/watchlist';
+import { DEFAULT_ROWS, FLAGS, isSection, readHidden, readRows, SECTION_NAME_MAX, sectionName } from '../lib/watchlist';
 
 const isSectionItem = (v: unknown): v is string => typeof v === 'string' && isSection(v) && v.length > 1 && v.length <= SECTION_NAME_MAX + 1;
 import { allTimeframes, FAVORITE_TIMEFRAMES, isTimeframe, TIMEFRAMES, tfLonger, tfMs } from '../lib/timeframes';
 
 /** What a new panel can be. `tpo` is a preset: a chart drawn as TPO profiles. */
-export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings' | 'sectors' | 'financials' | 'pulse' | 'stock360';
+export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings' | 'sectors' | 'financials' | 'pulse' | 'stock360' | 'account' | 'tradeplan' | 'journal';
 
 /** How a footprint level reads, named as every footprint chart names them. */
 export const FOOTPRINT_MODES: readonly { value: string; label: string }[] = [
@@ -65,8 +65,8 @@ export function tpoFits(period: string, timeframe: string): boolean {
 export type LinkColor = 'green' | 'blue' | 'red' | 'yellow';
 
 export const LINK_COLORS: readonly LinkColor[] = ['green', 'blue', 'red', 'yellow'];
-export const PANEL_TYPES: readonly PanelType[] = ['chart', 'pulse', 'stock360', 'watchlist', 'screener', 'breadth', 'sectors', 'holdings', 'filings', 'financials', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
-export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements', sectors: 'Sectors', financials: 'Financials', pulse: 'Market Pulse', stock360: 'Stock 360' };
+export const PANEL_TYPES: readonly PanelType[] = ['chart', 'pulse', 'stock360', 'watchlist', 'screener', 'breadth', 'sectors', 'holdings', 'account', 'tradeplan', 'journal', 'filings', 'financials', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
+export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements', sectors: 'Sectors', financials: 'Financials', pulse: 'Market Pulse', stock360: 'Stock 360', account: 'Account (Dhan)', tradeplan: 'Trade Plan', journal: 'Trade Journal' };
 
 interface PanelBase {
   id: string;
@@ -130,8 +130,6 @@ export interface ChartPanelState extends PanelBase {
   paneMax?: string;
   /** An Indian stock's info box (circuit, RS, RVol…) folded away. */
   infoShut?: boolean;
-  /** An NSE stock's Delivery % pane shown under the chart (off unless asked for: the info box has the figure). */
-  deliveryPane?: boolean;
   /** A line through the closes in place of the candles. */
   line?: boolean;
   /** The order book heatmap under the candles, and its settings, `key=value;…` (lib/heatmap). */
@@ -152,6 +150,10 @@ export interface WatchlistPanelState extends PanelBase {
   flags: Record<string, string>;
   /** False: the price's glow goes off at once rather than fading out. */
   fade?: boolean;
+  /** Columns and symbol marks switched off (lib/watchlist WATCH_PARTS); none by default. */
+  hide?: string[];
+  /** Rows a section shows before it scrolls on its own; 0 is all. 10 when unset. */
+  rows?: number;
 }
 
 export interface ValuesPanelState extends PanelBase {
@@ -281,6 +283,24 @@ export interface HoldingsPanelState extends PanelBase {
   stop: 'cost8' | 'cost6' | 'ltp6' | 'sma20' | 'sma50' | 'atr2';
   /** The holdings, the gains realised from the tradebook, or the two compared. */
   view: 'holdings' | 'gains' | 'reconcile';
+  /** Where the holdings come from: the owner's Dhan account, the CSV kept in this browser, or both in one table. Unset: Dhan where the account answers, else the CSV. */
+  source?: 'dhan' | 'csv' | 'both';
+}
+
+/** The owner's broker account, read-only; see panels/AccountPanel. */
+export interface AccountPanelState extends PanelBase {
+  type: 'account';
+  tab: 'positions' | 'holdings' | 'orders' | 'trades' | 'funds';
+}
+
+/** The day's paper-trading plan, positions, risk and review; see panels/TradePlanPanel. */
+export interface TradePlanPanelState extends PanelBase {
+  type: 'tradeplan';
+}
+
+/** Every paper and Dhan trade, journalled by the server with no input; see panels/TradeJournalPanel. */
+export interface TradeJournalPanelState extends PanelBase {
+  type: 'journal';
 }
 
 /** Company announcements filed with NSE; see panels/FilingsPanel. */
@@ -319,7 +339,7 @@ export interface SectorsPanelState extends PanelBase {
   rotation?: boolean;
 }
 
-export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState | PulsePanelState | Stock360PanelState;
+export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState | PulsePanelState | Stock360PanelState | AccountPanelState | TradePlanPanelState | TradeJournalPanelState;
 
 export interface SplitNode {
   kind: 'split';
@@ -383,6 +403,8 @@ export interface WorkspaceDoc {
   desktops: Desktop[];
   /** When the list itself (which desktops, their order and names) last changed. */
   desktopsAt: number;
+  /** The once-only changes made to it (`INDIA_INDICES_MIGRATION`), so none is made again once undone. */
+  migrations?: string[];
 }
 
 /** A desktop: a whole layout behind a number, only the one on screen running. */
@@ -431,11 +453,19 @@ export const INDIA_MARKET = 'index:RELIANCE_NS';
 /** NSE's indices as the server names them (bhavcopy.rs, `ind_close_all`): `Nifty IT` is NIFTY_IT_NSEI. */
 const NSE_INDICES = ['NIFTY 50', 'NIFTY BANK', 'NIFTY MIDCAP 100', 'NIFTY SMALLCAP 100', 'NIFTY IT', 'NIFTY AUTO', 'NIFTY PHARMA', 'NIFTY FMCG', 'NIFTY METAL', 'NIFTY REALTY', 'NIFTY ENERGY', 'NIFTY PSU BANK', 'NIFTY FINANCIAL SERVICES', 'INDIA VIX'];
 
+/**
+ * The broker's index markets for the indices list: NIFTY's and BANK NIFTY's
+ * front-month futures, SENSEX, BANKEX and their futures (bins/server
+ * index_futures.rs). Added to a saved layout's indices list once (`addIndiaIndices`).
+ */
+export const INDIA_INDEX_ADDITIONS = ['index:NIFTY_FUT_NSEI', 'index:BANKNIFTY_FUT_NSEI', 'index:SENSEX', 'index:BANKEX', 'index:SENSEX_FUT_BSEI', 'index:BANKEX_FUT_BSEI'];
+
 /** India's indices and sectors, large NSE stocks, then a few coins: what the India layout's watchlist starts with. */
 export const INDIA_WATCHLIST = [
   '#Indices',
   'index:SENSEX',
   ...NSE_INDICES.map((n) => `index:${n.replace(/ /g, '_')}_NSEI`),
+  ...INDIA_INDEX_ADDITIONS.filter((m) => m !== 'index:SENSEX'),
   '#India large caps',
   ...['RELIANCE', 'HDFCBANK', 'ICICIBANK', 'INFY', 'TCS', 'BHARTIARTL', 'ITC', 'LT', 'SBIN', 'KOTAKBANK', 'AXISBANK', 'HINDUNILVR', 'BAJFINANCE', 'M_M', 'MARUTI', 'SUNPHARMA', 'TITAN', 'ULTRACEMCO', 'NTPC', 'POWERGRID', 'TATASTEEL', 'ASIANPAINT', 'HCLTECH', 'WIPRO', 'ONGC', 'COALINDIA', 'JSWSTEEL', 'NESTLEIND', 'BAJAJ_AUTO', 'ADANIENT'].map((t) => `index:${t}_NS`),
   '#Crypto',
@@ -493,6 +523,12 @@ export function newPanel(type: PanelType, from?: Partial<Pick<PanelBase, 'link' 
     case 'pulse':
       return { ...base, type };
     case 'stock360':
+      return { ...base, type };
+    case 'account':
+      return { ...base, type, tab: 'positions' };
+    case 'tradeplan':
+      return { ...base, type };
+    case 'journal':
       return { ...base, type };
   }
 }
@@ -601,6 +637,15 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 const str = (v: unknown, fallback: string): string => (typeof v === 'string' ? v : fallback);
 const isLink = (v: unknown): v is LinkColor => LINK_COLORS.includes(v as LinkColor);
 
+/** The Delivery % indicator (lib/formula-sources `tradoor.delivery`): where the info box's Delivery pane was. */
+export const DELIVERY_STUDY = 'fx-tradoor.delivery';
+
+/** `studies` with the Delivery % indicator added, unless it is there already. */
+export function withDelivery(studies: string): string {
+  const ids = studies.split(',').filter(Boolean);
+  return ids.some((s) => s.split(':')[0] === DELIVERY_STUDY) ? studies : [...ids, DELIVERY_STUDY].join(',');
+}
+
 function readPanel(id: string, raw: unknown): Panel | null {
   if (!isObj(raw) || !PANEL_TYPES.includes(raw.type as PanelType)) return null;
   const p = newPanel(raw.type as PanelType, {
@@ -613,6 +658,8 @@ function readPanel(id: string, raw: unknown): Panel | null {
   if (p.type === 'screener' || p.type === 'breadth') p.exchange = raw.exchange === 'bse' ? 'bse' : 'nse';
   if (p.type === 'holdings' && ['cost6', 'ltp6', 'sma20', 'sma50', 'atr2'].includes(raw.stop as string)) p.stop = raw.stop as typeof p.stop;
   if (p.type === 'holdings' && (raw.view === 'gains' || raw.view === 'reconcile')) p.view = raw.view;
+  if (p.type === 'holdings' && ['dhan', 'csv', 'both'].includes(raw.source as string)) p.source = raw.source as typeof p.source;
+  if (p.type === 'account' && ['holdings', 'orders', 'trades', 'funds'].includes(raw.tab as string)) p.tab = raw.tab as typeof p.tab;
   if (p.type === 'sectors') {
     if (raw.view === 'industry' || raw.view === 'theme') p.view = raw.view;
     if (raw.metric === 'ret1m' || raw.metric === 'vs_nifty3m' || raw.metric === 'above50') p.metric = raw.metric;
@@ -638,7 +685,8 @@ function readPanel(id: string, raw: unknown): Panel | null {
     p.paneShut = typeof raw.paneShut === 'string' && raw.paneShut.length < 200 ? raw.paneShut : undefined;
     p.paneMax = typeof raw.paneMax === 'string' && raw.paneMax.length < 40 ? raw.paneMax : undefined;
     p.infoShut = raw.infoShut === true || undefined;
-    p.deliveryPane = raw.deliveryPane === true || undefined;
+    // The info box's Delivery pane, ticked: the Delivery % indicator in its place, once.
+    if (raw.deliveryPane === true) p.studies = withDelivery(p.studies);
     p.line = raw.line === true;
     p.heat = raw.heat === true;
     // Every setting and every exchange of Aggregate: some 300 characters, with room.
@@ -679,6 +727,10 @@ function readPanel(id: string, raw: unknown): Panel | null {
     if (isObj(raw.flags)) {
       for (const [m, c] of Object.entries(raw.flags)) if (p.markets.includes(m) && typeof c === 'string' && FLAGS.includes(c)) p.flags[m] = c;
     }
+    if (raw.fade === false) p.fade = false;
+    const hide = readHidden(raw.hide);
+    if (hide.length) p.hide = hide;
+    if (raw.rows !== undefined && readRows(raw.rows) !== DEFAULT_ROWS) p.rows = readRows(raw.rows);
   } else if (p.type === 'alerts') {
     if (raw.tab === 'log') p.tab = 'log';
     if (raw.sort === 'symbol' || raw.sort === 'state') p.sort = raw.sort;
@@ -786,6 +838,44 @@ function readDesktops(raw: unknown, first: { root: LayoutNode; panels: Record<st
   return out;
 }
 
+/** The once-only changes a stored document has had (`WorkspaceDoc.migrations`). */
+export const INDIA_INDICES_MIGRATION = 'india-index-futures-1';
+
+const INDIAN_INDEX = /^index:([A-Z0-9_]+_NSEI|[A-Z0-9_]+_BSEI|SENSEX|BANKEX)$/;
+
+/**
+ * A watchlist's markets with India's broker index markets (`INDIA_INDEX_ADDITIONS`)
+ * that it lacks, when it is an indices list: at the end of its `#Indices`
+ * section, or, with no such section, at its end when most of what it lists
+ * (three at least) is Indian indices. Null for any other list, or one that has
+ * them all.
+ */
+export function addIndiaIndices(markets: readonly string[]): string[] | null {
+  const missing = INDIA_INDEX_ADDITIONS.filter((m) => !markets.includes(m));
+  if (missing.length === 0) return null;
+  const header = markets.findIndex((m) => m.startsWith('#') && m.slice(1).trim().toLowerCase() === 'indices');
+  if (header >= 0) {
+    const next = markets.findIndex((m, i) => i > header && m.startsWith('#'));
+    const at = next < 0 ? markets.length : next;
+    return [...markets.slice(0, at), ...missing, ...markets.slice(at)];
+  }
+  const listed = markets.filter((m) => !m.startsWith('#'));
+  const indian = listed.filter((m) => INDIAN_INDEX.test(m)).length;
+  return indian >= 3 && indian / listed.length >= 0.6 ? [...markets, ...missing] : null;
+}
+
+/** `addIndiaIndices` on every watchlist of a document's layouts (each panel once). */
+function migrateIndiaIndices(layouts: readonly (Record<string, Panel> | undefined)[]): void {
+  const seen = new Set<Panel>();
+  for (const panels of layouts)
+    for (const p of Object.values(panels ?? {})) {
+      if (seen.has(p) || p.type !== 'watchlist') continue;
+      seen.add(p);
+      const next = addIndiaIndices(p.markets);
+      if (next) p.markets = next;
+    }
+}
+
 /** A stored document made safe to render, or null when it cannot be. */
 export function validate(raw: unknown): WorkspaceDoc | null {
   if (!isObj(raw) || raw.v !== 1) return null;
@@ -811,7 +901,13 @@ export function validate(raw: unknown): WorkspaceDoc | null {
   const timeframes = Array.isArray(raw.timeframes) ? allTimeframes(customTimeframes).filter((tf) => (raw.timeframes as unknown[]).includes(tf)) : [...FAVORITE_TIMEFRAMES];
   const on = (key: keyof SyncState): boolean => isObj(raw.sync) && raw.sync[key] === true;
   const sync = { symbol: on('symbol'), interval: on('interval'), crosshair: on('crosshair'), time: on('time') };
-  return { v: 1, name: str(raw.name, '').slice(0, 120) || 'Default', savedAt: Number.isFinite(savedAt) ? savedAt : 0, root, panels, links, theme, timeframes, customTimeframes, sync, ownTimeframes: true, studyDefaults: isObj(raw.studyDefaults) ? raw.studyDefaults : {}, desktops, desktopsAt: Number.isFinite(Number(raw.desktopsAt)) ? Number(raw.desktopsAt) : 0 };
+  // Once a document: India's index futures, SENSEX and BANKEX join its indices list.
+  const migrations = Array.isArray(raw.migrations) ? raw.migrations.filter((m): m is string => typeof m === 'string').slice(0, 50) : [];
+  if (!migrations.includes(INDIA_INDICES_MIGRATION)) {
+    migrateIndiaIndices([panels, ...desktops.map((d) => d.panels)]);
+    migrations.push(INDIA_INDICES_MIGRATION);
+  }
+  return { v: 1, name: str(raw.name, '').slice(0, 120) || 'Default', savedAt: Number.isFinite(savedAt) ? savedAt : 0, root, panels, links, theme, timeframes, customTimeframes, sync, ownTimeframes: true, studyDefaults: isObj(raw.studyDefaults) ? raw.studyDefaults : {}, desktops, desktopsAt: Number.isFinite(Number(raw.desktopsAt)) ? Number(raw.desktopsAt) : 0, migrations };
 }
 
 // ---------------------------------------------------------------- the tree

@@ -1,0 +1,12 @@
+[package]
+name = "tradoor-engine"
+description = "Stonky's trade rules as pure logic: settings, indicators, entries, stops and sizing, risk limits, the position manager, the 15:00 carry review and MTF overnight stops. No I/O, no async, no clock: time is passed in."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tradoor-core.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"

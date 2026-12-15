@@ -1,0 +1,53 @@
+//! tradoor-engine — Stonky's trade rules (docs/trading-rulebook.md) as pure logic.
+//!
+//! Everything here is deterministic: no I/O, no async, no clock and no broker.
+//! Time comes in as epoch milliseconds UTC (`now_ms`), prices and indicator
+//! values come in as numbers, and what should happen comes out as data:
+//! [`Action`]s for the server to carry out on the paper broker and
+//! [`JournalEvent`]s for it to append to the day's journal. The design is
+//! docs/phase-c/design.md.
+//!
+//! The order the server calls things in:
+//!
+//! - **Settings.** [`Settings::validate`] on every `PUT /api/trade/settings`.
+//! - **Each tick** of a plan item with no open position: [`entry::evaluate_tick`]
+//!   for its `waiting`/`armed`/`skipped` status (never a signal).
+//! - **Each completed 5-min bar** of a plan item: [`entry::evaluate_bar`]; on an
+//!   [`EntrySignal`], [`sizing::prepare_entry`] sizes it and runs the risk book's
+//!   checks, giving an [`OrderPlan`] (a ticket, or [`OrderPlan::place_action`]
+//!   in auto mode) or a [`Blocked`] reason.
+//! - **The entry fill:** [`Position::open`] (places the broker-side SL-limit).
+//! - **Each tick** of an open position: [`Position::on_tick`] (stop hit and gap
+//!   handling, the partial and the move to breakeven).
+//! - **Each completed 5-min bar** of an open position: update its
+//!   [`indicators::Trail5m`], then [`Position::on_bar`] with the trail level.
+//! - **Each fill** of a stop, partial or exit order: [`Position::on_fill`], then
+//!   [`RiskBook::add_realised`] with the outcome's realised P&L.
+//! - **`reviewAt` (15:00):** [`review::review`] per open MIS position; on carry,
+//!   [`Position::carry`]. **`squareOff` (15:15):** [`Position::exit`] with
+//!   [`ExitReason::SquareOff`] for every MIS position not carried.
+//! - **Each new session's open:** [`Position::on_session_open`] for every MTF
+//!   position (re-places the day's stop, or exits on a gap below it).
+//! - **Any time:** [`RiskBook::snapshot`] for `GET /api/trade/risk`.
+#![forbid(unsafe_code)]
+
+pub mod action;
+pub mod entry;
+pub mod indicators;
+pub mod journal;
+pub mod position;
+pub mod price;
+pub mod review;
+pub mod risk;
+pub mod settings;
+pub mod sizing;
+
+pub use action::{Action, OrderRole, Outcome};
+pub use entry::{EntryEval, EntryInput, EntrySignal, ItemMode, ItemProduct, ItemStatus};
+pub use indicators::{Atr, Ema, Rma, Sma, Trail5m};
+pub use journal::{JournalEvent, StopMoveWhy};
+pub use position::{ExitReason, PendingExit, Position, PositionStatus, Product};
+pub use review::{DecidedBy, ReviewChecks, ReviewDecision, ReviewInput};
+pub use risk::{BlockKind, Blocked, GapLoss, RiskBook, RiskSnapshot};
+pub use settings::{HhMm, Mode, Settings, SettingsError};
+pub use sizing::{OrderPlan, SizeCap, SizingInput, StopBasis};

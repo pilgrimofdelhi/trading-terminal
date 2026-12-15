@@ -13,7 +13,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tradoor_store::DataDir;
 
-use crate::{account, alerts, catalog::Catalog, discord, drawings, econ, favourites, flow, footprint, footprint_history, heatmap, seconds, indices, journal, limits, liquidations, open_interest, relay, notify, push, session, signals, telegram, training, workspaces};
+use crate::{account, alerts, catalog::Catalog, discord, drawings, econ, favourites, flow, footprint, footprint_history, heatmap, seconds, indices, limits, liquidations, open_interest, relay, notify, push, session, signals, telegram, training, workspaces};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -74,9 +74,17 @@ pub struct AppState {
     pub intraday: Arc<crate::intraday::Intraday>,
     /// Time-of-day relative volume of NSE's stocks.
     pub rvol: Arc<crate::rvol::Rvol>,
+    /// The broker account, read only; absent when no broker's account is read.
+    pub account: Option<Arc<crate::broker_account::AccountSync>>,
     /// Which stocks take margin trading.
     #[allow(dead_code)] // read from WP13 on
     pub mtf: Arc<crate::mtf::Mtf>,
+    /// Phase C's paper trading service (`/api/trade/*`, the owner's alone).
+    pub trade: Arc<crate::trade::Trade>,
+    /// NSE's order book heatmap: Dhan's depth, streamed and recorded (the owner's alone).
+    pub depth: Arc<crate::depth::DepthBook>,
+    /// Stonky's automatic trade journal (`/api/journal/{trades,stats,export.csv}`, the owner's alone).
+    pub auto_journal: Arc<crate::journal::auto::AutoJournal>,
 }
 
 /// An error with the status it answers with. The message goes to the client,
@@ -153,7 +161,16 @@ pub fn short_owner(id: &str) -> &str {
 }
 
 pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> Router {
+    let who = state.clone();
+    let auth: crate::trade::api::Auth = Arc::new(move |headers: HeaderMap| {
+        let state = who.clone();
+        Box::pin(async move { crate::brokers::caller_of(&state, &headers).await })
+    });
+    let trade = crate::trade::api::router(crate::trade::api::TradeApi { trade: state.trade.clone(), auth: auth.clone() });
+    let auto_journal = crate::journal::auto::api::router(crate::journal::auto::api::JournalApi { journal: state.auto_journal.clone(), auth });
     let api = Router::new()
+        .nest("/trade", trade)
+        .merge(auto_journal)
         .route("/health", get(health))
         .route("/presence", axum::routing::post(crate::presence::ping))
         // A message is far less than 4 KB: a body past that is refused before it is read.
@@ -243,6 +260,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/screens", get(indices::screens))
         .route("/breadth", get(indices::breadth))
         .route("/stock-health", get(indices::stock_health))
+        .route("/circuit", get(crate::circuit::limits))
         .route("/delivery", get(indices::delivery))
         .route("/financials", get(indices::financials))
         .route("/calendar", get(indices::calendar))
@@ -250,11 +268,6 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/sectors", get(indices::sectors))
         .route("/filings", get(indices::filings))
         .route("/chart-events", get(indices::chart_events))
-        .route("/journal", get(journal::list).post(journal::create))
-        .route("/journal/sync", axum::routing::post(journal::sync))
-        .route("/journal/reviews", get(journal::reviews))
-        .route("/journal/reviews/{week}", axum::routing::put(journal::save_review))
-        .route("/journal/{id}", axum::routing::patch(journal::update).delete(journal::delete_one))
         .route("/training", get(training::state))
         .route("/training/orders", axum::routing::post(training::order))
         .route("/training/orders/{id}", axum::routing::delete(training::cancel))
@@ -265,8 +278,13 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/training/reset", axum::routing::post(training::reset))
         .route("/training/trades", get(training::history))
         .route("/broker/status", get(crate::brokers::status))
+        .route("/broker/account", get(crate::broker_account::get))
+        .route("/broker/account/refresh", axum::routing::post(crate::broker_account::refresh))
         .route("/broker/{id}/token", axum::routing::put(crate::brokers::set_token).layer(axum::extract::DefaultBodyLimit::max(crate::brokers::MAX_TOKEN)))
         .route("/live/ws", get(crate::live_ws::ws))
+        .route("/depth/history", get(crate::depth::history))
+        .route("/depth/book", get(crate::depth::book))
+        .route("/depth/recordings", get(crate::depth::recordings).put(crate::depth::set_recordings).delete(crate::depth::delete_recordings))
         .route("/rvol", get(crate::rvol::rows))
         .route("/nse/session", get(crate::brokers::nse_session))
         .route("/mtf", get(crate::mtf::current))
@@ -470,6 +488,8 @@ mod tests {
             "/intraday/rvol/20261214.json",
             "/mtf/current.json",
             "/nse/sessions.json",
+            "/account/snapshot.json",
+            "/account/trades/20261214.jsonl",
             "/series/index/RELIANCE_NS/5m/2026-12-14.tdc.gz",
             "/index/RELIANCE_NS/5m/2026-12-14.tdc.gz",
             "/index/RELIANCE_NS/1m/2026-12.tdc.gz",

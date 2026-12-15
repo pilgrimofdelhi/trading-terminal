@@ -78,6 +78,12 @@ rightedge               the plot's right edge as a shape's x (no Pine twin):
                         pinned to the axis: box(rightedge - w, top, rightedge, bottom)
 interval                a bar's length in ms
 tick decimals           the market's price step, and how many decimals a price has
+delivery delivered      an NSE stock's delivery that day (no Pine twin): the share
+                        of its traded shares taken into demat, in percent 0 to 100,
+                        and those shares. A bar of a day or more: its days' average
+                        percent and summed shares; a shorter bar: its day's. na on
+                        a day not given yet (today until the evening) and on any
+                        other market. Not in an alert's script.
 
 SETTINGS (at the top level)
 

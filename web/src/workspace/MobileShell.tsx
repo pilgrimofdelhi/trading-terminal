@@ -1,6 +1,6 @@
 /** A phone's workspace: one chart, or two one over the other, and the menu the rest waits behind. Loaded on a phone alone. */
 import { createEffect, createSignal, For, on, Show } from 'solid-js';
-import { setJournalOpen, setMobileMenu, setOverlay, setTrainingOpen, mobileMenu } from '../app/ui';
+import { setMobileMenu, setOverlay, setTrainingOpen, mobileMenu } from '../app/ui';
 import { unread } from '../lib/alerts';
 import { Icon } from '../lib/icons';
 import { tl } from '../lib/i18n';
@@ -223,16 +223,6 @@ export function MobileShell() {
           <hr />
           <button
             onClick={() => {
-              setTrainingOpen(false);
-              setJournalOpen(true);
-              setMobileMenu(false);
-            }}
-          >
-            {tl('Journal')}
-          </button>
-          <button
-            onClick={() => {
-              setJournalOpen(false);
               setTrainingOpen(true);
               setMobileMenu(false);
             }}

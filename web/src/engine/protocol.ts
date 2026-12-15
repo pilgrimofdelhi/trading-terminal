@@ -363,7 +363,6 @@ export type ToWorker =
   /** A stock's announcements and corporate actions, marked at the foot of its price pane: kind as the engine numbers them. */
   | { t: 'events'; id: string; marks: { at: number; kind: number }[] }
   /** An NSE stock's delivered share of its volume by day, `[ms, percent]` oldest first, for its own pane; empty takes the pane away. */
-  | { t: 'delivery'; id: string; rows: [number, number][] }
   /** Volume by price: per bar, its time, how many levels follow, then each
    *  level as price, coins bought, coins sold. */
   | { t: 'footprint'; id: string; flat: Float64Array; grid: number; fitted: boolean; keep?: number }

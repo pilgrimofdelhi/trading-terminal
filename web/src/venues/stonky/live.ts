@@ -14,8 +14,8 @@ import { indexAuth } from '../../engine/index-auth';
 import type { SocketState, StreamListener, StreamMsg, StreamSpec } from '../../engine/streams';
 import { chunks, num, type Json, type Protocol } from '../kit';
 
-/** An index market the live stream may carry: NSE's stocks and indices. */
-export const isNseLive = (symbol: string): boolean => /_NS$|_NSEI$/.test(symbol);
+/** An index market the live stream may carry: NSE's stocks and indices, and the broker's BSE indices and index futures (bins/server `intraday::serves`). */
+export const isNseLive = (symbol: string): boolean => /_NS$|_NSEI$|_BSEI$|^SENSEX$|^BANKEX$/.test(symbol);
 
 /** Minutes in a length the server folds (1m to 1d), or 0. */
 function minutes(interval: string): number {

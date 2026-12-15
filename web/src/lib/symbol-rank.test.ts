@@ -122,3 +122,82 @@ Deno.test("a group past the coins lists every exchange's market, a name's togeth
   assertEquals(got, ['binance-perp:XAUUSDT', 'bybit-perp:XAUUSDT', 'okx-perp:XAUUSDT', 'bybit-perp:CLUSDT']);
   assertEquals(rank(list, '', 'all', null, 'popular', popularity(list), [], 'all').length, 2, 'All keeps one a name');
 });
+
+/** India's markets as the server lists them: NSE's indices named as NSE writes them, stocks by ticker. */
+const INDIA: Product[] = [
+  ...[
+    ['NIFTY_50_NSEI', 'Nifty 50'],
+    ['NIFTY_BANK_NSEI', 'Nifty Bank'],
+    ['NIFTY_FINANCIAL_SERVICES_NSEI', 'Nifty Financial Services'],
+    ['NIFTY_MIDCAP_SELECT_NSEI', 'Nifty Midcap Select'],
+    ['NIFTY_NEXT_50_NSEI', 'Nifty Next 50'],
+    ['NIFTY_IT_NSEI', 'Nifty IT'],
+    ['NIFTY_AUTO_NSEI', 'Nifty Auto'],
+    ['NIFTY_PHARMA_NSEI', 'Nifty Pharma'],
+    ['NIFTY_MIDCAP_100_NSEI', 'Nifty Midcap 100'],
+    ['NIFTY_SMALLCAP_100_NSEI', 'Nifty Smallcap 100'],
+    ['INDIA_VIX_NSEI', 'India VIX'],
+  ].map(([symbol, base]): Product => ({ ...market('index', symbol, base, 'INR', null), kind: 'index', class: 'index' })),
+  { ...market('index', 'SENSEX', 'SENSEX', 'INR', null), kind: 'index', class: 'index' },
+  { ...market('index', 'VIX', 'VIX', '', null), kind: 'index', class: 'index' },
+  ...[
+    ['NIFTYBEES_NS', 'NIFTYBEES', 'etf'],
+    ['BANKBEES_NS', 'BANKBEES', 'etf'],
+    ['BAJAJ_AUTO_NS', 'BAJAJ-AUTO', 'stock'],
+    ['M_M_NS', 'M&M', 'stock'],
+    ['MMTC_NS', 'MMTC', 'stock'],
+  ].map(([symbol, base, c]): Product => ({ ...market('index', symbol, base, 'INR', null), kind: 'index', class: c as Product['class'] })),
+  market('binance-perp', 'MMTUSDT', 'MMT', 'USDT', 900),
+];
+const first = (q: string) => rank(INDIA, q, 'all', null, 'popular', popularity(INDIA))[0]?.symbol;
+
+Deno.test("India's indices are found by the names traders use, spaces, case and punctuation aside", () => {
+  const cases: [string, string][] = [
+    ['NIFTY', 'NIFTY_50_NSEI'],
+    ['nifty50', 'NIFTY_50_NSEI'],
+    ['Nifty 50', 'NIFTY_50_NSEI'],
+    ['N50', 'NIFTY_50_NSEI'],
+    ['NSE:NIFTY', 'NIFTY_50_NSEI'],
+    ['banknifty', 'NIFTY_BANK_NSEI'],
+    ['Bank Nifty', 'NIFTY_BANK_NSEI'],
+    ['NIFTY BANK', 'NIFTY_BANK_NSEI'],
+    ['finnifty', 'NIFTY_FINANCIAL_SERVICES_NSEI'],
+    ['NIFTY FIN SERVICE', 'NIFTY_FINANCIAL_SERVICES_NSEI'],
+    ['nifty financial services', 'NIFTY_FINANCIAL_SERVICES_NSEI'],
+    ['MIDCPNIFTY', 'NIFTY_MIDCAP_SELECT_NSEI'],
+    ['nifty midcap select', 'NIFTY_MIDCAP_SELECT_NSEI'],
+    ['NIFTYNXT50', 'NIFTY_NEXT_50_NSEI'],
+    ['Nifty Next 50', 'NIFTY_NEXT_50_NSEI'],
+    ['nifty it', 'NIFTY_IT_NSEI'],
+    ['NIFTY AUTO', 'NIFTY_AUTO_NSEI'],
+    ['niftypharma', 'NIFTY_PHARMA_NSEI'],
+    ['India VIX', 'INDIA_VIX_NSEI'],
+    ['SENSEX', 'SENSEX'],
+    ['BSE SENSEX', 'SENSEX'],
+    ['smallcap 100', 'NIFTY_SMALLCAP_100_NSEI'],
+    ['Midcap 100', 'NIFTY_MIDCAP_100_NSEI'],
+  ];
+  for (const [q, want] of cases) assertEquals(first(q), want, q);
+});
+
+Deno.test('a common name puts the index before the funds and stocks spelt like it', () => {
+  const nifty = rank(INDIA, 'NIFTY', 'all', null, 'popular', popularity(INDIA)).map((p) => p.symbol);
+  assertEquals(nifty[0], 'NIFTY_50_NSEI');
+  assertEquals(nifty.indexOf('NIFTYBEES_NS') > nifty.indexOf('NIFTY_BANK_NSEI'), true, 'the indices before the ETF');
+  // Typed in part: the index is found before the word is whole.
+  assertEquals(first('BANKNIF'), 'NIFTY_BANK_NSEI');
+  assertEquals(first('FINNIF'), 'NIFTY_FINANCIAL_SERVICES_NSEI');
+  // VIX is first the Cboe's, typed exactly; India's next.
+  const vix = rank(INDIA, 'VIX', 'all', null, 'popular', popularity(INDIA)).map((p) => p.symbol);
+  assertEquals(vix.slice(0, 2), ['VIX', 'INDIA_VIX_NSEI']);
+});
+
+Deno.test("a stock is found without its ticker's punctuation", () => {
+  assertEquals(first('BAJAJAUTO'), 'BAJAJ_AUTO_NS');
+  assertEquals(first('bajaj auto'), 'BAJAJ_AUTO_NS');
+  assertEquals(first('BAJAJ-AUTO'), 'BAJAJ_AUTO_NS');
+  assertEquals(first('MM'), 'M_M_NS', 'before MMTC and the MMT coin');
+  assertEquals(first('M&M'), 'M_M_NS');
+  // The coins' own order is as before.
+  assertEquals(first('MMT'), 'MMTUSDT');
+});

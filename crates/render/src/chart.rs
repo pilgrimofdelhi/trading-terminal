@@ -1907,6 +1907,37 @@ impl Chart {
         self.bar(self.time.nearest_bar(f64::from(x))?).map(|b| b.time)
     }
 
+    /// The newest bar's index, then where the bars in view (and one either
+    /// side) start a run of time: `[newest, bar, open time, …]`, the first bar
+    /// in view's first, then every bar
+    /// that does not open `bar_ms` after the one before — a stock's night,
+    /// weekend or holiday. Something drawn by time (the order book heatmap)
+    /// lines up with the candles through the hours a market is shut from these.
+    pub fn time_runs(&self, bar_ms: i64) -> Vec<f64> {
+        /// More than this many runs in view are cut short: the rest go on by time.
+        const MOST: usize = 2_000;
+        let n = self.total_bars();
+        if n == 0 || bar_ms <= 0 {
+            return Vec::new();
+        }
+        let (a, b) = self.time.visible();
+        let last = (n - 1) as f64;
+        let (from, to) = ((a.floor() - 1.0).clamp(0.0, last) as usize, (b.ceil() + 1.0).clamp(0.0, last) as usize);
+        let mut out = vec![last];
+        let mut before: Option<i64> = None;
+        for i in from..=to {
+            let Some(bar) = self.bar(i) else { break };
+            if before.is_none_or(|t| bar.time - t != bar_ms) {
+                if out.len() > 2 * MOST {
+                    break;
+                }
+                out.extend([i as f64, bar.time as f64]);
+            }
+            before = Some(bar.time);
+        }
+        out
+    }
+
     /// Holds the bar at `time` where it stands on screen through the changes to
     /// come. Put back at the next layout, by which a TPO chart's warp is settled too.
     pub fn pin_view(&mut self, time: i64) {
@@ -7703,6 +7734,34 @@ mod tests {
         assert_eq!(c.legend().bar_x.map(f64::from).map(f64::round), Some(c.time.x(i as f64).round()));
         c.pointer_leave();
         assert_eq!(c.legend().bar_x, None, "no line with no pointer");
+    }
+
+    #[test]
+    fn time_runs_start_where_the_bars_skip_hours() {
+        let mut c = chart();
+        assert_eq!(c.time_runs(HOUR).len(), 3, "hourly bars without a gap are one run");
+        assert_eq!(c.time_runs(HOUR)[0], 499.0, "the newest bar first");
+        // An NSE-like day: 7 hourly bars, then the next day's 18 hours on.
+        let day0 = 1_700_000_000_000 - 1_700_000_000_000 % HOUR;
+        let bars: Vec<Candle> = (0..40)
+            .map(|i| {
+                let (d, h) = (i / 7, i % 7);
+                Candle { open_time: day0 + d * 24 * HOUR + h * HOUR, open: 100.0, high: 101.0, low: 99.0, close: 100.5, volume: 1.0, quote_volume: None, taker_buy: None }
+            })
+            .collect();
+        c.set_candles(bars.clone());
+        c.show_newest();
+        c.render(1_800_000_000_000);
+        let runs = c.time_runs(HOUR);
+        assert_eq!(runs[0], 39.0);
+        let runs = &runs[1..];
+        assert!(runs.len() >= 4 && runs.len().is_multiple_of(2));
+        for pair in runs.chunks(2).skip(1) {
+            let i = pair[0] as usize;
+            assert_eq!(i % 7, 0, "each later run starts a day: {runs:?}");
+            assert_eq!(pair[1], bars[i].open_time as f64);
+        }
+        assert!(c.time_runs(0).is_empty());
     }
 
     #[test]

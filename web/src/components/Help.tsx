@@ -29,6 +29,8 @@ const SECTIONS: { id: string; title: string; rows: Row[]; trading?: boolean }[] 
       { what: 'This help', keys: k('?') },
       { what: 'Save the workspace now (it also saves itself)', keys: k('Ctrl S') },
       { what: 'Desktop 1 to 10: a layout and colours each, only the one on screen running', keys: k('Alt 1…9', 'Alt 0') },
+      { what: 'Trade Plan, Account, Journal, Screener, Market Pulse (top bar): shown where they are, else beside the charts', keys: k('Alt Shift P', 'Alt Shift A', 'Alt Shift J', 'Alt Shift S', 'Alt Shift M') },
+      { what: 'Close the drawer a top-bar section opened in', keys: k('Esc') },
       { what: 'Rename a desktop, or close it', mouse: 'double-click or right-click its number' },
       { what: 'Dock a panel: to the centre or an edge of a group', mouse: 'drag a tab' },
       { what: 'Link panels so they share one market', mouse: 'link icon on a tab' },

@@ -4,7 +4,7 @@
  * then its quarterly results, profit and loss, balance sheet, cash flow,
  * ratios and shareholding.
  */
-import { createResource, For, Show } from 'solid-js';
+import { createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { financialsOf, keyFigures, shownRows, shownValue, type RowKind } from '../lib/financials';
 import { stockExchange, symbolOf } from '../lib/markets';
@@ -37,9 +37,17 @@ export function FinancialsPanel(props: { panel: FinancialsPanelState }) {
   const market = () => marketOf(props.panel);
   const [company] = createResource(() => (stockExchange(market()) ? market() : null), (m) => financialsOf(m));
   const table = () => company()?.tables[props.panel.view];
+  // The panel scrolls as one; the tabs stay on top, and the table's dates stay under them.
+  let tabs!: HTMLDivElement;
+  const [top, setTop] = createSignal(0);
+  onMount(() => {
+    const ro = new ResizeObserver(() => setTop(tabs.offsetHeight));
+    ro.observe(tabs);
+    onCleanup(() => ro.disconnect());
+  });
   return (
-    <div class="fin">
-      <div class="gn-sub">
+    <div class="fin" style={{ '--fin-top': `${top()}px` }}>
+      <div class="gn-sub fin-tabs" ref={tabs}>
         <Segmented items={VIEWS.map((v) => ({ id: v.id, label: tl(v.label) }))} value={props.panel.view} onChange={(view) => patchPanel(props.panel.id, { view })} />
       </div>
       <Show when={stockExchange(market())} fallback={<div class="empty"><p>{tl('Open an Indian stock on the linked chart to see its financials.')}</p></div>}>

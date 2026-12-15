@@ -29,6 +29,14 @@
 //! across restarts: the server's clock in seconds × 2^20, or the last id + 1
 //! when that is not more. It is what the browser's `lastTradeId` compares.
 //!
+//! **Holes.** What the feed did not see of today (a start after the open, a
+//! reconnect after a break of `DARK_MS` or more, the machine asleep: the 1 s
+//! clock seeing a jump) is a hole up to then, for every market held then and
+//! for a market from when it was first held (`watched_since`). After each
+//! plan the streamed markets with one are handed to the backfill
+//! (`Backfill::want_today`, by `today_wants`' tiers), which fetches today's
+//! REST 1m bars and gives them back (`LiveBars::fill`, `TickAggregator::fill`).
+//!
 //! RVol (rvol.rs) reads today's 5m bars with [`LiveHub::bars`] when asked.
 //! [`LiveHub::subscribe`] gives every tick (with the day's cumulative volume)
 //! and closed 1m bar; [`LiveHub::snapshot`] a market's last price, cumulative
@@ -63,8 +71,10 @@ pub const EVENTS: usize = 16_384;
 const REFRESH_MIN: u32 = 8 * 60 + 35;
 /// With no instrument list at all, the download is tried again this often at most.
 const REFRESH_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
+/// A feed break at least this long, or a clock jump (the machine asleep), leaves a hole in today's bars.
+pub const DARK_MS: i64 = 30_000;
 /// The indices streamed first, in this order (the names `dhan::instruments::NSE_INDICES` gives them); the rest of the broker's after.
-const MAJOR_INDICES: &[&str] = &["index:NIFTY_50_NSEI", "index:NIFTY_BANK_NSEI", "index:NIFTY_FINANCIAL_SERVICES_NSEI", "index:NIFTY_MIDCAP_100_NSEI", "index:NIFTY_SMALLCAP_100_NSEI", "index:INDIA_VIX_NSEI"];
+const MAJOR_INDICES: &[&str] = &["index:NIFTY_50_NSEI", "index:NIFTY_BANK_NSEI", "index:NIFTY_FUT_NSEI", "index:BANKNIFTY_FUT_NSEI", "index:SENSEX", "index:BANKEX", "index:SENSEX_FUT_BSEI", "index:BANKEX_FUT_BSEI", "index:NIFTY_FINANCIAL_SERVICES_NSEI", "index:NIFTY_MIDCAP_100_NSEI", "index:NIFTY_SMALLCAP_100_NSEI", "index:INDIA_VIX_NSEI"];
 
 /// What the hub tells in-process subscribers.
 #[derive(Clone, Debug, PartialEq)]
@@ -118,11 +128,13 @@ struct Market {
     flushed_seq: u64,
     /// The day's open as last noted for the REST calibration (`Intraday::note_opens`).
     noted: Option<(IstDate, crate::intraday::OpenNote)>,
+    /// When the hub began to hold it (wall clock): the feed saw nothing of it before.
+    since: i64,
 }
 
 impl Market {
-    fn new(agg: TickAggregator) -> Self {
-        Self { agg, id: 0, id_seq: u64::MAX, flushed_seq: 0, noted: None }
+    fn new(agg: TickAggregator, since: i64) -> Self {
+        Self { agg, id: 0, id_seq: u64::MAX, flushed_seq: 0, noted: None, since }
     }
 
     /// Today's open to note: the pre-open's volume, and the live 09:15 5m
@@ -238,6 +250,21 @@ pub fn feed_hours(clock: &NseClock, now: i64) -> bool {
 
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
+/// The feed's breaks: whether it is up, since when it is down, and when it
+/// last came back after a hole (or the clock jumped).
+#[derive(Default)]
+struct Dark {
+    up: bool,
+    down_at: Option<i64>,
+    /// Every market's bars before this are not known whole.
+    after: Option<i64>,
+    /// The 1 s clock's last beat.
+    beat: Option<i64>,
+}
+
+/// NSE's total quantity resting to buy and to sell, and when the feed told it.
+pub type BookTotals = ([u64; 2], i64);
+
 pub struct LiveHub {
     md: Arc<dyn MarketData>,
     brokers: Arc<Brokers>,
@@ -248,9 +275,15 @@ pub struct LiveHub {
     tx: broadcast::Sender<LiveEvent>,
     demand: Mutex<Demand>,
     positions: RwLock<Vec<String>>,
+    /// The paper trading service's markets (plan items, open positions): streamed with the positions.
+    trade: RwLock<Vec<String>>,
+    /// NSE's total quantity resting to buy and to sell by market, as the feed's quotes last told, and when.
+    book_qty: Mutex<HashMap<Arc<str>, BookTotals>>,
     indices: RwLock<Vec<String>>,
     /// What the last plan wanted, markets in order; `None` while idle.
     planned: RwLock<Option<Vec<String>>>,
+    /// The feed's breaks, for today's holes.
+    dark: Mutex<Dark>,
     replan: Notify,
     max: usize,
     now: Clock,
@@ -285,8 +318,11 @@ impl LiveHub {
             tx,
             demand: Mutex::default(),
             positions: RwLock::default(),
+            trade: RwLock::default(),
+            book_qty: Mutex::default(),
             indices: RwLock::default(),
             planned: RwLock::new(None),
+            dark: Mutex::default(),
             replan: Notify::new(),
             max,
             now,
@@ -316,7 +352,11 @@ impl LiveHub {
                             return;
                         }
                     },
-                    _ = close.tick() => hub.close_due((hub.now)()),
+                    _ = close.tick() => {
+                        let now = (hub.now)();
+                        hub.beat(now);
+                        hub.close_due(now);
+                    }
                 }
             }
         });
@@ -383,7 +423,6 @@ impl LiveHub {
     }
 
     /// Every tick and closed bar from now on, and the feed's state changes.
-    #[allow(dead_code)] // for the trigger engine and the paper broker (later work packages)
     pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
         self.tx.subscribe()
     }
@@ -401,7 +440,7 @@ impl LiveHub {
             day: m.agg.daily(),
             prev_close: m.agg.prev_close(),
             atp: m.agg.atp(),
-            pre_open: m.agg.pre_open_volume(),
+            pre_open: m.agg.pre_open_volume().or(m.agg.pre_open_estimate()),
             id: m.id,
         })
     }
@@ -447,6 +486,114 @@ impl LiveHub {
         self.replan.notify_one();
     }
 
+    /// Phase C: the trade plan's markets and the paper positions', streamed
+    /// with the account's positions and given the backfill's focus. Kept apart
+    /// from `set_positions`, so neither replaces the other's list.
+    pub fn set_trade_markets(&self, markets: Vec<String>) {
+        let changed = {
+            let mut held = self.trade.write().unwrap_or_else(|e| e.into_inner());
+            let changed = *held != markets;
+            *held = markets;
+            changed
+        };
+        if changed {
+            self.replan.notify_one();
+        }
+    }
+
+    /// The trade plan's markets and the paper positions', as `set_trade_markets` last gave them (the depth recorder's shortlist).
+    pub fn trade_markets(&self) -> Vec<String> {
+        self.trade.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// NSE's total quantity resting to buy and to sell in a market's book (every
+    /// level, as a broker's depth window totals them), and when the feed told it.
+    pub fn book_totals(&self, market: &str) -> Option<BookTotals> {
+        self.book_qty.lock().unwrap_or_else(|e| e.into_inner()).get(market).copied()
+    }
+
+    /// The instrument's tick size, when the broker lists it.
+    pub fn tick_size(&self, market: &str) -> Option<f64> {
+        self.md.resolve(market).map(|i| i.tick).filter(|t| t.is_finite() && *t > 0.0)
+    }
+
+    /// The feed went up or down at `now`: back up after `DARK_MS` or more down, a hole for every market.
+    fn feed_state(&self, up: bool, now: i64) {
+        let hole = {
+            let mut d = self.dark.lock().unwrap_or_else(|e| e.into_inner());
+            let hole = up && !d.up && d.down_at.is_some_and(|at| now - at >= DARK_MS);
+            if hole {
+                d.after = Some(now);
+            }
+            if up {
+                d.down_at = None;
+            } else if d.up || d.down_at.is_none() {
+                d.down_at = Some(now);
+            }
+            d.up = up;
+            hole
+        };
+        if hole {
+            tracing::info!("the feed is back after a break: today's hole to be filled");
+            self.replan.notify_one();
+        }
+    }
+
+    /// The 1 s clock: a jump of `DARK_MS` or more (the machine asleep) is a hole for every market.
+    pub fn beat(&self, now: i64) {
+        let hole = {
+            let mut d = self.dark.lock().unwrap_or_else(|e| e.into_inner());
+            let hole = d.beat.is_some_and(|b| now - b >= DARK_MS);
+            if hole {
+                d.after = Some(now);
+            }
+            d.beat = Some(now);
+            hole
+        };
+        if hole {
+            tracing::info!("the clock jumped (asleep?): today's hole to be filled");
+            self.replan.notify_one();
+        }
+    }
+
+    /// Since when the feed has watched `market` (`index:RELIANCE_NS`)
+    /// without a break; `None` when the hub does not hold it.
+    pub fn watched_since(&self, market: &str) -> Option<i64> {
+        let since = self.markets.lock().unwrap_or_else(|e| e.into_inner()).get(market)?.since;
+        let after = self.dark.lock().unwrap_or_else(|e| e.into_inner()).after;
+        Some(after.map_or(since, |a| a.max(since)))
+    }
+
+    /// The planned markets whose today has a hole, by whose it is first: the
+    /// charts open now (`demand`), the positions and the trade plan's, the
+    /// shortlist and watchlists, then the rest, each in plan order.
+    pub fn today_wants(&self, positions: &[String], lists: &[String], demand: &[String], planned: &[String]) -> Vec<crate::intraday_backfill::TodayWant> {
+        use crate::intraday_backfill::{Tier, TodayWant};
+        let today = IstDate::of_ms((self.now)());
+        let Some(open) = self.brokers.clock.session_open_ms(today) else { return Vec::new() };
+        let tier = |m: &String| {
+            if demand.contains(m) {
+                Tier::Chart
+            } else if positions.contains(m) {
+                Tier::Held
+            } else if lists.contains(m) {
+                Tier::Watch
+            } else {
+                Tier::Universe
+            }
+        };
+        let mut wants: Vec<TodayWant> = planned
+            .iter()
+            .filter(|m| m.strip_prefix("index:").is_some_and(crate::intraday::serves))
+            .filter_map(|m| {
+                let since = self.watched_since(m)?;
+                (since > open + MINUTE).then(|| TodayWant { market: m.clone(), tier: tier(m), hole_to: since })
+            })
+            .collect();
+        wants.sort_by_key(|w| w.tier);
+        wants
+    }
+
     /// One feed event taken; a message for the account when there is one to send.
     pub fn on_event(&self, ev: FeedEvent) -> Option<String> {
         match ev {
@@ -455,6 +602,7 @@ impl LiveHub {
                 None
             }
             FeedEvent::Status(s) => {
+                self.feed_state(matches!(s, FeedStatus::Live { .. }), (self.now)());
                 let subscribed = match &s {
                     FeedStatus::Live { subscribed } => Some(*subscribed),
                     _ => None,
@@ -490,6 +638,9 @@ impl LiveHub {
 
     fn on_tick(&self, t: &Tick) {
         let now = (self.now)();
+        if let Some(q) = t.book_qty {
+            self.book_qty.lock().unwrap_or_else(|e| e.into_inner()).insert(t.market.clone(), (q, now));
+        }
         if t.ltt_ms > now.saturating_add(tradoor_brokers::bars::MAX_AHEAD_MS) {
             tracing::debug!(market = %t.market, ahead_ms = t.ltt_ms - now, "a tick from the future refused");
             return;
@@ -498,7 +649,7 @@ impl LiveHub {
             let mut markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
             if !markets.contains_key(&t.market) {
                 let agg = self.aggregator(t.market.clone(), Some(IstDate::of_ms(t.ltt_ms)));
-                markets.insert(t.market.clone(), Market::new(agg));
+                markets.insert(t.market.clone(), Market::new(agg, now));
             }
             let m = markets.get_mut(&t.market).expect("just put there");
             // A tick far ahead of the clock (a corrupt trade time) is refused: it would end today.
@@ -544,7 +695,8 @@ impl LiveHub {
     async fn refresh_instruments(&self) -> bool {
         match self.md.instruments().await {
             Ok(list) => {
-                self.set_indices(list.iter().filter(|i| i.segment == Segment::Index).map(|i| i.market.clone()).collect());
+                // The continuous index futures stream with the indices (the adapter resolves each to its front contract).
+                self.set_indices(list.iter().filter(|i| matches!(i.segment, Segment::Index | Segment::NseFno | Segment::BseFno)).map(|i| i.market.clone()).collect());
                 self.replan.notify_one();
                 true
             }
@@ -579,16 +731,22 @@ impl LiveHub {
             return;
         }
         let (shortlist, watchlists, turnover) = tokio::join!(self.sources.shortlist(), self.sources.watchlists(), self.sources.turnover());
+        let trade = self.trade.read().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(b) = crate::intraday_backfill::handle() {
-            b.set_focus(&shortlist);
+            b.set_focus(&trade.iter().chain(shortlist.iter()).cloned().collect::<Vec<_>>());
         }
         let indices = self.indices.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let positions = self.positions.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut positions = self.positions.read().unwrap_or_else(|e| e.into_inner()).clone();
+        positions.extend(trade);
         let demand = self.demand.lock().unwrap_or_else(|e| e.into_inner()).list(now);
         let input = PlanInput { indices: &indices, positions: &positions, shortlist: &shortlist, watchlists: &watchlists, demand: &demand, turnover: &turnover };
         let chosen = plan(&input, self.cap(), |m| self.md.resolve(m).map(|i| i.id));
         let markets: Vec<String> = chosen.iter().map(|(m, _)| m.clone()).collect();
         self.ensure(&markets, IstDate::of_ms(now)).await;
+        if let Some(b) = crate::intraday_backfill::handle() {
+            let lists: Vec<String> = shortlist.iter().chain(watchlists.iter()).cloned().collect();
+            b.want_today(&self.today_wants(&positions, &lists, &demand, &markets));
+        }
         let changed = self.planned.read().unwrap_or_else(|e| e.into_inner()).as_ref() != Some(&markets);
         if changed {
             let ids: Vec<InstrumentId> = chosen.into_iter().map(|(_, id)| id).collect();
@@ -637,7 +795,7 @@ impl LiveHub {
             if !bars.is_empty() {
                 agg.seed(today, &bars, None);
             }
-            let mut market = Market::new(agg);
+            let mut market = Market::new(agg, now);
             market.flushed_seq = market.agg.seq();
             market.touch(now);
             held.insert(key, market);
@@ -739,6 +897,24 @@ impl LiveBars for LiveHub {
         let today = IstDate::of_ms((self.now)());
         let markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
         markets.get(format!("index:{symbol}").as_str()).filter(|m| m.agg.day() == Some(today)).map(|m| m.agg.bars()).unwrap_or_default()
+    }
+
+    fn watched_since(&self, symbol: &str) -> Option<i64> {
+        LiveHub::watched_since(self, &format!("index:{symbol}"))
+    }
+
+    fn fill(&self, symbol: &str, day: IstDate, bars: &[Candle], cut: i64) -> bool {
+        let now = (self.now)();
+        if day != IstDate::of_ms(now) {
+            return false;
+        }
+        let mut markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(m) = markets.get_mut(format!("index:{symbol}").as_str()) else { return false };
+        let changed = m.agg.fill(day, bars, cut);
+        if changed {
+            m.touch(now);
+        }
+        changed
     }
 }
 
@@ -850,11 +1026,11 @@ pub mod tests {
     }
 
     pub fn instrument(market: &str, id: &str, segment: Segment) -> Instrument {
-        Instrument { id: InstrumentId::new(id), market: market.into(), segment, ticker: market.trim_start_matches("index:").into(), isin: None, tick: 0.05, lot: 1 }
+        Instrument { id: InstrumentId::new(id), market: market.into(), segment, ticker: market.trim_start_matches("index:").into(), isin: None, tick: 0.05, lot: 1, limits: None }
     }
 
     pub fn tick(market: &str, ms: i64, ltp: f64, cum: u64) -> Tick {
-        Tick { market: Arc::from(market), ltp, ltq: 5, ltt_ms: ms, cum_volume: cum, day_ohl: None, prev_close: Some(99.0), atp: None, seq: 0 }
+        Tick { market: Arc::from(market), ltp, ltq: 5, ltt_ms: ms, cum_volume: cum, day_ohl: None, prev_close: Some(99.0), atp: None, seq: 0, book_qty: None }
     }
 
     #[derive(Default)]
@@ -940,7 +1116,8 @@ pub mod tests {
 
     #[test]
     fn the_major_indices_are_the_broker_s_names() {
-        let known: Vec<String> = tradoor_brokers::dhan::instruments::NSE_INDICES.iter().map(|(_, _, m)| format!("index:{m}")).collect();
+        use tradoor_brokers::dhan::instruments::{BSE_INDICES, INDEX_FUTURES, NSE_INDICES};
+        let known: Vec<String> = NSE_INDICES.iter().chain(BSE_INDICES.iter()).map(|(_, _, m)| format!("index:{m}")).chain(INDEX_FUTURES.iter().map(|(_, _, m, _)| format!("index:{m}"))).collect();
         for m in MAJOR_INDICES {
             assert!(known.contains(&m.to_string()), "{m} is no market the broker's list makes");
         }
@@ -999,6 +1176,10 @@ pub mod tests {
         let LiveEvent::Tick(second) = rx.recv().await.unwrap() else { panic!("a tick") };
         assert!(second.id > first.id, "ids rise");
         assert!(second.id >= (at(10, 0, 30) / 1000) << 20, "ids start from the clock");
+        // NSE's totals resting a side, kept for the depth ladder as the quotes tell them, even from a tick that makes no bar.
+        assert_eq!(r.hub.book_totals("index:RELIANCE_NS"), None);
+        r.hub.on_event(FeedEvent::Tick(Tick { book_qty: Some([4_221, 6_352]), ..tick("index:RELIANCE_NS", at(9, 5, 0), 50.0, 1_300) }));
+        assert_eq!(r.hub.book_totals("index:RELIANCE_NS"), Some(([4_221, 6_352], at(10, 0, 30))));
         // An ignored tick (pre-open) says nothing.
         r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(9, 5, 0), 50.0, 1_300)));
         // The next minute closes the bar.

@@ -485,6 +485,8 @@ impl Indices {
             let bse = stocks.exchange() == crate::bhavcopy::Exch::Bse;
             out.extend(stocks.products().into_iter().filter(|p| !bse || !stocks.stock_of(&p.symbol).is_some_and(|s| on_nse.contains(&s.isin))));
         }
+        // The index futures and BANKEX, from the broker (index_futures.rs).
+        out.extend(crate::index_futures::products());
         out
     }
 
@@ -540,7 +542,7 @@ impl Indices {
     }
 
     /// The stocks, where `symbol` is one.
-    fn stock(&self, symbol: &str) -> Option<&Arc<Bhavcopy>> {
+    pub(crate) fn stock(&self, symbol: &str) -> Option<&Arc<Bhavcopy>> {
         self.stocks.iter().find(|s| s.has(symbol))
     }
 
@@ -956,7 +958,17 @@ pub struct Ask {
 /// bars, as the exchanges answer theirs (see `Indices::bars`).
 pub async fn candles(State(state): State<AppState>, headers: HeaderMap, Query(ask): Query<Ask>) -> ApiResult<Response> {
     // NSE's bars shorter than a day, from the intraday store, to an account only.
-    if let Some(body) = intraday_blocking(&state, signed_in(&state, &headers), &ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500)).await? {
+    let account = signed_in(&state, &headers);
+    // A stock or index the backfill has not reached (or a range it has not):
+    // fetched now, ahead of the night's run, waited for ~8 s at most; what is
+    // kept is answered after, and the chart's next request gets the rest.
+    if account && crate::intraday::serves(&ask.symbol) && let Some(b) = crate::intraday_backfill::handle() {
+        let fill = b.fill(&ask.symbol, &ask.interval, ask.start, ask.end, crate::intraday_backfill::ON_DEMAND_WAIT).await;
+        if fill != crate::intraday_backfill::Fill::Kept {
+            tracing::debug!(symbol = ask.symbol, interval = ask.interval, ?fill, "intraday bars fetched on demand");
+        }
+    }
+    if let Some(body) = intraday_blocking(&state, account, &ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500)).await? {
         return Ok(private_json(body));
     }
     if let Some(stocks) = state.indices.stock(&ask.symbol) {
@@ -964,6 +976,13 @@ pub async fn candles(State(state): State<AppState>, headers: HeaderMap, Query(as
             return Err(ApiError::bad_request("Indian stocks have daily bars only: choose 1D or longer"));
         }
         return Ok(json(state.indices.stock_bars(stocks, &ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500))?));
+    }
+    // The index futures' and BANKEX's days: the broker's, to an account only (index_futures.rs).
+    if let Some(h) = crate::index_futures::handle().filter(|_| crate::index_futures::handles(&ask.symbol)) {
+        if !account {
+            return Err(ApiError(axum::http::StatusCode::UNAUTHORIZED, "sign in to see the broker's index futures and BANKEX".into()));
+        }
+        return Ok(private_json(h.bars(&ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500)).await?));
     }
     let s = series(&ask.symbol).ok_or_else(|| ApiError::bad_request("no such index"))?;
     // Told to a chart; `latest` answers a watchlist's other indices instead, with none of its bars.
@@ -994,6 +1013,11 @@ pub async fn latest(State(state): State<AppState>, headers: HeaderMap, Query(ask
         } else if let Some(bars) = intraday_blocking(&state, account, symbol, &ask.interval, None, None, 2).await.ok().flatten() {
             private = true;
             bars
+        } else if let Some(h) = crate::index_futures::handle().filter(|_| account && crate::index_futures::handles(symbol)) {
+            // An index future's or BANKEX's days, the broker's: a watchlist's other lengths are its days.
+            private = true;
+            let interval = if matches!(ask.interval.as_str(), "1w" | "1M") { ask.interval.as_str() } else { "1d" };
+            h.bars(symbol, interval, None, None, 2).await?
         } else if let Some(stocks) = state.indices.stock(symbol) {
             // A stock has no bar shorter than a day: a watchlist's other lengths are its days.
             let interval = if matches!(ask.interval.as_str(), "1w" | "1M") { ask.interval.as_str() } else { "1d" };
@@ -1332,12 +1356,13 @@ pub async fn financials(State(state): State<AppState>, Query(ask): Query<EventsA
 }
 
 /// `GET /api/delivery?market=index:RELIANCE_NS`: an NSE stock's delivered share of
-/// its volume by day for the last year, `[[ms, percent], ...]` oldest first.
+/// its volume and the shares delivered by day for the last year, `[[ms, percent,
+/// shares], ...]` oldest first: Frost Script's `delivery` and `delivered`.
 pub async fn delivery(State(state): State<AppState>, Query(ask): Query<EventsAsk>) -> ApiResult<Response> {
     let symbol = ask.market.strip_prefix("index:").unwrap_or(&ask.market);
     let nse = state.indices.exchange(crate::bhavcopy::Exch::Nse).ok_or_else(|| ApiError::bad_request("NSE's stocks are not read here"))?;
     let days = nse.stock_of(symbol).and_then(|s| nse.delivery_of(&s.ticker)).unwrap_or_default();
-    let rows: Vec<[f64; 2]> = days.iter().map(|&(day, pct)| [(day * DAY) as f64, pct]).collect();
+    let rows: Vec<[f64; 3]> = days.iter().map(|&(day, pct, qty)| [(day * DAY) as f64, pct, qty]).collect();
     Ok(daily_json(serde_json::to_vec(&rows).map_err(|e| ApiError::bad_request(e.to_string()))?.into()))
 }
 

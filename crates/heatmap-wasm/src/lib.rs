@@ -41,8 +41,10 @@
 //! chart_colormap(id)                  its colours from heat_lut
 //! chart_set(id, min, max, gamma, usd, group, sensitivity, sides)   0 min or max: worked out; group: rows a cell (SD);
 //!                                     sides: 0 summed, 1 apart (bids' and asks' colours), 2 bids alone, 3 asks alone
-//! chart_view(id, from, room, t0, tn, p0, p500, p1000, w, foot, bar_ms, extend) -> 1 when it reads;
-//!                                     extend: 0 off, -1 to the right edge, n bars
+//! chart_view(id, from, room, t0, tn, p0, p500, p1000, w, foot, bar_ms, extend, runs) -> 1 when it reads;
+//!                                     extend: 0 off, -1 to the right edge, n bars; runs: in heat_bytes, the
+//!                                     newest bar's index (f64), then `runs` pairs (bar, open time) where the
+//!                                     bars start a run of time
 //! chart_sync(id) -> n                 n closed columns of pixels in the scratch for the picture at x out[0],
 //!                                     out[1] 1 to clear the picture first; called until it gives 0
 //! chart_live(id) -> 1 or 0            the live column's pixels in the scratch, one wide
@@ -250,7 +252,14 @@ pub fn shade(size: f64, lo: f64, hi: f64, gamma: f64) -> i32 {
 
 /// Where the price pane stands and how time and price meet it, from the chart
 /// engine's numbers (web/src/engine/worker.ts, `heat`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+///
+/// Time runs a bar a `bar_ms` only while the bars do: a stock's chart has no
+/// bars for its nights, weekends and holidays. `runs` are where the bars in
+/// view start a run of time (their logical bar and open time, oldest first);
+/// within a run time goes on a bar a `bar_ms`, and from the end of its last bar
+/// to the next run it stands still — a column of the hours shut is no wider
+/// than nothing. Without runs time goes on evenly, as a coin's does.
+#[derive(Clone, Debug, PartialEq)]
 pub struct View {
     from: f64,
     newest: f64,
@@ -264,7 +273,11 @@ pub struct View {
     pub foot: f64,
     /// The latest column carried on: 0 not, -1 to the right edge, else so many bars.
     extend: f64,
+    runs: Vec<(f64, f64)>,
 }
+
+/// Runs of time more than this are not read: the rest goes on by time.
+pub const MAX_RUNS: usize = 2_000;
 
 impl View {
     /// `from` the logical bar at x 0, `room` the bars of room past the newest,
@@ -284,15 +297,79 @@ impl View {
         // A log scale puts the middle price below the middle of the two.
         let log = p0 > 0.0 && p1000 > 0.0 && (p500 - (p0 + p1000) / 2.0).abs() > (p0 - p1000).abs() * 1e-4;
         let f = |p: f64| if log { p.ln() } else { p };
-        Some(Self { from, newest, tn, bar_ms, px: w / span, log, a: f(p0), b: f(p1000), w, foot, extend })
+        Some(Self { from, newest, tn, bar_ms, px: w / span, log, a: f(p0), b: f(p1000), w, foot, extend, runs: Vec::new() })
+    }
+
+    /// The same view with the bars' runs of time (`[bar, open time]` pairs, oldest first; see
+    /// [`View`]) and the newest bar's index, which `room` is counted from. Ones out of order end them.
+    pub fn with_runs(mut self, newest: f64, runs: &[(f64, f64)]) -> Option<Self> {
+        let mut kept: Vec<(f64, f64)> = Vec::with_capacity(runs.len().min(MAX_RUNS));
+        for &(l, t) in runs.iter().take(MAX_RUNS) {
+            if !(l.is_finite() && t.is_finite()) || kept.last().is_some_and(|&(l0, t0)| l <= l0 || t <= t0) {
+                break;
+            }
+            kept.push((l, t));
+        }
+        if kept.is_empty() || !newest.is_finite() {
+            return Some(self);
+        }
+        // The room past the newest bar, as `new` had it; the bars before it are counted now, not timed.
+        let room = self.w / self.px - (self.newest + 0.5 - self.from);
+        let span = newest + room + 0.5 - self.from;
+        if !(span > 0.0) {
+            return None;
+        }
+        (self.runs, self.newest, self.px) = (kept, newest, self.w / span);
+        Some(self)
+    }
+
+    /// The logical bar `t` falls in, with its share of the bar.
+    fn logical(&self, t: f64) -> f64 {
+        let Some(&(l0, t0)) = self.runs.first() else { return self.newest + (t - self.tn) / self.bar_ms };
+        let j = self.runs.partition_point(|r| r.1 <= t);
+        if j == 0 {
+            return l0 + (t - t0) / self.bar_ms;
+        }
+        let (l, start) = self.runs[j - 1];
+        let on = (t - start) / self.bar_ms;
+        match self.runs.get(j) {
+            // Past the run's last bar, until the next run, the market was shut.
+            Some(&(next, _)) => l + on.min(next - l),
+            None => l + on,
+        }
+    }
+
+    /// When the logical bar `l` (and its share) was: in the hours shut between runs, as they start.
+    fn time_of(&self, l: f64) -> f64 {
+        let Some(&(l0, t0)) = self.runs.first() else { return self.tn + (l - self.newest) * self.bar_ms };
+        let j = self.runs.partition_point(|r| r.0 <= l);
+        let (start, t) = if j == 0 { (l0, t0) } else { self.runs[j - 1] };
+        t + (l - start) * self.bar_ms
+    }
+
+    /// The first time after `t` where time stops or starts again on the chart: a column copied
+    /// across it whole would be drawn where it does not stand.
+    pub fn cut_after(&self, t: f64) -> f64 {
+        let j = self.runs.partition_point(|r| r.1 <= t);
+        if j == 0 {
+            return self.runs.first().map_or(f64::INFINITY, |r| r.1);
+        }
+        let (l, start) = self.runs[j - 1];
+        match self.runs.get(j) {
+            Some(&(next, at)) => {
+                let end = start + (next - l) * self.bar_ms;
+                if end > t { end.min(at) } else { at }
+            }
+            None => f64::INFINITY,
+        }
     }
 
     pub fn x(&self, t: f64) -> f64 {
-        (self.newest + (t - self.tn) / self.bar_ms - 0.5 - self.from) * self.px
+        (self.logical(t) - 0.5 - self.from) * self.px
     }
 
     pub fn time(&self, x: f64) -> f64 {
-        self.tn + (x / self.px + self.from + 0.5 - self.newest) * self.bar_ms
+        self.time_of(x / self.px + self.from + 0.5)
     }
 
     pub fn y(&self, p: f64) -> f64 {
@@ -564,7 +641,7 @@ impl Chart {
     /// columns up to where the picture wraps; on a log scale, in strips. The live
     /// column comes from the scratch (source x -1), carried on to the right where asked.
     pub fn heat_ops(&self, tape: &Tape, out: &mut [f64]) -> usize {
-        let Some(v) = self.view.filter(|_| self.built && tape.newest >= 0) else { return 0 };
+        let Some(v) = self.view.as_ref().filter(|_| self.built && tape.newest >= 0) else { return 0 };
         let (ms, step) = (tape.ms, tape.step);
         let mut k = (tape.newest - COLS + 1).max(tape.column_of(v.time(0.0)));
         let last = tape.newest.min(tape.column_of(v.time(v.w)));
@@ -583,13 +660,23 @@ impl Chart {
         };
         let closed = last.min(tape.newest - 1);
         while k <= closed {
-            let end = closed.min(k + (COLUMNS - slot(k)) as i64 - 1);
-            copy(&mut n, slot(k) as f64, (end - k + 1) as f64, v.x(k as f64 * ms), v.x((end + 1) as f64 * ms));
+            // A run up to where the picture wraps, or where the chart's time stops or starts again.
+            let cut = ((v.cut_after(k as f64 * ms) / ms).floor() as i64 - 1).max(k);
+            let end = closed.min(k + (COLUMNS - slot(k)) as i64 - 1).min(cut);
+            let (x0, x1) = (v.x(k as f64 * ms), v.x((end + 1) as f64 * ms));
+            // The hours a market is shut take no room.
+            if x1 > x0 {
+                copy(&mut n, slot(k) as f64, (end - k + 1) as f64, x0, x1);
+            }
             k = end + 1;
         }
         if tape.holds(tape.newest) && last >= tape.newest {
             let x0 = v.x(tape.newest as f64 * ms);
             let mut x1 = v.x((tape.newest + 1) as f64 * ms);
+            // The live column of a market shut is carried on only where asked.
+            if x1 <= x0 && v.extend == 0.0 {
+                return n;
+            }
             if v.extend < 0.0 {
                 x1 = x1.max(v.w);
             } else if v.extend > 0.0 {
@@ -605,7 +692,7 @@ impl Chart {
     /// taken a few together (up to MAX_CELL_SPAN), on fixed boundaries so the figures stand
     /// still as the chart pans, each the book at its group's last column, as a wider column is.
     pub fn cell_ops(&self, tape: &Tape, min_w: f64, min_h: f64, out: &mut [f64]) -> usize {
-        let Some(v) = self.view.filter(|_| self.built && tape.newest >= 0) else { return 0 };
+        let Some(v) = self.view.as_ref().filter(|_| self.built && tape.newest >= 0) else { return 0 };
         let (ms, step) = (tape.ms, tape.step);
         let column = v.x(ms) - v.x(0.0);
         let ch = (v.y(0.0) - v.y(step * self.group as f64)).abs();
@@ -627,6 +714,10 @@ impl Chart {
             let start = k;
             k += span;
             let Some(last) = (start..k).rev().find(|&j| tape.holds(j)) else { continue };
+            // In the hours a market is shut a cell has no room.
+            if v.x(k as f64 * ms) - v.x(start as f64 * ms) < cw * 0.5 {
+                continue;
+            }
             self.cells(tape, last, &mut col);
             for &(g0, s, _) in col.iter().filter(|c| c.0 + self.group > g_lo && c.0 <= g_hi) {
                 if (n + 1) * 6 > out.len() {
@@ -645,7 +736,7 @@ impl Chart {
     /// summed out from the price each way, for a line. Seven numbers a cell: x, y,
     /// w, h, side (1 ask, 0 bid), the summed depth's x, and its colour on the heatmap's scale.
     pub fn profile_ops(&self, tape: &Tape, out: &mut [f64]) -> usize {
-        let Some(v) = self.view.filter(|_| tape.holds(tape.newest)) else { return 0 };
+        let Some(v) = self.view.as_ref().filter(|_| tape.holds(tape.newest)) else { return 0 };
         let step = tape.step;
         let mut col = Vec::with_capacity(ROWS);
         // Both sides of the book, whichever the heatmap shows: each cell on the side it leans to.
@@ -697,7 +788,7 @@ impl Chart {
 
     /// The cells around `x, y`: `size` columns by `size` rows (3 or 5), a column as wide as about ten pixels.
     pub fn hover(&self, tape: &Tape, x: f64, y: f64, size: usize, out: &mut [f64]) -> bool {
-        let Some(v) = self.view.filter(|_| tape.newest >= 0) else { return false };
+        let Some(v) = self.view.as_ref().filter(|_| tape.newest >= 0) else { return false };
         if x > v.w || y < 0.0 || y > v.foot {
             return false;
         }
@@ -985,10 +1076,19 @@ pub extern "C" fn chart_rebuild(id: u32) {
 
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn chart_view(id: u32, from: f64, room: f64, t0: f64, tn: f64, p0: f64, p500: f64, p1000: f64, w: f64, foot: f64, bar_ms: f64, extend: f64) -> u32 {
-    let view = View::new(from, room, t0, tn, p0, p500, p1000, w, foot, bar_ms, extend);
+pub extern "C" fn chart_view(id: u32, from: f64, room: f64, t0: f64, tn: f64, p0: f64, p500: f64, p1000: f64, w: f64, foot: f64, bar_ms: f64, extend: f64, runs: u32) -> u32 {
+    // The newest bar's index, then `runs` pairs of f64, in heat_bytes.
+    let (newest, runs): (f64, Vec<(f64, f64)>) = S.with_borrow(|s| {
+        let f = |c: &[u8]| f64::from_le_bytes(c.try_into().unwrap_or([0; 8]));
+        if runs == 0 || s.bytes.len() < 8 {
+            return (f64::NAN, Vec::new());
+        }
+        (f(&s.bytes[..8]), s.bytes[8..].chunks_exact(16).take(runs as usize).map(|c| (f(&c[..8]), f(&c[8..]))).collect())
+    });
+    let view = View::new(from, room, t0, tn, p0, p500, p1000, w, foot, bar_ms, extend).and_then(|v| v.with_runs(newest, &runs));
+    let ok = view.is_some();
     chart_mut(id, |c, _| c.set_view(view));
-    u32::from(view.is_some())
+    u32::from(ok)
 }
 
 #[unsafe(no_mangle)]
@@ -1038,7 +1138,7 @@ pub extern "C" fn chart_profile_ops(id: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn chart_clip(id: u32) -> u32 {
-    with_chart(id, 0, |c, _, _, _, out| match c.view {
+    with_chart(id, 0, |c, _, _, _, out| match &c.view {
         Some(v) => {
             (out[0], out[1]) = (v.w, v.foot);
             1
@@ -1163,12 +1263,152 @@ mod tests {
         assert!(out[2] >= 30.0, "a group as wide as a figure: {}", out[2]);
         assert_eq!(c.cell_ops(&t, 5_000.0, 20.0, &mut out), 0, "too many columns to a figure: none");
         assert_eq!(c.cell_ops(&t, 5.0, 5_000.0, &mut out), 0, "rows too short: none");
-        let v = c.view.unwrap();
+        let v = c.view.clone().unwrap();
         assert!(c.hover(&t, v.x(10_015.5 * SAMPLE_MS), v.y((2272.0 + 128.5) * 25.0), 5, &mut out));
         // 5 times, span, 5 prices, step, 25 sizes, 25 colours, mid: the middle cell is the wall.
         assert_eq!(out[12 + 12], 10.0);
         assert_eq!(out[12 + 25 + 12], 255.0);
         assert_eq!(out[11], 25.0);
+    }
+
+    /// MACPOWER's book as the server sends it (bins/server depth.rs `macpower`): best bid
+    /// ₹2,456.90, best ask ₹2,461.00, rows of ₹0.30 around the mid ₹2,458.95, bids down to
+    /// the column's foot, asks heavier near the price or not.
+    fn macpower(heavy_near_asks: bool) -> (Vec<f32>, f32, f32) {
+        let (step, base) = (0.3, 8_068i64);
+        let mut sizes = vec![0f32; ROWS];
+        let mut put = |p: f64, q: f32| {
+            let r = (p / step + 1e-7).floor() as i64 - base;
+            if (0..ROWS as i64).contains(&r) {
+                sizes[r as usize] += q;
+            }
+        };
+        let bids = [(2456.9, 1.0), (2456.8, 2.0), (2456.1, 4.0), (2455.4, 3.0), (2455.3, 2.0)].into_iter().chain((0..61).map(|i| (2455.0 - f64::from(i) * 0.9, if i == 6 { 849.0 } else { 56.0 })));
+        let near = [(2461.0, 1.0), (2461.2, 1.0), (2461.7, 2.0), (2461.9, 4.0), (2462.0, 10.0)];
+        let asks: Vec<(f64, f32)> = if heavy_near_asks {
+            near.into_iter().chain((0..28).map(|i| (2462.5 + f64::from(i), if i == 10 { 984.0 } else { 198.0 }))).collect()
+        } else {
+            near.into_iter().chain((0..20).map(|i| (2463.0 + f64::from(i) * 1.5, 40.0))).chain((0..20).map(|i| (2520.0 + f64::from(i) * 4.0, 276.0))).collect()
+        };
+        let (mut b, mut a) = (0f32, 0f32);
+        for (p, q) in bids {
+            put(p, q);
+            b += if p >= base as f64 * step { q } else { 0.0 };
+        }
+        for (p, q) in asks {
+            put(p, q);
+            a += if p < (base + ROWS as i64) as f64 * step { q } else { 0.0 };
+        }
+        (sizes, b, a)
+    }
+
+    /// The profile of a stock's book: asks over the price, bids under it, each side's
+    /// summed depth at its far end as long as the side's shares within the rows.
+    #[test]
+    fn the_book_now_stands_asks_over_bids_and_sums_each_side() {
+        for heavy_near_asks in [false, true] {
+            let (sizes, bids, asks) = macpower(heavy_near_asks);
+            let mut t = Tape::new(SAMPLE_MS);
+            t.put(10_000, 0.3, 8_068, 2_458.95, 0.0, &sizes);
+            let mut c = Chart::new(0);
+            c.colormap(&lut());
+            c.set(0.0, 0.0, 1.0, false, 1, 1, Sides::Summed);
+            // A log scale from ₹2,520 at the top to ₹2,400 at the foot, as the owner's chart had it.
+            let mid_p = (2_520.0f64 * 2_400.0).sqrt();
+            c.set_view(View::new(0.0, 5.0, 9_990.0 * SAMPLE_MS, 10_000.0 * SAMPLE_MS, 2_520.0, mid_p, 2_400.0, 800.0, 1000.0, SAMPLE_MS, -1.0));
+            let v = c.view.clone().unwrap();
+            let mut out = vec![0.0; OUT];
+            let n = c.profile_ops(&t, &mut out);
+            let cells: Vec<&[f64]> = out[..n * 7].chunks(7).collect();
+            // The price's row: ₹2,458.80 to ₹2,459.10. Asks wholly over it, bids wholly under it.
+            let (top, foot) = (v.y(2_459.1), v.y(2_458.8));
+            for c in &cells {
+                if c[4] == 1.0 {
+                    assert!(c[1] + c[3] <= top + 1e-6, "an ask under the price: {c:?}");
+                } else {
+                    assert!(c[1] >= foot - 1e-6, "a bid over the price: {c:?}");
+                }
+            }
+            // The best of each side where the book has it.
+            let nearest = |side: f64| cells.iter().filter(|c| c[4] == side).map(|c| v.price(c[1] + c[3] / 2.0)).min_by(|a, b| (a - 2_458.95).abs().total_cmp(&(b - 2_458.95).abs())).unwrap();
+            assert!((nearest(1.0) - 2_461.05).abs() < 0.2 && (nearest(0.0) - 2_456.85).abs() < 0.2, "{} {}", nearest(1.0), nearest(0.0));
+            // Each side's summed depth at its far end, against the other's: as their shares within the rows.
+            let far = |side: f64| cells.iter().filter(|c| c[4] == side).map(|c| 800.0 - c[5]).fold(0.0, f64::max);
+            let (fb, fa) = (far(0.0), far(1.0));
+            assert!(((fa / fb) / f64::from(asks / bids) - 1.0).abs() < 0.03, "{fa} / {fb} against {asks} / {bids}");
+            assert_eq!(fb.max(fa), DEPTH_PX, "the heavier side's sum reaches the furthest");
+            if heavy_near_asks {
+                assert!(fa > fb, "more sellers near the price: the upper half is the longer");
+            } else {
+                assert!(fb > fa, "the sellers rest past the rows: the lower half is the longer");
+            }
+        }
+    }
+
+    /// An NSE stock's 5-minute chart: 75 bars a day, 09:15 to 15:30 IST, and nothing
+    /// between. Its heatmap's columns stand under the bars they were taken in.
+    #[test]
+    fn a_stocks_columns_stand_under_their_bars_across_the_nights() {
+        const BAR: f64 = 300_000.0;
+        const MS: f64 = 60_000.0;
+        // 03:45 UTC on two days in a row.
+        let open = |day: f64| 1_765_000_000_000f64 - 1_765_000_000_000f64 % 86_400_000.0 + day * 86_400_000.0 + 13_500_000.0;
+        let (d0, d1) = (open(0.0), open(1.0));
+        // Yesterday's 75 bars (0..75), today's 40 (75..115): the newest opened at 12:30 IST.
+        let tn = d1 + 39.0 * BAR;
+        let mut t = Tape::new(MS);
+        // A column a minute through yesterday's session and today's, a wall at row 128.
+        for day in [d0, d1] {
+            let mut at = day;
+            while at < (day + 375.0 * 60_000.0).min(tn + BAR) {
+                t.sample(at, 0.5, 8000, 4064.0, 0.0, &column(128, 1.0));
+                at += MS;
+            }
+        }
+        let mut c = Chart::new(0);
+        c.colormap(&lut());
+        c.set(0.0, 0.0, 1.0, false, 1, 1, Sides::Summed);
+        let (mut cells, mut px) = (Vec::new(), vec![0; STRIP * HEIGHT]);
+        while c.sync(&t, &mut cells, &mut px).is_some() {}
+        // The plot: bars 40 to 114 at 10 px each, 10 bars of room.
+        let (w, from, room) = (850.0, 40.0, 10.0);
+        let bar_x = |i: f64| (i - 0.5 - from) * w / (114.0 + room + 0.5 - from);
+        let view = || View::new(from, room, d0 + 40.0 * BAR, tn, 4100.0, 4064.0, 4028.0, w, 1000.0, BAR, 0.0).unwrap();
+        let mut out = vec![0.0; OUT];
+        let spans = |c: &Chart, out: &mut [f64]| -> Vec<(f64, f64)> {
+            let n = c.heat_ops(&t, out);
+            out[..n * 8].chunks(8).map(|o| (o[4], o[4] + o[6])).collect()
+        };
+
+        // By time alone, the night's 17¾ hours push today's columns far right of today's bars.
+        c.set_view(Some(view()));
+        let by_time = spans(&c, &mut out);
+        let newest = by_time.iter().map(|s| s.1).fold(f64::MIN, f64::max);
+        assert!(newest > bar_x(115.0) + 50.0, "time alone puts the newest column off its bar: {newest} vs {}", bar_x(115.0));
+
+        // With the bars' runs of time: today's first column at today's first bar, the newest at the newest bar.
+        c.set_view(view().with_runs(114.0, &[(39.0, d0 + 39.0 * BAR), (75.0, d1)]));
+        let ops = spans(&c, &mut out);
+        assert!(!ops.is_empty());
+        let right = ops.iter().map(|s| s.1).fold(f64::MIN, f64::max);
+        assert!((right - bar_x(115.0)).abs() < 1e-6, "the newest column ends with the newest bar: {right} vs {}", bar_x(115.0));
+        // No copy spans the night: each lies within one day's bars.
+        let night = bar_x(75.0);
+        assert!(ops.iter().all(|s| s.1 <= night + 1e-6 || s.0 >= night - 1e-6), "{ops:?}");
+        // Today's columns start at today's first bar, yesterday's end at yesterday's last.
+        assert!(ops.iter().any(|s| (s.0 - night).abs() < 1e-6));
+        assert!(ops.iter().any(|s| (s.1 - night).abs() < 1e-6));
+        let v = c.view.clone().unwrap();
+        assert!((v.x(d1 + 7.0 * BAR) - bar_x(82.0)).abs() < 1e-6, "10:50 today stands at its bar");
+        assert!((v.time(bar_x(82.0)) - (d1 + 7.0 * BAR)).abs() < 1e-3, "and back");
+        assert!((v.x(d0 + 60.0 * BAR) - bar_x(60.0)).abs() < 1e-6, "14:15 yesterday too");
+        // The hours shut take no room: 16:00 yesterday and 09:00 today stand where today starts.
+        assert!((v.x(d0 + 80.0 * BAR) - night).abs() < 1e-6 && (v.x(d1 - 900_000.0) - night).abs() < 1e-6);
+        // The magnifier finds the wall under today's bars.
+        assert!(c.hover(&t, bar_x(100.2), v.y(4064.25), 3, &mut out));
+        // Runs out of order, or none, leave time as it was.
+        assert_eq!(view().with_runs(114.0, &[]), Some(view()));
+        assert_eq!(view().with_runs(114.0, &[(75.0, d1), (39.0, d0)]).unwrap().runs.len(), 1);
     }
 
     #[test]

@@ -112,7 +112,7 @@ export function watchDay(market: string, onDay: (day: Day) => void, trades = fal
     if (!live) return;
     offs.push(hub.subscribe(ref.venue, { kind: 'kline', symbol, interval: '1d' }, listener));
     // NSE's markets streamed from the server's broker feed: every trade moves the price.
-    const nse = ref.venue === 'index' && /_NS$|_NSEI$/.test(symbol);
+    const nse = ref.venue === 'index' && /_NS$|_NSEI$|_BSEI$|^SENSEX$|^BANKEX$/.test(symbol);
     if ((trades && ref.venue.startsWith('binance')) || nse) offs.push(hub.subscribe(ref.venue, { kind: 'trades', symbol }, listener));
   }, () => {});
   return () => {

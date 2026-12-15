@@ -46,8 +46,43 @@ const STABLE = new Set([...DOLLARS, 'TUSD', 'DAI', 'USDE', 'USDS', 'USD1', 'PYUS
  */
 const ALIASES: Record<string, string> = { SPX: 'SP500', US500: 'SP500', SPX500: 'SP500', NASDAQ: 'XYZ100', NDX: 'XYZ100', NAS100: 'XYZ100', US100: 'XYZ100', NQ: 'XYZ100', ES: 'SP500', JKSE: 'IHSG', COMPOSITE: 'IHSG' };
 
-/** Common symbol prefixes that name no exchange of ours: `CRYPTOCAP:TOTAL2`, `TVC:VIX`. */
-const PREFIXES = new Set(['CRYPTO', 'INDEX', 'CRYPTOCAP', 'TVC', 'CBOE', 'SP', 'NASDAQ', 'IDX']);
+/**
+ * What India's indices are called, spaces and punctuation left out: the
+ * names traders, NSE's derivatives and other terminals use for them. Each
+ * leads the list when typed whole, and is found as it is typed (`BANKNIF`).
+ * The official names (`NIFTY BANK`, `NIFTY IT`) are found as written anyway.
+ */
+const INDEX_NAMES = new Map<string, readonly string[]>(Object.entries({
+  NIFTY_50_NSEI: ['NIFTY', 'NIFTY50', 'N50', 'NIFTYFIFTY', 'CNXNIFTY', 'NSEI'],
+  NIFTY_BANK_NSEI: ['BANKNIFTY', 'NIFTYBANK', 'BNIFTY', 'NSEBANK'],
+  NIFTY_FINANCIAL_SERVICES_NSEI: ['FINNIFTY', 'NIFTYFIN', 'NIFTYFINSERVICE', 'NIFTYFINSERVICES', 'NIFTYFINANCIAL', 'NIFTYFINANCIALSERVICES'],
+  NIFTY_MIDCAP_SELECT_NSEI: ['MIDCPNIFTY', 'MIDCAPNIFTY', 'NIFTYMIDCAPSELECT', 'NIFTYMIDSELECT'],
+  NIFTY_NEXT_50_NSEI: ['NIFTYNXT50', 'NIFTYNEXT50', 'NIFTYJUNIOR', 'NEXT50'],
+  NIFTY_MIDCAP_100_NSEI: ['MIDCAP100', 'NIFTYMIDCAP100', 'NIFTYMID100', 'NIFTYMID100FREE', 'MIDCAP'],
+  NIFTY_SMALLCAP_100_NSEI: ['SMALLCAP100', 'NIFTYSMALLCAP100', 'NIFTYSMLCAP100', 'SMALLCAP'],
+  NIFTY_MIDCAP_50_NSEI: ['NIFTYMCAP50', 'MIDCAP50', 'NIFTYMIDCAP50'],
+  NIFTY_IT_NSEI: ['NIFTYIT', 'CNXIT'],
+  NIFTY_PRIVATE_BANK_NSEI: ['NIFTYPVTBANK', 'PVTBANK'],
+  NIFTY_PSU_BANK_NSEI: ['NIFTYPSUBANK', 'PSUBANK'],
+  NIFTY_CONSUMER_DURABLES_NSEI: ['NIFTYCONSRDURBL', 'NIFTYCONSUMERDURABLES'],
+  NIFTY_TOTAL_MARKET_NSEI: ['NIFTYTOTALMKT', 'NIFTYTOTALMARKET'],
+  NIFTY_INFRASTRUCTURE_NSEI: ['NIFTYINFRA'],
+  INDIA_VIX_NSEI: ['INDIAVIX', 'VIX', 'NIFTYVIX'],
+  SENSEX: ['SENSEX', 'BSESENSEX', 'SENSEX30', 'BSE30', 'BSESN'],
+}));
+/** The other way round: the index each name is. */
+const BY_INDEX_NAME = new Map([...INDEX_NAMES].flatMap(([symbol, names]) => names.map((n) => [n, symbol] as const)));
+
+/** A name without its spaces and punctuation: `BAJAJ-AUTO` is BAJAJAUTO, `M&M` MM, `Nifty 50` NIFTY50. Each worked out once. */
+const flats = new Map<string, string>();
+export const flat = (s: string): string => {
+  let f = flats.get(s);
+  if (f === undefined) flats.set(s, (f = s.toUpperCase().replace(/[^A-Z0-9]/g, '')));
+  return f;
+};
+
+/** Common symbol prefixes that name no exchange of ours: `CRYPTOCAP:TOTAL2`, `TVC:VIX`, `NSE:NIFTY`. */
+const PREFIXES = new Set(['CRYPTO', 'INDEX', 'CRYPTOCAP', 'TVC', 'CBOE', 'SP', 'NASDAQ', 'IDX', 'NSE', 'BSE']);
 
 /** A coin under every name it trades as: Binance's 1000SHIB is Bybit's SHIB1000. Each name worked out once: the search asks for every market's on each keystroke. */
 const coins = new Map<string, string>();
@@ -92,7 +127,9 @@ function perCoin(list: Product[]): Product[] {
 }
 
 /**
- * Exact symbol, then base, then prefixes, then substrings; ties by how much the
+ * Exact symbol, then an index's common name (`BANKNIFTY`), then base (also
+ * spelt without its spaces and punctuation: `BAJAJAUTO`, `MM`, `NIFTY50`),
+ * then prefixes, then substrings; ties by how much the
  * coin trades everywhere, then by the market's own turnover — so "SO" is SOL
  * before SONIC, and BTC's most traded market leads its others. With nothing
  * typed, each coin shows once, the most traded first; or the day's movers.
@@ -126,6 +163,8 @@ export function rank(
   }
   const needle = terms.join('');
   const alias = ALIASES[needle];
+  const bare = flat(needle);
+  const index = BY_INDEX_NAME.get(bare);
   const scored: [number, number, Product][] = [];
   for (const p of products) {
     if (kind !== 'all' && p.kind !== kind) continue;
@@ -134,11 +173,16 @@ export function rank(
     let score = 1;
     if (needle) {
       if (p.symbol === needle) score = 100;
+      else if (index === p.symbol) score = 95;
       else if (p.base === needle) score = 90;
+      else if (bare && flat(p.base) === bare) score = 88;
       else if (alias && p.base === alias) score = 80;
       else if (p.symbol.startsWith(needle)) score = 70;
+      else if (bare && INDEX_NAMES.get(p.symbol)?.some((n) => n.startsWith(bare))) score = 65;
       else if (p.base.startsWith(needle)) score = 60;
+      else if (bare && flat(p.base).startsWith(bare)) score = 58;
       else if (p.symbol.includes(needle)) score = 30;
+      else if (bare && flat(p.symbol).includes(bare)) score = 25;
       else continue;
     }
     // Turnover is counted in the quote: a BTC/IDR market's runs to trillions

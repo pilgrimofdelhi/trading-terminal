@@ -19,6 +19,7 @@ mark(crossover(close, average), "Up", below, green)
 - **Backtests:** a script that gives orders (`long`, `short`, `exit`, `stop`, `target`) is a strategy. It is filled bar by bar as an exchange would fill it: at the next open, with fees, slippage, funding and liquidation, and with a lower timeframe's bars deciding a bar that reached both its stop and its target ([`src/strategy.rs`](src/strategy.rs)).
 - **Alerts:** `alert(condition, "Text")` marks each bar where the condition held, and makes the script an alert of its own. At each close it is run again, in the page or on the server (`bins/server/src/rule_watch.rs`, under `ALERT_STEPS`, 5 million steps), and sends the text of each `alert` that held on the bar just closed. 8 a script; the text may be made from values.
 - **Other markets:** `close("okx-spot:ETH")`, `cvd("bybit-perp")` and the like read another market on the chart's bars. Not in an alert's script, which reads its own market alone.
+- **Indian stocks:** `delivery` and `delivered`, an NSE stock's share of its traded shares taken into demat each day, in percent, and those shares, from NSE's daily delivery file; `na` on other markets. Given by the page as a market named `delivery` (`DELIVERY` in [`src/lib.rs`](src/lib.rs)), read only once a script reads them, and not in an alert's script.
 - **Higher timeframes:** `high("1D", 1)` the chart's own; `close("bybit-perp@1h")` another market's, built from its bars on the chart's timeframe.
 - **Language:** numbers, texts, lists, functions of your own, `if`, `for … by`, `while`, `break`, `continue`, `state` kept from bar to bar, `x[n]` to look back.
 - **Built in:** the usual averages and windows (`sma`, `ema`, `rsi`, `atr`, `highest`, `pivothigh`, `crossover`…), maths, dates, and colours as `#hex`, `rgb()` and `alpha()`.
@@ -45,7 +46,7 @@ src/compile.rs   the tree checked and written out: names, kinds, functions inlin
 src/run.rs       the per-bar machine, counting steps; lists are rings
 src/lib.rs       the limits, the output types, `run`, `run_alerts`, `backtest` and `describe`
 src/tests.rs     every built-in source against Stonky's own indicators, mistakes, limits, hostile scripts
-sources/*.frost  Stonky's built-in indicators written in Frost Script, EMA and SMA Cross with alerts, and a SuperTrend example
+sources/*.frost  Stonky's built-in indicators written in Frost Script, EMA and SMA Cross with alerts, Delivery % (an NSE stock's delivery), and a SuperTrend example
 ```
 
 `crates/frost-script-wasm` is the browser's module: a C ABI of bytes and numbers, no imports, loaded by the chart's worker only when a chart has a script. The server checks saved scripts (`bins/server/src/scripts.rs`) and runs script alerts (`bins/server/src/rule_watch.rs`) with the same crate.

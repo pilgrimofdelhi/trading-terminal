@@ -1,21 +1,18 @@
 /**
- * A long or short position's Inputs, laid out as rsalianto's trade form: the
- * strategy it was taken on, its prices and size, what those come to, the legs
- * drawn with it — partial take profits, partial cut losses, added entries — and,
- * for a browser signed in to keep a journal, its notes and a close by hand. The
- * prices, the size and the legs are the drawing's and show on the chart as they
- * are typed; the strategy, the notes and the close are the journal's trade's,
- * saved once the drawing is.
+ * A long or short position's Inputs, laid out as rsalianto's trade form: its
+ * prices and size, what those come to, and the legs drawn with it — partial
+ * take profits, partial cut losses, added entries. All of it is the drawing's
+ * and shows on the chart as it is typed. (The chart-drawn journal that also
+ * kept each position as a trade, with a strategy, notes and a close by hand,
+ * is retired: the trade journal now records real and paper trades by itself.)
  */
-import { createMemo, createSignal, For, Index, type JSX, onMount, Show } from 'solid-js';
+import { createMemo, For, Index, type JSX, Show } from 'solid-js';
 import type { DrawingPoint } from '../engine/protocol';
-import { api } from '../lib/api';
 import type { Style } from '../lib/drawing-style';
 import { Icon } from '../lib/icons';
-import { cents, coinsFor, figures, figuresOf, fits, fullEntry, lossPerCoin, marginFor, MAX_LEGS, parseLegs, serializeLegs, type DrawnLeg } from '../journal/legs';
-import { book, FILL_LABEL, journalApi, localInput, money, pnl, rMultiple, rText, stamp, STATUS_LABEL, type LegKind, type Trade, type TradePatch } from '../journal/model';
-import { Readout } from '../journal/Readout';
-import { StrategyPicker } from '../journal/strategies';
+import { cents, coinsFor, figures, figuresOf, fits, fullEntry, lossPerCoin, marginFor, MAX_LEGS, parseLegs, serializeLegs, type DrawnLeg } from '../position/legs';
+import { money, type LegKind } from '../position/trades';
+import { Readout } from '../position/Readout';
 import { NumField } from './controls';
 import { tl, tlf } from '../lib/i18n';
 
@@ -31,7 +28,6 @@ const WHERE: Record<LegKind, string> = {
 };
 
 export function PositionTicket(props: {
-  drawingId: number;
   kind: string;
   style: Style;
   points: DrawingPoint[];
@@ -41,8 +37,6 @@ export function PositionTicket(props: {
   setPrice(i: number, price: number): void;
   num(key: string, fallback: number): number;
   str(key: string, fallback?: string): string;
-  /** Ok saves the drawing, then calls what this hands it. */
-  register(save: () => Promise<void>): void;
 }) {
   const tick = () => 10 ** -props.precision;
   const long = props.kind === 'long';
@@ -98,44 +92,6 @@ export function PositionTicket(props: {
   const made = createMemo(() => figures(entry(), stop(), target(), coins(), live(), dir));
   const hasAdds = () => live().some((l) => l.kind === 'add');
 
-  // The journal's side: kept for a browser signed in with Telegram.
-  const [signedIn, setSignedIn] = createSignal<boolean | null>(null);
-  const [trade, setTrade] = createSignal<Trade | null>(null);
-  const [strategy, setStrategy] = createSignal('');
-  const [notes, setNotes] = createSignal('');
-  const [exitPrice, setExitPrice] = createSignal('');
-  const [exitAt, setExitAt] = createSignal(localInput(Date.now()));
-  const mine = (list: Trade[]) => list.find((t) => t.drawingId === props.drawingId) ?? null;
-  onMount(() => {
-    void api
-      .account()
-      .then(async (a) => {
-        setSignedIn(!!a.account);
-        if (!a.account) return;
-        const t = mine(await journalApi.trades());
-        setTrade(t);
-        setStrategy(t?.strategy ?? '');
-        setNotes(t?.notes ?? '');
-      })
-      .catch(() => setSignedIn(false));
-  });
-  props.register(async () => {
-    if (!signedIn()) return;
-    // A position drawn before signing in has its trade once the drawing is saved.
-    const t = trade() ?? mine(await journalApi.trades());
-    if (!t) return;
-    const patch: TradePatch = {};
-    if (strategy() !== t.strategy) patch.strategy = strategy();
-    if (notes() !== t.notes) patch.notes = notes();
-    const x = Number(exitPrice());
-    if (exitPrice().trim() !== '' && x > 0) Object.assign(patch, { status: 'closed', exit: x, closedAt: new Date(exitAt()).getTime() || Date.now() });
-    if (Object.keys(patch).length > 0) await journalApi.update(t.id, patch);
-  });
-  const settled = () => {
-    const t = trade();
-    return t !== null && t.status !== 'planned' && t.status !== 'open';
-  };
-
   const field = (label: string, input: JSX.Element, hint?: () => string, tone?: string) => (
     <label class="tfield">
       <span class="tlabel">{label}</span>
@@ -158,10 +114,6 @@ export function PositionTicket(props: {
 
   return (
     <div class="ticket">
-      <Show when={signedIn() !== false} fallback={<p class="tnote">{tl('Strategy and notes go to the journal once you sign in with Telegram (Journal, in the top bar).')}</p>}>
-        <StrategyPicker value={strategy()} onChange={setStrategy} />
-      </Show>
-
       <div class="tgrid">
         {field('Entry', <NumField value={round(entry())} onValue={(v) => props.setPrice(0, v)} step={tick()} label="Entry price" />)}
         {field('Stop loss', <NumField value={round(stop())} onValue={(v) => props.setPrice(1, v)} step={tick()} label="Stop loss" />, () => pctText(stop()), 'bear')}
@@ -258,51 +210,6 @@ export function PositionTicket(props: {
           }}
         </Index>
       </div>
-
-      <Show when={signedIn()}>
-        <textarea class="dinput tnotes" rows={2} maxLength={4000} aria-label={tl('Notes')} placeholder={tl('Notes: setup, emotions, lessons learned…')} value={notes()} onInput={(e) => setNotes(e.currentTarget.value)} />
-        <Show
-          when={!settled()}
-          fallback={
-            <p class="tnote num">
-              {tl(STATUS_LABEL[trade()!.status])} {stamp(trade()!.closedAt)} · {money(pnl(trade()!))} · {rText(rMultiple(trade()!))}
-            </p>
-          }
-        >
-          <details class="tmore" open={exitPrice() !== ''}>
-            <summary>{tl('Close by hand')}</summary>
-            <div class="tgrid two">
-              {field('Exit price', <input class="dinput num" type="number" inputmode="decimal" step={tick()} placeholder="—" value={exitPrice()} onInput={(e) => setExitPrice(e.currentTarget.value)} />)}
-              {field('Exit date', <input class="dinput" type="datetime-local" value={exitAt()} onInput={(e) => setExitAt(e.currentTarget.value)} />)}
-            </div>
-          </details>
-        </Show>
-      </Show>
-
-      <Show when={trade()}>
-        {(t) => (
-          <div class="tstatus num">
-            <span class="tlabel">{tl('Journal')}</span>
-            <span>{tl(STATUS_LABEL[t().status])}</span>
-            <Show when={t().status === 'planned'}>
-              <span class="dim">{tl('waiting for the entry')}</span>
-            </Show>
-            <Show when={t().openedAt !== null}>
-              <span class="dim">{tl('opened')} {stamp(t().openedAt)}</span>
-            </Show>
-            <For each={t().fills.filter((f) => f.kind !== 'entry')}>
-              {(f) => (
-                <span class="dim">
-                  {tl(FILL_LABEL[f.kind])} {qtyText(f.qty / lot())} @ {round(f.price)} · {stamp(f.at)}
-                </span>
-              )}
-            </For>
-            <Show when={t().status === 'open' && t().fills.length > 0}>
-              <span class="dim">{tl('held')} {qtyText(book(t()).held / lot())}</span>
-            </Show>
-          </div>
-        )}
-      </Show>
     </div>
   );
 }

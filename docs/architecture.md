@@ -92,7 +92,7 @@ row.
    own: a hit sliding in or fading redraws those few rows, never the candles
    and studies under them — in a cascade, hits arrive faster than the price
    moves. A chart
-   not seen — its tab switched away, or the workspace under the journal or
+   not seen — its tab switched away, or the workspace under
    training — keeps its market live and draws nothing, and with no chart
    seen the worker's frame loop stops. Studies are worked out over every bar
    held when the bars change; a hidden study is not worked out at all until it
@@ -173,8 +173,6 @@ The file format is described in [format.md](format.md).
 | `GET /api/markets` | the same as one object a market (2.4 MB, 350 KB gzipped), for pages loaded before `catalog` |
 | `GET /api/index/candles?symbol=&interval=&start=&end=&limit=` | an index's bars — TOTAL and its parts, the dominances, the VIX — as `[open, o, h, l, c, 0]`, oldest first, the forming one with them |
 | `GET /api/index/latest?symbols=&interval=` | the last two bars of each index named, by symbol: a watchlist's indices in one request |
-| `GET POST /api/journal` · `PATCH DELETE /api/journal/{id}` | this browser's journal trades — written only for an account, signed in with Telegram (403 otherwise) — tagged (`ETag`; asked with an unchanged tag, 304); add one by hand; set its strategy, notes or fees, its prices or its size (`qty`, `leverage`), close it by hand (`closed` at `exit`, `breakeven`, `cancelled`) or give it back to price (`auto: true`); delete it |
-| `GET /api/journal/reviews` · `PUT /api/journal/reviews/{week}` | this browser's weekly reviews; save a week's answers, for an account only |
 | `GET /api/training` · `GET /api/training/trades?run=` | training, for an account only: cash, leverages, positions with their liquidation prices, resting orders and the coins' live prices; a run's closed trades and every run's sum |
 | `POST /api/training/orders` · `DELETE /api/training/orders/{id}` | a market or limit order, long or short, with a take profit and stop loss; a resting order cancelled |
 | `PATCH /api/training/positions/{symbol}` · `POST /api/training/positions/{symbol}/close` · `POST /api/training/positions/{symbol}/reverse` · `PUT /api/training/leverage/{symbol}` · `POST /api/training/reset` | a position's take profit and stop loss; closed at the market, all or part; turned the other way at the market, as much against it, with no take profit or stop loss; a coin's leverage while it has no position or order; a new run at 100,000 |
@@ -211,7 +209,6 @@ Drawings and workspaces are scoped by the `x-tradoor-owner` header, the browser'
 | `workspace` | the terminal layout per browser id — panels, watchlists, indicators, theme, favourite timeframes — whole, with an optimistic version |
 | `tracked_market` | what the recorder keeps current, and from when |
 | `training_account`, `training_position`, `training_order`, `training_trade` | training per account's browser id: the run and its cash, the open positions and resting orders, and every position from first fill to flat, by run |
-| `journal_trade`, `journal_review` | the trading journal per account's browser id — each trade's legs and fills too — every long or short position drawn (tied to its drawing until that is deleted) and the trades added by hand, with how price or the hand closed them; and the weekly reviews' answers |
 | `market_cap`, `index_hour`, `index_bar`, `index_tick` | CoinGecko's crypto market cap with Bitcoin's, Ether's, Tether's, the ten largest's and the stablecoins' parts, a row a minute (some 50 MB a year), and each cap series rolled up by the hour; the VIX's daily bars from Cboe, the day's own moved by its delayed quote until the history carries it, and each new quote through the day |
 | `partition` | every file on disk: rows, bytes, sha256, first and last open |
 | `data_gap` | ranges the exchange could not supply |
@@ -323,54 +320,33 @@ currencies — listed with Hyperliquid's coins and asked for by their own names
 weekend's price is the market's guess at Monday's open. A search for SPX,
 NASDAQ or NDX finds them, after any market spelled so.
 
-The trading journal (`journal`, `web/src/journal`) is the Journal button in
-the top bar (the phone's menu has it too): a view over the workspace, its
-charts left running under it. Every long or short position drawn on a chart
-is a trade in it — the drawing's entry, stop and target, and the coins its
-size settings buy — written by the drawings API as the drawing is (`sync_drawing`) and moved with
-it. Deleting the drawing leaves the trade, untied; an undo that draws the same
-position again takes it back. Price decides how each went: a watcher reads
-each market's closed minutes from where it left off — Binance, Bybit,
-Hyperliquid, OKX and Bitget; another venue or an index is kept by hand — and
-walks every planned or open trade through them: open once price reaches the
-entry, then a win at the target or a loss at the stop, a minute reaching both
-counting as the stop. A box that reaches the bar forming when it was drawn is
-a trade taken then and weighed from that moment, however far back its left
-edge sits; one wholly on bars already past is a setup looked back on, weighed
-from its left edge. A status set by hand — closed at a price, break-even,
-cancelled — takes the trade out of price's hands until it is given back, and
-moving a drawing weighs its trade again from the start. A position is sized by
-its margin (`sizeBy` in its style; a margin of 100 at 10× until set): its coins
-are the margin times the leverage over the entry, so moving its stop changes
-what it risks and not its size. Set to keep its risk instead (`sizeBy: risk`,
-as positions drawn before margins were, which
-went over at the size they held), the stop moves its size. The chart's settings
-and the journal's forms show what the numbers come to as they are typed, the
-journal's keeping the margin too and writing it to the drawing. A position may carry
-legs, set in its settings (`PositionTicket`, laid out as rsalianto's trade
-form, its strategy picked from sketched cards) and drawn dashed across its box:
-partial take profits between the entry and the target, partial cut losses
-between the entry and the stop, and added entries — each a price and a percent
-of the size the entry buys, kept in the drawing's style as `legs`
-(`t,price,percent|c,…|a,…`). Price fills them as it reaches them, the stop's
-side first and nearest the entry first, each fill kept on the trade (`fills`);
-the trade closes once nothing is held, a win on the target's side and a loss
-on the stop's, and what it made is its fills against their average entry. Its
-risk, the unit of its R, is what it loses at the stop with every add and cut
-on the way filled. The view itself is
-rsalianto's journal: a dashboard of what the trades add up to (net P&L first;
-win rate, profit factor, average trade, drawdown; the equity curve, a P&L
-calendar, where it was made by pair, side or strategy, and the latest trades),
-the history — each trade
-opened to set its strategy and notes, close it by hand or open its chart —
-and the weekly review's nine questions beside the week's figures. A journal
-is kept for an account: a browser not signed in with Telegram is shown how to
-sign in, its positions are not written down, and the API turns its writes away
-(403); the watcher walks only accounts' trades.
+The top bar's trading group (`web/src/app/sections.ts`, `TopSections.tsx`)
+opens the sections a trader uses all day — Plan, Account, Journal, Screener,
+Pulse, and a More menu for the other India panels — where the layout already
+has them, or else in a drawer over the right of the workspace
+(`SectionDrawer.tsx`, its panel kept outside the layout) that can pin it in as
+a panel. **Journal** is the automatic trade journal (`journal::auto`,
+`panels/TradeJournalPanel`, docs/phase-d/design.md).
+
+The chart-drawn crypto journal that was here before (positions drawn on a
+chart kept as trades and walked against exchange minutes, trades added by
+hand, the weekly review) is removed: its view, its watcher, the drawings API's
+`sync_drawing` and its routes are gone, and its tables (`journal_trade`,
+`journal_review`), which held only mock data, are dropped by V65
+(docs/phase-d/design.md, "Top bar and journal"). A long or short position is a drawing alone: sized by its margin
+(`sizeBy` in its style; a margin of 100 at 10× until set) — its coins are the
+margin times the leverage over the entry, so moving its stop changes what it
+risks and not its size; set to keep its risk instead (`sizeBy: risk`), the stop
+moves its size. A position may carry legs, set in its settings
+(`PositionTicket`, laid out as rsalianto's trade form; the maths in
+`web/src/position`) and drawn dashed across its box: partial take profits
+between the entry and the target, partial cut losses between the entry and the
+stop, and added entries — each a price and a percent of the size the entry
+buys, kept in the drawing's style as `legs` (`t,price,percent|c,…|a,…`).
 
 Training (`training`, `web/src/training`) is paper trading on Binance's BTC,
 ETH and SOL perpetuals at their live prices, for an account: the Training
-button beside the Journal opens it over the workspace. The server follows
+button in the top bar opens it over the workspace. The server follows
 Binance's trades and mark prices for the three on one socket and fills from
 them — a market order at the last trade, a resting limit order when a trade
 reaches it (as a maker; one priced through the market fills at once as a

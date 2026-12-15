@@ -86,6 +86,7 @@ fn source(name: &str) -> &'static str {
         "aggregatedfunding" => include_str!("../sources/aggregatedfunding.frost"),
         "longshortratio" => include_str!("../sources/longshortratio.frost"),
         "coinbasepremium" => include_str!("../sources/coinbasepremium.frost"),
+        "delivery" => include_str!("../sources/delivery.frost"),
         _ => panic!("no source {name}"),
     }
 }
@@ -1042,4 +1043,82 @@ fn shapes_placed_from_the_right_edge() {
     assert_eq!(out.labels[0].x, RIGHT_EDGE);
     // Far past the bars: moved back whole, as wide as it was, not squeezed to nothing.
     assert_eq!((out.boxes[1].x1, out.boxes[1].x2), (n + MAX_AHEAD - 40.0, n + MAX_AHEAD));
+}
+
+/// An NSE stock's delivery as the page gives it: the percent as the close, the shares as the volume.
+fn delivery_given<'a>(pct: &'a [f64], shares: &'a [f64]) -> Other<'a> {
+    Other { market: DELIVERY, open: pct, high: pct, low: pct, close: pct, volume: shares, buy: &[] }
+}
+
+#[test]
+fn delivery_is_asked_for_then_read_on_each_bar() {
+    let (time, [open, high, low, close, volume], _) = two_markets();
+    let bare = Bars { time: &time, open: &open, high: &high, low: &low, close: &close, volume: &volume, buy: &[], others: &[] };
+    let src = "pane own\nplot(delivery, \"D\")\nplot(delivered, \"Q\")\nplot(delivery[1], \"Before\")\nplot(close(\"delivery\"), \"Same\")";
+    let first = run(src, &[], &bare, 2).unwrap();
+    assert_eq!(first.wanted, [DELIVERY], "asked for once, as a market is");
+    assert!(line(&first, "D").iter().chain(line(&first, "Q")).all(|v| v.is_nan()), "na until it is given");
+
+    let (pct, shares) = ([40.0, f64::NAN, 65.0, 50.0], [4_000.0, f64::NAN, 9_000.0, 7_000.0]);
+    let given = [delivery_given(&pct, &shares)];
+    let out = run(src, &[], &Bars { others: &given, ..bare }, 2).unwrap();
+    assert!(out.wanted.is_empty());
+    assert_eq!(out.read, [DELIVERY]);
+    let d = line(&out, "D");
+    assert_eq!((d[0], d[2], d[3]), (40.0, 65.0, 50.0));
+    assert!(d[1].is_nan(), "a day NSE has not given is na");
+    assert_eq!(line(&out, "Q")[2], 9_000.0);
+    let before = line(&out, "Before");
+    assert!(before[0].is_nan() && before[1] == 40.0 && before[3] == 65.0, "[n] looks back as a bar value's does");
+    assert_eq!(line(&out, "Same")[3], 50.0, "close(\"delivery\") is the same");
+
+    // A market that is not an NSE stock is given nothing: na throughout, as an unlisted market.
+    let none = [delivery_given(&[], &[])];
+    assert!(line(&run(src, &[], &Bars { others: &none, ..bare }, 2).unwrap(), "D").iter().all(|v| v.is_nan()));
+
+    // Scripts written before these names may still call a variable so.
+    let own = check("delivery = close * 2\ndelivered = delivery + 1\nplot(delivered, \"Mine\")").unwrap();
+    assert!(own.wanted.is_empty() && line(&own, "Mine").iter().all(|v| !v.is_nan()));
+    assert!(run_alerts("alert(delivery > 50, \"High\")", &[], &bare, 2, ALERT_STEPS).unwrap_err().message.contains("delivery"));
+}
+
+#[test]
+fn the_delivery_pane_averages_days_and_marks_the_high_ones() {
+    const DAY: f64 = 86_400_000.0;
+    // Daily bars: 20 days at 40%, then 70% (above 60), then 50% (not 1.3x its average), then 55% with the level off.
+    let pct: Vec<f64> = (0..24).map(|i| if i < 20 { 40.0 } else { [70.0, 50.0, 55.0, f64::NAN][i - 20] }).collect();
+    let n = pct.len();
+    let time: Vec<f64> = (0..n).map(|i| 1_767_225_600_000.0 + i as f64 * DAY).collect();
+    let flat = vec![100.0; n];
+    let bare = Bars { time: &time, open: &flat, high: &flat, low: &flat, close: &flat, volume: &flat, buy: &[], others: &[] };
+    let shares = vec![1.0; n];
+    let given = [delivery_given(&pct, &shares)];
+    let bars = Bars { others: &given, ..bare };
+    let out = run(source("delivery"), &[], &bars, 2).unwrap_or_else(|e| panic!("{e}"));
+    assert!(out.own_pane);
+    assert_eq!(out.title.as_deref(), Some("Delivery % · 20d avg"));
+    assert_eq!(line(&out, "Delivery %")[20], 70.0);
+    let avg = line(&out, "Average");
+    assert_eq!(avg[19], 40.0);
+    assert!((avg[20] - (19.0 * 40.0 + 70.0) / 20.0).abs() < 1e-9, "the last 20 days, today's in");
+    assert!(avg[23].is_nan(), "no line where there is no bar");
+    let hist = out.plots.iter().find(|p| p.title == "Delivery %").unwrap();
+    let colours = hist.colors.as_ref().expect("bar by bar");
+    let (teal, grey) = (0x26a6_9ac8, 0x787b_8696);
+    assert_eq!((colours[19], colours[20], colours[21]), (grey, teal, grey));
+    // The level off and 1.3x its average on: 55 is not, 70 is (70 > 1.3 x 41.5).
+    let spike = run(source("delivery"), &[20.0, 0.0], &bars, 2).unwrap();
+    let c = spike.plots.iter().find(|p| p.title == "Delivery %").unwrap().colors.clone().unwrap();
+    assert_eq!((c[20], c[22]), (teal, grey));
+
+    // Hourly bars, seven a day each with that day's figure: each day counted once in the average.
+    let hours: Vec<f64> = (0..21).map(|i| 1_767_225_600_000.0 + (i / 7) as f64 * DAY + (4 + i % 7) as f64 * 3_600_000.0).collect();
+    let day_pct: Vec<f64> = (0..21).map(|i| [30.0, 60.0, 90.0][i / 7]).collect();
+    let flat = vec![100.0; 21];
+    let ones = vec![1.0; 21];
+    let given = [delivery_given(&day_pct, &ones)];
+    let intraday = Bars { time: &hours, open: &flat, high: &flat, low: &flat, close: &flat, volume: &flat, buy: &[], others: &given };
+    let out = run(source("delivery"), &[], &intraday, 2).unwrap();
+    let avg = line(&out, "Average");
+    assert_eq!((avg[6], avg[13], avg[20]), (30.0, 45.0, 60.0));
 }

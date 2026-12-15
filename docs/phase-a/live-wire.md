@@ -26,6 +26,7 @@ Live data is served to a signed-in account only (Dhan's data must not be redistr
   - Bars shorter than a day are folded from the 1m bars on NSE's 09:15 IST anchor, so `1h` bars open at 09:15, 10:15 and so on.
   - The `1d` bar takes its open, high and low from the feed's day OHLC. Its `t` is UTC midnight of the IST date, the same as the bhavcopy's daily bars. Its volume is the feed's cumulative day volume.
 - `t:{SYM}`: the last trade.
+- `d:{SYM}`: an NSE stock's order book heatmap column, every 3 s (docs/phase-a/heatmap.md). **The server's owner only** (local mode's account or `TRADOOR_OWNER`); anyone else signed in is refused. Subscribing opens the stock's depth feeds (20 levels; 200 for the chart opened last), kept 5 minutes after the last subscriber leaves.
 
 A topic is refused with `{"e":"<why>","topic":"<topic>"}` in these cases:
 - The market is not an NSE stock or index (`_NS` or `_NSEI`).
@@ -69,6 +70,19 @@ When a topic's bar has closed since its last frame, that bar is sent once more w
 ```
 - The server sends one on connect, after `auth`, and whenever the state changes.
 - `feed` is one of: `connecting`, `live`, `down`, `authExpired`, `idle` (outside market hours, the feed is let go).
+
+**Depth column** (`d:{SYM}`):
+```json
+{"d":{"s":"RELIANCE_NS","T":1797224523000,"step":0.2,"mid":1283.75,"base":6290,"o":120,"q":[231,0,250,248],"b":250,"n":"200"}}
+```
+| Field | Meaning |
+|---|---|
+| `T` | The column's time (a multiple of 3,000 ms). |
+| `step`, `base` | Rows are `floor(price / step)`; the column's 256 rows start at row `base`, the mid price in row `base + 128`. |
+| `mid` | The book's mid price when sampled. |
+| `o`, `q` | Rows `o` to `o + len(q) - 1` hold `q`, sizes in shares kept as `crates/codec` heat `quantize` keeps them (`size = (2^(q/16) - 1) / 100`); every other row is empty. |
+| `b` | How much of the middle row is bids, kept the same way. |
+| `n` | The book sampled: `"200"` or `"20"` levels a side. |
 
 **Pong:** `{"op":"pong"}`.
 

@@ -12,9 +12,10 @@
  * in step with it.
  */
 import heatUrl from '../wasm/heatmap/heatmap.wasm?url';
-import { COLUMNS, ROWS, SAMPLE_MS, short, type HeatSettings } from '../lib/heatmap';
+import { COLUMNS, ROWS, SAMPLE_MS, short, viewRuns, type HeatSettings } from '../lib/heatmap';
 import { deflate, HOUR_COLUMNS, inflate, loadHours, prune, saveHour } from './heat-store';
 import { loadWasm } from '../lib/wasm-load';
+import type { DepthTotals } from '../lib/nse-depth';
 
 /** Rows of a chart's picture (HEIGHT in the Rust). */
 const HEIGHT = ROWS * 2;
@@ -26,9 +27,12 @@ export type HeatIn =
   /** `lut`: the colormap, then bids' and asks' ramps, 256 colours each. */
   | { t: 'set'; id: string; market: string; settings: HeatSettings; lut: Uint32Array; colors: string[]; sides: [string, string]; bg: string; barMs: number; width: number; height: number; dpr: number }
   | { t: 'drop'; id: string }
-  | { t: 'col'; market: string; time: number; step: number; mid: number; base: number; sizes: Float32Array; bid: number; reach?: [number, number] }
+  /** `totals`: an NSE stock's sides in shares (the server's), written at the ends of the book now. */
+  | { t: 'col'; market: string; time: number; step: number; mid: number; base: number; sizes: Float32Array; bid: number; reach?: [number, number]; totals?: DepthTotals }
   | { t: 'hover'; id: string; x: number; y: number; grid: number }
-  | { t: 'keep'; on: boolean; days: number };
+  | { t: 'keep'; on: boolean; days: number }
+  /** How this browser is known to the server: an NSE stock's recorded book is its owner's alone. */
+  | { t: 'auth'; headers: Record<string, string> };
 
 export interface HeatHover {
   /** The columns shown, oldest first, and how long each covers. */
@@ -54,7 +58,14 @@ export interface HeatLevels {
   most: number;
 }
 
-export type HeatOut = { t: 'hover'; id: string; cell: HeatHover | null } | { t: 'levels'; id: string; levels: HeatLevels };
+/** Where the book now stands on a chart: the plot's right edge, the price pane's foot, and how far left the book reaches. */
+export interface HeatEdge {
+  right: number;
+  foot: number;
+  reach: number;
+}
+
+export type HeatOut = { t: 'hover'; id: string; cell: HeatHover | null } | { t: 'levels'; id: string; levels: HeatLevels } | { t: 'edge'; id: string; edge: HeatEdge };
 
 interface Heat {
   memory: WebAssembly.Memory;
@@ -78,7 +89,7 @@ interface Heat {
   chart_tape(id: number, tape: number): void;
   chart_colormap(id: number): void;
   chart_set(id: number, min: number, max: number, gamma: number, usd: number, group: number, sensitivity: number, sides: number): void;
-  chart_view(id: number, from: number, room: number, t0: number, tn: number, p0: number, p500: number, p1000: number, w: number, foot: number, barMs: number, extend: number): number;
+  chart_view(id: number, from: number, room: number, t0: number, tn: number, p0: number, p500: number, p1000: number, w: number, foot: number, barMs: number, extend: number, runs: number): number;
   chart_live(id: number): number;
   chart_levels(id: number): void;
   chart_cell_ops(id: number, w: number, h: number): number;
@@ -100,13 +111,22 @@ const sides = { together: 0, apart: 1, bids: 2, asks: 3 } as const;
 
 /** The widths a chart's columns may be: the first at least a twentieth of its bar. */
 const WIDTHS = [SAMPLE_MS, 15_000, 60_000, 300_000, 900_000, 3_600_000];
-const widthFor = (barMs: number) => WIDTHS.find((w) => w >= barMs / 20) ?? WIDTHS[WIDTHS.length - 1]!;
+/**
+ * An NSE stock trades 6¼ hours of 24, and a tape holds COLUMNS of clock time: at a twentieth its 5-minute chart would hold
+ * today alone. A fifth keeps about as many columns under each bar shown as a coin's has, and its days before.
+ */
+const widthFor = (barMs: number, market = '') => WIDTHS.find((w) => w >= barMs / (nseStock(market.split('+')[0]!) ? 5 : 20)) ?? WIDTHS[WIDTHS.length - 1]!;
 
 /** The markets the server records, and their rows' height: their history comes from it. */
 const served: Promise<Map<string, number>> = fetch('/api/heatmap/markets')
   .then((r) => (r.ok ? r.json() : { markets: [] }))
   .then((b: { markets?: { market: string; step: number }[] }) => new Map((b.markets ?? []).map((m) => [m.market, m.step])))
   .catch(() => new Map());
+
+/** The page's sign-in headers, for an NSE stock's recorded book (bins/server depth.rs). */
+let auth: Record<string, string> = {};
+/** An NSE stock: its book recorded by the server from Dhan's depth, at the step the server names. */
+const nseStock = (market: string) => /^index:([A-Z0-9_]+_NS|[A-Z0-9_]+_FUT_NSEI)$/.test(market);
 
 /** A market's tapes in the module, by `market|width`. */
 const tapes = new Map<string, number>();
@@ -157,10 +177,14 @@ function tapeOf(market: string, ms: number): number {
     ready.add(tape);
     filled();
     // And what the server recorded of the chart's own market, folded to this width, behind both.
-    const step = (await served).get(own);
+    const nse = nseStock(own);
+    let step = nse ? 0 : (await served).get(own);
     if (step === undefined || !alive()) return;
-    const res = await fetch(`/api/heatmap?market=${encodeURIComponent(own)}&from=${now - COLUMNS * ms}&to=${now}&every=${ms}`).catch(() => null);
+    const span = `market=${encodeURIComponent(own)}&from=${now - COLUMNS * ms}&to=${now}&every=${ms}`;
+    const res = await fetch(nse ? `/api/depth/history?${span}` : `/api/heatmap?${span}`, nse ? { headers: auth } : undefined).catch(() => null);
     if (!res?.ok || !res.body) return;
+    if (nse) step = Number(res.headers.get('x-heat-step'));
+    if (!(step > 0)) return;
     const bytes = new Uint8Array(await new Response(res.body.pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer().catch(() => new ArrayBuffer(0)));
     if (!alive() || bytes.length === 0) return;
     bytesIn(bytes);
@@ -198,6 +222,7 @@ class Chart {
   private readonly live = new OffscreenCanvas(1, HEIGHT);
   private readonly lctx = this.live.getContext('2d')!;
   private levelsKey = '';
+  private edgeKey = '';
   /** The engine's last view, as numbers joined, and whether anything changed since the last frame drawn. */
   private viewKey = '';
   private stale = true;
@@ -237,7 +262,7 @@ class Chart {
   }
 
   set(m: Extract<HeatIn, { t: 'set' }>): void {
-    const tape = tapeOf(m.market, widthFor(m.barMs));
+    const tape = tapeOf(m.market, widthFor(m.barMs, m.market));
     if (tape !== this.tape) {
       const was = this.market;
       // The three-second tape is the one kept in this browser: held while the market is shown.
@@ -281,10 +306,14 @@ class Chart {
     ctx.fillRect(0, 0, this.width, this.height);
     const v = this.view;
     const id = this.id;
-    // The engine's numbers: the bar at x 0, the room past the newest, two bars' times, three prices, the plot's width, then the panes under it.
+    // The engine's numbers: the bar at x 0, the room past the newest, two bars' times, three prices, the plot's width, the
+    // panes under it, then the newest bar's index and where the bars start a run of time (a stock's nights lie between bars).
     const s = this.settings;
     const extend = s.extend === 'viewport' ? -1 : s.extend === 'bars' ? s.extendBars : 0;
-    if (!v || !x!.chart_view(id, v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!, v[6]!, v[7]!, v[8] ?? this.height - TIME_AXIS, this.barMs, extend)) return;
+    if (!v) return;
+    const runs = viewRuns(v);
+    if (runs) bytesIn(runs.bytes);
+    if (!x!.chart_view(id, v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!, v[6]!, v[7]!, v[8] ?? this.height - TIME_AXIS, this.barMs, extend, runs?.runs ?? 0)) return;
     // The columns closed since the last frame, coloured into the picture; the live one, as the book stands.
     const pixels = (n: number) => new ImageData(new Uint8ClampedArray(x!.memory.buffer, x!.heat_scratch(), n * HEIGHT * 4), n, HEIGHT);
     for (;;) {
@@ -298,6 +327,7 @@ class Chart {
     this.levels();
     x!.chart_clip(id);
     const [right, foot] = f64(x!.heat_out(), 2);
+    this.edge(right!, foot!);
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, 0, right!, foot!);
@@ -368,6 +398,57 @@ class Chart {
       ctx.stroke(curve);
     }
     ctx.globalAlpha = 1;
+    this.totals(o, n, inverted);
+  }
+
+  /**
+   * An NSE stock's sides written past the ends of the book now, in their colours: NSE's totals
+   * (every order resting, as a broker's depth window totals them; the server's 20 or 200 levels
+   * where NSE's are not told), then the shares drawn — those within the rows, which the curve
+   * sums. A side can draw the longer curve and still hold less in all: its orders lie nearer.
+   */
+  private totals(o: Float64Array, n: number, inverted: boolean): void {
+    const t = totals.get(this.market);
+    if (!t || n === 0) return;
+    const { ctx } = this;
+    const w = this.view?.[7] ?? 0;
+    const foot = this.view?.[8] ?? this.height - TIME_AXIS;
+    const all = t.exchange ?? t.held;
+    const fmt = (v: number) => Math.round(v).toLocaleString('en-IN');
+    ctx.font = '10px ui-monospace, monospace';
+    ctx.textAlign = 'right';
+    for (const side of [1, 0]) {
+      // The side's far end: its last cell on screen away from the price.
+      let end = NaN;
+      for (let i = 0; i < n * 7; i += 7) {
+        if (o[i + 4] !== side) continue;
+        const [y0, y1] = [o[i + 1]!, o[i + 1]! + o[i + 3]!];
+        // Asks run up the screen (down on an inverted scale), bids the other way.
+        end = (side === 1) !== inverted ? Math.min(Number.isNaN(end) ? Infinity : end, y0) : Math.max(Number.isNaN(end) ? -Infinity : end, y1);
+      }
+      if (Number.isNaN(end)) continue;
+      const up = (side === 1) !== inverted;
+      ctx.textBaseline = up ? 'bottom' : 'top';
+      const y = Math.max(up ? 12 : 0, Math.min(up ? foot : foot - 12, end + (up ? -3 : 3)));
+      const label = `${side === 1 ? 'Asks' : 'Bids'} ${fmt(all[side]!)} · ${fmt(t.drawn[side]!)} drawn`;
+      // A dark halo keeps it legible over the candles and the heatmap.
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = this.bg;
+      ctx.globalAlpha = 0.85;
+      ctx.strokeText(label, w - 4, y);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = this.sides[side]!;
+      ctx.fillText(label, w - 4, y);
+    }
+  }
+
+  /** Where the book now stands, to the page when it moved: hovering it shows the ladder. */
+  private edge(right: number, foot: number): void {
+    const edge = { right, foot, reach: Math.min(160, right * 0.2) };
+    const key = `${right}|${foot}`;
+    if (key === this.edgeKey) return;
+    this.edgeKey = key;
+    say({ t: 'edge', id: this.name, edge });
   }
 
   /** Aggregated: where the summing stops, two short dashed lines at the right edge — past them, the chart's own book alone. */
@@ -442,6 +523,8 @@ class Chart {
 const charts = new Map<string, Chart>();
 /** Aggregated, the prices between which every book is summed now, by tape. */
 const reaches = new Map<string, [number, number]>();
+/** An NSE stock's sides in shares, by market: the server's, with its newest column. */
+const totals = new Map<string, DepthTotals>();
 
 /** Tapes no chart shows let go, their memory for the next: a market's all once none shows it, else the widths none uses. */
 function letGo(market: string): void {
@@ -471,11 +554,14 @@ function handle(m: HeatIn): void {
     void keep(m.market, fine, Math.floor(m.time / SAMPLE_MS), before);
     if (m.reach) reaches.set(m.market, m.reach);
     else reaches.delete(m.market);
+    if (m.totals) totals.set(m.market, m.totals);
+    else totals.delete(m.market);
     for (const c of charts.values()) if (c.market === m.market) c.draw();
   } else if (m.t === 'keep') {
     keeping = { on: m.on, days: m.days };
     tidy();
-  } else if (m.t === 'hover') say({ t: 'hover', id: m.id, cell: charts.get(m.id)?.hover(m.x, m.y, m.grid) ?? null });
+  } else if (m.t === 'auth') auth = m.headers;
+  else if (m.t === 'hover') say({ t: 'hover', id: m.id, cell: charts.get(m.id)?.hover(m.x, m.y, m.grid) ?? null });
 }
 
 // Messages wait for the module, in the order they came.

@@ -401,7 +401,7 @@ export function FormulaEditor(props: { id?: string; seed?: { name: string; sourc
                     {tl('Each line is worked out on every bar, oldest first.')} <code>x = …</code> {tl('names a value;')} <code>x[1]</code> {tl('is what it was a bar ago.')} <code>state x = 0</code> {tl('keeps its value from one bar to the next.')}
                   </p>
                   <p>
-                    {tl('Bars:')} <code>open high low close volume hl2 hlc3 ohlc4 tr bar time</code>{tl(', and')} <code>day week month year</code>{tl(', which change as a new one begins.')} <code>na</code> {tl('is no value.')}
+                    {tl('Bars:')} <code>open high low close volume hl2 hlc3 ohlc4 tr bar time</code>{tl(', and')} <code>day week month year</code>{tl(', which change as a new one begins.')} <code>na</code> {tl('is no value.')} <code>delivery delivered</code> {tl('are an NSE stock’s delivery that day, in percent and in shares.')}
                   </p>
                   <p>
                     {tl('Remembering past bars, outside')} <code>if</code> {tl('and')} <code>for</code>: <code>sma ema rma stdev highest lowest sum rsi atr change crossover crossunder barssince valuewhen changed cum delta cvd</code>. Anywhere:{' '}

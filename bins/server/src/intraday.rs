@@ -60,6 +60,19 @@ const SESSION_MINUTES: i64 = 375;
 pub trait LiveBars: Send + Sync {
     /// `symbol` as stored here: `RELIANCE_NS`, `NIFTY_50_NSEI`.
     fn today(&self, symbol: &str) -> Vec<Candle>;
+
+    /// Since when the feed has watched `symbol` without a break (epoch ms):
+    /// its bars from then on are whole. `None` when it is not streamed.
+    fn watched_since(&self, _symbol: &str) -> Option<i64> {
+        None
+    }
+
+    /// The broker's REST 1m bars of `day` opening before `cut` (whole
+    /// minutes), for the minutes the feed did not see (`TickAggregator::fill`).
+    /// Whether anything changed.
+    fn fill(&self, _symbol: &str, _day: IstDate, _bars: &[Candle], _cut: i64) -> bool {
+        false
+    }
 }
 
 /// How stored bars are scaled for the corporate actions after their day.
@@ -154,9 +167,11 @@ pub fn timeframe(interval: &str) -> Option<ChartTimeframe> {
     ((MINUTE..DAY).contains(&ms) && ms % MINUTE == 0).then_some(tf)
 }
 
-/// Whether a symbol is one whose intraday bars are kept: NSE's stocks and indices.
+/// Whether a symbol is one whose intraday bars are kept: NSE's stocks and
+/// indices, and from the broker BSE's SENSEX and BANKEX and the index futures
+/// (`NIFTY_FUT_NSEI`, `SENSEX_FUT_BSEI`; index_futures.rs).
 pub fn serves(symbol: &str) -> bool {
-    symbol.ends_with("_NS") || symbol.ends_with("_NSEI")
+    symbol.ends_with("_NS") || symbol.ends_with("_NSEI") || symbol.ends_with("_BSEI") || matches!(symbol, "SENSEX" | "BANKEX")
 }
 
 impl Intraday {
@@ -343,6 +358,18 @@ impl Intraday {
         let market = Self::market(symbol).ok()?;
         let first = *self.dir.periods(&market, base).ok()?.first()?;
         self.dir.read(&market, base, first).ok()??.open_time.first().copied()
+    }
+
+    /// Since when the live feed has watched `symbol` without a break; `None` when it is not streamed.
+    pub fn watched_since(&self, symbol: &str) -> Option<i64> {
+        let live = self.live.read().unwrap_or_else(|e| e.into_inner()).clone();
+        live.and_then(|l| l.watched_since(symbol))
+    }
+
+    /// Today's REST bars into the live feed's holes (`LiveBars::fill`).
+    pub fn fill_live(&self, symbol: &str, day: IstDate, bars: &[Candle], cut: i64) -> bool {
+        let live = self.live.read().unwrap_or_else(|e| e.into_inner()).clone();
+        live.is_some_and(|l| l.fill(symbol, day, bars, cut))
     }
 
     fn live_today(&self, symbol: &str) -> Vec<Candle> {

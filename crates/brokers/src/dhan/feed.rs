@@ -221,6 +221,13 @@ impl Ticks {
     /// The tick a packet makes, if it makes one.
     pub fn on_packet(&mut self, p: &Packet, target: &Target, now_ms: i64) -> Option<Tick> {
         let key = (p.header.segment, p.header.security_id);
+        let book_qty = match &p.body {
+            Body::Quote(q) => Some([q.total_buy_qty, q.total_sell_qty]),
+            Body::Full(f) => Some([f.quote.total_buy_qty, f.quote.total_sell_qty]),
+            _ => None,
+        }
+        .filter(|[b, s]| *b > 0 || *s > 0)
+        .map(|q| q.map(u64::from));
         let (ltp, ltq, ltt, volume, day_ohl, atp) = match &p.body {
             Body::PrevClose { close, .. } => {
                 if *close > 0.0 {
@@ -255,6 +262,7 @@ impl Ticks {
             prev_close: self.prev_close.get(&key).copied(),
             atp: atp.filter(|a| *a > 0.0).map(|a| round_to(a, target.tick)),
             seq: *seq,
+            book_qty,
         })
     }
 }
@@ -384,7 +392,7 @@ async fn status(tx: &mpsc::Sender<FeedEvent>, s: FeedStatus) {
 }
 
 /// An error, without the URL it was about.
-fn describe(e: &tungstenite::Error) -> String {
+pub(crate) fn describe(e: &tungstenite::Error) -> String {
     use tungstenite::Error as E;
     match e {
         E::Http(r) => format!("HTTP {}", r.status().as_u16()),
@@ -400,7 +408,7 @@ fn describe(e: &tungstenite::Error) -> String {
 
 /// The feed URL with a path: `wss://api-feed.dhan.co` asks for `/` (as the
 /// SDK's client does), never an empty path.
-fn with_path(url: &str) -> String {
+pub(crate) fn with_path(url: &str) -> String {
     let base = url.trim_end_matches('/');
     match base.split_once("://") {
         Some((_, rest)) if rest.contains('/') => base.to_string(),
@@ -410,7 +418,7 @@ fn with_path(url: &str) -> String {
 
 /// `s` percent-encoded for a URL's query: anything but letters, digits and
 /// `-._~`, so a token cannot add or change a parameter.
-fn query_value(s: &str) -> String {
+pub(crate) fn query_value(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
@@ -519,7 +527,7 @@ fn items(ids: &[&InstrumentId]) -> Vec<(String, String)> {
     ids.iter().filter_map(|id| split_id(id).map(|(s, n)| (s.to_string(), n.to_string()))).collect()
 }
 
-type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+pub(crate) type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 #[allow(clippy::too_many_arguments)]
 async fn session(ws: Ws, config: &FeedConfig, shared: &Shared, directory: &Directory, tx: &mpsc::Sender<FeedEvent>, ticks: &mut Ticks, token_gen: u64) -> End {
@@ -670,6 +678,13 @@ mod tests {
         assert_eq!((tick.ltp, tick.ltq, tick.ltt_ms, tick.cum_volume, tick.seq), (1283.7, 5, 1_797_241_799_000, 9_000_000, 1));
         assert_eq!(tick.day_ohl, Some([1285.5, 1294.1, 1276.8]));
         assert_eq!((tick.prev_close, tick.atp), (Some(1280.0), Some(1284.1)));
+        assert_eq!(tick.book_qty, None, "no totals in the quote: none told");
+        // NSE's totals resting to buy and to sell, bought first (the packet has sold first).
+        let mut q = quote_packet(1283.7, 1_797_241_799, 9_000_000);
+        if let Body::Quote(b) = &mut q.body {
+            (b.total_buy_qty, b.total_sell_qty) = (4_221, 6_352);
+        }
+        assert_eq!(Ticks::default().on_packet(&q, &target(), 0).unwrap().book_qty, Some([4_221, 6_352]));
         // A ticker packet carries the volume last known.
         let ticker = Packet { header: Header { code: 2, len: 16, segment: 1, security_id: 2885 }, body: Body::Ticker { ltp: 1284.0, ltt: 1_797_241_800 } };
         let tick = t.on_packet(&ticker, &target(), 0).unwrap();

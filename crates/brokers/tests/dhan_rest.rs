@@ -19,6 +19,7 @@ const RELIANCE_1D: &str = include_str!("fixtures/dhan/daily-reliance-20261201-20
 const DH905: &str = include_str!("fixtures/dhan/error-dh905.json");
 const OHLC: &str = include_str!("fixtures/dhan/marketfeed-ohlc.json");
 const COMPACT: &str = include_str!("fixtures/dhan/scrip-master-compact.csv");
+const DETAILED: &str = include_str!("fixtures/dhan/scrip-master-detailed.csv");
 const EMPTY: &str = r#"{"open":[],"high":[],"low":[],"close":[],"volume":[],"timestamp":[]}"#;
 const TOKEN: &str = "test-access-token";
 
@@ -65,6 +66,7 @@ async fn serve(mock: Mock) -> String {
     let app = Router::new()
         .route("/v2/{*path}", post(answer))
         .route("/scrip-master.csv", get(|| async { COMPACT }))
+        .route("/scrip-master-detailed.csv", get(|| async { DETAILED }))
         .route("/missing.csv", get(|| async { (StatusCode::NOT_FOUND, "") }))
         .with_state(mock);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -92,11 +94,11 @@ fn rest(root: &str) -> Rest {
 }
 
 fn reliance() -> Instrument {
-    Instrument { id: InstrumentId::new("NSE_EQ:2885"), market: "index:RELIANCE_NS".into(), segment: Segment::NseEq, ticker: "RELIANCE".into(), isin: None, tick: 0.1, lot: 1 }
+    Instrument { id: InstrumentId::new("NSE_EQ:2885"), market: "index:RELIANCE_NS".into(), segment: Segment::NseEq, ticker: "RELIANCE".into(), isin: None, tick: 0.1, lot: 1, limits: None }
 }
 
 fn nifty() -> Instrument {
-    Instrument { id: InstrumentId::new("IDX_I:13"), market: "index:NIFTY_50_NSEI".into(), segment: Segment::Index, ticker: "NIFTY".into(), isin: None, tick: 0.05, lot: 1 }
+    Instrument { id: InstrumentId::new("IDX_I:13"), market: "index:NIFTY_50_NSEI".into(), segment: Segment::Index, ticker: "NIFTY".into(), isin: None, tick: 0.05, lot: 1, limits: None }
 }
 
 /// Midnight UTC of a date.
@@ -248,6 +250,7 @@ async fn the_adapter_downloads_saves_and_rereads_instruments() {
     saved["day"] = "19700101".into();
     std::fs::write(&json, saved.to_string()).unwrap();
     assert_eq!(again.instruments().await.unwrap().len(), list.len());
+    assert_eq!(again.list_day().as_deref(), Some("19700101"), "the old list's day, so its limits read as stale");
 
     // History through the trait.
     let md: Arc<dyn MarketData> = Arc::new(dhan);
@@ -261,11 +264,88 @@ async fn the_adapter_downloads_saves_and_rereads_instruments() {
 }
 
 #[tokio::test]
-async fn account_and_orders_stay_unsupported() {
-    use tradoor_brokers::{Account, Orders, OrderKind, OrderRequest, Product, Side};
+async fn the_detailed_list_gives_the_days_price_limits() {
+    let mock = Mock::answering(vec![]);
+    let root = serve(mock.clone()).await;
+    let dir = temp_dir("limits");
+    let dhan = Dhan::new(config(&root, &dir, "/scrip-master-detailed.csv")).unwrap();
+    assert_eq!(dhan.list_day(), None, "no list yet");
+    dhan.instruments().await.unwrap();
+    let today = tradoor_brokers::dhan::instruments::list_day(tradoor_brokers::now_ms());
+    assert_eq!(dhan.list_day().as_deref(), Some(today.as_str()));
+    let rel = dhan.resolve("index:RELIANCE_NS").unwrap().limits.unwrap();
+    assert_eq!((rel.upper, rel.lower, rel.freeze_qty), (1413.1, 1156.3, Some(67662)));
+
+    // Today's list saved before limits were kept is read again from the day's raw file.
+    let json = dir.join("brokers/dhan/instruments.json");
+    let mut saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+    for i in saved["instruments"].as_array_mut().unwrap() {
+        i.as_object_mut().unwrap().remove("limits");
+    }
+    std::fs::write(&json, saved.to_string()).unwrap();
+    let again = Dhan::new(config(&root, &dir, "/missing.csv")).unwrap();
+    assert_eq!(again.resolve("index:RELIANCE_NS").unwrap().limits, None, "as saved");
+    again.instruments().await.unwrap();
+    assert_eq!(again.resolve("index:RELIANCE_NS").unwrap().limits.map(|l| l.upper), Some(1413.1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 15:30 IST on a date, true epoch ms.
+fn ist_close(y: i64, m: u32, d: u32) -> i64 {
+    day(y, m, d) + (15 * 60 + 30 - 330) * MINUTE
+}
+
+#[tokio::test]
+async fn index_futures_resolve_to_their_front_contract_and_ask_futidx_history() {
+    let mock = Mock::answering(vec![(200, NIFTY_5M)]);
+    let root = serve(mock.clone()).await;
+    let dir = temp_dir("futures");
+    let dhan = Dhan::new(config(&root, &dir, "/scrip-master-detailed.csv")).unwrap();
+    let list = dhan.instruments().await.unwrap();
+    // The BSE indices, and the continuous markets as their front contracts (the fixture's run to Feb 2027).
+    assert_eq!(list.iter().find(|i| i.market == "index:BANKEX").map(|i| i.id.as_str()), Some("IDX_I:69"));
+    if tradoor_brokers::now_ms() < ist_close(2026, 12, 29) {
+        assert_eq!(list.iter().find(|i| i.market == "index:NIFTY_FUT_NSEI").map(|i| (i.id.as_str(), i.segment)), Some(("NSE_FNO:58875", Segment::NseFno)));
+        assert_eq!(dhan.resolve("index:BANKNIFTY_FUT_NSEI").map(|i| i.id), Some(InstrumentId::from("NSE_FNO:58872")));
+        assert_eq!(dhan.front_contract("index:NIFTY_FUT_NSEI").map(|c| (c.ticker, c.expiry)), Some(("NIFTY-Dec2026-FUT".into(), "2026-12-29".into())));
+    }
+    let before = ist_close(2026, 12, 29) - MINUTE;
+    let nifty = dhan.resolve_at("index:NIFTY_FUT_NSEI", before).unwrap();
+    assert_eq!((nifty.id.as_str(), nifty.segment, nifty.ticker.as_str(), nifty.lot, nifty.tick), ("NSE_FNO:58875", Segment::NseFno, "NIFTY-Dec2026-FUT", 65, 0.1));
+    assert_eq!(dhan.resolve_at("index:NIFTY_FUT_NSEI", before + MINUTE).unwrap().id.as_str(), "NSE_FNO:54749", "rolled at the close of expiry day");
+    let sensex = dhan.resolve_at("index:SENSEX_FUT_BSEI", before).unwrap();
+    assert_eq!((sensex.id.as_str(), sensex.segment), ("BSE_FNO:1145756", Segment::BseFno));
+    assert_eq!(dhan.resolve_at("index:NIFTY_FUT_NSEI", ist_close(2027, 2, 23)), None);
+    assert!(dhan.resolve("index:FINNIFTY_FUT_NSEI").is_none());
+
+    // Intraday: the contract's own bars, as FUTIDX on NSE_FNO.
+    let r = rest(&root);
+    let open = day(2026, 12, 14) - 330 * MINUTE;
+    r.history(&nifty, Interval::M5, open, open + DAY).await.unwrap();
+    // Daily: continuous by expiryCode 0, on the front contract's id.
+    r.history(&sensex, Interval::D1, day(2026, 12, 1), day(2026, 12, 12)).await.unwrap();
+    let heard = mock.heard();
+    let ask = |h: &Heard| (h.path.clone(), h.body["securityId"].as_str().map(str::to_string), h.body["exchangeSegment"].as_str().map(str::to_string), h.body["instrument"].as_str().map(str::to_string));
+    assert_eq!(ask(&heard[0]), ("/v2/charts/intraday".into(), Some("58875".into()), Some("NSE_FNO".into()), Some("FUTIDX".into())));
+    assert_eq!(ask(&heard[1]), ("/v2/charts/historical".into(), Some("1145756".into()), Some("BSE_FNO".into()), Some("FUTIDX".into())));
+    assert_eq!(heard[1].body["expiryCode"].as_i64(), Some(0));
+    assert_eq!(tradoor_brokers::dhan::rest::instrument_kind(Segment::Index, "IDX_I"), "INDEX");
+    assert_eq!(tradoor_brokers::dhan::rest::instrument_kind(Segment::NseEq, "NSE_FNO"), "FUTIDX");
+
+    // The depth feeds carry NSE's futures, not BSE's (docs/brokers/dhan-api.md §5.4).
+    assert!(tradoor_brokers::dhan::depth::carries(&nifty.id));
+    assert!(!tradoor_brokers::dhan::depth::carries(&sensex.id));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn orders_stay_unsupported() {
+    use tradoor_brokers::{Orders, OrderId, OrderKind, OrderModify, OrderRequest, Product, Side};
     let dhan = Dhan::new(config("http://127.0.0.1:9", &temp_dir("unsupported"), "/x")).unwrap();
-    assert!(!dhan.caps().orders && !dhan.caps().account_read);
-    assert!(matches!(dhan.funds().await, Err(BrokerError::Unsupported(_))));
+    assert!(!dhan.caps().orders && dhan.caps().account_read, "the account is read; no order is placed");
+    let id = OrderId("1".into());
+    assert!(matches!(dhan.modify(&id, OrderModify::default()).await, Err(BrokerError::Unsupported(_))));
+    assert!(matches!(dhan.cancel(&id).await, Err(BrokerError::Unsupported(_))));
     let req = OrderRequest { market: "index:RELIANCE_NS".into(), side: Side::Buy, qty: 1, kind: OrderKind::Market, product: Product::Cnc, price: None, trigger: None, tag: "t".into() };
     assert!(matches!(dhan.place(req).await, Err(BrokerError::Unsupported(_))));
     assert!(dhan.set_token(Secret::new("not-a-jwt")).is_err(), "a token that is not one is refused");

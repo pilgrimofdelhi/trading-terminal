@@ -289,8 +289,8 @@ struct Analysis {
     breadth: Option<axum::body::Bytes>,
     health: Option<axum::body::Bytes>,
     sectors: Option<axum::body::Bytes>,
-    /// Each NSE ticker's delivered share of its volume by day, oldest first: the chart's delivery pane.
-    delivery: Arc<HashMap<String, Vec<(i64, f64)>>>,
+    /// Each NSE ticker's delivered share of its volume and the shares by day, oldest first: a chart's `delivery`.
+    delivery: Arc<HashMap<String, Vec<(i64, f64, f64)>>>,
     /// Each NSE ticker's corporate actions from NSE's daily PR files: ex-date and purpose, oldest first.
     actions: Arc<HashMap<String, Vec<(i64, String)>>>,
 }
@@ -319,9 +319,9 @@ impl Bhavcopy {
         let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
         let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json"), sectors: read("sectors.json"), delivery: Arc::default(), actions: Arc::default() });
         let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None) };
-        // The delivery kept, for the chart's pane, before the first rebuild.
+        // The delivery kept, for the charts, before the first rebuild.
         let year = me.delivery_by_ticker(DELIVERY_DAYS);
-        me.analysis.write().unwrap_or_else(|e| e.into_inner()).delivery = Arc::new(year.into_iter().map(|(t, d)| (t, d.into_iter().map(|(day, pct, _)| (day, pct)).collect())).collect());
+        me.analysis.write().unwrap_or_else(|e| e.into_inner()).delivery = Arc::new(year);
         me.load_actions();
         Ok(me)
     }
@@ -550,6 +550,11 @@ impl Bhavcopy {
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, &path)?;
         Ok(1)
+    }
+
+    /// One NSE ticker's newest price band (see `bands`).
+    pub fn band_of(&self, ticker: &str) -> Option<String> {
+        self.bands().remove(ticker)
     }
 
     /// The newest price bands kept, by NSE ticker: "2", "5", "10", "20" (percent) or "No Band".
@@ -808,8 +813,8 @@ impl Bhavcopy {
         files.last().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_mcap(&t)).unwrap_or_default()
     }
 
-    /// One NSE stock's delivered share by day (days since the epoch), oldest first.
-    pub fn delivery_of(&self, ticker: &str) -> Option<Vec<(i64, f64)>> {
+    /// One NSE stock's delivered share and shares by day (days since the epoch), oldest first.
+    pub fn delivery_of(&self, ticker: &str) -> Option<Vec<(i64, f64, f64)>> {
         self.analysis.read().unwrap_or_else(|e| e.into_inner()).delivery.get(ticker).cloned()
     }
 
@@ -1049,7 +1054,7 @@ impl Bhavcopy {
             breadth: Some(breadth.into()),
             health: Some(health.into()),
             sectors: Some(sectors.into()),
-            delivery: Arc::new(year.into_iter().map(|(t, d)| (t, d.into_iter().map(|(day, pct, _)| (day, pct)).collect())).collect()),
+            delivery: Arc::new(year),
             actions,
         };
         Ok(())

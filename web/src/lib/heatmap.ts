@@ -253,3 +253,14 @@ export function short(v: number): string {
   if (a >= 1e3) return `${(v / 1e3).toFixed(a >= 1e4 ? 0 : 1)}K`;
   return a >= 10 ? v.toFixed(0) : a >= 1 ? v.toFixed(1) : v.toPrecision(2);
 }
+
+/**
+ * The engine's view (engine/worker.ts `heat`) past its nine numbers: the newest bar's index, then
+ * where the bars in view start a run of time, as the heatmap's wasm reads them (`chart_view`'s
+ * runs, in its bytes): the bytes, and how many runs. None for a view without them.
+ */
+export function viewRuns(view: readonly (number | undefined)[]): { bytes: Uint8Array; runs: number } | null {
+  const runs = view.length >= 12 ? (view.length - 10) >> 1 : 0;
+  if (runs === 0) return null;
+  return { bytes: new Uint8Array(Float64Array.from(view.slice(9, 10 + runs * 2), Number).buffer), runs };
+}

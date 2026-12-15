@@ -10,7 +10,8 @@ import { listing } from '../lib/catalog-wire';
 import { parseMarket, ratioLegs } from '../lib/markets';
 import { nativeOf } from '../lib/native';
 import { resolveOther } from '../lib/other-markets';
-import { serve, servedCoin, type Served } from './served';
+import { serve, servedCoin } from './served';
+import { deliveryOf, DELIVERY } from './delivery';
 import { emptyCols, openSeries, type CandleSeries, type Cols, type Series } from './history';
 import { lacksUtcOf, marketInterval } from './intervals';
 import type { OtherBars } from './formula';
@@ -21,6 +22,8 @@ export interface OtherHost {
   hub: StreamHub;
   base: string;
   interval: string;
+  /** A chart bar's length, in ms. */
+  barMs: number;
   /** The stream the chart's forming bar is built from, and whether its bar groups several. */
   live: string;
   group: number;
@@ -42,8 +45,8 @@ interface Held {
   /** Chart bars its history was asked to cover. */
   asked: number;
   off: (() => void)[];
-  /** What the server records, in place of a market: see served.ts. */
-  served?: Served | null;
+  /** What the server records, in place of a market: see served.ts and delivery.ts. */
+  served?: { columns(time: Float64Array, out: Float64Array, at: number): void; stop(): void } | null;
 }
 
 
@@ -108,6 +111,14 @@ export class OtherMarkets {
   }
 
   private async load(name: string, h: Held): Promise<void> {
+    // An NSE stock's delivery, `delivery` and `delivered`: nothing for any other market.
+    if (name === DELIVERY) {
+      const delivery = deliveryOf(this.chart, this.host.barMs, () => this.host.due());
+      h.served = delivery;
+      if (delivery) h.off.push(() => delivery.stop());
+      this.host.due();
+      return;
+    }
     // What the server records, in place of a market: see served.ts.
     if (/^(oi|funding|liq|longshort)/.test(name)) {
       const own = parseMarket(ratioLegs(this.chart)?.[0] ?? this.chart);

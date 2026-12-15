@@ -14,6 +14,7 @@ mod announce;
 mod promos;
 mod api;
 mod catalog;
+mod circuit;
 mod discord;
 mod dns;
 mod drives;
@@ -30,6 +31,7 @@ mod seconds;
 mod settled;
 mod ihsg;
 mod bhavcopy;
+mod broker_account;
 mod brokers;
 mod screens;
 mod sectors;
@@ -39,11 +41,13 @@ mod import;
 mod hl_liquidations;
 mod inflate;
 mod indices;
+mod index_futures;
 mod intraday;
 mod intraday_backfill;
 mod journal;
 mod limits;
 mod liq_map;
+mod depth;
 mod live;
 mod live_ws;
 mod local;
@@ -63,6 +67,7 @@ mod username;
 mod relay;
 mod rule_watch;
 mod rvol;
+mod trade;
 mod research;
 mod session;
 mod signals;
@@ -174,8 +179,9 @@ struct Cli {
     /// Markets streamed live from the broker at once, at most.
     #[arg(long, env = "TRADOOR_LIVE_MAX", default_value_t = live::DEFAULT_MAX)]
     live_max: usize,
-    /// NSE stocks, by turnover, whose intraday history is downloaded overnight.
-    #[arg(long, env = "TRADOOR_INTRADAY_UNIVERSE", default_value_t = intraday_backfill::DEFAULT_UNIVERSE)]
+    /// NSE stocks, by turnover, whose intraday history is downloaded
+    /// overnight: empty or 0 (the default) for every stock the bhavcopy lists.
+    #[arg(long, env = "TRADOOR_INTRADAY_UNIVERSE", default_value = "", value_parser = intraday_backfill::parse_universe)]
     intraday_universe: usize,
 }
 
@@ -398,7 +404,6 @@ async fn main() -> anyhow::Result<()> {
             heatmap_history::start(work.clone(), doh.clone());
             let history: Vec<String> = cli.footprint_history.iter().map(|h| h.trim().to_string()).filter(|h| !h.is_empty()).collect();
             footprint_history::start(work.clone(), &doh, cli.data_dir.join("footprint-archive"), history)?;
-            journal::start(work.clone(), &doh, catalog.clone());
             let site = Some(cli.site_url.trim().to_string()).filter(|s| !s.is_empty());
             signals::start(work.clone(), &doh, catalog.clone(), notify.clone(), site);
             let training = training::Live::new();
@@ -416,9 +421,20 @@ async fn main() -> anyhow::Result<()> {
             let intraday = intraday::Intraday::open(&cli.data_dir);
             let live = live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max);
             intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe);
+            // NIFTY/BANKNIFTY/SENSEX/BANKEX futures and BANKEX: their daily bars and search entries, from the broker.
+            index_futures::start(&brokers, live.clone());
             let rvol = rvol::Rvol::start(live.clone(), &intraday, &brokers.clock, &cli.data_dir);
+            let account = broker_account::AccountSync::start(&brokers, live.clone(), &cli.data_dir);
             let mtf = mtf::Mtf::open(&cli.data_dir, &doh);
+            // Phase C: paper trading only; its orders go to its own PaperBroker.
+            let trade = trade::start(&cli.data_dir, live.clone(), trade::ServerInfo { indices: indices.clone(), intraday: intraday.clone(), mtf: mtf.clone(), rvol: rvol.clone() }, &brokers.clock);
+            // NSE's order book heatmap: Dhan's depth feeds, recorded under {data}/depth (private).
+            let depth = depth::DepthBook::start(&brokers, live.clone(), &cli.data_dir);
+            // The automatic trade journal: built from the paper journal and Dhan's trade book, under {data}/journal (private).
+            let auto_journal = journal::auto::AutoJournal::start(&cli.data_dir, intraday.clone());
             let state = api::AppState {
+                depth,
+                auto_journal,
                 liq_map,
                 econ,
                 open_interest,
@@ -450,7 +466,11 @@ async fn main() -> anyhow::Result<()> {
                 intraday,
                 rvol,
                 mtf,
+                account,
+                trade,
             };
+            let trade_at_exit = state.trade.clone();
+            let depth_at_exit = state.depth.clone();
             let app = api::router(state, cli.data_dir.clone(), cli.web_dir.clone());
             let listener = tokio::net::TcpListener::bind(cli.bind).await.with_context(|| format!("binding {}", cli.bind))?;
             tracing::info!(addr = %cli.bind, "listening");
@@ -462,6 +482,10 @@ async fn main() -> anyhow::Result<()> {
                 shutdown().await;
                 tracing::info!("shutting down");
                 let _ = stop.send(true);
+                // The paper positions and account, written before the process ends.
+                trade_at_exit.flush().await;
+                // The depth columns not yet written.
+                depth_at_exit.flush().await;
             });
             let mut grace = stopped.clone();
             // Local mode tells this machine's browsers by the connection's own address.
@@ -515,5 +539,15 @@ mod tests {
             assert!(f.would_enable(target, &Level::INFO), "{target}");
         }
         assert!(f.would_enable("tradoor_server::live", &Level::INFO));
+    }
+
+    #[test]
+    fn an_empty_intraday_universe_is_all_of_it() {
+        use clap::Parser;
+        // `${TRADOOR_INTRADAY_UNIVERSE:-}` in compose: set, but empty.
+        let all = super::Cli::try_parse_from(["tradoor", "--intraday-universe", ""]).unwrap();
+        assert_eq!(all.intraday_universe, 0);
+        assert_eq!(super::Cli::try_parse_from(["tradoor", "--intraday-universe", " 1500 "]).unwrap().intraday_universe, 1500);
+        assert!(super::Cli::try_parse_from(["tradoor", "--intraday-universe", "lots"]).is_err());
     }
 }

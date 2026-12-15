@@ -1,0 +1,2567 @@
+//! The paper trading service: its state, the LiveHub events and the day's
+//! timers driving `tradoor-engine`, and the engine's actions carried out on
+//! the `PaperBroker`. See the module docs (`trade/mod.rs`).
+//!
+//! Locks: one `std::sync::Mutex` over everything ([`Inner`]), never held
+//! across an `.await`; what blocks (RVol, daily bars, files) runs before or
+//! after it, off the async threads.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tradoor_brokers::paper::{PaperBroker, PaperConfig};
+use tradoor_brokers::{IstDate, NseClock, OrderId, OrderKind, OrderModify, OrderRequest, OrderState, OrderStatus, PriceSource, Product as BProduct, Side};
+use tradoor_core::time::MINUTE;
+use tradoor_core::{Candle, ChartTimeframe};
+use tradoor_engine::entry::{confirm_problem, entry_deadline};
+use tradoor_engine::position::PendingPartial;
+use tradoor_engine::price::{floor_tick, ist_minute, money};
+use tradoor_engine::review::ReviewDecision;
+use tradoor_engine::sizing::{raw_stop, sl_limit};
+use tradoor_engine::{
+    entry, review, risk, sizing, Action, Atr, EntryEval, EntryInput, EntrySignal, ExitReason, ItemMode, ItemProduct, ItemStatus, JournalEvent, Mode, OrderPlan, OrderRole, Outcome, Position, Product, ReviewInput, RiskBook, Settings, SizeCap, SizingInput, Sma, StopBasis, Trail5m,
+};
+
+use super::store::Store;
+use super::{MarketInfo, NIFTY};
+use crate::api::ApiError;
+use crate::live::{Clock, LiveEvent, LiveHub};
+
+/// A price's tick when the broker lists none.
+pub const DEFAULT_TICK: f64 = 0.05;
+/// The most items a day's plan may hold.
+pub const MAX_ITEMS: usize = 50;
+/// The state is written at least this often while anything moves (prices, MAE/MFE).
+const SAVE_EVERY_MS: i64 = 30_000;
+/// The day's close routine (interest, roll) runs this long after the close.
+const CLOSE_AFTER_MS: i64 = 5 * MINUTE;
+/// A market whose previous day's bar was missing is read again this often.
+const DAILY_RETRY_MS: i64 = 60_000;
+
+fn conflict(msg: impl Into<String>) -> ApiError {
+    ApiError(axum::http::StatusCode::CONFLICT, msg.into())
+}
+
+/// One plan item, as `PUT /api/trade/plan` takes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanItem {
+    pub market: String,
+    #[serde(default)]
+    pub mode: ItemMode,
+    #[serde(default)]
+    pub product: ItemProduct,
+}
+
+/// A day's plan, as kept in `plan/{YYYYMMDD}.json`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub date: String,
+    pub items: Vec<PlanItem>,
+}
+
+/// A plan market's state for the day.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemDay {
+    pub status: ItemStatus,
+    pub reason: Option<String>,
+    /// Entries filled today.
+    pub entries: u32,
+    pub last_stopped_out: bool,
+    /// RVol at the last 5-min close evaluated.
+    pub rvol: Option<f64>,
+}
+
+impl Default for ItemDay {
+    fn default() -> Self {
+        Self { status: ItemStatus::Waiting, reason: None, entries: 0, last_stopped_out: false, rvol: None }
+    }
+}
+
+/// A sized signal waiting for the owner's tap.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ticket {
+    pub id: String,
+    pub market: String,
+    pub plan: OrderPlan,
+    pub rvol: f64,
+    pub reason: String,
+    pub created: i64,
+    pub expires: i64,
+    pub entry_no: u32,
+    pub product: ItemProduct,
+}
+
+/// An entry order working at the paper broker.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingEntry {
+    pub pos_id: String,
+    pub market: String,
+    pub plan: OrderPlan,
+    pub order_id: String,
+    pub placed: i64,
+    /// Cancelled unfilled after this (signals); `None` for a manual order (a day order).
+    pub expires: Option<i64>,
+    pub product: ItemProduct,
+    /// A manual MTF buy: the position starts as MTF.
+    pub mtf: bool,
+    pub entry_no: u32,
+}
+
+/// A managed position and what the server keeps with it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pos {
+    pub p: Position,
+    pub product: ItemProduct,
+    pub entry_no: u32,
+    pub plan: OrderPlan,
+    pub trail: Trail5m,
+    /// The IST date `on_session_open` last ran for (MTF).
+    pub session_day: Option<IstDate>,
+    /// The last completed day's low, kept at that day's close (the MTF trail).
+    pub day_low: Option<(IstDate, f64)>,
+    /// The tag counter: `{id}:{role}:{n}`.
+    pub n: u32,
+}
+
+/// Which position and role an order of ours is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderRef {
+    pub market: String,
+    /// `None`: a manual order with no managed position.
+    pub pos_id: Option<String>,
+    pub role: Option<OrderRole>,
+}
+
+/// Everything in `state.json`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct State {
+    /// The IST date the book is of.
+    pub day: Option<IstDate>,
+    pub risk: RiskBook,
+    /// Open ones, and today's closed ones.
+    pub positions: Vec<Pos>,
+    pub pending: Vec<PendingEntry>,
+    pub tickets: Vec<Ticket>,
+    pub items: BTreeMap<String, ItemDay>,
+    /// Orders of the day by paper order id.
+    pub orders: BTreeMap<String, OrderRef>,
+    /// Filled orders already handled.
+    pub handled: BTreeSet<String>,
+    pub reviews: BTreeMap<String, ReviewDecision>,
+    /// The kill switch: mode off for that day (no new buys; exits and stop raises still work).
+    pub mode_off: Option<IstDate>,
+    /// The id and tag counter: never reused (seeded on a restart from the
+    /// paper broker's tags of the day, if it is ahead).
+    pub seq: u64,
+    /// The paper broker's MTF interest already booked into the day's risk
+    /// book (`None` in a state from before it was kept: nothing back-booked).
+    pub interest_seen: Option<f64>,
+    pub reviewed: Option<IstDate>,
+    pub squared: Option<IstDate>,
+    pub closed: Option<IstDate>,
+}
+
+/// A market's figures from its daily bars and lists, read once a day.
+#[derive(Clone, Debug, Default)]
+pub struct Daily {
+    pub date: Option<IstDate>,
+    pub pdh: Option<f64>,
+    pub atr: Option<f64>,
+    pub prev_low: Option<f64>,
+    pub recent_5m: Vec<Candle>,
+    pub events: Vec<String>,
+    pub mtf: Option<Option<f64>>,
+    /// The previous trading day whose daily bar was not there: PDH, ATR and
+    /// the previous low are then unknown (never an older day's), and no entry
+    /// is taken until it comes (read again every [`DAILY_RETRY_MS`]).
+    pub missing: Option<IstDate>,
+    pub read_at: i64,
+}
+
+pub struct Inner {
+    pub settings: Settings,
+    pub plan: Plan,
+    pub st: State,
+    pub broker: PaperBroker,
+    prices: Arc<dyn PriceSource>,
+    pub daily: HashMap<String, Daily>,
+    /// NIFTY 50's closes up to the previous trading day, read on that day;
+    /// empty while that day's close is missing.
+    pub nifty: Option<(IstDate, Vec<f64>)>,
+    /// When to read again what was missing (a market's previous day's bar, NIFTY's close).
+    daily_retry: Option<i64>,
+    /// Average prices of the paper books just before a fill could change
+    /// them, by (market, product): an unmanaged sale's realised P&L.
+    pre_avg: HashMap<(String, BProduct), f64>,
+    /// Journal lines to append, with their day.
+    journal: Vec<(IstDate, String)>,
+    dirty: bool,
+    saved_at: i64,
+    /// `book.json`'s generation, one more each write.
+    generation: u64,
+    /// Read from the old `state.json` + `paper.json`: removed after the first `book.json`.
+    legacy: bool,
+}
+
+/// The paper broker's prices: the hub's, or none.
+struct Prices(Option<Arc<LiveHub>>);
+
+impl PriceSource for Prices {
+    fn last(&self, market: &str) -> Option<(f64, i64)> {
+        self.0.as_ref()?.last(market)
+    }
+}
+
+pub struct Trade {
+    now: Clock,
+    clock: NseClock,
+    hub: Option<Arc<LiveHub>>,
+    info: Arc<dyn MarketInfo>,
+    store: Store,
+    inner: Mutex<Inner>,
+}
+
+/// What a step needs besides the state.
+struct Env<'a> {
+    hub: Option<&'a LiveHub>,
+    clock: &'a NseClock,
+    now: i64,
+}
+
+impl Env<'_> {
+    fn today(&self) -> IstDate {
+        IstDate::of_ms(self.now)
+    }
+
+    fn tick(&self, market: &str) -> f64 {
+        self.hub.and_then(|h| h.tick_size(market)).unwrap_or(DEFAULT_TICK)
+    }
+
+    /// Today's day bar (high, low) and last price of a market, from the hub.
+    fn day(&self, market: &str) -> (Option<Candle>, Option<f64>) {
+        let today = self.today();
+        let Some(s) = self.hub.and_then(|h| h.snapshot(market)) else { return (None, None) };
+        if s.date != Some(today) {
+            return (None, None);
+        }
+        (s.day, s.last.map(|(p, _)| p))
+    }
+
+    fn last(&self, market: &str) -> Option<f64> {
+        self.hub.and_then(|h| h.last(market)).map(|(p, _)| p)
+    }
+}
+
+fn bproduct(p: Product) -> BProduct {
+    match p {
+        Product::Mis => BProduct::Intraday,
+        Product::Mtf => BProduct::Mtf,
+    }
+}
+
+fn role_name(r: OrderRole) -> &'static str {
+    match r {
+        OrderRole::Entry => "entry",
+        OrderRole::Stop => "stop",
+        OrderRole::Partial => "partial",
+        OrderRole::Exit => "exit",
+    }
+}
+
+fn is_open(s: OrderStatus) -> bool {
+    matches!(s, OrderStatus::Open | OrderStatus::Pending | OrderStatus::PartiallyFilled)
+}
+
+/// `RELIANCE` of `index:RELIANCE_NS`.
+pub fn symbol(market: &str) -> String {
+    let s = market.strip_prefix("index:").unwrap_or(market);
+    s.strip_suffix("_NS").unwrap_or(s).to_string()
+}
+
+impl Inner {
+    fn mark(&mut self) {
+        self.dirty = true;
+    }
+
+    fn journal(&mut self, env: &Env, ev: &JournalEvent) {
+        self.journal.push((env.today(), ev.to_line()));
+    }
+
+    fn journal_value(&mut self, env: &Env, v: Value) {
+        self.journal.push((env.today(), v.to_string()));
+    }
+
+    fn journal_value_at(&mut self, day: IstDate, v: Value) {
+        self.journal.push((day, v.to_string()));
+    }
+
+    /// The day's mode for a plan item: the kill switch, then the item, then the settings.
+    fn mode_of(&self, env: &Env, item: &PlanItem) -> Mode {
+        if self.st.mode_off == Some(env.today()) {
+            return Mode::Off;
+        }
+        item.mode.effective(&self.settings)
+    }
+
+    fn global_mode(&self, today: IstDate) -> Mode {
+        if self.st.mode_off == Some(today) { Mode::Off } else { self.settings.mode }
+    }
+
+    fn pos_index(&self, id: &str) -> Option<usize> {
+        self.st.positions.iter().position(|p| p.p.id == id)
+    }
+
+    fn open_in(&self, market: &str) -> bool {
+        self.st.positions.iter().any(|p| p.p.is_open() && p.p.market == market)
+    }
+
+    fn busy(&self, market: &str) -> bool {
+        self.open_in(market) || self.st.pending.iter().any(|e| e.market == market) || self.st.tickets.iter().any(|t| t.market == market)
+    }
+
+    /// The positions the risk checks count: the book's and the entries working.
+    fn risk_positions(&self, env: &Env) -> Vec<Position> {
+        let mut v = self.book_positions(env);
+        for e in &self.st.pending {
+            let (p, _) = Position::open(e.pos_id.clone(), e.market.clone(), &e.plan, e.plan.qty, e.plan.entry_limit, env.now, &self.settings);
+            v.push(p);
+        }
+        v
+    }
+
+    /// The managed positions open.
+    fn open_positions(&self) -> Vec<Position> {
+        self.st.positions.iter().filter(|p| p.p.is_open()).map(|p| p.p.clone()).collect()
+    }
+
+    /// What the risk book counts: the managed positions open and the paper
+    /// holdings none of them accounts for ([`Self::unmanaged_positions`]).
+    fn book_positions(&self, env: &Env) -> Vec<Position> {
+        let mut v = self.open_positions();
+        v.extend(self.unmanaged_positions(env));
+        v
+    }
+
+    /// Paper holdings no managed position accounts for (a CNC buy, or a fill
+    /// from before every intraday and MTF buy needed a stop), each as a
+    /// position at a rule stop below its average price: the farthest of
+    /// today's low, `minStopPct` and `atrStopMult` × daily ATR. Their open risk
+    /// counts as any position's.
+    fn unmanaged_positions(&self, env: &Env) -> Vec<Position> {
+        let s = &self.settings;
+        let mut v = Vec::new();
+        for b in self.broker.positions_detail() {
+            if b.qty <= 0 || b.avg_price.is_nan() || b.avg_price <= 0.0 {
+                continue;
+            }
+            let managed: i64 = self.st.positions.iter().filter(|p| p.p.is_open() && p.p.market == b.market && bproduct(p.p.product) == b.product).map(|p| p.p.qty as i64).sum();
+            let qty = b.qty - managed;
+            if qty <= 0 {
+                continue;
+            }
+            let tick = env.tick(&b.market);
+            let day_low = env.day(&b.market).0.map_or(0.0, |c| c.low);
+            let (raw, basis) = raw_stop(s, b.avg_price, day_low, self.daily.get(&b.market).and_then(|d| d.atr));
+            let stop = floor_tick(raw, tick);
+            let plan = OrderPlan { qty: qty as u32, entry_limit: b.avg_price, stop, sl_limit: sl_limit(s, stop, tick), tick, risk_per_share: b.avg_price - stop, risk_rs: 0.0, risk_pct: 0.0, notional: 0.0, margin: 0.0, stop_basis: basis, cap: SizeCap::Risk };
+            let (mut p, _) = Position::open(format!("unmanaged:{}", b.market), b.market.clone(), &plan, qty as u32, b.avg_price, env.now, s);
+            if b.product == BProduct::Mtf {
+                p.product = Product::Mtf;
+            }
+            if let Some(l) = b.ltp {
+                p.ltp = l;
+            }
+            v.push(p);
+        }
+        v
+    }
+
+    /// Shares on sell orders working at the paper broker in a market and product.
+    fn resting_sells(&self, market: &str, product: BProduct) -> i64 {
+        self.broker.open_orders().iter().filter(|o| o.request.market == market && o.request.product == product && o.request.side == Side::Sell).map(|o| o.request.qty as i64).sum()
+    }
+
+    /// Notes the paper books' average prices (of `market`, or all) before a
+    /// fill can change them: an unmanaged sale's realised P&L is figured from them.
+    fn note_avgs(&mut self, market: Option<&str>) {
+        for b in self.broker.positions_detail() {
+            if market.is_none_or(|m| m == b.market) && b.qty > 0 {
+                self.pre_avg.insert((b.market.clone(), b.product), b.avg_price);
+            }
+        }
+    }
+
+    /// MTF interest the paper broker charged since it was last seen, booked
+    /// as a realised cost of the day (it counts toward the daily loss limit).
+    fn book_costs(&mut self) {
+        let charged = self.broker.account().interest;
+        let seen = *self.st.interest_seen.get_or_insert(charged);
+        if charged > seen + 1e-9 {
+            self.st.risk.add_realised(-money(charged - seen));
+            self.mark();
+        }
+        if (charged - seen).abs() > 1e-9 {
+            self.st.interest_seen = Some(charged);
+            self.mark();
+        }
+    }
+
+    fn next_id(&mut self, env: &Env, market: &str) -> String {
+        self.st.seq += 1;
+        format!("{}-{}-{}", super::store::ymd(env.today()), symbol(market), self.st.seq)
+    }
+
+    /// The markets the hub should stream: the plan's, the open positions' and
+    /// the paper account's other holdings' (their risk is counted).
+    pub fn markets(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.plan.items.iter().map(|i| i.market.clone()).collect();
+        let held = self.broker.positions_detail().into_iter().filter(|b| b.qty != 0).map(|b| b.market);
+        for m in self.st.positions.iter().filter(|p| p.p.is_open()).map(|p| p.p.market.clone()).chain(held) {
+            if !v.contains(&m) {
+                v.push(m);
+            }
+        }
+        v
+    }
+
+    fn item(&mut self, market: &str) -> &mut ItemDay {
+        self.st.items.entry(market.to_string()).or_default()
+    }
+
+    fn set_status(&mut self, market: &str, status: ItemStatus, reason: Option<String>) {
+        let it = self.item(market);
+        if it.status != status || it.reason != reason {
+            it.status = status;
+            it.reason = reason;
+        }
+    }
+
+    fn held(&self, market: &str, product: BProduct) -> i64 {
+        self.broker.positions_detail().iter().filter(|b| b.market == market && b.product == product).map(|b| b.qty).sum()
+    }
+
+    // ------------------------------------------------------------ outcomes and actions
+
+    /// Journals an engine outcome and carries out its actions, and those of
+    /// any fills they made at once.
+    fn apply(&mut self, env: &Env, out: Outcome) {
+        let mut queue: VecDeque<Outcome> = VecDeque::from([out]);
+        while let Some(out) = queue.pop_front() {
+            for ev in &out.events {
+                self.journal(env, ev);
+            }
+            if out.realised != 0.0 {
+                self.st.risk.add_realised(out.realised);
+            }
+            if !out.is_empty() {
+                self.mark();
+            }
+            // A stop's qty comes down before a partial sells those shares: an MTF
+            // (delivery) book refuses a sell over what is held less what is on sell orders.
+            let mut actions = out.actions;
+            actions.sort_by_key(|a| matches!(a, Action::PartialExit { .. }));
+            for a in actions {
+                queue.extend(self.exec(env, a));
+            }
+        }
+    }
+
+    /// Our open orders of a position, of the given roles.
+    fn orders_of(&self, pos_id: &str, roles: &[OrderRole]) -> Vec<String> {
+        self.st.orders.iter().filter(|(_, r)| r.pos_id.as_deref() == Some(pos_id) && r.role.is_some_and(|x| roles.contains(&x))).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Cancels a position's working orders of `roles`; a fill one already had
+    /// is handled first (answered as outcomes).
+    fn cancel_orders(&mut self, env: &Env, pos_id: &str, roles: &[OrderRole]) -> Vec<Outcome> {
+        let mut outs = Vec::new();
+        for id in self.orders_of(pos_id, roles) {
+            let oid = OrderId(id.clone());
+            match self.broker.order(&oid) {
+                Ok(st) if st.status == OrderStatus::Filled => outs.extend(self.fill_of_state(env, &st)),
+                Ok(st) if is_open(st.status) => {
+                    let _ = self.broker.cancel_order(&oid);
+                }
+                _ => {}
+            }
+        }
+        outs
+    }
+
+    fn tag(&mut self, idx: usize, role: OrderRole) -> String {
+        let pos = &mut self.st.positions[idx];
+        pos.n += 1;
+        format!("{}:{}:{}", pos.p.id, role_name(role), pos.n)
+    }
+
+    /// Places a sell for a position; a fill at once is handled (answered).
+    #[allow(clippy::too_many_arguments)]
+    fn place_sell(&mut self, env: &Env, idx: usize, role: OrderRole, kind: OrderKind, qty: u32, price: f64, trigger: Option<f64>) -> (OrderState, Vec<Outcome>) {
+        let tag = self.tag(idx, role);
+        let pos = &self.st.positions[idx];
+        let req = OrderRequest { market: pos.p.market.clone(), side: Side::Sell, qty, kind, product: bproduct(pos.p.product), price: Some(price), trigger, tag };
+        let market = req.market.clone();
+        let id = pos.p.id.clone();
+        let st = self.broker.place_order(req);
+        if st.status != OrderStatus::Rejected {
+            self.st.orders.insert(st.id.0.clone(), OrderRef { market, pos_id: Some(id), role: Some(role) });
+        }
+        self.mark();
+        let outs = if st.status == OrderStatus::Filled { self.fill_of_state(env, &st) } else { Vec::new() };
+        (st, outs)
+    }
+
+    /// One engine action on the paper broker. Answers the outcomes of fills it made.
+    fn exec(&mut self, env: &Env, a: Action) -> Vec<Outcome> {
+        let s = self.settings.clone();
+        match a {
+            Action::PlaceEntry { .. } => {
+                // Entries are placed by `place_entry`, with their position id.
+                Vec::new()
+            }
+            // One stop order per position: placing one where one works changes it.
+            Action::PlaceStop { position_id, qty, trigger, limit, .. } | Action::ModifyStop { position_id, qty, trigger, limit, .. } => self.put_stop(env, &position_id, qty, trigger, limit),
+            Action::PartialExit { position_id, qty, limit, .. } => {
+                let Some(idx) = self.pos_index(&position_id) else { return Vec::new() };
+                if !self.st.positions[idx].p.is_open() || qty == 0 {
+                    return Vec::new();
+                }
+                let (st, outs) = self.place_sell(env, idx, OrderRole::Partial, OrderKind::Limit, qty, limit, None);
+                if st.status == OrderStatus::Rejected {
+                    tracing::warn!("trade: the paper broker refused a partial sell");
+                    self.st.positions[idx].p.partial = None;
+                }
+                outs
+            }
+            Action::Exit { position_id, qty, limit, .. } => {
+                if self.pos_index(&position_id).is_none() {
+                    return Vec::new();
+                }
+                // The stop and any partial go first; a fill they already had counts.
+                let mut outs = self.cancel_orders(env, &position_id, &[OrderRole::Stop, OrderRole::Partial]);
+                let Some(idx) = self.pos_index(&position_id) else { return outs };
+                if !self.st.positions[idx].p.is_open() {
+                    return outs;
+                }
+                let product = bproduct(self.st.positions[idx].p.product);
+                let market = self.st.positions[idx].p.market.clone();
+                let held = self.held(&market, product).max(0) as u32;
+                let qty = qty.min(self.st.positions[idx].p.qty).min(held);
+                // An exit already working: re-priced.
+                let mut working = None;
+                for id in self.orders_of(&position_id, &[OrderRole::Exit]) {
+                    let oid = OrderId(id);
+                    match self.broker.order(&oid) {
+                        Ok(st) if st.status == OrderStatus::Filled => outs.extend(self.fill_of_state(env, &st)),
+                        Ok(st) if is_open(st.status) => working = Some(oid),
+                        _ => {}
+                    }
+                }
+                if !self.st.positions[idx].p.is_open() {
+                    return outs;
+                }
+                if qty == 0 {
+                    tracing::warn!("trade: an exit found no paper shares to sell");
+                    return outs;
+                }
+                if let Some(oid) = working {
+                    match self.broker.modify_order(&oid, OrderModify { qty: Some(qty), kind: None, price: Some(limit), trigger: None }) {
+                        Ok(st) => {
+                            self.mark();
+                            if st.status == OrderStatus::Filled {
+                                outs.extend(self.fill_of_state(env, &st));
+                            }
+                            return outs;
+                        }
+                        Err(_) => {
+                            let _ = self.broker.cancel_order(&oid);
+                        }
+                    }
+                }
+                let (st, more) = self.place_sell(env, idx, OrderRole::Exit, OrderKind::Limit, qty, limit, None);
+                if st.status == OrderStatus::Rejected {
+                    tracing::warn!("trade: the paper broker refused an exit");
+                }
+                outs.extend(more);
+                outs
+            }
+            Action::ConvertToMtf { position_id, market, qty } => {
+                let Some(idx) = self.pos_index(&position_id) else { return Vec::new() };
+                // Its intraday orders would sell the wrong product: they go first.
+                let mut outs = self.cancel_orders(env, &position_id, &[OrderRole::Stop, OrderRole::Partial, OrderRole::Exit]);
+                if let Err(why) = self.convert(env, &market, qty) {
+                    // The reason (amounts in it) goes to the journal only: logs carry kinds.
+                    tracing::warn!("trade: the carry to MTF failed; squaring off");
+                    self.journal_value(env, json!({ "type": "carryFailed", "ts": env.now, "market": market, "positionId": position_id, "reason": why }));
+                    let p = &mut self.st.positions[idx].p;
+                    p.product = Product::Mis;
+                    p.carried = false;
+                    p.partial = None;
+                    let out = p.exit(ExitReason::SquareOff, env.now, &s);
+                    outs.push(out);
+                }
+                outs
+            }
+        }
+    }
+
+    /// A position's one broker-side stop, for `qty` at `trigger`/`limit`: the
+    /// working one changed (any other of its stops cancelled), or one placed
+    /// when none works; `qty` 0 cancels it. A fill its stops already had is
+    /// handled first. Nothing while an exit works (the exit cancelled the stop).
+    ///
+    /// A change the paper broker refuses is done as cancel-then-place. A place
+    /// refused because the shares are on other sell orders never exits the
+    /// position: it is reconciled with the broker ([`Self::reconcile_stop`]).
+    /// Any other refusal (the price already through the trigger) exits.
+    fn put_stop(&mut self, env: &Env, position_id: &str, qty: u32, trigger: f64, limit: f64) -> Vec<Outcome> {
+        let s = self.settings.clone();
+        let Some(idx) = self.pos_index(position_id) else { return Vec::new() };
+        if !self.st.positions[idx].p.is_open() {
+            return Vec::new();
+        }
+        let product = bproduct(self.st.positions[idx].p.product);
+        let mut outs = Vec::new();
+        let mut live = None;
+        for id in self.orders_of(position_id, &[OrderRole::Stop]) {
+            let oid = OrderId(id);
+            match self.broker.order(&oid) {
+                Ok(st) if st.status == OrderStatus::Filled => outs.extend(self.fill_of_state(env, &st)),
+                Ok(st) if is_open(st.status) && st.request.product == product && live.is_none() => live = Some(oid),
+                Ok(st) if is_open(st.status) => {
+                    let _ = self.broker.cancel_order(&oid);
+                    self.mark();
+                }
+                _ => {}
+            }
+        }
+        let Some(idx) = self.pos_index(position_id).filter(|&i| self.st.positions[i].p.is_open()) else { return outs };
+        if qty == 0 || self.st.positions[idx].p.exit.is_some() {
+            if let Some(oid) = live {
+                let _ = self.broker.cancel_order(&oid);
+                self.mark();
+            }
+            return outs;
+        }
+        if let Some(oid) = live {
+            match self.broker.modify_order(&oid, OrderModify { qty: Some(qty), kind: None, price: Some(limit), trigger: Some(trigger) }) {
+                Ok(st) => {
+                    self.mark();
+                    if st.status == OrderStatus::Filled {
+                        outs.extend(self.fill_of_state(env, &st));
+                    }
+                    return outs;
+                }
+                Err(_) => {
+                    // Cancel, then place afresh below: one stop either way.
+                    let _ = self.broker.cancel_order(&oid);
+                    self.mark();
+                }
+            }
+        }
+        let (st, more) = self.place_sell(env, idx, OrderRole::Stop, OrderKind::Sl, qty, limit, Some(trigger));
+        outs.extend(more);
+        if st.status == OrderStatus::Rejected {
+            if st.message.as_deref().is_some_and(|m| m.contains("already on sell orders")) {
+                outs.extend(self.reconcile_stop(env, idx, qty, trigger, limit));
+            } else {
+                tracing::warn!("trade: the paper broker refused a stop; exiting the position");
+                outs.push(self.st.positions[idx].p.exit(ExitReason::Stop, env.now, &s));
+            }
+        }
+        outs
+    }
+
+    /// A stop refused because the position's shares are on other sell
+    /// orders: stop orders at the paper broker that no open position of ours
+    /// holds (left from before a restart) are cancelled, and the stop goes in
+    /// for what is free. Never an exit; journalled (`stopReconciled`).
+    fn reconcile_stop(&mut self, env: &Env, idx: usize, qty: u32, trigger: f64, limit: f64) -> Vec<Outcome> {
+        let (market, id) = (self.st.positions[idx].p.market.clone(), self.st.positions[idx].p.id.clone());
+        let product = bproduct(self.st.positions[idx].p.product);
+        let ours: BTreeSet<String> = self.st.orders.iter().filter(|(_, r)| r.pos_id.as_ref().and_then(|p| self.pos_index(p)).is_some_and(|i| self.st.positions[i].p.is_open())).map(|(k, _)| k.clone()).collect();
+        let mut cancelled = 0;
+        for o in self.broker.open_orders() {
+            let r = &o.request;
+            if r.market == market && r.product == product && r.side == Side::Sell && matches!(r.kind, OrderKind::Sl | OrderKind::SlM) && !ours.contains(&o.id.0) && self.broker.cancel_order(&o.id).is_ok() {
+                self.st.orders.remove(&o.id.0);
+                cancelled += 1;
+            }
+        }
+        let free = (self.held(&market, product) - self.resting_sells(&market, product)).max(0) as u32;
+        let q = qty.min(free);
+        let mut outs = Vec::new();
+        let mut placed = 0;
+        if q > 0 {
+            let (st, more) = self.place_sell(env, idx, OrderRole::Stop, OrderKind::Sl, q, limit, Some(trigger));
+            outs.extend(more);
+            if st.status != OrderStatus::Rejected {
+                placed = q;
+            }
+        }
+        tracing::warn!(cancelled, short = placed < qty, "trade: a stop was refused for shares on other sell orders; reconciled with the paper broker");
+        self.journal_value(env, json!({ "type": "stopReconciled", "ts": env.now, "market": market, "positionId": id, "wanted": qty, "placed": placed, "orphansCancelled": cancelled }));
+        self.mark();
+        outs
+    }
+
+    /// The paper carry: `qty` of the market's intraday paper position becomes
+    /// MTF. The PaperBroker has no conversion of its own, so its snapshot is
+    /// changed and read back (positions only; margin and the MTF cap checked).
+    fn convert(&mut self, env: &Env, market: &str, qty: u32) -> Result<(), String> {
+        let snap = self.broker.snapshot().map_err(|e| e.to_string())?;
+        let mut v: Value = serde_json::from_str(&snap).map_err(|e| e.to_string())?;
+        let Some(lev) = self.daily.get(market).and_then(|d| d.mtf) else { return Err("Not MTF-eligible: it cannot be carried".into()) };
+        let mis_lev = self.broker.config().mis_leverage.max(1.0);
+        let mtf_lev = lev.unwrap_or(self.broker.config().mtf_default_leverage).max(1.0);
+        let positions = v["state"]["positions"].as_array_mut().ok_or("no positions in the paper snapshot")?;
+        let at = positions.iter().position(|b| b["market"] == market && b["product"] == "intraday").ok_or("no intraday paper position")?;
+        let held = positions[at]["qty"].as_i64().unwrap_or(0);
+        let avg = positions[at]["avgPrice"].as_f64().unwrap_or(0.0);
+        if held < qty as i64 {
+            return Err(format!("{held} held, {qty} to carry"));
+        }
+        let extra = qty as f64 * avg * (1.0 / mtf_lev - 1.0 / mis_lev);
+        let available = self.broker.account().available;
+        if extra > available + 1e-6 {
+            return Err(format!("MTF margin {extra:.2} more than the {available:.2} available"));
+        }
+        let mut positions_now = self.book_positions(env);
+        positions_now.retain(|p| p.market != market || p.product == Product::Mtf);
+        if !risk::mtf_room(&self.settings, &positions_now, qty as f64 * env.last(market).unwrap_or(avg)) {
+            return Err(format!("MTF value would pass {}× capital", self.settings.mtf_max_capital_x));
+        }
+        let ist_day = env.today().0;
+        if held == qty as i64 {
+            positions.remove(at);
+        } else {
+            positions[at]["qty"] = json!(held - qty as i64);
+        }
+        match positions.iter().position(|b| b["market"] == market && b["product"] == "mtf") {
+            Some(m) => {
+                let q = positions[m]["qty"].as_i64().unwrap_or(0);
+                let a = positions[m]["avgPrice"].as_f64().unwrap_or(0.0);
+                let total = q + qty as i64;
+                positions[m]["avgPrice"] = json!((a * q as f64 + avg * qty as f64) / total as f64);
+                positions[m]["qty"] = json!(total);
+            }
+            None => positions.push(json!({ "market": market, "product": "mtf", "qty": qty, "avgPrice": avg, "realised": 0.0, "interest": 0.0, "accruedDay": ist_day })),
+        }
+        if let Some(l) = lev {
+            v["config"]["mtfLeverage"][market] = json!(l);
+        }
+        self.broker = PaperBroker::restore(&v.to_string(), self.prices.clone()).map_err(|e| e.to_string())?;
+        self.mark();
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ fills
+
+    /// A filled order's fill, handled once.
+    fn fill_of_state(&mut self, env: &Env, st: &OrderState) -> Vec<Outcome> {
+        let price = st.avg_price.unwrap_or(0.0);
+        self.fill(env, &st.id.0, &st.request.market, st.request.side, st.request.product, st.filled_qty, price, st.updated_ms)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fill(&mut self, env: &Env, order_id: &str, market: &str, side: Side, product: BProduct, qty: u32, price: f64, ts: i64) -> Vec<Outcome> {
+        if !self.st.handled.insert(order_id.to_string()) {
+            return Vec::new();
+        }
+        self.mark();
+        let Some(r) = self.st.orders.get(order_id).cloned() else {
+            // Not ours (the broker's own square-off): journalled as it is.
+            self.journal_value(env, json!({ "type": "paperFill", "ts": ts, "market": market, "orderId": order_id, "side": if side == Side::Buy { "buy" } else { "sell" }, "qty": qty, "price": price, "product": product }));
+            return Vec::new();
+        };
+        let (Some(pos_id), Some(role)) = (r.pos_id.clone(), r.role) else {
+            // An unmanaged sale's P&L counts in the day's risk book all the same.
+            let realised = (side == Side::Sell).then(|| self.pre_avg.get(&(market.to_string(), product)).copied()).flatten().filter(|a| *a > 0.0).map(|a| money((price - a) * qty as f64));
+            if let Some(r) = realised {
+                self.st.risk.add_realised(r);
+            }
+            self.journal_value(env, json!({ "type": "paperFill", "ts": ts, "market": market, "orderId": order_id, "side": if side == Side::Buy { "buy" } else { "sell" }, "qty": qty, "price": price, "product": product, "manual": true, "realised": realised }));
+            return Vec::new();
+        };
+        if role == OrderRole::Entry {
+            return self.entry_filled(env, &pos_id, qty, price, ts);
+        }
+        let Some(idx) = self.pos_index(&pos_id) else { return Vec::new() };
+        let out = self.st.positions[idx].p.on_fill(role, qty, price, ts);
+        if !self.st.positions[idx].p.is_open() {
+            self.closed(env, idx);
+        }
+        vec![out]
+    }
+
+    /// An entry fill: the position opens and its stop goes in.
+    fn entry_filled(&mut self, env: &Env, pos_id: &str, qty: u32, price: f64, ts: i64) -> Vec<Outcome> {
+        let Some(at) = self.st.pending.iter().position(|e| e.pos_id == pos_id) else { return Vec::new() };
+        let e = self.st.pending.remove(at);
+        let s = self.settings.clone();
+        let (mut p, out) = Position::open(e.pos_id.clone(), e.market.clone(), &e.plan, qty, price, ts, &s);
+        // The stop goes in with the position's product (the pushed `Pos`'s, below).
+        if e.mtf {
+            p.product = Product::Mtf;
+            p.carried = true;
+        }
+        let mut trail = Trail5m::new(s.trail_ema);
+        let today = env.today();
+        let mut seed: Vec<Candle> = self.daily.get(&e.market).map(|d| d.recent_5m.clone()).unwrap_or_default();
+        if let Some((bars, _)) = env.hub.and_then(|h| h.bars(&e.market, ChartTimeframe::M5)) {
+            seed.extend(bars.into_iter().filter(|c| IstDate::of_ms(c.open_time) == today && c.open_time + 5 * MINUTE <= env.now));
+        }
+        for c in &seed {
+            trail.update(c, s.trail_atr_mult);
+        }
+        self.st.positions.push(Pos { p, product: e.product, entry_no: e.entry_no, plan: e.plan.clone(), trail, session_day: Some(today), day_low: None, n: 1 });
+        let it = self.item(&e.market);
+        it.entries += 1;
+        it.status = ItemStatus::InTrade;
+        it.reason = Some(format!("Bought {qty} at {price:.2}"));
+        self.mark();
+        vec![out]
+    }
+
+    /// A position closed: its leftover orders go, and its plan item learns how.
+    fn closed(&mut self, env: &Env, idx: usize) {
+        let id = self.st.positions[idx].p.id.clone();
+        let market = self.st.positions[idx].p.market.clone();
+        let reason = self.st.positions[idx].p.exit_reason;
+        for oid in self.orders_of(&id, &[OrderRole::Stop, OrderRole::Partial, OrderRole::Exit]) {
+            let oid = OrderId(oid);
+            if self.broker.order(&oid).is_ok_and(|st| is_open(st.status)) {
+                let _ = self.broker.cancel_order(&oid);
+            }
+        }
+        // A stop hit at any level (breakeven too) allows the re-entry; the trail and the target do not.
+        let stopped = reason.is_some_and(ExitReason::is_stop_out);
+        let it = self.item(&market);
+        it.last_stopped_out = stopped;
+        it.status = ItemStatus::Waiting;
+        it.reason = Some(format!("Closed: {}", reason.map(|r| serde_json::to_value(r).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()).unwrap_or_default()));
+        let _ = env;
+        self.mark();
+    }
+
+    // ------------------------------------------------------------ entries
+
+    /// Places an entry buy for a new position `pos_id`.
+    #[allow(clippy::too_many_arguments)]
+    fn place_entry(&mut self, env: &Env, pos_id: String, market: &str, plan: OrderPlan, kind: OrderKind, trigger: Option<f64>, product: ItemProduct, mtf: bool, entry_no: u32, expires: Option<i64>, origin: &str) -> Result<(OrderState, Vec<Outcome>), String> {
+        let price = match kind {
+            OrderKind::Limit | OrderKind::Sl => Some(plan.entry_limit),
+            _ => None,
+        };
+        let req = OrderRequest { market: market.to_string(), side: Side::Buy, qty: plan.qty, kind, product: if mtf { BProduct::Mtf } else { BProduct::Intraday }, price, trigger, tag: format!("{pos_id}:entry:1") };
+        let st = self.broker.place_order(req);
+        if st.status == OrderStatus::Rejected {
+            return Err(format!("The paper broker refused the order: {}", st.message.clone().unwrap_or_default()));
+        }
+        self.st.orders.insert(st.id.0.clone(), OrderRef { market: market.to_string(), pos_id: Some(pos_id.clone()), role: Some(OrderRole::Entry) });
+        // Where the entry came from, for the trade journal (journal/auto): before its fill's lines.
+        let pdh = self.daily.get(market).and_then(|d| d.pdh);
+        let rvol = self.st.items.get(market).and_then(|i| i.rvol);
+        self.journal_value(env, json!({ "type": "entryOrder", "ts": env.now, "market": market, "positionId": pos_id, "origin": origin, "entryNo": entry_no, "qty": plan.qty, "limit": plan.entry_limit, "stop": plan.stop, "stopBasis": plan.stop_basis, "riskRs": plan.risk_rs, "riskPct": plan.risk_pct, "product": if mtf { "mtf" } else { "intraday" }, "pdh": pdh, "rvol": rvol }));
+        self.st.pending.push(PendingEntry { pos_id, market: market.to_string(), plan, order_id: st.id.0.clone(), placed: env.now, expires, product, mtf, entry_no });
+        self.mark();
+        let outs = if st.status == OrderStatus::Filled { self.fill_of_state(env, &st) } else { Vec::new() };
+        Ok((st, outs))
+    }
+
+    fn entry_input<'a>(&self, env: &Env, market: &'a str, last: f64, rvol: Option<f64>) -> EntryInput<'a> {
+        let d = self.daily.get(market);
+        let (day, _) = env.day(market);
+        let it = self.st.items.get(market).cloned().unwrap_or_default();
+        EntryInput {
+            market,
+            pdh: d.and_then(|d| d.pdh).unwrap_or(0.0),
+            last,
+            day_low: day.map_or(last, |c| c.low.min(last)),
+            atr_daily: d.and_then(|d| d.atr),
+            rvol,
+            entries_today: it.entries,
+            last_stopped_out: it.last_stopped_out,
+            tick: env.tick(market),
+        }
+    }
+
+    /// A ticket at its confirm: whether the rules still take it now, and its
+    /// plan sized again at the price now ([`confirm_problem`], [`sizing::size`]).
+    fn recheck(&mut self, env: &Env, t: &Ticket, mode: Mode) -> Result<OrderPlan, String> {
+        if mode == Mode::Off {
+            return Err("The mode is Off for this stock now".into());
+        }
+        if !env.clock.is_trading_day(env.today()) {
+            return Err("Not a trading day".into());
+        }
+        if let Some(day) = self.daily.get(&t.market).and_then(|d| d.missing) {
+            return Err(format!("No data for {day}"));
+        }
+        let last = env.last(&t.market).ok_or("No live price for this stock yet")?;
+        let input = self.entry_input(env, &t.market, last, None);
+        if let Some(why) = confirm_problem(&self.settings, &input, t.plan.stop, env.now) {
+            return Err(why);
+        }
+        let funds = self.broker.account();
+        let sizing = SizingInput { last, day_low: input.day_low, atr_daily: input.atr_daily, tick: input.tick, available_margin: funds.available, leverage: self.broker.config().mis_leverage };
+        sizing::size(&self.settings, &sizing).map_err(|b| b.reason)
+    }
+
+    /// Whether the market's previous trading day's bar is missing: then it is
+    /// `blocked` with the day named, and no entry is taken on older figures.
+    fn no_data(&mut self, market: &str) -> bool {
+        let Some(day) = self.daily.get(market).and_then(|d| d.missing) else { return false };
+        self.set_status(market, ItemStatus::Blocked, Some(format!("No data for {day}: no entry until its daily bar is in")));
+        true
+    }
+
+    /// A signal: blocked, a ticket or (auto) an entry.
+    fn on_signal(&mut self, env: &Env, item: &PlanItem, sig: EntrySignal) {
+        let market = item.market.clone();
+        let mode = self.mode_of(env, item);
+        if mode == Mode::Off {
+            self.set_status(&market, ItemStatus::Skipped, Some(format!("Mode off: signal not taken ({})", sig.reason)));
+            return;
+        }
+        let s = self.settings.clone();
+        let tick = env.tick(&market);
+        let funds = self.broker.account();
+        let sizing = SizingInput::from_signal(&sig, tick, funds.available, self.broker.config().mis_leverage);
+        let positions = self.risk_positions(env);
+        let (res, events) = sizing::prepare_entry(&s, &sig, &sizing, &mut self.st.risk, &positions, env.now);
+        for ev in &events {
+            self.journal(env, ev);
+        }
+        self.mark();
+        match res {
+            Err(b) => self.set_status(&market, ItemStatus::Blocked, Some(b.reason)),
+            Ok(plan) if mode == Mode::Auto => {
+                let id = self.next_id(env, &market);
+                let expires = Some(entry_deadline(&s, env.now, s.ticket_ttl_sec as i64 * 1000));
+                match self.place_entry(env, id, &market, plan, OrderKind::Limit, None, item.product, false, sig.entry_no, expires, "auto") {
+                    Ok((_, outs)) => {
+                        if !self.open_in(&market) {
+                            self.set_status(&market, ItemStatus::InTrade, Some(format!("Entry working: {}", sig.reason)));
+                        }
+                        for o in outs {
+                            self.apply(env, o);
+                        }
+                    }
+                    Err(why) => self.set_status(&market, ItemStatus::Blocked, Some(why)),
+                }
+            }
+            Ok(plan) => {
+                self.st.seq += 1;
+                let id = format!("t{}-{}", super::store::ymd(env.today()), self.st.seq);
+                self.st.tickets.push(Ticket { id, market: market.clone(), plan, rvol: sig.rvol, reason: sig.reason.clone(), created: env.now, expires: env.now + s.ticket_ttl_sec as i64 * 1000, entry_no: sig.entry_no, product: item.product });
+                self.set_status(&market, ItemStatus::Ticket, Some(sig.reason));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ ticks and bars
+
+    /// A tick; false when the market is none of the service's (nothing done).
+    fn on_tick(&mut self, env: &Env, market: &str, price: f64, ts: i64) -> bool {
+        if !(price.is_finite() && price > 0.0) {
+            return false;
+        }
+        let ours = self.st.orders.values().any(|r| r.market == market);
+        let planned = self.plan.items.iter().position(|i| i.market == market);
+        let positions: Vec<usize> = (0..self.st.positions.len()).filter(|&i| self.st.positions[i].p.is_open() && self.st.positions[i].p.market == market).collect();
+        if !ours && planned.is_none() && positions.is_empty() {
+            return false;
+        }
+        let s = self.settings.clone();
+        self.note_avgs(Some(market));
+        for f in self.broker.on_price(market, price, ts) {
+            for o in self.fill(env, &f.order_id.0, &f.market, f.side, product_of(&self.broker, &f.order_id), f.qty, f.price, f.time_ms) {
+                self.apply(env, o);
+            }
+        }
+        let today = env.today();
+        let open_ms = env.clock.session_open_ms(today);
+        for idx in positions {
+            let pos = &mut self.st.positions[idx];
+            if !pos.p.is_open() {
+                continue;
+            }
+            let out = if pos.session_day != Some(today) && open_ms.is_some_and(|o| ts >= o) {
+                pos.session_day = Some(today);
+                self.dirty = true;
+                let pos = &mut self.st.positions[idx];
+                if pos.p.product == Product::Mtf {
+                    let prev_low = pos.day_low.map(|(_, l)| l).or_else(|| self.daily.get(market).and_then(|d| d.prev_low)).unwrap_or(0.0);
+                    let pos = &mut self.st.positions[idx];
+                    pos.p.on_session_open(price, prev_low, ts, &s)
+                } else {
+                    // An intraday position left from an earlier session (it had no price at
+                    // the square-off): out at the first price of this one.
+                    pos.p.exit = None;
+                    pos.p.exit(ExitReason::SquareOff, ts, &s)
+                }
+            } else {
+                pos.p.on_tick(price, ts, &s)
+            };
+            self.apply(env, out);
+        }
+        if let Some(i) = planned
+            && !self.busy(market)
+            && !self.no_data(market)
+        {
+            let item = self.plan.items[i].clone();
+            let input = self.entry_input(env, market, price, None);
+            let ev = entry::evaluate_tick(&s, &input, ts);
+            let blocked = self.st.items.get(market).is_some_and(|it| it.status == ItemStatus::Blocked);
+            if !blocked {
+                let status = ev.item_status();
+                let reason = ev.reason().to_string();
+                let status = if self.mode_of(env, &item) == Mode::Off && status == ItemStatus::Armed { ItemStatus::Skipped } else { status };
+                let reason = if status == ItemStatus::Skipped && ev.item_status() == ItemStatus::Armed { format!("Mode off: {reason}") } else { reason };
+                self.set_status(market, status, Some(reason));
+            }
+        }
+        true
+    }
+
+    /// A completed 5-min bar of `market`, with RVol at its close.
+    fn on_bar5(&mut self, env: &Env, market: &str, bar: &Candle, rvol: Option<f64>) {
+        let s = self.settings.clone();
+        let closed_at = bar.open_time + 5 * MINUTE;
+        for idx in 0..self.st.positions.len() {
+            let pos = &mut self.st.positions[idx];
+            if !pos.p.is_open() || pos.p.market != market {
+                continue;
+            }
+            let level = pos.trail.update(bar, s.trail_atr_mult);
+            let out = pos.p.on_bar(bar, level, closed_at, &s);
+            self.mark();
+            self.apply(env, out);
+        }
+        let Some(i) = self.plan.items.iter().position(|i| i.market == market) else { return };
+        if rvol.is_some() {
+            self.item(market).rvol = rvol;
+        }
+        if self.busy(market) || self.no_data(market) {
+            return;
+        }
+        let item = self.plan.items[i].clone();
+        let last = env.last(market).unwrap_or(bar.close);
+        let input = self.entry_input(env, market, last, rvol);
+        match entry::evaluate_bar(&s, &input, bar) {
+            EntryEval::Signal(sig) => self.on_signal(env, &item, sig),
+            EntryEval::Status { status, reason } => {
+                let status = if self.mode_of(env, &item) == Mode::Off && status == ItemStatus::Armed { ItemStatus::Skipped } else { status };
+                self.set_status(market, status, Some(reason));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ the day
+
+    /// Tickets and unfilled entries past their time; entries the broker ended.
+    fn expire(&mut self, env: &Env) {
+        let now = env.now;
+        let gone: Vec<Ticket> = self.st.tickets.iter().filter(|t| t.expires <= now).cloned().collect();
+        if !gone.is_empty() {
+            self.st.tickets.retain(|t| t.expires > now);
+            for t in gone {
+                self.journal_value(env, json!({ "type": "ticketExpired", "ts": now, "market": t.market, "ticketId": t.id }));
+                self.set_status(&t.market, ItemStatus::Armed, Some("The ticket expired unconfirmed".into()));
+            }
+            self.mark();
+        }
+        let pending = self.st.pending.clone();
+        for e in pending {
+            let oid = OrderId(e.order_id.clone());
+            let st = self.broker.order(&oid).ok();
+            if let Some(st) = &st
+                && st.status == OrderStatus::Filled
+            {
+                for o in self.fill_of_state(env, st) {
+                    self.apply(env, o);
+                }
+                continue;
+            }
+            let ended = st.as_ref().is_none_or(|st| !is_open(st.status));
+            let late = e.expires.is_some_and(|x| x <= now);
+            if ended || late {
+                if !ended {
+                    let _ = self.broker.cancel_order(&oid);
+                }
+                self.st.pending.retain(|p| p.pos_id != e.pos_id);
+                self.journal_value(env, json!({ "type": "entryCancelled", "ts": now, "market": e.market, "positionId": e.pos_id, "late": late }));
+                self.set_status(&e.market, ItemStatus::Armed, Some(if late { "The entry did not fill in time: cancelled".into() } else { "The entry order ended unfilled".into() }));
+                self.mark();
+            }
+        }
+    }
+
+    /// The carry review of an open MIS position now.
+    fn review_one(&self, env: &Env, idx: usize) -> ReviewDecision {
+        let s = &self.settings;
+        let p = &self.st.positions[idx];
+        let d = self.daily.get(&p.p.market);
+        let (day, last) = env.day(&p.p.market);
+        let last = last.unwrap_or(p.p.ltp);
+        let (high, low) = day.map_or((p.p.high, p.p.low), |c| (c.high, c.low));
+        let events = d.map(|d| d.events.clone()).unwrap_or_default();
+        let today = env.today();
+        let closes = self.nifty.as_ref().filter(|(d, _)| *d == today).map(|(_, c)| c.clone()).unwrap_or_default();
+        let nifty_prev = env.hub.and_then(|h| h.snapshot(NIFTY)).filter(|s| s.date == Some(today)).and_then(|s| s.prev_close).or(closes.last().copied());
+        // Margin: what MTF blocks over what MIS does, against the paper funds.
+        let lev = d.and_then(|d| d.mtf).flatten().unwrap_or(self.broker.config().mtf_default_leverage).max(1.0);
+        let extra = p.p.qty as f64 * p.p.entry * (1.0 / lev - 1.0 / self.broker.config().mis_leverage.max(1.0));
+        let mut next = Vec::new();
+        let mut at = today;
+        for _ in 0..s.event_days {
+            match env.clock.next_trading_day(at) {
+                Some(n) => {
+                    next.push(n.to_string());
+                    at = n;
+                }
+                None => break,
+            }
+        }
+        let today_s = today.to_string();
+        let input = ReviewInput {
+            product: p.product,
+            mtf_eligible: d.and_then(|d| d.mtf).is_some(),
+            last,
+            day_high: high,
+            day_low: low,
+            today: &today_s,
+            next_trading_days: &next,
+            event_dates: &events,
+            nifty_last: env.day(NIFTY).1,
+            nifty_sma: Sma::last_of(&closes, s.market_sma),
+            nifty_prev_close: nifty_prev,
+            margin_ok: extra <= self.broker.account().available + 1e-6,
+            mtf_value_others: risk::mtf_value(&self.book_positions(env)),
+        };
+        let mut pos = p.p.clone();
+        pos.ltp = last;
+        review::review(&pos, &input, s)
+    }
+
+    fn run_review(&mut self, env: &Env) {
+        for idx in 0..self.st.positions.len() {
+            let p = &self.st.positions[idx];
+            if !p.p.is_open() || p.p.product != Product::Mis {
+                continue;
+            }
+            if self.st.reviews.get(&p.p.id).is_some_and(|d| d.decided_by == tradoor_engine::DecidedBy::Owner) {
+                continue;
+            }
+            let d = self.review_one(env, idx);
+            self.journal(env, &d.event(env.now));
+            self.st.reviews.insert(d.position_id.clone(), d);
+        }
+        self.st.reviewed = Some(env.today());
+        self.mark();
+    }
+
+    fn square_off(&mut self, env: &Env) {
+        let s = self.settings.clone();
+        for idx in 0..self.st.positions.len() {
+            let p = &self.st.positions[idx];
+            if !p.p.is_open() || p.p.product != Product::Mis {
+                continue;
+            }
+            let carry = self.st.reviews.get(&p.p.id).is_some_and(|d| d.carry);
+            let market = p.p.market.clone();
+            let out = if carry {
+                let low = env.day(&market).0.map_or(self.st.positions[idx].p.low, |c| c.low);
+                self.st.positions[idx].p.carry(low, env.now, &s)
+            } else {
+                self.st.positions[idx].p.exit(ExitReason::SquareOff, env.now, &s)
+            };
+            self.apply(env, out);
+        }
+        self.broker_square_off(env);
+        self.st.squared = Some(env.today());
+        self.mark();
+    }
+
+    /// The paper broker's own square-off, as a safety net: what it closes is
+    /// matched to the intraday positions of its market; the rest (unmanaged
+    /// shares) counts its P&L in the day's book.
+    fn broker_square_off(&mut self, env: &Env) {
+        let s = self.settings.clone();
+        self.note_avgs(None);
+        for st in self.broker.square_off_intraday(env.now) {
+            if st.status != OrderStatus::Filled || !self.st.handled.insert(st.id.0.clone()) {
+                continue;
+            }
+            let price = st.avg_price.unwrap_or(0.0);
+            let mut left = st.filled_qty;
+            for idx in 0..self.st.positions.len() {
+                let p = &self.st.positions[idx].p;
+                if left == 0 || !p.is_open() || p.product != Product::Mis || p.market != st.request.market {
+                    continue;
+                }
+                let q = left.min(p.qty);
+                left -= q;
+                if self.st.positions[idx].p.exit.is_none() {
+                    let out = self.st.positions[idx].p.exit(ExitReason::SquareOff, env.now, &s);
+                    for ev in &out.events {
+                        self.journal(env, ev);
+                    }
+                }
+                let out = self.st.positions[idx].p.on_fill(OrderRole::Exit, q, price, st.updated_ms);
+                if !self.st.positions[idx].p.is_open() {
+                    self.closed(env, idx);
+                }
+                // Its actions (none for a fill) are not carried out: the broker closed it.
+                for ev in &out.events {
+                    self.journal(env, ev);
+                }
+                self.st.risk.add_realised(out.realised);
+            }
+            if left > 0
+                && st.request.side == Side::Sell
+                && let Some(avg) = self.pre_avg.get(&(st.request.market.clone(), BProduct::Intraday)).copied().filter(|a| *a > 0.0)
+            {
+                self.st.risk.add_realised(money((price - avg) * left as f64));
+            }
+            self.journal_value(env, json!({ "type": "paperFill", "ts": st.updated_ms, "market": st.request.market, "orderId": st.id.0, "side": "sell", "qty": st.filled_qty, "price": price, "product": st.request.product, "squareOff": true }));
+        }
+        self.mark();
+    }
+
+    /// After a trading day's close: an intraday position still open goes out
+    /// (one opened late, or with no price at the square-off), MTF interest
+    /// (a cost of the day), the paper day rolled, the day's lows kept for the
+    /// MTF trail, and every position held overnight given its stop again (day
+    /// orders expire with the roll; the morning changes that one).
+    fn close_day(&mut self, env: &Env, day: IstDate) {
+        let s = self.settings.clone();
+        let mut left_open = 0;
+        for idx in 0..self.st.positions.len() {
+            let p = &mut self.st.positions[idx].p;
+            if p.is_open() && p.product == Product::Mis {
+                left_open += 1;
+                p.exit = None;
+                let out = p.exit(ExitReason::SquareOff, env.now, &s);
+                self.apply(env, out);
+            }
+        }
+        if left_open > 0 {
+            tracing::warn!(left_open, "trade: intraday positions were still open at the close; squared off");
+            self.broker_square_off(env);
+        }
+        for idx in 0..self.st.positions.len() {
+            let market = self.st.positions[idx].p.market.clone();
+            if !self.st.positions[idx].p.is_open() {
+                continue;
+            }
+            let low = env.hub.and_then(|h| h.snapshot(&market)).filter(|s| s.date == Some(day)).and_then(|s| s.day).map(|c| c.low);
+            if let Some(l) = low {
+                self.st.positions[idx].day_low = Some((day, l));
+            }
+        }
+        let before: HashMap<String, f64> = self.broker.positions_detail().into_iter().filter(|b| b.product == BProduct::Mtf).map(|b| (b.market, b.interest)).collect();
+        let charged = self.broker.accrue_mtf_interest(env.now);
+        if charged > 0.0 {
+            // Each book's share, with the managed position that holds it (the journal's per-trade interest).
+            let items: Vec<Value> = self
+                .broker
+                .positions_detail()
+                .into_iter()
+                .filter(|b| b.product == BProduct::Mtf)
+                .filter_map(|b| {
+                    let c = b.interest - before.get(&b.market).copied().unwrap_or(0.0);
+                    (c > 1e-9).then(|| {
+                        let pos = self.st.positions.iter().find(|p| p.p.is_open() && p.p.market == b.market && p.p.product == Product::Mtf).map(|p| p.p.id.clone());
+                        json!({ "market": b.market, "positionId": pos, "charged": c })
+                    })
+                })
+                .collect();
+            self.journal_value(env, json!({ "type": "mtfInterest", "ts": env.now, "charged": charged, "items": items }));
+        }
+        self.book_costs();
+        self.broker.roll_day();
+        self.st.orders.clear();
+        self.st.handled.clear();
+        self.st.pending.clear();
+        self.st.tickets.clear();
+        self.st.closed = Some(day);
+        for idx in 0..self.st.positions.len() {
+            let p = &mut self.st.positions[idx].p;
+            // A price at or under the stop is left to the morning's check (a gap exit), not sold after hours.
+            if !p.is_open() || p.exit.is_some() || p.stop_triggered || p.ltp <= p.stop {
+                if p.is_open() {
+                    p.partial = None;
+                }
+                continue;
+            }
+            // A trim working at the close expired with it: the stop covers every share.
+            p.partial = None;
+            let out = Outcome { actions: vec![Action::PlaceStop { position_id: p.id.clone(), market: p.market.clone(), qty: p.qty, trigger: p.stop, limit: p.sl_limit }], ..Outcome::default() };
+            self.apply(env, out);
+        }
+        self.mark();
+    }
+
+    /// A new IST day: a fresh risk book and counters.
+    fn new_day(&mut self, env: &Env, plan: Option<Plan>) {
+        let today = env.today();
+        if let Some(d) = self.st.day
+            && self.st.closed != Some(d)
+            && env.clock.is_trading_day(d)
+        {
+            if self.st.squared != Some(d) {
+                self.square_off(env);
+            }
+            self.close_day(env, d);
+        }
+        self.st.day = Some(today);
+        self.st.risk = RiskBook::new();
+        self.st.items.clear();
+        self.st.tickets.clear();
+        self.st.reviews.clear();
+        self.st.positions.retain(|p| p.p.is_open());
+        self.plan = plan.unwrap_or_else(|| Plan { date: today.to_string(), items: Vec::new() });
+        self.mark();
+    }
+
+    /// Kill switch: every paper order cancelled, intraday positions out, MTF
+    /// positions kept with one stop each, mode off today: no new buys of any
+    /// kind (tickets, signals, manual) until tomorrow; exits and stop raises still work.
+    fn kill(&mut self, env: &Env) {
+        let s = self.settings.clone();
+        self.st.mode_off = Some(env.today());
+        self.st.tickets.clear();
+        let ids: Vec<String> = self.st.orders.keys().cloned().collect();
+        for id in ids {
+            let oid = OrderId(id);
+            match self.broker.order(&oid) {
+                Ok(st) if st.status == OrderStatus::Filled => {
+                    for o in self.fill_of_state(env, &st) {
+                        self.apply(env, o);
+                    }
+                }
+                Ok(st) if is_open(st.status) => {
+                    let _ = self.broker.cancel_order(&oid);
+                }
+                _ => {}
+            }
+        }
+        for e in std::mem::take(&mut self.st.pending) {
+            self.set_status(&e.market, ItemStatus::Skipped, Some("Kill switch: entry cancelled".into()));
+        }
+        for idx in 0..self.st.positions.len() {
+            let p = &mut self.st.positions[idx].p;
+            if !p.is_open() {
+                continue;
+            }
+            let out = if p.product == Product::Mis {
+                p.exit = None;
+                p.exit(ExitReason::Kill, env.now, &s)
+            } else if let Some(ex) = p.exit.take() {
+                // An MTF exit the rules or the owner had working (cancelled above): sent again.
+                p.partial = None;
+                p.exit(ex.reason, env.now, &s)
+            } else {
+                // An MTF position is kept with one broker-side stop for every share: a
+                // working trim (cancelled above) is dropped first.
+                p.partial = None;
+                p.stop_triggered = false;
+                Outcome { actions: vec![Action::PlaceStop { position_id: p.id.clone(), market: p.market.clone(), qty: p.qty, trigger: p.stop, limit: p.sl_limit }], ..Outcome::default() }
+            };
+            self.apply(env, out);
+        }
+        let markets: Vec<String> = self.plan.items.iter().map(|i| i.market.clone()).collect();
+        for m in markets {
+            if !self.open_in(&m) {
+                self.set_status(&m, ItemStatus::Skipped, Some("Kill switch: no entries today".into()));
+            }
+        }
+        self.journal_value(env, json!({ "type": "kill", "ts": env.now }));
+        self.mark();
+    }
+
+    /// Whether the paper account holds no position and works no order.
+    fn paper_flat(&self) -> bool {
+        !self.st.positions.iter().any(|p| p.p.is_open()) && self.st.pending.is_empty() && self.broker.positions_detail().iter().all(|b| b.qty == 0) && self.broker.open_orders().is_empty()
+    }
+
+    /// The paper account's money: `paper` in `GET /api/trade/risk`.
+    fn paper_json(&self) -> Value {
+        let a = self.broker.account();
+        let m = tradoor_engine::price::money;
+        json!({ "capital": m(a.capital), "cash": m(a.cash), "equity": m(a.cash + a.unrealised), "available": m(a.available), "flat": self.paper_flat() })
+    }
+
+    /// A forced reset's first step: every working paper order cancelled, then
+    /// every paper position closed at the last price (a market order), each
+    /// journalled. Refused, with nothing done, while a position has no price.
+    fn close_all(&mut self, env: &Env) -> Result<(), String> {
+        let held = self.broker.positions_detail();
+        if let Some(b) = held.iter().find(|b| b.qty != 0 && b.ltp.is_none()) {
+            return Err(format!("No live price for {} yet: it cannot be closed now", symbol(&b.market)));
+        }
+        let s = self.settings.clone();
+        self.st.tickets.clear();
+        // A fill an order of ours already had counts first.
+        let ids: Vec<String> = self.st.orders.keys().cloned().collect();
+        for id in ids {
+            if let Ok(st) = self.broker.order(&OrderId(id))
+                && st.status == OrderStatus::Filled
+            {
+                for o in self.fill_of_state(env, &st) {
+                    self.apply(env, o);
+                }
+            }
+        }
+        for o in self.broker.open_orders() {
+            if self.broker.cancel_order(&o.id).is_ok() {
+                self.journal_value(env, json!({ "type": "paperCancel", "ts": env.now, "market": o.request.market, "orderId": o.id.0, "reset": true }));
+            }
+        }
+        self.st.pending.clear();
+        for b in self.broker.positions_detail().into_iter().filter(|b| b.qty != 0) {
+            let side = if b.qty > 0 { Side::Sell } else { Side::Buy };
+            let tag = format!("reset:{}:{}:{}", b.market, serde_json::to_value(b.product).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(), env.now);
+            let st = self.broker.place_order(OrderRequest { market: b.market.clone(), side, qty: b.qty.unsigned_abs() as u32, kind: OrderKind::Market, product: b.product, price: None, trigger: None, tag });
+            if st.status != OrderStatus::Filled {
+                return Err(format!("The paper broker could not close {}: {}", symbol(&b.market), st.message.unwrap_or_default()));
+            }
+            self.st.handled.insert(st.id.0.clone());
+            let price = st.avg_price.unwrap_or(0.0);
+            let mut left = st.filled_qty;
+            for idx in 0..self.st.positions.len() {
+                let p = &self.st.positions[idx].p;
+                if left == 0 || !p.is_open() || p.market != b.market || bproduct(p.product) != b.product {
+                    continue;
+                }
+                let q = left.min(p.qty);
+                left -= q;
+                if self.st.positions[idx].p.exit.is_none() {
+                    // Its actions are not carried out: the market order above is the exit.
+                    let out = self.st.positions[idx].p.exit(ExitReason::Manual, env.now, &s);
+                    for ev in &out.events {
+                        self.journal(env, ev);
+                    }
+                }
+                let out = self.st.positions[idx].p.on_fill(OrderRole::Exit, q, price, st.updated_ms);
+                if !self.st.positions[idx].p.is_open() {
+                    self.closed(env, idx);
+                }
+                for ev in &out.events {
+                    self.journal(env, ev);
+                }
+                self.st.risk.add_realised(out.realised);
+            }
+            self.journal_value(env, json!({ "type": "paperFill", "ts": st.updated_ms, "market": b.market, "orderId": st.id.0, "side": if side == Side::Buy { "buy" } else { "sell" }, "qty": st.filled_qty, "price": price, "product": b.product, "reset": true }));
+        }
+        self.mark();
+        Ok(())
+    }
+
+    /// A fresh paper account of `capital`: the book, tickets, positions and
+    /// the day's per-market counters start again; settings, the plan, the
+    /// kill switch and the day's schedule stay.
+    fn reset_paper(&mut self, env: &Env, capital: f64, forced: bool) {
+        let config = PaperConfig { capital, ..self.broker.config().clone() };
+        self.broker = PaperBroker::new(config, self.prices.clone());
+        let st = &mut self.st;
+        st.risk = RiskBook::new();
+        st.positions.clear();
+        st.pending.clear();
+        st.tickets.clear();
+        st.items.clear();
+        st.orders.clear();
+        st.handled.clear();
+        st.reviews.clear();
+        st.interest_seen = Some(0.0);
+        self.journal_value(env, json!({ "type": "paperReset", "ts": env.now, "at": env.now, "capital": capital, "forced": forced }));
+        self.mark();
+    }
+
+    /// After a restart: the positions made to agree with the paper broker's
+    /// books, which are the truth. Orders it does not know are dropped; the id
+    /// and tag counters are moved past every tag it has today (never reused);
+    /// a managed position holding more than its book is cut to it (closed at
+    /// 0); intraday or MTF shares no position holds become a managed position
+    /// at a rule stop; and an open position with no working stop gets one.
+    /// What changed is journalled (`reconciled`) and logged (counts only).
+    fn reconcile(&mut self, env: &Env) {
+        let s = self.settings.clone();
+        let mut dropped = 0;
+        let ids: Vec<String> = self.st.orders.keys().cloned().collect();
+        for id in ids {
+            if self.broker.order(&OrderId(id.clone())).is_err() {
+                self.st.orders.remove(&id);
+                dropped += 1;
+            }
+        }
+        self.seed_counters();
+        // Managed shares over the book's: cut, newest first.
+        let mut want: BTreeMap<(String, String), i64> = BTreeMap::new();
+        for p in self.st.positions.iter().filter(|p| p.p.is_open()) {
+            *want.entry((p.p.market.clone(), product_key(bproduct(p.p.product)))).or_default() += p.p.qty as i64;
+        }
+        let mut cut = 0;
+        for ((market, pk), qty) in want {
+            let product = if pk == "mtf" { BProduct::Mtf } else { BProduct::Intraday };
+            let mut over = qty - self.held(&market, product).max(0);
+            for idx in (0..self.st.positions.len()).rev() {
+                let p = &mut self.st.positions[idx].p;
+                if over <= 0 || !p.is_open() || p.market != market || bproduct(p.product) != product {
+                    continue;
+                }
+                let q = (over as u32).min(p.qty);
+                over -= q as i64;
+                p.qty -= q;
+                p.partial = None;
+                if p.qty == 0 {
+                    p.status = tradoor_engine::PositionStatus::Closed;
+                    p.closed = Some(env.now);
+                    p.exit_reason = Some(ExitReason::Manual);
+                    p.exit = None;
+                }
+                cut += 1;
+                let (pid, m) = (p.id.clone(), p.market.clone());
+                self.journal_value(env, json!({ "type": "reconciled", "ts": env.now, "market": m, "positionId": pid, "cut": q }));
+            }
+        }
+        // Intraday or MTF shares no position holds: managed from now on, at a rule stop.
+        let mut adopted = 0;
+        for b in self.broker.positions_detail() {
+            if b.qty <= 0 || b.avg_price.is_nan() || b.avg_price <= 0.0 || !matches!(b.product, BProduct::Intraday | BProduct::Mtf) {
+                continue;
+            }
+            let managed: i64 = self.st.positions.iter().filter(|p| p.p.is_open() && p.p.market == b.market && bproduct(p.p.product) == b.product).map(|p| p.p.qty as i64).sum();
+            let qty = (b.qty - managed) as u32;
+            if b.qty <= managed {
+                continue;
+            }
+            let tick = env.tick(&b.market);
+            let (raw, basis) = raw_stop(&s, b.avg_price, 0.0, self.daily.get(&b.market).and_then(|d| d.atr));
+            let stop = floor_tick(raw, tick);
+            let plan = OrderPlan { qty, entry_limit: b.avg_price, stop, sl_limit: sl_limit(&s, stop, tick), tick, risk_per_share: b.avg_price - stop, risk_rs: (b.avg_price - stop) * qty as f64, risk_pct: 0.0, notional: b.avg_price * qty as f64, margin: b.margin, stop_basis: basis, cap: SizeCap::Risk };
+            let id = self.next_id(env, &b.market);
+            let (mut p, _) = Position::open(id.clone(), b.market.clone(), &plan, qty, b.avg_price, env.now, &s);
+            if b.product == BProduct::Mtf {
+                p.product = Product::Mtf;
+                p.carried = true;
+            }
+            if let Some(l) = b.ltp {
+                p.ltp = l;
+            }
+            // A stop order the paper broker still works for these shares (the lost
+            // state's) becomes this position's: its level kept, no second one placed.
+            let orphan = self.broker.open_orders().into_iter().find(|o| {
+                let r = &o.request;
+                r.market == b.market && r.product == b.product && r.side == Side::Sell && r.kind == OrderKind::Sl && !self.st.orders.contains_key(&o.id.0)
+            });
+            if let Some(o) = orphan
+                && let (Some(trigger), Some(limit)) = (o.request.trigger, o.request.price)
+                && trigger < p.entry
+            {
+                (p.stop, p.initial_stop, p.sl_limit) = (trigger, trigger, limit);
+                self.st.orders.insert(o.id.0.clone(), OrderRef { market: b.market.clone(), pos_id: Some(id.clone()), role: Some(OrderRole::Stop) });
+            }
+            let (entry, stop, product) = (p.entry, p.initial_stop, p.product);
+            self.st.positions.push(Pos { p, product: ItemProduct::Auto, entry_no: 1, plan, trail: Trail5m::new(s.trail_ema), session_day: Some(env.today()), day_low: None, n: 1 });
+            adopted += 1;
+            self.journal_value(env, json!({ "type": "reconciled", "ts": env.now, "market": b.market, "positionId": id, "adopted": qty, "entry": entry, "stop": stop, "product": product }));
+        }
+        // Every open position keeps a stop at the paper broker.
+        let mut stops = 0;
+        for idx in 0..self.st.positions.len() {
+            let p = &self.st.positions[idx].p;
+            if !p.is_open() || p.exit.is_some() || p.stop_triggered || p.ltp <= p.stop {
+                continue;
+            }
+            let product = bproduct(p.product);
+            let id = p.id.clone();
+            let working = self.orders_of(&id, &[OrderRole::Stop]).iter().any(|o| self.broker.order(&OrderId(o.clone())).is_ok_and(|st| is_open(st.status) && st.request.product == product));
+            if working {
+                continue;
+            }
+            let p = &mut self.st.positions[idx].p;
+            p.partial = None;
+            let out = Outcome { actions: vec![Action::PlaceStop { position_id: id, market: p.market.clone(), qty: p.qty, trigger: p.stop, limit: p.sl_limit }], ..Outcome::default() };
+            self.apply(env, out);
+            stops += 1;
+        }
+        if dropped > 0 || cut > 0 || adopted > 0 || stops > 0 {
+            tracing::warn!(dropped, cut, adopted, stops, "trade: the positions were made to agree with the paper broker's after the restart");
+            self.mark();
+        }
+    }
+
+    /// Moves the id counter, and each position's tag counter, past every tag
+    /// the paper broker has today: a tag is never used twice, even when the
+    /// state was older than the paper account.
+    fn seed_counters(&mut self) {
+        for o in self.broker.orders() {
+            let tag = o.request.tag;
+            let Some(head) = tag.split(':').next() else { continue };
+            if let Some(n) = head.rsplit('-').next().and_then(|n| n.parse::<u64>().ok()) {
+                self.st.seq = self.st.seq.max(n);
+            }
+            let mut parts = tag.rsplitn(3, ':');
+            if let (Some(n), Some(_role), Some(pos)) = (parts.next().and_then(|n| n.parse::<u32>().ok()), parts.next(), parts.next())
+                && let Some(i) = self.pos_index(pos)
+            {
+                let p = &mut self.st.positions[i];
+                p.n = p.n.max(n);
+            }
+        }
+    }
+}
+
+/// `"intraday"`, `"mtf"` or `"cnc"`.
+fn product_key(p: BProduct) -> String {
+    serde_json::to_value(p).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+}
+
+fn product_of(broker: &PaperBroker, id: &OrderId) -> BProduct {
+    broker.order(id).map_or(BProduct::Intraday, |s| s.request.product)
+}
+
+impl Trade {
+    /// The service from its files under `{data_dir}/trade` (none: a fresh paper account).
+    pub fn open(data_dir: &Path, hub: Option<Arc<LiveHub>>, info: Arc<dyn MarketInfo>, clock: NseClock, now: Clock) -> Arc<Self> {
+        let store = Store::new(data_dir);
+        let settings: Settings = Store::read(&store.settings_path()).and_then(|b| serde_json::from_slice(&b).ok())
+            // A ticket life saved before the 600 s cap is brought under it rather than losing every setting.
+            .map(|mut s: Settings| {
+                s.ticket_ttl_sec = s.ticket_ttl_sec.clamp(1, 600);
+                s
+            })
+            .filter(|s: &Settings| s.validate().is_ok())
+            .unwrap_or_default();
+        let prices: Arc<dyn PriceSource> = Arc::new(Prices(hub.clone()));
+        let (st, broker, generation, legacy) = read_book(&store, &prices);
+        let broker = broker.unwrap_or_else(|| PaperBroker::new(PaperConfig { capital: settings.capital, ..PaperConfig::default() }, prices.clone()));
+        let today = IstDate::of_ms(now());
+        let plan = st.day.filter(|d| *d == today).and_then(|d| Store::read(&store.plan_path(d))).and_then(|b| serde_json::from_slice::<Plan>(&b).ok()).unwrap_or_default();
+        let mut inner = Inner { settings, plan, st, broker, prices, daily: HashMap::new(), nifty: None, daily_retry: None, pre_avg: HashMap::new(), journal: Vec::new(), dirty: legacy, saved_at: now(), generation, legacy };
+        {
+            let env = Env { hub: hub.as_deref(), clock: &clock, now: now() };
+            inner.reconcile(&env);
+            inner.book_costs();
+        }
+        let me = Arc::new(Self { now, clock, hub, info, store, inner: Mutex::new(inner) });
+        me.sync_markets();
+        {
+            let mut inner = me.lock();
+            me.save(&mut inner, false);
+        }
+        me
+    }
+
+    /// The loop: the hub's events and a one-second timer.
+    pub fn spawn(self: &Arc<Self>) {
+        let me = self.clone();
+        let mut rx = self.hub.as_ref().map(|h| h.subscribe());
+        tokio::spawn(async move {
+            me.refresh_daily().await;
+            let mut every = tokio::time::interval(Duration::from_secs(1));
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                match rx.as_mut() {
+                    Some(rx) => tokio::select! {
+                        ev = rx.recv() => match ev {
+                            Ok(ev) => me.on_event(ev).await,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => tracing::warn!(missed = n, "trade: the service fell behind the live feed"),
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                        },
+                        _ = every.tick() => me.on_timer().await,
+                    },
+                    None => {
+                        every.tick().await;
+                        me.on_timer().await;
+                    }
+                }
+            }
+        });
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn env(&self) -> Env<'_> {
+        Env { hub: self.hub.as_deref(), clock: &self.clock, now: (self.now)() }
+    }
+
+    pub fn now(&self) -> i64 {
+        (self.now)()
+    }
+
+    /// Writes what changed: the state and the paper account in one file
+    /// (`book.json`, of one moment, replaced whole), then the journal lines.
+    fn save(&self, inner: &mut Inner, force: bool) {
+        let now = (self.now)();
+        let lines = std::mem::take(&mut inner.journal);
+        if inner.dirty || (force && now - inner.saved_at >= SAVE_EVERY_MS) {
+            inner.dirty = false;
+            inner.saved_at = now;
+            match (serde_json::to_string(&inner.st), inner.broker.snapshot()) {
+                (Ok(state), Ok(paper)) => {
+                    inner.generation += 1;
+                    let book = format!(r#"{{"generation":{},"state":{state},"paper":{paper}}}"#, inner.generation);
+                    self.store.write(self.store.book_path(), book.into_bytes());
+                    if std::mem::take(&mut inner.legacy) {
+                        self.store.remove(self.store.state_path());
+                        self.store.remove(self.store.paper_path());
+                    }
+                }
+                _ => tracing::error!("trade: the state could not be serialised"),
+            }
+        }
+        let mut by_day: BTreeMap<IstDate, String> = BTreeMap::new();
+        for (d, l) in lines {
+            let e = by_day.entry(d).or_default();
+            e.push_str(&l);
+            e.push('\n');
+        }
+        for (d, text) in by_day {
+            self.store.append(self.store.journal_path(d), text);
+        }
+    }
+
+    /// Waits until every write asked so far is on disk.
+    pub async fn flush(&self) {
+        {
+            let mut inner = self.lock();
+            self.save(&mut inner, false);
+        }
+        self.store.flush().await;
+    }
+
+    #[cfg(test)]
+    pub fn store_dir(&self) -> &Path {
+        self.store.dir()
+    }
+
+    fn sync_markets(&self) {
+        let markets = self.lock().markets();
+        if let Some(hub) = &self.hub {
+            hub.set_trade_markets(markets);
+        }
+    }
+
+    /// Reads the daily figures of the plan's and the positions' markets, and
+    /// NIFTY's closes, once a day; again every [`DAILY_RETRY_MS`] while the
+    /// previous trading day's bar is missing (the bhavcopy comes in late).
+    /// Every figure is of the previous trading day ([`NseClock`]), never an
+    /// older one's.
+    pub async fn refresh_daily(&self) {
+        let now = (self.now)();
+        let today = IstDate::of_ms(now);
+        let prev = self.clock.prev_trading_day(today);
+        let retry = |d: &Daily| d.missing.is_some() && now - d.read_at >= DAILY_RETRY_MS;
+        let (markets, nifty_due) = {
+            let inner = self.lock();
+            let m: Vec<String> = inner.markets().into_iter().filter(|m| inner.daily.get(m).is_none_or(|d| d.date != Some(today) || retry(d))).collect();
+            let nifty_due = inner.nifty.as_ref().is_none_or(|(d, c)| *d != today || (c.is_empty() && inner.daily_retry.is_some_and(|r| now >= r)));
+            (m, nifty_due)
+        };
+        if markets.is_empty() && !nifty_due {
+            return;
+        }
+        let info = self.info.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            let daily: Vec<(String, Daily)> = markets
+                .into_iter()
+                .map(|m| {
+                    let bars = info.daily(&m, today);
+                    let fresh = bars.last().is_some_and(|c| Some(IstDate::of_ms(c.open_time)) == prev);
+                    let d = if fresh {
+                        Daily { date: Some(today), pdh: bars.last().map(|c| c.high), atr: Atr::last_of(&bars, 14), prev_low: bars.last().map(|c| c.low), missing: None, ..Daily::default() }
+                    } else {
+                        Daily { date: Some(today), missing: prev, ..Daily::default() }
+                    };
+                    let d = Daily { recent_5m: info.recent_5m(&m, today), events: info.events(&m, today), mtf: info.mtf(&m), read_at: now, ..d };
+                    (m, d)
+                })
+                .collect();
+            let nifty = nifty_due.then(|| {
+                let closes = info.nifty_closes(today);
+                if closes.last().is_some_and(|(d, _)| Some(*d) == prev) { closes.into_iter().map(|(_, c)| c).collect() } else { Vec::new() }
+            });
+            (daily, nifty)
+        })
+        .await;
+        let Ok((daily, nifty)) = read else { return };
+        let mut inner = self.lock();
+        let mut missing = 0;
+        for (m, d) in daily {
+            missing += d.missing.is_some() as usize;
+            inner.daily.insert(m, d);
+        }
+        if let Some(n) = nifty {
+            missing += n.is_empty() as usize;
+            inner.nifty = Some((today, n));
+        }
+        inner.daily_retry = (missing > 0).then_some(now + DAILY_RETRY_MS);
+        if missing > 0 {
+            tracing::warn!(missing, "trade: the previous trading day's daily bars are not in yet; no entries on them until they are");
+        }
+    }
+
+    /// One LiveHub event.
+    pub async fn on_event(&self, ev: LiveEvent) {
+        match ev {
+            LiveEvent::Tick(t) => {
+                let env = self.env();
+                let mut inner = self.lock();
+                if inner.on_tick(&env, &t.market, t.price, t.time_ms) {
+                    self.after(&mut inner);
+                }
+            }
+            LiveEvent::Bar { market, bar } => self.on_bar1m(&market, &bar).await,
+            LiveEvent::Status(_) => {}
+        }
+    }
+
+    /// After a change: costs booked, the hub's markets and the files.
+    fn after(&self, inner: &mut Inner) {
+        inner.book_costs();
+        let markets = inner.markets();
+        if let Some(hub) = &self.hub {
+            hub.set_trade_markets(markets);
+        }
+        self.save(inner, true);
+    }
+
+    /// A closed 1m bar: on a 5-min boundary from 09:15, the hub's completed 5-min bar.
+    async fn on_bar1m(&self, market: &str, bar: &Candle) {
+        let end = bar.open_time + MINUTE;
+        let minute = ist_minute(end) as i64;
+        let open = tradoor_brokers::clock::OPEN_MIN as i64;
+        if minute < open + 5 || (minute - open) % 5 != 0 {
+            return;
+        }
+        let Some(hub) = &self.hub else { return };
+        let Some(bar5) = hub.bars(market, ChartTimeframe::M5).and_then(|(bars, _)| bars.into_iter().find(|c| c.open_time == end - 5 * MINUTE)) else { return };
+        let (wanted, involved) = {
+            let inner = self.lock();
+            let planned = inner.plan.items.iter().any(|i| i.market == market);
+            (planned && !inner.busy(market), planned || inner.open_in(market))
+        };
+        if !involved {
+            return;
+        }
+        let rvol = if wanted {
+            let info = self.info.clone();
+            let m = vec![market.to_string()];
+            tokio::task::spawn_blocking(move || info.rvol(&m)).await.ok().and_then(|r| r.get(market).copied())
+        } else {
+            None
+        };
+        let env = self.env();
+        let mut inner = self.lock();
+        inner.on_bar5(&env, market, &bar5, rvol);
+        self.after(&mut inner);
+    }
+
+    /// The day's clock: expiries, the review, the square-off, the close, a new day.
+    pub async fn on_timer(&self) {
+        let now = (self.now)();
+        let today = IstDate::of_ms(now);
+        let new_day = self.lock().st.day != Some(today);
+        if new_day {
+            let path = self.store.plan_path(today);
+            let plan = tokio::task::spawn_blocking(move || Store::read(&path).and_then(|b| serde_json::from_slice::<Plan>(&b).ok())).await.ok().flatten();
+            {
+                let env = self.env();
+                let mut inner = self.lock();
+                if inner.st.day != Some(today) {
+                    inner.new_day(&env, plan);
+                    self.after(&mut inner);
+                }
+            }
+            self.refresh_daily().await;
+        }
+        // A new market (a manual buy's), or a retry of what was missing; nothing to read: nothing done.
+        self.refresh_daily().await;
+        let env = self.env();
+        let mut inner = self.lock();
+        inner.expire(&env);
+        if self.clock.is_trading_day(today) {
+            let s = &inner.settings;
+            let (review_at, square_at) = (today.at_minute(s.review_at.minutes()), today.at_minute(s.square_off.minutes()));
+            if now >= review_at && now < square_at && inner.st.reviewed != Some(today) {
+                inner.run_review(&env);
+            }
+            if now >= square_at && inner.st.squared != Some(today) {
+                if inner.st.reviewed != Some(today) {
+                    inner.run_review(&env);
+                }
+                inner.square_off(&env);
+            }
+            if self.clock.session_close_ms(today).is_some_and(|c| now >= c + CLOSE_AFTER_MS) && inner.st.closed != Some(today) {
+                inner.close_day(&env, today);
+            }
+        }
+        self.after(&mut inner);
+    }
+
+    // ------------------------------------------------------------ the API's
+
+    pub fn settings(&self) -> Settings {
+        self.lock().settings.clone()
+    }
+
+    pub fn put_settings(&self, s: Settings) -> Result<Settings, ApiError> {
+        s.validate().map_err(|e| ApiError::bad_request(e.to_string()))?;
+        let bytes = serde_json::to_vec_pretty(&s).map_err(|e| ApiError::bad_request(e.to_string()))?;
+        self.lock().settings = s.clone();
+        self.store.write(self.store.settings_path(), bytes);
+        Ok(s)
+    }
+
+    /// The day's plan as kept (today's is the live one).
+    pub async fn plan_of(&self, date: IstDate) -> Plan {
+        let today = IstDate::of_ms((self.now)());
+        if date == today {
+            return self.lock().plan.clone();
+        }
+        let path = self.store.plan_path(date);
+        tokio::task::spawn_blocking(move || Store::read(&path).and_then(|b| serde_json::from_slice::<Plan>(&b).ok())).await.ok().flatten().unwrap_or(Plan { date: date.to_string(), items: Vec::new() })
+    }
+
+    pub async fn put_plan(&self, date: IstDate, items: Vec<PlanItem>) -> Result<Plan, ApiError> {
+        let mut seen = BTreeSet::new();
+        let mut list = Vec::new();
+        for i in items {
+            let m = i.market.trim().to_string();
+            let sym = m.strip_prefix("index:").unwrap_or("");
+            if !(sym.ends_with("_NS") && sym.len() > 3 && sym.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) {
+                return Err(ApiError::bad_request(format!("{m:?} is not an NSE stock (index:SYMBOL_NS)")));
+            }
+            if seen.insert(m.clone()) {
+                list.push(PlanItem { market: m, ..i });
+            }
+        }
+        if list.len() > MAX_ITEMS {
+            return Err(ApiError::bad_request(format!("at most {MAX_ITEMS} stocks a day")));
+        }
+        let plan = Plan { date: date.to_string(), items: list };
+        let bytes = serde_json::to_vec_pretty(&plan).map_err(|e| ApiError::bad_request(e.to_string()))?;
+        self.store.write(self.store.plan_path(date), bytes);
+        let today = IstDate::of_ms((self.now)());
+        if date == today {
+            {
+                let mut inner = self.lock();
+                inner.plan = plan.clone();
+                let keep: BTreeSet<String> = plan.items.iter().map(|i| i.market.clone()).collect();
+                inner.st.tickets.retain(|t| keep.contains(&t.market));
+                inner.mark();
+                self.after(&mut inner);
+            }
+            self.refresh_daily().await;
+        }
+        Ok(plan)
+    }
+
+    /// `GET /api/trade/plan`'s answer for `date`.
+    pub async fn plan_view(&self, date: IstDate) -> Value {
+        let today = IstDate::of_ms((self.now)());
+        let plan = self.plan_of(date).await;
+        let live = date == today;
+        let rvol = if live && !plan.items.is_empty() {
+            let info = self.info.clone();
+            let markets: Vec<String> = plan.items.iter().map(|i| i.market.clone()).collect();
+            tokio::task::spawn_blocking(move || info.rvol(&markets)).await.unwrap_or_default()
+        } else {
+            HashMap::new()
+        };
+        let env = self.env();
+        let inner = self.lock();
+        let items: Vec<Value> = plan
+            .items
+            .iter()
+            .map(|i| {
+                let d = inner.daily.get(&i.market);
+                let mtf = d.and_then(|d| d.mtf).or_else(|| self.info.mtf(&i.market));
+                let it = if live { inner.st.items.get(&i.market).cloned().unwrap_or_default() } else { ItemDay::default() };
+                let (day, last) = if live { env.day(&i.market) } else { (None, None) };
+                let pdh = d.and_then(|d| d.pdh);
+                let status = if !live {
+                    ItemStatus::Waiting
+                } else if inner.open_in(&i.market) || inner.st.pending.iter().any(|e| e.market == i.market) {
+                    ItemStatus::InTrade
+                } else if inner.st.tickets.iter().any(|t| t.market == i.market) {
+                    ItemStatus::Ticket
+                } else {
+                    it.status
+                };
+                json!({
+                    "market": i.market,
+                    "symbol": symbol(&i.market),
+                    "mode": i.mode,
+                    "product": i.product,
+                    "mtf": { "eligible": mtf.is_some(), "leverage": mtf.flatten() },
+                    "state": {
+                        "pdh": pdh,
+                        "ltp": last,
+                        "distPct": last.zip(pdh).filter(|(_, p)| *p > 0.0).map(|(l, p)| ((l / p - 1.0) * 100.0 * 100.0).round() / 100.0),
+                        "rvol": rvol.get(&i.market).copied().or(it.rvol),
+                        "dayLow": day.map(|c| c.low),
+                        "atrDaily": d.and_then(|d| d.atr),
+                        "status": status,
+                        "reason": it.reason,
+                        "entries": it.entries,
+                    }
+                })
+            })
+            .collect();
+        json!({ "date": date.to_string(), "items": items })
+    }
+
+    pub fn tickets_view(&self) -> Value {
+        let inner = self.lock();
+        let now = (self.now)();
+        Value::Array(
+            inner
+                .st
+                .tickets
+                .iter()
+                .filter(|t| t.expires > now)
+                .map(|t| {
+                    json!({
+                        "id": t.id, "market": t.market, "symbol": symbol(&t.market), "side": "buy", "qty": t.plan.qty,
+                        "entryLimit": t.plan.entry_limit, "stop": t.plan.stop, "slLimit": t.plan.sl_limit, "riskRs": t.plan.risk_rs,
+                        "riskPct": t.plan.risk_pct, "notional": t.plan.notional, "rvol": t.rvol, "reason": t.reason,
+                        "created": t.created, "expires": t.expires,
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    pub fn confirm(&self, id: &str, qty: Option<u32>) -> Result<Value, ApiError> {
+        let env = self.env();
+        let mut inner = self.lock();
+        let at = inner.st.tickets.iter().position(|t| t.id == id && t.expires > env.now).ok_or_else(|| ApiError::not_found("no such ticket: it expired or was already handled"))?;
+        let t = inner.st.tickets[at].clone();
+        let qty = qty.unwrap_or(t.plan.qty);
+        if qty == 0 || qty > t.plan.qty {
+            return Err(ApiError::bad_request(format!("qty must be 1 to {}", t.plan.qty)));
+        }
+        if inner.st.mode_off == Some(env.today()) {
+            return Err(conflict("The kill switch is on: no entries today"));
+        }
+        let s = inner.settings.clone();
+        // Checked again now, as the rules would at a signal: the item's mode and the
+        // day's, the window, the price against the stop and PDH; then sized again at
+        // the price now (never more than the ticket's qty).
+        let mode = inner.plan.items.iter().find(|i| i.market == t.market).map_or(Mode::Off, |i| inner.mode_of(&env, i));
+        let plan = match inner.recheck(&env, &t, mode) {
+            Ok(fresh) => fresh.with_qty(qty.min(fresh.qty), &s),
+            Err(why) => {
+                inner.st.tickets.remove(at);
+                inner.journal_value(&env, json!({ "type": "ticketRefused", "ts": env.now, "market": t.market, "ticketId": t.id, "reason": why }));
+                inner.set_status(&t.market, ItemStatus::Skipped, Some(format!("Ticket not entered: {why}")));
+                inner.mark();
+                self.after(&mut inner);
+                return Err(conflict(why));
+            }
+        };
+        let positions = inner.risk_positions(&env);
+        if let Err(b) = inner.st.risk.check_entry(&s, &positions, plan.risk_rs) {
+            inner.st.tickets.remove(at);
+            inner.journal(&env, &JournalEvent::Blocked { ts: env.now, market: t.market.clone(), kind: b.kind, reason: b.reason.clone() });
+            inner.set_status(&t.market, ItemStatus::Blocked, Some(b.reason.clone()));
+            inner.mark();
+            self.after(&mut inner);
+            return Err(conflict(b.reason));
+        }
+        inner.st.tickets.remove(at);
+        let pos_id = inner.next_id(&env, &t.market);
+        let expires = Some(entry_deadline(&s, env.now, s.ticket_ttl_sec as i64 * 1000));
+        let res = inner.place_entry(&env, pos_id.clone(), &t.market, plan, OrderKind::Limit, None, t.product, false, t.entry_no, expires, "ticket");
+        let answer = match res {
+            Ok((st, outs)) => {
+                if !inner.open_in(&t.market) {
+                    inner.set_status(&t.market, ItemStatus::InTrade, Some("Entry working (ticket confirmed)".into()));
+                }
+                for o in outs {
+                    inner.apply(&env, o);
+                }
+                Ok(json!({ "ok": true, "positionId": pos_id, "orderId": st.id.0, "status": st.status }))
+            }
+            Err(why) => {
+                inner.set_status(&t.market, ItemStatus::Blocked, Some(why.clone()));
+                Err(conflict(why))
+            }
+        };
+        self.after(&mut inner);
+        answer
+    }
+
+    pub fn reject(&self, id: &str) -> Result<Value, ApiError> {
+        let mut inner = self.lock();
+        let at = inner.st.tickets.iter().position(|t| t.id == id).ok_or_else(|| ApiError::not_found("no such ticket: it expired or was already handled"))?;
+        let t = inner.st.tickets.remove(at);
+        let now = self.now();
+        inner.journal_value_at(IstDate::of_ms(now), json!({ "type": "ticketRejected", "ts": now, "market": t.market, "ticketId": t.id }));
+        inner.set_status(&t.market, ItemStatus::Skipped, Some("Ticket rejected".into()));
+        inner.mark();
+        self.after(&mut inner);
+        Ok(json!({ "ok": true }))
+    }
+
+    /// A manual order (`POST /api/trade/orders`), through the same risk checks.
+    ///
+    /// - An intraday or MTF **buy** needs a stop (409 "A stop is required"):
+    ///   it becomes a managed position, with its stop at the paper broker from
+    ///   the fill. It is taken from 09:15 to the square-off on trading days
+    ///   (automatic entries alone keep to `entryEnd`). A CNC buy, taken in the
+    ///   session, stays unmanaged but counts in the risk book (at a rule stop).
+    /// - After the kill switch, no buy of any kind until tomorrow.
+    /// - A **sell** never goes short: at most what is held in that product less
+    ///   what is already on sell orders; not while a managed position is open
+    ///   in the stock (exit it from Positions).
+    pub fn order(&self, o: ManualOrder) -> Result<Value, ApiError> {
+        let env = self.env();
+        let mut inner = self.lock();
+        let s = inner.settings.clone();
+        let market = o.market.trim().to_string();
+        if !market.strip_prefix("index:").is_some_and(|m| m.ends_with("_NS") && m.len() > 3) {
+            return Err(ApiError::bad_request("market must be an NSE stock (index:SYMBOL_NS)"));
+        }
+        if o.qty == 0 {
+            return Err(ApiError::bad_request("qty must be at least 1"));
+        }
+        let kind = match o.kind.as_str() {
+            "limit" => OrderKind::Limit,
+            "market" => OrderKind::Market,
+            "sl" => OrderKind::Sl,
+            "slm" => OrderKind::SlM,
+            _ => return Err(ApiError::bad_request("kind must be limit, market, sl or slm")),
+        };
+        let product = match o.product.as_str() {
+            "intraday" => BProduct::Intraday,
+            "mtf" => BProduct::Mtf,
+            "cnc" => BProduct::Cnc,
+            _ => return Err(ApiError::bad_request("product must be intraday, mtf or cnc")),
+        };
+        let positive = |v: Option<f64>| v.filter(|p| p.is_finite() && *p > 0.0);
+        if matches!(kind, OrderKind::Limit | OrderKind::Sl) && positive(o.price).is_none() {
+            return Err(ApiError::bad_request("a limit or SL order needs a price"));
+        }
+        if matches!(kind, OrderKind::Sl | OrderKind::SlM) && positive(o.trigger).is_none() {
+            return Err(ApiError::bad_request("an SL or SL-M order needs a trigger"));
+        }
+        let tick = env.tick(&market);
+        let last = env.last(&market);
+        let reference = match kind {
+            OrderKind::Limit | OrderKind::Sl => o.price,
+            OrderKind::SlM => o.trigger,
+            OrderKind::Market => last,
+        }
+        .ok_or_else(|| conflict("No live price for this stock yet"))?;
+        let today = env.today();
+        let answer = match o.side.as_str() {
+            "buy" => {
+                if inner.st.mode_off == Some(today) {
+                    return Err(conflict("The kill switch is on: no new buys today (exits and stop raises still work)"));
+                }
+                let open_ms = self.clock.session_open_ms(today);
+                let until = if product == BProduct::Cnc { self.clock.session_close_ms(today) } else { open_ms.map(|_| today.at_minute(s.square_off.minutes())) };
+                if !open_ms.zip(until).is_some_and(|(a, b)| env.now >= a && env.now < b) {
+                    return Err(conflict(if product == BProduct::Cnc {
+                        "Buys are taken during the session, on trading days".to_string()
+                    } else {
+                        format!("Intraday and MTF buys are taken from 09:15 to the square-off ({}) on trading days", s.square_off)
+                    }));
+                }
+                if product != BProduct::Cnc && o.stop.is_none() {
+                    return Err(conflict("A stop is required: an intraday or MTF buy is a managed position with its stop at the broker"));
+                }
+                if product == BProduct::Mtf && self.info.mtf(&market).is_none() && inner.daily.get(&market).and_then(|d| d.mtf).is_none() {
+                    return Err(conflict("Not MTF-eligible"));
+                }
+                if let Some(stop) = o.stop {
+                    if product == BProduct::Cnc {
+                        return Err(ApiError::bad_request("a stop makes a managed position: intraday or MTF, not CNC"));
+                    }
+                    if !(stop.is_finite() && stop > 0.0 && stop < reference) {
+                        return Err(ApiError::bad_request("the stop must be below the entry price"));
+                    }
+                }
+                let notional = reference * o.qty as f64;
+                let notional_cap = s.capital * s.max_notional_pct / 100.0;
+                if notional > notional_cap + 1e-6 {
+                    return Err(conflict(format!("Notional {notional:.2} is over {}% of capital ({notional_cap:.2})", s.max_notional_pct)));
+                }
+                let (stop, basis) = match o.stop {
+                    Some(st) => (floor_tick(st, tick), StopBasis::MinPct),
+                    None => {
+                        let day_low = env.day(&market).0.map_or(0.0, |c| c.low);
+                        let (raw, basis) = raw_stop(&s, reference, day_low, inner.daily.get(&market).and_then(|d| d.atr));
+                        (floor_tick(raw, tick), basis)
+                    }
+                };
+                let risk_rs = (reference - stop).max(0.0) * o.qty as f64;
+                let cap = s.capital * s.risk_pct / 100.0;
+                if o.stop.is_some() && risk_rs > cap + 1e-6 {
+                    return Err(conflict(format!("Risk {risk_rs:.2} is over {}% of capital ({cap:.2})", s.risk_pct)));
+                }
+                let positions = inner.risk_positions(&env);
+                if let Err(b) = inner.st.risk.check_entry(&s, &positions, risk_rs) {
+                    inner.journal(&env, &JournalEvent::Blocked { ts: env.now, market: market.clone(), kind: b.kind, reason: b.reason.clone() });
+                    self.after(&mut inner);
+                    return Err(conflict(b.reason));
+                }
+                if product == BProduct::Mtf && !risk::mtf_room(&s, &inner.book_positions(&env), notional) {
+                    return Err(conflict(format!("MTF value would pass {}× capital", s.mtf_max_capital_x)));
+                }
+                if o.stop.is_some() {
+                    let lev = inner.broker.config().leverage(product, &market);
+                    let plan = OrderPlan {
+                        qty: o.qty,
+                        entry_limit: reference,
+                        stop,
+                        sl_limit: sl_limit(&s, stop, tick),
+                        tick,
+                        risk_per_share: reference - stop,
+                        risk_rs,
+                        risk_pct: risk_rs / s.capital * 100.0,
+                        notional,
+                        margin: notional / lev,
+                        stop_basis: basis,
+                        cap: SizeCap::Risk,
+                    };
+                    let pos_id = inner.next_id(&env, &market);
+                    let entry_no = inner.st.items.get(&market).map_or(0, |i| i.entries) + 1;
+                    let trigger = o.trigger;
+                    let res = inner.place_entry(&env, pos_id.clone(), &market, plan, kind, trigger, ItemProduct::Auto, product == BProduct::Mtf, entry_no, None, "manual");
+                    match res {
+                        Ok((st, outs)) => {
+                            for out in outs {
+                                inner.apply(&env, out);
+                            }
+                            json!({ "ok": true, "orderId": st.id.0, "status": st.status, "positionId": pos_id, "message": st.message })
+                        }
+                        Err(why) => return Err(conflict(why)),
+                    }
+                } else {
+                    self.plain(&env, &mut inner, &market, Side::Buy, o.qty, kind, product, o.price, o.trigger, today)?
+                }
+            }
+            "sell" => {
+                if inner.open_in(&market) {
+                    return Err(conflict("A managed paper position is open in this stock: exit it from Positions"));
+                }
+                let held = inner.held(&market, product);
+                let selling = inner.resting_sells(&market, product);
+                if (o.qty as i64) > held - selling {
+                    return Err(conflict(format!("Only {} held in that product, {} already on sell orders: a sell may not go short", held.max(0), selling)));
+                }
+                self.plain(&env, &mut inner, &market, Side::Sell, o.qty, kind, product, o.price, o.trigger, today)?
+            }
+            _ => return Err(ApiError::bad_request("side must be buy or sell")),
+        };
+        self.after(&mut inner);
+        Ok(answer)
+    }
+
+    /// A paper order with no managed position.
+    #[allow(clippy::too_many_arguments)]
+    fn plain(&self, env: &Env, inner: &mut Inner, market: &str, side: Side, qty: u32, kind: OrderKind, product: BProduct, price: Option<f64>, trigger: Option<f64>, today: IstDate) -> Result<Value, ApiError> {
+        inner.st.seq += 1;
+        let tag = format!("m{}-{}:manual:1", super::store::ymd(today), inner.st.seq);
+        let price = if matches!(kind, OrderKind::Limit | OrderKind::Sl) { price } else { None };
+        let trigger = if matches!(kind, OrderKind::Sl | OrderKind::SlM) { trigger } else { None };
+        inner.note_avgs(Some(market));
+        let st = inner.broker.place_order(OrderRequest { market: market.to_string(), side, qty, kind, product, price, trigger, tag });
+        if st.status == OrderStatus::Rejected {
+            return Err(conflict(format!("The paper broker refused the order: {}", st.message.unwrap_or_default())));
+        }
+        inner.st.orders.insert(st.id.0.clone(), OrderRef { market: market.to_string(), pos_id: None, role: None });
+        inner.mark();
+        if st.status == OrderStatus::Filled {
+            for o in inner.fill_of_state(env, &st) {
+                inner.apply(env, o);
+            }
+        }
+        Ok(json!({ "ok": true, "orderId": st.id.0, "status": st.status, "positionId": null, "message": st.message }))
+    }
+
+    pub fn positions_view(&self) -> Value {
+        let inner = self.lock();
+        let mut list: Vec<&Pos> = inner.st.positions.iter().collect();
+        list.sort_by_key(|p| (!p.p.is_open(), std::cmp::Reverse(p.p.opened)));
+        Value::Array(list.into_iter().map(position_json).collect())
+    }
+
+    pub fn exit(&self, id: &str, qty: Option<u32>) -> Result<Value, ApiError> {
+        let env = self.env();
+        let mut inner = self.lock();
+        let s = inner.settings.clone();
+        let idx = inner.pos_index(id).filter(|&i| inner.st.positions[i].p.is_open()).ok_or_else(|| ApiError::not_found("no such open position"))?;
+        let p = &mut inner.st.positions[idx].p;
+        if p.exit.is_some() {
+            return Err(conflict("An exit is already working"));
+        }
+        let held = p.qty;
+        let out = match qty {
+            Some(0) => return Err(ApiError::bad_request("qty must be at least 1")),
+            Some(q) if q < held => {
+                if p.partial.is_some() {
+                    return Err(conflict("A partial sell is already working"));
+                }
+                let limit = tradoor_engine::price::sell_limit(p.ltp, s.entry_limit_pct, p.tick);
+                p.partial = Some(PendingPartial { qty: q, limit });
+                let ev = JournalEvent::Partial { ts: env.now, market: p.market.clone(), position_id: p.id.clone(), qty: q, limit, at: p.ltp, reason: "The owner's partial exit".into() };
+                let modify = Action::ModifyStop { position_id: p.id.clone(), market: p.market.clone(), qty: p.stop_qty(), trigger: p.stop, limit: p.sl_limit };
+                Outcome { actions: vec![Action::PartialExit { position_id: p.id.clone(), market: p.market.clone(), qty: q, limit }, modify], events: vec![ev], realised: 0.0 }
+            }
+            _ => p.exit(ExitReason::Manual, env.now, &s),
+        };
+        inner.apply(&env, out);
+        self.after(&mut inner);
+        Ok(json!({ "ok": true }))
+    }
+
+    pub fn set_stop(&self, id: &str, stop: f64, force: bool) -> Result<Value, ApiError> {
+        let env = self.env();
+        let mut inner = self.lock();
+        let s = inner.settings.clone();
+        let idx = inner.pos_index(id).filter(|&i| inner.st.positions[i].p.is_open()).ok_or_else(|| ApiError::not_found("no such open position"))?;
+        if inner.st.positions[idx].p.exit.is_some() {
+            return Err(conflict("An exit is already working"));
+        }
+        let out = inner.st.positions[idx].p.set_stop(stop, force, env.now, &s).map_err(conflict)?;
+        inner.apply(&env, out);
+        self.after(&mut inner);
+        Ok(json!({ "ok": true }))
+    }
+
+    pub fn risk_view(&self) -> Value {
+        let env = self.env();
+        let mut inner = self.lock();
+        let s = inner.settings.clone();
+        let positions = inner.book_positions(&env);
+        let snap = inner.st.risk.snapshot(&s, &positions);
+        let mut v = serde_json::to_value(snap).unwrap_or(Value::Null);
+        if let Some(o) = v.as_object_mut() {
+            o.insert("paper".into(), inner.paper_json());
+        }
+        v
+    }
+
+    /// The paper account's starting cash and whether it is flat: `paperCapital`
+    /// and `paperFlat` in `PUT /api/trade/settings`'s answer, so the web can
+    /// offer a reset when the capital saved differs.
+    pub fn paper_capital(&self) -> (f64, bool) {
+        let inner = self.lock();
+        (inner.broker.config().capital, inner.paper_flat())
+    }
+
+    /// `POST /api/trade/paper/reset`: a fresh paper account of `capital` (the
+    /// settings' when `None`). Refused (409) while a position is open or an
+    /// order works, unless `force`: then every order is cancelled and every
+    /// position closed at the last price first. The account it replaces is
+    /// kept in `archive/{stamp}/` (`state.json`, `paper.json`).
+    pub fn reset_paper(&self, capital: Option<f64>, force: bool) -> Result<Value, ApiError> {
+        let env = self.env();
+        let mut inner = self.lock();
+        let capital = capital.unwrap_or(inner.settings.capital);
+        if !(capital.is_finite() && capital > 0.0 && capital <= 1e12) {
+            return Err(ApiError::bad_request(format!("capital must be more than 0 and at most 1e12 (got {capital})")));
+        }
+        if !inner.paper_flat() {
+            if !force {
+                return Err(conflict("Exit or close your paper positions first"));
+            }
+            let closed = inner.close_all(&env);
+            if let Err(why) = closed.and_then(|()| if inner.paper_flat() { Ok(()) } else { Err("Some paper positions or orders are still open: try again".into()) }) {
+                self.after(&mut inner);
+                return Err(conflict(why));
+            }
+        }
+        // The account it replaces, as it is now (closings included), kept aside.
+        let (state, paper) = match (serde_json::to_vec(&inner.st), inner.broker.snapshot()) {
+            (Ok(state), Ok(paper)) => (state, paper),
+            _ => return Err(ApiError(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "the paper account could not be saved aside".into())),
+        };
+        // Its journal lines so far go to the day's file before the reset's.
+        self.save(&mut inner, false);
+        let dir = self.store.archive_dir(&archive_stamp(env.now));
+        self.store.private_dir(dir.clone());
+        self.store.write(dir.join("state.json"), state);
+        self.store.write(dir.join("paper.json"), paper.into_bytes());
+        inner.reset_paper(&env, capital, force);
+        tracing::info!(forced = force, "trade: the paper account was reset");
+        self.after(&mut inner);
+        Ok(json!({ "ok": true, "capital": capital }))
+    }
+
+    pub fn review_view(&self) -> Value {
+        let inner = self.lock();
+        let mut rows: Vec<&ReviewDecision> = inner.st.reviews.values().filter(|d| inner.pos_index(&d.position_id).is_some_and(|i| inner.st.positions[i].p.is_open())).collect();
+        rows.sort_by(|a, b| a.position_id.cmp(&b.position_id));
+        Value::Array(rows.into_iter().map(|d| json!({ "positionId": d.position_id, "market": d.market, "carry": d.carry, "checks": d.checks, "reasons": d.reasons, "decidedBy": d.decided_by })).collect())
+    }
+
+    pub fn override_review(&self, id: &str, carry: bool) -> Result<Value, ApiError> {
+        let env = self.env();
+        let mut inner = self.lock();
+        let today = env.today();
+        let square_at = today.at_minute(inner.settings.square_off.minutes());
+        if inner.st.squared == Some(today) || env.now >= square_at {
+            return Err(conflict(format!("The square-off ({}) has passed", inner.settings.square_off)));
+        }
+        let idx = inner.pos_index(id).filter(|&i| inner.st.positions[i].p.is_open() && inner.st.positions[i].p.product == Product::Mis).ok_or_else(|| ApiError::not_found("no open intraday position by that id"))?;
+        // Eligibility and margin are checked now (they can change after 15:00).
+        let now = inner.review_one(&env, idx);
+        if carry && !(now.checks.mtf && now.checks.margin) {
+            let why = if !now.checks.mtf { "it is not on the MTF list" } else { "the paper account has not the margin to hold it as MTF" };
+            return Err(conflict(format!("It cannot be carried: {why}")));
+        }
+        let base = inner.st.reviews.get(id).cloned().unwrap_or(now);
+        let d = base.overridden(carry);
+        inner.journal(&env, &d.event(env.now));
+        inner.st.reviews.insert(id.to_string(), d);
+        inner.mark();
+        self.after(&mut inner);
+        Ok(json!({ "ok": true }))
+    }
+
+    pub fn kill(&self) -> Value {
+        let env = self.env();
+        let mut inner = self.lock();
+        inner.kill(&env);
+        tracing::warn!("trade: the kill switch was used");
+        self.after(&mut inner);
+        json!({ "ok": true })
+    }
+
+    /// `trade` in the owner's `/api/broker/status`.
+    pub fn status(&self) -> Value {
+        let mut inner = self.lock();
+        let env = self.env();
+        let today = env.today();
+        let s = inner.settings.clone();
+        let open = inner.open_positions().len();
+        let positions = inner.book_positions(&env);
+        let locked = inner.st.risk.update_lock(&s, &positions);
+        json!({ "mode": inner.global_mode(today), "paper": true, "openPositions": open, "locked": locked })
+    }
+
+    /// For tests: the state as it is.
+    #[cfg(test)]
+    pub fn with<T>(&self, f: impl FnOnce(&mut Inner) -> T) -> T {
+        f(&mut self.lock())
+    }
+}
+
+/// `book.json` as written: the state and the paper account of one moment.
+#[derive(Deserialize)]
+struct BookFile {
+    #[serde(default)]
+    generation: u64,
+    state: Value,
+    paper: Value,
+}
+
+/// The state and the paper account from `book.json`, or from the older
+/// `state.json` + `paper.json` (then `legacy`). A state that cannot be read
+/// beside a paper account that can starts empty: the restart's reconcile
+/// rebuilds the positions from the paper broker's books.
+fn read_book(store: &Store, prices: &Arc<dyn PriceSource>) -> (State, Option<PaperBroker>, u64, bool) {
+    let restore = |j: String| match PaperBroker::restore(&j, prices.clone()) {
+        Ok(b) => Some(b),
+        Err(e) => {
+            tracing::error!(error = %e, "trade: the paper account could not be read; a fresh one");
+            None
+        }
+    };
+    let state_of = |v: Result<State, serde_json::Error>| match v {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(error = %e, "trade: the state could not be read; positions are rebuilt from the paper account");
+            State::default()
+        }
+    };
+    if let Some(bytes) = Store::read(&store.book_path()) {
+        return match serde_json::from_slice::<BookFile>(&bytes) {
+            Ok(b) => (state_of(serde_json::from_value(b.state)), restore(b.paper.to_string()), b.generation, false),
+            Err(e) => {
+                tracing::error!(error = %e, "trade: book.json could not be read; starting with a fresh paper account");
+                (State::default(), None, 0, false)
+            }
+        };
+    }
+    let state = Store::read(&store.state_path()).map(|b| state_of(serde_json::from_slice(&b))).unwrap_or_default();
+    let paper = Store::read(&store.paper_path()).and_then(|b| String::from_utf8(b).ok()).and_then(restore);
+    let legacy = paper.is_some() || state.day.is_some();
+    (state, paper, 0, legacy)
+}
+
+/// An archive folder's name: the IST time, `YYYYMMDD-HHMMSS-mmm`.
+fn archive_stamp(now: i64) -> String {
+    let ist = now + 19_800_000;
+    let of_day = ist.rem_euclid(86_400_000);
+    let (h, m, s, ms) = (of_day / 3_600_000, of_day / 60_000 % 60, of_day / 1000 % 60, of_day % 1000);
+    format!("{}-{h:02}{m:02}{s:02}-{ms:03}", super::store::ymd(IstDate::of_ms(now)))
+}
+
+/// `POST /api/trade/orders`'s body.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualOrder {
+    pub market: String,
+    pub side: String,
+    pub qty: u32,
+    pub kind: String,
+    #[serde(default)]
+    pub price: Option<f64>,
+    #[serde(default)]
+    pub trigger: Option<f64>,
+    pub product: String,
+    #[serde(default)]
+    pub stop: Option<f64>,
+}
+
+fn position_json(p: &Pos) -> Value {
+    let q = &p.p;
+    let r = q.risk_per_share() * q.initial_qty as f64;
+    json!({
+        "id": q.id,
+        "market": q.market,
+        "symbol": symbol(&q.market),
+        "product": q.product,
+        "qty": if q.is_open() { q.qty } else { q.initial_qty },
+        "entry": q.entry,
+        "initialStop": q.initial_stop,
+        "stop": q.stop,
+        "slLimit": q.sl_limit,
+        "ltp": q.ltp,
+        "pnl": tradoor_engine::price::money(q.pnl()),
+        "r": tradoor_engine::price::money(r),
+        "rMultiple": (q.r_multiple() * 100.0).round() / 100.0,
+        "partialDone": q.partial_done,
+        "trailing": q.trailing,
+        "carried": q.carried,
+        "mae": q.mae(),
+        "mfe": q.mfe(),
+        "opened": q.opened,
+        "status": q.status,
+        "exitReason": q.exit_reason,
+    })
+}

@@ -11,7 +11,7 @@
  * until its stream speaks; the price then glows the way it moved, fading out
  * once it rests.
  */
-import { batch, createEffect, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
+import { batch, createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { pointerDrag } from '../lib/drag';
 import { createStore } from 'solid-js/store';
 import { mobile, setOverlay } from '../app/ui';
@@ -23,7 +23,8 @@ import { formatPct, formatVolume, marketPrice, priceDecimals } from '../lib/form
 import { Icon } from '../lib/icons';
 import { kindLabel, MarketLogo } from '../lib/exchanges';
 import { parseMarket, symbolOf, venueLabel } from '../lib/markets';
-import { blockOf, FLAG_COLORS, FLAGS, freshName, isSection, move, SECTION_NAME_MAX, sectionEnd, sectionName, sectionStops, visible } from '../lib/watchlist';
+import { blockOf, FLAG_COLORS, FLAGS, freshName, isSection, move, readRows, ROW_LIMITS, SECTION_NAME_MAX, sectionEnd, sectionName, sectionStops, type WatchPart } from '../lib/watchlist';
+import { gridOf, headsOf, marketsUnder, rowsInView, shownColumns, WATCH_PARTS } from '../lib/watchlist-view';
 import type { WatchlistPanelState } from '../workspace/model';
 import { doc, marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart, timeframeOf } from '../workspace/store';
 import { tl, tlf } from '../lib/i18n';
@@ -79,9 +80,14 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
   const [menu, setMenu] = createSignal<{ x: number; y: number; item: string | null } | null>(null);
   const [editing, setEditing] = createSignal<string | null>(null);
   const [drag, setDrag] = createSignal<Drag | null>(null);
+  /** The columns-and-rows menu, where it opens. */
+  const [setup, setSetup] = createSignal<{ x: number; y: number } | null>(null);
+  const [width, setWidth] = createSignal(Infinity);
   let list!: HTMLDivElement;
+  let root!: HTMLDivElement;
 
   useDismiss(menu, () => setMenu(null));
+  useDismiss(setup, () => setSetup(null));
   catalog().then(setProducts, () => {});
 
   const items = () => props.panel.markets;
@@ -91,7 +97,21 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
   /** A section being dragged: every section shows folded meanwhile, so it
    *  moves among their headers as a market moves among rows. */
   const [folding, setFolding] = createSignal(false);
-  const shown = () => visible(items(), folding() ? items().filter(isSection).map(sectionName) : collapsed()).map((i) => items()[i]!);
+  const folded = () => (folding() ? items().filter(isSection).map(sectionName) : collapsed());
+  const heads = () => headsOf(items());
+
+  // Columns and rows: what the owner switched off, then what the panel's width leaves room for.
+  const hidden = () => props.panel.hide ?? [];
+  const on = (part: WatchPart) => !hidden().includes(part);
+  const cols = () => shownColumns(hidden(), width());
+  const has = (c: string) => (cols() as string[]).includes(c);
+  const limit = () => readRows(props.panel.rows);
+  const togglePart = (part: WatchPart) => patchPanel(id, { hide: on(part) ? [...hidden(), part] : hidden().filter((x) => x !== part) });
+  onMount(() => {
+    const ro = new ResizeObserver(() => setWidth(root.clientWidth));
+    ro.observe(root);
+    onCleanup(() => ro.disconnect());
+  });
 
   // Seed the price from the catalogue so rows are not blank until the first tick.
   createEffect(() => {
@@ -169,6 +189,14 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
     if (chart) setPanelMarket(chart.id, market);
   };
 
+  // The row now open — stepped to with the arrow keys or opened elsewhere — is
+  // scrolled into view in its own section.
+  createEffect(() => {
+    const m = current();
+    if (!m) return;
+    requestAnimationFrame(() => list?.querySelector<HTMLElement>(`.wl-row[data-item="${CSS.escape(m)}"]`)?.scrollIntoView({ block: 'nearest' }));
+  });
+
   const changePct = (r: Row | undefined): number | null => (r?.day ? ((r.last - r.day.open) / r.day.open) * 100 : null);
   const digits = (market: string, last: number) => products()?.byMarket.get(market)?.priceDecimals ?? priceDecimals(last);
 
@@ -227,7 +255,13 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
   /** Where a drop at `y` (viewport) lands, and where the line for it goes in the list. */
   const dropAt = (from: number, y: number): { to: number | null; lineY: number } => {
     const box = list.getBoundingClientRect();
-    const els = [...list.querySelectorAll<HTMLElement>('[data-item]')];
+    // Rows scrolled out of their section's view are not places to drop.
+    const inView = (el: HTMLElement) => {
+      const r = el.getBoundingClientRect();
+      const b = (el.closest('.wl-rows') ?? list).getBoundingClientRect();
+      return r.top + r.height / 2 > b.top && r.top + r.height / 2 < b.bottom;
+    };
+    const els = [...list.querySelectorAll<HTMLElement>('[data-item]')].filter(inView);
     const [start, end] = blockOf(items(), from);
     const bottom = els.length ? els[els.length - 1]!.getBoundingClientRect().bottom : box.top;
     const landing = (to: number, edge: number) => ({ to: to >= start && to <= end ? null : to, lineY: edge - box.top + list.scrollTop });
@@ -263,10 +297,16 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
       setMenu(null);
       if (isSection(items()[press.from]!)) setFolding(true);
     }
-    // Near an edge, the list scrolls to reach rows out of view.
-    const box = list.getBoundingClientRect();
-    if (e.clientY < box.top + 20) list.scrollTop -= 8;
-    else if (e.clientY > box.bottom - 20) list.scrollTop += 8;
+    // Near an edge, the section under the pointer, else the list, scrolls to reach rows out of view.
+    const section = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest<HTMLElement>('.wl-rows');
+    const edge = (el: HTMLElement, pad: number) => {
+      const box = el.getBoundingClientRect();
+      const step = e.clientY < box.top + pad ? -8 : e.clientY > box.bottom - pad ? 8 : 0;
+      const before = el.scrollTop;
+      el.scrollTop += step;
+      return el.scrollTop !== before;
+    };
+    if (!(section && edge(section, 14))) edge(list, 20);
     const item = items()[press.from]!;
     setDrag({ from: press.from, label: isSection(item) ? sectionName(item).toUpperCase() : symbolOf(item), x: e.clientX, y: e.clientY, ...dropAt(press.from, e.clientY) });
   };
@@ -320,14 +360,141 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
     return sectionEnd(items(), i) - i - 1;
   };
 
+  /** A section's header row: folds on a click, renames on a double click. */
+  const headerOf = (item: string) => (
+    <div
+      class="wl-section"
+      data-item={item}
+      classList={{ dragging: moving(item) }}
+      onPointerDown={(e) => onDown(e, item)}
+      onClick={() => !dragged && editing() === null && toggle(sectionName(item))}
+      onDblClick={() => setEditing(sectionName(item))}
+      onContextMenu={(e) => openMenu(e, item)}
+    >
+      <span class="chev" classList={{ shut: collapsed().includes(sectionName(item)) }}>
+        <Icon name="chevron" size={11} stroke={2.2} />
+      </span>
+      <Show when={editing() === sectionName(item)} fallback={<span class="name">{sectionName(item)}</span>}>
+        <input
+          class="wl-rename"
+          value={sectionName(item)}
+          maxLength={SECTION_NAME_MAX}
+          ref={(el) =>
+            setTimeout(() => {
+              el.focus();
+              el.select();
+            })
+          }
+          onClick={(e) => e.stopPropagation()}
+          onBlur={(e) => rename(sectionName(item), e.currentTarget.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter') e.currentTarget.blur();
+            if (e.key === 'Escape') {
+              e.currentTarget.value = sectionName(item);
+              e.currentTarget.blur();
+            }
+          }}
+        />
+      </Show>
+      <span class="dim num">{sectionCount(item)}</span>
+    </div>
+  );
+
+  /** A market's row. */
+  const rowOf = (item: string) => (
+    <div
+      class="wl-row"
+      data-item={item}
+      classList={{ active: item === current(), dragging: moving(item) }}
+      data-tip={[`${symbolOf(item)} · ${venueLabel(item)}`, ...(healthOfRow(item) ? [`RS ${healthOfRow(item)!.rs ?? '–'}`, `${((1 - healthOfRow(item)!.close / healthOfRow(item)!.high52) * 100).toFixed(1)}% under the 52-week high`] : []), ...(tagsOf(item)?.length ? [`Top Pick: ${tagsOf(item)!.join(', ')}`] : [])].join(' · ')}
+      onPointerDown={(e) => onDown(e, item)}
+      onPointerEnter={() => warm(item)}
+      onPointerLeave={() => clearTimeout(hoverTimer)}
+      onClick={() => !dragged && open(item)}
+      onContextMenu={(e) => openMenu(e, item)}
+    >
+      <Show when={flags()[item]}>{(c) => <span class="flag" style={{ background: FLAG_COLORS[c()] }} />}</Show>
+      <span class="sym">
+        <MarketLogo market={item} size={13} />
+        <span class="name">{symbolOf(item)}</span>
+        <Show when={on('kind')}>
+          <span class="kind">{kindLabel(item)}</span>
+        </Show>
+        <For each={on('tags') ? (tagsOf(item) ?? []) : []}>{(t) => <span class={`sc-tag wl-tag sc-tag-${t.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{t === 'Breakout-ready' ? 'BO' : t}</span>}</For>
+      </span>
+      <Show when={has('spark')}>
+        {(() => {
+          const [line] = createResource(() => item, sparkOf);
+          const xs = () => (line.error ? [] : (line() ?? []));
+          return (
+            <svg class="wl-spark" viewBox="0 0 46 14" preserveAspectRatio="none" aria-hidden="true">
+              <path d={sparkPath(xs(), 46, 14)} classList={{ up: xs().length > 1 && xs().at(-1)! >= xs()[0]!, down: xs().length > 1 && xs().at(-1)! < xs()[0]! }} />
+            </svg>
+          );
+        })()}
+      </Show>
+      <Show when={has('last')}>
+        <span class="num r muted last" classList={{ stale: rows[item]?.stale, up: rows[item]?.move === 1, down: rows[item]?.move === -1 }}>
+          {rows[item] ? marketPrice(item, rows[item]!.last, digits(item, rows[item]!.last)) : '—'}
+        </span>
+      </Show>
+      <Show when={has('chg')}>
+        <span class="num r chg" classList={{ stale: rows[item]?.stale, bull: (changePct(rows[item]) ?? 0) > 0, bear: (changePct(rows[item]) ?? 0) < 0, dim: changePct(rows[item]) === null }}>
+          {formatPct(changePct(rows[item]))}
+        </span>
+      </Show>
+      <Show when={has('vol')}>
+        <Show
+          when={healthOfRow(item)}
+          fallback={
+            <span class="num r vol muted" classList={{ stale: rows[item]?.stale }}>
+              {formatVolume(rows[item]?.day?.volume)}
+            </span>
+          }
+        >
+          {(x) => (
+            <span class="num r vol" classList={{ bull: (x().rs ?? 0) >= 80, muted: (x().rs ?? 0) < 80 }}>
+              {x().rs ?? '–'}
+            </span>
+          )}
+        </Show>
+      </Show>
+      <button
+        class="x"
+        data-tip="Remove from the watchlist"
+        onClick={(e) => {
+          e.stopPropagation();
+          remove(item);
+        }}
+      >
+        <Icon name="close" size={10} stroke={2.4} />
+      </button>
+    </div>
+  );
+
   return (
-    <div class="panelcol wl" classList={{ plain: props.panel.fade === false }}>
+    <div class="panelcol wl" ref={root} classList={{ plain: props.panel.fade === false }} style={{ '--wl-cols': gridOf(cols()) }}>
       <div class="toolbar">
         <span class="caps" style={{ padding: '0 4px' }}>
           {tl('Watchlist')}
         </span>
         <span class="dim">{markets().length}</span>
         <span class="spacer" />
+        <button
+          class="iconbtn"
+          classList={{ on: !!setup() }}
+          data-tip="Columns and rows per section"
+          aria-label={tl('Columns and rows per section')}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            const box = e.currentTarget.getBoundingClientRect();
+            setMenu(null);
+            setSetup(setup() ? null : { x: Math.max(4, Math.min(box.right - 210, innerWidth - 214)), y: box.bottom + 2 });
+          }}
+        >
+          <Icon name="menu" size={13} />
+        </button>
         <button class="iconbtn" data-tip="Add a section" onClick={() => addSection(null)}>
           <Icon name="section" size={13} />
         </button>
@@ -335,121 +502,42 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
           <Icon name="plus" size={13} />
         </button>
       </div>
-      <div class="wl-head">
-        <span>{tl('Symbol')}</span>
-        <span class="r spark-h" data-tip="Indian stocks and indices: the last month’s daily closes">
-          1M
-        </span>
-        <span class="r">{tl('Last')}</span>
-        <span class="r chg" data-tip="Change since the day's open, 00:00 UTC">
-          {tl('Chg%')}
-        </span>
-        <span class="r vol" data-tip="Crypto: volume since 00:00 UTC, in the base coin. Indian stocks: RS rating, 1–99 (80 and up leads)">
-          {tl('Vol')}/RS
-        </span>
-      </div>
       <div class="scroll wl-list" ref={list} onContextMenu={(e) => openMenu(e, null)}>
-        <For each={shown()}>
-          {(item) =>
-            isSection(item) ? (
-              <div
-                class="wl-section"
-                data-item={item}
-                classList={{ dragging: moving(item) }}
-                onPointerDown={(e) => onDown(e, item)}
-                onClick={() => !dragged && editing() === null && toggle(sectionName(item))}
-                onDblClick={() => setEditing(sectionName(item))}
-                onContextMenu={(e) => openMenu(e, item)}
-              >
-                <span class="chev" classList={{ shut: collapsed().includes(sectionName(item)) }}>
-                  <Icon name="chevron" size={11} stroke={2.2} />
-                </span>
-                <Show when={editing() === sectionName(item)} fallback={<span class="name">{sectionName(item)}</span>}>
-                  <input
-                    class="wl-rename"
-                    value={sectionName(item)}
-                    maxLength={SECTION_NAME_MAX}
-                    ref={(el) =>
-                      setTimeout(() => {
-                        el.focus();
-                        el.select();
-                      })
-                    }
-                    onClick={(e) => e.stopPropagation()}
-                    onBlur={(e) => rename(sectionName(item), e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                      e.stopPropagation();
-                      if (e.key === 'Enter') e.currentTarget.blur();
-                      if (e.key === 'Escape') {
-                        e.currentTarget.value = sectionName(item);
-                        e.currentTarget.blur();
-                      }
-                    }}
-                  />
+        <div class="wl-head">
+          <span>{tl('Symbol')}</span>
+          <Show when={has('spark')}>
+            <span class="r spark-h" data-tip="Indian stocks and indices: the last month’s daily closes">
+              1M
+            </span>
+          </Show>
+          <Show when={has('last')}>
+            <span class="r">{tl('Last')}</span>
+          </Show>
+          <Show when={has('chg')}>
+            <span class="r chg" data-tip="Change since the day's open, 00:00 UTC">
+              {tl('Chg%')}
+            </span>
+          </Show>
+          <Show when={has('vol')}>
+            <span class="r vol" data-tip="Crypto: volume since 00:00 UTC, in the base coin. Indian stocks: RS rating, 1–99 (80 and up leads)">
+              {tl('Vol')}/RS
+            </span>
+          </Show>
+        </div>
+        <For each={heads()}>
+          {(head) => {
+            const under = () => marketsUnder(items(), head, folded());
+            return (
+              <>
+                <Show when={head !== ''}>{headerOf(head)}</Show>
+                <Show when={under().length > 0}>
+                  <div class="wl-rows" style={{ 'max-height': `calc(${rowsInView(under().length, limit())} * var(--wl-rh))` }}>
+                    <For each={under()}>{(item) => rowOf(item)}</For>
+                  </div>
                 </Show>
-                <span class="dim num">{sectionCount(item)}</span>
-              </div>
-            ) : (
-              <div
-                class="wl-row"
-                data-item={item}
-                classList={{ active: item === current(), dragging: moving(item) }}
-                data-tip={[`${symbolOf(item)} · ${venueLabel(item)}`, ...(healthOfRow(item) ? [`RS ${healthOfRow(item)!.rs ?? '–'}`, `${((1 - healthOfRow(item)!.close / healthOfRow(item)!.high52) * 100).toFixed(1)}% under the 52-week high`] : []), ...(tagsOf(item)?.length ? [`Top Pick: ${tagsOf(item)!.join(', ')}`] : [])].join(' · ')}
-                onPointerDown={(e) => onDown(e, item)}
-                onPointerEnter={() => warm(item)}
-                onPointerLeave={() => clearTimeout(hoverTimer)}
-                onClick={() => !dragged && open(item)}
-                onContextMenu={(e) => openMenu(e, item)}
-              >
-                <Show when={flags()[item]}>{(c) => <span class="flag" style={{ background: FLAG_COLORS[c()] }} />}</Show>
-                <span class="sym">
-                  <MarketLogo market={item} size={13} />
-                  <span class="name">{symbolOf(item)}</span>
-                  <span class="kind">{kindLabel(item)}</span>
-                  <For each={tagsOf(item) ?? []}>{(t) => <span class={`sc-tag wl-tag sc-tag-${t.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{t === 'Breakout-ready' ? 'BO' : t}</span>}</For>
-                </span>
-                {(() => {
-                  const [line] = createResource(() => item, sparkOf);
-                  const xs = () => (line.error ? [] : (line() ?? []));
-                  return (
-                    <svg class="wl-spark" viewBox="0 0 46 14" preserveAspectRatio="none" aria-hidden="true">
-                      <path d={sparkPath(xs(), 46, 14)} classList={{ up: xs().length > 1 && xs().at(-1)! >= xs()[0]!, down: xs().length > 1 && xs().at(-1)! < xs()[0]! }} />
-                    </svg>
-                  );
-                })()}
-                <span class="num r muted last" classList={{ stale: rows[item]?.stale, up: rows[item]?.move === 1, down: rows[item]?.move === -1 }}>
-                  {rows[item] ? marketPrice(item, rows[item]!.last, digits(item, rows[item]!.last)) : '—'}
-                </span>
-                <span class="num r chg" classList={{ stale: rows[item]?.stale, bull: (changePct(rows[item]) ?? 0) > 0, bear: (changePct(rows[item]) ?? 0) < 0, dim: changePct(rows[item]) === null }}>
-                  {formatPct(changePct(rows[item]))}
-                </span>
-                <Show
-                  when={healthOfRow(item)}
-                  fallback={
-                    <span class="num r vol muted" classList={{ stale: rows[item]?.stale }}>
-                      {formatVolume(rows[item]?.day?.volume)}
-                    </span>
-                  }
-                >
-                  {(x) => (
-                    <span class="num r vol" classList={{ bull: (x().rs ?? 0) >= 80, muted: (x().rs ?? 0) < 80 }}>
-                      {x().rs ?? '–'}
-                    </span>
-                  )}
-                </Show>
-                <button
-                  class="x"
-                  data-tip="Remove from the watchlist"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    remove(item);
-                  }}
-                >
-                  <Icon name="close" size={10} stroke={2.4} />
-                </button>
-              </div>
-            )
-          }
+              </>
+            );
+          }}
         </For>
         <Show when={items().length === 0}>
           <div class="empty">{tl('Empty. Add a market with + above.')}</div>
@@ -458,6 +546,47 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
           <div class="wl-drop" style={{ top: `${Math.max(0, drag()!.lineY - 1)}px` }} />
         </Show>
       </div>
+      <Show when={setup()}>
+        {(at) => (
+          <div class="menu wl-menu wl-setup" style={{ position: 'fixed', left: `${at().x}px`, top: `${at().y}px` }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+            <div class="menu-head">{tl('Columns')}</div>
+            <button class="wl-check" disabled role="menuitemcheckbox" aria-checked="true">
+              <i class="wl-box on">
+                <Icon name="check" size={10} stroke={2.6} />
+              </i>
+              <span>{tl('Symbol')}</span>
+              <span class="dim">{tl('always')}</span>
+            </button>
+            <For each={WATCH_PARTS}>
+              {(p) => (
+                <button class="wl-check" role="menuitemcheckbox" aria-checked={on(p.id)} onClick={() => togglePart(p.id)}>
+                  <i class="wl-box" classList={{ on: on(p.id) }}>
+                    <Show when={on(p.id)}>
+                      <Icon name="check" size={10} stroke={2.6} />
+                    </Show>
+                  </i>
+                  <span>{tl(p.label)}</span>
+                </button>
+              )}
+            </For>
+            <div class="menu-head">{tl('Rows per section')}</div>
+            <div class="group wl-limits">
+              <For each={ROW_LIMITS}>
+                {(n) => (
+                  <button classList={{ cur: limit() === n }} aria-pressed={limit() === n} onClick={() => patchPanel(id, { rows: n })}>
+                    {n === 0 ? tl('All') : n}
+                  </button>
+                )}
+              </For>
+            </div>
+            <hr />
+            <button onClick={() => patchPanel(id, { fade: props.panel.fade === false })}>
+              {tl('Price glow')}
+              <span class="dim">{props.panel.fade === false ? tl('plain') : tl('fading')}</span>
+            </button>
+          </div>
+        )}
+      </Show>
       <Show when={drag()}>
         {(d) => (
           <div class="wl-ghost" style={{ left: `${d().x + 12}px`, top: `${d().y - 10}px` }}>
@@ -488,7 +617,9 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
                   </For>
                 </div>
                 <Show when={flags()[item!]}>
-                  <button onClick={run(() => setFlag(item!, null))}>{tl('Unflag')} {symbolOf(item!)}</button>
+                  <button onClick={run(() => setFlag(item!, null))}>
+                    {tl('Unflag')} {symbolOf(item!)}
+                  </button>
                 </Show>
               </Show>
               <Show when={anyFlag}>
@@ -502,14 +633,18 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
                 <button onClick={run(() => toggle(sectionName(item!)))}>{collapsed().includes(sectionName(item!)) ? tl('Expand section') : tl('Collapse section')}</button>
               </Show>
               <button onClick={run(() => addSection(item))}>
-                {tl('Add section')}<span class="dim">{item === null ? tl('at the end') : tl('above')}</span>
+                {tl('Add section')}
+                <span class="dim">{item === null ? tl('at the end') : tl('above')}</span>
               </button>
               <button onClick={run(() => addSymbol(item !== null && isSection(item) ? sectionEnd(items(), at) : item === null ? at : at + 1))}>
-                {tl('Add symbol…')}<span class="dim">{item !== null && isSection(item) ? tl('to this section') : item === null ? '' : tl('below')}</span>
+                {tl('Add symbol…')}
+                <span class="dim">{item !== null && isSection(item) ? tl('to this section') : item === null ? '' : tl('below')}</span>
               </button>
               <hr />
+              <button onClick={run(() => setSetup({ x: m().x, y: m().y }))}>{tl('Columns and rows…')}</button>
               <button onClick={run(() => patchPanel(id, { fade: props.panel.fade === false }))}>
-                {tl('Price glow')}<span class="dim">{props.panel.fade === false ? tl('plain') : tl('fading')}</span>
+                {tl('Price glow')}
+                <span class="dim">{props.panel.fade === false ? tl('plain') : tl('fading')}</span>
               </button>
               <Show when={item !== null}>
                 <hr />

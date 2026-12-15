@@ -145,7 +145,7 @@ Doc: https://docs.dhanhq.co/api/v2/instruments
 
 How this differs from the documented column table:
 - **Missing:** all `SELL_*` columns.
-- **Extra:** `SM_UPPER_LIMIT`, `SM_LOWER_LIMIT` (circuit band, rupees), `SM_FREEZE_QTY` (`-1` on BSE).
+- **Extra:** `SM_UPPER_LIMIT`, `SM_LOWER_LIMIT` (circuit band, rupees), `SM_FREEZE_QTY` (`-1` on BSE). The limits are the **publishing day's session's**: RELIANCE's 1413.10 / 1156.30 in the file read 2026-12-14 (after the close) are the 11th's close 1284.70 ± 10%, rounded inward to the 0.10 tick — not the next session's. Indices carry 0 / 0. The file does not follow a band NSE revises intraday. [Verified against the daily-history fixture]
 - **Equity rows:** `UNDERLYING_SECURITY_ID` is empty, and **`UNDERLYING_SYMBOL` holds the trading symbol**.
 - **Index rows:** `ISIN` is `NA`, and `UNDERLYING_SECURITY_ID` equals the own ID.
 - `EXPIRY_FLAG` is `NA` for equities.
@@ -208,6 +208,8 @@ NSE,I,21,NA,INDEX,21,INDIA VIX,INDIA VIX,India VIX,INDEX,NA,1.0,0001-01-01,,XX,0
 | NIFTY FIN SERVICE | `FINNIFTY` | `Finnifty` | 27 |
 | NIFTY MIDCAP SELECT | `MIDCPNIFTY` | | 442 |
 | SENSEX (BSE) | `SENSEX` | `Sensex` | 51 |
+
+**Index futures (`FUTIDX`)** [Verified 2026-12-15, rows read from the lists]. Compact: `NSE,D,58875,FUTIDX,0,NIFTY-Dec2026-FUT,65.0,NIFTY DEC FUT,2026-12-29 14:30:00,-0.01000,XX,10.0000,M,FUT,,` (BSE's: `BSE,D,1145756,FUTIDX,0,SENSEX-Dec2026-FUT,20.0,SENSEX DEC  FUT,2026-12-31 15:30:00,…,FUTIDX,,BSXFUT`). Detailed: `UNDERLYING_SYMBOL` is `NIFTY`/`BANKNIFTY`/`SENSEX`/`BANKEX`, `SM_EXPIRY_DATE` a bare date (`2026-12-29`), `SYMBOL_NAME` `NIFTY-Dec2026-FUT` on NSE but `BSXFUT` on BSE, and the futures carry price bands and a freeze quantity. The expiry time in the compact file (14:30 NSE, 15:30 BSE) means nothing: the date is used. Three monthly contracts are listed per underlying (no weekly futures); NIFTY's Jan 2027 expires Monday the 25th (holiday shift), so expiries are read, never computed. Ticks are paise (`10.0000` = ₹0.10 NIFTY, `20.0000` = ₹0.20 BANKNIFTY, `5.0000` = ₹0.05 SENSEX/BANKEX). Lots change between contracts (SENSEX Dec 20, Jan 25). BSE's SENSEX is `IDX_I` 51 and BANKEX `IDX_I` 69. The terminal's continuous markets and their roll (15:30 IST on the expiry date) are in `dhan/instruments.rs`; daily history for them asks `instrument: FUTIDX, expiryCode: 0` on the front contract's id (unverified live: whether that answer is Dhan's continuous series or the contract's own); intraday takes no `expiryCode`, so it is the contract's own bars.
 
 There are 120 NSE and 71 BSE index rows. Note that `NIFTY SMALLCAP 250` (3), `NIFTY SMALLCAP 50` (22) and `NIFTY MIDSMALLCAP 400` (7) also exist, so match exact strings. No row has the literal symbol `NIFTY 50`. I recommend hard-coding the IDs of the core indices and asserting them against the CSV at load.
 
@@ -558,6 +560,7 @@ Implementation notes and unverified points:
 - Disconnect: the docs say header + i16 code at offset 12. The SDK instead reads the u32 at offset 8 (`fulldepth.py:363`). Ambiguous.
 - 200-level variant: `wss://full-depth-api.dhan.co/twohundreddepth?...`, **1 instrument per connection**. Subscribe with `{"RequestCode":23,"ExchangeSegment":"NSE_EQ","SecurityId":"1333"}`. Header bytes 8–11 hold the **number of rows** to read.
 - The doc page shows disconnect as `{"RequestCode":11}`, while the SDK sends 12. Use 12 and expect the close.
+- Implemented in `crates/brokers/src/dhan/depth.rs` (both disconnect layouts read; 200-level rows from bytes 8–11, else the length field); the heatmap built on it is docs/phase-a/heatmap.md.
 
 ---
 

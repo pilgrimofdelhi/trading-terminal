@@ -293,7 +293,7 @@ async fn holdings(client: &deadpool_postgres::Object, owner: &str) -> anyhow::Re
     let keys = client.query("SELECT provider, name, since FROM account WHERE owner = $1 ORDER BY since", &[&owner]).await?;
     let n = client
         .query_one(
-            "SELECT (SELECT count(*) FROM drawing WHERE owner = $1), (SELECT count(*) FROM alert WHERE owner = $1), (SELECT count(*) FROM journal_trade WHERE owner = $1)",
+            "SELECT (SELECT count(*) FROM drawing WHERE owner = $1), (SELECT count(*) FROM alert WHERE owner = $1)",
             &[&owner],
         )
         .await?;
@@ -302,7 +302,6 @@ async fn holdings(client: &deadpool_postgres::Object, owner: &str) -> anyhow::Re
         "keys": keys.iter().map(|k| json!({ "provider": k.get::<_, String>(0), "name": k.get::<_, Option<String>>(1) })).collect::<Vec<_>>(),
         "drawings": n.get::<_, i64>(0),
         "alerts": n.get::<_, i64>(1),
-        "trades": n.get::<_, i64>(2),
     }))
 }
 

@@ -1,7 +1,7 @@
 /**
  * An Indian stock's facts for the chart's info box, from the server's daily
- * health (bins/server screens.rs `Health`), and its delivery % lined up with
- * the chart's bars for the Delivery pane.
+ * health (bins/server screens.rs `Health`). Its delivery by day is the Delivery %
+ * indicator (crates/frost-script sources/delivery.frost).
  */
 import type { Health } from './holdings';
 
@@ -68,61 +68,95 @@ export function facts(h: Health): Fact[] {
   return out;
 }
 
+/**
+ * The server's circuit limits for a stock (bins/server circuit.rs): Dhan's
+ * exact limits for today's session where its daily instrument list has them,
+ * else NSE's band on the bhavcopy's last close (`source: 'bhavcopy'`).
+ */
+export interface CircuitAnswer {
+  source: 'dhan' | 'bhavcopy';
+  upper: number | null;
+  lower: number | null;
+  /** The largest quantity one order may ask (Dhan's; none on BSE). */
+  freezeQty?: number | null;
+  /** `YYYY-MM-DD`: the session Dhan's limits are for, or the close the band is on. */
+  asOf: string | null;
+  /** The close the limits are worked from, where the server knows it. */
+  close?: number | null;
+  band?: string | null;
+  why?: string;
+}
+
+const circuits = new Map<string, { at: number; answer: Promise<CircuitAnswer | null> }>();
+
+/** A signed-in account's circuit answer for one market, read at most every five minutes; `null` when there is none. */
+export function circuitOf(market: string, headers: Record<string, string>): Promise<CircuitAnswer | null> {
+  const got = circuits.get(market);
+  if (got && Date.now() - got.at < 5 * 60_000) return got.answer;
+  const answer = fetch(`/api/circuit?market=${encodeURIComponent(market)}`, { headers })
+    .then(async (res) => (res.ok ? ((await res.json()) as CircuitAnswer) : null))
+    .catch(() => null);
+  circuits.set(market, { at: Date.now(), answer });
+  return answer;
+}
+
+/** Rupees as Indian markets write them, two decimals: `1,413.10`, `1,23,456.00`. */
+export const rupees = (v: number): string => v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** The band of a pair of limits, in percent: on the close where known, else on their middle. A whole number when near one (ticks round the limits inward). */
+export function bandOf(upper: number, lower: number, close?: number | null): number {
+  const raw = close && close > 0 ? ((upper - lower) / 2 / close) * 100 : ((upper - lower) / (upper + lower)) * 100;
+  const whole = Math.round(raw);
+  return whole >= 1 && Math.abs(raw - whole) < 0.3 ? whole : Math.round(raw * 10) / 10;
+}
+
+const shortDay = (iso: string): string => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+
+/**
+ * The box's Circuit row from Dhan's limits, and how far the last price is
+ * from each where the chart has it; `[]` for any other answer, so the box
+ * keeps its bhavcopy row.
+ */
+export function dhanCircuitFacts(c: CircuitAnswer | null | undefined, last?: number | null): Fact[] {
+  if (!c || c.source !== 'dhan' || !(c.upper! > 0) || !(c.lower! > 0) || c.upper! <= c.lower!) return [];
+  const [upper, lower] = [c.upper!, c.lower!];
+  const band = bandOf(upper, lower, c.close);
+  const on = c.close && c.close > 0 ? `, ±${band}% on the last close ₹${rupees(c.close)}` : '';
+  const freeze = c.freezeQty && c.freezeQty > 0 ? ` Freeze quantity: ${c.freezeQty.toLocaleString('en-IN')} shares an order.` : '';
+  const when = c.asOf ? ` (${shortDay(c.asOf)})` : '';
+  const out: Fact[] = [
+    {
+      label: 'Circuit',
+      value: `${rupees(upper)} – ${rupees(lower)} (±${band}%) · Dhan`,
+      tip: `Today’s price band${when}, from Dhan’s daily instrument list: it cannot trade above ₹${rupees(upper)} or below ₹${rupees(lower)}${on}.${freeze} NSE can revise a band during the session; the list is read before the open and does not follow that.`,
+    },
+  ];
+  if (last != null && last > 0 && last <= upper && last >= lower) {
+    const up = (upper / last - 1) * 100;
+    const down = (1 - lower / last) * 100;
+    out.push({
+      label: 'To circuit',
+      value: `▲ ${up.toFixed(1)}% · ▼ ${down.toFixed(1)}%`,
+      tip: `From the last price ₹${rupees(last)}: ${up.toFixed(1)}% up to the upper circuit (₹${rupees(upper)}), ${down.toFixed(1)}% down to the lower (₹${rupees(lower)})`,
+      tone: up <= 2 ? 'up' : down <= 2 ? 'down' : undefined,
+    });
+  }
+  return out;
+}
+
+/** The box's facts with Dhan's circuit rows in place of the bhavcopy's (or after M.Cap, when it had none). */
+export function withCircuit(facts: readonly Fact[], c: CircuitAnswer | null | undefined, last?: number | null): Fact[] {
+  const rows = dhanCircuitFacts(c, last);
+  if (!rows.length) return [...facts];
+  const at = facts.findIndex((f) => f.label === 'Circuit');
+  if (at >= 0) return [...facts.slice(0, at), ...rows, ...facts.slice(at + 1)];
+  const cap = facts.findIndex((f) => f.label === 'M.Cap');
+  return [...facts.slice(0, cap + 1), ...rows, ...facts.slice(cap + 1)];
+}
+
 /** Sector · industry · themes, as one line. */
 export function classLine(h: Health): string {
   return [h.sector, h.industry && h.industry !== h.sector ? h.industry : null].filter(Boolean).join(' · ');
-}
-
-const DAY_MS = 86_400_000;
-
-/**
- * Delivery % for each bar from its opening time to the next bar's (the last
- * for `barMs`): the average of the days in it, NaN where none. `avg` is the
- * 20-bar average of those known.
- */
-export function deliveryBars(times: ArrayLike<number>, rows: readonly (readonly [number, number])[], barMs = DAY_MS): { pct: Float64Array; avg: Float64Array } {
-  const n = times.length;
-  const pct = new Float64Array(n).fill(NaN);
-  const avg = new Float64Array(n).fill(NaN);
-  let r = 0;
-  for (let i = 0; i < n; i++) {
-    const from = times[i]!;
-    const to = i + 1 < n ? times[i + 1]! : from + barMs;
-    while (r < rows.length && rows[r]![0] < from) r++;
-    let [sum, count] = [0, 0];
-    for (let k = r; k < rows.length && rows[k]![0] < to; k++) {
-      sum += rows[k]![1];
-      count++;
-    }
-    if (count > 0) pct[i] = sum / count;
-  }
-  const window: number[] = [];
-  for (let i = 0; i < n; i++) {
-    if (Number.isNaN(pct[i]!)) continue;
-    window.push(pct[i]!);
-    if (window.length > 20) window.shift();
-    avg[i] = window.reduce((a, b) => a + b, 0) / window.length;
-  }
-  return { pct, avg };
-}
-
-/** 0xRRGGBBAA, as a formula's colours reach the engine. */
-const word = (r: number, g: number, b: number, a = 255) => ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
-const HIGH = word(38, 166, 154, 200);
-const USUAL = word(120, 123, 134, 150);
-const AVG = word(255, 167, 38);
-
-/** The Delivery pane as a formula drawing: its meta and values (crates/render `set_formula`). */
-export function deliveryDrawing(times: ArrayLike<number>, rows: readonly (readonly [number, number])[], barMs = DAY_MS): { meta: string; values: Float64Array } {
-  const { pct, avg } = deliveryBars(times, rows, barMs);
-  const n = times.length;
-  const values = new Float64Array(n * 3);
-  values.set(pct, 0);
-  // Above 1.3× its average: teal, else grey.
-  for (let i = 0; i < n; i++) values[n + i] = !Number.isNaN(pct[i]!) && !Number.isNaN(avg[i]!) && pct[i]! > avg[i]! * 1.3 ? HIGH : USUAL;
-  values.set(avg, 2 * n);
-  const meta = ['pane\t1', 'plot\thistogram\t-\t10\t0\t0\t1\tDelivery %', `plot\tline\t${AVG}\t12\t0\t0\t0\t20-bar avg`].join('\n');
-  return { meta, values };
 }
 
 /** The info box's line on how the price took its results: the last reaction and the average size of the last eight. */

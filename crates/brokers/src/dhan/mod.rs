@@ -1,9 +1,10 @@
 //! Dhan (feature `dhan`). Protocol facts: docs/brokers/dhan-api.md.
 //!
 //! [`Dhan`] implements `MarketData`: the instrument list ([`instruments`]),
-//! the live feed ([`feed`], [`packets`]) and history ([`rest`]). `Account`
-//! and `Orders` keep their `Unsupported` defaults: nothing here places,
-//! changes or reads an order.
+//! the live feed ([`feed`], [`packets`]) and history ([`rest`]); and
+//! `Account`, read only ([`account`]): funds, positions, holdings, the day's
+//! order and trade books, by `GET` alone. `Orders` keeps its `Unsupported`
+//! defaults: nothing here places, changes, converts or cancels an order.
 //!
 //! ```ignore
 //! let config = DhanConfig::from_env(&data_dir)?;     // None: Dhan not set up
@@ -13,6 +14,8 @@
 //! dhan.set_wanted(&ids);                              // starts the feed
 //! ```
 
+pub mod account;
+pub mod depth;
 pub mod feed;
 pub mod instruments;
 pub mod packets;
@@ -25,22 +28,25 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tradoor_core::{Candle, Interval};
 
+use self::depth::{DepthConfig, DepthEvent, DepthFeed};
 use self::feed::{Directory, Feed, FeedConfig, Target, feed_key};
-use self::instruments::Store;
+use self::instruments::{FutureContract, Parsed, Store};
 use self::rest::Rest;
 use crate::caps::{Capabilities, HistorySpec};
 use crate::config::{DhanConfig, TokenStore};
 use crate::error::{BrokerError, Result};
 use crate::traits::{Account, BoxFuture, Broker, MarketData, Orders};
-use crate::types::{FeedEvent, Instrument, InstrumentId, Secret, TokenInfo};
+use crate::types::{BookOrder, FeedEvent, Funds, Holding, Instrument, InstrumentId, Position, Secret, TokenInfo, Trade};
 
 /// The broker id, in routes and paths.
 pub const ID: &str = "dhan";
 
 /// Events waiting in the feed's channel before ticks are dropped.
 pub const CHANNEL: usize = 16_384;
+/// Depth events waiting before book sides are dropped (a side replaces the last, so dropping one loses little).
+pub const DEPTH_CHANNEL: usize = 4_096;
 
-/// What Dhan does in Phase A: live ticks and intraday history; no account,
+/// What Dhan does: live ticks, intraday history and the account, read only;
 /// no orders. Figures from docs/brokers/dhan-api.md.
 pub fn capabilities() -> Capabilities {
     Capabilities {
@@ -58,7 +64,7 @@ pub fn capabilities() -> Capabilities {
             // Data APIs allow 5 a second; the `dhan` bucket gives the server 2.
             per_sec: 2.0,
         }),
-        account_read: false,
+        account_read: true,
         orders: false,
         order_kinds: Vec::new(),
         mtf: false,
@@ -66,10 +72,25 @@ pub fn capabilities() -> Capabilities {
     }
 }
 
-/// The last instrument list, by market.
+/// The last instrument list, by market, and the day it is of (`YYYYMMDD`).
 #[derive(Default)]
 struct Index {
     by_market: HashMap<String, Instrument>,
+    /// `NSE_EQ:2885` → `index:RELIANCE_NS`.
+    by_id: HashMap<String, String>,
+    /// The listed index futures the continuous markets (`index:NIFTY_FUT_NSEI`) pick from.
+    futures: Vec<FutureContract>,
+    day: Option<String>,
+}
+
+impl Index {
+    /// A market's instrument at `now_ms`: a continuous future's is its front contract's.
+    fn resolve_at(&self, market: &str, now_ms: i64) -> Option<Instrument> {
+        match self.by_market.get(market) {
+            Some(i) => Some(i.clone()),
+            None => instruments::front(&self.futures, market, now_ms).map(FutureContract::instrument),
+        }
+    }
 }
 
 /// The Dhan adapter.
@@ -84,6 +105,9 @@ pub struct Dhan {
     directory: Directory,
     feed: Feed,
     receiver: Mutex<Option<mpsc::Receiver<FeedEvent>>>,
+    /// The 20- and 200-level depth feeds (the server's heatmap), idle until asked.
+    depth: DepthFeed,
+    depth_receiver: Mutex<Option<mpsc::Receiver<DepthEvent>>>,
 }
 
 impl Dhan {
@@ -97,6 +121,12 @@ impl Dhan {
 
     /// [`Dhan::new`] with the feed's settings given (tests shorten its waits).
     pub fn with_feed(config: DhanConfig, feed: FeedConfig) -> Result<Self> {
+        let depth = DepthConfig::new(config.client_id.clone());
+        Self::with_feeds(config, feed, depth)
+    }
+
+    /// [`Dhan::with_feed`] with the depth feeds' settings given too.
+    pub fn with_feeds(config: DhanConfig, feed: FeedConfig, depth: DepthConfig) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .connect_timeout(Duration::from_secs(15))
@@ -108,12 +138,37 @@ impl Dhan {
         let directory: Directory = Arc::default();
         let (tx, rx) = mpsc::channel(CHANNEL);
         let feed = Feed::new(feed, tokens.clone(), directory.clone(), tx);
-        let dhan = Self { caps: capabilities(), config, tokens, http, rest, store, index: RwLock::default(), directory, feed, receiver: Mutex::new(Some(rx)) };
-        if let Some((day, list)) = dhan.store.load() {
-            tracing::info!(day, instruments = list.len(), "Dhan: instrument list read from disk");
-            dhan.install(list);
+        let (depth_tx, depth_rx) = mpsc::channel(DEPTH_CHANNEL);
+        let depth = DepthFeed::new(depth, tokens.clone(), directory.clone(), depth_tx);
+        let dhan = Self {
+            caps: capabilities(),
+            config,
+            tokens,
+            http,
+            rest,
+            store,
+            index: RwLock::default(),
+            directory,
+            feed,
+            receiver: Mutex::new(Some(rx)),
+            depth,
+            depth_receiver: Mutex::new(Some(depth_rx)),
+        };
+        if let Some((day, parsed)) = dhan.store.load_parsed() {
+            tracing::info!(day, instruments = parsed.instruments.len(), futures = parsed.futures.len(), "Dhan: instrument list read from disk");
+            dhan.install(&day, parsed);
         }
         Ok(dhan)
+    }
+
+    /// The depth feeds: what the 20- and 200-level connections carry.
+    pub fn depth(&self) -> &DepthFeed {
+        &self.depth
+    }
+
+    /// The depth feeds' events, taken once (the server's depth book).
+    pub fn depth_events(&self) -> Option<mpsc::Receiver<DepthEvent>> {
+        self.depth_receiver.lock().ok()?.take()
     }
 
     /// The REST client, for the market quote and single requests.
@@ -159,44 +214,91 @@ impl Dhan {
             tracing::debug!(listed, exp, "Dhan: the renewal's expiryTime and the token's exp differ");
         }
         self.feed.token_renewed();
+        self.depth.token_renewed();
         Ok(info)
     }
 
-    fn install(&self, list: Vec<Instrument>) {
-        let mut directory = HashMap::with_capacity(list.len());
-        for i in &list {
-            if let Some(key) = feed_key(&i.id) {
-                directory.insert(key, Target { market: Arc::from(i.market.as_str()), tick: i.tick });
+    fn install(&self, day: &str, parsed: Parsed) {
+        let Parsed { instruments: list, futures } = parsed;
+        let mut directory = HashMap::with_capacity(list.len() + futures.len());
+        // Every listed contract feeds its continuous market: the one streamed is the front one.
+        for (id, market, tick) in list.iter().map(|i| (&i.id, &i.market, i.tick)).chain(futures.iter().map(|c| (&c.id, &c.market, c.tick))) {
+            if let Some(key) = feed_key(id) {
+                directory.insert(key, Target { market: Arc::from(market.as_str()), tick });
             }
         }
         if let Ok(mut d) = self.directory.write() {
             *d = directory;
         }
         if let Ok(mut idx) = self.index.write() {
+            idx.by_id = list.iter().map(|i| (i.id.0.clone(), i.market.clone())).collect();
             idx.by_market = list.into_iter().map(|i| (i.market.clone(), i)).collect();
+            idx.futures = futures;
+            idx.day = Some(day.to_string());
         }
     }
 
-    /// Today's list: from disk when today's is saved, else downloaded, parsed
-    /// and saved; the last saved one when the download fails.
-    async fn load_instruments(&self) -> Result<Vec<Instrument>> {
+    /// Today's list and its day: from disk when today's is saved, else
+    /// downloaded, parsed and saved; the last saved one when the download fails.
+    async fn load_instruments(&self) -> Result<(String, Parsed)> {
         let day = instruments::list_day(crate::now_ms());
-        if let Some(list) = self.store.load_day(&day) {
-            return Ok(list);
+        if let Some(parsed) = self.store.load_parsed().filter(|(d, _)| *d == day).map(|(_, p)| p) {
+            // Saved before price limits or index futures were kept: read again from the day's raw list.
+            if (!parsed.instruments.iter().any(|i| i.limits.is_some()) || parsed.futures.is_empty())
+                && let Ok(again) = self.store.parse_raw_all(&day)
+                && (again.instruments.iter().any(|i| i.limits.is_some()) || !again.futures.is_empty())
+            {
+                return Ok((day, again));
+            }
+            return Ok((day, parsed));
         }
         match self.download(&day).await {
-            Ok(list) => Ok(list),
-            Err(e) => match self.store.load() {
+            Ok(parsed) => Ok((day, parsed)),
+            Err(e) => match self.store.load_parsed() {
                 Some((saved, list)) => {
                     tracing::warn!(error = %e, saved, "Dhan: instrument list download failed; using the last saved");
-                    Ok(list)
+                    Ok((saved, list))
                 }
                 None => Err(e),
             },
         }
     }
 
-    async fn download(&self, day: &str) -> Result<Vec<Instrument>> {
+    /// The terminal's market of an account row: by segment and security id
+    /// from the instrument list, else, for an equity, by its trading symbol
+    /// (`index:{SYMBOL}_NS` / `_BO`) when the list has that market. `None`
+    /// when neither knows it.
+    pub fn market_of(&self, segment: &str, security_id: &str, symbol: &str) -> Option<String> {
+        let idx = self.index.read().ok()?;
+        if let Some(m) = idx.by_id.get(&format!("{segment}:{security_id}")) {
+            return Some(m.clone());
+        }
+        let suffix = match segment {
+            instruments::NSE_EQ => "_NS",
+            instruments::BSE_EQ => "_BO",
+            _ => return None,
+        };
+        let market = format!("index:{}", instruments::symbol_of(symbol, suffix)?);
+        idx.by_market.contains_key(&market).then_some(market)
+    }
+
+    /// The contract a continuous futures market (`index:NIFTY_FUT_NSEI`)
+    /// stands for now: its symbol, expiry, lot. `None` for any other market.
+    pub fn front_contract(&self, market: &str) -> Option<FutureContract> {
+        self.front_contract_at(market, crate::now_ms())
+    }
+
+    /// [`Dhan::front_contract`] at `now_ms`.
+    pub fn front_contract_at(&self, market: &str, now_ms: i64) -> Option<FutureContract> {
+        instruments::front(&self.index.read().ok()?.futures, market, now_ms).cloned()
+    }
+
+    /// [`MarketData::resolve`] at `now_ms` (a continuous future's contract depends on it).
+    pub fn resolve_at(&self, market: &str, now_ms: i64) -> Option<Instrument> {
+        self.index.read().ok()?.resolve_at(market, now_ms)
+    }
+
+    async fn download(&self, day: &str) -> Result<Parsed> {
         let url = &self.config.urls.instruments;
         let resp = self.http.get(url).timeout(Duration::from_secs(300)).send().await.map_err(|e| BrokerError::Network(e.to_string()))?;
         let status = resp.status().as_u16();
@@ -207,15 +309,15 @@ impl Dhan {
         let store = self.store.clone();
         let day = day.to_string();
         tokio::task::spawn_blocking(move || {
-            let list = instruments::parse(&String::from_utf8_lossy(&raw))?;
-            if list.is_empty() {
+            let parsed = instruments::parse_all(&String::from_utf8_lossy(&raw))?;
+            if parsed.instruments.is_empty() {
                 return Err(BrokerError::Decode("instrument list: nothing the terminal trades".into()));
             }
-            if let Err(e) = store.save(&day, &raw, &list) {
+            if let Err(e) = store.save_parsed(&day, &raw, &parsed) {
                 tracing::warn!(error = %e, "Dhan: instrument list not saved");
             }
-            tracing::info!(day, instruments = list.len(), "Dhan: instrument list downloaded");
-            Ok(list)
+            tracing::info!(day, instruments = parsed.instruments.len(), futures = parsed.futures.len(), "Dhan: instrument list downloaded");
+            Ok(parsed)
         })
         .await
         .map_err(|e| BrokerError::Decode(format!("instrument list: {e}")))?
@@ -238,6 +340,7 @@ impl Broker for Dhan {
     fn set_token(&self, token: Secret) -> Result<TokenInfo> {
         let info = self.tokens.save(token, crate::now_ms())?;
         self.feed.token_changed();
+        self.depth.token_changed();
         Ok(info)
     }
 
@@ -249,14 +352,24 @@ impl Broker for Dhan {
 impl MarketData for Dhan {
     fn instruments(&self) -> BoxFuture<'_, Result<Vec<Instrument>>> {
         Box::pin(async move {
-            let list = self.load_instruments().await?;
-            self.install(list.clone());
+            let (day, parsed) = self.load_instruments().await?;
+            let mut list = parsed.instruments.clone();
+            // The continuous futures markets, as their front contracts now.
+            let now = crate::now_ms();
+            list.extend(instruments::INDEX_FUTURES.iter().filter_map(|(_, _, m, _)| instruments::front(&parsed.futures, &format!("index:{m}"), now).map(FutureContract::instrument)));
+            self.install(&day, parsed);
             Ok(list)
         })
     }
 
+    /// A continuous futures market's is its front contract's at this moment
+    /// (rolled at 15:30 IST on the expiry date; `instruments::front`).
     fn resolve(&self, market: &str) -> Option<Instrument> {
-        self.index.read().ok()?.by_market.get(market).cloned()
+        self.resolve_at(market, crate::now_ms())
+    }
+
+    fn list_day(&self) -> Option<String> {
+        self.index.read().ok()?.day.clone()
     }
 
     fn set_wanted(&self, ids: &[InstrumentId]) {
@@ -272,5 +385,34 @@ impl MarketData for Dhan {
     }
 }
 
-impl Account for Dhan {}
+/// Read only: `GET` alone, counted in the `dhan-account` bucket.
+impl Account for Dhan {
+    fn funds(&self) -> BoxFuture<'_, Result<Funds>> {
+        Box::pin(async move { account::funds(&self.rest.get("/fundlimit").await?) })
+    }
+
+    /// An empty list, also when Dhan answers `DH-907` for none.
+    fn holdings(&self) -> BoxFuture<'_, Result<Vec<Holding>>> {
+        Box::pin(async move {
+            match self.rest.get("/holdings").await {
+                Ok(body) => account::holdings(&body, &|seg, id, sym| self.market_of(seg, id, sym)),
+                Err(BrokerError::Upstream { code, .. }) if code == rest::NO_DATA => Ok(Vec::new()),
+                Err(e) => Err(e),
+            }
+        })
+    }
+
+    fn positions(&self) -> BoxFuture<'_, Result<Vec<Position>>> {
+        Box::pin(async move { account::positions(&self.rest.get("/positions").await?, &|seg, id, sym| self.market_of(seg, id, sym)) })
+    }
+
+    fn orders_today(&self) -> BoxFuture<'_, Result<Vec<BookOrder>>> {
+        Box::pin(async move { account::orders(&self.rest.get("/orders").await?, &|seg, id, sym| self.market_of(seg, id, sym)) })
+    }
+
+    fn trades_today(&self) -> BoxFuture<'_, Result<Vec<Trade>>> {
+        Box::pin(async move { account::trades(&self.rest.get("/trades").await?, &|seg, id, sym| self.market_of(seg, id, sym)) })
+    }
+}
+
 impl Orders for Dhan {}

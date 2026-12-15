@@ -132,14 +132,9 @@ export function DrawingSettings(props: {
     props.onPreview(original);
     props.onCancel();
   };
-  // A position's journal side, saved once the drawing is: its trade follows the drawing.
-  let saveJournal: (() => Promise<void>) | undefined;
   const ok = () => {
     if (isPosition(kind)) rememberSize(style());
-    const after = saveJournal;
-    void Promise.resolve(props.onCommit(patch()))
-      .then(() => after?.())
-      .catch(() => {});
+    void Promise.resolve(props.onCommit(patch())).catch(() => {});
   };
 
   // Drag the dialog by its header, kept inside the window.
@@ -198,7 +193,6 @@ export function DrawingSettings(props: {
         </Show>
         <Show when={tab() === 'inputs' && isPosition(kind)}>
           <PositionTicket
-            drawingId={props.drawing.id}
             kind={kind}
             style={style()}
             points={points()}
@@ -208,7 +202,6 @@ export function DrawingSettings(props: {
             setPrice={setPrice}
             num={num}
             str={str}
-            register={(save) => (saveJournal = save)}
           />
         </Show>
 

@@ -368,7 +368,7 @@ export function AccountCard(props: { onSignedIn?: () => void }) {
                                 <b>{tl(side.label)}</b>
                                 <span class="dim">{side.h.keys.map((k) => (k.provider === 'discord' ? 'Discord' : 'Telegram') + (k.name ? ` · ${k.name}` : '')).join(', ')}</span>
                                 <span class="dim">{side.h.since ? `${tl('since')} ${formatDateTime(side.h.since).slice(0, 10)}` : ''}</span>
-                                <span>{tlf('{0} drawings · {1} alerts · {2} trades', side.h.drawings, side.h.alerts, side.h.trades)}</span>
+                                <span>{tlf('{0} drawings · {1} alerts', side.h.drawings, side.h.alerts)}</span>
                                 <button class="btn" onClick={() => void keep(side.which)}>
                                   {tl('Keep this one')}
                                 </button>

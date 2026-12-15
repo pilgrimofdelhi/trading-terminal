@@ -104,6 +104,8 @@ export function symbolOf(ref: string): string {
   if (m.venue === 'index' && m.symbol.endsWith('_SX')) return m.symbol.replace(/^(SEC|TH|IND)_/, '').slice(0, -3).replace(/_/g, ' ');
   // An NSE index by its name: `NIFTY_50_NSEI` is NIFTY 50.
   if (m.venue === 'index' && m.symbol.endsWith('_NSEI')) return m.symbol.slice(0, -5).replace(/_/g, ' ');
+  // A BSE index future the same way: `SENSEX_FUT_BSEI` is SENSEX FUT.
+  if (m.venue === 'index' && m.symbol.endsWith('_BSEI')) return m.symbol.slice(0, -5).replace(/_/g, ' ');
   // An NSE stock by its ticker alone: `WELSPUNLIV_NS` is WELSPUNLIV, `M_M_NS` M&M once the
   // catalogue is read (a dash till then, the commoner of the two a symbol here stands for).
   if (m.venue === 'index' && (m.symbol.endsWith('_NS') || m.symbol.endsWith('_BO'))) return NSE_TICKERS.get(m.symbol) ?? m.symbol.slice(0, -3).replace(/_/g, '-');
@@ -141,8 +143,11 @@ export function sessionAnchor(ref: string): number {
   const legs = ratioLegs(ref);
   if (legs) return legs.every((leg) => sessionAnchor(leg) === NSE_SESSION_ANCHOR) ? NSE_SESSION_ANCHOR : 0;
   const m = parseMarket(ref);
-  return m?.venue === 'index' && (stockExchange(ref) !== null || m.symbol.endsWith('_NSEI')) ? NSE_SESSION_ANCHOR : 0;
+  return m?.venue === 'index' && (stockExchange(ref) !== null || m.symbol.endsWith('_NSEI') || isBseIndex(ref)) ? NSE_SESSION_ANCHOR : 0;
 }
+
+/** BSE's indices and index futures the broker streams: `index:SENSEX`, `index:BANKEX`, `index:SENSEX_FUT_BSEI`. */
+export const isBseIndex = (ref: string): boolean => /^index:(SENSEX|BANKEX|[A-Z0-9_]+_BSEI)$/.test(ref);
 
 export function venueLabel(ref: string): string {
   const legs = ratioLegs(ref);
@@ -153,7 +158,7 @@ export function venueLabel(ref: string): string {
   if (/^index:SEC_[A-Z0-9_]+_SX$/.test(ref)) return 'Sector';
   if (/^index:TH_[A-Z0-9_]+_SX$/.test(ref)) return 'Theme';
   if (/^index:IND_[A-Z0-9_]+_SX$/.test(ref)) return 'Industry';
-  if (ref === 'index:SENSEX') return 'BSE';
+  if (isBseIndex(ref)) return 'BSE';
   const m = parseMarket(ref);
   // `Binance` for spot, `Binance Perp` for the perpetuals.
   return m ? EXCHANGE_NAME[m.venue.split('-')[0]!] + (m.venue.endsWith('perp') ? ' Perp' : '') : '';

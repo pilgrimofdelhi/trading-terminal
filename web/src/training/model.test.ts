@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 import { assertAlmostEquals, assertEquals } from 'jsr:@std/assert@1';
-import { pnl } from '../journal/model.ts';
+import { pnl } from '../position/trades.ts';
 import { asJournal, liquidationAt, marked, roe, shapes, unrealized, worth, type ClosedTrade, type Position, type State } from './model.ts';
 
 const position = (over: Partial<Position> = {}): Position => ({

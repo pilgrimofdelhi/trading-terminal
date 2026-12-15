@@ -61,8 +61,6 @@ export function start(): Worker {
   if ((readJson('tradeBinds') as object | null) && Object.keys(readJson('tradeBinds') as object).length) void import('./hotkeys');
   // Its orders, positions and algorithms on the charts of their own exchange and coin.
   void import('./chart-live').then((m) => m.startChartLive());
-  // Their trades in the journal, for a browser signed in with Telegram.
-  void import('./journal-sync').then((m) => m.startJournalSync());
   const abs = (u: string) => new URL(u, location.href).href;
   worker.postMessage({ t: 'start', signers: { hyperliquid: abs(signerUrl), lighter: abs(lighterUrl) } } satisfies ToWorker);
   worker.onmessage = (e: MessageEvent<FromWorker>) => {

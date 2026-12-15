@@ -81,3 +81,17 @@ export function visible(items: readonly string[], collapsed: readonly string[]):
   });
   return out;
 }
+
+// ------------------------------------------------------------ columns and rows, as stored
+
+/** What may be switched off: the figures beside a market, and the marks by its symbol (lib/watchlist-view). */
+export const WATCH_PART_IDS = ['spark', 'last', 'chg', 'vol', 'kind', 'tags'] as const;
+export type WatchPart = (typeof WATCH_PART_IDS)[number];
+
+/** Parts switched off, as stored: known names only, each once. */
+export const readHidden = (raw: unknown): WatchPart[] => (Array.isArray(raw) ? WATCH_PART_IDS.filter((id) => raw.includes(id)) : []);
+
+/** Rows a section shows before it scrolls; 0 is all of them. */
+export const ROW_LIMITS = [5, 10, 15, 20, 0] as const;
+export const DEFAULT_ROWS = 10;
+export const readRows = (raw: unknown): number => ((ROW_LIMITS as readonly unknown[]).includes(raw) ? (raw as number) : DEFAULT_ROWS);

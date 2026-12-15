@@ -146,13 +146,13 @@ export const TOOL_KEYS: Record<string, string> = {
 export const [mobile, setMobile] = createSignal(false);
 /** Whether that menu is open. */
 export const [mobileMenu, setMobileMenu] = createSignal(false);
-/** Whether the trading journal covers the workspace. */
-export const [journalOpen, setJournalOpen] = createSignal(false);
+/** The section the top bar opened in its drawer beside the workspace (app/sections.ts): a panel type, or none. */
+export const [sectionOpen, setSectionOpen] = createSignal<string | null>(null);
 /** The training view over the workspace, and the id its chart goes by. */
 export const [trainingOpen, setTrainingOpen] = createSignal(false);
 export const TRAINING_CHART = 'training-chart';
 /** The workspace is under one of them: unseen, its charts stop drawing and its panels are not laid out. */
-export const covered = (): boolean => journalOpen() || trainingOpen();
+export const covered = (): boolean => trainingOpen();
 
 /** Alt + this key turns the magnet through off, weak and strong. */
 export const MAGNET_KEY = 'KeyG';
@@ -225,7 +225,7 @@ export interface ShownPattern {
 }
 export const [shownPattern, setShownPattern] = createSignal<ShownPattern | null>(null);
 
-/** Journal trades drawn where each was entered and closed (journal/picture.ts), on
+/** Journal trades drawn where each was entered and closed (lib/trade-journal `pictureOf`), on
  *  the charts of their market until closed or saved (ChartPanel). Shown, not saved. */
 export interface ShownTrades {
   market: string;
