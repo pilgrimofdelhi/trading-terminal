@@ -281,6 +281,9 @@ impl GroupIndices {
 /// Raised whenever a rebuild would work out something new.
 const BUILT_WITH: u32 = 16;
 
+/// A stock's joined days and the generations they were built on (`Bhavcopy::bars_joined`).
+type Joined = (u64, u64, Arc<TickCandles>);
+
 /// What other parts of the server read of a listed stock.
 pub struct StockRef {
     pub ticker: String,
@@ -311,6 +314,9 @@ pub struct Bhavcopy {
     first: i64,
     listing: RwLock<Listing>,
     bars: Mutex<HashMap<String, Arc<TickCandles>>>,
+    /// A stock's days with the broker's older ones joined before them
+    /// (dhan_daily.rs), and the generations (this one's, the broker store's) they were built on.
+    joined: Mutex<HashMap<String, Joined>>,
     analysis: RwLock<Analysis>,
     /// Moves with every rebuild.
     pub generation: AtomicU64,
@@ -329,7 +335,7 @@ impl Bhavcopy {
         let listing = std::fs::read(raw.join("stocks.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
         let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json"), sectors: read("sectors.json"), delivery: Arc::default(), actions: Arc::default() });
-        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None), newer: RwLock::new(None) };
+        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), joined: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None), newer: RwLock::new(None) };
         // The delivery kept, for the charts, before the first rebuild.
         let year = me.delivery_by_ticker(DELIVERY_DAYS);
         me.analysis.write().unwrap_or_else(|e| e.into_inner()).delivery = Arc::new(year);
@@ -1249,33 +1255,63 @@ impl Bhavcopy {
     /// A stock's bars of a length from `start` to `end`, as `Ihsg::bars`: the
     /// first `limit` of them when `start` is given, else the last. None shorter than a day.
     pub fn bars(&self, symbol: &str, interval: Interval, start: Option<i64>, end: Option<i64>, limit: usize) -> Vec<Candle> {
-        if !self.has(symbol) {
-            return Vec::new();
+        match self.days(symbol) {
+            Some(days) => slice(&days, interval, start, end, limit),
+            None => Vec::new(),
         }
-        let days = {
-            let mut cache = self.bars.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(days) = cache.get(symbol) {
-                days.clone()
-            } else {
-                let Some(market) = MarketRef::new(Venue::Index, symbol) else { return Vec::new() };
-                let days = Arc::new(load(&self.dir, &market));
-                if cache.len() >= CACHED {
-                    cache.clear();
-                }
-                cache.insert(symbol.to_string(), days.clone());
-                days
+    }
+
+    /// As `bars`, with the broker's daily bars before the bhavcopy's first day
+    /// joined on where `older` keeps any (dhan_daily.rs): one series from the
+    /// broker's first day. For a signed-in account: the broker's data.
+    pub fn bars_joined(&self, symbol: &str, interval: Interval, start: Option<i64>, end: Option<i64>, limit: usize, older: &crate::dhan_daily::DhanDaily) -> Vec<Candle> {
+        let Some(days) = self.days(symbol) else { return Vec::new() };
+        let (built, older_gen) = (self.generation.load(Ordering::Relaxed), older.generation());
+        let hit = self.joined.lock().unwrap_or_else(|e| e.into_inner()).get(symbol).filter(|(g, o, _)| *g == built && *o == older_gen).map(|(_, _, t)| t.clone());
+        let joined = hit.unwrap_or_else(|| {
+            let actions = self.stock_of(symbol).map(|s| s.actions).unwrap_or_default();
+            let joined = crate::dhan_daily::joined_days(&days, &older.read(symbol), |first| crate::dhan_daily::volume_known(&actions, first)).map(Arc::new).unwrap_or_else(|| days.clone());
+            let mut cache = self.joined.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.len() >= CACHED {
+                cache.clear();
             }
-        };
-        let folded = match interval {
-            Interval::D1 => days.to_candles(),
-            Interval::W1 | Interval::Mo1 => days.aggregate(interval).to_candles(),
-            _ => return Vec::new(),
-        };
-        let from = start.map_or(0, |s| folded.partition_point(|c| c.open_time < s));
-        let to = end.map_or(folded.len(), |e| folded.partition_point(|c| c.open_time <= e)).max(from);
-        let range = &folded[from..to];
-        let cut = range.len().saturating_sub(limit);
-        if start.is_some() { range[..range.len() - cut].to_vec() } else { range[cut..].to_vec() }
+            cache.insert(symbol.to_string(), (built, older_gen, joined.clone()));
+            joined
+        });
+        slice(&joined, interval, start, end, limit)
+    }
+
+    /// The first day kept of a stock (UTC midnight), from its first year's file alone.
+    pub fn first_day(&self, symbol: &str) -> Option<i64> {
+        if !self.has(symbol) {
+            return None;
+        }
+        let market = MarketRef::new(Venue::Index, symbol)?;
+        let first = *self.dir.periods(&market, Interval::D1).ok()?.first()?;
+        self.dir.read(&market, Interval::D1, first).ok()??.open_time.first().copied()
+    }
+
+    /// The first day fetched (`TRADOOR_BHAVCOPY_FROM`), days since the epoch.
+    pub fn first_fetched(&self) -> i64 {
+        self.first
+    }
+
+    /// A stock's days as kept, from the cache.
+    fn days(&self, symbol: &str) -> Option<Arc<TickCandles>> {
+        if !self.has(symbol) {
+            return None;
+        }
+        let mut cache = self.bars.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(days) = cache.get(symbol) {
+            return Some(days.clone());
+        }
+        let market = MarketRef::new(Venue::Index, symbol)?;
+        let days = Arc::new(load(&self.dir, &market));
+        if cache.len() >= CACHED {
+            cache.clear();
+        }
+        cache.insert(symbol.to_string(), days.clone());
+        Some(days)
     }
 
     /// The stocks as the symbol search lists them, and the sectors' and themes' indices.
@@ -1596,7 +1632,7 @@ fn symbol_of(ticker: &str, suffix: &str) -> Option<String> {
     MarketRef::new(Venue::Index, &s).map(|_| s)
 }
 
-fn ticks_of(rows: &[(i64, [f64; 4], f64)]) -> anyhow::Result<TickCandles> {
+pub(crate) fn ticks_of(rows: &[(i64, [f64; 4], f64)]) -> anyhow::Result<TickCandles> {
     let text: Vec<([String; 4], String)> = rows
         .iter()
         .map(|(_, [o, h, l, c], v)| {
@@ -1612,6 +1648,21 @@ fn ticks_of(rows: &[(i64, [f64; 4], f64)]) -> anyhow::Result<TickCandles> {
         .map(|((t, _, _), ([open, high, low, close], volume))| RawCandle { open_time: *t, open, high, low, close, volume, quote_volume: None, taker_buy_volume: None, trades: None })
         .collect();
     Ok(TickCandles::from_raw(Interval::D1, &raw)?)
+}
+
+/// Days folded to `interval` (1d, 1w, 1M) from `start` to `end`: the first
+/// `limit` when `start` is given, else the last.
+fn slice(days: &TickCandles, interval: Interval, start: Option<i64>, end: Option<i64>, limit: usize) -> Vec<Candle> {
+    let folded = match interval {
+        Interval::D1 => days.to_candles(),
+        Interval::W1 | Interval::Mo1 => days.aggregate(interval).to_candles(),
+        _ => return Vec::new(),
+    };
+    let from = start.map_or(0, |s| folded.partition_point(|c| c.open_time < s));
+    let to = end.map_or(folded.len(), |e| folded.partition_point(|c| c.open_time <= e)).max(from);
+    let range = &folded[from..to];
+    let cut = range.len().saturating_sub(limit);
+    if start.is_some() { range[..range.len() - cut].to_vec() } else { range[cut..].to_vec() }
 }
 
 fn load(dir: &DataDir, market: &MarketRef) -> TickCandles {
@@ -2435,6 +2486,26 @@ mod tests {
         // Opened again, the listing is read back.
         assert_eq!(Bhavcopy::open(&root, Exch::Nse, "2018-01-01").unwrap().listing.read().unwrap().stocks.len(), 1);
         assert_eq!(b.bars("ACME_NS", Interval::H1, None, None, 10).len(), 0);
+
+        // The broker's days before the bhavcopy's (dhan_daily.rs): adjusted its own way
+        // (half the bhavcopy's here), volumes raw; joined on seamlessly, for an account.
+        let older = crate::dhan_daily::DhanDaily::open(&root);
+        let dhan = |t: i64, close: f64, volume: f64| Candle { open_time: t * DAY, open: close, high: close, low: close, close, volume, ..Default::default() };
+        older.write("ACME_NS", &[dhan(d1 - 4, 40.0, 500.0), dhan(d1 - 3, 50.0, 1000.0), dhan(d1, 50.0, 1000.0), dhan(d1 + 1, 51.0, 1000.0)]).unwrap();
+        let joined = b.bars_joined("ACME_NS", Interval::D1, None, None, 10, &older);
+        assert_eq!(
+            joined.iter().map(|c| (c.open_time, c.close, c.volume)).collect::<Vec<_>>(),
+            [((d1 - 4) * DAY, 80.0, 1000.0), ((d1 - 3) * DAY, 100.0, 2000.0), (d1 * DAY, 100.0, 2000.0), ((d1 + 1) * DAY, 102.0, 2000.0)],
+            "the broker's before the first bhavcopy day only, scaled to meet it"
+        );
+        assert_eq!(b.bars("ACME_NS", Interval::D1, None, None, 10).len(), 2, "signed out: the bhavcopy's alone");
+        assert_eq!(b.bars_joined("ACME_NS", Interval::D1, Some(i64::MIN), None, 1, &older)[0].open_time, (d1 - 4) * DAY);
+        assert_eq!(b.bars_joined("ACME_NS", Interval::Mo1, None, None, 10, &older).len(), 2, "December 2018 and January 2019");
+        // Kept again: answered from the new bars.
+        older.write("ACME_NS", &[dhan(d1 - 3, 50.0, 1000.0), dhan(d1, 50.0, 1000.0)]).unwrap();
+        assert_eq!(b.bars_joined("ACME_NS", Interval::D1, None, None, 10, &older).len(), 3);
+        assert_eq!(b.first_day("ACME_NS"), Some(d1 * DAY));
+        assert_eq!(b.first_day("NOPE_NS"), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

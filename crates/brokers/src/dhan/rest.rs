@@ -478,6 +478,26 @@ mod tests {
     }
 
     #[test]
+    fn older_history_reads_already_adjusted_in_price_raw_in_volume() {
+        // RELIANCE's 1:1 bonuses (ex 7 Sep 2017, 28 Oct 2024): no step either time.
+        for body in [include_str!("../../tests/fixtures/dhan/daily-reliance-20170828-20170919.json"), include_str!("../../tests/fixtures/dhan/daily-reliance-20241022-20241104.json")] {
+            let bars = candles(body, daily_time).unwrap();
+            assert!(bars.windows(2).all(|w| (w[1].close / w[0].close - 1.0).abs() < 0.05));
+        }
+        let oct = candles(include_str!("../../tests/fixtures/dhan/daily-reliance-20241022-20241104.json"), daily_time).unwrap();
+        assert_eq!(oct.iter().find(|c| c.open_time == days_from_civil(2024, 10, 25) * DAY).map(|c| c.close), Some(1327.85), "NSE's 2655.70 halved");
+        // TATASTEEL's 1:10 split (28 Jul 2022): prices adjusted, volumes not.
+        let tata = candles(include_str!("../../tests/fixtures/dhan/daily-tatasteel-20220725-20220729.json"), daily_time).unwrap();
+        assert_eq!(tata[3].open_time, days_from_civil(2022, 7, 28) * DAY);
+        assert!((tata[3].close / tata[2].close - 1.0).abs() < 0.06 && tata[3].volume / tata[2].volume > 20.0);
+        // The first 5m bars Dhan has: 3 April 2017, 09:15 IST.
+        let first = candles(include_str!("../../tests/fixtures/dhan/intraday-reliance-5m-20170403.json"), intraday_time).unwrap();
+        assert_eq!(first[0].open_time, days_from_civil(2017, 4, 3) * DAY + (3 * 60 + 45) * MINUTE);
+        assert!(first.iter().all(|c| in_session(c.open_time)));
+        assert_eq!(first.len(), 225);
+    }
+
+    #[test]
     fn ranges_chunk_to_ninety_days() {
         assert_eq!(chunks(0, 0, 90), vec![(0, 0)]);
         assert_eq!(chunks(0, 90, 90), vec![(0, 90)]);

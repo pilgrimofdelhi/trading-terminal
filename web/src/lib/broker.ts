@@ -20,7 +20,7 @@ export interface BrokerFeed {
   retryInMs?: number;
 }
 
-export type BackfillPhase = 'idle' | 'no-broker' | 'waiting-for-instruments' | 'market-hours' | 'running' | 'waiting-for-token';
+export type BackfillPhase = 'idle' | 'no-broker' | 'waiting-for-instruments' | 'market-hours' | 'running' | 'waiting-for-token' | 'daily-limit';
 
 export interface Backfill {
   running: boolean;
@@ -34,6 +34,12 @@ export interface Backfill {
   lastRun: number | null;
   nextRun: number | null;
   etaSec: number | null;
+  /** What the run is on: the broker's days before the bhavcopy's, or 5m/1m bars. */
+  stage?: 'daily' | '5m' | '1m' | null;
+  /** The year of the window asked for now. */
+  year?: number | null;
+  /** Requests made today against Dhan's daily allowance. */
+  requestsToday?: number;
 }
 
 /** The token's automatic renewal (owner only): epoch ms, the error in plain words. */
@@ -280,12 +286,15 @@ export function backfillText(b: Backfill | null | undefined): { text: string; pa
   if (b.running || b.phase === 'running') {
     const part = b.total > 0 ? Math.min(1, b.done / b.total) : null;
     const of = b.total > 0 ? ` ${count(b.done)}/${count(b.total)}` : '';
-    return { text: `Downloading intraday history${of}${b.etaSec != null ? ` · ${etaText(b.etaSec)}` : ''}`, part };
+    const what = b.stage === 'daily' ? 'Downloading full history: daily bars before 2018' : b.stage ? `Downloading full history: ${b.stage === '1m' ? '1-min' : '5-min'}${b.year ? ` ${b.year}` : ''}` : 'Downloading intraday history';
+    return { text: `${what}${of.replace(' ', ' · ')}${b.etaSec != null ? ` · ${etaText(b.etaSec)}` : ''}`, part };
   }
   const queued = b.queued > 0 ? ` · ${count(b.queued)} chart${b.queued === 1 ? '' : 's'} waiting` : '';
   switch (b.phase) {
     case 'waiting-for-token':
       return { text: `History download paused: waiting for a new token${queued}`, part: null };
+    case 'daily-limit':
+      return { text: `History download paused: Dhan's requests for today are used up, on again after midnight${queued}`, part: null };
     case 'market-hours':
       return { text: `History download resumes after the market closes${queued}`, part: null };
     case 'no-broker':

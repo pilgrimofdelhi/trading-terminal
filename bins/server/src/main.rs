@@ -44,6 +44,7 @@ mod indices;
 mod index_futures;
 mod intraday;
 mod intraday_backfill;
+mod dhan_daily;
 mod journal;
 mod limits;
 mod liq_map;
@@ -184,6 +185,10 @@ struct Cli {
     /// overnight: empty or 0 (the default) for every stock the bhavcopy lists.
     #[arg(long, env = "TRADOOR_INTRADAY_UNIVERSE", default_value = "", value_parser = intraday_backfill::parse_universe)]
     intraday_universe: usize,
+    /// Calendar days of NSE's 5m bars downloaded: empty or 0 (the default) for
+    /// all the broker has (Dhan's begin in April 2017).
+    #[arg(long, env = "TRADOOR_INTRADAY_DEPTH_DAYS", default_value = "", value_parser = intraday_backfill::parse_depth)]
+    intraday_depth_days: i64,
 }
 
 #[derive(Subcommand)]
@@ -430,7 +435,7 @@ async fn main() -> anyhow::Result<()> {
                 Some(r) => live::LiveHub::start_with(r.broker.clone(), &brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max, r.now_fn()),
                 None => live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max),
             };
-            intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe);
+            intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe, cli.intraday_depth_days);
             // NIFTY/BANKNIFTY/SENSEX/BANKEX futures and BANKEX: their daily bars and search entries, from the broker.
             index_futures::start(&brokers, live.clone());
             let rvol = match &replay {
@@ -571,5 +576,8 @@ mod tests {
         assert_eq!(all.intraday_universe, 0);
         assert_eq!(super::Cli::try_parse_from(["tradoor", "--intraday-universe", " 1500 "]).unwrap().intraday_universe, 1500);
         assert!(super::Cli::try_parse_from(["tradoor", "--intraday-universe", "lots"]).is_err());
+        assert_eq!(all.intraday_depth_days, 0, "all the broker has");
+        assert_eq!(super::Cli::try_parse_from(["tradoor", "--intraday-depth-days", "730"]).unwrap().intraday_depth_days, 730);
+        assert!(super::Cli::try_parse_from(["tradoor", "--intraday-depth-days", "-3"]).is_err());
     }
 }

@@ -274,6 +274,13 @@ Datetime `fromDate`/`toDate` behaviour is **inconsistent**:
 **Recommendation:** send date-only ranges and filter client-side.
 
 **How far back (intraday):** the docs say "last 5 years". In practice RELIANCE 60-min had data from **2018-01-01**, while 2017, 2015 and 2012 ranges came back empty. Daily goes back to inception (RELIANCE 2002, NIFTY 2006).
+Re-checked 2026-12-15 with 5-min: RELIANCE and NIFTY (IDX_I 13) **5-min bars begin on 2017-04-03 09:15 IST**: `2017-03-01`→`2017-05-29` returned bars from 04-03 on, `2017-01-01`→`2017-03-31`, 2016 and 2015 windows came back empty (HTTP 200, empty arrays). TCS daily begins at its listing, 2004-08-25. The backfill walks back window by window and stops at the first empty window, or the first whose bars start more than ten days after its `fromDate`.
+
+**Adjustment (verified 2026-12-15):** both daily and intraday history are **back-adjusted in price, as of the day they are fetched**, for splits, bonuses and demergers, rounded to the paisa; **volumes are not adjusted**.
+- RELIANCE 1:1 bonus, ex 2024-10-28: daily 2024-10-25 C=1327.85 (NSE's bhavcopy close 2655.70, halved); the next day 1334.35, no step. 5-min bars of 2024-10-25 are at ~1330 too. Volumes 7.9–12 M before, 19.8 M on 11-04: raw.
+- RELIANCE 1:1 bonus, ex 2017-09-07: daily 367.87 → 367.33 → 367.78 through it (prices also scaled for the 2023 Jio Financial demerger: ~0.9 of the bonus-adjusted close).
+- TATASTEEL (3499) 1:10 split, ex 2022-07-28: 95.94 → 100.35, but volume 5,255,902 → 137,156,107. HDFCBANK (1333) 1:2 split, ex 2019-09-19: 550.53 → 599.80, volume not doubled.
+- So the daily bars before the bhavcopy's (server `dhan_daily.rs`) are scaled at the join to the bhavcopy's adjusted series by the overlap days' median close ratio, and the volumes by the inverse of the splits and bonuses known after the join.
 
 ### 3.4 Candle grid (NSE equity, verified 2026-12-14)
 
