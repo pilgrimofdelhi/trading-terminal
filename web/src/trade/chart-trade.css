@@ -187,3 +187,10 @@
 .ct-review-acts { display: grid; grid-template-columns: auto 1fr; gap: 8px; }
 .ct-back { min-height: 40px; padding: 0 12px; font-size: .75rem; color: var(--text); background: var(--surface-2); border-radius: 6px; }
 .ct-back:hover { background: var(--surface-3); }
+
+/* Entries (docs/design/entries.md): a breakout's "on touch / 5-min close" and how long it waits, a ladder's spread,
+   quiet under their rows like the other notes. */
+.ct-line2 .ct-seg { margin-left: -5px; }
+.ct-line2 .ct-seg button { min-height: 20px; }
+.ct-line2 .ct-pick select { height: 20px; padding-left: 0; font-size: .6875rem; }
+.ct-ladder-what { color: var(--text); }

@@ -59,6 +59,7 @@ import {
 import { api, type InstrumentFacts, istDate, type Risk, type TradeSettings } from '../lib/trade';
 import { clampToWindow, type Field, goLabel, keyAction, openTicket, parseLevel, PRODUCT_CHIPS, problemsByField, R_PRESETS, rewardOf, rTarget, ruleStopOf, SIZE_STEP, sizeOf, type SizeUnit, type Stage, stepValue, type StopBy } from '../lib/ticket-flow';
 import { ALL_AT_TARGET, addRow, atText, draftOfPreset, draftProblem, type ExitDraft, exitWords, fallbackPresets, isPlainTarget, MAX_TARGETS, parseAt, type PresetInfo, ruleTrail, specOf, type TrailKind, trailWords, tranchesOf } from '../lib/exit-plan';
+import { breakoutLimit, bufferOf, type EntryDraft, entryGoLabel, entryProblem, entrySentence, entrySpecOf, type EntryMode, isLadder, ladderAround, ladderOf, ladderQty, ladderRisk, ladderWords, levelAbove, MAX_RUNGS, MIN_RUNGS, SINGLE } from '../lib/ladder';
 import { cancelLine, type DraftLine, refreshBook, setTicketDraft, watchBook } from './paper-lines';
 
 const inr = (v: number | null | undefined, digits = 2): string => (v == null || !Number.isFinite(v) ? '–' : v.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits }));
@@ -160,11 +161,15 @@ export function TradeMenu(props: { at: number; pick(side: Side, type: 'limit' | 
 
 // ---------------------------------------------------------------- the × on an order line
 
+/** What a line's × cancels: the order, a breakout, or a ladder's unfilled rungs. */
+const xWords = (s: Record<string, string | number | boolean>): string =>
+  s.pkind !== 'entry' ? 'Cancel this paper order' : String(s.eid).startsWith('b') ? 'Cancel this paper breakout' : 'Cancel the ladder’s unfilled rungs (the shares bought keep their stop)';
+
 /** A working paper order's ×, beside its line's label at the right. */
 export function PaperLineX(props: { style: Record<string, string | number | boolean>; label: string | null; y: number; right: number; onEnter(): void; onLeave(): void }) {
   return (
     <div class="ct-x" style={{ top: `${props.y + 3}px`, right: `${props.right}px` }} onPointerEnter={props.onEnter} onPointerLeave={props.onLeave} onPointerDown={(e) => e.stopPropagation()} onDblClick={(e) => e.stopPropagation()}>
-      <button aria-label="Cancel this paper order" data-tip="Cancel this paper order (drag its line to move it)" onClick={() => void cancelLine(props.style, props.label)}>
+      <button aria-label={xWords(props.style)} data-tip={`${xWords(props.style)}${props.style.oid ? ' (drag its line to move it)' : ''}`} onClick={() => void cancelLine(props.style, props.label)}>
         ×
       </button>
     </div>
@@ -184,6 +189,24 @@ const UNITS: { id: SizeUnit; label: string; name: string; tip: string }[] = [
   { id: 'rs', label: '₹', name: 'Risk ₹', tip: 'Size by risk: rupees lost at the stop' },
   { id: 'qty', label: 'Qty', name: 'Qty', tip: 'Shares, typed' },
 ];
+/** The entries beside the order types, in the type's select (paper buys). */
+const ENTRIES: { id: EntryMode; label: string; tip: string }[] = [
+  { id: 'breakout', label: 'Breakout', tip: 'Breakout: buys when the price crosses a level — on touch, or on a 5-min close above it' },
+  { id: 'ladder', label: 'Ladder', tip: 'Ladder: limit buys spread between two prices, one stop on what fills' },
+];
+const BREAKOUT_ON: { id: 'touch' | 'close5m'; label: string; tip: string }[] = [
+  { id: 'touch', label: 'On touch', tip: 'A stop-limit at the broker: it buys as the price trades through the level' },
+  { id: 'close5m', label: '5-min close', tip: 'Stonky waits for a completed 5-minute bar closing above the level, then places a limit' },
+];
+const VALIDITIES: { id: 'day' | 'gtc'; label: string; tip: string }[] = [
+  { id: 'day', label: 'Today', tip: 'Waits until the day’s end' },
+  { id: 'gtc', label: 'Until cancelled', tip: 'Placed again each session until it buys or you cancel it' },
+];
+const DISTS: { id: 'equal' | 'weighted'; label: string; tip: string }[] = [
+  { id: 'equal', label: 'Equal', tip: 'The same shares at every rung' },
+  { id: 'weighted', label: 'More lower', tip: 'More shares at the lower (better) prices' },
+];
+
 /** The ticket opens as the quick popover from the BUY/SELL buttons until "Expand" is chosen; then as the panel. */
 const FULL_KEY = 'tradoor:ticket-full';
 const wantsFull = (): boolean => {
@@ -347,10 +370,42 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   });
 
   const instrument = () => instrumentOf(props.market, tick());
-  const order = () => orderOf(t(), instrument());
+
+  // The entry (docs/design/entries.md): a single order, a breakout at a level or a scale-in ladder; paper buys only.
+  const [ed, setEd] = createSignal<EntryDraft>(SINGLE);
+  const editEd = (patch: Partial<EntryDraft>) => setEd((d) => ({ ...d, ...patch }));
+  const mode = (): EntryMode => ed().mode;
+  const entryable = () => t().side === 'buy' && t().broker === 'paper';
+  createEffect(() => {
+    if (!entryable() && untrack(mode) !== 'single') setEd((d) => ({ ...d, mode: 'single' }));
+  });
+  const pickEntry = (m: EntryMode) => {
+    const l = untrack(last) ?? untrack(t).price;
+    const d = untrack(ed);
+    if (m === 'breakout' && d.level === null && l) editEd({ mode: m, level: levelAbove(l, untrack(tick)) });
+    else if (m === 'ladder' && (d.from === null || d.to === null) && l) editEd({ mode: m, ...ladderAround(l, untrack(tick)) });
+    else editEd({ mode: m });
+    if (m !== 'single') set({ validity: 'day' });
+  };
+  const ladTop = () => (ed().from !== null && ed().to !== null ? onTick(Math.max(ed().from!, ed().to!), tick()) : null);
+  const ladBottom = () => (ed().from !== null && ed().to !== null ? onTick(Math.min(ed().from!, ed().to!), tick()) : null);
+  const ladAny = createMemo(() => (mode() === 'ladder' ? ladderOf(ed().from, ed().to, ed().rungs, t().qty ?? 0, ed().dist, instrument().lot, tick()) : null));
+  const lad = () => {
+    const l = ladAny();
+    return l && isLadder(l) ? l : null;
+  };
+  /** The order the entry is: a breakout's stop-limit (touch) or limit (close), a ladder's top rung for the checks. */
+  const eff = createMemo((): TicketState => {
+    const x = t();
+    const d = ed();
+    if (d.mode === 'breakout') return d.on === 'touch' ? { ...x, type: 'stopLimit', trigger: d.level, price: breakoutLimit(d, tick()) } : { ...x, type: 'limit', trigger: null, price: breakoutLimit(d, tick()) };
+    if (d.mode === 'ladder') return { ...x, type: 'limit', trigger: null, price: ladTop() };
+    return x;
+  });
+  const order = () => orderOf(eff(), instrument());
   const mtf = () => (facts() ? facts()!.mtf : mtfList() ? { eligible: mtfList()!.on, leverage: mtfList()!.leverage } : { eligible: false, leverage: null });
   const now = () => ({ last: last(), lower: circuit()?.lower ?? null, upper: circuit()?.upper ?? null, mtf: mtf().eligible, open: facts()?.open ?? sessionAt(Date.now()).state === 'open' });
-  const entry = () => entryOf(t(), last());
+  const entry = () => (mode() === 'ladder' ? (lad()?.avg ?? (ladTop() !== null ? (ladTop()! + ladBottom()!) / 2 : null)) : entryOf(eff(), last()));
   const side = () => t().side;
   const caps = () => CAPS[t().broker];
   /** A stop-loss and a target can be set: a buy, or any order at a broker that takes them on a sell. */
@@ -418,7 +473,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   createEffect(() => {
     const x = t();
     if (x.side !== 'buy' || !x.stopOn || stopBy() === null) return;
-    const rs = ruleStopOf('buy', entry(), stopRules(), day()?.dayLow ?? null, day()?.atrDaily ?? null, tick());
+    // A ladder's stop goes under its lowest buy.
+    const rs = ruleStopOf('buy', mode() === 'ladder' ? ladBottom() : entry(), stopRules(), day()?.dayLow ?? null, day()?.atrDaily ?? null, tick());
     if (!rs) return;
     if (rs.price !== x.stopLoss) set({ stopLoss: rs.price });
     if (rs.by !== untrack(stopBy)) setStopBy(rs.by);
@@ -436,6 +492,16 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   const sizing = createMemo(() => {
     const u = unit();
     const x = t();
+    if (mode() === 'ladder' && u !== 'qty') {
+      // Every rung filled loses at most the risk asked: sized on the ladder's own average.
+      const stop = x.stopOn ? x.stopLoss : null;
+      const budget = u === 'pct' ? (capital() * sizeValue('pct')) / 100 : sizeValue('rs');
+      const top = ladTop();
+      const maxQty = rules()?.maxNotionalPct && top ? Math.floor((capital() * rules()!.maxNotionalPct) / 100 / top) : undefined;
+      const qty = ladderQty(budget, { from: ed().from, to: ed().to, rungs: ed().rungs, dist: ed().dist, stop, lot: instrument().lot, tick: tick(), maxQty });
+      const l = qty ? ladderOf(ed().from, ed().to, ed().rungs, qty, ed().dist, instrument().lot, tick()) : null;
+      return { qty, riskRs: l && isLadder(l) && stop !== null ? ladderRisk(l, stop) : null, capped: maxQty !== undefined && qty >= maxQty - instrument().lot };
+    }
     return sizeOf(u, u === 'qty' ? x.qty : sizeValue(u), { side: x.side, entry: entry(), stop: x.stopOn ? x.stopLoss : null, capital: capital(), maxNotionalPct: rules()?.maxNotionalPct });
   });
   createEffect(() => {
@@ -446,13 +512,42 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
 
   // The ticket's lines on the chart, and a drag on them back into the fields.
   createEffect(() => {
-    const lines: DraftLine[] = ticketLines(t(), last());
+    const m = mode();
+    const lines: DraftLine[] = m === 'single' ? ticketLines(t(), last()) : ticketLines(eff(), last()).filter((l) => l.field === 'stopLoss' || l.field === 'target');
+    const q = t().qty ?? 0;
+    if (m === 'breakout' && ed().level !== null) {
+      const lim = breakoutLimit(ed(), tick());
+      lines.unshift({ field: 'level', price: ed().level!, label: `Breakout ↑ buy ${q} · ${ed().on === 'touch' ? 'on touch' : 'on a 5-min close'} · up to ${inr(lim)}`, tone: 'buy' });
+    }
+    if (m === 'ladder') {
+      // The rungs: the two ends dragged, the ones between re-spaced with them.
+      const l = lad();
+      const rungs = l ? l.rungs : [ladTop(), ladBottom()].filter((x): x is number => x !== null).map((price) => ({ price, qty: 0 }));
+      rungs.forEach((r, i) => {
+        const end = i === 0 ? 'ladderFrom' : i === rungs.length - 1 ? 'ladderTo' : null;
+        lines.unshift({ field: end ?? `rung${i + 1}`, price: r.price, label: `${i === 0 ? 'Ladder top' : i === rungs.length - 1 ? 'Ladder bottom' : `Rung ${i + 1}`}${r.qty ? ` · buy ${r.qty}` : ''}`, tone: 'buy', fixed: !end });
+      });
+    }
     // An exit plan's targets, a dashed line each: TP1 50% +₹2,400.
     if (planned()) for (const tr of tranches()) lines.push({ field: `tp${tr.n}`, price: tr.price, label: `TP${tr.n} ${Math.round(tr.pct)}% +₹${inr(tr.reward, 0)}`, tone: 'tp' });
     setTicketDraft(props.chartId, {
       market: props.market,
       lines,
       move: (field, price) => {
+        if (field === 'level') {
+          const at = onTick(price, untrack(tick));
+          const from = untrack(ed).level;
+          editEd({ level: at });
+          // The stop and target come along, as with a dragged entry.
+          if (from !== null) setT((x) => ({ ...x, stopLoss: x.stopOn && x.stopLoss !== null ? onTick(x.stopLoss + at - from, untrack(tick)) : x.stopLoss, target: x.targetOn && x.target !== null && untrack(targetR) === null ? onTick(x.target + at - from, untrack(tick)) : x.target }));
+          return;
+        }
+        if (field === 'ladderFrom' || field === 'ladderTo') {
+          const at = onTick(price, untrack(tick));
+          const [top, bottom] = [untrack(ladTop), untrack(ladBottom)];
+          return field === 'ladderFrom' ? editEd({ from: at, to: bottom }) : editEd({ from: top, to: at });
+        }
+        if (field.startsWith('rung')) return;
         if (field.startsWith('tp')) {
           const row = untrack(tranches)[Number(field.slice(2)) - 1]?.of[0];
           if (row === undefined) return;
@@ -461,19 +556,28 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         }
         if (field === 'stopLoss') setStopBy(null);
         if (field === 'target') setTargetR(null);
-        setT((x) => withLine(x, field as Exclude<DraftLine['field'], `tp${number}`>, price, untrack(tick)));
+        setT((x) => withLine(x, field as 'price' | 'trigger' | 'stopLoss' | 'target', price, untrack(tick)));
       },
     });
   });
   onCleanup(() => setTicketDraft(props.chartId, null));
 
-  const problems = createMemo(() => orderProblems(order(), now()));
+  const problems = createMemo(() => {
+    const m = mode();
+    // A breakout's or a ladder's own checks stand for the generated order's trigger and price.
+    const base = orderProblems(order(), now()).filter((p) => m === 'single' || !/stop triggers|^Enter a (trigger|limit) price/.test(p));
+    const x = t();
+    const own = entryProblem(ed(), { last: last(), stop: x.stopOn ? x.stopLoss : null, target: x.targetOn ? x.target : null, product: x.product, qty: x.qty ?? 0, lot: instrument().lot, tick: tick(), side: x.side, paper: x.broker === 'paper' });
+    const top = ladTop();
+    const over = m === 'ladder' && planned() && top !== null ? tranches().find((tr) => tr.price <= top) : undefined;
+    return [...base, ...(own ? [own] : []), ...(over ? [`Target ${over.n} (${inr(over.price)}) must be above the ladder’s top buy (${inr(top)})`] : [])];
+  });
   const shown = createMemo(() => {
     const { by } = problemsByField(problems());
     // A problem whose field is not on the ticket now is shown with the general ones.
     const visible = new Set<Field>(['side', 'product', 'type', 'qty', 'general']);
-    if (needsTrigger(t().type)) visible.add('trigger');
-    if (needsPrice(t().type)) visible.add('price');
+    if (needsTrigger(t().type) && mode() === 'single') visible.add('trigger');
+    if (needsPrice(t().type) || mode() !== 'single') visible.add('price');
     if (bracketable()) visible.add('stopLoss').add('target');
     if (!compact() && advanced()) visible.add('advanced').add('validity');
     const out: Partial<Record<Field, string[]>> = {};
@@ -544,6 +648,12 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     setBusy(true);
     setSendError(null);
     const body = toPaper(order());
+    const how = entrySpecOf(ed(), tick());
+    if (how) {
+      // The server makes the breakout's or the ladder's orders from it.
+      body.entry = how;
+      delete body.validity;
+    }
     const spec = sentPlan();
     if (spec) {
       // A plan's targets replace the target; all at target with a trail or time exit keeps it beside the plan.
@@ -554,10 +664,17 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     setBusy(false);
     if (!got.ok) return setSendError(got.trouble.text);
     const st = got.value.status;
-    const said = [got.value.message ?? summary(t(), symbol(), last()), ...got.value.warnings].join(' · ');
-    toast({ tone: st === 'cancelled' || got.value.warnings.length ? 'warn' : 'info', title: `Paper ${t().side} ${st === 'filled' ? 'filled' : st === 'cancelled' ? 'cancelled' : 'placed'}: ${t().qty} ${symbol()}`, body: said }, 6_000);
+    const said = [got.value.message ?? reviewWords(), ...got.value.warnings].join(' · ');
+    const what = mode() === 'breakout' ? 'breakout' : mode() === 'ladder' ? 'ladder' : t().side;
+    toast({ tone: st === 'cancelled' || got.value.warnings.length ? 'warn' : 'info', title: `Paper ${what} ${st === 'filled' ? 'filled' : st === 'cancelled' ? 'cancelled' : st === 'armed' ? 'armed' : 'placed'}: ${t().qty} ${symbol()}`, body: said }, 6_000);
     void refreshBook();
     props.onClose();
+  };
+  /** The order in one sentence: the single order's, or the breakout's or ladder's. */
+  const reviewWords = (): string => {
+    if (mode() === 'single') return summary(t(), symbol(), last());
+    const x = t();
+    return entrySentence(ed(), { qty: x.qty ?? 0, symbol: symbol(), product: x.product, stop: x.stopOn ? x.stopLoss : null, target: x.targetOn && !planned() ? x.target : null, tick: tick(), l: lad() });
   };
   const expand = () => {
     setCompact(false);
@@ -580,7 +697,11 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   };
 
   const pickSide = (s: Side) => s !== side() && reopen({ side: s, type: t().type, price: entry() ?? undefined }, false);
-  const pickProduct = (p: Product) =>
+  const pickProduct = (p: Product) => {
+    if (p === 'intraday' && untrack(ed).validity === 'gtc') editEd({ validity: 'day' });
+    setProduct(p);
+  };
+  const setProduct = (p: Product) =>
     set({ product: p, ...(p === 'delivery' && side() === 'buy' && t().broker === 'paper' ? { stopOn: false, targetOn: false } : side() === 'buy' && t().product === 'delivery' ? { stopOn: true } : {}) });
   const typed = (field: 'stopLoss' | 'target', v: number | null) => {
     if (field === 'stopLoss') setStopBy(null);
@@ -872,28 +993,77 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
               label="Order type"
               field="type"
               class="ct-types"
-              items={TYPES.map((k) => ({ id: k.id, label: k.label, tip: `${k.label}: ${k.tip}${t().broker !== 'paper' ? ` · ${BROKER_WORDS[t().broker as 'dhan' | 'zerodha'].type[k.id]}` : ''}` }))}
-              value={t().type}
-              onPick={(ty) => setT((x) => withType(x, ty, last(), tick()))}
+              items={[
+                ...TYPES.map((k) => ({ id: k.id as OrderType | EntryMode, label: k.label, tip: `${k.label}: ${k.tip}${t().broker !== 'paper' ? ` · ${BROKER_WORDS[t().broker as 'dhan' | 'zerodha'].type[k.id]}` : ''}` })),
+                ...(entryable() ? ENTRIES.map((k) => ({ ...k, group: 'Entries' })) : []),
+              ]}
+              value={mode() === 'single' ? t().type : mode()}
+              onPick={(ty) => {
+                if (ty === 'breakout' || ty === 'ladder') return pickEntry(ty);
+                if (mode() !== 'single') editEd({ mode: 'single' });
+                setT((x) => withType(x, ty as OrderType, last(), tick()));
+              }}
             />
           </div>
         </div>
         <Err text={err('product')} />
 
         <div class="ct-grid">
-          <Show when={t().type === 'market'}>
+          <Show when={mode() === 'breakout'}>
+            <Row
+              label="Breakout at"
+              field="price"
+              error={err('price')}
+              aux={<Seg label="Buys on" class="ct-on" items={BREAKOUT_ON} value={ed().on} onPick={(v) => editEd({ on: v })} />}
+              sub={vsLast(ed().level)}
+            >
+              <Stepper label="Breakout level" value={ed().level} step={tick()} onChange={(v) => editEd({ level: v })} />
+            </Row>
+            <Row
+              label="Buffer"
+              aux={
+                <Show when={t().product !== 'intraday'} fallback={<span class="ct-note-inline">today</span>}>
+                  <Pick label="Breakout validity" class="ct-validity" items={VALIDITIES} value={ed().validity} onPick={(v) => editEd({ validity: v })} />
+                </Show>
+              }
+              sub={breakoutLimit(ed(), tick()) !== null ? `buys up to ₹${inr(breakoutLimit(ed(), tick()))}` : ''}
+              subTip="The most the buy pays: the level and the buffer. Sized by risk on this price."
+            >
+              <Stepper label="Buffer, rupees over the level" value={bufferOf(ed(), tick())} step={tick()} tip="Rupees over the level the limit may pay (default: 3 ticks or 0.1%)" onChange={(v) => editEd({ buffer: v ?? 0 })} />
+            </Row>
+          </Show>
+          <Show when={mode() === 'ladder'}>
+            <Row label="From" field="price" error={err('price')} sub={vsLast(ladTop())}>
+              <Stepper label="Ladder top: the first buy" value={ladTop()} step={tick()} onChange={(v) => editEd({ from: v, to: ladBottom() })} />
+            </Row>
+            <Row label="To" sub={vsLast(ladBottom())}>
+              <Stepper label="Ladder bottom: the last buy" value={ladBottom()} step={tick()} onChange={(v) => editEd({ from: ladTop(), to: v })} />
+            </Row>
+            <Row
+              label="Rungs"
+              tag={<Seg label="Shares per rung" class="ct-dist" items={DISTS} value={ed().dist} onPick={(v) => editEd({ dist: v })} />}
+              sub={lad() ? <span class="ct-ladder-what">{ladderWords(lad()!)}</span> : ''}
+              subTip={lad() ? lad()!.rungs.map((r) => `${r.qty} @ ₹${inr(r.price)}`).join(' · ') : undefined}
+            >
+              <Stepper label="Rungs" value={ed().rungs} step={1} whole onChange={(v) => v !== null && editEd({ rungs: Math.min(MAX_RUNGS, Math.max(MIN_RUNGS, Math.round(v))) })} />
+            </Row>
+            <Show when={lad()?.warnings.length}>
+              <p class="ct-warn">{lad()!.warnings.join(' · ')}</p>
+            </Show>
+          </Show>
+          <Show when={mode() === 'single' && t().type === 'market'}>
             <Row label="Price" field="price" sub={`≈ ₹${inr(last())}`}>
               <span class="ct-market" data-tip="A market order fills at the best price now">
                 Market
               </span>
             </Row>
           </Show>
-          <Show when={needsTrigger(t().type)}>
+          <Show when={mode() === 'single' && needsTrigger(t().type)}>
             <Row label="Trigger" field="trigger" error={err('trigger')} sub={vsLast(t().trigger)}>
               <Stepper label="Trigger" value={t().trigger} step={tick()} onChange={(v) => set({ trigger: v })} />
             </Row>
           </Show>
-          <Show when={needsPrice(t().type)}>
+          <Show when={mode() === 'single' && needsPrice(t().type)}>
             <Row label={t().type === 'limit' ? 'Limit price' : 'Then limit at'} field="price" error={err('price')} sub={vsLast(t().price)}>
               <Stepper label={t().type === 'limit' ? 'Limit price' : 'Limit price after the trigger'} value={t().price} step={tick()} onChange={(v) => set({ price: v })} />
             </Row>
@@ -947,7 +1117,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                     <b>{t().qty ?? 0} shares</b>
                     {' · '}
                   </Show>
-                  {riskRs() !== null ? `₹${inr(riskRs(), 0)} risk${unit() === 'qty' && riskPct() !== null ? ` · ${riskPct()!.toFixed(2)}%` : ''}` : side() === 'buy' && !t().stopOn ? 'no stop: not sized by risk' : `value ₹${inr(notional(), 0)}`}
+                  {riskRs() !== null ? `₹${inr(riskRs(), 0)} risk${mode() === 'ladder' ? ' if all fill' : ''}${unit() === 'qty' && riskPct() !== null ? ` · ${riskPct()!.toFixed(2)}%` : ''}` : side() === 'buy' && !t().stopOn ? 'no stop: not sized by risk' : `value ₹${inr(notional(), 0)}`}
                   {sizing().capped ? ' · capped' : ''}
                 </>
               }>
@@ -1151,7 +1321,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                 </p>
               </div>
               <button class="ct-go" classList={{ sell: side() === 'sell' }} disabled={!caps().enabled || busy()} onClick={review} data-tip="Review, then place (Enter, Enter)">
-                <span class="ct-go-what">{goLabel(t(), symbol()).replace(' · ', '\u00a0· ')}</span>
+                <span class="ct-go-what">{(mode() === 'single' ? goLabel(t(), symbol()) : entryGoLabel(ed(), t().qty ?? 0, symbol(), lad())).replace(' · ', '\u00a0· ')}</span>
                 <Show when={caps().enabled && t().broker === 'paper'}>
                   <span class="ct-paper">paper</span>
                 </Show>
@@ -1161,7 +1331,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         >
           <div class="ct-review" role="group" aria-label="Review the order">
             <p class="ct-review-head">Review · paper, no real order</p>
-            <p class="ct-review-what">{summary(t(), symbol(), last())}{exitSentence()}</p>
+            <p class="ct-review-what">{reviewWords()}{exitSentence()}</p>
             <p class="ct-review-figs num">
               {riskRs() !== null ? `Risk ₹${inr(riskRs(), 0)}${riskPct() !== null ? ` (${riskPct()!.toFixed(2)}%)` : ''}` : ''}
               {reward() ? ` → reward ₹${inr(reward()!.rs, 0)}${planned() && tranches().length > 1 ? ' if all targets hit' : ''}` : ''}
@@ -1242,17 +1412,18 @@ function Row(props: { label: string; field?: Field; tag?: JSX.Element; aux?: JSX
 }
 
 /** A secondary choice as quiet text with a caret (a native select: one tab stop, ↑ / ↓ or a click to change). */
-function Pick<T extends string>(props: { label: string; field?: Field; class?: string; warn?: boolean; items: { id: T; label: string; tip?: string; disabled?: boolean }[]; value: T; onPick(v: T): void }) {
+function Pick<T extends string>(props: { label: string; field?: Field; class?: string; warn?: boolean; items: { id: T; label: string; tip?: string; disabled?: boolean; group?: string }[]; value: T; onPick(v: T): void }) {
+  const opt = (it: { id: T; label: string; disabled?: boolean }) => (
+    <option value={it.id} disabled={it.disabled} selected={it.id === props.value}>
+      {it.label}
+    </option>
+  );
+  const groups = () => [...new Set(props.items.flatMap((i) => (i.group ? [i.group] : [])))];
   return (
     <span class={`ct-pick ${props.class ?? ''}`} classList={{ warn: !!props.warn }} data-field={props.field} data-tip={props.items.find((i) => i.id === props.value)?.tip}>
       <select aria-label={props.label} value={props.value} onChange={(e) => props.onPick(e.currentTarget.value as T)}>
-        <For each={props.items}>
-          {(it) => (
-            <option value={it.id} disabled={it.disabled} selected={it.id === props.value}>
-              {it.label}
-            </option>
-          )}
-        </For>
+        <For each={props.items.filter((i) => !i.group)}>{opt}</For>
+        <For each={groups()}>{(g) => <optgroup label={g}>{<For each={props.items.filter((i) => i.group === g)}>{opt}</For>}</optgroup>}</For>
       </select>
     </span>
   );

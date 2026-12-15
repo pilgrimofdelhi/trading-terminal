@@ -24,6 +24,8 @@ export function problemField(p: string): Field {
   if (/stop-loss/i.test(p)) return 'stopLoss';
   if (/target/i.test(p)) return 'target';
   if (/^trigger|trigger price|stop triggers/i.test(p)) return 'trigger';
+  // A breakout's level and buffer, a ladder's ends and rungs: the entry's rows.
+  if (/level|buffer|ladder|rungs?\b/i.test(p)) return 'price';
   if (/^price|limit price|stop-limit’s price/i.test(p)) return 'price';
   return 'general';
 }

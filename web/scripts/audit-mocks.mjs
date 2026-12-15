@@ -263,6 +263,9 @@ export function answer(path, q) {
         { id: 'PAPER-41', market: MOCK_STOCK, symbol: 'MACPOWER', side: 'buy', qty: 1_250, filledQty: 0, kind: 'limit', price: tick(LAST() * 0.97), trigger: null, product: 'intraday', status: 'open', positionId: 'p9', role: 'entry', stop: tick(LAST() * 0.955), target: tick(LAST() * 1.035), updated: NOW },
         { id: 'PAPER-42', market: MOCK_STOCK, symbol: 'MACPOWER', side: 'sell', qty: 500, filledQty: 0, kind: 'slm', price: null, trigger: tick(LAST() * 0.945), product: 'cnc', status: 'open', positionId: null, role: null, stop: null, target: null, updated: NOW },
       ];
+    // Breakouts and ladders (docs/design/entries.md): none working on the audit's stock.
+    case '/api/trade/entries':
+      return { breakouts: [], ladders: [] };
     case '/api/trade/exit-presets': {
       const trail = { kind: 'emaAtr', value: 1, ema: 24, afterFirstTarget: true };
       return [

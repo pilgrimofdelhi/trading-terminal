@@ -25,7 +25,7 @@ import {
   withLine,
   withType,
 } from './order-model.ts';
-import { parseInstrument, parseOrders, type Position, type WorkingOrder } from './trade.ts';
+import { parseEntries, parseInstrument, parseOrders, type Position, type WorkingOrder } from './trade.ts';
 
 const M = 'index:RELIANCE_NS';
 const now = { last: 1415, lower: 1273.5, upper: 1556.5, mtf: true, open: true };
@@ -171,6 +171,38 @@ Deno.test('paper orders and positions as chart lines: cancellable orders, a posi
   assertStringIncludes(lines[0]!.label, 'Buy limit 10');
   assertStringIncludes(lines[4]!.label, 'Long 7 @ 1,400.00 · +₹70.00 (+0.67R)');
   assertEquals(bookLines('index:NONE_NS', orders, positions), []);
+});
+
+Deno.test('a ladder and a breakout on the chart: working rungs, filled ✓, one stop, the armed level', () => {
+  const L = '20261215-RELIANCE-5';
+  const orders = parseOrders([
+    { id: 'R3', market: M, side: 'buy', qty: 10, filledQty: 0, kind: 'limit', price: 1380, product: 'intraday', positionId: L, role: 'entry', stop: 1360, rung: 3, ladderId: L },
+    { id: 'B1', market: M, side: 'buy', qty: 5, filledQty: 0, kind: 'sl', price: 1452, trigger: 1450, product: 'intraday', positionId: 'pos-b', role: 'entry', stop: 1430, breakoutId: 'b1' },
+  ]);
+  assertEquals([orders[0]!.rung, orders[0]!.ladderId, orders[1]!.breakoutId], [3, L, 'b1']);
+  const entries = parseEntries({
+    breakouts: [{ id: 'b2', market: M, level: 1470, limit: 1472, on: 'close5m', validity: 'day', qty: 8, stop: 1440, status: 'armed' }],
+    ladders: [{ id: L, market: M, stop: 1360, working: true, filledQty: 20, plannedQty: 30, rungs: [{ n: 1, price: 1400, qty: 10, status: 'filled', fillPrice: 1400 }, { n: 2, price: 1390, qty: 10, status: 'filled', fillPrice: 1390 }, { n: 3, price: 1380, qty: 10, status: 'working' }] }],
+  })!;
+  const lines = bookLines(M, orders, [], entries);
+  assertEquals(
+    lines.map((l) => [l.price, l.dash, l.label]),
+    [
+      [1380, 'dashed', 'Rung 3/3 · buy 10 · paper'],
+      [1400, 'dotted', 'Rung 1/3 ✓ 10 bought'],
+      [1390, 'dotted', 'Rung 2/3 ✓ 10 bought'],
+      [1360, 'dotted', 'Stop-loss · on the shares filled (20 of 30)'],
+      [1470, 'dashed', 'Breakout ↑ buy 8 · on a 5-min close above · paper'],
+      [1440, 'dotted', 'Stop-loss 8 (after the fill)'],
+      [1450, 'dashed', 'Breakout buy 5 · 1,450.00 → 1,452.00 · paper'],
+      [1430, 'dotted', 'Stop-loss 5 (after the fill)'],
+    ],
+  );
+  // A rung's × cancels the ladder's unfilled rungs, its drag moves that rung's order; an armed breakout's × cancels it.
+  assertEquals(lines[0]!.act, { kind: 'entry', id: L, orderId: 'R3', field: 'price' });
+  assertEquals(lines[4]!.act, { kind: 'entry', id: 'b2', orderId: null, field: 'price' });
+  assertEquals(lines[6]!.act, { kind: 'order', id: 'B1', field: 'trigger', cancel: true });
+  assertEquals(parseEntries(null), null);
 });
 
 Deno.test('the instrument facts the ticket asks first', () => {

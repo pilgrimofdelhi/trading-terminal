@@ -12,7 +12,7 @@
  * Nothing here can reach a real broker. Pure functions, tested without a page;
  * loaded with the ticket only.
  */
-import type { ManualOrder, OrderKind, OrderProduct, Position, WorkingOrder } from './trade';
+import type { BreakoutEntry, LadderEntry, ManualOrder, OrderKind, OrderProduct, Position, WorkingOrder } from './trade';
 
 export type BrokerId = 'paper' | 'dhan' | 'zerodha';
 export type Side = 'buy' | 'sell';
@@ -456,7 +456,14 @@ export interface BookLine {
   label: string;
   tone: 'buy' | 'sell' | 'sl' | 'tp' | 'pos-up' | 'pos-down';
   dash: 'solid' | 'dashed' | 'dotted';
-  act: { kind: 'order'; id: string; field: 'price' | 'trigger'; cancel: boolean } | { kind: 'stop'; positionId: string } | { kind: 'target'; positionId: string } | { kind: 'entryTarget'; positionId: string } | null;
+  act:
+    | { kind: 'order'; id: string; field: 'price' | 'trigger'; cancel: boolean }
+    | { kind: 'stop'; positionId: string }
+    | { kind: 'target'; positionId: string }
+    | { kind: 'entryTarget'; positionId: string }
+    // A breakout or a ladder: its × cancels it (a ladder's unfilled rungs); a rung's drag moves that rung's order.
+    | { kind: 'entry'; id: string; orderId: string | null; field: 'price' | 'trigger' }
+    | null;
 }
 
 const KIND_WORD: Record<OrderKind, string> = { limit: 'limit', market: 'market', sl: 'stop-limit', slm: 'stop' };
@@ -467,9 +474,26 @@ const KIND_WORD: Record<OrderKind, string> = { limit: 'limit', market: 'market',
  * position's stop is moved, not cancelled); a managed entry's stop and target;
  * each open position at its average with its P&L, its stop and its target.
  */
-export function bookLines(market: string, orders: readonly WorkingOrder[], positions: readonly Position[]): BookLine[] {
+export function bookLines(market: string, orders: readonly WorkingOrder[], positions: readonly Position[], entries: { breakouts: readonly BreakoutEntry[]; ladders: readonly LadderEntry[] } = { breakouts: [], ladders: [] }): BookLine[] {
   const out: BookLine[] = [];
-  for (const o of orders.filter((x) => x.market === market)) {
+  const ladders = entries.ladders.filter((l) => l.market === market);
+  const held = (id: string) => positions.some((p) => p.id === id && p.status === 'open');
+  for (const o of orders.filter((x) => x.market === market && x.ladderId)) {
+    // A ladder's working rung: dashed, its × the ladder's; its stop is drawn once, below.
+    const l = ladders.find((x) => x.id === o.ladderId);
+    if (!positive(o.price)) continue;
+    out.push({ price: o.price, label: `Rung ${o.rung}${l ? `/${l.rungs.length}` : ''} · buy ${o.qty - o.filledQty} · paper`, tone: 'buy', dash: 'dashed', act: { kind: 'entry', id: o.ladderId!, orderId: o.id, field: 'price' } });
+  }
+  for (const l of ladders.filter((x) => x.working)) {
+    for (const r of l.rungs.filter((x) => x.status === 'filled')) out.push({ price: r.fillPrice ?? r.price, label: `Rung ${r.n}/${l.rungs.length} ✓ ${r.qty} bought`, tone: 'buy', dash: 'dotted', act: null });
+    // No position yet: one stop line for the ladder, which only ever covers filled shares.
+    if (!held(l.id) && positive(l.stop)) out.push({ price: l.stop, label: `Stop-loss · on the shares filled (${l.filledQty} of ${l.plannedQty})`, tone: 'sl', dash: 'dotted', act: null });
+  }
+  for (const b of entries.breakouts.filter((x) => x.market === market && x.status === 'armed')) {
+    out.push({ price: b.level, label: `Breakout ↑ buy ${b.qty} · ${b.on === 'close5m' ? 'on a 5-min close above' : 'placed at the open'} · paper`, tone: 'buy', dash: 'dashed', act: { kind: 'entry', id: b.id, orderId: null, field: 'price' } });
+    if (positive(b.stop)) out.push({ price: b.stop, label: `Stop-loss ${b.qty} (after the fill)`, tone: 'sl', dash: 'dotted', act: null });
+  }
+  for (const o of orders.filter((x) => x.market === market && !x.ladderId)) {
     const at = o.kind === 'slm' || (o.kind === 'sl' && o.role === 'stop') ? o.trigger : (o.price ?? o.trigger);
     if (!positive(at)) continue;
     const left = o.qty - o.filledQty;
@@ -478,8 +502,14 @@ export function bookLines(market: string, orders: readonly WorkingOrder[], posit
       out.push({ price: at, label: `${o.role === 'exit' ? 'Exit' : 'Partial'} sell ${left}`, tone: 'sell', dash: 'dotted', act: null });
       continue;
     }
-    const field = o.kind === 'slm' ? 'trigger' : 'price';
-    out.push({ price: at, label: `${o.side === 'buy' ? 'Buy' : 'Sell'} ${KIND_WORD[o.kind]} ${left}${o.product === 'cnc' ? ' · CNC' : o.product === 'mtf' ? ' · MTF' : ''} · paper`, tone: o.side, dash: 'dashed', act: { kind: 'order', id: o.id, field, cancel: true } });
+    const field = o.kind === 'slm' || (o.kind === 'sl' && o.breakoutId) ? 'trigger' : 'price';
+    if (o.breakoutId) {
+      // A breakout working: at its level (the trigger), with the limit it may pay.
+      const lvl = o.kind === 'sl' && positive(o.trigger) ? o.trigger : at;
+      out.push({ price: lvl, label: `Breakout buy ${left}${o.kind === 'sl' ? ` · ${fixed(lvl)} → ${fixed(o.price ?? lvl)}` : ' · limit'} · paper`, tone: 'buy', dash: 'dashed', act: { kind: 'order', id: o.id, field, cancel: true } });
+    } else {
+      out.push({ price: at, label: `${o.side === 'buy' ? 'Buy' : 'Sell'} ${KIND_WORD[o.kind]} ${left}${o.product === 'cnc' ? ' · CNC' : o.product === 'mtf' ? ' · MTF' : ''} · paper`, tone: o.side, dash: 'dashed', act: { kind: 'order', id: o.id, field, cancel: true } });
+    }
     if (o.role === 'entry' && o.positionId) {
       if (positive(o.stop)) out.push({ price: o.stop, label: `Stop-loss ${left} (after the fill)`, tone: 'sl', dash: 'dotted', act: null });
       if (positive(o.target)) out.push({ price: o.target, label: `Target ${left} (after the fill)`, tone: 'tp', dash: 'dotted', act: { kind: 'entryTarget', positionId: o.positionId } });

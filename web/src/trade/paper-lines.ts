@@ -22,14 +22,14 @@ import { createEffect, createRoot, createSignal, untrack } from 'solid-js';
 import { paperShapes, setPaperShapes, type ShownTrades } from '../app/ui';
 import { toast } from '../lib/toasts';
 import { bookLines, type BookLine, type LineField, type TicketLine } from '../lib/order-model';
-import { api, type Position, type Trouble, type WorkingOrder } from '../lib/trade';
+import { api, type BreakoutEntry, type LadderEntry, type Position, type Trouble, type WorkingOrder } from '../lib/trade';
 import { everyVisible } from '../lib/visible-poll';
 import { sessionAt } from '../lib/market-clock';
 
 type Shape = ShownTrades['parts'][number];
 
 /** A line of the open ticket: its own fields', or an exit plan's target (`tp1`…), dragged to set it. */
-export type DraftLine = Omit<TicketLine, 'field'> & { field: LineField | `tp${number}` };
+export type DraftLine = Omit<TicketLine, 'field'> & { field: LineField | `tp${number}` | 'level' | 'ladderFrom' | 'ladderTo' | `rung${number}`; fixed?: boolean };
 
 /** The open ticket of a chart, by the chart's id: its market, lines, and what a dragged line does. */
 export interface TicketDraft {
@@ -41,6 +41,7 @@ export interface TicketDraft {
 const [drafts, setDrafts] = createSignal<Record<string, TicketDraft>>({});
 const [orders, setOrders] = createSignal<WorkingOrder[]>([]);
 const [positions, setPositions] = createSignal<Position[]>([]);
+const [entries, setEntries] = createSignal<{ breakouts: BreakoutEntry[]; ladders: LadderEntry[] }>({ breakouts: [], ladders: [] });
 const [trouble, setTrouble] = createSignal<Trouble | null>(null);
 export { orders as paperOrders, positions as paperPositions, trouble as paperTrouble };
 
@@ -57,9 +58,11 @@ let asking: Promise<void> | null = null;
 /** Ask the paper broker now (at most one question at a time). */
 export function refreshBook(): Promise<void> {
   asking ??= (async () => {
-    const [o, p] = await Promise.all([api.orders(), api.positions()]);
+    const [o, p, e] = await Promise.all([api.orders(), api.positions(), api.entries()]);
     if (o.ok) setOrders(o.value);
     if (p.ok) setPositions(p.value);
+    // An older server has no entries: nothing drawn for them.
+    if (e.ok) setEntries(e.value);
     setTrouble(!o.ok ? o.trouble : !p.ok ? p.trouble : null);
     asking = null;
   })();
@@ -125,14 +128,15 @@ function shapesOf(): Record<string, Shape[]> {
   const back = /^#[0-9a-f]{6}$/i.test(page) ? `${page}d9` : '';
   const tone: Record<BookLine['tone'], string> = { buy: bull, sell: bear, sl: bear, tp: bull, 'pos-up': bull, 'pos-down': bear };
   const ticketOn = new Set(Object.values(drafts()).map((d) => d.market));
-  const markets = new Set([...orders().map((o) => o.market), ...positions().filter((p) => p.status === 'open').map((p) => p.market)]);
+  const markets = new Set([...orders().map((o) => o.market), ...positions().filter((p) => p.status === 'open').map((p) => p.market), ...entries().breakouts.filter((b) => b.status === 'armed').map((b) => b.market), ...entries().ladders.filter((l) => l.working).map((l) => l.market)]);
   for (const m of markets) {
-    for (const l of bookLines(m, orders(), positions())) {
+    for (const l of bookLines(m, orders(), positions(), entries())) {
       const s = level(l.price, l.label, tone[l.tone], l.dash, back, l.tone.startsWith('pos') ? 1.5 : 1, ticketOn.has(m));
       const act = l.act;
       if (act) {
         const live: Record<string, string | number> = { live: 'paper', pkind: act.kind };
         if (act.kind === 'order') Object.assign(live, { oid: act.id, field: act.field, cancel: act.cancel ? 1 : 0 });
+        else if (act.kind === 'entry') Object.assign(live, { eid: act.id, field: act.field, cancel: 1, ...(act.orderId ? { oid: act.orderId } : {}) });
         else live.pid = act.positionId;
         Object.assign(s.style, live);
       }
@@ -143,8 +147,9 @@ function shapesOf(): Record<string, Shape[]> {
   const draftTone = { buy: accent, sell: accent, sl: bear, tp: bull };
   for (const [key, d] of Object.entries(drafts())) {
     for (const l of d.lines) {
-      const s = level(l.price, l.label, draftTone[l.tone], 'dashed', back, 1.5, true);
-      Object.assign(s.style, { live: 'paper', pkind: 'draft', draft: key, field: l.field });
+      const s = level(l.price, l.label, draftTone[l.tone], 'dashed', back, l.fixed ? 1 : 1.5, true);
+      // A ladder's inner rungs follow its ends: drawn, not dragged.
+      if (!l.fixed) Object.assign(s.style, { live: 'paper', pkind: 'draft', draft: key, field: l.field });
       (out[d.market] ??= []).push(s);
     }
   }
@@ -157,7 +162,7 @@ function build(): void {
   createRoot(() => {
     let pending: ReturnType<typeof setTimeout> | undefined;
     createEffect(() => {
-      const inputs = [drafts(), orders(), positions()];
+      const inputs = [drafts(), orders(), positions(), entries()];
       void inputs;
       if (pending) clearTimeout(pending);
       // A drag's moves arrive fast: drawn at most every 60 ms.
@@ -185,7 +190,7 @@ export async function dropLine(s: Style | undefined, at: number | undefined): Pr
     return;
   }
   let got: { ok: boolean; trouble?: Trouble } = { ok: true };
-  if (s.pkind === 'order') {
+  if (s.pkind === 'order' || (s.pkind === 'entry' && s.oid)) {
     const change = s.field === 'trigger' ? { trigger: at } : { price: at };
     got = await api.modifyOrder(String(s.oid), change);
     if (!got.ok) refused('Order', got.trouble!.text);
@@ -203,6 +208,14 @@ export async function dropLine(s: Style | undefined, at: number | undefined): Pr
 
 /** The × on an order's line: cancel it at the paper broker. */
 export async function cancelLine(s: Style | undefined, label: string | null = null): Promise<void> {
+  if (s?.pkind === 'entry' && s.eid) {
+    // A breakout stops waiting; a ladder's unfilled rungs go, the shares it bought keep their stop.
+    const got = await api.cancelEntry(String(s.eid));
+    if (got.ok) toast({ tone: 'info', title: String(s.eid).startsWith('b') ? 'Paper breakout cancelled' : 'Paper ladder cancelled', body: label ?? '' }, 3_000);
+    else refused('Entry', got.trouble.text);
+    await refreshBook();
+    return;
+  }
   if (!s || s.pkind !== 'order' || !s.oid) return;
   const got = await api.cancelOrder(String(s.oid));
   if (got.ok) toast({ tone: 'info', title: 'Paper order cancelled', body: label ?? '' }, 3_000);

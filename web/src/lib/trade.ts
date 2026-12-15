@@ -15,6 +15,7 @@ import { tickerSymbol } from './mtf';
 import { authHeaders } from './owner';
 import { everyVisible } from './visible-poll';
 import type { ExitPlanSpec, ExitPlanState, PresetInfo } from './exit-plan';
+import type { EntrySpec } from './ladder';
 
 // ---------------------------------------------------------------- the contract
 
@@ -184,6 +185,10 @@ export interface WorkingOrder {
   /** A managed entry's stop and target. */
   stop: number | null;
   target: number | null;
+  /** A ladder's rung (1 the top) and its ladder; a breakout's order. */
+  rung?: number;
+  ladderId?: string;
+  breakoutId?: string;
 }
 
 export interface Risk {
@@ -256,6 +261,34 @@ export interface ManualOrder {
    * (with a trail or time exit beside it, a plan of one 100% target there).
    */
   exitPlan?: ExitPlanSpec;
+  /** A breakout or a scale-in ladder (docs/design/entries.md): the server sets the kind and prices from it. */
+  entry?: EntrySpec;
+}
+
+/** A breakout armed or working (`GET /api/trade/entries`). */
+export interface BreakoutEntry {
+  id: string;
+  market: string;
+  level: number;
+  limit: number | null;
+  on: 'touch' | 'close5m';
+  validity: 'day' | 'gtc';
+  qty: number;
+  stop: number | null;
+  status: EntryStatus;
+  orderId: string | null;
+  reason: string | null;
+}
+export type EntryStatus = 'armed' | 'working' | 'filled' | 'cancelled' | 'ended';
+/** A ladder of today's: its rungs and their state. */
+export interface LadderEntry {
+  id: string;
+  market: string;
+  stop: number;
+  working: boolean;
+  filledQty: number;
+  plannedQty: number;
+  rungs: { n: number; price: number; qty: number; status: EntryStatus; orderId: string | null; fillPrice: number | null }[];
 }
 
 // ---------------------------------------------------------------- reading answers
@@ -454,8 +487,39 @@ export function parseOrders(raw: unknown): WorkingOrder[] {
       role: o.role == null ? null : role,
       stop: numOrNull(o.stop),
       target: numOrNull(o.target),
+      ...(typeof o.rung === 'number' ? { rung: o.rung, ladderId: text(o.ladderId) } : {}),
+      ...(typeof o.breakoutId === 'string' ? { breakoutId: o.breakoutId } : {}),
     };
   }).filter((o) => o.id);
+}
+
+const ENTRY_STATUSES = ['armed', 'working', 'filled', 'cancelled', 'ended'] as const;
+/** `GET /api/trade/entries`: breakouts and ladders, for the chart's lines. */
+export function parseEntries(raw: unknown): { breakouts: BreakoutEntry[]; ladders: LadderEntry[] } | null {
+  if (!isObj(raw)) return null;
+  const breakouts = list(raw.breakouts, (b) => ({
+    id: text(b.id),
+    market: text(b.market),
+    level: num(b.level),
+    limit: numOrNull(b.limit),
+    on: b.on === 'close5m' ? ('close5m' as const) : ('touch' as const),
+    validity: b.validity === 'gtc' ? ('gtc' as const) : ('day' as const),
+    qty: num(b.qty),
+    stop: numOrNull(b.stop),
+    status: oneOf(b.status, ENTRY_STATUSES, 'ended'),
+    orderId: textOrNull(b.orderId),
+    reason: textOrNull(b.reason),
+  }));
+  const ladders = list(raw.ladders, (l) => ({
+    id: text(l.id),
+    market: text(l.market),
+    stop: num(l.stop),
+    working: l.working === true,
+    filledQty: num(l.filledQty),
+    plannedQty: num(l.plannedQty),
+    rungs: list(l.rungs, (r) => ({ n: num(r.n), price: num(r.price), qty: num(r.qty), status: oneOf(r.status, ENTRY_STATUSES, 'cancelled'), orderId: textOrNull(r.orderId), fillPrice: numOrNull(r.fillPrice) })),
+  }));
+  return { breakouts, ladders };
 }
 
 export function parseRisk(raw: unknown): Risk | null {
@@ -589,6 +653,10 @@ export const api = {
   checkExitPlan: (b: { market: string; qty: number; entry: number; stop: number; product: 'intraday' | 'mtf'; exitPlan: ExitPlanSpec }, f?: typeof fetch) =>
     call('/exit-plan/check', { method: 'POST', body: b }, (r) => (isObj(r) ? { warnings: Array.isArray(r.warnings) ? r.warnings.filter((w): w is string => typeof w === 'string') : [] } : null), f),
   instrument: (market: string, f?: typeof fetch) => call(`/instrument?market=${enc(market)}`, {}, parseInstrument, f),
+  /** Breakouts and ladders (docs/design/entries.md). */
+  entries: (f?: typeof fetch) => call('/entries', {}, parseEntries, f),
+  /** A breakout no longer waits, or a ladder's unfilled rungs go (the shares bought keep their stop). */
+  cancelEntry: (id: string, f?: typeof fetch) => call(`/entries/${enc(id)}/cancel`, { method: 'POST', notFound: 'That entry is gone.' }, ok, f),
   cancelOrder: (id: string, f?: typeof fetch) => call(`/orders/${enc(id)}/cancel`, { method: 'POST', notFound: 'That order is no longer working.' }, ok, f),
   modifyOrder: (id: string, change: { price?: number; trigger?: number }, f?: typeof fetch) => call(`/orders/${enc(id)}/modify`, { method: 'POST', body: change, notFound: 'That order is no longer working.' }, ok, f),
   setTarget: (id: string, target: number | null, f?: typeof fetch) => call(`/positions/${enc(id)}/target`, { method: 'POST', body: { target }, notFound: 'That position is no longer open.' }, ok, f),
