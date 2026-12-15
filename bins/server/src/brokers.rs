@@ -12,7 +12,11 @@
 //! The token is renewed before it runs out (`RenewToken`, while it is still
 //! valid): from `RENEW_BEFORE_MS` before, then every `RENEW_RETRY_MS` after a
 //! failure, never once it has run out; `TRADOOR_DHAN_AUTO_RENEW=false` turns
-//! this off. A renewal that works is logged and told to nobody; one that has
+//! this off. A token Dhan refuses (401, DH-901/807-809) is not asked for
+//! again; a request Dhan turns away (any other 4xx, e.g. DH-905/DH-906) is
+//! asked once more, then not again for that token: the same request gets the
+//! same answer. Dhan renews only an active token generated on Dhan Web
+//! (docs/brokers/dhan-api.md §1.3). A renewal that works is logged and told to nobody; one that has
 //! not worked an hour before the end turns the hour's warning into "renewal
 //! failed, paste a new token" (`expiry_warning`). The server must be running
 //! (the Mac awake) to renew: one asleep past the end needs a pasted token.
@@ -96,6 +100,9 @@ struct Renew {
     failed_for: Option<i64>,
     /// The expiry of a token Dhan refused to renew: not asked again for it.
     stop_for: Option<i64>,
+    /// The expiry of a token whose renewal Dhan turned away once (a 4xx that
+    /// is not the token or a rate limit): a second such answer stops it.
+    turned_away: Option<i64>,
 }
 
 impl Renew {
@@ -122,16 +129,51 @@ impl Renew {
     }
 }
 
+/// Whether Dhan turned the renewal request away: a 4xx that is neither the
+/// token (`Auth`) nor a rate limit, e.g. 400 DH-905/DH-906.
+fn turned_away(e: &BrokerError) -> bool {
+    matches!(e, BrokerError::Upstream { status, .. } if (400..500).contains(status) && *status != 429)
+}
+
+/// Dhan's own error message, fit to show: one line, at most 120 characters,
+/// and nothing that looks like a token (`eyJ…`) or a client id (8+ digits).
+fn dhan_message(msg: &str) -> String {
+    let line: String = msg.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let words: Vec<&str> = line
+        .split_whitespace()
+        .map(|w| if w.contains("eyJ") || w.chars().filter(char::is_ascii_digit).count() >= 8 { "…" } else { w })
+        .collect();
+    let text = words.join(" ");
+    match text.char_indices().nth(120) {
+        Some((i, _)) => format!("{}…", &text[..i]),
+        None => text,
+    }
+}
+
+/// `400, DH-906: Invalid Token`: the status, Dhan's code and (with a code
+/// only, so never a page of HTML) its message.
+fn upstream_detail(status: u16, code: &str, msg: &str) -> String {
+    let msg = dhan_message(msg);
+    match (code.is_empty(), msg.is_empty()) {
+        (true, _) => format!("{status}"),
+        (false, true) => format!("{status}, {code}"),
+        (false, false) => format!("{status}, {code}: {msg}"),
+    }
+}
+
 /// Why a renewal failed, in plain words: no token, and nothing of Dhan's
-/// answer beyond its status and code.
+/// answer beyond its status, code and error message (`dhan_message`).
 fn renew_reason(e: &BrokerError) -> String {
     match e {
         BrokerError::Auth { expired: true } => "Dhan says the token has expired".into(),
         BrokerError::Auth { expired: false } => "Dhan refused to renew this token".into(),
         BrokerError::RateLimited { .. } => "Dhan asked to wait (too many requests)".into(),
         BrokerError::Network(_) => "Dhan could not be reached".into(),
-        BrokerError::Upstream { status, code, .. } if code.is_empty() => format!("Dhan answered with an error ({status})"),
-        BrokerError::Upstream { status, code, .. } => format!("Dhan answered with an error ({status}, {code})"),
+        // DH-906 is "Order Error" in Dhan's table, but its answers say more ("Invalid Token"): shown as Dhan words it.
+        BrokerError::Upstream { status, code, msg } if turned_away(e) => {
+            format!("Dhan refused the renewal request ({}); it renews only a still-valid token generated on web.dhan.co", upstream_detail(*status, code, msg))
+        }
+        BrokerError::Upstream { status, code, msg } => format!("Dhan answered with an error ({})", upstream_detail(*status, code, msg)),
         BrokerError::Decode(_) => "Dhan's answer could not be read".into(),
         // Our own checks of the new token: plain already, and free of it.
         BrokerError::Config(msg) => msg.clone(),
@@ -446,6 +488,13 @@ impl Brokers {
                 // A token Dhan refuses will not renew by asking again (and bad tries count against the address).
                 if matches!(e, BrokerError::Auth { .. } | BrokerError::Unsupported(_)) {
                     r.stop_for = before.expires_at;
+                }
+                // A request Dhan turned away: asked once more (in case it was passing), then not again for this token.
+                if turned_away(&e) && before.expires_at.is_some() {
+                    if r.turned_away == before.expires_at {
+                        r.stop_for = before.expires_at;
+                    }
+                    r.turned_away = before.expires_at;
                 }
                 tracing::warn!(error = %e, retry_at = r.next(before, now_ms), "Dhan token renewal failed");
                 Some(false)
@@ -796,6 +845,48 @@ mod tests {
         let r = b.status(now, true)["brokers"][0]["renew"].clone();
         assert_eq!(r["lastError"], Value::Null);
         assert!(r["nextAttempt"].is_i64());
+    }
+
+    #[tokio::test]
+    async fn a_request_dhan_turns_away_is_asked_once_more_then_not_again_for_that_token() {
+        let now = 1_797_000_000_000;
+        let dh906 = || BrokerError::Upstream { status: 400, code: "DH-906".into(), msg: "Invalid Token".into() };
+        let (b, fake) = renewing(now + 3 * H, vec![Err(dh906()), Err(dh906()), Ok(TokenInfo { valid: true, expires_at: Some(now + 27 * H) })]);
+        assert_eq!(b.renew_if_due(now).await, Some(false));
+        let r = b.status(now, true)["brokers"][0]["renew"].clone();
+        let why = "Dhan refused the renewal request (400, DH-906: Invalid Token); it renews only a still-valid token generated on web.dhan.co";
+        assert_eq!((r["lastError"].clone(), r["nextAttempt"].clone()), (json!(why), json!(now + RENEW_RETRY_MS)));
+        // Once more, fifteen minutes on; turned away again: not asked again for this token.
+        assert_eq!(b.renew_if_due(now + RENEW_RETRY_MS).await, Some(false));
+        assert_eq!(b.next_renewal(now + RENEW_RETRY_MS), None);
+        assert_eq!(b.renew_if_due(now + H).await, None);
+        assert_eq!(fake.renew_calls(), 2);
+        let msg = b.expiry_warning(now + 2 * H + MIN).unwrap();
+        assert!(msg.contains(why), "{msg}");
+        // A pasted token is asked for afresh.
+        b.put_token("fake", Caller::Owner, Some(ME), jwt(tradoor_brokers::now_ms() / 1000 + 30 * 3600).as_bytes()).unwrap();
+        assert!(b.status(now, true)["brokers"][0]["renew"]["nextAttempt"].is_i64());
+
+        // A 5xx is Dhan's trouble, not the request: retried every fifteen minutes as before.
+        let down = || BrokerError::Upstream { status: 503, code: String::new(), msg: "<html>down</html>".into() };
+        let (b, fake) = renewing(now + 3 * H, vec![Err(down()), Err(down()), Err(down())]);
+        for i in 0..3 {
+            assert_eq!(b.renew_if_due(now + i * RENEW_RETRY_MS).await, Some(false));
+        }
+        assert_eq!(fake.renew_calls(), 3);
+        assert_eq!(b.status(now, true)["brokers"][0]["renew"]["lastError"], json!("Dhan answered with an error (503)"));
+    }
+
+    #[test]
+    fn dhans_message_is_shown_without_tokens_or_ids() {
+        assert_eq!(upstream_detail(400, "DH-906", "Invalid Token"), "400, DH-906: Invalid Token");
+        assert_eq!(upstream_detail(400, "DH-906", ""), "400, DH-906");
+        assert_eq!(upstream_detail(400, "", "<html>a page</html>"), "400", "no code: the body is not shown");
+        assert_eq!(dhan_message("Client 1100000001 token eyJhbGciOi.x.y is\nbad"), "Client … token … is bad");
+        let long = dhan_message(&"word ".repeat(60));
+        assert_eq!(long.chars().count(), 121);
+        assert!(long.ends_with('…'));
+        assert_eq!(renew_reason(&BrokerError::Upstream { status: 429, code: String::new(), msg: String::new() }), "Dhan answered with an error (429)", "a 429 is not the request");
     }
 
     #[tokio::test]

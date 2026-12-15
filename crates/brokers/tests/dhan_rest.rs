@@ -367,8 +367,8 @@ fn token_for(client: &str, hours: i64) -> String {
     jwt(&format!(r#"{{"iss":"dhan","exp":{},"dhanClientId":"{client}"}}"#, tradoor_brokers::now_ms() / 1000 + hours * 3600))
 }
 
-/// A request: method, path, and every header by name.
-type Request = (String, String, Vec<(String, String)>);
+/// A request: method, path, every header by name, and the body.
+type Request = (String, String, Vec<(String, String)>, String);
 
 /// What the RenewToken mock heard, and what it answers.
 #[derive(Clone, Default)]
@@ -377,9 +377,9 @@ struct RenewMock {
     answer: Arc<Mutex<(u16, String)>>,
 }
 
-async fn renew_answer(State(mock): State<RenewMock>, method: axum::http::Method, uri: axum::http::Uri, headers: HeaderMap) -> (StatusCode, String) {
+async fn renew_answer(State(mock): State<RenewMock>, method: axum::http::Method, uri: axum::http::Uri, headers: HeaderMap, body: String) -> (StatusCode, String) {
     let all = headers.iter().map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string())).collect();
-    mock.heard.lock().unwrap().push((method.to_string(), uri.path().to_string(), all));
+    mock.heard.lock().unwrap().push((method.to_string(), uri.path().to_string(), all, body));
     let (status, body) = mock.answer.lock().unwrap().clone();
     (StatusCode::from_u16(status).unwrap(), body)
 }
@@ -413,13 +413,22 @@ async fn renew_sends_the_token_and_dhan_client_id_and_saves_the_new_token() {
 
     let heard = mock.heard.lock().unwrap().clone();
     assert_eq!(heard.len(), 1);
-    let (method, path, headers) = &heard[0];
+    let (method, path, headers, body) = &heard[0];
+    // Exactly the docs' sample (docs.dhanhq.co/api/v2/authentication/renew-token) and DhanHQ-py's
+    // `DhanLogin.renew_token` (src/dhanhq/auth.py:122-149): GET, no query, no body.
     assert_eq!((method.as_str(), path.as_str()), ("GET", "/v2/RenewToken"));
+    assert!(body.is_empty(), "no body");
     let header = |k: &str| headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
     assert_eq!(header("access-token"), Some(old.clone()), "the token in use, in `access-token`");
     // HTTP/1 header names travel lower-cased; `dhanClientId` is what is sent.
     assert_eq!(header("dhanclientid"), Some(CLIENT.to_string()), "the client id in `dhanClientId`");
     assert_eq!(header("client-id"), None, "not the market-quote header");
+    // Nothing of ours beyond those two: no JSON content type, and reqwest's own `Accept: */*`, as curl's.
+    assert_eq!(header("content-type"), None);
+    assert_eq!(header("content-length").filter(|l| l != "0"), None);
+    assert_eq!(header("accept").as_deref(), Some("*/*"));
+    let ours: Vec<&str> = headers.iter().map(|(n, _)| n.as_str()).filter(|n| !["host", "accept", "user-agent", "accept-encoding", "content-length"].contains(n)).collect();
+    assert_eq!(ours, ["access-token", "dhanclientid"], "only the documented headers");
 
     // Saved in the secrets folder, readable by this user only, and read back at the next start.
     let file = dir.join("secrets/dhan/token.json");
@@ -447,6 +456,21 @@ async fn renew_errors_map_and_keep_the_old_token() {
         let (dhan, _, dir) = renewing("renew-err", &old, status, body).await;
         let before = dhan.token();
         assert_eq!(dhan.renew_token().await.unwrap_err(), want, "{status} {body}");
+        assert_eq!(dhan.token(), before);
+        assert!(!dir.join("secrets/dhan/token.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // A request Dhan turns away: its code and message are kept (the token is not in them), the old token stays.
+    for (body, code, msg) in [
+        (r#"{"errorType":"Order_Error","errorCode":"DH-906","errorMessage":"Invalid Token"}"#, "DH-906", "Invalid Token"),
+        (r#"{"errorType":"Input_Exception","errorCode":"DH-905","errorMessage":"Missing required fields, bad values for parameters etc."}"#, "DH-905", "Missing required fields, bad values for parameters etc."),
+    ] {
+        let (dhan, mock, dir) = renewing("renew-906", &old, 400, body).await;
+        let before = dhan.token();
+        let err = dhan.renew_token().await.unwrap_err();
+        assert_eq!(err, BrokerError::Upstream { status: 400, code: code.into(), msg: msg.into() });
+        assert!(!err.is_transient(), "not retried by the client");
+        assert_eq!(mock.heard.lock().unwrap().len(), 1, "asked once");
         assert_eq!(dhan.token(), before);
         assert!(!dir.join("secrets/dhan/token.json").exists());
         let _ = std::fs::remove_dir_all(&dir);

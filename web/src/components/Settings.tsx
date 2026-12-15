@@ -1492,9 +1492,10 @@ function BrokerSection() {
         <h3>{tl('How to get a new token')}</h3>
         <ol class="bk-steps">
           <li>{tl('Open Dhan on the web (web.dhan.co) and log in.')}</li>
-          <li>{tl('Go to Profile → Trading & Data APIs (DhanHQ) → Access token, and generate a new one. It is valid for 24 hours.')}</li>
+          <li>{tl('Go to Profile → Trading & Data APIs (DhanHQ) and press Generate Access Token (not API Key). It is valid for 24 hours.')}</li>
           <li>{tl('Copy the whole token, paste it in the box above and press Save token.')}</li>
         </ol>
+        <p class="note">{tl('Automatic renewal works only for an access token generated on web.dhan.co like this, while it is still valid. Dhan does not say it renews tokens made with an API key and secret, or with PIN and TOTP. If renewal fails with "Dhan refused the renewal request" (for example DH-906), Stonky asks once more, then not again for that token: generate a fresh one here, paste it, and renewal starts over with it.')}</p>
         <p class="note">{tl('Your Client ID is set once in the .env file on your Mac (TRADOOR_DHAN_CLIENT_ID). The token goes to your Stonky server only; this browser does not keep it. If renewal has not worked an hour before the token runs out, Stonky tells you wherever you get its notifications.')}</p>
       </div>
     </>
