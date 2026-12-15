@@ -51,6 +51,8 @@ interface Screens {
   live?: boolean;
   /** The day is Dhan's, after the close, until NSE's file replaces it. */
   provisional?: Provisional | null;
+  /** When the server built these screens, epoch ms. */
+  builtAt?: number;
   screens: Screen[];
 }
 
@@ -61,7 +63,7 @@ const held = new Map<string, { at: number; answer: Promise<Screens> }>();
 export async function screensOf(exchange: string): Promise<Screens> {
   const kept = held.get(exchange);
   if (kept && Date.now() - kept.at < FRESH_MS) return kept.answer;
-  const answer = fetch(`/api/screens?exchange=${exchange}`).then(async (res) => {
+  const answer = fetch(`/api/screens?exchange=${exchange}`, { cache: 'no-cache' }).then(async (res) => {
     const body = (await res.json()) as Screens | { error?: string };
     if (!res.ok || !('screens' in body)) throw new Error(('error' in body && body.error) || `the server answered ${res.status}`);
     return body;
@@ -89,6 +91,9 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
     const again = setTimeout(() => setTick((n) => n + 1), 60_000);
     onCleanup(() => clearTimeout(again));
   });
+  // Open all day: asked again as the shared answer goes stale, so a new day's screens (Dhan's after the close, NSE's file in the evening) show without a reload.
+  const again = setInterval(() => setTick((n) => n + 1), FRESH_MS);
+  onCleanup(() => clearInterval(again));
   const [sort, setSort] = createSignal<SortKey>('screen');
   const screen = createMemo(() => {
     const list = got()?.screens ?? [];
@@ -111,6 +116,11 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
   const asOf = () => {
     const at = got()?.asOf;
     return at ? new Date(at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '';
+  };
+  /** When the server built them, in Mumbai's time: `15 Dec, 16:12`. */
+  const builtAt = () => {
+    const at = got()?.builtAt;
+    return at ? new Date(at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' }) : '';
   };
 
   // ---------------------------------------------------------------- out of the screener
@@ -197,8 +207,9 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
         </Show>
         <span class="spacer" />
         <Show when={asOf()}>
-          <span class="sc-asof" data-tip={`The trading day the screens ran on. ${eodTip(got()?.provisional)}`}>
+          <span class="sc-asof" data-tip={`The trading day the screens ran on${builtAt() ? `, built ${builtAt()} IST` : ''}. ${eodTip(got()?.provisional)}`}>
             {asOf()} · {eodNote(got()?.provisional)}
+            {builtAt() ? ` · built ${builtAt()}` : ''}
           </span>
         </Show>
         <button class="iconbtn" data-tip="Copy these stocks’ tickers (as filtered and sorted) for the Trade Plan’s Paste shortlist" aria-label={tl('Copy tickers')} disabled={!hits().length} onClick={() => void copy()}>

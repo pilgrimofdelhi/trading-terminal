@@ -405,6 +405,10 @@ mod tests {
         assert_eq!(breadth["days"].as_array().unwrap().len(), days, "the day replaced, not added");
         assert_eq!(last(&breadth), (Some(mon), Some(2)), "its stocks counted once");
         assert!(breadth["provisional"].is_null());
+        // The screens built again on NSE's file: the same day, NSE's now, a newer build.
+        let official: serde_json::Value = serde_json::from_slice(&r.nse.screens().unwrap()).unwrap();
+        assert_eq!((official["asOf"].as_i64(), official["provisional"].is_null()), (Some(mon * DAY), true), "{official}");
+        assert!(official["builtAt"].as_i64() >= screens["builtAt"].as_i64() && screens["builtAt"].as_i64().is_some(), "built at, each build");
         assert_eq!(r.eod.due(ist(2026, 12, 14, 20, 0)), None);
     }
 

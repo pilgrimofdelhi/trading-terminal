@@ -762,6 +762,21 @@ fn top_picks(usable: &[&Listed<'_>], rs: &HashMap<usize, u8>, bench: Option<&Has
     }
 }
 
+/// Top Picks as a build's log line names them: the tickers in order, and an
+/// FNV-1a hash of that order (8 hex digits, the same in every build of the
+/// server), so two days' lists are told apart, or seen the same, at a glance.
+pub fn picks_digest(screens: &[Screen]) -> (String, Vec<&str>) {
+    let tickers: Vec<&str> = screens.iter().find(|s| s.id == "top-picks").map(|s| s.hits.iter().map(|h| h.ticker.as_str()).collect()).unwrap_or_default();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for t in &tickers {
+        for b in t.bytes().chain(std::iter::once(b',')) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    (format!("{:08x}", (h >> 32) as u32 ^ h as u32), tickers)
+}
+
 /// The RS rating of a score among the liquid stocks' scores, sorted: 1 to 99.
 fn rate(sorted: &[f64], score: f64) -> u8 {
     let below = sorted.partition_point(|v| *v < score);
@@ -962,6 +977,93 @@ mod tests {
         assert!(!picks.hits.is_empty() && picks.hits.len() <= 15, "{}", picks.hits.len());
         assert!(picks.market.is_some());
         assert!(picks.hits.windows(2).all(|w| w[0].pick.as_ref().unwrap().score >= w[1].pick.as_ref().unwrap().score));
+    }
+
+    /// Top Picks over 20 trading days in a row, as each day's build runs it: how much of the
+    /// list turns over a day, and how much of the picks' scores comes from the slow parts
+    /// (earnings, a quarter's figures; sector, three months) against those the day moves.
+    /// The owner's "the list did not change" checked: the latest bar is read, the list moves,
+    /// but most of a score is slow, so a day replaces only a few of the 15.
+    #[test]
+    fn top_picks_follow_the_days_but_turn_over_slowly() {
+        let mut seed = 7u64;
+        // Uniform in [0, 1).
+        let mut rnd = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        const DAYS: usize = 420;
+        let all: Vec<Vec<Bar>> = (0..400)
+            .map(|k| {
+                let drift = (k as f64 % 40.0 - 15.0) / 20_000.0;
+                let vol = 0.01 + (k % 7) as f64 * 0.004;
+                let mut c = 100.0 + k as f64;
+                (0..DAYS)
+                    .map(|i| {
+                        let o = c;
+                        c *= 1.0 + drift + (rnd() - 0.5) * 2.0 * vol;
+                        let v = 200_000.0 * (0.5 + rnd()) * if c > o { 1.3 } else { 1.0 };
+                        Bar { day: i as i64, open: o, high: o.max(c) * (1.0 + rnd() * vol * 0.5), low: o.min(c) * (1.0 - rnd() * vol * 0.5), close: c, volume: v }
+                    })
+                    .collect()
+            })
+            .collect();
+        let fin = |k: usize| (k % 3 != 0).then(|| crate::financials::Fundamentals { quarter: "Sep 2026".into(), sales_yoy: Some((k * 7 % 45) as f64), profit_yoy: Some((k * 13 % 110) as f64 - 5.0), profit_yoy_prev: Some(20.0), roe: (k % 2 == 0).then_some(18.0), roce: (k % 4 == 0).then_some(20.0), ..Default::default() });
+        let mut lists: Vec<Vec<String>> = Vec::new();
+        let (mut slow, mut rs, mut fast) = (0.0, 0.0, 0.0);
+        for end in DAYS - 20..=DAYS {
+            let stocks: Vec<Listed<'_>> = all
+                .iter()
+                .enumerate()
+                .map(|(k, b)| Listed { market: format!("index:S{k}_NS"), ticker: format!("S{k}"), name: None, bars: &b[end.saturating_sub(KEPT)..end], delivery: Vec::new(), fin: fin(k), group: Some((k % 11) as f64 - 4.0) })
+                .collect();
+            let screens = run(&stocks, None);
+            let picks = &screens[0];
+            assert_eq!(picks.id, "top-picks");
+            assert_eq!(picks.hits.len(), 15, "enough leaders every day");
+            for h in &picks.hits {
+                let parts = &h.pick.as_ref().unwrap().parts;
+                let part = |n: &str| parts.iter().find(|p| p.0 == n).unwrap().1;
+                slow += part("Earnings") + part("Sector");
+                rs += part("RS");
+                fast += part("Setup") + part("Demand") + part("Screens");
+            }
+            lists.push(picks.hits.iter().map(|h| h.ticker.clone()).collect());
+        }
+        let kept: Vec<usize> = lists.windows(2).map(|w| w[1].iter().filter(|t| w[0].contains(t)).count()).collect();
+        let total = slow + rs + fast;
+        eprintln!(
+            "top 15 kept from the day before: {kept:?} (mean {:.1}); score: earnings+sector {:.0}%, RS {:.0}%, setup+demand+screens {:.0}%; the list over 20 days kept {} of its first day's",
+            kept.iter().sum::<usize>() as f64 / kept.len() as f64,
+            slow / total * 100.0,
+            rs / total * 100.0,
+            fast / total * 100.0,
+            lists[0].iter().filter(|t| lists.last().unwrap().contains(t)).count()
+        );
+        assert!(kept.iter().any(|&k| k < 15), "the list moves with the days: {kept:?}");
+        assert!(lists.first() != lists.last(), "twenty days change it");
+        assert!(kept.iter().sum::<usize>() as f64 / kept.len() as f64 >= 10.0, "but a day replaces only a few: {kept:?}");
+    }
+
+    /// Only the newest bar differs, and the picks follow it: a leader that closes
+    /// under its 50-day leaves, and a 5% day on volume lifts a stock's score.
+    #[test]
+    fn top_picks_read_the_newest_bar() {
+        let closes: Vec<f64> = (0..300).map(|i| 100.0 * 1.003f64.powi(i)).collect();
+        let base = bars(&closes, 200_000.0);
+        let flat = bars(&vec![100.0; 300], 200_000.0);
+        let run_with = |last: Bar| {
+            let mut b = base.clone();
+            let n = b.len();
+            b[n - 1] = Bar { day: b[n - 1].day, ..last };
+            let screens = run(&[Listed { market: "index:LEAD_NS".into(), ..listed(&b) }, Listed { market: "index:FLAT_NS".into(), ..listed(&flat) }], None);
+            screens[0].hits.first().and_then(|h| h.pick.as_ref().map(|p| p.score))
+        };
+        let prev = base[base.len() - 2].close;
+        let quiet = run_with(Bar { open: prev, high: prev * 1.005, low: prev * 0.995, close: prev * 1.001, volume: 200_000.0, ..base[0] }).expect("a pick on a quiet day");
+        let burst = run_with(Bar { open: prev, high: prev * 1.05, low: prev, close: prev * 1.05, volume: 600_000.0, ..base[0] }).expect("a pick on a burst");
+        assert!(burst > quiet, "the day's move counts: {quiet} then {burst}");
+        assert_eq!(run_with(Bar { open: prev, high: prev, low: prev * 0.8, close: prev * 0.8, volume: 600_000.0, ..base[0] }), None, "a close under the 50-day leaves the list");
     }
 
     #[test]

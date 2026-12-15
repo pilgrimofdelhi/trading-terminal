@@ -1306,7 +1306,8 @@ fn daily_json(body: Bytes) -> Response {
 /// `GET /api/screens?exchange=nse`: every premade screen run over the newest day's stocks (screens.rs).
 pub async fn screens(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
     let body = stocks_of(&state, &ask)?.screens().ok_or_else(|| ApiError::bad_request("the screens are not built yet: the history is still being read"))?;
-    Ok(daily_json(body))
+    // Asked again each time, not kept by the browser: a new day's (or Dhan's provisional) screens show at once.
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-cache")], body).into_response())
 }
 
 /// `GET /api/breadth?exchange=nse`: the market's breadth, a row a trading day (screens.rs).

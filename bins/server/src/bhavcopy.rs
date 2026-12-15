@@ -1284,11 +1284,15 @@ impl Bhavcopy {
             st.group = c.and_then(|c| c.industry.as_deref().and_then(|i| strength.get(&("industry", i))).or_else(|| c.sector.as_deref().and_then(|s| strength.get(&("sector", s))))).copied();
         }
         let found = screens::run(&stocks, bench.as_ref());
+        let built_at = now_ms();
+        // A line a build: the day the screens are of, whose close, and Top Picks' list, to see it move day to day.
+        let (hash, tickers) = screens::picks_digest(&found);
+        tracing::info!(exchange = self.exch.label(), as_of = compact(newest), source = if provisional.is_some() { "dhan-provisional" } else { "exchange-file" }, stocks = stocks.len(), top_picks = tickers.len(), top15 = hash, picks = tickers.join(" "), "screens built");
         // The newest day the broker's, after its close, NSE's file not in yet (delivery with it).
         let prov = provisional.map(|at| serde_json::json!({ "source": "dhan", "day": newest * DAY, "at": at }));
         let sectors = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "provisional": prov, "nifty3m": nifty3m, "groups": groups }))?;
         let health = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "provisional": prov, "stocks": healths }))?;
-        let screens = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "provisional": prov, "screens": found }))?;
+        let screens = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "builtAt": built_at, "provisional": prov, "screens": found }))?;
         let breadth = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "provisional": prov, "days": tracker.breadth }))?;
         for (name, body) in [("screens.json", &screens), ("breadth.json", &breadth), ("health.json", &health), ("sectors.json", &sectors)] {
             let tmp = self.raw.join(format!("{name}.tmp"));
