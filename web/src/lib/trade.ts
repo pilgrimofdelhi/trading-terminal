@@ -157,6 +157,28 @@ export interface Position {
   opened: number;
   status: 'open' | 'closed';
   exitReason: string | null;
+  /** The owner's take-profit (the chart ticket's target); null when none, or from an older server. */
+  target: number | null;
+}
+
+/** A paper order working now (`GET /api/trade/orders`): the chart draws it. */
+export interface WorkingOrder {
+  id: string;
+  market: string;
+  symbol: string;
+  side: 'buy' | 'sell';
+  qty: number;
+  filledQty: number;
+  kind: OrderKind;
+  price: number | null;
+  trigger: number | null;
+  product: string;
+  /** Its managed position's, where it is one's: `entry`, `stop`, `partial` or `exit`; null for a plain order. */
+  positionId: string | null;
+  role: 'entry' | 'stop' | 'partial' | 'exit' | null;
+  /** A managed entry's stop and target. */
+  stop: number | null;
+  target: number | null;
 }
 
 export interface Risk {
@@ -216,6 +238,13 @@ export interface ManualOrder {
   trigger?: number;
   product: OrderProduct;
   stop?: number;
+  /** With `stop` on an intraday or MTF buy: the managed position is sold whole once the price reaches it. */
+  target?: number;
+  validity?: 'day' | 'ioc';
+  disclosedQty?: number;
+  amo?: boolean;
+  /** The ticket's idempotency key: the same tag twice the same day is one order. */
+  tag?: string;
 }
 
 // ---------------------------------------------------------------- reading answers
@@ -348,8 +377,63 @@ export function parsePositions(raw: unknown): Position[] {
       opened: epochMs(o.opened),
       status: o.status === 'closed' ? ('closed' as const) : ('open' as const),
       exitReason: textOrNull(o.exitReason),
+      target: numOrNull(o.target),
     };
   }).filter((p) => p.id);
+}
+
+/** `GET /api/trade/instrument`: what the chart's ticket asks first. */
+export interface InstrumentFacts {
+  market: string;
+  tick: number;
+  last: number | null;
+  mtf: { eligible: boolean; leverage: number | null };
+  misLeverage: number;
+  open: boolean;
+  /** Shares a sell may close, by product: held less what is on sell orders. */
+  sellable: { intraday: number; cnc: number; mtf: number };
+  /** A managed position is open in it (a sell exits it from Positions). */
+  managed: boolean;
+}
+
+export function parseInstrument(raw: unknown): InstrumentFacts | null {
+  if (!isObj(raw)) return null;
+  const m = isObj(raw.mtf) ? raw.mtf : {};
+  const s = isObj(raw.sellable) ? raw.sellable : {};
+  const tick = num(raw.tick, 0.05);
+  return {
+    market: text(raw.market),
+    tick: tick > 0 ? tick : 0.05,
+    last: numOrNull(raw.last),
+    mtf: { eligible: m.eligible === true, leverage: numOrNull(m.leverage) },
+    misLeverage: num(raw.misLeverage, 5),
+    open: raw.open === true,
+    sellable: { intraday: num(s.intraday), cnc: num(s.cnc), mtf: num(s.mtf) },
+    managed: raw.managed === true,
+  };
+}
+
+export function parseOrders(raw: unknown): WorkingOrder[] {
+  return list(raw, (o) => {
+    const market = text(o.market);
+    const role = oneOf(o.role, ['entry', 'stop', 'partial', 'exit'] as const, 'entry');
+    return {
+      id: text(o.id),
+      market,
+      symbol: text(o.symbol) || symbolFromMarket(market),
+      side: o.side === 'sell' ? ('sell' as const) : ('buy' as const),
+      qty: num(o.qty),
+      filledQty: num(o.filledQty),
+      kind: oneOf(o.kind, ['limit', 'market', 'sl', 'slm'] as const, 'limit'),
+      price: numOrNull(o.price),
+      trigger: numOrNull(o.trigger),
+      product: text(o.product),
+      positionId: textOrNull(o.positionId),
+      role: o.role == null ? null : role,
+      stop: numOrNull(o.stop),
+      target: numOrNull(o.target),
+    };
+  }).filter((o) => o.id);
 }
 
 export function parseRisk(raw: unknown): Risk | null {
@@ -473,6 +557,14 @@ export const api = {
     call(`/tickets/${enc(id)}/confirm`, { method: 'POST', body: qty === undefined ? undefined : { qty }, notFound: 'This ticket is gone: it expired or was already handled.' }, ok, f),
   reject: (id: string, f?: typeof fetch) => call(`/tickets/${enc(id)}/reject`, { method: 'POST', notFound: 'This ticket is gone: it expired or was already handled.' }, ok, f),
   order: (o: ManualOrder, f?: typeof fetch) => call('/orders', { method: 'POST', body: o }, ok, f),
+  /** The order placed: its id, status and the managed position it opens, if any. */
+  place: (o: ManualOrder, f?: typeof fetch) =>
+    call('/orders', { method: 'POST', body: o }, (r) => (isObj(r) ? { orderId: text(r.orderId), status: text(r.status), positionId: textOrNull(r.positionId), message: textOrNull(r.message) } : null), f),
+  orders: (f?: typeof fetch) => call('/orders', {}, parseOrders, f),
+  instrument: (market: string, f?: typeof fetch) => call(`/instrument?market=${enc(market)}`, {}, parseInstrument, f),
+  cancelOrder: (id: string, f?: typeof fetch) => call(`/orders/${enc(id)}/cancel`, { method: 'POST', notFound: 'That order is no longer working.' }, ok, f),
+  modifyOrder: (id: string, change: { price?: number; trigger?: number }, f?: typeof fetch) => call(`/orders/${enc(id)}/modify`, { method: 'POST', body: change, notFound: 'That order is no longer working.' }, ok, f),
+  setTarget: (id: string, target: number | null, f?: typeof fetch) => call(`/positions/${enc(id)}/target`, { method: 'POST', body: { target }, notFound: 'That position is no longer open.' }, ok, f),
   positions: (f?: typeof fetch) => call('/positions', {}, parsePositions, f),
   exit: (id: string, qty: number | undefined, f?: typeof fetch) => call(`/positions/${enc(id)}/exit`, { method: 'POST', body: qty === undefined ? undefined : { qty }, notFound: 'That position is no longer open.' }, ok, f),
   moveStop: (id: string, stop: number, f?: typeof fetch) => call(`/positions/${enc(id)}/stop`, { method: 'POST', body: { stop }, notFound: 'That position is no longer open.' }, ok, f),
