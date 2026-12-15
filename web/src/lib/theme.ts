@@ -87,6 +87,26 @@ export function candleStyles(theme: Record<string, string | undefined>): string 
   return out.join(';');
 }
 
+/**
+ * Volume candles' settings, kept with the theme: what a body's volume is measured against (`volRef`:
+ * `0` the bars on the chart, else the N bars up to each one) and how hard (`volExag`, % : 100 as is,
+ * 200 the quiet bars thinner still). VOLUME_REFS are the choices offered.
+ */
+export const VOLUME_CANDLES = { ref: 'volRef', exag: 'volExag' } as const;
+export const VOLUME_REFS = [
+  { value: '0', label: 'Visible range', tip: 'Every body against a high volume among the bars on the chart: the widest are the heaviest days on screen' },
+  { value: '50', label: 'Rolling 50 bars', tip: 'Each body against a high volume of the 50 bars up to it: a bar keeps its width however the chart is scrolled' },
+];
+
+/** The engine's entries for volume candles: none unless the chart is drawn as them. */
+export function volumeCandleStyles(theme: Record<string, string | undefined>, on: boolean): string {
+  if (!on) return '';
+  const num = (v: string | undefined, min: number, max: number) => (v !== undefined && Number.isFinite(Number(v)) && Number(v) >= min && Number(v) <= max ? v : null);
+  const ref = num(theme[VOLUME_CANDLES.ref], 0, 500);
+  const exag = num(theme[VOLUME_CANDLES.exag], 25, 400);
+  return ['price/volBody=1', ref !== null && ref !== '0' ? `price/volRef=${ref}` : '', exag !== null && exag !== '100' ? `price/volExag=${exag}` : ''].filter(Boolean).join(';');
+}
+
 export const FONT_PX = { name: 'fontPx', value: '11' };
 
 /** The page's text, as a share of its usual size: every size in the CSS is in rem, so one root size moves them all. */

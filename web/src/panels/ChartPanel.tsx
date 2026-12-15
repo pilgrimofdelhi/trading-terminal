@@ -33,7 +33,7 @@ import type { LastPrice } from '../lib/last-price';
 import { Icon, type IconName } from '../lib/icons';
 import { readJson, readPref, writePref } from '../lib/prefs';
 import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from '../lib/chart-view';
-import { candleStyles, CHART_THEME, LEGEND, UI_THEME, WATERMARK } from '../lib/theme';
+import { candleStyles, CHART_THEME, LEGEND, UI_THEME, volumeCandleStyles, WATERMARK } from '../lib/theme';
 import { contrastLib } from '../lib/contrast-lazy';
 import { circuitOf, classLine, facts, healthOf, resultsFact, withCircuit } from '../lib/stock-info';
 import { watchRvol, withLiveRvol, type RvolReading } from '../lib/rvol';
@@ -576,10 +576,15 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const heatOn = () => props.panel.heat === true && !props.training && !tpoShown() && !footprintOn() && !isRatio(market()) && !forceFlatRenderer();
   const lineOn = () => props.panel.line === true && !tpoShown() && !footprintOn();
   /** What the chart draws its bars as. TPO is one type: its period is picked in its quick settings. */
-  const chartType = () => (tpoShown() ? 'tpo' : footprintOn() ? 'footprint' : lineOn() ? 'line' : 'candles');
+  const volOn = () => props.panel.volCandles === true && !lineOn() && !tpoShown() && !footprintOn();
+  const chartType = () => (tpoShown() ? 'tpo' : footprintOn() ? 'footprint' : lineOn() ? 'line' : volOn() ? 'volcandles' : 'candles');
   const fittingSplits = () => TPO_SPLITS.filter((s) => tpoFits(s.value, timeframe()));
-  const chartTypes = (): { value: string; label: string; icon: IconName }[] => [
+  /** The bar under the legend has no volume: an index's, drawn as plain candles even as volume candles. */
+  const noVolume = () => /^Vol 0(\.0+)?$/.test(legend()?.volume ?? '');
+  const chartTypes = (): { value: string; label: string; icon: IconName; short?: string; hint?: string }[] => [
     { value: 'candles', label: 'Candles', icon: 'candles' },
+    // A market without volume (an index) draws them as plain candles: said beside the name.
+    { value: 'volcandles', label: 'Volume candles', short: 'Vol candles', icon: 'volcandles', hint: noVolume() ? 'no volume · plain' : undefined },
     { value: 'line', label: 'Line', icon: 'linechart' },
     ...(footprintable() ? [{ value: 'footprint', label: 'Footprint', icon: 'footprint' as const }] : []),
     ...(fittingSplits().length > 0 ? [{ value: 'tpo', label: 'TPO', icon: 'tpo' as const }] : []),
@@ -588,7 +593,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const setChartType = (type: string) => {
     const fits = fittingSplits();
     const tpo = type === 'tpo' ? (fits.find((s) => s.value === readPref('tpoSplit')) ?? fits.find((s) => s.value === '1d') ?? fits[0])?.value ?? '' : '';
-    patchPanel(id, { tpo, footprint: type === 'footprint', line: type === 'line' });
+    patchPanel(id, { tpo, footprint: type === 'footprint', line: type === 'line', volCandles: type === 'volcandles' || undefined });
     setTypeMenu(null);
   };
   const setTpoSplit = (value: string) => {
@@ -1105,7 +1110,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   createEffect(() => send({ t: 'hidden', id: sid, value: [props.panel.hidden, 'ema200', ...(chartView().hideIndicators ? [props.panel.studies, ...LAYERS.map((l) => l.id), 'bt', 'bt-trades'] : [])].filter(Boolean).join(',') }));
   // The line chart rides with the styles: the engine draws the closes as a line where `price/line` has a width, in the theme's colour.
   // An area: the line with its colour faint under it.
-  createEffect(() => send({ t: 'studyStyles', id: sid, value: [serializeStyles(props.panel.studyStyles), lineOn() ? `price/line=${look().line ?? '#2962ff'},2${look().lineArea === '1' ? ';price/area=,1' : ''}` : '', candleStyles(look())].filter(Boolean).join(';') }));
+  createEffect(() => send({ t: 'studyStyles', id: sid, value: [serializeStyles(props.panel.studyStyles), lineOn() ? `price/line=${look().line ?? '#2962ff'},2${look().lineArea === '1' ? ';price/area=,1' : ''}` : '', candleStyles(look()), volumeCandleStyles(look(), volOn())].filter(Boolean).join(';') }));
   createEffect(() => send({ t: 'look', id: sid, value: { ...props.panel.chartTheme } }));
   // 1: logarithmic, 2: upside down, 4: on the left, 8: in percent.
   createEffect(() => send({ t: 'log', id: sid, value: +props.panel.log | (props.panel.invert ? 2 : 0) | (props.panel.axisLeft ? 4 : 0) | (props.panel.pct ? 8 : 0) }));
@@ -2053,13 +2058,13 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         <button
           ref={typeButton}
           class="tb chart-type"
-          data-tip="How the bars are drawn: candles, a line through the closes, the footprint's volume by price, or TPO profiles"
+          data-tip="How the bars are drawn: candles, volume candles (bodies as wide as their volume), a line through the closes, the footprint's volume by price, or TPO profiles"
           aria-haspopup="menu"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => setTypeMenu((v) => (v === null ? typeButton.offsetLeft - bar.scrollLeft : null))}
         >
           <Icon name={chartTypes().find((t) => t.value === chartType())?.icon ?? 'candles'} size={14} />
-          <span class="tb-word">{tl(chartTypes().find((t) => t.value === chartType())?.label ?? 'Candles')}</span>
+          <span class="tb-word">{tl(chartTypes().find((t) => t.value === chartType())?.short ?? chartTypes().find((t) => t.value === chartType())?.label ?? 'Candles')}</span>
           <Icon name="chevron" size={10} />
         </button>
 {/* Gone on a footprint or TPO chart, whose cells and profiles the heatmap would only crowd. */}
@@ -2165,6 +2170,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                 <button role="menuitemradio" aria-checked={chartType() === t.value} classList={{ cur: chartType() === t.value }} onClick={() => setChartType(t.value)}>
                   <Icon name={t.icon} size={14} />
                   <span>{tl(t.label)}</span>
+                  <Show when={t.hint}>{(h) => <span class="dim type-hint">{tl(h())}</span>}</Show>
                   <Show when={chartType() === t.value}>
                     <Icon name="check" size={13} stroke={2.2} />
                   </Show>

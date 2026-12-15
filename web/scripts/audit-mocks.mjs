@@ -35,7 +35,9 @@ function shaped(symbol, days) {
     const c = at(t);
     const hi = Math.max(o, c) * (1 + 0.004 + 0.004 * Math.abs(Math.sin(t / DAY * 2.3)));
     const lo = Math.min(o, c) * (1 - 0.004 - 0.004 * Math.abs(Math.cos(t / DAY * 1.9)));
-    return [t, +o.toFixed(2), +hi.toFixed(2), +lo.toFixed(2), +c.toFixed(2), Math.round(1e5 + 9e6 * Math.abs(Math.sin(t / DAY)))];
+    // Now and then a day of three to four times the volume, as results or a breakout bring (Volume candles scenes).
+    const spike = Math.sin((t / DAY) * 0.37) > 0.9 ? 3 + Math.abs(Math.sin(t / DAY * 5.3)) : 1;
+    return [t, +o.toFixed(2), +hi.toFixed(2), +lo.toFixed(2), +c.toFixed(2), Math.round((1e5 + 4e6 * Math.abs(Math.sin(t / DAY))) * spike)];
   });
 }
 

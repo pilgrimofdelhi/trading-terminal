@@ -12,7 +12,7 @@ import { Dialog } from './Dialog';
 import { ThemePreview } from './ThemePreview';
 import { SCALE_MODES, scaleMode, scaleModePatch } from './ScaleMenu';
 import { contrastLib } from '../lib/contrast-lazy';
-import { CANDLE_PARTS, FONT_PX, LEGEND, studyTones, UI_THEME, WATERMARK } from '../lib/theme';
+import { CANDLE_PARTS, FONT_PX, LEGEND, studyTones, UI_THEME, VOLUME_CANDLES, VOLUME_REFS, WATERMARK } from '../lib/theme';
 import { THEME_KEYS, THEMES, themeDefault, type ThemePreset } from '../lib/themes';
 import { tl } from '../lib/i18n';
 import type { ChartPanelState } from '../workspace/model';
@@ -28,7 +28,7 @@ const DERIVED = ['studyUp', 'studyDown', 'measureUp', 'measureDown'];
 
 /** Values where neither the chart nor the workspace sets one. */
 const DEFAULTS: Record<string, string> = {
-  hollow: '0', lineSource: '0', lineArea: '0', lastBadge: '1', countdown: '1', tickGap: '50', crossStyle: '1', crossWidth: '1',
+  hollow: '0', lineSource: '0', [VOLUME_CANDLES.ref]: '0', [VOLUME_CANDLES.exag]: '100', lineArea: '0', lastBadge: '1', countdown: '1', tickGap: '50', crossStyle: '1', crossWidth: '1',
   marginTop: '20', marginBottom: '10', rightBars: '2', separatorOff: '0', [FONT_PX.name]: FONT_PX.value, [WATERMARK.on]: '0',
   [LEGEND.bar]: '1', [LEGEND.inputs]: '1', [LEGEND.values]: '1',
 };
@@ -180,12 +180,18 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
     </Row>
   );
   const line = () => props.panel.line === true;
+  const volCandles = () => props.panel.volCandles === true && !line();
+  const STYLES = [
+    { value: 'candles', label: 'Candles' },
+    { value: 'volcandles', label: 'Volume candles', tip: 'Each body as wide as its bar’s volume: wide on heavy days, thin on quiet ones. Plain candles where a market has no volume' },
+    { value: 'line', label: 'Line' },
+  ];
 
   const SymbolTab = () => (
     <>
       <h3 class="set-sub">{tl('Bars')}</h3>
       <Row label="Style">
-        <Seg label="Style" value={line() ? 'line' : 'candles'} options={[{ value: 'candles', label: 'Candles' }, { value: 'line', label: 'Line' }]} onPick={(v) => pick({ line: v === 'line', tpo: '', footprint: false })} />
+        <Seg label="Style" value={line() ? 'line' : volCandles() ? 'volcandles' : 'candles'} options={STYLES} onPick={(v) => pick({ line: v === 'line', volCandles: v === 'volcandles' || undefined, tpo: '', footprint: false })} />
       </Row>
       <Show
         when={!line()}
@@ -205,6 +211,23 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
           </>
         }
       >
+        <Show when={volCandles()}>
+          <Row label="Width by" tip="What a body's volume is measured against: as wide as a slot at a high volume (the 90th percentile), thinner below it">
+            <Seg label="Width by" value={get(VOLUME_CANDLES.ref) === '0' ? '0' : '50'} options={VOLUME_REFS} onPick={(v) => set(VOLUME_CANDLES.ref, v)} />
+          </Row>
+          <Row label="Exaggeration" tip="100% as the volume is; more makes the quiet bars thinner still, less evens the widths out">
+            <input
+              type="range"
+              aria-label={tl('Exaggeration')}
+              min="50"
+              max="250"
+              step="25"
+              value={get(VOLUME_CANDLES.exag)}
+              onInput={(e) => set(VOLUME_CANDLES.exag, e.currentTarget.value)}
+            />
+            <span class="dim num">{get(VOLUME_CANDLES.exag)}%</span>
+          </Row>
+        </Show>
         <Row label="Body">
           <label class="set-check">
             <input type="checkbox" checked={get(CANDLE_PARTS.body) !== '0'} onChange={() => set(CANDLE_PARTS.body, get(CANDLE_PARTS.body) === '0' ? '1' : '0')} />

@@ -56,6 +56,8 @@ const WL_DOC = { watch: { lists: [], flags: {}, names: { red: 'PDH tomorrow', gr
 /** Every panel type, and the variants of it that lay out differently. */
 const PANELS = [
   ['chart', { type: 'chart' }],
+  // Bodies as wide as their volume: the same header, its style named Volume candles.
+  ['chart-volcandles', { type: 'chart', volCandles: true }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: LONG_WATCHLIST }],
@@ -380,6 +382,8 @@ const SCENES = [
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
     await page.waitForTimeout(800);
   }, { doc: workspaceWith({ type: 'chart' }) }],
+  // The chart's style menu, Volume candles among the styles.
+  ['chart-style-menu', '.chartcol .type-menu', click('.chartcol .chart-type'), { doc: workspaceWith({ type: 'chart', volCandles: true }) }],
   ['add-menu-short', '.tabtools .menu', async (page) => {
     await page.locator('.tabs').last().locator('.tabtools .iconbtn').first().click({ timeout: 4000 });
     await page.waitForTimeout(400);

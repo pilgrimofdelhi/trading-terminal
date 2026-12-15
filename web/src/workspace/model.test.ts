@@ -152,3 +152,18 @@ Deno.test('a watchlist keeps its columns and rows per section; one saved before 
   Object.assign(doc.panels[id]!, { hide: [], rows: 0 });
   assertEquals((stored(doc).panels[id] as WatchlistPanelState).rows, 0, 'all rows');
 });
+
+Deno.test('a chart drawn as volume candles stays so, with its reference and exaggeration; one saved before them has plain candles', () => {
+  const doc = defaultWorkspace();
+  const chart = Object.values(doc.panels).find((p) => p.type === 'chart')! as ChartPanelState;
+  assertEquals((validate(JSON.parse(JSON.stringify(doc)))!.panels[chart.id] as ChartPanelState).volCandles, undefined);
+  chart.volCandles = true;
+  chart.chartTheme = { volRef: '50', volExag: '150' };
+  const kept = validate(JSON.parse(JSON.stringify(doc)))!.panels[chart.id] as ChartPanelState;
+  assertEquals([kept.volCandles, kept.chartTheme], [true, { volRef: '50', volExag: '150' }]);
+  // Junk, or a line as well: not volume candles.
+  (chart as unknown as Record<string, unknown>).volCandles = 'yes';
+  assertEquals((validate(JSON.parse(JSON.stringify(doc)))!.panels[chart.id] as ChartPanelState).volCandles, undefined);
+  Object.assign(chart, { volCandles: true, line: true });
+  assertEquals((validate(JSON.parse(JSON.stringify(doc)))!.panels[chart.id] as ChartPanelState).volCandles, undefined);
+});

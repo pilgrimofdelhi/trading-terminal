@@ -84,6 +84,7 @@ const CATALOG = { updatedAt: 0, venues: [], columns: ['symbol', 'base', 'quote',
 /** Every panel type, filling the workspace. */
 const PANELS = [
   ['chart', { type: 'chart' }],
+  ['chart-volcandles', { type: 'chart', volCandles: true }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: WATCHLIST }],
@@ -160,6 +161,7 @@ const SCENES = [
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
     await page.waitForTimeout(600);
   }],
+  ['chart-style-menu', '.type-menu', { type: 'chart', volCandles: true }, click('.chart-type')],
   ['watchlist-menu', '.menu', { type: 'watchlist', markets: WATCHLIST }, async (page) => {
     await page.locator('.wl-row').nth(1).click({ button: 'right', timeout: 4000 });
     await page.waitForTimeout(600);

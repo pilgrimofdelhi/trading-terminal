@@ -17,6 +17,7 @@ pub mod scale;
 pub mod theme;
 mod ticks;
 pub mod tpo;
+pub mod volume_candles;
 
 pub use chart::{Chart, Cursor, Event, Legend, Magnet, StudyMeta};
 pub use color::Color;
