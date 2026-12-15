@@ -33,7 +33,8 @@ import type { LastPrice } from '../lib/last-price';
 import { Icon, type IconName } from '../lib/icons';
 import { readJson, readPref, writePref } from '../lib/prefs';
 import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from '../lib/chart-view';
-import { candleStyles, LEGEND, WATERMARK } from '../lib/theme';
+import { candleStyles, CHART_THEME, LEGEND, WATERMARK } from '../lib/theme';
+import { contrastLib } from '../lib/contrast-lazy';
 import { circuitOf, classLine, facts, healthOf, resultsFact, withCircuit } from '../lib/stock-info';
 import { watchRvol, withLiveRvol, type RvolReading } from '../lib/rvol';
 import { authHeaders, session } from '../lib/owner';
@@ -3132,6 +3133,20 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   );
 }
 
+/** A study's figure in the legend, in its line's colour moved as little as it takes to read at 4.5:1 on the chart. */
+function legendColour(colour: string): string {
+  const lib = contrastLib();
+  const c = lib?.parseColour(colour);
+  const bg = lib?.parseColour(doc.theme.background ?? CHART_THEME[0]?.value ?? '#0f0f0f');
+  if (!lib || !c || !bg) return colour;
+  // The legend's row is a band of the panel's colour over the chart (styles.css .layer): read on both, unless the chart
+  // is light and the page dark or the other way round, when the band is the chart's own colour.
+  const dark = lib.luminance(bg) <= 0.18;
+  const band = lib.parseColour(doc.theme['ui.surface'] ?? '');
+  const on = band && lib.luminance(band) <= 0.18 === dark ? [bg, band] : [bg];
+  return lib.readable(c, on, dark ? [255, 255, 255] : [0, 0, 0]);
+}
+
 function LayerRow(props: {
   label: string;
   off: boolean;
@@ -3158,7 +3173,7 @@ function LayerRow(props: {
       {/* After the first figure the rest are extra: a narrow chart leaves them out (styles.css). */}
       <For each={props.values ?? []}>
         {(v, i) => (
-          <span class="val" classList={{ extra: i() > 0 }} style={{ color: v.color }}>
+          <span class="val" classList={{ extra: i() > 0 }} style={{ color: legendColour(v.color) }}>
             {v.text()}
           </span>
         )}

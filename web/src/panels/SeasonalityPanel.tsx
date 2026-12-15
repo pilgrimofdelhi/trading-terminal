@@ -72,7 +72,9 @@ const cellText = (v: number | null, d: number) => (v == null ? '' : pct(v, d).re
 function shade(t: number): JSX.CSSProperties | undefined {
   if (!t) return undefined;
   const mix = Math.round(8 + Math.abs(t) * 34);
-  return { background: `color-mix(in oklab, var(${t > 0 ? '--bull' : '--bear'}) ${mix}%, var(--surface))` };
+  const bg = `color-mix(in oklab, var(${t > 0 ? '--bull' : '--bear'}) ${mix}%, var(--surface))`;
+  // Its figure black or white on the shade, whichever reads (styles.css --bw): the theme's text fell under 4.5:1 on a strong one.
+  return { background: bg, color: `color(from ${bg} srgb var(--bw) var(--bw) var(--bw))` };
 }
 
 export function SeasonalityPanel(props: { panel: SeasonalityPanelState }) {

@@ -135,7 +135,7 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
             <div class="sx-grid">
               <For each={tiles()}>
                 {(g) => (
-                  <button class="sx-tile" classList={{ on: chosen()?.name === g.name }} style={{ background: tint(valueOf(g, props.panel.metric), metric().scale) }} onClick={() => patchPanel(props.panel.id, { chosen: chosen()?.name === g.name ? '' : g.name })} onDblClick={() => open(groupIndexOf(g.kind as 'sector' | 'theme' | 'industry', g.name))} data-tip={`Double-click: chart its index · ${g.name}${g.sector ? ` · ${g.sector}` : ''} · ${g.markets.length} stocks · ${g.advancing} up, ${g.declining} down · 1M ${pct(g.ret1m)} · 3M vs NIFTY ${g.vs_nifty3m === null ? '–' : `${g.vs_nifty3m.toFixed(1)} pts`} · ${g.above50 === null ? '–' : g.above50.toFixed(0)}% above the 50-day · median RS ${g.rs ?? '–'}`}>
+                  <button class="sx-tile" classList={{ on: chosen()?.name === g.name }} style={{ '--tile': tint(valueOf(g, props.panel.metric), metric().scale) }} onClick={() => patchPanel(props.panel.id, { chosen: chosen()?.name === g.name ? '' : g.name })} onDblClick={() => open(groupIndexOf(g.kind as 'sector' | 'theme' | 'industry', g.name))} data-tip={`Double-click: chart its index · ${g.name}${g.sector ? ` · ${g.sector}` : ''} · ${g.markets.length} stocks · ${g.advancing} up, ${g.declining} down · 1M ${pct(g.ret1m)} · 3M vs NIFTY ${g.vs_nifty3m === null ? '–' : `${g.vs_nifty3m.toFixed(1)} pts`} · ${g.above50 === null ? '–' : g.above50.toFixed(0)}% above the 50-day · median RS ${g.rs ?? '–'}`}>
                     <span class="sx-name">{g.name}</span>
                     <b class="sx-val">{fmt(g, props.panel.metric)}</b>
                     <span class="sx-sub">

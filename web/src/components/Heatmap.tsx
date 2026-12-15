@@ -653,9 +653,11 @@ export function Heatmap(own: HeatmapProps) {
                           // Apart, a bid's colour is from the bids' ramp and an ask's (256 on) from the asks'.
                           const apart = settings().sides === 'apart';
                           const s = shade % 256;
-                          const colour = shade < 0 ? undefined : css((apart ? sideColors()[shade >= 256 ? 1 : 0]! : colors())[s]!);
+                          const rgba = shade < 0 ? undefined : (apart ? sideColors()[shade >= 256 ? 1 : 0]! : colors())[s]!;
+                          // Its colour and how opaque, apart: styles.css lays it on the lens and picks the figure's ink on the result.
+                          const colour = rgba && { '--cell': `rgb(${rgba[0]},${rgba[1]},${rgba[2]})`, '--cell-a': (rgba[3] / 255).toFixed(2) };
                           return (
-                            <span class="heat-cell" classList={{ mid: r() === mid() && i() === mid(), lit: s > 170 }} style={{ background: colour }}>
+                            <span class="heat-cell" classList={{ mid: r() === mid() && i() === mid(), lit: s > 170, tinted: !!colour }} style={colour}>
                               {v > 0 ? unit(v) : '·'}
                             </span>
                           );

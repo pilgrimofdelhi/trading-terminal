@@ -17,7 +17,7 @@
 .dsheet .ds-pick:disabled { opacity: 0.4; }
 .dsheet .ds-pick span { display: -webkit-box; max-width: 100%; overflow: hidden; font-size: .6875rem; line-height: 1.25; text-align: center; -webkit-line-clamp: 2; -webkit-box-orient: vertical; text-box: normal; }
 .dsheet .ds-star { position: absolute; top: 2px; right: 2px; display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; color: var(--dim); }
-.dsheet .ds-star.on { color: #f5b301; }
+.dsheet .ds-star.on { color: var(--warn); }
 .dsheet .ds-actions { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); flex: none; border-top: 1px solid var(--border); }
 .dsheet .ds-actions button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 56px; padding: 6px 2px; color: var(--muted); font-size: .625rem; }
 .dsheet .ds-actions button span { display: -webkit-box; max-width: 100%; overflow: hidden; line-height: 1.2; text-align: center; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }

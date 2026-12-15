@@ -92,7 +92,7 @@
 .om-close-btn { color: var(--bear); }
 .om-parts { position: absolute; right: 0; bottom: calc(100% + 4px); z-index: 30; display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); box-shadow: 0 6px 20px rgb(0 0 0 / .35); }
 .om-parts button { min-width: 44px; padding: 6px 8px; border-radius: 4px; font-size: .75rem; font-variant-numeric: tabular-nums; color: var(--text); }
-.om-parts button:hover { background: color-mix(in oklab, var(--bear) 16%, transparent); color: var(--bear); }
+.om-parts button:hover { background: color-mix(in oklab, var(--bear) 16%, transparent); color: var(--bear-ink); }
 .om-ask { display: inline-flex; align-items: center; gap: 4px; font-size: .71875rem; white-space: nowrap; }
 .om-ask .om-yes { color: var(--bear); border-color: color-mix(in oklab, var(--bear) 50%, transparent); }
 .om-closing { display: flex; flex-direction: column; gap: 12px; max-width: 460px; }

@@ -14,6 +14,7 @@ import { useDismiss } from '../lib/dismiss';
 import { Icon } from '../lib/icons';
 import { tabTitle } from '../lib/tab-title';
 import { CHART_THEME, FONT_BOLD, FONT_PX, readableOn, SCHEME, TEXT_SCALE, UI_THEME } from '../lib/theme';
+import { contrastLib } from '../lib/contrast-lazy';
 import { allTimeframes, stepTimeframe, tfLabel, tfName } from '../lib/timeframes';
 import { loadMarks } from '../lib/exchanges';
 import { pageOnlyAlerts, showAlertsPanel, startAlerts, unread } from '../lib/alerts';
@@ -346,12 +347,26 @@ function applyTheme(): void {
     root.toggleAttribute('data-light', doc.theme[SCHEME.name] === 'light');
   });
   for (const t of [...UI_THEME, SCHEME]) {
+    // The accent, up and down: set as they are until lib/contrast is in, then made readable below.
+    const made = ['--primary', '--bull', '--bear'].includes(t.css);
     createEffect(() => {
       const value = doc.theme[t.name];
+      if (made && contrastLib()) return;
       if (value) document.documentElement.style.setProperty(t.css, value);
       else document.documentElement.style.removeProperty(t.css);
     });
   }
+  // Every text readable on the theme's colours: its greys, accent, up, down, amber and blue moved, as little as it takes, to 4.5:1 (lib/contrast).
+  createEffect(() => {
+    const lib = contrastLib();
+    if (!lib) return;
+    const page = (name: string) => {
+      const v = doc.theme[name];
+      return v && /^#[0-9a-f]{6}$/i.test(v) ? v : UI_THEME.find((t) => t.name === name)!.value;
+    };
+    const tokens = lib.readableTokens({ primary: page('ui.primary'), bg: page('ui.bg'), surface: page('ui.surface'), text: page('ui.text'), bull: page('ui.bull'), bear: page('ui.bear'), light: doc.theme[SCHEME.name] === 'light' });
+    for (const [k, v] of Object.entries(tokens)) document.documentElement.style.setProperty(k, v);
+  });
   // A chart lighter or darker than the page around it (a white chart on a dark page): its legends take the chart's colours.
   createEffect(() => {
     const root = document.documentElement;
@@ -367,9 +382,15 @@ function applyTheme(): void {
     if (differs) {
       root.style.setProperty('--chart-bg', chart);
       root.style.setProperty('--chart-border', value('border'));
+      // The legend's up and down: the page's, moved as little as it takes to read at 4.5:1 on the chart (lib/contrast).
+      const lib = contrastLib();
+      for (const [prop, name] of [['--chart-bull', 'ui.bull'], ['--chart-bear', 'ui.bear']] as const) {
+        const c = value(name);
+        const bg = lib?.parseColour(chart);
+        root.style.setProperty(prop, lib && bg && /^#[0-9a-f]{6}$/i.test(c) ? lib.readable(c, [bg], light(chart) ? [0, 0, 0] : [255, 255, 255]) : c);
+      }
     } else {
-      root.style.removeProperty('--chart-bg');
-      root.style.removeProperty('--chart-border');
+      for (const p of ['--chart-bg', '--chart-border', '--chart-bull', '--chart-bear']) root.style.removeProperty(p);
     }
   });
 }
