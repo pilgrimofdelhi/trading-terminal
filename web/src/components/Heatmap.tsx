@@ -24,7 +24,7 @@ import { tfMs } from '../lib/timeframes';
 import { formatClock } from '../lib/timezone';
 import { Segmented, Switch, Tabs } from './controls';
 import { tl, tlf } from '../lib/i18n';
-import { holdDepth, isNseStock } from '../lib/nse-depth';
+import { holdDepth, isNseStock, noIndianBook } from '../lib/nse-depth';
 import { authHeaders, session } from '../lib/owner';
 
 let worker: Worker | null = null;
@@ -457,6 +457,9 @@ export function Heatmap(own: HeatmapProps) {
                 onChange={setTab}
               />
             </div>
+            <Show when={noIndianBook(props.market)}>
+              <p class="dim heat-note">{tl('BSE: Dhan streams no order book for BSE markets (its depth feeds carry NSE alone), so there is no heatmap for SENSEX, BANKEX or their futures. Open NIFTY or BANK NIFTY futures for an index book.')}</p>
+            </Show>
             <Show when={nse()}>
               <p class="dim heat-note">{depthNotes()[props.market] ?? tl('NSE: Dhan’s order book, 200 levels a side for the chart opened last and 20 for the others, in market hours. The trade plan’s stocks are recorded for replay (Settings → Broker).')}</p>
             </Show>

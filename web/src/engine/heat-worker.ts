@@ -117,7 +117,7 @@ const served: Promise<Map<string, number>> = fetch('/api/heatmap/markets')
 /** The page's sign-in headers, for an NSE stock's recorded book (bins/server depth.rs). */
 let auth: Record<string, string> = {};
 /** An NSE stock: its book recorded by the server from Dhan's depth, at the step the server names. */
-const nseStock = (market: string) => /^index:[A-Z0-9_]+_NS$/.test(market);
+const nseStock = (market: string) => /^index:([A-Z0-9_]+_NS|[A-Z0-9_]+_FUT_NSEI)$/.test(market);
 
 /** A market's tapes in the module, by `market|width`. */
 const tapes = new Map<string, number>();

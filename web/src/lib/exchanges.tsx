@@ -119,7 +119,7 @@ const missingLogos = new Set<string>();
 
 /** A market's mark: an Indian stock's company logo where there is one, else its exchange's. */
 /** An Indian index (NSE's, the Sensex, a sector's or theme's): shown with India's flag. */
-export const isIndianIndex = (market: string): boolean => /^index:([A-Z0-9_]+_NSEI|SENSEX|(SEC|TH|IND)_[A-Z0-9_]+_SX)$/.test(market);
+export const isIndianIndex = (market: string): boolean => /^index:([A-Z0-9_]+_NSEI|[A-Z0-9_]+_BSEI|SENSEX|BANKEX|(SEC|TH|IND)_[A-Z0-9_]+_SX)$/.test(market);
 
 /** India's flag, drawn: saffron, white with the navy wheel, green. */
 export function IndiaFlag(props: { size?: number }) {

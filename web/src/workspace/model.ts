@@ -399,6 +399,8 @@ export interface WorkspaceDoc {
   desktops: Desktop[];
   /** When the list itself (which desktops, their order and names) last changed. */
   desktopsAt: number;
+  /** The once-only changes made to it (`INDIA_INDICES_MIGRATION`), so none is made again once undone. */
+  migrations?: string[];
 }
 
 /** A desktop: a whole layout behind a number, only the one on screen running. */
@@ -447,11 +449,19 @@ export const INDIA_MARKET = 'index:RELIANCE_NS';
 /** NSE's indices as the server names them (bhavcopy.rs, `ind_close_all`): `Nifty IT` is NIFTY_IT_NSEI. */
 const NSE_INDICES = ['NIFTY 50', 'NIFTY BANK', 'NIFTY MIDCAP 100', 'NIFTY SMALLCAP 100', 'NIFTY IT', 'NIFTY AUTO', 'NIFTY PHARMA', 'NIFTY FMCG', 'NIFTY METAL', 'NIFTY REALTY', 'NIFTY ENERGY', 'NIFTY PSU BANK', 'NIFTY FINANCIAL SERVICES', 'INDIA VIX'];
 
+/**
+ * The broker's index markets for the indices list: NIFTY's and BANK NIFTY's
+ * front-month futures, SENSEX, BANKEX and their futures (bins/server
+ * index_futures.rs). Added to a saved layout's indices list once (`addIndiaIndices`).
+ */
+export const INDIA_INDEX_ADDITIONS = ['index:NIFTY_FUT_NSEI', 'index:BANKNIFTY_FUT_NSEI', 'index:SENSEX', 'index:BANKEX', 'index:SENSEX_FUT_BSEI', 'index:BANKEX_FUT_BSEI'];
+
 /** India's indices and sectors, large NSE stocks, then a few coins: what the India layout's watchlist starts with. */
 export const INDIA_WATCHLIST = [
   '#Indices',
   'index:SENSEX',
   ...NSE_INDICES.map((n) => `index:${n.replace(/ /g, '_')}_NSEI`),
+  ...INDIA_INDEX_ADDITIONS.filter((m) => m !== 'index:SENSEX'),
   '#India large caps',
   ...['RELIANCE', 'HDFCBANK', 'ICICIBANK', 'INFY', 'TCS', 'BHARTIARTL', 'ITC', 'LT', 'SBIN', 'KOTAKBANK', 'AXISBANK', 'HINDUNILVR', 'BAJFINANCE', 'M_M', 'MARUTI', 'SUNPHARMA', 'TITAN', 'ULTRACEMCO', 'NTPC', 'POWERGRID', 'TATASTEEL', 'ASIANPAINT', 'HCLTECH', 'WIPRO', 'ONGC', 'COALINDIA', 'JSWSTEEL', 'NESTLEIND', 'BAJAJ_AUTO', 'ADANIENT'].map((t) => `index:${t}_NS`),
   '#Crypto',
@@ -820,6 +830,44 @@ function readDesktops(raw: unknown, first: { root: LayoutNode; panels: Record<st
   return out;
 }
 
+/** The once-only changes a stored document has had (`WorkspaceDoc.migrations`). */
+export const INDIA_INDICES_MIGRATION = 'india-index-futures-1';
+
+const INDIAN_INDEX = /^index:([A-Z0-9_]+_NSEI|[A-Z0-9_]+_BSEI|SENSEX|BANKEX)$/;
+
+/**
+ * A watchlist's markets with India's broker index markets (`INDIA_INDEX_ADDITIONS`)
+ * that it lacks, when it is an indices list: at the end of its `#Indices`
+ * section, or, with no such section, at its end when most of what it lists
+ * (three at least) is Indian indices. Null for any other list, or one that has
+ * them all.
+ */
+export function addIndiaIndices(markets: readonly string[]): string[] | null {
+  const missing = INDIA_INDEX_ADDITIONS.filter((m) => !markets.includes(m));
+  if (missing.length === 0) return null;
+  const header = markets.findIndex((m) => m.startsWith('#') && m.slice(1).trim().toLowerCase() === 'indices');
+  if (header >= 0) {
+    const next = markets.findIndex((m, i) => i > header && m.startsWith('#'));
+    const at = next < 0 ? markets.length : next;
+    return [...markets.slice(0, at), ...missing, ...markets.slice(at)];
+  }
+  const listed = markets.filter((m) => !m.startsWith('#'));
+  const indian = listed.filter((m) => INDIAN_INDEX.test(m)).length;
+  return indian >= 3 && indian / listed.length >= 0.6 ? [...markets, ...missing] : null;
+}
+
+/** `addIndiaIndices` on every watchlist of a document's layouts (each panel once). */
+function migrateIndiaIndices(layouts: readonly (Record<string, Panel> | undefined)[]): void {
+  const seen = new Set<Panel>();
+  for (const panels of layouts)
+    for (const p of Object.values(panels ?? {})) {
+      if (seen.has(p) || p.type !== 'watchlist') continue;
+      seen.add(p);
+      const next = addIndiaIndices(p.markets);
+      if (next) p.markets = next;
+    }
+}
+
 /** A stored document made safe to render, or null when it cannot be. */
 export function validate(raw: unknown): WorkspaceDoc | null {
   if (!isObj(raw) || raw.v !== 1) return null;
@@ -845,7 +893,13 @@ export function validate(raw: unknown): WorkspaceDoc | null {
   const timeframes = Array.isArray(raw.timeframes) ? allTimeframes(customTimeframes).filter((tf) => (raw.timeframes as unknown[]).includes(tf)) : [...FAVORITE_TIMEFRAMES];
   const on = (key: keyof SyncState): boolean => isObj(raw.sync) && raw.sync[key] === true;
   const sync = { symbol: on('symbol'), interval: on('interval'), crosshair: on('crosshair'), time: on('time') };
-  return { v: 1, name: str(raw.name, '').slice(0, 120) || 'Default', savedAt: Number.isFinite(savedAt) ? savedAt : 0, root, panels, links, theme, timeframes, customTimeframes, sync, ownTimeframes: true, studyDefaults: isObj(raw.studyDefaults) ? raw.studyDefaults : {}, desktops, desktopsAt: Number.isFinite(Number(raw.desktopsAt)) ? Number(raw.desktopsAt) : 0 };
+  // Once a document: India's index futures, SENSEX and BANKEX join its indices list.
+  const migrations = Array.isArray(raw.migrations) ? raw.migrations.filter((m): m is string => typeof m === 'string').slice(0, 50) : [];
+  if (!migrations.includes(INDIA_INDICES_MIGRATION)) {
+    migrateIndiaIndices([panels, ...desktops.map((d) => d.panels)]);
+    migrations.push(INDIA_INDICES_MIGRATION);
+  }
+  return { v: 1, name: str(raw.name, '').slice(0, 120) || 'Default', savedAt: Number.isFinite(savedAt) ? savedAt : 0, root, panels, links, theme, timeframes, customTimeframes, sync, ownTimeframes: true, studyDefaults: isObj(raw.studyDefaults) ? raw.studyDefaults : {}, desktops, desktopsAt: Number.isFinite(Number(raw.desktopsAt)) ? Number(raw.desktopsAt) : 0, migrations };
 }
 
 // ---------------------------------------------------------------- the tree

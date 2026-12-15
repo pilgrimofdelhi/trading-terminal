@@ -8,8 +8,11 @@
  */
 import { MID, ROWS } from './heatmap';
 
-/** A market whose book the server streams: an NSE stock (`index:RELIANCE_NS`). */
-export const isNseStock = (market: string): boolean => /^index:[A-Z0-9_]+_NS$/.test(market);
+/** A market whose book the server streams: an NSE stock (`index:RELIANCE_NS`), or an NSE index future (`index:NIFTY_FUT_NSEI`, its front contract's book). */
+export const isNseStock = (market: string): boolean => /^index:([A-Z0-9_]+_NS|[A-Z0-9_]+_FUT_NSEI)$/.test(market);
+
+/** An Indian market with no book to draw: BSE's (Dhan's depth feeds carry NSE alone). */
+export const noIndianBook = (market: string): boolean => /^index:(SENSEX|BANKEX|[A-Z0-9_]+_BSEI|[A-Z0-9_]+_BO)$/.test(market);
 
 /** A size as the server keeps it (crates/codec heat `quantize`) back in shares. */
 export const sizeOf = (q: number): number => (q > 0 ? (2 ** (q / 16) - 1) / 100 : 0);
