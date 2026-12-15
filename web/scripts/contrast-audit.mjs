@@ -216,6 +216,26 @@ const SCENES = [
   ['heat-menu', '.heatmenu', { type: 'chart', heat: true }, click('.tb.heat-btn', 800)],
   ['settings', '.dialog.settings', null, click('.item.icon[data-tip="Settings and colours"]')],
   ['mobile', 'body', { type: 'chart' }, async () => {}, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }],
+  // The rail with the measure armed (its button picked, the steps over the chart), then a measure dragged out,
+  // read on the chart's colour; its box and label are the engine's, checked in themes.test.ts.
+  ['measure', '.rail, .tabs .panelbody .hint', { type: 'chart' }, async (page) => {
+    await page.keyboard.press('Alt+m');
+    await page.waitForTimeout(400);
+    const box = await page.locator('.tabs .panelbody canvas').first().boundingBox();
+    await page.mouse.move(box.x + box.width * 0.35, box.y + box.height * 0.6);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.3, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+    await page.keyboard.press('Alt+m');
+    await page.waitForTimeout(400);
+  }],
+  // The seasonality's info button: its words in the tooltip on hover, and under the toolbar when tapped.
+  ['seasonality-how-tip', '.tip.show', { type: 'seasonality' }, async (page) => {
+    await page.locator('.ssn-how').first().hover({ timeout: 4000 });
+    await page.waitForTimeout(1500);
+  }],
+  ['seasonality-how', '.tabs .panelbody', { type: 'seasonality' }, click('.ssn-how', 600)],
 ];
 
 /* ------------------------------------------------------------------ in the page */

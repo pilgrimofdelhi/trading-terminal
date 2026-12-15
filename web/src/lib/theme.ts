@@ -43,6 +43,13 @@ export function readableOn(color: string, background: string): boolean {
   return Math.abs(light(color) - light(background)) >= 45;
 }
 
+/** A study's up and down, and a measure's before it is made to read: the candles' (`get` reads a
+ *  theme's colour by name), or the page's where either candle colour is lost on the chart (white on white). */
+export function studyTones(get: (name: string) => string): [string, string] {
+  const lost = ['bull', 'bear'].some((name) => !readableOn(get(name), get('background')));
+  return lost ? [get('ui.bull'), get('ui.bear')] : [get('bull'), get('bear')];
+}
+
 /**
  * The candles' parts, kept with the theme: each part on or off (`1`, `0`), and the
  * borders' and wicks' own colours, the body's where none is set. The page sends them

@@ -1461,6 +1461,27 @@ fn pct(from: f64, to: f64) -> f64 {
     }
 }
 
+/// A stretch of time as a measure reads it: its two largest units, `3d 4h`,
+/// `2h 15m`, `45m`, `30s`; nothing for none.
+pub fn span_text(ms: f64) -> String {
+    let secs = (ms / 1000.0).round() as i64;
+    if secs <= 0 {
+        return String::new();
+    }
+    let units = [(86_400, "d"), (3_600, "h"), (60, "m"), (1, "s")];
+    let mut left = secs;
+    let mut parts = Vec::new();
+    for (size, name) in units {
+        if left >= size && parts.len() < 2 {
+            parts.push(format!("{}{name}", left / size));
+            left %= size;
+        } else if !parts.is_empty() {
+            break;
+        }
+    }
+    parts.join(" ")
+}
+
 fn qty_text(qty: f64, decimals: Option<usize>) -> String {
     match decimals {
         Some(d) => fixed(qty, d),
@@ -1712,7 +1733,9 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
         (DrawingKind::SineLine, Some(b), _) => trace(frame, &sine_points(a, b, plot), width, color, dash),
         (DrawingKind::Measure, Some(b), _) => {
             let up = prices[1] >= prices[0];
-            let tone = style.color.unwrap_or(if up { theme.reward } else { theme.risk });
+            // The theme's up and down, as the page made them stand out from its chart.
+            let (rise, fall) = theme.measure_tones();
+            let tone = style.color.unwrap_or(if up { rise } else { fall });
             frame.rect(a.0.min(b.0), a.1.min(b.1), (b.0 - a.0).abs(), (b.1 - a.1).abs(), style.fill.unwrap_or(tone.with_alpha(40)));
             let mid_y = (a.1 + b.1) / 2.0;
             let mid_x = (a.0 + b.0) / 2.0;
@@ -1730,14 +1753,19 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             let sign = if up { "+" } else { "" };
             let bars = d.bars.abs();
             let ticks = ((to - from) / 10f64.powi(-(d.precision as i32))).round();
-            let bar_text = format!("{bars} bar{}", if bars == 1 { "" } else { "s" });
+            let times = (d.shape.points.first().map(|p| p.time), d.shape.points.get(1).map(|p| p.time));
+            let span = match times {
+                (Some(t0), Some(t1)) => span_text((t1 - t0).abs()),
+                _ => String::new(),
+            };
+            let bar_text = format!("{bars} bar{}{}{span}", if bars == 1 { "" } else { "s" }, if span.is_empty() { "" } else { ", " });
             let text = match (time, price) {
                 (false, _) => format!("{sign}{} ({sign}{}%) {sign}{}", fp(to - from), fixed(pct(from, to), 2), fixed(ticks, 0)),
                 (_, false) => bar_text,
                 _ => format!("{sign}{} ({sign}{}%) {sign}{}, {bar_text}", fp(to - from), fixed(pct(from, to), 2), fixed(ticks, 0)),
             };
             let y = if up { a.1.min(b.1) - 6.0 } else { a.1.max(b.1) + 6.0 };
-            frame.text(mid_x, y, text, tone.contrast_text(), Align::Center, if up { Baseline::Bottom } else { Baseline::Top }, font, Some(tone), Some(plot));
+            frame.text(mid_x, y, text, tone.ink(), Align::Center, if up { Baseline::Bottom } else { Baseline::Top }, font, Some(tone), Some(plot));
         }
         (DrawingKind::Long | DrawingKind::Short, Some(_), Some(_)) => paint_position(frame, d, plot, theme, font),
         (DrawingKind::Channel, Some(b), None) => stroke(frame, a, b, width, color, dash),
@@ -2237,6 +2265,18 @@ mod tests {
         assert_eq!(run_to(100.0, 120.0, 2.0, &s.legs, 1.0), 30.0, "half taken at 110, half run to 120; the add is not on the way");
         assert_eq!(run_to(100.0, 90.0, 2.0, &s.legs, 1.0), -30.0, "two more coins at 95, all four stopped at 90");
         assert_eq!(run_to(100.0, 90.0, 1.0, &[(b'c', 95.0, 50.0)], -1.0), 7.5, "a short gains as it falls");
+    }
+
+    #[test]
+    fn a_measure_reads_its_span_in_its_two_largest_units() {
+        let (m, h, d) = (60_000.0, 3_600_000.0, 86_400_000.0);
+        assert_eq!(span_text(0.0), "");
+        assert_eq!(span_text(30_000.0), "30s");
+        assert_eq!(span_text(45.0 * m), "45m");
+        assert_eq!(span_text(2.0 * h + 15.0 * m), "2h 15m");
+        assert_eq!(span_text(3.0 * d + 4.0 * h + 5.0 * m), "3d 4h");
+        assert_eq!(span_text(3.0 * d + 5.0 * m), "3d", "a unit left empty ends it: 3d, not 3d 5m");
+        assert_eq!(span_text(400.0 * d), "400d");
     }
 
     #[test]

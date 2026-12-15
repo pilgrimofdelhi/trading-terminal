@@ -92,6 +92,15 @@ export function readable(colour: string | Rgb, on: Rgb[], toward: Rgb, bar = 4.5
   return hexOf(toward);
 }
 
+/** A measure's up and down on the chart (`studyTones`), each moved until its box and arrows
+ *  read at 3:1 on the chart's background (WCAG 1.4.11): towards white on a dark chart, black on a
+ *  light one. Its label sits on the colour in near-black or near-white, whichever reads (the engine's `ink`). */
+export function measureTones(up: string, down: string, background: string): [string, string] {
+  const bg = hexRgb(background);
+  const toward: Rgb = luminance(bg) > 0.18 ? [0, 0, 0] : [255, 255, 255];
+  return [readable(up, [bg], toward, 3), readable(down, [bg], toward, 3)];
+}
+
 export interface PageColours {
   primary: string;
   bg: string;

@@ -13,7 +13,7 @@ import type { ChartEvent, ChartStatus, DrawingPoint, Legend, LiveStatus, Pointer
 import type { BacktestState } from '../lib/backtest-state';
 import { api, catalog, errorText, type AlertStyle, type ChartKind, type Drawing, type Product } from '../lib/api';
 import type { DrawingPatch } from '../components/DrawingSettings';
-import { defaultStyle, engineKind, rememberLook, visibleOn, type Style } from '../lib/drawing-style';
+import { defaultStyle, engineKind, LOCAL_TOOLS, rememberLook, RULER, visibleOn, type Style } from '../lib/drawing-style';
 import { orderOf, painted, reorder, type OrderMove } from '../lib/drawing-order';
 import { before, DrawingHistory, type DrawingChange, type DrawingRef, type Step } from '../lib/drawing-history';
 import { demoRate, forceFlatRenderer } from '../lib/demo';
@@ -198,7 +198,8 @@ const TOOL_STEPS: Record<string, string> = {
   rect: 'Zone: click one corner, then the opposite corner · right-click or esc cancels',
   fib: 'Fib: click the 100% end — where the move started — then the 0% end · right-click or esc cancels',
   text: 'Note: click where the note goes',
-  measure: 'Measure: click from, then to · right-click or esc cancels',
+  measure: 'Date and price range: click from, then to · right-click or esc cancels',
+  ruler: 'Measure: drag, or click from and then to · shown until the next click, never saved · esc cancels',
   channel: 'Channel: click both ends of the first line, then where the parallel line runs · shift keeps it level · right-click or esc cancels',
   long: 'Long: click where the entry goes',
   short: 'Short: click where the entry goes',
@@ -835,17 +836,20 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
 
   // ---- shift + drag (or shift + click, then click): a measure of the % between two
   // points, as TradingView's; shown until the next click, never saved.
+  // The rail's measure (Alt+M) is the same, armed as a tool: one measure, then the pointer again.
   let shiftMeasure = false;
   const [quickMeasure, setQuickMeasure] = createSignal<{ points: DrawingPoint[]; pane?: string } | null>(null);
+  /** The armed tool to the engine; none while drawings cannot be saved, bar a measure, which saves nothing. */
+  const sendTool = () => send({ t: 'tool', id: sid, value: offline() === null || LOCAL_TOOLS.has(tool()) ? engineKind(tool()) : '', style: tool() ? defaultStyle(tool()) : {} });
   const startMeasure = () => {
     shiftMeasure = true;
     setQuickMeasure(null);
-    send({ t: 'tool', id: sid, value: 'measure', style: defaultStyle('measure') });
+    send({ t: 'tool', id: sid, value: 'measure', style: defaultStyle(RULER) });
   };
   const endMeasure = (points: DrawingPoint[] | null, pane?: string) => {
     shiftMeasure = false;
     if (points) setQuickMeasure({ points, pane });
-    send({ t: 'tool', id: sid, value: offline() === null ? engineKind(tool()) : '', style: tool() ? defaultStyle(tool()) : {} });
+    sendTool();
   };
 
   // ---- hold: one finger kept still is the crosshair.
@@ -960,7 +964,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         return call('key', { id: sid, key });
       },
       tool: (kind) => {
-        if (offline() === null) setTool(tool() === kind ? '' : kind);
+        if (offline() === null || LOCAL_TOOLS.has(kind)) setTool(tool() === kind ? '' : kind);
       },
       resetView: () => send({ t: 'resetView', id: sid }),
       showRange: (days) => send({ t: 'range', id: sid, days }),
@@ -1126,7 +1130,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         .join(';'),
     }),
   );
-  createEffect(() => send({ t: 'tool', id: sid, value: offline() === null ? engineKind(tool()) : '', style: tool() ? defaultStyle(tool()) : {} }));
+  createEffect(sendTool);
   createEffect(() => send({ t: 'magnet', id: sid, value: magnet() }));
   createEffect(() => send({ t: 'selected', id: sid, value: selected() }));
   // Every timeframe shows the market's drawings, bar those hidden on this one,
@@ -1144,7 +1148,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           .filter((d) => visibleOn(d.style, tf) && !d.style.hidden)
           .map((d) => ({ id: d.id, kind: d.kind, points: d.points, label: d.label, style: view.lockDrawings ? { ...d.style, locked: true } : d.style, timeframe: d.timeframe })),
         ...(p ? patternParts(p).map((d, i) => ({ id: -1_000_000 - i, ...d, style: { ...d.style, locked: true } })) : []),
-        ...(quickMeasure() ? [{ id: -4_000_000, kind: 'measure', points: quickMeasure()!.points, label: null, style: { ...defaultStyle('measure'), ...(quickMeasure()!.pane ? { pane: quickMeasure()!.pane } : {}), locked: true } }] : []),
+        ...(quickMeasure() ? [{ id: -4_000_000, kind: 'measure', points: quickMeasure()!.points, label: null, style: { ...defaultStyle(RULER), ...(quickMeasure()!.pane ? { pane: quickMeasure()!.pane } : {}), locked: true } }] : []),
         ...(view.hidePositions ? [] : (traded()?.parts ?? [])).map((d, i) => ({ id: -3_000_000 - i, ...d, style: { ...d.style, locked: true } })),
         // The order system's lines that a drag acts on stay unlocked (`live`); the rest the pointer passes through.
         ...(props.training?.overlay() ?? (view.hidePositions ? [] : liveShapes()[market()]) ?? []).map((d, i) => ({ id: -2_000_000 - i, ...d, style: { ...d.style, locked: !d.style.live } })),
@@ -1602,6 +1606,10 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         const { points, pane } = e;
         if (shiftMeasure && e.kind === 'measure') {
           endMeasure(points, pane);
+          break;
+        }
+        if (tool() === RULER && e.kind === 'measure') {
+          setQuickMeasure({ points, pane });
           break;
         }
         // A note and a callout ask for their words first.

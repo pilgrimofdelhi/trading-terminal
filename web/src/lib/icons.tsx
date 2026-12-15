@@ -41,6 +41,7 @@ const PATHS = {
   comment: 'M4 4h16v11H9l-5 4z',
   pricerange: 'M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4M5 3h14M5 21h14',
   daterange: 'M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4M3 5v14M21 5v14',
+  dprange: 'M4 4h16v16H4zM12 8v8M7 12h10M10 10l2-2 2 2M15 10l2 2-2 2',
   marker: 'M4 20l10-10M10 6h8v8zM6 20l-2-2',
   markup: 'M12 3l7 8h-4v9h-6v-9H5z',
   markdown: 'M12 21l7-8h-4V4H9v9H5z',

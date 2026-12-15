@@ -176,7 +176,7 @@ export function DrawingSettings(props: {
       onWheel={(e) => e.stopPropagation()}
     >
       <header onPointerDown={startDrag}>
-        <span class="title">{tl(KIND_NAMES[kind] ?? kind)}</span>
+        <span class="title">{tl(KIND_NAMES[String(props.drawing.style.tool)] ?? KIND_NAMES[kind] ?? kind)}</span>
         <span class="spacer" />
         <button class="x" data-tip="Cancel (esc)" onClick={cancel}>
           ✕
