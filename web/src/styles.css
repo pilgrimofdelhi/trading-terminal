@@ -823,6 +823,9 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .sc { container-type: inline-size; }
 .sc-pick { min-width: 0; max-width: 260px; flex: 1 1 auto; height: 22px; padding: 0 4px; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); font: inherit; font-size: .6875rem; }
 .sc-asof, .br-note { font-size: .625rem; color: var(--dim); white-space: nowrap; }
+.scx-save { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--border); font-size: .6875rem; min-width: 0; }
+.scx-save .scx-name { flex: 1 1 140px; width: auto; height: 22px; font-size: .6875rem; }
+.scx-save .dim { white-space: nowrap; }
 .sc-about { margin: 0; padding: 4px 10px 6px; font-size: .625rem; line-height: 1.45; color: var(--muted); border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .sc-about.open { white-space: normal; }
 .sc-about-more { color: var(--text); }

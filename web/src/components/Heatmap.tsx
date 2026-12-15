@@ -14,7 +14,7 @@ import { Icon } from '../lib/icons';
 import { bestAsk, bestBid, holdFlow, releaseFlow } from '../lib/orderflow';
 import { catalog, type Product } from '../lib/api';
 import { useDismiss } from '../lib/dismiss';
-import { parseMarket, stockExchange, venueLabel, VENUES, type Venue } from '../lib/markets';
+import { parseMarket, venueLabel, VENUES, type Venue } from '../lib/markets';
 import { resolveOther } from '../lib/other-markets';
 import { CHART_THEME } from '../lib/theme';
 import { recorderSettings } from '../lib/fp-settings';
