@@ -1,7 +1,7 @@
 /// <reference lib="deno.ns" />
 /** Moving panels: onto a group, beside it, and among a strip's tabs. */
 import { assertEquals } from 'jsr:@std/assert@1';
-import { defaultWorkspace, movePanel, newPanel, panelTimeframe, tabsOf, validate, withDelivery, type ChartPanelState, type FlowPanelState, type LayoutNode, type WorkspaceDoc } from './model.ts';
+import { defaultWorkspace, movePanel, newPanel, panelTimeframe, tabsOf, validate, withDelivery, type ChartPanelState, type FlowPanelState, type LayoutNode, type WatchlistPanelState, type WorkspaceDoc } from './model.ts';
 
 const types = (doc: WorkspaceDoc, n: LayoutNode): string => (n.kind === 'tabs' ? `[${n.panels.map((p) => doc.panels[p]!.type).join(',')}]` : `${n.dir}(${n.children.map((c) => types(doc, c)).join(' ')})`);
 const idOf = (doc: WorkspaceDoc, type: string) => Object.values(doc.panels).find((p) => p.type === type)!.id;
@@ -116,4 +116,20 @@ Deno.test('a chart that had the info box’s Delivery pane ticked gets the Deliv
   assertEquals(read({ studies: '', deliveryPane: true }).studies, 'fx-tradoor.delivery');
   assertEquals(read({ studies: 'ema:50', deliveryPane: false }).studies, 'ema:50');
   assertEquals(withDelivery('rsi:14'), 'rsi:14,fx-tradoor.delivery');
+});
+
+Deno.test('a watchlist keeps its columns and rows per section; one saved before them shows all columns and 10 rows', () => {
+  const doc = defaultWorkspace();
+  const id = idOf(doc, 'watchlist');
+  const stored = (d: WorkspaceDoc) => validate(JSON.parse(JSON.stringify(d)))!;
+  const before = stored(doc).panels[id] as WatchlistPanelState;
+  assertEquals([before.hide, before.rows, before.fade], [undefined, undefined, undefined], 'an older document: nothing hidden, the default rows');
+  Object.assign(doc.panels[id]!, { hide: ['chg', 'vol', 'bogus'], rows: 5, fade: false });
+  const after = stored(doc).panels[id] as WatchlistPanelState;
+  assertEquals([after.hide, after.rows, after.fade], [['chg', 'vol'], 5, false]);
+  Object.assign(doc.panels[id]!, { hide: 'chg', rows: 7 });
+  const bad = stored(doc).panels[id] as WatchlistPanelState;
+  assertEquals([bad.hide, bad.rows], [undefined, undefined], 'what cannot be read falls back to the default');
+  Object.assign(doc.panels[id]!, { hide: [], rows: 0 });
+  assertEquals((stored(doc).panels[id] as WatchlistPanelState).rows, 0, 'all rows');
 });

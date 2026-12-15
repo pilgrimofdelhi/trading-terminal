@@ -9,7 +9,7 @@
 import { DEFAULT_MARKET, isChartMarket, isMarket, VENUES, type Venue } from '../lib/markets';
 import { readStyles, type StudyStyles } from '../lib/study-style';
 import { parseView } from '../lib/chart-view';
-import { FLAGS, isSection, SECTION_NAME_MAX, sectionName } from '../lib/watchlist';
+import { DEFAULT_ROWS, FLAGS, isSection, readHidden, readRows, SECTION_NAME_MAX, sectionName } from '../lib/watchlist';
 
 const isSectionItem = (v: unknown): v is string => typeof v === 'string' && isSection(v) && v.length > 1 && v.length <= SECTION_NAME_MAX + 1;
 import { allTimeframes, FAVORITE_TIMEFRAMES, isTimeframe, TIMEFRAMES, tfLonger, tfMs } from '../lib/timeframes';
@@ -150,6 +150,10 @@ export interface WatchlistPanelState extends PanelBase {
   flags: Record<string, string>;
   /** False: the price's glow goes off at once rather than fading out. */
   fade?: boolean;
+  /** Columns and symbol marks switched off (lib/watchlist WATCH_PARTS); none by default. */
+  hide?: string[];
+  /** Rows a section shows before it scrolls on its own; 0 is all. 10 when unset. */
+  rows?: number;
 }
 
 export interface ValuesPanelState extends PanelBase {
@@ -723,6 +727,10 @@ function readPanel(id: string, raw: unknown): Panel | null {
     if (isObj(raw.flags)) {
       for (const [m, c] of Object.entries(raw.flags)) if (p.markets.includes(m) && typeof c === 'string' && FLAGS.includes(c)) p.flags[m] = c;
     }
+    if (raw.fade === false) p.fade = false;
+    const hide = readHidden(raw.hide);
+    if (hide.length) p.hide = hide;
+    if (raw.rows !== undefined && readRows(raw.rows) !== DEFAULT_ROWS) p.rows = readRows(raw.rows);
   } else if (p.type === 'alerts') {
     if (raw.tab === 'log') p.tab = 'log';
     if (raw.sort === 'symbol' || raw.sort === 'state') p.sort = raw.sort;
