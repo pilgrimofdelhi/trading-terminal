@@ -216,6 +216,21 @@ function TabsView(props: { node: TabsNode }) {
     return { at: at === -1 ? tabs.length : at, x: edge - box.left + list.scrollLeft };
   };
   const [adding, setAdding] = createSignal(false);
+  // The add-panel menu sits over the page, below or above its button, and scrolls when the panel is short.
+  const [menuAt, setMenuAt] = createSignal<Record<string, string>>({});
+  const placeMenu = (button: HTMLElement) => {
+    const r = button.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom - 8;
+    const above = r.top - 8;
+    const up = below < 240 && above > below;
+    setMenuAt({
+      position: 'fixed',
+      right: `${Math.max(4, window.innerWidth - r.right)}px`,
+      ...(up ? { bottom: `${window.innerHeight - r.top + 2}px`, 'max-height': `${above}px` } : { top: `${r.bottom + 2}px`, 'max-height': `${below}px` }),
+      'overflow-y': 'auto',
+      'z-index': '60',
+    });
+  };
   useDismiss(adding, () => setAdding(false));
   const active = () => doc.panels[props.node.active];
   const focused = () => props.node.panels.includes(focusedPanelId() ?? '');
@@ -266,7 +281,10 @@ function TabsView(props: { node: TabsNode }) {
           <Show when={dragging() ? slot() : null}>{(s) => <div class="tabslot" style={{ left: `${s().x - 1}px` }} />}</Show>
         </div>
         <div class="tabtools">
-          <button class="iconbtn" data-tip="Add a panel to this group" onPointerDown={(e) => e.stopPropagation()} onClick={() => setAdding((v) => !v)}>
+          <button class="iconbtn" data-tip="Add a panel to this group" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => {
+              placeMenu(e.currentTarget);
+              setAdding((v) => !v);
+            }}>
             <Icon name="plus" size={12} />
           </button>
           <button class="iconbtn" data-tip="Split right" onClick={() => addHere(active()?.type ?? 'chart', 'right')}>
@@ -276,7 +294,7 @@ function TabsView(props: { node: TabsNode }) {
             <Icon name="splitDown" size={12} />
           </button>
           <Show when={adding()}>
-            <div class="menu" style={{ right: '0', top: '21px' }} onPointerDown={(e) => e.stopPropagation()}>
+            <div class="menu" style={menuAt()} onPointerDown={(e) => e.stopPropagation()}>
               <For each={PANEL_TYPES}>
                 {(type) => (
                   <button onClick={() => addHere(type, 'center')}>
