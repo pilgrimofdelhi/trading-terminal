@@ -2238,9 +2238,10 @@ table.venues tr.off td { color: var(--dim); }
 .mkt-pulse .pl-session { font-size: .6875rem; color: var(--muted); }
 .mkt-pulse .pl-session.bull { color: var(--bull); }
 .mkt-pulse .pl-session.warn { color: var(--warn); }
-.mkt-pulse .pl-asof { font-size: .625rem; margin-right: 6px; }
-.pl-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 8px; }
-.pl-indices { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 6px; margin-bottom: 8px; }
+.mkt-pulse .pl-asof { font-size: .625rem; margin-right: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A query container: the cards answer to the panel's width, not the window's. */
+.pl-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 8px; container-type: inline-size; }
+.pl-indices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 6px; margin-bottom: 8px; }
 .pl-ix { display: grid; grid-template-columns: 1fr auto; gap: 1px 6px; align-items: baseline; padding: 6px 8px; text-align: left; color: var(--text); font: inherit; background: var(--surface-2); border: 1px solid var(--border); cursor: pointer; }
 .pl-ix:hover { background: var(--surface-3); }
 .pl-ix > .dim { grid-column: 1 / -1; font-size: .625rem; }
@@ -2250,25 +2251,33 @@ table.venues tr.off td { color: var(--dim); }
 .pl-spark path { fill: none; stroke-width: 1.2; vector-effect: non-scaling-stroke; }
 .pl-spark path.up { stroke: var(--bull); }
 .pl-spark path.down { stroke: var(--bear); }
-.pl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; }
+/* Equal columns, as many as fit; one under another when the panel is narrow. */
+.pl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); grid-auto-flow: row dense; gap: 8px; }
 .pl-card { border: 1px solid var(--border); background: var(--surface); padding: 6px 8px; font-size: .6875rem; min-width: 0; }
-.pl-card.pl-wide { grid-column: span 2; }
-@container (max-width: 520px) { .pl-card.pl-wide { grid-column: auto; } }
-.pl-card h4 { margin: 0 0 6px; font-size: .6875rem; font-weight: 600; color: var(--text); }
+.pl-card.pl-wide { grid-column: 1 / -1; }
+/* Two cards wide where two columns fit: in a one-column grid a span of two would add a second, narrow column. */
+@container (min-width: 488px) { .pl-card.pl-wide { grid-column: span 2; } }
+.pl-card h4 { overflow-wrap: anywhere; margin: 0 0 6px; font-size: .6875rem; font-weight: 600; color: var(--text); }
 .pl-card h4 .dim { font-weight: 400; }
-.pl-kv { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; }
-.pl-kv > span { color: var(--muted); }
-.pl-kv b { font-weight: 500; text-align: right; }
-.pl-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 4px 12px; }
+.pl-kv { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; }
+.pl-kv > span { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.pl-kv b { font-weight: 500; text-align: right; white-space: nowrap; }
+.pl-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 4px 12px; }
 .pl-two > div { min-width: 0; }
 .pl-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 2px 0; color: var(--text); font: inherit; text-align: left; background: none; border: 0; }
 .pl-row b { margin-left: auto; font-weight: 500; }
 .pl-link { cursor: pointer; }
 .pl-link:hover { background: var(--surface-2); }
 .pl-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.pl-sym { display: flex; align-items: center; gap: 5px; min-width: 96px; font-weight: 500; }
+/* A row's symbol keeps its room; tags, dates and names give way to it, each with an ellipsis. */
+.pl-sym { display: flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: min(96px, 40%); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pl-score { margin-left: 0 !important; min-width: 22px; color: #f0b429; }
-.pl-tags { display: flex; gap: 3px; flex: 1; }
+/* Tags whole or not at all: one that does not fit wraps onto a line the fixed height hides (the
+   zero-width first item lets even the first one go). */
+.pl-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 20px 3px; flex: 1 1 0; min-width: 0; height: 16px; overflow: hidden; }
+.pl-tags::before { content: ''; flex: none; width: 0; height: 16px; margin-right: -3px; }
+.pl-tags > * { flex: none; white-space: nowrap; }
+.pl-row > .num { flex: none; white-space: nowrap; }
 .pl-note { margin: 6px 0 2px; }
 
 /* The top bar's logo, a way home from the journal and paper trading. */
@@ -2280,15 +2289,16 @@ select.tb.vs-nifty.on { color: var(--bg); background: var(--primary); }
 select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 
 /* Stock 360 (panels/Stock360Panel): the Market Pulse cards, and its own parts. */
-.s3-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
-.s3-title { display: flex; flex-direction: column; min-width: 0; }
-.s3-title b { font-size: 1rem; }
+/* The name and the price share a line while they fit; narrower, the price wraps under the name rather than over it. */
+.s3-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-bottom: 6px; }
+.s3-title { display: flex; flex-direction: column; flex: 1 1 150px; min-width: 0; }
+.s3-title b { font-size: 1rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .s3-title .dim { font-size: .6875rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.s3-price { margin-left: auto; display: flex; align-items: baseline; gap: 10px; font-size: .75rem; }
+.s3-price { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 0 10px; font-size: .75rem; white-space: nowrap; }
 .s3-price b { font-size: 1.125rem; font-weight: 500; }
 .s3-themes { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
-.s3-band { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: .6875rem; }
-.s3-bar { position: relative; flex: 0 0 160px; height: 4px; background: linear-gradient(90deg, var(--bear), var(--surface-3), var(--bull)); }
+.s3-band { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: .6875rem; white-space: nowrap; }
+.s3-bar { position: relative; flex: 0 1 160px; min-width: 40px; height: 4px; background: linear-gradient(90deg, var(--bear), var(--surface-3), var(--bull)); }
 .s3-bar i { position: absolute; top: -3px; width: 2px; height: 10px; background: var(--text); }
 .s3-line { width: 100%; height: 60px; display: block; }
 .s3-line path { fill: none; stroke-width: 1.4; vector-effect: non-scaling-stroke; }
@@ -2296,8 +2306,10 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .s3-line path.down { stroke: var(--bear); }
 .s3-bars { width: 100%; height: 40px; display: block; }
 .s3-bars rect { fill: color-mix(in srgb, var(--info) 70%, transparent); }
-.s3-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 3px 14px; }
-.s3-fact { display: flex; justify-content: space-between; gap: 8px; }
+.s3-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr)); gap: 3px 14px; }
+.s3-fact { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
+.s3-fact > span { flex: none; white-space: nowrap; }
+.s3-fact b { min-width: 0; overflow-wrap: anywhere; }
 .s3-fact b { font-weight: 500; font-variant-numeric: tabular-nums; text-align: right; }
 .s3-fact b.up { color: var(--bull); }
 .s3-fact b.down { color: var(--bear); }
@@ -2306,11 +2318,13 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .pl-card:has(> .s3-table) { overflow-x: auto; }
 .s3-table th { color: var(--dim); font-weight: 500; text-align: right; padding: 2px 4px; }
 .s3-table td { padding: 2px 4px; text-align: right; }
-.s3-table th:first-child, .s3-table td:first-child { text-align: left; }
+.s3-table th:first-child, .s3-table td:first-child, .s3-table th.s3-client { text-align: left; }
 .s3-peers tbody tr { cursor: pointer; }
 .s3-peers tbody tr:hover { background: var(--surface-2); }
 .s3-peers tr.me td { color: var(--primary); font-weight: 600; }
-.s3-filing { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.s3-filing { display: flex; align-items: center; gap: 8px; padding: 2px 0; min-width: 0; }
+.s3-filing > :not(.pl-name) { flex: none; white-space: nowrap; }
+.s3-filing .pl-name { flex: 1; }
 .s3-filing a { color: var(--text); text-decoration: none; }
 .s3-filing a:hover { text-decoration: underline; }
 
@@ -2333,7 +2347,7 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .s3-client { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 .pl-row b { white-space: nowrap; flex: none; }
 .pl-row .pl-name { flex: 1; }
-.pl-when { margin-left: auto; white-space: nowrap; flex: none; }
+.pl-when { margin-left: auto; white-space: nowrap; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* Broker status (components/BrokerStatus.tsx): the top bar's dot, its popover, Settings → Broker. */
 .bk-at { position: relative; display: flex; }

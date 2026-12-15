@@ -233,7 +233,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                 </For>
               </div>
             </section>
-            <section class="pl-card">
+            <section class="pl-card pl-wide">
               <h4>{tl('Latest quarters')} <span class="dim">₹ Cr</span></h4>
               <Show when={quarters()} fallback={<p class="dim">{exch() === 'NSE' ? tl('Financials not read yet.') : tl('Financials are read for NSE stocks.')}</p>}>
                 {(q) => (
@@ -330,7 +330,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                   <thead>
                     <tr>
                       <th>{tl('Day')}</th>
-                      <th>{tl('Client')}</th>
+                      <th class="s3-client">{tl('Client')}</th>
                       <th>{tl('Side')}</th>
                       <th>{tl('Shares')}</th>
                       <th>{tl('Price')}</th>
