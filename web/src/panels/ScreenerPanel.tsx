@@ -11,7 +11,9 @@ import { MarketLogo } from '../lib/exchanges';
 import { symbolOf } from '../lib/markets';
 import { addDatedSection, datedName, listDay, shortlistText } from '../lib/screen-export';
 import { toast } from '../lib/toasts';
-import type { ScreenerPanelState, WatchlistPanelState } from '../workspace/model';
+import type { ScreenerPanelState } from '../workspace/model';
+import { listOf, setList, watchPanels } from '../workspace/watch';
+import { FlagMark } from '../components/FlagMark';
 import { doc, marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { tl } from '../lib/i18n';
 
@@ -121,10 +123,11 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
       toast({ tone: 'warn', title: tl('Could not copy'), body: tl('The browser did not allow the clipboard.') }, 6000);
     }
   };
-  /** The watchlist a screen is saved to: the one linked with this panel, else an unlinked one, else the first. */
-  const watchlist = (): WatchlistPanelState | undefined => {
-    const lists = Object.values(doc.panels).filter((p): p is WatchlistPanelState => p.type === 'watchlist');
-    return lists.find((w) => props.panel.link && w.link === props.panel.link) ?? lists.find((w) => !w.link) ?? lists[0];
+  /** The list a screen is saved to: the one shown by the watchlist linked with this panel, else an unlinked one's, else the first's; a flag list's panel saves to the first list. */
+  const watchlist = () => {
+    const panels = watchPanels();
+    const p = panels.find((w) => props.panel.link && w.link === props.panel.link) ?? panels.find((w) => !w.link) ?? panels[0];
+    return p ? (listOf(p) ?? doc.watch.lists[0]) : undefined;
   };
   /** The name being edited before a save, or null when not saving. */
   const [naming, setNaming] = createSignal<string | null>(null);
@@ -140,13 +143,13 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
     const list = watchlist();
     setNaming(null);
     if (!list || !wanted.trim()) return;
-    const r = addDatedSection(list.markets, wanted, hits().map((h) => h.market));
-    if (r.added === 0 && r.items.length === list.markets.length) {
+    const r = addDatedSection(list.items, wanted, hits().map((h) => h.market));
+    if (r.added === 0 && r.items.length === list.items.length) {
       return toast({ tone: 'warn', title: tl('Watchlist full'), body: tl('A watchlist holds 200 items: remove some first.') }, 6000);
     }
-    patchPanel(list.id, { markets: r.items, collapsed: list.collapsed.filter((n) => n !== r.name) });
+    setList(list.id, r.items, list.collapsed.filter((n) => n !== r.name));
     const notes = [r.kept ? `${r.kept} already in other sections stayed there` : '', r.dropped ? `${r.dropped} did not fit (200 at most)` : ''].filter(Boolean).join('; ');
-    toast({ tone: 'info', title: `${r.added} stock${r.added === 1 ? '' : 's'} saved to Watchlist › ${r.name}`, body: notes ? `${notes}.` : tl('A new section at the end of the watchlist.') }, 8000);
+    toast({ tone: 'info', title: `${r.added} stock${r.added === 1 ? '' : 's'} saved to ${list.name} › ${r.name}`, body: notes ? `${notes}.` : tl('A new section at the end of the watchlist.') }, 8000);
   };
 
   const open = (market: string) => {
@@ -258,6 +261,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
                   <span class="sym">
                     <MarketLogo market={h.market} size={13} />
                     <span class="name">{symbolOf(h.market)}</span>
+                    <FlagMark market={h.market} quiet />
                   </span>
                   <span class="num r">{h.close.toFixed(2)}</span>
                   <span class="num r" classList={{ bull: h.change > 0, bear: h.change < 0 }}>
