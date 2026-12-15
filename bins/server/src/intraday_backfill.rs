@@ -309,7 +309,10 @@ fn universe_of(indices: &Indices, cap: usize) -> Vec<String> {
     if let Some(ix) = indices.exchange(Exch::NseIndex) {
         index_symbols = ix.products().into_iter().map(|p| p.symbol).collect();
     }
-    ranked_universe(tickers, &by_ticker, index_symbols, cap)
+    let mut out = ranked_universe(tickers, &by_ticker, index_symbols, cap);
+    // The broker's own: the index futures, SENSEX and BANKEX (index_futures.rs).
+    out.extend(crate::index_futures::intraday_symbols());
+    out
 }
 
 /// The universe from NSE's tickers busiest first (every listed one, traded

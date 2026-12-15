@@ -167,9 +167,11 @@ pub fn timeframe(interval: &str) -> Option<ChartTimeframe> {
     ((MINUTE..DAY).contains(&ms) && ms % MINUTE == 0).then_some(tf)
 }
 
-/// Whether a symbol is one whose intraday bars are kept: NSE's stocks and indices.
+/// Whether a symbol is one whose intraday bars are kept: NSE's stocks and
+/// indices, and from the broker BSE's SENSEX and BANKEX and the index futures
+/// (`NIFTY_FUT_NSEI`, `SENSEX_FUT_BSEI`; index_futures.rs).
 pub fn serves(symbol: &str) -> bool {
-    symbol.ends_with("_NS") || symbol.ends_with("_NSEI")
+    symbol.ends_with("_NS") || symbol.ends_with("_NSEI") || symbol.ends_with("_BSEI") || matches!(symbol, "SENSEX" | "BANKEX")
 }
 
 impl Intraday {

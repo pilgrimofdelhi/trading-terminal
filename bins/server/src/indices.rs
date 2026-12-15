@@ -485,6 +485,8 @@ impl Indices {
             let bse = stocks.exchange() == crate::bhavcopy::Exch::Bse;
             out.extend(stocks.products().into_iter().filter(|p| !bse || !stocks.stock_of(&p.symbol).is_some_and(|s| on_nse.contains(&s.isin))));
         }
+        // The index futures and BANKEX, from the broker (index_futures.rs).
+        out.extend(crate::index_futures::products());
         out
     }
 
@@ -975,6 +977,13 @@ pub async fn candles(State(state): State<AppState>, headers: HeaderMap, Query(as
         }
         return Ok(json(state.indices.stock_bars(stocks, &ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500))?));
     }
+    // The index futures' and BANKEX's days: the broker's, to an account only (index_futures.rs).
+    if let Some(h) = crate::index_futures::handle().filter(|_| crate::index_futures::handles(&ask.symbol)) {
+        if !account {
+            return Err(ApiError(axum::http::StatusCode::UNAUTHORIZED, "sign in to see the broker's index futures and BANKEX".into()));
+        }
+        return Ok(private_json(h.bars(&ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500)).await?));
+    }
     let s = series(&ask.symbol).ok_or_else(|| ApiError::bad_request("no such index"))?;
     // Told to a chart; `latest` answers a watchlist's other indices instead, with none of its bars.
     if matches!(s.source, Source::Filed) && !matches!(ask.interval.as_str(), "1d" | "1w" | "1M") {
@@ -1004,6 +1013,11 @@ pub async fn latest(State(state): State<AppState>, headers: HeaderMap, Query(ask
         } else if let Some(bars) = intraday_blocking(&state, account, symbol, &ask.interval, None, None, 2).await.ok().flatten() {
             private = true;
             bars
+        } else if let Some(h) = crate::index_futures::handle().filter(|_| account && crate::index_futures::handles(symbol)) {
+            // An index future's or BANKEX's days, the broker's: a watchlist's other lengths are its days.
+            private = true;
+            let interval = if matches!(ask.interval.as_str(), "1w" | "1M") { ask.interval.as_str() } else { "1d" };
+            h.bars(symbol, interval, None, None, 2).await?
         } else if let Some(stocks) = state.indices.stock(symbol) {
             // A stock has no bar shorter than a day: a watchlist's other lengths are its days.
             let interval = if matches!(ask.interval.as_str(), "1w" | "1M") { ask.interval.as_str() } else { "1d" };

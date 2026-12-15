@@ -82,10 +82,11 @@ pub fn heat_step(price: f64, tick: f64) -> f64 {
     (step * 1e9).round() / 1e9
 }
 
-/// `index:RELIANCE_NS` → `RELIANCE_NS`: an NSE stock's symbol, safe as a folder name.
+/// `index:RELIANCE_NS` → `RELIANCE_NS`: an NSE stock's symbol (or an NSE
+/// index future's, `NIFTY_FUT_NSEI`, whose book is its front contract's), safe as a folder name.
 pub fn symbol_of(market: &str) -> Option<&str> {
     let s = market.strip_prefix("index:")?;
-    (s.len() > 3 && s.len() <= 64 && s.ends_with("_NS") && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')).then_some(s)
+    (s.len() > 3 && s.len() <= 64 && (s.ends_with("_NS") || s.ends_with("_FUT_NSEI")) && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')).then_some(s)
 }
 
 /// Starts and stops the broker's depth connections (Dhan's `DepthFeed`; a fake in tests).

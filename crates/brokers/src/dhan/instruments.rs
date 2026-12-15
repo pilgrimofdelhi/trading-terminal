@@ -13,7 +13,21 @@
 //! - NSE indices, as `index:{NAME}_NSEI`, the name as NSE's index file spells
 //!   it (`NIFTY_50_NSEI`). Dhan's trading symbols differ (`NIFTY`,
 //!   `BANKNIFTY`), so the name is its display name, with [`NSE_INDICES`]
-//!   pinning the ones the terminal shows. BSE indices have no market here yet.
+//!   pinning the ones the terminal shows.
+//! - BSE's SENSEX and BANKEX ([`BSE_INDICES`]), as `index:SENSEX` (the market
+//!   the daily Sensex already had) and `index:BANKEX`. Other BSE indices are
+//!   left out.
+//! - Index futures, as continuous front-month markets ([`INDEX_FUTURES`]):
+//!   `index:NIFTY_FUT_NSEI`, `index:BANKNIFTY_FUT_NSEI` (NSE_FNO),
+//!   `index:SENSEX_FUT_BSEI`, `index:BANKEX_FUT_BSEI` (BSE_FNO). Every listed
+//!   `FUTIDX` contract of those underlyings is kept apart ([`FutureContract`],
+//!   [`Parsed::futures`]); which one a market stands for is asked with the
+//!   time ([`front`]): the nearest unexpired, rolled to the next **at 15:30
+//!   IST on the expiry date** (the close of the last session it trades). NSE's
+//!   and BSE's index futures are monthly only (NIFTY, BANKNIFTY: the month's
+//!   last Tuesday; SENSEX, BANKEX: its last Thursday, as the list gives them);
+//!   weeklies are options only, so the nearest `FUTIDX` is the month's. The
+//!   date is the list's own, so a holiday-shifted expiry rolls on its day.
 //!
 //! Tick sizes are in paise for tradables and rupees for indices; `Instrument`
 //! carries rupees.
@@ -51,8 +65,28 @@ pub const NSE_INDICES: [(&str, u32, &str); 12] = [
     ("NIFTY TOTAL MKT", 443, "NIFTY_TOTAL_MARKET_NSEI"),
 ];
 
+/// BSE indices the terminal shows: Dhan's trading symbol, its security id as
+/// of 2026-12-15 (checked at load), and the market's symbol. SENSEX keeps the
+/// name its daily (Yahoo) series has had.
+pub const BSE_INDICES: [(&str, u32, &str); 2] = [("SENSEX", 51, "SENSEX"), ("BANKEX", 69, "BANKEX")];
+
+/// Index futures made continuous front-month markets: exchange, underlying
+/// (Dhan's `UNDERLYING_SYMBOL`, the trading symbol's part before its first
+/// `-`), the market's symbol, and its name.
+pub const INDEX_FUTURES: [(&str, &str, &str, &str); 4] = [
+    ("NSE", "NIFTY", "NIFTY_FUT_NSEI", "NIFTY Futures (current month)"),
+    ("NSE", "BANKNIFTY", "BANKNIFTY_FUT_NSEI", "BANK NIFTY Futures (current month)"),
+    ("BSE", "SENSEX", "SENSEX_FUT_BSEI", "SENSEX Futures (current month)"),
+    ("BSE", "BANKEX", "BANKEX_FUT_BSEI", "BANKEX Futures (current month)"),
+];
+
+/// A futures contract rolls to the next at this IST minute of its expiry date (15:30, the close).
+pub const ROLL_MINUTE: i64 = 15 * 60 + 30;
+
 /// The API's segment names, as `InstrumentId`s start.
 pub const NSE_EQ: &str = "NSE_EQ";
+pub const NSE_FNO: &str = "NSE_FNO";
+pub const BSE_FNO: &str = "BSE_FNO";
 pub const BSE_EQ: &str = "BSE_EQ";
 pub const IDX_I: &str = "IDX_I";
 
@@ -86,6 +120,8 @@ struct Cols {
     tick: usize,
     kind: usize,
     isin: Option<usize>,
+    /// `2026-12-29 14:30:00` (compact) or `2026-12-29` (detailed): derivatives'.
+    expiry: Option<usize>,
     /// The detailed file's only.
     upper: Option<usize>,
     lower: Option<usize>,
@@ -110,6 +146,7 @@ impl Cols {
             tick: need(&["SEM_TICK_SIZE", "TICK_SIZE"])?,
             kind: need(&["SEM_EXCH_INSTRUMENT_TYPE", "INSTRUMENT_TYPE"])?,
             isin: find(&["ISIN"]),
+            expiry: find(&["SEM_EXPIRY_DATE", "SM_EXPIRY_DATE"]),
             upper: find(&["SM_UPPER_LIMIT"]),
             lower: find(&["SM_LOWER_LIMIT"]),
             freeze: find(&["SM_FREEZE_QTY"]),
@@ -154,8 +191,71 @@ fn limits_of(upper: Option<f64>, lower: Option<f64>, freeze: Option<f64>) -> Opt
     Some(PriceLimits { upper, lower, freeze_qty })
 }
 
+/// One listed index future: what [`front`] picks a continuous market's
+/// contract from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FutureContract {
+    /// The continuous market it can stand for: `index:NIFTY_FUT_NSEI`.
+    pub market: String,
+    /// `NSE_FNO:58875`.
+    pub id: InstrumentId,
+    /// `NIFTY-Dec2026-FUT`.
+    pub ticker: String,
+    /// The expiry date, `YYYY-MM-DD`.
+    pub expiry: String,
+    /// When it stops being the front month: 15:30 IST on the expiry date, epoch ms.
+    pub roll_ms: i64,
+    pub lot: u32,
+    /// In rupees.
+    pub tick: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<PriceLimits>,
+}
+
+impl FutureContract {
+    /// The contract as the continuous market's instrument.
+    pub fn instrument(&self) -> Instrument {
+        let segment = if self.id.as_str().starts_with(BSE_FNO) { Segment::BseFno } else { Segment::NseFno };
+        Instrument { id: self.id.clone(), market: self.market.clone(), segment, ticker: self.ticker.clone(), isin: None, tick: self.tick, lot: self.lot, limits: self.limits }
+    }
+}
+
+/// The contract `market` stands for at `now_ms`: of its contracts not rolled
+/// yet (`roll_ms > now_ms`), the one expiring first.
+pub fn front<'a>(futures: &'a [FutureContract], market: &str, now_ms: i64) -> Option<&'a FutureContract> {
+    futures.iter().filter(|c| c.market == market && c.roll_ms > now_ms).min_by_key(|c| (c.roll_ms, c.id.as_str()))
+}
+
+/// The day number of a `YYYY-MM-DD…` date.
+fn day_of(text: &str) -> Option<i64> {
+    let d = text.trim().get(..10)?;
+    let (y, m, dd) = (d.get(..4)?.parse::<i64>().ok()?, d.get(5..7)?.parse::<u32>().ok()?, d.get(8..10)?.parse::<u32>().ok()?);
+    (d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-' && (1..=12).contains(&m) && (1..=31).contains(&dd) && y > 1900).then(|| tradoor_core::time::days_from_civil(y, m, dd))
+}
+
+/// A continuous future's ticker: `NIFTY-Dec2026-FUT`, as Dhan's compact list spells it.
+fn future_ticker(underlying: &str, day: i64) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (y, m, _) = civil_from_days(day);
+    format!("{underlying}-{}{y}-FUT", MONTHS[(m - 1) as usize])
+}
+
+/// A scrip master read: the terminal's instruments, and the index futures
+/// its continuous markets are made of.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Parsed {
+    pub instruments: Vec<Instrument>,
+    pub futures: Vec<FutureContract>,
+}
+
 /// The terminal's instruments in a scrip master, in file order.
 pub fn parse(text: &str) -> Result<Vec<Instrument>> {
+    parse_all(text).map(|p| p.instruments)
+}
+
+/// [`parse`], with the index futures ([`INDEX_FUTURES`]) too, in file order.
+pub fn parse_all(text: &str) -> Result<Parsed> {
     let mut lines = text.lines();
     let cols = Cols::of(lines.next().ok_or_else(|| BrokerError::Decode("instrument list is empty".into()))?)?;
     let want = [cols.exch, cols.segment, cols.id, cols.instrument, cols.symbol, cols.display, cols.lot, cols.tick, cols.kind].into_iter().chain(cols.isin).max().unwrap_or(0);
@@ -164,6 +264,8 @@ pub fn parse(text: &str) -> Result<Vec<Instrument>> {
     let mut by_market: HashMap<String, (usize, bool)> = HashMap::new();
     let mut out: Vec<Instrument> = Vec::new();
     let pinned: HashMap<&str, (u32, &str)> = NSE_INDICES.iter().map(|(sym, id, m)| (*sym, (*id, *m))).collect();
+    let bse_pinned: HashMap<&str, (u32, &str)> = BSE_INDICES.iter().map(|(sym, id, m)| (*sym, (*id, *m))).collect();
+    let mut futures: Vec<FutureContract> = Vec::new();
 
     for line in lines {
         let cells = fields(line.trim_end_matches('\r'));
@@ -201,6 +303,31 @@ pub fn parse(text: &str) -> Result<Vec<Instrument>> {
                 // Rupees.
                 (Segment::Index, IDX_I, sym, num(cols.tick).unwrap_or(0.05), true)
             }
+            ("BSE", "I", "INDEX") => {
+                let Some((expected, m)) = bse_pinned.get(symbol) else { continue };
+                if id.parse::<u32>().ok() != Some(*expected) {
+                    tracing::warn!(symbol, id, expected, "Dhan's security id of a BSE index changed");
+                }
+                (Segment::Index, IDX_I, m.to_string(), num(cols.tick).unwrap_or(0.01), true)
+            }
+            ("NSE" | "BSE", "D", "FUTIDX") => {
+                let underlying = symbol.split('-').next().unwrap_or(symbol).trim();
+                let Some((_, _, m, _)) = INDEX_FUTURES.iter().find(|(x, u, _, _)| *x == exch && *u == underlying) else { continue };
+                let Some(day) = cols.expiry.filter(|&i| i < f.len()).and_then(|i| day_of(f[i])) else { continue };
+                let api_seg = if exch == "NSE" { NSE_FNO } else { BSE_FNO };
+                futures.push(FutureContract {
+                    market: format!("index:{m}"),
+                    id: instrument_id(api_seg, id),
+                    ticker: future_ticker(underlying, day),
+                    expiry: rest_date(day),
+                    roll_ms: day * DAY + ROLL_MINUTE * MINUTE - 330 * MINUTE,
+                    lot: num(cols.lot).map_or(1, |l| l.round().clamp(1.0, u32::MAX as f64) as u32),
+                    // Paise.
+                    tick: num(cols.tick).map_or(0.05, |p| p / 100.0),
+                    limits: limits_of(opt(cols.upper), opt(cols.lower), opt(cols.freeze)),
+                });
+                continue;
+            }
             _ => continue,
         };
         let market = format!("index:{market}");
@@ -222,7 +349,13 @@ pub fn parse(text: &str) -> Result<Vec<Instrument>> {
             }
         }
     }
-    Ok(out)
+    Ok(Parsed { instruments: out, futures })
+}
+
+/// `YYYY-MM-DD` of a day number.
+fn rest_date(day: i64) -> String {
+    let (y, m, d) = civil_from_days(day);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// The day a list fetched at `now_ms` is the list of, `YYYYMMDD`: the IST date,
@@ -238,6 +371,9 @@ pub fn list_day(now_ms: i64) -> String {
 struct Saved {
     day: String,
     instruments: Vec<Instrument>,
+    /// Absent from a list saved before index futures were kept.
+    #[serde(default)]
+    futures: Vec<FutureContract>,
 }
 
 /// Where the lists are kept: `{data}/brokers/dhan`.
@@ -269,9 +405,14 @@ impl Store {
 
     /// The last parsed list saved, and its day.
     pub fn load(&self) -> Option<(String, Vec<Instrument>)> {
+        self.load_parsed().map(|(day, p)| (day, p.instruments))
+    }
+
+    /// The last list saved, futures and all, and its day.
+    pub fn load_parsed(&self) -> Option<(String, Parsed)> {
         let bytes = std::fs::read(self.json()).ok()?;
         match serde_json::from_slice::<Saved>(&bytes) {
-            Ok(s) => Some((s.day, s.instruments)),
+            Ok(s) => Some((s.day, Parsed { instruments: s.instruments, futures: s.futures })),
             Err(e) => {
                 tracing::warn!(error = %e, "instruments.json unreadable; ignored");
                 None
@@ -286,15 +427,25 @@ impl Store {
 
     /// Reads the raw list of `day` back, parsed.
     pub fn parse_raw(&self, day: &str) -> Result<Vec<Instrument>> {
+        self.parse_raw_all(day).map(|p| p.instruments)
+    }
+
+    /// [`Store::parse_raw`], futures and all.
+    pub fn parse_raw_all(&self, day: &str) -> Result<Parsed> {
         let mut text = String::new();
         let f = std::fs::File::open(self.raw_path(day)).map_err(|e| BrokerError::Config(format!("instrument list: {e}")))?;
         flate2::read::GzDecoder::new(f).read_to_string(&mut text).map_err(|e| BrokerError::Decode(format!("instrument list: {e}")))?;
-        parse(&text)
+        parse_all(&text)
     }
 
     /// Saves the day's raw list (gzipped) and its parse, and drops raw lists
     /// past the last [`KEEP_RAW`].
     pub fn save(&self, day: &str, raw: &[u8], instruments: &[Instrument]) -> Result<()> {
+        self.save_parsed(day, raw, &Parsed { instruments: instruments.to_vec(), futures: Vec::new() })
+    }
+
+    /// [`Store::save`], the index futures kept too.
+    pub fn save_parsed(&self, day: &str, raw: &[u8], parsed: &Parsed) -> Result<()> {
         let io = |e: std::io::Error| BrokerError::Config(format!("saving the instrument list: {e}"));
         std::fs::create_dir_all(self.raw_dir()).map_err(io)?;
         let raw_path = self.raw_path(day);
@@ -306,7 +457,7 @@ impl Store {
         }
         std::fs::rename(&tmp, &raw_path).map_err(io)?;
 
-        let body = serde_json::to_vec(&Saved { day: day.to_string(), instruments: instruments.to_vec() }).map_err(|e| BrokerError::Config(e.to_string()))?;
+        let body = serde_json::to_vec(&Saved { day: day.to_string(), instruments: parsed.instruments.clone(), futures: parsed.futures.clone() }).map_err(|e| BrokerError::Config(e.to_string()))?;
         let tmp = self.json().with_extension("json.tmp");
         std::fs::write(&tmp, body).map_err(io)?;
         std::fs::rename(&tmp, self.json()).map_err(io)?;
@@ -409,8 +560,11 @@ mod tests {
         assert_eq!(m["index:NIFTY_50_NSEI"].ticker, "NIFTY");
         // Unpinned indices by their display name.
         assert_eq!(m["index:NIFTY_SMALLCAP_250_NSEI"].id.as_str(), "IDX_I:3");
-        // No derivatives, no BSE indices, nothing doubled.
-        assert!(list.iter().all(|i| !i.market.contains("SENSEX") || i.segment != Segment::Index));
+        // BSE's two indices; no other BSE index, no derivatives, nothing doubled.
+        assert_eq!((m["index:SENSEX"].id.as_str(), m["index:SENSEX"].segment, m["index:SENSEX"].tick), ("IDX_I:51", Segment::Index, 0.01));
+        assert_eq!(m["index:BANKEX"].id.as_str(), "IDX_I:69");
+        assert!(list.iter().all(|i| i.ticker != "BSEDSI"));
+        assert!(list.iter().all(|i| !matches!(i.segment, Segment::NseFno | Segment::BseFno)));
         assert!(list.iter().all(|i| !i.ticker.contains("-FUT") && !i.ticker.contains("-CE")));
         assert_eq!(m.len(), list.len(), "one instrument a market");
     }
@@ -493,8 +647,83 @@ mod tests {
         let saved: Saved = serde_json::from_str(old).unwrap();
         assert_eq!(saved.instruments[0].limits, None);
         let list = parse(DETAILED).unwrap();
-        let back: Saved = serde_json::from_slice(&serde_json::to_vec(&Saved { day: "20261214".into(), instruments: list.clone() }).unwrap()).unwrap();
+        let back: Saved = serde_json::from_slice(&serde_json::to_vec(&Saved { day: "20261214".into(), instruments: list.clone(), futures: Vec::new() }).unwrap()).unwrap();
         assert_eq!(back.instruments, list, "limits survive the save");
+    }
+
+    fn ist(y: i64, m: u32, d: u32, h: i64, min: i64) -> i64 {
+        tradoor_core::time::days_from_civil(y, m, d) * DAY + (h * 60 + min - 330) * MINUTE
+    }
+
+    #[test]
+    fn index_futures_are_kept_by_underlying_from_either_list() {
+        for text in [COMPACT, DETAILED] {
+            let p = parse_all(text).unwrap();
+            let of = |market: &str| p.futures.iter().filter(|c| c.market == market).map(|c| (c.id.as_str(), c.ticker.as_str(), c.expiry.as_str())).collect::<Vec<_>>();
+            let nifty = of("index:NIFTY_FUT_NSEI");
+            assert!(nifty.contains(&("NSE_FNO:58875", "NIFTY-Dec2026-FUT", "2026-12-29")), "{nifty:?}");
+            assert!(nifty.contains(&("NSE_FNO:54749", "NIFTY-Jan2027-FUT", "2027-01-25")));
+            assert!(of("index:BANKNIFTY_FUT_NSEI").contains(&("NSE_FNO:58872", "BANKNIFTY-Dec2026-FUT", "2026-12-29")));
+            // SENSEX50's and FINNIFTY's are not SENSEX's or NIFTY's.
+            assert_eq!(of("index:SENSEX_FUT_BSEI")[..2], [("BSE_FNO:1145756", "SENSEX-Dec2026-FUT", "2026-12-31"), ("BSE_FNO:1172959", "SENSEX-Jan2027-FUT", "2027-01-28")]);
+            assert_eq!(of("index:BANKEX_FUT_BSEI")[0], ("BSE_FNO:1147517", "BANKEX-Dec2026-FUT", "2026-12-31"));
+            assert!(p.futures.iter().all(|c| !c.ticker.starts_with("FINNIFTY") && !c.ticker.starts_with("SENSEX50")));
+            let dec = p.futures.iter().find(|c| c.id.as_str() == "NSE_FNO:58875").unwrap();
+            assert_eq!((dec.lot, dec.tick, dec.roll_ms), (65, 0.1, ist(2026, 12, 29, 15, 30)), "ticks in paise; rolls at the close");
+            let i = dec.instrument();
+            assert_eq!((i.market.as_str(), i.segment, i.id.as_str()), ("index:NIFTY_FUT_NSEI", Segment::NseFno, "NSE_FNO:58875"));
+            let bse = p.futures.iter().find(|c| c.id.as_str() == "BSE_FNO:1145756").unwrap();
+            assert_eq!((bse.instrument().segment, bse.lot, bse.tick), (Segment::BseFno, 20, 0.05));
+        }
+        let detailed = parse_all(DETAILED).unwrap();
+        let dec = detailed.futures.iter().find(|c| c.id.as_str() == "NSE_FNO:58875").unwrap();
+        assert_eq!(dec.limits, Some(PriceLimits { upper: 28526.0, lower: 23339.6, freeze_qty: Some(1756) }));
+        // Options are not futures.
+        assert!(detailed.futures.iter().chain(parse_all(COMPACT).unwrap().futures.iter()).all(|c| c.id.as_str() != "NSE_FNO:35028"));
+    }
+
+    #[test]
+    fn the_front_month_is_the_nearest_unexpired_and_rolls_at_the_close_of_expiry_day() {
+        let p = parse_all(COMPACT).unwrap();
+        let at = |market: &str, t: i64| front(&p.futures, market, t).map(|c| c.ticker.as_str());
+        let nifty = "index:NIFTY_FUT_NSEI";
+        assert_eq!(at(nifty, ist(2026, 12, 15, 10, 0)), Some("NIFTY-Dec2026-FUT"));
+        // Expiry day: the expiring contract until 15:30 IST, then the next.
+        assert_eq!(at(nifty, ist(2026, 12, 29, 15, 29)), Some("NIFTY-Dec2026-FUT"));
+        assert_eq!(at(nifty, ist(2026, 12, 29, 15, 30)), Some("NIFTY-Jan2027-FUT"));
+        // Jan's expires on Monday the 25th (the 26th is a holiday): the list's date, not a rule's.
+        assert_eq!(at(nifty, ist(2027, 1, 25, 15, 30)), Some("NIFTY-Feb2027-FUT"));
+        assert_eq!(at(nifty, ist(2027, 2, 23, 15, 30)), None, "none listed past the last");
+        assert_eq!(at("index:BANKNIFTY_FUT_NSEI", ist(2026, 12, 30, 9, 15)), Some("BANKNIFTY-Jan2027-FUT"));
+        assert_eq!(at("index:SENSEX_FUT_BSEI", ist(2026, 12, 29, 16, 0)), Some("SENSEX-Dec2026-FUT"), "BSE's expire on the 31st");
+        assert_eq!(at("index:BANKEX_FUT_BSEI", ist(2026, 12, 31, 15, 30)), Some("BANKEX-Jan2027-FUT"));
+        assert_eq!(at("index:NIFTY_50_NSEI", ist(2026, 12, 15, 10, 0)), None);
+    }
+
+    #[test]
+    fn futures_markets_are_symbols_the_app_takes() {
+        let markets: Vec<String> = NSE_INDICES.iter().map(|(_, _, m)| m.to_string()).chain(BSE_INDICES.iter().map(|(_, _, m)| m.to_string())).collect();
+        for (_, _, m, name) in INDEX_FUTURES {
+            assert!(m.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'), "{m}");
+            assert!(m.ends_with("_NSEI") || m.ends_with("_BSEI"), "{m}: kept in intraday history by its suffix");
+            assert!(!markets.contains(&m.to_string()), "{m} is no index's");
+            assert!(name.contains("Futures"));
+        }
+        assert_eq!(day_of("2026-12-29 14:30:00"), Some(tradoor_core::time::days_from_civil(2026, 12, 29)));
+        assert_eq!((day_of("0001-01-01"), day_of(""), day_of("2026/12/29")), (None, None, None));
+    }
+
+    #[test]
+    fn a_list_saved_before_futures_were_kept_reads_with_none() {
+        let dir = std::env::temp_dir().join(format!("tradoor-dhan-futures-{}-{}", std::process::id(), crate::now_ms()));
+        let store = Store::new(&dir);
+        let p = parse_all(COMPACT).unwrap();
+        store.save("20261214", COMPACT.as_bytes(), &p.instruments).unwrap();
+        assert!(store.load_parsed().unwrap().1.futures.is_empty());
+        assert_eq!(store.parse_raw_all("20261214").unwrap(), p, "the raw list gives them back");
+        store.save_parsed("20261215", COMPACT.as_bytes(), &p).unwrap();
+        assert_eq!(store.load_parsed().unwrap(), ("20261215".to_string(), p));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

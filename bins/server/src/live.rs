@@ -74,7 +74,7 @@ const REFRESH_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 /// A feed break at least this long, or a clock jump (the machine asleep), leaves a hole in today's bars.
 pub const DARK_MS: i64 = 30_000;
 /// The indices streamed first, in this order (the names `dhan::instruments::NSE_INDICES` gives them); the rest of the broker's after.
-const MAJOR_INDICES: &[&str] = &["index:NIFTY_50_NSEI", "index:NIFTY_BANK_NSEI", "index:NIFTY_FINANCIAL_SERVICES_NSEI", "index:NIFTY_MIDCAP_100_NSEI", "index:NIFTY_SMALLCAP_100_NSEI", "index:INDIA_VIX_NSEI"];
+const MAJOR_INDICES: &[&str] = &["index:NIFTY_50_NSEI", "index:NIFTY_BANK_NSEI", "index:NIFTY_FUT_NSEI", "index:BANKNIFTY_FUT_NSEI", "index:SENSEX", "index:BANKEX", "index:SENSEX_FUT_BSEI", "index:BANKEX_FUT_BSEI", "index:NIFTY_FINANCIAL_SERVICES_NSEI", "index:NIFTY_MIDCAP_100_NSEI", "index:NIFTY_SMALLCAP_100_NSEI", "index:INDIA_VIX_NSEI"];
 
 /// What the hub tells in-process subscribers.
 #[derive(Clone, Debug, PartialEq)]
@@ -680,7 +680,8 @@ impl LiveHub {
     async fn refresh_instruments(&self) -> bool {
         match self.md.instruments().await {
             Ok(list) => {
-                self.set_indices(list.iter().filter(|i| i.segment == Segment::Index).map(|i| i.market.clone()).collect());
+                // The continuous index futures stream with the indices (the adapter resolves each to its front contract).
+                self.set_indices(list.iter().filter(|i| matches!(i.segment, Segment::Index | Segment::NseFno | Segment::BseFno)).map(|i| i.market.clone()).collect());
                 self.replan.notify_one();
                 true
             }
@@ -1100,7 +1101,8 @@ pub mod tests {
 
     #[test]
     fn the_major_indices_are_the_broker_s_names() {
-        let known: Vec<String> = tradoor_brokers::dhan::instruments::NSE_INDICES.iter().map(|(_, _, m)| format!("index:{m}")).collect();
+        use tradoor_brokers::dhan::instruments::{BSE_INDICES, INDEX_FUTURES, NSE_INDICES};
+        let known: Vec<String> = NSE_INDICES.iter().chain(BSE_INDICES.iter()).map(|(_, _, m)| format!("index:{m}")).chain(INDEX_FUTURES.iter().map(|(_, _, m, _)| format!("index:{m}"))).collect();
         for m in MAJOR_INDICES {
             assert!(known.contains(&m.to_string()), "{m} is no market the broker's list makes");
         }

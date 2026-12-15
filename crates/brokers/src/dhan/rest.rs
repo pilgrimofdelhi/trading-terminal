@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use tradoor_core::time::{DAY, MINUTE, civil_from_days};
 use tradoor_core::{Candle, Interval};
 
-use super::instruments::{IDX_I, split_id};
+use super::instruments::{BSE_FNO, IDX_I, NSE_FNO, split_id};
 use crate::config::TokenStore;
 use crate::error::{BrokerError, Result};
 use crate::types::{Instrument, InstrumentId, Secret, Segment};
@@ -71,6 +71,18 @@ pub fn chunks(first: i64, last: i64, max: i64) -> Vec<(i64, i64)> {
         from = to + 1;
     }
     out
+}
+
+/// The chart APIs' `instrument` of an instrument: `INDEX`, `FUTIDX` (an index
+/// future, on NSE_FNO or BSE_FNO) or `EQUITY`.
+pub fn instrument_kind(segment: Segment, api_segment: &str) -> &'static str {
+    match segment {
+        _ if api_segment == IDX_I => "INDEX",
+        Segment::Index => "INDEX",
+        Segment::NseFno | Segment::BseFno => "FUTIDX",
+        _ if api_segment == NSE_FNO || api_segment == BSE_FNO => "FUTIDX",
+        _ => "EQUITY",
+    }
 }
 
 /// Whether a bar opening at `ms` is inside NSE's session.
@@ -372,7 +384,7 @@ impl Rest {
     /// daily (opening at UTC midnight of the IST date) in one.
     pub async fn history(&self, instrument: &Instrument, interval: Interval, from_ms: i64, to_ms: i64) -> Result<Vec<Candle>> {
         let (segment, security_id) = split_id(&instrument.id).ok_or_else(|| BrokerError::NotFound(instrument.id.to_string()))?;
-        let kind = if instrument.segment == Segment::Index || segment == IDX_I { "INDEX" } else { "EQUITY" };
+        let kind = instrument_kind(instrument.segment, segment);
         if from_ms >= to_ms {
             return Ok(Vec::new());
         }

@@ -290,6 +290,54 @@ async fn the_detailed_list_gives_the_days_price_limits() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 15:30 IST on a date, true epoch ms.
+fn ist_close(y: i64, m: u32, d: u32) -> i64 {
+    day(y, m, d) + (15 * 60 + 30 - 330) * MINUTE
+}
+
+#[tokio::test]
+async fn index_futures_resolve_to_their_front_contract_and_ask_futidx_history() {
+    let mock = Mock::answering(vec![(200, NIFTY_5M)]);
+    let root = serve(mock.clone()).await;
+    let dir = temp_dir("futures");
+    let dhan = Dhan::new(config(&root, &dir, "/scrip-master-detailed.csv")).unwrap();
+    let list = dhan.instruments().await.unwrap();
+    // The BSE indices, and the continuous markets as their front contracts (the fixture's run to Feb 2027).
+    assert_eq!(list.iter().find(|i| i.market == "index:BANKEX").map(|i| i.id.as_str()), Some("IDX_I:69"));
+    if tradoor_brokers::now_ms() < ist_close(2026, 12, 29) {
+        assert_eq!(list.iter().find(|i| i.market == "index:NIFTY_FUT_NSEI").map(|i| (i.id.as_str(), i.segment)), Some(("NSE_FNO:58875", Segment::NseFno)));
+        assert_eq!(dhan.resolve("index:BANKNIFTY_FUT_NSEI").map(|i| i.id), Some(InstrumentId::from("NSE_FNO:58872")));
+        assert_eq!(dhan.front_contract("index:NIFTY_FUT_NSEI").map(|c| (c.ticker, c.expiry)), Some(("NIFTY-Dec2026-FUT".into(), "2026-12-29".into())));
+    }
+    let before = ist_close(2026, 12, 29) - MINUTE;
+    let nifty = dhan.resolve_at("index:NIFTY_FUT_NSEI", before).unwrap();
+    assert_eq!((nifty.id.as_str(), nifty.segment, nifty.ticker.as_str(), nifty.lot, nifty.tick), ("NSE_FNO:58875", Segment::NseFno, "NIFTY-Dec2026-FUT", 65, 0.1));
+    assert_eq!(dhan.resolve_at("index:NIFTY_FUT_NSEI", before + MINUTE).unwrap().id.as_str(), "NSE_FNO:54749", "rolled at the close of expiry day");
+    let sensex = dhan.resolve_at("index:SENSEX_FUT_BSEI", before).unwrap();
+    assert_eq!((sensex.id.as_str(), sensex.segment), ("BSE_FNO:1145756", Segment::BseFno));
+    assert_eq!(dhan.resolve_at("index:NIFTY_FUT_NSEI", ist_close(2027, 2, 23)), None);
+    assert!(dhan.resolve("index:FINNIFTY_FUT_NSEI").is_none());
+
+    // Intraday: the contract's own bars, as FUTIDX on NSE_FNO.
+    let r = rest(&root);
+    let open = day(2026, 12, 14) - 330 * MINUTE;
+    r.history(&nifty, Interval::M5, open, open + DAY).await.unwrap();
+    // Daily: continuous by expiryCode 0, on the front contract's id.
+    r.history(&sensex, Interval::D1, day(2026, 12, 1), day(2026, 12, 12)).await.unwrap();
+    let heard = mock.heard();
+    let ask = |h: &Heard| (h.path.clone(), h.body["securityId"].as_str().map(str::to_string), h.body["exchangeSegment"].as_str().map(str::to_string), h.body["instrument"].as_str().map(str::to_string));
+    assert_eq!(ask(&heard[0]), ("/v2/charts/intraday".into(), Some("58875".into()), Some("NSE_FNO".into()), Some("FUTIDX".into())));
+    assert_eq!(ask(&heard[1]), ("/v2/charts/historical".into(), Some("1145756".into()), Some("BSE_FNO".into()), Some("FUTIDX".into())));
+    assert_eq!(heard[1].body["expiryCode"].as_i64(), Some(0));
+    assert_eq!(tradoor_brokers::dhan::rest::instrument_kind(Segment::Index, "IDX_I"), "INDEX");
+    assert_eq!(tradoor_brokers::dhan::rest::instrument_kind(Segment::NseEq, "NSE_FNO"), "FUTIDX");
+
+    // The depth feeds carry NSE's futures, not BSE's (docs/brokers/dhan-api.md §5.4).
+    assert!(tradoor_brokers::dhan::depth::carries(&nifty.id));
+    assert!(!tradoor_brokers::dhan::depth::carries(&sensex.id));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn orders_stay_unsupported() {
     use tradoor_brokers::{Orders, OrderId, OrderKind, OrderModify, OrderRequest, Product, Side};

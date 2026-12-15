@@ -30,7 +30,7 @@ use tradoor_core::{Candle, Interval};
 
 use self::depth::{DepthConfig, DepthEvent, DepthFeed};
 use self::feed::{Directory, Feed, FeedConfig, Target, feed_key};
-use self::instruments::Store;
+use self::instruments::{FutureContract, Parsed, Store};
 use self::rest::Rest;
 use crate::caps::{Capabilities, HistorySpec};
 use crate::config::{DhanConfig, TokenStore};
@@ -78,7 +78,19 @@ struct Index {
     by_market: HashMap<String, Instrument>,
     /// `NSE_EQ:2885` → `index:RELIANCE_NS`.
     by_id: HashMap<String, String>,
+    /// The listed index futures the continuous markets (`index:NIFTY_FUT_NSEI`) pick from.
+    futures: Vec<FutureContract>,
     day: Option<String>,
+}
+
+impl Index {
+    /// A market's instrument at `now_ms`: a continuous future's is its front contract's.
+    fn resolve_at(&self, market: &str, now_ms: i64) -> Option<Instrument> {
+        match self.by_market.get(market) {
+            Some(i) => Some(i.clone()),
+            None => instruments::front(&self.futures, market, now_ms).map(FutureContract::instrument),
+        }
+    }
 }
 
 /// The Dhan adapter.
@@ -142,9 +154,9 @@ impl Dhan {
             depth,
             depth_receiver: Mutex::new(Some(depth_rx)),
         };
-        if let Some((day, list)) = dhan.store.load() {
-            tracing::info!(day, instruments = list.len(), "Dhan: instrument list read from disk");
-            dhan.install(&day, list);
+        if let Some((day, parsed)) = dhan.store.load_parsed() {
+            tracing::info!(day, instruments = parsed.instruments.len(), futures = parsed.futures.len(), "Dhan: instrument list read from disk");
+            dhan.install(&day, parsed);
         }
         Ok(dhan)
     }
@@ -206,11 +218,13 @@ impl Dhan {
         Ok(info)
     }
 
-    fn install(&self, day: &str, list: Vec<Instrument>) {
-        let mut directory = HashMap::with_capacity(list.len());
-        for i in &list {
-            if let Some(key) = feed_key(&i.id) {
-                directory.insert(key, Target { market: Arc::from(i.market.as_str()), tick: i.tick });
+    fn install(&self, day: &str, parsed: Parsed) {
+        let Parsed { instruments: list, futures } = parsed;
+        let mut directory = HashMap::with_capacity(list.len() + futures.len());
+        // Every listed contract feeds its continuous market: the one streamed is the front one.
+        for (id, market, tick) in list.iter().map(|i| (&i.id, &i.market, i.tick)).chain(futures.iter().map(|c| (&c.id, &c.market, c.tick))) {
+            if let Some(key) = feed_key(id) {
+                directory.insert(key, Target { market: Arc::from(market.as_str()), tick });
             }
         }
         if let Ok(mut d) = self.directory.write() {
@@ -219,27 +233,28 @@ impl Dhan {
         if let Ok(mut idx) = self.index.write() {
             idx.by_id = list.iter().map(|i| (i.id.0.clone(), i.market.clone())).collect();
             idx.by_market = list.into_iter().map(|i| (i.market.clone(), i)).collect();
+            idx.futures = futures;
             idx.day = Some(day.to_string());
         }
     }
 
     /// Today's list and its day: from disk when today's is saved, else
     /// downloaded, parsed and saved; the last saved one when the download fails.
-    async fn load_instruments(&self) -> Result<(String, Vec<Instrument>)> {
+    async fn load_instruments(&self) -> Result<(String, Parsed)> {
         let day = instruments::list_day(crate::now_ms());
-        if let Some(list) = self.store.load_day(&day) {
-            // Saved before price limits were kept: read again from the day's raw list.
-            if !list.iter().any(|i| i.limits.is_some())
-                && let Ok(again) = self.store.parse_raw(&day)
-                && again.iter().any(|i| i.limits.is_some())
+        if let Some(parsed) = self.store.load_parsed().filter(|(d, _)| *d == day).map(|(_, p)| p) {
+            // Saved before price limits or index futures were kept: read again from the day's raw list.
+            if (!parsed.instruments.iter().any(|i| i.limits.is_some()) || parsed.futures.is_empty())
+                && let Ok(again) = self.store.parse_raw_all(&day)
+                && (again.instruments.iter().any(|i| i.limits.is_some()) || !again.futures.is_empty())
             {
                 return Ok((day, again));
             }
-            return Ok((day, list));
+            return Ok((day, parsed));
         }
         match self.download(&day).await {
-            Ok(list) => Ok((day, list)),
-            Err(e) => match self.store.load() {
+            Ok(parsed) => Ok((day, parsed)),
+            Err(e) => match self.store.load_parsed() {
                 Some((saved, list)) => {
                     tracing::warn!(error = %e, saved, "Dhan: instrument list download failed; using the last saved");
                     Ok((saved, list))
@@ -267,7 +282,23 @@ impl Dhan {
         idx.by_market.contains_key(&market).then_some(market)
     }
 
-    async fn download(&self, day: &str) -> Result<Vec<Instrument>> {
+    /// The contract a continuous futures market (`index:NIFTY_FUT_NSEI`)
+    /// stands for now: its symbol, expiry, lot. `None` for any other market.
+    pub fn front_contract(&self, market: &str) -> Option<FutureContract> {
+        self.front_contract_at(market, crate::now_ms())
+    }
+
+    /// [`Dhan::front_contract`] at `now_ms`.
+    pub fn front_contract_at(&self, market: &str, now_ms: i64) -> Option<FutureContract> {
+        instruments::front(&self.index.read().ok()?.futures, market, now_ms).cloned()
+    }
+
+    /// [`MarketData::resolve`] at `now_ms` (a continuous future's contract depends on it).
+    pub fn resolve_at(&self, market: &str, now_ms: i64) -> Option<Instrument> {
+        self.index.read().ok()?.resolve_at(market, now_ms)
+    }
+
+    async fn download(&self, day: &str) -> Result<Parsed> {
         let url = &self.config.urls.instruments;
         let resp = self.http.get(url).timeout(Duration::from_secs(300)).send().await.map_err(|e| BrokerError::Network(e.to_string()))?;
         let status = resp.status().as_u16();
@@ -278,15 +309,15 @@ impl Dhan {
         let store = self.store.clone();
         let day = day.to_string();
         tokio::task::spawn_blocking(move || {
-            let list = instruments::parse(&String::from_utf8_lossy(&raw))?;
-            if list.is_empty() {
+            let parsed = instruments::parse_all(&String::from_utf8_lossy(&raw))?;
+            if parsed.instruments.is_empty() {
                 return Err(BrokerError::Decode("instrument list: nothing the terminal trades".into()));
             }
-            if let Err(e) = store.save(&day, &raw, &list) {
+            if let Err(e) = store.save_parsed(&day, &raw, &parsed) {
                 tracing::warn!(error = %e, "Dhan: instrument list not saved");
             }
-            tracing::info!(day, instruments = list.len(), "Dhan: instrument list downloaded");
-            Ok(list)
+            tracing::info!(day, instruments = parsed.instruments.len(), futures = parsed.futures.len(), "Dhan: instrument list downloaded");
+            Ok(parsed)
         })
         .await
         .map_err(|e| BrokerError::Decode(format!("instrument list: {e}")))?
@@ -321,14 +352,20 @@ impl Broker for Dhan {
 impl MarketData for Dhan {
     fn instruments(&self) -> BoxFuture<'_, Result<Vec<Instrument>>> {
         Box::pin(async move {
-            let (day, list) = self.load_instruments().await?;
-            self.install(&day, list.clone());
+            let (day, parsed) = self.load_instruments().await?;
+            let mut list = parsed.instruments.clone();
+            // The continuous futures markets, as their front contracts now.
+            let now = crate::now_ms();
+            list.extend(instruments::INDEX_FUTURES.iter().filter_map(|(_, _, m, _)| instruments::front(&parsed.futures, &format!("index:{m}"), now).map(FutureContract::instrument)));
+            self.install(&day, parsed);
             Ok(list)
         })
     }
 
+    /// A continuous futures market's is its front contract's at this moment
+    /// (rolled at 15:30 IST on the expiry date; `instruments::front`).
     fn resolve(&self, market: &str) -> Option<Instrument> {
-        self.index.read().ok()?.by_market.get(market).cloned()
+        self.resolve_at(market, crate::now_ms())
     }
 
     fn list_day(&self) -> Option<String> {

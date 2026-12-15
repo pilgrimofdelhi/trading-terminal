@@ -41,6 +41,10 @@ pub enum Segment {
     NseEq,
     BseEq,
     Index,
+    /// An index future on NSE (`NSE_FNO`): a continuous front-month market.
+    NseFno,
+    /// An index future on BSE (`BSE_FNO`).
+    BseFno,
 }
 
 /// One tradable thing as a broker lists it, tied to the market the terminal

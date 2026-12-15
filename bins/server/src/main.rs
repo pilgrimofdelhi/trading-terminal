@@ -41,6 +41,7 @@ mod import;
 mod hl_liquidations;
 mod inflate;
 mod indices;
+mod index_futures;
 mod intraday;
 mod intraday_backfill;
 mod journal;
@@ -420,6 +421,8 @@ async fn main() -> anyhow::Result<()> {
             let intraday = intraday::Intraday::open(&cli.data_dir);
             let live = live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max);
             intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe);
+            // NIFTY/BANKNIFTY/SENSEX/BANKEX futures and BANKEX: their daily bars and search entries, from the broker.
+            index_futures::start(&brokers, live.clone());
             let rvol = rvol::Rvol::start(live.clone(), &intraday, &brokers.clock, &cli.data_dir);
             let account = broker_account::AccountSync::start(&brokers, live.clone(), &cli.data_dir);
             let mtf = mtf::Mtf::open(&cli.data_dir, &doh);
