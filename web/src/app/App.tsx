@@ -54,6 +54,7 @@ import {
 import { CAPTURE_KEY, chartControllers, closeOverlay, covered, cycleMagnet, isTypingTarget, MAGNET_KEY, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
 import { openSection, TopSections } from './TopSections';
 import { keyText, SECTIONS, sectionOfKey } from './sections';
+import { quietError } from './errors';
 import { tl, tlf, tlx } from '../lib/i18n';
 
 // Dialogs opened now and then load when first opened: nobody needs them to see a chart.
@@ -625,8 +626,8 @@ export function App() {
     // the rest of that update, and a phone has no console to read it in.
     const told = new Set<string>();
     addEventListener('error', (e) => {
-      // Another site's script says only "Script error.", or names its own address.
-      if ((e.filename && !e.filename.startsWith(location.origin)) || /^Script error/.test(e.message) || told.has(e.message)) return;
+      // Another site's script, the browser's ResizeObserver notice, or said already (errors.ts).
+      if (quietError(e.message, e.filename, location.origin, told)) return;
       told.add(e.message);
       toast({ tone: 'warn', title: 'Something went wrong', body: e.message }, 20_000);
     });

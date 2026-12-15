@@ -228,7 +228,7 @@ async fn a_full_day_confirm_ticket_partial_breakeven_trail_and_exit() {
     let tickets = t.trade.tickets_view();
     let tk = tickets[0].clone();
     assert_eq!(tickets.as_array().unwrap().len(), 1, "{tickets}");
-    assert_eq!(keys(&tk), sorted(&["id", "market", "symbol", "side", "qty", "entryLimit", "stop", "slLimit", "riskRs", "riskPct", "notional", "rvol", "reason", "created", "expires"]));
+    assert_eq!(keys(&tk), sorted(&["id", "market", "symbol", "side", "qty", "entryLimit", "stop", "slLimit", "riskRs", "riskPct", "notional", "rvol", "reason", "product", "created", "expires"]));
     // Entry 101.6 × 1.001 → 101.75; stop at today's low 99; 5,000 / 2.75 → 1,818.
     assert_eq!((tk["entryLimit"].clone(), tk["stop"].clone(), tk["slLimit"].clone(), tk["qty"].clone(), tk["side"].clone(), tk["symbol"].clone()), (json!(101.75), json!(99.0), json!(98.5), json!(1818), json!("buy"), json!("AAA")));
     assert_eq!(tk["expires"].as_i64().unwrap() - tk["created"].as_i64().unwrap(), 120_000);
@@ -1357,4 +1357,199 @@ async fn an_mtf_partial_sells_after_the_stop_comes_down() {
     let p = t.position(B);
     assert_eq!((p["qty"].clone(), p["partialDone"].clone(), p["stop"].clone()), (json!(50), json!(true), json!(199.0)), "{p}");
     assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Mtf, 50, 199.0)]);
+}
+
+/// The paper orders whose tag has `part` (`:carry-sell:`, `:carry-buy:`), as they ended.
+fn tagged(t: &T, part: &str) -> Vec<tradoor_brokers::OrderState> {
+    t.trade.with(|i| i.broker.orders().into_iter().filter(|o| o.request.tag.contains(part)).collect())
+}
+
+/// The owner's MTF decision: a carry is a sale of the intraday shares and a
+/// buy back as MTF (Dhan cannot convert MIS to MTF), each a market order with
+/// the paper account's slippage; one trade throughout, one stop after, and
+/// the journal shows it as one MIS→MTF record with the switch's cost.
+#[tokio::test]
+async fn a_carry_sells_the_intraday_shares_and_buys_them_back_as_mtf() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    // 10 bps a market order.
+    t.trade.reset_paper_with(None, false, Some(10.0)).unwrap();
+    two_positions_to_review(&mut t).await;
+    t.timer(15, 0, 0).await;
+    let a_id = t.position(A)["id"].as_str().unwrap().to_string();
+    let qty = t.position(A)["qty"].as_u64().unwrap() as u32;
+    t.timer(15, 15, 0).await;
+    let a = t.position(A);
+    assert_eq!((a["status"].clone(), a["product"].clone(), a["carried"].clone(), a["qty"].clone()), (json!("open"), json!("mtf"), json!(true), json!(qty)), "{a}");
+    // Two filled market orders: the sale at 104.50 − 10 bps, the buy back at 104.50 + 10 bps.
+    let (sells, buys) = (tagged(&t, ":carry-sell:"), tagged(&t, ":carry-buy:"));
+    assert_eq!((sells.len(), buys.len()), (1, 1));
+    let (sell, buy) = (&sells[0], &buys[0]);
+    assert_eq!((sell.status, sell.request.side, sell.request.product, sell.request.kind, sell.filled_qty), (OrderStatus::Filled, tradoor_brokers::Side::Sell, tradoor_brokers::Product::Intraday, tradoor_brokers::OrderKind::Market, qty));
+    assert_eq!((buy.status, buy.request.side, buy.request.product, buy.request.kind, buy.filled_qty), (OrderStatus::Filled, tradoor_brokers::Side::Buy, tradoor_brokers::Product::Mtf, tradoor_brokers::OrderKind::Market, qty));
+    let (sp, bp) = (sell.avg_price.unwrap(), buy.avg_price.unwrap());
+    assert_eq!((sp, bp), (104.4, 104.6));
+    // The paper books: no intraday shares left in A, the MTF book holds them at the buy back's price.
+    let books = t.trade.with(|i| i.broker.positions_detail());
+    assert!(books.iter().all(|b| b.market != A || b.product != tradoor_brokers::Product::Intraday || b.qty == 0), "{books:?}");
+    let mtf = books.iter().find(|b| b.market == A && b.product == tradoor_brokers::Product::Mtf).unwrap();
+    assert_eq!((mtf.qty, mtf.avg_price), (qty as i64, 104.6));
+    // One broker-side stop, for the MTF shares at the carry day's low.
+    assert_eq!(stops_of(&t, A), [(tradoor_brokers::Product::Mtf, qty, 99.0)]);
+    // The switch's cost is in the trade's P&L (entry kept): 0.20 × qty, realised today.
+    let (entry, realised) = t.trade.with(|i| {
+        let p = &i.st.positions.iter().find(|p| p.p.id == a_id).unwrap().p;
+        (p.entry, p.realised)
+    });
+    assert!(entry < sp && (realised + 0.2 * qty as f64).abs() < 0.01, "realised {realised}");
+    t.trade.flush().await;
+    let lines = t.journal(MON);
+    let carry = lines.iter().find(|l| l["type"] == "carry").unwrap();
+    assert_eq!((carry["sold"].clone(), carry["sellPrice"].clone(), carry["buyPrice"].clone(), carry["trimQty"].clone()), (json!(qty), json!(104.4), json!(104.6), json!(0)), "{carry}");
+    assert!((carry["switchCost"].as_f64().unwrap() - 0.2 * qty as f64).abs() < 0.01);
+    // Not journalled as unmanaged fills: the journal would count them twice.
+    assert!(!lines.iter().any(|l| l["type"] == "paperFill" && l["market"] == A), "no paperFill for the switch");
+    // Out the next morning at 106: the trade's P&L is the account's.
+    t.timer(15, 36, 0).await;
+    t.day = MON.add_days(1);
+    t.timer(9, 0, 0).await;
+    t.tick(A, 9, 15, 5, 106.0).await;
+    t.trade.exit(&a_id, None).unwrap();
+    t.tick(A, 9, 16, 5, 106.0).await;
+    let a = t.position(A);
+    assert_eq!(a["status"], "closed", "{a}");
+    t.trade.flush().await;
+    // The journal: one MIS→MTF trade, both legs among its fills, the switch's cost told.
+    let j = crate::journal::auto::AutoJournal::new(&t.r.dir, None, Arc::new(|| ms(MON.add_days(1), 16, 0, 0)));
+    let book = j.build();
+    let ours: Vec<_> = book.records.iter().filter(|r| r.market == A).collect();
+    assert_eq!(ours.len(), 1, "{:?}", ours.iter().map(|r| r.id.clone()).collect::<Vec<_>>());
+    let rec = ours[0];
+    assert_eq!((rec.id.clone(), rec.product.as_str(), rec.product_path.as_str(), rec.status.as_str(), rec.carried), (format!("paper-{a_id}"), "mis-mtf", "MIS→MTF", "closed", true));
+    let c = rec.carry.as_ref().unwrap();
+    assert_eq!((c.sold, c.sell_price, c.buy_price), (Some(qty as f64), Some(104.4), Some(104.6)));
+    assert!((c.switch_cost.unwrap() - 0.2 * qty as f64).abs() < 0.01);
+    let roles: Vec<&str> = rec.fills.iter().map(|f| f.role.as_str()).collect();
+    assert_eq!(roles, ["entry", "carry-sell", "carry-buy", "exit"]);
+    assert!(rec.timeline.iter().any(|m| m.kind == "carry" && m.text.starts_with("Carried MIS→MTF: sold")), "{:?}", rec.timeline);
+    // Gross P&L: (106 − entry − slip of the exit) × qty less the switch: as the position closed it.
+    let pos_pnl = t.journal(MON.add_days(1)).iter().find(|l| l["type"] == "closed" && l["positionId"] == a_id.as_str()).unwrap()["pnl"].as_f64().unwrap();
+    assert_eq!(rec.pnl_gross, Some(pos_pnl));
+    assert!(rec.charges.total > 0.0 && rec.pnl_net.unwrap() < pos_pnl);
+    // The night's MTF interest, charged by the paper broker at the morning's sale
+    // (not at a close), is journalled with the position and in the record's net (the replay's bug).
+    let interest: Vec<Value> = t.journal(MON.add_days(1)).into_iter().filter(|l| l["type"] == "mtfInterest").collect();
+    assert_eq!(interest.len(), 1, "{interest:?}");
+    assert_eq!(interest[0]["items"][0]["positionId"], a_id.as_str());
+    let charged = interest[0]["charged"].as_f64().unwrap();
+    assert!(charged > 0.0);
+    assert!((rec.interest - charged).abs() < 0.01, "{} vs {charged}", rec.interest);
+    assert_eq!(rec.pnl_net, Some(crate::journal::auto::record::money(pos_pnl - rec.charges.total - rec.interest)));
+}
+
+/// The owner's MTF decision: a swing item enters as MTF straight away when it
+/// is MTF-eligible (sized at its MTF leverage, never reviewed), and as MIS when
+/// it is not, never carried: squared off at 15:15.
+#[tokio::test]
+async fn a_swing_item_enters_as_mtf_when_eligible_and_as_mis_when_not() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Swing), (B, ItemMode::Inherit, ItemProduct::Swing)]).await;
+    t.tick(NIFTY, 9, 16, 0, 20_100.0).await;
+    t.breakout_a().await;
+    let a = t.position(A);
+    assert_eq!((a["status"].clone(), a["product"].clone()), (json!("open"), json!("mtf")), "{a}");
+    let qty = a["qty"].as_u64().unwrap() as i64;
+    let books = t.trade.with(|i| i.broker.positions_detail());
+    let book = books.iter().find(|b| b.market == A).unwrap();
+    assert_eq!((book.product, book.qty), (tradoor_brokers::Product::Mtf, qty));
+    // Margin at the MTF list's 4×.
+    assert!((book.margin - qty as f64 * book.avg_price / 4.0).abs() < 0.01, "{book:?}");
+    assert_eq!(stops_of(&t, A).len(), 1);
+    assert_eq!(stops_of(&t, A)[0].0, tradoor_brokers::Product::Mtf);
+    // B is not on the MTF list: MIS.
+    t.tick(B, 10, 6, 0, 199.0).await;
+    t.tick(B, 10, 9, 30, 202.0).await;
+    t.tick(B, 10, 10, 5, 202.1).await;
+    assert_eq!(t.position(B)["product"], "intraday");
+    t.tick(A, 14, 58, 0, 104.5).await;
+    t.tick(B, 14, 58, 0, 206.0).await;
+    t.tick(NIFTY, 14, 58, 0, 20_150.0).await;
+    t.timer(15, 0, 0).await;
+    let rows = t.trade.review_view();
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "only the MIS position is reviewed: {rows:?}");
+    assert_eq!((rows[0]["market"].clone(), rows[0]["carry"].clone(), rows[0]["checks"]["mtf"].clone()), (json!(B), json!(false), json!(false)));
+    t.timer(15, 15, 0).await;
+    assert_eq!((t.position(B)["status"].clone(), t.position(B)["exitReason"].clone()), (json!("closed"), json!("squareOff")));
+    assert_eq!((t.position(A)["status"].clone(), t.position(A)["product"].clone()), (json!("open"), json!("mtf")));
+    assert!(tagged(&t, ":carry-").is_empty(), "nothing to switch");
+    t.trade.flush().await;
+    let lines = t.journal(MON);
+    assert!(lines.iter().any(|l| l["type"] == "entryOrder" && l["market"] == A && l["product"] == "mtf" && l["origin"] == "auto"));
+    assert!(lines.iter().any(|l| l["type"] == "entryOrder" && l["market"] == B && l["product"] == "intraday"));
+}
+
+/// A swing ticket is an MTF ticket; the MTF cap blocks an MTF entry that would pass it.
+#[tokio::test]
+async fn a_swing_ticket_is_mtf_and_the_mtf_cap_blocks() {
+    let mut t = T::new(Settings { mtf_max_capital_x: 0.1, ..settings(Mode::Confirm) }).await;
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Swing)]).await;
+    t.breakout_a().await;
+    // 0.1 × 10L = 1L of MTF at most; the ticket's ~5,000 shares at 101.70 would pass it.
+    assert!(t.trade.tickets_view().as_array().unwrap().is_empty());
+    let it = t.item(A).await;
+    assert_eq!(it["state"]["status"], "blocked");
+    assert!(it["state"]["reason"].as_str().unwrap().contains("MTF value would pass 0.1× capital"), "{it}");
+    t.trade.put_settings(settings(Mode::Confirm)).unwrap();
+    t.trade.with(|i| i.st.items.clear());
+    t.tick(A, 10, 9, 30, 101.7).await;
+    t.tick(A, 10, 10, 5, 101.8).await;
+    let tk = t.trade.tickets_view()[0].clone();
+    assert_eq!(tk["product"], "mtf", "{tk}");
+    let id = tk["id"].as_str().unwrap().to_string();
+    t.trade.confirm(&id, None).unwrap();
+    t.tick(A, 10, 10, 30, 101.8).await;
+    assert_eq!(t.position(A)["product"], "mtf");
+}
+
+/// A carry that can no longer be done at 15:15 (margin, or off the MTF list)
+/// squares off, journalled `carryFailed`; nothing is sold to be bought back.
+#[tokio::test]
+async fn a_carry_without_the_margin_or_eligibility_squares_off() {
+    for case in ["margin", "eligibility"] {
+        let mut t = T::new(settings(Mode::Auto)).await;
+        // 2L in the paper account: at 1× the buy back of A's ~1.9L cannot be had after B's margin.
+        t.trade.reset_paper(Some(200_000.0), false).unwrap();
+        two_positions_to_review(&mut t).await;
+        t.timer(15, 0, 0).await;
+        assert_eq!(t.trade.review_view().as_array().unwrap().iter().find(|r| r["market"] == A).unwrap()["carry"], true, "{case}");
+        t.trade.with(|i| i.daily.get_mut(A).unwrap().mtf = if case == "margin" { Some(Some(1.0)) } else { None });
+        t.timer(15, 15, 0).await;
+        t.tick(A, 15, 15, 30, 104.5).await;
+        let a = t.position(A);
+        assert_eq!((a["status"].clone(), a["exitReason"].clone(), a["product"].clone()), (json!("closed"), json!("squareOff"), json!("intraday")), "{case}: {a}");
+        assert!(tagged(&t, ":carry-").is_empty(), "{case}");
+        t.trade.flush().await;
+        let failed = t.journal(MON).into_iter().find(|l| l["type"] == "carryFailed").unwrap();
+        let why = failed["reason"].as_str().unwrap().to_string();
+        assert!(if case == "margin" { why.contains("MTF margin") } else { why.contains("Not MTF-eligible") }, "{case}: {why}");
+    }
+}
+
+/// The replay's bug: a manual MTF buy of a stock not in the plan took the paper
+/// account's default MTF leverage (4×), not the MTF list's, so its margin and
+/// its interest were off; and its stop was journalled as the 1% floor's.
+#[tokio::test]
+async fn a_manual_mtf_buy_off_the_plan_uses_the_mtf_lists_leverage_and_its_own_stop() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.info.mtf.lock().unwrap().insert(B.into(), Some(2.0));
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.tick(B, 10, 0, 0, 200.0).await;
+    t.trade.order(mbuy(B, 100, "market", None, "mtf", Some(195.0))).unwrap();
+    let books = t.trade.with(|i| i.broker.positions_detail());
+    let b = books.iter().find(|b| b.market == B).unwrap();
+    assert_eq!(b.product, tradoor_brokers::Product::Mtf);
+    assert!((b.margin - 100.0 * b.avg_price / 2.0).abs() < 0.01, "{b:?}");
+    t.trade.flush().await;
+    let order = t.journal(MON).into_iter().find(|l| l["type"] == "entryOrder" && l["market"] == B).unwrap();
+    assert_eq!(order["stopBasis"], "manual", "{order}");
 }

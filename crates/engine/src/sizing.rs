@@ -27,6 +27,8 @@ pub enum StopBasis {
     DayLow,
     MinPct,
     Atr,
+    /// The owner's own stop (a manual order's).
+    Manual,
 }
 
 /// Which limit set the quantity.

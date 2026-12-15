@@ -129,6 +129,8 @@ export interface Ticket {
   notional: number;
   rvol: number | null;
   reason: string;
+  /** `mtf`: a swing stock on the MTF list, bought as MTF from the start. Absent from an older server: intraday. */
+  product?: 'intraday' | 'mtf';
   created: number;
   expires: number;
 }

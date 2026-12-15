@@ -49,8 +49,21 @@ pub enum ItemProduct {
     Auto,
     /// Never carried.
     Mis,
-    /// Carried unless it cannot be (see [`crate::review`]).
+    /// Held overnight: an MTF-eligible stock enters as MTF from the start
+    /// ([`ItemProduct::entry_product`]); one that is not trades as MIS and is
+    /// never carried (see [`crate::review`]).
     Swing,
+}
+
+impl ItemProduct {
+    /// The product an entry of this item is bought as: MTF for a swing item
+    /// that is MTF-eligible, else MIS (intraday, reviewed at 15:00).
+    pub fn entry_product(self, mtf_eligible: bool) -> crate::position::Product {
+        match self {
+            ItemProduct::Swing if mtf_eligible => crate::position::Product::Mtf,
+            _ => crate::position::Product::Mis,
+        }
+    }
 }
 
 /// A plan item's mode override.
@@ -316,6 +329,15 @@ pub(crate) mod tests {
 
     fn input() -> EntryInput<'static> {
         EntryInput { market: "index:RELIANCE_NS", pdh: 1000.0, last: 1005.0, day_low: 990.0, atr_daily: Some(30.0), rvol: Some(2.5), entries_today: 0, last_stopped_out: false, tick: 0.05 }
+    }
+
+    #[test]
+    fn swing_enters_as_mtf_only_when_eligible() {
+        use crate::position::Product;
+        let cases = [(ItemProduct::Swing, true, Product::Mtf), (ItemProduct::Swing, false, Product::Mis), (ItemProduct::Auto, true, Product::Mis), (ItemProduct::Mis, true, Product::Mis), (ItemProduct::Auto, false, Product::Mis)];
+        for (item, eligible, want) in cases {
+            assert_eq!(item.entry_product(eligible), want, "{item:?} {eligible}");
+        }
     }
 
     #[test]

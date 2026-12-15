@@ -103,6 +103,14 @@ Deno.test('a trade parses, odd fields falling back to nothing', () => {
   assertEquals(parseTrade(null), null);
 });
 
+Deno.test("a carry's sale and buy back come through the parser (the replay's bug: they were dropped, so the switch's cost never showed)", () => {
+  const c = parseTrade({ ...TRADE, carried: true, carry: { ts: 5, qty: 138, stop: 1949, trimQty: 0, sold: 138, sellPrice: 1979.51, buyPrice: 1981.49, switchCost: 273.24 } })!.carry;
+  assertEquals(c, { ts: 5, qty: 138, stop: 1949, trimQty: 0, sold: 138, sellPrice: 1979.51, buyPrice: 1981.49, switchCost: 273.24 });
+  // An older carry (a conversion): no legs.
+  assertEquals(parseTrade({ ...TRADE, carry: { ts: 5, qty: 10, stop: 9, trimQty: 0 } })!.carry?.switchCost, null);
+  assertEquals(parseTrade(TRADE)!.carry, null);
+});
+
 Deno.test('a detail keeps well-formed bars only', () => {
   const d = parseDetail({ ...TRADE, bars: [[1, 2, 3, 1, 2, 9], [1, 2, 'x', 1, 2], [5, 1, 2, 0.5, 1.5]], stopMoves: [{ ts: 1, why: 'initial', from: null, to: 99 }], timeline: [{ ts: 1, kind: 'fill', text: 'Bought' }] })!;
   assertEquals(d.bars, [[1, 2, 3, 1, 2, 9], [5, 1, 2, 0.5, 1.5, 0]]);

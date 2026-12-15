@@ -59,6 +59,18 @@ pub struct Carry {
     pub qty: f64,
     pub stop: f64,
     pub trim_qty: f64,
+    /// The carry as a sale and a buy back (a real broker cannot convert MIS
+    /// to MTF): intraday shares sold, at what price, the MTF buy back's price,
+    /// and what the two cost against each other, (buy − sell) × qty, already
+    /// in the trade's P&L. `None` for a carry from before (a conversion).
+    #[serde(default)]
+    pub sold: Option<f64>,
+    #[serde(default)]
+    pub sell_price: Option<f64>,
+    #[serde(default)]
+    pub buy_price: Option<f64>,
+    #[serde(default)]
+    pub switch_cost: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -509,13 +521,37 @@ impl PaperBuilder {
                 }
             }
             "carry" => {
-                let c = Carry { ts: t, qty: f(v, "qty").unwrap_or(0.0), stop: f(v, "stop").unwrap_or(0.0), trim_qty: f(v, "trimQty").unwrap_or(0.0) };
+                let c = Carry {
+                    ts: t,
+                    qty: f(v, "qty").unwrap_or(0.0),
+                    stop: f(v, "stop").unwrap_or(0.0),
+                    trim_qty: f(v, "trimQty").unwrap_or(0.0),
+                    sold: f(v, "sold"),
+                    sell_price: f(v, "sellPrice"),
+                    buy_price: f(v, "buyPrice"),
+                    switch_cost: f(v, "switchCost"),
+                };
+                let trim_why = self.partial_why.remove(&pos);
                 if let Some(r) = self.rec(&pos) {
                     r.carried = true;
                     if r.product == "mis" {
                         r.product = "mis-mtf".into();
                     }
-                    r.note(t, "carry", format!("Carried to MTF: {} shares, overnight stop {}{}", c.qty, inr(c.stop), if c.trim_qty > 0.0 { format!(", {} trimmed", c.trim_qty) } else { String::new() }));
+                    let trimmed = if c.trim_qty > 0.0 { format!(", {} trimmed", c.trim_qty) } else { String::new() };
+                    match (c.sold, c.sell_price, c.buy_price) {
+                        (Some(sold), Some(sp), Some(bp)) => {
+                            // Both legs are this trade's: the sale (the trim among it) and the MTF buy back.
+                            let n = r.fills.len();
+                            r.fills.push(FillRow { ts: t, buy: false, qty: sold, price: sp, order: format!("{pos}:carry-sell:{n}"), role: "carry-sell".into() });
+                            r.fills.push(FillRow { ts: t, buy: true, qty: c.qty, price: bp, order: format!("{pos}:carry-buy:{n}"), role: "carry-buy".into() });
+                            if c.trim_qty > 0.0 {
+                                r.partials.push(Leg { ts: t, qty: c.trim_qty, price: sp, expected: None, reason: trim_why.unwrap_or_else(|| "Carry trim".into()), gap: false });
+                            }
+                            let cost = c.switch_cost.unwrap_or((bp - sp) * c.qty);
+                            r.note(t, "carry", format!("Carried MIS→MTF: sold {sold} intraday at {}, bought {} back as MTF at {} (switch cost {}), overnight stop {}{trimmed}", inr(sp), c.qty, inr(bp), rs(cost), inr(c.stop)));
+                        }
+                        _ => r.note(t, "carry", format!("Carried to MTF: {} shares, overnight stop {}{trimmed}", c.qty, inr(c.stop))),
+                    }
                     r.carry = Some(c);
                 }
             }

@@ -212,15 +212,18 @@ async fn kill(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ResetBody {
     capital: Option<f64>,
     #[serde(default)]
     force: bool,
+    /// The new account's market-order slippage, basis points (default: the old account's).
+    slippage_bps: Option<f64>,
 }
 
 async fn paper_reset(State(api): State<TradeApi>, headers: HeaderMap, bytes: Bytes) -> ApiResult<Json<Value>> {
     owner(&api, headers).await?;
     let b = body::<ResetBody>(&bytes)?;
-    let (capital, force) = b.map_or((None, false), |b| (b.capital, b.force));
-    api.trade.reset_paper(capital, force).map(Json)
+    let (capital, force, slippage) = b.map_or((None, false, None), |b| (b.capital, b.force, b.slippage_bps));
+    api.trade.reset_paper_with(capital, force, slippage).map(Json)
 }

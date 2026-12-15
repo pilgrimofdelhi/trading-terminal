@@ -249,6 +249,44 @@ fn a_carry_to_mtf_over_two_days_with_interest() {
     assert!(rec.timeline.iter().any(|m| m.kind == "interest"));
 }
 
+/// The carry as a sale and a buy back (Dhan cannot convert MIS to MTF): both
+/// legs are the trade's fills, the trim a partial, the switch's cost told.
+#[test]
+fn a_carry_by_sale_and_buy_back_is_one_trade_with_both_legs() {
+    let r = rig("switch", None);
+    let tue = mon().add_days(1);
+    let pos = "20261214-AAA-1";
+    let mut day1: Vec<Value> = full_day(mon(), pos).into_iter().take(5).collect();
+    day1.extend([
+        json!({"type":"review","ts":at(mon(),15,0),"market":A,"positionId":pos,"carry":true,"checks":{"mtf":true,"rMultiple":true,"closeInRange":true,"noEvents":true,"marketOk":true,"margin":true},"reasons":[],"decidedBy":"rules"}),
+        json!({"type":"partial","ts":at(mon(),15,15),"market":A,"positionId":pos,"qty":318,"limit":104.4,"at":104.4,"reason":"Carry trim: ₹4,726.80 carried risk over 0.5% of capital (₹5,000)"}),
+        json!({"type":"carry","ts":at(mon(),15,15),"market":A,"positionId":pos,"qty":1500,"stop":99.0,"trimQty":318,"carriedRisk":3900.0,"sold":1818,"sellPrice":104.4,"buyPrice":104.6,"switchCost":300.0}),
+        json!({"type":"stopMove","ts":at(mon(),15,15),"market":A,"positionId":pos,"why":"carry","from":99.0,"to":99.0,"slLimit":98.5}),
+    ]);
+    r.paper(mon(), &day1);
+    r.paper(tue, &[
+        json!({"type":"partial","ts":at(tue,10,0),"market":A,"positionId":pos,"qty":750,"limit":105.6,"at":105.7,"reason":"+4% from entry 101.60"}),
+        json!({"type":"fill","ts":at(tue,10,1),"market":A,"positionId":pos,"role":"partial","buy":false,"qty":750,"price":105.7,"expected":105.6,"slippage":-0.1}),
+        json!({"type":"exit","ts":at(tue,11,0),"market":A,"positionId":pos,"reason":"manual","qty":750,"limit":106.0,"at":106.0,"gap":false}),
+        json!({"type":"fill","ts":at(tue,11,0),"market":A,"positionId":pos,"role":"exit","buy":false,"qty":750,"price":106.0,"expected":106.0,"slippage":0.0}),
+        json!({"type":"closed","ts":at(tue,11,0),"market":A,"positionId":pos,"reason":"manual","pnl":7000.0,"rMultiple":1.48,"maeR":0.1,"mfeR":1.8,"product":"mtf"}),
+    ]);
+    let rec = r.record(&format!("paper-{pos}"));
+    assert_eq!((rec.product.as_str(), rec.product_path.as_str(), rec.carried, rec.status.as_str()), ("mis-mtf", "MIS→MTF", true, "closed"));
+    let c = rec.carry.clone().unwrap();
+    assert_eq!((c.qty, c.trim_qty, c.sold, c.sell_price, c.buy_price, c.switch_cost), (1500.0, 318.0, Some(1818.0), Some(104.4), Some(104.6), Some(300.0)));
+    let fills: Vec<(&str, bool, f64, f64)> = rec.fills.iter().map(|f| (f.role.as_str(), f.buy, f.qty, f.price)).collect();
+    assert_eq!(fills, [("entry", true, 1818.0, 101.6), ("carry-sell", false, 1818.0, 104.4), ("carry-buy", true, 1500.0, 104.6), ("partial", false, 750.0, 105.7), ("exit", false, 750.0, 106.0)]);
+    // The trim is a partial leg of its own reason; the later +4% partial keeps its own.
+    let legs: Vec<(f64, &str)> = rec.partials.iter().map(|l| (l.qty, l.reason.as_str())).collect();
+    assert_eq!(legs, [(318.0, "Carry trim: ₹4,726.80 carried risk over 0.5% of capital (₹5,000)"), (750.0, "+4% from entry 101.60")]);
+    // Only "carried": a carry trim is not the trade's own partial… but the later one is.
+    assert!(rec.auto_tags.contains(&"carried".to_string()) && rec.auto_tags.contains(&"partial".to_string()));
+    assert!(rec.timeline.iter().any(|m| m.text == "Carried MIS→MTF: sold 1818 intraday at 104.40, bought 1500 back as MTF at 104.60 (switch cost ₹300.00), overnight stop 99.00, 318 trimmed"), "{:?}", rec.timeline);
+    // Four orders' brokerage at least (entry, sale, buy back, two sells): every leg charged.
+    assert!(rec.charges.brokerage > 0.0 && rec.pnl_net.unwrap() < 7000.0);
+}
+
 #[test]
 fn a_paper_reset_in_between_ends_what_was_open_and_its_closing_fills_are_not_trades_twice() {
     let r = rig("reset", None);

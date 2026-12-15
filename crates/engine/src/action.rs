@@ -47,9 +47,15 @@ pub enum Action {
     /// that already has an exit order, it means: re-price that order to `limit`.
     #[serde(rename_all = "camelCase")]
     Exit { position_id: String, market: String, qty: u32, limit: f64, reason: ExitReason, gap: bool },
-    /// Convert `qty` of the intraday position to MTF (the carry).
+    /// The carry: sell all `sell_qty` shares of the intraday position at
+    /// market, then buy `keep_qty` of them back at market as MTF (role-less
+    /// paper orders, each with the market-order slippage); `sell_qty −
+    /// keep_qty` is the carry's trim. The server reports both fills to
+    /// [`crate::Position::switched_to_mtf`], which sets the overnight stop at
+    /// `stop`. A real broker cannot convert MIS to MTF (Dhan's Convert Position
+    /// has no MTF), hence a sale and a new buy rather than a conversion.
     #[serde(rename_all = "camelCase")]
-    ConvertToMtf { position_id: String, market: String, qty: u32 },
+    SwitchToMtf { position_id: String, market: String, sell_qty: u32, keep_qty: u32, stop: f64 },
 }
 
 /// What one step decided: orders to place or change, journal lines to write,
@@ -79,7 +85,10 @@ mod tests {
                 Action::Exit { position_id: "p1".into(), market: "index:A_NS".into(), qty: 10, limit: 95.05, reason: ExitReason::StopGap, gap: true },
                 r#"{"action":"exit","positionId":"p1","market":"index:A_NS","qty":10,"limit":95.05,"reason":"stopGap","gap":true}"#,
             ),
-            (Action::ConvertToMtf { position_id: "p1".into(), market: "index:A_NS".into(), qty: 5 }, r#"{"action":"convertToMtf","positionId":"p1","market":"index:A_NS","qty":5}"#),
+            (
+                Action::SwitchToMtf { position_id: "p1".into(), market: "index:A_NS".into(), sell_qty: 5, keep_qty: 3, stop: 97.0 },
+                r#"{"action":"switchToMtf","positionId":"p1","market":"index:A_NS","sellQty":5,"keepQty":3,"stop":97.0}"#,
+            ),
         ];
         for (a, want) in cases {
             assert_eq!(serde_json::to_string(&a).unwrap(), want);

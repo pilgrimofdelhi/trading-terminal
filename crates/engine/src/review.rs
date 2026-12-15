@@ -17,16 +17,21 @@
 //! Per-stock product override:
 //! - `auto`: carry only if all six pass.
 //! - `mis`: never carried.
-//! - `swing`: the owner has said to hold it, so the judgement checks (R,
-//!   close in range, events, market) are reported as warnings but do not
-//!   block. What cannot be waived still must pass: MTF eligibility (no MTF, no
-//!   carry), the stop not hit / nothing working (there must be a position to
-//!   carry), and margin with the MTF cap. The carry itself still re-stops at
-//!   the day's low and trims to `riskPct` of capital.
+//! - `swing`: the owner has said to hold it. An MTF-eligible swing stock is
+//!   bought as MTF from the start ([`ItemProduct::entry_product`]), so it
+//!   never comes here; one that is not eligible trades as MIS and is never
+//!   carried (no MTF, no carry). Should a swing position come here anyway
+//!   (say, the MTF list only had it after the entry), the judgement checks
+//!   (R, close in range, events, market) are reported as warnings but do not
+//!   block; what cannot be waived still must pass: MTF eligibility, the stop
+//!   not hit / nothing working (there must be a position to carry), and
+//!   margin with the MTF cap. The carry itself still re-stops at the day's
+//!   low and trims to `riskPct` of capital.
 //!
 //! The decision is advice until `squareOff`: the owner can override it
-//! ([`ReviewDecision::overridden`]); then the server calls
-//! [`crate::Position::carry`] or, at `squareOff`, [`crate::Position::exit`].
+//! ([`ReviewDecision::overridden`]); at `squareOff` the server then calls
+//! [`crate::Position::carry`] (a sale of the intraday shares and a buy back
+//! as MTF: a real broker cannot convert MIS to MTF) or [`crate::Position::exit`].
 
 use serde::{Deserialize, Serialize};
 
@@ -208,7 +213,7 @@ pub fn review(p: &Position, i: &ReviewInput, s: &Settings) -> ReviewDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::action::{Action, OrderRole};
+    use crate::action::Action;
     use crate::position::tests::pos;
     use crate::position::Product;
 
@@ -365,11 +370,10 @@ mod tests {
         let d = review(&p, &input(&next, &ev), &s);
         assert!(d.carry, "{:?}", d.reasons);
         let out = p.carry(97.0, 1, &s);
-        // keep ⌊5000/3⌋ = 1666, sell 1334.
-        assert!(matches!(&out.actions[0], Action::ConvertToMtf { qty: 3000, .. }));
-        assert!(matches!(&out.actions[1], Action::PartialExit { qty: 1334, .. }));
-        assert!(matches!(&out.actions[2], Action::ModifyStop { qty: 1666, trigger, .. } if *trigger == 97.0));
-        p.on_fill(OrderRole::Partial, 1334, 102.9, 2);
+        // keep ⌊5000/3⌋ = 1666 of the 3000 sold; the 1334 trimmed are not bought back.
+        assert!(matches!(&out.actions[..], [Action::SwitchToMtf { sell_qty: 3000, keep_qty: 1666, stop, .. }] if *stop == 97.0));
+        let out = p.switched_to_mtf(3000, 102.9, 1666, 103.0, 97.0, 2, &s);
+        assert!(matches!(&out.actions[..], [Action::ModifyStop { qty: 1666, trigger, .. }] if *trigger == 97.0));
         assert_eq!(p.qty, 1666);
         assert_eq!(p.product, Product::Mtf);
         assert!((p.open_risk() - 4998.0).abs() < 1e-9);

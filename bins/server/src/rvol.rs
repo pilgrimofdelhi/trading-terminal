@@ -89,7 +89,12 @@ fn reason_of(symbol: &str) -> &'static str {
 impl Rvol {
     /// The service, and its task working out the streamed markets' baselines each morning.
     pub fn start(live: Option<Arc<LiveHub>>, intraday: &Arc<Intraday>, clock: &NseClock, data_dir: &Path) -> Arc<Self> {
-        let rvol = Self::new(live, intraday.clone(), clock.clone(), data_dir, Arc::new(tradoor_brokers::now_ms));
+        Self::start_with(live, intraday, clock, data_dir, Arc::new(tradoor_brokers::now_ms))
+    }
+
+    /// [`Self::start`] on a clock of the caller's (replay mode).
+    pub fn start_with(live: Option<Arc<LiveHub>>, intraday: &Arc<Intraday>, clock: &NseClock, data_dir: &Path, now: Clock) -> Arc<Self> {
+        let rvol = Self::new(live, intraday.clone(), clock.clone(), data_dir, now);
         if rvol.live.is_some() {
             let r = rvol.clone();
             tokio::spawn(async move {
