@@ -1390,6 +1390,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_plan_runs_its_own_targets_before_a_single_target() {
+        let s = Settings::default();
+        let mut p = planned(100.0, 98.0, 10, ExitPlanSpec { targets: vec![price(103.0, 50.0)], ..Default::default() });
+        // The server never sets both; were it set, the plan still decides.
+        p.target = Some(102.0);
+        assert!(p.on_tick(102.5, 1, &s).actions.is_empty());
+        assert_eq!(actions(&p.on_tick(103.0, 2, &s)), ["partial 5@102.85", "modify-stop 5 98/97.5"]);
+    }
+
+    #[test]
     fn an_owner_sale_shrinks_the_targets() {
         let s = Settings::default();
         let mut p = planned(100.0, 98.0, 10, ExitPlanSpec { targets: vec![price(103.0, 50.0), price(105.0, 50.0)], ..Default::default() });

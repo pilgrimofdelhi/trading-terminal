@@ -5,6 +5,19 @@ plan**: how it comes off, chosen with the order. Without one, nothing changes:
 the rulebook's exits run as before (50% at +4%, breakeven, the 5-min trail),
 and the order's answer and the position's JSON are byte for byte what they were.
 
+## The ticket's `target` and `exitPlan`
+
+| Sent | What runs |
+|---|---|
+| neither | The rulebook's exits (50% at +4%, breakeven, the 5-min trail) |
+| `target` alone | As before: the rulebook's exits, and what is left sold whole once the price reaches the target (`Position.target`, exit reason `target`) |
+| `exitPlan` `{ "preset": "allAtTarget", "target": X }` (or the preset with the order's `target`) | **Exactly `target` alone**: the server turns it into the order's `target` and keeps no plan, so the answer, the position and the journal are the same bytes (a test runs both and compares them). With anything else in it (targets, trail, breakeven, time exit) it is refused: use a custom plan |
+| any other `exitPlan` | The plan, in place of the rulebook's exits; no single target |
+| `target` and another `exitPlan` | Refused (400): "Send a target or an exit plan, not both: the plan's targets replace the ticket's target". Two different prices for `allAtTarget`: "Two different targets: send the target once" |
+
+`POST /api/trade/positions/{id}/target` on a planned position (or its working
+entry) is refused (409): "This position has an exit plan: its targets come from the plan".
+
 Code: `crates/engine/src/exit_plan.rs` (the rules, pure), `Position::attach_plan`,
 `plan_tick`, `plan_bar`, `on_time` in `crates/engine/src/position.rs`, and the
 server's `order`, `entry_filled`, `plan_clock`, `free_to_sell`, `plan_json` in
@@ -52,7 +65,7 @@ so it asks for long plans only.
 
 | id | Plan |
 |---|---|
-| `allAtTarget` | 100% at `target`; the stop for the rest of the time. The ticket's default |
+| `allAtTarget` | The ticket's own `target` (see above): the whole position, or what the rulebook's +4% partial left of it, at `target`. The ticket's default. (A custom plan `[{ "price": X, "pct": 100 }]` is 100% at X with no rulebook partial) |
 | `rulebook` | `partialFrac` (50%) at +`partialAtPct`% (4%), stop to breakeven, the rest trails the 5-min `trailEma` (24) EMA − `trailAtrMult` (1) × ATR. The rulebook's exact rule, from Settings: the same actions as a position without a plan at the partial (a test holds them equal) |
 | `thirds` | ⅓ at 1.5R, ⅓ at 3R, breakeven after the first, ⅓ on the rulebook's trail |
 | `custom` | As given |

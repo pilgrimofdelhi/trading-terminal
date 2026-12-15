@@ -1,6 +1,8 @@
 /// <reference lib="deno.ns" />
+/// <reference lib="dom" />
 import { assertEquals } from 'jsr:@std/assert@1';
 import { reward, sharesProblem, splitShares, targetPrice } from './exit-plan.ts';
+import { parsePositions } from './trade.ts';
 
 const third = 100 / 3;
 
@@ -35,4 +37,11 @@ Deno.test('shares split like the server: whole lots, at least one, merged when t
 Deno.test('targets over 100% are refused in the server\'s words', () => {
   assertEquals(sharesProblem([{ price: 1, pct: 60 }, { price: 2, pct: 60 }]), 'Targets add up to 120% — max 100%');
   assertEquals(sharesProblem([{ price: 1, pct: 50 }]), null);
+});
+
+Deno.test('a position carries its exit plan only when it has one', () => {
+  const base = { id: 'p1', market: 'index:BBB_NS', qty: 60, entry: 199, stop: 199, status: 'open', target: null };
+  assertEquals('exitPlan' in parsePositions([base])[0]!, false);
+  const plan = { preset: null, dir: 'long', targets: [{ target: 1, price: 203.5, qty: 30, status: 'done', rewardRs: 135 }], heldQty: 60, trailQty: 30, warnings: [] };
+  assertEquals(parsePositions([{ ...base, exitPlan: plan }])[0]!.exitPlan?.targets[0]?.rewardRs, 135);
 });

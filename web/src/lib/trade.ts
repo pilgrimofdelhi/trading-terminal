@@ -14,6 +14,7 @@ import { sessionAt } from './market-clock';
 import { tickerSymbol } from './mtf';
 import { authHeaders } from './owner';
 import { everyVisible } from './visible-poll';
+import type { ExitPlanSpec, ExitPlanState } from './exit-plan';
 
 // ---------------------------------------------------------------- the contract
 
@@ -159,6 +160,8 @@ export interface Position {
   exitReason: string | null;
   /** The owner's take-profit (the chart ticket's target); null when none, or from an older server. */
   target: number | null;
+  /** The exit plan the order asked for (docs/design/exit-plans.md); absent when none. */
+  exitPlan?: ExitPlanState;
 }
 
 /** A paper order working now (`GET /api/trade/orders`): the chart draws it. */
@@ -245,6 +248,11 @@ export interface ManualOrder {
   amo?: boolean;
   /** The ticket's idempotency key: the same tag twice the same day is one order. */
   tag?: string;
+  /**
+   * How the position comes off (docs/design/exit-plans.md), with `stop`. Not with
+   * `target` (refused), except `{ preset: 'allAtTarget' }`, which is `target` itself.
+   */
+  exitPlan?: ExitPlanSpec;
 }
 
 // ---------------------------------------------------------------- reading answers
@@ -378,6 +386,7 @@ export function parsePositions(raw: unknown): Position[] {
       status: o.status === 'closed' ? ('closed' as const) : ('open' as const),
       exitReason: textOrNull(o.exitReason),
       target: numOrNull(o.target),
+      ...(isObj(o.exitPlan) ? { exitPlan: o.exitPlan as unknown as ExitPlanState } : {}),
     };
   }).filter((p) => p.id);
 }
