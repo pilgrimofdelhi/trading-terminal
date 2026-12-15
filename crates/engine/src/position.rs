@@ -26,6 +26,13 @@
 //!   when none is working): one stop order per position, never two. An open at
 //!   or below it exits with an aggressive limit.
 //! - **MAE/MFE**: the lowest and highest prices seen since entry.
+//!
+//! A **manual** position (the chart ticket's order, [`Position::open_manual`])
+//! is not the rulebook's: it comes off only as the owner asked. Its stop is
+//! the owner's (no `minStopPct` floor, no MTF morning raise), a target sells
+//! everything held there, an exit plan runs as given, and with neither it sits
+//! on its stop: no partial, no breakeven, no trail (docs/trading-rulebook.md,
+//! "Manual orders"). Intraday ones still go at the square-off.
 
 use serde::{Deserialize, Serialize};
 use tradoor_core::Candle;
@@ -147,9 +154,14 @@ pub struct Position {
     #[serde(default)]
     pub target: Option<f64>,
     /// How it comes off, when asked for with the order
-    /// ([`crate::exit_plan`]); `None`: the rulebook's partial and trail.
+    /// ([`crate::exit_plan`]); `None`: the rulebook's partial and trail (a
+    /// manual position: its target, else its stop, alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_plan: Option<ExitPlan>,
+    /// The owner's own order (the chart ticket's): exits only as asked, never
+    /// the rulebook's partial, breakeven or trail. Left out of the JSON when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual: bool,
 }
 
 impl Position {
@@ -157,11 +169,23 @@ impl Position {
     /// plan's, or lower if the fill came in under the limit, so it stays at
     /// least `minStopPct` below the actual entry.
     pub fn open(id: impl Into<String>, market: impl Into<String>, plan: &OrderPlan, qty: u32, price: f64, now_ms: i64, s: &Settings) -> (Self, Outcome) {
+        let stop = plan.stop.min(floor_tick(price * (1.0 - s.min_stop_pct / 100.0), plan.tick));
+        Self::opened(id.into(), market.into(), plan, qty, price, stop, false, now_ms, s)
+    }
+
+    /// A manual order's entry fill (the chart ticket's): the stop is exactly
+    /// the owner's, never clamped, and the position exits only as the owner
+    /// asked ([`Position::manual`]).
+    pub fn open_manual(id: impl Into<String>, market: impl Into<String>, plan: &OrderPlan, qty: u32, price: f64, now_ms: i64, s: &Settings) -> (Self, Outcome) {
+        Self::opened(id.into(), market.into(), plan, qty, price, plan.stop, true, now_ms, s)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn opened(id: String, market: String, plan: &OrderPlan, qty: u32, price: f64, stop: f64, manual: bool, now_ms: i64, s: &Settings) -> (Self, Outcome) {
         let tick = plan.tick;
-        let stop = plan.stop.min(floor_tick(price * (1.0 - s.min_stop_pct / 100.0), tick));
         let p = Position {
-            id: id.into(),
-            market: market.into(),
+            id,
+            market,
             product: Product::Mis,
             qty,
             initial_qty: qty,
@@ -187,6 +211,7 @@ impl Position {
             exit_reason: None,
             target: None,
             exit_plan: None,
+            manual,
         };
         let mut out = Outcome::default();
         out.events.push(JournalEvent::Fill {
@@ -304,6 +329,9 @@ impl Position {
     fn stop_reason(&self) -> ExitReason {
         if self.trailing {
             ExitReason::Trail
+        } else if self.manual && !self.exit_plan.as_ref().is_some_and(|p| p.breakeven_after_tp1) {
+            // The owner's stop, wherever the owner put it: only a plan's breakeven is one.
+            ExitReason::Stop
         } else if self.stop >= self.entry - EPS {
             ExitReason::Breakeven
         } else {
@@ -348,7 +376,7 @@ impl Position {
             self.start_exit(ExitReason::Target, sell_limit(ltp, s.entry_limit_pct, self.tick), false, now_ms, &mut out);
             return out;
         }
-        if !self.partial_done && ltp >= self.entry * (1.0 + s.partial_at_pct / 100.0) - EPS {
+        if !self.manual && !self.partial_done && ltp >= self.entry * (1.0 + s.partial_at_pct / 100.0) - EPS {
             self.partial_done = true;
             let qty = whole(self.qty as f64 * s.partial_frac).max(1).min(self.qty);
             let limit = sell_limit(ltp, s.entry_limit_pct, self.tick);
@@ -393,7 +421,7 @@ impl Position {
             }
             return out;
         }
-        if self.product != Product::Mis || !self.partial_done || self.exit.is_some() || self.stop_triggered {
+        if self.manual || self.product != Product::Mis || !self.partial_done || self.exit.is_some() || self.stop_triggered {
             return out;
         }
         let Some(level) = trail.filter(|t| t.is_finite()) else { return out };
@@ -650,7 +678,8 @@ impl Position {
         self.stop_triggered = false;
         self.drop_partial();
         let pending = self.exit.take();
-        let to = self.stop.max(floor_tick(prev_day_low, self.tick));
+        // The MTF trail is the rulebook's: a manual position keeps the owner's stop.
+        let to = if self.manual { self.stop } else { self.stop.max(floor_tick(prev_day_low, self.tick)) };
         if open <= to + EPS {
             self.start_exit(ExitReason::GapOpen, sell_limit(open, AGGRESSIVE_EXIT_PCT, self.tick), true, now_ms, &mut out);
             return out;
@@ -1229,6 +1258,111 @@ pub(crate) mod tests {
         let json = serde_json::to_string(&p).unwrap();
         assert!(json.contains(r#""product":"intraday""#));
         assert_eq!(serde_json::from_str::<Position>(&json).unwrap(), p);
+    }
+
+    // ---------------------------------------------------------------- manual orders
+
+    /// A manual (chart ticket) position: `entry`, the owner's `stop`, `qty`.
+    fn manual(entry: f64, stop: f64, qty: u32) -> Position {
+        let (p, _) = Position::open_manual("m1", "index:X_NS", &plan(entry, stop, qty), qty, entry, 0, &Settings::default());
+        p
+    }
+
+    #[test]
+    fn a_manual_stop_is_the_owners_and_is_never_clamped() {
+        let s = Settings::default();
+        // A 0.3% stop: the rulebook's 1% floor would drop it to 990; the owner's stays.
+        let pl = plan(1000.0, 997.0, 100);
+        let (p, out) = Position::open_manual("m", "index:X_NS", &pl, 100, 1000.0, 5, &s);
+        assert_eq!((p.stop, p.initial_stop, p.manual), (997.0, 997.0, true));
+        assert_eq!(actions(&out), ["place-stop 100 997/992"]);
+        let (q, _) = Position::open("a", "index:X_NS", &pl, 100, 1000.0, 5, &s);
+        assert_eq!((q.stop, q.manual), (990.0, false));
+        // A better fill keeps it too.
+        let (p, _) = Position::open_manual("m", "index:X_NS", &plan(1001.0, 997.0, 100), 100, 999.0, 5, &s);
+        assert_eq!(p.stop, 997.0);
+    }
+
+    #[test]
+    fn a_manual_target_above_the_rulebook_partial_sells_everything_at_the_target() {
+        let s = Settings::default();
+        let mut p = manual(100.0, 98.0, 100);
+        p.set_target(Some(106.0)).unwrap();
+        // +4% and +5%: no partial, no breakeven, the stop untouched.
+        for (i, px) in [103.0, 104.0, 104.5, 105.95].into_iter().enumerate() {
+            assert!(p.on_tick(px, i as i64, &s).actions.is_empty(), "at {px}");
+        }
+        assert_eq!((p.stop, p.partial_done, p.partial), (98.0, false, None));
+        // No rule trail on 5-min bars either.
+        assert!(p.on_bar(&bar(105.9, 105.0, 105.5), Some(104.0), 10, &s).actions.is_empty());
+        assert_eq!((p.stop, p.trailing), (98.0, false));
+        // 100% of what is held at the target.
+        let out = p.on_tick(106.0, 11, &s);
+        assert_eq!(actions(&out), ["exit 100@105.85 Target"]);
+        p.on_fill(OrderRole::Exit, 100, 105.9, 12);
+        assert_eq!((p.status, p.exit_reason, p.realised), (PositionStatus::Closed, Some(ExitReason::Target), 590.0));
+        // The same order placed by the rules (auto) books its partial at +4% first.
+        let mut a = pos(100.0, 98.0, 100);
+        a.set_target(Some(106.0)).unwrap();
+        assert_eq!(actions(&a.on_tick(104.0, 1, &s)), ["partial 50@103.85", "modify-stop 50 100/99.5"]);
+    }
+
+    #[test]
+    fn a_manual_position_with_no_target_never_partials_or_trails() {
+        let s = Settings::default();
+        let mut p = manual(100.0, 98.0, 100);
+        for (i, px) in [104.0, 110.0, 120.0].into_iter().enumerate() {
+            assert!(p.on_tick(px, i as i64, &s).actions.is_empty());
+        }
+        for k in 0..5 {
+            assert!(p.on_bar(&bar(121.0, 118.0, 120.0), Some(117.0 + k as f64), 10 + k, &s).actions.is_empty());
+        }
+        assert_eq!((p.stop, p.partial_done, p.trailing, p.qty), (98.0, false, false, 100));
+        // Down to the stop: the broker's stop fills, an exit reason of "stop".
+        p.on_tick(98.0, 20, &s);
+        p.on_fill(OrderRole::Stop, 100, 97.95, 21);
+        assert_eq!(p.exit_reason, Some(ExitReason::Stop));
+        // The owner's stop raised above the entry is still the stop.
+        let mut q = manual(100.0, 98.0, 10);
+        q.on_tick(103.0, 1, &s);
+        q.set_stop(101.0, false, 2, &s).unwrap();
+        q.on_fill(OrderRole::Stop, 10, 101.0, 3);
+        assert_eq!(q.exit_reason, Some(ExitReason::Stop));
+    }
+
+    #[test]
+    fn a_manual_mtf_position_keeps_the_owners_stop_overnight() {
+        let s = Settings::default();
+        let mut p = manual(100.0, 95.0, 10);
+        p.product = Product::Mtf;
+        let out = p.on_session_open(102.0, 99.0, 1, &s);
+        assert_eq!((actions(&out), p.stop), (vec!["modify-stop 10 95/94.5".to_string()], 95.0));
+        // Opens at its stop: out, as any stop.
+        assert_eq!(actions(&p.on_session_open(95.0, 99.0, 2, &s)), ["exit 10@93.1 GapOpen gap"]);
+        // The rules' MTF position moves up to the day's low.
+        let mut a = pos(100.0, 95.0, 10);
+        a.product = Product::Mtf;
+        a.on_session_open(102.0, 99.0, 1, &s);
+        assert_eq!(a.stop, 99.0);
+    }
+
+    #[test]
+    fn a_manual_plan_runs_as_given_and_manual_round_trips_through_json() {
+        let s = Settings::default();
+        let mut p = manual(100.0, 98.0, 90);
+        let ctx = PlanContext { dir: Dir::Long, entry: 100.0, stop: 98.0, qty: 90, lot: 1, tick: 0.05, now_ms: AT_1050, intraday: true, square_off: s.square_off };
+        let plan = ExitPlanSpec { preset: Some(Preset::Thirds), ..Default::default() }.expanded(&s).unwrap().plan(&ctx).unwrap();
+        p.attach_plan(plan, &[], AT_1050, &s);
+        assert_eq!(actions(&p.on_tick(103.0, 2, &s)), ["partial 30@102.85", "modify-stop 60 100/99.5"]);
+        p.on_fill(OrderRole::Partial, 30, 102.9, 3);
+        // The plan's breakeven stop is called breakeven.
+        p.on_tick(100.0, 4, &s);
+        p.on_fill(OrderRole::Stop, 60, 100.0, 5);
+        assert_eq!(p.exit_reason, Some(ExitReason::Breakeven));
+        let json = serde_json::to_string(&manual(100.0, 98.0, 10)).unwrap();
+        assert!(json.contains(r#""manual":true"#));
+        assert!(!serde_json::to_string(&pos(100.0, 98.0, 10)).unwrap().contains("manual"));
+        assert!(serde_json::from_str::<Position>(&json).unwrap().manual);
     }
 
     // ---------------------------------------------------------------- exit plans

@@ -1,18 +1,27 @@
 # Exit plans (Phase 1: paper, server side)
 
-A managed position (an intraday or MTF buy with a stop) can carry an **exit
-plan**: how it comes off, chosen with the order. Without one, nothing changes:
-the rulebook's exits run as before (50% at +4%, breakeven, the 5-min trail),
-and the order's answer and the position's JSON are byte for byte what they were.
+A manual order's position (an intraday or MTF buy with a stop, from the chart
+ticket) can carry an **exit plan**: how it comes off, chosen with the order.
+
+## Manual orders
+
+The rulebook (50% at +4%, breakeven, the 5-min trail, the 15:00 carry) is for
+automatic trades only: the Trade Plan's auto mode and its one-tap and confirm
+tickets, which are unchanged. A manual order exits only as the owner asked:
+its own stop (never clamped to the 1% floor nor moved by a rule), its target
+(all of it), its exit plan, or with neither, the stop alone. Intraday, it goes
+at the 15:15 square-off; it is never reviewed or carried to MTF
+(`override_review` refuses a carry). The position is marked `manual` (in its
+JSON and `GET /api/trade/positions`); see `Position::open_manual`.
 
 ## The ticket's `target` and `exitPlan`
 
 | Sent | What runs |
 |---|---|
-| neither | The rulebook's exits (50% at +4%, breakeven, the 5-min trail) |
-| `target` alone | As before: the rulebook's exits, and what is left sold whole once the price reaches the target (`Position.target`, exit reason `target`) |
-| `exitPlan` `{ "preset": "allAtTarget", "target": X }` (or the preset with the order's `target`) | **Exactly `target` alone**: the server turns it into the order's `target` and keeps no plan, so the answer, the position and the journal are the same bytes (a test runs both and compares them). With anything else in it (targets, trail, breakeven, time exit) it is refused: use a custom plan |
-| any other `exitPlan` | The plan, in place of the rulebook's exits; no single target |
+| neither | The stop alone |
+| `target` alone | All the shares held sold once the price reaches the target (`Position.target`, exit reason `target`) |
+| `exitPlan` `{ "preset": "allAtTarget", "target": X }` (or the preset with the order's `target`) | **Exactly `target` alone**: the server turns it into the order's `target` and keeps no plan, so the answer, the position and the journal are the same bytes (a test runs both and compares them). With a trail, breakeven or time exit beside it: a plan of one target, 100% at X. With `targets`, refused: "All at target is one target: for more targets, use a custom plan" |
+| any other `exitPlan` | The plan; no single target |
 | `target` and another `exitPlan` | Refused (400): "Send a target or an exit plan, not both: the plan's targets replace the ticket's target". Two different prices for `allAtTarget`: "Two different targets: send the target once" |
 
 `POST /api/trade/positions/{id}/target` on a planned position (or its working
@@ -65,8 +74,8 @@ so it asks for long plans only.
 
 | id | Plan |
 |---|---|
-| `allAtTarget` | The ticket's own `target` (see above): the whole position, or what the rulebook's +4% partial left of it, at `target`. The ticket's default. (A custom plan `[{ "price": X, "pct": 100 }]` is 100% at X with no rulebook partial) |
-| `rulebook` | `partialFrac` (50%) at +`partialAtPct`% (4%), stop to breakeven, the rest trails the 5-min `trailEma` (24) EMA − `trailAtrMult` (1) × ATR. The rulebook's exact rule, from Settings: the same actions as a position without a plan at the partial (a test holds them equal) |
+| `allAtTarget` | The ticket's own `target` (see above): everything held, at `target`. The ticket's default. The same as a custom plan `[{ "price": X, "pct": 100 }]` |
+| `rulebook` | `partialFrac` (50%) at +`partialAtPct`% (4%), stop to breakeven, the rest trails the 5-min `trailEma` (24) EMA − `trailAtrMult` (1) × ATR. The rulebook's exact rule, from Settings: the same actions as an automatic position at the partial (a test holds them equal). A manual order runs it only when the owner picks it |
 | `thirds` | ⅓ at 1.5R, ⅓ at 3R, breakeven after the first, ⅓ on the rulebook's trail |
 | `custom` | As given |
 
@@ -127,10 +136,13 @@ load and files without plans are written as before. Journal lines: `planSet`
 (at the fill: targets, shares, trail, time exit, warnings), `tranche` (a target
 reached: shares and limit), `trancheFilled` (shares sold and shares left),
 `stopMove` (`breakeven`, `trail`), `exit` with reason `timeExit`, `target` or `trail`.
+The trade journal names a target's sale `Target 1` (`Targets 1+2` when two
+went on one order), notes the plan (`Exit plan: 30 at ₹203.50, …`) and reads
+the reasons as target, stop, breakeven stop, trail, time exit or square-off.
 
 ## Not in Phase 1
 
-The ticket UI; plans on auto/confirm tickets (manual orders only); short
+Plans on auto/confirm tickets (manual orders only); short
 positions on the server; resting target orders at the broker (live, Phase E);
 partial entry fills on the server (the paper broker fills all or nothing;
 the engine handles them, `Position::add_entry`).

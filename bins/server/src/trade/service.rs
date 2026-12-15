@@ -126,6 +126,10 @@ pub struct PendingEntry {
     /// The exit plan asked for with a manual order, checked; sized on the fill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_plan: Option<ExitPlan>,
+    /// The owner's manual order (the chart ticket's): its position exits only
+    /// as asked, never by the rulebook ([`Position::open_manual`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual: bool,
 }
 
 /// A managed position and what the server keeps with it.
@@ -958,7 +962,8 @@ impl Inner {
         let Some(at) = self.st.pending.iter().position(|e| e.pos_id == pos_id) else { return Vec::new() };
         let e = self.st.pending.remove(at);
         let s = self.settings.clone();
-        let (mut p, out) = Position::open(e.pos_id.clone(), e.market.clone(), &e.plan, qty, price, ts, &s);
+        // A manual order's position keeps the owner's stop and exits only as asked; the rules' own are the rulebook's.
+        let (mut p, out) = if e.manual { Position::open_manual(e.pos_id.clone(), e.market.clone(), &e.plan, qty, price, ts, &s) } else { Position::open(e.pos_id.clone(), e.market.clone(), &e.plan, qty, price, ts, &s) };
         // The stop goes in with the position's product (the pushed `Pos`'s, below).
         if e.mtf {
             p.product = Product::Mtf;
@@ -1031,7 +1036,7 @@ impl Inner {
         let pdh = self.daily.get(market).and_then(|d| d.pdh);
         let rvol = self.st.items.get(market).and_then(|i| i.rvol);
         self.journal_value(env, json!({ "type": "entryOrder", "ts": env.now, "market": market, "positionId": pos_id, "origin": origin, "entryNo": entry_no, "qty": plan.qty, "limit": plan.entry_limit, "stop": plan.stop, "stopBasis": plan.stop_basis, "riskRs": plan.risk_rs, "riskPct": plan.risk_pct, "product": if mtf { "mtf" } else { "intraday" }, "pdh": pdh, "rvol": rvol }));
-        self.st.pending.push(PendingEntry { pos_id, market: market.to_string(), plan, order_id: st.id.0.clone(), placed: env.now, expires, product, mtf, entry_no, target: None, exit_plan });
+        self.st.pending.push(PendingEntry { pos_id, market: market.to_string(), plan, order_id: st.id.0.clone(), placed: env.now, expires, product, mtf, entry_no, target: None, exit_plan, manual: origin == "manual" });
         self.mark();
         let outs = if st.status == OrderStatus::Filled { self.fill_of_state(env, &st) } else { Vec::new() };
         Ok((st, outs))
@@ -1359,7 +1364,8 @@ impl Inner {
     fn run_review(&mut self, env: &Env) {
         for idx in 0..self.st.positions.len() {
             let p = &self.st.positions[idx];
-            if !p.p.is_open() || p.p.product != Product::Mis {
+            // A manual position is not the rulebook's: no carry review, out at the square-off.
+            if !p.p.is_open() || p.p.product != Product::Mis || p.p.manual {
                 continue;
             }
             if self.st.reviews.get(&p.p.id).is_some_and(|d| d.decided_by == tradoor_engine::DecidedBy::Owner) {
@@ -2326,7 +2332,9 @@ impl Trade {
     ///
     /// - An intraday or MTF **buy** needs a stop (409 "A stop is required"):
     ///   it becomes a managed position, with its stop at the paper broker from
-    ///   the fill. It is taken from 09:15 to the square-off on trading days
+    ///   the fill. It is the owner's, not the rulebook's: the stop as given,
+    ///   all of it sold at `target` (or by its `exitPlan`), else the stop
+    ///   alone; intraday, out at the square-off, never carried. It is taken from 09:15 to the square-off on trading days
     ///   (automatic entries alone keep to `entryEnd`). A CNC buy, taken in the
     ///   session, stays unmanaged but counts in the risk book (at a rule stop).
     /// - After the kill switch, no buy of any kind until tomorrow.
@@ -2390,20 +2398,27 @@ impl Trade {
         if matches!(kind, OrderKind::Sl | OrderKind::SlM) && positive(o.trigger).is_none() {
             return Err(ApiError::bad_request("an SL or SL-M order needs a trigger"));
         }
-        // A target and an exit plan (docs/design/exit-plans.md): `allAtTarget`
-        // alone is the ticket's own target, run exactly as one; any other plan
-        // replaces the target, so sending both is refused.
-        if let Some(spec) = &o.exit_plan {
+        // A target and an exit plan (docs/design/exit-plans.md). A manual
+        // position sells all it holds at its target, so `allAtTarget` is that
+        // target: alone it runs as the order's `target`, byte for byte; with a
+        // trail, breakeven or a time exit beside it, as a plan of one 100%
+        // target. Any other plan replaces the target: both are refused.
+        if let Some(spec) = o.exit_plan.as_mut() {
             if spec.preset == Some(Preset::AllAtTarget) {
-                if !(spec.targets.is_empty() && spec.trail.is_none() && spec.time_exit.is_none() && spec.breakeven_after_tp1.is_none()) {
-                    return Err(ApiError::bad_request("All at target is the ticket's own target: for more targets, a trail, breakeven or a time exit, use a custom plan"));
+                if !spec.targets.is_empty() {
+                    return Err(ApiError::bad_request("All at target is one target: for more targets, use a custom plan"));
                 }
                 let t = match (spec.target, o.target) {
                     (Some(a), Some(b)) if (a - b).abs() > 1e-9 => return Err(ApiError::bad_request("Two different targets: send the target once")),
                     (a, b) => a.or(b).ok_or_else(|| ApiError::bad_request("All at target needs a target price"))?,
                 };
-                o.target = Some(t);
-                o.exit_plan = None;
+                if spec.trail.is_none() && spec.time_exit.is_none() && spec.breakeven_after_tp1.is_none() {
+                    o.target = Some(t);
+                    o.exit_plan = None;
+                } else {
+                    spec.target = Some(t);
+                    o.target = None;
+                }
             } else if o.target.is_some() {
                 return Err(ApiError::bad_request("Send a target or an exit plan, not both: the plan's targets replace the ticket's target"));
             }
@@ -2919,6 +2934,9 @@ impl Trade {
             return Err(conflict(format!("The square-off ({}) has passed", inner.settings.square_off)));
         }
         let idx = inner.pos_index(id).filter(|&i| inner.st.positions[i].p.is_open() && inner.st.positions[i].p.product == Product::Mis).ok_or_else(|| ApiError::not_found("no open intraday position by that id"))?;
+        if carry && inner.st.positions[idx].p.manual {
+            return Err(conflict(format!("A manual order is not carried to MTF: its intraday position is squared off at {}", inner.settings.square_off)));
+        }
         // Eligibility and margin are checked now (they can change after 15:00).
         let now = inner.review_one(&env, idx);
         if carry && !(now.checks.mtf && now.checks.margin) {
@@ -3045,8 +3063,9 @@ pub struct ManualOrder {
     /// The caller's idempotency key.
     #[serde(default)]
     pub tag: Option<String>,
-    /// How the position comes off (docs/design/exit-plans.md); absent: the
-    /// rulebook's partial and trail, as before.
+    /// How the position comes off (docs/design/exit-plans.md); absent: all
+    /// at `target` if one is sent, else the stop alone (a manual order is
+    /// never managed by the rulebook).
     #[serde(default)]
     pub exit_plan: Option<ExitPlanSpec>,
 }
@@ -3078,6 +3097,9 @@ fn position_json(p: &Pos) -> Value {
         "exitReason": q.exit_reason,
         "target": q.target,
     });
+    if q.manual {
+        v["manual"] = json!(true);
+    }
     if let Some(plan) = &q.exit_plan {
         v["exitPlan"] = plan_json(plan, q.entry, if q.is_open() { q.qty } else { 0 }, q.stop, if q.is_open() { q.stop_qty() } else { 0 });
     }

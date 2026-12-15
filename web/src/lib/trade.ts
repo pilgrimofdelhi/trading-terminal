@@ -162,6 +162,8 @@ export interface Position {
   target: number | null;
   /** The exit plan the order asked for (docs/design/exit-plans.md); absent when none. */
   exitPlan?: ExitPlanState;
+  /** A manual order's (the chart ticket's): exits only as the owner asked, never by the rulebook. */
+  manual?: boolean;
 }
 
 /** A paper order working now (`GET /api/trade/orders`): the chart draws it. */
@@ -387,6 +389,7 @@ export function parsePositions(raw: unknown): Position[] {
       exitReason: textOrNull(o.exitReason),
       target: numOrNull(o.target),
       ...(isObj(o.exitPlan) ? { exitPlan: o.exitPlan as unknown as ExitPlanState } : {}),
+      ...(o.manual === true ? { manual: true } : {}),
     };
   }).filter((p) => p.id);
 }

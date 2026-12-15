@@ -159,9 +159,10 @@ pub struct TimeExitSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Preset {
-    /// 100% at one target (`target`). The server runs it as the order's own
-    /// `target` (`Position::target`), byte for byte; expanded here, it is one
-    /// target at 100% for a caller that wants it as a plan.
+    /// 100% at one target (`target`). Alone, the server runs it as the
+    /// order's own `target` (`Position::target`, all of a manual position
+    /// sold there), byte for byte; expanded here, it is one target at 100%,
+    /// which is how it runs with a trail, breakeven or time exit beside it.
     AllAtTarget,
     /// The rulebook's exits: `partialFrac` at +`partialAtPct`%, the stop to
     /// breakeven, the rest on the 5-min `trailEma` EMA − `trailAtrMult` × ATR.
@@ -186,7 +187,7 @@ impl Preset {
 
     pub fn about(self, s: &Settings) -> String {
         match self {
-            Preset::AllAtTarget => "The ticket's target: what is held sold whole once the price reaches it (the rulebook's exits until then)".into(),
+            Preset::AllAtTarget => "Everything held sold at the ticket's target; until then only the stop".into(),
             Preset::Rulebook => format!("{}% at +{}%, the stop to breakeven, the rest trails the 5-min {} EMA − {}×ATR", s.partial_frac * 100.0, s.partial_at_pct, s.trail_ema, s.trail_atr_mult),
             Preset::Thirds => format!("⅓ at 1.5R, ⅓ at 3R, the stop to breakeven after the first, ⅓ trails the 5-min {} EMA − {}×ATR", s.trail_ema, s.trail_atr_mult),
             Preset::Custom => "Your own targets, trail and time exit".into(),
