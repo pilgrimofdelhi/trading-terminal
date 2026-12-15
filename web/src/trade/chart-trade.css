@@ -194,3 +194,5 @@
 .ct-line2 .ct-seg button { min-height: 20px; }
 .ct-line2 .ct-pick select { height: 20px; padding-left: 0; font-size: .6875rem; }
 .ct-ladder-what { color: var(--text); }
+/* A count of 2–10 beside the split's tabs: narrow, so the row fits the quick popover. */
+.ct-rungs .ct-in { width: 56px; }

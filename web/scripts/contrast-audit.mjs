@@ -206,6 +206,20 @@ const SCENES = [
     await page.locator('.ct-dock .ct-opt-time input[type=checkbox]').check({ timeout: 4000 });
     await page.waitForTimeout(400);
   }],
+  // Its entries (docs/design/entries.md): a breakout on a 5-min close for MTF (how long it waits), a ladder weighted lower.
+  ['chart-ticket-breakout', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-types select').selectOption('breakout', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-on button', { hasText: '5-min close' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-pick select[aria-label=Product]').selectOption('mtf', { timeout: 4000 });
+    await page.waitForTimeout(400);
+  }],
+  ['chart-ticket-ladder', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-dist button', { hasText: 'More lower' }).click({ timeout: 4000 });
+    await page.waitForTimeout(400);
+  }],
   ['watchlist-menu', '.menu', { type: 'watchlist', markets: WATCHLIST }, async (page) => {
     await page.locator('.wl-row').nth(1).click({ button: 'right', timeout: 4000 });
     await page.waitForTimeout(600);

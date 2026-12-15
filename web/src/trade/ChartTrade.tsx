@@ -1047,7 +1047,9 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
               sub={lad() ? <span class="ct-ladder-what">{ladderWords(lad()!)}</span> : ''}
               subTip={lad() ? lad()!.rungs.map((r) => `${r.qty} @ ₹${inr(r.price)}`).join(' · ') : undefined}
             >
-              <Stepper label="Rungs" value={ed().rungs} step={1} whole onChange={(v) => v !== null && editEd({ rungs: Math.min(MAX_RUNGS, Math.max(MIN_RUNGS, Math.round(v))) })} />
+              <span class="ct-rungs">
+                <Stepper label="Rungs" value={ed().rungs} step={1} whole onChange={(v) => v !== null && editEd({ rungs: Math.min(MAX_RUNGS, Math.max(MIN_RUNGS, Math.round(v))) })} />
+              </span>
             </Row>
             <Show when={lad()?.warnings.length}>
               <p class="ct-warn">{lad()!.warnings.join(' · ')}</p>

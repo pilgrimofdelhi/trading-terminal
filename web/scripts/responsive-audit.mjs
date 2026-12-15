@@ -422,6 +422,25 @@ const SCENES = [
     await page.locator('.ct-dock .ct-opt-time input[type=checkbox]').check({ timeout: 4000 });
     await page.waitForTimeout(400);
   }, { doc: workspaceWith({ type: 'chart' }) }],
+  // The entries (docs/design/entries.md): a breakout on a 5-min close kept until cancelled (MTF), and a ladder, its
+  // rungs on the chart; the ladder in the quick popover too.
+  ['chart-ticket-breakout', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-types select').selectOption('breakout', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-on button', { hasText: '5-min close' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-pick select[aria-label=Product]').selectOption('mtf', { timeout: 4000 });
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-ladder', '.chartcol', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
+    await page.waitForTimeout(600);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-ladder-quick', '.ct-dock', async (page) => {
+    await click('.chartcol .ct-q-buy')(page);
+    await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-quick', '.ct-dock', click('.chartcol .ct-q-buy'), { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-floating', '.ct-dock', async (page) => {
     await fullTicket()(page);
