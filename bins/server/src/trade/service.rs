@@ -173,6 +173,11 @@ pub struct State {
     /// The paper broker's MTF interest already booked into the day's risk
     /// book (`None` in a state from before it was kept: nothing back-booked).
     pub interest_seen: Option<f64>,
+    /// MTF interest already journalled (`mtfInterest`), by MTF paper book
+    /// (market): what the paper broker charged since is journalled next
+    /// (`None` in a state from before it was kept: started from what is
+    /// charged now, nothing back-journalled).
+    pub interest_journalled: Option<BTreeMap<String, f64>>,
     pub reviewed: Option<IstDate>,
     pub squared: Option<IstDate>,
     pub closed: Option<IstDate>,
@@ -421,6 +426,46 @@ impl Inner {
             self.st.interest_seen = Some(charged);
             self.mark();
         }
+    }
+
+    /// MTF interest the paper broker charged since it was last journalled,
+    /// journalled with the position each book belongs to (`mtfInterest`, the
+    /// trade journal's per-trade interest). The broker charges at the day's
+    /// close and also at a fill of an MTF book (the days since its last
+    /// charge, before the fill changes it): a carried position sold the next
+    /// morning is charged then, and that is journalled here too.
+    fn journal_interest(&mut self, env: &Env) {
+        let books: Vec<(String, f64)> = self.broker.positions_detail().into_iter().filter(|b| b.product == BProduct::Mtf).map(|b| (b.market, b.interest)).collect();
+        let Some(seen) = self.st.interest_journalled.as_mut() else {
+            self.st.interest_journalled = Some(books.into_iter().collect());
+            self.mark();
+            return;
+        };
+        let mut charged = Vec::new();
+        for (market, interest) in &books {
+            let before = seen.get(market).copied().unwrap_or(0.0);
+            if interest - before > 1e-9 {
+                charged.push((market.clone(), interest - before));
+            }
+        }
+        let changed = books.len() != seen.len() || books.iter().any(|(m, i)| seen.get(m) != Some(i));
+        if changed {
+            *seen = books.into_iter().collect();
+            self.mark();
+        }
+        if charged.is_empty() {
+            return;
+        }
+        let total: f64 = charged.iter().map(|(_, c)| c).sum();
+        let items: Vec<Value> = charged
+            .into_iter()
+            .map(|(market, c)| {
+                // The position holding the book: the open one, else the latest closed today.
+                let pos = self.st.positions.iter().filter(|p| p.p.market == market && p.p.product == Product::Mtf).max_by_key(|p| (p.p.is_open(), p.p.opened)).map(|p| p.p.id.clone());
+                json!({ "market": market, "positionId": pos, "charged": c })
+            })
+            .collect();
+        self.journal_value(env, json!({ "type": "mtfInterest", "ts": env.now, "charged": total, "items": items }));
     }
 
     fn next_id(&mut self, env: &Env, market: &str) -> String {
@@ -1364,25 +1409,10 @@ impl Inner {
                 self.st.positions[idx].day_low = Some((day, l));
             }
         }
-        let before: HashMap<String, f64> = self.broker.positions_detail().into_iter().filter(|b| b.product == BProduct::Mtf).map(|b| (b.market, b.interest)).collect();
-        let charged = self.broker.accrue_mtf_interest(env.now);
-        if charged > 0.0 {
-            // Each book's share, with the managed position that holds it (the journal's per-trade interest).
-            let items: Vec<Value> = self
-                .broker
-                .positions_detail()
-                .into_iter()
-                .filter(|b| b.product == BProduct::Mtf)
-                .filter_map(|b| {
-                    let c = b.interest - before.get(&b.market).copied().unwrap_or(0.0);
-                    (c > 1e-9).then(|| {
-                        let pos = self.st.positions.iter().find(|p| p.p.is_open() && p.p.market == b.market && p.p.product == Product::Mtf).map(|p| p.p.id.clone());
-                        json!({ "market": b.market, "positionId": pos, "charged": c })
-                    })
-                })
-                .collect();
-            self.journal_value(env, json!({ "type": "mtfInterest", "ts": env.now, "charged": charged, "items": items }));
-        }
+        // What is charged now is journalled with each position (`journal_interest`).
+        self.journal_interest(env);
+        self.broker.accrue_mtf_interest(env.now);
+        self.journal_interest(env);
         self.book_costs();
         self.broker.roll_day();
         self.st.orders.clear();
@@ -1559,6 +1589,8 @@ impl Inner {
             }
             self.journal_value(env, json!({ "type": "paperFill", "ts": st.updated_ms, "market": b.market, "orderId": st.id.0, "side": if side == Side::Buy { "buy" } else { "sell" }, "qty": st.filled_qty, "price": price, "product": b.product, "reset": true }));
         }
+        // An MTF book sold now was charged its interest since the last charge.
+        self.journal_interest(env);
         self.mark();
         Ok(())
     }
@@ -1580,6 +1612,7 @@ impl Inner {
         st.handled.clear();
         st.reviews.clear();
         st.interest_seen = Some(0.0);
+        st.interest_journalled = Some(BTreeMap::new());
         self.journal_value(env, json!({ "type": "paperReset", "ts": env.now, "at": env.now, "capital": capital, "forced": forced, "slippageBps": self.broker.config().slippage_bps }));
         self.mark();
     }
@@ -1760,13 +1793,13 @@ impl Trade {
         me
     }
 
-    /// The loop: the hub's events and a one-second timer.
-    pub fn spawn(self: &Arc<Self>) {
+    /// The loop: the hub's events and a timer every `period` (a second; less in replay mode).
+    pub fn spawn_every(self: &Arc<Self>, period: Duration) {
         let me = self.clone();
         let mut rx = self.hub.as_ref().map(|h| h.subscribe());
         tokio::spawn(async move {
             me.refresh_daily().await;
-            let mut every = tokio::time::interval(Duration::from_secs(1));
+            let mut every = tokio::time::interval(period);
             every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 match rx.as_mut() {
@@ -1926,8 +1959,10 @@ impl Trade {
         }
     }
 
-    /// After a change: costs booked, the hub's markets and the files.
+    /// After a change: costs booked (and MTF interest journalled), the hub's markets and the files.
     fn after(&self, inner: &mut Inner) {
+        let env = self.env();
+        inner.journal_interest(&env);
         inner.book_costs();
         let markets = inner.markets();
         if let Some(hub) = &self.hub {
@@ -2304,7 +2339,7 @@ impl Trade {
                     return Err(conflict(format!("Notional {notional:.2} is over {}% of capital ({notional_cap:.2})", s.max_notional_pct)));
                 }
                 let (stop, basis) = match o.stop {
-                    Some(st) => (floor_tick(st, tick), StopBasis::MinPct),
+                    Some(st) => (floor_tick(st, tick), StopBasis::Manual),
                     None => {
                         let day_low = env.day(&market).0.map_or(0.0, |c| c.low);
                         let (raw, basis) = raw_stop(&s, reference, day_low, inner.daily.get(&market).and_then(|d| d.atr));
@@ -2324,6 +2359,12 @@ impl Trade {
                 }
                 if product == BProduct::Mtf && !risk::mtf_room(&s, &inner.book_positions(&env), notional) {
                     return Err(conflict(format!("MTF value would pass {}× capital", s.mtf_max_capital_x)));
+                }
+                if product == BProduct::Mtf
+                    && let Some(l) = inner.daily.get(&market).and_then(|d| d.mtf).or_else(|| self.info.mtf(&market)).flatten()
+                {
+                    // Its margin (and MTF interest) at the MTF list's leverage for the stock, a planned one or not.
+                    inner.broker.set_mtf_leverage(&market, l);
                 }
                 if o.stop.is_some() {
                     let lev = inner.broker.config().leverage(product, &market);

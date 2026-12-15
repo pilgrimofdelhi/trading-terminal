@@ -295,12 +295,19 @@ impl LiveHub {
     /// gives the intraday store today's bars.
     pub fn start(brokers: &Arc<Brokers>, intraday: &Arc<Intraday>, indices: &Arc<Indices>, work: deadpool_postgres::Pool, notify: Option<Arc<Notifier>>, max: usize) -> Option<Arc<Self>> {
         let md = brokers.market_data()?;
+        Self::start_with(md, brokers, intraday, indices, work, notify, max, Arc::new(tradoor_brokers::now_ms))
+    }
+
+    /// [`Self::start`] with a feed and a clock of the caller's: replay mode
+    /// (`replay.rs`) plays past bars through it on the replay's clock.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with(md: Arc<dyn MarketData>, brokers: &Arc<Brokers>, intraday: &Arc<Intraday>, indices: &Arc<Indices>, work: deadpool_postgres::Pool, notify: Option<Arc<Notifier>>, max: usize, now: Clock) -> Option<Arc<Self>> {
         if !md.caps().live_ticks {
             return None;
         }
         let events = md.events()?;
         let sources = Arc::new(ServerSources { indices: indices.clone(), pool: work, turnover: Mutex::new(None) });
-        let hub = Self::new(md, brokers.clone(), intraday.clone(), sources, max, Arc::new(tradoor_brokers::now_ms));
+        let hub = Self::new(md, brokers.clone(), intraday.clone(), sources, max, now);
         hub.spawn(events, notify);
         Some(hub)
     }

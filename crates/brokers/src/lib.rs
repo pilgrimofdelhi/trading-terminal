@@ -19,6 +19,7 @@ pub mod clock;
 pub mod config;
 pub mod error;
 pub mod paper;
+pub mod replay;
 pub mod rvol;
 pub mod traits;
 pub mod types;

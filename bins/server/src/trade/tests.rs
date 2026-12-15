@@ -1435,6 +1435,15 @@ async fn a_carry_sells_the_intraday_shares_and_buys_them_back_as_mtf() {
     let pos_pnl = t.journal(MON.add_days(1)).iter().find(|l| l["type"] == "closed" && l["positionId"] == a_id.as_str()).unwrap()["pnl"].as_f64().unwrap();
     assert_eq!(rec.pnl_gross, Some(pos_pnl));
     assert!(rec.charges.total > 0.0 && rec.pnl_net.unwrap() < pos_pnl);
+    // The night's MTF interest, charged by the paper broker at the morning's sale
+    // (not at a close), is journalled with the position and in the record's net (the replay's bug).
+    let interest: Vec<Value> = t.journal(MON.add_days(1)).into_iter().filter(|l| l["type"] == "mtfInterest").collect();
+    assert_eq!(interest.len(), 1, "{interest:?}");
+    assert_eq!(interest[0]["items"][0]["positionId"], a_id.as_str());
+    let charged = interest[0]["charged"].as_f64().unwrap();
+    assert!(charged > 0.0);
+    assert!((rec.interest - charged).abs() < 0.01, "{} vs {charged}", rec.interest);
+    assert_eq!(rec.pnl_net, Some(crate::journal::auto::record::money(pos_pnl - rec.charges.total - rec.interest)));
 }
 
 /// The owner's MTF decision: a swing item enters as MTF straight away when it
@@ -1524,4 +1533,23 @@ async fn a_carry_without_the_margin_or_eligibility_squares_off() {
         let why = failed["reason"].as_str().unwrap().to_string();
         assert!(if case == "margin" { why.contains("MTF margin") } else { why.contains("Not MTF-eligible") }, "{case}: {why}");
     }
+}
+
+/// The replay's bug: a manual MTF buy of a stock not in the plan took the paper
+/// account's default MTF leverage (4×), not the MTF list's, so its margin and
+/// its interest were off; and its stop was journalled as the 1% floor's.
+#[tokio::test]
+async fn a_manual_mtf_buy_off_the_plan_uses_the_mtf_lists_leverage_and_its_own_stop() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.info.mtf.lock().unwrap().insert(B.into(), Some(2.0));
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.tick(B, 10, 0, 0, 200.0).await;
+    t.trade.order(mbuy(B, 100, "market", None, "mtf", Some(195.0))).unwrap();
+    let books = t.trade.with(|i| i.broker.positions_detail());
+    let b = books.iter().find(|b| b.market == B).unwrap();
+    assert_eq!(b.product, tradoor_brokers::Product::Mtf);
+    assert!((b.margin - 100.0 * b.avg_price / 2.0).abs() < 0.01, "{b:?}");
+    t.trade.flush().await;
+    let order = t.journal(MON).into_iter().find(|l| l["type"] == "entryOrder" && l["market"] == B).unwrap();
+    assert_eq!(order["stopBasis"], "manual", "{order}");
 }

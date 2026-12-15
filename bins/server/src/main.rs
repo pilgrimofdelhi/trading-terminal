@@ -65,6 +65,7 @@ mod push;
 mod scripts;
 mod username;
 mod relay;
+mod replay;
 mod rule_watch;
 mod rvol;
 mod trade;
@@ -419,15 +420,34 @@ async fn main() -> anyhow::Result<()> {
             let brokers = brokers::Brokers::new(dhan, &cli.data_dir, Some(cli.owner.clone()));
             brokers.spawn_renewal();
             let intraday = intraday::Intraday::open(&cli.data_dir);
-            let live = live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max);
+            // Replay mode (development only, `TRADOOR_REPLAY`): past bars as the feed, on a clock of their own.
+            let replay = replay::Replay::from_env()?;
+            if let Some(r) = &replay {
+                r.seed_store(&intraday);
+            }
+            let live = match &replay {
+                Some(r) => live::LiveHub::start_with(r.broker.clone(), &brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max, r.now_fn()),
+                None => live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max),
+            };
             intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe);
             // NIFTY/BANKNIFTY/SENSEX/BANKEX futures and BANKEX: their daily bars and search entries, from the broker.
             index_futures::start(&brokers, live.clone());
-            let rvol = rvol::Rvol::start(live.clone(), &intraday, &brokers.clock, &cli.data_dir);
+            let rvol = match &replay {
+                Some(r) => rvol::Rvol::start_with(live.clone(), &intraday, &brokers.clock, &cli.data_dir, r.now_fn()),
+                None => rvol::Rvol::start(live.clone(), &intraday, &brokers.clock, &cli.data_dir),
+            };
             let account = broker_account::AccountSync::start(&brokers, live.clone(), &cli.data_dir);
             let mtf = mtf::Mtf::open(&cli.data_dir, &doh);
             // Phase C: paper trading only; its orders go to its own PaperBroker.
-            let trade = trade::start(&cli.data_dir, live.clone(), trade::ServerInfo { indices: indices.clone(), intraday: intraday.clone(), mtf: mtf.clone(), rvol: rvol.clone() }, &brokers.clock);
+            let server_info = trade::ServerInfo { indices: indices.clone(), intraday: intraday.clone(), mtf: mtf.clone(), rvol: rvol.clone() };
+            let trade = match &replay {
+                // A timer of 50 ms: a market minute is 0.2 s at the default speed.
+                Some(r) => trade::start_with(&cli.data_dir, live.clone(), Arc::new(replay::ReplayInfo { replay: r.clone(), server: server_info }), &brokers.clock, r.now_fn(), std::time::Duration::from_millis(50)),
+                None => trade::start(&cli.data_dir, live.clone(), server_info, &brokers.clock),
+            };
+            if let Some(r) = &replay {
+                r.start(live.clone());
+            }
             // NSE's order book heatmap: Dhan's depth feeds, recorded under {data}/depth (private).
             let depth = depth::DepthBook::start(&brokers, live.clone(), &cli.data_dir);
             // The automatic trade journal: built from the paper journal and Dhan's trade book, under {data}/journal (private).
@@ -468,6 +488,7 @@ async fn main() -> anyhow::Result<()> {
                 mtf,
                 account,
                 trade,
+                replay,
             };
             let trade_at_exit = state.trade.clone();
             let depth_at_exit = state.depth.clone();

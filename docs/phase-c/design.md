@@ -10,6 +10,7 @@ Rules: docs/trading-rulebook.md (authoritative). Everything in Phase C trades th
    - **Journal lines** besides the engine's: `entryOrder` (origin auto/ticket/manual, limit, stop, basis, risk, PDH, RVol), `ticketRejected`, `ticketExpired`, `ticketRefused`, `entryCancelled`, `paperFill`, `paperCancel`, `mtfInterest` (`items` per position), `reconciled`, `stopReconciled`, `carryFailed`, `kill`, `paperReset`. The trade journal (docs/phase-d/design.md) is built from them.
 - **Stops**: one broker-side stop order per position. Moving it changes that order (cancel-then-place if a change is refused), never adds a second. A stop refused because the shares are already on sell orders is reconciled (orphan stops cancelled, journal `stopReconciled`), never turned into an exit. After each close every carried position's stop is placed again (day orders expire); the next morning changes it.
 3. **Web**: Trade Plan panel, order ticket pop-up, paper positions & risk bar, settings section.
+4. **Replay mode** (development only, docs/phase-c/replay.md): a past day's real 1-minute bars played back as the live feed on an accelerated clock (`TRADOOR_REPLAY`), to try the plan, the paper service and the journal end to end.
 
 ## Settings (`GET/PUT /api/trade/settings`)
 `PUT` merges the body over the saved settings: a partial body changes only the fields it names (the whole object works as before); the result is validated.

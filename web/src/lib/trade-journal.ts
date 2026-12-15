@@ -266,6 +266,11 @@ function review(v: unknown): Review | null {
   return { ts: num(v.ts), carry: v.carry === true, checks, reasons: strs(v.reasons), decidedBy: str(v.decidedBy) || 'rules' };
 }
 
+function carry(v: unknown): Carry | null {
+  if (!isObj(v)) return null;
+  return { ts: num(v.ts), qty: num(v.qty), stop: num(v.stop), trimQty: num(v.trimQty), sold: opt(v.sold), sellPrice: opt(v.sellPrice), buyPrice: opt(v.buyPrice), switchCost: opt(v.switchCost) };
+}
+
 export function parseTrade(v: unknown): JTrade | null {
   if (!isObj(v) || typeof v.id !== 'string' || typeof v.symbol !== 'string') return null;
   return {
@@ -312,6 +317,7 @@ export function parseTrade(v: unknown): JTrade | null {
     entryNo: opt(v.entryNo),
     review: review(v.review),
     carried: v.carried === true,
+    carry: carry(v.carry),
     autoTags: strs(v.autoTags),
     tags: strs(v.tags),
     notes: str(v.notes),
@@ -556,7 +562,7 @@ const EXIT: Record<string, string> = {
 
 export const exitText = (t: Pick<JTrade, 'status' | 'exitReason'>): string => (t.status === 'open' ? 'Open' : t.exitReason ? (EXIT[t.exitReason] ?? t.exitReason) : '–');
 
-export const BASIS: Record<string, string> = { dayLow: "Day's low", minPct: '1% floor', atr: '0.5× ATR' };
+export const BASIS: Record<string, string> = { dayLow: "Day's low", minPct: '1% floor', atr: '0.5× ATR', manual: 'your stop' };
 
 export const CHECK_TEXT: Record<string, string> = { mtf: 'MTF-eligible', rMultiple: '≥ 1R', closeInRange: 'Strong close', noEvents: 'No results soon', marketOk: 'Market OK', margin: 'Margin OK' };
 
