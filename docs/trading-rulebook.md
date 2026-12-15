@@ -36,6 +36,7 @@ its one-tap and confirm tickets. A manual order from the chart's order ticket
 | Target | All the shares held are sold once the price reaches it (no 50% at +4% first) |
 | Exit plan | Only when the owner picks one with the order: targets in tranches, breakeven after the first, a trail, a time exit (docs/design/exit-plans.md). The **Rulebook** preset is one the owner may pick |
 | Neither | Only the stop |
+| Entry | A single order, a breakout (on touch, or on a 5-min close above a level) or a scale-in ladder (docs/design/entries.md). No rule checks: a ladder's one stop covers only the shares filled |
 | Intraday | Squared off at 15:15, as the broker would. No 15:00 review and no carry to MTF |
 | Journal | Exits read target, target N (a plan's tranche), stop, trail (a plan's), time exit or square-off |
 

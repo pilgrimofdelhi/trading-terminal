@@ -1086,7 +1086,7 @@ impl Inner {
     /// An entry fill: the position opens and its stop goes in. A ladder's
     /// later rung joins the position: its stop then covers those shares too.
     fn entry_filled(&mut self, env: &Env, order_id: &str, pos_id: &str, qty: u32, price: f64, ts: i64) -> Vec<Outcome> {
-        let Some(at) = self.st.pending.iter().position(|e| e.order_id == order_id).or_else(|| self.st.pending.iter().position(|e| e.pos_id == pos_id)) else { return Vec::new() };
+        let Some(at) = self.st.pending.iter().position(|e| e.order_id == order_id).or_else(|| self.st.pending.iter().position(|e| e.pos_id == pos_id && e.rung.is_none())) else { return Vec::new() };
         let mut e = self.st.pending.remove(at);
         let s = self.settings.clone();
         if let Some(k) = e.rung {
@@ -1597,7 +1597,8 @@ impl Inner {
                 if !ended {
                     let _ = self.broker.cancel_order(&oid);
                 }
-                self.st.pending.retain(|p| p.pos_id != e.pos_id);
+                // By its order: a ladder's other rungs (the same position) still work.
+                self.st.pending.retain(|p| p.order_id != e.order_id);
                 self.journal_value(env, json!({ "type": "entryCancelled", "ts": now, "market": e.market, "positionId": e.pos_id, "late": late }));
                 self.set_status(&e.market, ItemStatus::Armed, Some(if late { "The entry did not fill in time: cancelled".into() } else { "The entry order ended unfilled".into() }));
                 self.mark();
@@ -3303,7 +3304,7 @@ impl Trade {
         if price.is_none() && trigger.is_none() {
             return Err(ApiError::bad_request("nothing to change: a limit order takes a price, a stop order a trigger"));
         }
-        if let Some(at) = r.pos_id.as_ref().and_then(|pid| inner.st.pending.iter().position(|e| &e.pos_id == pid)) {
+        if let Some(at) = r.pos_id.as_ref().and_then(|pid| inner.st.pending.iter().position(|e| e.order_id == id).or_else(|| inner.st.pending.iter().position(|e| &e.pos_id == pid && e.rung.is_none()))) {
             // An entry: the new price against its stop and target, and the risk cap.
             let e = inner.st.pending[at].clone();
             let reference = match kind {

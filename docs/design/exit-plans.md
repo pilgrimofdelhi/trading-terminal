@@ -151,6 +151,12 @@ The chart ticket's exit area (docs/design/order-ticket.md, v3) picks the plan:
 all at target (the default), Thirds, Rulebook or Custom, with breakeven, a
 trail and a time exit; its targets are lines on the chart.
 
+## Ladders (Phase 2)
+
+A ladder's rungs are entry orders of one position (docs/design/entries.md): its plan is sized on the first rung's fill and
+again on each later fill (`Position::add_entry`, R from the average so far), so the targets' shares follow what is
+filled, never what is planned. Once a target has sold, later rungs' shares go to the rest.
+
 ## Not in Phase 1
 
 Plans on auto/confirm tickets (manual orders only); short

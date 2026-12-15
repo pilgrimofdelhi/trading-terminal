@@ -349,6 +349,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     on(
       () => props.seed.n,
       () => {
+        // "Buy limit at" from the chart's menu is a single order.
+        if (props.seed.type) setEd((d) => ({ ...d, mode: 'single' }));
         reopen(props.seed, true);
         setCompact(!!props.seed.quick && !wantsFull());
       },

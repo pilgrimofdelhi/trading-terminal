@@ -2263,3 +2263,26 @@ async fn an_mtf_breakout_until_cancelled_is_placed_again_next_session() {
     assert!(open_buys(&t, A).is_empty());
     assert_eq!(entry_of(&t, "breakouts", &id)["status"], "cancelled");
 }
+
+/// One rung cancelled from its own order: the ladder's other rungs keep working.
+#[tokio::test]
+async fn cancelling_one_rung_leaves_the_others() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.tick(B, 10, 0, 0, 200.0).await;
+    let a = t.trade.order(with_entry(mbuy(B, 30, "limit", None, "intraday", Some(193.0)), json!({ "type": "ladder", "from": 199, "to": 197, "rungs": 3 }))).unwrap();
+    let id = a["ladderId"].as_str().unwrap().to_string();
+    let rung2 = a["rungs"][1]["orderId"].as_str().unwrap().to_string();
+    // A rung's line dragged: that rung moves, the others stay.
+    let rung3 = a["rungs"][2]["orderId"].as_str().unwrap().to_string();
+    t.trade.modify_order(&rung3, Some(196.5), None).unwrap();
+    assert_eq!(open_buys(&t, B), [(199.0, 10), (198.0, 10), (196.5, 10)]);
+    t.trade.with(|i| assert_eq!(i.st.pending.iter().map(|e| e.plan.entry_limit).collect::<Vec<_>>(), [199.0, 198.0, 196.5]));
+    t.trade.cancel_order(&rung2).unwrap();
+    t.timer(10, 0, 30).await;
+    assert_eq!(open_buys(&t, B), [(199.0, 10), (196.5, 10)]);
+    t.tick(B, 10, 1, 0, 196.4).await;
+    assert_eq!(t.position(B)["qty"], 20);
+    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 20, 193.0)]);
+    let l = entry_of(&t, "ladders", &id);
+    assert_eq!(l["rungs"].as_array().unwrap().iter().map(|r| r["status"].clone()).collect::<Vec<_>>(), [json!("filled"), json!("cancelled"), json!("filled")]);
+}

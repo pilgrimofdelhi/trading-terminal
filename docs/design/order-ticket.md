@@ -149,6 +149,14 @@ Opened (▸ → ▾), below the row, without a box:
   sold ✓`, `TP2 33% · 400 left · +₹…`) and its stop as `Trail stop` once it trails.
 - Only the full ticket, for a paper buy with a stop (MIS or MTF): the quick popover, a sell and CNC keep v2.
 
+## v4: entries (owner: Phase 2, breakouts and ladders)
+
+The order type's select gains an **Entries** group: Breakout and Ladder, for paper buys (docs/design/entries.md).
+Nothing new on the top line (`Paper ▾ MIS ▾ Breakout ▾`); the entry rows change in place: a breakout's level with
+On touch / 5-min close, its buffer and (CNC/MTF) Today / Until cancelled; a ladder's From, To and Rungs (Equal / More
+lower) with a one-line preview. Size by risk, the checks under their fields, the review's sentence, the button, the
+chart's lines (the ladder's two ends dragged) and the quick popover follow the entry.
+
 ## Audits
 
 `web/scripts/responsive-audit.mjs` and `contrast-audit.mjs` have these chart-ticket scenes: the full ticket, its lines, the review, the right-click menu's sell, the quick popover, Advanced open with Dhan, a moved (floating) ticket, the exit area open on Thirds (and, in the contrast audit, a custom plan with a time exit), and, in the contrast audit, the sell ticket with Dhan's fields.
