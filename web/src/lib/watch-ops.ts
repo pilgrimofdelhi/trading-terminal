@@ -5,7 +5,7 @@
  * a key does while the list has the focus; and the lists themselves made,
  * renamed, copied and deleted. Loaded with the panel.
  */
-import { FLAG_LIST, freshListName, LIST_ITEMS_MAX, LIST_MAX, LIST_NAME_MAX, type WatchList, type WatchStore } from './watch-store';
+import { FLAG_LIST, LIST_ITEMS_MAX, LIST_MAX, LIST_NAME_MAX, type WatchList, type WatchStore } from './watch-store';
 import { FLAGS, isSection, sectionName, type SortCol, type WatchSort, type WatchView } from './watchlist';
 import { headsOf, marketsUnder } from './watchlist-view';
 
@@ -168,6 +168,16 @@ export function watchKey(e: { key: string; code?: string; altKey: boolean; ctrlK
 }
 
 // ---------------------------------------------------------------- the lists
+
+/** A list name not yet taken: `Watchlist`, `Watchlist 2`, … */
+export function freshListName(lists: readonly { name: string }[], base = 'Watchlist'): string {
+  const taken = new Set(lists.map((l) => l.name.toLowerCase()));
+  const stem = base.trim().slice(0, LIST_NAME_MAX) || 'Watchlist';
+  let name = stem;
+  for (let n = 2; taken.has(name.toLowerCase()); n += 1) name = `${stem.slice(0, LIST_NAME_MAX - 4).trimEnd()} ${n}`;
+  return name;
+}
+
 
 /** A list name as typed, cut to fit; empty when there is nothing to it. */
 export const cleanListName = (name: string): string => name.replace(/\s+/g, ' ').trim().slice(0, LIST_NAME_MAX).trim();

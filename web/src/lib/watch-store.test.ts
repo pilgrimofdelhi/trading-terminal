@@ -2,8 +2,9 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { defaultWorkspace, indiaWorkspace, INDIA_WATCHLIST, newPanel, validate, type WatchlistPanelState, type WorkspaceDoc } from '../workspace/model.ts';
 import { merge3 } from '../workspace/desktops.ts';
+import { freshListName } from './watch-ops.ts';
 import { mergeWatch } from './watch-merge.ts';
-import { ensureWatch, freshListName, readWatch, WATCH_MIGRATION, type WatchStore } from './watch-store.ts';
+import { ensureWatch, readWatch, WATCH_MIGRATION, type WatchStore } from './watch-store.ts';
 
 const stored = (doc: unknown): WorkspaceDoc => validate(JSON.parse(JSON.stringify(doc)))!;
 const watchlists = (panels: Record<string, unknown>) => Object.values(panels as Record<string, WatchlistPanelState>).filter((p) => p.type === 'watchlist');

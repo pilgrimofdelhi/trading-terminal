@@ -8,7 +8,8 @@
  *
  * Before this, every panel held its own markets and flags. `ensureWatch` moves
  * them here: each such panel's markets become a list named after it
- * (`Watchlist`, `Watchlist 2`…), and its flags join the shared ones. Where two
+ * (`Watchlist`, `Watchlist 2`…, by how many lists there are), and its flags
+ * join the shared ones. Where two
  * panels flagged one symbol differently, the desktop changed last wins, and on
  * one desktop the panel met first (see `ensureWatch`). It is safe to run any
  * number of times: a panel showing a list that exists is left as it is.
@@ -86,15 +87,6 @@ export function readWatch(raw: unknown): WatchStore {
   };
 }
 
-/** A list name not yet taken: `Watchlist`, `Watchlist 2`, … */
-export function freshListName(lists: readonly { name: string }[], base = 'Watchlist'): string {
-  const taken = new Set(lists.map((l) => l.name.toLowerCase()));
-  const stem = base.trim().slice(0, LIST_NAME_MAX) || 'Watchlist';
-  let name = stem;
-  for (let n = 2; taken.has(name.toLowerCase()); n += 1) name = `${stem.slice(0, LIST_NAME_MAX - 4).trimEnd()} ${n}`;
-  return name;
-}
-
 /** The once-only move of every panel's own list and flags into the shared store (`WorkspaceDoc.migrations`). */
 export const WATCH_MIGRATION = 'watchlists-1';
 
@@ -122,7 +114,7 @@ export function ensureWatch(doc: Layouts, migrating: boolean): WatchStore {
       if (creating || w.lists.length === 0) {
         // Named for the panel, so two browsers moving one layout make the same list.
         const id = w.lists.some((l) => l.id === `wl-${p.id}`) || !LIST_ID.test(`wl-${p.id}`) ? `wl-${Math.random().toString(36).slice(2, 10)}` : `wl-${p.id}`;
-        w.lists.push({ id, name: freshListName(w.lists), items: p.markets.slice(0, LIST_ITEMS_MAX), collapsed: [...p.collapsed] });
+        w.lists.push({ id, name: w.lists.length ? `Watchlist ${w.lists.length + 1}` : 'Watchlist', items: p.markets.slice(0, LIST_ITEMS_MAX), collapsed: [...p.collapsed] });
         p.listId = id;
       } else p.listId = w.lists[0]!.id;
     }
