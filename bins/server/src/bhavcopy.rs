@@ -945,7 +945,10 @@ impl Bhavcopy {
             }
         }
         let newest = days.last().copied().unwrap_or(0);
-        self.report_adjustments(&chains.report);
+        // An index has no corporate actions: its large moves (March 2020's) are no adjustment missed.
+        if self.exch != Exch::NseIndex {
+            self.report_adjustments(&chains.report);
+        }
         let listed = chains.listed(newest, self.exch.suffix());
         // The year files, a year of days at a time.
         let mut by_year: Vec<(i64, Vec<i64>)> = Vec::new();
@@ -2279,6 +2282,31 @@ mod tests {
         assert_eq!((rows[2].open, rows[2].high, rows[2].close), (1403, 1403, 1403), "no open: the close");
         assert_eq!(symbol_of("Nifty 50", Exch::NseIndex.suffix()).as_deref(), Some("NIFTY_50_NSEI"));
         assert_eq!(urls(Exch::NseIndex, days_from_civil(2024, 7, 8)), ["https://nsearchives.nseindia.com/content/indices/ind_close_all_08072024.csv"]);
+    }
+
+    /// NSE's own `ind_close_all` rows (20, 23 and 24 March 2020, and 6 April 2023's file, whose
+    /// Index Date is written month first), checked against Dhan's NIFTY 50 daily closes: every
+    /// close of 2018-2026 alike. An index has no corporate actions: a 13% fall is a fall, not a split.
+    #[test]
+    fn nifty_s_real_days_read_as_they_are_and_no_fall_is_taken_for_a_split() {
+        const HEAD: &str = "Index Name,Index Date,Open Index Value,High Index Value,Low Index Value,Closing Index Value,Points Change,Change(%),Volume,Turnover (Rs. Cr.),P/E,P/B,Div Yield\n";
+        let days = [
+            ((2020, 3, 20), "Nifty 50,20-03-2020,8284.45,8883,8178.2,8745.45,482.0,5.83,1072263600,37321.25,19.72,2.49,1.74"),
+            ((2020, 3, 23), "Nifty 50,23-03-2020,7945.7,8159.25,7583.6,7610.25,-1135.2,-12.98,654151814,23891.9,17.15,2.17,2"),
+            ((2020, 3, 24), "Nifty 50,24-03-2020,7848.3,8036.95,7511.1,7801.05,190.8,2.51,739354439,28282.09,17.58,2.22,1.95"),
+        ];
+        let mut chains = Chains::default();
+        for ((y, m, d), line) in days {
+            chains.add_day(days_from_civil(y, m, d), &parse(&format!("{HEAD}{line}\n"), Exch::NseIndex).unwrap());
+        }
+        let key = chains.key_on("Nifty 50", "NIFTY 50", days_from_civil(2020, 3, 20)).unwrap();
+        assert!(chains.chains[key].events.is_empty(), "no factor: {:?}", chains.chains[key].events);
+        assert_eq!(chains.factor_after(key, days_from_civil(2020, 3, 20)), 1.0);
+        let listed = chains.listed(days_from_civil(2020, 3, 24), Exch::NseIndex.suffix());
+        assert_eq!((listed[&key].symbol.as_str(), listed[&key].last, listed[&key].prev), ("NIFTY_50_NSEI", 7801.05, Some(7610.25)));
+        // The day is the file's, whatever its Index Date says.
+        let odd = parse(&format!("{HEAD}Nifty 50,04-06-2023,17533.85,17638.7,17502.85,17599.15,42.1,0.24,242708337,23543.21,20.72,4.12,1.41\n"), Exch::NseIndex).unwrap();
+        assert_eq!((odd[0].open, odd[0].close), (1_753_385, 1_759_915));
     }
 
     /// NSE's own `bc` rows (PR zips of 28 Oct 2024, 20 Oct 2021, 15 Mar 2019, 5 Jan 2023), CRLF and padding as served.
