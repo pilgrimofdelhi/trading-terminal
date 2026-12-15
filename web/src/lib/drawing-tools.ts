@@ -17,8 +17,7 @@ export interface ToolGroup {
 export const GROUPS: ToolGroup[] = [
   { name: 'Lines', kinds: ['trendline', 'trendray', 'infoline', 'extended', 'angle', 'horizontal', 'ray', 'vertical', 'cross', 'channel', 'regression', 'flat', 'disjoint'], fixed: true },
   { name: 'Gann and Fibonacci', kinds: ['fib', 'fibext', 'fibchannel', 'fibtime', 'fibfan', 'fibcircles', 'gannbox', 'gannfan'] },
-  { name: 'Long position', kinds: ['long'] },
-  { name: 'Short position', kinds: ['short'] },
+  { name: 'Long and short position', kinds: ['long', 'short'] },
   { name: 'Measure', kinds: ['ruler'] },
   { name: 'Pitchforks', kinds: ['pitchfork', 'schiff', 'mschiff'] },
   {
@@ -34,12 +33,12 @@ export const GROUPS: ToolGroup[] = [
   { name: 'Forecasting and ranges', kinds: ['forecast', 'barspattern', 'measure', 'pricerange', 'daterange'] },
 ];
 
-/** A phone's sheet: the rail's groups, its lone buttons (long, short, measure) in one section where the first of them stands. */
+/** A phone's sheet: the rail's groups, its lone buttons (measure) in one section where the first of them stands. */
 export const SHEET_GROUPS: { name: string; kinds: string[] }[] = GROUPS.reduce<{ name: string; kinds: string[] }[]>((out, g) => {
   const last = out[out.length - 1];
   if (g.kinds.length > 1) out.push({ name: g.name, kinds: g.kinds });
-  else if (last?.name === 'Positions and measure') last.kinds.push(...g.kinds);
-  else out.push({ name: 'Positions and measure', kinds: [...g.kinds] });
+  else if (last?.name === 'Measure') last.kinds.push(...g.kinds);
+  else out.push({ name: 'Measure', kinds: [...g.kinds] });
   return out;
 }, []);
 
