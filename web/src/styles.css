@@ -603,6 +603,11 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 /* ------------------------------------------------------------ panels */
 .panelcol { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .toolbar { display: flex; align-items: center; gap: 1px; flex: 0 0 26px; height: 26px; padding: 0 4px; border-bottom: 1px solid var(--border); background: var(--surface-2); overflow: hidden; white-space: nowrap; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+/* A panel's toolbar too long for a narrow panel goes on to a second line rather than cutting its end off
+   (a chart's folds and then scrolls, below; on a phone every toolbar scrolls). */
+.panelcol:not(.chartcol) > .toolbar { flex-wrap: wrap; flex: none; height: auto; min-height: 26px; row-gap: 2px; padding-block: 2px; }
+.panelcol:not(.chartcol) > .toolbar > select { min-width: 64px; }
+.panelcol:not(.chartcol) > .toolbar .seg { flex-wrap: wrap; max-width: 100%; }
 /* A chart's toolbar folds as far as it has to (ChartPanel, `fitToolbar`): the
    exchange to its mark; the timeframes into the one shown, which opens them all;
    a footprint's options into a menu; the words to their icons. Past that it
@@ -850,7 +855,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .hd-span b { font-weight: 600; color: var(--text); }
 .hd-alloc { display: flex; height: 5px; margin: 0; background: var(--surface-2); }
 .hd-alloc span { height: 100%; min-width: 1px; }
-.hd-head, .hd-row { display: grid; grid-template-columns: minmax(96px, 1.2fr) 52px 60px 56px 58px 30px 52px 68px 66px 74px minmax(0, 1.4fr); gap: 0 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
+.hd-head, .hd-row { display: grid; grid-template-columns: minmax(96px, 1.2fr) 52px 60px 56px 58px 30px 52px 68px 66px 14ch minmax(0, 1.4fr); gap: 0 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
 .hd-head { position: sticky; top: 0; z-index: 1; color: var(--dim); background: var(--surface); border-bottom: 1px solid var(--border); }
 .hd-head > :nth-child(n+2):not(.sc-note-h) { text-align: right; }
 .hd-row { cursor: pointer; color: var(--muted); }
@@ -904,10 +909,10 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .acct-head:hover { background: var(--surface); }
 .acct-total { position: sticky; bottom: 0; color: var(--text); font-weight: 600; background: var(--surface); border-top: 1px solid var(--border); cursor: default; }
 .acct-total:hover { background: var(--surface); }
-.acct-pos .acct-row { grid-template-columns: minmax(110px, 1.4fr) 46px 48px 54px 74px 74px 92px 60px 88px; }
-.acct-hold .acct-row { grid-template-columns: minmax(150px, 1.6fr) 54px 74px 74px 88px 88px 62px 76px; }
-.acct-ord .acct-row { grid-template-columns: 62px minmax(100px, 1.3fr) 38px 92px 62px 108px minmax(78px, 1fr); }
-.acct-trd .acct-row { grid-template-columns: 62px minmax(100px, 1.3fr) 38px 48px 54px 74px 92px; }
+.acct-pos .acct-row { grid-template-columns: minmax(110px, 1.4fr) 8ch 6ch 8ch 11ch 11ch 15ch 8ch 14ch; }
+.acct-hold .acct-row { grid-template-columns: minmax(150px, 1.6fr) 8ch 11ch 11ch 15ch 15ch 8ch 13ch; }
+.acct-ord .acct-row { grid-template-columns: 9ch minmax(100px, 1.3fr) 5ch 14ch 10ch 20ch minmax(78px, 1fr); }
+.acct-trd .acct-row { grid-template-columns: 9ch minmax(100px, 1.3fr) 5ch 8ch 8ch 11ch 15ch; }
 .acct-sort { display: block; width: 100%; }
 .acct-sort:not(.r) { text-align: left; }
 .acct-sym, .acct-sym-cell { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); }
@@ -1071,8 +1076,16 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .wl-row:hover { background: var(--surface-2); }
 .wl-row.active { background: var(--surface-3); }
 .wl-row.active .sym { color: var(--primary); }
-.wl-row .sym { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.wl-row .sym .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The name keeps its room (an ellipsis only once it alone is too wide); the kind and tags take what is
+   left, and one that does not fit whole wraps onto a second line the fixed height hides, not cut in half. */
+.wl-row .sym { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
+.wl-row .wl-id { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; }
+.wl-row .wl-id > :not(.name) { flex: none; }
+.wl-row .sym .name { min-width: 3ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wl-row .wl-marks { display: flex; flex-wrap: wrap; align-items: center; gap: 20px 6px; flex: 1 1 0; min-width: 0; height: 15px; overflow: hidden; }
+/* A zero-width first item, so even the first mark can wrap away when it alone does not fit. */
+.wl-row .wl-marks::before { content: ''; flex: none; width: 0; height: 15px; margin-right: -6px; }
+.wl-row .wl-marks > * { flex: none; }
 .wl-row .flag { position: absolute; left: 0; top: 2px; bottom: 2px; width: 3px; }
 .wl-row .x { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: flex; padding: 2px; color: var(--dim); background: var(--surface-3); opacity: 0; }
 .wl-row:hover .x { opacity: 1; }
@@ -1199,7 +1212,7 @@ table.tape tr.big td { font-weight: 700; background: color-mix(in oklab, current
 .dom-size input { width: 72px; height: 18px; padding: 0 4px; }
 .dom-trade .tb.dom-buy { color: var(--bull); }
 .dom-trade .tb.dom-sell { color: var(--bear); }
-.liq-venues { gap: 3px; }
+.toolbar .liq-venues { gap: 3px; min-width: 22px; min-height: 18px; justify-content: center; }
 .liq-venues > span { display: inline-flex; }
 .liq-venues > span.down { opacity: 0.35; filter: grayscale(1); }
 .liq-venues-pop { position: absolute; top: 26px; left: 4px; right: 4px; z-index: 30; border: 1px solid var(--border); background: var(--surface); box-shadow: 0 8px 28px #000a; }
@@ -1293,7 +1306,7 @@ table.venues tr.off td { color: var(--dim); }
   .topbar { display: none; }
   .statusbar .hint-key { display: none; }
   /* A toolbar wider than a phone scrolls sideways instead of cutting its end off. */
-  .toolbar { flex: 0 0 34px; height: 34px; overflow-x: auto; scrollbar-width: none; }
+  .toolbar, .panelcol:not(.chartcol) > .toolbar { flex: 0 0 34px; flex-wrap: nowrap; height: 34px; padding-block: 0; overflow-x: auto; scrollbar-width: none; }
   .toolbar::-webkit-scrollbar { display: none; }
   .toolbar > * { flex-shrink: 0; }
   .toolbar .tb, .toolbar .symbol { min-height: 28px; }
@@ -1587,7 +1600,7 @@ table.venues tr.off td { color: var(--dim); }
 .vx-atr b.warn { color: var(--warn, #f0b90b); }
 .vx-levelhead { align-items: center; flex-wrap: nowrap; gap: 4px; padding-top: 1px; padding-bottom: 1px; }
 .vx-levelhead select { max-width: 64px; }
-.vx-perf { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1px; margin: 0 8px 8px; background: var(--border); border: 1px solid var(--border); }
+.vx-perf { display: grid; grid-template-columns: repeat(auto-fit, minmax(58px, 1fr)); gap: 1px; margin: 0 8px 8px; background: var(--border); border: 1px solid var(--border); }
 .vx-perf > div { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 3px 0; background: var(--surface); }
 .vx-perf .caps { color: var(--dim); font-size: .5625rem; }
 .vx-perf .num { color: var(--muted); }
@@ -1786,7 +1799,7 @@ table.venues tr.off td { color: var(--dim); }
 .flow .flow-head, .flow .flow-line { display: grid; grid-template-columns: minmax(0, 1fr) repeat(5, 56px); align-items: center; gap: 4px; padding: 4px 8px; font-size: .6875rem; }
 /* Narrow, the five windows close up a little before the venue's name is squeezed out. */
 @container (max-width: 440px) { .flow .flow-head, .flow .flow-line { grid-template-columns: minmax(0, 1fr) repeat(5, 49px); gap: 3px; padding: 4px 6px; font-size: .625rem; } }
-.flow .flow-head > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow .flow-head > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flow .flow-head { position: sticky; top: 0; z-index: 1; background: var(--surface); color: var(--muted); border-bottom: 1px solid var(--border); }
 .flow .fl-sort { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flow .fl-sort.r { justify-content: flex-end; }
@@ -2173,6 +2186,7 @@ table.venues tr.off td { color: var(--dim); }
 .fin { height: 100%; min-height: 0; overflow: auto; font-size: 0.6875rem; }
 .fin > * { position: sticky; left: 0; }
 .fin > .fin-tabs { top: 0; z-index: 3; margin-top: 0; padding-top: 6px; }
+.fin-tabs .seg { flex-wrap: wrap; max-width: 100%; }
 .fin > .fin-table { position: static; }
 .fin-head { display: flex; gap: 8px; align-items: baseline; padding: 4px 8px; }
 .fin-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 3px 18px; padding: 4px 8px 6px; border-bottom: 1px solid var(--border); }
@@ -2459,7 +2473,7 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .tp-row select { height: 18px; font-size: .625rem; }
 .tp-head { position: sticky; top: 0; z-index: 1; color: var(--dim); background: var(--surface); border-bottom: 1px solid var(--border); }
 .tp-list .tp-row { grid-template-columns: minmax(84px, 1fr) 28px 100px 86px 66px 66px 54px 44px minmax(220px, 3fr) 20px 18px; }
-.tp-pos .tp-row { grid-template-columns: minmax(84px, 1fr) 40px 44px 66px 96px 66px 76px 48px 30px 30px 110px 54px; }
+.tp-pos .tp-row { grid-template-columns: minmax(84px, 1fr) 8ch 44px 66px 96px 66px 13ch 48px 6ch 6ch 110px 54px; }
 .tp-sym { padding: 0; font-weight: 600; color: var(--text); text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .tp-sym:hover { color: var(--primary); text-decoration: underline; }
 .tp-mtf { display: inline-block; min-width: 16px; text-align: center; font-weight: 700; color: var(--dim); }

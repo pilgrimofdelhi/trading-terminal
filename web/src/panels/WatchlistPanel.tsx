@@ -416,12 +416,17 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
     >
       <Show when={flags()[item]}>{(c) => <span class="flag" style={{ background: FLAG_COLORS[c()] }} />}</Show>
       <span class="sym">
-        <MarketLogo market={item} size={13} />
-        <span class="name">{symbolOf(item)}</span>
-        <Show when={on('kind')}>
-          <span class="kind">{kindLabel(item)}</span>
-        </Show>
-        <For each={on('tags') ? (tagsOf(item) ?? []) : []}>{(t) => <span class={`sc-tag wl-tag sc-tag-${t.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{t === 'Breakout-ready' ? 'BO' : t}</span>}</For>
+        {/* The mark and name first; the kind and screen tags after, each shown whole or not at all (styles.css). */}
+        <span class="wl-id">
+          <MarketLogo market={item} size={13} />
+          <span class="name">{symbolOf(item)}</span>
+        </span>
+        <span class="wl-marks">
+          <Show when={on('kind')}>
+            <span class="kind">{kindLabel(item)}</span>
+          </Show>
+          <For each={on('tags') ? (tagsOf(item) ?? []) : []}>{(t) => <span class={`sc-tag wl-tag sc-tag-${t.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{t === 'Breakout-ready' ? 'BO' : t}</span>}</For>
+        </span>
       </span>
       <Show when={has('spark')}>
         {(() => {
