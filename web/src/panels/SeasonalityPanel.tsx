@@ -64,6 +64,10 @@ const SPANS: { id: Span; label: string }[] = [
 ];
 const DAY = 86_400_000;
 
+/** The info button's words: how the summary rows read together. */
+const HOW_TO_READ =
+  'How to read it: a month with a high win rate, a positive median and a low std dev is a reliable seasonal tendency. A positive average with a low win rate usually means one or two big years are doing all the work. Summary rows look down each column (that month across the years shown); the running period and the first period are left out.';
+
 const price = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: v >= 1000 ? 2 : 4 });
 /** A cell's figure: a signed per cent, without the sign of per cent (the header says it). */
 const cellText = (v: number | null, d: number) => (v == null ? '' : pct(v, d).replace('%', ''));
@@ -85,6 +89,7 @@ export function SeasonalityPanel(props: { panel: SeasonalityPanelState }) {
   const set = (patch: Partial<SsnSettings>) => patchPanel(id, { ssn: storedSsn({ ...s(), ...patch }) });
   const tz = () => tzOf(market());
   const [opts, setOpts] = createSignal(false);
+  const [how, setHow] = createSignal(false);
 
   const [bars] = createResource(() => (parseMarket(market()) ? market() : null), dailyHistory);
   const [benchBars] = createResource(() => (s().bench ? BENCHMARK : null), (m) => dailyHistory(m).catch(() => null));
@@ -225,6 +230,10 @@ export function SeasonalityPanel(props: { panel: SeasonalityPanelState }) {
       <button class="tb" classList={{ on: opts() }} aria-expanded={opts()} data-tip="Summary rows, colours, values and decimals" onClick={() => setOpts(!opts())}>
         <Icon name="settings" size={11} />
         <span class="ssn-lbl">{tl('Options')}</span>
+      </button>
+      {/* Hovered or focused, the tooltip; tapped (a phone has no hover), the same words under the toolbar. */}
+      <button class="tb ssn-how" classList={{ on: how() }} aria-expanded={how()} data-tip={HOW_TO_READ} onClick={() => setHow(!how())}>
+        <Icon name="info" size={12} />
       </button>
     </div>
   );
@@ -457,6 +466,9 @@ export function SeasonalityPanel(props: { panel: SeasonalityPanelState }) {
   return (
     <div class={`panelcol ssn ssn-${unit()} ssn-vals-${s().values}`}>
       {header()}
+      <Show when={how()}>
+        <p class="ssn-note ssn-hownote">{tl(HOW_TO_READ)}</p>
+      </Show>
       <Show when={opts()}>{options()}</Show>
       <Show when={parseMarket(market())} fallback={<div class="empty">{tl('Seasonality reads one market, not a ratio: pick a symbol.')}</div>}>
         <Show when={!bars.loading || bars()} fallback={<div class="empty">{tl('Reading')} {symbolOf(market())}{tl('’s daily closes…')}</div>}>

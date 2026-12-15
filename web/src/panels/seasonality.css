@@ -100,3 +100,6 @@
 .ssn-tile b { font-weight: 600; white-space: nowrap; }
 .ssn-ty { color: color-mix(in oklab, var(--text) 78%, transparent); font-size: .625rem; }
 .ssn-sortrow { display: flex; justify-content: flex-end; }
+
+/* The info button's words, tapped open: a phone has no hover for its tooltip. */
+.ssn-hownote { margin: 0; color: var(--muted); background: var(--surface); line-height: 1.4; }
