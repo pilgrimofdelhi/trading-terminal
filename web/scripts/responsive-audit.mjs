@@ -49,12 +49,19 @@ const WIDTHS = [260, 340, 480, 640, 900, 1280];
 const HEIGHTS = [300, 700];
 const LONG_WATCHLIST = ['#Indices with a long section name', 'index:NIFTY_MIDCAP_SELECT_NSEI', 'index:NIFTY_50_NSEI', 'index:SENSEX', '#Capital goods', MOCK_STOCK, 'index:RELIANCE_NS', 'index:BAJAJ_AUTO_NS', 'index:M_M_NS', 'index:SAILIFE_NS', 'index:KAYNES_NS', 'index:JYOTICNC_NS'];
 
+/** Flags, colour names and a note for the watchlist's variants: the workspace's own (lib/watch-store). */
+const WL_FLAGS = { 'index:RELIANCE_NS': 'red', [MOCK_STOCK]: 'red', 'index:KAYNES_NS': 'green', 'index:SENSEX': 'blue' };
+const WL_DOC = { watch: { lists: [], flags: {}, names: { red: 'PDH tomorrow', green: 'In trade with a long name' }, notes: { 'index:RELIANCE_NS': 'Break of 1,450 on volume; results Friday' } } };
+
 /** Every panel type, and the variants of it that lay out differently. */
 const PANELS = [
   ['chart', { type: 'chart' }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: LONG_WATCHLIST }],
+  // Grouped by flag with the filter's chips (renamed colours) and a note; one plain list sorted by a column.
+  ['watchlist-flags', { type: 'watchlist', markets: LONG_WATCHLIST, flags: WL_FLAGS, view: 'flag', filter: ['red', 'green', 'none'], _doc: WL_DOC }],
+  ['watchlist-sorted', { type: 'watchlist', markets: LONG_WATCHLIST, flags: WL_FLAGS, view: 'flat', sort: { col: 'sym', dir: -1 }, _doc: WL_DOC }],
   ['screener', { type: 'screener', exchange: 'nse', screen: 'minervini' }],
   ['screener-picks', { type: 'screener', exchange: 'nse', screen: 'top-picks' }],
   ['breadth', { type: 'breadth', exchange: 'nse' }],
@@ -96,9 +103,10 @@ const PANELS = [
   ['signals', { type: 'signals' }],
 ];
 
-/** A stored workspace holding just this panel. */
-function workspaceWith(panel) {
+/** A stored workspace holding just this panel (and what `_doc` adds to the workspace). */
+function workspaceWith({ _doc, ...panel }) {
   return {
+    ..._doc,
     v: 1,
     name: 'Audit',
     savedAt: Date.now() + 86_400_000,
@@ -320,6 +328,13 @@ const SHORT_GROUP = {
   panels: { 'p-audit': { link: 'green', market: MOCK_STOCK, timeframe: '1d', type: 'chart' }, 'p-low': { link: 'green', market: MOCK_STOCK, timeframe: '1d', type: 'watchlist', markets: LONG_WATCHLIST } },
 };
 
+/** A chart with the watchlist beside it. */
+const WL_BESIDE = {
+  ...workspaceWith({ type: 'chart', _doc: WL_DOC }),
+  root: { kind: 'split', id: 'split-audit', dir: 'row', sizes: [0.7, 0.3], children: [{ kind: 'tabs', id: 'tabs-audit', panels: ['p-audit'], active: 'p-audit' }, { kind: 'tabs', id: 'tabs-wl', panels: ['p-wl'], active: 'p-wl' }] },
+  panels: { 'p-audit': { link: 'green', market: MOCK_STOCK, timeframe: '1d', type: 'chart' }, 'p-wl': { link: 'green', market: MOCK_STOCK, timeframe: '1d', type: 'watchlist', markets: LONG_WATCHLIST, flags: WL_FLAGS } },
+};
+
 const SCENES = [
   ['workspace', 'body', async () => {}],
   ['broker-popover', '.bk-pop', click('.bk-btn')],
@@ -347,6 +362,15 @@ const SCENES = [
     await page.waitForTimeout(1500);
   }, { doc: workspaceWith({ type: 'chart' }), check: chartClearOfFigures }],
   // The add-panel menu of a short group at the bottom: over the page, every module reachable by scrolling it.
+  // The watchlist's list picker and its import dialog, the watchlist beside a chart.
+  ['watchlist-lists', '.wl-lists', click('.wl-listbtn'), { doc: WL_BESIDE }],
+  ['watchlist-import', '.dialog.wl-io', async (page) => {
+    await click('.wl-listbtn')(page);
+    await page.locator('.wl-lists button', { hasText: 'Import' }).first().click({ timeout: 4000 });
+    await page.waitForTimeout(800);
+    await page.locator('.wl-iotext').fill('###Breakouts,NSE:RELIANCE,NSE:M&M,NASDAQ:AAPL,NSE:SOMEVERYLONGUNKNOWNTICKER\n###Indices,NSE:NIFTY,BSE:SENSEX');
+    await page.waitForTimeout(300);
+  }, { doc: WL_BESIDE }],
   ['add-menu-short', '.tabtools .menu', async (page) => {
     await page.locator('.tabs').last().locator('.tabtools .iconbtn').first().click({ timeout: 4000 });
     await page.waitForTimeout(400);

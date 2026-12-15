@@ -74,6 +74,13 @@ mkdirSync(OUT, { recursive: true });
 
 const WATCHLIST = ['#Indices', 'index:NIFTY_50_NSEI', 'index:SENSEX', '#Capital goods', MOCK_STOCK, 'index:RELIANCE_NS', 'index:BAJAJ_AUTO_NS', 'index:SAILIFE_NS', 'index:KAYNES_NS'];
 
+/** Flags, colour names and a note for the watchlist's scenes: the workspace's own (lib/watch-store). */
+const WL_FLAGS = { 'index:RELIANCE_NS': 'red', [MOCK_STOCK]: 'red', 'index:KAYNES_NS': 'green', 'index:SENSEX': 'blue' };
+const WL_DOC = { watch: { lists: [], flags: {}, names: { red: 'PDH tomorrow', green: 'In trade' }, notes: { 'index:RELIANCE_NS': 'Break of 1,450 on volume; results Friday', [MOCK_STOCK]: 'Above PDH: hold' } } };
+const wl = (more = {}) => ({ type: 'watchlist', markets: WATCHLIST, flags: WL_FLAGS, _doc: WL_DOC, ...more });
+/** The catalogue as the server sends it, a few markets: what the import matches against. */
+const CATALOG = { updatedAt: 0, venues: [], columns: ['symbol', 'base', 'quote', 'priceDecimals', 'quoteVolume24h', 'lastPrice', 'changePct', 'native', 'name', 'class'], markets: { index: [['RELIANCE_NS', 'RELIANCE', 'INR', 2, null, 1452.3, 0.4, null, 'Reliance Industries', 'stock'], ['M_M_NS', 'M&M', 'INR', 2, null, 3010, 1.1, null, 'Mahindra & Mahindra', 'stock'], ['NIFTY_50_NSEI', 'NIFTY 50', 'INR', 2, null, 24100, 0.2, null, 'NIFTY 50', 'index'], ['SENSEX', 'SENSEX', 'INR', 2, null, 80100, 0.1, null, 'SENSEX', 'index']] } };
+
 /** Every panel type, filling the workspace. */
 const PANELS = [
   ['chart', { type: 'chart' }],
@@ -105,8 +112,9 @@ const PANELS = [
   ['signals', { type: 'signals' }],
 ];
 
-function workspaceWith(panel, theme) {
+function workspaceWith({ _doc, ...panel }, theme) {
   return {
+    ..._doc,
     v: 1,
     name: 'Audit',
     savedAt: Date.now() + 86_400_000,
@@ -156,6 +164,41 @@ const SCENES = [
     await page.locator('.wl-row').nth(1).click({ button: 'right', timeout: 4000 });
     await page.waitForTimeout(600);
   }],
+  // The watchlist grouped by flag (renamed colours, notes); filtered and sorted with the chips shown; rows picked.
+  ['watchlist-byflag', '.tabs .panelbody', wl({ view: 'flag' }), async (page) => {
+    await page.waitForSelector('.wl-fgroup', { timeout: 6000 });
+  }],
+  ['watchlist-filter', '.tabs .panelbody', wl({ filter: ['red', 'none'], sort: { col: 'sym', dir: 1 } }), async (page) => {
+    await page.waitForSelector('.wl-chips', { timeout: 6000 });
+  }],
+  ['watchlist-picked', '.tabs .panelbody', wl(), async (page) => {
+    await page.locator('.wl-row').nth(1).click({ timeout: 4000 });
+    await page.locator('.wl-row').nth(3).click({ modifiers: ['Shift'] });
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(300);
+  }],
+  ['watchlist-note', '.wl-notebox', wl(), async (page) => {
+    await page.locator('.wl-row').nth(4).click({ timeout: 4000 });
+    await page.keyboard.press('n');
+    await page.waitForTimeout(400);
+  }],
+  ['watchlist-lists', '.wl-lists', wl(), click('.wl-listbtn', 600)],
+  ['watchlist-names', '.wl-names', wl({ filter: ['red'] }), click('.wl-namesbtn', 600)],
+  ['watchlist-import', '.dialog.wl-io', wl(), async (page) => {
+    await page.route('**/api/catalog*', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(CATALOG) }));
+    await click('.wl-listbtn', 400)(page);
+    await page.locator('.wl-lists button', { hasText: 'Import' }).first().click({ timeout: 4000 });
+    await page.waitForTimeout(800);
+    await page.locator('.wl-iotext').fill('###Breakouts,NSE:RELIANCE,NSE:M&M,NASDAQ:AAPL\n###Indices,NSE:NIFTY,BSE:SENSEX');
+    await page.waitForTimeout(800);
+  }],
+  ['watchlist-export', '.dialog.wl-io', wl(), async (page) => {
+    await click('.wl-listbtn', 400)(page);
+    await page.locator('.wl-lists button', { hasText: 'Export' }).first().click({ timeout: 4000 });
+    await page.waitForTimeout(800);
+  }],
+  // A symbol's flag in the chart's header, its colours picked from.
+  ['chart-flag', '.wl-fm-menu', { type: 'chart', _doc: { watch: { ...WL_DOC.watch, flags: { [MOCK_STOCK]: 'red' } } } }, click('.tabs .panelbody .wl-fm', 600)],
   ['symbol-search', '.dialog', { type: 'chart' }, async (page) => {
     await page.locator('.tabs .panelbody .sym-btn, .tabs .panelbody .symbol').first().click({ timeout: 4000 });
     await page.waitForTimeout(1000);
