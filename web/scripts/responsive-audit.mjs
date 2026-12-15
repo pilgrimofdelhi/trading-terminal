@@ -371,6 +371,12 @@ async function auditScene(browser, screen, viewport, extra, [scene, root, open])
   await context.close();
 }
 
+/** A case that could not be checked counts as an issue: a clean report means every case was looked at. */
+function fail(where, e) {
+  console.log(`${where}: ${e.message.split('\n')[0]}`);
+  record(where, { issues: [{ kind: 'error', sig: e.message.split('\n')[0], px: 0, text: '', extra: '' }], scrollers: [] }, '-');
+}
+
 /** Runs the jobs `n` at a time. */
 async function pool(jobs, n) {
   const queue = [...jobs];
@@ -379,13 +385,26 @@ async function pool(jobs, n) {
   }));
 }
 
+// The server first: a preview still starting refuses every page.
+for (let i = 0; ; i++) {
+  try {
+    await fetch(BASE);
+    break;
+  } catch {
+    if (i === 30) {
+      console.error(`nothing answers at ${BASE}: start \`npx vite preview --port 4173\` first`);
+      process.exit(2);
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
 const browser = await chromium.launch();
 const jobs = [];
 if (!args.includes('--no-panels'))
   for (const [name, panel] of PANELS) {
     if (ONLY.length && !ONLY.includes(name) && !ONLY.includes(panel.type)) continue;
     jobs.push(async () => {
-      await auditPanel(browser, name, panel).catch((e) => console.log(`${name}: ${e.message}`));
+      await auditPanel(browser, name, panel).catch((e) => fail(name, e));
       console.log(`${name}: ${Object.keys(report.panels[name]?.issues ?? {}).length} issue(s)`);
     });
   }
@@ -394,7 +413,7 @@ if (!args.includes('--no-app'))
     for (const scene of SCENES) {
       if (ONLY.length && !ONLY.includes(scene[0])) continue;
       jobs.push(async () => {
-        await auditScene(browser, screen, viewport, extra, scene).catch((e) => console.log(`${scene[0]}@${screen}: ${e.message}`));
+        await auditScene(browser, screen, viewport, extra, scene).catch((e) => fail(`${scene[0]}@${screen}`, e));
       });
     }
 try {
