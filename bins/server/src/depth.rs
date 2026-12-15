@@ -126,7 +126,7 @@ fn slot(depth: Depth, bid: bool) -> usize {
 
 impl Book {
     /// The freshest whole book: the 200-level one while it is fresh, else the 20-level one.
-    fn pick(&self, now: i64) -> Option<(Depth, &[Level], &[Level])> {
+    fn pick(&self, now: i64) -> Option<(Depth, &Side, &Side)> {
         for (depth, fresh) in [(Depth::TwoHundred, FRESH_200_MS), (Depth::Twenty, FRESH_20_MS)] {
             let (b, a) = (&self.sides[slot(depth, true)], &self.sides[slot(depth, false)]);
             if let (Some(b), Some(a)) = (b, a)
@@ -134,11 +134,31 @@ impl Book {
                 && !b.levels.is_empty()
                 && !a.levels.is_empty()
             {
-                return Some((depth, &b.levels, &a.levels));
+                return Some((depth, b, a));
             }
         }
         None
     }
+}
+
+/// A book as it can be drawn: bids under asks. Sides labelled the wrong way
+/// round (every bid over every ask) are swapped back, and where one side is
+/// older than the other its levels the newer one has crossed are gone — the
+/// price went through them since it was sent. The book, and whether it was swapped.
+fn upright(bids: &Side, asks: &Side) -> (Vec<Level>, Vec<Level>, bool) {
+    let lo = |s: &Side| s.levels.iter().map(|l| l.price).fold(f64::INFINITY, f64::min);
+    let hi = |s: &Side| s.levels.iter().map(|l| l.price).fold(f64::NEG_INFINITY, f64::max);
+    let swapped = lo(bids) > hi(asks);
+    let (bids, asks) = if swapped { (asks, bids) } else { (bids, asks) };
+    let (mut b, mut a) = (bids.levels.clone(), asks.levels.clone());
+    if bids.at < asks.at {
+        let best_ask = lo(asks);
+        b.retain(|l| l.price < best_ask);
+    } else if asks.at < bids.at {
+        let best_bid = hi(bids);
+        a.retain(|l| l.price > best_bid);
+    }
+    (b, a, swapped)
 }
 
 /// A row of `price` at `step`, safe from a price a hair under its row in floating point.
@@ -204,6 +224,8 @@ struct Inner {
     feeds: HashMap<(Depth, usize), FeedStatus>,
     /// What the feeds were last asked for.
     planned: (Vec<String>, Option<String>),
+    /// Markets whose sides came labelled the wrong way round (told once).
+    swapped: std::collections::HashSet<String>,
 }
 
 pub struct DepthBook {
@@ -389,8 +411,12 @@ impl DepthBook {
         let mut inner = self.lock();
         let markets: Vec<Arc<str>> = inner.books.keys().cloned().collect();
         for market in markets {
-            let picked = inner.books.get(&market).and_then(|b| b.pick(now)).map(|(d, b, a)| (d, b.to_vec(), a.to_vec()));
-            let Some((depth, bids, asks)) = picked else { continue };
+            let picked = inner.books.get(&market).and_then(|b| b.pick(now)).map(|(d, b, a)| (d, upright(b, a)));
+            let Some((depth, (bids, asks, swapped))) = picked else { continue };
+            if swapped && !inner.swapped.contains(&*market) {
+                tracing::warn!(market = %market, depth = depth.name(), "Dhan depth: bids came over asks, read the other way round");
+                inner.swapped.insert(market.to_string());
+            }
             let tick = self.md.as_ref().and_then(|md| md.resolve(&market)).map_or(0.0, |i| i.tick);
             let best = bids.iter().map(|l| l.price).fold(0.0, f64::max);
             let step = self.step_for(&mut inner, &market, best, tick);
@@ -452,19 +478,24 @@ impl DepthBook {
             tracing::info!(twenty = twenty.len(), full = ?full, "depth feeds planned");
             inner.planned = (twenty, full);
         }
-        // Charts let go long ago are forgotten.
-        inner.watch.retain(|_, w| w.viewers > 0 || now - w.left <= KEEP_MS);
+        // Charts let go before today are forgotten.
+        inner.watch.retain(|_, w| w.viewers > 0 || today(w, now));
     }
 
-    /// The 20-level markets (charts open first, then the shortlist) and the 200-level one.
+    /// The 20-level markets (charts open first, then the shortlist, then the
+    /// markets a heatmap was open on earlier today: recorded to the close, so
+    /// opening one again shows the day) and the 200-level one.
     fn wanted(&self, now: i64) -> (Vec<String>, Option<String>) {
         let inner = self.lock();
         let mut watched: Vec<(&String, &Watch)> = inner.watch.iter().filter(|(_, w)| w.viewers > 0 || now - w.left <= KEEP_MS).collect();
         watched.sort_by_key(|(m, w)| (std::cmp::Reverse(w.viewers > 0), std::cmp::Reverse(if w.viewers > 0 { w.added } else { w.left }), (*m).clone()));
         let full = watched.first().map(|(m, _)| (*m).clone());
         let mut twenty: Vec<String> = watched.iter().map(|(m, _)| (*m).clone()).collect();
+        let mut earlier: Vec<(&String, &Watch)> = inner.watch.iter().filter(|(m, w)| today(w, now) && !twenty.contains(m)).collect();
+        earlier.sort_by_key(|(m, w)| (std::cmp::Reverse(w.left), (*m).clone()));
+        let earlier: Vec<String> = earlier.into_iter().map(|(m, _)| m.clone()).collect();
         drop(inner);
-        for m in (self.shortlist)() {
+        for m in (self.shortlist)().into_iter().chain(earlier) {
             if symbol_of(&m).is_some() && !twenty.contains(&m) {
                 twenty.push(m);
             }
@@ -605,6 +636,11 @@ impl DepthBook {
             "n": live.depth.name(),
         } }))
     }
+}
+
+/// Whether a chart's heatmap was open on the market on `now`'s IST day.
+fn today(w: &Watch, now: i64) -> bool {
+    IstDate::of_ms(w.added.max(w.left)) == IstDate::of_ms(now)
 }
 
 /// The step of a market's newest day file.
@@ -852,12 +888,85 @@ pub mod tests {
         assert_eq!(r.calls.full.lock().unwrap().last().unwrap(), &Some("NSE_EQ:2885".into()));
         r.book.plan(at(10, 7, 1));
         assert_eq!(r.calls.full.lock().unwrap().last().unwrap(), &None);
-        assert_eq!(r.calls.twenty.lock().unwrap().last().unwrap(), &vec!["NSE_EQ:11536".to_string()]);
+        // Their 20 levels go on to the close, to be recorded: the shortlist's first, then the charts' of earlier.
+        assert_eq!(r.calls.twenty.lock().unwrap().last().unwrap(), &vec!["NSE_EQ:11536".to_string(), "NSE_EQ:2885".into()]);
+        r.book.plan(at(15, 20, 0));
+        assert_eq!(r.calls.twenty.lock().unwrap().last().unwrap(), &vec!["NSE_EQ:11536".to_string(), "NSE_EQ:2885".into()]);
         // After the close: nothing.
         r.book.watch("index:RELIANCE_NS");
         r.book.plan(at(15, 40, 0));
         assert!(r.calls.twenty.lock().unwrap().last().unwrap().is_empty());
         assert_eq!(r.calls.full.lock().unwrap().last().unwrap(), &None);
+        // The next day the charts of the day before are forgotten: the shortlist alone.
+        r.book.unwatch("index:RELIANCE_NS");
+        let next = at(10, 0, 0) + 86_400_000;
+        r.now.store(next, Ordering::SeqCst);
+        r.book.plan(next);
+        assert_eq!(r.calls.twenty.lock().unwrap().last().unwrap(), &vec!["NSE_EQ:11536".to_string()]);
+    }
+
+    #[test]
+    fn a_book_is_drawn_bids_under_asks() {
+        let r = rig(at(10, 0, 0));
+        let now = at(10, 0, 0);
+        let m = "index:RELIANCE_NS";
+        // A RELIANCE-like book with its sides labelled the wrong way round: the "bids" are over the "asks".
+        let bids: Vec<(f64, u32)> = (0..20).map(|i| (1284.0 + i as f64 * 0.1, 400 + i * 10)).collect();
+        let asks: Vec<(f64, u32)> = (0..20).map(|i| (1283.9 - i as f64 * 0.1, 900 + i * 10)).collect();
+        r.book.on_event(side(m, Depth::Twenty, true, &bids, now));
+        r.book.on_event(side(m, Depth::Twenty, false, &asks, now));
+        r.book.sample(now);
+        let live = r.book.latest(m).unwrap();
+        assert!((live.mid - 1283.95).abs() < 1e-9, "the mid between the best of each: {}", live.mid);
+        // Read the right way round, the rows under the mid hold the 900s, over it the 400s.
+        let c = &live.column;
+        let near = |r: usize| heat::size_of(c.q[r]);
+        assert!((near(MID - 1) - 1_850.0).abs() < 50.0, "1283.9 and 1283.8 under the mid: {}", near(MID - 1));
+        assert!((near(MID + 1) - 830.0).abs() < 30.0, "1284.1 and 1284.2 over it: {}", near(MID + 1));
+        assert!((c.sides(MID).0 - 1_810.0).abs() < 45.0, "the mid row's 1283.8 and 1283.9 are bids: {:?}", c.sides(MID));
+        // A stale ask side the price has since gone through: its asks under the newest bids are gone.
+        let r = rig(now);
+        r.book.on_event(side(m, Depth::Twenty, false, &[(1280.0, 100), (1280.2, 100), (1284.4, 700)], now - 20_000));
+        r.book.on_event(side(m, Depth::Twenty, true, &[(1284.0, 500), (1283.8, 300)], now));
+        r.book.sample(now);
+        let live = r.book.latest(m).unwrap();
+        assert!((live.mid - 1284.2).abs() < 1e-9, "the mid from the best bid and the ask left: {}", live.mid);
+        let held: Vec<usize> = (0..ROWS).filter(|&r| live.column.q[r] > 0).collect();
+        assert_eq!(held.len(), 3, "1283.8, 1284.0 and 1284.4 alone: {held:?}");
+        // And the newer ask side trims stale bids the same way.
+        r.book.on_event(side(m, Depth::Twenty, false, &[(1283.9, 100)], now + 1_000));
+        r.book.sample(now + 3_000);
+        let live = r.book.latest(m).unwrap();
+        assert!((live.mid - (1283.8 + 1283.9) / 2.0).abs() < 1e-9, "{}", live.mid);
+    }
+
+    /// The `d` frame's rows, read as the page reads them (web/src/lib/nse-depth.ts `readColumn`):
+    /// the price each lands at on the chart is the price the book had there.
+    #[test]
+    fn frames_put_each_level_at_its_price() {
+        let r = rig(at(10, 0, 0));
+        let now = at(10, 0, 0);
+        let m = "index:RELIANCE_NS";
+        let bids: Vec<(f64, u32)> = (0..20).map(|i| (1283.6 - i as f64 * 0.1, 100 * (i + 1))).collect();
+        let asks: Vec<(f64, u32)> = (0..20).map(|i| (1283.8 + i as f64 * 0.1, 50 * (i + 1))).collect();
+        r.book.on_event(side(m, Depth::Twenty, true, &bids, now));
+        r.book.on_event(side(m, Depth::Twenty, false, &asks, now));
+        r.book.sample(now);
+        let f = r.book.frame(m, "RELIANCE_NS", &mut None).unwrap();
+        let d = &f["d"];
+        let (step, base, o) = (d["step"].as_f64().unwrap(), d["base"].as_i64().unwrap(), d["o"].as_i64().unwrap());
+        let q: Vec<u32> = d["q"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
+        // Each row's shares against the levels whose prices fall in it.
+        for (i, v) in q.iter().enumerate() {
+            let lo = (base + o + i as i64) as f64 * step;
+            let want: u32 = bids.iter().chain(&asks).filter(|(p, _)| *p >= lo - 1e-9 && *p < lo + step - 1e-9).map(|l| l.1).sum();
+            let got = heat::size_of(*v);
+            assert!((got - f64::from(want)).abs() <= f64::from(want) * 0.025 + 1e-9, "row at {lo}: {got} for {want}");
+        }
+        // Nothing in the spread: the best bid's row and the best ask's are next to each other.
+        let row_of = |p: f64| ((p / step + 1e-7).floor() as i64 - base - o) as usize;
+        assert_eq!(row_of(1283.8) - row_of(1283.6), 1);
+        assert!(q[row_of(1283.6)] > 0 && q[row_of(1283.8)] > 0);
     }
 
     #[test]

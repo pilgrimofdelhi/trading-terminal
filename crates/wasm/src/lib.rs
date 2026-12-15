@@ -411,6 +411,11 @@ impl ChartEngine {
         self.chart.bar_time_at(self.chart.chart_x(x)).map(|t| t as f64)
     }
 
+    /// Where the bars in view start a run of time (`[bar, open time, …]`), for the heatmap.
+    pub fn time_runs(&self, bar_ms: f64) -> Vec<f64> {
+        self.chart.time_runs(bar_ms as i64)
+    }
+
     pub fn show_newest(&mut self) {
         self.chart.show_newest();
     }

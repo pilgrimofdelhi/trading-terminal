@@ -12,7 +12,7 @@
  * in step with it.
  */
 import heatUrl from '../wasm/heatmap/heatmap.wasm?url';
-import { COLUMNS, ROWS, SAMPLE_MS, short, type HeatSettings } from '../lib/heatmap';
+import { COLUMNS, ROWS, SAMPLE_MS, short, viewRuns, type HeatSettings } from '../lib/heatmap';
 import { deflate, HOUR_COLUMNS, inflate, loadHours, prune, saveHour } from './heat-store';
 import { loadWasm } from '../lib/wasm-load';
 
@@ -80,7 +80,7 @@ interface Heat {
   chart_tape(id: number, tape: number): void;
   chart_colormap(id: number): void;
   chart_set(id: number, min: number, max: number, gamma: number, usd: number, group: number, sensitivity: number, sides: number): void;
-  chart_view(id: number, from: number, room: number, t0: number, tn: number, p0: number, p500: number, p1000: number, w: number, foot: number, barMs: number, extend: number): number;
+  chart_view(id: number, from: number, room: number, t0: number, tn: number, p0: number, p500: number, p1000: number, w: number, foot: number, barMs: number, extend: number, runs: number): number;
   chart_live(id: number): number;
   chart_levels(id: number): void;
   chart_cell_ops(id: number, w: number, h: number): number;
@@ -102,7 +102,11 @@ const sides = { together: 0, apart: 1, bids: 2, asks: 3 } as const;
 
 /** The widths a chart's columns may be: the first at least a twentieth of its bar. */
 const WIDTHS = [SAMPLE_MS, 15_000, 60_000, 300_000, 900_000, 3_600_000];
-const widthFor = (barMs: number) => WIDTHS.find((w) => w >= barMs / 20) ?? WIDTHS[WIDTHS.length - 1]!;
+/**
+ * An NSE stock trades 6¼ hours of 24, and a tape holds COLUMNS of clock time: at a twentieth its 5-minute chart would hold
+ * today alone. A fifth keeps about as many columns under each bar shown as a coin's has, and its days before.
+ */
+const widthFor = (barMs: number, market = '') => WIDTHS.find((w) => w >= barMs / (nseStock(market.split('+')[0]!) ? 5 : 20)) ?? WIDTHS[WIDTHS.length - 1]!;
 
 /** The markets the server records, and their rows' height: their history comes from it. */
 const served: Promise<Map<string, number>> = fetch('/api/heatmap/markets')
@@ -248,7 +252,7 @@ class Chart {
   }
 
   set(m: Extract<HeatIn, { t: 'set' }>): void {
-    const tape = tapeOf(m.market, widthFor(m.barMs));
+    const tape = tapeOf(m.market, widthFor(m.barMs, m.market));
     if (tape !== this.tape) {
       const was = this.market;
       // The three-second tape is the one kept in this browser: held while the market is shown.
@@ -292,10 +296,14 @@ class Chart {
     ctx.fillRect(0, 0, this.width, this.height);
     const v = this.view;
     const id = this.id;
-    // The engine's numbers: the bar at x 0, the room past the newest, two bars' times, three prices, the plot's width, then the panes under it.
+    // The engine's numbers: the bar at x 0, the room past the newest, two bars' times, three prices, the plot's width, the
+    // panes under it, then the newest bar's index and where the bars start a run of time (a stock's nights lie between bars).
     const s = this.settings;
     const extend = s.extend === 'viewport' ? -1 : s.extend === 'bars' ? s.extendBars : 0;
-    if (!v || !x!.chart_view(id, v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!, v[6]!, v[7]!, v[8] ?? this.height - TIME_AXIS, this.barMs, extend)) return;
+    if (!v) return;
+    const runs = viewRuns(v);
+    if (runs) bytesIn(runs.bytes);
+    if (!x!.chart_view(id, v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!, v[6]!, v[7]!, v[8] ?? this.height - TIME_AXIS, this.barMs, extend, runs?.runs ?? 0)) return;
     // The columns closed since the last frame, coloured into the picture; the live one, as the book stands.
     const pixels = (n: number) => new ImageData(new Uint8ClampedArray(x!.memory.buffer, x!.heat_scratch(), n * HEIGHT * 4), n, HEIGHT);
     for (;;) {

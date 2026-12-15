@@ -6,10 +6,10 @@ The crypto heatmap (bins/server `heatmap.rs`, `crates/heatmap-wasm`, web `compon
 1. Sign in as the server's owner (local mode's account, or the account `TRADOOR_OWNER` names). Dhan must be set up with a valid token (Settings → Broker (Dhan)).
 2. Open a chart of an NSE stock (for example `RELIANCE`) and press **Heatmap** in the chart's toolbar (the flame). Everything under the toolbar's settings (colormap, range, sides, lens, extend…) works as on a coin. The Aggregate tab is hidden: no other exchange to sum.
 3. In market hours a column arrives every 3 s. The chart opened last gets 200 levels a side, the others 20.
-4. For the Trade Plan's stocks, and for any stock whose heatmap was open, the book is recorded. Opening the heatmap later, after the close or on another day, shows what was recorded. Scroll back to see earlier columns.
+4. For the Trade Plan's stocks, and for any stock whose heatmap was opened today (to the close, even after the chart is shut), the book is recorded. Opening the heatmap later, after the close or on another day, shows what was recorded. Scroll back to see earlier columns.
 5. Settings → Broker (Dhan) → **Order book recordings**: disk used, days kept (7, 14, 30, 60 or 90; default 30), **Delete recordings now**.
 
-If no column comes, the chart says why: not signed in, not the owner, or the broker has no depth for that market. Outside market hours nothing streams, and only recorded columns show.
+If no column comes, the chart says why: not signed in, not the owner, or the broker has no depth for that market. Outside market hours nothing streams, and only recorded columns show. On an index (NIFTY 50…) the heatmap only says "Indices have no order book. Open NIFTY futures for depth.": nothing trades on an index.
 
 ## Pieces
 | Piece | File |
@@ -28,6 +28,12 @@ If no column comes, the chart says why: not signed in, not the owner, or the bro
 
 **Row height (step).** The crypto heatmap uses ~0.04% of the price. On an NSE stock that is 2 to 5 ticks, and a 20-level book would light only a handful of rows. NSE uses a round step near **1 basis point**, never finer than the tick and a whole number of ticks (RELIANCE ₹1,284 with tick ₹0.10 → ₹0.20 rows; 256 rows ≈ ±2%). It is chosen once per stock and carried from day to day in the day files while it stays within ×2 of a fresh one, so recorded days line up with each other and with the live column (the wasm drops columns of another step).
 
+**Columns under their bars.** The heatmap places a column by its time. A coin's bars follow each other every bar's length, so time alone told where a column goes; a stock's chart has no bars for its nights, weekends and holidays, and by time alone each day's columns were squeezed into a sliver and today's pushed right of the newest bar (the first live report). The engine now sends, with each view, the newest bar's index and where the bars in view start a run of time (`time_runs` in crates/render, `[newest, bar, open time, …]`); the heatmap's wasm maps a time to its bar within its run, gives the hours between runs no width, and never stretches one copy of the picture across them (`View::with_runs`, `cut_after`). A coin's chart is one run: the same as before.
+
+**Column width on a stock's chart.** A tape holds 3,600 columns of clock time. At a coin's width (a twentieth of a bar) a 5-minute chart would hold 15 hours, today alone; an NSE stock trades 6¼ hours in 24, so its columns are a fifth of a bar (5m → 1 min, 60 hours: the session before too; 15m → 5 min; 1h → 15 min, five weeks).
+
+**A book drawn bids under asks.** Each side of a book is the newest packet of that side. Where one side is older, its levels the newer side has crossed are dropped (the price went through them); sides that come with every bid over every ask are read the other way round, with a warning in the log once per market (it would mean 41/51 are the other way round from the docs).
+
 **Which book.** Each market keeps both books; a column is taken from the 200-level book while it was updated in the last 60 s, else from the 20-level book while it was updated in the last 10 minutes.
 
 **Connections.** Dhan allows 5 WebSocket connections per user (docs §5.1; whether the depth sockets count against the same 5 is not documented, so we assume they do). The server uses at most 4: the main feed, up to two 20-level connections (50 instruments each: charts open first, then the Trade Plan's markets, then positions), and one 200-level connection. An instrument stays on the 20-level connection it was given while it is wanted, so a change to the shortlist unsubscribes and subscribes only the difference.
@@ -35,6 +41,8 @@ If no column comes, the chart says why: not signed in, not the owner, or the bro
 **200-level switching.** One instrument per connection. Another market closes the connection (`{"RequestCode":12}`) and opens a new one, instead of unsubscribe/subscribe on the same socket: whether Dhan accepts code 25 on the 200-level socket is undocumented. The 200 levels go to the market whose heatmap was opened last; when every chart is closed the last one keeps them for 5 minutes (`KEEP_MS`), then the connection is let go.
 
 **Shortlist.** `LiveHub::trade_markets()`, a new read-only accessor of what the trade service already hands the hub (`set_trade_markets`: the plan's items, then open paper positions). Nothing under `bins/server/src/trade` was changed.
+
+**Recorded to the close.** A market whose heatmap was opened today stays on a 20-level connection (after the charts open now and the shortlist) until the day ends, so its book is recorded for the rest of the session and opening it again shows the day.
 
 **Hours.** Feeds connect and columns are recorded only within `live::feed_hours` (09:00 IST pre-open to 5 minutes after the close, NSE calendar incl. special sessions). The pre-open auction's book is recorded as it comes; a crossed book still makes a column.
 

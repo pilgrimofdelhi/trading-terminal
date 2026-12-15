@@ -14,7 +14,7 @@ import { Icon } from '../lib/icons';
 import { bestAsk, bestBid, holdFlow, releaseFlow } from '../lib/orderflow';
 import { catalog, type Product } from '../lib/api';
 import { useDismiss } from '../lib/dismiss';
-import { parseMarket, venueLabel, VENUES, type Venue } from '../lib/markets';
+import { parseMarket, stockExchange, venueLabel, VENUES, type Venue } from '../lib/markets';
 import { resolveOther } from '../lib/other-markets';
 import { CHART_THEME } from '../lib/theme';
 import { recorderSettings } from '../lib/fp-settings';
@@ -299,6 +299,8 @@ export function Heatmap(own: HeatmapProps) {
   void catalog().then((c) => setProducts(c.products), () => undefined);
   /** An NSE stock: its book is the server's (Dhan's depth), no other exchange's to sum. */
   const nse = () => isNseStock(props.market);
+  /** An index (NIFTY 50…): nothing trades on it, so it has no book to draw. */
+  const index = () => parseMarket(props.market)?.venue === 'index' && stockExchange(props.market) === null;
   /** Every venue with a book, and the chart's coin's market there, where it is listed. */
   const listed = createMemo(() => {
     if (nse()) return [];
@@ -319,7 +321,9 @@ export function Heatmap(own: HeatmapProps) {
   };
   // Kept in this browser as long as Settings, General keeps footprints.
   createEffect(() => post({ t: 'keep', ...recorderSettings() }));
-  createEffect(() => onCleanup(record(markets())));
+  createEffect(() => {
+    if (!index()) onCleanup(record(markets()));
+  });
   // The background is the heatmap's to paint under a see-through chart; a theme change reaches both.
   createEffect(() => send({ t: 'heat', id, bg: `${hex(props.background)}00` }));
   /** A light chart takes the heatmap's light colours: the faint end fades into the white. */
@@ -405,6 +409,12 @@ export function Heatmap(own: HeatmapProps) {
 
   return (
     <>
+      <Show when={index()}>
+        <div class="heatbar" onPointerDown={(e) => e.stopPropagation()}>
+          <b>{tl('Heatmap')}</b>
+          <span class="dim">{tl('Indices have no order book. Open NIFTY futures for depth.')}</span>
+        </div>
+      </Show>
       <Show when={nse() && depthNotes()[props.market]}>
         {(why) => (
           <div class="heatbar" onPointerDown={(e) => e.stopPropagation()}>
