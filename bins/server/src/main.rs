@@ -384,6 +384,7 @@ async fn main() -> anyhow::Result<()> {
             // NSE's screens and RS read a company's BSE days before it listed on NSE.
             if let (Some(nse), Some(bse)) = (bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Nse), bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Bse)) {
                 nse.set_older(bse.clone());
+                bse.set_newer(nse);
             }
             // Company announcements come with NSE's stocks.
             let filings = if bhavcopy.iter().any(|b| b.exchange() == bhavcopy::Exch::Nse) { Some(filings::Filings::start(&cli.data_dir, &doh, bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Nse).cloned())?) } else { None };

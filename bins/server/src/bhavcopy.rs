@@ -135,6 +135,12 @@ const LISTED_WITHIN: i64 = 14;
 const SAME_STOCK_WITHIN: i64 = 45;
 /// Stocks' bars held in memory at most.
 const CACHED: usize = 256;
+/// A day's move past this (down to 0.6 or up to 1.4 times the last close) with no
+/// corporate action known to explain it is reported (`adjustments.json`): a missing action shows.
+const UNEXPLAINED_MOVE: f64 = 0.4;
+/// Traded value (paise) a stock had on the day or the one before for its unexplained moves to be
+/// reported: ₹5 Cr. A thin stock's jumps are its own.
+const LIQUID_PAISE: f64 = 5e9;
 
 /// One stock's day as the file has it, prices in paise.
 #[derive(Clone, Debug, PartialEq)]
@@ -188,6 +194,9 @@ struct Listing {
     /// Each sector's and theme's index, built with NSE's stocks.
     #[serde(default)]
     groups: Vec<GroupRef>,
+    /// The corporate actions known when it was built (`known_signature`): new ones known build it again.
+    #[serde(default)]
+    actions_seen: u64,
 }
 
 /// A sector's or theme's index as the search lists it.
@@ -270,7 +279,7 @@ impl GroupIndices {
 }
 
 /// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 15;
+const BUILT_WITH: u32 = 16;
 
 /// What other parts of the server read of a listed stock.
 pub struct StockRef {
@@ -307,6 +316,8 @@ pub struct Bhavcopy {
     pub generation: AtomicU64,
     /// NSE's: BSE's stocks, where a company traded before it listed on NSE (`analyse`).
     older: RwLock<Option<Arc<Bhavcopy>>>,
+    /// BSE's: NSE's stocks, whose splits and bonuses (by ISIN) BSE's prices are adjusted by too.
+    newer: RwLock<Option<std::sync::Weak<Bhavcopy>>>,
 }
 
 impl Bhavcopy {
@@ -318,7 +329,7 @@ impl Bhavcopy {
         let listing = std::fs::read(raw.join("stocks.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
         let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json"), sectors: read("sectors.json"), delivery: Arc::default(), actions: Arc::default() });
-        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None) };
+        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None), newer: RwLock::new(None) };
         // The delivery kept, for the charts, before the first rebuild.
         let year = me.delivery_by_ticker(DELIVERY_DAYS);
         me.analysis.write().unwrap_or_else(|e| e.into_inner()).delivery = Arc::new(year);
@@ -329,6 +340,52 @@ impl Bhavcopy {
     /// NSE's stocks given BSE's: a company's BSE days before its first on NSE count in the screens and RS.
     pub fn set_older(&self, bse: Arc<Bhavcopy>) {
         *self.older.write().unwrap_or_else(|e| e.into_inner()) = Some(bse);
+    }
+
+    /// BSE's stocks given NSE's: NSE's splits and bonuses, known from its PR files, adjust BSE's prices too.
+    pub fn set_newer(&self, nse: &Arc<Bhavcopy>) {
+        *self.newer.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(nse));
+    }
+
+    /// The splits, bonuses and consolidations known, each with its ex-date and the factor older
+    /// prices are scaled by: NSE's from its PR files by ticker; BSE's from NSE's stocks by ISIN.
+    /// The exchanges' previous close is not adjusted on an ex-date (in either layout), so these
+    /// are what adjust the history.
+    fn known_actions(&self) -> HashMap<String, Vec<(i64, f64)>> {
+        let mut out: HashMap<String, Vec<(i64, f64)>> = HashMap::new();
+        match self.exch {
+            Exch::Nse => {
+                let actions = self.analysis.read().unwrap_or_else(|e| e.into_inner()).actions.clone();
+                for (ticker, list) in actions.iter() {
+                    let mut known: Vec<(i64, f64)> = Vec::new();
+                    for (day, purpose) in list {
+                        for f in action_factors(purpose) {
+                            // One action written two ways over the days (`FV SPLT`, `FVSPLT`) is one.
+                            if !known.iter().any(|&(d, g)| d == *day && (g - f).abs() < 1e-9) {
+                                known.push((*day, f));
+                            }
+                        }
+                    }
+                    if !known.is_empty() {
+                        out.insert(ticker.clone(), known);
+                    }
+                }
+            }
+            Exch::Bse => {
+                let nse = self.newer.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(std::sync::Weak::upgrade);
+                if let Some(nse) = nse {
+                    let listing = nse.listing.read().unwrap_or_else(|e| e.into_inner());
+                    for s in listing.stocks.iter().filter(|s| !s.actions.is_empty()) {
+                        out.insert(s.isin.clone(), s.actions.clone());
+                    }
+                }
+            }
+            Exch::NseIndex => {}
+        }
+        for list in out.values_mut() {
+            list.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        }
+        out
     }
 
     pub fn start(self: &Arc<Self>, doh: &Arc<Doh>) -> anyhow::Result<()> {
@@ -373,6 +430,9 @@ impl Bhavcopy {
         }
         let mut fresh = 0;
         let mut result = Ok(());
+        // While the years of PR files come in, a pass at a time, the actions they bring wait for the
+        // last of them: the stocks are not built again every pass for them.
+        let mut pr_backfilling = false;
         for day in due {
             match self.fetch(http, day, now).await {
                 Ok(true) => fresh += 1,
@@ -410,6 +470,7 @@ impl Bhavcopy {
                     if n > 0 {
                         self.load_actions();
                     }
+                    pr_backfilling = n >= PR_PER_PASS;
                 }
                 Err(e) => tracing::warn!(error = format!("{e:#}"), "reading NSE's PR files (corporate actions, market cap)"),
             }
@@ -420,7 +481,9 @@ impl Bhavcopy {
                 let a = self.analysis.read().unwrap_or_else(|e| e.into_inner());
                 a.screens.is_some() && a.health.is_some() && a.sectors.is_some()
             };
-            self.kept_days().len() != listing.days || listing.built_with != BUILT_WITH || !analysed
+            // A split or bonus newly known (a PR file read, or NSE's stocks built anew for BSE's).
+            let actions_new = !pr_backfilling && listing.actions_seen != known_signature(&self.known_actions());
+            self.kept_days().len() != listing.days || listing.built_with != BUILT_WITH || !analysed || actions_new
         };
         if fresh > 0 || stale {
             self.rebuild_now().await?;
@@ -872,7 +935,9 @@ impl Bhavcopy {
     /// Every stock's files from the kept days, and the listing, written.
     fn rebuild(&self) -> anyhow::Result<Listing> {
         let days = self.kept_days();
-        let mut chains = Chains::default();
+        let known = self.known_actions();
+        let actions_seen = known_signature(&known);
+        let mut chains = Chains { known, known_by_isin: self.exch == Exch::Bse, ..Chains::default() };
         for &day in &days {
             match self.read_day(day) {
                 Ok(rows) => chains.add_day(day, &rows),
@@ -880,6 +945,7 @@ impl Bhavcopy {
             }
         }
         let newest = days.last().copied().unwrap_or(0);
+        self.report_adjustments(&chains.report);
         let listed = chains.listed(newest, self.exch.suffix());
         // The year files, a year of days at a time.
         let mut by_year: Vec<(i64, Vec<i64>)> = Vec::new();
@@ -963,11 +1029,34 @@ impl Bhavcopy {
         stocks.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         let mut groups: Vec<GroupRef> = indexing.names.into_iter().map(|(symbol, (name, kind))| GroupRef { symbol, name, kind: kind.to_string() }).collect();
         groups.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-        let listing = Listing { newest, days: days.len(), stocks, built_with: BUILT_WITH, groups };
+        let listing = Listing { newest, days: days.len(), stocks, built_with: BUILT_WITH, groups, actions_seen };
         let tmp = self.raw.join("stocks.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec(&listing)?)?;
         std::fs::rename(&tmp, self.raw.join("stocks.json"))?;
         Ok(listing)
+    }
+
+    /// What the build made of the corporate actions, kept as `adjustments.json` for a look:
+    /// each applied, each known one the prices did not show, and each large move nothing explains.
+    fn report_adjustments(&self, report: &Adjustments) {
+        if !report.unmatched.is_empty() || !report.unexplained.is_empty() {
+            let show = |list: &[(String, i64, f64, f64)]| list.iter().rev().take(8).map(|(t, d, _, r)| format!("{t} {} {:+.1}%", compact(*d), (r - 1.0) * 100.0)).collect::<Vec<_>>().join(", ");
+            tracing::warn!(
+                exchange = self.exch.label(),
+                applied = report.applied.len(),
+                unmatched = report.unmatched.len(),
+                unexplained = report.unexplained.len(),
+                latest_unmatched = show(&report.unmatched),
+                latest_unexplained = show(&report.unexplained),
+                "corporate actions: some known ones not seen in the prices, or large moves no action explains (adjustments.json)"
+            );
+        }
+        let rows = |list: &[(String, i64, f64, f64)]| list.iter().map(|(t, d, f, r)| serde_json::json!({ "ticker": t, "day": compact(*d), "factor": f, "move": r - 1.0 })).collect::<Vec<_>>();
+        let body = serde_json::json!({ "exchange": self.exch.label(), "applied": rows(&report.applied), "unmatched": rows(&report.unmatched), "unexplained": rows(&report.unexplained) });
+        let tmp = self.raw.join("adjustments.json.tmp");
+        if let Err(e) = serde_json::to_vec_pretty(&body).map_err(anyhow::Error::from).and_then(|b| Ok(std::fs::write(&tmp, b)?)).and_then(|()| Ok(std::fs::rename(&tmp, self.raw.join("adjustments.json"))?)) {
+            tracing::warn!(error = format!("{e:#}"), "writing adjustments.json");
+        }
     }
 
     /// The screens over the stocks traded on the newest day, and every day's
@@ -1240,6 +1329,21 @@ struct Chains {
     chains: Vec<Chain>,
     /// Which chain a symbol and ISIN belonged to from a day on.
     spans: HashMap<(String, String), Vec<(i64, usize)>>,
+    /// Splits and bonuses known (`Bhavcopy::known_actions`): ex-date and factor, by ticker or by ISIN.
+    known: HashMap<String, Vec<(i64, f64)>>,
+    known_by_isin: bool,
+    report: Adjustments,
+}
+
+/// What a build made of the corporate actions: ticker, day, factor and the day's move
+/// (the open or close over the last close).
+#[derive(Default)]
+struct Adjustments {
+    applied: Vec<(String, i64, f64, f64)>,
+    /// Known, but the prices did not move by it on the day: not applied.
+    unmatched: Vec<(String, i64, f64, f64)>,
+    /// A liquid stock's move past `UNEXPLAINED_MOVE` with no action known.
+    unexplained: Vec<(String, i64, f64, f64)>,
 }
 
 #[derive(Default)]
@@ -1251,6 +1355,8 @@ struct Chain {
     last_close: i64,
     /// NSE's previous close of the last day.
     prev_close: Option<i64>,
+    /// The last day's traded value, paise.
+    last_value: f64,
     /// Days a split, bonus or rights issue took effect, with the factor.
     events: Vec<(i64, f64)>,
     code: Option<String>,
@@ -1280,8 +1386,28 @@ impl Chains {
                 spans.push((day, key));
             }
             let chain = &mut self.chains[key];
+            let mut prev = row.prev;
             if let Some(f) = factor(chain.last_close, row.prev) {
                 chain.events.push((day, f));
+            } else if chain.last_close > 0 {
+                // The previous close is the last close, unadjusted: a split or bonus known to
+                // go ex since the last day is applied here, where the prices moved by it.
+                let id = if self.known_by_isin { &row.isin } else { &row.symbol };
+                let due: Vec<f64> = self.known.get(id).map(|l| l.iter().filter(|(ex, _)| *ex > chain.last_day && *ex <= day).map(|&(_, f)| f).collect()).unwrap_or_default();
+                let last = chain.last_close as f64;
+                let (opened, closed) = (row.open as f64 / last, row.close as f64 / last);
+                if !due.is_empty() {
+                    let f: f64 = due.iter().product();
+                    if seen_in_prices(f, opened, closed) {
+                        chain.events.push((day, f));
+                        prev = (last * f).round() as i64;
+                        self.report.applied.push((row.symbol.clone(), day, f, opened));
+                    } else {
+                        self.report.unmatched.push((row.symbol.clone(), day, f, opened));
+                    }
+                } else if (closed - 1.0).abs() > UNEXPLAINED_MOVE && chain.last_value.max(row.close as f64 * row.volume as f64) >= LIQUID_PAISE {
+                    self.report.unexplained.push((row.symbol.clone(), day, 1.0, closed));
+                }
             }
             chain.ticker = row.symbol.clone();
             if row.code.is_some() {
@@ -1292,8 +1418,9 @@ impl Chains {
                 chain.name = row.name.clone();
             }
             // NSE's own previous close, adjusted on a split day, for the search's change.
-            chain.prev_close = (row.prev > 0).then_some(row.prev).or((chain.last_close > 0).then_some(chain.last_close));
+            chain.prev_close = (prev > 0).then_some(prev).or((chain.last_close > 0).then_some(chain.last_close));
             chain.last_close = row.close;
+            chain.last_value = row.close as f64 * row.volume as f64;
             chain.last_day = day;
         }
     }
@@ -1358,6 +1485,71 @@ fn factor(last_close: i64, prev: i64) -> Option<f64> {
     }
     let f = prev as f64 / last_close as f64;
     (0.01..=100.0).contains(&f).then_some(f)
+}
+
+/// Whether a day's prices moved by a split's or bonus's factor `f`: its open or its close
+/// over the last close nearer `f` than no change at all (on a log scale). An action whose
+/// ex-date moved after it was first listed leaves the old date in the files: there it is not.
+fn seen_in_prices(f: f64, opened: f64, closed: f64) -> bool {
+    [opened, closed].into_iter().any(|r| r > 0.0 && (r / f).ln().abs() < r.ln().abs())
+}
+
+/// The factors older prices are scaled by for a corporate action's purpose as NSE writes it:
+/// `BONUS a:b` (a new share for every b held) `b/(a+b)`; a split or consolidation of the face
+/// value (`FVSPLT FRM RS 10 TO RS 2`, `FV SPLT FRM RS 5 TO RE 1`) the new face value over the
+/// old. A purpose may hold both. Rights, dividends and the rest are none.
+fn action_factors(purpose: &str) -> Vec<f64> {
+    let p = purpose.to_ascii_uppercase();
+    let numbers = |s: &str| -> Vec<f64> {
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        for c in s.chars().chain([' ']) {
+            if c.is_ascii_digit() || (c == '.' && !cur.is_empty() && !cur.contains('.')) {
+                cur.push(c);
+            } else if !cur.is_empty() {
+                out.extend(cur.trim_end_matches('.').parse::<f64>().ok());
+                cur.clear();
+            }
+        }
+        out
+    };
+    let mut out = Vec::new();
+    if let Some(i) = p.find("BONUS") {
+        let rest = &p[i + 5..];
+        // `a:b` straight after the word.
+        let ratio = rest.split_once(':').filter(|(a, _)| a.len() < 12).and_then(|(a, b)| Some((*numbers(a).last()?, *numbers(b).first()?)));
+        if let Some((a, b)) = ratio.filter(|&(a, b)| a > 0.0 && b > 0.0) {
+            out.push(b / (a + b));
+        }
+    }
+    if let Some(i) = ["SPLT", "SPLIT", "SUB-DIV", "SUBDIV", "CONSOL", "CNSLDATN"].iter().filter_map(|k| p.find(k)).min() {
+        let rest = &p[i..];
+        let from = ["FRM", "FROM"].iter().filter_map(|k| rest.find(k)).min();
+        if let (Some(from), Some(to)) = (from, rest.find(" TO ")) {
+            let (old, new) = (numbers(&rest[from..to]).first().copied(), numbers(&rest[to..]).first().copied());
+            if let (Some(old), Some(new)) = (old.filter(|v| *v > 0.0), new.filter(|v| *v > 0.0 && Some(*v) != old)) {
+                out.push(new / old);
+            }
+        }
+    }
+    out.retain(|f| (0.001..=1000.0).contains(f));
+    out
+}
+
+/// What the known actions add up to, to tell when they change.
+fn known_signature(known: &HashMap<String, Vec<(i64, f64)>>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut keys: Vec<&String> = known.keys().collect();
+    keys.sort();
+    let mut h = std::hash::DefaultHasher::new();
+    for k in keys {
+        k.hash(&mut h);
+        for (d, f) in &known[k] {
+            d.hash(&mut h);
+            f.to_bits().hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 /// `listed` tickers by their average traded value over `sessions`, the most first.
@@ -2089,6 +2281,91 @@ mod tests {
         assert_eq!(urls(Exch::NseIndex, days_from_civil(2024, 7, 8)), ["https://nsearchives.nseindia.com/content/indices/ind_close_all_08072024.csv"]);
     }
 
+    /// NSE's own `bc` rows (PR zips of 28 Oct 2024, 20 Oct 2021, 15 Mar 2019, 5 Jan 2023), CRLF and padding as served.
+    const BC_REAL: &str = "SERIES,SYMBOL,SECURITY,RECORD_DT,BC_STRT_DT,BC_END_DT,EX_DT,ND_STRT_DT,ND_END_DT,PURPOSE\r\n\
+        BE,RELIANCE,RELIANCE IND - DEPO SETT.,28/10/2024, , ,28/10/2024, , ,BONUS 1:1                \r\n\
+        EQ,RELIANCE,Reliance Industries Ltd,28/10/2024, , ,28/10/2024, , ,BONUS 1:1                \r\n\
+        EQ,IRCTC,Indian Rail Tour Corp Ltd,29/10/2021, , ,28/10/2021, , ,FVSPLT FRM RS 10 TO RS 2 \r\n\
+        EQ,NTPC,NTPC Limited,20/03/2019, , ,19/03/2019, , ,BONUS 1:5                \r\n\
+        EQ,SPLPETRO,Supreme Petrochem Limited,06/01/2023, , ,06/01/2023, , ,FV SPLT FRM RS 4 TO RS 2 \r\n";
+
+    #[test]
+    fn real_bc_rows_give_their_factors() {
+        let got = parse_bc(BC_REAL);
+        assert_eq!(got[1], ("RELIANCE".to_string(), days_from_civil(2024, 10, 28), "BONUS 1:1".to_string()), "the ex-date, not the record date");
+        assert_eq!(got[3], ("NTPC".to_string(), days_from_civil(2019, 3, 19), "BONUS 1:5".to_string()));
+        let f: Vec<Vec<f64>> = got.iter().map(|(_, _, p)| action_factors(p)).collect();
+        assert_eq!(f, [vec![0.5], vec![0.5], vec![0.2], vec![5.0 / 6.0], vec![0.5]]);
+        assert_eq!(action_factors("BONUS 3:1"), [0.25]);
+        assert_eq!(action_factors("BONUS 1:2"), [2.0 / 3.0]);
+        assert_eq!(action_factors("FV SPLT FRM RS 5 TO RE 1"), [0.2]);
+        assert_eq!(action_factors("FACE VALUE SPLIT (SUB-DIVISION) - FROM RS 10/- PER SHARE TO RS 2/- PER SHARE"), [0.2]);
+        assert_eq!(action_factors("CONSOLIDATION FRM RE 1 TO RS 10"), [10.0]);
+        assert_eq!(action_factors("BONUS 1:1 AND FV SPLT FRM RS 10 TO RS 5"), [0.5, 0.5]);
+        for none in ["INTDIV - RS 8 PER SH", "RGHTS 119:758 PRM RS 218", "ANNUAL GENERAL MEETING", "BUY BACK", "DIV - RS 10 PER SH (BONUS DEB)"] {
+            assert!(action_factors(none).is_empty(), "{none}");
+        }
+    }
+
+    #[test]
+    fn a_known_action_is_applied_where_the_prices_show_it() {
+        // RELIANCE as NSE's UDiFF files have it: on 28 Oct 2024 the previous close is 2655.70, not halved.
+        let ex = days_from_civil(2024, 10, 28);
+        let mut known = HashMap::new();
+        known.insert("RELIANCE".to_string(), vec![(ex, 0.5)]);
+        // A bonus whose ex-date moved: the old date stays in the files, the prices did not move then.
+        known.insert("MOVED".to_string(), vec![(ex, 0.5), (ex + 3, 0.5)]);
+        let mut c = Chains { known, ..Chains::default() };
+        let rel = |close: i64, prev: i64, open: i64| {
+            let mut r = row("RELIANCE", "INE002A01018", close, prev);
+            r.open = open;
+            r.volume = 10_000_000;
+            r
+        };
+        let moved = |close: i64| {
+            let mut r = row("MOVED", "INE0MOVED001", close, 0);
+            r.volume = 10_000_000;
+            r
+        };
+        let crash = |close: i64| {
+            let mut r = row("CRASH", "INE0CRASH001", close, 0);
+            r.volume = 10_000_000;
+            r
+        };
+        c.add_day(ex - 3, &[rel(265_570, 267_960, 268_700), moved(10_000), crash(10_000)]);
+        c.add_day(ex, &[rel(133_435, 265_570, 133_700), moved(10_100), crash(5_000)]);
+        c.add_day(ex + 3, &[rel(134_000, 133_435, 133_500), moved(5_000), crash(5_100)]);
+        let k = c.key_on("RELIANCE", "INE002A01018", ex).unwrap();
+        assert_eq!(c.chains[k].events, [(ex, 0.5)]);
+        assert_eq!(c.factor_after(k, ex - 3), 0.5);
+        assert_eq!(c.factor_after(k, ex), 1.0);
+        let m = c.key_on("MOVED", "INE0MOVED001", ex).unwrap();
+        assert_eq!(c.chains[m].events, [(ex + 3, 0.5)], "applied on the day the prices halved only");
+        assert_eq!(c.report.applied.iter().map(|a| (a.0.as_str(), a.1)).collect::<Vec<_>>(), [("RELIANCE", ex), ("MOVED", ex + 3)]);
+        assert_eq!(c.report.unmatched.iter().map(|a| (a.0.as_str(), a.1)).collect::<Vec<_>>(), [("MOVED", ex)]);
+        assert_eq!(c.report.unexplained.iter().map(|a| (a.0.as_str(), a.1)).collect::<Vec<_>>(), [("CRASH", ex)], "a halving with no action known is reported, not adjusted");
+        assert!(c.chains[c.key_on("CRASH", "INE0CRASH001", ex).unwrap()].events.is_empty());
+        // The search's change on the ex-date is against the adjusted previous close.
+        c.add_day(ex + 4, &[]);
+        let listed = c.listed(ex + 3, "_NS");
+        assert_eq!(listed[&k].prev, Some(1334.35));
+        // A price-adjusted previous close is not adjusted twice.
+        let mut c = Chains { known: HashMap::from([("ACME".to_string(), vec![(10, 0.5)])]), ..Chains::default() };
+        c.add_day(9, &[row("ACME", "INE1", 20_000, 0)]);
+        c.add_day(10, &[row("ACME", "INE1", 10_100, 10_000)]);
+        assert_eq!(c.chains[0].events, [(10, 0.5)]);
+    }
+
+    #[test]
+    fn a_bonus_is_seen_by_its_prices() {
+        assert!(seen_in_prices(0.5, 0.503, 0.47));
+        assert!(!seen_in_prices(0.5, 1.01, 0.98), "no move: no bonus that day");
+        assert!(seen_in_prices(2.0 / 3.0, 0.68, 0.7));
+        assert!(!seen_in_prices(2.0 / 3.0, 0.97, 0.93));
+        assert!(seen_in_prices(10.0, 9.7, 10.4), "a consolidation");
+        assert!(seen_in_prices(0.2, 1.0, 0.21), "the close shows it where the open is missing");
+    }
+
     fn zip_of(name: &str, text: &str) -> Vec<u8> {
         use std::io::Write;
         let mut buf = std::io::Cursor::new(Vec::new());
@@ -2130,6 +2407,57 @@ mod tests {
         // Opened again, the listing is read back.
         assert_eq!(Bhavcopy::open(&root, Exch::Nse, "2018-01-01").unwrap().listing.read().unwrap().stocks.len(), 1);
         assert_eq!(b.bars("ACME_NS", Interval::H1, None, None, 10).len(), 0);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_bonus_from_the_pr_files_adjusts_the_served_bars_and_months() {
+        let root = std::env::temp_dir().join(format!("tradoor-bhav-bonus-{}-{}", std::process::id(), now_ms()));
+        let _ = std::fs::remove_dir_all(&root);
+        let b = Bhavcopy::open(&root, Exch::Nse, "2024-09-01").unwrap();
+        let head = "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,XpryDt,FininstrmActlXpryDt,StrkPric,OptnTp,FinInstrmNm,OpnPric,HghPric,LwPric,ClsPric,LastPric,PrvsClsgPric,UndrlygPric,SttlmPric,OpnIntrst,ChngInOpnIntrst,TtlTradgVol,TtlTrfVal,TtlNbOfTxsExctd,SsnId,NewBrdLotQty,Rmks,Rsvd1,Rsvd2,Rsvd3,Rsvd4\n";
+        let day = |y, m, d, o: f64, c: f64, p: f64, v: u64| (days_from_civil(y, m, d), format!("2024-01-01,2024-01-01,CM,NSE,STK,2885,INE002A01018,RELIANCE,EQ,,,,,RELIANCE INDUSTRIES LTD,{o:.2},{:.2},{:.2},{c:.2},{c:.2},{p:.2},,{c:.2},,,{v},1,1,F1,1,,,,,\n", o.max(c), o.min(c)));
+        // As NSE's files have it: the close of 25 Oct 2024 and the halved prices of the ex-date,
+        // the previous close unadjusted. September ends at 3000, October at 1350.
+        let days = [
+            day(2024, 9, 30, 2990.0, 3000.0, 2980.0, 1_000_000),
+            day(2024, 10, 25, 2687.0, 2655.7, 3000.0, 9_298_748),
+            day(2024, 10, 28, 1337.0, 1334.35, 2655.7, 10_824_350),
+            day(2024, 10, 31, 1340.0, 1350.0, 1334.35, 9_000_000),
+            day(2024, 11, 29, 1300.0, 1296.0, 1350.0, 9_000_000),
+        ];
+        for (d, rows) in &days {
+            let path = b.day_path(*d, "zip");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, zip_of("BhavCopy_NSE_CM.csv", &format!("{head}{rows}"))).unwrap();
+        }
+        // Without the PR file the bonus is not known: nothing adjusted, the move reported.
+        let listing = b.rebuild().unwrap();
+        assert!(listing.stocks[0].actions.is_empty());
+        let report = std::fs::read_to_string(root.join("bhavcopy/nse/adjustments.json")).unwrap();
+        assert!(report.contains("\"unexplained\": [\n    {\n      \"day\": \"20241028\""), "{report}");
+        // The PR file of 25 Oct 2024 as NSE serves it, kept where `fetch_pr` keeps it.
+        let pr = root.join("bhavcopy/nse-actions/2024");
+        std::fs::create_dir_all(&pr).unwrap();
+        std::fs::write(pr.join("20241025.csv"), BC_REAL).unwrap();
+        b.load_actions();
+        assert_ne!(known_signature(&b.known_actions()), listing.actions_seen, "a new action known builds the stocks again");
+        let listing = b.rebuild().unwrap();
+        assert_eq!(listing.stocks[0].actions, [(days_from_civil(2024, 10, 28), 0.5)]);
+        assert_eq!(listing.actions_seen, known_signature(&b.known_actions()));
+        *b.listing.write().unwrap() = listing;
+        b.bars.lock().unwrap().clear();
+        let bars = b.bars("RELIANCE_NS", Interval::D1, None, None, 10);
+        let closes: Vec<f64> = bars.iter().map(|c| c.close).collect();
+        assert_eq!(closes, [1500.0, 1327.85, 1334.35, 1350.0, 1296.0], "before the ex-date halved");
+        assert_eq!(bars[1].volume, 18_597_496.0, "and its volume doubled");
+        // The paging the Seasonality panel does: the page before the ex-date is adjusted too.
+        let older = b.bars("RELIANCE_NS", Interval::D1, None, Some(days_from_civil(2024, 10, 28) * DAY - 1), 2);
+        assert_eq!(older.iter().map(|c| c.close).collect::<Vec<_>>(), [1500.0, 1327.85]);
+        // Months as Seasonality reads them: October -10%, not -55%.
+        let months = b.bars("RELIANCE_NS", Interval::Mo1, None, None, 10);
+        let ret: Vec<f64> = months.windows(2).map(|w| ((w[1].close / w[0].close - 1.0) * 1000.0).round() / 10.0).collect();
+        assert_eq!(ret, [-10.0, -4.0]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
