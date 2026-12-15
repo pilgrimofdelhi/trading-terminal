@@ -341,6 +341,9 @@ export const THEMES: readonly ThemePreset[] = [
   },
 ];
 
+/** A key's value where no theme sets it: the engine's colour, or a switch's own. */
+export const themeDefault = (key: string): string => CHART_THEME.find((t) => t.name === key)?.value ?? EXTRAS[key] ?? '';
+
 /** The theme `theme` is exactly, or null once a colour of it was changed by hand. */
 export function themeOf(theme: Record<string, string>): string | null {
   // A switch set back to its default by hand is as good as unset.

@@ -1,5 +1,5 @@
 /**
- * Training, over the workspace: paper trading on Binance's BTC, ETH and SOL
+ * Paper Trading (the Training module), over the workspace: paper trading on Binance's BTC, ETH and SOL
  * perpetuals at their live prices (see ./model and bins/server/src/training.rs).
  * The chart — one minute, or longer to read the trend — with indicators and drawings as anywhere, and the
  * account's trades drawn on it; the order ticket beside it — market or limit,
@@ -365,7 +365,7 @@ export function Training(props: { chart: typeof ChartPanel }) {
   return (
     <section class="journal training">
       <header class="jr-head">
-        <span class="jr-title">{tl('Training')}</span>
+        <span class="jr-title">{tl('Paper Trading')}</span>
         <Show when={signedIn() && state() && value()}>
           {(_) => (
             <span class="tr-worth num">
@@ -389,7 +389,7 @@ export function Training(props: { chart: typeof ChartPanel }) {
             <span>{sure() ? tl('Reset to 100,000?') : tl('Reset')}</span>
           </button>
         </Show>
-        <button class="iconbtn" aria-label={tl('Close training')} data-tip="Back to the charts" onClick={() => setTrainingOpen(false)}>
+        <button class="iconbtn" aria-label={tl('Close Paper Trading')} data-tip="Back to the charts" onClick={() => setTrainingOpen(false)}>
           <Icon name="close" size={15} />
         </button>
       </header>
@@ -418,7 +418,7 @@ export function Training(props: { chart: typeof ChartPanel }) {
               <div class="jr-gate">
                 <h2>{tl('Sign in with Telegram to train')}</h2>
                 <p class="muted">
-                  {tl('Training trades Binance\'s BTC, ETH and SOL perpetuals at their live prices, with 100,000 USDT to start and up to 100x: market and limit orders, long and short, a take profit and stop loss, liquidation, fees and funding as Binance has them. Every trade is kept with your account, to look back on.')}
+                  {tl('Paper Trading trades Binance\'s BTC, ETH and SOL perpetuals at their live prices, with 100,000 USDT to start and up to 100x: market and limit orders, long and short, a take profit and stop loss, liquidation, fees and funding as Binance has them. Every trade is kept with your account, to look back on.')}
                 </p>
                 <AccountCard onSignedIn={() => void readAccount()} />
               </div>

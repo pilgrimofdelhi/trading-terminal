@@ -52,7 +52,7 @@ export function TopSections() {
         )}
       </For>
       <span class="layout-at">
-        <button class="item tsb-btn" classList={{ on: more() || moreOn() }} data-tip="More India sections: breadth, sectors, holdings, Stock 360, financials, announcements" aria-label={tl('More sections')} aria-expanded={more()} onPointerDown={(e) => e.stopPropagation()} onClick={() => setMore(!more())}>
+        <button class="item tsb-btn" classList={{ on: more() || moreOn() }} data-tip="More India sections: breadth, sectors, holdings, Stock 360, financials, seasonality, announcements" aria-label={tl('More sections')} aria-expanded={more()} onPointerDown={(e) => e.stopPropagation()} onClick={() => setMore(!more())}>
           <Icon name="more" size={12} />
           <span class="tsb-lbl">{tl('More')}</span>
         </button>

@@ -25,8 +25,10 @@
 //! is true, so today is counted as the baseline's days were.
 //!
 //! Corporate actions: the daily bars (bhavcopy.rs) are back-adjusted for
-//! splits, bonuses and rights. Whether Dhan's intraday history is adjusted is
-//! not known (dhan-api.md); a day fetched before an ex-date cannot be anyway.
+//! splits, bonuses and rights. Dhan's intraday history is adjusted in price
+//! as of the day it is fetched (RELIANCE's 5m bars of 25 Oct 2024 are at
+//! ~1330, its October 2024 bonus applied; dhan-api.md §3.3), its volumes not;
+//! a day fetched before an ex-date cannot be anyway.
 //! So each day's bars are scaled to agree with the daily bars: by `Adjust`
 //! (`TRADOOR_INTRADAY_ADJUST`), `auto` by default, which compares the day's
 //! last close with the adjusted daily close and takes the factor that brings

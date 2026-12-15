@@ -13,6 +13,10 @@ import { armedTool, chartView, cycleMagnet, layersOpen, magnet, setArmedTool, se
 import { Icon, type IconName } from '../lib/icons';
 import { tl, tlf } from '../lib/i18n';
 import { readJson, readPref, writePref } from '../lib/prefs';
+import { LOCAL_TOOLS } from '../lib/drawing-style';
+import { GROUPS, SHEET_GROUPS, shownKind, type ToolGroup } from '../lib/drawing-tools';
+
+export { GROUPS, LOCAL_TOOLS, SHEET_GROUPS };
 
 export const TOOLS: { kind: string; icon: IconName; title: string }[] = [
   { kind: '', icon: 'pointer', title: 'Select and pan (Esc) — click a drawing to select it, then Delete to remove it' },
@@ -64,7 +68,8 @@ export const TOOLS: { kind: string; icon: IconName; title: string }[] = [
   { kind: 'timecycles', icon: 'timecycles', title: 'Time cycles — click where a cycle starts, then where it ends; arcs across the chart, as tall as the second point stands' },
   { kind: 'sine', icon: 'sine', title: 'Sine line — click a crest, then the next trough; the wave runs across the chart' },
   { kind: 'text', icon: 'text', title: 'Note — click where it goes, then type it' },
-  { kind: 'measure', icon: 'measure', title: 'Measure — click from and to; reports the move, percent and bars' },
+  { kind: 'ruler', icon: 'measure', title: 'Measure — drag, or click from and then to; the move, percent, bars and time between, shown until the next click and never saved. Shift + drag measures too, with no tool armed' },
+  { kind: 'measure', icon: 'dprange', title: 'Date and price range — click from and to; a saved box reporting the move, percent and bars' },
   { kind: 'forecast', icon: 'forecast', title: 'Forecast — click where it starts, then the target; shows the move, percent and bars' },
   { kind: 'barspattern', icon: 'barspattern', title: 'Bars pattern — click the first bar, the last, then where to lay the copy' },
   { kind: 'pricerange', icon: 'pricerange', title: 'Price range — click from and to; reports the move and percent' },
@@ -97,31 +102,10 @@ const toolTip = (t: { kind: string; title: string }): string => {
   return [`${name} (Alt+${key.slice(3)})`, ...rest].join(' — ');
 };
 
-/** The tools in groups, for the rail's buttons and a phone's sheet (DrawingSheet). */
-export const GROUPS: { name: string; kinds: string[]; heads?: Record<string, string> }[] = [
-  { name: 'Lines', kinds: ['trendline', 'trendray', 'infoline', 'extended', 'angle', 'horizontal', 'ray', 'vertical', 'cross', 'channel', 'regression', 'flat', 'disjoint'] },
-  { name: 'Pitchforks', kinds: ['pitchfork', 'schiff', 'mschiff'] },
-  { name: 'Gann and Fibonacci', kinds: ['fib', 'fibext', 'fibchannel', 'fibtime', 'fibfan', 'fibcircles', 'gannbox', 'gannfan'] },
-  {
-    name: 'Patterns',
-    kinds: ['xabcd', 'cypher', 'headshoulders', 'abcd', 'tripattern', 'threedrives', 'elliott5', 'elliott3', 'elliotttri', 'elliottwxy', 'elliottwxyxz', 'cyclic', 'timecycles', 'sine'],
-    heads: { xabcd: 'Chart patterns', elliott5: 'Elliott waves', cyclic: 'Cycles' },
-  },
-  { name: 'Brushes', kinds: ['brush', 'highlighter'] },
-  { name: 'Arrows', kinds: ['arrow', 'marker', 'markup', 'markdown'] },
-  { name: 'Shapes', kinds: ['rect', 'rotrect', 'path', 'disk', 'ellipse', 'triangle', 'arc', 'curve', 'dcurve'] },
-  { name: 'Text and notes', kinds: ['text', 'callout', 'comment', 'pricenote', 'pricelabel', 'signpost', 'pin', 'flag'] },
-  { name: 'Volume', kinds: ['avwap', 'vprofile', 'avprofile'] },
-  { name: 'Forecasting and measure', kinds: ['long', 'short', 'forecast', 'barspattern', 'measure', 'pricerange', 'daterange'] },
-];
-
 /** Each group's tool last picked, which its rail button shows and arms. */
 const savedShown = readJson('railShown');
 const [shown, setShown] = createSignal<Record<string, string>>(savedShown && typeof savedShown === 'object' ? (savedShown as Record<string, string>) : {});
-const shownIn = (g: { name: string; kinds: string[] }): string => {
-  const k = shown()[g.name];
-  return k && g.kinds.includes(k) ? k : (g.kinds[0] ?? '');
-};
+const shownIn = (g: ToolGroup): string => shownKind(g, armedTool(), shown()[g.name]);
 const showIn = (group: string, kind: string) => {
   const next = { ...shown(), [group]: kind };
   setShown(next);
@@ -324,7 +308,7 @@ function ViewButton(props: { rail: object; menu: ViewMenu }) {
 const [flyout, setFlyout] = createSignal<{ rail: object; group: string; x: number; y: number } | null>(null);
 
 /** A group's button: its tool last used, and on its corner the whole group in a list. */
-function RailGroup(props: { rail: object; group: { name: string; kinds: string[]; heads?: Record<string, string> }; offline: () => string | null }) {
+function RailGroup(props: { rail: object; group: ToolGroup; offline: () => string | null }) {
   const open = () => (flyout()?.group === props.group.name && flyout()?.rail === props.rail ? flyout() : null);
   const setOpen = (v: { x: number; y: number } | null) => setFlyout(v && { rail: props.rail, group: props.group.name, ...v });
   const kind = () => shownIn(props.group);
@@ -339,8 +323,8 @@ function RailGroup(props: { rail: object; group: { name: string; kinds: string[]
     <div class="rgroup" ref={box}>
       <button
         classList={{ on: props.group.kinds.includes(armedTool()) }}
-        disabled={props.offline() !== null}
-        data-tip={props.offline() ? tlf('{0} — unavailable: drawings are saved on the Stonky server ({1})', toolName(kind()), props.offline()) : toolTip(tool())}
+        disabled={props.offline() !== null && !LOCAL_TOOLS.has(kind())}
+        data-tip={props.offline() && !LOCAL_TOOLS.has(kind()) ? tlf('{0} — unavailable: drawings are saved on the Stonky server ({1})', toolName(kind()), props.offline()) : toolTip(tool())}
         onClick={() => setArmedTool(armedTool() === kind() ? '' : kind())}
       >
         <Icon name={tool().icon} />

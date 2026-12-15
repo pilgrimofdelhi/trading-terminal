@@ -44,6 +44,7 @@ mod indices;
 mod index_futures;
 mod intraday;
 mod intraday_backfill;
+mod dhan_daily;
 mod journal;
 mod limits;
 mod liq_map;
@@ -65,6 +66,7 @@ mod push;
 mod scripts;
 mod username;
 mod relay;
+mod replay;
 mod rule_watch;
 mod rvol;
 mod trade;
@@ -183,6 +185,10 @@ struct Cli {
     /// overnight: empty or 0 (the default) for every stock the bhavcopy lists.
     #[arg(long, env = "TRADOOR_INTRADAY_UNIVERSE", default_value = "", value_parser = intraday_backfill::parse_universe)]
     intraday_universe: usize,
+    /// Calendar days of NSE's 5m bars downloaded: empty or 0 (the default) for
+    /// all the broker has (Dhan's begin in April 2017).
+    #[arg(long, env = "TRADOOR_INTRADAY_DEPTH_DAYS", default_value = "", value_parser = intraday_backfill::parse_depth)]
+    intraday_depth_days: i64,
 }
 
 #[derive(Subcommand)]
@@ -383,6 +389,7 @@ async fn main() -> anyhow::Result<()> {
             // NSE's screens and RS read a company's BSE days before it listed on NSE.
             if let (Some(nse), Some(bse)) = (bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Nse), bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Bse)) {
                 nse.set_older(bse.clone());
+                bse.set_newer(nse);
             }
             // Company announcements come with NSE's stocks.
             let filings = if bhavcopy.iter().any(|b| b.exchange() == bhavcopy::Exch::Nse) { Some(filings::Filings::start(&cli.data_dir, &doh, bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Nse).cloned())?) } else { None };
@@ -419,15 +426,34 @@ async fn main() -> anyhow::Result<()> {
             let brokers = brokers::Brokers::new(dhan, &cli.data_dir, Some(cli.owner.clone()));
             brokers.spawn_renewal();
             let intraday = intraday::Intraday::open(&cli.data_dir);
-            let live = live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max);
-            intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe);
+            // Replay mode (development only, `TRADOOR_REPLAY`): past bars as the feed, on a clock of their own.
+            let replay = replay::Replay::from_env()?;
+            if let Some(r) = &replay {
+                r.seed_store(&intraday);
+            }
+            let live = match &replay {
+                Some(r) => live::LiveHub::start_with(r.broker.clone(), &brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max, r.now_fn()),
+                None => live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max),
+            };
+            intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe, cli.intraday_depth_days);
             // NIFTY/BANKNIFTY/SENSEX/BANKEX futures and BANKEX: their daily bars and search entries, from the broker.
             index_futures::start(&brokers, live.clone());
-            let rvol = rvol::Rvol::start(live.clone(), &intraday, &brokers.clock, &cli.data_dir);
+            let rvol = match &replay {
+                Some(r) => rvol::Rvol::start_with(live.clone(), &intraday, &brokers.clock, &cli.data_dir, r.now_fn()),
+                None => rvol::Rvol::start(live.clone(), &intraday, &brokers.clock, &cli.data_dir),
+            };
             let account = broker_account::AccountSync::start(&brokers, live.clone(), &cli.data_dir);
             let mtf = mtf::Mtf::open(&cli.data_dir, &doh);
             // Phase C: paper trading only; its orders go to its own PaperBroker.
-            let trade = trade::start(&cli.data_dir, live.clone(), trade::ServerInfo { indices: indices.clone(), intraday: intraday.clone(), mtf: mtf.clone(), rvol: rvol.clone() }, &brokers.clock);
+            let server_info = trade::ServerInfo { indices: indices.clone(), intraday: intraday.clone(), mtf: mtf.clone(), rvol: rvol.clone() };
+            let trade = match &replay {
+                // A timer of 50 ms: a market minute is 0.2 s at the default speed.
+                Some(r) => trade::start_with(&cli.data_dir, live.clone(), Arc::new(replay::ReplayInfo { replay: r.clone(), server: server_info }), &brokers.clock, r.now_fn(), std::time::Duration::from_millis(50)),
+                None => trade::start(&cli.data_dir, live.clone(), server_info, &brokers.clock),
+            };
+            if let Some(r) = &replay {
+                r.start(live.clone());
+            }
             // NSE's order book heatmap: Dhan's depth feeds, recorded under {data}/depth (private).
             let depth = depth::DepthBook::start(&brokers, live.clone(), &cli.data_dir);
             // The automatic trade journal: built from the paper journal and Dhan's trade book, under {data}/journal (private).
@@ -468,6 +494,7 @@ async fn main() -> anyhow::Result<()> {
                 mtf,
                 account,
                 trade,
+                replay,
             };
             let trade_at_exit = state.trade.clone();
             let depth_at_exit = state.depth.clone();
@@ -549,5 +576,8 @@ mod tests {
         assert_eq!(all.intraday_universe, 0);
         assert_eq!(super::Cli::try_parse_from(["tradoor", "--intraday-universe", " 1500 "]).unwrap().intraday_universe, 1500);
         assert!(super::Cli::try_parse_from(["tradoor", "--intraday-universe", "lots"]).is_err());
+        assert_eq!(all.intraday_depth_days, 0, "all the broker has");
+        assert_eq!(super::Cli::try_parse_from(["tradoor", "--intraday-depth-days", "730"]).unwrap().intraday_depth_days, 730);
+        assert!(super::Cli::try_parse_from(["tradoor", "--intraday-depth-days", "-3"]).is_err());
     }
 }

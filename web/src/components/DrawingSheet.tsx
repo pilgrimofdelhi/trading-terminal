@@ -9,7 +9,7 @@ import { createSignal, For, Show } from 'solid-js';
 import { armedTool, chartView, cycleMagnet, magnet, setArmedTool, setChartView, setLayersOpen, type ChartController, type ChartView } from '../app/ui';
 import { tl, tlf } from '../lib/i18n';
 import { Icon } from '../lib/icons';
-import { drawFavs, favsOnChart, GROUPS, HIDE_MENU, LOCK_MENU, showFavsOnChart, toggleDrawFav, toolName, TOOLS, type ViewMenu } from '../panels/DrawingRail';
+import { drawFavs, favsOnChart, HIDE_MENU, LOCAL_TOOLS, LOCK_MENU, SHEET_GROUPS, showFavsOnChart, toggleDrawFav, toolName, TOOLS, type ViewMenu } from '../panels/DrawingRail';
 import './drawing-sheet.css';
 
 
@@ -37,7 +37,7 @@ export function DrawingSheet(props: { target: () => ChartController | undefined;
     const fav = () => drawFavs().includes(kind);
     return (
       <div class="ds-tile" classList={{ on: armedTool() === kind }}>
-        <button class="ds-pick" disabled={offline() !== null} onClick={() => pick(kind)}>
+        <button class="ds-pick" disabled={offline() !== null && !LOCAL_TOOLS.has(kind)} onClick={() => pick(kind)}>
           <Icon name={t.icon} size={24} />
           <span>{tl(toolName(kind))}</span>
         </button>
@@ -70,7 +70,7 @@ export function DrawingSheet(props: { target: () => ChartController | undefined;
               <For each={drawFavs()}>{(k) => tile(k)}</For>
             </div>
           </Show>
-          <For each={GROUPS}>
+          <For each={SHEET_GROUPS}>
             {(g) => (
               <>
                 <h3>{tl(g.name)}</h3>

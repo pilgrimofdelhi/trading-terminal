@@ -14,6 +14,10 @@
  * screen's live in `root`, `panels` and `theme`, and its entry holds none.
  */
 import type { Desktop, LinkColor, WorkspaceDoc } from './model';
+import type { WatchStore } from '../lib/watch-store';
+
+/** Two copies of the watchlists as one (lib/watch-merge), handed in by the caller, which loads it. */
+export type MergeWatch = (ours: WatchStore | undefined, theirs: WatchStore | undefined, base: WatchStore | undefined, oursNewer: boolean) => WatchStore | undefined;
 
 /** What each desktop has of its own; the rest of the workspace they share. */
 type Own = Pick<WorkspaceDoc, 'root' | 'panels' | 'theme'>;
@@ -73,13 +77,15 @@ const OWN_KEYS = new Set(['root', 'panels', 'theme', 'desktops', 'savedAt', 'des
  * copy when both did. So a symbol one PC adds to a watchlist survives another
  * PC switching a chart's market on the same desktop. With no base, `merge`.
  */
-export function merge3(ours: WorkspaceDoc, theirs: WorkspaceDoc, base: WorkspaceDoc | null): WorkspaceDoc {
+export function merge3(ours: WorkspaceDoc, theirs: WorkspaceDoc, base: WorkspaceDoc | null, mergeWatch?: MergeWatch): WorkspaceDoc {
   if (!base) return merge(ours, theirs);
   const newer = ours.savedAt >= theirs.savedAt;
   const out: Record<string, unknown> = { ...(newer ? ours : theirs) };
   const [o, t, b] = [ours, theirs, base] as unknown as Record<string, unknown>[];
   for (const key of new Set([...Object.keys(o!), ...Object.keys(t!)])) {
-    if (!OWN_KEYS.has(key)) out[key] = pick(o![key], t![key], b![key], newer);
+    // The watchlists list by list and symbol by symbol (lib/watch-merge), where the caller has it.
+    if (key === 'watch' && mergeWatch) out[key] = mergeWatch(ours.watch, theirs.watch, base.watch, newer);
+    else if (!OWN_KEYS.has(key)) out[key] = pick(o![key], t![key], b![key], newer);
   }
   const listOf = (d: WorkspaceDoc) => d.desktops.map((x) => ({ id: x.id, name: x.name }));
   const lo = listOf(ours);

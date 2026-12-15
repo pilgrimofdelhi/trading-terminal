@@ -109,3 +109,25 @@ Deno.test('a stock’s columns stand under their bars and at their prices', asyn
   assert(Math.abs(wall[1]! - y(4100.5)) < 1e-6, `the wall's bar from 4,100.50: ${wall}`);
   assert(Math.abs(wall[1]! + wall[3]! + 1 - y(4100)) < 1e-6, `down to 4,100.00: ${wall}`);
 });
+
+Deno.test('a book’s source: NSE’s futures have Dhan’s book, BSE’s none, an index nothing', async () => {
+  const { bookSource, isIndexFuture } = await import('./markets.ts');
+  const cases: [string, ReturnType<typeof bookSource>][] = [
+    ['index:RELIANCE_NS', 'nse'],
+    ['index:NIFTY_FUT_NSEI', 'nse'],
+    ['index:BANKNIFTY_FUT_NSEI', 'nse'],
+    ['index:SENSEX_FUT_BSEI', 'bse'],
+    ['index:BANKEX_FUT_BSEI', 'bse'],
+    ['index:RELIANCE_BO', 'bse'],
+    ['index:NIFTY_50_NSEI', 'index'],
+    ['index:NIFTY_BANK_NSEI', 'index'],
+    ['index:SENSEX', 'index'],
+    ['index:BANKEX', 'index'],
+    ['index:SEC_CAPITAL_GOODS_SX', 'index'],
+    ['index:BTC_D', 'index'],
+    ['binance-perp:BTCUSDT', null],
+  ];
+  for (const [m, want] of cases) assertEquals(bookSource(m), want, m);
+  for (const m of ['index:NIFTY_FUT_NSEI', 'index:BANKNIFTY_FUT_NSEI', 'index:SENSEX_FUT_BSEI', 'index:BANKEX_FUT_BSEI']) assert(isIndexFuture(m), m);
+  for (const m of ['index:NIFTY_50_NSEI', 'index:SENSEX', 'index:RELIANCE_NS', 'index:FUT_NS']) assert(!isIndexFuture(m), m);
+});

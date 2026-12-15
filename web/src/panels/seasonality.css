@@ -1,0 +1,105 @@
+/* Seasonality panel (panels/SeasonalityPanel): loaded with the panel's chunk. Theme variables only. */
+.ssn { container: ssn / inline-size; height: 100%; font-variant-numeric: tabular-nums; }
+.ssn-bar { gap: 4px; }
+.ssn-sym { gap: 5px; max-width: 160px; }
+.ssn-sym b { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssn-sym:hover:not(:disabled) b { color: var(--primary); }
+.ssn .ssn-sel { height: 20px; max-width: 130px; color: var(--text); }
+.ssn .ssn-sel.ssn-yr { min-width: 58px; max-width: 70px; }
+.ssn-note { flex: none; padding: 3px 8px; font-size: .6875rem; border-bottom: 1px solid var(--border); }
+
+/* ---------------------------------------------------------------- options */
+.ssn-opts { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.ssn-opt { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; max-width: 100%; }
+.ssn-opt .seg { flex-wrap: wrap; max-width: 100%; }
+.ssn-ol { color: var(--dim); font-size: .625rem; letter-spacing: .08em; text-transform: uppercase; }
+.ssn-chips { display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; }
+.ssn-chip { padding: 2px 7px; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); font-size: .6875rem; white-space: nowrap; }
+.ssn-chip:hover { color: var(--text); background: var(--surface-3); }
+.ssn-chip.on { color: var(--text); border-color: color-mix(in oklab, var(--primary) 60%, var(--border)); background: var(--surface-3); }
+.ssn .ssn-num { width: 60px; height: 20px; }
+.ssn-check { color: var(--muted); cursor: pointer; font-size: .6875rem; }
+.ssn-check:hover { color: var(--text); }
+
+/* ---------------------------------------------------------------- the map */
+.ssn-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* Scrolls both ways: the header stays on top and the years at the left. */
+.ssn-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.ssn-grid { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+.ssn-month .ssn-grid { min-width: 600px; }
+.ssn-quarter .ssn-grid { min-width: 330px; }
+.ssn-grid th, .ssn-grid td { border: 1px solid var(--surface); }
+.ssn-grid thead th { position: sticky; top: 0; z-index: 2; background: var(--surface); padding: 0; font-weight: 400; }
+.ssn-grid .ssn-y { position: sticky; left: 0; z-index: 1; width: 82px; padding: 0 6px; font-size: .6875rem; background: var(--surface); color: var(--muted); font-weight: 400; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ssn-grid thead .ssn-y { z-index: 3; padding: 0; }
+.ssn-grid .ssn-tot { border-left-width: 4px; }
+.ssn-h { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; min-height: 20px; padding: 3px 2px; color: var(--muted); font: inherit; font-size: .625rem; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
+.ssn-y .ssn-h { justify-content: flex-start; padding-left: 6px; }
+.ssn-h:hover { color: var(--primary); background: var(--surface-2); }
+.ssn-arrow { color: var(--primary); font-size: .5rem; margin-left: 2px; }
+.ssn-arrow:empty { display: none; }
+.ssn-c { height: 22px; padding: 0 3px; text-align: center; background: var(--surface-2); color: var(--text); font-size: clamp(.5625rem, 1.5cqi, .6875rem); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.ssn-c:hover, .ssn-tile:hover { outline: 1px solid var(--text); outline-offset: -1px; }
+.ssn-c.ssn-none { background: transparent; cursor: default; }
+.ssn-c.ssn-none:hover { outline: 0; }
+.ssn-c.ssn-tot { font-weight: 600; }
+.ssn-first { font-style: italic; }
+.ssn-first .ssn-v { text-decoration: underline dotted; text-underline-offset: 2px; }
+.ssn .ssn-now { outline: 1px dashed var(--text); outline-offset: -2px; }
+.ssn-sum .ssn-c, .ssn-sum .ssn-y { font-weight: 600; cursor: default; }
+.ssn-sum .ssn-c:hover { outline: 0; }
+.ssn-sum tr:last-child > * { border-bottom-width: 5px; }
+
+/* Colours only: asked for, or (Auto) where the panel is too narrow to write twelve months. */
+.ssn-vals-off .ssn-grid { min-width: 0; }
+.ssn-vals-off .ssn-c .ssn-v { display: none; }
+.ssn-hx { display: inline; }
+.ssn-short { display: none; }
+@container ssn (max-width: 460px) {
+  .ssn-month.ssn-vals-auto .ssn-grid { min-width: 0; }
+  .ssn-month.ssn-vals-auto .ssn-c .ssn-v { display: none; }
+  .ssn-month.ssn-vals-auto .ssn-hx, .ssn-month.ssn-vals-off .ssn-hx { display: none; }
+  .ssn-grid .ssn-y { width: 44px; padding: 0 4px; }
+  .ssn-long { display: none; }
+  .ssn-short { display: inline; }
+  .ssn-month .ssn-h { font-size: .5625rem; letter-spacing: 0; }
+  .ssn-month .ssn-arrow { position: absolute; top: 0; right: 0; margin: 0; }
+  .ssn-lbl, .ssn-hint { display: none; }
+}
+@container ssn (max-width: 320px) {
+  .ssn-quarter.ssn-vals-auto .ssn-grid { min-width: 0; }
+  .ssn-quarter.ssn-vals-auto .ssn-c .ssn-v { display: none; }
+}
+
+.ssn-foot { flex: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; padding: 4px 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: .6875rem; }
+.ssn-foot b { font-weight: 600; }
+
+/* ---------------------------------------------------------------- the years */
+.ssn-years { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 6px 8px; }
+.ssn-stats { display: flex; flex-wrap: wrap; gap: 4px; }
+.ssn-stat { padding: 3px 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); white-space: nowrap; }
+.ssn-stat b { color: var(--text); font-weight: 600; }
+.ssn-stat b.ssn-pos { color: var(--bull); }
+.ssn-stat b.ssn-neg { color: var(--bear); }
+.ssn-chart { flex: none; display: flex; align-items: stretch; gap: 2px; height: clamp(90px, 22cqi, 160px); border-bottom: 1px solid var(--border); }
+.ssn-col { flex: 1 1 0; min-width: 0; max-width: 48px; display: flex; flex-direction: column; container-type: inline-size; cursor: pointer; }
+.ssn-col:hover { background: var(--surface-2); }
+.ssn-plot { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ssn-up { flex: 0 0 var(--ssn-top); display: flex; align-items: flex-end; border-bottom: 1px solid var(--dim); }
+.ssn-dn { flex: 1 1 0; display: flex; align-items: flex-start; }
+.ssn-b { display: block; width: 100%; min-height: 1px; }
+.ssn-bu { background: var(--bull); }
+.ssn-bd { background: var(--bear); }
+.ssn-col:hover .ssn-b { opacity: .8; }
+.ssn-bl { flex: none; height: 13px; color: var(--dim); font-size: .5625rem; line-height: 13px; text-align: center; white-space: nowrap; }
+@container (max-width: 15px) {
+  .ssn-bl { visibility: hidden; }
+}
+.ssn-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 3px; }
+.ssn-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; padding: 4px 6px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.ssn-tile b { font-weight: 600; white-space: nowrap; }
+.ssn-ty { color: color-mix(in oklab, var(--text) 78%, transparent); font-size: .625rem; }
+.ssn-sortrow { display: flex; justify-content: flex-end; }
+
+/* The info button's words, tapped open: a phone has no hover for its tooltip. */
+.ssn-hownote { margin: 0; color: var(--muted); background: var(--surface); line-height: 1.4; }

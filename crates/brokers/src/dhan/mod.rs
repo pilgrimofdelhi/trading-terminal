@@ -55,12 +55,13 @@ pub fn capabilities() -> Capabilities {
         max_live: feed::MAX_PER_CONNECTION,
         sub_batch: packets::MAX_PER_MESSAGE,
         history: Some(HistorySpec {
-            // `history` also serves 1d, from the daily endpoint; the terminal's
-            // daily bars come from the bhavcopy, so it is not offered here.
-            intervals: vec![Interval::M1, Interval::M5, Interval::M15, Interval::H1],
+            // 1d from the daily endpoint, in one request whatever its span: the
+            // terminal's daily bars are the bhavcopy's, the broker's only before them.
+            intervals: vec![Interval::M1, Interval::M5, Interval::M15, Interval::H1, Interval::D1],
             max_days_per_request: rest::MAX_INTRADAY_DAYS as u32,
-            // "The last 5 years"; in practice back to 2018-01-01.
-            depth_days: 5 * 365,
+            // No limit known: the docs say "the last 5 years"; in practice 5m
+            // bars begin on 2017-04-03, daily ones in 2002 (RELIANCE). 0: as far as it has.
+            depth_days: 0,
             // Data APIs allow 5 a second; the `dhan` bucket gives the server 2.
             per_sec: 2.0,
         }),

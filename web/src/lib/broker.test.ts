@@ -160,7 +160,10 @@ function fill(over: Partial<Backfill>): Backfill {
 
 Deno.test('the history download: progress, waiting, and up to date', () => {
   assertEquals(backfillText(null), null);
-  assertEquals(backfillText(fill({ running: true, phase: 'running', done: 312, total: 1540, etaSec: 1500 })), { text: 'Downloading intraday history 312/1,540 · ~25 min left', part: 312 / 1540 });
+  assertEquals(backfillText(fill({ running: true, phase: 'running', done: 312, total: 1540, etaSec: 1500 })), { text: 'Downloading intraday history · 312/1,540 · ~25 min left', part: 312 / 1540 });
+  assertEquals(backfillText(fill({ running: true, phase: 'running', done: 45210, total: 110000, etaSec: 9 * 3600, stage: '5m', year: 2019 }))!.text, 'Downloading full history: 5-min 2019 · 45,210/110,000 · ~9h 00m left');
+  assertEquals(backfillText(fill({ running: true, phase: 'running', done: 12, total: 3000, stage: 'daily', etaSec: null }))!.text, 'Downloading full history: daily bars before 2018 · 12/3,000');
+  assert(backfillText(fill({ phase: 'daily-limit' }))!.text.includes('used up'));
   assertEquals(backfillText(fill({ running: true, phase: 'running', done: 0, total: 0 })), { text: 'Downloading intraday history', part: null });
   assertEquals(backfillText(fill({})), { text: 'History up to date', part: null });
   assertEquals(backfillText(fill({ queued: 2 }))!.text, 'History up to date · 2 charts waiting');

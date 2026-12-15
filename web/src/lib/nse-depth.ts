@@ -7,9 +7,11 @@
  * the heatmap only.
  */
 import { MID, ROWS } from './heatmap';
+import { bookSource } from './markets';
+export { bookSource, type BookSource } from './markets';
 
 /** A market whose book the server streams: an NSE stock (`index:RELIANCE_NS`), or an NSE index future (`index:NIFTY_FUT_NSEI`, its front contract's book). */
-export const isNseStock = (market: string): boolean => /^index:([A-Z0-9_]+_NS|[A-Z0-9_]+_FUT_NSEI)$/.test(market);
+export const isNseStock = (market: string): boolean => bookSource(market) === 'nse';
 
 /** An Indian market with no book to draw: BSE's (Dhan's depth feeds carry NSE alone). */
 export const noIndianBook = (market: string): boolean => /^index:(SENSEX|BANKEX|[A-Z0-9_]+_BSEI|[A-Z0-9_]+_BO)$/.test(market);

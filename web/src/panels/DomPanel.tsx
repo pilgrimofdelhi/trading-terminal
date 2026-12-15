@@ -19,7 +19,7 @@ import { Icon } from '../lib/icons';
 import { bestAsk, bestBid, holdFlow, releaseFlow, Tally, type Flow, type FlowState, type Where } from '../lib/orderflow';
 import { readJson } from '../lib/prefs';
 import type { Order } from '../training/model';
-import { symbolOf } from '../lib/markets';
+import { bookSource, symbolOf } from '../lib/markets';
 import type { DomPanelState } from '../workspace/model';
 import { doc, marketOf, patchPanel } from '../workspace/store';
 import { MarketButton } from './common';
@@ -265,7 +265,7 @@ export function DomPanel(props: { panel: DomPanelState; trade?: DomTrade; patch?
     if (!f || !both) return;
     const { trades: t, profile } = both;
     setState(f.state.book);
-    if (f.state.book === 'none') return message(ctx, c, w, h, 'An index has no order book.');
+    if (f.state.book === 'none') return message(ctx, c, w, h, bookSource(f.market) === 'index' ? 'An index has no order book.' : bookSource(f.market) === 'bse' ? 'Dhan streams no order book for BSE markets.' : 'This book is on the chart: turn on its Heatmap.');
     const tick = f.tick();
     if (!f.book.synced || tick === 0) {
       const venue = f.venue ? exchangeOfVenue(f.venue).name : 'the exchange';

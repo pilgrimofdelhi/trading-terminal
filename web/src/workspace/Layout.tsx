@@ -44,6 +44,8 @@ const AccountPanel = lazy(() => import('../panels/AccountPanel').then((m) => ({ 
 // Paper trading's plan: its own chunk, fetched only when the panel is opened.
 const TradePlanPanel = lazy(() => import('../panels/TradePlanPanel').then((m) => ({ default: m.TradePlanPanel })));
 const TradeJournalPanel = lazy(() => import('../panels/TradeJournalPanel').then((m) => ({ default: m.TradeJournalPanel })));
+// A market's returns by month, quarter and year: its own chunk, fetched only when the panel is opened.
+const SeasonalityPanel = lazy(() => import('../panels/SeasonalityPanel').then((m) => ({ default: m.SeasonalityPanel })));
 const BreadthPanel = lazy(() => import('../panels/BreadthPanel').then((m) => ({ default: m.BreadthPanel })));
 
 /** Smallest a cell may be dragged to, in pixels. */
@@ -58,6 +60,7 @@ export function panelTitle(p: Panel): string {
   if (p.type === 'econ' || p.type === 'positions') return tl(PANEL_TITLE[p.type]);
   if (p.type === 'holdings' || p.type === 'sectors' || p.type === 'pulse' || p.type === 'account' || p.type === 'tradeplan' || p.type === 'journal') return tl(PANEL_TITLE[p.type]);
   if (p.type === 'stock360') return `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}`;
+  if (p.type === 'seasonality') return `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}`;
   if (p.type === 'financials') return `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}`;
   if (p.type === 'filings') return p.scope === 'stock' ? `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}` : tl(PANEL_TITLE[p.type]);
   if (p.type === 'screener' || p.type === 'breadth') return `${tl(PANEL_TITLE[p.type])} · ${p.exchange.toUpperCase()}`;
@@ -213,7 +216,37 @@ function TabsView(props: { node: TabsNode }) {
     return { at: at === -1 ? tabs.length : at, x: edge - box.left + list.scrollLeft };
   };
   const [adding, setAdding] = createSignal(false);
+  // The add-panel menu sits over the page, below or above its button, and scrolls when the panel is short.
+  const [menuAt, setMenuAt] = createSignal<Record<string, string>>({});
+  const placeMenu = (button: HTMLElement) => {
+    const r = button.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom - 8;
+    const above = r.top - 8;
+    const up = below < 240 && above > below;
+    setMenuAt({
+      position: 'fixed',
+      right: `${Math.max(4, window.innerWidth - r.right)}px`,
+      ...(up ? { bottom: `${window.innerHeight - r.top + 2}px`, 'max-height': `${above}px` } : { top: `${r.bottom + 2}px`, 'max-height': `${below}px` }),
+      'overflow-y': 'auto',
+      'z-index': '60',
+    });
+  };
   useDismiss(adding, () => setAdding(false));
+  // Placed once, by its button: a window resized or a page scrolled under it (not the menu's own list) closes it.
+  let menu: HTMLDivElement | undefined;
+  createEffect(() => {
+    if (!adding()) return;
+    const close = () => setAdding(false);
+    const onScroll = (e: Event) => {
+      if (!(e.target instanceof Node && menu?.contains(e.target))) close();
+    };
+    addEventListener('resize', close);
+    addEventListener('scroll', onScroll, true);
+    onCleanup(() => {
+      removeEventListener('resize', close);
+      removeEventListener('scroll', onScroll, true);
+    });
+  });
   const active = () => doc.panels[props.node.active];
   const focused = () => props.node.panels.includes(focusedPanelId() ?? '');
 
@@ -263,7 +296,10 @@ function TabsView(props: { node: TabsNode }) {
           <Show when={dragging() ? slot() : null}>{(s) => <div class="tabslot" style={{ left: `${s().x - 1}px` }} />}</Show>
         </div>
         <div class="tabtools">
-          <button class="iconbtn" data-tip="Add a panel to this group" onPointerDown={(e) => e.stopPropagation()} onClick={() => setAdding((v) => !v)}>
+          <button class="iconbtn" data-tip="Add a panel to this group" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => {
+              placeMenu(e.currentTarget);
+              setAdding((v) => !v);
+            }}>
             <Icon name="plus" size={12} />
           </button>
           <button class="iconbtn" data-tip="Split right" onClick={() => addHere(active()?.type ?? 'chart', 'right')}>
@@ -273,7 +309,7 @@ function TabsView(props: { node: TabsNode }) {
             <Icon name="splitDown" size={12} />
           </button>
           <Show when={adding()}>
-            <div class="menu" style={{ right: '0', top: '21px' }} onPointerDown={(e) => e.stopPropagation()}>
+            <div class="menu" ref={menu} style={menuAt()} onPointerDown={(e) => e.stopPropagation()}>
               <For each={PANEL_TYPES}>
                 {(type) => (
                   <button onClick={() => addHere(type, 'center')}>
@@ -374,7 +410,17 @@ function LinkButton(props: { panel: Panel }) {
         setPanelLink(props.panel.id, next());
       }}
     >
-      <Icon name="link" size={11} stroke={2.2} />
+      {/* Stonky's group mark: a filled tile in the group's colour; a dashed outline when unlinked. */}
+      <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true">
+        {props.panel.link ? (
+          <>
+            <rect x="1" y="1" width="10" height="10" rx="2.5" fill="currentColor" />
+            <rect x="4" y="4" width="4" height="4" rx="1" fill="var(--bg)" />
+          </>
+        ) : (
+          <rect x="1.5" y="1.5" width="9" height="9" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.2 1.6" />
+        )}
+      </svg>
     </button>
   );
 }
@@ -458,6 +504,8 @@ function panelOf(p: Panel) {
       return <TradePlanPanel panel={p} />;
     case 'journal':
       return <TradeJournalPanel panel={p} />;
+    case 'seasonality':
+      return <SeasonalityPanel panel={p} />;
     case 'trade':
     case 'positions':
       return <Trading panel={p} />;

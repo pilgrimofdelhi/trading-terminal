@@ -43,6 +43,13 @@ export function readableOn(color: string, background: string): boolean {
   return Math.abs(light(color) - light(background)) >= 45;
 }
 
+/** A study's up and down, and a measure's before it is made to read: the candles' (`get` reads a
+ *  theme's colour by name), or the page's where either candle colour is lost on the chart (white on white). */
+export function studyTones(get: (name: string) => string): [string, string] {
+  const lost = ['bull', 'bear'].some((name) => !readableOn(get(name), get('background')));
+  return lost ? [get('ui.bull'), get('ui.bear')] : [get('bull'), get('bear')];
+}
+
 /**
  * The candles' parts, kept with the theme: each part on or off (`1`, `0`), and the
  * borders' and wicks' own colours, the body's where none is set. The page sends them
@@ -65,8 +72,14 @@ export function candleStyles(theme: Record<string, string | undefined>): string 
   // The grid: off unless `grid` is 1, in `gridColor` or the grid and borders' own;
   // both ways, or (`gridAxes`) only the level lines (1) or only the upright ones (2).
   if (theme.grid === '1') out.push(`chart/grid=${theme.gridColor ?? ''},1`, `chart/gridAxes=${theme.gridAxes ?? 0}`);
-  // The price pane's room above and below the bars (%), the empty bars right of the last, and the lines between panes.
-  for (const key of ['marginTop', 'marginBottom', 'rightBars']) if (theme[key]) out.push(`chart/${key}=${theme[key]}`);
+  // The price pane's room above and below the bars (%), the empty bars right of the last, the price labels' spacing
+  // (px), and the lines between panes. Hollow rising candles, and what a line goes through (0 the closes … 6 OHLC/4).
+  for (const key of ['marginTop', 'marginBottom', 'rightBars', 'tickGap']) if (theme[key]) out.push(`chart/${key}=${theme[key]}`);
+  for (const key of ['hollow', 'lineSource']) if (theme[key]) out.push(`price/${key}=${theme[key]}`);
+  // The last price's tag and the countdown, each `0` when off; the crosshair's lines: their pattern (0 solid, 1 dashed, 2 dotted) and width.
+  if (theme.lastBadge === '0') out.push('price/lastBadge=,1,1');
+  if (theme.countdown === '0') out.push('chart/countdown=,1,1');
+  if (theme.crossStyle || theme.crossWidth) out.push(`chart/crosshair=,${theme.crossWidth ?? 1},0,${theme.crossStyle ?? 1}`);
   if (theme.separatorOff === '1') out.push('chart/separator=,1,1');
   else if (theme.separator) out.push(`chart/separator=${theme.separator},1`);
   // The background fading from its own colour at the top to `gradientColor` at the foot (Settings sets one with the switch).

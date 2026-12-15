@@ -135,7 +135,7 @@ export const TOOL_KEYS: Record<string, string> = {
   KeyC: 'channel',
   KeyF: 'fib',
   KeyN: 'text',
-  KeyM: 'measure',
+  KeyM: 'ruler',
   KeyL: 'long',
   KeyS: 'short',
   KeyB: 'brush',

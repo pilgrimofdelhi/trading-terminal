@@ -66,9 +66,30 @@ pub enum JournalEvent {
     /// The 15:00 carry review.
     #[serde(rename_all = "camelCase")]
     Review { ts: i64, market: String, position_id: String, carry: bool, checks: ReviewChecks, reasons: Vec<String>, decided_by: DecidedBy },
-    /// MIS converted to MTF.
+    /// Carried to MTF: the intraday shares sold (`sold` at `sell_price`) and
+    /// `qty` bought back as MTF at `buy_price`, one trade throughout;
+    /// `switch_cost` = (buy − sell) × qty, the rupees the sale and the buy
+    /// back cost (counted in the position's P&L); `trim_qty` = sold − qty.
+    /// The last four are absent in lines from before the switch (an in-place
+    /// conversion then).
     #[serde(rename_all = "camelCase")]
-    Carry { ts: i64, market: String, position_id: String, qty: u32, stop: f64, trim_qty: u32, carried_risk: f64 },
+    Carry {
+        ts: i64,
+        market: String,
+        position_id: String,
+        qty: u32,
+        stop: f64,
+        trim_qty: u32,
+        carried_risk: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sold: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sell_price: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        buy_price: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        switch_cost: Option<f64>,
+    },
     /// An entry a rule stopped.
     #[serde(rename_all = "camelCase")]
     Blocked { ts: i64, market: String, kind: BlockKind, reason: String },
@@ -122,8 +143,12 @@ mod tests {
                 r#"{"type":"review","ts":8,"market":"index:A_NS","positionId":"p1","carry":false,"checks":{"mtf":true,"rMultiple":true,"closeInRange":false,"noEvents":true,"marketOk":true,"margin":true},"reasons":["a","b"],"decidedBy":"rules"}"#,
             ),
             (
-                JournalEvent::Carry { ts: 9, market: "index:A_NS".into(), position_id: "p1".into(), qty: 1666, stop: 97.0, trim_qty: 1334, carried_risk: 4998.0 },
+                JournalEvent::Carry { ts: 9, market: "index:A_NS".into(), position_id: "p1".into(), qty: 1666, stop: 97.0, trim_qty: 1334, carried_risk: 4998.0, sold: None, sell_price: None, buy_price: None, switch_cost: None },
                 r#"{"type":"carry","ts":9,"market":"index:A_NS","positionId":"p1","qty":1666,"stop":97.0,"trimQty":1334,"carriedRisk":4998.0}"#,
+            ),
+            (
+                JournalEvent::Carry { ts: 9, market: "index:A_NS".into(), position_id: "p1".into(), qty: 1666, stop: 97.0, trim_qty: 1334, carried_risk: 4998.0, sold: Some(3000), sell_price: Some(102.9), buy_price: Some(103.0), switch_cost: Some(166.6) },
+                r#"{"type":"carry","ts":9,"market":"index:A_NS","positionId":"p1","qty":1666,"stop":97.0,"trimQty":1334,"carriedRisk":4998.0,"sold":3000,"sellPrice":102.9,"buyPrice":103.0,"switchCost":166.6}"#,
             ),
             (
                 JournalEvent::Blocked { ts: 10, market: "index:A_NS".into(), kind: BlockKind::OpenRisk, reason: "Open risk".into() },

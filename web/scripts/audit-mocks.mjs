@@ -1,0 +1,287 @@
+/**
+ * Mock server answers for the responsive audit (scripts/responsive-audit.mjs):
+ * realistic Indian market data with the long names, big rupee figures and
+ * negative values that stretch a layout. Every `/api/*` request the panels
+ * make is answered here; anything not listed gets a 404 `{error}`, which shows
+ * the panel's own error or empty state (worth auditing too).
+ */
+
+const DAY = 86_400_000;
+const NOW = Date.UTC(2026, 11, 15, 6, 0);
+
+/** A repeatable pseudo-random walk per symbol. */
+function seeded(s) {
+  let h = 7;
+  for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) % 100_000;
+  return () => (h = (h * 9301 + 49_297) % 233_280) / 233_280;
+}
+
+/**
+ * Markets drawn to a range of their own, for the price scale's labels (Chart settings scenes): RELIANCE swings
+ * between about ₹1,150 and ₹1,420 as on the owner's chart, MRF near ₹1,20,000, IDEA at ₹3-4.
+ */
+const SHAPES = { RELIANCE: [1_285, 0.11], MRF: [120_000, 0.08], IDEA: [3.4, 0.12] };
+const shapeOf = (symbol) => Object.entries(SHAPES).find(([k]) => symbol.startsWith(k))?.[1];
+
+/** A shaped market's bars on these days: a slow swing about its middle, the same day for day whichever request asks. */
+function shaped(symbol, days) {
+  const [mid, swing] = shapeOf(symbol);
+  const at = (t) => {
+    const d = t / DAY;
+    return mid * (1 + swing * Math.sin(d / 30) + 0.012 * Math.sin(d * 1.7) + 0.008 * Math.sin(d * 4.1));
+  };
+  return days.map((t) => {
+    const o = at(t - DAY);
+    const c = at(t);
+    const hi = Math.max(o, c) * (1 + 0.004 + 0.004 * Math.abs(Math.sin(t / DAY * 2.3)));
+    const lo = Math.min(o, c) * (1 - 0.004 - 0.004 * Math.abs(Math.cos(t / DAY * 1.9)));
+    return [t, +o.toFixed(2), +hi.toFixed(2), +lo.toFixed(2), +c.toFixed(2), Math.round(1e5 + 9e6 * Math.abs(Math.sin(t / DAY)))];
+  });
+}
+
+function candles(symbol, limit = 260) {
+  const r = seeded(symbol);
+  const days = [];
+  for (let t = NOW - 400 * DAY; days.length < limit; t += DAY) if (new Date(t).getUTCDay() % 6) days.push(t);
+  if (shapeOf(symbol)) return shaped(symbol, days.slice(-limit));
+  let c = symbol.startsWith('NIFTY') ? 24_000 : 400 + r() * 2400;
+  return days.slice(-limit).map((t) => {
+    const o = c;
+    c *= 1 + (r() - 0.48) * 0.035;
+    const hi = Math.max(o, c) * (1 + r() * 0.01);
+    const lo = Math.min(o, c) * (1 - r() * 0.01);
+    return [t, +o.toFixed(2), +hi.toFixed(2), +lo.toFixed(2), +c.toFixed(2), Math.round(1e5 + r() * 9e6)];
+  });
+}
+
+/**
+ * Years of weekday closes, for what pages back through a whole history (Seasonality):
+ * answered when a request asks for more than a chart's first page, or for bars before a time.
+ */
+const HISTORY_FROM = Date.UTC(2009, 0, 1, 6, 0);
+const histories = new Map();
+function history(symbol, end, limit) {
+  if (!histories.has(symbol) && shapeOf(symbol)) {
+    const days = [];
+    for (let t = HISTORY_FROM; t <= NOW; t += DAY) if (new Date(t).getUTCDay() % 6) days.push(t);
+    histories.set(symbol, shaped(symbol, days));
+  }
+  if (!histories.has(symbol)) {
+    const r = seeded(`${symbol}:history`);
+    const rows = [];
+    let c = symbol.startsWith('NIFTY') ? 2_900 : 40 + r() * 200;
+    for (let t = HISTORY_FROM; t <= NOW; t += DAY) {
+      if (!(new Date(t).getUTCDay() % 6)) continue;
+      const o = c;
+      c *= 1 + (r() - 0.485) * 0.03;
+      rows.push([t, +o.toFixed(2), +(Math.max(o, c) * 1.005).toFixed(2), +(Math.min(o, c) * 0.995).toFixed(2), +c.toFixed(2), Math.round(1e5 + r() * 9e6)]);
+    }
+    histories.set(symbol, rows);
+  }
+  const rows = histories.get(symbol).filter((row) => end === null || row[0] <= end);
+  return rows.slice(-limit);
+}
+
+const STOCKS = [
+  ['MACPOWER', 'Industrial Machinery & Heavy Electrical Equipment Manufacturers', 'Capital Goods', ['Capital Goods & Engineering', 'Make in India Manufacturing']],
+  ['RELIANCE', 'Refineries & Marketing', 'Oil, Gas & Consumable Fuels', ['Conglomerates', 'Nifty Heavyweights']],
+  ['HDFCBANK', 'Private Sector Bank', 'Financial Services', ['Banking']],
+  ['BAJAJ_AUTO', 'Two & Three Wheelers', 'Automobile and Auto Components', ['EV Transition']],
+  ['M_M', 'Passenger Cars & Utility Vehicles', 'Automobile and Auto Components', ['EV Transition']],
+  ['TCS', 'Computers - Software & Consulting', 'Information Technology', ['IT Services Exporters']],
+  ['SAILIFE', 'Pharmaceuticals - Contract Research & Manufacturing Services', 'Healthcare', ['CRDMO']],
+  ['BEL', 'Aerospace & Defense', 'Capital Goods', ['Defence', 'PSU']],
+  ['HAL', 'Aerospace & Defense', 'Capital Goods', ['Defence', 'PSU']],
+  ['RVNL', 'Civil Construction', 'Construction', ['Railways', 'PSU']],
+  ['KAYNES', 'Industrial Machinery & Heavy Electrical Equipment Manufacturers', 'Capital Goods', ['Electronics Manufacturing Services']],
+  ['TEXRAIL', 'Industrial Machinery & Heavy Electrical Equipment Manufacturers', 'Capital Goods', ['Railways']],
+  ['JYOTICNC', 'Industrial Machinery & Heavy Electrical Equipment Manufacturers', 'Capital Goods', ['Capital Goods & Engineering']],
+  ['GRSE', 'Ship Building & Allied Services', 'Capital Goods', ['Defence', 'PSU']],
+];
+
+function health([sym, industry, sector, themes], i) {
+  const r = seeded(sym);
+  const close = sym === 'MACPOWER' ? 2480.4 : +(200 + r() * 9800).toFixed(2);
+  return {
+    market: `index:${sym}_NS`,
+    close,
+    change: sym === 'MACPOWER' ? -0.95 : +((r() - 0.5) * 9).toFixed(2),
+    ret1m: +((r() - 0.4) * 30).toFixed(1),
+    ret3m: +((r() - 0.4) * 60).toFixed(1),
+    ret6m: +((r() - 0.4) * 90).toFixed(1),
+    ret1y: i % 4 === 3 ? -38.4 : +((r() - 0.2) * 220).toFixed(1),
+    sma20: close * 0.97,
+    sma50: close * 0.93,
+    sma200: close * 0.82,
+    rising200: true,
+    high52: close * 1.12,
+    low52: close * 0.32,
+    atr: close * 0.034,
+    rs: Math.round(40 + r() * 59),
+    template: i % 2 === 0,
+    vol_ratio: +(0.4 + r() * 4).toFixed(2),
+    delivery: +(20 + r() * 60).toFixed(1),
+    delivery_avg: +(20 + r() * 60).toFixed(1),
+    adr: +(1 + r() * 5).toFixed(2),
+    band: i % 3 ? '20' : 'No Band',
+    mcap: sym === 'RELIANCE' ? 18_45_678.9 : sym === 'MACPOWER' ? 2481 : Math.round(500 + r() * 1_50_000),
+    industry,
+    sector,
+    themes,
+  };
+}
+
+const quarterCols = ['Sep 2023', 'Dec 2023', 'Mar 2024', 'Jun 2024', 'Sep 2024', 'Dec 2024', 'Mar 2025', 'Jun 2025', 'Sep 2025', 'Dec 2025', 'Mar 2026', 'Sep 2026'];
+const yearCols = ['Mar 2015', 'Mar 2016', 'Mar 2017', 'Mar 2018', 'Mar 2019', 'Mar 2020', 'Mar 2021', 'Mar 2022', 'Mar 2023', 'Mar 2024', 'Mar 2025', 'TTM'];
+const tbl = (cols, rows) => ({ columns: cols, rows: rows.map(([label, base, step, neg]) => ({ label, values: cols.map((_, i) => +((neg ? -1 : 1) * (base + step * i)).toFixed(2)) })) });
+
+export function financials(ticker) {
+  return {
+    ticker,
+    fetched_at: NOW - 2 * DAY,
+    consolidated: true,
+    ratios: [
+      ['Market Cap', '₹ 1,23,45,678 Cr.'],
+      ['Current Price', '₹ 2,480'],
+      ['High / Low', '₹ 2,766 / 790'],
+      ['Stock P/E', '112'],
+      ['Book Value', '₹ 127'],
+      ['Dividend Yield', '0.00 %'],
+      ['ROCE', '19.6 %'],
+      ['ROE', '15.4 %'],
+      ['Face Value', '₹ 10.00'],
+    ],
+    tables: {
+      quarters: tbl(quarterCols, [['Sales', 12_345.6, 812.4], ['YoY Sales growth', 12, 1.5], ['Expenses', 10_234.5, 700], ['Operating Profit', 2111, 112], ['OPM %', 17, 0.3], ['Other Income', -45.2, 3], ['Interest', 122, 4], ['Depreciation', 345, 12], ['Profit before tax', 1600, 90], ['Tax %', 25, 0], ['Net Profit', -1_234.5, 310], ['EPS in Rs', 12.3, 1.1]]),
+      'profit-loss': tbl(yearCols, [['Sales', 1_23_456.7, 9876.5], ['Sales growth', 8, 1], ['Expenses', 1_00_234.5, 8000], ['Operating Profit', 23_222.2, 1876], ['OPM %', 18, 0.2], ['Other Income', 1200, 40], ['Interest', 900, 30], ['Depreciation', 4500, 200], ['Profit before tax', 19_000, 1600], ['Tax %', 25, 0], ['Net Profit', 14_250, 1200], ['EPS in Rs', 45.5, 3.2], ['Dividend Payout %', 20, 0.5]]),
+      'balance-sheet': tbl(yearCols, [['Equity Capital', 1600, 0], ['Reserves', 70_300, 5000], ['Borrowings', 12_000, -300], ['Other Liabilities', 33_000, 2000], ['Total Liabilities', 1_16_900, 6700], ['Fixed Assets', 50_000, 3000], ['CWIP', 4000, 100], ['Investments', 20_000, 1500], ['Other Assets', 42_900, 2100], ['Total Assets', 1_16_900, 6700]]),
+      'cash-flow': tbl(yearCols, [['Cash from Operating Activity', 15_000, 1200], ['Cash from Investing Activity', 9000, 400, true], ['Cash from Financing Activity', 4000, 200, true], ['Net Cash Flow', 2000, 600], ['Free Cash Flow', 6000, 800], ['CFO/EBITDA', 80, 1]]),
+      ratios: tbl(yearCols, [['Debtor Days', 60, -1], ['Inventory Days', 90, 2], ['Days Payable', 70, 1], ['Cash Conversion Cycle', 80, 0], ['Working Capital Days', 45, 1], ['ROCE %', 18, 0.4]]),
+      shareholding: tbl(quarterCols.slice(-8), [['Promoters', 55.2, -0.1], ['FIIs', 12.3, 0.4], ['DIIs', 9.8, 0.3], ['Public', 22.7, -0.6], ['No. of Shareholders', 1_23_456, 4567]]),
+    },
+  };
+}
+
+const SECTOR_NAMES = ['Capital Goods', 'Financial Services', 'Information Technology', 'Healthcare', 'Metals & Mining', 'Realty', 'Power', 'Fast Moving Consumer Goods', 'Automobile and Auto Components', 'Chemicals', 'Construction', 'Construction Materials', 'Consumer Durables', 'Consumer Services', 'Diversified', 'Forest Materials', 'Media, Entertainment & Publication', 'Oil, Gas & Consumable Fuels', 'Services', 'Telecommunication', 'Textiles', 'Utilities'];
+const INDUSTRY_NAMES = [...new Set(STOCKS.map((s) => s[1]))];
+const THEME_NAMES = [...new Set(STOCKS.flatMap((s) => s[3]))];
+const group = (kind, name, k) => ({ kind, name, sector: kind === 'industry' ? 'Capital Goods' : null, markets: STOCKS.slice(0, 3 + (k % 6)).map((s) => `index:${s[0]}_NS`), advancing: 12 + k, declining: 30 - k, change: +((k % 7) - 3.2).toFixed(2), above50: 20 + ((k * 7) % 70), ret1m: +((k % 9) - 4.5).toFixed(1), ret3m: +((k % 13) - 5).toFixed(1), vs_nifty3m: +((k % 11) - 5).toFixed(1), rs: 30 + ((k * 13) % 69) });
+
+const pick = (t, score, tags, k) => ({ market: `index:${t}_NS`, ticker: t, name: t === 'MACPOWER' ? 'Macpower CNC Machines Limited' : t, close: 1_234.5 + k * 321, change: k % 2 ? -2.35 : 4.2, volume: 12_34_567 * (k + 1), vol_ratio: 2.1, rs: 92 - k, note: `Score ${score} · VCP tightening near the 52-week high`, sector: 'Industrial Machinery & Heavy Electrical Equipment Manufacturers', pick: { score, parts: [['RS', 22, 25], ['Earnings', 19, 25], ['Setup', 14, 20], ['Demand', 11, 15], ['Sector', 8, 10], ['Screens', 4, 5]], tags, stop: 1_180.25, risk: 4.4, why: 'Profit +62% · Sales +28% (Sep 2026) · ROCE 24% · Order book ₹1,23,456 Cr' } });
+
+const BREADTH_DAY = (i) => ({ day: Math.floor((NOW - (29 - i) * DAY) / DAY), stocks: 2_000, advancing: 900 + i * 13, declining: 1_000 - i * 11, up4: 120 + i, down4: 80, up25q: 300, down25q: 120, up13x34: 400, down13x34: 220, above50: 1_000 + i * 5, of50: 1_900, above200: 950, of200: 1_800, highs: 64, lows: 21, above20: 1_100, of20: 1_950, near_high: 230 });
+
+const TRADE = {
+  id: 'paper-20261214-MACPOWER-1', source: 'paper', market: 'index:MACPOWER_NS', symbol: 'MACPOWER', template: 'PDH breakout with a very long template name', origin: 'ticket', side: 'long', product: 'mis', productPath: 'MIS', status: 'closed',
+  entryTime: Date.UTC(2026, 11, 14, 4, 36), entryDay: '2026-12-14', entryPrice: 2_401.6, plannedEntry: 2_401.75, slippageRs: -272.7, slippageBps: -14.7, initialStop: 2_350, stopBasis: 'dayLow', qty: 1_818, riskRs: 94_726.8, riskPct: 0.47,
+  partials: [{ ts: Date.UTC(2026, 11, 14, 4, 51), qty: 909, price: 2_455.7, expected: 2_455.6, reason: '+4%', gap: false }],
+  exits: [{ ts: Date.UTC(2026, 11, 14, 6, 40), qty: 909, price: 2_485.95, expected: 2_486, reason: 'trail', gap: false }],
+  exitTime: Date.UTC(2026, 11, 14, 6, 40), exitDay: '2026-12-14', exitPrice: 2_475.825, exitReason: 'trail', holdingMs: 124 * 60_000, pnlGross: 1_34_681.05,
+  charges: { brokerage: 60, stt: 48.1, exchange: 11.2, sebi: 0.38, gst: 12.87, stamp: 5.54, dp: 0, total: 138.09 }, interest: 0, pnlNet: 1_34_542.96, rMultiple: 1.63, maeR: 0.2, mfeR: 2.1, maeRs: 945.36, mfeRs: 9_926.28, rvol: 2.5, pdh: 2_400, abovePdhPct: 1.6, entryNo: 1, review: null, carried: false,
+  autoTags: ['partial', 'trailed-out'], tags: ['A+', 'Momentum ignition'], notes: 'Clean breakout above PDH on 2.5× RVol; partial at +4%, trailed the rest.', rating: 4, linked: null,
+};
+const trades = Array.from({ length: 14 }, (_, i) => ({ ...TRADE, id: `${TRADE.id}-${i}`, symbol: STOCKS[i % STOCKS.length][0], market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, pnlNet: i % 3 ? -23_456.78 : 1_23_456.9, rMultiple: i % 3 ? -1 : 2.4, entryDay: `2026-12-${String(1 + i).padStart(2, '0')}`, exitDay: `2026-12-${String(1 + i).padStart(2, '0')}`, status: i === 0 ? 'open' : 'closed' }));
+const GROUP = (key) => ({ key, trades: 12, wins: 7, losses: 5, winRate: 58.3, grossPnl: 1_23_456.7, netPnl: -1_12_345.6, totalR: 3.5, avgR: 0.29, profitFactor: 1.8 });
+
+const account = {
+  broker: 'dhan', asOf: NOW, stale: false, error: null,
+  funds: { available: 12_34_567.89, used: 4_56_789.1, collateral: 98_76_543.21, withdrawable: 11_11_111.11, sodLimit: 17_00_000, receivable: -12_345.6, blockedPayout: 0 },
+  positions: STOCKS.slice(0, 6).map(([s], i) => ({ market: `index:${s}_NS`, symbol: s, exchange: 'NSE_EQ', product: ['intraday', 'cnc', 'margin', 'mtf'][i % 4], side: i % 3 === 2 ? 'short' : 'long', netQty: 1_250 * (i + 1), buyQty: 1_250, sellQty: 0, buyAvg: 2_401.55, sellAvg: 0, avgPrice: 2_401.55, ltp: 2_480.4, realised: -12_345.67, unrealised: i % 2 ? -98_765.43 : 1_23_456.78, dayPnl: 45_678.9, carryForward: i % 2 === 0 })),
+  holdings: STOCKS.map(([s], i) => ({ market: `index:${s}_NS`, symbol: s, isin: `INE${String(100000 + i)}A01011`, qty: 12_345, t1Qty: 10, mtfQty: i % 3 ? 0 : 500, mtfT1Qty: 0, availableQty: 12_335, collateralQty: 0, avgCost: 1_234.56, ltp: 2_480.4, value: 3_06_20_538, invested: 1_52_41_123, pnl: i % 4 === 1 ? -12_34_567.89 : 1_53_79_415, pnlPct: i % 4 === 1 ? -18.7 : 100.9, dayChange: -45_678.9 })),
+  orders: STOCKS.slice(0, 8).map(([s], i) => ({ id: `ORD${1_000_000 + i}`, market: `index:${s}_NS`, symbol: s, side: i % 2 ? 'sell' : 'buy', qty: 1_250, filledQty: i % 3 ? 1_250 : 0, remainingQty: i % 3 ? 0 : 1_250, price: 2_480.4, triggerPrice: i % 4 === 0 ? 2_350.05 : 0, avgPrice: 2_480.15, type: ['limit', 'market', 'sl', 'slm'][i % 4], product: 'CNC', validity: 'DAY', status: ['TRADED', 'PENDING', 'REJECTED', 'CANCELLED'][i % 4], time: NOW - i * 600_000, updated: NOW - i * 500_000, error: i % 4 === 2 ? 'RMS:Margin Exceeds, Required:1,23,45,678.90 Available:12,34,567.89 for order' : null, tag: i % 2 ? 'stonky-auto-pdh' : null })),
+  trades: STOCKS.slice(0, 8).map(([s], i) => ({ id: `TRD${2_000_000 + i}`, orderId: `ORD${1_000_000 + i}`, market: `index:${s}_NS`, symbol: s, side: i % 2 ? 'sell' : 'buy', qty: 1_250, price: 2_480.15, product: 'CNC', time: NOW - i * 600_000 })),
+  totals: { invested: 1_52_41_12_345, current: 3_06_20_53_812, holdingsPnl: 1_53_79_41_467, dayPnl: -12_34_567.89, positionsRealised: -12_345.67, positionsUnrealised: 1_23_456.78 },
+};
+
+const ALERT = (i) => ({ id: i, market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, condition: 'crossing', price: 2_480.4 + i, message: i % 2 ? 'Breakout above the weekly pivot with volume — check the delivery % before adding' : null, active: i % 3 !== 0, createdAt: NOW - i * DAY, triggeredAt: i % 3 === 0 ? NOW - i * 3_600_000 : null, triggerPrice: i % 3 === 0 ? 2_481 : null, startPrice: 2_400 });
+
+/** The JSON answer for an `/api` path and query, or undefined for a 404. */
+export function answer(path, q) {
+  const health1 = STOCKS.map(health);
+  switch (path) {
+    case '/api/index/candles':
+      if (q.get('end') || Number(q.get('limit')) > 400) return history(q.get('symbol') || 'X', q.get('end') ? Number(q.get('end')) : null, Math.min(Number(q.get('limit')) || 500, 2_000));
+      return candles(q.get('symbol') || 'X', Math.min(Number(q.get('limit')) || 260, 400));
+    case '/api/stock-health':
+      return { stocks: health1 };
+    case '/api/financials':
+      return financials('MACPOWER');
+    case '/api/chart-events':
+      return { events: Array.from({ length: 10 }, (_, i) => ({ at: NOW - (i + 1) * 91 * DAY, kind: 'results', title: 'Financial results for the quarter', reaction: i % 2 ? -7.8 : 12.4 })) };
+    case '/api/delivery':
+      return Array.from({ length: 60 }, (_, i) => [NOW - (60 - i) * DAY, 20 + ((i * 37) % 60)]);
+    case '/api/filings':
+      return { filings: Array.from({ length: 14 }, (_, i) => ({ symbol: STOCKS[i % STOCKS.length][0], exchange: i % 2 ? 'BSE' : 'NSE', market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, company: i % 2 ? 'Macpower CNC Machines Limited' : 'Rail Vikas Nigam Limited', at: NOW - i * 3_600_000, subject: i % 3 ? 'Bagging/Receiving of orders/contracts worth ₹1,23,45,678.90 from Ministry of Railways for the supply of CNC machines' : 'Financial Results', text: 'Intimation under Regulation 30 of SEBI (LODR) Regulations, 2015 — receipt of a large order', link: 'https://example.com/f.pdf', category: ['order', 'results', 'board', 'other'][i % 4] })) };
+    case '/api/sectors':
+      return { groups: [...SECTOR_NAMES.map((n, k) => group('sector', n, k)), ...INDUSTRY_NAMES.map((n, k) => group('industry', n, k + 3)), ...THEME_NAMES.map((n, k) => group('theme', n, k + 5))] };
+    case '/api/breadth':
+      return { exchange: (q.get('exchange') || 'nse').toUpperCase(), days: Array.from({ length: 30 }, (_, i) => BREADTH_DAY(i)) };
+    case '/api/screens':
+      return { exchange: 'NSE', asOf: NOW, screens: [
+        { id: 'top-picks', group: 'Best', name: 'Top Picks', about: 'The best 15 of the day by relative strength, earnings, setup, demand and sector', market: 'NIFTY above its 50 and 200-day averages: a market for buying breakouts.', hits: STOCKS.slice(0, 8).map(([s], k) => pick(s, 81 - k * 3, k % 2 ? ['Burst', 'Breakout-ready', 'Pullback'] : ['VCP'], k)) },
+        { id: 'minervini', group: 'Trend', name: 'Minervini Trend Template with a long screen name', about: 'Stage 2 uptrends', hits: STOCKS.map(([s], k) => pick(s, 60, [], k)) },
+        { id: 'empty', group: 'Trend', name: 'Empty screen', about: 'Nothing today', hits: [] },
+      ] };
+    case '/api/calendar':
+      return { meetings: STOCKS.slice(0, 5).map(([s], k) => ({ market: `index:${s}_NS`, ticker: s, at: NOW + k * DAY, purpose: 'Financial Results and to consider the recommendation of the final dividend', results: true })) };
+    case '/api/deals':
+      return { deals: Array.from({ length: 6 }, (_, k) => ({ market: 'index:MACPOWER_NS', ticker: 'MACPOWER', at: NOW - k * DAY, client: k % 2 ? 'ARIHANT CAPITAL MARKETS LIMITED PROPRIETARY ACCOUNT' : 'SMALLCAP WORLD FUND INC', buy: k % 2 === 0, qty: 69_28_762, price: 2_480.4, kind: k % 3 ? 'bulk' : 'block' })) };
+    case '/api/mtf':
+      return { asOf: '2026-12-15', source: 'dhan', stocks: Object.fromEntries(STOCKS.slice(0, 6).map(([s], i) => [s, { leverage: i % 2 ? 4.5 : 5 }])) };
+    case '/api/broker/status':
+      return { brokers: [{ id: 'dhan', name: 'Dhan', configured: true, owner: true, token: { valid: true, expiresAt: NOW + 20 * 3_600_000 }, tokenSource: 'saved', live: true, subscribed: 187, wanted: 212, max: 1_000 }] };
+    case '/api/nse/session':
+      return { state: 'open', phase: 'Normal market', date: '2026-12-15', ist: '11:30', tradingDay: true };
+    case '/api/broker/account':
+      return account;
+    case '/api/trade/settings':
+      return { capital: 10_00_000, mode: 'confirm', paper: true };
+    case '/api/trade/plan':
+      return { date: '2026-12-15', items: STOCKS.slice(0, 8).map(([s], i) => ({ market: `index:${s}_NS`, mode: ['inherit', 'off', 'confirm', 'auto'][i % 4], product: ['auto', 'mis', 'swing'][i % 3], mtf: { eligible: i % 2 === 0, leverage: 4.5 }, state: { pdh: 2_400.55, ltp: 2_480.4, distPct: i % 2 ? -0.42 : 1.3, rvol: 2.4, dayLow: 2_350, atrDaily: 84.3, status: ['waiting', 'armed', 'ticket', 'in-trade', 'done', 'skipped', 'blocked', 'waiting'][i], reason: i === 6 ? 'daily loss limit hit — no new entries until tomorrow' : 'waiting for a 5-min close above PDH', entries: i % 2 } })) };
+    case '/api/trade/tickets':
+      return [{ id: 't1', market: 'index:MACPOWER_NS', side: 'buy', qty: 1_240, entryLimit: 2_480.4, stop: 2_401.55, slLimit: 2_395, riskRs: 97_774.0, riskPct: 0.98, notional: 30_75_696, rvol: 2.3, reason: 'PDH break on 2.3× relative volume', created: NOW, expires: NOW + 120_000 }];
+    case '/api/trade/positions':
+      return STOCKS.slice(0, 5).map(([s], i) => ({ id: `p${i}`, market: `index:${s}_NS`, product: i % 2 ? 'mtf' : 'intraday', qty: 1_250, entry: 2_401.55, initialStop: 2_350, stop: 2_380.05, slLimit: 2_375, ltp: 2_480.4, pnl: i % 2 ? -98_765.43 : 1_23_456.78, r: 1.2, rMultiple: i % 2 ? -0.8 : 1.53, partialDone: i % 2 === 0, trailing: true, carried: i === 1, mae: -0.2, mfe: 2.1, opened: NOW - 3_600_000, status: i === 4 ? 'closed' : 'open', exitReason: i === 4 ? 'stop' : null }));
+    case '/api/trade/risk':
+      return { capital: 10_00_000, openRisk: 15_000, openRiskPct: 1.5, dailyRealised: -4_000, dailyWorst: -9_000, dailyLossPct: 0.9, locked: false, lockReason: null, mtfValue: 20_00_000, mtfCapitalX: 2, gapLoss: { pct: 5, rs: 1_00_000 }, paper: { capital: 10_00_000, cash: 10_12_345.4, equity: 10_15_000, available: 9_00_000, flat: false } };
+    case '/api/trade/review':
+      return [{ positionId: 'p1', market: 'index:MACPOWER_NS', carry: true, checks: { mtf: true, rMultiple: false }, reasons: ['up 0.6R', 'closed in the top quarter of its range'], decidedBy: 'rules' }];
+    case '/api/journal/trades':
+      return { total: trades.length, page: 1, limit: 50, trades, options: { tags: [{ tag: 'A+', count: 6 }, { tag: 'Momentum ignition', count: 3 }], templates: ['PDH breakout with a very long template name', 'Manual'], products: [{ key: 'mis', label: 'MIS' }, { key: 'mtf', label: 'MTF' }], symbols: STOCKS.map((s) => s[0]) } };
+    case '/api/journal/stats':
+      return {
+        summary: { trades: 14, wins: 8, losses: 6, winRate: 57.1, expectancyR: 0.25, profitFactor: 2.5, netPnl: -1_23_45_678.9, maxDrawdownRs: 12_34_567.8, best: { id: trades[0].id, symbol: 'MACPOWER', day: '2026-12-14', pnlNet: 1_23_456.9, rMultiple: 2.4 }, worst: { id: trades[1].id, symbol: 'BAJAJ_AUTO', day: '2026-12-02', pnlNet: -23_456.78, rMultiple: -1 }, carried: GROUP('carried') },
+        equity: trades.map((t, i) => ({ ts: NOW - (14 - i) * DAY, id: t.id, symbol: t.symbol, r: t.rMultiple, net: t.pnlNet, cumR: i * 0.3, cumNet: i * 12_345 - 50_000 })),
+        daily: trades.map((t) => GROUP(t.entryDay)),
+        weekly: [GROUP('2026-W50'), GROUP('2026-W51')],
+        byTag: [GROUP('A+'), GROUP('Momentum ignition')],
+        byTemplate: [GROUP('PDH breakout with a very long template name')],
+        adherence: { blocked: 3, blockedBy: [{ key: 'openRisk', label: 'Open risk limit', count: 2 }], killDays: 1, ticketsExpired: 2 },
+      };
+    case '/api/alerts':
+      return { alerts: Array.from({ length: 8 }, (_, i) => ALERT(i + 1)), log: Array.from({ length: 6 }, (_, i) => ({ id: i + 1, alertId: i + 1, market: `index:${STOCKS[i][0]}_NS`, condition: 'crossing', price: 2_480.4, message: 'Breakout above the weekly pivot with volume — check delivery', time: NOW - i * 3_600_000, value: 2_481.25, startPrice: 2_400 })), account: true };
+    case '/api/econ':
+      return { pending: 0, events: Array.from({ length: 10 }, (_, i) => ({ at: NOW + i * 6 * 3_600_000, day: '2026-12-15', title: i % 2 ? 'Core Personal Consumption Expenditures Price Index (MoM)' : 'CPI', allDay: false, core: i % 2 === 0, actual: i < 3 ? '0.3%' : null, forecast: '0.2%', previous: '-0.1%' })) };
+    case '/api/workspaces/default':
+      return undefined;
+    default:
+      if (path.startsWith('/api/journal/trades/')) return { ...TRADE, bars: candles('MACPOWER', 60).map((r) => [r[0], r[1], r[2], r[3], r[4], r[5]]), stopMoves: [{ ts: NOW, why: 'initial', from: null, to: 2_350 }], timeline: [{ ts: NOW, kind: 'fill', text: 'Bought 1,818 at ₹2,401.60' }] };
+      return undefined;
+  }
+}
+
+/** Route every request: `/api` answered from above, other hosts refused so nothing waits on the network. */
+export async function mockRoutes(context, base) {
+  const origin = new URL(base).origin;
+  await context.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    if (!url.pathname.startsWith('/api/')) return route.fallback();
+    if (route.request().method() !== 'GET') return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+    const body = answer(url.pathname, url.searchParams);
+    if (body === undefined) return route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not mocked"}' });
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+}
+
+export const MOCK_STOCK = 'index:MACPOWER_NS';

@@ -12,9 +12,11 @@
 //! - Every request carries `access-token`; only `/marketfeed/*` needs
 //!   `client-id`, so nothing else is sent it. Neither is ever logged.
 //! - `GET /RenewToken` ([`Rest::renew_token`]) trades the token in use, while
-//!   it is still valid, for one valid 24 h more. Its client id goes in a header
-//!   named `dhanClientId`, not `client-id`. Asked once, never retried here: the
-//!   server's scheduler (bins/server `brokers.rs`) decides when to ask again.
+//!   it is still valid, for one valid 24 h more. Sent exactly as Dhan's docs and
+//!   SDK send it: a GET, no body, headers `access-token` and `dhanClientId`
+//!   (not `client-id`) and nothing else of ours. Asked once, never retried
+//!   here: the server's scheduler (bins/server `brokers.rs`) decides when to
+//!   ask again, and does not ask twice more for a token Dhan turned away.
 //! - The account's read-only calls (`GET /fundlimit`, `/positions`,
 //!   `/holdings`, `/orders`, `/trades`) go through [`Rest::get`]; their
 //!   answers are read in `dhan::account`. Nothing here places, changes or
@@ -311,9 +313,15 @@ impl Rest {
     /// in an error. Nothing is saved here: [`super::Dhan::renew_token`] checks
     /// the token and saves it.
     ///
+    /// The request is the docs' sample (docs/brokers/dhan-api.md §1.3): `GET
+    /// {base}/RenewToken`, `access-token` and `dhanClientId`, no body, no
+    /// `Accept` or `Content-Type` of ours (reqwest's default `Accept: */*`, as
+    /// curl's). A POST is answered DH-905 (DhanHQ-py issue #108).
+    ///
     /// Unverified against Dhan (a live call would replace the owner's token):
-    /// whether the old token stops working once renewed, and how often this
-    /// may be asked. The docs say only tokens generated on Dhan Web renew.
+    /// whether the old token stops working once renewed, how often this may
+    /// be asked, and what DH-906 means here. The docs say only tokens
+    /// generated on Dhan Web renew.
     pub async fn renew_token(&self) -> Result<Renewal> {
         let token = self.tokens.current().ok_or(BrokerError::Auth { expired: false })?;
         if !crate::config::token_info(&token, crate::now_ms()).valid {
@@ -323,8 +331,7 @@ impl Rest {
             .http
             .get(format!("{}/RenewToken", self.base))
             .header("access-token", token.expose())
-            .header("dhanClientId", self.client_id.expose())
-            .header("accept", "application/json");
+            .header("dhanClientId", self.client_id.expose());
         let resp = match tradoor_limits::send(req).await {
             Ok(r) => r,
             Err(tradoor_limits::Error::Held { until, .. }) => return Err(BrokerError::RateLimited { retry_ms: (until - tradoor_limits::now_ms()).max(1) as u64 }),
@@ -475,6 +482,26 @@ mod tests {
         assert_eq!(bars[0].open_time, days_from_civil(2026, 12, 1) * DAY);
         assert_eq!(bars[8].open_time, days_from_civil(2026, 12, 11) * DAY);
         assert_eq!(bars[0].volume, 20_591_561.0, "2.0591561E7");
+    }
+
+    #[test]
+    fn older_history_reads_already_adjusted_in_price_raw_in_volume() {
+        // RELIANCE's 1:1 bonuses (ex 7 Sep 2017, 28 Oct 2024): no step either time.
+        for body in [include_str!("../../tests/fixtures/dhan/daily-reliance-20170828-20170919.json"), include_str!("../../tests/fixtures/dhan/daily-reliance-20241022-20241104.json")] {
+            let bars = candles(body, daily_time).unwrap();
+            assert!(bars.windows(2).all(|w| (w[1].close / w[0].close - 1.0).abs() < 0.05));
+        }
+        let oct = candles(include_str!("../../tests/fixtures/dhan/daily-reliance-20241022-20241104.json"), daily_time).unwrap();
+        assert_eq!(oct.iter().find(|c| c.open_time == days_from_civil(2024, 10, 25) * DAY).map(|c| c.close), Some(1327.85), "NSE's 2655.70 halved");
+        // TATASTEEL's 1:10 split (28 Jul 2022): prices adjusted, volumes not.
+        let tata = candles(include_str!("../../tests/fixtures/dhan/daily-tatasteel-20220725-20220729.json"), daily_time).unwrap();
+        assert_eq!(tata[3].open_time, days_from_civil(2022, 7, 28) * DAY);
+        assert!((tata[3].close / tata[2].close - 1.0).abs() < 0.06 && tata[3].volume / tata[2].volume > 20.0);
+        // The first 5m bars Dhan has: 3 April 2017, 09:15 IST.
+        let first = candles(include_str!("../../tests/fixtures/dhan/intraday-reliance-5m-20170403.json"), intraday_time).unwrap();
+        assert_eq!(first[0].open_time, days_from_civil(2017, 4, 3) * DAY + (3 * 60 + 45) * MINUTE);
+        assert!(first.iter().all(|c| in_session(c.open_time)));
+        assert_eq!(first.len(), 225);
     }
 
     #[test]

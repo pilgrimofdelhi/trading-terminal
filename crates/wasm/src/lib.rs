@@ -229,9 +229,10 @@ impl ChartEngine {
         self.chart.set_tpo(raw);
     }
 
-    /// 1: logarithmic, 2: upside down, 4: at the left edge.
+    /// 1: logarithmic, 2: upside down, 4: at the left edge, 8: in percent from the first bar in view.
     pub fn set_scale(&mut self, flags: u8) {
-        self.chart.set_log_scale(flags & 1 != 0);
+        self.chart.set_log_scale(flags & 1 != 0 && flags & 8 == 0);
+        self.chart.set_percent_scale(flags & 8 != 0);
         self.chart.set_invert_scale(flags & 2 != 0);
         self.chart.set_axis_left(flags & 4 != 0);
     }

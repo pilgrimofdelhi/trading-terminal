@@ -9,13 +9,12 @@
 import { DEFAULT_MARKET, isChartMarket, isMarket, VENUES, type Venue } from '../lib/markets';
 import { readStyles, type StudyStyles } from '../lib/study-style';
 import { parseView } from '../lib/chart-view';
-import { DEFAULT_ROWS, FLAGS, isSection, readHidden, readRows, SECTION_NAME_MAX, sectionName } from '../lib/watchlist';
-
-const isSectionItem = (v: unknown): v is string => typeof v === 'string' && isSection(v) && v.length > 1 && v.length <= SECTION_NAME_MAX + 1;
+import { DEFAULT_ROWS, FLAGS, readHidden, readRows } from '../lib/watchlist';
+import { emptyWatch, ensureWatch, isObj, readCollapsed, readItems, readWatch, WATCH_MIGRATION, type WatchStore } from '../lib/watch-store';
 import { allTimeframes, FAVORITE_TIMEFRAMES, isTimeframe, TIMEFRAMES, tfLonger, tfMs } from '../lib/timeframes';
 
 /** What a new panel can be. `tpo` is a preset: a chart drawn as TPO profiles. */
-export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings' | 'sectors' | 'financials' | 'pulse' | 'stock360' | 'account' | 'tradeplan' | 'journal';
+export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings' | 'sectors' | 'financials' | 'pulse' | 'stock360' | 'account' | 'tradeplan' | 'journal' | 'seasonality';
 
 /** How a footprint level reads, named as every footprint chart names them. */
 export const FOOTPRINT_MODES: readonly { value: string; label: string }[] = [
@@ -65,8 +64,8 @@ export function tpoFits(period: string, timeframe: string): boolean {
 export type LinkColor = 'green' | 'blue' | 'red' | 'yellow';
 
 export const LINK_COLORS: readonly LinkColor[] = ['green', 'blue', 'red', 'yellow'];
-export const PANEL_TYPES: readonly PanelType[] = ['chart', 'pulse', 'stock360', 'watchlist', 'screener', 'breadth', 'sectors', 'holdings', 'account', 'tradeplan', 'journal', 'filings', 'financials', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
-export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements', sectors: 'Sectors', financials: 'Financials', pulse: 'Market Pulse', stock360: 'Stock 360', account: 'Account (Dhan)', tradeplan: 'Trade Plan', journal: 'Trade Journal' };
+export const PANEL_TYPES: readonly PanelType[] = ['chart', 'pulse', 'stock360', 'watchlist', 'screener', 'breadth', 'sectors', 'holdings', 'account', 'tradeplan', 'journal', 'filings', 'financials', 'seasonality', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
+export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements', sectors: 'Sectors', financials: 'Financials', pulse: 'Market Pulse', stock360: 'Stock 360', account: 'Account (Dhan)', tradeplan: 'Trade Plan', journal: 'Trade Journal', seasonality: 'Seasonality' };
 
 interface PanelBase {
   id: string;
@@ -87,6 +86,10 @@ export interface ChartPanelState extends PanelBase {
   /** How its studies and layers draw, where changed; see lib/study-style. */
   studyStyles: StudyStyles;
   log: boolean;
+  /** The price axis in percent from the first bar in view (over `log`). */
+  pct?: boolean;
+  /** This chart's own look over the workspace's theme (Chart settings): the same keys, `doc.theme`'s spelling. */
+  chartTheme?: Record<string, string>;
   /** The price pane upside down. */
   invert?: boolean;
   /** The price scale at the chart's left edge. */
@@ -142,12 +145,26 @@ export interface ChartPanelState extends PanelBase {
 
 export interface WatchlistPanelState extends PanelBase {
   type: 'watchlist';
-  /** Markets and section headers (`#Name`) in order; see lib/watchlist. */
+  /** The list it shows, from the workspace's (`WorkspaceDoc.watch`, lib/watch-store), or a flag colour's (`flag:red`). */
+  listId?: string;
+  /**
+   * What the panel held before lists were shared: kept as the panel last had it,
+   * read only to make it a list of its own when the workspace has none
+   * (lib/watch-store `ensureWatch`). New panels start from the default list.
+   */
   markets: string[];
-  /** Sections folded shut, by name. */
   collapsed: string[];
-  /** Colour flags by market. */
+  /** Flags as a panel held them before they were shared; moved to the store and emptied when read. */
   flags: Record<string, string>;
+  /**
+   * How it shows the list, kept as stored and read with every value checked by
+   * lib/watch-ops (`readView`, `readFilter`, `readSort`) before anything uses it:
+   * sections (unset), `flag` or `flat`; the flag colours shown (and `none`, the
+   * unflagged), every symbol when unset; a column sorting each group, `{ col, dir }`.
+   */
+  view?: unknown;
+  filter?: unknown;
+  sort?: unknown;
   /** False: the price's glow goes off at once rather than fading out. */
   fade?: boolean;
   /** Columns and symbol marks switched off (lib/watchlist WATCH_PARTS); none by default. */
@@ -317,6 +334,14 @@ export interface Stock360PanelState extends PanelBase {
   type: 'stock360';
 }
 
+/** A market's returns by month, quarter and year; see panels/SeasonalityPanel. */
+export interface SeasonalityPanelState extends PanelBase {
+  type: 'seasonality';
+  view: 'month' | 'quarter' | 'year';
+  /** Its settings, kept as stored, and read with every value checked by lib/seasonality readSsn before anything uses them. */
+  ssn?: unknown;
+}
+
 /** The morning's look at the market on one panel; see panels/PulsePanel. */
 export interface PulsePanelState extends PanelBase {
   type: 'pulse';
@@ -339,7 +364,7 @@ export interface SectorsPanelState extends PanelBase {
   rotation?: boolean;
 }
 
-export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState | PulsePanelState | Stock360PanelState | AccountPanelState | TradePlanPanelState | TradeJournalPanelState;
+export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState | PulsePanelState | Stock360PanelState | AccountPanelState | TradePlanPanelState | TradeJournalPanelState | SeasonalityPanelState;
 
 export interface SplitNode {
   kind: 'split';
@@ -405,6 +430,8 @@ export interface WorkspaceDoc {
   desktopsAt: number;
   /** The once-only changes made to it (`INDIA_INDICES_MIGRATION`), so none is made again once undone. */
   migrations?: string[];
+  /** The watchlists, flags and notes, shared by every watchlist panel on every desktop (lib/watch-store). */
+  watch: WatchStore;
 }
 
 /** A desktop: a whole layout behind a number, only the one on screen running. */
@@ -530,6 +557,8 @@ export function newPanel(type: PanelType, from?: Partial<Pick<PanelBase, 'link' 
       return { ...base, type };
     case 'journal':
       return { ...base, type };
+    case 'seasonality':
+      return { ...base, type, view: 'month' };
   }
 }
 
@@ -588,8 +617,10 @@ export function defaultWorkspace(): WorkspaceDoc {
     studyDefaults: {},
     desktops: [],
     desktopsAt: 0,
+    watch: emptyWatch(),
   };
   doc.desktops = [{ id: uid('desk'), name: '', savedAt: 0, root: doc.root, panels: doc.panels, theme: doc.theme }];
+  ensureWatch(doc, true);
   return doc;
 }
 
@@ -621,6 +652,8 @@ export function indiaWorkspace(): WorkspaceDoc {
   doc.panels = Object.fromEntries([chart, watchlist, screener, filings, financials, alerts, pulse, breadth, sectors, holdings].map((p) => [p.id, p]));
   doc.links.green = { market: INDIA_MARKET, timeframe: '1d' };
   doc.desktops = [{ id: uid('desk'), name: '', savedAt: 0, root: doc.root, panels: doc.panels, theme: doc.theme }];
+  doc.watch = emptyWatch();
+  ensureWatch(doc, true);
   return doc;
 }
 
@@ -633,7 +666,6 @@ export const panelTimeframe = (links: Record<LinkColor, LinkState>, p: Panel): s
 
 // ---------------------------------------------------------------- reading stored documents
 
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown, fallback: string): string => (typeof v === 'string' ? v : fallback);
 const isLink = (v: unknown): v is LinkColor => LINK_COLORS.includes(v as LinkColor);
 
@@ -667,6 +699,10 @@ function readPanel(id: string, raw: unknown): Panel | null {
     p.rotation = raw.rotation === true || undefined;
   }
   if (p.type === 'financials' && ['profit-loss', 'balance-sheet', 'cash-flow', 'ratios', 'shareholding'].includes(raw.view as string)) p.view = raw.view as typeof p.view;
+  if (p.type === 'seasonality') {
+    if (raw.view === 'quarter' || raw.view === 'year') p.view = raw.view;
+    if (isObj(raw.ssn) && JSON.stringify(raw.ssn).length <= 2_000) p.ssn = raw.ssn;
+  }
   if (p.type === 'filings') {
     if (raw.scope === 'all' || raw.scope === 'holdings') p.scope = raw.scope;
     if (typeof raw.category === 'string' && /^[a-z]{2,12}$/.test(raw.category)) p.category = raw.category;
@@ -678,6 +714,12 @@ function readPanel(id: string, raw: unknown): Panel | null {
     p.removed = str(raw.removed, '');
     p.studyStyles = readStyles(raw.studyStyles);
     p.log = raw.log === true;
+    p.pct = raw.pct === true || undefined;
+    if (isObj(raw.chartTheme)) {
+      const look: Record<string, string> = {};
+      for (const [k, v] of Object.entries(raw.chartTheme).slice(0, 80)) if (/^[\w.]{1,24}$/.test(k) && typeof v === 'string' && v.length <= 40) look[k] = v;
+      if (Object.keys(look).length) p.chartTheme = look;
+    }
     p.invert = raw.invert === true || undefined;
     p.axisLeft = raw.axisLeft === true || undefined;
     p.legendShut = raw.legendShut === true;
@@ -721,12 +763,13 @@ function readPanel(id: string, raw: unknown): Panel | null {
     }
     if (typeof raw.tpoEdits === 'string' && raw.tpoEdits.length <= 4_000 && /^[0-9es=m;,-]*$/.test(raw.tpoEdits)) p.tpoEdits = raw.tpoEdits;
   } else if (p.type === 'watchlist') {
-    if (Array.isArray(raw.markets)) p.markets = [...new Set(raw.markets.filter((m: unknown) => isMarket(m) || isSectionItem(m)))].slice(0, 200);
-    const names = new Set(p.markets.filter(isSection).map(sectionName));
-    if (Array.isArray(raw.collapsed)) p.collapsed = raw.collapsed.filter((n: unknown): n is string => typeof n === 'string' && names.has(n));
+    if (Array.isArray(raw.markets)) p.markets = readItems(raw.markets);
+    p.collapsed = readCollapsed(raw.collapsed, p.markets);
     if (isObj(raw.flags)) {
       for (const [m, c] of Object.entries(raw.flags)) if (p.markets.includes(m) && typeof c === 'string' && FLAGS.includes(c)) p.flags[m] = c;
     }
+    if (typeof raw.listId === 'string' && /^[\w:-]{1,48}$/.test(raw.listId)) p.listId = raw.listId;
+    for (const k of ['view', 'filter', 'sort'] as const) if (raw[k] != null && JSON.stringify(raw[k]).length < 200) p[k] = raw[k];
     if (raw.fade === false) p.fade = false;
     const hide = readHidden(raw.hide);
     if (hide.length) p.hide = hide;
@@ -907,7 +950,11 @@ export function validate(raw: unknown): WorkspaceDoc | null {
     migrateIndiaIndices([panels, ...desktops.map((d) => d.panels)]);
     migrations.push(INDIA_INDICES_MIGRATION);
   }
-  return { v: 1, name: str(raw.name, '').slice(0, 120) || 'Default', savedAt: Number.isFinite(savedAt) ? savedAt : 0, root, panels, links, theme, timeframes, customTimeframes, sync, ownTimeframes: true, studyDefaults: isObj(raw.studyDefaults) ? raw.studyDefaults : {}, desktops, desktopsAt: Number.isFinite(Number(raw.desktopsAt)) ? Number(raw.desktopsAt) : 0, migrations };
+  // The lists, flags and notes, shared; once a document, every panel's own list and flags moved into them.
+  const migrating = !migrations.includes(WATCH_MIGRATION);
+  const watch = ensureWatch({ watch: readWatch(raw.watch), panels, desktops }, migrating);
+  if (migrating) migrations.push(WATCH_MIGRATION);
+  return { v: 1, name: str(raw.name, '').slice(0, 120) || 'Default', savedAt: Number.isFinite(savedAt) ? savedAt : 0, root, panels, links, theme, timeframes, customTimeframes, sync, ownTimeframes: true, studyDefaults: isObj(raw.studyDefaults) ? raw.studyDefaults : {}, desktops, desktopsAt: Number.isFinite(Number(raw.desktopsAt)) ? Number(raw.desktopsAt) : 0, migrations, watch };
 }
 
 // ---------------------------------------------------------------- the tree

@@ -213,6 +213,11 @@ function TicketCard(props: { ticket: Ticket; queued: number; now: number; sound:
         <Cell label="Risk if stopped" value={`${rupees(at().riskRs)} · ${at().riskPct.toFixed(2)}% of capital`} tip="What you lose if the stop is hit" wide />
         <Cell label="Notional" value={rupees(at().notional)} tip="What the shares cost at the entry limit" />
         <Cell label="RVol" value={t.rvol === null ? '–' : `${t.rvol.toFixed(1)}×`} tone={t.rvol !== null && t.rvol >= 2 ? 'bull' : undefined} />
+        <Cell
+          label="Product"
+          value={t.product === 'mtf' ? 'MTF' : 'MIS'}
+          tip={t.product === 'mtf' ? 'A swing stock on the MTF list: bought as MTF and held overnight' : 'Intraday: reviewed at 15:00, carried to MTF or squared off by 15:15'}
+        />
       </div>
       <Show when={t.reason}>
         <p class="tk-reason">{t.reason}</p>

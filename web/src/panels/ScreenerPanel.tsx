@@ -9,8 +9,12 @@ import { formatVolume } from '../lib/format';
 import { Icon } from '../lib/icons';
 import { MarketLogo } from '../lib/exchanges';
 import { symbolOf } from '../lib/markets';
+import { addDatedSection, datedName, listDay, shortlistText } from '../lib/screen-export';
+import { toast } from '../lib/toasts';
 import type { ScreenerPanelState } from '../workspace/model';
-import { marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
+import { listOf, setList, watchPanels } from '../workspace/watch';
+import { FlagMark } from '../components/FlagMark';
+import { doc, marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { tl } from '../lib/i18n';
 
 export interface ScreenHit {
@@ -40,7 +44,10 @@ export interface Screen {
 
 interface Screens {
   exchange: string;
+  /** The trading day the screens ran on (UTC midnight), the Bhavcopy's unless `live`. */
   asOf: number;
+  /** Worked out from live prices rather than the day's Bhavcopy: its list is for today, not the next trading day. */
+  live?: boolean;
   screens: Screen[];
 }
 
@@ -103,6 +110,48 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
     return at ? new Date(at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '';
   };
 
+  // ---------------------------------------------------------------- out of the screener
+  /** The tickers shown, in the order shown. */
+  const tickers = () => hits().map((h) => h.ticker?.trim() || symbolOf(h.market));
+  const copy = async () => {
+    const list = tickers();
+    if (list.length === 0) return toast({ tone: 'warn', title: tl('Nothing to copy'), body: tl('No stock passes this screen today.') }, 5000);
+    try {
+      await navigator.clipboard.writeText(shortlistText(list));
+      toast({ tone: 'info', title: `Copied ${list.length} stock${list.length === 1 ? '' : 's'} — paste into Trade Plan`, body: tl('Trade Plan → Paste shortlist') }, 5000);
+    } catch {
+      toast({ tone: 'warn', title: tl('Could not copy'), body: tl('The browser did not allow the clipboard.') }, 6000);
+    }
+  };
+  /** The list a screen is saved to: the one shown by the watchlist linked with this panel, else an unlinked one's, else the first's; a flag list's panel saves to the first list. */
+  const watchlist = () => {
+    const panels = watchPanels();
+    const p = panels.find((w) => props.panel.link && w.link === props.panel.link) ?? panels.find((w) => !w.link) ?? panels[0];
+    return p ? (listOf(p) ?? doc.watch.lists[0]) : undefined;
+  };
+  /** The name being edited before a save, or null when not saving. */
+  const [naming, setNaming] = createSignal<string | null>(null);
+  const startSave = () => {
+    const s = screen();
+    const at = got()?.asOf;
+    if (!s || !at) return;
+    if (hits().length === 0) return toast({ tone: 'warn', title: tl('Nothing to save'), body: tl('No stock passes this screen today.') }, 5000);
+    if (!watchlist()) return toast({ tone: 'warn', title: tl('No watchlist open'), body: tl('Open a Watchlist panel first.') }, 6000);
+    setNaming(datedName(listDay(at, !!got()?.live, Date.now()), s.name));
+  };
+  const save = (wanted: string) => {
+    const list = watchlist();
+    setNaming(null);
+    if (!list || !wanted.trim()) return;
+    const r = addDatedSection(list.items, wanted, hits().map((h) => h.market));
+    if (r.added === 0 && r.items.length === list.items.length) {
+      return toast({ tone: 'warn', title: tl('Watchlist full'), body: tl('A watchlist holds 200 items: remove some first.') }, 6000);
+    }
+    setList(list.id, r.items, list.collapsed.filter((n) => n !== r.name));
+    const notes = [r.kept ? `${r.kept} already in other sections stayed there` : '', r.dropped ? `${r.dropped} did not fit (200 at most)` : ''].filter(Boolean).join('; ');
+    toast({ tone: 'info', title: `${r.added} stock${r.added === 1 ? '' : 's'} saved to ${list.name} › ${r.name}`, body: notes ? `${notes}.` : tl('A new section at the end of the watchlist.') }, 8000);
+  };
+
   const open = (market: string) => {
     if (props.panel.link) return setLinkMarket(props.panel.link, market);
     const chart = targetChart();
@@ -147,6 +196,12 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
         <Show when={asOf()}>
           <span class="sc-asof" data-tip="The trading day the screens ran on: after each evening's Bhavcopy">{asOf()}</span>
         </Show>
+        <button class="iconbtn" data-tip="Copy these stocks’ tickers (as filtered and sorted) for the Trade Plan’s Paste shortlist" aria-label={tl('Copy tickers')} disabled={!hits().length} onClick={() => void copy()}>
+          <Icon name="copy" size={13} />
+        </button>
+        <button class="iconbtn" classList={{ on: naming() !== null }} data-tip="Save these stocks as a new dated section of your watchlist, named for the day they are for: the next trading day after an end-of-day screen" aria-label={tl('Save as watchlist')} disabled={!hits().length} onClick={() => (naming() === null ? startSave() : setNaming(null))}>
+          <Icon name="plus" size={13} />
+        </button>
         <button
           class="iconbtn"
           data-tip="Ask the server again"
@@ -159,6 +214,28 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
           <Icon name="reset" size={13} />
         </button>
       </div>
+      <Show when={naming() !== null}>
+        <form
+          class="scx-save"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save(String(new FormData(e.currentTarget).get('name') ?? ''));
+          }}
+        >
+          <span class="dim">{tl('Watchlist section')}</span>
+          <input
+            class="dinput scx-name"
+            name="name"
+            value={naming()!}
+            maxLength={40}
+            aria-label={tl('Section name')}
+            ref={(el) => queueMicrotask(() => (el.focus(), el.select()))}
+            onKeyDown={(e) => e.key === 'Escape' && setNaming(null)}
+          />
+          <button class="tb" type="submit">{tl('Save')}</button>
+          <button class="tb" type="button" onClick={() => setNaming(null)}>{tl('Cancel')}</button>
+        </form>
+      </Show>
       <Show when={screen()}>
         {(s) => (
           <p class="sc-about" classList={{ open: aboutOpen() }} data-tip={aboutOpen() ? undefined : s().about} onClick={() => setAboutOpen((v) => !v)} title={aboutOpen() ? 'Click to fold' : undefined}>
@@ -184,6 +261,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
                   <span class="sym">
                     <MarketLogo market={h.market} size={13} />
                     <span class="name">{symbolOf(h.market)}</span>
+                    <FlagMark market={h.market} quiet />
                   </span>
                   <span class="num r">{h.close.toFixed(2)}</span>
                   <span class="num r" classList={{ bull: h.change > 0, bear: h.change < 0 }}>

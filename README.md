@@ -38,6 +38,54 @@ evening after 19:00 IST.
 checkout (Rust, WebAssembly and the web app; about 15 GB of disk while building).
 See [docs/architecture.md](docs/architecture.md) for how it fits together.
 
+### Checking the layout at every size
+
+`web/scripts/responsive-audit.mjs` opens every panel at panel widths from 260
+to 1280 px (300 and 700 px tall), the whole app at 1024×700, 1440×900,
+1920×1080 and a 390×844 phone, and the drawers, menus and dialogs over it. It
+reports text that spills out of its box or is cut without an ellipsis,
+overlapping siblings, unequal card columns and controls too small to hit, and
+saves a screenshot of each case. Every `/api` call is answered with made-up
+Indian market data (`web/scripts/audit-mocks.mjs`), so no server is needed.
+It is not part of CI; it needs Playwright's Chromium (`npm i -g playwright`).
+
+```sh
+cd web && deno task build && npx vite preview --port 4173 &
+NODE_PATH=$(npm root -g) node scripts/responsive-audit.mjs --out /tmp/audit   # --only stock360,watchlist  --no-shots
+```
+
+The findings are in `/tmp/audit/report.txt`, with the sideways scrollers that
+are meant to scroll (wide tables, the chart's toolbar) listed apart.
+
+### Checking text contrast in every theme
+
+`web/scripts/contrast-audit.mjs` opens the same panels, drawers, menus,
+dialogs, Settings sections, a tooltip and toasts under every theme in Settings,
+and measures the WCAG contrast of each visible text against the colour behind
+it, at rest, hovered, pressed, picked and with keyboard focus. It reports text
+under 4.5:1 (3:1 when large; under 1.5:1 as critical), icon-only buttons under
+3:1, placeholders, hovers that make text harder to read, focus that shows
+nothing or a ring under 3:1, and disabled controls drawn like enabled ones,
+each with a screenshot. Same set-up as above, not part of CI:
+
+```sh
+NODE_PATH=$(npm root -g) node scripts/contrast-audit.mjs --out /tmp/contrast   # --themes stonky,daylight  --only chart,settings  --no-hover
+```
+
+Every theme and scene takes 20–30 minutes. To split it, run shards side by
+side into the same folder and merge them when all are done:
+
+```sh
+for k in 1 2 3; do NODE_PATH=$(npm root -g) node scripts/contrast-audit.mjs --out /tmp/contrast --shard $k/3 --jobs 2 & done; wait
+NODE_PATH=$(npm root -g) node scripts/contrast-audit.mjs --out /tmp/contrast --merge
+```
+
+A theme's colours are made readable when the page applies them
+(`web/src/lib/contrast.ts`): the greys, accent, up, down, amber and blue are
+moved, as little as it takes, to 4.5:1 on the panels and on a hovered row.
+Text on a fill of its own colour (a heat tile, a sell button) is black or
+white, whichever reads (`--bw` in `styles.css`).
+
 ## Settings
 
 | Variable | |

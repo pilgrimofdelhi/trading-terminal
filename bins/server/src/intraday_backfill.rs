@@ -3,12 +3,24 @@
 //! History, (d), WP11).
 //!
 //! What is fetched:
-//! - 5m bars, a year back, of every NSE stock the bhavcopy lists (all its
-//!   series, the SME board's included), busiest by their last 20 sessions'
-//!   turnover first, and of NSE's indices the adapter can resolve.
+//! - first, the broker's daily bars before the bhavcopy's history
+//!   (`TRADOOR_BHAVCOPY_FROM`) of every NSE stock and index the bhavcopy has
+//!   from its first days: one request a market, once, from 1990 to a few
+//!   weeks past that day, kept and joined before the bhavcopy's days by
+//!   dhan_daily.rs (Dhan: RELIANCE from 2002, NIFTY 50 from 2006);
+//! - 5m bars, as far back as the broker has them (Dhan: from 3 April 2017;
+//!   `TRADOOR_INTRADAY_DEPTH_DAYS` caps it, empty or 0 for all), of every NSE
+//!   stock the bhavcopy lists (all its series, the SME board's included),
+//!   busiest by their last 20 sessions' turnover first, of NSE's indices the
+//!   adapter can resolve, and of the index futures, SENSEX and BANKEX.
 //!   `TRADOOR_INTRADAY_UNIVERSE` caps the stocks (empty or 0: all of them, the
-//!   default). A stock listed since the last run joins the next one, its year
-//!   fetched; the others are only topped up;
+//!   default). A stock listed since the last run joins the next one, its
+//!   history fetched; the others are only topped up. Walking back, a window
+//!   with no bars, or whose bars start more than ten days after it does, is
+//!   the market's first: the cursor keeps that day (`earliest`) and nothing
+//!   older is asked again (a stock suspended for a whole window stops there
+//!   too). A stock the bhavcopy shows listed since it began is not walked back
+//!   past a week before its listing at all;
 //! - 1m bars, 90 days back, of the focus set (`set_focus`: the shortlist and
 //!   positions), nightly;
 //! - on demand (`request_1m`, `request_5m`; a chart asking `/api/index/candles`
@@ -34,10 +46,14 @@
 //! one request settles each. Nothing is fetched for today once the nightly
 //! run's time has come: that run replaces the day with REST's whole day.
 //!
-//! What it costs, all of NSE's ~3,500 stocks: the first run asks ~17,500
-//! windows (five 90-day windows each), ~2.5 hours at Dhan's 2 requests a
-//! second, longer while the market is open (a request every ~1.5 s); each
-//! night's top-up ~3,500, ~30 minutes. ~350 MB a year of 5m bars on disk.
+//! What it costs, all of NSE's ~3,500 stocks: the whole history once, ~2,000
+//! daily requests and ~85,000 5m windows (up to 40 90-day windows a market
+//! since 2017, fewer for those listed since), ~12 hours at Dhan's 2 requests
+//! a second, longer while the market is open (a request every ~1.5 s), and
+//! no more than `REQUESTS_A_DAY` (80,000) an IST day, Dhan allowing 100,000:
+//! about two days. Each night's top-up ~3,500, ~30 minutes. On disk, ~5 bytes
+//! a 5m bar (~350 MB a year of all of them, ~2.5 GB since 2017) and ~12 a
+//! daily one (~100 MB before 2018).
 //!
 //! When: nightly from 16:30 IST on a trading day, and at start when the last
 //! completed day is not in yet. While the market is open (09:00 to 15:35 IST on
@@ -46,14 +62,19 @@
 //! asked for; today's bars are LiveHub's until the night's run replaces them
 //! (`Intraday::write`: a bar written again replaces the kept one).
 //!
-//! How: each market and base keeps a cursor, the span of days fetched, in
-//! `{data}/intraday/backfill.json` (written whole, then renamed into place).
-//! A run goes in rounds, one request a market a round, newest window first:
-//! a known market tops up from its last stored day, a new one walks back from
-//! the last completed day in windows of the broker's widest request (90 days
-//! for Dhan) to its depth. So the recent days of every market are in before
-//! anyone's older ones. One request at a time: the adapter's own limiter
-//! (`tradoor-limits`, 2 a second for Dhan) sets the pace.
+//! How: each market and base keeps a cursor, the span of days fetched (and
+//! where the broker's bars begin, once found), in
+//! `{data}/intraday/backfill.json` (written whole, then renamed into place),
+//! with the requests made today. A run goes in rounds, one request a market
+//! a round: the daily requests all come first (each market's one), then the
+//! 5m windows newest first: a known market tops up from its last stored day
+//! (a window at a time from it when it is more than one behind), a new one
+//! walks back from the last completed day in windows of the broker's widest
+//! request (90 days for Dhan) to its depth. So the recent days of every
+//! market are in before anyone's older ones, and nothing kept is asked
+//! again. One request at a time: the adapter's own limiter (`tradoor-limits`,
+//! 2 a second for Dhan) sets the pace. The status shows the stage (`daily`,
+//! `5m`, `1m`), the year of the window asked for, done/total and the time left.
 //!
 //! When it goes wrong: a market the adapter cannot resolve is skipped (the
 //! run logs up to 30 of them, and the status shows them: `skippedSample`); a
@@ -61,7 +82,8 @@
 //! (an hour, doubling to a week); a rate limit is waited out as the broker
 //! says; a network error is retried thrice. A refused token stops everything
 //! until the token changes (or half an hour has passed), so a dead token is
-//! not hammered.
+//! not hammered. The day's allowance spent, the run waits for IST midnight
+//! (`Phase::DailyLimit`); the on-demand queue and today's holes are still served.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -79,9 +101,8 @@ use crate::indices::Indices;
 use crate::intraday::{self, Intraday};
 
 /// NSE stocks kept in intraday history by default (`TRADOOR_INTRADAY_UNIVERSE`):
-/// 0, every one the bhavcopy lists. ~3,500 stocks: a first run of ~17,500
-/// requests (~2.5 h at 2 a second, longer in market hours), then ~3,500 a
-/// night (~30 min), and ~350 MB a year on disk.
+/// 0, every one the bhavcopy lists. ~3,500 stocks: ~3,500 requests a night
+/// (~30 min) once their history is in, and ~350 MB a year of 5m bars on disk.
 pub const DEFAULT_UNIVERSE: usize = 0;
 /// Markets the on-demand queue holds at most: more are refused until it drains.
 pub const QUEUE_CAP: usize = 50;
@@ -92,8 +113,22 @@ pub const ON_DEMAND_WAIT: Duration = Duration::from_secs(8);
 const SKIPPED_SAMPLE: usize = 30;
 /// Sessions the universe's turnover is averaged over.
 const TURNOVER_DAYS: usize = 20;
-/// How far back 5m bars are kept, in calendar days.
-const DEPTH_5M: i64 = 365;
+/// How far back 5m bars are kept (`TRADOOR_INTRADAY_DEPTH_DAYS`), in calendar
+/// days: 0, all the broker has (Dhan's 5m bars begin on 3 April 2017).
+pub const DEFAULT_DEPTH_5M: i64 = 0;
+/// How far back a chart's on-demand 5m fetch goes: the rest is the night's.
+const DEPTH_5M_ON_DEMAND: i64 = 365;
+/// No 5m or 1m window starts before this, whatever the depth: Dhan has none before 2017.
+const HISTORY_FLOOR: (i64, u32, u32) = (2010, 1, 1);
+/// A walk-back window whose first bar comes this many days after its start
+/// (or that has none) reached the market's first: nothing older is asked.
+const START_SLACK_DAYS: i64 = 10;
+/// A stock whose first bhavcopy day is this many days after the bhavcopy's
+/// first listed since: its 5m walk stops a week before, and it has no older daily bars.
+const LISTED_SLACK_DAYS: i64 = 10;
+/// Requests the backfill's runs make in an IST day at most: Dhan's data APIs
+/// allow 100,000 a day; the rest is left to charts, today's holes and the index futures.
+const REQUESTS_A_DAY: usize = 80_000;
 /// How far back 1m bars are kept for the focus set and on demand.
 const DEPTH_1M: i64 = 90;
 /// The nightly run starts at 16:30 IST, minutes after midnight.
@@ -152,6 +187,13 @@ pub struct BackfillProgress {
     pub next_run: Option<i64>,
     /// Seconds this run has left, as it goes.
     pub eta_sec: Option<u64>,
+    /// What the run is on: `daily` (the broker's days before the bhavcopy's),
+    /// `5m` or `1m`.
+    pub stage: Option<&'static str>,
+    /// The year of the window asked for now (5m, 1m).
+    pub year: Option<i64>,
+    /// Requests made today (IST) against the day's allowance.
+    pub requests_today: usize,
 }
 
 /// What the backfill is doing.
@@ -170,6 +212,8 @@ pub enum Phase {
     Running,
     /// The token was refused: waiting for a new one.
     WaitingForToken,
+    /// The day's request allowance is spent: on from IST midnight.
+    DailyLimit,
 }
 
 /// The span of days fetched of one market and base, and its last failure.
@@ -186,6 +230,10 @@ struct Cursor {
     retry_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_error: Option<String>,
+    /// The IST midnight before which the broker has nothing for this market:
+    /// found walking back (an empty window, or one whose bars start late), never asked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    earliest: Option<i64>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -202,9 +250,12 @@ struct State {
     /// The end of the days that run covered: IST midnight after its last completed day.
     #[serde(default)]
     covered_to: Option<i64>,
-    /// By `SYMBOL/5m`.
+    /// By `SYMBOL/5m` (`SYMBOL/1d`: the broker's days before the bhavcopy's).
     #[serde(default)]
     cursors: BTreeMap<String, Cursor>,
+    /// Requests made on an IST day (its midnight, epoch ms), for the day's allowance.
+    #[serde(default)]
+    requests: (i64, usize),
     #[serde(skip)]
     dirty: bool,
     #[serde(skip)]
@@ -216,7 +267,7 @@ struct State {
 pub(crate) enum Outcome {
     /// Everything due was asked for.
     Done,
-    /// The market opened (or a test's request budget ran out): resumed later.
+    /// The market opened, the day's allowance ran out (or a test's request budget): resumed later.
     Stopped,
     /// The token was refused.
     Auth,
@@ -230,9 +281,28 @@ pub(crate) enum Outcome {
 struct Job {
     key: String,
     symbol: String,
+    /// 1m or 5m bars, or `D1`: the broker's days before the bhavcopy's (dhan_daily.rs).
     base: Interval,
+    /// How far back, in calendar days; 0 for all the broker has.
     depth_days: i64,
     instrument: Instrument,
+    /// The first day the bhavcopy has of a stock listed after it began: no 5m window before its week.
+    listed: Option<i64>,
+}
+
+/// A symbol's first bhavcopy day, when it has one.
+pub(crate) type FirstDay = Arc<dyn Fn(&str) -> Option<i64> + Send + Sync>;
+
+/// The broker's daily bars before the bhavcopy's: where they are kept and
+/// the bhavcopy's first day (days since the epoch).
+pub(crate) struct DailyStage {
+    pub store: Arc<crate::dhan_daily::DhanDaily>,
+    pub bhav_first: i64,
+    /// A symbol's first bhavcopy day (UTC midnight, epoch ms), when it is an
+    /// NSE stock or index the bhavcopy keeps.
+    pub first_day: FirstDay,
+    /// Run after a run fetched any: checks the joins (`DhanDaily::audit`).
+    pub audit: Arc<dyn Fn() + Send + Sync>,
 }
 
 type Now = Box<dyn Fn() -> i64 + Send + Sync>;
@@ -263,26 +333,75 @@ pub struct Backfill {
     /// Whether runs go on while the market is open, at a gentler pace
     /// (`TRADOOR_BACKFILL_IN_MARKET_HOURS`, on unless `false`/`0`/`no`/`off`).
     in_hours: bool,
+    /// How far back 5m bars go, in calendar days; 0 for all (`TRADOOR_INTRADAY_DEPTH_DAYS`).
+    depth_5m: i64,
+    /// The broker's daily bars before the bhavcopy's, when the bhavcopy is read.
+    daily: Option<DailyStage>,
+    /// Requests the runs make in an IST day at most.
+    per_day: usize,
 }
 
 static HANDLE: OnceLock<Arc<Backfill>> = OnceLock::new();
 
 /// Starts the nightly backfill when a broker is set up; nothing otherwise. It
 /// waits for the broker's adapter (`Brokers::market_data`) and the universe.
-pub fn start(brokers: &Arc<Brokers>, intraday: &Arc<Intraday>, indices: &Arc<Indices>, data_dir: &Path, universe: usize) -> Option<Arc<Backfill>> {
+pub fn start(brokers: &Arc<Brokers>, intraday: &Arc<Intraday>, indices: &Arc<Indices>, data_dir: &Path, universe: usize, depth_5m: i64) -> Option<Arc<Backfill>> {
     brokers.dhan.as_ref()?;
     let clock = NseClock::load(data_dir).unwrap_or_else(|e| {
         tracing::warn!(error = %e, "NSE's session overrides; the built-in calendar it is");
         NseClock::new()
     });
     let (b, ix) = (brokers.clone(), indices.clone());
-    let backfill = Backfill::new(data_dir, intraday.clone(), clock, Box::new(move || b.market_data()), Box::new(move || universe_of(&ix, universe)), Box::new(tradoor_brokers::now_ms));
+    let mut backfill = Backfill::new(data_dir, intraday.clone(), clock, Box::new(move || b.market_data()), Box::new(move || universe_of(&ix, universe)), Box::new(tradoor_brokers::now_ms));
+    {
+        let me = Arc::get_mut(&mut backfill).expect("fresh");
+        me.depth_5m = depth_5m.max(0);
+        me.daily = daily_stage(indices, data_dir);
+    }
     if HANDLE.set(backfill.clone()).is_err() {
         tracing::warn!("intraday backfill started twice");
         return None;
     }
     tokio::spawn(backfill.clone().run());
     Some(backfill)
+}
+
+/// The daily stage, when NSE's bhavcopy is read: the broker's days before its first.
+fn daily_stage(indices: &Arc<Indices>, data_dir: &Path) -> Option<DailyStage> {
+    use crate::bhavcopy::Exch;
+    let bhav_first = indices.exchange(Exch::Nse)?.first_fetched();
+    let store = crate::dhan_daily::open_global(data_dir);
+    let ix = indices.clone();
+    let first_day = Arc::new(move |symbol: &str| [Exch::Nse, Exch::NseIndex].into_iter().filter_map(|e| ix.exchange(e)).find_map(|b| b.first_day(symbol)));
+    let (ix, st) = (indices.clone(), store.clone());
+    let audit = Arc::new(move || {
+        let a = st.audit(|symbol| {
+            let stocks = [Exch::Nse, Exch::NseIndex].into_iter().filter_map(|e| ix.exchange(e)).find(|b| b.has(symbol))?;
+            let head = stocks.bars(symbol, tradoor_core::Interval::D1, Some(i64::MIN), None, 2 * crate::dhan_daily::OVERLAP_DAYS as usize);
+            let actions = stocks.stock_of(symbol).map(|s| s.actions).unwrap_or_default();
+            let vol = head.first().and_then(|c| crate::dhan_daily::volume_known(&actions, c.open_time));
+            Some((head, vol))
+        });
+        let level = !a.no_overlap.is_empty() || !a.disagree.is_empty() || !a.moves.is_empty();
+        let sample = |v: Vec<String>| v.into_iter().take(10).collect::<Vec<_>>().join(", ");
+        let (no_overlap, disagree, moves) = (sample(a.no_overlap.clone()), sample(a.disagree.iter().map(|r| r.symbol.clone()).collect()), sample(a.moves.iter().map(|(s, m)| format!("{s} {} {:+.0}%", m.day, m.change * 100.0)).collect()));
+        if level {
+            tracing::warn!(markets = a.markets, joined = a.joined, scaled = a.scaled, no_overlap = a.no_overlap.len(), disagree = a.disagree.len(), big_moves = a.moves.len(), no_overlap_sample = no_overlap, disagree_sample = disagree, moves_sample = moves, "the broker's older daily bars: some joins to look at (dhan-daily/joins.json)");
+        } else {
+            tracing::info!(markets = a.markets, joined = a.joined, scaled = a.scaled, "the broker's older daily bars joined before the bhavcopy's");
+        }
+    });
+    Some(DailyStage { store, bhav_first, first_day, audit })
+}
+
+/// `TRADOOR_INTRADAY_DEPTH_DAYS` as clap reads it: calendar days of 5m bars,
+/// empty or 0 for all the broker has.
+pub fn parse_depth(s: &str) -> Result<i64, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(DEFAULT_DEPTH_5M);
+    }
+    s.replace('_', "").parse::<i64>().ok().filter(|d| *d >= 0).ok_or_else(|| format!("{s:?} is no number of days (empty or 0: all the broker has)"))
 }
 
 /// The backfill started, for the shortlist, positions and charts to feed.
@@ -402,15 +521,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The next window `[from, to)` to ask for, given the span fetched, the end of
-/// the completed days and the oldest wanted: a top-up from the span's end, else
-/// the window before its start; the newest window when there is no span or it
-/// ends more than a window ago (the gap is fetched again from scratch).
+/// the completed days and the oldest wanted: a top-up from the span's end
+/// (a window at a time from it, oldest first, when it ends more than a window
+/// ago: what is kept is never asked again), else the window before its start;
+/// the newest window when there is no span.
 fn next_window(span: Option<(i64, i64)>, end: i64, target: i64, chunk: i64) -> Option<(i64, i64)> {
     if target >= end {
         return None;
     }
     match span {
-        Some((_, hi)) if hi < end && end - hi <= chunk => Some((hi.max(target), end)),
+        Some((_, hi)) if hi < end && hi > target => Some((hi, (hi + chunk).min(end))),
         Some((lo, hi)) if hi >= end => (lo > target).then(|| ((lo - chunk).max(target), lo)),
         _ => Some(((end - chunk).max(target), end)),
     }
@@ -435,6 +555,15 @@ fn remaining(mut span: Option<(i64, i64)>, end: i64, target: i64, chunk: i64) ->
         }
     }
     n
+}
+
+/// A depth in calendar days (0: all) within the broker's (0: no limit known).
+fn depth_within(days: i64, broker: u32) -> i64 {
+    match (days, i64::from(broker)) {
+        (d, 0) => d,
+        (0, b) => b,
+        (d, b) => d.min(b),
+    }
 }
 
 /// How long a cursor rests after `errors` failures: an hour, doubling, a week at most.
@@ -484,6 +613,9 @@ impl Backfill {
             served: Notify::new(),
             today: Mutex::new(Today::default()),
             limit: None,
+            depth_5m: DEFAULT_DEPTH_5M,
+            daily: None,
+            per_day: REQUESTS_A_DAY,
             in_hours: !matches!(std::env::var("TRADOOR_BACKFILL_IN_MARKET_HOURS").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "false" | "0" | "no" | "off"),
         })
     }
@@ -512,7 +644,7 @@ impl Backfill {
         self.request(market, Interval::M1)
     }
 
-    /// Fetches a market's 5m bars, a year back, as soon as may be, market
+    /// Fetches a market's 5m bars, a year back (the rest is the night's), as soon as may be, market
     /// hours or not: a chart of a stock the run has not reached (or left
     /// out). False as `request_1m`.
     pub fn request_5m(&self, market: &str) -> bool {
@@ -550,9 +682,10 @@ impl Backfill {
             return false;
         }
         let end = self.end_at(now);
+        let oldest = (end - depth_days * DAY).max(cursor.earliest.unwrap_or(i64::MIN));
         match cursor.span {
             None => true,
-            Some((lo, hi)) => hi < end || from.is_some_and(|f| f.max(end - depth_days * DAY) < lo),
+            Some((lo, hi)) => hi < end || from.is_some_and(|f| f.max(oldest) < lo),
         }
     }
 
@@ -571,8 +704,8 @@ impl Backfill {
         let today = spec.serves(Interval::M1) && self.request_today(&symbol);
         let mut history = false;
         if spec.serves(base) {
-            let depth = if base == Interval::M1 { DEPTH_1M } else { DEPTH_5M };
-            let depth = if spec.depth_days > 0 { depth.min(i64::from(spec.depth_days)) } else { depth };
+            let depth = if base == Interval::M1 { DEPTH_1M } else { DEPTH_5M_ON_DEMAND };
+            let depth = depth_within(depth, spec.depth_days);
             history = self.queued(&symbol, base);
             if !history && self.wants(&symbol, base, start.or(end), depth, (self.now)()) {
                 let asked = if base == Interval::M5 { self.request_5m(&symbol) } else { self.request_1m(&symbol) };
@@ -643,6 +776,9 @@ impl Backfill {
     pub(crate) fn next_run(&self, now: i64) -> i64 {
         let today = IstDate::of_ms(now);
         if self.behind(now) {
+            if self.allowed(now) && !self.allowance_left(now) {
+                return today.add_days(1).at_minute(0);
+            }
             if self.allowed(now) {
                 return now;
             }
@@ -704,6 +840,75 @@ impl Backfill {
         s.dirty = true;
     }
 
+    /// Nothing older than `from` for this market: its walk back ends there.
+    fn record_earliest(&self, key: &str, from: i64) {
+        let mut s = lock(&self.state);
+        let c = s.cursors.entry(key.to_string()).or_default();
+        c.earliest = Some(c.earliest.map_or(from, |e| e.max(from)));
+        s.dirty = true;
+    }
+
+    /// Requests made today (IST) at `now`.
+    fn requests_today(&self, now: i64) -> usize {
+        let day = IstDate::of_ms(now).at_minute(0);
+        let s = lock(&self.state);
+        if s.requests.0 == day { s.requests.1 } else { 0 }
+    }
+
+    /// One request more today.
+    fn count_request(&self, now: i64) {
+        let day = IstDate::of_ms(now).at_minute(0);
+        let n = {
+            let mut s = lock(&self.state);
+            if s.requests.0 != day {
+                s.requests = (day, 0);
+            }
+            s.requests.1 += 1;
+            s.dirty = true;
+            s.requests.1
+        };
+        lock(&self.progress).requests_today = n;
+    }
+
+    /// Whether the runs may still ask today.
+    fn allowance_left(&self, now: i64) -> bool {
+        self.requests_today(now) < self.per_day
+    }
+
+    /// The oldest a job's windows go at `end`: its depth (all: the floor), not
+    /// before a week before its listing nor where the broker's bars were found to begin.
+    fn target(&self, job: &Job, end: i64) -> i64 {
+        let (y, m, d) = HISTORY_FLOOR;
+        let floor = IstDate::from_ymd(y, m, d).map_or(0, |d| d.at_minute(0));
+        let mut t = if job.depth_days > 0 { (end - job.depth_days * DAY).max(floor) } else { floor };
+        if let Some(listed) = job.listed {
+            t = t.max(IstDate::of_ms(listed).add_days(-7).at_minute(0));
+        }
+        if let Some(e) = self.cursor(&job.key).earliest {
+            t = t.max(e);
+        }
+        t.min(end)
+    }
+
+    /// The next window of a job: the broker's days before the bhavcopy's once
+    /// (`D1`), else `next_window`'s.
+    fn window_of(&self, job: &Job, end: i64, chunk: i64) -> Option<(i64, i64)> {
+        let cursor = self.cursor(&job.key);
+        if job.base == Interval::D1 {
+            let daily = self.daily.as_ref()?;
+            return cursor.span.is_none().then(|| crate::dhan_daily::window(daily.bhav_first));
+        }
+        next_window(cursor.span, end, self.target(job, end), chunk)
+    }
+
+    /// Requests a job needs yet.
+    fn left(&self, job: &Job, end: i64, chunk: i64) -> usize {
+        if job.base == Interval::D1 {
+            return usize::from(self.window_of(job, end, chunk).is_some());
+        }
+        remaining(self.cursor(&job.key).span, end, self.target(job, end), chunk)
+    }
+
     fn record_err(&self, key: &str, error: String, now: i64) {
         let mut s = lock(&self.state);
         let c = s.cursors.entry(key.to_string()).or_default();
@@ -721,13 +926,35 @@ impl Backfill {
 
     fn job(md: &dyn MarketData, symbol: &str, base: Interval, depth_days: i64) -> Option<Job> {
         let instrument = md.resolve(&format!("index:{symbol}"))?;
-        Some(Job { key: format!("{symbol}/{}", base.as_str()), symbol: symbol.to_string(), base, depth_days, instrument })
+        Some(Job { key: format!("{symbol}/{}", base.as_str()), symbol: symbol.to_string(), base, depth_days, instrument, listed: None })
+    }
+
+    /// A market listed after the bhavcopy began (its first day there `first`): that day.
+    fn listed_after_start(&self, first: Option<i64>) -> Option<i64> {
+        let d = self.daily.as_ref()?;
+        first.filter(|&f| f > (d.bhav_first + LISTED_SLACK_DAYS) * DAY)
+    }
+
+    /// Whether `symbol` (its first bhavcopy day `first`) gets the broker's days
+    /// before the bhavcopy's: an NSE stock or index the bhavcopy has from its
+    /// first days (not an index future).
+    fn wants_daily(&self, symbol: &str, first: Option<i64>) -> bool {
+        let Some(d) = self.daily.as_ref() else { return false };
+        !crate::index_futures::handles(symbol) && first.is_some_and(|f| f <= (d.bhav_first + LISTED_SLACK_DAYS) * DAY)
+    }
+
+    /// Each symbol's first bhavcopy day, read off the async threads (a file each).
+    async fn first_days(&self, symbols: &[String]) -> HashMap<String, Option<i64>> {
+        let Some(f) = self.daily.as_ref().map(|d| d.first_day.clone()) else { return HashMap::new() };
+        let symbols = symbols.to_vec();
+        tokio::task::spawn_blocking(move || symbols.into_iter().map(|s| (s.clone(), f(&s))).collect()).await.unwrap_or_default()
     }
 
     /// One request, waited out through rate limits and retried through network errors.
     async fn ask(&self, md: &dyn MarketData, instrument: &Instrument, base: Interval, from: i64, to: i64, symbol: &str) -> Result<Vec<Candle>, BrokerError> {
         let (mut waits, mut retries) = (0, 0);
         loop {
+            self.count_request((self.now)());
             match md.history(instrument, base, from, to).await {
                 Ok(bars) => return Ok(bars),
                 Err(e @ BrokerError::Auth { .. }) => return Err(e),
@@ -749,9 +976,22 @@ impl Backfill {
     async fn fetch(&self, md: &dyn MarketData, job: &Job, from: i64, to: i64) -> Result<usize, BrokerError> {
         match self.ask(md, &job.instrument, job.base, from, to, &job.symbol).await {
             Ok(bars) => {
+                // Walking back (no span yet, or a window before it): bars that start
+                // late, or none, are the market's first: nothing older is asked again.
+                let walking_back = job.base != Interval::D1 && self.cursor(&job.key).span.is_none_or(|(lo, _)| to <= lo);
+                if walking_back && bars.first().is_none_or(|c| c.open_time >= from + START_SLACK_DAYS * DAY) {
+                    self.record_earliest(&job.key, from);
+                }
                 // Off the async threads: a month's file is read, merged and written.
                 let (intraday, symbol, base) = (self.intraday.clone(), job.symbol.clone(), job.base);
+                let daily = self.daily.as_ref().map(|d| d.store.clone());
                 let kept = tokio::task::spawn_blocking(move || {
+                    if base == Interval::D1 {
+                        return match daily {
+                            Some(store) => store.write(&symbol, &bars),
+                            None => Ok(0),
+                        };
+                    }
                     let n = intraday.write(&symbol, base, &bars)?;
                     // A REST day LiveHub saw open tells whether REST's 09:15 bar holds the pre-open.
                     if base == Interval::M5 {
@@ -788,7 +1028,7 @@ impl Backfill {
     pub(crate) async fn serve_queue(&self, md: &dyn MarketData) -> Outcome {
         let Some(spec) = md.caps().history.clone() else { return Outcome::NoHistory };
         let chunk = i64::from(spec.max_days_per_request.max(1)) * DAY;
-        let depth = |d: i64| if spec.depth_days > 0 { d.min(i64::from(spec.depth_days)) } else { d };
+        let depth = |d: i64| depth_within(d, spec.depth_days);
         loop {
             // A chart's today goes first: one request.
             if let Some(symbol) = self.next_today(true, (self.now)()) {
@@ -798,13 +1038,12 @@ impl Backfill {
                 continue;
             }
             let Some((symbol, base)) = lock(&self.queue).front().cloned() else { return Outcome::Done };
-            let depth_days = depth(if base == Interval::M1 { DEPTH_1M } else { DEPTH_5M });
+            let depth_days = depth(if base == Interval::M1 { DEPTH_1M } else { DEPTH_5M_ON_DEMAND });
             if let Some(job) = spec.serves(base).then(|| Self::job(md, &symbol, base, depth_days)).flatten() {
                 let end = self.end_at((self.now)());
-                let target = end - job.depth_days * DAY;
                 // A year of 5m bars is five windows of Dhan's 90 days; one spare.
                 for _ in 0..=(job.depth_days * DAY / chunk + 1) {
-                    let Some((from, to)) = next_window(self.cursor(&job.key).span, end, target, chunk) else { break };
+                    let Some((from, to)) = next_window(self.cursor(&job.key).span, end, self.target(&job, end), chunk) else { break };
                     if !self.has_session(from, to) {
                         self.record_ok(&job.key, from, to);
                         continue;
@@ -834,7 +1073,7 @@ impl Backfill {
         }
         let Some(spec) = md.caps().history.clone() else { return Outcome::NoHistory };
         let chunk = i64::from(spec.max_days_per_request.max(1)) * DAY;
-        let depth = |d: i64| if spec.depth_days > 0 { d.min(i64::from(spec.depth_days)) } else { d };
+        let depth = |d: i64| depth_within(d, spec.depth_days);
         let end = self.end_at(started_ms);
 
         let mut seen = HashSet::new();
@@ -843,10 +1082,21 @@ impl Backfill {
         let mut jobs = Vec::new();
         let mut skipped = 0;
         let mut skipped_sample = Vec::new();
+        // First the broker's days before the bhavcopy's (one request a market, once), then
+        // the 5m bars, in rounds: every market's newest window before anyone's older ones.
+        let firsts = self.first_days(&symbols).await;
+        let first = |s: &str| firsts.get(s).copied().flatten();
+        if spec.serves(Interval::D1) && self.daily.is_some() {
+            let done = |s: &str| self.cursor(&format!("{s}/1d")).span.is_some();
+            jobs.extend(symbols.iter().filter(|s| !done(s) && self.wants_daily(s, first(s))).filter_map(|s| Self::job(md, s, Interval::D1, 0)));
+        }
         if spec.serves(Interval::M5) {
             for s in &symbols {
-                match Self::job(md, s, Interval::M5, depth(DEPTH_5M)) {
-                    Some(j) => jobs.push(j),
+                match Self::job(md, s, Interval::M5, depth(self.depth_5m)) {
+                    Some(mut j) => {
+                        j.listed = self.listed_after_start(first(s));
+                        jobs.push(j)
+                    }
                     None => {
                         skipped += 1;
                         if skipped_sample.len() < SKIPPED_SAMPLE {
@@ -869,16 +1119,19 @@ impl Backfill {
         }
 
         let held = |key: &str| lock(&self.state).cursors.get(key).and_then(|c| c.retry_at).is_some_and(|t| t > started_ms);
-        let total: usize = jobs.iter().filter(|j| !held(&j.key)).map(|j| remaining(self.cursor(&j.key).span, end, end - j.depth_days * DAY, chunk)).sum();
+        let mut total: usize = jobs.iter().filter(|j| !held(&j.key)).map(|j| self.left(j, end, chunk)).sum();
         {
             let mut p = lock(&self.progress);
-            *p = BackfillProgress { running: true, phase: Phase::Running, total, skipped, skipped_sample, last_run: p.last_run, next_run: Some(started_ms), eta_sec: Some((total as f64 * SECS_PER_REQUEST) as u64), ..Default::default() };
+            *p = BackfillProgress { running: true, phase: Phase::Running, total, skipped, skipped_sample, last_run: p.last_run, next_run: Some(started_ms), eta_sec: Some((total as f64 * SECS_PER_REQUEST) as u64), requests_today: self.requests_today(started_ms), ..Default::default() };
         }
-        // All of NSE's ~3,500 stocks: ~17,500 requests the first run (~2.5 h), ~3,500 a night after (~30 min).
-        tracing::info!(markets = jobs.len(), requests = total, eta_min = (total as f64 * SECS_PER_REQUEST / 60.0).round() as u64, "intraday backfill starting");
+        // All of NSE's ~3,500 stocks back to 2017: ~3,000 daily requests and ~90,000 5m windows the
+        // first time (~13 h at 2 a second, over two days with the day's allowance), ~3,500 a night after.
+        let daily_jobs = jobs.iter().filter(|j| j.base == Interval::D1).count();
+        tracing::info!(markets = jobs.len(), daily = daily_jobs, requests = total, eta_min = (total as f64 * SECS_PER_REQUEST / 60.0).round() as u64, "intraday backfill starting");
 
         let clock = Instant::now();
         let (mut done, mut errors, mut bars) = (0usize, 0usize, 0usize);
+        let mut daily_fetched = 0usize;
         let mut failed: HashSet<usize> = HashSet::new();
         let stop = |outcome: Outcome, phase: Phase| {
             self.save();
@@ -895,8 +1148,8 @@ impl Backfill {
                 if failed.contains(&i) || held(&job.key) {
                     continue;
                 }
-                let Some((from, to)) = next_window(self.cursor(&job.key).span, end, end - job.depth_days * DAY, chunk) else { continue };
-                if !self.has_session(from, to) {
+                let Some((from, to)) = self.window_of(job, end, chunk) else { continue };
+                if job.base != Interval::D1 && !self.has_session(from, to) {
                     self.record_ok(&job.key, from, to);
                     continue;
                 }
@@ -912,14 +1165,33 @@ impl Backfill {
                 if self.limit.is_some_and(|l| done >= l) {
                     return stop(Outcome::Stopped, Phase::Idle);
                 }
-                lock(&self.progress).current = Some(format!("{} {}", job.symbol, job.base.as_str()));
+                if !self.allowance_left(now) {
+                    tracing::info!(done, total, requests_today = self.requests_today(now), "intraday backfill paused: the day's requests are spent");
+                    return stop(Outcome::Stopped, Phase::DailyLimit);
+                }
+                {
+                    let mut p = lock(&self.progress);
+                    p.current = Some(format!("{} {}", job.symbol, job.base.as_str()));
+                    p.stage = Some(match job.base {
+                        Interval::D1 => "daily",
+                        Interval::M1 => "1m",
+                        _ => "5m",
+                    });
+                    p.year = (job.base != Interval::D1).then(|| tradoor_core::time::civil_from_days(IstDate::of_ms(from).0).0);
+                }
+                let left_before = self.left(job, end, chunk);
                 // While the market is open: a request every ~1.5 s at most, leaving the
                 // broker's budget to the live side and the on-demand queue.
                 if self.market_hours(now) {
                     tokio::time::sleep(std::time::Duration::from_millis(MARKET_HOURS_GAP_MS)).await;
                 }
                 match self.fetch(md, job, from, to).await {
-                    Ok(n) => bars += n,
+                    Ok(n) => {
+                        bars += n;
+                        daily_fetched += usize::from(job.base == Interval::D1);
+                        // The market's first found: the windows before it are not asked.
+                        total = total.saturating_sub(left_before.saturating_sub(1).saturating_sub(self.left(job, end, chunk)));
+                    }
                     Err(BrokerError::Auth { expired }) => {
                         tracing::warn!(expired, done, "intraday backfill: the broker refused the token; waiting for a new one");
                         return stop(Outcome::Auth, Phase::WaitingForToken);
@@ -961,9 +1233,21 @@ impl Backfill {
         lock(&self.progress).last_run = Some(finished);
         let outcome = stop(Outcome::Done, Phase::Idle);
         let series = self.series.clone();
-        let bytes = tokio::task::spawn_blocking(move || dir_size(&series)).await.unwrap_or(0);
-        tracing::info!(requests = done, errors, bars, secs = clock.elapsed().as_secs(), stored_mb = bytes / 1_000_000, "intraday backfill done");
+        let older = self.daily.as_ref().map(|d| d.store.dir().to_path_buf());
+        let (bytes, older_bytes) = tokio::task::spawn_blocking(move || (dir_size(&series), older.map_or(0, |d| dir_size(&d)))).await.unwrap_or((0, 0));
+        tracing::info!(requests = done, errors, bars, daily = daily_fetched, secs = clock.elapsed().as_secs(), stored_mb = bytes / 1_000_000, older_daily_mb = older_bytes / 1_000_000, "intraday backfill done");
+        self.audit_daily(daily_fetched).await;
         outcome
+    }
+
+    /// Checks the broker's older daily bars' joins once a run fetched any (`DhanDaily::audit`).
+    async fn audit_daily(&self, fetched: usize) {
+        if fetched == 0 || self.daily.is_none() {
+            return;
+        }
+        // The audit reads every kept market's file and the bhavcopy's first bars: off the async threads.
+        let Some(audit) = self.daily.as_ref().map(|d| d.audit.clone()) else { return };
+        let _ = tokio::task::spawn_blocking(move || audit()).await;
     }
 
     /// Waits `for_ms` at most, or until a market is asked for on demand.
@@ -1005,6 +1289,13 @@ impl Backfill {
                 if self.serve_today_due(&*md).await == Outcome::Auth {
                     refused = Some((md.token(), (self.now)()));
                 }
+                continue;
+            }
+            if self.behind(now) && self.allowed(now) && !self.allowance_left(now) {
+                // The day's requests are spent: on from IST midnight (the on-demand queue still served).
+                self.set_phase(Phase::DailyLimit);
+                let midnight = IstDate::of_ms(now).add_days(1).at_minute(0);
+                self.rest(midnight - now).await;
                 continue;
             }
             if self.behind(now) && self.allowed(now) {
@@ -1385,8 +1676,13 @@ mod tests {
         assert_eq!(next_window(Some((end - 4 * chunk, end)), end, target, chunk), Some((target, end - 4 * chunk)));
         assert_eq!(next_window(Some((target, end)), end, target, chunk), None);
         assert_eq!(next_window(Some((target, end - 3 * DAY)), end, target, chunk), Some((end - 3 * DAY, end)), "a top-up asks only the days missing");
-        assert_eq!(next_window(Some((target, end - 200 * DAY)), end, target, chunk), Some((end - chunk, end)), "too far behind: from the newest again");
-        assert_eq!(merged(Some((target, end - 200 * DAY)), end - chunk, end), (end - chunk, end));
+        assert_eq!(next_window(Some((target, end - 200 * DAY)), end, target, chunk), Some((end - 200 * DAY, end - 110 * DAY)), "far behind: on from what is kept, a window at a time");
+        assert_eq!(next_window(Some((target, end - 110 * DAY)), end, target, chunk), Some((end - 110 * DAY, end - 20 * DAY)));
+        assert_eq!(merged(Some((target, end - 200 * DAY)), end - 200 * DAY, end - 110 * DAY), (target, end - 110 * DAY), "what was kept stays kept");
+        assert_eq!(depth_within(0, 0), 0);
+        assert_eq!(depth_within(0, 365), 365);
+        assert_eq!(depth_within(90, 365), 90);
+        assert_eq!(depth_within(400, 0), 400);
         assert_eq!(remaining(None, end, target, chunk), 5);
         assert_eq!(remaining(Some((target, end - DAY)), end, target, chunk), 1);
         assert_eq!(backoff(1), HOUR);
@@ -1959,6 +2255,170 @@ mod tests {
         }
     }
 
+    /// The whole history: Dhan's caps (no depth limit, daily bars too).
+    mod deep {
+        use super::*;
+        use std::sync::atomic::AtomicUsize;
+        use tradoor_brokers::HistorySpec;
+
+        /// A bar at 09:15 IST of every weekday from `first` to 2026-12-31.
+        fn days_from(first: IstDate) -> Vec<Candle> {
+            let last = IstDate::from_ymd(2026, 12, 31).unwrap();
+            (first.0..=last.0).map(IstDate).filter(|d| !d.is_weekend()).map(|d| Candle { open_time: d.at_minute(9 * 60 + 15), open: 1.0, high: 2.0, low: 0.5, close: 1.5, volume: 10.0, ..Default::default() }).collect()
+        }
+
+        /// Daily bars (UTC midnights) of every weekday from 2015 to 2018-03-01.
+        fn old_days() -> Vec<Candle> {
+            let (first, last) = (IstDate::from_ymd(2015, 1, 1).unwrap(), IstDate::from_ymd(2018, 3, 1).unwrap());
+            (first.0..=last.0).map(IstDate).filter(|d| !d.is_weekend()).map(|d| Candle { open_time: d.0 * DAY, open: 10.0, high: 11.0, low: 9.0, close: 10.0, volume: 100.0, ..Default::default() }).collect()
+        }
+
+        fn broker() -> Arc<Scripted> {
+            let rel = instrument("RELIANCE_NS", "NSE_EQ:2885");
+            let new = instrument("NEW_NS", "NSE_EQ:1");
+            let mut caps = FakeBroker::new().caps().clone();
+            caps.history = Some(HistorySpec { intervals: vec![Interval::M1, Interval::M5, Interval::D1], max_days_per_request: 90, depth_days: 0, per_sec: 100.0 });
+            Scripted::new(
+                FakeBroker::new()
+                    .with_caps(caps)
+                    .with_instruments(vec![rel.clone(), new.clone()])
+                    // RELIANCE's 5m bars begin 2024-03-04 (Dhan's 3 April 2017, nearer), its days in 2015.
+                    .with_history(rel.id.clone(), Interval::M5, days_from(IstDate::from_ymd(2024, 3, 4).unwrap()))
+                    .with_history(rel.id.clone(), Interval::D1, old_days())
+                    // NEW listed on 2 June 2025.
+                    .with_history(new.id.clone(), Interval::M5, days_from(IstDate::from_ymd(2025, 6, 2).unwrap()))
+                    .with_history(new.id.clone(), Interval::D1, Vec::new()),
+            )
+        }
+
+        fn bhav_first() -> i64 {
+            IstDate::from_ymd(2018, 1, 1).unwrap().0
+        }
+
+        /// A rig keeping all the 5m bars the broker has and its days before the bhavcopy's.
+        fn deep_rig(dir: &Path, now: i64, audits: &Arc<AtomicUsize>) -> Rig {
+            let mut r = rig(dir, &["RELIANCE_NS", "NEW_NS"], now);
+            let me = Arc::get_mut(&mut r.backfill).unwrap();
+            me.depth_5m = 0;
+            let a = audits.clone();
+            me.daily = Some(DailyStage {
+                store: crate::dhan_daily::DhanDaily::open(dir),
+                bhav_first: bhav_first(),
+                first_day: Arc::new(|s: &str| match s {
+                    "RELIANCE_NS" => Some(bhav_first() * DAY),
+                    "NEW_NS" => Some(IstDate::from_ymd(2025, 6, 2).unwrap().0 * DAY),
+                    _ => None,
+                }),
+                audit: Arc::new(move || {
+                    a.fetch_add(1, Ordering::Relaxed);
+                }),
+            });
+            r
+        }
+
+        fn of(calls: &[(String, Interval, i64, i64)], symbol: &str, base: Interval) -> Vec<(i64, i64)> {
+            calls.iter().filter(|c| c.0 == symbol && c.1 == base).map(|c| (c.2, c.3)).collect()
+        }
+
+        #[tokio::test]
+        async fn days_first_then_every_market_s_newest_window_then_back_to_each_one_s_first() {
+            let tmp = temp("deep");
+            let audits = Arc::new(AtomicUsize::new(0));
+            let r = deep_rig(&tmp.0, ist(2026, 12, 14, 20, 0), &audits);
+            let md = broker();
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+            let calls = md.calls();
+            let end = midnight(2026, 12, 15);
+
+            // The days before the bhavcopy's first: RELIANCE's alone (NEW listed since), first of all.
+            assert_eq!((calls[0].0.as_str(), calls[0].1), ("RELIANCE_NS", Interval::D1));
+            assert_eq!((calls[0].2, calls[0].3), crate::dhan_daily::window(bhav_first()));
+            assert!(of(&calls, "NEW_NS", Interval::D1).is_empty());
+            // Then every market's newest window before anyone's older ones.
+            assert_eq!(&calls[1..3].iter().map(|c| (c.0.as_str(), c.1, c.3)).collect::<Vec<_>>(), &[("RELIANCE_NS", Interval::M5, end), ("NEW_NS", Interval::M5, end)]);
+
+            // RELIANCE walks back until a window's bars start late: twelve windows, none before.
+            let rel = of(&calls, "RELIANCE_NS", Interval::M5);
+            assert_eq!(rel.len(), 12, "{rel:?}");
+            assert!(rel.windows(2).all(|w| w[1].1 == w[0].0));
+            assert_eq!(rel.last().unwrap().0, end - 12 * 90 * DAY);
+            assert_eq!(r.backfill.cursor("RELIANCE_NS/5m").earliest, Some(end - 12 * 90 * DAY), "remembered: never asked again");
+            // NEW stops a week before its listing, with no request to find it.
+            let new = of(&calls, "NEW_NS", Interval::M5);
+            assert_eq!(new.len(), 7);
+            assert_eq!(new.last().unwrap().0, IstDate::from_ymd(2025, 5, 26).unwrap().at_minute(0));
+            assert_eq!(r.backfill.cursor("NEW_NS/5m").earliest, None);
+
+            let kept = r.intraday.read("RELIANCE_NS", Interval::M5, 0, i64::MAX).unwrap();
+            assert_eq!(kept.first().unwrap().open_time, ist(2024, 3, 4, 9, 15), "all of it");
+            let days = r.backfill.daily.as_ref().unwrap().store.read("RELIANCE_NS");
+            assert_eq!(days.first().unwrap().open_time, IstDate::from_ymd(2015, 1, 1).unwrap().0 * DAY);
+            assert!(days.last().unwrap().open_time < (bhav_first() + crate::dhan_daily::OVERLAP_DAYS) * DAY);
+            assert_eq!(audits.load(Ordering::Relaxed), 1, "the joins checked once the days are in");
+
+            let p = r.backfill.progress();
+            assert_eq!((p.done, p.total, p.errors), (calls.len(), calls.len(), 0), "the total came down to what was asked");
+            assert_eq!(p.requests_today, calls.len());
+
+            // The next night: one top-up a market, nothing older, no days again.
+            r.now.store(ist(2026, 12, 15, 20, 0), Ordering::Relaxed);
+            assert!(r.backfill.behind(r.now.load(Ordering::Relaxed)));
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+            let more = md.calls()[calls.len()..].to_vec();
+            assert_eq!(more.iter().map(|c| (c.0.as_str(), c.1, c.2, c.3)).collect::<Vec<_>>(), vec![("RELIANCE_NS", Interval::M5, end, end + DAY), ("NEW_NS", Interval::M5, end, end + DAY)]);
+            assert_eq!(audits.load(Ordering::Relaxed), 1, "no days fetched: no check");
+        }
+
+        #[tokio::test]
+        async fn the_day_s_allowance_stops_a_run_and_the_next_day_goes_on_where_it_was() {
+            let tmp = temp("allowance");
+            let audits = Arc::new(AtomicUsize::new(0));
+            let now = ist(2026, 12, 14, 20, 0);
+            {
+                let mut r = deep_rig(&tmp.0, now, &audits);
+                Arc::get_mut(&mut r.backfill).unwrap().per_day = 5;
+                let md = broker();
+                assert_eq!(r.backfill.pass(&*md).await, Outcome::Stopped);
+                assert_eq!(md.calls().len(), 5);
+                let p = r.backfill.progress();
+                assert_eq!((p.phase, p.requests_today, p.running), (Phase::DailyLimit, 5, false));
+                assert_eq!(p.next_run, Some(midnight(2026, 12, 15)), "on from IST midnight");
+                assert!(r.backfill.behind(now) && !r.backfill.allowance_left(now));
+            }
+            // A restart, the next day (a Tuesday evening): the count and the cursors come from the file.
+            let mut r = deep_rig(&tmp.0, ist(2026, 12, 14, 23, 0), &audits);
+            Arc::get_mut(&mut r.backfill).unwrap().per_day = 5;
+            assert!(!r.backfill.allowance_left(ist(2026, 12, 14, 23, 0)), "still spent that day");
+            assert!(r.backfill.allowance_left(ist(2026, 12, 15, 0, 1)), "spent no more at IST midnight");
+            r.now.store(ist(2026, 12, 15, 0, 1), Ordering::Relaxed);
+            let md = broker();
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Stopped);
+            let calls = md.calls();
+            assert_eq!(calls.len(), 5);
+            assert!(calls.iter().all(|c| c.1 == Interval::M5), "the days are in already: {calls:?}");
+            // On from where it stopped: RELIANCE's and NEW's third windows, none asked twice.
+            let end = midnight(2026, 12, 15);
+            assert_eq!((calls[0].0.as_str(), calls[0].2, calls[0].3), ("RELIANCE_NS", end - 3 * 90 * DAY, end - 2 * 90 * DAY));
+        }
+
+        #[test]
+        fn a_walk_back_that_finds_nothing_or_a_late_start_is_the_market_s_first() {
+            let tmp = temp("earliest-rule");
+            let r = rig(&tmp.0, &["RELIANCE_NS"], ist(2026, 12, 14, 20, 0));
+            let job = Job { key: "RELIANCE_NS/5m".into(), symbol: "RELIANCE_NS".into(), base: Interval::M5, depth_days: 0, instrument: instrument("RELIANCE_NS", "NSE_EQ:2885"), listed: None };
+            let end = midnight(2026, 12, 15);
+            let (y, m, d) = HISTORY_FLOOR;
+            assert_eq!(r.backfill.target(&job, end), IstDate::from_ymd(y, m, d).unwrap().at_minute(0), "all: down to the floor");
+            r.backfill.record_ok(&job.key, end - 90 * DAY, end);
+            r.backfill.record_earliest(&job.key, end - 90 * DAY);
+            assert_eq!(r.backfill.target(&job, end), end - 90 * DAY);
+            assert_eq!(r.backfill.window_of(&job, end, 90 * DAY), None, "not asked again");
+            assert_eq!(r.backfill.window_of(&job, end + DAY, 90 * DAY), Some((end, end + DAY)), "topped up still");
+            let year = Job { depth_days: 365, key: "TCS_NS/5m".into(), ..job };
+            assert_eq!(r.backfill.target(&year, end), end - 365 * DAY);
+        }
+    }
+
     #[test]
     fn progress_reads_as_the_status_shows_it() {
         let p = BackfillProgress { running: true, phase: Phase::WaitingForToken, done: 3, total: 10, eta_sec: Some(4), ..Default::default() };
@@ -1967,5 +2427,9 @@ mod tests {
         assert_eq!(v["etaSec"], 4);
         assert!(v.get("lastRun").is_some() && v.get("nextRun").is_some());
         assert_eq!(v["skippedSample"], serde_json::json!([]));
+        let p = BackfillProgress { running: true, phase: Phase::Running, done: 45_210, total: 110_000, stage: Some("5m"), year: Some(2019), requests_today: 61_000, ..Default::default() };
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!((v["stage"].as_str(), v["year"].as_i64(), v["requestsToday"].as_u64()), (Some("5m"), Some(2019), Some(61_000)));
+        assert_eq!(serde_json::to_value(Phase::DailyLimit).unwrap(), "daily-limit");
     }
 }

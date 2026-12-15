@@ -490,22 +490,28 @@ impl Indices {
         out
     }
 
-    /// An Indian stock's bars, as an index's are answered and kept.
-    fn stock_bars(&self, stocks: &Bhavcopy, symbol: &str, interval: &str, start: Option<i64>, end: Option<i64>, limit: i64) -> Result<Bytes, ApiError> {
+    /// An Indian stock's bars, as an index's are answered and kept. With
+    /// `older` (a signed-in account's ask), an NSE stock's or index's broker
+    /// days before the bhavcopy's go first (dhan_daily.rs).
+    #[allow(clippy::too_many_arguments)]
+    fn stock_bars(&self, stocks: &Bhavcopy, symbol: &str, interval: &str, start: Option<i64>, end: Option<i64>, limit: i64, older: Option<&crate::dhan_daily::DhanDaily>) -> Result<Bytes, ApiError> {
         let length = Interval::parse(interval).ok_or_else(|| ApiError::bad_request("no such bar length"))?;
         let limit = limit.clamp(1, MAX_BARS);
-        let key = format!("{symbol}|{interval}|{start:?}|{end:?}|{limit}");
+        let older = older.filter(|_| Self::joins_older(stocks));
+        let key = format!("{symbol}|{interval}|{start:?}|{end:?}|{limit}|{}", older.is_some());
         // The stocks' own rebuilds move the answers on too.
         // BSE's too, for an NSE stock's history before it listed there (`stitched_bars`).
         let bse_gen = self.exchange(crate::bhavcopy::Exch::Bse).map_or(0, |b| b.generation.load(Ordering::Relaxed));
         let generation = self.generation.load(Ordering::Relaxed).wrapping_add(stocks.generation.load(Ordering::Relaxed) << 32).wrapping_add(bse_gen << 48);
+        // The broker's older days kept since move an account's answers on too.
+        let generation = generation.wrapping_add(older.map_or(0, |o| o.generation()).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         if let Some((g, body)) = self.answers.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             if *g == generation {
                 return Ok(body.clone());
             }
         }
         let round = |v: f64| (v * 100.0).round() / 100.0;
-        let bars = self.stitched_bars(stocks, symbol, length, start, end, limit as usize);
+        let bars = self.stitched_bars(stocks, symbol, length, start, end, limit as usize, older);
         let bars = bars.iter().map(|c| Value::from(vec![c.open_time as f64, round(c.open), round(c.high), round(c.low), round(c.close), c.volume])).collect();
         Ok(self.answer(key, generation, bars))
     }
@@ -513,12 +519,17 @@ impl Indices {
     /// An NSE stock's bars, and before its first on NSE, its company's on BSE where it
     /// traded there first (listed on BSE, moved to NSE later): one chart of its whole
     /// history. Prices are alike across the two; BSE's volumes are smaller.
-    fn stitched_bars(&self, stocks: &Bhavcopy, symbol: &str, length: Interval, start: Option<i64>, end: Option<i64>, limit: usize) -> Vec<tradoor_core::Candle> {
-        let bars = stocks.bars(symbol, length, start, end, limit);
+    #[allow(clippy::too_many_arguments)]
+    fn stitched_bars(&self, stocks: &Bhavcopy, symbol: &str, length: Interval, start: Option<i64>, end: Option<i64>, limit: usize, older: Option<&crate::dhan_daily::DhanDaily>) -> Vec<tradoor_core::Candle> {
+        let read = |start: Option<i64>, end: Option<i64>, limit: usize| match older {
+            Some(o) => stocks.bars_joined(symbol, length, start, end, limit, o),
+            None => stocks.bars(symbol, length, start, end, limit),
+        };
+        let bars = read(start, end, limit);
         if stocks.exchange() != crate::bhavcopy::Exch::Nse {
             return bars;
         }
-        let Some(first) = stocks.bars(symbol, length, Some(i64::MIN), None, 1).first().map(|c| c.open_time) else { return bars };
+        let Some(first) = read(Some(i64::MIN), None, 1).first().map(|c| c.open_time) else { return bars };
         // Only where the bars asked for reach back past NSE's first.
         // Without a start, NSE's run short of the limit: it has no more going back.
         let reaches = match start {
@@ -534,6 +545,11 @@ impl Indices {
         let before = end.map_or(first - 1, |e| e.min(first - 1));
         let older = bse.bars(&bo, length, start, Some(before), limit.saturating_sub(if start.is_some() { 0 } else { bars.len() }));
         join_older(older, bars, first, start.is_some(), limit)
+    }
+
+    /// Whether the broker's older days are joined before these stocks': NSE's and its indices'.
+    fn joins_older(stocks: &Bhavcopy) -> bool {
+        matches!(stocks.exchange(), crate::bhavcopy::Exch::Nse | crate::bhavcopy::Exch::NseIndex)
     }
 
     /// The daily series kept in files under `symbol`.
@@ -554,7 +570,12 @@ impl Indices {
         if actions.is_empty() {
             return crate::intraday::Daily::default();
         }
-        let closes = stocks.bars(symbol, Interval::D1, None, None, usize::MAX).into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect();
+        // The broker's older days too, for the intraday bars before the bhavcopy's first.
+        let days = match crate::dhan_daily::handle().filter(|_| Self::joins_older(stocks)) {
+            Some(o) => stocks.bars_joined(symbol, Interval::D1, None, None, usize::MAX, &o),
+            None => stocks.bars(symbol, Interval::D1, None, None, usize::MAX),
+        };
+        let closes = days.into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect();
         crate::intraday::Daily { actions, closes }
     }
 }
@@ -975,7 +996,10 @@ pub async fn candles(State(state): State<AppState>, headers: HeaderMap, Query(as
         if !matches!(ask.interval.as_str(), "1d" | "1w" | "1M") {
             return Err(ApiError::bad_request("Indian stocks have daily bars only: choose 1D or longer"));
         }
-        return Ok(json(state.indices.stock_bars(stocks, &ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500))?));
+        // An account's NSE days reach back past the bhavcopy's with the broker's (dhan_daily.rs): kept private.
+        let older = crate::dhan_daily::handle().filter(|_| account && Indices::joins_older(stocks));
+        let body = state.indices.stock_bars(stocks, &ask.symbol, &ask.interval, ask.start, ask.end, ask.limit.unwrap_or(500), older.as_deref())?;
+        return Ok(if older.is_some() { private_json(body) } else { json(body) });
     }
     // The index futures' and BANKEX's days: the broker's, to an account only (index_futures.rs).
     if let Some(h) = crate::index_futures::handle().filter(|_| crate::index_futures::handles(&ask.symbol)) {
@@ -1021,7 +1045,7 @@ pub async fn latest(State(state): State<AppState>, headers: HeaderMap, Query(ask
         } else if let Some(stocks) = state.indices.stock(symbol) {
             // A stock has no bar shorter than a day: a watchlist's other lengths are its days.
             let interval = if matches!(ask.interval.as_str(), "1w" | "1M") { ask.interval.as_str() } else { "1d" };
-            let bars = state.indices.stock_bars(stocks, symbol, interval, None, None, 2)?;
+            let bars = state.indices.stock_bars(stocks, symbol, interval, None, None, 2, None)?;
             // An account's NSE day, live: the forming daily bar from the broker's feed over the bhavcopy's.
             match live_day(&state, account, symbol).filter(|_| interval == "1d") {
                 Some(day) => {

@@ -18,7 +18,8 @@
 //! ```
 //!
 //! **Orders.** Every order carries an idempotent tag `{positionId}:{role}:{n}`
-//! (role `entry`, `stop`, `partial` or `exit`), and its id is kept with the
+//! (role `entry`, `stop`, `partial` or `exit`; a carry's two market orders
+//! `carry-sell` and `carry-buy`, handled where they are placed), and its id is kept with the
 //! position and [`OrderRole`](tradoor_engine::OrderRole) it belongs to, so a
 //! paper fill goes back to `Position::on_fill`. A fill is handled once (by
 //! order id), whether it came from `on_price` or at placement.
@@ -139,7 +140,14 @@ impl MarketInfo for ServerInfo {
 
 /// The service with the server's sources; its loop runs on the hub's events.
 pub fn start(data_dir: &std::path::Path, hub: Option<Arc<crate::live::LiveHub>>, info: ServerInfo, clock: &NseClock) -> Arc<Trade> {
-    let trade = Trade::open(data_dir, hub, Arc::new(info), clock.clone(), Arc::new(tradoor_brokers::now_ms));
-    trade.spawn();
+    start_with(data_dir, hub, Arc::new(info), clock, Arc::new(tradoor_brokers::now_ms), std::time::Duration::from_secs(1))
+}
+
+/// [`start`] with sources, a clock and a timer period of the caller's: replay
+/// mode (`replay.rs`) runs it on the replay's clock with a timer fast enough
+/// for its minutes (the entry window, 15:00, 15:15 and the close in market time).
+pub fn start_with(data_dir: &std::path::Path, hub: Option<Arc<crate::live::LiveHub>>, info: Arc<dyn MarketInfo>, clock: &NseClock, now: crate::live::Clock, every: std::time::Duration) -> Arc<Trade> {
+    let trade = Trade::open(data_dir, hub, info, clock.clone(), now);
+    trade.spawn_every(every);
     trade
 }

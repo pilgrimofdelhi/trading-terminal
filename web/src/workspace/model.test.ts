@@ -74,6 +74,25 @@ Deno.test('a chart keeps how its studies draw, and nothing that cannot be a styl
   assertEquals((validate(JSON.parse(JSON.stringify(doc)))!.panels[chart.id] as ChartPanelState).studyStyles, {});
 });
 
+Deno.test("a chart keeps its own look and percentage scale, and nothing that cannot be a theme value; one saved before them has none", () => {
+  const doc = defaultWorkspace();
+  const chart = Object.values(doc.panels).find((p) => p.type === 'chart')! as ChartPanelState;
+  const before = validate(JSON.parse(JSON.stringify(doc)))!.panels[chart.id] as ChartPanelState;
+  assertEquals([before.chartTheme, before.pct], [undefined, undefined]);
+  chart.pct = true;
+  chart.chartTheme = { background: '#ffffff', bull: '#089981', 'ui.legendBar': '0', tickGap: '36' };
+  const look = chart.chartTheme as Record<string, unknown>;
+  look['bad key'] = '#000000';
+  look.grid = 1;
+  look.text = 'x'.repeat(41);
+  const back = validate(JSON.parse(JSON.stringify(doc)))!.panels[chart.id] as ChartPanelState;
+  assertEquals(back.pct, true);
+  assertEquals(back.chartTheme, { background: '#ffffff', bull: '#089981', 'ui.legendBar': '0', tickGap: '36' });
+  // Junk alone: no look at all.
+  chart.chartTheme = 'white' as unknown as Record<string, string>;
+  assertEquals((validate(JSON.parse(JSON.stringify(doc)))!.panels[chart.id] as ChartPanelState).chartTheme, undefined);
+});
+
 Deno.test('a chart keeps its heatmap settings, every exchange of Aggregate with them', async () => {
   const { HEAT_DEFAULTS, writeHeat } = await import('../lib/heatmap.ts');
   const exchanges = ['bybit', 'okx', 'bitget', 'kraken', 'gate', 'aster', 'htx', 'bitfinex', 'bitstamp', 'bingx'].flatMap((e) => [`${e}-perp`, `${e}-spot`]).join(',');

@@ -30,6 +30,15 @@ Deno.test('the grid one way only, and a background fading to a second colour', (
   assertEquals(candleStyles({ gradient: '1', gradientColor: '#102030' }), 'chart/gradient=#102030,1');
 });
 
+Deno.test('a chart’s own settings: hollow candles, the line’s price, label spacing, the last price’s tag, the countdown and the crosshair', () => {
+  assertEquals(candleStyles({ hollow: '1', lineSource: '4' }), 'price/hollow=1;price/lineSource=4');
+  assertEquals(candleStyles({ tickGap: '36' }), 'chart/tickGap=36');
+  assertEquals(candleStyles({ lastBadge: '0', countdown: '0' }), 'price/lastBadge=,1,1;chart/countdown=,1,1');
+  assertEquals(candleStyles({ lastBadge: '1', countdown: '1' }), '', 'on, as they always were');
+  assertEquals(candleStyles({ crossStyle: '0' }), 'chart/crosshair=,1,0,0', 'solid');
+  assertEquals(candleStyles({ crossWidth: '2' }), 'chart/crosshair=,2,0,1', 'dashed, thicker');
+});
+
 Deno.test('a colour reads on a background when their brightness is apart', () => {
   assertEquals(readableOn('#FFFFFF', '#FFFFFF'), false);
   assertEquals(readableOn('#000000', '#FFFFFF'), true);

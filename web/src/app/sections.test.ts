@@ -2,14 +2,14 @@
 /** The top bar's trading group: what is on it, its keys, and where each section opens. */
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { addPanel, defaultWorkspace, indiaWorkspace, newPanel, PANEL_TITLE, PANEL_TYPES, removePanel, tabsOf, type WorkspaceDoc } from '../workspace/model.ts';
-import { drawerId, drawerWidth, keyText, MORE, routeOf, SECTIONS, sectionOfKey } from './sections.ts';
+import { defaultDrawerWidth, drawerId, drawerWidth, keyText, MORE, routeOf, SECTIONS, sectionOfKey } from './sections.ts';
 
 const key = (code: string, mods: Partial<Record<'altKey' | 'shiftKey' | 'ctrlKey' | 'metaKey', boolean>> = { altKey: true, shiftKey: true }) => ({ altKey: false, shiftKey: false, ctrlKey: false, metaKey: false, key: '', code, ...mods });
 
 Deno.test('the bar holds the trader\'s sections in a day\'s order, and More the rest of the India ones', () => {
   assertEquals(SECTIONS.map((s) => s.label), ['Plan', 'Account', 'Journal', 'Screener', 'Pulse']);
   assertEquals(SECTIONS.map((s) => s.type), ['tradeplan', 'account', 'journal', 'screener', 'pulse']);
-  assertEquals([...MORE], ['breadth', 'sectors', 'holdings', 'stock360', 'financials', 'filings']);
+  assertEquals([...MORE], ['breadth', 'sectors', 'holdings', 'stock360', 'financials', 'seasonality', 'filings']);
   // Every one is a panel the add-panel menu offers too, and none is in both places.
   for (const t of [...SECTIONS.map((s) => s.type), ...MORE]) assert(PANEL_TYPES.includes(t), t);
   assertEquals(new Set([...SECTIONS.map((s) => s.type), ...MORE]).size, SECTIONS.length + MORE.length);
@@ -73,4 +73,7 @@ Deno.test('the drawer keeps one panel a section, and a width that leaves the cha
   assertEquals(drawerWidth(100, 1600), 360);
   assertEquals(drawerWidth(Number.NaN, 1600), 720);
   assertEquals(drawerWidth(720, 500), 360, 'a narrow window: the least it can be');
+  assertEquals(defaultDrawerWidth(1600), 720);
+  assertEquals(defaultDrawerWidth(1280), 704, 'a narrower window: 55% of it');
+  assertEquals(drawerWidth(Number.NaN, 1280), 704);
 });

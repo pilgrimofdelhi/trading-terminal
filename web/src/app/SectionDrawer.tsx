@@ -15,7 +15,7 @@ import { readPref, writePref } from '../lib/prefs';
 import { PanelView } from '../workspace/Layout';
 import { addPanel, newPanel, PANEL_TITLE, tabsOf, type Panel, type PanelType } from '../workspace/model';
 import { detached, dropDetached, focusedPanel, focusPanel, holdDetached, marketOf, targetChart, timeframeOf, update } from '../workspace/store';
-import { drawerId, drawerWidth } from './sections';
+import { defaultDrawerWidth, drawerId, drawerWidth } from './sections';
 import { isTypingTarget, overlay } from './ui';
 import './section-drawer.css';
 
@@ -29,7 +29,7 @@ export default function SectionDrawer(props: { type: PanelType; onClose(): void 
     holdDetached({ ...newPanel(props.type, from ? { link: from.link, market: marketOf(from), timeframe: timeframeOf(from) } : undefined), id });
   }
   const panel = () => detached[id] as Panel | undefined;
-  const [width, setWidth] = createSignal(drawerWidth(Number(readPref(WIDTH_KEY) ?? 720), innerWidth));
+  const [width, setWidth] = createSignal(drawerWidth(Number(readPref(WIDTH_KEY) ?? defaultDrawerWidth(innerWidth)), innerWidth));
 
   const pin = () => {
     const p = panel();

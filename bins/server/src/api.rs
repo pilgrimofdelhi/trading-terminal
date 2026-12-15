@@ -85,6 +85,8 @@ pub struct AppState {
     pub depth: Arc<crate::depth::DepthBook>,
     /// Stonky's automatic trade journal (`/api/journal/{trades,stats,export.csv}`, the owner's alone).
     pub auto_journal: Arc<crate::journal::auto::AutoJournal>,
+    /// Replay mode's feed and clock (`/api/replay`, the owner's alone); absent unless `TRADOOR_REPLAY` is set.
+    pub replay: Option<Arc<crate::replay::Replay>>,
 }
 
 /// An error with the status it answers with. The message goes to the client,
@@ -167,8 +169,13 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         Box::pin(async move { crate::brokers::caller_of(&state, &headers).await })
     });
     let trade = crate::trade::api::router(crate::trade::api::TradeApi { trade: state.trade.clone(), auth: auth.clone() });
+    let replay = state.replay.clone().map(|r| crate::replay::router(crate::replay::ReplayApi { replay: r, auth: auth.clone() }));
     let auto_journal = crate::journal::auto::api::router(crate::journal::auto::api::JournalApi { journal: state.auto_journal.clone(), auth });
-    let api = Router::new()
+    let mut api = Router::new();
+    if let Some(r) = replay {
+        api = api.nest("/replay", r);
+    }
+    let api = api
         .nest("/trade", trade)
         .merge(auto_journal)
         .route("/health", get(health))

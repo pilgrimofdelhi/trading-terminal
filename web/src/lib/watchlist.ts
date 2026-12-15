@@ -95,3 +95,15 @@ export const readHidden = (raw: unknown): WatchPart[] => (Array.isArray(raw) ? W
 export const ROW_LIMITS = [5, 10, 15, 20, 0] as const;
 export const DEFAULT_ROWS = 10;
 export const readRows = (raw: unknown): number => ((ROW_LIMITS as readonly unknown[]).includes(raw) ? (raw as number) : DEFAULT_ROWS);
+
+// ------------------------------------------------------------ how a panel shows its list
+
+/** Sections as the list has them, every market grouped by its flag colour, or one plain list. */
+export type WatchView = 'sections' | 'flag' | 'flat';
+/** The columns a list sorts by: the symbol, the month's change, last price, the day's change, RS or volume. */
+export type SortCol = 'sym' | 'spark' | 'last' | 'chg' | 'vol';
+export interface WatchSort {
+  col: SortCol;
+  /** 1 smallest first, -1 largest first. */
+  dir: 1 | -1;
+}

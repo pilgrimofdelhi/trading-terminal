@@ -1,12 +1,15 @@
 /* Trade Journal panel (panels/TradeJournalPanel): loaded with the panel's chunk. */
 .jr { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; container-type: inline-size; font-size: .75rem; }
 .jr-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 6px; border-bottom: 1px solid var(--border); }
+/* Its rows as tall as they wrap to (a toolbar is otherwise one 26px line). */
+.toolbar.jr-bar { flex: none; height: auto; min-height: 26px; }
 .jr-bar .grow, .jr-list-head .grow, .jr-d-head .grow { flex: 1; }
-.jr-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+/* A segmented control wraps in a narrow panel rather than losing its last choices. */
+.jr-seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
 .jr-seg button { background: none; border: 0; color: var(--muted); padding: 3px 7px; cursor: pointer; font: inherit; }
 .jr-seg button + button { border-left: 1px solid var(--border); }
 .jr-seg button.on { background: var(--surface-3); color: var(--text); }
-.jr-sel, .jr-date { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 2px 4px; font: inherit; max-width: 150px; }
+.jr-sel, input.jr-date { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 2px 4px; font: inherit; max-width: 150px; height: auto; min-height: 1.9em; line-height: 1.4; }
 .jr-btn, .jr-chip { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 3px 8px; cursor: pointer; font: inherit; }
 .jr-btn:disabled { opacity: .4; cursor: default; }
 .jr-chip.on { border-color: var(--info); }
@@ -19,10 +22,11 @@
 .jr .flat, .jr .dim { color: var(--muted); }
 
 .jr-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 6px; }
-.jr-card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+/* Each card a query container: a long figure shrinks to the card rather than breaking after its sign. */
+.jr-card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; min-width: 0; container-type: inline-size; }
 .jr-card-l { color: var(--muted); font-size: .6875rem; }
-.jr-card-v { font-size: 1rem; }
-.jr-card-s { color: var(--dim); font-size: .6875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jr-card-v { font-size: clamp(.75rem, 12cqi, 1rem); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jr-card-s { color: var(--dim); font-size: .6875rem; line-height: 1.35; overflow-wrap: anywhere; }
 
 .jr-equity { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
 .jr-eq-head { display: flex; gap: 12px; color: var(--muted); font-size: .6875rem; margin-bottom: 4px; }
@@ -56,17 +60,19 @@ span.jr-eq-n { color: var(--warn); }
 .jr-src { margin-left: 4px; font-size: .625rem; color: var(--info); border: 1px solid var(--info); border-radius: 3px; padding: 0 3px; }
 .jr-tag { display: inline-flex; align-items: center; gap: 2px; margin-right: 3px; padding: 0 5px; border-radius: 9px; background: var(--surface-3); color: var(--muted); font-size: .6875rem; }
 .jr-tag.mine { color: var(--text); border: 1px solid var(--border); }
-.jr-tag button { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 0 0 2px; font: inherit; }
+.jr-tag button { display: inline-flex; align-items: center; justify-content: center; min-width: 12px; min-height: 12px; background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 0 0 2px; font: inherit; }
 .jr-list { display: flex; flex-direction: column; gap: 4px; }
 .jr-list-head { display: flex; align-items: center; gap: 6px; }
 
 .jr-drawer-back { position: absolute; inset: 0; background: color-mix(in oklab, var(--bg) 45%, transparent); display: flex; justify-content: flex-end; z-index: 5; }
 .jr-drawer { width: min(520px, 100%); height: 100%; overflow-y: auto; background: var(--surface); border-left: 1px solid var(--border); padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; box-shadow: -8px 0 24px rgb(0 0 0 / 25%); }
+/* Its parts at their own heights, the drawer scrolling: shrunk to fit, the mini chart's canvas spilled over the figures below it. */
+.jr-drawer > * { flex: none; }
 .jr-d-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .jr-d-sub { color: var(--muted); }
 .jr-d-r { font-size: 1rem; }
 .jr-x { background: none; border: 0; color: var(--muted); font-size: 1.125rem; cursor: pointer; }
-.jr-chart { position: relative; min-height: 60px; }
+.jr-chart { position: relative; min-height: 60px; min-width: 0; }
 .jr-chart canvas { width: 100%; display: block; }
 .jr-legend { display: flex; gap: 10px; font-size: .6875rem; color: var(--muted); }
 .jr-l-entry { color: var(--info); }
@@ -103,26 +109,32 @@ span.jr-eq-n { color: var(--warn); }
 .jr-track i.pos { background: var(--bull); }
 .jr-track i.neg { background: var(--bear); }
 .jr-cal { display: flex; flex-direction: column; gap: 6px; }
-.jr-cal-head { display: flex; align-items: center; gap: 6px; }
+.jr-cal-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .jr-cal-head .grow { flex: 1; }
 .jr-cal-month { min-width: 116px; text-align: center; color: var(--text); }
 .jr-cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)) minmax(52px, 1.1fr); gap: 2px; font-variant-numeric: tabular-nums; }
 .jr-wd { padding-bottom: 2px; color: var(--dim); font-size: .6875rem; text-align: center; }
 .jr-day { display: flex; flex-direction: column; justify-content: space-between; align-items: stretch; min-width: 0; min-height: 46px; padding: 3px 5px; border: 0; border-radius: 3px; background: var(--surface-2); color: var(--text); font: inherit; font-size: .6875rem; text-align: right; }
 .jr-day:disabled { cursor: default; }
+/* A day with no trades is still a date to read: not the faded look of a disabled button. */
+.jr-day:disabled { opacity: 1; }
+.jr-day:disabled .jr-date { color: var(--dim); }
 .jr-day.has { cursor: pointer; }
 .jr-day.has:hover { outline: 1px solid var(--muted); }
 .jr-day.blank { background: transparent; }
 .jr-day.today { box-shadow: inset 0 0 0 1px var(--muted); }
-.jr-day.up { background: color-mix(in oklab, var(--bull) calc(var(--s) * 100%), var(--surface-2)); }
-.jr-day.down { background: color-mix(in oklab, var(--bear) calc(var(--s) * 100%), var(--surface-2)); }
+.jr-day.up { background: color-mix(in oklab, var(--bull) calc(var(--s) * 75%), var(--surface-2)); }
+.jr-day.down { background: color-mix(in oklab, var(--bear) calc(var(--s) * 75%), var(--surface-2)); }
+/* On a day's own wash, which already says up or down: the figure and the date in the text's colour, as up's or down's own
+   could not be read on a wash of itself in every theme. */
+.jr-day.has :is(.jr-date, .pos, .neg) { color: var(--text); }
 .jr-day > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jr-date { color: var(--muted); text-align: left; }
 .jr-week { display: flex; align-items: center; justify-content: center; min-height: 46px; border-radius: 3px; background: var(--surface); font-size: .6875rem; }
 
 @container (max-width: 560px) {
   .jr-hide-sm { display: none; }
+  .jr-cal-month { min-width: 0; }
   .jr-day, .jr-week { min-height: 36px; font-size: .625rem; }
   .jr-sel { max-width: 110px; }
-  .jr-card-v { font-size: .875rem; }
 }

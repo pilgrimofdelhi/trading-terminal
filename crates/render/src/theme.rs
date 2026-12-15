@@ -42,6 +42,10 @@ pub struct Theme {
     /// page's own where the candles' are lost on the chart (white on white).
     pub study_up: Color,
     pub study_down: Color,
+    /// A measure's rise and fall: the studies' up and down, made by the page to
+    /// stand out from the chart's background. `None` until the page sends them.
+    pub measure_up: Option<Color>,
+    pub measure_down: Option<Color>,
     pub font_px: f32,
     /// The chart's text in bold: axis, badges, legends drawn on the chart, footprint numbers.
     pub font_bold: bool,
@@ -79,6 +83,8 @@ impl Default for Theme {
             tpo_poc: Color::hex(0xe6f5d3),
             study_up: Color::hex(0xa4c588),
             study_down: Color::hex(0xd97161),
+            measure_up: None,
+            measure_down: None,
             font_px: 11.0,
             font_bold: false,
         }
@@ -86,6 +92,11 @@ impl Default for Theme {
 }
 
 impl Theme {
+    /// A measure's rise and fall: the page's, else the studies' up and down.
+    pub fn measure_tones(&self) -> (Color, Color) {
+        (self.measure_up.unwrap_or(self.study_up), self.measure_down.unwrap_or(self.study_down))
+    }
+
     /// Set one entry by the name a workspace stores it under. Returns false for an
     /// unknown name or an unparseable value, leaving the theme unchanged.
     pub fn set(&mut self, key: &str, value: &str) -> bool {
@@ -106,6 +117,15 @@ impl Theme {
             return tradoor_core::format::parse_number(value).map(|v| v as f32).filter(|v| (8.0..=20.0).contains(v)).map(|v| self.font_px = v).is_some();
         }
         let Some(color) = Color::parse(value) else { return false };
+        let measure = match key {
+            "measureUp" => Some(&mut self.measure_up),
+            "measureDown" => Some(&mut self.measure_down),
+            _ => None,
+        };
+        if let Some(slot) = measure {
+            *slot = Some(color);
+            return true;
+        }
         let slot = match key {
             "background" => &mut self.background,
             "text" => &mut self.text,
@@ -141,6 +161,17 @@ mod tests {
         assert_eq!((t.study_up, t.study_down), (t.bull, t.bear));
         assert!(t.set("studyUp", "#3fb68b") && t.set("studyDown", "#f0616d"));
         assert_eq!((t.study_up, t.study_down), (Color::hex(0x3fb68b), Color::hex(0xf0616d)));
+    }
+
+    #[test]
+    fn a_measure_takes_the_studies_colours_until_the_page_sends_its_own() {
+        let mut t = Theme::default();
+        assert_eq!(t.measure_tones(), (t.study_up, t.study_down));
+        assert!(t.set("studyUp", "#3fb68b"));
+        assert_eq!(t.measure_tones().0, Color::hex(0x3fb68b));
+        assert!(t.set("measureUp", "#1e7a5a") && t.set("measureDown", "#b02a37"));
+        assert_eq!(t.measure_tones(), (Color::hex(0x1e7a5a), Color::hex(0xb02a37)));
+        assert!(!t.set("measureSideways", "#ffffff"));
     }
 
     #[test]

@@ -24,8 +24,14 @@ export const PRESETS: Record<string, { kind: string; style: Style }> = {
   forecast: { kind: 'trendline', style: { rightArrow: true, stats: true, priceLabels: true, color: '#26a69a', width: 2 } },
 };
 
+/** The rail's measure (and shift + drag): the engine's measure, shown until
+ *  the next click and never saved, so it keeps no look and takes the theme's colours. */
+export const RULER = 'ruler';
+/** Tools that save nothing, so they work with the Stonky server out of reach. */
+export const LOCAL_TOOLS: ReadonlySet<string> = new Set([RULER]);
+
 /** The kind the engine draws for a tool. */
-export const engineKind = (tool: string): string => PRESETS[tool]?.kind ?? tool;
+export const engineKind = (tool: string): string => (tool === RULER ? 'measure' : (PRESETS[tool]?.kind ?? tool));
 
 /** What a fresh drawing of each kind looks like before anyone changes it. */
 export function factoryStyle(kind: string): Style {

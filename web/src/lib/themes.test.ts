@@ -1,5 +1,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert';
 import { THEME_KEYS, THEMES, themeOf, withTheme } from './themes.ts';
+import { CHART_THEME, studyTones, UI_THEME } from './theme.ts';
+import { contrast as wcag, luminance, hexRgb, measureTones } from './contrast.ts';
 
 const SWITCHES = ['candleBody', 'candleBorder', 'candleWick', 'candlePrev', 'grid', 'gridAxes', 'gradient'];
 
@@ -58,4 +60,18 @@ Deno.test('picking a theme keeps the font and the time zone', () => {
   assertEquals(after['ui.timeZone'], 'Asia/Jakarta');
   assertEquals(after.bull, THEMES[1]!.colors.bull);
   assertEquals(after['ui.scheme'], undefined, 'a dark theme leaves no light scheme behind');
+});
+
+Deno.test('every theme’s measure stands out from its chart, and its label reads on it', () => {
+  // The engine's `Color::ink`: near-black on a colour past 0.179 of luminance, near-white below.
+  const ink = (hex: string) => (luminance(hexRgb(hex)) > 0.179 ? '#0f0f0f' : '#f2f5f2');
+  for (const t of THEMES) {
+    const get = (name: string) => t.colors[name] ?? (CHART_THEME.find((x) => x.name === name) ?? UI_THEME.find((x) => x.name === name))!.value;
+    const [up, down] = measureTones(...studyTones(get), get('background'));
+    for (const [side, c] of [['rise', up], ['fall', down]] as const) {
+      assert(wcag(c, get('background')) >= 3, `${t.id}: a ${side}'s box and arrows ${wcag(c, get('background')).toFixed(2)}`);
+      assert(wcag(ink(c), c) >= 4.5, `${t.id}: a ${side}'s label ${wcag(ink(c), c).toFixed(2)}`);
+    }
+    if (t.id === 'stonky-lime') assertEquals([up, down], [get('bull'), get('bear')], 'a theme whose candles read keeps them');
+  }
 });

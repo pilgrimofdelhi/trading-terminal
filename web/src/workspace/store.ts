@@ -10,8 +10,9 @@ import { api, ApiError } from '../lib/api';
 import { identity } from '../lib/owner';
 import { readJson, readPref, writePref } from '../lib/prefs';
 import { indiaWorkspace, panelTimeframe, tabsOf, validate, type ChartPanelState, type LinkColor, type Panel, type SyncState, type WorkspaceDoc } from './model';
-import { aheadOf, keepMarkets, merge, merge3, moveTo, pack, sameDoc, unpack } from './desktops';
+import { aheadOf, keepMarkets, merge, merge3, moveTo, pack, sameDoc, unpack, type MergeWatch } from './desktops';
 import { allTimeframes } from '../lib/timeframes';
+import { ensureWatch, type WatchStore } from '../lib/watch-store';
 
 const LOCAL_KEY = 'workspace';
 /** Whose the local copy is, written beside it. */
@@ -167,6 +168,8 @@ export function saveNow(): void {
 export function update(mutate: (draft: WorkspaceDoc) => void): void {
   const draft = structuredClone(unwrap(doc));
   mutate(draft);
+  // A new watchlist panel shows a list that exists.
+  ensureWatch(draft, false);
   // A reset brings a list of its own, stored-form: open its first.
   if (!draft.desktops.some((d) => d.id === activeDesktop() && !d.root)) {
     const next = unpack(draft, activeDesktop());
@@ -345,7 +348,16 @@ export function setThemeValue(key: string, value: string | null): void {
 }
 
 export function resetWorkspace(): void {
-  update((d) => Object.assign(d, indiaWorkspace()));
+  // The reader's lists, flags and notes are theirs, not the layout's.
+  update((d) => Object.assign(d, indiaWorkspace(), { watch: d.watch }));
+}
+
+/** The shared watchlists, flags and notes changed: cloned, mutated, reconciled, saved. */
+export function patchWatch(mutate: (draft: WatchStore) => void): void {
+  const draft = structuredClone(unwrap(doc.watch));
+  mutate(draft);
+  setDoc('watch', reconcile(draft));
+  touched();
 }
 
 // ---------------------------------------------------------------- server
@@ -366,9 +378,13 @@ function open(next: WorkspaceDoc, keep = false): void {
   rewarm(unwrap(doc));
 }
 
+/** The watchlists' own merge (lib/watch-merge), loaded before the first copy from the server is merged. */
+let mergeWatch: MergeWatch | undefined;
+const loadMerge = (): Promise<unknown> => (mergeWatch ? Promise.resolve() : import('../lib/watch-merge').then((m) => (mergeWatch = m.mergeWatch), () => {}));
+
 /** The server's copy merged with ours; true when ours added to it, and so is still to save. */
 function adopt(server: WorkspaceDoc, keep = false): boolean {
-  const merged = merge3(packed(), server, base);
+  const merged = merge3(packed(), server, base, mergeWatch);
   base = server;
   open(merged, keep);
   saveLocal();
@@ -383,6 +399,7 @@ async function saveServer(): Promise<void> {
   saving = true;
   setSaveState('saving');
   try {
+    await loadMerge();
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const sent = packed();
       const res = await api.saveWorkspace(SERVER_ID, { name: doc.name, doc: sent, version: serverVersion });
@@ -394,7 +411,7 @@ async function saveServer(): Promise<void> {
       }
       // Another tab saved first. The two merge, desktop by desktop, and what ours adds is retried on top of its version.
       const server = validate(res.doc);
-      if (server && !adopt(server, true)) {
+            if (server && !adopt(server, true)) {
         setSaveState('saved');
         break;
       }
@@ -413,10 +430,11 @@ async function saveServer(): Promise<void> {
 
 export async function syncWithServer(): Promise<void> {
   try {
+    await loadMerge();
     const res = await api.workspace(SERVER_ID);
     serverVersion = res.version;
     const server = validate(res.doc);
-    if (!server || adopt(server)) void saveServer();
+        if (!server || adopt(server)) void saveServer();
     else setSaveState('saved');
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) {
@@ -437,11 +455,12 @@ export async function syncWithServer(): Promise<void> {
 async function refresh(): Promise<void> {
   if (saving || saveState() !== 'saved' || document.visibilityState !== 'visible') return;
   try {
+    await loadMerge();
     const res = await api.workspace(SERVER_ID, serverVersion);
     if (res.version === serverVersion || !res.doc || saving || saveState() !== 'saved') return;
     serverVersion = res.version;
     const server = validate(res.doc);
-    // This PC keeps the markets on its charts, as another tab does.
+        // This PC keeps the markets on its charts, as another tab does.
     if (server && adopt(server, true)) void saveServer();
   } catch {
     // Offline for a moment: the next look tries again.

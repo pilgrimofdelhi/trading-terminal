@@ -16,7 +16,10 @@
 //!   tick; up only, so never below breakeven. A trail at or above the bar's
 //!   close exits instead (a stop cannot sit above the price).
 //! - **Carry** (15:00, see [`crate::review`]): to MTF, stop to the carry day's
-//!   low, trimmed so the carried risk is at most `riskPct` of capital.
+//!   low, trimmed so the carried risk is at most `riskPct` of capital. Done
+//!   as a sale of the intraday shares and a buy back of the kept ones as MTF
+//!   (a real broker cannot convert MIS to MTF), one trade throughout: the buy
+//!   back's cost against the sale counts in its P&L.
 //! - **MTF mornings**: stop = max(stop, previous completed day's low); stops
 //!   are day orders, so the server places one again after each close, and the
 //!   morning's stop changes that one ([`Action::ModifyStop`], which places it
@@ -480,17 +483,22 @@ impl Position {
         Ok(out)
     }
 
-    /// Carry to MTF (the review said so, or the owner did): the stop goes to
-    /// `day_low` (the carry day's low, even if that is below the current
-    /// stop), and if (entry − stop) × qty is over `riskPct` of capital, enough
-    /// shares are sold to bring it there. If none could stay, it exits instead.
+    /// Carry to MTF (the review said so, or the owner did). The overnight
+    /// stop is `day_low` (the carry day's low, even if that is below the
+    /// current stop), and if (entry − stop) × shares is over `riskPct` of
+    /// capital only enough shares to bring it there are kept. A real broker
+    /// cannot convert MIS to MTF, so the carry is a sale and a buy back: this
+    /// asks for it ([`Action::SwitchToMtf`]: every share not on a working
+    /// partial sold, the kept ones bought back as MTF) and changes nothing
+    /// yet; [`Self::switched_to_mtf`] takes the two fills. If no share could
+    /// stay, it exits instead.
     pub fn carry(&mut self, day_low: f64, now_ms: i64, s: &Settings) -> Outcome {
         let mut out = Outcome::default();
         if !self.is_open() || self.product == Product::Mtf || self.exit.is_some() {
             return out;
         }
         let qty = self.stop_qty();
-        let to = floor_tick(day_low, self.tick).min(floor_tick(self.ltp - self.tick, self.tick));
+        let to = self.carry_stop(day_low);
         let per_share = self.entry - to;
         let cap = pct(s.capital, s.risk_pct);
         let keep = if per_share > 0.0 && per_share * qty as f64 > cap + 1e-6 { whole(cap / per_share).min(qty) } else { qty };
@@ -498,36 +506,71 @@ impl Position {
             self.start_exit(ExitReason::SquareOff, sell_limit(self.ltp, s.entry_limit_pct, self.tick), false, now_ms, &mut out);
             return out;
         }
-        let trim = qty - keep;
+        // A working partial's shares go in the sale too (its order is cancelled first).
+        out.actions.push(Action::SwitchToMtf { position_id: self.id.clone(), market: self.market.clone(), sell_qty: self.qty, keep_qty: keep, stop: to });
+        out
+    }
+
+    /// The carry's overnight stop for a day low of `day_low`: that low, and
+    /// always a tick under the last price.
+    pub fn carry_stop(&self, day_low: f64) -> f64 {
+        floor_tick(day_low, self.tick).min(floor_tick(self.ltp - self.tick, self.tick))
+    }
+
+    /// The carry's two fills ([`Action::SwitchToMtf`]): `sold` intraday
+    /// shares at `sell_price`, `kept` bought back as MTF at `buy_price`. It is
+    /// one trade throughout: the entry stays, the trim (`sold − kept`) is
+    /// realised at the sale, and the buy back's cost against the sale,
+    /// (buy − sell) × kept, is realised as a loss, so the trade's P&L is what
+    /// the account made. The stop goes to `stop` (journal: `carry`, then the
+    /// stop move).
+    #[allow(clippy::too_many_arguments)]
+    pub fn switched_to_mtf(&mut self, sold: u32, sell_price: f64, kept: u32, buy_price: f64, stop: f64, now_ms: i64, s: &Settings) -> Outcome {
+        let mut out = Outcome::default();
+        if !self.is_open() || self.product == Product::Mtf || kept == 0 || kept > sold {
+            return out;
+        }
+        let trim = sold - kept;
+        let switch_cost = money((buy_price - sell_price) * kept as f64);
+        let realised = money((sell_price - self.entry) * trim as f64 - switch_cost);
+        self.qty = self.qty.saturating_sub(trim);
+        self.realised = money(self.realised + realised);
+        out.realised = realised;
         self.product = Product::Mtf;
         self.carried = true;
         self.trailing = false;
         self.stop_triggered = false;
-        out.actions.push(Action::ConvertToMtf { position_id: self.id.clone(), market: self.market.clone(), qty });
+        self.partial = None;
+        self.mark(sell_price);
+        self.mark(buy_price);
+        let per_share = self.entry - stop;
         if trim > 0 {
-            let limit = sell_limit(self.ltp, s.entry_limit_pct, self.tick);
-            self.partial = Some(PendingPartial { qty: trim + self.partial.map_or(0, |p| p.qty), limit });
-            out.actions.push(Action::PartialExit { position_id: self.id.clone(), market: self.market.clone(), qty: trim, limit });
+            // The trim first, so the journal's next line (the carry) names the sale it came from.
+            let cap = pct(s.capital, s.risk_pct);
             out.events.push(JournalEvent::Partial {
                 ts: now_ms,
                 market: self.market.clone(),
                 position_id: self.id.clone(),
                 qty: trim,
-                limit,
-                at: self.ltp,
-                reason: format!("Carry trim: {} carried risk over {}% of capital ({})", rs(per_share * qty as f64), s.risk_pct, rs(cap)),
+                limit: sell_price,
+                at: sell_price,
+                reason: format!("Carry trim: {} carried risk over {}% of capital ({})", rs(per_share * sold as f64), s.risk_pct, rs(cap)),
             });
         }
-        self.move_stop(to, StopMoveWhy::Carry, now_ms, s, &mut out);
         out.events.push(JournalEvent::Carry {
             ts: now_ms,
             market: self.market.clone(),
             position_id: self.id.clone(),
-            qty: keep,
-            stop: to,
+            qty: self.qty,
+            stop,
             trim_qty: trim,
-            carried_risk: per_share.max(0.0) * keep as f64,
+            carried_risk: per_share.max(0.0) * self.qty as f64,
+            sold: Some(sold),
+            sell_price: Some(sell_price),
+            buy_price: Some(buy_price),
+            switch_cost: Some(switch_cost),
         });
+        self.move_stop(stop, StopMoveWhy::Carry, now_ms, s, &mut out);
         out
     }
 
@@ -609,7 +652,7 @@ pub(crate) mod tests {
                 Action::ModifyStop { qty, trigger, limit, .. } => format!("modify-stop {qty} {trigger}/{limit}"),
                 Action::PartialExit { qty, limit, .. } => format!("partial {qty}@{limit}"),
                 Action::Exit { qty, limit, reason, gap, .. } => format!("exit {qty}@{limit} {reason:?}{}", if *gap { " gap" } else { "" }),
-                Action::ConvertToMtf { qty, .. } => format!("convert {qty}"),
+                Action::SwitchToMtf { sell_qty, keep_qty, stop, .. } => format!("switch {sell_qty}→{keep_qty} stop {stop}"),
             })
             .collect()
     }
@@ -823,27 +866,65 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn carry_trims_carried_risk_to_half_a_percent() {
+    fn carry_asks_for_a_sale_and_buy_back_trimmed_to_half_a_percent() {
         let s = Settings::default(); // 0.5% of 10L = 5,000
         // (entry, qty, day low) → actions
         let cases: &[(f64, u32, f64, &[&str])] = &[
-            // 4/share × 2000 = 8,000 > 5,000: keep ⌊5000/4⌋ = 1250, sell 750.
-            (100.0, 2000, 96.0, &["convert 2000", "partial 750@102.85", "modify-stop 1250 96/95.5"]),
+            // 4/share × 2000 = 8,000 > 5,000: keep ⌊5000/4⌋ = 1250 of the 2000 sold.
+            (100.0, 2000, 96.0, &["switch 2000→1250 stop 96"]),
             // 1/share × 2000 = 2,000: no trim.
-            (100.0, 2000, 99.0, &["convert 2000", "modify-stop 2000 99/98.5"]),
+            (100.0, 2000, 99.0, &["switch 2000→2000 stop 99"]),
             // A day low above entry carries no risk.
-            (100.0, 2000, 101.0, &["convert 2000", "modify-stop 2000 101/100.45"]),
+            (100.0, 2000, 101.0, &["switch 2000→2000 stop 101"]),
         ];
         for &(entry, qty, low, want) in cases {
             let mut p = pos(entry, 99.0, qty);
             p.on_tick(103.0, 1, &s);
+            let before = p.clone();
             let out = p.carry(low, 2, &s);
             assert_eq!(actions(&out), want, "low {low}");
-            assert_eq!(p.product, Product::Mtf);
-            assert!(p.carried);
-            assert!(p.open_risk() <= 5000.0 + 1e-9 || p.partial.is_some());
-            assert!(matches!(out.events.last(), Some(JournalEvent::Carry { .. })));
+            // Nothing changes until the two fills come back.
+            assert_eq!(p, before);
+            assert!(out.events.is_empty());
         }
+    }
+
+    #[test]
+    fn switched_to_mtf_is_one_trade_with_the_switch_cost_realised() {
+        let s = Settings::default();
+        let mut p = pos(100.0, 99.0, 2000);
+        p.on_tick(103.0, 1, &s);
+        // Sold 2000 at 102.90, 1250 bought back as MTF at 103.00 (the trim is 750).
+        let out = p.switched_to_mtf(2000, 102.9, 1250, 103.0, 96.0, 2, &s);
+        assert_eq!(actions(&out), ["modify-stop 1250 96/95.5"]);
+        assert_eq!((p.product, p.carried, p.qty, p.initial_qty, p.entry, p.stop), (Product::Mtf, true, 1250, 2000, 100.0, 96.0));
+        // Trim 750 × 2.90 = 2,175 less the buy back's 0.10 × 1250 = 125.
+        assert!((out.realised - 2050.0).abs() < 1e-9, "{}", out.realised);
+        assert!((p.realised - 2050.0).abs() < 1e-9);
+        // P&L at 103: 2,050 + 3 × 1250 = 5,800, the same as selling 750 at 102.90 and holding 1250 bought at 103: 2,175 + 0 + (103 − 100) × 1250 − 125.
+        assert!((p.pnl() - 5800.0).abs() < 1e-9, "{}", p.pnl());
+        assert!((p.open_risk() - 5000.0).abs() < 1e-9);
+        let lines: Vec<String> = out.events.iter().map(|e| e.to_line()).collect();
+        assert!(lines[0].starts_with(r#"{"type":"partial""#) && lines[0].contains("Carry trim"), "{}", lines[0]);
+        assert!(lines[1].starts_with(r#"{"type":"carry","ts":2,"market":"index:X_NS","positionId":"p1","qty":1250,"stop":96.0,"trimQty":750,"carriedRisk":5000.0,"sold":2000,"sellPrice":102.9,"buyPrice":103.0,"switchCost":125.0}"#), "{}", lines[1]);
+        assert!(lines[2].contains(r#""why":"carry""#), "{}", lines[2]);
+        // Only once.
+        assert!(p.switched_to_mtf(2000, 102.9, 1250, 103.0, 96.0, 3, &s).is_empty());
+        // A later exit closes it as one trade, MTF.
+        p.exit(ExitReason::Manual, 4, &s);
+        let out = p.on_fill(OrderRole::Exit, 1250, 104.0, 5);
+        assert!(matches!(out.events.last(), Some(JournalEvent::Closed { product: Product::Mtf, pnl, .. }) if (*pnl - 7050.0).abs() < 1e-9));
+    }
+
+    #[test]
+    fn switched_to_mtf_with_no_trim_costs_only_the_spread() {
+        let s = Settings::default();
+        let mut p = pos(100.0, 99.0, 1000);
+        p.on_tick(102.0, 1, &s);
+        let out = p.switched_to_mtf(1000, 101.95, 1000, 102.05, 99.5, 2, &s);
+        assert!((out.realised + 100.0).abs() < 1e-9, "{}", out.realised);
+        assert_eq!(p.qty, 1000);
+        assert_eq!(out.events.iter().filter(|e| matches!(e, JournalEvent::Partial { .. })).count(), 0);
     }
 
     #[test]
@@ -863,7 +944,8 @@ pub(crate) mod tests {
         let mut p = pos(100.0, 99.0, 1000);
         p.on_tick(102.0, 1, &s);
         // Carry day low 99.5: 0.5 × 1000 = 500 risk, no trim.
-        p.carry(99.5, 2, &s);
+        assert_eq!(actions(&p.carry(99.5, 2, &s)), ["switch 1000→1000 stop 99.5"]);
+        p.switched_to_mtf(1000, 102.0, 1000, 102.0, 99.5, 2, &s);
         assert_eq!(p.stop, 99.5);
         // (open, previous completed day's low) → actions, stop after
         let days: &[(f64, f64, &[&str], f64)] = &[

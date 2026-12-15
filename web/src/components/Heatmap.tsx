@@ -14,7 +14,7 @@ import { Icon } from '../lib/icons';
 import { bestAsk, bestBid, holdFlow, releaseFlow } from '../lib/orderflow';
 import { catalog, type Product } from '../lib/api';
 import { useDismiss } from '../lib/dismiss';
-import { parseMarket, stockExchange, venueLabel, VENUES, type Venue } from '../lib/markets';
+import { parseMarket, venueLabel, VENUES, type Venue } from '../lib/markets';
 import { resolveOther } from '../lib/other-markets';
 import { CHART_THEME } from '../lib/theme';
 import { recorderSettings } from '../lib/fp-settings';
@@ -24,7 +24,7 @@ import { tfMs } from '../lib/timeframes';
 import { formatClock } from '../lib/timezone';
 import { Segmented, Switch, Tabs } from './controls';
 import { tl, tlf } from '../lib/i18n';
-import { fetchBook, holdDepth, isNseStock, noIndianBook, type DepthBook } from '../lib/nse-depth';
+import { bookSource, fetchBook, holdDepth, isNseStock, noIndianBook, type DepthBook } from '../lib/nse-depth';
 import { authHeaders, session } from '../lib/owner';
 
 let worker: Worker | null = null;
@@ -196,7 +196,7 @@ export function Heatmap(own: HeatmapProps) {
       return tfMs(timeframeOf(own.panel));
     },
     get background() {
-      return doc.theme.background ?? CHART_THEME.find((t) => t.name === 'background')?.value ?? '#0f0f0f';
+      return own.panel.chartTheme?.background ?? doc.theme.background ?? CHART_THEME.find((t) => t.name === 'background')?.value ?? '#0f0f0f';
     },
     get settings() {
       return own.panel.heatSettings;
@@ -317,12 +317,14 @@ export function Heatmap(own: HeatmapProps) {
   const [products, setProducts] = createSignal<readonly Product[]>([]);
   void catalog().then((c) => setProducts(c.products), () => undefined);
   /** An NSE stock: its book is the server's (Dhan's depth), no other exchange's to sum. */
-  const nse = () => isNseStock(props.market);
-  /** An index (NIFTY 50…): nothing trades on it, so it has no book to draw. */
-  const index = () => parseMarket(props.market)?.venue === 'index' && stockExchange(props.market) === null;
+  const nse = () => bookSource(props.market) === 'nse';
+  /** An index (NIFTY 50…): nothing trades on it, so it has no book to draw. Its futures do (lib/nse-depth `bookSource`). */
+  const index = () => bookSource(props.market) === 'index';
+  /** A BSE stock or future: it trades, but Dhan streams no BSE book. */
+  const bse = () => bookSource(props.market) === 'bse';
   /** Every venue with a book, and the chart's coin's market there, where it is listed. */
   const listed = createMemo(() => {
-    if (nse()) return [];
+    if (nse() || bse()) return [];
     const own = parseMarket(props.market)?.venue;
     return VENUES.filter((v) => v !== 'index').map((venue) => ({ venue, market: venue === own ? props.market : resolveOther(venue, props.market, products()) })).flatMap((v) => (v.market === null ? [] : [{ venue: v.venue as Venue, market: v.market }]));
   });
@@ -341,7 +343,7 @@ export function Heatmap(own: HeatmapProps) {
   // Kept in this browser as long as Settings, General keeps footprints.
   createEffect(() => post({ t: 'keep', ...recorderSettings() }));
   createEffect(() => {
-    if (!index()) onCleanup(record(markets()));
+    if (!index() && !bse()) onCleanup(record(markets()));
   });
   // The background is the heatmap's to paint under a see-through chart; a theme change reaches both.
   createEffect(() => send({ t: 'heat', id, bg: `${hex(props.background)}00` }));
@@ -349,7 +351,7 @@ export function Heatmap(own: HeatmapProps) {
   const light = () => isLight(hex(props.background));
   const colors = () => colormap(settings().colormap, light());
   /** The candles' colours, as the chart's theme has them now. */
-  const candle = (name: 'bull' | 'bear') => doc.theme[name] ?? CHART_THEME.find((t) => t.name === name)?.value ?? (name === 'bull' ? '#a4c588' : '#d97161');
+  const candle = (name: 'bull' | 'bear') => own.panel.chartTheme?.[name] ?? doc.theme[name] ?? CHART_THEME.find((t) => t.name === name)?.value ?? (name === 'bull' ? '#a4c588' : '#d97161');
   /** The book now's colours, bids then asks: the candles' unless chosen — buyers the rising candles', sellers the falling ones'. */
   const sides = (): [string, string] => [settings().bidColor || candle('bull'), settings().askColor || candle('bear')];
   /** Bids' and asks' ramps, for the two sides apart: dark to their colour to near white. */
@@ -432,6 +434,12 @@ export function Heatmap(own: HeatmapProps) {
         <div class="heatbar" onPointerDown={(e) => e.stopPropagation()}>
           <b>{tl('Heatmap')}</b>
           <span class="dim">{tl('Indices have no order book. Open NIFTY futures for depth.')}</span>
+        </div>
+      </Show>
+      <Show when={bse()}>
+        <div class="heatbar" onPointerDown={(e) => e.stopPropagation()}>
+          <b>{tl('Heatmap')}</b>
+          <span class="dim">{tl('BSE: Dhan streams no order book for BSE markets. Open NIFTY or BANK NIFTY futures for depth.')}</span>
         </div>
       </Show>
       <Show when={nse() && depthNotes()[props.market]}>
@@ -645,9 +653,11 @@ export function Heatmap(own: HeatmapProps) {
                           // Apart, a bid's colour is from the bids' ramp and an ask's (256 on) from the asks'.
                           const apart = settings().sides === 'apart';
                           const s = shade % 256;
-                          const colour = shade < 0 ? undefined : css((apart ? sideColors()[shade >= 256 ? 1 : 0]! : colors())[s]!);
+                          const rgba = shade < 0 ? undefined : (apart ? sideColors()[shade >= 256 ? 1 : 0]! : colors())[s]!;
+                          // Its colour and how opaque, apart: styles.css lays it on the lens and picks the figure's ink on the result.
+                          const colour = rgba && { '--cell': `rgb(${rgba[0]},${rgba[1]},${rgba[2]})`, '--cell-a': (rgba[3] / 255).toFixed(2) };
                           return (
-                            <span class="heat-cell" classList={{ mid: r() === mid() && i() === mid(), lit: s > 170 }} style={{ background: colour }}>
+                            <span class="heat-cell" classList={{ mid: r() === mid() && i() === mid(), lit: s > 170, tinted: !!colour }} style={colour}>
                               {v > 0 ? unit(v) : '·'}
                             </span>
                           );

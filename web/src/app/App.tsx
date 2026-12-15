@@ -13,7 +13,8 @@ import { deviceZone, formatClock, LOCAL_ZONE, offsetMinutes, timeZone, zoneLabel
 import { useDismiss } from '../lib/dismiss';
 import { Icon } from '../lib/icons';
 import { tabTitle } from '../lib/tab-title';
-import { CHART_THEME, FONT_BOLD, FONT_PX, readableOn, SCHEME, TEXT_SCALE, UI_THEME } from '../lib/theme';
+import { CHART_THEME, FONT_BOLD, FONT_PX, SCHEME, studyTones, TEXT_SCALE, UI_THEME } from '../lib/theme';
+import { contrastLib } from '../lib/contrast-lazy';
 import { allTimeframes, stepTimeframe, tfLabel, tfName } from '../lib/timeframes';
 import { loadMarks } from '../lib/exchanges';
 import { pageOnlyAlerts, showAlertsPanel, startAlerts, unread } from '../lib/alerts';
@@ -21,14 +22,15 @@ import { Toasts } from '../components/Toasts';
 import { toast } from '../lib/toasts';
 import { session, takeNotice } from '../lib/owner';
 import { readPref, writePref } from '../lib/prefs';
-import { insertMarket, isSection, visible } from '../lib/watchlist';
+import { isSection, visible } from '../lib/watchlist';
+import { addMarket, collapsedOf, itemsOf, watchPanels } from '../workspace/watch';
 import { editing, loadFormulas, setEditing } from '../lib/formulas';
 import { watchAnnouncements } from '../lib/announcement';
 import { AnnouncementBar } from '../components/AnnouncementBar';
 import { devUnread, online, tellPresence } from '../lib/presence';
 import { Layout, panelTitle } from '../workspace/Layout';
 import { ChartPanel } from '../panels/ChartPanel';
-import { addPanel, LINK_COLORS, newPanel, PANEL_TITLE, PANEL_TYPES, removePanel, tabsOf, TPO_SPLITS, type ChartPanelState, type DropZone, type LayoutNode, type Panel, type PanelType, type WatchlistPanelState } from '../workspace/model';
+import { addPanel, LINK_COLORS, newPanel, PANEL_TITLE, PANEL_TYPES, removePanel, tabsOf, TPO_SPLITS, type ChartPanelState, type DropZone, type LayoutNode, type Panel, type PanelType } from '../workspace/model';
 import {
   desktopKey,
   detached,
@@ -53,6 +55,7 @@ import {
 import { CAPTURE_KEY, chartControllers, closeOverlay, covered, cycleMagnet, isTypingTarget, MAGNET_KEY, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
 import { openSection, TopSections } from './TopSections';
 import { keyText, SECTIONS, sectionOfKey } from './sections';
+import { quietError } from './errors';
 import { tl, tlf, tlx } from '../lib/i18n';
 
 // Dialogs opened now and then load when first opened: nobody needs them to see a chart.
@@ -90,8 +93,7 @@ function pickMarket(panelId: string | null, market: string, at?: number): void {
   const panel = (panelId && doc.panels[panelId]) || targetChart();
   if (!panel) return;
   if (panel.type === 'watchlist') {
-    if (at !== undefined) patchPanel(panel.id, { markets: insertMarket(panel.markets, market, at) });
-    else if (!panel.markets.includes(market)) patchPanel(panel.id, { markets: [...panel.markets, market] });
+    addMarket(panel, market, at);
   } else {
     setPanelMarket(panel.id, market);
   }
@@ -149,14 +151,19 @@ function commands(): Command[] {
  * the focused watchlist, else the one linked with this panel, else any.
  */
 function stepWatchlist(panel: Panel, step: number): boolean {
-  const lists = Object.values(doc.panels).filter((p): p is WatchlistPanelState => p.type === 'watchlist' && p.markets.length > 0);
+  const lists = watchPanels().filter((p) => itemsOf(p).length > 0);
   const list = panel.type === 'watchlist' ? panel : (lists.find((w) => panel.link && w.link === panel.link) ?? lists.find((w) => !w.link) ?? lists[0]);
-  if (!list || list.markets.length === 0) return false;
+  if (!list) return false;
+  // A watchlist on screen walks its rows as it shows them: sorted, filtered, grouped by flag.
+  const shown = panelSteps.get(list.id);
+  if (shown && panel.type !== 'watchlist') return shown(step);
+  const items = itemsOf(list);
+  if (items.length === 0) return false;
   // What the list drives: its link, the panel asked from, or the last chart.
   const target = panel.type === 'watchlist' ? targetChart() : panel;
   const current = list.link ? doc.links[list.link].market : target ? marketOf(target) : null;
   // Markets as shown: not section headers, nor what a folded section hides.
-  const rows = visible(list.markets, list.collapsed).map((i) => list.markets[i]!).filter((m) => !isSection(m));
+  const rows = visible(items, collapsedOf(list)).map((i) => items[i]!).filter((m) => !isSection(m));
   if (rows.length === 0) return false;
   const at = current ? rows.indexOf(current) : -1;
   const next = rows[at === -1 ? (step > 0 ? 0 : rows.length - 1) : (at + step + rows.length) % rows.length]!;
@@ -319,12 +326,16 @@ function applyTheme(): void {
   void loadMarks().then(({ MARK_ORDER, MARKS, markSpec }) => send({ t: 'marks', list: MARK_ORDER.map((id, index) => ({ index, box: MARKS[id].box, spec: markSpec(MARKS[id]) })) }));
   for (const t of CHART_THEME) createEffect(() => send({ t: 'theme', key: t.name, value: doc.theme[t.name] ?? t.value }));
   // A study's up and down: the page's where either candle colour is lost on the chart (white on white), else the candles'.
+  // A measure's the same, made to stand out from the chart once lib/contrast is in.
   createEffect(() => {
-    const chart = (name: string) => doc.theme[name] ?? CHART_THEME.find((t) => t.name === name)!.value;
-    const page = (name: string) => doc.theme[name] ?? UI_THEME.find((t) => t.name === name)!.value;
-    const lost = ['bull', 'bear'].some((name) => !readableOn(chart(name), chart('background')));
-    send({ t: 'theme', key: 'studyUp', value: lost ? page('ui.bull') : chart('bull') });
-    send({ t: 'theme', key: 'studyDown', value: lost ? page('ui.bear') : chart('bear') });
+    const get = (name: string) => doc.theme[name] ?? (CHART_THEME.find((t) => t.name === name) ?? UI_THEME.find((t) => t.name === name))!.value;
+    const [up, down] = studyTones(get);
+    send({ t: 'theme', key: 'studyUp', value: up });
+    send({ t: 'theme', key: 'studyDown', value: down });
+    const lib = contrastLib();
+    const [mUp, mDown] = lib ? lib.measureTones(up, down, get('background')) : [up, down];
+    send({ t: 'theme', key: 'measureUp', value: mUp });
+    send({ t: 'theme', key: 'measureDown', value: mDown });
   });
   // The zone's offset, again every minute: daylight saving moves it under a running page.
   createEffect(() => {
@@ -346,12 +357,26 @@ function applyTheme(): void {
     root.toggleAttribute('data-light', doc.theme[SCHEME.name] === 'light');
   });
   for (const t of [...UI_THEME, SCHEME]) {
+    // The accent, up and down: set as they are until lib/contrast is in, then made readable below.
+    const made = ['--primary', '--bull', '--bear'].includes(t.css);
     createEffect(() => {
       const value = doc.theme[t.name];
+      if (made && contrastLib()) return;
       if (value) document.documentElement.style.setProperty(t.css, value);
       else document.documentElement.style.removeProperty(t.css);
     });
   }
+  // Every text readable on the theme's colours: its greys, accent, up, down, amber and blue moved, as little as it takes, to 4.5:1 (lib/contrast).
+  createEffect(() => {
+    const lib = contrastLib();
+    if (!lib) return;
+    const page = (name: string) => {
+      const v = doc.theme[name];
+      return v && /^#[0-9a-f]{6}$/i.test(v) ? v : UI_THEME.find((t) => t.name === name)!.value;
+    };
+    const tokens = lib.readableTokens({ primary: page('ui.primary'), bg: page('ui.bg'), surface: page('ui.surface'), text: page('ui.text'), bull: page('ui.bull'), bear: page('ui.bear'), light: doc.theme[SCHEME.name] === 'light' });
+    for (const [k, v] of Object.entries(tokens)) document.documentElement.style.setProperty(k, v);
+  });
   // A chart lighter or darker than the page around it (a white chart on a dark page): its legends take the chart's colours.
   createEffect(() => {
     const root = document.documentElement;
@@ -367,9 +392,15 @@ function applyTheme(): void {
     if (differs) {
       root.style.setProperty('--chart-bg', chart);
       root.style.setProperty('--chart-border', value('border'));
+      // The legend's up and down: the page's, moved as little as it takes to read at 4.5:1 on the chart (lib/contrast).
+      const lib = contrastLib();
+      for (const [prop, name] of [['--chart-bull', 'ui.bull'], ['--chart-bear', 'ui.bear']] as const) {
+        const c = value(name);
+        const bg = lib?.parseColour(chart);
+        root.style.setProperty(prop, lib && bg && /^#[0-9a-f]{6}$/i.test(c) ? lib.readable(c, [bg], light(chart) ? [0, 0, 0] : [255, 255, 255]) : c);
+      }
     } else {
-      root.style.removeProperty('--chart-bg');
-      root.style.removeProperty('--chart-border');
+      for (const p of ['--chart-bg', '--chart-border', '--chart-bull', '--chart-bear']) root.style.removeProperty(p);
     }
   });
 }
@@ -604,8 +635,8 @@ export function App() {
     // the rest of that update, and a phone has no console to read it in.
     const told = new Set<string>();
     addEventListener('error', (e) => {
-      // Another site's script says only "Script error.", or names its own address.
-      if ((e.filename && !e.filename.startsWith(location.origin)) || /^Script error/.test(e.message) || told.has(e.message)) return;
+      // Another site's script, the browser's ResizeObserver notice, or said already (errors.ts).
+      if (quietError(e.message, e.filename, location.origin, told)) return;
       told.add(e.message);
       toast({ tone: 'warn', title: 'Something went wrong', body: e.message }, 20_000);
     });
@@ -629,7 +660,7 @@ export function App() {
         </button>
         <TopSections />
         <button class="item" classList={{ on: trainingOpen() }} data-tip="Paper trading at live prices" onClick={() => (setSectionOpen(null), setTrainingOpen(!trainingOpen()))}>
-          <Icon name="indicators" size={12} /> <span>{tl('Training')}</span>
+          <Icon name="indicators" size={12} /> <span>{tl('Paper Trading')}</span>
         </button>
         <span class="layout-at">
           <button class="item" classList={{ on: topMenu() === 'layouts' }} data-tip={tlf('Layouts: recommended, your own, and as a file — {0} in use', doc.name)} onPointerDown={(e) => e.stopPropagation()} onClick={() => toggle('layouts')}>

@@ -389,6 +389,8 @@ export type ToWorker =
   /** The reader's default view for what the chart draws now, which a double-click on the time axis goes to; NaN: none. */
   | { t: 'viewDefault'; id: string; spacing: number; right: number }
   | { t: 'theme'; key: string; value: string }
+  /** This chart's own theme values over the workspace's (Chart settings): every one it has, none to go back. */
+  | { t: 'look'; id: string; value: Record<string, string> }
   /** A heatmap under the chart: the port its worker hears the view on (null: gone), and the background to draw (see-through while it is on). */
   | { t: 'heat'; id: string; port?: MessagePort | null; bg: string }
   /** What the layout keeps in step across its charts: the crosshair's time, and the time at the right edge. */

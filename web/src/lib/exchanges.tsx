@@ -6,7 +6,7 @@
 import { createSignal, Show, type Component, type JSX } from 'solid-js';
 import { Dynamic, For } from 'solid-js/web';
 import type { ExchangeMark } from './exchange-marks';
-import { parseMarket, ratioLegs, stockExchange, venueLabel, type Venue } from './markets';
+import { isIndexFuture, parseMarket, ratioLegs, stockExchange, venueLabel, type Venue } from './markets';
 
 export type ExchangeId = 'binance' | 'bybit' | 'okx' | 'bitget' | 'hyperliquid' | 'kraken' | 'lighter' | 'index' | 'gate' | 'htx' | 'bitfinex' | 'aster' | 'deribit' | 'coinbase' | 'bitstamp' | 'bingx' | 'blofin' | 'bitunix' | 'upbit' | 'bithumb' | 'kucoin' | 'cryptocom' | 'hashkey' | 'mexc' | 'woofi' | 'nado' | 'poloniex';
 
@@ -95,12 +95,13 @@ export function ExchangeLogo(props: { exchange: ExchangeDef; size?: number }) {
   return <Dynamic component={props.exchange.Logo} size={props.size} />;
 }
 
-/** PERP, SPOT, EQ (an Indian stock) or INDEX: what a market is, as its row says it. */
+/** PERP, SPOT, EQ (an Indian stock), FUT (an Indian index future) or INDEX: what a market is, as its row says it. */
 export const kindLabel = (market: string): string => {
   const venue = parseMarket(market)?.venue;
   if (/^index:SEC_.*_SX$/.test(market)) return 'SECTOR';
   if (/^index:TH_.*_SX$/.test(market)) return 'THEME';
   if (/^index:IND_.*_SX$/.test(market)) return 'INDUSTRY';
+  if (isIndexFuture(market)) return 'FUT';
   return stockExchange(market) ? 'EQ' : venue === 'index' ? 'INDEX' : venue?.endsWith('perp') ? 'PERP' : 'SPOT';
 };
 

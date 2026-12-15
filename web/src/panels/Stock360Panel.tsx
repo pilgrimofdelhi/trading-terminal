@@ -103,10 +103,10 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
   const quarters = createMemo(() => {
     const q = ok(fin)?.tables.quarters;
     if (!q) return null;
-    // The last five quarters; a bank's margin is its financing margin (no OPM on its page).
-    const pick = (name: string) => (line(q, name) ?? []).slice(-5);
+    // The last five quarters, newest first as the Financials panel shows them; a bank's margin is its financing margin (no OPM on its page).
+    const pick = (name: string) => (line(q, name) ?? []).slice(-5).reverse();
     const bank = !line(q, 'OPM %') && !!line(q, 'Financing Margin %');
-    return { cols: q.columns.slice(-5), sales: pick('Sales').length ? pick('Sales') : pick('Revenue'), profit: pick('Net Profit'), opm: bank ? pick('Financing Margin %') : pick('OPM %'), margin: bank ? 'Fin. margin' : 'OPM' };
+    return { cols: q.columns.slice(-5).reverse(), sales: pick('Sales').length ? pick('Sales') : pick('Revenue'), profit: pick('Net Profit'), opm: bank ? pick('Financing Margin %') : pick('OPM %'), margin: bank ? 'Fin. margin' : 'OPM' };
   });
   const reactions = createMemo(() => (ok(events) ?? []).filter((e) => e.kind === 'results' && typeof e.reaction === 'number').sort((a, b) => b.at - a.at).slice(0, 8));
   const peers = createMemo(() => {
@@ -233,7 +233,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                 </For>
               </div>
             </section>
-            <section class="pl-card">
+            <section class="pl-card pl-wide">
               <h4>{tl('Latest quarters')} <span class="dim">₹ Cr</span></h4>
               <Show when={quarters()} fallback={<p class="dim">{exch() === 'NSE' ? tl('Financials not read yet.') : tl('Financials are read for NSE stocks.')}</p>}>
                 {(q) => (
@@ -330,7 +330,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                   <thead>
                     <tr>
                       <th>{tl('Day')}</th>
-                      <th>{tl('Client')}</th>
+                      <th class="s3-client">{tl('Client')}</th>
                       <th>{tl('Side')}</th>
                       <th>{tl('Shares')}</th>
                       <th>{tl('Price')}</th>

@@ -33,6 +33,8 @@ use crate::live::{Clock, LiveEvent, LiveHub};
 
 /// A price's tick when the broker lists none.
 pub const DEFAULT_TICK: f64 = 0.05;
+/// The most market-order slippage a paper account may be reset with, basis points.
+pub const MAX_SLIPPAGE_BPS: f64 = 100.0;
 /// The most items a day's plan may hold.
 pub const MAX_ITEMS: usize = 50;
 /// The state is written at least this often while anything moves (prices, MAE/MFE).
@@ -97,6 +99,9 @@ pub struct Ticket {
     pub expires: i64,
     pub entry_no: u32,
     pub product: ItemProduct,
+    /// Bought as MTF (a swing item that is MTF-eligible), sized at its MTF leverage.
+    #[serde(default)]
+    pub mtf: bool,
 }
 
 /// An entry order working at the paper broker.
@@ -111,7 +116,7 @@ pub struct PendingEntry {
     /// Cancelled unfilled after this (signals); `None` for a manual order (a day order).
     pub expires: Option<i64>,
     pub product: ItemProduct,
-    /// A manual MTF buy: the position starts as MTF.
+    /// An MTF buy (a manual one, or a swing item's): the position starts as MTF.
     pub mtf: bool,
     pub entry_no: u32,
 }
@@ -168,6 +173,11 @@ pub struct State {
     /// The paper broker's MTF interest already booked into the day's risk
     /// book (`None` in a state from before it was kept: nothing back-booked).
     pub interest_seen: Option<f64>,
+    /// MTF interest already journalled (`mtfInterest`), by MTF paper book
+    /// (market): what the paper broker charged since is journalled next
+    /// (`None` in a state from before it was kept: started from what is
+    /// charged now, nothing back-journalled).
+    pub interest_journalled: Option<BTreeMap<String, f64>>,
     pub reviewed: Option<IstDate>,
     pub squared: Option<IstDate>,
     pub closed: Option<IstDate>,
@@ -418,6 +428,46 @@ impl Inner {
         }
     }
 
+    /// MTF interest the paper broker charged since it was last journalled,
+    /// journalled with the position each book belongs to (`mtfInterest`, the
+    /// trade journal's per-trade interest). The broker charges at the day's
+    /// close and also at a fill of an MTF book (the days since its last
+    /// charge, before the fill changes it): a carried position sold the next
+    /// morning is charged then, and that is journalled here too.
+    fn journal_interest(&mut self, env: &Env) {
+        let books: Vec<(String, f64)> = self.broker.positions_detail().into_iter().filter(|b| b.product == BProduct::Mtf).map(|b| (b.market, b.interest)).collect();
+        let Some(seen) = self.st.interest_journalled.as_mut() else {
+            self.st.interest_journalled = Some(books.into_iter().collect());
+            self.mark();
+            return;
+        };
+        let mut charged = Vec::new();
+        for (market, interest) in &books {
+            let before = seen.get(market).copied().unwrap_or(0.0);
+            if interest - before > 1e-9 {
+                charged.push((market.clone(), interest - before));
+            }
+        }
+        let changed = books.len() != seen.len() || books.iter().any(|(m, i)| seen.get(m) != Some(i));
+        if changed {
+            *seen = books.into_iter().collect();
+            self.mark();
+        }
+        if charged.is_empty() {
+            return;
+        }
+        let total: f64 = charged.iter().map(|(_, c)| c).sum();
+        let items: Vec<Value> = charged
+            .into_iter()
+            .map(|(market, c)| {
+                // The position holding the book: the open one, else the latest closed today.
+                let pos = self.st.positions.iter().filter(|p| p.p.market == market && p.p.product == Product::Mtf).max_by_key(|p| (p.p.is_open(), p.p.opened)).map(|p| p.p.id.clone());
+                json!({ "market": market, "positionId": pos, "charged": c })
+            })
+            .collect();
+        self.journal_value(env, json!({ "type": "mtfInterest", "ts": env.now, "charged": total, "items": items }));
+    }
+
     fn next_id(&mut self, env: &Env, market: &str) -> String {
         self.st.seq += 1;
         format!("{}-{}-{}", super::store::ymd(env.today()), symbol(market), self.st.seq)
@@ -525,7 +575,6 @@ impl Inner {
 
     /// One engine action on the paper broker. Answers the outcomes of fills it made.
     fn exec(&mut self, env: &Env, a: Action) -> Vec<Outcome> {
-        let s = self.settings.clone();
         match a {
             Action::PlaceEntry { .. } => {
                 // Entries are placed by `place_entry`, with their position id.
@@ -597,23 +646,7 @@ impl Inner {
                 outs.extend(more);
                 outs
             }
-            Action::ConvertToMtf { position_id, market, qty } => {
-                let Some(idx) = self.pos_index(&position_id) else { return Vec::new() };
-                // Its intraday orders would sell the wrong product: they go first.
-                let mut outs = self.cancel_orders(env, &position_id, &[OrderRole::Stop, OrderRole::Partial, OrderRole::Exit]);
-                if let Err(why) = self.convert(env, &market, qty) {
-                    // The reason (amounts in it) goes to the journal only: logs carry kinds.
-                    tracing::warn!("trade: the carry to MTF failed; squaring off");
-                    self.journal_value(env, json!({ "type": "carryFailed", "ts": env.now, "market": market, "positionId": position_id, "reason": why }));
-                    let p = &mut self.st.positions[idx].p;
-                    p.product = Product::Mis;
-                    p.carried = false;
-                    p.partial = None;
-                    let out = p.exit(ExitReason::SquareOff, env.now, &s);
-                    outs.push(out);
-                }
-                outs
-            }
+            Action::SwitchToMtf { position_id, sell_qty, keep_qty, stop, .. } => self.switch_to_mtf(env, &position_id, sell_qty, keep_qty, stop),
         }
     }
 
@@ -717,54 +750,122 @@ impl Inner {
         outs
     }
 
-    /// The paper carry: `qty` of the market's intraday paper position becomes
-    /// MTF. The PaperBroker has no conversion of its own, so its snapshot is
-    /// changed and read back (positions only; margin and the MTF cap checked).
-    fn convert(&mut self, env: &Env, market: &str, qty: u32) -> Result<(), String> {
-        let snap = self.broker.snapshot().map_err(|e| e.to_string())?;
-        let mut v: Value = serde_json::from_str(&snap).map_err(|e| e.to_string())?;
-        let Some(lev) = self.daily.get(market).and_then(|d| d.mtf) else { return Err("Not MTF-eligible: it cannot be carried".into()) };
-        let mis_lev = self.broker.config().mis_leverage.max(1.0);
-        let mtf_lev = lev.unwrap_or(self.broker.config().mtf_default_leverage).max(1.0);
-        let positions = v["state"]["positions"].as_array_mut().ok_or("no positions in the paper snapshot")?;
-        let at = positions.iter().position(|b| b["market"] == market && b["product"] == "intraday").ok_or("no intraday paper position")?;
-        let held = positions[at]["qty"].as_i64().unwrap_or(0);
-        let avg = positions[at]["avgPrice"].as_f64().unwrap_or(0.0);
-        if held < qty as i64 {
-            return Err(format!("{held} held, {qty} to carry"));
-        }
-        let extra = qty as f64 * avg * (1.0 / mtf_lev - 1.0 / mis_lev);
-        let available = self.broker.account().available;
-        if extra > available + 1e-6 {
-            return Err(format!("MTF margin {extra:.2} more than the {available:.2} available"));
-        }
-        let mut positions_now = self.book_positions(env);
-        positions_now.retain(|p| p.market != market || p.product == Product::Mtf);
-        if !risk::mtf_room(&self.settings, &positions_now, qty as f64 * env.last(market).unwrap_or(avg)) {
-            return Err(format!("MTF value would pass {}× capital", self.settings.mtf_max_capital_x));
-        }
-        let ist_day = env.today().0;
-        if held == qty as i64 {
-            positions.remove(at);
-        } else {
-            positions[at]["qty"] = json!(held - qty as i64);
-        }
-        match positions.iter().position(|b| b["market"] == market && b["product"] == "mtf") {
-            Some(m) => {
-                let q = positions[m]["qty"].as_i64().unwrap_or(0);
-                let a = positions[m]["avgPrice"].as_f64().unwrap_or(0.0);
-                let total = q + qty as i64;
-                positions[m]["avgPrice"] = json!((a * q as f64 + avg * qty as f64) / total as f64);
-                positions[m]["qty"] = json!(total);
+    /// A stock's MTF leverage: the MTF list's, else the paper account's
+    /// default; `None` when it is not MTF-eligible.
+    fn mtf_leverage(&self, market: &str) -> Option<f64> {
+        let lev = self.daily.get(market).and_then(|d| d.mtf)?;
+        Some(lev.unwrap_or(self.broker.config().mtf_default_leverage).max(1.0))
+    }
+
+    /// The carry ([`Action::SwitchToMtf`]): a real broker cannot convert MIS
+    /// to MTF (Dhan's Convert Position has no MTF), so the paper account does
+    /// what the live one will: the position's intraday orders go, its
+    /// `sell_qty` intraday shares are sold at market and `keep_qty` bought
+    /// back at market as MTF, each a paper order with the market-order
+    /// slippage; [`Position::switched_to_mtf`] takes the two fills (one trade,
+    /// the switch's cost in its P&L, the overnight stop placed for the MTF
+    /// shares). Checked first: MTF eligibility, margin for the buy back after
+    /// the sale frees the intraday margin, and the MTF cap. A carry that
+    /// cannot be done squares off instead (journal `carryFailed`). The two
+    /// orders are tagged `{id}:carry-sell:{n}` / `{id}:carry-buy:{n}` and
+    /// handled here, not as fills of a role.
+    fn switch_to_mtf(&mut self, env: &Env, position_id: &str, sell_qty: u32, keep_qty: u32, stop: f64) -> Vec<Outcome> {
+        let s = self.settings.clone();
+        let Some(idx) = self.pos_index(position_id) else { return Vec::new() };
+        let market = self.st.positions[idx].p.market.clone();
+        let fail = |me: &mut Self, why: String, outs: &mut Vec<Outcome>| {
+            // The reason (amounts in it) goes to the journal only: logs carry kinds.
+            tracing::warn!("trade: the carry to MTF failed; squaring off");
+            me.journal_value(env, json!({ "type": "carryFailed", "ts": env.now, "market": market, "positionId": position_id, "reason": why }));
+            if let Some(i) = me.pos_index(position_id) {
+                let out = me.st.positions[i].p.exit(ExitReason::SquareOff, env.now, &s);
+                outs.push(out);
             }
-            None => positions.push(json!({ "market": market, "product": "mtf", "qty": qty, "avgPrice": avg, "realised": 0.0, "interest": 0.0, "accruedDay": ist_day })),
+        };
+        let mut outs = Vec::new();
+        let Some(mtf_lev) = self.mtf_leverage(&market) else {
+            fail(self, "Not MTF-eligible: it cannot be carried".into(), &mut outs);
+            return outs;
+        };
+        let (held, last, avg) = {
+            let p = &self.st.positions[idx].p;
+            let avg = self.broker.positions_detail().into_iter().find(|b| b.market == market && b.product == BProduct::Intraday).map_or(p.entry, |b| b.avg_price);
+            (self.held(&market, BProduct::Intraday).max(0) as u32, env.last(&market).unwrap_or(p.ltp), avg)
+        };
+        let sell = sell_qty.min(self.st.positions[idx].p.qty).min(held);
+        let keep = keep_qty.min(sell);
+        if keep == 0 {
+            fail(self, format!("{held} intraday shares held, {sell_qty} to carry"), &mut outs);
+            return outs;
         }
-        if let Some(l) = lev {
-            v["config"]["mtfLeverage"][market] = json!(l);
+        let cfg = self.broker.config().clone();
+        let slip = cfg.slippage_bps / 10_000.0;
+        let need = keep as f64 * last * (1.0 + slip) / mtf_lev;
+        let freed = sell as f64 * avg / cfg.mis_leverage.max(1.0);
+        let available = self.broker.account().available;
+        if need > available + freed + 1e-6 {
+            fail(self, format!("MTF margin {need:.2} more than the {:.2} available after the sale", available + freed), &mut outs);
+            return outs;
         }
-        self.broker = PaperBroker::restore(&v.to_string(), self.prices.clone()).map_err(|e| e.to_string())?;
-        self.mark();
-        Ok(())
+        let mut others = self.book_positions(env);
+        others.retain(|p| p.market != market || p.product == Product::Mtf);
+        if !risk::mtf_room(&s, &others, keep as f64 * last) {
+            fail(self, format!("MTF value would pass {}× capital", s.mtf_max_capital_x), &mut outs);
+            return outs;
+        }
+        // Its intraday orders would sell the shares twice: they go first (a fill they had counts).
+        outs.extend(self.cancel_orders(env, position_id, &[OrderRole::Stop, OrderRole::Partial, OrderRole::Exit]));
+        let Some(idx) = self.pos_index(position_id).filter(|&i| self.st.positions[i].p.is_open()) else { return outs };
+        let sell = sell.min(self.st.positions[idx].p.qty);
+        let keep = keep.min(sell);
+        if let Some(l) = self.daily.get(&market).and_then(|d| d.mtf).flatten() {
+            self.broker.set_mtf_leverage(&market, l);
+        }
+        let leg = |me: &mut Self, side: Side, qty: u32, product: BProduct, name: &str| {
+            let pos = &mut me.st.positions[idx];
+            pos.n += 1;
+            let tag = format!("{}:{name}:{}", pos.p.id, pos.n);
+            let st = me.broker.place_order(OrderRequest { market: market.clone(), side, qty, kind: OrderKind::Market, product, price: None, trigger: None, tag });
+            me.mark();
+            if st.status == OrderStatus::Filled {
+                me.st.handled.insert(st.id.0.clone());
+            }
+            st
+        };
+        let sold = leg(self, Side::Sell, sell, BProduct::Intraday, "carry-sell");
+        if sold.status != OrderStatus::Filled {
+            if is_open(sold.status) {
+                let _ = self.broker.cancel_order(&sold.id);
+            }
+            fail(self, format!("The paper broker did not fill the sale: {}", sold.message.unwrap_or_default()), &mut outs);
+            return outs;
+        }
+        let sell_price = sold.avg_price.unwrap_or(last);
+        let bought = leg(self, Side::Buy, keep, BProduct::Mtf, "carry-buy");
+        if bought.status != OrderStatus::Filled {
+            if is_open(bought.status) {
+                let _ = self.broker.cancel_order(&bought.id);
+            }
+            // The shares are sold: the position ends there, squared off at the sale's price.
+            self.journal_value(env, json!({ "type": "carryFailed", "ts": env.now, "market": market, "positionId": position_id, "reason": format!("The MTF buy back was refused after the sale: {}", bought.message.unwrap_or_default()) }));
+            let p = &mut self.st.positions[idx].p;
+            let mut out = p.exit(ExitReason::SquareOff, env.now, &s);
+            out.actions.clear();
+            let fill = p.on_fill(OrderRole::Exit, sold.filled_qty, sell_price, sold.updated_ms);
+            out.events.extend(fill.events);
+            out.realised += fill.realised;
+            if !self.st.positions[idx].p.is_open() {
+                self.closed(env, idx);
+            }
+            outs.push(out);
+            return outs;
+        }
+        let buy_price = bought.avg_price.unwrap_or(last);
+        let out = self.st.positions[idx].p.switched_to_mtf(sold.filled_qty, sell_price, bought.filled_qty, buy_price, stop, env.now, &s);
+        let it = self.item(&market);
+        it.reason = Some(format!("Carried to MTF: {} shares", bought.filled_qty));
+        outs.push(out);
+        outs
     }
 
     // ------------------------------------------------------------ fills
@@ -865,6 +966,10 @@ impl Inner {
             OrderKind::Limit | OrderKind::Sl => Some(plan.entry_limit),
             _ => None,
         };
+        if mtf && let Some(l) = self.daily.get(market).and_then(|d| d.mtf).flatten() {
+            // Its margin at the MTF list's leverage for the stock.
+            self.broker.set_mtf_leverage(market, l);
+        }
         let req = OrderRequest { market: market.to_string(), side: Side::Buy, qty: plan.qty, kind, product: if mtf { BProduct::Mtf } else { BProduct::Intraday }, price, trigger, tag: format!("{pos_id}:entry:1") };
         let st = self.broker.place_order(req);
         if st.status == OrderStatus::Rejected {
@@ -916,7 +1021,8 @@ impl Inner {
             return Err(why);
         }
         let funds = self.broker.account();
-        let sizing = SizingInput { last, day_low: input.day_low, atr_daily: input.atr_daily, tick: input.tick, available_margin: funds.available, leverage: self.broker.config().mis_leverage };
+        let leverage = if t.mtf { self.mtf_leverage(&t.market).ok_or("No longer on the MTF list")? } else { self.broker.config().mis_leverage };
+        let sizing = SizingInput { last, day_low: input.day_low, atr_daily: input.atr_daily, tick: input.tick, available_margin: funds.available, leverage };
         sizing::size(&self.settings, &sizing).map_err(|b| b.reason)
     }
 
@@ -928,7 +1034,28 @@ impl Inner {
         true
     }
 
-    /// A signal: blocked, a ticket or (auto) an entry.
+    /// How an entry of `product` in `market` is bought: as MTF (a swing
+    /// item that is MTF-eligible: [`ItemProduct::entry_product`]) at the MTF
+    /// list's leverage, else as MIS at the paper account's.
+    fn entry_terms(&self, market: &str, product: ItemProduct) -> (bool, f64) {
+        let lev = self.mtf_leverage(market);
+        if product.entry_product(lev.is_some()) == Product::Mtf
+            && let Some(l) = lev
+        {
+            return (true, l);
+        }
+        (false, self.broker.config().mis_leverage)
+    }
+
+    /// An MTF entry of `notional` more: within `mtfMaxCapitalX` × capital, or the reason it is not.
+    fn mtf_cap_problem(&self, env: &Env, notional: f64) -> Option<tradoor_engine::Blocked> {
+        let s = &self.settings;
+        (!risk::mtf_room(s, &self.risk_positions(env), notional)).then(|| tradoor_engine::Blocked::new(tradoor_engine::BlockKind::MtfCap, format!("MTF value would pass {}× capital", s.mtf_max_capital_x)))
+    }
+
+    /// A signal: blocked, a ticket or (auto) an entry. A swing item that is
+    /// MTF-eligible is bought as MTF from the start, sized at its MTF leverage
+    /// and within the MTF cap.
     fn on_signal(&mut self, env: &Env, item: &PlanItem, sig: EntrySignal) {
         let market = item.market.clone();
         let mode = self.mode_of(env, item);
@@ -939,9 +1066,18 @@ impl Inner {
         let s = self.settings.clone();
         let tick = env.tick(&market);
         let funds = self.broker.account();
-        let sizing = SizingInput::from_signal(&sig, tick, funds.available, self.broker.config().mis_leverage);
+        let (mtf, leverage) = self.entry_terms(&market, item.product);
+        let sizing = SizingInput::from_signal(&sig, tick, funds.available, leverage);
         let positions = self.risk_positions(env);
-        let (res, events) = sizing::prepare_entry(&s, &sig, &sizing, &mut self.st.risk, &positions, env.now);
+        let (mut res, mut events) = sizing::prepare_entry(&s, &sig, &sizing, &mut self.st.risk, &positions, env.now);
+        if mtf
+            && let Ok(plan) = &res
+            && let Some(b) = self.mtf_cap_problem(env, plan.notional)
+        {
+            events.pop();
+            events.push(JournalEvent::Blocked { ts: env.now, market: market.clone(), kind: b.kind, reason: b.reason.clone() });
+            res = Err(b);
+        }
         for ev in &events {
             self.journal(env, ev);
         }
@@ -951,10 +1087,10 @@ impl Inner {
             Ok(plan) if mode == Mode::Auto => {
                 let id = self.next_id(env, &market);
                 let expires = Some(entry_deadline(&s, env.now, s.ticket_ttl_sec as i64 * 1000));
-                match self.place_entry(env, id, &market, plan, OrderKind::Limit, None, item.product, false, sig.entry_no, expires, "auto") {
+                match self.place_entry(env, id, &market, plan, OrderKind::Limit, None, item.product, mtf, sig.entry_no, expires, "auto") {
                     Ok((_, outs)) => {
                         if !self.open_in(&market) {
-                            self.set_status(&market, ItemStatus::InTrade, Some(format!("Entry working: {}", sig.reason)));
+                            self.set_status(&market, ItemStatus::InTrade, Some(format!("Entry working{}: {}", if mtf { " (MTF)" } else { "" }, sig.reason)));
                         }
                         for o in outs {
                             self.apply(env, o);
@@ -966,7 +1102,7 @@ impl Inner {
             Ok(plan) => {
                 self.st.seq += 1;
                 let id = format!("t{}-{}", super::store::ymd(env.today()), self.st.seq);
-                self.st.tickets.push(Ticket { id, market: market.clone(), plan, rvol: sig.rvol, reason: sig.reason.clone(), created: env.now, expires: env.now + s.ticket_ttl_sec as i64 * 1000, entry_no: sig.entry_no, product: item.product });
+                self.st.tickets.push(Ticket { id, market: market.clone(), plan, rvol: sig.rvol, reason: sig.reason.clone(), created: env.now, expires: env.now + s.ticket_ttl_sec as i64 * 1000, entry_no: sig.entry_no, product: item.product, mtf });
                 self.set_status(&market, ItemStatus::Ticket, Some(sig.reason));
             }
         }
@@ -1273,25 +1409,10 @@ impl Inner {
                 self.st.positions[idx].day_low = Some((day, l));
             }
         }
-        let before: HashMap<String, f64> = self.broker.positions_detail().into_iter().filter(|b| b.product == BProduct::Mtf).map(|b| (b.market, b.interest)).collect();
-        let charged = self.broker.accrue_mtf_interest(env.now);
-        if charged > 0.0 {
-            // Each book's share, with the managed position that holds it (the journal's per-trade interest).
-            let items: Vec<Value> = self
-                .broker
-                .positions_detail()
-                .into_iter()
-                .filter(|b| b.product == BProduct::Mtf)
-                .filter_map(|b| {
-                    let c = b.interest - before.get(&b.market).copied().unwrap_or(0.0);
-                    (c > 1e-9).then(|| {
-                        let pos = self.st.positions.iter().find(|p| p.p.is_open() && p.p.market == b.market && p.p.product == Product::Mtf).map(|p| p.p.id.clone());
-                        json!({ "market": b.market, "positionId": pos, "charged": c })
-                    })
-                })
-                .collect();
-            self.journal_value(env, json!({ "type": "mtfInterest", "ts": env.now, "charged": charged, "items": items }));
-        }
+        // What is charged now is journalled with each position (`journal_interest`).
+        self.journal_interest(env);
+        self.broker.accrue_mtf_interest(env.now);
+        self.journal_interest(env);
         self.book_costs();
         self.broker.roll_day();
         self.st.orders.clear();
@@ -1468,6 +1589,8 @@ impl Inner {
             }
             self.journal_value(env, json!({ "type": "paperFill", "ts": st.updated_ms, "market": b.market, "orderId": st.id.0, "side": if side == Side::Buy { "buy" } else { "sell" }, "qty": st.filled_qty, "price": price, "product": b.product, "reset": true }));
         }
+        // An MTF book sold now was charged its interest since the last charge.
+        self.journal_interest(env);
         self.mark();
         Ok(())
     }
@@ -1475,8 +1598,9 @@ impl Inner {
     /// A fresh paper account of `capital`: the book, tickets, positions and
     /// the day's per-market counters start again; settings, the plan, the
     /// kill switch and the day's schedule stay.
-    fn reset_paper(&mut self, env: &Env, capital: f64, forced: bool) {
-        let config = PaperConfig { capital, ..self.broker.config().clone() };
+    fn reset_paper(&mut self, env: &Env, capital: f64, forced: bool, slippage_bps: Option<f64>) {
+        let old = self.broker.config().clone();
+        let config = PaperConfig { capital, slippage_bps: slippage_bps.unwrap_or(old.slippage_bps), ..old };
         self.broker = PaperBroker::new(config, self.prices.clone());
         let st = &mut self.st;
         st.risk = RiskBook::new();
@@ -1488,7 +1612,8 @@ impl Inner {
         st.handled.clear();
         st.reviews.clear();
         st.interest_seen = Some(0.0);
-        self.journal_value(env, json!({ "type": "paperReset", "ts": env.now, "at": env.now, "capital": capital, "forced": forced }));
+        st.interest_journalled = Some(BTreeMap::new());
+        self.journal_value(env, json!({ "type": "paperReset", "ts": env.now, "at": env.now, "capital": capital, "forced": forced, "slippageBps": self.broker.config().slippage_bps }));
         self.mark();
     }
 
@@ -1668,13 +1793,13 @@ impl Trade {
         me
     }
 
-    /// The loop: the hub's events and a one-second timer.
-    pub fn spawn(self: &Arc<Self>) {
+    /// The loop: the hub's events and a timer every `period` (a second; less in replay mode).
+    pub fn spawn_every(self: &Arc<Self>, period: Duration) {
         let me = self.clone();
         let mut rx = self.hub.as_ref().map(|h| h.subscribe());
         tokio::spawn(async move {
             me.refresh_daily().await;
-            let mut every = tokio::time::interval(Duration::from_secs(1));
+            let mut every = tokio::time::interval(period);
             every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 match rx.as_mut() {
@@ -1834,8 +1959,10 @@ impl Trade {
         }
     }
 
-    /// After a change: costs booked, the hub's markets and the files.
+    /// After a change: costs booked (and MTF interest journalled), the hub's markets and the files.
     fn after(&self, inner: &mut Inner) {
+        let env = self.env();
+        inner.journal_interest(&env);
         inner.book_costs();
         let markets = inner.markets();
         if let Some(hub) = &self.hub {
@@ -2043,7 +2170,7 @@ impl Trade {
                     json!({
                         "id": t.id, "market": t.market, "symbol": symbol(&t.market), "side": "buy", "qty": t.plan.qty,
                         "entryLimit": t.plan.entry_limit, "stop": t.plan.stop, "slLimit": t.plan.sl_limit, "riskRs": t.plan.risk_rs,
-                        "riskPct": t.plan.risk_pct, "notional": t.plan.notional, "rvol": t.rvol, "reason": t.reason,
+                        "riskPct": t.plan.risk_pct, "notional": t.plan.notional, "rvol": t.rvol, "reason": t.reason, "product": if t.mtf { "mtf" } else { "intraday" },
                         "created": t.created, "expires": t.expires,
                     })
                 })
@@ -2080,7 +2207,11 @@ impl Trade {
             }
         };
         let positions = inner.risk_positions(&env);
-        if let Err(b) = inner.st.risk.check_entry(&s, &positions, plan.risk_rs) {
+        let checked = inner.st.risk.check_entry(&s, &positions, plan.risk_rs).and_then(|()| match t.mtf.then(|| inner.mtf_cap_problem(&env, plan.notional)).flatten() {
+            Some(b) => Err(b),
+            None => Ok(()),
+        });
+        if let Err(b) = checked {
             inner.st.tickets.remove(at);
             inner.journal(&env, &JournalEvent::Blocked { ts: env.now, market: t.market.clone(), kind: b.kind, reason: b.reason.clone() });
             inner.set_status(&t.market, ItemStatus::Blocked, Some(b.reason.clone()));
@@ -2091,7 +2222,7 @@ impl Trade {
         inner.st.tickets.remove(at);
         let pos_id = inner.next_id(&env, &t.market);
         let expires = Some(entry_deadline(&s, env.now, s.ticket_ttl_sec as i64 * 1000));
-        let res = inner.place_entry(&env, pos_id.clone(), &t.market, plan, OrderKind::Limit, None, t.product, false, t.entry_no, expires, "ticket");
+        let res = inner.place_entry(&env, pos_id.clone(), &t.market, plan, OrderKind::Limit, None, t.product, t.mtf, t.entry_no, expires, "ticket");
         let answer = match res {
             Ok((st, outs)) => {
                 if !inner.open_in(&t.market) {
@@ -2208,7 +2339,7 @@ impl Trade {
                     return Err(conflict(format!("Notional {notional:.2} is over {}% of capital ({notional_cap:.2})", s.max_notional_pct)));
                 }
                 let (stop, basis) = match o.stop {
-                    Some(st) => (floor_tick(st, tick), StopBasis::MinPct),
+                    Some(st) => (floor_tick(st, tick), StopBasis::Manual),
                     None => {
                         let day_low = env.day(&market).0.map_or(0.0, |c| c.low);
                         let (raw, basis) = raw_stop(&s, reference, day_low, inner.daily.get(&market).and_then(|d| d.atr));
@@ -2228,6 +2359,12 @@ impl Trade {
                 }
                 if product == BProduct::Mtf && !risk::mtf_room(&s, &inner.book_positions(&env), notional) {
                     return Err(conflict(format!("MTF value would pass {}× capital", s.mtf_max_capital_x)));
+                }
+                if product == BProduct::Mtf
+                    && let Some(l) = inner.daily.get(&market).and_then(|d| d.mtf).or_else(|| self.info.mtf(&market)).flatten()
+                {
+                    // Its margin (and MTF interest) at the MTF list's leverage for the stock, a planned one or not.
+                    inner.broker.set_mtf_leverage(&market, l);
                 }
                 if o.stop.is_some() {
                     let lev = inner.broker.config().leverage(product, &market);
@@ -2377,12 +2514,24 @@ impl Trade {
     /// order works, unless `force`: then every order is cancelled and every
     /// position closed at the last price first. The account it replaces is
     /// kept in `archive/{stamp}/` (`state.json`, `paper.json`).
+    #[cfg(test)]
     pub fn reset_paper(&self, capital: Option<f64>, force: bool) -> Result<Value, ApiError> {
+        self.reset_paper_with(capital, force, None)
+    }
+
+    /// [`Self::reset_paper`] with the new account's market-order slippage
+    /// (basis points, 0 to [`MAX_SLIPPAGE_BPS`]; `None` keeps the old one's).
+    pub fn reset_paper_with(&self, capital: Option<f64>, force: bool, slippage_bps: Option<f64>) -> Result<Value, ApiError> {
         let env = self.env();
         let mut inner = self.lock();
         let capital = capital.unwrap_or(inner.settings.capital);
         if !(capital.is_finite() && capital > 0.0 && capital <= 1e12) {
             return Err(ApiError::bad_request(format!("capital must be more than 0 and at most 1e12 (got {capital})")));
+        }
+        if let Some(bps) = slippage_bps
+            && !(bps.is_finite() && (0.0..=MAX_SLIPPAGE_BPS).contains(&bps))
+        {
+            return Err(ApiError::bad_request(format!("slippageBps must be 0 to {MAX_SLIPPAGE_BPS} (got {bps})")));
         }
         if !inner.paper_flat() {
             if !force {
@@ -2405,7 +2554,7 @@ impl Trade {
         self.store.private_dir(dir.clone());
         self.store.write(dir.join("state.json"), state);
         self.store.write(dir.join("paper.json"), paper.into_bytes());
-        inner.reset_paper(&env, capital, force);
+        inner.reset_paper(&env, capital, force, slippage_bps);
         tracing::info!(forced = force, "trade: the paper account was reset");
         self.after(&mut inner);
         Ok(json!({ "ok": true, "capital": capital }))
