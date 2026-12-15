@@ -7,7 +7,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { pointerDrag } from '../lib/drag';
 import { send } from '../engine/client';
-import type { HeatHover, HeatIn, HeatLevels, HeatOut } from '../engine/heat-worker';
+import type { HeatEdge, HeatHover, HeatIn, HeatLevels, HeatOut } from '../engine/heat-worker';
 import { decimalsOf, formatPrice } from '../lib/format';
 import { colormap, COLORMAPS, css, HEAT_DEFAULTS, heatStep, isLight, ramp as rampOf, readHeat, sample, SAMPLE_MS, short, sideStops, words, writeHeat, type HeatSettings } from '../lib/heatmap';
 import { Icon } from '../lib/icons';
@@ -24,12 +24,13 @@ import { tfMs } from '../lib/timeframes';
 import { formatClock } from '../lib/timezone';
 import { Segmented, Switch, Tabs } from './controls';
 import { tl, tlf } from '../lib/i18n';
-import { holdDepth, isNseStock, noIndianBook } from '../lib/nse-depth';
+import { fetchBook, holdDepth, isNseStock, noIndianBook, type DepthBook } from '../lib/nse-depth';
 import { authHeaders, session } from '../lib/owner';
 
 let worker: Worker | null = null;
 const hovers = new Map<string, (cell: HeatHover | null) => void>();
 const levelsOf = new Map<string, (levels: HeatLevels) => void>();
+const edges = new Map<string, (edge: HeatEdge) => void>();
 
 function heat(): Worker {
   if (worker) return worker;
@@ -40,6 +41,7 @@ function heat(): Worker {
     const m = e.data;
     if (m.t === 'hover') hovers.get(m.id)?.(m.cell);
     else if (m.t === 'levels') levelsOf.get(m.id)?.(m.levels);
+    else if (m.t === 'edge') edges.get(m.id)?.(m.edge);
   };
   return worker;
 }
@@ -96,7 +98,7 @@ function recordNse(market: string): { users: number; stop: () => void } {
     market.slice('index:'.length),
     (c) => {
       noteDepth(market, null);
-      post({ t: 'col', market, time: c.time, step: c.step, mid: c.mid, base: c.base, sizes: c.sizes, bid: c.bid }, [c.sizes.buffer]);
+      post({ t: 'col', market, time: c.time, step: c.step, mid: c.mid, base: c.base, sizes: c.sizes, bid: c.bid, ...(c.totals ? { totals: c.totals } : {}) }, [c.sizes.buffer]);
     },
     (why) => noteDepth(market, why),
     session,
@@ -231,6 +233,10 @@ export function Heatmap(own: HeatmapProps) {
   };
   const [tab, setTab] = createSignal<'general' | 'interaction' | 'aggregate'>('general');
   const [levels, setLevels] = createSignal<HeatLevels | null>(null);
+  /** Where the book now stands on the chart, and whether the pointer is over it; the ladder pinned open. */
+  const [edge, setEdge] = createSignal<HeatEdge | null>(null);
+  const [overBook, setOverBook] = createSignal(false);
+  const [pinned, setPinned] = createSignal(false);
   useDismiss(open, () => setOpen(false));
 
   onMount(() => {
@@ -245,14 +251,25 @@ export function Heatmap(own: HeatmapProps) {
     });
     observer.observe(props.box);
     levelsOf.set(id, setLevels);
+    edges.set(id, setEdge);
 
     // The magnifier: asked of the worker once a frame at most, as the pointer moves.
     let at: { x: number; y: number; finger?: boolean } | null = null;
     let frame = 0;
     hovers.set(id, (h) => setCell(h && at ? { h, ...at } : null));
     const move = (e: PointerEvent) => {
-      if (e.pointerType === 'touch' || !settings().lens) return;
+      if (e.pointerType === 'touch') return;
       const r = props.box.getBoundingClientRect();
+      // An NSE stock's book now, under the pointer: its ladder instead of the magnifier.
+      const g = edge();
+      const over = nse() && settings().show !== 'heat' && !!g && e.clientX - r.left >= g.right - g.reach && e.clientX - r.left <= g.right && e.clientY - r.top <= g.foot;
+      setOverBook(over);
+      if (over) {
+        at = null;
+        setCell(null);
+        return;
+      }
+      if (!settings().lens) return;
       at = { x: e.clientX - r.left, y: e.clientY - r.top };
       frame ||= requestAnimationFrame(() => {
         frame = 0;
@@ -264,6 +281,7 @@ export function Heatmap(own: HeatmapProps) {
       if (e.pointerType === 'touch') return;
       at = null;
       setCell(null);
+      setOverBook(false);
     };
     // A finger's crosshair (a hold, then a drag) asks for the lens as the mouse does.
     let fingered = false;
@@ -291,6 +309,7 @@ export function Heatmap(own: HeatmapProps) {
       props.box.removeEventListener('pointerleave', leave);
       hovers.delete(id);
       levelsOf.delete(id);
+      edges.delete(id);
     });
   });
 
@@ -331,8 +350,8 @@ export function Heatmap(own: HeatmapProps) {
   const colors = () => colormap(settings().colormap, light());
   /** The candles' colours, as the chart's theme has them now. */
   const candle = (name: 'bull' | 'bear') => doc.theme[name] ?? CHART_THEME.find((t) => t.name === name)?.value ?? (name === 'bull' ? '#a4c588' : '#d97161');
-  /** The book now's colours, bids then asks: the candles' unless chosen. */
-  const sides = (): [string, string] => [settings().bidColor || candle('bear'), settings().askColor || candle('bull')];
+  /** The book now's colours, bids then asks: the candles' unless chosen — buyers the rising candles', sellers the falling ones'. */
+  const sides = (): [string, string] => [settings().bidColor || candle('bull'), settings().askColor || candle('bear')];
   /** Bids' and asks' ramps, for the two sides apart: dark to their colour to near white. */
   const sideColors = createMemo(() => sides().map((c) => rampOf(sideStops(hex(c)), light())));
   /** The colormap, then bids' and asks' ramps, 256 each, as the worker takes them. */
@@ -430,6 +449,11 @@ export function Heatmap(own: HeatmapProps) {
           <button class="iconbtn" aria-label={tl('Reset intensity range')} data-tip="Reset intensity range" onClick={resetRange}>
             <Icon name="reset" size={12} />
           </button>
+          <Show when={nse()}>
+            <button class="tb" classList={{ on: pinned() }} data-tip="The book the heatmap is drawn from: the best ten bids and asks and each side's total, to set beside your broker's depth" onClick={() => setPinned((v) => !v)}>
+              {tl('Book')}
+            </button>
+          </Show>
           <button class="iconbtn" classList={{ on: open() }} aria-label={tl('Heatmap settings')} data-tip="Heatmap settings" onClick={() => setOpen((v) => !v)}>
             <Icon name="settings" size={13} />
           </button>
@@ -462,6 +486,7 @@ export function Heatmap(own: HeatmapProps) {
             </Show>
             <Show when={nse()}>
               <p class="dim heat-note">{depthNotes()[props.market] ?? tl('NSE: Dhan’s order book, 200 levels a side for the chart opened last and 20 for the others, in market hours. The trade plan’s stocks are recorded for replay (Settings → Broker).')}</p>
+              <Choice label="Book ladder" value={pinned()} options={onOff} set={setPinned} tip="The book the heatmap is drawn from: the best ten bids and asks and each side's total, to set beside your broker's depth. Hovering the book now at the right edge shows it too" />
             </Show>
             <Show when={tab() === 'general'}>
               <Choice label="Resolution" value={settings().resolution} options={[['hd', 'HD'], ['sd', 'SD']] as const} set={(resolution) => change({ resolution })} tip="HD: a cell a row of the book, for lower timeframes. SD: four rows a cell, for higher ones" />
@@ -584,6 +609,9 @@ export function Heatmap(own: HeatmapProps) {
           </div>
           )}
         </Show>
+      <Show when={nse() && (pinned() || overBook()) && edge()}>
+        {(g) => <Ladder market={props.market} edge={g()} pinned={pinned()} unpin={() => setPinned(false)} />}
+      </Show>
       <Show when={cell()}>
         {(c) => {
           const h = () => c().h;
@@ -643,5 +671,110 @@ export function Heatmap(own: HeatmapProps) {
         }}
       </Show>
     </>
+  );
+}
+
+/** Thousands as India groups them, whole shares. */
+const qty = (v: number) => Math.round(v).toLocaleString('en-IN');
+/** A side's share of both, in whole percent. */
+const share = (v: number, of: number) => (of > 0 ? `${Math.round((v / of) * 100)}%` : '–');
+
+/**
+ * The book an NSE stock's heatmap is drawn from, as a broker's depth window shows
+ * it: the best ten bids and asks with their shares and orders, and each side's
+ * total — NSE's own (every order resting: the broker's "Total"), the levels the
+ * server holds, and those drawn within the heatmap's rows. Asked of the server
+ * only while it shows, every three seconds (a column's time).
+ */
+function Ladder(p: { market: string; edge: HeatEdge; pinned: boolean; unpin: () => void }) {
+  const [book, setBook] = createSignal<DepthBook | string | null>(null);
+  createEffect(() => {
+    const market = p.market;
+    let live = true;
+    const ask = () => void fetchBook(market, authHeaders()).then((b) => live && setBook(b));
+    ask();
+    const timer = setInterval(ask, SAMPLE_MS);
+    onCleanup(() => {
+      live = false;
+      clearInterval(timer);
+    });
+  });
+  const width = 236;
+  const left = () => Math.max(4, p.edge.right - p.edge.reach - width - 8);
+  return (
+    <div class="heat-lens heat-ladder" classList={{ pinned: p.pinned }} style={{ left: `${left()}px`, top: '40px', width: `${width}px` }} onPointerDown={(e) => e.stopPropagation()}>
+      <Show when={book()} fallback={<span class="dim">{tl('Asking the server for the book…')}</span>}>
+        {(b) => (
+          <Show when={typeof b() !== 'string' && (b() as DepthBook)} fallback={<span class="dim">{b() as string}</span>}>
+            {(d) => {
+              const l = () => d().ladder;
+              // Rupees to the paisa, as a broker's depth window has them.
+              const px = (v: number) => formatPrice(v, 2);
+              const rows = () => Array.from({ length: Math.max(l().bids.length, l().asks.length) }, (_, i) => [l().bids[i], l().asks[i]] as const);
+              const spread = () => (l().asks[0] && l().bids[0] ? l().asks[0]!.price - l().bids[0]!.price : NaN);
+              return (
+                <>
+                  <div class="heat-lens-head heat-head">
+                    <b>{tlf('Book · {0} levels', d().levels)}</b>
+                    <span class="dim">{formatClock(d().time).slice(0, 8)}</span>
+                    <Show when={p.pinned}>
+                      <button class="iconbtn heat-x" aria-label={tl('Close')} onClick={() => p.unpin()}>
+                        <Icon name="close" size={11} />
+                      </button>
+                    </Show>
+                  </div>
+                  <div class="heat-ladder-grid">
+                    <span class="dim">{tl('Qty')}</span>
+                    <span class="dim">{tl('Bid')}</span>
+                    <span class="dim">{tl('Ask')}</span>
+                    <span class="dim">{tl('Qty')}</span>
+                    <For each={rows()}>
+                      {([bid, ask]) => (
+                        <>
+                          <span>{bid ? qty(bid.qty) : ''}</span>
+                          <span class="up">{bid ? px(bid.price) : ''}</span>
+                          <span class="down">{ask ? px(ask.price) : ''}</span>
+                          <span>{ask ? qty(ask.qty) : ''}</span>
+                        </>
+                      )}
+                    </For>
+                  </div>
+                  <div class="heat-lens-foot heat-ladder-foot">
+                    <span class="dim">{tl('Spread')}</span>
+                    <b>{Number.isFinite(spread()) ? `${px(spread())} · ${tl('mid')} ${px(d().mid)}` : '–'}</b>
+                    <Show when={d().exchange}>
+                      {(x) => (
+                        <>
+                          <span class="dim" data-tip="Every order resting on NSE, however far from the price: the Total of your broker's depth window">{tl('NSE total')}</span>
+                          <b>
+                            <span class="up">{qty(x().buy)}</span> · <span class="down">{qty(x().sell)}</span> ({share(x().buy, x().buy + x().sell)} · {share(x().sell, x().buy + x().sell)})
+                          </b>
+                        </>
+                      )}
+                    </Show>
+                    <span class="dim" data-tip="Every level the server holds, to the farthest price each side">{tlf('{0} levels held', d().levels)}</span>
+                    <b>
+                      <span class="up">{qty(l().bidTotal)}</span> · <span class="down">{qty(l().askTotal)}</span>
+                    </b>
+                    <span class="dim">{tl('Reaching')}</span>
+                    <b>
+                      {l().bidLevels > 0 ? px(l().bidDeepest) : '–'} – {l().askLevels > 0 ? px(l().askDeepest) : '–'}
+                    </b>
+                    <span class="dim" data-tip="Within the heatmap's rows: what the book now's curves sum, out from the price each way">{tl('Drawn')}</span>
+                    <b>
+                      <span class="up">{qty(l().bidDrawn)}</span> · <span class="down">{qty(l().askDrawn)}</span>
+                    </b>
+                    <span class="dim">{tl('Rows')}</span>
+                    <b>
+                      {px(l().low)} – {px(l().high)}
+                    </b>
+                  </div>
+                </>
+              );
+            }}
+          </Show>
+        )}
+      </Show>
+    </div>
   );
 }

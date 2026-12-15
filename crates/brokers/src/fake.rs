@@ -310,7 +310,7 @@ mod tests {
         assert_eq!(fake.wanted().len(), 2);
 
         fake.push(FeedEvent::Status(FeedStatus::Live { subscribed: 2 })).await;
-        let tick = Tick { market: "index:RELIANCE_NS".into(), ltp: 1400.5, ltq: 10, ltt_ms: 1, cum_volume: 10, day_ohl: None, prev_close: None, atp: None, seq: 1 };
+        let tick = Tick { market: "index:RELIANCE_NS".into(), ltp: 1400.5, ltq: 10, ltt_ms: 1, cum_volume: 10, day_ohl: None, prev_close: None, atp: None, seq: 1, book_qty: None };
         fake.sender().send(FeedEvent::Tick(tick.clone())).await.unwrap();
         assert_eq!(rx.recv().await, Some(FeedEvent::Status(FeedStatus::Live { subscribed: 2 })));
         assert_eq!(rx.recv().await, Some(FeedEvent::Tick(tick)));

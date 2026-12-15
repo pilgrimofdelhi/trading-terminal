@@ -1271,6 +1271,80 @@ mod tests {
         assert_eq!(out[11], 25.0);
     }
 
+    /// MACPOWER's book as the server sends it (bins/server depth.rs `macpower`): best bid
+    /// ₹2,456.90, best ask ₹2,461.00, rows of ₹0.30 around the mid ₹2,458.95, bids down to
+    /// the column's foot, asks heavier near the price or not.
+    fn macpower(heavy_near_asks: bool) -> (Vec<f32>, f32, f32) {
+        let (step, base) = (0.3, 8_068i64);
+        let mut sizes = vec![0f32; ROWS];
+        let mut put = |p: f64, q: f32| {
+            let r = (p / step + 1e-7).floor() as i64 - base;
+            if (0..ROWS as i64).contains(&r) {
+                sizes[r as usize] += q;
+            }
+        };
+        let bids = [(2456.9, 1.0), (2456.8, 2.0), (2456.1, 4.0), (2455.4, 3.0), (2455.3, 2.0)].into_iter().chain((0..61).map(|i| (2455.0 - f64::from(i) * 0.9, if i == 6 { 849.0 } else { 56.0 })));
+        let near = [(2461.0, 1.0), (2461.2, 1.0), (2461.7, 2.0), (2461.9, 4.0), (2462.0, 10.0)];
+        let asks: Vec<(f64, f32)> = if heavy_near_asks {
+            near.into_iter().chain((0..28).map(|i| (2462.5 + f64::from(i), if i == 10 { 984.0 } else { 198.0 }))).collect()
+        } else {
+            near.into_iter().chain((0..20).map(|i| (2463.0 + f64::from(i) * 1.5, 40.0))).chain((0..20).map(|i| (2520.0 + f64::from(i) * 4.0, 276.0))).collect()
+        };
+        let (mut b, mut a) = (0f32, 0f32);
+        for (p, q) in bids {
+            put(p, q);
+            b += if p >= base as f64 * step { q } else { 0.0 };
+        }
+        for (p, q) in asks {
+            put(p, q);
+            a += if p < (base + ROWS as i64) as f64 * step { q } else { 0.0 };
+        }
+        (sizes, b, a)
+    }
+
+    /// The profile of a stock's book: asks over the price, bids under it, each side's
+    /// summed depth at its far end as long as the side's shares within the rows.
+    #[test]
+    fn the_book_now_stands_asks_over_bids_and_sums_each_side() {
+        for heavy_near_asks in [false, true] {
+            let (sizes, bids, asks) = macpower(heavy_near_asks);
+            let mut t = Tape::new(SAMPLE_MS);
+            t.put(10_000, 0.3, 8_068, 2_458.95, 0.0, &sizes);
+            let mut c = Chart::new(0);
+            c.colormap(&lut());
+            c.set(0.0, 0.0, 1.0, false, 1, 1, Sides::Summed);
+            // A log scale from ₹2,520 at the top to ₹2,400 at the foot, as the owner's chart had it.
+            let mid_p = (2_520.0f64 * 2_400.0).sqrt();
+            c.set_view(View::new(0.0, 5.0, 9_990.0 * SAMPLE_MS, 10_000.0 * SAMPLE_MS, 2_520.0, mid_p, 2_400.0, 800.0, 1000.0, SAMPLE_MS, -1.0));
+            let v = c.view.clone().unwrap();
+            let mut out = vec![0.0; OUT];
+            let n = c.profile_ops(&t, &mut out);
+            let cells: Vec<&[f64]> = out[..n * 7].chunks(7).collect();
+            // The price's row: ₹2,458.80 to ₹2,459.10. Asks wholly over it, bids wholly under it.
+            let (top, foot) = (v.y(2_459.1), v.y(2_458.8));
+            for c in &cells {
+                if c[4] == 1.0 {
+                    assert!(c[1] + c[3] <= top + 1e-6, "an ask under the price: {c:?}");
+                } else {
+                    assert!(c[1] >= foot - 1e-6, "a bid over the price: {c:?}");
+                }
+            }
+            // The best of each side where the book has it.
+            let nearest = |side: f64| cells.iter().filter(|c| c[4] == side).map(|c| v.price(c[1] + c[3] / 2.0)).min_by(|a, b| (a - 2_458.95).abs().total_cmp(&(b - 2_458.95).abs())).unwrap();
+            assert!((nearest(1.0) - 2_461.05).abs() < 0.2 && (nearest(0.0) - 2_456.85).abs() < 0.2, "{} {}", nearest(1.0), nearest(0.0));
+            // Each side's summed depth at its far end, against the other's: as their shares within the rows.
+            let far = |side: f64| cells.iter().filter(|c| c[4] == side).map(|c| 800.0 - c[5]).fold(0.0, f64::max);
+            let (fb, fa) = (far(0.0), far(1.0));
+            assert!(((fa / fb) / f64::from(asks / bids) - 1.0).abs() < 0.03, "{fa} / {fb} against {asks} / {bids}");
+            assert_eq!(fb.max(fa), DEPTH_PX, "the heavier side's sum reaches the furthest");
+            if heavy_near_asks {
+                assert!(fa > fb, "more sellers near the price: the upper half is the longer");
+            } else {
+                assert!(fb > fa, "the sellers rest past the rows: the lower half is the longer");
+            }
+        }
+    }
+
     /// An NSE stock's 5-minute chart: 75 bars a day, 09:15 to 15:30 IST, and nothing
     /// between. Its heatmap's columns stand under the bars they were taken in.
     #[test]

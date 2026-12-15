@@ -99,6 +99,9 @@ pub struct Tick {
     pub atp: Option<f64>,
     /// Rising per market within a connection: a kline's `lastTradeId`.
     pub seq: u64,
+    /// The exchange's total quantity resting to buy and to sell, every level
+    /// (Dhan's quote: `total_buy_qty`, `total_sell_qty`), where the packet carries it.
+    pub book_qty: Option<[u64; 2]>,
 }
 
 /// What a live feed sends.

@@ -262,6 +262,9 @@ struct Dark {
     beat: Option<i64>,
 }
 
+/// NSE's total quantity resting to buy and to sell, and when the feed told it.
+pub type BookTotals = ([u64; 2], i64);
+
 pub struct LiveHub {
     md: Arc<dyn MarketData>,
     brokers: Arc<Brokers>,
@@ -274,6 +277,8 @@ pub struct LiveHub {
     positions: RwLock<Vec<String>>,
     /// The paper trading service's markets (plan items, open positions): streamed with the positions.
     trade: RwLock<Vec<String>>,
+    /// NSE's total quantity resting to buy and to sell by market, as the feed's quotes last told, and when.
+    book_qty: Mutex<HashMap<Arc<str>, BookTotals>>,
     indices: RwLock<Vec<String>>,
     /// What the last plan wanted, markets in order; `None` while idle.
     planned: RwLock<Option<Vec<String>>>,
@@ -314,6 +319,7 @@ impl LiveHub {
             demand: Mutex::default(),
             positions: RwLock::default(),
             trade: RwLock::default(),
+            book_qty: Mutex::default(),
             indices: RwLock::default(),
             planned: RwLock::new(None),
             dark: Mutex::default(),
@@ -500,6 +506,12 @@ impl LiveHub {
         self.trade.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// NSE's total quantity resting to buy and to sell in a market's book (every
+    /// level, as a broker's depth window totals them), and when the feed told it.
+    pub fn book_totals(&self, market: &str) -> Option<BookTotals> {
+        self.book_qty.lock().unwrap_or_else(|e| e.into_inner()).get(market).copied()
+    }
+
     /// The instrument's tick size, when the broker lists it.
     pub fn tick_size(&self, market: &str) -> Option<f64> {
         self.md.resolve(market).map(|i| i.tick).filter(|t| t.is_finite() && *t > 0.0)
@@ -626,6 +638,9 @@ impl LiveHub {
 
     fn on_tick(&self, t: &Tick) {
         let now = (self.now)();
+        if let Some(q) = t.book_qty {
+            self.book_qty.lock().unwrap_or_else(|e| e.into_inner()).insert(t.market.clone(), (q, now));
+        }
         if t.ltt_ms > now.saturating_add(tradoor_brokers::bars::MAX_AHEAD_MS) {
             tracing::debug!(market = %t.market, ahead_ms = t.ltt_ms - now, "a tick from the future refused");
             return;
@@ -1015,7 +1030,7 @@ pub mod tests {
     }
 
     pub fn tick(market: &str, ms: i64, ltp: f64, cum: u64) -> Tick {
-        Tick { market: Arc::from(market), ltp, ltq: 5, ltt_ms: ms, cum_volume: cum, day_ohl: None, prev_close: Some(99.0), atp: None, seq: 0 }
+        Tick { market: Arc::from(market), ltp, ltq: 5, ltt_ms: ms, cum_volume: cum, day_ohl: None, prev_close: Some(99.0), atp: None, seq: 0, book_qty: None }
     }
 
     #[derive(Default)]
@@ -1161,6 +1176,10 @@ pub mod tests {
         let LiveEvent::Tick(second) = rx.recv().await.unwrap() else { panic!("a tick") };
         assert!(second.id > first.id, "ids rise");
         assert!(second.id >= (at(10, 0, 30) / 1000) << 20, "ids start from the clock");
+        // NSE's totals resting a side, kept for the depth ladder as the quotes tell them, even from a tick that makes no bar.
+        assert_eq!(r.hub.book_totals("index:RELIANCE_NS"), None);
+        r.hub.on_event(FeedEvent::Tick(Tick { book_qty: Some([4_221, 6_352]), ..tick("index:RELIANCE_NS", at(9, 5, 0), 50.0, 1_300) }));
+        assert_eq!(r.hub.book_totals("index:RELIANCE_NS"), Some(([4_221, 6_352], at(10, 0, 30))));
         // An ignored tick (pre-open) says nothing.
         r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(9, 5, 0), 50.0, 1_300)));
         // The next minute closes the bar.

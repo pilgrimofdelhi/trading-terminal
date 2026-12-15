@@ -142,11 +142,20 @@ impl Book {
     }
 }
 
-/// A book as it can be drawn: bids under asks. Sides labelled the wrong way
-/// round (every bid over every ask) are swapped back, and where one side is
-/// older than the other its levels the newer one has crossed are gone — the
-/// price went through them since it was sent. The book, and whether it was swapped.
-fn upright(bids: &Side, asks: &Side) -> (Vec<Level>, Vec<Level>, bool) {
+/// A book as it can be drawn: bids under asks. In continuous trading, sides
+/// labelled the wrong way round (every bid over every ask) are swapped back,
+/// and where one side is older than the other its levels the newer one has
+/// crossed are gone — the price went through them since it was sent. In an
+/// auction (`continuous` false: the pre-open, the close) a book may cross
+/// for real, and is kept as sent. The book, and whether it was swapped.
+///
+/// 41 is bids and 51 asks in the docs (§5.4) and in Dhan's SDK
+/// (`dhanhq/fulldepth.py`: `"Bid" if msg_code == 41 else "Ask"`); the swap
+/// only guards against a feed that would send them otherwise.
+fn upright(bids: &Side, asks: &Side, continuous: bool) -> (Vec<Level>, Vec<Level>, bool) {
+    if !continuous {
+        return (bids.levels.clone(), asks.levels.clone(), false);
+    }
     let lo = |s: &Side| s.levels.iter().map(|l| l.price).fold(f64::INFINITY, f64::min);
     let hi = |s: &Side| s.levels.iter().map(|l| l.price).fold(f64::NEG_INFINITY, f64::max);
     let swapped = lo(bids) > hi(asks);
@@ -192,6 +201,62 @@ pub fn column(k: i64, bids: &[Level], asks: &[Level], step: f64) -> Option<(Colu
     Some((Column { k, base, q: sizes.iter().map(|s| heat::quantize(*s)).collect(), bid: heat::quantize(bid) }, mid))
 }
 
+/// Levels a side the owner's ladder shows (`GET /api/depth/book`).
+pub const LADDER: usize = 10;
+
+/// The book a column was taken from, as the owner can set it beside his
+/// broker's depth window: the best levels a side, and each side's quantity —
+/// all the levels held, and those within the column's rows (what the heatmap
+/// and its profile draw). NSE's own totals (every order resting, however far
+/// from the price: the "Total" of a broker's 5-level window) are the main
+/// feed's, put beside these by [`DepthBook::ladder`].
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ladder {
+    /// Best first.
+    pub bids: Vec<Level>,
+    pub asks: Vec<Level>,
+    /// Shares on every level held, and how many levels.
+    pub bid_total: u64,
+    pub ask_total: u64,
+    pub bid_levels: usize,
+    pub ask_levels: usize,
+    /// The farthest price held a side.
+    pub bid_deepest: f64,
+    pub ask_deepest: f64,
+    /// Shares within the column's rows, `low` to `high`: what is drawn.
+    pub bid_drawn: u64,
+    pub ask_drawn: u64,
+    pub low: f64,
+    pub high: f64,
+}
+
+/// A book's ladder, its column's first row `base` at `step`.
+pub fn ladder(bids: &[Level], asks: &[Level], base: i64, step: f64) -> Ladder {
+    let best = |levels: &[Level], bid: bool| {
+        let mut v = levels.to_vec();
+        v.sort_by(|a, b| if bid { b.price.total_cmp(&a.price) } else { a.price.total_cmp(&b.price) });
+        v.truncate(LADDER);
+        v
+    };
+    let total = |levels: &[Level]| levels.iter().map(|l| u64::from(l.qty)).sum::<u64>();
+    let drawn = |levels: &[Level]| levels.iter().filter(|l| (0..ROWS as i64).contains(&(row(l.price, step) - base))).map(|l| u64::from(l.qty)).sum::<u64>();
+    Ladder {
+        bids: best(bids, true),
+        asks: best(asks, false),
+        bid_total: total(bids),
+        ask_total: total(asks),
+        bid_levels: bids.len(),
+        ask_levels: asks.len(),
+        bid_deepest: bids.iter().map(|l| l.price).fold(f64::INFINITY, f64::min).min(f64::MAX),
+        ask_deepest: asks.iter().map(|l| l.price).fold(0.0, f64::max),
+        bid_drawn: drawn(bids),
+        ask_drawn: drawn(asks),
+        low: base as f64 * step,
+        high: (base + ROWS as i64) as f64 * step,
+    }
+}
+
 /// A market's newest column, for its charts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Live {
@@ -199,7 +264,11 @@ pub struct Live {
     pub step: f64,
     pub mid: f64,
     pub depth: Depth,
+    pub ladder: Ladder,
 }
+
+/// NSE's total buy and sell quantity of a market and when it was told (the main feed's quote).
+pub type ExchangeTotals = Arc<dyn Fn(&str) -> Option<([u64; 2], i64)> + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Watch {
@@ -239,6 +308,8 @@ pub struct DepthBook {
     inner: Mutex<Inner>,
     retention: AtomicU32,
     replan: AtomicBool,
+    /// NSE's totals from the main feed, for the owner's ladder.
+    exchange: std::sync::OnceLock<ExchangeTotals>,
 }
 
 /// `YYYYMMDD` of an IST date.
@@ -314,7 +385,7 @@ impl DepthBook {
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .and_then(|v| v.get("retentionDays").and_then(Value::as_u64))
             .map_or(DEFAULT_RETENTION_DAYS, |d| (d as u32).clamp(1, MAX_RETENTION_DAYS));
-        Arc::new(Self { dir, control, md, shortlist, clock, now, inner: Mutex::default(), retention: AtomicU32::new(retention), replan: AtomicBool::new(true) })
+        Arc::new(Self { dir, control, md, shortlist, clock, now, inner: Mutex::default(), retention: AtomicU32::new(retention), replan: AtomicBool::new(true), exchange: std::sync::OnceLock::new() })
     }
 
     /// The server's: Dhan's depth feeds when Dhan is set up, the trade plan's
@@ -327,6 +398,9 @@ impl DepthBook {
             None => Arc::new(Vec::new),
         };
         let book = Self::new(data_dir.join("depth"), control, brokers.market_data(), shortlist, brokers.clock.clone(), Arc::new(tradoor_brokers::now_ms));
+        if let Some(hub) = live {
+            book.set_exchange_totals(Arc::new(move |m: &str| hub.book_totals(m)));
+        }
         if let Some(mut rx) = dhan.and_then(|d| d.depth_events()) {
             let b = book.clone();
             tokio::spawn(async move {
@@ -389,6 +463,32 @@ impl DepthBook {
         self.lock().latest.get(market).cloned()
     }
 
+    /// Where NSE's own totals of a market's book come from (the main feed's quotes).
+    pub fn set_exchange_totals(&self, f: ExchangeTotals) {
+        let _ = self.exchange.set(f);
+    }
+
+    /// NSE's total buy and sell quantity of a market, and when it was told.
+    fn exchange_totals(&self, market: &str) -> Option<([u64; 2], i64)> {
+        self.exchange.get().and_then(|f| f(market))
+    }
+
+    /// The owner's ladder of a market's newest column: its best levels a side,
+    /// the sides' totals, and NSE's own totals where the main feed told them.
+    pub fn ladder(&self, market: &str) -> Option<Value> {
+        let live = self.latest(market)?;
+        let exchange = self.exchange_totals(market);
+        Some(json!({
+            "market": market,
+            "time": live.column.k * SAMPLE_MS,
+            "levels": live.depth.name(),
+            "step": live.step,
+            "mid": live.mid,
+            "ladder": live.ladder,
+            "exchange": exchange.map(|([buy, sell], at)| json!({ "buy": buy, "sell": sell, "time": at })),
+        }))
+    }
+
     /// The step a market's rows are kept at: today's file's, else the last
     /// day's while it suits `price`, else a fresh one.
     fn step_for(&self, inner: &mut Inner, market: &str, price: f64, tick: f64) -> f64 {
@@ -410,9 +510,11 @@ impl DepthBook {
         let today = IstDate::of_ms(now);
         let mut done = Vec::new();
         let mut inner = self.lock();
+        // In an auction (the pre-open, the close) a book crosses for real: kept as sent.
+        let continuous = self.clock.phase_at(now) == tradoor_brokers::clock::Phase::Open;
         let markets: Vec<Arc<str>> = inner.books.keys().cloned().collect();
         for market in markets {
-            let picked = inner.books.get(&market).and_then(|b| b.pick(now)).map(|(d, b, a)| (d, upright(b, a)));
+            let picked = inner.books.get(&market).and_then(|b| b.pick(now)).map(|(d, b, a)| (d, upright(b, a, continuous)));
             let Some((depth, (bids, asks, swapped))) = picked else { continue };
             if swapped && !inner.swapped.contains(&*market) {
                 tracing::warn!(market = %market, depth = depth.name(), "Dhan depth: bids came over asks, read the other way round");
@@ -422,7 +524,8 @@ impl DepthBook {
             let best = bids.iter().map(|l| l.price).fold(0.0, f64::max);
             let step = self.step_for(&mut inner, &market, best, tick);
             let Some((col, mid)) = column(k, &bids, &asks, step) else { continue };
-            inner.latest.insert(market.to_string(), Live { column: col.clone(), step, mid, depth });
+            let ladder = ladder(&bids, &asks, col.base, step);
+            inner.latest.insert(market.to_string(), Live { column: col.clone(), step, mid, depth, ladder });
             if !recording {
                 continue;
             }
@@ -622,6 +725,7 @@ impl DepthBook {
             return None;
         }
         *sent = Some(live.column.k);
+        let exchange = self.exchange_totals(market).map(|(q, _)| q);
         let q = &live.column.q;
         let first = q.iter().position(|v| *v > 0).unwrap_or(0);
         let last = q.iter().rposition(|v| *v > 0).map_or(first, |l| l + 1);
@@ -635,6 +739,11 @@ impl DepthBook {
             "q": &q[first..last],
             "b": live.column.bid,
             "n": live.depth.name(),
+            // Each side's shares, bids then asks: every level held, and those drawn (within the rows).
+            "tot": [live.ladder.bid_total, live.ladder.ask_total],
+            "drawn": [live.ladder.bid_drawn, live.ladder.ask_drawn],
+            // NSE's own totals, every order resting (the main feed's quote), where told.
+            "x": exchange,
         } }))
     }
 }
@@ -721,6 +830,21 @@ pub async fn history(State(state): State<AppState>, headers: HeaderMap, Query(as
     Ok(([(header::CONTENT_TYPE, "application/octet-stream"), (header::HeaderName::from_static("x-heat-step"), step.to_string().as_str()), (header::CACHE_CONTROL, "private, no-store")], pack(&cols)).into_response())
 }
 
+#[derive(Deserialize)]
+pub struct BookAsk {
+    market: String,
+}
+
+/// `GET /api/depth/book?market=`: the owner's. The book a market's newest
+/// column was taken from, as a broker's depth window shows it: the best
+/// `LADDER` levels a side, each side's shares (all levels held, and those
+/// drawn), and NSE's own totals where the main feed told them.
+pub async fn book(State(state): State<AppState>, headers: HeaderMap, Query(ask): Query<BookAsk>) -> ApiResult<Response> {
+    owner(&state, &headers, "see NSE's order book").await?;
+    let Some(body) = state.depth.ladder(&ask.market) else { return Err(ApiError::not_found("no book of this market now")) };
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(body)).into_response())
+}
+
 /// `GET /api/depth/recordings`: the owner's. Disk used, days kept, the feeds.
 pub async fn recordings(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     owner(&state, &headers, "see the depth recordings").await?;
@@ -787,7 +911,7 @@ pub mod tests {
     }
 
     pub fn rig(now: i64) -> Rig {
-        let fake = FakeBroker::new().with_instruments(vec![instrument("index:RELIANCE_NS", "NSE_EQ:2885", 0.1), instrument("index:TCS_NS", "NSE_EQ:11536", 0.1), instrument("index:NIFTY_50_NSEI", "IDX_I:13", 0.05)]);
+        let fake = FakeBroker::new().with_instruments(vec![instrument("index:RELIANCE_NS", "NSE_EQ:2885", 0.1), instrument("index:TCS_NS", "NSE_EQ:11536", 0.1), instrument("index:NIFTY_50_NSEI", "IDX_I:13", 0.05), instrument("index:MACPOWER_NS", "NSE_EQ:4090", 0.1)]);
         let md: Arc<dyn MarketData> = Arc::new(fake);
         let dir = temp_dir();
         let calls = Arc::new(Calls::default());
@@ -939,6 +1063,116 @@ pub mod tests {
         r.book.sample(now + 3_000);
         let live = r.book.latest(m).unwrap();
         assert!((live.mid - (1283.8 + 1283.9) / 2.0).abs() < 1e-9, "{}", live.mid);
+    }
+
+    /// MACPOWER on 2026-12-15 as Dhan's app showed it (best five a side, and
+    /// NSE's totals 4,221 bought / 6,352 sold), the rest of each side made up:
+    /// bids from the price down to ₹2,400; asks a few near the price and the
+    /// bulk of them far above it, past the column's rows.
+    fn macpower(heavy_near_asks: bool) -> [Vec<(f64, u32)>; 2] {
+        let mut bids = vec![(2456.9, 1), (2456.8, 2), (2456.1, 4), (2455.4, 3), (2455.3, 2)];
+        let mut asks = vec![(2461.0, 1), (2461.2, 1), (2461.7, 2), (2461.9, 4), (2462.0, 10)];
+        // 4,209 more bids, ₹2,455 down to ₹2,400: 4,221 in all.
+        let more: Vec<(f64, u32)> = (0..61).map(|i| (2455.0 - i as f64 * 0.9, if i == 6 { 849 } else { 56 })).collect();
+        bids.extend(more);
+        if heavy_near_asks {
+            // Sellers' walls near the price: 6,334 more within ₹2,462–2,490.
+            asks.extend((0..28).map(|i| (2462.5 + i as f64, if i == 10 { 984 } else { 198 })));
+            asks.push((2490.5, 4));
+        } else {
+            // A few sellers near the price, the rest at ₹2,520 and up: 6,352 in all.
+            asks.extend((0..20).map(|i| (2463.0 + i as f64 * 1.5, 40)));
+            asks.extend((0..20).map(|i| (2520.0 + i as f64 * 4.0, 276)));
+            asks.push((2600.0, 14));
+        }
+        [bids, asks]
+    }
+
+    /// Shares in a column's rows under the price's row, over it, and in it (bids, asks).
+    fn sides_of(c: &Column) -> (f64, f64) {
+        (0..ROWS).map(|r| c.sides(r)).fold((0.0, 0.0), |(b, a), (rb, ra)| (b + rb, a + ra))
+    }
+
+    #[test]
+    fn macpowers_book_is_drawn_the_right_way_up_and_centred() {
+        for heavy_near_asks in [false, true] {
+            let r = rig(at(15, 0, 0));
+            let now = at(15, 0, 0);
+            let m = "index:MACPOWER_NS";
+            let [bids, asks] = macpower(heavy_near_asks);
+            assert_eq!((bids.iter().map(|l| l.1).sum::<u32>(), asks.iter().map(|l| l.1).sum::<u32>()), (4_221, 6_352));
+            r.book.on_event(side(m, Depth::TwoHundred, true, &bids, now));
+            r.book.on_event(side(m, Depth::TwoHundred, false, &asks, now));
+            r.book.sample(now);
+            let live = r.book.latest(m).unwrap();
+            let (c, step) = (&live.column, live.step);
+            // ₹2,459: a basis point is ₹0.246, a whole number of ₹0.10 ticks near it is ₹0.30.
+            assert_eq!(step, 0.3);
+            // The window is centred on the mid (₹2,458.95), the price's row its middle one: ±₹38.4.
+            assert!((live.mid - 2458.95).abs() < 1e-9);
+            assert_eq!(c.base + MID as i64, row(live.mid, step));
+            let l = &live.ladder;
+            assert!((l.low - (live.mid - 38.4)).abs() <= step && (l.high - (live.mid + 38.4)).abs() <= step, "{} to {}", l.low, l.high);
+            // Every ask over the price's row, every bid under it: nothing upside down.
+            let row_in = |p: f64| (row(p, step) - c.base) as usize;
+            for (p, _) in asks.iter().filter(|(p, _)| *p < l.high) {
+                assert!(row_in(*p) > MID && c.sides(row_in(*p)).1 > 0.0 && c.sides(row_in(*p)).0 == 0.0, "the ask at {p}");
+            }
+            for (p, _) in bids.iter().filter(|(p, _)| *p >= l.low) {
+                assert!(row_in(*p) < MID && c.sides(row_in(*p)).0 > 0.0, "the bid at {p}");
+            }
+            // The spread is empty: ₹4.10 between the best bid and the best ask, 13 rows of nothing.
+            assert!((row_in(2456.9) + 1..row_in(2461.0)).all(|r| c.q[r] == 0));
+            assert_eq!(row_in(2461.0) - row_in(2456.9), 14);
+            // The ladder is Dhan's window: best first, with the sides' totals.
+            assert_eq!(l.bids.iter().take(5).map(|v| (v.price, v.qty)).collect::<Vec<_>>(), bids[..5].to_vec());
+            assert_eq!(l.asks.iter().take(5).map(|v| (v.price, v.qty)).collect::<Vec<_>>(), asks[..5].to_vec());
+            assert_eq!((l.bid_total, l.ask_total, l.bid_levels, l.ask_levels), (4_221, 6_352, bids.len(), asks.len()));
+            // The rows hold each side's shares within them, as the profile sums them out from the price.
+            let drawn = |side: &[(f64, u32)]| side.iter().filter(|(p, _)| *p >= l.low && *p < l.high).map(|v| u64::from(v.1)).sum::<u64>();
+            assert_eq!((l.bid_drawn, l.ask_drawn), (drawn(&bids), drawn(&asks)));
+            let (b, a) = sides_of(c);
+            assert!((b / l.bid_drawn as f64 - 1.0).abs() < 0.03 && (a / l.ask_drawn as f64 - 1.0).abs() < 0.03, "{b} {a} against {l:?}");
+            if heavy_near_asks {
+                assert!(a > b * 1.4, "sellers heavier near the price: drawn heavier above ({a} against {b})");
+            } else {
+                // What the owner saw: NSE's sellers outweigh its buyers, but most of them rest past ₹2,497, off the rows;
+                // within them the bids outweigh the asks and the profile's lower half is the longer.
+                assert!(l.ask_total > l.bid_total && b > a * 2.0, "drawn {b} bids against {a} asks");
+                assert!(l.ask_deepest >= 2_600.0 && l.ask_deepest > l.high);
+            }
+            // The frame and the ladder carry the totals; NSE's own when the main feed told them.
+            let f = r.book.frame(m, "MACPOWER_NS", &mut None).unwrap();
+            assert_eq!(f["d"]["tot"], json!([4_221, 6_352]));
+            assert_eq!(f["d"]["drawn"], json!([l.bid_drawn, l.ask_drawn]));
+            assert_eq!(f["d"]["x"], Value::Null);
+            assert_eq!(r.book.ladder(m).unwrap()["exchange"], Value::Null);
+            r.book.set_exchange_totals(Arc::new(move |mk: &str| (mk == "index:MACPOWER_NS").then_some(([4_221, 6_352], now))));
+            let lad = r.book.ladder(m).unwrap();
+            assert_eq!(lad["exchange"], json!({ "buy": 4_221, "sell": 6_352, "time": now }));
+            assert_eq!(r.book.frame(m, "MACPOWER_NS", &mut None).unwrap()["d"]["x"], json!([4_221, 6_352]));
+            assert_eq!((lad["ladder"]["bids"][0]["price"].as_f64(), lad["ladder"]["asks"][0]["qty"].as_u64(), lad["levels"].as_str()), (Some(2456.9), Some(1), Some("200")));
+        }
+    }
+
+    #[test]
+    fn an_auctions_crossed_book_is_kept_as_sent() {
+        // 09:05, the pre-open: buyers over sellers is the auction, not sides labelled the wrong way round.
+        let now = at(9, 5, 0);
+        let r = rig(now);
+        let m = "index:RELIANCE_NS";
+        r.book.on_event(side(m, Depth::Twenty, true, &[(1290.0, 500), (1289.0, 100)], now));
+        r.book.on_event(side(m, Depth::Twenty, false, &[(1280.0, 300), (1281.0, 50)], now - 1_000));
+        r.book.sample(now);
+        let live = r.book.latest(m).unwrap();
+        assert_eq!((live.ladder.bids[0].price, live.ladder.asks[0].price), (1290.0, 1280.0));
+        assert_eq!((live.ladder.bid_total, live.ladder.ask_total), (600, 350), "nothing swapped, nothing trimmed");
+        // At 10:00 the same book is read the other way round.
+        let r = rig(at(10, 0, 0));
+        r.book.on_event(side(m, Depth::Twenty, true, &[(1290.0, 500), (1289.0, 100)], at(10, 0, 0)));
+        r.book.on_event(side(m, Depth::Twenty, false, &[(1280.0, 300), (1281.0, 50)], at(10, 0, 0)));
+        r.book.sample(at(10, 0, 0));
+        assert_eq!(r.book.latest(m).unwrap().ladder.bids[0].price, 1281.0);
     }
 
     /// The `d` frame's rows, read as the page reads them (web/src/lib/nse-depth.ts `readColumn`):

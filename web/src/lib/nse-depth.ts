@@ -27,7 +27,28 @@ export interface DepthColumn {
   bid: number;
   /** The book it came from: `200` or `20` levels a side. */
   levels: string;
+  /** Each side's shares, when the frame tells them. */
+  totals?: DepthTotals;
 }
+
+/**
+ * A book's sides in shares: `held` every level the server holds (Dhan's 20 or
+ * 200 a side), `drawn` those within the column's rows (what the heatmap and
+ * its profile draw), `exchange` NSE's own totals, every order resting however
+ * far from the price (a broker's depth window's "Total"), where told.
+ */
+export interface DepthTotals {
+  held: [number, number];
+  drawn: [number, number];
+  exchange?: [number, number];
+}
+
+/** Bids then asks, as the frame sends them: two whole numbers, else none. */
+const pair = (v: unknown): [number, number] | undefined => {
+  if (!Array.isArray(v) || v.length !== 2) return undefined;
+  const [b, a] = v.map(Number);
+  return Number.isFinite(b) && Number.isFinite(a) && b! >= 0 && a! >= 0 ? [b!, a!] : undefined;
+};
 
 /** The `d` frame's column: rows from `o`, the rest empty. Null when it is not one. */
 export function readColumn(d: unknown): DepthColumn | null {
@@ -40,7 +61,51 @@ export function readColumn(d: unknown): DepthColumn | null {
   (f.q as unknown[]).slice(0, ROWS - from).forEach((q, i) => (sizes[from + i] = sizeOf(Number(q) || 0)));
   // How much of the middle row is bids: never more than the row.
   const bid = Math.min(sizeOf(b! || 0), sizes[MID]!);
-  return { time: time!, step: step!, mid: mid!, base: base!, sizes, bid, levels: String(f.n ?? '') };
+  const [held, drawn, exchange] = [pair(f.tot), pair(f.drawn), pair(f.x)];
+  const totals = held && drawn ? { held, drawn, ...(exchange ? { exchange } : {}) } : undefined;
+  return { time: time!, step: step!, mid: mid!, base: base!, sizes, bid, levels: String(f.n ?? ''), ...(totals ? { totals } : {}) };
+}
+
+/** One level of the owner's ladder (bins/server depth.rs `Ladder`). */
+export interface LadderLevel {
+  price: number;
+  qty: number;
+  orders: number;
+}
+
+/** `GET /api/depth/book`: the book the newest column was taken from, as a broker's depth window shows it. */
+export interface DepthBook {
+  market: string;
+  time: number;
+  levels: string;
+  step: number;
+  mid: number;
+  ladder: {
+    bids: LadderLevel[];
+    asks: LadderLevel[];
+    bidTotal: number;
+    askTotal: number;
+    bidLevels: number;
+    askLevels: number;
+    bidDeepest: number;
+    askDeepest: number;
+    bidDrawn: number;
+    askDrawn: number;
+    low: number;
+    high: number;
+  };
+  exchange: { buy: number; sell: number; time: number } | null;
+}
+
+/** The server's book of a market now (the owner's alone), or why there is none. */
+export async function fetchBook(market: string, headers: Record<string, string>): Promise<DepthBook | string> {
+  try {
+    const r = await fetch(`/api/depth/book?market=${encodeURIComponent(market)}`, { headers, cache: 'no-store' });
+    if (!r.ok) return ((await r.json().catch(() => null)) as { error?: string } | null)?.error ?? `HTTP ${r.status}`;
+    return (await r.json()) as DepthBook;
+  } catch (e) {
+    return String((e as Error)?.message ?? e);
+  }
 }
 
 type Listener = { column: (c: DepthColumn) => void; refused: (why: string) => void };

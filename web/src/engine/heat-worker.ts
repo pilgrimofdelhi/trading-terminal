@@ -15,6 +15,7 @@ import heatUrl from '../wasm/heatmap/heatmap.wasm?url';
 import { COLUMNS, ROWS, SAMPLE_MS, short, viewRuns, type HeatSettings } from '../lib/heatmap';
 import { deflate, HOUR_COLUMNS, inflate, loadHours, prune, saveHour } from './heat-store';
 import { loadWasm } from '../lib/wasm-load';
+import type { DepthTotals } from '../lib/nse-depth';
 
 /** Rows of a chart's picture (HEIGHT in the Rust). */
 const HEIGHT = ROWS * 2;
@@ -26,7 +27,8 @@ export type HeatIn =
   /** `lut`: the colormap, then bids' and asks' ramps, 256 colours each. */
   | { t: 'set'; id: string; market: string; settings: HeatSettings; lut: Uint32Array; colors: string[]; sides: [string, string]; bg: string; barMs: number; width: number; height: number; dpr: number }
   | { t: 'drop'; id: string }
-  | { t: 'col'; market: string; time: number; step: number; mid: number; base: number; sizes: Float32Array; bid: number; reach?: [number, number] }
+  /** `totals`: an NSE stock's sides in shares (the server's), written at the ends of the book now. */
+  | { t: 'col'; market: string; time: number; step: number; mid: number; base: number; sizes: Float32Array; bid: number; reach?: [number, number]; totals?: DepthTotals }
   | { t: 'hover'; id: string; x: number; y: number; grid: number }
   | { t: 'keep'; on: boolean; days: number }
   /** How this browser is known to the server: an NSE stock's recorded book is its owner's alone. */
@@ -56,7 +58,14 @@ export interface HeatLevels {
   most: number;
 }
 
-export type HeatOut = { t: 'hover'; id: string; cell: HeatHover | null } | { t: 'levels'; id: string; levels: HeatLevels };
+/** Where the book now stands on a chart: the plot's right edge, the price pane's foot, and how far left the book reaches. */
+export interface HeatEdge {
+  right: number;
+  foot: number;
+  reach: number;
+}
+
+export type HeatOut = { t: 'hover'; id: string; cell: HeatHover | null } | { t: 'levels'; id: string; levels: HeatLevels } | { t: 'edge'; id: string; edge: HeatEdge };
 
 interface Heat {
   memory: WebAssembly.Memory;
@@ -213,6 +222,7 @@ class Chart {
   private readonly live = new OffscreenCanvas(1, HEIGHT);
   private readonly lctx = this.live.getContext('2d')!;
   private levelsKey = '';
+  private edgeKey = '';
   /** The engine's last view, as numbers joined, and whether anything changed since the last frame drawn. */
   private viewKey = '';
   private stale = true;
@@ -317,6 +327,7 @@ class Chart {
     this.levels();
     x!.chart_clip(id);
     const [right, foot] = f64(x!.heat_out(), 2);
+    this.edge(right!, foot!);
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, 0, right!, foot!);
@@ -387,6 +398,57 @@ class Chart {
       ctx.stroke(curve);
     }
     ctx.globalAlpha = 1;
+    this.totals(o, n, inverted);
+  }
+
+  /**
+   * An NSE stock's sides written past the ends of the book now, in their colours: NSE's totals
+   * (every order resting, as a broker's depth window totals them; the server's 20 or 200 levels
+   * where NSE's are not told), then the shares drawn — those within the rows, which the curve
+   * sums. A side can draw the longer curve and still hold less in all: its orders lie nearer.
+   */
+  private totals(o: Float64Array, n: number, inverted: boolean): void {
+    const t = totals.get(this.market);
+    if (!t || n === 0) return;
+    const { ctx } = this;
+    const w = this.view?.[7] ?? 0;
+    const foot = this.view?.[8] ?? this.height - TIME_AXIS;
+    const all = t.exchange ?? t.held;
+    const fmt = (v: number) => Math.round(v).toLocaleString('en-IN');
+    ctx.font = '10px ui-monospace, monospace';
+    ctx.textAlign = 'right';
+    for (const side of [1, 0]) {
+      // The side's far end: its last cell on screen away from the price.
+      let end = NaN;
+      for (let i = 0; i < n * 7; i += 7) {
+        if (o[i + 4] !== side) continue;
+        const [y0, y1] = [o[i + 1]!, o[i + 1]! + o[i + 3]!];
+        // Asks run up the screen (down on an inverted scale), bids the other way.
+        end = (side === 1) !== inverted ? Math.min(Number.isNaN(end) ? Infinity : end, y0) : Math.max(Number.isNaN(end) ? -Infinity : end, y1);
+      }
+      if (Number.isNaN(end)) continue;
+      const up = (side === 1) !== inverted;
+      ctx.textBaseline = up ? 'bottom' : 'top';
+      const y = Math.max(up ? 12 : 0, Math.min(up ? foot : foot - 12, end + (up ? -3 : 3)));
+      const label = `${side === 1 ? 'Asks' : 'Bids'} ${fmt(all[side]!)} · ${fmt(t.drawn[side]!)} drawn`;
+      // A dark halo keeps it legible over the candles and the heatmap.
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = this.bg;
+      ctx.globalAlpha = 0.85;
+      ctx.strokeText(label, w - 4, y);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = this.sides[side]!;
+      ctx.fillText(label, w - 4, y);
+    }
+  }
+
+  /** Where the book now stands, to the page when it moved: hovering it shows the ladder. */
+  private edge(right: number, foot: number): void {
+    const edge = { right, foot, reach: Math.min(160, right * 0.2) };
+    const key = `${right}|${foot}`;
+    if (key === this.edgeKey) return;
+    this.edgeKey = key;
+    say({ t: 'edge', id: this.name, edge });
   }
 
   /** Aggregated: where the summing stops, two short dashed lines at the right edge — past them, the chart's own book alone. */
@@ -461,6 +523,8 @@ class Chart {
 const charts = new Map<string, Chart>();
 /** Aggregated, the prices between which every book is summed now, by tape. */
 const reaches = new Map<string, [number, number]>();
+/** An NSE stock's sides in shares, by market: the server's, with its newest column. */
+const totals = new Map<string, DepthTotals>();
 
 /** Tapes no chart shows let go, their memory for the next: a market's all once none shows it, else the widths none uses. */
 function letGo(market: string): void {
@@ -490,6 +554,8 @@ function handle(m: HeatIn): void {
     void keep(m.market, fine, Math.floor(m.time / SAMPLE_MS), before);
     if (m.reach) reaches.set(m.market, m.reach);
     else reaches.delete(m.market);
+    if (m.totals) totals.set(m.market, m.totals);
+    else totals.delete(m.market);
     for (const c of charts.values()) if (c.market === m.market) c.draw();
   } else if (m.t === 'keep') {
     keeping = { on: m.on, days: m.days };

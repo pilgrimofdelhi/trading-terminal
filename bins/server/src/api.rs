@@ -283,6 +283,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/broker/{id}/token", axum::routing::put(crate::brokers::set_token).layer(axum::extract::DefaultBodyLimit::max(crate::brokers::MAX_TOKEN)))
         .route("/live/ws", get(crate::live_ws::ws))
         .route("/depth/history", get(crate::depth::history))
+        .route("/depth/book", get(crate::depth::book))
         .route("/depth/recordings", get(crate::depth::recordings).put(crate::depth::set_recordings).delete(crate::depth::delete_recordings))
         .route("/rvol", get(crate::rvol::rows))
         .route("/nse/session", get(crate::brokers::nse_session))

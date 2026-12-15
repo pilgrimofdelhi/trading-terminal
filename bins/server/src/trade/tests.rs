@@ -149,7 +149,7 @@ impl T {
             *e = (self.day, 0);
         }
         e.1 += 100;
-        let tick = Tick { market: Arc::from(market), ltp: price, ltq: 5, ltt_ms: t, cum_volume: e.1, day_ohl: None, prev_close: Some(if market == NIFTY { 20_000.0 } else { 99.0 }), atp: None, seq: 0 };
+        let tick = Tick { market: Arc::from(market), ltp: price, ltq: 5, ltt_ms: t, cum_volume: e.1, day_ohl: None, prev_close: Some(if market == NIFTY { 20_000.0 } else { 99.0 }), atp: None, seq: 0, book_qty: None };
         self.r.hub.on_event(FeedEvent::Tick(tick));
         self.drain().await;
     }

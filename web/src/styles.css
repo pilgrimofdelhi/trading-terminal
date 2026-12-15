@@ -2059,6 +2059,13 @@ table.venues tr.off td { color: var(--dim); }
 .heat-lens-foot { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
 .heat-lens-foot .up { color: var(--bull); }
 .heat-lens-foot .down { color: var(--bear); }
+/* An NSE stock's book as a broker's depth window shows it: hovered over the book now, or pinned. */
+.heat-ladder.pinned { pointer-events: auto; }
+.heat-ladder-grid { display: grid; grid-template-columns: 1fr auto auto 1fr; gap: 1px 8px; font-variant-numeric: tabular-nums; }
+.heat-ladder-grid > :nth-child(4n + 1) { text-align: right; }
+.heat-ladder-grid .up { color: var(--bull); }
+.heat-ladder-grid .down { color: var(--bear); }
+.heat-ladder-foot b { text-align: right; font-weight: 500; font-variant-numeric: tabular-nums; }
 .heat-head { justify-content: space-between; }
 .heatbar.slim { padding: 2px; }
 .heat-ramp.wide { width: 120px; }

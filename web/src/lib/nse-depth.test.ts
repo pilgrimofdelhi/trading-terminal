@@ -32,6 +32,16 @@ Deno.test('a d frame becomes a column: rows from o, the rest empty', () => {
   for (const bad of [null, 'x', { T: 1, step: 0, mid: 1, base: 0, q: [] }, { T: 1, step: 1, mid: 1, base: 0.5, q: [] }, { T: 1, step: 1, mid: 1, base: 0 }]) assertEquals(readColumn(bad), null);
 });
 
+Deno.test('a d frame carries each side’s shares, bids first', () => {
+  // MACPOWER as Dhan's app showed it: NSE's 4,221 bought, 6,352 sold; within the rows the bids the heavier.
+  const frame = { T: 1, step: 0.3, mid: 2458.95, base: 8068, o: MID - 7, q: [250], b: 0, n: '200', tot: [4221, 6352], drawn: [2989, 818], x: [4221, 6352] };
+  assertEquals(readColumn(frame)!.totals, { held: [4221, 6352], drawn: [2989, 818], exchange: [4221, 6352] });
+  assertEquals(readColumn({ ...frame, x: null })!.totals, { held: [4221, 6352], drawn: [2989, 818] });
+  // An older server's frame, or nonsense: none.
+  assertEquals(readColumn({ ...frame, tot: undefined })!.totals, undefined);
+  assertEquals(readColumn({ ...frame, drawn: [1, -2] })!.totals, undefined);
+});
+
 /**
  * The page's path for an NSE stock end to end, in the heatmap's own wasm: the server's `d`
  * frames read as the page reads them, put on a 1-minute tape as the worker puts them, and

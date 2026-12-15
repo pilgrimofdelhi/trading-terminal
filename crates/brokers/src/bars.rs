@@ -538,7 +538,7 @@ mod tests {
     }
 
     fn tick(ms: i64, ltp: f64, cum: u64) -> Tick {
-        Tick { market: Arc::from("index:RELIANCE_NS"), ltp, ltq: 1, ltt_ms: ms, cum_volume: cum, day_ohl: None, prev_close: None, atp: None, seq: 0 }
+        Tick { market: Arc::from("index:RELIANCE_NS"), ltp, ltq: 1, ltt_ms: ms, cum_volume: cum, day_ohl: None, prev_close: None, atp: None, seq: 0, book_qty: None }
     }
 
     fn agg() -> TickAggregator {
