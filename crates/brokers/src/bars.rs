@@ -25,6 +25,15 @@
 //!   are ignored, but still tell the daily bar its open, high and low.
 //! - A tick older than the latest bar does not move any price, but its volume
 //!   (if its cumulative count is higher) is kept, in the latest bar.
+//! - **Holes.** Minutes the feed did not see (a start after the open, a
+//!   reconnect, a laptop asleep) leave no bar, and their volume lands in the
+//!   next bar a tick makes (the cumulative count rose meanwhile). The first
+//!   bar counted from a base the feed did not give (a blind start, or a
+//!   [seed](TickAggregator::seed) without `cum`) also holds the pre-open's
+//!   volume: it is the day's *lump*. [`TickAggregator::fill`] puts the
+//!   broker's REST 1m bars into the holes, takes their volume back out of the
+//!   bar after each hole, and, once REST has the lump's own minute, sets the
+//!   lump to it, the rest kept as the [estimated pre-open](TickAggregator::pre_open_estimate).
 //!
 //! Folds to longer bars use `tradoor_core::timeframe::fold_at` with NSE's
 //! 09:15 anchor, so 30m and 1h bars open at 09:15, 10:15… The daily bar takes
@@ -136,6 +145,12 @@ pub struct TickAggregator {
     /// The highest cumulative volume of today's ticks from before the open,
     /// when any came: the pre-open auction's.
     pre_open: Option<u64>,
+    /// The pre-open's volume as `fill` worked it out from a lump, when no tick from before the open was seen.
+    pre_open_est: Option<u64>,
+    /// `counted` is not the feed's own count (none seen, or a seed's sum): the next counted tick's bar is the lump.
+    blind: bool,
+    /// The bar that took the volume counted from a blind base, until REST tells its own.
+    lump: Option<i64>,
     day_ohl: Option<[f64; 3]>,
     prev_close: Option<f64>,
     atp: Option<f64>,
@@ -157,6 +172,9 @@ impl TickAggregator {
             counted: None,
             cum_seen: 0,
             pre_open: None,
+            pre_open_est: None,
+            blind: false,
+            lump: None,
             day_ohl: None,
             prev_close: None,
             atp: None,
@@ -199,6 +217,13 @@ impl TickAggregator {
     /// the bars; `None` when no tick from before the open was seen today.
     pub fn pre_open_volume(&self) -> Option<u64> {
         self.pre_open
+    }
+
+    /// The pre-open's volume as [`Self::fill`] worked it out (the lump's
+    /// volume beyond REST's bar of its minute), when no tick from before the
+    /// open was seen; `None` otherwise.
+    pub fn pre_open_estimate(&self) -> Option<u64> {
+        self.pre_open.is_none().then_some(self.pre_open_est).flatten()
     }
 
     pub fn prev_close(&self) -> Option<f64> {
@@ -245,6 +270,7 @@ impl TickAggregator {
         self.done.sort_by_key(|c| c.open_time);
         self.done.dedup_by_key(|c| c.open_time);
         let sum = self.done.iter().map(|c| c.volume.max(0.0)).sum::<f64>().round() as u64;
+        self.blind = cum.is_none();
         let cum = cum.unwrap_or(sum);
         self.counted = Some(cum);
         self.cum_seen = cum;
@@ -311,6 +337,7 @@ impl TickAggregator {
         if self.counted.is_none() {
             // The first in-session tick: count from the pre-open's volume.
             self.counted = self.pre_open;
+            self.blind = self.pre_open.is_none();
         }
 
         let minute = t.div_euclid(MINUTE).min((close - 1).div_euclid(MINUTE)) * MINUTE;
@@ -324,12 +351,19 @@ impl TickAggregator {
         let price = tick.ltp;
         let latest = self.forming.or(self.done.last().copied()).map(|c| c.open_time);
         self.seq += 1;
+        let lump = std::mem::take(&mut self.blind) && volume > 0.0;
 
         if latest.is_some_and(|at| minute < at) || (self.forming.is_none() && latest == Some(minute)) {
             // Late: its price is history, its volume is not.
             let bar = self.forming.as_mut().or(self.done.last_mut()).expect("a latest bar");
             add_volume(bar, volume, price);
+            if lump {
+                self.lump = Some(bar.open_time);
+            }
             return Ingest::Updated { closed: None };
+        }
+        if lump {
+            self.lump = Some(minute);
         }
         self.ltp = Some(price);
         self.ltt = Some(self.ltt.map_or(t, |l| l.max(t)));
@@ -348,6 +382,89 @@ impl TickAggregator {
                 Ingest::Updated { closed }
             }
         }
+    }
+
+    /// Put the broker's REST 1m bars of the day (those opening before `cut`,
+    /// whole minutes) into the minutes the feed did not see. A bar inside or
+    /// before what the feed saw goes into its hole and its volume comes out of
+    /// the next bar the feed made (which counted it); bars after the latest
+    /// are appended and their volume taken as counted. Once REST has the
+    /// lump's minute, the lump is set to it and the rest is the
+    /// [estimated pre-open](Self::pre_open_estimate). Minutes the feed saw
+    /// keep their own bars. On a day not started, it is seeded with them.
+    /// Returns whether anything changed. Idempotent.
+    pub fn fill(&mut self, date: IstDate, rest: &[Candle], cut: i64) -> bool {
+        match self.day {
+            Some(day) if day > date => return false,
+            Some(day) if day == date => {}
+            _ => self.start_day(date),
+        }
+        let (open, close) = self.window;
+        let mut rest: Vec<Candle> = rest.iter().filter(|c| c.open_time >= open && c.open_time < close && c.open_time + MINUTE <= cut && c.open_time % MINUTE == 0).copied().collect();
+        rest.sort_by_key(|c| c.open_time);
+        rest.dedup_by_key(|c| c.open_time);
+        if rest.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        // The forming bar of a minute REST has whole, and later minutes too: the feed has moved on from it.
+        if let Some(f) = self.forming.filter(|f| rest.last().is_some_and(|r| r.open_time > f.open_time)) {
+            self.done.push(f);
+            self.forming = None;
+            changed = true;
+        }
+        let latest = self.forming.or(self.done.last().copied()).map(|c| c.open_time);
+        let fed: Vec<i64> = self.bars().iter().map(|c| c.open_time).collect();
+        // Volume to take out of each feed bar, by its open time; and the volume of the bars after the latest.
+        let mut owed: std::collections::BTreeMap<i64, f64> = std::collections::BTreeMap::new();
+        let mut after = 0.0;
+        let mut added = Vec::new();
+        for c in rest.iter().filter(|c| fed.binary_search(&c.open_time).is_err()) {
+            let v = c.volume.max(0.0);
+            match fed.iter().find(|t| **t > c.open_time) {
+                Some(next) => *owed.entry(*next).or_default() += v,
+                None => after += v,
+            }
+            added.push(*c);
+        }
+        for (t, v) in owed {
+            if let Some(bar) = self.done.iter_mut().chain(self.forming.as_mut()).find(|b| b.open_time == t) {
+                take_volume(bar, v);
+            }
+        }
+        if let Some(tail) = added.last().copied().filter(|c| latest.is_none_or(|l| c.open_time > l)) {
+            // Counted from now on: their volume, on top of what the feed counted (nothing yet: a blind base).
+            let base = self.counted.or(self.pre_open);
+            self.blind |= base.is_none();
+            self.counted = Some(base.unwrap_or(0) + after.round() as u64);
+            self.cum_seen = self.cum_seen.max(self.counted.unwrap_or(0));
+            if self.ltt.is_none_or(|l| l < tail.open_time) {
+                self.ltp = Some(tail.close);
+                self.ltt = Some(tail.open_time);
+            }
+        }
+        if !added.is_empty() {
+            changed = true;
+            self.done.extend(added);
+            self.done.sort_by_key(|c| c.open_time);
+        }
+        if let Some(at) = self.lump
+            && let Some(r) = rest.iter().find(|c| c.open_time == at)
+        {
+            if let Some(bar) = self.done.iter_mut().chain(self.forming.as_mut()).find(|b| b.open_time == at) {
+                let extra = bar.volume - r.volume.max(0.0);
+                if extra > 0.0 {
+                    take_volume(bar, extra);
+                    self.pre_open_est = Some(self.pre_open_est.unwrap_or(0) + extra.round() as u64);
+                }
+            }
+            self.lump = None;
+            changed = true;
+        }
+        if changed {
+            self.seq += 1;
+        }
+        changed
     }
 
     /// Close the forming bar once `now_ms` is `grace_ms` past its minute, for
@@ -396,6 +513,13 @@ impl TickAggregator {
         }
         fold_at(&self.bars(), tf, i64::MAX, NSE_ANCHOR_MS)
     }
+}
+
+/// Takes `volume` out of a bar (no lower than none), its turnover in proportion.
+fn take_volume(bar: &mut Candle, volume: f64) {
+    let was = bar.volume;
+    bar.volume = (was - volume).max(0.0);
+    bar.quote_volume = bar.quote_volume.map(|q| if was > 0.0 { q * bar.volume / was } else { 0.0 });
 }
 
 fn add_volume(bar: &mut Candle, volume: f64, price: f64) {
@@ -637,6 +761,110 @@ mod tests {
         b.seed(MON, &[bar(15, 100.0), bar(16, 200.0)], None);
         b.ingest(&tick(at(9, 17, 3), 10.6, 400));
         assert_eq!(b.forming().unwrap().volume, 100.0);
+    }
+
+    fn rest_bar(h: u32, m: u32, v: f64) -> Candle {
+        Candle { open_time: at(h, m, 0), open: 10.0, high: 11.0, low: 9.0, close: 10.5, volume: v, quote_volume: None, taker_buy: None }
+    }
+
+    #[test]
+    fn a_late_start_is_filled_from_rest_without_counting_twice() {
+        // Started at 09:40: no pre-open seen; the first tick counts the whole day so far (pre-open 700, 25 minutes of 100).
+        let mut a = agg();
+        a.ingest(&tick(at(9, 40, 10), 10.6, 700 + 2_500 + 30));
+        a.ingest(&tick(at(9, 40, 50), 10.7, 700 + 2_500 + 100));
+        a.ingest(&tick(at(9, 41, 5), 10.8, 700 + 2_500 + 100 + 40));
+        assert_eq!(a.bars()[0].volume, 3_300.0, "the lump");
+        // REST at 09:41:20: 09:15–09:40 whole; 09:41 forming, left out.
+        let rest: Vec<Candle> = (15..=41).map(|m| rest_bar(9, m, 100.0)).collect();
+        assert!(a.fill(MON, &rest, at(9, 41, 0)));
+        let bars = a.bars();
+        assert_eq!(bars.len(), 27, "09:15–09:41");
+        assert_eq!(bars[0].open_time, at(9, 15, 0));
+        assert_eq!(bars[24].volume, 100.0, "09:39 from REST");
+        assert_eq!(ohlcv(&bars[25]), (10.6, 10.7, 10.6, 10.7, 100.0), "09:40: the feed's prices, REST's volume");
+        assert_eq!(bars[26].volume, 40.0, "09:41 the feed's, still forming");
+        assert_eq!(a.pre_open_estimate(), Some(700), "what the lump held beyond the minute");
+        assert_eq!(a.pre_open_volume(), None, "seen: none");
+        let sum: f64 = bars.iter().map(|c| c.volume).sum();
+        assert_eq!(sum + 700.0, (700 + 2_500 + 100 + 40) as f64, "every unit once: the feed's count");
+        // Again: nothing changes.
+        let seq = a.seq();
+        assert!(!a.fill(MON, &rest, at(9, 42, 0)));
+        assert_eq!(a.seq(), seq);
+        // The next ticks count on from the feed's count.
+        a.ingest(&tick(at(9, 42, 0), 10.9, 700 + 2_500 + 100 + 40 + 60));
+        assert_eq!(a.forming().unwrap().volume, 60.0);
+    }
+
+    #[test]
+    fn a_fill_before_the_lump_minute_is_whole_waits_for_it() {
+        let mut a = agg();
+        a.ingest(&tick(at(9, 40, 10), 10.6, 3_230));
+        let rest: Vec<Candle> = (15..=40).map(|m| rest_bar(9, m, 100.0)).collect();
+        // At 09:40:30 the 09:40 bar is not whole: the hole filled, the lump kept.
+        assert!(a.fill(MON, &rest, at(9, 40, 0)));
+        assert_eq!(a.bars().len(), 26);
+        assert_eq!(a.bars()[25].volume, 730.0, "the pre-open and 09:40 so far");
+        assert_eq!(a.pre_open_estimate(), None);
+        // A minute later: the lump set to REST's minute.
+        assert!(a.fill(MON, &rest, at(9, 41, 0)));
+        assert_eq!(a.bars()[25].volume, 100.0);
+        assert_eq!(a.pre_open_estimate(), Some(630));
+    }
+
+    #[test]
+    fn a_hole_mid_session_is_filled_and_the_bar_after_it_gives_its_volume_back() {
+        let mut a = agg();
+        a.ingest(&tick(at(9, 8, 0), 10.0, 500));
+        a.ingest(&tick(at(9, 15, 5), 10.0, 600));
+        a.ingest(&tick(at(9, 16, 5), 10.1, 700));
+        // The laptop slept 09:17–09:29: the first tick after counts all of it.
+        a.ingest(&tick(at(9, 30, 5), 10.2, 700 + 13 * 50 + 20));
+        assert_eq!(a.bars()[2].volume, 670.0);
+        let rest: Vec<Candle> = (15..=30).map(|m| rest_bar(9, m, if m < 17 { 999.0 } else { 50.0 })).collect();
+        assert!(a.fill(MON, &rest, at(9, 30, 0)), "09:30 not whole: only the hole");
+        let bars = a.bars();
+        assert_eq!(bars.len(), 16);
+        assert_eq!((bars[0].volume, bars[1].volume), (100.0, 100.0), "minutes the feed saw keep their own");
+        assert_eq!(bars[15].volume, 20.0, "09:30 gave the hole's volume back");
+        assert_eq!(a.pre_open_estimate(), None, "the pre-open was seen: no lump");
+        assert_eq!(bars.iter().map(|c| c.volume).sum::<f64>(), (700 + 13 * 50 + 20 - 500) as f64);
+    }
+
+    #[test]
+    fn a_day_not_started_is_seeded_and_a_quiet_feed_appended() {
+        // Nothing streamed yet: REST's bars are the day, the first tick's count beyond them the lump.
+        let mut a = agg();
+        assert!(a.fill(MON, &[rest_bar(9, 15, 100.0), rest_bar(9, 16, 100.0)], at(9, 17, 0)));
+        assert_eq!((a.day(), a.bars().len(), a.last()), (Some(MON), 2, Some((10.5, at(9, 16, 0)))));
+        a.ingest(&tick(at(9, 17, 10), 10.6, 900));
+        assert_eq!(a.forming().unwrap().volume, 700.0);
+        // Feed quiet since 09:17, REST has to 09:20: appended, counted.
+        let mut b = agg();
+        b.ingest(&tick(at(9, 8, 0), 10.0, 500));
+        b.ingest(&tick(at(9, 15, 5), 10.0, 600));
+        assert!(b.fill(MON, &[rest_bar(9, 15, 100.0), rest_bar(9, 16, 30.0), rest_bar(9, 17, 70.0)], at(9, 18, 0)));
+        assert_eq!(b.bars().iter().map(|c| c.volume).collect::<Vec<_>>(), [100.0, 30.0, 70.0]);
+        assert!(b.forming().is_none(), "the 09:15 bar closed: REST went past it");
+        b.ingest(&tick(at(9, 18, 5), 10.0, 750));
+        assert_eq!(b.forming().unwrap().volume, 50.0, "only what came after REST's bars");
+        // Another day's bars, or none whole, change nothing.
+        assert!(!b.fill(MON.add_days(-1), &[rest_bar(9, 15, 1.0)], at(9, 18, 0)));
+        assert!(!b.fill(MON, &[rest_bar(9, 19, 1.0)], at(9, 19, 30)));
+    }
+
+    #[test]
+    fn a_seed_without_a_count_makes_the_next_bar_the_lump() {
+        let mut a = agg();
+        a.seed(MON, &[rest_bar(9, 15, 100.0), rest_bar(9, 16, 100.0)], None);
+        // Restarted at 09:30: the feed's count holds the pre-open (400) and 09:17–09:30.
+        a.ingest(&tick(at(9, 30, 5), 10.6, 200 + 400 + 13 * 10 + 5));
+        let rest: Vec<Candle> = (15..=30).map(|m| rest_bar(9, m, if m < 17 { 100.0 } else { 10.0 })).collect();
+        assert!(a.fill(MON, &rest, at(9, 31, 0)));
+        assert_eq!(a.bars().len(), 16);
+        assert_eq!(a.bars()[15].volume, 10.0);
+        assert_eq!(a.pre_open_estimate(), Some(395));
     }
 
     #[test]

@@ -306,9 +306,15 @@ pub async fn serve(socket: WebSocket, hub: Arc<LiveHub>, mut session: Option<Str
                                 match Topic::parse(t) {
                                     Ok(topic) if hub.knows(topic.market()) => {
                                         hub.demand_add(topic.market());
-                                        // A 1m chart: its minutes' history fetched ahead of the nightly run.
-                                        if let (Topic::Kline { tf: ChartTimeframe::M1, market, .. }, Some(b)) = (&topic, crate::intraday_backfill::handle()) {
-                                            b.request_1m(market);
+                                        if let Some(b) = crate::intraday_backfill::handle() {
+                                            // A chart: today's hole (a stock not streamed until now) first,
+                                            // and a 1m chart's minutes' history, ahead of the nightly run.
+                                            if matches!(topic, Topic::Kline { .. }) {
+                                                b.request_today(topic.market());
+                                            }
+                                            if let Topic::Kline { tf: ChartTimeframe::M1, market, .. } = &topic {
+                                                b.request_1m(market);
+                                            }
                                         }
                                         held.insert(t.to_string(), Held { topic, sent_id: None, sent_open: None, sent_cum: None });
                                         None

@@ -29,6 +29,14 @@
 //! across restarts: the server's clock in seconds × 2^20, or the last id + 1
 //! when that is not more. It is what the browser's `lastTradeId` compares.
 //!
+//! **Holes.** What the feed did not see of today (a start after the open, a
+//! reconnect after a break of `DARK_MS` or more, the machine asleep: the 1 s
+//! clock seeing a jump) is a hole up to then, for every market held then and
+//! for a market from when it was first held (`watched_since`). After each
+//! plan the streamed markets with one are handed to the backfill
+//! (`Backfill::want_today`, by `today_wants`' tiers), which fetches today's
+//! REST 1m bars and gives them back (`LiveBars::fill`, `TickAggregator::fill`).
+//!
 //! RVol (rvol.rs) reads today's 5m bars with [`LiveHub::bars`] when asked.
 //! [`LiveHub::subscribe`] gives every tick (with the day's cumulative volume)
 //! and closed 1m bar; [`LiveHub::snapshot`] a market's last price, cumulative
@@ -63,6 +71,8 @@ pub const EVENTS: usize = 16_384;
 const REFRESH_MIN: u32 = 8 * 60 + 35;
 /// With no instrument list at all, the download is tried again this often at most.
 const REFRESH_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
+/// A feed break at least this long, or a clock jump (the machine asleep), leaves a hole in today's bars.
+pub const DARK_MS: i64 = 30_000;
 /// The indices streamed first, in this order (the names `dhan::instruments::NSE_INDICES` gives them); the rest of the broker's after.
 const MAJOR_INDICES: &[&str] = &["index:NIFTY_50_NSEI", "index:NIFTY_BANK_NSEI", "index:NIFTY_FINANCIAL_SERVICES_NSEI", "index:NIFTY_MIDCAP_100_NSEI", "index:NIFTY_SMALLCAP_100_NSEI", "index:INDIA_VIX_NSEI"];
 
@@ -118,11 +128,13 @@ struct Market {
     flushed_seq: u64,
     /// The day's open as last noted for the REST calibration (`Intraday::note_opens`).
     noted: Option<(IstDate, crate::intraday::OpenNote)>,
+    /// When the hub began to hold it (wall clock): the feed saw nothing of it before.
+    since: i64,
 }
 
 impl Market {
-    fn new(agg: TickAggregator) -> Self {
-        Self { agg, id: 0, id_seq: u64::MAX, flushed_seq: 0, noted: None }
+    fn new(agg: TickAggregator, since: i64) -> Self {
+        Self { agg, id: 0, id_seq: u64::MAX, flushed_seq: 0, noted: None, since }
     }
 
     /// Today's open to note: the pre-open's volume, and the live 09:15 5m
@@ -238,6 +250,18 @@ pub fn feed_hours(clock: &NseClock, now: i64) -> bool {
 
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
+/// The feed's breaks: whether it is up, since when it is down, and when it
+/// last came back after a hole (or the clock jumped).
+#[derive(Default)]
+struct Dark {
+    up: bool,
+    down_at: Option<i64>,
+    /// Every market's bars before this are not known whole.
+    after: Option<i64>,
+    /// The 1 s clock's last beat.
+    beat: Option<i64>,
+}
+
 pub struct LiveHub {
     md: Arc<dyn MarketData>,
     brokers: Arc<Brokers>,
@@ -253,6 +277,8 @@ pub struct LiveHub {
     indices: RwLock<Vec<String>>,
     /// What the last plan wanted, markets in order; `None` while idle.
     planned: RwLock<Option<Vec<String>>>,
+    /// The feed's breaks, for today's holes.
+    dark: Mutex<Dark>,
     replan: Notify,
     max: usize,
     now: Clock,
@@ -290,6 +316,7 @@ impl LiveHub {
             trade: RwLock::default(),
             indices: RwLock::default(),
             planned: RwLock::new(None),
+            dark: Mutex::default(),
             replan: Notify::new(),
             max,
             now,
@@ -319,7 +346,11 @@ impl LiveHub {
                             return;
                         }
                     },
-                    _ = close.tick() => hub.close_due((hub.now)()),
+                    _ = close.tick() => {
+                        let now = (hub.now)();
+                        hub.beat(now);
+                        hub.close_due(now);
+                    }
                 }
             }
         });
@@ -403,7 +434,7 @@ impl LiveHub {
             day: m.agg.daily(),
             prev_close: m.agg.prev_close(),
             atp: m.agg.atp(),
-            pre_open: m.agg.pre_open_volume(),
+            pre_open: m.agg.pre_open_volume().or(m.agg.pre_open_estimate()),
             id: m.id,
         })
     }
@@ -474,6 +505,83 @@ impl LiveHub {
         self.md.resolve(market).map(|i| i.tick).filter(|t| t.is_finite() && *t > 0.0)
     }
 
+    /// The feed went up or down at `now`: back up after `DARK_MS` or more down, a hole for every market.
+    fn feed_state(&self, up: bool, now: i64) {
+        let hole = {
+            let mut d = self.dark.lock().unwrap_or_else(|e| e.into_inner());
+            let hole = up && !d.up && d.down_at.is_some_and(|at| now - at >= DARK_MS);
+            if hole {
+                d.after = Some(now);
+            }
+            if up {
+                d.down_at = None;
+            } else if d.up || d.down_at.is_none() {
+                d.down_at = Some(now);
+            }
+            d.up = up;
+            hole
+        };
+        if hole {
+            tracing::info!("the feed is back after a break: today's hole to be filled");
+            self.replan.notify_one();
+        }
+    }
+
+    /// The 1 s clock: a jump of `DARK_MS` or more (the machine asleep) is a hole for every market.
+    pub fn beat(&self, now: i64) {
+        let hole = {
+            let mut d = self.dark.lock().unwrap_or_else(|e| e.into_inner());
+            let hole = d.beat.is_some_and(|b| now - b >= DARK_MS);
+            if hole {
+                d.after = Some(now);
+            }
+            d.beat = Some(now);
+            hole
+        };
+        if hole {
+            tracing::info!("the clock jumped (asleep?): today's hole to be filled");
+            self.replan.notify_one();
+        }
+    }
+
+    /// Since when the feed has watched `market` (`index:RELIANCE_NS`)
+    /// without a break; `None` when the hub does not hold it.
+    pub fn watched_since(&self, market: &str) -> Option<i64> {
+        let since = self.markets.lock().unwrap_or_else(|e| e.into_inner()).get(market)?.since;
+        let after = self.dark.lock().unwrap_or_else(|e| e.into_inner()).after;
+        Some(after.map_or(since, |a| a.max(since)))
+    }
+
+    /// The planned markets whose today has a hole, by whose it is first: the
+    /// charts open now (`demand`), the positions and the trade plan's, the
+    /// shortlist and watchlists, then the rest, each in plan order.
+    pub fn today_wants(&self, positions: &[String], lists: &[String], demand: &[String], planned: &[String]) -> Vec<crate::intraday_backfill::TodayWant> {
+        use crate::intraday_backfill::{Tier, TodayWant};
+        let today = IstDate::of_ms((self.now)());
+        let Some(open) = self.brokers.clock.session_open_ms(today) else { return Vec::new() };
+        let tier = |m: &String| {
+            if demand.contains(m) {
+                Tier::Chart
+            } else if positions.contains(m) {
+                Tier::Held
+            } else if lists.contains(m) {
+                Tier::Watch
+            } else {
+                Tier::Universe
+            }
+        };
+        let mut wants: Vec<TodayWant> = planned
+            .iter()
+            .filter(|m| m.strip_prefix("index:").is_some_and(crate::intraday::serves))
+            .filter_map(|m| {
+                let since = self.watched_since(m)?;
+                (since > open + MINUTE).then(|| TodayWant { market: m.clone(), tier: tier(m), hole_to: since })
+            })
+            .collect();
+        wants.sort_by_key(|w| w.tier);
+        wants
+    }
+
     /// One feed event taken; a message for the account when there is one to send.
     pub fn on_event(&self, ev: FeedEvent) -> Option<String> {
         match ev {
@@ -482,6 +590,7 @@ impl LiveHub {
                 None
             }
             FeedEvent::Status(s) => {
+                self.feed_state(matches!(s, FeedStatus::Live { .. }), (self.now)());
                 let subscribed = match &s {
                     FeedStatus::Live { subscribed } => Some(*subscribed),
                     _ => None,
@@ -525,7 +634,7 @@ impl LiveHub {
             let mut markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
             if !markets.contains_key(&t.market) {
                 let agg = self.aggregator(t.market.clone(), Some(IstDate::of_ms(t.ltt_ms)));
-                markets.insert(t.market.clone(), Market::new(agg));
+                markets.insert(t.market.clone(), Market::new(agg, now));
             }
             let m = markets.get_mut(&t.market).expect("just put there");
             // A tick far ahead of the clock (a corrupt trade time) is refused: it would end today.
@@ -618,6 +727,10 @@ impl LiveHub {
         let chosen = plan(&input, self.cap(), |m| self.md.resolve(m).map(|i| i.id));
         let markets: Vec<String> = chosen.iter().map(|(m, _)| m.clone()).collect();
         self.ensure(&markets, IstDate::of_ms(now)).await;
+        if let Some(b) = crate::intraday_backfill::handle() {
+            let lists: Vec<String> = shortlist.iter().chain(watchlists.iter()).cloned().collect();
+            b.want_today(&self.today_wants(&positions, &lists, &demand, &markets));
+        }
         let changed = self.planned.read().unwrap_or_else(|e| e.into_inner()).as_ref() != Some(&markets);
         if changed {
             let ids: Vec<InstrumentId> = chosen.into_iter().map(|(_, id)| id).collect();
@@ -666,7 +779,7 @@ impl LiveHub {
             if !bars.is_empty() {
                 agg.seed(today, &bars, None);
             }
-            let mut market = Market::new(agg);
+            let mut market = Market::new(agg, now);
             market.flushed_seq = market.agg.seq();
             market.touch(now);
             held.insert(key, market);
@@ -768,6 +881,24 @@ impl LiveBars for LiveHub {
         let today = IstDate::of_ms((self.now)());
         let markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
         markets.get(format!("index:{symbol}").as_str()).filter(|m| m.agg.day() == Some(today)).map(|m| m.agg.bars()).unwrap_or_default()
+    }
+
+    fn watched_since(&self, symbol: &str) -> Option<i64> {
+        LiveHub::watched_since(self, &format!("index:{symbol}"))
+    }
+
+    fn fill(&self, symbol: &str, day: IstDate, bars: &[Candle], cut: i64) -> bool {
+        let now = (self.now)();
+        if day != IstDate::of_ms(now) {
+            return false;
+        }
+        let mut markets = self.markets.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(m) = markets.get_mut(format!("index:{symbol}").as_str()) else { return false };
+        let changed = m.agg.fill(day, bars, cut);
+        if changed {
+            m.touch(now);
+        }
+        changed
     }
 }
 

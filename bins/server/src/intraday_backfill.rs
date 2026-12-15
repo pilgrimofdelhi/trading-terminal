@@ -17,6 +17,23 @@
 //!   (`QUEUE_CAP`), each market and base in it once, served before the run's
 //!   next request.
 //!
+//! Today's hole (`want_today`, `fill`): the live feed knows only the minutes
+//! it saw, so a server started at 09:40, a feed that reconnected, or a laptop
+//! that slept leaves a hole in today's bars until the night's run. Each such
+//! market's 1m bars of today so far are fetched (one request: whole minutes,
+//! the forming one left out), written to the store (1m and 5m) and given to
+//! LiveHub (`Intraday::fill_live`, `TickAggregator::fill`): they fill the
+//! minutes before and between the feed's, whose bars keep their own prices
+//! and give back the volume they had counted for the hole. In this order: a
+//! chart a signed-in browser opens now (`fill`, waited for like the on-demand
+//! queue, ~8 s at most), then open positions, holdings and the trade plan's
+//! markets, then the shortlist and watchlists, then the rest of what the feed
+//! streams (`Tier`), one at a time, served by this same task between its other
+//! requests (with the market-hours gap). A hole's own last minute is whole a
+//! minute later: the streamed markets are asked from then (`not_before`), so
+//! one request settles each. Nothing is fetched for today once the nightly
+//! run's time has come: that run replaces the day with REST's whole day.
+//!
 //! What it costs, all of NSE's ~3,500 stocks: the first run asks ~17,500
 //! windows (five 90-day windows each), ~2.5 hours at Dhan's 2 requests a
 //! second, longer while the market is open (a request every ~1.5 s); each
@@ -46,14 +63,15 @@
 //! until the token changes (or half an hour has passed), so a dead token is
 //! not hammered.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
-use tradoor_brokers::{BrokerError, Instrument, Interval, IstDate, MarketData, NseClock, TokenInfo};
+use tradoor_brokers::{BrokerError, Candle, Instrument, Interval, IstDate, MarketData, NseClock, TokenInfo};
+use tradoor_core::ChartTimeframe;
 use tradoor_core::time::{DAY, HOUR, MINUTE};
 
 use crate::brokers::Brokers;
@@ -92,6 +110,15 @@ const SAVE_EVERY_MS: i64 = 15_000;
 const AUTH_RETRY_MS: i64 = 30 * MINUTE;
 /// Seconds a request takes, for an estimate before any was timed (2 a second).
 const SECS_PER_REQUEST: f64 = 0.5;
+/// A minute's REST bar is taken as whole this long after the minute ends.
+const WHOLE_AFTER_MS: i64 = 15_000;
+/// A market streamed from within this long after the open has no hole before it.
+const OPEN_SLACK_MS: i64 = MINUTE;
+/// A market not streamed: its today asked again for a chart once this old.
+const TODAY_STALE_MS: i64 = 5 * MINUTE;
+/// A today fetch refused: asked again after this long (doubling), three times at most.
+const TODAY_RETRY_MS: i64 = 5 * MINUTE;
+const TODAY_TRIES: u32 = 3;
 /// Rate limits waited out in a row before a request counts as failed.
 const MAX_RATE_WAITS: u32 = 10;
 /// Network errors retried before a request counts as failed.
@@ -117,6 +144,8 @@ pub struct BackfillProgress {
     pub skipped_sample: Vec<String>,
     /// Markets waiting in the on-demand queue.
     pub queued: usize,
+    /// Markets whose today's hole waits to be filled.
+    pub today_queued: usize,
     /// When the last run finished, epoch ms.
     pub last_run: Option<i64>,
     /// When the next is due, epoch ms.
@@ -227,6 +256,8 @@ pub struct Backfill {
     wake: Notify,
     /// Told whenever a market leaves the queue, for `fill`'s waiters.
     served: Notify,
+    /// Today's holes (`want_today`).
+    today: Mutex<Today>,
     /// Requests a run may make before it stops (tests).
     limit: Option<usize>,
     /// Whether runs go on while the market is open, at a gentler pace
@@ -313,6 +344,47 @@ pub enum Fill {
     TimedOut,
     /// Not queued: the queue is full, or the broker does not list the market.
     Refused,
+}
+
+/// Whose today's hole is filled first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Tier {
+    /// A chart a signed-in browser has open.
+    Chart,
+    /// Open positions and holdings, the trade plan's markets.
+    Held,
+    /// The shortlist and watchlists.
+    Watch,
+    /// The rest the feed streams.
+    Universe,
+}
+
+/// A streamed market with a hole in today's bars: unknown up to `hole_to` (epoch ms).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TodayWant {
+    pub market: String,
+    pub tier: Tier,
+    pub hole_to: i64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TodayItem {
+    tier: Tier,
+    not_before: i64,
+    /// First come, first served within a tier.
+    order: u64,
+}
+
+/// Today's holes to fill, and what was filled.
+#[derive(Default)]
+struct Today {
+    day: Option<IstDate>,
+    queue: HashMap<String, TodayItem>,
+    /// By symbol: the cut of the last fetch, REST's whole minutes before it in.
+    done: HashMap<String, i64>,
+    /// By symbol: refused, not asked again before this.
+    resting: HashMap<String, (u32, i64)>,
+    order: u64,
 }
 
 /// A market as stored (`RELIANCE_NS`) from either spelling (`index:RELIANCE_NS`),
@@ -407,6 +479,7 @@ impl Backfill {
             queue: Mutex::new(VecDeque::new()),
             wake: Notify::new(),
             served: Notify::new(),
+            today: Mutex::new(Today::default()),
             limit: None,
             in_hours: !matches!(std::env::var("TRADOOR_BACKFILL_IN_MARKET_HOURS").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "false" | "0" | "no" | "off"),
         })
@@ -416,6 +489,7 @@ impl Backfill {
     pub fn progress(&self) -> BackfillProgress {
         let mut p = lock(&self.progress).clone();
         p.queued = lock(&self.queue).len();
+        p.today_queued = lock(&self.today).queue.len();
         p
     }
 
@@ -481,31 +555,40 @@ impl Backfill {
 
     /// Makes sure a chart's bars are fetched before it is answered: when the
     /// market's base for `interval` (5m, or 1m for a length that is no whole
-    /// number of five minutes) lacks what `start`/`end` asks, queues it and
-    /// waits `wait` at most for it to be served. One market a call.
+    /// number of five minutes) lacks what `start`/`end` asks, queues it; when
+    /// today's bars have a hole (`today_hole`), queues today's 1m bars ahead
+    /// of everything; and waits `wait` at most for both to be served. One
+    /// market a call.
     pub async fn fill(&self, market: &str, interval: &str, start: Option<i64>, end: Option<i64>, wait: Duration) -> Fill {
         let Some(symbol) = symbol_of(market) else { return Fill::Kept };
         let Some(tf) = intraday::timeframe(interval).filter(|_| !matches!(interval, "1d" | "1w" | "1M")) else { return Fill::Kept };
         let base = if (tf.approx_ms() / MINUTE) % 5 == 0 { Interval::M5 } else { Interval::M1 };
         let Some(md) = (self.adapter)() else { return Fill::Kept };
-        let Some(spec) = md.caps().history.clone().filter(|h| h.serves(base)) else { return Fill::Kept };
-        let depth = if base == Interval::M1 { DEPTH_1M } else { DEPTH_5M };
-        let depth = if spec.depth_days > 0 { depth.min(i64::from(spec.depth_days)) } else { depth };
-        if !self.queued(&symbol, base) {
-            if !self.wants(&symbol, base, start.or(end), depth, (self.now)()) {
-                return Fill::Kept;
-            }
-            let asked = if base == Interval::M5 { self.request_5m(&symbol) } else { self.request_1m(&symbol) };
-            if !asked && !self.queued(&symbol, base) {
-                return Fill::Refused;
+        let Some(spec) = md.caps().history.clone() else { return Fill::Kept };
+        let today = spec.serves(Interval::M1) && self.request_today(&symbol);
+        let mut history = false;
+        if spec.serves(base) {
+            let depth = if base == Interval::M1 { DEPTH_1M } else { DEPTH_5M };
+            let depth = if spec.depth_days > 0 { depth.min(i64::from(spec.depth_days)) } else { depth };
+            history = self.queued(&symbol, base);
+            if !history && self.wants(&symbol, base, start.or(end), depth, (self.now)()) {
+                let asked = if base == Interval::M5 { self.request_5m(&symbol) } else { self.request_1m(&symbol) };
+                if !asked && !self.queued(&symbol, base) {
+                    return Fill::Refused;
+                }
+                history = true;
             }
         }
+        if !history && !today {
+            return Fill::Kept;
+        }
+        let asked_at = (self.now)();
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             let told = self.served.notified();
             tokio::pin!(told);
             told.as_mut().enable();
-            if !self.queued(&symbol, base) {
+            if !self.queued(&symbol, base) && !self.today_waiting(&symbol, asked_at) {
                 return Fill::Fetched;
             }
             if tokio::time::timeout_at(deadline, told).await.is_err() {
@@ -638,53 +721,61 @@ impl Backfill {
         Some(Job { key: format!("{symbol}/{}", base.as_str()), symbol: symbol.to_string(), base, depth_days, instrument })
     }
 
-    /// One window of one job, waited out through rate limits and retried
-    /// through network errors. The bars kept, or why not.
-    async fn fetch(&self, md: &dyn MarketData, job: &Job, from: i64, to: i64) -> Result<usize, BrokerError> {
+    /// One request, waited out through rate limits and retried through network errors.
+    async fn ask(&self, md: &dyn MarketData, instrument: &Instrument, base: Interval, from: i64, to: i64, symbol: &str) -> Result<Vec<Candle>, BrokerError> {
         let (mut waits, mut retries) = (0, 0);
         loop {
-            match md.history(&job.instrument, job.base, from, to).await {
-                Ok(bars) => {
-                    // Off the async threads: a month's file is read, merged and written.
-                    let (intraday, symbol, base) = (self.intraday.clone(), job.symbol.clone(), job.base);
-                    let kept = tokio::task::spawn_blocking(move || {
-                        let n = intraday.write(&symbol, base, &bars)?;
-                        // A REST day LiveHub saw open tells whether REST's 09:15 bar holds the pre-open.
-                        if base == Interval::M5 {
-                            intraday.calibrate(&symbol, &bars);
-                        }
-                        anyhow::Ok(n)
-                    })
-                    .await
-                    .unwrap_or_else(|e| Err(anyhow::anyhow!("writing task: {e}")));
-                    return match kept {
-                        Ok(n) => {
-                            self.record_ok(&job.key, from, to);
-                            Ok(n)
-                        }
-                        Err(e) => {
-                            tracing::warn!(error = format!("{e:#}"), symbol = job.symbol, base = job.base.as_str(), "keeping backfilled bars");
-                            let e = BrokerError::Config(format!("{e:#}"));
-                            self.record_err(&job.key, e.to_string(), (self.now)());
-                            Err(e)
-                        }
-                    };
-                }
+            match md.history(instrument, base, from, to).await {
+                Ok(bars) => return Ok(bars),
                 Err(e @ BrokerError::Auth { .. }) => return Err(e),
                 Err(BrokerError::RateLimited { retry_ms }) if waits < MAX_RATE_WAITS => {
                     waits += 1;
-                    tracing::debug!(retry_ms, symbol = job.symbol, "intraday backfill rate limited");
+                    tracing::debug!(retry_ms, symbol, "intraday backfill rate limited");
                     tokio::time::sleep(Duration::from_millis(retry_ms.max(50))).await;
                 }
                 Err(e) if e.is_transient() && retries < MAX_NETWORK_RETRIES => {
                     retries += 1;
                     tokio::time::sleep(Duration::from_secs(2 << retries)).await;
                 }
-                Err(e) => {
-                    tracing::debug!(error = %e, symbol = job.symbol, base = job.base.as_str(), "intraday backfill request refused");
-                    self.record_err(&job.key, e.to_string(), (self.now)());
-                    return Err(e);
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// One window of one job. The bars kept, or why not.
+    async fn fetch(&self, md: &dyn MarketData, job: &Job, from: i64, to: i64) -> Result<usize, BrokerError> {
+        match self.ask(md, &job.instrument, job.base, from, to, &job.symbol).await {
+            Ok(bars) => {
+                // Off the async threads: a month's file is read, merged and written.
+                let (intraday, symbol, base) = (self.intraday.clone(), job.symbol.clone(), job.base);
+                let kept = tokio::task::spawn_blocking(move || {
+                    let n = intraday.write(&symbol, base, &bars)?;
+                    // A REST day LiveHub saw open tells whether REST's 09:15 bar holds the pre-open.
+                    if base == Interval::M5 {
+                        intraday.calibrate(&symbol, &bars);
+                    }
+                    anyhow::Ok(n)
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("writing task: {e}")));
+                match kept {
+                    Ok(n) => {
+                        self.record_ok(&job.key, from, to);
+                        Ok(n)
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = format!("{e:#}"), symbol = job.symbol, base = job.base.as_str(), "keeping backfilled bars");
+                        let e = BrokerError::Config(format!("{e:#}"));
+                        self.record_err(&job.key, e.to_string(), (self.now)());
+                        Err(e)
+                    }
                 }
+            }
+            Err(e @ BrokerError::Auth { .. }) => Err(e),
+            Err(e) => {
+                tracing::debug!(error = %e, symbol = job.symbol, base = job.base.as_str(), "intraday backfill request refused");
+                self.record_err(&job.key, e.to_string(), (self.now)());
+                Err(e)
             }
         }
     }
@@ -696,6 +787,13 @@ impl Backfill {
         let chunk = i64::from(spec.max_days_per_request.max(1)) * DAY;
         let depth = |d: i64| if spec.depth_days > 0 { d.min(i64::from(spec.depth_days)) } else { d };
         loop {
+            // A chart's today goes first: one request.
+            if let Some(symbol) = self.next_today(true, (self.now)()) {
+                if self.serve_today(md, &symbol).await == Outcome::Auth {
+                    return Outcome::Auth;
+                }
+                continue;
+            }
             let Some((symbol, base)) = lock(&self.queue).front().cloned() else { return Outcome::Done };
             let depth_days = depth(if base == Interval::M1 { DEPTH_1M } else { DEPTH_5M });
             if let Some(job) = spec.serves(base).then(|| Self::job(md, &symbol, base, depth_days)).flatten() {
@@ -799,8 +897,8 @@ impl Backfill {
                     self.record_ok(&job.key, from, to);
                     continue;
                 }
-                // The on-demand queue goes first.
-                if self.serve_queue(md).await == Outcome::Auth {
+                // The on-demand queue goes first, then a hole of today's, if one is due.
+                if self.serve_queue(md).await == Outcome::Auth || self.serve_today_due(md).await == Outcome::Auth {
                     return stop(Outcome::Auth, Phase::WaitingForToken);
                 }
                 let now = (self.now)();
@@ -900,6 +998,12 @@ impl Backfill {
                 refused = Some((md.token(), now));
                 continue;
             }
+            if self.next_today(false, now).is_some() {
+                if self.serve_today_due(&*md).await == Outcome::Auth {
+                    refused = Some((md.token(), (self.now)()));
+                }
+                continue;
+            }
             if self.behind(now) && self.allowed(now) {
                 match self.pass(&*md).await {
                     Outcome::Auth => refused = Some((md.token(), (self.now)())),
@@ -909,8 +1013,215 @@ impl Backfill {
                 continue;
             }
             self.set_phase(if self.behind(now) { Phase::MarketHours } else { Phase::Idle });
-            self.rest(self.next_run(now) - now).await;
+            let today_due = self.today_due(now).map_or(i64::MAX, |t| t - now);
+            self.rest((self.next_run(now) - now).min(today_due)).await;
         }
+    }
+}
+
+/// Today's holes.
+impl Backfill {
+    /// Today's session open, when today's bars may be fetched at `now`: a
+    /// trading day, a minute after its open, before the nightly run's time
+    /// (which fetches the whole day).
+    fn today_open(&self, now: i64) -> Option<(IstDate, i64)> {
+        let today = IstDate::of_ms(now);
+        let open = self.clock.session_open_ms(today)?;
+        (now >= open + MINUTE && NseClock::ist_minute(now) < self.nightly_min(today)).then_some((today, open))
+    }
+
+    /// The queue of today's holes, started over on a new day.
+    fn today_lock(&self, day: IstDate) -> MutexGuard<'_, Today> {
+        let mut t = lock(&self.today);
+        if t.day != Some(day) {
+            *t = Today { day: Some(day), ..Today::default() };
+        }
+        t
+    }
+
+    /// Whether `symbol`'s today is queued as a chart's, due by `now`.
+    fn today_waiting(&self, symbol: &str, now: i64) -> bool {
+        lock(&self.today).queue.get(symbol).is_some_and(|i| i.tier == Tier::Chart && i.not_before <= now)
+    }
+
+    /// Queues `symbol`'s today unless queued already at `tier` or better; the earlier `not_before` kept.
+    fn queue_today(t: &mut Today, symbol: &str, tier: Tier, not_before: i64) {
+        t.order += 1;
+        let order = t.order;
+        let item = t.queue.entry(symbol.to_string()).or_insert(TodayItem { tier, not_before, order });
+        if tier < item.tier {
+            item.tier = tier;
+            item.order = order;
+        }
+        item.not_before = item.not_before.min(not_before);
+    }
+
+    /// The streamed markets with a hole in today's bars, from LiveHub's
+    /// plan: queued by tier, from when the hole's last minute is whole. A
+    /// market fetched past its hole already, or resting after a refusal, is
+    /// left out.
+    pub fn want_today(&self, wants: &[TodayWant]) {
+        let now = (self.now)();
+        let Some((day, _)) = self.today_open(now) else { return };
+        let mut due = false;
+        {
+            let mut t = self.today_lock(day);
+            for w in wants {
+                let Some(symbol) = symbol_of(&w.market) else { continue };
+                let needs = w.hole_to - w.hole_to.rem_euclid(MINUTE) + MINUTE;
+                if t.done.get(&symbol).is_some_and(|c| *c >= needs) || t.resting.get(&symbol).is_some_and(|(_, at)| *at > now) {
+                    continue;
+                }
+                let not_before = (needs + WHOLE_AFTER_MS).max(now);
+                Self::queue_today(&mut t, &symbol, w.tier, not_before);
+                due |= not_before <= now;
+            }
+        }
+        if due {
+            self.wake.notify_one();
+        }
+    }
+
+    /// Whether `symbol`'s today has a hole a chart should not wait for the
+    /// background to fill: nothing fetched yet and the feed has not watched it
+    /// since the open, the hole's last minute now whole but not fetched, or
+    /// (not streamed) its last fetch is old.
+    fn today_hole(&self, symbol: &str, now: i64) -> bool {
+        let Some((day, open)) = self.today_open(now) else { return false };
+        let watched = self.intraday.watched_since(symbol);
+        if watched.is_some_and(|t| t <= open + OPEN_SLACK_MS) {
+            return false;
+        }
+        let t = self.today_lock(day);
+        if t.resting.get(symbol).is_some_and(|(_, at)| *at > now) {
+            return false;
+        }
+        let Some(&cut) = t.done.get(symbol) else { return true };
+        match watched {
+            Some(since) => {
+                let needs = since - since.rem_euclid(MINUTE) + MINUTE;
+                cut < needs && now >= needs + WHOLE_AFTER_MS
+            }
+            None => now - cut >= TODAY_STALE_MS,
+        }
+    }
+
+    /// A chart's today, fetched ahead of everything else when it has a hole
+    /// (not waited for). True when it was queued (or is already, as a chart's).
+    pub fn request_today(&self, market: &str) -> bool {
+        let Some(symbol) = symbol_of(market) else { return false };
+        let now = (self.now)();
+        if self.today_waiting(&symbol, now) {
+            return true;
+        }
+        if !self.today_hole(&symbol, now) {
+            return false;
+        }
+        let Some(md) = (self.adapter)() else { return false };
+        if md.resolve(&format!("index:{symbol}")).is_none() || !md.caps().history.as_ref().is_some_and(|h| h.serves(Interval::M1)) {
+            return false;
+        }
+        let Some((day, _)) = self.today_open(now) else { return false };
+        Self::queue_today(&mut self.today_lock(day), &symbol, Tier::Chart, now);
+        self.wake.notify_one();
+        true
+    }
+
+    /// The next of today's holes to fetch at `now`: a chart's only when `urgent`, else the best tier's first.
+    fn next_today(&self, urgent: bool, now: i64) -> Option<String> {
+        let t = lock(&self.today);
+        if t.day != Some(IstDate::of_ms(now)) {
+            return None;
+        }
+        t.queue.iter().filter(|(_, i)| i.not_before <= now && (!urgent || i.tier == Tier::Chart)).min_by_key(|(_, i)| (i.tier, i.order)).map(|(s, _)| s.clone())
+    }
+
+    /// When the next of today's holes is due, if any is queued.
+    fn today_due(&self, now: i64) -> Option<i64> {
+        let t = lock(&self.today);
+        if t.day != Some(IstDate::of_ms(now)) {
+            return None;
+        }
+        t.queue.values().map(|i| i.not_before).min()
+    }
+
+    /// One of today's holes, if one is due: after the market-hours gap.
+    async fn serve_today_due(&self, md: &dyn MarketData) -> Outcome {
+        let now = (self.now)();
+        let Some(symbol) = self.next_today(false, now) else { return Outcome::Done };
+        if self.market_hours(now) {
+            tokio::time::sleep(Duration::from_millis(MARKET_HOURS_GAP_MS)).await;
+        }
+        self.serve_today(md, &symbol).await
+    }
+
+    /// Fetches `symbol`'s 1m bars of today so far (whole minutes), keeps
+    /// them, gives them to the live feed's bars, and takes it off the queue.
+    async fn serve_today(&self, md: &dyn MarketData, symbol: &str) -> Outcome {
+        let now = (self.now)();
+        let Some((day, _)) = self.today_open(now) else {
+            lock(&self.today).queue.remove(symbol);
+            self.served.notify_waiters();
+            return Outcome::Done;
+        };
+        let instrument = md.resolve(&format!("index:{symbol}")).filter(|_| md.caps().history.as_ref().is_some_and(|h| h.serves(Interval::M1)));
+        let Some(instrument) = instrument else {
+            self.today_lock(day).queue.remove(symbol);
+            self.served.notify_waiters();
+            return Outcome::Done;
+        };
+        let cut = (now - WHOLE_AFTER_MS).div_euclid(MINUTE) * MINUTE;
+        let asked = self.ask(md, &instrument, Interval::M1, day.at_minute(0), cut, symbol).await;
+        let outcome = match asked {
+            Ok(bars) => {
+                let (intraday, sym) = (self.intraday.clone(), symbol.to_string());
+                let kept = tokio::task::spawn_blocking(move || {
+                    let bars: Vec<Candle> = bars.into_iter().filter(|c| c.open_time + MINUTE <= cut).collect();
+                    if bars.is_empty() {
+                        return anyhow::Ok(0);
+                    }
+                    let fives = tradoor_core::timeframe::fold_at(&bars, ChartTimeframe::M5, i64::MAX, intraday::NSE_ANCHOR);
+                    intraday.write(&sym, Interval::M1, &bars)?;
+                    intraday.write(&sym, Interval::M5, &fives)?;
+                    intraday.fill_live(&sym, day, &bars, cut);
+                    anyhow::Ok(bars.len())
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("writing task: {e}")));
+                match kept {
+                    Ok(n) => {
+                        tracing::debug!(symbol, bars = n, "today's hole filled");
+                        let mut t = self.today_lock(day);
+                        t.queue.remove(symbol);
+                        t.resting.remove(symbol);
+                        t.done.insert(symbol.to_string(), cut);
+                        Outcome::Done
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = format!("{e:#}"), symbol, "keeping today's bars");
+                        self.today_failed(day, symbol, now);
+                        Outcome::Done
+                    }
+                }
+            }
+            Err(BrokerError::Auth { .. }) => return Outcome::Auth,
+            Err(e) => {
+                tracing::debug!(error = %e, symbol, "today's bars refused");
+                self.today_failed(day, symbol, now);
+                Outcome::Done
+            }
+        };
+        self.served.notify_waiters();
+        outcome
+    }
+
+    /// A fetch of today's refused: off the queue, resting a while (doubling); after three, for the day.
+    fn today_failed(&self, day: IstDate, symbol: &str, now: i64) {
+        let mut t = self.today_lock(day);
+        t.queue.remove(symbol);
+        let tries = t.resting.get(symbol).map_or(0, |(n, _)| *n) + 1;
+        let at = if tries >= TODAY_TRIES { i64::MAX } else { now + (TODAY_RETRY_MS << (tries - 1)) };
+        t.resting.insert(symbol.to_string(), (tries, at));
     }
 }
 
@@ -1373,13 +1684,18 @@ mod tests {
         assert_eq!(md.calls().iter().filter(|c| c.1 == Interval::M5).count(), 5);
         let bars = r.intraday.bars("RELIANCE_NS", intraday::timeframe("15m").unwrap(), None, None, 500, &daily);
         assert!(bars.len() > 250, "{}", bars.len());
+        // Today's minutes too, the market not streamed: once, ahead of the year.
+        let today: Vec<_> = md.calls().into_iter().filter(|c| c.1 == Interval::M1).collect();
+        assert_eq!(today.len(), 1);
+        assert_eq!((today[0].2, today[0].3), (midnight(2026, 12, 14), monday(10, 59)), "today so far, whole minutes");
+        assert_eq!(md.calls()[0].1, Interval::M1, "first");
         // Asked again, or for an hour's bars: kept, nothing asked.
         assert_eq!(r.backfill.fill("RELIANCE_NS", "1h", None, None, wait).await, Fill::Kept);
         assert_eq!(r.backfill.fill("RELIANCE_NS", "5m", Some(midnight(2025, 1, 1)), None, wait).await, Fill::Kept, "older than the depth");
-        assert_eq!(md.calls().len(), 5);
+        assert_eq!(md.calls().len(), 6);
         // 1m: the minutes' queue, the same way.
         assert_eq!(r.backfill.fill("RELIANCE_NS", "1m", None, None, wait).await, Fill::Fetched);
-        assert_eq!(md.calls().iter().filter(|c| c.1 == Interval::M1).count(), 1);
+        assert_eq!(md.calls().iter().filter(|c| c.1 == Interval::M1).count(), 2);
         assert!(!r.intraday.bars("RELIANCE_NS", intraday::timeframe("1m").unwrap(), None, None, 500, &daily).is_empty());
         // Not an NSE market, a daily length, a market the broker does not list.
         assert_eq!(r.backfill.fill("BTCUSDT", "5m", None, None, wait).await, Fill::Kept);
@@ -1410,6 +1726,234 @@ mod tests {
         lock(&r.backfill.state).cursors.get_mut("TCS_NS/5m").unwrap().span = Some((fri - 90 * DAY, fri));
         assert_eq!(r.backfill.fill("TCS_NS", "5m", None, Some(fri - 100 * DAY), Duration::from_millis(10)).await, Fill::TimedOut);
         assert_eq!(r.backfill.fill("TCS_NS", "5m", None, Some(fri - 10 * DAY), Duration::from_millis(10)).await, Fill::TimedOut, "still queued: waits on it");
+    }
+
+    mod today {
+        use super::*;
+        use crate::live::tests::{tick, Lists};
+        use crate::intraday::LiveBars;
+        use crate::live::LiveHub;
+        use tradoor_brokers::FeedEvent;
+
+        /// Monday's 1m bar at `h:m`, `v` shares.
+        fn minute(h: u32, m: u32, v: f64) -> Candle {
+            Candle { open_time: ist(2026, 12, 14, h, m), open: 10.0, high: 11.0, low: 9.0, close: 10.5, volume: v, ..Default::default() }
+        }
+
+        /// REST's Monday: 09:15 to 11:59, 100 a minute.
+        fn monday() -> Vec<Candle> {
+            (9 * 60 + 15..12 * 60).map(|m| minute(m / 60, m % 60, 100.0)).collect()
+        }
+
+        fn broker() -> Arc<Scripted> {
+            let (rel, tcs, infy, sbin) = (instrument("RELIANCE_NS", "NSE_EQ:2885"), instrument("TCS_NS", "NSE_EQ:11536"), instrument("INFY_NS", "NSE_EQ:1594"), instrument("SBIN_NS", "NSE_EQ:3045"));
+            let five = vec![Candle { volume: 9_999.0, ..minute(9, 15, 0.0) }];
+            Scripted::new(
+                FakeBroker::new()
+                    .with_instruments(vec![rel.clone(), tcs.clone(), infy.clone(), sbin.clone()])
+                    .with_history(rel.id.clone(), Interval::M1, monday())
+                    .with_history(rel.id.clone(), Interval::M5, five)
+                    .with_history(tcs.id.clone(), Interval::M1, monday())
+                    .with_history(infy.id.clone(), Interval::M1, monday())
+                    .with_history(sbin.id.clone(), Interval::M1, monday()),
+            )
+        }
+
+        /// The backfill and a LiveHub on one clock and store, the broker attached.
+        fn live(dir: &Path, now: i64) -> (Rig, Arc<Scripted>, Arc<LiveHub>) {
+            let r = rig(dir, &[], now);
+            let md = broker();
+            r.attach(&md);
+            let c = r.now.clone();
+            let brokers = crate::brokers::Brokers::with_adapter(Arc::new(FakeBroker::new()));
+            let hub = LiveHub::new(md.clone(), brokers, r.intraday.clone(), Arc::new(Lists::default()), 10, Arc::new(move || c.load(Ordering::SeqCst)));
+            (r, md, hub)
+        }
+
+        fn feed(hub: &LiveHub, market: &str, ms: i64, cum: u64) {
+            hub.on_event(FeedEvent::Tick(tick(market, ms, 10.6, cum)));
+        }
+
+        fn today_calls(md: &Scripted) -> Vec<String> {
+            md.calls().into_iter().filter(|c| c.1 == Interval::M1).map(|c| c.0).collect()
+        }
+
+        #[tokio::test]
+        async fn a_start_at_0940_is_filled_from_0915_and_live_from_0940() {
+            let tmp = temp("today-0940");
+            let at = |h, m, s: i64| ist(2026, 12, 14, h, m) + s * 1000;
+            let (r, md, hub) = live(&tmp.0, at(9, 40, 10));
+            // The feed's count holds the pre-open (700) and 09:15–09:39 (2,500).
+            feed(&hub, "index:RELIANCE_NS", at(9, 40, 10), 3_230);
+            feed(&hub, "index:RELIANCE_NS", at(9, 40, 50), 3_300);
+            r.now.store(at(9, 41, 5), Ordering::SeqCst);
+            feed(&hub, "index:RELIANCE_NS", at(9, 41, 5), 3_340);
+            assert_eq!(hub.watched_since("index:RELIANCE_NS"), Some(at(9, 40, 10)));
+
+            // A hole up to 09:40: wanted from when 09:40 is whole.
+            r.now.store(at(9, 41, 10), Ordering::SeqCst);
+            let wants = hub.today_wants(&[], &[], &[], &["index:RELIANCE_NS".into()]);
+            assert_eq!(wants, vec![TodayWant { market: "index:RELIANCE_NS".into(), tier: Tier::Universe, hole_to: at(9, 40, 10) }]);
+            r.backfill.want_today(&wants);
+            assert_eq!(r.backfill.progress().today_queued, 1);
+            assert_eq!(r.backfill.serve_today_due(&*md).await, Outcome::Done);
+            assert!(md.calls().is_empty(), "not before 09:41:15");
+            r.now.store(at(9, 41, 20), Ordering::SeqCst);
+            assert_eq!(r.backfill.serve_today_due(&*md).await, Outcome::Done);
+            let calls = md.calls();
+            assert_eq!(calls.iter().map(|c| (c.1, c.2, c.3)).collect::<Vec<_>>(), [(Interval::M1, midnight(2026, 12, 14), at(9, 41, 0))], "one request: today to the last whole minute");
+
+            // The day from 09:15: REST's to 09:39, the feed's from 09:40 (its prices, REST's volume for the lump).
+            let bars = hub.today("RELIANCE_NS");
+            assert_eq!(bars.len(), 27);
+            assert_eq!(bars[0].open_time, at(9, 15, 0));
+            assert_eq!((bars[25].open_time, bars[25].high, bars[25].volume), (at(9, 40, 0), 10.6, 100.0));
+            assert_eq!(bars[26].volume, 40.0, "09:41, forming");
+            assert_eq!(hub.snapshot("index:RELIANCE_NS").unwrap().pre_open, Some(700), "the pre-open, as estimated");
+            let daily = intraday::Daily::default();
+            let fives = r.intraday.bars("RELIANCE_NS", ChartTimeframe::M5, None, None, 50, &daily);
+            assert_eq!(fives.first().map(|c| (c.open_time, c.volume)), Some((at(9, 15, 0), 500.0)), "a 5m chart from 09:15");
+            assert_eq!(r.intraday.read("RELIANCE_NS", Interval::M1, 0, i64::MAX).unwrap().len(), 26, "kept: 09:15–09:40");
+            // Settled: not wanted again.
+            r.backfill.want_today(&hub.today_wants(&[], &[], &[], &["index:RELIANCE_NS".into()]));
+            assert_eq!(r.backfill.progress().today_queued, 0);
+
+            // RVol counts the filled minutes, each once.
+            let rvol = crate::rvol::Rvol::new(Some(hub.clone()), r.intraday.clone(), NseClock::new(), &tmp.0, { let c = r.now.clone(); Arc::new(move || c.load(Ordering::SeqCst)) });
+            let mon = IstDate::of_ms(at(9, 0, 0));
+            for d in NseClock::new().trading_days_back(mon, 40) {
+                let day: Vec<Candle> = (0..75).map(|i| Candle { open_time: d.at_minute(9 * 60 + 15 + 5 * i), open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 500.0, ..Default::default() }).collect();
+                r.intraday.write("RELIANCE_NS", Interval::M5, &day).unwrap();
+            }
+            let row = rvol.readings(&["index:RELIANCE_NS".to_string()])["rows"]["index:RELIANCE_NS"].clone();
+            assert_eq!(row["cumVol"], 2_640.0, "09:15–09:39's 2,500, 09:40's 100, 09:41's 40");
+            r.intraday.set_rest_0915_includes_preopen(true);
+            let row = rvol.readings(&["index:RELIANCE_NS".to_string()])["rows"]["index:RELIANCE_NS"].clone();
+            assert_eq!(row["cumVol"], 3_340.0, "with the pre-open: the feed's count, nothing twice");
+
+            // The night's run replaces the day with REST's whole day.
+            r.now.store(ist(2026, 12, 14, 16, 30), Ordering::SeqCst);
+            r.backfill.want_today(&[TodayWant { market: "index:TCS_NS".into(), tier: Tier::Held, hole_to: at(10, 0, 0) }]);
+            assert_eq!(r.backfill.progress().today_queued, 0, "today is the night's run's now");
+            *lock(&r.universe) = vec!["RELIANCE_NS".into()];
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+            let kept = r.intraday.read("RELIANCE_NS", Interval::M5, midnight(2026, 12, 14), midnight(2026, 12, 15)).unwrap();
+            assert_eq!(kept.iter().find(|c| c.open_time == at(9, 15, 0)).map(|c| c.volume), Some(9_999.0));
+        }
+
+        #[tokio::test]
+        async fn a_break_mid_session_is_filled_and_counted_once() {
+            let tmp = temp("today-gap");
+            let at = |h, m, s: i64| ist(2026, 12, 14, h, m) + s * 1000;
+            let (r, md, hub) = live(&tmp.0, at(9, 8, 0));
+            hub.on_event(FeedEvent::Status(tradoor_brokers::FeedStatus::Live { subscribed: 1 }));
+            feed(&hub, "index:RELIANCE_NS", at(9, 8, 0), 500);
+            for m in 15..21 {
+                r.now.store(at(9, m, 5), Ordering::SeqCst);
+                feed(&hub, "index:RELIANCE_NS", at(9, m, 5), 500 + 100 * u64::from(m - 14));
+            }
+            assert!(hub.today_wants(&[], &[], &[], &["index:RELIANCE_NS".into()]).is_empty(), "watched from the pre-open: no hole");
+            // The feed drops at 09:21 and is back at 10:00 (a laptop asleep would do the same through `beat`).
+            r.now.store(at(9, 21, 0), Ordering::SeqCst);
+            hub.on_event(FeedEvent::Status(tradoor_brokers::FeedStatus::Down { reason: "lid".into(), retry_in_ms: 1_000 }));
+            r.now.store(at(10, 0, 0), Ordering::SeqCst);
+            hub.on_event(FeedEvent::Status(tradoor_brokers::FeedStatus::Live { subscribed: 1 }));
+            feed(&hub, "index:RELIANCE_NS", at(10, 0, 5), 1_100 + 39 * 100 + 30);
+            assert_eq!(hub.today("RELIANCE_NS").last().unwrap().volume, 3_930.0, "the break's volume in the first bar after it");
+            r.now.store(at(10, 1, 20), Ordering::SeqCst);
+            r.backfill.want_today(&hub.today_wants(&["index:RELIANCE_NS".into()], &[], &[], &["index:RELIANCE_NS".into()]));
+            assert_eq!(r.backfill.serve_today_due(&*md).await, Outcome::Done);
+            assert_eq!(today_calls(&md).len(), 1);
+            let bars = hub.today("RELIANCE_NS");
+            assert_eq!(bars.len(), 46, "09:15 to 10:00");
+            assert_eq!(bars.last().unwrap().volume, 30.0, "10:00 gave the break back");
+            assert_eq!(bars.iter().map(|c| c.volume).sum::<f64>(), (1_100 + 39 * 100 + 30 - 500) as f64, "the feed's count, the pre-open out, nothing twice");
+            assert_eq!(hub.snapshot("index:RELIANCE_NS").unwrap().pre_open, Some(500), "seen, not estimated");
+            // A short drop is no hole.
+            r.now.store(at(10, 5, 0), Ordering::SeqCst);
+            hub.on_event(FeedEvent::Status(tradoor_brokers::FeedStatus::Down { reason: "blip".into(), retry_in_ms: 1_000 }));
+            r.now.store(at(10, 5, 10), Ordering::SeqCst);
+            hub.on_event(FeedEvent::Status(tradoor_brokers::FeedStatus::Live { subscribed: 1 }));
+            assert_eq!(hub.watched_since("index:RELIANCE_NS"), Some(at(10, 0, 0)));
+            // The clock jumping (asleep) is one.
+            hub.beat(at(10, 5, 10));
+            hub.beat(at(10, 30, 0));
+            assert_eq!(hub.watched_since("index:RELIANCE_NS"), Some(at(10, 30, 0)));
+        }
+
+        #[tokio::test]
+        async fn holes_are_filled_charts_first_then_positions_lists_and_the_rest() {
+            let tmp = temp("today-order");
+            let at = |h, m, s: i64| ist(2026, 12, 14, h, m) + s * 1000;
+            let (r, md, hub) = live(&tmp.0, at(10, 0, 0));
+            for m in ["index:SBIN_NS", "index:INFY_NS", "index:TCS_NS", "index:RELIANCE_NS"] {
+                feed(&hub, m, at(10, 0, 0), 5_000);
+            }
+            r.now.store(at(10, 2, 0), Ordering::SeqCst);
+            let planned: Vec<String> = ["index:SBIN_NS", "index:INFY_NS", "index:TCS_NS", "index:RELIANCE_NS"].map(String::from).to_vec();
+            let wants = hub.today_wants(&["index:TCS_NS".into()], &["index:INFY_NS".into()], &["index:RELIANCE_NS".into()], &planned);
+            assert_eq!(wants.iter().map(|w| (w.market.as_str(), w.tier)).collect::<Vec<_>>(), [("index:RELIANCE_NS", Tier::Chart), ("index:TCS_NS", Tier::Held), ("index:INFY_NS", Tier::Watch), ("index:SBIN_NS", Tier::Universe)]);
+            // Given in any order, served by tier.
+            let mut shuffled = wants.clone();
+            shuffled.reverse();
+            r.backfill.want_today(&shuffled);
+            assert_eq!(r.backfill.progress().today_queued, 4);
+            // The on-demand queue takes only the chart's.
+            assert_eq!(r.backfill.serve_queue(&*md).await, Outcome::Done);
+            assert_eq!(today_calls(&md), ["RELIANCE_NS"]);
+            for _ in 0..3 {
+                assert_eq!(r.backfill.serve_today_due(&*md).await, Outcome::Done);
+            }
+            assert_eq!(today_calls(&md), ["RELIANCE_NS", "TCS_NS", "INFY_NS", "SBIN_NS"]);
+            assert_eq!(r.backfill.progress().today_queued, 0);
+            // A refusal rests the market; a refused token leaves it queued.
+            r.now.store(at(10, 30, 0), Ordering::SeqCst);
+            hub.beat(at(10, 29, 0));
+            hub.beat(at(10, 30, 0));
+            r.now.store(at(10, 31, 20), Ordering::SeqCst);
+            md.failing(vec![Some(BrokerError::Auth { expired: true }), Some(BrokerError::Upstream { status: 400, code: "DH-905".into(), msg: "bad".into() })]);
+            r.backfill.want_today(&hub.today_wants(&[], &[], &[], &["index:TCS_NS".into()]));
+            assert_eq!(r.backfill.serve_today_due(&*md).await, Outcome::Auth);
+            assert_eq!(r.backfill.progress().today_queued, 1);
+            assert_eq!(r.backfill.serve_today_due(&*md).await, Outcome::Done);
+            assert_eq!(r.backfill.progress().today_queued, 0);
+            r.backfill.want_today(&hub.today_wants(&[], &[], &[], &["index:TCS_NS".into()]));
+            assert_eq!(r.backfill.progress().today_queued, 0, "resting");
+        }
+
+        #[tokio::test]
+        async fn a_chart_waits_for_todays_hole() {
+            let tmp = temp("today-wait");
+            let at = |h, m, s: i64| ist(2026, 12, 14, h, m) + s * 1000;
+            let (r, md, hub) = live(&tmp.0, at(11, 0, 30));
+            // The year is in already: only today is wanted.
+            let fri = midnight(2026, 12, 12);
+            lock(&r.backfill.state).cursors.insert("RELIANCE_NS/5m".into(), Cursor { span: Some((fri - 365 * DAY, fri)), ..Cursor::default() });
+            tokio::spawn(r.backfill.clone().run());
+            // Not streamed: today so far, fetched while the chart waits.
+            let wait = Duration::from_secs(5);
+            assert_eq!(r.backfill.fill("index:RELIANCE_NS", "5m", None, None, wait).await, Fill::Fetched);
+            assert_eq!(today_calls(&md), ["RELIANCE_NS"]);
+            let daily = intraday::Daily::default();
+            let fives = r.intraday.bars("RELIANCE_NS", ChartTimeframe::M5, Some(midnight(2026, 12, 14)), None, 100, &daily);
+            assert_eq!((fives.len(), fives[0].open_time), (21, at(9, 15, 0)), "09:15 to 10:55");
+            // Asked again at once: kept.
+            assert_eq!(r.backfill.fill("index:RELIANCE_NS", "5m", None, None, wait).await, Fill::Kept);
+            // Streamed from 11:01 (seeded from what was kept): the first tick's minute is fetched once whole.
+            r.now.store(at(11, 1, 0), Ordering::SeqCst);
+            hub.plan_once().await;
+            feed(&hub, "index:RELIANCE_NS", at(11, 1, 5), 1_000_000);
+            assert!(hub.watched_since("index:RELIANCE_NS").is_some());
+            assert_eq!(r.backfill.fill("index:RELIANCE_NS", "1h", None, None, Duration::from_millis(10)).await, Fill::Kept, "11:01 not whole yet");
+            r.now.store(at(11, 2, 20), Ordering::SeqCst);
+            assert_eq!(r.backfill.fill("index:RELIANCE_NS", "1h", None, None, wait).await, Fill::Fetched);
+            assert_eq!(today_calls(&md).len(), 2);
+            let bars = hub.today("RELIANCE_NS");
+            assert_eq!((bars.len(), bars.last().unwrap().open_time, bars.last().unwrap().volume), (107, at(11, 1, 0), 100.0));
+            // Not an NSE market, or a market the broker does not list: nothing.
+            assert!(!r.backfill.request_today("binance:BTCUSDT"));
+            assert!(!r.backfill.request_today("index:NOPE_NS"));
+        }
     }
 
     #[test]
