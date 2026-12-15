@@ -31,7 +31,8 @@ use serde::{Deserialize, Serialize};
 use tradoor_core::Candle;
 
 use crate::action::{Action, OrderRole, Outcome};
-use crate::journal::{JournalEvent, StopMoveWhy};
+use crate::exit_plan::{Dir, ExitPlan};
+use crate::journal::{JournalEvent, PlanTarget, StopMoveWhy};
 use crate::price::{AGGRESSIVE_EXIT_PCT, EPS, ceil_tick, floor_tick, money, pct, rs, sell_limit, whole};
 use crate::settings::Settings;
 use crate::sizing::{OrderPlan, sl_limit};
@@ -71,6 +72,8 @@ pub enum ExitReason {
     SquareOff,
     Manual,
     Kill,
+    /// An exit plan's time exit: its time of day, or its bars with no target reached.
+    TimeExit,
 }
 
 impl ExitReason {
@@ -143,6 +146,10 @@ pub struct Position {
     /// shares are already on the stop order, and one sell order per share.
     #[serde(default)]
     pub target: Option<f64>,
+    /// How it comes off, when asked for with the order
+    /// ([`crate::exit_plan`]); `None`: the rulebook's partial and trail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_plan: Option<ExitPlan>,
 }
 
 impl Position {
@@ -179,6 +186,7 @@ impl Position {
             status: PositionStatus::Open,
             exit_reason: None,
             target: None,
+            exit_plan: None,
         };
         let mut out = Outcome::default();
         out.events.push(JournalEvent::Fill {
@@ -331,6 +339,11 @@ impl Position {
         if self.stop_triggered {
             return out;
         }
+        // An exit plan runs its own targets (the owner's single target is never set beside one).
+        if self.exit_plan.is_some() {
+            self.plan_tick(ltp, now_ms, s, &mut out);
+            return out;
+        }
         if self.target.is_some_and(|t| ltp >= t - EPS) {
             self.start_exit(ExitReason::Target, sell_limit(ltp, s.entry_limit_pct, self.tick), false, now_ms, &mut out);
             return out;
@@ -374,6 +387,12 @@ impl Position {
         self.high = self.high.max(bar.high);
         self.low = self.low.min(bar.low);
         self.ltp = bar.close;
+        if self.exit_plan.is_some() {
+            if self.exit.is_none() && !self.stop_triggered {
+                self.plan_bar(bar, now_ms, s, &mut out);
+            }
+            return out;
+        }
         if self.product != Product::Mis || !self.partial_done || self.exit.is_some() || self.stop_triggered {
             return out;
         }
@@ -445,6 +464,15 @@ impl Position {
             }
             OrderRole::Entry => {}
         }
+        if let Some(plan) = self.exit_plan.as_mut() {
+            // The target order's fill (or an exit of the targets' shares) goes to its targets.
+            if role == OrderRole::Partial || (role == OrderRole::Exit && reason == ExitReason::Target) {
+                for (i, n) in plan.on_fill(q) {
+                    out.events.push(JournalEvent::TrancheFilled { ts: now_ms, market: self.market.clone(), position_id: self.id.clone(), target: i as u32 + 1, qty: n, price, left: self.qty });
+                }
+            }
+            plan.fit(self.qty);
+        }
         if self.qty == 0 {
             self.status = PositionStatus::Closed;
             self.closed = Some(now_ms);
@@ -462,6 +490,9 @@ impl Position {
                 mfe_r: self.mfe_r(),
                 product: self.product,
             });
+        } else if role == OrderRole::Stop && self.exit_plan.is_some() && self.partial.is_some() && self.exit.is_none() {
+            // The stop covered all but a working target's shares: those go too, now.
+            self.start_exit(reason, sell_limit(price, AGGRESSIVE_EXIT_PCT, self.tick), false, now_ms, &mut out);
         }
         out
     }
@@ -569,7 +600,10 @@ impl Position {
         self.carried = true;
         self.trailing = false;
         self.stop_triggered = false;
-        self.partial = None;
+        self.drop_partial();
+        if let Some(plan) = self.exit_plan.as_mut() {
+            plan.fit(self.qty);
+        }
         self.mark(sell_price);
         self.mark(buy_price);
         let per_share = self.entry - stop;
@@ -614,7 +648,7 @@ impl Position {
         self.mark(open);
         // Yesterday's orders were day orders: none is working now.
         self.stop_triggered = false;
-        self.partial = None;
+        self.drop_partial();
         let pending = self.exit.take();
         let to = self.stop.max(floor_tick(prev_day_low, self.tick));
         if open <= to + EPS {
@@ -632,6 +666,161 @@ impl Position {
         }
         out.actions.push(self.modify_stop_action());
         out
+    }
+
+    /// The working partial could sell only `qty` shares (reduce-only: the
+    /// rest are on other sell orders): it, and a plan's targets on it, shrink to that.
+    pub fn trim_partial(&mut self, qty: u32) {
+        if let Some(pp) = self.partial.as_mut() {
+            pp.qty = pp.qty.min(qty);
+        }
+        if let Some(plan) = self.exit_plan.as_mut() {
+            plan.trim_working(qty);
+        }
+        if qty == 0 {
+            self.partial = None;
+        }
+    }
+
+    /// The working partial (a plan's target order or the owner's) is gone:
+    /// a plan's targets on it are reached again by the next price.
+    pub fn drop_partial(&mut self) {
+        self.partial = None;
+        if let Some(plan) = self.exit_plan.as_mut() {
+            plan.release();
+        }
+    }
+
+    /// The exit plan asked for with the order, from the entry fill: its
+    /// prices from the fill and the position's initial stop, its shares from
+    /// the filled quantity, an ATR or EMA trail warmed on `bars` (the 5-min
+    /// bars before now). Long positions only (the position is long).
+    pub fn attach_plan(&mut self, mut plan: ExitPlan, bars: &[Candle], now_ms: i64, s: &Settings) -> Outcome {
+        let mut out = Outcome::default();
+        if !self.is_open() || plan.dir != Dir::Long {
+            return out;
+        }
+        plan.resolve(self.entry, self.initial_stop, self.qty, self.tick);
+        plan.warm(bars, s);
+        out.events.push(JournalEvent::PlanSet {
+            ts: now_ms,
+            market: self.market.clone(),
+            position_id: self.id.clone(),
+            preset: plan.preset,
+            targets: plan.tranches.iter().enumerate().map(|(i, t)| PlanTarget { target: i as u32 + 1, price: t.price, qty: t.qty }).collect(),
+            breakeven_after_tp1: plan.breakeven_after_tp1,
+            trail: plan.trail,
+            deadline: plan.deadline,
+            bars: plan.time_exit.and_then(|t| t.bars),
+            warnings: plan.all_warnings(),
+        });
+        self.exit_plan = Some(plan);
+        out
+    }
+
+    /// A further fill of the entry order (a partial fill before it): the
+    /// average entry, the quantity, the plan's shares and the stop's quantity
+    /// follow what is filled.
+    pub fn add_entry(&mut self, qty: u32, price: f64, now_ms: i64) -> Outcome {
+        let mut out = Outcome::default();
+        if !self.is_open() || qty == 0 || self.exit.is_some() {
+            return out;
+        }
+        let total = self.qty + qty;
+        self.entry = (self.entry * self.qty as f64 + price * qty as f64) / total as f64;
+        self.qty = total;
+        self.initial_qty += qty;
+        out.events.push(JournalEvent::Fill { ts: now_ms, market: self.market.clone(), position_id: self.id.clone(), role: OrderRole::Entry, buy: true, qty, price, expected: None, slippage: None });
+        let (entry, stop, tick) = (self.entry, self.initial_stop, self.tick);
+        if let Some(plan) = self.exit_plan.as_mut() {
+            plan.resolve(entry, stop, total, tick);
+        }
+        out.actions.push(self.modify_stop_action());
+        out
+    }
+
+    /// The server's clock (each second): an exit plan's time of day.
+    pub fn on_time(&mut self, now_ms: i64, s: &Settings) -> Outcome {
+        let mut out = Outcome::default();
+        if self.is_open() && self.exit.is_none() && !self.stop_triggered && self.exit_plan.as_ref().is_some_and(|p| p.time_up(now_ms)) {
+            self.start_exit(ExitReason::TimeExit, sell_limit(self.ltp, s.entry_limit_pct, self.tick), false, now_ms, &mut out);
+        }
+        out
+    }
+
+    /// A tick of a position with an exit plan, past the stop's checks: the
+    /// time exit, the targets the price reached (the stop cut to the rest
+    /// first, then one marketable limit for their shares; breakeven after
+    /// the first) and a percent or rupee trail.
+    fn plan_tick(&mut self, ltp: f64, now_ms: i64, s: &Settings, out: &mut Outcome) {
+        let Some(mut plan) = self.exit_plan.take() else { return };
+        if self.partial.is_none() {
+            plan.release();
+        }
+        let tick = self.tick;
+        if plan.time_up(now_ms) {
+            self.exit_plan = Some(plan);
+            self.start_exit(ExitReason::TimeExit, sell_limit(ltp, s.entry_limit_pct, tick), false, now_ms, out);
+            return;
+        }
+        // One target order at a time; the owner's partial sell, too, waits it out.
+        let due = if self.partial.is_none() { plan.due(ltp) } else { Vec::new() };
+        if !due.is_empty() {
+            let first = !plan.first_hit;
+            let qty = plan.fire(&due, self.qty);
+            let limit = sell_limit(ltp, s.entry_limit_pct, tick);
+            for &i in &due {
+                let t = &plan.tranches[i];
+                out.events.push(JournalEvent::Tranche { ts: now_ms, market: self.market.clone(), position_id: self.id.clone(), target: i as u32 + 1, qty: t.working, limit, at: ltp, price: t.price });
+            }
+            self.partial_done = true;
+            if qty >= self.qty {
+                self.exit_plan = Some(plan);
+                self.start_exit(ExitReason::Target, limit, false, now_ms, out);
+                return;
+            }
+            let be = ceil_tick(self.entry, tick);
+            let to_be = first && plan.breakeven_after_tp1 && be > self.stop + EPS && be < ltp - EPS;
+            self.partial = Some(PendingPartial { qty, limit });
+            out.actions.push(Action::PartialExit { position_id: self.id.clone(), market: self.market.clone(), qty, limit });
+            if to_be {
+                self.move_stop(be, StopMoveWhy::Breakeven, now_ms, s, out);
+            } else {
+                // The stop's quantity comes down to the shares the targets do not take.
+                out.actions.push(self.modify_stop_action());
+            }
+        }
+        let to = plan.trail_tick(ltp, self.stop, tick);
+        self.exit_plan = Some(plan);
+        if let Some(to) = to {
+            self.trailing = true;
+            if to >= ltp - EPS {
+                self.start_exit(ExitReason::Trail, sell_limit(ltp, s.entry_limit_pct, tick), false, now_ms, out);
+            } else {
+                self.move_stop(to, StopMoveWhy::Trail, now_ms, s, out);
+            }
+        }
+    }
+
+    /// A completed 5-min bar of a position with an exit plan: the bar count's
+    /// time exit and an ATR or EMA−ATR trail.
+    fn plan_bar(&mut self, bar: &Candle, now_ms: i64, s: &Settings, out: &mut Outcome) {
+        let Some(mut plan) = self.exit_plan.take() else { return };
+        let to = plan.on_bar(bar, self.stop, self.tick, s);
+        let bars_up = plan.bars_up();
+        self.exit_plan = Some(plan);
+        if bars_up {
+            self.start_exit(ExitReason::TimeExit, sell_limit(bar.close, s.entry_limit_pct, self.tick), false, now_ms, out);
+            return;
+        }
+        if let Some(to) = to {
+            self.trailing = true;
+            if to >= bar.close - EPS {
+                self.start_exit(ExitReason::Trail, sell_limit(bar.close, s.entry_limit_pct, self.tick), false, now_ms, out);
+            } else {
+                self.move_stop(to, StopMoveWhy::Trail, now_ms, s, out);
+            }
+        }
     }
 }
 
@@ -1040,5 +1229,176 @@ pub(crate) mod tests {
         let json = serde_json::to_string(&p).unwrap();
         assert!(json.contains(r#""product":"intraday""#));
         assert_eq!(serde_json::from_str::<Position>(&json).unwrap(), p);
+    }
+
+    // ---------------------------------------------------------------- exit plans
+
+    use crate::exit_plan::{ExitPlanSpec, PlanContext, Preset, TargetSpec, TimeExitSpec, TrailKind, TrailSpec};
+    use crate::settings::HhMm;
+
+    /// 10:50 IST on 2025-12-15.
+    const AT_1050: i64 = 1_765_776_000_000;
+
+    fn planned(entry: f64, stop: f64, qty: u32, spec: ExitPlanSpec) -> Position {
+        let s = Settings::default();
+        let mut p = pos(entry, stop, qty);
+        let ctx = PlanContext { dir: Dir::Long, entry, stop, qty, lot: 1, tick: 0.05, now_ms: AT_1050, intraday: true, square_off: s.square_off };
+        let plan = spec.expanded(&s).unwrap().plan(&ctx).unwrap();
+        let out = p.attach_plan(plan, &[], AT_1050, &s);
+        assert!(matches!(out.events[0], JournalEvent::PlanSet { .. }));
+        p
+    }
+
+    fn price(px: f64, pct: f64) -> TargetSpec {
+        TargetSpec { price: Some(px), pct, ..TargetSpec::default() }
+    }
+
+    /// What the stop and the working target order cover never passes what is held.
+    fn covered(p: &Position) -> u32 {
+        p.stop_qty() + p.partial.map_or(0, |x| x.qty)
+    }
+
+    #[test]
+    fn no_plan_serializes_as_before_and_old_json_loads() {
+        let p = pos(100.0, 99.0, 10);
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(!json.contains("exitPlan"));
+        let back: Position = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.exit_plan, None);
+        let p = planned(100.0, 98.0, 90, ExitPlanSpec { preset: Some(Preset::Thirds), ..Default::default() });
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains(r#""exitPlan":{"#));
+        assert_eq!(serde_json::from_str::<Position>(&json).unwrap(), p);
+    }
+
+    #[test]
+    fn the_rulebook_preset_does_what_the_rulebook_does_at_the_partial() {
+        let s = Settings::default();
+        for qty in [333, 2, 3, 10, 1] {
+            let mut plain = pos(100.0, 99.0, qty);
+            let mut rule = planned(100.0, 99.0, qty, ExitPlanSpec { preset: Some(Preset::Rulebook), ..Default::default() });
+            for (i, px) in [101.0, 103.99, 104.0, 105.0].into_iter().enumerate() {
+                assert_eq!(actions(&rule.on_tick(px, i as i64, &s)), actions(&plain.on_tick(px, i as i64, &s)), "qty {qty} at {px}");
+                assert_eq!((rule.stop, rule.stop_qty(), rule.partial_done), (plain.stop, plain.stop_qty(), plain.partial_done));
+            }
+        }
+    }
+
+    #[test]
+    fn thirds_sell_in_steps_with_the_stop_resized_on_every_fill() {
+        let s = Settings::default();
+        // Entry 100, stop 98 (R 2): targets 103 (1.5R) and 106 (3R), 30 shares each of 90.
+        let mut p = planned(100.0, 98.0, 90, ExitPlanSpec { preset: Some(Preset::Thirds), ..Default::default() });
+        assert!(p.on_tick(102.95, 1, &s).actions.is_empty());
+        let out = p.on_tick(103.0, 2, &s);
+        assert_eq!(actions(&out), ["partial 30@102.85", "modify-stop 60 100/99.5"]);
+        assert!(matches!(&out.events[0], JournalEvent::Tranche { target: 1, qty: 30, .. }));
+        assert!(matches!(&out.events[1], JournalEvent::StopMove { why: StopMoveWhy::Breakeven, .. }));
+        assert_eq!(covered(&p), 90);
+        // Nothing more while the target order works.
+        assert!(p.on_tick(106.5, 3, &s).actions.is_empty());
+        let out = p.on_fill(OrderRole::Partial, 30, 102.9, 4);
+        assert!(matches!(out.events.last(), Some(JournalEvent::TrancheFilled { target: 1, qty: 30, left: 60, .. })));
+        assert_eq!((p.qty, p.partial), (60, None));
+        // Target 2 next; the stop down to the 30 left for the trail.
+        let out = p.on_tick(106.5, 5, &s);
+        assert_eq!(actions(&out)[..2], ["partial 30@106.35", "modify-stop 30 100/99.5"]);
+        assert_eq!(covered(&p), 60);
+        p.on_fill(OrderRole::Partial, 30, 106.4, 6);
+        assert_eq!(p.stop_qty(), 30);
+        let plan = p.exit_plan.as_ref().unwrap();
+        assert!(plan.targets_done() && plan.first_hit && plan.trail_on);
+        // The rest: stopped at breakeven.
+        p.on_fill(OrderRole::Stop, 30, 100.0, 7);
+        assert_eq!((p.status, p.exit_reason), (PositionStatus::Closed, Some(ExitReason::Breakeven)));
+    }
+
+    #[test]
+    fn a_stop_fill_beside_a_working_target_sells_the_rest_and_never_more() {
+        let s = Settings::default();
+        let mut p = planned(100.0, 98.0, 100, ExitPlanSpec { targets: vec![price(103.0, 40.0)], ..Default::default() });
+        p.on_tick(103.0, 1, &s);
+        assert_eq!((p.stop_qty(), p.partial.map(|x| x.qty)), (60, Some(40)));
+        // The price falls back through the stop in the same moment: the stop fills its 60.
+        let out = p.on_fill(OrderRole::Stop, 60, 98.0, 2);
+        assert_eq!(p.qty, 40);
+        assert_eq!(actions(&out), ["exit 40@96 Stop"]);
+        assert_eq!(p.partial, None);
+        // A late fill of the target order and of the exit never pass what is held.
+        p.on_fill(OrderRole::Partial, 40, 98.0, 3);
+        assert_eq!((p.qty, p.status), (0, PositionStatus::Closed));
+        let out = p.on_fill(OrderRole::Exit, 40, 96.0, 4);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn all_at_target_exits_everything_at_the_target() {
+        let s = Settings::default();
+        let mut p = planned(100.0, 98.0, 50, ExitPlanSpec { preset: Some(Preset::AllAtTarget), target: Some(105.0), ..Default::default() });
+        assert!(p.on_tick(104.0, 1, &s).actions.is_empty(), "no rulebook partial at +4%");
+        let out = p.on_tick(105.1, 2, &s);
+        assert_eq!(actions(&out), ["exit 50@104.95 Target"]);
+        let out = p.on_fill(OrderRole::Exit, 50, 105.0, 3);
+        assert!(out.events.iter().any(|e| matches!(e, JournalEvent::TrancheFilled { target: 1, qty: 50, left: 0, .. })));
+        assert_eq!(p.exit_reason, Some(ExitReason::Target));
+        assert!(p.exit_plan.as_ref().unwrap().targets_done());
+    }
+
+    #[test]
+    fn a_percent_trail_follows_the_high_up_only() {
+        let s = Settings::default();
+        let trail = TrailSpec { kind: TrailKind::Pct, value: 1.0, ema: None, activation: Some(101.0), after_first_target: false };
+        let mut p = planned(100.0, 98.0, 10, ExitPlanSpec { trail: Some(trail), ..Default::default() });
+        assert!(p.on_tick(100.9, 1, &s).actions.is_empty());
+        // 102 × 0.99 = 100.98 → 100.95.
+        assert_eq!(actions(&p.on_tick(102.0, 2, &s)), ["modify-stop 10 100.95/100.4"]);
+        assert!(p.on_tick(101.5, 3, &s).actions.is_empty());
+        assert_eq!(p.stop, 100.95);
+        p.on_fill(OrderRole::Stop, 10, 100.95, 4);
+        assert_eq!(p.exit_reason, Some(ExitReason::Trail));
+    }
+
+    #[test]
+    fn time_exits_by_the_clock_and_by_bars() {
+        let s = Settings::default();
+        let at = |h, m| Some(TimeExitSpec { at: Some(HhMm::new(h, m)), bars: None });
+        let mut p = planned(100.0, 98.0, 10, ExitPlanSpec { targets: vec![price(110.0, 100.0)], time_exit: at(14, 0), ..Default::default() });
+        let two = AT_1050 + (3 * 60 + 10) * 60_000;
+        assert!(p.on_time(two - 1, &s).actions.is_empty());
+        assert_eq!(actions(&p.on_time(two, &s)), ["exit 10@99.9 TimeExit"]);
+        p.on_fill(OrderRole::Exit, 10, 99.9, two);
+        assert_eq!(p.exit_reason, Some(ExitReason::TimeExit));
+        assert!(!ExitReason::TimeExit.is_stop_out());
+        // Bars: three 5-min bars with no target reached.
+        let mut p = planned(100.0, 98.0, 10, ExitPlanSpec { targets: vec![price(110.0, 100.0)], time_exit: Some(TimeExitSpec { at: None, bars: Some(3) }), ..Default::default() });
+        let b = bar(100.5, 99.5, 100.2);
+        assert!(p.on_bar(&b, None, 1, &s).actions.is_empty());
+        assert!(p.on_bar(&b, None, 2, &s).actions.is_empty());
+        assert_eq!(actions(&p.on_bar(&b, None, 3, &s)), ["exit 10@100.05 TimeExit"]);
+    }
+
+    #[test]
+    fn later_entry_fills_resize_the_targets_and_the_stop() {
+        let s = Settings::default();
+        let mut p = planned(100.0, 98.0, 30, ExitPlanSpec { targets: vec![price(104.0, 50.0)], ..Default::default() });
+        assert_eq!(p.exit_plan.as_ref().unwrap().tranches[0].qty, 15);
+        let out = p.add_entry(30, 101.0, 5);
+        assert_eq!((p.qty, p.entry), (60, 100.5));
+        assert_eq!(actions(&out), ["modify-stop 60 98/97.5"]);
+        assert_eq!(p.exit_plan.as_ref().unwrap().tranches[0].qty, 30);
+        assert_eq!(actions(&p.on_tick(104.0, 6, &s)), ["partial 30@103.85", "modify-stop 30 98/97.5"]);
+    }
+
+    #[test]
+    fn an_owner_sale_shrinks_the_targets() {
+        let s = Settings::default();
+        let mut p = planned(100.0, 98.0, 10, ExitPlanSpec { targets: vec![price(103.0, 50.0), price(105.0, 50.0)], ..Default::default() });
+        // The owner sells 7 of 10 (a partial of theirs): the targets fit the 3 left.
+        p.partial = Some(PendingPartial { qty: 7, limit: 101.0 });
+        assert!(p.on_tick(103.5, 1, &s).actions.is_empty(), "the owner's partial works: targets wait");
+        p.on_fill(OrderRole::Partial, 7, 101.0, 2);
+        let plan = p.exit_plan.as_ref().unwrap();
+        assert_eq!(plan.tranches.iter().map(|t| t.qty).collect::<Vec<_>>(), [3, 0]);
+        assert_eq!(actions(&p.on_tick(103.5, 3, &s)), ["exit 3@103.35 Target"]);
     }
 }
