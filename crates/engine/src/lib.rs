@@ -46,6 +46,7 @@ pub mod entry;
 pub mod exit_plan;
 pub mod indicators;
 pub mod journal;
+pub mod ladder;
 pub mod position;
 pub mod price;
 pub mod review;

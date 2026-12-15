@@ -46,6 +46,8 @@ pub fn router<S>(api: TradeApi) -> Router<S> {
         .route("/orders", get(orders).post(order))
         .route("/orders/{id}/cancel", post(cancel_order))
         .route("/orders/{id}/modify", post(modify_order))
+        .route("/entries", get(entries))
+        .route("/entries/{id}/cancel", post(cancel_entry))
         .route("/exit-presets", get(exit_presets))
         .route("/exit-plan/check", post(check_exit_plan))
         .route("/positions", get(positions))
@@ -191,6 +193,16 @@ async fn orders(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Js
 async fn cancel_order(State(api): State<TradeApi>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     owner(&api, headers).await?;
     api.trade.cancel_order(&id).map(Json)
+}
+
+async fn entries(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    Ok(Json(api.trade.entries_view()))
+}
+
+async fn cancel_entry(State(api): State<TradeApi>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    api.trade.cancel_entry(&id).map(Json)
 }
 
 #[derive(Deserialize)]

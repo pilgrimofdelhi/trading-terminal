@@ -768,6 +768,26 @@ impl Position {
         out
     }
 
+    /// A further entry fill that came while the position was already on its
+    /// way out (a ladder's rung filling as its exit started): the shares join
+    /// the position and the exit is asked again for every share, so nothing
+    /// bought is left behind. With no exit working it is [`Self::add_entry`].
+    pub fn add_entry_exiting(&mut self, qty: u32, price: f64, now_ms: i64) -> Outcome {
+        let Some(ex) = self.exit else { return self.add_entry(qty, price, now_ms) };
+        let mut out = Outcome::default();
+        if !self.is_open() || qty == 0 {
+            return out;
+        }
+        let total = self.qty + qty;
+        self.entry = (self.entry * self.qty as f64 + price * qty as f64) / total as f64;
+        self.qty = total;
+        self.initial_qty += qty;
+        out.events.push(JournalEvent::Fill { ts: now_ms, market: self.market.clone(), position_id: self.id.clone(), role: OrderRole::Entry, buy: true, qty, price, expected: None, slippage: None });
+        self.exit = Some(PendingExit { qty: total, ..ex });
+        out.actions.push(Action::Exit { position_id: self.id.clone(), market: self.market.clone(), qty: total, limit: ex.limit, reason: ex.reason, gap: ex.gap });
+        out
+    }
+
     /// The server's clock (each second): an exit plan's time of day.
     pub fn on_time(&mut self, now_ms: i64, s: &Settings) -> Outcome {
         let mut out = Outcome::default();
@@ -1521,6 +1541,20 @@ pub(crate) mod tests {
         assert_eq!(actions(&out), ["modify-stop 60 98/97.5"]);
         assert_eq!(p.exit_plan.as_ref().unwrap().tranches[0].qty, 30);
         assert_eq!(actions(&p.on_tick(104.0, 6, &s)), ["partial 30@103.85", "modify-stop 30 98/97.5"]);
+    }
+
+    #[test]
+    fn an_entry_fill_during_an_exit_joins_it() {
+        let s = Settings::default();
+        let mut p = pos(100.0, 98.0, 10);
+        let ex = p.exit(ExitReason::SquareOff, 1, &s);
+        assert_eq!(actions(&ex), ["exit 10@99.9 SquareOff"]);
+        let out = p.add_entry_exiting(5, 97.0, 2);
+        assert_eq!((p.qty, p.entry), (15, 99.0));
+        assert_eq!(actions(&out), ["exit 15@99.9 SquareOff"]);
+        // No exit working: a plain further fill.
+        let mut q = pos(100.0, 98.0, 10);
+        assert_eq!(actions(&q.add_entry_exiting(10, 99.0, 3)), ["modify-stop 20 98/97.5"]);
     }
 
     #[test]

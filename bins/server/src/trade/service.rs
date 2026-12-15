@@ -19,8 +19,9 @@ use tradoor_core::time::MINUTE;
 use tradoor_core::{Candle, ChartTimeframe};
 use tradoor_engine::entry::{confirm_problem, entry_deadline};
 use tradoor_engine::exit_plan::{Dir, ExitPlan, ExitPlanSpec, PlanContext, Preset};
+use tradoor_engine::ladder::{self, Distribution};
 use tradoor_engine::position::PendingPartial;
-use tradoor_engine::price::{floor_tick, ist_minute, money};
+use tradoor_engine::price::{ceil_tick, floor_tick, ist_minute, money};
 use tradoor_engine::review::ReviewDecision;
 use tradoor_engine::sizing::{raw_stop, sl_limit};
 use tradoor_engine::{
@@ -130,6 +131,122 @@ pub struct PendingEntry {
     /// as asked, never by the rulebook ([`Position::open_manual`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub manual: bool,
+    /// A ladder's rung (1 is the top): its position is the ladder's (`pos_id`), shared by every rung.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rung: Option<u32>,
+    /// The breakout this entry is the order of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakout: Option<String>,
+}
+
+/// When a breakout buys (docs/design/entries.md).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BreakoutOn {
+    /// A stop-limit buy at the broker: trigger at the level, limit the buffer above.
+    #[default]
+    #[serde(rename = "touch")]
+    Touch,
+    /// The server waits for a completed 5-min bar closing above the level, then a marketable limit, the buffer above it.
+    #[serde(rename = "close5m")]
+    Close5m,
+}
+
+/// How long a breakout waits: today, or until cancelled (CNC and MTF).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EntryValidity {
+    #[default]
+    Day,
+    Gtc,
+}
+
+/// A manual buy's way in (`entry` on `POST /api/trade/orders`): a breakout or a scale-in ladder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum EntrySpec {
+    Breakout {
+        level: f64,
+        /// Rupees above the level the limit may pay; absent: [`default_buffer`].
+        #[serde(default)]
+        buffer: Option<f64>,
+        #[serde(default)]
+        on: BreakoutOn,
+        #[serde(default)]
+        validity: EntryValidity,
+    },
+    Ladder {
+        from: f64,
+        to: f64,
+        rungs: u32,
+        #[serde(default)]
+        distribution: Distribution,
+    },
+}
+
+/// A breakout's or a rung's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EntryStatus {
+    /// Waiting: for its 5-min close, or (until cancelled) for the next session to place it again.
+    Armed,
+    /// Its order works at the paper broker.
+    Working,
+    Filled,
+    /// By the owner.
+    Cancelled,
+    /// Expired, refused when it fired, the kill switch or the square-off: `reason` says.
+    Ended,
+}
+
+/// A breakout entry: armed on the server or working as its order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Breakout {
+    pub id: String,
+    pub market: String,
+    pub level: f64,
+    pub buffer: f64,
+    pub on: BreakoutOn,
+    pub validity: EntryValidity,
+    /// The order it places (a stop-limit on touch, a limit on the close), checked again each time it is placed.
+    pub order: ManualOrder,
+    pub created: i64,
+    pub status: EntryStatus,
+    pub order_id: Option<String>,
+    pub position_id: Option<String>,
+    pub reason: Option<String>,
+}
+
+/// One limit buy of a ladder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LadderRung {
+    pub price: f64,
+    pub qty: u32,
+    pub order_id: Option<String>,
+    pub status: EntryStatus,
+    pub fill_price: Option<f64>,
+}
+
+/// A scale-in ladder: its rungs are entry orders of one managed position
+/// (`id`, the position's), whose one stop covers only the shares filled.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LadderBook {
+    pub id: String,
+    pub market: String,
+    pub stop: f64,
+    pub distribution: Distribution,
+    pub rungs: Vec<LadderRung>,
+    pub created: i64,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// The buffer a breakout's limit may pay above its level when none is given:
+/// three ticks or 0.1% of the level, the larger, on the tick.
+pub fn default_buffer(level: f64, tick: f64) -> f64 {
+    ceil_tick((3.0 * tick).max(level * 0.001), tick)
 }
 
 /// A managed position and what the server keeps with it.
@@ -195,6 +312,12 @@ pub struct State {
     /// The day's manual orders by the caller's tag (the ticket's idempotency
     /// key) and what was answered: the same tag again is the same order.
     pub client_tags: BTreeMap<String, (IstDate, Value)>,
+    /// Breakout entries: today's, and those until cancelled (docs/design/entries.md).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub breakouts: Vec<Breakout>,
+    /// Today's scale-in ladders.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ladders: Vec<LadderBook>,
 }
 
 /// A market's figures from its daily bars and lists, read once a day.
@@ -505,7 +628,9 @@ impl Inner {
     pub fn markets(&self) -> Vec<String> {
         let mut v: Vec<String> = self.plan.items.iter().map(|i| i.market.clone()).collect();
         let held = self.broker.positions_detail().into_iter().filter(|b| b.qty != 0).map(|b| b.market);
-        for m in self.st.positions.iter().filter(|p| p.p.is_open()).map(|p| p.p.market.clone()).chain(held) {
+        // Manual entries working or armed: their prices and 5-min bars.
+        let entries = self.st.pending.iter().map(|e| e.market.clone()).chain(self.st.breakouts.iter().filter(|b| matches!(b.status, EntryStatus::Armed | EntryStatus::Working)).map(|b| b.market.clone())).collect::<Vec<_>>();
+        for m in self.st.positions.iter().filter(|p| p.p.is_open()).map(|p| p.p.market.clone()).chain(held).chain(entries) {
             if !v.contains(&m) {
                 v.push(m);
             }
@@ -635,8 +760,9 @@ impl Inner {
                 if self.pos_index(&position_id).is_none() {
                     return Vec::new();
                 }
-                // The stop and any partial go first; a fill they already had counts.
-                let mut outs = self.cancel_orders(env, &position_id, &[OrderRole::Stop, OrderRole::Partial]);
+                // The stop and any partial go first (a ladder's unfilled rungs too); a fill they already had counts.
+                let roles: &[OrderRole] = if self.is_ladder(&position_id) { &[OrderRole::Stop, OrderRole::Partial, OrderRole::Entry] } else { &[OrderRole::Stop, OrderRole::Partial] };
+                let mut outs = self.cancel_orders(env, &position_id, roles);
                 let Some(idx) = self.pos_index(&position_id) else { return outs };
                 if !self.st.positions[idx].p.is_open() {
                     return outs;
@@ -947,7 +1073,7 @@ impl Inner {
             return Vec::new();
         };
         if role == OrderRole::Entry {
-            return self.entry_filled(env, &pos_id, qty, price, ts);
+            return self.entry_filled(env, order_id, &pos_id, qty, price, ts);
         }
         let Some(idx) = self.pos_index(&pos_id) else { return Vec::new() };
         let out = self.st.positions[idx].p.on_fill(role, qty, price, ts);
@@ -957,11 +1083,34 @@ impl Inner {
         vec![out]
     }
 
-    /// An entry fill: the position opens and its stop goes in.
-    fn entry_filled(&mut self, env: &Env, pos_id: &str, qty: u32, price: f64, ts: i64) -> Vec<Outcome> {
-        let Some(at) = self.st.pending.iter().position(|e| e.pos_id == pos_id) else { return Vec::new() };
-        let e = self.st.pending.remove(at);
+    /// An entry fill: the position opens and its stop goes in. A ladder's
+    /// later rung joins the position: its stop then covers those shares too.
+    fn entry_filled(&mut self, env: &Env, order_id: &str, pos_id: &str, qty: u32, price: f64, ts: i64) -> Vec<Outcome> {
+        let Some(at) = self.st.pending.iter().position(|e| e.order_id == order_id).or_else(|| self.st.pending.iter().position(|e| e.pos_id == pos_id)) else { return Vec::new() };
+        let mut e = self.st.pending.remove(at);
         let s = self.settings.clone();
+        if let Some(k) = e.rung {
+            let open = self.pos_index(&e.pos_id).filter(|&i| self.st.positions[i].p.is_open());
+            if let Some(b) = self.st.ladders.iter_mut().find(|b| b.id == e.pos_id)
+                && let Some(r) = b.rungs.get_mut(k as usize - 1)
+            {
+                r.status = EntryStatus::Filled;
+                r.fill_price = Some(price);
+            }
+            if let Some(idx) = open {
+                // The shares join the position: its stop grows by them (an exit working takes them too).
+                let out = self.st.positions[idx].p.add_entry_exiting(qty, price, ts);
+                let p = &self.st.positions[idx].p;
+                self.journal_value(env, json!({ "type": "ladderRung", "ts": ts, "market": p.market, "ladderId": e.pos_id, "positionId": p.id, "rung": k, "qty": qty, "price": price, "heldQty": p.qty, "avg": p.entry, "stop": p.stop }));
+                self.mark();
+                return vec![out];
+            }
+            if self.pos_index(&e.pos_id).is_some() {
+                // The ladder's position already closed: these shares are a position of their own, on the same stop.
+                e.pos_id = format!("{}-{k}", e.pos_id);
+            }
+            self.journal_value(env, json!({ "type": "ladderRung", "ts": ts, "market": e.market, "ladderId": pos_id, "positionId": e.pos_id, "rung": k, "qty": qty, "price": price, "heldQty": qty, "avg": price, "stop": e.plan.stop }));
+        }
         // A manual order's position keeps the owner's stop and exits only as asked; the rules' own are the rulebook's.
         let (mut p, out) = if e.manual { Position::open_manual(e.pos_id.clone(), e.market.clone(), &e.plan, qty, price, ts, &s) } else { Position::open(e.pos_id.clone(), e.market.clone(), &e.plan, qty, price, ts, &s) };
         // The stop goes in with the position's product (the pushed `Pos`'s, below).
@@ -997,7 +1146,9 @@ impl Inner {
         let id = self.st.positions[idx].p.id.clone();
         let market = self.st.positions[idx].p.market.clone();
         let reason = self.st.positions[idx].p.exit_reason;
-        for oid in self.orders_of(&id, &[OrderRole::Stop, OrderRole::Partial, OrderRole::Exit]) {
+        // A ladder's position closed: its unfilled rungs go with it (the trade is over).
+        let roles: &[OrderRole] = if self.is_ladder(&id) { &[OrderRole::Stop, OrderRole::Partial, OrderRole::Exit, OrderRole::Entry] } else { &[OrderRole::Stop, OrderRole::Partial, OrderRole::Exit] };
+        for oid in self.orders_of(&id, roles) {
             let oid = OrderId(oid);
             if self.broker.order(&oid).is_ok_and(|st| is_open(st.status)) {
                 let _ = self.broker.cancel_order(&oid);
@@ -1015,9 +1166,161 @@ impl Inner {
 
     // ------------------------------------------------------------ entries
 
+    /// Whether `pos_id` is a ladder's position.
+    fn is_ladder(&self, pos_id: &str) -> bool {
+        self.st.ladders.iter().any(|l| l.id == pos_id)
+    }
+
+    /// A ladder's rungs as entry orders of one position `pos_id` (each its
+    /// own `OrderPlan` at its price and shares, all on `plan`'s stop). The
+    /// stop goes in at the first fill for that rung's shares and grows by
+    /// each later rung's: it only ever covers shares held.
+    #[allow(clippy::too_many_arguments)]
+    fn place_ladder(&mut self, env: &Env, pos_id: &str, market: &str, plan: &OrderPlan, l: &ladder::Ladder, mtf: bool, entry_no: u32, exit_plan: Option<ExitPlan>, spec: Option<&EntrySpec>) -> Result<(OrderState, Vec<Outcome>), String> {
+        let need = plan.margin;
+        let available = self.broker.account().available;
+        if need > available + 1e-6 {
+            return Err(format!("Margin {need:.2} for every rung is more than the {available:.2} available"));
+        }
+        let distribution = match spec {
+            Some(EntrySpec::Ladder { distribution, .. }) => *distribution,
+            _ => Distribution::Equal,
+        };
+        let rungs = l.rungs.iter().map(|r| LadderRung { price: r.price, qty: r.qty, order_id: None, status: EntryStatus::Working, fill_price: None }).collect();
+        self.st.ladders.push(LadderBook { id: pos_id.to_string(), market: market.to_string(), stop: plan.stop, distribution, rungs, created: env.now, warnings: l.warnings.clone() });
+        self.journal_value(env, json!({ "type": "ladderPlaced", "ts": env.now, "market": market, "ladderId": pos_id, "stop": plan.stop, "avg": l.avg, "qty": l.qty(), "distribution": distribution, "rungs": l.rungs }));
+        let lev = if plan.notional > 0.0 { plan.notional / plan.margin.max(1e-9) } else { 1.0 };
+        let mut first = None;
+        let mut outs = Vec::new();
+        for (i, r) in l.rungs.iter().enumerate() {
+            let k = i as u32 + 1;
+            let risk_rs = (r.price - plan.stop) * r.qty as f64;
+            let notional = r.price * r.qty as f64;
+            let rung = OrderPlan { qty: r.qty, entry_limit: r.price, risk_per_share: r.price - plan.stop, risk_rs, risk_pct: risk_rs / self.settings.capital * 100.0, notional, margin: notional / lev, ..plan.clone() };
+            match self.place_entry(env, pos_id.to_string(), market, rung, OrderKind::Limit, None, ItemProduct::Auto, mtf, entry_no, None, "manual", exit_plan.clone(), Some(k)) {
+                Ok((st, more)) => {
+                    if let Some(b) = self.st.ladders.iter_mut().find(|b| b.id == pos_id) {
+                        b.rungs[i].order_id = Some(st.id.0.clone());
+                    }
+                    outs.extend(more);
+                    first.get_or_insert(st);
+                }
+                Err(why) => {
+                    // The rungs placed go again: no half ladder left working.
+                    for id in self.orders_of(pos_id, &[OrderRole::Entry]) {
+                        let oid = OrderId(id);
+                        if self.broker.order(&oid).is_ok_and(|st| is_open(st.status)) {
+                            let _ = self.broker.cancel_order(&oid);
+                        }
+                    }
+                    if let Some(b) = self.st.ladders.iter_mut().find(|b| b.id == pos_id) {
+                        for r in b.rungs.iter_mut().filter(|r| r.status == EntryStatus::Working) {
+                            r.status = EntryStatus::Cancelled;
+                        }
+                    }
+                    self.mark();
+                    if first.is_none() {
+                        self.st.ladders.retain(|b| b.id != pos_id);
+                    }
+                    return Err(why);
+                }
+            }
+        }
+        Ok((first.expect("a ladder has rungs"), outs))
+    }
+
+    /// A breakout kept: armed (its 5-min close awaited) or working as `order_id`.
+    #[allow(clippy::too_many_arguments)]
+    fn add_breakout(&mut self, env: &Env, order: ManualOrder, level: f64, buffer: f64, on: BreakoutOn, validity: EntryValidity, order_id: Option<String>, position_id: Option<String>) -> String {
+        self.st.seq += 1;
+        let id = format!("b{}-{}-{}", super::store::ymd(env.today()), symbol(&order.market), self.st.seq);
+        let status = if order_id.is_some() { EntryStatus::Working } else { EntryStatus::Armed };
+        if let Some(oid) = &order_id
+            && let Some(e) = self.st.pending.iter_mut().find(|e| &e.order_id == oid)
+        {
+            e.breakout = Some(id.clone());
+        }
+        self.journal_value(env, json!({ "type": "breakoutArmed", "ts": env.now, "market": order.market, "breakoutId": id, "on": on, "level": level, "limit": order.price, "validity": validity, "qty": order.qty, "stop": order.stop, "product": order.product, "orderId": order_id }));
+        self.st.breakouts.push(Breakout { id: id.clone(), market: order.market.clone(), level, buffer, on, validity, order, created: env.now, status, order_id, position_id, reason: None });
+        self.mark();
+        id
+    }
+
+    /// Breakouts and ladders brought in line with the paper broker: a
+    /// working order filled or ended (until cancelled: armed again for the
+    /// next session), each rung's order filled or gone.
+    fn entries_sweep(&mut self, env: &Env) {
+        for i in 0..self.st.breakouts.len() {
+            let b = &self.st.breakouts[i];
+            if b.status != EntryStatus::Working {
+                continue;
+            }
+            let st = b.order_id.as_ref().and_then(|id| self.broker.order(&OrderId(id.clone())).ok());
+            let (filled, open) = st.as_ref().map_or((false, false), |st| (st.status == OrderStatus::Filled, is_open(st.status)));
+            if open {
+                continue;
+            }
+            let b = &mut self.st.breakouts[i];
+            if filled {
+                b.status = EntryStatus::Filled;
+            } else if b.validity == EntryValidity::Gtc {
+                // Until cancelled: placed again (touch) or watched again (close) next session.
+                b.status = EntryStatus::Armed;
+                b.order_id = None;
+                b.position_id = None;
+            } else {
+                b.status = EntryStatus::Ended;
+                b.reason = Some("Its order ended unfilled".into());
+            }
+            let v = json!({ "type": "breakoutDone", "ts": env.now, "market": b.market, "breakoutId": b.id, "status": b.status, "reason": b.reason });
+            self.journal_value(env, v);
+            self.mark();
+        }
+        let mut changed = false;
+        for l in 0..self.st.ladders.len() {
+            for k in 0..self.st.ladders[l].rungs.len() {
+                let r = &self.st.ladders[l].rungs[k];
+                if r.status != EntryStatus::Working {
+                    continue;
+                }
+                let st = r.order_id.as_ref().and_then(|id| self.broker.order(&OrderId(id.clone())).ok());
+                if st.as_ref().is_some_and(|st| is_open(st.status) || st.status == OrderStatus::Filled) {
+                    continue;
+                }
+                self.st.ladders[l].rungs[k].status = EntryStatus::Cancelled;
+                changed = true;
+            }
+        }
+        if changed {
+            self.mark();
+        }
+    }
+
+    /// Breakouts that end now (`why`): those `which` picks, armed or working (their orders cancelled).
+    fn end_breakouts(&mut self, env: &Env, why: &str, which: impl Fn(&Breakout) -> bool) {
+        for i in 0..self.st.breakouts.len() {
+            let b = &self.st.breakouts[i];
+            if !matches!(b.status, EntryStatus::Armed | EntryStatus::Working) || !which(b) {
+                continue;
+            }
+            if let Some(id) = b.order_id.clone() {
+                let oid = OrderId(id);
+                if self.broker.order(&oid).is_ok_and(|st| is_open(st.status)) {
+                    let _ = self.broker.cancel_order(&oid);
+                }
+            }
+            let b = &mut self.st.breakouts[i];
+            b.status = EntryStatus::Ended;
+            b.reason = Some(why.to_string());
+            let v = json!({ "type": "breakoutDone", "ts": env.now, "market": b.market, "breakoutId": b.id, "status": b.status, "reason": why });
+            self.journal_value(env, v);
+            self.mark();
+        }
+    }
+
     /// Places an entry buy for a new position `pos_id`.
     #[allow(clippy::too_many_arguments)]
-    fn place_entry(&mut self, env: &Env, pos_id: String, market: &str, plan: OrderPlan, kind: OrderKind, trigger: Option<f64>, product: ItemProduct, mtf: bool, entry_no: u32, expires: Option<i64>, origin: &str, exit_plan: Option<ExitPlan>) -> Result<(OrderState, Vec<Outcome>), String> {
+    fn place_entry(&mut self, env: &Env, pos_id: String, market: &str, plan: OrderPlan, kind: OrderKind, trigger: Option<f64>, product: ItemProduct, mtf: bool, entry_no: u32, expires: Option<i64>, origin: &str, exit_plan: Option<ExitPlan>, rung: Option<u32>) -> Result<(OrderState, Vec<Outcome>), String> {
         let price = match kind {
             OrderKind::Limit | OrderKind::Sl => Some(plan.entry_limit),
             _ => None,
@@ -1026,7 +1329,7 @@ impl Inner {
             // Its margin at the MTF list's leverage for the stock.
             self.broker.set_mtf_leverage(market, l);
         }
-        let req = OrderRequest { market: market.to_string(), side: Side::Buy, qty: plan.qty, kind, product: if mtf { BProduct::Mtf } else { BProduct::Intraday }, price, trigger, tag: format!("{pos_id}:entry:1") };
+        let req = OrderRequest { market: market.to_string(), side: Side::Buy, qty: plan.qty, kind, product: if mtf { BProduct::Mtf } else { BProduct::Intraday }, price, trigger, tag: format!("{pos_id}:entry:{}", rung.unwrap_or(1)) };
         let st = self.broker.place_order(req);
         if st.status == OrderStatus::Rejected {
             return Err(format!("The paper broker refused the order: {}", st.message.clone().unwrap_or_default()));
@@ -1036,7 +1339,7 @@ impl Inner {
         let pdh = self.daily.get(market).and_then(|d| d.pdh);
         let rvol = self.st.items.get(market).and_then(|i| i.rvol);
         self.journal_value(env, json!({ "type": "entryOrder", "ts": env.now, "market": market, "positionId": pos_id, "origin": origin, "entryNo": entry_no, "qty": plan.qty, "limit": plan.entry_limit, "stop": plan.stop, "stopBasis": plan.stop_basis, "riskRs": plan.risk_rs, "riskPct": plan.risk_pct, "product": if mtf { "mtf" } else { "intraday" }, "pdh": pdh, "rvol": rvol }));
-        self.st.pending.push(PendingEntry { pos_id, market: market.to_string(), plan, order_id: st.id.0.clone(), placed: env.now, expires, product, mtf, entry_no, target: None, exit_plan, manual: origin == "manual" });
+        self.st.pending.push(PendingEntry { pos_id, market: market.to_string(), plan, order_id: st.id.0.clone(), placed: env.now, expires, product, mtf, entry_no, target: None, exit_plan, manual: origin == "manual", rung, breakout: None });
         self.mark();
         let outs = if st.status == OrderStatus::Filled { self.fill_of_state(env, &st) } else { Vec::new() };
         Ok((st, outs))
@@ -1143,7 +1446,7 @@ impl Inner {
             Ok(plan) if mode == Mode::Auto => {
                 let id = self.next_id(env, &market);
                 let expires = Some(entry_deadline(&s, env.now, s.ticket_ttl_sec as i64 * 1000));
-                match self.place_entry(env, id, &market, plan, OrderKind::Limit, None, item.product, mtf, sig.entry_no, expires, "auto", None) {
+                match self.place_entry(env, id, &market, plan, OrderKind::Limit, None, item.product, mtf, sig.entry_no, expires, "auto", None, None) {
                     Ok((_, outs)) => {
                         if !self.open_in(&market) {
                             self.set_status(&market, ItemStatus::InTrade, Some(format!("Entry working{}: {}", if mtf { " (MTF)" } else { "" }, sig.reason)));
@@ -1381,6 +1684,7 @@ impl Inner {
 
     fn square_off(&mut self, env: &Env) {
         let s = self.settings.clone();
+        self.end_breakouts(env, "Ended at the square-off", |b| b.order.product == "intraday");
         for idx in 0..self.st.positions.len() {
             let p = &self.st.positions[idx];
             if !p.p.is_open() || p.p.product != Product::Mis {
@@ -1454,6 +1758,8 @@ impl Inner {
     /// orders expire with the roll; the morning changes that one).
     fn close_day(&mut self, env: &Env, day: IstDate) {
         let s = self.settings.clone();
+        // Today's breakouts end with the day; those until cancelled wait for the next session.
+        self.end_breakouts(env, "Expired with the day", |b| b.validity == EntryValidity::Day);
         let mut left_open = 0;
         for idx in 0..self.st.positions.len() {
             let p = &mut self.st.positions[idx].p;
@@ -1524,6 +1830,8 @@ impl Inner {
         self.st.tickets.clear();
         self.st.reviews.clear();
         self.st.positions.retain(|p| p.p.is_open());
+        self.st.breakouts.retain(|b| matches!(b.status, EntryStatus::Armed | EntryStatus::Working));
+        self.st.ladders.clear();
         self.plan = plan.unwrap_or_else(|| Plan { date: today.to_string(), items: Vec::new() });
         self.mark();
     }
@@ -1535,6 +1843,7 @@ impl Inner {
         let s = self.settings.clone();
         self.st.mode_off = Some(env.today());
         self.st.tickets.clear();
+        self.end_breakouts(env, "Kill switch: no new buys today", |_| true);
         let ids: Vec<String> = self.st.orders.keys().cloned().collect();
         for id in ids {
             let oid = OrderId(id);
@@ -1680,6 +1989,8 @@ impl Inner {
         st.orders.clear();
         st.handled.clear();
         st.reviews.clear();
+        st.breakouts.clear();
+        st.ladders.clear();
         st.interest_seen = Some(0.0);
         st.interest_journalled = Some(BTreeMap::new());
         self.journal_value(env, json!({ "type": "paperReset", "ts": env.now, "at": env.now, "capital": capital, "forced": forced, "slippageBps": self.broker.config().slippage_bps }));
@@ -2057,7 +2368,8 @@ impl Trade {
         let (wanted, involved) = {
             let inner = self.lock();
             let planned = inner.plan.items.iter().any(|i| i.market == market);
-            (planned && !inner.busy(market), planned || inner.open_in(market))
+            let armed = inner.st.breakouts.iter().any(|b| b.market == market && b.status == EntryStatus::Armed && b.on == BreakoutOn::Close5m);
+            (planned && !inner.busy(market), planned || inner.open_in(market) || armed)
         };
         if !involved {
             return;
@@ -2072,6 +2384,7 @@ impl Trade {
         let env = self.env();
         let mut inner = self.lock();
         inner.on_bar5(&env, market, &bar5, rvol);
+        self.breakouts_on_bar(&env, &mut inner, market, &bar5);
         self.after(&mut inner);
     }
 
@@ -2115,6 +2428,8 @@ impl Trade {
                 inner.close_day(&env, today);
             }
         }
+        inner.entries_sweep(&env);
+        self.breakouts_replace(&env, &mut inner);
         self.after(&mut inner);
     }
 
@@ -2296,7 +2611,7 @@ impl Trade {
         inner.st.tickets.remove(at);
         let pos_id = inner.next_id(&env, &t.market);
         let expires = Some(entry_deadline(&s, env.now, s.ticket_ttl_sec as i64 * 1000));
-        let res = inner.place_entry(&env, pos_id.clone(), &t.market, plan, OrderKind::Limit, None, t.product, t.mtf, t.entry_no, expires, "ticket", None);
+        let res = inner.place_entry(&env, pos_id.clone(), &t.market, plan, OrderKind::Limit, None, t.product, t.mtf, t.entry_no, expires, "ticket", None, None);
         let answer = match res {
             Ok((st, outs)) => {
                 if !inner.open_in(&t.market) {
@@ -2341,9 +2656,16 @@ impl Trade {
     /// - A **sell** never goes short: at most what is held in that product less
     ///   what is already on sell orders; not while a managed position is open
     ///   in the stock (exit it from Positions).
-    pub fn order(&self, mut o: ManualOrder) -> Result<Value, ApiError> {
+    pub fn order(&self, o: ManualOrder) -> Result<Value, ApiError> {
         let env = self.env();
         let mut inner = self.lock();
+        self.order_in(&env, &mut inner, o)
+    }
+
+    /// [`Self::order`] under the lock: also how an armed breakout places its
+    /// order when it fires, checked again as if sent now.
+    fn order_in(&self, env: &Env, inner: &mut Inner, mut o: ManualOrder) -> Result<Value, ApiError> {
+        let env = Env { hub: env.hub, clock: env.clock, now: env.now };
         let s = inner.settings.clone();
         let today = env.today();
         // The caller's key: the same tag the same day is the order already placed.
@@ -2370,6 +2692,62 @@ impl Trade {
         };
         if o.disclosed_qty.is_some_and(|d| d > o.qty) {
             return Err(ApiError::bad_request("the disclosed quantity is more than the order's"));
+        }
+        // A breakout or a ladder (docs/design/entries.md): the order it is, checked below as any buy.
+        let entry = o.entry.take();
+        let mut rungs: Option<ladder::Ladder> = None;
+        let mut breakout: Option<(f64, f64, BreakoutOn, EntryValidity)> = None;
+        if let Some(spec) = &entry {
+            if o.side != "buy" {
+                return Err(ApiError::bad_request("Breakouts and ladders are buys: a paper sell only closes what is held (no short sells)"));
+            }
+            if ioc {
+                return Err(ApiError::bad_request("IOC is for a plain order, not a breakout or a ladder"));
+            }
+            let m = o.market.trim().to_string();
+            let tick = env.tick(&m);
+            match *spec {
+                EntrySpec::Breakout { level, buffer, on, validity } => {
+                    if !(level.is_finite() && level > 0.0) {
+                        return Err(ApiError::bad_request("A breakout needs its level"));
+                    }
+                    let level = floor_tick(level + tick / 2.0, tick);
+                    let buffer = buffer.unwrap_or_else(|| default_buffer(level, tick));
+                    if !(buffer.is_finite() && buffer >= 0.0 && buffer <= level * 0.02 + 1e-9) {
+                        return Err(ApiError::bad_request("The buffer must be from 0 to 2% of the level"));
+                    }
+                    if validity == EntryValidity::Gtc && o.product == "intraday" {
+                        return Err(ApiError::bad_request("Until cancelled is for CNC or MTF: an intraday order ends with the day"));
+                    }
+                    let limit = ceil_tick(level + buffer, tick);
+                    match on {
+                        BreakoutOn::Touch => {
+                            if let Some(l) = env.last(&m)
+                                && l >= level - 1e-9
+                            {
+                                return Err(conflict(format!("The price ({l:.2}) is already at or above the level: buy with a limit, or wait for a 5-min close above it")));
+                            }
+                            (o.kind, o.trigger, o.price) = ("sl".into(), Some(level), Some(limit));
+                        }
+                        BreakoutOn::Close5m => (o.kind, o.trigger, o.price) = ("limit".into(), None, Some(limit)),
+                    }
+                    breakout = Some((level, buffer, on, validity));
+                }
+                EntrySpec::Ladder { from, to, rungs: n, distribution } => {
+                    if o.product == "cnc" || o.stop.is_none() {
+                        return Err(ApiError::bad_request("A ladder goes with an intraday or MTF buy that has a stop"));
+                    }
+                    let l = ladder::ladder(from, to, n, o.qty, distribution, env.lot(&m), tick).map_err(ApiError::bad_request)?;
+                    if o.stop.is_some_and(|st| st >= l.bottom()) {
+                        return Err(ApiError::bad_request(format!("The stop must be below the ladder's lowest buy ({:.2})", l.bottom())));
+                    }
+                    if o.target.is_some_and(|t| t <= l.top()) {
+                        return Err(ApiError::bad_request(format!("The target must be above the ladder's top buy ({:.2})", l.top())));
+                    }
+                    (o.kind, o.trigger, o.price) = ("limit".into(), None, Some(l.top()));
+                    rungs = Some(l);
+                }
+            }
         }
         let market = o.market.trim().to_string();
         if !market.strip_prefix("index:").is_some_and(|m| m.ends_with("_NS") && m.len() > 3) {
@@ -2443,6 +2821,8 @@ impl Trade {
             OrderKind::Market => last,
         }
         .ok_or_else(|| conflict("No live price for this stock yet"))?;
+        // A ladder is sized and checked on its average if every rung fills.
+        let reference = rungs.as_ref().map_or(reference, |l| l.avg);
         if o.target.is_some_and(|t| t <= reference) {
             return Err(ApiError::bad_request("the target must be above the entry price"));
         }
@@ -2499,6 +2879,11 @@ impl Trade {
                         Some(spec.expanded(&s).and_then(|e| e.plan(&ctx)).map_err(ApiError::bad_request)?)
                     }
                 };
+                if let (Some(l), Some(plan)) = (&rungs, &exit_plan)
+                    && let Some((i, t)) = plan.tranches.iter().enumerate().find(|(_, t)| t.price <= l.top())
+                {
+                    return Err(ApiError::bad_request(format!("Target {} ({:.2}) must be above the ladder's top buy ({:.2})", i + 1, t.price, l.top())));
+                }
                 let risk_rs = (reference - stop).max(0.0) * o.qty as f64;
                 let cap = s.capital * s.risk_pct / 100.0;
                 if o.stop.is_some() && risk_rs > cap + 1e-6 {
@@ -2507,7 +2892,7 @@ impl Trade {
                 let positions = inner.risk_positions(&env);
                 if let Err(b) = inner.st.risk.check_entry(&s, &positions, risk_rs) {
                     inner.journal(&env, &JournalEvent::Blocked { ts: env.now, market: market.clone(), kind: b.kind, reason: b.reason.clone() });
-                    self.after(&mut inner);
+                    self.after(inner);
                     return Err(conflict(b.reason));
                 }
                 if product == BProduct::Mtf && !risk::mtf_room(&s, &inner.book_positions(&env), notional) {
@@ -2519,7 +2904,12 @@ impl Trade {
                     // Its margin (and MTF interest) at the MTF list's leverage for the stock, a planned one or not.
                     inner.broker.set_mtf_leverage(&market, l);
                 }
-                if o.stop.is_some() {
+                if let Some((level, buffer, BreakoutOn::Close5m, validity)) = breakout {
+                    // Nothing placed now: armed, it places its limit at a 5-min close above the level.
+                    let template = ManualOrder { tag: None, ..o.clone() };
+                    let id = inner.add_breakout(&env, template, level, buffer, BreakoutOn::Close5m, validity, None, None);
+                    json!({ "ok": true, "orderId": null, "status": "armed", "positionId": null, "breakoutId": id, "message": format!("Armed: buys on a 5-min close above ₹{level:.2}, limit ₹{:.2}", ceil_tick(level + buffer, tick)) })
+                } else if o.stop.is_some() {
                     let lev = inner.broker.config().leverage(product, &market);
                     let plan = OrderPlan {
                         qty: o.qty,
@@ -2539,34 +2929,64 @@ impl Trade {
                     let entry_no = inner.st.items.get(&market).map_or(0, |i| i.entries) + 1;
                     let trigger = o.trigger;
                     let preview = exit_plan.clone();
-                    let res = inner.place_entry(&env, pos_id.clone(), &market, plan, kind, trigger, ItemProduct::Auto, product == BProduct::Mtf, entry_no, None, "manual", exit_plan);
+                    let res = match &rungs {
+                        Some(l) => inner.place_ladder(&env, &pos_id, &market, &plan, l, product == BProduct::Mtf, entry_no, exit_plan, entry.as_ref()),
+                        None => inner.place_entry(&env, pos_id.clone(), &market, plan, kind, trigger, ItemProduct::Auto, product == BProduct::Mtf, entry_no, None, "manual", exit_plan, None),
+                    };
                     match res {
                         Ok((st, outs)) => {
                             for out in outs {
                                 inner.apply(&env, out);
                             }
                             if let Some(t) = o.target {
-                                if let Some(e) = inner.st.pending.iter_mut().find(|e| e.pos_id == pos_id) {
+                                // Every rung of a ladder; the position too once one filled.
+                                let mut on_entry = false;
+                                for e in inner.st.pending.iter_mut().filter(|e| e.pos_id == pos_id) {
                                     e.target = Some(t);
-                                } else if let Some(i) = inner.pos_index(&pos_id) {
+                                    on_entry = true;
+                                }
+                                if (!on_entry || rungs.is_some())
+                                    && let Some(i) = inner.pos_index(&pos_id)
+                                {
                                     let _ = inner.st.positions[i].p.set_target(Some(t));
                                 }
                                 inner.mark();
                             }
                             let mut v = json!({ "ok": true, "orderId": st.id.0, "status": st.status, "positionId": pos_id, "message": st.message });
+                            if let Some(l) = &rungs {
+                                v["ladderId"] = json!(pos_id);
+                                v["message"] = json!(format!("{} buys ₹{:.2}–₹{:.2} · avg ₹{:.2} · {} sh", l.rungs.len(), l.top(), l.bottom(), l.avg, l.qty()));
+                                if let Some(b) = inner.st.ladders.iter().find(|b| b.id == pos_id) {
+                                    v["rungs"] = ladder_rungs_json(b);
+                                }
+                                if !l.warnings.is_empty() {
+                                    v["warnings"] = json!(l.warnings);
+                                }
+                            }
                             if let Some(plan) = preview {
-                                // The position's plan once filled (sized on the fill), else the preview on the order's figures.
-                                let filled = inner.pos_index(&pos_id).map(|i| &inner.st.positions[i].p).and_then(|p| p.exit_plan.as_ref().map(|x| plan_json(x, p.entry, p.qty, p.stop, p.stop_qty())));
+                                // The position's plan once filled (sized on the fill), else the preview on the order's figures; a ladder's on all its rungs.
+                                let filled = inner.pos_index(&pos_id).filter(|_| rungs.is_none()).map(|i| &inner.st.positions[i].p).and_then(|p| p.exit_plan.as_ref().map(|x| plan_json(x, p.entry, p.qty, p.stop, p.stop_qty())));
                                 let shown = filled.unwrap_or_else(|| plan_json(&plan, reference, o.qty, stop, o.qty));
-                                v["warnings"] = shown["warnings"].clone();
+                                let mut warnings = v["warnings"].as_array().cloned().unwrap_or_default();
+                                warnings.extend(shown["warnings"].as_array().cloned().unwrap_or_default());
+                                v["warnings"] = Value::Array(warnings);
                                 v["exitPlan"] = shown;
+                            }
+                            if let Some((level, buffer, on, validity)) = breakout {
+                                let id = inner.add_breakout(&env, ManualOrder { tag: None, ..o.clone() }, level, buffer, on, validity, Some(st.id.0.clone()), Some(pos_id.clone()));
+                                v["breakoutId"] = json!(id);
                             }
                             v
                         }
                         Err(why) => return Err(conflict(why)),
                     }
                 } else {
-                    self.plain(&env, &mut inner, &market, Side::Buy, o.qty, kind, product, o.price, o.trigger, today)?
+                    let mut v = self.plain(&env, inner, &market, Side::Buy, o.qty, kind, product, o.price, o.trigger, today)?;
+                    if let Some((level, buffer, on, validity)) = breakout {
+                        let id = inner.add_breakout(&env, ManualOrder { tag: None, ..o.clone() }, level, buffer, on, validity, v["orderId"].as_str().map(str::to_string), None);
+                        v["breakoutId"] = json!(id);
+                    }
+                    v
                 }
             }
             "sell" => {
@@ -2578,7 +2998,7 @@ impl Trade {
                 if (o.qty as i64) > held - selling {
                     return Err(conflict(format!("Only {} held in that product, {} already on sell orders: a sell may not go short", held.max(0), selling)));
                 }
-                self.plain(&env, &mut inner, &market, Side::Sell, o.qty, kind, product, o.price, o.trigger, today)?
+                self.plain(&env, inner, &market, Side::Sell, o.qty, kind, product, o.price, o.trigger, today)?
             }
             _ => return Err(ApiError::bad_request("side must be buy or sell")),
         };
@@ -2597,8 +3017,165 @@ impl Trade {
             inner.st.client_tags.insert(t, (today, answer.clone()));
             inner.mark();
         }
-        self.after(&mut inner);
+        self.after(inner);
         Ok(answer)
+    }
+
+    /// A completed 5-min bar: armed breakouts of `market` that closed above
+    /// their level place their limit now, checked as a fresh order (the
+    /// session, the kill switch, the risk limits); one refused ends.
+    fn breakouts_on_bar(&self, env: &Env, inner: &mut Inner, market: &str, bar: &Candle) {
+        let closed_at = bar.open_time + 5 * MINUTE;
+        let due: Vec<usize> = (0..inner.st.breakouts.len())
+            .filter(|&i| {
+                let b = &inner.st.breakouts[i];
+                b.market == market && b.status == EntryStatus::Armed && b.on == BreakoutOn::Close5m && closed_at > b.created && bar.close > b.level + 1e-9
+            })
+            .collect();
+        for i in due {
+            let order = inner.st.breakouts[i].order.clone();
+            let got = self.order_in(env, inner, order);
+            let b = &mut inner.st.breakouts[i];
+            let v = match got {
+                Ok(a) => {
+                    b.status = EntryStatus::Working;
+                    b.order_id = a["orderId"].as_str().map(str::to_string);
+                    b.position_id = a["positionId"].as_str().map(str::to_string);
+                    json!({ "type": "breakoutTriggered", "ts": env.now, "market": market, "breakoutId": b.id, "close": bar.close, "level": b.level, "limit": b.order.price, "orderId": b.order_id, "positionId": b.position_id })
+                }
+                Err(e) => {
+                    b.status = EntryStatus::Ended;
+                    b.reason = Some(format!("Refused when it fired: {}", e.1));
+                    json!({ "type": "breakoutDone", "ts": env.now, "market": market, "breakoutId": b.id, "status": b.status, "reason": b.reason })
+                }
+            };
+            if let (Some(oid), Some(id)) = (b.order_id.clone(), Some(b.id.clone()))
+                && let Some(e) = inner.st.pending.iter_mut().find(|e| e.order_id == oid)
+            {
+                e.breakout = Some(id);
+            }
+            inner.journal_value(env, v);
+            inner.mark();
+        }
+    }
+
+    /// Breakouts on touch kept until cancelled: placed again in the session
+    /// after the one their order expired in, once today has a price below
+    /// the level (above it, the breakout is over: ended).
+    fn breakouts_replace(&self, env: &Env, inner: &mut Inner) {
+        let today = env.today();
+        let Some(open) = self.clock.session_open_ms(today).filter(|_| self.clock.is_trading_day(today)) else { return };
+        if env.now < open || env.now >= today.at_minute(inner.settings.square_off.minutes()) {
+            return;
+        }
+        for i in 0..inner.st.breakouts.len() {
+            let b = &inner.st.breakouts[i];
+            if b.status != EntryStatus::Armed || b.on != BreakoutOn::Touch {
+                continue;
+            }
+            let (_, Some(last)) = env.day(&b.market) else { continue };
+            let (level, order) = (b.level, b.order.clone());
+            let got = if last >= level - 1e-9 { Err(format!("The price ({last:.2}) is already above the level")) } else { self.order_in(env, inner, order).map_err(|e| e.1) };
+            let b = &mut inner.st.breakouts[i];
+            match got {
+                Ok(a) => {
+                    b.status = EntryStatus::Working;
+                    b.order_id = a["orderId"].as_str().map(str::to_string);
+                    b.position_id = a["positionId"].as_str().map(str::to_string);
+                }
+                Err(why) => {
+                    b.status = EntryStatus::Ended;
+                    b.reason = Some(why);
+                }
+            }
+            let v = json!({ "type": "breakoutPlaced", "ts": env.now, "market": b.market, "breakoutId": b.id, "status": b.status, "orderId": b.order_id, "reason": b.reason });
+            if let Some(oid) = b.order_id.clone() {
+                let id = b.id.clone();
+                if let Some(e) = inner.st.pending.iter_mut().find(|e| e.order_id == oid) {
+                    e.breakout = Some(id);
+                }
+            }
+            inner.journal_value(env, v);
+            inner.mark();
+        }
+    }
+
+    /// `GET /api/trade/entries`: the breakouts (armed, working, and today's
+    /// done ones) and today's ladders with each rung's state, for the chart.
+    pub fn entries_view(&self) -> Value {
+        let inner = self.lock();
+        json!({
+            "breakouts": inner.st.breakouts.iter().map(breakout_json).collect::<Vec<_>>(),
+            "ladders": inner.st.ladders.iter().map(|l| ladder_json(l, &inner)).collect::<Vec<_>>(),
+        })
+    }
+
+    /// `POST /api/trade/entries/{id}/cancel`: a breakout no longer waits
+    /// (its order cancelled), or a ladder's unfilled rungs are cancelled —
+    /// the shares it bought stay, with their stop.
+    pub fn cancel_entry(&self, id: &str) -> Result<Value, ApiError> {
+        let env = self.env();
+        let mut inner = self.lock();
+        if let Some(i) = inner.st.breakouts.iter().position(|b| b.id == id) {
+            let b = inner.st.breakouts[i].clone();
+            if !matches!(b.status, EntryStatus::Armed | EntryStatus::Working) {
+                return Err(conflict("This breakout is no longer waiting"));
+            }
+            if let Some(oid) = b.order_id.clone().map(OrderId) {
+                match inner.broker.order(&oid) {
+                    Ok(st) if st.status == OrderStatus::Filled => {
+                        for o in inner.fill_of_state(&env, &st) {
+                            inner.apply(&env, o);
+                        }
+                    }
+                    Ok(st) if is_open(st.status) => {
+                        let _ = inner.broker.cancel_order(&oid);
+                    }
+                    _ => {}
+                }
+            }
+            let filled = b.order_id.as_ref().is_some_and(|o| inner.st.handled.contains(o));
+            let b = &mut inner.st.breakouts[i];
+            b.status = if filled { EntryStatus::Filled } else { EntryStatus::Cancelled };
+            let v = json!({ "type": "breakoutDone", "ts": env.now, "market": b.market, "breakoutId": b.id, "status": b.status, "owner": true });
+            inner.journal_value(&env, v);
+            inner.expire(&env);
+            inner.mark();
+            self.after(&mut inner);
+            return Ok(json!({ "ok": true, "status": if filled { "filled" } else { "cancelled" } }));
+        }
+        let l = inner.st.ladders.iter().position(|l| l.id == id).ok_or_else(|| ApiError::not_found("no such breakout or ladder"))?;
+        let working: Vec<(usize, String)> = inner.st.ladders[l].rungs.iter().enumerate().filter(|(_, r)| r.status == EntryStatus::Working).filter_map(|(k, r)| Some((k, r.order_id.clone()?))).collect();
+        if working.is_empty() {
+            return Err(conflict("This ladder has no rung working"));
+        }
+        let mut cancelled = 0;
+        for (k, oid) in working {
+            let oid = OrderId(oid);
+            match inner.broker.order(&oid) {
+                Ok(st) if st.status == OrderStatus::Filled => {
+                    // Filled before it could go: its shares join the position (and its stop).
+                    for o in inner.fill_of_state(&env, &st) {
+                        inner.apply(&env, o);
+                    }
+                }
+                Ok(st) if is_open(st.status) => {
+                    if inner.broker.cancel_order(&oid).is_ok() {
+                        inner.st.ladders[l].rungs[k].status = EntryStatus::Cancelled;
+                        inner.st.pending.retain(|e| e.order_id != oid.0);
+                        cancelled += 1;
+                    }
+                }
+                _ => inner.st.ladders[l].rungs[k].status = EntryStatus::Cancelled,
+            }
+        }
+        let b = &inner.st.ladders[l];
+        let filled: u32 = b.rungs.iter().filter(|r| r.status == EntryStatus::Filled).map(|r| r.qty).sum();
+        let v = json!({ "type": "ladderCancelled", "ts": env.now, "market": b.market, "ladderId": b.id, "cancelled": cancelled, "filledQty": filled });
+        inner.journal_value(&env, v);
+        inner.mark();
+        self.after(&mut inner);
+        Ok(json!({ "ok": true, "cancelled": cancelled, "filledQty": filled }))
     }
 
     /// What the chart's ticket needs of a stock (`GET /api/trade/instrument?market=`):
@@ -2654,6 +3231,19 @@ impl Trade {
                     "target": target,
                     "updated": st.updated_ms,
                 }))
+                .map(|mut v| {
+                    // A ladder's rung or a breakout's order: named so the chart draws it as one.
+                    if let Some(e) = inner.st.pending.iter().find(|e| e.order_id == st.id.0) {
+                        if let Some(k) = e.rung {
+                            v["rung"] = json!(k);
+                            v["ladderId"] = json!(e.pos_id);
+                        }
+                        if let Some(b) = &e.breakout {
+                            v["breakoutId"] = json!(b);
+                        }
+                    }
+                    v
+                })
             })
             .collect();
         list.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
@@ -2676,6 +3266,13 @@ impl Trade {
         }
         inner.broker.cancel_order(&oid).map_err(|e| conflict(e.to_string()))?;
         inner.journal_value(&env, json!({ "type": "paperCancel", "ts": env.now, "market": r.market, "orderId": id, "owner": true }));
+        // The owner's cancel: a breakout's order is not placed again, a rung is cancelled.
+        for b in inner.st.breakouts.iter_mut().filter(|b| b.order_id.as_deref() == Some(id) && b.status == EntryStatus::Working) {
+            b.status = EntryStatus::Cancelled;
+        }
+        for r in inner.st.ladders.iter_mut().flat_map(|l| l.rungs.iter_mut()).filter(|r| r.order_id.as_deref() == Some(id) && r.status == EntryStatus::Working) {
+            r.status = EntryStatus::Cancelled;
+        }
         inner.expire(&env);
         inner.mark();
         self.after(&mut inner);
@@ -2733,6 +3330,20 @@ impl Trade {
             p.notional = reference * p.qty as f64;
         }
         let out = inner.broker.modify_order(&oid, OrderModify { price, trigger, ..OrderModify::default() }).map_err(|e| conflict(e.to_string()))?;
+        // A breakout's order moved: placed again (until cancelled) where it is now.
+        for b in inner.st.breakouts.iter_mut().filter(|b| b.order_id.as_deref() == Some(id)) {
+            if let Some(t) = trigger {
+                (b.level, b.order.trigger) = (t, Some(t));
+            }
+            if let Some(p) = price {
+                b.order.price = Some(p);
+            }
+        }
+        for r in inner.st.ladders.iter_mut().flat_map(|l| l.rungs.iter_mut()).filter(|r| r.order_id.as_deref() == Some(id)) {
+            if let Some(p) = price {
+                r.price = p;
+            }
+        }
         inner.mark();
         if out.status == OrderStatus::Filled {
             for o in inner.fill_of_state(&env, &out) {
@@ -2751,13 +3362,19 @@ impl Trade {
         if planned {
             return Err(conflict("This position has an exit plan: its targets come from the plan"));
         }
-        if let Some(e) = inner.st.pending.iter_mut().find(|e| e.pos_id == id) {
+        if inner.st.pending.iter().any(|e| e.pos_id == id) {
             if let Some(t) = target
-                && !(t.is_finite() && t > e.plan.entry_limit)
+                && inner.st.pending.iter().any(|e| e.pos_id == id && !(t.is_finite() && t > e.plan.entry_limit))
             {
                 return Err(conflict("The target must be above the entry price"));
             }
-            e.target = target;
+            // Every rung of a ladder, and its position once a rung filled.
+            for e in inner.st.pending.iter_mut().filter(|e| e.pos_id == id) {
+                e.target = target;
+            }
+            if let Some(i) = inner.pos_index(id).filter(|&i| inner.st.positions[i].p.is_open() && inner.st.positions[i].p.exit.is_none()) {
+                inner.st.positions[i].p.set_target(target).map_err(conflict)?;
+            }
         } else {
             let idx = inner.pos_index(id).filter(|&i| inner.st.positions[i].p.is_open()).ok_or_else(|| ApiError::not_found("no such open position"))?;
             if inner.st.positions[idx].p.exit.is_some() {
@@ -3058,7 +3675,7 @@ fn archive_stamp(now: i64) -> String {
 /// `POST /api/trade/orders`'s body: the paper broker's mapping of the chart
 /// ticket's broker-agnostic order (`tradoor_brokers::order_model`,
 /// docs/brokers/order-fields.md).
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManualOrder {
     pub market: String,
@@ -3090,8 +3707,11 @@ pub struct ManualOrder {
     /// How the position comes off (docs/design/exit-plans.md); absent: all
     /// at `target` if one is sent, else the stop alone (a manual order is
     /// never managed by the rulebook).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_plan: Option<ExitPlanSpec>,
+    /// A breakout or a scale-in ladder (docs/design/entries.md); absent: the order as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<EntrySpec>,
 }
 
 /// `POST /api/trade/exit-plan/check`'s body: what the ticket would send.
@@ -3193,6 +3813,56 @@ pub fn plan_json(plan: &ExitPlan, entry: f64, held: u32, stop: f64, stop_qty: u3
         "deadline": plan.deadline,
         "barsSeen": plan.bars,
         "warnings": plan.all_warnings(),
+    })
+}
+
+fn breakout_json(b: &Breakout) -> Value {
+    json!({
+        "id": b.id,
+        "market": b.market,
+        "symbol": symbol(&b.market),
+        "level": b.level,
+        "buffer": b.buffer,
+        "limit": b.order.price,
+        "on": b.on,
+        "validity": b.validity,
+        "product": b.order.product,
+        "qty": b.order.qty,
+        "stop": b.order.stop,
+        "target": b.order.target,
+        "status": b.status,
+        "orderId": b.order_id,
+        "positionId": b.position_id,
+        "reason": b.reason,
+        "created": b.created,
+    })
+}
+
+fn ladder_rungs_json(l: &LadderBook) -> Value {
+    Value::Array(l.rungs.iter().enumerate().map(|(i, r)| json!({ "n": i + 1, "price": r.price, "qty": r.qty, "status": r.status, "orderId": r.order_id, "fillPrice": r.fill_price })).collect())
+}
+
+fn ladder_json(l: &LadderBook, inner: &Inner) -> Value {
+    let filled: Vec<&LadderRung> = l.rungs.iter().filter(|r| r.status == EntryStatus::Filled).collect();
+    let fq: u32 = filled.iter().map(|r| r.qty).sum();
+    let planned: u32 = l.rungs.iter().map(|r| r.qty).sum();
+    let avg_fill = (fq > 0).then(|| filled.iter().map(|r| r.fill_price.unwrap_or(r.price) * r.qty as f64).sum::<f64>() / fq as f64);
+    let product = inner.st.pending.iter().find(|e| e.pos_id == l.id).map(|e| if e.mtf { "mtf" } else { "intraday" }).or_else(|| inner.pos_index(&l.id).map(|i| if inner.st.positions[i].p.product == Product::Mtf { "mtf" } else { "intraday" }));
+    json!({
+        "id": l.id,
+        "market": l.market,
+        "symbol": symbol(&l.market),
+        "positionId": l.id,
+        "product": product,
+        "stop": l.stop,
+        "distribution": l.distribution,
+        "rungs": ladder_rungs_json(l),
+        "working": l.rungs.iter().any(|r| r.status == EntryStatus::Working),
+        "plannedQty": planned,
+        "filledQty": fq,
+        "avgFill": avg_fill.map(money),
+        "warnings": l.warnings,
+        "created": l.created,
     })
 }
 
