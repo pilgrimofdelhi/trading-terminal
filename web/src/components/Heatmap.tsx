@@ -24,7 +24,7 @@ import { tfMs } from '../lib/timeframes';
 import { formatClock } from '../lib/timezone';
 import { Segmented, Switch, Tabs } from './controls';
 import { tl, tlf } from '../lib/i18n';
-import { fetchBook, holdDepth, isNseStock, noIndianBook, type DepthBook } from '../lib/nse-depth';
+import { bookSource, fetchBook, holdDepth, isNseStock, noIndianBook, type DepthBook } from '../lib/nse-depth';
 import { authHeaders, session } from '../lib/owner';
 
 let worker: Worker | null = null;
@@ -317,12 +317,14 @@ export function Heatmap(own: HeatmapProps) {
   const [products, setProducts] = createSignal<readonly Product[]>([]);
   void catalog().then((c) => setProducts(c.products), () => undefined);
   /** An NSE stock: its book is the server's (Dhan's depth), no other exchange's to sum. */
-  const nse = () => isNseStock(props.market);
-  /** An index (NIFTY 50…): nothing trades on it, so it has no book to draw. */
-  const index = () => parseMarket(props.market)?.venue === 'index' && stockExchange(props.market) === null;
+  const nse = () => bookSource(props.market) === 'nse';
+  /** An index (NIFTY 50…): nothing trades on it, so it has no book to draw. Its futures do (lib/nse-depth `bookSource`). */
+  const index = () => bookSource(props.market) === 'index';
+  /** A BSE stock or future: it trades, but Dhan streams no BSE book. */
+  const bse = () => bookSource(props.market) === 'bse';
   /** Every venue with a book, and the chart's coin's market there, where it is listed. */
   const listed = createMemo(() => {
-    if (nse()) return [];
+    if (nse() || bse()) return [];
     const own = parseMarket(props.market)?.venue;
     return VENUES.filter((v) => v !== 'index').map((venue) => ({ venue, market: venue === own ? props.market : resolveOther(venue, props.market, products()) })).flatMap((v) => (v.market === null ? [] : [{ venue: v.venue as Venue, market: v.market }]));
   });
@@ -341,7 +343,7 @@ export function Heatmap(own: HeatmapProps) {
   // Kept in this browser as long as Settings, General keeps footprints.
   createEffect(() => post({ t: 'keep', ...recorderSettings() }));
   createEffect(() => {
-    if (!index()) onCleanup(record(markets()));
+    if (!index() && !bse()) onCleanup(record(markets()));
   });
   // The background is the heatmap's to paint under a see-through chart; a theme change reaches both.
   createEffect(() => send({ t: 'heat', id, bg: `${hex(props.background)}00` }));
@@ -432,6 +434,12 @@ export function Heatmap(own: HeatmapProps) {
         <div class="heatbar" onPointerDown={(e) => e.stopPropagation()}>
           <b>{tl('Heatmap')}</b>
           <span class="dim">{tl('Indices have no order book. Open NIFTY futures for depth.')}</span>
+        </div>
+      </Show>
+      <Show when={bse()}>
+        <div class="heatbar" onPointerDown={(e) => e.stopPropagation()}>
+          <b>{tl('Heatmap')}</b>
+          <span class="dim">{tl('BSE: Dhan streams no order book for BSE markets. Open NIFTY or BANK NIFTY futures for depth.')}</span>
         </div>
       </Show>
       <Show when={nse() && depthNotes()[props.market]}>

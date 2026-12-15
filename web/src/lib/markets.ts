@@ -146,6 +146,23 @@ export function sessionAnchor(ref: string): number {
   return m?.venue === 'index' && (stockExchange(ref) !== null || m.symbol.endsWith('_NSEI') || isBseIndex(ref)) ? NSE_SESSION_ANCHOR : 0;
 }
 
+/** An Indian index future (the front contract, rolled by the server): `index:NIFTY_FUT_NSEI`, `index:SENSEX_FUT_BSEI`. It trades, so it has volume and a book, unlike its index. */
+export const isIndexFuture = (ref: string): boolean => /^index:[A-Z0-9_]+_FUT_(NSEI|BSEI)$/.test(ref);
+
+/**
+ * Where a market's order book comes from, for the heatmap and the DOM: `nse` the
+ * server's (Dhan's depth: NSE stocks and NIFTY / BANK NIFTY futures), `bse` none to
+ * draw (a BSE stock or a SENSEX / BANKEX future: Dhan streams no BSE depth), `index`
+ * none at all (nothing trades on an index: NIFTY 50, SENSEX, a sector's, BTC.D), and
+ * null for a coin's market, whose exchanges stream their own.
+ */
+export type BookSource = 'nse' | 'bse' | 'index' | null;
+export function bookSource(market: string): BookSource {
+  if (/^index:([A-Z0-9_]+_NS|[A-Z0-9_]+_FUT_NSEI)$/.test(market)) return 'nse';
+  if (/^index:([A-Z0-9_]+_BO|[A-Z0-9_]+_FUT_BSEI)$/.test(market)) return 'bse';
+  return market.startsWith('index:') ? 'index' : null;
+}
+
 /** BSE's indices and index futures the broker streams: `index:SENSEX`, `index:BANKEX`, `index:SENSEX_FUT_BSEI`. */
 export const isBseIndex = (ref: string): boolean => /^index:(SENSEX|BANKEX|[A-Z0-9_]+_BSEI)$/.test(ref);
 
