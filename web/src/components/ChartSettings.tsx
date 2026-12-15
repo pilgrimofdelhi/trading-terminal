@@ -220,7 +220,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
               type="range"
               aria-label={tl('Exaggeration')}
               min="50"
-              max="250"
+              max="400"
               step="25"
               value={get(VOLUME_CANDLES.exag)}
               onInput={(e) => set(VOLUME_CANDLES.exag, e.currentTarget.value)}
