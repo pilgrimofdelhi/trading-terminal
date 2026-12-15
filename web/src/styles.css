@@ -131,7 +131,7 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
 .tsb .item { gap: 5px; padding: 0 8px; }
 .tsb-menu { top: 100%; left: 0; }
 @media (max-width: 1399px) { .tsb-lbl { display: none; } .tsb .item { min-width: 30px; justify-content: center; padding: 0 7px; } }
-/* Narrower still: Commands, Training, Layouts, the broker and the server keep their marks and tips; the clock its time. */
+/* Narrower still: Commands, Paper Trading, Layouts, the broker and the server keep their marks and tips; the clock its time. */
 @media (max-width: 1279px) {
   .topbar > button.item:not(.icon) > span, .topbar > button.item > kbd, .topbar > .layout-at > button.item > span, .topbar > span.item > .health ~ span, .topbar .bk-label { display: none; }
   .topbar > button.item:not(.icon), .topbar > .layout-at > button.item { padding: 0 8px; }
@@ -1952,7 +1952,7 @@ table.venues tr.off td { color: var(--dim); }
   .jr-head { flex-wrap: wrap; padding: 4px 8px; }
 }
 
-/* Training: the chart, the order ticket beside it and the account's tabs under it; stacked on a phone. */
+/* Paper Trading (training/): the chart, the order ticket beside it and the account's tabs under it; stacked on a phone. */
 .training .tr-worth { display: flex; flex-wrap: wrap; gap: 2px 14px; padding-left: 8px; font-size: .6875rem; }
 .training .tr-worth .dim { margin-right: 4px; font-size: .625rem; }
 .tr-body { display: grid; flex: 1; min-height: 0; grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows: minmax(0, 1fr) minmax(150px, 32%); grid-template-areas: 'chart ticket' 'tabs ticket'; }

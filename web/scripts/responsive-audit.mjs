@@ -355,6 +355,8 @@ const SCENES = [
     await page.waitForTimeout(1200);
   }],
   ['settings', '.dialog.settings', click('.item.icon[data-tip="Settings and colours"]')],
+  // Paper Trading (the training view) over the workspace, from its top-bar button.
+  ['paper-trading', '.journal.training', click('button.item:has-text("Paper Trading")')],
   // A trade's details over the journal in its drawer: the mini chart above its figures, never over them.
   ['journal-detail', '.jr-drawer', async (page) => {
     await click('.tsb-btn[aria-label="Journal"]')(page);

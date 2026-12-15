@@ -198,6 +198,8 @@ const SCENES = [
     await page.waitForTimeout(800);
   }],
   // A symbol's flag in the chart's header, its colours picked from.
+  // Paper Trading (the training view) over the workspace, from its top-bar button.
+  ['paper-trading', '.journal.training', null, click('button.item:has-text("Paper Trading")', 2500)],
   ['chart-flag', '.wl-fm-menu', { type: 'chart', _doc: { watch: { ...WL_DOC.watch, flags: { [MOCK_STOCK]: 'red' } } } }, click('.tabs .panelbody .wl-fm', 600)],
   ['symbol-search', '.dialog', { type: 'chart' }, async (page) => {
     await page.locator('.tabs .panelbody .sym-btn, .tabs .panelbody .symbol').first().click({ timeout: 4000 });

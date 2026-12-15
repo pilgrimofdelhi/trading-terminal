@@ -227,7 +227,7 @@ export function MobileShell() {
               setMobileMenu(false);
             }}
           >
-            {tl('Training')}
+            {tl('Paper Trading')}
           </button>
           <button onClick={overlay('palette')}>{tl('Commands')}</button>
           <button onClick={overlay('settings')}>{tl('Settings')}</button>

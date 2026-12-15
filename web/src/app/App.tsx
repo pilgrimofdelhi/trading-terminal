@@ -660,7 +660,7 @@ export function App() {
         </button>
         <TopSections />
         <button class="item" classList={{ on: trainingOpen() }} data-tip="Paper trading at live prices" onClick={() => (setSectionOpen(null), setTrainingOpen(!trainingOpen()))}>
-          <Icon name="indicators" size={12} /> <span>{tl('Training')}</span>
+          <Icon name="indicators" size={12} /> <span>{tl('Paper Trading')}</span>
         </button>
         <span class="layout-at">
           <button class="item" classList={{ on: topMenu() === 'layouts' }} data-tip={tlf('Layouts: recommended, your own, and as a file — {0} in use', doc.name)} onPointerDown={(e) => e.stopPropagation()} onClick={() => toggle('layouts')}>
