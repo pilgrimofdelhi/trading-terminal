@@ -214,6 +214,14 @@ impl PaperBroker {
         &self.config
     }
 
+    /// A stock's MTF leverage (as the broker's MTF list gives it), for its
+    /// orders and position from now on; one under 1 or not finite is ignored.
+    pub fn set_mtf_leverage(&mut self, market: &str, leverage: f64) {
+        if leverage.is_finite() && leverage >= 1.0 {
+            self.config.mtf_leverage.insert(market.to_string(), leverage);
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, PaperState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1138,6 +1146,16 @@ mod tests {
         let p = position(&b, R, Product::Mtf);
         assert!(close(p.margin, 100_000.0) && close(p.financed, 100_000.0));
         assert_eq!(b.config().leverage(Product::Mtf, T), 4.0);
+        // Set later (the MTF list read at an entry): from then on.
+        let (prices, mut b) = setup(PaperConfig { capital: 100_000.0, ..Default::default() });
+        prices.set(T, 1000.0, T0);
+        b.set_mtf_leverage(T, 2.0);
+        b.set_mtf_leverage(R, 0.5);
+        b.set_mtf_leverage(R, f64::NAN);
+        assert_eq!((b.config().leverage(Product::Mtf, T), b.config().leverage(Product::Mtf, R)), (2.0, 4.0));
+        assert_eq!(b.place_order(market(Side::Buy, 201, Product::Mtf, "t")).status, OrderStatus::Rejected);
+        let snap = b.snapshot().unwrap();
+        assert_eq!(PaperBroker::restore(&snap, prices.clone()).unwrap().config().leverage(Product::Mtf, T), 2.0);
     }
 
     #[test]

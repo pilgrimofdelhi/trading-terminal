@@ -665,6 +665,13 @@ function Drawer(props: { id: string; known: { tag: string; count: number }[]; on
                     money(-t().charges.total, 2),
                     `Brokerage ₹${t().charges.brokerage} · STT ₹${t().charges.stt} · exchange ₹${t().charges.exchange} · SEBI ₹${t().charges.sebi} · GST ₹${t().charges.gst} · stamp ₹${t().charges.stamp} · DP ₹${t().charges.dp} (an estimate)`,
                   )}
+                  <Show when={t().carry?.switchCost != null}>
+                    {fig(
+                      'MIS→MTF switch',
+                      money(-(t().carry!.switchCost ?? 0), 2),
+                      `Sold ${t().carry!.sold} intraday at ${t().carry!.sellPrice?.toFixed(2)}, bought ${t().carry!.qty} back as MTF at ${t().carry!.buyPrice?.toFixed(2)}: in the P&L (a broker cannot convert MIS to MTF)`,
+                    )}
+                  </Show>
                   <Show when={t().interest > 0}>{fig('MTF interest', money(-t().interest, 2))}</Show>
                   {fig('P&L net', <span class={tone(t().pnlNet)}>{money(t().pnlNet)}</span>)}
                   {fig('MAE / MFE', `${rFmt(t().maeR == null ? null : -t().maeR!)} / ${rFmt(t().mfeR)}`, `${money(t().maeRs == null ? null : -t().maeRs!)} / ${money(t().mfeRs)}`)}

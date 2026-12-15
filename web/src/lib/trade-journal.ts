@@ -99,11 +99,25 @@ export interface JTrade {
   entryNo: number | null;
   review: Review | null;
   carried: boolean;
+  /** The carry to MTF: a sale of the intraday shares and a buy back as MTF (`sold` and the prices absent for an older, in-place one). */
+  carry?: Carry | null;
   autoTags: string[];
   tags: string[];
   notes: string;
   rating: number | null;
   linked: string | null;
+}
+
+export interface Carry {
+  ts: number;
+  qty: number;
+  stop: number;
+  trimQty: number;
+  sold?: number | null;
+  sellPrice?: number | null;
+  buyPrice?: number | null;
+  /** (buy back − sale) × qty, already in the P&L. */
+  switchCost?: number | null;
 }
 
 /** `[time, open, high, low, close, volume]`. */

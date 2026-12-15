@@ -25,7 +25,11 @@
 //!   [`RiskBook::add_realised`] with the outcome's realised P&L.
 //! - **`reviewAt` (15:00):** [`review::review`] per open MIS position; on carry,
 //!   [`Position::carry`]. **`squareOff` (15:15):** [`Position::exit`] with
-//!   [`ExitReason::SquareOff`] for every MIS position not carried.
+//!   [`ExitReason::SquareOff`] for every MIS position not carried. A carry
+//!   asks for [`Action::SwitchToMtf`] (sell the intraday shares, buy the kept
+//!   ones back as MTF); its two fills go to [`Position::switched_to_mtf`].
+//! - **A swing item's entry** is bought as MTF when the stock is MTF-eligible
+//!   ([`ItemProduct::entry_product`]), sized at its MTF leverage.
 //! - **Each new session's open:** [`Position::on_session_open`] for every MTF
 //!   position (re-places the day's stop, or exits on a gap below it).
 //! - **Any time:** [`RiskBook::snapshot`] for `GET /api/trade/risk`.

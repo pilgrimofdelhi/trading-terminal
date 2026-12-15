@@ -18,7 +18,8 @@
 //! ```
 //!
 //! **Orders.** Every order carries an idempotent tag `{positionId}:{role}:{n}`
-//! (role `entry`, `stop`, `partial` or `exit`), and its id is kept with the
+//! (role `entry`, `stop`, `partial` or `exit`; a carry's two market orders
+//! `carry-sell` and `carry-buy`, handled where they are placed), and its id is kept with the
 //! position and [`OrderRole`](tradoor_engine::OrderRole) it belongs to, so a
 //! paper fill goes back to `Position::on_fill`. A fill is handled once (by
 //! order id), whether it came from `on_price` or at placement.
