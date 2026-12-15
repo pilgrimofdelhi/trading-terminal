@@ -38,6 +38,25 @@ evening after 19:00 IST.
 checkout (Rust, WebAssembly and the web app; about 15 GB of disk while building).
 See [docs/architecture.md](docs/architecture.md) for how it fits together.
 
+### Checking the layout at every size
+
+`web/scripts/responsive-audit.mjs` opens every panel at panel widths from 260
+to 1280 px (300 and 700 px tall), the whole app at 1024×700, 1440×900,
+1920×1080 and a 390×844 phone, and the drawers, menus and dialogs over it. It
+reports text that spills out of its box or is cut without an ellipsis,
+overlapping siblings, unequal card columns and controls too small to hit, and
+saves a screenshot of each case. Every `/api` call is answered with made-up
+Indian market data (`web/scripts/audit-mocks.mjs`), so no server is needed.
+It is not part of CI; it needs Playwright's Chromium (`npm i -g playwright`).
+
+```sh
+cd web && deno task build && npx vite preview --port 4173 &
+NODE_PATH=$(npm root -g) node scripts/responsive-audit.mjs --out /tmp/audit   # --only stock360,watchlist  --no-shots
+```
+
+The findings are in `/tmp/audit/report.txt`, with the sideways scrollers that
+are meant to scroll (wide tables, the chart's toolbar) listed apart.
+
 ## Settings
 
 | Variable | |
