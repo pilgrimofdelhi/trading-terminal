@@ -167,6 +167,29 @@ export function watchKey(e: { key: string; code?: string; altKey: boolean; ctrlK
   return null;
 }
 
+// ---------------------------------------------------------------- a row's flag slot
+
+export type SlotPress = { kind: 'set'; color: string | null } | { kind: 'pick' } | { kind: 'row' };
+
+/**
+ * What a press on the flag slot at a row's left edge does, as on TradingView:
+ * a plain click flags the row with the colour used last, or unflags it when it
+ * has a flag; the right button or Alt picks the colour; Shift, Ctrl or Cmd are
+ * the row's own (a range, one more row picked), so the slot does nothing.
+ */
+export function slotPress(e: { button: number; altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }, flag: string | undefined, last: string): SlotPress {
+  if (e.button === 2 || e.altKey) return { kind: 'pick' };
+  if (e.button !== 0) return { kind: 'row' };
+  if (e.shiftKey || e.ctrlKey || e.metaKey) return { kind: 'row' };
+  return { kind: 'set', color: flag ? null : FLAGS.includes(last) ? last : FLAGS[0]! };
+}
+
+/** The keys that open the colour picker from a focused flag slot: the context-menu key, Shift+F10, Alt+Down. */
+export const slotPicks = (e: { key: string; altKey: boolean; shiftKey: boolean }): boolean => e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10') || (e.altKey && e.key === 'ArrowDown');
+
+/** How long a press is held, on a touch screen above all, before it opens the colour picker. */
+export const SLOT_HOLD_MS = 500;
+
 // ---------------------------------------------------------------- the lists
 
 /** A list name not yet taken: `Watchlist`, `Watchlist 2`, … */

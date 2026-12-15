@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { addList, deleteList, duplicateList, groupsOf, nextSort, passes, rangeOf, renameList, shownOrder, sortMarkets, stepFrom, watchKey, without } from './watch-ops.ts';
+import { addList, deleteList, duplicateList, groupsOf, nextSort, passes, rangeOf, renameList, shownOrder, slotPicks, slotPress, sortMarkets, stepFrom, watchKey, without } from './watch-ops.ts';
 import { emptyWatch } from './watch-store.ts';
 
 const A = 'index:AAA_NS';
@@ -97,6 +97,30 @@ Deno.test('the watchlist’s keys', () => {
   assertEquals(key('c', { ctrlKey: true }), null);
   assertEquals(key('1', { code: 'Digit1', altKey: true }), null, 'Alt+1 is desktop 1');
   assertEquals(key('!', { code: 'Digit1', shiftKey: true }), null);
+});
+
+const press = (more: Partial<{ button: number; altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }> = {}) => ({ button: 0, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, ...more });
+
+Deno.test('a row’s flag slot: a click flags with the colour used last, or unflags', () => {
+  assertEquals(slotPress(press(), undefined, 'green'), { kind: 'set', color: 'green' });
+  assertEquals(slotPress(press(), 'green', 'green'), { kind: 'set', color: null }, 'flagged: unflags');
+  assertEquals(slotPress(press(), 'blue', 'green'), { kind: 'set', color: null }, 'flagged another colour: unflags too');
+  assertEquals(slotPress(press(), undefined, 'mauve'), { kind: 'set', color: 'red' }, 'a colour there is not: the first');
+  assertEquals(slotPress(press({ button: 2 }), undefined, 'red'), { kind: 'pick' });
+  assertEquals(slotPress(press({ altKey: true }), 'red', 'red'), { kind: 'pick' });
+  // The row's own: Shift widens the selection, Ctrl or Cmd picks one more, the middle button is not a flag.
+  assertEquals(slotPress(press({ shiftKey: true }), undefined, 'red'), { kind: 'row' });
+  assertEquals(slotPress(press({ ctrlKey: true }), undefined, 'red'), { kind: 'row' });
+  assertEquals(slotPress(press({ metaKey: true }), 'red', 'red'), { kind: 'row' });
+  assertEquals(slotPress(press({ button: 1 }), undefined, 'red'), { kind: 'row' });
+  const k = (key: string, more: Partial<{ altKey: boolean; shiftKey: boolean }> = {}) => slotPicks({ key, altKey: false, shiftKey: false, ...more });
+  assert(k('ContextMenu'));
+  assert(k('F10', { shiftKey: true }));
+  assert(k('ArrowDown', { altKey: true }));
+  assert(!k('F10'));
+  assert(!k('ArrowDown'), 'a plain arrow steps the list');
+  assert(!k('Enter'), 'Enter and Space press the slot: they flag');
+  assertEquals(watchKey({ key: 'ArrowDown', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }), null, 'Alt+Down is left to the slot');
 });
 
 Deno.test('lists made, renamed, copied and deleted; the last one stays', () => {

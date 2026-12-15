@@ -29,15 +29,15 @@ import { formatPct, formatVolume, marketPrice, priceDecimals } from '../lib/form
 import { Icon } from '../lib/icons';
 import { kindLabel, MarketLogo } from '../lib/exchanges';
 import { symbolOf, venueLabel } from '../lib/markets';
-import { readPref, writePref } from '../lib/prefs';
 import { blockOf, FLAG_COLORS, FLAGS, freshName, isSection, move, readRows, ROW_LIMITS, SECTION_NAME_MAX, sectionEnd, sectionName, sectionStops, type SortCol, type WatchPart, type WatchView } from '../lib/watchlist';
 import { gridOf, rowsInView, shownColumns, WATCH_PARTS } from '../lib/watchlist-view';
-import { addList, deleteList, duplicateList, groupsOf, nextSort, rangeOf, readFilter, readSort, readView, renameList, shownOrder, stepFrom, UNFLAGGED, watchKey, without } from '../lib/watch-ops';
+import { addList, deleteList, duplicateList, groupsOf, nextSort, rangeOf, readFilter, readSort, readView, renameList, shownOrder, SLOT_HOLD_MS, slotPicks, slotPress, stepFrom, UNFLAGGED, watchKey, without } from '../lib/watch-ops';
+import { FlagMenu, menuUnder } from '../components/FlagMark';
 import { FLAG_LIST, flagListColor, NOTE_MAX } from '../lib/watch-store';
 import type { WatchlistPanelState } from '../workspace/model';
 import { doc, marketOf, patchPanel, patchWatch, setLinkMarket, setPanelMarket, targetChart, timeframeOf } from '../workspace/store';
 import { collapsedOf, flaggedWith, itemsOf, listOf, setList } from '../workspace/watch';
-import { flagName, listName, setFlags, setNote } from '../workspace/watch-marks';
+import { flagName, lastFlag, listName, setFlags, setNote } from '../workspace/watch-marks';
 import { tl, tlf } from '../lib/i18n';
 import { sparkOf, sparkPath } from '../lib/sparks';
 import { healthOf } from '../lib/stock-info';
@@ -77,13 +77,6 @@ const GLOW_MS = 600;
 /** How far a press travels before it is a drag rather than a click. */
 const DRAG_PX = 4;
 
-/** The colour Alt+Enter flags with: the one used last, in this browser. */
-const LAST_FLAG = 'watch-last-flag';
-const lastFlag = (): string => {
-  const c = readPref(LAST_FLAG);
-  return c && FLAGS.includes(c) ? c : 'red';
-};
-
 const VIEWS: readonly { id: WatchView; icon: 'section' | 'flag' | null; tip: string }[] = [
   { id: 'sections', icon: 'section', tip: 'Sections: the list as you laid it out' },
   { id: 'flag', icon: 'flag', tip: 'By flag: grouped by flag colour, then the unflagged' },
@@ -118,6 +111,8 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
   const [noting, setNoting] = createSignal<{ market: string; x: number; y: number } | null>(null);
   /** The colours' names being edited, where. */
   const [naming, setNaming] = createSignal<{ x: number; y: number } | null>(null);
+  /** The colour picker a row's flag slot opened: the row, where, and the slot to give the focus back to. */
+  const [slotPick, setSlotPick] = createSignal<{ item: string; x: number; y: number; back: HTMLElement } | null>(null);
   /** The import or export dialog. */
   const [io, setIo] = createSignal<'import' | 'export' | null>(null);
   /** The flag filter's chips shown. */
@@ -132,6 +127,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
   useDismiss(setup, () => setSetup(null));
   useDismiss(picker, () => setPicker(null));
   useDismiss(naming, () => setNaming(null));
+  useDismiss(slotPick, () => setSlotPick(null));
   catalog().then(setProducts, () => {});
 
   // ------------------------------------------------------------ the list shown
@@ -346,6 +342,8 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
     }
     setCursor(next);
     reveal(next);
+    // Stepping from a row's flag slot, the focus goes along to the next row's.
+    if ((document.activeElement as HTMLElement | null)?.classList.contains('wl-fslot')) requestAnimationFrame(() => list?.querySelector<HTMLElement>(`.wl-row[data-item="${CSS.escape(next)}"] .wl-fslot`)?.focus({ preventScroll: true }));
     return true;
   };
   // The arrow keys from a chart walk this list as it is shown.
@@ -354,9 +352,57 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
 
   // ------------------------------------------------------------ editing the list
 
-  const flagRows = (ms: readonly string[], color: string | null) => {
-    if (color) writePref(LAST_FLAG, color);
-    setFlags(ms, color);
+  const flagRows = (ms: readonly string[], color: string | null) => setFlags(ms, color);
+
+  // ------------------------------------------------------------ a row's flag slot, at its left edge (as on TradingView)
+
+  /** The one slot the Tab key stops at: the row the keys are on, else the first shown. */
+  const slotStop = () => {
+    const h = here();
+    return h && order().includes(h) ? h : (order()[0] ?? null);
+  };
+  const pickFor = (item: string, el: HTMLElement) => {
+    setMenu(null);
+    setSlotPick({ item, ...menuUnder(el), back: el });
+  };
+  let holdTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Set when a held press opened the picker: the click its release makes is not a flag. */
+  let held = false;
+  onCleanup(() => clearTimeout(holdTimer));
+  const holdSlot = (e: PointerEvent, item: string) => {
+    held = false;
+    clearTimeout(holdTimer);
+    if (e.button !== 0) return;
+    const el = e.currentTarget as HTMLElement;
+    const stop = () => {
+      clearTimeout(holdTimer);
+      for (const t of ['pointerup', 'pointercancel', 'pointerleave'] as const) el.removeEventListener(t, stop);
+    };
+    for (const t of ['pointerup', 'pointercancel', 'pointerleave'] as const) el.addEventListener(t, stop);
+    holdTimer = setTimeout(() => {
+      held = true;
+      stop();
+      pickFor(item, el);
+    }, SLOT_HOLD_MS);
+  };
+  const pressSlot = (e: MouseEvent, item: string) => {
+    if (held) {
+      held = false;
+      e.stopPropagation();
+      return;
+    }
+    const p = slotPress(e, flags()[item], lastFlag());
+    // Shift, Ctrl or Cmd: the row's own click, a range or one more row picked.
+    if (p.kind === 'row') return;
+    e.stopPropagation();
+    if (p.kind === 'pick') return pickFor(item, e.currentTarget as HTMLElement);
+    // A row among those picked flags them all, as the menu and the keys do.
+    flagRows(targets(item), p.color);
+    setCursor(item);
+  };
+  const slotTip = (item: string) => {
+    const c = flags()[item];
+    return c ? `${tl('Flag')}: ${flagName(c)} · ${tl('click to unflag, right-click for the colours')}` : `${tlf('Flag {0}', flagName(lastFlag()))} · ${tl('right-click for the colours')}`;
   };
 
   /** Markets out of the list; a flag colour's list unflags them. */
@@ -681,7 +727,31 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
       onClick={(e) => clickRow(e, item)}
       onContextMenu={(e) => openMenu(e, item)}
     >
-      <Show when={flags()[item]}>{(c) => <span class="flag" style={{ background: FLAG_COLORS[c()] }} />}</Show>
+      <button
+        class="wl-fslot"
+        classList={{ on: !!flags()[item] }}
+        style={{ '--flag': flags()[item] ? FLAG_COLORS[flags()[item]!] : undefined }}
+        tabIndex={item === slotStop() ? 0 : -1}
+        data-tip={slotTip(item)}
+        aria-label={slotTip(item)}
+        aria-haspopup="menu"
+        aria-pressed={!!flags()[item]}
+        onPointerDown={(e) => holdSlot(e, item)}
+        onClick={(e) => pressSlot(e, item)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          pickFor(item, e.currentTarget);
+        }}
+        onKeyDown={(e) => {
+          if (!slotPicks(e)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          pickFor(item, e.currentTarget);
+        }}
+      >
+        <i />
+      </button>
       <span class="sym">
         {/* The mark and name first; the kind and screen tags after, each shown whole or not at all (styles.css). */}
         <span class="wl-id">
@@ -927,6 +997,20 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
             <Icon name="close" size={11} />
           </button>
         </div>
+      </Show>
+      <Show when={slotPick()}>
+        {(p) => (
+          <FlagMenu
+            at={p()}
+            flag={flags()[p().item]}
+            back={p().back}
+            onPick={(c) => {
+              const item = p().item;
+              setSlotPick(null);
+              flagRows(targets(item), c);
+            }}
+          />
+        )}
       </Show>
       <Show when={hint()}>
         <div class="wl-hint" role="status">

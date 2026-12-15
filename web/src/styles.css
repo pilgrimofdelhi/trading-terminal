@@ -676,8 +676,8 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 /* The watchlist star: yellow and filled when the market is in it. */
 .tb.wl-toggle { margin-left: 2px; }
 /* A symbol's flag outside the watchlist (components/FlagMark): the chart's header, the screener's rows. */
-.wl-fm { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; height: 16px; padding: 0; margin-left: 2px; border-radius: 3px; color: var(--muted); }
-.wl-fm i { width: 8px; height: 8px; border-radius: 2px; box-shadow: inset 0 0 0 1.5px currentColor; }
+.wl-fm { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 18px; height: 18px; padding: 0; margin-left: 2px; border-radius: 50%; color: var(--muted); }
+.wl-fm i { flex: none; width: 10px; height: 10px; aspect-ratio: 1; border-radius: 50%; box-shadow: inset 0 0 0 1.5px currentColor; }
 .wl-fm.on i { background: var(--flag); box-shadow: none; }
 .wl-fm:hover { color: var(--text); background: var(--surface-3); }
 .wl-fm.quiet { opacity: 0; }
@@ -685,7 +685,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .wl-fm-note { flex: none; font-size: .6875rem; color: var(--muted); cursor: help; }
 .menu.wl-fm-menu { z-index: 80; min-width: 170px; }
 .wl-fm-row { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.wl-fm-menu .wl-dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--flag); }
+.wl-fm-menu .wl-dot { width: 12px; height: 12px; }
 .tb.wl-toggle.in, .tb.wl-toggle.in:hover:not(:disabled) { color: var(--warn); }
 .symbol { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px 0 2px; font-size: .8125rem; font-weight: 700; letter-spacing: -0.01em; color: var(--text); }
 .symbol:hover { color: var(--primary); }
@@ -1111,7 +1111,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 /* Columns: the symbol, then the figures the owner keeps on and the panel's width has room for
    (--wl-cols, from lib/watchlist gridOf). Rows are one height, so a section's "N rows" is exact. */
 .wl { --wl-rh: 1.25rem; }
-.wl-head, .wl-row { display: grid; grid-template-columns: var(--wl-cols, minmax(0, 1fr) 46px 72px 54px 50px); gap: 6px; align-items: center; padding: 2px 8px; font-size: .6875rem; }
+.wl-head, .wl-row { display: grid; grid-template-columns: var(--wl-cols, minmax(0, 1fr) 46px 72px 54px 50px); gap: 6px; align-items: center; padding: 2px 8px 2px 18px; font-size: .6875rem; }
 .wl-spark { width: 46px; height: 14px; display: block; }
 .wl-spark path { fill: none; stroke-width: 1.2; vector-effect: non-scaling-stroke; }
 .wl-spark path.up { stroke: var(--bull); }
@@ -1138,7 +1138,6 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 /* A zero-width first item, so even the first mark can wrap away when it alone does not fit. */
 .wl-row .wl-marks::before { content: ''; flex: none; width: 0; height: 15px; margin-right: -6px; }
 .wl-row .wl-marks > * { flex: none; }
-.wl-row .flag { position: absolute; left: 0; top: 2px; bottom: 2px; width: 3px; }
 .wl-row .x { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: flex; padding: 2px; color: var(--dim); background: var(--surface-3); opacity: 0; }
 .wl-row:hover .x { opacity: 1; }
 .wl-row.dragging, .wl-section.dragging { opacity: 0.35; }
@@ -1162,9 +1161,12 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .menu .group.wl-limits { border-top: 0; padding: 2px 8px 6px; gap: 4px; }
 .menu .group.wl-limits button { flex: 1; justify-content: center; border: 1px solid var(--border); }
 .menu .group.wl-limits button.cur { border-color: var(--primary); }
-.wl-flags { display: flex; gap: 6px; padding: 6px 8px; }
-.menu .wl-flags button.swatch { width: 14px; height: 14px; padding: 0; border-radius: 50%; background: var(--flag); outline-offset: 2px; }
-.menu .wl-flags button.swatch:hover, .menu .wl-flags button.swatch.on { outline: 2px solid var(--flag); background: var(--flag); }
+.wl-flags { display: flex; align-items: center; gap: 8px; padding: 7px 10px; }
+/* Round, whatever a menu's buttons or the Settings' .swatch rows would make them: a fixed square, never stretched. */
+.menu .wl-flags button.swatch { flex: none; width: 16px; height: 16px; min-width: 0; min-height: 0; aspect-ratio: 1; padding: 0; border-radius: 50%; background: var(--flag); box-shadow: inset 0 0 0 1px #0003; outline-offset: 2px; }
+.menu .wl-flags button.swatch:hover { outline: 2px solid var(--muted); background: var(--flag); }
+.menu .wl-flags button.swatch.on { outline: 2px solid var(--text); background: var(--flag); }
+.menu .wl-flags button.swatch:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; box-shadow: inset 0 0 0 1px #0003; }
 @container (max-width: 250px) { .wl-row .kind { display: none; } }
 .wl-row .x:hover { color: var(--bear); }
 /* The last price glows the way it moved, eased in and slowly out, in the theme's own up and

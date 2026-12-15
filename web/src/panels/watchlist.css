@@ -6,7 +6,7 @@
 .wl-listname { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wl-views { display: inline-flex; gap: 0; margin-right: 2px; }
 .wl-views .iconbtn.on, .wl .toolbar .iconbtn.on { color: var(--primary); }
-.wl-dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--flag); }
+.wl-dot { display: inline-block; flex: none; width: 10px; height: 10px; aspect-ratio: 1; border-radius: 50%; background: var(--flag); }
 .wl-dot.none { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
 
 /* The flag filter. */
@@ -34,9 +34,18 @@
 .wl-note { display: inline-flex; flex: none; color: var(--muted); cursor: help; }
 .wl-row:hover .wl-note { color: var(--text); }
 .wl-selbar { display: flex; align-items: center; gap: 4px; flex: none; padding: 3px 6px; border-top: 1px solid var(--border); background: var(--surface-2); font-size: .6875rem; color: var(--text); }
-.wl-swatch { width: 13px; height: 13px; padding: 0; border-radius: 50%; background: var(--flag); }
-.wl-swatch:hover { outline: 2px solid var(--flag); outline-offset: 1px; }
-.wl-swatch:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.wl-swatch { flex: none; width: 15px; height: 15px; min-width: 0; min-height: 0; aspect-ratio: 1; padding: 0; border-radius: 50%; background: var(--flag); box-shadow: inset 0 0 0 1px #0003; }
+.wl-swatch:hover { outline: 2px solid var(--muted); outline-offset: 2px; }
+.wl-swatch:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; box-shadow: inset 0 0 0 1px #0003; }
+
+/* A row's flag slot, at its left edge: the flag's dot; an empty ring on the row's hover, a click flags it. */
+.wl-row .wl-fslot { position: absolute; left: 1px; top: 50%; display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border-radius: 50%; transform: translateY(-50%); color: var(--muted); }
+.wl-fslot i { flex: none; width: 10px; height: 10px; aspect-ratio: 1; border-radius: 50%; }
+.wl-fslot.on i { background: var(--flag); box-shadow: inset 0 0 0 1px #0003; }
+.wl-row:hover .wl-fslot:not(.on) i, .wl-fslot:not(.on):focus-visible i { box-shadow: inset 0 0 0 1.5px var(--dim); }
+.wl-row .wl-fslot:hover { background: var(--surface-3); }
+.wl-row .wl-fslot:not(.on):hover i { box-shadow: inset 0 0 0 1.5px var(--muted); }
+.wl-row .wl-fslot:focus-visible { outline: 2px solid var(--text); outline-offset: -1px; box-shadow: none; }
 .wl-hint { flex: none; padding: 4px 8px; border-top: 1px solid var(--border); background: var(--surface-2); font-size: .6875rem; color: var(--text); }
 .wl-link { padding: 0; color: var(--primary); text-decoration: underline; font: inherit; }
 

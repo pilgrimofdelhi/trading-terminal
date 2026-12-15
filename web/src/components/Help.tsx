@@ -92,6 +92,7 @@ const SECTIONS: { id: string; title: string; rows: Row[]; trading?: boolean }[] 
     title: 'Watchlist',
     rows: [
       { what: 'Flag a market, write a note, add a section or a symbol', mouse: 'right-click' },
+      { what: 'Flag with the colour used last, or unflag; pick its colour', mouse: 'click left of the symbol; right-click or hold it' },
       { what: 'Move a row; a section moves with its markets (Sections view, unsorted)', mouse: 'drag a row' },
       { what: 'Fold a section shut or open', mouse: 'click it' },
       { what: 'Rename a section', mouse: 'double-click it' },

@@ -2,6 +2,7 @@
  * A symbol's flag and note, and the colours' names (lib/watch-store): the same
  * wherever the symbol shows — every watchlist, the screener, the chart's header.
  */
+import { readPref, writePref } from '../lib/prefs';
 import { flagListColor, NOTE_MAX } from '../lib/watch-store';
 import { FLAGS, isSection } from '../lib/watchlist';
 import { doc, patchWatch } from './store';
@@ -18,9 +19,17 @@ export function listName(id: string | undefined): string {
   return doc.watch.lists.find((l) => l.id === id)?.name ?? 'Watchlist';
 }
 
-/** `markets` flagged `color`; null unflags them. */
+/** The colour a click on a row's flag slot or Alt+Enter flags with: the one used last, in this browser. */
+const LAST_FLAG = 'watch-last-flag';
+export const lastFlag = (): string => {
+  const c = readPref(LAST_FLAG);
+  return c && FLAGS.includes(c) ? c : FLAGS[0]!;
+};
+
+/** `markets` flagged `color` (remembered as the colour used last); null unflags them. */
 export function setFlags(markets: readonly string[], color: string | null): void {
   if (color !== null && !FLAGS.includes(color)) return;
+  if (color) writePref(LAST_FLAG, color);
   patchWatch((w) => {
     for (const m of markets) {
       if (isSection(m)) continue;
