@@ -9,7 +9,7 @@
 .jr-seg button { background: none; border: 0; color: var(--muted); padding: 3px 7px; cursor: pointer; font: inherit; }
 .jr-seg button + button { border-left: 1px solid var(--border); }
 .jr-seg button.on { background: var(--surface-3); color: var(--text); }
-.jr-sel, input.jr-date { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 2px 4px; font: inherit; max-width: 150px; }
+.jr-sel, input.jr-date { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 2px 4px; font: inherit; max-width: 150px; height: auto; min-height: 1.9em; line-height: 1.4; }
 .jr-btn, .jr-chip { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 3px 8px; cursor: pointer; font: inherit; }
 .jr-btn:disabled { opacity: .4; cursor: default; }
 .jr-chip.on { border-color: var(--info); }
@@ -26,7 +26,7 @@
 .jr-card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; min-width: 0; container-type: inline-size; }
 .jr-card-l { color: var(--muted); font-size: .6875rem; }
 .jr-card-v { font-size: clamp(.75rem, 12cqi, 1rem); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.jr-card-s { color: var(--dim); font-size: .6875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jr-card-s { color: var(--dim); font-size: .6875rem; line-height: 1.35; overflow-wrap: anywhere; }
 
 .jr-equity { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
 .jr-eq-head { display: flex; gap: 12px; color: var(--muted); font-size: .6875rem; margin-bottom: 4px; }
