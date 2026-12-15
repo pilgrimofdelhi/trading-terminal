@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { addList, deleteList, duplicateList, groupsOf, nextSort, passes, rangeOf, renameList, shownOrder, slotPicks, slotPress, sortMarkets, stepFrom, watchKey, without } from './watch-ops.ts';
+import { addList, closeThen, deleteList, duplicateList, groupsOf, nextSort, passes, rangeOf, renameList, shownOrder, slotPicks, slotPress, sortMarkets, stepFrom, watchKey, without } from './watch-ops.ts';
 import { emptyWatch } from './watch-store.ts';
 
 const A = 'index:AAA_NS';
@@ -140,4 +140,22 @@ Deno.test('lists made, renamed, copied and deleted; the last one stays', () => {
   assertEquals(deleteList(w, b), a);
   assertEquals(deleteList(w, a), null, 'the last list stays');
   assertEquals(without([A, '#S', B], [B]), [A, '#S']);
+});
+
+Deno.test('a menu item acts on the menu as it was, though closing it ends what it drew', () => {
+  // The watchlist's menu: closed (its <Show> disposed, a read after it throwing "Stale read") before the action.
+  let menu: { x: number; y: number } | null = { x: 40, y: 120 };
+  let open = true;
+  const read = () => {
+    if (!open) throw new Error('Stale read from <Show>.');
+    return menu;
+  };
+  const got: { x: number; y: number }[] = [];
+  closeThen(read, () => ((open = false), (menu = null)), (at) => got.push(at))();
+  assertEquals(got, [{ x: 40, y: 120 }]);
+  assertEquals(menu, null);
+  // Nothing open: nothing done.
+  const none: unknown[] = [];
+  closeThen(() => null, () => {}, (at) => none.push(at))();
+  assertEquals(none, []);
 });

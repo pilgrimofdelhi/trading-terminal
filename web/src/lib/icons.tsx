@@ -91,6 +91,11 @@ const PATHS = {
   menu: 'M3 6h18M3 12h18M3 18h18',
   plus: 'M12 5v14M5 12h14',
   section: 'M4 6h16M4 6v12M9 12h11M9 18h11',
+  /** The watchlist's views: sections as two groups apart; flat as rows one under another, none grouped. */
+  viewSections: 'M3 3h18v7H3zM3 14h18v7H3z',
+  viewFlat: 'M3 4.5h18M3 9.5h18M3 14.5h18M3 19.5h18',
+  /** A table's columns under its header row: what a list shows. */
+  columns: 'M3 4h18v16H3zM3 9h18M9 9v11M15 9v11',
   search: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM20 20l-4.8-4.8',
   chevron: 'M6 9l6 6 6-6',
   filter: 'M4 5h16l-6 7.5V19l-4-2v-4.5z',

@@ -182,6 +182,12 @@ const SCENES = [
     await page.keyboard.press('n');
     await page.waitForTimeout(400);
   }],
+  // The same box from the row's menu, Add a note…: the menu closes, and the box opens where it was (a page error once).
+  ['watchlist-note-menu', '.wl-notebox', wl(), async (page) => {
+    await page.locator('.wl-row').nth(5).click({ button: 'right', timeout: 4000 });
+    await page.locator('.wl-menu button', { hasText: 'note' }).first().click();
+    await page.waitForTimeout(400);
+  }],
   ['watchlist-lists', '.wl-lists', wl(), click('.wl-listbtn', 600)],
   ['watchlist-names', '.wl-names', wl({ filter: ['red'] }), click('.wl-namesbtn', 600)],
   ['watchlist-import', '.dialog.wl-io', wl(), async (page) => {

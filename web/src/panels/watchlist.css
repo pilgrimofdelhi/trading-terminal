@@ -4,8 +4,11 @@
 .wl-listbtn { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 60%; padding: 1px 4px; font-size: .625rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
 .wl-listbtn:hover, .wl-listbtn.on { color: var(--text); background: var(--surface-3); }
 .wl-listname { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wl-views { display: inline-flex; gap: 0; margin-right: 2px; }
-.wl-views .iconbtn.on, .wl .toolbar .iconbtn.on { color: var(--primary); }
+.wl .toolbar .iconbtn.on { color: var(--primary); }
+/* The views, one control of three: the one showing filled, its icon at full strength, as a segmented switch. */
+.wl-views { display: inline-flex; align-self: center; gap: 0; margin-right: 4px; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--border); }
+.wl-views .iconbtn { align-self: stretch; border-radius: 3px; }
+.wl .toolbar .wl-views .iconbtn.on { color: var(--text); background: var(--surface-3); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text) 28%, var(--surface)); }
 .wl-dot { display: inline-block; flex: none; width: 10px; height: 10px; aspect-ratio: 1; border-radius: 50%; background: var(--flag); }
 .wl-dot.none { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
 

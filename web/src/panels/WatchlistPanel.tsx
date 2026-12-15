@@ -31,7 +31,7 @@ import { kindLabel, MarketLogo } from '../lib/exchanges';
 import { symbolOf, venueLabel } from '../lib/markets';
 import { blockOf, FLAG_COLORS, FLAGS, freshName, isSection, move, readRows, ROW_LIMITS, SECTION_NAME_MAX, sectionEnd, sectionName, sectionStops, type SortCol, type WatchPart, type WatchView } from '../lib/watchlist';
 import { gridOf, rowsInView, shownColumns, WATCH_PARTS } from '../lib/watchlist-view';
-import { addList, deleteList, duplicateList, groupsOf, nextSort, rangeOf, readFilter, readSort, readView, renameList, shownOrder, SLOT_HOLD_MS, slotPicks, slotPress, stepFrom, UNFLAGGED, watchKey, without } from '../lib/watch-ops';
+import { addList, closeThen, deleteList, duplicateList, groupsOf, nextSort, rangeOf, readFilter, readSort, readView, renameList, shownOrder, SLOT_HOLD_MS, slotPicks, slotPress, stepFrom, UNFLAGGED, watchKey, without } from '../lib/watch-ops';
 import { FlagMenu, menuUnder } from '../components/FlagMark';
 import { FLAG_LIST, flagListColor, NOTE_MAX } from '../lib/watch-store';
 import type { WatchlistPanelState } from '../workspace/model';
@@ -77,10 +77,11 @@ const GLOW_MS = 600;
 /** How far a press travels before it is a drag rather than a click. */
 const DRAG_PX = 4;
 
-const VIEWS: readonly { id: WatchView; icon: 'section' | 'flag' | null; tip: string }[] = [
-  { id: 'sections', icon: 'section', tip: 'Sections: the list as you laid it out' },
+/** The views, each its own shape: groups apart, a flag, plain rows (not the columns button's table or Add a section's header). */
+const VIEWS: readonly { id: WatchView; icon: 'viewSections' | 'flag' | 'viewFlat'; tip: string }[] = [
+  { id: 'sections', icon: 'viewSections', tip: 'Sections: the list as you laid it out' },
   { id: 'flag', icon: 'flag', tip: 'By flag: grouped by flag colour, then the unflagged' },
-  { id: 'flat', icon: null, tip: 'Flat: one list, no sections' },
+  { id: 'flat', icon: 'viewFlat', tip: 'Flat: one list, no sections' },
 ];
 
 const SORT_NAME: Record<SortCol, string> = { sym: 'Symbol', spark: '1M', last: 'Last', chg: 'Chg%', vol: 'Vol/RS' };
@@ -630,10 +631,8 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
     setMenu({ x: Math.min(e.clientX, innerWidth - 220), y: Math.min(e.clientY, innerHeight - 320), item });
   };
 
-  const run = (f: () => void) => () => {
-    setMenu(null);
-    f();
-  };
+  /** A menu item's action, with the menu as it was when picked: closing it first ends its `<Show>`. */
+  const run = (f: (at: { x: number; y: number; item: string | null }) => void) => closeThen(menu, () => setMenu(null), f);
 
   /** Rows that would move with the drag under way. */
   const moving = (item: string): boolean => {
@@ -882,14 +881,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
           <For each={VIEWS}>
             {(v) => (
               <button class="iconbtn" classList={{ on: view() === v.id }} aria-pressed={view() === v.id} data-tip={v.tip} aria-label={tl(v.tip.split(':')[0]!)} onClick={() => patchPanel(id, { view: v.id === 'sections' ? undefined : v.id })}>
-                {v.icon ? (
-                  <Icon name={v.icon} size={12} />
-                ) : (
-                  // A plain list: rows with bullets, unlike the columns menu's bars.
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                    <path d="M9 6h12M9 12h12M9 18h12M4 6h1M4 12h1M4 18h1" />
-                  </svg>
-                )}
+                <Icon name={v.icon} size={13} />
               </button>
             )}
           </For>
@@ -909,7 +901,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
             setSetup(setup() ? null : { x: Math.max(4, Math.min(box.right - 210, innerWidth - 214)), y: box.bottom + 2 });
           }}
         >
-          <Icon name="menu" size={13} />
+          <Icon name="columns" size={13} />
         </button>
         <Show when={!flagColor()}>
           <button class="iconbtn" data-tip="Add a section" aria-label={tl('Add a section')} onClick={() => addSection(null)}>
@@ -1155,9 +1147,9 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
           </div>
         )}
       </Show>
-      <Show when={menu()}>
+      <Show when={menu()} keyed>
         {(m) => {
-          const item = m().item;
+          const item = m.item;
           const market = item !== null && !isSection(item);
           const at = item === null ? items().length : items().indexOf(item);
           const picked = () => targets(item);
@@ -1165,7 +1157,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
           const flagHere = () => (market && !many() ? flags()[item!] : undefined);
           const anyFlag = () => markets().some((x) => flags()[x]);
           return (
-            <div class="menu wl-menu" style={{ position: 'fixed', left: `${m().x}px`, top: `${m().y}px` }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+            <div class="menu wl-menu" style={{ position: 'fixed', left: `${m.x}px`, top: `${m.y}px` }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
               <Show when={market}>
                 <Show when={many()}>
                   <div class="menu-head">{tlf('{0} picked', picked().length)}</div>
@@ -1191,12 +1183,12 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
                   </button>
                 </Show>
                 <Show when={!many()}>
-                  <button onClick={run(() => editNote(item!, m().x, m().y))}>
+                  <button onClick={run((at) => editNote(item!, at.x, at.y))}>
                     {notes()[item!] ? tl('Edit note…') : tl('Add a note…')}
                     <span class="dim">N</span>
                   </button>
                 </Show>
-                <button onClick={run(() => setNaming({ x: m().x, y: m().y }))}>{tl('Name the flag colours…')}</button>
+                <button onClick={run(({ x, y }) => setNaming({ x, y }))}>{tl('Name the flag colours…')}</button>
                 <hr />
               </Show>
               <Show when={!market && anyFlag()}>
@@ -1217,7 +1209,7 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
                 <span class="dim">{item !== null && isSection(item) ? tl('to this section') : item === null ? 'Ins' : tl('below')}</span>
               </button>
               <hr />
-              <button onClick={run(() => setSetup({ x: m().x, y: m().y }))}>{tl('Columns and rows…')}</button>
+              <button onClick={run(({ x, y }) => setSetup({ x, y }))}>{tl('Columns and rows…')}</button>
               <button onClick={run(() => patchPanel(id, { fade: props.panel.fade === false }))}>
                 {tl('Price glow')}
                 <span class="dim">{props.panel.fade === false ? tl('plain') : tl('fading')}</span>

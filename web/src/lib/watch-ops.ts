@@ -243,3 +243,17 @@ export const without = (items: readonly string[], gone: readonly string[]): stri
   const out = new Set(gone);
   return items.filter((m) => !out.has(m));
 };
+
+// ---------------------------------------------------------------- menus
+
+/**
+ * A menu item's action: the menu read, then closed, then the action run with
+ * what was read. Closing first disposes what the menu drew, so an action that
+ * read the menu after (where it was, for a popup opened in its place) failed:
+ * "Stale read from <Show>", the note, colour names and columns never opening.
+ */
+export const closeThen = <T>(read: () => T | null, close: () => void, act: (at: T) => void) => (): void => {
+  const at = read();
+  close();
+  if (at !== null) act(at);
+};
