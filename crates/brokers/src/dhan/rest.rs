@@ -191,6 +191,32 @@ pub struct Ohlc {
     pub close: f64,
 }
 
+/// A full market quote (`/marketfeed/quote`) for one instrument: what a day's
+/// bar is built of after the close (bins/server `dhan_eod.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Quote {
+    pub ltp: f64,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    /// `ohlc.close`: today's close once NSE's has rolled over after the close, else the previous close (§4).
+    pub close: f64,
+    /// Shares traded today.
+    pub volume: f64,
+    /// The day's VWAP (`average_price`); 0 for indices.
+    pub average: f64,
+    /// `last_trade_time` (`14/12/2026 15:59:46`, IST) as epoch ms, when it reads.
+    pub last_trade: Option<i64>,
+}
+
+/// `14/12/2026 15:59:46` (Dhan's quote `last_trade_time`, IST) as epoch ms.
+pub fn quote_time_ms(s: &str) -> Option<i64> {
+    let (date, time) = s.trim().split_once(' ')?;
+    let mut d = date.split('/');
+    let (dd, m, y) = (d.next()?, d.next()?, d.next()?);
+    ist_datetime_ms(&format!("{y}-{m}-{dd} {time}"))
+}
+
 /// What `RenewToken` answered: the new token, and what it says of it.
 /// `Debug` shows no token (it is a `Secret`) and no client id.
 #[derive(Debug)]
@@ -450,6 +476,51 @@ impl Rest {
         }
         Ok(out)
     }
+
+    /// Full quotes of up to any number of instruments (`/marketfeed/quote`): the
+    /// day's OHLC, volume, VWAP and last trade time, in requests of 1,000 (one a
+    /// second, by the `dhan-quote` bucket). Unknown ids are simply absent.
+    pub async fn quote(&self, ids: &[InstrumentId]) -> Result<HashMap<InstrumentId, Quote>> {
+        let mut out = HashMap::new();
+        for chunk in ids.chunks(MAX_QUOTE_IDS) {
+            let mut body: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
+            for id in chunk {
+                if let Some((seg, sec)) = split_id(id) {
+                    body.entry(seg).or_default().push(sec.parse().unwrap_or_default());
+                }
+            }
+            if body.is_empty() {
+                continue;
+            }
+            let text = self.post("/marketfeed/quote", &json!(body), true).await?;
+            out.extend(quotes_of(&text)?);
+        }
+        Ok(out)
+    }
+}
+
+/// A `/marketfeed/quote` answer, by instrument.
+pub fn quotes_of(text: &str) -> Result<HashMap<InstrumentId, Quote>> {
+    let v: Value = serde_json::from_str(text).map_err(|e| BrokerError::Decode(format!("quote answer: {e}")))?;
+    let f = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    let mut out = HashMap::new();
+    for (seg, by_id) in v.get("data").and_then(Value::as_object).into_iter().flatten() {
+        for (sec, q) in by_id.as_object().into_iter().flatten() {
+            let o = q.get("ohlc").unwrap_or(&Value::Null);
+            let quote = Quote {
+                ltp: f(q, "last_price"),
+                open: f(o, "open"),
+                high: f(o, "high"),
+                low: f(o, "low"),
+                close: f(o, "close"),
+                volume: f(q, "volume"),
+                average: f(q, "average_price"),
+                last_trade: q.get("last_trade_time").and_then(Value::as_str).and_then(quote_time_ms),
+            };
+            out.insert(InstrumentId(format!("{seg}:{sec}")), quote);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -535,6 +606,18 @@ mod tests {
         assert_eq!(error_of(400, r#"{"errorType":"Order_Error","errorCode":"DH-906","errorMessage":"Invalid Token"}"#, 0), BrokerError::Auth { expired: false });
         assert!(matches!(error_of(400, r#"{"errorType":"Order_Error","errorCode":"DH-906","errorMessage":"Market is Closed!"}"#, 0), BrokerError::Upstream { ref code, .. } if code == "DH-906"));
         assert!(matches!(error_of(502, "bad gateway", 0), BrokerError::Upstream { status: 502, .. }));
+    }
+
+    #[test]
+    fn a_full_quote_reads_its_day() {
+        let body = r#"{"data":{"NSE_EQ":{"2885":{"average_price":1284.12,"last_price":1283.7,"last_quantity":5,"last_trade_time":"14/12/2026 15:59:46","volume":9876543,"net_change":0,"ohlc":{"open":1285.5,"close":1283.7,"high":1294.1,"low":1276.8},"52_week_high":1600}},"IDX_I":{"13":{"last_price":25931.5,"volume":0,"average_price":0,"last_trade_time":"14/12/2026 19:45:23","ohlc":{"open":26000,"close":25931.5,"high":26050,"low":25900}}}},"status":"success"}"#;
+        let q = quotes_of(body).unwrap();
+        let rel = q[&InstrumentId::from("NSE_EQ:2885")];
+        assert_eq!((rel.open, rel.high, rel.low, rel.close, rel.volume, rel.average), (1285.5, 1294.1, 1276.8, 1283.7, 9_876_543.0, 1284.12));
+        // 15:59:46 IST = 10:29:46 UTC.
+        assert_eq!(rel.last_trade, Some(days_from_civil(2026, 12, 14) * DAY + (10 * 60 + 29) * MINUTE + 46_000));
+        assert_eq!(q[&InstrumentId::from("IDX_I:13")].volume, 0.0);
+        assert_eq!(quote_time_ms("garbage"), None);
     }
 
     #[test]

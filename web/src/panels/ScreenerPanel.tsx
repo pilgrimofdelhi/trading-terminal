@@ -16,6 +16,7 @@ import { listOf, setList, watchPanels } from '../workspace/watch';
 import { FlagMark } from '../components/FlagMark';
 import { doc, marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { tl } from '../lib/i18n';
+import { eodNote, eodTip, type Provisional } from '../lib/eod-note';
 
 export interface ScreenHit {
   market: string;
@@ -48,6 +49,8 @@ interface Screens {
   asOf: number;
   /** Worked out from live prices rather than the day's Bhavcopy: its list is for today, not the next trading day. */
   live?: boolean;
+  /** The day is Dhan's, after the close, until NSE's file replaces it. */
+  provisional?: Provisional | null;
   screens: Screen[];
 }
 
@@ -194,7 +197,9 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
         </Show>
         <span class="spacer" />
         <Show when={asOf()}>
-          <span class="sc-asof" data-tip="The trading day the screens ran on: after each evening's Bhavcopy">{asOf()}</span>
+          <span class="sc-asof" data-tip={`The trading day the screens ran on. ${eodTip(got()?.provisional)}`}>
+            {asOf()} · {eodNote(got()?.provisional)}
+          </span>
         </Show>
         <button class="iconbtn" data-tip="Copy these stocks’ tickers (as filtered and sorted) for the Trade Plan’s Paste shortlist" aria-label={tl('Copy tickers')} disabled={!hits().length} onClick={() => void copy()}>
           <Icon name="copy" size={13} />

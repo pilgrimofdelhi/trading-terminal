@@ -13,6 +13,7 @@ import { Icon } from '../lib/icons';
 import type { BreadthPanelState } from '../workspace/model';
 import { patchPanel } from '../workspace/store';
 import { tl } from '../lib/i18n';
+import { eodNote, eodTip, type Provisional } from '../lib/eod-note';
 
 export interface BreadthDay {
   day: number;
@@ -41,13 +42,16 @@ export interface BreadthDay {
 const DAY_MS = 86_400_000;
 const FRESH_MS = 10 * 60_000;
 const held = new Map<string, { at: number; answer: Promise<BreadthDay[]> }>();
+/** Each exchange's newest day, when it is Dhan's provisional one (as last read). */
+const provisional = new Map<string, Provisional | null>();
 
 async function breadthOf(exchange: string): Promise<BreadthDay[]> {
   const kept = held.get(exchange);
   if (kept && Date.now() - kept.at < FRESH_MS) return kept.answer;
   const answer = fetch(`/api/breadth?exchange=${exchange}`).then(async (res) => {
-    const body = (await res.json()) as { days?: BreadthDay[]; error?: string };
+    const body = (await res.json()) as { days?: BreadthDay[]; provisional?: Provisional | null; error?: string };
     if (!res.ok || !body.days) throw new Error(body.error || `the server answered ${res.status}`);
+    provisional.set(exchange, body.provisional ?? null);
     return body.days;
   });
   held.set(exchange, { at: Date.now(), answer });
@@ -113,6 +117,11 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
           onChange={setSpan}
         />
         <span class="spacer" />
+        <Show when={got()}>
+          <span class="br-note" data-tip={eodTip(provisional.get(props.panel.exchange))}>
+            {eodNote(provisional.get(props.panel.exchange))}
+          </span>
+        </Show>
         <span class="br-note" data-tip="Only stocks closing at ₹20 or more with ₹50 lakh traded a day count">
           {tl('Liquid stocks')}
         </span>

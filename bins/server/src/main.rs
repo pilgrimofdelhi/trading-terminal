@@ -45,6 +45,7 @@ mod index_futures;
 mod intraday;
 mod intraday_backfill;
 mod dhan_daily;
+mod dhan_eod;
 mod journal;
 mod limits;
 mod liq_map;
@@ -436,6 +437,8 @@ async fn main() -> anyhow::Result<()> {
                 None => live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max),
             };
             intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe, cli.intraday_depth_days);
+            // Today's NSE bars from Dhan's quotes after the close, ahead of NSE's evening file (provisional).
+            dhan_eod::start(&brokers, &indices);
             // NIFTY/BANKNIFTY/SENSEX/BANKEX futures and BANKEX: their daily bars and search entries, from the broker.
             index_futures::start(&brokers, live.clone());
             let rvol = match &replay {

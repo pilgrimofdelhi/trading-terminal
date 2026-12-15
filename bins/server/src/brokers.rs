@@ -38,6 +38,7 @@
 //!   "live": true,                                     // ticks are flowing now
 //!   "subscribed": 812, "wanted": 812, "max": 1000,
 //!   "backfill": { … },                                // intraday_backfill::progress(), or null
+//!   "eod": { "day", "stage", "at", "stocks", "indices", "state", "error" }, // dhan_eod::status(), or null
 //!   "renew": { "enabled": true, "lastAttempt": 1797289200000, "lastOk": 1797289200000,
 //!              "lastError": null, "nextAttempt": 1797364800000 }, // epoch ms or null; lastError in plain words
 //!   "account": { "lastSync": 1797289200000, "ok": true, "error": null }  // broker_account's reads; null before the first
@@ -375,6 +376,7 @@ impl Brokers {
                     "wanted": feed.wanted,
                     "max": feed.max,
                     "backfill": crate::intraday_backfill::progress(),
+                    "eod": crate::dhan_eod::status(),
                     "renew": self.renew.lock().unwrap_or_else(|e| e.into_inner()).json(d.adapter.token(), now_ms),
                     "account": self.account.lock().unwrap_or_else(|e| e.into_inner()).clone(),
                 })
