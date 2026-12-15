@@ -82,3 +82,32 @@ Deno.test('the index futures and BSE indices read as Indian markets', () => {
   assert(!isNseStock('index:NIFTY_50_NSEI') && !isNseStock('index:SENSEX_FUT_BSEI'));
   assert(noIndianBook('index:SENSEX_FUT_BSEI') && noIndianBook('index:BANKEX') && !noIndianBook('index:NIFTY_FUT_NSEI'));
 });
+
+import { rank } from '../lib/symbol-rank.ts';
+import type { Product } from '../lib/api.ts';
+
+Deno.test('the search finds the index futures as traders type them', () => {
+  // As bins/server index_futures.rs lists them: the search base is the underlying and FUT run together.
+  const p = (symbol: string, base: string, name: string): Product => ({ market: `index:${symbol}`, venue: 'index', symbol, base, quote: 'INR', kind: 'index', name, class: 'index', priceDecimals: 2, quoteVolume24h: null, lastPrice: null, changePct: null });
+  const products = [
+    p('NIFTY_50_NSEI', 'NIFTY 50', 'NIFTY 50 · NSE index, daily'),
+    p('NIFTY_BANK_NSEI', 'NIFTY BANK', 'NIFTY BANK · NSE index, daily'),
+    p('SENSEX', 'SENSEX', 'BSE Sensex, India, daily'),
+    p('NIFTY_FUT_NSEI', 'NIFTYFUT', 'NIFTY Futures (current month) · NIFTY-Dec2026-FUT, expires 2026-12-29'),
+    p('BANKNIFTY_FUT_NSEI', 'BANKNIFTYFUT', 'BANK NIFTY Futures (current month)'),
+    p('SENSEX_FUT_BSEI', 'SENSEXFUT', 'SENSEX Futures (current month)'),
+    p('BANKEX_FUT_BSEI', 'BANKEXFUT', 'BANKEX Futures (current month)'),
+    p('BANKEX', 'BANKEX', 'BSE BANKEX, India'),
+  ];
+  const first = (q: string) => rank(products, q, 'all', null)[0]?.symbol;
+  assertEquals(first('NIFTY FUT'), 'NIFTY_FUT_NSEI');
+  assertEquals(first('NIFTYFUT'), 'NIFTY_FUT_NSEI');
+  assertEquals(first('nifty fut'), 'NIFTY_FUT_NSEI');
+  assertEquals(first('BANKNIFTY FUT'), 'BANKNIFTY_FUT_NSEI');
+  assertEquals(first('SENSEX FUT'), 'SENSEX_FUT_BSEI');
+  assertEquals(first('BANKEX FUT'), 'BANKEX_FUT_BSEI');
+  assertEquals(first('BANKEX'), 'BANKEX');
+  assertEquals(first('NIFTY'), 'NIFTY_50_NSEI', 'the index still leads its own name');
+  assertEquals(first('BANKNIFTY'), 'NIFTY_BANK_NSEI');
+  assertEquals(first('SENSEX'), 'SENSEX');
+});
