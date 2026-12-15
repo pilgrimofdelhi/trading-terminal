@@ -131,6 +131,10 @@ const SECTIONS: { id: string; title: string; rows: Row[]; trading?: boolean }[] 
       { what: 'Move your order', mouse: 'drag it to another row' },
       { what: 'The position’s stop at that price', mouse: 'Shift-click a row' },
       { what: 'The position’s take profit at that price', mouse: 'Ctrl-click a row' },
+      { what: 'Paper order ticket on an NSE stock’s chart: buy, sell', keys: k('Shift B', 'Shift S') },
+      { what: 'A buy or sell limit, or a buy stop, at that price (paper)', mouse: 'right-click the chart' },
+      { what: 'Move a paper order, stop or target; the ticket’s lines too', mouse: 'drag its line' },
+      { what: 'Place the order from the open ticket', keys: k('Enter') },
     ],
   },
   {

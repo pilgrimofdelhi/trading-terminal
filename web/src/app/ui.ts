@@ -62,6 +62,8 @@ export interface ChartController {
   /** Ctrl+C on the selected drawing, Ctrl+V of the one copied: false when there was none. */
   copySelected(): boolean;
   paste(): boolean;
+  /** Shift+B / Shift+S: the paper order ticket on this chart's stock; false where it trades nothing (an index, crypto). */
+  trade?(side: 'buy' | 'sell'): boolean;
 }
 
 /**
@@ -244,6 +246,9 @@ export const [shownTrades, setShownTrades] = createSignal<ShownTrades | null>(nu
 
 /** What the order system lays over a market's charts — its orders, positions, fills and algos — by market (trade/chart-live). */
 export const [liveShapes, setLiveShapes] = createSignal<Record<string, ShownTrades['parts']>>({});
+
+/** Paper orders, positions and the open order ticket's lines over a stock's charts, by market (trade/paper-lines). */
+export const [paperShapes, setPaperShapes] = createSignal<Record<string, ShownTrades['parts']>>({});
 
 /** The panel whose tab is being dragged, while it is. */
 export const [dragging, setDragging] = createSignal<string | null>(null);

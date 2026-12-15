@@ -133,6 +133,8 @@ export interface ChartPanelState extends PanelBase {
   paneMax?: string;
   /** An Indian stock's info box (circuit, RS, RVol…) folded away. */
   infoShut?: boolean;
+  /** The paper BUY / SELL buttons on an NSE stock's chart; false hides them (Chart settings → Status line). */
+  buySell?: boolean;
   /** A line through the closes in place of the candles. */
   line?: boolean;
   /** Candles with bodies as wide as their bar's volume (TradingView's Volume candles); plain where a market has none. */

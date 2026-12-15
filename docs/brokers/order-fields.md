@@ -4,6 +4,15 @@ The chart's order ticket (web `components/ChartTicket.tsx`, `lib/order-model.ts`
 
 Code: Rust `crates/brokers/src/order_model.rs` (`TicketOrder`, `caps`, `problems`, `to_dhan`, `to_kite`, golden-JSON tests); TypeScript `web/src/lib/order-model.ts` (the same model, the ticket's checks, `toPaper`, the chart-line helpers; tests in `order-model.test.ts`).
 
+## Using it
+
+1. Open an NSE stock's chart (`RELIANCE`, not an index, BSE, a future or crypto — there the buttons hide). **SELL** and **BUY** sit at the top left under the symbol, with the bid and ask (and the spread) where the server streams NSE's book, else the last price. Chart settings → Status line → *Show buy/sell buttons* turns them off for that chart; under 300 px of plot, and on a phone, they hide.
+2. Click one, press **Shift+B** / **Shift+S** on the chart in use, or right-click the chart: *Buy limit at …*, *Sell limit at …*, *Buy stop at …* (the price under the pointer). The ticket docks over the chart's right side, by the price scale.
+3. In the ticket: side; broker (Paper places; Dhan and Zerodha can be picked to see their own fields, placing disabled until Phase E); Market / Limit / Stop / Stop-limit; price and trigger with − / + a tick; quantity (filled in by **size by risk**: Trade Plan's risk per trade over the distance to the stop-loss, or a % / ₹ typed); Intraday / Delivery / MTF (MTF only on the MTF list, with its leverage); Day / IOC; stop-loss and take-profit, each by price or % from the entry, with the R:R; under *More*: disclosed qty, AMO, the tag, the broker's own fields. Value, margin, the paper account's available money, risk, reward and the charges estimate sit under them.
+4. While it is open its **entry, stop-loss and target are dashed lines on the chart**: drag one and its field follows (the entry carries the bracket with it); type a price and the line moves.
+5. **Buy/Sell** (or Enter) shows the confirmation — *Paper buy — no real order* — and places it. A buy with a stop-loss is a managed Trade Plan position (its stop at the paper broker, the target held by the service).
+6. Afterwards the stock's charts show each working paper order (side, qty, type; drag to move it, its × to cancel), a managed entry's stop and target, and each open position at its average with its P&L, its stop and its target (drag to move them; stops move up only, as the rules say).
+
 ## Sources and how sure
 
 | Broker | Source | Status |
