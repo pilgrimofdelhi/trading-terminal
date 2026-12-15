@@ -46,7 +46,7 @@
 
 .ct-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 8px 10px; border: 0; min-width: 0; overflow: hidden auto; overscroll-behavior: contain; }
 .ct-body > * { flex-shrink: 0; }
-.ct-dock.review .ct-body { opacity: .55; }
+.ct-dock.review .ct-body { cursor: default; }
 .ct-error { margin: 0; padding: 4px 7px; font-size: .6875rem; color: var(--bear-ink); background: color-mix(in oklab, var(--bear) 10%, var(--surface)); border: 1px solid color-mix(in oklab, var(--bear) 45%, transparent); }
 .ct-info { margin: 0; padding: 4px 7px; font-size: .6875rem; line-height: 1.35; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); }
 .ct-err { margin: -3px 0 0 58px; font-size: .625rem; line-height: 1.3; color: var(--bear-ink); }
@@ -129,7 +129,7 @@
 .ct-go.sell { color: var(--ct-on-bear); background: var(--bear); border-color: var(--bear); }
 .ct-go:disabled { color: var(--muted); background: var(--surface-2); border-color: var(--border); cursor: not-allowed; }
 .ct-go:focus-visible, .ct-back:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
-.ct-go kbd, .ct-back kbd { margin-left: 4px; font-size: .5625rem; font-weight: 500; opacity: .85; }
+.ct-go kbd, .ct-back kbd { margin-left: 4px; padding: 0 3px; font-size: .5625rem; font-weight: 500; color: inherit; background: transparent; border: 1px solid currentColor; box-shadow: none; }
 
 .ct-review { display: flex; flex-direction: column; gap: 5px; padding: 7px 8px; background: color-mix(in oklab, var(--ct-side) 7%, var(--surface)); border: 1px solid color-mix(in oklab, var(--ct-side) 45%, transparent); }
 .ct-review p { margin: 0; }

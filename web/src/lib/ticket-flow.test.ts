@@ -3,7 +3,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { instrumentOf, orderOf, orderProblems, ticketLines } from './order-model.ts';
 import { ruleStop } from './trade.ts';
-import { FIELD_ORDER, goLabel, keyAction, openTicket, parseLevel, problemField, problemsByField, rTarget, ruleStopOf, sizeOf, stepValue } from './ticket-flow.ts';
+import { clampToWindow, FIELD_ORDER, goLabel, keyAction, openTicket, parseLevel, problemField, problemsByField, rTarget, ruleStopOf, sizeOf, stepValue } from './ticket-flow.ts';
 
 const RULES = { minStopPct: 1, atrStopMult: 0.5 };
 const M = 'index:RELIANCE_NS';
@@ -122,4 +122,13 @@ Deno.test('the place button says the whole order', () => {
   assertEquals(goLabel({ ...t, side: 'sell', type: 'market' }, 'RELIANCE'), 'Sell 120 RELIANCE at Market · Paper');
   assertEquals(goLabel({ ...t, type: 'stopLimit', trigger: 1280, price: 1281.3 }, 'RELIANCE'), 'Buy 120 RELIANCE Stop ₹1,280.00 → ₹1,281.30 · Paper');
   assertEquals(goLabel({ ...t, broker: 'dhan' }, 'RELIANCE'), 'Dhan: live orders arrive in Phase E');
+});
+
+Deno.test('a dragged ticket stays in the window', () => {
+  const win = { width: 1024, height: 700 };
+  assertEquals(clampToWindow({ x: 400.4, y: 120.6 }, 300, 150, win), { x: 400, y: 121 });
+  assertEquals(clampToWindow({ x: -50, y: -10 }, 300, 150, win), { x: 0, y: 0 });
+  assertEquals(clampToWindow({ x: 900, y: 690 }, 300, 150, win), { x: 724, y: 550 });
+  // A window narrower than the ticket: its left edge at 0.
+  assertEquals(clampToWindow({ x: 100, y: 0 }, 300, 150, { width: 250, height: 700 }), { x: 0, y: 0 });
 });

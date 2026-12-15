@@ -166,6 +166,16 @@ export function keyAction(k: { key: string; shift?: boolean; alt?: boolean; ctrl
   return null;
 }
 
+// ---------------------------------------------------------------- where it floats
+
+/**
+ * A dragged ticket's top-left corner kept in the window: wholly across, and
+ * its header and the first lines on screen down (`keep` px below its top).
+ */
+export function clampToWindow(p: { x: number; y: number }, width: number, keep: number, win: { width: number; height: number }): { x: number; y: number } {
+  return { x: Math.round(Math.min(Math.max(0, p.x), Math.max(0, win.width - width))), y: Math.round(Math.min(Math.max(0, p.y), Math.max(0, win.height - keep))) };
+}
+
 // ---------------------------------------------------------------- words
 
 const rupees = (v: number | null | undefined): string => (v == null || !Number.isFinite(v) ? '–' : `₹${v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);

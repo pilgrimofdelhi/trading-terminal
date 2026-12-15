@@ -56,7 +56,7 @@ import {
   withType,
 } from '../lib/order-model';
 import { api, type InstrumentFacts, istDate, type Risk, type TradeSettings } from '../lib/trade';
-import { type Field, goLabel, keyAction, openTicket, parseLevel, PRODUCT_CHIPS, problemsByField, R_PRESETS, rTarget, ruleStopOf, SIZE_STEP, sizeOf, type SizeUnit, type Stage, stepValue, type StopBy } from '../lib/ticket-flow';
+import { clampToWindow, type Field, goLabel, keyAction, openTicket, parseLevel, PRODUCT_CHIPS, problemsByField, R_PRESETS, rTarget, ruleStopOf, SIZE_STEP, sizeOf, type SizeUnit, type Stage, stepValue, type StopBy } from '../lib/ticket-flow';
 import { cancelLine, refreshBook, setTicketDraft, watchBook } from './paper-lines';
 
 const inr = (v: number | null | undefined, digits = 2): string => (v == null || !Number.isFinite(v) ? '–' : v.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits }));
@@ -254,9 +254,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   const [pos, setPos] = createSignal<{ x: number; y: number } | null>(readPos());
   const floating = () => pos() !== null && !(props.narrow && !compact());
   const clampPos = (p: { x: number; y: number }) => {
-    const w = root?.offsetWidth ?? 300;
-    const h = root?.querySelector('.ct-head')?.clientHeight ?? 32;
-    return { x: Math.round(Math.min(Math.max(0, p.x), Math.max(0, innerWidth - w))), y: Math.round(Math.min(Math.max(0, p.y), Math.max(0, innerHeight - h - 120))) };
+    const head = root?.querySelector('.ct-head')?.clientHeight ?? 32;
+    return clampToWindow(p, root?.offsetWidth ?? 300, head + 120, { width: innerWidth, height: innerHeight });
   };
   const moveTo = (p: { x: number; y: number } | null) => {
     const next = p && clampPos(p);
@@ -431,7 +430,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   const riskPct = () => (riskRs() !== null && capital() > 0 ? (riskRs()! / capital()) * 100 : null);
 
   const focusField = (f: Field) => {
-    const el = root?.querySelector<HTMLElement>(`[data-field="${f}"] input, [data-field="${f}"] button[aria-checked="true"], [data-field="${f}"] button`);
+    const at = `[data-field="${f}"]`;
+    const el = root?.querySelector<HTMLElement>(`${at} input`) ?? root?.querySelector<HTMLElement>(`${at} button[aria-checked="true"], ${at} button:not([tabindex="-1"])`);
     el?.focus();
     if (el instanceof HTMLInputElement) el.select();
   };
@@ -553,7 +553,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         </button>
       </header>
 
-      <fieldset class="ct-body" disabled={stage() === 'review'}>
+      <fieldset class="ct-body" inert={stage() === 'review'}>
         <Show when={!compact()}>
           <div class="ct-chips">
             <Seg
