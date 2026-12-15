@@ -15,7 +15,7 @@ const isSectionItem = (v: unknown): v is string => typeof v === 'string' && isSe
 import { allTimeframes, FAVORITE_TIMEFRAMES, isTimeframe, TIMEFRAMES, tfLonger, tfMs } from '../lib/timeframes';
 
 /** What a new panel can be. `tpo` is a preset: a chart drawn as TPO profiles. */
-export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings' | 'sectors' | 'financials' | 'pulse' | 'stock360' | 'account' | 'tradeplan' | 'journal';
+export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings' | 'sectors' | 'financials' | 'pulse' | 'stock360' | 'account' | 'tradeplan' | 'journal' | 'seasonality';
 
 /** How a footprint level reads, named as every footprint chart names them. */
 export const FOOTPRINT_MODES: readonly { value: string; label: string }[] = [
@@ -65,8 +65,8 @@ export function tpoFits(period: string, timeframe: string): boolean {
 export type LinkColor = 'green' | 'blue' | 'red' | 'yellow';
 
 export const LINK_COLORS: readonly LinkColor[] = ['green', 'blue', 'red', 'yellow'];
-export const PANEL_TYPES: readonly PanelType[] = ['chart', 'pulse', 'stock360', 'watchlist', 'screener', 'breadth', 'sectors', 'holdings', 'account', 'tradeplan', 'journal', 'filings', 'financials', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
-export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements', sectors: 'Sectors', financials: 'Financials', pulse: 'Market Pulse', stock360: 'Stock 360', account: 'Account (Dhan)', tradeplan: 'Trade Plan', journal: 'Trade Journal' };
+export const PANEL_TYPES: readonly PanelType[] = ['chart', 'pulse', 'stock360', 'watchlist', 'screener', 'breadth', 'sectors', 'holdings', 'account', 'tradeplan', 'journal', 'filings', 'financials', 'seasonality', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
+export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements', sectors: 'Sectors', financials: 'Financials', pulse: 'Market Pulse', stock360: 'Stock 360', account: 'Account (Dhan)', tradeplan: 'Trade Plan', journal: 'Trade Journal', seasonality: 'Seasonality' };
 
 interface PanelBase {
   id: string;
@@ -317,6 +317,14 @@ export interface Stock360PanelState extends PanelBase {
   type: 'stock360';
 }
 
+/** A market's returns by month, quarter and year; see panels/SeasonalityPanel. */
+export interface SeasonalityPanelState extends PanelBase {
+  type: 'seasonality';
+  view: 'month' | 'quarter' | 'year';
+  /** Its settings, kept as stored, and read with every value checked by lib/seasonality readSsn before anything uses them. */
+  ssn?: unknown;
+}
+
 /** The morning's look at the market on one panel; see panels/PulsePanel. */
 export interface PulsePanelState extends PanelBase {
   type: 'pulse';
@@ -339,7 +347,7 @@ export interface SectorsPanelState extends PanelBase {
   rotation?: boolean;
 }
 
-export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState | PulsePanelState | Stock360PanelState | AccountPanelState | TradePlanPanelState | TradeJournalPanelState;
+export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState | PulsePanelState | Stock360PanelState | AccountPanelState | TradePlanPanelState | TradeJournalPanelState | SeasonalityPanelState;
 
 export interface SplitNode {
   kind: 'split';
@@ -530,6 +538,8 @@ export function newPanel(type: PanelType, from?: Partial<Pick<PanelBase, 'link' 
       return { ...base, type };
     case 'journal':
       return { ...base, type };
+    case 'seasonality':
+      return { ...base, type, view: 'month' };
   }
 }
 
@@ -667,6 +677,10 @@ function readPanel(id: string, raw: unknown): Panel | null {
     p.rotation = raw.rotation === true || undefined;
   }
   if (p.type === 'financials' && ['profit-loss', 'balance-sheet', 'cash-flow', 'ratios', 'shareholding'].includes(raw.view as string)) p.view = raw.view as typeof p.view;
+  if (p.type === 'seasonality') {
+    if (raw.view === 'quarter' || raw.view === 'year') p.view = raw.view;
+    if (isObj(raw.ssn) && JSON.stringify(raw.ssn).length <= 2_000) p.ssn = raw.ssn;
+  }
   if (p.type === 'filings') {
     if (raw.scope === 'all' || raw.scope === 'holdings') p.scope = raw.scope;
     if (typeof raw.category === 'string' && /^[a-z]{2,12}$/.test(raw.category)) p.category = raw.category;

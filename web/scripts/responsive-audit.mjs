@@ -78,6 +78,10 @@ const PANELS = [
   ['financials-cash-flow', { type: 'financials', view: 'cash-flow' }],
   ['financials-ratios', { type: 'financials', view: 'ratios' }],
   ['financials-shareholding', { type: 'financials', view: 'shareholding' }],
+  ['seasonality', { type: 'seasonality', view: 'month' }],
+  ['seasonality-values', { type: 'seasonality', view: 'month', ssn: { values: 'on', stats: ['avg', 'median', 'win', 'best', 'worst', 'std'], bench: true } }],
+  ['seasonality-quarter', { type: 'seasonality', view: 'quarter', ssn: { span: 'all' } }],
+  ['seasonality-year', { type: 'seasonality', view: 'year', ssn: { span: 'all', bench: true } }],
   ['alerts', { type: 'alerts' }],
   ['econ', { type: 'econ' }],
   ['tpo', { type: 'tpo' }],
@@ -318,7 +322,7 @@ const SCENES = [
     await page.waitForTimeout(800);
   }],
   ...['Plan', 'Account', 'Journal', 'Screener', 'Pulse'].map((label) => [`drawer-${label.toLowerCase()}`, '.sdr', click(`.tsb-btn[aria-label="${label}"]`)]),
-  ...['Stock 360', 'Financials', 'Holdings', 'Sectors', 'Market Breadth', 'Announcements'].map((label) => [`drawer-${label.toLowerCase().replace(/ /g, '-')}`, '.sdr', async (page) => {
+  ...['Stock 360', 'Financials', 'Seasonality', 'Holdings', 'Sectors', 'Market Breadth', 'Announcements'].map((label) => [`drawer-${label.toLowerCase().replace(/ /g, '-')}`, '.sdr', async (page) => {
     await click('.tsb .layout-at .tsb-btn')(page);
     await page.locator('.tsb-menu button', { hasText: label }).first().click({ timeout: 4000 });
     await page.waitForTimeout(2000);

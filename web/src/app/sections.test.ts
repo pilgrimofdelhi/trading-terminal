@@ -9,7 +9,7 @@ const key = (code: string, mods: Partial<Record<'altKey' | 'shiftKey' | 'ctrlKey
 Deno.test('the bar holds the trader\'s sections in a day\'s order, and More the rest of the India ones', () => {
   assertEquals(SECTIONS.map((s) => s.label), ['Plan', 'Account', 'Journal', 'Screener', 'Pulse']);
   assertEquals(SECTIONS.map((s) => s.type), ['tradeplan', 'account', 'journal', 'screener', 'pulse']);
-  assertEquals([...MORE], ['breadth', 'sectors', 'holdings', 'stock360', 'financials', 'filings']);
+  assertEquals([...MORE], ['breadth', 'sectors', 'holdings', 'stock360', 'financials', 'seasonality', 'filings']);
   // Every one is a panel the add-panel menu offers too, and none is in both places.
   for (const t of [...SECTIONS.map((s) => s.type), ...MORE]) assert(PANEL_TYPES.includes(t), t);
   assertEquals(new Set([...SECTIONS.map((s) => s.type), ...MORE]).size, SECTIONS.length + MORE.length);

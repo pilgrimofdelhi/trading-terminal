@@ -30,6 +30,29 @@ function candles(symbol, limit = 260) {
   });
 }
 
+/**
+ * Years of weekday closes, for what pages back through a whole history (Seasonality):
+ * answered when a request asks for more than a chart's first page, or for bars before a time.
+ */
+const HISTORY_FROM = Date.UTC(2009, 0, 1, 6, 0);
+const histories = new Map();
+function history(symbol, end, limit) {
+  if (!histories.has(symbol)) {
+    const r = seeded(`${symbol}:history`);
+    const rows = [];
+    let c = symbol.startsWith('NIFTY') ? 2_900 : 40 + r() * 200;
+    for (let t = HISTORY_FROM; t <= NOW; t += DAY) {
+      if (!(new Date(t).getUTCDay() % 6)) continue;
+      const o = c;
+      c *= 1 + (r() - 0.485) * 0.03;
+      rows.push([t, +o.toFixed(2), +(Math.max(o, c) * 1.005).toFixed(2), +(Math.min(o, c) * 0.995).toFixed(2), +c.toFixed(2), Math.round(1e5 + r() * 9e6)]);
+    }
+    histories.set(symbol, rows);
+  }
+  const rows = histories.get(symbol).filter((row) => end === null || row[0] <= end);
+  return rows.slice(-limit);
+}
+
 const STOCKS = [
   ['MACPOWER', 'Industrial Machinery & Heavy Electrical Equipment Manufacturers', 'Capital Goods', ['Capital Goods & Engineering', 'Make in India Manufacturing']],
   ['RELIANCE', 'Refineries & Marketing', 'Oil, Gas & Consumable Fuels', ['Conglomerates', 'Nifty Heavyweights']],
@@ -148,6 +171,7 @@ export function answer(path, q) {
   const health1 = STOCKS.map(health);
   switch (path) {
     case '/api/index/candles':
+      if (q.get('end') || Number(q.get('limit')) > 400) return history(q.get('symbol') || 'X', q.get('end') ? Number(q.get('end')) : null, Math.min(Number(q.get('limit')) || 500, 2_000));
       return candles(q.get('symbol') || 'X', Math.min(Number(q.get('limit')) || 260, 400));
     case '/api/stock-health':
       return { stocks: health1 };
