@@ -28,14 +28,15 @@
 /* Groups by flag, picked rows, the row the keys are on. */
 .wl-fgroup { cursor: default; }
 .wl-fgroup:hover { background: none; color: var(--muted); }
-.wl-row.picked { background: color-mix(in oklab, var(--primary) 16%, var(--surface)); }
-.wl-row.picked:hover { background: color-mix(in oklab, var(--primary) 22%, var(--surface)); }
-.wl-row.cursor { box-shadow: inset 2px 0 0 var(--primary); }
+.wl-row.picked { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--primary); }
+.wl-row.picked:hover { background: var(--surface-3); }
+.wl-row.cursor { box-shadow: inset 3px 0 0 var(--primary), inset 0 0 0 1px var(--primary); }
 .wl-note { display: inline-flex; flex: none; color: var(--muted); cursor: help; }
 .wl-row:hover .wl-note { color: var(--text); }
 .wl-selbar { display: flex; align-items: center; gap: 4px; flex: none; padding: 3px 6px; border-top: 1px solid var(--border); background: var(--surface-2); font-size: .6875rem; color: var(--text); }
 .wl-swatch { width: 13px; height: 13px; padding: 0; border-radius: 50%; background: var(--flag); }
 .wl-swatch:hover { outline: 2px solid var(--flag); outline-offset: 1px; }
+.wl-swatch:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
 .wl-hint { flex: none; padding: 4px 8px; border-top: 1px solid var(--border); background: var(--surface-2); font-size: .6875rem; color: var(--text); }
 .wl-link { padding: 0; color: var(--primary); text-decoration: underline; font: inherit; }
 
