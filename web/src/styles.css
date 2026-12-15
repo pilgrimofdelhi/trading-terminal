@@ -840,6 +840,8 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .sc-row .sym { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); }
 .sc-row .sym .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-row .r { text-align: right; }
+/* A and L, the price scale: one letter each, held to a square so it is still a target. */
+.rangebar .scale-al { min-width: 18px; justify-content: center; text-align: center; }
 .sc-note, .sc-note-h { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-note { color: var(--dim); }
 @container (max-width: 380px) { .sc-head, .sc-row { grid-template-columns: minmax(80px, 1fr) 62px 56px 30px; } .sc-head > :nth-child(4), .sc-row > :nth-child(4), .sc-note, .sc-note-h { display: none; } }

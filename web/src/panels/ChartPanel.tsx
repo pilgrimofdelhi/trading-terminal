@@ -3111,16 +3111,17 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         <button
           class="tb"
           classList={{ on: autoScale() }}
-          data-tip="Auto scale — the price axis follows the bars on screen. Dragging the chart up or down, or dragging the price axis, turns it off; click to turn it back on."
+          aria-pressed={autoScale()}
+          data-tip="Auto-fit the price scale — the price axis follows the bars on screen. Dragging the chart up or down, or dragging the price axis, turns it off; click to turn it back on."
           onClick={() => send({ t: 'autoScale', id: sid })}
         >
           <span>AUTO</span>
         </button>
-        <button class="tb" classList={{ on: !props.panel.log }} data-tip="Linear price axis" onClick={() => patchPanel(id, { log: false })}>
-          <span>LIN</span>
+        <button class="tb scale-al" classList={{ on: !props.panel.log }} aria-pressed={!props.panel.log} aria-label={tl('Arithmetic (linear) price scale')} data-tip="Arithmetic (linear) price scale" onClick={() => patchPanel(id, { log: false })}>
+          <span>A</span>
         </button>
-        <button class="tb" classList={{ on: props.panel.log }} data-tip="Logarithmic price axis — equal percentage moves take equal space" onClick={() => patchPanel(id, { log: true })}>
-          <span>LOG</span>
+        <button class="tb scale-al" classList={{ on: props.panel.log }} aria-pressed={props.panel.log} aria-label={tl('Logarithmic price scale')} data-tip="Logarithmic price scale — equal percentage moves take equal space" onClick={() => patchPanel(id, { log: true })}>
+          <span>L</span>
         </button>
         <button class="tb" data-tip="Reset view — the last bars, every axis autoscaling" onClick={() => send({ t: 'resetView', id: sid })}>
           <Icon name="reset" size={11} />
