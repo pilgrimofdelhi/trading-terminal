@@ -181,12 +181,28 @@ export function clampToWindow(p: { x: number; y: number }, width: number, keep: 
 const rupees = (v: number | null | undefined): string => (v == null || !Number.isFinite(v) ? '–' : `₹${v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 export const TYPE_WORDS: Record<OrderType, string> = { market: 'Market', limit: 'Limit', stop: 'Stop', stopLimit: 'Stop-limit' };
 
-/** The place button's words: the whole order in a line — `Buy 120 RELIANCE @ ₹1,283.70 Limit · Paper`. */
+/**
+ * The place button's words: the whole order in a line, without the broker
+ * (shown as a tag beside it) — `Buy 120 RELIANCE · ₹1,283.70 limit`.
+ */
 export function goLabel(t: Pick<TicketState, 'side' | 'qty' | 'type' | 'price' | 'trigger' | 'broker'>, symbol: string): string {
   const c = CAPS[t.broker];
   if (!c.enabled) return `${c.label}: live orders arrive in Phase E`;
-  const at = t.type === 'market' ? 'at Market' : t.type === 'limit' ? `@ ${rupees(t.price)} Limit` : t.type === 'stop' ? `Stop ${rupees(t.trigger)}` : `Stop ${rupees(t.trigger)} → ${rupees(t.price)}`;
-  return `${t.side === 'buy' ? 'Buy' : 'Sell'} ${t.qty ?? 0} ${symbol} ${at} · ${c.label}`;
+  const at = t.type === 'market' ? 'market' : t.type === 'limit' ? `${rupees(t.price)} limit` : t.type === 'stop' ? `stop ${rupees(t.trigger)}` : `stop ${rupees(t.trigger)} → ${rupees(t.price)}`;
+  return `${t.side === 'buy' ? 'Buy' : 'Sell'} ${t.qty ?? 0} ${symbol} · ${at}`;
+}
+
+/**
+ * What the target earns: rupees for the whole quantity (the target exits all
+ * of it) and the multiple of the stop's risk — null without a target, a
+ * quantity, or a target on the right side of the entry.
+ */
+export function rewardOf(side: Side, entry: number | null, stop: number | null, target: number | null, qty: number | null): { rs: number; r: number | null } | null {
+  if (entry === null || target === null || !qty || !(qty > 0)) return null;
+  const per = side === 'buy' ? target - entry : entry - target;
+  if (!(per > 0)) return null;
+  const risk = stop === null ? null : side === 'buy' ? entry - stop : stop - entry;
+  return { rs: per * qty, r: risk !== null && risk > 0 ? per / risk : null };
 }
 
 /** Product chips' short names, with the long ones in their tips. */

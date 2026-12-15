@@ -181,7 +181,7 @@ const SCENES = [
   }],
   ['chart-ticket-sell', '.ct-dock', { type: 'chart' }, async (page) => {
     await fullTicket(page, 'sell');
-    await page.locator('.ct-dock .ct-broker button', { hasText: 'Dhan' }).first().click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-broker select').first().selectOption('dhan', { timeout: 4000 });
     await page.locator('.ct-dock .ct-adv').click();
     await page.waitForTimeout(400);
   }],

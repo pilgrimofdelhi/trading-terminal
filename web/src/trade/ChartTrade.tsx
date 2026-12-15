@@ -56,7 +56,7 @@ import {
   withType,
 } from '../lib/order-model';
 import { api, type InstrumentFacts, istDate, type Risk, type TradeSettings } from '../lib/trade';
-import { clampToWindow, type Field, goLabel, keyAction, openTicket, parseLevel, PRODUCT_CHIPS, problemsByField, R_PRESETS, rTarget, ruleStopOf, SIZE_STEP, sizeOf, type SizeUnit, type Stage, stepValue, type StopBy } from '../lib/ticket-flow';
+import { clampToWindow, type Field, goLabel, keyAction, openTicket, parseLevel, PRODUCT_CHIPS, problemsByField, R_PRESETS, rewardOf, rTarget, ruleStopOf, SIZE_STEP, sizeOf, type SizeUnit, type Stage, stepValue, type StopBy } from '../lib/ticket-flow';
 import { cancelLine, refreshBook, setTicketDraft, watchBook } from './paper-lines';
 
 const inr = (v: number | null | undefined, digits = 2): string => (v == null || !Number.isFinite(v) ? '–' : v.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits }));
@@ -431,7 +431,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
 
   const focusField = (f: Field) => {
     const at = `[data-field="${f}"]`;
-    const el = root?.querySelector<HTMLElement>(`${at} input`) ?? root?.querySelector<HTMLElement>(`${at} button[aria-checked="true"], ${at} button:not([tabindex="-1"])`);
+    const el = root?.querySelector<HTMLElement>(`${at} input, ${at} select`) ?? root?.querySelector<HTMLElement>(`${at} button[aria-checked="true"], ${at} button:not([tabindex="-1"])`);
     el?.focus();
     if (el instanceof HTMLInputElement) el.select();
   };
@@ -508,6 +508,27 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     return `The rulebook’s stop: the farthest of today’s low, ${r.minStopPct}% and ${r.atrStopMult} × daily ATR — here ${words}${day() ? '' : ' (today’s low and ATR come from Trade Plan; this stock is not on it)'}. It follows the entry until you move it.${sl}`;
   };
 
+  const reward = () => rewardOf(side(), entry(), t().stopOn ? t().stopLoss : null, t().targetOn ? t().target : null, t().qty);
+  /** The entry's distance from the last price, under the entry. */
+  const vsLast = (v: number | null): string => {
+    const l = last();
+    if (l === null || v === null || !(l > 0)) return '';
+    const p = ((v - l) / l) * 100;
+    return Math.abs(p) < 0.005 ? 'at the last price' : `${pctText(p)} vs last`;
+  };
+  const paperCnc = () => side() === 'buy' && t().product === 'delivery' && t().broker === 'paper';
+  const RChips = (p: { on: boolean }) => (
+    <span class="ct-rs" role="group" aria-label="Target in R">
+      <For each={R_PRESETS}>
+        {(r) => (
+          <button class="ct-r" classList={{ on: p.on && targetR() === r }} aria-pressed={p.on && targetR() === r} data-tip={`A target ${r} × the stop’s distance past the entry`} onClick={() => (setTargetR(r), set({ targetOn: true }))}>
+            {r}R
+          </button>
+        )}
+      </For>
+    </span>
+  );
+
   return (
     <aside
       ref={root}
@@ -526,11 +547,12 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
             ⠿
           </button>
         </Show>
-        <Show when={compact()} fallback={<b class="ct-sym">{symbol()}</b>}>
-          <b class="ct-sym">
-            <span class="ct-sideword">{side() === 'buy' ? 'Buy' : 'Sell'}</span> {symbol()}
-          </b>
-        </Show>
+        <b class="ct-sym">
+          <Show when={compact()}>
+            <span class="ct-sideword">{side() === 'buy' ? 'Buy' : 'Sell'}</span>{' '}
+          </Show>
+          {symbol()}
+        </b>
         <span class="ct-last num" data-tip="Last price">
           {inr(last())}
         </span>
@@ -554,66 +576,68 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
       </header>
 
       <fieldset class="ct-body" inert={stage() === 'review'}>
-        <Show when={!compact()}>
-          <div class="ct-chips">
-            <Seg
-              label="Broker"
-              class="ct-broker"
-              items={BROKERS.map((b) => ({ id: b.id, label: b.label, later: !b.enabled, tip: b.enabled ? 'Stonky’s paper broker: no real order, no money moves' : `${b.why} Pick it to see its own fields.` }))}
-              value={t().broker}
-              onPick={(b) => set({ broker: b })}
-            />
-            <Seg
-              label="Product"
-              field="product"
-              items={PRODUCT_CHIPS.map((p) => ({
-                id: p.id,
-                label: p.label,
-                badge: p.id === 'mtf' && mtf().eligible && mtf().leverage ? `${Math.round(mtf().leverage! * 10) / 10}×` : undefined,
-                disabled: p.id === 'mtf' && !mtf().eligible,
-                tip: p.id === 'mtf' && !mtf().eligible ? 'Not on the MTF list' : `${p.tip}${t().broker !== 'paper' ? ` · ${BROKER_WORDS[t().broker as 'dhan' | 'zerodha'].product[p.id]}` : ''}`,
-              }))}
-              value={t().product}
-              onPick={pickProduct}
+        <div class="ct-bar">
+          <Show when={!compact()}>
+            <div class="ct-sides" role="radiogroup" aria-label="Side" data-field="side">
+              <For each={['buy', 'sell'] as Side[]}>
+                {(s) => (
+                  <button role="radio" aria-checked={side() === s} tabIndex={side() === s ? 0 : -1} class={`ct-side ct-side-${s}`} classList={{ on: side() === s }} onClick={() => pickSide(s)} onKeyDown={(e) => (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && (e.preventDefault(), pickSide(e.key === 'ArrowLeft' ? 'buy' : 'sell'), (e.currentTarget.parentElement?.querySelector(`.ct-side-${e.key === 'ArrowLeft' ? 'buy' : 'sell'}`) as HTMLElement | null)?.focus())}>
+                    {s === 'buy' ? 'Buy' : 'Sell'}
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+          <div class="ct-picks">
+            <Show when={!compact()}>
+              <Pick
+                label="Broker"
+                class="ct-broker"
+                warn={t().broker === 'paper'}
+                items={BROKERS.map((b) => ({ id: b.id, label: b.label, tip: b.enabled ? 'Broker: Stonky’s paper broker — no real order, no money moves' : `Broker: ${b.why} Picked, it shows its own fields.` }))}
+                value={t().broker}
+                onPick={(b) => set({ broker: b })}
+              />
+              <Pick
+                label="Product"
+                field="product"
+                items={PRODUCT_CHIPS.map((p) => ({
+                  id: p.id,
+                  label: p.id === 'mtf' && mtf().eligible && mtf().leverage ? `MTF ${Math.round(mtf().leverage! * 10) / 10}×` : p.label,
+                  disabled: p.id === 'mtf' && !mtf().eligible,
+                  tip: p.id === 'mtf' && !mtf().eligible ? 'Not on the MTF list' : `${p.tip}${t().broker !== 'paper' ? ` · ${BROKER_WORDS[t().broker as 'dhan' | 'zerodha'].product[p.id]}` : ''}`,
+                }))}
+                value={t().product}
+                onPick={pickProduct}
+              />
+            </Show>
+            <Pick
+              label="Order type"
+              field="type"
+              class="ct-types"
+              items={TYPES.map((k) => ({ id: k.id, label: k.label, tip: `${k.label}: ${k.tip}${t().broker !== 'paper' ? ` · ${BROKER_WORDS[t().broker as 'dhan' | 'zerodha'].type[k.id]}` : ''}` }))}
+              value={t().type}
+              onPick={(ty) => setT((x) => withType(x, ty, last(), tick()))}
             />
           </div>
-          <Err text={err('product')} />
-          <div class="ct-sides" role="radiogroup" aria-label="Side" data-field="side">
-            <For each={['sell', 'buy'] as Side[]}>
-              {(s) => (
-                <button role="radio" aria-checked={side() === s} tabIndex={side() === s ? 0 : -1} class={`ct-side ct-side-${s}`} classList={{ on: side() === s }} onClick={() => pickSide(s)} onKeyDown={(e) => (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && (e.preventDefault(), pickSide(e.key === 'ArrowLeft' ? 'sell' : 'buy'), (e.currentTarget.parentElement?.querySelector(`.ct-side-${e.key === 'ArrowLeft' ? 'sell' : 'buy'}`) as HTMLElement | null)?.focus())}>
-                  {s === 'buy' ? 'Buy' : 'Sell'}
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
-
-        <Seg
-          label="Order type"
-          field="type"
-          class="ct-types"
-          items={TYPES.map((k) => ({ id: k.id, label: k.label, tip: `${k.tip}${t().broker !== 'paper' ? ` · ${BROKER_WORDS[t().broker as 'dhan' | 'zerodha'].type[k.id]}` : ''}` }))}
-          value={t().type}
-          onPick={(ty) => setT((x) => withType(x, ty, last(), tick()))}
-        />
+        </div>
+        <Err text={err('product')} />
 
         <div class="ct-grid">
           <Show when={t().type === 'market'}>
-            <div class="ct-row" data-field="price">
-              <span class="ct-lab">Entry</span>
-              <span class="ct-market num" data-tip="A market order fills at the best price now">
-                Market ≈ ₹{inr(last())}
+            <Row label="Price" field="price" sub={`≈ ₹${inr(last())}`}>
+              <span class="ct-market" data-tip="A market order fills at the best price now">
+                Market
               </span>
-            </div>
+            </Row>
           </Show>
           <Show when={needsTrigger(t().type)}>
-            <Row label="Trigger" field="trigger" error={err('trigger')} meta={<Meta top={last() !== null && t().trigger !== null ? pctText((t().trigger! - last()!) / last()! * 100) : ''} bottom="from last" />}>
+            <Row label="Trigger" field="trigger" error={err('trigger')} sub={vsLast(t().trigger)}>
               <Stepper label="Trigger" value={t().trigger} step={tick()} onChange={(v) => set({ trigger: v })} />
             </Row>
           </Show>
           <Show when={needsPrice(t().type)}>
-            <Row label={t().type === 'limit' ? 'Limit' : 'Limit at'} field="price" error={err('price')} meta={<Meta top={last() !== null && t().price !== null ? pctText((t().price! - last()!) / last()! * 100) : ''} bottom="from last" />}>
+            <Row label={t().type === 'limit' ? 'Limit price' : 'Then limit at'} field="price" error={err('price')} sub={vsLast(t().price)}>
               <Stepper label={t().type === 'limit' ? 'Limit price' : 'Limit price after the trigger'} value={t().price} step={tick()} onChange={(v) => set({ price: v })} />
             </Row>
           </Show>
@@ -622,25 +646,27 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
             <Show
               when={t().stopOn}
               fallback={
-                <div class="ct-row" data-field="stopLoss">
-                  <span class="ct-lab">Stop</span>
-                  <Show when={side() === 'buy' && t().product === 'delivery' && t().broker === 'paper'} fallback={<button class="ct-add" onClick={() => set({ stopOn: true, stopLoss: t().stopLoss ?? ruleStopOf(side(), entry(), stopRules(), null, null, tick())?.price ?? null })}>+ Stop-loss</button>}>
-                    <span class="ct-note">CNC on paper is unmanaged: no stop or target (pick MIS or MTF)</span>
+                <Row label="Stop loss" field="stopLoss" sub={paperCnc() ? 'CNC on paper is unmanaged: pick MIS or MTF for a stop' : undefined}>
+                  <Show when={!paperCnc()} fallback={<span class="ct-market">None</span>}>
+                    <button class="ct-add" onClick={() => set({ stopOn: true, stopLoss: t().stopLoss ?? ruleStopOf(side(), entry(), stopRules(), null, null, tick())?.price ?? null })}>
+                      + Add stop
+                    </button>
                   </Show>
-                </div>
+                </Row>
               }
             >
               <Row
-                label="Stop"
-                tone="sl"
+                label="Stop loss"
                 field="stopLoss"
                 error={err('stopLoss')}
                 tag={
                   <Show when={stopBy()} fallback={!stopRequired() ? <button class="ct-x-mini" aria-label="Remove the stop-loss" data-tip="No stop-loss" onClick={() => set({ stopOn: false })}>×</button> : undefined}>
-                    <span class="ct-rule" data-tip={stopRuleTip()}>rule</span>
+                    <span class="ct-rule" tabIndex={0} data-tip={stopRuleTip()}>
+                      rule
+                    </span>
                   </Show>
                 }
-                meta={<Meta top={distanceText(entry(), t().stopLoss)} bottom={entry() !== null && t().stopLoss !== null ? `₹${inr(Math.abs(entry()! - t().stopLoss!))}/sh` : ''} />}
+                sub={entry() !== null && t().stopLoss !== null ? `${distanceText(entry(), t().stopLoss)} · ₹${inr(Math.abs(entry()! - t().stopLoss!))}/sh` : ''}
               >
                 <Stepper label="Stop-loss" value={t().stopLoss} step={tick()} parse={(s) => parseLevel(s, { entry: entry(), below: side() === 'buy', tick: tick() })} hint="A price, or % from the entry (1.5%)" onChange={(v) => typed('stopLoss', v)} />
               </Row>
@@ -648,12 +674,31 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
           </Show>
 
           <Row
-            label={UNITS.find((u) => u.id === unit())!.name}
+            label={side() === 'buy' && rules() ? 'Size' : 'Quantity'}
             field="qty"
             error={err('qty')}
-            meta={
+            tag={
               <Show when={side() === 'buy' && rules()}>
                 <Seg label="Size in" class="ct-units" items={UNITS.map((u) => ({ id: u.id, label: u.label, tip: u.tip }))} value={unit()} onPick={(u) => setUnit(u)} />
+              </Show>
+            }
+            subTip={sizing().capped ? `Capped by the largest position (${rules()?.maxNotionalPct ?? 50}% of capital)` : undefined}
+            sub={
+              <Show when={side() === 'sell' && t().broker === 'paper' && facts()} fallback={
+                <>
+                  <Show when={unit() !== 'qty'}>
+                    <b>{t().qty ?? 0} shares</b>
+                    {' · '}
+                  </Show>
+                  {riskRs() !== null ? `₹${inr(riskRs(), 0)} risk${unit() === 'qty' && riskPct() !== null ? ` · ${riskPct()!.toFixed(2)}%` : ''}` : side() === 'buy' && !t().stopOn ? 'no stop: not sized by risk' : `value ₹${inr(notional(), 0)}`}
+                  {sizing().capped ? ' · capped' : ''}
+                </>
+              }>
+                {(f) => (
+                  <span data-tip={f().managed ? 'The managed position is exited from Positions' : 'Paper sells close what is held'}>
+                    Sellable {f().sellable.cnc} CNC · {f().sellable.intraday} MIS · {f().sellable.mtf} MTF
+                  </span>
+                )}
               </Show>
             }
           >
@@ -672,80 +717,55 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
               <Stepper label="Quantity" value={t().qty} step={1} whole onChange={(v) => set({ qty: v === null ? null : Math.max(0, Math.round(v)) })} />
             </Show>
           </Row>
-          <p class="ct-sub num" data-tip={sizing().capped ? `Capped by the largest position (${rules()?.maxNotionalPct ?? 50}% of capital)` : undefined}>
-            <Show when={side() === 'sell' && t().broker === 'paper' && facts()} fallback={
-              <>
-                <Show when={unit() !== 'qty'}>
-                  <b>{t().qty ?? 0} sh</b>
-                  {' · '}
-                </Show>
-                {riskRs() !== null ? `risk ₹${inr(riskRs(), 0)}${riskPct() !== null ? ` (${riskPct()!.toFixed(2)}%)` : ''}` : side() === 'buy' && !t().stopOn ? 'no stop: not sized by risk' : `value ₹${inr(notional(), 0)}`}
-                {sizing().capped ? ' · capped' : ''}
-              </>
-            }>
-              {(f) => (
-                <span data-tip={f().managed ? 'The managed position is exited from Positions' : 'Paper sells close what is held'}>
-                  Sellable: {f().sellable.cnc} CNC · {f().sellable.intraday} MIS · {f().sellable.mtf} MTF
-                </span>
-              )}
-            </Show>
-          </p>
 
-          <Show when={bracketable() && !compact() && !(side() === 'buy' && t().product === 'delivery' && t().broker === 'paper')}>
+          <Show when={bracketable() && !compact() && !paperCnc()}>
             <Show
               when={t().targetOn}
               fallback={
-                <div class="ct-row" data-field="target">
-                  <span class="ct-lab">Target</span>
-                  <div class="ct-presets">
-                    <button class="ct-add" onClick={() => (setTargetR(2), set({ targetOn: true }))} data-tip="A target at 2R (optional)">
-                      + Target
-                    </button>
-                    <For each={R_PRESETS}>
-                      {(r) => (
-                        <button class="ct-r" data-tip={`A target ${r} × the stop’s distance past the entry`} onClick={() => (setTargetR(r), set({ targetOn: true }))}>
-                          {r}R
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                </div>
+                <Row label="Target" field="target" tag={<RChips on={false} />}>
+                  <button class="ct-add" onClick={() => (setTargetR(2), set({ targetOn: true }))} data-tip="An optional target, at 2R: it exits the whole position">
+                    + Add target
+                  </button>
+                </Row>
               }
             >
               <Row
                 label="Target"
-                tone="tp"
                 field="target"
                 error={err('target')}
-                tag={<button class="ct-x-mini" aria-label="Remove the target" data-tip="No target" onClick={() => set({ targetOn: false })}>×</button>}
-                meta={<Meta top={distanceText(entry(), t().target)} bottom={rr().rr !== null ? `${rr().rr!.toFixed(1)}R` : ''} />}
+                tag={
+                  <>
+                    <RChips on />
+                    <button class="ct-x-mini" aria-label="Remove the target" data-tip="No target" onClick={() => set({ targetOn: false })}>
+                      ×
+                    </button>
+                  </>
+                }
+                aux={t().qty ? `Exits all ${t().qty} sh at target` : 'Exits the whole position'}
+                sub={reward() ? <span class="ct-reward">{`+₹${inr(reward()!.rs, 0)}${reward()!.r !== null ? ` · ${reward()!.r!.toFixed(1)}R` : ''}`}</span> : distanceText(entry(), t().target)}
+                subTip={`${distanceText(entry(), t().target)} from the entry. The target closes 100% of the position.`}
               >
                 <Stepper label="Target" value={t().target} step={tick()} parse={(s) => parseLevel(s, { entry: entry(), below: side() !== 'buy', tick: tick(), risk: rr().risk })} hint="A price, % from the entry (3%) or R (2r)" onChange={(v) => typed('target', v)} />
               </Row>
-              <div class="ct-presets ct-presets-on">
-                <For each={R_PRESETS}>
-                  {(r) => (
-                    <button class="ct-r" classList={{ on: targetR() === r }} aria-pressed={targetR() === r} onClick={() => setTargetR(r)}>
-                      {r}R
-                    </button>
-                  )}
-                </For>
-              </div>
             </Show>
           </Show>
         </div>
 
         <Show when={!compact()}>
           <button class="ct-adv" aria-expanded={advanced()} onClick={() => setAdvanced(!advanced())}>
-            <span aria-hidden="true">{advanced() ? '▾' : '▸'}</span> Advanced
+            <span class="ct-adv-word">
+              <span aria-hidden="true">{advanced() ? '▾' : '▸'}</span> Advanced
+            </span>
             <span class="ct-adv-what">
-              {[t().validity === 'ioc' ? 'IOC' : 'Day', t().disclosedQty ? `disclosed ${t().disclosedQty}` : 'disclosed', t().amo ? 'AMO on' : 'AMO', 'tag', ...(t().broker !== 'paper' ? [`${caps().label}’s own`] : [])].join(' · ')}
+              {(() => {
+                const on = [...(t().validity === 'ioc' ? ['IOC'] : []), ...(t().disclosedQty ? [`disclosed ${t().disclosedQty}`] : []), ...(t().amo ? ['AMO'] : [])];
+                return [...(on.length ? on : ['validity, disclosed qty, AMO, tag']), ...(t().broker !== 'paper' ? [`${caps().label}’s own`] : [])].join(' · ');
+              })()}
             </span>
           </button>
           <Show when={advanced()}>
             <div class="ct-advbox" data-field="advanced">
-              <div class="ct-row" data-field="validity">
-                <span class="ct-lab">Validity</span>
+              <Row label="Validity" field="validity" error={err('validity')}>
                 <Seg
                   label="Validity"
                   items={[
@@ -755,9 +775,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                   value={t().validity}
                   onPick={(v) => set({ validity: v as 'day' | 'ioc' })}
                 />
-              </div>
-              <Err text={err('validity')} />
-              <Row label="Disc. qty" field="advanced" error={err('advanced')}>
+              </Row>
+              <Row label="Disclosed qty" field="advanced" error={err('advanced')}>
                 <Stepper label="Disclosed qty" value={t().disclosedQty} step={1} whole tip={`Shown in the book; at least ${caps().minDisclosedPct}% of the qty${t().broker === 'paper' ? ' (the paper broker has no book: checked only)' : ''}`} onChange={(v) => set({ disclosedQty: v || null })} />
               </Row>
               <label class="ct-check" data-tip={caps().amo ? 'After-market order: sent at the next open' : 'The paper broker takes orders in the session only'}>
@@ -769,31 +788,30 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
               </p>
               <Show when={t().broker === 'dhan'}>
                 <div class="ct-extras">
-                  <span class="ct-lab">Dhan only</span>
-                  <div class="ct-row">
-                    <span class="ct-lab">AMO time</span>
-                    <select class="box" aria-label="AMO time" value={t().extras.dhan.amoTime ?? 'OPEN'} disabled={!t().amo} onChange={(e) => set({ extras: { ...t().extras, dhan: { ...t().extras.dhan, amoTime: e.currentTarget.value as 'OPEN' } } })}>
+                  <span class="ct-extras-head">Dhan only</span>
+                  <Row label="AMO time">
+                    <select class="ct-select" aria-label="AMO time" value={t().extras.dhan.amoTime ?? 'OPEN'} disabled={!t().amo} onChange={(e) => set({ extras: { ...t().extras, dhan: { ...t().extras.dhan, amoTime: e.currentTarget.value as 'OPEN' } } })}>
                       <option value="PRE_OPEN">Pre-open</option>
                       <option value="OPEN">At the open</option>
                       <option value="OPEN_30">30 min after</option>
                       <option value="OPEN_60">60 min after</option>
                     </select>
-                  </div>
-                  <Row label="Trail ₹">
+                  </Row>
+                  <Row label="Trailing jump ₹">
                     <Stepper label="Trailing jump ₹ (super order)" value={t().extras.dhan.trailingJump ?? null} step={tick()} onChange={(v) => set({ extras: { ...t().extras, dhan: { ...t().extras.dhan, trailingJump: v ?? undefined } } })} />
                   </Row>
                 </div>
               </Show>
               <Show when={t().broker === 'zerodha'}>
                 <div class="ct-extras">
-                  <span class="ct-lab">Zerodha only</span>
-                  <Row label="Iceberg">
+                  <span class="ct-extras-head">Zerodha only</span>
+                  <Row label="Iceberg legs">
                     <Stepper label="Iceberg legs" value={t().extras.kite.icebergLegs ?? null} step={1} whole onChange={(v) => set({ extras: { ...t().extras, kite: { ...t().extras.kite, icebergLegs: v || undefined } } })} />
                   </Row>
-                  <Row label="TTL min">
+                  <Row label="TTL minutes">
                     <Stepper label="TTL minutes" value={t().extras.kite.validityTtl ?? null} step={1} whole onChange={(v) => set({ extras: { ...t().extras, kite: { ...t().extras.kite, validityTtl: v || undefined } } })} />
                   </Row>
-                  <Row label="Protect %">
+                  <Row label="Market protection %">
                     <Stepper label="Market protection %" value={t().extras.kite.marketProtection ?? null} step={1} whole tip="-1: automatic" onChange={(v) => set({ extras: { ...t().extras, kite: { ...t().extras.kite, marketProtection: v ?? undefined } } })} />
                   </Row>
                 </div>
@@ -813,30 +831,55 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
           when={stage() === 'review'}
           fallback={
             <>
-              <dl class="ct-strip" classList={{ short: compact() }}>
-                <Fig label="Risk" value={riskRs() !== null ? `₹${inr(riskRs(), 0)}` : '–'} tone={riskRs() !== null ? 'bear' : undefined} tip={`Lost if the stop-loss is hit${riskPct() !== null ? `: ${riskPct()!.toFixed(2)}% of capital` : ''}`} />
-                <Fig label="R:R" value={rr().rr !== null ? `1 : ${rr().rr!.toFixed(2)}` : '–'} tip="Reward ÷ risk, to the target" />
-                <Fig label="Margin" value={`₹${inr(margin(), 0)}`} tip={t().product === 'intraday' ? `Intraday at ${facts()?.misLeverage ?? 5}× · value ₹${inr(notional())}` : t().product === 'mtf' ? `MTF at ${mtf().leverage ?? 4}× · value ₹${inr(notional())}` : `Delivery: paid in full · value ₹${inr(notional())}`} />
-                <Show when={!compact()}>
-                  <Fig label="Value" value={`₹${inr(notional(), 0)}`} />
-                  <Fig label="Available" value={risk()?.paper ? `₹${inr(risk()!.paper!.available, 0)}` : '–'} tip="The paper account’s money free for new orders" />
-                  <Fig label="Charges" value={`≈ ₹${inr(charges().total)}`} tip={`This order: brokerage ₹${inr(charges().brokerage)}, STT ₹${inr(charges().stt)}, exchange ₹${inr(charges().exchange)}, GST ₹${inr(charges().gst)}, stamp ₹${inr(charges().stamp)} (the journal's estimate)`} />
-                </Show>
-              </dl>
+              <div class="ct-sum">
+                <p class="ct-sum-main num">
+                  <Show when={riskRs() !== null || side() === 'buy'} fallback={
+                    <span data-tip="The order’s value: price × quantity">
+                      <span class="ct-k">Value</span> <b>₹{inr(notional(), 0)}</b>
+                    </span>
+                  }>
+                    <span data-tip={`Lost if the stop-loss is hit${riskPct() !== null ? `: ${riskPct()!.toFixed(2)}% of capital` : ''}`}>
+                      <span class="ct-k">Risk</span> <b>{riskRs() !== null ? `₹${inr(riskRs(), 0)}` : '–'}</b>
+                    </span>
+                  </Show>
+                  <Show when={reward()}>
+                    {(w) => (
+                      <span data-tip="Made if the target is hit: the whole quantity exits there">
+                        <span class="ct-k"> → Reward</span> <b>₹{inr(w().rs, 0)}</b>
+                      </span>
+                    )}
+                  </Show>
+                  <span class="ct-rr" data-tip="Risk : reward, to the target">
+                    {rr().rr !== null ? `1 : ${rr().rr!.toFixed(1)}` : riskPct() !== null ? `${riskPct()!.toFixed(2)}% of capital` : ''}
+                  </span>
+                </p>
+                <p class="ct-sum-more num">
+                  <span data-tip={`${t().product === 'intraday' ? `Intraday at ${facts()?.misLeverage ?? 5}×` : t().product === 'mtf' ? `MTF at ${mtf().leverage ?? 4}×` : 'Delivery: paid in full'} · value ₹${inr(notional(), 0)}`}>
+                    Margin ₹{inr(margin(), 0)}
+                  </span>
+                  <Show when={!compact()}>
+                    <span data-tip="The paper account’s money free for new orders"> · free {risk()?.paper ? `₹${inr(risk()!.paper!.available, 0)}` : '–'}</span>
+                    <span data-tip={`This order: brokerage ₹${inr(charges().brokerage)}, STT ₹${inr(charges().stt)}, exchange ₹${inr(charges().exchange)}, GST ₹${inr(charges().gst)}, stamp ₹${inr(charges().stamp)} (the journal's estimate)`}> · fees ₹{inr(charges().total, 0)}</span>
+                  </Show>
+                </p>
+              </div>
               <button class="ct-go" classList={{ sell: side() === 'sell' }} disabled={!caps().enabled || busy()} onClick={review} data-tip="Review, then place (Enter, Enter)">
-                {goLabel(t(), symbol())}
+                <span class="ct-go-what">{goLabel(t(), symbol()).replace(' · ', '\u00a0· ')}</span>
+                <Show when={caps().enabled && t().broker === 'paper'}>
+                  <span class="ct-paper">paper</span>
+                </Show>
               </button>
             </>
           }
         >
           <div class="ct-review" role="group" aria-label="Review the order">
-            <p class="ct-review-head">
-              <b>Review</b> · Paper — no real order
-            </p>
+            <p class="ct-review-head">Review · paper, no real order</p>
             <p class="ct-review-what">{summary(t(), symbol(), last())}</p>
             <p class="ct-review-figs num">
-              {riskRs() !== null ? `Risk ₹${inr(riskRs(), 0)}${riskPct() !== null ? ` (${riskPct()!.toFixed(2)}%)` : ''} · ` : ''}
-              {rr().rr !== null ? `R:R 1:${rr().rr!.toFixed(2)} · ` : ''}margin ₹{inr(margin(), 0)} · charges ≈ ₹{inr(charges().total)}
+              {riskRs() !== null ? `Risk ₹${inr(riskRs(), 0)}${riskPct() !== null ? ` (${riskPct()!.toFixed(2)}%)` : ''}` : ''}
+              {reward() ? ` → reward ₹${inr(reward()!.rs, 0)}` : ''}
+              {rr().rr !== null ? ` · 1:${rr().rr!.toFixed(1)}` : ''}
+              {riskRs() !== null ? ' · ' : ''}margin ₹{inr(margin(), 0)} · charges ≈ ₹{inr(charges().total)}
             </p>
             <Show when={sendError()}>{(e) => <p class="ct-error">{e()}</p>}</Show>
             <div class="ct-review-acts">
@@ -885,47 +928,51 @@ function Err(props: { text: string | null }) {
   );
 }
 
-/** A labelled line: label, control, a little to its right; its problem under it. */
-function Row(props: { label: string; field?: Field; tone?: 'sl' | 'tp'; tag?: JSX.Element; meta?: JSX.Element; error?: string | null; children: JSX.Element }) {
+/**
+ * One decision: its label (with a small control beside it: rule, units, R) on
+ * the left, its value on the right; under them, a quiet note left and the
+ * value's meaning right; its problem under that.
+ */
+function Row(props: { label: string; field?: Field; tag?: JSX.Element; aux?: JSX.Element; sub?: JSX.Element; subTip?: string; error?: string | null; children: JSX.Element }) {
   return (
-    <>
-      <div class="ct-row" classList={{ [`ct-${props.tone}`]: !!props.tone, bad: !!props.error }} data-field={props.field}>
-        <span class="ct-lab">
-          {props.label}
-          {props.tag}
-        </span>
-        {props.children}
-        <Show when={props.meta}>
-          <span class="ct-meta">{props.meta}</span>
-        </Show>
+    <div class="ct-row" classList={{ bad: !!props.error }} data-field={props.field}>
+      <div class="ct-line">
+        <span class="ct-lab">{props.label}</span>
+        {props.tag}
+        <span class="ct-val">{props.children}</span>
       </div>
+      <Show when={props.sub || props.aux}>
+        <div class="ct-line2">
+          <span class="ct-aux">{props.aux}</span>
+          <span class="ct-sub num" data-tip={props.subTip}>
+            {props.sub}
+          </span>
+        </div>
+      </Show>
       <Err text={props.error ?? null} />
-    </>
-  );
-}
-
-function Meta(props: { top: string; bottom: string }) {
-  return (
-    <>
-      <span class="num">{props.top}</span>
-      <small class="num">{props.bottom}</small>
-    </>
-  );
-}
-
-function Fig(props: { label: string; value: string; tip?: string; tone?: 'bull' | 'bear' }) {
-  return (
-    <div class="ct-fig" data-tip={props.tip}>
-      <dt>{props.label}</dt>
-      <dd class="num" classList={{ [`ct-${props.tone}`]: !!props.tone }}>
-        {props.value}
-      </dd>
     </div>
   );
 }
 
-/** A segmented choice: one tab stop, ← / → to move. */
-function Seg<T extends string>(props: { label: string; field?: Field; class?: string; items: { id: T; label: string; tip?: string; disabled?: boolean; later?: boolean; badge?: string }[]; value: T; onPick(v: T): void }) {
+/** A secondary choice as quiet text with a caret (a native select: one tab stop, ↑ / ↓ or a click to change). */
+function Pick<T extends string>(props: { label: string; field?: Field; class?: string; warn?: boolean; items: { id: T; label: string; tip?: string; disabled?: boolean }[]; value: T; onPick(v: T): void }) {
+  return (
+    <span class={`ct-pick ${props.class ?? ''}`} classList={{ warn: !!props.warn }} data-field={props.field} data-tip={props.items.find((i) => i.id === props.value)?.tip}>
+      <select aria-label={props.label} value={props.value} onChange={(e) => props.onPick(e.currentTarget.value as T)}>
+        <For each={props.items}>
+          {(it) => (
+            <option value={it.id} disabled={it.disabled} selected={it.id === props.value}>
+              {it.label}
+            </option>
+          )}
+        </For>
+      </select>
+    </span>
+  );
+}
+
+/** A small segmented choice: one tab stop, ← / → to move. */
+function Seg<T extends string>(props: { label: string; field?: Field; class?: string; items: { id: T; label: string; tip?: string; disabled?: boolean }[]; value: T; onPick(v: T): void }) {
   const move = (e: KeyboardEvent, i: number) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
@@ -943,11 +990,8 @@ function Seg<T extends string>(props: { label: string; field?: Field; class?: st
     <div class={`ct-seg ${props.class ?? ''}`} role="radiogroup" aria-label={props.label} data-field={props.field}>
       <For each={props.items}>
         {(it, i) => (
-          <button role="radio" aria-checked={props.value === it.id} tabIndex={props.value === it.id ? 0 : -1} classList={{ on: props.value === it.id, later: !!it.later }} disabled={it.disabled} data-tip={it.tip} onClick={() => props.onPick(it.id)} onKeyDown={(e) => move(e, i())}>
+          <button role="radio" aria-checked={props.value === it.id} tabIndex={props.value === it.id ? 0 : -1} classList={{ on: props.value === it.id }} disabled={it.disabled} data-tip={it.tip} onClick={() => props.onPick(it.id)} onKeyDown={(e) => move(e, i())}>
             {it.label}
-            <Show when={it.badge}>
-              <small class="ct-badge">{it.badge}</small>
-            </Show>
           </button>
         )}
       </For>
@@ -955,10 +999,10 @@ function Seg<T extends string>(props: { label: string; field?: Field; class?: st
   );
 }
 
-/** A number with − and + a step either side; ↑ / ↓ step too (Shift: ten); typed, read on Enter or leaving. */
+/** A number, borderless, with ▴ / ▾ beside it on hover or focus; ↑ / ↓ step too (Shift: ten); typed, read on Enter or leaving. */
 function Stepper(props: { label: string; value: number | null; step: number; whole?: boolean; digits?: number; tip?: string; hint?: string; parse?(s: string): number | null; onChange(v: number | null): void }) {
   const step = (by: number) => props.onChange(stepValue(props.value, by, props.step, props.whole));
-  const shown = () => (props.value === null ? '' : props.whole ? String(props.value) : props.value.toFixed(props.digits ?? 2));
+  const shown = () => (props.value === null ? '' : props.whole ? props.value.toLocaleString('en-IN') : inr(props.value, props.digits ?? 2));
   const commit = (el: HTMLInputElement) => {
     if (el.value === shown()) return;
     const v = props.parse ? props.parse(el.value) : num(el.value.replace(/[,₹\s]/g, ''));
@@ -967,15 +1011,13 @@ function Stepper(props: { label: string; value: number | null; step: number; who
   };
   return (
     <div class="ct-stepper" data-tip={props.tip}>
-      <button type="button" tabIndex={-1} aria-label={`${props.label}: less`} onClick={() => step(-1)}>
-        −
-      </button>
       <input
-        class="box num"
+        class="ct-in num"
         inputMode="decimal"
         aria-label={props.label}
         title={props.hint}
         value={shown()}
+        onFocus={(e) => e.currentTarget.select()}
         onChange={(e) => commit(e.currentTarget)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') commit(e.currentTarget);
@@ -987,9 +1029,14 @@ function Stepper(props: { label: string; value: number | null; step: number; who
           }
         }}
       />
-      <button type="button" tabIndex={-1} aria-label={`${props.label}: more`} onClick={() => step(1)}>
-        +
-      </button>
+      <span class="ct-steps">
+        <button type="button" tabIndex={-1} aria-label={`${props.label}: more`} onClick={() => step(1)}>
+          ▴
+        </button>
+        <button type="button" tabIndex={-1} aria-label={`${props.label}: less`} onClick={() => step(-1)}>
+          ▾
+        </button>
+      </span>
     </div>
   );
 }

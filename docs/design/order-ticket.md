@@ -18,7 +18,7 @@ Measured on the first version, at 1024×700 (the dock 572 px tall):
 10. **The confirmation was a modal** that dimmed the whole screen and showed the order again as a paragraph.
 11. **It had no keyboard flow.** There were no ↑/↓ on prices, Enter opened a dialog, and nothing had focus when it opened.
 
-## The new layout
+## The v1 layout (superseded by v2 below)
 
 The panel is 300 px, the full chart height, and nothing scrolls on the common path at 1024×700:
 
@@ -60,6 +60,45 @@ When you press Buy or hit Enter, the footer turns into the **review**. The field
 - **Paper is visible without a banner.** The Paper chip is drawn in the warning colour, the button ends in "· Paper", and the review says "Paper — no real order". Picking Dhan or Zerodha shows their fields. Their button reads "Dhan: live orders arrive in Phase E", and the reason why sits above it.
 - **Drags don't reach the chart.** A drag on the header starts on the panel, whose pointer events never reach the chart. The ticket's lines on the chart are dragged as before.
 - **It still loads only with the first stock chart that shows the buttons** (the `ChartTrade` chunk). The app's own JS is unchanged.
+
+## v2: hierarchy (owner: "still too busy, too many elements competing")
+
+v1 fixed the scrolling, but every element still had the same weight. Counted on v1's buy ticket: 4 segmented bars (broker, product, side, type), each control with a border; 4 boxed − / + steppers; coloured capital labels (STOP red, TARGET green); a boxed "rule" badge; a % note to the right of every row; a 6-cell figures grid; and a bright two-line button. That is about 30 bordered boxes in 300 px. The eye had no first place to land.
+
+v2 keeps the behaviour (order model, keyboard flow, dragging, quick popover, lines on the chart) and redraws the layer above it in five levels:
+
+```
+┌ ⠿ MACPOWER 1,531.16                  ⤡  × ┐  1  the stock; the header washed in the side's colour, a 2 px edge of it
+│ [ Buy | Sell ]        Paper ▾  MIS ▾  Limit ▾│  1  side (one two-state toggle) · secondary choices as quiet text
+│                                            │
+│ Limit price                       1,531.15 │  2  the three decisions: label left, a large number right,
+│                               at the last price │     borderless (a hairline underline; ▴▾ on hover or focus)
+│ Stop loss  rule                   1,489.00 │
+│                          −2.75% · ₹42.15/sh │     one quiet line under each value, only what helps
+│ Size  % ₹ Qty                         0.50 │
+│                    118 shares · ₹4,974 risk │
+│ Target  1.5R 2R 3R ×              1,657.60 │  3  optional; its reward next to it
+│ Exits all 118 sh at target  +₹14,921 · 3.0R │
+│ ▸ Advanced  validity, disclosed qty, AMO, tag │
+├────────────────────────────────────────────┤  the one hairline
+│ Risk ₹4,974 → Reward ₹14,921         1 : 3.0 │  4  summary: two key figures and R:R
+│ Margin ₹36,135 · free ₹9,00,000 · fees ₹36  │     the rest quieter (value and the charges' parts in tips)
+│ [ Buy 118 MACPOWER · ₹1,531.15 limit  PAPER ] │  5  the action
+└────────────────────────────────────────────┘
+```
+
+- **Width 380 px** docked (320 px the quick popover). The extra 80 px let a label and its value share a line with room between them, so nothing needs a box to separate it.
+- **One accent per side.** Buy or sell tints the header (7 % wash, 2 px top edge), the picked side in the toggle and the button. Nothing else is coloured, apart from the reward (bull ink) and Paper (warning ink, as before).
+- **Secondary choices are quiet.** Broker, product and type are native selects drawn as muted text with a caret: one tab stop each, keyboard and screen readers as native, the current choice's meaning in its tip. MTF shows its leverage (`MTF 4.5×`), or is disabled when the stock is not on the list.
+- **Numbers carry the weight.** Values are 16 px semibold with tabular figures and Indian grouping (`1,531.15`; typing commas or ₹ still works). Labels are 13 px muted, in sentence case. The notes under the values are 11 px muted.
+- **Steppers appear only when wanted:** small ▴ / ▾ beside a value on hover or focus (always shown on touch). ↑ / ↓ (Shift ×10) work as before.
+- **The rule badge is now a dotted-underlined "rule" word.** Its tip is unchanged, and it is focusable.
+- **The target says what it earns:** `+₹14,921 · 3.0R` beside it, the % from the entry in its tip, and `Exits all 118 sh at target`. The paper service's target sells the whole position (exit reason `target`, docs/brokers/order-fields.md), and the line says so. The summary becomes `Risk ₹4,974 → Reward ₹14,921 · 1 : 3.0`. Without a target it shows the risk's % of capital. A sell without a stop shows the order's value instead of a risk.
+- **The button says the order without the broker** (`Buy 118 MACPOWER · ₹1,531.15 limit`, `goLabel`). Paper is a small outlined tag inside it. It is semibold, not bold, and a single line at 380 px.
+- **Spacing is 4/8 px:** 16 px side padding, 16 px between sections, 12 px between rows. The only divider is the hairline above the summary.
+- The review is unchanged in behaviour. It is drawn without its tinted box: a warning-ink heading, the order sentence, risk → reward, then Edit / Place.
+
+The audits' ticket scenes pick Dhan through the broker select (`.ct-broker select`).
 
 ## Audits
 

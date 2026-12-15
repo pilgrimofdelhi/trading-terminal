@@ -410,7 +410,7 @@ const SCENES = [
   }, { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-advanced', '.ct-dock', async (page) => {
     await fullTicket()(page);
-    await page.locator('.ct-dock .ct-broker button', { hasText: 'Dhan' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-broker select').selectOption('dhan', { timeout: 4000 });
     await page.locator('.ct-dock .ct-adv').click();
     await page.waitForTimeout(400);
   }, { doc: workspaceWith({ type: 'chart' }) }],
