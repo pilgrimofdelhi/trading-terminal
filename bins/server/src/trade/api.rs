@@ -46,6 +46,7 @@ pub fn router<S>(api: TradeApi) -> Router<S> {
         .route("/orders", get(orders).post(order))
         .route("/orders/{id}/cancel", post(cancel_order))
         .route("/orders/{id}/modify", post(modify_order))
+        .route("/exit-presets", get(exit_presets))
         .route("/positions", get(positions))
         .route("/positions/{id}/exit", post(exit))
         .route("/positions/{id}/stop", post(stop))
@@ -212,6 +213,11 @@ async fn target(State(api): State<TradeApi>, headers: HeaderMap, Path(id): Path<
     owner(&api, headers).await?;
     let b: TargetBody = needed(&bytes)?;
     api.trade.set_target(&id, b.target).map(Json)
+}
+
+async fn exit_presets(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    Ok(Json(api.trade.exit_presets()))
 }
 
 async fn positions(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {

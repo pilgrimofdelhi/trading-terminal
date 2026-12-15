@@ -693,7 +693,7 @@ async fn the_api_is_the_owner_s_alone_and_answers_json() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let http = reqwest::Client::new();
     let url = |p: &str| format!("http://{addr}/api/trade{p}");
-    let gets = ["/settings", "/plan", "/plan?date=2026-12-14", "/tickets", "/orders", "/instrument?market=index:AAA_NS", "/positions", "/risk", "/review"];
+    let gets = ["/settings", "/plan", "/plan?date=2026-12-14", "/tickets", "/orders", "/instrument?market=index:AAA_NS", "/positions", "/risk", "/review", "/exit-presets"];
     for p in gets {
         assert_eq!(http.get(url(p)).send().await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED, "{p}");
         assert_eq!(http.get(url(p)).header("x-who", "other").send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN, "{p}");
@@ -1634,4 +1634,247 @@ async fn the_chart_ticket_places_moves_and_cancels_paper_orders() {
     t.trade.flush().await;
     assert!(t.journal(MON).iter().any(|l| l["type"] == "paperCancel" && l["ioc"] == true));
     assert!(t.journal(MON).iter().any(|l| l["type"] == "exit" && l["reason"] == "target"));
+}
+
+// ---------------------------------------------------------------- exit plans (docs/design/exit-plans.md)
+
+fn with_plan(mut o: ManualOrder, plan: Value) -> ManualOrder {
+    o.exit_plan = Some(serde_json::from_value(plan).unwrap());
+    o
+}
+
+/// Every working sell of a market and product, against what is held: never more.
+fn sells_within_held(t: &T, m: &str, product: tradoor_brokers::Product) -> (u32, i64) {
+    let selling = t
+        .trade
+        .with(|i| i.broker.open_orders().into_iter().filter(|o| o.request.market == m && o.request.product == product && o.request.side == tradoor_brokers::Side::Sell).map(|o| o.request.qty).sum());
+    (selling, paper_qty(t, m, product))
+}
+
+/// B bought at 199 with a stop at 196 (R 3): targets at 1.5R (203.50) and 3R
+/// (208.00), a third of 90 each, breakeven after the first. Each target sells
+/// what it should, the stop follows the shares left on every fill, the plan
+/// survives a restart and the journal has every step.
+#[tokio::test]
+async fn an_exit_plan_sells_in_tranches_resizes_the_stop_and_survives_a_restart() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.plan(&[(B, ItemMode::Off, ItemProduct::Auto)]).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    let spec = json!({ "targets": [{ "r": 1.5, "pct": 100.0 / 3.0 }, { "r": 3, "pct": 100.0 / 3.0 }], "breakevenAfterTp1": true });
+    let o = t.trade.order(with_plan(mbuy(B, 90, "market", None, "intraday", Some(196.0)), spec)).unwrap();
+    assert_eq!(o["status"], "filled");
+    let plan = &o["exitPlan"];
+    assert_eq!(
+        plan["targets"].as_array().unwrap().iter().map(|x| (x["price"].as_f64().unwrap(), x["qty"].as_u64().unwrap(), x["rewardRs"].as_f64().unwrap())).collect::<Vec<_>>(),
+        [(203.5, 30, 135.0), (208.0, 30, 270.0)]
+    );
+    assert_eq!(o["warnings"], json!(["33.33% of the position has no target and no trail: it stays on the stop until the square-off"]));
+    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 90, 196.0)]);
+    // The rulebook's +4% partial does not apply to a planned position.
+    t.tick(B, 10, 5, 0, 203.0).await;
+    assert_eq!(t.position(B)["qty"], 90);
+    // Target 1: 30 sold, the stop to breakeven for the 60 left.
+    t.tick(B, 10, 6, 0, 203.5).await;
+    let p = t.position(B);
+    assert_eq!((p["qty"].clone(), p["stop"].clone(), p["partialDone"].clone()), (json!(60), json!(199.0), json!(true)), "{p}");
+    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 60, 199.0)]);
+    assert_eq!(p["exitPlan"]["targets"][0]["status"], "done");
+    assert_eq!((p["exitPlan"]["stopQty"].clone(), p["exitPlan"]["heldQty"].clone(), p["exitPlan"]["trailQty"].clone()), (json!(60), json!(60), json!(30)));
+    // A restart in between: the plan comes back from book.json and goes on.
+    t.trade.flush().await;
+    let before = t.positions();
+    t.trade = T::open_trade(&t.r, t.info.clone());
+    t.trade.refresh_daily().await;
+    assert_eq!(t.positions(), before);
+    t.tick(B, 10, 12, 0, 208.2).await;
+    let p = t.position(B);
+    assert_eq!(p["qty"], 30, "{p}");
+    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 30, 199.0)]);
+    assert_eq!(p["exitPlan"]["targets"].as_array().unwrap().iter().map(|x| x["status"].clone()).collect::<Vec<_>>(), [json!("done"), json!("done")]);
+    // The rest at breakeven.
+    t.tick(B, 10, 20, 0, 198.9).await;
+    let p = t.position(B);
+    assert_eq!((p["status"].clone(), p["exitReason"].clone()), (json!("closed"), json!("breakeven")), "{p}");
+    assert_eq!(paper_qty(&t, B, tradoor_brokers::Product::Intraday), 0);
+    t.trade.flush().await;
+    let j = t.journal(MON);
+    let kinds = |k: &str| j.iter().filter(|l| l["type"] == k).count();
+    assert_eq!((kinds("planSet"), kinds("tranche"), kinds("trancheFilled")), (1, 2, 2));
+    assert!(j.iter().any(|l| l["type"] == "stopMove" && l["why"] == "breakeven" && l["to"] == 199.0));
+    assert!(j.iter().any(|l| l["type"] == "trancheFilled" && l["target"] == 2 && l["qty"] == 30 && l["left"] == 30));
+}
+
+/// No plan: the order's answer and the position are as they were.
+#[tokio::test]
+async fn an_order_without_a_plan_answers_as_before() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.plan(&[(B, ItemMode::Off, ItemProduct::Auto)]).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    let o = t.trade.order(mbuy(B, 90, "market", None, "intraday", Some(196.0))).unwrap();
+    assert_eq!(keys(&o), sorted(&["ok", "orderId", "status", "positionId", "message"]));
+    assert!(t.position(B).get("exitPlan").is_none());
+    // The body without `exitPlan` reads as before.
+    let body: ManualOrder = serde_json::from_value(json!({ "market": B, "side": "buy", "qty": 1, "kind": "market", "product": "intraday", "stop": 196.0 })).unwrap();
+    assert!(body.exit_plan.is_none());
+}
+
+#[tokio::test]
+async fn exit_plans_are_checked_in_plain_english() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.plan(&[(B, ItemMode::Off, ItemProduct::Auto)]).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    let refused = |o: ManualOrder| {
+        let e = t.trade.order(o).unwrap_err();
+        assert_eq!(e.0, axum::http::StatusCode::BAD_REQUEST);
+        e.1
+    };
+    let buy = || mbuy(B, 90, "market", None, "intraday", Some(196.0));
+    assert_eq!(refused(with_plan(buy(), json!({ "targets": [{ "price": 205, "pct": 60 }, { "price": 210, "pct": 60 }] }))), "Targets add up to 120% — max 100%");
+    assert_eq!(refused(with_plan(buy(), json!({ "targets": [{ "price": 195, "pct": 50 }] }))), "Target 1 (195.00) must be above the entry (199.00) for a buy");
+    assert_eq!(refused(with_plan(buy(), json!({ "timeExit": { "at": "15:20" } }))), "The time exit (15:20) must be before the 15:15 square-off for an intraday position");
+    assert_eq!(refused(with_plan(buy(), json!({ "preset": "allAtTarget" }))), "All at target needs a target price");
+    assert_eq!(refused(with_plan(mbuy(B, 90, "market", None, "cnc", None), json!({ "preset": "thirds" }))), "An exit plan goes with an intraday or MTF buy that has a stop");
+    // Nothing was placed or journalled for them.
+    assert!(t.position(B).is_null());
+    assert_eq!(t.paper_orders_open(), 0);
+}
+
+#[tokio::test]
+async fn a_time_exit_closes_at_its_time() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.plan(&[(B, ItemMode::Off, ItemProduct::Auto)]).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    let o = t.trade.order(with_plan(mbuy(B, 50, "market", None, "intraday", Some(196.0)), json!({ "targets": [{ "price": 230, "pct": 100 }], "timeExit": { "at": "11:00" } }))).unwrap();
+    assert_eq!(o["exitPlan"]["targets"][0]["qty"], 50);
+    t.tick(B, 10, 59, 0, 201.0).await;
+    t.timer(10, 59, 59).await;
+    assert_eq!(t.position(B)["status"], "open");
+    t.timer(11, 0, 0).await;
+    let p = t.position(B);
+    assert_eq!((p["status"].clone(), p["exitReason"].clone()), (json!("closed"), json!("timeExit")), "{p}");
+    assert_eq!(paper_qty(&t, B, tradoor_brokers::Product::Intraday), 0);
+}
+
+/// "All at target" is the ticket's own `target`, run exactly as one: the
+/// same answer, positions and journal as an order sent with `target` alone
+/// (a limit entry working first, the rulebook's +4% partial on the way, the
+/// rest sold whole at the target).
+#[tokio::test]
+async fn all_at_target_is_the_ticket_s_target_byte_for_byte() {
+    async fn run(o: ManualOrder) -> (Value, Vec<Value>, Vec<Value>, Value) {
+        let mut t = T::new(settings(Mode::Confirm)).await;
+        t.plan(&[(B, ItemMode::Off, ItemProduct::Auto)]).await;
+        t.tick(B, 10, 0, 0, 199.0).await;
+        let answer = t.trade.order(o).unwrap();
+        let pending = t.trade.orders_view();
+        t.tick(B, 10, 1, 0, 198.4).await;
+        t.tick(B, 10, 2, 0, 206.6).await;
+        t.tick(B, 10, 3, 0, 210.2).await;
+        t.trade.flush().await;
+        (answer, t.positions(), t.journal(MON), pending)
+    }
+    let limit = || mbuy(B, 50, "limit", Some(198.5), "intraday", Some(196.0));
+    let plain = run(ManualOrder { target: Some(210.0), ..limit() }).await;
+    let preset = run(with_plan(limit(), json!({ "preset": "allAtTarget", "target": 210 }))).await;
+    assert_eq!(preset, plain);
+    // The order's target can be the preset's price too.
+    let preset2 = run(with_plan(ManualOrder { target: Some(210.0), ..limit() }, json!({ "preset": "allAtTarget" }))).await;
+    assert_eq!(preset2, plain);
+    let p = plain.1.iter().find(|p| p["market"] == B).unwrap();
+    assert_eq!((p["status"].clone(), p["exitReason"].clone(), p["target"].clone(), p["partialDone"].clone()), (json!("closed"), json!("target"), json!(210.0), json!(true)), "{p}");
+    assert!(p.get("exitPlan").is_none());
+}
+
+#[tokio::test]
+async fn a_target_and_an_exit_plan_are_not_sent_together() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.plan(&[(B, ItemMode::Off, ItemProduct::Auto)]).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    let both = ManualOrder { target: Some(210.0), ..mbuy(B, 90, "market", None, "intraday", Some(196.0)) };
+    let e = t.trade.order(with_plan(both.clone(), json!({ "preset": "thirds" }))).unwrap_err();
+    assert_eq!((e.0, e.1.as_str()), (axum::http::StatusCode::BAD_REQUEST, "Send a target or an exit plan, not both: the plan's targets replace the ticket's target"));
+    let e = t.trade.order(with_plan(both.clone(), json!({ "preset": "allAtTarget", "target": 220 }))).unwrap_err();
+    assert_eq!(e.1, "Two different targets: send the target once");
+    let e = t.trade.order(with_plan(both, json!({ "preset": "allAtTarget", "trail": { "kind": "pct", "value": 1 } }))).unwrap_err();
+    assert_eq!(e.1, "All at target is the ticket's own target: for more targets, a trail, breakeven or a time exit, use a custom plan");
+    assert!(t.position(B).is_null());
+    // A planned position takes no single target afterwards.
+    let o = t.trade.order(with_plan(mbuy(B, 90, "market", None, "intraday", Some(196.0)), json!({ "preset": "thirds" }))).unwrap();
+    let e = t.trade.set_target(o["positionId"].as_str().unwrap(), Some(230.0)).unwrap_err();
+    assert_eq!((e.0, e.1.as_str()), (axum::http::StatusCode::CONFLICT, "This position has an exit plan: its targets come from the plan"));
+}
+
+/// A rupee trail from the best price, up only; out at it.
+#[tokio::test]
+async fn a_points_trail_moves_the_one_stop_up_only() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.plan(&[(B, ItemMode::Off, ItemProduct::Auto)]).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    t.trade.order(with_plan(mbuy(B, 100, "market", None, "intraday", Some(196.0)), json!({ "trail": { "kind": "points", "value": 2, "activation": 202 } }))).unwrap();
+    t.tick(B, 10, 1, 0, 201.0).await;
+    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 100, 196.0)], "not yet active");
+    t.tick(B, 10, 2, 0, 205.0).await;
+    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 100, 203.0)]);
+    t.tick(B, 10, 3, 0, 204.0).await;
+    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 100, 203.0)]);
+    assert_eq!(t.position(B)["exitPlan"]["trailLevel"], 203.0);
+    t.tick(B, 10, 4, 0, 202.9).await;
+    let p = t.position(B);
+    assert_eq!((p["status"].clone(), p["exitReason"].clone()), (json!("closed"), json!("trail")), "{p}");
+    t.trade.flush().await;
+    assert!(t.journal(MON).iter().any(|l| l["type"] == "stopMove" && l["why"] == "trail" && l["to"] == 203.0));
+}
+
+/// Reduce-only is ours: with 30 of 100 shares already on a stray sell, a
+/// target and the stop together never cover more than is held, and the
+/// intraday book (which the paper broker would let go short) never does.
+#[tokio::test]
+async fn targets_and_the_stop_never_sell_more_than_is_held() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.plan(&[(B, ItemMode::Off, ItemProduct::Auto)]).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    t.trade.order(with_plan(mbuy(B, 100, "market", None, "intraday", Some(196.0)), json!({ "targets": [{ "price": 203, "pct": 50 }] }))).unwrap();
+    t.trade.with(|i| {
+        i.broker.place_order(tradoor_brokers::OrderRequest {
+            market: B.into(),
+            side: tradoor_brokers::Side::Sell,
+            qty: 30,
+            kind: tradoor_brokers::OrderKind::Limit,
+            product: tradoor_brokers::Product::Intraday,
+            price: Some(250.0),
+            trigger: None,
+            tag: "stray".into(),
+        })
+    });
+    t.tick(B, 10, 1, 0, 203.0).await;
+    let (selling, held) = sells_within_held(&t, B, tradoor_brokers::Product::Intraday);
+    assert!(selling as i64 <= held, "{selling} on sells, {held} held");
+    assert!(held >= 0);
+    // The stop came down to the 50 the target leaves; the target got only the 20 still free.
+    assert_eq!(t.position(B)["qty"], 80);
+    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 50, 196.0)]);
+    // The 30 the target could not sell are not asked for again: one tranche line, done.
+    assert_eq!(t.position(B)["exitPlan"]["targets"][0]["qty"], 20);
+    assert_eq!(t.position(B)["exitPlan"]["targets"][0]["status"], "done");
+    for (s, min) in [(204.0, 2), (205.0, 3)] {
+        t.tick(B, 10, min, 0, s).await;
+        let (selling, held) = sells_within_held(&t, B, tradoor_brokers::Product::Intraday);
+        assert!(selling as i64 <= held && held >= 0, "{selling} on sells, {held} held");
+    }
+    t.trade.flush().await;
+    assert_eq!(t.journal(MON).iter().filter(|l| l["type"] == "tranche").count(), 1);
+}
+
+#[tokio::test]
+async fn the_presets_are_named_with_the_settings_figures() {
+    let t = T::new(settings(Mode::Confirm)).await;
+    let v = t.trade.exit_presets();
+    let ids: Vec<Value> = v.as_array().unwrap().iter().map(|p| p["id"].clone()).collect();
+    assert_eq!(ids, [json!("allAtTarget"), json!("rulebook"), json!("thirds"), json!("custom")]);
+    assert_eq!(v[0]["default"], true);
+    assert_eq!(
+        v[1]["spec"],
+        json!({ "preset": "rulebook", "targets": [{ "movePct": 4.0, "pct": 50.0 }], "breakevenAfterTp1": true, "trail": { "kind": "emaAtr", "value": 1.0, "ema": 24, "afterFirstTarget": true } })
+    );
+    assert_eq!(v[1]["about"], "50% at +4%, the stop to breakeven, the rest trails the 5-min 24 EMA − 1×ATR");
 }

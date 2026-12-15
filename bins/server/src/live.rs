@@ -524,6 +524,11 @@ impl LiveHub {
         self.md.resolve(market).map(|i| i.tick).filter(|t| t.is_finite() && *t > 0.0)
     }
 
+    /// The instrument's lot size, where the broker's list has one.
+    pub fn lot_size(&self, market: &str) -> Option<u32> {
+        self.md.resolve(market).map(|i| i.lot).filter(|l| *l > 0)
+    }
+
     /// The feed went up or down at `now`: back up after `DARK_MS` or more down, a hole for every market.
     fn feed_state(&self, up: bool, now: i64) {
         let hole = {
