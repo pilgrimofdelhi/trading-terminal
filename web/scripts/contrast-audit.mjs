@@ -260,6 +260,8 @@ const SCENES = [
   ['add-menu', '.tabtools .menu', { type: 'chart' }, click('.tabs .tabtools .iconbtn', 600)],
   ['heat-menu', '.heatmenu', { type: 'chart', heat: true }, click('.tb.heat-btn', 800)],
   ['settings', '.dialog.settings', null, click('.item.icon[data-tip="Settings and colours"]')],
+  // A chart's own settings, from the gear by the A and L buttons: tab by tab, as Settings.
+  ['chart-settings', '.dialog.cs-dialog', { type: 'chart' }, click('.chartcol .cs-gear', 1200)],
   ['mobile', 'body', { type: 'chart' }, async () => {}, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }],
   // The rail with the measure armed (its button picked, the steps over the chart), then a measure dragged out,
   // read on the chart's colour; its box and label are the engine's, checked in themes.test.ts.
@@ -794,13 +796,13 @@ async function auditScene(browser, theme, [scene, root, panel, open, extra]) {
     await page.addStyleTag({ content: '*, *::before, *::after { transition: none !important; animation: none !important; }' });
     await page.waitForTimeout(300);
     if (!(await page.locator(root).count())) throw new Error(`${root} did not open`);
-    if (scene === 'settings') {
+    if (scene === 'settings' || scene === 'chart-settings') {
       const n = await page.locator('.set-nav button').count();
       for (let i = 0; i < n; i++) {
         await page.locator('.set-nav button').nth(i).click();
         await page.waitForTimeout(500);
         const label = (await page.locator('.set-nav button').nth(i).innerText()).trim().toLowerCase().replace(/\W+/g, '-');
-        await auditState(page, theme, `settings-${label}`, root);
+        await auditState(page, theme, `${scene}-${label}`, root);
       }
     } else {
       await auditState(page, theme, scene, root);

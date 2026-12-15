@@ -373,6 +373,13 @@ const SCENES = [
     await page.locator('.wl-iotext').fill('###Breakouts,NSE:RELIANCE,NSE:M&M,NASDAQ:AAPL,NSE:SOMEVERYLONGUNKNOWNTICKER\n###Indices,NSE:NIFTY,BSE:SENSEX');
     await page.waitForTimeout(300);
   }, { doc: WL_BESIDE }],
+  // A chart's own settings, from the gear by the A and L buttons, every tab; and the chart's right-click menu that opens them too.
+  ['chart-settings', '.dialog.cs-dialog', click('.chartcol .cs-gear'), { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-menu', '.chartcol .menu', async (page) => {
+    const box = await page.locator('.chartcol canvas').first().boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
+    await page.waitForTimeout(800);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
   ['add-menu-short', '.tabtools .menu', async (page) => {
     await page.locator('.tabs').last().locator('.tabtools .iconbtn').first().click({ timeout: 4000 });
     await page.waitForTimeout(400);
@@ -448,8 +455,8 @@ async function auditScene(browser, screen, viewport, extra, [scene, root, open, 
   record(name, await page.evaluate(inspect, root), screen);
   await shoot();
   if (more.check) record(name, { issues: await more.check(page), scrollers: [] }, screen);
-  // Settings: every section of it.
-  if (scene === 'settings') {
+  // Settings, and a chart's own: every section of it.
+  if (scene === 'settings' || scene === 'chart-settings') {
     const n = await page.locator('.set-nav button').count();
     for (let i = 0; i < n; i++) {
       await page.locator('.set-nav button').nth(i).click();

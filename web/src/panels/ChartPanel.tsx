@@ -33,7 +33,7 @@ import type { LastPrice } from '../lib/last-price';
 import { Icon, type IconName } from '../lib/icons';
 import { readJson, readPref, writePref } from '../lib/prefs';
 import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from '../lib/chart-view';
-import { candleStyles, CHART_THEME, LEGEND, WATERMARK } from '../lib/theme';
+import { candleStyles, CHART_THEME, LEGEND, UI_THEME, WATERMARK } from '../lib/theme';
 import { contrastLib } from '../lib/contrast-lazy';
 import { circuitOf, classLine, facts, healthOf, resultsFact, withCircuit } from '../lib/stock-info';
 import { watchRvol, withLiveRvol, type RvolReading } from '../lib/rvol';
@@ -45,6 +45,8 @@ import { calendarOf, nextResults, whenFrom } from '../lib/calendar';
 const Watermark = lazy(() => import('../components/Watermark'));
 /** The price scale's right-click menu, loaded the first time it is opened. */
 const ScaleMenu = lazy(() => import('../components/ScaleMenu'));
+/** The chart's own settings (the gear, or a right-click on it), loaded the first time they are opened. */
+const ChartSettings = lazy(() => import('../components/ChartSettings'));
 import { VenueTag } from '../lib/exchanges';
 import { WatchlistToggle } from '../components/WatchlistToggle';
 import { liquidationVenues } from '../lib/liquidation-venues';
@@ -354,6 +356,19 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const [editing, setEditing] = createSignal<number | null>(null);
   /** The chart's menu, the TPO profile it was opened on, if any, and the bar with no footprint it may fill. */
   const [menu, setMenu] = createSignal<{ x: number; y: number; tpo?: TpoHover; fill?: number; axis?: boolean } | null>(null);
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
+  /** The workspace's theme with this chart's own look over it (Chart settings). */
+  const look = createMemo(() => ({ ...doc.theme, ...props.panel.chartTheme }));
+  /** A background of its own: the legend and pane buttons take the chart's colours (styles.css [data-own]), up and down read on it at 4.5:1 once lib/contrast is in. */
+  const own = createMemo(() => {
+    const bg = props.panel.chartTheme?.background;
+    const lib = contrastLib();
+    const c = lib?.parseColour(bg ?? '');
+    if (!bg || !c) return;
+    const light = lib!.luminance(c) > 0.18;
+    const read = (name: string) => lib!.readable(look()[name] ?? UI_THEME.find((t) => t.name === name)!.value, [c], light ? [0, 0, 0] : [255, 255, 255]);
+    return { tone: light ? 'light' : 'dark', vars: { '--chart-bg': bg, '--chart-border': look().border ?? CHART_THEME[1]!.value, '--chart-bull': read('ui.bull'), '--chart-bear': read('ui.bear') } };
+  });
   /** The profile menu's prices, folded out. */
   const [tpoPrices, setTpoPrices] = createSignal(false);
   /** The alert a right-click landed on, and where its menu opens. */
@@ -1089,9 +1104,11 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   // The rail's eye can hide every indicator at once: only what is sent, the workspace keeps its own.
   createEffect(() => send({ t: 'hidden', id: sid, value: [props.panel.hidden, 'ema200', ...(chartView().hideIndicators ? [props.panel.studies, ...LAYERS.map((l) => l.id), 'bt', 'bt-trades'] : [])].filter(Boolean).join(',') }));
   // The line chart rides with the styles: the engine draws the closes as a line where `price/line` has a width, in the theme's colour.
-  createEffect(() => send({ t: 'studyStyles', id: sid, value: [serializeStyles(props.panel.studyStyles), lineOn() ? `price/line=${doc.theme.line ?? '#2962ff'},2` : '', candleStyles(doc.theme)].filter(Boolean).join(';') }));
-  // 1: logarithmic, 2: upside down, 4: on the left.
-  createEffect(() => send({ t: 'log', id: sid, value: +props.panel.log | (props.panel.invert ? 2 : 0) | (props.panel.axisLeft ? 4 : 0) }));
+  // An area: the line with its colour faint under it.
+  createEffect(() => send({ t: 'studyStyles', id: sid, value: [serializeStyles(props.panel.studyStyles), lineOn() ? `price/line=${look().line ?? '#2962ff'},2${look().lineArea === '1' ? ';price/area=,1' : ''}` : '', candleStyles(look())].filter(Boolean).join(';') }));
+  createEffect(() => send({ t: 'look', id: sid, value: { ...props.panel.chartTheme } }));
+  // 1: logarithmic, 2: upside down, 4: on the left, 8: in percent.
+  createEffect(() => send({ t: 'log', id: sid, value: +props.panel.log | (props.panel.invert ? 2 : 0) | (props.panel.axisLeft ? 4 : 0) | (props.panel.pct ? 8 : 0) }));
   createEffect(() => send({ t: 'tpo', id: sid, value: split() ?? '' }));
   createEffect(() => send({ t: 'tpoSettings', id: sid, value: serializeTpo(props.panel.tpoSettings) }));
   createEffect(() => send({ t: 'tpoEdits', id: sid, value: props.panel.tpoEdits ?? '' }));
@@ -1824,7 +1841,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const folded = () => layers().length + studies().length;
 
   /** Whether the legend writes this part (Settings → General → Chart legend). */
-  const shows = (part: string) => doc.theme[part] !== '0';
+  const shows = (part: string) => look()[part] !== '0';
   /** A name with its settings after it, or the name alone: `Stochastics 80 20 …` is `Stochastics`. */
   const named = (label: string) => (shows(LEGEND.inputs) ? label : label.replace(/(\s+[-+]?[\d.,/]+%?)+$/, '').replace(/ [\d/]+ ribbon$/, ' ribbon') || label);
 
@@ -1839,6 +1856,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       onRemove={() => (s.id === 'bt' ? patchTester({ open: false, alerts: false }) : s.id === 'bt-trades' ? patchTester({ draw: false }) : removeStudy(s.id))}
       onSettings={() => (s.id.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : editStudy(s.id))}
       // VWAP levels are read off their labels: two dozen figures would fill the row.
+      bg={props.panel.chartTheme?.background}
       values={s.hidden || !shows(LEGEND.values) || s.id.startsWith('vwaplevels') ? [] : s.lines.filter((line) => !plotStyle(props.panel.studyStyles, s.id, line.id.slice(s.id.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
       stats={s.hidden || !shows(LEGEND.values) || plotStyle(props.panel.studyStyles, s.id, 'stats').off ? [] : s.stats}
     />
@@ -1941,7 +1959,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const isMaximized = () => tabsOf(doc.root, id)?.panels.includes(maximized() ?? '') === true;
 
   return (
-    <div class="panelcol chartcol" style={{ position: 'relative' }}>
+    <div class="panelcol chartcol" data-own={own()?.tone} style={{ position: 'relative', ...own()?.vars }}>
       <div
         class="toolbar"
         ref={bar}
@@ -2644,8 +2662,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             )}
           </Show>
           {/* Faint, behind the bars' meaning: the market, its exchange and timeframe, and the reader's own line (Settings → General). */}
-          <Show when={doc.theme[WATERMARK.on] === '1' && axisX() > 0 && paneShown('price')}>
-            <Watermark market={market()} timeframe={timeframe()} left={plotLeft()} width={axisX()} top={priceTop()} height={priceBottom() - priceTop()} />
+          <Show when={look()[WATERMARK.on] === '1' && axisX() > 0 && paneShown('price')}>
+            <Watermark look={look()} market={market()} timeframe={timeframe()} left={plotLeft()} width={axisX()} top={priceTop()} height={priceBottom() - priceTop()} />
           </Show>
           <div
             class="legend"
@@ -2964,7 +2982,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                 </Show>
                 <button
                   onClick={() => {
-                    patchPanel(id, { log: !props.panel.log });
+                    patchPanel(id, { log: !props.panel.log, pct: undefined });
                     setMenu(null);
                   }}
                 >
@@ -2977,6 +2995,14 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                   }}
                 >
                   {tl('Add indicator…')}
+                </button>
+                <button
+                  onClick={() => {
+                    setMenu(null);
+                    setSettingsOpen(true);
+                  }}
+                >
+                  {tl('Chart settings…')}
                 </button>
                 <hr />
                 <button
@@ -3009,6 +3035,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
 
       <Show when={studyEditing()?.panelId === id && studyEditing()!.id} keyed>
         {(target) => <StudySettings panel={props.panel} target={target} meta={(study) => studies().find((s) => s.id === study)} anchor={box} onClose={() => setStudyEditing(null)} />}
+      </Show>
+      <Show when={settingsOpen()}>
+        <ChartSettings panel={props.panel} auto={autoScale()} autoScale={() => send({ t: 'autoScale', id: sid })} onClose={() => setSettingsOpen(false)} />
       </Show>
       {/* Keyed on the id, not the alert: the list is reloaded now and then, and
           a fresh copy of the same alert must not start the dialog over. */}
@@ -3126,11 +3155,14 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         >
           <span>AUTO</span>
         </button>
-        <button class="tb scale-al" classList={{ on: !props.panel.log }} aria-pressed={!props.panel.log} aria-label={tl('Arithmetic (linear) price scale')} data-tip="Arithmetic (linear) price scale" onClick={() => patchPanel(id, { log: false })}>
+        <button class="tb scale-al" classList={{ on: !props.panel.log && !props.panel.pct }} aria-pressed={!props.panel.log && !props.panel.pct} aria-label={tl('Arithmetic (linear) price scale')} data-tip="Arithmetic (linear) price scale" onClick={() => patchPanel(id, { log: false, pct: undefined })}>
           <span>A</span>
         </button>
-        <button class="tb scale-al" classList={{ on: props.panel.log }} aria-pressed={props.panel.log} aria-label={tl('Logarithmic price scale')} data-tip="Logarithmic price scale — equal percentage moves take equal space" onClick={() => patchPanel(id, { log: true })}>
+        <button class="tb scale-al" classList={{ on: props.panel.log && !props.panel.pct }} aria-pressed={props.panel.log && !props.panel.pct} aria-label={tl('Logarithmic price scale')} data-tip="Logarithmic price scale — equal percentage moves take equal space" onClick={() => patchPanel(id, { log: true, pct: undefined })}>
           <span>L</span>
+        </button>
+        <button class="tb cs-gear" aria-label={tl('Chart settings')} data-tip="Chart settings — candles, legend, scales, canvas and theme for this chart" onClick={() => setSettingsOpen(true)}>
+          <Icon name="settings" size={12} />
         </button>
         <button class="tb" data-tip="Reset view — the last bars, every axis autoscaling" onClick={() => send({ t: 'resetView', id: sid })}>
           <Icon name="reset" size={11} />
@@ -3142,16 +3174,16 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
 }
 
 /** A study's figure in the legend, in its line's colour moved as little as it takes to read at 4.5:1 on the chart. */
-function legendColour(colour: string): string {
+function legendColour(colour: string, own?: string): string {
   const lib = contrastLib();
   const c = lib?.parseColour(colour);
-  const bg = lib?.parseColour(doc.theme.background ?? CHART_THEME[0]?.value ?? '#0f0f0f');
+  const bg = lib?.parseColour(own ?? doc.theme.background ?? CHART_THEME[0]?.value ?? '#0f0f0f');
   if (!lib || !c || !bg) return colour;
   // The legend's row is a band of the panel's colour over the chart (styles.css .layer): read on both, unless the chart
   // is light and the page dark or the other way round, when the band is the chart's own colour.
   const dark = lib.luminance(bg) <= 0.18;
   const band = lib.parseColour(doc.theme['ui.surface'] ?? '');
-  const on = band && lib.luminance(band) <= 0.18 === dark ? [bg, band] : [bg];
+  const on = band && lib.luminance(band) <= 0.18 === dark && !own ? [bg, band] : [bg];
   return lib.readable(c, on, dark ? [255, 255, 255] : [0, 0, 0]);
 }
 
@@ -3163,6 +3195,8 @@ function LayerRow(props: {
   onToggle(): void;
   onRemove?: () => void;
   onSettings?: () => void;
+  /** The chart's own background, where it has one. */
+  bg?: string;
   values?: { color: string; text: () => string }[];
   stats?: { label: string; value: string }[];
 }) {
@@ -3181,7 +3215,7 @@ function LayerRow(props: {
       {/* After the first figure the rest are extra: a narrow chart leaves them out (styles.css). */}
       <For each={props.values ?? []}>
         {(v, i) => (
-          <span class="val" classList={{ extra: i() > 0 }} style={{ color: legendColour(v.color) }}>
+          <span class="val" classList={{ extra: i() > 0 }} style={{ color: legendColour(v.color, props.bg) }}>
             {v.text()}
           </span>
         )}

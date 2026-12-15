@@ -86,6 +86,10 @@ export interface ChartPanelState extends PanelBase {
   /** How its studies and layers draw, where changed; see lib/study-style. */
   studyStyles: StudyStyles;
   log: boolean;
+  /** The price axis in percent from the first bar in view (over `log`). */
+  pct?: boolean;
+  /** This chart's own look over the workspace's theme (Chart settings): the same keys, `doc.theme`'s spelling. */
+  chartTheme?: Record<string, string>;
   /** The price pane upside down. */
   invert?: boolean;
   /** The price scale at the chart's left edge. */
@@ -710,6 +714,12 @@ function readPanel(id: string, raw: unknown): Panel | null {
     p.removed = str(raw.removed, '');
     p.studyStyles = readStyles(raw.studyStyles);
     p.log = raw.log === true;
+    p.pct = raw.pct === true || undefined;
+    if (isObj(raw.chartTheme)) {
+      const look: Record<string, string> = {};
+      for (const [k, v] of Object.entries(raw.chartTheme).slice(0, 80)) if (/^[\w.]{1,24}$/.test(k) && typeof v === 'string' && v.length <= 40) look[k] = v;
+      if (Object.keys(look).length) p.chartTheme = look;
+    }
     p.invert = raw.invert === true || undefined;
     p.axisLeft = raw.axisLeft === true || undefined;
     p.legendShut = raw.legendShut === true;

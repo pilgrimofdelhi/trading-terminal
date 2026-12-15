@@ -196,7 +196,7 @@ export function Heatmap(own: HeatmapProps) {
       return tfMs(timeframeOf(own.panel));
     },
     get background() {
-      return doc.theme.background ?? CHART_THEME.find((t) => t.name === 'background')?.value ?? '#0f0f0f';
+      return own.panel.chartTheme?.background ?? doc.theme.background ?? CHART_THEME.find((t) => t.name === 'background')?.value ?? '#0f0f0f';
     },
     get settings() {
       return own.panel.heatSettings;
@@ -351,7 +351,7 @@ export function Heatmap(own: HeatmapProps) {
   const light = () => isLight(hex(props.background));
   const colors = () => colormap(settings().colormap, light());
   /** The candles' colours, as the chart's theme has them now. */
-  const candle = (name: 'bull' | 'bear') => doc.theme[name] ?? CHART_THEME.find((t) => t.name === name)?.value ?? (name === 'bull' ? '#a4c588' : '#d97161');
+  const candle = (name: 'bull' | 'bear') => own.panel.chartTheme?.[name] ?? doc.theme[name] ?? CHART_THEME.find((t) => t.name === name)?.value ?? (name === 'bull' ? '#a4c588' : '#d97161');
   /** The book now's colours, bids then asks: the candles' unless chosen — buyers the rising candles', sellers the falling ones'. */
   const sides = (): [string, string] => [settings().bidColor || candle('bull'), settings().askColor || candle('bear')];
   /** Bids' and asks' ramps, for the two sides apart: dark to their colour to near white. */

@@ -330,6 +330,8 @@ class Slot {
   parkedAt = 0;
   /** The order book heatmap's worker, drawing under this chart: told where the price pane stands after every frame. */
   heat: MessagePort | null = null;
+  /** The theme keys this chart has its own value for (Chart settings): the workspace's pass them by. */
+  look: Record<string, string> = {};
   /** The footprint as last handed in: a later one may keep the start of it (`keep`) and send the rest. */
   fp = new Float64Array();
   /** The oldest footprint bar older ones were last asked for before: asked once an edge. */
@@ -1740,7 +1742,7 @@ function handle(msg: ToWorker): void {
     theme.set(msg.key, msg.value);
     for (const slot of slots.values()) {
       // Under a heatmap the background is the heatmap's to paint.
-      if (!slot.heat || msg.key !== 'background') slot.engine.set_theme_value(msg.key, msg.value);
+      if ((!slot.heat || msg.key !== 'background') && !(msg.key in slot.look)) slot.engine.set_theme_value(msg.key, msg.value);
       slot.markMeta();
     }
     return;
@@ -1772,6 +1774,14 @@ function handle(msg: ToWorker): void {
       slot.destroy();
       slots.delete(msg.id);
       break;
+    case 'look': {
+      // A key let go takes the workspace's value again.
+      const all = { ...Object.fromEntries([...theme].filter(([k]) => k in slot.look)), ...msg.value };
+      slot.look = msg.value;
+      for (const [k, v] of Object.entries(all)) if (!slot.heat || k !== 'background') slot.engine.set_theme_value(k, v);
+      slot.markMeta();
+      break;
+    }
     case 'resize':
       slot.resize(msg.width, msg.height, msg.dpr);
       break;

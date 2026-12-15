@@ -29,13 +29,15 @@ export const WATERMARK_PLACES = [
   { value: 'br', label: 'Bottom right' },
 ] as const;
 
-export default function Watermark(props: { market: string; timeframe: string; left: number; width: number; top: number; height: number }) {
-  const has = (part: string) => (doc.theme[WATERMARK.parts] ?? 'logo,symbol,tf,exchange,text').split(',').includes(part);
+/** `look`: the workspace's theme with the chart's own over it (Chart settings). */
+export default function Watermark(props: { look?: Record<string, string | undefined>; market: string; timeframe: string; left: number; width: number; top: number; height: number }) {
+  const theme = () => props.look ?? doc.theme;
+  const has = (part: string) => (theme()[WATERMARK.parts] ?? 'logo,symbol,tf,exchange,text').split(',').includes(part);
   const sub = () => [has('tf') && tfLabel(props.timeframe), has('exchange') && venueLabel(props.market)].filter(Boolean).join(' · ');
   return (
     <div
-      class={`watermark at-${doc.theme[WATERMARK.at] ?? 'mc'}`}
-      style={{ left: `${props.left}px`, top: `${props.top}px`, width: `${props.width}px`, height: `${props.height}px`, color: doc.theme[WATERMARK.color], opacity: Number(doc.theme[WATERMARK.alpha] ?? 9) / 100 }}
+      class={`watermark at-${theme()[WATERMARK.at] ?? 'mc'}`}
+      style={{ left: `${props.left}px`, top: `${props.top}px`, width: `${props.width}px`, height: `${props.height}px`, color: theme()[WATERMARK.color], opacity: Number(theme()[WATERMARK.alpha] ?? 9) / 100 }}
     >
       <Show when={has('logo') || has('symbol')}>
         <div class="wm-main">
@@ -48,7 +50,7 @@ export default function Watermark(props: { market: string; timeframe: string; le
       <Show when={sub()}>
         <div class="wm-sub">{sub()}</div>
       </Show>
-      <Show when={has('text') && doc.theme[WATERMARK.text]}>{(text) => <div class="wm-sub">{text()}</div>}</Show>
+      <Show when={has('text') && theme()[WATERMARK.text]}>{(text) => <div class="wm-sub">{text()}</div>}</Show>
     </div>
   );
 }

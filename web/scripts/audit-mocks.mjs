@@ -16,10 +16,34 @@ function seeded(s) {
   return () => (h = (h * 9301 + 49_297) % 233_280) / 233_280;
 }
 
+/**
+ * Markets drawn to a range of their own, for the price scale's labels (Chart settings scenes): RELIANCE swings
+ * between about ₹1,150 and ₹1,420 as on the owner's chart, MRF near ₹1,20,000, IDEA at ₹3-4.
+ */
+const SHAPES = { RELIANCE: [1_285, 0.11], MRF: [120_000, 0.08], IDEA: [3.4, 0.12] };
+const shapeOf = (symbol) => Object.entries(SHAPES).find(([k]) => symbol.startsWith(k))?.[1];
+
+/** A shaped market's bars on these days: a slow swing about its middle, the same day for day whichever request asks. */
+function shaped(symbol, days) {
+  const [mid, swing] = shapeOf(symbol);
+  const at = (t) => {
+    const d = t / DAY;
+    return mid * (1 + swing * Math.sin(d / 30) + 0.012 * Math.sin(d * 1.7) + 0.008 * Math.sin(d * 4.1));
+  };
+  return days.map((t) => {
+    const o = at(t - DAY);
+    const c = at(t);
+    const hi = Math.max(o, c) * (1 + 0.004 + 0.004 * Math.abs(Math.sin(t / DAY * 2.3)));
+    const lo = Math.min(o, c) * (1 - 0.004 - 0.004 * Math.abs(Math.cos(t / DAY * 1.9)));
+    return [t, +o.toFixed(2), +hi.toFixed(2), +lo.toFixed(2), +c.toFixed(2), Math.round(1e5 + 9e6 * Math.abs(Math.sin(t / DAY)))];
+  });
+}
+
 function candles(symbol, limit = 260) {
   const r = seeded(symbol);
   const days = [];
   for (let t = NOW - 400 * DAY; days.length < limit; t += DAY) if (new Date(t).getUTCDay() % 6) days.push(t);
+  if (shapeOf(symbol)) return shaped(symbol, days.slice(-limit));
   let c = symbol.startsWith('NIFTY') ? 24_000 : 400 + r() * 2400;
   return days.slice(-limit).map((t) => {
     const o = c;
@@ -37,6 +61,11 @@ function candles(symbol, limit = 260) {
 const HISTORY_FROM = Date.UTC(2009, 0, 1, 6, 0);
 const histories = new Map();
 function history(symbol, end, limit) {
+  if (!histories.has(symbol) && shapeOf(symbol)) {
+    const days = [];
+    for (let t = HISTORY_FROM; t <= NOW; t += DAY) if (new Date(t).getUTCDay() % 6) days.push(t);
+    histories.set(symbol, shaped(symbol, days));
+  }
   if (!histories.has(symbol)) {
     const r = seeded(`${symbol}:history`);
     const rows = [];
