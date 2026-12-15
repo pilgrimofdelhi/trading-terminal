@@ -89,14 +89,14 @@ export interface Caps {
   stopRequired: boolean;
 }
 
-const LATER = 'Live orders arrive with the cloud server (Phase E): Dhan’s order APIs need a whitelisted static IP.';
+const LATER = 'Live orders arrive with the cloud server (Phase E)';
 const ALL_PRODUCTS: readonly Product[] = ['intraday', 'delivery', 'mtf'];
 const ALL_TYPES: readonly OrderType[] = ['market', 'limit', 'stop', 'stopLimit'];
 
 export const CAPS: Record<BrokerId, Caps> = {
   paper: { id: 'paper', label: 'Paper', enabled: true, products: ALL_PRODUCTS, types: ALL_TYPES, validities: ['day', 'ioc'], amo: false, minDisclosedPct: 0, tagMax: 40, tagSpaces: false, longOnly: true, stopRequired: true },
-  dhan: { id: 'dhan', label: 'Dhan', enabled: false, why: LATER, products: ALL_PRODUCTS, types: ALL_TYPES, validities: ['day', 'ioc'], amo: true, minDisclosedPct: 30, tagMax: 30, tagSpaces: true, longOnly: false, stopRequired: false },
-  zerodha: { id: 'zerodha', label: 'Zerodha', enabled: false, why: LATER, products: ALL_PRODUCTS, types: ALL_TYPES, validities: ['day', 'ioc'], amo: true, minDisclosedPct: 10, tagMax: 20, tagSpaces: false, longOnly: false, stopRequired: false },
+  dhan: { id: 'dhan', label: 'Dhan', enabled: false, why: `${LATER}: Dhan’s order APIs need a whitelisted static IP.`, products: ALL_PRODUCTS, types: ALL_TYPES, validities: ['day', 'ioc'], amo: true, minDisclosedPct: 30, tagMax: 30, tagSpaces: true, longOnly: false, stopRequired: false },
+  zerodha: { id: 'zerodha', label: 'Zerodha', enabled: false, why: `${LATER}, with a Kite Connect app.`, products: ALL_PRODUCTS, types: ALL_TYPES, validities: ['day', 'ioc'], amo: true, minDisclosedPct: 10, tagMax: 20, tagSpaces: false, longOnly: false, stopRequired: false },
 };
 export const BROKERS: readonly Caps[] = [CAPS.paper, CAPS.dhan, CAPS.zerodha];
 
@@ -361,6 +361,24 @@ export function withLine(t: TicketState, field: LineField, price: number, tick =
       if (t.type === 'stopLimit' && field === 'trigger' && positive(t.price)) next.price = onTick(t.price + d, tick);
     }
   }
+  return next;
+}
+
+/**
+ * Another order type picked: its price fields filled where empty — a stop's
+ * trigger half a percent beyond the last price (above for a buy, below for a
+ * sell, where a stop must be), a stop-limit's limit a tenth of a percent past
+ * its trigger, a limit at the trigger it had or the last price.
+ */
+export function withType(t: TicketState, type: OrderType, last: number | null, tick = 0.05): TicketState {
+  if (t.type === type) return t;
+  const buy = t.side === 'buy';
+  const ref = positive(last) ? last : (t.price ?? t.trigger);
+  const next: TicketState = { ...t, type };
+  if (needsTrigger(type) && !needsTrigger(t.type) && positive(ref)) next.trigger = onTick(ref * (buy ? 1.005 : 0.995), tick, buy ? 'up' : 'down');
+  if (type === 'stopLimit' && positive(next.trigger)) next.price = onTick(next.trigger * (buy ? 1.001 : 0.999), tick, buy ? 'up' : 'down');
+  if (type === 'limit' && !positive(next.price)) next.price = positive(t.trigger) ? t.trigger : positive(ref) ? onTick(ref, tick) : null;
+  if (needsTrigger(type) && t.validity === 'ioc') next.validity = 'day';
   return next;
 }
 

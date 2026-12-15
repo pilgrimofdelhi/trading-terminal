@@ -23,6 +23,7 @@ import {
   type TicketState,
   toPaper,
   withLine,
+  withType,
 } from './order-model.ts';
 import { parseInstrument, parseOrders, type Position, type WorkingOrder } from './trade.ts';
 
@@ -177,4 +178,18 @@ Deno.test('the instrument facts the ticket asks first', () => {
   assertEquals([f.tick, f.mtf.leverage, f.sellable.cnc, f.open], [0.1, 4.5, 12, true]);
   assertEquals(parseInstrument({ tick: 0 })!.tick, 0.05);
   assertEquals(parseInstrument(null), null);
+});
+
+Deno.test('another order type: a stop where a stop must be, a stop-limit past its trigger, IOC dropped', () => {
+  const t = { ...ticket(), validity: 'ioc' as const };
+  const stop = withType(t, 'stop', 1415);
+  assertEquals([stop.type, stop.trigger, stop.validity], ['stop', 1422.1, 'day']);
+  assertEquals(orderProblems(orderOf({ ...stop, stopLoss: 1400, target: 1450 }, instrumentOf(M)), now), []);
+  const sl = withType(t, 'stopLimit', 1415);
+  assertEquals([sl.trigger, sl.price], [1422.1, 1423.55]);
+  const sell = withType({ ...t, side: 'sell' }, 'stop', 1415);
+  assertEquals(sell.trigger, 1407.9);
+  assertEquals(withType(stop, 'limit', 1415).price, 1412.5, 'the limit it had');
+  assertEquals(withType({ ...stop, price: null }, 'limit', 1415).price, 1422.1, 'else the trigger');
+  assertEquals(withType(t, 'limit', 1415), t);
 });
