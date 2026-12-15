@@ -699,7 +699,7 @@ async fn the_api_is_the_owner_s_alone_and_answers_json() {
         assert_eq!(http.get(url(p)).header("x-who", "other").send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN, "{p}");
         assert_eq!(http.get(url(p)).header("x-who", "owner").send().await.unwrap().status(), reqwest::StatusCode::OK, "{p}");
     }
-    for p in ["/kill", "/tickets/x/reject", "/orders", "/orders/x/cancel", "/orders/x/modify", "/positions/x/target", "/review/x", "/positions/x/exit", "/paper/reset"] {
+    for p in ["/kill", "/tickets/x/reject", "/orders", "/orders/x/cancel", "/orders/x/modify", "/positions/x/target", "/review/x", "/positions/x/exit", "/paper/reset", "/exit-plan/check"] {
         assert_eq!(http.post(url(p)).header("x-who", "other").send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN, "{p}");
         assert_eq!(http.post(url(p)).send().await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED, "{p}");
     }
@@ -1987,4 +1987,22 @@ async fn auto_trades_keep_the_rulebook_beside_manual_ones() {
     let (a, b) = (t.position(A), t.position(B));
     assert_eq!((a["partialDone"].clone(), a["qty"].clone(), a["stop"].clone(), a.get("manual").is_none()), (json!(true), json!(909), json!(101.6), true), "{a}");
     assert_eq!((b["partialDone"].clone(), b["qty"].clone(), b["stop"].clone()), (json!(false), json!(100), json!(196.0)), "{b}");
+}
+
+/// The ticket's preview: the plan checked and sized as the order would be,
+/// nothing placed; refusals in the order's own words.
+#[tokio::test]
+async fn an_exit_plan_is_checked_without_placing_anything() {
+    let t = T::new(settings(Mode::Confirm)).await;
+    let check = |qty: u32, plan: Value| t.trade.check_exit_plan(&serde_json::from_value(json!({ "market": B, "qty": qty, "entry": 199.0, "stop": 196.0, "product": "intraday", "exitPlan": plan })).unwrap());
+    let v = check(90, json!({ "preset": "thirds" })).unwrap();
+    assert_eq!(v["targets"].as_array().unwrap().iter().map(|x| (x["price"].as_f64().unwrap(), x["qty"].as_u64().unwrap())).collect::<Vec<_>>(), [(203.5, 30), (208.0, 30)]);
+    assert_eq!(v["trailQty"], 30);
+    // Too few shares: merged, with the server's warning.
+    let v = check(2, json!({ "targets": [{ "r": 1, "pct": 30 }, { "r": 2, "pct": 30 }, { "r": 3, "pct": 40 }] })).unwrap();
+    assert!(v["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("Too few shares to split")), "{v}");
+    let e = check(90, json!({ "targets": [{ "price": 205, "pct": 60 }, { "price": 210, "pct": 60 }] })).unwrap_err();
+    assert_eq!((e.0, e.1.as_str()), (axum::http::StatusCode::BAD_REQUEST, "Targets add up to 120% — max 100%"));
+    assert_eq!(t.paper_orders_open(), 0);
+    assert!(t.positions().is_empty());
 }

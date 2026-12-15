@@ -2796,6 +2796,30 @@ impl Trade {
         presets_json(&self.lock().settings)
     }
 
+    /// `POST /api/trade/exit-plan/check`: the ticket's exit plan checked and
+    /// sized as the order would be (the same plain-English refusals and
+    /// warnings), without placing anything: the plan's targets with their
+    /// shares and rupees, or 400 with the reason.
+    pub fn check_exit_plan(&self, c: &ExitPlanCheck) -> Result<Value, ApiError> {
+        let env = self.env();
+        let s = self.lock().settings.clone();
+        let intraday = match c.product.as_str() {
+            "intraday" => true,
+            "mtf" => false,
+            _ => return Err(ApiError::bad_request("An exit plan goes with an intraday or MTF buy that has a stop")),
+        };
+        if c.qty == 0 {
+            return Err(ApiError::bad_request("qty must be at least 1"));
+        }
+        let (tick, lot) = (env.tick(&c.market), env.lot(&c.market));
+        if !c.qty.is_multiple_of(lot) {
+            return Err(ApiError::bad_request(format!("The quantity must be whole lots of {lot}")));
+        }
+        let ctx = PlanContext { dir: Dir::Long, entry: c.entry, stop: floor_tick(c.stop, tick), qty: c.qty, lot, tick, now_ms: env.now, intraday, square_off: s.square_off };
+        let plan = c.exit_plan.expanded(&s).and_then(|e| e.plan(&ctx)).map_err(ApiError::bad_request)?;
+        Ok(plan_json(&plan, c.entry, c.qty, ctx.stop, c.qty))
+    }
+
     pub fn positions_view(&self) -> Value {
         let inner = self.lock();
         let mut list: Vec<&Pos> = inner.st.positions.iter().collect();
@@ -3068,6 +3092,20 @@ pub struct ManualOrder {
     /// never managed by the rulebook).
     #[serde(default)]
     pub exit_plan: Option<ExitPlanSpec>,
+}
+
+/// `POST /api/trade/exit-plan/check`'s body: what the ticket would send.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExitPlanCheck {
+    pub market: String,
+    pub qty: u32,
+    /// The entry the ticket expects (its limit, trigger or the last price).
+    pub entry: f64,
+    pub stop: f64,
+    /// `intraday` or `mtf`.
+    pub product: String,
+    pub exit_plan: ExitPlanSpec,
 }
 
 fn position_json(p: &Pos) -> Value {

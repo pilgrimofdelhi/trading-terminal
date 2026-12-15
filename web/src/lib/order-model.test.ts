@@ -193,3 +193,17 @@ Deno.test('another order type: a stop where a stop must be, a stop-limit past it
   assertEquals(withType({ ...stop, price: null }, 'limit', 1415).price, 1422.1, 'else the trigger');
   assertEquals(withType(t, 'limit', 1415), t);
 });
+
+Deno.test('a position with an exit plan: a line per target with its state, the stop named a trail once it trails', () => {
+  const M = 'index:BBB_NS';
+  const target = (n: number, price: number, status: 'done' | 'working' | 'waiting' | 'dropped', filled: number) => ({ target: n, of: [n], pct: 33.33, price, qty: 30, filledQty: filled, workingQty: status === 'working' ? 30 : 0, remainingQty: 30 - filled, status, rewardRs: (price - 199) * 30 });
+  const plan = { preset: 'thirds' as const, dir: 'long' as const, targets: [target(1, 203.5, 'done', 30), target(2, 208, 'waiting', 0), target(3, 210, 'dropped', 0)], heldQty: 60, trailQty: 30, stop: 201, stopQty: 30, breakevenAfterTp1: true, trail: { kind: 'emaAtr' as const, value: 1, ema: 24, afterFirstTarget: true }, trailActive: true, trailLevel: 201, timeExit: null, deadline: null, barsSeen: 3, warnings: [] };
+  const p: Position = { id: 'p1', market: M, symbol: 'BBB', product: 'intraday', qty: 60, entry: 199, initialStop: 196, stop: 201, slLimit: 200, ltp: 205, pnl: 400, r: 270, rMultiple: 1.2, partialDone: true, trailing: true, carried: false, mae: null, mfe: null, opened: 0, status: 'open', exitReason: null, target: null, exitPlan: plan, manual: true };
+  const lines = bookLines(M, [], [p]);
+  assertEquals(lines.map((l) => [l.price, l.label, l.dash, l.act?.kind ?? null]), [
+    [199, 'Long 60 @ 199.00 · +₹400.00 (+1.20R) · paper', 'solid', null],
+    [203.5, 'TP1 33% · 30 sold ✓', 'dotted', null],
+    [208, 'TP2 33% · 30 left · +₹270.00', 'dashed', null],
+    [201, 'Trail stop 30 · +₹60.00', 'dashed', 'stop'],
+  ]);
+});

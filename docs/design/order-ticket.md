@@ -100,6 +100,55 @@ v2 keeps the behaviour (order model, keyboard flow, dragging, quick popover, lin
 
 The audits' ticket scenes pick Dhan through the broker select (`.ct-broker select`).
 
+## v3: the exit (owner: manual orders sell as the owner asked, single target or scale-out)
+
+A manual order is not managed by the rulebook (docs/trading-rulebook.md, "Manual orders"): it sells at its target,
+all of it, or by an exit plan the owner picks (docs/design/exit-plans.md). The target row is now the **exit area**,
+folded to one line, so the ticket stays as calm as v2:
+
+```
+│ Target  1.5R 2R 3R ×                 1,657.60 │  all at target (the default): the row as in v2,
+│ ▸ Sells all 118 sh at target  +₹14,921 · 3.0R │  its note the exit's toggle
+```
+
+With a plan picked, the row becomes the plan's line and its total:
+
+```
+│ Exit             ▸ 2 targets · trail EMA−ATR │  what it folds to (the toggle)
+│ TP1 39 · TP2 39 · 40 sh trail  +₹7,398 max · 1.5R │  who sells what; reward if every target is hit
+```
+
+Opened (▸ → ▾), below the row, without a box:
+
+```
+│ All at target  Rulebook  Thirds  Custom     │  the presets (GET /api/trade/exit-presets; built-in figures if absent)
+│ ⅓ at 1.5R, ⅓ at 3R, the stop to breakeven…  │  the preset's own words
+│        At        %   Shares   Reward        │  a plan's targets: price, R (1.5r) or a move (4%); % of the
+│ TP1  1.5R    33.3      39   +₹2,467  ×      │  position; the shares the server would give it; its reward
+│ TP2    3R    33.3      39   +₹4,932  ×      │
+│ Rest  trail EMA−ATR 33.3  40                │  what no target takes: on the trail, or on the stop
+│ + Add target                                │  up to six
+│ ☑ Breakeven after TP1                       │
+│ ☑ Trail  EMA − ATR ▾  1.00                  │  EMA − ATR (the rulebook's), ATR, %, ₹
+│ ☐ Time exit                                 │  HH:MM, before the square-off for MIS
+```
+
+- **All at target is the target itself.** With nothing more, the order goes with `target` and no plan (byte for byte
+  the server's old path); with a trail or a time exit it goes as `{ preset: "allAtTarget", … }` beside the target.
+  Any other preset sends its rows as a custom plan (a preset edited becomes Custom, so the server never fills back
+  what was taken out).
+- **The numbers are the server's.** `lib/exit-plan` resolves the prices (R from the stop, on the tick) and splits the
+  shares as the server does (whole lots, merged when too few). A moment after each change the ticket asks
+  `POST /api/trade/exit-plan/check` (nothing placed) and shows its warnings under the area in warning ink, e.g. "Too
+  few shares to split: target 2 merged into target 1"; a refusal shows in its plain words and stops the review there.
+- **The summary counts the plan:** `Risk ₹4,974 → Reward ₹7,398 max · 1 : 1.5`, "max" meaning every target hit
+  (the tip says so; the review says "if all targets hit"). The review's sentence lists each target's shares and price,
+  the rest, breakeven, the trail and the time.
+- **Chart lines.** Each target of the ticket's plan is a dashed line, `TP1 33% +₹2,467`, dragged like the target's to
+  set its price (the plan becomes Custom). An open position with a plan shows each target's state (`TP1 33% · 400
+  sold ✓`, `TP2 33% · 400 left · +₹…`) and its stop as `Trail stop` once it trails.
+- Only the full ticket, for a paper buy with a stop (MIS or MTF): the quick popover, a sell and CNC keep v2.
+
 ## Audits
 
-`web/scripts/responsive-audit.mjs` and `contrast-audit.mjs` have these chart-ticket scenes: the full ticket, its lines, the review, the right-click menu's sell, the quick popover, Advanced open with Dhan, a moved (floating) ticket, and, in the contrast audit, the sell ticket with Dhan's fields.
+`web/scripts/responsive-audit.mjs` and `contrast-audit.mjs` have these chart-ticket scenes: the full ticket, its lines, the review, the right-click menu's sell, the quick popover, Advanced open with Dhan, a moved (floating) ticket, the exit area open on Thirds (and, in the contrast audit, a custom plan with a time exit), and, in the contrast audit, the sell ticket with Dhan's fields.

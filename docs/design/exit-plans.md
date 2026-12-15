@@ -112,6 +112,11 @@ The answer adds `exitPlan` (the plan sized on the fill if it filled at once,
 else on the order's figures) and `warnings` (e.g. "33.33% of the position has
 no target and no trail: it stays on the stop until the square-off").
 
+`POST /api/trade/exit-plan/check` (the ticket's preview; nothing placed or
+journalled): `{ "market", "qty", "entry", "stop", "product": "intraday" | "mtf",
+"exitPlan" }` → the plan as below, sized on those figures, with its `warnings`;
+or 400 with the same plain English as the order.
+
 `GET /api/trade/positions`: a planned position has `exitPlan`:
 
 ```json
@@ -139,6 +144,12 @@ reached: shares and limit), `trancheFilled` (shares sold and shares left),
 The trade journal names a target's sale `Target 1` (`Targets 1+2` when two
 went on one order), notes the plan (`Exit plan: 30 at ₹203.50, …`) and reads
 the reasons as target, stop, breakeven stop, trail, time exit or square-off.
+
+## The ticket
+
+The chart ticket's exit area (docs/design/order-ticket.md, v3) picks the plan:
+all at target (the default), Thirds, Rulebook or Custom, with breakeven, a
+trail and a time exit; its targets are lines on the chart.
 
 ## Not in Phase 1
 

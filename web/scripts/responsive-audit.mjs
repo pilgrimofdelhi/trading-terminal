@@ -391,8 +391,8 @@ const SCENES = [
   ['chart-style-menu', '.chartcol .type-menu', click('.chartcol .chart-type'), { doc: workspaceWith({ type: 'chart', volCandles: true }) }],
   // The paper order ticket over a stock's chart (trade/ChartTrade, docs/design/order-ticket.md): the full ticket from
   // its BUY button (once "Expand" was chosen), its lines on the chart with the working orders' and the position's,
-  // its review in place, a SELL from the chart's menu, Advanced with Dhan's fields, a target in R, the quick order
-  // popover the buttons open first, and the ticket dragged off its dock.
+  // its review in place, a SELL from the chart's menu, Advanced with Dhan's fields, a target in R, the exit plan, the
+  // quick order popover the buttons open first, and the ticket dragged off its dock.
   ['chart-ticket', '.ct-dock', fullTicket(), { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-lines', '.chartcol', fullTicket(), { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-review', '.ct-dock', async (page) => {
@@ -412,6 +412,14 @@ const SCENES = [
     await fullTicket()(page);
     await page.locator('.ct-dock .ct-broker select').selectOption('dhan', { timeout: 4000 });
     await page.locator('.ct-dock .ct-adv').click();
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  // The exit area opened on Thirds: the presets, the targets' table, breakeven and the trail (docs/design/exit-plans.md).
+  ['chart-ticket-exit', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-exit-toggle').first().click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-presets button', { hasText: 'Thirds' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-opt-time input[type=checkbox]').check({ timeout: 4000 });
     await page.waitForTimeout(400);
   }, { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-quick', '.ct-dock', click('.chartcol .ct-q-buy'), { doc: workspaceWith({ type: 'chart' }) }],

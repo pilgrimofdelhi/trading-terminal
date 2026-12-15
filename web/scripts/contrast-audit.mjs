@@ -190,6 +190,22 @@ const SCENES = [
     await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
     await page.waitForTimeout(600);
   }],
+  // Its exit area opened on Thirds (docs/design/exit-plans.md): the presets, the targets' table, breakeven and the trail;
+  // then a custom plan with a time exit.
+  ['chart-ticket-exit', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-exit-toggle').first().click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-presets button', { hasText: 'Thirds' }).click({ timeout: 4000 });
+    await page.waitForTimeout(400);
+  }],
+  ['chart-ticket-exit-custom', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-exit-toggle').first().click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-presets button', { hasText: 'Custom' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-tp-add').click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-opt-time input[type=checkbox]').check({ timeout: 4000 });
+    await page.waitForTimeout(400);
+  }],
   ['watchlist-menu', '.menu', { type: 'watchlist', markets: WATCHLIST }, async (page) => {
     await page.locator('.wl-row').nth(1).click({ button: 'right', timeout: 4000 });
     await page.waitForTimeout(600);

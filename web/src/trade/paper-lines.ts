@@ -8,7 +8,11 @@
  * - each working paper order at its price, with its side, qty and type; a
  *   drag moves it (`/orders/{id}/modify`), its × cancels it;
  * - each open paper position at its average with its P&L, its stop and its
- *   target, which a drag moves (`/positions/{id}/stop`, `/target`).
+ *   target, which a drag moves (`/positions/{id}/stop`, `/target`); with an
+ *   exit plan, a line per target (sold, selling, or left with its reward) and
+ *   its stop named a trail once it trails;
+ * - the ticket's exit plan, a dashed line per target (`TP1 50% +₹2,400`),
+ *   dragged to set its price.
  *
  * The chart takes the shapes from app/ui `paperShapes` (ids −5,000,000 down);
  * this module is loaded with the first tradable chart's buy/sell buttons.
@@ -24,11 +28,14 @@ import { sessionAt } from '../lib/market-clock';
 
 type Shape = ShownTrades['parts'][number];
 
+/** A line of the open ticket: its own fields', or an exit plan's target (`tp1`…), dragged to set it. */
+export type DraftLine = Omit<TicketLine, 'field'> & { field: LineField | `tp${number}` };
+
 /** The open ticket of a chart, by the chart's id: its market, lines, and what a dragged line does. */
 export interface TicketDraft {
   market: string;
-  lines: TicketLine[];
-  move(field: LineField, price: number): void;
+  lines: DraftLine[];
+  move(field: DraftLine['field'], price: number): void;
 }
 
 const [drafts, setDrafts] = createSignal<Record<string, TicketDraft>>({});
@@ -174,7 +181,7 @@ const refused = (what: string, why: string) => toast({ tone: 'warn', title: `${w
 export async function dropLine(s: Style | undefined, at: number | undefined): Promise<void> {
   if (!s || s.live !== 'paper' || !(at && at > 0)) return;
   if (s.pkind === 'draft') {
-    drafts()[String(s.draft)]?.move(String(s.field) as LineField, at);
+    drafts()[String(s.draft)]?.move(String(s.field) as DraftLine['field'], at);
     return;
   }
   let got: { ok: boolean; trouble?: Trouble } = { ok: true };

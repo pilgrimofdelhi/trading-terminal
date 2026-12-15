@@ -125,6 +125,43 @@
 .ct-extras { display: flex; flex-direction: column; gap: 8px; }
 .ct-extras-head { font-size: .6875rem; font-weight: 600; color: var(--muted); }
 
+/* The exit (docs/design/exit-plans.md): folded to the target row's one line (or the Exit row's, with a plan), opened
+   below it: the presets as small text tabs, a plan's targets as a compact table, then breakeven, a trail, a time exit.
+   No boxes: the same quiet text and underlined inputs as the rows above. */
+.ct-exit-toggle { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; max-width: 100%; padding: 0; font-size: inherit; color: var(--muted); text-align: left; border-radius: 3px; }
+.ct-exit-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ct-exit-toggle:hover { color: var(--text); }
+.ct-exit-what { display: flex; justify-content: flex-end; min-width: 0; padding-right: 24px; }
+.ct-exit-what .ct-exit-toggle { font-size: .8125rem; color: var(--text); font-weight: 600; }
+.ct-exitbox { display: flex; flex-direction: column; gap: 8px; margin-top: -4px; }
+.ct-presets { flex-wrap: wrap; }
+.ct-exitbox .ct-note { line-height: 1.4; }
+.ct-tps { width: 100%; border-collapse: collapse; font-size: .6875rem; color: var(--text); }
+.ct-tps th { font-weight: 400; color: var(--muted); text-align: right; white-space: nowrap; }
+.ct-tps th[scope="row"] { text-align: left; }
+.ct-tps th, .ct-tps td { height: 26px; padding: 0 0 0 6px; text-align: right; white-space: nowrap; }
+.ct-tps :is(th, td):first-child { padding-left: 0; }
+.ct-tps thead th { height: 18px; }
+.ct-tps tr.merged td, .ct-tp-rest :is(td, th) { color: var(--muted); }
+.ct-tps .ct-reward { font-weight: 500; }
+.ct-tp-in { width: 76px; height: 24px; padding: 0 4px; font-size: .75rem; font-weight: 600; text-align: right; color: var(--text); background: transparent; border: 0; border-radius: 3px 3px 0 0; box-shadow: inset 0 -1px 0 var(--border); }
+.ct-tp-pct { width: 48px; }
+.ct-tp-in:hover { background: var(--surface-2); }
+.ct-tp-in:focus, .ct-tp-in:focus-visible { outline: 0; background: var(--surface-2); box-shadow: inset 0 -2px 0 var(--text); }
+.ct-tp-add { align-self: flex-start; margin: 0; }
+.ct-opts { display: flex; flex-direction: column; gap: 2px; }
+.ct-opt { display: flex; align-items: center; gap: 6px; min-height: 28px; }
+.ct-opt .ct-check { flex: 0 0 auto; }
+.ct-opt .ct-in { width: 72px; height: 26px; font-size: .8125rem; }
+.ct-opt .ct-pick select { height: 26px; }
+.ct-opt:hover .ct-steps, .ct-opt:focus-within .ct-steps { opacity: 1; }
+.ct-time { height: 26px; padding: 0 6px; font-size: .75rem; color: var(--text); background: var(--surface-2); border: 0; border-radius: 4px; color-scheme: light dark; }
+.ct-exit-notes { display: flex; flex-direction: column; gap: 2px; margin-top: -8px; }
+.ct-warn { margin: 0; font-size: .6875rem; line-height: 1.35; color: var(--warn-ink); }
+.ct-err.ct-err-left { margin: 0; text-align: left; }
+.ct-if { font-size: .6875rem; }
+:is(.ct-exit-toggle, .ct-time):focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+
 /* 4–5. The summary (risk → reward, R:R; then margin and the rest, quieter) and the button that says the order. */
 .ct-foot { display: flex; flex-direction: column; gap: 12px; padding: 12px var(--ct-pad) var(--ct-pad); border-top: 1px solid var(--border); background: var(--surface); }
 .ct-sum { display: flex; flex-direction: column; gap: 4px; }

@@ -263,6 +263,15 @@ export function answer(path, q) {
         { id: 'PAPER-41', market: MOCK_STOCK, symbol: 'MACPOWER', side: 'buy', qty: 1_250, filledQty: 0, kind: 'limit', price: tick(LAST() * 0.97), trigger: null, product: 'intraday', status: 'open', positionId: 'p9', role: 'entry', stop: tick(LAST() * 0.955), target: tick(LAST() * 1.035), updated: NOW },
         { id: 'PAPER-42', market: MOCK_STOCK, symbol: 'MACPOWER', side: 'sell', qty: 500, filledQty: 0, kind: 'slm', price: null, trigger: tick(LAST() * 0.945), product: 'cnc', status: 'open', positionId: null, role: null, stop: null, target: null, updated: NOW },
       ];
+    case '/api/trade/exit-presets': {
+      const trail = { kind: 'emaAtr', value: 1, ema: 24, afterFirstTarget: true };
+      return [
+        { id: 'allAtTarget', name: 'All at target', about: 'Everything held sold at the ticket’s target; until then only the stop', default: true, spec: { preset: 'allAtTarget' } },
+        { id: 'rulebook', name: 'Rulebook', about: '50% at +4%, the stop to breakeven, the rest trails the 5-min 24 EMA − 1×ATR', default: false, spec: { preset: 'rulebook', targets: [{ movePct: 4, pct: 50 }], breakevenAfterTp1: true, trail } },
+        { id: 'thirds', name: 'Thirds', about: '⅓ at 1.5R, ⅓ at 3R, the stop to breakeven after the first, ⅓ trails the 5-min 24 EMA − 1×ATR', default: false, spec: { preset: 'thirds', targets: [{ r: 1.5, pct: 100 / 3 }, { r: 3, pct: 100 / 3 }], breakevenAfterTp1: true, trail } },
+        { id: 'custom', name: 'Custom', about: 'Your own targets, trail and time exit', default: false, spec: { preset: 'custom' } },
+      ];
+    }
     case '/api/circuit':
       return { source: 'dhan', upper: tick(LAST() * 1.2), lower: tick(LAST() * 0.8), freezeQty: 1_23_456, asOf: '2026-12-15', close: LAST() };
     case '/api/trade/risk':
@@ -300,6 +309,13 @@ export async function mockRoutes(context, base) {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
     if (!url.pathname.startsWith('/api/')) return route.fallback();
+    // The ticket's exit plan checked: the server's warning when some of it has no target and no trail.
+    if (url.pathname === '/api/trade/exit-plan/check') {
+      const plan = route.request().postDataJSON()?.exitPlan ?? {};
+      const rest = 100 - (plan.targets ?? []).reduce((a, t) => a + t.pct, 0);
+      const warnings = plan.preset !== 'allAtTarget' && !plan.trail && rest > 0.01 ? [`${Math.round(rest * 100) / 100}% of the position has no target and no trail: it stays on the stop until the square-off`] : [];
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ targets: [], warnings }) });
+    }
     if (route.request().method() !== 'GET') return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
     const body = answer(url.pathname, url.searchParams);
     if (body === undefined) return route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not mocked"}' });

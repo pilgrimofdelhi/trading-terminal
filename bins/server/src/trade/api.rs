@@ -47,6 +47,7 @@ pub fn router<S>(api: TradeApi) -> Router<S> {
         .route("/orders/{id}/cancel", post(cancel_order))
         .route("/orders/{id}/modify", post(modify_order))
         .route("/exit-presets", get(exit_presets))
+        .route("/exit-plan/check", post(check_exit_plan))
         .route("/positions", get(positions))
         .route("/positions/{id}/exit", post(exit))
         .route("/positions/{id}/stop", post(stop))
@@ -218,6 +219,12 @@ async fn target(State(api): State<TradeApi>, headers: HeaderMap, Path(id): Path<
 async fn exit_presets(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     owner(&api, headers).await?;
     Ok(Json(api.trade.exit_presets()))
+}
+
+async fn check_exit_plan(State(api): State<TradeApi>, headers: HeaderMap, bytes: Bytes) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    let b: super::service::ExitPlanCheck = needed(&bytes)?;
+    api.trade.check_exit_plan(&b).map(Json)
 }
 
 async fn positions(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {

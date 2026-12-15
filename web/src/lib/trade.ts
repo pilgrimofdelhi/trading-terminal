@@ -14,7 +14,7 @@ import { sessionAt } from './market-clock';
 import { tickerSymbol } from './mtf';
 import { authHeaders } from './owner';
 import { everyVisible } from './visible-poll';
-import type { ExitPlanSpec, ExitPlanState } from './exit-plan';
+import type { ExitPlanSpec, ExitPlanState, PresetInfo } from './exit-plan';
 
 // ---------------------------------------------------------------- the contract
 
@@ -252,7 +252,8 @@ export interface ManualOrder {
   tag?: string;
   /**
    * How the position comes off (docs/design/exit-plans.md), with `stop`. Not with
-   * `target` (refused), except `{ preset: 'allAtTarget' }`, which is `target` itself.
+   * `target` (refused), except `{ preset: 'allAtTarget' }`, which is `target` itself
+   * (with a trail or time exit beside it, a plan of one 100% target there).
    */
   exitPlan?: ExitPlanSpec;
 }
@@ -360,6 +361,15 @@ export function parseTickets(raw: unknown): Ticket[] {
       expires: epochMs(o.expires),
     };
   }).filter((t) => t.id);
+}
+
+const PRESET_IDS = ['allAtTarget', 'rulebook', 'thirds', 'custom'] as const;
+
+/** `GET /api/trade/exit-presets`: the named plans; an unknown id is left out. */
+export function parsePresets(raw: unknown): PresetInfo[] {
+  return list(raw, (o) => ({ id: oneOf(o.id, PRESET_IDS, 'custom'), known: PRESET_IDS.includes(o.id as never), name: text(o.name), about: text(o.about), default: o.default === true, spec: (isObj(o.spec) ? o.spec : {}) as ExitPlanSpec }))
+    .filter((p) => p.known)
+    .map(({ known: _, ...p }) => p);
 }
 
 export function parsePositions(raw: unknown): Position[] {
@@ -571,8 +581,13 @@ export const api = {
   order: (o: ManualOrder, f?: typeof fetch) => call('/orders', { method: 'POST', body: o }, ok, f),
   /** The order placed: its id, status and the managed position it opens, if any. */
   place: (o: ManualOrder, f?: typeof fetch) =>
-    call('/orders', { method: 'POST', body: o }, (r) => (isObj(r) ? { orderId: text(r.orderId), status: text(r.status), positionId: textOrNull(r.positionId), message: textOrNull(r.message) } : null), f),
+    call('/orders', { method: 'POST', body: o }, (r) => (isObj(r) ? { orderId: text(r.orderId), status: text(r.status), positionId: textOrNull(r.positionId), message: textOrNull(r.message), warnings: Array.isArray(r.warnings) ? r.warnings.filter((w): w is string => typeof w === 'string') : [] } : null), f),
   orders: (f?: typeof fetch) => call('/orders', {}, parseOrders, f),
+  /** The exit presets with the settings' figures (`GET /api/trade/exit-presets`). */
+  exitPresets: (f?: typeof fetch) => call('/exit-presets', {}, parsePresets, f),
+  /** The ticket's exit plan checked and sized as the order would be, nothing placed: its warnings, or a refusal. */
+  checkExitPlan: (b: { market: string; qty: number; entry: number; stop: number; product: 'intraday' | 'mtf'; exitPlan: ExitPlanSpec }, f?: typeof fetch) =>
+    call('/exit-plan/check', { method: 'POST', body: b }, (r) => (isObj(r) ? { warnings: Array.isArray(r.warnings) ? r.warnings.filter((w): w is string => typeof w === 'string') : [] } : null), f),
   instrument: (market: string, f?: typeof fetch) => call(`/instrument?market=${enc(market)}`, {}, parseInstrument, f),
   cancelOrder: (id: string, f?: typeof fetch) => call(`/orders/${enc(id)}/cancel`, { method: 'POST', notFound: 'That order is no longer working.' }, ok, f),
   modifyOrder: (id: string, change: { price?: number; trigger?: number }, f?: typeof fetch) => call(`/orders/${enc(id)}/modify`, { method: 'POST', body: change, notFound: 'That order is no longer working.' }, ok, f),

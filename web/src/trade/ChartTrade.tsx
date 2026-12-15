@@ -9,7 +9,8 @@
  *   the chart's right side or dragged anywhere by its header. One screen, in
  *   the order a trader decides: broker and product chips, side, type, entry,
  *   the rulebook's stop, size by risk (% / ₹ / shares), an optional target in
- *   R, Advanced (validity, disclosed, AMO, tag, the broker's own); the figures
+ *   R, or an exit plan beside it (targets in tranches, breakeven, a trail, a
+ *   time exit: lib/exit-plan), Advanced (validity, disclosed, AMO, tag, the broker's own); the figures
  *   and a Buy/Sell button that says the whole order; Enter reviews it in
  *   place, Enter again places. Its behaviour is lib/ticket-flow. Its entry,
  *   stop-loss and target are lines on the chart, dragged to set them
@@ -57,7 +58,8 @@ import {
 } from '../lib/order-model';
 import { api, type InstrumentFacts, istDate, type Risk, type TradeSettings } from '../lib/trade';
 import { clampToWindow, type Field, goLabel, keyAction, openTicket, parseLevel, PRODUCT_CHIPS, problemsByField, R_PRESETS, rewardOf, rTarget, ruleStopOf, SIZE_STEP, sizeOf, type SizeUnit, type Stage, stepValue, type StopBy } from '../lib/ticket-flow';
-import { cancelLine, refreshBook, setTicketDraft, watchBook } from './paper-lines';
+import { ALL_AT_TARGET, addRow, atText, draftOfPreset, draftProblem, type ExitDraft, exitWords, fallbackPresets, isPlainTarget, MAX_TARGETS, parseAt, type PresetInfo, ruleTrail, specOf, type TrailKind, trailWords, tranchesOf } from '../lib/exit-plan';
+import { cancelLine, type DraftLine, refreshBook, setTicketDraft, watchBook } from './paper-lines';
 
 const inr = (v: number | null | undefined, digits = 2): string => (v == null || !Number.isFinite(v) ? '–' : v.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits }));
 const num = (s: string): number | null => {
@@ -356,6 +358,62 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   const stopRequired = () => caps().stopRequired && side() === 'buy' && t().product !== 'delivery';
   const capital = () => rules()?.capital ?? risk()?.capital ?? 0;
 
+  // The exit (docs/design/exit-plans.md): all at the target by default; an exit plan picked beside it. Paper buys
+  // with a stop only (a managed position); picked in the full ticket, and still sent from the quick one.
+  const [presets, setPresets] = createSignal<PresetInfo[]>(fallbackPresets());
+  void api.exitPresets().then((r) => r.ok && r.value.length && setPresets(r.value));
+  const [exit, setExitDraft] = createSignal<ExitDraft>(ALL_AT_TARGET);
+  const [exitOpen, setExitOpen] = createSignal(false);
+  /** A named preset edited is a custom plan: the server fills a preset's own figures under what is left out. */
+  const editExit = (patch: Partial<ExitDraft>) => setExitDraft((d) => ({ ...d, ...patch, preset: patch.preset ?? (d.preset === 'rulebook' || d.preset === 'thirds' ? 'custom' : d.preset) }));
+  const exitable = () => side() === 'buy' && t().broker === 'paper' && t().product !== 'delivery' && t().stopOn;
+  const planned = () => exitable() && exit().preset !== 'allAtTarget';
+  const exitStop = () => (t().stopOn ? t().stopLoss : null);
+  const tranches = createMemo(() => (exitable() ? tranchesOf(exit(), { entry: entry(), stop: exitStop(), qty: t().qty ?? 0, target: t().targetOn ? t().target : null, tick: tick() }) : []));
+  const words = createMemo(() => exitWords(exit(), tranches(), t().qty ?? 0));
+  const exitProblem = createMemo(() => (exitable() ? draftProblem(exit(), { entry: entry(), stop: exitStop(), tick: tick(), intraday: t().product === 'intraday', squareOff: rules()?.squareOff }) : null));
+  const sentPlan = createMemo(() => {
+    const spec = exitable() ? specOf(exit()) : null;
+    // No target: a trail or a time exit alone is a plan of no targets.
+    if (spec?.preset === 'allAtTarget' && !t().targetOn) return { ...spec, preset: 'custom' as const };
+    return spec;
+  });
+  const pickPreset = (id: string) => {
+    const p = presets().find((x) => x.id === id);
+    if (!p) return;
+    setExitDraft((d) => draftOfPreset(p, d, untrack(t).targetOn ? untrack(t).target : null));
+    // All at target is the target row's price; a plan's targets replace it.
+    if (p.id === 'allAtTarget') set({ targetOn: untrack(t).target !== null });
+    else set({ targetOn: false });
+  };
+  /** The server's word on the plan (its warnings, or why it would refuse), asked a moment after the last change. */
+  const [checked, setChecked] = createSignal<{ key: string; warnings: string[]; error: string | null } | null>(null);
+  const checkKey = () => {
+    const spec = sentPlan();
+    const e = entry();
+    const st = exitStop();
+    const q = t().qty ?? 0;
+    if (!spec || exitProblem() || e === null || st === null || !(q > 0)) return null;
+    return JSON.stringify({ market: props.market, qty: q, entry: e, stop: st, product: t().product === 'mtf' ? 'mtf' : 'intraday', exitPlan: { ...spec, ...(spec.preset === 'allAtTarget' ? { target: t().target ?? undefined } : {}) } });
+  };
+  createEffect(() => {
+    const key = checkKey();
+    if (!key) return;
+    const timer = setTimeout(() => {
+      void api.checkExitPlan(JSON.parse(key)).then((r) => {
+        if (checkKey() !== key) return;
+        if (r.ok) setChecked({ key, warnings: r.value.warnings, error: null });
+        else if (r.trouble.kind === 'refused') setChecked({ key, warnings: [], error: r.trouble.text.replace(/^The server refused this: /, '') });
+      });
+    }, 350);
+    onCleanup(() => clearTimeout(timer));
+  });
+  const serverSays = () => {
+    const c = checked();
+    return c && c.key === checkKey() ? c : null;
+  };
+  const planError = () => exitProblem() ?? serverSays()?.error ?? null;
+
   // The rulebook's stop follows the entry until the stop is moved by hand.
   createEffect(() => {
     const x = t();
@@ -388,14 +446,22 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
 
   // The ticket's lines on the chart, and a drag on them back into the fields.
   createEffect(() => {
-    const lines = ticketLines(t(), last());
+    const lines: DraftLine[] = ticketLines(t(), last());
+    // An exit plan's targets, a dashed line each: TP1 50% +₹2,400.
+    if (planned()) for (const tr of tranches()) lines.push({ field: `tp${tr.n}`, price: tr.price, label: `TP${tr.n} ${Math.round(tr.pct)}% +₹${inr(tr.reward, 0)}`, tone: 'tp' });
     setTicketDraft(props.chartId, {
       market: props.market,
       lines,
       move: (field, price) => {
+        if (field.startsWith('tp')) {
+          const row = untrack(tranches)[Number(field.slice(2)) - 1]?.of[0];
+          if (row === undefined) return;
+          const at = onTick(price, untrack(tick), 'up');
+          return editExit({ preset: 'custom', rows: untrack(exit).rows.map((r, i) => (i === row ? { ...r, at: { kind: 'price', value: at } } : r)) });
+        }
         if (field === 'stopLoss') setStopBy(null);
         if (field === 'target') setTargetR(null);
-        setT((x) => withLine(x, field, price, untrack(tick)));
+        setT((x) => withLine(x, field as Exclude<DraftLine['field'], `tp${number}`>, price, untrack(tick)));
       },
     });
   });
@@ -422,7 +488,14 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   });
   const err = (f: Field) => shown()[f]?.[0] ?? null;
 
-  const rr = () => riskReward(side(), entry(), t().stopOn ? t().stopLoss : null, t().targetOn ? t().target : null);
+  const rr = () => {
+    const base = riskReward(side(), entry(), t().stopOn ? t().stopLoss : null, t().targetOn ? t().target : null);
+    // An exit plan's reward: every target hit, in rupees, over the risk.
+    const total = planned() ? words().total : null;
+    const q = t().qty ?? 0;
+    if (total === null || !(q > 0) || base.risk === null || !(base.risk > 0)) return base;
+    return { risk: base.risk, reward: total / q, rr: total / (base.risk * q) };
+  };
   const notional = () => (entry() ?? 0) * (t().qty ?? 0);
   const margin = () => marginOf(t().product, notional(), mtf().leverage, facts()?.misLeverage ?? 5);
   const charges = () => chargesOf(side(), t().product, t().qty ?? 0, entry() ?? 0);
@@ -445,6 +518,12 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     if (!caps().enabled || busy()) return;
     setTried(true);
     const { first: bad } = problemsByField(problems());
+    if (!bad && planError()) {
+      if (compact()) expand();
+      setExitOpen(true);
+      queueMicrotask(() => root?.querySelector<HTMLElement>('.ct-exitbox input, .ct-exitbox button')?.focus());
+      return;
+    }
     if (bad) {
       if (bad === 'advanced' || bad === 'validity') setAdvanced(true);
       if (compact() && !['type', 'trigger', 'price', 'stopLoss', 'qty'].includes(bad)) expand();
@@ -464,11 +543,19 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     if (busy() || problems().length) return;
     setBusy(true);
     setSendError(null);
-    const got = await api.place(toPaper(order()));
+    const body = toPaper(order());
+    const spec = sentPlan();
+    if (spec) {
+      // A plan's targets replace the target; all at target with a trail or time exit keeps it beside the plan.
+      if (spec.preset !== 'allAtTarget') delete body.target;
+      body.exitPlan = spec;
+    }
+    const got = await api.place(body);
     setBusy(false);
     if (!got.ok) return setSendError(got.trouble.text);
     const st = got.value.status;
-    toast({ tone: st === 'cancelled' ? 'warn' : 'info', title: `Paper ${t().side} ${st === 'filled' ? 'filled' : st === 'cancelled' ? 'cancelled' : 'placed'}: ${t().qty} ${symbol()}`, body: got.value.message ?? summary(t(), symbol(), last()) }, 6_000);
+    const said = [got.value.message ?? summary(t(), symbol(), last()), ...got.value.warnings].join(' · ');
+    toast({ tone: st === 'cancelled' || got.value.warnings.length ? 'warn' : 'info', title: `Paper ${t().side} ${st === 'filled' ? 'filled' : st === 'cancelled' ? 'cancelled' : 'placed'}: ${t().qty} ${symbol()}`, body: said }, 6_000);
     void refreshBook();
     props.onClose();
   };
@@ -508,7 +595,175 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     return `The rulebook’s stop: the farthest of today’s low, ${r.minStopPct}% and ${r.atrStopMult} × daily ATR — here ${words}${day() ? '' : ' (today’s low and ATR come from Trade Plan; this stock is not on it)'}. It follows the entry until you move it.${sl}`;
   };
 
-  const reward = () => rewardOf(side(), entry(), t().stopOn ? t().stopLoss : null, t().targetOn ? t().target : null, t().qty);
+  const reward = () => {
+    if (!planned()) return rewardOf(side(), entry(), t().stopOn ? t().stopLoss : null, t().targetOn ? t().target : null, t().qty);
+    const total = words().total;
+    const r = riskRs();
+    return total !== null && total > 0 ? { rs: total, r: r !== null && r > 0 ? total / r : null } : null;
+  };
+  /** The exit area's toggle: what it folds to, a caret, and the area below it open or not. */
+  const ExitToggle = (p: { text: string }) => (
+    <Show when={exitable()} fallback={<span>{p.text}</span>}>
+      <button class="ct-exit-toggle" aria-expanded={exitOpen()} aria-controls="ct-exitbox" data-tip="Exit plan: all at the target, Thirds, the Rulebook, or your own targets; breakeven, a trail, a time exit" onClick={() => setExitOpen(!exitOpen())}>
+        <span aria-hidden="true">{exitOpen() ? '▾' : '▸'}</span>
+        <span class="ct-exit-text">{p.text}</span>
+      </button>
+    </Show>
+  );
+  /** The exit in the review's sentence: each target's shares and price, the rest, breakeven, the trail, the time. */
+  const exitSentence = (): string => {
+    if (!exitable()) return '';
+    const d = exit();
+    const extra = [...(d.trail ? [`trail ${trailWords(d.trail)}`] : []), ...(d.timeAt ? [`out at ${d.timeAt}`] : [])];
+    if (!planned()) return extra.length ? ` · ${extra.join(' · ')}` : '';
+    const rest = (t().qty ?? 0) - tranches().reduce((a, x) => a + x.qty, 0);
+    const parts = tranches().map((x) => `TP${x.n} ${x.qty} @ ₹${inr(x.price)}`);
+    if (rest > 0) parts.push(`${rest} on the ${d.trail ? 'trail' : 'stop'}`);
+    return ` · exits: ${[...parts, ...(d.breakeven ? ['breakeven after TP1'] : []), ...extra].join(', ')}`;
+  };
+  const TRAIL_KINDS: { id: TrailKind; label: string; tip: string; step: number }[] = [
+    { id: 'emaAtr', label: 'EMA − ATR', tip: 'Trail: the 5-min EMA less k × ATR(14), the rulebook’s trail', step: 0.1 },
+    { id: 'atr', label: 'ATR', tip: 'Trail: the best 5-min bar less k × ATR(14)', step: 0.1 },
+    { id: 'pct', label: '%', tip: 'Trail: a percent under the best price since it started', step: 0.1 },
+    { id: 'points', label: '₹', tip: 'Trail: rupees under the best price since it started', step: 0.5 },
+  ];
+  /** The exit area opened: the presets, a plan's targets as a small table, then breakeven, a trail and a time exit. */
+  const ExitBox = () => {
+    const about = () => presets().find((p) => p.id === exit().preset)?.about ?? '';
+    const rest = () => ({ qty: Math.max(0, (t().qty ?? 0) - tranches().reduce((a, x) => a + x.qty, 0)), pct: Math.max(0, Math.round((100 - exit().rows.reduce((a, r) => a + r.pct, 0)) * 100) / 100) });
+    /** A row's tranche (none when merged into the one before for too few shares). */
+    const trOf = (i: number) => tranches().find((x) => x.of[0] === i) ?? null;
+    const setRow = (i: number, patch: Partial<ExitDraft['rows'][number]>) => editExit({ rows: exit().rows.map((r, k) => (k === i ? { ...r, ...patch } : r)) });
+    const trailFor = (kind: TrailKind) => {
+      const base = ruleTrail(rules() ?? {});
+      if (kind === 'emaAtr') return base;
+      if (kind === 'atr') return { kind, value: 2, afterFirstTarget: true };
+      if (kind === 'pct') return { kind, value: 1, afterFirstTarget: true };
+      return { kind, value: Math.max(tick(), onTick((entry() ?? 100) * 0.01, tick())), afterFirstTarget: true };
+    };
+    const kindOf = () => TRAIL_KINDS.find((k) => k.id === exit().trail?.kind) ?? TRAIL_KINDS[0]!;
+    return (
+      <div class="ct-exitbox" id="ct-exitbox" data-field="exit">
+        <Seg label="Exit plan" class="ct-presets" items={presets().map((p) => ({ id: p.id, label: p.name, tip: p.about }))} value={exit().preset} onPick={pickPreset} />
+        <p class="ct-note">{about()}</p>
+        <Show when={planned()}>
+          <table class="ct-tps num">
+            <thead>
+              <tr>
+                <th scope="col" aria-label="Target" />
+                <th scope="col" data-tip="A price, an R multiple of the stop’s distance (1.5r) or a move (4%)">At</th>
+                <th scope="col">%</th>
+                <th scope="col">Shares</th>
+                <th scope="col">Reward</th>
+                <th scope="col" aria-label="Remove" />
+              </tr>
+            </thead>
+            <tbody>
+              <For each={exit().rows}>
+                {(r, i) => (
+                  <tr classList={{ merged: !trOf(i()) }}>
+                    <th scope="row">TP{i() + 1}</th>
+                    <td>
+                      <input
+                        class="ct-tp-in"
+                        inputMode="decimal"
+                        aria-label={`Target ${i() + 1}: a price, R (1.5r) or a move (4%)`}
+                        title={trOf(i()) ? `₹${inr(trOf(i())!.price)}` : 'Merged into the target before: too few shares'}
+                        value={atText(r.at)}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => {
+                          const a = parseAt(e.currentTarget.value);
+                          if (a) setRow(i(), { at: a });
+                          e.currentTarget.value = atText(a ?? r.at);
+                        }}
+                        onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.dispatchEvent(new Event('change'))}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        class="ct-tp-in ct-tp-pct"
+                        inputMode="decimal"
+                        aria-label={`Target ${i() + 1}: percent of the position`}
+                        value={String(Math.round(r.pct * 10) / 10)}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => {
+                          const v = Number(e.currentTarget.value.replace(/[%\s]/g, ''));
+                          if (v > 0 && v <= 100) setRow(i(), { pct: v });
+                          e.currentTarget.value = String(Math.round((v > 0 && v <= 100 ? v : r.pct) * 10) / 10);
+                        }}
+                        onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.dispatchEvent(new Event('change'))}
+                      />
+                    </td>
+                    <td>{trOf(i()) ? trOf(i())!.qty.toLocaleString('en-IN') : '–'}</td>
+                    <td class="ct-reward">{trOf(i()) ? `+₹${inr(trOf(i())!.reward, 0)}` : 'merged'}</td>
+                    <td>
+                      <button class="ct-x-mini" aria-label={`Remove target ${i() + 1}`} data-tip="Remove this target" onClick={() => editExit({ preset: 'custom', rows: exit().rows.filter((_, k) => k !== i()) })}>
+                        ×
+                      </button>
+                    </td>
+                  </tr>
+                )}
+              </For>
+              <Show when={rest().pct > 0 || rest().qty > 0}>
+                <tr class="ct-tp-rest">
+                  <th scope="row">Rest</th>
+                  <td>{exit().trail ? `trail ${trailWords(exit().trail!)}` : 'stop'}</td>
+                  <td>{Math.round(rest().pct * 10) / 10}</td>
+                  <td>{rest().qty.toLocaleString('en-IN')}</td>
+                  <td />
+                  <td />
+                </tr>
+              </Show>
+            </tbody>
+          </table>
+          <Show when={exit().rows.length < MAX_TARGETS}>
+            <button
+              class="ct-add ct-tp-add"
+              onClick={() => {
+                const lastP = tranches().at(-1)?.price;
+                const e = entry();
+                const st = exitStop();
+                setExitDraft(addRow(exit(), lastP !== undefined && e !== null && st !== null && e > st ? (lastP - e) / (e - st) : null));
+              }}
+            >
+              + Add target
+            </button>
+          </Show>
+        </Show>
+        <div class="ct-opts">
+          <Show when={planned()}>
+            <label class="ct-check" data-tip="When the first target sells, the stop goes to the entry">
+              <input type="checkbox" checked={exit().breakeven} onChange={(e) => editExit({ breakeven: e.currentTarget.checked })} />
+              <span>Breakeven after TP1</span>
+            </label>
+          </Show>
+          <div class="ct-opt ct-opt-trail">
+            <label class="ct-check" data-tip={planned() && exit().rows.length ? 'The stop follows the price up once the first target sells' : 'The stop follows the price up from the fill'}>
+              <input type="checkbox" checked={!!exit().trail} onChange={(e) => editExit({ trail: e.currentTarget.checked ? trailFor('emaAtr') : null })} />
+              <span>Trail</span>
+            </label>
+            <Show when={exit().trail}>
+              {(tr) => (
+                <>
+                  <Pick label="Trail kind" items={TRAIL_KINDS.map((k) => ({ id: k.id, label: k.label, tip: k.tip }))} value={tr().kind} onPick={(k) => editExit({ trail: trailFor(k) })} />
+                  <Stepper label={`Trail: ${kindOf().id === 'pct' ? 'percent' : kindOf().id === 'points' ? 'rupees' : 'ATR multiple'}`} value={tr().value} step={kindOf().step} onChange={(v) => v && v > 0 && editExit({ trail: { ...tr(), value: v } })} />
+                </>
+              )}
+            </Show>
+          </div>
+          <div class="ct-opt ct-opt-time">
+            <label class="ct-check" data-tip={`Everything out at this time${t().product === 'intraday' ? `, before the ${rules()?.squareOff ?? '15:15'} square-off` : ''}`}>
+              <input type="checkbox" checked={!!exit().timeAt} onChange={(e) => editExit({ timeAt: e.currentTarget.checked ? '15:00' : null })} />
+              <span>Time exit</span>
+            </label>
+            <Show when={exit().timeAt}>
+              {(at) => <input class="ct-time num" type="time" aria-label="Time exit (IST)" value={at()} onChange={(e) => e.currentTarget.value && editExit({ timeAt: e.currentTarget.value })} />}
+            </Show>
+          </div>
+        </div>
+      </div>
+    );
+  };
   /** The entry's distance from the last price, under the entry. */
   const vsLast = (v: number | null): string => {
     const l = last();
@@ -722,33 +977,60 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
 
           <Show when={bracketable() && !compact() && !paperCnc()}>
             <Show
-              when={t().targetOn}
+              when={!planned()}
               fallback={
-                <Row label="Target" field="target" tag={<RChips on={false} />}>
-                  <button class="ct-add" onClick={() => (setTargetR(2), set({ targetOn: true }))} data-tip="An optional target, at 2R: it exits the whole position">
-                    + Add target
-                  </button>
+                // An exit plan: what it folds to, its total if every target is hit, and who sells what.
+                <Row
+                  label="Exit"
+                  field="target"
+                  aux={words().hint}
+                  sub={reward() ? <span class="ct-reward">{`+₹${inr(reward()!.rs, 0)} max${reward()!.r !== null ? ` · ${reward()!.r!.toFixed(1)}R` : ''}`}</span> : ''}
+                  subTip="Made if every target is hit (the trailed rest not counted), and that over the risk"
+                >
+                  <span class="ct-exit-what">
+                    <ExitToggle text={words().line} />
+                  </span>
                 </Row>
               }
             >
-              <Row
-                label="Target"
-                field="target"
-                error={err('target')}
-                tag={
-                  <>
-                    <RChips on />
-                    <button class="ct-x-mini" aria-label="Remove the target" data-tip="No target" onClick={() => set({ targetOn: false })}>
-                      ×
+              <Show
+                when={t().targetOn}
+                fallback={
+                  <Row label="Target" field="target" tag={<RChips on={false} />} aux={exitable() ? <ExitToggle text={exit().trail || exit().timeAt ? words().line.replace('All at target', 'No target') : 'Only the stop'} /> : undefined}>
+                    <button class="ct-add" onClick={() => (setTargetR(2), set({ targetOn: true }))} data-tip="An optional target, at 2R: it sells all the shares there">
+                      + Add target
                     </button>
-                  </>
+                  </Row>
                 }
-                aux={t().qty ? `Exits all ${t().qty} sh at target` : 'Exits the whole position'}
-                sub={reward() ? <span class="ct-reward">{`+₹${inr(reward()!.rs, 0)}${reward()!.r !== null ? ` · ${reward()!.r!.toFixed(1)}R` : ''}`}</span> : distanceText(entry(), t().target)}
-                subTip={`${distanceText(entry(), t().target)} from the entry. The target closes 100% of the position.`}
               >
-                <Stepper label="Target" value={t().target} step={tick()} parse={(s) => parseLevel(s, { entry: entry(), below: side() !== 'buy', tick: tick(), risk: rr().risk })} hint="A price, % from the entry (3%) or R (2r)" onChange={(v) => typed('target', v)} />
-              </Row>
+                <Row
+                  label="Target"
+                  field="target"
+                  error={err('target')}
+                  tag={
+                    <>
+                      <RChips on />
+                      <button class="ct-x-mini" aria-label="Remove the target" data-tip="No target" onClick={() => set({ targetOn: false })}>
+                        ×
+                      </button>
+                    </>
+                  }
+                  aux={<ExitToggle text={exitable() && !isPlainTarget(exit()) ? `${words().hint} · ${words().line.replace('All at target · ', '')}` : words().hint} />}
+                  sub={reward() ? <span class="ct-reward">{`+₹${inr(reward()!.rs, 0)}${reward()!.r !== null ? ` · ${reward()!.r!.toFixed(1)}R` : ''}`}</span> : distanceText(entry(), t().target)}
+                  subTip={`Target ${t().target !== null ? `₹${inr(t().target)}` : ''} · 100% · ${distanceText(entry(), t().target)} from the entry. It sells all the shares held.`}
+                >
+                  <Stepper label="Target" value={t().target} step={tick()} parse={(s) => parseLevel(s, { entry: entry(), below: side() !== 'buy', tick: tick(), risk: rr().risk })} hint="A price, % from the entry (3%) or R (2r)" onChange={(v) => typed('target', v)} />
+                </Row>
+              </Show>
+            </Show>
+            <Show when={exitable() && exitOpen()}>
+              <ExitBox />
+            </Show>
+            <Show when={exitable() && (planError() || serverSays()?.warnings.length)}>
+              <div class="ct-exit-notes" role="status">
+                <Show when={planError()}>{(e) => <p class="ct-err ct-err-left">{e()}</p>}</Show>
+                <For each={planError() ? [] : (serverSays()?.warnings ?? [])}>{(w) => <p class="ct-warn">{w}</p>}</For>
+              </div>
             </Show>
           </Show>
         </div>
@@ -846,8 +1128,11 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                   </Show>
                   <Show when={reward()}>
                     {(w) => (
-                      <span data-tip="Made if the target is hit: the whole quantity exits there">
+                      <span data-tip={planned() ? 'Made if every target is hit (the trailed rest not counted)' : 'Made if the target is hit: all the shares are sold there'}>
                         <span class="ct-k"> → Reward</span> <b>₹{inr(w().rs, 0)}</b>
+                        <Show when={planned() && tranches().length > 1}>
+                          <span class="ct-k ct-if"> max</span>
+                        </Show>
                       </span>
                     )}
                   </Show>
@@ -876,10 +1161,10 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         >
           <div class="ct-review" role="group" aria-label="Review the order">
             <p class="ct-review-head">Review · paper, no real order</p>
-            <p class="ct-review-what">{summary(t(), symbol(), last())}</p>
+            <p class="ct-review-what">{summary(t(), symbol(), last())}{exitSentence()}</p>
             <p class="ct-review-figs num">
               {riskRs() !== null ? `Risk ₹${inr(riskRs(), 0)}${riskPct() !== null ? ` (${riskPct()!.toFixed(2)}%)` : ''}` : ''}
-              {reward() ? ` → reward ₹${inr(reward()!.rs, 0)}` : ''}
+              {reward() ? ` → reward ₹${inr(reward()!.rs, 0)}${planned() && tranches().length > 1 ? ' if all targets hit' : ''}` : ''}
               {rr().rr !== null ? ` · 1:${rr().rr!.toFixed(1)}` : ''}
               {riskRs() !== null ? ' · ' : ''}margin ₹{inr(margin(), 0)} · charges ≈ ₹{inr(charges().total)}
             </p>

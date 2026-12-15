@@ -488,6 +488,20 @@ export function bookLines(market: string, orders: readonly WorkingOrder[], posit
   for (const p of positions.filter((x) => x.market === market && x.status === 'open')) {
     const pnl = p.pnl;
     out.push({ price: p.entry, label: `Long ${p.qty} @ ${fixed(p.entry)} · ${pnl >= 0 ? '+' : '−'}₹${fixed(Math.abs(pnl))}${p.rMultiple !== null ? ` (${p.rMultiple >= 0 ? '+' : ''}${p.rMultiple.toFixed(2)}R)` : ''} · paper`, tone: pnl >= 0 ? 'pos-up' : 'pos-down', dash: 'solid', act: null });
+    const plan = p.exitPlan;
+    if (plan) {
+      // An exit plan's targets: each with its share and state; the stop on what they leave, named a trail once it trails.
+      for (const t of plan.targets) {
+        if (t.status === 'dropped' || !positive(t.price)) continue;
+        const what = t.status === 'done' ? `${t.filledQty} sold ✓` : t.status === 'working' ? `selling ${t.workingQty}` : `${t.remainingQty} left · +₹${fixed(Math.max(0, t.rewardRs))}`;
+        out.push({ price: t.price, label: `TP${t.target} ${Math.round(t.pct)}% · ${what}`, tone: 'tp', dash: t.status === 'done' ? 'dotted' : 'dashed', act: null });
+      }
+      if (positive(p.stop)) {
+        const pl = (p.stop - p.entry) * plan.stopQty;
+        out.push({ price: p.stop, label: `${plan.trailActive || p.trailing ? 'Trail stop' : 'Stop'} ${plan.stopQty} · ${pl >= 0 ? '+' : '−'}₹${fixed(Math.abs(pl))}`, tone: 'sl', dash: 'dashed', act: { kind: 'stop', positionId: p.id } });
+      }
+      continue;
+    }
     if (positive(p.stop)) out.push({ price: p.stop, label: `Stop ${p.qty} · −₹${fixed(Math.max(0, (p.entry - p.stop) * p.qty))}`, tone: 'sl', dash: 'dashed', act: { kind: 'stop', positionId: p.id } });
     if (positive(p.target)) out.push({ price: p.target, label: `Target ${p.qty} · +₹${fixed(Math.max(0, (p.target - p.entry) * p.qty))}`, tone: 'tp', dash: 'dashed', act: { kind: 'target', positionId: p.id } });
   }
