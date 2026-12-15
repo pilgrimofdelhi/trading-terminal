@@ -291,7 +291,7 @@ pub fn problems(o: &TicketOrder, now: &MarketNow) -> Vec<String> {
     let i = &o.instrument;
     if o.qty == 0 {
         out.push("Quantity must be at least 1".to_string());
-    } else if i.lot > 1 && o.qty % i.lot != 0 {
+    } else if i.lot > 1 && !o.qty.is_multiple_of(i.lot) {
         out.push(format!("Quantity must be a multiple of the lot ({})", i.lot));
     }
     if !c.products.contains(&o.product) {

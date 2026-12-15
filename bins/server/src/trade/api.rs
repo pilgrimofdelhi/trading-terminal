@@ -42,6 +42,7 @@ pub fn router<S>(api: TradeApi) -> Router<S> {
         .route("/tickets", get(tickets))
         .route("/tickets/{id}/confirm", post(confirm))
         .route("/tickets/{id}/reject", post(reject))
+        .route("/instrument", get(instrument))
         .route("/orders", get(orders).post(order))
         .route("/orders/{id}/cancel", post(cancel_order))
         .route("/orders/{id}/modify", post(modify_order))
@@ -164,6 +165,20 @@ async fn order(State(api): State<TradeApi>, headers: HeaderMap, bytes: Bytes) ->
     owner(&api, headers).await?;
     let o: ManualOrder = needed(&bytes)?;
     api.trade.order(o).map(Json)
+}
+
+#[derive(Deserialize)]
+struct MarketAsk {
+    market: String,
+}
+
+async fn instrument(State(api): State<TradeApi>, headers: HeaderMap, Query(ask): Query<MarketAsk>) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    let m = ask.market.trim();
+    if !m.strip_prefix("index:").is_some_and(|s| s.ends_with("_NS") && s.len() > 3) {
+        return Err(ApiError::bad_request("market must be an NSE stock (index:SYMBOL_NS)"));
+    }
+    Ok(Json(api.trade.instrument_view(m)))
 }
 
 async fn orders(State(api): State<TradeApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {

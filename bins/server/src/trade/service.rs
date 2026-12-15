@@ -2483,6 +2483,29 @@ impl Trade {
         Ok(answer)
     }
 
+    /// What the chart's ticket needs of a stock (`GET /api/trade/instrument?market=`):
+    /// its tick, last price, MTF eligibility and leverage, whether NSE trades
+    /// now, and how much of it the paper account holds by product (what a sell may close).
+    pub fn instrument_view(&self, market: &str) -> Value {
+        let env = self.env();
+        let inner = self.lock();
+        let mtf = self.info.mtf(market).or_else(|| inner.daily.get(market).and_then(|d| d.mtf));
+        let today = env.today();
+        let open = self.clock.session_open_ms(today).zip(self.clock.session_close_ms(today)).is_some_and(|(a, b)| env.now >= a && env.now < b);
+        let held = |p: BProduct| (inner.held(market, p) - inner.resting_sells(market, p)).max(0);
+        json!({
+            "market": market,
+            "symbol": symbol(market),
+            "tick": env.tick(market),
+            "last": env.last(market),
+            "mtf": { "eligible": mtf.is_some(), "leverage": mtf.flatten() },
+            "misLeverage": inner.broker.config().mis_leverage,
+            "open": open,
+            "sellable": { "intraday": held(BProduct::Intraday), "cnc": held(BProduct::Cnc), "mtf": held(BProduct::Mtf) },
+            "managed": inner.open_in(market),
+        })
+    }
+
     /// The paper orders working now (`GET /api/trade/orders`), for the chart's
     /// order lines: each with its position and role where it is a managed one's.
     pub fn orders_view(&self) -> Value {

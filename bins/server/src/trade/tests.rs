@@ -693,7 +693,7 @@ async fn the_api_is_the_owner_s_alone_and_answers_json() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let http = reqwest::Client::new();
     let url = |p: &str| format!("http://{addr}/api/trade{p}");
-    let gets = ["/settings", "/plan", "/plan?date=2026-12-14", "/tickets", "/orders", "/positions", "/risk", "/review"];
+    let gets = ["/settings", "/plan", "/plan?date=2026-12-14", "/tickets", "/orders", "/instrument?market=index:AAA_NS", "/positions", "/risk", "/review"];
     for p in gets {
         assert_eq!(http.get(url(p)).send().await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED, "{p}");
         assert_eq!(http.get(url(p)).header("x-who", "other").send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN, "{p}");
@@ -1562,6 +1562,10 @@ async fn a_manual_mtf_buy_off_the_plan_uses_the_mtf_lists_leverage_and_its_own_s
 async fn the_chart_ticket_places_moves_and_cancels_paper_orders() {
     let mut t = T::new(settings(Mode::Confirm)).await;
     t.tick(B, 10, 0, 0, 199.0).await;
+    // What the ticket asks first: the tick, the price, MTF, what a sell may close.
+    let i = t.trade.instrument_view(A);
+    assert_eq!((i["tick"].clone(), i["mtf"].clone(), i["open"].clone(), i["sellable"]["cnc"].clone()), (json!(0.05), json!({ "eligible": true, "leverage": 4.0 }), json!(true), json!(0)), "{i}");
+    assert_eq!(t.trade.instrument_view(B)["last"], 199.0);
     // A limit buy under the price with a stop and a target, tagged: working.
     let ticket = |tag: &str| ManualOrder { tag: Some(tag.into()), target: Some(206.0), validity: Some("day".into()), ..mbuy(B, 100, "limit", Some(198.0), "intraday", Some(196.0)) };
     let o = t.trade.order(ticket("st-1")).unwrap();
