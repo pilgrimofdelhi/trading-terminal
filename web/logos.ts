@@ -1,11 +1,11 @@
 /**
  * Company logos for Indian stocks, copied into the site before it is built:
- * assets/company-logo/NSE/NSE-M&M.png (an SVG, whatever its name) becomes
+ * assets/company-logos/NSE/NSE-M&M.png (an SVG, whatever its name) becomes
  * public/logos/nse/M_M.svg, named as the stock's symbol is (`index:M_M_NS`),
  * so the page asks for a stock's logo by its symbol alone (lib/exchanges,
  * MarketLogo). A checkout without the folder builds with no logos.
  */
-const FROM = new URL('../assets/company-logo/NSE/', import.meta.url);
+const FROM = new URL('../assets/company-logos/NSE/', import.meta.url);
 const TO = new URL('./public/logos/nse/', import.meta.url);
 
 await Deno.mkdir(TO, { recursive: true });

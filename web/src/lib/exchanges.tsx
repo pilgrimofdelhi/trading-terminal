@@ -106,7 +106,7 @@ export const kindLabel = (market: string): string => {
 
 /**
  * An Indian stock's own logo, where Stonky has one (web/logos.ts copies them from
- * assets/company-logo/NSE): `index:M_M_NS` is /logos/nse/M_M.svg. A BSE stock's
+ * assets/company-logos/NSE): `index:M_M_NS` is /logos/nse/M_M.svg. A BSE stock's
  * ticker is mostly NSE's, so it looks there too.
  */
 export function stockLogoUrl(market: string): string | null {
