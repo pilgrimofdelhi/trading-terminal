@@ -22,7 +22,7 @@
 //!   answers are read in `dhan::account`. Nothing here places, changes or
 //!   cancels an order.
 //! - Errors come in three shapes (`errorCode`, `{"data"|"Data":{code:msg}}`,
-//!   `RL001`): a 401 or DH-901/807/808/809 is the token, a 429/805/DH-904 is
+//!   `RL001`): a 401, DH-901/807/808/809 or a DH-906 "Invalid Token" is the token, a 429/805/DH-904 is
 //!   too many, anything else is the broker's own.
 
 use std::collections::{BTreeMap, HashMap};
@@ -166,6 +166,11 @@ pub fn error_of(status: u16, body: &str, rate_retry_ms: u64) -> BrokerError {
         "807" => BrokerError::Auth { expired: true },
         "DH-901" => BrokerError::Auth { expired: true },
         "808" | "809" => BrokerError::Auth { expired: false },
+        // Live (2026-12-15): a token Dhan no longer takes (one superseded by a newer one
+        // generated on Dhan Web, or one malformed) is answered 400 DH-906 "Invalid Token" by
+        // `/charts/*`, `/profile` and the account reads alike. DH-906's other answers (an
+        // order's "Market is Closed!") are the broker's own.
+        "DH-906" if msg.to_ascii_lowercase().contains("token") => BrokerError::Auth { expired: false },
         "805" | "DH-904" | "RL001" => BrokerError::RateLimited { retry_ms: rate_retry_ms },
         // A missing or wrong client id is set-up, not the token.
         "810" => BrokerError::Upstream { status, code, msg },
@@ -526,6 +531,9 @@ mod tests {
         assert_eq!(error_of(429, r#"{"status":"failure","errorType":"RATE_LIMIT_ERROR","errorCode":"RL001","errorMessage":"x"}"#, 5), BrokerError::RateLimited { retry_ms: 5 });
         assert_eq!(error_of(429, "<html>", 5), BrokerError::RateLimited { retry_ms: 5 });
         assert_eq!(error_of(401, "", 0), BrokerError::Auth { expired: false });
+        // A token Dhan no longer takes, as `/charts/historical`, `/profile` and `/positions` answered it live.
+        assert_eq!(error_of(400, r#"{"errorType":"Order_Error","errorCode":"DH-906","errorMessage":"Invalid Token"}"#, 0), BrokerError::Auth { expired: false });
+        assert!(matches!(error_of(400, r#"{"errorType":"Order_Error","errorCode":"DH-906","errorMessage":"Market is Closed!"}"#, 0), BrokerError::Upstream { ref code, .. } if code == "DH-906"));
         assert!(matches!(error_of(502, "bad gateway", 0), BrokerError::Upstream { status: 502, .. }));
     }
 

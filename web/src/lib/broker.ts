@@ -20,7 +20,7 @@ export interface BrokerFeed {
   retryInMs?: number;
 }
 
-export type BackfillPhase = 'idle' | 'no-broker' | 'waiting-for-instruments' | 'market-hours' | 'running' | 'waiting-for-token' | 'daily-limit';
+export type BackfillPhase = 'idle' | 'no-broker' | 'waiting-for-instruments' | 'market-hours' | 'running' | 'waiting-for-token' | 'daily-limit' | 'failing';
 
 export interface Backfill {
   running: boolean;
@@ -40,6 +40,10 @@ export interface Backfill {
   year?: number | null;
   /** Requests made today against Dhan's daily allowance. */
   requestsToday?: number;
+  /** Markets resting after a refusal of their own, asked again later. */
+  resting?: number;
+  /** Why the last run stopped as `failing`: Dhan's last refusal. */
+  lastError?: string | null;
 }
 
 /** The token's automatic renewal (owner only): epoch ms, the error in plain words. */
@@ -301,9 +305,14 @@ export function backfillText(b: Backfill | null | undefined): { text: string; pa
       return { text: `History download waits for Dhan to connect${queued}`, part: null };
     case 'waiting-for-instruments':
       return { text: `History download is getting ready…${queued}`, part: null };
-    default:
-      return { text: `History up to date${queued}`, part: null };
+    case 'failing':
+      return { text: `History download paused: Dhan refuses requests${b.lastError ? ` (${b.lastError.replace(/^broker error /, '')})` : ''}, trying again in 15 min${queued}`, part: null };
   }
+  // Markets left to ask again: not up to date while any are.
+  if (b.resting) {
+    return { text: `History download: ${count(b.resting)} market${b.resting === 1 ? '' : 's'} to ask again later${queued}`, part: null };
+  }
+  return { text: `History up to date${queued}`, part: null };
 }
 
 /** The server's words for a refused token, in plain ones. */

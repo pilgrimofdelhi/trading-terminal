@@ -12,8 +12,9 @@
 //! The token is renewed before it runs out (`RenewToken`, while it is still
 //! valid): from `RENEW_BEFORE_MS` before, then every `RENEW_RETRY_MS` after a
 //! failure, never once it has run out; `TRADOOR_DHAN_AUTO_RENEW=false` turns
-//! this off. A token Dhan refuses (401, DH-901/807-809) is not asked for
-//! again; a request Dhan turns away (any other 4xx, e.g. DH-905/DH-906) is
+//! this off. A token Dhan refuses (401, DH-901/807-809, or 400 DH-906 "Invalid
+//! Token", as Dhan answers a token superseded by a newer one) is not asked for
+//! again; a request Dhan turns away (any other 4xx, e.g. DH-905) is
 //! asked once more, then not again for that token: the same request gets the
 //! same answer. Dhan renews only an active token generated on Dhan Web
 //! (docs/brokers/dhan-api.md §1.3). A renewal that works is logged and told to nobody; one that has
@@ -404,6 +405,8 @@ impl Brokers {
             _ => ApiError(StatusCode::SERVICE_UNAVAILABLE, "the token could not be saved".into()),
         })?;
         tracing::info!(broker = id, expires_at = info.expires_at, by = crate::api::short_owner(owner), "broker token set");
+        // The history download, waiting for a token or resting markets a dead one was refused: on at once.
+        crate::intraday_backfill::token_changed();
         *self.told.lock().unwrap_or_else(|e| e.into_inner()) = Told::default();
         {
             let mut r = self.renew.lock().unwrap_or_else(|e| e.into_inner());
