@@ -384,6 +384,25 @@ const SCENES = [
   }, { doc: workspaceWith({ type: 'chart' }) }],
   // The chart's style menu, Volume candles among the styles.
   ['chart-style-menu', '.chartcol .type-menu', click('.chartcol .chart-type'), { doc: workspaceWith({ type: 'chart', volCandles: true }) }],
+  // The paper order ticket docked over a stock's chart (trade/ChartTrade): from its BUY button; its lines on the
+  // chart with the working orders' and the position's; its confirmation; a SELL from the chart's menu.
+  ['chart-ticket', '.ct-dock', click('.chartcol .ct-q-buy'), { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-lines', '.chartcol', click('.chartcol .ct-q-buy'), { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-confirm', '.dialog.tk-confirm', async (page) => {
+    await click('.chartcol .ct-q-buy')(page);
+    await page.locator('.ct-dock .ct-stepper input').nth(1).fill('25');
+    await page.locator('.ct-dock .ct-stepper input').nth(1).press('Tab');
+    await page.waitForTimeout(300);
+    await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
+    await page.waitForTimeout(600);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-menu', '.ct-dock', async (page) => {
+    const box = await page.locator('.chartcol canvas').first().boundingBox();
+    await page.mouse.click(box.x + box.width / 3, box.y + box.height / 2, { button: 'right' });
+    await page.waitForTimeout(800);
+    await page.locator('.chartcol .menu button', { hasText: 'Sell limit at' }).first().click({ timeout: 4000 });
+    await page.waitForTimeout(1200);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
   ['add-menu-short', '.tabtools .menu', async (page) => {
     await page.locator('.tabs').last().locator('.tabtools .iconbtn').first().click({ timeout: 4000 });
     await page.waitForTimeout(400);

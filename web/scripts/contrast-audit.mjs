@@ -162,6 +162,25 @@ const SCENES = [
     await page.waitForTimeout(600);
   }],
   ['chart-style-menu', '.type-menu', { type: 'chart', volCandles: true }, click('.chart-type')],
+  // Trading from a stock's chart on paper (trade/ChartTrade): the BUY/SELL buttons, the docked ticket (a sell's
+  // too, with its broker's own fields), its confirmation.
+  ['chart-trade-buttons', '.ct-quick', { type: 'chart' }, async (page) => {
+    await page.waitForSelector('.ct-quick', { timeout: 6000 });
+  }],
+  ['chart-ticket', '.ct-dock', { type: 'chart' }, click('.tabs .panelbody .ct-q-buy', 1500)],
+  ['chart-ticket-sell', '.ct-dock', { type: 'chart' }, async (page) => {
+    await click('.tabs .panelbody .ct-q-sell', 1500)(page);
+    await page.locator('.ct-dock .ct-seg button', { hasText: 'Dhan' }).first().click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-more summary').click();
+    await page.waitForTimeout(400);
+  }],
+  ['chart-ticket-confirm', '.dialog', { type: 'chart' }, async (page) => {
+    await click('.tabs .panelbody .ct-q-buy', 1500)(page);
+    await page.locator('.ct-dock .ct-stepper input').nth(1).fill('25');
+    await page.locator('.ct-dock .ct-stepper input').nth(1).press('Tab');
+    await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
+    await page.waitForTimeout(600);
+  }],
   ['watchlist-menu', '.menu', { type: 'watchlist', markets: WATCHLIST }, async (page) => {
     await page.locator('.wl-row').nth(1).click({ button: 'right', timeout: 4000 });
     await page.waitForTimeout(600);
