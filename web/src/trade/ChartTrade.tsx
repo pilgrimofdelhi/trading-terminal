@@ -161,7 +161,7 @@ export function TradeMenu(props: { at: number; pick(side: Side, type: 'limit' | 
 /** A working paper order's ×, beside its line's label at the right. */
 export function PaperLineX(props: { style: Record<string, string | number | boolean>; label: string | null; y: number; right: number; onEnter(): void; onLeave(): void }) {
   return (
-    <div class="ct-x" style={{ top: `${props.y + 3}px`, right: `${props.right}px` }} onPointerEnter={props.onEnter} onPointerLeave={props.onLeave} onPointerDown={(e) => e.stopPropagation()}>
+    <div class="ct-x" style={{ top: `${props.y + 3}px`, right: `${props.right}px` }} onPointerEnter={props.onEnter} onPointerLeave={props.onLeave} onPointerDown={(e) => e.stopPropagation()} onDblClick={(e) => e.stopPropagation()}>
       <button aria-label="Cancel this paper order" data-tip="Cancel this paper order (drag its line to move it)" onClick={() => void cancelLine(props.style, props.label)}>
         ×
       </button>
@@ -537,6 +537,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
       classList={{ narrow: props.narrow && !compact(), quick: compact(), floating: floating(), sell: side() === 'sell', buy: side() === 'buy', review: stage() === 'review' }}
       aria-label={`Order ticket: ${symbol()}`}
       onPointerDown={(e) => e.stopPropagation()}
+      // Two quick clicks on the ticket (a stepper, the header) are not the chart's double-click, which fills the workspace.
+      onDblClick={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
       onKeyDown={onKey}
       onContextMenu={(e) => e.stopPropagation()}
