@@ -108,6 +108,12 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
 .tsb .item { gap: 5px; padding: 0 8px; }
 .tsb-menu { top: 100%; left: 0; }
 @media (max-width: 1399px) { .tsb-lbl { display: none; } .tsb .item { min-width: 30px; justify-content: center; padding: 0 7px; } }
+/* Narrower still: Commands, Training, Layouts, the broker and the server keep their marks and tips; the clock its time. */
+@media (max-width: 1279px) {
+  .topbar > button.item:not(.icon) > span, .topbar > button.item > kbd, .topbar > .layout-at > button.item > span, .topbar > span.item > .health ~ span, .topbar .bk-label { display: none; }
+  .topbar > button.item:not(.icon), .topbar > .layout-at > button.item { padding: 0 8px; }
+}
+@media (max-width: 1023px) { .topbar > span.item.num > .dim { display: none; } }
 /* Desktops: a small square a desktop, the one on screen lit, + for another. */
 .desktops { display: flex; align-items: center; gap: 2px; padding: 0 6px; border-left: 1px solid var(--border); }
 .desktops button { min-width: 20px; height: 20px; padding: 0 5px; border-radius: 3px; font-size: .625rem; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -220,15 +226,17 @@ button:has(> svg) > span, .venue-name, .sig-score .div { text-box: trim-both cap
 .tabs { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; border: 1px solid var(--border); background: var(--surface); }
 .tabs.focused { border-color: color-mix(in oklab, var(--primary) 40%, var(--border)); }
 .tabstrip { display: flex; align-items: stretch; flex: 0 0 22px; height: 22px; background: var(--surface-2); border-bottom: 1px solid var(--border); min-width: 0; }
-.tablist { position: relative; display: flex; align-items: stretch; min-width: 0; overflow: hidden; }
+.tablist { position: relative; display: flex; align-items: stretch; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.tablist::-webkit-scrollbar { display: none; }
 /* Where a tab dragged over the strip will land. */
 .tabslot { position: absolute; top: 2px; bottom: 2px; width: 2px; background: var(--primary); pointer-events: none; }
-.tab { display: flex; align-items: center; gap: 6px; padding: 0 6px 0 8px; border-right: 1px solid var(--border); font-size: .6875rem; color: var(--dim); white-space: nowrap; min-width: 0; max-width: 220px; cursor: default; user-select: none; }
+.tab { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; padding: 0 6px 0 8px; border-right: 1px solid var(--border); font-size: .6875rem; color: var(--dim); white-space: nowrap; min-width: min-content; max-width: 220px; cursor: default; user-select: none; }
 .tab:hover { color: var(--muted); }
 .tab.active { color: var(--text); background: var(--surface); box-shadow: inset 0 -1px 0 var(--primary); }
 /* Trimmed to its capitals (above), a label would clip the tops of l, h and t:
    the padding carries its clipping edge back out past them. */
-.tab .label { overflow: hidden; text-overflow: ellipsis; padding-block: 3px; margin-block: -3px; }
+.tab .label { min-width: 4ch; overflow: hidden; text-overflow: ellipsis; padding-block: 3px; margin-block: -3px; }
+.tab > :not(.label) { flex: none; }
 .tab .close { display: flex; opacity: 0; color: var(--dim); }
 .tab:hover .close, .tab.active .close { opacity: 1; }
 .tab .close:hover { color: var(--bear); }
