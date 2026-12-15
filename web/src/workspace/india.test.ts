@@ -49,22 +49,25 @@ Deno.test('a list of Indian indices without a section is one; other lists are le
 
 Deno.test('a saved layout is migrated once: what is removed afterwards stays removed', () => {
   const doc = JSON.parse(JSON.stringify(indiaWorkspace()));
+  // A layout from before shared lists: the panel holds its own.
   delete doc.migrations;
+  delete doc.watch;
   const list = Object.values(doc.panels as Record<string, WatchlistPanelState>).find((p) => p.type === 'watchlist')!;
+  delete list.listId;
   list.markets = ['#Indices', 'index:SENSEX', 'index:NIFTY_50_NSEI', '#Crypto', 'binance-perp:BTCUSDT'];
   for (const d of doc.desktops) if (d.panels) d.panels[list.id] = list;
   const once = validate(doc)!;
-  const after = (Object.values(once.panels).find((p) => p.type === 'watchlist') as WatchlistPanelState).markets;
+  const after = once.watch.lists[0]!.items;
+  assertEquals(once.watch.lists.length, 1, 'one list for the panel, the desktop sharing it too');
   assertEquals(after.slice(0, 8), ['#Indices', 'index:SENSEX', 'index:NIFTY_50_NSEI', ...FUTS.filter((m) => m !== 'index:SENSEX')]);
-  assertEquals(after.filter((m) => m === 'index:BANKEX').length, 1, 'each once, the desktop sharing the panel too');
-  assertEquals(once.migrations, [INDIA_INDICES_MIGRATION]);
+  assertEquals(after.filter((m) => m === 'index:BANKEX').length, 1, 'each once');
+  assertEquals(once.migrations, [INDIA_INDICES_MIGRATION, 'watchlists-1']);
   // The reader takes one out: the next load leaves it out.
   const edited = JSON.parse(JSON.stringify(once));
-  const l2 = Object.values(edited.panels as Record<string, WatchlistPanelState>).find((p) => p.type === 'watchlist')!;
-  l2.markets = l2.markets.filter((m) => m !== 'index:BANKEX');
+  edited.watch.lists[0].items = edited.watch.lists[0].items.filter((m: string) => m !== 'index:BANKEX');
   const again = validate(edited)!;
-  assert(!(Object.values(again.panels).find((p) => p.type === 'watchlist') as WatchlistPanelState).markets.includes('index:BANKEX'));
-  assertEquals(again.migrations, [INDIA_INDICES_MIGRATION]);
+  assert(!again.watch.lists[0]!.items.includes('index:BANKEX'));
+  assertEquals(again.migrations, [INDIA_INDICES_MIGRATION, 'watchlists-1']);
 });
 
 Deno.test('the index futures and BSE indices read as Indian markets', () => {

@@ -49,16 +49,19 @@ Deno.test('the watchlists stay the reader\'s whatever layout is picked', () => {
   const doc = defaultWorkspace();
   const list = Object.values(doc.panels).find((p) => p.type === 'watchlist')!;
   if (list.type !== 'watchlist') throw new Error('no watchlist');
-  list.markets = ['#Mine', 'bybit-perp:XRPUSDT', 'okx-perp:DOGEUSDT'];
-  list.collapsed = ['Mine'];
-  list.flags = { 'bybit-perp:XRPUSDT': 'red' };
+  doc.watch.lists.push({ id: 'wl-mine', name: 'Mine', items: ['#Mine', 'bybit-perp:XRPUSDT', 'okx-perp:DOGEUSDT'], collapsed: ['Mine'] });
+  doc.watch.flags = { 'bybit-perp:XRPUSDT': 'red' };
+  list.listId = 'wl-mine';
+  list.view = 'flag';
   for (const l of LAYOUTS) {
     applyLayout(doc, l);
     const shown = placed(doc.root).map((id) => doc.panels[id]!).filter((p) => p.type === 'watchlist');
     assert(shown.length > 0, `${l.id} has a watchlist`);
     const first = shown[0]!;
     if (first.type !== 'watchlist') throw new Error('not a watchlist');
-    assertEquals([first.markets, first.collapsed, first.flags], [['#Mine', 'bybit-perp:XRPUSDT', 'okx-perp:DOGEUSDT'], ['Mine'], { 'bybit-perp:XRPUSDT': 'red' }], `${l.id} keeps the list`);
+    assertEquals([first.listId, first.view], ['wl-mine', 'flag'], `${l.id} shows the same list, the same way`);
+    assertEquals(doc.watch.lists.find((x) => x.id === 'wl-mine')?.items, ['#Mine', 'bybit-perp:XRPUSDT', 'okx-perp:DOGEUSDT']);
+    assertEquals(doc.watch.flags, { 'bybit-perp:XRPUSDT': 'red' });
   }
 });
 

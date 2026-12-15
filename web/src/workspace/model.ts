@@ -9,9 +9,8 @@
 import { DEFAULT_MARKET, isChartMarket, isMarket, VENUES, type Venue } from '../lib/markets';
 import { readStyles, type StudyStyles } from '../lib/study-style';
 import { parseView } from '../lib/chart-view';
-import { DEFAULT_ROWS, FLAGS, isSection, readHidden, readRows, SECTION_NAME_MAX, sectionName } from '../lib/watchlist';
-
-const isSectionItem = (v: unknown): v is string => typeof v === 'string' && isSection(v) && v.length > 1 && v.length <= SECTION_NAME_MAX + 1;
+import { DEFAULT_ROWS, FLAGS, readHidden, readRows } from '../lib/watchlist';
+import { emptyWatch, ensureWatch, isObj, readCollapsed, readItems, readWatch, WATCH_MIGRATION, type WatchStore } from '../lib/watch-store';
 import { allTimeframes, FAVORITE_TIMEFRAMES, isTimeframe, TIMEFRAMES, tfLonger, tfMs } from '../lib/timeframes';
 
 /** What a new panel can be. `tpo` is a preset: a chart drawn as TPO profiles. */
@@ -142,12 +141,26 @@ export interface ChartPanelState extends PanelBase {
 
 export interface WatchlistPanelState extends PanelBase {
   type: 'watchlist';
-  /** Markets and section headers (`#Name`) in order; see lib/watchlist. */
+  /** The list it shows, from the workspace's (`WorkspaceDoc.watch`, lib/watch-store), or a flag colour's (`flag:red`). */
+  listId?: string;
+  /**
+   * What the panel held before lists were shared: kept as the panel last had it,
+   * read only to make it a list of its own when the workspace has none
+   * (lib/watch-store `ensureWatch`). New panels start from the default list.
+   */
   markets: string[];
-  /** Sections folded shut, by name. */
   collapsed: string[];
-  /** Colour flags by market. */
+  /** Flags as a panel held them before they were shared; moved to the store and emptied when read. */
   flags: Record<string, string>;
+  /**
+   * How it shows the list, kept as stored and read with every value checked by
+   * lib/watch-ops (`readView`, `readFilter`, `readSort`) before anything uses it:
+   * sections (unset), `flag` or `flat`; the flag colours shown (and `none`, the
+   * unflagged), every symbol when unset; a column sorting each group, `{ col, dir }`.
+   */
+  view?: unknown;
+  filter?: unknown;
+  sort?: unknown;
   /** False: the price's glow goes off at once rather than fading out. */
   fade?: boolean;
   /** Columns and symbol marks switched off (lib/watchlist WATCH_PARTS); none by default. */
@@ -413,6 +426,8 @@ export interface WorkspaceDoc {
   desktopsAt: number;
   /** The once-only changes made to it (`INDIA_INDICES_MIGRATION`), so none is made again once undone. */
   migrations?: string[];
+  /** The watchlists, flags and notes, shared by every watchlist panel on every desktop (lib/watch-store). */
+  watch: WatchStore;
 }
 
 /** A desktop: a whole layout behind a number, only the one on screen running. */
@@ -598,8 +613,10 @@ export function defaultWorkspace(): WorkspaceDoc {
     studyDefaults: {},
     desktops: [],
     desktopsAt: 0,
+    watch: emptyWatch(),
   };
   doc.desktops = [{ id: uid('desk'), name: '', savedAt: 0, root: doc.root, panels: doc.panels, theme: doc.theme }];
+  ensureWatch(doc, true);
   return doc;
 }
 
@@ -631,6 +648,8 @@ export function indiaWorkspace(): WorkspaceDoc {
   doc.panels = Object.fromEntries([chart, watchlist, screener, filings, financials, alerts, pulse, breadth, sectors, holdings].map((p) => [p.id, p]));
   doc.links.green = { market: INDIA_MARKET, timeframe: '1d' };
   doc.desktops = [{ id: uid('desk'), name: '', savedAt: 0, root: doc.root, panels: doc.panels, theme: doc.theme }];
+  doc.watch = emptyWatch();
+  ensureWatch(doc, true);
   return doc;
 }
 
@@ -643,7 +662,6 @@ export const panelTimeframe = (links: Record<LinkColor, LinkState>, p: Panel): s
 
 // ---------------------------------------------------------------- reading stored documents
 
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown, fallback: string): string => (typeof v === 'string' ? v : fallback);
 const isLink = (v: unknown): v is LinkColor => LINK_COLORS.includes(v as LinkColor);
 
@@ -735,12 +753,13 @@ function readPanel(id: string, raw: unknown): Panel | null {
     }
     if (typeof raw.tpoEdits === 'string' && raw.tpoEdits.length <= 4_000 && /^[0-9es=m;,-]*$/.test(raw.tpoEdits)) p.tpoEdits = raw.tpoEdits;
   } else if (p.type === 'watchlist') {
-    if (Array.isArray(raw.markets)) p.markets = [...new Set(raw.markets.filter((m: unknown) => isMarket(m) || isSectionItem(m)))].slice(0, 200);
-    const names = new Set(p.markets.filter(isSection).map(sectionName));
-    if (Array.isArray(raw.collapsed)) p.collapsed = raw.collapsed.filter((n: unknown): n is string => typeof n === 'string' && names.has(n));
+    if (Array.isArray(raw.markets)) p.markets = readItems(raw.markets);
+    p.collapsed = readCollapsed(raw.collapsed, p.markets);
     if (isObj(raw.flags)) {
       for (const [m, c] of Object.entries(raw.flags)) if (p.markets.includes(m) && typeof c === 'string' && FLAGS.includes(c)) p.flags[m] = c;
     }
+    if (typeof raw.listId === 'string' && /^[\w:-]{1,48}$/.test(raw.listId)) p.listId = raw.listId;
+    for (const k of ['view', 'filter', 'sort'] as const) if (raw[k] != null && JSON.stringify(raw[k]).length < 200) p[k] = raw[k];
     if (raw.fade === false) p.fade = false;
     const hide = readHidden(raw.hide);
     if (hide.length) p.hide = hide;
@@ -921,7 +940,11 @@ export function validate(raw: unknown): WorkspaceDoc | null {
     migrateIndiaIndices([panels, ...desktops.map((d) => d.panels)]);
     migrations.push(INDIA_INDICES_MIGRATION);
   }
-  return { v: 1, name: str(raw.name, '').slice(0, 120) || 'Default', savedAt: Number.isFinite(savedAt) ? savedAt : 0, root, panels, links, theme, timeframes, customTimeframes, sync, ownTimeframes: true, studyDefaults: isObj(raw.studyDefaults) ? raw.studyDefaults : {}, desktops, desktopsAt: Number.isFinite(Number(raw.desktopsAt)) ? Number(raw.desktopsAt) : 0, migrations };
+  // The lists, flags and notes, shared; once a document, every panel's own list and flags moved into them.
+  const migrating = !migrations.includes(WATCH_MIGRATION);
+  const watch = ensureWatch({ watch: readWatch(raw.watch), panels, desktops }, migrating);
+  if (migrating) migrations.push(WATCH_MIGRATION);
+  return { v: 1, name: str(raw.name, '').slice(0, 120) || 'Default', savedAt: Number.isFinite(savedAt) ? savedAt : 0, root, panels, links, theme, timeframes, customTimeframes, sync, ownTimeframes: true, studyDefaults: isObj(raw.studyDefaults) ? raw.studyDefaults : {}, desktops, desktopsAt: Number.isFinite(Number(raw.desktopsAt)) ? Number(raw.desktopsAt) : 0, migrations, watch };
 }
 
 // ---------------------------------------------------------------- the tree

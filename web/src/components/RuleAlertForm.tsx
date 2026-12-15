@@ -47,22 +47,22 @@ export interface MarketChoice {
 }
 
 export function watchlistChoices(): MarketChoice[] {
-  const lists = Object.values(doc.panels).filter((p) => p.type === 'watchlist');
+  const lists = doc.watch.lists;
   const out: MarketChoice[] = [];
-  lists.forEach((p, i) => {
-    const name = lists.length > 1 ? `Watchlist ${i + 1}` : 'Watchlist';
-    const all = p.markets.filter((m) => !isSection(m));
-    if (all.length > 1) out.push({ value: p.id, label: `${name} (${all.length})`, markets: all });
+  for (const l of lists) {
+    const name = l.name;
+    const all = l.items.filter((m) => !isSection(m));
+    if (all.length > 1) out.push({ value: l.id, label: `${name} (${all.length})`, markets: all });
     let section: { name: string; markets: string[] } | null = null;
-    const flush = () => section && section.markets.length > 1 && out.push({ value: `${p.id}#${section.name}`, label: `${name} · ${section.name} (${section.markets.length})`, markets: section.markets });
-    for (const m of p.markets) {
+    const flush = () => section && section.markets.length > 1 && out.push({ value: `${l.id}#${section.name}`, label: `${name} · ${section.name} (${section.markets.length})`, markets: section.markets });
+    for (const m of l.items) {
       if (isSection(m)) {
         flush();
         section = { name: sectionName(m), markets: [] };
       } else section?.markets.push(m);
     }
     flush();
-  });
+  }
   return out;
 }
 

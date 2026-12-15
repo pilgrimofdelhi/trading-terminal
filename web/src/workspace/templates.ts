@@ -114,7 +114,7 @@ export function applyTemplate(doc: WorkspaceDoc, template: Template): number {
   const first = kept[0] ? (doc.panels[kept[0]] as ChartPanelState) : null;
   const timeframe = first ? first.timeframe : DEFAULT_TIMEFRAME;
   const shown = new Set(kept.map((id) => marketOf(doc.panels[id]!)));
-  const listed = Object.values(doc.panels).flatMap((p) => (p.type === 'watchlist' ? p.markets : []));
+  const listed = Object.values(doc.panels).flatMap((p) => (p.type === 'watchlist' ? (doc.watch.lists.find((l) => l.id === p.listId)?.items ?? []) : []));
   const next = [...new Set([...listed, ...DEFAULT_WATCHLIST, ...POPULAR])].filter((m) => !isSection(m) && !shown.has(m));
   while (kept.length < template.count) {
     const market = next.shift() ?? marketOf(doc.panels[kept[0] ?? ''] ?? newPanel('chart'));
