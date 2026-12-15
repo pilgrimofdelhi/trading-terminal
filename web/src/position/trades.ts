@@ -1,12 +1,10 @@
 /**
- * The trading journal's trades and what they add up to — the figures of
- * rsalianto's journal (components/apps/trading-journal/types.ts), over trades
- * the server keeps: every long or short position drawn on a chart, and those
- * added by hand. Price decides how each went until a status is set by hand.
+ * A trade with a stop and a target, and what a list of them adds up to — the
+ * figures of rsalianto's journal (components/apps/trading-journal/types.ts).
+ * Once the chart-drawn journal's; now the Training view's statistics and the
+ * drawn position's legs (legs.ts) read them. The journal itself is the
+ * automatic trade journal (lib/trade-journal, panels/TradeJournalPanel).
  */
-import { ApiError, isSignedOut, json } from '../lib/api';
-import { authHeaders, SIGNED_OUT, startOver } from '../lib/owner';
-import { read } from '../lib/read';
 
 export type Side = 'long' | 'short';
 export type Status = 'planned' | 'open' | 'win' | 'loss' | 'closed' | 'breakeven' | 'cancelled';
@@ -68,65 +66,11 @@ export interface Trade {
   fills: Fill[];
 }
 
-export interface Review {
-  week: string;
-  answers: Partial<Record<AnswerKey, string>>;
-  savedAt: number;
-}
-
-export interface NewTrade {
-  market: string;
-  side: Side;
-  entry: number;
-  stop: number;
-  target: number;
-  qty?: number;
-  leverage?: number;
-  startAt?: number;
-  status?: Status;
-  exit?: number;
-  closedAt?: number;
-  strategy?: string;
-  notes?: string;
-}
-
-export type TradePatch = Partial<Pick<Trade, 'strategy' | 'notes' | 'fees' | 'qty' | 'leverage' | 'entry' | 'stop' | 'target'>> & { status?: 'closed' | 'breakeven' | 'cancelled'; exit?: number; closedAt?: number; auto?: true };
-
-/** The list last read, and the tag the server gave it. */
-let held: { tag: string; trades: Trade[] } | null = null;
-
-/** Every trade, newest first: the array read last time while none has changed
- *  (the server answers the tag it gave 304), so nothing is drawn again. */
-async function trades(): Promise<Trade[]> {
-  const headers = authHeaders();
-  if (held) headers['if-none-match'] = held.tag;
-  const res = await read('/api/journal', headers).catch(() => {
-    throw new ApiError(0, 'the Stonky server is not reachable');
-  });
-  if (res.status === 304 && held) return held.trades;
-  const body = (await res.json().catch(() => null)) as { trades?: Trade[]; error?: unknown } | null;
-  if (isSignedOut(res.status, body)) startOver(SIGNED_OUT);
-  if (!res.ok || !body?.trades) throw new ApiError(res.status, typeof body?.error === 'string' ? body.error : res.status >= 500 ? 'the Stonky server is not reachable' : `request failed (${res.status})`);
-  const tag = res.headers.get('etag');
-  held = tag ? { tag, trades: body.trades } : null;
-  return body.trades;
-}
-
-export const journalApi = {
-  trades,
-  create: (t: NewTrade) => json<{ trade: Trade }>('/api/journal', { method: 'POST', body: t }).then((r) => r.trade),
-  update: (id: number, patch: TradePatch) => json<{ trade: Trade }>(`/api/journal/${id}`, { method: 'PATCH', body: patch }).then((r) => r.trade),
-  remove: (id: number) => json<{ id: number }>(`/api/journal/${id}`, { method: 'DELETE' }),
-  reviews: () => json<{ reviews: Review[] }>('/api/journal/reviews').then((r) => r.reviews),
-  saveReview: (week: string, answers: Review['answers']) => json<{ week: string; savedAt: number }>(`/api/journal/reviews/${week}`, { method: 'PUT', body: { answers } }),
-};
-
 // ---------------------------------------------------------------- one trade
 
 const DONE: ReadonlySet<Status> = new Set(['win', 'loss', 'closed', 'breakeven']);
 /** Played out, with an exit to weigh it by. */
 export const isClosed = (t: Trade): boolean => DONE.has(t.status) && t.exit !== null;
-export const isLive = (t: Trade): boolean => t.status === 'planned' || t.status === 'open';
 const way = (t: Pick<Trade, 'side'>): number => (t.side === 'long' ? 1 : -1);
 
 /** A trade's coins in and out: what is held, at what average entry, and what those out made. */
@@ -179,9 +123,6 @@ export function rMultiple(t: Trade): number | null {
   const p = pnl(t);
   return p === null || !(t.risk > 0) ? null : p / t.risk;
 }
-
-/** The reward the plan aims for over what it risks. */
-export const plannedRR = (t: Trade): number => Math.abs(t.target - t.entry) / Math.abs(t.entry - t.stop);
 
 /**
  * What a close by hand comes to before it is saved, as bins/server journal will
@@ -328,20 +269,6 @@ export function localDay(ms: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-/** Each local day's closed trades: what they made, in money and in R (a trade with no risk set adds none), and how many. */
-export function dailyPnl(trades: readonly Trade[]): Map<string, { pnl: number; r: number; trades: number }> {
-  const out = new Map<string, { pnl: number; r: number; trades: number }>();
-  for (const t of trades.filter(isClosed)) {
-    const day = localDay(when(t));
-    const d = out.get(day) ?? { pnl: 0, r: 0, trades: 0 };
-    d.pnl += pnl(t)!;
-    d.r += rMultiple(t) ?? 0;
-    d.trades++;
-    out.set(day, d);
-  }
-  return out;
-}
-
 /** The running total of closed trades, in the order they closed. */
 export function equityCurve(trades: readonly Trade[]): { at: number; total: number; trade: Trade }[] {
   let total = 0;
@@ -361,67 +288,7 @@ export function niceTicks(lo: number, hi: number, count = 4): number[] {
   return out;
 }
 
-// ---------------------------------------------------------------- weeks
-
-export interface Week {
-  key: string;
-  /** Monday's and Sunday's local days. */
-  start: string;
-  end: string;
-}
-
-/** The ISO week a moment falls in, by this browser's days. */
-export function weekOf(ms: number): Week {
-  const d = new Date(ms);
-  d.setHours(0, 0, 0, 0);
-  const monday = new Date(d);
-  monday.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-  const sunday = new Date(monday);
-  sunday.setDate(monday.getDate() + 6);
-  const thursday = new Date(monday);
-  thursday.setDate(monday.getDate() + 3);
-  const year = thursday.getFullYear();
-  const n = Math.ceil(((thursday.getTime() - new Date(year, 0, 1).getTime()) / 86_400_000 + 1) / 7);
-  return { key: `${year}-W${String(n).padStart(2, '0')}`, start: localDay(monday.getTime()), end: localDay(sunday.getTime()) };
-}
-
-/** The last `n` weeks, oldest first, this one last. */
-export function lastWeeks(n: number, now = Date.now()): Week[] {
-  return Array.from({ length: n }, (_, i) => weekOf(now - (n - 1 - i) * 7 * 86_400_000));
-}
-
-/** The trades of a week, by the day each counts on. */
-export const inWeek = (trades: readonly Trade[], w: Week): Trade[] => trades.filter((t) => {
-  const day = localDay(when(t));
-  return day >= w.start && day <= w.end;
-});
-
-export type AnswerKey = 'q1' | 'q2' | 'q3' | 'q4' | 'q5' | 'q6' | 'q7' | 'q8' | 'q9';
-
-/** rsalianto's weekly review, its nine questions as they are. */
-export const QUESTIONS: { id: AnswerKey; badge: string; question: string; prompt: string }[] = [
-  { id: 'q1', badge: 'Plan', question: 'What were my 2 main goals this week, and did I hit them?', prompt: 'If not — what specifically got in the way?' },
-  { id: 'q2', badge: 'Win', question: 'What did I execute correctly this week — even if the trade lost?', prompt: 'Name one good habit or decision that followed my process.' },
-  { id: 'q3', badge: 'Struggle', question: 'Where did I fumble, hesitate, or react emotionally?', prompt: "Is this the same pattern as last week? If yes, it's a habit — name it." },
-  { id: 'q4', badge: 'Discipline', question: 'Did I break my trade plan, risk rules, or take more trades than planned?', prompt: 'What triggered it — boredom, FOMO, revenge, or something else?' },
-  { id: 'q5', badge: 'Damage', question: 'What did those mistakes cost me — in dollars and in mental energy?', prompt: "Put a number on it. Vague regret doesn't change behavior." },
-  { id: 'q6', badge: 'Risk', question: 'Did I respect my max loss limit and position sizing all week?', prompt: 'Did any single trade dictate the tone of my whole week? Should it have?' },
-  { id: 'q7', badge: 'Market', question: 'Was there a move I missed, mistimed, or misread this week?', prompt: 'What does that tell me about my read on market conditions right now?' },
-  { id: 'q8', badge: 'Conditions', question: "Was this week's market favorable or hostile for my trading style?", prompt: 'Did my results reflect my skill, or just the environment? Be honest.' },
-  { id: 'q9', badge: 'Fix', question: 'What is the one concrete thing I will do differently on Monday?', prompt: 'One thing only. Be specific — not "trade better", but a precise rule.' },
-];
-
 // ---------------------------------------------------------------- words and numbers
-
-export const STATUS_LABEL: Record<Status, string> = {
-  planned: 'Planned',
-  open: 'Open',
-  win: 'Target',
-  loss: 'Stopped',
-  closed: 'Closed',
-  breakeven: 'Break-even',
-  cancelled: 'Cancelled',
-};
 
 /** `+$1,234.50`, `−$12.00`. */
 export function money(v: number | null): string {
@@ -434,23 +301,6 @@ export function money(v: number | null): string {
 export function rText(v: number | null): string {
   if (v === null || !Number.isFinite(v)) return '—';
   return `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}R`;
-}
-
-/** What each fill was. */
-export const FILL_LABEL: Record<Fill['kind'], string> = {
-  entry: 'Entry',
-  add: 'Added',
-  take: 'Took profit',
-  cut: 'Cut loss',
-  stop: 'Stopped',
-  target: 'Target',
-  hand: 'Closed by hand',
-};
-
-/** `2026-10-19T14:05` for a datetime-local input, in this browser's time. */
-export function localInput(ms: number): string {
-  const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60_000);
-  return d.toISOString().slice(0, 16);
 }
 
 /** `10-19 14:05` in this browser's own time. */

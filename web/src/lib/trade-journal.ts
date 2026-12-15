@@ -627,6 +627,166 @@ export function chartScale(bars: readonly Bar[], prices: readonly number[], w: n
   return { lo, hi, x, y, px: (i) => i * barW, barW };
 }
 
+// ---------------------------------------------------------------- what the old journal did well
+
+/** The run the latest closed trades make: how many in a row won, or lost (a scratch or an orphan ends it). */
+export function streakOf(points: readonly Pick<EquityPoint, 'net'>[]): { n: number; kind: 'win' | 'loss' | null } {
+  let n = 0;
+  let kind: 'win' | 'loss' | null = null;
+  for (let i = points.length - 1; i >= 0; i--) {
+    const net = points[i]!.net;
+    const k = net == null || net === 0 ? null : net > 0 ? 'win' : 'loss';
+    if (k === null || (kind !== null && k !== kind)) break;
+    kind = k;
+    n++;
+  }
+  return { n, kind };
+}
+
+/** `3 wins`, `1 loss`, `–`. */
+export const streakText = (s: { n: number; kind: 'win' | 'loss' | null }): string => (s.kind === null ? '–' : `${s.n} ${s.kind === 'win' ? (s.n === 1 ? 'win' : 'wins') : s.n === 1 ? 'loss' : 'losses'}`);
+
+/** `+₹850`, `−₹12K`, `+₹1.2L`: a calendar day's figure, short, in lakhs past a lakh. */
+export function compactRs(v: number): string {
+  const sign = v > 0.5 ? '+' : v < -0.5 ? '−' : '';
+  const a = Math.abs(v);
+  const body = a >= 100_000 ? `${(a / 100_000).toFixed(a >= 1_000_000 ? 0 : 1)}L` : a >= 1_000 ? `${(a / 1_000).toFixed(a >= 10_000 ? 0 : 1)}K` : a.toFixed(0);
+  return `${sign}₹${body}`;
+}
+
+/** A month's first and last IST day, `YYYY-MM-DD`; `m` is 0–11. */
+export function monthRange(y: number, m: number): { from: string; to: string } {
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  const mm = String(m + 1).padStart(2, '0');
+  return { from: `${y}-${mm}-01`, to: `${y}-${mm}-${String(last).padStart(2, '0')}` };
+}
+
+/** A month's weeks, Monday to Sunday, each day `YYYY-MM-DD` or null outside the month. */
+export function monthWeeks(y: number, m: number): (string | null)[][] {
+  const { from } = monthRange(y, m);
+  const count = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  const lead = (new Date(Date.UTC(y, m, 1)).getUTCDay() + 6) % 7;
+  const cells: (string | null)[] = [...Array<null>(lead).fill(null), ...Array.from({ length: count }, (_, i) => `${from.slice(0, 8)}${String(i + 1).padStart(2, '0')}`)];
+  while (cells.length % 7) cells.push(null);
+  return Array.from({ length: cells.length / 7 }, (_, i) => cells.slice(i * 7, i * 7 + 7));
+}
+
+export interface CalDay {
+  net: number;
+  r: number;
+  trades: number;
+}
+
+/** The month as the calendar draws it: each day's closed trades, and each week's together, from the stats' daily rows. */
+export function calendarOf(weeks: readonly (string | null)[][], daily: readonly Group[]): { days: (CalDay | null)[][]; weeks: CalDay[]; month: CalDay } {
+  const byDay = new Map(daily.map((g) => [g.key, { net: g.netPnl, r: g.totalR, trades: g.trades }]));
+  const sum = (xs: readonly (CalDay | null)[]): CalDay => xs.reduce<CalDay>((a, d) => (d ? { net: a.net + d.net, r: a.r + d.r, trades: a.trades + d.trades } : a), { net: 0, r: 0, trades: 0 });
+  const days = weeks.map((row) => row.map((d) => (d ? (byDay.get(d) ?? null) : null)));
+  const totals = days.map(sum);
+  return { days, weeks: totals, month: sum(totals) };
+}
+
+/** A breakdown row's net as a bar from zero: where it starts and how wide, in % of the widest span among the rows. */
+export function barOf(v: number, rows: readonly Pick<Group, 'netPnl'>[]): { left: number; width: number } {
+  const neg = Math.max(0, ...rows.map((g) => -g.netPnl));
+  const span = neg + Math.max(0, ...rows.map((g) => g.netPnl)) || 1;
+  return { left: ((neg + Math.min(0, v)) / span) * 100, width: (Math.abs(v) / span) * 100 };
+}
+
+const MIN = 60_000;
+/** Bar lengths a chart is opened at for a trade, shortest first. */
+const FRAMES: readonly [string, number][] = [
+  ['5m', 5 * MIN],
+  ['15m', 15 * MIN],
+  ['1h', 60 * MIN],
+  ['1d', 1440 * MIN],
+];
+
+/** The shortest bar that shows the trade whole, ~300 bars across at most, and still reaches back to it in the bars a chart first loads. */
+export function frameFor(from: number, to: number, now: number): string {
+  for (const [tf, ms] of FRAMES) if ((to - from) / ms <= 300 && (now - from) / ms <= 1400) return tf;
+  return '1d';
+}
+
+/** A trade drawn on its chart (app/ui `ShownTrades`): a long or short position from entry to exit, its partials and exits as legs. */
+export interface TradePicture {
+  market: string;
+  timeframe: string;
+  from: number;
+  to: number;
+  parts: { kind: string; points: { time: number; price: number }[]; label: string | null; style: Record<string, string | number | boolean> }[];
+  title: string;
+  summary: string;
+  tone: 'bull' | 'bear' | '';
+}
+
+/**
+ * The trade as a position drawing, as the chart-drawn journal showed its own:
+ * the box from the fill to the exit (or now), its stop the initial stop (1%
+ * away, said in the label, where it is unknown), its target the best price
+ * taken or 1R, whichever is farther; each partial and exit a leg at its price
+ * and share. Null for a trade with no entry price.
+ */
+export function pictureOf(t: Pick<JTrade, 'market' | 'symbol' | 'side' | 'entryTime' | 'entryPrice' | 'initialStop' | 'qty' | 'partials' | 'exits' | 'exitTime' | 'status' | 'rMultiple' | 'pnlNet' | 'template' | 'productPath' | 'exitReason'>, now: number): TradePicture | null {
+  const entry = t.entryPrice;
+  if (entry == null || !(entry > 0) || !t.market) return null;
+  const dir = t.side === 'long' ? 1 : -1;
+  const stop = t.initialStop != null && (entry - t.initialStop) * dir > 0 ? t.initialStop : Number((entry * (1 - 0.01 * dir)).toFixed(2));
+  const outs = [...t.partials, ...t.exits];
+  const risk = Math.abs(entry - stop);
+  const target = outs.reduce((far, l) => ((l.price - far) * dir > 0 ? l.price : far), Number((entry + dir * risk).toFixed(4)));
+  const bought = t.qty > 0 ? t.qty : outs.reduce((a, l) => a + l.qty, 0);
+  const between = (p: number, a: number, b: number) => p > Math.min(a, b) && p < Math.max(a, b);
+  const legs = bought > 0
+    ? outs
+      .filter((l) => l.price !== entry && (between(l.price, entry, target) || between(l.price, entry, stop)))
+      .slice(0, 12)
+      .map((l) => `${between(l.price, entry, target) ? 't' : 'c'},${l.price},${Math.min(1000, Math.max(0.01, Number(((l.qty / bought) * 100).toFixed(2))))}`)
+      .join('|')
+    : '';
+  const from = t.entryTime;
+  const end = t.status === 'open' ? now : (t.exitTime ?? now);
+  const to = end > from ? end : from + 60 * MIN;
+  const outcome = t.status === 'open' ? 'Open' : `${rFmt(t.rMultiple)} ${money(t.pnlNet)}`;
+  const label = `${t.side === 'long' ? 'Long' : 'Short'} · ${outcome}${t.initialStop == null ? ' · stop unknown' : ''}`;
+  return {
+    market: t.market,
+    timeframe: frameFor(from, to, now),
+    from,
+    to,
+    parts: [{ kind: t.side, points: [{ time: from, price: entry }, { time: from, price: stop }, { time: to, price: target }], label, style: { sizeBy: 'margin', margin: bought * entry, leverage: 1, ...(legs ? { legs } : {}) } }],
+    title: t.symbol,
+    summary: [t.template, t.productPath, t.status === 'open' ? 'open' : exitText(t), outcome].filter(Boolean).join(' · '),
+    tone: t.pnlNet == null || t.pnlNet === 0 ? '' : t.pnlNet > 0 ? 'bull' : 'bear',
+  };
+}
+
+/** The step ↑/↓ (or k/j) take through the trades listed: the id before or after, or null at an end. */
+export function stepId(ids: readonly string[], at: string, step: number): string | null {
+  const i = ids.indexOf(at);
+  if (i === -1) return null;
+  return ids[i + step] ?? null;
+}
+
+// ---------------------------------------------------------------- the retired journal
+
+/** What the chart-drawn journal (retired) still holds for this browser's account: offered as CSV so nothing is lost. */
+export interface Legacy {
+  trades: number;
+  reviews: number;
+}
+
+export async function legacyCounts(fetcher: typeof fetch = fetch): Promise<Legacy> {
+  try {
+    const res = await fetcher('/api/journal/legacy', { headers: authHeaders() });
+    if (!res.ok) return { trades: 0, reviews: 0 };
+    const v = (await res.json()) as unknown;
+    return isObj(v) ? { trades: num(v.trades), reviews: num(v.reviews) } : { trades: 0, reviews: 0 };
+  } catch {
+    return { trades: 0, reviews: 0 };
+  }
+}
+
 // ---------------------------------------------------------------- requests
 
 async function jcall<T>(path: string, init: { method?: string; body?: unknown }, parse: (raw: unknown) => T | null, fetcher: typeof fetch = fetch): Promise<Result<T>> {
@@ -660,10 +820,10 @@ export const journalApi = {
   stats: (q: string, f?: typeof fetch) => jcall(`/stats?${q}`, {}, parseStats, f),
 };
 
-/** Downloads the CSV of the filters (the owner's headers go with it, so not a plain link). */
-export async function downloadCsv(q: string): Promise<string | null> {
+/** Downloads the CSV of the filters (the owner's headers go with it, so not a plain link); or another of the journal's CSVs, by its path. */
+export async function downloadCsv(q: string, path = `/api/journal/export.csv?${q}`): Promise<string | null> {
   try {
-    const res = await fetch(`/api/journal/export.csv?${q}`, { headers: authHeaders() });
+    const res = await fetch(path, { headers: authHeaders() });
     if (!res.ok) return troubleOf(res.status, reasonOf(await res.text().catch(() => ''))).text;
     const blob = await res.blob();
     const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'stonky-journal.csv';

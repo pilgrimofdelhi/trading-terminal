@@ -197,10 +197,6 @@ pub async fn create(State(state): State<AppState>, headers: HeaderMap, Query(sco
     }
     let row = insert(&client, &owner, &market, timeframe, chart, &input).await?;
     let drawing = row_json(&row);
-    // A training chart's positions are drawings, not trades in the journal.
-    if chart != "training" {
-        journal(&client, &owner, &drawing).await;
-    }
     Ok((StatusCode::CREATED, Json(json!({ "drawing": drawing }))))
 }
 
@@ -210,10 +206,9 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
     let b = body.as_object().ok_or_else(|| ApiError::bad_request("body must be a JSON object"))?;
     let client = state.pool.get().await?;
     // Someone else's drawing is not found, not forbidden: its existence is not theirs to learn.
-    let row = client.query_opt("SELECT kind, label, chart FROM drawing WHERE id = $1 AND owner = $2", &[&id, &owner]).await?;
+    let row = client.query_opt("SELECT kind, label FROM drawing WHERE id = $1 AND owner = $2", &[&id, &owner]).await?;
     let row = row.ok_or_else(|| ApiError::not_found(format!("drawing {id} not found")))?;
     let kind: String = row.get(0);
-    let chart: String = row.get(2);
 
     let points = match b.get("points") {
         Some(value) => {
@@ -250,18 +245,7 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
         )
         .await?;
     let drawing = row_json(&row);
-    if chart != "training" {
-        journal(&client, &owner, &drawing).await;
-    }
     Ok(Json(json!({ "drawing": drawing })))
-}
-
-/// A long or short position is a trade in the journal too: kept in step with
-/// it here. A journal that cannot be written does not cost the drawing.
-async fn journal(client: &tokio_postgres::Client, owner: &str, drawing: &Value) {
-    if let Err(e) = crate::journal::sync_drawing(client, owner, drawing).await {
-        tracing::warn!(error = %e, "keeping a position's trade in the journal");
-    }
 }
 
 pub async fn delete_one(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<Json<Value>> {

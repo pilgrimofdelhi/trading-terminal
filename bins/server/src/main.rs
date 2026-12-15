@@ -403,7 +403,6 @@ async fn main() -> anyhow::Result<()> {
             heatmap_history::start(work.clone(), doh.clone());
             let history: Vec<String> = cli.footprint_history.iter().map(|h| h.trim().to_string()).filter(|h| !h.is_empty()).collect();
             footprint_history::start(work.clone(), &doh, cli.data_dir.join("footprint-archive"), history)?;
-            journal::start(work.clone(), &doh, catalog.clone());
             let site = Some(cli.site_url.trim().to_string()).filter(|s| !s.is_empty());
             signals::start(work.clone(), &doh, catalog.clone(), notify.clone(), site);
             let training = training::Live::new();

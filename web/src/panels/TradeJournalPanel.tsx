@@ -3,15 +3,20 @@
  * down by the server with no input — fills, slippage, stops, partials, the
  * 15:00 review, carries, MTF interest, charges, R and MAE/MFE — with its
  * stats by day, week, template, tag, product, entry time, weekday and stock.
- * Tags, notes and a rating are optional extras. See lib/trade-journal and
- * docs/phase-d/design.md.
+ * Tags, notes and a rating are optional extras. From the chart-drawn journal
+ * it replaced: the month's P&L calendar, the streak, net bars in the
+ * breakdowns, a trade drawn on its chart, and ↑/↓ through the trades. See
+ * lib/trade-journal and docs/phase-d/design.md.
  */
-import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js';
+import { batch, createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js';
 import { linePath } from '../lib/breadth-series';
 import { nextLoad, type Loaded, troubleOfLoad, valueOf } from '../lib/trade';
 import {
   addTag,
+  barOf,
   BASIS,
+  calendarOf,
+  compactRs,
   type Bar,
   chartScale,
   CHECK_TEXT,
@@ -25,15 +30,23 @@ import {
   type JDetail,
   journalApi,
   type JStats,
+  type Legacy,
+  legacyCounts,
   type JTrade,
   marksOf,
   money,
+  monthRange,
+  monthWeeks,
   pctFmt,
+  pictureOf,
   type Preset,
   queryOf,
   ratio,
   rFmt,
+  stepId,
   stopSteps,
+  streakOf,
+  streakText,
   suggestTags,
   TABLE_LABEL,
   TABLES,
@@ -43,8 +56,12 @@ import {
   whenText,
 } from '../lib/trade-journal';
 import { everyVisible } from '../lib/visible-poll';
-import type { TradeJournalPanelState } from '../workspace/model';
-import { setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
+import { readPref, writePref } from '../lib/prefs';
+import { useDismiss } from '../lib/dismiss';
+import { drawerId } from '../app/sections';
+import { setSectionOpen, setShownPattern, setShownTrades } from '../app/ui';
+import { activate, tabsOf, type ChartPanelState, type TradeJournalPanelState } from '../workspace/model';
+import { doc, focusPanel, marketOf, setLinkMarket, setPanelMarket, setPanelTimeframe, targetChart, update } from '../workspace/store';
 import './trade-journal.css';
 
 const PRESETS: { id: Preset; label: string }[] = [
@@ -68,7 +85,7 @@ export function TradeJournalPanel(props: { panel: TradeJournalPanelState }) {
   const [page, setPage] = createSignal(1);
   const [stats, setStats] = createSignal<Loaded<JStats>>({ kind: 'loading' });
   const [list, setList] = createSignal<Loaded<TradePage>>({ kind: 'loading' });
-  const [table, setTable] = createSignal<TableKey | 'rules'>('daily');
+  const [table, setTable] = createSignal<TableKey | 'rules' | 'calendar'>('calendar');
   const [openId, setOpenId] = createSignal<string | null>(null);
   const [note, setNote] = createSignal<string | null>(null);
 
@@ -101,11 +118,40 @@ export function TradeJournalPanel(props: { panel: TradeJournalPanelState }) {
     if (chart) setPanelMarket(chart.id, market);
   };
 
-  async function exportCsv() {
+  async function exportCsv(path?: string) {
     setNote('Preparing the CSV…');
-    const err = await downloadCsv(queryOf(filters(), Date.now()));
+    const err = await downloadCsv(queryOf(filters(), Date.now()), path);
     setNote(err);
   }
+
+  /** The trade drawn on a candle chart as a position, framed from its entry to its exit, as the chart-drawn journal did. */
+  const drawOnChart = (t: JDetail) => {
+    const pic = pictureOf(t, Date.now());
+    if (!pic) return showChart(t.market);
+    const used = targetChart();
+    const charts = Object.values(doc.panels).filter((p): p is ChartPanelState => p.type === 'chart' && !p.tpo);
+    const chart = used && !used.tpo ? used : (charts.find((p) => tabsOf(doc.root, p.id)?.active === p.id) ?? charts[0]);
+    if (!chart) return showChart(t.market);
+    const tabs = tabsOf(doc.root, chart.id);
+    batch(() => {
+      if (tabs && tabs.active !== chart.id) update((d) => activate(d, tabs.id, chart.id));
+      setShownPattern(null);
+      setShownTrades(pic);
+      if (marketOf(chart) !== pic.market) setPanelMarket(chart.id, pic.market);
+      setPanelTimeframe(chart.id, pic.timeframe);
+      focusPanel(chart.id);
+    });
+    setOpenId(null);
+    // Opened from the top bar's drawer: out of the chart's way.
+    if (props.panel.id === drawerId('journal')) setSectionOpen(null);
+  };
+
+  // The retired journal's rows of this account, offered as CSV while there are any.
+  const [legacy, setLegacy] = createSignal<Legacy>({ trades: 0, reviews: 0 });
+  const [oldMenu, setOldMenu] = createSignal(false);
+  useDismiss(oldMenu, () => setOldMenu(false));
+  onMount(() => void legacyCounts().then(setLegacy));
+  const ids = () => valueOf(list())?.trades.map((t) => t.id) ?? [];
 
   return (
     <div class="jr">
@@ -154,6 +200,27 @@ export function TradeJournalPanel(props: { panel: TradeJournalPanelState }) {
         <button class="jr-btn" data-tip="Every trade in these filters as a spreadsheet" onClick={() => void exportCsv()}>
           Export CSV
         </button>
+        <Show when={legacy().trades + legacy().reviews > 0}>
+          <span class="jr-menu-at">
+            <button class="jr-btn" aria-expanded={oldMenu()} data-tip="The chart-drawn journal this one replaced: what it kept, as spreadsheets" onPointerDown={(e) => e.stopPropagation()} onClick={() => setOldMenu(!oldMenu())}>
+              Old journal ▾
+            </button>
+            <Show when={oldMenu()}>
+              <div class="menu jr-menu" onPointerDown={(e) => e.stopPropagation()}>
+                <Show when={legacy().trades > 0}>
+                  <button onClick={() => (setOldMenu(false), void exportCsv('/api/journal/legacy/trades.csv'))}>
+                    Export old journal trades (CSV)<span class="dim">{legacy().trades}</span>
+                  </button>
+                </Show>
+                <Show when={legacy().reviews > 0}>
+                  <button onClick={() => (setOldMenu(false), void exportCsv('/api/journal/legacy/reviews.csv'))}>
+                    Export old weekly reviews (CSV)<span class="dim">{legacy().reviews}</span>
+                  </button>
+                </Show>
+              </div>
+            </Show>
+          </span>
+        </Show>
       </div>
       <Show when={note()}>
         <div class="jr-note">{note()}</div>
@@ -167,16 +234,25 @@ export function TradeJournalPanel(props: { panel: TradeJournalPanelState }) {
               <Show when={st().summary.trades > 0} fallback={<div class="jr-empty">{emptyText(filters())}</div>}>
                 <Equity points={st().equity} />
                 <div class="jr-tabs" role="tablist">
-                  <For each={[...TABLES, 'rules' as const]}>
+                  <For each={['calendar' as const, ...TABLES, 'rules' as const]}>
                     {(k) => (
                       <button role="tab" aria-selected={table() === k} classList={{ on: table() === k }} onClick={() => setTable(k)}>
-                        {k === 'rules' ? 'Rules' : TABLE_LABEL[k]}
+                        {k === 'rules' ? 'Rules' : k === 'calendar' ? 'Calendar' : TABLE_LABEL[k]}
                       </button>
                     )}
                   </For>
                 </div>
-                <Show when={table() !== 'rules'} fallback={<Rules s={st()} />}>
-                  <GroupTable rows={st().tables[table() as TableKey]} onPick={table() === 'bySymbol' ? (k) => set({ symbol: k }) : table() === 'byTag' ? (k) => set({ tag: k }) : undefined} />
+                <Show when={table() === 'calendar'}>
+                  <Calendar filters={filters()} onDay={(day) => set({ preset: 'custom', from: day, to: day })} />
+                </Show>
+                <Show when={table() === 'rules'}>
+                  <Rules s={st()} />
+                </Show>
+                <Show when={table() !== 'rules' && table() !== 'calendar'}>
+                  <GroupTable
+                    rows={st().tables[table() as TableKey]}
+                    onPick={table() === 'bySymbol' ? (k) => set({ symbol: k }) : table() === 'byTag' ? (k) => set({ tag: k }) : table() === 'byTemplate' ? (k) => set({ template: k }) : undefined}
+                  />
                 </Show>
               </Show>
             </>
@@ -195,7 +271,7 @@ export function TradeJournalPanel(props: { panel: TradeJournalPanelState }) {
         </Show>
       </div>
       <Show when={openId()} keyed>
-        {(id) => <Drawer id={id} known={opts().tags} onClose={() => setOpenId(null)} onChart={showChart} onSaved={() => void load()} />}
+        {(id) => <Drawer id={id} known={opts().tags} onClose={() => setOpenId(null)} onChart={showChart} onDraw={drawOnChart} onStep={(step) => { const next = stepId(ids(), id, step); if (next) setOpenId(next); }} onSaved={() => void load()} />}
       </Show>
     </div>
   );
@@ -226,6 +302,13 @@ function Cards(props: { s: JStats }) {
       <Card label="Profit factor" value={ratio(m().profitFactor)} sub={`total ${rFmt(m().totalR, 1)}`} tip="Net wins ÷ net losses" />
       <Card label="Max drawdown" value={money(-m().maxDrawdownRs)} tone={m().maxDrawdownRs > 0 ? 'neg' : 'flat'} sub={rFmt(-m().maxDrawdownR, 1)} tip="The deepest fall of the equity curve from a peak, in ₹ and R" />
       <Card label="Avg hold" value={holdText(m().avgHoldingMs)} sub={`MAE ${rFmt(m().avgMaeR)} · MFE ${rFmt(m().avgMfeR)}`} tip="Average holding time; average worst and best excursion in R" />
+      <Card
+        label="Streak now"
+        value={streakText(streakOf(props.s.equity))}
+        tone={streakOf(props.s.equity).kind === 'win' ? 'pos' : streakOf(props.s.equity).kind === 'loss' ? 'neg' : 'flat'}
+        sub={`best ${props.s.summary.best ? `${money(props.s.summary.best.pnlNet)} ${props.s.summary.best.symbol}` : '–'} · worst ${props.s.summary.worst ? `${money(props.s.summary.worst.pnlNet)} ${props.s.summary.worst.symbol}` : '–'}`}
+        tip="The latest closed trades in a row that won, or lost; the best and worst trade in range"
+      />
       <Card
         label="Partials · carries"
         value={`${pctFmt(m().partialPct)} · ${pctFmt(m().carriedPct)}`}
@@ -281,6 +364,7 @@ function GroupTable(props: { rows: Group[]; onPick?: (key: string) => void }) {
               <th>Win %</th>
               <th>Net P&L</th>
               <th class="jr-hide-sm">Gross</th>
+              <th class="jr-hide-sm jr-barcol" />
               <th>Avg R</th>
               <th class="jr-hide-sm">Total R</th>
               <th class="jr-hide-sm">PF</th>
@@ -295,6 +379,11 @@ function GroupTable(props: { rows: Group[]; onPick?: (key: string) => void }) {
                   <td>{pctFmt(g.winRate)}</td>
                   <td class={tone(g.netPnl)}>{money(g.netPnl)}</td>
                   <td class="jr-hide-sm">{money(g.grossPnl)}</td>
+                  <td class="jr-hide-sm jr-barcol">
+                    <div class="jr-track">
+                      <i class={g.netPnl >= 0 ? 'pos' : 'neg'} style={{ left: `${barOf(g.netPnl, props.rows).left}%`, width: `${barOf(g.netPnl, props.rows).width}%` }} />
+                    </div>
+                  </td>
                   <td class={tone(g.avgR)}>{rFmt(g.avgR)}</td>
                   <td class={`jr-hide-sm ${tone(g.totalR)}`}>{rFmt(g.totalR, 1)}</td>
                   <td class="jr-hide-sm">{ratio(g.profitFactor)}</td>
@@ -333,6 +422,105 @@ function Rules(props: { s: JStats }) {
           {row('Days the kill switch was used', a().killDays, 'Days with the kill switch')}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- the calendar
+
+const CAL_UNIT_KEY = 'journal-calendar-unit';
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+/**
+ * A month of days, each with what its closed trades netted, and each week's
+ * beside it, in ₹ or in R — the chart-drawn journal's P&L calendar, over the
+ * same filters but its own month. A day opens its trades in the list below.
+ */
+function Calendar(props: { filters: Filters; onDay(day: string): void }) {
+  const [unit, setUnit] = createSignal<'rs' | 'r'>(readPref(CAL_UNIT_KEY) === 'r' ? 'r' : 'rs');
+  const pick = (u: 'rs' | 'r') => {
+    setUnit(u);
+    writePref(CAL_UNIT_KEY, u);
+  };
+  const today = new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
+  // Opens on the month the filters end in, else this one.
+  const start = (props.filters.preset === 'custom' && /^\d{4}-\d{2}/.test(props.filters.to) ? props.filters.to : today).slice(0, 7);
+  const [month, setMonth] = createSignal({ y: Number(start.slice(0, 4)), m: Number(start.slice(5, 7)) - 1 });
+  const [daily, setDaily] = createSignal<Loaded<JStats>>({ kind: 'loading' });
+  let asked = 0;
+  createEffect(
+    on([month, () => props.filters], async ([mo, f]) => {
+      const n = ++asked;
+      const r = monthRange(mo.y, mo.m);
+      const got = await journalApi.stats(queryOf({ ...f, preset: 'custom', from: r.from, to: r.to }, Date.now()));
+      if (n === asked) setDaily(nextLoad(daily(), got));
+    }),
+  );
+  const weeks = createMemo(() => monthWeeks(month().y, month().m));
+  const cal = createMemo(() => calendarOf(weeks(), valueOf(daily())?.tables.daily ?? []));
+  const measure = (d: { net: number; r: number }) => (unit() === 'r' ? d.r : d.net);
+  const figure = (v: number, short: boolean) => (unit() === 'r' ? rFmt(v, short ? 1 : 2) : short ? compactRs(v) : money(v));
+  const biggest = createMemo(() => Math.max(unit() === 'r' ? 0.01 : 1, ...cal().days.flat().map((d) => (d ? Math.abs(measure(d)) : 0))));
+  const step = (n: number) => setMonth(({ y, m }) => ({ y: m + n < 0 ? y - 1 : m + n > 11 ? y + 1 : y, m: (m + n + 12) % 12 }));
+  return (
+    <div class="jr-cal">
+      <div class="jr-cal-head">
+        <button class="jr-btn" aria-label="Previous month" onClick={() => step(-1)}>
+          ‹
+        </button>
+        <span class="jr-cal-month">
+          {MONTHS[month().m]} {month().y}
+        </span>
+        <button class="jr-btn" aria-label="Next month" onClick={() => step(1)}>
+          ›
+        </button>
+        <span class="grow" />
+        <b class={tone(measure(cal().month))}>{cal().month.trades ? figure(measure(cal().month), false) : '–'}</b>
+        <div class="jr-seg" role="radiogroup" aria-label="Calendar unit">
+          <button role="radio" aria-checked={unit() === 'rs'} classList={{ on: unit() === 'rs' }} data-tip="Each day's net P&L in rupees" onClick={() => pick('rs')}>
+            ₹
+          </button>
+          <button role="radio" aria-checked={unit() === 'r'} classList={{ on: unit() === 'r' }} data-tip="Each day in R: what it made against what it risked" onClick={() => pick('r')}>
+            R
+          </button>
+        </div>
+      </div>
+      <Show when={troubleOfLoad(daily())}>{(t) => <div class="jr-trouble">{t().text}</div>}</Show>
+      <div class="jr-cal-grid">
+        <For each={WEEKDAYS}>{(d) => <span class="jr-wd">{d}</span>}</For>
+        <span class="jr-wd">Week</span>
+        <For each={weeks()}>
+          {(row, w) => (
+            <>
+              <For each={row}>
+                {(day, i) => {
+                  const d = () => cal().days[w()]?.[i()] ?? null;
+                  const v = () => (d() ? measure(d()!) : 0);
+                  return (
+                    <button
+                      class="jr-day"
+                      classList={{ blank: !day, up: v() > 0, down: v() < 0, today: day === today, has: !!d() }}
+                      style={{ '--s': String(0.1 + Math.min(1, Math.abs(v()) / biggest()) * 0.25) }}
+                      disabled={!day || !d()}
+                      data-tip={d() ? `${day}: ${money(d()!.net)} · ${rFmt(d()!.r)} from ${d()!.trades} trade${d()!.trades > 1 ? 's' : ''} — click for them` : undefined}
+                      onClick={() => day && d() && props.onDay(day)}
+                    >
+                      <Show when={day}>
+                        <span class="jr-date">{Number(day!.slice(8))}</span>
+                        <Show when={d()}>
+                          <span class={tone(v())}>{figure(v(), true)}</span>
+                        </Show>
+                      </Show>
+                    </button>
+                  );
+                }}
+              </For>
+              <div class={`jr-week ${cal().weeks[w()]?.trades ? tone(measure(cal().weeks[w()]!)) : 'flat'}`}>{cal().weeks[w()]?.trades ? figure(measure(cal().weeks[w()]!), true) : '–'}</div>
+            </>
+          )}
+        </For>
+      </div>
     </div>
   );
 }
@@ -419,15 +607,31 @@ function TradeList(props: { page: TradePage; empty: string; onOpen(id: string): 
 
 // ---------------------------------------------------------------- the detail drawer
 
-function Drawer(props: { id: string; known: { tag: string; count: number }[]; onClose(): void; onChart(market: string): void; onSaved(): void }) {
+function Drawer(props: { id: string; known: { tag: string; count: number }[]; onClose(): void; onChart(market: string): void; onDraw(t: JDetail): void; onStep(step: number): void; onSaved(): void }) {
   const [d, setD] = createSignal<Loaded<JDetail>>({ kind: 'loading' });
   const [saving, setSaving] = createSignal<string | null>(null);
   const [typed, setTyped] = createSignal('');
   const fetchIt = async () => setD(nextLoad(d(), await journalApi.trade(props.id)));
   void fetchIt();
-  const key = (e: KeyboardEvent) => e.key === 'Escape' && props.onClose();
-  onMount(() => document.addEventListener('keydown', key));
-  onCleanup(() => document.removeEventListener('keydown', key));
+  // Esc closes it (and only it: the top bar's drawer around the panel waits); ↑/↓ or k/j walk the trades listed.
+  const key = (e: KeyboardEvent) => {
+    const typing = e.target instanceof HTMLElement && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT' || e.target.isContentEditable);
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      props.onClose();
+      return;
+    }
+    if (typing || e.altKey || e.ctrlKey || e.metaKey) return;
+    const step = e.key === 'ArrowUp' || e.key === 'k' ? -1 : e.key === 'ArrowDown' || e.key === 'j' ? 1 : 0;
+    if (step) {
+      e.preventDefault();
+      e.stopPropagation();
+      props.onStep(step);
+    }
+  };
+  // Captured, ahead of the page's own keys (↑/↓ walk a watchlist there).
+  onMount(() => document.addEventListener('keydown', key, true));
+  onCleanup(() => document.removeEventListener('keydown', key, true));
 
   async function save(body: { tags?: string[]; notes?: string; rating?: number | null }) {
     setSaving('Saving…');
@@ -468,6 +672,9 @@ function Drawer(props: { id: string; known: { tag: string; count: number }[]; on
                   </span>
                   <span class="grow" />
                   <b class={`jr-d-r ${tone(t().rMultiple)}`}>{rFmt(t().rMultiple)}</b>
+                  <button class="jr-btn" data-tip="Draw this trade on the chart, from its entry to its exit, with its stop and exits (↑/↓ for the next trade)" onClick={() => props.onDraw(t())}>
+                    On chart
+                  </button>
                   <button class="jr-x" aria-label="Close" onClick={() => props.onClose()}>
                     ×
                   </button>

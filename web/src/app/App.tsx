@@ -50,7 +50,9 @@ import {
   toggleMaximized,
   update,
 } from '../workspace/store';
-import { CAPTURE_KEY, chartControllers, closeOverlay, covered, cycleMagnet, isTypingTarget, journalOpen, MAGNET_KEY, mobile, mobileMenu, overlay, panelSteps, ready, setJournalOpen, setOverlay, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
+import { CAPTURE_KEY, chartControllers, closeOverlay, covered, cycleMagnet, isTypingTarget, MAGNET_KEY, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
+import { openSection, TopSections } from './TopSections';
+import { keyText, SECTIONS, sectionOfKey } from './sections';
 import { tl, tlf, tlx } from '../lib/i18n';
 
 // Dialogs opened now and then load when first opened: nobody needs them to see a chart.
@@ -67,7 +69,8 @@ const LayoutsMenu = lazy(() => import('../components/LayoutsMenu').then((m) => (
 /** The broker's dot (Dhan): its code arrives just after the page's, and it shows only when a broker is set up. */
 const BrokerStatus = lazy(() => import('../components/BrokerStatus').then((m) => ({ default: m.BrokerStatus })));
 const TpoSettings = lazy(() => import('../components/TpoSettings').then((m) => ({ default: m.TpoSettings })));
-const Journal = lazy(() => import('../journal/Journal').then((m) => ({ default: m.Journal })));
+/** The drawer a top-bar section opens in: fetched the first time one is opened. */
+const SectionDrawer = lazy(() => import('./SectionDrawer'));
 const Training = lazy(() => import('../training/Training').then((m) => ({ default: m.Training })));
 /** Paper order tickets (Phase C): the pop-up that appears wherever the app is open, and the manual ticket. */
 const TicketHost = lazy(() => import('../components/OrderTicket'));
@@ -125,6 +128,7 @@ function commands(): Command[] {
     for (const color of LINK_COLORS) list.push({ group: 'Link', label: tlf('Link this panel to {0}', tlx('color', color)), run: () => setPanelLink(focus.id, color) });
     list.push({ group: 'Panel', label: `Close ${panelTitle(focus)}`, run: () => update((d) => removePanel(d, focus.id)) });
   }
+  for (const s of SECTIONS) list.push({ group: 'Open', label: tl(PANEL_TITLE[s.type]), hint: keyText(s), run: () => openSection(s.type) });
   list.push(
     { group: 'App', label: 'Settings and colours…', run: () => setOverlay({ kind: 'settings' }) },
     { group: 'App', label: 'Frost Script — write an indicator of your own', run: () => setEditing({ panelId: targetChart()?.id }) },
@@ -162,8 +166,6 @@ function stepWatchlist(panel: Panel, step: number): boolean {
 }
 
 function onKeyDown(e: KeyboardEvent): void {
-  // The journal over the charts keeps the keys to itself.
-  if (journalOpen()) return;
   // The training view's chart takes the drawing keys; the workspace's wait behind it.
   const training = trainingOpen();
   const inUse = (chart: ChartPanelState | null) => chartControllers.get(training ? TRAINING_CHART : (chart?.id ?? ''));
@@ -174,6 +176,13 @@ function onKeyDown(e: KeyboardEvent): void {
   }
   // Alt + a digit: that desktop.
   if (!training && !overlay() && !isTypingTarget(e.target) && desktopKey(e)) return;
+  // Alt + Shift + a letter: a top-bar section (app/sections.ts).
+  const section = !overlay() && !isTypingTarget(e.target) ? sectionOfKey(e) : null;
+  if (section) {
+    e.preventDefault();
+    openSection(section.type);
+    return;
+  }
   // Alt + a letter: a drawing tool on the chart in use, or the magnet.
   if (e.altKey && !e.ctrlKey && !e.metaKey && !overlay() && !isTypingTarget(e.target)) {
     // The physical key; some input sources report only the letter.
@@ -612,16 +621,14 @@ export function App() {
     <div class="shell">
       <header class="topbar">
         {/* Home: out of the journal or paper trading, back to the workspace. */}
-        <button class="brand-home" data-tip="Home: back to the workspace" aria-label={tl('Home')} onClick={() => (setJournalOpen(false), setTrainingOpen(false), closeOverlay())}>
+        <button class="brand-home" data-tip="Home: back to the workspace" aria-label={tl('Home')} onClick={() => (setSectionOpen(null), setTrainingOpen(false), closeOverlay())}>
           <Brand />
         </button>
         <button class="item" data-tip="Commands (/ or Ctrl K)" onClick={() => setOverlay({ kind: 'palette' })}>
           <Icon name="command" size={12} /> <span>{tl('Commands')}</span> <kbd>/</kbd>
         </button>
-        <button class="item" classList={{ on: journalOpen() }} data-tip="Trading journal: every long and short position you draw" onClick={() => (setTrainingOpen(false), setJournalOpen(!journalOpen()))}>
-          <Icon name="pencil" size={12} /> <span>{tl('Journal')}</span>
-        </button>
-        <button class="item" classList={{ on: trainingOpen() }} data-tip="Paper trading at live prices" onClick={() => (setJournalOpen(false), setTrainingOpen(!trainingOpen()))}>
+        <TopSections />
+        <button class="item" classList={{ on: trainingOpen() }} data-tip="Paper trading at live prices" onClick={() => (setSectionOpen(null), setTrainingOpen(!trainingOpen()))}>
           <Icon name="indicators" size={12} /> <span>{tl('Training')}</span>
         </button>
         <span class="layout-at">
@@ -682,12 +689,13 @@ export function App() {
         <AnnouncementBar />
         <Show when={engineError()}>{(message) => <div class="banner">{tl('▲ Charts cannot be drawn:')} {message()}</div>}</Show>
         <Layout />
-        {/* Under the journal or training, which cover it the moment their code has arrived. */}
+        {/* Under training, which covers it the moment its code has arrived. */}
         <Show when={covered()}>
           <p class="opening muted">{tl('Opening…')}</p>
         </Show>
-        <Show when={journalOpen()}>
-          <Journal />
+        {/* A top-bar section in its drawer, beside the charts; keyed, another section starts its own. */}
+        <Show when={!mobile() && sectionOpen()} keyed>
+          {(type) => <SectionDrawer type={type as PanelType} onClose={() => setSectionOpen(null)} />}
         </Show>
         <Show when={trainingOpen()}>
           <Training chart={ChartPanel} />

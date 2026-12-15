@@ -19,7 +19,7 @@ import { api, errorText, type AccountStatus } from '../lib/api';
 import { Icon } from '../lib/icons';
 import { readJson, readPref, writePref } from '../lib/prefs';
 import { toast } from '../lib/toasts';
-import { equityCurve, groupBy, money, stamp, stats, type Group } from '../journal/model';
+import { equityCurve, groupBy, money, stamp, stats, type Group } from '../position/trades';
 import type { ChartPanel } from '../panels/ChartPanel';
 import { domTrade } from '../panels/DomTrade';
 import { DEFAULT_STUDIES, type ChartPanelState, type DomPanelState } from '../workspace/model';
@@ -135,7 +135,7 @@ export function Training(props: { chart: typeof ChartPanel }) {
   const [now, setNow] = createSignal(Date.now());
 
   holdDetached(startPanel());
-  const panel = () => detached[TRAINING_CHART]!;
+  const panel = () => detached[TRAINING_CHART] as ChartPanelState;
   createEffect(() => {
     const p = panel();
     writePref(PANEL_KEY, JSON.stringify({ market: p.market, timeframe: p.timeframe, studies: p.studies, hidden: p.hidden, removed: p.removed, studyStyles: p.studyStyles, log: p.log, paneWeights: p.paneWeights, legendShut: p.legendShut }));

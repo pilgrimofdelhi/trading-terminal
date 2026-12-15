@@ -60,15 +60,21 @@ function rememberDesktop(id: string): void {
 const packed = (): WorkspaceDoc => pack(unwrap(doc), activeDesktop());
 
 /**
- * Charts outside the layout — the training view's — kept beside the workspace
- * rather than in it, which drops any panel its tree does not place. The panel
- * setters below reach them by id all the same; whoever holds one saves it.
+ * Panels outside the layout — the training view's chart, the top bar's drawer
+ * (app/SectionDrawer) — kept beside the workspace rather than in it, which
+ * drops any panel its tree does not place. The panel setters below reach them
+ * by id all the same; whoever holds one saves it.
  */
-const [detached, setDetached] = createStore<Record<string, ChartPanelState>>({});
+const [detached, setDetached] = createStore<Record<string, Panel>>({});
 export { detached };
 
-export function holdDetached(panel: ChartPanelState): void {
+export function holdDetached(panel: Panel): void {
   setDetached(panel.id, panel);
+}
+
+/** A detached panel let go: pinned into the layout, or no longer wanted. */
+export function dropDetached(id: string): void {
+  setDetached(id, undefined!);
 }
 
 export type SaveState = 'saved' | 'pending' | 'saving' | 'local' | 'conflict';
@@ -255,7 +261,7 @@ function stepCharts(key: 'market' | 'timeframe', value: string): void {
 export function setPanelMarket(id: string, market: string): void {
   const p = doc.panels[id];
   if (!p && detached[id]) {
-    if (detached[id].market !== market) setDetached(id, 'market', market);
+    if (detached[id].market !== market) (setDetached as (...args: unknown[]) => void)(id, 'market', market);
     return;
   }
   if (!p || marketOf(p) === market) return;
@@ -274,7 +280,7 @@ export function setPanelMarket(id: string, market: string): void {
 export function setPanelTimeframe(id: string, timeframe: string): void {
   const p = doc.panels[id];
   if (!p && detached[id]) {
-    if (detached[id].timeframe !== timeframe) setDetached(id, 'timeframe', timeframe);
+    if (detached[id].timeframe !== timeframe) (setDetached as (...args: unknown[]) => void)(id, 'timeframe', timeframe);
     return;
   }
   if (!p || timeframeOf(p) === timeframe) return;

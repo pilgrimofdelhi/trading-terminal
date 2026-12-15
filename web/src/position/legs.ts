@@ -6,7 +6,7 @@
  * them as price reaches them (bins/server journal, `legs_of`); both read the
  * same string and keep only the legs a position's prices allow.
  */
-import type { LegKind } from './model';
+import type { LegKind } from './trades';
 
 export interface DrawnLeg {
   kind: LegKind;

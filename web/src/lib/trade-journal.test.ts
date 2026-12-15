@@ -3,6 +3,17 @@
 import { assert, assertAlmostEquals, assertEquals } from 'jsr:@std/assert@1';
 import {
   addTag,
+  barOf,
+  calendarOf,
+  compactRs,
+  frameFor,
+  legacyCounts,
+  monthRange,
+  monthWeeks,
+  pictureOf,
+  stepId,
+  streakOf,
+  streakText,
   type Bar,
   chartScale,
   DEFAULT_FILTERS,
@@ -224,4 +235,81 @@ Deno.test('the panel is offered as Trade Journal', () => {
   assert(PANEL_TYPES.includes('journal'));
   assertEquals(PANEL_TITLE.journal, 'Trade Journal');
   assertEquals(newPanel('journal').type, 'journal');
+});
+
+// ---------------------------------------------------------------- from the chart-drawn journal
+
+Deno.test('the streak is the latest closed trades in a row that won, or lost; a scratch or an orphan ends it', () => {
+  const p = (...nets: (number | null)[]) => nets.map((net) => ({ net }));
+  assertEquals(streakOf(p(-5, 10, 20, 30)), { n: 3, kind: 'win' });
+  assertEquals(streakOf(p(10, -1, -2)), { n: 2, kind: 'loss' });
+  assertEquals(streakOf(p(10, 0)), { n: 0, kind: null });
+  assertEquals(streakOf(p(10, null, -3)), { n: 1, kind: 'loss' });
+  assertEquals(streakOf([]), { n: 0, kind: null });
+  assertEquals([streakText({ n: 1, kind: 'win' }), streakText({ n: 3, kind: 'loss' }), streakText({ n: 0, kind: null })], ['1 win', '3 losses', '–']);
+});
+
+Deno.test('a calendar day reads short, in thousands and lakhs', () => {
+  assertEquals([compactRs(850), compactRs(-1234), compactRs(12_345), compactRs(150_000), compactRs(-2_500_000), compactRs(0)], ['+₹850', '−₹1.2K', '+₹12K', '+₹1.5L', '−₹25L', '₹0']);
+});
+
+Deno.test('a month is weeks from Monday, its days by IST date, and its range its first and last day', () => {
+  assertEquals(monthRange(2026, 11), { from: '2026-12-01', to: '2026-12-31' });
+  assertEquals(monthRange(2028, 1), { from: '2028-02-01', to: '2028-02-29' });
+  const w = monthWeeks(2026, 11);
+  assertEquals(w.length, 5);
+  assertEquals(w[0], [null, '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06'], '1 December 2026 is a Tuesday');
+  assertEquals(w[4], ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', null, null, null]);
+  assert(w.every((row) => row.length === 7));
+});
+
+Deno.test('the calendar puts each day\'s net and R on its date, and adds up the weeks and the month', () => {
+  const weeks = monthWeeks(2026, 11);
+  const cal = calendarOf(weeks, [GROUP, { ...GROUP, key: '2026-12-15', netPnl: -50, totalR: -1, trades: 1 }, { ...GROUP, key: '2026-11-30', netPnl: 999 }]);
+  assertEquals(cal.days[2]![0], { net: 150, r: 0.5, trades: 2 }, 'Monday 14th');
+  assertEquals(cal.days[2]![1], { net: -50, r: -1, trades: 1 });
+  assertEquals(cal.days[2]![2], null);
+  assertEquals(cal.weeks[2], { net: 100, r: -0.5, trades: 3 });
+  assertEquals(cal.weeks[0], { net: 0, r: 0, trades: 0 });
+  assertEquals(cal.month, { net: 100, r: -0.5, trades: 3 }, 'November is not in December');
+});
+
+Deno.test('a breakdown row is a bar from zero, as wide as its share of the widest span', () => {
+  const rows = [{ netPnl: 300 }, { netPnl: -100 }];
+  assertEquals(barOf(300, rows), { left: 25, width: 75 });
+  assertEquals(barOf(-100, rows), { left: 0, width: 25 });
+  assertEquals(barOf(0, [{ netPnl: 0 }]), { left: 0, width: 0 });
+});
+
+Deno.test('a trade on the chart: a position from its fill to its exit, its partial and exit as legs, framed at the shortest bar that fits', () => {
+  const t = parseTrade(TRADE)!;
+  const pic = pictureOf(t, WED)!;
+  assertEquals([pic.market, pic.title, pic.from, pic.to, pic.tone], ['index:AAA_NS', 'AAA', t.entryTime, t.exitTime!, t.pnlNet! > 0 ? 'bull' : 'bear']);
+  assertEquals(pic.timeframe, '5m', 'two days back: 5-minute bars still reach it');
+  assertEquals(pictureOf(t, WED + 8 * 86_400_000)!.timeframe, '15m', 'ten days back: they would not');
+  const part = pic.parts[0]!;
+  assertEquals(part.kind, 'long');
+  assertEquals(part.points.map((p) => p.price), [101.6, 99, 105.95], 'entry, the initial stop, the best price taken');
+  assertEquals(part.style.legs, 't,105.7,50', 'the partial a leg; the last exit is the box\'s target');
+  assertEquals(part.style.margin, 1818 * 101.6);
+  assert(part.label!.startsWith('Long · +'), part.label!);
+  assertEquals(pictureOf({ ...t, entryPrice: null }, WED), null);
+  const blind = pictureOf({ ...t, initialStop: null, partials: [], exits: [] }, WED)!;
+  assertEquals(blind.parts[0]!.points.map((p) => p.price), [101.6, 100.58, 102.62], 'stop unknown: 1% under, target 1R');
+  assert(blind.parts[0]!.label!.endsWith('stop unknown'));
+  const open = pictureOf({ ...t, status: 'open', exitTime: null }, t.entryTime + 30 * 60_000)!;
+  assertEquals([open.to, open.timeframe], [t.entryTime + 30 * 60_000, '5m']);
+  assertEquals(frameFor(0, 86_400_000 * 30, 86_400_000 * 31), '1d');
+});
+
+Deno.test('↑ and ↓ walk the listed trades and stop at either end', () => {
+  const ids = ['a', 'b', 'c'];
+  assertEquals([stepId(ids, 'b', 1), stepId(ids, 'b', -1), stepId(ids, 'c', 1), stepId(ids, 'a', -1), stepId(ids, 'x', 1)], ['c', 'a', null, null, null]);
+});
+
+Deno.test('the retired journal\'s counts are read for the export offer, and nothing is offered when the server has none or fails', async () => {
+  const answer = (status: number, body: unknown) => (() => Promise.resolve(new Response(JSON.stringify(body), { status }))) as unknown as typeof fetch;
+  assertEquals(await legacyCounts(answer(200, { trades: 12, reviews: 3 })), { trades: 12, reviews: 3 });
+  assertEquals(await legacyCounts(answer(404, { error: 'no' })), { trades: 0, reviews: 0 });
+  assertEquals(await legacyCounts((() => Promise.reject(new Error('down'))) as unknown as typeof fetch), { trades: 0, reviews: 0 });
 });

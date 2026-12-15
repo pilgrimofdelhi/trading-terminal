@@ -1,7 +1,7 @@
 /// <reference lib="deno.ns" />
 import { assertEquals } from 'jsr:@std/assert@1';
 import { cents, coinsFor, figures, fits, fullEntry, lossPerCoin, marginFor, parseLegs, runTo, serializeLegs } from './legs.ts';
-import { book, closedPnl, niceTicks, openPnl, pnl, type Trade } from './model.ts';
+import { book, closedPnl, niceTicks, openPnl, pnl, type Trade } from './trades.ts';
 
 Deno.test('legs read back as they were written, the unreadable dropped', () => {
   const legs = parseLegs('t,110,50|c,95,25|a,97,100|x,1,1|t,112|t,115,0');

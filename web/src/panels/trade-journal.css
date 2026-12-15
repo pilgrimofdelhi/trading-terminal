@@ -96,8 +96,36 @@ span.jr-eq-n { color: var(--warn); }
 .jr-stars button.on { color: var(--warn); }
 .jr-notes { min-height: 70px; resize: vertical; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; font: inherit; }
 
+/* From the chart-drawn journal it replaced: the old journal's menu, net bars, the P&L calendar. */
+.jr-menu-at { position: relative; display: inline-flex; }
+.jr-menu { right: 0; top: calc(100% + 2px); }
+.jr-menu .dim { color: var(--muted); }
+.jr-barcol { width: 22%; min-width: 80px; }
+.jr-track { position: relative; height: 6px; background: var(--grid); border-radius: 3px; }
+.jr-track i { position: absolute; top: 0; bottom: 0; border-radius: 3px; }
+.jr-track i.pos { background: var(--bull); }
+.jr-track i.neg { background: var(--bear); }
+.jr-cal { display: flex; flex-direction: column; gap: 6px; }
+.jr-cal-head { display: flex; align-items: center; gap: 6px; }
+.jr-cal-head .grow { flex: 1; }
+.jr-cal-month { min-width: 116px; text-align: center; color: var(--text); }
+.jr-cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)) minmax(52px, 1.1fr); gap: 2px; font-variant-numeric: tabular-nums; }
+.jr-wd { padding-bottom: 2px; color: var(--dim); font-size: .6875rem; text-align: center; }
+.jr-day { display: flex; flex-direction: column; justify-content: space-between; align-items: stretch; min-width: 0; min-height: 46px; padding: 3px 5px; border: 0; border-radius: 3px; background: var(--surface-2); color: var(--text); font: inherit; font-size: .6875rem; text-align: right; }
+.jr-day:disabled { cursor: default; }
+.jr-day.has { cursor: pointer; }
+.jr-day.has:hover { outline: 1px solid var(--muted); }
+.jr-day.blank { background: transparent; }
+.jr-day.today { box-shadow: inset 0 0 0 1px var(--muted); }
+.jr-day.up { background: color-mix(in oklab, var(--bull) calc(var(--s) * 100%), var(--surface-2)); }
+.jr-day.down { background: color-mix(in oklab, var(--bear) calc(var(--s) * 100%), var(--surface-2)); }
+.jr-day > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jr-date { color: var(--muted); text-align: left; }
+.jr-week { display: flex; align-items: center; justify-content: center; min-height: 46px; border-radius: 3px; background: var(--surface); font-size: .6875rem; }
+
 @container (max-width: 560px) {
   .jr-hide-sm { display: none; }
+  .jr-day, .jr-week { min-height: 36px; font-size: .625rem; }
   .jr-sel { max-width: 110px; }
   .jr-card-v { font-size: .875rem; }
 }

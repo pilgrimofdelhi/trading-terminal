@@ -1,6 +1,6 @@
 /** What a position's numbers come to, worked out as they change: the chart's settings and the journal's forms show the same four. */
 import { Show } from 'solid-js';
-import { money } from './model';
+import { money } from './trades';
 import type { Figures } from './legs';
 import { tl } from '../lib/i18n';
 
