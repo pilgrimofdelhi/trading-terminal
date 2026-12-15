@@ -323,6 +323,11 @@ const click = (sel) => async (page) => {
   await page.locator(sel).first().click({ timeout: 4000 });
   await page.waitForTimeout(1500);
 };
+/** The full order ticket from the chart's BUY button: the quick popover expanded once (remembered). */
+const fullTicket = () => async (page) => {
+  await page.evaluate(() => localStorage.setItem('tradoor:ticket-full', '1'));
+  await click('.chartcol .ct-q-buy')(page);
+};
 /** Two groups, the lower one short (a fifth of the workspace): where the add-panel menu has least room. */
 const SHORT_GROUP = {
   ...workspaceWith({ type: 'chart' }),
@@ -384,15 +389,15 @@ const SCENES = [
   }, { doc: workspaceWith({ type: 'chart' }) }],
   // The chart's style menu, Volume candles among the styles.
   ['chart-style-menu', '.chartcol .type-menu', click('.chartcol .chart-type'), { doc: workspaceWith({ type: 'chart', volCandles: true }) }],
-  // The paper order ticket docked over a stock's chart (trade/ChartTrade): from its BUY button; its lines on the
-  // chart with the working orders' and the position's; its confirmation; a SELL from the chart's menu.
-  ['chart-ticket', '.ct-dock', click('.chartcol .ct-q-buy'), { doc: workspaceWith({ type: 'chart' }) }],
-  ['chart-ticket-lines', '.chartcol', click('.chartcol .ct-q-buy'), { doc: workspaceWith({ type: 'chart' }) }],
-  ['chart-ticket-confirm', '.dialog.tk-confirm', async (page) => {
-    await click('.chartcol .ct-q-buy')(page);
-    await page.locator('.ct-dock .ct-stepper input').nth(1).fill('25');
-    await page.locator('.ct-dock .ct-stepper input').nth(1).press('Tab');
-    await page.waitForTimeout(300);
+  // The paper order ticket over a stock's chart (trade/ChartTrade, docs/design/order-ticket.md): the full ticket from
+  // its BUY button (once "Expand" was chosen), its lines on the chart with the working orders' and the position's,
+  // its review in place, a SELL from the chart's menu, Advanced with Dhan's fields, a target in R, the quick order
+  // popover the buttons open first, and the ticket dragged off its dock.
+  ['chart-ticket', '.ct-dock', fullTicket(), { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-lines', '.chartcol', fullTicket(), { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-review', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-r', { hasText: '2R' }).first().click({ timeout: 4000 });
     await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
     await page.waitForTimeout(600);
   }, { doc: workspaceWith({ type: 'chart' }) }],
@@ -402,6 +407,22 @@ const SCENES = [
     await page.waitForTimeout(800);
     await page.locator('.chartcol .menu button', { hasText: 'Sell limit at' }).first().click({ timeout: 4000 });
     await page.waitForTimeout(1200);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-advanced', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-broker button', { hasText: 'Dhan' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-adv').click();
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-quick', '.ct-dock', click('.chartcol .ct-q-buy'), { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-floating', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    const h = await page.locator('.ct-dock .ct-head').boundingBox();
+    await page.mouse.move(h.x + 120, h.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(h.x - 260, h.y + 50, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(400);
   }, { doc: workspaceWith({ type: 'chart' }) }],
   ['add-menu-short', '.tabtools .menu', async (page) => {
     await page.locator('.tabs').last().locator('.tabtools .iconbtn').first().click({ timeout: 4000 });

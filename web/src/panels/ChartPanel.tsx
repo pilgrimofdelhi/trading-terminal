@@ -825,8 +825,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   };
   // The paper order ticket (trade/ChartTrade): an NSE stock the paper broker trades, the buttons on (Chart settings → Status line).
   const tradable = () => !props.training && !replaying() && props.panel.buySell !== false && /^index:[A-Z0-9&_.-]+_NS$/.test(market());
-  const [ticket, setTicket] = createSignal<{ side: 'buy' | 'sell'; type?: 'limit' | 'stop'; price?: number; n: number } | null>(null);
-  const openTicket = (side: 'buy' | 'sell', type?: 'limit' | 'stop', at?: number) => tradable() && setTicket({ side, type, price: at, n: Date.now() });
+  const [ticket, setTicket] = createSignal<{ side: 'buy' | 'sell'; type?: 'limit' | 'stop'; price?: number; n: number; quick?: boolean } | null>(null);
+  /** `quick`: from the BUY/SELL buttons, the small popover (until the full ticket is chosen). */
+  const openTicket = (side: 'buy' | 'sell', type?: 'limit' | 'stop', at?: number, quick?: boolean) => tradable() && setTicket({ side, type, price: at, n: Date.now(), quick });
   createEffect(on(market, () => setTicket(null), { defer: true }));
   const [overPaper, setOverPaper] = createSignal<{ id: number; y: number } | null>(null);
   const paperShape = (shapeId: number) => (paperShapes()[market()] ?? [])[-5_000_000 - shapeId];
@@ -2753,7 +2754,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               </Show>
             </div>
             <Show when={tradable() && !mobile() && axisX() >= 300}>
-              <QuickTrade market={market()} last={price()?.price ?? null} onOpen={(side) => openTicket(side)} />
+              <QuickTrade market={market()} last={price()?.price ?? null} onOpen={(side, at) => openTicket(side, undefined, at ?? undefined, true)} />
             </Show>
             <Show when={!props.panel.legendShut}>
               <For each={layers()}>{(layer) => <LayerRow label={named(layerLabel(layer.id, layer.label))} off={hidden().has(layer.id) || chartView().hideIndicators} locked={chartView().lockIndicators} onToggle={() => toggleLayer(layer.id)} onRemove={() => removeLayer(layer.id)} onSettings={() => editStudy(layer.id)} />}</For>

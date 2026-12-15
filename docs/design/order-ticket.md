@@ -1,0 +1,66 @@
+# The chart's order ticket
+
+Code: `web/src/trade/ChartTrade.tsx` (`TicketDock`, `QuickTrade`), `web/src/trade/chart-trade.css`, its behaviour in `web/src/lib/ticket-flow.ts` (tested in `ticket-flow.test.ts`), the order itself in `web/src/lib/order-model.ts` (docs/brokers/order-fields.md). The order model, the paper API, the lines on the chart, the right-click menu and Shift+B / Shift+S are unchanged.
+
+## What was wrong (owner: "not very intuitive, the user has to scroll a lot")
+
+Measured on the first version, at 1024×700 (the dock 572 px tall):
+
+1. **It scrolled two screens.** A buy's body was 1,018 px of content in 479 px. At 1024×700 the stop-loss, target, R:R, risk and every figure were below the fold. Even at 1920×1080 the value, margin, risk and charges were out of sight when you pressed Buy.
+2. **The fields were in the wrong order.** Broker came before side. Product and validity came before the stop, as full-width sections. Quantity came before the stop it is sized from.
+3. **Size by risk was a puzzle.** It had an empty box with a % / ₹ switch and a *Use* button. It filled the quantity only once, and moving the stop afterwards did not resize it.
+4. **The default stop was wrong.** It was always 1% below, not the rulebook's stop (the farthest of today's low, 1% and 0.5×ATR), and nothing said where it came from.
+5. **The target was always on, at 2R,** although it is optional, and it took as much room as the stop.
+6. **Each stop and target took about 140 px.** That was a checkbox, a PRICE stepper, a separate % box and two lines of rupees.
+7. **Rare things were always on show.** The broker (two of its three choices disabled), Day/IOC, and a two-line PAPER banner.
+8. **The hierarchy was weak.** Every label was the same tiny capitals. Buy or sell showed only on two buttons.
+9. **Problems showed one at a time, under the button,** away from the field at fault.
+10. **The confirmation was a modal** that dimmed the whole screen and showed the order again as a paragraph.
+11. **It had no keyboard flow.** There were no ↑/↓ on prices, Enter opened a dialog, and nothing had focus when it opened.
+
+## The new layout
+
+The panel is 300 px, the full chart height, and nothing scrolls on the common path at 1024×700:
+
+```
+┌ ⠿ MACPOWER 1,531.16            ⤡  × ┐  header: drag to move, ⤡ quick, ⇲ dock back (when moved), ×
+│ [Paper|Dhan|Zerodha]  [MIS|CNC|MTF4.5×]│  broker and product chips
+│ [    Sell     ][      Buy      ]      │  side, which also tints the panel (top edge, button)
+│ [Market|Limit|Stop|Stop-limit]        │  type
+│ LIMIT   [−][ 1531.15 ][+]   +0.00%    │  entry (trigger and limit for a stop-limit)
+│ STOP    [−][ 1489.00 ][+]   −2.75%    │  the rulebook's stop, with a "rule" badge
+│ rule                        ₹42.15/sh │
+│ RISK %  [−][   0.50  ][+]  [%|₹|Qty]  │  size: % of capital, ₹ at risk, or shares
+│         118 sh · risk ₹4,974 (0.50%)  │
+│ TARGET  [+ Target] 1.5R 2R 3R         │  optional; a preset turns it on
+│ ▸ Advanced  Day · disclosed · AMO · tag│
+├───────────────────────────────────────┤
+│ RISK ₹4,974·0.50%  R:R –   MARGIN …   │  one strip: risk, R:R, margin,
+│ VALUE …           AVAILABLE …  CHG ≈ …│  value, available, charges
+│ [ Buy 118 MACPOWER @ ₹1,531.15 Limit · Paper ] │
+└───────────────────────────────────────┘
+```
+
+When you press Buy or hit Enter, the footer turns into the **review**. The fields dim and lock, and in their place you see the order in one sentence, the risk, R:R, margin and charges, and *Edit (Esc)* and *Place paper buy (Enter)*. The confirm step is still there, but it happens inside the panel, not in a modal.
+
+**Quick order.** The chart's BUY and SELL buttons open a small popover under them: type, entry, stop, size, the risk, R:R and margin, and the place button. Its ⤢ opens the full panel, and from then on the buttons open the full panel (remembered per browser); ⤡ in the full panel goes back to quick. Shift+B / Shift+S and the right-click menu always open the full panel.
+
+**Moving it.** Drag the header (or the ⠿ handle) anywhere on the page. The position is kept per browser and clamped to the window when the window is resized. To dock it back to the chart's right side, double-click the header or use ⇲. From the keyboard: focus ⠿, use the arrows to move it (Shift moves farther), and Home docks it. A narrow chart (under 520 px) shows the panel as a full-width sheet over the chart, which does not move. Phones show no buttons, as before.
+
+## Decisions
+
+- **The order of decisions is the order a trader makes them** (`FIELD_ORDER`): side, type, entry, stop, size, target. Broker and product are small chips at the top: you set them once and rarely change them. Validity (Day/IOC), disclosed qty, AMO, the tag and each broker's own fields sit behind one *Advanced* row. Its summary line shows what is set (`IOC · disclosed 50 · AMO on`), so nothing is hidden unseen.
+- **The stop comes from the rulebook.** It is the farthest of today's low, `minStopPct` and `atrStopMult` × daily ATR (Trade Settings), using today's low and ATR from Trade Plan when the stock is on it, and the closest % otherwise. A **rule** badge says which of the three it is and where the broker's stop-limit limit will sit (0.5% lower). The stop follows the entry until you move it, by typing, a step or dragging its line.
+- **The size comes from the risk.** The size box holds % of capital (the default, Trade Plan's 0.5%), ₹ at risk, or shares. In % and ₹ the shares follow the entry and stop as they move, capped by the largest position. The line under the box always shows the shares and the rupee and % risk.
+- **The target is optional.** It starts off, and *+ Target* or 1.5R / 2R / 3R turns it on. A target picked in R follows the stop. Typing or dragging it makes it a plain price.
+- **The stop and target boxes take more than prices.** Type `1.5%` for a distance from the entry, or `2r` in the target for R multiples of the stop.
+- **Problems show under their own fields** (`problemField`). A problem with a field that is not on screen goes above the button. An empty quantity waiting for its size stays quiet until the first try. On a failed review the first field with a problem is focused, and Advanced (or the full panel) opens if that is where the problem is.
+- **The keyboard comes first.** The entry box has focus when the ticket opens. Each segmented choice is one tab stop, with ← / → to move. ↑ / ↓ step a price by a tick or a size by its unit, and Shift steps ten. Enter reviews, Enter again places, Esc goes back and then closes.
+- **Buy or sell shows across the panel:** a top edge in the side's colour, the side's word in quick mode, and the button's colour.
+- **Paper is visible without a banner.** The Paper chip is drawn in the warning colour, the button ends in "· Paper", and the review says "Paper — no real order". Picking Dhan or Zerodha shows their fields. Their button reads "Dhan: live orders arrive in Phase E", and the reason why sits above it.
+- **Drags don't reach the chart.** A drag on the header starts on the panel, whose pointer events never reach the chart. The ticket's lines on the chart are dragged as before.
+- **It still loads only with the first stock chart that shows the buttons** (the `ChartTrade` chunk). The app's own JS is unchanged.
+
+## Audits
+
+`web/scripts/responsive-audit.mjs` and `contrast-audit.mjs` have these chart-ticket scenes: the full ticket, its lines, the review, the right-click menu's sell, the quick popover, Advanced open with Dhan, a moved (floating) ticket, and, in the contrast audit, the sell ticket with Dhan's fields.

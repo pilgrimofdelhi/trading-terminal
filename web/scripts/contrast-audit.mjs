@@ -137,6 +137,12 @@ const menuItem = (label) => async (page) => {
   await page.waitForTimeout(1800);
 };
 
+/** The full order ticket from the chart's BUY or SELL button: the quick popover expanded once (remembered). */
+async function fullTicket(page, side) {
+  await page.evaluate(() => localStorage.setItem('tradoor:ticket-full', '1'));
+  await click(`.tabs .panelbody .ct-q-${side}`, 1500)(page);
+}
+
 /**
  * What is opened over the workspace: [name, root selector, panel under it (null: the default layout), how to open it].
  * `settings` is audited section by section.
@@ -162,22 +168,25 @@ const SCENES = [
     await page.waitForTimeout(600);
   }],
   ['chart-style-menu', '.type-menu', { type: 'chart', volCandles: true }, click('.chart-type')],
-  // Trading from a stock's chart on paper (trade/ChartTrade): the BUY/SELL buttons, the docked ticket (a sell's
-  // too, with its broker's own fields), its confirmation.
+  // Trading from a stock's chart on paper (trade/ChartTrade): the BUY/SELL buttons, the quick order popover, the full
+  // ticket (a sell's too, with its broker's own fields under Advanced), its review in place, a target in R.
   ['chart-trade-buttons', '.ct-quick', { type: 'chart' }, async (page) => {
     await page.waitForSelector('.ct-quick', { timeout: 6000 });
   }],
-  ['chart-ticket', '.ct-dock', { type: 'chart' }, click('.tabs .panelbody .ct-q-buy', 1500)],
+  ['chart-ticket-quick', '.ct-dock', { type: 'chart' }, click('.tabs .panelbody .ct-q-buy', 1500)],
+  ['chart-ticket', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-r', { hasText: '2R' }).first().click({ timeout: 4000 });
+    await page.waitForTimeout(300);
+  }],
   ['chart-ticket-sell', '.ct-dock', { type: 'chart' }, async (page) => {
-    await click('.tabs .panelbody .ct-q-sell', 1500)(page);
-    await page.locator('.ct-dock .ct-seg button', { hasText: 'Dhan' }).first().click({ timeout: 4000 });
-    await page.locator('.ct-dock .ct-more summary').click();
+    await fullTicket(page, 'sell');
+    await page.locator('.ct-dock .ct-broker button', { hasText: 'Dhan' }).first().click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-adv').click();
     await page.waitForTimeout(400);
   }],
-  ['chart-ticket-confirm', '.dialog', { type: 'chart' }, async (page) => {
-    await click('.tabs .panelbody .ct-q-buy', 1500)(page);
-    await page.locator('.ct-dock .ct-stepper input').nth(1).fill('25');
-    await page.locator('.ct-dock .ct-stepper input').nth(1).press('Tab');
+  ['chart-ticket-review', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
     await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
     await page.waitForTimeout(600);
   }],
