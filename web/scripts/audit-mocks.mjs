@@ -216,8 +216,13 @@ export function answer(path, q) {
       return financials('MACPOWER');
     case '/api/chart-events':
       return { events: Array.from({ length: 10 }, (_, i) => ({ at: NOW - (i + 1) * 91 * DAY, kind: 'results', title: 'Financial results for the quarter', reaction: i % 2 ? -7.8 : 12.4 })) };
-    case '/api/delivery':
-      return Array.from({ length: 60 }, (_, i) => [NOW - (60 - i) * DAY, 20 + ((i * 37) % 60)]);
+    // As the server answers (indices.rs `delivery`): [the day's UTC midnight, percent, shares] for the
+    // last year of the stock's days, oldest first; the newest day none yet (NSE's file comes after the close).
+    case '/api/delivery': {
+      const symbol = (q.get('market') || '').replace(/^index:/, '');
+      const r = seeded(`${symbol}:delivery`);
+      return history(symbol, null, 261).slice(0, -1).map((row) => [Math.floor(row[0] / DAY) * DAY, +(25 + r() * 50).toFixed(2), Math.round(row[5] * (0.25 + r() * 0.5))]);
+    }
     case '/api/filings':
       return { filings: Array.from({ length: 14 }, (_, i) => ({ symbol: STOCKS[i % STOCKS.length][0], exchange: i % 2 ? 'BSE' : 'NSE', market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, company: i % 2 ? 'Macpower CNC Machines Limited' : 'Rail Vikas Nigam Limited', at: NOW - i * 3_600_000, subject: i % 3 ? 'Bagging/Receiving of orders/contracts worth ₹1,23,45,678.90 from Ministry of Railways for the supply of CNC machines' : 'Financial Results', text: 'Intimation under Regulation 30 of SEBI (LODR) Regulations, 2015 — receipt of a large order', link: 'https://example.com/f.pdf', category: ['order', 'results', 'board', 'other'][i % 4] })) };
     case '/api/sectors':

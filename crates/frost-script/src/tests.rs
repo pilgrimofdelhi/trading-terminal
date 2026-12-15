@@ -1092,9 +1092,15 @@ fn the_delivery_pane_averages_days_and_marks_the_high_ones() {
     let flat = vec![100.0; n];
     let bare = Bars { time: &time, open: &flat, high: &flat, low: &flat, close: &flat, volume: &flat, buy: &[], others: &[] };
     let shares = vec![1.0; n];
+    // Its first run, given nothing: no error, an empty pane, and delivery asked for, which is what
+    // has the chart's worker fetch it (web engine/others.ts); then run again with it.
+    let first = run(source("delivery"), &[], &bare, 2).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((first.wanted.as_slice(), first.own_pane), ([DELIVERY.to_string()].as_slice(), true));
+    assert!(line(&first, "Delivery %").iter().chain(line(&first, "Average")).all(|v| v.is_nan()));
     let given = [delivery_given(&pct, &shares)];
     let bars = Bars { others: &given, ..bare };
     let out = run(source("delivery"), &[], &bars, 2).unwrap_or_else(|e| panic!("{e}"));
+    assert!(out.wanted.is_empty() && out.read == [DELIVERY]);
     assert!(out.own_pane);
     assert_eq!(out.title.as_deref(), Some("Delivery % · 20d avg"));
     assert_eq!(line(&out, "Delivery %")[20], 70.0);

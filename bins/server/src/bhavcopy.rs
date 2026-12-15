@@ -599,9 +599,11 @@ impl Bhavcopy {
         let missing_list = self.raw.with_file_name("nse-delivery").join("missing.txt");
         let missing: HashSet<i64> = std::fs::read_to_string(&missing_list).unwrap_or_default().lines().filter_map(|l| parse_compact(l.trim())).collect();
         let days = self.kept_days();
+        // A day the broker's provisional one: NSE's files of it, delivery with them, are not out yet.
+        let provisional: HashSet<i64> = self.provisional_days().into_iter().collect();
         let mut fresh = 0;
         for &day in days.iter().rev().take(DELIVERY_DAYS) {
-            if missing.contains(&day) || self.delivery_path(day).is_file() {
+            if provisional.contains(&day) || missing.contains(&day) || self.delivery_path(day).is_file() {
                 continue;
             }
             let (y, m, d) = civil_from_days(day);
@@ -2512,6 +2514,38 @@ pub(crate) mod tests {
         assert_eq!(b.get("RELIANCE").map(String::as_str), Some("No Band"));
         assert_eq!(b.get("TINY").map(String::as_str), Some("5"));
         assert!(!b.contains_key("GSEC1"), "not an equity series");
+    }
+
+    /// A chart's `delivery` (indices.rs `/api/delivery`): NSE's `sec_bhavdata_full` files kept in
+    /// `{data}/bhavcopy/nse-delivery`, read by the stock's ticker, each day at its UTC midnight; a
+    /// day the broker's provisional one has none yet, and is not asked of NSE.
+    #[test]
+    fn delivery_is_served_by_market_from_the_files_kept() {
+        let root = std::env::temp_dir().join(format!("tradoor-deliv-{}-{}", std::process::id(), tradoor_brokers::now_ms()));
+        let _ = std::fs::remove_dir_all(&root);
+        let b = Bhavcopy::open(&root, Exch::Nse, "2026-12-01").unwrap();
+        let head = "SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN,\n";
+        let (fri, mon) = (days_from_civil(2026, 12, 11), days_from_civil(2026, 12, 14));
+        let full = "SYMBOL, SERIES, DATE1, PREV_CLOSE, OPEN_PRICE, HIGH_PRICE, LOW_PRICE, LAST_PRICE, CLOSE_PRICE, AVG_PRICE, TTL_TRD_QNTY, TURNOVER_LACS, NO_OF_TRADES, DELIV_QTY, DELIV_PER\n";
+        for (day, row, deliv) in [(fri, "M&M,EQ,100,110,95,105,105,100,1000000,1,x,1,INE1,\n", "M&M, EQ, 11-Dec-2026, 100, 100, 110, 95, 105, 105, 103, 1000000, 1030, 9000, 450000, 45.00\n"), (mon, "M&M,EQ,105,112,104,110,110,105,2000000,1,x,1,INE1,\n", "M&M, EQ, 14-Dec-2026, 105, 105, 112, 104, 110, 110, 108, 2000000, 2160, 12000, 1240000, 62.00\n")] {
+            let path = b.delivery_path(day);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("{full}{deliv}")).unwrap();
+            keep_day(&b, day, &format!("{head}{row}"));
+        }
+        assert_eq!(b.delivery_path(fri), root.join("bhavcopy/nse-delivery/2026/20261211.csv"));
+        // Tuesday the broker's, after the close: NSE's files of it not out yet.
+        let tue = mon + 1;
+        let quote = EodQuote { open: 110.0, high: 115.0, low: 109.0, close: 114.0, ltp: 114.0, volume: 3e6 };
+        assert_eq!(b.write_provisional(tue, &HashMap::from([("M_M_NS".to_string(), quote)]), 0, 0.5).unwrap(), Some(1));
+        *b.listing.write().unwrap() = b.rebuild().unwrap();
+        assert_eq!(b.kept_days().last(), Some(&tue));
+        let rows = crate::indices::delivery_rows(&b, "index:M_M_NS");
+        assert_eq!(rows, [[(fri * DAY) as f64, 45.0, 450_000.0], [(mon * DAY) as f64, 62.0, 1_240_000.0]], "the provisional day none, the others whole");
+        assert!(crate::indices::delivery_rows(&b, "index:NOPE_NS").is_empty() && crate::indices::delivery_rows(&b, "binance-perp:BTCUSDT").is_empty());
+        // Opened again, before any rebuild: the same, from the files.
+        assert_eq!(crate::indices::delivery_rows(&Bhavcopy::open(&root, Exch::Nse, "2026-12-01").unwrap(), "index:M_M_NS"), rows);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

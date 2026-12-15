@@ -1384,11 +1384,17 @@ pub async fn financials(State(state): State<AppState>, Query(ask): Query<EventsA
 /// its volume and the shares delivered by day for the last year, `[[ms, percent,
 /// shares], ...]` oldest first: Frost Script's `delivery` and `delivered`.
 pub async fn delivery(State(state): State<AppState>, Query(ask): Query<EventsAsk>) -> ApiResult<Response> {
-    let symbol = ask.market.strip_prefix("index:").unwrap_or(&ask.market);
     let nse = state.indices.exchange(crate::bhavcopy::Exch::Nse).ok_or_else(|| ApiError::bad_request("NSE's stocks are not read here"))?;
-    let days = nse.stock_of(symbol).and_then(|s| nse.delivery_of(&s.ticker)).unwrap_or_default();
-    let rows: Vec<[f64; 3]> = days.iter().map(|&(day, pct, qty)| [(day * DAY) as f64, pct, qty]).collect();
+    let rows = delivery_rows(nse, &ask.market);
     Ok(daily_json(serde_json::to_vec(&rows).map_err(|e| ApiError::bad_request(e.to_string()))?.into()))
+}
+
+/// A stock's delivery as `/api/delivery` answers it: `[ms of the day's UTC midnight, percent, shares]`,
+/// oldest first; none for a market that is no NSE stock, or a day NSE has not given.
+pub(crate) fn delivery_rows(nse: &crate::bhavcopy::Bhavcopy, market: &str) -> Vec<[f64; 3]> {
+    let symbol = market.strip_prefix("index:").unwrap_or(market);
+    let days = nse.stock_of(symbol).and_then(|s| nse.delivery_of(&s.ticker)).unwrap_or_default();
+    days.iter().map(|&(day, pct, qty)| [(day * DAY) as f64, pct, qty]).collect()
 }
 
 #[derive(Deserialize)]
