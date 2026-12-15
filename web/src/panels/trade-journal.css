@@ -96,10 +96,7 @@ span.jr-eq-n { color: var(--warn); }
 .jr-stars button.on { color: var(--warn); }
 .jr-notes { min-height: 70px; resize: vertical; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; font: inherit; }
 
-/* From the chart-drawn journal it replaced: the old journal's menu, net bars, the P&L calendar. */
-.jr-menu-at { position: relative; display: inline-flex; }
-.jr-menu { right: 0; top: calc(100% + 2px); }
-.jr-menu .dim { color: var(--muted); }
+/* From the chart-drawn journal it replaced: net bars, the P&L calendar. */
 .jr-barcol { width: 22%; min-width: 80px; }
 .jr-track { position: relative; height: 6px; background: var(--grid); border-radius: 3px; }
 .jr-track i { position: absolute; top: 0; bottom: 0; border-radius: 3px; }

@@ -7,7 +7,6 @@ import {
   calendarOf,
   compactRs,
   frameFor,
-  legacyCounts,
   monthRange,
   monthWeeks,
   pictureOf,
@@ -305,11 +304,4 @@ Deno.test('a trade on the chart: a position from its fill to its exit, its parti
 Deno.test('↑ and ↓ walk the listed trades and stop at either end', () => {
   const ids = ['a', 'b', 'c'];
   assertEquals([stepId(ids, 'b', 1), stepId(ids, 'b', -1), stepId(ids, 'c', 1), stepId(ids, 'a', -1), stepId(ids, 'x', 1)], ['c', 'a', null, null, null]);
-});
-
-Deno.test('the retired journal\'s counts are read for the export offer, and nothing is offered when the server has none or fails', async () => {
-  const answer = (status: number, body: unknown) => (() => Promise.resolve(new Response(JSON.stringify(body), { status }))) as unknown as typeof fetch;
-  assertEquals(await legacyCounts(answer(200, { trades: 12, reviews: 3 })), { trades: 12, reviews: 3 });
-  assertEquals(await legacyCounts(answer(404, { error: 'no' })), { trades: 0, reviews: 0 });
-  assertEquals(await legacyCounts((() => Promise.reject(new Error('down'))) as unknown as typeof fetch), { trades: 0, reviews: 0 });
 });

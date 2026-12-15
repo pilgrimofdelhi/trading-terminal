@@ -768,25 +768,6 @@ export function stepId(ids: readonly string[], at: string, step: number): string
   return ids[i + step] ?? null;
 }
 
-// ---------------------------------------------------------------- the retired journal
-
-/** What the chart-drawn journal (retired) still holds for this browser's account: offered as CSV so nothing is lost. */
-export interface Legacy {
-  trades: number;
-  reviews: number;
-}
-
-export async function legacyCounts(fetcher: typeof fetch = fetch): Promise<Legacy> {
-  try {
-    const res = await fetcher('/api/journal/legacy', { headers: authHeaders() });
-    if (!res.ok) return { trades: 0, reviews: 0 };
-    const v = (await res.json()) as unknown;
-    return isObj(v) ? { trades: num(v.trades), reviews: num(v.reviews) } : { trades: 0, reviews: 0 };
-  } catch {
-    return { trades: 0, reviews: 0 };
-  }
-}
-
 // ---------------------------------------------------------------- requests
 
 async function jcall<T>(path: string, init: { method?: string; body?: unknown }, parse: (raw: unknown) => T | null, fetcher: typeof fetch = fetch): Promise<Result<T>> {
@@ -820,10 +801,10 @@ export const journalApi = {
   stats: (q: string, f?: typeof fetch) => jcall(`/stats?${q}`, {}, parseStats, f),
 };
 
-/** Downloads the CSV of the filters (the owner's headers go with it, so not a plain link); or another of the journal's CSVs, by its path. */
-export async function downloadCsv(q: string, path = `/api/journal/export.csv?${q}`): Promise<string | null> {
+/** Downloads the CSV of the filters (the owner's headers go with it, so not a plain link). */
+export async function downloadCsv(q: string): Promise<string | null> {
   try {
-    const res = await fetch(path, { headers: authHeaders() });
+    const res = await fetch(`/api/journal/export.csv?${q}`, { headers: authHeaders() });
     if (!res.ok) return troubleOf(res.status, reasonOf(await res.text().catch(() => ''))).text;
     const blob = await res.blob();
     const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'stonky-journal.csv';

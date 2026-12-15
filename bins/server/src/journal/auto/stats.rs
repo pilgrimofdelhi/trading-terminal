@@ -295,14 +295,14 @@ const COLUMNS: [&str; 41] = [
     "id", "source", "entry_day", "entry_time_ist", "exit_time_ist", "symbol", "template", "origin", "product", "side", "status", "qty", "planned_entry", "entry", "slippage_rs", "slippage_bps", "initial_stop", "stop_basis", "risk_rs", "risk_pct", "exit", "exit_reason", "holding_min", "pnl_gross", "charges", "mtf_interest", "pnl_net", "r", "mae_r", "mfe_r", "mae_rs", "mfe_rs", "rvol", "above_pdh_pct", "partial", "carried", "review_carry", "decided_by", "tags", "rating", "notes",
 ];
 
-pub(crate) fn ist_time(ms: Option<i64>) -> String {
+fn ist_time(ms: Option<i64>) -> String {
     let Some(ms) = ms else { return String::new() };
     let m = minute_of(ms);
     format!("{} {:02}:{:02}", IstDate::of_ms(ms), m / 60, m % 60)
 }
 
 /// A text cell: quoted when it must be, and never read as a formula by a spreadsheet.
-pub(crate) fn text(s: &str) -> String {
+fn text(s: &str) -> String {
     let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s.to_string() };
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
 }

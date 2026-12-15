@@ -173,7 +173,6 @@ The file format is described in [format.md](format.md).
 | `GET /api/markets` | the same as one object a market (2.4 MB, 350 KB gzipped), for pages loaded before `catalog` |
 | `GET /api/index/candles?symbol=&interval=&start=&end=&limit=` | an index's bars — TOTAL and its parts, the dominances, the VIX — as `[open, o, h, l, c, 0]`, oldest first, the forming one with them |
 | `GET /api/index/latest?symbols=&interval=` | the last two bars of each index named, by symbol: a watchlist's indices in one request |
-| `GET /api/journal/legacy` · `GET /api/journal/legacy/{trades.csv,reviews.csv}` | the retired chart-drawn journal: how many trades and weekly reviews this browser's account still has stored, and each as CSV (times IST; text cells never read as formulas). Nothing writes to it any more |
 | `GET /api/training` · `GET /api/training/trades?run=` | training, for an account only: cash, leverages, positions with their liquidation prices, resting orders and the coins' live prices; a run's closed trades and every run's sum |
 | `POST /api/training/orders` · `DELETE /api/training/orders/{id}` | a market or limit order, long or short, with a take profit and stop loss; a resting order cancelled |
 | `PATCH /api/training/positions/{symbol}` · `POST /api/training/positions/{symbol}/close` · `POST /api/training/positions/{symbol}/reverse` · `PUT /api/training/leverage/{symbol}` · `POST /api/training/reset` | a position's take profit and stop loss; closed at the market, all or part; turned the other way at the market, as much against it, with no take profit or stop loss; a coin's leverage while it has no position or order; a new run at 100,000 |
@@ -210,7 +209,6 @@ Drawings and workspaces are scoped by the `x-tradoor-owner` header, the browser'
 | `workspace` | the terminal layout per browser id — panels, watchlists, indicators, theme, favourite timeframes — whole, with an optimistic version |
 | `tracked_market` | what the recorder keeps current, and from when |
 | `training_account`, `training_position`, `training_order`, `training_trade` | training per account's browser id: the run and its cash, the open positions and resting orders, and every position from first fill to flat, by run |
-| `journal_trade`, `journal_review` | the retired chart-drawn journal's trades and weekly reviews, per account's browser id: kept, read only by the legacy CSV export; safe to drop (docs/phase-d/design.md, "Top bar and journal") |
 | `market_cap`, `index_hour`, `index_bar`, `index_tick` | CoinGecko's crypto market cap with Bitcoin's, Ether's, Tether's, the ten largest's and the stablecoins' parts, a row a minute (some 50 MB a year), and each cap series rolled up by the hour; the VIX's daily bars from Cboe, the day's own moved by its delayed quote until the history carries it, and each new quote through the day |
 | `partition` | every file on disk: rows, bytes, sha256, first and last open |
 | `data_gap` | ranges the exchange could not supply |
@@ -332,11 +330,10 @@ a panel. **Journal** is the automatic trade journal (`journal::auto`,
 
 The chart-drawn crypto journal that was here before (positions drawn on a
 chart kept as trades and walked against exchange minutes, trades added by
-hand, the weekly review) is retired: its view, its watcher, the drawings API's
-`sync_drawing` and its routes are gone, and only
-`GET /api/journal/legacy[/trades.csv|/reviews.csv]` reads what an account had
-in it, once, as CSV. Its tables stay (docs/phase-d/design.md, "Top bar and
-journal"). A long or short position is a drawing alone: sized by its margin
+hand, the weekly review) is removed: its view, its watcher, the drawings API's
+`sync_drawing` and its routes are gone, and its tables (`journal_trade`,
+`journal_review`), which held only mock data, are dropped by V65
+(docs/phase-d/design.md, "Top bar and journal"). A long or short position is a drawing alone: sized by its margin
 (`sizeBy` in its style; a margin of 100 at 10× until set) — its coins are the
 margin times the leverage over the entry, so moving its stop changes what it
 risks and not its size; set to keep its risk instead (`sizeBy: risk`), the stop

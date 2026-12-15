@@ -635,7 +635,6 @@ export interface Holdings {
   keys: { provider: string; name: string | null }[];
   drawings: number;
   alerts: number;
-  trades: number;
 }
 
 /** How linking a key ended, or a sign-in on Discord's page. */

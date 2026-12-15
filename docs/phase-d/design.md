@@ -84,23 +84,8 @@ Not brought over, on purpose: adding or closing trades by hand, a strategy per t
 ### What was removed
 
 - Web: `web/src/journal/Journal.tsx`, `picture.ts`, `curve.ts`, `strategies.tsx` (+ tests), `web/src/trade/journal-sync.ts` and `trips.ts` (+ test; Training's/trading accounts' round trips posted to `/api/journal/sync`), the `journalOpen` state, the old top-bar and phone-menu Journal buttons, and the drawn position's journal section (strategy picker, notes, close by hand, journal status) in `PositionTicket`. Position maths that the chart and Training still use moved to `web/src/position/` (`legs.ts`, `Readout.tsx`, `trades.ts`, the latter trimmed of the API, the weeks and the review questions). The old journal's CSS that nothing else used is gone; what Training still uses is scoped under `.journal` so it no longer reaches the Trade Journal panel's `jr-` classes.
-- Server: the routes `GET/POST /api/journal`, `PATCH/DELETE /api/journal/{id}`, `POST /api/journal/sync`, `GET /api/journal/reviews`, `PUT /api/journal/reviews/{week}`; the minute watcher (`journal::start`); the drawings API's `sync_drawing` (saving a long/short drawing no longer writes a trade). `journal.rs` keeps only `pub mod auto` and the legacy export.
+- Server: the routes `GET/POST /api/journal`, `PATCH/DELETE /api/journal/{id}`, `POST /api/journal/sync`, `GET /api/journal/reviews`, `PUT /api/journal/reviews/{week}`; the minute watcher (`journal::start`); the drawings API's `sync_drawing` (saving a long/short drawing no longer writes a trade). `journal.rs` keeps only `pub mod auto`.
 
-### Old data is kept
+### Old data dropped
 
-Nothing was dropped. The tables `journal_trade` and `journal_review` (migrations V29, V31, V36, V43) keep every row; nothing reads or writes them except:
-
-- `GET /api/journal/legacy` → `{trades, reviews}` for the calling browser's account (`x-tradoor-owner`, the same owner the old routes used);
-- `GET /api/journal/legacy/trades.csv` and `/reviews.csv` → that account's rows as CSV (times IST, text cells guarded against spreadsheet formulas, the synced account id left out).
-
-The Trade Journal's toolbar shows **Old journal ▾** (Export old journal trades / weekly reviews, with their counts) only while the account has rows. `account.rs` still counts `journal_trade` rows when two accounts are joined (harmless).
-
-**To drop them later** (after the owner has exported what they want), add a migration:
-
-```sql
--- V{next}__drop_old_journal.sql
-DROP TABLE IF EXISTS journal_review;
-DROP TABLE IF EXISTS journal_trade;
-```
-
-then delete `legacy`/`legacy_csv` in `bins/server/src/journal.rs` and their two routes in `api.rs`, the count in `account.rs` (`SELECT … FROM journal_trade`), and `legacyCounts` + the Old journal menu in `lib/trade-journal.ts` / `TradeJournalPanel.tsx`.
+The old journal's rows were mock data, so they are gone with it. `V65__drop_old_journal.sql` drops `journal_review` and `journal_trade` (created by V29, extended by V31, V36, V43; their indexes go with them, and no other table referenced them). With the tables went the short-lived CSV export (`GET /api/journal/legacy`, `/legacy/trades.csv`, `/legacy/reviews.csv`), the Trade Journal toolbar's **Old journal ▾** menu and `legacyCounts`, and the trade count in `account.rs`'s holdings (joining two accounts now weighs drawings and alerts). `journal.rs` is only `pub mod auto`.

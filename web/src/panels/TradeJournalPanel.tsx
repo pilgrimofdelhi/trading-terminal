@@ -30,8 +30,6 @@ import {
   type JDetail,
   journalApi,
   type JStats,
-  type Legacy,
-  legacyCounts,
   type JTrade,
   marksOf,
   money,
@@ -57,7 +55,6 @@ import {
 } from '../lib/trade-journal';
 import { everyVisible } from '../lib/visible-poll';
 import { readPref, writePref } from '../lib/prefs';
-import { useDismiss } from '../lib/dismiss';
 import { drawerId } from '../app/sections';
 import { setSectionOpen, setShownPattern, setShownTrades } from '../app/ui';
 import { activate, tabsOf, type ChartPanelState, type TradeJournalPanelState } from '../workspace/model';
@@ -118,9 +115,9 @@ export function TradeJournalPanel(props: { panel: TradeJournalPanelState }) {
     if (chart) setPanelMarket(chart.id, market);
   };
 
-  async function exportCsv(path?: string) {
+  async function exportCsv() {
     setNote('Preparing the CSV…');
-    const err = await downloadCsv(queryOf(filters(), Date.now()), path);
+    const err = await downloadCsv(queryOf(filters(), Date.now()));
     setNote(err);
   }
 
@@ -146,11 +143,6 @@ export function TradeJournalPanel(props: { panel: TradeJournalPanelState }) {
     if (props.panel.id === drawerId('journal')) setSectionOpen(null);
   };
 
-  // The retired journal's rows of this account, offered as CSV while there are any.
-  const [legacy, setLegacy] = createSignal<Legacy>({ trades: 0, reviews: 0 });
-  const [oldMenu, setOldMenu] = createSignal(false);
-  useDismiss(oldMenu, () => setOldMenu(false));
-  onMount(() => void legacyCounts().then(setLegacy));
   const ids = () => valueOf(list())?.trades.map((t) => t.id) ?? [];
 
   return (
@@ -200,27 +192,6 @@ export function TradeJournalPanel(props: { panel: TradeJournalPanelState }) {
         <button class="jr-btn" data-tip="Every trade in these filters as a spreadsheet" onClick={() => void exportCsv()}>
           Export CSV
         </button>
-        <Show when={legacy().trades + legacy().reviews > 0}>
-          <span class="jr-menu-at">
-            <button class="jr-btn" aria-expanded={oldMenu()} data-tip="The chart-drawn journal this one replaced: what it kept, as spreadsheets" onPointerDown={(e) => e.stopPropagation()} onClick={() => setOldMenu(!oldMenu())}>
-              Old journal ▾
-            </button>
-            <Show when={oldMenu()}>
-              <div class="menu jr-menu" onPointerDown={(e) => e.stopPropagation()}>
-                <Show when={legacy().trades > 0}>
-                  <button onClick={() => (setOldMenu(false), void exportCsv('/api/journal/legacy/trades.csv'))}>
-                    Export old journal trades (CSV)<span class="dim">{legacy().trades}</span>
-                  </button>
-                </Show>
-                <Show when={legacy().reviews > 0}>
-                  <button onClick={() => (setOldMenu(false), void exportCsv('/api/journal/legacy/reviews.csv'))}>
-                    Export old weekly reviews (CSV)<span class="dim">{legacy().reviews}</span>
-                  </button>
-                </Show>
-              </div>
-            </Show>
-          </span>
-        </Show>
       </div>
       <Show when={note()}>
         <div class="jr-note">{note()}</div>

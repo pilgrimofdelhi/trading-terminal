@@ -13,7 +13,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tradoor_store::DataDir;
 
-use crate::{account, alerts, catalog::Catalog, discord, drawings, econ, favourites, flow, footprint, footprint_history, heatmap, seconds, indices, journal, limits, liquidations, open_interest, relay, notify, push, session, signals, telegram, training, workspaces};
+use crate::{account, alerts, catalog::Catalog, discord, drawings, econ, favourites, flow, footprint, footprint_history, heatmap, seconds, indices, limits, liquidations, open_interest, relay, notify, push, session, signals, telegram, training, workspaces};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -268,9 +268,6 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/sectors", get(indices::sectors))
         .route("/filings", get(indices::filings))
         .route("/chart-events", get(indices::chart_events))
-        // The retired chart-drawn journal: its rows, read out once as CSV (journal.rs); nothing writes to it.
-        .route("/journal/legacy", get(journal::legacy))
-        .route("/journal/legacy/{file}", get(journal::legacy_csv))
         .route("/training", get(training::state))
         .route("/training/orders", axum::routing::post(training::order))
         .route("/training/orders/{id}", axum::routing::delete(training::cancel))
