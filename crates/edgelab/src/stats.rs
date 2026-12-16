@@ -1,9 +1,12 @@
 //! The statistics of a set of trades, honestly: everything net of charges,
 //! slippage and MTF interest; R is net P&L over the trade's initial risk.
 //!
-//! - **Expectancy** is the mean net R, with a bootstrap 90% interval (the
-//!   trades resampled with replacement, the 5th and 95th percentiles of the
-//!   resampled means; a fixed seed, so a run reads the same twice).
+//! - **Expectancy** is the mean net R, with a bootstrap 90% interval. The
+//!   *days* are resampled with replacement, each with all its trades (the
+//!   5th and 95th percentiles of the resampled means; a fixed seed, so a run
+//!   reads the same twice): breakouts on one day move together (a market-wide
+//!   up day lifts them all), so resampling trades one by one would treat ten
+//!   trades of one day as ten independent tries and narrow the interval.
 //! - **Drawdown** in rupees and percent is on the daily equity curve (open
 //!   carried positions marked at the close); in R on the running sum of R in
 //!   the order trades closed.
@@ -11,7 +14,8 @@
 //!   the split day (the latest `oosFraction` of the period's trading days held
 //!   out). Nothing was fitted on either half (the rules are fixed), so the
 //!   split is a check that the result is not one lucky stretch.
-//! - Fewer than [`MIN_TRADES`] trades: "not enough trades to judge".
+//! - Fewer than [`MIN_TRADES`] trades: "not enough trades to judge"; an
+//!   edge needs at least [`MIN_OOS_TRADES`] out-of-sample trades too.
 
 use std::collections::BTreeMap;
 
@@ -21,6 +25,8 @@ use crate::data::{Day, day_str, parse_day};
 use crate::sim::{EquityPoint, TradeRecord};
 
 pub const MIN_TRADES: usize = 30;
+/// Out-of-sample trades below this cannot confirm (or refute) an edge.
+pub const MIN_OOS_TRADES: usize = 15;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -130,15 +136,45 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
     sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo as f64)
 }
 
-/// The bootstrap 90% interval of the mean of `rs`.
+/// The bootstrap 90% interval of the mean of `rs`, each value its own draw (i.i.d.).
 pub fn bootstrap_ci(rs: &[f64], iterations: u32, seed: u64) -> Option<[f64; 2]> {
-    if rs.len() < 2 || iterations == 0 {
+    let groups: Vec<(f64, usize)> = rs.iter().map(|r| (*r, 1)).collect();
+    bootstrap_ci_grouped(&groups, iterations, seed)
+}
+
+/// The bootstrap 90% interval of the mean per item of `groups` (each a sum
+/// and a count: one day's trades), the groups resampled whole: a cluster
+/// bootstrap, honest when items inside a group move together.
+pub fn bootstrap_ci_grouped(groups: &[(f64, usize)], iterations: u32, seed: u64) -> Option<[f64; 2]> {
+    let items: usize = groups.iter().map(|g| g.1).sum();
+    if groups.len() < 2 || items < 2 || iterations == 0 {
         return None;
     }
     let mut rng = Rng(seed | 1);
-    let mut means: Vec<f64> = (0..iterations).map(|_| (0..rs.len()).map(|_| rs[rng.below(rs.len())]).sum::<f64>() / rs.len() as f64).collect();
+    let mut means: Vec<f64> = (0..iterations)
+        .map(|_| {
+            let (mut sum, mut n) = (0.0, 0usize);
+            for _ in 0..groups.len() {
+                let g = groups[rng.below(groups.len())];
+                sum += g.0;
+                n += g.1;
+            }
+            sum / n.max(1) as f64
+        })
+        .collect();
     means.sort_by(f64::total_cmp);
     Some([quantile(&means, 0.05), quantile(&means, 0.95)])
+}
+
+/// Trades' net R summed by entry day: the groups of [`bootstrap_ci_grouped`].
+fn by_day(trades: &[&TradeRecord]) -> Vec<(f64, usize)> {
+    let mut m: BTreeMap<&str, (f64, usize)> = BTreeMap::new();
+    for t in trades {
+        let e = m.entry(t.day.as_str()).or_default();
+        e.0 += t.r;
+        e.1 += 1;
+    }
+    m.into_values().collect()
 }
 
 fn profit_factor(trades: &[&TradeRecord]) -> Option<f64> {
@@ -220,7 +256,7 @@ pub fn summarise(trades: &[&TradeRecord], equity: &[EquityPoint], capital: f64, 
         exposure_pct: if days > 0 { held.len() as f64 / days as f64 * 100.0 } else { 0.0 },
         return_pct: if capital > 0.0 { net / capital * 100.0 } else { 0.0 },
         cagr_pct: cagr,
-        ci90: bootstrap_ci(&rs, bootstrap, seed),
+        ci90: bootstrap_ci_grouped(&by_day(trades), bootstrap, seed),
         enough: n >= MIN_TRADES,
         days,
         from: equity.first().map(|e| day_str(e.day)),
@@ -301,14 +337,18 @@ pub fn verdict(all: &Summary, ins: &Summary, oos: &Summary) -> Verdict {
     if all.expectancy_r <= 0.0 || hi < 0.0 {
         return v("noEdge", format!("No edge: {} trades; {}/trade{ci} after costs; {halves}.", all.trades, fmt_r(all.expectancy_r)));
     }
-    if oos.trades > 0 && oos.expectancy_r <= 0.0 {
+    if oos.trades < MIN_OOS_TRADES {
+        // A hold-out of a handful of trades says nothing either way: one loser is not decay, a few winners are not proof.
+        return v("inconclusive", format!("Inconclusive: {}/trade over {} trades{ci}, but only {} out-of-sample trade{} (at least {MIN_OOS_TRADES} needed to check it holds); {halves}.", fmt_r(all.expectancy_r), all.trades, oos.trades, if oos.trades == 1 { "" } else { "s" }));
+    }
+    if oos.expectancy_r <= 0.0 {
         return v("decays", format!("Does not hold out of sample: {halves}; {} trades in all, {}/trade{ci}.", all.trades, fmt_r(all.expectancy_r)));
     }
     if lo <= 0.0 {
         return v("inconclusive", format!("Inconclusive: {}/trade over {} trades, but the 90% interval{ci} includes zero; {halves}.", fmt_r(all.expectancy_r), all.trades));
     }
     let oos_note = if oos.trades < MIN_TRADES { format!(" (only {} out-of-sample trades: treat the hold-out as thin)", oos.trades) } else { String::new() };
-    let both = if oos.trades > 0 && ins.expectancy_r > 0.0 { "Positive expectancy in both halves" } else { "Positive expectancy" };
+    let both = if ins.expectancy_r > 0.0 { "Positive expectancy in both halves" } else { "Positive expectancy" };
     v("edge", format!("{both}; {} trades; {}/trade{ci}; {halves}{oos_note}.", all.trades, fmt_r(all.expectancy_r)))
 }
 
@@ -418,6 +458,45 @@ mod tests {
         let e = verdict(&s(214, 0.31, Some([0.12, 0.49])), &s(150, 0.3, None), &s(64, 0.33, None));
         assert_eq!(e.kind, "edge");
         assert!(e.text.starts_with("Positive expectancy in both halves; 214 trades; +0.31R/trade (90% CI +0.12R…+0.49R)"), "{}", e.text);
+    }
+
+    #[test]
+    fn a_thin_hold_out_never_makes_an_edge_or_a_decay() {
+        let s = |n: usize, e: f64, ci: Option<[f64; 2]>| Summary { trades: n, expectancy_r: e, ci90: ci, ..Summary::default() };
+        // A strong in-sample result with no out-of-sample trades (or hold-out off) is not an edge.
+        let v = verdict(&s(60, 0.4, Some([0.2, 0.6])), &s(60, 0.4, None), &s(0, 0.0, None));
+        assert_eq!(v.kind, "inconclusive", "{}", v.text);
+        assert!(v.text.contains("only 0 out-of-sample trades"), "{}", v.text);
+        // One out-of-sample loser is not decay either.
+        assert_eq!(verdict(&s(60, 0.4, Some([0.2, 0.6])), &s(59, 0.42, None), &s(1, -1.0, None)).kind, "inconclusive");
+        // Enough of them, and it is judged.
+        assert_eq!(verdict(&s(60, 0.4, Some([0.2, 0.6])), &s(45, 0.5, None), &s(15, -0.1, None)).kind, "decays");
+        assert_eq!(verdict(&s(60, 0.4, Some([0.2, 0.6])), &s(45, 0.4, None), &s(15, 0.4, None)).kind, "edge");
+    }
+
+    #[test]
+    fn trades_of_one_day_are_resampled_together() {
+        // 20 days of 10 trades each, every trade of a day with the day's R: 20 independent
+        // draws, not 200. Resampled one by one the interval would be about √10 too narrow.
+        let mut ts = Vec::new();
+        for d in 0..20 {
+            let r = if d % 2 == 0 { 1.5 } else { -1.0 };
+            for k in 0..10 {
+                let mut t = trade(&format!("2024-02-{:02}", d + 1), r, r * 10.0);
+                t.id = format!("{d}-{k}");
+                ts.push(t);
+            }
+        }
+        let refs: Vec<&TradeRecord> = ts.iter().collect();
+        let s = summarise(&refs, &[], 1000.0, 2000);
+        let [lo, hi] = s.ci90.unwrap();
+        let rs: Vec<f64> = ts.iter().map(|t| t.r).collect();
+        let [a, b] = bootstrap_ci(&rs, 2000, 1).unwrap();
+        let days: Vec<f64> = (0..20).map(|d| if d % 2 == 0 { 1.5 } else { -1.0 }).collect();
+        let [c, d] = bootstrap_ci(&days, 2000, 1).unwrap();
+        assert!(hi - lo > (b - a) * 2.5, "clustered {lo}…{hi} vs i.i.d. {a}…{b}");
+        assert!(((hi - lo) - (d - c)).abs() < 0.15 * (d - c), "as wide as 20 draws: {lo}…{hi} vs {c}…{d}");
+        assert!(lo < 0.0, "20 coin flips do not prove +0.25R: {lo}");
     }
 
     #[test]

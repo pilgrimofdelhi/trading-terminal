@@ -214,6 +214,85 @@ fn one_run_at_a_time_a_cancel_and_a_restart_mid_run() {
     assert!(v["error"].as_str().unwrap().contains("restarted"));
 }
 
+/// A data source that fails the way a bug would.
+struct Boom;
+
+impl DataSource for Boom {
+    fn stocks(&self) -> Vec<StockInfo> {
+        panic!("boom: a corrupt store file")
+    }
+    fn daily(&self, _: &str) -> Vec<DayBar> {
+        Vec::new()
+    }
+    fn index_daily(&self) -> Vec<DayBar> {
+        Vec::new()
+    }
+    fn intraday(&self, _: &str, _: Day, _: Day) -> Vec<Candle> {
+        Vec::new()
+    }
+    fn index_intraday(&self, _: Day, _: Day) -> Vec<Candle> {
+        Vec::new()
+    }
+    fn quarters(&self, _: &str) -> Option<Vec<Quarter>> {
+        None
+    }
+    fn intraday_span(&self, _: &str) -> Option<(Day, Day)> {
+        None
+    }
+}
+
+#[test]
+fn a_run_that_panics_fails_and_frees_the_lab() {
+    let dir = temp_dir("boom");
+    let _gone = Gone(dir.clone());
+    let source: Sources = Arc::new(|| Arc::new(Boom) as Arc<dyn DataSource>);
+    let defaults: Defaults = Arc::new(RunConfig::default);
+    let lab = EdgeLab::open(&dir, source, defaults).unpaused();
+    let a = lab.start(RunConfig::default()).unwrap();
+    for _ in 0..400 {
+        if !lab.running() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!lab.running(), "the job is given back");
+    let v = lab.get(&a).unwrap();
+    assert_eq!(v["status"], "failed");
+    assert!(v["error"].as_str().unwrap().contains("boom"), "{v}");
+    // And the next run may start.
+    let b = lab.start(RunConfig::default()).unwrap();
+    assert_ne!(a, b);
+    for _ in 0..400 {
+        if !lab.running() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The list reads metas alone, newest first.
+    let ids: Vec<String> = lab.list().into_iter().map(|m| m.id).collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&a) && ids.contains(&b));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_run_thread_yields_to_everything_else() {
+    let nice = std::thread::spawn(|| {
+        assert!(lower_priority());
+        // SAFETY: reads the calling thread's own priority.
+        unsafe {
+            *libc::__errno_location() = 0;
+            libc::getpriority(libc::PRIO_PROCESS, libc::syscall(libc::SYS_gettid) as libc::id_t)
+        }
+    })
+    .join()
+    .unwrap();
+    assert_eq!(nice, 19);
+    // Only that thread: this one is as it was.
+    let mine = unsafe { libc::getpriority(libc::PRIO_PROCESS, libc::syscall(libc::SYS_gettid) as libc::id_t) };
+    assert_ne!(mine, 19);
+}
+
 /// Writes a synthetic market and a finished comparison run's responses for
 /// the page's screenshots: `EDGELAB_SNAPSHOT=/some/dir cargo test -p tradoor-server edgelab::tests::snapshot -- --ignored`.
 #[test]

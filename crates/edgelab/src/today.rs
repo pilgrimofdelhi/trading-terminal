@@ -128,6 +128,7 @@ pub fn today(src: &dyn DataSource, cfg: &RunConfig, v: &Variant) -> TodayList {
         daily: Default::default(),
         intraday: Vec::new(),
         fundamentals_from: None,
+        liquid: Vec::new(),
         counts: PrepCounts::default(),
     };
     let min_value = cfg.min_avg_value();

@@ -93,7 +93,7 @@ pub struct PrepCounts {
     pub illiquid: usize,
     pub cheap: usize,
     pub no_trigger: usize,
-    /// Stock-days with no 5-min bars kept for the stock that day (outside its 5-min span): not read further.
+    /// Stock-days liquid and priced enough with no 5-min bars kept for the stock that day (outside its 5-min span): not read further.
     pub outside_intraday: usize,
     pub candidates: usize,
     pub stocks_with_fundamentals: usize,
@@ -113,6 +113,11 @@ pub struct Prepared {
     pub intraday: Vec<Option<(Day, Day)>>,
     /// The first day any company's growth is usable.
     pub fundamentals_from: Option<Day>,
+    /// Per calendar day: stocks liquid and priced enough that day (as of the
+    /// previous close), and how many of them have 5-min bars kept. The 5-min
+    /// store is filled busiest-by-*today's*-turnover first, so a short second
+    /// figure means the test runs on today's winners (see `run`'s warnings).
+    pub liquid: Vec<(u32, u32)>,
     pub counts: PrepCounts,
 }
 
@@ -183,6 +188,7 @@ pub fn prepare(src: &dyn DataSource, cfg: &RunConfig, setup: &dyn Setup, cancel:
     let (from, to) = (cfg.from_day(), cfg.to_day());
     let lag = cfg.fundamentals_lag_days;
     let mut above = vec![(0u32, 0u32); n];
+    let mut liquid = vec![(0u32, 0u32); n];
     let mut sector_acc: HashMap<Arc<str>, Vec<(f64, u32)>> = HashMap::new();
     let mut candidates = Vec::new();
     let mut daily = HashMap::new();
@@ -230,10 +236,6 @@ pub fn prepare(src: &dyn DataSource, cfg: &RunConfig, setup: &dyn Setup, cancel:
                 continue;
             }
             counts.stock_days += 1;
-            if !intraday[si].is_some_and(|(lo, hi)| b.day >= lo && b.day <= hi) {
-                counts.outside_intraday += 1;
-                continue;
-            }
             let prev = bars[i - 1];
             if ci == 0 || calendar.days[ci - 1] != prev.day {
                 // The previous trading day's bar is missing: no PDH (the live rule).
@@ -249,6 +251,14 @@ pub fn prepare(src: &dyn DataSource, cfg: &RunConfig, setup: &dyn Setup, cancel:
                 counts.cheap += 1;
                 continue;
             }
+            // In the universe that day: counted, with or without 5-min bars, so a store
+            // missing part of it shows (`liquid`).
+            liquid[ci].0 += 1;
+            if !intraday[si].is_some_and(|(lo, hi)| b.day >= lo && b.day <= hi) {
+                counts.outside_intraday += 1;
+                continue;
+            }
+            liquid[ci].1 += 1;
             let ctx = DayCtx { pdh: prev.high, prev_low: prev.low, prev_close: prev.close, high: b.high, low: b.low };
             if !setup.could_trigger(s, &ctx) {
                 counts.no_trigger += 1;
@@ -272,5 +282,5 @@ pub fn prepare(src: &dyn DataSource, cfg: &RunConfig, setup: &dyn Setup, cancel:
     market.sector_rs = sector_acc.into_iter().map(|(k, v)| (k, v.into_iter().map(|(sum, c)| (c >= 3).then(|| sum / c as f64)).collect())).collect();
     candidates.sort_by_key(|c| (c.day, c.stock));
     counts.candidates = candidates.len();
-    Some(Prepared { stocks, sectors, symbols, calendar, market, candidates, daily, intraday, fundamentals_from, counts })
+    Some(Prepared { stocks, sectors, symbols, calendar, market, candidates, daily, intraday, fundamentals_from, liquid, counts })
 }

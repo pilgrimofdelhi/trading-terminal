@@ -5,7 +5,8 @@
 //! **The broker.** The engine returns [`Action`]s; here they become working
 //! orders, filled against the prices of a bar's path:
 //! - a bar is walked open → low → high → close when it closed up (or flat),
-//!   open → high → low → close when it closed down; between two of those
+//!   open → high → low → close when it closed down (a carried position's
+//!   daily bar always low first: a day is too long to guess); between two of those
 //!   points the price passes every level on the way, and the walk stops at
 //!   each level that matters (the entry limit, the stop's trigger, the
 //!   partial's level) so the engine sees the tick it would have seen;
@@ -446,7 +447,9 @@ impl VariantSim {
         if self.index_of(stock).is_none() && !self.pending.iter().any(|p| p.stock == stock && p.bar_time == bar.open_time) {
             return;
         }
-        let pts = path(bar);
+        // A carried position's day is one daily bar: whether its high or its low came first is
+        // anyone's guess, so the low goes first (the stop before the partial), whichever way it closed.
+        let pts = if case.is_none() { [bar.open, bar.low, bar.high, bar.close] } else { path(bar) };
         let mut cur = pts[0];
         self.on_price(stock, cur, bar.open_time, true, case);
         for (k, &target) in pts[1..].iter().enumerate() {
@@ -718,9 +721,12 @@ impl VariantSim {
             let plan = plan.and_then(|plan| {
                 // Entries placed and not yet filled count toward open risk here (live they
                 // cannot overlap for long; a backtest's bar makes them overlap for five minutes).
+                // The same for the daily loss limit's worst case: realised loss plus every stop, the waiting entries' too.
                 let pending: f64 = self.pending.iter().map(|p| p.plan.risk_rs).sum();
                 if risk::open_risk(&ps) + pending + plan.risk_rs > s.capital * s.open_risk_pct / 100.0 + 1e-6 {
                     Err(tradoor_engine::Blocked::new(BlockKind::OpenRisk, "open risk with the entries waiting"))
+                } else if self.book.daily_worst(&ps) + pending + plan.risk_rs > s.capital * s.daily_loss_pct / 100.0 + 1e-6 {
+                    Err(tradoor_engine::Blocked::new(BlockKind::DailyLoss, "daily loss worst case with the entries waiting"))
                 } else {
                     Ok(plan)
                 }

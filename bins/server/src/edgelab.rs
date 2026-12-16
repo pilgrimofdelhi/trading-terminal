@@ -7,8 +7,9 @@
 //!   from the intraday store (adjusted as the charts are), NIFTY 50's, and
 //!   the quarterly results kept from screener.in (`{data}/financials`). What
 //!   is there is what is tested on; `GET /coverage` says what that is.
-//! - **Runs**: one at a time, on a thread of its own that pauses between
-//!   sessions, so live trading is never short of a core. A run's file is
+//! - **Runs**: one at a time, on a thread of its own at the lowest priority
+//!   (nice 19) that rests a quarter of the time it works, so live trading is
+//!   never short of a core; a panic in a run fails that run, never the lock. A run's file is
 //!   `{data}/edgelab/runs/{id}.json` (0600, the folder 0700): its config, its
 //!   status and, once done, its results. A run left running by a restart is
 //!   marked failed when the server opens again. The newest [`KEEP`] are kept.
@@ -329,6 +330,23 @@ fn new_id(now: i64) -> String {
     format!("{d}-{:02}{:02}{:02}-{:02x}{:02x}{:02x}", s / 3600, s / 60 % 60, s % 60, b[0], b[1], b[2])
 }
 
+/// Makes the calling thread the machine's last call on a core (nice 19), on
+/// Linux; elsewhere nothing. Whether it did.
+pub fn lower_priority() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: plain syscalls on the calling thread's own id; no memory is handed over.
+        unsafe {
+            let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+            libc::setpriority(libc::PRIO_PROCESS, tid, 19) == 0
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
@@ -396,25 +414,27 @@ impl EdgeLab {
         valid_id(id).then(|| std::fs::read(self.path(id)).ok().and_then(|b| serde_json::from_slice(&b).ok())).flatten()
     }
 
+    fn ids(&self) -> Vec<String> {
+        std::fs::read_dir(self.runs_dir()).into_iter().flatten().filter_map(Result::ok).filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_string)).filter(|id| valid_id(id)).collect()
+    }
+
     fn files(&self) -> Vec<RunFile> {
-        let mut out: Vec<RunFile> = std::fs::read_dir(self.runs_dir())
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_string))
-            .filter_map(|id| self.load(&id))
-            .collect();
+        let mut out: Vec<RunFile> = self.ids().into_iter().filter_map(|id| self.load(&id)).collect();
         out.sort_by(|a, b| b.meta.created_at.cmp(&a.meta.created_at).then_with(|| b.meta.id.cmp(&a.meta.id)));
+        out
+    }
+
+    /// Every run's meta, newest first, read without building the results (a run file may hold thousands of trades).
+    fn metas(&self) -> Vec<RunMeta> {
+        let mut out: Vec<RunMeta> = self.ids().into_iter().filter_map(|id| std::fs::read(self.path(&id)).ok().and_then(|b| serde_json::from_slice::<RunMeta>(&b).ok())).collect();
+        out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
         out
     }
 
     /// The runs, newest first, without their results.
     pub fn list(&self) -> Vec<RunMeta> {
         let running = self.job.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|j| j.id.clone());
-        let mut metas: Vec<RunMeta> = Vec::new();
-        for f in self.files() {
-            metas.push(f.meta);
-        }
+        let mut metas = self.metas();
         if let Some(id) = running {
             metas.iter_mut().filter(|m| m.id == id).for_each(|m| m.status = "running".into());
         }
@@ -454,19 +474,32 @@ impl EdgeLab {
         let me = self.clone();
         let run_id = id.clone();
         let spawned = std::thread::Builder::new().name("edgelab".into()).spawn(move || {
-            let source = (me.source)();
+            // Live trading first: the run takes what the machine has spare.
+            lower_priority();
             let pause = me.pause;
             let started = std::time::Instant::now();
-            let out = tradoor_edgelab::run(source.as_ref(), &cfg, &cancel, &|p: Progress| {
-                if p.phase == "simulate" && !pause.is_zero() {
-                    std::thread::sleep(pause);
-                }
-                *progress.lock().unwrap_or_else(|e| e.into_inner()) = p;
-            });
+            let last = std::cell::Cell::new(std::time::Instant::now());
+            // A panic in the run (a bad file, a bug) must not leave the job taken forever: caught, the run fails.
+            let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let source = (me.source)();
+                tradoor_edgelab::run(source.as_ref(), &cfg, &cancel, &|p: Progress| {
+                    if p.phase == "simulate" && !pause.is_zero() {
+                        // Rest a quarter of the time worked (2 ms at least): never more than ~80% of a core.
+                        std::thread::sleep(pause.max(last.get().elapsed() / 4));
+                        last.set(std::time::Instant::now());
+                    }
+                    *progress.lock().unwrap_or_else(|e| e.into_inner()) = p;
+                })
+            }));
             let (status, result, error) = match out {
-                Ok(r) => ("done", Some(r), None),
-                Err(tradoor_edgelab::RunError::Cancelled) => ("cancelled", None, None),
-                Err(e) => ("failed", None, Some(e.to_string())),
+                Ok(Ok(r)) => ("done", Some(r), None),
+                Ok(Err(tradoor_edgelab::RunError::Cancelled)) => ("cancelled", None, None),
+                Ok(Err(e)) => ("failed", None, Some(e.to_string())),
+                Err(panic) => {
+                    let why = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
+                    tracing::error!(id = run_id, why, "edgelab: the run panicked");
+                    ("failed", None, Some(format!("The run stopped on an internal error: {why}")))
+                }
             };
             tracing::info!(id = run_id, status, secs = started.elapsed().as_secs(), "edgelab: run ended");
             let file = RunFile { meta: meta_of(&run_id, status, now, &cfg, result.as_ref(), error), config: cfg, result };
@@ -500,8 +533,8 @@ impl EdgeLab {
     }
 
     fn prune(&self) {
-        for f in self.files().into_iter().filter(|f| f.meta.status != "running").skip(KEEP) {
-            let _ = std::fs::remove_file(self.path(&f.meta.id));
+        for m in self.metas().into_iter().filter(|m| m.status != "running").skip(KEEP) {
+            let _ = std::fs::remove_file(self.path(&m.id));
         }
     }
 

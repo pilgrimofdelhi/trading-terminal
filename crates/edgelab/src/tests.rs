@@ -239,6 +239,19 @@ fn the_daily_loss_limit_stops_new_entries() {
 }
 
 #[test]
+fn entries_waiting_count_toward_the_daily_loss_worst_case() {
+    // A 1% daily limit and three breakouts at one close, each risking 0.5%: two fit
+    // (their stops add up to the limit), the third would make the worst case 1.5%.
+    let c = cfg(|c| c.settings.daily_loss_pct = 1.0);
+    let mk = |stock: u32, rv: f64| case(stock, breakout(&[(2, 100.6, 100.9, 100.55, 100.8)]), &[(1, rv)], 100.0);
+    let s = run_one(&c, &[mk(1, 6.0), mk(2, 5.0), mk(3, 4.0)]);
+    assert_eq!(s.trades.len(), 2, "{:?}", s.counters);
+    assert_eq!(s.counters.blocked.get("dailyLoss"), Some(&1), "{:?}", s.counters.blocked);
+    let worst: f64 = s.trades.iter().map(|t| t.risk_rs).sum();
+    assert!(worst <= 10_000.0 + 1e-6, "{worst}");
+}
+
+#[test]
 fn the_day_s_trade_limit_takes_the_highest_rvol_first() {
     let c = cfg(|c| c.max_trades_per_day = 2);
     let mk = |stock: u32, rv: f64| case(stock, breakout(&[(2, 100.6, 100.9, 100.55, 100.8)]), &[(1, rv)], 100.0);
@@ -303,6 +316,33 @@ fn a_carry_holds_overnight_pays_interest_and_exits_on_a_gap_open() {
     assert!(t.charges > 400.0, "{}", t.charges);
 }
 
+#[test]
+fn a_carried_day_takes_its_low_before_its_high() {
+    // As above, carried overnight; the next day opens above the stop, trades up past +4% and
+    // down through the stop, and closes down. On one daily bar the order is unknown: the
+    // stop goes first, never a +4% partial booked on the way.
+    let c = cfg(|c| c.carry = true);
+    let mut given = vec![(2, 100.6, 100.9, 100.55, 100.8)];
+    let mut px: f64 = 100.8;
+    for s in 3..59 {
+        let n = px * 1.0003;
+        given.push((s, px, n + 0.02, px - 0.02, n));
+        px = n;
+    }
+    let cases = [case(1, breakout(&given), &[(1, 3.0)], 100.0)];
+    let mut s = sim(&c);
+    let refs: Vec<(&Case, EntryMeta)> = cases.iter().map(|c| (c, EntryMeta::default())).collect();
+    s.run_day(&MarketDay { day: day(), nifty_prev_close: Some(100.0), nifty_close: Some(101.0), nifty_sma: Some(95.0), ..MarketDay::default() }, &refs);
+    assert_eq!(s.open_count(), 1);
+    let next = day() + 1;
+    let mut held = HashMap::new();
+    held.insert(1u32, (Some(DayBar { day: next, open: 101.5, high: 106.0, low: 97.0, close: 98.0, volume: 1e6 }), Some(99.0)));
+    s.run_day(&MarketDay { day: next, held, ..MarketDay::default() }, &[]);
+    let t = only(&s);
+    assert!(!t.partial, "{t:?}");
+    assert!(t.net < 0.0, "{t:?}");
+}
+
 // ------------------------------------------------------------- whole runs
 
 fn small() -> crate::synth::SynthMarket {
@@ -359,6 +399,31 @@ fn a_comparison_run_is_deterministic_and_honest_about_its_period() {
     let phases = progress.lock().unwrap();
     assert_eq!(phases.first().map(String::as_str), Some("prepare"));
     assert_eq!(phases.last().map(String::as_str), Some("done"));
+}
+
+#[test]
+fn a_store_missing_part_of_the_universe_says_so() {
+    let m = small();
+    let cfg = RunConfig { bootstrap: 100, ..RunConfig::default() };
+    let full = crate::run(&m, &cfg, &AtomicBool::new(false), &|_| {}).unwrap();
+    assert!(full.data.liquid_stock_days > 0);
+    assert_eq!(full.data.liquid_with_intraday, full.data.liquid_stock_days, "every liquid stock-day has 5-min bars");
+    assert!(!full.warnings.iter().any(|w| w.starts_with("Incomplete universe")), "{:?}", full.warnings);
+    assert!(full.warnings.iter().any(|w| w.contains("3 variants compared")), "{:?}", full.warnings);
+    // Half the stocks' 5-min bars never downloaded: the run still goes, and warns.
+    let mut half = m.clone();
+    for st in m.stocks.iter().step_by(2) {
+        half.intraday.remove(&st.symbol);
+    }
+    let r = crate::run(&half, &cfg, &AtomicBool::new(false), &|_| {}).unwrap();
+    assert!(r.data.liquid_with_intraday * 10 < r.data.liquid_stock_days * 7, "{:?}", r.data);
+    assert!(r.warnings.iter().any(|w| w.starts_with("Incomplete universe")), "{:?}", r.warnings);
+    // Results kept for few companies: the growth variants say they run on other stocks.
+    let mut few = m.clone();
+    let keep: Vec<String> = few.quarters.keys().take(2).cloned().collect();
+    few.quarters.retain(|k, _| keep.contains(k));
+    let r = crate::run(&few, &cfg, &AtomicBool::new(false), &|_| {}).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains("for want of quarterly results")), "{:?}", r.warnings);
 }
 
 #[test]

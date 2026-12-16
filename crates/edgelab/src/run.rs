@@ -53,7 +53,16 @@ pub struct DataUsed {
     pub fundamentals_from: Option<String>,
     /// Whether NIFTY's 5-min bars were there for the intraday market checks.
     pub nifty_intraday_days: usize,
+    /// Over the period's sessions: stock-days liquid and priced enough at the
+    /// time, and those of them with 5-min bars kept (the rest cannot be tested).
+    pub liquid_stock_days: usize,
+    pub liquid_with_intraday: usize,
 }
+
+/// Below this share of the period's liquid stock-days with 5-min bars, a run warns that its universe is incomplete.
+pub const MIN_INTRADAY_COVERAGE: f64 = 0.9;
+/// Above this share of a growth variant's candidates left out for want of results, it warns.
+pub const MAX_NO_FUNDAMENTALS: f64 = 0.2;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +101,9 @@ pub struct RunResult {
     pub variants: Vec<VariantResult>,
     /// The assumptions this run made, in plain words.
     pub notes: Vec<String>,
+    /// What makes this run's figures less trustworthy than they look (shown above the results).
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -170,6 +182,8 @@ pub fn notes(cfg: &RunConfig) -> Vec<String> {
         format!("At most {} entries a day; signals at one close in order of RVol; entries waiting count toward open risk.", cfg.max_trades_per_day),
         format!("Quarterly results count from the quarter's end + {} days (real filing dates are not kept); screener.in pages hold about 13 quarters, so a growth filter covers about the last 2½ years.", cfg.fundamentals_lag_days),
         "Capital stays the settings' figure (no compounding): returns are on that capital.".to_string(),
+        "Quarterly figures are as the screener.in page shows them today: a restated quarter replaces what was first reported, and the page's choice of consolidated or standalone holds for every quarter.".to_string(),
+        "The expectancy's 90% interval resamples whole days (all of a day's trades together): breakouts of one day move together.".to_string(),
     ];
     if cfg.carry {
         n.push(format!(
@@ -216,6 +230,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
     let mut sims: Vec<VariantSim> = cfg.variants.iter().map(|v| VariantSim::new(v.clone(), cfg_arc.clone(), setup)).collect();
     let mut watched = vec![0usize; sims.len()];
     let mut no_fund = vec![0usize; sims.len()];
+    let mut considered = vec![0usize; sims.len()];
     let mut used = DataUsed { prep: p.counts.clone(), intraday_from: Some(day_str(i_from)), intraday_to: Some(day_str(i_to)), fundamentals_from: p.fundamentals_from.map(day_str), ..DataUsed::default() };
     let mut ci = p.candidates.partition_point(|c| c.day < start);
     let nifty5 = |d: Day| src.index_intraday(d, d);
@@ -236,6 +251,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
                     if day < starts[vi] {
                         return false;
                     }
+                    considered[vi] += 1;
                     if v.needs_fundamentals() && !c.has_fundamentals {
                         no_fund[vi] += 1;
                         return false;
@@ -298,6 +314,12 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
     for s in &mut sims {
         s.finish(last);
     }
+    for &(cal_i, _) in &days {
+        let (l, w) = p.liquid.get(cal_i).copied().unwrap_or_default();
+        used.liquid_stock_days += l as usize;
+        used.liquid_with_intraday += w as usize;
+    }
+    let warnings = warnings(cfg, &used, &considered, &no_fund);
     let all_days: Vec<Day> = days.iter().map(|d| d.1).collect();
     let variants = sims.into_iter().enumerate().map(|(vi, sim)| result_of(sim, cfg, &all_days, starts[vi], watched[vi], no_fund[vi])).collect();
     progress(Progress { phase: "done".into(), done: total, total, ..Progress::default() });
@@ -310,7 +332,44 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         data: used,
         variants,
         notes: notes(cfg),
+        warnings,
     })
+}
+
+/// What could make a run look better than the rule is: an incomplete universe
+/// (the 5-min store and the results are fetched biggest-today first, so a
+/// partial store is a list of today's winners), growth variants on fewer
+/// stocks than the rest, and picking the best of several variants.
+pub fn warnings(cfg: &RunConfig, used: &DataUsed, considered: &[usize], no_fund: &[usize]) -> Vec<String> {
+    let mut w = Vec::new();
+    if used.liquid_stock_days > 0 {
+        let share = used.liquid_with_intraday as f64 / used.liquid_stock_days as f64;
+        if share < MIN_INTRADAY_COVERAGE {
+            w.push(format!(
+                "Incomplete universe: only {:.0}% of the stock-days liquid enough at the time have 5-min bars kept ({} of {}). The 5-min history is downloaded busiest-by-today's-turnover first, so a partial store holds mostly stocks that did well since: results lean optimistic until the download is complete.",
+                share * 100.0,
+                used.liquid_with_intraday,
+                used.liquid_stock_days
+            ));
+        }
+    }
+    for (vi, v) in cfg.variants.iter().enumerate() {
+        let (c, n) = (considered.get(vi).copied().unwrap_or(0), no_fund.get(vi).copied().unwrap_or(0));
+        if v.needs_fundamentals() && c > 0 && n as f64 / c as f64 > MAX_NO_FUNDAMENTALS {
+            w.push(format!(
+                "{}: {:.0}% of its candidate stock-days were left out for want of quarterly results. Results are fetched biggest companies (by today's size) first, so this variant is tested mostly on today's large companies, not on the same stocks as a variant without a growth filter: part of any difference is the universe.",
+                v.label,
+                n as f64 / c as f64 * 100.0
+            ));
+        }
+    }
+    if cfg.variants.len() > 1 {
+        w.push(format!(
+            "{} variants compared on the same data: the best of several looks better than it is by chance alone. Prefer a variant whose out-of-sample result holds, decide before looking again, and confirm on paper.",
+            cfg.variants.len()
+        ));
+    }
+    w
 }
 
 fn bucket(x: Option<f64>, edges: &[(f64, &str)], none: &str) -> String {
