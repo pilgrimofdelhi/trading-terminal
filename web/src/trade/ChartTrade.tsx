@@ -449,7 +449,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     else if (m === 'ladder' && (d.start === null || d.from === null || d.to === null) && l) {
       // From the price down; each rung's stop the rulebook's closest percent under its own buy.
       const around = ladderAround(l, untrack(tick));
-      editEd({ mode: m, ...around, start: around.from, stopValue: d.stopValue ?? untrack(rules)?.minStopPct ?? 1 });
+      editEd({ mode: m, ...around, start: around.from, stopValue: d.stopMode === 'pct' ? (untrack(rules)?.minStopPct ?? d.stopValue) : d.stopValue });
     } else editEd({ mode: m });
     if (m !== 'single') set({ validity: 'day' });
   };
