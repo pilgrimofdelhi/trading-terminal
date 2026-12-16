@@ -21,7 +21,7 @@ These are the rules the trade engine follows once Phase C is built. It is a pers
 | Modes | The manual order ticket is always available. One-tap confirm and full auto can each be set per day or per stock |
 | Manual orders | Long-only. An intraday or MTF buy needs a stop (the ticket fills in the rule stop, which the owner may change); buys are taken from 09:15 to the square-off. Sells never go short. Every holding counts in the risk limits. **The rules above (Stop floor, Exits, 15:00 review, MTF trail) are for automatic trading only** (the Trade Plan's auto mode and its one-tap/confirm tickets): see "Manual orders" below |
 | Journal | Logged automatically: fills, slippage, stop moves, MIS→MTF decisions with reasons, R-multiple, MAE/MFE, MTF interest and screenshots. Daily and weekly stats by template and tag |
-| Safety | A broker-side stop on every fill (one stop order per position, changed in place), a kill switch (intraday out, no new buys for the day, MTF kept with its stop; exits and stop raises still allowed), reconciliation with the broker on restart (the broker's books win), idempotent orders, and paper mode first |
+| Safety | A broker-side stop on every fill (one stop order per position, changed in place; a manual ladder's, one per filled rung), a kill switch (intraday out, no new buys for the day, MTF kept with its stop; exits and stop raises still allowed), reconciliation with the broker on restart (the broker's books win), idempotent orders, and paper mode first |
 | Daily loss | MTF interest counts as a realised cost of the day |
 
 ## Manual orders
@@ -36,7 +36,8 @@ its one-tap and confirm tickets. A manual order from the chart's order ticket
 | Target | All the shares held are sold once the price reaches it (no 50% at +4% first) |
 | Exit plan | Only when the owner picks one with the order: targets in tranches, breakeven after the first, a trail, a time exit (docs/design/exit-plans.md). The **Rulebook** preset is one the owner may pick |
 | Neither | Only the stop |
-| Entry | A single order, a breakout (on touch, or on a 5-min close above a level) or a scale-in ladder (docs/design/entries.md). No rule checks: a ladder's one stop covers only the shares filled |
+| Entry | A single order, a breakout (on touch, or on a 5-min close above a level) or a scale-in ladder (docs/design/entries.md). No rule checks |
+| Ladder stops | One stop price, one stop order per filled rung for that rung's shares; an unfilled rung has none. A target cuts the latest rung's stop first (last in, first out); breakeven and a trail move every rung's stop; a rung's stop that fills sells only its shares and cancels the unfilled rungs; an exit (target, owner, time, 15:15) cancels every rung's stop with it |
 | Intraday | Squared off at 15:15, as the broker would. No 15:00 review and no carry to MTF |
 | Journal | Exits read target, target N (a plan's tranche), stop, trail (a plan's), time exit or square-off |
 

@@ -157,6 +157,10 @@ A ladder's rungs are entry orders of one position (docs/design/entries.md): its 
 again on each later fill (`Position::add_entry`, R from the average so far), so the targets' shares follow what is
 filled, never what is planned. Once a target has sold, later rungs' shares go to the rest.
 
+The plan sells from the combined position, but a ladder's broker side is one stop order per filled rung, all at the
+plan's stop. "The stop is cut first" then means: the rung stops come down to what the target leaves, the most recently
+filled rung's first (last in, first out); breakeven and the trail move every rung's stop together, as one move.
+
 ## Not in Phase 1
 
 Plans on auto/confirm tickets (manual orders only); short

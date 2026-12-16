@@ -51,6 +51,7 @@ pub mod position;
 pub mod price;
 pub mod review;
 pub mod risk;
+pub mod rung_stops;
 pub mod settings;
 pub mod sizing;
 

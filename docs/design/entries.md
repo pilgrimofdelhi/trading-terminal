@@ -47,12 +47,37 @@ buys").
   exit-plan target) above the top rung. Risk is the loss at the stop if every
   rung fills, Σ (price − stop) × qty: the ticket's size by risk solves for it
   (`ladderQty`), and the server checks it against the 0.5% cap.
-- **One stop, only on what filled.** The rungs are entry orders of **one**
-  manual position. No stop is placed until a rung fills; then the position's
-  stop goes in at the shared stop price for exactly that rung's shares, and each
-  later rung's fill raises that stop's quantity by its own shares (one stop order
-  at the broker, resized under the same lock as the fill, never more than
-  held: `free_to_sell`). Unfilled rungs need no stop.
+- **One stop price, one stop order per filled rung.** The rungs are entry
+  orders of **one** manual position with one stop price. No stop is placed
+  until a rung fills; then a stop order goes in for exactly that rung's shares
+  at the stop price, linked to the rung. Each later rung's fill places its own
+  stop the same way; a rung that fills in parts grows its own stop. An
+  unfilled rung has no stop. Everything under the same lock as the fill, and
+  never more than held: the stops plus any working target or exit sell are
+  within what is held (`free_to_sell`, reduce-only).
+- **Fewer shares on the stops: last in, first out.** Before a target (or the
+  owner's partial exit) sells, the stops come down to what will be left: the
+  most recently filled rung's stop is cut first (to nothing, then the one
+  before), since those are the latest shares bought; the first rung keeps its
+  stop longest. The target's sale takes its shares from the same rungs. A
+  single target (100%), the owner's exit, the time exit, the square-off and
+  the kill switch cancel every rung's stop in the same step as the exit.
+- **Breakeven and trail move every rung's stop** to the new price as one move
+  (one `stopMove` and one `rungStops` journal line). A change the paper broker
+  refuses is cancel-and-place for that rung; a stop that cannot go back in
+  (the price already through it) exits the whole position, so it is never
+  left part-protected.
+- **A rung's stop fills**: only that rung's shares are sold; the other rungs'
+  stops stay and the position goes on (closed when the last share goes). The
+  rungs **not yet filled are cancelled** then (`ladderCancelled` with the
+  reason "A rung's stop filled"): the price is at the stop, below every
+  unfilled rung, and buying again into a stop-out is not the plan. The stops
+  share one price, so normally they all fill on the same tick; a rung's buy
+  that fills on that tick cannot get a stop (the price is through it) and is
+  sold with an exit at once.
+- **Older books** (a ladder's position with one stop, from before rung stops)
+  load and keep that one stop, which later rungs grow as before. Single
+  entries, breakouts and automatic trades keep their one stop order.
 - **Targets and plans** apply to the filled quantity. A plan is sized on the
   first rung's fill and sized again on each later fill (`Position::add_entry`):
   R targets are figured from the average fill so far. Once a target has sold,
@@ -77,18 +102,32 @@ buys").
   status (`armed`, `working`, `filled`, `cancelled`, `ended` and a `reason`), a
   ladder's rungs with their order ids and fill prices.
 - `GET /api/trade/orders`: a rung's order has `rung` and `ladderId`, a
-  breakout's `breakoutId`.
+  breakout's `breakoutId`; a rung's stop order has `role: "stop"` and `rung`.
+- `GET /api/trade/positions`: a ladder's position has `stops`, one per filled
+  rung in fill order: `{ rung, qty, filledQty, heldQty, orderId, status }`
+  (`qty` the shares on its stop order, `status` its order's: `open`, `filled`,
+  `cancelled`, or null when it has none). Other positions have no `stops`.
 - **Persistence**: `breakouts` and `ladders` in `book.json`'s state, left out
   when empty (old files load; files without entries are written as before); a
-  pending entry's `rung` and `breakout` likewise.
+  pending entry's `rung` and `breakout` likewise; a ladder's position's
+  `rungs` (each filled rung's `rung`, `filled` and `held` shares, in fill
+  order) and each rung stop's `rung` in `orders`, likewise. A restart finds
+  the stops by those links and places only a rung's stop that is missing.
 - **Journal**: `breakoutArmed`, `breakoutTriggered`, `breakoutPlaced` (again
   next session), `breakoutDone` (filled, cancelled or ended, with the reason),
   `ladderPlaced`, `ladderRung` (per rung fill: shares, price, held, average,
-  stop), `ladderCancelled`; the usual `entryOrder` and `fill` lines per rung.
+  stop), `ladderCancelled` (with a `reason` when not the owner's),
+  `rungStops` (the rung stops after a change: trigger, limit, held, stop
+  quantity and each `{ rung, qty, orderId }`; one line per fill or move),
+  `rungStopFilled` (a rung's stop sold its shares: the rung, shares, price,
+  held after); the usual `entryOrder` and `fill` lines per rung.
 - Code: `EntrySpec`, `Breakout`, `LadderBook`, `order_in`, `place_ladder`,
   `entry_filled`, `entries_sweep`, `breakouts_on_bar`, `breakouts_replace`,
-  `end_breakouts` in `bins/server/src/trade/service.rs`; tests in
-  `bins/server/src/trade/tests.rs` ("manual entries").
+  `end_breakouts`, `put_rung_stops`, `end_unfilled_rungs` in
+  `bins/server/src/trade/service.rs`; the rung lots and the LIFO split in
+  `crates/engine/src/rung_stops.rs`; tests in
+  `bins/server/src/trade/tests.rs` ("manual entries", "one stop order per
+  filled rung").
 
 ## The ticket
 
@@ -109,4 +148,6 @@ figured under its lowest buy). The button says `Buy 118 X · above ₹1,518.00` 
 breakout's level and the ladder's rungs are lines (the two ends dragged, the
 rungs between re-spaced); live, a working rung is dashed, a filled one dotted
 with ✓, one stop line for the ladder until a rung fills, and an armed breakout's
-level (its × cancels it). The quick popover and the narrow sheet work the same.
+level (its × cancels it). Once rungs fill, the position's stop is still **one
+line**, its label counting the orders (`Stop 60 · 3 orders · −₹1,200.00`);
+pointed at, its ⓘ lists each rung's stop (`rung 1 · 20 sh, rung 2 · 20 sh, …`). The quick popover and the narrow sheet work the same.

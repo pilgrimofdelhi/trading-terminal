@@ -23,6 +23,7 @@ use tradoor_engine::ladder::{self, Distribution};
 use tradoor_engine::position::PendingPartial;
 use tradoor_engine::price::{ceil_tick, floor_tick, ist_minute, money};
 use tradoor_engine::review::ReviewDecision;
+use tradoor_engine::rung_stops::{self, RungLot};
 use tradoor_engine::sizing::{raw_stop, sl_limit};
 use tradoor_engine::{
     entry, review, risk, sizing, Action, Atr, EntryEval, EntryInput, EntrySignal, ExitReason, ItemMode, ItemProduct, ItemStatus, JournalEvent, Mode, OrderPlan, OrderRole, Outcome, Position, Product, ReviewInput, RiskBook, Settings, SizeCap, SizingInput, Sma, StopBasis, Trail5m,
@@ -264,6 +265,12 @@ pub struct Pos {
     pub day_low: Option<(IstDate, f64)>,
     /// The tag counter: `{id}:{role}:{n}`.
     pub n: u32,
+    /// A scale-in ladder's filled rungs, in fill order: one stop order each
+    /// ([`rung_stops`], docs/design/entries.md). Empty for every other
+    /// position (one stop order), and for a ladder's from an older book
+    /// (its one stop, kept). Left out of the JSON when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rungs: Vec<RungLot>,
 }
 
 /// Which position and role an order of ours is.
@@ -274,6 +281,9 @@ pub struct OrderRef {
     /// `None`: a manual order with no managed position.
     pub pos_id: Option<String>,
     pub role: Option<OrderRole>,
+    /// A ladder's rung stop: the rung whose shares it covers. Left out of the JSON when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rung: Option<u32>,
 }
 
 /// Everything in `state.json`.
@@ -711,6 +721,12 @@ impl Inner {
     /// Places a sell for a position; a fill at once is handled (answered).
     #[allow(clippy::too_many_arguments)]
     fn place_sell(&mut self, env: &Env, idx: usize, role: OrderRole, kind: OrderKind, qty: u32, price: f64, trigger: Option<f64>) -> (OrderState, Vec<Outcome>) {
+        self.place_sell_for(env, idx, role, None, kind, qty, price, trigger)
+    }
+
+    /// [`Self::place_sell`], linked to a ladder's rung (a rung's own stop).
+    #[allow(clippy::too_many_arguments)]
+    fn place_sell_for(&mut self, env: &Env, idx: usize, role: OrderRole, rung: Option<u32>, kind: OrderKind, qty: u32, price: f64, trigger: Option<f64>) -> (OrderState, Vec<Outcome>) {
         let tag = self.tag(idx, role);
         let pos = &self.st.positions[idx];
         let req = OrderRequest { market: pos.p.market.clone(), side: Side::Sell, qty, kind, product: bproduct(pos.p.product), price: Some(price), trigger, tag };
@@ -718,7 +734,7 @@ impl Inner {
         let id = pos.p.id.clone();
         let st = self.broker.place_order(req);
         if st.status != OrderStatus::Rejected {
-            self.st.orders.insert(st.id.0.clone(), OrderRef { market, pos_id: Some(id), role: Some(role) });
+            self.st.orders.insert(st.id.0.clone(), OrderRef { market, pos_id: Some(id), role: Some(role), rung });
         }
         self.mark();
         let outs = if st.status == OrderStatus::Filled { self.fill_of_state(env, &st) } else { Vec::new() };
@@ -828,6 +844,10 @@ impl Inner {
         if !self.st.positions[idx].p.is_open() {
             return Vec::new();
         }
+        if !self.st.positions[idx].rungs.is_empty() {
+            // A ladder's: one stop order per filled rung.
+            return self.put_rung_stops(env, position_id, qty, trigger, limit);
+        }
         let product = bproduct(self.st.positions[idx].p.product);
         let mut outs = Vec::new();
         let mut live = None;
@@ -877,14 +897,14 @@ impl Inner {
         }
         if self.free_to_sell(&market, product, None) < qty {
             // Shares on other sell orders: reconciled, never an oversell (an intraday book would go short).
-            outs.extend(self.reconcile_stop(env, idx, qty, trigger, limit));
+            outs.extend(self.reconcile_stop(env, idx, None, qty, trigger, limit));
             return outs;
         }
         let (st, more) = self.place_sell(env, idx, OrderRole::Stop, OrderKind::Sl, qty, limit, Some(trigger));
         outs.extend(more);
         if st.status == OrderStatus::Rejected {
             if st.message.as_deref().is_some_and(|m| m.contains("already on sell orders")) {
-                outs.extend(self.reconcile_stop(env, idx, qty, trigger, limit));
+                outs.extend(self.reconcile_stop(env, idx, None, qty, trigger, limit));
             } else {
                 tracing::warn!("trade: the paper broker refused a stop; exiting the position");
                 outs.push(self.st.positions[idx].p.exit(ExitReason::Stop, env.now, &s));
@@ -893,11 +913,176 @@ impl Inner {
         outs
     }
 
+    /// A ladder's position: one stop order per filled rung, every one at
+    /// `trigger`/`limit`, for `qty` shares in all ([`rung_stops::split`]):
+    /// each rung's stop covers its own shares still held, and when `qty` is
+    /// less than is held (a target about to sell, the owner's partial) the
+    /// most recently filled rung's stop is cut first (last in, first out).
+    ///
+    /// One step under the lock, so a breakeven or trail move is one move:
+    /// first what comes down (cancelled or cut, freeing the shares), then the
+    /// changes and the new stops, each within what is free to sell
+    /// ([`Self::free_to_sell`]). A change the paper broker refuses is
+    /// cancel-then-place; a place refused because the shares are on other
+    /// sell orders is reconciled ([`Self::reconcile_stop`], never an
+    /// oversell); any other refusal (the price already through the trigger)
+    /// exits the whole position, so it is never left part-protected. A
+    /// `rungStops` journal line when the stops changed (one per move).
+    fn put_rung_stops(&mut self, env: &Env, position_id: &str, qty: u32, trigger: f64, limit: f64) -> Vec<Outcome> {
+        let s = self.settings.clone();
+        let mut outs = Vec::new();
+        // A fill the rung stops already had comes first.
+        for id in self.orders_of(position_id, &[OrderRole::Stop]) {
+            if let Ok(st) = self.broker.order(&OrderId(id))
+                && st.status == OrderStatus::Filled
+            {
+                outs.extend(self.fill_of_state(env, &st));
+            }
+        }
+        let Some(idx) = self.pos_index(position_id).filter(|&i| self.st.positions[i].p.is_open()) else { return outs };
+        let product = bproduct(self.st.positions[idx].p.product);
+        let market = self.st.positions[idx].p.market.clone();
+        let held_now = self.st.positions[idx].p.qty;
+        rung_stops::fit(&mut self.st.positions[idx].rungs, held_now);
+        let before = self.rung_stop_orders(position_id);
+        // The working stop of each rung: one; any other stop of the position goes.
+        let mut live: Vec<(u32, OrderId, OrderRequest)> = Vec::new();
+        for id in self.orders_of(position_id, &[OrderRole::Stop]) {
+            let oid = OrderId(id.clone());
+            let Ok(st) = self.broker.order(&oid) else { continue };
+            if !is_open(st.status) {
+                continue;
+            }
+            match self.st.orders.get(&id).and_then(|r| r.rung) {
+                Some(k) if st.request.product == product && !live.iter().any(|(x, _, _)| *x == k) => live.push((k, oid, st.request)),
+                _ => {
+                    let _ = self.broker.cancel_order(&oid);
+                    self.mark();
+                }
+            }
+        }
+        let exiting = self.st.positions[idx].p.exit.is_some();
+        let want: Vec<(u32, u32)> = if exiting || qty == 0 { Vec::new() } else { rung_stops::split(&self.st.positions[idx].rungs, qty.min(held_now)).into_iter().filter(|&(_, q)| q > 0).collect() };
+        let want_of = |k: u32| want.iter().find(|(x, _)| *x == k).map_or(0, |(_, q)| *q);
+        // What comes down first: the shares it frees are what a stop going up may take.
+        live.sort_by_key(|(k, _, r)| want_of(*k) >= r.qty);
+        let mut kept: Vec<u32> = Vec::new();
+        for (k, oid, req) in live {
+            if self.pos_index(position_id).is_none_or(|i| !self.st.positions[i].p.is_open()) {
+                return outs;
+            }
+            let w = want_of(k).min(self.free_to_sell(&market, product, Some(&oid)));
+            if w == 0 {
+                let _ = self.broker.cancel_order(&oid);
+                self.mark();
+                continue;
+            }
+            kept.push(k);
+            if req.qty == w && req.trigger == Some(trigger) && req.price == Some(limit) {
+                continue;
+            }
+            match self.broker.modify_order(&oid, OrderModify { qty: Some(w), kind: None, price: Some(limit), trigger: Some(trigger) }) {
+                Ok(st) => {
+                    self.mark();
+                    if st.status == OrderStatus::Filled {
+                        outs.extend(self.fill_of_state(env, &st));
+                    }
+                }
+                Err(_) => {
+                    // Cancel, then place afresh below: one stop for the rung either way.
+                    let _ = self.broker.cancel_order(&oid);
+                    self.mark();
+                    kept.pop();
+                }
+            }
+        }
+        for &(k, w) in want.iter().filter(|(k, _)| !kept.contains(k)) {
+            let Some(idx) = self.pos_index(position_id).filter(|&i| self.st.positions[i].p.is_open() && self.st.positions[i].p.exit.is_none()) else { break };
+            if self.free_to_sell(&market, product, None) < w {
+                // Shares on other sell orders: reconciled, never an oversell.
+                outs.extend(self.reconcile_stop(env, idx, Some(k), w, trigger, limit));
+                continue;
+            }
+            let (st, more) = self.place_sell_for(env, idx, OrderRole::Stop, Some(k), OrderKind::Sl, w, limit, Some(trigger));
+            outs.extend(more);
+            if st.status == OrderStatus::Rejected {
+                if st.message.as_deref().is_some_and(|m| m.contains("already on sell orders")) {
+                    outs.extend(self.reconcile_stop(env, idx, Some(k), w, trigger, limit));
+                } else {
+                    // Not protected as asked: the whole position goes (its exit cancels every rung's stop).
+                    tracing::warn!("trade: the paper broker refused a rung's stop; exiting the position");
+                    outs.push(self.st.positions[idx].p.exit(ExitReason::Stop, env.now, &s));
+                    break;
+                }
+            }
+        }
+        let after = self.rung_stop_orders(position_id);
+        if after != before
+            && let Some(i) = self.pos_index(position_id)
+        {
+            let held = self.st.positions[i].p.qty;
+            let stops: Vec<Value> = after.iter().map(|(k, id, q, _)| json!({ "rung": k, "qty": q, "orderId": id })).collect();
+            self.journal_value(env, json!({ "type": "rungStops", "ts": env.now, "market": market, "positionId": position_id, "trigger": trigger, "limit": limit, "heldQty": held, "stopQty": after.iter().map(|x| x.2).sum::<u32>(), "stops": stops }));
+        }
+        outs
+    }
+
+    /// A position's rung stops working at the paper broker: (rung, order id, qty, trigger), by rung.
+    fn rung_stop_orders(&self, position_id: &str) -> Vec<(u32, String, u32, f64)> {
+        let mut v: Vec<(u32, String, u32, f64)> = self
+            .orders_of(position_id, &[OrderRole::Stop])
+            .into_iter()
+            .filter_map(|id| {
+                let k = self.st.orders.get(&id)?.rung?;
+                let st = self.broker.order(&OrderId(id.clone())).ok().filter(|st| is_open(st.status))?;
+                Some((k, id, st.request.qty, st.request.trigger.unwrap_or_default()))
+            })
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        v
+    }
+
+    /// A ladder's rungs not filled yet, cancelled now (`why` journalled with
+    /// `ladderCancelled`); a rung that filled before it could go joins the
+    /// position (answered as outcomes).
+    fn end_unfilled_rungs(&mut self, env: &Env, pos_id: &str, why: &str) -> Vec<Outcome> {
+        let Some(l) = self.st.ladders.iter().position(|l| l.id == pos_id) else { return Vec::new() };
+        let working: Vec<(usize, String)> = self.st.ladders[l].rungs.iter().enumerate().filter(|(_, r)| r.status == EntryStatus::Working).filter_map(|(k, r)| Some((k, r.order_id.clone()?))).collect();
+        if working.is_empty() {
+            return Vec::new();
+        }
+        let mut outs = Vec::new();
+        let mut cancelled = 0;
+        for (k, id) in working {
+            let oid = OrderId(id.clone());
+            match self.broker.order(&oid) {
+                Ok(st) if st.status == OrderStatus::Filled => outs.extend(self.fill_of_state(env, &st)),
+                Ok(st) if is_open(st.status) => {
+                    if self.broker.cancel_order(&oid).is_ok() {
+                        self.st.ladders[l].rungs[k].status = EntryStatus::Cancelled;
+                        self.st.pending.retain(|e| e.order_id != id);
+                        cancelled += 1;
+                    }
+                }
+                _ => {
+                    self.st.ladders[l].rungs[k].status = EntryStatus::Cancelled;
+                    self.st.pending.retain(|e| e.order_id != id);
+                }
+            }
+        }
+        let b = &self.st.ladders[l];
+        let filled: u32 = b.rungs.iter().filter(|r| r.status == EntryStatus::Filled).map(|r| r.qty).sum();
+        let v = json!({ "type": "ladderCancelled", "ts": env.now, "market": b.market, "ladderId": b.id, "cancelled": cancelled, "filledQty": filled, "reason": why });
+        self.journal_value(env, v);
+        self.mark();
+        outs
+    }
+
     /// A stop refused because the position's shares are on other sell
     /// orders: stop orders at the paper broker that no open position of ours
     /// holds (left from before a restart) are cancelled, and the stop goes in
     /// for what is free. Never an exit; journalled (`stopReconciled`).
-    fn reconcile_stop(&mut self, env: &Env, idx: usize, qty: u32, trigger: f64, limit: f64) -> Vec<Outcome> {
+    fn reconcile_stop(&mut self, env: &Env, idx: usize, rung: Option<u32>, qty: u32, trigger: f64, limit: f64) -> Vec<Outcome> {
         let (market, id) = (self.st.positions[idx].p.market.clone(), self.st.positions[idx].p.id.clone());
         let product = bproduct(self.st.positions[idx].p.product);
         let ours: BTreeSet<String> = self.st.orders.iter().filter(|(_, r)| r.pos_id.as_ref().and_then(|p| self.pos_index(p)).is_some_and(|i| self.st.positions[i].p.is_open())).map(|(k, _)| k.clone()).collect();
@@ -914,14 +1099,18 @@ impl Inner {
         let mut outs = Vec::new();
         let mut placed = 0;
         if q > 0 {
-            let (st, more) = self.place_sell(env, idx, OrderRole::Stop, OrderKind::Sl, q, limit, Some(trigger));
+            let (st, more) = self.place_sell_for(env, idx, OrderRole::Stop, rung, OrderKind::Sl, q, limit, Some(trigger));
             outs.extend(more);
             if st.status != OrderStatus::Rejected {
                 placed = q;
             }
         }
         tracing::warn!(cancelled, short = placed < qty, "trade: a stop was refused for shares on other sell orders; reconciled with the paper broker");
-        self.journal_value(env, json!({ "type": "stopReconciled", "ts": env.now, "market": market, "positionId": id, "wanted": qty, "placed": placed, "orphansCancelled": cancelled }));
+        let mut v = json!({ "type": "stopReconciled", "ts": env.now, "market": market, "positionId": id, "wanted": qty, "placed": placed, "orphansCancelled": cancelled });
+        if let Some(k) = rung {
+            v["rung"] = json!(k);
+        }
+        self.journal_value(env, v);
         self.mark();
         outs
     }
@@ -1076,11 +1265,35 @@ impl Inner {
             return self.entry_filled(env, order_id, &pos_id, qty, price, ts);
         }
         let Some(idx) = self.pos_index(&pos_id) else { return Vec::new() };
+        let laddered = !self.st.positions[idx].rungs.is_empty();
+        if laddered && role == OrderRole::Stop {
+            // A rung's own stop: that rung's shares, and only those, are sold.
+            let q = qty.min(self.st.positions[idx].p.qty);
+            rung_stops::sold_by_stop(&mut self.st.positions[idx].rungs, r.rung.unwrap_or(0), q);
+        }
         let out = self.st.positions[idx].p.on_fill(role, qty, price, ts);
+        if laddered {
+            // Any other sale comes off the latest rung's shares first.
+            let held = self.st.positions[idx].p.qty;
+            rung_stops::fit(&mut self.st.positions[idx].rungs, held);
+        }
         if !self.st.positions[idx].p.is_open() {
             self.closed(env, idx);
+            return vec![out];
         }
-        vec![out]
+        let mut outs = vec![out];
+        if laddered && role == OrderRole::Stop {
+            let p = &mut self.st.positions[idx].p;
+            // The other rungs' stops still work: a price back over the stop is managed as before.
+            if p.exit.is_none() && p.ltp > p.stop + 1e-9 {
+                p.stop_triggered = false;
+            }
+            let (market, held) = (p.market.clone(), p.qty);
+            self.journal_value(env, json!({ "type": "rungStopFilled", "ts": ts, "market": market, "positionId": pos_id, "rung": r.rung, "qty": qty, "price": price, "heldQty": held }));
+            // The price is at the stop, under every rung still unfilled: those rungs go.
+            outs.extend(self.end_unfilled_rungs(env, &pos_id, "A rung's stop filled"));
+        }
+        outs
     }
 
     /// An entry fill: the position opens and its stop goes in. A ladder's
@@ -1089,6 +1302,8 @@ impl Inner {
         let Some(at) = self.st.pending.iter().position(|e| e.order_id == order_id).or_else(|| self.st.pending.iter().position(|e| e.pos_id == pos_id && e.rung.is_none())) else { return Vec::new() };
         let mut e = self.st.pending.remove(at);
         let s = self.settings.clone();
+        // A ladder's first rung: the position's first rung lot (one stop order per filled rung).
+        let mut rungs = Vec::new();
         if let Some(k) = e.rung {
             let open = self.pos_index(&e.pos_id).filter(|&i| self.st.positions[i].p.is_open());
             if let Some(b) = self.st.ladders.iter_mut().find(|b| b.id == e.pos_id)
@@ -1098,7 +1313,10 @@ impl Inner {
                 r.fill_price = Some(price);
             }
             if let Some(idx) = open {
-                // The shares join the position: its stop grows by them (an exit working takes them too).
+                // The shares join the position: their own stop goes in (an exit working takes them too).
+                if !self.st.positions[idx].rungs.is_empty() {
+                    rung_stops::add_fill(&mut self.st.positions[idx].rungs, k, qty);
+                }
                 let out = self.st.positions[idx].p.add_entry_exiting(qty, price, ts);
                 let p = &self.st.positions[idx].p;
                 self.journal_value(env, json!({ "type": "ladderRung", "ts": ts, "market": p.market, "ladderId": e.pos_id, "positionId": p.id, "rung": k, "qty": qty, "price": price, "heldQty": p.qty, "avg": p.entry, "stop": p.stop }));
@@ -1108,6 +1326,8 @@ impl Inner {
             if self.pos_index(&e.pos_id).is_some() {
                 // The ladder's position already closed: these shares are a position of their own, on the same stop.
                 e.pos_id = format!("{}-{k}", e.pos_id);
+            } else {
+                rungs.push(RungLot { rung: k, filled: qty, held: qty });
             }
             self.journal_value(env, json!({ "type": "ladderRung", "ts": ts, "market": e.market, "ladderId": pos_id, "positionId": e.pos_id, "rung": k, "qty": qty, "price": price, "heldQty": qty, "avg": price, "stop": e.plan.stop }));
         }
@@ -1132,7 +1352,7 @@ impl Inner {
         if let Some(plan) = e.exit_plan {
             outs.push(p.attach_plan(plan, &seed, ts, &s));
         }
-        self.st.positions.push(Pos { p, product: e.product, entry_no: e.entry_no, plan: e.plan.clone(), trail, session_day: Some(today), day_low: None, n: 1 });
+        self.st.positions.push(Pos { p, product: e.product, entry_no: e.entry_no, plan: e.plan.clone(), trail, session_day: Some(today), day_low: None, n: 1, rungs });
         let it = self.item(&e.market);
         it.entries += 1;
         it.status = ItemStatus::InTrade;
@@ -1334,7 +1554,7 @@ impl Inner {
         if st.status == OrderStatus::Rejected {
             return Err(format!("The paper broker refused the order: {}", st.message.clone().unwrap_or_default()));
         }
-        self.st.orders.insert(st.id.0.clone(), OrderRef { market: market.to_string(), pos_id: Some(pos_id.clone()), role: Some(OrderRole::Entry) });
+        self.st.orders.insert(st.id.0.clone(), OrderRef { market: market.to_string(), pos_id: Some(pos_id.clone()), role: Some(OrderRole::Entry), rung: None });
         // Where the entry came from, for the trade journal (journal/auto): before its fill's lines.
         let pdh = self.daily.get(market).and_then(|d| d.pdh);
         let rvol = self.st.items.get(market).and_then(|i| i.rvol);
@@ -2038,6 +2258,8 @@ impl Inner {
                 if let Some(plan) = p.exit_plan.as_mut() {
                     plan.fit(held);
                 }
+                rung_stops::fit(&mut self.st.positions[idx].rungs, held);
+                let p = &mut self.st.positions[idx].p;
                 if p.qty == 0 {
                     p.status = tradoor_engine::PositionStatus::Closed;
                     p.closed = Some(env.now);
@@ -2084,10 +2306,10 @@ impl Inner {
                 && trigger < p.entry
             {
                 (p.stop, p.initial_stop, p.sl_limit) = (trigger, trigger, limit);
-                self.st.orders.insert(o.id.0.clone(), OrderRef { market: b.market.clone(), pos_id: Some(id.clone()), role: Some(OrderRole::Stop) });
+                self.st.orders.insert(o.id.0.clone(), OrderRef { market: b.market.clone(), pos_id: Some(id.clone()), role: Some(OrderRole::Stop), rung: None });
             }
             let (entry, stop, product) = (p.entry, p.initial_stop, p.product);
-            self.st.positions.push(Pos { p, product: ItemProduct::Auto, entry_no: 1, plan, trail: Trail5m::new(s.trail_ema), session_day: Some(env.today()), day_low: None, n: 1 });
+            self.st.positions.push(Pos { p, product: ItemProduct::Auto, entry_no: 1, plan, trail: Trail5m::new(s.trail_ema), session_day: Some(env.today()), day_low: None, n: 1, rungs: Vec::new() });
             adopted += 1;
             self.journal_value(env, json!({ "type": "reconciled", "ts": env.now, "market": b.market, "positionId": id, "adopted": qty, "entry": entry, "stop": stop, "product": product }));
         }
@@ -2101,6 +2323,15 @@ impl Inner {
             let product = bproduct(p.product);
             let id = p.id.clone();
             let working = self.orders_of(&id, &[OrderRole::Stop]).iter().any(|o| self.broker.order(&OrderId(o.clone())).is_ok_and(|st| is_open(st.status) && st.request.product == product));
+            if working && !self.st.positions[idx].rungs.is_empty() {
+                // A ladder's: each filled rung keeps its own stop (one missing goes in; none changes otherwise).
+                let p = &self.st.positions[idx].p;
+                let before = self.rung_stop_orders(&id);
+                let out = Outcome { actions: vec![Action::PlaceStop { position_id: id.clone(), market: p.market.clone(), qty: p.stop_qty(), trigger: p.stop, limit: p.sl_limit }], ..Outcome::default() };
+                self.apply(env, out);
+                stops += usize::from(self.rung_stop_orders(&id) != before);
+                continue;
+            }
             if working {
                 continue;
             }
@@ -3233,6 +3464,10 @@ impl Trade {
                     "updated": st.updated_ms,
                 }))
                 .map(|mut v| {
+                    // A ladder's rung stop: the rung whose shares it covers.
+                    if let Some(k) = r.rung {
+                        v["rung"] = json!(k);
+                    }
                     // A ladder's rung or a breakout's order: named so the chart draws it as one.
                     if let Some(e) = inner.st.pending.iter().find(|e| e.order_id == st.id.0) {
                         if let Some(k) = e.rung {
@@ -3400,7 +3635,7 @@ impl Trade {
         if st.status == OrderStatus::Rejected {
             return Err(conflict(format!("The paper broker refused the order: {}", st.message.unwrap_or_default())));
         }
-        inner.st.orders.insert(st.id.0.clone(), OrderRef { market: market.to_string(), pos_id: None, role: None });
+        inner.st.orders.insert(st.id.0.clone(), OrderRef { market: market.to_string(), pos_id: None, role: None, rung: None });
         inner.mark();
         if st.status == OrderStatus::Filled {
             for o in inner.fill_of_state(env, &st) {
@@ -3442,7 +3677,17 @@ impl Trade {
         let inner = self.lock();
         let mut list: Vec<&Pos> = inner.st.positions.iter().collect();
         list.sort_by_key(|p| (!p.p.is_open(), std::cmp::Reverse(p.p.opened)));
-        Value::Array(list.into_iter().map(position_json).collect())
+        Value::Array(
+            list.into_iter()
+                .map(|p| {
+                    let mut v = position_json(p);
+                    if !p.rungs.is_empty() {
+                        v["stops"] = rung_stops_json(&inner, p);
+                    }
+                    v
+                })
+                .collect(),
+        )
     }
 
     pub fn exit(&self, id: &str, qty: Option<u32>) -> Result<Value, ApiError> {
@@ -3815,6 +4060,25 @@ pub fn plan_json(plan: &ExitPlan, entry: f64, held: u32, stop: f64, stop_qty: u3
         "barsSeen": plan.bars,
         "warnings": plan.all_warnings(),
     })
+}
+
+/// A ladder's position's stops (`stops` in `GET /api/trade/positions`), one
+/// per filled rung in fill order: the rung, its working stop's shares (0 when
+/// none works), its shares bought and still held, and its stop order's id and
+/// status (`open`, `filled`, `cancelled`; null when it has none).
+fn rung_stops_json(inner: &Inner, p: &Pos) -> Value {
+    let ours: Vec<(String, u32)> = inner.st.orders.iter().filter(|(_, r)| r.pos_id.as_deref() == Some(p.p.id.as_str()) && r.role == Some(OrderRole::Stop)).filter_map(|(id, r)| Some((id.clone(), r.rung?))).collect();
+    Value::Array(
+        p.rungs
+            .iter()
+            .map(|l| {
+                let states: Vec<OrderState> = ours.iter().filter(|(_, k)| *k == l.rung).filter_map(|(id, _)| inner.broker.order(&OrderId(id.clone())).ok()).collect();
+                let st = states.iter().find(|s| is_open(s.status)).or_else(|| states.iter().find(|s| s.status == OrderStatus::Filled)).or_else(|| states.iter().max_by_key(|s| s.updated_ms));
+                let qty = st.map_or(0, |s| if is_open(s.status) { s.request.qty } else if s.status == OrderStatus::Filled { s.filled_qty } else { 0 });
+                json!({ "rung": l.rung, "qty": qty, "filledQty": l.filled, "heldQty": l.held, "orderId": st.map(|s| s.id.0.clone()), "status": st.map(|s| s.status) })
+            })
+            .collect(),
+    )
 }
 
 fn breakout_json(b: &Breakout) -> Value {
