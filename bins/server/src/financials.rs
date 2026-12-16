@@ -66,7 +66,7 @@ pub struct Company {
 const QUARTERS_STALE: i64 = 270 * DAY;
 
 /// The day (since the epoch) a period's column ends: `Sep 2026` is 30 Sep 2026; `TTM` none.
-fn period_end(col: &str) -> Option<i64> {
+pub(crate) fn period_end(col: &str) -> Option<i64> {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let (m, y) = col.trim().split_once(' ')?;
     let m = MONTHS.iter().position(|x| x.eq_ignore_ascii_case(m))? as u32 + 1;

@@ -85,6 +85,8 @@ pub struct AppState {
     pub depth: Arc<crate::depth::DepthBook>,
     /// Stonky's automatic trade journal (`/api/journal/{trades,stats,export.csv}`, the owner's alone).
     pub auto_journal: Arc<crate::journal::auto::AutoJournal>,
+    /// Edge Lab's backtests (`/api/edgelab/*`, the owner's alone).
+    pub edgelab: Arc<crate::edgelab::EdgeLab>,
     /// Replay mode's feed and clock (`/api/replay`, the owner's alone); absent unless `TRADOOR_REPLAY` is set.
     pub replay: Option<Arc<crate::replay::Replay>>,
 }
@@ -170,6 +172,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
     });
     let trade = crate::trade::api::router(crate::trade::api::TradeApi { trade: state.trade.clone(), auth: auth.clone() });
     let replay = state.replay.clone().map(|r| crate::replay::router(crate::replay::ReplayApi { replay: r, auth: auth.clone() }));
+    let edgelab = crate::edgelab::router(crate::edgelab::EdgeLabApi { lab: state.edgelab.clone(), auth: auth.clone() });
     let auto_journal = crate::journal::auto::api::router(crate::journal::auto::api::JournalApi { journal: state.auto_journal.clone(), auth });
     let mut api = Router::new();
     if let Some(r) = replay {
@@ -177,6 +180,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
     }
     let api = api
         .nest("/trade", trade)
+        .nest("/edgelab", edgelab)
         .merge(auto_journal)
         .route("/health", get(health))
         .route("/presence", axum::routing::post(crate::presence::ping))

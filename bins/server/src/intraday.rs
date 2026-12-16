@@ -355,6 +355,21 @@ impl Intraday {
         Ok(self.dir.read_range(&market, base, from, to)?.map(|t| t.to_candles()).unwrap_or_default())
     }
 
+    /// Bars as read straight from a store file, kept to the session and
+    /// adjusted for `daily`'s corporate actions as a chart's are (Edge Lab's read).
+    pub fn adjusted(&self, bars: Vec<Candle>, daily: &Daily) -> Vec<Candle> {
+        adjust(bars.into_iter().filter(|c| in_session(c.open_time)).collect(), daily, self.adjust)
+    }
+
+    /// The first and last kept bars' open times of `base`, if any are kept.
+    pub fn span(&self, symbol: &str, base: Interval) -> Option<(i64, i64)> {
+        let market = Self::market(symbol).ok()?;
+        let periods = self.dir.periods(&market, base).ok()?;
+        let first = self.dir.read(&market, base, *periods.first()?).ok()??.open_time.first().copied()?;
+        let last = periods.iter().rev().find_map(|p| self.dir.read(&market, base, *p).ok().flatten().and_then(|t| t.open_time.iter().max().copied()))?;
+        Some((first, last.max(first)))
+    }
+
     /// The first kept bar's open time of `base`, if any is kept.
     pub fn first(&self, symbol: &str, base: Interval) -> Option<i64> {
         let market = Self::market(symbol).ok()?;
