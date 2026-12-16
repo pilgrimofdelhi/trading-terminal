@@ -165,13 +165,19 @@ export function TradeMenu(props: { at: number; pick(side: Side, type: 'limit' | 
 const xWords = (s: Record<string, string | number | boolean>): string =>
   s.pkind !== 'entry' ? 'Cancel this paper order' : String(s.eid).startsWith('b') ? 'Cancel this paper breakout' : 'Cancel the ladder’s unfilled rungs (the shares bought keep their stop)';
 
-/** A working paper order's ×, beside its line's label at the right. */
+/** A working paper order's ×, beside its line's label at the right; a line with only a tip (a ladder's stop orders) shows an ⓘ with it. */
 export function PaperLineX(props: { style: Record<string, string | number | boolean>; label: string | null; y: number; right: number; onEnter(): void; onLeave(): void }) {
   return (
     <div class="ct-x" style={{ top: `${props.y + 3}px`, right: `${props.right}px` }} onPointerEnter={props.onEnter} onPointerLeave={props.onLeave} onPointerDown={(e) => e.stopPropagation()} onDblClick={(e) => e.stopPropagation()}>
-      <button aria-label={xWords(props.style)} data-tip={`${xWords(props.style)}${props.style.oid ? ' (drag its line to move it)' : ''}`} onClick={() => void cancelLine(props.style, props.label)}>
-        ×
-      </button>
+      {props.style.cancel ? (
+        <button aria-label={xWords(props.style)} data-tip={`${xWords(props.style)}${props.style.oid ? ' (drag its line to move it)' : ''}`} onClick={() => void cancelLine(props.style, props.label)}>
+          ×
+        </button>
+      ) : (
+        <span class="ct-x-tip" role="note" aria-label={String(props.style.tip)} data-tip={String(props.style.tip)}>
+          ⓘ
+        </span>
+      )}
     </div>
   );
 }

@@ -140,6 +140,8 @@ function shapesOf(): Record<string, Shape[]> {
         else live.pid = act.positionId;
         Object.assign(s.style, live);
       }
+      // A ladder's stop line: its orders, rung by rung, when pointed at.
+      if (l.tip) Object.assign(s.style, { tip: l.tip });
       (out[m] ??= []).push(s);
     }
   }

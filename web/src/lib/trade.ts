@@ -165,6 +165,21 @@ export interface Position {
   exitPlan?: ExitPlanState;
   /** A manual order's (the chart ticket's): exits only as the owner asked, never by the rulebook. */
   manual?: boolean;
+  /** A scale-in ladder's: one stop order per filled rung, all at `stop` (docs/design/entries.md); absent for any other position. */
+  stops?: RungStop[];
+}
+
+/** A filled rung's own stop order, at its ladder position's one stop price. */
+export interface RungStop {
+  rung: number;
+  /** Shares on its stop order: working, or sold when it filled; 0 with none. */
+  qty: number;
+  /** The rung's shares bought, and of them still held. */
+  filledQty: number;
+  heldQty: number;
+  orderId: string | null;
+  /** Its stop order's state; null when it has none (its shares sold by a target, say). */
+  status: 'open' | 'filled' | 'cancelled' | 'rejected' | null;
 }
 
 /** A paper order working now (`GET /api/trade/orders`): the chart draws it. */
@@ -433,8 +448,23 @@ export function parsePositions(raw: unknown): Position[] {
       target: numOrNull(o.target),
       ...(isObj(o.exitPlan) ? { exitPlan: o.exitPlan as unknown as ExitPlanState } : {}),
       ...(o.manual === true ? { manual: true } : {}),
+      ...(Array.isArray(o.stops) ? { stops: parseRungStops(o.stops) } : {}),
     };
   }).filter((p) => p.id);
+}
+
+const STOP_STATES = ['open', 'filled', 'cancelled', 'rejected'] as const;
+
+/** A ladder position's `stops`: one per filled rung, in fill order. */
+export function parseRungStops(raw: unknown): RungStop[] {
+  return list(raw, (o) => ({
+    rung: num(o.rung),
+    qty: num(o.qty),
+    filledQty: num(o.filledQty),
+    heldQty: num(o.heldQty),
+    orderId: textOrNull(o.orderId),
+    status: STOP_STATES.includes(o.status as never) ? (o.status as RungStop['status']) : null,
+  })).filter((s) => s.rung > 0);
 }
 
 /** `GET /api/trade/instrument`: what the chart's ticket asks first. */

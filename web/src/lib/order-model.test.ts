@@ -25,7 +25,7 @@ import {
   withLine,
   withType,
 } from './order-model.ts';
-import { parseEntries, parseInstrument, parseOrders, type Position, type WorkingOrder } from './trade.ts';
+import { parseEntries, parseInstrument, parseOrders, parsePositions, type Position, type WorkingOrder } from './trade.ts';
 
 const M = 'index:RELIANCE_NS';
 const now = { last: 1415, lower: 1273.5, upper: 1556.5, mtf: true, open: true };
@@ -238,4 +238,31 @@ Deno.test('a position with an exit plan: a line per target with its state, the s
     [208, 'TP2 33% · 30 left · +₹270.00', 'dashed', null],
     [201, 'Trail stop 30 · +₹60.00', 'dashed', 'stop'],
   ]);
+});
+
+Deno.test('a ladder position: one stop line for its rung stops, the orders counted, each rung in the tip', () => {
+  const M = 'index:BBB_NS';
+  const [p] = parsePositions([
+    {
+      id: 'L1', market: M, product: 'intraday', qty: 60, entry: 1490, stop: 1470, ltp: 1495, pnl: 300, status: 'open', manual: true,
+      stops: [
+        { rung: 1, qty: 20, filledQty: 20, heldQty: 20, orderId: 'P4', status: 'open' },
+        { rung: 2, qty: 20, filledQty: 20, heldQty: 20, orderId: 'P6', status: 'open' },
+        { rung: 3, qty: 20, filledQty: 20, heldQty: 20, orderId: 'P9', status: 'open' },
+      ],
+    },
+  ]);
+  const lines = bookLines(M, [], [p!]);
+  assertEquals(lines.map((l) => [l.price, l.label, l.act?.kind ?? null]), [
+    [1490, 'Long 60 @ 1,490.00 · +₹300.00 · paper', null],
+    [1470, 'Stop 60 · 3 orders · −₹1,200.00', 'stop'],
+  ]);
+  assertEquals(lines[1]!.tip, 'One stop order per filled rung, all at ₹1,470.00: rung 1 · 20 sh, rung 2 · 20 sh, rung 3 · 20 sh');
+  // A stop that sold or went (a target took its shares) is not counted.
+  const after = { ...p!, qty: 30, stops: [{ ...p!.stops![0]! }, { ...p!.stops![1]!, qty: 10, heldQty: 10 }, { ...p!.stops![2]!, qty: 0, heldQty: 0, status: 'cancelled' as const }] };
+  const l2 = bookLines(M, [], [after]).at(-1)!;
+  assertEquals([l2.label, l2.tip], ['Stop 30 · 2 orders · −₹600.00', 'One stop order per filled rung, all at ₹1,470.00: rung 1 · 20 sh, rung 2 · 10 sh']);
+  // Any other position: as before, no count, no tip.
+  const single = bookLines(M, [], [{ ...p!, stops: undefined }]).at(-1)!;
+  assertEquals([single.label, single.tip], ['Stop 60 · −₹1,200.00', undefined]);
 });

@@ -831,10 +831,11 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   createEffect(on(market, () => setTicket(null), { defer: true }));
   const [overPaper, setOverPaper] = createSignal<{ id: number; y: number } | null>(null);
   const paperShape = (shapeId: number) => (paperShapes()[market()] ?? [])[-5_000_000 - shapeId];
-  /** A working paper order's line under the pointer: its × to cancel it. */
+  /** A working paper order's line under the pointer: its × to cancel it (or a line's tip, a ladder's stop orders). */
   const hoveredPaper = () => {
     const h = overPaper() ?? legend()?.live ?? null;
-    return h && h.id <= -5_000_000 && h.id > -6_000_000 && paperShape(h.id)?.style?.cancel ? h : null;
+    const st = h && h.id <= -5_000_000 && h.id > -6_000_000 ? paperShape(h.id)?.style : undefined;
+    return h && (st?.cancel || st?.tip) ? h : null;
   };
   const hoveredAlert = () => {
     const h = overAlert() ?? legend()?.alert ?? null;

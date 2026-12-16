@@ -456,6 +456,8 @@ export interface BookLine {
   label: string;
   tone: 'buy' | 'sell' | 'sl' | 'tp' | 'pos-up' | 'pos-down';
   dash: 'solid' | 'dashed' | 'dotted';
+  /** More than the label holds, shown when the line is pointed at (a ladder's stop orders, rung by rung). */
+  tip?: string;
   act:
     | { kind: 'order'; id: string; field: 'price' | 'trigger'; cancel: boolean }
     | { kind: 'stop'; positionId: string }
@@ -467,6 +469,21 @@ export interface BookLine {
 }
 
 const KIND_WORD: Record<OrderKind, string> = { limit: 'limit', market: 'market', sl: 'stop-limit', slm: 'stop' };
+
+/** A ladder position's working stop orders (one per filled rung). */
+const rungStops = (p: Position) => (p.stops ?? []).filter((s) => s.status === 'open' && s.qty > 0);
+
+/** A ladder's one stop line says how many orders it is: ` · 3 orders`; nothing for any other position. */
+const ordersWord = (p: Position): string => {
+  const n = rungStops(p).length;
+  return p.stops ? ` · ${n} order${n === 1 ? '' : 's'}` : '';
+};
+
+/** The stop line's tip: each rung's order and shares. */
+const rungTip = (p: Position): { tip?: string } => {
+  const live = rungStops(p);
+  return live.length ? { tip: `One stop order per filled rung, all at ₹${fixed(p.stop)}: ${live.map((s) => `rung ${s.rung} · ${s.qty} sh`).join(', ')}` } : {};
+};
 
 /**
  * A market's paper orders and open positions as lines: each working order at
@@ -528,11 +545,11 @@ export function bookLines(market: string, orders: readonly WorkingOrder[], posit
       }
       if (positive(p.stop)) {
         const pl = (p.stop - p.entry) * plan.stopQty;
-        out.push({ price: p.stop, label: `${plan.trailActive || p.trailing ? 'Trail stop' : 'Stop'} ${plan.stopQty} · ${pl >= 0 ? '+' : '−'}₹${fixed(Math.abs(pl))}`, tone: 'sl', dash: 'dashed', act: { kind: 'stop', positionId: p.id } });
+        out.push({ price: p.stop, label: `${plan.trailActive || p.trailing ? 'Trail stop' : 'Stop'} ${plan.stopQty}${ordersWord(p)} · ${pl >= 0 ? '+' : '−'}₹${fixed(Math.abs(pl))}`, tone: 'sl', dash: 'dashed', act: { kind: 'stop', positionId: p.id }, ...rungTip(p) });
       }
       continue;
     }
-    if (positive(p.stop)) out.push({ price: p.stop, label: `Stop ${p.qty} · −₹${fixed(Math.max(0, (p.entry - p.stop) * p.qty))}`, tone: 'sl', dash: 'dashed', act: { kind: 'stop', positionId: p.id } });
+    if (positive(p.stop)) out.push({ price: p.stop, label: `Stop ${p.qty}${ordersWord(p)} · −₹${fixed(Math.max(0, (p.entry - p.stop) * p.qty))}`, tone: 'sl', dash: 'dashed', act: { kind: 'stop', positionId: p.id }, ...rungTip(p) });
     if (positive(p.target)) out.push({ price: p.target, label: `Target ${p.qty} · +₹${fixed(Math.max(0, (p.target - p.entry) * p.qty))}`, tone: 'tp', dash: 'dashed', act: { kind: 'target', positionId: p.id } });
   }
   return out;
