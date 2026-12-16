@@ -61,6 +61,7 @@ Deno.test('fields and figures', () => {
   assertEquals(rsTxt(-1_23_45_678), '−₹1.23Cr');
   assertEquals(rsTxt(860, false), '₹860');
   assertEquals(pctTxt(12.345, 1, true), '+12.3%');
+  assertEquals(pctTxt(-0.2, 0, true), '0%', 'no minus on a figure that rounds to zero');
   assertEquals(holdTxt(45), '45m');
   assertEquals(holdTxt(185), '3h 05m');
   assertEquals(holdTxt(2 * 24 * 60), '2.0d');

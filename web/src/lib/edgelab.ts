@@ -462,7 +462,11 @@ export function rsTxt(v: number | null | undefined, signed = true): string {
   return `${sign}₹${body}`;
 }
 
-export const pctTxt = (v: number | null | undefined, d = 1, signed = false): string => (v == null || !Number.isFinite(v) ? '–' : `${signed && v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(d)}%`);
+export function pctTxt(v: number | null | undefined, d = 1, signed = false): string {
+  if (v == null || !Number.isFinite(v)) return '–';
+  const r = Number(v.toFixed(d));
+  return `${signed && r > 0 ? '+' : r < 0 ? '−' : ''}${Math.abs(r).toFixed(d)}%`;
+}
 
 export const pfTxt = (v: number | null | undefined): string => (v == null || !Number.isFinite(v) ? '∞' : v.toFixed(2));
 
