@@ -6,7 +6,7 @@
  * backtester and its assumptions are docs/edgelab/design.md.
  */
 import { authHeaders } from './owner';
-import { reasonOf, troubleOf, type Result } from './trade';
+import { mergePlan, reasonOf, troubleOf, type ItemMode, type ItemProduct, type PlanItem, type Result } from './trade';
 import { pictureOf, type TradePicture } from './trade-journal';
 
 // ---------------------------------------------------------------- shapes
@@ -199,6 +199,9 @@ export interface DataUsed {
   intradayTo: string | null;
   fundamentalsFrom: string | null;
   niftyIntradayDays: number;
+  /** The period's stock-days liquid enough at the time, and those with 5-min bars kept. */
+  liquidStockDays?: number;
+  liquidWithIntraday?: number;
   [k: string]: unknown;
 }
 
@@ -211,6 +214,8 @@ export interface RunResult {
   data: DataUsed;
   variants: VariantResult[];
   notes: string[];
+  /** What makes the figures less trustworthy than they look (incomplete universe, best of several variants). */
+  warnings?: string[];
 }
 
 export interface Progress {
@@ -441,6 +446,22 @@ export function todayQuery(q: TodayQuery): string {
   if (q.regime) p.set('regime', 'true');
   if (q.rs) p.set('rs', 'true');
   return p.toString();
+}
+
+/** The variant id the server answers a today query with (`c`, `c-mkt-rs`): as `variantsOf`'s ids. */
+export const todayVariantId = (q: TodayQuery): string => `${q.variant}${q.regime ? '-mkt' : ''}${q.rs ? '-rs' : ''}`;
+
+/** Whether a today answer is for the query now chosen (answers can arrive out of order: a stale one is dropped). */
+export const todayFor = (q: TodayQuery, t: Today): boolean => t.list.variant === todayVariantId(q) && (q.variant === 'a' || t.list.filters.some((f) => f.includes(`> ${q.growth}%`)));
+
+/**
+ * The Trade Plan's items with `markets` added: names already there keep their
+ * mode and product; new ones come in as **confirm** (a ticket asks before
+ * anything is bought, whatever the day's default mode), product auto.
+ */
+export function planWithPicks(current: readonly PlanItem[], markets: readonly string[]): { market: string; mode: ItemMode; product: ItemProduct }[] {
+  const had = new Set(current.map((i) => i.market));
+  return mergePlan(current, markets, false).map((i) => (had.has(i.market) ? i : { ...i, mode: 'confirm' as const }));
 }
 
 /** A positive number from a field, or null (empty or nonsense). */

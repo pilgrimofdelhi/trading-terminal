@@ -24,6 +24,7 @@ import {
   pctTxt,
   pfTxt,
   pictureOfTrade,
+  planWithPicks,
   progressFrac,
   progressTxt,
   rowKey,
@@ -36,12 +37,13 @@ import {
   sortTrades,
   type Summary,
   type Today,
+  todayFor,
   toneOf,
   variantsOf,
   type VariantResult,
   VERDICT_TONE,
 } from '../lib/edgelab';
-import { api as tradeApi, istDate, type Loaded, mergePlan, nextLoad, troubleOfLoad, valueOf } from '../lib/trade';
+import { api as tradeApi, istDate, type Loaded, nextLoad, troubleOfLoad, valueOf } from '../lib/trade';
 import { everyVisible } from '../lib/visible-poll';
 import { setShownPattern, setShownTrades } from '../app/ui';
 import { activate, tabsOf, type ChartPanelState, type EdgeLabPanelState } from '../workspace/model';
@@ -461,12 +463,17 @@ function Results(props: { file: RunFile; result: RunFile['result'] & object }) {
           </For>
         </div>
       </Show>
+      <Show when={props.result.warnings?.length}>
+        <ul class="el-warnings" role="alert">
+          <For each={props.result.warnings}>{(w) => <li>{w}</li>}</For>
+        </ul>
+      </Show>
       <div class={`el-verdict ${VERDICT_TONE[v().verdict.kind] ?? ''}`}>
         <b>{verdictWord(v().verdict.kind)}</b> {v().verdict.text}
       </div>
       <Show when={v().summary.trades > 0}>
         <div class="el-cards">
-          <Card label="Expectancy" value={rTxt(v().summary.expectancyR)} tone={toneOf(v().summary.expectancyR)} sub={v().summary.ci90 ? `90% CI ${rTxt(v().summary.ci90![0])}…${rTxt(v().summary.ci90![1])}` : 'too few for an interval'} tip="Mean net R a trade; the bootstrap 90% interval of that mean" />
+          <Card label="Expectancy" value={rTxt(v().summary.expectancyR)} tone={toneOf(v().summary.expectancyR)} sub={v().summary.ci90 ? `90% CI ${rTxt(v().summary.ci90![0])}…${rTxt(v().summary.ci90![1])}` : 'too few for an interval'} tip="Mean net R a trade; the bootstrap 90% interval of that mean (whole days resampled)" />
           <Card label="Trades" value={String(v().summary.trades)} sub={`${v().summary.wins}W ${v().summary.losses}L · ${pctTxt(v().summary.winRate, 0)}`} tip="Closed trades; winners have net P&L above zero" />
           <Card label="Net P&L" value={rsTxt(v().summary.net)} tone={toneOf(v().summary.net)} sub={`${pctTxt(v().summary.returnPct, 1, true)} · costs ${rsTxt(-(v().summary.charges + v().summary.interest))}`} tip="After charges, slippage and MTF interest, on the fixed capital" />
           <Card label="Profit factor" value={pfTxt(v().summary.profitFactor)} sub={`avg ${rTxt(v().summary.avgWinR)} / ${rTxt(v().summary.avgLossR)}`} tip="Net wins ÷ net losses; average winner and loser in R" />
@@ -491,7 +498,7 @@ function Results(props: { file: RunFile; result: RunFile['result'] & object }) {
       <details class="el-notes">
         <summary>Data used and assumptions</summary>
         <p class="el-dim">
-          {props.result.data.stocksWithDaily} stocks with daily bars, {props.result.data.stocksWithIntraday} with 5-min bars ({props.result.data.intradayFrom} → {props.result.data.intradayTo}), {props.result.data.stocksWithFundamentals} with results (usable from {props.result.data.fundamentalsFrom ?? '–'}); {props.result.data.candidates} candidate stock-days ({Number(props.result.data.outsideIntraday ?? 0)} more outside 5-min coverage were skipped), {props.result.data.cases} read at 5-min, {props.result.data.noIntraday} without 5-min bars, {props.result.data.noBaseline} without an RVol baseline; NIFTY 5-min bars on {props.result.data.niftyIntradayDays} sessions.
+          {props.result.data.stocksWithDaily} stocks with daily bars, {props.result.data.stocksWithIntraday} with 5-min bars ({props.result.data.intradayFrom} → {props.result.data.intradayTo}), {props.result.data.stocksWithFundamentals} with results (usable from {props.result.data.fundamentalsFrom ?? '–'}); {props.result.data.candidates} candidate stock-days ({Number(props.result.data.outsideIntraday ?? 0)} more outside 5-min coverage were skipped), {props.result.data.cases} read at 5-min, {props.result.data.noIntraday} without 5-min bars, {props.result.data.noBaseline} without an RVol baseline; NIFTY 5-min bars on {props.result.data.niftyIntradayDays} sessions. Of the period's {props.result.data.liquidStockDays ?? '–'} stock-days liquid enough at the time, {props.result.data.liquidWithIntraday ?? '–'} have 5-min bars.
         </p>
         <ul>
           <For each={props.result.notes}>{(n) => <li>{n}</li>}</For>
@@ -759,11 +766,17 @@ function TodayTab(props: { panel: EdgeLabPanelState }) {
   const [chosen, setChosen] = createSignal<Set<string>>(new Set());
   const [msg, setMsg] = createSignal<string | null>(null);
   const [asking, setAsking] = createSignal(false);
+  // Answers can come back out of order (a growth variant reads every results file and is slower):
+  // only the latest request's, and only one for the variant chosen, is drawn.
+  let asked = 0;
   createEffect(
     on([variant, growth, regime, rs], async () => {
+      const n = ++asked;
+      const q = { variant: variant(), growth: growth(), regime: regime(), rs: rs() };
       setToday({ kind: 'loading' });
       setChosen(new Set<string>());
-      const got = await edgeApi.today({ variant: variant(), growth: growth(), regime: regime(), rs: rs() });
+      const got = await edgeApi.today(q);
+      if (n !== asked || (got.ok && !todayFor(q, got.value))) return;
       setToday((x) => nextLoad(x, got));
     }),
   );
@@ -781,9 +794,9 @@ function TodayTab(props: { panel: EdgeLabPanelState }) {
     const date = forDay();
     const plan = await tradeApi.plan(date);
     if (!plan.ok) return setMsg(plan.trouble.text);
-    const saved = await tradeApi.savePlan(date, mergePlan(plan.value.items, markets, false));
+    const saved = await tradeApi.savePlan(date, planWithPicks(plan.value.items, markets));
     setAsking(false);
-    setMsg(saved.ok ? `Added ${markets.length} to the Trade Plan of ${date}. Nothing trades until you set its mode there.` : saved.trouble.text);
+    setMsg(saved.ok ? `Added ${markets.length} to the Trade Plan of ${date} in confirm mode: a ticket asks you before anything is bought. Change it there.` : saved.trouble.text);
     if (saved.ok) setChosen(new Set<string>());
   }
   const chart = (sym: string) => {
@@ -814,7 +827,7 @@ function TodayTab(props: { panel: EdgeLabPanelState }) {
           <input type="checkbox" checked={rs()} onChange={(e) => setRs(e.currentTarget.checked)} /> Relative strength
         </label>
         <span class="grow" />
-        <button class="el-btn primary" disabled={!chosen().size} data-tip="Adds the ticked names to the Trade Plan (mode as the plan's default); you confirm first" onClick={() => setAsking(true)}>
+        <button class="el-btn primary" disabled={!chosen().size} data-tip="Adds the ticked names to the Trade Plan in confirm mode (a ticket asks before any buy); you confirm first" onClick={() => setAsking(true)}>
           Add {chosen().size || ''} to Trade Plan
         </button>
       </div>

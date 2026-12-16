@@ -14,15 +14,20 @@ import {
   parseToday,
   pctTxt,
   pictureOfTrade,
+  planWithPicks,
   progressFrac,
   progressTxt,
   rowKey,
   rsTxt,
   rTxt,
   sortTrades,
+  todayFor,
   todayQuery,
+  todayVariantId,
+  type Today,
   variantsOf,
 } from './edgelab.ts';
+import type { PlanItem } from './trade.ts';
 import { addPanel, indiaWorkspace, newPanel, PANEL_TITLE, PANEL_TYPES, validate, type EdgeLabPanelState } from '../workspace/model.ts';
 
 function trade(over: Partial<BtTrade> = {}): BtTrade {
@@ -142,4 +147,28 @@ Deno.test('the panel is a workspace panel that survives a reload', () => {
   assertEquals([back.type, back.tab], ['edgelab', 'today']);
   const bad = validate(JSON.parse(JSON.stringify({ ...doc, panels: { ...doc.panels, [p.id]: { ...p, tab: 'nope' } } })))!.panels[p.id] as EdgeLabPanelState;
   assertEquals(bad.tab, 'run');
+});
+
+Deno.test("a today answer for another variant (a slow, stale one) is not drawn", () => {
+  const list = (variant: string, filters: string[]): Today => ({ list: { asOf: '2025-01-06', variant, label: '', filters, nearPdhPct: 2, niftyAboveSma: null, breadth: null, picks: [], stocks: 0, liquid: 0, noFundamentals: 0 }, tested: null });
+  const c = { variant: 'c' as const, growth: 25, regime: false, rs: false };
+  assertEquals(todayVariantId(c), 'c');
+  assertEquals(todayVariantId({ ...c, regime: true, rs: true }), 'c-mkt-rs');
+  assertEquals(todayVariantId({ ...c, regime: true, rs: true }), variantsOf({ ...DEFAULT_CHOICES, regime: true, rs: true })[2]!.id);
+  const cList = list('c', ['Sales YoY > 25%', 'Net profit YoY > 25%']);
+  assert(todayFor(c, cList));
+  // The S1 list arriving after "+ sales & profit" was chosen: dropped.
+  assert(!todayFor(c, list('a', [])));
+  // The same variant at another threshold: dropped too.
+  assert(!todayFor({ ...c, growth: 30 }, cList));
+  assert(todayFor({ ...c, variant: 'a' }, list('a', [])));
+});
+
+Deno.test('names added from the A+ list come in asking first, whatever the plan\'s default', () => {
+  const item = (market: string, mode: PlanItem['mode']): PlanItem => ({ market, symbol: market, mode, product: 'mis', mtf: { eligible: false, leverage: null }, state: {} as PlanItem['state'] });
+  const got = planWithPicks([item('index:TITAN_NS', 'auto')], ['index:TITAN_NS', 'index:INFY_NS']);
+  assertEquals(got, [
+    { market: 'index:TITAN_NS', mode: 'auto', product: 'mis' },
+    { market: 'index:INFY_NS', mode: 'confirm', product: 'auto' },
+  ]);
 });
