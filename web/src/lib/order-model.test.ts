@@ -26,6 +26,7 @@ import {
   withType,
 } from './order-model.ts';
 import { parseEntries, parseInstrument, parseOrders, parsePositions, type Position, type WorkingOrder } from './trade.ts';
+import { problemField } from './ticket-flow.ts';
 
 const M = 'index:RELIANCE_NS';
 const now = { last: 1415, lower: 1273.5, upper: 1556.5, mtf: true, open: true };
@@ -309,4 +310,13 @@ Deno.test('a ladder of independent rungs on the chart: calm, each rung its own s
   // Nothing filled yet: the summary on the top waiting rung.
   const none = bookLines(M, orders, [], { breakouts: [], ladders: [{ ...entries.ladders[0]!, stopsWorking: 0, rungs: entries.ladders[0]!.rungs.map((r) => ({ ...r, status: 'working' as const })) }] });
   assertEquals(none.map((l) => l.label), ['Ladder 0/5 filled · 0 stops working · R4 · buy 10', 'R5 · buy 10']);
+});
+
+Deno.test('a buy at or over the market fills at the last price: its stop-loss goes under the last price (audit)', () => {
+  const at = (price: number, stopLoss: number, type: TicketOrder['type'] = 'limit') => orderProblems({ ...order(), type, price, bracket: { stopLoss, target: 1500 } }, { ...now, last: 1400 });
+  assertEquals(at(1405, 1402), ['The stop-loss (1402.00) must be below the last price (1400.00): a buy at or above the market fills now, at about 1400.00']);
+  assertEquals(at(1405, 1398), []);
+  // A limit under the market waits for its price: the stop under the limit is enough.
+  assertEquals(at(1395, 1390), []);
+  assertEquals(problemField(at(1405, 1402)[0]!), 'stopLoss');
 });

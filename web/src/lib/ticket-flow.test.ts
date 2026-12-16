@@ -3,7 +3,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { instrumentOf, orderOf, orderProblems, ticketLines } from './order-model.ts';
 import { ruleStop } from './trade.ts';
-import { clampToWindow, FIELD_ORDER, goLabel, keyAction, openTicket, parseLevel, problemField, problemsByField, rewardOf, rTarget, ruleStopOf, sizeOf, stepValue } from './ticket-flow.ts';
+import { clampToWindow, FIELD_ORDER, goLabel, keyAction, openTicket, parseLevel, problemField, problemsByField, reviewTag, rewardOf, rTarget, ruleStopOf, sizeOf, stepValue } from './ticket-flow.ts';
 
 const RULES = { minStopPct: 1, atrStopMult: 0.5 };
 const M = 'index:RELIANCE_NS';
@@ -145,4 +145,16 @@ Deno.test('the target’s reward: the whole quantity at the target, and its R', 
   assertEquals(rewardOf('buy', 100, 95, null, 5), null);
   assertEquals(rewardOf('buy', 100, 95, 110, 0), null);
   assertEquals(rewardOf('buy', 100, 95, 98, 5), null);
+});
+
+Deno.test('one tag per order reviewed: the same order keeps it, a changed one gets a new one (audit)', () => {
+  let n = 0;
+  const fresh = () => `st-new${++n}`;
+  const a = reviewTag(null, '{"qty":10}', 'st-ticket', fresh);
+  assertEquals(a, { key: '{"qty":10}', tag: 'st-ticket' });
+  assertEquals(reviewTag(a, '{"qty":10}', 'st-ticket', fresh), a);
+  const b = reviewTag(a, '{"qty":12}', 'st-ticket', fresh);
+  assertEquals(b, { key: '{"qty":12}', tag: 'st-new1' });
+  // Back to the first order: a new tag still (the first may have been placed under the old one).
+  assertEquals(reviewTag(b, '{"qty":10}', 'st-new1', fresh).tag, 'st-new2');
 });

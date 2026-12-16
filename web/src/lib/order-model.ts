@@ -200,6 +200,10 @@ export function orderProblems(o: TicketOrder, now: MarketNow): string[] {
   const buy = o.side === 'buy';
   if (b && entry !== null) {
     if (positive(b.stopLoss) && (buy ? b.stopLoss >= entry : b.stopLoss <= entry)) out.push(buy ? 'The stop-loss must be below the entry' : 'The stop-loss must be above the entry');
+    // A buy limit at or over the market (or a market buy) fills now, at about the last price: its stop goes under that too (as the server).
+    else if (buy && positive(b.stopLoss) && (o.type === 'limit' || o.type === 'market') && positive(now.last) && b.stopLoss >= now.last - 1e-9) {
+      out.push(`The stop-loss (${b.stopLoss.toFixed(2)}) must be below the last price (${now.last.toFixed(2)}): a buy at or above the market fills now, at about ${now.last.toFixed(2)}`);
+    }
     if (positive(b.target) && (buy ? b.target <= entry : b.target >= entry)) out.push(buy ? 'The target must be above the entry' : 'The target must be below the entry');
   }
   const bracketed = !!b && (positive(b.stopLoss) || positive(b.target));

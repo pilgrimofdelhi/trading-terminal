@@ -281,6 +281,8 @@ export function draftProblem(d: ExitDraft, o: { entry: number | null; stop: numb
     if (!m) return 'A time exit needs a time of day like 15:00';
     const so = /^(\d{1,2}):(\d{2})$/.exec(o.squareOff ?? '15:15');
     if (o.intraday && so && Number(m[1]) * 60 + Number(m[2]) >= Number(so[1]) * 60 + Number(so[2])) return `The time exit (${d.timeAt}) must be before the ${o.squareOff ?? '15:15'} square-off for an intraday position`;
+    // MTF too sells in the session only (crates/engine exit_plan: nothing sells after the close).
+    if (!o.intraday && Number(m[1]) * 60 + Number(m[2]) >= 15 * 60 + 30) return `The time exit (${d.timeAt}) must be before the 15:30 close: nothing sells after it`;
   }
   return null;
 }

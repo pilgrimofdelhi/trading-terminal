@@ -21,7 +21,7 @@ export function problemField(p: string): Field {
   if (/^IOC/.test(p)) return 'validity';
   if (/disclosed|after-market|^the tag/i.test(p)) return 'advanced';
   if (/^quantity/i.test(p)) return 'qty';
-  if (/stop-loss|’s stop\b|^The stop must/i.test(p)) return 'stopLoss';
+  if (/stop-loss|’s stop\b|^The stop must|its stop \(/i.test(p)) return 'stopLoss';
   // A ladder's shares per rung, under the size.
   if (/shares per rung|needs its shares|whole lots of|rungs’ shares/i.test(p)) return 'qty';
   if (/target/i.test(p)) return 'target';
@@ -152,6 +152,17 @@ export function stepValue(value: number | null, by: number, step: number, whole 
 }
 
 export type Stage = 'edit' | 'review';
+
+/**
+ * The idempotency tag for the order reviewed (`key`: its body without the tag):
+ * the first order keeps the ticket's tag, the same order again keeps its tag (a
+ * double click or a retry places it once), an order changed in any way gets a
+ * fresh one (else the server would answer the earlier order for it).
+ */
+export function reviewTag(prev: { key: string; tag: string } | null, key: string, current: string, fresh: () => string): { key: string; tag: string } {
+  if (!prev) return { key, tag: current };
+  return prev.key === key ? prev : { key, tag: fresh() };
+}
 export type KeyAct = { do: 'review' } | { do: 'place' } | { do: 'back' } | { do: 'close' } | { do: 'step'; by: number } | null;
 
 /**

@@ -52,12 +52,13 @@ import {
   ticketLines,
   type TicketSeed,
   type TicketState,
+  newTag,
   toPaper,
   withLine,
   withType,
 } from '../lib/order-model';
-import { api, type InstrumentFacts, istDate, type Risk, type TradeSettings } from '../lib/trade';
-import { clampToWindow, type Field, goLabel, keyAction, openTicket, parseLevel, PRODUCT_CHIPS, problemsByField, R_PRESETS, rewardOf, rTarget, ruleStopOf, SIZE_STEP, sizeOf, type SizeUnit, type Stage, stepValue, type StopBy } from '../lib/ticket-flow';
+import { api, type InstrumentFacts, istDate, type ManualOrder, type Risk, type TradeSettings } from '../lib/trade';
+import { clampToWindow, type Field, goLabel, keyAction, openTicket, parseLevel, PRODUCT_CHIPS, problemsByField, R_PRESETS, reviewTag, rewardOf, rTarget, ruleStopOf, SIZE_STEP, sizeOf, type SizeUnit, type Stage, stepValue, type StopBy } from '../lib/ticket-flow';
 import { ALL_AT_TARGET, addRow, atText, draftOfPreset, draftProblem, type ExitDraft, exitWords, fallbackPresets, isPlainTarget, MAX_TARGETS, parseAt, type PresetInfo, ruleTrail, specOf, type TrailKind, trailWords, tranchesOf } from '../lib/exit-plan';
 import {
   breakoutLimit,
@@ -326,6 +327,10 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   const [unit, setUnit] = createSignal<SizeUnit>(first.t.side === 'buy' ? 'pct' : 'qty');
   const [sizeText, setSizeText] = createSignal<Record<'pct' | 'rs', number | null>>({ pct: null, rs: null });
   const [stage, setStage] = createSignal<Stage>('edit');
+  /** The order as reviewed (its body and sentence), sent as it is by Place. */
+  const [frozen, setFrozen] = createSignal<{ body: ManualOrder; words: string } | null>(null);
+  /** The tag of the last order content reviewed: the same content keeps it, a change gets a new one. */
+  let tagFor: { key: string; tag: string } | null = null;
   const [tried, setTried] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [sendError, setSendError] = createSignal<string | null>(null);
@@ -586,6 +591,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
 
   // The rulebook's stop follows the entry until the stop is moved by hand.
   createEffect(() => {
+    // Frozen while the review is shown: what is placed is what was reviewed.
+    if (stage() === 'review') return;
     const x = t();
     // A ladder's rungs each have their own stop (the ladder's rows).
     if (x.side !== 'buy' || !x.stopOn || stopBy() === null || mode() === 'ladder') return;
@@ -596,6 +603,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   });
   // A target picked as R follows the entry and the stop until moved by hand.
   createEffect(() => {
+    if (stage() === 'review') return;
     const x = t();
     const r = targetR();
     if (!x.targetOn || r === null || mode() === 'ladder') return;
@@ -626,7 +634,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     return sizeOf(u, u === 'qty' ? x.qty : sizeValue(u), { side: x.side, entry: entry(), stop: x.stopOn ? x.stopLoss : null, capital: capital(), maxNotionalPct: rules()?.maxNotionalPct });
   });
   createEffect(() => {
-    if (unit() === 'qty') return;
+    if (stage() === 'review' || unit() === 'qty') return;
     const q = sizing().qty || null;
     // A gap ladder sized by risk: the shares per rung (Same qty); the total follows the rungs below.
     if (gapIn()) {
@@ -637,7 +645,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   });
   // A gap ladder's total is its rungs' shares.
   createEffect(() => {
-    if (!gapIn()) return;
+    if (stage() === 'review' || !gapIn()) return;
     const l = lad();
     const q = l ? l.rungs.reduce((a, r) => a + r.qty, 0) : null;
     if (q !== untrack(t).qty) set({ qty: q });
@@ -707,7 +715,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   const problems = createMemo(() => {
     const m = mode();
     // A breakout's or a ladder's own checks stand for the generated order's trigger and price.
-    const base = orderProblems(order(), now()).filter((p) => m === 'single' || !/stop triggers|^Enter a (trigger|limit) price/.test(p));
+    const base = orderProblems(order(), now()).filter((p) => m === 'single' || !/stop triggers|^Enter a (trigger|limit) price|below the last price/.test(p));
     const x = t();
     const own = entryProblem(ed(), { last: last(), stop: x.stopOn ? x.stopLoss : null, target: x.targetOn ? x.target : null, product: x.product, qty: x.qty ?? 0, lot: instrument().lot, tick: tick(), side: x.side, paper: x.broker === 'paper' });
     return [...base, ...(own ? [own] : [])];
@@ -788,7 +796,16 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
       return;
     }
     setSendError(null);
+    // The order as it will be sent, frozen with the review: nothing that follows the price changes it now.
+    const body = bodyOf();
+    const key = JSON.stringify({ ...body, tag: undefined });
+    // One tag per order content: the same order sent again (a double click, a retry) is the one placed; an edited one is new.
+    tagFor = reviewTag(tagFor, key, untrack(t).tag, newTag);
+    const tag = tagFor.tag;
+    body.tag = tag;
+    setFrozen({ body, words: reviewWords() + exitSentence() });
     setStage('review');
+    if (tag !== untrack(t).tag) set({ tag });
     queueMicrotask(() => root?.querySelector<HTMLElement>('.ct-place')?.focus());
   };
   const back = () => {
@@ -796,10 +813,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     setSendError(null);
     queueMicrotask(focusEntry);
   };
-  const place = async () => {
-    if (busy() || problems().length) return;
-    setBusy(true);
-    setSendError(null);
+  /** The body for `/api/trade/orders`: the order, a breakout's or ladder's entry, the exit plan. */
+  const bodyOf = (): ManualOrder => {
     const body = toPaper(order());
     const how = entrySpecOf(ed(), tick(), instrument().lot);
     if (how) {
@@ -813,13 +828,33 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
       if (spec.preset !== 'allAtTarget') delete body.target;
       body.exitPlan = spec;
     }
-    const got = await api.place(body);
+    return body;
+  };
+  const place = async () => {
+    const f = frozen();
+    if (busy() || !f || stage() !== 'review') return;
+    // The review's order against the market now: moved so that it no longer holds (a stop now over the price), it goes back to edit.
+    const now = problems();
+    if (now.length) {
+      setStage('edit');
+      setSendError(`The market moved since the review: ${now[0]}. Check the ticket and review it again.`);
+      return;
+    }
+    setBusy(true);
+    setSendError(null);
+    const got = await api.place(f.body);
     setBusy(false);
     if (!got.ok) return setSendError(got.trouble.text);
     const st = got.value.status;
-    const said = [got.value.message ?? reviewWords(), ...got.value.warnings].join(' · ');
     const what = mode() === 'breakout' ? 'breakout' : mode() === 'ladder' ? 'ladder' : t().side;
-    toast({ tone: st === 'cancelled' || got.value.warnings.length ? 'warn' : 'info', title: `Paper ${what} ${st === 'filled' ? 'filled' : st === 'cancelled' ? 'cancelled' : st === 'armed' ? 'armed' : 'placed'}: ${t().qty} ${symbol()}`, body: said }, 6_000);
+    if (got.value.repeat) {
+      // The tag was used today: the server answered the order placed then, not this one.
+      toast({ tone: 'warn', title: `Already placed: the earlier paper ${what} was returned`, body: [`Nothing new was placed. Earlier: ${got.value.message ?? st}`, ...got.value.warnings].join(' · ') }, 8_000);
+    } else {
+      const said = [got.value.message ?? f.words, ...got.value.warnings].join(' · ');
+      const done = st === 'filled' ? 'filled' : st === 'cancelled' ? 'cancelled' : st === 'armed' ? 'armed' : st === 'partial' ? 'partly placed' : 'placed';
+      toast({ tone: st === 'cancelled' || st === 'partial' || got.value.warnings.length ? 'warn' : 'info', title: `Paper ${what} ${done}: ${f.body.qty} ${symbol()}`, body: said }, 6_000);
+    }
     void refreshBook();
     props.onClose();
   };
@@ -1557,6 +1592,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
           <p class="ct-info">{caps().why}</p>
         </Show>
         <For each={(shown().general ?? []).filter((p) => p !== caps().why)}>{(p) => <p class="ct-error">{p}</p>}</For>
+        <Show when={stage() === 'edit' && sendError()}>{(e) => <p class="ct-error">{e()}</p>}</Show>
         <Show
           when={stage() === 'review'}
           fallback={
@@ -1607,7 +1643,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         >
           <div class="ct-review" role="group" aria-label="Review the order">
             <p class="ct-review-head">Review · paper, no real order</p>
-            <p class="ct-review-what">{reviewWords()}{exitSentence()}</p>
+            <p class="ct-review-what">{frozen()?.words ?? reviewWords() + exitSentence()}</p>
             <p class="ct-review-figs num">
               {riskRs() !== null ? `Risk ₹${inr(riskRs(), 0)}${riskPct() !== null ? ` (${riskPct()!.toFixed(2)}%)` : ''}` : ''}
               {reward() ? ` → reward ₹${inr(reward()!.rs, 0)}${planned() && tranches().length > 1 ? ' if all targets hit' : ''}` : ''}

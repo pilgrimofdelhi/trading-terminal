@@ -99,6 +99,10 @@ Deno.test('entry problems in plain words, under the entry, the stop or the targe
   assertEquals(entryProblem({ ...bo, validity: 'gtc' }, o), 'Until cancelled is for CNC or MTF: an intraday breakout ends with the day');
   assertEquals(entryProblem({ ...bo, buffer: 10 }, o), 'The buffer must be from 0 to 2% of the level');
   assertEquals(entryProblem({ ...bo, level: null }, o), 'Enter the breakout level');
+  // It buys at or above the level: the stop-loss goes under the level (audit).
+  assertEquals(entryProblem(bo, { ...o, stop: 200.5 }), 'The stop-loss (200.50) must be below the breakout level (200.00): the buy fills at or above the level');
+  assertEquals(entryProblem({ ...bo, on: 'close5m' }, { ...o, stop: 200 }), 'The stop-loss (200.00) must be below the breakout level (200.00): the buy fills at or above the level');
+  assertEquals(entryProblem(bo, { ...o, stop: 199.5 }), null);
   // A ladder: each rung's own stop and target, from its own buy.
   const lad: EntryDraft = { ...SINGLE, mode: 'ladder', input: 'range', from: 199, to: 195, rungs: 5 };
   assertEquals(entryProblem(lad, o), null);
@@ -112,6 +116,11 @@ Deno.test('entry problems in plain words, under the entry, the stop or the targe
   assertEquals(entryProblem(gap, o), 'Enter the shares per rung');
   assertEquals(entryProblem({ ...gap, rungQty: 10 }, o), null);
   assertEquals(entryProblem({ ...gap, rungQty: 10, start: null }, o), 'A ladder needs its start price');
+  // A rung at or over the last price buys now, at about the last price: its stop goes under that too (audit, as the server).
+  const over: EntryDraft = { ...gap, start: 205, gap: 1, gapUnit: 'rs', rungs: 2, rungQty: 10 };
+  assertEquals(entryProblem(over, { ...o, last: 200, qty: 20 }), 'Rung 1 (205.00) is at or above the last price (200.00), so it buys now at about 200.00: its stop (202.95) must be below that');
+  assertEquals(entryProblem({ ...over, stopValue: 3 }, { ...o, last: 200, qty: 20 }), null);
+  assertEquals(problemField('Rung 1 (205.00) is at or above the last price (200.00), so it buys now at about 200.00: its stop (202.95) must be below that'), 'stopLoss');
   // Each shown under its own field.
   assertEquals(problemField('Enter the breakout level'), 'price');
   assertEquals(problemField('The buffer must be from 0 to 2% of the level'), 'price');

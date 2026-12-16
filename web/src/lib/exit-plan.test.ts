@@ -94,6 +94,9 @@ Deno.test('custom: rows typed as price, R or %, added up to six, checked in the 
   assertEquals(draftProblem({ ...d, rows: [{ at: { kind: 'r', value: 2 }, pct: 50 }, { at: { kind: 'r', value: 1 }, pct: 50 }] }, o), 'Targets must run in order away from the entry: target 2 (202.00) comes before target 1 (205.00)');
   assertEquals(draftProblem({ ...ALL_AT_TARGET, timeAt: '15:20' }, o), 'The time exit (15:20) must be before the 15:15 square-off for an intraday position');
   assertEquals(draftProblem({ ...ALL_AT_TARGET, timeAt: '15:20' }, { ...o, intraday: false }), null);
+  // MTF sells in the session too: not at or after the 15:30 close (audit).
+  assertEquals(draftProblem({ ...ALL_AT_TARGET, timeAt: '15:30' }, { ...o, intraday: false }), 'The time exit (15:30) must be before the 15:30 close: nothing sells after it');
+  assertEquals(draftProblem({ ...ALL_AT_TARGET, timeAt: '20:00' }, { ...o, intraday: false }), 'The time exit (20:00) must be before the 15:30 close: nothing sells after it');
   assertEquals(trailWords({ kind: 'atr', value: 2 }), '2×ATR');
   // Back to all at target keeps a time exit, drops a trail that waited for a first target.
   assertEquals(draftOfPreset(pick('allAtTarget'), { ...draftOfPreset(pick('thirds'), ALL_AT_TARGET, null), timeAt: '14:30' }, 210), { ...ALL_AT_TARGET, timeAt: '14:30' });

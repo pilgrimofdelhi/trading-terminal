@@ -212,6 +212,28 @@ its body stay in the window. Checked at 1024×700, 1280×720 and 1440×900 with 
 Advanced open: docked, floating near the bottom, quick and as the narrow sheet, each scrolls to its end with the place
 button in view.
 
+## The review is frozen (the manual-order audit)
+
+What Place sends is exactly what the review showed. On *Review* the ticket builds the order's body once (the order, a
+breakout's or ladder's `entry`, the exit plan) and keeps it with the review's sentence; Place sends that body. While the
+review is up, nothing that follows the price runs: the rulebook stop following the entry, the R target following the
+stop, the size by risk and a gap ladder's total all wait (each effect returns while `stage() === 'review'`), and the
+body is `inert` as before.
+
+- **The market moved.** Place checks the frozen order against the market now (the same checks as the ticket). If it no
+  longer holds, say its stop is now at or over the last price, it goes back to edit with "The market moved since the
+  review: … Check the ticket and review it again." and nothing is sent.
+- **A stop the fill would hit is caught before Review**, as the server refuses it: a limit at or over the market (or a
+  market buy) needs its stop-loss under the last price; a breakout's stop goes under its level; a ladder's rung at or
+  over the last price needs its own stop under it (`orderProblems`, `entryProblem`, `marketableProblem`). An MTF time
+  exit at or after 15:30 is refused under the exit area.
+- **One tag per order content** (`reviewTag`). The ticket's tag is kept for the same order reviewed again (a double
+  click or a retry after a failed send places it once); any change to the order (qty, price, stop, rungs, plan) gets a
+  fresh tag, so the server never answers an edited order with the earlier one. If the server still answers
+  `repeat: true` (the tag was used today), the toast says "Already placed: the earlier paper … was returned" with the
+  earlier order's words, and nothing new was placed; it never describes the edited order as placed.
+- A partial ladder (a rung refused after one filled, docs/design/entries.md) toasts "partly placed" with the warning.
+
 ## Audits
 
 `web/scripts/responsive-audit.mjs` and `contrast-audit.mjs` have these chart-ticket scenes: the full ticket, its lines, the review, the right-click menu's sell, the quick popover, Advanced open with Dhan, a moved (floating) ticket, the exit area open on Thirds (and, in the contrast audit, a custom plan with a time exit), and, in the contrast audit, the sell ticket with Dhan's fields. v5 adds a 20-rung gap ladder with Same qty off (docked and quick; the responsive audit checks that its body scrolls to its end with the header and the button in the window), a ladder on Range weighted lower, and, in the contrast audit, the gap ladder's rung list with a target per rung.

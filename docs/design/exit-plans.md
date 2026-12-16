@@ -19,7 +19,7 @@ JSON and `GET /api/trade/positions`); see `Position::open_manual`.
 | Sent | What runs |
 |---|---|
 | neither | The stop alone |
-| `target` alone | All the shares held sold once the price reaches the target (`Position.target`, exit reason `target`) |
+| `target` alone | All the shares held sold once the price reaches the target (`Position.target`, exit reason `target`). On the tick, up (`ceil_tick`), on the working entry as on the position. A buy that fills at or past its target (a market buy's slippage) keeps its stop and gets **no target**: the answer's `warnings` say "Filled at ₹200.20, at or past the target ₹200.10: no target set, the position is on its stop. Set a new target from Positions" and the journal has `targetNotSet`. Not sold at once: the owner chose a price, and selling straight back would only pay the costs twice |
 | `exitPlan` `{ "preset": "allAtTarget", "target": X }` (or the preset with the order's `target`) | **Exactly `target` alone**: the server turns it into the order's `target` and keeps no plan, so the answer, the position and the journal are the same bytes (a test runs both and compares them). With a trail, breakeven or time exit beside it: a plan of one target, 100% at X. With `targets`, refused: "All at target is one target: for more targets, use a custom plan" |
 | any other `exitPlan` | The plan; no single target |
 | `target` and another `exitPlan` | Refused (400): "Send a target or an exit plan, not both: the plan's targets replace the ticket's target". Two different prices for `allAtTarget`: "Two different targets: send the target once" |
@@ -41,7 +41,7 @@ server's `order`, `entry_filled`, `plan_clock`, `free_to_sell`, `plan_json` in
 | Shares | Whole lots of the **filled** quantity (lot 1 for equity, the instrument's lot otherwise), at least one lot each. With targets at 100% the last takes the rounding. Too few shares: later targets merge into the earlier one (it sells at the nearer price) with a warning, e.g. "Too few shares to split: target 2 merged into target 1". A later entry fill sizes them again (`Position::add_entry`); after a target sold, a sale outside the plan only shrinks the targets, the last first |
 | Breakeven | Optional (`breakevenAfterTp1`): when the first target is reached, the stop goes to the entry, up to a tick |
 | Trail | `pct` or `points` from the best price since it came on (each tick); `atr`: best 5-min bar extreme − k × ATR(14) (each 5-min bar); `emaAtr`: EMA(n) − k × ATR(14), the rulebook's trail (`Trail5m`, warmed on the same bars). Moves only in the trade's favour. Starts at once, at an `activation` price, or `afterFirstTarget`. A trail level at or past the price exits. Unlike the rulebook's trail (intraday only), a plan's trail runs for MTF positions too |
-| Time exit | `at` "HH:MM" IST: everything out then (intraday: must be before the square-off, 15:15). `bars`: out after N completed 5-min bars if no target was reached by then |
+| Time exit | `at` "HH:MM" IST: everything out then (intraday: must be before the square-off, 15:15; MTF: before the 15:30 close, "The time exit (20:00) must be before the 15:30 close: nothing sells after it"). `bars`: out after N completed 5-min bars of the session if no target was reached by then. The clock (`plan_clock`) acts only while NSE trades, and only session bars count, so nothing is ever sold after hours (a time that came due while the market was shut, as an older book could hold, sells at the next session) |
 
 ## How it is carried out (no oversell, no flip)
 

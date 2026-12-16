@@ -22,8 +22,12 @@ buys").
 | When it buys | The price trades through the level | A completed 5-min bar (the same NSE 09:15-anchored bars the auto triggers use, `on_bar1m`) closes above the level, after it was armed. A touch inside the bar is not enough. No rule checks: only the order's own (session, kill switch, risk) are done again when it fires |
 | The order then | The stop-limit fills at the price, up to the limit | A marketable limit at level + buffer. A price already over the cap leaves it working until the price comes back |
 | Refused | The price already at or above the level: "buy with a limit, or wait for a 5-min close above it" | When it fires and the order is refused (say the daily loss limit), it ends with that reason |
+| The stop | Below the level, either way: the buy fills at or above it, so a stop between the level and the limit would be hit as it fills ("The stop (200.50) must be below the breakout level (200.00): the buy fills at or above the level"). A stop under the level but over today's price is fine | |
 
 - **Buffer**: absent, three ticks or 0.1% of the level, the larger (`default_buffer`); at most 2%.
+- **Bounds** (every manual order): at most 10,00,000 shares an order (all rungs together, and each rung) and prices
+  (limit, trigger, stop, target, level, a ladder's start, ends and levels) at most ₹10,00,000; sums are checked, so a
+  huge number is a plain 400 ("At most 1000000 shares an order", "Prices must be at most ₹10,00,000"), never an overflow.
 - **Size by risk** uses the limit (level + buffer): the worst price it pays.
 - **Validity**: `day` ends at the square-off (MIS) or the day's end (CNC, MTF);
   `gtc` (CNC and MTF only) is placed again each session until it buys or is
@@ -63,6 +67,10 @@ shares must add up to the order's `qty`.
   a limit buy at its limit. A rung's order dragged on the chart moves its buy, not its stop (fixed at placing; the
   move is refused under it). Every stop above zero and under its own buy, every target over it, in plain words
   ("Rung 3's stop (1497.00) must be below its buy (1497.00)").
+- **A rung at or over the last price buys now**, at about the last price, not at its limit: its stop must be under the
+  last price as well, or it would be stopped out as it fills ("Rung 1 (205.00) is at or above the last price (200.00),
+  so it buys now at about 200.00: its stop (202.95) must be below that"; `ladder::check_marketable`, the ticket's
+  `marketableProblem`). The stop is not moved for you: start the ladder lower or widen the stop.
 - **Risk** is every rung filled and stopped out at its own stop: Σ qty × (buy − its stop). It is checked as for any
   manual order: the risk per trade (0.5%), the open risk and the daily loss limit (each waiting rung counts as an
   entry working, with its own stop), the notional and MTF caps, the kill switch.
@@ -86,7 +94,19 @@ its own, `{ladderId}-r{n}`, a manual one (exits only as the owner asked):
   kill switch, or at the **15:15 square-off** (MIS), which also sells every held MIS rung and cancels its stop.
 - **Journal per rung**: `ladderPlaced` (each rung's price, shares, stop and target, the risk), `ladderRung` at each fill
   (its position, price, stop, target), then that rung's own `entryOrder`, `fill`, `exit` and `closed` lines with its P&L.
-- A plan item's entry count grows once per ladder (its first fill), not per rung.
+- **The Trade Plan item is not touched.** A manual entry (a single order, a breakout, a ladder's rung) is the owner's:
+  its fill, its close and its expiry leave the plan item's entries, status, reason and re-entry flag as they are (a
+  test runs a day with and without a manual trade in a plan stock and compares the item). While a manual position is
+  open in a plan stock the rules still see the stock as busy, as before. (Known, left as is: after a restart that
+  lost the book, shares the paper broker holds that no position knows are adopted by `reconcile` as rulebook
+  positions, not manual ones, since where they came from is not known then.)
+- **A rung refused at placing** (the paper broker refuses rung k after the rungs above it were placed): with no rung
+  filled, the rungs placed are cancelled and the order is refused as before (409). If a rung above it **filled as it
+  was placed** (it was at or over the price), that rung is kept, its stop goes in and its fill is journalled; the other
+  rungs placed are cancelled (no half ladder left working), and the answer is `200` with `status: "partial"`, the
+  rungs (`filled`, `cancelled`) and a warning: "Rung 3 was refused (…). Rung 1 filled as it was placed and keeps its
+  stop; the other rungs were cancelled, so this ladder is partial". The order's tag keeps that answer, so sending it
+  again does not buy again.
 
 **Older ladders.** A `book.json` from before (a ladder without `independent`, its rungs entries of one position with one
 stop price and one stop order per filled rung) loads and finishes under its old rules: last in, first out cuts before a

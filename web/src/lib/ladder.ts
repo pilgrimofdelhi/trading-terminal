@@ -412,6 +412,8 @@ export function entryProblem(d: EntryDraft, o: { last: number | null; stop: numb
     if (!(buf >= 0) || buf > d.level * 0.02 + 1e-9) return 'The buffer must be from 0 to 2% of the level';
     if (d.on === 'touch' && o.last !== null && o.last >= d.level - 1e-9) return 'The price is already above the level: buy on a 5-min close, or with a limit';
     if (d.validity === 'gtc' && o.product === 'intraday') return 'Until cancelled is for CNC or MTF: an intraday breakout ends with the day';
+    // It buys at or above the level: the stop goes under the level (as the server).
+    if (o.stop !== null && o.stop >= d.level - 1e-9) return `The stop-loss (${o.stop.toFixed(2)}) must be below the breakout level (${d.level.toFixed(2)}): the buy fills at or above the level`;
     return null;
   }
   if (o.product === 'delivery') return 'A ladder needs MIS or MTF, with a stop-loss';
@@ -421,7 +423,21 @@ export function entryProblem(d: EntryDraft, o: { last: number | null; stop: numb
   if (!stop) return 'Enter each rung’s stop-loss';
   if (d.targetMode !== 'none' && !targetLevelOf(d)) return 'Enter each rung’s target, or pick no target';
   const ex = exitsOf(l, stop, targetLevelOf(d), tick);
-  return isExits(ex) ? null : ex.error;
+  if (!isExits(ex)) return ex.error;
+  return o.last !== null ? marketableProblem(l, ex, o.last) : null;
+}
+
+/**
+ * A rung at or over the last price buys now, at about the last price: its stop
+ * must be under the last price too, or it is stopped out as it fills (crates/engine
+ * `ladder::check_marketable`, the same words). Null when every rung's stop is fine.
+ */
+export function marketableProblem(l: LadderPlan, exits: readonly RungExit[], last: number): string | null {
+  for (const [i, r] of l.rungs.entries()) {
+    const s = exits[i]?.stop;
+    if (s !== undefined && r.price >= last - 1e-9 && s >= last - 1e-9) return `Rung ${i + 1} (${r.price.toFixed(2)}) is at or above the last price (${last.toFixed(2)}), so it buys now at about ${last.toFixed(2)}: its stop (${s.toFixed(2)}) must be below that`;
+  }
+  return null;
 }
 
 /** The place button's words for an entry, as short as a single order's: `Buy 118 RELIANCE · above ₹1,520.00`. */

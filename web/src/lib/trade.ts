@@ -707,7 +707,7 @@ export const api = {
   order: (o: ManualOrder, f?: typeof fetch) => call('/orders', { method: 'POST', body: o }, ok, f),
   /** The order placed: its id, status and the managed position it opens, if any. */
   place: (o: ManualOrder, f?: typeof fetch) =>
-    call('/orders', { method: 'POST', body: o }, (r) => (isObj(r) ? { orderId: text(r.orderId), status: text(r.status), positionId: textOrNull(r.positionId), message: textOrNull(r.message), warnings: Array.isArray(r.warnings) ? r.warnings.filter((w): w is string => typeof w === 'string') : [] } : null), f),
+    call('/orders', { method: 'POST', body: o }, (r) => (isObj(r) ? { orderId: text(r.orderId), status: text(r.status), positionId: textOrNull(r.positionId), message: textOrNull(r.message), warnings: Array.isArray(r.warnings) ? r.warnings.filter((w): w is string => typeof w === 'string') : [], repeat: r.repeat === true } : null), f),
   orders: (f?: typeof fetch) => call('/orders', {}, parseOrders, f),
   /** The exit presets with the settings' figures (`GET /api/trade/exit-presets`). */
   exitPresets: (f?: typeof fetch) => call('/exit-presets', {}, parsePresets, f),
