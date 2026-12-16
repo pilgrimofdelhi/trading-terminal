@@ -541,8 +541,8 @@ impl Position {
             return Err("The position is closed".into());
         }
         if let Some(t) = target {
-            let to = (t / self.tick).ceil() * self.tick;
-            let to = (to * 100.0).round() / 100.0;
+            // Up to the tick, as every other target: 1.11 stays 1.11 (no float step to 1.12).
+            let to = ceil_tick(t, self.tick);
             if !(to.is_finite() && to > self.ltp + EPS) {
                 return Err(format!("A target must be above the last price {}", rs(self.ltp)));
             }
@@ -998,6 +998,11 @@ pub(crate) mod tests {
         q.set_target(Some(103.0)).unwrap();
         q.set_target(None).unwrap();
         assert!(q.on_tick(103.5, 1, &s).actions.is_empty());
+        // A target already on the tick stays where it is (audit: (1.11 / 0.01).ceil() is 112).
+        let mut c = pos(1.0, 0.9, 100);
+        c.tick = 0.01;
+        c.set_target(Some(1.11)).unwrap();
+        assert_eq!(c.target, Some(1.11));
         // An older position (no target in its JSON) reads as none.
         let mut v = serde_json::to_value(&q).unwrap();
         v.as_object_mut().unwrap().remove("target");

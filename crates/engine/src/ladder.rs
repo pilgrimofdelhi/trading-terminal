@@ -13,6 +13,33 @@ use crate::price::{ceil_tick, floor_tick};
 pub const MIN_RUNGS: u32 = 2;
 pub const MAX_RUNGS: u32 = 20;
 
+/// The highest price an order or a rung may name (₹10,00,000): far above any
+/// NSE share, low enough that no sum or tick count from it overflows.
+pub const MAX_PRICE: f64 = 1_000_000.0;
+/// The most shares an order (every rung together) or a rung may have.
+pub const MAX_QTY: u32 = 1_000_000;
+
+/// `price` is a price an order may name: finite, above zero, at most [`MAX_PRICE`].
+pub fn price_ok(price: f64) -> bool {
+    price.is_finite() && price > 0.0 && price <= MAX_PRICE
+}
+
+/// The plain-English refusal of a price over [`MAX_PRICE`].
+pub fn price_too_high() -> String {
+    "Prices must be at most ₹10,00,000".to_string()
+}
+
+/// The plain-English refusal of too many shares.
+pub fn qty_too_high() -> String {
+    format!("At most {MAX_QTY} shares an order")
+}
+
+/// The sum of `qtys`, or the refusal when it passes [`MAX_QTY`] (no overflow, whatever is sent).
+pub fn total_qty(qtys: &[u32]) -> Result<u32, String> {
+    let total: u64 = qtys.iter().map(|&q| u64::from(q)).sum();
+    u32::try_from(total).ok().filter(|&t| t <= MAX_QTY).ok_or_else(qty_too_high)
+}
+
 /// How the shares are split over the rungs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,7 +69,7 @@ pub struct Ladder {
 
 impl Ladder {
     pub fn qty(&self) -> u32 {
-        self.rungs.iter().map(|r| r.qty).sum()
+        self.rungs.iter().fold(0u32, |a, r| a.saturating_add(r.qty))
     }
 
     pub fn top(&self) -> f64 {
@@ -88,6 +115,9 @@ pub fn gap_prices(start: f64, gap: f64, unit: Unit, count: u32, tick: f64) -> Re
     if !(start.is_finite() && start > 0.0) {
         return Err("A ladder needs its start price".into());
     }
+    if start > MAX_PRICE {
+        return Err(price_too_high());
+    }
     if !(MIN_RUNGS..=MAX_RUNGS).contains(&count) {
         return Err(format!("A ladder has {MIN_RUNGS} to {MAX_RUNGS} rungs"));
     }
@@ -131,6 +161,9 @@ pub fn from_levels(levels: &[Rung], lot: u32, tick: f64) -> Result<Ladder, Strin
         if !(r.price.is_finite() && r.price > 0.0) {
             return Err("Every rung needs a price".into());
         }
+        if r.price > MAX_PRICE {
+            return Err(price_too_high());
+        }
         if r.qty == 0 || !r.qty.is_multiple_of(lot) {
             return Err(format!("Every rung needs whole lots of {lot}"));
         }
@@ -140,7 +173,7 @@ pub fn from_levels(levels: &[Rung], lot: u32, tick: f64) -> Result<Ladder, Strin
     if rungs.windows(2).any(|w| (w[0].price - w[1].price).abs() < 1e-9) {
         return Err("Two rungs are at the same price".into());
     }
-    let q: u32 = rungs.iter().map(|r| r.qty).sum();
+    let q = total_qty(&rungs.iter().map(|r| r.qty).collect::<Vec<_>>())?;
     let avg = rungs.iter().map(|r| r.price * r.qty as f64).sum::<f64>() / q as f64;
     Ok(Ladder { rungs, avg, warnings: Vec::new() })
 }
@@ -237,6 +270,18 @@ pub fn exits(l: &Ladder, stop: RungLevel, target: Option<RungLevel>, tick: f64) 
         .collect()
 }
 
+/// A rung at or above the last price buys now, at about the last price, not
+/// at its limit: its stop must be below the last price too, or the rung is
+/// stopped out as it fills. Rungs below the last price wait for their limit.
+pub fn check_marketable(l: &Ladder, exits: &[RungExit], last: f64) -> Result<(), String> {
+    for (i, (r, e)) in l.rungs.iter().zip(exits).enumerate() {
+        if r.price >= last - 1e-9 && e.stop >= last - 1e-9 {
+            return Err(format!("Rung {} ({:.2}) is at or above the last price ({last:.2}), so it buys now at about {last:.2}: its stop ({:.2}) must be below that", i + 1, r.price, e.stop));
+        }
+    }
+    Ok(())
+}
+
 /// Rupees lost if every rung fills and every rung's own stop is hit: Σ qty × (buy − stop).
 pub fn risk_each(l: &Ladder, exits: &[RungExit]) -> f64 {
     l.rungs.iter().zip(exits).map(|(r, e)| (r.price - e.stop) * r.qty as f64).sum()
@@ -257,6 +302,12 @@ pub fn ladder(
 ) -> Result<Ladder, String> {
     if !(a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0) {
         return Err("A ladder needs two prices".into());
+    }
+    if a > MAX_PRICE || b > MAX_PRICE {
+        return Err(price_too_high());
+    }
+    if qty > MAX_QTY {
+        return Err(qty_too_high());
     }
     if !(MIN_RUNGS..=MAX_RUNGS).contains(&rungs) {
         return Err(format!("A ladder has {MIN_RUNGS} to {MAX_RUNGS} rungs"));
@@ -285,7 +336,7 @@ pub fn ladder(
         n = lots;
     }
     let fit = if tick > 0.0 {
-        ((hi - lo) / tick + 1e-6).floor() as u32 + 1
+        (((hi - lo) / tick + 1e-6).floor() as u32).saturating_add(1)
     } else {
         n
     };
@@ -487,5 +538,35 @@ mod tests {
         assert_eq!(exits(&l, RungLevel { mode: LevelMode::Same, value: 1497.0 }, None, 0.05).unwrap_err(), "Rung 3's stop (1497.00) must be below its buy (1497.00)");
         assert_eq!(exits(&l, pct, Some(RungLevel { mode: LevelMode::Same, value: 1499.0 }), 0.05).unwrap_err(), "Rung 1's target (1499.00) must be above its buy (1500.00)");
         assert!(exits(&l, RungLevel { mode: LevelMode::Pct, value: 0.0 }, None, 0.05).is_err());
+    }
+
+    /// Audit: a rung over the last price fills at the last price, so its stop
+    /// is checked against that, not only its own limit.
+    #[test]
+    fn a_rung_over_the_last_price_needs_its_stop_under_it() {
+        let (prices, _) = gap_prices(205.0, 1.0, Unit::Pct, 2, 0.05).unwrap();
+        let l = from_levels(&prices.iter().map(|&price| Rung { price, qty: 10 }).collect::<Vec<_>>(), 1, 0.05).unwrap();
+        let e = exits(&l, RungLevel { mode: LevelMode::Pct, value: 1.0 }, None, 0.05).unwrap();
+        assert_eq!(check_marketable(&l, &e, 200.0).unwrap_err(), "Rung 1 (205.00) is at or above the last price (200.00), so it buys now at about 200.00: its stop (202.95) must be below that");
+        // The price over both rungs: they wait for their limits, each stop under its own buy is enough.
+        assert!(check_marketable(&l, &e, 210.0).is_ok());
+        // A stop wide enough to sit under the last price too.
+        let wide = exits(&l, RungLevel { mode: LevelMode::Pct, value: 3.0 }, None, 0.05).unwrap();
+        assert!(check_marketable(&l, &wide, 200.0).is_ok());
+    }
+
+    /// Audit: request numbers can overflow nothing (a plain refusal, no panic in a debug build).
+    #[test]
+    fn huge_prices_and_quantities_are_refused_not_overflowed() {
+        assert_eq!(total_qty(&[u32::MAX, 2]).unwrap_err(), "At most 1000000 shares an order");
+        assert_eq!(total_qty(&[MAX_QTY]).unwrap(), MAX_QTY);
+        assert_eq!(from_levels(&[Rung { price: 199.0, qty: u32::MAX }, Rung { price: 198.0, qty: 2 }], 1, 0.05).unwrap_err(), "At most 1000000 shares an order");
+        assert_eq!(from_levels(&[Rung { price: 2e8, qty: 1 }, Rung { price: 198.0, qty: 2 }], 1, 0.05).unwrap_err(), "Prices must be at most ₹10,00,000");
+        assert_eq!(ladder(2e8, 1.0, 5, 10, Distribution::Equal, 1, 0.05).unwrap_err(), "Prices must be at most ₹10,00,000");
+        assert_eq!(ladder(200.0, 190.0, 5, u32::MAX, Distribution::Equal, 1, 0.05).unwrap_err(), "At most 1000000 shares an order");
+        assert_eq!(gap_prices(2e8, 1.0, Unit::Pct, 5, 0.05).unwrap_err(), "Prices must be at most ₹10,00,000");
+        // The widest allowed: no overflow in the tick count.
+        assert!(ladder(MAX_PRICE, 0.05, 20, 20, Distribution::Equal, 1, 0.05).is_ok());
+        assert!(ladder(MAX_PRICE, 1.0, 20, 20, Distribution::Equal, 1, 1e-9).is_ok());
     }
 }

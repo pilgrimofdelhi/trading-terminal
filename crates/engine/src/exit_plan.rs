@@ -38,6 +38,9 @@ use crate::settings::{HhMm, Settings};
 
 /// The most targets a plan may have.
 pub const MAX_TARGETS: usize = 6;
+/// NSE's close: an MTF (or CNC) time exit is before it.
+pub const SESSION_CLOSE: HhMm = HhMm(15 * 60 + 30);
+
 /// The most 5-min bars a time exit may wait (a whole session is 75).
 pub const MAX_BARS: u32 = 75;
 
@@ -342,6 +345,10 @@ impl ExitPlanSpec {
             if let Some(at) = te.at {
                 if ctx.intraday && at.minutes() >= ctx.square_off.minutes() {
                     return Err(format!("The time exit ({at}) must be before the {} square-off for an intraday position", ctx.square_off));
+                }
+                // An MTF position sells in the session too: nothing is sold after the close.
+                if !ctx.intraday && at.minutes() >= SESSION_CLOSE.minutes() {
+                    return Err(format!("The time exit ({at}) must be before the {SESSION_CLOSE} close: nothing sells after it"));
                 }
                 let d = today + at.ms();
                 if d <= ctx.now_ms {
@@ -791,6 +798,7 @@ mod tests {
         let s = Settings::default();
         let c = ctx(Dir::Long, 100.0, 98.0, 100);
         let bad = |spec: ExitPlanSpec| spec.expanded(&s).and_then(|e| e.plan(&c)).unwrap_err();
+        let bad_with = |c: &PlanContext, spec: ExitPlanSpec| spec.expanded(&s).and_then(|e| e.plan(c)).unwrap_err();
         assert_eq!(bad(ExitPlanSpec { targets: vec![tg(Some(105.0), None, 60.0), tg(Some(110.0), None, 60.0)], ..Default::default() }), "Targets add up to 120% — max 100%");
         assert_eq!(bad(ExitPlanSpec { targets: vec![tg(Some(95.0), None, 50.0)], ..Default::default() }), "Target 1 (95.00) must be above the entry (100.00) for a buy");
         assert_eq!(
@@ -816,6 +824,10 @@ mod tests {
         // An MTF position may hold past the square-off.
         let mtf = PlanContext { intraday: false, ..c };
         assert!(ExitPlanSpec { time_exit: at(15, 20), ..Default::default() }.plan(&mtf).is_ok());
+        // But not after the close: nothing sells then (audit: an MTF time exit at 20:00 sold after hours).
+        assert_eq!(bad_with(&mtf, ExitPlanSpec { time_exit: at(15, 30), ..Default::default() }), "The time exit (15:30) must be before the 15:30 close: nothing sells after it");
+        assert_eq!(bad_with(&mtf, ExitPlanSpec { time_exit: at(20, 0), ..Default::default() }), "The time exit (20:00) must be before the 15:30 close: nothing sells after it");
+        assert!(ExitPlanSpec { time_exit: at(15, 29), ..Default::default() }.plan(&mtf).is_ok());
         // Warnings, not errors.
         let p = ExitPlanSpec { targets: vec![tg(Some(105.0), None, 60.0)], time_exit: Some(TimeExitSpec { at: None, bars: Some(60) }), ..Default::default() }.plan(&c).unwrap();
         assert_eq!(
