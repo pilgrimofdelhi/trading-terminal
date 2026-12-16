@@ -235,6 +235,8 @@ struct Pending {
     sector: Option<Arc<str>>,
     /// Fills only in this bar (the one after the trigger bar).
     bar_time: i64,
+    /// And not after the live ticket's deadline: its time to live, never past `entryEnd` + a minute (`entry_deadline`).
+    deadline: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -469,7 +471,7 @@ impl VariantSim {
     }
 
     fn on_price(&mut self, stock: u32, px: f64, ts: i64, first: bool, case: Option<(&Case, usize)>) {
-        if let Some(k) = self.pending.iter().position(|p| p.stock == stock && px <= p.plan.entry_limit + EPS) {
+        if let Some(k) = self.pending.iter().position(|p| p.stock == stock && px <= p.plan.entry_limit + EPS && ts <= p.deadline) {
             let pend = self.pending.remove(k);
             let price = if first { (px * (1.0 + self.slip())).min(pend.plan.entry_limit) } else { px.min(pend.plan.entry_limit) };
             self.enter(pend, price, ts, case);
@@ -734,7 +736,8 @@ impl VariantSim {
             match plan {
                 Ok(plan) => {
                     let meta = EntryMeta { rvol: sig.rvol, above_pdh_pct: (plan.entry_limit / sig.pdh - 1.0) * 100.0, entry_no: sig.entry_no, ..meta.clone() };
-                    self.pending.push(Pending { stock: c.stock, plan, meta, sector: c.sector.clone(), bar_time: close_at });
+                    let deadline = tradoor_engine::entry::entry_deadline(&s, close_at, s.ticket_ttl_sec as i64 * 1000);
+                    self.pending.push(Pending { stock: c.stock, plan, meta, sector: c.sector.clone(), bar_time: close_at, deadline });
                 }
                 Err(b) => {
                     let key = serde_json::to_value(b.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();

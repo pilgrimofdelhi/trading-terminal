@@ -78,9 +78,12 @@ variant's book then trades the session over the cases its filters pass.
    0.1% (the rulebook's "last + 0.1%", up to a tick). It fills **only in the next
    bar of that stock**: at the open plus slippage when the open is at or under the
    limit (never above the limit), else at the limit if the bar's path reaches it.
-   Not reached, it is cancelled (counted as *unfilled*) and the stock may signal
-   again at a later close, as live (a rejected or expired ticket does not drop the
-   stock).
+   It never fills after the live ticket's deadline either (`entry_deadline`: the
+   ticket's time to live, `ticketTtlSec`, and never past `entryEnd` + 1 minute), so
+   a 14:00 signal fills only in the 14:00 bar's first minute: at its open, or at the
+   limit if the walk reaches it by 14:01. Not reached, it is cancelled (counted as
+   *unfilled*) and the stock may signal again at a later close, as live (a rejected
+   or expired ticket does not drop the stock).
 3. **Stops and sells.** The SL-limit fills at its trigger less slippage, never
    below its limit. A price already under its limit (a gap through) is the
    engine's: it sells at an aggressive limit, filled at that price less slippage
@@ -103,7 +106,9 @@ close where its 5-min bars are missing: 30 minutes of look-ahead, counted as
 `reviewDailyNifty`). A carried trade sells and buys back at the 15:15 price with
 slippage both ways (the live carry). Each later session runs on the stock's
 **daily bar**: `on_session_open` (stop up to the previous day's low; an open at
-or under it exits at the open), then the day's path as one bar. MTF interest is
+or under it exits at the open), then the day's path as one bar, always open →
+low → high → close (a day is too long to guess the order: the stop goes before
+the +4% partial, whichever way the day closed). MTF interest is
 charged per calendar night at 15.49% a year on the financed 75% (the paper
 broker's figures) and booked as a realised cost of the day, as the rulebook
 says. A carried stop above entry that fills is reported as `mtfTrail` (the engine
@@ -162,22 +167,34 @@ bit worse than −1R by design.
   daily equity curve (₹ and % from the peak; carried positions marked at the
   close) and in R (running sum of R in exit order), longest losing streak,
   average hold, exposure (sessions with a position on).
-- **Bootstrap 90% interval** of the expectancy: the trades resampled with
-  replacement 2000 times, 5th and 95th percentiles of the means, fixed seed.
+- **Bootstrap 90% interval** of the expectancy: the trading *days* resampled
+  with replacement 2000 times, each with all its trades (a cluster bootstrap),
+  5th and 95th percentiles of the means, fixed seed. Breakouts of one day move
+  together (a market-wide up day lifts them all): resampling trades one by one
+  would count ten trades of one day as ten independent tries and narrow the
+  interval by about √(trades a day).
 - **In-sample vs out-of-sample**: the latest 30% of each variant's sessions are
   held out (configurable). The rules were not fitted to either half, so this is a
   stability check: an edge that lives only in the first 70% is luck or a regime.
-- Fewer than **30 trades**: "not enough trades to judge".
+- Fewer than **30 trades**: "not enough trades to judge". Fewer than **15
+  out-of-sample trades** (or no hold-out at all): never *edge*, never *decays*,
+  but *inconclusive*.
 - Breakdowns: year, month, sector, NIFTY regime, breadth bucket, RVol bucket,
   entry time, exit reason (carried ones apart), partial booked, re-entry, stop
   basis. The R histogram is in half-R bins from −2R to +5R.
 - The **verdict** (`stats::verdict`), in order: too few trades → *insufficient*;
-  expectancy ≤ 0 or the whole interval below zero → *no edge*; positive overall
-  but ≤ 0 out of sample → *fades out of sample*; interval includes zero →
-  *inconclusive*; else *edge*, with a note when the hold-out has under 30 trades.
+  expectancy ≤ 0 or the whole interval below zero → *no edge*; under 15
+  out-of-sample trades → *inconclusive*; positive overall but ≤ 0 out of sample
+  → *fades out of sample*; interval includes zero → *inconclusive*; else *edge*,
+  with a note when the hold-out has under 30 trades.
+- **Warnings** (`run::warnings`, shown above the verdict): the period's
+  stock-days liquid enough at the time (point in time, from the daily bars)
+  against those with 5-min bars kept, under 90% → *incomplete universe*; a
+  growth variant that lost over 20% of its candidates for want of results; more
+  than one variant compared (best of N).
 
-How to read it: look at the verdict, then the out-of-sample column, then the
-interval. A +0.3R expectancy whose interval is +0.05…+0.55 over 200 trades is
+How to read it: read the warnings first, then the verdict, then the
+out-of-sample column, then the interval. A +0.3R expectancy whose interval is +0.05…+0.55 over 200 trades is
 worth paper trading; +0.8R over 25 trades is not evidence. Compare variants on
 expectancy *and* trade count: a filter that halves the trades and lifts
 expectancy a little may not be better in rupees. The funnel line (watched →
@@ -188,15 +205,19 @@ the portfolio limits shaped the result.
 
 | Simplification | Effect |
 |---|---|
-| **Survivorship**: the universe is the stocks the store has bars for. Stocks delisted before the store began, or never written to it, are missing | Optimistic: the losers that left are not in the sample |
+| **Survivorship**: the universe is the stocks the store has bars for. Stocks delisted before the store began, or never written to it, are missing; the 5-min download (intraday_backfill.rs) asks only for stocks listed now | Optimistic: the losers that left are not in the sample |
+| **Fill order of the stores**: the 5-min history is downloaded busiest-by-*today's*-turnover first, screener pages biggest-*today* first | While either is incomplete the tested universe is today's winners: strongly optimistic for a breakout rule. The run measures it (liquid stock-days with 5-min bars, growth candidates without results) and warns; do not trust a run that warns |
+| **Fundamentals as shown today**: screener's page holds the latest figures, restated ones replacing what was first reported, consolidated or standalone as the page keeps them | Slightly optimistic (restatements are not what traders saw); the 60-day lag covers the filing delay, not restatements |
+| **Prices back-adjusted**: the ₹50 floor and the traded value read adjusted prices (volumes adjusted the same way, so traded value is right) | A stock that later split looks cheaper in the past than it was: the price floor drops a few old days it would have kept. Small |
+| **Best of several variants**: three variants (more with toggles) on one period | The best looks better than it is by chance; the hold-out was not used to choose anything, but looking at it run after run makes it in-sample. Decide before rerunning |
 | **Universe proxy**: live trades the owner's 10–15-name shortlist; the backtest trades every liquid stock (₹10 cr, ₹50) that passes the filters, best RVol first, at most 4 a day | It tests the rule, not the owner's picking; the picking may add or remove edge |
 | **Bar path** O-L-H-C / O-H-L-C, levels in order | Within-bar order is unknown; the stop is taken before the +4% level in an up bar (conservative), a down bar's high comes first |
-| **Entry fill** only in the next bar, at the open (+ slippage, capped at the limit) or the limit | Live, the order may sit up to the ticket's life (2 min) or cancel at 14:01; the next-bar rule is close to it. No queue position: a limit touched counts as filled |
+| **Entry fill** only in the next bar and by the live ticket's deadline, at the open (+ slippage, capped at the limit) or the limit | No queue position: a limit touched counts as filled |
 | **Slippage** 0.05% a side on market-like fills; stop fills at the trigger less slippage | Fast markets slip more; gap-throughs use the gap price |
 | **RVol** from the stored REST 5-min bars on both sides | Live adds the pre-open auction's volume back when the REST 09:15 bar is found to hold it; the backtest counts it as REST does on both sides, so ratios match in kind |
 | **Daily ATR** from the 400 sessions before the day, as the live engine reads it; daily bars are the bhavcopy's (the broker's older days joined on in the charts are not used) | None in kind |
 | **5-min bars** are the 5m store files only (a day kept only in 1-minute bars is not folded) | Such days are skipped |
-| **Open risk** counts entries waiting to fill | Slightly stricter than live, where a ticket's risk counts only once filled (and tickets rarely overlap) |
+| **Open risk and the daily loss worst case** count entries waiting to fill | Slightly stricter than live, where a ticket's risk counts only once filled (and tickets rarely overlap) |
 | **Capital fixed** (no compounding), margin = capital less open positions' margin | Returns are on the settings' capital |
 | **Carry**: MTF eligibility assumed, results/board-meeting check skipped, margin assumed, held days on daily bars, interest at the paper broker's rate | Off by default; when on, carries are somewhat more frequent than live would allow |
 | **Fundamentals** usable 60 days after the quarter; ~13 quarters per page | Conservative on timing; short history for growth variants |
@@ -211,12 +232,19 @@ sectors from `assets/sectors`), daily bars read from the store, 5-min bars from
 the store's files through a small cache of decoded files (160, as compact f32
 bars) and adjusted as charts are, quarters from `{data}/financials/{TICKER}.json`.
 
-- One run at a time, on its own thread, sleeping 2 ms between sessions so a long
-  run never holds a core for long; a second start answers 409.
+- One run at a time, on its own thread at the lowest priority (nice 19 on
+  Linux), resting a quarter of the time it works after each session (2 ms at
+  least), so live trading always gets a core first; a second start answers 409.
+  A panic inside a run fails that run (`failed`, with the reason) and frees the
+  lab; it never leaves the lock taken.
+- Memory: a session's cases at a time (5-min bars of the day's candidates), a
+  cache of 160 decoded 5-min files, the candidates' daily facts. With carry on,
+  the daily bars of every stock with a candidate are kept for the run (tens of
+  MB per thousand stocks over several years).
 - Runs are files `{data}/edgelab/runs/{id}.json` (0600; folders 0700) with the
   config, status (`running`, `done`, `failed`, `cancelled`), error and results.
   A run left running by a restart is marked failed when the server opens. The
-  newest 40 are kept.
+  newest 40 are kept. The list reads each file's meta only.
 - Defaults: the Trade Plan's settings (`GET /api/trade/settings`'s) and the
   journal's charges. A POST body overrides any field; `settings` merge field by
   field.
@@ -242,11 +270,16 @@ filters as of that close (liquidity, price, growth usable on the next session,
 regime, RS) and closed within 2% under tomorrow's trigger (today's high). Ranked
 by a plain score shown in parts: **near** (0–40, 40 at the trigger), **strength**
 (0–30, 3-month return less NIFTY's, full at +30 points), **growth** (0–30, average
-of sales and profit YoY, full at +100%). The tested figures of the latest finished
+of sales and profit YoY, full at +100%). The score and the 2% band are **not
+tested**: the backtest trades every stock that passes the filters (best RVol
+first at one close), so the ranking is a reading aid, not evidence. The tested figures of the latest finished
 run of the same variant sit above the list. Ticked names are added to the Trade
 Plan of the next weekday (holidays not known in the page) after a confirm, with
-mode "inherit" and product "auto": nothing trades until the owner sets the plan's
-mode. Nothing is ever added by itself.
+mode **confirm** and product "auto" (names already in the plan keep theirs): a
+ticket asks the owner before anything is bought, whatever the day's default
+mode. Nothing is ever added by itself. The page draws only the answer to its
+latest request, and only one for the variant chosen (answers may arrive out of
+order).
 
 ## 8. The panel
 
@@ -261,17 +294,20 @@ on a chart at its day with its entry, stop and sales (the journal's picture).
   the next bar; no entry without RVol, too far above PDH or after 14:00; a later
   bar's volume never changes an earlier RVol; unfilled entries and the next
   signal; a stop inside a bar and a gap through it; the partial and breakeven; the
-  trail; charges equal the journal model on the fills; the daily loss limit; the
+  trail; charges equal the journal model on the fills; the daily loss limit
+  (waiting entries in its worst case); a 14:00 signal's fill deadline; a carried
+  day's low before its high; the
   day's trade limit by RVol; one re-entry after a stop-out; a carry overnight with
   interest and a gap-open exit; point-in-time fundamentals (lag, missing columns,
-  losses); stats by hand (drawdown, streak, profit factor), the bootstrap, the
-  verdicts, the out-of-sample split; whole runs on the synthetic market
+  losses); stats by hand (drawdown, streak, profit factor), the bootstrap (a
+  day's trades resampled together), the verdicts (a thin hold-out is
+  inconclusive), the out-of-sample split; the universe warnings; whole runs on the synthetic market
   (deterministic, every trade inside its variant's period, growth variants only
   ever on stocks that had the growth, filters only narrowing, cancel, no data).
 - `cargo test -p tradoor-server edgelab`: the stores read back as written; the
   API's 401/403; a run from start to results with merged settings; private file
   modes; today's list with the tested figures; cancel, delete, 409s; a restart
-  mid-run.
+  mid-run; a run that panics fails and frees the lab; the run thread at nice 19.
 - `web`: `src/lib/edgelab.test.ts`.
 
 The synthetic market (`tradoor_edgelab::synth`) is for tests and screenshots

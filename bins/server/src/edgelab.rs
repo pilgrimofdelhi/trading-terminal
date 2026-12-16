@@ -561,7 +561,9 @@ impl EdgeLab {
     pub fn today(&self, v: &Variant) -> Value {
         let cfg = self.defaults();
         let list = tradoor_edgelab::today((self.source)().as_ref(), &cfg, v);
-        let tested = self.files().into_iter().filter(|f| f.meta.status == "done").find_map(|f| {
+        // Newest first; a run's whole file (its trades) is read only when its meta names the variant.
+        let tested = self.metas().into_iter().filter(|m| m.status == "done" && m.variants.iter().any(|x| x.id == v.id)).find_map(|m| {
+            let f = self.load(&m.id)?;
             let r = f.result?;
             let found = r.variants.into_iter().find(|x| x.id == v.id && x.filters == v.filters.iter().map(Filter::label).collect::<Vec<_>>())?;
             Some(json!({ "runId": f.meta.id, "finishedAt": f.meta.finished_at, "from": found.from, "to": found.to, "summary": found.summary, "outSample": found.out_sample, "verdict": found.verdict }))

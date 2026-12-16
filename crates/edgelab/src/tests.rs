@@ -137,6 +137,19 @@ fn no_entry_without_rvol_or_above_the_band_and_nothing_from_later_bars() {
 }
 
 #[test]
+fn an_entry_signalled_at_14_00_fills_only_until_the_live_deadline() {
+    let c = cfg(|_| {});
+    // The 13:55 bar closes above PDH at 14:00: in the window. The live ticket works until 14:01.
+    // The 14:00 bar opens above the limit and comes down to it only after its high (a down bar:
+    // open, high, low), i.e. after 14:01: not filled. The same bar closing up (low first) fills.
+    let late = |o: f64, h: f64, l: f64, c: f64| session(&[(56, 99.6, 100.6, 99.5, 100.5), (57, o, h, l, c)], 99.5);
+    let s = run_one(&c, &[case(1, late(100.8, 101.0, 100.5, 100.6), &[(56, 3.0)], 100.0)]);
+    assert_eq!((s.trades.len(), s.counters.unfilled), (0, 1), "{:?}", s.counters);
+    let s = run_one(&c, &[case(1, late(100.7, 101.0, 100.5, 100.9), &[(56, 3.0)], 100.0)]);
+    assert_eq!(s.trades.len(), 1, "{:?}", s.counters);
+}
+
+#[test]
 fn an_entry_the_next_bar_does_not_reach_is_cancelled_and_may_signal_again() {
     let c = cfg(|_| {});
     // 09:30 gaps to 101.2 and holds above the limit: no fill. 09:30 closes at 101.4: a new signal (2.0% above PDH), filled at 09:35.
