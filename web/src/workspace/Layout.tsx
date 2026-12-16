@@ -46,6 +46,8 @@ const TradePlanPanel = lazy(() => import('../panels/TradePlanPanel').then((m) =>
 const TradeJournalPanel = lazy(() => import('../panels/TradeJournalPanel').then((m) => ({ default: m.TradeJournalPanel })));
 // A market's returns by month, quarter and year: its own chunk, fetched only when the panel is opened.
 const SeasonalityPanel = lazy(() => import('../panels/SeasonalityPanel').then((m) => ({ default: m.SeasonalityPanel })));
+// Edge Lab's backtests: its own chunk, fetched only when the panel is opened.
+const EdgeLabPanel = lazy(() => import('../panels/EdgeLabPanel').then((m) => ({ default: m.EdgeLabPanel })));
 const BreadthPanel = lazy(() => import('../panels/BreadthPanel').then((m) => ({ default: m.BreadthPanel })));
 
 /** Smallest a cell may be dragged to, in pixels. */
@@ -58,7 +60,7 @@ export function panelTitle(p: Panel): string {
   if (p.type === 'flow') return tl('Flow');
   if (p.type === 'signals') return tl('Signal');
   if (p.type === 'econ' || p.type === 'positions') return tl(PANEL_TITLE[p.type]);
-  if (p.type === 'holdings' || p.type === 'sectors' || p.type === 'pulse' || p.type === 'account' || p.type === 'tradeplan' || p.type === 'journal') return tl(PANEL_TITLE[p.type]);
+  if (p.type === 'holdings' || p.type === 'sectors' || p.type === 'pulse' || p.type === 'account' || p.type === 'tradeplan' || p.type === 'journal' || p.type === 'edgelab') return tl(PANEL_TITLE[p.type]);
   if (p.type === 'stock360') return `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}`;
   if (p.type === 'seasonality') return `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}`;
   if (p.type === 'financials') return `${tl(PANEL_TITLE[p.type])} · ${symbolOf(marketOf(p))}`;
@@ -506,6 +508,8 @@ function panelOf(p: Panel) {
       return <TradeJournalPanel panel={p} />;
     case 'seasonality':
       return <SeasonalityPanel panel={p} />;
+    case 'edgelab':
+      return <EdgeLabPanel panel={p} />;
     case 'trade':
     case 'positions':
       return <Trading panel={p} />;
