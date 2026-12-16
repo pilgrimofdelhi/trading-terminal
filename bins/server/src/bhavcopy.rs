@@ -18,6 +18,14 @@
 //! by symbol). The stocks traded lately are listed in `stocks.json`, which the
 //! symbol search reads, so a restart needs no rebuild.
 //!
+//! A day may come first from the broker, provisionally (dhan_eod.rs): its
+//! quotes after the close written as a day file of the same layout under
+//! `provisional/{YYYYMMDD}.csv` (with `.json`, when and whence), read as the
+//! day while NSE's own file is not kept. NSE's file, once fetched, replaces it
+//! (the provisional one is deleted) and the stocks are built again; a
+//! provisional day NSE never publishes a file for is kept, still marked so. The
+//! screens, breadth, health and sectors say so (`provisional`).
+//!
 //! Shown as the server's own series (`index:RELIANCE_NS`, displayed
 //! `RELIANCE.NS`): daily bars and longer, no stream. NSE's data is for personal
 //! use; redistributing it may need NSE's licence.
@@ -197,6 +205,33 @@ struct Listing {
     /// The corporate actions known when it was built (`known_signature`): new ones known build it again.
     #[serde(default)]
     actions_seen: u64,
+    /// The provisional days it was built with (the broker's, NSE's file not kept yet): day and when taken.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    provisional: Vec<(i64, i64)>,
+}
+
+/// A provisional day's note (`provisional/{YYYYMMDD}.json`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct ProvisionalNote {
+    /// `dhan`.
+    pub source: String,
+    /// When the quotes were taken, epoch ms.
+    pub at: i64,
+    /// Rows written.
+    pub rows: usize,
+}
+
+/// A stock's (or index's) day as the broker quoted it after the close, rupees.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EodQuote {
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    /// The quote's `close`: today's close once the broker rolled it over, else the previous close.
+    pub close: f64,
+    /// The last traded price.
+    pub ltp: f64,
+    pub volume: f64,
 }
 
 /// A sector's or theme's index as the search lists it.
@@ -324,6 +359,8 @@ pub struct Bhavcopy {
     older: RwLock<Option<Arc<Bhavcopy>>>,
     /// BSE's: NSE's stocks, whose splits and bonuses (by ISIN) BSE's prices are adjusted by too.
     newer: RwLock<Option<std::sync::Weak<Bhavcopy>>>,
+    /// Held while the stocks are built: the pass's builds and dhan_eod.rs's take turns.
+    building: tokio::sync::Mutex<()>,
 }
 
 impl Bhavcopy {
@@ -335,7 +372,7 @@ impl Bhavcopy {
         let listing = std::fs::read(raw.join("stocks.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
         let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json"), sectors: read("sectors.json"), delivery: Arc::default(), actions: Arc::default() });
-        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), joined: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None), newer: RwLock::new(None) };
+        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), joined: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None), newer: RwLock::new(None), building: tokio::sync::Mutex::new(()) };
         // The delivery kept, for the charts, before the first rebuild.
         let year = me.delivery_by_ticker(DELIVERY_DAYS);
         me.analysis.write().unwrap_or_else(|e| e.into_inner()).delivery = Arc::new(year);
@@ -497,7 +534,8 @@ impl Bhavcopy {
         result
     }
 
-    async fn rebuild_now(self: &Arc<Self>) -> anyhow::Result<()> {
+    pub(crate) async fn rebuild_now(self: &Arc<Self>) -> anyhow::Result<()> {
+        let _turn = self.building.lock().await;
         let me = self.clone();
         let listing = tokio::task::spawn_blocking(move || me.rebuild()).await??;
         tracing::info!(stocks = listing.stocks.len(), days = listing.days, exchange = self.exch.label(), "stocks built");
@@ -538,6 +576,9 @@ impl Bhavcopy {
             let tmp = path.with_extension("tmp");
             std::fs::write(&tmp, &bytes)?;
             std::fs::rename(&tmp, &path)?;
+            if self.drop_provisional(day) {
+                tracing::info!(day = compact(day), exchange = self.exch.label(), "NSE's file replaces the broker's provisional day");
+            }
             return Ok(true);
         }
         if now - day * DAY > MISSING_AFTER {
@@ -558,9 +599,11 @@ impl Bhavcopy {
         let missing_list = self.raw.with_file_name("nse-delivery").join("missing.txt");
         let missing: HashSet<i64> = std::fs::read_to_string(&missing_list).unwrap_or_default().lines().filter_map(|l| parse_compact(l.trim())).collect();
         let days = self.kept_days();
+        // A day the broker's provisional one: NSE's files of it, delivery with them, are not out yet.
+        let provisional: HashSet<i64> = self.provisional_days().into_iter().collect();
         let mut fresh = 0;
         for &day in days.iter().rev().take(DELIVERY_DAYS) {
-            if missing.contains(&day) || self.delivery_path(day).is_file() {
+            if provisional.contains(&day) || missing.contains(&day) || self.delivery_path(day).is_file() {
                 continue;
             }
             let (y, m, d) = civil_from_days(day);
@@ -913,13 +956,111 @@ impl Bhavcopy {
         ["zip", "csv"].into_iter().map(|ext| self.day_path(day, ext)).find(|p| p.is_file())
     }
 
+    /// Where the broker's provisional day files are kept (dhan_eod.rs).
+    fn provisional_dir(&self) -> PathBuf {
+        self.raw.join("provisional")
+    }
+
+    fn provisional_path(&self, day: i64, ext: &str) -> PathBuf {
+        self.provisional_dir().join(format!("{}.{ext}", compact(day)))
+    }
+
+    /// The provisional days kept whose own file is not, oldest first.
+    fn provisional_days(&self) -> Vec<i64> {
+        let mut days: Vec<i64> = std::fs::read_dir(self.provisional_dir())
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter_map(|f| f.file_name().to_str().and_then(|n| n.strip_suffix(".csv")).and_then(parse_compact))
+            .filter(|&d| self.day_file(d).is_none())
+            .collect();
+        days.sort_unstable();
+        days
+    }
+
+    /// A provisional day's note, when the day is one.
+    pub fn provisional_note(&self, day: i64) -> Option<ProvisionalNote> {
+        if self.day_file(day).is_some() || !self.provisional_path(day, "csv").is_file() {
+            return None;
+        }
+        std::fs::read(self.provisional_path(day, "json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).or_else(|| Some(ProvisionalNote { source: "dhan".into(), ..Default::default() }))
+    }
+
+    /// The provisional files of `day` deleted: whether there were any.
+    fn drop_provisional(&self, day: i64) -> bool {
+        let had = self.provisional_path(day, "csv").is_file();
+        let _ = std::fs::remove_file(self.provisional_path(day, "csv"));
+        let _ = std::fs::remove_file(self.provisional_path(day, "json"));
+        had
+    }
+
+    /// Whether NSE's own file of `day` is kept.
+    pub fn has_official(&self, day: i64) -> bool {
+        self.day_file(day).is_some()
+    }
+
+    /// The newest day kept (NSE's or provisional).
+    pub fn newest_day(&self) -> Option<i64> {
+        self.kept_days().last().copied()
+    }
+
+    /// The symbols the broker is asked to quote for a provisional `day`: every one
+    /// the last day kept before it has (`RELIANCE_NS`, `NIFTY_50_NSEI`).
+    pub fn eod_symbols(&self, day: i64) -> Vec<String> {
+        let Some(prev) = self.kept_days().into_iter().rev().find(|&d| d < day) else { return Vec::new() };
+        let rows = self.read_day(prev).unwrap_or_default();
+        let mut out: Vec<String> = pick(&rows).into_iter().filter_map(|r| symbol_of(&r.symbol, self.exch.suffix())).collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The broker's quotes of `day` after its close (by symbol, as `eod_symbols`) written as
+    /// the day's provisional file, a row a stock the last day kept before it has and the
+    /// broker quotes as traded that day. Each row carries that day's ISIN, series and name,
+    /// and, as NSE's previous close, its close then, unadjusted as NSE's own files have it,
+    /// so a split or bonus going ex on `day` is applied once, as NSE's file would have it.
+    /// The close is the quote's once the broker rolled it over (it differs from the last
+    /// close), else the last traded price. Nothing is written, `Ok(None)`, when NSE's own file
+    /// is kept, or fewer than `min_share` of the stocks were quoted (no session that day, or
+    /// the broker's day not in yet). The rows written, else.
+    pub fn write_provisional(&self, day: i64, quotes: &HashMap<String, EodQuote>, at: i64, min_share: f64) -> anyhow::Result<Option<usize>> {
+        if self.has_official(day) {
+            return Ok(None);
+        }
+        let Some(prev) = self.kept_days().into_iter().rev().find(|&d| d < day) else { return Ok(None) };
+        let rows = self.read_day(prev)?;
+        let picked = pick(&rows);
+        let mut out = Vec::new();
+        for r in &picked {
+            let Some(q) = symbol_of(&r.symbol, self.exch.suffix()).and_then(|s| quotes.get(&s)) else { continue };
+            let paise = |v: f64| (v.is_finite() && v > 0.0).then(|| (v * 100.0).round() as i64);
+            let rolled = paise(q.close).filter(|&c| c != r.close);
+            let (Some(open), Some(close)) = (paise(q.open), rolled.or(paise(q.ltp)).or(paise(q.close))) else { continue };
+            let high = paise(q.high).unwrap_or(close).max(open).max(close);
+            let low = paise(q.low).unwrap_or(close).min(open).min(close);
+            out.push(Row { open, high, low, close, prev: r.close, volume: q.volume.max(0.0).round() as u64, ..(*r).clone() });
+        }
+        if picked.is_empty() || (out.len() as f64) < min_share * picked.len() as f64 {
+            return Ok(None);
+        }
+        let text = provisional_csv(&out, self.exch);
+        std::fs::create_dir_all(self.provisional_dir())?;
+        let csv = self.provisional_path(day, "csv");
+        let tmp = csv.with_extension("tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &csv)?;
+        std::fs::write(self.provisional_path(day, "json"), serde_json::to_vec(&ProvisionalNote { source: "dhan".into(), at, rows: out.len() })?)?;
+        Ok(Some(out.len()))
+    }
+
     fn missing(&self) -> HashSet<i64> {
         std::fs::read_to_string(self.raw.join("missing.txt")).unwrap_or_default().lines().filter_map(|l| parse_compact(l.trim())).collect()
     }
 
-    /// The kept days, oldest first.
+    /// The kept days, oldest first: NSE's files' and the provisional ones'.
     fn kept_days(&self) -> Vec<i64> {
-        let mut days = BTreeSet::new();
+        let mut days: BTreeSet<i64> = self.provisional_days().into_iter().collect();
         for year in std::fs::read_dir(&self.raw).into_iter().flatten().filter_map(Result::ok) {
             if !year.path().is_dir() {
                 continue;
@@ -933,8 +1074,9 @@ impl Bhavcopy {
         days.into_iter().collect()
     }
 
+    /// A day's rows: NSE's file, else the provisional one.
     fn read_day(&self, day: i64) -> anyhow::Result<Vec<Row>> {
-        let path = self.day_file(day).ok_or_else(|| anyhow!("no file of {}", compact(day)))?;
+        let path = self.day_file(day).or_else(|| Some(self.provisional_path(day, "csv")).filter(|p| p.is_file())).ok_or_else(|| anyhow!("no file of {}", compact(day)))?;
         parse(&text_of(&std::fs::read(path)?)?, self.exch)
     }
 
@@ -951,6 +1093,11 @@ impl Bhavcopy {
             }
         }
         let newest = days.last().copied().unwrap_or(0);
+        let provisional: Vec<(i64, i64)> = self.provisional_days().into_iter().map(|d| (d, self.provisional_note(d).map_or(0, |n| n.at))).collect();
+        let unpublished: Vec<String> = provisional.iter().filter(|(d, _)| *d < newest).map(|(d, _)| compact(*d)).collect();
+        if !unpublished.is_empty() {
+            tracing::warn!(days = unpublished.join(", "), exchange = self.exch.label(), "days still the broker's provisional ones: NSE's file of them is not kept (late, or never published)");
+        }
         // An index has no corporate actions: its large moves (March 2020's) are no adjustment missed.
         if self.exch != Exch::NseIndex {
             self.report_adjustments(&chains.report);
@@ -1032,13 +1179,14 @@ impl Bhavcopy {
             }
         }
         if self.exch.has_screens() {
-            self.analyse(&mut tracker, &listed, newest)?;
+            let note = provisional.iter().find(|(d, _)| *d == newest).map(|&(_, at)| at);
+            self.analyse(&mut tracker, &listed, newest, note)?;
         }
         let mut stocks: Vec<Stock> = listed.into_values().collect();
         stocks.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         let mut groups: Vec<GroupRef> = indexing.names.into_iter().map(|(symbol, (name, kind))| GroupRef { symbol, name, kind: kind.to_string() }).collect();
         groups.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-        let listing = Listing { newest, days: days.len(), stocks, built_with: BUILT_WITH, groups, actions_seen };
+        let listing = Listing { newest, days: days.len(), stocks, built_with: BUILT_WITH, groups, actions_seen, provisional };
         let tmp = self.raw.join("stocks.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec(&listing)?)?;
         std::fs::rename(&tmp, self.raw.join("stocks.json"))?;
@@ -1070,7 +1218,8 @@ impl Bhavcopy {
 
     /// The screens over the stocks traded on the newest day, and every day's
     /// breadth: written as `screens.json` and `breadth.json`, and held to serve.
-    fn analyse(&self, tracker: &mut Tracker, listed: &HashMap<usize, Stock>, newest: i64) -> anyhow::Result<()> {
+    /// `provisional`: when the newest day is the broker's provisional one, when it was taken.
+    fn analyse(&self, tracker: &mut Tracker, listed: &HashMap<usize, Stock>, newest: i64, provisional: Option<i64>) -> anyhow::Result<()> {
         let year = self.delivery_by_ticker(DELIVERY_DAYS);
         let delivery: HashMap<&String, Vec<(i64, f64, f64)>> = year.iter().map(|(t, d)| (t, d[d.len().saturating_sub(DELIVERY_SCREENED)..].to_vec())).collect();
         let bands = self.bands();
@@ -1137,10 +1286,16 @@ impl Bhavcopy {
             st.group = c.and_then(|c| c.industry.as_deref().and_then(|i| strength.get(&("industry", i))).or_else(|| c.sector.as_deref().and_then(|s| strength.get(&("sector", s))))).copied();
         }
         let found = screens::run(&stocks, bench.as_ref());
-        let sectors = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "nifty3m": nifty3m, "groups": groups }))?;
-        let health = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "stocks": healths }))?;
-        let screens = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "screens": found }))?;
-        let breadth = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "days": tracker.breadth }))?;
+        let built_at = now_ms();
+        // A line a build: the day the screens are of, whose close, and Top Picks' list, to see it move day to day.
+        let (hash, tickers) = screens::picks_digest(&found);
+        tracing::info!(exchange = self.exch.label(), as_of = compact(newest), source = if provisional.is_some() { "dhan-provisional" } else { "exchange-file" }, stocks = stocks.len(), top_picks = tickers.len(), top15 = hash, picks = tickers.join(" "), "screens built");
+        // The newest day the broker's, after its close, NSE's file not in yet (delivery with it).
+        let prov = provisional.map(|at| serde_json::json!({ "source": "dhan", "day": newest * DAY, "at": at }));
+        let sectors = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "provisional": prov, "nifty3m": nifty3m, "groups": groups }))?;
+        let health = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "provisional": prov, "stocks": healths }))?;
+        let screens = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "builtAt": built_at, "provisional": prov, "screens": found }))?;
+        let breadth = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "provisional": prov, "days": tracker.breadth }))?;
         for (name, body) in [("screens.json", &screens), ("breadth.json", &breadth), ("health.json", &health), ("sectors.json", &sectors)] {
             let tmp = self.raw.join(format!("{name}.tmp"));
             std::fs::write(&tmp, body)?;
@@ -2063,6 +2218,38 @@ fn split(line: &str) -> Vec<String> {
     out
 }
 
+/// Rows as a day file `parse` reads back: NSE's UDiFF columns for stocks, the
+/// index file's for indices (dhan_eod.rs's provisional days).
+fn provisional_csv(rows: &[Row], exch: Exch) -> String {
+    let field = |s: &str| if s.contains([',', '"']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() };
+    let rs = |p: i64| format!("{:.2}", p as f64 / 100.0);
+    let mut out = String::new();
+    if exch == Exch::NseIndex {
+        out.push_str("Index Name,Open Index Value,High Index Value,Low Index Value,Closing Index Value,Volume\n");
+        for r in rows {
+            out.push_str(&format!("{},{},{},{},{},{}\n", field(&r.symbol), rs(r.open), rs(r.high), rs(r.low), rs(r.close), r.volume));
+        }
+        return out;
+    }
+    out.push_str("TckrSymb,SctySrs,ISIN,FinInstrmNm,OpnPric,HghPric,LwPric,ClsPric,PrvsClsgPric,TtlTradgVol\n");
+    for r in rows {
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{}\n",
+            field(&r.symbol),
+            field(&r.series),
+            field(&r.isin),
+            field(r.name.as_deref().unwrap_or("")),
+            rs(r.open),
+            rs(r.high),
+            rs(r.low),
+            rs(r.close),
+            rs(r.prev),
+            r.volume
+        ));
+    }
+    out
+}
+
 /// A price as paise: `1234.5` is 123450.
 fn paise(s: &str) -> Option<i64> {
     let v: f64 = s.parse().ok()?;
@@ -2090,8 +2277,27 @@ fn parse_day(s: &str) -> Option<i64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// NSE's file of `day` (an old-layout CSV's text) kept, and the stocks built.
+    pub(crate) fn keep_day(b: &Bhavcopy, day: i64, text: &str) {
+        let path = b.day_path(day, "zip");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, zip_of("cm.csv", text)).unwrap();
+        b.drop_provisional(day);
+        *b.listing.write().unwrap() = b.rebuild().unwrap();
+        b.bars.lock().unwrap().clear();
+    }
+
+    /// As `fetch` keeps NSE's file of a day, then the pass's build.
+    pub(crate) async fn keep_official(b: &Arc<Bhavcopy>, day: i64, text: &str) {
+        let path = b.day_path(day, "zip");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, zip_of("cm.csv", text)).unwrap();
+        assert!(b.drop_provisional(day), "a provisional day was there");
+        b.rebuild_now().await.unwrap();
+    }
 
     const OLD: &str = "SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN,\n\
         RELIANCE,EQ,920.5,930,915.25,925.1,925,918.4,1234567,1140000000,01-JAN-2018,45000,INE002A01018,\n\
@@ -2310,6 +2516,38 @@ mod tests {
         assert!(!b.contains_key("GSEC1"), "not an equity series");
     }
 
+    /// A chart's `delivery` (indices.rs `/api/delivery`): NSE's `sec_bhavdata_full` files kept in
+    /// `{data}/bhavcopy/nse-delivery`, read by the stock's ticker, each day at its UTC midnight; a
+    /// day the broker's provisional one has none yet, and is not asked of NSE.
+    #[test]
+    fn delivery_is_served_by_market_from_the_files_kept() {
+        let root = std::env::temp_dir().join(format!("tradoor-deliv-{}-{}", std::process::id(), tradoor_brokers::now_ms()));
+        let _ = std::fs::remove_dir_all(&root);
+        let b = Bhavcopy::open(&root, Exch::Nse, "2026-12-01").unwrap();
+        let head = "SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN,\n";
+        let (fri, mon) = (days_from_civil(2026, 12, 11), days_from_civil(2026, 12, 14));
+        let full = "SYMBOL, SERIES, DATE1, PREV_CLOSE, OPEN_PRICE, HIGH_PRICE, LOW_PRICE, LAST_PRICE, CLOSE_PRICE, AVG_PRICE, TTL_TRD_QNTY, TURNOVER_LACS, NO_OF_TRADES, DELIV_QTY, DELIV_PER\n";
+        for (day, row, deliv) in [(fri, "M&M,EQ,100,110,95,105,105,100,1000000,1,x,1,INE1,\n", "M&M, EQ, 11-Dec-2026, 100, 100, 110, 95, 105, 105, 103, 1000000, 1030, 9000, 450000, 45.00\n"), (mon, "M&M,EQ,105,112,104,110,110,105,2000000,1,x,1,INE1,\n", "M&M, EQ, 14-Dec-2026, 105, 105, 112, 104, 110, 110, 108, 2000000, 2160, 12000, 1240000, 62.00\n")] {
+            let path = b.delivery_path(day);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("{full}{deliv}")).unwrap();
+            keep_day(&b, day, &format!("{head}{row}"));
+        }
+        assert_eq!(b.delivery_path(fri), root.join("bhavcopy/nse-delivery/2026/20261211.csv"));
+        // Tuesday the broker's, after the close: NSE's files of it not out yet.
+        let tue = mon + 1;
+        let quote = EodQuote { open: 110.0, high: 115.0, low: 109.0, close: 114.0, ltp: 114.0, volume: 3e6 };
+        assert_eq!(b.write_provisional(tue, &HashMap::from([("M_M_NS".to_string(), quote)]), 0, 0.5).unwrap(), Some(1));
+        *b.listing.write().unwrap() = b.rebuild().unwrap();
+        assert_eq!(b.kept_days().last(), Some(&tue));
+        let rows = crate::indices::delivery_rows(&b, "index:M_M_NS");
+        assert_eq!(rows, [[(fri * DAY) as f64, 45.0, 450_000.0], [(mon * DAY) as f64, 62.0, 1_240_000.0]], "the provisional day none, the others whole");
+        assert!(crate::indices::delivery_rows(&b, "index:NOPE_NS").is_empty() && crate::indices::delivery_rows(&b, "binance-perp:BTCUSDT").is_empty());
+        // Opened again, before any rebuild: the same, from the files.
+        assert_eq!(crate::indices::delivery_rows(&Bhavcopy::open(&root, Exch::Nse, "2026-12-01").unwrap(), "index:M_M_NS"), rows);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn delivery_reads_by_symbol() {
         let text = "SYMBOL, SERIES, DATE1, PREV_CLOSE, OPEN_PRICE, HIGH_PRICE, LOW_PRICE, LAST_PRICE, CLOSE_PRICE, AVG_PRICE, TTL_TRD_QNTY, TURNOVER_LACS, NO_OF_TRADES, DELIV_QTY, DELIV_PER\n\
@@ -2506,6 +2744,41 @@ mod tests {
         assert_eq!(b.bars_joined("ACME_NS", Interval::D1, None, None, 10, &older).len(), 3);
         assert_eq!(b.first_day("ACME_NS"), Some(d1 * DAY));
         assert_eq!(b.first_day("NOPE_NS"), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_provisional_ex_date_is_adjusted_once_and_nse_s_file_changes_nothing_else() {
+        let root = std::env::temp_dir().join(format!("tradoor-bhav-prov-{}-{}", std::process::id(), now_ms()));
+        let _ = std::fs::remove_dir_all(&root);
+        let b = Bhavcopy::open(&root, Exch::Nse, "2024-09-01").unwrap();
+        let head = "SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN,\n";
+        let (d1, ex) = (days_from_civil(2024, 10, 24), days_from_civil(2024, 10, 28));
+        tests::keep_day(&b, d1, &format!("{head}RELIANCE,EQ,2700,2720,2690,2710,2710,2700,1000,1,x,1,INE002A01018,\n"));
+        tests::keep_day(&b, d1 + 1, &format!("{head}RELIANCE,EQ,2687,2690,2650,2655.7,2655.7,2710,9298748,1,x,1,INE002A01018,\n"));
+        // The 1:1 bonus going ex on the 28th, known from NSE's PR file.
+        let pr = root.join("bhavcopy/nse-actions/2024");
+        std::fs::create_dir_all(&pr).unwrap();
+        std::fs::write(pr.join("20241025.csv"), BC_REAL).unwrap();
+        b.load_actions();
+        let older = |b: &Bhavcopy| b.bars("RELIANCE_NS", Interval::D1, None, Some(ex * DAY - 1), 10).iter().map(|c| (c.open_time, c.close, c.volume)).collect::<Vec<_>>();
+        // Dhan's quotes on the ex-date: today's prices, halved by the bonus, as traded.
+        let q = EodQuote { open: 1337.0, high: 1340.0, low: 1330.0, close: 1334.35, ltp: 1334.35, volume: 10_824_350.0 };
+        assert_eq!(b.write_provisional(ex, &[("RELIANCE_NS".to_string(), q)].into_iter().collect(), 1, 0.5).unwrap(), Some(1));
+        *b.listing.write().unwrap() = b.rebuild().unwrap();
+        b.bars.lock().unwrap().clear();
+        assert_eq!(b.listing.read().unwrap().stocks[0].actions, [(ex, 0.5)], "applied once, from NSE's PR file");
+        assert_eq!(b.listing.read().unwrap().provisional, [(ex, 1)]);
+        let before = older(&b);
+        assert_eq!(before.iter().map(|c| c.1).collect::<Vec<_>>(), [1355.0, 1327.85], "the days before halved once");
+        let all = b.bars("RELIANCE_NS", Interval::D1, None, None, 10);
+        assert_eq!(all.last().map(|c| (c.open_time, c.close)), Some((ex * DAY, 1334.35)), "the ex-date's own prices as they are");
+        // NSE's file of the ex-date: the same day, its own figures; the days before untouched.
+        tests::keep_day(&b, ex, &format!("{head}RELIANCE,EQ,1337,1340,1330,1334.35,1334.35,2655.7,10824350,1,x,1,INE002A01018,\n"));
+        assert!(b.listing.read().unwrap().provisional.is_empty());
+        assert_eq!(b.listing.read().unwrap().stocks[0].actions, [(ex, 0.5)]);
+        assert_eq!(older(&b), before, "only the replaced day can change");
+        assert_eq!(b.bars("RELIANCE_NS", Interval::D1, None, None, 10).len(), 3);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

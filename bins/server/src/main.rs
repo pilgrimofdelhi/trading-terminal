@@ -45,6 +45,7 @@ mod index_futures;
 mod intraday;
 mod intraday_backfill;
 mod dhan_daily;
+mod dhan_eod;
 mod journal;
 mod limits;
 mod liq_map;
@@ -425,6 +426,7 @@ async fn main() -> anyhow::Result<()> {
             let dhan = tradoor_brokers::DhanConfig::new(&cli.dhan_client_id, &cli.dhan_access_token, &cli.data_dir).map(|c| c.with_urls(tradoor_brokers::DhanUrls::from_env()).with_secrets_dir(&secrets).with_auto_renew(tradoor_brokers::config::flag_on(Some(&cli.dhan_auto_renew))));
             let brokers = brokers::Brokers::new(dhan, &cli.data_dir, Some(cli.owner.clone()));
             brokers.spawn_renewal();
+            brokers.spawn_token_check();
             let intraday = intraday::Intraday::open(&cli.data_dir);
             // Replay mode (development only, `TRADOOR_REPLAY`): past bars as the feed, on a clock of their own.
             let replay = replay::Replay::from_env()?;
@@ -436,6 +438,8 @@ async fn main() -> anyhow::Result<()> {
                 None => live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max),
             };
             intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe, cli.intraday_depth_days);
+            // Today's NSE bars from Dhan's quotes after the close, ahead of NSE's evening file (provisional).
+            dhan_eod::start(&brokers, &indices);
             // NIFTY/BANKNIFTY/SENSEX/BANKEX futures and BANKEX: their daily bars and search entries, from the broker.
             index_futures::start(&brokers, live.clone());
             let rvol = match &replay {

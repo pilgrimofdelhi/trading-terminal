@@ -314,6 +314,11 @@ function onKeyDown(e: KeyboardEvent): void {
     setPanelTimeframe(panel.id, stepTimeframe(timeframeOf(panel), e.key === 'ArrowLeft' ? -1 : 1, allTimeframes(doc.customTimeframes)));
     return;
   }
+  // Shift+B / Shift+S on a stock's chart: the paper order ticket (else, as any letter, the search).
+  if (e.shiftKey && (e.code === 'KeyB' || e.code === 'KeyS') && panel.type === 'chart' && chartControllers.get(panel.id)?.trade?.(e.code === 'KeyB' ? 'buy' : 'sell')) {
+    e.preventDefault();
+    return;
+  }
   // Letters only: typing a ticker opens the search with that letter already in it.
   if (/^[a-z]$/i.test(e.key)) {
     e.preventDefault();

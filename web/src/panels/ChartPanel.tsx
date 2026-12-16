@@ -5,7 +5,7 @@
  */
 import { batch, createEffect, createMemo, createResource, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { lazy } from '../lib/lazy';
-import { pricePick, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
+import { pricePick, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, paperShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
 import { Brand } from '../components/Brand';
 import { drawFavs, DrawingRail, favsOnChart, toolName, TOOLS } from './DrawingRail';
 import { call, debugClient, heardAt, holdChart, lastPrice, releaseChart, send } from '../engine/client';
@@ -33,7 +33,7 @@ import type { LastPrice } from '../lib/last-price';
 import { Icon, type IconName } from '../lib/icons';
 import { readJson, readPref, writePref } from '../lib/prefs';
 import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from '../lib/chart-view';
-import { candleStyles, CHART_THEME, LEGEND, UI_THEME, WATERMARK } from '../lib/theme';
+import { candleStyles, CHART_THEME, LEGEND, UI_THEME, volumeCandleStyles, WATERMARK } from '../lib/theme';
 import { contrastLib } from '../lib/contrast-lazy';
 import { circuitOf, classLine, facts, healthOf, resultsFact, withCircuit } from '../lib/stock-info';
 import { watchRvol, withLiveRvol, type RvolReading } from '../lib/rvol';
@@ -81,6 +81,11 @@ const REPLAY_STEPS = [
   { label: '1D', ms: 86_400_000 },
 ];
 const LiveEntry = lazy(() => import('../trade/LiveEntry'));
+// Trading from the chart on paper (docs/brokers/order-fields.md): loaded with the first NSE stock chart.
+const QuickTrade = lazy(() => import('../trade/ChartTrade').then((m) => ({ default: m.QuickTrade })));
+const TicketDock = lazy(() => import('../trade/ChartTrade').then((m) => ({ default: m.TicketDock })));
+const PaperLineX = lazy(() => import('../trade/ChartTrade').then((m) => ({ default: m.PaperLineX })));
+const TradeMenu = lazy(() => import('../trade/ChartTrade').then((m) => ({ default: m.TradeMenu })));
 const PhoneDesktops = lazy(() => import('../components/Desktops').then((m) => ({ default: m.PhoneDesktops })));
 const DrawingSettings = lazy(() => import('../components/DrawingSettings').then((m) => ({ default: m.DrawingSettings })));
 const StudySettings = lazy(() => import('../components/StudySettings').then((m) => ({ default: m.StudySettings })));
@@ -355,7 +360,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** The drawing whose settings dialog is open. */
   const [editing, setEditing] = createSignal<number | null>(null);
   /** The chart's menu, the TPO profile it was opened on, if any, and the bar with no footprint it may fill. */
-  const [menu, setMenu] = createSignal<{ x: number; y: number; tpo?: TpoHover; fill?: number; axis?: boolean } | null>(null);
+  const [menu, setMenu] = createSignal<{ x: number; y: number; tpo?: TpoHover; fill?: number; axis?: boolean; trade?: number } | null>(null);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   /** The workspace's theme with this chart's own look over it (Chart settings). */
   const look = createMemo(() => ({ ...doc.theme, ...props.panel.chartTheme }));
@@ -576,10 +581,15 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const heatOn = () => props.panel.heat === true && !props.training && !tpoShown() && !footprintOn() && !isRatio(market()) && !forceFlatRenderer();
   const lineOn = () => props.panel.line === true && !tpoShown() && !footprintOn();
   /** What the chart draws its bars as. TPO is one type: its period is picked in its quick settings. */
-  const chartType = () => (tpoShown() ? 'tpo' : footprintOn() ? 'footprint' : lineOn() ? 'line' : 'candles');
+  const volOn = () => props.panel.volCandles === true && !lineOn() && !tpoShown() && !footprintOn();
+  const chartType = () => (tpoShown() ? 'tpo' : footprintOn() ? 'footprint' : lineOn() ? 'line' : volOn() ? 'volcandles' : 'candles');
   const fittingSplits = () => TPO_SPLITS.filter((s) => tpoFits(s.value, timeframe()));
-  const chartTypes = (): { value: string; label: string; icon: IconName }[] => [
+  /** The bar under the legend has no volume: an index's, drawn as plain candles even as volume candles. */
+  const noVolume = () => /^Vol 0(\.0+)?$/.test(legend()?.volume ?? '');
+  const chartTypes = (): { value: string; label: string; icon: IconName; short?: string; hint?: string }[] => [
     { value: 'candles', label: 'Candles', icon: 'candles' },
+    // A market without volume (an index) draws them as plain candles: said beside the name.
+    { value: 'volcandles', label: 'Volume candles', short: 'Vol candles', icon: 'volcandles', hint: noVolume() ? 'no volume · plain' : undefined },
     { value: 'line', label: 'Line', icon: 'linechart' },
     ...(footprintable() ? [{ value: 'footprint', label: 'Footprint', icon: 'footprint' as const }] : []),
     ...(fittingSplits().length > 0 ? [{ value: 'tpo', label: 'TPO', icon: 'tpo' as const }] : []),
@@ -588,7 +598,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const setChartType = (type: string) => {
     const fits = fittingSplits();
     const tpo = type === 'tpo' ? (fits.find((s) => s.value === readPref('tpoSplit')) ?? fits.find((s) => s.value === '1d') ?? fits[0])?.value ?? '' : '';
-    patchPanel(id, { tpo, footprint: type === 'footprint', line: type === 'line' });
+    patchPanel(id, { tpo, footprint: type === 'footprint', line: type === 'line', volCandles: type === 'volcandles' || undefined });
     setTypeMenu(null);
   };
   const setTpoSplit = (value: string) => {
@@ -813,6 +823,20 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const top = box.getBoundingClientRect().top;
     if (style) void import('../trade/live-drag').then((m) => m.dragExit({ side, from: h.y, style, top, priceAt: (y) => call('priceAt', { id: sid, y }), show: setExitDrag, done: () => setOverEntry(null) }));
   };
+  // The paper order ticket (trade/ChartTrade): an NSE stock the paper broker trades, the buttons on (Chart settings → Status line).
+  const tradable = () => !props.training && !replaying() && props.panel.buySell !== false && /^index:[A-Z0-9&_.-]+_NS$/.test(market());
+  const [ticket, setTicket] = createSignal<{ side: 'buy' | 'sell'; type?: 'limit' | 'stop'; price?: number; n: number; quick?: boolean } | null>(null);
+  /** `quick`: from the BUY/SELL buttons, the small popover (until the full ticket is chosen). */
+  const openTicket = (side: 'buy' | 'sell', type?: 'limit' | 'stop', at?: number, quick?: boolean) => tradable() && setTicket({ side, type, price: at, n: Date.now(), quick });
+  createEffect(on(market, () => setTicket(null), { defer: true }));
+  const [overPaper, setOverPaper] = createSignal<{ id: number; y: number } | null>(null);
+  const paperShape = (shapeId: number) => (paperShapes()[market()] ?? [])[-5_000_000 - shapeId];
+  /** A working paper order's line under the pointer: its × to cancel it (or a line's tip, a ladder's stop orders). */
+  const hoveredPaper = () => {
+    const h = overPaper() ?? legend()?.live ?? null;
+    const st = h && h.id <= -5_000_000 && h.id > -6_000_000 ? paperShape(h.id)?.style : undefined;
+    return h && (st?.cancel || st?.tip) ? h : null;
+  };
   const hoveredAlert = () => {
     const h = overAlert() ?? legend()?.alert ?? null;
     const a = h && alertState.alerts.find((x) => x.id === h.id && x.active);
@@ -1020,6 +1044,11 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         pasteDrawing();
         return true;
       },
+      trade: (side) => {
+        if (!tradable()) return false;
+        openTicket(side);
+        return true;
+      },
     });
     setControllersChanged((n) => n + 1);
     onCleanup(() => {
@@ -1105,7 +1134,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   createEffect(() => send({ t: 'hidden', id: sid, value: [props.panel.hidden, 'ema200', ...(chartView().hideIndicators ? [props.panel.studies, ...LAYERS.map((l) => l.id), 'bt', 'bt-trades'] : [])].filter(Boolean).join(',') }));
   // The line chart rides with the styles: the engine draws the closes as a line where `price/line` has a width, in the theme's colour.
   // An area: the line with its colour faint under it.
-  createEffect(() => send({ t: 'studyStyles', id: sid, value: [serializeStyles(props.panel.studyStyles), lineOn() ? `price/line=${look().line ?? '#2962ff'},2${look().lineArea === '1' ? ';price/area=,1' : ''}` : '', candleStyles(look())].filter(Boolean).join(';') }));
+  createEffect(() => send({ t: 'studyStyles', id: sid, value: [serializeStyles(props.panel.studyStyles), lineOn() ? `price/line=${look().line ?? '#2962ff'},2${look().lineArea === '1' ? ';price/area=,1' : ''}` : '', candleStyles(look()), volumeCandleStyles(look(), volOn())].filter(Boolean).join(';') }));
   createEffect(() => send({ t: 'look', id: sid, value: { ...props.panel.chartTheme } }));
   // 1: logarithmic, 2: upside down, 4: on the left, 8: in percent.
   createEffect(() => send({ t: 'log', id: sid, value: +props.panel.log | (props.panel.invert ? 2 : 0) | (props.panel.axisLeft ? 4 : 0) | (props.panel.pct ? 8 : 0) }));
@@ -1169,6 +1198,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         ...(view.hidePositions ? [] : (traded()?.parts ?? [])).map((d, i) => ({ id: -3_000_000 - i, ...d, style: { ...d.style, locked: true } })),
         // The order system's lines that a drag acts on stay unlocked (`live`); the rest the pointer passes through.
         ...(props.training?.overlay() ?? (view.hidePositions ? [] : liveShapes()[market()]) ?? []).map((d, i) => ({ id: -2_000_000 - i, ...d, style: { ...d.style, locked: !d.style.live } })),
+        // Paper orders, positions and the open ticket's lines (trade/paper-lines); a drag acts on those `live`.
+        ...(props.training || (view.hidePositions && !ticket()) ? [] : (paperShapes()[market()] ?? [])).map((d, i) => ({ id: -5_000_000 - i, ...d, style: { ...d.style, locked: !d.style.live } })),
       ],
     });
   });
@@ -1640,6 +1671,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         break;
       case 'drawingChanged':
         if (e.id <= -2_000_000 && e.id > -3_000_000 && !props.training) void liveDrag(e.id, e.points[0]?.price);
+        else if (e.id <= -5_000_000 && e.id > -6_000_000) void import('../trade/paper-lines').then((m) => m.dropLine(paperShape(e.id)?.style, e.points[0]?.price));
         else void changeDrawing(e.id, { points: e.points });
         break;
       case 'editRequested':
@@ -1647,6 +1679,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         if (e.id >= 0) setEditing(e.id);
         break;
       case 'delete':
+        // A paper line is cancelled by its ×, never by the Delete key.
+        if (e.id <= -5_000_000 && e.id > -6_000_000) break;
         if (editing() === e.id) setEditing(null);
         void deleteDrawing(e.id);
         break;
@@ -2053,13 +2087,13 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         <button
           ref={typeButton}
           class="tb chart-type"
-          data-tip="How the bars are drawn: candles, a line through the closes, the footprint's volume by price, or TPO profiles"
+          data-tip="How the bars are drawn: candles, volume candles (bodies as wide as their volume), a line through the closes, the footprint's volume by price, or TPO profiles"
           aria-haspopup="menu"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => setTypeMenu((v) => (v === null ? typeButton.offsetLeft - bar.scrollLeft : null))}
         >
           <Icon name={chartTypes().find((t) => t.value === chartType())?.icon ?? 'candles'} size={14} />
-          <span class="tb-word">{tl(chartTypes().find((t) => t.value === chartType())?.label ?? 'Candles')}</span>
+          <span class="tb-word">{tl(chartTypes().find((t) => t.value === chartType())?.short ?? chartTypes().find((t) => t.value === chartType())?.label ?? 'Candles')}</span>
           <Icon name="chevron" size={10} />
         </button>
 {/* Gone on a footprint or TPO chart, whose cells and profiles the heatmap would only crowd. */}
@@ -2165,6 +2199,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                 <button role="menuitemradio" aria-checked={chartType() === t.value} classList={{ cur: chartType() === t.value }} onClick={() => setChartType(t.value)}>
                   <Icon name={t.icon} size={14} />
                   <span>{tl(t.label)}</span>
+                  <Show when={t.hint}>{(h) => <span class="dim type-hint">{tl(h())}</span>}</Show>
                   <Show when={chartType() === t.value}>
                     <Icon name="check" size={13} stroke={2.2} />
                   </Show>
@@ -2425,8 +2460,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               setMenu({ x: Math.max(0, Math.min(p.x, box.clientWidth - 220)), y: Math.max(0, Math.min(p.y, box.clientHeight - 170)), axis: true });
               return;
             }
-            // On a drawing: that drawing's own menu, a locked one's too; else the chart's.
-            void call('drawingAt', { id: sid, x: p.x, y: p.y }).then((hit) => {
+            // On a drawing: that drawing's own menu, a locked one's too; else the chart's (with "Buy limit at" on a stock).
+            const at = tradable() ? call('priceAt', { id: sid, y: p.y }).catch(() => null) : Promise.resolve(null);
+            void Promise.all([call('drawingAt', { id: sid, x: p.x, y: p.y }), at]).then(([hit, level]) => {
               if (hit !== null && drawings().some((d) => d.id === hit)) {
                 setMenu(null);
                 setOrderOpen(false);
@@ -2436,7 +2472,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               // On a TPO profile: that profile's own menu, over the chart's.
               const profile = tpoShown() ? (legend()?.tpo ?? undefined) : undefined;
               const fill = fillable();
-              setMenu({ x: Math.max(0, Math.min(p.x, box.clientWidth - 220)), y: Math.max(0, Math.min(p.y, box.clientHeight - (profile ? 300 : fill === undefined ? 120 : 150))), tpo: profile, fill });
+              const trade = typeof level === 'number' && level > 0 ? level : undefined;
+              setMenu({ x: Math.max(0, Math.min(p.x, box.clientWidth - 220)), y: Math.max(0, Math.min(p.y, box.clientHeight - (profile ? 300 : fill === undefined ? 120 : 150) - (trade ? 100 : 0))), tpo: profile, fill, trade });
             });
           }}
         >
@@ -2606,6 +2643,12 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           </Show>
           <Show when={hoveredFlow()}>{(h) => <FlowLens mark={h().mark} x={h().x} y={h().y} box={box} market={market()} />}</Show>
           <Show when={hoveredEvent()}>{(h) => <EventLens event={h().e} x={h().x} y={h().y} box={box} />}</Show>
+          <Show when={!dragging() && hoveredPaper()}>
+            {(h) => <PaperLineX style={paperShape(h().id)!.style} label={paperShape(h().id)!.label} y={h().y} right={(box?.clientWidth ?? 0) - plotRight() + 6} onEnter={() => setOverPaper(h())} onLeave={() => setOverPaper(null)} />}
+          </Show>
+          <Show when={tradable() && ticket()}>
+            {(t) => <TicketDock chartId={id} market={market()} last={price()?.price ?? null} seed={t()} right={(box?.clientWidth ?? 0) - plotRight()} narrow={(box?.clientWidth ?? 0) < 520} onClose={() => setTicket(null)} />}
+          </Show>
           <Show when={!props.training && hoveredEntry()}>
             {(h) => (
               <LiveEntry
@@ -2711,6 +2754,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                 )}
               </Show>
             </div>
+            <Show when={tradable() && !mobile() && axisX() >= 300}>
+              <QuickTrade market={market()} last={price()?.price ?? null} onOpen={(side, at) => openTicket(side, undefined, at ?? undefined, true)} />
+            </Show>
             <Show when={!props.panel.legendShut}>
               <For each={layers()}>{(layer) => <LayerRow label={named(layerLabel(layer.id, layer.label))} off={hidden().has(layer.id) || chartView().hideIndicators} locked={chartView().lockIndicators} onToggle={() => toggleLayer(layer.id)} onRemove={() => removeLayer(layer.id)} onSettings={() => editStudy(layer.id)} />}</For>
               {/* An Indian stock's info box, turned on and off from its eye like an indicator. */}
@@ -2879,6 +2925,17 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                   />
                 </Show>
                 <Show when={!m().axis}>
+                <Show when={m().trade && tradable() ? m().trade : undefined}>
+                  {(at) => (
+                    <TradeMenu
+                      at={at()}
+                      pick={(side, type) => {
+                        setMenu(null);
+                        openTicket(side, type, at());
+                      }}
+                    />
+                  )}
+                </Show>
                 <Show when={m().tpo}>
                   {(h) => (
                     <>

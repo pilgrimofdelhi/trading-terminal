@@ -28,6 +28,9 @@ const IST = 19_800_000;
 /** Asked again this often while a script reads it: NSE gives a day's once, after the close. */
 const REFRESH_MS = 30 * 60_000;
 
+/** The UTC midnight of the day `ms` falls in, in India: as the server dates a day's row. */
+const dayOf = (ms: number): number => Math.floor((ms + IST) / DAY) * DAY;
+
 /** The rows folded into bars opening at `time`, `barMs` long, into `out` at `at`, a column of `n` after another. */
 export function foldDelivery(rows: readonly DeliveryRow[], time: Float64Array, barMs: number, out: Float64Array, at: number): void {
   const n = time.length;
@@ -38,15 +41,17 @@ export function foldDelivery(rows: readonly DeliveryRow[], time: Float64Array, b
   if (barMs < DAY) {
     const byDay = new Map(rows.map((r) => [r[0], r]));
     for (let i = 0; i < n; i += 1) {
-      const r = byDay.get(Math.floor((time[i]! + IST) / DAY) * DAY);
+      const r = byDay.get(dayOf(time[i]!));
       if (r) put(i, r[1], r[2] ?? Number.NaN);
     }
     return;
   }
   let r = 0;
   for (let i = 0; i < n; i += 1) {
-    const from = time[i]!;
-    const to = i + 1 < n ? time[i + 1]! : from + barMs;
+    // By the day each bar opens in India: a daily bar opening at UTC or Indian midnight, or at
+    // 09:15 there, is that day's, never the day before's.
+    const from = dayOf(time[i]!);
+    const to = i + 1 < n ? dayOf(time[i + 1]!) : from + barMs;
     while (r < rows.length && rows[r]![0] < from) r += 1;
     let [pct, shares, count] = [0, 0, 0];
     for (; r < rows.length && rows[r]![0] < to; r += 1, count += 1) {
@@ -67,7 +72,9 @@ export class Delivery {
     readonly market: string,
     private readonly barMs: number,
     private readonly due: () => void,
-    private readonly get: typeof fetch = fetch,
+    // Called as a plain function: `this.get(…)` would call the browser's own fetch on this
+    // object, which it refuses ("Illegal invocation"), and nothing was ever asked for.
+    private readonly get: typeof fetch = (input, init) => fetch(input, init),
   ) {
     void this.load();
     this.timer = setInterval(() => void this.load(), REFRESH_MS);
@@ -87,8 +94,9 @@ export class Delivery {
       if (!Array.isArray(got) || req !== this.request) return;
       this.rows = got.filter((r): r is DeliveryRow => Array.isArray(r) && typeof r[0] === 'number' && typeof r[1] === 'number');
       this.due();
-    } catch {
-      // The server away: what it had stays, and it asks again next time.
+    } catch (e) {
+      // The server away: what it had stays, and it asks again next time. Said, so a fault here shows.
+      console.warn('delivery:', e);
     }
   }
 

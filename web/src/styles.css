@@ -686,6 +686,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .menu.type-menu { min-width: 168px; padding: 3px 0; }
 .menu.type-menu button { justify-content: flex-start; gap: 10px; padding: 6px 10px; font-size: .75rem; }
 .menu.type-menu button > span { flex: 1; }
+.menu.type-menu button > span.type-hint { flex: 0 0 auto; font-size: .6875rem; }
 .menu.type-menu button > svg:first-child { color: var(--muted); }
 .menu.type-menu button.cur > svg { color: var(--primary); }
 .menu-head { padding: 6px 8px 2px; color: var(--dim); font-size: .625rem; letter-spacing: 0.1em; text-transform: uppercase; }

@@ -77,7 +77,7 @@ pub struct Carry {
 #[serde(rename_all = "camelCase")]
 pub struct Moment {
     pub ts: i64,
-    /// `signal`, `ticket`, `order`, `fill`, `stop`, `partial`, `exit`, `review`, `carry`, `interest`, `closed`, `note`.
+    /// `signal`, `ticket`, `order`, `fill`, `stop`, `partial`, `exit`, `review`, `carry`, `interest`, `closed`, `note`, `plan` (an exit plan set).
     pub kind: String,
     pub text: String,
 }
@@ -339,6 +339,7 @@ fn exit_reason_text(r: &str) -> &str {
         "gapOpen" => "opened below the stop",
         "target" => "target",
         "squareOff" => "square-off",
+        "timeExit" => "time exit",
         "manual" => "manual exit",
         "kill" => "kill switch",
         "paperReset" => "paper reset",
@@ -386,6 +387,8 @@ pub struct PaperBuilder {
     entry_order: HashMap<String, Value>,
     /// The reason of the partial and the exit ordered, by position, for the fill that follows.
     partial_why: HashMap<String, String>,
+    /// When a position's last plan target was reached (its tranches on one order share it).
+    tranche_at: HashMap<String, i64>,
     exit_why: HashMap<String, (String, bool)>,
     pub adherence: Vec<Adherence>,
     /// The paper account's capital, when a line told it (risk %), and each position's at its entry.
@@ -469,6 +472,29 @@ impl PaperBuilder {
                     r.note(t, "partial", format!("Partial ordered: {qty} at {} — {reason}", inr(limit)));
                 }
                 self.partial_why.insert(pos, reason);
+            }
+            // An exit plan's target reached (manual orders): its sale is a tranche, "Target 1" (or "Targets 1+2" on one order).
+            "tranche" => {
+                let n = v.get("target").and_then(Value::as_u64).unwrap_or(0);
+                let (qty, limit, price) = (f(v, "qty").unwrap_or(0.0), f(v, "limit").unwrap_or(0.0), f(v, "price").unwrap_or(0.0));
+                // Targets reached on one price go as one order: "Targets 1+2".
+                let reason = match self.partial_why.get(&pos) {
+                    Some(w) if w.starts_with("Target") && self.tranche_at.get(&pos) == Some(&t) => format!("{}+{n}", w.replacen("Target ", "Targets ", 1)),
+                    _ => format!("Target {n}"),
+                };
+                self.tranche_at.insert(pos.clone(), t);
+                if let Some(r) = self.rec(&pos) {
+                    r.note(t, "partial", format!("Target {n} ({}) reached: {qty} ordered at {}", inr(price), inr(limit)));
+                }
+                self.partial_why.insert(pos, reason);
+            }
+            "planSet" => {
+                let targets = v.get("targets").and_then(Value::as_array).map(|a| a.iter().map(|x| format!("{} at {}", f(x, "qty").unwrap_or(0.0), inr(f(x, "price").unwrap_or(0.0)))).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                let trail = v.get("trail").and_then(|x| s(x, "kind")).map(|k| format!(", trail {k}")).unwrap_or_default();
+                let be = if v.get("breakevenAfterTp1").and_then(Value::as_bool).unwrap_or(false) { ", breakeven after target 1" } else { "" };
+                if let Some(r) = self.rec(&pos) {
+                    r.note(t, "plan", format!("Exit plan: {}{be}{trail}", if targets.is_empty() { "no targets".into() } else { targets }));
+                }
             }
             "exit" => {
                 let reason = s(v, "reason").unwrap_or("manual").to_string();
@@ -610,8 +636,10 @@ impl PaperBuilder {
         let slip = expected.map(|e| format!(" (asked {})", inr(e))).unwrap_or_default();
         match role.as_str() {
             "partial" => {
+                // A plan's target: "Target 1", the tranche it sold.
                 let reason = partial_why.unwrap_or_else(|| "Partial".into());
-                r.note(t, "fill", format!("Sold {qty} at {}{slip} — partial", inr(price)));
+                let what = if reason.starts_with("Target") { reason.to_lowercase() } else { "partial".into() };
+                r.note(t, "fill", format!("Sold {qty} at {}{slip} — {what}", inr(price)));
                 r.partials.push(Leg { ts: t, qty, price, expected, reason, gap: false });
             }
             "stop" => {

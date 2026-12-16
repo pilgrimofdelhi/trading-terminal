@@ -554,6 +554,7 @@ const EXIT: Record<string, string> = {
   gapOpen: 'Opened below stop',
   target: 'Target',
   squareOff: 'Square-off',
+  timeExit: 'Time exit',
   manual: 'Manual exit',
   kill: 'Kill switch',
   paperReset: 'Paper reset',

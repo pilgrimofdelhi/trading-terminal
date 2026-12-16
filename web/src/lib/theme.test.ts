@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 import { assertEquals } from 'jsr:@std/assert@1';
-import { candleStyles, readableOn } from './theme.ts';
+import { candleStyles, readableOn, volumeCandleStyles } from './theme.ts';
 
 Deno.test('the candles as they always were send nothing; each part changed sends its own entry', () => {
   assertEquals(candleStyles({}), '');
@@ -44,4 +44,13 @@ Deno.test('a colour reads on a background when their brightness is apart', () =>
   assertEquals(readableOn('#000000', '#FFFFFF'), true);
   assertEquals(readableOn('#a4c588', '#0f0f0f'), true);
   assertEquals(readableOn('#283B39', '#0F0F0F'), false);
+});
+
+Deno.test('volume candles: the switch, a rolling reference and the exaggeration, and nothing when drawn otherwise', () => {
+  assertEquals(volumeCandleStyles({ volRef: '50', volExag: '150' }, false), '');
+  assertEquals(volumeCandleStyles({}, true), 'price/volBody=1');
+  assertEquals(volumeCandleStyles({ volRef: '0', volExag: '100' }, true), 'price/volBody=1', 'the visible bars, as is: the defaults');
+  assertEquals(volumeCandleStyles({ volRef: '50', volExag: '150' }, true), 'price/volBody=1;price/volRef=50;price/volExag=150');
+  assertEquals(volumeCandleStyles({ volRef: 'x', volExag: '9000' }, true), 'price/volBody=1', 'nothing that is no setting');
+  assertEquals(candleStyles({ volRef: '50', volExag: '150' }), '', 'not the candles’ own entries');
 });

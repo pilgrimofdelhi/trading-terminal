@@ -14,6 +14,8 @@ import { sessionAt } from './market-clock';
 import { tickerSymbol } from './mtf';
 import { authHeaders } from './owner';
 import { everyVisible } from './visible-poll';
+import type { ExitPlanSpec, ExitPlanState, PresetInfo } from './exit-plan';
+import type { EntrySpec } from './ladder';
 
 // ---------------------------------------------------------------- the contract
 
@@ -157,6 +159,54 @@ export interface Position {
   opened: number;
   status: 'open' | 'closed';
   exitReason: string | null;
+  /** The owner's take-profit (the chart ticket's target); null when none, or from an older server. */
+  target: number | null;
+  /** The exit plan the order asked for (docs/design/exit-plans.md); absent when none. */
+  exitPlan?: ExitPlanState;
+  /** A manual order's (the chart ticket's): exits only as the owner asked, never by the rulebook. */
+  manual?: boolean;
+  /** An older scale-in ladder's: one stop order per filled rung, all at `stop` (docs/design/entries.md); absent for any other position. */
+  stops?: RungStop[];
+  /** A rung of a ladder of independent rungs: its own trade, with its own stop and target. */
+  ladderId?: string;
+  rung?: number;
+}
+
+/** A filled rung's own stop order, at its ladder position's one stop price. */
+export interface RungStop {
+  rung: number;
+  /** Shares on its stop order: working, or sold when it filled; 0 with none. */
+  qty: number;
+  /** The rung's shares bought, and of them still held. */
+  filledQty: number;
+  heldQty: number;
+  orderId: string | null;
+  /** Its stop order's state; null when it has none (its shares sold by a target, say). */
+  status: 'open' | 'filled' | 'cancelled' | 'rejected' | null;
+}
+
+/** A paper order working now (`GET /api/trade/orders`): the chart draws it. */
+export interface WorkingOrder {
+  id: string;
+  market: string;
+  symbol: string;
+  side: 'buy' | 'sell';
+  qty: number;
+  filledQty: number;
+  kind: OrderKind;
+  price: number | null;
+  trigger: number | null;
+  product: string;
+  /** Its managed position's, where it is one's: `entry`, `stop`, `partial` or `exit`; null for a plain order. */
+  positionId: string | null;
+  role: 'entry' | 'stop' | 'partial' | 'exit' | null;
+  /** A managed entry's stop and target. */
+  stop: number | null;
+  target: number | null;
+  /** A ladder's rung (1 the top) and its ladder; a breakout's order. */
+  rung?: number;
+  ladderId?: string;
+  breakoutId?: string;
 }
 
 export interface Risk {
@@ -216,6 +266,66 @@ export interface ManualOrder {
   trigger?: number;
   product: OrderProduct;
   stop?: number;
+  /** With `stop` on an intraday or MTF buy: the managed position is sold whole once the price reaches it. */
+  target?: number;
+  validity?: 'day' | 'ioc';
+  disclosedQty?: number;
+  amo?: boolean;
+  /** The ticket's idempotency key: the same tag twice the same day is one order. */
+  tag?: string;
+  /**
+   * How the position comes off (docs/design/exit-plans.md), with `stop`. Not with
+   * `target` (refused), except `{ preset: 'allAtTarget' }`, which is `target` itself
+   * (with a trail or time exit beside it, a plan of one 100% target there).
+   */
+  exitPlan?: ExitPlanSpec;
+  /** A breakout or a scale-in ladder (docs/design/entries.md): the server sets the kind and prices from it. */
+  entry?: EntrySpec;
+}
+
+/** A breakout armed or working (`GET /api/trade/entries`). */
+export interface BreakoutEntry {
+  id: string;
+  market: string;
+  level: number;
+  limit: number | null;
+  on: 'touch' | 'close5m';
+  validity: 'day' | 'gtc';
+  qty: number;
+  stop: number | null;
+  status: EntryStatus;
+  orderId: string | null;
+  reason: string | null;
+}
+export type EntryStatus = 'armed' | 'working' | 'filled' | 'cancelled' | 'ended';
+/** A ladder of today's: its rungs and their state. */
+export interface LadderEntry {
+  id: string;
+  market: string;
+  /** An older ladder's one stop; an independent one's lowest rung stop. */
+  stop: number;
+  working: boolean;
+  filledQty: number;
+  plannedQty: number;
+  rungs: LadderRungState[];
+  /** Each rung its own trade (docs/design/entries.md); false for a ladder from an older book. */
+  independent?: boolean;
+  /** An independent ladder's rungs still holding shares, their shares, and how many have a stop working. */
+  openRungs?: number;
+  heldQty?: number;
+  stopsWorking?: number;
+}
+export interface LadderRungState {
+  n: number;
+  price: number;
+  qty: number;
+  status: EntryStatus;
+  orderId: string | null;
+  fillPrice: number | null;
+  /** An independent rung's own stop and target, and its position once filled. */
+  stop?: number | null;
+  target?: number | null;
+  positionId?: string | null;
 }
 
 // ---------------------------------------------------------------- reading answers
@@ -323,6 +433,15 @@ export function parseTickets(raw: unknown): Ticket[] {
   }).filter((t) => t.id);
 }
 
+const PRESET_IDS = ['allAtTarget', 'rulebook', 'thirds', 'custom'] as const;
+
+/** `GET /api/trade/exit-presets`: the named plans; an unknown id is left out. */
+export function parsePresets(raw: unknown): PresetInfo[] {
+  return list(raw, (o) => ({ id: oneOf(o.id, PRESET_IDS, 'custom'), known: PRESET_IDS.includes(o.id as never), name: text(o.name), about: text(o.about), default: o.default === true, spec: (isObj(o.spec) ? o.spec : {}) as ExitPlanSpec }))
+    .filter((p) => p.known)
+    .map(({ known: _, ...p }) => p);
+}
+
 export function parsePositions(raw: unknown): Position[] {
   return list(raw, (o) => {
     const market = text(o.market);
@@ -348,8 +467,121 @@ export function parsePositions(raw: unknown): Position[] {
       opened: epochMs(o.opened),
       status: o.status === 'closed' ? ('closed' as const) : ('open' as const),
       exitReason: textOrNull(o.exitReason),
+      target: numOrNull(o.target),
+      ...(isObj(o.exitPlan) ? { exitPlan: o.exitPlan as unknown as ExitPlanState } : {}),
+      ...(o.manual === true ? { manual: true } : {}),
+      ...(Array.isArray(o.stops) ? { stops: parseRungStops(o.stops) } : {}),
+      ...(typeof o.ladderId === 'string' && typeof o.rung === 'number' ? { ladderId: o.ladderId, rung: o.rung } : {}),
     };
   }).filter((p) => p.id);
+}
+
+const STOP_STATES = ['open', 'filled', 'cancelled', 'rejected'] as const;
+
+/** A ladder position's `stops`: one per filled rung, in fill order. */
+export function parseRungStops(raw: unknown): RungStop[] {
+  return list(raw, (o) => ({
+    rung: num(o.rung),
+    qty: num(o.qty),
+    filledQty: num(o.filledQty),
+    heldQty: num(o.heldQty),
+    orderId: textOrNull(o.orderId),
+    status: STOP_STATES.includes(o.status as never) ? (o.status as RungStop['status']) : null,
+  })).filter((s) => s.rung > 0);
+}
+
+/** `GET /api/trade/instrument`: what the chart's ticket asks first. */
+export interface InstrumentFacts {
+  market: string;
+  tick: number;
+  last: number | null;
+  mtf: { eligible: boolean; leverage: number | null };
+  misLeverage: number;
+  open: boolean;
+  /** Shares a sell may close, by product: held less what is on sell orders. */
+  sellable: { intraday: number; cnc: number; mtf: number };
+  /** A managed position is open in it (a sell exits it from Positions). */
+  managed: boolean;
+}
+
+export function parseInstrument(raw: unknown): InstrumentFacts | null {
+  if (!isObj(raw)) return null;
+  const m = isObj(raw.mtf) ? raw.mtf : {};
+  const s = isObj(raw.sellable) ? raw.sellable : {};
+  const tick = num(raw.tick, 0.05);
+  return {
+    market: text(raw.market),
+    tick: tick > 0 ? tick : 0.05,
+    last: numOrNull(raw.last),
+    mtf: { eligible: m.eligible === true, leverage: numOrNull(m.leverage) },
+    misLeverage: num(raw.misLeverage, 5),
+    open: raw.open === true,
+    sellable: { intraday: num(s.intraday), cnc: num(s.cnc), mtf: num(s.mtf) },
+    managed: raw.managed === true,
+  };
+}
+
+export function parseOrders(raw: unknown): WorkingOrder[] {
+  return list(raw, (o) => {
+    const market = text(o.market);
+    const role = oneOf(o.role, ['entry', 'stop', 'partial', 'exit'] as const, 'entry');
+    return {
+      id: text(o.id),
+      market,
+      symbol: text(o.symbol) || symbolFromMarket(market),
+      side: o.side === 'sell' ? ('sell' as const) : ('buy' as const),
+      qty: num(o.qty),
+      filledQty: num(o.filledQty),
+      kind: oneOf(o.kind, ['limit', 'market', 'sl', 'slm'] as const, 'limit'),
+      price: numOrNull(o.price),
+      trigger: numOrNull(o.trigger),
+      product: text(o.product),
+      positionId: textOrNull(o.positionId),
+      role: o.role == null ? null : role,
+      stop: numOrNull(o.stop),
+      target: numOrNull(o.target),
+      ...(typeof o.rung === 'number' ? { rung: o.rung, ladderId: text(o.ladderId) } : {}),
+      ...(typeof o.breakoutId === 'string' ? { breakoutId: o.breakoutId } : {}),
+    };
+  }).filter((o) => o.id);
+}
+
+const ENTRY_STATUSES = ['armed', 'working', 'filled', 'cancelled', 'ended'] as const;
+/** `GET /api/trade/entries`: breakouts and ladders, for the chart's lines. */
+export function parseEntries(raw: unknown): { breakouts: BreakoutEntry[]; ladders: LadderEntry[] } | null {
+  if (!isObj(raw)) return null;
+  const breakouts = list(raw.breakouts, (b) => ({
+    id: text(b.id),
+    market: text(b.market),
+    level: num(b.level),
+    limit: numOrNull(b.limit),
+    on: b.on === 'close5m' ? ('close5m' as const) : ('touch' as const),
+    validity: b.validity === 'gtc' ? ('gtc' as const) : ('day' as const),
+    qty: num(b.qty),
+    stop: numOrNull(b.stop),
+    status: oneOf(b.status, ENTRY_STATUSES, 'ended'),
+    orderId: textOrNull(b.orderId),
+    reason: textOrNull(b.reason),
+  }));
+  const ladders = list(raw.ladders, (l) => ({
+    id: text(l.id),
+    market: text(l.market),
+    stop: num(l.stop),
+    working: l.working === true,
+    filledQty: num(l.filledQty),
+    plannedQty: num(l.plannedQty),
+    rungs: list(l.rungs, (r): LadderRungState => ({
+      n: num(r.n),
+      price: num(r.price),
+      qty: num(r.qty),
+      status: oneOf(r.status, ENTRY_STATUSES, 'cancelled'),
+      orderId: textOrNull(r.orderId),
+      fillPrice: numOrNull(r.fillPrice),
+      ...('stop' in r ? { stop: numOrNull(r.stop), target: numOrNull(r.target), positionId: textOrNull(r.positionId) } : {}),
+    })),
+    ...(l.independent === true ? { independent: true, openRungs: num(l.openRungs), heldQty: num(l.heldQty), stopsWorking: num(l.stopsWorking) } : {}),
+  }));
+  return { breakouts, ladders };
 }
 
 export function parseRisk(raw: unknown): Risk | null {
@@ -473,6 +705,23 @@ export const api = {
     call(`/tickets/${enc(id)}/confirm`, { method: 'POST', body: qty === undefined ? undefined : { qty }, notFound: 'This ticket is gone: it expired or was already handled.' }, ok, f),
   reject: (id: string, f?: typeof fetch) => call(`/tickets/${enc(id)}/reject`, { method: 'POST', notFound: 'This ticket is gone: it expired or was already handled.' }, ok, f),
   order: (o: ManualOrder, f?: typeof fetch) => call('/orders', { method: 'POST', body: o }, ok, f),
+  /** The order placed: its id, status and the managed position it opens, if any. */
+  place: (o: ManualOrder, f?: typeof fetch) =>
+    call('/orders', { method: 'POST', body: o }, (r) => (isObj(r) ? { orderId: text(r.orderId), status: text(r.status), positionId: textOrNull(r.positionId), message: textOrNull(r.message), warnings: Array.isArray(r.warnings) ? r.warnings.filter((w): w is string => typeof w === 'string') : [], repeat: r.repeat === true } : null), f),
+  orders: (f?: typeof fetch) => call('/orders', {}, parseOrders, f),
+  /** The exit presets with the settings' figures (`GET /api/trade/exit-presets`). */
+  exitPresets: (f?: typeof fetch) => call('/exit-presets', {}, parsePresets, f),
+  /** The ticket's exit plan checked and sized as the order would be, nothing placed: its warnings, or a refusal. */
+  checkExitPlan: (b: { market: string; qty: number; entry: number; stop: number; product: 'intraday' | 'mtf'; exitPlan: ExitPlanSpec }, f?: typeof fetch) =>
+    call('/exit-plan/check', { method: 'POST', body: b }, (r) => (isObj(r) ? { warnings: Array.isArray(r.warnings) ? r.warnings.filter((w): w is string => typeof w === 'string') : [] } : null), f),
+  instrument: (market: string, f?: typeof fetch) => call(`/instrument?market=${enc(market)}`, {}, parseInstrument, f),
+  /** Breakouts and ladders (docs/design/entries.md). */
+  entries: (f?: typeof fetch) => call('/entries', {}, parseEntries, f),
+  /** A breakout no longer waits, or a ladder's unfilled rungs go (the shares bought keep their stop). */
+  cancelEntry: (id: string, f?: typeof fetch) => call(`/entries/${enc(id)}/cancel`, { method: 'POST', notFound: 'That entry is gone.' }, ok, f),
+  cancelOrder: (id: string, f?: typeof fetch) => call(`/orders/${enc(id)}/cancel`, { method: 'POST', notFound: 'That order is no longer working.' }, ok, f),
+  modifyOrder: (id: string, change: { price?: number; trigger?: number }, f?: typeof fetch) => call(`/orders/${enc(id)}/modify`, { method: 'POST', body: change, notFound: 'That order is no longer working.' }, ok, f),
+  setTarget: (id: string, target: number | null, f?: typeof fetch) => call(`/positions/${enc(id)}/target`, { method: 'POST', body: { target }, notFound: 'That position is no longer open.' }, ok, f),
   positions: (f?: typeof fetch) => call('/positions', {}, parsePositions, f),
   exit: (id: string, qty: number | undefined, f?: typeof fetch) => call(`/positions/${enc(id)}/exit`, { method: 'POST', body: qty === undefined ? undefined : { qty }, notFound: 'That position is no longer open.' }, ok, f),
   moveStop: (id: string, stop: number, f?: typeof fetch) => call(`/positions/${enc(id)}/stop`, { method: 'POST', body: { stop }, notFound: 'That position is no longer open.' }, ok, f),

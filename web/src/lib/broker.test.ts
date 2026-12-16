@@ -1,7 +1,7 @@
 /// <reference lib="deno.ns" />
 /// <reference lib="dom" />
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { backfillText, type Backfill, type Broker, cleanToken, etaText, feedText, hoursLeft, jwtExpiry, leftText, lightOf, needsToken, type NseSession, renewText, saveError, sessionText, setToken, tokenProblem, untilText } from './broker.ts';
+import { backfillText, type Backfill, type Broker, cleanToken, etaText, feedText, hoursLeft, jwtExpiry, leftText, lightOf, needsToken, type NseSession, pasteOpen, tokenLine, renewText, saveError, sessionText, setToken, tokenProblem, untilText } from './broker.ts';
 
 const H = 3_600_000;
 // Monday 14 Dec 2026, 11:00 IST.
@@ -169,6 +169,8 @@ Deno.test('the history download: progress, waiting, and up to date', () => {
   assertEquals(backfillText(fill({ queued: 2 }))!.text, 'History up to date · 2 charts waiting');
   assert(backfillText(fill({ phase: 'waiting-for-token' }))!.text.includes('waiting for a new token'));
   assert(backfillText(fill({ phase: 'market-hours' }))!.text.includes('after the market closes'));
+  assertEquals(backfillText(fill({ phase: 'failing', lastError: 'broker error 400 DH-910: Something went wrong' }))!.text, 'History download paused: Dhan refuses requests (400 DH-910: Something went wrong), trying again in 15 min');
+  assertEquals(backfillText(fill({ resting: 12 }))!.text, 'History download: 12 markets to ask again later');
   assertEquals(etaText(30), 'under a minute left');
   assertEquals(etaText(4200), '~1h 10m left');
 });
@@ -230,4 +232,28 @@ Deno.test('the renewal line says on, renewed, or failed, in plain words', () => 
   // A server that does not renew says nothing of it.
   assertEquals(renewText(undefined, now, IST), null);
   assertEquals(renewText(dhan().renew, now, IST), null);
+});
+
+Deno.test('the token says whether Dhan takes it, and the paste box opens only when needed', () => {
+  const exp = NOW + 20 * H;
+  const t = { valid: true, expiresAt: exp };
+  const ok = dhan({ token: t, tokenCheck: { state: 'ok', at: NOW - 2 * 60_000, error: null } });
+  assertEquals(tokenLine(ok, NOW, 330), { tone: 'bull', text: 'Token ✓ working · valid until 15 Dec 07:00 · 20h left (checked 2 min ago)' });
+  assertEquals(pasteOpen(ok, NOW), false, 'behind Replace token');
+  const checking = dhan({ token: t, tokenCheck: { state: 'checking', at: null, error: null } });
+  assertEquals(tokenLine(checking, NOW, 330).text, 'Token saved, checking with Dhan… · valid until 15 Dec 07:00 · 20h left');
+  assertEquals(tokenLine(dhan({ token: t, tokenCheck: { state: 'checking', at: null, error: 'Dhan could not be reached' } }), NOW, 330).tone, 'warn');
+  const rejected = dhan({ token: t, tokenCheck: { state: 'rejected', at: NOW, error: 'Dhan rejected this token (Invalid Token)' } });
+  assertEquals(tokenLine(rejected, NOW, 330), { tone: 'bear', text: 'Dhan rejected this token (Invalid Token): paste a new one' });
+  assertEquals(pasteOpen(rejected, NOW), true);
+  assertEquals(lightOf(rejected, NOW)!.label, 'Dhan token rejected');
+  assertEquals(tokenLine(dhan({ token: { valid: false, expiresAt: null }, tokenCheck: { state: 'none', at: null, error: null } }), NOW, 330).text, 'No token: paste one below');
+  assertEquals(pasteOpen(dhan({ token: { valid: false, expiresAt: null } }), NOW), true);
+  // The feed refused an older token; Dhan takes the one pasted since: working, not "expired".
+  const pasted = dhan({ token: t, feed: { state: 'authExpired' }, tokenCheck: { state: 'ok', at: NOW, error: null } });
+  assertEquals(lightOf(pasted, NOW)!.label === 'Dhan token expired', false);
+  assertEquals(pasteOpen(pasted, NOW), false);
+  // Running out soon: open again, the line amber.
+  const soon = dhan({ token: { valid: true, expiresAt: NOW + H }, tokenCheck: { state: 'ok', at: NOW, error: null } });
+  assertEquals([tokenLine(soon, NOW, 330).tone, pasteOpen(soon, NOW)], ['warn', true]);
 });

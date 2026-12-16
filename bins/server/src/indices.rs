@@ -1306,7 +1306,8 @@ fn daily_json(body: Bytes) -> Response {
 /// `GET /api/screens?exchange=nse`: every premade screen run over the newest day's stocks (screens.rs).
 pub async fn screens(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
     let body = stocks_of(&state, &ask)?.screens().ok_or_else(|| ApiError::bad_request("the screens are not built yet: the history is still being read"))?;
-    Ok(daily_json(body))
+    // Asked again each time, not kept by the browser: a new day's (or Dhan's provisional) screens show at once.
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-cache")], body).into_response())
 }
 
 /// `GET /api/breadth?exchange=nse`: the market's breadth, a row a trading day (screens.rs).
@@ -1383,11 +1384,17 @@ pub async fn financials(State(state): State<AppState>, Query(ask): Query<EventsA
 /// its volume and the shares delivered by day for the last year, `[[ms, percent,
 /// shares], ...]` oldest first: Frost Script's `delivery` and `delivered`.
 pub async fn delivery(State(state): State<AppState>, Query(ask): Query<EventsAsk>) -> ApiResult<Response> {
-    let symbol = ask.market.strip_prefix("index:").unwrap_or(&ask.market);
     let nse = state.indices.exchange(crate::bhavcopy::Exch::Nse).ok_or_else(|| ApiError::bad_request("NSE's stocks are not read here"))?;
-    let days = nse.stock_of(symbol).and_then(|s| nse.delivery_of(&s.ticker)).unwrap_or_default();
-    let rows: Vec<[f64; 3]> = days.iter().map(|&(day, pct, qty)| [(day * DAY) as f64, pct, qty]).collect();
+    let rows = delivery_rows(nse, &ask.market);
     Ok(daily_json(serde_json::to_vec(&rows).map_err(|e| ApiError::bad_request(e.to_string()))?.into()))
+}
+
+/// A stock's delivery as `/api/delivery` answers it: `[ms of the day's UTC midnight, percent, shares]`,
+/// oldest first; none for a market that is no NSE stock, or a day NSE has not given.
+pub(crate) fn delivery_rows(nse: &crate::bhavcopy::Bhavcopy, market: &str) -> Vec<[f64; 3]> {
+    let symbol = market.strip_prefix("index:").unwrap_or(market);
+    let days = nse.stock_of(symbol).and_then(|s| nse.delivery_of(&s.ticker)).unwrap_or_default();
+    days.iter().map(|&(day, pct, qty)| [(day * DAY) as f64, pct, qty]).collect()
 }
 
 #[derive(Deserialize)]

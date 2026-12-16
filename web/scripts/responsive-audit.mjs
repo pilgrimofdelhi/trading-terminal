@@ -56,6 +56,8 @@ const WL_DOC = { watch: { lists: [], flags: {}, names: { red: 'PDH tomorrow', gr
 /** Every panel type, and the variants of it that lay out differently. */
 const PANELS = [
   ['chart', { type: 'chart' }],
+  // Bodies as wide as their volume: the same header, its style named Volume candles.
+  ['chart-volcandles', { type: 'chart', volCandles: true }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: LONG_WATCHLIST }],
@@ -321,6 +323,11 @@ const click = (sel) => async (page) => {
   await page.locator(sel).first().click({ timeout: 4000 });
   await page.waitForTimeout(1500);
 };
+/** The full order ticket from the chart's BUY button: the quick popover expanded once (remembered). */
+const fullTicket = () => async (page) => {
+  await page.evaluate(() => localStorage.setItem('tradoor:ticket-full', '1'));
+  await click('.chartcol .ct-q-buy')(page);
+};
 /** Two groups, the lower one short (a fifth of the workspace): where the add-panel menu has least room. */
 const SHORT_GROUP = {
   ...workspaceWith({ type: 'chart' }),
@@ -380,6 +387,82 @@ const SCENES = [
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
     await page.waitForTimeout(800);
   }, { doc: workspaceWith({ type: 'chart' }) }],
+  // The chart's style menu, Volume candles among the styles.
+  ['chart-style-menu', '.chartcol .type-menu', click('.chartcol .chart-type'), { doc: workspaceWith({ type: 'chart', volCandles: true }) }],
+  // The paper order ticket over a stock's chart (trade/ChartTrade, docs/design/order-ticket.md): the full ticket from
+  // its BUY button (once "Expand" was chosen), its lines on the chart with the working orders' and the position's,
+  // its review in place, a SELL from the chart's menu, Advanced with Dhan's fields, a target in R, the exit plan, the
+  // quick order popover the buttons open first, and the ticket dragged off its dock.
+  ['chart-ticket', '.ct-dock', fullTicket(), { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-lines', '.chartcol', fullTicket(), { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-review', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-r', { hasText: '2R' }).first().click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
+    await page.waitForTimeout(600);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-menu', '.ct-dock', async (page) => {
+    const box = await page.locator('.chartcol canvas').first().boundingBox();
+    await page.mouse.click(box.x + box.width / 3, box.y + box.height / 2, { button: 'right' });
+    await page.waitForTimeout(800);
+    await page.locator('.chartcol .menu button', { hasText: 'Sell limit at' }).first().click({ timeout: 4000 });
+    await page.waitForTimeout(1200);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-advanced', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-broker select').selectOption('dhan', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-adv').click();
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  // The exit area opened on Thirds: the presets, the targets' table, breakeven and the trail (docs/design/exit-plans.md).
+  ['chart-ticket-exit', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-exit-toggle').first().click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-presets button', { hasText: 'Thirds' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-opt-time input[type=checkbox]').check({ timeout: 4000 });
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  // The entries (docs/design/entries.md): a breakout on a 5-min close kept until cancelled (MTF), and a ladder, its
+  // rungs on the chart; the ladder in the quick popover too.
+  ['chart-ticket-breakout', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-types select').selectOption('breakout', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-on button', { hasText: '5-min close' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-pick select[aria-label=Product]').selectOption('mtf', { timeout: 4000 });
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-ladder', '.chartcol', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
+    await page.waitForTimeout(600);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-ladder-quick', '.ct-dock', async (page) => {
+    await click('.chartcol .ct-q-buy')(page);
+    await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  // A gap ladder of 20 rungs with Same qty off (the rung list), Advanced open: the body scrolls inside the ticket, the
+  // header and the footer stay in view (ticketScrolls); docked, and in the quick popover.
+  ['chart-ticket-ladder-list', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await ladderList(page);
+    await page.locator('.ct-dock .ct-adv').click({ timeout: 4000 });
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart' }), check: ticketScrolls }],
+  ['chart-ticket-ladder-list-quick', '.ct-dock', async (page) => {
+    await click('.chartcol .ct-q-buy')(page);
+    await ladderList(page);
+  }, { doc: workspaceWith({ type: 'chart' }), check: ticketScrolls }],
+  ['chart-ticket-quick', '.ct-dock', click('.chartcol .ct-q-buy'), { doc: workspaceWith({ type: 'chart' }) }],
+  ['chart-ticket-floating', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    const h = await page.locator('.ct-dock .ct-head').boundingBox();
+    await page.mouse.move(h.x + 120, h.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(h.x - 260, h.y + 50, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
   ['add-menu-short', '.tabtools .menu', async (page) => {
     await page.locator('.tabs').last().locator('.tabtools .iconbtn').first().click({ timeout: 4000 });
     await page.waitForTimeout(400);
@@ -399,6 +482,38 @@ async function chartClearOfFigures(page) {
  * The add-panel menu: inside the window, its last module reachable by scrolling it; closed by Escape, by a click
  * outside it and by the window resizing.
  */
+/** The ticket's ladder in the gap input, 20 rungs, Same qty off: its rung list. */
+async function ladderList(page) {
+  await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
+  const rungs = page.locator('.ct-dock .ct-rungs input');
+  await rungs.fill('20');
+  await rungs.press('Tab');
+  await page.locator('.ct-dock .ct-same input').uncheck({ timeout: 4000 });
+  await page.waitForTimeout(400);
+}
+
+/**
+ * The order ticket's body scrolls inside it (docs/design/order-ticket.md): scrolled to its end by the wheel over it, the
+ * last of it shows, and the header and the footer (the place button) stay in the window throughout.
+ */
+async function ticketScrolls(page) {
+  const out = [];
+  const vp = viewportOf(page);
+  const body = page.locator('.ct-dock .ct-body');
+  const box = await body.boundingBox();
+  if (!box) return [issue('missing', '.ct-dock .ct-body', 0)];
+  await page.mouse.move(box.x + 40, box.y + Math.min(40, box.height / 2));
+  for (let i = 0; i < 15; i++) await page.mouse.wheel(0, 400);
+  await page.waitForTimeout(400);
+  const m = await body.evaluate((b) => ({ top: b.scrollTop, max: b.scrollHeight - b.clientHeight }));
+  if (m.max > 1 && m.top < m.max - 1) out.push(issue('clipped', '.ct-dock .ct-body (does not scroll to its end)', m.max - m.top));
+  for (const sel of ['.ct-dock .ct-head', '.ct-dock .ct-go']) {
+    const b = await page.locator(sel).first().boundingBox();
+    if (!b || b.y < -1 || b.y + b.height > vp.height + 1) out.push(issue('outside', `${sel} (window)`, b ? Math.max(-b.y, b.y + b.height - vp.height) : 0));
+  }
+  return out;
+}
+
 async function addMenuReach(page) {
   const out = [];
   const menu = page.locator('.tabtools .menu');

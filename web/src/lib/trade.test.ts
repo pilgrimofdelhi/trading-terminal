@@ -379,3 +379,14 @@ Deno.test('paper cash in the risk bar: cash, and equity while positions are open
   assertEquals(paperCashText({ ...r.paper!, equity: r.paper!.cash }), 'Paper cash ₹10,12,345');
   assertEquals(parseRisk({ capital: 1 })!.paper, null, 'an older server');
 });
+
+Deno.test('a ladder position answers its stops, one per filled rung', () => {
+  const [p] = parsePositions([{ id: 'L1', market: 'index:TCS_NS', qty: 20, entry: 198.5, stop: 193, status: 'open', stops: [{ rung: 1, qty: 10, filledQty: 10, heldQty: 10, orderId: 'P4', status: 'open' }, { rung: 2, qty: 10, filledQty: 10, heldQty: 0, orderId: 'P5', status: 'filled' }, { rung: 3, qty: '0', heldQty: 0, orderId: null, status: 'odd' }, { rung: 0 }, 'x'] }]);
+  assertEquals(p!.stops, [
+    { rung: 1, qty: 10, filledQty: 10, heldQty: 10, orderId: 'P4', status: 'open' },
+    { rung: 2, qty: 10, filledQty: 10, heldQty: 0, orderId: 'P5', status: 'filled' },
+    { rung: 3, qty: 0, filledQty: 0, heldQty: 0, orderId: null, status: null },
+  ]);
+  const [q] = parsePositions([{ id: 'p2', market: 'index:TCS_NS', qty: 5, entry: 100, stop: 95 }]);
+  assert(!('stops' in q!), 'no stops key for a position that is not a ladder');
+});

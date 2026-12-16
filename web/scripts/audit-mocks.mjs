@@ -35,7 +35,9 @@ function shaped(symbol, days) {
     const c = at(t);
     const hi = Math.max(o, c) * (1 + 0.004 + 0.004 * Math.abs(Math.sin(t / DAY * 2.3)));
     const lo = Math.min(o, c) * (1 - 0.004 - 0.004 * Math.abs(Math.cos(t / DAY * 1.9)));
-    return [t, +o.toFixed(2), +hi.toFixed(2), +lo.toFixed(2), +c.toFixed(2), Math.round(1e5 + 9e6 * Math.abs(Math.sin(t / DAY)))];
+    // Now and then a day of three to four times the volume, as results or a breakout bring (Volume candles scenes).
+    const spike = Math.sin((t / DAY) * 0.37) > 0.9 ? 3 + Math.abs(Math.sin(t / DAY * 5.3)) : 1;
+    return [t, +o.toFixed(2), +hi.toFixed(2), +lo.toFixed(2), +c.toFixed(2), Math.round((1e5 + 4e6 * Math.abs(Math.sin(t / DAY))) * spike)];
   });
 }
 
@@ -195,6 +197,12 @@ const account = {
 
 const ALERT = (i) => ({ id: i, market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, condition: 'crossing', price: 2_480.4 + i, message: i % 2 ? 'Breakout above the weekly pivot with volume — check the delivery % before adding' : null, active: i % 3 !== 0, createdAt: NOW - i * DAY, triggeredAt: i % 3 === 0 ? NOW - i * 3_600_000 : null, triggerPrice: i % 3 === 0 ? 2_481 : null, startPrice: 2_400 });
 
+/** The mock stock's last close, and prices on its tick: the chart's paper lines sit about it. */
+const LAST = () => history('MACPOWER_NS', null, 500).at(-1)[4];
+const tick = (v) => Math.round(v * 20) / 20;
+/** The paper position of the mock stock, about its price: its average under it, its stop and target either side. */
+const CHART_POSITION = () => ({ entry: tick(LAST() * 0.98), initialStop: tick(LAST() * 0.96), stop: tick(LAST() * 0.965), slLimit: tick(LAST() * 0.96), ltp: LAST(), target: tick(LAST() * 1.045) });
+
 /** The JSON answer for an `/api` path and query, or undefined for a 404. */
 export function answer(path, q) {
   const health1 = STOCKS.map(health);
@@ -208,8 +216,13 @@ export function answer(path, q) {
       return financials('MACPOWER');
     case '/api/chart-events':
       return { events: Array.from({ length: 10 }, (_, i) => ({ at: NOW - (i + 1) * 91 * DAY, kind: 'results', title: 'Financial results for the quarter', reaction: i % 2 ? -7.8 : 12.4 })) };
-    case '/api/delivery':
-      return Array.from({ length: 60 }, (_, i) => [NOW - (60 - i) * DAY, 20 + ((i * 37) % 60)]);
+    // As the server answers (indices.rs `delivery`): [the day's UTC midnight, percent, shares] for the
+    // last year of the stock's days, oldest first; the newest day none yet (NSE's file comes after the close).
+    case '/api/delivery': {
+      const symbol = (q.get('market') || '').replace(/^index:/, '');
+      const r = seeded(`${symbol}:delivery`);
+      return history(symbol, null, 261).slice(0, -1).map((row) => [Math.floor(row[0] / DAY) * DAY, +(25 + r() * 50).toFixed(2), Math.round(row[5] * (0.25 + r() * 0.5))]);
+    }
     case '/api/filings':
       return { filings: Array.from({ length: 14 }, (_, i) => ({ symbol: STOCKS[i % STOCKS.length][0], exchange: i % 2 ? 'BSE' : 'NSE', market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, company: i % 2 ? 'Macpower CNC Machines Limited' : 'Rail Vikas Nigam Limited', at: NOW - i * 3_600_000, subject: i % 3 ? 'Bagging/Receiving of orders/contracts worth ₹1,23,45,678.90 from Ministry of Railways for the supply of CNC machines' : 'Financial Results', text: 'Intimation under Regulation 30 of SEBI (LODR) Regulations, 2015 — receipt of a large order', link: 'https://example.com/f.pdf', category: ['order', 'results', 'board', 'other'][i % 4] })) };
     case '/api/sectors':
@@ -241,7 +254,29 @@ export function answer(path, q) {
     case '/api/trade/tickets':
       return [{ id: 't1', market: 'index:MACPOWER_NS', side: 'buy', qty: 1_240, entryLimit: 2_480.4, stop: 2_401.55, slLimit: 2_395, riskRs: 97_774.0, riskPct: 0.98, notional: 30_75_696, rvol: 2.3, reason: 'PDH break on 2.3× relative volume', created: NOW, expires: NOW + 120_000 }];
     case '/api/trade/positions':
-      return STOCKS.slice(0, 5).map(([s], i) => ({ id: `p${i}`, market: `index:${s}_NS`, product: i % 2 ? 'mtf' : 'intraday', qty: 1_250, entry: 2_401.55, initialStop: 2_350, stop: 2_380.05, slLimit: 2_375, ltp: 2_480.4, pnl: i % 2 ? -98_765.43 : 1_23_456.78, r: 1.2, rMultiple: i % 2 ? -0.8 : 1.53, partialDone: i % 2 === 0, trailing: true, carried: i === 1, mae: -0.2, mfe: 2.1, opened: NOW - 3_600_000, status: i === 4 ? 'closed' : 'open', exitReason: i === 4 ? 'stop' : null }));
+      return STOCKS.slice(0, 5).map(([s], i) => ({ id: `p${i}`, market: `index:${s}_NS`, product: i % 2 ? 'mtf' : 'intraday', qty: 1_250, entry: 2_401.55, initialStop: 2_350, stop: 2_380.05, slLimit: 2_375, ltp: 2_480.4, pnl: i % 2 ? -98_765.43 : 1_23_456.78, r: 1.2, rMultiple: i % 2 ? -0.8 : 1.53, partialDone: i % 2 === 0, trailing: true, carried: i === 1, mae: -0.2, mfe: 2.1, opened: NOW - 3_600_000, status: i === 4 ? 'closed' : 'open', exitReason: i === 4 ? 'stop' : null, target: null, ...(i === 0 ? CHART_POSITION() : {}) }));
+    // The chart's paper order ticket (trade/ChartTrade): the stock's facts, its working orders, its circuit.
+    case '/api/trade/instrument':
+      return { market: q.get('market'), symbol: 'MACPOWER', tick: 0.05, last: LAST(), mtf: { eligible: true, leverage: 4.5 }, misLeverage: 5, open: true, sellable: { intraday: 0, cnc: 1_250, mtf: 0 }, managed: true };
+    case '/api/trade/orders':
+      return [
+        { id: 'PAPER-41', market: MOCK_STOCK, symbol: 'MACPOWER', side: 'buy', qty: 1_250, filledQty: 0, kind: 'limit', price: tick(LAST() * 0.97), trigger: null, product: 'intraday', status: 'open', positionId: 'p9', role: 'entry', stop: tick(LAST() * 0.955), target: tick(LAST() * 1.035), updated: NOW },
+        { id: 'PAPER-42', market: MOCK_STOCK, symbol: 'MACPOWER', side: 'sell', qty: 500, filledQty: 0, kind: 'slm', price: null, trigger: tick(LAST() * 0.945), product: 'cnc', status: 'open', positionId: null, role: null, stop: null, target: null, updated: NOW },
+      ];
+    // Breakouts and ladders (docs/design/entries.md): none working on the audit's stock.
+    case '/api/trade/entries':
+      return { breakouts: [], ladders: [] };
+    case '/api/trade/exit-presets': {
+      const trail = { kind: 'emaAtr', value: 1, ema: 24, afterFirstTarget: true };
+      return [
+        { id: 'allAtTarget', name: 'All at target', about: 'Everything held sold at the ticket’s target; until then only the stop', default: true, spec: { preset: 'allAtTarget' } },
+        { id: 'rulebook', name: 'Rulebook', about: '50% at +4%, the stop to breakeven, the rest trails the 5-min 24 EMA − 1×ATR', default: false, spec: { preset: 'rulebook', targets: [{ movePct: 4, pct: 50 }], breakevenAfterTp1: true, trail } },
+        { id: 'thirds', name: 'Thirds', about: '⅓ at 1.5R, ⅓ at 3R, the stop to breakeven after the first, ⅓ trails the 5-min 24 EMA − 1×ATR', default: false, spec: { preset: 'thirds', targets: [{ r: 1.5, pct: 100 / 3 }, { r: 3, pct: 100 / 3 }], breakevenAfterTp1: true, trail } },
+        { id: 'custom', name: 'Custom', about: 'Your own targets, trail and time exit', default: false, spec: { preset: 'custom' } },
+      ];
+    }
+    case '/api/circuit':
+      return { source: 'dhan', upper: tick(LAST() * 1.2), lower: tick(LAST() * 0.8), freezeQty: 1_23_456, asOf: '2026-12-15', close: LAST() };
     case '/api/trade/risk':
       return { capital: 10_00_000, openRisk: 15_000, openRiskPct: 1.5, dailyRealised: -4_000, dailyWorst: -9_000, dailyLossPct: 0.9, locked: false, lockReason: null, mtfValue: 20_00_000, mtfCapitalX: 2, gapLoss: { pct: 5, rs: 1_00_000 }, paper: { capital: 10_00_000, cash: 10_12_345.4, equity: 10_15_000, available: 9_00_000, flat: false } };
     case '/api/trade/review':
@@ -277,6 +312,13 @@ export async function mockRoutes(context, base) {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
     if (!url.pathname.startsWith('/api/')) return route.fallback();
+    // The ticket's exit plan checked: the server's warning when some of it has no target and no trail.
+    if (url.pathname === '/api/trade/exit-plan/check') {
+      const plan = route.request().postDataJSON()?.exitPlan ?? {};
+      const rest = 100 - (plan.targets ?? []).reduce((a, t) => a + t.pct, 0);
+      const warnings = plan.preset !== 'allAtTarget' && !plan.trail && rest > 0.01 ? [`${Math.round(rest * 100) / 100}% of the position has no target and no trail: it stays on the stop until the square-off`] : [];
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ targets: [], warnings }) });
+    }
     if (route.request().method() !== 'GET') return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
     const body = answer(url.pathname, url.searchParams);
     if (body === undefined) return route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not mocked"}' });

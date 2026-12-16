@@ -1,0 +1,239 @@
+# The chart's order ticket
+
+Code: `web/src/trade/ChartTrade.tsx` (`TicketDock`, `QuickTrade`), `web/src/trade/chart-trade.css`, its behaviour in `web/src/lib/ticket-flow.ts` (tested in `ticket-flow.test.ts`), the order itself in `web/src/lib/order-model.ts` (docs/brokers/order-fields.md). The order model, the paper API, the lines on the chart, the right-click menu and Shift+B / Shift+S are unchanged.
+
+## What was wrong (owner: "not very intuitive, the user has to scroll a lot")
+
+Measured on the first version, at 1024×700 (the dock 572 px tall):
+
+1. **It scrolled two screens.** A buy's body was 1,018 px of content in 479 px. At 1024×700 the stop-loss, target, R:R, risk and every figure were below the fold. Even at 1920×1080 the value, margin, risk and charges were out of sight when you pressed Buy.
+2. **The fields were in the wrong order.** Broker came before side. Product and validity came before the stop, as full-width sections. Quantity came before the stop it is sized from.
+3. **Size by risk was a puzzle.** It had an empty box with a % / ₹ switch and a *Use* button. It filled the quantity only once, and moving the stop afterwards did not resize it.
+4. **The default stop was wrong.** It was always 1% below, not the rulebook's stop (the farthest of today's low, 1% and 0.5×ATR), and nothing said where it came from.
+5. **The target was always on, at 2R,** although it is optional, and it took as much room as the stop.
+6. **Each stop and target took about 140 px.** That was a checkbox, a PRICE stepper, a separate % box and two lines of rupees.
+7. **Rare things were always on show.** The broker (two of its three choices disabled), Day/IOC, and a two-line PAPER banner.
+8. **The hierarchy was weak.** Every label was the same tiny capitals. Buy or sell showed only on two buttons.
+9. **Problems showed one at a time, under the button,** away from the field at fault.
+10. **The confirmation was a modal** that dimmed the whole screen and showed the order again as a paragraph.
+11. **It had no keyboard flow.** There were no ↑/↓ on prices, Enter opened a dialog, and nothing had focus when it opened.
+
+## The v1 layout (superseded by v2 below)
+
+The panel is 300 px, the full chart height, and nothing scrolls on the common path at 1024×700:
+
+```
+┌ ⠿ MACPOWER 1,531.16            ⤡  × ┐  header: drag to move, ⤡ quick, ⇲ dock back (when moved), ×
+│ [Paper|Dhan|Zerodha]  [MIS|CNC|MTF4.5×]│  broker and product chips
+│ [    Sell     ][      Buy      ]      │  side, which also tints the panel (top edge, button)
+│ [Market|Limit|Stop|Stop-limit]        │  type
+│ LIMIT   [−][ 1531.15 ][+]   +0.00%    │  entry (trigger and limit for a stop-limit)
+│ STOP    [−][ 1489.00 ][+]   −2.75%    │  the rulebook's stop, with a "rule" badge
+│ rule                        ₹42.15/sh │
+│ RISK %  [−][   0.50  ][+]  [%|₹|Qty]  │  size: % of capital, ₹ at risk, or shares
+│         118 sh · risk ₹4,974 (0.50%)  │
+│ TARGET  [+ Target] 1.5R 2R 3R         │  optional; a preset turns it on
+│ ▸ Advanced  Day · disclosed · AMO · tag│
+├───────────────────────────────────────┤
+│ RISK ₹4,974·0.50%  R:R –   MARGIN …   │  one strip: risk, R:R, margin,
+│ VALUE …           AVAILABLE …  CHG ≈ …│  value, available, charges
+│ [ Buy 118 MACPOWER @ ₹1,531.15 Limit · Paper ] │
+└───────────────────────────────────────┘
+```
+
+When you press Buy or hit Enter, the footer turns into the **review**. The fields dim and lock, and in their place you see the order in one sentence, the risk, R:R, margin and charges, and *Edit (Esc)* and *Place paper buy (Enter)*. The confirm step is still there, but it happens inside the panel, not in a modal.
+
+**Quick order.** The chart's BUY and SELL buttons open a small popover under them: type, entry, stop, size, the risk, R:R and margin, and the place button. Its ⤢ opens the full panel, and from then on the buttons open the full panel (remembered per browser); ⤡ in the full panel goes back to quick. Shift+B / Shift+S and the right-click menu always open the full panel.
+
+**Moving it.** Drag the header (or the ⠿ handle) anywhere on the page. The position is kept per browser and clamped to the window when the window is resized. To dock it back to the chart's right side, double-click the header or use ⇲. From the keyboard: focus ⠿, use the arrows to move it (Shift moves farther), and Home docks it. A narrow chart (under 520 px) shows the panel as a full-width sheet over the chart, which does not move. Phones show no buttons, as before.
+
+## Decisions
+
+- **The order of decisions is the order a trader makes them** (`FIELD_ORDER`): side, type, entry, stop, size, target. Broker and product are small chips at the top: you set them once and rarely change them. Validity (Day/IOC), disclosed qty, AMO, the tag and each broker's own fields sit behind one *Advanced* row. Its summary line shows what is set (`IOC · disclosed 50 · AMO on`), so nothing is hidden unseen.
+- **The stop comes from the rulebook.** It is the farthest of today's low, `minStopPct` and `atrStopMult` × daily ATR (Trade Settings), using today's low and ATR from Trade Plan when the stock is on it, and the closest % otherwise. A **rule** badge says which of the three it is and where the broker's stop-limit limit will sit (0.5% lower). The stop follows the entry until you move it, by typing, a step or dragging its line.
+- **The size comes from the risk.** The size box holds % of capital (the default, Trade Plan's 0.5%), ₹ at risk, or shares. In % and ₹ the shares follow the entry and stop as they move, capped by the largest position. The line under the box always shows the shares and the rupee and % risk.
+- **The target is optional.** It starts off, and *+ Target* or 1.5R / 2R / 3R turns it on. A target picked in R follows the stop. Typing or dragging it makes it a plain price.
+- **The stop and target boxes take more than prices.** Type `1.5%` for a distance from the entry, or `2r` in the target for R multiples of the stop.
+- **Problems show under their own fields** (`problemField`). A problem with a field that is not on screen goes above the button. An empty quantity waiting for its size stays quiet until the first try. On a failed review the first field with a problem is focused, and Advanced (or the full panel) opens if that is where the problem is.
+- **The keyboard comes first.** The entry box has focus when the ticket opens. Each segmented choice is one tab stop, with ← / → to move. ↑ / ↓ step a price by a tick or a size by its unit, and Shift steps ten. Enter reviews, Enter again places, Esc goes back and then closes.
+- **Buy or sell shows across the panel:** a top edge in the side's colour, the side's word in quick mode, and the button's colour.
+- **Paper is visible without a banner.** The Paper chip is drawn in the warning colour, the button ends in "· Paper", and the review says "Paper — no real order". Picking Dhan or Zerodha shows their fields. Their button reads "Dhan: live orders arrive in Phase E", and the reason why sits above it.
+- **Drags don't reach the chart.** A drag on the header starts on the panel, whose pointer events never reach the chart. The ticket's lines on the chart are dragged as before.
+- **It still loads only with the first stock chart that shows the buttons** (the `ChartTrade` chunk). The app's own JS is unchanged.
+
+## v2: hierarchy (owner: "still too busy, too many elements competing")
+
+v1 fixed the scrolling, but every element still had the same weight. Counted on v1's buy ticket: 4 segmented bars (broker, product, side, type), each control with a border; 4 boxed − / + steppers; coloured capital labels (STOP red, TARGET green); a boxed "rule" badge; a % note to the right of every row; a 6-cell figures grid; and a bright two-line button. That is about 30 bordered boxes in 300 px. The eye had no first place to land.
+
+v2 keeps the behaviour (order model, keyboard flow, dragging, quick popover, lines on the chart) and redraws the layer above it in five levels:
+
+```
+┌ ⠿ MACPOWER 1,531.16                  ⤡  × ┐  1  the stock; the header washed in the side's colour, a 2 px edge of it
+│ [ Buy | Sell ]        Paper ▾  MIS ▾  Limit ▾│  1  side (one two-state toggle) · secondary choices as quiet text
+│                                            │
+│ Limit price                       1,531.15 │  2  the three decisions: label left, a large number right,
+│                               at the last price │     borderless (a hairline underline; ▴▾ on hover or focus)
+│ Stop loss  rule                   1,489.00 │
+│                          −2.75% · ₹42.15/sh │     one quiet line under each value, only what helps
+│ Size  % ₹ Qty                         0.50 │
+│                    118 shares · ₹4,974 risk │
+│ Target  1.5R 2R 3R ×              1,657.60 │  3  optional; its reward next to it
+│ Exits all 118 sh at target  +₹14,921 · 3.0R │
+│ ▸ Advanced  validity, disclosed qty, AMO, tag │
+├────────────────────────────────────────────┤  the one hairline
+│ Risk ₹4,974 → Reward ₹14,921         1 : 3.0 │  4  summary: two key figures and R:R
+│ Margin ₹36,135 · free ₹9,00,000 · fees ₹36  │     the rest quieter (value and the charges' parts in tips)
+│ [ Buy 118 MACPOWER · ₹1,531.15 limit  PAPER ] │  5  the action
+└────────────────────────────────────────────┘
+```
+
+- **Width 380 px** docked (320 px the quick popover; 448 and 340 since v5). The extra 80 px let a label and its value share a line with room between them, so nothing needs a box to separate it.
+- **One accent per side.** Buy or sell tints the header (7 % wash, 2 px top edge), the picked side in the toggle and the button. Nothing else is coloured, apart from the reward (bull ink) and Paper (warning ink, as before).
+- **Secondary choices are quiet.** Broker, product and type are native selects drawn as muted text with a caret: one tab stop each, keyboard and screen readers as native, the current choice's meaning in its tip. MTF shows its leverage (`MTF 4.5×`), or is disabled when the stock is not on the list.
+- **Numbers carry the weight.** Values are 16 px (14 px since v5) semibold with tabular figures and Indian grouping (`1,531.15`; typing commas or ₹ still works). Labels are 13 px muted, in sentence case. The notes under the values are 11 px muted.
+- **Steppers appear only when wanted:** small ▴ / ▾ beside a value on hover or focus (always shown on touch). ↑ / ↓ (Shift ×10) work as before.
+- **The rule badge is now a dotted-underlined "rule" word.** Its tip is unchanged, and it is focusable.
+- **The target says what it earns:** `+₹14,921 · 3.0R` beside it, the % from the entry in its tip, and `Exits all 118 sh at target`. The paper service's target sells the whole position (exit reason `target`, docs/brokers/order-fields.md), and the line says so. The summary becomes `Risk ₹4,974 → Reward ₹14,921 · 1 : 3.0`. Without a target it shows the risk's % of capital. A sell without a stop shows the order's value instead of a risk.
+- **The button says the order without the broker** (`Buy 118 MACPOWER · ₹1,531.15 limit`, `goLabel`). Paper is a small outlined tag inside it. It is semibold, not bold, and a single line at 380 px.
+- **Spacing is 4/8 px:** 16 px side padding, 16 px between sections, 12 px between rows. The only divider is the hairline above the summary.
+- The review is unchanged in behaviour. It is drawn without its tinted box: a warning-ink heading, the order sentence, risk → reward, then Edit / Place.
+
+The audits' ticket scenes pick Dhan through the broker select (`.ct-broker select`).
+
+## v3: the exit (owner: manual orders sell as the owner asked, single target or scale-out)
+
+A manual order is not managed by the rulebook (docs/trading-rulebook.md, "Manual orders"): it sells at its target,
+all of it, or by an exit plan the owner picks (docs/design/exit-plans.md). The target row is now the **exit area**,
+folded to one line, so the ticket stays as calm as v2:
+
+```
+│ Target  1.5R 2R 3R ×                 1,657.60 │  all at target (the default): the row as in v2,
+│ ▸ Sells all 118 sh at target  +₹14,921 · 3.0R │  its note the exit's toggle
+```
+
+With a plan picked, the row becomes the plan's line and its total:
+
+```
+│ Exit             ▸ 2 targets · trail EMA−ATR │  what it folds to (the toggle)
+│ TP1 39 · TP2 39 · 40 sh trail  +₹7,398 max · 1.5R │  who sells what; reward if every target is hit
+```
+
+Opened (▸ → ▾), below the row, without a box:
+
+```
+│ All at target  Rulebook  Thirds  Custom     │  the presets (GET /api/trade/exit-presets; built-in figures if absent)
+│ ⅓ at 1.5R, ⅓ at 3R, the stop to breakeven…  │  the preset's own words
+│        At        %   Shares   Reward        │  a plan's targets: price, R (1.5r) or a move (4%); % of the
+│ TP1  1.5R    33.3      39   +₹2,467  ×      │  position; the shares the server would give it; its reward
+│ TP2    3R    33.3      39   +₹4,932  ×      │
+│ Rest  trail EMA−ATR 33.3  40                │  what no target takes: on the trail, or on the stop
+│ + Add target                                │  up to six
+│ ☑ Breakeven after TP1                       │
+│ ☑ Trail  EMA − ATR ▾  1.00                  │  EMA − ATR (the rulebook's), ATR, %, ₹
+│ ☐ Time exit                                 │  HH:MM, before the square-off for MIS
+```
+
+- **All at target is the target itself.** With nothing more, the order goes with `target` and no plan (byte for byte
+  the server's old path); with a trail or a time exit it goes as `{ preset: "allAtTarget", … }` beside the target.
+  Any other preset sends its rows as a custom plan (a preset edited becomes Custom, so the server never fills back
+  what was taken out).
+- **The numbers are the server's.** `lib/exit-plan` resolves the prices (R from the stop, on the tick) and splits the
+  shares as the server does (whole lots, merged when too few). A moment after each change the ticket asks
+  `POST /api/trade/exit-plan/check` (nothing placed) and shows its warnings under the area in warning ink, e.g. "Too
+  few shares to split: target 2 merged into target 1"; a refusal shows in its plain words and stops the review there.
+- **The summary counts the plan:** `Risk ₹4,974 → Reward ₹7,398 max · 1 : 1.5`, "max" meaning every target hit
+  (the tip says so; the review says "if all targets hit"). The review's sentence lists each target's shares and price,
+  the rest, breakeven, the trail and the time.
+- **Chart lines.** Each target of the ticket's plan is a dashed line, `TP1 33% +₹2,467`, dragged like the target's to
+  set its price (the plan becomes Custom). An open position with a plan shows each target's state (`TP1 33% · 400
+  sold ✓`, `TP2 33% · 400 left · +₹…`) and its stop as `Trail stop` once it trails.
+- Only the full ticket, for a paper buy with a stop (MIS or MTF): the quick popover, a sell and CNC keep v2.
+
+## v4: entries (owner: Phase 2, breakouts and ladders)
+
+The order type's select gains an **Entries** group: Breakout and Ladder, for paper buys (docs/design/entries.md).
+Nothing new on the top line (`Paper ▾ MIS ▾ Breakout ▾`); the entry rows change in place: a breakout's level with
+On touch / 5-min close, its buffer and (CNC/MTF) Today / Until cancelled; a ladder's From, To and Rungs (Equal / More
+lower) with a one-line preview. Size by risk, the checks under their fields, the review's sentence, the button, the
+chart's lines (the ladder's two ends dragged) and the quick popover follow the entry.
+
+## v5: independent ladder rungs, a wider ticket, smaller type, grey fields, a body that scrolls
+
+Owner: "make the order ticket wider… decrease the font sizes… placeholders that need input a bit greyish… the order
+ticket does not support scrolling and bottom content is getting clipped." And the ladder's rungs are now each their own
+trade (docs/design/entries.md).
+
+**The ladder's rows** (paper buys, MIS or MTF):
+
+```
+Start  [Gap|Range]            1,500.00     Gap   [% ₹]                         0.10
+                         at the last price                          ≈ ₹1.50 between rungs
+Rungs  ☑ Same qty                   10     Stop per rung  [% ₹ Same]           7.50
+10 buys ₹1,500 → ₹1,486.50 · 0.1% apart · 500 sh · risk ₹3,750     ₹7.50 under each buy · ₹1,492.50 … ₹1,479.00
+Qty per rung  [% ₹ Qty]             50     Target per rung [None % ₹ Same]     None
+```
+
+- **Gap is the default input**: a start, a gap (% of the start or ₹) and a count (2–20). **Range** (from, to, rungs,
+  Equal / More lower) is the small switch beside Start.
+- **Same qty** on: one quantity for every rung, typed or sized by risk (% / ₹ fill it: every rung filled and stopped
+  out at its own stop loses at most the risk). Off: a compact list under the size, each rung's price and shares in grey
+  fields (defaulting to the one quantity), its stop and risk beside them, quieter. A price edited there sends the rungs
+  as listed (`levels`).
+- **Stop per rung**: % below each rung's buy (default: the rulebook's closest stop, 1%), ₹ below, or one price for all.
+  **Target per rung**: none (default), % above, ₹ above or one price. The exit area (Thirds, Custom, trail, breakeven)
+  is not shown for a ladder; it stays for single orders and breakouts.
+- The summary's risk and reward are every rung's to its own stop and target; the review says "each rung's own stop-loss
+  1% under its buy · no target".
+- On the chart while typing: the top rung (dragged to move the start) and the bottom one named, the rungs between as
+  plain dashed lines, and the top's and the bottom's stop and target.
+
+**Width 448 px** docked and floating (was 380), 340 px the quick popover (was 320). The ladder's rows hold a label, a
+three- or four-way choice and a value, and its list five columns; at 380 they pushed the value out. 448 is on the 8 px
+grid and still leaves most of a 1280 px chart in view. It is never wider than the chart (`max-width: 100%`), and under
+520 px of chart the narrow sheet takes over as before. A row too full for one line (the quick popover's ladder) puts
+its value on the next line, still at the right.
+
+**Type one step down**, the hierarchy kept by weight and colour: values 16 → 14 px semibold (tabular figures), labels
+13 → 12 px muted, the side toggle, the summary's first line, the review's sentence and the symbol 13–15 → 12–14 px;
+notes stay 11 px (the floor).
+
+**Fields to type in are grey**: `--ct-field`, `color-mix(in oklab, var(--text) 7%, var(--surface))`, and 12 % on hover
+and focus (`--ct-field-on`), where the underline thickens to 2 px of the text colour. From the theme's own colours, so it
+reads in all 25 themes, light and dark. Every price, quantity, %, gap and count, the rung list's cells, the exit table's
+cells, the time exit, Dhan's and Zerodha's own. Placeholders are the muted text colour (the contrast audit checks them).
+
+**The scrolling bug.** The body was a `<fieldset>`. A fieldset's own content box never shrinks to a height it is not
+given: docked (top and bottom set) it scrolled, but the quick popover and a floating ticket take their height from a
+`max-height`, so their body was cut off and could not scroll at all (setting `scrollTop` left it at 0). It is a `<div>`
+now (still `inert` during the review); the header and the footer are `flex: 0 0 auto`, only the body scrolls
+(`overflow-y: auto`, `overscroll-behavior: contain`), and a wheel over the ticket scrolls it, never the chart (the root
+stops the wheel before the chart's own listener). A ticket dragged low is clamped so its header, its footer and some of
+its body stay in the window. Checked at 1024×700, 1280×720 and 1440×900 with a 20-rung ladder, Same qty off and
+Advanced open: docked, floating near the bottom, quick and as the narrow sheet, each scrolls to its end with the place
+button in view.
+
+## The review is frozen (the manual-order audit)
+
+What Place sends is exactly what the review showed. On *Review* the ticket builds the order's body once (the order, a
+breakout's or ladder's `entry`, the exit plan) and keeps it with the review's sentence; Place sends that body. While the
+review is up, nothing that follows the price runs: the rulebook stop following the entry, the R target following the
+stop, the size by risk and a gap ladder's total all wait (each effect returns while `stage() === 'review'`), and the
+body is `inert` as before.
+
+- **The market moved.** Place checks the frozen order against the market now (the same checks as the ticket). If it no
+  longer holds, say its stop is now at or over the last price, it goes back to edit with "The market moved since the
+  review: … Check the ticket and review it again." and nothing is sent.
+- **A stop the fill would hit is caught before Review**, as the server refuses it: a limit at or over the market (or a
+  market buy) needs its stop-loss under the last price; a breakout's stop goes under its level; a ladder's rung at or
+  over the last price needs its own stop under it (`orderProblems`, `entryProblem`, `marketableProblem`). An MTF time
+  exit at or after 15:30 is refused under the exit area.
+- **One tag per order content** (`reviewTag`). The ticket's tag is kept for the same order reviewed again (a double
+  click or a retry after a failed send places it once); any change to the order (qty, price, stop, rungs, plan) gets a
+  fresh tag, so the server never answers an edited order with the earlier one. If the server still answers
+  `repeat: true` (the tag was used today), the toast says "Already placed: the earlier paper … was returned" with the
+  earlier order's words, and nothing new was placed; it never describes the edited order as placed.
+- A partial ladder (a rung refused after one filled, docs/design/entries.md) toasts "partly placed" with the warning.
+
+## Audits
+
+`web/scripts/responsive-audit.mjs` and `contrast-audit.mjs` have these chart-ticket scenes: the full ticket, its lines, the review, the right-click menu's sell, the quick popover, Advanced open with Dhan, a moved (floating) ticket, the exit area open on Thirds (and, in the contrast audit, a custom plan with a time exit), and, in the contrast audit, the sell ticket with Dhan's fields. v5 adds a 20-rung gap ladder with Same qty off (docked and quick; the responsive audit checks that its body scrolls to its end with the header and the button in the window), a ladder on Range weighted lower, and, in the contrast audit, the gap ladder's rung list with a target per rung.

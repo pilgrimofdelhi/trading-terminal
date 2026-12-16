@@ -18,6 +18,7 @@ pub mod caps;
 pub mod clock;
 pub mod config;
 pub mod error;
+pub mod order_model;
 pub mod paper;
 pub mod replay;
 pub mod rvol;

@@ -21,6 +21,12 @@
 //!   handling, the partial and the move to breakeven).
 //! - **Each completed 5-min bar** of an open position: update its
 //!   [`indicators::Trail5m`], then [`Position::on_bar`] with the trail level.
+//! - **An exit plan** asked for with a manual order ([`exit_plan`]):
+//!   [`ExitPlanSpec::expanded`] and [`ExitPlanSpec::plan`] when it is asked
+//!   for, [`Position::attach_plan`] at the entry fill; [`Position::on_tick`]
+//!   and [`Position::on_bar`] then run its targets, breakeven and trail in
+//!   place of the rulebook's partial and trail, and [`Position::on_time`]
+//!   (each second) its time of day.
 //! - **Each fill** of a stop, partial or exit order: [`Position::on_fill`], then
 //!   [`RiskBook::add_realised`] with the outcome's realised P&L.
 //! - **`reviewAt` (15:00):** [`review::review`] per open MIS position; on carry,
@@ -37,19 +43,23 @@
 
 pub mod action;
 pub mod entry;
+pub mod exit_plan;
 pub mod indicators;
 pub mod journal;
+pub mod ladder;
 pub mod position;
 pub mod price;
 pub mod review;
 pub mod risk;
+pub mod rung_stops;
 pub mod settings;
 pub mod sizing;
 
 pub use action::{Action, OrderRole, Outcome};
 pub use entry::{EntryEval, EntryInput, EntrySignal, ItemMode, ItemProduct, ItemStatus};
+pub use exit_plan::{Dir, ExitPlan, ExitPlanSpec, PlanContext, Preset, TargetSpec, TimeExitSpec, TrailKind, TrailSpec};
 pub use indicators::{Atr, Ema, Rma, Sma, Trail5m};
-pub use journal::{JournalEvent, StopMoveWhy};
+pub use journal::{JournalEvent, PlanTarget, StopMoveWhy};
 pub use position::{ExitReason, PendingExit, Position, PositionStatus, Product};
 pub use review::{DecidedBy, ReviewChecks, ReviewDecision, ReviewInput};
 pub use risk::{BlockKind, Blocked, GapLoss, RiskBook, RiskSnapshot};

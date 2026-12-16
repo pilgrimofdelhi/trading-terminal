@@ -14,6 +14,7 @@ import { symbolOf } from '../lib/markets';
 import { sessionAt } from '../lib/market-clock';
 import { healthOf } from '../lib/stock-info';
 import { tl } from '../lib/i18n';
+import { eodNote, eodTip, type Provisional } from '../lib/eod-note';
 import type { PulsePanelState } from '../workspace/model';
 import { doc, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { screensOf } from './ScreenerPanel';
@@ -80,7 +81,7 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
 
   const [tick, setTick] = createSignal(0);
   const [indices] = createResource(tick, () => Promise.all(INDICES.map(async ([s, name]) => ({ market: `index:${s}`, name, closes: await closes(s).catch(() => [] as number[]) }))));
-  const [breadth] = createResource(tick, () => json<{ days: Breadth[] }>('/api/breadth?exchange=nse').then((b) => b.days.at(-1) ?? null));
+  const [breadth] = createResource(tick, () => json<{ days: Breadth[]; provisional?: Provisional | null }>('/api/breadth?exchange=nse').then((b) => { const d = b.days.at(-1); return d ? { ...d, provisional: b.provisional ?? null } : null; }));
   const [sectors] = createResource(tick, () => json<{ groups: Group[] }>('/api/sectors?exchange=nse').then((s) => s.groups.filter((g) => g.kind === 'sector').sort((a, b) => b.change - a.change)));
   const [screens] = createResource(tick, () => screensOf('nse'));
   const [news] = createResource(tick, () => json<{ filings: Filing[] }>('/api/filings?days=1').then((f) => f.filings));
@@ -162,7 +163,10 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
         </div>
         <div class="pl-grid">
           <section class="pl-card">
-            <h4>{tl('Breadth')}</h4>
+            <h4>
+              {tl('Breadth')}{' '}
+              <Show when={ok(breadth)}>{(b) => <span class="dim" data-tip={eodTip(b().provisional)}>· {eodNote(b().provisional)}</span>}</Show>
+            </h4>
             <Show when={ok(breadth)} fallback={<p class="dim">{tl('Not read yet')}</p>}>
               {(b) => {
                 const pct = (a: number, of: number) => (of > 0 ? (a / of) * 100 : 0);

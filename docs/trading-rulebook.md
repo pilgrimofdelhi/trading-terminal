@@ -19,10 +19,30 @@ These are the rules the trade engine follows once Phase C is built. It is a pers
 | MTF total | No limit on position count; total MTF value up to 2–2.5× capital |
 | Overnight risk | Show gap exposure only (for example, "a 5% gap down costs ₹X"). No cap |
 | Modes | The manual order ticket is always available. One-tap confirm and full auto can each be set per day or per stock |
-| Manual orders | Long-only. An intraday or MTF buy needs a stop (the ticket fills in the rule stop) and is then managed like any trade; buys are taken from 09:15 to the square-off. Sells never go short. Every holding counts in the risk limits |
+| Manual orders | Long-only. An intraday or MTF buy needs a stop (the ticket fills in the rule stop, which the owner may change); buys are taken from 09:15 to the square-off. Sells never go short. Every holding counts in the risk limits. **The rules above (Stop floor, Exits, 15:00 review, MTF trail) are for automatic trading only** (the Trade Plan's auto mode and its one-tap/confirm tickets): see "Manual orders" below |
 | Journal | Logged automatically: fills, slippage, stop moves, MIS→MTF decisions with reasons, R-multiple, MAE/MFE, MTF interest and screenshots. Daily and weekly stats by template and tag |
-| Safety | A broker-side stop on every fill (one stop order per position, changed in place), a kill switch (intraday out, no new buys for the day, MTF kept with its stop; exits and stop raises still allowed), reconciliation with the broker on restart (the broker's books win), idempotent orders, and paper mode first |
+| Safety | A broker-side stop on every fill (one stop order per position, changed in place; each rung of a manual ladder is its own position with its own), a kill switch (intraday out, no new buys for the day, MTF kept with its stop; exits and stop raises still allowed), reconciliation with the broker on restart (the broker's books win), idempotent orders, and paper mode first |
 | Daily loss | MTF interest counts as a realised cost of the day |
+
+## Manual orders
+
+The rulebook manages **automatic** trades only: the Trade Plan's auto mode and
+its one-tap and confirm tickets. A manual order from the chart's order ticket
+(`POST /api/trade/orders`) is the owner's, and comes off only as the owner asked:
+
+| | Manual order |
+|---|---|
+| Stop | Exactly the owner's: not lowered to the 1% / 0.5×ATR floor, never moved by a rule (no breakeven at +4%, no 5-min trail, no MTF morning raise). The owner may move it |
+| Target | All the shares held are sold once the price reaches it (no 50% at +4% first) |
+| Exit plan | Only when the owner picks one with a single order or a breakout: targets in tranches, breakeven after the first, a trail, a time exit (docs/design/exit-plans.md). The **Rulebook** preset is one the owner may pick. Not on a ladder (refused): each rung has its own stop and target |
+| Neither | Only the stop |
+| Entry | A single order, a breakout (on touch, or on a 5-min close above a level) or a scale-in ladder (docs/design/entries.md). No rule checks |
+| Ladder | Every rung is its own trade: a limit buy (2–20, a gap apart from a start, between two prices, or as listed) that becomes its own position when it fills, with **its own stop order** for exactly its shares (% or ₹ below its own buy, or one price; fixed at placing from its limit) and its own optional target (% or ₹ above, or one price). A rung's stop or target sells only that rung's shares; the other rungs, filled or waiting, go on. Waiting rungs go only by the owner (one rung, or the ladder), at the day's end, the kill switch, or the 15:15 square-off (MIS: the held rungs squared off too). Risk is every rung filled and stopped out at its own stop, Σ qty × (buy − stop). No trail or breakeven per rung. A ladder from an older book finishes under its old rules (one stop price, one stop order per filled rung) |
+| Intraday | Squared off at 15:15, as the broker would. No 15:00 review and no carry to MTF |
+| Journal | Exits read target, target N (a plan's tranche), stop, trail (a plan's), time exit or square-off |
+
+Risk limits (risk per trade, open risk, daily loss, notional and MTF caps)
+and the kill switch apply to manual orders as to any other.
 
 ## Phases
 | Phase | Scope |

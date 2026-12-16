@@ -25,6 +25,8 @@ Deno.test('daily bars take their day, whether they open at UTC or Indian midnigh
   assertEquals([Number.isNaN(c[2]!), Number.isNaN(v[2]!), Number.isNaN(b[0]!)], [true, true, true]);
   const ist = 5.5 * H;
   assertEquals(fold(rows, [D0 - ist, D0 + DAY - ist], DAY)[3], [40, 60]);
+  // Or at 09:15 there, after the server's UTC midnight: still that day's, not the day before's.
+  assertEquals(fold(rows, [D0 + 3.75 * H, D0 + DAY + 3.75 * H], DAY)[3], [40, 60]);
 });
 
 Deno.test('a week takes the average percent and the sum of the shares of its days', () => {
@@ -65,4 +67,25 @@ Deno.test('only an NSE stock’s is asked for, with the signed-in headers', asyn
   assertEquals(asked, [{ url: '/api/delivery?market=index%3AM_M_NS', headers: { 'x-tradoor-session': 's' } }]);
   assertEquals([d.rows.length, due], [2, 1]);
   setIndexAuth({});
+});
+
+Deno.test('asked for with the browser’s own fetch, which refuses to be called as a method of anything else', async () => {
+  const real = globalThis.fetch;
+  const asked: string[] = [];
+  // As a browser's: called on anything but the global scope it throws "Illegal invocation".
+  globalThis.fetch = function (this: unknown, input: RequestInfo | URL) {
+    if (this !== undefined && this !== globalThis) throw new TypeError("Failed to execute 'fetch' on 'WorkerGlobalScope': Illegal invocation");
+    asked.push(String(input));
+    return Promise.resolve(new Response(JSON.stringify([[D0, 40, 1000]])));
+  } as typeof fetch;
+  try {
+    let due = 0;
+    const d = deliveryOf('index:RELIANCE_NS', DAY, () => due++)!;
+    await new Promise((r) => setTimeout(r, 0));
+    d.stop();
+    assertEquals(asked, ['/api/delivery?market=index%3ARELIANCE_NS']);
+    assertEquals([d.rows, due], [[[D0, 40, 1000]], 1]);
+  } finally {
+    globalThis.fetch = real;
+  }
 });

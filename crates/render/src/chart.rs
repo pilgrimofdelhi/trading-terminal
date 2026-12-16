@@ -20,6 +20,7 @@ use crate::geometry::{logical_to_time, ribbon_runs, time_to_logical, visible_sli
 use crate::paint::{Align, Baseline, Frame, Rect};
 use crate::scale::{PriceScale, ScaleMode, TimeScale, MIN_BAR_SPACING};
 use crate::tpo;
+use crate::volume_candles;
 use crate::theme::Theme;
 use crate::ticks;
 
@@ -2984,6 +2985,15 @@ impl Chart {
         // What the line goes through: 0 the closes, 1 opens, 2 highs, 3 lows, 4 (H+L)/2, 5 (H+L+C)/3, 6 (O+H+L+C)/4.
         let source = self.styles.number("price", "lineSource", 0.0);
         let bordered = border_up.width.is_some() && !border_up.off;
+        // Volume candles: each body as wide as its bar's volume against a high one (`price/volBody`), over
+        // the visible bars or (`volRef`) the last N; `volExag` (%) thins the quiet ones further. None: plain candles.
+        let vol_widths = (!as_line && !tpo && !foot && body_dev >= 2.0 && self.styles.number("price", "volBody", 0.0) == 1.0)
+            .then(|| {
+                let reference = volume_candles::Reference::from_style(self.styles.number("price", "volRef", 0.0));
+                let exaggeration = self.styles.number("price", "volExag", 100.0).within(25.0, 400.0) / 100.0;
+                volume_candles::widths(i0, i1, self.time.bar_spacing as f32 * dpr, reference, exaggeration, |i| self.bar(i).map(|b| b.volume))
+            })
+            .flatten();
         // A bar past each edge too, so the line runs off the plot rather than stopping short of it.
         for i in (i0.saturating_sub(usize::from(as_line))..=i1 + usize::from(as_line)).filter(|_| !tpo && !foot) {
             let Some(b) = self.bar(i) else { continue };
@@ -3031,6 +3041,7 @@ impl Chart {
             }
             let h = (bottom - top).max(1.0 / dpr);
             let open = hollow && up;
+            let body = vol_widths.as_ref().and_then(|w| w.get(i.wrapping_sub(i0))).map_or(body, |w| w / dpr);
             if !body_style.off && !open {
                 f.crisp_rect(x - body / 2.0, top, body, h, fill);
             }
@@ -6192,6 +6203,57 @@ mod tests {
         c.set_styles("price/hollow=1");
         let hollow = painted(c.render(now), t.bull.with_alpha(t.candle_alpha));
         assert!(hollow < filled && hollow > 0, "rising candles outlined, not filled: {hollow} of {filled}");
+    }
+
+    #[test]
+    fn volume_candles_widen_the_bodies_by_volume_within_their_slots_and_fall_back_without_volume() {
+        let now = 1_800_000_000_000;
+        let t = Theme::default();
+        // The bodies' widths: the candles' fill in rects wider than a wick, six vertices apiece.
+        let bodies = |c: &mut Chart| -> Vec<f32> {
+            let f = c.render(now);
+            let fills = [t.bull.with_alpha(t.candle_alpha), t.bear.with_alpha(t.candle_alpha)].map(|c| [c.r, c.g, c.b, c.a]);
+            (0..f.colors.len() / 24)
+                .filter(|q| fills.iter().any(|c| f.colors[q * 24..q * 24 + 4] == c[..]))
+                .map(|q| {
+                    let xs: Vec<f32> = (0..6).map(|v| f.positions[(q * 6 + v) * 2]).collect();
+                    xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min)
+                })
+                .filter(|w| *w > 1.5)
+                .collect()
+        };
+        let mut c = chart();
+        // Quiet days and heavy ones: a spike every seventh bar.
+        let mut bars = candles(500);
+        for (i, b) in bars.iter_mut().enumerate() {
+            b.volume = if i % 7 == 0 { 500.0 } else { 20.0 + (i % 5) as f64 * 25.0 };
+        }
+        c.set_candles(bars);
+        c.time.bar_spacing = 20.0;
+        let plain = bodies(&mut c);
+        // One width, give or take the pixel a body snaps to.
+        assert!(!plain.is_empty() && plain.iter().all(|w| (w - plain[0]).abs() <= 1.0), "plain candles: one width {plain:?}");
+        let x_before = c.time.x(450.0);
+        c.set_styles("price/volBody=1");
+        let wide = bodies(&mut c);
+        assert_eq!(c.time.x(450.0), x_before, "every bar keeps its slot");
+        assert!(wide.iter().all(|w| *w <= 20.0 && *w >= 2.0), "within the slot: {wide:?}");
+        let (lo, hi) = (wide.iter().copied().fold(f32::MAX, f32::min), wide.iter().copied().fold(f32::MIN, f32::max));
+        assert!(hi - lo >= 4.0, "widths by volume: {lo}..{hi}");
+        // A rolling reference and an exaggeration both change the picture.
+        c.set_styles("price/volBody=1;price/volRef=20");
+        assert_ne!(bodies(&mut c), wide);
+        c.set_styles("price/volBody=1;price/volExag=200");
+        assert_ne!(bodies(&mut c), wide);
+        // An index: no volume at all, plain candles.
+        let mut flat = candles(500);
+        for b in &mut flat {
+            b.volume = 0.0;
+        }
+        c.set_candles(flat);
+        c.set_styles("price/volBody=1");
+        let none = bodies(&mut c);
+        assert!(!none.is_empty() && none.iter().all(|w| (w - plain[0]).abs() <= 1.0), "plain candles without volume");
     }
 
     #[test]

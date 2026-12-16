@@ -451,6 +451,8 @@ async fn renew_errors_map_and_keep_the_old_token() {
         (401, r#"{"data":{"807":"Access token is expired"},"status":"failed"}"#, BrokerError::Auth { expired: true }),
         (401, r#"{"data":{"809":"Access token is invalid"},"status":"failed"}"#, BrokerError::Auth { expired: false }),
         (401, "", BrokerError::Auth { expired: false }),
+        // As Dhan answers a token it no longer takes (seen live, 2026-12-15): the token, not a turned-away request.
+        (400, r#"{"errorType":"Order_Error","errorCode":"DH-906","errorMessage":"Invalid Token"}"#, BrokerError::Auth { expired: false }),
         (429, r#"{"data":{"805":"Too many requests"},"status":"failed"}"#, BrokerError::RateLimited { retry_ms: 15 * 60_000 }),
     ] {
         let (dhan, _, dir) = renewing("renew-err", &old, status, body).await;
@@ -462,7 +464,7 @@ async fn renew_errors_map_and_keep_the_old_token() {
     }
     // A request Dhan turns away: its code and message are kept (the token is not in them), the old token stays.
     for (body, code, msg) in [
-        (r#"{"errorType":"Order_Error","errorCode":"DH-906","errorMessage":"Invalid Token"}"#, "DH-906", "Invalid Token"),
+        (r#"{"errorType":"Order_Error","errorCode":"DH-906","errorMessage":"Market is Closed!"}"#, "DH-906", "Market is Closed!"),
         (r#"{"errorType":"Input_Exception","errorCode":"DH-905","errorMessage":"Missing required fields, bad values for parameters etc."}"#, "DH-905", "Missing required fields, bad values for parameters etc."),
     ] {
         let (dhan, mock, dir) = renewing("renew-906", &old, 400, body).await;

@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::action::OrderRole;
+use crate::exit_plan::{Preset, TrailSpec};
 use crate::position::{ExitReason, Product};
 use crate::review::{DecidedBy, ReviewChecks};
 use crate::risk::BlockKind;
@@ -26,6 +27,16 @@ pub enum StopMoveWhy {
     Overnight,
     /// The owner.
     Manual,
+}
+
+/// One target of an exit plan as sized at the entry fill.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanTarget {
+    /// 1-based.
+    pub target: u32,
+    pub price: f64,
+    pub qty: u32,
 }
 
 /// `ts` is epoch milliseconds UTC throughout.
@@ -93,6 +104,28 @@ pub enum JournalEvent {
     /// An entry a rule stopped.
     #[serde(rename_all = "camelCase")]
     Blocked { ts: i64, market: String, kind: BlockKind, reason: String },
+    /// An exit plan, sized on the entry fill (crate::exit_plan).
+    #[serde(rename_all = "camelCase")]
+    PlanSet {
+        ts: i64,
+        market: String,
+        position_id: String,
+        preset: Option<Preset>,
+        targets: Vec<PlanTarget>,
+        breakeven_after_tp1: bool,
+        trail: Option<TrailSpec>,
+        /// The time exit's moment, epoch ms.
+        deadline: Option<i64>,
+        bars: Option<u32>,
+        warnings: Vec<String>,
+    },
+    /// The price reached a plan's target (`price`, 1-based `target`): `qty`
+    /// shares on a limit sell at `limit`.
+    #[serde(rename_all = "camelCase")]
+    Tranche { ts: i64, market: String, position_id: String, target: u32, qty: u32, limit: f64, at: f64, price: f64 },
+    /// A plan's target sold `qty` at `price`; `left` shares of the position remain.
+    #[serde(rename_all = "camelCase")]
+    TrancheFilled { ts: i64, market: String, position_id: String, target: u32, qty: u32, price: f64, left: u32 },
 }
 
 impl JournalEvent {
@@ -153,6 +186,29 @@ mod tests {
             (
                 JournalEvent::Blocked { ts: 10, market: "index:A_NS".into(), kind: BlockKind::OpenRisk, reason: "Open risk".into() },
                 r#"{"type":"blocked","ts":10,"market":"index:A_NS","kind":"openRisk","reason":"Open risk"}"#,
+            ),
+            (
+                JournalEvent::PlanSet {
+                    ts: 11,
+                    market: "index:A_NS".into(),
+                    position_id: "p1".into(),
+                    preset: Some(Preset::Thirds),
+                    targets: vec![PlanTarget { target: 1, price: 103.0, qty: 30 }],
+                    breakeven_after_tp1: true,
+                    trail: None,
+                    deadline: None,
+                    bars: Some(6),
+                    warnings: vec!["w".into()],
+                },
+                r#"{"type":"planSet","ts":11,"market":"index:A_NS","positionId":"p1","preset":"thirds","targets":[{"target":1,"price":103.0,"qty":30}],"breakevenAfterTp1":true,"trail":null,"deadline":null,"bars":6,"warnings":["w"]}"#,
+            ),
+            (
+                JournalEvent::Tranche { ts: 12, market: "index:A_NS".into(), position_id: "p1".into(), target: 1, qty: 30, limit: 102.85, at: 103.0, price: 103.0 },
+                r#"{"type":"tranche","ts":12,"market":"index:A_NS","positionId":"p1","target":1,"qty":30,"limit":102.85,"at":103.0,"price":103.0}"#,
+            ),
+            (
+                JournalEvent::TrancheFilled { ts: 13, market: "index:A_NS".into(), position_id: "p1".into(), target: 1, qty: 30, price: 102.9, left: 60 },
+                r#"{"type":"trancheFilled","ts":13,"market":"index:A_NS","positionId":"p1","target":1,"qty":30,"price":102.9,"left":60}"#,
             ),
         ];
         for (ev, want) in cases {

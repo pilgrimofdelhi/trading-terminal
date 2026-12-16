@@ -80,9 +80,18 @@
 //! run logs up to 30 of them, and the status shows them: `skippedSample`); a
 //! refused request is recorded on its cursor and not asked again for a while
 //! (an hour, doubling to a week); a rate limit is waited out as the broker
-//! says; a network error is retried thrice. A refused token stops everything
-//! until the token changes (or half an hour has passed), so a dead token is
-//! not hammered. The day's allowance spent, the run waits for IST midnight
+//! says; a network error is retried thrice. A refused token (401, DH-901,
+//! 807-809, or DH-906 "Invalid Token") stops everything until the token changes
+//! (or half an hour has passed), so a dead token is not hammered. A new token
+//! (pasted: `token_changed`, or renewed) wakes the backfill at once, lifts every
+//! market's rest after a refusal and runs again whatever is missing: what a dead
+//! token was refused is asked again. `FAIL_STREAK` refusals in a row that are
+//! not the market's own (the broker turning everything away) stop the run as
+//! `Phase::Failing`, the markets not rested for it and the day not counted
+//! covered, so the status never says "up to date" over a run that fetched
+//! nothing; it is tried again in `FAILING_RETRY_MS`. A change of what is kept
+//! (the 5m depth, the older daily bars) runs again at once too, not at the next
+//! night's time. The day's allowance spent, the run waits for IST midnight
 //! (`Phase::DailyLimit`); the on-demand queue and today's holes are still served.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -154,6 +163,11 @@ const TODAY_STALE_MS: i64 = 5 * MINUTE;
 /// A today fetch refused: asked again after this long (doubling), three times at most.
 const TODAY_RETRY_MS: i64 = 5 * MINUTE;
 const TODAY_TRIES: u32 = 3;
+/// Refusals in a row, none of them the token, that are the broker turning everything away
+/// rather than one market's trouble: the run stops (`Phase::Failing`).
+const FAIL_STREAK: usize = 25;
+/// After a run stopped so: tried again this much later.
+const FAILING_RETRY_MS: i64 = 15 * MINUTE;
 /// Rate limits waited out in a row before a request counts as failed.
 const MAX_RATE_WAITS: u32 = 10;
 /// Network errors retried before a request counts as failed.
@@ -194,6 +208,13 @@ pub struct BackfillProgress {
     pub year: Option<i64>,
     /// Requests made today (IST) against the day's allowance.
     pub requests_today: usize,
+    /// Markets resting after a refusal of their own, asked again later: while any
+    /// are, the history is not "up to date".
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    pub resting: usize,
+    /// Why the last run stopped as `failing`: the broker's last refusal, in its words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 /// What the backfill is doing.
@@ -214,6 +235,8 @@ pub enum Phase {
     WaitingForToken,
     /// The day's request allowance is spent: on from IST midnight.
     DailyLimit,
+    /// The broker refused request after request (not the token): tried again in `FAILING_RETRY_MS`.
+    Failing,
 }
 
 /// The span of days fetched of one market and base, and its last failure.
@@ -236,6 +259,36 @@ struct Cursor {
     earliest: Option<i64>,
 }
 
+/// Whether a refusal recorded on a cursor was the token's, as an older server recorded
+/// Dhan's 400 DH-906 "Invalid Token" (then not read as the token) or a 401.
+fn token_refusal(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    (e.contains("dh-906") && e.contains("token")) || e.contains("broker error 401") || e.contains("refused the token")
+}
+
+/// The rests a refused token left on the cursors (`token_refusal`), lifted, and the days
+/// covered forgotten when there were any, so the run that was refused runs again: how many.
+fn clear_token_rests(state: &mut State) -> usize {
+    let mut n = 0;
+    for c in state.cursors.values_mut() {
+        if c.last_error.as_deref().is_some_and(token_refusal) {
+            c.errors = 0;
+            c.retry_at = None;
+            c.last_error = None;
+            n += 1;
+        }
+    }
+    if n > 0 {
+        state.covered_to = None;
+        state.dirty = true;
+    }
+    n
+}
+
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
+}
+
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
@@ -256,6 +309,9 @@ struct State {
     /// Requests made on an IST day (its midnight, epoch ms), for the day's allowance.
     #[serde(default)]
     requests: (i64, usize),
+    /// What the runs keep (`Backfill::plan`): when it changes, the days covered are run again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan: Option<String>,
     #[serde(skip)]
     dirty: bool,
     #[serde(skip)]
@@ -271,6 +327,8 @@ pub(crate) enum Outcome {
     Stopped,
     /// The token was refused.
     Auth,
+    /// The broker refused `FAIL_STREAK` requests in a row, not for the token.
+    Failing,
     /// Nothing to fetch yet: no universe, or the broker resolves none of it.
     NoInstruments,
     /// The broker serves no history.
@@ -339,6 +397,10 @@ pub struct Backfill {
     daily: Option<DailyStage>,
     /// Requests the runs make in an IST day at most.
     per_day: usize,
+    /// Refusals in a row that stop a run as failing (`FAIL_STREAK`; tests fewer).
+    fail_streak: usize,
+    /// Moves with every token pasted (`token_changed`).
+    token_epoch: std::sync::atomic::AtomicU64,
 }
 
 static HANDLE: OnceLock<Arc<Backfill>> = OnceLock::new();
@@ -358,6 +420,7 @@ pub fn start(brokers: &Arc<Brokers>, intraday: &Arc<Intraday>, indices: &Arc<Ind
         me.depth_5m = depth_5m.max(0);
         me.daily = daily_stage(indices, data_dir);
     }
+    backfill.set_plan();
     if HANDLE.set(backfill.clone()).is_err() {
         tracing::warn!("intraday backfill started twice");
         return None;
@@ -408,6 +471,14 @@ pub fn parse_depth(s: &str) -> Result<i64, String> {
 #[allow(dead_code)] // fed from the shortlist and charts on
 pub fn handle() -> Option<Arc<Backfill>> {
     HANDLE.get().cloned()
+}
+
+/// A token was pasted: the backfill, when one was started, wakes and asks again
+/// what the old token was refused (`Backfill::token_changed`).
+pub fn token_changed() {
+    if let Some(b) = HANDLE.get() {
+        b.token_changed();
+    }
 }
 
 /// The backfill's progress, when one was started: for `/api/broker/status`.
@@ -596,6 +667,11 @@ impl Backfill {
             }),
             Err(_) => State::default(),
         };
+        let mut state = state;
+        let cleared = clear_token_rests(&mut state);
+        if cleared > 0 {
+            tracing::info!(markets = cleared, "intraday backfill: rests recorded for a refused token lifted; their history is asked again");
+        }
         let progress = BackfillProgress { last_run: state.last_run, ..Default::default() };
         Arc::new(Self {
             path,
@@ -616,6 +692,8 @@ impl Backfill {
             depth_5m: DEFAULT_DEPTH_5M,
             daily: None,
             per_day: REQUESTS_A_DAY,
+            fail_streak: FAIL_STREAK,
+            token_epoch: std::sync::atomic::AtomicU64::new(0),
             in_hours: !matches!(std::env::var("TRADOOR_BACKFILL_IN_MARKET_HOURS").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "false" | "0" | "no" | "off"),
         })
     }
@@ -623,6 +701,8 @@ impl Backfill {
     /// How the backfill is getting on.
     pub fn progress(&self) -> BackfillProgress {
         let mut p = lock(&self.progress).clone();
+        let now = (self.now)();
+        p.resting = lock(&self.state).cursors.values().filter(|c| c.retry_at.is_some_and(|t| t > now)).count();
         p.queued = lock(&self.queue).len();
         p.today_queued = lock(&self.today).queue.len();
         p
@@ -731,6 +811,64 @@ impl Backfill {
                 return Fill::TimedOut;
             }
         }
+    }
+
+    /// What the runs keep: the 5m depth and whether the broker's older daily bars are.
+    fn plan(&self) -> String {
+        format!("5m:{};daily:{}", self.depth_5m, self.daily.as_ref().map_or(0, |d| d.bhav_first))
+    }
+
+    /// The plan saved with the cursors: a new one (a deeper 5m history, the older daily bars
+    /// newly kept) is run at once, not after the next night's time, by forgetting the days covered.
+    fn set_plan(&self) {
+        let plan = self.plan();
+        let changed = {
+            let mut s = lock(&self.state);
+            let changed = s.plan.as_deref() != Some(plan.as_str());
+            if changed {
+                if s.plan.is_some() || s.covered_to.is_some() {
+                    tracing::info!(plan, "intraday backfill: what is kept changed; running again for what is missing");
+                }
+                s.plan = Some(plan);
+                s.covered_to = None;
+                s.dirty = true;
+            }
+            changed
+        };
+        if changed {
+            self.save();
+        }
+    }
+
+    /// Which token the backfill last heard of: moves with every token pasted.
+    fn token_epoch(&self) -> u64 {
+        self.token_epoch.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A new token: wakes the run at once, lifts every market's rest after a refusal and
+    /// forgets the days covered, so what a dead token was refused is asked again (only
+    /// what is missing is: the cursors say what is in).
+    pub fn token_changed(&self) {
+        self.token_epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.fresh_start();
+        self.wake.notify_one();
+    }
+
+    /// Every market's rest lifted and the days covered forgotten.
+    fn fresh_start(&self) {
+        {
+            let mut s = lock(&self.state);
+            for c in s.cursors.values_mut() {
+                if c.retry_at.is_some() {
+                    c.retry_at = None;
+                    c.errors = 0;
+                }
+            }
+            s.covered_to = None;
+            s.dirty = true;
+        }
+        self.save();
+        lock(&self.progress).last_error = None;
     }
 
     /// Whether a run may go at `now`: always when runs go on in market hours,
@@ -1133,6 +1271,8 @@ impl Backfill {
         let (mut done, mut errors, mut bars) = (0usize, 0usize, 0usize);
         let mut daily_fetched = 0usize;
         let mut failed: HashSet<usize> = HashSet::new();
+        // The refusals in a row (not the token's): their markets, and the last one's words.
+        let mut streak: Vec<String> = Vec::new();
         let stop = |outcome: Outcome, phase: Phase| {
             self.save();
             let mut p = lock(&self.progress);
@@ -1187,6 +1327,7 @@ impl Backfill {
                 }
                 match self.fetch(md, job, from, to).await {
                     Ok(n) => {
+                        streak.clear();
                         bars += n;
                         daily_fetched += usize::from(job.base == Interval::D1);
                         // The market's first found: the windows before it are not asked.
@@ -1196,9 +1337,27 @@ impl Backfill {
                         tracing::warn!(expired, done, "intraday backfill: the broker refused the token; waiting for a new one");
                         return stop(Outcome::Auth, Phase::WaitingForToken);
                     }
-                    Err(_) => {
+                    Err(e) => {
                         errors += 1;
                         failed.insert(i);
+                        streak.push(job.key.clone());
+                        if streak.len() >= self.fail_streak {
+                            // Not these markets' fault: none is rested for it, and the day is not covered.
+                            {
+                                let mut s = lock(&self.state);
+                                for key in &streak {
+                                    if let Some(c) = s.cursors.get_mut(key) {
+                                        c.errors = 0;
+                                        c.retry_at = None;
+                                    }
+                                }
+                                s.dirty = true;
+                            }
+                            let why = e.to_string();
+                            tracing::warn!(error = why, done, refused = streak.len(), "intraday backfill: the broker refused request after request; trying again in 15 minutes");
+                            lock(&self.progress).last_error = Some(why);
+                            return stop(Outcome::Failing, Phase::Failing);
+                        }
                     }
                 }
                 done += 1;
@@ -1259,8 +1418,12 @@ impl Backfill {
     }
 
     async fn run(self: Arc<Self>) {
-        // A token refused, as it was then, and when.
-        let mut refused: Option<(TokenInfo, i64)> = None;
+        // A token refused, as it was then (and the pasted tokens' count), and when.
+        let mut refused: Option<(TokenInfo, u64, i64)> = None;
+        // The token last seen: a renewed or pasted one starts afresh.
+        let mut seen: Option<TokenInfo> = None;
+        // A run stopped as failing: not again before this.
+        let mut failing_until: Option<i64> = None;
         loop {
             let now = (self.now)();
             let Some(md) = (self.adapter)() else {
@@ -1273,22 +1436,36 @@ impl Backfill {
                 self.rest(10 * MINUTE).await;
                 continue;
             }
-            if let Some((token, at)) = refused {
-                if md.token() == token && now - at < AUTH_RETRY_MS {
+            let token = md.token();
+            if seen.is_some_and(|t| t != token) {
+                // Renewed, or pasted (`token_changed` has done this already, and woken us).
+                self.fresh_start();
+                failing_until = None;
+            }
+            seen = Some(token);
+            if let Some((t, epoch, at)) = refused {
+                if token == t && self.token_epoch() == epoch && now - at < AUTH_RETRY_MS {
                     self.set_phase(Phase::WaitingForToken);
-                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    self.rest(30_000).await;
                     continue;
                 }
                 refused = None;
+                failing_until = None;
             }
+            let refusal = |at: i64| Some((token, self.token_epoch(), at));
             if self.serve_queue(&*md).await == Outcome::Auth {
-                refused = Some((md.token(), now));
+                refused = refusal(now);
                 continue;
             }
             if self.next_today(false, now).is_some() {
                 if self.serve_today_due(&*md).await == Outcome::Auth {
-                    refused = Some((md.token(), (self.now)()));
+                    refused = refusal((self.now)());
                 }
+                continue;
+            }
+            if let Some(until) = failing_until.filter(|&u| u > now) {
+                self.set_phase(Phase::Failing);
+                self.rest(until - now).await;
                 continue;
             }
             if self.behind(now) && self.allowed(now) && !self.allowance_left(now) {
@@ -1300,7 +1477,8 @@ impl Backfill {
             }
             if self.behind(now) && self.allowed(now) {
                 match self.pass(&*md).await {
-                    Outcome::Auth => refused = Some((md.token(), (self.now)())),
+                    Outcome::Auth => refused = refusal((self.now)()),
+                    Outcome::Failing => failing_until = Some((self.now)() + FAILING_RETRY_MS),
                     Outcome::NoInstruments | Outcome::NoHistory => self.rest(5 * MINUTE).await,
                     Outcome::Done | Outcome::Stopped => {}
                 }
@@ -1651,6 +1829,10 @@ mod tests {
     }
 
     fn rig(dir: &Path, universe: &[&str], now: i64) -> Rig {
+        rig_with(dir, universe, now, |_| {})
+    }
+
+    fn rig_with(dir: &Path, universe: &[&str], now: i64, set: impl FnOnce(&mut Backfill)) -> Rig {
         let clock = Arc::new(AtomicI64::new(now));
         let c = clock.clone();
         let universe = Arc::new(Mutex::new(universe.iter().map(|s| s.to_string()).collect::<Vec<_>>()));
@@ -1659,7 +1841,9 @@ mod tests {
         let a = adapter.clone();
         let intraday = Intraday::open(dir);
         let mut backfill = Backfill::new(dir, intraday.clone(), NseClock::new(), Box::new(move || lock(&a).clone()), Box::new(move || lock(&u).clone()), Box::new(move || c.load(Ordering::Relaxed)));
-        Arc::get_mut(&mut backfill).expect("fresh").in_hours = false;
+        let me = Arc::get_mut(&mut backfill).expect("fresh");
+        me.in_hours = false;
+        set(me);
         Rig { backfill, now: clock, intraday, adapter, universe }
     }
 
@@ -1787,6 +1971,79 @@ mod tests {
         // A new token: on it goes, from the same window.
         assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
         assert_eq!(md.calls()[1].2, md.calls()[0].2);
+    }
+
+    #[tokio::test]
+    async fn a_new_token_lifts_the_rests_and_runs_again_what_is_missing() {
+        let tmp = temp("new-token");
+        let r = rig(&tmp.0, &["RELIANCE_NS", "TCS_NS"], ist(2026, 12, 14, 20, 0));
+        let md = Scripted::new(fake());
+        md.failing(vec![None, Some(BrokerError::Upstream { status: 400, code: "DH-905".into(), msg: "bad".into() })]);
+        assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+        let now = r.now.load(Ordering::Relaxed);
+        assert_eq!(r.backfill.progress().resting, 1, "TCS rests: the history is not up to date");
+        assert!(!r.backfill.behind(now));
+        r.backfill.token_changed();
+        assert_eq!(r.backfill.progress().resting, 0);
+        assert!(r.backfill.behind(now), "run again at once");
+        let before = md.calls().len();
+        assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+        let again = &md.calls()[before..];
+        assert!(again.iter().all(|c| c.0 == "TCS_NS") && !again.is_empty(), "only what is missing: {again:?}");
+        assert!(r.backfill.cursor("TCS_NS/5m").last_error.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_broker_refusing_everything_stops_the_run_as_failing_and_rests_nobody() {
+        let tmp = temp("failing");
+        // Two in a row for the test (25 for the server).
+        let r = rig_with(&tmp.0, &["RELIANCE_NS", "TCS_NS"], ist(2026, 12, 14, 20, 0), |b| b.fail_streak = 2);
+        let b = &r.backfill;
+        let md = Scripted::new(fake());
+        let bad = || Some(BrokerError::Upstream { status: 400, code: "DH-910".into(), msg: "Something went wrong".into() });
+        md.failing(vec![bad(), bad()]);
+        assert_eq!(b.pass(&*md).await, Outcome::Failing);
+        let p = b.progress();
+        assert_eq!((p.phase, p.running, p.resting), (Phase::Failing, false, 0));
+        assert!(p.last_error.unwrap().contains("DH-910"));
+        let now = r.now.load(Ordering::Relaxed);
+        assert!(b.behind(now), "the day is not covered");
+        assert_eq!(serde_json::to_value(Phase::Failing).unwrap(), "failing");
+        // Dhan answers again: the run goes on, both markets asked.
+        assert_eq!(b.pass(&*md).await, Outcome::Done);
+        assert!(!b.behind(now));
+    }
+
+    #[test]
+    fn rests_a_refused_token_left_are_lifted_at_start() {
+        let tmp = temp("migrate");
+        let now = ist(2026, 12, 15, 18, 0);
+        let mut st = State { covered_to: Some(midnight(2026, 12, 15)), ..Default::default() };
+        let rested = |e: &str| Cursor { span: None, errors: 3, retry_at: Some(now + 7 * DAY), last_error: Some(e.into()), earliest: None };
+        st.cursors.insert("A_NS/1d".into(), rested("broker error 400 DH-906: Invalid Token"));
+        st.cursors.insert("B_NS/5m".into(), rested("broker error 400 DH-905: bad"));
+        std::fs::create_dir_all(tmp.0.join("intraday")).unwrap();
+        std::fs::write(tmp.0.join("intraday").join("backfill.json"), serde_json::to_vec(&st).unwrap()).unwrap();
+        let r = rig(&tmp.0, &["A_NS", "B_NS"], now);
+        assert_eq!(r.backfill.cursor("A_NS/1d").retry_at, None, "the token's refusal: asked again");
+        assert!(r.backfill.cursor("B_NS/5m").retry_at.is_some(), "the market's own: still resting");
+        assert!(r.backfill.behind(now), "the run that was refused runs again");
+        assert!(token_refusal("broker refused the token") && !token_refusal("broker error 400 DH-906: Market is Closed!"));
+    }
+
+    #[test]
+    fn a_new_plan_runs_again_at_once() {
+        let tmp = temp("plan");
+        let now = ist(2026, 12, 15, 18, 0);
+        let r = rig(&tmp.0, &["A_NS"], now);
+        r.backfill.set_plan();
+        lock(&r.backfill.state).covered_to = Some(r.backfill.end_at(now));
+        assert!(!r.backfill.behind(now));
+        r.backfill.set_plan();
+        assert!(!r.backfill.behind(now), "the same plan: nothing to run again");
+        lock(&r.backfill.state).plan = Some("5m:365;daily:0".into());
+        r.backfill.set_plan();
+        assert!(r.backfill.behind(now), "a deeper history: run at once");
     }
 
     #[tokio::test]

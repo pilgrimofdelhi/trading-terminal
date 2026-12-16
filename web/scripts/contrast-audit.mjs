@@ -84,6 +84,7 @@ const CATALOG = { updatedAt: 0, venues: [], columns: ['symbol', 'base', 'quote',
 /** Every panel type, filling the workspace. */
 const PANELS = [
   ['chart', { type: 'chart' }],
+  ['chart-volcandles', { type: 'chart', volCandles: true }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: WATCHLIST }],
@@ -136,6 +137,12 @@ const menuItem = (label) => async (page) => {
   await page.waitForTimeout(1800);
 };
 
+/** The full order ticket from the chart's BUY or SELL button: the quick popover expanded once (remembered). */
+async function fullTicket(page, side) {
+  await page.evaluate(() => localStorage.setItem('tradoor:ticket-full', '1'));
+  await click(`.tabs .panelbody .ct-q-${side}`, 1500)(page);
+}
+
 /**
  * What is opened over the workspace: [name, root selector, panel under it (null: the default layout), how to open it].
  * `settings` is audited section by section.
@@ -159,6 +166,69 @@ const SCENES = [
     const box = await page.locator('.tabs .panelbody canvas').first().boundingBox();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
     await page.waitForTimeout(600);
+  }],
+  ['chart-style-menu', '.type-menu', { type: 'chart', volCandles: true }, click('.chart-type')],
+  // Trading from a stock's chart on paper (trade/ChartTrade): the BUY/SELL buttons, the quick order popover, the full
+  // ticket (a sell's too, with its broker's own fields under Advanced), its review in place, a target in R.
+  ['chart-trade-buttons', '.ct-quick', { type: 'chart' }, async (page) => {
+    await page.waitForSelector('.ct-quick', { timeout: 6000 });
+  }],
+  ['chart-ticket-quick', '.ct-dock', { type: 'chart' }, click('.tabs .panelbody .ct-q-buy', 1500)],
+  ['chart-ticket', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-r', { hasText: '2R' }).first().click({ timeout: 4000 });
+    await page.waitForTimeout(300);
+  }],
+  ['chart-ticket-sell', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'sell');
+    await page.locator('.ct-dock .ct-broker select').first().selectOption('dhan', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-adv').click();
+    await page.waitForTimeout(400);
+  }],
+  ['chart-ticket-review', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
+    await page.waitForTimeout(600);
+  }],
+  // Its exit area opened on Thirds (docs/design/exit-plans.md): the presets, the targets' table, breakeven and the trail;
+  // then a custom plan with a time exit.
+  ['chart-ticket-exit', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-exit-toggle').first().click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-presets button', { hasText: 'Thirds' }).click({ timeout: 4000 });
+    await page.waitForTimeout(400);
+  }],
+  ['chart-ticket-exit-custom', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-exit-toggle').first().click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-presets button', { hasText: 'Custom' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-tp-add').click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-opt-time input[type=checkbox]').check({ timeout: 4000 });
+    await page.waitForTimeout(400);
+  }],
+  // Its entries (docs/design/entries.md): a breakout on a 5-min close for MTF (how long it waits), a ladder weighted lower.
+  ['chart-ticket-breakout', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-types select').selectOption('breakout', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-on button', { hasText: '5-min close' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-pick select[aria-label=Product]').selectOption('mtf', { timeout: 4000 });
+    await page.waitForTimeout(400);
+  }],
+  ['chart-ticket-ladder', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-lin button', { hasText: 'Range' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-dist button', { hasText: 'More lower' }).click({ timeout: 4000 });
+    await page.waitForTimeout(400);
+  }],
+  // The gap input (the default): Same qty off, its rung list's grey fields (one left empty: its placeholder), a target per rung.
+  ['chart-ticket-ladder-gap', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-modes').last().locator('button', { hasText: '%' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-units button', { hasText: 'Qty' }).first().click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-same input').uncheck({ timeout: 4000 });
+    await page.waitForTimeout(400);
   }],
   ['watchlist-menu', '.menu', { type: 'watchlist', markets: WATCHLIST }, async (page) => {
     await page.locator('.wl-row').nth(1).click({ button: 'right', timeout: 4000 });
