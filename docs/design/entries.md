@@ -32,122 +32,138 @@ buys").
 - CNC breakouts are plain orders (no stop); MIS and MTF ones are managed
   positions with their stop, target or exit plan, set at the fill.
 
-## Ladder
+## Ladder: every rung its own trade
 
-`entry: { "type": "ladder", "from": 1520, "to": 1480, "rungs": 5, "distribution": "equal" | "weighted" }` with the order's `qty` (the total), `stop`, and a `target` or `exitPlan`.
+The owner: "each rung should be acting independently as a limit order… placing limit orders at different levels for
+buying, and then their counterpart stop loss orders for closing the specific order… if the buy gets triggered, the SL is
+already in the system for that specific rung. And if it gets hit and we have certain buy orders below that, it's not an
+issue."
 
-- **Rungs**: 2–10 limit buys evenly spaced between the two prices, on the tick,
-  the top first (`crates/engine/src/ladder.rs`, mirrored to the paisa by
-  `web/src/lib/ladder.ts`).
-- **Shares**: whole lots, at least one lot a rung. `equal` the same at each;
-  `weighted` more at the lower prices (the k-th rung from the top weighs k).
-  The rest goes by the largest remainders, the lower price on a tie. Too few
-  lots, or the prices too few ticks apart: fewer rungs, re-spaced, with a warning.
-- **Checks**: MIS or MTF with a stop below the lowest rung; a target (and every
-  exit-plan target) above the top rung. Risk is the loss at the stop if every
-  rung fills, Σ (price − stop) × qty: the ticket's size by risk solves for it
-  (`ladderQty`), and the server checks it against the 0.5% cap.
-- **One stop price, one stop order per filled rung.** The rungs are entry
-  orders of **one** manual position with one stop price. No stop is placed
-  until a rung fills; then a stop order goes in for exactly that rung's shares
-  at the stop price, linked to the rung. Each later rung's fill places its own
-  stop the same way; a rung that fills in parts grows its own stop. An
-  unfilled rung has no stop. Everything under the same lock as the fill, and
-  never more than held: the stops plus any working target or exit sell are
-  within what is held (`free_to_sell`, reduce-only).
-- **Fewer shares on the stops: last in, first out.** Before a target (or the
-  owner's partial exit) sells, the stops come down to what will be left: the
-  most recently filled rung's stop is cut first (to nothing, then the one
-  before), since those are the latest shares bought; the first rung keeps its
-  stop longest. The target's sale takes its shares from the same rungs. A
-  single target (100%), the owner's exit, the time exit, the square-off and
-  the kill switch cancel every rung's stop in the same step as the exit.
-- **Breakeven and trail move every rung's stop** to the new price as one move
-  (one `stopMove` and one `rungStops` journal line). A change the paper broker
-  refuses is cancel-and-place for that rung; a stop that cannot go back in
-  (the price already through it) exits the whole position, so it is never
-  left part-protected.
-- **A rung's stop fills**: only that rung's shares are sold; the other rungs'
-  stops stay and the position goes on (closed when the last share goes). The
-  rungs **not yet filled are cancelled** then (`ladderCancelled` with the
-  reason "A rung's stop filled"): the price is at the stop, below every
-  unfilled rung, and buying again into a stop-out is not the plan. The stops
-  share one price, so normally they all fill on the same tick; a rung's buy
-  that fills on that tick cannot get a stop (the price is through it) and is
-  sold with an exit at once.
-- **Older books** (a ladder's position with one stop, from before rung stops)
-  load and keep that one stop, which later rungs grow as before. Single
-  entries, breakouts and automatic trades keep their one stop order.
-- **Targets and plans** apply to the filled quantity. A plan is sized on the
-  first rung's fill and sized again on each later fill (`Position::add_entry`):
-  R targets are figured from the average fill so far. Once a target has sold,
-  the targets keep their shares and a later rung's shares go to the rest (on the
-  stop, or the trail). The ticket's preview shows the plan as if every rung fills.
-- **Cancel** (`POST /api/trade/entries/{id}/cancel`, or the × on a rung's line):
-  the unfilled rungs go; the shares bought keep their stop. A rung's × or the
-  ladder's cancel both mean the whole ladder's unfilled rungs.
-- **When the position ends** (target, stop, time exit, the owner's exit), its
-  unfilled rungs are cancelled: the trade is over. A rung that fills while the
-  position is on its way out joins the exit (`Position::add_entry_exiting`).
-- **15:15**: unfilled MIS rungs are cancelled and the shares squared off.
-  Ladders are day orders.
+`entry: { "type": "ladder", … }` with the order's `qty` (the total), and the rungs one of three ways:
 
-## The server
+| Rungs | Fields | Shares |
+|---|---|---|
+| A gap (the ticket's default) | `start`, `gap`, `gapUnit` (`pct` or `rs`), `count` | `qtys` (one per rung, top first), else the order's `qty` split equally |
+| Two ends | `from`, `to`, `rungs`, `distribution` (`equal` / `weighted`) | `qtys`, else the order's `qty` by the distribution |
+| As listed | `levels: [{ price, qty }, …]` | each level's |
 
-- `POST /api/trade/orders` with `entry`: the answer adds `breakoutId`, or
-  `ladderId` (= the position's id), `rungs` and the preview line as `message`
-  (`5 buys ₹199.00–₹195.00 · avg ₹197.00 · 50 sh`). An armed breakout answers
-  `status: "armed"` and no `orderId`.
-- `GET /api/trade/entries`: `{ breakouts: [...], ladders: [...] }`, each with its
-  status (`armed`, `working`, `filled`, `cancelled`, `ended` and a `reason`), a
-  ladder's rungs with their order ids and fill prices.
-- `GET /api/trade/orders`: a rung's order has `rung` and `ladderId`, a
-  breakout's `breakoutId`; a rung's stop order has `role: "stop"` and `rung`.
-- `GET /api/trade/positions`: a ladder's position has `stops`, one per filled
-  rung in fill order: `{ rung, qty, filledQty, heldQty, orderId, status }`
-  (`qty` the shares on its stop order, `status` its order's: `open`, `filled`,
-  `cancelled`, or null when it has none). Other positions have no `stops`.
-- **Persistence**: `breakouts` and `ladders` in `book.json`'s state, left out
-  when empty (old files load; files without entries are written as before); a
-  pending entry's `rung` and `breakout` likewise; a ladder's position's
-  `rungs` (each filled rung's `rung`, `filled` and `held` shares, in fill
-  order) and each rung stop's `rung` in `orders`, likewise. A restart finds
-  the stops by those links and places only a rung's stop that is missing.
-- **Journal**: `breakoutArmed`, `breakoutTriggered`, `breakoutPlaced` (again
-  next session), `breakoutDone` (filled, cancelled or ended, with the reason),
-  `ladderPlaced`, `ladderRung` (per rung fill: shares, price, held, average,
-  stop), `ladderCancelled` (with a `reason` when not the owner's),
-  `rungStops` (the rung stops after a change: trigger, limit, held, stop
-  quantity and each `{ rung, qty, orderId }`; one line per fill or move),
-  `rungStopFilled` (a rung's stop sold its shares: the rung, shares, price,
-  held after); the usual `entryOrder` and `fill` lines per rung.
-- Code: `EntrySpec`, `Breakout`, `LadderBook`, `order_in`, `place_ladder`,
-  `entry_filled`, `entries_sweep`, `breakouts_on_bar`, `breakouts_replace`,
-  `end_breakouts`, `put_rung_stops`, `end_unfilled_rungs` in
-  `bins/server/src/trade/service.rs`; the rung lots and the LIFO split in
-  `crates/engine/src/rung_stops.rs`; tests in
-  `bins/server/src/trade/tests.rs` ("manual entries", "one stop order per
-  filled rung").
+Each rung's stop: `rungStop: { mode: "pct" | "rs" | "same", value }`, else the order's `stop` for every rung. Its
+target: `rungTarget` the same way, else the order's `target` for every rung, else none (both: refused). The rungs'
+shares must add up to the order's `qty`.
+
+- **Rungs**: 2–20 limit buys (the most was 10). A gap goes **down** from the start: rung i (0 the top) at
+  `start × (1 − i × gap / 100)` for a percent, `start − i × gap` for rupees, each on the nearest tick. Rungs the tick
+  puts on the price above are merged, with a warning ("Rungs closer than a tick merged: 3 rungs"); fewer than two is
+  refused. 10 buys 0.1% apart from ₹1,500: 1,500, 1,498.50, … 1,486.50. `crates/engine/src/ladder.rs`
+  (`gap_prices`, `from_levels`, `equal_qtys`, `ladder`), mirrored to the paisa by `web/src/lib/ladder.ts`
+  (`gapPrices`, `fromLevels`, `ladderOf`); both test the same numbers.
+- **Each rung's stop, fixed at placing from its limit price**: % below, `floor_tick(price × (1 − X/100))`; ₹ below,
+  `floor_tick(price − X)`; or one price, `floor_tick(X)`. Its target: `ceil_tick(price × (1 + Y/100))`,
+  `ceil_tick(price + Y)`, or one price. The limit, not the fill: the ticket's preview is what is placed, and paper fills
+  a limit buy at its limit. A rung's order dragged on the chart moves its buy, not its stop (fixed at placing; the
+  move is refused under it). Every stop above zero and under its own buy, every target over it, in plain words
+  ("Rung 3's stop (1497.00) must be below its buy (1497.00)").
+- **Risk** is every rung filled and stopped out at its own stop: Σ qty × (buy − its stop). It is checked as for any
+  manual order: the risk per trade (0.5%), the open risk and the daily loss limit (each waiting rung counts as an
+  entry working, with its own stop), the notional and MTF caps, the kill switch.
+- **No exit plans on a ladder.** Targets in parts, a trail, breakeven or a time exit: refused, "Exit plans (targets in
+  parts, a trail, breakeven, a time exit) are for single orders and breakouts: on a ladder, each rung takes its own stop
+  and, if you like, its own target". All at target alone is one target for every rung. No trail or breakeven per rung
+  in this version.
+
+**How it runs (paper).** The ladder (`ladderId`) is no position. Each rung is a limit buy whose entry is a position of
+its own, `{ladderId}-r{n}`, a manual one (exits only as the owner asked):
+
+- The moment a rung fills, its position opens and its **own stop order** goes in for exactly its shares (and its target
+  is set). A part fill would grow that rung's position and its stop (paper fills all or nothing).
+- **A rung's stop or target sells only that rung's shares**: the target's sale and the cancel of that rung's stop are
+  one step (the position's exit). Every other rung, filled or waiting, is untouched. A higher rung stopped out while
+  lower rungs wait is not an issue: they stay, fill later if the price comes, and get their own stops.
+- **Never more than held**: each rung's stop is its own shares, so the working sells add up to what is held, per rung
+  and in all (`free_to_sell`, reduce-only, as for every managed position).
+- **Waiting rungs go only** by the owner (the × on a rung's line cancels that rung alone; "cancel ladder",
+  `POST /api/trade/entries/{id}/cancel`, all of its waiting rungs), at the day's end (ladders are day orders), at the
+  kill switch, or at the **15:15 square-off** (MIS), which also sells every held MIS rung and cancels its stop.
+- **Journal per rung**: `ladderPlaced` (each rung's price, shares, stop and target, the risk), `ladderRung` at each fill
+  (its position, price, stop, target), then that rung's own `entryOrder`, `fill`, `exit` and `closed` lines with its P&L.
+- A plan item's entry count grows once per ladder (its first fill), not per rung.
+
+**Older ladders.** A `book.json` from before (a ladder without `independent`, its rungs entries of one position with one
+stop price and one stop order per filled rung) loads and finishes under its old rules: last in, first out cuts before a
+target, breakeven and trail move every rung's stop, a rung's stop that fills cancels the unfilled rungs, an exit takes
+every rung's stop. Those rules are kept in `put_rung_stops`, `end_unfilled_rungs` and `rung_stops.rs`, and tested by
+placing a ladder in the old shape through a test-only switch (`legacy_ladders`).
 
 ## The ticket
 
-The order type's quiet select (`Limit ▾` in `Paper ▾ MIS ▾ Limit ▾`) has an
-**Entries** group: Breakout and Ladder (paper buys). No new control on the
-top line; the rows below change:
+The order type's quiet select (`Limit ▾` in `Paper ▾ MIS ▾ Limit ▾`) has an **Entries** group: Breakout and Ladder
+(paper buys). No new control on the top line; the rows below change (the ladder's: docs/design/order-ticket.md, v5):
 
 ```
-Breakout at                      1,518.00     Ladder:   From                 1,510.00
-On touch  5-min close       +0.53% vs last              To                   1,479.00
-Buffer                               1.55               Rungs  Equal More lower    5
-Today ▾ (CNC/MTF)      buys up to ₹1,519.55             5 buys ₹1,510–1,479 · avg ₹1,494.50 · 87 sh
+Breakout at                      1,518.00     Start [Gap|Range]                 1,500.00
+On touch  5-min close       +0.53% vs last    Gap [% ₹]                             0.10
+Buffer                               1.55     Rungs ☑ Same qty                        10
+Today ▾ (CNC/MTF)      buys up to ₹1,519.55   10 buys ₹1,500 → ₹1,486.50 · 0.1% apart · 500 sh · risk ₹3,750
+                                              Stop per rung [% ₹ Same]               1.00
+                                              Qty per rung [% ₹ Qty]                   50
+                                              Target per rung [None % ₹ Same]        None
 ```
 
-Stop, size, target and the exit area are as before (a ladder's rule stop is
-figured under its lowest buy). The button says `Buy 118 X · above ₹1,518.00` or
-`Buy 87 X · 5-rung ladder`; the review says the whole entry. On the chart, the
-breakout's level and the ladder's rungs are lines (the two ends dragged, the
-rungs between re-spaced); live, a working rung is dashed, a filled one dotted
-with ✓, one stop line for the ladder until a rung fills, and an armed breakout's
-level (its × cancels it). Once rungs fill, the position's stop is still **one
-line**, its label counting the orders (`Stop 60 · 3 orders · −₹1,200.00`);
-pointed at, its ⓘ lists each rung's stop (`rung 1 · 20 sh, rung 2 · 20 sh, …`). The quick popover and the narrow sheet work the same.
+A breakout's stop, size, target and exit area are as before. A ladder's are its own rows; Same qty off shows the rung
+list (each rung's price and shares, its stop and risk). The button says `Buy 118 X · above ₹1,518.00` or
+`Buy 500 X · 10-rung ladder`; the review says the whole entry.
+
+**On the chart, calm.** While typing: the top rung (dragged to move the start, or the two ends on Range) and the bottom
+one named, the rungs between as plain dashed lines, the top's and the bottom's stop and target. Live: each waiting rung
+dashed, the top and bottom named (`R4 · buy 10`), each × cancelling that rung alone; each filled rung dotted at its buy
+with its P&L in its tip; each filled rung's **own stop (and target) as a short line from its fill**, named only `R2`,
+dragged to move that rung's stop, its figures in its tip. One summary on the top line:
+`Ladder 4/10 filled · 3 stops working`, every rung's buy, stop, target and P&L in its tip. A breakout's level is as
+before. An older ladder is drawn as before (one stop line counting its orders).
+
+## The server
+
+- `POST /api/trade/orders` with `entry`: the answer adds `breakoutId`, or for a
+  ladder `ladderId`, `positionId: null` (each rung's position is
+  `{ladderId}-r{n}` once it fills), `rungs` (each `{ n, price, qty, status,
+  orderId, fillPrice, stop, target, positionId }`) and the preview line as
+  `message` (`10 buys ₹1500.00 → ₹1486.50 · avg ₹1493.25 · 500 sh · risk ₹3750`).
+  An armed breakout answers `status: "armed"` and no `orderId`.
+- `GET /api/trade/entries`: `{ breakouts: [...], ladders: [...] }`, each with its
+  status (`armed`, `working`, `filled`, `cancelled`, `ended` and a `reason`); a
+  ladder's rungs with their order ids, fill prices, own stop, target and
+  position; an independent ladder adds `independent: true`, `openRungs`,
+  `heldQty` and `stopsWorking` (rungs holding shares with a stop order working).
+- `GET /api/trade/orders`: a rung's buy has `rung` and `ladderId` (its
+  `positionId` the rung's own); a breakout's `breakoutId`. An older ladder's
+  rung stop has `role: "stop"` and `rung`.
+- `GET /api/trade/positions`: an independent rung's position has `ladderId`
+  and `rung` and is like any manual position (one stop, its target, its P&L).
+  An older ladder's position has `stops`, one per filled rung in fill order:
+  `{ rung, qty, filledQty, heldQty, orderId, status }`. Other positions have
+  neither.
+- **Persistence** (`book.json`, backward compatible): `breakouts` and
+  `ladders` in the state, left out when empty; a ladder's `independent` (left
+  out when false: an older ladder), each independent rung's `stop`, `target`
+  and `positionId`; a pending entry's `rung`, `ladder` and `breakout`; a rung
+  position's `ladder: { ladder, rung }`. All left out when not set, so a book
+  without ladders is written as before and an older book loads. A restart
+  finds every rung's position and its one stop like any position's. An older
+  ladder's position keeps its `rungs` lots and each rung stop's `rung`.
+- **Journal**: `breakoutArmed`, `breakoutTriggered`, `breakoutPlaced` (again
+  next session), `breakoutDone` (filled, cancelled or ended, with the reason),
+  `ladderPlaced` (`independent: true`, each rung's price, shares, stop and
+  target, `riskRs`), `ladderRung` (per rung fill: its position, shares,
+  price, stop, target), `ladderCancelled` (with a `reason` when not the
+  owner's: the square-off); then each rung's own `entryOrder`, `fill`, `exit`
+  and `closed` lines. An older ladder also writes `rungStops` and
+  `rungStopFilled`.
+- Code: `EntrySpec`, `Breakout`, `LadderBook`, `RungOf`, `order_in`,
+  `place_rungs` (independent), `place_ladder` (older), `entry_filled`,
+  `entries_sweep`, `square_off`, `breakouts_on_bar`, `breakouts_replace`,
+  `end_breakouts`, `end_unfilled_rungs`, `put_rung_stops` (older) in
+  `bins/server/src/trade/service.rs`; the gap, the levels and each rung's stop
+  and target in `crates/engine/src/ladder.rs`; an older ladder's rung lots in
+  `crates/engine/src/rung_stops.rs`; tests in
+  `bins/server/src/trade/tests.rs` ("manual entries", "older ladders",
+  "independent ladder rungs").

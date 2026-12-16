@@ -87,10 +87,10 @@ v2 keeps the behaviour (order model, keyboard flow, dragging, quick popover, lin
 └────────────────────────────────────────────┘
 ```
 
-- **Width 380 px** docked (320 px the quick popover). The extra 80 px let a label and its value share a line with room between them, so nothing needs a box to separate it.
+- **Width 380 px** docked (320 px the quick popover; 448 and 340 since v5). The extra 80 px let a label and its value share a line with room between them, so nothing needs a box to separate it.
 - **One accent per side.** Buy or sell tints the header (7 % wash, 2 px top edge), the picked side in the toggle and the button. Nothing else is coloured, apart from the reward (bull ink) and Paper (warning ink, as before).
 - **Secondary choices are quiet.** Broker, product and type are native selects drawn as muted text with a caret: one tab stop each, keyboard and screen readers as native, the current choice's meaning in its tip. MTF shows its leverage (`MTF 4.5×`), or is disabled when the stock is not on the list.
-- **Numbers carry the weight.** Values are 16 px semibold with tabular figures and Indian grouping (`1,531.15`; typing commas or ₹ still works). Labels are 13 px muted, in sentence case. The notes under the values are 11 px muted.
+- **Numbers carry the weight.** Values are 16 px (14 px since v5) semibold with tabular figures and Indian grouping (`1,531.15`; typing commas or ₹ still works). Labels are 13 px muted, in sentence case. The notes under the values are 11 px muted.
 - **Steppers appear only when wanted:** small ▴ / ▾ beside a value on hover or focus (always shown on touch). ↑ / ↓ (Shift ×10) work as before.
 - **The rule badge is now a dotted-underlined "rule" word.** Its tip is unchanged, and it is focusable.
 - **The target says what it earns:** `+₹14,921 · 3.0R` beside it, the % from the entry in its tip, and `Exits all 118 sh at target`. The paper service's target sells the whole position (exit reason `target`, docs/brokers/order-fields.md), and the line says so. The summary becomes `Risk ₹4,974 → Reward ₹14,921 · 1 : 3.0`. Without a target it shows the risk's % of capital. A sell without a stop shows the order's value instead of a risk.
@@ -157,6 +157,61 @@ On touch / 5-min close, its buffer and (CNC/MTF) Today / Until cancelled; a ladd
 lower) with a one-line preview. Size by risk, the checks under their fields, the review's sentence, the button, the
 chart's lines (the ladder's two ends dragged) and the quick popover follow the entry.
 
+## v5: independent ladder rungs, a wider ticket, smaller type, grey fields, a body that scrolls
+
+Owner: "make the order ticket wider… decrease the font sizes… placeholders that need input a bit greyish… the order
+ticket does not support scrolling and bottom content is getting clipped." And the ladder's rungs are now each their own
+trade (docs/design/entries.md).
+
+**The ladder's rows** (paper buys, MIS or MTF):
+
+```
+Start  [Gap|Range]            1,500.00     Gap   [% ₹]                         0.10
+                         at the last price                          ≈ ₹1.50 between rungs
+Rungs  ☑ Same qty                   10     Stop per rung  [% ₹ Same]           7.50
+10 buys ₹1,500 → ₹1,486.50 · 0.1% apart · 500 sh · risk ₹3,750     ₹7.50 under each buy · ₹1,492.50 … ₹1,479.00
+Qty per rung  [% ₹ Qty]             50     Target per rung [None % ₹ Same]     None
+```
+
+- **Gap is the default input**: a start, a gap (% of the start or ₹) and a count (2–20). **Range** (from, to, rungs,
+  Equal / More lower) is the small switch beside Start.
+- **Same qty** on: one quantity for every rung, typed or sized by risk (% / ₹ fill it: every rung filled and stopped
+  out at its own stop loses at most the risk). Off: a compact list under the size, each rung's price and shares in grey
+  fields (defaulting to the one quantity), its stop and risk beside them, quieter. A price edited there sends the rungs
+  as listed (`levels`).
+- **Stop per rung**: % below each rung's buy (default: the rulebook's closest stop, 1%), ₹ below, or one price for all.
+  **Target per rung**: none (default), % above, ₹ above or one price. The exit area (Thirds, Custom, trail, breakeven)
+  is not shown for a ladder; it stays for single orders and breakouts.
+- The summary's risk and reward are every rung's to its own stop and target; the review says "each rung's own stop-loss
+  1% under its buy · no target".
+- On the chart while typing: the top rung (dragged to move the start) and the bottom one named, the rungs between as
+  plain dashed lines, and the top's and the bottom's stop and target.
+
+**Width 448 px** docked and floating (was 380), 340 px the quick popover (was 320). The ladder's rows hold a label, a
+three- or four-way choice and a value, and its list five columns; at 380 they pushed the value out. 448 is on the 8 px
+grid and still leaves most of a 1280 px chart in view. It is never wider than the chart (`max-width: 100%`), and under
+520 px of chart the narrow sheet takes over as before. A row too full for one line (the quick popover's ladder) puts
+its value on the next line, still at the right.
+
+**Type one step down**, the hierarchy kept by weight and colour: values 16 → 14 px semibold (tabular figures), labels
+13 → 12 px muted, the side toggle, the summary's first line, the review's sentence and the symbol 13–15 → 12–14 px;
+notes stay 11 px (the floor).
+
+**Fields to type in are grey**: `--ct-field`, `color-mix(in oklab, var(--text) 7%, var(--surface))`, and 12 % on hover
+and focus (`--ct-field-on`), where the underline thickens to 2 px of the text colour. From the theme's own colours, so it
+reads in all 25 themes, light and dark. Every price, quantity, %, gap and count, the rung list's cells, the exit table's
+cells, the time exit, Dhan's and Zerodha's own. Placeholders are the muted text colour (the contrast audit checks them).
+
+**The scrolling bug.** The body was a `<fieldset>`. A fieldset's own content box never shrinks to a height it is not
+given: docked (top and bottom set) it scrolled, but the quick popover and a floating ticket take their height from a
+`max-height`, so their body was cut off and could not scroll at all (setting `scrollTop` left it at 0). It is a `<div>`
+now (still `inert` during the review); the header and the footer are `flex: 0 0 auto`, only the body scrolls
+(`overflow-y: auto`, `overscroll-behavior: contain`), and a wheel over the ticket scrolls it, never the chart (the root
+stops the wheel before the chart's own listener). A ticket dragged low is clamped so its header, its footer and some of
+its body stay in the window. Checked at 1024×700, 1280×720 and 1440×900 with a 20-rung ladder, Same qty off and
+Advanced open: docked, floating near the bottom, quick and as the narrow sheet, each scrolls to its end with the place
+button in view.
+
 ## Audits
 
-`web/scripts/responsive-audit.mjs` and `contrast-audit.mjs` have these chart-ticket scenes: the full ticket, its lines, the review, the right-click menu's sell, the quick popover, Advanced open with Dhan, a moved (floating) ticket, the exit area open on Thirds (and, in the contrast audit, a custom plan with a time exit), and, in the contrast audit, the sell ticket with Dhan's fields.
+`web/scripts/responsive-audit.mjs` and `contrast-audit.mjs` have these chart-ticket scenes: the full ticket, its lines, the review, the right-click menu's sell, the quick popover, Advanced open with Dhan, a moved (floating) ticket, the exit area open on Thirds (and, in the contrast audit, a custom plan with a time exit), and, in the contrast audit, the sell ticket with Dhan's fields. v5 adds a 20-rung gap ladder with Same qty off (docked and quick; the responsive audit checks that its body scrolls to its end with the header and the button in the window), a ladder on Range weighted lower, and, in the contrast audit, the gap ladder's rung list with a target per rung.
