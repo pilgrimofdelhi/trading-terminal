@@ -2019,6 +2019,14 @@ fn entry_of(t: &T, kind: &str, id: &str) -> Value {
     t.trade.entries_view()[kind].as_array().unwrap().iter().find(|e| e["id"] == id).cloned().unwrap_or(Value::Null)
 }
 
+/// Ladders placed from now on in the older shape (one position, one stop
+/// price, one stop order per filled rung): what a book saved before
+/// independent rungs holds, and finishes under its old rules. The tests of
+/// those rules ask for it.
+fn old_ladders(t: &T) {
+    t.trade.with(|i| i.legacy_ladders = true);
+}
+
 fn open_buys(t: &T, m: &str) -> Vec<(f64, u32)> {
     let mut v: Vec<(f64, u32)> = t.trade.with(|i| i.broker.open_orders().into_iter().filter(|o| o.request.market == m && o.request.side == tradoor_brokers::Side::Buy).map(|o| (o.request.price.unwrap_or_default(), o.request.qty)).collect());
     v.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
@@ -2097,6 +2105,7 @@ async fn a_breakout_on_a_5_min_close_waits_for_the_bar() {
 #[tokio::test]
 async fn a_ladder_stops_only_what_filled_rung_by_rung() {
     let mut t = T::new(settings(Mode::Confirm)).await;
+    old_ladders(&t);
     t.tick(B, 10, 0, 0, 200.0).await;
     let o = with_entry(mbuy(B, 50, "limit", None, "intraday", Some(193.0)), json!({ "type": "ladder", "from": 199, "to": 195, "rungs": 5 }));
     let a = t.trade.order(o).unwrap();
@@ -2141,6 +2150,7 @@ async fn a_ladder_stops_only_what_filled_rung_by_rung() {
 #[tokio::test]
 async fn a_ladder_is_checked_on_its_average_and_its_ends() {
     let mut t = T::new(settings(Mode::Confirm)).await;
+    old_ladders(&t);
     t.tick(B, 10, 0, 0, 200.0).await;
     let lad = |qty: u32, stop: f64| with_entry(mbuy(B, qty, "limit", None, "intraday", Some(stop)), json!({ "type": "ladder", "from": 199, "to": 195, "rungs": 5, "distribution": "weighted" }));
     // Risk cap 5,000 (0.5% of 10 lakh): Σ (price − 190) × qty for weighted rungs.
@@ -2163,6 +2173,7 @@ async fn a_ladder_is_checked_on_its_average_and_its_ends() {
 #[tokio::test]
 async fn a_ladder_s_exit_plan_follows_the_filled_shares() {
     let mut t = T::new(settings(Mode::Confirm)).await;
+    old_ladders(&t);
     t.tick(B, 10, 0, 0, 200.0).await;
     let o = with_plan(with_entry(mbuy(B, 50, "limit", None, "intraday", Some(193.0)), json!({ "type": "ladder", "from": 199, "to": 195, "rungs": 5 })), json!({ "targets": [{ "price": 203, "pct": 50 }] }));
     let a = t.trade.order(o).unwrap();
@@ -2203,7 +2214,7 @@ async fn at_the_square_off_unfilled_rungs_go_and_the_shares_are_squared_off() {
 }
 
 /// A restart: the armed breakout and the ladder come back from book.json and
-/// go on (a later rung gets its own stop).
+/// go on (a later rung becomes its own position, with its own stop).
 #[tokio::test]
 async fn breakouts_and_ladders_survive_a_restart() {
     let mut t = T::new(settings(Mode::Confirm)).await;
@@ -2217,8 +2228,8 @@ async fn breakouts_and_ladders_survive_a_restart() {
     t.trade.refresh_daily().await;
     assert_eq!(t.trade.entries_view(), before);
     t.tick(B, 10, 2, 0, 197.9).await;
-    assert_eq!(t.position(B)["qty"], 20);
-    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 10, 193.0); 2], "one stop per filled rung");
+    assert_eq!(t.positions().iter().filter(|p| p["market"] == B && p["status"] == "open").map(|p| p["qty"].as_u64().unwrap()).collect::<Vec<_>>(), [10, 10]);
+    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 10, 193.0); 2], "one stop per rung");
     // The 10:00 bar closes above 205: the restored breakout fires.
     t.tick(B, 10, 4, 0, 205.5).await;
     t.tick(B, 10, 5, 5, 205.5).await;
@@ -2281,13 +2292,14 @@ async fn cancelling_one_rung_leaves_the_others() {
     t.timer(10, 0, 30).await;
     assert_eq!(open_buys(&t, B), [(199.0, 10), (196.5, 10)]);
     t.tick(B, 10, 1, 0, 196.4).await;
-    assert_eq!(t.position(B)["qty"], 20);
-    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 10, 193.0); 2], "one stop per filled rung");
+    assert_eq!(t.positions().iter().filter(|p| p["market"] == B && p["status"] == "open").map(|p| (p["rung"].clone(), p["qty"].clone())).collect::<Vec<_>>(), [(json!(1), json!(10)), (json!(3), json!(10))]);
+    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 10, 193.0); 2], "one stop per rung");
     let l = entry_of(&t, "ladders", &id);
     assert_eq!(l["rungs"].as_array().unwrap().iter().map(|r| r["status"].clone()).collect::<Vec<_>>(), [json!("filled"), json!("cancelled"), json!("filled")]);
 }
 
-// ---------------------------------------------------------------- one stop order per filled rung (docs/design/entries.md)
+// ---------------------------------------------------------------- older ladders: one stop order per filled rung (docs/design/entries.md)
+// A ladder saved before independent rungs finishes under these rules; the tests place one in that shape (`old_ladders`).
 
 /// A position's rung stops working at the paper broker: (rung, qty, trigger), by rung.
 fn rung_stops(t: &T, m: &str) -> Vec<(u32, u32, f64)> {
@@ -2311,8 +2323,9 @@ fn within_held(t: &T) {
     assert!(selling as i64 <= held && held >= 0, "{selling} on sells, {held} held");
 }
 
-/// A ladder on B: `rungs` rungs of 10 from 199 down a rupee each, stop 193, with `plan` if any.
+/// An older ladder on B: `rungs` rungs of 10 from 199 down a rupee each, stop 193, with `plan` if any.
 async fn ladder_b(t: &mut T, rungs: u32, plan: Option<Value>) -> String {
+    old_ladders(t);
     t.tick(B, 10, 0, 0, 200.0).await;
     let o = with_entry(mbuy(B, 10 * rungs, "limit", None, "intraday", Some(193.0)), json!({ "type": "ladder", "from": 199, "to": 200 - rungs as i32, "rungs": rungs }));
     let o = match plan {
@@ -2364,6 +2377,7 @@ async fn three_rungs_fill_one_by_one_each_with_its_own_stop() {
 #[tokio::test]
 async fn a_target_cuts_the_latest_rung_s_stop_first_and_breakeven_moves_them_all() {
     let mut t = T::new(settings(Mode::Confirm)).await;
+    old_ladders(&t);
     t.tick(B, 10, 0, 0, 200.0).await;
     let o = with_plan(with_entry(mbuy(B, 60, "limit", None, "intraday", Some(193.0)), json!({ "type": "ladder", "from": 199, "to": 197, "rungs": 3 })), json!({ "targets": [{ "price": 203, "pct": 50 }], "breakevenAfterTp1": true }));
     t.trade.order(o).unwrap();
@@ -2457,6 +2471,7 @@ async fn one_rung_s_stop_fills_alone_and_the_others_stay() {
 #[tokio::test]
 async fn a_single_target_cancels_every_rung_s_stop_with_the_exit() {
     let mut t = T::new(settings(Mode::Confirm)).await;
+    old_ladders(&t);
     t.tick(B, 10, 0, 0, 200.0).await;
     let o = ManualOrder { target: Some(203.0), ..with_entry(mbuy(B, 40, "limit", None, "intraday", Some(193.0)), json!({ "type": "ladder", "from": 199, "to": 196, "rungs": 4 })) };
     t.trade.order(o).unwrap();
@@ -2480,6 +2495,7 @@ async fn a_single_target_cancels_every_rung_s_stop_with_the_exit() {
 #[tokio::test]
 async fn the_owner_s_exit_and_the_square_off_take_every_rung_s_stop() {
     let mut t = T::new(settings(Mode::Confirm)).await;
+    old_ladders(&t);
     ladder_b(&mut t, 3, None).await;
     t.tick(A, 10, 0, 0, 100.0).await;
     t.trade.order(with_entry(mbuy(A, 30, "limit", None, "intraday", Some(95.0)), json!({ "type": "ladder", "from": 99, "to": 97, "rungs": 3 }))).unwrap();
@@ -2517,6 +2533,8 @@ async fn rung_stops_survive_a_restart() {
     t.trade.flush().await;
     let book = std::fs::read_to_string(t.trade.store_dir().join("book.json")).unwrap();
     assert!(book.contains("\"rungs\"") && book.contains("\"rung\""));
+    // The older shape: no `independent`, no rung positions. It loads (the test switch is gone with the restart) and finishes under its rules.
+    assert!(!book.contains("\"independent\"") && !book.contains("\"ladder\":"));
     let before = (t.positions(), rung_stops(&t, B), t.paper_orders_open());
     t.trade = T::open_trade(&t.r, t.info.clone());
     t.trade.refresh_daily().await;
@@ -2603,6 +2621,7 @@ async fn a_rung_filling_as_the_stops_fill_is_sold_with_them() {
 #[tokio::test]
 async fn an_mtf_ladder_keeps_one_stop_per_rung_overnight() {
     let mut t = T::new(settings(Mode::Confirm)).await;
+    old_ladders(&t);
     t.tick(A, 10, 0, 0, 100.0).await;
     let o = with_plan(with_entry(mbuy(A, 40, "limit", None, "mtf", Some(95.0)), json!({ "type": "ladder", "from": 99, "to": 98, "rungs": 2 })), json!({ "targets": [{ "price": 104, "pct": 50 }] }));
     t.trade.order(o).unwrap();
@@ -2624,4 +2643,156 @@ async fn an_mtf_ladder_keeps_one_stop_per_rung_overnight() {
     assert_eq!(rung_stops(&t, A), [(1, 20, 95.0)]);
     let (selling, held) = sells_within_held(&t, A, tradoor_brokers::Product::Mtf);
     assert!(selling as i64 <= held, "{selling} on sells, {held} held");
+}
+
+// ---------------------------------------------------------------- independent ladder rungs (docs/design/entries.md)
+
+/// B's open positions that are rungs of a ladder: (rung, qty, entry, stop, target), by rung.
+fn rung_positions(t: &T, m: &str) -> Vec<(u64, u64, f64, f64, Option<f64>)> {
+    let mut v: Vec<(u64, u64, f64, f64, Option<f64>)> = t.positions().iter().filter(|p| p["market"] == m && p["status"] == "open" && p["rung"].is_u64()).map(|p| (p["rung"].as_u64().unwrap(), p["qty"].as_u64().unwrap(), p["entry"].as_f64().unwrap(), p["stop"].as_f64().unwrap(), p["target"].as_f64())).collect();
+    v.sort_by_key(|x| x.0);
+    v
+}
+
+/// The owner's ladder: each rung a limit buy that becomes its own trade. A
+/// higher rung's stop fills while the lower rungs wait: only its shares go;
+/// the lower rungs stay, fill later and get their own stops, which also sell
+/// only their own shares. Nothing is ever sold short.
+#[tokio::test]
+async fn independent_rungs_a_higher_rung_s_stop_leaves_the_lower_rungs_waiting() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.tick(B, 10, 0, 0, 200.0).await;
+    // 199, 190, 181: ₹9 apart; each rung's stop 1% under its own buy.
+    let o = with_entry(mbuy(B, 30, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 199, "gap": 9, "gapUnit": "rs", "count": 3, "qtys": [10, 10, 10], "rungStop": { "mode": "pct", "value": 1 } }));
+    let a = t.trade.order(o).unwrap();
+    let id = a["ladderId"].as_str().unwrap().to_string();
+    assert_eq!(a["positionId"], Value::Null);
+    // Σ qty × (buy − its stop): 10 × (2.00 + 1.90 + 1.85) = 57.50.
+    assert_eq!(a["message"], "3 buys ₹199.00 → ₹181.00 · avg ₹190.00 · 30 sh · risk ₹58", "{a}");
+    assert_eq!(a["rungs"].as_array().unwrap().iter().map(|r| r["stop"].as_f64().unwrap()).collect::<Vec<_>>(), [197.0, 188.1, 179.15]);
+    assert_eq!(open_buys(&t, B), [(199.0, 10), (190.0, 10), (181.0, 10)]);
+    assert!(stops_of(&t, B).is_empty(), "no stop before a fill");
+    let w = t.trade.orders_view();
+    assert!(w.as_array().unwrap().iter().all(|o| o["ladderId"] == json!(id) && o["positionId"].as_str().unwrap().starts_with(&format!("{id}-r"))), "{w}");
+    // Rung 1 fills: its own position, its own stop for exactly its shares.
+    t.tick(B, 10, 1, 0, 198.9).await;
+    // Paper fills a limit buy at its limit.
+    assert_eq!(rung_positions(&t, B), [(1, 10, 199.0, 197.0, None)]);
+    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 10, 197.0)]);
+    // Its stop fills: only rung 1's shares are sold; rungs 2 and 3 keep waiting.
+    t.tick(B, 10, 2, 0, 196.9).await;
+    let p1 = t.positions().into_iter().find(|p| p["id"] == format!("{id}-r1")).unwrap();
+    assert_eq!((p1["status"].clone(), p1["exitReason"].clone(), p1["ladderId"].clone(), p1["rung"].clone()), (json!("closed"), json!("stop"), json!(id), json!(1)), "{p1}");
+    assert_eq!(open_buys(&t, B), [(190.0, 10), (181.0, 10)], "the lower rungs stay");
+    assert_eq!(paper_qty(&t, B, tradoor_brokers::Product::Intraday), 0);
+    let l = entry_of(&t, "ladders", &id);
+    assert_eq!(l["rungs"].as_array().unwrap().iter().map(|r| r["status"].clone()).collect::<Vec<_>>(), [json!("filled"), json!("working"), json!("working")], "{l}");
+    assert_eq!((l["working"].clone(), l["independent"].clone(), l["stopsWorking"].clone()), (json!(true), json!(true), json!(0)));
+    // Lower: rung 2 fills and gets its own stop; then rung 3; rung 2's stop sells only its 10.
+    t.tick(B, 10, 3, 0, 189.9).await;
+    assert_eq!(rung_positions(&t, B), [(2, 10, 190.0, 188.1, None)]);
+    t.tick(B, 10, 4, 0, 180.9).await;
+    // 180.9 went through rung 2's stop (188.10): it sold rung 2's shares; rung 3's are held with their own stop.
+    assert_eq!(rung_positions(&t, B), [(3, 10, 181.0, 179.15, None)]);
+    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 10, 179.15)]);
+    assert_eq!(sells_within_held(&t, B, tradoor_brokers::Product::Intraday), (10, 10));
+    let l = entry_of(&t, "ladders", &id);
+    assert_eq!((l["working"].clone(), l["openRungs"].clone(), l["stopsWorking"].clone(), l["heldQty"].clone()), (json!(false), json!(1), json!(1), json!(10)), "{l}");
+    t.trade.flush().await;
+    let j = t.journal(MON);
+    assert_eq!(j.iter().filter(|l| l["type"] == "ladderRung").map(|l| (l["rung"].clone(), l["positionId"].clone(), l["stop"].clone())).collect::<Vec<_>>(), [(json!(1), json!(format!("{id}-r1")), json!(197.0)), (json!(2), json!(format!("{id}-r2")), json!(188.1)), (json!(3), json!(format!("{id}-r3")), json!(179.15))]);
+    assert!(!j.iter().any(|l| l["type"] == "ladderCancelled" || l["type"] == "rungStops" || l["type"] == "rungStopFilled"), "no old-ladder lines");
+    // Each rung's exit is journalled as its own trade.
+    // Each rung is its own trade: rung 1 out at 196.90, rung 2 past its stop's limit on the gap to 180.90.
+    let closed: Vec<(Value, Value, Value)> = j.iter().filter(|l| l["type"] == "closed").map(|l| (l["positionId"].clone(), l["reason"].clone(), l["pnl"].clone())).collect();
+    assert_eq!(closed, [(json!(format!("{id}-r1")), json!("stop"), json!(-21.0)), (json!(format!("{id}-r2")), json!("stopGap"), json!(-91.0))], "each rung its own P&L: {closed:?}");
+}
+
+/// A rung's own target sells exactly that rung's shares and takes its stop
+/// with it, in the same step; the other rung keeps its shares and stop.
+#[tokio::test]
+async fn a_rung_s_target_sells_only_its_rung() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.tick(B, 10, 0, 0, 200.0).await;
+    let o = with_entry(mbuy(B, 20, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 199, "gap": 1, "gapUnit": "rs", "count": 2, "rungStop": { "mode": "pct", "value": 2 }, "rungTarget": { "mode": "pct", "value": 1 } }));
+    let a = t.trade.order(o).unwrap();
+    // Stops floor(199 × 0.98) = 195.00, floor(198 × 0.98 = 194.04) = 194.00; targets ceil(200.99) = 201.00, ceil(199.98) = 200.00.
+    assert_eq!(a["rungs"].as_array().unwrap().iter().map(|r| (r["stop"].as_f64().unwrap(), r["target"].as_f64().unwrap())).collect::<Vec<_>>(), [(195.0, 201.0), (194.0, 200.0)]);
+    t.tick(B, 10, 1, 0, 197.9).await;
+    assert_eq!(rung_positions(&t, B), [(1, 10, 199.0, 195.0, Some(201.0)), (2, 10, 198.0, 194.0, Some(200.0))]);
+    let mut stops = stops_of(&t, B);
+    stops.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap());
+    assert_eq!(stops, [(tradoor_brokers::Product::Intraday, 10, 195.0), (tradoor_brokers::Product::Intraday, 10, 194.0)]);
+    // 200: rung 2's target. Its 10 shares sell and its stop goes; rung 1 is untouched.
+    t.tick(B, 10, 2, 0, 200.0).await;
+    t.tick(B, 10, 2, 30, 200.0).await;
+    assert_eq!(rung_positions(&t, B), [(1, 10, 199.0, 195.0, Some(201.0))]);
+    assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 10, 195.0)]);
+    assert_eq!(paper_qty(&t, B, tradoor_brokers::Product::Intraday), 10);
+    let p2 = t.positions().into_iter().find(|p| p["rung"] == 2).unwrap();
+    assert_eq!((p2["status"].clone(), p2["exitReason"].clone()), (json!("closed"), json!("target")), "{p2}");
+    assert!(p2["pnl"].as_f64().unwrap() > 0.0);
+    within_held(&t);
+}
+
+/// Every rung's risk to its own stop counts, as for any manual order; exit
+/// plans in parts are for single orders and breakouts, refused on a ladder.
+#[tokio::test]
+async fn an_independent_ladder_is_checked_rung_by_rung() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.tick(B, 10, 0, 0, 200.0).await;
+    let gap = |qty: u32, stop: Value| with_entry(mbuy(B, qty, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 199, "gap": 0.5, "gapUnit": "pct", "count": 10, "rungStop": stop }));
+    // Cap 5,000: 1,000 shares 5% under each buy is ~9,700 at risk.
+    let e = t.trade.order(gap(1000, json!({ "mode": "pct", "value": 5 }))).unwrap_err();
+    assert!(e.1.starts_with("Risk "), "{}", e.1);
+    let plan = with_plan(gap(100, json!({ "mode": "pct", "value": 1 })), json!({ "targets": [{ "price": 210, "pct": 50 }] }));
+    assert!(t.trade.order(plan).unwrap_err().1.starts_with("Exit plans (targets in parts, a trail, breakeven, a time exit) are for single orders and breakouts"));
+    let trail = with_plan(gap(100, json!({ "mode": "pct", "value": 1 })), json!({ "preset": "allAtTarget", "target": 205, "trail": { "kind": "pct", "value": 1 } }));
+    assert!(t.trade.order(trail).unwrap_err().1.starts_with("Exit plans"));
+    assert_eq!(t.trade.order(gap(100, json!({ "mode": "same", "value": 195 }))).unwrap_err().1, "Rung 5's stop (195.00) must be below its buy (195.00)");
+    let both = ManualOrder { target: Some(210.0), ..with_entry(mbuy(B, 20, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 199, "gap": 1, "gapUnit": "rs", "count": 2, "rungStop": { "mode": "pct", "value": 1 }, "rungTarget": { "mode": "pct", "value": 1 } })) };
+    assert_eq!(t.trade.order(both).unwrap_err().1, "Send a target per rung or one target for all, not both");
+    let off = with_entry(mbuy(B, 25, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 199, "gap": 1, "gapUnit": "rs", "count": 2, "qtys": [10, 10], "rungStop": { "mode": "pct", "value": 1 } }));
+    assert_eq!(t.trade.order(off).unwrap_err().1, "The rungs' shares add up to 20, the order's qty is 25");
+    let many = with_entry(mbuy(B, 21, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 199, "gap": 0.1, "count": 21, "rungStop": { "mode": "pct", "value": 1 } }));
+    assert_eq!(t.trade.order(many).unwrap_err().1, "A ladder has 2 to 20 rungs");
+    assert_eq!(t.paper_orders_open(), 0);
+    // All at target alone is one target for every rung; twenty rungs are taken.
+    let plain = with_plan(gap(100, json!({ "mode": "pct", "value": 1 })), json!({ "preset": "allAtTarget", "target": 205 }));
+    let a = t.trade.order(plain).unwrap();
+    assert!(a["rungs"].as_array().unwrap().iter().all(|r| r["target"] == 205.0), "{a}");
+    let twenty = with_entry(mbuy(B, 40, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 180, "gap": 0.1, "count": 20, "rungStop": { "mode": "rs", "value": 1 } }));
+    let a = t.trade.order(twenty).unwrap();
+    assert_eq!(a["rungs"].as_array().unwrap().len(), 20);
+    // The old request shape (from, to, rungs and one stop) is a ladder of independent rungs on that stop.
+    let old = with_entry(mbuy(B, 30, "limit", None, "intraday", Some(170.0)), json!({ "type": "ladder", "from": 178, "to": 176, "rungs": 3 }));
+    let a = t.trade.order(old).unwrap();
+    assert!(a["rungs"].as_array().unwrap().iter().all(|r| r["stop"] == 170.0 && r["positionId"].is_null()), "{a}");
+}
+
+/// A restart with rungs filled and waiting: each rung's position, stop and
+/// target come back from book.json and go on.
+#[tokio::test]
+async fn independent_rungs_survive_a_restart() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.tick(B, 10, 0, 0, 200.0).await;
+    let o = with_entry(mbuy(B, 30, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 199, "gap": 3, "gapUnit": "rs", "count": 3, "rungStop": { "mode": "rs", "value": 3 }, "rungTarget": { "mode": "same", "value": 203 } }));
+    let id = t.trade.order(o).unwrap()["ladderId"].as_str().unwrap().to_string();
+    t.tick(B, 10, 1, 0, 198.9).await;
+    t.trade.flush().await;
+    let book = std::fs::read_to_string(t.trade.store_dir().join("book.json")).unwrap();
+    assert!(book.contains("\"independent\":true") && book.contains(&format!("\"ladder\":\"{id}\"")), "{book}");
+    let before = (t.positions(), t.trade.entries_view(), t.paper_orders_open());
+    t.trade = T::open_trade(&t.r, t.info.clone());
+    t.trade.refresh_daily().await;
+    t.timer(10, 1, 30).await;
+    assert_eq!((t.positions(), t.trade.entries_view(), t.paper_orders_open()), before);
+    assert_eq!(rung_positions(&t, B), [(1, 10, 199.0, 196.0, Some(203.0))]);
+    // 195.9: rung 2 (196) buys and rung 1's stop (196) sells its own 10.
+    t.tick(B, 10, 3, 0, 195.9).await;
+    assert_eq!(rung_positions(&t, B), [(2, 10, 196.0, 193.0, Some(203.0))]);
+    t.tick(B, 10, 4, 0, 203.0).await;
+    assert!(rung_positions(&t, B).is_empty());
+    assert_eq!(open_buys(&t, B), [(193.0, 10)], "rung 3 still waits");
+    assert_eq!(paper_qty(&t, B, tradoor_brokers::Product::Intraday), 0);
 }

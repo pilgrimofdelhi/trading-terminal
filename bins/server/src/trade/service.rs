@@ -19,7 +19,7 @@ use tradoor_core::time::MINUTE;
 use tradoor_core::{Candle, ChartTimeframe};
 use tradoor_engine::entry::{confirm_problem, entry_deadline};
 use tradoor_engine::exit_plan::{Dir, ExitPlan, ExitPlanSpec, PlanContext, Preset};
-use tradoor_engine::ladder::{self, Distribution};
+use tradoor_engine::ladder::{self, Distribution, RungExit, RungLevel, Unit};
 use tradoor_engine::position::PendingPartial;
 use tradoor_engine::price::{ceil_tick, floor_tick, ist_minute, money};
 use tradoor_engine::review::ReviewDecision;
@@ -132,9 +132,14 @@ pub struct PendingEntry {
     /// as asked, never by the rulebook ([`Position::open_manual`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub manual: bool,
-    /// A ladder's rung (1 is the top): its position is the ladder's (`pos_id`), shared by every rung.
+    /// A ladder's rung (1 is the top). In a ladder of independent rungs
+    /// (`ladder` set) `pos_id` is the rung's own position; in an older one,
+    /// the ladder's position, shared by every rung.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rung: Option<u32>,
+    /// The ladder of independent rungs this rung's entry is of (docs/design/entries.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ladder: Option<String>,
     /// The breakout this entry is the order of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakout: Option<String>,
@@ -163,7 +168,7 @@ pub enum EntryValidity {
 
 /// A manual buy's way in (`entry` on `POST /api/trade/orders`): a breakout or a scale-in ladder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum EntrySpec {
     Breakout {
         level: f64,
@@ -175,12 +180,38 @@ pub enum EntrySpec {
         #[serde(default)]
         validity: EntryValidity,
     },
+    /// The rungs, one of three ways: `levels` (each price and shares);
+    /// `start`, `gap` (`gapUnit` pct or rs) and `count` going down; or `from`,
+    /// `to` and `rungs` evenly spaced (`distribution`). The shares: `levels`'
+    /// own, `qtys` (one per rung, top first, adding up to the order's `qty`),
+    /// else the order's `qty` split. Each rung's stop: `rungStop` from its own
+    /// buy, else the order's `stop` for all; its target: `rungTarget`, else
+    /// the order's `target` for all, else none.
     Ladder {
-        from: f64,
-        to: f64,
-        rungs: u32,
+        #[serde(default)]
+        from: Option<f64>,
+        #[serde(default)]
+        to: Option<f64>,
+        #[serde(default)]
+        rungs: Option<u32>,
         #[serde(default)]
         distribution: Distribution,
+        #[serde(default)]
+        start: Option<f64>,
+        #[serde(default)]
+        gap: Option<f64>,
+        #[serde(default)]
+        gap_unit: Unit,
+        #[serde(default)]
+        count: Option<u32>,
+        #[serde(default)]
+        qtys: Option<Vec<u32>>,
+        #[serde(default)]
+        levels: Option<Vec<ladder::Rung>>,
+        #[serde(default)]
+        rung_stop: Option<RungLevel>,
+        #[serde(default)]
+        rung_target: Option<RungLevel>,
     },
 }
 
@@ -227,21 +258,53 @@ pub struct LadderRung {
     pub order_id: Option<String>,
     pub status: EntryStatus,
     pub fill_price: Option<f64>,
+    /// An independent rung's own stop and target, fixed at placing from its limit price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<f64>,
+    /// An independent rung's own position (`{ladder id}-r{n}`), once it fills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_id: Option<String>,
 }
 
-/// A scale-in ladder: its rungs are entry orders of one managed position
-/// (`id`, the position's), whose one stop covers only the shares filled.
+/// A scale-in ladder. Now (`independent`): each rung is a trade of its own, a
+/// limit buy that becomes its own manual position with its own stop and
+/// target when it fills; a rung's exit never touches another rung's shares.
+/// From an older book (`independent` false): the rungs are entry orders of
+/// one managed position (`id`, the position's) with one stop price, one stop
+/// order per filled rung, finished under those rules.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LadderBook {
     pub id: String,
     pub market: String,
+    /// The one stop (older ladders); the lowest rung's stop (independent ones).
     pub stop: f64,
     pub distribution: Distribution,
     pub rungs: Vec<LadderRung>,
     pub created: i64,
     #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub independent: bool,
+}
+
+/// An independent ladder rung's position: its ladder and rung.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RungOf {
+    pub ladder: String,
+    pub rung: u32,
+}
+
+/// How an entry order is linked: a ladder's rung (and its independent
+/// ladder), and the target its position takes at the fill.
+#[derive(Clone, Debug, Default)]
+struct EntryLink {
+    rung: Option<u32>,
+    ladder: Option<String>,
+    target: Option<f64>,
 }
 
 /// The buffer a breakout's limit may pay above its level when none is given:
@@ -271,6 +334,9 @@ pub struct Pos {
     /// (its one stop, kept). Left out of the JSON when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rungs: Vec<RungLot>,
+    /// A rung of a ladder of independent rungs: its own trade. Left out of the JSON when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ladder: Option<RungOf>,
 }
 
 /// Which position and role an order of ours is.
@@ -370,6 +436,10 @@ pub struct Inner {
     generation: u64,
     /// Read from the old `state.json` + `paper.json`: removed after the first `book.json`.
     legacy: bool,
+    /// Tests of the older ladders' rules: a ladder is placed in the old shape
+    /// (one position, one stop price), as a book saved before independent rungs has it.
+    #[cfg(test)]
+    pub legacy_ladders: bool,
 }
 
 /// The paper broker's prices: the hub's, or none.
@@ -453,6 +523,16 @@ pub fn symbol(market: &str) -> String {
 }
 
 impl Inner {
+    /// New ladders in the old shape: only a test of the old rules asks (an older book's ladders finish under them).
+    #[cfg(test)]
+    fn legacy_ladders(&self) -> bool {
+        self.legacy_ladders
+    }
+    #[cfg(not(test))]
+    fn legacy_ladders(&self) -> bool {
+        false
+    }
+
     fn mark(&mut self) {
         self.dirty = true;
     }
@@ -1304,7 +1384,22 @@ impl Inner {
         let s = self.settings.clone();
         // A ladder's first rung: the position's first rung lot (one stop order per filled rung).
         let mut rungs = Vec::new();
-        if let Some(k) = e.rung {
+        let mut of_ladder = None;
+        // A ladder's later rung counts as no new entry of the stock's.
+        let mut new_entry = true;
+        if let (Some(k), Some(lid)) = (e.rung, e.ladder.clone()) {
+            // An independent rung: a position of its own, with its own stop and target, below.
+            if let Some(b) = self.st.ladders.iter_mut().find(|b| b.id == lid) {
+                new_entry = !b.rungs.iter().any(|r| r.status == EntryStatus::Filled);
+                if let Some(r) = b.rungs.get_mut(k as usize - 1) {
+                    r.status = EntryStatus::Filled;
+                    r.fill_price = Some(price);
+                    r.position_id = Some(e.pos_id.clone());
+                }
+            }
+            self.journal_value(env, json!({ "type": "ladderRung", "ts": ts, "market": e.market, "ladderId": lid, "positionId": e.pos_id, "rung": k, "qty": qty, "price": price, "heldQty": qty, "avg": price, "stop": e.plan.stop, "target": e.target }));
+            of_ladder = Some(RungOf { ladder: lid, rung: k });
+        } else if let Some(k) = e.rung {
             let open = self.pos_index(&e.pos_id).filter(|&i| self.st.positions[i].p.is_open());
             if let Some(b) = self.st.ladders.iter_mut().find(|b| b.id == e.pos_id)
                 && let Some(r) = b.rungs.get_mut(k as usize - 1)
@@ -1352,9 +1447,11 @@ impl Inner {
         if let Some(plan) = e.exit_plan {
             outs.push(p.attach_plan(plan, &seed, ts, &s));
         }
-        self.st.positions.push(Pos { p, product: e.product, entry_no: e.entry_no, plan: e.plan.clone(), trail, session_day: Some(today), day_low: None, n: 1, rungs });
+        self.st.positions.push(Pos { p, product: e.product, entry_no: e.entry_no, plan: e.plan.clone(), trail, session_day: Some(today), day_low: None, n: 1, rungs, ladder: of_ladder });
         let it = self.item(&e.market);
-        it.entries += 1;
+        if new_entry {
+            it.entries += 1;
+        }
         it.status = ItemStatus::InTrade;
         it.reason = Some(format!("Bought {qty} at {price:.2}"));
         self.mark();
@@ -1376,6 +1473,11 @@ impl Inner {
         }
         // A stop hit at any level (breakeven too) allows the re-entry; the trail and the target do not.
         let stopped = reason.is_some_and(ExitReason::is_stop_out);
+        if self.st.positions[idx].ladder.is_some() && self.open_in(&market) {
+            // Another rung of the ladder (or another position of the stock) is still on.
+            self.mark();
+            return;
+        }
         let it = self.item(&market);
         it.last_stopped_out = stopped;
         it.status = ItemStatus::Waiting;
@@ -1406,8 +1508,8 @@ impl Inner {
             Some(EntrySpec::Ladder { distribution, .. }) => *distribution,
             _ => Distribution::Equal,
         };
-        let rungs = l.rungs.iter().map(|r| LadderRung { price: r.price, qty: r.qty, order_id: None, status: EntryStatus::Working, fill_price: None }).collect();
-        self.st.ladders.push(LadderBook { id: pos_id.to_string(), market: market.to_string(), stop: plan.stop, distribution, rungs, created: env.now, warnings: l.warnings.clone() });
+        let rungs = l.rungs.iter().map(|r| LadderRung { price: r.price, qty: r.qty, order_id: None, status: EntryStatus::Working, fill_price: None, stop: None, target: None, position_id: None }).collect();
+        self.st.ladders.push(LadderBook { id: pos_id.to_string(), market: market.to_string(), stop: plan.stop, distribution, rungs, created: env.now, warnings: l.warnings.clone(), independent: false });
         self.journal_value(env, json!({ "type": "ladderPlaced", "ts": env.now, "market": market, "ladderId": pos_id, "stop": plan.stop, "avg": l.avg, "qty": l.qty(), "distribution": distribution, "rungs": l.rungs }));
         let lev = if plan.notional > 0.0 { plan.notional / plan.margin.max(1e-9) } else { 1.0 };
         let mut first = None;
@@ -1417,7 +1519,7 @@ impl Inner {
             let risk_rs = (r.price - plan.stop) * r.qty as f64;
             let notional = r.price * r.qty as f64;
             let rung = OrderPlan { qty: r.qty, entry_limit: r.price, risk_per_share: r.price - plan.stop, risk_rs, risk_pct: risk_rs / self.settings.capital * 100.0, notional, margin: notional / lev, ..plan.clone() };
-            match self.place_entry(env, pos_id.to_string(), market, rung, OrderKind::Limit, None, ItemProduct::Auto, mtf, entry_no, None, "manual", exit_plan.clone(), Some(k)) {
+            match self.place_entry(env, pos_id.to_string(), market, rung, OrderKind::Limit, None, ItemProduct::Auto, mtf, entry_no, None, "manual", exit_plan.clone(), EntryLink { rung: Some(k), ..EntryLink::default() }) {
                 Ok((st, more)) => {
                     if let Some(b) = self.st.ladders.iter_mut().find(|b| b.id == pos_id) {
                         b.rungs[i].order_id = Some(st.id.0.clone());
@@ -1441,6 +1543,67 @@ impl Inner {
                     self.mark();
                     if first.is_none() {
                         self.st.ladders.retain(|b| b.id != pos_id);
+                    }
+                    return Err(why);
+                }
+            }
+        }
+        Ok((first.expect("a ladder has rungs"), outs))
+    }
+
+    /// A ladder of independent rungs (`ladder_id`): each rung a limit buy for
+    /// a position of its own (`{ladder_id}-r{n}`), with its own stop and
+    /// target (`exits`, from its limit price), placed with its stop order at
+    /// its fill. A rung's stop or target sells only that rung's shares; the
+    /// other rungs, filled or waiting, go on. Every rung is placed or none.
+    #[allow(clippy::too_many_arguments)]
+    fn place_rungs(&mut self, env: &Env, ladder_id: &str, market: &str, base: &OrderPlan, l: &ladder::Ladder, exits: &[RungExit], mtf: bool, entry_no: u32, distribution: Distribution) -> Result<(OrderState, Vec<Outcome>), String> {
+        let need = base.margin;
+        let available = self.broker.account().available;
+        if need > available + 1e-6 {
+            return Err(format!("Margin {need:.2} for every rung is more than the {available:.2} available"));
+        }
+        let s = self.settings.clone();
+        let rungs = l.rungs.iter().zip(exits).map(|(r, e)| LadderRung { price: r.price, qty: r.qty, order_id: None, status: EntryStatus::Working, fill_price: None, stop: Some(e.stop), target: e.target, position_id: None }).collect();
+        let lowest = exits.iter().map(|e| e.stop).fold(f64::INFINITY, f64::min);
+        self.st.ladders.push(LadderBook { id: ladder_id.to_string(), market: market.to_string(), stop: lowest, distribution, rungs, created: env.now, warnings: l.warnings.clone(), independent: true });
+        let each: Vec<Value> = l.rungs.iter().zip(exits).map(|(r, e)| json!({ "price": r.price, "qty": r.qty, "stop": e.stop, "target": e.target })).collect();
+        self.journal_value(env, json!({ "type": "ladderPlaced", "ts": env.now, "market": market, "ladderId": ladder_id, "independent": true, "avg": l.avg, "qty": l.qty(), "riskRs": money(ladder::risk_each(l, exits)), "rungs": each }));
+        let lev = if base.notional > 0.0 { base.notional / base.margin.max(1e-9) } else { 1.0 };
+        let mut first = None;
+        let mut outs = Vec::new();
+        for (i, (r, e)) in l.rungs.iter().zip(exits).enumerate() {
+            let k = i as u32 + 1;
+            let risk_rs = (r.price - e.stop) * r.qty as f64;
+            let notional = r.price * r.qty as f64;
+            let plan = OrderPlan { qty: r.qty, entry_limit: r.price, stop: e.stop, sl_limit: sl_limit(&s, e.stop, base.tick), risk_per_share: r.price - e.stop, risk_rs, risk_pct: risk_rs / s.capital * 100.0, notional, margin: notional / lev, ..base.clone() };
+            let link = EntryLink { rung: Some(k), ladder: Some(ladder_id.to_string()), target: e.target };
+            match self.place_entry(env, format!("{ladder_id}-r{k}"), market, plan, OrderKind::Limit, None, ItemProduct::Auto, mtf, entry_no, None, "manual", None, link) {
+                Ok((st, more)) => {
+                    if let Some(b) = self.st.ladders.iter_mut().find(|b| b.id == ladder_id) {
+                        b.rungs[i].order_id = Some(st.id.0.clone());
+                    }
+                    outs.extend(more);
+                    first.get_or_insert(st);
+                }
+                Err(why) => {
+                    // The rungs placed go again: no half ladder left working.
+                    let placed: Vec<String> = self.st.ladders.iter().find(|b| b.id == ladder_id).map(|b| b.rungs.iter().filter(|r| r.status == EntryStatus::Working).filter_map(|r| r.order_id.clone()).collect()).unwrap_or_default();
+                    for id in placed {
+                        let oid = OrderId(id.clone());
+                        if self.broker.order(&oid).is_ok_and(|st| is_open(st.status)) {
+                            let _ = self.broker.cancel_order(&oid);
+                        }
+                        self.st.pending.retain(|p| p.order_id != id);
+                    }
+                    if let Some(b) = self.st.ladders.iter_mut().find(|b| b.id == ladder_id) {
+                        for r in b.rungs.iter_mut().filter(|r| r.status == EntryStatus::Working) {
+                            r.status = EntryStatus::Cancelled;
+                        }
+                    }
+                    self.mark();
+                    if first.is_none() {
+                        self.st.ladders.retain(|b| b.id != ladder_id);
                     }
                     return Err(why);
                 }
@@ -1540,7 +1703,8 @@ impl Inner {
 
     /// Places an entry buy for a new position `pos_id`.
     #[allow(clippy::too_many_arguments)]
-    fn place_entry(&mut self, env: &Env, pos_id: String, market: &str, plan: OrderPlan, kind: OrderKind, trigger: Option<f64>, product: ItemProduct, mtf: bool, entry_no: u32, expires: Option<i64>, origin: &str, exit_plan: Option<ExitPlan>, rung: Option<u32>) -> Result<(OrderState, Vec<Outcome>), String> {
+    fn place_entry(&mut self, env: &Env, pos_id: String, market: &str, plan: OrderPlan, kind: OrderKind, trigger: Option<f64>, product: ItemProduct, mtf: bool, entry_no: u32, expires: Option<i64>, origin: &str, exit_plan: Option<ExitPlan>, link: EntryLink) -> Result<(OrderState, Vec<Outcome>), String> {
+        let rung = link.rung;
         let price = match kind {
             OrderKind::Limit | OrderKind::Sl => Some(plan.entry_limit),
             _ => None,
@@ -1559,7 +1723,7 @@ impl Inner {
         let pdh = self.daily.get(market).and_then(|d| d.pdh);
         let rvol = self.st.items.get(market).and_then(|i| i.rvol);
         self.journal_value(env, json!({ "type": "entryOrder", "ts": env.now, "market": market, "positionId": pos_id, "origin": origin, "entryNo": entry_no, "qty": plan.qty, "limit": plan.entry_limit, "stop": plan.stop, "stopBasis": plan.stop_basis, "riskRs": plan.risk_rs, "riskPct": plan.risk_pct, "product": if mtf { "mtf" } else { "intraday" }, "pdh": pdh, "rvol": rvol }));
-        self.st.pending.push(PendingEntry { pos_id, market: market.to_string(), plan, order_id: st.id.0.clone(), placed: env.now, expires, product, mtf, entry_no, target: None, exit_plan, manual: origin == "manual", rung, breakout: None });
+        self.st.pending.push(PendingEntry { pos_id, market: market.to_string(), plan, order_id: st.id.0.clone(), placed: env.now, expires, product, mtf, entry_no, target: link.target, exit_plan, manual: origin == "manual", rung, ladder: link.ladder, breakout: None });
         self.mark();
         let outs = if st.status == OrderStatus::Filled { self.fill_of_state(env, &st) } else { Vec::new() };
         Ok((st, outs))
@@ -1666,7 +1830,7 @@ impl Inner {
             Ok(plan) if mode == Mode::Auto => {
                 let id = self.next_id(env, &market);
                 let expires = Some(entry_deadline(&s, env.now, s.ticket_ttl_sec as i64 * 1000));
-                match self.place_entry(env, id, &market, plan, OrderKind::Limit, None, item.product, mtf, sig.entry_no, expires, "auto", None, None) {
+                match self.place_entry(env, id, &market, plan, OrderKind::Limit, None, item.product, mtf, sig.entry_no, expires, "auto", None, EntryLink::default()) {
                     Ok((_, outs)) => {
                         if !self.open_in(&market) {
                             self.set_status(&market, ItemStatus::InTrade, Some(format!("Entry working{}: {}", if mtf { " (MTF)" } else { "" }, sig.reason)));
@@ -1906,6 +2070,13 @@ impl Inner {
     fn square_off(&mut self, env: &Env) {
         let s = self.settings.clone();
         self.end_breakouts(env, "Ended at the square-off", |b| b.order.product == "intraday");
+        // An independent ladder's intraday rungs still waiting are cancelled (its filled rungs are squared off below).
+        let waiting: Vec<String> = self.st.ladders.iter().filter(|l| l.independent && self.st.pending.iter().any(|e| e.ladder.as_deref() == Some(l.id.as_str()) && !e.mtf)).map(|l| l.id.clone()).collect();
+        for id in waiting {
+            for o in self.end_unfilled_rungs(env, &id, "Ended at the square-off") {
+                self.apply(env, o);
+            }
+        }
         for idx in 0..self.st.positions.len() {
             let p = &self.st.positions[idx];
             if !p.p.is_open() || p.p.product != Product::Mis {
@@ -2309,7 +2480,7 @@ impl Inner {
                 self.st.orders.insert(o.id.0.clone(), OrderRef { market: b.market.clone(), pos_id: Some(id.clone()), role: Some(OrderRole::Stop), rung: None });
             }
             let (entry, stop, product) = (p.entry, p.initial_stop, p.product);
-            self.st.positions.push(Pos { p, product: ItemProduct::Auto, entry_no: 1, plan, trail: Trail5m::new(s.trail_ema), session_day: Some(env.today()), day_low: None, n: 1, rungs: Vec::new() });
+            self.st.positions.push(Pos { p, product: ItemProduct::Auto, entry_no: 1, plan, trail: Trail5m::new(s.trail_ema), session_day: Some(env.today()), day_low: None, n: 1, rungs: Vec::new(), ladder: None });
             adopted += 1;
             self.journal_value(env, json!({ "type": "reconciled", "ts": env.now, "market": b.market, "positionId": id, "adopted": qty, "entry": entry, "stop": stop, "product": product }));
         }
@@ -2354,7 +2525,11 @@ impl Inner {
         for o in self.broker.orders() {
             let tag = o.request.tag;
             let Some(head) = tag.split(':').next() else { continue };
-            if let Some(n) = head.rsplit('-').next().and_then(|n| n.parse::<u64>().ok()) {
+            // An independent ladder rung's position is `{ladder id}-r{n}`: the ladder's number counts.
+            let mut segs = head.rsplit('-');
+            let last = segs.next();
+            let num = if last.is_some_and(|x| x.len() > 1 && x.starts_with('r') && x[1..].bytes().all(|c| c.is_ascii_digit())) { segs.next() } else { last };
+            if let Some(n) = num.and_then(|n| n.parse::<u64>().ok()) {
                 self.st.seq = self.st.seq.max(n);
             }
             let mut parts = tag.rsplitn(3, ':');
@@ -2394,7 +2569,12 @@ impl Trade {
         let broker = broker.unwrap_or_else(|| PaperBroker::new(PaperConfig { capital: settings.capital, ..PaperConfig::default() }, prices.clone()));
         let today = IstDate::of_ms(now());
         let plan = st.day.filter(|d| *d == today).and_then(|d| Store::read(&store.plan_path(d))).and_then(|b| serde_json::from_slice::<Plan>(&b).ok()).unwrap_or_default();
-        let mut inner = Inner { settings, plan, st, broker, prices, daily: HashMap::new(), nifty: None, daily_retry: None, pre_avg: HashMap::new(), journal: Vec::new(), dirty: legacy, saved_at: now(), generation, legacy };
+        let mut inner = Inner { settings, plan, st, broker, prices, daily: HashMap::new(), nifty: None, daily_retry: None, pre_avg: HashMap::new(), journal: Vec::new(), dirty: legacy, saved_at: now(),
+            generation,
+            legacy,
+            #[cfg(test)]
+            legacy_ladders: false,
+        };
         {
             let env = Env { hub: hub.as_deref(), clock: &clock, now: now() };
             inner.reconcile(&env);
@@ -2843,7 +3023,7 @@ impl Trade {
         inner.st.tickets.remove(at);
         let pos_id = inner.next_id(&env, &t.market);
         let expires = Some(entry_deadline(&s, env.now, s.ticket_ttl_sec as i64 * 1000));
-        let res = inner.place_entry(&env, pos_id.clone(), &t.market, plan, OrderKind::Limit, None, t.product, t.mtf, t.entry_no, expires, "ticket", None, None);
+        let res = inner.place_entry(&env, pos_id.clone(), &t.market, plan, OrderKind::Limit, None, t.product, t.mtf, t.entry_no, expires, "ticket", None, EntryLink::default());
         let answer = match res {
             Ok((st, outs)) => {
                 if !inner.open_in(&t.market) {
@@ -2928,6 +3108,8 @@ impl Trade {
         // A breakout or a ladder (docs/design/entries.md): the order it is, checked below as any buy.
         let entry = o.entry.take();
         let mut rungs: Option<ladder::Ladder> = None;
+        // A ladder of independent rungs: its rungs, each one's stop and target, and the risk if every rung fills and stops out.
+        let mut independent: Option<(ladder::Ladder, Vec<RungExit>, f64, Distribution)> = None;
         let mut breakout: Option<(f64, f64, BreakoutOn, EntryValidity)> = None;
         if let Some(spec) = &entry {
             if o.side != "buy" {
@@ -2938,8 +3120,8 @@ impl Trade {
             }
             let m = o.market.trim().to_string();
             let tick = env.tick(&m);
-            match *spec {
-                EntrySpec::Breakout { level, buffer, on, validity } => {
+            match spec {
+                &EntrySpec::Breakout { level, buffer, on, validity } => {
                     if !(level.is_finite() && level > 0.0) {
                         return Err(ApiError::bad_request("A breakout needs its level"));
                     }
@@ -2965,7 +3147,96 @@ impl Trade {
                     }
                     breakout = Some((level, buffer, on, validity));
                 }
-                EntrySpec::Ladder { from, to, rungs: n, distribution } => {
+                EntrySpec::Ladder { from, to, rungs: n, distribution, start, gap, gap_unit, count, qtys, levels, rung_stop, rung_target } if !inner.legacy_ladders() => {
+                    if o.product == "cnc" {
+                        return Err(ApiError::bad_request("A ladder goes with an intraday or MTF buy that has a stop"));
+                    }
+                    // Each rung is a trade of its own: its stop, and a target or none. No plan of targets in parts.
+                    if let Some(spec) = &o.exit_plan {
+                        let plain = spec.preset == Some(Preset::AllAtTarget) && spec.targets.is_empty() && spec.trail.is_none() && spec.time_exit.is_none() && spec.breakeven_after_tp1.is_none();
+                        if !plain {
+                            return Err(ApiError::bad_request("Exit plans (targets in parts, a trail, breakeven, a time exit) are for single orders and breakouts: on a ladder, each rung takes its own stop and, if you like, its own target"));
+                        }
+                        if let Some(t) = spec.target {
+                            if o.target.is_some_and(|x| (x - t).abs() > 1e-9) {
+                                return Err(ApiError::bad_request("Two different targets: send the target once"));
+                            }
+                            o.target = Some(t);
+                        }
+                        o.exit_plan = None;
+                    }
+                    let lot = env.lot(&m);
+                    let ways = usize::from(levels.is_some()) + usize::from(start.is_some()) + usize::from(from.is_some() || to.is_some());
+                    if ways > 1 {
+                        return Err(ApiError::bad_request("Send the rungs one way: levels, a start and gap, or from and to"));
+                    }
+                    let l = if let Some(lv) = levels {
+                        if qtys.is_some() {
+                            return Err(ApiError::bad_request("Levels carry their own shares: send them without qtys"));
+                        }
+                        ladder::from_levels(lv, lot, tick).map_err(ApiError::bad_request)?
+                    } else if let Some(st) = *start {
+                        let gap = gap.ok_or_else(|| ApiError::bad_request("A gap ladder needs its gap"))?;
+                        let count = count.ok_or_else(|| ApiError::bad_request("A gap ladder needs its count of rungs"))?;
+                        let (prices, warnings) = ladder::gap_prices(st, gap, *gap_unit, count, tick).map_err(ApiError::bad_request)?;
+                        let q = match qtys {
+                            Some(q) => q.clone(),
+                            None => ladder::equal_qtys(prices.len() as u32, o.qty, lot).map_err(ApiError::bad_request)?,
+                        };
+                        if q.len() != prices.len() {
+                            return Err(ApiError::bad_request(format!("{} quantities for {} rungs", q.len(), prices.len())));
+                        }
+                        let lv: Vec<ladder::Rung> = prices.into_iter().zip(q).map(|(price, qty)| ladder::Rung { price, qty }).collect();
+                        let mut l = ladder::from_levels(&lv, lot, tick).map_err(ApiError::bad_request)?;
+                        l.warnings = warnings;
+                        l
+                    } else {
+                        let (Some(a), Some(b), Some(n)) = (*from, *to, *n) else {
+                            return Err(ApiError::bad_request("A ladder needs its rungs: a start, gap and count, or from, to and rungs"));
+                        };
+                        let total = qtys.as_ref().map_or(o.qty, |q| q.iter().sum());
+                        let mut l = ladder::ladder(a, b, n, total, *distribution, lot, tick).map_err(ApiError::bad_request)?;
+                        if let Some(q) = qtys {
+                            if q.len() != l.rungs.len() {
+                                return Err(ApiError::bad_request(format!("{} quantities for {} rungs", q.len(), l.rungs.len())));
+                            }
+                            let lv: Vec<ladder::Rung> = l.rungs.iter().zip(q).map(|(r, &qty)| ladder::Rung { price: r.price, qty }).collect();
+                            let warnings = std::mem::take(&mut l.warnings);
+                            l = ladder::from_levels(&lv, lot, tick).map_err(ApiError::bad_request)?;
+                            l.warnings = warnings;
+                        }
+                        l
+                    };
+                    if l.qty() != o.qty {
+                        if levels.is_none() && qtys.is_none() {
+                            return Err(ApiError::bad_request(format!("The rungs hold {} shares, the order {}", l.qty(), o.qty)));
+                        }
+                        return Err(ApiError::bad_request(format!("The rungs' shares add up to {}, the order's qty is {}", l.qty(), o.qty)));
+                    }
+                    let stop_l = match (rung_stop, o.stop) {
+                        (Some(x), _) => *x,
+                        (None, Some(st)) => RungLevel { mode: ladder::LevelMode::Same, value: st },
+                        (None, None) => return Err(ApiError::bad_request("A ladder goes with an intraday or MTF buy that has a stop: a stop for every rung")),
+                    };
+                    let target_l = match (rung_target, o.target) {
+                        (Some(_), Some(_)) => return Err(ApiError::bad_request("Send a target per rung or one target for all, not both")),
+                        (Some(x), None) => Some(*x),
+                        (None, Some(t)) => Some(RungLevel { mode: ladder::LevelMode::Same, value: t }),
+                        (None, None) => None,
+                    };
+                    let exits = ladder::exits(&l, stop_l, target_l, tick).map_err(ApiError::bad_request)?;
+                    let risk = ladder::risk_each(&l, &exits);
+                    // The order's checks below: the lowest stop, no one target (each rung has its own).
+                    o.stop = exits.iter().map(|e| e.stop).reduce(f64::min);
+                    o.target = None;
+                    (o.kind, o.trigger, o.price) = ("limit".into(), None, Some(l.top()));
+                    independent = Some((l, exits, risk, *distribution));
+                }
+                &EntrySpec::Ladder { from, to, rungs: n, distribution, .. } => {
+                    // An older ladder (tests of the old rules): one stop price, one position.
+                    let (Some(from), Some(to), Some(n)) = (from, to, n) else {
+                        return Err(ApiError::bad_request("A ladder needs from, to and rungs"));
+                    };
                     if o.product == "cnc" || o.stop.is_none() {
                         return Err(ApiError::bad_request("A ladder goes with an intraday or MTF buy that has a stop"));
                     }
@@ -3054,7 +3325,7 @@ impl Trade {
         }
         .ok_or_else(|| conflict("No live price for this stock yet"))?;
         // A ladder is sized and checked on its average if every rung fills.
-        let reference = rungs.as_ref().map_or(reference, |l| l.avg);
+        let reference = rungs.as_ref().or(independent.as_ref().map(|x| &x.0)).map_or(reference, |l| l.avg);
         if o.target.is_some_and(|t| t <= reference) {
             return Err(ApiError::bad_request("the target must be above the entry price"));
         }
@@ -3116,7 +3387,8 @@ impl Trade {
                 {
                     return Err(ApiError::bad_request(format!("Target {} ({:.2}) must be above the ladder's top buy ({:.2})", i + 1, t.price, l.top())));
                 }
-                let risk_rs = (reference - stop).max(0.0) * o.qty as f64;
+                // An independent ladder's: Σ qty × (buy − its own stop), every rung filled and stopped out.
+                let risk_rs = independent.as_ref().map_or((reference - stop).max(0.0) * o.qty as f64, |x| x.2);
                 let cap = s.capital * s.risk_pct / 100.0;
                 if o.stop.is_some() && risk_rs > cap + 1e-6 {
                     return Err(conflict(format!("Risk {risk_rs:.2} is over {}% of capital ({cap:.2})", s.risk_pct)));
@@ -3161,9 +3433,10 @@ impl Trade {
                     let entry_no = inner.st.items.get(&market).map_or(0, |i| i.entries) + 1;
                     let trigger = o.trigger;
                     let preview = exit_plan.clone();
-                    let res = match &rungs {
-                        Some(l) => inner.place_ladder(&env, &pos_id, &market, &plan, l, product == BProduct::Mtf, entry_no, exit_plan, entry.as_ref()),
-                        None => inner.place_entry(&env, pos_id.clone(), &market, plan, kind, trigger, ItemProduct::Auto, product == BProduct::Mtf, entry_no, None, "manual", exit_plan, None),
+                    let res = match (&rungs, &independent) {
+                        (_, Some((l, exits, _, dist))) => inner.place_rungs(&env, &pos_id, &market, &plan, l, exits, product == BProduct::Mtf, entry_no, *dist),
+                        (Some(l), _) => inner.place_ladder(&env, &pos_id, &market, &plan, l, product == BProduct::Mtf, entry_no, exit_plan, entry.as_ref()),
+                        (None, None) => inner.place_entry(&env, pos_id.clone(), &market, plan, kind, trigger, ItemProduct::Auto, product == BProduct::Mtf, entry_no, None, "manual", exit_plan, EntryLink::default()),
                     };
                     match res {
                         Ok((st, outs)) => {
@@ -3185,6 +3458,18 @@ impl Trade {
                                 inner.mark();
                             }
                             let mut v = json!({ "ok": true, "orderId": st.id.0, "status": st.status, "positionId": pos_id, "message": st.message });
+                            if let Some((l, _, risk, _)) = &independent {
+                                // The ladder is no position: each rung's is its own (`{ladderId}-r{n}`) once it fills.
+                                v["positionId"] = Value::Null;
+                                v["ladderId"] = json!(pos_id);
+                                v["message"] = json!(format!("{} buys ₹{:.2} → ₹{:.2} · avg ₹{:.2} · {} sh · risk ₹{:.0}", l.rungs.len(), l.top(), l.bottom(), l.avg, l.qty(), risk));
+                                if let Some(b) = inner.st.ladders.iter().find(|b| b.id == pos_id) {
+                                    v["rungs"] = ladder_rungs_json(b);
+                                }
+                                if !l.warnings.is_empty() {
+                                    v["warnings"] = json!(l.warnings);
+                                }
+                            }
                             if let Some(l) = &rungs {
                                 v["ladderId"] = json!(pos_id);
                                 v["message"] = json!(format!("{} buys ₹{:.2}–₹{:.2} · avg ₹{:.2} · {} sh", l.rungs.len(), l.top(), l.bottom(), l.avg, l.qty()));
@@ -3472,7 +3757,7 @@ impl Trade {
                     if let Some(e) = inner.st.pending.iter().find(|e| e.order_id == st.id.0) {
                         if let Some(k) = e.rung {
                             v["rung"] = json!(k);
-                            v["ladderId"] = json!(e.pos_id);
+                            v["ladderId"] = json!(e.ladder.as_ref().unwrap_or(&e.pos_id));
                         }
                         if let Some(b) = &e.breakout {
                             v["breakoutId"] = json!(b);
@@ -4004,6 +4289,10 @@ fn position_json(p: &Pos) -> Value {
     if q.manual {
         v["manual"] = json!(true);
     }
+    if let Some(of) = &p.ladder {
+        v["ladderId"] = json!(of.ladder);
+        v["rung"] = json!(of.rung);
+    }
     if let Some(plan) = &q.exit_plan {
         v["exitPlan"] = plan_json(plan, q.entry, if q.is_open() { q.qty } else { 0 }, q.stop, if q.is_open() { q.stop_qty() } else { 0 });
     }
@@ -4104,7 +4393,21 @@ fn breakout_json(b: &Breakout) -> Value {
 }
 
 fn ladder_rungs_json(l: &LadderBook) -> Value {
-    Value::Array(l.rungs.iter().enumerate().map(|(i, r)| json!({ "n": i + 1, "price": r.price, "qty": r.qty, "status": r.status, "orderId": r.order_id, "fillPrice": r.fill_price })).collect())
+    Value::Array(
+        l.rungs
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let mut v = json!({ "n": i + 1, "price": r.price, "qty": r.qty, "status": r.status, "orderId": r.order_id, "fillPrice": r.fill_price });
+                if l.independent {
+                    v["stop"] = json!(r.stop);
+                    v["target"] = json!(r.target);
+                    v["positionId"] = json!(r.position_id);
+                }
+                v
+            })
+            .collect(),
+    )
 }
 
 fn ladder_json(l: &LadderBook, inner: &Inner) -> Value {
@@ -4112,7 +4415,34 @@ fn ladder_json(l: &LadderBook, inner: &Inner) -> Value {
     let fq: u32 = filled.iter().map(|r| r.qty).sum();
     let planned: u32 = l.rungs.iter().map(|r| r.qty).sum();
     let avg_fill = (fq > 0).then(|| filled.iter().map(|r| r.fill_price.unwrap_or(r.price) * r.qty as f64).sum::<f64>() / fq as f64);
-    let product = inner.st.pending.iter().find(|e| e.pos_id == l.id).map(|e| if e.mtf { "mtf" } else { "intraday" }).or_else(|| inner.pos_index(&l.id).map(|i| if inner.st.positions[i].p.product == Product::Mtf { "mtf" } else { "intraday" }));
+    let ours = |e: &PendingEntry| e.pos_id == l.id || e.ladder.as_deref() == Some(l.id.as_str());
+    let rung_pos = |i: &usize| inner.st.positions[*i].ladder.as_ref().is_some_and(|o| o.ladder == l.id);
+    let product = inner.st.pending.iter().find(|e| ours(e)).map(|e| if e.mtf { "mtf" } else { "intraday" }).or_else(|| inner.pos_index(&l.id).or_else(|| (0..inner.st.positions.len()).find(rung_pos)).map(|i| if inner.st.positions[i].p.product == Product::Mtf { "mtf" } else { "intraday" }));
+    if l.independent {
+        // Each filled rung is a position of its own: how many still hold shares, and with a stop working.
+        let open: Vec<usize> = (0..inner.st.positions.len()).filter(rung_pos).filter(|&i| inner.st.positions[i].p.is_open()).collect();
+        let stops = open.iter().filter(|&&i| inner.orders_of(&inner.st.positions[i].p.id, &[OrderRole::Stop]).into_iter().any(|id| inner.broker.order(&OrderId(id)).is_ok_and(|st| is_open(st.status)))).count();
+        return json!({
+            "id": l.id,
+            "market": l.market,
+            "symbol": symbol(&l.market),
+            "independent": true,
+            "positionId": null,
+            "product": product,
+            "stop": l.stop,
+            "distribution": l.distribution,
+            "rungs": ladder_rungs_json(l),
+            "working": l.rungs.iter().any(|r| r.status == EntryStatus::Working),
+            "plannedQty": planned,
+            "filledQty": fq,
+            "heldQty": open.iter().map(|&i| inner.st.positions[i].p.qty).sum::<u32>(),
+            "openRungs": open.len(),
+            "stopsWorking": stops,
+            "avgFill": avg_fill.map(money),
+            "warnings": l.warnings,
+            "created": l.created,
+        });
+    }
     json!({
         "id": l.id,
         "market": l.market,
