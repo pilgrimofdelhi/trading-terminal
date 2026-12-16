@@ -240,6 +240,14 @@ const SCENES = [
     await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
     await page.waitForTimeout(600);
   }],
+  // Sized at 2% of capital, held back by Trade Plan's largest position: the cap's note in warning ink (v7).
+  ['chart-ticket-capped', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    const risk = page.locator('.ct-dock [aria-label="Risk, percent of capital"]');
+    await risk.fill('2', { timeout: 4000 });
+    await risk.press('Tab');
+    await page.waitForSelector('.ct-dock .ct-cap', { timeout: 4000 });
+  }],
   ['watchlist-menu', '.menu', { type: 'watchlist', markets: WATCHLIST }, async (page) => {
     await page.locator('.wl-row').nth(1).click({ button: 'right', timeout: 4000 });
     await page.waitForTimeout(600);

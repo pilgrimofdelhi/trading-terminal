@@ -119,10 +119,10 @@ pub fn gap_prices(start: f64, gap: f64, unit: Unit, count: u32, tick: f64) -> Re
         return Err(price_too_high());
     }
     if !(MIN_RUNGS..=MAX_RUNGS).contains(&count) {
-        return Err(format!("A ladder has {MIN_RUNGS} to {MAX_RUNGS} rungs"));
+        return Err(format!("A ladder has {MIN_RUNGS} to {MAX_RUNGS} legs"));
     }
     if !(gap.is_finite() && gap > 0.0) {
-        return Err("The gap between rungs must be above zero".into());
+        return Err("The gap between legs must be above zero".into());
     }
     let mut prices: Vec<f64> = Vec::with_capacity(count as usize);
     for i in 0..count {
@@ -132,7 +132,7 @@ pub fn gap_prices(start: f64, gap: f64, unit: Unit, count: u32, tick: f64) -> Re
         };
         let p = round_tick(raw, tick);
         if p <= 0.0 || p.is_nan() {
-            return Err("The gap is too wide: the lowest rung would be at or under zero".into());
+            return Err("The gap is too wide: the lowest leg would be at or under zero".into());
         }
         if prices.last().is_none_or(|&q| (q - p).abs() > 1e-9) {
             prices.push(p);
@@ -141,10 +141,10 @@ pub fn gap_prices(start: f64, gap: f64, unit: Unit, count: u32, tick: f64) -> Re
     let mut warnings = Vec::new();
     let n = prices.len() as u32;
     if n < MIN_RUNGS {
-        return Err("The gap is under a tick: every rung is the same price".into());
+        return Err("The gap is under a tick: every leg is the same price".into());
     }
     if n < count {
-        warnings.push(format!("Rungs closer than a tick merged: {n} rungs"));
+        warnings.push(format!("Legs closer than a tick merged: {n} legs"));
     }
     Ok((prices, warnings))
 }
@@ -154,24 +154,24 @@ pub fn gap_prices(start: f64, gap: f64, unit: Unit, count: u32, tick: f64) -> Re
 pub fn from_levels(levels: &[Rung], lot: u32, tick: f64) -> Result<Ladder, String> {
     let lot = lot.max(1);
     if !(MIN_RUNGS as usize..=MAX_RUNGS as usize).contains(&levels.len()) {
-        return Err(format!("A ladder has {MIN_RUNGS} to {MAX_RUNGS} rungs"));
+        return Err(format!("A ladder has {MIN_RUNGS} to {MAX_RUNGS} legs"));
     }
     let mut rungs: Vec<Rung> = Vec::with_capacity(levels.len());
     for r in levels {
         if !(r.price.is_finite() && r.price > 0.0) {
-            return Err("Every rung needs a price".into());
+            return Err("Every leg needs a price".into());
         }
         if r.price > MAX_PRICE {
             return Err(price_too_high());
         }
         if r.qty == 0 || !r.qty.is_multiple_of(lot) {
-            return Err(format!("Every rung needs whole lots of {lot}"));
+            return Err(format!("Every leg needs whole lots of {lot}"));
         }
         rungs.push(Rung { price: round_tick(r.price, tick), qty: r.qty });
     }
     rungs.sort_by(|a, b| b.price.partial_cmp(&a.price).unwrap_or(std::cmp::Ordering::Equal));
     if rungs.windows(2).any(|w| (w[0].price - w[1].price).abs() < 1e-9) {
-        return Err("Two rungs are at the same price".into());
+        return Err("Two legs are at the same price".into());
     }
     let q = total_qty(&rungs.iter().map(|r| r.qty).collect::<Vec<_>>())?;
     let avg = rungs.iter().map(|r| r.price * r.qty as f64).sum::<f64>() / q as f64;
@@ -187,7 +187,7 @@ pub fn equal_qtys(n: u32, qty: u32, lot: u32) -> Result<Vec<u32>, String> {
     }
     let lots = qty / lot;
     if lots < n {
-        return Err(format!("{n} rungs need at least {n} lots ({} shares)", n * lot));
+        return Err(format!("{n} legs need at least {n} lots ({} shares)", n * lot));
     }
     let (each, extra) = (lots / n, lots % n);
     // The remainder to the lower (better) prices.
@@ -254,16 +254,16 @@ pub fn exits(l: &Ladder, stop: RungLevel, target: Option<RungLevel>, tick: f64) 
         .map(|(i, r)| {
             let s = rung_stop(r.price, stop, tick);
             if s <= 0.0 || s.is_nan() {
-                return Err("A rung's stop must be above zero".to_string());
+                return Err("A leg's stop must be above zero".to_string());
             }
             if s >= r.price - 1e-9 {
-                return Err(format!("Rung {}'s stop ({s:.2}) must be below its buy ({:.2})", i + 1, r.price));
+                return Err(format!("Leg {}'s stop ({s:.2}) must be below its buy ({:.2})", i + 1, r.price));
             }
             let t = target.map(|t| rung_target(r.price, t, tick));
             if let Some(t) = t
                 && t <= r.price + 1e-9
             {
-                return Err(format!("Rung {}'s target ({t:.2}) must be above its buy ({:.2})", i + 1, r.price));
+                return Err(format!("Leg {}'s target ({t:.2}) must be above its buy ({:.2})", i + 1, r.price));
             }
             Ok(RungExit { stop: s, target: t })
         })
@@ -276,7 +276,7 @@ pub fn exits(l: &Ladder, stop: RungLevel, target: Option<RungLevel>, tick: f64) 
 pub fn check_marketable(l: &Ladder, exits: &[RungExit], last: f64) -> Result<(), String> {
     for (i, (r, e)) in l.rungs.iter().zip(exits).enumerate() {
         if r.price >= last - 1e-9 && e.stop >= last - 1e-9 {
-            return Err(format!("Rung {} ({:.2}) is at or above the last price ({last:.2}), so it buys now at about {last:.2}: its stop ({:.2}) must be below that", i + 1, r.price, e.stop));
+            return Err(format!("Leg {} ({:.2}) is at or above the last price ({last:.2}), so it buys now at about {last:.2}: its stop ({:.2}) must be below that", i + 1, r.price, e.stop));
         }
     }
     Ok(())
@@ -310,7 +310,7 @@ pub fn ladder(
         return Err(qty_too_high());
     }
     if !(MIN_RUNGS..=MAX_RUNGS).contains(&rungs) {
-        return Err(format!("A ladder has {MIN_RUNGS} to {MAX_RUNGS} rungs"));
+        return Err(format!("A ladder has {MIN_RUNGS} to {MAX_RUNGS} legs"));
     }
     let lot = lot.max(1);
     let (hi, lo) = (round_tick(a.max(b), tick), round_tick(a.min(b), tick));
@@ -331,7 +331,7 @@ pub fn ladder(
     let mut n = rungs;
     if lots < n {
         warnings.push(format!(
-            "Too few shares for {rungs} rungs: {lots} rungs of {lot}"
+            "Too few shares for {rungs} legs: {lots} legs of {lot}"
         ));
         n = lots;
     }
@@ -342,7 +342,7 @@ pub fn ladder(
     };
     if fit < n {
         warnings.push(format!(
-            "The prices are {} ticks apart: {fit} rungs",
+            "The prices are {} ticks apart: {fit} legs",
             fit - 1
         ));
         n = fit;
@@ -456,7 +456,7 @@ mod tests {
     fn whole_lots_at_least_one_each_and_merged_when_too_few() {
         let l = ladder(200.0, 190.0, 4, 75, Distribution::Equal, 25, 0.05).unwrap();
         assert_eq!(pq(&l), [(200.0, 25), (195.0, 25), (190.0, 25)]);
-        assert_eq!(l.warnings, ["Too few shares for 4 rungs: 3 rungs of 25"]);
+        assert_eq!(l.warnings, ["Too few shares for 4 legs: 3 legs of 25"]);
         assert_eq!(
             ladder(200.0, 190.0, 4, 1, Distribution::Equal, 1, 0.05).unwrap_err(),
             "A ladder needs at least 2 lots (2 shares)"
@@ -471,7 +471,7 @@ mod tests {
     fn prices_closer_than_the_rungs_make_fewer() {
         let l = ladder(100.1, 100.0, 5, 10, Distribution::Equal, 1, 0.05).unwrap();
         assert_eq!(pq(&l), [(100.1, 3), (100.05, 3), (100.0, 4)]);
-        assert_eq!(l.warnings, ["The prices are 2 ticks apart: 3 rungs"]);
+        assert_eq!(l.warnings, ["The prices are 2 ticks apart: 3 legs"]);
         assert!(ladder(100.0, 100.0, 3, 10, Distribution::Equal, 1, 0.05).is_err());
         assert!(ladder(100.0, 90.0, 21, 100, Distribution::Equal, 1, 0.05).is_err());
         assert!(ladder(100.0, 90.0, 20, 100, Distribution::Equal, 1, 0.05).is_ok());
@@ -499,8 +499,8 @@ mod tests {
         // 0.01% of 100 is a fifth of a tick: 100, 99.99→100, 99.98→100, 99.97→99.95, …
         let (p, w) = gap_prices(100.0, 0.01, Unit::Pct, 10, 0.05).unwrap();
         assert_eq!(p, [100.0, 99.95, 99.9]);
-        assert_eq!(w, ["Rungs closer than a tick merged: 3 rungs"]);
-        assert_eq!(gap_prices(100.0, 0.01, Unit::Pct, 2, 0.05).unwrap_err(), "The gap is under a tick: every rung is the same price");
+        assert_eq!(w, ["Legs closer than a tick merged: 3 legs"]);
+        assert_eq!(gap_prices(100.0, 0.01, Unit::Pct, 2, 0.05).unwrap_err(), "The gap is under a tick: every leg is the same price");
         assert!(gap_prices(100.0, 60.0, Unit::Pct, 3, 0.05).is_err());
         assert!(gap_prices(100.0, 0.0, Unit::Pct, 3, 0.05).is_err());
     }
@@ -513,7 +513,7 @@ mod tests {
         let l = from_levels(&[Rung { price: 99.0, qty: 10 }, Rung { price: 100.02, qty: 20 }], 1, 0.05).unwrap();
         assert_eq!(pq(&l), [(100.0, 20), (99.0, 10)]);
         assert!((l.avg - (2000.0 + 990.0) / 30.0).abs() < 1e-9);
-        assert_eq!(from_levels(&[Rung { price: 100.0, qty: 10 }, Rung { price: 100.01, qty: 10 }], 1, 0.05).unwrap_err(), "Two rungs are at the same price");
+        assert_eq!(from_levels(&[Rung { price: 100.0, qty: 10 }, Rung { price: 100.01, qty: 10 }], 1, 0.05).unwrap_err(), "Two legs are at the same price");
         assert!(from_levels(&[Rung { price: 100.0, qty: 0 }, Rung { price: 99.0, qty: 10 }], 1, 0.05).is_err());
     }
 
@@ -535,8 +535,8 @@ mod tests {
         assert!(rs.iter().all(|x| x.target.is_none()));
         let same = exits(&l, RungLevel { mode: LevelMode::Same, value: 1480.0 }, Some(RungLevel { mode: LevelMode::Same, value: 1520.0 }), 0.05).unwrap();
         assert!(same.iter().all(|x| x.stop == 1480.0 && x.target == Some(1520.0)));
-        assert_eq!(exits(&l, RungLevel { mode: LevelMode::Same, value: 1497.0 }, None, 0.05).unwrap_err(), "Rung 3's stop (1497.00) must be below its buy (1497.00)");
-        assert_eq!(exits(&l, pct, Some(RungLevel { mode: LevelMode::Same, value: 1499.0 }), 0.05).unwrap_err(), "Rung 1's target (1499.00) must be above its buy (1500.00)");
+        assert_eq!(exits(&l, RungLevel { mode: LevelMode::Same, value: 1497.0 }, None, 0.05).unwrap_err(), "Leg 3's stop (1497.00) must be below its buy (1497.00)");
+        assert_eq!(exits(&l, pct, Some(RungLevel { mode: LevelMode::Same, value: 1499.0 }), 0.05).unwrap_err(), "Leg 1's target (1499.00) must be above its buy (1500.00)");
         assert!(exits(&l, RungLevel { mode: LevelMode::Pct, value: 0.0 }, None, 0.05).is_err());
     }
 
@@ -547,7 +547,7 @@ mod tests {
         let (prices, _) = gap_prices(205.0, 1.0, Unit::Pct, 2, 0.05).unwrap();
         let l = from_levels(&prices.iter().map(|&price| Rung { price, qty: 10 }).collect::<Vec<_>>(), 1, 0.05).unwrap();
         let e = exits(&l, RungLevel { mode: LevelMode::Pct, value: 1.0 }, None, 0.05).unwrap();
-        assert_eq!(check_marketable(&l, &e, 200.0).unwrap_err(), "Rung 1 (205.00) is at or above the last price (200.00), so it buys now at about 200.00: its stop (202.95) must be below that");
+        assert_eq!(check_marketable(&l, &e, 200.0).unwrap_err(), "Leg 1 (205.00) is at or above the last price (200.00), so it buys now at about 200.00: its stop (202.95) must be below that");
         // The price over both rungs: they wait for their limits, each stop under its own buy is enough.
         assert!(check_marketable(&l, &e, 210.0).is_ok());
         // A stop wide enough to sit under the last price too.

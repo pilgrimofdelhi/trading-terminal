@@ -2133,7 +2133,7 @@ async fn a_ladder_stops_only_what_filled_rung_by_rung() {
     assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 10, 193.0); 2], "one stop per filled rung");
     assert_eq!(t.position(B)["status"], "open");
     assert_eq!(entry_of(&t, "ladders", &id)["working"], false);
-    assert_eq!(t.trade.cancel_entry(&id).unwrap_err().1, "This ladder has no rung working");
+    assert_eq!(t.trade.cancel_entry(&id).unwrap_err().1, "This ladder has no leg working");
     // The stop takes exactly what is held: nothing sold short.
     t.tick(B, 10, 5, 0, 192.9).await;
     let p = t.position(B);
@@ -2459,7 +2459,7 @@ async fn one_rung_s_stop_fills_alone_and_the_others_stay() {
     t.trade.flush().await;
     let j = t.journal(MON);
     assert!(j.iter().any(|l| l["type"] == "rungStopFilled" && l["rung"] == 2 && l["heldQty"] == 20));
-    assert!(j.iter().any(|l| l["type"] == "ladderCancelled" && l["reason"] == "A rung's stop filled" && l["cancelled"] == 1));
+    assert!(j.iter().any(|l| l["type"] == "ladderCancelled" && l["reason"] == "A leg's stop filled" && l["cancelled"] == 1));
     t.tick(B, 10, 6, 0, 192.9).await;
     let p = t.position(B);
     assert_eq!((p["status"].clone(), p["exitReason"].clone()), (json!("closed"), json!("stop")), "{p}");
@@ -2749,13 +2749,13 @@ async fn an_independent_ladder_is_checked_rung_by_rung() {
     assert!(t.trade.order(plan).unwrap_err().1.starts_with("Exit plans (targets in parts, a trail, breakeven, a time exit) are for single orders and breakouts"));
     let trail = with_plan(gap(100, json!({ "mode": "pct", "value": 1 })), json!({ "preset": "allAtTarget", "target": 205, "trail": { "kind": "pct", "value": 1 } }));
     assert!(t.trade.order(trail).unwrap_err().1.starts_with("Exit plans"));
-    assert_eq!(t.trade.order(gap(100, json!({ "mode": "same", "value": 195 }))).unwrap_err().1, "Rung 5's stop (195.00) must be below its buy (195.00)");
+    assert_eq!(t.trade.order(gap(100, json!({ "mode": "same", "value": 195 }))).unwrap_err().1, "Leg 5's stop (195.00) must be below its buy (195.00)");
     let both = ManualOrder { target: Some(210.0), ..with_entry(mbuy(B, 20, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 199, "gap": 1, "gapUnit": "rs", "count": 2, "rungStop": { "mode": "pct", "value": 1 }, "rungTarget": { "mode": "pct", "value": 1 } })) };
-    assert_eq!(t.trade.order(both).unwrap_err().1, "Send a target per rung or one target for all, not both");
+    assert_eq!(t.trade.order(both).unwrap_err().1, "Send a target per leg or one target for all, not both");
     let off = with_entry(mbuy(B, 25, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 199, "gap": 1, "gapUnit": "rs", "count": 2, "qtys": [10, 10], "rungStop": { "mode": "pct", "value": 1 } }));
-    assert_eq!(t.trade.order(off).unwrap_err().1, "The rungs' shares add up to 20, the order's qty is 25");
+    assert_eq!(t.trade.order(off).unwrap_err().1, "The legs' shares add up to 20, the order's qty is 25");
     let many = with_entry(mbuy(B, 21, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 199, "gap": 0.1, "count": 21, "rungStop": { "mode": "pct", "value": 1 } }));
-    assert_eq!(t.trade.order(many).unwrap_err().1, "A ladder has 2 to 20 rungs");
+    assert_eq!(t.trade.order(many).unwrap_err().1, "A ladder has 2 to 20 legs");
     assert_eq!(t.paper_orders_open(), 0);
     // All at target alone is one target for every rung; twenty rungs are taken.
     let plain = with_plan(gap(100, json!({ "mode": "pct", "value": 1 })), json!({ "preset": "allAtTarget", "target": 205 }));
@@ -2843,7 +2843,7 @@ async fn a_ladder_rung_over_the_last_price_needs_its_stop_under_it() {
     t.tick(B, 10, 0, 0, 200.0).await;
     let o = with_entry(mbuy(B, 20, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 205, "gap": 1, "gapUnit": "rs", "count": 2, "rungStop": { "mode": "pct", "value": 1 } }));
     let e = t.trade.order(o).unwrap_err();
-    assert_eq!((e.0, e.1.as_str()), (axum::http::StatusCode::BAD_REQUEST, "Rung 1 (205.00) is at or above the last price (200.00), so it buys now at about 200.00: its stop (202.95) must be below that"));
+    assert_eq!((e.0, e.1.as_str()), (axum::http::StatusCode::BAD_REQUEST, "Leg 1 (205.00) is at or above the last price (200.00), so it buys now at about 200.00: its stop (202.95) must be below that"));
     assert!(t.positions().is_empty());
     assert_eq!(t.paper_orders_open(), 0);
     t.trade.flush().await;
@@ -2939,7 +2939,7 @@ async fn a_ladder_refused_after_a_rung_filled_keeps_that_rung_protected() {
     let a = t.trade.order(ManualOrder { tag: Some("lad-1".into()), ..o.clone() }).unwrap();
     assert_eq!(a["status"], "partial", "{a}");
     let w = a["warnings"][0].as_str().unwrap();
-    assert!(w.starts_with("Rung 3 was refused (The paper broker refused the order: ") && w.ends_with("Rung 1 filled as it was placed and keeps its stop; the other rungs were cancelled, so this ladder is partial"), "{w}");
+    assert!(w.starts_with("Leg 3 was refused (The paper broker refused the order: ") && w.ends_with("Leg 1 filled as it was placed and keeps its stop; the other legs were cancelled, so this ladder is partial"), "{w}");
     let rungs: Vec<Value> = a["rungs"].as_array().unwrap().iter().map(|r| r["status"].clone()).collect();
     assert_eq!(rungs, [json!("filled"), json!("cancelled"), json!("cancelled")], "{a}");
     // The filled rung is protected at the broker; nothing else works.

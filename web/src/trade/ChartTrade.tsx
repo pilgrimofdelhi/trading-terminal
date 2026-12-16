@@ -200,8 +200,8 @@ export function TradeMenu(props: { at: number; pick(side: Side, type: 'limit' | 
 /** What a line's × cancels: the order, one rung of a ladder, a breakout, or an older ladder's unfilled rungs. */
 const xWords = (s: Record<string, string | number | boolean>): string =>
   s.pkind !== 'entry'
-    ? /^Rung \d+ · buy /.test(String(s.tip ?? '')) ? `${s.tip}: × cancels this rung only (the other rungs and their stops stay)` : 'Cancel this paper order'
-    : String(s.eid).startsWith('b') ? 'Cancel this paper breakout' : 'Cancel the ladder’s unfilled rungs (the shares bought keep their stop)';
+    ? /^Leg \d+ · buy /.test(String(s.tip ?? '')) ? `${s.tip}: × cancels this leg only (the other legs and their stops stay)` : 'Cancel this paper order'
+    : String(s.eid).startsWith('b') ? 'Cancel this paper breakout' : 'Cancel the ladder’s unfilled legs (the shares bought keep their stop)';
 
 /** A working paper order's ×, beside its line's label at the right; a line with only a tip (a ladder's stop orders) shows an ⓘ with it. */
 export function PaperLineX(props: { style: Record<string, string | number | boolean>; label: string | null; y: number; right: number; onEnter(): void; onLeave(): void }) {
@@ -233,7 +233,7 @@ const UNITS: { id: SizeUnit; label: string; name: string; tip: string }[] = [
   { id: 'rs', label: '₹', name: 'Risk ₹', tip: 'Size by risk: rupees lost at the stop' },
   { id: 'qty', label: 'Qty', name: 'Shares', tip: 'Size by shares: the share count, typed' },
 ];
-/** The entries beside the order types, in the type's select (paper buys). */
+/** Breakout and ladder: order types too, after the four in the one flat list of the type's select (paper buys only). */
 const ENTRIES: { id: EntryMode; label: string; tip: string }[] = [
   { id: 'breakout', label: 'Breakout', tip: 'Breakout: buys when the price crosses a level — on touch, or on a 5-min close above it' },
   { id: 'ladder', label: 'Ladder', tip: 'Ladder: limit buys a gap apart going down, each its own trade with its own stop' },
@@ -247,26 +247,26 @@ const VALIDITIES: { id: 'day' | 'gtc'; label: string; tip: string }[] = [
   { id: 'gtc', label: 'Until cancelled', tip: 'Placed again each session until it buys or you cancel it' },
 ];
 const LAD_INPUTS: { id: LadderInput; label: string; tip: string }[] = [
-  { id: 'gap', label: 'Gap', tip: 'A start price, a gap between rungs and a count: rungs going down from the start' },
-  { id: 'range', label: 'Range', tip: 'Two prices and a count: rungs evenly spaced between them' },
+  { id: 'gap', label: 'Gap', tip: 'A start price, a gap between legs and a count: legs going down from the start' },
+  { id: 'range', label: 'Range', tip: 'Two prices and a count: legs evenly spaced between them' },
 ];
 const GAP_UNITS: { id: GapUnit; label: string; tip: string }[] = [
   { id: 'pct', label: '%', tip: 'The gap as a percent of the start price' },
   { id: 'rs', label: '₹', tip: 'The gap in rupees' },
 ];
 const STOP_MODES: { id: LevelMode; label: string; tip: string }[] = [
-  { id: 'pct', label: '%', tip: 'Each rung’s stop a percent below its own buy' },
-  { id: 'rs', label: '₹', tip: 'Each rung’s stop rupees below its own buy' },
-  { id: 'same', label: 'Same', tip: 'One stop price for every rung' },
+  { id: 'pct', label: '%', tip: 'Each leg’s stop a percent below its own buy' },
+  { id: 'rs', label: '₹', tip: 'Each leg’s stop rupees below its own buy' },
+  { id: 'same', label: 'Same', tip: 'One stop price for every leg' },
 ];
 const TARGET_MODES: { id: LevelMode | 'none'; label: string; tip: string }[] = [
-  { id: 'none', label: 'None', tip: 'No target: each rung exits on its stop, your exit or the square-off' },
-  { id: 'pct', label: '%', tip: 'Each rung’s target a percent above its own buy: it sells that rung’s shares' },
-  { id: 'rs', label: '₹', tip: 'Each rung’s target rupees above its own buy' },
-  { id: 'same', label: 'Same', tip: 'One target price for every rung' },
+  { id: 'none', label: 'None', tip: 'No target: each leg exits on its stop, your exit or the square-off' },
+  { id: 'pct', label: '%', tip: 'Each leg’s target a percent above its own buy: it sells that leg’s shares' },
+  { id: 'rs', label: '₹', tip: 'Each leg’s target rupees above its own buy' },
+  { id: 'same', label: 'Same', tip: 'One target price for every leg' },
 ];
 const DISTS: { id: 'equal' | 'weighted'; label: string; tip: string }[] = [
-  { id: 'equal', label: 'Equal', tip: 'The same shares at every rung' },
+  { id: 'equal', label: 'Equal', tip: 'The same shares at every leg' },
   { id: 'weighted', label: 'More lower', tip: 'More shares at the lower (better) prices' },
 ];
 
@@ -674,11 +674,11 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         const end = i === 0 ? (gap ? 'ladderStart' : 'ladderFrom') : i === rungs.length - 1 && !gap ? 'ladderTo' : null;
         // Named at the top and the bottom only: the rungs between are often a few pixels apart.
         const named = i === 0 || i === rungs.length - 1;
-        lines.unshift({ field: end ?? `rung${i + 1}`, price: r.price, label: named ? `${i === 0 ? `Ladder · R1` : `R${i + 1}`}${r.qty ? ` · buy ${r.qty}` : ''}` : '', tone: 'buy', fixed: !end });
+        lines.unshift({ field: end ?? `rung${i + 1}`, price: r.price, label: named ? `${i === 0 ? `Ladder · L1` : `L${i + 1}`}${r.qty ? ` · buy ${r.qty}` : ''}` : '', tone: 'buy', fixed: !end });
         // The top's and the bottom's stop and target only: the rest lie between, every one in the rows' notes.
         const e = i === 0 || i === rungs.length - 1 ? ex?.[i] : undefined;
-        if (e) lines.push({ field: `rung${i + 1}`, price: e.stop, label: `R${i + 1} stop`, tone: 'sl', fixed: true });
-        if (e?.target != null) lines.push({ field: `rung${i + 1}`, price: e.target, label: `R${i + 1} target`, tone: 'tp', fixed: true });
+        if (e) lines.push({ field: `rung${i + 1}`, price: e.stop, label: `L${i + 1} stop`, tone: 'sl', fixed: true });
+        if (e?.target != null) lines.push({ field: `rung${i + 1}`, price: e.target, label: `L${i + 1} target`, tone: 'tp', fixed: true });
       });
     }
     // An exit plan's targets, a dashed line each: TP1 50% +₹2,400.
@@ -1165,7 +1165,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         class="ct-tp-in"
         classList={{ 'ct-rl-qty': key === 'qty', edited: ed().edits[i]?.[key] !== undefined }}
         inputMode={key === 'qty' ? 'numeric' : 'decimal'}
-        aria-label={`Rung ${i + 1}: ${key === 'qty' ? 'shares' : 'limit price'}`}
+        aria-label={`Leg ${i + 1}: ${key === 'qty' ? 'shares' : 'limit price'}`}
         placeholder={key === 'qty' ? 'qty' : ''}
         value={(ed().edits[i]?.[key] ?? fallback) === null ? '' : key === 'qty' ? String(ed().edits[i]?.[key] ?? fallback) : inr(ed().edits[i]?.[key] ?? fallback)}
         onFocus={(e) => e.currentTarget.select()}
@@ -1185,27 +1185,27 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         sub={`${rows().length || ed().rungs} orders · ${gapLine()}`}
         aside={
           <Show when={!editable() && rows().length > FEW}>
-            <button class="ct-icon ct-lt-all" aria-pressed={allRungs()} aria-label={allRungs() ? 'Show the first ten rungs' : 'Show every rung'} data-tip={allRungs() ? 'Show the first ten' : 'Show every rung'} onClick={() => setAllRungs(!allRungs())}>
+            <button class="ct-icon ct-lt-all" aria-pressed={allRungs()} aria-label={allRungs() ? 'Show the first ten legs' : 'Show every leg'} data-tip={allRungs() ? 'Show the first ten' : 'Show every leg'} onClick={() => setAllRungs(!allRungs())}>
               <I n={allRungs() ? 'shrink' : 'expand'} />
             </button>
           </Show>
         }
       >
-        <Show when={rows().length} fallback={<p class="ct-note">Set the start, the gap and a quantity to see the rungs.</p>}>
+        <Show when={rows().length} fallback={<p class="ct-note">Set the start, the gap and a quantity to see the legs.</p>}>
           <div class="ct-tblwrap" tabIndex={-1}>
-            <table class="ct-tps ct-rl num" aria-label="The rungs: each its own limit buy with its own stop and target">
+            <table class="ct-tps ct-rl num" aria-label="The legs: each its own limit buy with its own stop and target">
               <thead>
                 <tr>
                   <th scope="col">#</th>
                   <th scope="col">Buy price</th>
-                  <th scope="col" data-tip={editable() ? 'Each rung’s shares: type them here' : 'Each rung’s shares (Same qty: one quantity for all)'}>
+                  <th scope="col" data-tip={editable() ? 'Each leg’s shares: type them here' : 'Each leg’s shares (Same qty: one quantity for all)'}>
                     Qty
                   </th>
-                  <th scope="col" data-tip="Each rung’s own stop-loss, from its own buy: it goes in when that rung fills, for its shares only">
+                  <th scope="col" data-tip="Each leg’s own stop-loss, from its own buy: it goes in when that leg fills, for its shares only">
                     Stop
                   </th>
                   <Show when={tlevel()}>
-                    <th scope="col" data-tip="Each rung’s own target, from its own buy: it sells that rung’s shares only">
+                    <th scope="col" data-tip="Each leg’s own target, from its own buy: it sells that leg’s shares only">
                       Target
                     </th>
                   </Show>
@@ -1221,7 +1221,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                         <th scope="row">{i() + 1}</th>
                         <td>{editable() ? cell(i(), 'price', r.base) : inr(r.price)}</td>
                         <td>{editable() ? cell(i(), 'qty', ed().rungQty) : r.qty ? r.qty.toLocaleString('en-IN') : '–'}</td>
-                        <td class="ct-rl-sl" data-tip={stop() !== null && r.qty > 0 ? `Risk ₹${inr((r.price - stop()!) * r.qty, 0)} on this rung${tAll() ? ` · its target ₹${inr(rungTarget(r.price, tAll()!, tick()))}` : ''}` : undefined}>
+                        <td class="ct-rl-sl" data-tip={stop() !== null && r.qty > 0 ? `Risk ₹${inr((r.price - stop()!) * r.qty, 0)} on this leg${tAll() ? ` · its target ₹${inr(rungTarget(r.price, tAll()!, tick()))}` : ''}` : undefined}>
                           {stop() !== null ? inr(stop()) : '–'}
                         </td>
                         <Show when={tlevel()}>
@@ -1235,7 +1235,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                   <tr class="ct-lt-more">
                     <td colSpan={tlevel() ? 5 : 4}>
                       <button class="ct-link" onClick={() => setAllRungs(true)}>
-                        {`+ ${rows().length - shownRows().length} more rungs`}
+                        {`+ ${rows().length - shownRows().length} more legs`}
                       </button>
                     </td>
                   </tr>
@@ -1245,7 +1245,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
           </div>
         </Show>
         <Show when={editable()}>
-          <p class="ct-note">Same qty is off: type each rung’s shares (and price, if you like) in the table.</p>
+          <p class="ct-note">Same qty is off: type each leg’s shares (and price, if you like) in the table.</p>
         </Show>
       </Card>
     );
@@ -1299,7 +1299,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
             </div>
           }
         >
-          <div data-tip={`Lost if ${mode() === 'ladder' ? 'every rung fills and each hits its own stop' : 'the stop-loss is hit'}${riskPct() !== null ? `: ${riskPct()!.toFixed(2)}% of capital` : ''}`}>
+          <div data-tip={`Lost if ${mode() === 'ladder' ? 'every leg fills and each hits its own stop' : 'the stop-loss is hit'}${riskPct() !== null ? `: ${riskPct()!.toFixed(2)}% of capital` : ''}${capNote() ? ' (the size is capped by the largest position)' : ''}`}>
             <dt>
               <I n="shield" /> Max risk{riskPct() !== null ? ` (${riskPct()!.toFixed(2)}%)` : ''}
             </dt>
@@ -1307,7 +1307,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
           </div>
         </Show>
         <Show when={bracketable()}>
-          <div data-tip={planned() ? 'Made if every target is hit (the trailed rest not counted)' : mode() === 'ladder' ? 'Made if every rung fills and each sells at its own target' : 'Made if the target is hit: all the shares are sold there'}>
+          <div data-tip={planned() ? 'Made if every target is hit (the trailed rest not counted)' : mode() === 'ladder' ? 'Made if every leg fills and each sells at its own target' : 'Made if the target is hit: all the shares are sold there'}>
             <dt>
               <I n="target" /> {planned() && tranches().length > 1 ? 'Max reward' : 'Potential reward'}
             </dt>
@@ -1406,9 +1406,19 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
 
   const qtyLabel = () => {
     const u = unit();
-    if (u === 'pct') return mode() === 'ladder' ? 'Risk, all rungs (%)' : 'Risk, % of capital';
-    if (u === 'rs') return mode() === 'ladder' ? 'Risk, all rungs (₹)' : 'Risk in ₹';
-    return gapIn() ? (ed().sameQty ? 'Qty per rung' : 'Total quantity') : 'Shares';
+    if (u === 'pct') return mode() === 'ladder' ? 'Risk, all legs (%)' : 'Risk, % of capital';
+    if (u === 'rs') return mode() === 'ladder' ? 'Risk, all legs (₹)' : 'Risk in ₹';
+    return gapIn() ? (ed().sameQty ? 'Qty per leg' : 'Total quantity') : 'Shares';
+  };
+  /** Sized by risk and held back by Trade Plan's largest position (the server holds every order to it too): say so, and
+   *  what the risk is now against what was asked. */
+  const capNote = () => {
+    const u = unit();
+    if (u === 'qty' || !sizing().capped || side() !== 'buy') return null;
+    const pct = rules()?.maxNotionalPct ?? 50;
+    const asked = u === 'pct' ? `${sizeValue('pct').toFixed(2)}%` : `₹${inr(sizeValue('rs'), 0)}`;
+    const now = riskRs() !== null ? `Risk now ₹${inr(riskRs(), 0)}${riskPct() !== null ? ` (${riskPct()!.toFixed(2)}%)` : ''}, not the ${asked} asked.` : `Less than the ${asked} risk asked.`;
+    return `Capped at ${pct}% of capital (₹${inr((capital() * pct) / 100, 0)}): Largest position, in Trade Plan settings. ${now}`;
   };
   const sizeNote = () => (
     <Show
@@ -1416,11 +1426,10 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
       fallback={
         <>
           <Show when={unit() !== 'qty'}>
-            <b>{gapIn() && ed().sameQty ? `${ed().rungQty ?? 0} sh per rung` : `${(t().qty ?? 0).toLocaleString('en-IN')} shares`}</b>
+            <b>{gapIn() && ed().sameQty ? `${ed().rungQty ?? 0} sh per leg` : `${(t().qty ?? 0).toLocaleString('en-IN')} shares`}</b>
             {' · '}
           </Show>
           {riskRs() !== null ? `₹${inr(riskRs(), 0)} risk${mode() === 'ladder' ? ' if all fill' : ''}${unit() === 'qty' && riskPct() !== null ? ` · ${riskPct()!.toFixed(2)}%` : ''}` : side() === 'buy' && !t().stopOn ? 'no stop: not sized by risk' : `value ₹${inr(notional(), 0)}`}
-          {sizing().capped ? ' · capped' : ''}
         </>
       }
     >
@@ -1548,7 +1557,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
               icon={mode() === 'ladder' ? 'ladder' : mode() === 'breakout' ? 'zap' : 'list'}
               items={[
                 ...TYPES.map((k) => ({ id: k.id as OrderType | EntryMode, label: k.label, tip: `${k.label}: ${k.tip}${t().broker !== 'paper' ? ` · ${BROKER_WORDS[t().broker as 'dhan' | 'zerodha'].type[k.id]}` : ''}` })),
-                ...(entryable() ? ENTRIES.map((k) => ({ ...k, group: 'Entries' })) : []),
+                ...(entryable() ? ENTRIES : []),
               ]}
               value={mode() === 'single' ? t().type : mode()}
               onPick={(ty) => {
@@ -1573,7 +1582,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                       when={ed().input === 'gap'}
                       fallback={
                         <>
-                          <Row label="From" field="price" error={err('price')} tag={<Seg label="Rungs by" class="ct-lin" items={LAD_INPUTS} value={ed().input} onPick={pickInput} />} sub={vsLast(ladTop())}>
+                          <Row label="From" field="price" error={err('price')} tag={<Seg label="Legs by" class="ct-lin" items={LAD_INPUTS} value={ed().input} onPick={pickInput} />} sub={vsLast(ladTop())}>
                             <Stepper pre="₹" label="Ladder top: the first buy" value={ladTop()} step={tick()} onChange={(v) => editEd({ from: v, to: ladBottom() })} />
                           </Row>
                           <Row label="To" sub={vsLast(ladBottom())}>
@@ -1582,7 +1591,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                         </>
                       }
                     >
-                      <Row label="Start" field="price" error={err('price')} tag={<Seg label="Rungs by" class="ct-lin" items={LAD_INPUTS} value={ed().input} onPick={pickInput} />} sub={vsLast(ed().start)}>
+                      <Row label="Start" field="price" error={err('price')} tag={<Seg label="Legs by" class="ct-lin" items={LAD_INPUTS} value={ed().input} onPick={pickInput} />} sub={vsLast(ed().start)}>
                         <Stepper pre="₹" label="Ladder start: the top buy" value={ed().start} step={tick()} onChange={(v) => editEd({ start: v })} />
                       </Row>
                     </Show>
@@ -1631,14 +1640,14 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
 
             {/* 2. The ladder's rungs: the gap and the count (Gap), or the count and the split (Range); Same qty. */}
             <Show when={mode() === 'ladder'}>
-              <Card numbered title="Ladder (entries)" help={ed().input === 'gap' ? 'Orders at a fixed gap' : 'Orders between two prices'}>
+              <Card numbered title="Ladder" help={ed().input === 'gap' ? 'Orders at a fixed gap' : 'Orders between two prices'}>
                 <Show when={ed().input === 'gap'}>
-                  <Row label={compact() ? 'Gap' : 'Gap between rungs'} tag={<Seg label="Gap in" class="ct-gapunit" items={GAP_UNITS} value={ed().gapUnit} onPick={(u) => editEd({ gapUnit: u, gap: u === 'pct' ? 0.1 : Math.max(tick(), onTick((ed().start ?? 100) * 0.001, tick())) })} />} sub={ed().gapUnit === 'pct' && ed().start ? `≈ ₹${inr((ed().start! * ed().gap) / 100)} between rungs` : ''}>
+                  <Row label={compact() ? 'Gap' : 'Gap between legs'} tag={<Seg label="Gap in" class="ct-gapunit" items={GAP_UNITS} value={ed().gapUnit} onPick={(u) => editEd({ gapUnit: u, gap: u === 'pct' ? 0.1 : Math.max(tick(), onTick((ed().start ?? 100) * 0.001, tick())) })} />} sub={ed().gapUnit === 'pct' && ed().start ? `≈ ₹${inr((ed().start! * ed().gap) / 100)} between legs` : ''}>
                     <Stepper
                       short
                       pre={ed().gapUnit === 'rs' ? '₹' : undefined}
                       post={ed().gapUnit === 'pct' ? '%' : undefined}
-                      label={ed().gapUnit === 'pct' ? 'Gap between rungs, percent' : 'Gap between rungs, rupees'}
+                      label={ed().gapUnit === 'pct' ? 'Gap between legs, percent' : 'Gap between legs, rupees'}
                       value={ed().gap}
                       step={ed().gapUnit === 'pct' ? 0.05 : tick()}
                       digits={2}
@@ -1646,25 +1655,25 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                     />
                   </Row>
                 </Show>
-                <Row label="Number of rungs" subTip={lad() ? ladderLine(lad()!, ed(), ladExits()) : undefined}>
+                <Row label="Number of legs" subTip={lad() ? ladderLine(lad()!, ed(), ladExits()) : undefined}>
                   <span class="ct-rungs">
-                    <Stepper pm label="Rungs" value={ed().rungs} step={1} whole onChange={(v) => v !== null && editEd({ rungs: Math.min(MAX_RUNGS, Math.max(MIN_RUNGS, Math.round(v))) })} />
+                    <Stepper pm label="Legs" value={ed().rungs} step={1} whole onChange={(v) => v !== null && editEd({ rungs: Math.min(MAX_RUNGS, Math.max(MIN_RUNGS, Math.round(v))) })} />
                   </span>
                 </Row>
                 <Show
                   when={ed().input === 'gap'}
                   fallback={
-                    <Row label="Shares per rung">
-                      <Seg label="Shares per rung" class="ct-dist" items={DISTS} value={ed().dist} onPick={(v) => editEd({ dist: v })} />
+                    <Row label="Shares per leg">
+                      <Seg label="Shares per leg" class="ct-dist" items={DISTS} value={ed().dist} onPick={(v) => editEd({ dist: v })} />
                     </Row>
                   }
                 >
                   <div class="ct-same-row">
                     <label class="ct-check ct-same">
                       <input type="checkbox" checked={ed().sameQty} onChange={(e) => pickSame(e.currentTarget.checked)} />
-                      <span>Same quantity per rung</span>
+                      <span>Same quantity per leg</span>
                     </label>
-                    <span class="ct-info-i" tabIndex={0} role="note" aria-label="On: one quantity for every rung, set under Quantity. Off: type each rung’s shares in the Ladder preview." data-tip="On: one quantity for every rung, set under Quantity (or sized by risk). Off: type each rung’s shares in the Ladder preview table.">
+                    <span class="ct-info-i" tabIndex={0} role="note" aria-label="On: one quantity for every leg, set under Quantity. Off: type each leg’s shares in the Ladder preview." data-tip="On: one quantity for every leg, set under Quantity (or sized by risk). Off: type each leg’s shares in the Ladder preview table.">
                       <I n="info" />
                     </span>
                   </div>
@@ -1677,16 +1686,16 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
 
             {/* 3. The bracket: the stop-loss and the target; a ladder's are each rung's own, from its own buy. */}
             <Show when={bracketable()}>
-              <Card numbered title={mode() === 'ladder' ? 'Bracket (per rung)' : 'Bracket'} help={mode() === 'ladder' ? 'Each rung its own' : 'Risk and target'}>
+              <Card numbered title={mode() === 'ladder' ? 'Bracket (per leg)' : 'Bracket'} help={mode() === 'ladder' ? 'Each leg its own' : 'Risk and target'}>
                 <Show when={mode() === 'ladder'}>
-                  <Leg kind="stop" label="Stop-loss" field="stopLoss" error={err('stopLoss')} help={ed().stopMode === 'pct' ? `${ed().stopValue ?? '–'}% under each buy` : ed().stopMode === 'rs' ? `₹${inr(ed().stopValue)} under each buy` : 'one price for every rung'} helpTip={`Each rung’s own stop goes in when that rung fills, for its shares only, figured from its own limit price${ladSpan('stop') ? `: ${ladSpan('stop')}` : ''}. Every rung’s is in the Ladder preview.`}>
+                  <Leg kind="stop" label="Stop-loss" field="stopLoss" error={err('stopLoss')} help={ed().stopMode === 'pct' ? `${ed().stopValue ?? '–'}% under each buy` : ed().stopMode === 'rs' ? `₹${inr(ed().stopValue)} under each buy` : 'one price for every leg'} helpTip={`Each leg’s own stop goes in when that leg fills, for its shares only, figured from its own limit price${ladSpan('stop') ? `: ${ladSpan('stop')}` : ''}. Every leg’s is in the Ladder preview.`}>
                     <Stepper
                       pre={ed().stopMode === 'pct' ? undefined : '₹'}
-                      label={ed().stopMode === 'pct' ? 'Stop, percent below each rung’s buy' : ed().stopMode === 'rs' ? 'Stop, rupees below each rung’s buy' : 'Stop price for every rung'}
+                      label={ed().stopMode === 'pct' ? 'Stop, percent below each leg’s buy' : ed().stopMode === 'rs' ? 'Stop, rupees below each leg’s buy' : 'Stop price for every leg'}
                       value={ed().stopValue}
                       step={ed().stopMode === 'pct' ? 0.1 : tick()}
                       onChange={(v) => editEd({ stopValue: v })}
-                      post={<Pick label="Each rung’s stop in" class="ct-modes ct-unit" items={STOP_MODES.map((m) => ({ ...m, label: m.id === 'same' ? 'Price' : m.label }))} value={ed().stopMode} onPick={pickStopMode} />}
+                      post={<Pick label="Each leg’s stop in" class="ct-modes ct-unit" items={STOP_MODES.map((m) => ({ ...m, label: m.id === 'same' ? 'Price' : m.label }))} value={ed().stopMode} onPick={pickStopMode} />}
                     />
                   </Leg>
                   <Show when={!compact()}>
@@ -1695,25 +1704,25 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                       label="Target"
                       field="target"
                       error={err('target')}
-                      help={ed().targetMode === 'none' ? 'none: each rung exits on its stop, your exit or 15:15' : <span class="ct-reward">{ed().targetMode === 'pct' ? `${ed().targetValue}% over each buy` : ed().targetMode === 'rs' ? `₹${inr(ed().targetValue)} over each buy` : 'one price for every rung'}</span>}
-                      helpTip={`A rung’s own target sells that rung’s shares only, and takes its stop with it${ladSpan('target') ? `: ${ladSpan('target')}` : ''}. Every rung’s is in the Ladder preview.`}
+                      help={ed().targetMode === 'none' ? 'none: each leg exits on its stop, your exit or 15:15' : <span class="ct-reward">{ed().targetMode === 'pct' ? `${ed().targetValue}% over each buy` : ed().targetMode === 'rs' ? `₹${inr(ed().targetValue)} over each buy` : 'one price for every leg'}</span>}
+                      helpTip={`A leg’s own target sells that leg’s shares only, and takes its stop with it${ladSpan('target') ? `: ${ladSpan('target')}` : ''}. Every leg’s is in the Ladder preview.`}
                     >
                       <Show
                         when={ed().targetMode !== 'none'}
                         fallback={
                           <div class="ct-box">
                             <span class="ct-none">None</span>
-                            <Pick label="Each rung’s target in" class="ct-modes ct-unit" items={TARGET_MODES.map((m) => ({ ...m, label: m.id === 'same' ? 'Price' : m.label }))} value={ed().targetMode} onPick={pickTargetMode} />
+                            <Pick label="Each leg’s target in" class="ct-modes ct-unit" items={TARGET_MODES.map((m) => ({ ...m, label: m.id === 'same' ? 'Price' : m.label }))} value={ed().targetMode} onPick={pickTargetMode} />
                           </div>
                         }
                       >
                         <Stepper
                           pre={ed().targetMode === 'pct' ? undefined : '₹'}
-                          label={ed().targetMode === 'pct' ? 'Target, percent above each rung’s buy' : ed().targetMode === 'rs' ? 'Target, rupees above each rung’s buy' : 'Target price for every rung'}
+                          label={ed().targetMode === 'pct' ? 'Target, percent above each leg’s buy' : ed().targetMode === 'rs' ? 'Target, rupees above each leg’s buy' : 'Target price for every leg'}
                           value={ed().targetValue}
                           step={ed().targetMode === 'pct' ? 0.1 : tick()}
                           onChange={(v) => editEd({ targetValue: v })}
-                          post={<Pick label="Each rung’s target in" class="ct-modes ct-unit" items={TARGET_MODES.map((m) => ({ ...m, label: m.id === 'same' ? 'Price' : m.label }))} value={ed().targetMode} onPick={pickTargetMode} />}
+                          post={<Pick label="Each leg’s target in" class="ct-modes ct-unit" items={TARGET_MODES.map((m) => ({ ...m, label: m.id === 'same' ? 'Price' : m.label }))} value={ed().targetMode} onPick={pickTargetMode} />}
                         />
                       </Show>
                     </Leg>
@@ -1811,24 +1820,32 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
             </Show>
 
             {/* 4. The quantity: size by shares or by risk; a ladder's per rung, or each rung's in the preview. */}
-            <Card numbered title="Quantity" help={mode() === 'ladder' ? 'Position size for each rung' : 'Position size'} >
+            <Card numbered title="Quantity" help={mode() === 'ladder' ? 'Position size for each leg' : 'Position size'} >
               <Show when={side() === 'buy' && rules() && !(gapIn() && !ed().sameQty)}>
-                <Row label="Size by" tip="How the size is set — Shares: the share count you type. Risk % / Risk ₹: the shares are worked out so a stop-out loses that % of capital or those rupees (a ladder: every rung filled and stopped). Not per-rung quantities: those are typed in the Ladder preview with Same quantity off.">
+                <Row label="Size by" tip="How the size is set — Shares: the share count you type. Risk % / Risk ₹: the shares are worked out so a stop-out loses that % of capital or those rupees (a ladder: every leg filled and stopped). Not per-leg quantities: those are typed in the Ladder preview with Same quantity off.">
                   <Seg label="Size by" class="ct-units ct-size" items={UNITS.map((u) => ({ id: u.id, label: u.name, tip: u.tip }))} value={unit()} onPick={(u) => setUnit(u)} />
                 </Row>
               </Show>
-              <Row label={qtyLabel()} field="qty" error={err('qty')} sub={sizeNote()} subTip={sizing().capped ? `Capped by the largest position (${rules()?.maxNotionalPct ?? 50}% of capital)` : undefined}>
+              <Row label={qtyLabel()} field="qty" error={err('qty')} sub={sizeNote()}>
                 <Show
                   when={unit() === 'qty'}
                   fallback={<Stepper pm pre={unit() === 'rs' ? '₹' : undefined} post={unit() === 'pct' ? '%' : undefined} label={unit() === 'pct' ? 'Risk, percent of capital' : 'Risk, rupees'} value={sizeValue(unit() as 'pct' | 'rs')} step={SIZE_STEP[unit()]} digits={unit() === 'pct' ? 2 : 0} onChange={(v) => setSizeText((x) => ({ ...x, [unit()]: v }))} />}
                 >
                   <Show when={gapIn()} fallback={<Stepper pm label="Quantity" value={t().qty} step={1} whole onChange={(v) => set({ qty: v === null ? null : Math.max(0, Math.round(v)) })} />}>
-                    <Show when={ed().sameQty} fallback={<span class="ct-box ct-box-static num" data-tip="The rungs’ shares, typed in the Ladder preview">{(t().qty ?? 0).toLocaleString('en-IN')}</span>}>
-                      <Stepper pm label="Shares per rung" value={ed().rungQty} step={instrument().lot} whole onChange={(v) => editEd({ rungQty: v === null ? null : Math.max(0, Math.round(v)) })} />
+                    <Show when={ed().sameQty} fallback={<span class="ct-box ct-box-static num" data-tip="The legs’ shares, typed in the Ladder preview">{(t().qty ?? 0).toLocaleString('en-IN')}</span>}>
+                      <Stepper pm label="Shares per leg" value={ed().rungQty} step={instrument().lot} whole onChange={(v) => editEd({ rungQty: v === null ? null : Math.max(0, Math.round(v)) })} />
                     </Show>
                   </Show>
                 </Show>
               </Row>
+              <Show when={capNote()}>
+                {(n) => (
+                  <p class="ct-cap num" role="status" data-field="cap">
+                    <I n="info" />
+                    <span>{n()}</span>
+                  </p>
+                )}
+              </Show>
               <div class="ct-total num" data-tip={`Value ₹${inr(notional(), 0)}`}>
                 <I n="layers" />
                 <span>Total quantity</span>
@@ -1845,81 +1862,81 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
               <LadderTable />
             </Show>
             <SummaryCard />
-          </div>
-        </div>
-
-        <Show when={!compact()}>
-          <div class="ct-advwrap" inert={stage() === 'review'}>
-            <button class="ct-adv" aria-expanded={advanced()} onClick={() => setAdvanced(!advanced())}>
-              <I n="gear" />
-              <span class="ct-adv-word">Advanced</span>
-              <span class="ct-adv-what">
-                {(() => {
-                  const on = [...(t().validity === 'ioc' ? ['IOC'] : []), ...(t().disclosedQty ? [`disclosed ${t().disclosedQty}`] : []), ...(t().amo ? ['AMO'] : [])];
-                  return [...(on.length ? on : ['Validity, disclosed qty, AMO, tag']), ...(t().broker !== 'paper' ? [`${caps().label}’s own`] : [])].join(' · ');
-                })()}
-              </span>
-              <span class="ct-chev" classList={{ open: advanced() }} aria-hidden="true">
-                <I n="chev" />
-              </span>
-            </button>
-            <Show when={advanced()}>
-              <div class="ct-advbox" data-field="advanced">
-                <Row label="Validity" field="validity" error={err('validity')}>
-                  <Seg
-                    label="Validity"
-                    items={[
-                      { id: 'day', label: 'Day', tip: 'Works until the day’s close' },
-                      { id: 'ioc', label: 'IOC', disabled: needsTrigger(t().type), tip: 'Immediate or cancel: what does not fill at once is cancelled (market and limit orders)' },
-                    ]}
-                    value={t().validity}
-                    onPick={(v) => set({ validity: v as 'day' | 'ioc' })}
-                  />
-                </Row>
-                <Row label="Disclosed qty" field="advanced" error={err('advanced')}>
-                  <Stepper label="Disclosed qty" value={t().disclosedQty} step={1} whole tip={`Shown in the book; at least ${caps().minDisclosedPct}% of the qty${t().broker === 'paper' ? ' (the paper broker has no book: checked only)' : ''}`} onChange={(v) => set({ disclosedQty: v || null })} />
-                </Row>
-                <label class="ct-check" data-tip={caps().amo ? 'After-market order: sent at the next open' : 'The paper broker takes orders in the session only'}>
-                  <input type="checkbox" checked={t().amo} disabled={!caps().amo} onChange={(e) => set({ amo: e.currentTarget.checked })} />
-                  <span>After-market order (AMO)</span>
-                </label>
-                <p class="ct-note">
-                  Tag <code>{t().tag}</code>: one per ticket, so a double click places one order.
-                </p>
-                <Show when={t().broker === 'dhan'}>
-                  <div class="ct-extras">
-                    <span class="ct-extras-head">Dhan only</span>
-                    <Row label="AMO time">
-                      <select class="ct-select" aria-label="AMO time" value={t().extras.dhan.amoTime ?? 'OPEN'} disabled={!t().amo} onChange={(e) => set({ extras: { ...t().extras, dhan: { ...t().extras.dhan, amoTime: e.currentTarget.value as 'OPEN' } } })}>
-                        <option value="PRE_OPEN">Pre-open</option>
-                        <option value="OPEN">At the open</option>
-                        <option value="OPEN_30">30 min after</option>
-                        <option value="OPEN_60">60 min after</option>
-                      </select>
+            {/* Advanced closes the right column, under the figures: the two columns end about level (one column: last). */}
+            <Show when={!compact()}>
+              <div class="ct-advwrap" inert={stage() === 'review'}>
+                <button class="ct-adv" aria-expanded={advanced()} onClick={() => setAdvanced(!advanced())}>
+                  <I n="gear" />
+                  <span class="ct-adv-word">Advanced</span>
+                  <span class="ct-adv-what">
+                    {(() => {
+                      const on = [...(t().validity === 'ioc' ? ['IOC'] : []), ...(t().disclosedQty ? [`disclosed ${t().disclosedQty}`] : []), ...(t().amo ? ['AMO'] : [])];
+                      return [...(on.length ? on : ['Validity, disclosed qty, AMO, tag']), ...(t().broker !== 'paper' ? [`${caps().label}’s own`] : [])].join(' · ');
+                    })()}
+                  </span>
+                  <span class="ct-chev" classList={{ open: advanced() }} aria-hidden="true">
+                    <I n="chev" />
+                  </span>
+                </button>
+                <Show when={advanced()}>
+                  <div class="ct-advbox" data-field="advanced">
+                    <Row label="Validity" field="validity" error={err('validity')}>
+                      <Seg
+                        label="Validity"
+                        items={[
+                          { id: 'day', label: 'Day', tip: 'Works until the day’s close' },
+                          { id: 'ioc', label: 'IOC', disabled: needsTrigger(t().type), tip: 'Immediate or cancel: what does not fill at once is cancelled (market and limit orders)' },
+                        ]}
+                        value={t().validity}
+                        onPick={(v) => set({ validity: v as 'day' | 'ioc' })}
+                      />
                     </Row>
-                    <Row label="Trailing jump ₹">
-                      <Stepper label="Trailing jump ₹ (super order)" value={t().extras.dhan.trailingJump ?? null} step={tick()} onChange={(v) => set({ extras: { ...t().extras, dhan: { ...t().extras.dhan, trailingJump: v ?? undefined } } })} />
+                    <Row label="Disclosed qty" field="advanced" error={err('advanced')}>
+                      <Stepper label="Disclosed qty" value={t().disclosedQty} step={1} whole tip={`Shown in the book; at least ${caps().minDisclosedPct}% of the qty${t().broker === 'paper' ? ' (the paper broker has no book: checked only)' : ''}`} onChange={(v) => set({ disclosedQty: v || null })} />
                     </Row>
-                  </div>
-                </Show>
-                <Show when={t().broker === 'zerodha'}>
-                  <div class="ct-extras">
-                    <span class="ct-extras-head">Zerodha only</span>
-                    <Row label="Iceberg legs">
-                      <Stepper label="Iceberg legs" value={t().extras.kite.icebergLegs ?? null} step={1} whole onChange={(v) => set({ extras: { ...t().extras, kite: { ...t().extras.kite, icebergLegs: v || undefined } } })} />
-                    </Row>
-                    <Row label="TTL minutes">
-                      <Stepper label="TTL minutes" value={t().extras.kite.validityTtl ?? null} step={1} whole onChange={(v) => set({ extras: { ...t().extras, kite: { ...t().extras.kite, validityTtl: v || undefined } } })} />
-                    </Row>
-                    <Row label="Market protection %">
-                      <Stepper label="Market protection %" value={t().extras.kite.marketProtection ?? null} step={1} whole tip="-1: automatic" onChange={(v) => set({ extras: { ...t().extras, kite: { ...t().extras.kite, marketProtection: v ?? undefined } } })} />
-                    </Row>
+                    <label class="ct-check" data-tip={caps().amo ? 'After-market order: sent at the next open' : 'The paper broker takes orders in the session only'}>
+                      <input type="checkbox" checked={t().amo} disabled={!caps().amo} onChange={(e) => set({ amo: e.currentTarget.checked })} />
+                      <span>After-market order (AMO)</span>
+                    </label>
+                    <p class="ct-note">
+                      Tag <code>{t().tag}</code>: one per ticket, so a double click places one order.
+                    </p>
+                    <Show when={t().broker === 'dhan'}>
+                      <div class="ct-extras">
+                        <span class="ct-extras-head">Dhan only</span>
+                        <Row label="AMO time">
+                          <select class="ct-select" aria-label="AMO time" value={t().extras.dhan.amoTime ?? 'OPEN'} disabled={!t().amo} onChange={(e) => set({ extras: { ...t().extras, dhan: { ...t().extras.dhan, amoTime: e.currentTarget.value as 'OPEN' } } })}>
+                            <option value="PRE_OPEN">Pre-open</option>
+                            <option value="OPEN">At the open</option>
+                            <option value="OPEN_30">30 min after</option>
+                            <option value="OPEN_60">60 min after</option>
+                          </select>
+                        </Row>
+                        <Row label="Trailing jump ₹">
+                          <Stepper label="Trailing jump ₹ (super order)" value={t().extras.dhan.trailingJump ?? null} step={tick()} onChange={(v) => set({ extras: { ...t().extras, dhan: { ...t().extras.dhan, trailingJump: v ?? undefined } } })} />
+                        </Row>
+                      </div>
+                    </Show>
+                    <Show when={t().broker === 'zerodha'}>
+                      <div class="ct-extras">
+                        <span class="ct-extras-head">Zerodha only</span>
+                        <Row label="Iceberg legs">
+                          <Stepper label="Iceberg legs" value={t().extras.kite.icebergLegs ?? null} step={1} whole onChange={(v) => set({ extras: { ...t().extras, kite: { ...t().extras.kite, icebergLegs: v || undefined } } })} />
+                        </Row>
+                        <Row label="TTL minutes">
+                          <Stepper label="TTL minutes" value={t().extras.kite.validityTtl ?? null} step={1} whole onChange={(v) => set({ extras: { ...t().extras, kite: { ...t().extras.kite, validityTtl: v || undefined } } })} />
+                        </Row>
+                        <Row label="Market protection %">
+                          <Stepper label="Market protection %" value={t().extras.kite.marketProtection ?? null} step={1} whole tip="-1: automatic" onChange={(v) => set({ extras: { ...t().extras, kite: { ...t().extras.kite, marketProtection: v ?? undefined } } })} />
+                        </Row>
+                      </div>
+                    </Show>
                   </div>
                 </Show>
               </div>
             </Show>
           </div>
-        </Show>
+        </div>
 
         <Show when={!compact() || stage() === 'review'}>
           <PreviewCard />
@@ -2111,19 +2128,17 @@ function Leg(props: { kind: 'stop' | 'target'; label: string; field: Field; help
 }
 
 /** A secondary choice as a pill with an icon and a caret (a native select: one tab stop, ↑ / ↓ or a click to change). */
-function Pick<T extends string>(props: { label: string; field?: Field; class?: string; icon?: IconId; warn?: boolean; items: { id: T; label: string; tip?: string; disabled?: boolean; group?: string }[]; value: T; onPick(v: T): void }) {
+function Pick<T extends string>(props: { label: string; field?: Field; class?: string; icon?: IconId; warn?: boolean; items: { id: T; label: string; tip?: string; disabled?: boolean }[]; value: T; onPick(v: T): void }) {
   const opt = (it: { id: T; label: string; disabled?: boolean }) => (
     <option value={it.id} disabled={it.disabled} selected={it.id === props.value}>
       {it.label}
     </option>
   );
-  const groups = () => [...new Set(props.items.flatMap((i) => (i.group ? [i.group] : [])))];
   return (
     <span class={`ct-pick ${props.class ?? ''}`} classList={{ warn: !!props.warn, iconed: !!props.icon }} data-field={props.field} data-tip={props.items.find((i) => i.id === props.value)?.tip}>
       <Show when={props.icon}>{(n) => <I n={n()} />}</Show>
       <select aria-label={props.label} value={props.value} onChange={(e) => props.onPick(e.currentTarget.value as T)}>
-        <For each={props.items.filter((i) => !i.group)}>{opt}</For>
-        <For each={groups()}>{(g) => <optgroup label={g}>{<For each={props.items.filter((i) => i.group === g)}>{opt}</For>}</optgroup>}</For>
+        <For each={props.items}>{opt}</For>
       </select>
     </span>
   );

@@ -148,7 +148,7 @@ const nearTick = (x: number, tick: number): number => (tick > 0 ? Math.round(Mat
  */
 export function ladderOf(a: number | null, b: number | null, n: number, qty: number, dist: Distribution, lot = 1, tick = 0.05): LadderPlan | { error: string } {
   if (a === null || b === null || !(a > 0) || !(b > 0)) return { error: 'A ladder needs two prices' };
-  if (!(n >= MIN_RUNGS && n <= MAX_RUNGS) || !Number.isInteger(n)) return { error: `A ladder has ${MIN_RUNGS} to ${MAX_RUNGS} rungs` };
+  if (!(n >= MIN_RUNGS && n <= MAX_RUNGS) || !Number.isInteger(n)) return { error: `A ladder has ${MIN_RUNGS} to ${MAX_RUNGS} legs` };
   lot = Math.max(1, lot);
   const hi = nearTick(Math.max(a, b), tick);
   const lo = nearTick(Math.min(a, b), tick);
@@ -159,12 +159,12 @@ export function ladderOf(a: number | null, b: number | null, n: number, qty: num
   const warnings: string[] = [];
   let k = n;
   if (lots < k) {
-    warnings.push(`Too few shares for ${n} rungs: ${lots} rungs of ${lot}`);
+    warnings.push(`Too few shares for ${n} legs: ${lots} legs of ${lot}`);
     k = lots;
   }
   const fit = tick > 0 ? Math.floor((hi - lo) / tick + 1e-6) + 1 : k;
   if (fit < k) {
-    warnings.push(`The prices are ${fit - 1} ticks apart: ${fit} rungs`);
+    warnings.push(`The prices are ${fit - 1} ticks apart: ${fit} legs`);
     k = fit;
   }
   const step = (hi - lo) / (k - 1);
@@ -237,32 +237,32 @@ export const ceilTick = (x: number, tick: number): number => (tick > 0 ? clean(M
  */
 export function gapPrices(start: number | null, gap: number, unit: GapUnit, count: number, tick = 0.05): { prices: number[]; warnings: string[] } | { error: string } {
   if (start === null || !(start > 0)) return { error: 'A ladder needs its start price' };
-  if (!(count >= MIN_RUNGS && count <= MAX_RUNGS) || !Number.isInteger(count)) return { error: `A ladder has ${MIN_RUNGS} to ${MAX_RUNGS} rungs` };
-  if (!(gap > 0) || !Number.isFinite(gap)) return { error: 'The gap between rungs must be above zero' };
+  if (!(count >= MIN_RUNGS && count <= MAX_RUNGS) || !Number.isInteger(count)) return { error: `A ladder has ${MIN_RUNGS} to ${MAX_RUNGS} legs` };
+  if (!(gap > 0) || !Number.isFinite(gap)) return { error: 'The gap between legs must be above zero' };
   const prices: number[] = [];
   for (let i = 0; i < count; i++) {
     const raw = unit === 'pct' ? start * (1 - (i * gap) / 100) : start - i * gap;
     const p = nearTick(raw, tick);
-    if (!(p > 0)) return { error: 'The gap is too wide: the lowest rung would be at or under zero' };
+    if (!(p > 0)) return { error: 'The gap is too wide: the lowest leg would be at or under zero' };
     const prev = prices.at(-1);
     if (prev === undefined || Math.abs(prev - p) > 1e-9) prices.push(p);
   }
-  if (prices.length < MIN_RUNGS) return { error: 'The gap is under a tick: every rung is the same price' };
-  return { prices, warnings: prices.length < count ? [`Rungs closer than a tick merged: ${prices.length} rungs`] : [] };
+  if (prices.length < MIN_RUNGS) return { error: 'The gap is under a tick: every leg is the same price' };
+  return { prices, warnings: prices.length < count ? [`Legs closer than a tick merged: ${prices.length} legs`] : [] };
 }
 
 /** The rungs as given, top first: whole lots, at least one each, on the tick, all at different prices (crates/engine `ladder::from_levels`). */
 export function fromLevels(levels: readonly Rung[], lot = 1, tick = 0.05): LadderPlan | { error: string } {
   lot = Math.max(1, lot);
-  if (levels.length < MIN_RUNGS || levels.length > MAX_RUNGS) return { error: `A ladder has ${MIN_RUNGS} to ${MAX_RUNGS} rungs` };
+  if (levels.length < MIN_RUNGS || levels.length > MAX_RUNGS) return { error: `A ladder has ${MIN_RUNGS} to ${MAX_RUNGS} legs` };
   const rungs: Rung[] = [];
   for (const r of levels) {
-    if (!(r.price > 0) || !Number.isFinite(r.price)) return { error: 'Every rung needs a price' };
-    if (!(r.qty > 0) || r.qty % lot !== 0) return { error: `Every rung needs whole lots of ${lot}` };
+    if (!(r.price > 0) || !Number.isFinite(r.price)) return { error: 'Every leg needs a price' };
+    if (!(r.qty > 0) || r.qty % lot !== 0) return { error: `Every leg needs whole lots of ${lot}` };
     rungs.push({ price: nearTick(r.price, tick), qty: r.qty });
   }
   rungs.sort((a, b) => b.price - a.price);
-  if (rungs.some((r, i) => i > 0 && Math.abs(rungs[i - 1]!.price - r.price) < 1e-9)) return { error: 'Two rungs are at the same price' };
+  if (rungs.some((r, i) => i > 0 && Math.abs(rungs[i - 1]!.price - r.price) < 1e-9)) return { error: 'Two legs are at the same price' };
   const q = rungs.reduce((a, r) => a + r.qty, 0);
   return { rungs, avg: rungs.reduce((a, r) => a + r.price * r.qty, 0) / q, warnings: [] };
 }
@@ -293,10 +293,10 @@ export function exitsOf(l: LadderPlan, stop: RungLevel, target: RungLevel | null
   const out: RungExit[] = [];
   for (const [i, r] of l.rungs.entries()) {
     const s = rungStop(r.price, stop, tick);
-    if (!(s > 0)) return { error: 'A rung’s stop must be above zero' };
-    if (s >= r.price - 1e-9) return { error: `Rung ${i + 1}’s stop (${s.toFixed(2)}) must be below its buy (${r.price.toFixed(2)})` };
+    if (!(s > 0)) return { error: 'A leg’s stop must be above zero' };
+    if (s >= r.price - 1e-9) return { error: `Leg ${i + 1}’s stop (${s.toFixed(2)}) must be below its buy (${r.price.toFixed(2)})` };
     const t = target ? rungTarget(r.price, target, tick) : null;
-    if (t !== null && t <= r.price + 1e-9) return { error: `Rung ${i + 1}’s target (${t.toFixed(2)}) must be above its buy (${r.price.toFixed(2)})` };
+    if (t !== null && t <= r.price + 1e-9) return { error: `Leg ${i + 1}’s target (${t.toFixed(2)}) must be above its buy (${r.price.toFixed(2)})` };
     out.push({ stop: s, target: t });
   }
   return out;
@@ -334,7 +334,7 @@ export function draftLadder(d: EntryDraft, total: number, lot = 1, tick = 0.05):
     const e = d.sameQty ? undefined : d.edits[i];
     return { price: e?.price ?? price, qty: e?.qty ?? each };
   });
-  if (levels.some((r) => !(r.qty > 0))) return { error: d.sameQty ? 'Enter the shares per rung' : 'Every rung needs its shares' };
+  if (levels.some((r) => !(r.qty > 0))) return { error: d.sameQty ? 'Enter the shares per leg' : 'Every leg needs its shares' };
   const l = fromLevels(levels, lot, tick);
   return isLadder(l) ? { ...l, warnings: g.warnings } : l;
 }
@@ -420,8 +420,8 @@ export function entryProblem(d: EntryDraft, o: { last: number | null; stop: numb
   const l = draftLadder(d, o.qty, o.lot ?? 1, tick);
   if (!isLadder(l)) return d.input === 'gap' || o.qty > 0 ? l.error : null;
   const stop = stopLevelOf(d);
-  if (!stop) return 'Enter each rung’s stop-loss';
-  if (d.targetMode !== 'none' && !targetLevelOf(d)) return 'Enter each rung’s target, or pick no target';
+  if (!stop) return 'Enter each leg’s stop-loss';
+  if (d.targetMode !== 'none' && !targetLevelOf(d)) return 'Enter each leg’s target, or pick no target';
   const ex = exitsOf(l, stop, targetLevelOf(d), tick);
   if (!isExits(ex)) return ex.error;
   return o.last !== null ? marketableProblem(l, ex, o.last) : null;
@@ -435,7 +435,7 @@ export function entryProblem(d: EntryDraft, o: { last: number | null; stop: numb
 export function marketableProblem(l: LadderPlan, exits: readonly RungExit[], last: number): string | null {
   for (const [i, r] of l.rungs.entries()) {
     const s = exits[i]?.stop;
-    if (s !== undefined && r.price >= last - 1e-9 && s >= last - 1e-9) return `Rung ${i + 1} (${r.price.toFixed(2)}) is at or above the last price (${last.toFixed(2)}), so it buys now at about ${last.toFixed(2)}: its stop (${s.toFixed(2)}) must be below that`;
+    if (s !== undefined && r.price >= last - 1e-9 && s >= last - 1e-9) return `Leg ${i + 1} (${r.price.toFixed(2)}) is at or above the last price (${last.toFixed(2)}), so it buys now at about ${last.toFixed(2)}: its stop (${s.toFixed(2)}) must be below that`;
   }
   return null;
 }
@@ -443,7 +443,7 @@ export function marketableProblem(l: LadderPlan, exits: readonly RungExit[], las
 /** The place button's words for an entry, as short as a single order's: `Buy 118 RELIANCE · above ₹1,520.00`. */
 export function entryGoLabel(d: EntryDraft, qty: number, symbol: string, l: LadderPlan | null): string {
   if (d.mode === 'breakout') return `Buy ${qty} ${symbol} · above ₹${d.level !== null ? r2(d.level) : '–'}`;
-  return `Buy ${qty} ${symbol} · ${l ? `${l.rungs.length}-rung ladder` : 'ladder'}`;
+  return `Buy ${qty} ${symbol} · ${l ? `${l.rungs.length}-leg ladder` : 'ladder'}`;
 }
 
 const PRODUCT = { intraday: 'Intraday', delivery: 'Delivery', mtf: 'MTF' } as Record<string, string>;
@@ -468,7 +468,7 @@ export function entrySentence(d: EntryDraft, o: { qty: number; symbol: string; p
     parts.push(`${product} · today`);
     const stop = stopLevelOf(d);
     const target = targetLevelOf(d);
-    if (stop) parts.push(`each rung’s own stop-loss ${levelWords(stop, true)}`);
+    if (stop) parts.push(`each leg’s own stop-loss ${levelWords(stop, true)}`);
     parts.push(target ? `its own target ${levelWords(target, false)}` : 'no target');
     return parts.join(' · ');
   }

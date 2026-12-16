@@ -23,11 +23,11 @@ export function problemField(p: string): Field {
   if (/^quantity/i.test(p)) return 'qty';
   if (/stop-loss|’s stop\b|^The stop must|its stop \(/i.test(p)) return 'stopLoss';
   // A ladder's shares per rung, under the size.
-  if (/shares per rung|needs its shares|whole lots of|rungs’ shares/i.test(p)) return 'qty';
+  if (/shares per leg|needs its shares|whole lots of|legs’ shares/i.test(p)) return 'qty';
   if (/target/i.test(p)) return 'target';
   if (/^trigger|trigger price|stop triggers/i.test(p)) return 'trigger';
   // A breakout's level and buffer, a ladder's ends and rungs: the entry's rows.
-  if (/level|buffer|ladder|rungs?\b/i.test(p)) return 'price';
+  if (/level|buffer|ladder|legs?\b/i.test(p)) return 'price';
   if (/^price|limit price|stop-limit’s price/i.test(p)) return 'price';
   return 'general';
 }

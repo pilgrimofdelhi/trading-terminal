@@ -1094,7 +1094,7 @@ impl Inner {
                     outs.extend(self.reconcile_stop(env, idx, Some(k), w, trigger, limit));
                 } else {
                     // Not protected as asked: the whole position goes (its exit cancels every rung's stop).
-                    tracing::warn!("trade: the paper broker refused a rung's stop; exiting the position");
+                    tracing::warn!("trade: the paper broker refused a leg's stop; exiting the position");
                     outs.push(self.st.positions[idx].p.exit(ExitReason::Stop, env.now, &s));
                     break;
                 }
@@ -1377,7 +1377,7 @@ impl Inner {
             let (market, held) = (p.market.clone(), p.qty);
             self.journal_value(env, json!({ "type": "rungStopFilled", "ts": ts, "market": market, "positionId": pos_id, "rung": r.rung, "qty": qty, "price": price, "heldQty": held }));
             // The price is at the stop, under every rung still unfilled: those rungs go.
-            outs.extend(self.end_unfilled_rungs(env, &pos_id, "A rung's stop filled"));
+            outs.extend(self.end_unfilled_rungs(env, &pos_id, "A leg's stop filled"));
         }
         outs
     }
@@ -1512,7 +1512,7 @@ impl Inner {
         let need = plan.margin;
         let available = self.broker.account().available;
         if need > available + 1e-6 {
-            return Err(format!("Margin {need:.2} for every rung is more than the {available:.2} available"));
+            return Err(format!("Margin {need:.2} for every leg is more than the {available:.2} available"));
         }
         let distribution = match spec {
             Some(EntrySpec::Ladder { distribution, .. }) => *distribution,
@@ -1555,7 +1555,7 @@ impl Inner {
                 }
             }
         }
-        Ok((first.expect("a ladder has rungs"), outs, None))
+        Ok((first.expect("a ladder has legs"), outs, None))
     }
 
     /// Rung `k` of ladder `id` refused after the rungs above it were placed
@@ -1568,8 +1568,8 @@ impl Inner {
         match first {
             Some(st) if !filled.is_empty() => {
                 let names = filled.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
-                let rungs = if filled.len() == 1 { format!("Rung {names} filled as it was placed and keeps") } else { format!("Rungs {names} filled as they were placed and keep") };
-                Ok((st, outs, Some(format!("Rung {k} was refused ({why}). {rungs} its stop; the other rungs were cancelled, so this ladder is partial"))))
+                let rungs = if filled.len() == 1 { format!("Leg {names} filled as it was placed and keeps") } else { format!("Legs {names} filled as they were placed and keep") };
+                Ok((st, outs, Some(format!("Leg {k} was refused ({why}). {rungs} its stop; the other legs were cancelled, so this ladder is partial"))))
             }
             _ => {
                 self.st.ladders.retain(|b| b.id != id);
@@ -1588,7 +1588,7 @@ impl Inner {
         let need = base.margin;
         let available = self.broker.account().available;
         if need > available + 1e-6 {
-            return Err(format!("Margin {need:.2} for every rung is more than the {available:.2} available"));
+            return Err(format!("Margin {need:.2} for every leg is more than the {available:.2} available"));
         }
         let s = self.settings.clone();
         let rungs = l.rungs.iter().zip(exits).map(|(r, e)| LadderRung { price: r.price, qty: r.qty, order_id: None, status: EntryStatus::Working, fill_price: None, stop: Some(e.stop), target: e.target, position_id: None }).collect();
@@ -1633,7 +1633,7 @@ impl Inner {
                 }
             }
         }
-        Ok((first.expect("a ladder has rungs"), outs, None))
+        Ok((first.expect("a ladder has legs"), outs, None))
     }
 
     /// A breakout kept: armed (its 5-min close awaited) or working as `order_id`.
@@ -3200,7 +3200,7 @@ impl Trade {
                     if let Some(spec) = &o.exit_plan {
                         let plain = spec.preset == Some(Preset::AllAtTarget) && spec.targets.is_empty() && spec.trail.is_none() && spec.time_exit.is_none() && spec.breakeven_after_tp1.is_none();
                         if !plain {
-                            return Err(ApiError::bad_request("Exit plans (targets in parts, a trail, breakeven, a time exit) are for single orders and breakouts: on a ladder, each rung takes its own stop and, if you like, its own target"));
+                            return Err(ApiError::bad_request("Exit plans (targets in parts, a trail, breakeven, a time exit) are for single orders and breakouts: on a ladder, each leg takes its own stop and, if you like, its own target"));
                         }
                         if let Some(t) = spec.target {
                             if o.target.is_some_and(|x| (x - t).abs() > 1e-9) {
@@ -3213,7 +3213,7 @@ impl Trade {
                     let lot = env.lot(&m);
                     let ways = usize::from(levels.is_some()) + usize::from(start.is_some()) + usize::from(from.is_some() || to.is_some());
                     if ways > 1 {
-                        return Err(ApiError::bad_request("Send the rungs one way: levels, a start and gap, or from and to"));
+                        return Err(ApiError::bad_request("Send the legs one way: levels, a start and gap, or from and to"));
                     }
                     let l = if let Some(lv) = levels {
                         if qtys.is_some() {
@@ -3222,14 +3222,14 @@ impl Trade {
                         ladder::from_levels(lv, lot, tick).map_err(ApiError::bad_request)?
                     } else if let Some(st) = *start {
                         let gap = gap.ok_or_else(|| ApiError::bad_request("A gap ladder needs its gap"))?;
-                        let count = count.ok_or_else(|| ApiError::bad_request("A gap ladder needs its count of rungs"))?;
+                        let count = count.ok_or_else(|| ApiError::bad_request("A gap ladder needs its count of legs"))?;
                         let (prices, warnings) = ladder::gap_prices(st, gap, *gap_unit, count, tick).map_err(ApiError::bad_request)?;
                         let q = match qtys {
                             Some(q) => q.clone(),
                             None => ladder::equal_qtys(prices.len() as u32, o.qty, lot).map_err(ApiError::bad_request)?,
                         };
                         if q.len() != prices.len() {
-                            return Err(ApiError::bad_request(format!("{} quantities for {} rungs", q.len(), prices.len())));
+                            return Err(ApiError::bad_request(format!("{} quantities for {} legs", q.len(), prices.len())));
                         }
                         let lv: Vec<ladder::Rung> = prices.into_iter().zip(q).map(|(price, qty)| ladder::Rung { price, qty }).collect();
                         let mut l = ladder::from_levels(&lv, lot, tick).map_err(ApiError::bad_request)?;
@@ -3237,7 +3237,7 @@ impl Trade {
                         l
                     } else {
                         let (Some(a), Some(b), Some(n)) = (*from, *to, *n) else {
-                            return Err(ApiError::bad_request("A ladder needs its rungs: a start, gap and count, or from, to and rungs"));
+                            return Err(ApiError::bad_request("A ladder needs its legs: a start, gap and count, or from, to and legs"));
                         };
                         let total = match qtys {
                             Some(q) => ladder::total_qty(q).map_err(ApiError::bad_request)?,
@@ -3246,7 +3246,7 @@ impl Trade {
                         let mut l = ladder::ladder(a, b, n, total, *distribution, lot, tick).map_err(ApiError::bad_request)?;
                         if let Some(q) = qtys {
                             if q.len() != l.rungs.len() {
-                                return Err(ApiError::bad_request(format!("{} quantities for {} rungs", q.len(), l.rungs.len())));
+                                return Err(ApiError::bad_request(format!("{} quantities for {} legs", q.len(), l.rungs.len())));
                             }
                             let lv: Vec<ladder::Rung> = l.rungs.iter().zip(q).map(|(r, &qty)| ladder::Rung { price: r.price, qty }).collect();
                             let warnings = std::mem::take(&mut l.warnings);
@@ -3257,17 +3257,17 @@ impl Trade {
                     };
                     if l.qty() != o.qty {
                         if levels.is_none() && qtys.is_none() {
-                            return Err(ApiError::bad_request(format!("The rungs hold {} shares, the order {}", l.qty(), o.qty)));
+                            return Err(ApiError::bad_request(format!("The legs hold {} shares, the order {}", l.qty(), o.qty)));
                         }
-                        return Err(ApiError::bad_request(format!("The rungs' shares add up to {}, the order's qty is {}", l.qty(), o.qty)));
+                        return Err(ApiError::bad_request(format!("The legs' shares add up to {}, the order's qty is {}", l.qty(), o.qty)));
                     }
                     let stop_l = match (rung_stop, o.stop) {
                         (Some(x), _) => *x,
                         (None, Some(st)) => RungLevel { mode: ladder::LevelMode::Same, value: st },
-                        (None, None) => return Err(ApiError::bad_request("A ladder goes with an intraday or MTF buy that has a stop: a stop for every rung")),
+                        (None, None) => return Err(ApiError::bad_request("A ladder goes with an intraday or MTF buy that has a stop: a stop for every leg")),
                     };
                     let target_l = match (rung_target, o.target) {
-                        (Some(_), Some(_)) => return Err(ApiError::bad_request("Send a target per rung or one target for all, not both")),
+                        (Some(_), Some(_)) => return Err(ApiError::bad_request("Send a target per leg or one target for all, not both")),
                         (Some(x), None) => Some(*x),
                         (None, Some(t)) => Some(RungLevel { mode: ladder::LevelMode::Same, value: t }),
                         (None, None) => None,
@@ -3287,7 +3287,7 @@ impl Trade {
                 &EntrySpec::Ladder { from, to, rungs: n, distribution, .. } => {
                     // An older ladder (tests of the old rules): one stop price, one position.
                     let (Some(from), Some(to), Some(n)) = (from, to, n) else {
-                        return Err(ApiError::bad_request("A ladder needs from, to and rungs"));
+                        return Err(ApiError::bad_request("A ladder needs from, to and legs"));
                     };
                     if o.product == "cnc" || o.stop.is_none() {
                         return Err(ApiError::bad_request("A ladder goes with an intraday or MTF buy that has a stop"));
@@ -3750,7 +3750,7 @@ impl Trade {
         let l = inner.st.ladders.iter().position(|l| l.id == id).ok_or_else(|| ApiError::not_found("no such breakout or ladder"))?;
         let working: Vec<(usize, String)> = inner.st.ladders[l].rungs.iter().enumerate().filter(|(_, r)| r.status == EntryStatus::Working).filter_map(|(k, r)| Some((k, r.order_id.clone()?))).collect();
         if working.is_empty() {
-            return Err(conflict("This ladder has no rung working"));
+            return Err(conflict("This ladder has no leg working"));
         }
         let mut cancelled = 0;
         for (k, oid) in working {

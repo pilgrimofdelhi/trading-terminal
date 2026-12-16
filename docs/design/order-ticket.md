@@ -153,38 +153,38 @@ Opened (▸ → ▾), below the row, without a box:
 
 The order type's select gains an **Entries** group: Breakout and Ladder, for paper buys (docs/design/entries.md).
 Nothing new on the top line (`Paper ▾ MIS ▾ Breakout ▾`); the entry rows change in place: a breakout's level with
-On touch / 5-min close, its buffer and (CNC/MTF) Today / Until cancelled; a ladder's From, To and Rungs (Equal / More
+On touch / 5-min close, its buffer and (CNC/MTF) Today / Until cancelled; a ladder's From, To and Legs (Equal / More
 lower) with a one-line preview. Size by risk, the checks under their fields, the review's sentence, the button, the
 chart's lines (the ladder's two ends dragged) and the quick popover follow the entry.
 
-## v5: independent ladder rungs, a wider ticket, smaller type, grey fields, a body that scrolls
+## v5: independent ladder legs, a wider ticket, smaller type, grey fields, a body that scrolls
 
 Owner: "make the order ticket wider… decrease the font sizes… placeholders that need input a bit greyish… the order
-ticket does not support scrolling and bottom content is getting clipped." And the ladder's rungs are now each their own
+ticket does not support scrolling and bottom content is getting clipped." And the ladder's legs are now each their own
 trade (docs/design/entries.md).
 
 **The ladder's rows** (paper buys, MIS or MTF):
 
 ```
 Start  [Gap|Range]            1,500.00     Gap   [% ₹]                         0.10
-                         at the last price                          ≈ ₹1.50 between rungs
-Rungs  ☑ Same qty                   10     Stop per rung  [% ₹ Same]           7.50
+                         at the last price                          ≈ ₹1.50 between legs
+Legs  ☑ Same qty                   10     Stop per leg  [% ₹ Same]           7.50
 10 buys ₹1,500 → ₹1,486.50 · 0.1% apart · 500 sh · risk ₹3,750     ₹7.50 under each buy · ₹1,492.50 … ₹1,479.00
-Qty per rung  [% ₹ Qty]             50     Target per rung [None % ₹ Same]     None
+Qty per leg  [% ₹ Qty]             50     Target per leg [None % ₹ Same]     None
 ```
 
-- **Gap is the default input**: a start, a gap (% of the start or ₹) and a count (2–20). **Range** (from, to, rungs,
+- **Gap is the default input**: a start, a gap (% of the start or ₹) and a count (2–20). **Range** (from, to, legs,
   Equal / More lower) is the small switch beside Start.
-- **Same qty** on: one quantity for every rung, typed or sized by risk (% / ₹ fill it: every rung filled and stopped
-  out at its own stop loses at most the risk). Off: a compact list under the size, each rung's price and shares in grey
-  fields (defaulting to the one quantity), its stop and risk beside them, quieter. A price edited there sends the rungs
+- **Same qty** on: one quantity for every leg, typed or sized by risk (% / ₹ fill it: every leg filled and stopped
+  out at its own stop loses at most the risk). Off: a compact list under the size, each leg's price and shares in grey
+  fields (defaulting to the one quantity), its stop and risk beside them, quieter. A price edited there sends the legs
   as listed (`levels`).
-- **Stop per rung**: % below each rung's buy (default: the rulebook's closest stop, 1%), ₹ below, or one price for all.
-  **Target per rung**: none (default), % above, ₹ above or one price. The exit area (Thirds, Custom, trail, breakeven)
+- **Stop per leg**: % below each leg's buy (default: the rulebook's closest stop, 1%), ₹ below, or one price for all.
+  **Target per leg**: none (default), % above, ₹ above or one price. The exit area (Thirds, Custom, trail, breakeven)
   is not shown for a ladder; it stays for single orders and breakouts.
-- The summary's risk and reward are every rung's to its own stop and target; the review says "each rung's own stop-loss
+- The summary's risk and reward are every leg's to its own stop and target; the review says "each leg's own stop-loss
   1% under its buy · no target".
-- On the chart while typing: the top rung (dragged to move the start) and the bottom one named, the rungs between as
+- On the chart while typing: the top leg (dragged to move the start) and the bottom one named, the legs between as
   plain dashed lines, and the top's and the bottom's stop and target.
 
 **Width 448 px** docked and floating (was 380), 340 px the quick popover (was 320). The ladder's rows hold a label, a
@@ -199,7 +199,7 @@ notes stay 11 px (the floor).
 
 **Fields to type in are grey**: `--ct-field`, `color-mix(in oklab, var(--text) 7%, var(--surface))`, and 12 % on hover
 and focus (`--ct-field-on`), where the underline thickens to 2 px of the text colour. From the theme's own colours, so it
-reads in all 25 themes, light and dark. Every price, quantity, %, gap and count, the rung list's cells, the exit table's
+reads in all 25 themes, light and dark. Every price, quantity, %, gap and count, the leg list's cells, the exit table's
 cells, the time exit, Dhan's and Zerodha's own. Placeholders are the muted text colour (the contrast audit checks them).
 
 **The scrolling bug.** The body was a `<fieldset>`. A fieldset's own content box never shrinks to a height it is not
@@ -208,7 +208,7 @@ given: docked (top and bottom set) it scrolled, but the quick popover and a floa
 now (still `inert` during the review); the header and the footer are `flex: 0 0 auto`, only the body scrolls
 (`overflow-y: auto`, `overscroll-behavior: contain`), and a wheel over the ticket scrolls it, never the chart (the root
 stops the wheel before the chart's own listener). A ticket dragged low is clamped so its header, its footer and some of
-its body stay in the window. Checked at 1024×700, 1280×720 and 1440×900 with a 20-rung ladder, Same qty off and
+its body stay in the window. Checked at 1024×700, 1280×720 and 1440×900 with a 20-leg ladder, Same qty off and
 Advanced open: docked, floating near the bottom, quick and as the narrow sheet, each scrolls to its end with the place
 button in view.
 
@@ -222,19 +222,19 @@ model, the checks, the review freeze, the keyboard, the lines on the chart and e
 │ [■ Buy ■| Sell ]          [▤ Paper ▾] [⬡ MIS ▾] [ǂ Ladder ▾] │  side: a big filled switch; broker, product, type as pills
 │ ┌ 1 Entry price   Where to start ┐ ┌ ǂ Ladder preview        ⤢ ┐ │
 │ │ Start [Gap|Range]   [₹ 440.00] │ │ 10 orders · 0.2% gap       │ │
-│ └────────────────────────────────┘ │ # Buy price Qty Stop Target │ │  each rung its own row: its own stop and
-│ ┌ 2 Ladder (entries)             ┐ │ 1 440.00   114 431.20 462.00│ │  target; Qty typed here (and only here)
-│ │ Gap between rungs [%|₹] [0.20%]│ │ …                           │ │  when Same quantity is off
-│ │ Number of rungs   [− 10 +]     │ └─────────────────────────────┘ │
-│ │ ☑ Same quantity per rung ⓘ     │ ┌ Trade summary ──────────────┐ │
+│ └────────────────────────────────┘ │ # Buy price Qty Stop Target │ │  each leg its own row: its own stop and
+│ ┌ 2 Ladder                       ┐ │ 1 440.00   114 431.20 462.00│ │  target; Qty typed here (and only here)
+│ │ Gap between legs [%|₹] [0.20%]│ │ …                           │ │  when Same quantity is off
+│ │ Number of legs   [− 10 +]     │ └─────────────────────────────┘ │
+│ │ ☑ Same quantity per leg ⓘ     │ ┌ Trade summary ──────────────┐ │
 │ └────────────────────────────────┘ │ Total quantity        1,140 │ │
-│ ┌ 3 Bracket (per rung)           ┐ │ Max risk (1.00%)     ₹9,964 │ │
+│ ┌ 3 Bracket (per leg)           ┐ │ Max risk (1.00%)     ₹9,964 │ │
 │ │ [⊖ Stop-loss][2.00 %▾] 2% under each buy │ Potential reward ₹24,880 │ │
 │ │ [◎ Target  ][5.00 %▾] 5% over each buy  │ Risk : Reward   [1 : 2.5] │ │
 │ └────────────────────────────────┘ │ Est. margin ⓘ · charges ⓘ  │ │
 │ ┌ 4 Quantity                     ┐ └─────────────────────────────┘ │
 │ │ Size by ⓘ [Risk %|Risk ₹|Shares]│                                 │
-│ │ Qty per rung [− 114 +]  · Total quantity 114 × 10 = 1,140 shares │
+│ │ Qty per leg [− 114 +]  · Total quantity 114 × 10 = 1,140 shares │
 │ ⚙ Advanced                       Validity, disclosed qty, AMO, tag ▾│
 │ ┌ Order preview (paper)                         Intraday · Today ┐ │  the order in words; Risk, Reward, R:R.
 │ │ Buy 1,140 MARINE in 10 independent limit buys …               │ │  In the review it is the review
@@ -247,19 +247,19 @@ model, the checks, the review freeze, the keyboard, the lines on the chart and e
 - **Cards, numbered by the CSS** (a counter, so a ticket without a ladder or a bracket counts 1, 2, 3): **Entry price**
   (a single order's price fields, a ladder's Start with Gap | Range or its From and To), **Breakout** in its place for a
   breakout (level, On touch / 5-min close, buffer, how long it waits), **Ladder (entries)** (the gap with its % / ₹ and
-  "≈ ₹0.88 between rungs", the number of rungs with − / +, Same quantity per rung; for Range the split), **Bracket**
+  "≈ ₹0.88 between legs", the number of legs with − / +, Same quantity per leg; for Range the split), **Bracket**
   (the stop-loss and the target as a red and a green tinted name joined to their box, what they mean beside them; a
   ladder's say "2% under each buy", one unit select inside the box: %, ₹ or one price; a single order's keep the rule
   word, 1.5R / 2R / 3R and ×; the exit plan's presets open under it), **Quantity**. The number turns the side's colour
   while you are in its card.
-- **The owner's two confusions.** The size's unit was "Qty / % / ₹", read as "a quantity per rung" overriding Same qty.
+- **The owner's two confusions.** The size's unit was "Qty / % / ₹", read as "a quantity per leg" overriding Same qty.
   It is now **Size by: Risk % | Risk ₹ | Shares**, with an ⓘ that says what it is (how the shares are worked out, not
-  per-rung quantities). Per-rung quantities are typed **only in the Ladder preview's table, and only when Same quantity
-  is off** (the separate rung list is gone). And each rung's stop and target are its own: the bracket's helper says
-  "under each buy", its tip and the preview's **Stop** and **Target** columns show every rung's (the chart draws the
-  top and the bottom rung's, as before). With Same qty off the table's price and Qty are grey fields and the Target
-  column gives its room to them (each rung's target is in its stop's tip).
-- **The right column**: the Ladder preview (the first rung highlighted; over ten rungs, ⤢ shows them all), or for a
+  per-leg quantities). Per-leg quantities are typed **only in the Ladder preview's table, and only when Same quantity
+  is off** (the separate leg list is gone). And each leg's stop and target are its own: the bracket's helper says
+  "under each buy", its tip and the preview's **Stop** and **Target** columns show every leg's (the chart draws the
+  top and the bottom leg's, as before). With Same qty off the table's price and Qty are grey fields and the Target
+  column gives its room to them (each leg's target is in its stop's tip).
+- **The right column**: the Ladder preview (the first leg highlighted; over ten legs, ⤢ shows them all), or for a
   single order or a breakout a **Position preview** (entry, stop and target or each TP of a plan, with their rupees);
   then the **Trade summary** (total quantity, max risk with its %, potential or max reward, R:R as a green pill, margin
   and charges with their parts in the ⓘ tips). A sell shows the order's value for the risk.
@@ -297,20 +297,47 @@ fields are `inert` (v6: the bar, the cards and Advanced; the body still scrolls 
   longer holds, say its stop is now at or over the last price, it goes back to edit with "The market moved since the
   review: … Check the ticket and review it again." and nothing is sent.
 - **A stop the fill would hit is caught before Review**, as the server refuses it: a limit at or over the market (or a
-  market buy) needs its stop-loss under the last price; a breakout's stop goes under its level; a ladder's rung at or
+  market buy) needs its stop-loss under the last price; a breakout's stop goes under its level; a ladder's leg at or
   over the last price needs its own stop under it (`orderProblems`, `entryProblem`, `marketableProblem`). An MTF time
   exit at or after 15:30 is refused under the exit area.
 - **One tag per order content** (`reviewTag`). The ticket's tag is kept for the same order reviewed again (a double
-  click or a retry after a failed send places it once); any change to the order (qty, price, stop, rungs, plan) gets a
+  click or a retry after a failed send places it once); any change to the order (qty, price, stop, legs, plan) gets a
   fresh tag, so the server never answers an edited order with the earlier one. If the server still answers
   `repeat: true` (the tag was used today), the toast says "Already placed: the earlier paper … was returned" with the
   earlier order's words, and nothing new was placed; it never describes the edited order as placed.
-- A partial ladder (a rung refused after one filled, docs/design/entries.md) toasts "partly placed" with the warning.
+- A partial ladder (a leg refused after one filled, docs/design/entries.md) toasts "partly placed" with the warning.
 
 ## Audits
 
-v6: the contrast audit's gap-ladder scene picks each rung's target through its unit select (`.ct-modes select`) and
+v6: the contrast audit's gap-ladder scene picks each leg's target through its unit select (`.ct-modes select`) and
 sizes by Shares (`.ct-size`); it adds the ladder reviewed (the order preview as the review). The responsive audit adds
 the ladder reviewed and the ticket in a chart beside a watchlist (one column), both checked to scroll to their end.
 
-`web/scripts/responsive-audit.mjs` and `contrast-audit.mjs` have these chart-ticket scenes: the full ticket, its lines, the review, the right-click menu's sell, the quick popover, Advanced open with Dhan, a moved (floating) ticket, the exit area open on Thirds (and, in the contrast audit, a custom plan with a time exit), and, in the contrast audit, the sell ticket with Dhan's fields. v5 adds a 20-rung gap ladder with Same qty off (docked and quick; the responsive audit checks that its body scrolls to its end with the header and the button in the window), a ladder on Range weighted lower, and, in the contrast audit, the gap ladder's rung list with a target per rung.
+`web/scripts/responsive-audit.mjs` and `contrast-audit.mjs` have these chart-ticket scenes: the full ticket, its lines, the review, the right-click menu's sell, the quick popover, Advanced open with Dhan, a moved (floating) ticket, the exit area open on Thirds (and, in the contrast audit, a custom plan with a time exit), and, in the contrast audit, the sell ticket with Dhan's fields. v5 adds a 20-leg gap ladder with Same qty off (docked and quick; the responsive audit checks that its body scrolls to its end with the header and the button in the window), a ladder on Range weighted lower, and, in the contrast audit, the gap ladder's leg list with a target per leg.
+
+## v7: flat order types, legs, the size cap shown, a tighter ticket
+
+Owner: "Ladder and breakout are types of orders for us, not entries… rename Rung… why does raising the Risk % after
+0.50% not increase the quantity?… some of the fonts are really too big and there's a lot of space between sections."
+
+- **One flat list of order types**: Market, Limit, Stop, Stop-limit, Breakout, Ladder, no group header (Breakout and
+  Ladder only where they work today: paper buys). The ladder's card is **Ladder**, not "Ladder (entries)".
+- **Rung is now Leg** wherever it is read: the ticket (Number of legs, Gap between legs, Same quantity per leg, Bracket
+  (per leg), Qty per leg), the preview table, the tips, the order sentence and the button (`10-leg ladder`), the chart's
+  lines (`Ladder · L1 · buy 114`, `L10 stop`, `Leg 3/5 ✓`, `L2 ✓ 10`), the checks, and the server's messages (e.g.
+  "Leg 3's stop (195.00) must be below its buy"). Code names, JSON fields (`rungs`, `rungStop`, `rung`), position ids
+  (`{ladderId}-r{n}`) and the book's format are unchanged.
+- **The size cap is shown.** Sized by risk, the shares stop at Trade Plan's *Largest position* (`maxNotionalPct`, % of
+  capital, 50 by default; the server holds every order to it). When it bites, the Quantity card says so in warning ink:
+  "Capped at 50% of capital (₹5,00,000): Largest position, in Trade Plan settings. Risk now ₹13,952 (1.40%), not the
+  2.00% asked." The summary's Max risk and the preview's Risk are the risk of the shares actually sent (its tip notes
+  the cap). The cap is kept, as the owner chose.
+- **Tighter, about a third less height.** Width 760 → 664 px (two columns, 56 / 44, from 600 px of ticket; the quick
+  popover 360 → 320 px). Card padding 12/14 → 7/10 px, the gaps between cards, rows and sections 12 → 8 px, rows 36 →
+  30 px high (boxes, chips, the value stepper), segments 24 px, the side switch and the pills 30 px, the header 60 → 44 px,
+  the footer's buttons 46 → 36 px, the ladder table's rows 28 → 22 px, the summary's 34 → 26 px. Type: symbol 14 px,
+  last price 17 px, card titles 13 px, body 12 px, helpers 11 px, in the app's font.
+- **Less dead space.** Advanced closes the right-hand column, under the trade summary (one column: after it), so the
+  two columns end about level and the order preview runs full width under them. The bracket's stop and target are a
+  chip and a full-width box, with what they mean on the line under them (they used to squeeze into a third column and
+  wrap to three or four lines). A card with a sub-title puts it beside the title when there is room.

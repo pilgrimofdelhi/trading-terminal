@@ -401,6 +401,14 @@ const SCENES = [
     await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
     await page.waitForTimeout(600);
   }, { doc: workspaceWith({ type: 'chart' }) }],
+  // Sized at 2% of capital, held back by the largest position: the cap's note in the Quantity card (v7).
+  ['chart-ticket-capped', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    const risk = page.locator('.ct-dock [aria-label="Risk, percent of capital"]');
+    await risk.fill('2', { timeout: 4000 });
+    await risk.press('Tab');
+    await page.waitForSelector('.ct-dock .ct-cap', { timeout: 4000 });
+  }, { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-menu', '.ct-dock', async (page) => {
     const box = await page.locator('.chartcol canvas').first().boundingBox();
     await page.mouse.click(box.x + box.width / 3, box.y + box.height / 2, { button: 'right' });
@@ -494,7 +502,7 @@ async function chartClearOfFigures(page) {
  * The add-panel menu: inside the window, its last module reachable by scrolling it; closed by Escape, by a click
  * outside it and by the window resizing.
  */
-/** The ticket's ladder in the gap input, 20 rungs, Same qty off: its rung list. */
+/** The ticket's ladder in the gap input, 20 legs, Same qty off: its leg list. */
 async function ladderList(page) {
   await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
   const rungs = page.locator('.ct-dock .ct-rungs input');

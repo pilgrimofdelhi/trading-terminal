@@ -189,9 +189,9 @@ Deno.test('a ladder and a breakout on the chart: working rungs, filled ✓, one 
   assertEquals(
     lines.map((l) => [l.price, l.dash, l.label]),
     [
-      [1380, 'dashed', 'Rung 3/3 · buy 10 · paper'],
-      [1400, 'dotted', 'Rung 1/3 ✓ 10 bought'],
-      [1390, 'dotted', 'Rung 2/3 ✓ 10 bought'],
+      [1380, 'dashed', 'Leg 3/3 · buy 10 · paper'],
+      [1400, 'dotted', 'Leg 1/3 ✓ 10 bought'],
+      [1390, 'dotted', 'Leg 2/3 ✓ 10 bought'],
       [1360, 'dotted', 'Stop-loss · on the shares filled (20 of 30)'],
       [1470, 'dashed', 'Breakout ↑ buy 8 · on a 5-min close above · paper'],
       [1440, 'dotted', 'Stop-loss 8 (after the fill)'],
@@ -258,11 +258,11 @@ Deno.test('a ladder position: one stop line for its rung stops, the orders count
     [1490, 'Long 60 @ 1,490.00 · +₹300.00 · paper', null],
     [1470, 'Stop 60 · 3 orders · −₹1,200.00', 'stop'],
   ]);
-  assertEquals(lines[1]!.tip, 'One stop order per filled rung, all at ₹1,470.00: rung 1 · 20 sh, rung 2 · 20 sh, rung 3 · 20 sh');
+  assertEquals(lines[1]!.tip, 'One stop order per filled leg, all at ₹1,470.00: leg 1 · 20 sh, leg 2 · 20 sh, leg 3 · 20 sh');
   // A stop that sold or went (a target took its shares) is not counted.
   const after = { ...p!, qty: 30, stops: [{ ...p!.stops![0]! }, { ...p!.stops![1]!, qty: 10, heldQty: 10 }, { ...p!.stops![2]!, qty: 0, heldQty: 0, status: 'cancelled' as const }] };
   const l2 = bookLines(M, [], [after]).at(-1)!;
-  assertEquals([l2.label, l2.tip], ['Stop 30 · 2 orders · −₹600.00', 'One stop order per filled rung, all at ₹1,470.00: rung 1 · 20 sh, rung 2 · 10 sh']);
+  assertEquals([l2.label, l2.tip], ['Stop 30 · 2 orders · −₹600.00', 'One stop order per filled leg, all at ₹1,470.00: leg 1 · 20 sh, leg 2 · 10 sh']);
   // Any other position: as before, no count, no tip.
   const single = bookLines(M, [], [{ ...p!, stops: undefined }]).at(-1)!;
   assertEquals([single.label, single.tip], ['Stop 60 · −₹1,200.00', undefined]);
@@ -293,23 +293,23 @@ Deno.test('a ladder of independent rungs on the chart: calm, each rung its own s
   assertEquals(
     lines.map((l) => [l.price, l.dash, l.label, l.act?.kind ?? null, l.from ?? null]),
     [
-      [198, 'dotted', 'Ladder 3/5 filled · 2 stops working · R2 ✓ 10 · −₹5.00', null, null],
-      [196, 'dashed', 'R2', 'stop', T0 + 2_000],
+      [198, 'dotted', 'Ladder 3/5 filled · 2 stops working · L2 ✓ 10 · −₹5.00', null, null],
+      [196, 'dashed', 'L2', 'stop', T0 + 2_000],
       [197, 'dotted', '', null, null],
-      [195, 'dashed', 'R3', 'stop', T0 + 3_000],
-      [201, 'dashed', 'R3', 'target', T0 + 3_000],
-      [196, 'dashed', 'R4 · buy 10', 'order', null],
-      [195, 'dashed', 'R5 · buy 10', 'order', null],
+      [195, 'dashed', 'L3', 'stop', T0 + 3_000],
+      [201, 'dashed', 'L3', 'target', T0 + 3_000],
+      [196, 'dashed', 'L4 · buy 10', 'order', null],
+      [195, 'dashed', 'L5 · buy 10', 'order', null],
     ],
   );
   // A waiting rung's × cancels that rung alone; the stops' and the summary's figures are in their tips.
   assertEquals(lines[5]!.act, { kind: 'order', id: 'P8', field: 'price', cancel: true });
-  assertEquals(lines[0]!.tip, 'R2 10 @ 198.00 · stop 196.00 · −₹5.00\nR3 10 @ 197.00 · stop 195.00 · target 201.00 · +₹5.00');
-  assertEquals(lines[1]!.tip, 'Rung 2’s stop ₹196.00 · 10 sh · −₹20.00 (drag to move it)');
-  assertEquals([lines[2]!.tip, lines[5]!.tip], ['R3 10 @ 197.00 · stop 195.00 · target 201.00 · +₹5.00', 'Rung 4 · buy 10 at ₹196.00']);
+  assertEquals(lines[0]!.tip, 'L2 10 @ 198.00 · stop 196.00 · −₹5.00\nL3 10 @ 197.00 · stop 195.00 · target 201.00 · +₹5.00');
+  assertEquals(lines[1]!.tip, 'Leg 2’s stop ₹196.00 · 10 sh · −₹20.00 (drag to move it)');
+  assertEquals([lines[2]!.tip, lines[5]!.tip], ['L3 10 @ 197.00 · stop 195.00 · target 201.00 · +₹5.00', 'Leg 4 · buy 10 at ₹196.00']);
   // Nothing filled yet: the summary on the top waiting rung.
   const none = bookLines(M, orders, [], { breakouts: [], ladders: [{ ...entries.ladders[0]!, stopsWorking: 0, rungs: entries.ladders[0]!.rungs.map((r) => ({ ...r, status: 'working' as const })) }] });
-  assertEquals(none.map((l) => l.label), ['Ladder 0/5 filled · 0 stops working · R4 · buy 10', 'R5 · buy 10']);
+  assertEquals(none.map((l) => l.label), ['Ladder 0/5 filled · 0 stops working · L4 · buy 10', 'L5 · buy 10']);
 });
 
 Deno.test('a buy at or over the market fills at the last price: its stop-loss goes under the last price (audit)', () => {
