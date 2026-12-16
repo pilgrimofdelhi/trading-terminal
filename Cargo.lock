@@ -2855,6 +2855,17 @@ name = "tradoor-core"
 version = "0.12.1"
 
 [[package]]
+name = "tradoor-edgelab"
+version = "0.12.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tradoor-brokers",
+ "tradoor-core",
+ "tradoor-engine",
+]
+
+[[package]]
 name = "tradoor-engine"
 version = "0.12.1"
 dependencies = [
