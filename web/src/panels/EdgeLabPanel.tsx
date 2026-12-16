@@ -339,6 +339,7 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
       <section class="el-box">
         <h3>Runs</h3>
         <Show when={props.runs.length} fallback={<div class="el-dim">None yet.</div>}>
+          <div class="el-scroll">
           <table class="el-table">
             <thead>
               <tr>
@@ -369,6 +370,7 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
               </For>
             </tbody>
           </table>
+          </div>
         </Show>
       </section>
     </div>
@@ -489,7 +491,7 @@ function Results(props: { file: RunFile; result: RunFile['result'] & object }) {
       <details class="el-notes">
         <summary>Data used and assumptions</summary>
         <p class="el-dim">
-          {props.result.data.stocksWithDaily} stocks with daily bars, {props.result.data.stocksWithIntraday} with 5-min bars ({props.result.data.intradayFrom} → {props.result.data.intradayTo}), {props.result.data.stocksWithFundamentals} with results (usable from {props.result.data.fundamentalsFrom ?? '–'}); {props.result.data.candidates} candidate stock-days, {props.result.data.cases} read at 5-min, {props.result.data.noIntraday} without 5-min bars, {props.result.data.noBaseline} without an RVol baseline; NIFTY 5-min bars on {props.result.data.niftyIntradayDays} sessions.
+          {props.result.data.stocksWithDaily} stocks with daily bars, {props.result.data.stocksWithIntraday} with 5-min bars ({props.result.data.intradayFrom} → {props.result.data.intradayTo}), {props.result.data.stocksWithFundamentals} with results (usable from {props.result.data.fundamentalsFrom ?? '–'}); {props.result.data.candidates} candidate stock-days ({Number(props.result.data.outsideIntraday ?? 0)} more outside 5-min coverage were skipped), {props.result.data.cases} read at 5-min, {props.result.data.noIntraday} without 5-min bars, {props.result.data.noBaseline} without an RVol baseline; NIFTY 5-min bars on {props.result.data.niftyIntradayDays} sessions.
         </p>
         <ul>
           <For each={props.result.notes}>{(n) => <li>{n}</li>}</For>

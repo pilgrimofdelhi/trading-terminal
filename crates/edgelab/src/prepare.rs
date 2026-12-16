@@ -93,6 +93,8 @@ pub struct PrepCounts {
     pub illiquid: usize,
     pub cheap: usize,
     pub no_trigger: usize,
+    /// Stock-days with no 5-min bars kept for the stock that day (outside its 5-min span): not read further.
+    pub outside_intraday: usize,
     pub candidates: usize,
     pub stocks_with_fundamentals: usize,
     pub stocks_with_intraday: usize,
@@ -105,7 +107,7 @@ pub struct Prepared {
     pub calendar: Calendar,
     pub market: MarketSeries,
     pub candidates: Vec<Candidate>,
-    /// Daily bars of the stocks with a candidate, for carried positions.
+    /// Daily bars of the stocks with a candidate, for carried positions (kept only with carry on).
     pub daily: HashMap<u32, Arc<Vec<DayBar>>>,
     /// Each stock's 5-min span, where kept.
     pub intraday: Vec<Option<(Day, Day)>>,
@@ -228,6 +230,10 @@ pub fn prepare(src: &dyn DataSource, cfg: &RunConfig, setup: &dyn Setup, cancel:
                 continue;
             }
             counts.stock_days += 1;
+            if !intraday[si].is_some_and(|(lo, hi)| b.day >= lo && b.day <= hi) {
+                counts.outside_intraday += 1;
+                continue;
+            }
             let prev = bars[i - 1];
             if ci == 0 || calendar.days[ci - 1] != prev.day {
                 // The previous trading day's bar is missing: no PDH (the live rule).
@@ -254,7 +260,8 @@ pub fn prepare(src: &dyn DataSource, cfg: &RunConfig, setup: &dyn Setup, cancel:
             candidates.push(Candidate { stock: si as u32, day: b.day, cal: ci, pdh: prev.high, prev_low: prev.low, prev_close: prev.close, atr, avg_value, rs3m, growth, has_fundamentals: quarters.is_some() });
             any = true;
         }
-        if any {
+        // Carried positions need the stock's later days; without carry nothing does.
+        if any && cfg.carry {
             daily.insert(si as u32, Arc::new(bars));
         }
     }

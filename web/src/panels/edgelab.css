@@ -1,8 +1,8 @@
 /* Edge Lab panel (panels/EdgeLabPanel): loaded with the panel's chunk. Theme variables only; the app's font. */
 .el { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; container-type: inline-size; font-size: .75rem; }
-.toolbar.el-bar { flex: none; height: auto; min-height: 26px; gap: 6px; flex-wrap: wrap; padding: 2px 6px; }
+.toolbar.el-bar { flex: none; height: auto; min-height: 26px; gap: 2px 6px; flex-wrap: wrap; padding: 2px 6px; white-space: normal; }
 .el .grow { flex: 1; }
-.el-tabs { display: flex; gap: 1px; }
+.el-tabs { display: flex; flex-wrap: wrap; gap: 1px; }
 .el-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); padding: 3px 8px; cursor: pointer; font: inherit; }
 .el-tabs button.on { color: var(--text); border-bottom-color: var(--info); }
 .el-live { color: var(--info-ink); border: 1px solid var(--info); border-radius: 3px; padding: 0 5px; font-size: .6875rem; }
@@ -17,13 +17,14 @@
 .el-left { text-align: left !important; }
 
 .el-sel, .el-in, .el-num { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 3px; padding: 2px 4px; font: inherit; height: auto; min-height: 1.8em; line-height: 1.35; }
-.el-sel { max-width: 260px; }
+.el-sel { max-width: min(260px, 100%); }
 .el-in { width: 100%; min-width: 0; }
 .el-num { width: 4.5em; }
 .el-btn { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 3px; padding: 3px 9px; cursor: pointer; font: inherit; white-space: nowrap; }
 .el-btn.primary { border-color: var(--info); color: var(--info-ink); }
 .el-btn:disabled { opacity: .45; cursor: default; }
 .el-link { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.el-table th .el-link { padding: 1px 3px; min-width: 14px; }
 .el-link:hover { color: var(--info); }
 .el-x { background: none; border: 0; color: var(--muted); cursor: pointer; font: inherit; padding: 0 4px; }
 .el-x:hover { color: var(--bear); }
@@ -33,8 +34,8 @@
 .el-box { border: 1px solid var(--border); border-radius: 4px; padding: 5px 8px; display: flex; flex-direction: column; gap: 5px; }
 .el-box h3 { margin: 0; font-size: .6875rem; font-weight: normal; color: var(--muted); text-transform: none; }
 .el-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
-.el-desc { flex: 1; min-width: 200px; line-height: 1.35; }
-.el-check { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }
+.el-desc { flex: 1 1 240px; min-width: 0; line-height: 1.35; overflow-wrap: anywhere; }
+.el-check { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .el-check input { margin: 0; }
 .el-field { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
 .el-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 4px 8px; }
@@ -88,7 +89,7 @@
 .el-hfill { width: 100%; border-radius: 2px 2px 0 0; min-height: 1px; }
 .el-hfill.pos { background: color-mix(in oklab, var(--bull) 70%, transparent); }
 .el-hfill.neg { background: color-mix(in oklab, var(--bear) 70%, transparent); }
-.el-hbar span { position: absolute; bottom: -14px; left: 0; right: 0; text-align: center; font-size: .625rem; color: var(--muted); overflow: hidden; }
+.el-hbar span { position: absolute; bottom: -14px; left: 0; right: 0; text-align: center; font-size: .625rem; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .el-tabs2 { display: flex; flex-wrap: wrap; gap: 1px; border-bottom: 1px solid var(--border); }
 .el-tabs2 button { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); padding: 2px 7px; cursor: pointer; font: inherit; }
 .el-tabs2 button.on { color: var(--text); border-bottom-color: var(--info); }
@@ -109,4 +110,8 @@
 @container (max-width: 420px) {
   .el-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .el-desc { min-width: 0; }
+}
+/* Narrow: every other band's label, so each has room. */
+@container (max-width: 520px) {
+  .el-hbar:nth-child(even) span { display: none; }
 }

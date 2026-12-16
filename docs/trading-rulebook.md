@@ -53,3 +53,4 @@ and the kill switch apply to manual orders as to any other.
 | D | Position manager and auto-journal |
 | E | Live orders (needs a static IP) |
 | F | Cloud server and Telegram |
+| Edge Lab | Prove or disprove an edge before real money: these rules replayed over the server's history with the live engine's own functions, costs and slippage, in- vs out-of-sample, a bootstrap interval and a plain verdict; setups compared with growth, regime and RS filters; the next session's A+ list for the Trade Plan (added by the owner only). Design and every assumption: docs/edgelab/design.md |
