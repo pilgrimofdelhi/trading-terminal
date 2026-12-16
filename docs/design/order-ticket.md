@@ -212,13 +212,86 @@ its body stay in the window. Checked at 1024×700, 1280×720 and 1440×900 with 
 Advanced open: docked, floating near the bottom, quick and as the narrow sheet, each scrolls to its end with the place
 button in view.
 
+## v6: the owner's mockup (owner: "still doesn't look good… not intuitive")
+
+The owner drew the ticket they want (a two-column panel of numbered cards). v6 redraws the ticket to it; the order
+model, the checks, the review freeze, the keyboard, the lines on the chart and every server call are unchanged.
+
+```
+┌ ⠿ [M] MARINE            │ ₹440.00 [+1.36%]          ⤡ [pin] × ┐  logo tile, symbol, NSE · name; last price and the day's change
+│ [■ Buy ■| Sell ]          [▤ Paper ▾] [⬡ MIS ▾] [ǂ Ladder ▾] │  side: a big filled switch; broker, product, type as pills
+│ ┌ 1 Entry price   Where to start ┐ ┌ ǂ Ladder preview        ⤢ ┐ │
+│ │ Start [Gap|Range]   [₹ 440.00] │ │ 10 orders · 0.2% gap       │ │
+│ └────────────────────────────────┘ │ # Buy price Qty Stop Target │ │  each rung its own row: its own stop and
+│ ┌ 2 Ladder (entries)             ┐ │ 1 440.00   114 431.20 462.00│ │  target; Qty typed here (and only here)
+│ │ Gap between rungs [%|₹] [0.20%]│ │ …                           │ │  when Same quantity is off
+│ │ Number of rungs   [− 10 +]     │ └─────────────────────────────┘ │
+│ │ ☑ Same quantity per rung ⓘ     │ ┌ Trade summary ──────────────┐ │
+│ └────────────────────────────────┘ │ Total quantity        1,140 │ │
+│ ┌ 3 Bracket (per rung)           ┐ │ Max risk (1.00%)     ₹9,964 │ │
+│ │ [⊖ Stop-loss][2.00 %▾] 2% under each buy │ Potential reward ₹24,880 │ │
+│ │ [◎ Target  ][5.00 %▾] 5% over each buy  │ Risk : Reward   [1 : 2.5] │ │
+│ └────────────────────────────────┘ │ Est. margin ⓘ · charges ⓘ  │ │
+│ ┌ 4 Quantity                     ┐ └─────────────────────────────┘ │
+│ │ Size by ⓘ [Risk %|Risk ₹|Shares]│                                 │
+│ │ Qty per rung [− 114 +]  · Total quantity 114 × 10 = 1,140 shares │
+│ ⚙ Advanced                       Validity, disclosed qty, AMO, tag ▾│
+│ ┌ Order preview (paper)                         Intraday · Today ┐ │  the order in words; Risk, Reward, R:R.
+│ │ Buy 1,140 MARINE in 10 independent limit buys …               │ │  In the review it is the review
+│ │ (shield) Risk ₹9,964 (1.00%) │ (◎) Reward ₹24,880 │ (bars) 1 : 2.5 │ │
+├────────────────────────────────────────────────────────────────┤
+│ ↺ Reset                      [✎ Edit Esc] [▶ Place paper buy Enter] │  edit: Reset and the button that says the order
+└────────────────────────────────────────────────────────────────┘
+```
+
+- **Cards, numbered by the CSS** (a counter, so a ticket without a ladder or a bracket counts 1, 2, 3): **Entry price**
+  (a single order's price fields, a ladder's Start with Gap | Range or its From and To), **Breakout** in its place for a
+  breakout (level, On touch / 5-min close, buffer, how long it waits), **Ladder (entries)** (the gap with its % / ₹ and
+  "≈ ₹0.88 between rungs", the number of rungs with − / +, Same quantity per rung; for Range the split), **Bracket**
+  (the stop-loss and the target as a red and a green tinted name joined to their box, what they mean beside them; a
+  ladder's say "2% under each buy", one unit select inside the box: %, ₹ or one price; a single order's keep the rule
+  word, 1.5R / 2R / 3R and ×; the exit plan's presets open under it), **Quantity**. The number turns the side's colour
+  while you are in its card.
+- **The owner's two confusions.** The size's unit was "Qty / % / ₹", read as "a quantity per rung" overriding Same qty.
+  It is now **Size by: Risk % | Risk ₹ | Shares**, with an ⓘ that says what it is (how the shares are worked out, not
+  per-rung quantities). Per-rung quantities are typed **only in the Ladder preview's table, and only when Same quantity
+  is off** (the separate rung list is gone). And each rung's stop and target are its own: the bracket's helper says
+  "under each buy", its tip and the preview's **Stop** and **Target** columns show every rung's (the chart draws the
+  top and the bottom rung's, as before). With Same qty off the table's price and Qty are grey fields and the Target
+  column gives its room to them (each rung's target is in its stop's tip).
+- **The right column**: the Ladder preview (the first rung highlighted; over ten rungs, ⤢ shows them all), or for a
+  single order or a breakout a **Position preview** (entry, stop and target or each TP of a plan, with their rupees);
+  then the **Trade summary** (total quantity, max risk with its %, potential or max reward, R:R as a green pill, margin
+  and charges with their parts in the ⓘ tips). A sell shows the order's value for the risk.
+- **Full width under them**: Advanced as one row with its gear and what is set in it; the **Order preview (paper)**, a
+  card in the side's colour with the product and validity, the order's sentence (the first clause strong, the rest
+  muted) and Risk / Reward / R:R.
+- **The review** happens in that card: its title becomes "Review · paper, no real order" (warning ink), it shows the
+  frozen sentence, margin and charges and the send error, and it is scrolled into view; the footer shows Edit (Esc) and
+  Place paper buy (Enter). The fields above it (the bar, the cards, Advanced) are `inert` during the review; the body
+  itself is not, so the wheel still scrolls it to the review.
+- **Reset** (footer, left) puts the ticket back as it opened for this side and entry: the type, the entry's defaults,
+  all at target, the size by risk and Advanced closed. It keeps the broker.
+- **The pin** floats a docked ticket a little in from where it is (then drag the header), and docks a floating one.
+  The ⤡ / ⤢ quick switch, the ⠿ handle, double-click to dock and the keyboard moves are as before.
+- **Width 760 px**, docked or floating, and never wider than the chart left of its price axis (`max-width`). Two columns
+  (58 / 42) when the ticket is at least 640 px wide (a container query on the ticket), else one, the right-hand cards
+  under the left ones. Under 520 px of chart the narrow sheet as before. The quick popover is 360 px, one column, the
+  same cards tighter (no logo, no helpers, no target, no Advanced; the order preview only in the review).
+- **Type**: 13 px body, 12 px helpers and notes, 14 px values (semibold, tabular), 15 px card titles, 18 px symbol,
+  20 px last price, in the app's own font (`--font`; the mockup's sans is a drawing).
+- **Colour only from the theme**: cards `color-mix(--text 2.5%, --surface)` with a `--text 12%` line, fields
+  `--ct-field` as in v5, the active segment and the side's wash from `--ct-side`, the paper pill in `--warn`, stop and
+  target tints from `--bear` and `--bull`. Checked in all 25 themes by the contrast audit.
+- **Icons** are the ticket's own small line icons (inline SVG paths in ChartTrade, loaded with it), not the app's set.
+
 ## The review is frozen (the manual-order audit)
 
 What Place sends is exactly what the review showed. On *Review* the ticket builds the order's body once (the order, a
 breakout's or ladder's `entry`, the exit plan) and keeps it with the review's sentence; Place sends that body. While the
 review is up, nothing that follows the price runs: the rulebook stop following the entry, the R target following the
 stop, the size by risk and a gap ladder's total all wait (each effect returns while `stage() === 'review'`), and the
-body is `inert` as before.
+fields are `inert` (v6: the bar, the cards and Advanced; the body still scrolls to the review).
 
 - **The market moved.** Place checks the frozen order against the market now (the same checks as the ticket). If it no
   longer holds, say its stop is now at or over the last price, it goes back to edit with "The market moved since the
@@ -235,5 +308,9 @@ body is `inert` as before.
 - A partial ladder (a rung refused after one filled, docs/design/entries.md) toasts "partly placed" with the warning.
 
 ## Audits
+
+v6: the contrast audit's gap-ladder scene picks each rung's target through its unit select (`.ct-modes select`) and
+sizes by Shares (`.ct-size`); it adds the ladder reviewed (the order preview as the review). The responsive audit adds
+the ladder reviewed and the ticket in a chart beside a watchlist (one column), both checked to scroll to their end.
 
 `web/scripts/responsive-audit.mjs` and `contrast-audit.mjs` have these chart-ticket scenes: the full ticket, its lines, the review, the right-click menu's sell, the quick popover, Advanced open with Dhan, a moved (floating) ticket, the exit area open on Thirds (and, in the contrast audit, a custom plan with a time exit), and, in the contrast audit, the sell ticket with Dhan's fields. v5 adds a 20-rung gap ladder with Same qty off (docked and quick; the responsive audit checks that its body scrolls to its end with the header and the button in the window), a ladder on Range weighted lower, and, in the contrast audit, the gap ladder's rung list with a target per rung.

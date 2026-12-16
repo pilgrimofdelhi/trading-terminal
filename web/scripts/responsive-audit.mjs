@@ -454,6 +454,18 @@ const SCENES = [
     await ladderList(page);
   }, { doc: workspaceWith({ type: 'chart' }), check: ticketScrolls }],
   ['chart-ticket-quick', '.ct-dock', click('.chartcol .ct-q-buy'), { doc: workspaceWith({ type: 'chart' }) }],
+  // The ladder with a target per rung, reviewed: the order preview card (the review) scrolled into view, the header and
+  // the footer's Place in the window (ticketScrolls).
+  ['chart-ticket-ladder-review', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-modes select').last().selectOption('pct', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
+    await page.waitForTimeout(600);
+  }, { doc: workspaceWith({ type: 'chart' }), check: ticketScrolls }],
+  // The ticket in a chart narrower than its two columns (a chart beside a watchlist): one column, the preview and the
+  // summary under the cards; under 520 px the narrow sheet.
+  ['chart-ticket-one-column', '.ct-dock', fullTicket(), { doc: WL_BESIDE, check: ticketScrolls }],
   ['chart-ticket-floating', '.ct-dock', async (page) => {
     await fullTicket()(page);
     const h = await page.locator('.ct-dock .ct-head').boundingBox();

@@ -168,8 +168,9 @@ const SCENES = [
     await page.waitForTimeout(600);
   }],
   ['chart-style-menu', '.type-menu', { type: 'chart', volCandles: true }, click('.chart-type')],
-  // Trading from a stock's chart on paper (trade/ChartTrade): the BUY/SELL buttons, the quick order popover, the full
-  // ticket (a sell's too, with its broker's own fields under Advanced), its review in place, a target in R.
+  // Trading from a stock's chart on paper (trade/ChartTrade, docs/design/order-ticket.md v6): the BUY/SELL buttons, the
+  // quick order popover, the full ticket's cards (a sell's too, with its broker's own fields under Advanced), its review
+  // in the order preview card, a target in R.
   ['chart-trade-buttons', '.ct-quick', { type: 'chart' }, async (page) => {
     await page.waitForSelector('.ct-quick', { timeout: 6000 });
   }],
@@ -225,10 +226,19 @@ const SCENES = [
   ['chart-ticket-ladder-gap', '.ct-dock', { type: 'chart' }, async (page) => {
     await fullTicket(page, 'buy');
     await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
-    await page.locator('.ct-dock .ct-modes').last().locator('button', { hasText: '%' }).click({ timeout: 4000 });
-    await page.locator('.ct-dock .ct-units button', { hasText: 'Qty' }).first().click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-modes select').last().selectOption('pct', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-size button', { hasText: 'Shares' }).first().click({ timeout: 4000 });
     await page.locator('.ct-dock .ct-same input').uncheck({ timeout: 4000 });
     await page.waitForTimeout(400);
+  }],
+  // The same ladder with Same qty on, a target per rung (the preview table's Stop and Target columns), then reviewed:
+  // the order preview card becomes the review, the footer Edit and Place.
+  ['chart-ticket-ladder-review', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-modes select').last().selectOption('pct', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
+    await page.waitForTimeout(600);
   }],
   ['watchlist-menu', '.menu', { type: 'watchlist', markets: WATCHLIST }, async (page) => {
     await page.locator('.wl-row').nth(1).click({ button: 'right', timeout: 4000 });
