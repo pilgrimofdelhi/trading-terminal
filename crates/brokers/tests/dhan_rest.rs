@@ -522,3 +522,17 @@ async fn a_renewed_token_for_another_client_is_refused() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[tokio::test]
+async fn a_window_without_candles_is_empty_not_a_refusal() {
+    // Dhan answers DH-907 for a window it has no candles for (before a listing): an empty window.
+    let dh907 = r#"{"errorType":"Data_Error","errorCode":"DH-907","errorMessage":"System is unable to fetch data due to incorrect parameters or no data present"}"#;
+    let root = serve(Mock::answering(vec![(400, dh907)])).await;
+    let r = rest(&root);
+    assert!(r.history(&reliance(), Interval::D1, day(2000, 1, 3), day(2000, 2, 1)).await.unwrap().is_empty());
+    assert!(r.history(&reliance(), Interval::M5, day(2000, 1, 3), day(2000, 2, 1)).await.unwrap().is_empty());
+    // Other refusals stay errors.
+    let bad = r#"{"errorType":"Input_Exception","errorCode":"DH-905","errorMessage":"bad"}"#;
+    let root = serve(Mock::answering(vec![(400, bad)])).await;
+    assert!(matches!(rest(&root).history(&reliance(), Interval::D1, day(2000, 1, 3), day(2000, 2, 1)).await, Err(BrokerError::Upstream { ref code, .. }) if code == "DH-905"));
+}

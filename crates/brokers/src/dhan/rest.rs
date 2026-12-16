@@ -51,6 +51,16 @@ pub const MAX_QUOTE_IDS: usize = 1000;
 /// Dhan's "no data" error code, which an empty holdings list may answer with.
 pub const NO_DATA: &str = "DH-907";
 
+/// A window Dhan has no candles for (before a listing, a holiday) answers `DH-907`:
+/// that is an empty window, not a refusal, so a backfill walking back does not
+/// count it towards "the broker refuses everything".
+fn no_data_empty(r: Result<Vec<Candle>>) -> Result<Vec<Candle>> {
+    match r {
+        Err(BrokerError::Upstream { code, .. }) if code == NO_DATA => Ok(Vec::new()),
+        r => r,
+    }
+}
+
 /// The IST calendar day of an instant, as days since 1970-01-01.
 pub fn ist_day(ms: i64) -> i64 {
     (ms + IST_MS).div_euclid(DAY)
@@ -431,14 +441,14 @@ impl Rest {
             let first = from_ms.div_euclid(DAY) + i64::from(from_ms.rem_euclid(DAY) != 0);
             let to_excl = to_ms.div_euclid(DAY) + i64::from(to_ms.rem_euclid(DAY) != 0);
             if first < to_excl {
-                for c in self.daily(segment, security_id, kind, first, to_excl).await? {
+                for c in no_data_empty(self.daily(segment, security_id, kind, first, to_excl).await)? {
                     bars.insert(c.open_time, c);
                 }
             }
         } else {
             let minutes = minutes(interval).ok_or(BrokerError::Unsupported("this interval"))?;
             for (from, to) in chunks(ist_day(from_ms), ist_day(to_ms - 1), MAX_INTRADAY_DAYS) {
-                for c in self.intraday(segment, security_id, kind, minutes, from, to).await? {
+                for c in no_data_empty(self.intraday(segment, security_id, kind, minutes, from, to).await)? {
                     if in_session(c.open_time) {
                         bars.insert(c.open_time, c);
                     }
