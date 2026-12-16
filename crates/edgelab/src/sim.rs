@@ -141,8 +141,21 @@ pub struct TradeRecord {
     pub r_gross: f64,
     pub mae_r: f64,
     pub mfe_r: f64,
+    /// Each sale: the partial, the exit (and a carry's trim).
+    pub legs: Vec<Leg>,
     #[serde(flatten)]
     pub meta: EntryMeta,
+}
+
+/// One sale of a trade.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Leg {
+    pub ts: i64,
+    pub qty: u32,
+    pub price: f64,
+    /// `partial`, `exit` or `carryTrim`.
+    pub kind: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -205,7 +218,7 @@ struct SimPos {
     trail: Trail5m,
     orders: Orders,
     fills: Vec<OrderFill>,
-    sells: Vec<(u32, f64)>,
+    sells: Vec<Leg>,
     interest: f64,
     /// The day MTF interest was last charged up to.
     interest_day: Day,
@@ -543,7 +556,7 @@ impl VariantSim {
             let Some((role, qty, price)) = fill else { return };
             let qty = qty.min(sp.p.qty);
             sp.fills.push(OrderFill { buy: false, qty: qty as f64, price, day: day_str(day_of_ms(ts)) });
-            sp.sells.push((qty, price));
+            sp.sells.push(Leg { ts, qty, price, kind: if role == OrderRole::Partial { "partial".into() } else { "exit".into() } });
             let out = sp.p.on_fill(role, qty, price, ts);
             self.apply(i, out);
         }
@@ -624,7 +637,7 @@ impl VariantSim {
                     sp.fills.push(OrderFill { buy: false, qty: sold as f64, price: sell, day: day.clone() });
                     sp.fills.push(OrderFill { buy: true, qty: kept as f64, price: buy, day });
                     if sold > kept {
-                        sp.sells.push((sold - kept, sell));
+                        sp.sells.push(Leg { ts: now, qty: sold - kept, price: sell, kind: "carryTrim".into() });
                     }
                     sp.orders = Orders::default();
                     sp.interest_day = day_of_ms(now);
@@ -753,8 +766,8 @@ impl VariantSim {
         let charges = self.cfg.charges.estimate(&sp.fills, delivery).total;
         let gross = sp.p.realised;
         let net = gross - charges - sp.interest;
-        let sold: u32 = sp.sells.iter().map(|(q, _)| q).sum();
-        let exit_price = if sold > 0 { sp.sells.iter().map(|(q, p)| *q as f64 * p).sum::<f64>() / sold as f64 } else { sp.p.ltp };
+        let sold: u32 = sp.sells.iter().map(|l| l.qty).sum();
+        let exit_price = if sold > 0 { sp.sells.iter().map(|l| l.qty as f64 * l.price).sum::<f64>() / sold as f64 } else { sp.p.ltp };
         let exit_ts = sp.p.closed.unwrap_or(sp.p.opened);
         let r = |x: f64| if sp.risk_rs > 0.0 { x / sp.risk_rs } else { 0.0 };
         TradeRecord {
@@ -783,6 +796,7 @@ impl VariantSim {
             r_gross: r(gross),
             mae_r: sp.p.mae_r(),
             mfe_r: sp.p.mfe_r(),
+            legs: sp.sells.clone(),
             meta: sp.meta.clone(),
         }
     }

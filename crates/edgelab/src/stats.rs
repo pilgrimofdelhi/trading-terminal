@@ -354,6 +354,7 @@ mod tests {
             r_gross: r,
             mae_r: 0.0,
             mfe_r: 0.0,
+            legs: Vec::new(),
             meta: EntryMeta::default(),
         }
     }
