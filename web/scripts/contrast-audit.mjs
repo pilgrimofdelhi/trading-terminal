@@ -217,7 +217,17 @@ const SCENES = [
   ['chart-ticket-ladder', '.ct-dock', { type: 'chart' }, async (page) => {
     await fullTicket(page, 'buy');
     await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-lin button', { hasText: 'Range' }).click({ timeout: 4000 });
     await page.locator('.ct-dock .ct-dist button', { hasText: 'More lower' }).click({ timeout: 4000 });
+    await page.waitForTimeout(400);
+  }],
+  // The gap input (the default): Same qty off, its rung list's grey fields (one left empty: its placeholder), a target per rung.
+  ['chart-ticket-ladder-gap', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-modes').last().locator('button', { hasText: '%' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-units button', { hasText: 'Qty' }).first().click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-same input').uncheck({ timeout: 4000 });
     await page.waitForTimeout(400);
   }],
   ['watchlist-menu', '.menu', { type: 'watchlist', markets: WATCHLIST }, async (page) => {

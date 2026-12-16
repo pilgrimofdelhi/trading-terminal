@@ -450,6 +450,51 @@ export function summary(t: TicketState, symbol: string, last: number | null): st
 
 // ---------------------------------------------------------------- paper orders and positions on the chart
 
+const signed = (v: number): string => `${v >= 0 ? '+' : '−'}₹${fixed(Math.abs(v))}`;
+
+/**
+ * A ladder of independent rungs (docs/design/entries.md), calm: each waiting
+ * rung dashed at its price (its × cancels that rung alone, a drag moves it);
+ * each filled rung dotted with ✓ at its buy, and its own stop (and target) as
+ * a short line from its fill, named only by its rung, the figures in its tip.
+ * One summary on the top line: `Ladder 4/10 filled · 3 stops working`, each
+ * rung in its tip. Rung positions of a ladder no longer listed (an MTF one
+ * held overnight) are drawn the same way.
+ */
+function independentLines(market: string, orders: readonly WorkingOrder[], positions: readonly Position[], ladders: readonly LadderEntry[]): BookLine[] {
+  const out: BookLine[] = [];
+  const rungPos = positions.filter((p) => p.market === market && p.status === 'open' && p.ladderId);
+  const ids = [...new Set([...ladders.filter((l) => l.independent).map((l) => l.id), ...rungPos.map((p) => p.ladderId!)])];
+  for (const id of ids) {
+    const l = ladders.find((x) => x.id === id);
+    const filled = rungPos.filter((p) => p.ladderId === id).sort((a, b) => (a.rung ?? 0) - (b.rung ?? 0));
+    const waiting = orders.filter((o) => o.market === market && o.ladderId === id).sort((a, b) => (a.rung ?? 0) - (b.rung ?? 0));
+    if (!filled.length && !waiting.length) continue;
+    const total = l?.rungs.length ?? filled.length + waiting.length;
+    const done = l ? l.rungs.filter((r) => r.status === 'filled').length : filled.length;
+    const stops = l?.stopsWorking ?? filled.length;
+    const summary = `Ladder ${done}/${total} filled · ${stops} stop${stops === 1 ? '' : 's'} working`;
+    const one = (p: Position) => `R${p.rung} ${p.qty} @ ${fixed(p.entry)} · stop ${fixed(p.stop)}${positive(p.target) ? ` · target ${fixed(p.target)}` : ''} · ${signed(p.pnl)}`;
+    const tip = filled.map(one).join('\n');
+    // Named on the summary line only: the rungs are often a few pixels apart; every rung's figures are in its tip.
+    filled.forEach((p, i) => {
+      const what = `R${p.rung} ✓ ${p.qty} · ${signed(p.pnl)}`;
+      out.push({ price: p.entry, label: i === 0 ? `${summary} · ${what}` : '', tone: p.pnl >= 0 ? 'pos-up' : 'pos-down', dash: 'dotted', act: null, tip: i === 0 ? tip : one(p) });
+      const loss = (p.stop - p.entry) * p.qty;
+      if (positive(p.stop)) out.push({ price: p.stop, label: `R${p.rung}`, tone: 'sl', dash: 'dashed', from: p.opened, act: { kind: 'stop', positionId: p.id }, tip: `Rung ${p.rung}’s stop ₹${fixed(p.stop)} · ${p.qty} sh · ${signed(loss)} (drag to move it)` });
+      if (positive(p.target)) out.push({ price: p.target, label: `R${p.rung}`, tone: 'tp', dash: 'dashed', from: p.opened, act: { kind: 'target', positionId: p.id }, tip: `Rung ${p.rung}’s target ₹${fixed(p.target)} · ${p.qty} sh · ${signed((p.target - p.entry) * p.qty)}` });
+    });
+    waiting.forEach((o, i) => {
+      if (!positive(o.price)) return;
+      const what = `R${o.rung} · buy ${o.qty - o.filledQty}`;
+      // The top waiting rung and the last named; those between, the line and its × alone.
+      const label = !filled.length && i === 0 ? `${summary} · ${what}` : i === 0 || i === waiting.length - 1 ? what : '';
+      out.push({ price: o.price, label, tone: 'buy', dash: 'dashed', act: { kind: 'order', id: o.id, field: 'price', cancel: true }, tip: `Rung ${o.rung} · buy ${o.qty - o.filledQty} at ₹${fixed(o.price)}` });
+    });
+  }
+  return out;
+}
+
 /** A line of what is working at the paper broker, as the chart draws it; a drag or the × acts on `act`. */
 export interface BookLine {
   price: number;
@@ -458,6 +503,8 @@ export interface BookLine {
   dash: 'solid' | 'dashed' | 'dotted';
   /** More than the label holds, shown when the line is pointed at (a ladder's stop orders, rung by rung). */
   tip?: string;
+  /** A short line from this time on (an independent ladder rung's stop or target, from its fill), not across the chart. */
+  from?: number;
   act:
     | { kind: 'order'; id: string; field: 'price' | 'trigger'; cancel: boolean }
     | { kind: 'stop'; positionId: string }
@@ -495,13 +542,15 @@ export function bookLines(market: string, orders: readonly WorkingOrder[], posit
   const out: BookLine[] = [];
   const ladders = entries.ladders.filter((l) => l.market === market);
   const held = (id: string) => positions.some((p) => p.id === id && p.status === 'open');
-  for (const o of orders.filter((x) => x.market === market && x.ladderId)) {
+  out.push(...independentLines(market, orders, positions, ladders));
+  const own = new Set(ladders.filter((l) => l.independent).map((l) => l.id));
+  for (const o of orders.filter((x) => x.market === market && x.ladderId && !own.has(x.ladderId))) {
     // A ladder's working rung: dashed, its × the ladder's; its stop is drawn once, below.
     const l = ladders.find((x) => x.id === o.ladderId);
     if (!positive(o.price)) continue;
     out.push({ price: o.price, label: `Rung ${o.rung}${l ? `/${l.rungs.length}` : ''} · buy ${o.qty - o.filledQty} · paper`, tone: 'buy', dash: 'dashed', act: { kind: 'entry', id: o.ladderId!, orderId: o.id, field: 'price' } });
   }
-  for (const l of ladders.filter((x) => x.working)) {
+  for (const l of ladders.filter((x) => x.working && !x.independent)) {
     for (const r of l.rungs.filter((x) => x.status === 'filled')) out.push({ price: r.fillPrice ?? r.price, label: `Rung ${r.n}/${l.rungs.length} ✓ ${r.qty} bought`, tone: 'buy', dash: 'dotted', act: null });
     // No position yet: one stop line for the ladder, which only ever covers filled shares.
     if (!held(l.id) && positive(l.stop)) out.push({ price: l.stop, label: `Stop-loss · on the shares filled (${l.filledQty} of ${l.plannedQty})`, tone: 'sl', dash: 'dotted', act: null });
@@ -532,7 +581,7 @@ export function bookLines(market: string, orders: readonly WorkingOrder[], posit
       if (positive(o.target)) out.push({ price: o.target, label: `Target ${left} (after the fill)`, tone: 'tp', dash: 'dotted', act: { kind: 'entryTarget', positionId: o.positionId } });
     }
   }
-  for (const p of positions.filter((x) => x.market === market && x.status === 'open')) {
+  for (const p of positions.filter((x) => x.market === market && x.status === 'open' && !x.ladderId)) {
     const pnl = p.pnl;
     out.push({ price: p.entry, label: `Long ${p.qty} @ ${fixed(p.entry)} · ${pnl >= 0 ? '+' : '−'}₹${fixed(Math.abs(pnl))}${p.rMultiple !== null ? ` (${p.rMultiple >= 0 ? '+' : ''}${p.rMultiple.toFixed(2)}R)` : ''} · paper`, tone: pnl >= 0 ? 'pos-up' : 'pos-down', dash: 'solid', act: null });
     const plan = p.exitPlan;

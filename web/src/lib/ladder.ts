@@ -1,9 +1,10 @@
 /**
  * The chart ticket's entries beyond a single order (docs/design/entries.md):
- * a breakout at a level and a scale-in ladder. Pure, as the server works them
- * (crates/engine `ladder`, the trade service's `entry`), so the ticket shows
- * the rungs, the average and the risk the server will place. Tested in
- * `ladder.test.ts`; loaded with the ticket only.
+ * a breakout at a level and a scale-in ladder of independent rungs (each a
+ * limit buy with its own stop and optional target, from its own buy). Pure,
+ * as the server works them (crates/engine `ladder`, the trade service's
+ * `entry`), so the ticket shows the rungs, the stops and the risk the server
+ * will place, to the paisa. Tested in `ladder.test.ts`; loaded with the ticket only.
  */
 import { onTick } from './order-model';
 
@@ -13,7 +14,23 @@ export type EntryValidity = 'day' | 'gtc';
 export type Distribution = 'equal' | 'weighted';
 
 export const MIN_RUNGS = 2;
-export const MAX_RUNGS = 10;
+export const MAX_RUNGS = 20;
+
+/** How the rungs are typed: a start, a gap and a count (the default), or two ends and a count. */
+export type LadderInput = 'gap' | 'range';
+/** A gap or a rung's offset: a percent of the price, or rupees. */
+export type GapUnit = 'pct' | 'rs';
+/** Each rung's stop or target: a percent or rupees from its own buy, or one price for all. */
+export type LevelMode = 'pct' | 'rs' | 'same';
+export interface RungLevel {
+  mode: LevelMode;
+  value: number;
+}
+/** A rung edited by hand in the list (Same qty off): its price, its shares, or both. */
+export interface RungEdit {
+  price?: number;
+  qty?: number;
+}
 
 /** What the ticket holds for an entry besides the single order's fields. */
 export interface EntryDraft {
@@ -27,14 +44,67 @@ export interface EntryDraft {
   /** A ladder's two ends (either way round). */
   from: number | null;
   to: number | null;
+  /** The rungs: the count for either input. */
   rungs: number;
   dist: Distribution;
+  input: LadderInput;
+  /** The gap input: the top rung, and how far apart the rungs go down. */
+  start: number | null;
+  gap: number;
+  gapUnit: GapUnit;
+  /** One quantity for every rung (`rungQty`), or a list edited rung by rung (`edits`, by index). */
+  sameQty: boolean;
+  rungQty: number | null;
+  edits: RungEdit[];
+  /** Each rung's stop: default 1% under its own buy. */
+  stopMode: LevelMode;
+  stopValue: number | null;
+  /** Each rung's target, or none. */
+  targetMode: LevelMode | 'none';
+  targetValue: number | null;
 }
 
-export const SINGLE: EntryDraft = { mode: 'single', level: null, buffer: null, on: 'touch', validity: 'day', from: null, to: null, rungs: 5, dist: 'equal' };
+export const SINGLE: EntryDraft = {
+  mode: 'single',
+  level: null,
+  buffer: null,
+  on: 'touch',
+  validity: 'day',
+  from: null,
+  to: null,
+  rungs: 10,
+  dist: 'equal',
+  input: 'gap',
+  start: null,
+  gap: 0.1,
+  gapUnit: 'pct',
+  sameQty: true,
+  rungQty: null,
+  edits: [],
+  stopMode: 'pct',
+  stopValue: 1,
+  targetMode: 'none',
+  targetValue: null,
+};
 
-/** `entry` on `POST /api/trade/orders`. */
-export type EntrySpec = { type: 'breakout'; level: number; buffer: number; on: BreakoutOn; validity: EntryValidity } | { type: 'ladder'; from: number; to: number; rungs: number; distribution: Distribution };
+/** `entry` on `POST /api/trade/orders`: a breakout, or a ladder by levels, by a gap or by its ends, with each rung's stop and target. */
+export type EntrySpec =
+  | { type: 'breakout'; level: number; buffer: number; on: BreakoutOn; validity: EntryValidity }
+  | {
+    type: 'ladder';
+    from?: number;
+    to?: number;
+    rungs?: number;
+    distribution?: Distribution;
+    start?: number;
+    gap?: number;
+    gapUnit?: GapUnit;
+    count?: number;
+    qtys?: number[];
+    levels?: Rung[];
+    rungStop: RungLevel;
+    rungTarget?: RungLevel;
+  };
 
 // ---------------------------------------------------------------- breakout
 
@@ -152,6 +222,183 @@ export function ladderWords(l: LadderPlan): string {
   return `${l.rungs.length} buys ₹${short(l.rungs[0]!.price)}–${short(l.rungs.at(-1)!.price)} · avg ₹${short(Math.round(l.avg * 100) / 100)} · ${q} sh`;
 }
 
+// ---------------------------------------------------------------- the gap input and each rung's own stop and target
+
+/** As crates/engine price `floor_tick` / `ceil_tick`: the tick at or under (over) `x`, float dust cleaned. */
+const clean = (x: number) => Math.round(x * 1e6) / 1e6;
+export const floorTick = (x: number, tick: number): number => (tick > 0 ? clean(Math.floor(x / tick + 1e-7) * tick) : clean(x));
+export const ceilTick = (x: number, tick: number): number => (tick > 0 ? clean(Math.ceil(x / tick - 1e-7) * tick) : clean(x));
+
+/**
+ * `count` buys going down from `start`, `gap` apart: rung i (0 the top) at
+ * `start × (1 − i × gap / 100)` for a percent gap, `start − i × gap` for
+ * rupees, on the nearest tick. Rungs the tick puts on the price above are
+ * merged, with a warning. As crates/engine `ladder::gap_prices`, to the paisa.
+ */
+export function gapPrices(start: number | null, gap: number, unit: GapUnit, count: number, tick = 0.05): { prices: number[]; warnings: string[] } | { error: string } {
+  if (start === null || !(start > 0)) return { error: 'A ladder needs its start price' };
+  if (!(count >= MIN_RUNGS && count <= MAX_RUNGS) || !Number.isInteger(count)) return { error: `A ladder has ${MIN_RUNGS} to ${MAX_RUNGS} rungs` };
+  if (!(gap > 0) || !Number.isFinite(gap)) return { error: 'The gap between rungs must be above zero' };
+  const prices: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const raw = unit === 'pct' ? start * (1 - (i * gap) / 100) : start - i * gap;
+    const p = nearTick(raw, tick);
+    if (!(p > 0)) return { error: 'The gap is too wide: the lowest rung would be at or under zero' };
+    const prev = prices.at(-1);
+    if (prev === undefined || Math.abs(prev - p) > 1e-9) prices.push(p);
+  }
+  if (prices.length < MIN_RUNGS) return { error: 'The gap is under a tick: every rung is the same price' };
+  return { prices, warnings: prices.length < count ? [`Rungs closer than a tick merged: ${prices.length} rungs`] : [] };
+}
+
+/** The rungs as given, top first: whole lots, at least one each, on the tick, all at different prices (crates/engine `ladder::from_levels`). */
+export function fromLevels(levels: readonly Rung[], lot = 1, tick = 0.05): LadderPlan | { error: string } {
+  lot = Math.max(1, lot);
+  if (levels.length < MIN_RUNGS || levels.length > MAX_RUNGS) return { error: `A ladder has ${MIN_RUNGS} to ${MAX_RUNGS} rungs` };
+  const rungs: Rung[] = [];
+  for (const r of levels) {
+    if (!(r.price > 0) || !Number.isFinite(r.price)) return { error: 'Every rung needs a price' };
+    if (!(r.qty > 0) || r.qty % lot !== 0) return { error: `Every rung needs whole lots of ${lot}` };
+    rungs.push({ price: nearTick(r.price, tick), qty: r.qty });
+  }
+  rungs.sort((a, b) => b.price - a.price);
+  if (rungs.some((r, i) => i > 0 && Math.abs(rungs[i - 1]!.price - r.price) < 1e-9)) return { error: 'Two rungs are at the same price' };
+  const q = rungs.reduce((a, r) => a + r.qty, 0);
+  return { rungs, avg: rungs.reduce((a, r) => a + r.price * r.qty, 0) / q, warnings: [] };
+}
+
+/** A rung's stop: a percent or rupees under its own buy, or the one price, on the tick down (crates/engine `rung_stop`). */
+export function rungStop(price: number, l: RungLevel, tick = 0.05): number {
+  if (l.mode === 'pct') return floorTick(price * (1 - l.value / 100), tick);
+  if (l.mode === 'rs') return floorTick(price - l.value, tick);
+  return floorTick(l.value, tick);
+}
+
+/** A rung's target: a percent or rupees over its own buy, or the one price, on the tick up (crates/engine `rung_target`). */
+export function rungTarget(price: number, l: RungLevel, tick = 0.05): number {
+  if (l.mode === 'pct') return ceilTick(price * (1 + l.value / 100), tick);
+  if (l.mode === 'rs') return ceilTick(price + l.value, tick);
+  return ceilTick(l.value, tick);
+}
+
+export interface RungExit {
+  stop: number;
+  target: number | null;
+}
+
+/** Each rung's own stop and target from its limit price, fixed at placing (crates/engine `ladder::exits`, the same refusals). */
+export function exitsOf(l: LadderPlan, stop: RungLevel, target: RungLevel | null, tick = 0.05): RungExit[] | { error: string } {
+  if (!(stop.value > 0) || !Number.isFinite(stop.value) || (stop.mode === 'pct' && stop.value >= 100)) return { error: 'The stop must be above zero (a percent under 100)' };
+  if (target && (!(target.value > 0) || !Number.isFinite(target.value))) return { error: 'The target must be above zero' };
+  const out: RungExit[] = [];
+  for (const [i, r] of l.rungs.entries()) {
+    const s = rungStop(r.price, stop, tick);
+    if (!(s > 0)) return { error: 'A rung’s stop must be above zero' };
+    if (s >= r.price - 1e-9) return { error: `Rung ${i + 1}’s stop (${s.toFixed(2)}) must be below its buy (${r.price.toFixed(2)})` };
+    const t = target ? rungTarget(r.price, target, tick) : null;
+    if (t !== null && t <= r.price + 1e-9) return { error: `Rung ${i + 1}’s target (${t.toFixed(2)}) must be above its buy (${r.price.toFixed(2)})` };
+    out.push({ stop: s, target: t });
+  }
+  return out;
+}
+
+export const isExits = (e: RungExit[] | { error: string }): e is RungExit[] => Array.isArray(e);
+
+/** Rupees lost if every rung fills and every rung's own stop is hit: Σ qty × (buy − stop). */
+export const riskEach = (l: LadderPlan, exits: readonly RungExit[]): number => l.rungs.reduce((a, r, i) => a + (r.price - (exits[i]?.stop ?? r.price)) * r.qty, 0);
+
+/** Rupees made if every rung fills and sells at its own target (0 without targets). */
+export const rewardEach = (l: LadderPlan, exits: readonly RungExit[]): number => l.rungs.reduce((a, r, i) => a + (exits[i]?.target !== null && exits[i]?.target !== undefined ? (exits[i]!.target! - r.price) * r.qty : 0), 0);
+
+/** The draft's rung stop, and its target (null: none). */
+export const stopLevelOf = (d: Pick<EntryDraft, 'stopMode' | 'stopValue'>): RungLevel | null => (d.stopValue !== null && d.stopValue > 0 ? { mode: d.stopMode, value: d.stopValue } : null);
+export const targetLevelOf = (d: Pick<EntryDraft, 'targetMode' | 'targetValue'>): RungLevel | null => (d.targetMode !== 'none' && d.targetValue !== null && d.targetValue > 0 ? { mode: d.targetMode, value: d.targetValue } : null);
+
+/** The gap input's generated prices, or the error. */
+export const gapOf = (d: Pick<EntryDraft, 'start' | 'gap' | 'gapUnit' | 'rungs'>, tick = 0.05) => gapPrices(d.start, d.gap, d.gapUnit, d.rungs, tick);
+
+/** Whether the list was edited at a price (then sent as `levels`). */
+const pricesEdited = (d: Pick<EntryDraft, 'sameQty' | 'edits'>): boolean => !d.sameQty && d.edits.some((e) => e?.price !== undefined);
+
+/**
+ * The draft's ladder: the gap input's rungs, each `rungQty` shares (or, with
+ * Same qty off, as edited rung by rung); or the two ends' rungs over `total`
+ * shares. As the server makes it from what `entrySpecOf` sends.
+ */
+export function draftLadder(d: EntryDraft, total: number, lot = 1, tick = 0.05): LadderPlan | { error: string } {
+  if (d.input === 'range') return ladderOf(d.from, d.to, d.rungs, total, d.dist, lot, tick);
+  const g = gapOf(d, tick);
+  if ('error' in g) return g;
+  const each = d.rungQty ?? 0;
+  const levels = g.prices.map((price, i) => {
+    const e = d.sameQty ? undefined : d.edits[i];
+    return { price: e?.price ?? price, qty: e?.qty ?? each };
+  });
+  if (levels.some((r) => !(r.qty > 0))) return { error: d.sameQty ? 'Enter the shares per rung' : 'Every rung needs its shares' };
+  const l = fromLevels(levels, lot, tick);
+  return isLadder(l) ? { ...l, warnings: g.warnings } : l;
+}
+
+/**
+ * The most shares per rung (whole lots) whose ladder, every rung filled and
+ * stopped out at its own stop, loses at most `budget`, and at most `maxNotional` in value.
+ */
+export function gapQty(budget: number, d: EntryDraft, o: { lot?: number; tick?: number; maxNotional?: number } = {}): number {
+  const lot = Math.max(1, o.lot ?? 1);
+  const tick = o.tick ?? 0.05;
+  const g = gapOf(d, tick);
+  const stop = stopLevelOf(d);
+  if ('error' in g || !stop || !(budget > 0)) return 0;
+  const one = fromLevels(g.prices.map((price) => ({ price, qty: lot })), lot, tick);
+  if (!isLadder(one)) return 0;
+  const ex = exitsOf(one, stop, null, tick);
+  if (!isExits(ex)) return 0;
+  const perLot = riskEach(one, ex);
+  if (!(perLot > 0)) return 0;
+  let lots = Math.floor(budget / perLot + 1e-9);
+  if (o.maxNotional !== undefined) lots = Math.min(lots, Math.floor(o.maxNotional / one.rungs.reduce((a, r) => a + r.price * lot, 0) + 1e-9));
+  return Math.max(0, lots) * lot;
+}
+
+/**
+ * The ends' input sized by risk: the most shares in all (whole lots) whose
+ * ladder, every rung filled and stopped out at its own stop, loses at most
+ * `budget`, and at most `maxQty`.
+ */
+export function rangeQty(budget: number, d: EntryDraft, o: { lot?: number; tick?: number; maxQty?: number } = {}): number {
+  const lot = Math.max(1, o.lot ?? 1);
+  const tick = o.tick ?? 0.05;
+  const stop = stopLevelOf(d);
+  if (!stop || d.from === null || d.to === null || !(budget > 0)) return 0;
+  const riskOf = (q: number): number | null => {
+    const l = ladderOf(d.from, d.to, d.rungs, q, d.dist, lot, tick);
+    if (!isLadder(l)) return null;
+    const ex = exitsOf(l, stop, null, tick);
+    return isExits(ex) ? riskEach(l, ex) : null;
+  };
+  const probeQ = d.rungs * 100 * lot;
+  const probe = riskOf(probeQ);
+  if (probe === null || !(probe > 0)) return 0;
+  let q = Math.floor(budget / (probe / probeQ) / lot) * lot;
+  if (o.maxQty !== undefined) q = Math.min(q, Math.floor(o.maxQty / lot) * lot);
+  for (; q >= MIN_RUNGS * lot; q -= lot) {
+    const r = riskOf(q);
+    if (r !== null && r <= budget + 1e-6) return q;
+  }
+  return 0;
+}
+
+/** The gap in words: `0.1% apart`, `₹1.50 apart`. */
+const gapWords = (d: Pick<EntryDraft, 'gap' | 'gapUnit'>): string => (d.gapUnit === 'pct' ? `${+d.gap.toFixed(3)}% apart` : `₹${short(d.gap)} apart`);
+
+/** The ladder in a line: `10 buys ₹1,500 → ₹1,486.50 · 0.1% apart · 500 sh · risk ₹3,750`. */
+export function ladderLine(l: LadderPlan, d: EntryDraft, exits: readonly RungExit[] | null): string {
+  const q = l.rungs.reduce((s, r) => s + r.qty, 0);
+  const how = d.input === 'gap' && !pricesEdited(d) ? gapWords(d) : `avg ₹${short(Math.round(l.avg * 100) / 100)}`;
+  const risk = exits ? ` · risk ₹${r0(riskEach(l, exits))}` : '';
+  return `${l.rungs.length} buys ₹${short(l.rungs[0]!.price)} → ₹${short(l.rungs.at(-1)!.price)} · ${how} · ${q.toLocaleString('en-IN')} sh${risk}`;
+}
+
 // ---------------------------------------------------------------- the ticket's words and checks
 
 /** What is wrong with the entry, in the words the ticket shows under its field; null when it can go. */
@@ -168,13 +415,13 @@ export function entryProblem(d: EntryDraft, o: { last: number | null; stop: numb
     return null;
   }
   if (o.product === 'delivery') return 'A ladder needs MIS or MTF, with a stop-loss';
-  const l = ladderOf(d.from, d.to, d.rungs, o.qty, d.dist, o.lot ?? 1, tick);
-  if (!isLadder(l)) return o.qty > 0 ? l.error : null;
-  const bottom = l.rungs.at(-1)!.price;
-  const top = l.rungs[0]!.price;
-  if (o.stop !== null && o.stop >= bottom) return `The stop-loss must be below the ladder’s lowest buy (${r2(bottom)})`;
-  if (o.target !== null && o.target <= top) return `The target must be above the ladder’s top buy (${r2(top)})`;
-  return null;
+  const l = draftLadder(d, o.qty, o.lot ?? 1, tick);
+  if (!isLadder(l)) return d.input === 'gap' || o.qty > 0 ? l.error : null;
+  const stop = stopLevelOf(d);
+  if (!stop) return 'Enter each rung’s stop-loss';
+  if (d.targetMode !== 'none' && !targetLevelOf(d)) return 'Enter each rung’s target, or pick no target';
+  const ex = exitsOf(l, stop, targetLevelOf(d), tick);
+  return isExits(ex) ? null : ex.error;
 }
 
 /** The place button's words for an entry, as short as a single order's: `Buy 118 RELIANCE · above ₹1,520.00`. */
@@ -184,6 +431,8 @@ export function entryGoLabel(d: EntryDraft, qty: number, symbol: string, l: Ladd
 }
 
 const PRODUCT = { intraday: 'Intraday', delivery: 'Delivery', mtf: 'MTF' } as Record<string, string>;
+
+const levelWords = (l: RungLevel, under: boolean): string => (l.mode === 'pct' ? `${+l.value.toFixed(3)}% ${under ? 'under' : 'over'} its buy` : l.mode === 'rs' ? `₹${r2(l.value)} ${under ? 'under' : 'over'} its buy` : `₹${r2(l.value)}`);
 
 /** The review's sentence for an entry: how it buys, the product and how long it waits, the stop and the target. */
 export function entrySentence(d: EntryDraft, o: { qty: number; symbol: string; product: string; stop: number | null; target: number | null; tick?: number; l: LadderPlan | null }): string {
@@ -198,19 +447,36 @@ export function entrySentence(d: EntryDraft, o: { qty: number; symbol: string; p
     if (o.stop !== null) parts.push(`stop-loss ₹${r2(o.stop)}`);
   } else if (o.l) {
     const l = o.l;
-    parts.push(`Buy ${o.qty} ${o.symbol} in ${l.rungs.length} limit buys ₹${r2(l.rungs[0]!.price)}–₹${r2(l.rungs.at(-1)!.price)} (${d.dist === 'weighted' ? 'more lower' : 'equal'}), avg ₹${r2(l.avg)} if all fill`);
+    const how = d.input === 'gap' ? (pricesEdited(d) ? 'as listed' : gapWords(d)) : d.dist === 'weighted' ? 'more lower' : 'equal';
+    parts.push(`Buy ${o.qty} ${o.symbol} in ${l.rungs.length} independent limit buys ₹${r2(l.rungs[0]!.price)} → ₹${r2(l.rungs.at(-1)!.price)} (${how})`);
     parts.push(`${product} · today`);
-    if (o.stop !== null) parts.push(`one stop-loss ₹${r2(o.stop)} on the shares filled`);
+    const stop = stopLevelOf(d);
+    const target = targetLevelOf(d);
+    if (stop) parts.push(`each rung’s own stop-loss ${levelWords(stop, true)}`);
+    parts.push(target ? `its own target ${levelWords(target, false)}` : 'no target');
+    return parts.join(' · ');
   }
   if (o.target !== null) parts.push(`target ₹${r2(o.target)}`);
   return parts.join(' · ');
 }
 
 /** The entry as the server takes it; null for a single order or one not ready. */
-export function entrySpecOf(d: EntryDraft, tick = 0.05): EntrySpec | null {
+export function entrySpecOf(d: EntryDraft, tick = 0.05, lot = 1): EntrySpec | null {
   if (d.mode === 'breakout' && d.level !== null && d.level > 0) return { type: 'breakout', level: d.level, buffer: bufferOf(d, tick), on: d.on, validity: d.validity };
-  if (d.mode === 'ladder' && d.from !== null && d.to !== null) return { type: 'ladder', from: Math.max(d.from, d.to), to: Math.min(d.from, d.to), rungs: d.rungs, distribution: d.dist };
-  return null;
+  if (d.mode !== 'ladder') return null;
+  const rungStop = stopLevelOf(d);
+  if (!rungStop) return null;
+  const target = targetLevelOf(d);
+  const exits = target ? { rungStop, rungTarget: target } : { rungStop };
+  if (d.input === 'range') {
+    if (d.from === null || d.to === null) return null;
+    return { type: 'ladder', from: Math.max(d.from, d.to), to: Math.min(d.from, d.to), rungs: d.rungs, distribution: d.dist, ...exits };
+  }
+  const l = draftLadder(d, 0, lot, tick);
+  if (!isLadder(l) || d.start === null) return null;
+  // A price edited in the list: the rungs as listed. Else the gap, and the shares rung by rung.
+  if (pricesEdited(d)) return { type: 'ladder', levels: l.rungs.map((r) => ({ price: r.price, qty: r.qty })), ...exits };
+  return { type: 'ladder', start: d.start, gap: d.gap, gapUnit: d.gapUnit, count: d.rungs, qtys: l.rungs.map((r) => r.qty), ...exits };
 }
 
 /** A ladder seeded from the price: from the price to 2% under it, in whole rupees from ₹100 (round levels read faster). */

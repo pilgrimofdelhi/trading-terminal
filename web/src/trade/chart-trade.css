@@ -29,17 +29,25 @@
    stock; the three decisions (entry, stop, size) as quiet rows of large numbers; the optional target; a two-line
    summary; the button. Spacing on a 4/8 px grid, no boxes, one hairline between the fields and the summary. The side
    tints it (--ct-side): the header's wash, the picked side, the button. */
-.ct-dock { --ct-side: var(--bull); --ct-on-side: var(--ct-on-bull); --ct-side-ink: var(--bull-ink); --ct-pad: 16px; position: absolute; top: 0; bottom: 0; z-index: 12; display: flex; flex-direction: column; width: 380px; max-width: 100%; color: var(--text); background: var(--surface); border-left: 1px solid var(--border); box-shadow: -8px 0 24px color-mix(in oklab, #000 24%, transparent); font-size: .75rem; }
+/* 448 px (v5): the ladder's rows hold a label, a three- or four-way choice and a value, and its rung list five columns
+   (rung, price, qty, stop, risk); at 380 they wrapped or pushed the value out. 448 is on the 8 px grid, wide enough for
+   those at 12 px text, and still leaves most of a 1280 px chart in view. Never wider than the chart (max-width), and
+   under 520 px of chart the narrow sheet takes over (ChartPanel `narrow`). */
+.ct-dock { --ct-side: var(--bull); --ct-on-side: var(--ct-on-bull); --ct-side-ink: var(--bull-ink); --ct-pad: 16px;
+  /* A field to type in: a subtle grey fill from the theme's own text and surface (any of the themes, light or dark),
+     a little stronger on hover and focus, where the underline thickens too. */
+  --ct-field: color-mix(in oklab, var(--text) 7%, var(--surface)); --ct-field-on: color-mix(in oklab, var(--text) 12%, var(--surface));
+  position: absolute; top: 0; bottom: 0; z-index: 12; display: flex; flex-direction: column; width: 448px; max-width: 100%; color: var(--text); background: var(--surface); border-left: 1px solid var(--border); box-shadow: -8px 0 24px color-mix(in oklab, #000 24%, transparent); font-size: .75rem; }
 .ct-dock.sell { --ct-side: var(--bear); --ct-on-side: var(--ct-on-bear); --ct-side-ink: var(--bear-ink); }
 .ct-dock.narrow { left: 0 !important; right: 0 !important; width: auto; border-left: 0; }
-.ct-dock.quick { --ct-pad: 12px; top: 64px; left: 6px; bottom: auto; width: 320px; max-height: calc(100% - 70px); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; box-shadow: 0 10px 28px color-mix(in oklab, #000 32%, transparent); }
+.ct-dock.quick { --ct-pad: 12px; top: 64px; left: 6px; bottom: auto; width: 340px; max-width: calc(100% - 12px); max-height: calc(100% - 70px); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; box-shadow: 0 10px 28px color-mix(in oklab, #000 32%, transparent); }
 .ct-dock.floating { position: fixed; right: auto !important; bottom: auto; z-index: 60; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; box-shadow: 0 12px 32px color-mix(in oklab, #000 36%, transparent); }
 
 /* 1. The stock and the side: the header washed in the side's colour, a 2 px edge of it on top. */
-.ct-head { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 4px 0 6px; background: color-mix(in oklab, var(--ct-side) 7%, var(--surface)); box-shadow: inset 0 2px 0 var(--ct-side); cursor: grab; user-select: none; touch-action: none; }
+.ct-head { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 4px 0 6px; background: color-mix(in oklab, var(--ct-side) 7%, var(--surface)); box-shadow: inset 0 2px 0 var(--ct-side); cursor: grab; user-select: none; touch-action: none; }
 .ct-dock.narrow .ct-head { cursor: default; padding-left: var(--ct-pad); }
 .ct-head:active { cursor: grabbing; }
-.ct-sym { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .9375rem; font-weight: 700; letter-spacing: .01em; }
+.ct-sym { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .875rem; font-weight: 700; letter-spacing: .01em; }
 .ct-sideword { color: var(--ct-side-ink); }
 .ct-last { color: var(--muted); font-size: .75rem; }
 .ct-icon { flex: 0 0 auto; width: 28px; height: 28px; padding: 0; font-size: .875rem; line-height: 1; color: var(--muted); border-radius: 4px; }
@@ -48,7 +56,9 @@
 .ct-head .ct-icon:not(.ct-grip):first-of-type { margin-left: auto; }
 .ct-close { font-size: 1.125rem; }
 
-.ct-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 16px; margin: 0; padding: 12px var(--ct-pad) 12px; border: 0; min-width: 0; overflow: hidden auto; overscroll-behavior: contain; }
+/* Only the body scrolls: the header (side, stock, the drag) and the footer (the summary, the button) stay in view,
+   docked, floating, quick or as the narrow sheet. A wheel here scrolls it, never the chart (the root stops it). */
+.ct-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 12px var(--ct-pad) 12px; border: 0; min-width: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-gutter: stable; }
 .ct-body > * { flex-shrink: 0; }
 .ct-dock.quick .ct-body { gap: 12px; }
 .ct-dock.review .ct-body { cursor: default; }
@@ -61,7 +71,7 @@
 /* The side, and the secondary choices as one quiet line: Paper ▾  MIS ▾  Limit ▾. */
 .ct-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .ct-sides { display: inline-flex; padding: 2px; background: var(--surface-2); border-radius: 6px; }
-.ct-side { min-width: 64px; min-height: 28px; padding: 0 14px; font-size: .8125rem; font-weight: 600; color: var(--muted); border-radius: 4px; }
+.ct-side { min-width: 64px; min-height: 28px; padding: 0 14px; font-size: .75rem; font-weight: 600; color: var(--muted); border-radius: 4px; }
 .ct-side:hover:not(.on) { color: var(--text); }
 .ct-side.on { color: var(--ct-side-ink); background: color-mix(in oklab, var(--ct-side) 16%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ct-side) 45%, transparent); }
 .ct-picks { display: flex; align-items: center; gap: 2px; margin-left: auto; }
@@ -77,15 +87,16 @@
    small control beside the label (rule, units, R); one quiet line under the value. */
 .ct-grid { display: flex; flex-direction: column; gap: 12px; }
 .ct-row { display: flex; flex-direction: column; gap: 0; min-width: 0; }
-.ct-line { display: flex; align-items: center; gap: 8px; min-height: 32px; min-width: 0; }
-.ct-lab { flex: 0 0 auto; font-size: .8125rem; color: var(--muted); white-space: nowrap; }
+/* A row too full for one line (a ladder's in the quick popover) puts its value on the next, still at the right. */
+.ct-line { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; min-height: 30px; min-width: 0; }
+.ct-lab { flex: 0 0 auto; font-size: .75rem; color: var(--muted); white-space: nowrap; }
 .ct-val { display: flex; justify-content: flex-end; margin-left: auto; min-width: 0; }
 .ct-line2 { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0 8px; min-height: 16px; font-size: .6875rem; line-height: 1.35; color: var(--muted); }
 .ct-aux { min-width: 0; }
 .ct-sub { min-width: 0; margin-left: auto; padding-right: 24px; text-align: right; }
 .ct-sub b { color: var(--text); font-weight: 600; }
 .ct-reward { color: var(--bull-ink); font-weight: 600; }
-.ct-market { padding-right: 24px; font-size: .9375rem; font-weight: 600; color: var(--muted); }
+.ct-market { padding-right: 24px; font-size: .875rem; font-weight: 600; color: var(--muted); }
 
 .ct-stepper { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .ct-steps { display: flex; flex-direction: column; opacity: 0; transition: opacity .12s; }
@@ -93,12 +104,13 @@
 .ct-steps button { width: 16px; height: 15px; font-size: .625rem; line-height: 1; color: var(--muted); border-radius: 3px; }
 .ct-steps button:hover { color: var(--text); background: var(--surface-3); }
 @media (pointer: coarse) { .ct-steps { flex-direction: row; gap: 2px; opacity: 1; } .ct-steps button { width: 28px; height: 28px; font-size: .75rem; } }
-.ct-in { width: 120px; height: 32px; padding: 0 6px; font-size: 1rem; font-weight: 600; text-align: right; color: var(--text); background: transparent; border: 0; border-radius: 4px 4px 0 0; box-shadow: inset 0 -1px 0 var(--border); }
-.ct-in:hover { background: var(--surface-2); }
-.ct-in:focus, .ct-in:focus-visible { outline: 0; background: var(--surface-2); box-shadow: inset 0 -2px 0 var(--text); }
-.ct-dock.quick .ct-in { width: 112px; }
+.ct-in { width: 116px; height: 30px; padding: 0 6px; font-size: .875rem; font-weight: 600; text-align: right; color: var(--text); background: var(--ct-field); border: 0; border-radius: 4px 4px 0 0; box-shadow: inset 0 -1px 0 var(--border); }
+.ct-in:hover { background: var(--ct-field-on); }
+.ct-in:focus, .ct-in:focus-visible { outline: 0; background: var(--ct-field-on); box-shadow: inset 0 -2px 0 var(--text); }
+:is(.ct-in, .ct-tp-in)::placeholder { color: var(--muted); opacity: 1; font-weight: 400; }
+.ct-dock.quick .ct-in { width: 104px; }
 .ct-row.bad .ct-in { box-shadow: inset 0 -2px 0 var(--bear); }
-.ct-select { height: 28px; padding: 0 6px; font-size: .75rem; color: var(--text); background: var(--surface-2); border: 0; border-radius: 4px; }
+.ct-select { height: 28px; padding: 0 6px; font-size: .75rem; color: var(--text); background: var(--ct-field); border: 0; border-radius: 4px; }
 
 .ct-rule { padding: 0 2px; font-size: .6875rem; color: var(--muted); text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
 .ct-rule:hover, .ct-rule:focus-visible { color: var(--text); }
@@ -133,7 +145,7 @@
 .ct-exit-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ct-exit-toggle:hover { color: var(--text); }
 .ct-exit-what { display: flex; justify-content: flex-end; min-width: 0; padding-right: 24px; }
-.ct-exit-what .ct-exit-toggle { font-size: .8125rem; color: var(--text); font-weight: 600; }
+.ct-exit-what .ct-exit-toggle { font-size: .75rem; color: var(--text); font-weight: 600; }
 .ct-exitbox { display: flex; flex-direction: column; gap: 8px; margin-top: -4px; }
 .ct-presets { flex-wrap: wrap; }
 .ct-exitbox .ct-note { line-height: 1.4; }
@@ -145,18 +157,18 @@
 .ct-tps thead th { height: 18px; }
 .ct-tps tr.merged td, .ct-tp-rest :is(td, th) { color: var(--muted); }
 .ct-tps .ct-reward { font-weight: 500; }
-.ct-tp-in { width: 76px; height: 24px; padding: 0 4px; font-size: .75rem; font-weight: 600; text-align: right; color: var(--text); background: transparent; border: 0; border-radius: 3px 3px 0 0; box-shadow: inset 0 -1px 0 var(--border); }
+.ct-tp-in { width: 76px; height: 24px; padding: 0 4px; font-size: .75rem; font-weight: 600; text-align: right; color: var(--text); background: var(--ct-field); border: 0; border-radius: 3px 3px 0 0; box-shadow: inset 0 -1px 0 var(--border); }
 .ct-tp-pct { width: 48px; }
-.ct-tp-in:hover { background: var(--surface-2); }
-.ct-tp-in:focus, .ct-tp-in:focus-visible { outline: 0; background: var(--surface-2); box-shadow: inset 0 -2px 0 var(--text); }
+.ct-tp-in:hover { background: var(--ct-field-on); }
+.ct-tp-in:focus, .ct-tp-in:focus-visible { outline: 0; background: var(--ct-field-on); box-shadow: inset 0 -2px 0 var(--text); }
 .ct-tp-add { align-self: flex-start; margin: 0; }
 .ct-opts { display: flex; flex-direction: column; gap: 2px; }
 .ct-opt { display: flex; align-items: center; gap: 6px; min-height: 28px; }
 .ct-opt .ct-check { flex: 0 0 auto; }
-.ct-opt .ct-in { width: 72px; height: 26px; font-size: .8125rem; }
+.ct-opt .ct-in { width: 72px; height: 26px; font-size: .75rem; }
 .ct-opt .ct-pick select { height: 26px; }
 .ct-opt:hover .ct-steps, .ct-opt:focus-within .ct-steps { opacity: 1; }
-.ct-time { height: 26px; padding: 0 6px; font-size: .75rem; color: var(--text); background: var(--surface-2); border: 0; border-radius: 4px; color-scheme: light dark; }
+.ct-time { height: 26px; padding: 0 6px; font-size: .75rem; color: var(--text); background: var(--ct-field); border: 0; border-radius: 4px; color-scheme: light dark; }
 .ct-exit-notes { display: flex; flex-direction: column; gap: 2px; margin-top: -8px; }
 .ct-warn { margin: 0; font-size: .6875rem; line-height: 1.35; color: var(--warn-ink); }
 .ct-err.ct-err-left { margin: 0; text-align: left; }
@@ -164,10 +176,10 @@
 :is(.ct-exit-toggle, .ct-time):focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
 
 /* 4–5. The summary (risk → reward, R:R; then margin and the rest, quieter) and the button that says the order. */
-.ct-foot { display: flex; flex-direction: column; gap: 12px; padding: 12px var(--ct-pad) var(--ct-pad); border-top: 1px solid var(--border); background: var(--surface); }
+.ct-foot { flex: 0 0 auto; display: flex; flex-direction: column; gap: 12px; padding: 12px var(--ct-pad) var(--ct-pad); border-top: 1px solid var(--border); background: var(--surface); }
 .ct-sum { display: flex; flex-direction: column; gap: 4px; }
 .ct-sum p { margin: 0; }
-.ct-sum-main { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; font-size: .8125rem; }
+.ct-sum-main { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; font-size: .75rem; }
 .ct-sum-main b { font-weight: 600; }
 .ct-k { color: var(--muted); }
 .ct-rr { margin-left: auto; color: var(--muted); }
@@ -183,7 +195,7 @@
 .ct-review { display: flex; flex-direction: column; gap: 8px; }
 .ct-review p { margin: 0; }
 .ct-review-head { font-size: .6875rem; color: var(--warn-ink); }
-.ct-review-what { font-size: .8125rem; font-weight: 600; line-height: 1.4; }
+.ct-review-what { font-size: .75rem; font-weight: 600; line-height: 1.4; }
 .ct-review-figs { font-size: .6875rem; color: var(--muted); line-height: 1.4; }
 .ct-review-acts { display: grid; grid-template-columns: auto 1fr; gap: 8px; }
 .ct-back { min-height: 40px; padding: 0 12px; font-size: .75rem; color: var(--text); background: var(--surface-2); border-radius: 6px; }
@@ -195,5 +207,17 @@
 .ct-line2 .ct-seg button { min-height: 20px; }
 .ct-line2 .ct-pick select { height: 20px; padding-left: 0; font-size: .6875rem; }
 .ct-ladder-what { color: var(--text); }
-/* A count of 2–10 beside the split's tabs: narrow, so the row fits the quick popover. */
+/* A count of 2–20 beside the split's tabs: narrow, so the row fits the quick popover. */
 .ct-rungs .ct-in { width: 56px; }
+/* A ladder's rows (docs/design/entries.md): Gap | Range by the start, the gap's unit, Same qty, each rung's stop and
+   target as a quiet three- or four-way choice beside the label. */
+.ct-same { min-height: 22px; gap: 4px; font-size: .6875rem; }
+.ct-modes button { padding: 0 4px; }
+.ct-dock.quick .ct-modes button { padding: 0 3px; }
+.ct-dock.quick .ct-row:has(.ct-seg) .ct-in { width: 88px; }
+/* Same qty off: each rung's price and shares, typed in the grey fields; its stop and risk beside them, quieter. */
+.ct-rl { margin-top: -6px; }
+.ct-rl th[scope="row"] { color: var(--muted); }
+.ct-rl .ct-tp-in.ct-rl-qty { width: 56px; }
+.ct-rl .ct-tp-in.edited { box-shadow: inset 0 -1px 0 var(--text); }
+.ct-rl-dim { color: var(--muted); }

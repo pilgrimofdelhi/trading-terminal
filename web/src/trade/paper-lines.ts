@@ -29,7 +29,7 @@ import { sessionAt } from '../lib/market-clock';
 type Shape = ShownTrades['parts'][number];
 
 /** A line of the open ticket: its own fields', or an exit plan's target (`tp1`…), dragged to set it. */
-export type DraftLine = Omit<TicketLine, 'field'> & { field: LineField | `tp${number}` | 'level' | 'ladderFrom' | 'ladderTo' | `rung${number}`; fixed?: boolean };
+export type DraftLine = Omit<TicketLine, 'field'> & { field: LineField | `tp${number}` | 'level' | 'ladderStart' | 'ladderFrom' | 'ladderTo' | `rung${number}`; fixed?: boolean };
 
 /** The open ticket of a chart, by the chart's id: its market, lines, and what a dragged line does. */
 export interface TicketDraft {
@@ -114,8 +114,17 @@ const priced = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits:
 const level = (at: number, label: string, color: string, dash: 'solid' | 'dashed' | 'dotted', back: string, width: number, left: boolean): Shape => ({
   kind: 'horizontal',
   points: [{ time: Date.now(), price: at }],
-  label: left ? `${label}  ${priced(at)}` : label,
-  style: { color, width, dash, textColor: color, priceLabels: !left, labelRight: !left, ...(back ? { textBg: back } : {}) },
+  // No name (a ladder's rungs between its ends): the line alone, no price beside it either.
+  label: !label ? null : left ? `${label}  ${priced(at)}` : label,
+  style: { color, width, dash, textColor: color, priceLabels: !left && !!label, labelRight: !left, ...(back ? { textBg: back } : {}) },
+});
+
+/** A short level from a time on (an independent ladder rung's stop or target, from its fill), named at its start. */
+const short = (from: number, at: number, label: string, color: string, dash: 'solid' | 'dashed' | 'dotted', back: string): Shape => ({
+  kind: 'ray',
+  points: [{ time: from, price: at }],
+  label,
+  style: { color, width: 1, dash, textColor: color, priceLabels: false, ...(back ? { textBg: back } : {}) },
 });
 
 /** The shapes of every market with a ticket, an order or a position. */
@@ -131,7 +140,7 @@ function shapesOf(): Record<string, Shape[]> {
   const markets = new Set([...orders().map((o) => o.market), ...positions().filter((p) => p.status === 'open').map((p) => p.market), ...entries().breakouts.filter((b) => b.status === 'armed').map((b) => b.market), ...entries().ladders.filter((l) => l.working).map((l) => l.market)]);
   for (const m of markets) {
     for (const l of bookLines(m, orders(), positions(), entries())) {
-      const s = level(l.price, l.label, tone[l.tone], l.dash, back, l.tone.startsWith('pos') ? 1.5 : 1, ticketOn.has(m));
+      const s = l.from !== undefined ? short(l.from, l.price, l.label, tone[l.tone], l.dash, back) : level(l.price, l.label, tone[l.tone], l.dash, back, l.tone.startsWith('pos') && l.dash === 'solid' ? 1.5 : 1, ticketOn.has(m));
       const act = l.act;
       if (act) {
         const live: Record<string, string | number> = { live: 'paper', pkind: act.kind };

@@ -165,8 +165,11 @@ export interface Position {
   exitPlan?: ExitPlanState;
   /** A manual order's (the chart ticket's): exits only as the owner asked, never by the rulebook. */
   manual?: boolean;
-  /** A scale-in ladder's: one stop order per filled rung, all at `stop` (docs/design/entries.md); absent for any other position. */
+  /** An older scale-in ladder's: one stop order per filled rung, all at `stop` (docs/design/entries.md); absent for any other position. */
   stops?: RungStop[];
+  /** A rung of a ladder of independent rungs: its own trade, with its own stop and target. */
+  ladderId?: string;
+  rung?: number;
 }
 
 /** A filled rung's own stop order, at its ladder position's one stop price. */
@@ -299,11 +302,30 @@ export type EntryStatus = 'armed' | 'working' | 'filled' | 'cancelled' | 'ended'
 export interface LadderEntry {
   id: string;
   market: string;
+  /** An older ladder's one stop; an independent one's lowest rung stop. */
   stop: number;
   working: boolean;
   filledQty: number;
   plannedQty: number;
-  rungs: { n: number; price: number; qty: number; status: EntryStatus; orderId: string | null; fillPrice: number | null }[];
+  rungs: LadderRungState[];
+  /** Each rung its own trade (docs/design/entries.md); false for a ladder from an older book. */
+  independent?: boolean;
+  /** An independent ladder's rungs still holding shares, their shares, and how many have a stop working. */
+  openRungs?: number;
+  heldQty?: number;
+  stopsWorking?: number;
+}
+export interface LadderRungState {
+  n: number;
+  price: number;
+  qty: number;
+  status: EntryStatus;
+  orderId: string | null;
+  fillPrice: number | null;
+  /** An independent rung's own stop and target, and its position once filled. */
+  stop?: number | null;
+  target?: number | null;
+  positionId?: string | null;
 }
 
 // ---------------------------------------------------------------- reading answers
@@ -449,6 +471,7 @@ export function parsePositions(raw: unknown): Position[] {
       ...(isObj(o.exitPlan) ? { exitPlan: o.exitPlan as unknown as ExitPlanState } : {}),
       ...(o.manual === true ? { manual: true } : {}),
       ...(Array.isArray(o.stops) ? { stops: parseRungStops(o.stops) } : {}),
+      ...(typeof o.ladderId === 'string' && typeof o.rung === 'number' ? { ladderId: o.ladderId, rung: o.rung } : {}),
     };
   }).filter((p) => p.id);
 }
@@ -547,7 +570,16 @@ export function parseEntries(raw: unknown): { breakouts: BreakoutEntry[]; ladder
     working: l.working === true,
     filledQty: num(l.filledQty),
     plannedQty: num(l.plannedQty),
-    rungs: list(l.rungs, (r) => ({ n: num(r.n), price: num(r.price), qty: num(r.qty), status: oneOf(r.status, ENTRY_STATUSES, 'cancelled'), orderId: textOrNull(r.orderId), fillPrice: numOrNull(r.fillPrice) })),
+    rungs: list(l.rungs, (r): LadderRungState => ({
+      n: num(r.n),
+      price: num(r.price),
+      qty: num(r.qty),
+      status: oneOf(r.status, ENTRY_STATUSES, 'cancelled'),
+      orderId: textOrNull(r.orderId),
+      fillPrice: numOrNull(r.fillPrice),
+      ...('stop' in r ? { stop: numOrNull(r.stop), target: numOrNull(r.target), positionId: textOrNull(r.positionId) } : {}),
+    })),
+    ...(l.independent === true ? { independent: true, openRungs: num(l.openRungs), heldQty: num(l.heldQty), stopsWorking: num(l.stopsWorking) } : {}),
   }));
   return { breakouts, ladders };
 }

@@ -441,6 +441,18 @@ const SCENES = [
     await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
     await page.waitForTimeout(400);
   }, { doc: workspaceWith({ type: 'chart' }) }],
+  // A gap ladder of 20 rungs with Same qty off (the rung list), Advanced open: the body scrolls inside the ticket, the
+  // header and the footer stay in view (ticketScrolls); docked, and in the quick popover.
+  ['chart-ticket-ladder-list', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await ladderList(page);
+    await page.locator('.ct-dock .ct-adv').click({ timeout: 4000 });
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart' }), check: ticketScrolls }],
+  ['chart-ticket-ladder-list-quick', '.ct-dock', async (page) => {
+    await click('.chartcol .ct-q-buy')(page);
+    await ladderList(page);
+  }, { doc: workspaceWith({ type: 'chart' }), check: ticketScrolls }],
   ['chart-ticket-quick', '.ct-dock', click('.chartcol .ct-q-buy'), { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-floating', '.ct-dock', async (page) => {
     await fullTicket()(page);
@@ -470,6 +482,38 @@ async function chartClearOfFigures(page) {
  * The add-panel menu: inside the window, its last module reachable by scrolling it; closed by Escape, by a click
  * outside it and by the window resizing.
  */
+/** The ticket's ladder in the gap input, 20 rungs, Same qty off: its rung list. */
+async function ladderList(page) {
+  await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
+  const rungs = page.locator('.ct-dock .ct-rungs input');
+  await rungs.fill('20');
+  await rungs.press('Tab');
+  await page.locator('.ct-dock .ct-same input').uncheck({ timeout: 4000 });
+  await page.waitForTimeout(400);
+}
+
+/**
+ * The order ticket's body scrolls inside it (docs/design/order-ticket.md): scrolled to its end by the wheel over it, the
+ * last of it shows, and the header and the footer (the place button) stay in the window throughout.
+ */
+async function ticketScrolls(page) {
+  const out = [];
+  const vp = viewportOf(page);
+  const body = page.locator('.ct-dock .ct-body');
+  const box = await body.boundingBox();
+  if (!box) return [issue('missing', '.ct-dock .ct-body', 0)];
+  await page.mouse.move(box.x + 40, box.y + Math.min(40, box.height / 2));
+  for (let i = 0; i < 15; i++) await page.mouse.wheel(0, 400);
+  await page.waitForTimeout(400);
+  const m = await body.evaluate((b) => ({ top: b.scrollTop, max: b.scrollHeight - b.clientHeight }));
+  if (m.max > 1 && m.top < m.max - 1) out.push(issue('clipped', '.ct-dock .ct-body (does not scroll to its end)', m.max - m.top));
+  for (const sel of ['.ct-dock .ct-head', '.ct-dock .ct-go']) {
+    const b = await page.locator(sel).first().boundingBox();
+    if (!b || b.y < -1 || b.y + b.height > vp.height + 1) out.push(issue('outside', `${sel} (window)`, b ? Math.max(-b.y, b.y + b.height - vp.height) : 0));
+  }
+  return out;
+}
+
 async function addMenuReach(page) {
   const out = [];
   const menu = page.locator('.tabtools .menu');

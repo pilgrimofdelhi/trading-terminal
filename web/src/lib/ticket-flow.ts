@@ -21,7 +21,9 @@ export function problemField(p: string): Field {
   if (/^IOC/.test(p)) return 'validity';
   if (/disclosed|after-market|^the tag/i.test(p)) return 'advanced';
   if (/^quantity/i.test(p)) return 'qty';
-  if (/stop-loss/i.test(p)) return 'stopLoss';
+  if (/stop-loss|’s stop\b|^The stop must/i.test(p)) return 'stopLoss';
+  // A ladder's shares per rung, under the size.
+  if (/shares per rung|needs its shares|whole lots of|rungs’ shares/i.test(p)) return 'qty';
   if (/target/i.test(p)) return 'target';
   if (/^trigger|trigger price|stop triggers/i.test(p)) return 'trigger';
   // A breakout's level and buffer, a ladder's ends and rungs: the entry's rows.

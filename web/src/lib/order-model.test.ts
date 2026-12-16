@@ -266,3 +266,47 @@ Deno.test('a ladder position: one stop line for its rung stops, the orders count
   const single = bookLines(M, [], [{ ...p!, stops: undefined }]).at(-1)!;
   assertEquals([single.label, single.tip], ['Stop 60 · −₹1,200.00', undefined]);
 });
+
+Deno.test('a ladder of independent rungs on the chart: calm, each rung its own stop, one summary', () => {
+  const M = 'index:BBB_NS';
+  const L = '20261216-BBB-7';
+  const T0 = 1_781_600_000_000;
+  // Rung 1 stopped out, 2 and 3 held with their own stops (3 with a target), 4 and 5 waiting.
+  const orders = parseOrders([
+    { id: 'P8', market: M, side: 'buy', qty: 10, filledQty: 0, kind: 'limit', price: 196, product: 'intraday', positionId: `${L}-r4`, role: 'entry', stop: 194.05, rung: 4, ladderId: L },
+    { id: 'P9', market: M, side: 'buy', qty: 10, filledQty: 0, kind: 'limit', price: 195, product: 'intraday', positionId: `${L}-r5`, role: 'entry', stop: 193.05, rung: 5, ladderId: L },
+    { id: 'P6', market: M, side: 'sell', qty: 10, filledQty: 0, kind: 'sl', price: 195, trigger: 196.02, product: 'intraday', positionId: `${L}-r2`, role: 'stop' },
+  ]);
+  const positions = parsePositions([
+    { id: `${L}-r3`, market: M, product: 'intraday', qty: 10, entry: 197, stop: 195.0, target: 201, ltp: 197.5, pnl: 5, status: 'open', manual: true, opened: T0 + 3_000, ladderId: L, rung: 3 },
+    { id: `${L}-r2`, market: M, product: 'intraday', qty: 10, entry: 198, stop: 196.0, ltp: 197.5, pnl: -5, status: 'open', manual: true, opened: T0 + 2_000, ladderId: L, rung: 2 },
+    { id: `${L}-r1`, market: M, product: 'intraday', qty: 10, entry: 199, stop: 197.0, ltp: 197, pnl: -21, status: 'closed', manual: true, opened: T0 + 1_000, ladderId: L, rung: 1 },
+  ]);
+  assertEquals([positions[0]!.ladderId, positions[0]!.rung], [L, 3]);
+  const entries = parseEntries({
+    breakouts: [],
+    ladders: [{ id: L, market: M, independent: true, stop: 193.05, working: true, filledQty: 30, plannedQty: 50, openRungs: 2, heldQty: 20, stopsWorking: 2, rungs: [1, 2, 3, 4, 5].map((n) => ({ n, price: 200 - n, qty: 10, status: n <= 3 ? 'filled' : 'working', stop: 0, target: null, positionId: n <= 3 ? `${L}-r${n}` : null })) }],
+  })!;
+  assertEquals([entries.ladders[0]!.independent, entries.ladders[0]!.stopsWorking, entries.ladders[0]!.rungs[0]!.positionId], [true, 2, `${L}-r1`]);
+  const lines = bookLines(M, orders, positions, entries);
+  assertEquals(
+    lines.map((l) => [l.price, l.dash, l.label, l.act?.kind ?? null, l.from ?? null]),
+    [
+      [198, 'dotted', 'Ladder 3/5 filled · 2 stops working · R2 ✓ 10 · −₹5.00', null, null],
+      [196, 'dashed', 'R2', 'stop', T0 + 2_000],
+      [197, 'dotted', '', null, null],
+      [195, 'dashed', 'R3', 'stop', T0 + 3_000],
+      [201, 'dashed', 'R3', 'target', T0 + 3_000],
+      [196, 'dashed', 'R4 · buy 10', 'order', null],
+      [195, 'dashed', 'R5 · buy 10', 'order', null],
+    ],
+  );
+  // A waiting rung's × cancels that rung alone; the stops' and the summary's figures are in their tips.
+  assertEquals(lines[5]!.act, { kind: 'order', id: 'P8', field: 'price', cancel: true });
+  assertEquals(lines[0]!.tip, 'R2 10 @ 198.00 · stop 196.00 · −₹5.00\nR3 10 @ 197.00 · stop 195.00 · target 201.00 · +₹5.00');
+  assertEquals(lines[1]!.tip, 'Rung 2’s stop ₹196.00 · 10 sh · −₹20.00 (drag to move it)');
+  assertEquals([lines[2]!.tip, lines[5]!.tip], ['R3 10 @ 197.00 · stop 195.00 · target 201.00 · +₹5.00', 'Rung 4 · buy 10 at ₹196.00']);
+  // Nothing filled yet: the summary on the top waiting rung.
+  const none = bookLines(M, orders, [], { breakouts: [], ladders: [{ ...entries.ladders[0]!, stopsWorking: 0, rungs: entries.ladders[0]!.rungs.map((r) => ({ ...r, status: 'working' as const })) }] });
+  assertEquals(none.map((l) => l.label), ['Ladder 0/5 filled · 0 stops working · R4 · buy 10', 'R5 · buy 10']);
+});
