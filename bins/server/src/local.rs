@@ -130,10 +130,10 @@ fn password_changed(secrets: &std::path::Path, password: &str) -> std::io::Resul
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    if let Some((salt, fp)) = kept.as_deref().and_then(|t| t.trim().split_once(' ')) {
-        if print(salt) == fp {
-            return Ok(false);
-        }
+    if let Some((salt, fp)) = kept.as_deref().and_then(|t| t.trim().split_once(' '))
+        && print(salt) == fp
+    {
+        return Ok(false);
     }
     let salt = fresh_owner();
     tradoor_brokers::config::write_private(&path, format!("{salt} {}\n", print(&salt)).as_bytes())?;
