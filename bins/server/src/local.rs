@@ -77,13 +77,19 @@ impl Local {
             .await?;
         let id = owner(&client).await?;
         sessions.add_account(&id);
-        match password_changed(secrets, password) {
-            Ok(true) => {
-                let n = sessions.close_via(&id, "local").await?;
-                tracing::info!(sessions = n, "local mode: the password changed; browsers signed in with the old one sign in again");
-            }
-            Ok(false) => {}
-            Err(e) => tracing::warn!(error = %e, "local mode: the password check file could not be read or written"),
+        match password_check(secrets, password) {
+            Ok(PasswordCheck::Same) => {}
+            Ok(PasswordCheck::First) => remember_password(secrets, password),
+            // The new password is written down only once the old sessions are closed: a
+            // database that fails here leaves the change to be acted on at the next start.
+            Ok(PasswordCheck::Changed) => match sessions.close_via(&id, "local").await {
+                Ok(n) => {
+                    tracing::info!(sessions = n, "local mode: the password changed; browsers signed in with the old one sign in again");
+                    remember_password(secrets, password);
+                }
+                Err(e) => tracing::warn!(error = format!("{e:#}"), "local mode: the password changed but the old sessions could not be closed; tried again at the next start"),
+            },
+            Err(e) => tracing::warn!(error = %e, "local mode: the password check file could not be read"),
         }
         let password = (!password.is_empty()).then(|| Sha256::digest(password.as_bytes()).into());
         Ok(Self { password, misses: Mutex::new(HashMap::new()) })
@@ -118,26 +124,40 @@ impl Local {
     }
 }
 
-/// Whether the local password differs from the one the server last started with,
-/// as kept in `{secrets}/local-password.check` (a random salt and the SHA-256 of
-/// salt and password, 0600). The first start with no file writes it and says no:
-/// an upgrade signs no one out.
-fn password_changed(secrets: &std::path::Path, password: &str) -> std::io::Result<bool> {
-    let path = secrets.join("local-password.check");
-    let print = |salt: &str| -> String { Sha256::digest(format!("{salt}\n{password}").as_bytes()).iter().map(|b| format!("{b:02x}")).collect() };
-    let kept = match std::fs::read_to_string(&path) {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+/// What `{secrets}/local-password.check` (a random salt and the SHA-256 of salt
+/// and password, 0600) says of the password the server starts with.
+#[derive(Debug, PartialEq)]
+enum PasswordCheck {
+    /// The one the server last started with.
+    Same,
+    /// No file yet (the first start, or the first after an upgrade): no one is signed out.
+    First,
+    /// Another one (or the file does not read): the old one's sessions end.
+    Changed,
+}
+
+fn password_print(salt: &str, password: &str) -> String {
+    Sha256::digest(format!("{salt}\n{password}").as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn password_check(secrets: &std::path::Path, password: &str) -> std::io::Result<PasswordCheck> {
+    let kept = match std::fs::read_to_string(secrets.join("local-password.check")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PasswordCheck::First),
         Err(e) => return Err(e),
     };
-    if let Some((salt, fp)) = kept.as_deref().and_then(|t| t.trim().split_once(' '))
-        && print(salt) == fp
-    {
-        return Ok(false);
-    }
+    Ok(match kept.trim().split_once(' ') {
+        Some((salt, fp)) if password_print(salt, password) == fp => PasswordCheck::Same,
+        _ => PasswordCheck::Changed,
+    })
+}
+
+/// The password's fingerprint written down (a fresh salt), for the next start to compare with.
+fn remember_password(secrets: &std::path::Path, password: &str) {
     let salt = fresh_owner();
-    tradoor_brokers::config::write_private(&path, format!("{salt} {}\n", print(&salt)).as_bytes())?;
-    Ok(kept.is_some())
+    if let Err(e) = tradoor_brokers::config::write_private(&secrets.join("local-password.check"), format!("{salt} {}\n", password_print(&salt, password)).as_bytes()) {
+        tracing::warn!(error = %e, "local mode: the password check file could not be written");
+    }
 }
 
 /// The local account's id now, for what only the server's owner may do.
@@ -262,13 +282,19 @@ mod tests {
     #[test]
     fn a_changed_password_is_noticed_once_and_a_first_start_signs_no_one_out() {
         let dir = std::env::temp_dir().join(format!("tradoor-local-check-{}-{}", std::process::id(), now_ms()));
-        assert!(!password_changed(&dir, "first password!").unwrap(), "no file yet: an upgrade signs no one out");
-        assert!(!password_changed(&dir, "first password!").unwrap());
+        assert_eq!(password_check(&dir, "first password!").unwrap(), PasswordCheck::First, "no file yet: an upgrade signs no one out");
+        remember_password(&dir, "first password!");
+        assert_eq!(password_check(&dir, "first password!").unwrap(), PasswordCheck::Same);
         let kept = std::fs::read_to_string(dir.join("local-password.check")).unwrap();
         assert!(!kept.contains("first password"), "the password itself is not kept");
-        assert!(password_changed(&dir, "second password").unwrap(), "changed: sessions end");
-        assert!(!password_changed(&dir, "second password").unwrap(), "once");
-        assert!(password_changed(&dir, "").unwrap(), "taken away counts too");
+        assert_eq!(password_check(&dir, "second password").unwrap(), PasswordCheck::Changed, "changed: sessions end");
+        // Not written down (the old sessions could not be closed): noticed again at the next start.
+        assert_eq!(password_check(&dir, "second password").unwrap(), PasswordCheck::Changed);
+        remember_password(&dir, "second password");
+        assert_eq!(password_check(&dir, "second password").unwrap(), PasswordCheck::Same, "once");
+        assert_eq!(password_check(&dir, "").unwrap(), PasswordCheck::Changed, "taken away counts too");
+        std::fs::write(dir.join("local-password.check"), "garbage").unwrap();
+        assert_eq!(password_check(&dir, "second password").unwrap(), PasswordCheck::Changed, "a file that does not read: signed out, never let in");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
