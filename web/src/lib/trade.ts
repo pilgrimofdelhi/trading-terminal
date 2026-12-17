@@ -668,13 +668,21 @@ export function troubleOf(status: number, reason: string | null = null, notFound
 export type Result<T> = { ok: true; value: T } | { ok: false; trouble: Trouble };
 
 /** One request to `/api/trade/*`, owner-authenticated, read by `parse`. */
-export async function call<T>(path: string, init: { method?: string; body?: unknown; notFound?: string }, parse: (raw: unknown) => T | null, fetcher: typeof fetch = fetch): Promise<Result<T>> {
+/** How long a request to `/api/trade` may go unanswered before it is given up (WT-23). */
+export const CALL_TIMEOUT_MS = 30_000;
+
+export async function call<T>(path: string, init: { method?: string; body?: unknown; notFound?: string; timeoutMs?: number }, parse: (raw: unknown) => T | null, fetcher: typeof fetch = fetch): Promise<Result<T>> {
   let res: Response;
   try {
     const headers: Record<string, string> = { ...authHeaders() };
     if (init.body !== undefined) headers['content-type'] = 'application/json';
-    res = await fetcher(`/api/trade${path}`, { method: init.method ?? 'GET', headers, body: init.body === undefined ? undefined : JSON.stringify(init.body) });
-  } catch {
+    const signal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(init.timeoutMs ?? CALL_TIMEOUT_MS) : undefined;
+    res = await fetcher(`/api/trade${path}`, { method: init.method ?? 'GET', headers, body: init.body === undefined ? undefined : JSON.stringify(init.body), signal });
+  } catch (e) {
+    if (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError') && (init.method ?? 'GET') !== 'GET') {
+      // A change asked for and not answered: it may have been made. The same order sent again is never placed twice.
+      return { ok: false, trouble: { kind: 'offline', status: 0, text: 'No answer from the server in time: this may or may not have gone through. Check the orders and positions, then try again.' } };
+    }
     return { ok: false, trouble: troubleOf(0) };
   }
   if (!res.ok) {

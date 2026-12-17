@@ -235,7 +235,9 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
   const [armed, setArmed] = createSignal<string | null>(null);
   const ch = (patch: Partial<Choices>) => setChoices({ ...choices(), ...patch });
   const variants = createMemo(() => variantsOf(choices()));
-  const setup = () => props.setups?.setups[0];
+  /** The setup picked (WT-21): the first until another is chosen. */
+  const [setupId, setSetupId] = createSignal<string | null>(null);
+  const setup = () => props.setups?.setups.find((s) => s.id === setupId()) ?? props.setups?.setups[0];
 
   function submit() {
     const cfg: Record<string, unknown> = { setup: setup()?.id ?? 'pdh-breakout', variants: variants(), carry: carry() };
@@ -269,7 +271,7 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
       <section class="el-box">
         <h3>Setup</h3>
         <div class="el-row">
-          <select class="el-sel" aria-label="Setup" value={setup()?.id ?? 'pdh-breakout'}>
+          <select class="el-sel" aria-label="Setup" value={setup()?.id ?? 'pdh-breakout'} onChange={(e) => setSetupId(e.currentTarget.value || null)}>
             <For each={props.setups?.setups ?? []}>{(s) => <option value={s.id}>{s.name}</option>}</For>
           </select>
           <span class="el-dim el-desc">{setup()?.description ?? 'Loading…'}</span>
@@ -365,7 +367,17 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
             <tbody>
               <For each={props.runs}>
                 {(r) => (
-                  <tr class="pick" onClick={() => props.onOpen(r.id)}>
+                  <tr
+                    class="pick"
+                    tabIndex={0}
+                    onClick={() => props.onOpen(r.id)}
+                    onKeyDown={(e) => {
+                      if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        props.onOpen(r.id);
+                      }
+                    }}
+                  >
                     <td>{runLabel(r).split(' · ')[0]}</td>
                     <td>{r.from && r.to ? `${r.from} → ${r.to}` : '–'}</td>
                     <td class="el-left">

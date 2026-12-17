@@ -3,6 +3,7 @@
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 import {
   api,
+  call,
   clampQty,
   countdownText,
   DEFAULT_SETTINGS,
@@ -219,6 +220,13 @@ Deno.test('fetch errors in plain words: 401, 403, 404, 409 with its reason, 500,
   assertEquals(asked[0]!.init?.method, 'POST');
   assertEquals(JSON.parse(asked[0]!.init!.body as string).product, 'intraday');
   assert('x-tradoor-owner' in (asked[0]!.init!.headers as Record<string, string>) || 'x-tradoor-session' in (asked[0]!.init!.headers as Record<string, string>), 'owner-authenticated');
+
+  // WT-23: a change the server never answers is given up, saying it may have gone through.
+  const hung: typeof fetch = (_u, init) =>
+    new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)));
+  const late = await call('/orders', { method: 'POST', body: {}, timeoutMs: 20 }, () => ({}), hung);
+  assert(!late.ok && late.trouble.kind === 'offline');
+  assertStringIncludes(late.trouble.text, 'may or may not have gone through');
 
   // A ticket gone says so, not "update the server".
   const gone = await api.confirm('t9', 10, mockFetch({ '/api/trade/tickets/t9/confirm': () => new Response('', { status: 404 }) }));
