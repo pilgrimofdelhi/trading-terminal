@@ -91,7 +91,12 @@
 //! covered, so the status never says "up to date" over a run that fetched
 //! nothing; it is tried again in `FAILING_RETRY_MS`. A change of what is kept
 //! (the 5m depth, the older daily bars) runs again at once too, not at the next
-//! night's time. The day's allowance spent, the run waits for IST midnight
+//! night's time. A window reaching the newest completed day that holds no bar
+//! of it does not record that day (the broker may not have finished it at
+//! 16:30, or answer DH-907): the days before are recorded, the newest asked
+//! again; when most markets lack it the run is not counted covered and is tried
+//! again in an hour (`Phase::WaitingForDay`, three runs at most, then the
+//! markets still without it ask again at the next night's run). The day's allowance spent, the run waits for IST midnight
 //! (`Phase::DailyLimit`); the on-demand queue and today's holes are still served.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -172,6 +177,13 @@ const FAILING_RETRY_MS: i64 = 15 * MINUTE;
 const MAX_RATE_WAITS: u32 = 10;
 /// Network errors retried before a request counts as failed.
 const MAX_NETWORK_RETRIES: u32 = 3;
+/// A run that found most markets without a bar on the newest completed day is tried
+/// again after this long, this many times for that day; then the day is counted covered
+/// (the markets without it still ask for it again at the next night's run).
+const DAY_NOT_IN_RETRY_MS: i64 = HOUR;
+const DAY_NOT_IN_TRIES: u32 = 3;
+/// The fewest markets reaching the newest day for a run to judge it not in.
+const DAY_NOT_IN_MIN: usize = 10;
 
 /// How the backfill is getting on: `/api/broker/status`'s `backfill`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -237,6 +249,9 @@ pub enum Phase {
     DailyLimit,
     /// The broker refused request after request (not the token): tried again in `FAILING_RETRY_MS`.
     Failing,
+    /// Most markets had no bar on the newest completed day (the broker's day is not
+    /// in yet): tried again in an hour, `DAY_NOT_IN_TRIES` times.
+    WaitingForDay,
 }
 
 /// The span of days fetched of one market and base, and its last failure.
@@ -333,6 +348,9 @@ pub(crate) enum Outcome {
     NoInstruments,
     /// The broker serves no history.
     NoHistory,
+    /// Most markets had no bar on the newest completed day: the broker has not
+    /// finished it yet. Not covered; tried again in `DAY_NOT_IN_RETRY_MS`.
+    DayNotIn,
 }
 
 /// One market and base to keep.
@@ -391,6 +409,8 @@ pub struct Backfill {
     /// Whether runs go on while the market is open, at a gentler pace
     /// (`TRADOOR_BACKFILL_IN_MARKET_HOURS`, on unless `false`/`0`/`no`/`off`).
     in_hours: bool,
+    /// The run's end the newest day was found not in for, and how many runs found so.
+    day_not_in: Mutex<(i64, u32)>,
     /// How far back 5m bars go, in calendar days; 0 for all (`TRADOOR_INTRADAY_DEPTH_DAYS`).
     depth_5m: i64,
     /// The broker's daily bars before the bhavcopy's, when the bhavcopy is read.
@@ -694,6 +714,7 @@ impl Backfill {
             per_day: REQUESTS_A_DAY,
             fail_streak: FAIL_STREAK,
             token_epoch: std::sync::atomic::AtomicU64::new(0),
+            day_not_in: Mutex::new((0, 0)),
             in_hours: !matches!(std::env::var("TRADOOR_BACKFILL_IN_MARKET_HOURS").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "false" | "0" | "no" | "off"),
         })
     }
@@ -1110,14 +1131,30 @@ impl Backfill {
         }
     }
 
-    /// One window of one job. The bars kept, or why not.
-    async fn fetch(&self, md: &dyn MarketData, job: &Job, from: i64, to: i64) -> Result<usize, BrokerError> {
+    /// The IST midnight starting the newest completed day, when `[from, to)` reaches it.
+    fn newest_day_in(&self, from: i64, to: i64) -> Option<i64> {
+        let end = self.end_at((self.now)());
+        let newest = IstDate::of_ms(end - 1).at_minute(0);
+        (to >= end && from <= newest).then_some(newest)
+    }
+
+    /// One window of one job. The bars kept, and whether the window reached the
+    /// newest completed day (`Some`) and had none of its bars (`Some(true)`), or why not.
+    ///
+    /// A window reaching the newest completed day that holds no bar of it is not
+    /// recorded as having that day (BL-7): the broker may not have finished the
+    /// day yet (an empty answer, or DH-907), and a day recorded is never asked
+    /// again. The days before it are recorded; the newest is asked again later.
+    /// Nor does such a window end the market's walk back (`earliest`).
+    async fn fetch(&self, md: &dyn MarketData, job: &Job, from: i64, to: i64) -> Result<(usize, Option<bool>), BrokerError> {
         match self.ask(md, &job.instrument, job.base, from, to, &job.symbol).await {
             Ok(bars) => {
+                let newest = (job.base != Interval::D1).then(|| self.newest_day_in(from, to)).flatten();
+                let newest_missing = newest.map(|d| !bars.iter().any(|c| c.open_time >= d && c.open_time < to));
                 // Walking back (no span yet, or a window before it): bars that start
                 // late, or none, are the market's first: nothing older is asked again.
                 let walking_back = job.base != Interval::D1 && self.cursor(&job.key).span.is_none_or(|(lo, _)| to <= lo);
-                if walking_back && bars.first().is_none_or(|c| c.open_time >= from + START_SLACK_DAYS * DAY) {
+                if walking_back && newest_missing != Some(true) && bars.first().is_none_or(|c| c.open_time >= from + START_SLACK_DAYS * DAY) {
                     self.record_earliest(&job.key, from);
                 }
                 // Off the async threads: a month's file is read, merged and written.
@@ -1141,8 +1178,12 @@ impl Backfill {
                 .unwrap_or_else(|e| Err(anyhow::anyhow!("writing task: {e}")));
                 match kept {
                     Ok(n) => {
-                        self.record_ok(&job.key, from, to);
-                        Ok(n)
+                        match (newest_missing, newest) {
+                            (Some(true), Some(d)) if from < d => self.record_ok(&job.key, from, d),
+                            (Some(true), _) => {}
+                            _ => self.record_ok(&job.key, from, to),
+                        }
+                        Ok((n, newest_missing))
                     }
                     Err(e) => {
                         tracing::warn!(error = format!("{e:#}"), symbol = job.symbol, base = job.base.as_str(), "keeping backfilled bars");
@@ -1187,6 +1228,8 @@ impl Backfill {
                         continue;
                     }
                     match self.fetch(md, &job, from, to).await {
+                        // The newest day not in at the broker: asked again later, not now.
+                        Ok((_, Some(true))) => break,
                         Ok(_) => {}
                         Err(BrokerError::Auth { .. }) => {
                             self.save();
@@ -1271,6 +1314,9 @@ impl Backfill {
         let (mut done, mut errors, mut bars) = (0usize, 0usize, 0usize);
         let mut daily_fetched = 0usize;
         let mut failed: HashSet<usize> = HashSet::new();
+        // Markets whose window reached the newest completed day, and those with no bar of it
+        // (not asked again in this run).
+        let (mut reached, mut missing): (usize, HashSet<usize>) = (0, HashSet::new());
         // The refusals in a row (not the token's): their markets, and the last one's words.
         let mut streak: Vec<String> = Vec::new();
         let stop = |outcome: Outcome, phase: Phase| {
@@ -1285,7 +1331,7 @@ impl Backfill {
         loop {
             let mut asked = false;
             for (i, job) in jobs.iter().enumerate() {
-                if failed.contains(&i) || held(&job.key) {
+                if failed.contains(&i) || missing.contains(&i) || held(&job.key) {
                     continue;
                 }
                 let Some((from, to)) = self.window_of(job, end, chunk) else { continue };
@@ -1326,7 +1372,13 @@ impl Backfill {
                     tokio::time::sleep(std::time::Duration::from_millis(MARKET_HOURS_GAP_MS)).await;
                 }
                 match self.fetch(md, job, from, to).await {
-                    Ok(n) => {
+                    Ok((n, newest)) => {
+                        if job.base == Interval::M5 {
+                            reached += usize::from(newest.is_some());
+                        }
+                        if newest == Some(true) {
+                            missing.insert(i);
+                        }
                         streak.clear();
                         bars += n;
                         daily_fetched += usize::from(job.base == Interval::D1);
@@ -1383,6 +1435,23 @@ impl Backfill {
         }
 
         let finished = (self.now)();
+        // Most markets without a bar of the newest day: the broker has not finished it.
+        let missing_5m = missing.iter().filter(|&&i| jobs[i].base == Interval::M5).count();
+        if reached >= DAY_NOT_IN_MIN && missing_5m * 2 > reached {
+            let tries = {
+                let mut t = lock(&self.day_not_in);
+                let n = if t.0 == end { t.1 + 1 } else { 1 };
+                *t = (end, n);
+                n
+            };
+            if tries < DAY_NOT_IN_TRIES {
+                tracing::info!(reached, missing = missing_5m, tries, "intraday backfill: the broker has no bars of the newest day for most markets yet; trying again in an hour");
+                lock(&self.state).last_run = Some(finished);
+                lock(&self.progress).last_run = Some(finished);
+                return stop(Outcome::DayNotIn, Phase::WaitingForDay);
+            }
+            tracing::warn!(reached, missing = missing_5m, "intraday backfill: the newest day still missing for most markets; they ask for it again at the next night's run");
+        }
         {
             let mut s = lock(&self.state);
             s.covered_to = Some(end);
@@ -1424,6 +1493,8 @@ impl Backfill {
         let mut seen: Option<TokenInfo> = None;
         // A run stopped as failing: not again before this.
         let mut failing_until: Option<i64> = None;
+        // A run that found the newest day not in at the broker: not again before this.
+        let mut day_wait_until: Option<i64> = None;
         loop {
             let now = (self.now)();
             let Some(md) = (self.adapter)() else {
@@ -1468,6 +1539,11 @@ impl Backfill {
                 self.rest(until - now).await;
                 continue;
             }
+            if let Some(until) = day_wait_until.filter(|&u| u > now) {
+                self.set_phase(Phase::WaitingForDay);
+                self.rest(until - now).await;
+                continue;
+            }
             if self.behind(now) && self.allowed(now) && !self.allowance_left(now) {
                 // The day's requests are spent: on from IST midnight (the on-demand queue still served).
                 self.set_phase(Phase::DailyLimit);
@@ -1479,6 +1555,7 @@ impl Backfill {
                 match self.pass(&*md).await {
                     Outcome::Auth => refused = refusal((self.now)()),
                     Outcome::Failing => failing_until = Some((self.now)() + FAILING_RETRY_MS),
+                    Outcome::DayNotIn => day_wait_until = Some((self.now)() + DAY_NOT_IN_RETRY_MS),
                     Outcome::NoInstruments | Outcome::NoHistory => self.rest(5 * MINUTE).await,
                     Outcome::Done | Outcome::Stopped => {}
                 }
@@ -1953,6 +2030,77 @@ mod tests {
         let calls = md.calls();
         assert_eq!(froms(&calls[first..]), vec![(midnight(2026, 12, 12), midnight(2026, 12, 15))], "from the last stored day on");
         assert_eq!(r.intraday.read("RELIANCE_NS", Interval::M5, midnight(2026, 12, 14), i64::MAX).unwrap().len(), 1);
+    }
+
+    /// `n` markets whose 5m bars stop before `until` (epoch ms).
+    fn fake_until(n: usize, until: i64) -> (FakeBroker, Vec<String>) {
+        let symbols: Vec<String> = (0..n).map(|i| format!("S{i}_NS")).collect();
+        let instruments: Vec<Instrument> = symbols.iter().enumerate().map(|(i, s)| instrument(s, &format!("NSE_EQ:{}", 100 + i))).collect();
+        let bars: Vec<Candle> = year_of_days().into_iter().filter(|c| c.open_time < until).collect();
+        let mut fb = FakeBroker::new().with_instruments(instruments.clone());
+        for i in &instruments {
+            fb = fb.with_history(i.id.clone(), Interval::M5, bars.clone());
+        }
+        (fb, symbols)
+    }
+
+    /// BL-7: a top-up answered with no bar of the newest completed day (the broker not done
+    /// with it yet, or DH-907) does not mark that day fetched: the next run asks for it again.
+    #[tokio::test]
+    async fn a_newest_day_with_no_bars_is_asked_again_not_recorded() {
+        let tmp = temp("newest");
+        let r = rig(&tmp.0, &["S0_NS"], ist(2026, 12, 11, 18, 0));
+        let (full, _) = fake_until(1, i64::MAX);
+        assert_eq!(r.backfill.pass(&*Scripted::new(full)).await, Outcome::Done);
+        // Monday 16:30: the broker has nothing of Monday yet.
+        r.now.store(ist(2026, 12, 14, 16, 30), Ordering::Relaxed);
+        let (early, _) = fake_until(1, midnight(2026, 12, 14));
+        let md = Scripted::new(early);
+        assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+        assert_eq!(md.calls().len(), 1, "asked once in the run, not again and again");
+        assert_eq!(r.backfill.cursor("S0_NS/5m").span.map(|s| s.1), Some(midnight(2026, 12, 14)), "Monday not recorded");
+        assert_eq!(r.backfill.cursor("S0_NS/5m").earliest, None);
+        // Tuesday night: Monday is asked for again and kept.
+        r.now.store(ist(2026, 12, 15, 16, 30), Ordering::Relaxed);
+        let (full, _) = fake_until(1, i64::MAX);
+        let md = Scripted::new(full);
+        assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+        assert_eq!(froms(&md.calls()), vec![(midnight(2026, 12, 14), midnight(2026, 12, 16))]);
+        assert_eq!(r.intraday.read("S0_NS", Interval::M5, midnight(2026, 12, 14), midnight(2026, 12, 15)).unwrap().len(), 1, "Monday's bars in");
+    }
+
+    /// BL-7: most markets without a bar of the newest day: the broker's day is not in. The
+    /// run is not counted covered and tries again later, a few times, then gives the day up
+    /// to the next night's run.
+    #[tokio::test]
+    async fn a_day_the_broker_has_not_finished_is_tried_again_later() {
+        let tmp = temp("notin");
+        let (full, symbols) = fake_until(DAY_NOT_IN_MIN, i64::MAX);
+        let names: Vec<&str> = symbols.iter().map(String::as_str).collect();
+        let r = rig(&tmp.0, &names, ist(2026, 12, 11, 18, 0));
+        assert_eq!(r.backfill.pass(&*Scripted::new(full)).await, Outcome::Done);
+        let monday = ist(2026, 12, 14, 16, 30);
+        r.now.store(monday, Ordering::Relaxed);
+        for _ in 1..DAY_NOT_IN_TRIES {
+            let (early, _) = fake_until(DAY_NOT_IN_MIN, midnight(2026, 12, 14));
+            assert_eq!(r.backfill.pass(&*Scripted::new(early)).await, Outcome::DayNotIn);
+            assert!(r.backfill.behind(monday), "not up to date");
+            assert_eq!(r.backfill.progress().phase, Phase::WaitingForDay);
+        }
+        // Later that evening the broker has the day: it is fetched.
+        let (full, _) = fake_until(DAY_NOT_IN_MIN, i64::MAX);
+        assert_eq!(r.backfill.pass(&*Scripted::new(full)).await, Outcome::Done);
+        assert!(!r.backfill.behind(monday));
+        assert_eq!(r.intraday.read("S3_NS", Interval::M5, midnight(2026, 12, 14), midnight(2026, 12, 15)).unwrap().len(), 1);
+        // A day that never comes in: given up after the tries (covered), not retried all night.
+        r.now.store(ist(2026, 12, 15, 16, 30), Ordering::Relaxed);
+        let mut outcomes = Vec::new();
+        for _ in 0..DAY_NOT_IN_TRIES {
+            let (early, _) = fake_until(DAY_NOT_IN_MIN, midnight(2026, 12, 15));
+            outcomes.push(r.backfill.pass(&*Scripted::new(early)).await);
+        }
+        assert_eq!(outcomes.last(), Some(&Outcome::Done));
+        assert_eq!(r.backfill.cursor("S3_NS/5m").span.map(|s| s.1), Some(midnight(2026, 12, 15)), "Tuesday still not recorded: asked again the next night");
     }
 
     #[tokio::test]
