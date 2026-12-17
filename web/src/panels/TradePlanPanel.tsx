@@ -250,7 +250,7 @@ function RiskBar() {
             </Show>
             <div class="tp-meters">
               <Bar label="Open risk" value={`${rupees(x().v.open.rs)} · ${pct(x().v.open.pct)} of ${pct(x().v.open.limit, 1)}`} fill={x().v.open.fill} tone={x().v.open.tone} tip="What all open trades lose if every stop is hit, against the open-risk limit. Moving a stop to breakeven frees it; profit does not." />
-              <Bar label="Daily loss" value={`${rupees(x().v.loss.rs)} · ${pct(x().v.loss.pct)} of ${pct(x().v.loss.limit, 1)}`} fill={x().v.loss.fill} tone={x().v.loss.tone} tip="Today’s booked losses plus the worst case at current stops. At the limit, no new entries today." />
+              <Bar label="Daily loss" value={`${rupees(x().v.loss.rs)} · ${pct(x().v.loss.pct)} of ${pct(x().v.loss.limit, 1)}`} fill={x().v.loss.fill} tone={x().v.loss.tone} tip="Today’s net booked loss (profits offset losses) plus the worst case at current stops. At the limit, no new entries today." />
               <Bar label="MTF value" value={`${rupees(x().v.mtf.rs)} · ${x().v.mtf.x.toFixed(2)}× of ${x().v.mtf.cap}×`} fill={x().v.mtf.fill} tone={x().v.mtf.tone} tip="All carried (MTF) positions together, as a multiple of capital, against its cap" />
               <div class="tp-gap" data-tip="What all positions held overnight lose if the market opens this much lower. Shown, not capped.">
                 <span>Overnight</span>

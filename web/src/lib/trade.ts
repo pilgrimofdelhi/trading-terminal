@@ -1093,7 +1093,7 @@ export const FIELDS: readonly Field[] = [
   n('riskPct', 'Capital & risk', 'Risk per trade', '% of capital', 'What one trade loses if its stop is hit.', 0.05, 5, 0.05),
   n('maxNotionalPct', 'Capital & risk', 'Largest position', '% of capital', 'A single position is never worth more than this.', 1, 500, 1),
   n('openRiskPct', 'Capital & risk', 'Open risk limit', '% of capital', 'Most you can lose across all open trades at their stops.', 0.1, 20, 0.1),
-  n('dailyLossPct', 'Capital & risk', 'Daily loss limit', '% of capital', 'No new trades once today’s losses (booked + at current stops) reach this.', 0.1, 20, 0.1),
+  n('dailyLossPct', 'Capital & risk', 'Daily loss limit', '% of capital', 'No new trades once today’s net loss (booked, profits offsetting losses, + at current stops) reaches this.', 0.1, 20, 0.1),
   t('entryStart', 'Entry', 'Entries from', 'No entry before this time.'),
   t('entryEnd', 'Entry', 'Entries until', 'No new trades after this time.'),
   n('rvolMin', 'Entry', 'Minimum RVol', '× normal', 'Volume must be at least this many times normal for the time of day.', 0.5, 20, 0.1),

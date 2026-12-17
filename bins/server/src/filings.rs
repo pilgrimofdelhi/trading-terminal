@@ -640,10 +640,10 @@ impl Filings {
         }
         let _turn = self.on_demand.acquire().await?;
         // Read meanwhile by the ask ahead of this one.
-        if let Some((at, l)) = self.companies.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-            if now_ms() - at < COMPANY_FOR {
-                return Ok((**l).clone());
-            }
+        if let Some((at, l)) = self.companies.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
+            && now_ms() - at < COMPANY_FOR
+        {
+            return Ok((**l).clone());
         }
         let today = (now_ms() + IST).div_euclid(DAY);
         let mut got = parse_bse(&serde_json::json!({ "Table": self.bse_rows(today - 730, today, Some(code)).await? }));

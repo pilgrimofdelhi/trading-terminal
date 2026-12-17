@@ -2093,7 +2093,7 @@ impl Chart {
             // A market with a session counts 1D and 5D in its trading days: 1D on
             // a stock's 5m chart is today's session, not the last 24 hours, which
             // were half of yesterday's too.
-            Some(d) if self.session_len > 0 && d >= 1.0 && d < 7.0 && self.timeframe.source().interval.ms().is_some_and(|ms| ms < DAY) => {
+            Some(d) if self.session_len > 0 && (1.0..7.0).contains(&d) && self.timeframe.source().interval.ms().is_some_and(|ms| ms < DAY) => {
                 let day = |t: i64| (t - self.session_anchor.rem_euclid(DAY)).div_euclid(DAY);
                 let (mut days, mut last, mut count) = (0, None, 0usize);
                 for c in self.candles.iter().rev() {

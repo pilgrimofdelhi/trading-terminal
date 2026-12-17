@@ -547,7 +547,6 @@ async fn a_window_without_candles_is_empty_not_a_refusal() {
 /// renewal of the old one, answered after, does not overwrite it.
 #[tokio::test]
 async fn a_token_pasted_during_a_renewal_is_not_overwritten_by_it() {
-    use tradoor_brokers::Adapter;
     let old = token_for(CLIENT, 2);
     let renewed = token_for(CLIENT, 26);
     let pasted = token_for(CLIENT, 25);

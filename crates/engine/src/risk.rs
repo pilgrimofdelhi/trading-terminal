@@ -87,7 +87,8 @@ pub struct RiskBook {
     /// Net realised P&L today.
     pub realised: f64,
     /// Today's realised losses alone (rupees, positive), no profit set against them.
-    /// Kept for display; the daily loss limit counts the net (`realised`).
+    /// Not used by the daily loss limit, which counts the net (`realised`, the owner's
+    /// choice); kept in `book.json` (`serde(default)`: older books read with 0).
     #[serde(default)]
     pub losses: f64,
     /// Set once the daily loss limit is hit; stays for the day.
