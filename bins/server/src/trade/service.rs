@@ -1884,6 +1884,13 @@ impl Inner {
         if !(price.is_finite() && price > 0.0) {
             return false;
         }
+        // TC-12: no order is filled, no stop judged and no entry weighed on a print before
+        // the session's open (the pre-open auction's): a carried MTF position meets the new
+        // day at the open (`on_session_open`'s gap rule, today's stop). LiveHub's aggregator
+        // already keeps such ticks out (bars.rs `OutsideSession`); this holds whatever the source.
+        if env.clock.session_open_ms(env.today()).is_some_and(|o| ts < o) {
+            return false;
+        }
         let ours = self.st.orders.values().any(|r| r.market == market);
         let planned = self.plan.items.iter().position(|i| i.market == market);
         let positions: Vec<usize> = (0..self.st.positions.len()).filter(|&i| self.st.positions[i].p.is_open() && self.st.positions[i].p.market == market).collect();

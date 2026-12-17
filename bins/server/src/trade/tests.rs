@@ -525,6 +525,23 @@ async fn an_mtf_position_is_re_stopped_each_morning_and_exits_on_a_gap() {
     assert!(t.journal(MON.add_days(2)).iter().any(|l| l["type"] == "closed" && l["product"] == "mtf"));
 }
 
+/// TC-12: a pre-open print under yesterday's stop neither fills the stop nor starts an
+/// exit: the position meets the day at the open, where the gap rule judges it (end to end,
+/// through LiveHub, which keeps pre-open ticks out).
+#[tokio::test]
+async fn a_pre_open_print_does_not_stop_out_a_carried_position() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    mtf_before_tuesday_open(&mut t).await;
+    let qty = t.position(A)["qty"].as_u64().unwrap() as u32;
+    assert_eq!(stops_of(&t, A), [(tradoor_brokers::Product::Mtf, qty, 99.0)]);
+    t.tick(A, 9, 8, 0, 97.0).await;
+    let p = t.position(A);
+    assert_eq!((p["status"].clone(), p["exitReason"].clone()), (json!("open"), Value::Null), "{p}");
+    assert_eq!(stops_of(&t, A), [(tradoor_brokers::Product::Mtf, qty, 99.0)], "the stop did not fill on a pre-open print");
+    t.tick(A, 9, 15, 5, 103.0).await;
+    assert_eq!(t.position(A)["status"], "open");
+}
+
 #[tokio::test]
 async fn the_kill_switch_cancels_exits_and_turns_the_day_off() {
     let mut t = T::new(settings(Mode::Auto)).await;
