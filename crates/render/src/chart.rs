@@ -2072,13 +2072,7 @@ impl Chart {
         if n == 0 {
             return;
         }
-        let bars = match days {
-            None => n,
-            Some(d) => {
-                let from = self.candles[n - 1].open_time as f64 - d * DAY as f64;
-                self.candles.iter().rev().take_while(|c| c.open_time as f64 >= from).count().max(8.min(n))
-            }
-        };
+        let bars = self.range_bars(days);
         self.time.bars = self.total_bars();
         self.time.show_last(bars as f64 + if self.live.is_some() { 1.0 } else { 0.0 }, self.right_bars());
         self.view_ready = true;
@@ -2089,6 +2083,37 @@ impl Chart {
         }
         self.note_auto(was);
         self.touch();
+    }
+
+    /// How many of the last closed bars a range of `days` covers (all of them for none).
+    fn range_bars(&self, days: Option<f64>) -> usize {
+        let n = self.candles.len();
+        match days {
+            None => n,
+            // A market with a session counts 1D and 5D in its trading days: 1D on
+            // a stock's 5m chart is today's session, not the last 24 hours, which
+            // were half of yesterday's too.
+            Some(d) if self.session_len > 0 && d >= 1.0 && d < 7.0 && self.timeframe.source().interval.ms().is_some_and(|ms| ms < DAY) => {
+                let day = |t: i64| (t - self.session_anchor.rem_euclid(DAY)).div_euclid(DAY);
+                let (mut days, mut last, mut count) = (0, None, 0usize);
+                for c in self.candles.iter().rev() {
+                    let this = day(c.open_time);
+                    if last != Some(this) {
+                        days += 1;
+                        last = Some(this);
+                        if f64::from(days) > d.floor() {
+                            break;
+                        }
+                    }
+                    count += 1;
+                }
+                count.max(8.min(n))
+            }
+            Some(d) => {
+                let from = self.candles[n - 1].open_time as f64 - d * DAY as f64;
+                self.candles.iter().rev().take_while(|c| c.open_time as f64 >= from).count().max(8.min(n))
+            }
+        }
     }
 
     /// The bars from `from` to `to` (ms) fill the plot, a few bars of room either
@@ -7886,6 +7911,30 @@ mod tests {
         d.set_events(vec![EventMark { at: day0 + DAY, kind: 2 }]);
         d.render(day0 + 3 * DAY);
         assert_eq!(d.event_places(&d.panes[0])[0].1, d.time.x(1.0) as f32);
+    }
+
+    #[test]
+    fn a_stocks_one_and_five_day_ranges_are_its_trading_days() {
+        let day0 = 1_789_344_000_000; // Monday 2026-09-14T00:00Z
+        // Mon to Fri and the next Monday: six sessions of 75 five-minute bars.
+        let days = [0, 1, 2, 3, 4, 7];
+        let bars: Vec<Candle> = days
+            .iter()
+            .flat_map(|d| (0..75).map(move |k| Candle { open_time: day0 + d * DAY + 13_500_000 + k * 300_000, open: 1.0, high: 2.0, low: 0.5, close: 1.5, volume: 1.0, quote_volume: None, taker_buy: None }))
+            .collect();
+        let shown = |anchored: bool, days: f64| {
+            let mut c = Chart::new(ChartTimeframe::parse("5m").unwrap());
+            c.resize(1000.0, 600.0, 1.0);
+            if anchored {
+                c.set_session_anchor(13_500_000);
+                c.set_session_len(22_500_000);
+            }
+            c.set_candles(bars.clone());
+            c.range_bars(Some(days))
+        };
+        assert_eq!(shown(true, 1.0), 75, "today's session alone");
+        assert_eq!(shown(true, 5.0), 375, "five sessions over the weekend");
+        assert_eq!(shown(false, 5.0), 3 * 75 + 1, "a market with no session: five calendar days, three sessions");
     }
 
     #[test]
