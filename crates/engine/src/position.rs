@@ -518,8 +518,9 @@ impl Position {
                 mfe_r: self.mfe_r(),
                 product: self.product,
             });
-        } else if role == OrderRole::Stop && self.exit_plan.is_some() && self.partial.is_some() && self.exit.is_none() {
-            // The stop covered all but a working target's shares: those go too, now.
+        } else if role == OrderRole::Stop && self.exit.is_none() && self.partial.is_some_and(|pp| self.exit_plan.is_some() || self.qty <= pp.qty) {
+            // The stop covered all but a working target's (or the rulebook's or the owner's partial's)
+            // shares: those, on no stop now, go too.
             self.start_exit(reason, sell_limit(price, AGGRESSIVE_EXIT_PCT, self.tick), false, now_ms, &mut out);
         }
         out
@@ -959,6 +960,21 @@ pub(crate) mod tests {
             // Once only.
             assert!(p.on_tick(105.0, 3, &s).actions.is_empty());
         }
+    }
+
+    /// TC-6: the breakeven stop fills while the rulebook's partial (a
+    /// marketable limit) is still working unfilled: the partial's shares,
+    /// on no stop, go out at once with the rest's reason.
+    #[test]
+    fn a_stop_filling_under_a_working_partial_sells_the_partial_s_shares_too() {
+        let s = Settings::default();
+        let mut p = pos(100.0, 99.0, 100);
+        p.on_tick(104.2, 1, &s);
+        assert_eq!((p.partial.map(|x| x.qty), p.stop_qty()), (Some(50), 50));
+        let out = p.on_fill(OrderRole::Stop, 50, 100.0, 2);
+        assert_eq!(p.qty, 50);
+        assert_eq!(actions(&out), ["exit 50@98 Breakeven"]);
+        assert_eq!(p.partial, None);
     }
 
     #[test]
