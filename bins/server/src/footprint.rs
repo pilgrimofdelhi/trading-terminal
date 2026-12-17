@@ -68,7 +68,6 @@ const FLUSH: Duration = Duration::from_secs(10);
 /// smaller than a float, and a thousandth of a coin is below any exchange's
 /// smallest trade.
 const SCALE: f64 = 1_000.0;
-const RETRY_SECS: [u64; 5] = [1, 3, 5, 10, 30];
 const SILENCE: Duration = Duration::from_secs(90);
 const NO_TRADES: Duration = Duration::from_secs(150);
 const PING: Duration = Duration::from_secs(15);
@@ -191,15 +190,18 @@ async fn follow(market: String, it: Arc<Footprint>) {
     if urls.is_empty() {
         return;
     }
-    let (mut attempt, mut at) = (0, 0);
+    let (mut backoff, mut at) = (trades::Backoff::default(), 0);
     loop {
         let url = urls[at % urls.len()];
-        if let Err(e) = session(&market, venue, url, &it).await {
+        let started = Instant::now();
+        let ended = session(&market, venue, url, &it).await;
+        if let Err(e) = &ended {
             tracing::warn!(venue = venue.id(), url, error = %e, "footprint stream lost");
-            sleep(Duration::from_secs(RETRY_SECS[attempt.min(RETRY_SECS.len() - 1)])).await;
-            (attempt, at) = (attempt + 1, at + 1);
-        } else {
-            attempt = 0;
+        }
+        // A socket closed as soon as it opened is waited out like an error.
+        if let Some(wait) = backoff.after(ended.is_err(), started.elapsed()) {
+            sleep(wait).await;
+            at += 1;
         }
     }
 }

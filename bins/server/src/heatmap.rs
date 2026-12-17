@@ -75,7 +75,6 @@ const MAX_COLUMNS: i64 = 4_000;
 const FLUSH: Duration = Duration::from_secs(60);
 /// Levels further than this share of the price are let go: no row reaches them.
 const REACH: f64 = 0.06;
-const RETRY_SECS: [u64; 5] = [1, 3, 5, 10, 30];
 const SILENCE: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy)]
@@ -285,16 +284,18 @@ impl Heatmap {
 
 async fn follow(it: Arc<Heatmap>, doh: Arc<Doh>, m: Market) {
     let http = reqwest::Client::builder().dns_resolver(doh.resolver()).timeout(Duration::from_secs(15)).build().unwrap_or_default();
-    let (mut attempt, mut at) = (0usize, 0usize);
+    let (mut backoff, mut at) = (crate::trades::Backoff::default(), 0usize);
     loop {
         let url = STREAMS[at % STREAMS.len()];
-        match session(&it, &doh, &http, url, m).await {
-            Ok(()) => attempt = 0,
-            Err(e) => {
-                tracing::warn!(market = m.market, url, error = %e, "heatmap book lost");
-                sleep(Duration::from_secs(RETRY_SECS[attempt.min(RETRY_SECS.len() - 1)])).await;
-                (attempt, at) = (attempt + 1, at + 1);
-            }
+        let started = Instant::now();
+        let ended = session(&it, &doh, &http, url, m).await;
+        if let Err(e) = &ended {
+            tracing::warn!(market = m.market, url, error = %e, "heatmap book lost");
+        }
+        // A socket closed as soon as it opened is waited out like an error.
+        if let Some(wait) = backoff.after(ended.is_err(), started.elapsed()) {
+            sleep(wait).await;
+            at += 1;
         }
     }
 }
