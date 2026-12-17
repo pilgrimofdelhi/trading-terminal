@@ -354,6 +354,8 @@ async fn security_headers(req: Request, next: Next) -> Response {
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("strict-origin-when-cross-origin"));
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    // As nginx says it: a trading page has no use for the camera, microphone, location or payments.
+    h.insert("permissions-policy", HeaderValue::from_static("camera=(), microphone=(), geolocation=(), payment=()"));
     res
 }
 
@@ -558,6 +560,21 @@ mod tests {
         assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
         assert_eq!(missing.headers()["cache-control"], "no-cache", "a missing partition is not cached for a year");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Local mode serves the page itself, with no nginx in front: the headers nginx adds come from here.
+    #[tokio::test]
+    async fn the_server_alone_sends_the_security_headers() {
+        let app: Router = Router::new().route("/x", get(|| async { "ok" })).layer(middleware::from_fn(security_headers));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let res = reqwest::get(format!("http://{addr}/x")).await.unwrap();
+        let h = res.headers();
+        assert_eq!(h["x-content-type-options"], "nosniff");
+        assert_eq!(h["x-frame-options"], "DENY");
+        assert_eq!(h["referrer-policy"], "strict-origin-when-cross-origin");
+        assert_eq!(h["permissions-policy"], "camera=(), microphone=(), geolocation=(), payment=()");
     }
 
     #[test]

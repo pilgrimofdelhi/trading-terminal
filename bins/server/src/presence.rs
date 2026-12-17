@@ -331,13 +331,10 @@ const ADMIN_USERNAME: &str = "rsalianto";
 /// Whether this request comes from a live Telegram session of the admin
 /// account. No session, or one that has ended, is answered without the database.
 async fn admin_session(state: &AppState, headers: &HeaderMap) -> bool {
-    if state.local.is_some() {
-        return true;
-    }
     let Some(token) = headers.get(crate::session::SESSION_HEADER).and_then(|v| v.to_str().ok()) else { return false };
     let key = crate::session::hash(token);
-    if state.sessions.live_hash(&key).is_none() {
-        return false;
+    if let Some(known) = admin_without_database(state.local.is_some(), state.sessions.live_hash(&key).is_some()) {
+        return known;
     }
     let read = async {
         let client = state.pool.get().await?;
@@ -354,6 +351,20 @@ async fn admin_session(state: &AppState, headers: &HeaderMap) -> bool {
         tracing::warn!(error = %e, "admin: the session's account");
         false
     })
+}
+
+/// What the session alone says of an admin request, `None` where the database
+/// must say whose it is. No live session is never the admin. Local mode has one
+/// account, the owner's, and any live session is its; without one, the key
+/// alone (sent by any device that reaches the port) used to open the page.
+fn admin_without_database(local: bool, live_session: bool) -> Option<bool> {
+    if !live_session {
+        Some(false)
+    } else if local {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 /// A refusal counted against the wrong-key limits: past a few a minute, not even read.
@@ -534,6 +545,14 @@ fn load() -> Option<[f64; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_mode_admin_needs_a_live_session_not_the_key_alone() {
+        assert_eq!(admin_without_database(true, false), Some(false), "local mode, no session: the key alone opens nothing");
+        assert_eq!(admin_without_database(true, true), Some(true), "local mode: the one account's session");
+        assert_eq!(admin_without_database(false, false), Some(false));
+        assert_eq!(admin_without_database(false, true), None, "a public server asks the database whose session it is");
+    }
 
     fn presence(key: Option<&str>) -> Presence {
         Presence::new(key.map(str::to_string))
