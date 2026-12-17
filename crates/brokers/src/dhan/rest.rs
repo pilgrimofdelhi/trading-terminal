@@ -138,7 +138,8 @@ fn candles(body: &str, time: impl Fn(i64) -> i64) -> Result<Vec<Candle>> {
         return Err(BrokerError::Decode("chart answer: arrays of different lengths".into()));
     }
     Ok((0..n)
-        .filter(|&i| c.timestamp[i].is_finite())
+        // A timestamp past any real date (a corrupt answer) would overflow the times worked from it.
+        .filter(|&i| c.timestamp[i].is_finite() && c.timestamp[i].abs() < 1e12)
         .map(|i| Candle {
             open_time: time(c.timestamp[i].round() as i64),
             open: c.open[i],
@@ -153,13 +154,13 @@ fn candles(body: &str, time: impl Fn(i64) -> i64) -> Result<Vec<Candle>> {
 
 /// An intraday bar's open time: epoch seconds, true UTC (verified).
 fn intraday_time(secs: i64) -> i64 {
-    secs * 1000
+    secs.saturating_mul(1000)
 }
 
 /// A daily bar's open time: Dhan's is 00:00 IST; here, as the bhavcopy's, UTC
 /// midnight of that date.
 fn daily_time(secs: i64) -> i64 {
-    (secs * 1000 + IST_MS).div_euclid(DAY) * DAY
+    secs.saturating_mul(1000).saturating_add(IST_MS).div_euclid(DAY) * DAY
 }
 
 /// An error answer, any of its three shapes, as a `BrokerError`.
@@ -541,6 +542,17 @@ mod tests {
     const RELIANCE_5M: &str = include_str!("../../tests/fixtures/dhan/intraday-reliance-5m-20261214.json");
     const NIFTY_5M: &str = include_str!("../../tests/fixtures/dhan/intraday-nifty-5m-20261214.json");
     const RELIANCE_1D: &str = include_str!("../../tests/fixtures/dhan/daily-reliance-20261201-20261212.json");
+
+    #[test]
+    fn a_corrupt_timestamp_is_skipped_not_overflowed() {
+        let body = r#"{"open":[1,2],"high":[1,2],"low":[1,2],"close":[1,2],"volume":[1,2],"timestamp":[1.7967015E9,9.3E18]}"#;
+        for time in [intraday_time as fn(i64) -> i64, daily_time] {
+            let bars = candles(body, time).unwrap();
+            assert_eq!(bars.len(), 1);
+        }
+        assert_eq!(intraday_time(i64::MAX), i64::MAX);
+        let _ = daily_time(i64::MAX);
+    }
 
     #[test]
     fn chart_answers_read_with_float_timestamps() {
