@@ -447,6 +447,10 @@ async fn main() -> anyhow::Result<()> {
                 Some(r) => rvol::Rvol::start_with(live.clone(), &intraday, &brokers.clock, &cli.data_dir, r.now_fn()),
                 None => rvol::Rvol::start(live.clone(), &intraday, &brokers.clock, &cli.data_dir),
             };
+            {
+                let indices = indices.clone();
+                rvol.set_actions(Arc::new(move |symbol: &str| indices.daily_of(symbol)));
+            }
             let account = broker_account::AccountSync::start(&brokers, live.clone(), &cli.data_dir);
             let mtf = mtf::Mtf::open(&cli.data_dir, &doh);
             // Phase C: paper trading only; its orders go to its own PaperBroker.

@@ -33,7 +33,8 @@
 //! (`TRADOOR_INTRADAY_ADJUST`), `auto` by default, which compares the day's
 //! last close with the adjusted daily close and takes the factor that brings
 //! them together, `on` scales by every factor after the day as the daily bars
-//! are, `off` never.
+//! are, `off` never. Volumes (but under `off`) are scaled by every factor
+//! after the day in either mode: the broker never adjusts them.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -486,7 +487,11 @@ fn in_session(open_time: i64) -> bool {
     (NSE_ANCHOR..NSE_CLOSE).contains(&open_time.rem_euclid(DAY))
 }
 
-/// Each day's bars scaled as `scale_of` says: prices by the factor, volumes by its inverse.
+/// Each day's bars scaled as `scale_of` says: prices by the factor; volumes
+/// by the inverse of every factor after the day, whatever the prices took:
+/// the broker adjusts prices as of the day it is fetched, never volumes
+/// (dhan-api.md §3.3), so a day fetched after a split has its prices
+/// adjusted and its volume raw.
 fn adjust(mut bars: Vec<Candle>, daily: &Daily, mode: Adjust) -> Vec<Candle> {
     if daily.actions.is_empty() || mode == Adjust::Off {
         return bars;
@@ -496,13 +501,15 @@ fn adjust(mut bars: Vec<Candle>, daily: &Daily, mode: Adjust) -> Vec<Candle> {
         let day = bars[i].open_time.div_euclid(DAY);
         let end = i + bars[i..].iter().take_while(|c| c.open_time.div_euclid(DAY) == day).count();
         let f = scale_of(day, bars[end - 1].close, daily, mode);
-        if f != 1.0 {
+        let v: f64 = daily.actions.iter().filter(|(d, _)| *d > day).map(|(_, f)| *f).product();
+        let v = if v.is_finite() && v > 0.0 { v } else { 1.0 };
+        if f != 1.0 || v != 1.0 {
             for c in &mut bars[i..end] {
                 c.open *= f;
                 c.high *= f;
                 c.low *= f;
                 c.close *= f;
-                c.volume /= f;
+                c.volume /= v;
                 c.quote_volume = None;
             }
         }
@@ -751,10 +758,14 @@ mod tests {
         let (_tmp, s) = store("split-off", Adjust::Off);
         write(&s);
         assert_eq!(s.bars("RELIANCE_NS", ChartTimeframe::H1, None, None, 100, &daily)[0].close, 200.0);
-        // The broker's history adjusted already: auto leaves it, on would halve it again.
+        // The broker's history adjusted already: auto leaves its prices, on would halve them again.
         let (_tmp, s) = store("split-adjusted", Adjust::Auto);
         s.write("RELIANCE_NS", Interval::M5, &session("2026-12-09", Interval::M5, 100.0)).unwrap();
-        assert_eq!(s.bars("RELIANCE_NS", ChartTimeframe::H1, None, None, 100, &daily)[0].close, 100.0);
+        let hours = s.bars("RELIANCE_NS", ChartTimeframe::H1, None, None, 100, &daily);
+        assert_eq!(hours[0].close, 100.0);
+        // Dhan never adjusts volumes (dhan-api.md §3.3): they double all the same, or the
+        // day before a split trades half the shares of the days after it (RVol's baseline).
+        assert_eq!(hours[0].volume, 240.0, "a price-adjusted day's volume still scales");
     }
 
     #[test]

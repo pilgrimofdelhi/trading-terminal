@@ -79,7 +79,13 @@ pub struct Rvol {
     dir: PathBuf,
     cache: Mutex<Cache>,
     now: Clock,
+    /// A stock's corporate actions (`Indices::daily_of`): the baseline's days
+    /// before a split are scaled to today's shares, as a chart's are.
+    actions: std::sync::OnceLock<Actions>,
 }
+
+/// A stock's corporate actions and adjusted closes, by symbol.
+pub type Actions = Arc<dyn Fn(&str) -> crate::intraday::Daily + Send + Sync>;
 
 /// Why a market has no reading.
 fn reason_of(symbol: &str) -> &'static str {
@@ -111,7 +117,12 @@ impl Rvol {
 
     /// The service, no task started (tests).
     pub fn new(live: Option<Arc<LiveHub>>, intraday: Arc<Intraday>, clock: NseClock, data_dir: &Path, now: Clock) -> Arc<Self> {
-        Arc::new(Self { live, intraday, clock, dir: data_dir.join("intraday").join("rvol"), cache: Mutex::default(), now })
+        Arc::new(Self { live, intraday, clock, dir: data_dir.join("intraday").join("rvol"), cache: Mutex::default(), now, actions: std::sync::OnceLock::new() })
+    }
+
+    /// Where the stocks' corporate actions come from (once; later calls are ignored).
+    pub fn set_actions(&self, actions: Actions) {
+        let _ = self.actions.set(actions);
     }
 
     fn file(&self, date: IstDate) -> PathBuf {
@@ -176,6 +187,11 @@ impl Rvol {
                 tracing::warn!(error = format!("{e:#}"), symbol, "reading 5m bars for RVol");
                 return None;
             }
+        };
+        // Volumes before a split or bonus in today's shares (the store keeps them raw).
+        let bars = match self.actions.get() {
+            Some(actions) => self.intraday.adjusted(bars, &actions(symbol)),
+            None => bars,
         };
         let mut by_day: BTreeMap<IstDate, Vec<Candle>> = days.iter().map(|d| (*d, Vec::new())).collect();
         for c in bars {
@@ -531,6 +547,28 @@ mod tests {
         f.rvol.readings(&markets(&["index:RELIANCE_NS"]));
         assert!(f.dir.join("intraday/rvol/20261215.json").exists());
         assert!(!f.dir.join("intraday/rvol/20261214.json").exists());
+    }
+
+    /// A two-for-one split a week ago: the baseline's days before it are
+    /// counted in today's shares, or RVol reads double for 20 sessions.
+    #[test]
+    fn the_baseline_counts_days_before_a_split_in_todays_shares() {
+        let dir = temp_dir();
+        let intraday = Intraday::with_adjust(&dir, crate::intraday::Adjust::Auto);
+        let f = fixture(None, Some(intraday), at(12, 0, 0));
+        let days = NseClock::new().trading_days_back(MON, 30);
+        let ex = days[25];
+        // Prices as the broker serves them (adjusted when fetched), volumes raw: 50 a slot before, 100 after.
+        for d in &days {
+            f.intraday.write("RELIANCE_NS", Interval::M5, &session(*d, if *d < ex { 50.0 } else { 100.0 })).unwrap();
+        }
+        let day_of = |d: IstDate| d.utc_midnight_ms().div_euclid(tradoor_core::time::DAY);
+        let closes: HashMap<i64, f64> = days.iter().map(|d| (day_of(*d), 100.5)).collect();
+        let split = day_of(ex);
+        f.rvol.set_actions(Arc::new(move |_: &str| crate::intraday::Daily { actions: vec![(split, 0.5)], closes: closes.clone() }));
+        let v = f.rvol.readings(&markets(&["index:RELIANCE_NS"]));
+        assert_eq!(v["rows"]["index:RELIANCE_NS"]["expected"], 3_300.0, "33 slots of 100 shares, the split's days doubled");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
