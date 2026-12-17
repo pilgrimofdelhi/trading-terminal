@@ -5,6 +5,7 @@
  * as the journal's chart picture). The panel is panels/EdgeLabPanel; the
  * backtester and its assumptions are docs/edgelab/design.md.
  */
+import { NSE_HOLIDAYS } from './market-clock';
 import { authHeaders } from './owner';
 import { mergePlan, reasonOf, troubleOf, type ItemMode, type ItemProduct, type PlanItem, type Result } from './trade';
 import { pictureOf, type TradePicture } from './trade-journal';
@@ -479,8 +480,11 @@ export function rsTxt(v: number | null | undefined, signed = true): string {
   if (v == null || !Number.isFinite(v)) return '–';
   const sign = v < -0.5 ? '−' : v > 0.5 && signed ? '+' : '';
   const a = Math.abs(v);
-  const body = a >= 1e7 ? `${(a / 1e7).toFixed(2)}Cr` : a >= 1e5 ? `${(a / 1e5).toFixed(a >= 1e6 ? 1 : 2)}L` : a >= 1e3 ? `${(a / 1e3).toFixed(1)}K` : a.toFixed(0);
-  return `${sign}₹${body}`;
+  const unitOf = (x: number): [number, string, number] => (x >= 1e7 ? [1e7, 'Cr', 2] : x >= 1e5 ? [1e5, 'L', x >= 1e6 ? 1 : 2] : x >= 1e3 ? [1e3, 'K', 1] : [1, '', 0]);
+  const [u0, , d0] = unitOf(a);
+  // In the unit of the figure as rounded: 99,990 is ₹1.00L, not ₹100.0K.
+  const [u, name, d] = unitOf(Number((a / u0).toFixed(d0)) * u0);
+  return `${sign}₹${(a / u).toFixed(d)}${name}`;
 }
 
 export function pctTxt(v: number | null | undefined, d = 1, signed = false): string {
@@ -619,7 +623,8 @@ export function pictureOfTrade(t: BtTrade, now: number): TradePicture | null {
 export function nextSession(day: string): string {
   const d = new Date(`${day}T00:00:00Z`);
   if (Number.isNaN(d.getTime())) return day;
+  // Not a weekend, nor one of NSE's trading holidays.
   do d.setUTCDate(d.getUTCDate() + 1);
-  while (d.getUTCDay() === 0 || d.getUTCDay() === 6);
+  while (d.getUTCDay() === 0 || d.getUTCDay() === 6 || NSE_HOLIDAYS[d.toISOString().slice(0, 10)] !== undefined);
   return d.toISOString().slice(0, 10);
 }

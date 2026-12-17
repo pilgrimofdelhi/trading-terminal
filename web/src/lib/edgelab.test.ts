@@ -65,6 +65,8 @@ Deno.test('fields and figures', () => {
   assertEquals(rsTxt(4_28_186.8), '+₹4.28L');
   assertEquals(rsTxt(-1_23_45_678), '−₹1.23Cr');
   assertEquals(rsTxt(860, false), '₹860');
+  // Rounded into the next unit, said in it: not ₹100.0K, ₹1000 or ₹100.0L.
+  assertEquals([rsTxt(99_990), rsTxt(999.6), rsTxt(99_99_990), rsTxt(9_99_999)], ['+₹1.00L', '+₹1.0K', '+₹1.00Cr', '+₹10.0L']);
   assertEquals(pctTxt(12.345, 1, true), '+12.3%');
   assertEquals(pctTxt(-0.2, 0, true), '0%', 'no minus on a figure that rounds to zero');
   assertEquals(holdTxt(45), '45m');
@@ -77,6 +79,8 @@ Deno.test('fields and figures', () => {
   assertEquals(rowKey('year', '2025'), '2025');
   assertEquals(nextSession('2025-08-08'), '2025-08-11', 'a Friday close is for Monday');
   assertEquals(nextSession('2025-08-11'), '2025-08-12');
+  // An NSE holiday is no session: the picks are for the day after it.
+  assertEquals(nextSession('2026-12-24'), '2026-12-28', 'Christmas (Fri 25 Dec) skipped, then the weekend');
 });
 
 Deno.test('progress reads in words and as a share', () => {

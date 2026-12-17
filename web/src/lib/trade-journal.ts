@@ -671,8 +671,11 @@ export const streakText = (s: { n: number; kind: 'win' | 'loss' | null }): strin
 export function compactRs(v: number): string {
   const sign = v > 0.5 ? '+' : v < -0.5 ? '−' : '';
   const a = Math.abs(v);
-  const body = a >= 100_000 ? `${(a / 100_000).toFixed(a >= 1_000_000 ? 0 : 1)}L` : a >= 1_000 ? `${(a / 1_000).toFixed(a >= 10_000 ? 0 : 1)}K` : a.toFixed(0);
-  return `${sign}₹${body}`;
+  const unitOf = (x: number): [number, string, number] => (x >= 100_000 ? [100_000, 'L', x >= 1_000_000 ? 0 : 1] : x >= 1_000 ? [1_000, 'K', x >= 10_000 ? 0 : 1] : [1, '', 0]);
+  const [u0, , d0] = unitOf(a);
+  // In the unit of the figure as rounded: 99,990 is ₹1.0L, not ₹100K.
+  const [u, name, d] = unitOf(Number((a / u0).toFixed(d0)) * u0);
+  return `${sign}₹${(a / u).toFixed(d)}${name}`;
 }
 
 /** A month's first and last IST day, `YYYY-MM-DD`; `m` is 0–11. */

@@ -80,11 +80,14 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
       if (first) setRunId(first.id);
     }
   }
+  // The 1.5 s poll can have two questions on their way: only the latest one's answer is drawn.
+  let runAsked = 0;
   async function loadRun() {
     const id = runId();
+    const n = ++runAsked;
     if (!id) return setRun(null);
     const got = await edgeApi.run(id);
-    if (id !== runId()) return;
+    if (id !== runId() || n !== runAsked) return;
     const prev = run();
     setRun(nextLoad(prev ?? { kind: 'loading' }, got));
     const was = prev && valueOf(prev)?.status;
@@ -111,9 +114,13 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
   const result = () => file()?.result ?? null;
   const trouble = () => troubleOfLoad(setups()) ?? troubleOfLoad(runs()) ?? (run() ? troubleOfLoad(run()!) : null);
 
+  // A run is being started: a second click (or Enter) waits for it rather than starting another.
+  const [starting, setStarting] = createSignal(false);
   async function start(cfg: Record<string, unknown>) {
+    if (starting()) return;
     setNote(null);
-    const got = await edgeApi.start(cfg);
+    setStarting(true);
+    const got = await edgeApi.start(cfg).finally(() => setStarting(false));
     if (!got.ok) return setNote(got.trouble.text);
     batch(() => {
       setRun({ kind: 'loading' });
@@ -164,7 +171,7 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
       <Show when={trouble()}>{(t) => <div class="el-trouble">{t().text}</div>}</Show>
       <div class="el-body">
         <Show when={tab() === 'run'}>
-          <RunTab setups={valueOf(setups())} runs={valueOf(runs()) ?? []} current={file()} running={running()} onStart={start} onCancel={cancel} onOpen={(id) => batch(() => { setRunId(id); setTab('results'); })} onDelete={remove} />
+          <RunTab setups={valueOf(setups())} runs={valueOf(runs()) ?? []} current={file()} running={running()} starting={starting()} onStart={start} onCancel={cancel} onOpen={(id) => batch(() => { setRunId(id); setTab('results'); })} onDelete={remove} />
         </Show>
         <Show when={tab() === 'results'}>
           <Show when={result()} fallback={<Empty file={file()} />}>{(r) => <Results file={file()!} result={r()} />}</Show>
@@ -211,7 +218,7 @@ function Field(props: { label: string; tip: string; children: JSX.Element }) {
   );
 }
 
-function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFile | null; running: boolean; onStart: (cfg: Record<string, unknown>) => void; onCancel: () => void; onOpen: (id: string) => void; onDelete: (id: string) => void }) {
+function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFile | null; running: boolean; starting: boolean; onStart: (cfg: Record<string, unknown>) => void; onCancel: () => void; onOpen: (id: string) => void; onDelete: (id: string) => void }) {
   const d = () => props.setups?.defaults;
   const [choices, setChoices] = createSignal<Choices>({ ...DEFAULT_CHOICES });
   const [from, setFrom] = createSignal('');
@@ -224,6 +231,8 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
   const [holdOut, setHoldOut] = createSignal('');
   const [carry, setCarry] = createSignal(false);
   const [problem, setProblem] = createSignal<string | null>(null);
+  /** The run whose × was clicked once: a second click deletes it. */
+  const [armed, setArmed] = createSignal<string | null>(null);
   const ch = (patch: Partial<Choices>) => setChoices({ ...choices(), ...patch });
   const variants = createMemo(() => variantsOf(choices()));
   const setup = () => props.setups?.setups[0];
@@ -246,6 +255,7 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
       put(v);
     }
     if (!variants().length) return setProblem('Pick at least one variant');
+    if (from() && to() && from() > to()) return setProblem('From must be on or before To');
     if (from()) cfg.from = from();
     if (to()) cfg.to = to();
     if (Object.keys(settings).length) cfg.settings = settings;
@@ -322,7 +332,7 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
             <input type="checkbox" checked={carry()} onChange={(e) => setCarry(e.currentTarget.checked)} /> Model the 15:00 carry to MTF
           </label>
           <span class="grow" />
-          <Show when={props.running} fallback={<button class="el-btn primary" disabled={!props.setups} onClick={submit}>Run {variants().length > 1 ? `${variants().length} variants` : 'backtest'}</button>}>
+          <Show when={props.running} fallback={<button class="el-btn primary" disabled={!props.setups || props.starting} onClick={submit}>{props.starting ? 'Starting…' : `Run ${variants().length > 1 ? `${variants().length} variants` : 'backtest'}`}</button>}>
             <button class="el-btn" onClick={() => props.onCancel()}>Cancel run</button>
           </Show>
         </div>
@@ -364,7 +374,22 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
                     <td class={r.status === 'failed' ? 'neg' : 'el-dim'} data-tip={r.error ?? ''}>{r.status}</td>
                     <td>
                       <Show when={r.status !== 'running'}>
-                        <button class="el-x" aria-label="Delete this run" data-tip="Delete this run" onClick={(e) => { e.stopPropagation(); props.onDelete(r.id); }}>×</button>
+                        <button
+                          class="el-x"
+                          classList={{ armed: armed() === r.id }}
+                          aria-label={armed() === r.id ? 'Click again to delete this run' : 'Delete this run'}
+                          data-tip={armed() === r.id ? 'Click again to delete: a run cannot be brought back' : 'Delete this run'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            // Two clicks: a finished run is hours of work, gone at once otherwise.
+                            if (armed() !== r.id) return setArmed(r.id);
+                            setArmed(null);
+                            props.onDelete(r.id);
+                          }}
+                          onBlur={() => armed() === r.id && setArmed(null)}
+                        >
+                          {armed() === r.id ? 'Delete?' : '×'}
+                        </button>
                       </Show>
                     </td>
                   </tr>

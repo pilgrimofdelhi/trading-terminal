@@ -258,6 +258,7 @@ Deno.test('the streak is the latest closed trades in a row that won, or lost; a 
 
 Deno.test('a calendar day reads short, in thousands and lakhs', () => {
   assertEquals([compactRs(850), compactRs(-1234), compactRs(12_345), compactRs(150_000), compactRs(-2_500_000), compactRs(0)], ['+₹850', '−₹1.2K', '+₹12K', '+₹1.5L', '−₹25L', '₹0']);
+  assertEquals([compactRs(99_990), compactRs(999.6), compactRs(9_960)], ['+₹1.0L', '+₹1.0K', '+₹10K']);
 });
 
 Deno.test('a month is weeks from Monday, its days by IST date, and its range its first and last day', () => {

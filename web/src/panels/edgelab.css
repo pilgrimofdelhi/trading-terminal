@@ -28,6 +28,7 @@
 .el-link:hover { color: var(--info); }
 .el-x { background: none; border: 0; color: var(--muted); cursor: pointer; font: inherit; padding: 0 4px; }
 .el-x:hover { color: var(--bear); }
+.el-x.armed { color: var(--bear); font-weight: 600; }
 
 /* Run */
 .el-run { display: flex; flex-direction: column; gap: 6px; }
