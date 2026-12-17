@@ -594,6 +594,9 @@ pub struct Chart {
     /// Where the market's session opens, ms after UTC midnight: intraday bars
     /// count from it (`ChartTimeframe::align_at`). 0 for markets that never close.
     session_anchor: i64,
+    /// How long the session runs from the anchor on a weekday, ms; 0 for a
+    /// market that never closes. The countdown counts to the bell, not past it.
+    session_len: i64,
     /// `Some(period)` draws TPO profiles, one a period, in place of candles.
     tpo: Option<tpo::Period>,
     tpo_settings: tpo::Settings,
@@ -733,6 +736,7 @@ impl Chart {
             liquidations: Vec::new(),
             utc_offset: 0,
             session_anchor: 0,
+            session_len: 0,
             tpo: None,
             tpo_settings: tpo::Settings::default(),
             tpo_edits: tpo::Edits::default(),
@@ -1341,6 +1345,39 @@ impl Chart {
         }
     }
 
+    /// How long the market's session runs from its anchor on a weekday (NSE:
+    /// 6h15m); 0, the default, for a market that never closes.
+    pub fn set_session_len(&mut self, len: i64) {
+        let len = len.clamp(0, DAY);
+        if len != self.session_len {
+            self.session_len = len;
+            self.touch();
+        }
+    }
+
+    /// When the forming bar stops taking trades, for the countdown: its period's
+    /// end, or for a market with a session, the bell that ends its last trading
+    /// day inside that period — a stock's daily bar closes at 15:30, not at
+    /// midnight. None while such a market is shut: nothing is counting down.
+    fn countdown_end(&self, now: i64) -> Option<i64> {
+        let end = self.timeframe.end_at(self.timeframe.align_at(now, self.session_anchor), self.session_anchor);
+        if self.session_len <= 0 || self.session_len >= DAY {
+            return Some(end);
+        }
+        let anchor = self.session_anchor.rem_euclid(DAY);
+        let open = (now - anchor).div_euclid(DAY) * DAY + anchor;
+        let weekend = |t: i64| matches!(tradoor_core::time::weekday(t), 0 | 6);
+        if weekend(open) || now < open || now >= open + self.session_len {
+            return None;
+        }
+        // The last weekday opening before the period ends, and its bell.
+        let mut last = (end - 1 - anchor).div_euclid(DAY) * DAY + anchor;
+        while weekend(last) && last > open {
+            last -= DAY;
+        }
+        Some(end.min(last + self.session_len))
+    }
+
     /// `t` as the axis writes it.
     fn shown_time(&self, t: i64) -> i64 {
         if self.timeframe.source().interval.ms().is_some_and(|ms| ms < DAY) { t + self.utc_offset } else { t }
@@ -1497,17 +1534,25 @@ impl Chart {
 
     /// Where each event mark sits: on the bar it fell in (the last opening at
     /// or before it), at the foot of the price pane, those of one bar stacked
-    /// upwards. A mark off the bars held is left out.
+    /// upwards. A mark off the bars held is left out. A mark is a day's (its
+    /// `at` that day's UTC midnight), so on bars shorter than a day it goes on
+    /// the first bar of that day, where there is one: the last before midnight
+    /// is the day before's.
     fn event_places(&self, pane: &PaneView) -> Vec<(usize, f32, f32)> {
         let mut out = Vec::new();
         let mut stacked: Vec<(usize, usize)> = Vec::new();
         for (i, e) in self.event_marks.iter().enumerate() {
             let at = e.at as f64;
             let after = self.times.partition_point(|t| *t <= at);
-            if after == 0 || (after == self.times.len() && self.times.last().is_none_or(|t| at - t > 31.0 * DAY as f64)) {
+            let first_of_day = self.times.get(after).filter(|t| e.at.rem_euclid(DAY) == 0 && **t - at < DAY as f64).map(|_| after);
+            if first_of_day.is_none() && (after == 0 || (after == self.times.len() && self.times.last().is_none_or(|t| at - t > 31.0 * DAY as f64))) {
                 continue;
             }
-            let bar = after - 1;
+            let bar = match first_of_day {
+                // A bar opening at the mark's own instant (a daily bar) is the one.
+                Some(first) if after == 0 || self.times[after - 1] != at => first,
+                _ => after - 1,
+            };
             let n = stacked.iter().find(|(b, _)| *b == bar).map_or(0, |(_, n)| *n);
             match stacked.iter_mut().find(|(b, _)| *b == bar) {
                 Some(entry) => entry.1 += 1,
@@ -3406,8 +3451,7 @@ impl Chart {
         if last_badge {
             badges.push(Badge { pane: 0, y: last_y, text: self.price_text(last.close, 0.0), bg: last_color, fg: last_color.contrast_text(), mark: None });
         }
-        if !self.replay && !self.styles.of("chart", "countdown").off {
-            let close_at = self.timeframe.end_at(self.timeframe.align_at(now, self.session_anchor), self.session_anchor);
+        if let Some(close_at) = (!self.replay && !self.styles.of("chart", "countdown").off).then(|| self.countdown_end(now)).flatten() {
             badges.push(Badge { pane: 0, y: last_y + badge_h, text: format_countdown(close_at - now), bg: t.countdown_background, fg: t.countdown_text, mark: None });
         }
         for tag in &tpo_tags {
@@ -5229,6 +5273,47 @@ mod tests {
                 Candle { open_time: 1_700_000_000_000 - 1_700_000_000_000 % HOUR + i as i64 * HOUR, open: p - 0.5, high: p + 1.5, low: p - 2.0, close: p + 0.5, volume: 10.0 + i as f64, quote_volume: None, taker_buy: None }
             })
             .collect()
+    }
+
+    #[test]
+    fn odd_candles_draw_without_a_panic_or_nan_written() {
+        for bad in [f64::NAN, f64::INFINITY, -1.0, 0.0, 1e300] {
+            let mut list = candles(300);
+            list[150].close = bad;
+            list[151].high = bad;
+            list[152].low = bad;
+            list[153].volume = bad;
+            for log in [false, true] {
+                let mut c = Chart::new(ChartTimeframe::H1);
+                c.resize(1000.0, 600.0, 1.0);
+                c.set_studies("ema:20,sma:50,rsi:14,atr:14,vwap,bb:20:2,macd:12:26:9");
+                c.set_candles(list.clone());
+                c.set_log_scale(log);
+                c.render(1_800_000_000_000);
+                c.pointer_move(500.0, 300.0);
+                c.wheel(500.0, 300.0, 0.0, 120.0);
+                c.render(1_800_000_000_000);
+                let texts: Vec<String> = c.render(1_800_000_000_000).texts.iter().map(|t| t.text.clone()).collect();
+                assert!(!texts.iter().any(|t| t.contains("NaN") || t.contains("inf")), "{bad} {log}: {texts:?}");
+            }
+        }
+        // Bars out of order, two at one time, and a canvas of no size.
+        let mut list = candles(50);
+        list.swap(10, 20);
+        list[30].open_time = list[29].open_time;
+        let mut c = Chart::new(ChartTimeframe::H1);
+        c.resize(1000.0, 600.0, 1.0);
+        c.set_studies("ema:20,vwap");
+        c.set_candles(list);
+        c.render(1_800_000_000_000);
+        c.pointer_move(500.0, 300.0);
+        c.render(1_800_000_000_000);
+        let mut c = Chart::new(ChartTimeframe::H1);
+        c.resize(0.0, 0.0, 0.0);
+        c.set_candles(candles(10));
+        c.render(1_800_000_000_000);
+        c.resize(f32::NAN, 10.0, 1.0);
+        c.render(1_800_000_000_000);
     }
 
     #[test]
@@ -7770,6 +7855,61 @@ mod tests {
         let (_, x, y) = places[2];
         c.pointer_move(x, y);
         assert_eq!(c.legend().event.map(|(i, _, _)| i), Some(2), "the page is told which one is under the pointer");
+    }
+
+    #[test]
+    fn a_days_event_stands_on_that_days_first_bar_of_an_indian_session() {
+        // Three NSE sessions of 15m bars, 09:15 to 15:30 IST (03:45 to 10:00 UTC), Mon 14 to Wed 16 Sep 2026.
+        let day0 = 1_789_344_000_000; // 2026-09-14T00:00Z
+        let mut bars = Vec::new();
+        for d in 0..3 {
+            for k in 0..25 {
+                let t = day0 + d * DAY + 13_500_000 + k * 900_000;
+                bars.push(Candle { open_time: t, open: 100.0, high: 101.0, low: 99.0, close: 100.0, volume: 1.0, quote_volume: None, taker_buy: None });
+            }
+        }
+        let mut c = Chart::new(ChartTimeframe::parse("15m").unwrap());
+        c.resize(1000.0, 600.0, 1.0);
+        c.set_candles(bars.clone());
+        c.render(day0 + 3 * DAY);
+        // Results on Tuesday, and a holiday's (Saturday 19th) mark past the bars.
+        c.set_events(vec![EventMark { at: day0 + DAY, kind: 2 }, EventMark { at: day0 + 5 * DAY, kind: 3 }]);
+        c.render(day0 + 3 * DAY);
+        let places = c.event_places(&c.panes[0]);
+        let x_of = |i: usize| c.time.x(i as f64) as f32;
+        assert_eq!(places[0].1, x_of(25), "Tuesday's 09:15 bar, not Monday's 15:15");
+        assert_eq!(places[1].1, x_of(74), "a day with no bars after it: the last bar before");
+        // On daily bars, the day's own bar.
+        let mut d = Chart::new(ChartTimeframe::parse("1d").unwrap());
+        d.resize(1000.0, 600.0, 1.0);
+        d.set_candles((0..3).map(|k| Candle { open_time: day0 + k * DAY, ..bars[0] }).collect());
+        d.set_events(vec![EventMark { at: day0 + DAY, kind: 2 }]);
+        d.render(day0 + 3 * DAY);
+        assert_eq!(d.event_places(&d.panes[0])[0].1, d.time.x(1.0) as f32);
+    }
+
+    #[test]
+    fn an_indian_markets_countdown_runs_to_the_bell_and_stops_while_it_is_shut() {
+        let day0 = 1_789_344_000_000; // Monday 2026-09-14T00:00Z
+        let open = day0 + 13_500_000; // 09:15 IST
+        let len = 22_500_000; // to 15:30 IST
+        let mut c = Chart::new(ChartTimeframe::parse("1d").unwrap());
+        c.set_session_anchor(13_500_000);
+        assert_eq!(c.countdown_end(open + HOUR), Some(day0 + DAY), "no session told: the day's end as before");
+        c.set_session_len(len);
+        assert_eq!(c.countdown_end(open + HOUR), Some(open + len), "a daily bar closes at 15:30");
+        assert_eq!(c.countdown_end(open + len + 1), None, "after the bell nothing counts down");
+        assert_eq!(c.countdown_end(open - 1), None, "nor before the open");
+        assert_eq!(c.countdown_end(open + 5 * DAY + HOUR), None, "nor on a Saturday");
+        let mut h = Chart::new(ChartTimeframe::parse("1h").unwrap());
+        h.set_session_anchor(13_500_000);
+        h.set_session_len(len);
+        assert_eq!(h.countdown_end(open + HOUR / 2), Some(open + HOUR), "an hour inside the session as before");
+        assert_eq!(h.countdown_end(open + 6 * HOUR + 1), Some(open + len), "the last hour ends at the bell, not at 16:15");
+        let mut w = Chart::new(ChartTimeframe::parse("1w").unwrap());
+        w.set_session_anchor(13_500_000);
+        w.set_session_len(len);
+        assert_eq!(w.countdown_end(open + HOUR), Some(open + 4 * DAY + len), "a week ends with Friday's bell");
     }
 
     #[test]

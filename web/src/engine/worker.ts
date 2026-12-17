@@ -12,7 +12,7 @@ import { demoHit } from '../lib/demo';
 import { same } from '../lib/same';
 import { errorText } from '../lib/error-text';
 import { PERP_MARKS, markIndex } from '../lib/mark-order';
-import { inBillions, parseMarket, ratioLegs, sessionAnchor, type MarketRef } from '../lib/markets';
+import { inBillions, NSE_SESSION_ANCHOR, NSE_SESSION_LENGTH, parseMarket, ratioLegs, sessionAnchor, type MarketRef } from '../lib/markets';
 import { concatCols, emptyCols, formingRows, intervalMs, lowerBound, openSeries, rangeCols, readKept, sameCols, sliceCols, type CandleSeries, type Cols } from './history';
 import type { RatioSeries } from './ratio';
 import type { TradeSeries } from './seconds';
@@ -826,7 +826,7 @@ class Slot {
     this.market = market;
     this.timeframe = timeframe;
     this.anchor = sessionAnchor(market);
-    this.engine.set_session_anchor(this.anchor);
+    this.engine.set_session_anchor(this.anchor, this.anchor === NSE_SESSION_ANCHOR ? NSE_SESSION_LENGTH : 0);
     this.bars = bars;
     this.depth = 0;
     this.closed = emptyCols();

@@ -51,7 +51,8 @@ export function foldDelivery(rows: readonly DeliveryRow[], time: Float64Array, b
     // By the day each bar opens in India: a daily bar opening at UTC or Indian midnight, or at
     // 09:15 there, is that day's, never the day before's.
     const from = dayOf(time[i]!);
-    const to = i + 1 < n ? dayOf(time[i + 1]!) : from + barMs;
+    // The last bar runs its length on; a month's (given as 30 days) to its 31st.
+    const to = i + 1 < n ? dayOf(time[i + 1]!) : from + (barMs >= 28 * DAY ? 31 * DAY : barMs);
     while (r < rows.length && rows[r]![0] < from) r += 1;
     let [pct, shares, count] = [0, 0, 0];
     for (; r < rows.length && rows[r]![0] < to; r += 1, count += 1) {

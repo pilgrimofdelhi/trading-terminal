@@ -107,16 +107,24 @@ ready(DrawingSettings, StudySettings, TimeframeMenu);
 import type { StockEvent } from '../components/EventLens';
 const FlowLens = lazy(() => import('../components/FlowLens'));
 const EventLens = lazy(() => import('../components/EventLens'));
-/** A stock's chart events, asked once a market. */
-const heldEvents = new Map<string, Promise<StockEvent[]>>();
+/** A stock's chart events, asked once a market for a while: a day's new filings show without a reload. */
+const heldEvents = new Map<string, { at: number; got: Promise<StockEvent[]> }>();
+const EVENTS_FOR_MS = 15 * 60_000;
 function chartEvents(market: string): Promise<StockEvent[]> {
-  let got = heldEvents.get(market);
-  if (!got) {
-    got = fetch(`/api/chart-events?market=${encodeURIComponent(market)}`)
-      .then(async (res) => ((await res.json()) as { events?: StockEvent[] }).events ?? [])
-      .catch(() => []);
-    heldEvents.set(market, got);
-  }
+  const held = heldEvents.get(market);
+  if (held && Date.now() - held.at < EVENTS_FOR_MS) return held.got;
+  const got = fetch(`/api/chart-events?market=${encodeURIComponent(market)}`)
+    .then(async (res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const list = ((await res.json()) as { events?: StockEvent[] }).events;
+      return Array.isArray(list) ? list.filter((e) => Number.isFinite(e?.at)) : [];
+    })
+    .catch(() => {
+      // A failure is not kept: the next chart of it asks again.
+      if (heldEvents.get(market)?.got === got) heldEvents.delete(market);
+      return [] as StockEvent[];
+    });
+  heldEvents.set(market, { at: Date.now(), got });
   return got;
 }
 /** Each kind as the engine numbers its marks (EVENT_KINDS in crates/render). */
@@ -484,7 +492,12 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const got = events.error ? undefined : events();
     return got && got.market === market() ? got.list : [];
   };
-  createEffect(() => send({ t: 'events', id: sid, marks: eventList().map((e) => ({ at: e.at, kind: EVENT_KIND[e.kind] ?? 3 })) }));
+  // In a replay, only the days up to the bar it stands at: a later result would tell the future.
+  const shownEvents = createMemo(() => {
+    const at = replayAt();
+    return at === null ? eventList() : eventList().filter((e) => e.at <= at);
+  });
+  createEffect(() => send({ t: 'events', id: sid, marks: shownEvents().map((e) => ({ at: e.at, kind: EVENT_KIND[e.kind] ?? 3 })) }));
 
   // ---------------------------------------------------------------- stock info
   // An Indian stock's day from the server's health (lib/stock-info): the box at
@@ -539,7 +552,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   };
   const hoveredEvent = () => {
     const at = legend()?.event;
-    const e = at && eventList()[at.index];
+    const e = at && shownEvents()[at.index];
     return e ? { e, x: at.x, y: at.y } : null;
   };
 
