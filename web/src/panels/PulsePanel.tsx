@@ -95,9 +95,11 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
   const ok = <T,>(r: { (): T | undefined; error: unknown }) => (r.error ? undefined : r());
   // Your stocks: the holdings' and every watchlist's, starred and first in the calendar.
   const mine = createMemo(() => new Set([...loadHoldings().map((h) => marketOfHolding(h.instrument)), ...Object.values(doc.panels).flatMap((p) => (p.type === 'watchlist' ? p.markets : []))]));
+  // Mumbai's day: changes once a day, not with the clock's every second.
+  const istToday = createMemo(() => istDay(now()));
   const upcoming = createMemo(() => {
     // From Mumbai's today (meetings are dated at UTC midnight): a list read yesterday holds days gone by.
-    const today = istDay(now()) * 86_400_000;
+    const today = istToday() * 86_400_000;
     const week = today + 7 * 86_400_000;
     const list = (ok(meetings) ?? []).filter((m) => m.results && m.at >= today && m.at <= week && m.market);
     return [...list.filter((m) => mine().has(m.market!)), ...list.filter((m) => !mine().has(m.market!))].slice(0, 12);

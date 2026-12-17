@@ -394,7 +394,12 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
                           onClick={(e) => {
                             e.stopPropagation();
                             // Two clicks: a finished run is hours of work, gone at once otherwise.
-                            if (armed() !== r.id) return setArmed(r.id);
+                            if (armed() !== r.id) {
+                              setArmed(r.id);
+                              // Safari does not focus a clicked button, so no blur ends it: a few seconds do.
+                              setTimeout(() => armed() === r.id && setArmed(null), 5_000);
+                              return;
+                            }
                             setArmed(null);
                             props.onDelete(r.id);
                           }}

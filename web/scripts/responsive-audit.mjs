@@ -14,7 +14,7 @@
  * Options: --base URL (default http://127.0.0.1:4173), --out DIR,
  * --only stock360,watchlist (panel ids or variant names), --no-shots,
  * --no-app (panels only), --no-panels (whole-app screens and dialogs only),
- * --jobs N (pages at once, default 4).
+ * --jobs N (pages at once, default 4), --screens 1280x800,mobile-390x844 (the whole app's screens).
  * The report is DIR/report.json and DIR/report.txt; exit code 1 when issues remain.
  * All `/api` calls are answered by scripts/audit-mocks.mjs.
  */
@@ -313,12 +313,20 @@ async function auditPanel(browser, name, panel) {
   await context.close();
 }
 
-const SCREENS = [
-  ['1024x700', { width: 1024, height: 700 }],
-  ['1440x900', { width: 1440, height: 900 }],
-  ['1920x1080', { width: 1920, height: 1080 }],
-  ['mobile-390x844', { width: 390, height: 844 }, { isMobile: true, hasTouch: true }],
-];
+/** `--screens 1280x800,1366x768,mobile-390x844` checks those screens instead (a `mobile-` one as a phone). */
+const SCREENS = opt('screens', '')
+  ? opt('screens', '')
+      .split(',')
+      .map((s) => {
+        const [w, h] = s.replace(/^mobile-/, '').split('x').map(Number);
+        return [s, { width: w, height: h }, ...(s.startsWith('mobile-') ? [{ isMobile: true, hasTouch: true }] : [])];
+      })
+  : [
+      ['1024x700', { width: 1024, height: 700 }],
+      ['1440x900', { width: 1440, height: 900 }],
+      ['1920x1080', { width: 1920, height: 1080 }],
+      ['mobile-390x844', { width: 390, height: 844 }, { isMobile: true, hasTouch: true }],
+    ];
 
 /**
  * What is opened over the workspace: [name, root selector, how to open it].
@@ -355,20 +363,20 @@ const SCENES = [
     await page.keyboard.press('/');
     await page.waitForTimeout(800);
   }],
-  ...['Plan', 'Account', 'Journal', 'Screener', 'Pulse'].map((label) => [`drawer-${label.toLowerCase()}`, '.sdr', click(`.tsb-btn[aria-label="${label}"]`)]),
+  ...['NSE Paper', 'Account', 'Journal', 'Screener', 'Pulse'].map((label) => [`drawer-${label.toLowerCase().replace(/ /g, '-')}`, '.sdr', click(`.tsb-btn[aria-label="${label}"]`)]),
   ...['Stock 360', 'Financials', 'Seasonality', 'Holdings', 'Sectors', 'Market Breadth', 'Announcements'].map((label) => [`drawer-${label.toLowerCase().replace(/ /g, '-')}`, '.sdr', async (page) => {
     await click('.tsb .layout-at .tsb-btn')(page);
     await page.locator('.tsb-menu button', { hasText: label }).first().click({ timeout: 4000 });
     await page.waitForTimeout(2000);
   }]),
   ['order-ticket', '.dialog', async (page) => {
-    await click('.tsb-btn[aria-label="Plan"]')(page);
+    await click('.tsb-btn[aria-label="NSE Paper"]')(page);
     await page.locator('.sdr .tp-btn', { hasText: /order/i }).first().click({ timeout: 4000 });
     await page.waitForTimeout(1200);
   }],
   ['settings', '.dialog.settings', click('.item.icon[data-tip="Settings and colours"]')],
-  // Paper Trading (the training view) over the workspace, from its top-bar button.
-  ['paper-trading', '.journal.training', click('button.item:has-text("Paper Trading")')],
+  // Crypto Paper (the training view) over the workspace, from its top-bar button.
+  ['paper-trading', '.journal.training', click('button.item:has-text("Crypto Paper")')],
   // A trade's details over the journal in its drawer: the mini chart above its figures, never over them.
   ['journal-detail', '.jr-drawer', async (page) => {
     await click('.tsb-btn[aria-label="Journal"]')(page);

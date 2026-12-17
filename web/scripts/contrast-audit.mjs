@@ -160,10 +160,10 @@ const SCENES = [
     await page.keyboard.press('/');
     await page.waitForTimeout(800);
   }],
-  ...['Plan', 'Account', 'Journal', 'Screener', 'Pulse'].map((label) => [`drawer-${label.toLowerCase()}`, '.sdr', { type: 'chart' }, click(`.tsb-btn[aria-label="${label}"]`, 2000)]),
+  ...['NSE Paper', 'Account', 'Journal', 'Screener', 'Pulse'].map((label) => [`drawer-${label.toLowerCase().replace(/ /g, '-')}`, '.sdr', { type: 'chart' }, click(`.tsb-btn[aria-label="${label}"]`, 2000)]),
   ...['Stock 360', 'Financials', 'Holdings', 'Sectors'].map((label) => [`drawer-${label.toLowerCase().replace(/ /g, '-')}`, '.sdr', { type: 'chart' }, menuItem(label)]),
   ['order-ticket', '.dialog', { type: 'chart' }, async (page) => {
-    await click('.tsb-btn[aria-label="Plan"]')(page);
+    await click('.tsb-btn[aria-label="NSE Paper"]')(page);
     await page.locator('.sdr .tp-btn', { hasText: /order/i }).first().click({ timeout: 4000 });
     await page.waitForTimeout(1200);
   }],
@@ -297,8 +297,8 @@ const SCENES = [
     await page.waitForTimeout(800);
   }],
   // A symbol's flag in the chart's header, its colours picked from.
-  // Paper Trading (the training view) over the workspace, from its top-bar button.
-  ['paper-trading', '.journal.training', null, click('button.item:has-text("Paper Trading")', 2500)],
+  // Crypto Paper (the training view) over the workspace, from its top-bar button.
+  ['paper-trading', '.journal.training', null, click('button.item:has-text("Crypto Paper")', 2500)],
   ['chart-flag', '.wl-fm-menu', { type: 'chart', _doc: { watch: { ...WL_DOC.watch, flags: { [MOCK_STOCK]: 'red' } } } }, click('.tabs .panelbody .wl-fm', 600)],
   ['symbol-search', '.dialog', { type: 'chart' }, async (page) => {
     await page.locator('.tabs .panelbody .sym-btn, .tabs .panelbody .symbol').first().click({ timeout: 4000 });
