@@ -46,6 +46,7 @@ import {
 } from '../lib/trade';
 import type { TradePlanPanelState } from '../workspace/model';
 import { setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
+import { toast } from '../lib/toasts';
 
 const MODES: { id: Mode; label: string; tip: string }[] = [
   { id: 'off', label: 'Off', tip: 'The rules watch but propose nothing' },
@@ -96,14 +97,17 @@ export function TradePlanPanel(props: { panel: TradePlanPanelState }) {
   };
   const answer = async () => {
     const a = ask();
-    if (!a) return;
+    if (!a || busy()) return;
     setBusy(true);
     const got = await a.run();
     setBusy(false);
+    // Closed while it ran (or another question asked since): its answer must not close or mark that one.
+    const still = ask() === a;
     if (got.ok) {
-      setAsk(null);
+      if (still) setAsk(null);
       void loadAll();
-    } else setAskError(got.trouble.text);
+    } else if (still) setAskError(got.trouble.text);
+    else toast({ tone: 'warn', title: `${a.yes}: not done`, body: got.trouble.text }, 10_000);
   };
 
   const open = (market: string) => {

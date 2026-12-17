@@ -16,6 +16,9 @@ import {
   mergePlan,
   nextLoad,
   nseFinder,
+  manualOrderOf,
+  manualTag,
+  manualTagNew,
   orderProblem,
   ruleStop,
   overrideOpen,
@@ -389,4 +392,23 @@ Deno.test('a ladder position answers its stops, one per filled rung', () => {
   ]);
   const [q] = parsePositions([{ id: 'p2', market: 'index:TCS_NS', qty: 5, entry: 100, stop: 95 }]);
   assert(!('stops' in q!), 'no stops key for a position that is not a ladder');
+});
+
+Deno.test('the manual ticket: a sell takes no stop left from a buy; the same order sent again keeps its tag', () => {
+  const f = { market: 'index:RELIANCE_NS', side: 'buy' as const, qty: '10', kind: 'limit' as const, product: 'intraday' as const, price: '1500', trigger: '', stop: '1480' };
+  assertEquals(manualOrderOf(f), { market: 'index:RELIANCE_NS', side: 'buy', qty: 10, kind: 'limit', product: 'intraday', price: 1500, stop: 1480 });
+  // Switched to a sell with the buy's stop still in its box: the stop is not sent (paper sells close what is held).
+  const sell = manualOrderOf({ ...f, side: 'sell' });
+  assertEquals(sell.stop, undefined);
+  assertEquals(orderProblem(sell), null);
+  // A retry of the same order keeps its tag (the server answers the first); an edited one is new.
+  let n = 0;
+  const fresh = () => `mt-${++n}`;
+  const a = manualTag(null, manualOrderOf(f), fresh);
+  const again = manualTag(a, { ...manualOrderOf(f), tag: a.tag }, fresh);
+  assertEquals(again.tag, a.tag);
+  const edited = manualTag(a, manualOrderOf({ ...f, qty: '11' }), fresh);
+  assert(edited.tag !== a.tag);
+  // The tag is what the server takes: letters, digits, -, at most 40.
+  assert(/^[A-Za-z0-9_:-]{1,40}$/.test(manualTagNew(1_781_600_000_000, 0.999999)));
 });

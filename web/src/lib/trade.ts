@@ -949,6 +949,36 @@ export function orderProblem(o: ManualOrder): string | null {
   return null;
 }
 
+/**
+ * The manual ticket's order as sent. A paper sell closes what is held: it
+ * takes no stop (one left from a buy is dropped, else the server refuses it).
+ */
+export function manualOrderOf(f: { market: string; side: 'buy' | 'sell'; qty: string; kind: OrderKind; product: OrderProduct; price: string; trigger: string; stop: string }): ManualOrder {
+  const n = (v: string): number | undefined => {
+    const x = Number(v);
+    return v.trim() !== '' && Number.isFinite(x) ? x : undefined;
+  };
+  const o: ManualOrder = { market: f.market, side: f.side, qty: Number(f.qty), kind: f.kind, product: f.product };
+  if (f.kind === 'limit' || f.kind === 'sl') o.price = n(f.price);
+  if (f.kind === 'sl' || f.kind === 'slm') o.trigger = n(f.trigger);
+  const s = n(f.stop);
+  if (s !== undefined && f.side === 'buy') o.stop = s;
+  return o;
+}
+
+/**
+ * The idempotency tag a manual order is sent with: the same order again (a
+ * retry after no answer, a double click) keeps its tag, so the server places it
+ * once and answers the first; any change gets a fresh tag.
+ */
+export function manualTag(prev: { key: string; tag: string } | null, o: ManualOrder, fresh: () => string): { key: string; tag: string } {
+  const key = JSON.stringify({ ...o, tag: undefined });
+  return prev && prev.key === key ? prev : { key, tag: fresh() };
+}
+
+/** A fresh tag for a manual order: `mt-` and base-36 time and noise (letters and digits, as the server takes). */
+export const manualTagNew = (now = Date.now(), noise = Math.random()): string => `mt-${now.toString(36)}${Math.floor(noise * 36 ** 4).toString(36).padStart(4, '0')}`;
+
 /** A new stop for an open position: only up (for a long), and below the last price. Null when fine. */
 export function stopProblem(p: Pick<Position, 'stop' | 'ltp'>, next: number): string | null {
   if (!Number.isFinite(next) || next <= 0) return 'Enter a price.';
