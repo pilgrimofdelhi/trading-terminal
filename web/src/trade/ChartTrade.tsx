@@ -633,7 +633,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
       }
       const maxQty = maxNotional && top ? Math.floor(maxNotional / top) : undefined;
       const qty = rangeQty(budget, ed(), { lot, tick: tick(), maxQty });
-      return { qty, riskRs: null, capped: maxQty !== undefined && qty >= maxQty - lot };
+      // Held back by the largest position: fewer shares than the risk alone gives.
+      return { qty, riskRs: null, capped: maxQty !== undefined && qty < rangeQty(budget, ed(), { lot, tick: tick() }) };
     }
     return sizeOf(u, u === 'qty' ? x.qty : sizeValue(u), { side: x.side, entry: entry(), stop: x.stopOn ? x.stopLoss : null, capital: capital(), maxNotionalPct: rules()?.maxNotionalPct });
   });
@@ -687,6 +688,11 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
       market: props.market,
       lines,
       move: (field, price) => {
+        // A line dragged while the review shows changes the order: back to edit, to be reviewed again (Place sends only what was reviewed).
+        if (untrack(stage) === 'review') {
+          setStage('edit');
+          setSendError(null);
+        }
         if (field === 'level') {
           const at = onTick(price, untrack(tick));
           const from = untrack(ed).level;
@@ -817,6 +823,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     });
   };
   const back = () => {
+    // Not while the order is on its way: its answer closes the ticket.
+    if (busy()) return;
     setStage('edit');
     setSendError(null);
     queueMicrotask(focusEntry);
@@ -1951,7 +1959,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         <For each={(shown().general ?? []).filter((p) => p !== caps().why)}>{(p) => <p class="ct-error">{p}</p>}</For>
         <Show when={stage() === 'edit' && sendError()}>{(e) => <p class="ct-error">{e()}</p>}</Show>
         <div class="ct-acts" classList={{ review: stage() === 'review' }}>
-          <button class="ct-reset" aria-label="Reset the ticket" data-tip="Reset: the ticket as it opened" onClick={reset}>
+          <button class="ct-reset" aria-label="Reset the ticket" data-tip="Reset: the ticket as it opened" disabled={busy()} onClick={reset}>
             <I n="reset" />
             <span class="ct-reset-word">Reset</span>
           </button>
@@ -1968,7 +1976,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
               </button>
             }
           >
-            <button class="ct-back" onClick={back}>
+            <button class="ct-back" disabled={busy()} onClick={back}>
               <I n="pencil" />
               Edit <kbd>Esc</kbd>
             </button>

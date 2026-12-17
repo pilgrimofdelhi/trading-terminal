@@ -266,6 +266,9 @@ Deno.test('a ladder position: one stop line for its rung stops, the orders count
   // Any other position: as before, no count, no tip.
   const single = bookLines(M, [], [{ ...p!, stops: undefined }]).at(-1)!;
   assertEquals([single.label, single.tip], ['Stop 60 · −₹1,200.00', undefined]);
+  // Raised over the entry, the stop locks a gain: said so, not "−₹0.00".
+  const raised = bookLines(M, [], [{ ...p!, stops: undefined, stop: 1500 }]).at(-1)!;
+  assertEquals(raised.label, 'Stop 60 · +₹600.00');
 });
 
 Deno.test('a ladder of independent rungs on the chart: calm, each rung its own stop, one summary', () => {

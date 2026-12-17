@@ -602,7 +602,8 @@ export function bookLines(market: string, orders: readonly WorkingOrder[], posit
       }
       continue;
     }
-    if (positive(p.stop)) out.push({ price: p.stop, label: `Stop ${p.qty}${ordersWord(p)} · −₹${fixed(Math.max(0, (p.entry - p.stop) * p.qty))}`, tone: 'sl', dash: 'dashed', act: { kind: 'stop', positionId: p.id }, ...rungTip(p) });
+    // A stop raised over the entry locks a gain: signed, not a loss of ₹0.
+    if (positive(p.stop)) out.push({ price: p.stop, label: `Stop ${p.qty}${ordersWord(p)} · ${signed((p.stop - p.entry) * p.qty)}`, tone: 'sl', dash: 'dashed', act: { kind: 'stop', positionId: p.id }, ...rungTip(p) });
     if (positive(p.target)) out.push({ price: p.target, label: `Target ${p.qty} · +₹${fixed(Math.max(0, (p.target - p.entry) * p.qty))}`, tone: 'tp', dash: 'dashed', act: { kind: 'target', positionId: p.id } });
   }
   return out;

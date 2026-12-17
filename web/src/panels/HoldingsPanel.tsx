@@ -43,7 +43,7 @@ async function screenHits(): Promise<Map<string, string[]>> {
 }
 
 const inr = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
-const rupees = (v: number) => `${v < 0 ? '−' : ''}₹${inr.format(Math.abs(v))}`;
+const rupees = (v: number) => `${Math.round(v) < 0 ? '−' : ''}₹${inr.format(Math.abs(v))}`;
 /** A change in percent, signed; a figure missing (null, undefined or not a number) shows as a dash. */
 const signed = (v: number | null | undefined, digits = 1) => (v == null || !Number.isFinite(v) ? '–' : `${v > 0 ? '+' : ''}${v.toFixed(digits)}%`);
 /** A figure to `digits` places, a dash where there is none. */

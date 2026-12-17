@@ -25,6 +25,7 @@ import { bookLines, type BookLine, type LineField, type TicketLine } from '../li
 import { api, type BreakoutEntry, type LadderEntry, type Position, type Trouble, type WorkingOrder } from '../lib/trade';
 import { everyVisible } from '../lib/visible-poll';
 import { sessionAt } from '../lib/market-clock';
+import { oneAsk } from '../lib/one-ask';
 
 type Shape = ShownTrades['parts'][number];
 
@@ -54,20 +55,20 @@ export function setTicketDraft(key: string, d: TicketDraft | null): void {
   setDrafts(all);
 }
 
-let asking: Promise<void> | null = null;
-/** Ask the paper broker now (at most one question at a time). */
-export function refreshBook(): Promise<void> {
-  asking ??= (async () => {
-    const [o, p, e] = await Promise.all([api.orders(), api.positions(), api.entries()]);
-    if (o.ok) setOrders(o.value);
-    if (p.ok) setPositions(p.value);
-    // An older server has no entries: nothing drawn for them.
-    if (e.ok) setEntries(e.value);
-    setTrouble(!o.ok ? o.trouble : !p.ok ? p.trouble : null);
-    asking = null;
-  })();
-  return asking;
-}
+/**
+ * Ask the paper broker now (at most one question at a time). After a change
+ * (`fresh`, the default: an order placed, moved or cancelled) a question already
+ * on its way was asked before the change, so one more follows it; the poll
+ * (`fresh` false) is content with the one on its way (lib/one-ask).
+ */
+export const refreshBook: (fresh?: boolean) => Promise<void> = oneAsk(async () => {
+  const [o, p, e] = await Promise.all([api.orders(), api.positions(), api.entries()]);
+  if (o.ok) setOrders(o.value);
+  if (p.ok) setPositions(p.value);
+  // An older server has no entries: nothing drawn for them.
+  if (e.ok) setEntries(e.value);
+  setTrouble(!o.ok ? o.trouble : !p.ok ? p.trouble : null);
+});
 
 /** How often: 3 s while NSE trades, 30 s when not, 5 minutes for a browser the server will not answer. */
 const every = (): number => {
@@ -85,11 +86,11 @@ export function watchBook(): () => void {
   build();
   if (users++ === 0) {
     let last = 0;
-    void refreshBook().then(() => (last = Date.now()));
+    void refreshBook(false).then(() => (last = Date.now()));
     stopPoll = everyVisible(() => {
       if (Date.now() - last < every() - 300) return;
       last = Date.now();
-      void refreshBook();
+      void refreshBook(false);
     }, 1_000);
   }
   let done = false;
