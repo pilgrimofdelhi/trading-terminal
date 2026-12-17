@@ -706,17 +706,17 @@ export function App() {
             </button>
           )}
         </Show>
-        <button class="item icon alerts-btn" data-tip="Alerts" onClick={showAlertsPanel}>
+        <button class="item icon alerts-btn" data-tip="Alerts" aria-label={unread() > 0 ? `${tl('Alerts')} (${unread()})` : tl('Alerts')} onClick={showAlertsPanel}>
           <Icon name="alarm" size={13} />
           <Show when={unread() > 0}>
             <span class="al-badge">{unread()}</span>
           </Show>
         </button>
         <Clock />
-        <button class="item icon" data-tip="Settings and colours" onClick={() => setOverlay({ kind: 'settings' })}>
+        <button class="item icon" data-tip="Settings and colours" aria-label={tl('Settings')} onClick={() => setOverlay({ kind: 'settings' })}>
           <Icon name="settings" size={16} />
         </button>
-        <button class="item icon" data-tip="Keyboard shortcuts (?)" onClick={() => setOverlay({ kind: 'help' })}>
+        <button class="item icon" data-tip="Keyboard shortcuts (?)" aria-label={tl('Keyboard shortcuts')} onClick={() => setOverlay({ kind: 'help' })}>
           <span>?</span>
         </button>
       </header>

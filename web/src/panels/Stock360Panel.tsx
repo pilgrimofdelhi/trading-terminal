@@ -200,7 +200,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                   <path d={path(ok(lines)!.rs, 200, 60)} classList={{ up: ok(lines)!.rs.at(-1)! >= ok(lines)!.rs[0]!, down: ok(lines)!.rs.at(-1)! < ok(lines)!.rs[0]! }} />
                 </svg>
                 <p class="dim">
-                  {tl('Rising: beating the market.')} {tl('vs NIFTY over the year')} {signed((ok(lines)!.rs.at(-1)! / ok(lines)!.rs[0]! - 1) * 100)}
+                  {ok(lines)!.rs.at(-1)! >= ok(lines)!.rs[0]! ? tl('Rising: beating the market.') : tl('Falling: trailing the market.')} {tl('vs NIFTY over the year')} {signed((ok(lines)!.rs.at(-1)! / ok(lines)!.rs[0]! - 1) * 100)}
                 </p>
               </Show>
             </section>

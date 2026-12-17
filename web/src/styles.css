@@ -130,6 +130,11 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
 .tsb > .item:first-child, .tsb > .layout-at:first-child > .item { border-left: 0; }
 .tsb .item { gap: 5px; padding: 0 8px; }
 .tsb-menu { top: 100%; left: 0; }
+/* 1400–1599 (a 1440 laptop): Commands keeps its word but not its key, and the broker's word gives way (ellipsis) before anything is pushed off the bar's end. */
+@media (max-width: 1599px) { .topbar > button.item > kbd { display: none; } }
+.topbar > .bk-at { display: flex; min-width: 0; flex-shrink: 1; }
+.topbar .bk-btn { min-width: 0; }
+.topbar .bk-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1399px) { .tsb-lbl { display: none; } .tsb .item { min-width: 30px; justify-content: center; padding: 0 7px; } }
 /* Narrower still: Commands, Paper Trading, Layouts, the broker and the server keep their marks and tips; the clock its time. */
 @media (max-width: 1279px) {
@@ -2289,9 +2294,11 @@ table.venues tr.off td { color: var(--dim); }
 .fin > .fin-table { position: static; }
 .fin-head { display: flex; gap: 8px; align-items: baseline; padding: 4px 8px; }
 .fin-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 3px 18px; padding: 4px 8px 6px; border-bottom: 1px solid var(--border); }
-.fin-fact { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; min-width: 0; border-bottom: 1px dotted var(--border); padding: 1px 0; }
+/* A figure too long to sit beside its name (Qtr YoY's two growths) goes under it, right-aligned, never over the next cell. */
+.fin-fact { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 8px; min-width: 0; border-bottom: 1px dotted var(--border); padding: 1px 0; }
 .fin-fact .dim { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fin-fact b { white-space: nowrap; text-align: right; }
+.fin-fact b { text-align: right; margin-left: auto; max-width: 100%; overflow-wrap: anywhere; }
+.fin-fact .dim { flex: 0 1 auto; min-width: 0; }
 .fin-fact b { font-weight: 500; font-variant-numeric: tabular-nums; }
 .fin-table table { border-collapse: collapse; width: max-content; min-width: 100%; }
 .fin-table th, .fin-table td { padding: 3px 8px; text-align: right; white-space: nowrap; border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent); }
@@ -2366,7 +2373,8 @@ table.venues tr.off td { color: var(--dim); }
 .rrg-bench { display: flex; gap: 6px; align-items: center; font-size: 0.625rem; padding: 2px 0 4px; }
 
 /* Market Pulse (panels/PulsePanel). */
-.mkt-pulse .pl-session { font-size: .6875rem; color: var(--muted); }
+/* The session line wraps in a narrow panel rather than running past its edge (the toolbar's nowrap). */
+.mkt-pulse .pl-session { font-size: .6875rem; color: var(--muted); min-width: 0; white-space: normal; }
 .mkt-pulse .pl-session.bull { color: var(--bull); }
 .mkt-pulse .pl-session.warn { color: var(--warn); }
 .mkt-pulse .pl-asof { font-size: .625rem; margin-right: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

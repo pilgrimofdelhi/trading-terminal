@@ -52,7 +52,8 @@ export function LiquidationsPanel(props: { panel: LiquidationsPanelState }) {
 
   createEffect(() => {
     const m = market();
-    void catalog().then((c) => setTick(priceDecimals(c.byMarket.get(m)?.lastPrice ?? 0)));
+    // No catalogue: the decimals stay as they are.
+    catalog().then((c) => setTick(priceDecimals(c.byMarket.get(m)?.lastPrice ?? 0)), () => {});
   });
 
   // The totals, from the server's day of hits; the tape is seeded from it too.

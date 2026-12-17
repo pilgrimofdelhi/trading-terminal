@@ -85,7 +85,8 @@ export function LiqMapPanel(props: { panel: LiqMapPanelState }) {
   const [decimals, setDecimals] = createSignal(2);
   createEffect(() => {
     const m = marketOf(props.panel);
-    void catalog().then((c) => setDecimals(priceDecimals(c.byMarket.get(m)?.lastPrice ?? 0)));
+    // No catalogue: the decimals stay as they are.
+    catalog().then((c) => setDecimals(priceDecimals(c.byMarket.get(m)?.lastPrice ?? 0)), () => {});
   });
 
   const plotWidth = () => Math.max(1, (host?.clientWidth ?? 0) - PAD.left - PAD.right);
