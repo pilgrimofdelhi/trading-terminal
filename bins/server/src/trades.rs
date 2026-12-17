@@ -30,9 +30,12 @@ impl Backoff {
     /// How long to wait before the next connection, given whether the last
     /// one failed and how long it lasted; `None` to go again at once.
     pub fn after(&mut self, failed: bool, lasted: std::time::Duration) -> Option<std::time::Duration> {
-        if !failed && lasted >= STEADY {
+        if lasted >= STEADY {
+            // A connection that ran steadily starts the waits over, however it ended.
             self.attempt = 0;
-            return None;
+            if !failed {
+                return None;
+            }
         }
         let wait = RETRY_SECS[self.attempt.min(RETRY_SECS.len() - 1)];
         self.attempt += 1;
@@ -148,6 +151,11 @@ mod tests {
         assert_eq!(b.after(false, STEADY), None);
         assert_eq!(b.after(true, Duration::from_secs(3_600)).map(|d| d.as_secs()), Some(1), "an error waits however long it ran");
         assert_eq!(b.after(true, quick).map(|d| d.as_secs()), Some(3));
+        // Hours-long connections that each end in an error (a silence timeout) wait a
+        // second each, not a growing wait that stays at half a minute for good.
+        let mut b = Backoff::default();
+        let waits: Vec<u64> = (0..4).map(|_| b.after(true, Duration::from_secs(3_600)).expect("a wait").as_secs()).collect();
+        assert_eq!(waits, [1, 1, 1, 1]);
     }
 
     #[test]
