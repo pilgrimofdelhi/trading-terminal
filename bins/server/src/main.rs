@@ -113,6 +113,17 @@ struct Cli {
     /// another adds it. An empty list turns the recording off.
     #[arg(long, env = "TRADOOR_OPEN_INTEREST", default_value = "BTC,ETH,SOL,XAU", value_delimiter = ',')]
     open_interest: Vec<String>,
+    /// The crypto exchanges' background work Stonky inherited from Tradoor:
+    /// liquidations, open interest, funding, long/short, flow, footprint, the
+    /// order book heatmap and its archive, the Signal screener, training, and
+    /// the server-side watchers of crypto price, rule and script alerts. On by
+    /// default; `false` starts none of it, for a server that follows Indian
+    /// stocks only (no sockets to Binance and the rest, no disk spent on their
+    /// recordings). Their pages then show what was recorded before, or nothing.
+    /// NSE/BSE work (bhavcopy, Dhan, alerts on an index, which the page
+    /// watches) is not touched by it.
+    #[arg(long, env = "TRADOOR_CRYPTO", action = clap::ArgAction::Set, default_value_t = true, value_parser = clap::builder::BoolishValueParser::new(), num_args = 0..=1, default_missing_value = "true")]
+    crypto: bool,
     /// A Telegram bot's token (from @BotFather), for alerts sent to a chat.
     /// Without it the Telegram section of Settings says it is not set up.
     #[arg(long, env = "TRADOOR_TELEGRAM_TOKEN", default_value = "", hide_env_values = true)]
@@ -313,12 +324,15 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Serve => {
-            let tickers: Vec<String> = cli.liquidations.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+            if !cli.crypto {
+                tracing::info!("TRADOOR_CRYPTO=false: the crypto exchanges' recorders, screener and alert watchers are not started");
+            }
+            let tickers: Vec<String> = crypto_list(cli.crypto, &cli.liquidations);
             if let Some(bad) = tickers.iter().find(|t| !liquidations::is_ticker(t)) {
                 anyhow::bail!("TRADOOR_LIQUIDATIONS: {bad:?} is not a ticker — write them like BTCUSDT,ETHUSDT");
             }
             let doh = dns::Doh::new()?;
-            let coins: Vec<String> = cli.open_interest.iter().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+            let coins: Vec<String> = crypto_list(cli.crypto, &cli.open_interest);
             if let Some(bad) = coins.iter().find(|c| open_interest::Coin::parse(c).is_none()) {
                 anyhow::bail!("TRADOOR_OPEN_INTEREST: {bad:?} is not a coin — write them like BTC,ETH,1000PEPE");
             }
@@ -404,19 +418,31 @@ async fn main() -> anyhow::Result<()> {
             catalog.list_indices(indices.clone());
             catalog.keep_fresh();
             let econ = econ::Calendar::start(&doh)?;
-            alert_watch::start(work.clone(), doh.clone(), catalog.clone(), notify.clone());
-            rule_watch::start(work.clone(), &doh, catalog.clone(), notify.clone());
-            let flow = Some(flow::Flow::start(work.clone(), doh.clone(), catalog.clone(), notify.clone()));
-            footprint::Footprint::start(work.clone(), doh.clone(), catalog.clone());
+            if cli.crypto {
+                alert_watch::start(work.clone(), doh.clone(), catalog.clone(), notify.clone());
+                rule_watch::start(work.clone(), &doh, catalog.clone(), notify.clone());
+            }
+            let flow = cli.crypto.then(|| flow::Flow::start(work.clone(), doh.clone(), catalog.clone(), notify.clone()));
+            if cli.crypto {
+                footprint::Footprint::start(work.clone(), doh.clone(), catalog.clone());
+            }
+            // The files of what was recorded stay readable either way.
             settled::start(work.clone(), &cli.data_dir);
-            heatmap::Heatmap::start(work.clone(), doh.clone());
-            heatmap_history::start(work.clone(), doh.clone());
-            let history: Vec<String> = cli.footprint_history.iter().map(|h| h.trim().to_string()).filter(|h| !h.is_empty()).collect();
+            if cli.crypto {
+                heatmap::Heatmap::start(work.clone(), doh.clone());
+                heatmap_history::start(work.clone(), doh.clone());
+            }
+            // Its hours are rolled up from minutes already recorded either way; the archive is read only with crypto on.
+            let history: Vec<String> = crypto_list(cli.crypto, &cli.footprint_history);
             footprint_history::start(work.clone(), &doh, cli.data_dir.join("footprint-archive"), history)?;
             let site = Some(cli.site_url.trim().to_string()).filter(|s| !s.is_empty());
-            signals::start(work.clone(), &doh, catalog.clone(), notify.clone(), site);
+            if cli.crypto {
+                signals::start(work.clone(), &doh, catalog.clone(), notify.clone(), site);
+            }
             let training = training::Live::new();
-            training::start(work.clone(), doh.clone(), training.clone());
+            if cli.crypto {
+                training::start(work.clone(), doh.clone(), training.clone());
+            }
             let presence = presence::Presence::start(&cli.admin_key, work.clone());
             let liq_map = if open_interest.is_some() { Some(liq_map::LiqMap::new(&doh, DataDir::new(&cli.data_dir))?) } else { None };
             // A broker only when its client id was given: without one the server runs as before.
@@ -554,6 +580,15 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
+/// A comma list from the command line, trimmed and without empties: none at
+/// all while the crypto exchanges' work is off (`TRADOOR_CRYPTO=false`).
+fn crypto_list(crypto: bool, list: &[String]) -> Vec<String> {
+    if !crypto {
+        return Vec::new();
+    }
+    list.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect()
+}
+
 /// What is logged: INFO and up; the WebSocket and HTTP clients' own logs
 /// never below INFO, whatever else changes, as at DEBUG and TRACE they write
 /// the URLs they open, and the broker's feed URL carries its token.
@@ -588,6 +623,22 @@ mod tests {
             assert!(f.would_enable(target, &Level::INFO), "{target}");
         }
         assert!(f.would_enable("tradoor_server::live", &Level::INFO));
+    }
+
+    #[test]
+    fn the_crypto_work_is_on_unless_turned_off() {
+        use clap::Parser;
+        let default = super::Cli::try_parse_from(["tradoor"]).unwrap();
+        assert!(default.crypto, "on by default: a server runs as it did");
+        assert_eq!(super::crypto_list(default.crypto, &default.liquidations), ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XAUUSDT"]);
+        assert_eq!(super::crypto_list(default.crypto, &default.open_interest), ["BTC", "ETH", "SOL", "XAU"]);
+        for off in ["false", "0", "no", "off"] {
+            let cli = super::Cli::try_parse_from(["tradoor", "--crypto", off]).unwrap();
+            assert!(!cli.crypto, "{off}");
+            assert!(super::crypto_list(cli.crypto, &cli.liquidations).is_empty() && super::crypto_list(cli.crypto, &cli.open_interest).is_empty(), "{off}: no liquidations or open interest recorded");
+        }
+        assert!(super::Cli::try_parse_from(["tradoor", "--crypto", "true"]).unwrap().crypto);
+        assert_eq!(super::crypto_list(true, &[" BTC ".into(), "".into()]), ["BTC"]);
     }
 
     #[test]
