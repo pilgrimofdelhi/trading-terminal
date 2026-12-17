@@ -22,6 +22,7 @@ import {
   manualOrderOf,
   manualTag,
   manualTagNew,
+  mayHavePlaced,
   orderProblem,
   ruleStop,
   overrideOpen,
@@ -227,6 +228,9 @@ Deno.test('fetch errors in plain words: 401, 403, 404, 409 with its reason, 500,
   const late = await call('/orders', { method: 'POST', body: {}, timeoutMs: 20 }, () => ({}), hung);
   assert(!late.ok && late.trouble.kind === 'offline');
   assertStringIncludes(late.trouble.text, 'may or may not have gone through');
+  // No answer, or a server error, may have placed it; a refusal is an answer (nothing placed).
+  assert(!late.ok && mayHavePlaced(late.trouble));
+  assert(mayHavePlaced(troubleOf(502)) && !mayHavePlaced(troubleOf(409, 'limit')) && !mayHavePlaced(troubleOf(400)));
 
   // A ticket gone says so, not "update the server".
   const gone = await api.confirm('t9', 10, mockFetch({ '/api/trade/tickets/t9/confirm': () => new Response('', { status: 404 }) }));
@@ -419,6 +423,10 @@ Deno.test('the manual ticket: a sell takes no stop left from a buy; the same ord
   assertEquals(again.tag, a.tag);
   const edited = manualTag(a, manualOrderOf({ ...f, qty: '11' }), fresh);
   assert(edited.tag !== a.tag);
+  // After a send with no answer, a changed order keeps the tag too: if the first was placed, the server answers it, not a second.
+  const unsure = manualTag(a, manualOrderOf({ ...f, stop: '1479' }), fresh, true);
+  assertEquals(unsure.tag, a.tag);
+  assertEquals(manualTag(unsure, manualOrderOf({ ...f, stop: '1479' }), fresh).tag, a.tag, 'the same again keeps it');
   // The tag is what the server takes: letters, digits, -, at most 40.
   assert(/^[A-Za-z0-9_:-]{1,40}$/.test(manualTagNew(1_781_600_000_000, 0.999999)));
 });

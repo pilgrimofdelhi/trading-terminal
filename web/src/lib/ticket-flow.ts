@@ -157,10 +157,13 @@ export type Stage = 'edit' | 'review';
  * The idempotency tag for the order reviewed (`key`: its body without the tag):
  * the first order keeps the ticket's tag, the same order again keeps its tag (a
  * double click or a retry places it once), an order changed in any way gets a
- * fresh one (else the server would answer the earlier order for it).
+ * fresh one (else the server would answer the earlier order for it). `unsure`:
+ * the last send had no answer (it may have been placed), so the next keeps its
+ * tag whatever changed: placed, the server answers that one, never a second.
  */
-export function reviewTag(prev: { key: string; tag: string } | null, key: string, current: string, fresh: () => string): { key: string; tag: string } {
+export function reviewTag(prev: { key: string; tag: string } | null, key: string, current: string, fresh: () => string, unsure = false): { key: string; tag: string } {
   if (!prev) return { key, tag: current };
+  if (unsure) return { key, tag: prev.tag };
   return prev.key === key ? prev : { key, tag: fresh() };
 }
 export type KeyAct = { do: 'review' } | { do: 'place' } | { do: 'back' } | { do: 'close' } | { do: 'step'; by: number } | null;

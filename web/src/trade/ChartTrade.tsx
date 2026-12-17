@@ -60,7 +60,7 @@ import {
   withType,
 } from '../lib/order-model';
 import { catalog } from '../lib/api';
-import { api, type InstrumentFacts, istDate, type ManualOrder, type Risk, type TradeSettings } from '../lib/trade';
+import { api, type InstrumentFacts, istDate, type ManualOrder, mayHavePlaced, type Risk, type TradeSettings } from '../lib/trade';
 import { clampToWindow, type Field, goLabel, keyAction, openTicket, parseLevel, PRODUCT_CHIPS, problemsByField, R_PRESETS, reviewTag, rewardOf, rTarget, ruleStopOf, SIZE_STEP, sizeOf, type SizeUnit, type Stage, stepValue, type StopBy } from '../lib/ticket-flow';
 import { ALL_AT_TARGET, addRow, atText, draftOfPreset, draftProblem, type ExitDraft, exitWords, fallbackPresets, isPlainTarget, MAX_TARGETS, parseAt, type PresetInfo, ruleTrail, specOf, type TrailKind, trailWords, tranchesOf } from '../lib/exit-plan';
 import {
@@ -335,6 +335,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   const [frozen, setFrozen] = createSignal<{ body: ManualOrder; words: string } | null>(null);
   /** The tag of the last order content reviewed: the same content keeps it, a change gets a new one. */
   let tagFor: { key: string; tag: string } | null = null;
+  /** The last order sent had no answer (it may have been placed): the next one keeps its tag, changed or not. */
+  let unsure = false;
   const [tried, setTried] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [sendError, setSendError] = createSignal<string | null>(null);
@@ -688,6 +690,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
       market: props.market,
       lines,
       move: (field, price) => {
+        // Not while the order is on its way (as Edit, Esc and Reset): its answer closes the ticket or says what failed.
+        if (untrack(busy)) return;
         // A line dragged while the review shows changes the order: back to edit, to be reviewed again (Place sends only what was reviewed).
         if (untrack(stage) === 'review') {
           setStage('edit');
@@ -810,7 +814,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     const body = bodyOf();
     const key = JSON.stringify({ ...body, tag: undefined });
     // One tag per order content: the same order sent again (a double click, a retry) is the one placed; an edited one is new.
-    tagFor = reviewTag(tagFor, key, untrack(t).tag, newTag);
+    tagFor = reviewTag(tagFor, key, untrack(t).tag, newTag, unsure);
     const tag = tagFor.tag;
     body.tag = tag;
     setFrozen({ body, words: reviewWords() + exitSentence() });
@@ -860,7 +864,16 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     setSendError(null);
     const got = await api.place(f.body);
     setBusy(false);
-    if (!got.ok) return setSendError(got.trouble.text);
+    if (!got.ok) {
+      // No answer: it may have been placed, so the next send keeps this tag (the server answers that one, never a second).
+      // A refusal is an answer (nothing placed under the tag).
+      unsure = mayHavePlaced(got.trouble);
+      setSendError(got.trouble.text);
+      // Place was disabled while it went: the keys (Enter again, Esc to edit) back on it.
+      queueMicrotask(() => root?.querySelector<HTMLElement>('.ct-place')?.focus());
+      return;
+    }
+    unsure = false;
     const st = got.value.status;
     const what = mode() === 'breakout' ? 'breakout' : mode() === 'ladder' ? 'ladder' : t().side;
     if (got.value.repeat) {

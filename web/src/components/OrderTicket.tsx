@@ -26,6 +26,7 @@ import {
   manualTagNew,
   manualTicket,
   markAnswered,
+  mayHavePlaced,
   nseFinder,
   type NseStock,
   orderProblem,
@@ -327,6 +328,8 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
   const order = (): ManualOrder => manualOrderOf({ market: market(), side: side(), qty: qty(), kind: kind(), product: product(), price: px(), trigger: trigger(), stop: stop() });
   /** The tag of the order last sent: sent again unchanged (no answer came), it keeps it and is placed once. */
   let sentTag: { key: string; tag: string } | null = null;
+  /** The last send had no answer (it may have been placed): the next keeps its tag, changed or not. */
+  let unsure = false;
   const sized = () => {
     const s = valueOf(settings());
     const e = entry();
@@ -351,13 +354,18 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
     const o = order();
     const problem = orderProblem(o);
     if (problem) return setError(problem);
-    sentTag = manualTag(sentTag, o, manualTagNew);
+    sentTag = manualTag(sentTag, o, manualTagNew, unsure);
     o.tag = sentTag.tag;
     setBusy(true);
     setError(null);
     const got = await api.place(o);
     setBusy(false);
-    if (!got.ok) return setError(got.trouble.text);
+    if (!got.ok) {
+      // A refusal is an answer (nothing placed); no answer may have been placed.
+      unsure = mayHavePlaced(got.trouble);
+      return setError(got.trouble.text);
+    }
+    unsure = false;
     if (got.value.repeat) toast({ tone: 'warn', title: 'Already placed: the earlier paper order was returned', body: `Nothing new was placed. Earlier: ${got.value.message ?? got.value.status}` }, 8_000);
     else toast({ tone: 'info', title: `Paper order sent: ${o.side.toUpperCase()} ${o.qty} ${symbolFromMarket(o.market)}`, body: `${KINDS.find((k) => k.id === o.kind)!.label}${o.price ? ` ${price(o.price)}` : ''}${o.stop ? ` · stop ${price(o.stop)}` : ''}` }, 6_000);
     void loadAll();

@@ -977,12 +977,18 @@ export function manualOrderOf(f: { market: string; side: 'buy' | 'sell'; qty: st
 /**
  * The idempotency tag a manual order is sent with: the same order again (a
  * retry after no answer, a double click) keeps its tag, so the server places it
- * once and answers the first; any change gets a fresh tag.
+ * once and answers the first; any change gets a fresh tag, except after a send
+ * that had no answer (`unsure`).
  */
-export function manualTag(prev: { key: string; tag: string } | null, o: ManualOrder, fresh: () => string): { key: string; tag: string } {
+export function manualTag(prev: { key: string; tag: string } | null, o: ManualOrder, fresh: () => string, unsure = false): { key: string; tag: string } {
   const key = JSON.stringify({ ...o, tag: undefined });
+  // The last send had no answer (it may have been placed): the next keeps its tag whatever changed, so it is never placed twice.
+  if (prev && unsure) return { key, tag: prev.tag };
   return prev && prev.key === key ? prev : { key, tag: fresh() };
 }
+
+/** A send that failed without a clear answer (offline, no answer in time, a server or gateway error): it may have gone through. */
+export const mayHavePlaced = (t: Trouble): boolean => t.kind === 'offline' || t.kind === 'server';
 
 /** A fresh tag for a manual order: `mt-` and base-36 time and noise (letters and digits, as the server takes). */
 export const manualTagNew = (now = Date.now(), noise = Math.random()): string => `mt-${now.toString(36)}${Math.floor(noise * 36 ** 4).toString(36).padStart(4, '0')}`;

@@ -5,7 +5,8 @@
  *
  * - The chart's ticket: Enter reviews, Enter places — once, however fast the
  *   keys come; Esc does not leave the review while the order is on its way; a
- *   retry after a server error sends the same tag (the server places it once).
+ *   retry after a server error sends the same tag (the server places it once);
+ *   after no answer in 30 s, the next order sent keeps the tag even if changed.
  * - The manual ticket (Trade Plan → + New order): a double click places once;
  *   a retry keeps its tag; a sell carries no stop left from the buy.
  * - Edge Lab: a double click on Run starts one run; a run is deleted on the
@@ -146,6 +147,50 @@ async function chartTicket(browser) {
   await context.close();
 }
 
+/**
+ * No answer in 30 s (WT-23): the review says it may have gone through and stays; back to edit, the order
+ * changed (the quantity), reviewed and placed again: the same tag, so a first order that did go through is
+ * answered (repeat), never placed twice.
+ */
+async function chartTicketTimeout(browser) {
+  const { context, page, sent, errors } = await open(
+    browser,
+    { type: 'chart' },
+    async (path, _b, n) => {
+      if (path !== '/api/trade/orders') return null;
+      // The first never answered (the browser gives up at 30 s); the second the earlier order, as the server does.
+      if (n === 1) await sleep(40_000);
+      return { body: { ...PLACED, repeat: true } };
+    },
+    { 'tradoor:ticket-full': '1' },
+  );
+  await page.locator('.chartcol .ct-q-buy').first().click({ timeout: 6000 });
+  await page.waitForSelector('.ct-dock', { timeout: 6000 });
+  await page.waitForTimeout(800);
+  await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
+  await page.waitForSelector('.ct-dock.review', { timeout: 4000 });
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.ct-dock .ct-preview .ct-error', { timeout: 35_000 });
+  const err = await page.locator('.ct-dock .ct-preview .ct-error').textContent();
+  check('chart ticket timeout: says it may have gone through', /may or may not/.test(err ?? ''), err ?? '');
+  check('chart ticket timeout: the review stays, Place usable', (await page.locator('.ct-dock.review').count()) === 1 && (await page.locator('.ct-dock .ct-place').isEnabled()));
+  // Back to edit, a different quantity, reviewed and placed.
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  const qty = page.locator('.ct-dock [data-field="qty"] input').first();
+  const was = Number(await qty.inputValue());
+  await qty.fill(String((was || 1) + 1));
+  await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
+  await page.waitForSelector('.ct-dock.review', { timeout: 4000 });
+  await page.locator('.ct-dock .ct-place').click({ timeout: 4000 });
+  await page.waitForTimeout(800);
+  const bodies = sent['/api/trade/orders'] ?? [];
+  check('chart ticket timeout: the next order after no answer keeps the tag', bodies.length === 2 && !!bodies[0]?.tag && bodies[0].tag === bodies[1].tag && bodies[0].qty !== bodies[1].qty, bodies.map((b) => `${b?.qty}@${b?.tag}`).join(' / '));
+  check('chart ticket timeout: the earlier order is said to be the one placed', (await page.locator('.toast', { hasText: 'Already placed' }).count()) > 0);
+  check('chart ticket timeout: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 async function manualTicket(browser) {
   const { context, page, sent, errors } = await open(browser, { type: 'tradeplan' }, async (path, _b, n) => {
     if (path !== '/api/trade/orders') return null;
@@ -220,7 +265,7 @@ async function edgeLab(browser) {
 
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['manual ticket', manualTicket], ['edge lab', edgeLab]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab]]) {
     try {
       await flow(browser);
     } catch (e) {
