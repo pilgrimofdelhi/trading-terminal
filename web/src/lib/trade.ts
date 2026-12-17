@@ -1160,9 +1160,17 @@ export async function loadSettings(): Promise<void> {
   setSettings((p) => nextLoad(p, got));
 }
 
+/** Loads asked and the latest whose answer is shown: an answer older than the one shown is dropped. */
+let loadsAsked = 0;
+let loadShown = 0;
+
 /** Everything the panel shows, asked at once. */
 export async function loadAll(date = istDate(Date.now())): Promise<void> {
+  const n = ++loadsAsked;
   const [s, p, pos, r, rv, tk] = await Promise.all([api.settings(), api.plan(date), api.positions(), api.risk(), api.review(), api.tickets()]);
+  // A poll asked before an exit or the kill switch can answer after the load that followed it: not shown over it.
+  if (n < loadShown) return;
+  loadShown = n;
   setSettings((x) => nextLoad(x, s));
   setPlan((x) => nextLoad(x, p));
   setPositions((x) => nextLoad(x, pos));

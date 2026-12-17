@@ -16,6 +16,8 @@ import {
   mergePlan,
   nextLoad,
   nseFinder,
+  loadAll,
+  positions as tradePositions,
   manualOrderOf,
   manualTag,
   manualTagNew,
@@ -411,4 +413,30 @@ Deno.test('the manual ticket: a sell takes no stop left from a buy; the same ord
   assert(edited.tag !== a.tag);
   // The tag is what the server takes: letters, digits, -, at most 40.
   assert(/^[A-Za-z0-9_:-]{1,40}$/.test(manualTagNew(1_781_600_000_000, 0.999999)));
+});
+
+Deno.test('an older load answering after a newer one is not shown over it', async () => {
+  // A poll asked before an exit answers last: the position it still lists open must not come back.
+  const real = globalThis.fetch;
+  const gates: (() => void)[] = [];
+  let round = 0;
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const url = String(input);
+    const mine = url.includes('/positions') ? round : -1;
+    const body = url.includes('/positions') ? JSON.stringify(mine === 0 ? [{ id: 'p1', market: 'index:A_NS', qty: 5, entry: 100, stop: 95, status: 'open' }] : [{ id: 'p1', market: 'index:A_NS', qty: 5, entry: 100, stop: 95, status: 'closed' }]) : url.includes('/tickets') || url.includes('/review') ? '[]' : '{}';
+    const res = () => new Response(body, { status: 200 });
+    if (mine === 0) return new Promise<Response>((r) => gates.push(() => r(res())));
+    return Promise.resolve(res());
+  }) as typeof fetch;
+  try {
+    const old = loadAll('2026-12-17');
+    round = 1;
+    await loadAll('2026-12-17');
+    gates.forEach((g) => g());
+    await old;
+    const shown = tradePositions();
+    assert(shown.kind === 'ok' && shown.value[0]?.status === 'closed', 'the newer answer stays');
+  } finally {
+    globalThis.fetch = real;
+  }
 });
