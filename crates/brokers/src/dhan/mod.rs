@@ -194,8 +194,14 @@ impl Dhan {
     /// connects with it now ([`Feed::token_renewed`]). Logs the new expiry,
     /// never the token.
     pub async fn renew(&self) -> Result<TokenInfo> {
+        let sent = self.tokens.current();
         let before = self.tokens.info(crate::now_ms());
         let renewal = self.rest.renew_token().await?;
+        // A token set while the request was out (pasted, or renewed by another
+        // caller) is newer than the one renewed: it is kept, not overwritten.
+        if self.tokens.current().map(|t| t.expose().to_string()) != sent.map(|t| t.expose().to_string()) {
+            return Err(BrokerError::Config("a new token was set while renewing; the renewal was not kept".into()));
+        }
         if renewal.client_matches == Some(false) {
             return Err(BrokerError::Config("Dhan's renewal answer names another client id than the one this server is set up with; the token was not changed".into()));
         }

@@ -755,6 +755,16 @@ impl LiveHub {
         let chosen = plan(&input, self.cap(), |m| self.md.resolve(m).map(|i| i.id));
         let markets: Vec<String> = chosen.iter().map(|(m, _)| m.clone()).collect();
         self.ensure(&markets, IstDate::of_ms(now)).await;
+        {
+            // A market joining the plan was not watched before now, whatever it held from an earlier day.
+            let before: std::collections::HashSet<String> = self.planned.read().unwrap_or_else(|e| e.into_inner()).iter().flatten().cloned().collect();
+            let mut held = self.markets.lock().unwrap_or_else(|e| e.into_inner());
+            for m in markets.iter().filter(|m| !before.contains(*m)) {
+                if let Some(market) = held.get_mut(m.as_str()) {
+                    market.since = market.since.max(now);
+                }
+            }
+        }
         if let Some(b) = crate::intraday_backfill::handle() {
             let lists: Vec<String> = shortlist.iter().chain(watchlists.iter()).cloned().collect();
             b.want_today(&self.today_wants(&positions, &lists, &demand, &markets));
@@ -1306,5 +1316,29 @@ pub mod tests {
         assert!(r.fake.wanted().is_empty());
         assert_eq!(r.brokers.status(0, true)["brokers"][0]["feed"]["state"], "idle");
         assert!(r.hub.planned().is_empty());
+    }
+
+    /// A market held from an earlier day (a chart opened yesterday) that
+    /// joins today's plan at 11:00: the feed saw nothing of its morning, so
+    /// its today has a hole up to then, filled from REST.
+    #[tokio::test]
+    async fn a_market_back_in_the_plan_has_a_hole_from_the_open() {
+        let r = rig(vec![reliance()], Lists::default(), 10, at(10, 0, 0));
+        r.hub.demand_add("index:RELIANCE_NS");
+        r.hub.plan_once().await;
+        r.hub.on_event(FeedEvent::Tick(tick("index:RELIANCE_NS", at(10, 0, 5), 100.0, 500)));
+        r.hub.demand_remove("index:RELIANCE_NS");
+        // Tuesday: not wanted at the pre-open, then a chart opens it at 11:00.
+        let tue = |h: u32, m: u32| MON.add_days(1).at_minute(h * 60 + m);
+        r.clock.store(tue(9, 0), Ordering::SeqCst);
+        r.hub.plan_once().await;
+        assert!(r.hub.planned().is_empty());
+        r.clock.store(tue(11, 0), Ordering::SeqCst);
+        r.hub.demand_add("index:RELIANCE_NS");
+        r.hub.plan_once().await;
+        assert_eq!(r.hub.planned(), ["index:RELIANCE_NS"]);
+        assert_eq!(r.hub.watched_since("index:RELIANCE_NS"), Some(tue(11, 0)), "watched from when it joined the plan");
+        let wants = r.hub.today_wants(&[], &[], &["index:RELIANCE_NS".to_string()], &r.hub.planned());
+        assert_eq!(wants.iter().map(|w| (w.market.as_str(), w.hole_to)).collect::<Vec<_>>(), [("index:RELIANCE_NS", tue(11, 0))]);
     }
 }

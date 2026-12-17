@@ -375,18 +375,24 @@ type Request = (String, String, Vec<(String, String)>, String);
 struct RenewMock {
     heard: Arc<Mutex<Vec<Request>>>,
     answer: Arc<Mutex<(u16, String)>>,
+    /// How long it takes to answer, ms.
+    delay_ms: Arc<std::sync::atomic::AtomicU64>,
 }
 
 async fn renew_answer(State(mock): State<RenewMock>, method: axum::http::Method, uri: axum::http::Uri, headers: HeaderMap, body: String) -> (StatusCode, String) {
     let all = headers.iter().map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string())).collect();
     mock.heard.lock().unwrap().push((method.to_string(), uri.path().to_string(), all, body));
+    let delay = mock.delay_ms.load(std::sync::atomic::Ordering::SeqCst);
+    if delay > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
     let (status, body) = mock.answer.lock().unwrap().clone();
     (StatusCode::from_u16(status).unwrap(), body)
 }
 
 /// A Dhan adapter whose token is `current` (from the environment), talking to a RenewToken mock answering `status`, `body`.
 async fn renewing(name: &str, current: &str, status: u16, body: &str) -> (Dhan, RenewMock, PathBuf) {
-    let mock = RenewMock { heard: Arc::default(), answer: Arc::new(Mutex::new((status, body.to_string()))) };
+    let mock = RenewMock { heard: Arc::default(), answer: Arc::new(Mutex::new((status, body.to_string()))), delay_ms: Arc::default() };
     let app = Router::new().route("/v2/RenewToken", get(renew_answer).post(renew_answer)).with_state(mock.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -535,4 +541,25 @@ async fn a_window_without_candles_is_empty_not_a_refusal() {
     let bad = r#"{"errorType":"Input_Exception","errorCode":"DH-905","errorMessage":"bad"}"#;
     let root = serve(Mock::answering(vec![(400, bad)])).await;
     assert!(matches!(rest(&root).history(&reliance(), Interval::D1, day(2000, 1, 3), day(2000, 2, 1)).await, Err(BrokerError::Upstream { ref code, .. }) if code == "DH-905"));
+}
+
+/// A token pasted while a renewal is on its way is the one kept: the
+/// renewal of the old one, answered after, does not overwrite it.
+#[tokio::test]
+async fn a_token_pasted_during_a_renewal_is_not_overwritten_by_it() {
+    use tradoor_brokers::Adapter;
+    let old = token_for(CLIENT, 2);
+    let renewed = token_for(CLIENT, 26);
+    let pasted = token_for(CLIENT, 25);
+    let (dhan, mock, dir) = renewing("renew-race", &old, 200, &renewal(&renewed)).await;
+    mock.delay_ms.store(400, std::sync::atomic::Ordering::SeqCst);
+    let (renewal, set) = tokio::join!(dhan.renew_token(), async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        dhan.set_token(Secret::new(&pasted))
+    });
+    set.unwrap();
+    assert!(matches!(renewal, Err(BrokerError::Config(_))), "{renewal:?}");
+    let again = DhanConfig::new(CLIENT, &old, &dir).unwrap().tokens();
+    assert_eq!(again.current().unwrap().expose(), pasted, "the pasted token stays saved");
+    let _ = std::fs::remove_dir_all(&dir);
 }
