@@ -1061,7 +1061,9 @@ pub async fn latest(State(state): State<AppState>, headers: HeaderMap, Query(ask
             body.push(b',');
         }
         first = false;
-        body.extend_from_slice(format!("\"{symbol}\":").as_bytes());
+        // The key as JSON writes it: a symbol the reader typed is never raw in the answer.
+        body.extend_from_slice(serde_json::to_string(symbol).unwrap_or_default().as_bytes());
+        body.push(b':');
         body.extend_from_slice(&bars);
     }
     body.push(b'}');

@@ -10,7 +10,7 @@
 //! quarterly results, profit and loss, balance sheet, cash flow, ratios and
 //! shareholding, each a row of periods and a row of figures a line.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,6 +30,9 @@ const GAP: Duration = Duration::from_secs(15);
 const STALE: i64 = 30 * DAY;
 /// After Screener turns the server away.
 const BACK_OFF: i64 = HOUR;
+/// A company whose page could not be read (none on screener.in, or none that reads) is
+/// asked for again after this long: it does not hold up every company after it meanwhile.
+const FAILED_RETRY: i64 = DAY;
 /// The tables read, by their section's id on the page.
 const SECTIONS: [&str; 6] = ["quarters", "profit-loss", "balance-sheet", "cash-flow", "ratios", "shareholding"];
 
@@ -94,6 +97,20 @@ pub struct Financials {
     /// When the last page was asked for, ms: the gap is kept across the queue and the page's asks.
     last_ask: tokio::sync::Mutex<i64>,
     blocked_until: AtomicI64,
+    /// Tickers whose page did not read, and until when they are passed over.
+    failed: Mutex<HashMap<String, i64>>,
+}
+
+/// The next company to read: the page's asks first, then the biggest due, each passed over
+/// while its last read failed (`FAILED_RETRY`).
+fn next_in_line(wanted: &mut VecDeque<String>, by_size: impl IntoIterator<Item = String>, due: impl Fn(&str) -> bool, failed: &HashMap<String, i64>, now: i64) -> Option<String> {
+    let resting = |t: &str| failed.get(t).is_some_and(|&until| now < until);
+    while let Some(t) = wanted.pop_front() {
+        if !resting(&t) {
+            return Some(t);
+        }
+    }
+    by_size.into_iter().find(|t| !resting(t) && due(t))
 }
 
 impl Financials {
@@ -105,7 +122,7 @@ impl Financials {
             .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
             .timeout(Duration::from_secs(30))
             .build()?;
-        let me = Arc::new(Self { dir, http, nse, wanted: Mutex::new(VecDeque::new()), last_ask: tokio::sync::Mutex::new(0), blocked_until: AtomicI64::new(0) });
+        let me = Arc::new(Self { dir, http, nse, wanted: Mutex::new(VecDeque::new()), last_ask: tokio::sync::Mutex::new(0), blocked_until: AtomicI64::new(0), failed: Mutex::new(HashMap::new()) });
         tokio::spawn(me.clone().run());
         Ok(me)
     }
@@ -122,6 +139,18 @@ impl Financials {
 
     /// A company's financials: the kept ones, or its page read now (put ahead of the queue).
     pub async fn company(&self, ticker: &str) -> anyhow::Result<Company> {
+        // While screener.in turns the server away, a page's ask is answered now, not held for the hour.
+        let blocked = now_ms() < self.blocked_until.load(Ordering::Relaxed);
+        if blocked {
+            if let Some(c) = self.kept(ticker) {
+                return Ok(c);
+            }
+            bail!("screener.in turned the server away lately; it is asked again within the hour");
+        }
+        let resting = self.failed.lock().unwrap_or_else(|e| e.into_inner()).get(ticker).is_some_and(|&until| now_ms() < until);
+        if resting && self.kept(ticker).is_none() {
+            bail!("screener.in had no page that reads for {ticker} lately; it is asked again within a day");
+        }
         if let Some(c) = self.kept(ticker) {
             if !self.due(&c) {
                 return Ok(c);
@@ -135,7 +164,11 @@ impl Financials {
             self.want(ticker);
             return Ok(c);
         }
-        self.read(ticker).await
+        let got = self.read(ticker).await;
+        if got.is_err() && now_ms() >= self.blocked_until.load(Ordering::Relaxed) {
+            self.failed.lock().unwrap_or_else(|e| e.into_inner()).insert(ticker.to_string(), now_ms() + FAILED_RETRY);
+        }
+        got
     }
 
     fn want(&self, ticker: &str) {
@@ -162,11 +195,28 @@ impl Financials {
         // A while after start, the stocks built first.
         tokio::time::sleep(Duration::from_secs(120)).await;
         loop {
-            let next = self.wanted.lock().unwrap_or_else(|e| e.into_inner()).pop_front().or_else(|| self.nse.tickers_by_size().into_iter().find(|t| self.kept(t).is_none_or(|c| self.due(&c))));
+            let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let mut wanted = std::mem::take(&mut *self.wanted.lock().unwrap_or_else(|e| e.into_inner()));
+            let next = next_in_line(&mut wanted, self.nse.tickers_by_size(), |t| self.kept(t).is_none_or(|c| self.due(&c)), &failed, now_ms());
+            // The asks not taken stay ahead of any that came meanwhile.
+            {
+                let mut q = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
+                for t in wanted.into_iter().rev() {
+                    if !q.contains(&t) {
+                        q.push_front(t);
+                    }
+                }
+            }
             match next {
                 Some(t) => {
                     if let Err(e) = self.read(&t).await {
                         tracing::warn!(error = format!("{e:#}"), ticker = t, "reading a company's financials from screener.in");
+                        // Its own failing (not screener.in turning every page away): passed over for a while.
+                        if now_ms() >= self.blocked_until.load(Ordering::Relaxed) {
+                            let mut f = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+                            f.retain(|_, until| *until > now_ms());
+                            f.insert(t, now_ms() + FAILED_RETRY);
+                        }
                     }
                 }
                 None => tokio::time::sleep(Duration::from_secs(30 * 60)).await,
@@ -332,6 +382,21 @@ pub fn parse_page(html: &str) -> Company {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_company_whose_page_fails_holds_up_no_other() {
+        let by_size = || vec!["BIG".to_string(), "MID".to_string(), "SMALL".to_string()];
+        let due = |t: &str| t != "MID";
+        let mut failed = HashMap::new();
+        let mut wanted = VecDeque::new();
+        assert_eq!(next_in_line(&mut wanted, by_size(), due, &failed, 1_000).as_deref(), Some("BIG"));
+        // BIG has no page on screener.in: before, it was asked for again and again, every company after it never.
+        failed.insert("BIG".to_string(), 1_000 + FAILED_RETRY);
+        assert_eq!(next_in_line(&mut wanted, by_size(), due, &failed, 2_000).as_deref(), Some("SMALL"));
+        assert_eq!(next_in_line(&mut wanted, by_size(), due, &failed, 1_000 + FAILED_RETRY).as_deref(), Some("BIG"), "asked again a day on");
+        wanted.extend(["BIG".to_string(), "ASKED".to_string()]);
+        assert_eq!(next_in_line(&mut wanted, by_size(), due, &failed, 2_000).as_deref(), Some("ASKED"), "a page's ask first, a resting one passed over");
+    }
 
     #[test]
     fn periods_end_where_they_should() {
