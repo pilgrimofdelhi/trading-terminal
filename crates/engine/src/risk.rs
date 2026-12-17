@@ -3,10 +3,10 @@
 //!
 //! - **Open risk** = Σ max(0, entry − stop) × qty over open positions. A stop
 //!   at or above entry frees a position's risk; unrealised profit does not.
-//! - **Daily loss** = the day's realised losses (every loss realised, charges
-//!   and MTF interest included; the rulebook's "realised losses": a profit
-//!   earlier in the day does not make room for more losses) plus Σ the same
-//!   worst case at current stops. Once it reaches
+//! - **Daily loss** = the day's net realised loss (net realised P&L, charges
+//!   and MTF interest included, if negative: the owner's choice, so a profit
+//!   earlier in the day offsets later losses) plus Σ the same worst case at
+//!   current stops. Once it reaches
 //!   `dailyLossPct` of capital the book locks: no new entries for the rest of
 //!   the day, even if stops later move up. A new entry is also refused if its
 //!   risk would take the daily figure to the limit, so in practice the lock
@@ -86,9 +86,8 @@ const RS_EPS: f64 = 1e-6;
 pub struct RiskBook {
     /// Net realised P&L today.
     pub realised: f64,
-    /// Today's realised losses alone (rupees, positive): every loss realised, charges
-    /// included, with no profit set against it. The daily loss limit counts these
-    /// (the rulebook: "realised losses plus the worst case at current stops").
+    /// Today's realised losses alone (rupees, positive), no profit set against them.
+    /// Kept for display; the daily loss limit counts the net (`realised`).
     #[serde(default)]
     pub losses: f64,
     /// Set once the daily loss limit is hit; stays for the day.
@@ -126,14 +125,14 @@ impl RiskBook {
         }
     }
 
-    /// Realised losses (no profit set against them) plus the worst case at current stops, rupees.
+    /// Net realised loss plus the worst case at current stops, rupees.
     pub fn daily_worst(&self, positions: &[Position]) -> f64 {
         self.realised_losses() + open_risk(positions)
     }
 
-    /// Today's realised losses; a book kept before `losses` was (no field) reads its net loss.
+    /// Today's net realised loss (zero on a net profitable day): the owner's choice.
     pub fn realised_losses(&self) -> f64 {
-        self.losses.max(-self.realised).max(0.0)
+        (-self.realised).max(0.0)
     }
 
     /// Locks the book if the daily loss figure has reached its limit; true if locked.
@@ -258,15 +257,15 @@ mod tests {
     fn daily_loss_locks_for_the_rest_of_the_day() {
         let s = Settings::default();
         let mut book = RiskBook::new();
-        book.add_realised(-10_000.0);
-        book.add_realised(2_000.0); // losses 10,000 (net −8,000)
+        book.add_realised(-12_000.0);
+        book.add_realised(2_000.0); // net −10,000
         let exact = vec![pos(100.0, 98.0, 5000)]; // worst 10,000 → 20,000 = exactly 2%: not past it
         assert!(!book.snapshot(&s, &exact).locked);
         let mut ps = vec![pos(100.0, 97.8, 5000)]; // worst 11,000 → 21,000 = 2.1%
         let snap = book.snapshot(&s, &ps);
         assert!(snap.locked);
         assert!((snap.daily_worst - 21_000.0).abs() < 1e-6);
-        assert_eq!(snap.daily_realised, -8_000.0);
+        assert_eq!(snap.daily_realised, -10_000.0);
         assert!(snap.lock_reason.as_deref().unwrap().starts_with("Daily loss limit hit: 21000.00 (2.10% of capital)"));
         // The stop moves to breakeven: the figure drops, the lock stays.
         ps[0].stop = 100.0;
@@ -276,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn realised_profit_creates_no_room_and_offsets_no_loss() {
+    fn realised_profit_offsets_realised_loss_but_not_below_zero() {
         let s = Settings::default();
         let mut book = RiskBook::new();
         book.add_realised(30_000.0);
@@ -287,12 +286,12 @@ mod tests {
         assert!(!snap.locked);
         assert_eq!(snap.open_risk, 5000.0);
         assert_eq!(snap.open_risk_pct, 0.5);
-        // TC-10: a morning's profit does not offset the afternoon's losses.
+        // The owner's choice: net. A morning's profit offsets the afternoon's losses.
         book.add_realised(-15_000.0);
-        assert_eq!(book.daily_worst(&ps), 20_000.0, "15,000 lost + 5,000 at the stop, the 30,000 earned aside");
-        assert_eq!(book.check_entry(&s, &ps, 1.0).unwrap_err().kind, BlockKind::DailyLoss);
-        book.add_realised(-5_000.0);
-        assert!(book.update_lock(&s, &[]), "20,000 of losses lock the day though the day is +10,000 net");
+        assert_eq!(book.daily_worst(&ps), 5_000.0, "net +15,000: only the 5,000 at the stop counts");
+        book.add_realised(-40_000.0);
+        assert_eq!(book.daily_worst(&[]), 25_000.0, "net −25,000");
+        assert!(book.update_lock(&s, &[]), "a net loss past 2% locks the day");
     }
 
     #[test]
