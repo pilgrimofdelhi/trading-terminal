@@ -82,6 +82,8 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
       return { price: own.map((r) => r[1]), rs };
     },
   );
+  /** The price cards' word while they have no line: still reading, or why there is none (not "Reading…" for ever). */
+  const linesNote = () => (lines.loading ? tl('Reading…') : lines.error ? `${tl('Not read:')} ${String((lines.error as Error)?.message ?? lines.error)}` : tl('No prices kept for it yet.'));
   const [meetings] = createResource(() => calendarOf().catch(() => []));
   const nextMeeting = () => nextResults(ok(meetings) ?? [], market());
   const [stockDeals] = createResource(() => (exch() === 'NSE' ? market() : null), (m) => dealsOf(m));
@@ -182,7 +184,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
           <div class="pl-grid">
             <section class="pl-card">
               <h4>{tl('Price, 1 year')}</h4>
-              <Show when={ok(lines)?.price.length} fallback={<p class="dim">{tl('Reading…')}</p>}>
+              <Show when={ok(lines)?.price.length} fallback={<p class="dim">{linesNote()}</p>}>
                 <svg viewBox="0 0 200 60" preserveAspectRatio="none" class="s3-line">
                   <path d={path(ok(lines)!.price, 200, 60)} classList={{ up: ok(lines)!.price.at(-1)! >= ok(lines)!.price[0]!, down: ok(lines)!.price.at(-1)! < ok(lines)!.price[0]! }} />
                 </svg>
@@ -193,7 +195,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
             </section>
             <section class="pl-card">
               <h4>{tl('RS line vs NIFTY 50, 1 year')}</h4>
-              <Show when={ok(lines)?.rs.length} fallback={<p class="dim">{tl('Reading…')}</p>}>
+              <Show when={ok(lines)?.rs.length} fallback={<p class="dim">{linesNote()}</p>}>
                 <svg viewBox="0 0 200 60" preserveAspectRatio="none" class="s3-line">
                   <path d={path(ok(lines)!.rs, 200, 60)} classList={{ up: ok(lines)!.rs.at(-1)! >= ok(lines)!.rs[0]!, down: ok(lines)!.rs.at(-1)! < ok(lines)!.rs[0]! }} />
                 </svg>

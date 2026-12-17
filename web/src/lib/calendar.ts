@@ -50,15 +50,17 @@ export function dealsOf(market: string | null, days = 3): Promise<Deal[]> {
   return answer;
 }
 
-/** A stock's next results meeting, if NSE lists one. */
-export const nextResults = (list: readonly Meeting[], market: string): Meeting | undefined => list.find((m) => m.market === market && m.results);
+/** Mumbai's day (days since the epoch) at `ms`. */
+const istDayOf = (ms: number) => Math.floor((ms + 5.5 * 3_600_000) / 86_400_000);
+
+/** A stock's next results meeting from Mumbai's today on, if NSE lists one (a list kept since yesterday holds days gone by). */
+export const nextResults = (list: readonly Meeting[], market: string, now = Date.now()): Meeting | undefined => list.find((m) => m.market === market && m.results && Math.floor(m.at / 86_400_000) >= istDayOf(now));
 
 /** `18 Dec (Fri) · in 4 days` from Mumbai's today. */
 export function whenFrom(at: number, now = Date.now()): string {
-  const day = (ms: number) => Math.floor((ms + 5.5 * 3_600_000) / 86_400_000);
-  const n = Math.floor(at / 86_400_000) - day(now);
+  const n = Math.floor(at / 86_400_000) - istDayOf(now);
   const label = new Date(at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', weekday: 'short', timeZone: 'UTC' });
-  return `${label} · ${n <= 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`}`;
+  return `${label} · ${n === 0 ? 'today' : n === 1 ? 'tomorrow' : n === -1 ? 'yesterday' : n < 0 ? `${-n} days ago` : `in ${n} days`}`;
 }
 
 /** ₹ crores of a deal. */
