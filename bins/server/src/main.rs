@@ -356,7 +356,7 @@ async fn main() -> anyhow::Result<()> {
             let promos = promos::Promos::load(pool.clone()).await?;
             let messenger = messenger::Messenger::load(pool.clone()).await?;
             let local = if cli.local_mode {
-                let local = local::Local::start(&pool, &sessions, cli.local_password.trim()).await.context("starting local mode")?;
+                let local = local::Local::start(&pool, &sessions, cli.local_password.trim(), &cli.secrets_dir.clone().unwrap_or_else(|| cli.data_dir.join(tradoor_brokers::config::DEFAULT_SECRETS))).await.context("starting local mode")?;
                 if local.has_password() {
                     tracing::info!("local mode: browsers here and elsewhere sign in with the password");
                 } else if cli.bind.ip().is_loopback() {
