@@ -3019,3 +3019,80 @@ async fn targets_are_on_the_tick_and_a_fill_past_one_is_said() {
     t.trade.flush().await;
     assert!(t.journal(MON).iter().any(|l| l["type"] == "targetNotSet" && l["target"] == 200.1));
 }
+
+// ------------------------------------------------------------ trading-core audit
+
+/// TC-1: a `book.json` that cannot be read is kept aside before the fresh
+/// account's first save replaces it (the owner's positions and paper account
+/// are never silently lost).
+#[tokio::test]
+async fn an_unreadable_book_is_kept_aside_not_overwritten() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.tick(B, 10, 0, 0, 200.0).await;
+    t.trade.order(mbuy(B, 10, "market", None, "intraday", Some(195.0))).unwrap();
+    t.trade.flush().await;
+    let dir = t.trade.store_dir().to_path_buf();
+    let garbage = b"{\"generation\": 7, \"state\": {trunc";
+    std::fs::write(dir.join("book.json"), garbage).unwrap();
+    let again = T::open_trade(&t.r, t.info.clone());
+    again.flush().await;
+    let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("book.unreadable-")).collect();
+    assert_eq!(kept.len(), 1, "the unreadable book is kept aside");
+    assert_eq!(std::fs::read(kept[0].path()).unwrap(), garbage);
+}
+
+/// TC-2: a plain stop-limit (or SL-M) buy's stop must be under its trigger:
+/// it fills at about the trigger, so a stop at or over it is refused at the
+/// order, not met by an instant stop-out at the fill.
+#[tokio::test]
+async fn a_stop_buy_s_stop_must_be_under_its_trigger() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    let sl = ManualOrder { trigger: Some(201.0), ..mbuy(B, 10, "sl", Some(202.0), "intraday", Some(201.5)) };
+    assert_eq!(t.trade.order(sl).unwrap_err().0, axum::http::StatusCode::BAD_REQUEST);
+    let slm = ManualOrder { trigger: Some(201.0), ..mbuy(B, 10, "slm", None, "intraday", Some(201.0)) };
+    assert_eq!(t.trade.order(slm).unwrap_err().0, axum::http::StatusCode::BAD_REQUEST);
+    let ok = ManualOrder { trigger: Some(201.0), ..mbuy(B, 10, "sl", Some(202.0), "intraday", Some(198.0)) };
+    t.trade.order(ok).unwrap();
+}
+
+/// TC-3: moving a working entry's trigger to or under its stop is refused.
+#[tokio::test]
+async fn an_entry_s_trigger_is_not_moved_under_its_stop() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    let o = ManualOrder { trigger: Some(201.0), ..mbuy(B, 100, "sl", Some(202.0), "intraday", Some(198.0)) };
+    let id = t.trade.order(o).unwrap()["orderId"].as_str().unwrap().to_string();
+    t.tick(B, 10, 1, 0, 196.5).await;
+    assert_eq!(t.trade.modify_order(&id, None, Some(197.0)).unwrap_err().0, axum::http::StatusCode::CONFLICT);
+    assert_eq!(t.trade.with(|i| i.broker.order(&tradoor_brokers::OrderId(id.clone())).unwrap().request.trigger), Some(201.0));
+}
+
+/// TC-4: moving a working entry up checks the book's limits (open risk,
+/// daily loss) again, not only the one-trade cap.
+#[tokio::test]
+async fn moving_an_entry_up_checks_open_risk_again() {
+    let mut t = T::new(Settings { open_risk_pct: 0.5, ..settings(Mode::Confirm) }).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    t.trade.order(mbuy(B, 100, "limit", Some(190.0), "intraday", Some(170.0))).unwrap();
+    let id = t.trade.order(mbuy(B, 100, "limit", Some(190.0), "intraday", Some(165.0))).unwrap()["orderId"].as_str().unwrap().to_string();
+    // 2,000 + 3,300 > 5,000 (0.5% of 10 lakh).
+    let err = t.trade.modify_order(&id, Some(198.0), None).unwrap_err();
+    assert_eq!(err.0, axum::http::StatusCode::CONFLICT, "{}", err.1);
+    assert_eq!(t.trade.with(|i| i.broker.order(&tradoor_brokers::OrderId(id.clone())).unwrap().request.price), Some(190.0));
+    // Within the limits: moved.
+    t.trade.modify_order(&id, Some(193.0), None).unwrap();
+}
+
+/// TC-5: a working manual entry counts the owner's own stop in the risk
+/// book, not the rulebook's 1% floor under it.
+#[tokio::test]
+async fn a_working_manual_entry_risks_its_own_stop() {
+    let mut t = T::new(Settings { open_risk_pct: 0.5, ..settings(Mode::Confirm) }).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    // 1,000 at the owner's stop (1,900 at a 1% floor), then 3,500: 4,500 of 5,000.
+    t.trade.order(mbuy(B, 1000, "limit", Some(190.0), "intraday", Some(189.0))).unwrap();
+    t.trade.order(mbuy(B, 1000, "limit", Some(190.0), "intraday", Some(186.5))).unwrap();
+    // A third over what is left is refused all the same.
+    assert_eq!(t.trade.order(mbuy(B, 1000, "limit", Some(190.0), "intraday", Some(189.0))).unwrap_err().0, axum::http::StatusCode::CONFLICT);
+}
