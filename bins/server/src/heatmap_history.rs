@@ -41,6 +41,10 @@ const ARCHIVE: &str = "https://data.binance.vision/data/futures/um/daily/bookDep
 const PAUSE: Duration = Duration::from_secs(5);
 /// The first day read.
 const FROM: (i64, u32, u32) = (2026, 1, 1);
+/// Files that fail in a row before a round gives up until the next: an archive
+/// this server cannot reach (a network that blocks it) is asked a few times an
+/// hour, not once every PAUSE for every day back to FROM.
+const FAILS_IN_A_ROW: usize = 3;
 /// The archive's band edges, in percent from the price.
 const EDGES: [f64; 6] = [0.2, 1.0, 2.0, 3.0, 4.0, 5.0];
 
@@ -69,7 +73,7 @@ pub fn start(pool: deadpool_postgres::Pool, doh: Arc<Doh>) {
 async fn round(pool: &deadpool_postgres::Pool, http: &reqwest::Client) -> anyhow::Result<()> {
     let (y, mo, d) = FROM;
     let first = days_from_civil(y, mo, d) * DAY;
-    let mut read = 0;
+    let (mut read, mut failed) = (0, Failed::default());
     for day in days_back(now_ms(), first) {
         for m in MARKETS {
             if have(pool, m, day).await? {
@@ -79,10 +83,18 @@ async fn round(pool: &deadpool_postgres::Pool, http: &reqwest::Client) -> anyhow
                 Ok(Some(columns)) => {
                     write(pool, m, &columns).await?;
                     read += 1;
+                    failed.ok();
                 }
                 // Not up yet, or never put up: tried again next round.
-                Ok(None) => {}
-                Err(e) => tracing::warn!(market = m.market, day = %iso_date(day), error = %e, "a day of Binance's depth archive"),
+                Ok(None) => failed.ok(),
+                Err(e) => {
+                    tracing::warn!(market = m.market, day = %iso_date(day), error = %e, "a day of Binance's depth archive");
+                    // Only the archive not answering counts: a file that is there and does
+                    // not read (its checksum, its zip) is passed over, as before.
+                    if (e.is::<reqwest::Error>() || e.is::<tradoor_limits::Error>()) && failed.again() {
+                        anyhow::bail!("{FAILS_IN_A_ROW} files failed in a row: tried again next round");
+                    }
+                }
             }
             sleep(PAUSE).await;
         }
@@ -91,6 +103,22 @@ async fn round(pool: &deadpool_postgres::Pool, http: &reqwest::Client) -> anyhow
         tracing::info!(days = read, "heatmap bands read from Binance's depth archive");
     }
     Ok(())
+}
+
+/// Files that failed one after another.
+#[derive(Default)]
+struct Failed(usize);
+
+impl Failed {
+    fn ok(&mut self) {
+        self.0 = 0;
+    }
+
+    /// One more failed: whether that is enough in a row to stop the round.
+    fn again(&mut self) -> bool {
+        self.0 += 1;
+        self.0 >= FAILS_IN_A_ROW
+    }
 }
 
 /// The days to read, newest first: yesterday back to `first`, today being still under way.
@@ -216,6 +244,18 @@ mod tests {
     use super::*;
 
     const STEP: f64 = 25.0;
+
+    #[test]
+    fn an_archive_that_cannot_be_reached_ends_the_round() {
+        // A network that blocks the archive: the round stops after a few, not ~1,000 files 5 s apart.
+        let mut f = Failed::default();
+        assert!(!f.again() && !f.again() && f.again());
+        // A file read, or one not up yet, starts the count over.
+        let mut f = Failed::default();
+        assert!(!f.again() && !f.again());
+        f.ok();
+        assert!(!f.again() && !f.again());
+    }
 
     #[test]
     fn a_snapshot_becomes_bands_of_rows() {
