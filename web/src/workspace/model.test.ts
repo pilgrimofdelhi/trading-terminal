@@ -1,7 +1,7 @@
 /// <reference lib="deno.ns" />
 /** Moving panels: onto a group, beside it, and among a strip's tabs. */
 import { assertEquals } from 'jsr:@std/assert@1';
-import { defaultWorkspace, movePanel, newPanel, panelTimeframe, tabsOf, validate, withDelivery, type ChartPanelState, type FlowPanelState, type LayoutNode, type WatchlistPanelState, type WorkspaceDoc } from './model.ts';
+import { addPanel, defaultWorkspace, movePanel, newPanel, stock360For, panelTimeframe, tabsOf, validate, withDelivery, type ChartPanelState, type FlowPanelState, type LayoutNode, type WatchlistPanelState, type WorkspaceDoc } from './model.ts';
 
 const types = (doc: WorkspaceDoc, n: LayoutNode): string => (n.kind === 'tabs' ? `[${n.panels.map((p) => doc.panels[p]!.type).join(',')}]` : `${n.dir}(${n.children.map((c) => types(doc, c)).join(' ')})`);
 const idOf = (doc: WorkspaceDoc, type: string) => Object.values(doc.panels).find((p) => p.type === type)!.id;
@@ -166,4 +166,26 @@ Deno.test('a chart drawn as volume candles stays so, with its reference and exag
   assertEquals((validate(JSON.parse(JSON.stringify(doc)))!.panels[chart.id] as ChartPanelState).volCandles, undefined);
   Object.assign(chart, { volCandles: true, line: true });
   assertEquals((validate(JSON.parse(JSON.stringify(doc)))!.panels[chart.id] as ChartPanelState).volCandles, undefined);
+});
+
+Deno.test('the 360 button finds the Stock 360 that follows its chart, else one on no link', () => {
+  const doc = defaultWorkspace();
+  const chart = idOf(doc, 'chart');
+  const at = tabsOf(doc.root, chart)!.id;
+  assertEquals(stock360For(doc, 'green', 'index:A_NS'), undefined, 'none yet');
+  const blue = newPanel('stock360', { link: 'blue', market: 'index:B_NS' });
+  addPanel(doc, blue, at, 'right');
+  assertEquals(stock360For(doc, 'green', 'index:A_NS'), undefined, 'another colour is not this chart');
+  const loose = newPanel('stock360', { link: null, market: 'index:C_NS' });
+  addPanel(doc, loose, at, 'right');
+  assertEquals(stock360For(doc, null, 'index:A_NS')?.id, loose.id, 'a chart on no link takes one on no link, to be turned');
+  assertEquals(stock360For(doc, 'green', 'index:C_NS')?.id, loose.id, 'one on no link already on this stock');
+  assertEquals(stock360For(doc, 'green', 'index:A_NS'), undefined, 'a linked chart leaves one on no link on another stock alone');
+  const green = newPanel('stock360', { link: 'green', market: 'index:A_NS' });
+  addPanel(doc, green, at, 'right');
+  assertEquals(stock360For(doc, 'green', 'index:C_NS')?.id, green.id, 'its own colour first');
+  // A panel kept in the store but not in the layout is not shown by bringing it forward.
+  const ghost = newPanel('stock360', { link: 'red', market: 'index:A_NS' });
+  doc.panels[ghost.id] = ghost;
+  assertEquals(stock360For(doc, 'red', 'index:A_NS'), undefined);
 });

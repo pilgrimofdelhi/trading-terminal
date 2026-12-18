@@ -1118,6 +1118,19 @@ export function activate(doc: WorkspaceDoc, tabsId: string, panelId: string): vo
   if (node?.kind === 'tabs' && node.panels.includes(panelId)) node.active = panelId;
 }
 
+/**
+ * The Stock 360 in the layout that a chart's 360 button should bring forward:
+ * one on the chart's link colour; else one on no link already showing this
+ * stock; else, for a chart on no link, any Stock 360 on no link (the caller
+ * turns it to this stock). None: the caller opens one.
+ */
+export function stock360For(doc: WorkspaceDoc, link: LinkColor | null, market: string): Panel | undefined {
+  const all = Object.values(doc.panels).filter((p) => p.type === 'stock360' && tabsOf(doc.root, p.id));
+  const same = all.find((p) => p.link === null && p.market === market);
+  if (link) return all.find((p) => p.link === link) ?? same;
+  return same ?? all.find((p) => p.link === null);
+}
+
 export function setSizes(doc: WorkspaceDoc, splitId: string, sizes: number[]): void {
   const node = findNode(doc.root, splitId);
   if (node?.kind !== 'split' || sizes.length !== node.children.length) return;

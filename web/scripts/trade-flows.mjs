@@ -11,6 +11,8 @@
  *   a retry keeps its tag; a sell carries no stop left from the buy.
  * - Edge Lab: a double click on Run starts one run; a run is deleted on the
  *   second click of its ×, not the first.
+ * - The chart's 360 button shows Stock 360: from a maximized chart, with a
+ *   section drawer open, and once one exists (linked or not), never a second.
  *
  * Not run in CI. Against a built app served by `vite preview`:
  *
@@ -263,9 +265,72 @@ async function edgeLab(browser) {
   await context.close();
 }
 
+
+/** A layout of `panels` side by side, each its own group; the first is `p0`. */
+const layout = (...panels) => ({
+  ...workspace({}),
+  root: { kind: 'split', id: 'split-flow', dir: 'row', sizes: panels.map(() => 1 / panels.length), children: panels.map((_, i) => ({ kind: 'tabs', id: `tabs-${i}`, panels: [`p${i}`], active: `p${i}` })) },
+  panels: Object.fromEntries(panels.map((p, i) => [`p${i}`, { id: `p${i}`, link: 'green', market: MOCK_STOCK, timeframe: '1d', ...p }])),
+});
+
+const CHART = { type: 'chart', studies: '', hidden: '', removed: '', studyStyles: {}, log: false, paneWeights: '', tpo: '', footprint: false, legendShut: true };
+const WATCH = { type: 'watchlist', markets: [], collapsed: [], flags: {} };
+
+async function stock360Button(browser) {
+  const shown = async (page) => {
+    const tabs = page.locator('.tabs .tab').filter({ hasText: 'Stock 360' });
+    const n = await tabs.count();
+    const visible = n ? await page.locator('.tabs:has(.tab:has-text("Stock 360")) .panelbody').first().isVisible() : false;
+    return { n, visible, title: n ? (await tabs.first().textContent())?.trim() : '' };
+  };
+  const button = (page) => page.locator('.tabs').first().locator('button.tb', { hasText: /^360$/ });
+  {
+    // The chart maximized: the Stock 360 opened beside it must not stay behind it.
+    const { context, page, errors } = await open(browser, {}, async () => null, { 'tradoor:workspace': JSON.stringify(layout(CHART, WATCH)) });
+    await page.locator('button.maxbtn').first().click();
+    await page.waitForTimeout(300);
+    check('360: the chart is maximized first', (await page.locator('.tabs.maximized').count()) === 1);
+    await button(page).click();
+    await page.waitForTimeout(800);
+    let s = await shown(page);
+    check('360: from a maximized chart, Stock 360 opens and shows', s.n === 1 && s.visible, JSON.stringify(s));
+    await button(page).click();
+    await page.waitForTimeout(500);
+    s = await shown(page);
+    check('360: again, the same Stock 360 (no second one)', s.n === 1 && s.visible, JSON.stringify(s));
+    await page.locator('button.maxbtn').first().click();
+    await page.waitForTimeout(300);
+    await button(page).click();
+    await page.waitForTimeout(500);
+    s = await shown(page);
+    check('360: one already open behind a maximized chart comes forward', s.n === 1 && s.visible && (await page.locator('.tabs.maximized').count()) === 0, JSON.stringify(s));
+    // A section drawer over the right of the workspace would cover it.
+    await page.locator('.tsb-btn').first().click();
+    await page.waitForTimeout(800);
+    const drawer = await page.locator('.sdr').count();
+    await button(page).click();
+    await page.waitForTimeout(500);
+    s = await shown(page);
+    check('360: an open section drawer closes so Stock 360 shows', drawer === 1 && (await page.locator('.sdr').count()) === 0 && s.visible, `drawer before ${drawer}`);
+    check('360: no page errors', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  {
+    // A chart on no link and a Stock 360 on no link on another stock: that one turns to this stock.
+    const doc = layout({ ...CHART, link: null }, { type: 'stock360', link: null, market: 'index:RELIANCE_NS' });
+    const { context, page, errors } = await open(browser, {}, async () => null, { 'tradoor:workspace': JSON.stringify(doc) });
+    await button(page).click();
+    await page.waitForTimeout(800);
+    const s = await shown(page);
+    check('360: an unlinked Stock 360 is reused and turned to this stock', s.n === 1 && s.visible && /MACPOWER/.test(s.title ?? ''), JSON.stringify(s));
+    check('360 (unlinked): no page errors', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+}
+
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button]]) {
     try {
       await flow(browser);
     } catch (e) {

@@ -9,20 +9,10 @@ import { createSignal, For, Show } from 'solid-js';
 import { useDismiss } from '../lib/dismiss';
 import { Icon } from '../lib/icons';
 import { tl } from '../lib/i18n';
-import { activate, PANEL_TITLE, tabsOf, type PanelType } from '../workspace/model';
-import { doc, focusPanel, maximized, setMaximized, update } from '../workspace/store';
+import { PANEL_TITLE, type PanelType } from '../workspace/model';
+import { doc, revealPanel } from '../workspace/store';
 import { keyText, MORE, routeOf, SECTIONS } from './sections';
 import { sectionOpen, setSectionOpen, setTrainingOpen } from './ui';
-
-/** Show a panel that is in the layout: its tab opened, out from behind a maximized group, focused. */
-function reveal(id: string): void {
-  const tabs = tabsOf(doc.root, id);
-  if (!tabs) return;
-  if (tabs.active !== id) update((d) => activate(d, tabs.id, id));
-  const m = maximized();
-  if (m !== null && !tabs.panels.includes(m)) setMaximized(null);
-  focusPanel(id);
-}
 
 /** A section asked for, by the bar, its key or the More menu: shown where it is, else in the drawer; asked again, the drawer closes. */
 export function openSection(type: PanelType): void {
@@ -31,7 +21,7 @@ export function openSection(type: PanelType): void {
   const route = routeOf(type, doc.panels, doc.root);
   if (route.kind === 'reveal') {
     setSectionOpen(null);
-    reveal(route.panelId);
+    revealPanel(route.panelId);
   } else {
     setSectionOpen(type);
   }

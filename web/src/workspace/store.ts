@@ -9,7 +9,7 @@ import { createStore, reconcile, unwrap } from 'solid-js/store';
 import { api, ApiError } from '../lib/api';
 import { identity } from '../lib/owner';
 import { readJson, readPref, writePref } from '../lib/prefs';
-import { indiaWorkspace, panelTimeframe, tabsOf, validate, type ChartPanelState, type LinkColor, type Panel, type SyncState, type WorkspaceDoc } from './model';
+import { activate, indiaWorkspace, panelTimeframe, tabsOf, validate, type ChartPanelState, type LinkColor, type Panel, type SyncState, type WorkspaceDoc } from './model';
 import { aheadOf, keepMarkets, merge, merge3, moveTo, pack, sameDoc, unpack, type MergeWatch } from './desktops';
 import { allTimeframes } from '../lib/timeframes';
 import { ensureWatch, type WatchStore } from '../lib/watch-store';
@@ -106,6 +106,16 @@ export const [maximized, setMaximized] = createSignal<string | null>(null);
 export function toggleMaximized(id: string): void {
   focusPanel(id);
   setMaximized((m) => (m !== null && tabsOf(doc.root, m)?.panels.includes(id) ? null : id));
+}
+
+/** Show a panel that is in the layout: its tab opened, out from behind a maximized group, focused. */
+export function revealPanel(id: string): void {
+  const tabs = tabsOf(doc.root, id);
+  if (!tabs) return;
+  if (tabs.active !== id) update((d) => activate(d, tabs.id, id));
+  const m = maximized();
+  if (m !== null && !tabs.panels.includes(m)) setMaximized(null);
+  focusPanel(id);
 }
 
 /** Out of sight behind a maximized group. */

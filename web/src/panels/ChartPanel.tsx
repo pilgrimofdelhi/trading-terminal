@@ -5,7 +5,7 @@
  */
 import { batch, createEffect, createMemo, createResource, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { lazy } from '../lib/lazy';
-import { pricePick, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, paperShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
+import { pricePick, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, paperShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setSectionOpen, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
 import { Brand } from '../components/Brand';
 import { drawFavs, DrawingRail, favsOnChart, toolName, TOOLS } from './DrawingRail';
 import { call, debugClient, heardAt, holdChart, lastPrice, releaseChart, send } from '../engine/client';
@@ -58,8 +58,8 @@ import { publishStudies } from '../lib/chart-studies';
 import { alertState, createAlert, deleteAlert, digitsFor, editAlert, styleAlert, titleOf } from '../lib/alerts';
 import { toast } from '../lib/toasts';
 import { tfLabel, tfMs, tfName } from '../lib/timeframes';
-import { activate, addPanel, newPanel, tabsOf, TPO_SPLITS, tpoFits, type ChartPanelState } from '../workspace/model';
-import { behindMaximized, doc, focusedPanelId, focusPanel, keptPaused, marketOf, maximized, onStopped, patchPanel, setPanelMarket, setPanelTimeframe, timeframeOf, toggleMaximized, update } from '../workspace/store';
+import { addPanel, newPanel, stock360For, tabsOf, TPO_SPLITS, tpoFits, type ChartPanelState } from '../workspace/model';
+import { behindMaximized, doc, focusedPanelId, focusPanel, keptPaused, marketOf, maximized, onStopped, patchPanel, revealPanel, setMaximized, setPanelMarket, setPanelTimeframe, timeframeOf, toggleMaximized, update } from '../workspace/store';
 import { tl, tlf, tlx } from '../lib/i18n';
 
 // A desktop no longer kept paused: its charts, held off screen, are freed.
@@ -2052,17 +2052,19 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             class="tb"
             data-tip="Stock 360: everything about this stock on one panel — facts, price and RS line, quarters, results moves, announcements, delivery and peers. Opens beside the chart, following it."
             onClick={() => {
-              // One already following this chart: brought to the front; else one beside the chart.
-              const existing = Object.values(doc.panels).find((p) => p.type === 'stock360' && (p.link ? p.link === props.panel.link : p.market === market()));
+              // A drawer over the right of the workspace would hide it.
+              setSectionOpen(null);
+              // One already following this chart: brought to the front, out from behind a maximized chart; else one beside the chart.
+              const existing = stock360For(doc, props.panel.link, market());
               if (existing) {
-                const tabs = tabsOf(doc.root, existing.id);
-                if (tabs) update((d) => activate(d, tabs.id, existing.id));
-                if (existing.link === null) patchPanel(existing.id, { market: market() });
-                focusPanel(existing.id);
+                if (existing.link === null && existing.market !== market()) patchPanel(existing.id, { market: market() });
+                revealPanel(existing.id);
                 return;
               }
               const panel = newPanel('stock360', { link: props.panel.link, market: market(), timeframe: timeframe() });
               const here = tabsOf(doc.root, id);
+              // This chart filling the workspace would cover the new group beside it.
+              setMaximized(null);
               update((d) => addPanel(d, panel, here?.id ?? null, 'right'));
               focusPanel(panel.id);
             }}
