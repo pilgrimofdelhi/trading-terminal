@@ -432,77 +432,59 @@ mod tests {
 
 
 
-/// A company's figures the screens read, worked out of its kept page.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Fundamentals {
-    /// The latest quarter: `Sep 2026`.
-    pub quarter: String,
-    /// Growth against the same quarter a year before, in percent: the latest, and the two quarters before it.
-    pub sales_yoy: Option<f64>,
-    pub profit_yoy: Option<f64>,
-    pub profit_yoy_prev: Option<f64>,
-    pub profit_yoy_prev2: Option<f64>,
-    /// The latest quarter's net profit, and the same quarter's a year before (crores).
-    pub profit: Option<f64>,
-    pub profit_year_ago: Option<f64>,
-    pub roe: Option<f64>,
-    pub roce: Option<f64>,
-    pub pe: Option<f64>,
-    pub debt_equity: Option<f64>,
-}
+/// A company's figures the screens read (`tradoor_screens::Fundamentals`), worked out of its kept page by [`fundamentals_of`].
+pub use tradoor_screens::Fundamentals;
 
-impl Fundamentals {
-    /// Out of a company's page; none where it has no quarters.
-    pub fn of(c: &Company) -> Option<Self> {
-        let q = c.tables.get("quarters")?;
-        let line = |t: &Table, names: &[&str]| t.rows.iter().find(|r| names.iter().any(|n| r.label.eq_ignore_ascii_case(n))).map(|r| r.values.clone());
-        let sales = line(q, &["Sales", "Revenue"]);
-        let profit = line(q, &["Net Profit"]);
-        // Periods are matched by their dates, not their places: a quarter missing from the
-        // page must not make a year-ago comparison of Sep 2026 against Jun 2025.
-        let ends: Vec<Option<i64>> = q.columns.iter().map(|c| period_end(c)).collect();
-        let latest = ends.iter().rposition(Option::is_some);
-        // The column `back` quarters before the latest (by date), or that column's year-ago one.
-        let quarter = |back: usize| -> Option<usize> {
-            let l = latest?;
-            if back == 0 {
-                return Some(l);
-            }
-            let end = ends[l]?;
-            let want = back as i64 * 91;
-            ends[..l].iter().rposition(|e| e.is_some_and(|e| (end - e - want).abs() <= 15))
-        };
-        let year_before = |i: usize| -> Option<usize> {
-            let end = ends[i]?;
-            ends[..i].iter().rposition(|e| e.is_some_and(|e| (350..=380).contains(&(end - e))))
-        };
-        let val = |xs: &Option<Vec<Option<f64>>>, i: Option<usize>| i.and_then(|i| xs.as_ref().and_then(|v| v.get(i).copied().flatten()));
-        let at = |xs: &Option<Vec<Option<f64>>>, back: usize| val(xs, quarter(back));
-        let ago = |xs: &Option<Vec<Option<f64>>>, back: usize| val(xs, quarter(back).and_then(year_before));
-        let yoy = |xs: &Option<Vec<Option<f64>>>, back: usize| match (at(xs, back), ago(xs, back)) {
-            (Some(now), Some(then)) if then > 0.0 => Some((now / then - 1.0) * 100.0),
-            _ => None,
-        };
-        let ratio = |name: &str| c.ratios.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).and_then(|(_, v)| v.chars().filter(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == '-').collect::<String>().parse::<f64>().ok());
-        let debt_equity = c.tables.get("balance-sheet").and_then(|bs| {
-            let last = |names: &[&str]| line(bs, names).and_then(|v| v.last().copied().flatten());
-            let equity = last(&["Equity Capital"]).unwrap_or(0.0) + last(&["Reserves"]).unwrap_or(0.0);
-            (equity > 0.0).then(|| last(&["Borrowings"]).unwrap_or(0.0) / equity)
-        });
-        Some(Self {
-            quarter: latest.map(|l| q.columns[l].clone()).unwrap_or_default(),
-            sales_yoy: yoy(&sales, 0),
-            profit_yoy: yoy(&profit, 0),
-            profit_yoy_prev: yoy(&profit, 1),
-            profit_yoy_prev2: yoy(&profit, 2),
-            profit: at(&profit, 0),
-            profit_year_ago: ago(&profit, 0),
-            roe: ratio("ROE"),
-            roce: ratio("ROCE"),
-            pe: ratio("Stock P/E"),
-            debt_equity,
-        })
-    }
+/// A company's figures out of its page; none where it has no quarters.
+pub fn fundamentals_of(c: &Company) -> Option<Fundamentals> {
+    let q = c.tables.get("quarters")?;
+    let line = |t: &Table, names: &[&str]| t.rows.iter().find(|r| names.iter().any(|n| r.label.eq_ignore_ascii_case(n))).map(|r| r.values.clone());
+    let sales = line(q, &["Sales", "Revenue"]);
+    let profit = line(q, &["Net Profit"]);
+    // Periods are matched by their dates, not their places: a quarter missing from the
+    // page must not make a year-ago comparison of Sep 2026 against Jun 2025.
+    let ends: Vec<Option<i64>> = q.columns.iter().map(|c| period_end(c)).collect();
+    let latest = ends.iter().rposition(Option::is_some);
+    // The column `back` quarters before the latest (by date), or that column's year-ago one.
+    let quarter = |back: usize| -> Option<usize> {
+        let l = latest?;
+        if back == 0 {
+            return Some(l);
+        }
+        let end = ends[l]?;
+        let want = back as i64 * 91;
+        ends[..l].iter().rposition(|e| e.is_some_and(|e| (end - e - want).abs() <= 15))
+    };
+    let year_before = |i: usize| -> Option<usize> {
+        let end = ends[i]?;
+        ends[..i].iter().rposition(|e| e.is_some_and(|e| (350..=380).contains(&(end - e))))
+    };
+    let val = |xs: &Option<Vec<Option<f64>>>, i: Option<usize>| i.and_then(|i| xs.as_ref().and_then(|v| v.get(i).copied().flatten()));
+    let at = |xs: &Option<Vec<Option<f64>>>, back: usize| val(xs, quarter(back));
+    let ago = |xs: &Option<Vec<Option<f64>>>, back: usize| val(xs, quarter(back).and_then(year_before));
+    let yoy = |xs: &Option<Vec<Option<f64>>>, back: usize| match (at(xs, back), ago(xs, back)) {
+        (Some(now), Some(then)) if then > 0.0 => Some((now / then - 1.0) * 100.0),
+        _ => None,
+    };
+    let ratio = |name: &str| c.ratios.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).and_then(|(_, v)| v.chars().filter(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == '-').collect::<String>().parse::<f64>().ok());
+    let debt_equity = c.tables.get("balance-sheet").and_then(|bs| {
+        let last = |names: &[&str]| line(bs, names).and_then(|v| v.last().copied().flatten());
+        let equity = last(&["Equity Capital"]).unwrap_or(0.0) + last(&["Reserves"]).unwrap_or(0.0);
+        (equity > 0.0).then(|| last(&["Borrowings"]).unwrap_or(0.0) / equity)
+    });
+    Some(Fundamentals {
+        quarter: latest.map(|l| q.columns[l].clone()).unwrap_or_default(),
+        sales_yoy: yoy(&sales, 0),
+        profit_yoy: yoy(&profit, 0),
+        profit_yoy_prev: yoy(&profit, 1),
+        profit_yoy_prev2: yoy(&profit, 2),
+        profit: at(&profit, 0),
+        profit_year_ago: ago(&profit, 0),
+        roe: ratio("ROE"),
+        roce: ratio("ROCE"),
+        pe: ratio("Stock P/E"),
+        debt_equity,
+    })
 }
 
 /// Every kept company's fundamentals, by NSE ticker, read from `{data}/financials/`.
@@ -513,7 +495,7 @@ pub fn kept_fundamentals(data_dir: &std::path::Path) -> std::collections::HashMa
             continue;
         }
         let Some(c) = std::fs::read(f.path()).ok().and_then(|b| serde_json::from_slice::<Company>(&b).ok()) else { continue };
-        if let Some(fun) = Fundamentals::of(&c) {
+        if let Some(fun) = fundamentals_of(&c) {
             out.insert(c.ticker.clone(), fun);
         }
     }
@@ -530,7 +512,7 @@ mod fundamentals_tests {
         let row = |label: &str, v: &[f64]| Row { label: label.into(), values: v.iter().map(|x| Some(*x)).collect() };
         c.tables.insert("quarters".into(), Table { columns: ["Mar 2025", "Jun 2025", "Sep 2025", "Dec 2025", "Mar 2026", "Jun 2026", "Sep 2026"].map(String::from).to_vec(), rows: vec![row("Sales", &[100., 100., 100., 100., 110., 120., 150.]), row("Net Profit", &[10., 10., 10., 10., 11., 13., 20.])] });
         c.tables.insert("balance-sheet".into(), Table { columns: vec!["Mar".into()], rows: vec![row("Equity Capital", &[10.]), row("Reserves", &[90.]), row("Borrowings", &[25.])] });
-        let f = Fundamentals::of(&c).unwrap();
+        let f = fundamentals_of(&c).unwrap();
         assert_eq!(f.quarter, "Sep 2026");
         assert_eq!(f.sales_yoy.map(|v| v.round()), Some(50.0));
         assert_eq!(f.profit_yoy.map(|v| v.round()), Some(100.0));
@@ -548,7 +530,7 @@ mod fundamentals_tests {
         let row = |label: &str, v: &[f64]| Row { label: label.into(), values: v.iter().map(|x| Some(*x)).collect() };
         // Dec 2025 is missing: position 4 back from Sep 2026 is Jun 2025.
         c.tables.insert("quarters".into(), Table { columns: ["Jun 2025", "Sep 2025", "Mar 2026", "Jun 2026", "Sep 2026"].map(String::from).to_vec(), rows: vec![row("Sales", &[50., 100., 110., 120., 150.]), row("Net Profit", &[5., 10., 12., 12., 20.])] });
-        let f = Fundamentals::of(&c).unwrap();
+        let f = fundamentals_of(&c).unwrap();
         assert_eq!(f.sales_yoy.map(|v| v.round()), Some(50.0), "Sep 2026 against Sep 2025");
         assert_eq!(f.profit_yoy.map(|v| v.round()), Some(100.0));
         assert_eq!(f.profit_year_ago, Some(10.0));
@@ -556,7 +538,7 @@ mod fundamentals_tests {
         assert_eq!(f.profit_yoy_prev2, None, "Mar 2026 has no Mar 2025 on the page");
         // A page with no year-ago quarter gives no growth at all.
         c.tables.get_mut("quarters").unwrap().columns = ["Jun 2025", "Dec 2025", "Mar 2026", "Jun 2026", "Sep 2026"].map(String::from).to_vec();
-        let f = Fundamentals::of(&c).unwrap();
+        let f = fundamentals_of(&c).unwrap();
         assert_eq!(f.sales_yoy, None, "Sep 2026 has no Sep 2025");
     }
 }

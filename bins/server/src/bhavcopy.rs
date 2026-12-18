@@ -1285,7 +1285,8 @@ impl Bhavcopy {
             }
         }
         // Each company's figures where screener.in's page has been read (financials.rs): NSE's only.
-        let mut fundamentals = if self.exch == Exch::Nse { self.raw.parent().and_then(|b| b.parent()).map(crate::financials::kept_fundamentals).unwrap_or_default() } else { HashMap::new() };
+        let fundamentals = if self.exch == Exch::Nse { self.raw.parent().and_then(|b| b.parent()).map(crate::financials::kept_fundamentals).unwrap_or_default() } else { HashMap::new() };
+        let sector_map = crate::sectors::Map::get();
         let mut stocks: Vec<screens::Listed<'_>> = held
             .iter()
             .map(|(k, bars)| screens::Listed {
@@ -1293,9 +1294,10 @@ impl Bhavcopy {
                 ticker: listed[k].ticker.clone(),
                 name: listed[k].name.clone(),
                 bars,
-                delivery: delivery.get(&listed[k].ticker).cloned().unwrap_or_default(),
-                fin: fundamentals.remove(&listed[k].ticker),
+                delivery: delivery.get(&listed[k].ticker).map_or(&[][..], Vec::as_slice),
+                fin: fundamentals.get(&listed[k].ticker),
                 group: None,
+                sector: sector_map.class_of(&listed[k].ticker).sector,
             })
             .collect();
         // NIFTY 50's closes, as NSE's indices were last built (the same series folder): the RS screens' benchmark.

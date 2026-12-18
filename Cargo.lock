@@ -2970,6 +2970,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tradoor-screens"
+version = "0.12.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tradoor-server"
 version = "0.12.1"
 dependencies = [
@@ -3003,6 +3011,7 @@ dependencies = [
  "tradoor-engine",
  "tradoor-frost-script",
  "tradoor-limits",
+ "tradoor-screens",
  "tradoor-store",
  "tradoor-venues",
  "zip",
