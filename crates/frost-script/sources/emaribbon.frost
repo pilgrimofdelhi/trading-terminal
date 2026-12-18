@@ -1,0 +1,90 @@
+// EMA Ribbon
+// Five exponential averages of the close, each smoothed again by a short EMA
+// (Smooth factor), the space between the first four shaded blue while they
+// stand fastest on top (an uptrend), red while they stand the other way up,
+// and grey while they are mixed. A port of the TW - EMA Ribbon Pine script.
+// Custom timeframe: the averages of a day's, week's or month's closes on a
+// shorter chart. Each bar takes that timeframe's candle so far, as Pine's
+// request.security gives on the live bar (on past bars Pine shows the candle
+// before until the last bar of each one). A timeframe no longer than the
+// chart's is the chart's own.
+input useCustomTF = false "Enable custom timeframe"
+input customTF = "D" from "D", "W", "M" "Custom timeframe"
+input ema1_len = 10 min 1 max 1000 "EMA 1 length"
+input ema2_len = 21 min 1 max 1000 "EMA 2 length"
+input ema3_len = 30 min 1 max 1000 "EMA 3 length"
+input ema4_len = 50 min 1 max 1000 "EMA 4 length"
+input ema5_len = 100 min 1 max 1000 "EMA 5 length"
+input smooth_factor = 4 min 1 max 100 "Smooth factor"
+input show_ema1 = true "Show EMA 1"
+input show_ema2 = true "Show EMA 2"
+input show_ema3 = true "Show EMA 3"
+input show_ema4 = true "Show EMA 4"
+input show_ema5 = true "Show EMA 5"
+input enable_ribbon = true "Enable ribbon fill"
+input ema1_color = #ff9800 "EMA 1 colour"
+input ema2_color = #4caf50 "EMA 2 colour"
+input ema3_color = #00bcd4 "EMA 3 colour"
+input ema4_color = #2962ff "EMA 4 colour"
+input ema5_color = #000000 "EMA 5 colour"
+input bullColor = rgb(33, 102, 240) "Bullish ribbon"
+input bearColor = #f23645 "Bearish ribbon"
+input neutralColor = #787b86 "Neutral ribbon"
+input ribbonTransparency = 90 min 0 max 100 "Ribbon transparency"
+
+title("EMA Ribbon" + (useCustomTF ? " · " + customTF : ""))
+
+// A new candle of the timeframe begins on this bar: every bar on the chart's own.
+fresh = not useCustomTF or (customTF == "D" ? changed(day) : customTF == "W" ? changed(week) : changed(month))
+
+// Pine's ta.ema over the timeframe's candles: seeded with the average of the first
+// `len`, then each candle's value weighed in at 2 / (len + 1). The candle still
+// forming is weighed in as it stands; one that has closed is kept.
+fn tfEma(x, len, fresh) {
+  state kept = na
+  state count = 0
+  state sum = 0
+  state cur = na
+  state curX = na
+  if fresh and not isna(curX) {
+    if isna(kept) {
+      sum = sum + curX
+      count = count + 1
+      if count == len {
+        kept = sum / len
+      }
+    } else {
+      kept = cur
+    }
+  }
+  curX = x
+  a = 2 / (len + 1)
+  if isna(x) {
+    cur = na
+  } else if isna(kept) {
+    cur = count == len - 1 ? (sum + x) / len : na
+  } else {
+    cur = a * x + (1 - a) * kept
+  }
+  return cur
+}
+
+e1 = tfEma(tfEma(close, ema1_len, fresh), smooth_factor, fresh)
+e2 = tfEma(tfEma(close, ema2_len, fresh), smooth_factor, fresh)
+e3 = tfEma(tfEma(close, ema3_len, fresh), smooth_factor, fresh)
+e4 = tfEma(tfEma(close, ema4_len, fresh), smooth_factor, fresh)
+e5 = tfEma(tfEma(close, ema5_len, fresh), smooth_factor, fresh)
+
+// Fastest on top is bullish, slowest on top bearish, anything else neutral.
+ribbon = e1 > e2 and e2 > e3 and e3 > e4 ? bullColor : e1 < e2 and e2 < e3 and e3 < e4 ? bearColor : neutralColor
+shade = alpha(ribbon, 1 - ribbonTransparency / 100)
+
+// Black, the Pine default, is read as the theme's text, so the line shows on a dark theme too.
+plot(show_ema1 ? e1 : na, "EMA 1", ema1_color == #000000 ? themetext : ema1_color, 1)
+plot(show_ema2 ? e2 : na, "EMA 2", ema2_color == #000000 ? themetext : ema2_color, 1)
+plot(show_ema3 ? e3 : na, "EMA 3", ema3_color == #000000 ? themetext : ema3_color, 1)
+plot(show_ema4 ? e4 : na, "EMA 4", ema4_color == #000000 ? themetext : ema4_color, 1)
+plot(show_ema5 ? e5 : na, "EMA 5", ema5_color == #000000 ? themetext : ema5_color, 1)
+fill("EMA 1", "EMA 2", enable_ribbon ? shade : na)
+fill("EMA 2", "EMA 3", enable_ribbon ? shade : na)
+fill("EMA 3", "EMA 4", enable_ribbon ? shade : na)

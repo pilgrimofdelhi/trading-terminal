@@ -88,6 +88,11 @@ const PANELS = [
   // Relative strength vs index in its pane, as a line and as % performance (lib/rs-index).
   ['chart-rs', { type: 'chart', studies: 'fx-tradoor.rsindex' }],
   ['chart-rs-pct', { type: 'chart', studies: 'fx-tradoor.rsindex:1:2' }],
+  // The owner's Pine ports: an overlay with its table and coloured candles, two panes with a table and a label.
+  ['chart-emaribbon', { type: 'chart', studies: 'fx-tradoor.emaribbon' }],
+  ['chart-dpz', { type: 'chart', studies: 'fx-tradoor.dpz' }],
+  ['chart-rsiribbon', { type: 'chart', studies: 'fx-tradoor.rsiribbon' }],
+  ['chart-trendstrength', { type: 'chart', studies: 'fx-tradoor.trendstrength' }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: WATCHLIST }],

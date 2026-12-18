@@ -10,3 +10,9 @@ Deno.test('the RS indicator reads its index and chart type from its id, its lege
   assert(legendShows('fx-tradoor.rsindex:0:2', 'Index %') && !legendShows('fx-tradoor.rsindex:0:2', 'RS new high'));
   assert(legendShows('rsi:14', 'Stock %'), 'any other study as it was');
 });
+
+Deno.test('the RSI Ribbon gives its lines\' figures, not its levels\'', () => {
+  assert(legendShows('fx-tradoor.rsiribbon:9', 'RSI 1') && !legendShows('fx-tradoor.rsiribbon:9', 'Neutral upper') && !legendShows('fx-tradoor.rsiribbon', 'RSI 2 area'));
+  assert(legendShows('ema:50', 'Zero'), 'others as they were');
+});
+

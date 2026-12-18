@@ -59,6 +59,7 @@ const PANELS = [
   // Bodies as wide as their volume: the same header, its style named Volume candles.
   ['chart-volcandles', { type: 'chart', volCandles: true }],
   ['chart-rs', { type: 'chart', studies: 'fx-tradoor.rsindex:1:2' }],
+  ['chart-pine', { type: 'chart', studies: 'fx-tradoor.emaribbon,fx-tradoor.dpz,fx-tradoor.rsiribbon,fx-tradoor.trendstrength' }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: LONG_WATCHLIST }],

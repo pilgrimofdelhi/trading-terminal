@@ -1,0 +1,147 @@
+// Dynamic Price Zones (DPZ)
+// The zone of the last bearish turn: the bar where the close first falls under
+// its 20 EMA with RSI(9) under 50 marks its high (DPZ High, red) and its low
+// (DPZ Low, blue), held until the next such turn. The zone is shaded blue
+// while the close is above DPZ High and red otherwise. Candles are blue while
+// RSI(14) is over 50 with the close over its 21 EMA, red while RSI(14) is under
+// 50 with the close under it. A table gives RSI(14), the session's VWAP, the
+// change from the day before, and the zone. A port of the JTW - DPZ Pine script.
+// Timeframe: the zone, the candles' colours and the table's RSI and VWAP of a
+// day's, week's or month's candles on a shorter chart, each bar taking that
+// candle so far, as Pine's request.security gives on the live bar.
+input customTF = "Chart" from "Chart", "D", "W", "M" "Timeframe"
+input tablePos = "top right" from "top left", "top center", "top right", "middle left", "middle right", "bottom left", "bottom center", "bottom right" "Table position"
+input showRsi = true "Show RSI"
+input rsiColor = #000000 "RSI colour"
+input showVwap = true "Show VWAP"
+input vwapColor = #000000 "VWAP colour"
+input showChange = true "Show % change"
+input showHigh = true "Show DPZ-H"
+input highColor = #ff0303 "DPZ-H colour"
+input showLow = true "Show DPZ-L"
+input lowColor = #2962ff "DPZ-L colour"
+
+title("DPZ" + (customTF == "Chart" ? "" : " · " + customTF))
+
+useTF = customTF != "Chart"
+fresh = not useTF or (customTF == "D" ? changed(day) : customTF == "W" ? changed(week) : changed(month))
+
+// Pine's ta.ema and ta.rma over the timeframe's candles: seeded with the average
+// of the first `len`, then each candle's value weighed in at `w`. The candle
+// still forming is weighed in as it stands; one that has closed is kept.
+fn tfSmooth(x, len, w, fresh) {
+  state kept = na
+  state count = 0
+  state sum = 0
+  state cur = na
+  state curX = na
+  if fresh and not isna(curX) {
+    if isna(kept) {
+      sum = sum + curX
+      count = count + 1
+      if count == len {
+        kept = sum / len
+      }
+    } else {
+      kept = cur
+    }
+  }
+  curX = x
+  if isna(x) {
+    cur = na
+  } else if isna(kept) {
+    cur = count == len - 1 ? (sum + x) / len : na
+  } else {
+    cur = w * x + (1 - w) * kept
+  }
+  return cur
+}
+
+// A value as the candle before this one left it: Pine's x[1] on the timeframe.
+fn tfPrev(x, fresh) {
+  state before = na
+  state now = na
+  if fresh {
+    before = now
+  }
+  now = x
+  return before
+}
+
+// Pine's ta.rsi: Wilder's averages of the rises and falls from one candle to the next.
+fn tfRsi(x, len, fresh) {
+  d = x - tfPrev(x, fresh)
+  up = tfSmooth(max(d, 0), len, 1 / len, fresh)
+  down = tfSmooth(max(-d, 0), len, 1 / len, fresh)
+  return isna(up) or isna(down) ? na : down == 0 ? 100 : up == 0 ? 0 : 100 - 100 / (1 + up / down)
+}
+
+tfClose = useTF ? close(customTF == "D" ? "1D" : customTF == "W" ? "1W" : "1M") : close
+tfHigh = useTF ? high(customTF == "D" ? "1D" : customTF == "W" ? "1W" : "1M") : high
+tfLow = useTF ? low(customTF == "D" ? "1D" : customTF == "W" ? "1W" : "1M") : low
+
+singleEMA = tfSmooth(tfClose, 21, 2 / 22, fresh)
+rsiValue = tfRsi(tfClose, 14, fresh)
+ema20 = tfSmooth(tfClose, 20, 2 / 21, fresh)
+rsi9 = tfRsi(tfClose, 9, fresh)
+
+// Pine's ta.vwap(close): from each session's first bar, the close weighted by volume.
+// A day's candle or longer is a session of its own: its VWAP is its close.
+state pv = 0
+state vv = 0
+newSession = changed(day)
+if newSession {
+  pv = 0
+  vv = 0
+}
+pv = pv + close * volume
+vv = vv + volume
+vwap = useTF ? tfClose : vv > 0 ? pv / vv : na
+
+// The bar a bearish turn begins: under the 20 EMA with RSI(9) under 50, and not so the candle before.
+bearish = tfClose < ema20 and rsi9 < 50 and not (tfPrev(tfClose, fresh) < tfPrev(ema20, fresh) and tfPrev(rsi9, fresh) < 50)
+
+state bearish_high = na
+state bearish_low = na
+if bearish {
+  bearish_high = tfHigh
+  bearish_low = tfLow
+}
+
+barcolor(rsiValue > 50 and tfClose > singleEMA ? rgb(38, 98, 255) : rsiValue < 50 and tfClose < singleEMA ? #ff0303 : na)
+plot(bearish_high, "DPZ High line", #ff0303, 2)
+plot(bearish_low, "DPZ Low line", #2962ff, 2)
+fill("DPZ High line", "DPZ Low line", close > bearish_high ? rgb(41, 98, 255, 0.3) : rgb(255, 82, 82, 0.3))
+
+// The change from the day before: the daily candle before this one's close.
+before = close("1D", 1)
+change = before > 0 ? (close / before - 1) * 100 : na
+
+table(tablePos)
+if islast {
+  row = 0
+  if showRsi {
+    cell(0, row, "RSI", themetext)
+    cell(1, row, isna(rsiValue) ? "—" : str(round(rsiValue)), rsiColor == #000000 ? themetext : rsiColor)
+    row = row + 1
+  }
+  if showVwap {
+    cell(0, row, "VWAP", themetext)
+    cell(1, row, isna(vwap) ? "—" : str(round(vwap)), vwapColor == #000000 ? themetext : vwapColor)
+    row = row + 1
+  }
+  if showChange {
+    cell(0, row, "% Change", themetext)
+    cell(1, row, isna(change) ? "—" : (change > 0 ? "+" : "") + str(change, 2) + "%", change >= 0 ? upcolor : downcolor)
+    row = row + 1
+  }
+  if showHigh {
+    cell(0, row, "DPZ-H", themetext)
+    cell(1, row, isna(bearish_high) ? "—" : str(bearish_high, decimals), highColor)
+    row = row + 1
+  }
+  if showLow {
+    cell(0, row, "DPZ-L", themetext)
+    cell(1, row, isna(bearish_low) ? "—" : str(bearish_low, decimals), lowColor)
+  }
+}

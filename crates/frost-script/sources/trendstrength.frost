@@ -1,0 +1,88 @@
+// Trend Strength
+// How steeply four exponential averages of the close (21, 30, 50 and 100) are
+// rising or falling: each one's change from the bar before in percent of it,
+// smoothed by a short EMA, drawn as an area from 0, blue above and red below,
+// the fastest palest behind and the slowest darkest in front. Their average
+// gives the state in the corner (bullish momentum accelerating or fading,
+// bearish momentum weakening or strengthening) and a dot on its 52-week
+// (252-bar) high and low. Each new 52-week high or low and each change of state
+// is an alert(…). A port of the TW - Trend Strength Pine script.
+// Colours: "Dark" pale to deep blue and red (the Pine script's dark set, the
+// TradingView look), "Light" the other way round.
+pane own
+input theme_choice = "Dark" from "Dark", "Light" "Colours"
+input ema1_len = 21 min 1 max 1000 "EMA 1 length"
+input ema2_len = 30 min 1 max 1000 "EMA 2 length"
+input ema3_len = 50 min 1 max 1000 "EMA 3 length"
+input ema4_len = 100 min 1 max 1000 "EMA 4 length"
+input slope_smooth_len = 5 min 1 max 100 "Slope smoothing"
+input show_slope_dots = true "Show 52-week high and low dots"
+input dot_high_color = rgb(255, 180, 6) "52-week high dot"
+input dot_low_color = rgb(218, 30, 231) "52-week low dot"
+
+dark = theme_choice == "Dark"
+bull1 = dark ? #bbd9fb : #0b4cc0
+bull2 = dark ? #90bff9 : #3a73d7
+bull3 = dark ? #5b9cf6 : #6a9aec
+bull4 = dark ? #1848cc : #9ec0ff
+bear1 = dark ? #fccbcd : #d60000
+bear2 = dark ? #faa1a4 : #f03838
+bear3 = dark ? #f7525f : #f77a7a
+bear4 = dark ? #d62728 : #ffc1c1
+
+ema1 = ema(close, ema1_len)
+ema2 = ema(close, ema2_len)
+ema3 = ema(close, ema3_len)
+ema4 = ema(close, ema4_len)
+
+// Each average's change from the bar before, in percent of it, smoothed.
+smooth1 = ema((ema1 - ema1[1]) / ema1 * 100, slope_smooth_len)
+smooth2 = ema((ema2 - ema2[1]) / ema2 * 100, slope_smooth_len)
+smooth3 = ema((ema3 - ema3[1]) / ema3 * 100, slope_smooth_len)
+smooth4 = ema((ema4 - ema4[1]) / ema4 * 100, slope_smooth_len)
+
+avg_slope = (smooth1 + smooth2 + smooth3 + smooth4) / 4
+slope_delta = avg_slope - nz(avg_slope[1])
+
+// Its highest and lowest of the last 252 bars, this one's included.
+is_highest_avg = avg_slope == highest(avg_slope, 252)
+is_lowest_avg = avg_slope == lowest(avg_slope, 252)
+
+isBullAccel = avg_slope >= 0 and slope_delta >= 0
+isBullFading = avg_slope >= 0 and slope_delta < 0
+isBearWeak = avg_slope < 0 and slope_delta >= 0
+isBearAccel = avg_slope < 0 and slope_delta < 0
+// 0 to 3, as the four states are written below.
+slope_state = isBullAccel ? 0 : isBullFading ? 1 : isBearWeak ? 2 : 3
+
+// Drawn in this order, each over the one before: the slowest, darkest, in front.
+plot(smooth1, "EMA 1", smooth1 >= 0 ? bull1 : bear1, 2, area)
+plot(smooth2, "EMA 2", smooth2 >= 0 ? bull2 : bear2, 2, area)
+plot(smooth3, "EMA 3", smooth3 >= 0 ? bull3 : bear3, 2, area)
+plot(smooth4, "EMA 4", smooth4 >= 0 ? bull4 : bear4, 2, area)
+plot(show_slope_dots and is_highest_avg ? avg_slope : na, "52W high", dot_high_color, 4, dots)
+plot(show_slope_dots and is_lowest_avg ? avg_slope : na, "52W low", dot_low_color, 4, dots)
+
+// The state in the corner, as Pine's table has it: set on every fifth bar.
+state shown = 3
+if bar % 5 == 0 {
+  shown = slope_state
+}
+table("top right")
+if islast {
+  msg = shown == 0 ? "Bullish Momentum Accelerating" : shown == 1 ? "Bullish Momentum Fading" : shown == 2 ? "Bearish Momentum Weakening" : "Bearish Momentum Strengthening"
+  // White on the deep colours; on the pale ones a dark ink, which reads there.
+  cell(0, 0, msg, shown == 0 or shown == 3 ? #ffffff : #131722, shown == 0 ? #1848cc : shown == 1 ? #bbd9fb : shown == 2 ? #fccbcd : #d62728)
+}
+
+// The state as it changes from bar to bar, for the alerts.
+state prev_state = na
+msg_changed = not isna(prev_state) and slope_state != prev_state
+prev_state = slope_state
+
+alert(is_highest_avg, "New 52-week high in slope momentum")
+alert(is_lowest_avg, "New 52-week low in slope momentum")
+alert(msg_changed and isBullAccel, "Slope now shows Bullish Momentum Accelerating")
+alert(msg_changed and isBullFading, "Slope now shows Bullish Momentum Fading")
+alert(msg_changed and isBearWeak, "Slope now shows Bearish Momentum Weakening")
+alert(msg_changed and isBearAccel, "Slope now shows Bearish Momentum Strengthening")

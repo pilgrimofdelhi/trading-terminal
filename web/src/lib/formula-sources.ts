@@ -21,6 +21,10 @@ import coinbasepremium from '../../../crates/frost-script/sources/coinbasepremiu
 import cvdaggregated from '../../../crates/frost-script/sources/cvdaggregated.frost?raw';
 import delivery from '../../../crates/frost-script/sources/delivery.frost?raw';
 import rsindex from '../../../crates/frost-script/sources/rsindex.frost?raw';
+import emaribbon from '../../../crates/frost-script/sources/emaribbon.frost?raw';
+import dpz from '../../../crates/frost-script/sources/dpz.frost?raw';
+import rsiribbon from '../../../crates/frost-script/sources/rsiribbon.frost?raw';
+import trendstrength from '../../../crates/frost-script/sources/trendstrength.frost?raw';
 import ichimoku from '../../../crates/frost-script/sources/ichimoku.frost?raw';
 import keltner from '../../../crates/frost-script/sources/keltner.frost?raw';
 import keylevels from '../../../crates/frost-script/sources/keylevels.frost?raw';
@@ -69,6 +73,34 @@ export const SOURCES: Record<string, { name: string; source: string }> = {
  * (an id with a dot is never one the server gives): what the picker lists, and their text.
  */
 export const BUILT_IN: Record<string, { name: string; about: string; keywords: string; where: string; category?: Category }> = {
+  'tradoor.emaribbon': {
+    name: 'EMA Ribbon',
+    where: 'on candles',
+    category: 'Trend and averages',
+    about: 'Five EMAs of the close (10, 21, 30, 50 and 100), each smoothed by a 4-bar EMA, the space between the first four shaded blue while they stand fastest on top, red while they stand the other way up, grey while mixed. Optionally of a day’s, week’s or month’s closes on a shorter chart. A port of the TW - EMA Ribbon Pine script, as a Frost Script.',
+    keywords: 'ema ribbon moving averages exponential 10 21 30 50 100 smoothed trend stack alignment fan tw pine tradingview frost script',
+  },
+  'tradoor.dpz': {
+    name: 'Dynamic Price Zones (DPZ)',
+    where: 'on candles',
+    category: 'Levels and structure',
+    about: 'The zone of the last bearish turn (the close first under its 20 EMA with RSI(9) under 50): that bar’s high (DPZ High, red) and low (DPZ Low, blue), held until the next turn, shaded blue while the close is above it and red otherwise. Candles blue on RSI(14) over 50 above the 21 EMA, red under 50 below it. A table of RSI, VWAP, % change and the zone. A port of the JTW - DPZ Pine script, as a Frost Script.',
+    keywords: 'dpz dynamic price zones zone bearish turn high low rsi ema vwap candles bar colour table support resistance jtw pine tradingview frost script',
+  },
+  'tradoor.rsiribbon': {
+    name: 'RSI Ribbon',
+    where: 'own pane',
+    category: 'Momentum',
+    about: 'RSI 9, 14 and 20 of a lightly smoothed close and a 50 EMA of RSI 14, each less 50 so 0 is the midpoint: RSI 14 shaded blue above 0 and red below, the space between the RSIs in the faster one’s colour, a grey neutral band at ±5, and a dot at each 52-week high or low of RSI 14. A port of the TW - RSI Ribbon (Normalized) Pine script, as a Frost Script.',
+    keywords: 'rsi ribbon normalized normalised relative strength index 9 14 20 ema 52 week climax dots momentum oscillator tw pine tradingview frost script',
+  },
+  'tradoor.trendstrength': {
+    name: 'Trend Strength',
+    where: 'own pane',
+    category: 'Momentum',
+    about: 'How steeply the 21, 30, 50 and 100 EMAs climb or fall, each its change from the bar before in percent, smoothed: four areas from 0, pale to deep blue above and red below. Their average gives the state in the corner (bullish momentum accelerating or fading, bearish momentum weakening or strengthening) and a dot at its 52-week high and low; each is an alert(…). A port of the TW - Trend Strength Pine script, as a Frost Script.',
+    keywords: 'trend strength slope ema 21 30 50 100 momentum accelerating fading weakening strengthening area 52 week dots alert tw pine tradingview frost script',
+  },
   'tradoor.rsindex': {
     name: 'Relative strength vs index',
     where: 'own pane',
@@ -150,7 +182,7 @@ export const BUILT_IN: Record<string, { name: string; about: string; keywords: s
   },
 };
 
-export const SCRIPTS: Record<string, string> = { 'tradoor.cvdaggregated': cvdaggregated, 'tradoor.aggregatedvolume': aggregatedvolume, 'tradoor.aggregatedliquidations': aggregatedliquidations, 'tradoor.aggregatedfunding': aggregatedfunding, 'tradoor.longshortratio': longshortratio, 'tradoor.coinbasepremium': coinbasepremium, 'tradoor.delivery': delivery, 'tradoor.rsindex': rsindex, 'tradoor.flowmarks': flowmarks, 'tradoor.fvg': fvg, 'tradoor.obv': obv, 'tradoor.emacross': emacross, 'tradoor.smacross': smacross };
+export const SCRIPTS: Record<string, string> = { 'tradoor.cvdaggregated': cvdaggregated, 'tradoor.aggregatedvolume': aggregatedvolume, 'tradoor.aggregatedliquidations': aggregatedliquidations, 'tradoor.aggregatedfunding': aggregatedfunding, 'tradoor.longshortratio': longshortratio, 'tradoor.coinbasepremium': coinbasepremium, 'tradoor.delivery': delivery, 'tradoor.rsindex': rsindex, 'tradoor.emaribbon': emaribbon, 'tradoor.dpz': dpz, 'tradoor.rsiribbon': rsiribbon, 'tradoor.trendstrength': trendstrength, 'tradoor.flowmarks': flowmarks, 'tradoor.fvg': fvg, 'tradoor.obv': obv, 'tradoor.emacross': emacross, 'tradoor.smacross': smacross };
 
 /** One of them, as the Community gives a script; not found, as it says so. */
 export function builtIn(id: string): CommunityScript & { source: string } {
@@ -169,7 +201,7 @@ export const UNWRITTEN: Record<string, string> = {
 };
 
 /** To start from in the editor: the built-ins, and Stonky's own scripts. */
-export const EXAMPLES: { name: string; source: string }[] = [...Object.values(SOURCES), { name: 'CVD Aggregated', source: cvdaggregated }, { name: 'Aggregated Volume', source: aggregatedvolume }, { name: 'Aggregated Liquidations', source: aggregatedliquidations }, { name: 'Aggregated Funding', source: aggregatedfunding }, { name: 'Long/Short Ratio', source: longshortratio }, { name: 'Coinbase Premium', source: coinbasepremium }, { name: 'Delivery %', source: delivery }, { name: 'Relative strength vs index', source: rsindex }, { name: 'On-Balance Volume', source: obv }, { name: 'FVG Order Blocks', source: fvg }, { name: 'EMA Cross', source: emacross }, { name: 'SMA Cross', source: smacross }];
+export const EXAMPLES: { name: string; source: string }[] = [...Object.values(SOURCES), { name: 'CVD Aggregated', source: cvdaggregated }, { name: 'Aggregated Volume', source: aggregatedvolume }, { name: 'Aggregated Liquidations', source: aggregatedliquidations }, { name: 'Aggregated Funding', source: aggregatedfunding }, { name: 'Long/Short Ratio', source: longshortratio }, { name: 'Coinbase Premium', source: coinbasepremium }, { name: 'Delivery %', source: delivery }, { name: 'Relative strength vs index', source: rsindex }, { name: 'EMA Ribbon', source: emaribbon }, { name: 'Dynamic Price Zones (DPZ)', source: dpz }, { name: 'RSI Ribbon', source: rsiribbon }, { name: 'Trend Strength', source: trendstrength }, { name: 'On-Balance Volume', source: obv }, { name: 'FVG Order Blocks', source: fvg }, { name: 'EMA Cross', source: emacross }, { name: 'SMA Cross', source: smacross }];
 
 export const NEW_FORMULA = `// My indicator
 // Lines that start with // are notes. Each line below is worked out on every bar.
