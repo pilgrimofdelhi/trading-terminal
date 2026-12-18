@@ -135,6 +135,8 @@
 .el-matrix { display: flex; flex-direction: column; gap: 5px; }
 .el-mx th.el-mxh { vertical-align: bottom; text-align: center; max-width: 92px; white-space: normal; line-height: 1.2; }
 .el-mx th.el-mxh span { display: block; font-size: .6875rem; }
+.el-mx th.el-mxh span.el-stress, .el-stress { color: var(--warn-ink); font-size: .6875rem; }
+.el-head .el-stress { padding: 0 4px; border: 1px solid var(--warn); border-radius: 3px; }
 .el-mx td.el-mxn { white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 .el-mx tr.el-mxg td { color: var(--muted); font-size: .6875rem; padding-top: 5px; border-bottom: 1px solid var(--border); text-align: left; }
 .el-cell { text-align: center !important; cursor: pointer; line-height: 1.15; --a: .2; }

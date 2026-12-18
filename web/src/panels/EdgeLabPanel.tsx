@@ -17,6 +17,7 @@ import {
   curvePaths,
   DEFAULT_CHOICES,
   edgeApi,
+  allCosts,
   exitTxt,
   holdTxt,
   nextSession,
@@ -35,6 +36,7 @@ import {
   type Setups,
   type SortKey,
   sortTrades,
+  stressLabel,
   type Summary,
   type Mode,
   type MomentumConfig,
@@ -224,7 +226,11 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
                         <Show when={valueOf(pl())} fallback={<div class="el-empty">{troubleOfLoad(pl())?.text ?? 'Reading the pair…'}</div>}>
                           {(v) => (
                             <div class="el-pair">
-                              <div class="el-head"><b>{v().label}</b><span class="el-dim">{v().from} → {v().to}</span></div>
+                              <div class="el-head">
+                                <b>{v().label}</b>
+                                <span class="el-dim">{v().from} → {v().to}</span>
+                                <Show when={m().cols.find((c) => v().id.endsWith(`~${c.id}`))?.stress}>{(st) => <span class="el-stress" data-tip="This column's fills were stress-tested">stress: {st()}</span>}</Show>
+                              </div>
                               <Detail v={v()} />
                             </div>
                           )}
@@ -272,8 +278,9 @@ function RunHead(props: { file: RunFile; result: RunFile['result'] & object }) {
     <div class="el-head">
       <b>{props.result.setupName}</b>
       <span class="el-dim">
-        {props.result.from} → {props.result.to} · {props.result.days} sessions{props.result.mode === 'momentum' ? '' : ` · ${props.result.data.cases} stock-days at 5-min`} · capital {rsTxt(props.file.config.settings.capital, false)}{props.result.mode === 'momentum' ? '' : ` · risk ${props.file.config.settings.riskPct}%`}
+        {props.result.from} → {props.result.to} · {props.result.days} sessions{props.result.mode === 'momentum' ? '' : ` · ${props.result.data.cases} stock-days at 5-min`} · capital {rsTxt(props.file.config.settings.capital, false)}{props.result.mode === 'momentum' ? '' : ` · risk ${props.file.config.settings.riskPct}% · slippage ${props.file.config.slippagePct}%`}
       </span>
+      <Show when={props.result.mode !== 'momentum' && stressLabel(props.file.config.stress)}>{(st) => <span class="el-stress" data-tip="The stress test every column of this run ran with (a column's own may be stricter: see its header)">stress: {st()}</span>}</Show>
     </div>
   );
 }
@@ -360,6 +367,7 @@ function RunTab(props: { setups: Setups | null; runs: RunMeta[]; current: RunFil
       if (!body.screens.length) return setProblem('Pick at least one screen');
       if (!body.models.length) return setProblem('Pick at least one entry model');
       cfg.shortlist = body;
+      if (stressLabel(shortlist().stress)) cfg.stress = shortlist().stress;
     }
     if (mode() === 'momentum') {
       if (!momentum().scores.length) return setProblem('Pick at least one score');
@@ -586,7 +594,8 @@ const METRICS: Metric[] = [
   { label: 'Losing streak', tip: 'The most losers in a row', of: (s) => String(s.longestLosingStreak) },
   { label: 'Avg hold', tip: 'Entry to last sale', of: (s) => holdTxt(s.avgHoldMin) },
   { label: 'Exposure', tip: 'Share of sessions with a position on', of: (s) => pctTxt(s.exposurePct, 0) },
-  { label: 'Costs', tip: 'Charges (the journal model) and MTF interest', of: (s) => rsTxt(-(s.charges + s.interest)) },
+  { label: 'Costs', tip: 'Charges (the journal model), MTF interest and slippage (in the prices; old runs did not count it)', of: (s) => rsTxt(-allCosts(s)) },
+  { label: 'Costs a trade', tip: "The average trade's charges, interest and slippage over its risk", of: (s) => rTxt(s.costR) },
 ];
 
 function Results(props: { file: RunFile; result: RunFile['result'] & object }) {
@@ -683,7 +692,8 @@ function Detail(props: { v: VariantResult }) {
         <div class="el-cards">
           <Card label="Expectancy" value={rTxt(props.v.summary.expectancyR)} tone={toneOf(props.v.summary.expectancyR)} sub={props.v.summary.ci90 ? `90% CI ${rTxt(props.v.summary.ci90![0])}…${rTxt(props.v.summary.ci90![1])}` : 'too few for an interval'} tip="Mean net R a trade; the bootstrap 90% interval of that mean (whole days resampled)" />
           <Card label="Trades" value={String(props.v.summary.trades)} sub={`${props.v.summary.wins}W ${props.v.summary.losses}L · ${pctTxt(props.v.summary.winRate, 0)}`} tip="Closed trades; winners have net P&L above zero" />
-          <Card label="Net P&L" value={rsTxt(props.v.summary.net)} tone={toneOf(props.v.summary.net)} sub={`${pctTxt(props.v.summary.returnPct, 1, true)} · costs ${rsTxt(-(props.v.summary.charges + props.v.summary.interest))}`} tip="After charges, slippage and MTF interest, on the fixed capital" />
+          <Card label="Net P&L" value={rsTxt(props.v.summary.net)} tone={toneOf(props.v.summary.net)} sub={`${pctTxt(props.v.summary.returnPct, 1, true)} · costs ${rsTxt(-allCosts(props.v.summary))}`} tip="The whole period after charges, slippage and MTF interest, on the fixed capital; costs: charges, interest and slippage paid" />
+          <Card label="Per trade ₹" value={rsTxt(props.v.summary.expectancyRs)} tone={toneOf(props.v.summary.expectancyRs)} sub={props.v.summary.costR == null ? 'net of costs' : `costs ${rTxt(props.v.summary.costR)} a trade`} tip="The average trade's net rupees after every cost; its costs (charges, interest and slippage) in R" />
           <Card label="Profit factor" value={pfTxt(props.v.summary.profitFactor)} sub={`avg ${rTxt(props.v.summary.avgWinR)} / ${rTxt(props.v.summary.avgLossR)}`} tip="Net wins ÷ net losses; average winner and loser in R" />
           <Card label="Max drawdown" value={pctTxt(-props.v.summary.maxDdPct)} tone={props.v.summary.maxDdPct > 0 ? 'neg' : 'flat'} sub={`${rsTxt(-props.v.summary.maxDdRs)} · ${rTxt(-props.v.summary.maxDdR, 1)} · streak ${props.v.summary.longestLosingStreak}`} tip="The deepest fall of daily equity from a peak; in R; the most losers in a row" />
           <Card label="Hold · exposure" value={holdTxt(props.v.summary.avgHoldMin)} sub={`in a trade ${pctTxt(props.v.summary.exposurePct, 0)} of sessions`} tip="Average time from entry to the last sale; share of sessions with a position on" />

@@ -5,7 +5,12 @@ import {
   type BtTrade,
   cellGrid,
   cellShade,
+  allCosts,
+  cellTip,
   columnsOf,
+  perTradeRs,
+  stressLabel,
+  type Summary,
   curvePaths,
   expectedFalse,
   exitId,
@@ -250,4 +255,21 @@ Deno.test('a momentum run shows its other warnings beside the survivorship banne
   const w = ['Survivorship: the universe is the stocks the store has bars for today.', 'NIFTY 200 is kept only from 2024-01-01: it does not cover the period\'s start, so it is left out rather than shown flat before its data.'];
   assertEquals(momentumWarnings(w), [w[1]]);
   assertEquals(momentumWarnings(undefined), []);
+});
+
+Deno.test('stress tests in words, and a cell\'s rupees and costs in its tooltip', () => {
+  assertEquals(stressLabel({ fill: 'stopFirst', slippageMult: 2 }), 'stop first · 2× slippage');
+  assertEquals(stressLabel({ fill: 'default', slippageMult: 3 }), '3× slippage');
+  assertEquals(stressLabel({ fill: 'default', slippageMult: 1 }), null);
+  assertEquals(stressLabel(undefined), null);
+  const cell = { pair: 'top-picks~orb5sf.close', row: 0, col: 0, trades: 200, winRate: 30, expectancyR: 0.2, net: 50_000, costR: 0.31, ci90: null, ciAdj: null, pValue: null, holm: false, inExpectancyR: 0.2, oosTrades: 60, oosExpectancyR: 0.1, verdict: { kind: 'inconclusive', text: 'Could be luck.' } };
+  assertEquals(perTradeRs(cell), 250);
+  const tip = cellTip(cell, { id: 'top-picks', name: 'Top Picks', group: 'Best', daysWithNames: 1, avgNames: 1 }, { id: 'orb5sf.close', model: 'ORB', exit: 'hold to close', label: 'ORB · hold to close', stress: 'stop first' });
+  assert(tip.includes('(stop first)') && tip.includes('+0.20R/trade (+₹250)') && tip.includes('+₹50.0K net in all') && tip.includes('costs +0.31R a trade'), tip);
+  // An old run's cell: no costs in R, the rupees still from its net.
+  const old = cellTip({ ...cell, costR: undefined }, { id: 'a', name: 'A', group: 'Best', daysWithNames: 1, avgNames: 1 }, { id: 'x', model: 'X', exit: null, label: 'X' });
+  assert(!old.includes('costs') && old.includes('(+₹250)'), old);
+  const s = { charges: 100, interest: 10, slippage: 40 } as Summary;
+  assertEquals(allCosts(s), 150);
+  assertEquals(allCosts({ ...s, slippage: undefined }), 110, 'old runs did not count slippage');
 });

@@ -359,7 +359,10 @@ async fn shortlist_and_momentum_runs_through_the_api() {
     assert!(setups["screens"].as_array().unwrap().iter().any(|s| s["id"] == "trend-template" && s["default"] == true));
     assert!(setups["screens"].as_array().unwrap().iter().any(|s| s["id"] == "losers" && s["default"] == false && s["bearish"] == true));
     assert!(setups["screens"].as_array().unwrap().iter().any(|s| s["id"] == "quality" && s["untestable"].is_string()));
-    assert_eq!(setups["models"].as_array().unwrap().len(), 4);
+    // The four presets, and three stress tests of the paper's ORB (offered, not run by default).
+    assert_eq!(setups["models"].as_array().unwrap().len(), 7);
+    assert_eq!(setups["models"].as_array().unwrap().iter().filter(|m| m.get("stress").is_some()).map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), ["orb5sf", "orb5x2", "orb5sfx2"]);
+    assert!(setups["defaults"]["shortlist"]["models"].as_array().unwrap().iter().all(|m| m.get("stress").is_none()));
     assert!(setups["models"].as_array().unwrap().iter().any(|m| m["id"] == "orb5low" && m["model"]["stop"]["kind"] == "orLow"));
     let wait = |id: String| {
         let get = get.clone();
@@ -379,8 +382,9 @@ async fn shortlist_and_momentum_runs_through_the_api() {
     let res = http.post(url("/runs")).header("x-who", "owner").body(r#"{"mode": "shortlists", "shortlist": {"screens": ["quality"]}}"#).send().await.unwrap();
     assert_eq!(res.status(), reqwest::StatusCode::BAD_REQUEST);
     assert!(res.text().await.unwrap().contains("cannot be tested"));
-    let body = json!({ "mode": "shortlists", "bootstrap": 200, "shortlist": { "screens": ["gainers", "inside-day"], "minTrades": 10, "models": [
-        { "id": "pdh", "label": "S1", "model": { "kind": "pdh" }, "exits": [{ "kind": "rulebook" }, { "kind": "holdClose" }] },
+    // The run's stress (2× slippage) and a column's own (stop first): both kept with the run and named on the columns.
+    let body = json!({ "mode": "shortlists", "bootstrap": 200, "stress": { "fill": "default", "slippageMult": 2 }, "shortlist": { "screens": ["gainers", "inside-day"], "minTrades": 10, "models": [
+        { "id": "pdh", "label": "S1", "model": { "kind": "pdh" }, "exits": [{ "kind": "rulebook" }, { "kind": "holdClose" }], "stress": { "fill": "stopFirst", "slippageMult": 1 } },
         { "id": "dip", "label": "Dip", "model": tradoor_edgelab::config::DIP_DEFAULT },
     ] } });
     let res = http.post(url("/runs")).header("x-who", "owner").body(body.to_string()).send().await.unwrap();
@@ -393,6 +397,9 @@ async fn shortlist_and_momentum_runs_through_the_api() {
     let mx = &done["result"]["matrix"];
     assert_eq!((mx["rows"].as_array().unwrap().len(), mx["cols"].as_array().unwrap().len(), mx["cells"].as_array().unwrap().len()), (2, 3, 6));
     assert_eq!(done["result"]["variants"].as_array().unwrap().len(), 0, "the pairs live in their own files");
+    assert_eq!(done["config"]["stress"], json!({ "fill": "default", "slippageMult": 2.0 }));
+    assert_eq!(mx["cols"].as_array().unwrap().iter().map(|c| c["stress"].clone()).collect::<Vec<_>>(), [json!("stop first · 2× slippage"), json!("stop first · 2× slippage"), json!("2× slippage")]);
+    assert!(done["result"]["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("2× the 0.05% set")));
     // A pair's full result, the same verdict as its cell.
     let cell = &mx["cells"][0];
     let pair = get(url(&format!("/runs/{id}/pairs/{}", cell["pair"].as_str().unwrap()))).await;

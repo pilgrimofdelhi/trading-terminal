@@ -81,7 +81,11 @@ variant's book then trades the session over the cases its filters pass.
    level on the way; the walk stops at each level that matters (a waiting entry's
    limit, the stop's trigger, the +4% partial level) so the engine sees the tick
    it would have seen. A stop and the +4% level in one up bar: the stop first
-   (conservative).
+   (conservative); in one down bar, the +4% level first. On an ORB **entry bar**
+   that closed up, the low is taken to come *before* the buy-stop's trigger, so
+   that low never stops the new trade out (only a close at or under the stop
+   does); on a down entry bar the walk goes trigger → high → low. See the stress
+   tests (§11a) for the pessimistic alternative.
 2. **Entry fill.** A signal at a bar's close places a buy limit at that close +
    0.1% (the rulebook's "last + 0.1%", up to a tick). It fills **only in the next
    bar of that stock**: at the open plus slippage when the open is at or under the
@@ -416,6 +420,45 @@ Trading Strategy for the U.S. Equity Market*, 2024):
 - Exits: *hold to close* is the paper's (the stop, then 15:15); the other exit
   variants are offered too.
 
+**Stress tests of the fills (§11a).** A 5-min bar does not say whether its
+high or its low came first. With ORB's 10%-of-ATR stop (often 0.2–0.3% of the
+price, less than one 5-min bar's range) that ambiguity can decide most trades,
+so two stress tests can be run beside the default:
+
+- **Fill rule.** *Default* is the bar-colour path of §2 (an up bar open → low →
+  high → close, a down bar open → high → low → close). *Stop first* walks every
+  intraday bar open → (a waiting buy-stop's trigger, when the bar reaches it) →
+  low → high → close: a stop inside a bar's range is taken before any target,
+  partial or trail exit, and the entry bar's low is taken to come after the
+  entry, so a low at or under the stop stops the trade out in its own bar (at
+  the stop less slippage). The open is still the first price: a gap through the
+  stop sells at the open (`stopGap`), the same under both rules. Carried
+  positions' daily bars and the dip's days are low first under both rules
+  already.
+- **Slippage multiple** ×1, ×2, ×3 (up to ×5 through the API): the run's
+  `slippagePct` times it on every fill that slips (market-like entries, buy-stop
+  fills, stops, partials, trail and square-off exits, the carry, the dip's
+  open fills and exits). Limit fills reached inside a bar stay at their limit.
+
+Both are a run setting (`stress`: the Shortlists Run tab's *Stress, every
+column*) and a model's own (`models[].stress`); a column runs with the stricter
+of the two (stop first if either says so, the larger multiple). The presets
+offer three stressed copies of the paper's ORB, **not chosen by default**:
+*ORB 5m · in play · stop first* (`orb5sf`), *· 2× slippage* (`orb5x2`) and
+*· stop first, 2× slippage* (`orb5sfx2`), each with hold-to-close and rulebook
+exits, so one run shows the default and the stressed figures as neighbouring
+columns. Each column names its stress under its header; the run head names the
+run's; the saved config keeps both. Every trade records the rupees it gave up
+to slippage, and a pair's summary and matrix cell the average trade's costs in R
+((charges + interest + slippage) ÷ initial risk). Old runs read with no stress
+and no cost figures.
+
+Why columns, not only a run switch: the owner compares the same entries side by
+side, in rupees as well as R. Each stressed column is one more book per screen
+(cheap for ORB: the in-play names only), but it also adds pairs to Holm's
+family: run the stress presets on the few screens in question rather than all
+of them.
+
 **Dip in a strong stock** (short-term reversal; Connors & Alvarez's RSI(2)):
 
 - Signal at a close: on the list, close above its 50-day average, and RSI(2)
@@ -607,7 +650,10 @@ owner's server):
   read back as kept; ORB's buy-stop at the range's high (trigger fill, gap fill,
   15-minute range, the up-range rule, a break after the window, untriggered
   orders, an ATR-fraction and a range-low stop); the four exit variants on one
-  trade; the dip's entry at the open and exit at the next open, low before high
+  trade; the stress tests (the entry bar's low under the stop, a stop and a
+  target in one bar, a gap through the stop under both rules, the slippage
+  multiple on every fill, stop first never better than the default over a
+  synthetic shortlist run, old runs without stress); the dip's entry at the open and exit at the next open, low before high
   on the entry day, a gap through the stop, a limit entry and the time stop,
   cash and open-risk limits; the normal tail and quantile, Holm by hand, the
   matrix's verdicts (luck among many pairs, too few, fades); a whole shortlist

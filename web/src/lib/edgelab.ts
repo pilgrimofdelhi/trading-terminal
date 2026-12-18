@@ -48,12 +48,37 @@ export type Model =
   | { kind: 'dip'; trigger: DipTrigger; entry: DipEntry; stop: DipStop; exitMa: number; maxDays: number; mtf: boolean };
 export type ExitVariant = { kind: 'rulebook' } | { kind: 'holdClose' } | { kind: 'trailOnly' } | { kind: 'wideTrail'; atrMult: number };
 
+/** How a 5-min bar reaching both the stop and something better is filled: by its colour, or the stop first. */
+export type FillRule = 'default' | 'stopFirst';
+
+/** A stress test of the fills: the fill rule and a multiple of the run's slippage. */
+export interface Stress {
+  fill: FillRule;
+  slippageMult: number;
+}
+
+export const NO_STRESS: Stress = { fill: 'default', slippageMult: 1 };
+
+/** The slippage multiples the forms offer. */
+export const SLIP_MULTS = [1, 2, 3] as const;
+
+/** In words, as the server names a column's stress (`stop first · 2× slippage`); null: none. */
+export function stressLabel(s: Stress | null | undefined): string | null {
+  if (!s) return null;
+  const parts: string[] = [];
+  if (s.fill === 'stopFirst') parts.push('stop first');
+  if (Math.abs(s.slippageMult - 1) > 1e-9) parts.push(`${s.slippageMult}× slippage`);
+  return parts.length ? parts.join(' · ') : null;
+}
+
 /** An entry model with the exits it runs with: a family of the matrix's columns. */
 export interface ModelSpec {
   id: string;
   label: string;
   model: Model;
   exits: ExitVariant[];
+  /** Its own stress test (the run's applies too, the stricter); none: the default fills. */
+  stress?: Stress;
 }
 
 export interface ShortlistConfig {
@@ -87,6 +112,8 @@ export interface RunConfig {
   settings: RunSettings;
   maxTradesPerDay: number;
   slippagePct: number;
+  /** The run's stress test of every book's fills; old runs have none. */
+  stress?: Stress;
   minAvgValueCr: number;
   minPrice: number;
   carry: boolean;
@@ -108,6 +135,10 @@ export interface Summary {
   gross: number;
   charges: number;
   interest: number;
+  /** ₹ given up to slippage (in the prices, so already in net); old runs: none. */
+  slippage?: number | null;
+  /** The average trade's charges, interest and slippage in R; old runs: none. */
+  costR?: number | null;
   net: number;
   totalR: number;
   maxDdRs: number;
@@ -252,6 +283,8 @@ export interface ColInfo {
   model: string;
   exit: string | null;
   label: string;
+  /** The stress test its books ran with, in words; none: the default fills. */
+  stress?: string | null;
 }
 
 export interface Cell {
@@ -261,7 +294,10 @@ export interface Cell {
   trades: number;
   winRate: number;
   expectancyR: number;
+  /** Net ₹ after every cost, the whole period. */
   net: number;
+  /** The average trade's costs in R; old runs: none. */
+  costR?: number | null;
   ci90: [number, number] | null;
   ciAdj: [number, number] | null;
   pValue: number | null;
@@ -676,11 +712,19 @@ export function cellShade(c: Cell): { tone: string; alpha: number } {
   return { tone: c.expectancyR > 0 ? (tone === 'pos' ? 'pos' : 'warn') : 'neg', alpha: Math.min(1, Math.abs(c.expectancyR) / 0.4) };
 }
 
+/** A cell's average net ₹ a trade (its net over its trades). */
+export const perTradeRs = (c: { net: number; trades: number }): number => (c.trades > 0 ? c.net / c.trades : 0);
+
+/** All costs paid: charges, MTF interest and slippage (old runs: without slippage, which they did not count). */
+export const allCosts = (s: Summary): number => s.charges + s.interest + (s.slippage ?? 0);
+
 /** In words: the cell's figures for its tooltip. */
 export function cellTip(c: Cell, row: RowInfo, col: ColInfo): string {
   const ci = c.ci90 ? ` · 90% ${rTxt(c.ci90[0])}…${rTxt(c.ci90[1])}` : '';
   const adj = c.ciAdj ? ` · corrected ${rTxt(c.ciAdj[0])}…${rTxt(c.ciAdj[1])}` : '';
-  return `${row.name} × ${col.label}: ${c.trades} trades, ${rTxt(c.expectancyR)}/trade${ci}${adj}; out of sample ${rTxt(c.oosExpectancyR)} over ${c.oosTrades}. ${c.verdict.text}`;
+  const stress = col.stress ? ` (${col.stress})` : '';
+  const costs = c.costR == null ? '' : `, costs ${rTxt(c.costR)} a trade`;
+  return `${row.name} × ${col.label}${stress}: ${c.trades} trades, ${rTxt(c.expectancyR)}/trade (${rsTxt(perTradeRs(c))}), ${rsTxt(c.net)} net in all${costs}${ci}${adj}; out of sample ${rTxt(c.oosExpectancyR)} over ${c.oosTrades}. ${c.verdict.text}`;
 }
 
 /** Several equity series on one log scale (they can grow ten times apart), x by point index. */

@@ -326,7 +326,7 @@ export function answer(path, q) {
 
 const EL_SUMMARY = (k) => ({
   trades: 214 + k * 37, wins: 91 + k * 9, losses: 123 + k * 28, winRate: 42.5 - k * 3.1, avgWinR: 2.31, avgLossR: -1.04, expectancyR: 0.31 - k * 0.27, expectancyRs: 1_23_456.78 - k * 98_765.4,
-  profitFactor: k === 2 ? null : 1.62 - k * 0.5, gross: 12_34_56_789.1, charges: 12_34_567.8, interest: 1_23_456.7, net: k === 1 ? -98_76_543.21 : 1_23_45_678.9, totalR: 66.3 - k * 40,
+  profitFactor: k === 2 ? null : 1.62 - k * 0.5, gross: 12_34_56_789.1, charges: 12_34_567.8, interest: 1_23_456.7, slippage: 2_34_567.8, costR: 0.37 + k * 0.21, net: k === 1 ? -98_76_543.21 : 1_23_45_678.9, totalR: 66.3 - k * 40,
   maxDdRs: 12_34_567.89, maxDdPct: 12.3 + k, maxDdR: 14.7, longestLosingStreak: 9 + k, avgHoldMin: 212 + k * 900, exposurePct: 63.4, returnPct: k === 1 ? -98.8 : 123.5, cagrPct: k === 1 ? -45.6 : 1_234.5,
   ci90: k === 2 ? null : [0.12 - k * 0.3, 0.49 - k * 0.2], enough: k !== 2, days: 512, from: '2024-05-20', to: '2026-12-15',
 });
@@ -366,23 +366,23 @@ const EL_RESULT = {
 const EL_PICK = (i) => ({ symbol: `${STOCKS[i % STOCKS.length][0]}_NS`, ticker: STOCKS[i % STOCKS.length][0], sector: SECTOR_NAMES[(i * 5) % SECTOR_NAMES.length], close: 12_345.65 - i * 321, trigger: 12_456.7, distPct: 0.12 + i * 0.13, atr: 234.5, avgValueCr: 1_234.5, rs3m: i % 3 ? 12.3 : -4.5, salesYoy: 31.2 + i, profitYoy: i % 4 ? 123.4 : null, score: 87 - i * 4, near: 36.2, strength: 30, growth: 21 });
 // The shortlist mode's matrix and the momentum portfolio (panels/edgelab-modes): long screen and model names, every verdict.
 const EL_SCREENS = [['top-picks', 'Top Picks', 'Best'], ['trend-template', 'Trend template', 'Minervini'], ['vcp', 'VCP (volatility contraction)', 'Minervini'], ['htf', 'High tight flag', 'Minervini'], ['pocket-pivot', 'Pocket pivot', 'Minervini'], ['ti65', 'TI65 strong trend', 'Stockbee'], ['episodic-pivot', 'Episodic pivot', 'Stockbee'], ['strongest-vs-nifty', 'Strongest vs NIFTY', 'Relative strength'], ['rs-leads-price', 'RS line leads price', 'Relative strength'], ['high-delivery-up', 'High delivery, price up', 'Delivery'], ['breakout50', '50-day breakout', 'Classic'], ['gainers', 'Top gainers', 'Classic'], ['growth-leaders', 'Growth leaders (CAN SLIM)', 'Growth'], ['vol25-above-50', 'Volume 2.5× · above 50-day', 'Yours']];
-const EL_COLS = [['pdh.rb', 'S1 · PDH breakout', 'rulebook exits'], ['pdh.close', 'S1 · PDH breakout', 'hold to close'], ['pdh.trail', 'S1 · PDH breakout', 'trail only'], ['pdh.wide20', 'S1 · PDH breakout', 'wide trail 2×ATR'], ['orb5.close', 'ORB 5m · in play', 'hold to close'], ['orb5.rb', 'ORB 5m · in play', 'rulebook exits'], ['dip', 'Dip in a strong stock', null]];
+const EL_COLS = [['pdh.rb', 'S1 · PDH breakout', 'rulebook exits'], ['pdh.close', 'S1 · PDH breakout', 'hold to close'], ['pdh.trail', 'S1 · PDH breakout', 'trail only'], ['pdh.wide20', 'S1 · PDH breakout', 'wide trail 2×ATR'], ['orb5.close', 'ORB 5m · in play', 'hold to close'], ['orb5.rb', 'ORB 5m · in play', 'rulebook exits'], ['orb5sfx2.close', 'ORB 5m · in play · stop first, 2× slippage', 'hold to close', 'stop first · 2× slippage'], ['dip', 'Dip in a strong stock', null]];
 const EL_KINDS = ['noEdge', 'inconclusive', 'insufficient', 'decays', 'edge'];
 const EL_CELL = (row, col) => {
   const k = (row * 7 + col * 3) % 11;
   const kind = k === 4 ? 'edge' : k < 4 ? EL_KINDS[k] : 'noEdge';
   const e = kind === 'noEdge' ? -0.31 + k * 0.01 : kind === 'insufficient' ? 1.23 : kind === 'decays' ? 0.18 : kind === 'edge' ? 0.42 : 0.09;
   const trades = kind === 'insufficient' ? 12 : 1_234 - row * 37 - col * 11;
-  return { pair: `${EL_SCREENS[row][0]}~${EL_COLS[col][0]}`, row, col, trades, winRate: 38.4, expectancyR: e, net: e * 1_23_45_678, ci90: kind === 'insufficient' ? null : [e - 0.12, e + 0.12], ciAdj: kind === 'insufficient' ? null : [e - 0.25, e + 0.25], pValue: kind === 'insufficient' ? null : 0.0123, holm: kind === 'edge', inExpectancyR: e + 0.05, oosTrades: kind === 'insufficient' ? 3 : 345, oosExpectancyR: kind === 'decays' ? -0.12 : e - 0.04, verdict: { kind, text: `${kind}: ${trades} trades, a long sentence that explains the corrected interval and the out-of-sample check in plain words.` } };
+  return { pair: `${EL_SCREENS[row][0]}~${EL_COLS[col][0]}`, row, col, trades, winRate: 38.4, expectancyR: e, net: e * 1_23_45_678, costR: col === 6 ? 0.92 : 0.31, ci90: kind === 'insufficient' ? null : [e - 0.12, e + 0.12], ciAdj: kind === 'insufficient' ? null : [e - 0.25, e + 0.25], pValue: kind === 'insufficient' ? null : 0.0123, holm: kind === 'edge', inExpectancyR: e + 0.05, oosTrades: kind === 'insufficient' ? 3 : 345, oosExpectancyR: kind === 'decays' ? -0.12 : e - 0.04, verdict: { kind, text: `${kind}: ${trades} trades, a long sentence that explains the corrected interval and the out-of-sample check in plain words.` } };
 };
 const EL_MATRIX = {
   rows: EL_SCREENS.map(([id, name, group], i) => ({ id, name, group, daysWithNames: 1_234 - i * 50, avgNames: i % 3 ? 12.3 : 123.4 })),
-  cols: EL_COLS.map(([id, model, exit]) => ({ id, model, exit, label: exit ? `${model} · ${exit}` : model })),
+  cols: EL_COLS.map(([id, model, exit, stress]) => ({ id, model, exit, label: exit ? `${model} · ${exit}` : model, ...(stress ? { stress } : {}) })),
   cells: EL_SCREENS.flatMap((_, r) => EL_COLS.map((__, c) => EL_CELL(r, c))),
   pairs: 98, judged: 87, minTrades: 50, familyAlpha: 0.05, expectedFalse: 4.35, naiveEdges: 11, edges: 3,
   method: 'Each pair with at least 50 trades is tested one-sided (expectancy over its day-clustered bootstrap standard error); Holm’s step-down over the 87 judged pairs keeps the chance of any false edge at 5%; the corrected interval is Bonferroni’s (±3.25 standard errors); an edge also needs at least 15 out-of-sample trades with a positive expectancy.',
 };
-const EL_SL_CONFIG = { ...EL_CONFIG, mode: 'shortlists', shortlist: { screens: EL_SCREENS.map((s) => s[0]), models: [], minTrades: 50, familyAlpha: 0.05 } };
+const EL_SL_CONFIG = { ...EL_CONFIG, stress: { fill: 'stopFirst', slippageMult: 2 }, mode: 'shortlists', shortlist: { screens: EL_SCREENS.map((s) => s[0]), models: [], minTrades: 50, familyAlpha: 0.05 } };
 const EL_SL_RUN = { ...EL_RUN, id: '20261217-061500-b2c3d4', mode: 'shortlists', pairs: 98, judged: 87, edges: 3, variants: [] };
 const EL_MCURVE = (k) => Array.from({ length: 400 }, (_, i) => [`2019-${String(1 + Math.floor(i / 34) % 12).padStart(2, '0')}-${String(1 + (i % 28)).padStart(2, '0')}`, Math.round(1_00_00_000 * Math.exp(i * (0.0009 - k * 0.0002) + 0.06 * Math.sin(i / (19 + k)))) ]);
 const EL_METRICS = (k) => ({ start: 1_00_00_000, end: 3_45_67_890 - k * 50_00_000, totalReturnPct: 245.7 - k * 50, cagrPct: 18.9 - k * 3.1, volPct: 21.3, sharpe: 0.74 - k * 0.1, sortino: 1.02, maxDdPct: 34.5 + k, worstMonthPct: -18.7, bestMonthPct: 14.2, monthsUpPct: 58.3, monthsBeatPct: k === 4 ? null : 54.2, turnoverPct: k === 4 ? null : 123.4, costs: k === 4 ? null : 12_34_567.8 });
@@ -397,7 +397,7 @@ const EL_MOMENTUM = {
   survivorship: 'Survivorship: the universe is the stocks the store has bars for today. Companies delisted, merged away or suspended before the store began are missing, and those are disproportionately past losers, so a momentum portfolio’s history leans optimistic, maybe by a few percent a year. Prices are back-adjusted for splits and bonuses but carry no dividends (NIFTY’s price index neither).',
 };
 const EL_MOM_RUN = { ...EL_RUN, id: '20261217-071500-c3d4e5', mode: 'momentum', variants: [] };
-const EL_PAIR = { ...EL_VARIANT(0), id: 'trend-template~pdh.rb', label: 'Trend template · S1 · PDH breakout · rulebook exits', tradesTotal: 4_321, breakdowns: { ...EL_VARIANT(0).breakdowns, rank: ['1–5', '6–15', '16–50', '51+'].map((key, i) => EL_ROW(key, i)) } };
+const EL_PAIR = { ...EL_VARIANT(0), id: 'trend-template~orb5sfx2.close', label: 'Trend template · S1 · PDH breakout · rulebook exits', tradesTotal: 4_321, breakdowns: { ...EL_VARIANT(0).breakdowns, rank: ['1–5', '6–15', '16–50', '51+'].map((key, i) => EL_ROW(key, i)) } };
 const EL_TODAY_PAIRS = {
   run: { id: EL_SL_RUN.id, finishedAt: NOW - DAY, from: '2020-01-31', to: '2026-12-15', pairs: 98, judged: 87, edges: 2, expectedFalse: 4.35 }, asOf: '2026-12-15',
   pairs: [0, 1].map((k) => ({ pair: `vcp~${k ? 'dip' : 'pdh.close'}`, screen: 'vcp', screenName: 'VCP (volatility contraction)', column: k ? 'dip' : 'pdh.close', label: k ? 'Dip in a strong stock' : 'S1 · PDH breakout · hold to close', intraday: !k, trades: 1_234, expectancyR: 0.42, winRate: 41.2, ci90: [0.3, 0.54], ciAdj: [0.17, 0.67], oosTrades: 345, oosExpectancyR: 0.38, verdict: { kind: 'edge', text: 'Edge after the correction.' }, names: STOCKS.map(([t], i) => ({ symbol: `${t}_NS`, ticker: t, rank: i + 1, close: 1_234.5, signal: k ? i % 3 === 0 : null })) })),

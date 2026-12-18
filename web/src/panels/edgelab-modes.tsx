@@ -26,6 +26,7 @@ import {
   type MomentumResult,
   type MomentumScore,
   type ModelSpec,
+  NO_STRESS,
   numIn,
   pairCount,
   pctTxt,
@@ -33,6 +34,9 @@ import {
   rTxt,
   type ScreenInfo,
   type Setups,
+  SLIP_MULTS,
+  type Stress,
+  stressLabel,
   type TodayPairs,
   toneOf,
   VERDICT_TONE,
@@ -61,11 +65,14 @@ export interface ShortlistChoice {
   /** Which preset models are on (by id). */
   on: Record<string, boolean>;
   minTrades: number;
+  /** The run's stress test of every column's fills. */
+  stress: Stress;
 }
 
+/** The form's start: the long-bias screens, every preset model but the stress tests (offered, off). */
 export const shortlistDefaults = (s: Setups | null): ShortlistChoice => {
   const models = structuredClone(s?.models ?? []);
-  return { screens: (s?.screens ?? []).filter((x) => x.default && !x.untestable).map((x) => x.id), models, on: Object.fromEntries(models.map((m) => [m.id, true])), minTrades: 50 };
+  return { screens: (s?.screens ?? []).filter((x) => x.default && !x.untestable).map((x) => x.id), models, on: Object.fromEntries(models.map((m) => [m.id, !stressLabel(m.stress)])), minTrades: 50, stress: { ...NO_STRESS } };
 };
 
 /** What the form sends: the screens, the models switched on, the judging figures. */
@@ -120,6 +127,10 @@ export function ShortlistForm(props: { setups: Setups | null; choice: ShortlistC
           <Num label="Judge from" tip="A pair needs this many trades before it is judged at all" value={c().minTrades} lo={10} hi={10000} onChange={(v) => set({ minTrades: Math.round(v) })} />
           <span class="el-dim">trades</span>
         </div>
+        <div class="el-row">
+          <span class="el-dim" data-tip="A stress test of every column's fills. The stress-test presets above set their own; a column runs with the stricter of the two">Stress, every column:</span>
+          <StressFields value={c().stress} onChange={(stress) => set({ stress })} />
+        </div>
         <div class={`el-mt ${pairs() > 600 ? 'neg' : ''}`}>
           {pairs()} pairs ({c().screens.length} screens × {columnsOf(chosen()).length} columns). Tested together, about {expectedFalse(pairs()).toFixed(0)} would look like an edge by luck at the usual 90% interval: verdicts are corrected for that (Holm), and an edge must also hold out of sample.
           <Show when={pairs() > 600}> At most 600 in one run.</Show>
@@ -159,6 +170,10 @@ function ModelFields(props: { m: ModelSpec; exits: { exit: ExitVariant; id: stri
           <Show when={wide()}>
             {(w) => <Num label="× ATR" tip="The wide trail's distance: EMA − this many 5-min ATRs" value={w().atrMult} lo={0.2} hi={10} onChange={(v) => props.onChange((m) => ({ ...m, exits: m.exits.map((e) => (e.kind === 'wideTrail' ? { kind: 'wideTrail', atrMult: v } : e)) }))} />}
           </Show>
+        </div>
+        <div class="el-row">
+          <span class="el-dim">Stress:</span>
+          <StressFields value={props.m.stress ?? NO_STRESS} onChange={(stress) => props.onChange((m) => ({ ...m, stress }))} />
         </div>
       </Show>
       <Show when={model().kind === 'orb' && model()}>
@@ -250,6 +265,32 @@ function ModelFields(props: { m: ModelSpec; exits: { exit: ExitVariant; id: stri
   );
 }
 
+const FILL_TIP = {
+  default: "A 5-min bar's path follows its colour: up bars open, low, high, close; down bars open, high, low, close. On an up-closing entry bar the low is taken to come before the entry, so it cannot stop the trade out",
+  stopFirst: "Pessimistic: every bar open, (the buy-stop's trigger), low, high, close. A stop inside a bar's range goes before any target, and the entry bar's low after the entry: a 5-min bar cannot say which came first",
+};
+
+/** The fill rule and the slippage multiple of a stress test. */
+function StressFields(props: { value: Stress; onChange: (s: Stress) => void }) {
+  return (
+    <>
+      <label class="el-field" data-tip={FILL_TIP[props.value.fill]}>
+        <span>Fills</span>
+        <select class="el-sel" value={props.value.fill} onChange={(e) => props.onChange({ ...props.value, fill: e.currentTarget.value === 'stopFirst' ? 'stopFirst' : 'default' })}>
+          <option value="default">Default</option>
+          <option value="stopFirst">Stop first</option>
+        </select>
+      </label>
+      <label class="el-field" data-tip="The run's slippage times this, on every fill that slips (entries, stops, partials, exits)">
+        <span>Slippage</span>
+        <select class="el-sel" value={props.value.slippageMult} onChange={(e) => props.onChange({ ...props.value, slippageMult: Number(e.currentTarget.value) })}>
+          <For each={SLIP_MULTS}>{(x) => <option value={x}>×{x}</option>}</For>
+        </select>
+      </label>
+    </>
+  );
+}
+
 // ---------------------------------------------------------------- the momentum form
 
 export function MomentumForm(props: { value: MomentumConfig; onChange: (m: MomentumConfig) => void }) {
@@ -306,7 +347,7 @@ export function MatrixView(props: { m: Matrix; picked: string | null; onPick: (p
             <tr>
               <th class="el-left">Screen</th>
               <th data-tip="Sessions whose list had a tradeable name; the average names on them">Days · names</th>
-              <For each={props.m.cols}>{(c) => <th class="el-mxh" data-tip={c.label}><span>{c.model}</span><span class="el-dim">{c.exit ?? 'own exits'}</span></th>}</For>
+              <For each={props.m.cols}>{(c) => <th class="el-mxh" data-tip={c.stress ? `${c.label} · stress: ${c.stress}` : c.label}><span>{c.model}</span><span class="el-dim">{c.exit ?? 'own exits'}</span><Show when={c.stress}><span class="el-stress">{c.stress}</span></Show></th>}</For>
             </tr>
           </thead>
           <tbody>
