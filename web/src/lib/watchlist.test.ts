@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 import { assertEquals } from 'jsr:@std/assert@1';
-import { blockOf, DEFAULT_ROWS, freshName, insertMarket, move, readHidden, readRows, sectionEnd, sectionStops, visible } from './watchlist.ts';
+import { blockOf, DEFAULT_ROWS, freshName, insertMarket, move, readHidden, readRows, sectionEnd, sectionStops, visible, withoutSection } from './watchlist.ts';
 import { gridOf, headsOf, marketsUnder, rowsInView, shownColumns } from './watchlist-view.ts';
 
 const list = ['A', '#Main', 'B', 'C', '#Watch', 'D'];
@@ -75,4 +75,11 @@ Deno.test('the list in parts: markets above any section, then each section with 
   assertEquals(marketsUnder(list, '#Main', ['Main']), [], 'folded');
   assertEquals(marketsUnder(list, '#Gone', []), []);
   assertEquals(marketsUnder(['#Main', 'B'], '', []), []);
+});
+
+Deno.test('removing a section removes its symbols, not the others', () => {
+  const list = ['A', '#Main', 'B', 'C', '#Watch', 'D'];
+  assertEquals(withoutSection(list, 1), ['A', '#Watch', 'D']);
+  assertEquals(withoutSection(list, 4), ['A', '#Main', 'B', 'C']);
+  assertEquals(withoutSection(['#Empty', '#Next', 'X'], 0), ['#Next', 'X']);
 });

@@ -68,6 +68,11 @@ export function sectionEnd(items: readonly string[], i: number): number {
   return end;
 }
 
+/** The list without the section at `i` and the symbols in it: a section is a list of its own. */
+export function withoutSection(items: readonly string[], i: number): string[] {
+  return [...items.slice(0, i), ...items.slice(sectionEnd(items, i))];
+}
+
 /** Items shown, by index: a collapsed section hides its markets. */
 export function visible(items: readonly string[], collapsed: readonly string[]): number[] {
   const hidden = new Set(collapsed);
