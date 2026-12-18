@@ -173,11 +173,13 @@ input mult = 2 min 0.1 max 10 step 0.1 "Multiplier"
 input showLabels = true "Show labels"
 input lineColor = #2962ff "Line colour"
 input size = "small" from "tiny", "small", "normal", "large" "Label size"
-input start = date(2024, 1, 1) "Range start"</code></pre>
+input start = date(2024, 1, 1) "Range start"
+input tf = timeframe("D") "Timeframe"</code></pre>
     <ul>
       <li>A setting is a <b>number</b>, a tick (<code>true</code> or <code>false</code>), a <b>colour</b>, a <b>choice</b> of texts, or a <b>moment</b> (<code>date(year, month, day, hour, minute)</code>, UTC). Its settings dialog shows a number field, a tick box, a colour picker, a list or a date to match.</li>
       <li>A number takes any of <code>min</code>, <code>max</code> and <code>step</code>. It takes whole numbers when its default is whole and its step, if it has one, is whole too.</li>
       <li>A choice's value is the text chosen: <code>size == "small"</code>.</li>
+      <li>A <b>timeframe</b>, <code>timeframe("D")</code> (or <code>timeframe("")</code> for the chart's own), offers TradingView's list — 1, 3, 5, 10, 15, 30 and 45 minutes, 1, 2, 3 and 4 hours, D, W, M — and any other typed in (<code>7</code>, <code>3h</code>, <code>2D</code>). Its value is the text: <code>""</code>, <code>"45m"</code>, <code>"1h"</code>, <code>"D"</code>, <code>"W"</code>, <code>"M"</code>, for <a href="#security"><code>security</code></a> and a title.</li>
       <li>The label in quotes is what the settings dialog shows; without one it shows the name.</li>
       <li>A setting is the same on every bar: use it anywhere a number goes, and as a length. Up to 32, at the top level.</li>
     </ul>
@@ -314,6 +316,20 @@ upper, lower = band(base, atr(14))</code></pre>
     </table>
     <p>An average that meets <code>na</code> starts over after it, as the built-in indicators do.</p>
 
+    <h2 id="security">Another timeframe: security</h2>
+<pre><code>input tf = timeframe("D") "Timeframe"
+dailyEma = security(tf, ema(close, 21))
+weeklyRsi = security("W", rsi(close, 14))
+plot(dailyEma, "EMA 21 · " + tf, themeline4)</code></pre>
+    <ul>
+      <li><code>security(timeframe, value)</code> is Pine's <code>request.security(syminfo.tickerid, timeframe, value)</code> with <code>lookahead_off</code>, Pine's default: <code>value</code> is worked out over that timeframe's own candles — <code>close</code> is the candle's close, <code>ema(close, 21)</code> an average of 21 of them, <code>close[1]</code> the candle before — and each chart bar shows the last candle closed by it. On past bars that is the candle before until the last bar of each, which shows its own; on the newest bar, the one forming, it is the candle so far, as on TradingView's live bar. Nothing is read ahead.</li>
+      <li>The timeframe is a text as Pine writes one — <code>"5"</code>, <code>"45"</code>, <code>"60"</code>, <code>"240"</code> minutes, <code>"D"</code>, <code>"2D"</code>, <code>"W"</code>, <code>"M"</code>, <code>"3M"</code> — or as the chart does (<code>"45m"</code>, <code>"1h"</code>), or a <code>timeframe(…)</code> setting. <code>""</code> is the chart's own.</li>
+      <li>Candles are anchored as TradingView anchors NSE's: an intraday one from the session's open (09:15 IST), the day's last cut at its close (a 1h chart's 15:15 to 15:30); days by the trading date; weeks from Monday, a holiday or not; months by the calendar.</li>
+      <li>The timeframe's own candles are read where the market has them — an NSE stock's days at their closing price, and history from before the chart's first bar, so a 100-week average is warm from the start — and the chart's bars make the rest, the forming one among them. In an alert's run on the server they are made from the chart's bars alone.</li>
+      <li>A timeframe shorter than the chart's (1h on a day chart) is worked out on the chart's own bars, and its legend says so: TradingView reads the last of the shorter candles in each bar, which the chart does not hold.</li>
+      <li>The value may call functions of your own, built-in averages and windows, read settings and numbers, and keep <code>state</code> inside a function; not a variable worked out on the chart's bars (work it out inside), another market, a shape or the table. Up to 24 a script, each at the top level, on every bar.</li>
+    </ul>
+
     <h2 id="math">Maths</h2>
     <p>These work out a value from what they are given, and go anywhere.</p>
     <table>
@@ -355,6 +371,23 @@ upper, lower = band(base, atr(14))</code></pre>
       <li><code>alpha(colour, opacity)</code> sets how solid it is, 0 to 1: <code>alpha(blue, 0.2)</code>. <code>gradient(value, low, high, colourLow, colourHigh)</code> mixes between two.</li>
       <li>A colour is a value like any other: <code>c = close > open ? green : red</code>, a setting, a list's value. <code>na</code> is no colour.</li>
       <li>A line with no colour takes the next of blue, orange, purple, aqua, red, green, yellow and pink. Every colour can also be changed in the indicator's <b>Style</b> tab.</li>
+    </ul>
+    <h3 id="theme-colours">The theme's colours</h3>
+    <p>A colour by its meaning rather than its value follows the theme: change the theme, and the indicator changes with it, reading on its background. The built-in indicators use nothing else.</p>
+    <table>
+      <tr><th>Name</th><th>What it is</th></tr>
+      <tr><td><code>upcolor</code>, <code>downcolor</code></td><td>The theme's up and down: its candles', or the page's where those are lost on the chart. A histogram's bars in them are the chart's own.</td></tr>
+      <tr><td><code>themetext</code>, <code>theme1</code> … <code>theme6</code></td><td>The axis text; the six indicator colours taken in turn (Settings, Theme, Indicators).</td></tr>
+      <tr><td><code>themebull1</code> … <code>themebull4</code>, <code>themebear1</code> … <code>themebear4</code></td><td>Up and down ramps, from the shade that stands out most against the chart to the one that stands out least: pale to deep on a dark chart, deep to pale on a light one (TradingView's Dark and Light sets for Trend Strength). <code>2</code> is the up or down of lines, candles and ribbons.</td></tr>
+      <tr><td><code>themeneutral</code></td><td>Neither up nor down.</td></tr>
+      <tr><td><code>themeline1</code> … <code>themeline5</code></td><td>A set of lines, as the EMA Ribbon's five averages; <code>themeline4</code> a main line, <code>themeline1</code> a second beside it, <code>themeline5</code> the strongest ink.</td></tr>
+      <tr><td><code>themefore</code></td><td>The strongest ink on the chart: where Pine draws in black.</td></tr>
+      <tr><td><code>themehigh</code>, <code>themelow</code></td><td>A climax's dots: a 52-week high and low.</td></tr>
+      <tr><td><code>themezone</code>, <code>themelevel</code></td><td>A band's fill (a neutral zone, <code>alpha(themezone, 0.15)</code>) and a level's line (a zero line).</td></tr>
+    </table>
+    <ul>
+      <li>Each is the theme's own where it sets one (Settings, Theme, Indicator colours), else worked out from its candles, background and indicator colours, every line standing out from the background (3:1 or more).</li>
+      <li><code>alpha(themebull2, 0.3)</code> keeps it the theme's, with that opacity. A setting that starts at one, <code>input c = themeline1 "Line"</code>, follows the theme until changed; ↺ beside it in the settings puts it back.</li>
     </ul>
 
     <h2 id="drawing">Plots, marks and shading</h2>
@@ -549,6 +582,7 @@ mark(changed(kind) and kind == 3, "3", above, orange)</code></pre>
       <tr><td>Length of a script</td><td>40,000 characters, 12,000 words and signs</td></tr>
       <tr><td>Brackets and blocks inside each other</td><td>40 deep</td></tr>
       <tr><td>Settings · a choice's options</td><td>32 · 16</td></tr>
+      <tr><td><code>security(…)</code> calls · another timeframe's candles</td><td>24 · as many as the chart has bars</td></tr>
       <tr><td>Variables, counting each function call's own</td><td>1,000</td></tr>
       <tr><td>Functions · lists · a list's values</td><td>64 · 32 · 5,000</td></tr>
       <tr><td>Lines, histograms and levels · fills · marks · backgrounds</td><td>32 · 16 · 16 · 4</td></tr>

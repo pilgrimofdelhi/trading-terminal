@@ -93,6 +93,8 @@ input lineColor = #2962ff "Line colour"            a colour
 input size = "small" from "tiny", "small", "normal", "large" "Label size"
                                                    a choice: its value is the text
 input start = date(2024, 1, 1) "Range start"      a moment: date(y, m, d, h, min), UTC
+input tf = timeframe("D") "Timeframe"              a timeframe: its value the text "", "45m",
+                                                   "1h", "D", "W", "M" ("" the chart's own)
 At most 32 settings.
 
 VARIABLES
@@ -131,6 +133,15 @@ rgb(r, g, b) and rgb(r, g, b, opacity) with opacity 0 to 1.
 alpha(colour, opacity): Pine's color.new(c, transp) is alpha(c, 1 - transp / 100).
 gradient(value, low, high, lowColour, highColour): Pine's color.from_gradient.
 na is no colour: nothing drawn. A colour is a number: c = up ? green : red works.
+The theme's (they follow the theme; prefer them for anything shared):
+upcolor downcolor (its up and down), themetext, theme1..theme6 (its indicator
+colours), themebull1..themebull4 and themebear1..themebear4 (up and down ramps,
+1 standing out most from the background; 2 for lines, candles, ribbons),
+themeneutral, themeline1..themeline5 (a set of lines; 4 a main line),
+themefore (the strongest ink: Pine's black), themehigh themelow (52-week dots),
+themezone (a band's fill), themelevel (a level's line). alpha(themebull2, 0.3)
+keeps it the theme's. Pine's color.blue as a line: themeline4; color.red for
+down: downcolor or themebear2; color.gray: themeneutral; black: themefore.
 
 LISTS (Pine's arrays, of numbers)
 
@@ -179,7 +190,29 @@ open high low close volume delta cvd ("bybit-perp"): the chart's coin there;
 ("okx-spot:ETH") that coin; ("coinbase-spot:BTCUSD") that market. Pine's
 request.security of another symbol on the chart's timeframe becomes this.
 
-HIGHER TIMEFRAMES (the chart's symbol or another; 8 at most)
+ANOTHER TIMEFRAME: security (24 at most, top level, every bar)
+
+security(tf, value) is request.security(syminfo.tickerid, tf, value) with
+lookahead_off: value worked out on tf's own candles (close the candle's close,
+ema(close, 21) over 21 candles, close[1] the candle before), each chart bar
+given the last candle closed by it; the newest bar the candle forming.
+tf as Pine writes it ("5", "45", "60", "240", "D", "2D", "W", "M", "3M"), or
+"45m", "1h", or a timeframe(...) setting; "" is the chart's own. Candles are
+anchored as TradingView anchors NSE: intraday from 09:15 IST, days by date,
+weeks from Monday, months by calendar. A shorter tf than the chart's is the
+chart's own bars (the legend says so). value may call functions of the
+script's and built-ins, read settings and numbers, keep state inside a
+function; never a variable worked out on the chart's bars (put it inside a
+function: fn f() { e = ema(close, 20) return close < e and close[1] >= e[1] }),
+another market, shapes or the table.
+  request.security(syminfo.tickerid, "D", ta.ema(close, 21))
+                                   security("D", ema(close, 21))
+  request.security(syminfo.tickerid, tf, f())  (tf = input.timeframe("D"))
+                                   input tf = timeframe("D") "TF"; security(tf, f())
+  [a, b] = request.security(..., [x, y])   a = security(tf, x) and b = security(tf, y)
+  lookahead_on                      not available: say so
+
+HIGHER TIMEFRAMES, ONE VALUE (the chart's symbol or another; 8 at most)
 
 open high low close volume ("4h") ("1D") ("1W") ("1M") ("240" = minutes), UTC:
 that timeframe's candle so far, built from the chart's bars; ("1D", n) the one
@@ -283,6 +316,7 @@ PINE TO FROST SCRIPT, IN SHORT
 //@version=6, indicator(...)      leave out; overlay=false is pane own
 input.int/float(14, "L", minval, maxval, step)   input l = 14 min .. max .. step .. "L"
 input.bool / input.color / input.string(options) / input.time
+input.timeframe("D", "TF")         input tf = timeframe("D") "TF"
                                    as SETTINGS above; group, inline, tooltip,
                                    confirm are left out
 ta.sma ta.ema ... ta.pivothigh     the same names without ta.
@@ -321,8 +355,9 @@ table.cell(t, c, r, text, text_color=x, bgcolor=y)   cell(c, r, text, x, y)
 
 NOT AVAILABLE: SAY SO, DO NOT FAKE IT
 
-request.security of anything but open, high, low, close and volume on
-another timeframe (see HIGHER TIMEFRAMES), and delta or cvd on one;
+request.security of another symbol's expression on another timeframe (one
+value of it, see HIGHER TIMEFRAMES), with lookahead_on, or on a lower timeframe
+than the chart's (request.security_lower_tf); delta or cvd on a timeframe;
 strategy.* beyond the orders above
 (pyramiding, several named entries at once, partial exits, strategy.equity and
 the trade lists); alert.freq_* (an alert is told once a closed bar);

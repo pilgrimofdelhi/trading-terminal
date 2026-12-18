@@ -34,6 +34,9 @@ export const CHART_THEME: readonly { name: string; value: string }[] = [
   { name: 'study5', value: '#9ae66e' },
 ];
 
+/** The indicator colours a theme may set (lib/inks), `inkBull1` …: each the page sends empty, to be worked out from the theme, until set. */
+export const INK_THEME: readonly string[] = 'Bull1 Bull2 Bull3 Bull4 Bear1 Bear2 Bear3 Bear4 Neutral Line1 Line2 Line3 Line4 Line5 Fore High Low Zone Level'.split(' ').map((n) => `ink${n}`);
+
 /** Whether a colour stands out from a background: the engine's test (Color::readable_on), brightness 45 apart. */
 export function readableOn(color: string, background: string): boolean {
   const light = (hex: string) => {

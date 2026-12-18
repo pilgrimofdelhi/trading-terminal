@@ -6,8 +6,9 @@
  * at the chart's times, NaN where that market had none; one the exchange does
  * not list stays NaN throughout, and draws nothing.
  */
+import { fold_candles, timeframe_info } from '../wasm/pkg/tradoor_wasm.js';
 import { listing } from '../lib/catalog-wire';
-import { parseMarket, ratioLegs } from '../lib/markets';
+import { parseMarket, ratioLegs, sessionAnchor } from '../lib/markets';
 import { sectorIndexOf } from './sector-index';
 import { nativeOf } from '../lib/native';
 import { resolveOther } from '../lib/other-markets';
@@ -133,6 +134,31 @@ export class OtherMarkets {
       h.served = delivery;
       if (delivery) h.off.push(() => delivery.stop());
       this.host.due();
+      return;
+    }
+    // A timeframe's own candles, for security(…) (crates/frost-script timeframe.rs): the chart's
+    // market at `frame:1d` and the like, folded on its session, closed ones alone, oldest first,
+    // each open time in the sixth column, as many as the chart has bars: the newest of them.
+    if (name.startsWith('frame:')) {
+      const tf = timeframe_info(name.slice(6)) as { timeframe: string; base: string; interval: string; barMs: number; baseMs: number };
+      const series = await openSeries(this.chart, tf.base, tf.interval);
+      let c = emptyCols();
+      const fold = () => {
+        const s = series.cols;
+        c = fold_candles(tf.timeframe, s.time, s.open, s.high, s.low, s.close, s.volume, s.buy, Date.now(), sessionAnchor(this.chart)) as unknown as Cols;
+        this.host.due();
+      };
+      h.off.push(series.subscribe(fold));
+      // As many as the chart has bars, and three hundred at least to warm an average.
+      void series.ensure(Math.min(6e4, (Math.max(h.asked, 300) * tf.barMs) / tf.baseMs)).then(fold);
+      fold();
+      h.served = {
+        columns: (time, out, at) => {
+          const [n, m] = [time.length, Math.min(time.length, c.time.length)];
+          [c.open, c.high, c.low, c.close, c.volume, c.time].forEach((col, f) => out.set(col.subarray(col.length - m), at + f * n));
+        },
+        stop() {},
+      };
       return;
     }
     // What the server records, in place of a market: see served.ts.

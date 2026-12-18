@@ -1,11 +1,11 @@
 import { setSettingsSection, settingsSection, setSmoothZoom, smoothZoom } from '../app/ui';
-import { createResource, createSignal, For, type JSX, lazy, onCleanup, Show } from 'solid-js';
+import { createMemo, createResource, createSignal, For, type JSX, lazy, onCleanup, Show } from 'solid-js';
 import { api, type DiscordStatus, errorText, json, type PushStatus, type TelegramStatus } from '../lib/api';
 import { authHeaders, OWNER_PATTERN, ownerId, session, switchOwner } from '../lib/owner';
 import { ALL_EXCHANGES, ExchangeLogo } from '../lib/exchanges';
 import { Icon, type IconName } from '../lib/icons';
 import { deviceZone, LOCAL_ZONE, offsetLabel, offsetMinutes, TIME_ZONE_KEY, timeZone } from '../lib/timezone';
-import { CANDLE_PARTS, CHART_THEME, FONT_BOLD, FONT_PX, LEGEND, TEXT_SCALE, UI_THEME, WATERMARK } from '../lib/theme';
+import { CANDLE_PARTS, CHART_THEME, FONT_BOLD, FONT_PX, INK_THEME, LEGEND, TEXT_SCALE, UI_THEME, WATERMARK } from '../lib/theme';
 import { WATERMARK_PARTS, WATERMARK_PLACES } from './Watermark';
 import { THEMES, themeOf, withTheme, type ThemePreset } from '../lib/themes';
 import { ThemePreview } from './ThemePreview';
@@ -215,6 +215,53 @@ function Palette() {
         </button>
       </Show>
     </div>
+  );
+}
+
+/**
+ * The indicators' theme colours (lib/inks): each as the theme sets it, or as the chart works it
+ * out from the theme's candles, background and study colours (dimmed, and followed as the theme
+ * changes); a click sets one, ↺ puts it back to the worked-out one.
+ */
+function IndicatorInks() {
+  const [inks] = createResource(() => import('../lib/inks'));
+  const worked = createMemo(() => {
+    const m = inks();
+    return m ? m.themeInks(m.themeReader({ ...doc.theme, ...Object.fromEntries(INK_THEME.map((k) => [k, undefined])) })) : [];
+  });
+  return (
+    <Show when={inks()}>
+      {(m) => (
+        <div class="swatches one">
+          <For each={m().INKS}>
+            {(ink, i) => {
+              const own = () => doc.theme[ink.key];
+              const value = () => own() ?? worked()[i()] ?? '#808080';
+              return (
+                <div class="swatch" classList={{ changed: !!own() }} data-tip={ink.tip}>
+                  <ColorField alpha={false} value={value()} title={tl(ink.label)} onChange={(v) => setThemeValue(ink.key, v)} />
+                  <span class="name">{tl(ink.label)}</span>
+                  <span class="num dim">{own() ? value() : tl('from the theme')}</span>
+                  <Show when={own()}>
+                    <button
+                      class="dim"
+                      data-tip="Back to the theme's own: worked out from its candles and background"
+                      aria-label={tl('Back to the theme colour')}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setThemeValue(ink.key, null);
+                      }}
+                    >
+                      ↺
+                    </button>
+                  </Show>
+                </div>
+              );
+            }}
+          </For>
+        </div>
+      )}
+    </Show>
   );
 }
 
@@ -1296,6 +1343,11 @@ function ThemesSection() {
             <h4>{tl('Indicators')}</h4>
             <p>{tl('Taken in turn as indicators are added; each one\'s own colour is in its settings')}</p>
             <Palette />
+          </section>
+          <section class="color-group">
+            <h4>{tl('Indicator colours')}</h4>
+            <p>{tl('What the built-in indicators draw in, by meaning: worked out from the candles and background so each reads on the chart, unless set here')}</p>
+            <IndicatorInks />
           </section>
         </div>
         <p class="lead">{tl('The size of the chart\'s text, and bold, are in General → Text.')}</p>

@@ -22,6 +22,8 @@ import { SOURCES, UNWRITTEN } from '../lib/formula-sources';
 import { ColorField } from './ColorField';
 import { NumField, SettingRow, Tabs } from './controls';
 import { tl, tlf } from '../lib/i18n';
+import { drawnAs, inkLabel, inkOf, themeReader } from '../lib/inks';
+import { TIMEFRAMES, tfCode, tfText } from '../lib/frost-timeframe';
 
 const WIDTHS = [1, 1.5, 2, 3, 4];
 const PATTERNS = [
@@ -202,9 +204,67 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
     );
     if (p.param.kind === 'bool' || ui.toggle) return row(<input type="checkbox" aria-label={tl(ui.label)} checked={value() !== 0} onChange={(e) => set(e.currentTarget.checked ? 1 : 0)} />);
     if (p.param.kind === 'colour') {
-      // The colour's own opacity kept: the picker gives red, green and blue alone.
-      const hex = () => `#${(Math.floor(value() / 256) >>> 0).toString(16).padStart(6, '0')}`;
-      return row(<ColorField class="dswatch" alpha={false} title={tl(ui.label)} value={hex()} onChange={(v) => set((parseInt(v.slice(1, 7), 16) * 256 + (value() % 256)) >>> 0)} />);
+      // A theme colour (lib/inks) shows as this chart's theme has it, and follows the theme until set here.
+      const read = createMemo(() => themeReader({ ...doc.theme, ...props.panel.chartTheme }));
+      const hex = () => drawnAs(value(), read()).slice(0, 7);
+      const themed = () => inkOf(p.param.default) !== null;
+      const own = () => themed() && value() !== p.param.default;
+      return row(
+        <>
+          {/* The colour's own opacity kept: the picker gives red, green and blue alone. */}
+          <ColorField class="dswatch" alpha={false} title={tl(ui.label)} value={hex()} onChange={(v) => set((parseInt(v.slice(1, 7), 16) * 256 + (value() % 256)) >>> 0)} />
+          <Show when={own()} fallback={<Show when={themed()}><span class="dim" data-tip="The theme's: it changes with the theme (Settings, Theme, Indicator colours)">{tl(inkLabel(p.param.default) ?? 'Theme')}</span></Show>}>
+            <button class="dim" data-tip={tlf('Back to the theme colour ({0}), which follows the theme', tl(inkLabel(p.param.default) ?? ''))} aria-label={tl('Back to the theme colour')} onClick={() => set(p.param.default)}>
+              ↺
+            </button>
+          </Show>
+        </>,
+      );
+    }
+    if (p.param.kind === 'timeframe') {
+      // TradingView's timeframes, or any other: minutes, hours, days, weeks or months.
+      const known = () => TIMEFRAMES.some(([, c]) => c === value());
+      const [other, setOther] = createSignal(untrack(() => !known()));
+      return row(
+        <>
+          <select
+            class="dinput"
+            aria-label={tl(ui.label)}
+            onChange={(e) => {
+              const v = e.currentTarget.value;
+              setOther(v === 'other');
+              if (v !== 'other') set(Number(v));
+            }}
+          >
+            <For each={TIMEFRAMES}>
+              {([name, code]) => (
+                <option value={code} selected={!other() && value() === code}>
+                  {tl(name)}
+                </option>
+              )}
+            </For>
+            <option value="other" selected={other()}>
+              {tl('Other…')}
+            </option>
+          </select>
+          <Show when={other()}>
+            <input
+              class="dinput narrow"
+              aria-label={tlf('{0}, any', tl(ui.label))}
+              data-tip="Minutes as 7 or 7m, hours as 3h, or 2D, 2W, 3M"
+              value={tfText(value()) ?? ''}
+              onChange={(e) => {
+                const c = tfCode(e.currentTarget.value);
+                if (c === null) setProblem(tlf('{0} is not a timeframe: minutes as 7, hours as 3h, or 2D, 2W, 3M.', e.currentTarget.value));
+                else {
+                  setProblem(null);
+                  set(c);
+                }
+              }}
+            />
+          </Show>
+        </>,
+      );
     }
     if (p.param.kind === 'choice') {
       return row(
@@ -339,6 +399,11 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
             <span class="spacer" />
             <Show when={!r().onlyToggle}>
               <ColorField value={color()} onChange={(c) => set({ color: c })} title={tlf('{0} colour', r().label)} />
+              <Show when={own().color}>
+                <button class="dim" data-tip="Back to its own colour: the theme's, where it takes one" aria-label={tl('Back to the theme colour')} onClick={() => set({ color: '' })}>
+                  ↺
+                </button>
+              </Show>
               <Show when={!r().noWidth}>
                 <Show when={!r().noPattern}>
                   <select class="dinput dpattern" aria-label={tlf('{0} line style', r().label)} onChange={(e) => set({ pattern: e.currentTarget.value })}>

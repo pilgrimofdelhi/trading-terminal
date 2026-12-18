@@ -4,7 +4,7 @@
  * traders share, whose chart colours they keep — background, grid, axis text, crosshair, candles — with a page around
  * the chart to match, light or dark.
  */
-import { CHART_THEME, SCHEME, UI_THEME } from './theme';
+import { CHART_THEME, INK_THEME, SCHEME, UI_THEME } from './theme';
 
 export interface ThemePreset {
   id: string;
@@ -25,7 +25,7 @@ const EXTRAS: Record<string, string> = {
 };
 
 /** Every key a theme sets: picking one clears what another set and it does not. */
-export const THEME_KEYS: readonly string[] = [...CHART_THEME.map((t) => t.name), ...UI_THEME.map((t) => t.name), SCHEME.name, ...Object.keys(EXTRAS)];
+export const THEME_KEYS: readonly string[] = [...CHART_THEME.map((t) => t.name), ...INK_THEME, ...UI_THEME.map((t) => t.name), SCHEME.name, ...Object.keys(EXTRAS)];
 
 /** Classic study colours, for the themes that come with them. */
 const CLASSIC_STUDIES = { study0: '#2962FF', study1: '#9C27B0', study2: '#FF9800', study3: '#00BCD4', study4: '#E91E63', study5: '#4CAF50' };

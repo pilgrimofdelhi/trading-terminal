@@ -13,7 +13,7 @@ import { deviceZone, formatClock, LOCAL_ZONE, offsetMinutes, timeZone, zoneLabel
 import { useDismiss } from '../lib/dismiss';
 import { Icon } from '../lib/icons';
 import { tabTitle } from '../lib/tab-title';
-import { CHART_THEME, FONT_BOLD, FONT_PX, SCHEME, studyTones, TEXT_SCALE, UI_THEME } from '../lib/theme';
+import { CHART_THEME, FONT_BOLD, INK_THEME, FONT_PX, SCHEME, studyTones, TEXT_SCALE, UI_THEME } from '../lib/theme';
 import { contrastLib } from '../lib/contrast-lazy';
 import { allTimeframes, stepTimeframe, tfLabel, tfName } from '../lib/timeframes';
 import { loadMarks } from '../lib/exchanges';
@@ -330,6 +330,12 @@ function applyTheme(): void {
   // The marks travel from here so the worker does not carry their artwork, and come a moment after the page.
   void loadMarks().then(({ MARK_ORDER, MARKS, markSpec }) => send({ t: 'marks', list: MARK_ORDER.map((id, index) => ({ index, box: MARKS[id].box, spec: markSpec(MARKS[id]) })) }));
   for (const t of CHART_THEME) createEffect(() => send({ t: 'theme', key: t.name, value: doc.theme[t.name] ?? t.value }));
+  // The indicators' colours: a theme's own, else (empty) worked out by the chart from the theme.
+  for (const k of INK_THEME) createEffect(() => send({ t: 'theme', key: k, value: doc.theme[k] ?? '' }));
+  // Once a workspace: the Pine ports' old default colours follow the theme (workspace/ink-migration).
+  createEffect(() => {
+    if (!doc.migrations?.includes('indicator-inks-1')) void import('../workspace/ink-migration').then((m) => update(m.migrateInks));
+  });
   // A study's up and down: the page's where either candle colour is lost on the chart (white on white), else the candles'.
   // A measure's the same, made to stand out from the chart once lib/contrast is in.
   createEffect(() => {

@@ -5,8 +5,10 @@ export function othersOf(meta: string, wanted: Set<string>, read: Set<string>): 
   for (const m of meta.matchAll(/^(want|read)\t(.+)$/gm)) (m[1] === 'want' ? wanted : read).add(m[2]!);
 }
 
-/** Its name in the legend: the title it gives itself in place of its name and settings, its author's mark kept. */
+/** Its name in the legend: the title it gives itself in place of its name and settings, its author's mark kept, and a note of how it was worked out. */
 export function labelOf(meta: string, label: string): string {
   const title = /^title\t(.+)$/m.exec(meta)?.[1];
-  return title ? title + (/ · @\S+$/.exec(label)?.[0] ?? '') : label;
+  // How it was worked out, where the reader should know: a timeframe shorter than the chart's.
+  const note = /^note\t(.+)$/m.exec(meta)?.[1];
+  return (title ? title + (/ · @\S+$/.exec(label)?.[0] ?? '') : label) + (note ? ` (${note})` : '');
 }
