@@ -7,7 +7,10 @@ const SOURCES: [(&str, &str); 4] = [
     ("emaribbon", include_str!("../sources/emaribbon.frost")),
     ("dpz", include_str!("../sources/dpz.frost")),
     ("rsiribbon", include_str!("../sources/rsiribbon.frost")),
-    ("trendstrength", include_str!("../sources/trendstrength.frost")),
+    (
+        "trendstrength",
+        include_str!("../sources/trendstrength.frost"),
+    ),
 ];
 
 const DAY: f64 = 86_400_000.0;
@@ -16,7 +19,11 @@ const MINUTE: f64 = 60_000.0;
 const MONDAY: f64 = 1_798_934_400_000.0 + DAY;
 
 fn src(name: &str) -> &'static str {
-    SOURCES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s).unwrap()
+    SOURCES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, s)| *s)
+        .unwrap()
 }
 
 /// Bars owned, to lend as `Bars`.
@@ -31,18 +38,48 @@ struct Owned {
 
 impl Owned {
     fn run(&self, name: &str, inputs: &[f64]) -> Output {
-        let bars = Bars { time: &self.time, open: &self.open, high: &self.high, low: &self.low, close: &self.close, volume: &self.volume, buy: &[], others: &[] };
+        let bars = Bars {
+            time: &self.time,
+            open: &self.open,
+            high: &self.high,
+            low: &self.low,
+            close: &self.close,
+            volume: &self.volume,
+            buy: &[],
+            others: &[],
+        };
         run(src(name), inputs, &bars, 2).unwrap_or_else(|e| panic!("{name}: {e}"))
     }
 }
 
 /// Bars at these times through these closes, each opening at the close before.
 fn bars_of(time: Vec<f64>, close: Vec<f64>) -> Owned {
-    let open: Vec<f64> = (0..close.len()).map(|i| if i == 0 { close[0] } else { close[i - 1] }).collect();
-    let high = open.iter().zip(&close).enumerate().map(|(i, (o, c))| o.max(*c) + 1.0 + (i % 7) as f64 * 0.3).collect();
-    let low = open.iter().zip(&close).enumerate().map(|(i, (o, c))| o.min(*c) - 1.0 - (i % 5) as f64 * 0.3).collect();
-    let volume = (0..close.len()).map(|i| 1_000.0 + ((i * 37) % 101) as f64 * 20.0).collect();
-    Owned { time, open, high, low, close, volume }
+    let open: Vec<f64> = (0..close.len())
+        .map(|i| if i == 0 { close[0] } else { close[i - 1] })
+        .collect();
+    let high = open
+        .iter()
+        .zip(&close)
+        .enumerate()
+        .map(|(i, (o, c))| o.max(*c) + 1.0 + (i % 7) as f64 * 0.3)
+        .collect();
+    let low = open
+        .iter()
+        .zip(&close)
+        .enumerate()
+        .map(|(i, (o, c))| o.min(*c) - 1.0 - (i % 5) as f64 * 0.3)
+        .collect();
+    let volume = (0..close.len())
+        .map(|i| 1_000.0 + ((i * 37) % 101) as f64 * 20.0)
+        .collect();
+    Owned {
+        time,
+        open,
+        high,
+        low,
+        close,
+        volume,
+    }
 }
 
 /// A walk of `n` closes that trends up, down and sideways.
@@ -63,12 +100,19 @@ fn walk(n: usize) -> Vec<f64> {
 
 /// Weekdays from MONDAY, one bar each.
 fn days(n: usize) -> Vec<f64> {
-    (0..).map(|d| MONDAY + d as f64 * DAY).filter(|t| ((t / DAY) as i64 + 3) % 7 < 5).take(n).collect()
+    (0..)
+        .map(|d| MONDAY + d as f64 * DAY)
+        .filter(|t| ((t / DAY) as i64 + 3) % 7 < 5)
+        .take(n)
+        .collect()
 }
 
 /// An NSE session's hourly bars (09:15 to 15:15 IST: 03:45 to 09:45 UTC), seven a weekday.
 fn hours(n_days: usize) -> Vec<f64> {
-    days(n_days).into_iter().flat_map(|d| (0..7).map(move |h| d + 225.0 * MINUTE + h as f64 * 60.0 * MINUTE)).collect()
+    days(n_days)
+        .into_iter()
+        .flat_map(|d| (0..7).map(move |h| d + 225.0 * MINUTE + h as f64 * 60.0 * MINUTE))
+        .collect()
 }
 
 /// Pine's ta.ema: na until `len` values, seeded with their average; na values skipped.
@@ -98,10 +142,39 @@ fn pine_ema(xs: &[f64], len: usize) -> Vec<f64> {
 
 /// Pine's ta.rsi: Wilder's (ta.rma) averages of the rises and falls.
 fn pine_rsi(xs: &[f64], len: usize) -> Vec<f64> {
-    let change: Vec<f64> = (0..xs.len()).map(|i| if i == 0 { f64::NAN } else { xs[i] - xs[i - 1] }).collect();
-    let up = pine_smooth(&change.iter().map(|d| if d.is_nan() { f64::NAN } else { d.max(0.0) }).collect::<Vec<_>>(), len, 1.0 / len as f64);
-    let down = pine_smooth(&change.iter().map(|d| if d.is_nan() { f64::NAN } else { (-d).max(0.0) }).collect::<Vec<_>>(), len, 1.0 / len as f64);
-    up.iter().zip(&down).map(|(u, d)| if u.is_nan() || d.is_nan() { f64::NAN } else if *d == 0.0 { 100.0 } else if *u == 0.0 { 0.0 } else { 100.0 - 100.0 / (1.0 + u / d) }).collect()
+    let change: Vec<f64> = (0..xs.len())
+        .map(|i| if i == 0 { f64::NAN } else { xs[i] - xs[i - 1] })
+        .collect();
+    let up = pine_smooth(
+        &change
+            .iter()
+            .map(|d| if d.is_nan() { f64::NAN } else { d.max(0.0) })
+            .collect::<Vec<_>>(),
+        len,
+        1.0 / len as f64,
+    );
+    let down = pine_smooth(
+        &change
+            .iter()
+            .map(|d| if d.is_nan() { f64::NAN } else { (-d).max(0.0) })
+            .collect::<Vec<_>>(),
+        len,
+        1.0 / len as f64,
+    );
+    up.iter()
+        .zip(&down)
+        .map(|(u, d)| {
+            if u.is_nan() || d.is_nan() {
+                f64::NAN
+            } else if *d == 0.0 {
+                100.0
+            } else if *u == 0.0 {
+                0.0
+            } else {
+                100.0 - 100.0 / (1.0 + u / d)
+            }
+        })
+        .collect()
 }
 
 /// Pine's ta.highest or ta.lowest: of the last `len` values, this one's included; na until there are `len`.
@@ -115,13 +188,20 @@ fn pine_extreme(xs: &[f64], len: usize, max: bool) -> Vec<f64> {
             if w.iter().any(|v| v.is_nan()) {
                 return f64::NAN;
             }
-            w.iter().copied().fold(if max { f64::MIN } else { f64::MAX }, |a, b| if max { a.max(b) } else { a.min(b) })
+            w.iter()
+                .copied()
+                .fold(if max { f64::MIN } else { f64::MAX }, |a, b| {
+                    if max { a.max(b) } else { a.min(b) }
+                })
         })
         .collect()
 }
 
 fn line<'a>(out: &'a Output, title: &str) -> &'a Plot {
-    out.plots.iter().find(|p| p.title == title).unwrap_or_else(|| panic!("no line {title}"))
+    out.plots
+        .iter()
+        .find(|p| p.title == title)
+        .unwrap_or_else(|| panic!("no line {title}"))
 }
 
 fn close_to(name: &str, got: &[f64], want: &[f64], tol: f64) {
@@ -131,7 +211,10 @@ fn close_to(name: &str, got: &[f64], want: &[f64], tol: f64) {
         if w.is_nan() {
             assert!(g.is_nan(), "{name}: bar {i} is {g}, Pine's na");
         } else {
-            assert!((g - w).abs() <= tol * w.abs().max(1.0), "{name}: bar {i} is {g}, Pine's {w}");
+            assert!(
+                (g - w).abs() <= tol * w.abs().max(1.0),
+                "{name}: bar {i} is {g}, Pine's {w}"
+            );
             compared += 1;
         }
     }
@@ -143,7 +226,11 @@ fn rgb(c: u32) -> u32 {
 }
 
 fn cell_text(out: &Output, col: u8, row: u8) -> String {
-    out.table.as_ref().and_then(|t| t.cells.iter().find(|c| c.col == col && c.row == row)).map(|c| c.text.clone()).unwrap_or_default()
+    out.table
+        .as_ref()
+        .and_then(|t| t.cells.iter().find(|c| c.col == col && c.row == row))
+        .map(|c| c.text.clone())
+        .unwrap_or_default()
 }
 
 #[test]
@@ -154,21 +241,43 @@ fn each_compiles_with_its_pine_settings() {
     }
     let d = describe(src("emaribbon")).unwrap();
     let defaults: Vec<f64> = d.inputs.iter().take(8).map(|i| i.default).collect();
-    assert_eq!(defaults, [0.0, 0.0, 10.0, 21.0, 30.0, 50.0, 100.0, 4.0], "Pine's lengths and smoothing");
+    assert_eq!(
+        defaults,
+        [0.0, 0.0, 10.0, 21.0, 30.0, 50.0, 100.0, 4.0],
+        "Pine's lengths and smoothing"
+    );
     assert!(!d.own_pane);
-    assert!(describe(src("rsiribbon")).unwrap().own_pane && describe(src("trendstrength")).unwrap().own_pane && !describe(src("dpz")).unwrap().own_pane);
-    assert_eq!(describe(src("trendstrength")).unwrap().alerts, 6, "its six alertconditions");
+    assert!(
+        describe(src("rsiribbon")).unwrap().own_pane
+            && describe(src("trendstrength")).unwrap().own_pane
+            && !describe(src("dpz")).unwrap().own_pane
+    );
+    assert_eq!(
+        describe(src("trendstrength")).unwrap().alerts,
+        6,
+        "its six alertconditions"
+    );
 }
 
 #[test]
 fn ema_ribbon_by_hand() {
     // EMA(3) of 10 12 11 15 14 18 17 20: 11 (the first three's average), 13, 13.5, 15.75, 16.375, 18.1875;
     // then EMA(2) of that: 12 (the first two's average), then 2/3 of each and 1/3 of the one before.
-    let k = bars_of(days(8), vec![10.0, 12.0, 11.0, 15.0, 14.0, 18.0, 17.0, 20.0]);
+    let k = bars_of(
+        days(8),
+        vec![10.0, 12.0, 11.0, 15.0, 14.0, 18.0, 17.0, 20.0],
+    );
     let out = k.run("emaribbon", &[0.0, 0.0, 3.0, 21.0, 30.0, 50.0, 100.0, 2.0]);
     let e1 = &line(&out, "EMA 1").values;
-    assert!(e1[..3].iter().all(|v| v.is_nan()), "na until both averages have their first");
-    for (got, want) in e1[3..].iter().zip([12.0, 13.0, 14.833_333_333, 15.861_111_111, 17.412_037_037]) {
+    assert!(
+        e1[..3].iter().all(|v| v.is_nan()),
+        "na until both averages have their first"
+    );
+    for (got, want) in
+        e1[3..]
+            .iter()
+            .zip([12.0, 13.0, 14.833_333_333, 15.861_111_111, 17.412_037_037])
+    {
         assert!((got - want).abs() < 1e-8, "{got} against {want}");
     }
 }
@@ -178,11 +287,23 @@ fn ema_ribbon_is_pines_smoothed_emas_and_its_shade_reads_their_order() {
     let close = walk(700);
     let k = bars_of(days(700), close.clone());
     let out = k.run("emaribbon", &[]);
-    let lines: Vec<Vec<f64>> = [10, 21, 30, 50, 100].iter().map(|len| pine_ema(&pine_ema(&close, *len), 4)).collect();
+    let lines: Vec<Vec<f64>> = [10, 21, 30, 50, 100]
+        .iter()
+        .map(|len| pine_ema(&pine_ema(&close, *len), 4))
+        .collect();
     for (k, want) in lines.iter().enumerate() {
-        close_to(&format!("EMA {}", k + 1), &line(&out, &format!("EMA {}", k + 1)).values, want, 1e-9);
+        close_to(
+            &format!("EMA {}", k + 1),
+            &line(&out, &format!("EMA {}", k + 1)).values,
+            want,
+            1e-9,
+        );
     }
-    assert_eq!(line(&out, "EMA 5").color, Some(compile::THEME_COLOURS[0].1), "black reads as the theme's text");
+    assert_eq!(
+        line(&out, "EMA 5").color,
+        Some(compile::THEME_COLOURS[0].1),
+        "black reads as the theme's text"
+    );
     assert_eq!(line(&out, "EMA 1").color, Some(0xff98_00ff));
     assert_eq!(out.fills.len(), 3);
     let colours = out.fills[0].colors.as_ref().expect("a shade a bar");
@@ -204,8 +325,17 @@ fn ema_ribbon_is_pines_smoothed_emas_and_its_shade_reads_their_order() {
     }
     assert!(bull > 50 && bear > 50 && flat > 50, "{bull} {bear} {flat}");
     // Off, no shade at all.
-    let bare = k.run("emaribbon", &[0.0, 0.0, 10.0, 21.0, 30.0, 50.0, 100.0, 4.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0]);
-    assert!(bare.fills.iter().all(|f| f.color == 0 && f.colors.is_none()));
+    let bare = k.run(
+        "emaribbon",
+        &[
+            0.0, 0.0, 10.0, 21.0, 30.0, 50.0, 100.0, 4.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0,
+        ],
+    );
+    assert!(
+        bare.fills
+            .iter()
+            .all(|f| f.color == 0 && f.colors.is_none())
+    );
 }
 
 #[test]
@@ -223,7 +353,10 @@ fn ema_ribbon_on_a_day_s_candles_is_pine_s_of_daily_closes() {
         if want.is_nan() {
             assert!(got.is_nan(), "day {d}");
         } else {
-            assert!((got - want).abs() < 1e-9 * want.abs(), "day {d}: {got} against {want}");
+            assert!(
+                (got - want).abs() < 1e-9 * want.abs(),
+                "day {d}: {got} against {want}"
+            );
         }
     }
     // Inside a day, the day so far weighed onto the days before it.
@@ -232,21 +365,37 @@ fn ema_ribbon_on_a_day_s_candles_is_pine_s_of_daily_closes() {
     let x = close[d * 7 + h];
     let inner_now = a * x + (1.0 - a) * inner[d - 1];
     let want = b * inner_now + (1.0 - b) * outer[d - 1];
-    assert!((e1[d * 7 + h] - want).abs() < 1e-9 * want, "{} against {want}", e1[d * 7 + h]);
+    assert!(
+        (e1[d * 7 + h] - want).abs() < 1e-9 * want,
+        "{} against {want}",
+        e1[d * 7 + h]
+    );
     assert_eq!(out.title.as_deref(), Some("EMA Ribbon · D"));
 }
 
 #[test]
 fn rsi_is_wilder_s_by_hand() {
     // Wilder's own example: the first RSI(14) from fifteen closes, and the next ones.
-    let close = vec![44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42, 45.84, 46.08, 45.89, 46.03, 45.61, 46.28, 46.28, 46.00, 46.03, 46.41, 46.22, 45.64, 46.21];
+    let close = vec![
+        44.34, 44.09, 44.15, 43.61, 44.33, 44.83, 45.10, 45.42, 45.84, 46.08, 45.89, 46.03, 45.61,
+        46.28, 46.28, 46.00, 46.03, 46.41, 46.22, 45.64, 46.21,
+    ];
     let k = bars_of(days(close.len()), close);
     // No smoothing of the source or the RSI.
-    let out = k.run("rsiribbon", &[9.0, 14.0, 20.0, 50.0, 0.0, 2.0, 0.0, 2.0, 0.0, 2.0]);
+    let out = k.run(
+        "rsiribbon",
+        &[9.0, 14.0, 20.0, 50.0, 0.0, 2.0, 0.0, 2.0, 0.0, 2.0],
+    );
     let rsi = &line(&out, "RSI 2").values;
     assert!(rsi[13].is_nan(), "fourteen changes first");
-    for (got, want) in rsi[14..].iter().zip([70.4641, 66.2496, 66.4809, 69.3469, 66.2947, 57.9150, 62.8807]) {
-        assert!((got + 50.0 - want).abs() < 1e-4, "{} against {want}", got + 50.0);
+    for (got, want) in rsi[14..].iter().zip([
+        70.4641, 66.2496, 66.4809, 69.3469, 66.2947, 57.9150, 62.8807,
+    ]) {
+        assert!(
+            (got + 50.0 - want).abs() < 1e-4,
+            "{} against {want}",
+            got + 50.0
+        );
     }
 }
 
@@ -259,15 +408,28 @@ fn rsi_ribbon_is_pine_s_and_marks_its_52_week_climaxes() {
     let rsi2 = pine_rsi(&src, 14);
     let rsi2s = pine_ema(&rsi2, 2);
     let norm = |xs: &[f64]| xs.iter().map(|v| v - 50.0).collect::<Vec<_>>();
-    close_to("RSI 1", &line(&out, "RSI 1").values, &norm(&pine_ema(&pine_rsi(&src, 9), 2)), 1e-9);
+    close_to(
+        "RSI 1",
+        &line(&out, "RSI 1").values,
+        &norm(&pine_ema(&pine_rsi(&src, 9), 2)),
+        1e-9,
+    );
     close_to("RSI 2", &line(&out, "RSI 2").values, &norm(&rsi2s), 1e-9);
-    close_to("RSI 3", &line(&out, "RSI 3").values, &norm(&pine_ema(&pine_rsi(&src, 20), 2)), 1e-9);
+    close_to(
+        "RSI 3",
+        &line(&out, "RSI 3").values,
+        &norm(&pine_ema(&pine_rsi(&src, 20), 2)),
+        1e-9,
+    );
     // The EMA of the RSI, not smoothed again (None).
     let ema = norm(&pine_ema(&rsi2, 50));
     close_to("EMA", &line(&out, "EMA").values, &ema, 1e-9);
     assert_eq!(line(&out, "RSI 2 area").style, PlotStyle::Area);
     // The dots: where the smoothed RSI 2 is the highest or lowest of 252 bars, this one's included.
-    let (hi, lo) = (pine_extreme(&rsi2s, 252, true), pine_extreme(&rsi2s, 252, false));
+    let (hi, lo) = (
+        pine_extreme(&rsi2s, 252, true),
+        pine_extreme(&rsi2s, 252, false),
+    );
     let dots_high = &line(&out, "52W high").values;
     let dots_low = &line(&out, "52W low").values;
     let mut marked = 0;
@@ -284,31 +446,60 @@ fn rsi_ribbon_is_pine_s_and_marks_its_52_week_climaxes() {
         }
     }
     assert!(marked > 3, "{marked} climaxes");
-    assert!(dots_high[..252].iter().all(|v| v.is_nan()), "not before 252 bars");
+    assert!(
+        dots_high[..252].iter().all(|v| v.is_nan()),
+        "not before 252 bars"
+    );
     // A line's colour: bull above 0 and its EMA, bear below both, neutral between.
     let r1 = &line(&out, "RSI 1");
     let c1 = r1.colors.as_ref().expect("bar by bar");
     for i in 300..close.len() {
         let (v, e) = (r1.values[i], ema[i]);
-        let want = if v > 0.0 && v > e { 0x0066ff } else if v < 0.0 && v < e { 0xff5252 } else { 0x787b86 };
+        let want = if v > 0.0 && v > e {
+            0x0066ff
+        } else if v < 0.0 && v < e {
+            0xff5252
+        } else {
+            0x787b86
+        };
         assert_eq!(rgb(c1[i]), want, "bar {i}");
     }
-    let fill = out.fills.iter().find(|f| f.upper == 0).expect("RSI 1 to RSI 2");
-    assert_eq!(fill.colors.as_ref().map(|c| rgb(c[400])), Some(rgb(c1[400])), "in RSI 1's colour");
-    assert!(out.labels.last().is_some_and(|l| l.text == "TF → D"), "the timeframe it is worked out on");
+    let fill = out
+        .fills
+        .iter()
+        .find(|f| f.upper == 0)
+        .expect("RSI 1 to RSI 2");
+    assert_eq!(
+        fill.colors.as_ref().map(|c| rgb(c[400])),
+        Some(rgb(c1[400])),
+        "in RSI 1's colour"
+    );
+    assert!(
+        out.labels.last().is_some_and(|l| l.text == "TF → D"),
+        "the timeframe it is worked out on"
+    );
 }
 
 #[test]
 fn rsi_ribbon_on_a_week_s_candles_is_pine_s_of_weekly_closes() {
     let close = walk(5 * 160);
     let k = bars_of(days(5 * 160), close.clone());
-    let out = k.run("rsiribbon", &[9.0, 14.0, 20.0, 50.0, 0.0, 2.0, 0.0, 2.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 5.0, -5.0, 20.0, -20.0, 2.0]);
+    let out = k.run(
+        "rsiribbon",
+        &[
+            9.0, 14.0, 20.0, 50.0, 0.0, 2.0, 0.0, 2.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 5.0, -5.0, 20.0, -20.0, 2.0,
+        ],
+    );
     let weekly: Vec<f64> = close.chunks(5).map(|w| w[4]).collect();
     let want = pine_rsi(&weekly, 14);
     let rsi = &line(&out, "RSI 2").values;
     for (w, want) in want.iter().enumerate().filter(|(_, v)| !v.is_nan()) {
         let got = rsi[w * 5 + 4] + 50.0;
-        assert!((got - want).abs() < 1e-9 * want.max(1.0), "week {w}: {got} against {want}");
+        assert!(
+            (got - want).abs() < 1e-9 * want.max(1.0),
+            "week {w}: {got} against {want}"
+        );
     }
     assert!(out.labels.last().is_some_and(|l| l.text == "TF → W"));
 }
@@ -318,7 +509,12 @@ fn dpz_holds_each_bearish_turn_s_zone_and_colours_the_candles() {
     let close = walk(600);
     let k = bars_of(days(600), close.clone());
     let out = k.run("dpz", &[]);
-    let (ema20, ema21, rsi9, rsi14) = (pine_ema(&close, 20), pine_ema(&close, 21), pine_rsi(&close, 9), pine_rsi(&close, 14));
+    let (ema20, ema21, rsi9, rsi14) = (
+        pine_ema(&close, 20),
+        pine_ema(&close, 21),
+        pine_rsi(&close, 9),
+        pine_rsi(&close, 14),
+    );
     let (mut zone_high, mut zone_low, mut turns) = (f64::NAN, f64::NAN, 0);
     let bars = out.bar_colors.as_ref().expect("candles coloured");
     let fill = out.fills[0].colors.as_ref().expect("a shade a bar");
@@ -329,12 +525,32 @@ fn dpz_holds_each_bearish_turn_s_zone_and_colours_the_candles() {
             turns += 1;
         }
         let high = line(&out, "DPZ High line").values[i];
-        assert!(high == zone_high || (high.is_nan() && zone_high.is_nan()), "bar {i}");
+        assert!(
+            high == zone_high || (high.is_nan() && zone_high.is_nan()),
+            "bar {i}"
+        );
         let low = line(&out, "DPZ Low line").values[i];
-        assert!(low == zone_low || (low.is_nan() && zone_low.is_nan()), "bar {i}");
-        let candle = if rsi14[i] > 50.0 && close[i] > ema21[i] { 0x2662ff } else if rsi14[i] < 50.0 && close[i] < ema21[i] { 0xff0303 } else { 0 };
+        assert!(
+            low == zone_low || (low.is_nan() && zone_low.is_nan()),
+            "bar {i}"
+        );
+        let candle = if rsi14[i] > 50.0 && close[i] > ema21[i] {
+            0x2662ff
+        } else if rsi14[i] < 50.0 && close[i] < ema21[i] {
+            0xff0303
+        } else {
+            0
+        };
         assert_eq!(rgb(bars[i]), candle, "bar {i}");
-        assert_eq!(rgb(fill[i]), if close[i] > zone_high { 0x2962ff } else { 0xff5252 }, "bar {i}");
+        assert_eq!(
+            rgb(fill[i]),
+            if close[i] > zone_high {
+                0x2962ff
+            } else {
+                0xff5252
+            },
+            "bar {i}"
+        );
         assert_eq!(fill[i] & 255, 77, "transparency 70");
     }
     assert!(turns > 5, "{turns} turns");
@@ -344,7 +560,10 @@ fn dpz_holds_each_bearish_turn_s_zone_and_colours_the_candles() {
     // A day's chart: each bar a session of its own, its VWAP its close; the change from the day before.
     assert_eq!(cell_text(&out, 1, 1), format!("{}", close[n].round()));
     let change = (close[n] / close[n - 1] - 1.0) * 100.0;
-    assert_eq!(cell_text(&out, 1, 2), format!("{}{:.2}%", if change > 0.0 { "+" } else { "" }, change));
+    assert_eq!(
+        cell_text(&out, 1, 2),
+        format!("{}{:.2}%", if change > 0.0 { "+" } else { "" }, change)
+    );
     assert_eq!(cell_text(&out, 1, 3), format!("{:.2}", zone_high));
     assert_eq!(cell_text(&out, 1, 4), format!("{:.2}", zone_low));
 }
@@ -355,11 +574,16 @@ fn dpz_s_vwap_starts_again_each_session() {
     let k = bars_of(hours(40), close.clone());
     let out = k.run("dpz", &[]);
     let last_day = close.len() - 7..close.len();
-    let (pv, v) = last_day.clone().fold((0.0, 0.0), |(pv, v), i| (pv + close[i] * k.volume[i], v + k.volume[i]));
+    let (pv, v) = last_day.clone().fold((0.0, 0.0), |(pv, v), i| {
+        (pv + close[i] * k.volume[i], v + k.volume[i])
+    });
     assert_eq!(cell_text(&out, 1, 1), format!("{}", (pv / v).round()));
     // The change from the day before's close, the last hour of that day.
     let change = (close[close.len() - 1] / close[close.len() - 8] - 1.0) * 100.0;
-    assert_eq!(cell_text(&out, 1, 2), format!("{}{:.2}%", if change > 0.0 { "+" } else { "" }, change));
+    assert_eq!(
+        cell_text(&out, 1, 2),
+        format!("{}{:.2}%", if change > 0.0 { "+" } else { "" }, change)
+    );
 }
 
 #[test]
@@ -371,7 +595,15 @@ fn trend_strength_is_pine_s_slopes_with_its_state_and_climaxes() {
         .iter()
         .map(|len| {
             let e = pine_ema(&close, *len);
-            let norm: Vec<f64> = (0..e.len()).map(|i| if i == 0 { f64::NAN } else { (e[i] - e[i - 1]) / e[i] * 100.0 }).collect();
+            let norm: Vec<f64> = (0..e.len())
+                .map(|i| {
+                    if i == 0 {
+                        f64::NAN
+                    } else {
+                        (e[i] - e[i - 1]) / e[i] * 100.0
+                    }
+                })
+                .collect();
             pine_ema(&norm, 5)
         })
         .collect();
@@ -383,23 +615,42 @@ fn trend_strength_is_pine_s_slopes_with_its_state_and_climaxes() {
         assert_eq!(p.style, PlotStyle::Area);
         let c = p.colors.as_ref().expect("by its sign");
         for i in 200..close.len() {
-            assert_eq!(rgb(c[i]), if s[i] >= 0.0 { bulls[k] } else { bears[k] }, "{} bar {i}", p.title);
+            assert_eq!(
+                rgb(c[i]),
+                if s[i] >= 0.0 { bulls[k] } else { bears[k] },
+                "{} bar {i}",
+                p.title
+            );
         }
     }
-    let avg: Vec<f64> = (0..close.len()).map(|i| smooth.iter().map(|s| s[i]).sum::<f64>() / 4.0).collect();
-    let (hi, lo) = (pine_extreme(&avg, 252, true), pine_extreme(&avg, 252, false));
+    let avg: Vec<f64> = (0..close.len())
+        .map(|i| smooth.iter().map(|s| s[i]).sum::<f64>() / 4.0)
+        .collect();
+    let (hi, lo) = (
+        pine_extreme(&avg, 252, true),
+        pine_extreme(&avg, 252, false),
+    );
     let dots = &line(&out, "52W high").values;
     let mut marked = 0;
     for i in 0..close.len() {
         assert_eq!(!dots[i].is_nan(), avg[i] == hi[i], "bar {i}");
-        assert_eq!(!line(&out, "52W low").values[i].is_nan(), avg[i] == lo[i], "bar {i}");
+        assert_eq!(
+            !line(&out, "52W low").values[i].is_nan(),
+            avg[i] == lo[i],
+            "bar {i}"
+        );
         marked += usize::from(avg[i] == hi[i]) + usize::from(avg[i] == lo[i]);
     }
     assert!(marked > 3);
     // The state on the last fifth bar, as Pine's table is set.
     let n = close.len() - 1;
     let at = n - n % 5;
-    let delta = avg[at] - if avg[at - 1].is_nan() { 0.0 } else { avg[at - 1] };
+    let delta = avg[at]
+        - if avg[at - 1].is_nan() {
+            0.0
+        } else {
+            avg[at - 1]
+        };
     let want = match (avg[at] >= 0.0, delta >= 0.0) {
         (true, true) => "Bullish Momentum Accelerating",
         (true, false) => "Bullish Momentum Fading",
@@ -409,7 +660,13 @@ fn trend_strength_is_pine_s_slopes_with_its_state_and_climaxes() {
     assert_eq!(cell_text(&out, 0, 0), want);
     // Six alerts: the 52-week climaxes where the dots are, and a change of state each.
     assert_eq!(out.alerts.len(), 6);
-    let hits = |k: usize| out.marks[out.alerts[k].mark].hits.iter().filter(|h| **h).count();
+    let hits = |k: usize| {
+        out.marks[out.alerts[k].mark]
+            .hits
+            .iter()
+            .filter(|h| **h)
+            .count()
+    };
     assert_eq!(hits(0) + hits(1), marked);
     assert!((2..6).all(|k| hits(k) > 0));
 }
@@ -427,18 +684,39 @@ fn trend_strength_light_colours_are_the_other_set() {
 #[test]
 fn an_area_and_a_fill_coloured_bar_by_bar() {
     let k = bars_of(days(10), (0..10).map(|i| 100.0 + i as f64).collect());
-    let bars = Bars { time: &k.time, open: &k.open, high: &k.high, low: &k.low, close: &k.close, volume: &k.volume, buy: &[], others: &[] };
+    let bars = Bars {
+        time: &k.time,
+        open: &k.open,
+        high: &k.high,
+        low: &k.low,
+        close: &k.close,
+        volume: &k.volume,
+        buy: &[],
+        others: &[],
+    };
     let out = run("plot(close - 104, \"A\", close > 104 ? blue : red, 2, area)\nplot(close, \"B\", na)\nplot(open, \"C\", na)\nfill(\"B\", \"C\", close > 104 ? alpha(blue, 0.5) : na)\nfill(\"B\", \"C\", alpha(red, 0.2))", &[], &bars, 2).unwrap();
     assert_eq!(out.plots[0].style, PlotStyle::Area);
-    assert_eq!(out.fills[0].colors.as_ref().map(|c| (c[0], c[9])), Some((0, 0x2962_ff80)));
-    assert_eq!((out.fills[0].color, out.fills[1].colors.as_ref()), (0, None), "the same on every bar: one colour");
+    assert_eq!(
+        out.fills[0].colors.as_ref().map(|c| (c[0], c[9])),
+        Some((0, 0x2962_ff80))
+    );
+    assert_eq!(
+        (out.fills[0].color, out.fills[1].colors.as_ref()),
+        (0, None),
+        "the same on every bar: one colour"
+    );
     assert_eq!(out.fills[1].color, 0xff4d_5f33);
 }
 
 #[test]
 fn each_runs_within_its_steps_on_a_long_chart() {
     let n = 20_000;
-    let k = bars_of((0..n).map(|i| MONDAY + 225.0 * MINUTE + i as f64 * MINUTE).collect(), walk(n));
+    let k = bars_of(
+        (0..n)
+            .map(|i| MONDAY + 225.0 * MINUTE + i as f64 * MINUTE)
+            .collect(),
+        walk(n),
+    );
     for (name, _) in SOURCES {
         k.run(name, &[]);
     }
@@ -447,6 +725,15 @@ fn each_runs_within_its_steps_on_a_long_chart() {
     d.run("emaribbon", &[1.0, 2.0]);
     d.run("dpz", &[3.0]);
     // Trend Strength's alerts, as the server weighs one at a close over a year and more of bars.
-    let bars = Bars { time: &d.time, open: &d.open, high: &d.high, low: &d.low, close: &d.close, volume: &d.volume, buy: &[], others: &[] };
+    let bars = Bars {
+        time: &d.time,
+        open: &d.open,
+        high: &d.high,
+        low: &d.low,
+        close: &d.close,
+        volume: &d.volume,
+        buy: &[],
+        others: &[],
+    };
     run_alerts(src("trendstrength"), &[], &bars, 2, ALERT_STEPS).expect("within an alert's steps");
 }
