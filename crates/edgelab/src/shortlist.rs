@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::cases::{self, Compact};
-use crate::config::{Model, ModelSpec, RunConfig, UNIVERSE_ROW, Variant};
+use crate::config::{Model, ModelSpec, RunConfig, Stress, UNIVERSE_ROW, Variant};
 use crate::data::{DataSource, Day, DayBar, day_str};
 use crate::lists::{self, Lists};
 use crate::matrix::{self, ColInfo, RowInfo};
@@ -57,16 +57,18 @@ pub fn screen_name(id: &str) -> (String, String) {
     }
 }
 
-/// The columns: each model with each of its exits.
-pub fn columns(models: &[ModelSpec]) -> Vec<(ColInfo, Model, Option<crate::config::ExitVariant>)> {
+/// The columns: each model with each of its exits, and the stress test its books run with
+/// (the run's `stress` and the model's own, the stricter).
+pub fn columns(models: &[ModelSpec], stress: Stress) -> Vec<(ColInfo, Model, Option<crate::config::ExitVariant>, Stress)> {
     let mut out = Vec::new();
     for m in models {
+        let st = stress.stricter(m.stress);
         for (id, exit) in m.columns() {
             let label = match exit {
                 Some(e) => format!("{} · {}", m.label, e.label()),
                 None => m.label.clone(),
             };
-            out.push((ColInfo { id, model: m.label.clone(), exit: exit.map(|e| e.label()), label }, m.model, exit));
+            out.push((ColInfo { id, model: m.label.clone(), exit: exit.map(|e| e.label()), label, stress: st.label() }, m.model, exit, st));
         }
     }
     out
@@ -75,7 +77,7 @@ pub fn columns(models: &[ModelSpec]) -> Vec<(ColInfo, Model, Option<crate::confi
 /// Runs the shortlist mode.
 pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<RunResult, RunError> {
     let sl = &cfg.shortlist;
-    let cols = columns(&sl.models);
+    let cols = columns(&sl.models, cfg.stress);
     let any_pdh = cols.iter().any(|c| c.1 == Model::Pdh);
     let any_orb = cols.iter().any(|c| matches!(c.1, Model::Orb { .. }));
     let any_intraday = any_pdh || any_orb;
@@ -128,12 +130,12 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
     let cfg_arc = Arc::new(cfg.clone());
     let mut books: Vec<Book> = Vec::new();
     for (row, id) in sl.screens.iter().enumerate() {
-        for (col, (info, model, exit)) in cols.iter().enumerate() {
+        for (col, (info, model, exit, stress)) in cols.iter().enumerate() {
             let pair = format!("{id}~{}", info.id);
             let variant = Variant { id: pair.clone(), label: format!("{} · {}", screen_name(id).0, info.label), filters: vec![] };
             let kind = match exit {
-                Some(e) => Kind::Intra(Box::new(VariantSim::new(variant, cfg_arc.clone(), setup).with_model(*model, *e, id != UNIVERSE_ROW))),
-                None => Kind::Swing(SwingSim::new(variant, cfg_arc.clone(), *model)),
+                Some(e) => Kind::Intra(Box::new(VariantSim::new(variant, cfg_arc.clone(), setup).with_model(*model, *e, id != UNIVERSE_ROW).with_stress(*stress))),
+                None => Kind::Swing(SwingSim::new(variant, cfg_arc.clone(), *model).with_stress(*stress)),
             };
             books.push(Book { row, col, model: *model, kind, watched: 0 });
         }

@@ -44,6 +44,12 @@ pub struct Summary {
     pub gross: f64,
     pub charges: f64,
     pub interest: f64,
+    /// Rupees given up to slippage (in the prices, so already in `gross` and `net`). Old runs: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slippage: Option<f64>,
+    /// The average trade's costs in R: (charges + MTF interest + slippage) ÷ its initial risk. Old runs: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_r: Option<f64>,
     pub net: f64,
     pub total_r: f64,
     pub max_dd_rs: f64,
@@ -257,6 +263,8 @@ pub fn summarise(trades: &[&TradeRecord], equity: &[EquityPoint], capital: f64, 
         gross: trades.iter().map(|t| t.gross).sum(),
         charges: trades.iter().map(|t| t.charges).sum(),
         interest: trades.iter().map(|t| t.interest).sum(),
+        slippage: Some(trades.iter().map(|t| t.slippage).sum()),
+        cost_r: (n > 0).then(|| mean(&trades.iter().map(|t| if t.risk_rs > 0.0 { (t.charges + t.interest + t.slippage) / t.risk_rs } else { 0.0 }).collect::<Vec<_>>())),
         net,
         total_r: rs.iter().sum(),
         max_dd_rs: dd_rs,
@@ -401,6 +409,7 @@ mod tests {
             gross: net + 1.0,
             charges: 1.0,
             interest: 0.0,
+            slippage: 0.0,
             net,
             r,
             r_gross: r,

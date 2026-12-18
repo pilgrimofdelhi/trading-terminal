@@ -49,6 +49,9 @@ pub struct ColInfo {
     pub model: String,
     pub exit: Option<String>,
     pub label: String,
+    /// The stress test its book ran with (the run's and the model's, the stricter), in words; none: the default fills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stress: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -61,7 +64,11 @@ pub struct Cell {
     pub trades: usize,
     pub win_rate: f64,
     pub expectancy_r: f64,
+    /// Net ₹ after every cost, the whole period (the average trade: `net ÷ trades`).
     pub net: f64,
+    /// The average trade's costs (charges, interest and slippage) in R. Old runs: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_r: Option<f64>,
     pub ci90: Option<[f64; 2]>,
     /// The Bonferroni-adjusted interval (judged pairs only).
     pub ci_adj: Option<[f64; 2]>,
@@ -210,6 +217,7 @@ pub fn build(rows: Vec<RowInfo>, cols: Vec<ColInfo>, results: &mut [VariantResul
             win_rate: s.win_rate,
             expectancy_r: s.expectancy_r,
             net: s.net,
+            cost_r: s.cost_r,
             ci90: s.ci90,
             ci_adj: adj,
             p_value: j.map(|j| ps[j]),

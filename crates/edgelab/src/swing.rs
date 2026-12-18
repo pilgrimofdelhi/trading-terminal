@@ -29,7 +29,7 @@ use tradoor_engine::Settings;
 use tradoor_engine::charges::OrderFill;
 use tradoor_engine::price::{ceil_tick, floor_tick};
 
-use crate::config::{DipEntry, DipStop, DipTrigger, Model, RunConfig, Variant};
+use crate::config::{DipEntry, DipStop, DipTrigger, Model, RunConfig, Stress, Variant};
 use crate::data::{Day, DayBar, day_str, session_open_ms};
 use crate::lists::Facts;
 use crate::sim::{Counters, EntryMeta, EquityPoint, Leg, TradeRecord};
@@ -59,6 +59,8 @@ struct SwingPos {
     fills: Vec<OrderFill>,
     sells: Vec<Leg>,
     interest: f64,
+    /// Rupees given up to slippage so far.
+    slip_rs: f64,
     interest_day: Day,
     high: f64,
     low: f64,
@@ -81,6 +83,8 @@ pub struct SwingSim {
     pub counters: Counters,
     realised_net: f64,
     seq: u64,
+    /// The slippage multiple (the dip's days are already walked low first: the stop before anything better).
+    stress: Stress,
 }
 
 /// Whether a stock's facts at a close make a dip for `model`.
@@ -95,11 +99,18 @@ pub fn is_dip(model: &Model, f: &Facts) -> bool {
 
 impl SwingSim {
     pub fn new(variant: Variant, cfg: Arc<RunConfig>, model: Model) -> Self {
-        Self { variant, s: cfg.settings.clone(), cfg, model, open: Vec::new(), trades: Vec::new(), equity: Vec::new(), counters: Counters::default(), realised_net: 0.0, seq: 0 }
+        let stress = cfg.stress;
+        Self { variant, s: cfg.settings.clone(), cfg, model, open: Vec::new(), trades: Vec::new(), equity: Vec::new(), counters: Counters::default(), realised_net: 0.0, seq: 0, stress }
+    }
+
+    /// A column's own stress test, on top of the run's (the stricter of the two).
+    pub fn with_stress(mut self, stress: Stress) -> Self {
+        self.stress = self.cfg.stress.stricter(stress);
+        self
     }
 
     fn slip(&self) -> f64 {
-        self.cfg.slippage_pct / 100.0
+        self.cfg.slippage_pct / 100.0 * self.stress.slippage_mult
     }
 
     fn mtf(&self) -> bool {
@@ -111,8 +122,11 @@ impl SwingSim {
         self.open.iter().map(|p| p.stock).collect()
     }
 
-    fn sell(&mut self, i: usize, price: f64, ts: i64, reason: &'static str) {
+    /// Sells position `i` at `at` less slippage.
+    fn sell(&mut self, i: usize, at: f64, ts: i64, reason: &'static str) {
+        let price = at * (1.0 - self.slip());
         let mut p = self.open.remove(i);
+        p.slip_rs += (at - price) * p.qty as f64;
         p.fills.push(OrderFill { buy: false, qty: p.qty as f64, price, day: day_str(crate::data::day_of_ms(ts)) });
         p.sells.push(Leg { ts, qty: p.qty, price, kind: "exit".into() });
         p.low = p.low.min(price);
@@ -144,6 +158,7 @@ impl SwingSim {
             gross,
             charges,
             interest: p.interest,
+            slippage: (p.slip_rs * 100.0).round() / 100.0,
             net,
             r: r(net),
             r_gross: r(gross),
@@ -185,12 +200,12 @@ impl SwingSim {
             }
             let before = self.realised_net;
             if let Some(why) = self.open[i].exit_next {
-                self.sell(i, bar.open * (1.0 - slip), open_ts, why);
+                self.sell(i, bar.open, open_ts, why);
             } else if bar.open <= self.open[i].stop {
-                self.sell(i, bar.open * (1.0 - slip), open_ts, "gapOpen");
+                self.sell(i, bar.open, open_ts, "gapOpen");
             } else if bar.low <= self.open[i].stop {
                 let st = self.open[i].stop;
-                self.sell(i, st * (1.0 - slip), open_ts + 2 * 60 * MINUTE, "stop");
+                self.sell(i, st, open_ts + 2 * 60 * MINUTE, "stop");
             } else {
                 let p = &mut self.open[i];
                 p.high = p.high.max(bar.high);
@@ -277,6 +292,7 @@ impl SwingSim {
                 fills: vec![OrderFill { buy: true, qty: qty as f64, price: px, day: day_str(day) }],
                 sells: Vec::new(),
                 interest: 0.0,
+                slip_rs: (px - next.open).max(0.0) * qty as f64,
                 interest_day: day,
                 high: px,
                 low: px,
@@ -289,7 +305,7 @@ impl SwingSim {
             let k = self.open.len() - 1;
             let before = self.realised_net;
             if next.low <= st {
-                self.sell(k, st * (1.0 - slip), ts + 2 * 60 * MINUTE, "stop");
+                self.sell(k, st, ts + 2 * 60 * MINUTE, "stop");
             } else {
                 let p = &mut self.open[k];
                 p.high = p.high.max(next.high);
@@ -318,7 +334,7 @@ impl SwingSim {
     pub fn finish(&mut self, last_day: Day) {
         let ts = session_open_ms(last_day) + 6 * 60 * MINUTE;
         while !self.open.is_empty() {
-            let px = self.open[0].last_close * (1.0 - self.slip());
+            let px = self.open[0].last_close;
             self.sell(0, px, ts, "endOfData");
         }
     }

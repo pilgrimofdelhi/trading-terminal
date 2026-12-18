@@ -230,8 +230,15 @@ pub fn notes(cfg: &RunConfig) -> Vec<String> {
     let mut n = vec![
         "Rules are the live engine's (tradoor-engine): entry evaluate_bar, sizing and the risk book's checks, the position manager's stop, +4% partial, breakeven, 5-min trail and 15:15 square-off.".to_string(),
         "Entry: a limit at the trigger bar's close + 0.1%, filled in the next 5-min bar if its range reaches it (at the open plus slippage when the open is under the limit), else cancelled; the stock may signal again later.".to_string(),
-        "A bar's path is open, low, high, close when it closed up (open, high, low, close when down): a stop and the +4% level in one bar are taken in that order.".to_string(),
-        format!("Slippage {}% a side on every fill but limit fills at their limit; charges by the journal's model (brokerage, STT, exchange, SEBI, GST, stamp, DP).", cfg.slippage_pct),
+        match cfg.stress.fill {
+            crate::config::FillRule::Default => "A bar's path is open, low, high, close when it closed up (open, high, low, close when down): a stop and a target in one bar are taken in that order. On an entry bar that closed up the low is taken to come before the entry, so it cannot stop the trade out; columns marked stop first walk every bar open, (a buy-stop's trigger), low, high, close instead.".to_string(),
+            crate::config::FillRule::StopFirst => "Stress: stop first. Every 5-min bar is walked open, (a buy-stop's trigger, when reached), low, high, close: a stop within a bar's range is taken before any target or partial, and the entry bar's low is taken to come after the entry (the stop is hit when that low reaches it).".to_string(),
+        },
+        format!(
+            "Slippage {}% a side{} on every fill but limit fills at their limit; charges by the journal's model (brokerage, STT, exchange, SEBI, GST, stamp, DP).",
+            cfg.slippage_pct * cfg.stress.slippage_mult,
+            if (cfg.stress.slippage_mult - 1.0).abs() > 1e-9 { format!(" ({}× the {}% set, a stress test)", cfg.stress.slippage_mult, cfg.slippage_pct) } else { String::new() }
+        ),
         format!("Universe: stocks with daily bars on the day (delisted ones the data lacks are missing: survivorship bias), 20-day average traded value ≥ ₹{} cr, previous close ≥ ₹{}.", cfg.min_avg_value_cr, cfg.min_price),
         "RVol at each 5-min close from the 30 sessions before the day only (rvol.rs's baseline), the REST 09:15 bar's pre-open counted both in the baseline and the day.".to_string(),
         format!("At most {} entries a day; signals at one close in order of RVol; entries waiting count toward open risk.", cfg.max_trades_per_day),

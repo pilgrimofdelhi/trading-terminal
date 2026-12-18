@@ -22,6 +22,21 @@
 //! - **sells** (the partial, a trail or square-off exit) fill at the price
 //!   then less slippage, never below their limit.
 //!
+//! **The fill rule** ([`FillRule`], the run's and the column's [`Stress`]). By
+//! default (`Default`) an intraday bar's path follows its colour, as above. On
+//! an ORB entry bar that closed up the low is therefore taken to have come
+//! *before* the buy-stop's trigger: the new position cannot be stopped out by
+//! that bar's low, only by its close (and only when the close is at or under the
+//! stop); on a down entry bar the walk goes trigger → high (a target there is
+//! taken) → low (then the stop). `StopFirst` walks every intraday bar open →
+//! (a waiting buy-stop's trigger, when the bar reaches it) → low → high → close:
+//! a stop within a bar's range is taken before any target or partial, and the
+//! entry bar's low is taken to come after the entry. The open itself is still
+//! the first price (a gap through the stop sells there, a gap over a target
+//! sells there). Carried positions' daily bars are low first under both.
+//! **Slippage** is the run's `slippagePct` times the stress's multiple, on every
+//! fill that carries slippage (entries, stops, partials, exits, the carry).
+//!
 //! The engine's own functions decide everything else: `evaluate_bar` (through
 //! the setup), `prepare_entry` (sizing and the risk book's checks), `Position`
 //! (stop, partial and breakeven, trail, carry, MTF mornings) and `review`.
@@ -41,7 +56,7 @@ use tradoor_engine::risk::{self, BlockKind, RiskBook};
 use tradoor_engine::sizing::{self, OrderPlan, SizingInput};
 use tradoor_engine::{Action, ExitPlanSpec, OrderRole, Outcome, PlanContext, Position, Preset, Settings, Trail5m, TrailKind, TrailSpec};
 
-use crate::config::{ExitVariant, Filter, Model, OrbStop, RunConfig, Variant};
+use crate::config::{ExitVariant, FillRule, Filter, Model, OrbStop, RunConfig, Stress, Variant};
 use crate::data::{Day, DayBar, day_of_ms, day_str, session_open_ms};
 use crate::setup::Setup;
 
@@ -142,6 +157,9 @@ pub struct TradeRecord {
     pub gross: f64,
     pub charges: f64,
     pub interest: f64,
+    /// Rupees given up to slippage on every fill (already in the prices, so in `gross`). Old runs: 0.
+    #[serde(default)]
+    pub slippage: f64,
     pub net: f64,
     /// Net R: net ÷ initial risk.
     pub r: f64,
@@ -232,6 +250,8 @@ struct SimPos {
     fills: Vec<OrderFill>,
     sells: Vec<Leg>,
     interest: f64,
+    /// Rupees given up to slippage so far.
+    slip_rs: f64,
     /// The day MTF interest was last charged up to.
     interest_day: Day,
     stop_basis: String,
@@ -285,6 +305,8 @@ pub struct VariantSim {
     by_rank: bool,
     /// ORB: today's daily ATR(14) by stock (as of the previous close), for an ATR-fraction stop.
     orb_atr: HashMap<u32, f64>,
+    /// The fill rule and the slippage multiple this book runs with.
+    stress: Stress,
 }
 
 impl Pending {
@@ -317,6 +339,7 @@ fn reason_name(r: tradoor_engine::ExitReason) -> String {
 
 impl VariantSim {
     pub fn new(variant: Variant, cfg: Arc<RunConfig>, setup: &'static dyn Setup) -> Self {
+        let stress = cfg.stress;
         Self {
             variant,
             s: cfg.settings.clone(),
@@ -338,6 +361,7 @@ impl VariantSim {
             exit: ExitVariant::Rulebook,
             by_rank: false,
             orb_atr: HashMap::new(),
+            stress,
         }
     }
 
@@ -435,6 +459,12 @@ impl VariantSim {
         self
     }
 
+    /// A column's own stress test, on top of the run's (the stricter of the two).
+    pub fn with_stress(mut self, stress: Stress) -> Self {
+        self.stress = self.cfg.stress.stricter(stress);
+        self
+    }
+
     /// The 15:00 review's carry: the rulebook's S1 with its own exits only.
     fn carries(&self) -> bool {
         self.cfg.carry && self.model == Model::Pdh && self.exit == ExitVariant::Rulebook
@@ -445,8 +475,9 @@ impl VariantSim {
         self.open.iter().map(|sp| sp.stock).collect()
     }
 
+    /// Slippage a side as a fraction: the run's, times the stress's multiple.
     fn slip(&self) -> f64 {
-        self.cfg.slippage_pct / 100.0
+        self.cfg.slippage_pct / 100.0 * self.stress.slippage_mult
     }
 
     /// One session. `cases` are the stocks this variant watches today (its
@@ -592,7 +623,16 @@ impl VariantSim {
         }
         // A carried position's day is one daily bar: whether its high or its low came first is
         // anyone's guess, so the low goes first (the stop before the partial), whichever way it closed.
-        let pts = if case.is_none() { [bar.open, bar.low, bar.high, bar.close] } else { path(bar) };
+        let pts: Vec<f64> = if case.is_none() {
+            vec![bar.open, bar.low, bar.high, bar.close]
+        } else if self.stress.fill == FillRule::StopFirst {
+            // Stop first: a buy-stop the bar reaches triggers on the way up from the open, then
+            // the low (the stop, before anything better), then the high and the close.
+            let trigger = self.pending.iter().find(|p| p.stock == stock && p.live_in(bar.open_time)).and_then(|p| p.trigger).filter(|t| *t > bar.open + EPS && *t <= bar.high + EPS);
+            [bar.open].into_iter().chain(trigger).chain([bar.low, bar.high, bar.close]).collect()
+        } else {
+            path(bar).to_vec()
+        };
         let mut cur = pts[0];
         self.on_price(stock, cur, bar.open_time, true, case);
         for (k, &target) in pts[1..].iter().enumerate() {
@@ -615,13 +655,14 @@ impl VariantSim {
         if let Some(k) = self.pending.iter().position(|p| p.stock == stock && p.trigger.is_none() && px <= p.plan.entry_limit + EPS && ts <= p.deadline) {
             let pend = self.pending.remove(k);
             let price = if first { (px * (1.0 + self.slip())).min(pend.plan.entry_limit) } else { px.min(pend.plan.entry_limit) };
-            self.enter(pend, price, ts, case);
+            self.enter(pend, price, (price - px).max(0.0), ts, case);
         } else if let Some(k) = self.pending.iter().position(|p| p.stock == stock && p.trigger.is_some_and(|tr| px >= tr - EPS) && ts <= p.deadline && case.is_some_and(|(c, bi)| c.bars[bi].open_time >= p.bar_time)) {
             // A buy-stop: a market order once touched, at the price then (the open, on a gap above it) plus slippage.
             let pend = self.pending.remove(k);
-            let price = px.max(pend.trigger.unwrap_or(px)) * (1.0 + self.slip());
+            let at = px.max(pend.trigger.unwrap_or(px));
+            let price = at * (1.0 + self.slip());
             if let Some(pend) = self.stop_entry_allowed(pend, price) {
-                self.enter(pend, price, ts, case);
+                self.enter(pend, price, price - at, ts, case);
             }
         }
         let Some(i) = self.index_of(stock) else { return };
@@ -667,7 +708,8 @@ impl VariantSim {
         Some(pend)
     }
 
-    fn enter(&mut self, pend: Pending, price: f64, ts: i64, case: Option<(&Case, usize)>) {
+    /// Opens a position at `price`, `slip` a share of it slippage.
+    fn enter(&mut self, pend: Pending, price: f64, slip: f64, ts: i64, case: Option<(&Case, usize)>) {
         self.seq += 1;
         let Some((c, bi)) = case else { return };
         let id = format!("{}-{}", self.variant.id, self.seq);
@@ -689,6 +731,7 @@ impl VariantSim {
             }
         }
         let risk_rs = (p.entry - p.initial_stop) * p.qty as f64;
+        let slip_rs = slip * p.qty as f64;
         let stop_basis = match self.model {
             Model::Orb { stop: OrbStop::OrLow, .. } => "orLow".to_string(),
             Model::Orb { stop: OrbStop::AtrFrac { .. }, .. } => "atrFrac".to_string(),
@@ -702,6 +745,7 @@ impl VariantSim {
             fills: vec![OrderFill { buy: true, qty: p.qty as f64, price, day: day_str(day_of_ms(ts)) }],
             sells: Vec::new(),
             interest: 0.0,
+            slip_rs,
             interest_day: day_of_ms(ts),
             stop_basis,
             meta: pend.meta,
@@ -742,22 +786,25 @@ impl VariantSim {
             if !sp.p.is_open() {
                 return;
             }
+            // (role, qty, the fill, the price it would have been without slippage)
             let fill = if let Some(ex) = sp.orders.exit {
                 (px >= ex.limit - EPS).then(|| {
                     sp.orders.exit = None;
-                    (OrderRole::Exit, ex.qty, (px * (1.0 - slip)).max(ex.limit))
+                    (OrderRole::Exit, ex.qty, (px * (1.0 - slip)).max(ex.limit), px)
                 })
             } else if let Some(st) = sp.orders.stop.filter(|st| px <= st.trigger + EPS && px >= st.limit - EPS) {
                 sp.orders.stop = None;
-                Some((OrderRole::Stop, st.qty, (px.min(st.trigger) * (1.0 - slip)).max(st.limit)))
+                let at = px.min(st.trigger);
+                Some((OrderRole::Stop, st.qty, (at * (1.0 - slip)).max(st.limit), at))
             } else if let Some(pt) = sp.orders.partial.filter(|pt| px >= pt.limit - EPS) {
                 sp.orders.partial = None;
-                Some((OrderRole::Partial, pt.qty, (px * (1.0 - slip)).max(pt.limit)))
+                Some((OrderRole::Partial, pt.qty, (px * (1.0 - slip)).max(pt.limit), px))
             } else {
                 None
             };
-            let Some((role, qty, price)) = fill else { return };
+            let Some((role, qty, price, ideal)) = fill else { return };
             let qty = qty.min(sp.p.qty);
+            sp.slip_rs += (ideal - price).max(0.0) * qty as f64;
             sp.fills.push(OrderFill { buy: false, qty: qty as f64, price, day: day_str(day_of_ms(ts)) });
             sp.sells.push(Leg { ts, qty, price, kind: if role == OrderRole::Partial { "partial".into() } else { "exit".into() } });
             let out = sp.p.on_fill(role, qty, price, ts);
@@ -837,6 +884,7 @@ impl VariantSim {
                     let (sell, buy) = (px * (1.0 - slip), px * (1.0 + slip));
                     let day = day_str(day_of_ms(now));
                     let sp = &mut self.open[i];
+                    sp.slip_rs += (px - sell) * sold as f64 + (buy - px) * kept as f64;
                     sp.fills.push(OrderFill { buy: false, qty: sold as f64, price: sell, day: day.clone() });
                     sp.fills.push(OrderFill { buy: true, qty: kept as f64, price: buy, day });
                     if sold > kept {
@@ -1007,6 +1055,7 @@ impl VariantSim {
             gross,
             charges,
             interest: sp.interest,
+            slippage: (sp.slip_rs * 100.0).round() / 100.0,
             net,
             r: r(net),
             r_gross: r(gross),

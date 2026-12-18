@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use tradoor_core::Candle;
 use tradoor_core::time::MINUTE;
 
-use crate::config::{ExitVariant, Mode, Model, ModelSpec, OrbStop, RunConfig, ShortlistConfig, Variant, DIP_DEFAULT, ORB_PAPER};
+use crate::config::{DIP_DEFAULT, ExitVariant, FillRule, Mode, Model, ModelSpec, ORB_PAPER, OrbStop, RunConfig, ShortlistConfig, Stress, Variant};
 use crate::data::{Day, parse_day, session_open_ms};
 use crate::prepare::Calendar;
 use crate::setup::{PDH_BREAKOUT, setup_of};
@@ -243,9 +243,9 @@ fn a_list_is_the_live_screens_output_as_of_the_close_before() {
 fn a_shortlist_run_trades_each_pair_on_its_own_list() {
     let m = market();
     let models = vec![
-        ModelSpec { id: "pdh".into(), label: "S1".into(), model: Model::Pdh, exits: vec![ExitVariant::Rulebook, ExitVariant::HoldClose] },
-        ModelSpec { id: "orb".into(), label: "ORB".into(), model: Model::Orb { minutes: 5, top_k: 5, require_up: false, stop: OrbStop::OrLow }, exits: vec![ExitVariant::HoldClose] },
-        ModelSpec { id: "dip".into(), label: "Dip".into(), model: DIP_DEFAULT, exits: vec![] },
+        ModelSpec { id: "pdh".into(), label: "S1".into(), model: Model::Pdh, exits: vec![ExitVariant::Rulebook, ExitVariant::HoldClose], stress: Stress::default() },
+        ModelSpec { id: "orb".into(), label: "ORB".into(), model: Model::Orb { minutes: 5, top_k: 5, require_up: false, stop: OrbStop::OrLow }, exits: vec![ExitVariant::HoldClose], stress: Stress::default() },
+        ModelSpec { id: "dip".into(), label: "Dip".into(), model: DIP_DEFAULT, exits: vec![], stress: Stress::default() },
     ];
     let cfg = shortlist_cfg(&["gainers", "inside-day", "universe", "top-picks"], models);
     cfg.validate().unwrap();
@@ -404,4 +404,158 @@ fn momentum_buys_at_the_next_open_when_the_first_is_missing() {
     // NIFTY 200 kept only for the last 100 sessions: left out, said so, not drawn flat before.
     assert_eq!(mo.benchmarks.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["nifty50"]);
     assert!(r.warnings.iter().any(|w| w.starts_with("NIFTY 200 is kept only from")), "{:?}", r.warnings);
+}
+
+// ---------------------------------------------------------------- stress tests of the fills
+
+fn stressed(model: Model, exit: ExitVariant, cfg: RunConfig, own: Stress) -> VariantSim {
+    VariantSim::new(Variant { id: "o".into(), label: "o".into(), filters: vec![] }, Arc::new(cfg), setup_of(PDH_BREAKOUT).unwrap()).with_model(model, exit, true).with_stress(own)
+}
+
+const STOP_FIRST: Stress = Stress { fill: FillRule::StopFirst, slippage_mult: 1.0 };
+
+/// One ORB day under the default fills and under stop first: (default's trade, stop first's).
+fn both(bars: Vec<Candle>, exit: ExitVariant) -> (crate::sim::TradeRecord, crate::sim::TradeRecord) {
+    let c = case(bars, 6.0);
+    let mut d = stressed(ORB_PAPER, exit, RunConfig::default(), Stress::default());
+    run(&mut d, &c);
+    let mut s = stressed(ORB_PAPER, exit, RunConfig::default(), STOP_FIRST);
+    run(&mut s, &c);
+    assert_eq!((d.trades.len(), s.trades.len()), (1, 1), "{:?} / {:?}", d.counters, s.counters);
+    (d.trades[0].clone(), s.trades[0].clone())
+}
+
+#[test]
+fn stop_first_takes_the_entry_bars_low_after_the_entry() {
+    // The 09:30 bar dips to 100.30 and breaks out to 101.60, closing up at 101.50. Bought at
+    // 101.05 + slippage = 101.1005, stop 10% of ATR 6 under it: 100.50.
+    let (d, s) = both(orb_day(&[(3, 100.8, 101.6, 100.3, 101.5)]), ExitVariant::HoldClose);
+    assert_eq!((d.initial_stop, s.initial_stop), (100.5, 100.5));
+    // Default: an up bar walks open → low → high → close, so the low (100.30, under the stop)
+    // is taken to come before the trigger: the trade survives and is held to the close.
+    assert_eq!((d.entry_ts, d.exit_reason.as_str()), (at(3) + 2 * MINUTE, "squareOff"));
+    assert!((d.exit_price - 101.5 * 0.9995).abs() < 1e-9, "{}", d.exit_price);
+    // Stop first: open → trigger (the entry) → low: the low after the entry stops it out at once.
+    assert_eq!((s.entry_ts, s.exit_reason.as_str(), s.exit_ts), (at(3) + MINUTE, "stop", at(3) + 2 * MINUTE));
+    assert!((s.entry_price - d.entry_price).abs() < 1e-12, "the same fill");
+    assert!((s.exit_price - 100.5 * 0.9995).abs() < 1e-9, "at the stop less slippage: {}", s.exit_price);
+    assert!(s.net < d.net && s.r < 0.0);
+    // A down entry bar (open → high → low under the default): both are stopped in it.
+    let (d, s) = both(orb_day(&[(3, 101.0, 101.6, 100.3, 100.4)]), ExitVariant::HoldClose);
+    assert_eq!((d.exit_reason.as_str(), s.exit_reason.as_str()), ("stop", "stop"));
+    assert_eq!(d.exit_price, s.exit_price);
+}
+
+#[test]
+fn stop_first_takes_the_stop_before_a_target_in_the_same_bar() {
+    // Bought in the 09:30 bar (101.1005, stop 100.50). The 09:40 bar closes down after
+    // reaching both the +4% target (105.14) and the stop: 101.5 → 105.5 / 100.0 → 100.2.
+    let bars = orb_day(&[(3, 100.8, 101.6, 100.7, 101.5), (5, 101.5, 105.5, 100.0, 100.2)]);
+    let (d, s) = both(bars, ExitVariant::Rulebook);
+    // Default: a down bar walks open → high → low: half sold at the target, the rest at breakeven.
+    assert!(d.partial && d.legs.len() == 2, "{:?}", d.legs);
+    assert_eq!(d.exit_reason, "breakeven");
+    // Stop first: the low first, the whole position at the stop, no target.
+    assert!(!s.partial && s.legs.len() == 1, "{:?}", s.legs);
+    assert_eq!((s.exit_reason.as_str(), s.exit_ts), ("stop", at(5) + MINUTE));
+    assert!(s.net < d.net, "{} {}", s.net, d.net);
+}
+
+#[test]
+fn a_gap_through_the_stop_is_the_same_under_both_rules() {
+    // Bought at 09:30; the 09:40 bar opens at 99.0, under the stop (100.50) and its limit.
+    let bars = orb_day(&[(3, 100.8, 101.6, 100.7, 101.5), (5, 99.0, 99.6, 98.8, 99.4)]);
+    for exit in [ExitVariant::HoldClose, ExitVariant::Rulebook] {
+        let (d, s) = both(bars.clone(), exit);
+        assert_eq!(d.exit_reason, "stopGap");
+        assert_eq!(d.exit_ts, at(5));
+        assert!((d.exit_price - 99.0 * 0.9995).abs() < 1e-9, "at the open less slippage: {}", d.exit_price);
+        // Only the entry's minute differs (stop first reaches the trigger straight from the open).
+        assert_eq!(crate::sim::TradeRecord { entry_ts: d.entry_ts, hold_min: d.hold_min, ..s.clone() }, d, "{exit:?}");
+    }
+}
+
+#[test]
+fn the_slippage_multiple_scales_every_slipped_fill() {
+    // Bought in the 09:30 bar, stopped in the 09:40 bar's dip to 100.0 (a stop fill, both sides slipped).
+    let bars = orb_day(&[(3, 100.8, 101.6, 100.7, 101.5), (5, 101.5, 101.6, 100.0, 100.2)]);
+    let c = case(bars, 6.0);
+    let one = |cfg: RunConfig, own: Stress| {
+        let mut b = stressed(ORB_PAPER, ExitVariant::HoldClose, cfg, own);
+        run(&mut b, &c);
+        assert_eq!(b.trades.len(), 1);
+        b.trades[0].clone()
+    };
+    let x1 = one(RunConfig::default(), Stress::default());
+    let x2 = one(RunConfig::default(), Stress { fill: FillRule::Default, slippage_mult: 2.0 });
+    let x3 = one(RunConfig { stress: Stress { fill: FillRule::Default, slippage_mult: 3.0 }, ..RunConfig::default() }, Stress::default());
+    let none = one(RunConfig { slippage_pct: 0.0, ..RunConfig::default() }, Stress::default());
+    assert!((x1.entry_price - 101.05 * 1.0005).abs() < 1e-9);
+    assert!((x2.entry_price - 101.05 * 1.001).abs() < 1e-9, "{}", x2.entry_price);
+    assert!((x3.entry_price - 101.05 * 1.0015).abs() < 1e-9, "the run's stress: {}", x3.entry_price);
+    // The stop sits 10% of ATR under each fill; it fills at its trigger less the slippage.
+    assert_eq!(x2.exit_reason, "stop");
+    assert!((x2.exit_price - x2.initial_stop * 0.999).abs() < 1e-9, "{} {}", x2.exit_price, x2.initial_stop);
+    assert_eq!(none.slippage, 0.0);
+    let per_share = |t: &crate::sim::TradeRecord| t.slippage / t.qty as f64;
+    assert!((per_share(&x1) - (101.05 + x1.initial_stop) * 0.0005).abs() < 0.01, "{}", per_share(&x1));
+    assert!((per_share(&x2) / per_share(&x1) - 2.0).abs() < 0.01 && (per_share(&x3) / per_share(&x1) - 3.0).abs() < 0.01);
+    assert!(x1.net > x2.net && x2.net > x3.net);
+    // Costs in R include the slippage.
+    let s = crate::stats::summarise(&[&x2], &[], 100_000.0, 0);
+    assert!((s.cost_r.unwrap() - (x2.charges + x2.slippage) / x2.risk_rs).abs() < 1e-12);
+    // The stricter of the run's and the column's: stop first from either, the larger multiple.
+    let a = Stress { fill: FillRule::StopFirst, slippage_mult: 2.0 };
+    let b = Stress { fill: FillRule::Default, slippage_mult: 3.0 };
+    assert_eq!(a.stricter(b), Stress { fill: FillRule::StopFirst, slippage_mult: 3.0 });
+    assert_eq!(a.stricter(b).label().as_deref(), Some("stop first · 3× slippage"));
+    assert_eq!(Stress::default().label(), None);
+}
+
+#[test]
+fn stop_first_never_does_better_than_the_default_on_the_synthetic_market() {
+    let m = market();
+    let orb = |id: &str, label: &str, stress: Stress| ModelSpec { id: id.into(), label: label.into(), model: Model::Orb { minutes: 5, top_k: 10, require_up: true, stop: OrbStop::AtrFrac { frac: 0.1 } }, exits: vec![ExitVariant::HoldClose, ExitVariant::Rulebook], stress };
+    let models = vec![orb("orb", "ORB", Stress::default()), orb("orbsf", "ORB · stop first", STOP_FIRST), orb("orbx3", "ORB · 3× slippage", Stress { fill: FillRule::Default, slippage_mult: 3.0 })];
+    let cfg = shortlist_cfg(&["gainers", "universe", "top-picks", "trend-template"], models);
+    cfg.validate().unwrap();
+    let r = crate::run(&m, &cfg, &AtomicBool::new(false), &|_| {}).unwrap();
+    let mx = r.matrix.as_ref().unwrap();
+    assert_eq!(mx.cols.iter().map(|c| c.stress.clone()).collect::<Vec<_>>(), [None, None, Some("stop first".into()), Some("stop first".into()), Some("3× slippage".into()), Some("3× slippage".into())]);
+    let by = |id: &str| r.variants.iter().find(|v| v.id == id).unwrap();
+    let mut compared = 0;
+    for row in ["gainers", "universe", "top-picks", "trend-template"] {
+        for exit in ["close", "rb"] {
+            let (d, s, x) = (by(&format!("{row}~orb.{exit}")), by(&format!("{row}~orbsf.{exit}")), by(&format!("{row}~orbx3.{exit}")));
+            if d.summary.trades == 0 {
+                continue;
+            }
+            compared += 1;
+            assert!(s.summary.net <= d.summary.net + 1e-6, "{row} {exit}: stop first ₹{} > default ₹{}", s.summary.net, d.summary.net);
+            assert!(s.summary.expectancy_r <= d.summary.expectancy_r + 1e-9, "{row} {exit}: {} > {}", s.summary.expectancy_r, d.summary.expectancy_r);
+            assert!(x.summary.net <= d.summary.net + 1e-6 && x.summary.cost_r.unwrap() > d.summary.cost_r.unwrap(), "{row} {exit}: 3× slippage");
+            assert!(x.summary.slippage.unwrap() > 2.5 * d.summary.slippage.unwrap());
+        }
+    }
+    assert!(compared >= 4, "{compared}");
+    // The matrix carries the costs in R; the notes say the default's rule.
+    assert!(mx.cells.iter().filter(|c| c.trades > 0).all(|c| c.cost_r.is_some_and(|x| x > 0.0)));
+}
+
+#[test]
+fn old_runs_without_stress_or_costs_still_read() {
+    let c: RunConfig = serde_json::from_str(r#"{"mode":"shortlists","shortlist":{"screens":["gainers"],"models":[{"id":"orb5","label":"ORB","model":{"kind":"orb","minutes":5,"topK":20,"requireUp":true,"stop":{"kind":"atrFrac","frac":0.1}},"exits":[{"kind":"holdClose"}]}]}}"#).unwrap();
+    assert_eq!((c.stress, c.shortlist.models[0].stress), (Stress::default(), Stress::default()));
+    c.validate().unwrap();
+    let col: crate::matrix::ColInfo = serde_json::from_str(r#"{"id":"orb5.close","model":"ORB","exit":"hold to close","label":"ORB · hold to close"}"#).unwrap();
+    assert_eq!(col.stress, None);
+    let s: crate::stats::Summary = serde_json::from_value(serde_json::json!({"trades":1,"wins":1,"losses":0,"winRate":100,"avgWinR":1,"avgLossR":0,"expectancyR":1,"expectancyRs":10,"profitFactor":null,"gross":12,"charges":2,"interest":0,"net":10,"totalR":1,"maxDdRs":0,"maxDdPct":0,"maxDdR":0,"longestLosingStreak":0,"avgHoldMin":5,"exposurePct":1,"returnPct":0.1,"cagrPct":null,"ci90":null,"enough":false,"days":1,"from":null,"to":null})).unwrap();
+    assert_eq!((s.slippage, s.cost_r), (None, None));
+    // A stressed config writes its stress, and a model with none leaves it out.
+    let mut c2 = c.clone();
+    c2.stress = STOP_FIRST;
+    let v = serde_json::to_value(&c2).unwrap();
+    assert_eq!(v["stress"], serde_json::json!({"fill": "stopFirst", "slippageMult": 1.0}));
+    assert!(v["shortlist"]["models"][0].get("stress").is_none());
+    assert!(RunConfig { stress: Stress { fill: FillRule::Default, slippage_mult: 9.0 }, ..RunConfig::default() }.validate().unwrap_err().contains("slippage multiple"));
 }

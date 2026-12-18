@@ -257,6 +257,64 @@ impl Model {
     }
 }
 
+/// How an intraday bar that reaches both the stop and something better is resolved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FillRule {
+    /// The bar's colour decides its path: up (or flat) bars open → low → high → close, down bars
+    /// open → high → low → close. On the entry bar of an up bar the low is taken to come before
+    /// the buy-stop's trigger, so it cannot stop the new trade out.
+    #[default]
+    Default,
+    /// Pessimistic: every intraday bar is walked open → (a buy-stop's trigger, when the bar
+    /// reaches it) → low → high → close. A stop within the bar's range goes before any target,
+    /// and the entry bar's low is taken to come after the entry.
+    StopFirst,
+}
+
+/// A stress test of the fills: the fill rule and a multiple of the run's slippage.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Stress {
+    pub fill: FillRule,
+    /// The run's `slippagePct` times this, on every fill that carries slippage (1 to 5).
+    pub slippage_mult: f64,
+}
+
+impl Default for Stress {
+    fn default() -> Self {
+        Self { fill: FillRule::Default, slippage_mult: 1.0 }
+    }
+}
+
+impl Stress {
+    /// No stress: the default fills and the run's own slippage.
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The stricter of two: stop first when either says so, the larger slippage multiple.
+    pub fn stricter(self, other: Stress) -> Stress {
+        Stress { fill: if self.fill == FillRule::StopFirst || other.fill == FillRule::StopFirst { FillRule::StopFirst } else { FillRule::Default }, slippage_mult: self.slippage_mult.max(other.slippage_mult) }
+    }
+
+    /// In words (`stop first · 2× slippage`); none when there is no stress.
+    pub fn label(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.fill == FillRule::StopFirst {
+            parts.push("stop first".to_string());
+        }
+        if (self.slippage_mult - 1.0).abs() > 1e-9 {
+            parts.push(format!("{}× slippage", self.slippage_mult));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.slippage_mult.is_finite() && (1.0..=5.0).contains(&self.slippage_mult) { Ok(()) } else { Err(format!("the slippage multiple must be 1 to 5 (got {})", self.slippage_mult)) }
+    }
+}
+
 /// An entry model as a column family of the matrix: its id, a label, and the exits it runs with.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -267,6 +325,9 @@ pub struct ModelSpec {
     /// Intraday models: one column per exit (none: the rulebook's). The dip model ignores them.
     #[serde(default)]
     pub exits: Vec<ExitVariant>,
+    /// This column family's own stress test (the run's applies too: the stricter of the two).
+    #[serde(default, skip_serializing_if = "Stress::is_none")]
+    pub stress: Stress,
 }
 
 impl ModelSpec {
@@ -290,12 +351,23 @@ pub const DIP_DEFAULT: Model = Model::Dip { trigger: DipTrigger::Rsi2 { below: 1
 /// The entry models offered, each with its exits (the panel's presets).
 pub fn model_presets() -> Vec<ModelSpec> {
     let all_exits = vec![ExitVariant::Rulebook, ExitVariant::HoldClose, ExitVariant::TrailOnly, ExitVariant::WideTrail { atr_mult: 2.0 }];
+    let orb_exits = vec![ExitVariant::HoldClose, ExitVariant::Rulebook];
+    let orb = |id: &str, label: &str, fill: FillRule, slippage_mult: f64| ModelSpec { id: id.into(), label: label.into(), model: ORB_PAPER, exits: orb_exits.clone(), stress: Stress { fill, slippage_mult } };
     vec![
-        ModelSpec { id: "pdh".into(), label: "S1 · PDH breakout".into(), model: Model::Pdh, exits: all_exits.clone() },
-        ModelSpec { id: "orb5".into(), label: "ORB 5m · in play".into(), model: ORB_PAPER, exits: vec![ExitVariant::HoldClose, ExitVariant::Rulebook] },
-        ModelSpec { id: "orb5low".into(), label: "ORB 5m · range-low stop".into(), model: ORB_RANGE_LOW, exits: vec![ExitVariant::HoldClose, ExitVariant::Rulebook] },
-        ModelSpec { id: "dip".into(), label: "Dip in a strong stock".into(), model: DIP_DEFAULT, exits: vec![] },
+        ModelSpec { id: "pdh".into(), label: "S1 · PDH breakout".into(), model: Model::Pdh, exits: all_exits.clone(), stress: Stress::default() },
+        orb("orb5", "ORB 5m · in play", FillRule::Default, 1.0),
+        ModelSpec { id: "orb5low".into(), label: "ORB 5m · range-low stop".into(), model: ORB_RANGE_LOW, exits: orb_exits.clone(), stress: Stress::default() },
+        ModelSpec { id: "dip".into(), label: "Dip in a strong stock".into(), model: DIP_DEFAULT, exits: vec![], stress: Stress::default() },
+        // The stress tests of the paper's ORB, offered beside it (not chosen by default).
+        orb("orb5sf", "ORB 5m · in play · stop first", FillRule::StopFirst, 1.0),
+        orb("orb5x2", "ORB 5m · in play · 2× slippage", FillRule::Default, 2.0),
+        orb("orb5sfx2", "ORB 5m · in play · stop first, 2× slippage", FillRule::StopFirst, 2.0),
     ]
+}
+
+/// The presets chosen by default: those with no stress test of their own.
+pub fn default_models() -> Vec<ModelSpec> {
+    model_presets().into_iter().filter(|m| m.stress.is_none()).collect()
 }
 
 /// The whole liquid universe as a row of the matrix (a list of every stock that passes the liquidity floor).
@@ -322,7 +394,7 @@ pub struct ShortlistConfig {
 
 impl Default for ShortlistConfig {
     fn default() -> Self {
-        Self { screens: default_screens(), models: model_presets(), min_trades: 50, family_alpha: 0.05 }
+        Self { screens: default_screens(), models: default_models(), min_trades: 50, family_alpha: 0.05 }
     }
 }
 
@@ -417,6 +489,9 @@ pub struct RunConfig {
     pub max_trades_per_day: u32,
     /// Slippage on every market-like fill, per side, percent of price.
     pub slippage_pct: f64,
+    /// The stress test of every book's fills (the fill rule, a multiple of `slippagePct`); a
+    /// shortlist model's own stress applies on top of it (the stricter of the two). Old runs: none.
+    pub stress: Stress,
     /// Universe: 20-day average traded value (close × volume) at least this, ₹ crore.
     pub min_avg_value_cr: f64,
     /// Universe: previous close at least this, ₹.
@@ -456,6 +531,7 @@ impl Default for RunConfig {
             settings: Settings::default(),
             max_trades_per_day: 4,
             slippage_pct: 0.05,
+            stress: Stress::default(),
             min_avg_value_cr: 10.0,
             min_price: 50.0,
             tick: 0.05,
@@ -526,6 +602,9 @@ impl RunConfig {
         range("mtfInterestPa", self.mtf_interest_pa, 0.0, 50.0);
         range("oosFraction", self.oos_fraction, 0.0, 0.9);
         range("nearPdhPct", self.near_pdh_pct, 0.0, 20.0);
+        if let Err(e) = self.stress.check() {
+            errs.push(e);
+        }
         if !(1..=50).contains(&self.max_trades_per_day) {
             errs.push(format!("maxTradesPerDay must be 1 to 50 (got {})", self.max_trades_per_day));
         }
@@ -562,6 +641,9 @@ impl RunConfig {
                         errs.push(format!("model {:?}: a label of at most 80 characters and at most 6 exits", m.id));
                     }
                     if let Err(e) = m.model.check() {
+                        errs.push(format!("model {:?}: {e}", m.id));
+                    }
+                    if let Err(e) = m.stress.check() {
                         errs.push(format!("model {:?}: {e}", m.id));
                     }
                     for e in &m.exits {
