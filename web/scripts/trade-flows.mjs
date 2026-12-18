@@ -13,6 +13,8 @@
  *   second click of its ×, not the first.
  * - The chart's 360 button shows Stock 360: from a maximized chart, with a
  *   section drawer open, and once one exists (linked or not), never a second.
+ * - The financial tables' heatmap: cells shaded with a reason; "Colour cells"
+ *   off clears them, and stays off after a reload.
  *
  * Not run in CI. Against a built app served by `vite preview`:
  *
@@ -328,9 +330,27 @@ async function stock360Button(browser) {
   }
 }
 
+async function finHeat(browser) {
+  const { context, page, errors } = await open(browser, { type: 'financials', view: 'quarters' }, async () => null);
+  await page.locator('.fin-table').waitFor({ timeout: 8000 });
+  const shaded = () => page.locator('.fin-table td[style*="background"]').count();
+  const n = await shaded();
+  const tip = await page.locator('.fin-table td[style*="background"]').first().getAttribute('data-tip');
+  check('financials: cells shaded, each with its reason', n > 10 && /: (good|bad|slightly|usually)/.test(tip ?? ''), `${n} shaded · ${tip}`);
+  await page.locator('.fh-switch input').click();
+  await page.waitForTimeout(300);
+  check('financials: "Colour cells" off clears them', (await shaded()) === 0);
+  await page.reload();
+  await page.locator('.fin-table').waitFor({ timeout: 8000 });
+  await page.waitForTimeout(500);
+  check('financials: the switch is remembered', (await shaded()) === 0 && !(await page.locator('.fh-switch input').isChecked()));
+  check('financials: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat]]) {
     try {
       await flow(browser);
     } catch (e) {

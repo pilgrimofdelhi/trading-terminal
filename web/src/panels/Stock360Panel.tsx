@@ -8,7 +8,9 @@
  */
 import { createMemo, createResource, For, Show } from 'solid-js';
 import { MarketLogo } from '../lib/exchanges';
+import { HeatLegend, HeatTd } from '../components/FinHeat';
 import { financialsOf, keyFigures, line } from '../lib/financials';
+import { heatTable } from '../lib/fin-heat';
 import { calendarOf, dealCrores, dealsOf, nextResults, whenFrom } from '../lib/calendar';
 import type { Health } from '../lib/holdings';
 import { stockExchange, symbolOf } from '../lib/markets';
@@ -105,10 +107,18 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
   const quarters = createMemo(() => {
     const q = ok(fin)?.tables.quarters;
     if (!q) return null;
+    // Each cell's colour against the same quarter a year before, worked on the whole table (lib/fin-heat).
+    const heat = heatTable('quarters', q.columns, q.rows);
     // The last five quarters, newest first as the Financials panel shows them; a bank's margin is its financing margin (no OPM on its page).
-    const pick = (name: string) => (line(q, name) ?? []).slice(-5).reverse();
+    const pick = (name: string) => {
+      const at = q.rows.findIndex((r) => r.label.toLowerCase().replace(/\s*%$/, '') === name.toLowerCase().replace(/\s*%$/, ''));
+      if (at < 0) return [];
+      const cells = heat[at]!;
+      return q.rows[at]!.values.map((v, i) => ({ v, heat: cells[i] ?? null })).slice(-5).reverse();
+    };
     const bank = !line(q, 'OPM %') && !!line(q, 'Financing Margin %');
-    return { cols: q.columns.slice(-5).reverse(), sales: pick('Sales').length ? pick('Sales') : pick('Revenue'), profit: pick('Net Profit'), opm: bank ? pick('Financing Margin %') : pick('OPM %'), margin: bank ? 'Fin. margin' : 'OPM' };
+    const sales = pick('Sales').length ? pick('Sales') : pick('Revenue');
+    return { cols: q.columns.slice(-5).reverse(), sales, profit: pick('Net Profit'), opm: bank ? pick('Financing Margin %') : pick('OPM %'), margin: bank ? 'Fin. margin' : 'OPM' };
   });
   const reactions = createMemo(() => (ok(events) ?? []).filter((e) => e.kind === 'results' && typeof e.reaction === 'number').sort((a, b) => b.at - a.at).slice(0, 8));
   const peers = createMemo(() => {
@@ -249,19 +259,22 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                     <tbody>
                       <tr>
                         <td>{tl('Sales')}</td>
-                        <For each={q().sales}>{(v) => <td class="num">{v == null ? '' : Math.round(v).toLocaleString('en-IN')}</td>}</For>
+                        <For each={q().sales}>{(c) => <HeatTd c={c}>{c.v == null ? '' : Math.round(c.v).toLocaleString('en-IN')}</HeatTd>}</For>
                       </tr>
                       <tr>
                         <td>{tl('Net profit')}</td>
-                        <For each={q().profit}>{(v) => <td class="num" classList={{ bear: (v ?? 0) < 0 }}>{v == null ? '' : Math.round(v).toLocaleString('en-IN')}</td>}</For>
+                        <For each={q().profit}>{(c) => <HeatTd c={c} bear={(c.v ?? 0) < 0}>{c.v == null ? '' : Math.round(c.v).toLocaleString('en-IN')}</HeatTd>}</For>
                       </tr>
                       <tr>
                         <td>{tl(q().margin)}</td>
-                        <For each={q().opm}>{(v) => <td class="num">{v == null ? '' : `${v}%`}</td>}</For>
+                        <For each={q().opm}>{(c) => <HeatTd c={c}>{c.v == null ? '' : `${c.v}%`}</HeatTd>}</For>
                       </tr>
                     </tbody>
                   </table>
                 )}
+              </Show>
+              <Show when={quarters()}>
+                <HeatLegend section="quarters" />
               </Show>
             </section>
             <section class="pl-card">

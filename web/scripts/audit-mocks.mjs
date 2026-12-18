@@ -135,7 +135,9 @@ function health([sym, industry, sector, themes], i) {
 
 const quarterCols = ['Sep 2023', 'Dec 2023', 'Mar 2024', 'Jun 2024', 'Sep 2024', 'Dec 2024', 'Mar 2025', 'Jun 2025', 'Sep 2025', 'Dec 2025', 'Mar 2026', 'Sep 2026'];
 const yearCols = ['Mar 2015', 'Mar 2016', 'Mar 2017', 'Mar 2018', 'Mar 2019', 'Mar 2020', 'Mar 2021', 'Mar 2022', 'Mar 2023', 'Mar 2024', 'Mar 2025', 'TTM'];
-const tbl = (cols, rows) => ({ columns: cols, rows: rows.map(([label, base, step, neg]) => ({ label, values: cols.map((_, i) => +((neg ? -1 : 1) * (base + step * i)).toFixed(2)) })) });
+/** A line's figures: a steady trend, with a wobble of its own a period (the heatmap's shades, better and worse, each have a cell). */
+const wobble = (label, i) => 1 + 0.09 * Math.sin(i * 1.9 + label.length);
+const tbl = (cols, rows) => ({ columns: cols, rows: rows.map(([label, base, step, neg]) => ({ label, values: cols.map((_, i) => +((neg ? -1 : 1) * (base + step * i) * (step ? wobble(label, i) : 1)).toFixed(2)) })) });
 
 export function financials(ticker) {
   return {

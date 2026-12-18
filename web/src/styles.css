@@ -2335,6 +2335,16 @@ table.venues tr.off td { color: var(--dim); }
 /* On a light page the blue needs more of the text's dark in it to keep 4.5:1 (Dusty Desert's tan was 3.3:1 at 60%). */
 :root[data-light] .fin-table tr.fk-income td:first-child, :root[data-light] .fin-table tr.fk-asset td:first-child { color: color-mix(in srgb, var(--fk) 35%, var(--text)); }
 
+/* The financial tables' heatmap (components/FinHeat, lib/fin-heat): its switch and key; a cell worth a look but not coloured is underlined. */
+.fh-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; padding: 2px 8px 6px; font-size: 0.625rem; color: var(--muted); }
+.fh-switch { display: inline-flex; align-items: center; gap: 4px; color: var(--text); cursor: pointer; }
+.fh-switch input { margin: 0; accent-color: var(--primary); }
+.fh-scale { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+.fh-scale.off { opacity: 0.45; }
+.fh-scale i { display: inline-block; width: 14px; height: 10px; border-radius: 2px; border: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.fh-scale .dim:last-child { margin-left: 6px; }
+td.fh-warn { text-decoration: underline dotted var(--warn, #f0b429); text-underline-offset: 3px; }
+
 /* Top Picks (ScreenerPanel): the score, its parts, tags and stop under each row. */
 .sc-market { margin: 0 8px 4px; padding: 4px 6px; border-radius: 4px; font-size: 0.625rem; background: color-mix(in srgb, var(--bull) 12%, transparent); }
 .sc-market.warn { background: color-mix(in srgb, var(--warn, #f0b429) 16%, transparent); }

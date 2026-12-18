@@ -9,7 +9,8 @@
  * Its maths are lib/seasonality's, its days lib/seasonality-data's; the
  * settings are kept on the panel, read by `readSsn`.
  */
-import { createMemo, createResource, createSignal, For, Show, type JSX } from 'solid-js';
+import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
+import { shade } from '../lib/shade';
 import { Segmented } from '../components/controls';
 import { setOverlay, setShownPattern, setShownTrades } from '../app/ui';
 import { Icon } from '../lib/icons';
@@ -71,15 +72,6 @@ const HOW_TO_READ =
 const price = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: v >= 1000 ? 2 : 4 });
 /** A cell's figure: a signed per cent, without the sign of per cent (the header says it). */
 const cellText = (v: number | null, d: number) => (v == null ? '' : pct(v, d).replace('%', ''));
-
-/** A cell's colour: the theme's bull or bear mixed into the panel's surface, by strength. */
-function shade(t: number): JSX.CSSProperties | undefined {
-  if (!t) return undefined;
-  const mix = Math.round(8 + Math.abs(t) * 34);
-  const bg = `color-mix(in oklab, var(${t > 0 ? '--bull' : '--bear'}) ${mix}%, var(--surface))`;
-  // Its figure black or white on the shade, whichever reads (styles.css --bw): the theme's text fell under 4.5:1 on a strong one.
-  return { background: bg, color: `color(from ${bg} srgb var(--bw) var(--bw) var(--bw))` };
-}
 
 export function SeasonalityPanel(props: { panel: SeasonalityPanelState }) {
   const id = props.panel.id;
