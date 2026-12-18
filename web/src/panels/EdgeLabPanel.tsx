@@ -38,6 +38,7 @@ import {
   type Summary,
   type Mode,
   type MomentumConfig,
+  momentumWarnings,
   type Today,
   type TodayPairs,
   todayFor,
@@ -292,6 +293,12 @@ function MomentumResults(props: { file: RunFile; result: RunFile['result'] & obj
   return (
     <div class="el-results">
       <RunHead file={props.file} result={props.result} />
+      {/* The survivorship note is the view's own banner; the rest (a benchmark left out) here. */}
+      <Show when={momentumWarnings(props.result.warnings).length}>
+        <ul class="el-warnings" role="alert">
+          <For each={momentumWarnings(props.result.warnings)}>{(w) => <li>{w}</li>}</For>
+        </ul>
+      </Show>
       {props.children}
       <Notes result={props.result} />
     </div>

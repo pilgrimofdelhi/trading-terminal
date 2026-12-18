@@ -13,6 +13,7 @@ import {
   linePaths,
   type Matrix,
   matrixGroups,
+  momentumWarnings,
   type ModelSpec,
   pairCount,
   parseTodayPairs,
@@ -243,4 +244,10 @@ Deno.test('a pair and today\'s pairs read back', () => {
   assertEquals(parseTodayPairs({ run: null }), null);
   assertEquals(progressTxt({ phase: 'lists', done: 3, total: 9, day: null, trades: 0 }), "Building the screens' lists: 3 of 9 days");
   assert(progressFrac({ phase: 'lists', done: 9, total: 9, day: null, trades: 0 }) <= progressFrac({ phase: 'simulate', done: 0, total: 9, day: null, trades: 0 }));
+});
+
+Deno.test('a momentum run shows its other warnings beside the survivorship banner', () => {
+  const w = ['Survivorship: the universe is the stocks the store has bars for today.', 'NIFTY 200 is kept only from 2024-01-01: it does not cover the period\'s start, so it is left out rather than shown flat before its data.'];
+  assertEquals(momentumWarnings(w), [w[1]]);
+  assertEquals(momentumWarnings(undefined), []);
 });

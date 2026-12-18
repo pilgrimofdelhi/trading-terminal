@@ -699,6 +699,9 @@ export function linePaths(series: readonly (readonly number[])[], w: number, h: 
 }
 
 /** The momentum table's rows: label, tip, and the figure of a series' metrics. */
+/** A momentum run's warnings shown above its view: all but survivorship, which the view shows itself (e.g. a benchmark left out). */
+export const momentumWarnings = (warnings: readonly string[] | undefined): string[] => (warnings ?? []).filter((w) => !w.startsWith('Survivorship'));
+
 export const MOMENTUM_ROWS: { label: string; tip: string; of: (m: Metrics) => string; tone?: (m: Metrics) => string }[] = [
   { label: 'CAGR', tip: 'Compound annual growth over the period', of: (m) => pctTxt(m.cagrPct, 1, true), tone: (m) => toneOf(m.cagrPct) },
   { label: 'Total return', tip: 'From the start to the end', of: (m) => pctTxt(m.totalReturnPct, 0, true), tone: (m) => toneOf(m.totalReturnPct) },
