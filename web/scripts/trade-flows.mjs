@@ -18,6 +18,9 @@
  * - The colour picker's My colours: a colour saved from a chart's settings goes
  *   on the candles' body, is sent with the workspace, and is still there after
  *   a reload, in every picker; Delete removes it.
+ * - Pane maximize: RSI added from the picker, the price pane maximized leaves
+ *   RSI no height (its value read in the main legend); Escape restores; the
+ *   state survives a reload; a new indicator pane added meanwhile restores.
  *
  * Not run in CI. Against a built app served by `vite preview`:
  *
@@ -407,9 +410,69 @@ async function savedColours(browser) {
   await context.close();
 }
 
+/**
+ * The price pane maximized (ChartPanel's `.price-tools`): the other panes take no
+ * height and their studies' values move to the main legend; Escape on the chart
+ * restores; the state is saved with the layout; a pane added restores them all.
+ */
+async function paneMaximize(browser) {
+  const { context, page, errors } = await open(browser, { ...CHART, legendShut: false }, async () => null);
+  const addIndicator = async (name) => {
+    await page.locator('.chartcol button.tb', { hasText: 'Indicators' }).first().click({ timeout: 6000 });
+    await page.locator('.picker input.q').fill(name);
+    await page.waitForTimeout(400);
+    await page.locator('.picker .ind').first().click();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(1200);
+  };
+  const state = () =>
+    page.evaluate(() => {
+      const tops = [...document.querySelectorAll('.pane-legend')].map((e) => e.textContent ?? '');
+      const main = document.querySelector('.chartcol .legend:not(.pane-legend)')?.textContent ?? '';
+      const btn = document.querySelector('.price-tools button');
+      const doc = JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}');
+      return { paneLegends: tops.length, rsiInMain: /RSI/.test(main), pressed: btn?.getAttribute('aria-pressed'), label: btn?.getAttribute('aria-label'), paneMax: Object.values(doc.panels ?? {})[0]?.paneMax ?? null };
+    });
+  await addIndicator('RSI');
+  let s = await state();
+  check('panes: RSI added opens a pane of its own, the price pane gets its button', s.paneLegends === 1 && s.pressed === 'false' && s.label === 'Maximize pane', JSON.stringify(s));
+  // Its pane's own height, read from the engine's layout: the RSI legend's top inside the chart.
+  const rsiTop = () => page.locator('.pane-legend').first().evaluate((e) => e.getBoundingClientRect().top).catch(() => null);
+  const before = await rsiTop();
+  await page.locator('.canvasbox').first().hover();
+  await page.locator('.price-tools button').click();
+  await page.waitForTimeout(600);
+  s = await state();
+  check('panes: the price pane maximized hides the RSI pane (no legend, no height)', s.paneLegends === 0 && s.pressed === 'true' && s.label === 'Restore panes', JSON.stringify(s));
+  check('panes: the hidden RSI still runs, its value in the main legend', s.rsiInMain);
+  check('panes: the maximize is saved with the layout', s.paneMax === 'price', JSON.stringify(s));
+  // Escape on the focused chart, nothing selected and no menu open: restored.
+  await page.locator('.canvasbox').first().click({ position: { x: 300, y: 300 } });
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(600);
+  s = await state();
+  const after = await rsiTop();
+  check('panes: Escape restores the panes, RSI back at its height', s.paneLegends === 1 && s.pressed === 'false' && s.paneMax === null && before !== null && Math.abs((after ?? 0) - before) < 2, `${JSON.stringify(s)} top ${before} → ${after}`);
+  // Maximized again, then a reload: still maximized.
+  await page.locator('.canvasbox').first().hover();
+  await page.locator('.price-tools button').click();
+  await page.waitForTimeout(1500);
+  await page.reload();
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  await page.waitForTimeout(2000);
+  s = await state();
+  check('panes: after a reload the price pane is still maximized', s.paneLegends === 0 && s.pressed === 'true' && s.paneMax === 'price', JSON.stringify(s));
+  // A new indicator pane while maximized: every pane comes back, so it is not added unseen.
+  await addIndicator('MACD');
+  s = await state();
+  check('panes: adding a pane while maximized restores the panes', s.paneLegends === 2 && s.pressed === 'false' && s.paneMax === null, JSON.stringify(s));
+  check('panes: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize]]) {
     try {
       await flow(browser);
     } catch (e) {

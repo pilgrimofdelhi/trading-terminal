@@ -869,13 +869,16 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .canvasbox .pane-tools:hover { opacity: 1; }
 .pane-tools button { display: flex; padding: 2px 3px; color: var(--muted); }
 .pane-tools button:hover { color: var(--primary); }
+.pane-tools button.on { color: var(--primary); }
 .pane-tools .more { display: none; }
+/* Reached by Tab, and a maximized pane's Restore kept in sight: the one sign the other panes are hidden. */
+.pane-tools.on, .pane-tools:focus-within { opacity: 1; }
 /* On a touch screen, always shown and solid, but folded behind one button till tapped:
    the pane's legend keeps the room, its rows wrapping short of the buttons. */
 @media (hover: none) {
   .pane-tools { opacity: 1; }
   .pane-tools .more { display: flex; }
-  .pane-tools:not(.open) > button:not(.more) { display: none; }
+  .pane-tools:not(.open, .price-tools) > button:not(.more) { display: none; }
   .legend.pane-legend { max-width: calc(100% - 110px); }
   .legend.pane-legend .layer { flex-wrap: wrap; max-width: 100%; }
 }

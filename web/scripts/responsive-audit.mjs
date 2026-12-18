@@ -59,6 +59,8 @@ const PANELS = [
   // Bodies as wide as their volume: the same header, its style named Volume candles.
   ['chart-volcandles', { type: 'chart', volCandles: true }],
   ['chart-rs', { type: 'chart', studies: 'fx-tradoor.rsindex:1:2' }],
+  // The price pane maximized over RSI and MACD: its Restore button shown at the pane's top right, their values in the main legend.
+  ['chart-panemax', { type: 'chart', studies: 'rsi:14,macd:12:26:9', legendShut: false, paneMax: 'price' }],
   ['chart-pine', { type: 'chart', studies: 'fx-tradoor.emaribbon,fx-tradoor.dpz,fx-tradoor.rsiribbon,fx-tradoor.trendstrength' }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],

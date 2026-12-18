@@ -90,6 +90,8 @@ const PANELS = [
   ['chart-volcandles', { type: 'chart', volCandles: true }],
   // Relative strength vs index in its pane, as a line and as % performance (lib/rs-index).
   ['chart-rs', { type: 'chart', studies: 'fx-tradoor.rsindex' }],
+  // The price pane maximized over RSI and MACD: its Restore button shown at the pane's top right, their values in the main legend.
+  ['chart-panemax', { type: 'chart', studies: 'rsi:14,macd:12:26:9', legendShut: false, paneMax: 'price' }],
   ['chart-rs-pct', { type: 'chart', studies: 'fx-tradoor.rsindex:1:2' }],
   // The owner's Pine ports: an overlay with its table and coloured candles, two panes with a table and a label.
   ['chart-emaribbon', { type: 'chart', studies: 'fx-tradoor.emaribbon' }],
