@@ -3,7 +3,20 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import {
   type BtTrade,
+  cellGrid,
+  cellShade,
+  columnsOf,
   curvePaths,
+  expectedFalse,
+  exitId,
+  groupScreens,
+  linePaths,
+  type Matrix,
+  matrixGroups,
+  type ModelSpec,
+  pairCount,
+  parseTodayPairs,
+  parseVariant,
   DEFAULT_CHOICES,
   edgeApi,
   exitTxt,
@@ -87,7 +100,7 @@ Deno.test('progress reads in words and as a share', () => {
   assertEquals(progressTxt(null), 'Starting…');
   assertEquals(progressTxt({ phase: 'prepare', done: 25, total: 100, day: null, trades: 0 }), 'Reading daily bars: 25 of 100 stocks');
   assert(progressTxt({ phase: 'simulate', done: 3, total: 10, day: '2025-01-06', trades: 7 }).includes('7 trades'));
-  assertEquals(progressFrac({ phase: 'prepare', done: 50, total: 100, day: null, trades: 0 }), 0.075);
+  assert(Math.abs(progressFrac({ phase: 'prepare', done: 50, total: 100, day: null, trades: 0 }) - 0.15) < 1e-12);
   assertEquals(progressFrac({ phase: 'simulate', done: 10, total: 10, day: null, trades: 0 }), 1);
 });
 
@@ -175,4 +188,59 @@ Deno.test('names added from the A+ list come in asking first, whatever the plan\
     { market: 'index:TITAN_NS', mode: 'auto', product: 'mis' },
     { market: 'index:INFY_NS', mode: 'confirm', product: 'auto' },
   ]);
+});
+
+
+Deno.test('the matrix\'s columns, pairs and luck, as the server names them', () => {
+  const models: ModelSpec[] = [
+    { id: 'pdh', label: 'S1', model: { kind: 'pdh' }, exits: [{ kind: 'rulebook' }, { kind: 'holdClose' }, { kind: 'trailOnly' }, { kind: 'wideTrail', atrMult: 2 }] },
+    { id: 'orb5', label: 'ORB', model: { kind: 'orb', minutes: 5, topK: 20, requireUp: true, stop: { kind: 'atrFrac', frac: 0.1 } }, exits: [] },
+    { id: 'dip', label: 'Dip', model: { kind: 'dip', trigger: { kind: 'rsi2', below: 10 }, entry: { kind: 'open' }, stop: { kind: 'atr', mult: 2 }, exitMa: 5, maxDays: 10, mtf: false }, exits: [{ kind: 'holdClose' }] },
+  ];
+  assertEquals(columnsOf(models).map((c) => c.id), ['pdh.rb', 'pdh.close', 'pdh.trail', 'pdh.wide20', 'orb5.rb', 'dip']);
+  assertEquals(exitId({ kind: 'wideTrail', atrMult: 1.5 }), 'wide15');
+  assertEquals(pairCount(34, models), 204);
+  assertEquals(expectedFalse(200), 10);
+});
+
+Deno.test('screens grouped in the panel\'s order; the matrix by row and column', () => {
+  const g = groupScreens([
+    { id: 'gainers', name: 'Top gainers', group: 'Classic', about: '', default: true },
+    { id: 'top-picks', name: 'Top Picks', group: 'Best', about: '', default: true },
+    { id: 'vcp', name: 'VCP', group: 'Minervini', about: '', default: true },
+    { id: 'x', name: 'X', group: 'Other', about: '', default: false },
+  ]);
+  assertEquals(g.map((x) => x.group), ['Best', 'Minervini', 'Classic', 'Other']);
+  const v = (kind: string) => ({ kind, text: '' });
+  const cell = (row: number, col: number, e: number, kind: string, trades = 100) => ({ pair: `${row}~${col}`, row, col, trades, winRate: 40, expectancyR: e, net: 0, ci90: null, ciAdj: null, pValue: null, holm: false, inExpectancyR: e, oosTrades: 30, oosExpectancyR: e, verdict: v(kind) });
+  const m: Matrix = {
+    rows: [{ id: 'a', name: 'A', group: 'Classic', daysWithNames: 9, avgNames: 3 }, { id: 'b', name: 'B', group: 'Best', daysWithNames: 9, avgNames: 3 }],
+    cols: [{ id: 'pdh.rb', model: 'S1', exit: 'rulebook exits', label: 'S1 · rulebook exits' }, { id: 'dip', model: 'Dip', exit: null, label: 'Dip' }],
+    cells: [cell(0, 0, -0.2, 'noEdge'), cell(1, 1, 0.5, 'edge'), cell(1, 0, 0.1, 'inconclusive'), cell(0, 1, 0.3, 'insufficient', 5)],
+    pairs: 4, judged: 3, minTrades: 50, familyAlpha: 0.05, expectedFalse: 0.15, naiveEdges: 2, edges: 1, method: '',
+  };
+  const grid = cellGrid(m);
+  assertEquals(grid[1]![1]!.verdict.kind, 'edge');
+  assertEquals(grid[0]![0]!.expectancyR, -0.2);
+  assertEquals(matrixGroups(m), [{ group: 'Best', rows: [1] }, { group: 'Classic', rows: [0] }]);
+  assertEquals(cellShade(grid[1]![1]!), { tone: 'pos', alpha: 1 });
+  assertEquals(cellShade(grid[1]![0]!).tone, 'warn', 'positive but not proven');
+  assertEquals(cellShade(grid[0]![0]!).tone, 'neg');
+  assertEquals(cellShade(grid[0]![1]!), { tone: 'flat', alpha: 0 });
+});
+
+Deno.test('equity lines share one log scale', () => {
+  const { paths, lo, hi } = linePaths([[100, 200, 400], [100, 100, 100]], 100, 100);
+  assertEquals([lo, hi], [100, 400]);
+  assertEquals(paths[0], 'M0.0,100.0L50.0,50.0L100.0,0.0', 'doubling is the same height each time');
+  assertEquals(paths[1], 'M0.0,100.0L50.0,100.0L100.0,100.0');
+});
+
+Deno.test('a pair and today\'s pairs read back', () => {
+  assertEquals(parseVariant({ id: 'x' }), null);
+  assert(parseVariant({ id: 'x', summary: {}, trades: [], curve: [] }) !== null);
+  assertEquals(parseTodayPairs({ run: null, pairs: [] })?.pairs.length, 0);
+  assertEquals(parseTodayPairs({ run: null }), null);
+  assertEquals(progressTxt({ phase: 'lists', done: 3, total: 9, day: null, trades: 0 }), "Building the screens' lists: 3 of 9 days");
+  assert(progressFrac({ phase: 'lists', done: 9, total: 9, day: null, trades: 0 }) <= progressFrac({ phase: 'simulate', done: 0, total: 9, day: null, trades: 0 }));
 });

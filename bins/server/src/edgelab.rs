@@ -46,6 +46,10 @@ use crate::trade::api::Auth;
 
 /// Runs kept; older ones are removed when a new one starts.
 pub const KEEP: usize = 40;
+/// Shortlist runs kept (each holds hundreds of pairs' files).
+pub const KEEP_SHORTLISTS: usize = 8;
+/// A shortlist pair's file keeps its latest trades, this many (its figures are on all of them).
+pub const PAIR_TRADES: usize = 1000;
 /// The most a request's body may be.
 pub const MAX_BODY: usize = 64 * 1024;
 /// 5-min store files kept decoded while a run reads them.
@@ -458,8 +462,12 @@ impl EdgeLab {
         if let Err(e) = tradoor_brokers::config::private_dir(&self.dir).and_then(|()| tradoor_brokers::config::private_dir(&dir)) {
             return tracing::warn!(error = %e, "edgelab: a run's pairs could not be written");
         }
-        for v in std::mem::take(&mut result.variants) {
+        for mut v in std::mem::take(&mut result.variants) {
             let Some(name) = pair_file(&v.id) else { continue };
+            if v.trades.len() > PAIR_TRADES {
+                v.trades_total = Some(v.trades.len());
+                v.trades.drain(..v.trades.len() - PAIR_TRADES);
+            }
             match serde_json::to_vec(&v) {
                 Ok(b) => {
                     if let Err(e) = tradoor_brokers::config::write_private(&dir.join(name), &b) {
@@ -625,6 +633,9 @@ impl EdgeLab {
         for m in self.metas().into_iter().filter(|m| m.status != "running").skip(KEEP) {
             self.remove_run(&m.id);
         }
+        for m in self.metas().into_iter().filter(|m| m.status != "running" && m.mode == Mode::Shortlists).skip(KEEP_SHORTLISTS) {
+            self.remove_run(&m.id);
+        }
     }
 
     /// Whether a run is going on (tests).
@@ -670,6 +681,13 @@ impl EdgeLab {
         let Some(f) = self.metas().into_iter().filter(|m| m.status == "done" && m.mode == Mode::Shortlists).find_map(|m| self.load(&m.id)) else {
             return json!({ "run": null, "pairs": [] });
         };
+        today_pairs_of(&f, (self.source)().as_ref(), &self.defaults())
+    }
+}
+
+/// Today's names of `f`'s passing pairs (see [`EdgeLab::today_pairs`]).
+pub fn today_pairs_of(f: &RunFile, src: &dyn DataSource, defaults: &RunConfig) -> Value {
+    {
         let Some(mx) = f.result.as_ref().and_then(|r| r.matrix.as_ref()) else { return json!({ "run": null, "pairs": [] }) };
         let run = json!({ "id": f.meta.id, "finishedAt": f.meta.finished_at, "from": f.meta.from, "to": f.meta.to, "pairs": mx.pairs, "judged": mx.judged, "edges": mx.edges, "expectedFalse": mx.expected_false });
         let passed: Vec<&tradoor_edgelab::matrix::Cell> = mx.cells.iter().filter(|c| c.verdict.kind == "edge").collect();
@@ -677,12 +695,12 @@ impl EdgeLab {
             return json!({ "run": run, "pairs": [] });
         }
         let mut cfg = f.config.clone();
-        cfg.settings = self.defaults().settings;
+        cfg.settings = defaults.settings.clone();
         let mut screens: Vec<String> = passed.iter().filter_map(|c| mx.rows.get(c.row).map(|r| r.id.clone())).collect();
         screens.sort();
         screens.dedup();
         cfg.shortlist.screens = screens;
-        let latest = tradoor_edgelab::shortlist::latest_lists((self.source)().as_ref(), &cfg);
+        let latest = tradoor_edgelab::shortlist::latest_lists(src, &cfg);
         let as_of = latest.as_ref().map(|l| day_str(l.0));
         let lists: HashMap<String, Vec<tradoor_edgelab::shortlist::ListName>> = latest.map(|l| l.1.into_iter().collect()).unwrap_or_default();
         let models: HashMap<String, tradoor_edgelab::config::Model> = cfg.shortlist.models.iter().flat_map(|m| m.columns().into_iter().map(|(id, _)| (id, m.model))).collect();

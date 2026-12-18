@@ -329,7 +329,8 @@ fn a_momentum_run_against_nifty() {
 #[test]
 #[ignore]
 fn time_a_shortlist_run() {
-    let m = generate(Spec { stocks: 200, days: 600, intraday_days: 250, ..Spec::default() });
+    let n: usize = std::env::var("EL_STOCKS").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
+    let m = generate(Spec { stocks: n, days: 450, intraday_days: 200, ..Spec::default() });
     let cfg = RunConfig { mode: Mode::Shortlists, shortlist: ShortlistConfig::default(), ..RunConfig::default() };
     let t = std::time::Instant::now();
     let phase = std::sync::Mutex::new((String::new(), std::time::Instant::now()));

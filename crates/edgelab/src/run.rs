@@ -88,6 +88,9 @@ pub struct VariantResult {
     pub watched: usize,
     pub no_fundamentals: usize,
     pub trades: Vec<TradeRecord>,
+    /// When the trades kept are fewer than the trades the figures are on (a shortlist pair keeps its latest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trades_total: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -507,5 +510,6 @@ pub fn result_from(v: &Variant, trades: &[TradeRecord], equity: &[crate::sim::Eq
         watched,
         no_fundamentals: no_fund,
         trades,
+        trades_total: None,
     }
 }

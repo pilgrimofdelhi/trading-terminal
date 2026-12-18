@@ -315,6 +315,24 @@ fn snapshot() {
     let found = file.result.as_ref().unwrap().variants[0].clone();
     let tested = json!({ "runId": file.meta.id, "finishedAt": file.meta.finished_at, "from": found.from, "to": found.to, "summary": found.summary, "outSample": found.out_sample, "verdict": found.verdict });
     std::fs::write(out.join("today.json"), json!({ "list": list, "tested": tested }).to_string()).unwrap();
+    // A shortlist run: the matrix, one pair's file, today's passing pairs.
+    let mut screens = tradoor_edgelab::config::default_screens();
+    screens.push("universe".into());
+    let sl = RunConfig { mode: Mode::Shortlists, bootstrap: 1000, shortlist: tradoor_edgelab::config::ShortlistConfig { screens, min_trades: 30, ..Default::default() }, ..cfg.clone() };
+    let mut r = tradoor_edgelab::run(&m, &sl, &std::sync::atomic::AtomicBool::new(false), &|_| {}).unwrap();
+    let pairs = std::mem::take(&mut r.variants);
+    let best = pairs.iter().filter(|p| p.summary.trades >= 30).max_by(|a, b| a.summary.expectancy_r.total_cmp(&b.summary.expectancy_r)).cloned().unwrap_or_else(|| pairs[0].clone());
+    let f = RunFile { meta: meta_of("20261217-061500-b2c3d4", "done", now_ms(), &sl, Some(&r), None), config: sl.clone(), result: Some(r) };
+    std::fs::write(out.join("sl-run.json"), serde_json::to_string(&f).unwrap()).unwrap();
+    std::fs::write(out.join("pair.json"), serde_json::to_string(&best).unwrap()).unwrap();
+    std::fs::write(out.join("today-pairs.json"), today_pairs_of(&f, &m, &cfg).to_string()).unwrap();
+    // A momentum run on a longer daily history.
+    let long = generate(Spec { stocks: 120, days: 1500, intraday_days: 0, seed: 7, ..Spec::default() });
+    let mc = RunConfig { mode: Mode::Momentum, momentum: tradoor_edgelab::config::MomentumConfig { universe: 80, top_n: 15, ..Default::default() }, ..cfg.clone() };
+    let r = tradoor_edgelab::run(&long, &mc, &std::sync::atomic::AtomicBool::new(false), &|_| {}).unwrap();
+    let mf = RunFile { meta: meta_of("20261217-071500-c3d4e5", "done", now_ms(), &mc, Some(&r), None), config: mc, result: Some(r) };
+    std::fs::write(out.join("mom-run.json"), serde_json::to_string(&mf).unwrap()).unwrap();
+    std::fs::write(out.join("runs.json"), serde_json::to_string(&json!({ "runs": [f.meta, mf.meta, file.meta] })).unwrap()).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

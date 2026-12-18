@@ -227,7 +227,7 @@ impl SwingSim {
             let (st, basis) = match stop {
                 DipStop::PullbackLow => (floor_tick(c.facts.low3 - tick, tick), "pullbackLow"),
                 DipStop::Atr { mult } => match c.facts.atr {
-                    Some(a) => (floor_tick(px - mult * a, tick), "atr"),
+                    Some(a) => (floor_tick(px - mult * a, tick), "atrMult"),
                     None => continue,
                 },
             };

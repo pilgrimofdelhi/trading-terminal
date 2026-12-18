@@ -303,11 +303,16 @@ export function answer(path, q) {
       return EDGE_LAB.runs;
     case '/api/edgelab/today':
       return EDGE_LAB.today;
+    case '/api/edgelab/today/pairs':
+      return EDGE_LAB.todayPairs;
     case '/api/edgelab/coverage':
       return EDGE_LAB.coverage;
     case '/api/workspaces/default':
       return undefined;
     default:
+      if (path.includes('/pairs/')) return EDGE_LAB.pair;
+      if (path === `/api/edgelab/runs/${EL_SL_RUN.id}`) return EDGE_LAB.slRun;
+      if (path === `/api/edgelab/runs/${EL_MOM_RUN.id}`) return EDGE_LAB.momRun;
       if (path.startsWith('/api/edgelab/runs/')) return EDGE_LAB.run;
       if (path.startsWith('/api/journal/trades/')) return { ...TRADE, bars: candles('MACPOWER', 60).map((r) => [r[0], r[1], r[2], r[3], r[4], r[5]]), stopMoves: [{ ts: NOW, why: 'initial', from: null, to: 2_350 }], timeline: [{ ts: NOW, kind: 'fill', text: 'Bought 1,818 at ₹2,401.60' }] };
       return undefined;
@@ -357,10 +362,53 @@ const EL_RESULT = {
   notes: ['Rules are the live engine’s (tradoor-engine): entry evaluate_bar, sizing and the risk book’s checks, the position manager’s stop, +4% partial, breakeven, 5-min trail and 15:15 square-off.', 'Universe: stocks with daily bars on the day (delisted ones the data lacks are missing: survivorship bias), 20-day average traded value ≥ ₹10 cr, previous close ≥ ₹50.'],
 };
 const EL_PICK = (i) => ({ symbol: `${STOCKS[i % STOCKS.length][0]}_NS`, ticker: STOCKS[i % STOCKS.length][0], sector: SECTOR_NAMES[(i * 5) % SECTOR_NAMES.length], close: 12_345.65 - i * 321, trigger: 12_456.7, distPct: 0.12 + i * 0.13, atr: 234.5, avgValueCr: 1_234.5, rs3m: i % 3 ? 12.3 : -4.5, salesYoy: 31.2 + i, profitYoy: i % 4 ? 123.4 : null, score: 87 - i * 4, near: 36.2, strength: 30, growth: 21 });
+// The shortlist mode's matrix and the momentum portfolio (panels/edgelab-modes): long screen and model names, every verdict.
+const EL_SCREENS = [['top-picks', 'Top Picks', 'Best'], ['trend-template', 'Trend template', 'Minervini'], ['vcp', 'VCP (volatility contraction)', 'Minervini'], ['htf', 'High tight flag', 'Minervini'], ['pocket-pivot', 'Pocket pivot', 'Minervini'], ['ti65', 'TI65 strong trend', 'Stockbee'], ['episodic-pivot', 'Episodic pivot', 'Stockbee'], ['strongest-vs-nifty', 'Strongest vs NIFTY', 'Relative strength'], ['rs-leads-price', 'RS line leads price', 'Relative strength'], ['high-delivery-up', 'High delivery, price up', 'Delivery'], ['breakout50', '50-day breakout', 'Classic'], ['gainers', 'Top gainers', 'Classic'], ['growth-leaders', 'Growth leaders (CAN SLIM)', 'Growth'], ['vol25-above-50', 'Volume 2.5× · above 50-day', 'Yours']];
+const EL_COLS = [['pdh.rb', 'S1 · PDH breakout', 'rulebook exits'], ['pdh.close', 'S1 · PDH breakout', 'hold to close'], ['pdh.trail', 'S1 · PDH breakout', 'trail only'], ['pdh.wide20', 'S1 · PDH breakout', 'wide trail 2×ATR'], ['orb5.close', 'ORB 5m · in play', 'hold to close'], ['orb5.rb', 'ORB 5m · in play', 'rulebook exits'], ['dip', 'Dip in a strong stock', null]];
+const EL_KINDS = ['noEdge', 'inconclusive', 'insufficient', 'decays', 'edge'];
+const EL_CELL = (row, col) => {
+  const k = (row * 7 + col * 3) % 11;
+  const kind = k === 4 ? 'edge' : k < 4 ? EL_KINDS[k] : 'noEdge';
+  const e = kind === 'noEdge' ? -0.31 + k * 0.01 : kind === 'insufficient' ? 1.23 : kind === 'decays' ? 0.18 : kind === 'edge' ? 0.42 : 0.09;
+  const trades = kind === 'insufficient' ? 12 : 1_234 - row * 37 - col * 11;
+  return { pair: `${EL_SCREENS[row][0]}~${EL_COLS[col][0]}`, row, col, trades, winRate: 38.4, expectancyR: e, net: e * 1_23_45_678, ci90: kind === 'insufficient' ? null : [e - 0.12, e + 0.12], ciAdj: kind === 'insufficient' ? null : [e - 0.25, e + 0.25], pValue: kind === 'insufficient' ? null : 0.0123, holm: kind === 'edge', inExpectancyR: e + 0.05, oosTrades: kind === 'insufficient' ? 3 : 345, oosExpectancyR: kind === 'decays' ? -0.12 : e - 0.04, verdict: { kind, text: `${kind}: ${trades} trades, a long sentence that explains the corrected interval and the out-of-sample check in plain words.` } };
+};
+const EL_MATRIX = {
+  rows: EL_SCREENS.map(([id, name, group], i) => ({ id, name, group, daysWithNames: 1_234 - i * 50, avgNames: i % 3 ? 12.3 : 123.4 })),
+  cols: EL_COLS.map(([id, model, exit]) => ({ id, model, exit, label: exit ? `${model} · ${exit}` : model })),
+  cells: EL_SCREENS.flatMap((_, r) => EL_COLS.map((__, c) => EL_CELL(r, c))),
+  pairs: 98, judged: 87, minTrades: 50, familyAlpha: 0.05, expectedFalse: 4.35, naiveEdges: 11, edges: 3,
+  method: 'Each pair with at least 50 trades is tested one-sided (expectancy over its day-clustered bootstrap standard error); Holm’s step-down over the 87 judged pairs keeps the chance of any false edge at 5%; the corrected interval is Bonferroni’s (±3.25 standard errors); an edge also needs at least 15 out-of-sample trades with a positive expectancy.',
+};
+const EL_SL_CONFIG = { ...EL_CONFIG, mode: 'shortlists', shortlist: { screens: EL_SCREENS.map((s) => s[0]), models: [], minTrades: 50, familyAlpha: 0.05 } };
+const EL_SL_RUN = { ...EL_RUN, id: '20261217-061500-b2c3d4', mode: 'shortlists', pairs: 98, judged: 87, edges: 3, variants: [] };
+const EL_MCURVE = (k) => Array.from({ length: 400 }, (_, i) => [`2019-${String(1 + Math.floor(i / 34) % 12).padStart(2, '0')}-${String(1 + (i % 28)).padStart(2, '0')}`, Math.round(1_00_00_000 * Math.exp(i * (0.0009 - k * 0.0002) + 0.06 * Math.sin(i / (19 + k)))) ]);
+const EL_METRICS = (k) => ({ start: 1_00_00_000, end: 3_45_67_890 - k * 50_00_000, totalReturnPct: 245.7 - k * 50, cagrPct: 18.9 - k * 3.1, volPct: 21.3, sharpe: 0.74 - k * 0.1, sortino: 1.02, maxDdPct: 34.5 + k, worstMonthPct: -18.7, bestMonthPct: 14.2, monthsUpPct: 58.3, monthsBeatPct: k === 4 ? null : 54.2, turnoverPct: k === 4 ? null : 123.4, costs: k === 4 ? null : 12_34_567.8 });
+const EL_MOMENTUM = {
+  portfolios: ['Top 25 by 12-1 month return', 'Top 25 by 12-1 month return, cash under NIFTY’s 200-day', 'Top 25 by Volatility-adjusted 6 & 12 months', 'Top 25 by Volatility-adjusted 6 & 12 months, cash under NIFTY’s 200-day'].map((label, k) => ({
+    id: ['m12-1', 'm12-1-regime', 'mvol', 'mvol-regime'][k], label, score: k < 2 ? 'twelveOne' : 'volAdjusted', regime: k % 2 === 1, metrics: EL_METRICS(k), curve: EL_MCURVE(k),
+    years: Array.from({ length: 8 }, (_, y) => ({ year: 2019 + y, retPct: (y % 3 ? 1 : -1) * (12.3 + y * 4.1), benchPct: y === 7 ? null : 9.8 - y })), rebalances: 95, inCash: k % 2 ? 17 : 0, avgNames: 24.6,
+    holdings: STOCKS.slice(0, 12).map(([t]) => ({ symbol: `${t}_NS`, qty: 1_234, entry: 2_345.6, last: 2_567.8 })),
+  })),
+  benchmarks: [{ id: 'nifty50', label: 'NIFTY 50 bought and held', metrics: EL_METRICS(4), curve: EL_MCURVE(2) }],
+  avgUniverse: 300, rebalances: 95,
+  survivorship: 'Survivorship: the universe is the stocks the store has bars for today. Companies delisted, merged away or suspended before the store began are missing, and those are disproportionately past losers, so a momentum portfolio’s history leans optimistic, maybe by a few percent a year. Prices are back-adjusted for splits and bonuses but carry no dividends (NIFTY’s price index neither).',
+};
+const EL_MOM_RUN = { ...EL_RUN, id: '20261217-071500-c3d4e5', mode: 'momentum', variants: [] };
+const EL_PAIR = { ...EL_VARIANT(0), id: 'trend-template~pdh.rb', label: 'Trend template · S1 · PDH breakout · rulebook exits', tradesTotal: 4_321, breakdowns: { ...EL_VARIANT(0).breakdowns, rank: ['1–5', '6–15', '16–50', '51+'].map((key, i) => EL_ROW(key, i)) } };
+const EL_TODAY_PAIRS = {
+  run: { id: EL_SL_RUN.id, finishedAt: NOW - DAY, from: '2020-01-31', to: '2026-12-15', pairs: 98, judged: 87, edges: 2, expectedFalse: 4.35 }, asOf: '2026-12-15',
+  pairs: [0, 1].map((k) => ({ pair: `vcp~${k ? 'dip' : 'pdh.close'}`, screen: 'vcp', screenName: 'VCP (volatility contraction)', column: k ? 'dip' : 'pdh.close', label: k ? 'Dip in a strong stock' : 'S1 · PDH breakout · hold to close', intraday: !k, trades: 1_234, expectancyR: 0.42, winRate: 41.2, ci90: [0.3, 0.54], ciAdj: [0.17, 0.67], oosTrades: 345, oosExpectancyR: 0.38, verdict: { kind: 'edge', text: 'Edge after the correction.' }, names: STOCKS.map(([t], i) => ({ symbol: `${t}_NS`, ticker: t, rank: i + 1, close: 1_234.5, signal: k ? i % 3 === 0 : null })) })),
+};
+
 export const EDGE_LAB = {
   setups: { setups: [{ id: 'pdh-breakout', name: 'S1 · PDH breakout', description: 'The rulebook’s entry: price crosses the previous day’s high, a 5-min candle closes above it with time-of-day RVol ≥ 2, 09:15–14:00, not more than 3% above PDH. Stop, size, partial at +4%, breakeven, 5-min trail and the 15:15 square-off are the live engine’s.', presets: [] }], filters: [], defaults: EL_CONFIG },
-  runs: { runs: [EL_RUN, { ...EL_RUN, id: '20261215-101500-d4e5f6', status: 'failed', error: 'no 5-min bars kept for any stock: the entry rule needs them', variants: EL_RUN.variants.slice(0, 1) }] },
+  runs: { runs: [EL_RUN, EL_SL_RUN, EL_MOM_RUN, { ...EL_RUN, id: '20261215-101500-d4e5f6', status: 'failed', error: 'no 5-min bars kept for any stock: the entry rule needs them', variants: EL_RUN.variants.slice(0, 1) }] },
   run: { ...EL_RUN, config: EL_CONFIG, result: EL_RESULT },
+  slRun: { ...EL_SL_RUN, config: EL_SL_CONFIG, result: { ...EL_RESULT, mode: 'shortlists', setup: 'shortlists', setupName: 'Shortlists × entry models', variants: [], matrix: EL_MATRIX, warnings: ['98 pairs tested (87 with at least 50 trades): at the usual 90% interval about 4 of them would look like an edge by luck alone. Verdicts here use Holm’s correction across the judged pairs and need the out-of-sample part to agree.'] } },
+  momRun: { ...EL_MOM_RUN, config: { ...EL_CONFIG, mode: 'momentum' }, result: { ...EL_RESULT, mode: 'momentum', setup: 'momentum', setupName: 'Cross-sectional momentum', variants: [], momentum: EL_MOMENTUM, warnings: [EL_MOMENTUM.survivorship] } },
+  pair: EL_PAIR,
+  todayPairs: EL_TODAY_PAIRS,
   today: {
     list: { asOf: '2026-12-15', variant: 'c', label: 'S1 + growth (sales and profit YoY > 25%)', filters: ['Sales YoY > 25%', 'Net profit YoY > 25%'], nearPdhPct: 2, niftyAboveSma: true, breadth: 61.2, picks: Array.from({ length: 12 }, (_, i) => EL_PICK(i)), stocks: 2_345, liquid: 812, noFundamentals: 123 },
     tested: { runId: EL_RUN.id, finishedAt: NOW - DAY, from: '2024-05-20', to: '2026-12-15', summary: EL_SUMMARY(0), outSample: EL_SUMMARY(1), verdict: { kind: 'edge', text: 'Positive expectancy in both halves.' } },

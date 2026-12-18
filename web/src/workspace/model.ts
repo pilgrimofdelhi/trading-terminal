@@ -328,6 +328,8 @@ export interface TradeJournalPanelState extends PanelBase {
 export interface EdgeLabPanelState extends PanelBase {
   type: 'edgelab';
   tab: 'run' | 'results' | 'trades' | 'today' | 'coverage';
+  /** The run shown on Results and Trades (the newest when absent or gone). */
+  runId?: string;
 }
 
 /** Company announcements filed with NSE; see panels/FilingsPanel. */
@@ -711,7 +713,10 @@ function readPanel(id: string, raw: unknown): Panel | null {
     p.rotation = raw.rotation === true || undefined;
   }
   if (p.type === 'financials' && ['profit-loss', 'balance-sheet', 'cash-flow', 'ratios', 'shareholding'].includes(raw.view as string)) p.view = raw.view as typeof p.view;
-  if (p.type === 'edgelab' && ['results', 'trades', 'today', 'coverage'].includes(raw.tab as string)) p.tab = raw.tab as typeof p.tab;
+  if (p.type === 'edgelab') {
+    if (['results', 'trades', 'today', 'coverage'].includes(raw.tab as string)) p.tab = raw.tab as typeof p.tab;
+    if (typeof raw.runId === 'string' && /^[A-Za-z0-9-]{1,40}$/.test(raw.runId)) p.runId = raw.runId;
+  }
   if (p.type === 'seasonality') {
     if (raw.view === 'quarter' || raw.view === 'year') p.view = raw.view;
     if (isObj(raw.ssn) && JSON.stringify(raw.ssn).length <= 2_000) p.ssn = raw.ssn;

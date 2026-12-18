@@ -101,6 +101,8 @@ const PANELS = [
   ['edgelab-results', { type: 'edgelab', tab: 'results' }],
   ['edgelab-trades', { type: 'edgelab', tab: 'trades' }],
   ['edgelab-today', { type: 'edgelab', tab: 'today' }],
+  ['edgelab-matrix', { type: 'edgelab', tab: 'results', runId: '20261217-061500-b2c3d4' }],
+  ['edgelab-momentum', { type: 'edgelab', tab: 'results', runId: '20261217-071500-c3d4e5' }],
   ['edgelab-coverage', { type: 'edgelab', tab: 'coverage' }],
   ['filings', { type: 'filings', scope: 'all' }],
   ['financials', { type: 'financials' }],

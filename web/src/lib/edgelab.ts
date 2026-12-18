@@ -37,7 +37,49 @@ export interface RunSettings {
   [k: string]: unknown;
 }
 
+export type Mode = 'universe' | 'shortlists' | 'momentum';
+export type OrbStop = { kind: 'orLow' } | { kind: 'atrFrac'; frac: number };
+export type DipTrigger = { kind: 'downDays'; n: number } | { kind: 'rsi2'; below: number };
+export type DipEntry = { kind: 'open' } | { kind: 'limitBelow'; pct: number };
+export type DipStop = { kind: 'pullbackLow' } | { kind: 'atr'; mult: number };
+export type Model =
+  | { kind: 'pdh' }
+  | { kind: 'orb'; minutes: number; topK: number; requireUp: boolean; stop: OrbStop }
+  | { kind: 'dip'; trigger: DipTrigger; entry: DipEntry; stop: DipStop; exitMa: number; maxDays: number; mtf: boolean };
+export type ExitVariant = { kind: 'rulebook' } | { kind: 'holdClose' } | { kind: 'trailOnly' } | { kind: 'wideTrail'; atrMult: number };
+
+/** An entry model with the exits it runs with: a family of the matrix's columns. */
+export interface ModelSpec {
+  id: string;
+  label: string;
+  model: Model;
+  exits: ExitVariant[];
+}
+
+export interface ShortlistConfig {
+  screens: string[];
+  models: ModelSpec[];
+  minTrades: number;
+  familyAlpha: number;
+}
+
+export type MomentumScore = 'twelveOne' | 'volAdjusted';
+
+export interface MomentumConfig {
+  scores: MomentumScore[];
+  months: number;
+  universe: number;
+  topN: number;
+  buffer: number;
+  regime: boolean;
+  slippagePct: number;
+  rfPct: number;
+}
+
 export interface RunConfig {
+  mode?: Mode;
+  shortlist?: ShortlistConfig;
+  momentum?: MomentumConfig;
   setup: string;
   variants: Variant[];
   from: string | null;
@@ -77,6 +119,7 @@ export interface Summary {
   returnPct: number;
   cagrPct: number | null;
   ci90: [number, number] | null;
+  seR?: number | null;
   enough: boolean;
   days: number;
   from: string | null;
@@ -152,6 +195,9 @@ export interface BtTrade {
   rs3m: number | null;
   salesYoy: number | null;
   profitYoy: number | null;
+  /** Shortlists: the stock's place on its list that day; ORB: its opening range's volume over the usual. */
+  rank?: number | null;
+  orRvol?: number | null;
 }
 
 export interface Counters {
@@ -165,6 +211,8 @@ export interface Counters {
   filteredIntraday: number;
   carried: number;
   reviewDailyNifty: number;
+  stopsPlaced?: number;
+  untriggered?: number;
 }
 
 export interface VariantResult {
@@ -185,6 +233,105 @@ export interface VariantResult {
   watched: number;
   noFundamentals: number;
   trades: BtTrade[];
+  /** A shortlist pair keeps its latest trades: the figures are on this many. */
+  tradesTotal?: number | null;
+}
+
+// ---- the shortlist mode's matrix
+
+export interface RowInfo {
+  id: string;
+  name: string;
+  group: string;
+  daysWithNames: number;
+  avgNames: number;
+}
+
+export interface ColInfo {
+  id: string;
+  model: string;
+  exit: string | null;
+  label: string;
+}
+
+export interface Cell {
+  pair: string;
+  row: number;
+  col: number;
+  trades: number;
+  winRate: number;
+  expectancyR: number;
+  net: number;
+  ci90: [number, number] | null;
+  ciAdj: [number, number] | null;
+  pValue: number | null;
+  holm: boolean;
+  inExpectancyR: number;
+  oosTrades: number;
+  oosExpectancyR: number;
+  verdict: Verdict;
+}
+
+export interface Matrix {
+  rows: RowInfo[];
+  cols: ColInfo[];
+  cells: Cell[];
+  pairs: number;
+  judged: number;
+  minTrades: number;
+  familyAlpha: number;
+  expectedFalse: number;
+  naiveEdges: number;
+  edges: number;
+  method: string;
+}
+
+// ---- the momentum mode
+
+export interface Metrics {
+  start: number;
+  end: number;
+  totalReturnPct: number;
+  cagrPct: number;
+  volPct: number;
+  sharpe: number | null;
+  sortino: number | null;
+  maxDdPct: number;
+  worstMonthPct: number;
+  bestMonthPct: number;
+  monthsUpPct: number;
+  monthsBeatPct: number | null;
+  turnoverPct: number | null;
+  costs: number | null;
+}
+
+export interface Portfolio {
+  id: string;
+  label: string;
+  score: MomentumScore;
+  regime: boolean;
+  metrics: Metrics;
+  curve: [string, number][];
+  years: { year: number; retPct: number; benchPct: number | null }[];
+  rebalances: number;
+  inCash: number;
+  avgNames: number;
+  holdings: { symbol: string; qty: number; entry: number; last: number }[];
+}
+
+export interface Bench {
+  id: string;
+  label: string;
+  metrics: Metrics;
+  curve: [string, number][];
+}
+
+export interface MomentumResult {
+  portfolios: Portfolio[];
+  benchmarks: Bench[];
+  avgUniverse: number;
+  rebalances: number;
+  survivorship: string;
 }
 
 export interface DataUsed {
@@ -217,6 +364,9 @@ export interface RunResult {
   notes: string[];
   /** What makes the figures less trustworthy than they look (incomplete universe, best of several variants). */
   warnings?: string[];
+  mode?: Mode;
+  matrix?: Matrix | null;
+  momentum?: MomentumResult | null;
 }
 
 export interface Progress {
@@ -237,6 +387,10 @@ export interface RunMeta {
   carry: boolean;
   variants: { id: string; label: string; trades: number; expectancyR: number; verdict: string }[];
   error: string | null;
+  mode?: Mode;
+  pairs?: number | null;
+  judged?: number | null;
+  edges?: number | null;
 }
 
 export interface RunFile extends RunMeta {
@@ -252,10 +406,57 @@ export interface SetupInfo {
   presets: Variant[];
 }
 
+export interface ScreenInfo {
+  id: string;
+  name: string;
+  group: string;
+  about: string;
+  bearish?: boolean;
+  untestable?: string | null;
+  default: boolean;
+}
+
+export interface ExitInfo {
+  exit: ExitVariant;
+  id: string;
+  label: string;
+  help: string;
+}
+
 export interface Setups {
   setups: SetupInfo[];
   filters: { filter: Filter; label: string; fundamentals: boolean }[];
   defaults: RunConfig;
+  screens?: ScreenInfo[];
+  models?: ModelSpec[];
+  modelHelp?: Record<string, string>;
+  exits?: ExitInfo[];
+  momentum?: MomentumConfig;
+}
+
+/** A passing pair's names for the next session (`GET /today/pairs`). */
+export interface TodayPair {
+  pair: string;
+  screen: string;
+  screenName: string;
+  column: string;
+  label: string;
+  intraday: boolean;
+  trades: number;
+  expectancyR: number;
+  winRate: number;
+  ci90: [number, number] | null;
+  ciAdj: [number, number] | null;
+  oosTrades: number;
+  oosExpectancyR: number;
+  verdict: Verdict;
+  names: { symbol: string; ticker: string; rank: number; close: number | null; signal: boolean | null }[];
+}
+
+export interface TodayPairs {
+  run: { id: string; finishedAt: number | null; from: string | null; to: string | null; pairs: number; judged: number; edges: number; expectedFalse: number } | null;
+  asOf?: string | null;
+  pairs: TodayPair[];
 }
 
 export interface Span {
@@ -351,6 +552,8 @@ export function parseRun(r: unknown): RunFile | null {
   if (f.result != null && !(isObj(f.result) && Array.isArray(f.result.variants))) return null;
   return f;
 }
+export const parseVariant = (r: unknown): VariantResult | null => (has(r, 'id', 'summary', 'trades', 'curve') && Array.isArray((r as VariantResult).trades) ? (r as unknown as VariantResult) : null);
+export const parseTodayPairs = (r: unknown): TodayPairs | null => (isObj(r) && Array.isArray(r.pairs) ? (r as unknown as TodayPairs) : null);
 export const parseToday = (r: unknown): Today | null => (isObj(r) && has(r.list, 'picks') && Array.isArray((r.list as TodayList).picks) ? { list: r.list as TodayList, tested: isObj(r.tested) ? (r.tested as unknown as Tested) : null } : null);
 
 /** One request to `/api/edgelab/*`, owner-authenticated, read by `parse`. */
@@ -393,7 +596,123 @@ export const edgeApi = {
   cancel: (id: string, f?: typeof fetch) => elcall(`/runs/${enc(id)}/cancel`, { method: 'POST' }, ok, f),
   remove: (id: string, f?: typeof fetch) => elcall(`/runs/${enc(id)}`, { method: 'DELETE' }, ok, f),
   today: (q: TodayQuery, f?: typeof fetch) => elcall(`/today?${todayQuery(q)}`, {}, parseToday, f),
+  pair: (id: string, pair: string, f?: typeof fetch) => elcall(`/runs/${enc(id)}/pairs/${enc(pair)}`, {}, parseVariant, f),
+  todayPairs: (f?: typeof fetch) => elcall('/today/pairs', {}, parseTodayPairs, f),
 };
+
+// ---------------------------------------------------------------- shortlists and momentum
+
+/** An exit's column id, as the server names it (`rb`, `close`, `trail`, `wide20`). */
+export function exitId(e: ExitVariant): string {
+  switch (e.kind) {
+    case 'rulebook': return 'rb';
+    case 'holdClose': return 'close';
+    case 'trailOnly': return 'trail';
+    case 'wideTrail': return `wide${Math.round(e.atrMult * 10)}`;
+  }
+}
+
+export function exitLabel(e: ExitVariant): string {
+  switch (e.kind) {
+    case 'rulebook': return 'rulebook exits';
+    case 'holdClose': return 'hold to close';
+    case 'trailOnly': return 'trail only';
+    case 'wideTrail': return `wide trail ${e.atrMult}×ATR`;
+  }
+}
+
+/** A model's columns: one per exit for an intraday model (the rulebook's when none), one for the dip. */
+export function columnsOf(models: readonly ModelSpec[]): { id: string; label: string }[] {
+  const out: { id: string; label: string }[] = [];
+  for (const m of models) {
+    if (m.model.kind === 'dip') {
+      out.push({ id: m.id, label: m.label });
+      continue;
+    }
+    const exits = m.exits.length ? m.exits : [{ kind: 'rulebook' } as ExitVariant];
+    for (const e of exits) out.push({ id: `${m.id}.${exitId(e)}`, label: `${m.label} · ${exitLabel(e)}` });
+  }
+  return out;
+}
+
+/** Screen × column pairs a run would test. */
+export const pairCount = (screens: number, models: readonly ModelSpec[]): number => screens * columnsOf(models).length;
+
+/** Pairs with no edge whose 90% interval still clears zero, on average: 5% of those tested. */
+export const expectedFalse = (pairs: number): number => 0.05 * pairs;
+
+/** The screens' groups in the panel's order. */
+export const SCREEN_GROUPS = ['Best', 'Minervini', 'Stockbee', 'Relative strength', 'Delivery', 'Classic', 'Growth', 'Yours', 'Universe'];
+
+export function groupScreens(screens: readonly ScreenInfo[]): { group: string; screens: ScreenInfo[] }[] {
+  const by = new Map<string, ScreenInfo[]>();
+  for (const s of screens) by.set(s.group, [...(by.get(s.group) ?? []), s]);
+  const order = [...SCREEN_GROUPS, ...[...by.keys()].filter((g) => !SCREEN_GROUPS.includes(g))];
+  return order.filter((g) => by.has(g)).map((g) => ({ group: g, screens: by.get(g)! }));
+}
+
+/** The default screens: long-bias and testable. */
+export const defaultScreens = (screens: readonly ScreenInfo[]): string[] => screens.filter((s) => s.default && !s.untestable).map((s) => s.id);
+
+/** The matrix's cells by row and column. */
+export function cellGrid(m: Matrix): (Cell | null)[][] {
+  const g: (Cell | null)[][] = m.rows.map(() => m.cols.map(() => null));
+  for (const c of m.cells) if (g[c.row] && c.col < m.cols.length) g[c.row]![c.col] = c;
+  return g;
+}
+
+/** The rows grouped as the run form groups the screens, in the run's order within a group. */
+export function matrixGroups(m: Matrix): { group: string; rows: number[] }[] {
+  const by = new Map<string, number[]>();
+  m.rows.forEach((r, i) => by.set(r.group, [...(by.get(r.group) ?? []), i]));
+  const order = [...SCREEN_GROUPS, ...[...by.keys()].filter((g) => !SCREEN_GROUPS.includes(g))];
+  return order.filter((g) => by.has(g)).map((g) => ({ group: g, rows: by.get(g)! }));
+}
+
+/** A cell's colour: the verdict's, shaded by how far its expectancy is from zero (0.4R full). */
+export function cellShade(c: Cell): { tone: string; alpha: number } {
+  const tone = VERDICT_TONE[c.verdict.kind] ?? 'flat';
+  if (c.verdict.kind === 'insufficient') return { tone: 'flat', alpha: 0 };
+  return { tone: c.expectancyR > 0 ? (tone === 'pos' ? 'pos' : 'warn') : 'neg', alpha: Math.min(1, Math.abs(c.expectancyR) / 0.4) };
+}
+
+/** In words: the cell's figures for its tooltip. */
+export function cellTip(c: Cell, row: RowInfo, col: ColInfo): string {
+  const ci = c.ci90 ? ` · 90% ${rTxt(c.ci90[0])}…${rTxt(c.ci90[1])}` : '';
+  const adj = c.ciAdj ? ` · corrected ${rTxt(c.ciAdj[0])}…${rTxt(c.ciAdj[1])}` : '';
+  return `${row.name} × ${col.label}: ${c.trades} trades, ${rTxt(c.expectancyR)}/trade${ci}${adj}; out of sample ${rTxt(c.oosExpectancyR)} over ${c.oosTrades}. ${c.verdict.text}`;
+}
+
+/** Several equity series on one log scale (they can grow ten times apart), x by point index. */
+export function linePaths(series: readonly (readonly number[])[], w: number, h: number): { paths: string[]; lo: number; hi: number } {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const s of series) for (const v of s) if (v > 0) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return { paths: series.map(() => ''), lo: 0, hi: 0 };
+  const [l, u] = [Math.log(lo), Math.log(hi)];
+  const span = u - l || 1;
+  const paths = series.map((s) => {
+    if (s.length < 2) return '';
+    return s.map((v, i) => `${i ? 'L' : 'M'}${((i / (s.length - 1)) * w).toFixed(1)},${(h - ((Math.log(Math.max(v, lo)) - l) / span) * h).toFixed(1)}`).join('');
+  });
+  return { paths, lo, hi };
+}
+
+/** The momentum table's rows: label, tip, and the figure of a series' metrics. */
+export const MOMENTUM_ROWS: { label: string; tip: string; of: (m: Metrics) => string; tone?: (m: Metrics) => string }[] = [
+  { label: 'CAGR', tip: 'Compound annual growth over the period', of: (m) => pctTxt(m.cagrPct, 1, true), tone: (m) => toneOf(m.cagrPct) },
+  { label: 'Total return', tip: 'From the start to the end', of: (m) => pctTxt(m.totalReturnPct, 0, true), tone: (m) => toneOf(m.totalReturnPct) },
+  { label: 'Volatility', tip: "Daily returns' standard deviation, a year", of: (m) => pctTxt(m.volPct, 1) },
+  { label: 'Sharpe', tip: 'Return above the risk-free rate over volatility', of: (m) => (m.sharpe == null ? '–' : m.sharpe.toFixed(2)) },
+  { label: 'Sortino', tip: 'Return above the risk-free rate over downside volatility', of: (m) => (m.sortino == null ? '–' : m.sortino.toFixed(2)) },
+  { label: 'Max drawdown', tip: 'The deepest fall from a peak', of: (m) => pctTxt(-m.maxDdPct, 1), tone: () => 'neg' },
+  { label: 'Worst month', tip: 'The worst calendar month', of: (m) => pctTxt(m.worstMonthPct, 1, true), tone: (m) => toneOf(m.worstMonthPct) },
+  { label: 'Best month', tip: 'The best calendar month', of: (m) => pctTxt(m.bestMonthPct, 1, true) },
+  { label: 'Months up', tip: 'Share of months that gained', of: (m) => pctTxt(m.monthsUpPct, 0) },
+  { label: 'Months beating NIFTY', tip: 'Share of months better than NIFTY 50', of: (m) => pctTxt(m.monthsBeatPct, 0) },
+  { label: 'Turnover / year', tip: 'Half of everything bought and sold, over the average equity', of: (m) => pctTxt(m.turnoverPct, 0) },
+  { label: 'Costs', tip: 'Charges paid (slippage is in the prices)', of: (m) => (m.costs == null ? '–' : rsTxt(-m.costs)) },
+];
 
 // ---------------------------------------------------------------- the run form
 
@@ -517,6 +836,8 @@ export const EXIT_TEXT: Record<string, string> = {
   gapOpen: 'Opened below stop',
   mtfTrail: 'MTF trail',
   endOfData: 'Open at end',
+  timeExit: 'Time exit',
+  maExit: 'Close over 5-day',
 };
 
 export const exitTxt = (t: Pick<BtTrade, 'exitReason' | 'carried'>): string => `${t.carried ? 'Carried → ' : ''}${EXIT_TEXT[t.exitReason] ?? t.exitReason}`;
@@ -533,6 +854,8 @@ export const BREAKDOWNS: { key: string; label: string }[] = [
   { key: 'partial', label: 'Partial' },
   { key: 'entryNo', label: 'Re-entry' },
   { key: 'stopBasis', label: 'Stop basis' },
+  { key: 'rank', label: 'List rank' },
+  { key: 'orRvol', label: 'OR RVol' },
 ];
 
 /** A breakdown row's key in words: exit reasons named, `carried, then stop` too. */
@@ -541,19 +864,20 @@ export function rowKey(table: string, key: string): string {
     const m = /^carried, then (.+)$/.exec(key);
     return m ? `Carried → ${EXIT_TEXT[m[1]!] ?? m[1]}` : (EXIT_TEXT[key] ?? key);
   }
-  if (table === 'stopBasis') return ({ dayLow: "Day's low", minPct: '1% floor', atr: '0.5× ATR' } as Record<string, string>)[key] ?? key;
+  if (table === 'stopBasis') return ({ dayLow: "Day's low", minPct: '1% floor', atr: '0.5× ATR', atrMult: 'k × ATR', orLow: "Range's low", atrFrac: 'ATR fraction', pullbackLow: "Pullback's low" } as Record<string, string>)[key] ?? key;
   return key;
 }
 
 export function progressTxt(p: Progress | null | undefined): string {
   if (!p) return 'Starting…';
+  if (p.phase === 'lists') return `Building the screens' lists: ${p.done} of ${p.total} days`;
   if (p.phase === 'prepare') return `Reading daily bars: ${p.done} of ${p.total} stocks`;
   if (p.phase === 'simulate') return `Simulating ${p.day ?? ''}: session ${p.done} of ${p.total} · ${p.trades} trades so far`;
   if (p.phase === 'done') return 'Finishing…';
   return 'Queued…';
 }
 
-export const progressFrac = (p: Progress | null | undefined): number => (!p || p.total <= 0 ? 0 : p.phase === 'prepare' ? 0.15 * (p.done / p.total) : p.phase === 'simulate' ? 0.15 + 0.85 * (p.done / p.total) : p.phase === 'done' ? 1 : 0);
+export const progressFrac = (p: Progress | null | undefined): number => (!p || p.total <= 0 ? 0 : p.phase === 'lists' ? 0.1 * (p.done / p.total) : p.phase === 'prepare' ? 0.1 + 0.1 * (p.done / p.total) : p.phase === 'simulate' ? 0.2 + 0.8 * (p.done / p.total) : p.phase === 'done' ? 1 : 0);
 
 // ---------------------------------------------------------------- drawing
 

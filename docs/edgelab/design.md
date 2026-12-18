@@ -2,6 +2,13 @@
 
 Edge Lab answers one question before real money is at stake: **does a setup make
 money after costs, on our own history, with the rules the live engine trades by?**
+
+A run has one of three **modes**: *Whole universe* (a setup and its growth
+variants on every liquid stock: §1–§9), *Shortlists* (every screen's daily list
+crossed with entry models, each pair its own book, judged with a correction for
+testing many pairs: §10–§13) and *Momentum portfolio* (a monthly-rebalanced
+portfolio of the strongest stocks against NIFTY: §14). The owner's guide to the
+matrix is §15.
 It replays the trading rulebook (docs/trading-rulebook.md) over the daily and
 5-min bars the server keeps, with charges and slippage, and reports statistics
 that are meant to be distrusted in the right places.
@@ -9,6 +16,7 @@ that are meant to be distrusted in the right places.
 | Part | Where |
 |---|---|
 | Backtester (pure logic, no I/O) | `crates/edgelab` (`tradoor-edgelab`) |
+| Screens (the live screener's rules, shared) | `crates/screens` (`tradoor-screens`) |
 | Rules it runs | `crates/engine` (`tradoor-engine`), unchanged: the live engine's own functions |
 | Charges | `tradoor_engine::charges` (moved there from the journal; the journal re-exports it) |
 | Server: data, runs, API | `bins/server/src/edgelab.rs` (`/api/edgelab/*`) |
@@ -262,6 +270,13 @@ for another account):
 | `POST /api/edgelab/runs/{id}/cancel` | 409 when not running |
 | `DELETE /api/edgelab/runs/{id}` | 204; 409 while running |
 | `GET /api/edgelab/today?variant=a\|b\|c&growth=25&regime=true&rs=true` | the A+ list and the tested figures of the latest run of the same variant |
+| `GET /api/edgelab/runs/{id}/pairs/{pair}` | a shortlist run's pair: its full result (trades, breakdowns, equity) |
+| `GET /api/edgelab/today/pairs` | the newest shortlist run's passing pairs with today's names on their lists |
+
+A shortlist run's main file holds the matrix; each pair is its own file under
+`runs/{id}.pairs/` (0600), written when the run ends and removed with the run.
+A pair's file keeps its latest 1000 trades (`tradesTotal` says how many the
+figures are on). At most 8 shortlist runs are kept (besides the 40 of all).
 
 ## 7. Today's A+ list
 
@@ -312,3 +327,285 @@ on a chart at its day with its entry, stop and sales (the journal's picture).
 
 The synthetic market (`tradoor_edgelab::synth`) is for tests and screenshots
 only. Its numbers say nothing about real stocks.
+
+
+## 10. Shortlist mode: every screen as a daily list
+
+The owner's discretionary edge is the daily shortlist: a screen narrows the
+market to a few names, and the entry rule is traded only on those. Tested on the
+whole liquid universe, S1 was −0.26R a trade (5,775 trades, 2020–2026): the rule
+alone is noise, so the question becomes *which list, with which entry*.
+
+**Same code as live.** The screens' rules (`RULES`, Top Picks' `pick_of`, the RS
+rating, the helpers) moved out of `bins/server/src/screens.rs` into
+`crates/screens` (`tradoor-screens`). The server's screens page calls
+`tradoor_screens::run`; the backtest calls `tradoor_screens::evaluate`, the
+function `run` is built on, so a rule changed for the page is changed for the
+backtest. A test (`crates/screens` `the_live_output_is_what_it_was_before_the_move`)
+pins every screen's output on a fixed market to the hash of the JSON the old
+server code produced; another (`crates/edgelab`
+`a_list_is_the_live_screens_output_as_of_the_close_before`) checks that a
+backtest list is the live `run()` output on the same bars, name for name, in the
+same order.
+
+**Point in time** (`crates/edgelab/src/lists.rs`). The list for session D is the
+one the page would have shown after D−1's close:
+
+| Input | As the backtest builds it |
+|---|---|
+| Bars | each stock's last 260 daily bars up to D−1; only stocks that traded on D−1 (live screens only stocks traded on the newest day) |
+| RS rating | ranked among that day's liquid stocks, as live |
+| NIFTY | its closes; the rules read only the days in a stock's window |
+| Group strength (Top Picks' sector part) | each industry's (else sector's) mean 3-month return less NIFTY's, from the stocks that traded on D−1, as `sectors.rs` |
+| Quarterly figures | rebuilt from the quarters usable by D−1 (quarter end + 60 days): sales and profit growth on the same quarter a year before, for the latest quarter and the two before it, the year-ago profit. **ROE, ROCE, P/E and debt are kept only as screener.in shows them today**: left out (none). The *Quality* screen reads nothing else, so it is not tested (refused with the reason); Top Picks loses its ROE/ROCE points (5 of 100) |
+| Delivery | NSE's delivery files are kept for about a year (`bhavcopy.rs`, 260 days): the delivery screens find nothing before that, and Top Picks' delivery point is never given earlier |
+
+Nothing of D or later is read: a test changes every bar after the list's day
+(and NIFTY's) and the list does not move.
+
+**Whole lists.** The live page shows at most 200 names a screen (50 gainers or
+losers, Top Picks 15); the backtest keeps the whole list in the screen's own order
+(its sort key; Top Picks by score). Top Picks' "Screens" part still counts the
+page's cut lists, as live. Then the backtest's **liquidity floor** (20-day
+average traded value ≥ ₹10 cr and close ≥ ₹50, configurable) drops names too
+thin for the slippage assumed: the screens' own floor (₹50 lakh, ₹20) is far
+lower. A list may be empty, or hold hundreds of names.
+
+**Defaults.** Every long-bias screen is chosen; the bearish ones (losers, 52-week
+low, death cross, 4% breakdown, gap down, RSI overbought) are offered but off;
+*Quality* cannot be chosen. *Whole liquid universe* is a row too (off by default):
+the rule alone, for comparison.
+
+**The books.** Every screen × every column (an entry model with one exit) is its
+own book: the rulebook's limits apply to each separately (0.5% risk, 2% open
+risk, 2% net daily loss, the day's trade limit, 50% notional, MIS margin).
+What gets taken is what the limits allow; same-time signals go by the list's
+order (the screen's rank), then RVol; the universe row goes by RVol as before.
+
+## 11. Entry models
+
+**S1 · PDH breakout** — the rulebook's entry and stop through the engine
+(`evaluate_bar`, `prepare_entry`), unchanged (§1, §2).
+
+**ORB on stocks in play** (after Zarattini, Barbon & Aziz, *A Profitable Day
+Trading Strategy for the U.S. Equity Market*, 2024):
+
+- Opening range: the first 5, 15 or 30 minutes (default 5), every one of its
+  5-min bars present.
+- In play: of the list's names (that day, with 5-min bars), those whose opening
+  range volume over the average of the same window in the 14 sessions before (at
+  least 7 of them with bars) is highest; the top K (default 20), and above 1×.
+  Point in time: the range's own bars and earlier sessions only.
+- Direction: long only; by default only when the range closed above its open
+  (the paper trades the first candle's direction).
+- Entry: a buy-stop a tick over the range's high, placed at the range's close,
+  working until the entry window's end (14:00 + the engine's grace). Filled when
+  the bar's path reaches it, at the trigger plus slippage, or at a gap's open
+  plus slippage. The day's limits are checked when it triggers, so with several
+  in play the first to break out are taken (same bar: the list's order). One
+  trade a stock a day.
+- Stop: **a fraction of daily ATR(14) under the fill, default 10%** (the paper's
+  choice), or the range's low (a tick under). The model's stop is kept as it is:
+  it is *not* widened to the rulebook's 1% floor (the position is opened as the
+  manual path does). Size: the rulebook's (0.5% risk, 50% notional, margin).
+  Why the paper's stop as the default: it is what was published and tested;
+  the owner can pick the range's low. Expect it to suffer from costs: a 10%-ATR
+  stop is often 0.3% of the price, so the round trip's charges and slippage
+  (about 0.13%) are a third of a R or more; the hold-to-close column shows it
+  plainly.
+- Exits: *hold to close* is the paper's (the stop, then 15:15); the other exit
+  variants are offered too.
+
+**Dip in a strong stock** (short-term reversal; Connors & Alvarez's RSI(2)):
+
+- Signal at a close: on the list, close above its 50-day average, and RSI(2)
+  under 10 (default; Wilder's smoothing) or N lower closes in a row.
+- Entry the next session at the open plus slippage (default), or a buy limit X%
+  under the signal close, for that session only.
+- Stop 2 daily ATR(14) under the entry (default), or a tick under the last three
+  sessions' lowest low.
+- Exit: the next open after a close above the 5-day average (default), or after
+  10 sessions; the stop any time. Decisions at a close are sold at the next open
+  (nobody sells at a close they only know once it prints).
+- Held days on daily bars, low before high (the stop before anything else, the
+  entry day too). Delivery (CNC) charges by the journal's model; with MTF on,
+  interest a calendar night on the financed part and 4× buying power within the
+  MTF cap.
+- Limits: 0.5% risk, 50% notional a trade, all positions' value ≤ capital (CNC),
+  2% open risk, no entries once the day's net loss and open stops reach 2%, the
+  day's trade limit.
+
+**Exit variants** for the intraday models, each its own column so the owner sees
+which exit leaks:
+
+| Variant | How |
+|---|---|
+| Rulebook | S1: the position manager's own partial (50% at +4%), breakeven and 5-min EMA − ATR trail, as live. ORB: the engine's *Rulebook* exit-plan preset (the same rules as a plan) |
+| Hold to close | an exit plan with no target and no trail: the stop, then 15:15 |
+| Trail only | the 5-min EMA(trailEma) − trailAtrMult × ATR trail from the entry, no partial, no breakeven |
+| Wide trail | the same with a larger ATR multiple (default 2) |
+
+All are the engine's exit plans (`ExitPlanSpec` → `Position::attach_plan`) with
+the trail warmed on the 120 bars before the session and the session's bars up to
+the fill, as live. The 15:00 carry is modelled only for S1 with its own exits.
+
+## 12. How a shortlist run is computed, and how long it takes
+
+1. **Lists**, for every session's previous close, in chunks of 120 days (each
+   stock's bars of the chunk and the 400 sessions before it in memory, never the
+   whole history), the days of a chunk spread over up to 3 threads; with the
+   daily facts the models need (ATR, RSI(2), the 50-day, down closes, the next
+   day's bar).
+2. **S1 candidates**: the universe pass (§2) keeping only stock-days on some list.
+3. **Sessions**, a chunk of 42 at a time: the 5-min bars of every stock-day a
+   book needs (S1: on a list and able to trigger; ORB: every listed name, to rank
+   who is in play) are read **once per stock per chunk** (`cases.rs`; reading a
+   case day by day decodes a year's 5-min file each time, about 1.4 ms, ten times
+   the chunk's cost) and kept compact (f32 prices rounded back to the paisa, as
+   the server's own cache does). The RVol baseline and the trail's warm-up are
+   exactly the universe mode's (`session_case`). Each session the intraday books
+   run side by side on up to 3 threads (they share nothing but the bars); the dip
+   books on daily bars.
+4. Each pair's result (§4's statistics), then the matrix (§13).
+
+Threads are spawned from the run's own thread, which runs at nice 19: they
+inherit it. The run still rests a quarter of its working time after each
+session.
+
+**Measured** (release build, this 4-core machine shared with other builds;
+synthetic market, the default 34 screens × 7 columns = 238 pairs): 400 stocks,
+190 sessions with 5-min bars: 19.5 s in all, the lists 0.3 s, the sessions 92 ms
+each with about 235 cases a session (0.4 ms a case across the 238 books).
+
+**Extrapolated to a full real run** (about 2,000 stocks of daily bars, 800 above
+the ₹10 cr floor, 1,700 sessions 2020–2026, ~600 listed stock-days a session
+needing 5-min bars): lists ~20–40 s, S1 candidates ~1 min, sessions ~0.25 s each
+≈ 7 min, 5-min reads ~1.5–2.5 min (40 chunks × ~700 stocks × ~3 ms), plus the
+quarter rest: **about 12–15 minutes** on this machine, less on an M-series Mac's
+faster cores. Memory: the lists (~30 MB), a chunk's compact cases (~60 MB), and
+every pair's trades until the run ends (~0.6 KB a trade: 200,000 trades ≈
+120 MB).
+
+## 13. Many pairs: the correction (multiple testing)
+
+With N pairs tested, about 5% of the pairs that have no edge at all still show
+their whole 90% interval above zero by luck: the run says so in a banner
+("N pairs tested: expect ~0.05·N false positives"). The matrix judges a pair by
+(`matrix.rs`):
+
+1. **Enough trades**: at least `minTrades` (50 by default) to be judged at all;
+   fewer is *too few trades*.
+2. **A one-sided test** of "expectancy ≤ 0": z = expectancy ÷ its bootstrap
+   standard error (the spread of the day-clustered bootstrap's resampled means,
+   §4), p = 1 − Φ(z) (a normal approximation of the bootstrap distribution: with
+   2,000 resamples the bootstrap's own tail cannot resolve p-values of 0.0003).
+3. **Holm's step-down** (Holm 1979) over the m judged pairs at family error rate
+   α = 0.05 (the one-sided 5% that a 90% two-sided interval's low end tests):
+   sorted by p, the k-th passes while p ≤ α / (m − k + 1). It keeps the chance of
+   even one false edge among the m at 5%, and is uniformly more powerful than
+   plain Bonferroni.
+4. **The corrected interval** shown beside the plain one is Bonferroni's:
+   expectancy ± z(1 − α/m) standard errors. Holm passes every pair whose
+   corrected interval's low end is above zero, and sometimes a few more.
+5. **Out of sample**: an edge also needs at least 15 trades in the held-out
+   latest 30% and a positive expectancy there.
+
+Verdicts, in order: *too few trades*; *no edge* (expectancy ≤ 0 or the whole
+plain interval below zero); *inconclusive* (under 15 out-of-sample trades);
+*fades out of sample*; *could be luck* (inconclusive: positive but not through
+Holm); *edge*. The pair's own result (clicked from the matrix) carries the same
+corrected verdict. The universe mode's verdicts are as before (§4): it compares
+at most 6 variants and warns that the best of several looks better than it is.
+
+What the correction does not fix: the owner looking at matrix after matrix,
+changing a setting and running again, is more testing than one run counts.
+Decide before rerunning, and confirm on paper.
+
+## 14. Momentum portfolio
+
+A portfolio, not a trade rule (Jegadeesh & Titman 1993; NSE's Nifty200 Momentum
+30 in spirit), on daily bars from the start of the daily store (2018 on the
+owner's server):
+
+- **Rebalance** on the last session of every month (or every N months): scores
+  at that close, trades at the **next session's open** with slippage (default
+  0.1% a side) and the journal's delivery charges.
+- **Universe** at each rebalance, point in time: stocks that traded that day,
+  with 273 sessions of history and a close ≥ the floor price, the top 300 by
+  6-month average traded value.
+- **Scores** (each its own portfolio): *12-1*, the return from 12 months back to
+  1 month back; *volatility-adjusted*, the 6- and 12-month returns over the year's
+  annualised volatility of daily log returns, each z-scored across the universe
+  and averaged (NSE's method; its final normalisation keeps the order).
+- **Holdings**: the top 25, equal weight when bought; a holding is kept while it
+  ranks within 1.5 × 25 (the buffer cuts turnover); the rest go to the best not
+  held. Kept holdings are not resized. A new name gets an equal share of the
+  equity at the open, as cash allows. A stock with no bar on the open is sold (or
+  bought) at its next open.
+- **Regime** (a second version of each score, on by default): NIFTY's close at
+  the rebalance under its 200-day average: everything to cash until a rebalance
+  finds it above. Cash earns nothing.
+- **Benchmarks**: NIFTY 50 bought and held (and NIFTY 200 when its daily bars are
+  kept as `NIFTY_200_NSEI`), on the same days, no costs.
+- **Figures**: CAGR, annualised volatility, Sharpe and Sortino against a
+  risk-free 6% a year (configurable), max drawdown, worst and best month, months
+  up, months beating NIFTY, turnover a year (half of all bought and sold over the
+  average equity), charges; a table year by year against NIFTY; the equity curves
+  on a log scale.
+- **Biases, stated on the page**: *survivorship* (companies delisted before the
+  store began are missing; they are mostly past losers, so the history leans
+  optimistic, perhaps by a few percent a year); prices back-adjusted for splits
+  and bonuses but **no dividends** on either side (both are price returns); fills
+  at the open with a flat slippage (the 300 most traded stocks; small for them).
+
+## 15. How to read the matrix (for the owner)
+
+- **Rows are your screens, columns are ways to get in and out.** Each square is
+  one test: "if I had traded only this screen's names, with this entry and these
+  exits, every day since 2020, what would have happened?"
+- **The number is the expectancy**: what an average trade made, after all costs,
+  in R (1R = what the stop risked). The small number under it is the trade count.
+  ✓ marks an edge; ↘ one that did well early and then stopped working.
+- **Colour**: green = passed every test; amber = positive but not proven (could be
+  luck); red = lost money; grey = too few trades to say anything. Deeper colour =
+  further from zero.
+- **Read the banner first.** With 200 squares, about 10 would look good by pure
+  luck at the usual 90% interval. That is why a square is only green when it
+  survives the correction *and* the last 30% of the period (the part held out)
+  agrees.
+- **Click a square** to see that pair like the first Edge Lab: the verdict, both
+  intervals, in- vs out-of-sample, the equity curve, every trade on a chart, and
+  breakdowns by year, regime, entry time, exit reason and **list rank** (do the
+  screen's top names do better than its tail?).
+- **Compare along a row** to see which exit leaks for that screen (the same entry
+  with four exits), and **down a column** to see which list gives that entry its
+  edge.
+- **A green square is a reason to paper-trade, not proof.** Every run, and every
+  change made after looking, is more testing. Pick before you look again.
+- **The Today tab** lists tomorrow's names of the pairs that passed in your
+  newest shortlist run, with their tested figures. Nothing is added by itself:
+  tick names and confirm, and they go to the Trade Plan in confirm mode.
+
+## 16. Tests for the modes
+
+- `cargo test -p tradoor-screens`: every screen on hand-made bars; the live
+  output identical to the pre-move server code (hash of the JSON).
+- `cargo test -p tradoor-edgelab`: a list is the live `run()`'s, as of the close
+  before, and does not move when later bars change; point-in-time figures (lag,
+  the year-ago and the two quarters before, nothing historical for ROE/ROCE);
+  RSI(2) and down days by hand; the opening range against its 14 sessions; a case
+  read back as kept; ORB's buy-stop at the range's high (trigger fill, gap fill,
+  15-minute range, the up-range rule, a break after the window, untriggered
+  orders, an ATR-fraction and a range-low stop); the four exit variants on one
+  trade; the dip's entry at the open and exit at the next open, low before high
+  on the entry day, a gap through the stop, a limit entry and the time stop,
+  cash and open-risk limits; the normal tail and quantile, Holm by hand, the
+  matrix's verdicts (luck among many pairs, too few, fades); a whole shortlist
+  run (each pair's trades on its own list with its rank, ORB only in play,
+  deterministic); old runs read as the universe mode; momentum's scores, buffer,
+  metrics and years by hand and a whole run against NIFTY.
+- `cargo test -p tradoor-server edgelab`: shortlist and momentum runs through the
+  API, a pair's file, today's pairs, a refused untestable screen, owner-only
+  routes, the pairs removed with the run.
+- `web`: `src/lib/edgelab.test.ts` (columns, pair counts, luck, grouping, the
+  grid, colours, log-scale lines, parsing).
