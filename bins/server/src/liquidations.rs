@@ -28,8 +28,6 @@ use crate::api::{ApiError, ApiResult, AppState};
 pub const DAY_MS: i64 = 86_400_000;
 /// The totals the panel shows, shortest first.
 const WINDOWS: [(&str, i64); 4] = [("1h", 3_600_000), ("4h", 14_400_000), ("12h", 43_200_000), ("24h", DAY_MS)];
-/// Seconds between reconnects, growing while an exchange stays unreachable.
-const RETRY_SECS: [u64; 5] = [1, 3, 5, 10, 30];
 /// How long a minute's sums stay in the database at most: closed days move to
 /// the metric files (archive.rs) within the hour, so this only bounds a stall.
 const MINUTES_KEPT_MS: i64 = 400 * DAY_MS;
@@ -123,22 +121,20 @@ type Tx = mpsc::Sender<(String, Hit)>;
 
 /// Keeps one exchange connected for as long as the writer is there to take hits.
 async fn follow(venue: &'static LiquidationFeed, url: String, collector: Arc<Collector>, tx: Tx) {
-    let mut attempt = 0;
+    let mut backoff = crate::trades::Backoff::default();
     while !tx.is_closed() {
         collector.set(venue.id, "connecting", None);
+        let started = Instant::now();
         let result = session(venue, &url, &collector, &tx).await;
-        let error = match result {
-            Ok(true) => {
-                attempt = 0;
-                "the exchange closed the connection".to_string()
-            }
+        let (failed, error) = match result {
+            Ok(true) => (false, "the exchange closed the connection".to_string()),
             Ok(false) => return,
-            Err(e) => e.to_string(),
+            Err(e) => (true, e.to_string()),
         };
         tracing::warn!(venue = venue.id, error = %error, "liquidation stream lost");
         collector.set(venue.id, "retrying", Some(error));
-        sleep(Duration::from_secs(RETRY_SECS[attempt.min(RETRY_SECS.len() - 1)])).await;
-        attempt += 1;
+        // A second at least, as before; longer while connections keep ending soon after they open.
+        sleep(backoff.after(failed, started.elapsed()).unwrap_or(Duration::from_secs(1))).await;
     }
 }
 

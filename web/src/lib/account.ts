@@ -462,6 +462,8 @@ export async function refreshAccount(fetcher: typeof fetch = fetch): Promise<voi
   setSyncing(true);
   try {
     await fetcher('/api/broker/account/refresh', { method: 'POST', headers: authHeaders() }).catch(() => undefined);
+    // A poll's question on its way was asked before the sync: its answer is the old account, so ask again after it.
+    if (inFlight) await inFlight;
     await loadAccount(fetcher);
   } finally {
     setSyncing(false);
@@ -503,7 +505,9 @@ const fmt = (digits: number) => {
 /** `₹1,23,456.78`, `−₹4,560.00`, or `+₹…` with `sign`; a dash where there is no figure. */
 export function rupees(v: number | null | undefined, digits = 2, sign = false): string {
   if (v == null || !Number.isFinite(v)) return '–';
-  const s = v < 0 ? '−' : sign && v > 0 ? '+' : '';
+  // Signed as shown: a figure that rounds to nothing is neither a gain nor a loss.
+  const shown = Number(Math.abs(v).toFixed(digits));
+  const s = shown === 0 ? '' : v < 0 ? '−' : sign && v > 0 ? '+' : '';
   return `${s}₹${fmt(digits).format(Math.abs(v))}`;
 }
 
@@ -511,7 +515,7 @@ export function rupees(v: number | null | undefined, digits = 2, sign = false): 
 export const grouped2 = (v: number | null | undefined, digits = 2): string => (v == null || !Number.isFinite(v) ? '–' : fmt(digits).format(v));
 
 /** `+1.25%`, `−0.40%`, a dash where there is no figure. */
-export const percent = (v: number | null | undefined, digits = 2): string => (v == null || !Number.isFinite(v) ? '–' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${fmt(digits).format(Math.abs(v))}%`);
+export const percent = (v: number | null | undefined, digits = 2): string => (v == null || !Number.isFinite(v) ? '–' : `${Number(Math.abs(v).toFixed(digits)) === 0 ? '' : v > 0 ? '+' : '−'}${fmt(digits).format(Math.abs(v))}%`);
 
 /** The class for a gain or a loss. */
 export const tone = (v: number | null | undefined): string => (v == null || !Number.isFinite(v) || v === 0 ? '' : v > 0 ? 'bull' : 'bear');

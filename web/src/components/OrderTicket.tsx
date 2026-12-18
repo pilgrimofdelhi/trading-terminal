@@ -21,8 +21,12 @@ import {
   loadAll,
   loadTickets,
   type ManualOrder,
+  manualOrderOf,
+  manualTag,
+  manualTagNew,
   manualTicket,
   markAnswered,
+  mayHavePlaced,
   nseFinder,
   type NseStock,
   orderProblem,
@@ -158,7 +162,8 @@ function TicketCard(props: { ticket: Ticket; queued: number; now: number; sound:
     if (Date.now() - shownAt < 700 || !ours || (typing(e.target) && e.target !== qtyBox)) return;
     if (e.key === 'Enter') {
       e.preventDefault();
-      void answer(true);
+      // As the Confirm button: not once the ticket has run out.
+      if (left() > 0) void answer(true);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       void answer(false);
@@ -320,14 +325,11 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
     const v = suggested();
     if (!stopTyped() && v !== null) setStop(String(v));
   });
-  const order = (): ManualOrder => {
-    const o: ManualOrder = { market: market(), side: side(), qty: Number(qty()), kind: kind(), product: product() };
-    if (kind() === 'limit' || kind() === 'sl') o.price = numOr(px());
-    if (kind() === 'sl' || kind() === 'slm') o.trigger = numOr(trigger());
-    const s = numOr(stop());
-    if (s !== undefined) o.stop = s;
-    return o;
-  };
+  const order = (): ManualOrder => manualOrderOf({ market: market(), side: side(), qty: qty(), kind: kind(), product: product(), price: px(), trigger: trigger(), stop: stop() });
+  /** The tag of the order last sent: sent again unchanged (no answer came), it keeps it and is placed once. */
+  let sentTag: { key: string; tag: string } | null = null;
+  /** The last send had no answer (it may have been placed): the next keeps its tag, changed or not. */
+  let unsure = false;
   const sized = () => {
     const s = valueOf(settings());
     const e = entry();
@@ -343,6 +345,7 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
     setNote(`${z.qty} shares risk ${rupees(z.riskRs)} (${s.riskPct}% of ${rupees(s.capital)}), worth ${rupees(z.notional)}${z.capped ? ` — capped at ${s.maxNotionalPct}% of capital` : ''}.`);
   };
   const send = async () => {
+    if (busy()) return;
     // A ticker typed in full but not picked from the list counts as picked.
     if (!market() && query().trim()) {
       const m = nseFinder(list())(query().trim());
@@ -351,12 +354,20 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
     const o = order();
     const problem = orderProblem(o);
     if (problem) return setError(problem);
+    sentTag = manualTag(sentTag, o, manualTagNew, unsure);
+    o.tag = sentTag.tag;
     setBusy(true);
     setError(null);
-    const got = await api.order(o);
+    const got = await api.place(o);
     setBusy(false);
-    if (!got.ok) return setError(got.trouble.text);
-    toast({ tone: 'info', title: `Paper order sent: ${o.side.toUpperCase()} ${o.qty} ${symbolFromMarket(o.market)}`, body: `${KINDS.find((k) => k.id === o.kind)!.label}${o.price ? ` ${price(o.price)}` : ''}${o.stop ? ` · stop ${price(o.stop)}` : ''}` }, 6_000);
+    if (!got.ok) {
+      // A refusal is an answer (nothing placed); no answer may have been placed.
+      unsure = mayHavePlaced(got.trouble);
+      return setError(got.trouble.text);
+    }
+    unsure = false;
+    if (got.value.repeat) toast({ tone: 'warn', title: 'Already placed: the earlier paper order was returned', body: `Nothing new was placed. Earlier: ${got.value.message ?? got.value.status}` }, 8_000);
+    else toast({ tone: 'info', title: `Paper order sent: ${o.side.toUpperCase()} ${o.qty} ${symbolFromMarket(o.market)}`, body: `${KINDS.find((k) => k.id === o.kind)!.label}${o.price ? ` ${price(o.price)}` : ''}${o.stop ? ` · stop ${price(o.stop)}` : ''}` }, 6_000);
     void loadAll();
     props.onClose();
   };
@@ -377,9 +388,11 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
               setMarket('');
             }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && matches()[0]) {
-                setMarket(matches()[0]!.market);
-                setQuery(matches()[0]!.ticker);
+              // The first match read once: picking its market empties the matches.
+              const first = matches()[0];
+              if (e.key === 'Enter' && first) {
+                setMarket(first.market);
+                setQuery(first.ticker);
               }
             }}
           />
@@ -417,6 +430,8 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
           <Show when={kind() === 'sl' || kind() === 'slm'}>
             <Num label="Trigger" value={trigger()} onInput={setTrigger} />
           </Show>
+          {/* A paper sell closes what is held: no stop on it. */}
+          <Show when={side() === 'buy'}>
           <Num
             label="Stop"
             value={stop()}
@@ -426,6 +441,7 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
             }}
             tip="Needed for a buy: a stop order is placed there once filled. Filled in with the rule stop (the farthest of today’s low, 1% and 0.5 × daily ATR below the entry); you can change it."
           />
+          </Show>
         </div>
         <div class="tk-row">
           <Num label="Quantity" value={qty()} onInput={setQty} step={1} />

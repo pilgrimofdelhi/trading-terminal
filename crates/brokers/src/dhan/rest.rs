@@ -51,6 +51,16 @@ pub const MAX_QUOTE_IDS: usize = 1000;
 /// Dhan's "no data" error code, which an empty holdings list may answer with.
 pub const NO_DATA: &str = "DH-907";
 
+/// A window Dhan has no candles for (before a listing, a holiday) answers `DH-907`:
+/// that is an empty window, not a refusal, so a backfill walking back does not
+/// count it towards "the broker refuses everything".
+fn no_data_empty(r: Result<Vec<Candle>>) -> Result<Vec<Candle>> {
+    match r {
+        Err(BrokerError::Upstream { code, .. }) if code == NO_DATA => Ok(Vec::new()),
+        r => r,
+    }
+}
+
 /// The IST calendar day of an instant, as days since 1970-01-01.
 pub fn ist_day(ms: i64) -> i64 {
     (ms + IST_MS).div_euclid(DAY)
@@ -128,7 +138,8 @@ fn candles(body: &str, time: impl Fn(i64) -> i64) -> Result<Vec<Candle>> {
         return Err(BrokerError::Decode("chart answer: arrays of different lengths".into()));
     }
     Ok((0..n)
-        .filter(|&i| c.timestamp[i].is_finite())
+        // A timestamp past any real date (a corrupt answer) would overflow the times worked from it.
+        .filter(|&i| c.timestamp[i].is_finite() && c.timestamp[i].abs() < 1e12)
         .map(|i| Candle {
             open_time: time(c.timestamp[i].round() as i64),
             open: c.open[i],
@@ -143,13 +154,13 @@ fn candles(body: &str, time: impl Fn(i64) -> i64) -> Result<Vec<Candle>> {
 
 /// An intraday bar's open time: epoch seconds, true UTC (verified).
 fn intraday_time(secs: i64) -> i64 {
-    secs * 1000
+    secs.saturating_mul(1000)
 }
 
 /// A daily bar's open time: Dhan's is 00:00 IST; here, as the bhavcopy's, UTC
 /// midnight of that date.
 fn daily_time(secs: i64) -> i64 {
-    (secs * 1000 + IST_MS).div_euclid(DAY) * DAY
+    secs.saturating_mul(1000).saturating_add(IST_MS).div_euclid(DAY) * DAY
 }
 
 /// An error answer, any of its three shapes, as a `BrokerError`.
@@ -431,14 +442,14 @@ impl Rest {
             let first = from_ms.div_euclid(DAY) + i64::from(from_ms.rem_euclid(DAY) != 0);
             let to_excl = to_ms.div_euclid(DAY) + i64::from(to_ms.rem_euclid(DAY) != 0);
             if first < to_excl {
-                for c in self.daily(segment, security_id, kind, first, to_excl).await? {
+                for c in no_data_empty(self.daily(segment, security_id, kind, first, to_excl).await)? {
                     bars.insert(c.open_time, c);
                 }
             }
         } else {
             let minutes = minutes(interval).ok_or(BrokerError::Unsupported("this interval"))?;
             for (from, to) in chunks(ist_day(from_ms), ist_day(to_ms - 1), MAX_INTRADAY_DAYS) {
-                for c in self.intraday(segment, security_id, kind, minutes, from, to).await? {
+                for c in no_data_empty(self.intraday(segment, security_id, kind, minutes, from, to).await)? {
                     if in_session(c.open_time) {
                         bars.insert(c.open_time, c);
                     }
@@ -531,6 +542,17 @@ mod tests {
     const RELIANCE_5M: &str = include_str!("../../tests/fixtures/dhan/intraday-reliance-5m-20261214.json");
     const NIFTY_5M: &str = include_str!("../../tests/fixtures/dhan/intraday-nifty-5m-20261214.json");
     const RELIANCE_1D: &str = include_str!("../../tests/fixtures/dhan/daily-reliance-20261201-20261212.json");
+
+    #[test]
+    fn a_corrupt_timestamp_is_skipped_not_overflowed() {
+        let body = r#"{"open":[1,2],"high":[1,2],"low":[1,2],"close":[1,2],"volume":[1,2],"timestamp":[1.7967015E9,9.3E18]}"#;
+        for time in [intraday_time as fn(i64) -> i64, daily_time] {
+            let bars = candles(body, time).unwrap();
+            assert_eq!(bars.len(), 1);
+        }
+        assert_eq!(intraday_time(i64::MAX), i64::MAX);
+        let _ = daily_time(i64::MAX);
+    }
 
     #[test]
     fn chart_answers_read_with_float_timestamps() {

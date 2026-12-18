@@ -1,0 +1,364 @@
+#!/usr/bin/env node
+/**
+ * Trading flows, end to end in a browser against the mock server answers of
+ * scripts/audit-mocks.mjs: what the order tickets send, and how often.
+ *
+ * - The chart's ticket: Enter reviews, Enter places — once, however fast the
+ *   keys come; Esc does not leave the review while the order is on its way; a
+ *   retry after a server error sends the same tag (the server places it once);
+ *   after no answer in 30 s, the next order sent keeps the tag even if changed.
+ * - The manual ticket (Trade Plan → + New order): a double click places once;
+ *   a retry keeps its tag; a sell carries no stop left from the buy.
+ * - Edge Lab: a double click on Run starts one run; a run is deleted on the
+ *   second click of its ×, not the first.
+ * - The chart's 360 button shows Stock 360: from a maximized chart, with a
+ *   section drawer open, and once one exists (linked or not), never a second.
+ * - The financial tables' heatmap: cells shaded with a reason; "Colour cells"
+ *   off clears them, and stays off after a reload.
+ *
+ * Not run in CI. Against a built app served by `vite preview`:
+ *
+ *   cd web && deno task build && npx vite preview --port 4173 &
+ *   NODE_PATH=$(npm root -g) node scripts/trade-flows.mjs
+ *
+ * Exit code 1 when a flow fails.
+ */
+import { createRequire } from 'node:module';
+import { mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
+
+const require = createRequire(import.meta.url);
+let chromium;
+try {
+  ({ chromium } = require('playwright'));
+} catch {
+  console.error('playwright is not installed: npm i -g playwright (or set NODE_PATH to where it is)');
+  process.exit(2);
+}
+
+const args = process.argv.slice(2);
+const BASE = (() => {
+  const i = args.indexOf('--base');
+  return i >= 0 ? args[i + 1] : 'http://127.0.0.1:4173/';
+})();
+
+const workspace = (panel) => ({
+  v: 1,
+  name: 'Flows',
+  savedAt: Date.now() + 86_400_000,
+  root: { kind: 'tabs', id: 'tabs-flow', panels: ['p-flow'], active: 'p-flow' },
+  panels: { 'p-flow': { link: 'green', market: MOCK_STOCK, timeframe: '1d', ...panel } },
+  links: { green: { market: MOCK_STOCK, timeframe: '1d' } },
+  ownTimeframes: true,
+});
+
+const CATALOG = {
+  updatedAt: 0,
+  venues: [],
+  columns: ['symbol', 'base', 'quote', 'priceDecimals', 'quoteVolume24h', 'lastPrice', 'changePct', 'native', 'name', 'class'],
+  markets: { index: [['MACPOWER_NS', 'MACPOWER', 'INR', 2, 1e7, 2480.4, 1.2, null, 'Macpower CNC Machines', 'stock']] },
+};
+
+const failures = [];
+const check = (name, ok, detail = '') => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
+  if (!ok) failures.push(name);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * A page on `panel`, every `/api` answered by the mocks, and `posts` answered
+ * by `answer(path, body, n)` (n: how many times that path was posted) with
+ * each body kept in `sent[path]`.
+ */
+async function open(browser, panel, answer, extraInit) {
+  const context = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
+  await mockRoutes(context, BASE);
+  const sent = {};
+  // Registered last, asked first.
+  await context.route('**/api/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    // The catalogue: one NSE stock, for the manual ticket's search.
+    if (path === '/api/catalog') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(CATALOG) });
+    if (req.method() === 'GET' || path === '/api/trade/exit-plan/check') return route.fallback();
+    const body = req.postDataJSON?.() ?? null;
+    (sent[path] ??= []).push(body);
+    const a = await answer(path, body, sent[path].length);
+    if (!a) return route.fallback();
+    return route.fulfill({ status: a.status ?? 200, contentType: 'application/json', body: JSON.stringify(a.body ?? {}) });
+  });
+  await context.addInitScript(
+    ([doc, extra]) => {
+      if (sessionStorage.getItem('flow-seeded')) return;
+      sessionStorage.setItem('flow-seeded', '1');
+      localStorage.clear();
+      localStorage.setItem('tradoor:workspace', JSON.stringify(doc));
+      for (const [k, v] of Object.entries(extra ?? {})) localStorage.setItem(k, v);
+    },
+    [workspace(panel), extraInit ?? {}],
+  );
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(BASE, { waitUntil: 'load' });
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  await page.waitForTimeout(1500);
+  return { context, page, sent, errors };
+}
+
+const PLACED = { orderId: 'PAPER-77', status: 'open', positionId: 'p77', message: null, warnings: [] };
+
+async function chartTicket(browser) {
+  // The place answer waits a moment, as a real server can: keys pressed meanwhile must not place again.
+  let fail = true;
+  const { context, page, sent, errors } = await open(
+    browser,
+    { type: 'chart' },
+    async (path, _b, n) => {
+      if (path !== '/api/trade/orders') return null;
+      await sleep(800);
+      // The first answer a server error; the retry placed.
+      if (fail && n === 1) return { status: 500, body: { error: 'boom' } };
+      return { body: PLACED };
+    },
+    { 'tradoor:ticket-full': '1' },
+  );
+  await page.locator('.chartcol .ct-q-buy').first().click({ timeout: 6000 });
+  await page.waitForSelector('.ct-dock', { timeout: 6000 });
+  await page.waitForTimeout(800);
+  await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
+  await page.waitForSelector('.ct-dock.review', { timeout: 4000 });
+  check('chart ticket: the review shows after Review', true);
+  // Enter three times at once: one order on its way.
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  // Esc while it is on its way: the review stays (its answer decides).
+  await page.keyboard.press('Escape');
+  check('chart ticket: Esc while placing keeps the review', await page.locator('.ct-dock.review').count() === 1);
+  await page.waitForTimeout(1200);
+  check('chart ticket: three Enters place once', (sent['/api/trade/orders'] ?? []).length === 1, `${(sent['/api/trade/orders'] ?? []).length} posts`);
+  const err = await page.locator('.ct-dock .ct-preview .ct-error').textContent().catch(() => null);
+  check('chart ticket: a server error is shown in the review', !!err && /problem/.test(err), err ?? 'nothing shown');
+  // Retry: the same tag.
+  fail = false;
+  await page.locator('.ct-dock .ct-place').click({ timeout: 4000 });
+  await page.waitForTimeout(1300);
+  const bodies = sent['/api/trade/orders'] ?? [];
+  check('chart ticket: the retry sends the same tag', bodies.length === 2 && !!bodies[0]?.tag && bodies[0].tag === bodies[1].tag, bodies.map((b) => b?.tag).join(' / '));
+  check('chart ticket: closed once placed', (await page.locator('.ct-dock').count()) === 0);
+  check('chart ticket: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
+ * No answer in 30 s (WT-23): the review says it may have gone through and stays; back to edit, the order
+ * changed (the quantity), reviewed and placed again: the same tag, so a first order that did go through is
+ * answered (repeat), never placed twice.
+ */
+async function chartTicketTimeout(browser) {
+  const { context, page, sent, errors } = await open(
+    browser,
+    { type: 'chart' },
+    async (path, _b, n) => {
+      if (path !== '/api/trade/orders') return null;
+      // The first never answered (the browser gives up at 30 s); the second the earlier order, as the server does.
+      if (n === 1) await sleep(40_000);
+      return { body: { ...PLACED, repeat: true } };
+    },
+    { 'tradoor:ticket-full': '1' },
+  );
+  await page.locator('.chartcol .ct-q-buy').first().click({ timeout: 6000 });
+  await page.waitForSelector('.ct-dock', { timeout: 6000 });
+  await page.waitForTimeout(800);
+  await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
+  await page.waitForSelector('.ct-dock.review', { timeout: 4000 });
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.ct-dock .ct-preview .ct-error', { timeout: 35_000 });
+  const err = await page.locator('.ct-dock .ct-preview .ct-error').textContent();
+  check('chart ticket timeout: says it may have gone through', /may or may not/.test(err ?? ''), err ?? '');
+  check('chart ticket timeout: the review stays, Place usable', (await page.locator('.ct-dock.review').count()) === 1 && (await page.locator('.ct-dock .ct-place').isEnabled()));
+  // Back to edit, a different quantity, reviewed and placed.
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  const qty = page.locator('.ct-dock [data-field="qty"] input').first();
+  const was = Number(await qty.inputValue());
+  await qty.fill(String((was || 1) + 1));
+  await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
+  await page.waitForSelector('.ct-dock.review', { timeout: 4000 });
+  await page.locator('.ct-dock .ct-place').click({ timeout: 4000 });
+  await page.waitForTimeout(800);
+  const bodies = sent['/api/trade/orders'] ?? [];
+  check('chart ticket timeout: the next order after no answer keeps the tag', bodies.length === 2 && !!bodies[0]?.tag && bodies[0].tag === bodies[1].tag && bodies[0].qty !== bodies[1].qty, bodies.map((b) => `${b?.qty}@${b?.tag}`).join(' / '));
+  check('chart ticket timeout: the earlier order is said to be the one placed', (await page.locator('.toast', { hasText: 'Already placed' }).count()) > 0);
+  check('chart ticket timeout: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+async function manualTicket(browser) {
+  const { context, page, sent, errors } = await open(browser, { type: 'tradeplan' }, async (path, _b, n) => {
+    if (path !== '/api/trade/orders') return null;
+    await sleep(600);
+    return n === 1 ? { status: 502, body: { error: 'bad gateway' } } : { body: PLACED };
+  });
+  await page.locator('.tp-btn', { hasText: '+ New order' }).click({ timeout: 6000 });
+  await page.waitForSelector('.tk-manual', { timeout: 4000 });
+  const box = page.locator('.tk-manual .tk-search input');
+  await box.fill('MACPOWER');
+  await box.press('Enter');
+  const field = (label) => page.locator('.tk-manual .tk-field', { hasText: label }).locator('input');
+  await field('Limit price').fill('2400');
+  await field('Stop').fill('2350');
+  await field('Quantity').fill('10');
+  await page.waitForTimeout(300);
+  // Two clicks at once.
+  const go = page.locator('.tk-manual .tk-actions button').last();
+  await go.click();
+  await go.click({ force: true }).catch(() => undefined);
+  await page.waitForTimeout(1000);
+  const said = await page.locator('.tk-manual .tk-error').textContent().catch(() => null);
+  check('manual ticket: a double click sends once', (sent['/api/trade/orders'] ?? []).length === 1, `${(sent['/api/trade/orders'] ?? []).length} posts${said ? `, shown: ${said}` : ''}`);
+  await go.click();
+  await page.waitForTimeout(1000);
+  const bodies = sent['/api/trade/orders'] ?? [];
+  check('manual ticket: the retry keeps its tag', bodies.length === 2 && !!bodies[0]?.tag && bodies[0].tag === bodies[1].tag, bodies.map((b) => b?.tag).join(' / '));
+  check('manual ticket: a buy carries its stop', typeof bodies[0]?.stop === 'number');
+  // A sell after a buy: no stop sent.
+  await page.locator('.tp-btn', { hasText: '+ New order' }).click({ timeout: 6000 });
+  await page.waitForSelector('.tk-manual', { timeout: 4000 });
+  await page.locator('.tk-manual .tk-search input').fill('MACPOWER');
+  await page.locator('.tk-manual .tk-search input').press('Enter');
+  await field('Limit price').fill('2400');
+  await field('Stop').fill('2350');
+  await field('Quantity').fill('10');
+  await page.waitForTimeout(300);
+  await page.locator('.tk-manual .tk-seg button', { hasText: 'Sell' }).click();
+  await page.locator('.tk-manual .tk-actions button').last().click();
+  await page.waitForTimeout(1000);
+  const sell = (sent['/api/trade/orders'] ?? []).at(-1);
+  check('manual ticket: a sell carries no stop', sell?.side === 'sell' && sell.stop === undefined, JSON.stringify(sell));
+  check('manual ticket: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+async function edgeLab(browser) {
+  const { context, page, sent, errors } = await open(browser, { type: 'edgelab', tab: 'run' }, async (path) => {
+    if (path === '/api/edgelab/runs') {
+      await sleep(700);
+      return { body: { id: 'new-run' } };
+    }
+    return null;
+  });
+  const run = page.locator('.el-run .el-btn.primary');
+  await run.waitFor({ timeout: 6000 });
+  await run.click();
+  await run.click({ force: true }).catch(() => undefined);
+  await page.waitForTimeout(1200);
+  check('edge lab: a double click starts one run', (sent['/api/edgelab/runs'] ?? []).length === 1, `${(sent['/api/edgelab/runs'] ?? []).length} posts`);
+  const x = page.locator('.el-run .el-x').first();
+  await x.click();
+  await page.waitForTimeout(300);
+  const deletes = () => Object.entries(sent).filter(([p]) => p.startsWith('/api/edgelab/runs/') && !p.endsWith('/cancel')).length;
+  check('edge lab: the first click of × does not delete', deletes() === 0 && (await x.textContent())?.includes('Delete?'));
+  await x.click();
+  await page.waitForTimeout(500);
+  check('edge lab: the second click deletes', deletes() === 1);
+  check('edge lab: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+
+/** A layout of `panels` side by side, each its own group; the first is `p0`. */
+const layout = (...panels) => ({
+  ...workspace({}),
+  root: { kind: 'split', id: 'split-flow', dir: 'row', sizes: panels.map(() => 1 / panels.length), children: panels.map((_, i) => ({ kind: 'tabs', id: `tabs-${i}`, panels: [`p${i}`], active: `p${i}` })) },
+  panels: Object.fromEntries(panels.map((p, i) => [`p${i}`, { id: `p${i}`, link: 'green', market: MOCK_STOCK, timeframe: '1d', ...p }])),
+});
+
+const CHART = { type: 'chart', studies: '', hidden: '', removed: '', studyStyles: {}, log: false, paneWeights: '', tpo: '', footprint: false, legendShut: true };
+const WATCH = { type: 'watchlist', markets: [], collapsed: [], flags: {} };
+
+async function stock360Button(browser) {
+  const shown = async (page) => {
+    const tabs = page.locator('.tabs .tab').filter({ hasText: 'Stock 360' });
+    const n = await tabs.count();
+    const visible = n ? await page.locator('.tabs:has(.tab:has-text("Stock 360")) .panelbody').first().isVisible() : false;
+    return { n, visible, title: n ? (await tabs.first().textContent())?.trim() : '' };
+  };
+  const button = (page) => page.locator('.tabs').first().locator('button.tb', { hasText: /^360$/ });
+  {
+    // The chart maximized: the Stock 360 opened beside it must not stay behind it.
+    const { context, page, errors } = await open(browser, {}, async () => null, { 'tradoor:workspace': JSON.stringify(layout(CHART, WATCH)) });
+    await page.locator('button.maxbtn').first().click();
+    await page.waitForTimeout(300);
+    check('360: the chart is maximized first', (await page.locator('.tabs.maximized').count()) === 1);
+    await button(page).click();
+    await page.waitForTimeout(800);
+    let s = await shown(page);
+    check('360: from a maximized chart, Stock 360 opens and shows', s.n === 1 && s.visible, JSON.stringify(s));
+    await button(page).click();
+    await page.waitForTimeout(500);
+    s = await shown(page);
+    check('360: again, the same Stock 360 (no second one)', s.n === 1 && s.visible, JSON.stringify(s));
+    await page.locator('button.maxbtn').first().click();
+    await page.waitForTimeout(300);
+    await button(page).click();
+    await page.waitForTimeout(500);
+    s = await shown(page);
+    check('360: one already open behind a maximized chart comes forward', s.n === 1 && s.visible && (await page.locator('.tabs.maximized').count()) === 0, JSON.stringify(s));
+    // A section drawer over the right of the workspace would cover it.
+    await page.locator('.tsb-btn').first().click();
+    await page.waitForTimeout(800);
+    const drawer = await page.locator('.sdr').count();
+    await button(page).click();
+    await page.waitForTimeout(500);
+    s = await shown(page);
+    check('360: an open section drawer closes so Stock 360 shows', drawer === 1 && (await page.locator('.sdr').count()) === 0 && s.visible, `drawer before ${drawer}`);
+    check('360: no page errors', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  {
+    // A chart on no link and a Stock 360 on no link on another stock: that one turns to this stock.
+    const doc = layout({ ...CHART, link: null }, { type: 'stock360', link: null, market: 'index:RELIANCE_NS' });
+    const { context, page, errors } = await open(browser, {}, async () => null, { 'tradoor:workspace': JSON.stringify(doc) });
+    await button(page).click();
+    await page.waitForTimeout(800);
+    const s = await shown(page);
+    check('360: an unlinked Stock 360 is reused and turned to this stock', s.n === 1 && s.visible && /MACPOWER/.test(s.title ?? ''), JSON.stringify(s));
+    check('360 (unlinked): no page errors', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+}
+
+async function finHeat(browser) {
+  const { context, page, errors } = await open(browser, { type: 'financials', view: 'quarters' }, async () => null);
+  await page.locator('.fin-table').waitFor({ timeout: 8000 });
+  const shaded = () => page.locator('.fin-table td[style*="background"]').count();
+  const n = await shaded();
+  const tip = await page.locator('.fin-table td[style*="background"]').first().getAttribute('data-tip');
+  check('financials: cells shaded, each with its reason', n > 10 && /: (good|bad|slightly|usually)/.test(tip ?? ''), `${n} shaded · ${tip}`);
+  await page.locator('.fh-switch input').click();
+  await page.waitForTimeout(300);
+  check('financials: "Colour cells" off clears them', (await shaded()) === 0);
+  await page.reload();
+  await page.locator('.fin-table').waitFor({ timeout: 8000 });
+  await page.waitForTimeout(500);
+  check('financials: the switch is remembered', (await shaded()) === 0 && !(await page.locator('.fh-switch input').isChecked()));
+  check('financials: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+const browser = await chromium.launch();
+try {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat]]) {
+    try {
+      await flow(browser);
+    } catch (e) {
+      check(`${name}: ran`, false, e.message.split('\n')[0]);
+    }
+  }
+} finally {
+  await browser.close();
+}
+console.log(failures.length ? `\n${failures.length} failed` : '\nall flows passed');
+process.exit(failures.length ? 1 : 0);

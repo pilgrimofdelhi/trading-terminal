@@ -668,13 +668,21 @@ export function troubleOf(status: number, reason: string | null = null, notFound
 export type Result<T> = { ok: true; value: T } | { ok: false; trouble: Trouble };
 
 /** One request to `/api/trade/*`, owner-authenticated, read by `parse`. */
-export async function call<T>(path: string, init: { method?: string; body?: unknown; notFound?: string }, parse: (raw: unknown) => T | null, fetcher: typeof fetch = fetch): Promise<Result<T>> {
+/** How long a request to `/api/trade` may go unanswered before it is given up (WT-23). */
+export const CALL_TIMEOUT_MS = 30_000;
+
+export async function call<T>(path: string, init: { method?: string; body?: unknown; notFound?: string; timeoutMs?: number }, parse: (raw: unknown) => T | null, fetcher: typeof fetch = fetch): Promise<Result<T>> {
   let res: Response;
   try {
     const headers: Record<string, string> = { ...authHeaders() };
     if (init.body !== undefined) headers['content-type'] = 'application/json';
-    res = await fetcher(`/api/trade${path}`, { method: init.method ?? 'GET', headers, body: init.body === undefined ? undefined : JSON.stringify(init.body) });
-  } catch {
+    const signal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(init.timeoutMs ?? CALL_TIMEOUT_MS) : undefined;
+    res = await fetcher(`/api/trade${path}`, { method: init.method ?? 'GET', headers, body: init.body === undefined ? undefined : JSON.stringify(init.body), signal });
+  } catch (e) {
+    if (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError') && (init.method ?? 'GET') !== 'GET') {
+      // A change asked for and not answered: it may have been made. The same order sent again is never placed twice.
+      return { ok: false, trouble: { kind: 'offline', status: 0, text: 'No answer from the server in time: this may or may not have gone through. Check the orders and positions, then try again.' } };
+    }
     return { ok: false, trouble: troubleOf(0) };
   }
   if (!res.ok) {
@@ -949,6 +957,42 @@ export function orderProblem(o: ManualOrder): string | null {
   return null;
 }
 
+/**
+ * The manual ticket's order as sent. A paper sell closes what is held: it
+ * takes no stop (one left from a buy is dropped, else the server refuses it).
+ */
+export function manualOrderOf(f: { market: string; side: 'buy' | 'sell'; qty: string; kind: OrderKind; product: OrderProduct; price: string; trigger: string; stop: string }): ManualOrder {
+  const n = (v: string): number | undefined => {
+    const x = Number(v);
+    return v.trim() !== '' && Number.isFinite(x) ? x : undefined;
+  };
+  const o: ManualOrder = { market: f.market, side: f.side, qty: Number(f.qty), kind: f.kind, product: f.product };
+  if (f.kind === 'limit' || f.kind === 'sl') o.price = n(f.price);
+  if (f.kind === 'sl' || f.kind === 'slm') o.trigger = n(f.trigger);
+  const s = n(f.stop);
+  if (s !== undefined && f.side === 'buy') o.stop = s;
+  return o;
+}
+
+/**
+ * The idempotency tag a manual order is sent with: the same order again (a
+ * retry after no answer, a double click) keeps its tag, so the server places it
+ * once and answers the first; any change gets a fresh tag, except after a send
+ * that had no answer (`unsure`).
+ */
+export function manualTag(prev: { key: string; tag: string } | null, o: ManualOrder, fresh: () => string, unsure = false): { key: string; tag: string } {
+  const key = JSON.stringify({ ...o, tag: undefined });
+  // The last send had no answer (it may have been placed): the next keeps its tag whatever changed, so it is never placed twice.
+  if (prev && unsure) return { key, tag: prev.tag };
+  return prev && prev.key === key ? prev : { key, tag: fresh() };
+}
+
+/** A send that failed without a clear answer (offline, no answer in time, a server or gateway error): it may have gone through. */
+export const mayHavePlaced = (t: Trouble): boolean => t.kind === 'offline' || t.kind === 'server';
+
+/** A fresh tag for a manual order: `mt-` and base-36 time and noise (letters and digits, as the server takes). */
+export const manualTagNew = (now = Date.now(), noise = Math.random()): string => `mt-${now.toString(36)}${Math.floor(noise * 36 ** 4).toString(36).padStart(4, '0')}`;
+
 /** A new stop for an open position: only up (for a long), and below the last price. Null when fine. */
 export function stopProblem(p: Pick<Position, 'stop' | 'ltp'>, next: number): string | null {
   if (!Number.isFinite(next) || next <= 0) return 'Enter a price.';
@@ -1055,7 +1099,7 @@ export const FIELDS: readonly Field[] = [
   n('riskPct', 'Capital & risk', 'Risk per trade', '% of capital', 'What one trade loses if its stop is hit.', 0.05, 5, 0.05),
   n('maxNotionalPct', 'Capital & risk', 'Largest position', '% of capital', 'A single position is never worth more than this.', 1, 500, 1),
   n('openRiskPct', 'Capital & risk', 'Open risk limit', '% of capital', 'Most you can lose across all open trades at their stops.', 0.1, 20, 0.1),
-  n('dailyLossPct', 'Capital & risk', 'Daily loss limit', '% of capital', 'No new trades once today’s losses (booked + at current stops) reach this.', 0.1, 20, 0.1),
+  n('dailyLossPct', 'Capital & risk', 'Daily loss limit', '% of capital', 'No new trades once today’s net loss (booked, profits offsetting losses, + at current stops) reaches this.', 0.1, 20, 0.1),
   t('entryStart', 'Entry', 'Entries from', 'No entry before this time.'),
   t('entryEnd', 'Entry', 'Entries until', 'No new trades after this time.'),
   n('rvolMin', 'Entry', 'Minimum RVol', '× normal', 'Volume must be at least this many times normal for the time of day.', 0.5, 20, 0.1),
@@ -1130,9 +1174,17 @@ export async function loadSettings(): Promise<void> {
   setSettings((p) => nextLoad(p, got));
 }
 
+/** Loads asked and the latest whose answer is shown: an answer older than the one shown is dropped. */
+let loadsAsked = 0;
+let loadShown = 0;
+
 /** Everything the panel shows, asked at once. */
 export async function loadAll(date = istDate(Date.now())): Promise<void> {
+  const n = ++loadsAsked;
   const [s, p, pos, r, rv, tk] = await Promise.all([api.settings(), api.plan(date), api.positions(), api.risk(), api.review(), api.tickets()]);
+  // A poll asked before an exit or the kill switch can answer after the load that followed it: not shown over it.
+  if (n < loadShown) return;
+  loadShown = n;
   setSettings((x) => nextLoad(x, s));
   setPlan((x) => nextLoad(x, p));
   setPositions((x) => nextLoad(x, pos));

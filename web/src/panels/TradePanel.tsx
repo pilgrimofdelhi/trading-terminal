@@ -619,7 +619,8 @@ function domOf(account: string): Panel | undefined {
 export async function venueMarket(a: AccountRef, coin: string): Promise<string | null> {
   const venue = `${a.venue}-perp`;
   const plain = coin.replace(/^k(?=[A-Z])/, '');
-  const all = (await catalog()).products.filter((p) => p.venue === venue);
+  // No catalogue (the server restarting): no market, as for a coin it does not list.
+  const all = ((await catalog().catch(() => null))?.products ?? []).filter((p) => p.venue === venue);
   // A testnet account opens the testnet market where there is one (BTC), so testnet orders are
   // never read against mainnet prices; a mainnet account never opens it.
   const test = all.filter((p) => isTestnetMarket(p.market));

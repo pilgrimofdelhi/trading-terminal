@@ -85,6 +85,8 @@ pub struct AppState {
     pub depth: Arc<crate::depth::DepthBook>,
     /// Stonky's automatic trade journal (`/api/journal/{trades,stats,export.csv}`, the owner's alone).
     pub auto_journal: Arc<crate::journal::auto::AutoJournal>,
+    /// Edge Lab's backtests (`/api/edgelab/*`, the owner's alone).
+    pub edgelab: Arc<crate::edgelab::EdgeLab>,
     /// Replay mode's feed and clock (`/api/replay`, the owner's alone); absent unless `TRADOOR_REPLAY` is set.
     pub replay: Option<Arc<crate::replay::Replay>>,
 }
@@ -170,6 +172,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
     });
     let trade = crate::trade::api::router(crate::trade::api::TradeApi { trade: state.trade.clone(), auth: auth.clone() });
     let replay = state.replay.clone().map(|r| crate::replay::router(crate::replay::ReplayApi { replay: r, auth: auth.clone() }));
+    let edgelab = crate::edgelab::router(crate::edgelab::EdgeLabApi { lab: state.edgelab.clone(), auth: auth.clone() });
     let auto_journal = crate::journal::auto::api::router(crate::journal::auto::api::JournalApi { journal: state.auto_journal.clone(), auth });
     let mut api = Router::new();
     if let Some(r) = replay {
@@ -177,6 +180,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
     }
     let api = api
         .nest("/trade", trade)
+        .nest("/edgelab", edgelab)
         .merge(auto_journal)
         .route("/health", get(health))
         .route("/presence", axum::routing::post(crate::presence::ping))
@@ -350,6 +354,8 @@ async fn security_headers(req: Request, next: Next) -> Response {
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("strict-origin-when-cross-origin"));
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    // As nginx says it: a trading page has no use for the camera, microphone, location or payments.
+    h.insert("permissions-policy", HeaderValue::from_static("camera=(), microphone=(), geolocation=(), payment=()"));
     res
 }
 
@@ -554,6 +560,21 @@ mod tests {
         assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
         assert_eq!(missing.headers()["cache-control"], "no-cache", "a missing partition is not cached for a year");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Local mode serves the page itself, with no nginx in front: the headers nginx adds come from here.
+    #[tokio::test]
+    async fn the_server_alone_sends_the_security_headers() {
+        let app: Router = Router::new().route("/x", get(|| async { "ok" })).layer(middleware::from_fn(security_headers));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let res = reqwest::get(format!("http://{addr}/x")).await.unwrap();
+        let h = res.headers();
+        assert_eq!(h["x-content-type-options"], "nosniff");
+        assert_eq!(h["x-frame-options"], "DENY");
+        assert_eq!(h["referrer-policy"], "strict-origin-when-cross-origin");
+        assert_eq!(h["permissions-policy"], "camera=(), microphone=(), geolocation=(), payment=()");
     }
 
     #[test]

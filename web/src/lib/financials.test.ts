@@ -48,3 +48,20 @@ Deno.test('lines are given kinds, units and the growth left out', async () => {
   assertEquals(shownValue(24, { kind: 'margin', unit: '%' }), '24%');
   assertEquals(shownValue(123456, { kind: 'income', unit: '' }), '1,23,456');
 });
+
+Deno.test('growth is against the same quarter a year before by its date, a missing quarter not shifting it', async () => {
+  const { shownRows } = await import('./financials.ts');
+  // Jun 2026 is missing: Sep 2026 is set against Sep 2025, not Jun 2025; QoQ against Jun 2026 is not known.
+  const t = { columns: ['Jun 2025', 'Sep 2025', 'Dec 2025', 'Mar 2026', 'Sep 2026'], rows: [{ label: 'Sales', values: [100, 200, 300, 400, 300] }, { label: 'Net Profit', values: [10, 20, 30, 40, 30] }] };
+  const rows = Object.fromEntries(shownRows('quarters', t).map((r) => [r.label, r.values]));
+  assertEquals(rows['YoY Sales growth'], [null, null, null, null, 50]);
+  assertEquals(rows['QoQ Sales growth'], [null, 100, 50, 33.3, null]);
+  const got = Object.fromEntries(keyFigures({ ...c, tables: { ...c.tables, quarters: t } }).map((f) => [f.label, f.value]));
+  assertEquals(got['Qtr YoY'], 'Sales +50% · Profit +50%');
+  // Years: TTM against the last full year, as before.
+  const y = { columns: ['Mar 2024', 'Mar 2025', 'TTM'], rows: [{ label: 'Sales', values: [100, 150, 180] }] };
+  assertEquals(shownRows('profit-loss', y).find((r) => r.label === 'Sales growth')!.values, [null, 50, 20]);
+  // A year-end moved (Dec to Mar): no year a year before.
+  const moved = { columns: ['Dec 2023', 'Mar 2025'], rows: [{ label: 'Sales', values: [100, 150] }] };
+  assertEquals(shownRows('profit-loss', moved).find((r) => r.label === 'Sales growth')!.values, [null, null]);
+});

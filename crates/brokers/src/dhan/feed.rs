@@ -140,11 +140,13 @@ pub struct Ticks {
     seq: HashMap<Arc<str>, u64>,
     prev_close: HashMap<(u8, u32), f64>,
     volume: HashMap<(u8, u32), u64>,
+    /// The IST day `prev_close` and `volume` are of: a new day forgets them.
+    carried_day: i64,
 }
 
 impl Default for Ticks {
     fn default() -> Self {
-        Self { ltt_base: LttBase::Unknown, assumed: LttBase::Ist, day: i64::MIN, votes: HashMap::new(), seq: HashMap::new(), prev_close: HashMap::new(), volume: HashMap::new() }
+        Self { ltt_base: LttBase::Unknown, assumed: LttBase::Ist, day: i64::MIN, votes: HashMap::new(), seq: HashMap::new(), prev_close: HashMap::new(), volume: HashMap::new(), carried_day: i64::MIN }
     }
 }
 
@@ -221,6 +223,14 @@ impl Ticks {
     /// The tick a packet makes, if it makes one.
     pub fn on_packet(&mut self, p: &Packet, target: &Target, now_ms: i64) -> Option<Tick> {
         let key = (p.header.segment, p.header.security_id);
+        // Yesterday's close and volume are not today's: a quote before today's
+        // previous-close packet carries none rather than the day before's.
+        let today = (now_ms + IST_MS).div_euclid(tradoor_core::time::DAY);
+        if today != self.carried_day {
+            self.carried_day = today;
+            self.prev_close.clear();
+            self.volume.clear();
+        }
         let book_qty = match &p.body {
             Body::Quote(q) => Some([q.total_buy_qty, q.total_sell_qty]),
             Body::Full(f) => Some([f.quote.total_buy_qty, f.quote.total_sell_qty]),
@@ -658,6 +668,19 @@ mod tests {
             header: Header { code: 4, len: 50, segment: 1, security_id: 2885 },
             body: Body::Quote(Quote { ltp, ltq: 5, ltt, atp: 1284.12, volume, open: 1285.5, high: 1294.1, low: 1276.8, ..Default::default() }),
         }
+    }
+
+    #[test]
+    fn a_new_day_forgets_the_previous_close_and_volume() {
+        let d = crate::IstDate::from_ymd(2026, 12, 14).unwrap();
+        let mut t = Ticks { ltt_base: LttBase::Utc, ..Default::default() };
+        let prev = Packet { header: Header { code: 6, len: 16, segment: 1, security_id: 2885 }, body: Body::PrevClose { close: 1280.0, oi: 0 } };
+        t.on_packet(&prev, &target(), d.at_minute(9 * 60));
+        t.on_packet(&quote_packet(1283.7, 1, 9_000_000), &target(), d.at_minute(10 * 60)).unwrap();
+        // The next morning, a ticker before any quote or previous close.
+        let ticker = Packet { header: Header { code: 2, len: 16, segment: 1, security_id: 2885 }, body: Body::Ticker { ltp: 1290.0, ltt: 0 } };
+        let tick = t.on_packet(&ticker, &target(), d.add_days(1).at_minute(9 * 60 + 1)).unwrap();
+        assert_eq!((tick.prev_close, tick.cum_volume), (None, 0), "the 14th's figures are not the 15th's");
     }
 
     #[test]

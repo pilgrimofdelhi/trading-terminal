@@ -42,6 +42,8 @@ const FEW_BARS: f64 = 30.0;
 const MAX_SHOWN_SHORT_BARS: f64 = 1_500.0;
 const SHORT_BAR_MS: i64 = 15 * 60_000;
 const RIGHT_MARGIN_BARS: f64 = 2.0;
+/// The last of the small numbers a script names a theme colour by (crates/frost-script `THEME_COLOURS`): 1 and 2 its up and down, 3 its text, 4 to 9 its study colours.
+const THEME_INKS: u32 = 9;
 /// The Stonky logo's height on the chart, in CSS pixels; the page draws it (`Legend::mark`).
 const MARK: f32 = 26.0;
 
@@ -594,6 +596,9 @@ pub struct Chart {
     /// Where the market's session opens, ms after UTC midnight: intraday bars
     /// count from it (`ChartTimeframe::align_at`). 0 for markets that never close.
     session_anchor: i64,
+    /// How long the session runs from the anchor on a weekday, ms; 0 for a
+    /// market that never closes. The countdown counts to the bell, not past it.
+    session_len: i64,
     /// `Some(period)` draws TPO profiles, one a period, in place of candles.
     tpo: Option<tpo::Period>,
     tpo_settings: tpo::Settings,
@@ -733,6 +738,7 @@ impl Chart {
             liquidations: Vec::new(),
             utc_offset: 0,
             session_anchor: 0,
+            session_len: 0,
             tpo: None,
             tpo_settings: tpo::Settings::default(),
             tpo_edits: tpo::Edits::default(),
@@ -1341,6 +1347,39 @@ impl Chart {
         }
     }
 
+    /// How long the market's session runs from its anchor on a weekday (NSE:
+    /// 6h15m); 0, the default, for a market that never closes.
+    pub fn set_session_len(&mut self, len: i64) {
+        let len = len.clamp(0, DAY);
+        if len != self.session_len {
+            self.session_len = len;
+            self.touch();
+        }
+    }
+
+    /// When the forming bar stops taking trades, for the countdown: its period's
+    /// end, or for a market with a session, the bell that ends its last trading
+    /// day inside that period — a stock's daily bar closes at 15:30, not at
+    /// midnight. None while such a market is shut: nothing is counting down.
+    fn countdown_end(&self, now: i64) -> Option<i64> {
+        let end = self.timeframe.end_at(self.timeframe.align_at(now, self.session_anchor), self.session_anchor);
+        if self.session_len <= 0 || self.session_len >= DAY {
+            return Some(end);
+        }
+        let anchor = self.session_anchor.rem_euclid(DAY);
+        let open = (now - anchor).div_euclid(DAY) * DAY + anchor;
+        let weekend = |t: i64| matches!(tradoor_core::time::weekday(t), 0 | 6);
+        if weekend(open) || now < open || now >= open + self.session_len {
+            return None;
+        }
+        // The last weekday opening before the period ends, and its bell.
+        let mut last = (end - 1 - anchor).div_euclid(DAY) * DAY + anchor;
+        while weekend(last) && last > open {
+            last -= DAY;
+        }
+        Some(end.min(last + self.session_len))
+    }
+
     /// `t` as the axis writes it.
     fn shown_time(&self, t: i64) -> i64 {
         if self.timeframe.source().interval.ms().is_some_and(|ms| ms < DAY) { t + self.utc_offset } else { t }
@@ -1497,17 +1536,25 @@ impl Chart {
 
     /// Where each event mark sits: on the bar it fell in (the last opening at
     /// or before it), at the foot of the price pane, those of one bar stacked
-    /// upwards. A mark off the bars held is left out.
+    /// upwards. A mark off the bars held is left out. A mark is a day's (its
+    /// `at` that day's UTC midnight), so on bars shorter than a day it goes on
+    /// the first bar of that day, where there is one: the last before midnight
+    /// is the day before's.
     fn event_places(&self, pane: &PaneView) -> Vec<(usize, f32, f32)> {
         let mut out = Vec::new();
         let mut stacked: Vec<(usize, usize)> = Vec::new();
         for (i, e) in self.event_marks.iter().enumerate() {
             let at = e.at as f64;
             let after = self.times.partition_point(|t| *t <= at);
-            if after == 0 || (after == self.times.len() && self.times.last().is_none_or(|t| at - t > 31.0 * DAY as f64)) {
+            let first_of_day = self.times.get(after).filter(|t| e.at.rem_euclid(DAY) == 0 && **t - at < DAY as f64).map(|_| after);
+            if first_of_day.is_none() && (after == 0 || (after == self.times.len() && self.times.last().is_none_or(|t| at - t > 31.0 * DAY as f64))) {
                 continue;
             }
-            let bar = after - 1;
+            let bar = match first_of_day {
+                // A bar opening at the mark's own instant (a daily bar) is the one.
+                Some(first) if after == 0 || self.times[after - 1] != at => first,
+                _ => after - 1,
+            };
             let n = stacked.iter().find(|(b, _)| *b == bar).map_or(0, |(_, n)| *n);
             match stacked.iter_mut().find(|(b, _)| *b == bar) {
                 Some(entry) => entry.1 += 1,
@@ -2027,13 +2074,7 @@ impl Chart {
         if n == 0 {
             return;
         }
-        let bars = match days {
-            None => n,
-            Some(d) => {
-                let from = self.candles[n - 1].open_time as f64 - d * DAY as f64;
-                self.candles.iter().rev().take_while(|c| c.open_time as f64 >= from).count().max(8.min(n))
-            }
-        };
+        let bars = self.range_bars(days);
         self.time.bars = self.total_bars();
         self.time.show_last(bars as f64 + if self.live.is_some() { 1.0 } else { 0.0 }, self.right_bars());
         self.view_ready = true;
@@ -2044,6 +2085,37 @@ impl Chart {
         }
         self.note_auto(was);
         self.touch();
+    }
+
+    /// How many of the last closed bars a range of `days` covers (all of them for none).
+    fn range_bars(&self, days: Option<f64>) -> usize {
+        let n = self.candles.len();
+        match days {
+            None => n,
+            // A market with a session counts 1D and 5D in its trading days: 1D on
+            // a stock's 5m chart is today's session, not the last 24 hours, which
+            // were half of yesterday's too.
+            Some(d) if self.session_len > 0 && (1.0..7.0).contains(&d) && self.timeframe.source().interval.ms().is_some_and(|ms| ms < DAY) => {
+                let day = |t: i64| (t - self.session_anchor.rem_euclid(DAY)).div_euclid(DAY);
+                let (mut days, mut last, mut count) = (0, None, 0usize);
+                for c in self.candles.iter().rev() {
+                    let this = day(c.open_time);
+                    if last != Some(this) {
+                        days += 1;
+                        last = Some(this);
+                        if f64::from(days) > d.floor() {
+                            break;
+                        }
+                    }
+                    count += 1;
+                }
+                count.max(8.min(n))
+            }
+            Some(d) => {
+                let from = self.candles[n - 1].open_time as f64 - d * DAY as f64;
+                self.candles.iter().rev().take_while(|c| c.open_time as f64 >= from).count().max(8.min(n))
+            }
+        }
     }
 
     /// The bars from `from` to `to` (ms) fill the plot, a few bars of room either
@@ -2645,7 +2717,8 @@ impl Chart {
         self.styles
             .of(owner, line.key)
             .color
-            .or_else(|| line.rgba.filter(|c| *c > 2).map(Color::rgba))
+            // A script's line named na is drawn in nothing: it is there for its figures.
+            .or_else(|| line.rgba.map(|c| self.ink(c)))
             .or_else(|| line.color.and_then(|c| self.named_color(c)))
             .unwrap_or(self.theme.study_palette[(study_index + line_index) % self.theme.study_palette.len()])
     }
@@ -2656,7 +2729,11 @@ impl Chart {
     /// colour named is the theme's up or down by the value's sign.
     fn shown_color(&self, owner: &str, line: &tradoor_core::studies::StudyLine, study_index: usize, line_index: usize) -> Color {
         let own = self.styles.of(owner, line.key).color;
-        let named = line.rgba.filter(|c| *c > 2).is_some() || line.color.is_some();
+        // Its figures in the theme's text where the line itself is drawn in nothing.
+        if own.is_none() && line.rgba == Some(0) {
+            return self.theme.text;
+        }
+        let named = line.rgba.filter(|c| *c != 0).is_some() || line.color.is_some();
         if own.is_some() || named {
             return self.line_color(owner, line, study_index, line_index);
         }
@@ -2694,7 +2771,7 @@ impl Chart {
                     }
                     if c != 0 {
                         let (x0, x1) = (self.time.x(i as f64) as f32 - half, self.time.x(j as f64) as f32 + half);
-                        f.rect(x0, pane.plot.y, x1 - x0, pane.plot.h, Color::rgba(c).shade());
+                        f.rect(x0, pane.plot.y, x1 - x0, pane.plot.h, self.ink(c).shade());
                     }
                     i = j + 1;
                 }
@@ -2821,7 +2898,7 @@ impl Chart {
                 if c.background != 0 {
                     f.rect(cx, cy, w, row_h, Color::rgba(c.background));
                 }
-                let ink = if c.color != 0 { Color::rgba(c.color) } else { t.text };
+                let ink = if c.color != 0 { self.ink(c.color) } else { t.text };
                 f.text(cx + 7.0, cy + row_h / 2.0, c.text.clone(), ink, Align::Left, Baseline::Middle, size, None, Some(plot));
             }
         }
@@ -2848,11 +2925,14 @@ impl Chart {
         }
     }
 
-    /// A script's colour bar by bar: `upcolor` and `downcolor` (1 and 2) are the theme's own.
+    /// A script's colour bar by bar: `upcolor` and `downcolor` (1 and 2) are the theme's own,
+    /// `themetext` (3) its text and `theme1` to `theme6` (4 to 9) its study colours.
     fn ink(&self, c: u32) -> Color {
         match c {
             1 => self.theme.study_up,
             2 => self.theme.study_down,
+            3 => self.theme.text,
+            4..=THEME_INKS => self.theme.study_palette[(c - 4) as usize % self.theme.study_palette.len()],
             c => Color::rgba(c),
         }
     }
@@ -3132,7 +3212,7 @@ impl Chart {
                     (LineType::Histogram, _) => {
                         // A formula's histogram in the colour it names, or bar by bar; else above zero and below in the theme's.
                         // `upcolor` and `downcolor` (1 and 2) are the theme's own: as no colour at all.
-                        let own_colour = (study.kind == StudyKind::Formula).then(|| own.color.or_else(|| line.rgba.filter(|c| *c > 2).map(Color::rgba)).or_else(|| line.color.and_then(Color::parse))).flatten();
+                        let own_colour = (study.kind == StudyKind::Formula).then(|| own.color.or_else(|| line.rgba.filter(|c| *c > 2).map(|c| self.ink(c))).or_else(|| line.color.and_then(Color::parse))).flatten();
                         let bars = line.bar_rgba.as_deref().filter(|_| own.color.is_none());
                         self.paint_histogram(f, &pane.scale, &line.values, i0, i1, body, &study.id, own_colour, bars);
                     }
@@ -3191,7 +3271,7 @@ impl Chart {
                     Tone::Bear => t.study_down,
                     Tone::Neutral => t.text,
                     Tone::Ink(ink) => self.named_color(ink).unwrap_or(t.text),
-                    Tone::Rgba(v) => Color::rgba(v),
+                    Tone::Rgba(v) => self.ink(v),
                 });
                 // On a price of its own: a dot there, and its text in a box of its colour beyond it.
                 if let Some(price) = m.price {
@@ -3406,8 +3486,7 @@ impl Chart {
         if last_badge {
             badges.push(Badge { pane: 0, y: last_y, text: self.price_text(last.close, 0.0), bg: last_color, fg: last_color.contrast_text(), mark: None });
         }
-        if !self.replay && !self.styles.of("chart", "countdown").off {
-            let close_at = self.timeframe.end_at(self.timeframe.align_at(now, self.session_anchor), self.session_anchor);
+        if let Some(close_at) = (!self.replay && !self.styles.of("chart", "countdown").off).then(|| self.countdown_end(now)).flatten() {
             badges.push(Badge { pane: 0, y: last_y + badge_h, text: format_countdown(close_at - now), bg: t.countdown_background, fg: t.countdown_text, mark: None });
         }
         for tag in &tpo_tags {
@@ -3646,11 +3725,17 @@ impl Chart {
         if a.is_empty() || b.is_empty() {
             return;
         }
-        let paint = |key: &str, color: &str| {
-            let own = self.styles.of(&study.id, key);
-            if own.off { None } else { own.color.or_else(|| (fill.rgba != 0).then(|| Color::rgba(fill.rgba).shade())).or_else(|| self.named_color(color)) }
+        // A script's fill in `upcolor` or `downcolor` takes the other where its lines cross: a lead and a lag.
+        let crossed = match fill.rgba {
+            1 => 2,
+            2 => 1,
+            c => c,
         };
-        let (over, under) = (paint(fill.key, fill.color), paint(fill.crossed_key, fill.crossed_color));
+        let paint = |key: &str, color: &str, rgba: u32| {
+            let own = self.styles.of(&study.id, key);
+            if own.off { None } else { own.color.or_else(|| (rgba != 0).then(|| self.ink(rgba).shade())).or_else(|| self.named_color(color)) }
+        };
+        let (over, under) = (paint(fill.key, fill.color, fill.rgba), paint(fill.crossed_key, fill.crossed_color, crossed));
         let (mut top, mut bottom) = (Vec::new(), Vec::new());
         let mut above = true;
         let flush = |f: &mut Frame, top: &mut Vec<(f32, f32)>, bottom: &mut Vec<(f32, f32)>, above: bool| {
@@ -5232,6 +5317,47 @@ mod tests {
     }
 
     #[test]
+    fn odd_candles_draw_without_a_panic_or_nan_written() {
+        for bad in [f64::NAN, f64::INFINITY, -1.0, 0.0, 1e300] {
+            let mut list = candles(300);
+            list[150].close = bad;
+            list[151].high = bad;
+            list[152].low = bad;
+            list[153].volume = bad;
+            for log in [false, true] {
+                let mut c = Chart::new(ChartTimeframe::H1);
+                c.resize(1000.0, 600.0, 1.0);
+                c.set_studies("ema:20,sma:50,rsi:14,atr:14,vwap,bb:20:2,macd:12:26:9");
+                c.set_candles(list.clone());
+                c.set_log_scale(log);
+                c.render(1_800_000_000_000);
+                c.pointer_move(500.0, 300.0);
+                c.wheel(500.0, 300.0, 0.0, 120.0);
+                c.render(1_800_000_000_000);
+                let texts: Vec<String> = c.render(1_800_000_000_000).texts.iter().map(|t| t.text.clone()).collect();
+                assert!(!texts.iter().any(|t| t.contains("NaN") || t.contains("inf")), "{bad} {log}: {texts:?}");
+            }
+        }
+        // Bars out of order, two at one time, and a canvas of no size.
+        let mut list = candles(50);
+        list.swap(10, 20);
+        list[30].open_time = list[29].open_time;
+        let mut c = Chart::new(ChartTimeframe::H1);
+        c.resize(1000.0, 600.0, 1.0);
+        c.set_studies("ema:20,vwap");
+        c.set_candles(list);
+        c.render(1_800_000_000_000);
+        c.pointer_move(500.0, 300.0);
+        c.render(1_800_000_000_000);
+        let mut c = Chart::new(ChartTimeframe::H1);
+        c.resize(0.0, 0.0, 0.0);
+        c.set_candles(candles(10));
+        c.render(1_800_000_000_000);
+        c.resize(f32::NAN, 10.0, 1.0);
+        c.render(1_800_000_000_000);
+    }
+
+    #[test]
     fn a_trade_that_moves_only_hidden_volume_draws_nothing_and_the_view_says_where_it_starts() {
         let mut c = chart();
         let forming = candles(500)[499].open_time + HOUR;
@@ -6440,6 +6566,34 @@ mod tests {
         c.set_formula("fx-h", "H", "pane\t1\nplot\thistogram\t-\t15\t0\t0\t0\tH\n", &values, false);
         let meta = c.studies_meta().into_iter().find(|m| m.id == "fx-h").expect("listed");
         assert_eq!(meta.lines[0].2, bear.with_alpha(255));
+    }
+
+    #[test]
+    fn a_script_names_the_theme_s_text_and_study_colours_and_an_upcolor_fill_turns_where_its_lines_cross() {
+        let mut c = chart();
+        let n = c.candles().len();
+        // The stock ahead of its index, then behind it for the last 40 bars.
+        let mut values: Vec<f64> = (0..n).map(|i| if i < n - 40 { 2.0 } else { 0.0 }).collect();
+        values.extend(std::iter::repeat_n(1.0, n));
+        c.set_formula("fx-rs", "RS", "pane\t1\nplot\tline\t4\t15\t0\t0\t0\tStock\nplot\tline\t3\t15\t0\t0\t0\tIndex\nfill\t0\t1\t1\n", &values, false);
+        let meta = c.studies_meta().into_iter().find(|m| m.id == "fx-rs").expect("listed");
+        assert_eq!((meta.lines[0].2, meta.lines[1].2), (c.theme.study_palette[0], c.theme.text), "theme1 and themetext, as the theme has them");
+        c.theme.study_palette[0] = Color::hex(0x1c3fd1);
+        c.theme.text = Color::hex(0x3c4150);
+        let meta = c.studies_meta().into_iter().find(|m| m.id == "fx-rs").expect("listed");
+        assert_eq!((meta.lines[0].2, meta.lines[1].2), (Color::hex(0x1c3fd1), Color::hex(0x3c4150)), "another theme's, the script unchanged");
+        let (up, down) = (c.theme.study_up.shade(), c.theme.study_down.shade());
+        let frame = c.render(1_800_000_000_000);
+        let has = |k: Color| frame.colors.chunks(4).any(|p| *p == [k.r, k.g, k.b, k.a]);
+        assert!(has(up), "the lead in the theme's up");
+        assert!(has(down), "the lag in its down, where the lines cross");
+        assert!(has(Color::hex(0x1c3fd1)) && has(Color::hex(0x3c4150)), "the lines in the theme's colours");
+        // A line named na is drawn in nothing, its figures in the theme's text.
+        let n = c.candles().len();
+        c.set_formula("fx-na", "Na", "pane\t1\nplot\tline\t0\t15\t0\t0\t0\tLead\n", &vec![1.0; n], false);
+        assert_eq!(c.line_color("fx-na", &c.formulas[1].lines[0], 0, 0).a, 0);
+        let meta = c.studies_meta().into_iter().find(|m| m.id == "fx-na").expect("listed");
+        assert_eq!(meta.lines[0].2, c.theme.text);
     }
 
     #[test]
@@ -7770,6 +7924,85 @@ mod tests {
         let (_, x, y) = places[2];
         c.pointer_move(x, y);
         assert_eq!(c.legend().event.map(|(i, _, _)| i), Some(2), "the page is told which one is under the pointer");
+    }
+
+    #[test]
+    fn a_days_event_stands_on_that_days_first_bar_of_an_indian_session() {
+        // Three NSE sessions of 15m bars, 09:15 to 15:30 IST (03:45 to 10:00 UTC), Mon 14 to Wed 16 Sep 2026.
+        let day0 = 1_789_344_000_000; // 2026-09-14T00:00Z
+        let mut bars = Vec::new();
+        for d in 0..3 {
+            for k in 0..25 {
+                let t = day0 + d * DAY + 13_500_000 + k * 900_000;
+                bars.push(Candle { open_time: t, open: 100.0, high: 101.0, low: 99.0, close: 100.0, volume: 1.0, quote_volume: None, taker_buy: None });
+            }
+        }
+        let mut c = Chart::new(ChartTimeframe::parse("15m").unwrap());
+        c.resize(1000.0, 600.0, 1.0);
+        c.set_candles(bars.clone());
+        c.render(day0 + 3 * DAY);
+        // Results on Tuesday, and a holiday's (Saturday 19th) mark past the bars.
+        c.set_events(vec![EventMark { at: day0 + DAY, kind: 2 }, EventMark { at: day0 + 5 * DAY, kind: 3 }]);
+        c.render(day0 + 3 * DAY);
+        let places = c.event_places(&c.panes[0]);
+        let x_of = |i: usize| c.time.x(i as f64) as f32;
+        assert_eq!(places[0].1, x_of(25), "Tuesday's 09:15 bar, not Monday's 15:15");
+        assert_eq!(places[1].1, x_of(74), "a day with no bars after it: the last bar before");
+        // On daily bars, the day's own bar.
+        let mut d = Chart::new(ChartTimeframe::parse("1d").unwrap());
+        d.resize(1000.0, 600.0, 1.0);
+        d.set_candles((0..3).map(|k| Candle { open_time: day0 + k * DAY, ..bars[0] }).collect());
+        d.set_events(vec![EventMark { at: day0 + DAY, kind: 2 }]);
+        d.render(day0 + 3 * DAY);
+        assert_eq!(d.event_places(&d.panes[0])[0].1, d.time.x(1.0) as f32);
+    }
+
+    #[test]
+    fn a_stocks_one_and_five_day_ranges_are_its_trading_days() {
+        let day0 = 1_789_344_000_000; // Monday 2026-09-14T00:00Z
+        // Mon to Fri and the next Monday: six sessions of 75 five-minute bars.
+        let days = [0, 1, 2, 3, 4, 7];
+        let bars: Vec<Candle> = days
+            .iter()
+            .flat_map(|d| (0..75).map(move |k| Candle { open_time: day0 + d * DAY + 13_500_000 + k * 300_000, open: 1.0, high: 2.0, low: 0.5, close: 1.5, volume: 1.0, quote_volume: None, taker_buy: None }))
+            .collect();
+        let shown = |anchored: bool, days: f64| {
+            let mut c = Chart::new(ChartTimeframe::parse("5m").unwrap());
+            c.resize(1000.0, 600.0, 1.0);
+            if anchored {
+                c.set_session_anchor(13_500_000);
+                c.set_session_len(22_500_000);
+            }
+            c.set_candles(bars.clone());
+            c.range_bars(Some(days))
+        };
+        assert_eq!(shown(true, 1.0), 75, "today's session alone");
+        assert_eq!(shown(true, 5.0), 375, "five sessions over the weekend");
+        assert_eq!(shown(false, 5.0), 3 * 75 + 1, "a market with no session: five calendar days, three sessions");
+    }
+
+    #[test]
+    fn an_indian_markets_countdown_runs_to_the_bell_and_stops_while_it_is_shut() {
+        let day0 = 1_789_344_000_000; // Monday 2026-09-14T00:00Z
+        let open = day0 + 13_500_000; // 09:15 IST
+        let len = 22_500_000; // to 15:30 IST
+        let mut c = Chart::new(ChartTimeframe::parse("1d").unwrap());
+        c.set_session_anchor(13_500_000);
+        assert_eq!(c.countdown_end(open + HOUR), Some(day0 + DAY), "no session told: the day's end as before");
+        c.set_session_len(len);
+        assert_eq!(c.countdown_end(open + HOUR), Some(open + len), "a daily bar closes at 15:30");
+        assert_eq!(c.countdown_end(open + len + 1), None, "after the bell nothing counts down");
+        assert_eq!(c.countdown_end(open - 1), None, "nor before the open");
+        assert_eq!(c.countdown_end(open + 5 * DAY + HOUR), None, "nor on a Saturday");
+        let mut h = Chart::new(ChartTimeframe::parse("1h").unwrap());
+        h.set_session_anchor(13_500_000);
+        h.set_session_len(len);
+        assert_eq!(h.countdown_end(open + HOUR / 2), Some(open + HOUR), "an hour inside the session as before");
+        assert_eq!(h.countdown_end(open + 6 * HOUR + 1), Some(open + len), "the last hour ends at the bell, not at 16:15");
+        let mut w = Chart::new(ChartTimeframe::parse("1w").unwrap());
+        w.set_session_anchor(13_500_000);
+        w.set_session_len(len);
+        assert_eq!(w.countdown_end(open + HOUR), Some(open + 4 * DAY + len), "a week ends with Friday's bell");
     }
 
     #[test]

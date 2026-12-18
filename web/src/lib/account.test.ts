@@ -149,6 +149,11 @@ Deno.test('rupees with Indian grouping, a dash where there is no figure', () => 
   assertEquals(rupees(NaN), '–');
   assertEquals(percent(1.256), '+1.26%');
   assertEquals(percent(null), '–');
+  // A figure that rounds to nothing has no sign: not −₹0.00 or −0.00%.
+  assertEquals(rupees(-0.004), '₹0.00');
+  assertEquals(rupees(-0.4, 0), '₹0');
+  assertEquals(rupees(0.001, 2, true), '₹0.00');
+  assertEquals(percent(-0.001), '0.00%');
 });
 
 Deno.test('asks every 10 s while NSE is open, every 5 minutes when closed or when the server will not answer', () => {
@@ -244,4 +249,27 @@ Deno.test('the Account panel is a panel type: in the menu, titled, and kept thro
   const bad = JSON.parse(JSON.stringify(doc));
   bad.panels[panel.id].tab = 'buy-now';
   assertEquals((validate(bad)!.panels[panel.id] as AccountPanelState).tab, 'positions');
+});
+
+Deno.test('refresh: a poll on its way when the sync is asked is followed by a fresh read', async () => {
+  // The poll's answer is the account before the sync; the one shown at the end is after it.
+  let version = 1;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const answerOf = (v: number) => Response.json({ ...ANSWER, positions: ANSWER.positions.slice(0, v) });
+  const f = ((input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === '/api/broker/account/refresh') {
+      version = 2;
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
+    const v = version;
+    return v === 1 ? gate.then(() => answerOf(1)) : Promise.resolve(answerOf(2));
+  }) as typeof fetch;
+  const poll = loadAccount(f);
+  const sync = refreshAccount(f);
+  release();
+  await Promise.all([poll, sync]);
+  const s = accountState();
+  assert(s.kind === 'ok' && s.account.positions.length === 2, 'the account after the sync');
 });

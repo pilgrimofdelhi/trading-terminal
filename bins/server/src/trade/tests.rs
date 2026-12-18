@@ -525,6 +525,23 @@ async fn an_mtf_position_is_re_stopped_each_morning_and_exits_on_a_gap() {
     assert!(t.journal(MON.add_days(2)).iter().any(|l| l["type"] == "closed" && l["product"] == "mtf"));
 }
 
+/// TC-12: a pre-open print under yesterday's stop neither fills the stop nor starts an
+/// exit: the position meets the day at the open, where the gap rule judges it (end to end,
+/// through LiveHub, which keeps pre-open ticks out).
+#[tokio::test]
+async fn a_pre_open_print_does_not_stop_out_a_carried_position() {
+    let mut t = T::new(settings(Mode::Auto)).await;
+    mtf_before_tuesday_open(&mut t).await;
+    let qty = t.position(A)["qty"].as_u64().unwrap() as u32;
+    assert_eq!(stops_of(&t, A), [(tradoor_brokers::Product::Mtf, qty, 99.0)]);
+    t.tick(A, 9, 8, 0, 97.0).await;
+    let p = t.position(A);
+    assert_eq!((p["status"].clone(), p["exitReason"].clone()), (json!("open"), Value::Null), "{p}");
+    assert_eq!(stops_of(&t, A), [(tradoor_brokers::Product::Mtf, qty, 99.0)], "the stop did not fill on a pre-open print");
+    t.tick(A, 9, 15, 5, 103.0).await;
+    assert_eq!(t.position(A)["status"], "open");
+}
+
 #[tokio::test]
 async fn the_kill_switch_cancels_exits_and_turns_the_day_off() {
     let mut t = T::new(settings(Mode::Auto)).await;
@@ -2133,7 +2150,7 @@ async fn a_ladder_stops_only_what_filled_rung_by_rung() {
     assert_eq!(stops_of(&t, B), [(tradoor_brokers::Product::Intraday, 10, 193.0); 2], "one stop per filled rung");
     assert_eq!(t.position(B)["status"], "open");
     assert_eq!(entry_of(&t, "ladders", &id)["working"], false);
-    assert_eq!(t.trade.cancel_entry(&id).unwrap_err().1, "This ladder has no rung working");
+    assert_eq!(t.trade.cancel_entry(&id).unwrap_err().1, "This ladder has no leg working");
     // The stop takes exactly what is held: nothing sold short.
     t.tick(B, 10, 5, 0, 192.9).await;
     let p = t.position(B);
@@ -2459,7 +2476,7 @@ async fn one_rung_s_stop_fills_alone_and_the_others_stay() {
     t.trade.flush().await;
     let j = t.journal(MON);
     assert!(j.iter().any(|l| l["type"] == "rungStopFilled" && l["rung"] == 2 && l["heldQty"] == 20));
-    assert!(j.iter().any(|l| l["type"] == "ladderCancelled" && l["reason"] == "A rung's stop filled" && l["cancelled"] == 1));
+    assert!(j.iter().any(|l| l["type"] == "ladderCancelled" && l["reason"] == "A leg's stop filled" && l["cancelled"] == 1));
     t.tick(B, 10, 6, 0, 192.9).await;
     let p = t.position(B);
     assert_eq!((p["status"].clone(), p["exitReason"].clone()), (json!("closed"), json!("stop")), "{p}");
@@ -2749,13 +2766,13 @@ async fn an_independent_ladder_is_checked_rung_by_rung() {
     assert!(t.trade.order(plan).unwrap_err().1.starts_with("Exit plans (targets in parts, a trail, breakeven, a time exit) are for single orders and breakouts"));
     let trail = with_plan(gap(100, json!({ "mode": "pct", "value": 1 })), json!({ "preset": "allAtTarget", "target": 205, "trail": { "kind": "pct", "value": 1 } }));
     assert!(t.trade.order(trail).unwrap_err().1.starts_with("Exit plans"));
-    assert_eq!(t.trade.order(gap(100, json!({ "mode": "same", "value": 195 }))).unwrap_err().1, "Rung 5's stop (195.00) must be below its buy (195.00)");
+    assert_eq!(t.trade.order(gap(100, json!({ "mode": "same", "value": 195 }))).unwrap_err().1, "Leg 5's stop (195.00) must be below its buy (195.00)");
     let both = ManualOrder { target: Some(210.0), ..with_entry(mbuy(B, 20, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 199, "gap": 1, "gapUnit": "rs", "count": 2, "rungStop": { "mode": "pct", "value": 1 }, "rungTarget": { "mode": "pct", "value": 1 } })) };
-    assert_eq!(t.trade.order(both).unwrap_err().1, "Send a target per rung or one target for all, not both");
+    assert_eq!(t.trade.order(both).unwrap_err().1, "Send a target per leg or one target for all, not both");
     let off = with_entry(mbuy(B, 25, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 199, "gap": 1, "gapUnit": "rs", "count": 2, "qtys": [10, 10], "rungStop": { "mode": "pct", "value": 1 } }));
-    assert_eq!(t.trade.order(off).unwrap_err().1, "The rungs' shares add up to 20, the order's qty is 25");
+    assert_eq!(t.trade.order(off).unwrap_err().1, "The legs' shares add up to 20, the order's qty is 25");
     let many = with_entry(mbuy(B, 21, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 199, "gap": 0.1, "count": 21, "rungStop": { "mode": "pct", "value": 1 } }));
-    assert_eq!(t.trade.order(many).unwrap_err().1, "A ladder has 2 to 20 rungs");
+    assert_eq!(t.trade.order(many).unwrap_err().1, "A ladder has 2 to 20 legs");
     assert_eq!(t.paper_orders_open(), 0);
     // All at target alone is one target for every rung; twenty rungs are taken.
     let plain = with_plan(gap(100, json!({ "mode": "pct", "value": 1 })), json!({ "preset": "allAtTarget", "target": 205 }));
@@ -2843,7 +2860,7 @@ async fn a_ladder_rung_over_the_last_price_needs_its_stop_under_it() {
     t.tick(B, 10, 0, 0, 200.0).await;
     let o = with_entry(mbuy(B, 20, "limit", None, "intraday", None), json!({ "type": "ladder", "start": 205, "gap": 1, "gapUnit": "rs", "count": 2, "rungStop": { "mode": "pct", "value": 1 } }));
     let e = t.trade.order(o).unwrap_err();
-    assert_eq!((e.0, e.1.as_str()), (axum::http::StatusCode::BAD_REQUEST, "Rung 1 (205.00) is at or above the last price (200.00), so it buys now at about 200.00: its stop (202.95) must be below that"));
+    assert_eq!((e.0, e.1.as_str()), (axum::http::StatusCode::BAD_REQUEST, "Leg 1 (205.00) is at or above the last price (200.00), so it buys now at about 200.00: its stop (202.95) must be below that"));
     assert!(t.positions().is_empty());
     assert_eq!(t.paper_orders_open(), 0);
     t.trade.flush().await;
@@ -2939,7 +2956,7 @@ async fn a_ladder_refused_after_a_rung_filled_keeps_that_rung_protected() {
     let a = t.trade.order(ManualOrder { tag: Some("lad-1".into()), ..o.clone() }).unwrap();
     assert_eq!(a["status"], "partial", "{a}");
     let w = a["warnings"][0].as_str().unwrap();
-    assert!(w.starts_with("Rung 3 was refused (The paper broker refused the order: ") && w.ends_with("Rung 1 filled as it was placed and keeps its stop; the other rungs were cancelled, so this ladder is partial"), "{w}");
+    assert!(w.starts_with("Leg 3 was refused (The paper broker refused the order: ") && w.ends_with("Leg 1 filled as it was placed and keeps its stop; the other legs were cancelled, so this ladder is partial"), "{w}");
     let rungs: Vec<Value> = a["rungs"].as_array().unwrap().iter().map(|r| r["status"].clone()).collect();
     assert_eq!(rungs, [json!("filled"), json!("cancelled"), json!("cancelled")], "{a}");
     // The filled rung is protected at the broker; nothing else works.
@@ -3018,4 +3035,81 @@ async fn targets_are_on_the_tick_and_a_fill_past_one_is_said() {
     assert_eq!((p["status"].clone(), p["target"].clone(), p["stop"].clone()), (json!("open"), Value::Null, json!(195.0)), "{p}");
     t.trade.flush().await;
     assert!(t.journal(MON).iter().any(|l| l["type"] == "targetNotSet" && l["target"] == 200.1));
+}
+
+// ------------------------------------------------------------ trading-core audit
+
+/// TC-1: a `book.json` that cannot be read is kept aside before the fresh
+/// account's first save replaces it (the owner's positions and paper account
+/// are never silently lost).
+#[tokio::test]
+async fn an_unreadable_book_is_kept_aside_not_overwritten() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.tick(B, 10, 0, 0, 200.0).await;
+    t.trade.order(mbuy(B, 10, "market", None, "intraday", Some(195.0))).unwrap();
+    t.trade.flush().await;
+    let dir = t.trade.store_dir().to_path_buf();
+    let garbage = b"{\"generation\": 7, \"state\": {trunc";
+    std::fs::write(dir.join("book.json"), garbage).unwrap();
+    let again = T::open_trade(&t.r, t.info.clone());
+    again.flush().await;
+    let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("book.unreadable-")).collect();
+    assert_eq!(kept.len(), 1, "the unreadable book is kept aside");
+    assert_eq!(std::fs::read(kept[0].path()).unwrap(), garbage);
+}
+
+/// TC-2: a plain stop-limit (or SL-M) buy's stop must be under its trigger:
+/// it fills at about the trigger, so a stop at or over it is refused at the
+/// order, not met by an instant stop-out at the fill.
+#[tokio::test]
+async fn a_stop_buy_s_stop_must_be_under_its_trigger() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    let sl = ManualOrder { trigger: Some(201.0), ..mbuy(B, 10, "sl", Some(202.0), "intraday", Some(201.5)) };
+    assert_eq!(t.trade.order(sl).unwrap_err().0, axum::http::StatusCode::BAD_REQUEST);
+    let slm = ManualOrder { trigger: Some(201.0), ..mbuy(B, 10, "slm", None, "intraday", Some(201.0)) };
+    assert_eq!(t.trade.order(slm).unwrap_err().0, axum::http::StatusCode::BAD_REQUEST);
+    let ok = ManualOrder { trigger: Some(201.0), ..mbuy(B, 10, "sl", Some(202.0), "intraday", Some(198.0)) };
+    t.trade.order(ok).unwrap();
+}
+
+/// TC-3: moving a working entry's trigger to or under its stop is refused.
+#[tokio::test]
+async fn an_entry_s_trigger_is_not_moved_under_its_stop() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    let o = ManualOrder { trigger: Some(201.0), ..mbuy(B, 100, "sl", Some(202.0), "intraday", Some(198.0)) };
+    let id = t.trade.order(o).unwrap()["orderId"].as_str().unwrap().to_string();
+    t.tick(B, 10, 1, 0, 196.5).await;
+    assert_eq!(t.trade.modify_order(&id, None, Some(197.0)).unwrap_err().0, axum::http::StatusCode::CONFLICT);
+    assert_eq!(t.trade.with(|i| i.broker.order(&tradoor_brokers::OrderId(id.clone())).unwrap().request.trigger), Some(201.0));
+}
+
+/// TC-4: moving a working entry up checks the book's limits (open risk,
+/// daily loss) again, not only the one-trade cap.
+#[tokio::test]
+async fn moving_an_entry_up_checks_open_risk_again() {
+    let mut t = T::new(Settings { open_risk_pct: 0.5, ..settings(Mode::Confirm) }).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    t.trade.order(mbuy(B, 100, "limit", Some(190.0), "intraday", Some(170.0))).unwrap();
+    let id = t.trade.order(mbuy(B, 100, "limit", Some(190.0), "intraday", Some(165.0))).unwrap()["orderId"].as_str().unwrap().to_string();
+    // 2,000 + 3,300 > 5,000 (0.5% of 10 lakh).
+    let err = t.trade.modify_order(&id, Some(198.0), None).unwrap_err();
+    assert_eq!(err.0, axum::http::StatusCode::CONFLICT, "{}", err.1);
+    assert_eq!(t.trade.with(|i| i.broker.order(&tradoor_brokers::OrderId(id.clone())).unwrap().request.price), Some(190.0));
+    // Within the limits: moved.
+    t.trade.modify_order(&id, Some(193.0), None).unwrap();
+}
+
+/// TC-5: a working manual entry counts the owner's own stop in the risk
+/// book, not the rulebook's 1% floor under it.
+#[tokio::test]
+async fn a_working_manual_entry_risks_its_own_stop() {
+    let mut t = T::new(Settings { open_risk_pct: 0.5, ..settings(Mode::Confirm) }).await;
+    t.tick(B, 10, 0, 0, 199.0).await;
+    // 1,000 at the owner's stop (1,900 at a 1% floor), then 3,500: 4,500 of 5,000.
+    t.trade.order(mbuy(B, 1000, "limit", Some(190.0), "intraday", Some(189.0))).unwrap();
+    t.trade.order(mbuy(B, 1000, "limit", Some(190.0), "intraday", Some(186.5))).unwrap();
+    // A third over what is left is refused all the same.
+    assert_eq!(t.trade.order(mbuy(B, 1000, "limit", Some(190.0), "intraday", Some(189.0))).unwrap_err().0, axum::http::StatusCode::CONFLICT);
 }

@@ -2855,6 +2855,18 @@ name = "tradoor-core"
 version = "0.12.1"
 
 [[package]]
+name = "tradoor-edgelab"
+version = "0.12.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tradoor-brokers",
+ "tradoor-core",
+ "tradoor-engine",
+ "tradoor-screens",
+]
+
+[[package]]
 name = "tradoor-engine"
 version = "0.12.1"
 dependencies = [
@@ -2959,6 +2971,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tradoor-screens"
+version = "0.12.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tradoor-server"
 version = "0.12.1"
 dependencies = [
@@ -2988,9 +3008,11 @@ dependencies = [
  "tradoor-brokers",
  "tradoor-codec",
  "tradoor-core",
+ "tradoor-edgelab",
  "tradoor-engine",
  "tradoor-frost-script",
  "tradoor-limits",
+ "tradoor-screens",
  "tradoor-store",
  "tradoor-venues",
  "zip",

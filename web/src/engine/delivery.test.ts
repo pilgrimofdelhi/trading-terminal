@@ -35,6 +35,13 @@ Deno.test('a week takes the average percent and the sum of the shares of its day
   assertEquals([c, v], [[50, 30], [4000, 500]]);
 });
 
+Deno.test('the forming month takes its 31st day too', () => {
+  const jan = Date.UTC(2027, 0, 1);
+  const rows: DeliveryRow[] = [[D0, 40, 1000], [jan + 29 * DAY, 50, 100], [jan + 30 * DAY, 70, 300]];
+  const [, , , c, v] = fold(rows, [D0, jan], 30 * DAY);
+  assertEquals([c, v], [[40, 60], [1000, 400]]);
+});
+
 Deno.test('bars shorter than a day each take their day’s figures, by India’s date; an older server’s rows have no shares', () => {
   const rows: DeliveryRow[] = [[D0, 40], [D0 + DAY, 60]];
   // 09:15 and 15:15 IST each day, and the next day's 09:15 before its file is out.

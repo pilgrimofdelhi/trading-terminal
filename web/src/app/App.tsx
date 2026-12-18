@@ -664,8 +664,8 @@ export function App() {
           <Icon name="command" size={12} /> <span>{tl('Commands')}</span> <kbd>/</kbd>
         </button>
         <TopSections />
-        <button class="item" classList={{ on: trainingOpen() }} data-tip="Paper trading at live prices" onClick={() => (setSectionOpen(null), setTrainingOpen(!trainingOpen()))}>
-          <Icon name="indicators" size={12} /> <span>{tl('Paper Trading')}</span>
+        <button class="item" classList={{ on: trainingOpen() }} data-tip="Crypto paper trading: Binance BTC, ETH and SOL at live prices, in USDT (needs crypto on)" onClick={() => (setSectionOpen(null), setTrainingOpen(!trainingOpen()))}>
+          <Icon name="indicators" size={12} /> <span>{tl('Crypto Paper')}</span>
         </button>
         <span class="layout-at">
           <button class="item" classList={{ on: topMenu() === 'layouts' }} data-tip={tlf('Layouts: recommended, your own, and as a file — {0} in use', doc.name)} onPointerDown={(e) => e.stopPropagation()} onClick={() => toggle('layouts')}>
@@ -706,17 +706,17 @@ export function App() {
             </button>
           )}
         </Show>
-        <button class="item icon alerts-btn" data-tip="Alerts" onClick={showAlertsPanel}>
+        <button class="item icon alerts-btn" data-tip="Alerts" aria-label={unread() > 0 ? `${tl('Alerts')} (${unread()})` : tl('Alerts')} onClick={showAlertsPanel}>
           <Icon name="alarm" size={13} />
           <Show when={unread() > 0}>
             <span class="al-badge">{unread()}</span>
           </Show>
         </button>
         <Clock />
-        <button class="item icon" data-tip="Settings and colours" onClick={() => setOverlay({ kind: 'settings' })}>
+        <button class="item icon" data-tip="Settings and colours" aria-label={tl('Settings')} onClick={() => setOverlay({ kind: 'settings' })}>
           <Icon name="settings" size={16} />
         </button>
-        <button class="item icon" data-tip="Keyboard shortcuts (?)" onClick={() => setOverlay({ kind: 'help' })}>
+        <button class="item icon" data-tip="Keyboard shortcuts (?)" aria-label={tl('Keyboard shortcuts')} onClick={() => setOverlay({ kind: 'help' })}>
           <span>?</span>
         </button>
       </header>

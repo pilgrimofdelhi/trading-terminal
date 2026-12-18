@@ -158,3 +158,14 @@ Deno.test('one tag per order reviewed: the same order keeps it, a changed one ge
   // Back to the first order: a new tag still (the first may have been placed under the old one).
   assertEquals(reviewTag(b, '{"qty":10}', 'st-new1', fresh).tag, 'st-new2');
 });
+
+Deno.test('a send with no answer keeps its tag for the next order, changed or not: placed already, the server answers that one (sanity)', () => {
+  let n = 0;
+  const fresh = () => `st-new${++n}`;
+  const a = reviewTag(null, '{"qty":10,"stop":95}', 'st-ticket', fresh);
+  // Timed out; back to edit, the stop followed the price: still the same tag, so the server cannot place it twice.
+  const b = reviewTag(a, '{"qty":10,"stop":96}', 'st-ticket', fresh, true);
+  assertEquals(b, { key: '{"qty":10,"stop":96}', tag: 'st-ticket' });
+  // Once answered, a change gets a new tag again.
+  assertEquals(reviewTag(b, '{"qty":11,"stop":96}', 'st-ticket', fresh).tag, 'st-new1');
+});

@@ -46,6 +46,7 @@ import {
 } from '../lib/trade';
 import type { TradePlanPanelState } from '../workspace/model';
 import { setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
+import { toast } from '../lib/toasts';
 
 const MODES: { id: Mode; label: string; tip: string }[] = [
   { id: 'off', label: 'Off', tip: 'The rules watch but propose nothing' },
@@ -96,14 +97,17 @@ export function TradePlanPanel(props: { panel: TradePlanPanelState }) {
   };
   const answer = async () => {
     const a = ask();
-    if (!a) return;
+    if (!a || busy()) return;
     setBusy(true);
     const got = await a.run();
     setBusy(false);
+    // Closed while it ran (or another question asked since): its answer must not close or mark that one.
+    const still = ask() === a;
     if (got.ok) {
-      setAsk(null);
+      if (still) setAsk(null);
       void loadAll();
-    } else setAskError(got.trouble.text);
+    } else if (still) setAskError(got.trouble.text);
+    else toast({ tone: 'warn', title: `${a.yes}: not done`, body: got.trouble.text }, 10_000);
   };
 
   const open = (market: string) => {
@@ -246,7 +250,7 @@ function RiskBar() {
             </Show>
             <div class="tp-meters">
               <Bar label="Open risk" value={`${rupees(x().v.open.rs)} · ${pct(x().v.open.pct)} of ${pct(x().v.open.limit, 1)}`} fill={x().v.open.fill} tone={x().v.open.tone} tip="What all open trades lose if every stop is hit, against the open-risk limit. Moving a stop to breakeven frees it; profit does not." />
-              <Bar label="Daily loss" value={`${rupees(x().v.loss.rs)} · ${pct(x().v.loss.pct)} of ${pct(x().v.loss.limit, 1)}`} fill={x().v.loss.fill} tone={x().v.loss.tone} tip="Today’s booked losses plus the worst case at current stops. At the limit, no new entries today." />
+              <Bar label="Daily loss" value={`${rupees(x().v.loss.rs)} · ${pct(x().v.loss.pct)} of ${pct(x().v.loss.limit, 1)}`} fill={x().v.loss.fill} tone={x().v.loss.tone} tip="Today’s net booked loss (profits offset losses) plus the worst case at current stops. At the limit, no new entries today." />
               <Bar label="MTF value" value={`${rupees(x().v.mtf.rs)} · ${x().v.mtf.x.toFixed(2)}× of ${x().v.mtf.cap}×`} fill={x().v.mtf.fill} tone={x().v.mtf.tone} tip="All carried (MTF) positions together, as a multiple of capital, against its cap" />
               <div class="tp-gap" data-tip="What all positions held overnight lose if the market opens this much lower. Shown, not capped.">
                 <span>Overnight</span>

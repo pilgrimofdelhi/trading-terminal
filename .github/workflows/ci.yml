@@ -14,6 +14,10 @@ concurrency:
   # Never cancel a deploy halfway; superseded branch runs can go.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# The test job reads the code and nothing more; deploy asks for its own.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   WASM_BINDGEN: "0.2.128"

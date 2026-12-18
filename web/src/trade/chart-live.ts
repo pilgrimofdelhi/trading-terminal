@@ -77,7 +77,7 @@ export function startChartLive(): void {
         for (const coin of new Set([p.base, `k${p.base}`])) m.set(`${p.venue}|${coin}|${net}`, [...(m.get(`${p.venue}|${coin}|${net}`) ?? []), p.market]);
       }
       setIndex(m);
-    });
+    }, () => {}); // No catalogue (the server restarting): no shapes placed, rather than an uncaught rejection.
     // A clock for what moves with time: lines running to now, a TWAP's next slice.
     const [now, setNow] = createSignal(Date.now());
     setInterval(() => setNow(Date.now()), 10_000);

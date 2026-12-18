@@ -8,6 +8,7 @@
  */
 import { listing } from '../lib/catalog-wire';
 import { parseMarket, ratioLegs } from '../lib/markets';
+import { sectorIndexOf } from './sector-index';
 import { nativeOf } from '../lib/native';
 import { resolveOther } from '../lib/other-markets';
 import { serve, servedCoin } from './served';
@@ -35,7 +36,13 @@ export interface OtherHost {
   combiner(history: Cols): (k: KlineMsg) => KlineMsg | null;
   /** A market's bars came in or moved: run the scripts again when they can afford it. */
   due(): void;
+  /** The open time of the first bar in view: `close("visible")`, for a line from 0% there. */
+  visible(): number;
 }
+
+/** A script's name for an index as the chart names it: `index:NIFTY_50_NSEI`. */
+const INDEX = /^index:[A-Z0-9_]{1,64}$/;
+
 
 interface Held {
   series?: Series;
@@ -111,6 +118,15 @@ export class OtherMarkets {
   }
 
   private async load(name: string, h: Held): Promise<void> {
+    // The first bar in view's open time, on every bar: where a line from 0% starts.
+    if (name === 'visible') {
+      h.served = {
+        columns: (time, out, at) => out.fill(this.host.visible(), at + 3 * time.length, at + 4 * time.length),
+        stop: () => undefined,
+      };
+      this.host.due();
+      return;
+    }
     // An NSE stock's delivery, `delivery` and `delivered`: nothing for any other market.
     if (name === DELIVERY) {
       const delivery = deliveryOf(this.chart, this.host.barMs, () => this.host.due());
@@ -130,7 +146,8 @@ export class OtherMarkets {
       this.host.due();
       return;
     }
-    const market = resolveOther(name, this.chart, (await listing()).products);
+    // An index by its name, as the chart names it; `sector`, the stock's own sector's.
+    const market = INDEX.test(name) ? name : name === 'sector' ? await sectorIndexOf(this.chart) : resolveOther(name, this.chart, (await listing()).products);
     const ref = market && parseMarket(market);
     if (!ref) return;
     const host = this.host;

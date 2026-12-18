@@ -107,8 +107,10 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
   const [sector, setSector] = createSignal('');
   // Every sector any screen found a stock in today, so the list is the same whichever screen is open.
   const sectorsHere = createMemo(() => [...new Set((got()?.screens ?? []).flatMap((s) => s.hits.map((h) => h.sector)).filter((s): s is string => !!s))].sort());
+  // A sector this exchange's screens do not have (chosen on NSE, then BSE picked) filters nothing, as its picker shows.
+  const shownSector = () => (sectorsHere().includes(sector()) ? sector() : '');
   const hits = createMemo(() => {
-    const list = (screen()?.hits ?? []).filter((h) => !sector() || h.sector === sector());
+    const list = (screen()?.hits ?? []).filter((h) => !shownSector() || h.sector === shownSector());
     const key = sort();
     if (key !== 'screen') list.sort((a, b) => (b[key] ?? -1) - (a[key] ?? -1));
     return list;
@@ -200,7 +202,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
           </For>
         </select>
         <Show when={sectorsHere().length}>
-          <select class="sc-pick sc-sector" value={sector()} onChange={(e) => setSector(e.currentTarget.value)} aria-label={tl('Sector')} data-tip="Only this sector’s stocks">
+          <select class="sc-pick sc-sector" value={shownSector()} onChange={(e) => setSector(e.currentTarget.value)} aria-label={tl('Sector')} data-tip="Only this sector’s stocks">
             <option value="">{tl('All sectors')}</option>
             <For each={sectorsHere()}>{(s) => <option value={s}>{s}</option>}</For>
           </select>

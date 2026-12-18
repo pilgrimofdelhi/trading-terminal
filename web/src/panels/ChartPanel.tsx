@@ -5,7 +5,7 @@
  */
 import { batch, createEffect, createMemo, createResource, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { lazy } from '../lib/lazy';
-import { pricePick, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, paperShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
+import { pricePick, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, paperShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setSectionOpen, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
 import { Brand } from '../components/Brand';
 import { drawFavs, DrawingRail, favsOnChart, toolName, TOOLS } from './DrawingRail';
 import { call, debugClient, heardAt, holdChart, lastPrice, releaseChart, send } from '../engine/client';
@@ -35,6 +35,7 @@ import { readJson, readPref, writePref } from '../lib/prefs';
 import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from '../lib/chart-view';
 import { candleStyles, CHART_THEME, LEGEND, UI_THEME, volumeCandleStyles, WATERMARK } from '../lib/theme';
 import { contrastLib } from '../lib/contrast-lazy';
+import { isRs, legendShows } from '../lib/rs-index';
 import { circuitOf, classLine, facts, healthOf, resultsFact, withCircuit } from '../lib/stock-info';
 import { watchRvol, withLiveRvol, type RvolReading } from '../lib/rvol';
 import { authHeaders, session } from '../lib/owner';
@@ -58,8 +59,8 @@ import { publishStudies } from '../lib/chart-studies';
 import { alertState, createAlert, deleteAlert, digitsFor, editAlert, styleAlert, titleOf } from '../lib/alerts';
 import { toast } from '../lib/toasts';
 import { tfLabel, tfMs, tfName } from '../lib/timeframes';
-import { activate, addPanel, newPanel, tabsOf, TPO_SPLITS, tpoFits, type ChartPanelState } from '../workspace/model';
-import { behindMaximized, doc, focusedPanelId, focusPanel, keptPaused, marketOf, maximized, onStopped, patchPanel, setPanelMarket, setPanelTimeframe, timeframeOf, toggleMaximized, update } from '../workspace/store';
+import { addPanel, newPanel, stock360For, tabsOf, TPO_SPLITS, tpoFits, type ChartPanelState } from '../workspace/model';
+import { behindMaximized, doc, focusedPanelId, focusPanel, keptPaused, marketOf, maximized, onStopped, patchPanel, revealPanel, setMaximized, setPanelMarket, setPanelTimeframe, timeframeOf, toggleMaximized, update } from '../workspace/store';
 import { tl, tlf, tlx } from '../lib/i18n';
 
 // A desktop no longer kept paused: its charts, held off screen, are freed.
@@ -107,16 +108,24 @@ ready(DrawingSettings, StudySettings, TimeframeMenu);
 import type { StockEvent } from '../components/EventLens';
 const FlowLens = lazy(() => import('../components/FlowLens'));
 const EventLens = lazy(() => import('../components/EventLens'));
-/** A stock's chart events, asked once a market. */
-const heldEvents = new Map<string, Promise<StockEvent[]>>();
+/** A stock's chart events, asked once a market for a while: a day's new filings show without a reload. */
+const heldEvents = new Map<string, { at: number; got: Promise<StockEvent[]> }>();
+const EVENTS_FOR_MS = 15 * 60_000;
 function chartEvents(market: string): Promise<StockEvent[]> {
-  let got = heldEvents.get(market);
-  if (!got) {
-    got = fetch(`/api/chart-events?market=${encodeURIComponent(market)}`)
-      .then(async (res) => ((await res.json()) as { events?: StockEvent[] }).events ?? [])
-      .catch(() => []);
-    heldEvents.set(market, got);
-  }
+  const held = heldEvents.get(market);
+  if (held && Date.now() - held.at < EVENTS_FOR_MS) return held.got;
+  const got = fetch(`/api/chart-events?market=${encodeURIComponent(market)}`)
+    .then(async (res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const list = ((await res.json()) as { events?: StockEvent[] }).events;
+      return Array.isArray(list) ? list.filter((e) => Number.isFinite(e?.at)) : [];
+    })
+    .catch(() => {
+      // A failure is not kept: the next chart of it asks again.
+      if (heldEvents.get(market)?.got === got) heldEvents.delete(market);
+      return [] as StockEvent[];
+    });
+  heldEvents.set(market, { at: Date.now(), got });
   return got;
 }
 /** Each kind as the engine numbers its marks (EVENT_KINDS in crates/render). */
@@ -128,6 +137,7 @@ const BENCHMARKS = [
   { market: 'index:NIFTY_SMALLCAP_100_NSEI', label: 'Smallcap 100' },
 ];
 const EVENT_KIND: Record<string, number> = { split: 0, order: 1, results: 2, board: 3, dividend: 4, bonus: 5, deal: 6 };
+const RsLegendPick = lazy(() => import('../components/RsLegendPick').then((m) => ({ default: m.RsLegendPick })));
 const FootprintLens = lazy(() => import('../components/FootprintLens').then((m) => ({ default: m.FootprintLens })));
 const Heatmap = lazy(() => import('../components/Heatmap').then((m) => ({ default: m.Heatmap })));
 const StrategyTester = lazy(() => import('../components/StrategyTester').then((m) => ({ default: m.StrategyTester })));
@@ -484,7 +494,12 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const got = events.error ? undefined : events();
     return got && got.market === market() ? got.list : [];
   };
-  createEffect(() => send({ t: 'events', id: sid, marks: eventList().map((e) => ({ at: e.at, kind: EVENT_KIND[e.kind] ?? 3 })) }));
+  // In a replay, only the days up to the bar it stands at: a later result would tell the future.
+  const shownEvents = createMemo(() => {
+    const at = replayAt();
+    return at === null ? eventList() : eventList().filter((e) => e.at <= at);
+  });
+  createEffect(() => send({ t: 'events', id: sid, marks: shownEvents().map((e) => ({ at: e.at, kind: EVENT_KIND[e.kind] ?? 3 })) }));
 
   // ---------------------------------------------------------------- stock info
   // An Indian stock's day from the server's health (lib/stock-info): the box at
@@ -539,7 +554,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   };
   const hoveredEvent = () => {
     const at = legend()?.event;
-    const e = at && eventList()[at.index];
+    const e = at && shownEvents()[at.index];
     return e ? { e, x: at.x, y: at.y } : null;
   };
 
@@ -1891,7 +1906,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       onSettings={() => (s.id.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : editStudy(s.id))}
       // VWAP levels are read off their labels: two dozen figures would fill the row.
       bg={props.panel.chartTheme?.background}
-      values={s.hidden || !shows(LEGEND.values) || s.id.startsWith('vwaplevels') ? [] : s.lines.filter((line) => !plotStyle(props.panel.studyStyles, s.id, line.id.slice(s.id.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
+      // Relative strength vs index: its index and chart type to pick from on the row.
+      extra={isRs(s.id) && !s.hidden && !chartView().lockIndicators ? <RsLegendPick panel={props.panel} id={s.id} /> : undefined}
+      values={s.hidden || !shows(LEGEND.values) || s.id.startsWith('vwaplevels') ? [] : s.lines.filter((line) => legendShows(s.id, line.label) && !plotStyle(props.panel.studyStyles, s.id, line.id.slice(s.id.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
       stats={s.hidden || !shows(LEGEND.values) || plotStyle(props.panel.studyStyles, s.id, 'stats').off ? [] : s.stats}
     />
   );
@@ -2039,17 +2056,19 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             class="tb"
             data-tip="Stock 360: everything about this stock on one panel — facts, price and RS line, quarters, results moves, announcements, delivery and peers. Opens beside the chart, following it."
             onClick={() => {
-              // One already following this chart: brought to the front; else one beside the chart.
-              const existing = Object.values(doc.panels).find((p) => p.type === 'stock360' && (p.link ? p.link === props.panel.link : p.market === market()));
+              // A drawer over the right of the workspace would hide it.
+              setSectionOpen(null);
+              // One already following this chart: brought to the front, out from behind a maximized chart; else one beside the chart.
+              const existing = stock360For(doc, props.panel.link, market());
               if (existing) {
-                const tabs = tabsOf(doc.root, existing.id);
-                if (tabs) update((d) => activate(d, tabs.id, existing.id));
-                if (existing.link === null) patchPanel(existing.id, { market: market() });
-                focusPanel(existing.id);
+                if (existing.link === null && existing.market !== market()) patchPanel(existing.id, { market: market() });
+                revealPanel(existing.id);
                 return;
               }
               const panel = newPanel('stock360', { link: props.panel.link, market: market(), timeframe: timeframe() });
               const here = tabsOf(doc.root, id);
+              // This chart filling the workspace would cover the new group beside it.
+              setMaximized(null);
               update((d) => addPanel(d, panel, here?.id ?? null, 'right'));
               focusPanel(panel.id);
             }}
@@ -3254,6 +3273,8 @@ function LayerRow(props: {
   onSettings?: () => void;
   /** The chart's own background, where it has one. */
   bg?: string;
+  /** Controls of the study's own, after its name. */
+  extra?: JSX.Element;
   values?: { color: string; text: () => string }[];
   stats?: { label: string; value: string }[];
 }) {
@@ -3269,6 +3290,7 @@ function LayerRow(props: {
       >
         {tl(props.label)}
       </span>
+      {props.extra}
       {/* After the first figure the rest are extra: a narrow chart leaves them out (styles.css). */}
       <For each={props.values ?? []}>
         {(v, i) => (

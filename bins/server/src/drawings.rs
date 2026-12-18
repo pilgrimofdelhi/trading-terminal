@@ -28,6 +28,8 @@ pub const KINDS: [&str; 62] = [
 /// A style is a flat object of short settings; this bounds what one row may carry.
 pub const MAX_STYLE_BYTES: usize = 8 * 1024;
 pub const MAX_POINTS: usize = 2000;
+/// A label or a note's text, in characters: a long note, never a store for megabytes.
+pub const MAX_LABEL: usize = 4000;
 /// Drawings one browser keeps, over every market: far past any hand's work.
 pub const MAX_PER_OWNER: i64 = 20_000;
 
@@ -71,6 +73,9 @@ pub fn parse_body(body: &Value) -> Result<DrawingInput, String> {
     let points = parse_points(kind, b.get("points"))?;
     let style = parse_style(b.get("style"))?.unwrap_or_default();
     let label = b.get("label").and_then(Value::as_str).map(str::trim).filter(|l| !l.is_empty()).map(str::to_string);
+    if label.as_ref().is_some_and(|l| l.chars().count() > MAX_LABEL) {
+        return Err(format!("a label may be at most {MAX_LABEL} characters"));
+    }
     if kind == "text" && label.is_none() {
         return Err("a text drawing needs a label".into());
     }
@@ -222,6 +227,9 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, Path(id):
         Some(Value::Null) => Some(None),
         Some(value) => {
             let text = value.as_str().map(str::trim).filter(|l| !l.is_empty()).ok_or_else(|| ApiError::bad_request("label must be a non-empty string, or null to clear it"))?;
+            if text.chars().count() > MAX_LABEL {
+                return Err(ApiError::bad_request(format!("a label may be at most {MAX_LABEL} characters")));
+            }
             Some(Some(text.to_string()))
         }
     };
@@ -312,6 +320,8 @@ mod tests {
         rejects(json!({ "kind": "horizontal", "points": [{ "time": 1 }] }), "price must be a finite");
         rejects(json!({ "kind": "horizontal", "points": [{ "time": "1", "price": 1 }] }), "time must be a finite");
         rejects(json!({ "kind": "trendline", "points": [point(), { "time": 1, "price": "x" }] }), "points[1].price");
+        rejects(json!({ "kind": "comment", "points": [point()], "label": "x".repeat(MAX_LABEL + 1) }), "at most 4000 characters");
+        assert!(parse_body(&json!({ "kind": "comment", "points": [point()], "label": "é".repeat(MAX_LABEL) })).is_ok(), "counted in characters");
     }
 
     #[test]

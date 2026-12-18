@@ -52,7 +52,6 @@ const MAX_TRADES: i64 = 5_000;
 /// Coins under this are none: what float arithmetic leaves of a whole close.
 const DUST: f64 = 1e-9;
 
-const RETRY_SECS: [u64; 5] = [1, 3, 5, 10, 30];
 /// Nothing at all from Binance for this long means the socket is gone.
 const SILENCE: Duration = Duration::from_secs(60);
 /// The open orders and positions are read again this often, besides whenever the API changes them.
@@ -519,16 +518,18 @@ async fn execute(
 pub fn start(pool: deadpool_postgres::Pool, doh: Arc<Doh>, live: Arc<Live>) {
     tokio::spawn(async move {
         let urls = trades::stream_urls(Venue::BinancePerp);
-        let (mut attempt, mut at) = (0, 0);
+        let (mut backoff, mut at) = (trades::Backoff::default(), 0);
         loop {
             let url = urls[at % urls.len()];
-            match session(url, &pool, &doh, &live).await {
-                Ok(()) => attempt = 0,
-                Err(e) => {
-                    tracing::warn!(url, error = %e, "training stream lost");
-                    sleep(Duration::from_secs(RETRY_SECS[attempt.min(RETRY_SECS.len() - 1)])).await;
-                    (attempt, at) = (attempt + 1, at + 1);
-                }
+            let started = Instant::now();
+            let ended = session(url, &pool, &doh, &live).await;
+            if let Err(e) = &ended {
+                tracing::warn!(url, error = %e, "training stream lost");
+            }
+            // A socket closed as soon as it opened is waited out like an error.
+            if let Some(wait) = backoff.after(ended.is_err(), started.elapsed()) {
+                sleep(wait).await;
+                at += 1;
             }
         }
     });

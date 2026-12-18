@@ -182,6 +182,20 @@ export const THEMES: readonly ThemePreset[] = [
     },
   },
   {
+    id: 'blue-pink',
+    name: 'Blue Pink',
+    note: 'A MarketSmith-style white chart: blue up bars, pink down bars, a light grid',
+    colors: {
+      background: '#FFFFFF', border: '#DADDE3', text: '#3C4150', crosshair: '#7A8091', labelBackground: '#E8EBF3',
+      bull: '#1C3FD1', bear: '#C2186B', ribbonFast: '#1C3FD1', ribbonSlow: '#C2186B', ema200: '#111111',
+      tpo: '#1C3FD1', tpoOutside: '#C4C8D2', tpoPoc: '#131722',
+      drawing: '#1C3FD1', drawingSelected: '#7F96EE', ...CLASSIC_STUDIES,
+      grid: '1', gridColor: '#ECEEF3',
+      'ui.primary': '#1C3FD1', 'ui.bg': '#F3F5FA', 'ui.surface': '#FFFFFF', 'ui.border': '#DADDE3', 'ui.text': '#131722', 'ui.bull': '#1C3FD1', 'ui.bear': '#C2186B',
+      'ui.scheme': 'light',
+    },
+  },
+  {
     id: 'crayons-light',
     name: 'Crayons Light',
     note: 'Soft grey, black and blue-grey candles',

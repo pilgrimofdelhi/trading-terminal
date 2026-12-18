@@ -4,9 +4,12 @@
  * then its quarterly results, profit and loss, balance sheet, cash flow,
  * ratios and shareholding.
  */
-import { createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
+import { HeatLegend, rowTip } from '../components/FinHeat';
 import { financialsOf, keyFigures, shownRows, shownValue, type RowKind } from '../lib/financials';
+import { heatOn, heatTable, isBank } from '../lib/fin-heat';
+import { shade } from '../lib/shade';
 import { stockExchange, symbolOf } from '../lib/markets';
 import type { FinancialsPanelState } from '../workspace/model';
 import { marketOf, patchPanel } from '../workspace/store';
@@ -37,6 +40,15 @@ export function FinancialsPanel(props: { panel: FinancialsPanelState }) {
   const market = () => marketOf(props.panel);
   const [company] = createResource(() => (stockExchange(market()) ? market() : null), (m) => financialsOf(m));
   const table = () => company()?.tables[props.panel.view];
+  // The table's lines as shown, and each cell's colour against its comparable period (lib/fin-heat).
+  const rows = createMemo(() => {
+    const t = table();
+    if (!t) return [];
+    const shown = shownRows(props.panel.view, t);
+    const heat = heatTable(props.panel.view, t.columns, shown);
+    return shown.map((r, i) => ({ ...r, heat: heat[i]! }));
+  });
+  const bank = () => isBank(table()?.rows.map((r) => r.label) ?? []);
   // The panel scrolls as one; the tabs stay on top, and the table's dates stay under them.
   let tabs!: HTMLDivElement;
   const [top, setTop] = createSignal(0);
@@ -81,6 +93,7 @@ export function FinancialsPanel(props: { panel: FinancialsPanelState }) {
                   </For>
                   <span class="dim">{tl('Newest first · ₹ Cr unless marked · italic: worked out here')}</span>
                 </div>
+                <HeatLegend section={props.panel.view} />
                 <Show when={table()} fallback={<div class="empty"><p class="dim">{tl('Not on its page.')}</p></div>}>
                   {(t) => (
                     <div class="fin-table">
@@ -92,19 +105,22 @@ export function FinancialsPanel(props: { panel: FinancialsPanelState }) {
                           </tr>
                         </thead>
                         <tbody>
-                          <For each={shownRows(props.panel.view, t())}>
+                          <For each={rows()}>
                             {(r) => (
                               <tr class={`fk-${r.kind}`} classList={{ strong: /^(Sales|Revenue|Net Profit|Operating Profit|Total|Free Cash)/.test(r.label), derived: !!r.derived }}>
-                                <td>
+                                <td data-tip={rowTip(r.label, bank())}>
                                   <i class="fin-dot" />
                                   {r.label}
                                 </td>
                                 <For each={[...r.values].reverse()}>
-                                  {(v) => (
-                                    <td class="num" classList={{ bull: SIGNED.includes(r.kind) && v !== null && v > 0, bear: v !== null && v < 0 }}>
-                                      {shownValue(v, r)}
-                                    </td>
-                                  )}
+                                  {(v, i) => {
+                                    const cell = () => (heatOn() ? r.heat[r.values.length - 1 - i()] : null);
+                                    return (
+                                      <td class="num" classList={{ bull: SIGNED.includes(r.kind) && v !== null && v > 0, bear: v !== null && v < 0, 'fh-warn': !!cell()?.warn }} style={shade(cell()?.t ?? 0)} data-tip={cell()?.tip}>
+                                        {shownValue(v, r)}
+                                      </td>
+                                    );
+                                  }}
                                 </For>
                               </tr>
                             )}

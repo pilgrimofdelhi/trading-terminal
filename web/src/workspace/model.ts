@@ -14,7 +14,7 @@ import { emptyWatch, ensureWatch, isObj, readCollapsed, readItems, readWatch, WA
 import { allTimeframes, FAVORITE_TIMEFRAMES, isTimeframe, TIMEFRAMES, tfLonger, tfMs } from '../lib/timeframes';
 
 /** What a new panel can be. `tpo` is a preset: a chart drawn as TPO profiles. */
-export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings' | 'sectors' | 'financials' | 'pulse' | 'stock360' | 'account' | 'tradeplan' | 'journal' | 'seasonality';
+export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings' | 'sectors' | 'financials' | 'pulse' | 'stock360' | 'account' | 'tradeplan' | 'journal' | 'seasonality' | 'edgelab';
 
 /** How a footprint level reads, named as every footprint chart names them. */
 export const FOOTPRINT_MODES: readonly { value: string; label: string }[] = [
@@ -64,8 +64,8 @@ export function tpoFits(period: string, timeframe: string): boolean {
 export type LinkColor = 'green' | 'blue' | 'red' | 'yellow';
 
 export const LINK_COLORS: readonly LinkColor[] = ['green', 'blue', 'red', 'yellow'];
-export const PANEL_TYPES: readonly PanelType[] = ['chart', 'pulse', 'stock360', 'watchlist', 'screener', 'breadth', 'sectors', 'holdings', 'account', 'tradeplan', 'journal', 'filings', 'financials', 'seasonality', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
-export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements', sectors: 'Sectors', financials: 'Financials', pulse: 'Market Pulse', stock360: 'Stock 360', account: 'Account (Dhan)', tradeplan: 'Trade Plan', journal: 'Trade Journal', seasonality: 'Seasonality' };
+export const PANEL_TYPES: readonly PanelType[] = ['chart', 'pulse', 'stock360', 'watchlist', 'screener', 'breadth', 'sectors', 'holdings', 'account', 'tradeplan', 'journal', 'edgelab', 'filings', 'financials', 'seasonality', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
+export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements', sectors: 'Sectors', financials: 'Financials', pulse: 'Market Pulse', stock360: 'Stock 360', account: 'Account (Dhan)', tradeplan: 'Trade Plan', journal: 'Trade Journal', seasonality: 'Seasonality', edgelab: 'Edge Lab' };
 
 interface PanelBase {
   id: string;
@@ -324,6 +324,14 @@ export interface TradeJournalPanelState extends PanelBase {
   type: 'journal';
 }
 
+/** Backtests of the rulebook's setups over the server's history; see panels/EdgeLabPanel. */
+export interface EdgeLabPanelState extends PanelBase {
+  type: 'edgelab';
+  tab: 'run' | 'results' | 'trades' | 'today' | 'coverage';
+  /** The run shown on Results and Trades (the newest when absent or gone). */
+  runId?: string;
+}
+
 /** Company announcements filed with NSE; see panels/FilingsPanel. */
 export interface FilingsPanelState extends PanelBase {
   type: 'filings';
@@ -368,7 +376,7 @@ export interface SectorsPanelState extends PanelBase {
   rotation?: boolean;
 }
 
-export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState | PulsePanelState | Stock360PanelState | AccountPanelState | TradePlanPanelState | TradeJournalPanelState | SeasonalityPanelState;
+export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState | PulsePanelState | Stock360PanelState | AccountPanelState | TradePlanPanelState | TradeJournalPanelState | SeasonalityPanelState | EdgeLabPanelState;
 
 export interface SplitNode {
   kind: 'split';
@@ -563,6 +571,8 @@ export function newPanel(type: PanelType, from?: Partial<Pick<PanelBase, 'link' 
       return { ...base, type };
     case 'seasonality':
       return { ...base, type, view: 'month' };
+    case 'edgelab':
+      return { ...base, type, tab: 'run' };
   }
 }
 
@@ -703,6 +713,10 @@ function readPanel(id: string, raw: unknown): Panel | null {
     p.rotation = raw.rotation === true || undefined;
   }
   if (p.type === 'financials' && ['profit-loss', 'balance-sheet', 'cash-flow', 'ratios', 'shareholding'].includes(raw.view as string)) p.view = raw.view as typeof p.view;
+  if (p.type === 'edgelab') {
+    if (['results', 'trades', 'today', 'coverage'].includes(raw.tab as string)) p.tab = raw.tab as typeof p.tab;
+    if (typeof raw.runId === 'string' && /^[A-Za-z0-9-]{1,40}$/.test(raw.runId)) p.runId = raw.runId;
+  }
   if (p.type === 'seasonality') {
     if (raw.view === 'quarter' || raw.view === 'year') p.view = raw.view;
     if (isObj(raw.ssn) && JSON.stringify(raw.ssn).length <= 2_000) p.ssn = raw.ssn;
@@ -1102,6 +1116,19 @@ export function movePanel(doc: WorkspaceDoc, panelId: string, targetId: string, 
 export function activate(doc: WorkspaceDoc, tabsId: string, panelId: string): void {
   const node = findNode(doc.root, tabsId);
   if (node?.kind === 'tabs' && node.panels.includes(panelId)) node.active = panelId;
+}
+
+/**
+ * The Stock 360 in the layout that a chart's 360 button should bring forward:
+ * one on the chart's link colour; else one on no link already showing this
+ * stock; else, for a chart on no link, any Stock 360 on no link (the caller
+ * turns it to this stock). None: the caller opens one.
+ */
+export function stock360For(doc: WorkspaceDoc, link: LinkColor | null, market: string): Panel | undefined {
+  const all = Object.values(doc.panels).filter((p) => p.type === 'stock360' && tabsOf(doc.root, p.id));
+  const same = all.find((p) => p.link === null && p.market === market);
+  if (link) return all.find((p) => p.link === link) ?? same;
+  return same ?? all.find((p) => p.link === null);
 }
 
 export function setSizes(doc: WorkspaceDoc, splitId: string, sizes: number[]): void {

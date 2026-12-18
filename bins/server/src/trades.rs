@@ -12,6 +12,37 @@ use tradoor_venues::Venue;
 
 pub use tradoor_venues::feed::Print;
 
+/// Waits between a stream's connections, growing while it keeps failing.
+const RETRY_SECS: [u64; 5] = [1, 3, 5, 10, 30];
+/// A connection that lasted less than this, however it ended, counts as a
+/// failure: an exchange (or a network in between) that takes the socket and
+/// closes it at once would otherwise be asked again with no wait at all.
+pub const STEADY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// When a stream reconnects: at once after a connection that ran steadily and
+/// ended, else after a wait that grows with each failure in a row.
+#[derive(Debug, Default)]
+pub struct Backoff {
+    attempt: usize,
+}
+
+impl Backoff {
+    /// How long to wait before the next connection, given whether the last
+    /// one failed and how long it lasted; `None` to go again at once.
+    pub fn after(&mut self, failed: bool, lasted: std::time::Duration) -> Option<std::time::Duration> {
+        if lasted >= STEADY {
+            // A connection that ran steadily starts the waits over, however it ended.
+            self.attempt = 0;
+            if !failed {
+                return None;
+            }
+        }
+        let wait = RETRY_SECS[self.attempt.min(RETRY_SECS.len() - 1)];
+        self.attempt += 1;
+        Some(std::time::Duration::from_secs(wait))
+    }
+}
+
 fn feed(venue: Venue) -> Option<&'static TradeFeed> {
     feed::trades(venue)
 }
@@ -106,6 +137,26 @@ pub fn timed_prints(venue: Venue, text: &str) -> Vec<(String, f64, f64, bool, i6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_socket_closed_as_soon_as_it_opened_is_waited_out() {
+        use std::time::Duration;
+        let mut b = Backoff::default();
+        // An exchange (or a network in between) that takes the socket and closes it at once:
+        // never asked again with no wait, and the wait grows to half a minute.
+        let quick = Duration::from_millis(50);
+        let waits: Vec<u64> = (0..7).map(|_| b.after(false, quick).expect("a wait").as_secs()).collect();
+        assert_eq!(waits, [1, 3, 5, 10, 30, 30, 30]);
+        // A connection that ran steadily and ended goes again at once, and starts the waits over.
+        assert_eq!(b.after(false, STEADY), None);
+        assert_eq!(b.after(true, Duration::from_secs(3_600)).map(|d| d.as_secs()), Some(1), "an error waits however long it ran");
+        assert_eq!(b.after(true, quick).map(|d| d.as_secs()), Some(3));
+        // Hours-long connections that each end in an error (a silence timeout) wait a
+        // second each, not a growing wait that stays at half a minute for good.
+        let mut b = Backoff::default();
+        let waits: Vec<u64> = (0..4).map(|_| b.after(true, Duration::from_secs(3_600)).expect("a wait").as_secs()).collect();
+        assert_eq!(waits, [1, 1, 1, 1]);
+    }
 
     #[test]
     fn a_trade_says_its_size_and_which_side_took_it() {

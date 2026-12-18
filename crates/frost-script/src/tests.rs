@@ -87,6 +87,7 @@ fn source(name: &str) -> &'static str {
         "longshortratio" => include_str!("../sources/longshortratio.frost"),
         "coinbasepremium" => include_str!("../sources/coinbasepremium.frost"),
         "delivery" => include_str!("../sources/delivery.frost"),
+        "rsindex" => include_str!("../sources/rsindex.frost"),
         _ => panic!("no source {name}"),
     }
 }
@@ -910,6 +911,90 @@ fn coinbase_premium_is_coinbase_in_dollars_over_binance_in_tether() {
     assert!(line(&out, "Premium").iter().all(|v| (v - 1.0).abs() < 1e-9));
     let eth = run(source("coinbasepremium"), &[2.0, 1.0], &bare, 2).unwrap();
     assert_eq!(eth.wanted, ["coinbase-spot:ETH@USD", "binance-perp:ETH@USDT"]);
+}
+
+/// A stock's day bars, 300 of them, and an index's at the same times: the stock up 0.5% a day,
+/// the index up 0.2%, the index missing bar 10.
+fn stock_and_index() -> (Vec<f64>, [Vec<f64>; 5], [Vec<f64>; 6]) {
+    let n = 300;
+    let time: Vec<f64> = (0..n).map(|i| 1_700_000_000_000.0 + f64::from(i) * 86_400_000.0).collect();
+    let stock: Vec<f64> = (0..n).map(|i| 2_400.0 * 1.005f64.powi(i)).collect();
+    let index: Vec<f64> = (0..n).map(|i| if i == 10 { f64::NAN } else { 24_000.0 * 1.002f64.powi(i) }).collect();
+    let own = [stock.iter().map(|c| c * 0.99).collect(), stock.iter().map(|c| c * 1.01).collect(), stock.iter().map(|c| c * 0.98).collect(), stock, vec![1_000.0; n as usize]];
+    let theirs = [index.iter().map(|c| c * 0.999).collect(), index.iter().map(|c| c * 1.004).collect(), index.iter().map(|c| c * 0.996).collect(), index, vec![0.0; n as usize], vec![-1.0; n as usize]];
+    (time, own, theirs)
+}
+
+#[test]
+fn relative_strength_reads_the_index_by_time_scaled_to_read_and_marks_its_new_highs() {
+    let (time, [open, high, low, close, volume], index) = stock_and_index();
+    let bare = Bars { time: &time, open: &open, high: &high, low: &low, close: &close, volume: &volume, buy: &[], others: &[] };
+    let first = run(source("rsindex"), &[], &bare, 2).unwrap();
+    assert_eq!(first.wanted, ["index:NIFTY_50_NSEI"], "NIFTY 50 to start with");
+    assert_eq!(first.title.as_deref(), Some("RS vs NIFTY 50"));
+    let cells = first.table.as_ref().map(|t| t.cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>()).unwrap_or_default();
+    assert_eq!(cells, ["No NIFTY 50 bars on this timeframe"], "said in the pane while it has none");
+    for (choice, market) in [(1.0, "index:NIFTY_SMALLCAP_100_NSEI"), (2.0, "index:NIFTY_MIDCAP_150_NSEI"), (3.0, "index:NIFTY_500_NSEI"), (4.0, "sector")] {
+        assert_eq!(run(source("rsindex"), &[choice], &bare, 2).unwrap().wanted, [market]);
+    }
+    let out = run_given("rsindex", &[], &bare, |_| index.clone());
+    assert!(out.table.as_ref().is_none_or(|t| t.cells.is_empty()), "nothing said once it has bars");
+    let rs = line(&out, "RS");
+    // 2400 / 24000 = 0.1: scaled by 100 to 10.
+    assert!((rs[0] - 10.0).abs() < 1e-9, "{}", rs[0]);
+    // The index's missing bar: the line runs on its last close, and the next bar is the next day's, not shifted.
+    assert!((rs[10] - close[10] / index[3][9] * 100.0).abs() < 1e-9);
+    assert!((rs[11] - close[11] / index[3][11] * 100.0).abs() < 1e-9);
+    // The stock beating the index every day: each bar past the first 252 is a new 52-week high.
+    let dots = line(&out, "RS new high");
+    let at: Vec<usize> = dots.iter().enumerate().filter(|(_, v)| !v.is_nan()).map(|(i, _)| i).collect();
+    assert_eq!(at, (252..300).collect::<Vec<_>>());
+    // Only those before the price's own: none, the price at a high each day too.
+    let before = run_given("rsindex", &[0.0, 0.0, 2.0], &bare, |_| index.clone());
+    assert!(line(&before, "RS new high").iter().all(|v| v.is_nan()));
+    for drawn in ["Stock %", "Index %"] {
+        assert!(line(&out, drawn).iter().all(|v| v.is_nan()), "{drawn}: a line of another chart type");
+    }
+    assert!(out.candles.as_ref().unwrap().bars.iter().all(|b| b.iter().all(|v| v.is_nan())));
+}
+
+#[test]
+fn relative_strength_draws_ratio_candles_and_performance_from_the_first_bar_in_view() {
+    let (time, [open, high, low, close, volume], index) = stock_and_index();
+    let bare = Bars { time: &time, open: &open, high: &high, low: &low, close: &close, volume: &volume, buy: &[], others: &[] };
+    let out = run_given("rsindex", &[0.0, 1.0], &bare, |_| index.clone());
+    assert_eq!(out.title.as_deref(), Some("RS vs NIFTY 50 · candles"));
+    let bars = &out.candles.as_ref().unwrap().bars;
+    assert!(bars[10].iter().all(|v| v.is_nan()), "no candle where the index has no bar");
+    let b = bars[20];
+    assert!((b[3] - close[20] / index[3][20] * 100.0).abs() < 1e-9 && (b[0] - open[20] / index[0][20] * 100.0).abs() < 1e-9);
+    assert!(b[1] >= b[0].max(b[3]) && b[2] <= b[0].min(b[3]), "the extremes take in the open and close: {b:?}");
+    assert!(line(&out, "RS").iter().all(|v| v.is_nan()));
+    // % performance, from the first bar in view: the page gives its time as the market "visible".
+    let pct = run(source("rsindex"), &[0.0, 2.0], &bare, 2).unwrap();
+    assert_eq!(pct.wanted, ["index:NIFTY_50_NSEI", "visible"]);
+    let n = time.len();
+    let from = time[100];
+    let out = run_given("rsindex", &[0.0, 2.0], &bare, |m| if m == "visible" { [vec![from; n], vec![from; n], vec![from; n], vec![from; n], vec![0.0; n], vec![-1.0; n]] } else { index.clone() });
+    let (stock, idx) = (line(&out, "Stock %"), line(&out, "Index %"));
+    assert!(stock[..100].iter().all(|v| v.is_nan()) && stock[100] == 0.0 && idx[100] == 0.0, "both from 0% at the first bar in view");
+    assert!((stock[101] - 0.5).abs() < 1e-9 && (idx[101] - 0.2).abs() < 1e-9);
+    assert_eq!(out.fills.len(), 1, "the gap shaded");
+    assert_eq!(out.fills[0].color, crate::compile::UPCOLOR, "in the theme's up, its down where they cross");
+    // From a date of one's own instead.
+    let dated = run_given("rsindex", &[0.0, 2.0, 1.0, 1.0, time[200]], &bare, |_| index.clone());
+    assert_eq!(run(source("rsindex"), &[0.0, 2.0, 1.0, 1.0, time[200]], &bare, 2).unwrap().wanted, ["index:NIFTY_50_NSEI"], "no view asked for");
+    let stock = line(&dated, "Stock %");
+    assert!(stock[199].is_nan() && stock[200] == 0.0);
+}
+
+#[test]
+fn theme_colours_are_named_but_a_script_s_own_variable_of_that_name_stands() {
+    let out = check("plot(close, \"A\", theme1)\nplot(open, \"B\", themetext)\nplot(high, \"C\", theme6)").unwrap();
+    let colour = |t: &str| out.plots.iter().find(|p| p.title == t).unwrap().color;
+    assert_eq!((colour("A"), colour("B"), colour("C")), (Some(4), Some(3), Some(9)));
+    let mine = check("theme1 = 5\nplot(close * theme1, \"Five\")").unwrap();
+    assert_eq!(line(&mine, "Five")[0], check("plot(close * 5, \"F\")").unwrap().plots[0].values[0]);
 }
 
 #[test]

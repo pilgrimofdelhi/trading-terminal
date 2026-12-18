@@ -143,6 +143,12 @@ const LISTED_WITHIN: i64 = 14;
 const SAME_STOCK_WITHIN: i64 = 45;
 /// Stocks' bars held in memory at most.
 const CACHED: usize = 256;
+/// NSE's price band lists kept: only the newest is read.
+const BANDS_KEPT: usize = 10;
+/// Days of NSE's side files (delivery, PR zips) in one pass that may answer oddly before the pass stops.
+const UNREAD_AT_MOST: usize = 3;
+/// A file unpacked from an exchange's zip, at most: a day's bhavcopy is a few MB.
+const UNZIPPED_MOST: u64 = 64 << 20;
 /// A day's move past this (down to 0.6 or up to 1.4 times the last close) with no
 /// corporate action known to explain it is reported (`adjustments.json`): a missing action shows.
 const UNEXPLAINED_MOVE: f64 = 0.4;
@@ -547,6 +553,9 @@ impl Bhavcopy {
 
     /// One day: kept and true when NSE has it; false when it has none.
     async fn fetch(&self, http: &reqwest::Client, day: i64, now: i64) -> anyhow::Result<bool> {
+        // A file that came but did not read (a zip cut short, a layout this server does not
+        // know yet) is no proof the day had none: it is asked for again, not listed missing.
+        let mut unread = false;
         for url in urls(self.exch, day) {
             let resp = http.get(&url).send().await.with_context(|| format!("asking {url}"))?;
             let status = resp.status();
@@ -560,14 +569,15 @@ impl Bhavcopy {
             // Read before it is kept: a page of the exchange's in place of the file, or a file
             // with no equities, is no day at this address. Tried at the next, then the day is
             // counted missing (below): an error here would stop every pass at this day for good.
-            match text_of(&bytes).and_then(|t| parse(&t, self.exch)) {
-                Ok(rows) if !rows.is_empty() => {}
-                Ok(_) => {
-                    tracing::info!(url, "no equities in the file: taken as no day here");
+            match answer_of(&bytes, self.exch) {
+                Answer::Day => {}
+                Answer::NoDay(why) => {
+                    tracing::info!(url, why, "taken as no day here");
                     continue;
                 }
-                Err(e) => {
-                    tracing::info!(url, error = format!("{e:#}"), "not a bhavcopy: taken as no day here");
+                Answer::Unread(why) => {
+                    tracing::warn!(url, why, "a file came for the day but did not read: asked for again next pass");
+                    unread = true;
                     continue;
                 }
             }
@@ -581,7 +591,7 @@ impl Bhavcopy {
             }
             return Ok(true);
         }
-        if now - day * DAY > MISSING_AFTER {
+        if now - day * DAY > MISSING_AFTER && !unread {
             use std::io::Write;
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(self.raw.join("missing.txt"))?;
             writeln!(f, "{}", compact(day))?;
@@ -601,7 +611,7 @@ impl Bhavcopy {
         let days = self.kept_days();
         // A day the broker's provisional one: NSE's files of it, delivery with them, are not out yet.
         let provisional: HashSet<i64> = self.provisional_days().into_iter().collect();
-        let mut fresh = 0;
+        let (mut fresh, mut unread) = (0, 0);
         for &day in days.iter().rev().take(DELIVERY_DAYS) {
             if provisional.contains(&day) || missing.contains(&day) || self.delivery_path(day).is_file() {
                 continue;
@@ -623,7 +633,13 @@ impl Bhavcopy {
             }
             let text = resp.text().await?;
             if parse_delivery(&text).is_empty() {
-                bail!("no delivery rows in {url}");
+                // One day's odd answer leaves the older days to come; a run of them is NSE turning the server away.
+                unread += 1;
+                if unread >= UNREAD_AT_MOST {
+                    bail!("no delivery rows in {url}");
+                }
+                tracing::info!(url, "no delivery rows: the day is asked for again next pass");
+                continue;
             }
             let path = self.delivery_path(day);
             std::fs::create_dir_all(path.parent().expect("a day's file has a folder"))?;
@@ -661,6 +677,8 @@ impl Bhavcopy {
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, &path)?;
+        // Only the newest is read: a few kept, not a file every day for good.
+        prune_oldest(&self.bands_dir(), "csv", BANDS_KEPT);
         Ok(1)
     }
 
@@ -689,7 +707,7 @@ impl Bhavcopy {
         let missing: HashSet<i64> = std::fs::read_to_string(&missing_list).unwrap_or_default().lines().filter_map(|l| parse_compact(l.trim())).collect();
         let days = self.kept_days();
         let newest = days.last().copied();
-        let mut fresh = 0;
+        let (mut fresh, mut unread) = (0, 0);
         for &day in days.iter().rev() {
             let (y, m, d) = civil_from_days(day);
             let path = dir.join(y.to_string()).join(format!("{}.csv", compact(day)));
@@ -719,7 +737,18 @@ impl Bhavcopy {
                 bail!("{} from {url}", resp.status());
             }
             let bytes = resp.bytes().await?;
-            let members = unzip_members(&bytes, &["bc", "mcap", "an", "bm"])?;
+            let members = match unzip_members(&bytes, &["bc", "mcap", "an", "bm"]) {
+                Ok(m) => m,
+                // A page or a zip cut short: this day is asked for again next pass, the older ones go on.
+                Err(e) => {
+                    unread += 1;
+                    if unread >= UNREAD_AT_MOST {
+                        return Err(e.context(format!("reading {url}")));
+                    }
+                    tracing::info!(url, error = format!("{e:#}"), "a PR zip that did not read: asked for again next pass");
+                    continue;
+                }
+            };
             // NSE's archive has served another year's zip for a day: its files name their own day.
             let (short, long) = (format!("{d:02}{m:02}{:02}", y % 100), format!("{d:02}{m:02}{y:04}"));
             if !members.iter().any(|(n, _)| n.contains(&short) || n.contains(&long)) {
@@ -732,20 +761,19 @@ impl Bhavcopy {
             }
             // A day with no actions is kept too, empty: it is not asked for again.
             let bc = members.iter().find(|(n, _)| n.starts_with("bc")).map(|(_, t)| t.as_str()).unwrap_or("");
-            std::fs::create_dir_all(path.parent().expect("a folder"))?;
-            std::fs::write(&path, bc)?;
+            // Each written whole or not at all: a file kept is never asked for again, so one cut short
+            // by a stop would lose its corporate actions (and their adjustments) for good.
+            write_whole(&path, bc)?;
             if want_bm {
                 if let Some((_, t)) = members.iter().find(|(n, _)| n.starts_with("bm")) {
-                    std::fs::create_dir_all(self.bm_dir())?;
-                    std::fs::write(&bm_path, t)?;
+                    write_whole(&bm_path, t)?;
                 }
             }
             // The day's announcements, kept as NSE wrote them and filed by company.
             if !an_path.is_file() {
                 let an = members.iter().find(|(n, _)| n.starts_with("an")).map(|(_, t)| t.as_str()).unwrap_or("");
                 self.file_announcements(day, an)?;
-                std::fs::create_dir_all(an_path.parent().expect("a folder"))?;
-                std::fs::write(&an_path, an)?;
+                write_whole(&an_path, an)?;
             }
             if Some(day) == newest {
                 if let Some((_, t)) = members.iter().find(|(n, _)| n.starts_with("mcap")) {
@@ -755,7 +783,7 @@ impl Bhavcopy {
                             let _ = std::fs::remove_file(old.path());
                         }
                     }
-                    std::fs::write(dir.join(format!("mcap-{}.csv", compact(day))), t)?;
+                    write_whole(&dir.join(format!("mcap-{}.csv", compact(day))), t)?;
                 }
             }
             fresh += 1;
@@ -846,8 +874,10 @@ impl Bhavcopy {
         use std::io::Write;
         let tickers: HashSet<String> = self.listing.read().unwrap_or_else(|e| e.into_inner()).stocks.iter().map(|s| s.ticker.clone()).collect();
         let mut by: HashMap<String, Vec<String>> = HashMap::new();
+        // Before the first build (a first backfill short of `REBUILD_EVERY` days) no stock is listed
+        // yet: every ticker's are filed then, or the days read now would be lost to it for good.
         for (ticker, subject, summary) in parse_an(text) {
-            if tickers.contains(&ticker) {
+            if tickers.is_empty() || tickers.contains(&ticker) {
                 by.entry(ticker).or_default().push(serde_json::json!([day, subject, summary]).to_string());
             }
         }
@@ -897,7 +927,7 @@ impl Bhavcopy {
         }
         let mut out: HashMap<String, Vec<(i64, String)>> = HashMap::new();
         for year in std::fs::read_dir(self.pr_dir()).into_iter().flatten().filter_map(Result::ok).filter(|y| y.path().is_dir()) {
-            for f in std::fs::read_dir(year.path()).into_iter().flatten().filter_map(Result::ok) {
+            for f in std::fs::read_dir(year.path()).into_iter().flatten().filter_map(Result::ok).filter(|f| f.path().extension().is_some_and(|e| e == "csv")) {
                 let Ok(text) = std::fs::read_to_string(f.path()) else { continue };
                 for (ticker, day, purpose) in parse_bc(&text) {
                     let list = out.entry(ticker).or_default();
@@ -928,6 +958,11 @@ impl Bhavcopy {
     /// One NSE stock's delivered share and shares by day (days since the epoch), oldest first.
     pub fn delivery_of(&self, ticker: &str) -> Option<Vec<(i64, f64, f64)>> {
         self.analysis.read().unwrap_or_else(|e| e.into_inner()).delivery.get(ticker).cloned()
+    }
+
+    /// Every kept day's delivery by NSE ticker, oldest first (Edge Lab's shortlists read it point in time).
+    pub fn delivery_history(&self) -> HashMap<String, Vec<(i64, f64, f64)>> {
+        self.delivery_by_ticker(DELIVERY_DAYS)
     }
 
     /// The last `days_wanted` days' delivery by NSE ticker, oldest first.
@@ -1131,8 +1166,10 @@ impl Bhavcopy {
         }
         for (year, list) in by_year {
             let mut bars: HashMap<usize, Vec<(i64, [f64; 4], f64)>> = HashMap::new();
+            let mut read_any = false;
             for &day in &list {
                 let Ok(rows) = self.read_day(day) else { continue };
+                read_any = true;
                 let mut seen = HashSet::new();
                 let mut today = Vec::new();
                 for row in pick(&rows) {
@@ -1161,6 +1198,17 @@ impl Bhavcopy {
                     if self.dir.read(&market, Interval::D1, period).ok().flatten().as_ref() != Some(&ticks.lean()) {
                         self.dir.write(&market, Interval::D1, period, &ticks)?;
                     }
+                }
+            }
+            // A listed stock with no day this year: a file of the year kept under its symbol is
+            // another's (a symbol given to a new company, an old chain's), not to be joined to its chart.
+            for (key, st) in listed.iter().filter(|_| read_any) {
+                if bars.contains_key(key) {
+                    continue;
+                }
+                if let Some(market) = MarketRef::new(Venue::Index, &st.symbol).filter(|m| self.dir.exists(m, Interval::D1, period)) {
+                    tracing::info!(stock = st.symbol, year, "a year kept of another stock under this symbol: removed");
+                    self.dir.remove(&market, Interval::D1, period)?;
                 }
             }
             for (key, rows) in bars {
@@ -1242,7 +1290,8 @@ impl Bhavcopy {
             }
         }
         // Each company's figures where screener.in's page has been read (financials.rs): NSE's only.
-        let mut fundamentals = if self.exch == Exch::Nse { self.raw.parent().and_then(|b| b.parent()).map(crate::financials::kept_fundamentals).unwrap_or_default() } else { HashMap::new() };
+        let fundamentals = if self.exch == Exch::Nse { self.raw.parent().and_then(|b| b.parent()).map(crate::financials::kept_fundamentals).unwrap_or_default() } else { HashMap::new() };
+        let sector_map = crate::sectors::Map::get();
         let mut stocks: Vec<screens::Listed<'_>> = held
             .iter()
             .map(|(k, bars)| screens::Listed {
@@ -1250,9 +1299,10 @@ impl Bhavcopy {
                 ticker: listed[k].ticker.clone(),
                 name: listed[k].name.clone(),
                 bars,
-                delivery: delivery.get(&listed[k].ticker).cloned().unwrap_or_default(),
-                fin: fundamentals.remove(&listed[k].ticker),
+                delivery: delivery.get(&listed[k].ticker).map_or(&[][..], Vec::as_slice),
+                fin: fundamentals.get(&listed[k].ticker),
                 group: None,
+                sector: sector_map.class_of(&listed[k].ticker).sector,
             })
             .collect();
         // NIFTY 50's closes, as NSE's indices were last built (the same series folder): the RS screens' benchmark.
@@ -1719,7 +1769,9 @@ fn action_factors(purpose: &str) -> Vec<f64> {
     if let Some(i) = ["SPLT", "SPLIT", "SUB-DIV", "SUBDIV", "CONSOL", "CNSLDATN"].iter().filter_map(|k| p.find(k)).min() {
         let rest = &p[i..];
         let from = ["FRM", "FROM"].iter().filter_map(|k| rest.find(k)).min();
-        if let (Some(from), Some(to)) = (from, rest.find(" TO ")) {
+        // The ` TO ` after the `FROM`: a purpose may say `TO` before it (`PURSUANT TO … FRM RS 10 TO RE 1`).
+        let to = from.and_then(|f| rest[f..].find(" TO ").map(|t| f + t));
+        if let (Some(from), Some(to)) = (from, to) {
             let (old, new) = (numbers(&rest[from..to]).first().copied(), numbers(&rest[to..]).first().copied());
             if let (Some(old), Some(new)) = (old.filter(|v| *v > 0.0), new.filter(|v| *v > 0.0 && Some(*v) != old)) {
                 out.push(new / old);
@@ -1860,15 +1912,57 @@ fn urls(exch: Exch, day: i64) -> Vec<String> {
     out
 }
 
+/// The files of `ext` in `dir` beyond the newest `keep` (by name: a compact day sorts as time) removed.
+fn prune_oldest(dir: &Path, ext: &str, keep: usize) {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok).map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == ext)).collect();
+    files.sort();
+    for old in &files[..files.len().saturating_sub(keep)] {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// `text` written to `path` by way of a temporary file beside it, its folder made: a reader, or the next
+/// start, finds it whole or not at all.
+fn write_whole(path: &Path, text: &str) -> anyhow::Result<()> {
+    std::fs::create_dir_all(path.parent().ok_or_else(|| anyhow!("{} has no folder", path.display()))?)?;
+    let tmp = path.with_file_name(format!(".{}.tmp", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// What an exchange's answer for a day's address is.
+#[derive(Debug, PartialEq)]
+enum Answer {
+    /// The day's file, with equities in it.
+    Day,
+    /// A page in place of the file, or a file with no equities: no day at this address.
+    NoDay(String),
+    /// A file that did not read (a zip cut short, a layout not known): asked for again, never taken as no day.
+    Unread(String),
+}
+
+fn answer_of(bytes: &[u8], exch: Exch) -> Answer {
+    match text_of(bytes).and_then(|t| parse(&t, exch)) {
+        Ok(rows) if !rows.is_empty() => Answer::Day,
+        Ok(_) => Answer::NoDay("no equities in the file".into()),
+        Err(e) if is_page(bytes) => Answer::NoDay(format!("{e:#}")),
+        Err(e) => Answer::Unread(format!("{e:#}")),
+    }
+}
+
+/// Whether an answer is a page (an exchange's error page served with a 200), not a file.
+fn is_page(bytes: &[u8]) -> bool {
+    !bytes.starts_with(b"PK") && bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'<')
+}
+
 /// A day's file as text: the CSV itself, or the one in a zip.
 fn text_of(bytes: &[u8]) -> anyhow::Result<String> {
+    if is_page(bytes) {
+        bail!("an HTML page, not a bhavcopy");
+    }
     if !bytes.starts_with(b"PK") {
-        let text = String::from_utf8_lossy(bytes).into_owned();
-        // An exchange's error page served with a 200 is no bhavcopy.
-        if text.trim_start().starts_with('<') {
-            bail!("an HTML page, not a bhavcopy");
-        }
-        return Ok(text);
+        return Ok(String::from_utf8_lossy(bytes).into_owned());
     }
     unzip(bytes)
 }
@@ -1882,9 +1976,7 @@ fn unzip_members(bytes: &[u8], prefixes: &[&str]) -> anyhow::Result<Vec<(String,
         let name = file.name().unwrap_or_default().to_ascii_lowercase();
         let base = name.rsplit('/').next().unwrap_or(&name).to_string();
         if base.ends_with(".csv") && prefixes.iter().any(|p| base.starts_with(p)) {
-            let mut raw = Vec::new();
-            file.read_to_end(&mut raw)?;
-            out.push((base, String::from_utf8_lossy(&raw).into_owned()));
+            out.push((base, read_member(&mut file)?));
         }
     }
     Ok(out)
@@ -2030,15 +2122,25 @@ fn parse_mcap(text: &str) -> HashMap<String, f64> {
     out
 }
 
+/// A zip member unpacked, at most `UNZIPPED_MOST` bytes (a day's file is a few MB: more is
+/// no bhavcopy, nor memory to spend), as text: a byte that is no UTF-8 (a Latin-1 name in
+/// BSE's file) is replaced, not the whole file refused.
+fn read_member(file: &mut impl Read) -> anyhow::Result<String> {
+    let mut raw = Vec::new();
+    file.take(UNZIPPED_MOST + 1).read_to_end(&mut raw)?;
+    if raw.len() as u64 > UNZIPPED_MOST {
+        bail!("a file in the zip unpacks past {} MB", UNZIPPED_MOST >> 20);
+    }
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
 /// The CSV in a zip.
 fn unzip(bytes: &[u8]) -> anyhow::Result<String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i)?;
         if file.name().is_ok_and(|n| n.to_ascii_lowercase().ends_with(".csv")) {
-            let mut text = String::new();
-            file.read_to_string(&mut text)?;
-            return Ok(text);
+            return read_member(&mut file);
         }
     }
     bail!("no CSV in the zip")
@@ -2486,6 +2588,13 @@ pub(crate) mod tests {
         assert_eq!((got[1].0.as_str(), got[1].1.as_str()), ("PNCINFRA", "Analyst/Investor Meet Para A-XBRL"));
         assert!(got[1].2.starts_with("PNC Infratech Limited has informed"));
         assert_eq!((got[2].0.as_str(), got[2].1.as_str()), ("MAJESCO", "Updates"), "the older files' wide spacing");
+
+        // Filed by company before any stock is listed (a first backfill's PR zips come before its first build).
+        let root = std::env::temp_dir().join(format!("tradoor-bhav-an-{}-{}", std::process::id(), now_ms()));
+        let b = Bhavcopy::open(&root, Exch::Nse, "2018-01-01").unwrap();
+        b.file_announcements(days_from_civil(2024, 1, 2), an).unwrap();
+        assert_eq!(b.announcements_of("IFCI").len(), 1, "not lost for want of a listing");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -2622,6 +2731,9 @@ pub(crate) mod tests {
         for none in ["INTDIV - RS 8 PER SH", "RGHTS 119:758 PRM RS 218", "ANNUAL GENERAL MEETING", "BUY BACK", "DIV - RS 10 PER SH (BONUS DEB)"] {
             assert!(action_factors(none).is_empty(), "{none}");
         }
+        // A `TO` before the `FROM` panicked the build (a slice backwards), every pass, for good.
+        assert_eq!(action_factors("SUB-DIVISION PURSUANT TO SCHEME FRM RS 10 TO RE 1"), [0.1]);
+        assert!(action_factors("SPLIT TO BE ANNOUNCED FROM").is_empty());
     }
 
     #[test]
@@ -2671,6 +2783,54 @@ pub(crate) mod tests {
         c.add_day(9, &[row("ACME", "INE1", 20_000, 0)]);
         c.add_day(10, &[row("ACME", "INE1", 10_100, 10_000)]);
         assert_eq!(c.chains[0].events, [(10, 0.5)]);
+    }
+
+    #[test]
+    fn only_the_newest_band_lists_are_kept() {
+        let dir = std::env::temp_dir().join(format!("tradoor-bands-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for d in 1..=12 {
+            std::fs::write(dir.join(format!("202401{d:02}.csv")), "x").unwrap();
+        }
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        prune_oldest(&dir, "csv", BANDS_KEPT);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left.len(), BANDS_KEPT + 1);
+        assert_eq!(left[0], "20240103.csv", "the two oldest gone");
+        assert!(left.contains(&"notes.txt".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_does_not_read_is_no_missing_day() {
+        let zip = zip_of("cm.csv", OLD);
+        assert_eq!(answer_of(&zip, Exch::Nse), Answer::Day);
+        assert!(matches!(answer_of(b"  <html>Not here</html>", Exch::Nse), Answer::NoDay(_)), "an error page");
+        assert!(matches!(answer_of(b"SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,PREVCLOSE,TOTTRDQTY,ISIN\nGSEC,GB,1,1,1,1,1,1,X\n", Exch::Nse), Answer::NoDay(_)), "no equities");
+        // A zip cut short in transfer, or a layout NSE has changed to: asked again, not missing for good.
+        assert!(matches!(answer_of(&zip[..zip.len() / 2], Exch::Nse), Answer::Unread(_)), "a cut zip");
+        assert!(matches!(answer_of(b"SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,TOTTRDQTY,ISIN\nACME,EQ,1,1,1,1,1,INE1\n", Exch::Nse), Answer::Unread(_)), "a column renamed");
+    }
+
+    #[test]
+    fn a_zip_reads_any_bytes_and_no_bomb() {
+        // BSE's names in Latin-1: the file reads, the odd byte replaced.
+        let mut latin = OLD.as_bytes().to_vec();
+        latin.extend_from_slice(b"CAF\xc9,EQ,10,11,9,10,10,10,100,1000,01-JAN-2018,1,INE0CAFE0011,\n");
+        let zip = {
+            use std::io::Write;
+            let mut buf = std::io::Cursor::new(Vec::new());
+            let mut z = zip::ZipWriter::new(&mut buf);
+            z.start_file("cm.csv", zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(&latin).unwrap();
+            z.finish().unwrap();
+            buf.into_inner()
+        };
+        assert_eq!(parse(&text_of(&zip).unwrap(), Exch::Nse).unwrap().len(), 3, "not refused whole for one byte");
+        // A member that unpacks past the cap is refused, not read into memory.
+        let mut big = std::io::repeat(b'x').take(UNZIPPED_MOST + 10);
+        assert!(read_member(&mut big).is_err());
     }
 
     #[test]
@@ -2744,6 +2904,23 @@ pub(crate) mod tests {
         assert_eq!(b.bars_joined("ACME_NS", Interval::D1, None, None, 10, &older).len(), 3);
         assert_eq!(b.first_day("ACME_NS"), Some(d1 * DAY));
         assert_eq!(b.first_day("NOPE_NS"), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_symbol_given_to_a_new_company_shows_none_of_the_old_one_s_years() {
+        let root = std::env::temp_dir().join(format!("tradoor-bhav-reuse-{}-{}", std::process::id(), now_ms()));
+        let _ = std::fs::remove_dir_all(&root);
+        let b = Bhavcopy::open(&root, Exch::Nse, "2018-01-01").unwrap();
+        let head = "SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN,\n";
+        let (old, new) = (days_from_civil(2018, 6, 1), days_from_civil(2020, 6, 1));
+        keep_day(&b, old, &format!("{head}ABC,EQ,500,510,490,500,500,500,1000,1,x,1,INE0OLDABC01,\nKEEP,EQ,10,10,10,10,10,10,1000,1,x,1,INE0KEEP0001,\n"));
+        assert_eq!(b.bars("ABC_NS", Interval::D1, None, None, 10).len(), 1, "the old company, while it traded");
+        // Two years on, the ticker is another company's (a new ISIN): its chart starts with its own first day.
+        keep_day(&b, new, &format!("{head}ABC,EQ,20,21,19,20,20,0,1000,1,x,1,INE0NEWABC01,\nKEEP,EQ,11,11,11,11,11,10,1000,1,x,1,INE0KEEP0001,\n"));
+        let bars = b.bars("ABC_NS", Interval::D1, None, None, 10);
+        assert_eq!(bars.iter().map(|c| (c.open_time, c.close)).collect::<Vec<_>>(), [(new * DAY, 20.0)], "no year of the old company's joined on");
+        assert_eq!(b.bars("KEEP_NS", Interval::D1, None, None, 10).len(), 2, "a stock's own years stay");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -14,7 +14,7 @@
  * Options: --base URL (default http://127.0.0.1:4173), --out DIR,
  * --only stock360,watchlist (panel ids or variant names), --no-shots,
  * --no-app (panels only), --no-panels (whole-app screens and dialogs only),
- * --jobs N (pages at once, default 4).
+ * --jobs N (pages at once, default 4), --screens 1280x800,mobile-390x844 (the whole app's screens).
  * The report is DIR/report.json and DIR/report.txt; exit code 1 when issues remain.
  * All `/api` calls are answered by scripts/audit-mocks.mjs.
  */
@@ -58,6 +58,7 @@ const PANELS = [
   ['chart', { type: 'chart' }],
   // Bodies as wide as their volume: the same header, its style named Volume candles.
   ['chart-volcandles', { type: 'chart', volCandles: true }],
+  ['chart-rs', { type: 'chart', studies: 'fx-tradoor.rsindex:1:2' }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: LONG_WATCHLIST }],
@@ -79,6 +80,13 @@ const PANELS = [
   ['account-funds', { type: 'account', tab: 'funds' }],
   ['tradeplan', { type: 'tradeplan' }],
   ['journal', { type: 'journal' }],
+  ['edgelab', { type: 'edgelab', tab: 'run' }],
+  ['edgelab-results', { type: 'edgelab', tab: 'results' }],
+  ['edgelab-trades', { type: 'edgelab', tab: 'trades' }],
+  ['edgelab-today', { type: 'edgelab', tab: 'today' }],
+  ['edgelab-matrix', { type: 'edgelab', tab: 'results', runId: '20261217-061500-b2c3d4' }],
+  ['edgelab-momentum', { type: 'edgelab', tab: 'results', runId: '20261217-071500-c3d4e5' }],
+  ['edgelab-coverage', { type: 'edgelab', tab: 'coverage' }],
   ['filings', { type: 'filings', scope: 'all' }],
   ['filings-stock', { type: 'filings', scope: 'stock' }],
   ['financials-quarters', { type: 'financials' }],
@@ -308,12 +316,20 @@ async function auditPanel(browser, name, panel) {
   await context.close();
 }
 
-const SCREENS = [
-  ['1024x700', { width: 1024, height: 700 }],
-  ['1440x900', { width: 1440, height: 900 }],
-  ['1920x1080', { width: 1920, height: 1080 }],
-  ['mobile-390x844', { width: 390, height: 844 }, { isMobile: true, hasTouch: true }],
-];
+/** `--screens 1280x800,1366x768,mobile-390x844` checks those screens instead (a `mobile-` one as a phone). */
+const SCREENS = opt('screens', '')
+  ? opt('screens', '')
+      .split(',')
+      .map((s) => {
+        const [w, h] = s.replace(/^mobile-/, '').split('x').map(Number);
+        return [s, { width: w, height: h }, ...(s.startsWith('mobile-') ? [{ isMobile: true, hasTouch: true }] : [])];
+      })
+  : [
+      ['1024x700', { width: 1024, height: 700 }],
+      ['1440x900', { width: 1440, height: 900 }],
+      ['1920x1080', { width: 1920, height: 1080 }],
+      ['mobile-390x844', { width: 390, height: 844 }, { isMobile: true, hasTouch: true }],
+    ];
 
 /**
  * What is opened over the workspace: [name, root selector, how to open it].
@@ -350,20 +366,20 @@ const SCENES = [
     await page.keyboard.press('/');
     await page.waitForTimeout(800);
   }],
-  ...['Plan', 'Account', 'Journal', 'Screener', 'Pulse'].map((label) => [`drawer-${label.toLowerCase()}`, '.sdr', click(`.tsb-btn[aria-label="${label}"]`)]),
+  ...['NSE Paper', 'Account', 'Journal', 'Screener', 'Pulse'].map((label) => [`drawer-${label.toLowerCase().replace(/ /g, '-')}`, '.sdr', click(`.tsb-btn[aria-label="${label}"]`)]),
   ...['Stock 360', 'Financials', 'Seasonality', 'Holdings', 'Sectors', 'Market Breadth', 'Announcements'].map((label) => [`drawer-${label.toLowerCase().replace(/ /g, '-')}`, '.sdr', async (page) => {
     await click('.tsb .layout-at .tsb-btn')(page);
     await page.locator('.tsb-menu button', { hasText: label }).first().click({ timeout: 4000 });
     await page.waitForTimeout(2000);
   }]),
   ['order-ticket', '.dialog', async (page) => {
-    await click('.tsb-btn[aria-label="Plan"]')(page);
+    await click('.tsb-btn[aria-label="NSE Paper"]')(page);
     await page.locator('.sdr .tp-btn', { hasText: /order/i }).first().click({ timeout: 4000 });
     await page.waitForTimeout(1200);
   }],
   ['settings', '.dialog.settings', click('.item.icon[data-tip="Settings and colours"]')],
-  // Paper Trading (the training view) over the workspace, from its top-bar button.
-  ['paper-trading', '.journal.training', click('button.item:has-text("Paper Trading")')],
+  // Crypto Paper (the training view) over the workspace, from its top-bar button.
+  ['paper-trading', '.journal.training', click('button.item:has-text("Crypto Paper")')],
   // A trade's details over the journal in its drawer: the mini chart above its figures, never over them.
   ['journal-detail', '.jr-drawer', async (page) => {
     await click('.tsb-btn[aria-label="Journal"]')(page);
@@ -400,6 +416,14 @@ const SCENES = [
     await page.locator('.ct-dock .ct-r', { hasText: '2R' }).first().click({ timeout: 4000 });
     await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
     await page.waitForTimeout(600);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  // Sized at 2% of capital, held back by the largest position: the cap's note in the Quantity card (v7).
+  ['chart-ticket-capped', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    const risk = page.locator('.ct-dock [aria-label="Risk, percent of capital"]');
+    await risk.fill('2', { timeout: 4000 });
+    await risk.press('Tab');
+    await page.waitForSelector('.ct-dock .ct-cap', { timeout: 4000 });
   }, { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-menu', '.ct-dock', async (page) => {
     const box = await page.locator('.chartcol canvas').first().boundingBox();
@@ -454,6 +478,18 @@ const SCENES = [
     await ladderList(page);
   }, { doc: workspaceWith({ type: 'chart' }), check: ticketScrolls }],
   ['chart-ticket-quick', '.ct-dock', click('.chartcol .ct-q-buy'), { doc: workspaceWith({ type: 'chart' }) }],
+  // The ladder with a target per rung, reviewed: the order preview card (the review) scrolled into view, the header and
+  // the footer's Place in the window (ticketScrolls).
+  ['chart-ticket-ladder-review', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-modes select').last().selectOption('pct', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
+    await page.waitForTimeout(600);
+  }, { doc: workspaceWith({ type: 'chart' }), check: ticketScrolls }],
+  // The ticket in a chart narrower than its two columns (a chart beside a watchlist): one column, the preview and the
+  // summary under the cards; under 520 px the narrow sheet.
+  ['chart-ticket-one-column', '.ct-dock', fullTicket(), { doc: WL_BESIDE, check: ticketScrolls }],
   ['chart-ticket-floating', '.ct-dock', async (page) => {
     await fullTicket()(page);
     const h = await page.locator('.ct-dock .ct-head').boundingBox();
@@ -482,7 +518,7 @@ async function chartClearOfFigures(page) {
  * The add-panel menu: inside the window, its last module reachable by scrolling it; closed by Escape, by a click
  * outside it and by the window resizing.
  */
-/** The ticket's ladder in the gap input, 20 rungs, Same qty off: its rung list. */
+/** The ticket's ladder in the gap input, 20 legs, Same qty off: its leg list. */
 async function ladderList(page) {
   await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
   const rungs = page.locator('.ct-dock .ct-rungs input');

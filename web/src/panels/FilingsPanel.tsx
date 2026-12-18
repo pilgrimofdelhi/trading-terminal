@@ -44,14 +44,14 @@ export const FILING_KINDS: { id: string; label: string }[] = [
 ];
 const KIND_NAME = new Map(FILING_KINDS.map((k) => [k.id, k.label]));
 
-/** What was asked for, and what an exchange that did not answer said. */
-let lastNotes: string[] = [];
+/** What an exchange that did not answer said, by the answer it came with: each panel shows its own answer's. */
+const notesOf = new WeakMap<Filing[], string[]>();
 
 async function ask(url: string): Promise<Filing[]> {
   const res = await fetch(url);
   const body = (await res.json()) as { filings?: Filing[]; notes?: string[]; error?: string };
   if (!res.ok || !body.filings) throw new Error(body.error || `the server answered ${res.status}`);
-  lastNotes = body.notes ?? [];
+  notesOf.set(body.filings, body.notes ?? []);
   return body.filings;
 }
 
@@ -123,8 +123,8 @@ export function FilingsPanel(props: { panel: FilingsPanelState }) {
           )}
         </For>
       </div>
-      <Show when={got() && props.panel.scope === 'stock' && lastNotes.length}>
-        <p class="sc-about warn">{tl('Showing what the other exchange has:')} {lastNotes.join('; ')}</p>
+      <Show when={props.panel.scope === 'stock' && (notesOf.get(got() ?? []) ?? []).length}>
+        <p class="sc-about warn">{tl('Showing what the other exchange has:')} {(notesOf.get(got()!) ?? []).join('; ')}</p>
       </Show>
       <div class="sc-list">
         <Show when={!(props.panel.scope === 'stock' && !stock())} fallback={<div class="empty">{tl('Open an NSE or BSE stock on the linked chart to see its announcements.')}</div>}>

@@ -526,6 +526,8 @@ impl Brokers {
                 self.check_now.notify_one();
                 Some(true)
             }
+            // A token pasted meanwhile reset the record: this try was for the old one.
+            Err(_) if d.adapter.token() != before => Some(false),
             Err(e) => {
                 let wait = match &e {
                     BrokerError::RateLimited { retry_ms } => (*retry_ms as i64).max(RENEW_RETRY_MS),

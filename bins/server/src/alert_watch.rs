@@ -30,7 +30,6 @@ use crate::trades::{self, stream_urls};
 
 /// How often the alerts to watch are read again.
 const REFRESH: Duration = Duration::from_secs(10);
-const RETRY_SECS: [u64; 5] = [1, 3, 5, 10, 30];
 /// Nothing at all from an exchange for this long means the socket is gone.
 const SILENCE: Duration = Duration::from_secs(90);
 /// Answering but carrying no trade for this long means the address is a dead
@@ -188,7 +187,7 @@ async fn follow(venue: Venue, pool: deadpool_postgres::Pool, doh: Arc<Doh>, cata
         return;
     }
     let http = reqwest::Client::builder().dns_resolver(doh.resolver()).timeout(Duration::from_secs(20)).build().unwrap_or_default();
-    let (mut attempt, mut at) = (0, 0);
+    let (mut backoff, mut at) = (trades::Backoff::default(), 0);
     loop {
         let url = urls[at % urls.len()];
         let symbols = symbols_of(venue, &alerts.borrow_and_update().clone());
@@ -199,23 +198,32 @@ async fn follow(venue: Venue, pool: deadpool_postgres::Pool, doh: Arc<Doh>, cata
             }
             continue;
         }
+        let started = Instant::now();
         let ended = if venue == Venue::WoofiPerp {
-            poll_session(venue, &symbols, &pool, &http, &catalog, notify.as_ref(), &mut alerts).await
+            poll_session(venue, &symbols, &pool, &http, &catalog, notify.as_ref(), &mut alerts).await.map(|()| true)
         } else {
             session(venue, url, &symbols, &pool, &doh, &catalog, notify.as_ref(), &mut alerts).await
         };
-        match ended {
-            Ok(()) => attempt = 0,
+        let failed = match ended {
+            // The markets to watch changed: asked for again at once.
+            Ok(true) => continue,
+            Ok(false) => false,
             Err(e) => {
                 tracing::warn!(venue = venue.id(), url, error = %e, "alert stream lost");
-                sleep(Duration::from_secs(RETRY_SECS[attempt.min(RETRY_SECS.len() - 1)])).await;
-                (attempt, at) = (attempt + 1, at + 1);
+                true
             }
+        };
+        // The exchange ended it: at once after a steady connection, else waited
+        // out like an error, so one that closes every socket it takes is not asked again and again.
+        if let Some(wait) = backoff.after(failed, started.elapsed()) {
+            sleep(wait).await;
+            at += 1;
         }
     }
 }
 
-/// One connection, until the exchange ends it or the markets to watch change.
+/// One connection, until the exchange ends it (`false`) or the markets to
+/// watch change (`true`).
 async fn session(
     venue: Venue,
     url: &str,
@@ -225,7 +233,7 @@ async fn session(
     catalog: &Catalog,
     notify: Option<&Arc<Notifier>>,
     alerts: &mut watch::Receiver<Arc<Vec<Watched>>>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     // OKX and Hyperliquid answer in their own names, so ask in them and keep
     // the way back: a trade has to land on the market the alert names.
     let native = if trades::renames(venue) { catalog.native_names(venue, symbols).await } else { HashMap::new() };
@@ -252,7 +260,7 @@ async fn session(
     loop {
         tokio::select! {
             frame = ws.next() => {
-                let Some(frame) = frame else { return Ok(()) };
+                let Some(frame) = frame else { return Ok(false) };
                 heard = Instant::now();
                 let text = match frame? {
                     Message::Text(text) => text.to_string(),
@@ -260,7 +268,7 @@ async fn session(
                         Ok(raw) => String::from_utf8_lossy(&raw).into_owned(),
                         Err(_) => continue,
                     },
-                    Message::Close(_) => return Ok(()),
+                    Message::Close(_) => return Ok(false),
                     _ => continue,
                 };
                 if let Some(answer) = trades::reply(venue, &text) {
@@ -281,7 +289,7 @@ async fn session(
             changed = alerts.changed() => {
                 changed?;
                 if !alerts_changed(venue, symbols, &ours, alerts, &mut markets, &mut fired) {
-                    return Ok(());
+                    return Ok(true);
                 }
             }
             _ = ping.tick() => {

@@ -47,6 +47,9 @@ services:
       TRADOOR_DHAN_AUTO_RENEW: ${TRADOOR_DHAN_AUTO_RENEW:-true}
       TRADOOR_INTRADAY_UNIVERSE: ${TRADOOR_INTRADAY_UNIVERSE:-}
       TRADOOR_INTRADAY_DEPTH_DAYS: ${TRADOOR_INTRADAY_DEPTH_DAYS:-}
+      # false: none of the crypto exchanges' recorders and watchers inherited from
+      # Tradoor (sockets to Binance and others, their disk). See .env.example.
+      TRADOOR_CRYPTO: ${TRADOOR_CRYPTO:-true}
       # A token pasted in Settings is kept in /data/secrets: in the data volume, so it
       # outlives the container, and never served. Local mode's account is the owner.
     ports:

@@ -24,200 +24,338 @@
 .ct-x button:hover { box-shadow: inset 0 0 0 2px color-mix(in oklab, currentColor 45%, transparent); }
 .ct-x-tip { width: 20px; height: 20px; display: grid; place-items: center; font-size: .8125rem; line-height: 1; color: var(--muted); background: var(--surface-2); border-radius: 3px; cursor: help; }
 
-/* The ticket (docs/design/order-ticket.md, v2): one screen, docked over the chart's right side, dragged anywhere by its
-   header, or small as the quick order popover under the BUY/SELL buttons. Hierarchy, top to bottom: the side and the
-   stock; the three decisions (entry, stop, size) as quiet rows of large numbers; the optional target; a two-line
-   summary; the button. Spacing on a 4/8 px grid, no boxes, one hairline between the fields and the summary. The side
-   tints it (--ct-side): the header's wash, the picked side, the button. */
-/* 448 px (v5): the ladder's rows hold a label, a three- or four-way choice and a value, and its rung list five columns
-   (rung, price, qty, stop, risk); at 380 they wrapped or pushed the value out. 448 is on the 8 px grid, wide enough for
-   those at 12 px text, and still leaves most of a 1280 px chart in view. Never wider than the chart (max-width), and
-   under 520 px of chart the narrow sheet takes over (ChartPanel `narrow`). */
-.ct-dock { --ct-side: var(--bull); --ct-on-side: var(--ct-on-bull); --ct-side-ink: var(--bull-ink); --ct-pad: 16px;
-  /* A field to type in: a subtle grey fill from the theme's own text and surface (any of the themes, light or dark),
-     a little stronger on hover and focus, where the underline thickens too. */
-  --ct-field: color-mix(in oklab, var(--text) 7%, var(--surface)); --ct-field-on: color-mix(in oklab, var(--text) 12%, var(--surface));
-  position: absolute; top: 0; bottom: 0; z-index: 12; display: flex; flex-direction: column; width: 448px; max-width: 100%; color: var(--text); background: var(--surface); border-left: 1px solid var(--border); box-shadow: -8px 0 24px color-mix(in oklab, #000 24%, transparent); font-size: .75rem; }
+/* The ticket (docs/design/order-ticket.md, v6: the owner's own mockup). A wide two-column panel docked over the chart's
+   right side or dragged anywhere by its header, one column when there is less room, or small as the quick order popover
+   under the BUY/SELL buttons. Header (the stock, its price and change, pin and close), the side and three pills, then
+   numbered cards on the left (entry, ladder, bracket, quantity) and the ladder's or position's preview and the trade's
+   figures on the right; Advanced and the order preview under both; Reset and the button in the footer. Every colour from
+   the theme (25 of them, light and dark): the side's colour (--ct-side) tints the header, the active segments, the
+   preview and the button. */
+.ct-dock { --ct-side: var(--bull); --ct-on-side: var(--ct-on-bull); --ct-side-ink: var(--bull-ink); --ct-pad: 10px;
+  /* A field to type in: a grey fill from the theme's own text and surface, a little stronger on hover and focus. */
+  --ct-field: color-mix(in oklab, var(--text) 7%, var(--surface)); --ct-field-on: color-mix(in oklab, var(--text) 11%, var(--surface));
+  --ct-card: color-mix(in oklab, var(--text) 2.5%, var(--surface)); --ct-line: color-mix(in oklab, var(--text) 12%, var(--surface));
+  container: ct / inline-size;
+  position: absolute; top: 0; bottom: 0; z-index: 12; display: flex; flex-direction: column; width: 664px; max-width: 100%; color: var(--text); background: var(--surface); border-left: 1px solid var(--border); box-shadow: -8px 0 24px color-mix(in oklab, #000 24%, transparent); font-size: .75rem; line-height: 1.3; }
 .ct-dock.sell { --ct-side: var(--bear); --ct-on-side: var(--ct-on-bear); --ct-side-ink: var(--bear-ink); }
-.ct-dock.narrow { left: 0 !important; right: 0 !important; width: auto; border-left: 0; }
-.ct-dock.quick { --ct-pad: 12px; top: 64px; left: 6px; bottom: auto; width: 340px; max-width: calc(100% - 12px); max-height: calc(100% - 70px); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; box-shadow: 0 10px 28px color-mix(in oklab, #000 32%, transparent); }
-.ct-dock.floating { position: fixed; right: auto !important; bottom: auto; z-index: 60; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; box-shadow: 0 12px 32px color-mix(in oklab, #000 36%, transparent); }
+.ct-dock.narrow { left: 0 !important; right: 0 !important; width: auto; max-width: none !important; border-left: 0; }
+.ct-dock.quick { --ct-pad: 8px; top: 64px; left: 6px; bottom: auto; width: 320px; max-width: calc(100% - 12px); max-height: calc(100% - 70px); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; box-shadow: 0 10px 28px color-mix(in oklab, #000 32%, transparent); }
+.ct-dock.floating { position: fixed; right: auto !important; bottom: auto; z-index: 60; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; box-shadow: 0 12px 32px color-mix(in oklab, #000 36%, transparent); }
+.ct-ico { flex: none; width: 14px; height: 14px; }
 
-/* 1. The stock and the side: the header washed in the side's colour, a 2 px edge of it on top. */
-.ct-head { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 4px 0 6px; background: color-mix(in oklab, var(--ct-side) 7%, var(--surface)); box-shadow: inset 0 2px 0 var(--ct-side); cursor: grab; user-select: none; touch-action: none; }
+/* The header: a logo tile, the stock and its exchange, the last price and the day's change, the pin and close; washed
+   in the side's colour (a light gradient, a 2 px edge on top). Dragged to move it. */
+.ct-head { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 6px 4px 4px; background: linear-gradient(110deg, color-mix(in oklab, var(--ct-side) 10%, var(--surface)), var(--surface) 70%); border-bottom: 1px solid var(--ct-line); box-shadow: inset 0 2px 0 var(--ct-side); cursor: grab; user-select: none; touch-action: none; }
 .ct-dock.narrow .ct-head { cursor: default; padding-left: var(--ct-pad); }
 .ct-head:active { cursor: grabbing; }
-.ct-sym { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .875rem; font-weight: 700; letter-spacing: .01em; }
+.ct-logo { flex: none; display: grid; place-items: center; width: 28px; height: 28px; font-size: .8125rem; font-weight: 700; color: var(--ct-side-ink); background: color-mix(in oklab, var(--ct-side) 16%, var(--surface)); border: 1px solid color-mix(in oklab, var(--ct-side) 30%, transparent); border-radius: 7px; }
+.ct-id { display: flex; flex-direction: column; min-width: 0; }
+.ct-sym { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .875rem; font-weight: 700; line-height: 1.2; letter-spacing: .01em; }
+.ct-co { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .6875rem; line-height: 1.25; color: var(--muted); }
 .ct-sideword { color: var(--ct-side-ink); }
-.ct-last { color: var(--muted); font-size: .75rem; }
-.ct-icon { flex: 0 0 auto; width: 28px; height: 28px; padding: 0; font-size: .875rem; line-height: 1; color: var(--muted); border-radius: 4px; }
+.ct-quote { flex: none; display: flex; align-items: center; gap: 6px; margin-left: 4px; padding-left: 10px; border-left: 1px solid var(--ct-line); }
+.ct-last { font-size: 1.0625rem; font-weight: 700; color: var(--text); white-space: nowrap; }
+.ct-chg { padding: 1px 5px; font-size: .6875rem; font-weight: 600; color: var(--bull-ink); background: color-mix(in oklab, var(--bull) 13%, var(--surface)); border: 1px solid color-mix(in oklab, var(--bull) 35%, transparent); border-radius: 6px; white-space: nowrap; }
+.ct-chg.down { color: var(--bear-ink); background: color-mix(in oklab, var(--bear) 13%, var(--surface)); border-color: color-mix(in oklab, var(--bear) 35%, transparent); }
+.ct-head-acts { flex: none; display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.ct-icon { flex: 0 0 auto; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; font-size: .8125rem; line-height: 1; color: var(--muted); border-radius: 7px; }
 .ct-icon:hover, .ct-icon:focus-visible { color: var(--text); background: color-mix(in oklab, var(--text) 9%, transparent); }
-.ct-grip { width: 16px; cursor: grab; font-size: .75rem; }
-.ct-head .ct-icon:not(.ct-grip):first-of-type { margin-left: auto; }
-.ct-close { font-size: 1.125rem; }
+.ct-pin { border: 1px solid var(--ct-line); }
+.ct-pin.on { color: var(--text); }
+.ct-grip { width: 14px; cursor: grab; font-size: .6875rem; }
+.ct-dock.quick .ct-head { min-height: 38px; gap: 6px; padding: 3px 4px 3px 2px; }
+.ct-dock.quick .ct-logo { display: none; }
+.ct-dock.quick .ct-sym { font-size: .8125rem; }
+.ct-dock.quick .ct-last { font-size: .8125rem; }
+.ct-dock.quick .ct-quote { margin-left: 0; padding-left: 8px; }
+.ct-dock.quick .ct-icon { width: 24px; height: 24px; }
+@container ct (max-width: 460px) { .ct-co, .ct-chg { display: none; } }
 
-/* Only the body scrolls: the header (side, stock, the drag) and the footer (the summary, the button) stay in view,
-   docked, floating, quick or as the narrow sheet. A wheel here scrolls it, never the chart (the root stops it). */
-.ct-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 12px var(--ct-pad) 12px; border: 0; min-width: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-gutter: stable; }
+/* Only the body scrolls: the header and the footer (Reset, the button) stay in view, docked, floating, quick or as the
+   narrow sheet. A wheel here scrolls it, never the chart (the root stops it). */
+.ct-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 8px var(--ct-pad); border: 0; min-width: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-gutter: stable; }
 .ct-body > * { flex-shrink: 0; }
-.ct-dock.quick .ct-body { gap: 12px; }
 .ct-dock.review .ct-body { cursor: default; }
-.ct-error { margin: 0; padding: 6px 8px; font-size: .6875rem; color: var(--bear-ink); background: color-mix(in oklab, var(--bear) 10%, var(--surface)); border-radius: 4px; }
+.ct-error { margin: 0; padding: 4px 8px; font-size: .6875rem; color: var(--bear-ink); background: color-mix(in oklab, var(--bear) 10%, var(--surface)); border-radius: 6px; }
 .ct-info { margin: 0; font-size: .6875rem; line-height: 1.4; color: var(--muted); }
-.ct-err { margin: 2px 24px 0 0; font-size: .6875rem; line-height: 1.3; color: var(--bear-ink); text-align: right; }
-.ct-note { margin: 0; font-size: .6875rem; color: var(--muted); }
+.ct-err { margin: 2px 0 0; font-size: .6875rem; line-height: 1.3; color: var(--bear-ink); text-align: right; }
+.ct-note { margin: 0; font-size: .6875rem; line-height: 1.4; color: var(--muted); }
 .ct-note code { font-size: .625rem; }
+.ct-note-inline { color: var(--muted); }
 
-/* The side, and the secondary choices as one quiet line: Paper ▾  MIS ▾  Limit ▾. */
-.ct-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.ct-sides { display: inline-flex; padding: 2px; background: var(--surface-2); border-radius: 6px; }
-.ct-side { min-width: 64px; min-height: 28px; padding: 0 14px; font-size: .75rem; font-weight: 600; color: var(--muted); border-radius: 4px; }
+/* The side as a big filled two-way switch; broker, product and type as pills with an icon and a caret. */
+.ct-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ct-sides { display: inline-flex; padding: 2px; gap: 2px; background: var(--ct-field); border: 1px solid var(--ct-line); border-radius: 8px; }
+.ct-side { min-width: 76px; min-height: 26px; padding: 0 14px; font-size: .8125rem; font-weight: 600; color: var(--muted); border-radius: 6px; }
 .ct-side:hover:not(.on) { color: var(--text); }
-.ct-side.on { color: var(--ct-side-ink); background: color-mix(in oklab, var(--ct-side) 16%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ct-side) 45%, transparent); }
-.ct-picks { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.ct-side.on { color: var(--ct-on-side); background: var(--ct-side); box-shadow: 0 1px 6px color-mix(in oklab, var(--ct-side) 30%, transparent); }
+.ct-picks { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .ct-dock.quick .ct-picks { margin-left: 0; }
-.ct-pick { position: relative; display: inline-flex; align-items: center; }
-.ct-pick select { appearance: none; -webkit-appearance: none; field-sizing: content; height: 28px; min-width: 0; padding: 0 18px 0 8px; font-size: .75rem; color: var(--muted); background: none; border: 0; border-radius: 4px; cursor: pointer; }
-.ct-pick::after { content: '▾'; position: absolute; right: 6px; font-size: .625rem; color: var(--muted); pointer-events: none; }
-.ct-pick select:hover { color: var(--text); background: var(--surface-2); }
+.ct-pick { position: relative; display: inline-flex; align-items: center; color: var(--muted); }
+.ct-pick select { appearance: none; -webkit-appearance: none; field-sizing: content; height: 28px; min-width: 0; padding: 0 18px 0 8px; font-size: .75rem; color: inherit; background: none; border: 0; border-radius: 6px; cursor: pointer; }
+.ct-pick::after { content: '▾'; position: absolute; right: 6px; font-size: .5625rem; color: inherit; pointer-events: none; }
+.ct-pick select:hover { color: var(--text); }
 .ct-pick select option { color: var(--text); background: var(--surface); }
-.ct-pick.warn select, .ct-pick.warn::after { color: var(--warn-ink); }
+.ct-pick.warn { color: var(--warn-ink); }
+.ct-picks .ct-pick { height: 30px; padding-left: 8px; color: var(--text); background: var(--ct-field); border: 1px solid var(--ct-line); border-radius: 8px; }
+.ct-picks .ct-pick:hover { background: var(--ct-field-on); }
+.ct-picks .ct-pick select { height: 100%; padding: 0 22px 0 6px; font-size: .75rem; }
+.ct-picks .ct-pick::after { right: 8px; font-size: .625rem; color: var(--muted); }
+.ct-picks .ct-pick.warn { color: var(--warn-ink); background: color-mix(in oklab, var(--warn) 10%, var(--surface)); border-color: color-mix(in oklab, var(--warn) 40%, transparent); }
+.ct-picks .ct-pick.warn::after { color: var(--warn-ink); }
+.ct-dock.quick .ct-picks .ct-pick { height: 28px; }
 
-/* 2–3. The decisions: label left (sentence case, muted), the value right in large tabular figures, borderless; a
-   small control beside the label (rule, units, R); one quiet line under the value. */
-.ct-grid { display: flex; flex-direction: column; gap: 12px; }
-.ct-row { display: flex; flex-direction: column; gap: 0; min-width: 0; }
-/* A row too full for one line (a ladder's in the quick popover) puts its value on the next, still at the right. */
-.ct-line { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; min-height: 30px; min-width: 0; }
-.ct-lab { flex: 0 0 auto; font-size: .75rem; color: var(--muted); white-space: nowrap; }
-.ct-val { display: flex; justify-content: flex-end; margin-left: auto; min-width: 0; }
-.ct-line2 { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0 8px; min-height: 16px; font-size: .6875rem; line-height: 1.35; color: var(--muted); }
-.ct-aux { min-width: 0; }
-.ct-sub { min-width: 0; margin-left: auto; padding-right: 24px; text-align: right; }
+/* Two columns when the ticket has room (the left cards about 56 %), one under 600 px: there the cards are the grid's own
+   (the columns' boxes dissolve) so Advanced can follow the summary. */
+.ct-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-items: start; counter-reset: ct-step; }
+.ct-main, .ct-aside { display: contents; }
+.ct-cols .ct-advwrap { order: 1; }
+@container ct (min-width: 600px) {
+  .ct-cols { grid-template-columns: minmax(0, 56fr) minmax(0, 44fr); }
+  .ct-main, .ct-aside { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+}
+
+/* A card: a subtle border and radius, a title with its number (the CSS counts them) and a muted helper at the right. */
+.ct-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 7px 10px 9px; background: var(--ct-card); border: 1px solid var(--ct-line); border-radius: 10px; }
+.ct-dock.quick .ct-card { padding: 6px 8px 8px; gap: 5px; }
+.ct-card-head { display: flex; align-items: center; gap: 8px; min-height: 20px; min-width: 0; }
+.ct-card-head > .ct-ico { width: 15px; height: 15px; color: var(--ct-side-ink); }
+.ct-step > .ct-card-head::before { counter-increment: ct-step; content: counter(ct-step); flex: none; display: grid; place-items: center; width: 18px; height: 18px; font-size: .625rem; font-weight: 600; color: var(--muted); background: var(--surface-3); border-radius: 50%; transition: color .15s, background .15s; }
+.ct-step:focus-within > .ct-card-head::before { color: var(--ct-side-ink); background: color-mix(in oklab, var(--ct-side) 20%, var(--surface)); }
+.ct-card-title { margin: 0; font-size: .8125rem; font-weight: 600; white-space: nowrap; }
+.ct-card-help { min-width: 0; margin-left: auto; font-size: .6875rem; color: var(--muted); text-align: right; }
+.ct-card-titles { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; min-width: 0; }
+.ct-card-sub { font-size: .6875rem; color: var(--muted); }
+@container ct (max-width: 460px) { .ct-card-help { display: none; } }
+.ct-card-head .ct-icon { width: 24px; height: 24px; margin: -3px -5px -3px 0; }
+
+/* A decision: its label left, a control beside it, the value box right; a quiet note under it, its problem under that. */
+.ct-row { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ct-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 30px; min-width: 0; }
+.ct-lab { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; font-size: .75rem; color: var(--text); white-space: nowrap; }
+.ct-val { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-left: auto; min-width: 0; }
+.ct-line2 { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0 8px; font-size: .6875rem; line-height: 1.35; color: var(--muted); }
+.ct-aux { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.ct-sub { min-width: 0; margin-left: auto; text-align: right; }
 .ct-sub b { color: var(--text); font-weight: 600; }
 .ct-reward { color: var(--bull-ink); font-weight: 600; }
-.ct-market { padding-right: 24px; font-size: .875rem; font-weight: 600; color: var(--muted); }
+.ct-market { display: inline-flex; align-items: center; height: 30px; padding: 0 10px; font-size: .8125rem; font-weight: 600; color: var(--muted); background: var(--ct-field); border: 1px solid var(--ct-line); border-radius: 8px; }
+.ct-info-i { display: inline-grid; place-items: center; color: var(--muted); cursor: help; border-radius: 50%; }
+.ct-info-i .ct-ico, .ct-sum .ct-ico-info { width: 13px; height: 13px; }
+.ct-info-i:hover, .ct-info-i:focus-visible { color: var(--text); }
 
-.ct-stepper { display: flex; align-items: center; gap: 2px; min-width: 0; }
-.ct-steps { display: flex; flex-direction: column; opacity: 0; transition: opacity .12s; }
-.ct-row:hover .ct-steps, .ct-row:focus-within .ct-steps { opacity: 1; }
-.ct-steps button { width: 16px; height: 15px; font-size: .625rem; line-height: 1; color: var(--muted); border-radius: 3px; }
-.ct-steps button:hover { color: var(--text); background: var(--surface-3); }
-@media (pointer: coarse) { .ct-steps { flex-direction: row; gap: 2px; opacity: 1; } .ct-steps button { width: 28px; height: 28px; font-size: .75rem; } }
-.ct-in { width: 116px; height: 30px; padding: 0 6px; font-size: .875rem; font-weight: 600; text-align: right; color: var(--text); background: var(--ct-field); border: 0; border-radius: 4px 4px 0 0; box-shadow: inset 0 -1px 0 var(--border); }
-.ct-in:hover { background: var(--ct-field-on); }
-.ct-in:focus, .ct-in:focus-visible { outline: 0; background: var(--ct-field-on); box-shadow: inset 0 -2px 0 var(--text); }
+/* A value box: filled grey (visibly a field), ₹ or a unit inside, − / + at its ends or ▴ / ▾ on hover. */
+.ct-box { display: inline-flex; align-items: center; gap: 2px; height: 30px; min-width: 0; padding: 0 4px 0 8px; background: var(--ct-field); border: 1px solid var(--ct-line); border-radius: 7px; transition: background .12s, border-color .12s; }
+.ct-box:hover { background: var(--ct-field-on); }
+.ct-box:focus-within { background: var(--ct-field-on); border-color: var(--text); box-shadow: 0 0 0 2px color-mix(in oklab, var(--ct-side) 22%, transparent); }
+.ct-box-static { padding: 0 10px; justify-content: flex-end; font-size: .8125rem; font-weight: 600; color: var(--muted); }
+.ct-pre, .ct-post { flex: none; font-size: .75rem; color: var(--muted); }
+.ct-in { flex: 1 1 auto; width: 84px; min-width: 0; height: 100%; padding: 0 4px; font-size: .8125rem; font-weight: 600; text-align: right; color: var(--text); background: none; border: 0; border-radius: 0; box-shadow: none; }
+.ct-in:focus, .ct-in:focus-visible { outline: 0; }
 :is(.ct-in, .ct-tp-in)::placeholder { color: var(--muted); opacity: 1; font-weight: 400; }
-.ct-dock.quick .ct-in { width: 104px; }
-.ct-row.bad .ct-in { box-shadow: inset 0 -2px 0 var(--bear); }
-.ct-select { height: 28px; padding: 0 6px; font-size: .75rem; color: var(--text); background: var(--ct-field); border: 0; border-radius: 4px; }
+.ct-steps { display: flex; flex-direction: column; opacity: 0; transition: opacity .12s; }
+.ct-box:hover .ct-steps, .ct-box:focus-within .ct-steps { opacity: 1; }
+.ct-steps button { width: 14px; height: 12px; font-size: .5625rem; line-height: 1; color: var(--muted); border-radius: 3px; }
+.ct-steps button:hover { color: var(--text); background: var(--surface-3); }
+@media (pointer: coarse) { .ct-steps { flex-direction: row; gap: 2px; opacity: 1; } .ct-steps button { width: 28px; height: 28px; font-size: .6875rem; } }
+.ct-box.pm { padding: 0; }
+.ct-box.short .ct-in { width: 56px; }
+.ct-box.pm .ct-in { width: 56px; text-align: center; }
+.ct-pm { flex: none; display: grid; place-items: center; width: 28px; height: 100%; color: var(--muted); border-radius: 0; }
+.ct-pm:hover { color: var(--text); background: color-mix(in oklab, var(--text) 6%, transparent); }
+.ct-row.bad .ct-box, .ct-leg.bad .ct-box { border-color: var(--bear); }
+.ct-select { height: 28px; padding: 0 8px; font-size: .75rem; color: var(--text); background: var(--ct-field); border: 1px solid var(--ct-line); border-radius: 7px; }
+/* A unit chosen inside the box (each rung's stop or target in %, ₹ or one price). */
+.ct-post .ct-pick, .ct-box > .ct-pick { align-self: stretch; margin-left: 4px; padding-left: 4px; color: var(--text); border-left: 1px solid var(--ct-line); }
+.ct-unit select { height: 100%; padding: 0 16px 0 4px; font-size: .75rem; }
+.ct-unit::after { right: 2px; }
+.ct-none { flex: 1; text-align: right; font-weight: 600; color: var(--muted); }
 
 .ct-rule { padding: 0 2px; font-size: .6875rem; color: var(--muted); text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
 .ct-rule:hover, .ct-rule:focus-visible { color: var(--text); }
-.ct-x-mini { width: 20px; height: 20px; font-size: .875rem; line-height: 1; color: var(--muted); border-radius: 4px; }
+.ct-x-mini { width: 20px; height: 20px; font-size: .8125rem; line-height: 1; color: var(--muted); border-radius: 5px; }
 .ct-x-mini:hover { color: var(--text); background: var(--surface-2); }
 .ct-link { padding: 0; font-size: inherit; color: var(--muted); text-decoration: underline; text-decoration-color: color-mix(in oklab, currentColor 40%, transparent); text-underline-offset: 2px; }
 .ct-link:hover { color: var(--text); }
-.ct-add { min-height: 28px; margin-right: 18px; padding: 0 6px; font-size: .75rem; color: var(--muted); border-radius: 4px; }
+.ct-add { min-height: 26px; padding: 0 8px; font-size: .75rem; color: var(--muted); border-radius: 6px; }
 .ct-add:hover { color: var(--text); background: var(--surface-2); }
 
-/* Small text tabs: the size's units, the target's R, validity. The picked one in the text colour, underlined. */
-.ct-seg, .ct-rs { display: inline-flex; gap: 2px; }
-.ct-seg button, .ct-r { min-width: 22px; min-height: 22px; padding: 0 5px; font-size: .6875rem; color: var(--muted); border-radius: 4px; white-space: nowrap; }
-.ct-seg button:hover:not(:disabled):not(.on), .ct-r:hover:not(.on) { color: var(--text); background: var(--surface-2); }
-.ct-seg button.on, .ct-r.on { color: var(--text); background: var(--surface-3); font-weight: 600; }
+/* Segmented choices: a grey track, the picked one tinted in the side's colour. */
+.ct-seg { display: inline-flex; gap: 2px; padding: 2px; background: var(--ct-field); border: 1px solid var(--ct-line); border-radius: 8px; }
+.ct-seg button { min-width: 28px; min-height: 24px; padding: 0 8px; font-size: .75rem; color: var(--muted); border-radius: 6px; white-space: nowrap; }
+.ct-seg button:hover:not(:disabled):not(.on) { color: var(--text); background: color-mix(in oklab, var(--text) 6%, transparent); }
+.ct-seg button.on { color: var(--ct-side-ink); background: color-mix(in oklab, var(--ct-side) 16%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ct-side) 50%, transparent); font-weight: 600; }
 .ct-seg button:disabled { opacity: .5; cursor: not-allowed; }
-:is(.ct-seg button, .ct-side, .ct-add, .ct-r, .ct-adv, .ct-x-mini, .ct-rule, .ct-link):focus-visible, .ct-pick select:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; box-shadow: none; }
+.ct-rs { display: inline-flex; flex-wrap: wrap; gap: 2px; }
+.ct-r { min-width: 26px; min-height: 22px; padding: 0 5px; font-size: .6875rem; color: var(--muted); background: var(--ct-field); border: 1px solid var(--ct-line); border-radius: 6px; }
+.ct-r:hover:not(.on) { color: var(--text); }
+.ct-r.on { color: var(--bull-ink); background: color-mix(in oklab, var(--bull) 14%, var(--surface)); border-color: color-mix(in oklab, var(--bull) 45%, transparent); font-weight: 600; }
+:is(.ct-seg button, .ct-side, .ct-add, .ct-r, .ct-adv, .ct-x-mini, .ct-rule, .ct-link, .ct-pm, .ct-reset, .ct-info-i):focus-visible, .ct-pick select:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; box-shadow: none; }
 
-.ct-adv { display: flex; align-items: baseline; gap: 8px; min-height: 24px; padding: 0; font-size: .75rem; color: var(--muted); text-align: left; }
-.ct-adv:hover .ct-adv-word { color: var(--text); }
-.ct-adv-word { flex: 0 0 auto; }
-.ct-adv-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: .6875rem; }
-.ct-advbox { display: flex; flex-direction: column; gap: 8px; margin-top: -8px; }
-.ct-check { display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: .75rem; color: var(--muted); }
-.ct-extras { display: flex; flex-direction: column; gap: 8px; }
-.ct-extras-head { font-size: .6875rem; font-weight: 600; color: var(--muted); }
+.ct-check { display: flex; align-items: center; gap: 6px; min-height: 22px; font-size: .75rem; color: var(--text); }
+.ct-check input { width: 14px; height: 14px; accent-color: var(--ct-side); }
+.ct-same-row { display: flex; align-items: center; gap: 6px; }
+.ct-ladder-what { color: var(--muted); }
+.ct-rungs .ct-box { width: 116px; }
+.ct-warn { margin: 0; font-size: .6875rem; line-height: 1.35; color: var(--warn-ink); }
+/* The size held back by Trade Plan's largest position: what it is capped at and the risk now, in warning ink. */
+.ct-cap { display: flex; align-items: flex-start; gap: 6px; margin: 0; padding: 4px 8px; font-size: .6875rem; line-height: 1.35; color: var(--warn-ink); background: color-mix(in oklab, var(--warn) 10%, var(--surface)); border: 1px solid color-mix(in oklab, var(--warn) 35%, transparent); border-radius: 7px; }
+.ct-cap .ct-ico { flex: none; width: 13px; height: 13px; margin-top: 1px; }
 
-/* The exit (docs/design/exit-plans.md): folded to the target row's one line (or the Exit row's, with a plan), opened
-   below it: the presets as small text tabs, a plan's targets as a compact table, then breakeven, a trail, a time exit.
-   No boxes: the same quiet text and underlined inputs as the rows above. */
+/* The bracket: a tinted name (red stop-loss, green target) joined to its value box, what it means beside them. */
+.ct-leg { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px 0; min-width: 0; }
+.ct-chip { display: flex; align-items: center; gap: 5px; min-width: 92px; height: 30px; padding: 0 8px; font-size: .6875rem; font-weight: 500; white-space: nowrap; border: 1px solid; border-right: 0; border-radius: 7px 0 0 7px; }
+.ct-chip .ct-ico { width: 14px; height: 14px; }
+.ct-leg-stop .ct-chip { color: var(--bear-ink); background: color-mix(in oklab, var(--bear) 13%, var(--surface)); border-color: color-mix(in oklab, var(--bear) 32%, var(--ct-line)); }
+.ct-leg-target .ct-chip { color: var(--bull-ink); background: color-mix(in oklab, var(--bull) 13%, var(--surface)); border-color: color-mix(in oklab, var(--bull) 32%, var(--ct-line)); }
+.ct-leg-val { display: flex; min-width: 0; }
+.ct-leg-val > :is(.ct-box, .ct-add) { flex: 1 1 auto; height: 30px; border-radius: 0 7px 7px 0; }
+.ct-leg-val > .ct-add { border: 1px dashed var(--ct-line); }
+.ct-leg-help { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; padding: 1px 2px 0; font-size: .6875rem; line-height: 1.35; color: var(--muted); }
+.ct-leg-extra { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.ct-leg > .ct-err { grid-column: 1 / -1; text-align: left; }
+.ct-exit-what { justify-content: flex-start; padding: 0 10px; }
+.ct-exit-what .ct-exit-toggle { font-size: .75rem; color: var(--text); font-weight: 600; }
+
+/* The exit (docs/design/exit-plans.md): a line under the bracket that opens the presets, a plan's targets, breakeven,
+   a trail and a time exit. */
+.ct-exit-line { display: flex; min-width: 0; font-size: .6875rem; }
 .ct-exit-toggle { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; max-width: 100%; padding: 0; font-size: inherit; color: var(--muted); text-align: left; border-radius: 3px; }
 .ct-exit-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ct-exit-toggle:hover { color: var(--text); }
-.ct-exit-what { display: flex; justify-content: flex-end; min-width: 0; padding-right: 24px; }
-.ct-exit-what .ct-exit-toggle { font-size: .75rem; color: var(--text); font-weight: 600; }
-.ct-exitbox { display: flex; flex-direction: column; gap: 8px; margin-top: -4px; }
-.ct-presets { flex-wrap: wrap; }
+.ct-exitbox { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px dashed var(--ct-line); }
+.ct-presets { flex-wrap: wrap; align-self: flex-start; }
+.ct-presets button { padding: 0 7px; }
 .ct-exitbox .ct-note { line-height: 1.4; }
-.ct-tps { width: 100%; border-collapse: collapse; font-size: .6875rem; color: var(--text); }
+.ct-tps { width: 100%; border-collapse: collapse; font-size: .75rem; color: var(--text); }
 .ct-tps th { font-weight: 400; color: var(--muted); text-align: right; white-space: nowrap; }
 .ct-tps th[scope="row"] { text-align: left; }
-.ct-tps th, .ct-tps td { height: 26px; padding: 0 0 0 6px; text-align: right; white-space: nowrap; }
+.ct-tps th, .ct-tps td { height: 24px; padding: 0 0 0 4px; text-align: right; white-space: nowrap; }
 .ct-tps :is(th, td):first-child { padding-left: 0; }
-.ct-tps thead th { height: 18px; }
+.ct-tps thead th { height: 20px; font-size: .6875rem; }
 .ct-tps tr.merged td, .ct-tp-rest :is(td, th) { color: var(--muted); }
 .ct-tps .ct-reward { font-weight: 500; }
-.ct-tp-in { width: 76px; height: 24px; padding: 0 4px; font-size: .75rem; font-weight: 600; text-align: right; color: var(--text); background: var(--ct-field); border: 0; border-radius: 3px 3px 0 0; box-shadow: inset 0 -1px 0 var(--border); }
-.ct-tp-pct { width: 48px; }
+.ct-tp-in { width: 56px; height: 22px; padding: 0 4px; font-size: .75rem; font-weight: 600; text-align: right; color: var(--text); background: var(--ct-field); border: 1px solid var(--ct-line); border-radius: 6px; }
+.ct-tp-pct { width: 46px; }
 .ct-tp-in:hover { background: var(--ct-field-on); }
-.ct-tp-in:focus, .ct-tp-in:focus-visible { outline: 0; background: var(--ct-field-on); box-shadow: inset 0 -2px 0 var(--text); }
-.ct-tp-add { align-self: flex-start; margin: 0; }
+.ct-tp-in:focus, .ct-tp-in:focus-visible { outline: 0; background: var(--ct-field-on); border-color: var(--text); }
+.ct-tp-add { align-self: flex-start; }
 .ct-opts { display: flex; flex-direction: column; gap: 2px; }
-.ct-opt { display: flex; align-items: center; gap: 6px; min-height: 28px; }
+.ct-opt { display: flex; align-items: center; gap: 6px; min-height: 26px; }
 .ct-opt .ct-check { flex: 0 0 auto; }
-.ct-opt .ct-in { width: 72px; height: 26px; font-size: .75rem; }
-.ct-opt .ct-pick select { height: 26px; }
-.ct-opt:hover .ct-steps, .ct-opt:focus-within .ct-steps { opacity: 1; }
-.ct-time { height: 26px; padding: 0 6px; font-size: .75rem; color: var(--text); background: var(--ct-field); border: 0; border-radius: 4px; color-scheme: light dark; }
-.ct-exit-notes { display: flex; flex-direction: column; gap: 2px; margin-top: -8px; }
-.ct-warn { margin: 0; font-size: .6875rem; line-height: 1.35; color: var(--warn-ink); }
+.ct-opt .ct-box { height: 26px; }
+.ct-opt .ct-in { width: 56px; font-size: .75rem; }
+.ct-time { height: 26px; padding: 0 8px; font-size: .75rem; color: var(--text); background: var(--ct-field); border: 1px solid var(--ct-line); border-radius: 7px; color-scheme: light dark; }
+.ct-exit-notes { display: flex; flex-direction: column; gap: 2px; }
 .ct-err.ct-err-left { margin: 0; text-align: left; }
-.ct-if { font-size: .6875rem; }
 :is(.ct-exit-toggle, .ct-time):focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
 
-/* 4–5. The summary (risk → reward, R:R; then margin and the rest, quieter) and the button that says the order. */
-.ct-foot { flex: 0 0 auto; display: flex; flex-direction: column; gap: 12px; padding: 12px var(--ct-pad) var(--ct-pad); border-top: 1px solid var(--border); background: var(--surface); }
-.ct-sum { display: flex; flex-direction: column; gap: 4px; }
-.ct-sum p { margin: 0; }
-.ct-sum-main { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; font-size: .75rem; }
-.ct-sum-main b { font-weight: 600; }
+/* Quantity: size by shares or by risk, the value with − / +, and the total in a quiet band. */
+.ct-total { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px; font-size: .75rem; color: var(--muted); background: color-mix(in oklab, var(--text) 4.5%, var(--surface)); border-radius: 7px; }
+.ct-total > span { white-space: nowrap; }
+.ct-total b { margin-left: auto; font-size: .8125rem; font-weight: 600; color: var(--text); white-space: nowrap; }
+.ct-total .ct-k { font-size: .6875rem; font-weight: 400; color: var(--muted); }
+.ct-size button { padding: 0 8px; }
+
+/* The ladder preview: each rung a row (#, buy, qty, its own stop and target), the first one highlighted. */
+.ct-rl { border-collapse: separate; border-spacing: 0; background: color-mix(in oklab, var(--text) 2%, var(--surface)); border: 1px solid var(--ct-line); border-radius: 8px; overflow: hidden; }
+.ct-rl { font-size: .6875rem; }
+.ct-rl th, .ct-rl td { height: 22px; padding: 0 3px 0 2px; border-top: 1px solid color-mix(in oklab, var(--text) 6%, var(--surface)); }
+.ct-rl :is(th, td):first-child { padding-left: 6px; text-align: left; }
+.ct-rl thead th { height: 22px; border-top: 0; font-size: .625rem; color: var(--muted); background: color-mix(in oklab, var(--text) 4%, var(--surface)); }
+.ct-rl tbody th[scope="row"] { color: var(--muted); }
+.ct-rl tr.first :is(th, td) { background: color-mix(in oklab, var(--ct-side) 13%, var(--surface)); }
+.ct-rl tr.first th[scope="row"] { color: var(--ct-side-ink); box-shadow: inset 2px 0 0 var(--ct-side); }
+.ct-rl .ct-tp-in { width: 64px; height: 20px; padding: 0 3px; font-size: .625rem; }
+.ct-rl .ct-tp-in.ct-rl-qty { width: 40px; }
+.ct-rl .ct-tp-in.edited { border-color: color-mix(in oklab, var(--text) 45%, var(--ct-line)); }
+.ct-rl-sl { color: var(--bear-ink); }
+.ct-rl-tp { color: var(--bull-ink); }
+.ct-lt-more td { text-align: center !important; }
+
+/* The position preview (a single order or a breakout): entry, stop, target(s), each with its rupees. */
+.ct-pp tr.ct-pp-sl td:last-child { color: var(--bear-ink); }
+.ct-pp tr.ct-pp-tp td:last-child { color: var(--bull-ink); }
+.ct-pp tbody tr + tr :is(th, td) { border-top: 1px solid color-mix(in oklab, var(--text) 6%, var(--surface)); }
+
+/* The trade summary: a row a figure, an icon and a name left, the value right, R:R as a green pill. */
+.ct-sum { display: flex; flex-direction: column; margin: 0; }
+.ct-sum > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; border-top: 1px solid color-mix(in oklab, var(--text) 7%, var(--surface)); }
+.ct-sum > div:first-child { border-top: 0; }
+.ct-sum dt { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); white-space: nowrap; }
+.ct-sum dd { margin: 0; font-size: .8125rem; font-weight: 600; white-space: nowrap; }
+.ct-sum dd.ct-bad { color: var(--bear-ink); }
+.ct-sum dd.ct-good { color: var(--bull-ink); }
+.ct-rr { display: inline-block; padding: 0 8px; font-weight: 700; color: var(--bull-ink); background: color-mix(in oklab, var(--bull) 14%, var(--surface)); border: 1px solid color-mix(in oklab, var(--bull) 45%, transparent); border-radius: 7px; }
+.ct-rr.none { color: var(--muted); background: none; border-color: var(--ct-line); }
 .ct-k { color: var(--muted); }
-.ct-rr { margin-left: auto; color: var(--muted); }
-.ct-sum-more { font-size: .6875rem; line-height: 1.4; color: var(--muted); }
-.ct-go { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 4px 10px; font-size: .75rem; font-weight: 600; line-height: 1.25; text-wrap: balance; color: var(--ct-on-bull); background: var(--bull); border: 0; border-radius: 6px; }
-.ct-go.sell { color: var(--ct-on-bear); background: var(--bear); }
+
+/* Advanced: one collapsible row, what is set in it at the right. */
+.ct-advwrap { background: var(--ct-card); border: 1px solid var(--ct-line); border-radius: 10px; }
+.ct-adv { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 0 10px; color: var(--muted); text-align: left; border-radius: 10px; }
+.ct-adv .ct-ico-gear { width: 15px; height: 15px; }
+.ct-adv-word { flex: 0 0 auto; font-size: .8125rem; font-weight: 600; color: var(--text); }
+.ct-adv-what { min-width: 0; margin-left: auto; padding-block: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .6875rem; line-height: 1.5; color: var(--muted); }
+.ct-adv:hover .ct-adv-word { color: var(--text); }
+.ct-chev { display: grid; transition: transform .15s; }
+.ct-chev.open { transform: rotate(180deg); }
+.ct-advbox { display: flex; flex-direction: column; gap: 4px; padding: 0 10px 8px; }
+.ct-extras { display: flex; flex-direction: column; gap: 4px; }
+.ct-extras-head { font-size: .6875rem; font-weight: 600; color: var(--muted); }
+
+/* The order preview: green-bordered (the side's colour), the order in words, three figures. In the review it is the
+   review: what Place sends, frozen. */
+.ct-preview { display: flex; flex-direction: column; gap: 6px; padding: 7px 10px 8px; background: linear-gradient(120deg, color-mix(in oklab, var(--ct-side) 9%, var(--surface)), color-mix(in oklab, var(--ct-side) 3%, var(--surface)) 75%); border: 1px solid color-mix(in oklab, var(--ct-side) 50%, var(--border)); border-radius: 10px; }
+.ct-preview.ct-live { box-shadow: 0 0 0 3px color-mix(in oklab, var(--ct-side) 22%, transparent); }
+.ct-preview .ct-card-head > .ct-ico { width: 15px; height: 15px; }
+.ct-paperword { color: var(--ct-side-ink); }
+.ct-review-head { color: var(--warn-ink); }
+.ct-review-what { margin: 0; font-size: .75rem; line-height: 1.4; }
+.ct-review-what b { font-weight: 600; }
+.ct-review-rest { display: block; color: var(--muted); }
+.ct-review-figs { margin: 0; font-size: .6875rem; color: var(--muted); }
+.ct-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding-top: 6px; border-top: 1px solid color-mix(in oklab, var(--ct-side) 22%, var(--ct-line)); }
+.ct-stats > div { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ct-stats > div + div { padding-left: 8px; border-left: 1px solid var(--ct-line); }
+.ct-stats .ct-ico { width: 24px; height: 24px; padding: 5px; color: var(--ct-side-ink); background: color-mix(in oklab, var(--ct-side) 14%, var(--surface)); border-radius: 50%; }
+.ct-stats span { display: flex; flex-direction: column; min-width: 0; }
+.ct-stats small { font-size: .6875rem; color: var(--muted); }
+.ct-stats b { font-size: .8125rem; font-weight: 600; white-space: nowrap; }
+.ct-stats .ct-stat-pct { display: inline; font-weight: 400; }
+@container ct (max-width: 420px) { .ct-stats .ct-ico { display: none; } .ct-stats > div + div { padding-left: 8px; } }
+
+/* The footer: Reset, then the button that says the order (Enter); in the review, Edit (Esc) and Place (Enter). */
+.ct-foot { flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px; padding: 8px var(--ct-pad); border-top: 1px solid var(--ct-line); background: var(--surface); }
+.ct-acts { display: flex; align-items: center; gap: 8px; }
+.ct-reset { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 10px; font-size: .75rem; color: var(--muted); border-radius: 8px; }
+.ct-reset:hover { color: var(--text); background: var(--surface-2); }
+.ct-go { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: 10px; min-width: 0; min-height: 36px; margin-left: auto; padding: 3px 12px; font-size: .78125rem; font-weight: 600; line-height: 1.2; text-wrap: balance; color: var(--ct-on-bull); background: var(--bull); border: 0; border-radius: 8px; box-shadow: 0 3px 10px color-mix(in oklab, var(--bull) 22%, transparent); }
+.ct-go.sell { color: var(--ct-on-bear); background: var(--bear); box-shadow: 0 3px 10px color-mix(in oklab, var(--bear) 22%, transparent); }
+.ct-go .ct-ico-play { width: 12px; height: 12px; }
+.ct-go-what { min-width: 0; }
 .ct-go:hover:not(:disabled) { box-shadow: inset 0 0 0 40px color-mix(in oklab, currentColor 8%, transparent); }
-.ct-go:disabled { color: var(--muted); background: var(--surface-2); cursor: not-allowed; opacity: 1; }
-.ct-go:focus-visible, .ct-back:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; box-shadow: none; }
+.ct-go:disabled { color: var(--muted); background: var(--surface-2); box-shadow: none; cursor: not-allowed; opacity: 1; }
+.ct-go:focus-visible, .ct-back:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .ct-paper { flex: 0 0 auto; padding: 1px 4px; font-size: .5625rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; border: 1px solid currentColor; border-radius: 3px; }
-.ct-go kbd, .ct-back kbd { margin-left: 4px; padding: 0 3px; font-size: .5625rem; font-weight: 500; color: inherit; background: transparent; border: 1px solid currentColor; box-shadow: none; }
-
-.ct-review { display: flex; flex-direction: column; gap: 8px; }
-.ct-review p { margin: 0; }
-.ct-review-head { font-size: .6875rem; color: var(--warn-ink); }
-.ct-review-what { font-size: .75rem; font-weight: 600; line-height: 1.4; }
-.ct-review-figs { font-size: .6875rem; color: var(--muted); line-height: 1.4; }
-.ct-review-acts { display: grid; grid-template-columns: auto 1fr; gap: 8px; }
-.ct-back { min-height: 40px; padding: 0 12px; font-size: .75rem; color: var(--text); background: var(--surface-2); border-radius: 6px; }
-.ct-back:hover { background: var(--surface-3); }
-
-/* Entries (docs/design/entries.md): a breakout's "on touch / 5-min close" and how long it waits, a ladder's spread,
-   quiet under their rows like the other notes. */
-.ct-line2 .ct-seg { margin-left: -5px; }
-.ct-line2 .ct-seg button { min-height: 20px; }
-.ct-line2 .ct-pick select { height: 20px; padding-left: 0; font-size: .6875rem; }
-.ct-ladder-what { color: var(--text); }
-/* A count of 2–20 beside the split's tabs: narrow, so the row fits the quick popover. */
-.ct-rungs .ct-in { width: 56px; }
-/* A ladder's rows (docs/design/entries.md): Gap | Range by the start, the gap's unit, Same qty, each rung's stop and
-   target as a quiet three- or four-way choice beside the label. */
-.ct-same { min-height: 22px; gap: 4px; font-size: .6875rem; }
-.ct-modes button { padding: 0 4px; }
-.ct-dock.quick .ct-modes button { padding: 0 3px; }
-.ct-dock.quick .ct-row:has(.ct-seg) .ct-in { width: 88px; }
-/* Same qty off: each rung's price and shares, typed in the grey fields; its stop and risk beside them, quieter. */
-.ct-rl { margin-top: -6px; }
-.ct-rl th[scope="row"] { color: var(--muted); }
-.ct-rl .ct-tp-in.ct-rl-qty { width: 56px; }
-.ct-rl .ct-tp-in.edited { box-shadow: inset 0 -1px 0 var(--text); }
-.ct-rl-dim { color: var(--muted); }
+.ct-go kbd, .ct-back kbd { flex: none; margin-left: 2px; padding: 1px 6px; font-size: .625rem; font-weight: 500; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 5px; box-shadow: none; }
+.ct-back { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px; font-size: .78125rem; color: var(--text); background: var(--ct-field); border: 1px solid var(--ct-line); border-radius: 8px; }
+.ct-back:hover { background: var(--ct-field-on); }
+.ct-dock.quick .ct-reset-word { display: none; }
+.ct-dock.quick .ct-go { font-size: .75rem; }
+/* The quick popover: the same cards, tighter. */
+.ct-dock.quick .ct-box { height: 28px; }
+.ct-dock.quick .ct-in { width: 76px; font-size: .75rem; }
+.ct-dock.quick .ct-total .ct-k { display: none; }
+.ct-dock.quick .ct-box.pm .ct-in { width: 44px; }
+.ct-dock.quick .ct-pm { width: 24px; }
+.ct-dock.quick .ct-seg button { min-height: 22px; padding: 0 6px; }
+.ct-dock.quick .ct-line { min-height: 28px; gap: 3px 6px; }
+.ct-dock.quick .ct-chip, .ct-dock.quick .ct-leg-val > :is(.ct-box, .ct-add) { height: 28px; }
+.ct-dock.quick .ct-card-title { font-size: .75rem; }
+.ct-dock.quick .ct-step > .ct-card-head::before { width: 16px; height: 16px; font-size: .5625rem; }
+.ct-dock.quick :is(.ct-go, .ct-back, .ct-reset) { min-height: 32px; }
+.ct-dock.quick .ct-side { min-height: 24px; }
+@container ct (max-width: 460px) { .ct-go kbd { display: none; } .ct-reset-word { display: none; } }
+/* A table wider than its card (a narrow column, many digits) scrolls sideways inside it, never past it. */
+.ct-tblwrap { min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+.ct-tblwrap:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 8px; }

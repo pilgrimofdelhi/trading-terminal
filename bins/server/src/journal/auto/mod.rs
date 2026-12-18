@@ -236,7 +236,7 @@ impl AutoJournal {
     }
 
     pub fn model(&self) -> ChargesModel {
-        ChargesModel::read(&self.charges_path())
+        charges::read(&self.charges_path())
     }
 
     /// The book of the files as they are now: built again only when one changed (blocking).

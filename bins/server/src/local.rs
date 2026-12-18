@@ -57,7 +57,11 @@ pub struct Local {
 impl Local {
     /// The owner's account, made on the first start in local mode and found on
     /// every one after, and known to `sessions` as an account's.
-    pub async fn start(pool: &deadpool_postgres::Pool, sessions: &Sessions, password: &str) -> anyhow::Result<Self> {
+    ///
+    /// A password changed since the last start (`secrets/local-password.check`) ends
+    /// every session opened with the old one (S4): only browsers that sign in again
+    /// with the new one stay in. Telegram and Discord sessions are not touched.
+    pub async fn start(pool: &deadpool_postgres::Pool, sessions: &Sessions, password: &str, secrets: &std::path::Path) -> anyhow::Result<Self> {
         if !password.is_empty() && password.chars().count() < MIN_PASSWORD {
             anyhow::bail!("TRADOOR_LOCAL_PASSWORD must be {MIN_PASSWORD} characters or more");
         }
@@ -71,7 +75,22 @@ impl Local {
                 &[&fresh, &now],
             )
             .await?;
-        sessions.add_account(&owner(&client).await?);
+        let id = owner(&client).await?;
+        sessions.add_account(&id);
+        match password_check(secrets, password) {
+            Ok(PasswordCheck::Same) => {}
+            Ok(PasswordCheck::First) => remember_password(secrets, password),
+            // The new password is written down only once the old sessions are closed: a
+            // database that fails here leaves the change to be acted on at the next start.
+            Ok(PasswordCheck::Changed) => match sessions.close_via(&id, "local").await {
+                Ok(n) => {
+                    tracing::info!(sessions = n, "local mode: the password changed; browsers signed in with the old one sign in again");
+                    remember_password(secrets, password);
+                }
+                Err(e) => tracing::warn!(error = format!("{e:#}"), "local mode: the password changed but the old sessions could not be closed; tried again at the next start"),
+            },
+            Err(e) => tracing::warn!(error = %e, "local mode: the password check file could not be read"),
+        }
         let password = (!password.is_empty()).then(|| Sha256::digest(password.as_bytes()).into());
         Ok(Self { password, misses: Mutex::new(HashMap::new()) })
     }
@@ -102,6 +121,42 @@ impl Local {
             let entry = misses.entry(who.to_string()).or_insert((0, now));
             entry.0 += 1;
         }
+    }
+}
+
+/// What `{secrets}/local-password.check` (a random salt and the SHA-256 of salt
+/// and password, 0600) says of the password the server starts with.
+#[derive(Debug, PartialEq)]
+enum PasswordCheck {
+    /// The one the server last started with.
+    Same,
+    /// No file yet (the first start, or the first after an upgrade): no one is signed out.
+    First,
+    /// Another one (or the file does not read): the old one's sessions end.
+    Changed,
+}
+
+fn password_print(salt: &str, password: &str) -> String {
+    Sha256::digest(format!("{salt}\n{password}").as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn password_check(secrets: &std::path::Path, password: &str) -> std::io::Result<PasswordCheck> {
+    let kept = match std::fs::read_to_string(secrets.join("local-password.check")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PasswordCheck::First),
+        Err(e) => return Err(e),
+    };
+    Ok(match kept.trim().split_once(' ') {
+        Some((salt, fp)) if password_print(salt, password) == fp => PasswordCheck::Same,
+        _ => PasswordCheck::Changed,
+    })
+}
+
+/// The password's fingerprint written down (a fresh salt), for the next start to compare with.
+fn remember_password(secrets: &std::path::Path, password: &str) {
+    let salt = fresh_owner();
+    if let Err(e) = tradoor_brokers::config::write_private(&secrets.join("local-password.check"), format!("{salt} {}\n", password_print(&salt, password)).as_bytes()) {
+        tracing::warn!(error = %e, "local mode: the password check file could not be written");
     }
 }
 
@@ -223,6 +278,25 @@ mod tests {
     }
 
     const HERE: &str = "127.0.0.1:50000";
+
+    #[test]
+    fn a_changed_password_is_noticed_once_and_a_first_start_signs_no_one_out() {
+        let dir = std::env::temp_dir().join(format!("tradoor-local-check-{}-{}", std::process::id(), now_ms()));
+        assert_eq!(password_check(&dir, "first password!").unwrap(), PasswordCheck::First, "no file yet: an upgrade signs no one out");
+        remember_password(&dir, "first password!");
+        assert_eq!(password_check(&dir, "first password!").unwrap(), PasswordCheck::Same);
+        let kept = std::fs::read_to_string(dir.join("local-password.check")).unwrap();
+        assert!(!kept.contains("first password"), "the password itself is not kept");
+        assert_eq!(password_check(&dir, "second password").unwrap(), PasswordCheck::Changed, "changed: sessions end");
+        // Not written down (the old sessions could not be closed): noticed again at the next start.
+        assert_eq!(password_check(&dir, "second password").unwrap(), PasswordCheck::Changed);
+        remember_password(&dir, "second password");
+        assert_eq!(password_check(&dir, "second password").unwrap(), PasswordCheck::Same, "once");
+        assert_eq!(password_check(&dir, "").unwrap(), PasswordCheck::Changed, "taken away counts too");
+        std::fs::write(dir.join("local-password.check"), "garbage").unwrap();
+        assert_eq!(password_check(&dir, "second password").unwrap(), PasswordCheck::Changed, "a file that does not read: signed out, never let in");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn only_a_browser_on_this_machine_is_let_in_without_a_password() {

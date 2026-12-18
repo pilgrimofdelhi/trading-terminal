@@ -85,6 +85,9 @@ const CATALOG = { updatedAt: 0, venues: [], columns: ['symbol', 'base', 'quote',
 const PANELS = [
   ['chart', { type: 'chart' }],
   ['chart-volcandles', { type: 'chart', volCandles: true }],
+  // Relative strength vs index in its pane, as a line and as % performance (lib/rs-index).
+  ['chart-rs', { type: 'chart', studies: 'fx-tradoor.rsindex' }],
+  ['chart-rs-pct', { type: 'chart', studies: 'fx-tradoor.rsindex:1:2' }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: WATCHLIST }],
@@ -97,8 +100,20 @@ const PANELS = [
   ['account-funds', { type: 'account', tab: 'funds' }],
   ['tradeplan', { type: 'tradeplan' }],
   ['journal', { type: 'journal' }],
+  ['edgelab', { type: 'edgelab', tab: 'run' }],
+  ['edgelab-results', { type: 'edgelab', tab: 'results' }],
+  ['edgelab-trades', { type: 'edgelab', tab: 'trades' }],
+  ['edgelab-today', { type: 'edgelab', tab: 'today' }],
+  ['edgelab-matrix', { type: 'edgelab', tab: 'results', runId: '20261217-061500-b2c3d4' }],
+  ['edgelab-momentum', { type: 'edgelab', tab: 'results', runId: '20261217-071500-c3d4e5' }],
+  ['edgelab-coverage', { type: 'edgelab', tab: 'coverage' }],
   ['filings', { type: 'filings', scope: 'all' }],
   ['financials', { type: 'financials' }],
+  ['financials-profit-loss', { type: 'financials', view: 'profit-loss' }],
+  ['financials-balance-sheet', { type: 'financials', view: 'balance-sheet' }],
+  ['financials-cash-flow', { type: 'financials', view: 'cash-flow' }],
+  ['financials-ratios', { type: 'financials', view: 'ratios' }],
+  ['financials-shareholding', { type: 'financials', view: 'shareholding' }],
   ['alerts', { type: 'alerts' }],
   ['econ', { type: 'econ' }],
   ['tpo', { type: 'tpo' }],
@@ -155,10 +170,10 @@ const SCENES = [
     await page.keyboard.press('/');
     await page.waitForTimeout(800);
   }],
-  ...['Plan', 'Account', 'Journal', 'Screener', 'Pulse'].map((label) => [`drawer-${label.toLowerCase()}`, '.sdr', { type: 'chart' }, click(`.tsb-btn[aria-label="${label}"]`, 2000)]),
+  ...['NSE Paper', 'Account', 'Journal', 'Screener', 'Pulse'].map((label) => [`drawer-${label.toLowerCase().replace(/ /g, '-')}`, '.sdr', { type: 'chart' }, click(`.tsb-btn[aria-label="${label}"]`, 2000)]),
   ...['Stock 360', 'Financials', 'Holdings', 'Sectors'].map((label) => [`drawer-${label.toLowerCase().replace(/ /g, '-')}`, '.sdr', { type: 'chart' }, menuItem(label)]),
   ['order-ticket', '.dialog', { type: 'chart' }, async (page) => {
-    await click('.tsb-btn[aria-label="Plan"]')(page);
+    await click('.tsb-btn[aria-label="NSE Paper"]')(page);
     await page.locator('.sdr .tp-btn', { hasText: /order/i }).first().click({ timeout: 4000 });
     await page.waitForTimeout(1200);
   }],
@@ -168,8 +183,9 @@ const SCENES = [
     await page.waitForTimeout(600);
   }],
   ['chart-style-menu', '.type-menu', { type: 'chart', volCandles: true }, click('.chart-type')],
-  // Trading from a stock's chart on paper (trade/ChartTrade): the BUY/SELL buttons, the quick order popover, the full
-  // ticket (a sell's too, with its broker's own fields under Advanced), its review in place, a target in R.
+  // Trading from a stock's chart on paper (trade/ChartTrade, docs/design/order-ticket.md v6): the BUY/SELL buttons, the
+  // quick order popover, the full ticket's cards (a sell's too, with its broker's own fields under Advanced), its review
+  // in the order preview card, a target in R.
   ['chart-trade-buttons', '.ct-quick', { type: 'chart' }, async (page) => {
     await page.waitForSelector('.ct-quick', { timeout: 6000 });
   }],
@@ -225,10 +241,27 @@ const SCENES = [
   ['chart-ticket-ladder-gap', '.ct-dock', { type: 'chart' }, async (page) => {
     await fullTicket(page, 'buy');
     await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
-    await page.locator('.ct-dock .ct-modes').last().locator('button', { hasText: '%' }).click({ timeout: 4000 });
-    await page.locator('.ct-dock .ct-units button', { hasText: 'Qty' }).first().click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-modes select').last().selectOption('pct', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-size button', { hasText: 'Shares' }).first().click({ timeout: 4000 });
     await page.locator('.ct-dock .ct-same input').uncheck({ timeout: 4000 });
     await page.waitForTimeout(400);
+  }],
+  // The same ladder with Same qty on, a target per rung (the preview table's Stop and Target columns), then reviewed:
+  // the order preview card becomes the review, the footer Edit and Place.
+  ['chart-ticket-ladder-review', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-modes select').last().selectOption('pct', { timeout: 4000 });
+    await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
+    await page.waitForTimeout(600);
+  }],
+  // Sized at 2% of capital, held back by Trade Plan's largest position: the cap's note in warning ink (v7).
+  ['chart-ticket-capped', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    const risk = page.locator('.ct-dock [aria-label="Risk, percent of capital"]');
+    await risk.fill('2', { timeout: 4000 });
+    await risk.press('Tab');
+    await page.waitForSelector('.ct-dock .ct-cap', { timeout: 4000 });
   }],
   ['watchlist-menu', '.menu', { type: 'watchlist', markets: WATCHLIST }, async (page) => {
     await page.locator('.wl-row').nth(1).click({ button: 'right', timeout: 4000 });
@@ -274,8 +307,8 @@ const SCENES = [
     await page.waitForTimeout(800);
   }],
   // A symbol's flag in the chart's header, its colours picked from.
-  // Paper Trading (the training view) over the workspace, from its top-bar button.
-  ['paper-trading', '.journal.training', null, click('button.item:has-text("Paper Trading")', 2500)],
+  // Crypto Paper (the training view) over the workspace, from its top-bar button.
+  ['paper-trading', '.journal.training', null, click('button.item:has-text("Crypto Paper")', 2500)],
   ['chart-flag', '.wl-fm-menu', { type: 'chart', _doc: { watch: { ...WL_DOC.watch, flags: { [MOCK_STOCK]: 'red' } } } }, click('.tabs .panelbody .wl-fm', 600)],
   ['symbol-search', '.dialog', { type: 'chart' }, async (page) => {
     await page.locator('.tabs .panelbody .sym-btn, .tabs .panelbody .symbol').first().click({ timeout: 4000 });

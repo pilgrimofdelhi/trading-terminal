@@ -23,11 +23,11 @@ export function problemField(p: string): Field {
   if (/^quantity/i.test(p)) return 'qty';
   if (/stop-loss|’s stop\b|^The stop must|its stop \(/i.test(p)) return 'stopLoss';
   // A ladder's shares per rung, under the size.
-  if (/shares per rung|needs its shares|whole lots of|rungs’ shares/i.test(p)) return 'qty';
+  if (/shares per leg|needs its shares|whole lots of|legs’ shares/i.test(p)) return 'qty';
   if (/target/i.test(p)) return 'target';
   if (/^trigger|trigger price|stop triggers/i.test(p)) return 'trigger';
   // A breakout's level and buffer, a ladder's ends and rungs: the entry's rows.
-  if (/level|buffer|ladder|rungs?\b/i.test(p)) return 'price';
+  if (/level|buffer|ladder|legs?\b/i.test(p)) return 'price';
   if (/^price|limit price|stop-limit’s price/i.test(p)) return 'price';
   return 'general';
 }
@@ -157,10 +157,13 @@ export type Stage = 'edit' | 'review';
  * The idempotency tag for the order reviewed (`key`: its body without the tag):
  * the first order keeps the ticket's tag, the same order again keeps its tag (a
  * double click or a retry places it once), an order changed in any way gets a
- * fresh one (else the server would answer the earlier order for it).
+ * fresh one (else the server would answer the earlier order for it). `unsure`:
+ * the last send had no answer (it may have been placed), so the next keeps its
+ * tag whatever changed: placed, the server answers that one, never a second.
  */
-export function reviewTag(prev: { key: string; tag: string } | null, key: string, current: string, fresh: () => string): { key: string; tag: string } {
+export function reviewTag(prev: { key: string; tag: string } | null, key: string, current: string, fresh: () => string, unsure = false): { key: string; tag: string } {
   if (!prev) return { key, tag: current };
+  if (unsure) return { key, tag: prev.tag };
   return prev.key === key ? prev : { key, tag: fresh() };
 }
 export type KeyAct = { do: 'review' } | { do: 'place' } | { do: 'back' } | { do: 'close' } | { do: 'step'; by: number } | null;

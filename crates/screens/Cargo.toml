@@ -1,0 +1,13 @@
+[package]
+name = "tradoor-screens"
+description = "The stock screens (Minervini, Stockbee, relative strength, delivery, classic, growth, Top Picks) as pure rules over daily bars: the live screens and Edge Lab's point-in-time shortlists run the same code."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1.0.151"

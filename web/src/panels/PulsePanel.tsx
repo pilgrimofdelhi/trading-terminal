@@ -12,6 +12,7 @@ import { loadHoldings, marketOfHolding, positions, summarise, type Health } from
 import { calendarOf, dealCrores, dealsOf, whenFrom } from '../lib/calendar';
 import { symbolOf } from '../lib/markets';
 import { sessionAt } from '../lib/market-clock';
+import { istDay } from '../lib/screen-export';
 import { healthOf } from '../lib/stock-info';
 import { tl } from '../lib/i18n';
 import { eodNote, eodTip, type Provisional } from '../lib/eod-note';
@@ -74,10 +75,11 @@ function spark(xs: number[], w: number, h: number): string {
 }
 
 export function PulsePanel(props: { panel: PulsePanelState }) {
+  // Read each second, so the clock turns with the minute (not up to half a minute late); drawn again only when what it says changes.
   const [now, setNow] = createSignal(Date.now());
-  const timer = setInterval(() => setNow(Date.now()), 30_000);
+  const timer = setInterval(() => setNow(Date.now()), 1_000);
   onCleanup(() => clearInterval(timer));
-  const session = () => sessionAt(now());
+  const session = createMemo(() => sessionAt(now()), undefined, { equals: (a, b) => a.state === b.state && a.ist === b.ist && a.next === b.next && a.holiday === b.holiday });
 
   const [tick, setTick] = createSignal(0);
   const [indices] = createResource(tick, () => Promise.all(INDICES.map(async ([s, name]) => ({ market: `index:${s}`, name, closes: await closes(s).catch(() => [] as number[]) }))));
@@ -93,9 +95,13 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
   const ok = <T,>(r: { (): T | undefined; error: unknown }) => (r.error ? undefined : r());
   // Your stocks: the holdings' and every watchlist's, starred and first in the calendar.
   const mine = createMemo(() => new Set([...loadHoldings().map((h) => marketOfHolding(h.instrument)), ...Object.values(doc.panels).flatMap((p) => (p.type === 'watchlist' ? p.markets : []))]));
+  // Mumbai's day: changes once a day, not with the clock's every second.
+  const istToday = createMemo(() => istDay(now()));
   const upcoming = createMemo(() => {
-    const week = Date.now() + 7 * 86_400_000;
-    const list = (ok(meetings) ?? []).filter((m) => m.results && m.at <= week && m.market);
+    // From Mumbai's today (meetings are dated at UTC midnight): a list read yesterday holds days gone by.
+    const today = istToday() * 86_400_000;
+    const week = today + 7 * 86_400_000;
+    const list = (ok(meetings) ?? []).filter((m) => m.results && m.at >= today && m.at <= week && m.market);
     return [...list.filter((m) => mine().has(m.market!)), ...list.filter((m) => !mine().has(m.market!))].slice(0, 12);
   });
   const bigDeals = createMemo(() => {
@@ -135,7 +141,7 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
         </span>
         <span class="spacer" />
         <span class="dim pl-asof">{tl('Prices: last close (each evening’s Bhavcopy)')}</span>
-        <button class="tb" data-tip="Ask the server again" onClick={() => setTick((n) => n + 1)}>
+        <button class="tb" data-tip="Ask the server again" aria-label={tl('Refresh')} onClick={() => setTick((n) => n + 1)}>
           ↻
         </button>
       </div>
@@ -197,7 +203,7 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
                   {(g) => (
                     <div class="pl-row">
                       <span class="pl-name">{g.name}</span>
-                      <b class="num bull">{signed(g.change)}</b>
+                      <b class="num" classList={{ bull: g.change > 0, bear: g.change < 0 }}>{signed(g.change)}</b>
                     </div>
                   )}
                 </For>

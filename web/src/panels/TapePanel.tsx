@@ -104,7 +104,8 @@ export function TapePanel(props: { panel: TapePanelState }) {
   /** The coin's market on each exchange that lists it, for the picker. */
   const openPicker = () => {
     setPicking((v) => !v);
-    void Promise.all([import('../lib/tape-merge'), catalog()]).then(([{ coinMarkets }, c]) => setChoices([...coinMarkets(market(), c.products)]));
+    // No catalogue: the picker lists none.
+    Promise.all([import('../lib/tape-merge'), catalog()]).then(([{ coinMarkets }, c]) => setChoices([...coinMarkets(market(), c.products)]), () => setChoices([]));
   };
   /** Every exchange that lists the coin, or only its perpetuals or spot pairs; none is this one alone. */
   const pickAll = (kind: '' | '-perp' | '-spot' | null) => {

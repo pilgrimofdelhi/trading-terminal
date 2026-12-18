@@ -324,7 +324,16 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let written = f.write_all(bytes).and_then(|_| f.sync_all());
     drop(f);
     match written.and_then(|_| std::fs::rename(&tmp, path)) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            // The rename itself on disk too: a power cut just after it must not bring back
+            // the old file (the trade book is money state). Best effort: not every
+            // filesystem lets a folder be synced.
+            #[cfg(unix)]
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+            }
+            Ok(())
+        }
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             Err(e)

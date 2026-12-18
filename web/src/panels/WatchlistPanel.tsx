@@ -29,7 +29,7 @@ import { formatPct, formatVolume, marketPrice, priceDecimals } from '../lib/form
 import { Icon } from '../lib/icons';
 import { kindLabel, MarketLogo } from '../lib/exchanges';
 import { symbolOf, venueLabel } from '../lib/markets';
-import { blockOf, FLAG_COLORS, FLAGS, freshName, isSection, move, readRows, ROW_LIMITS, SECTION_NAME_MAX, sectionEnd, sectionName, sectionStops, type SortCol, type WatchPart, type WatchView } from '../lib/watchlist';
+import { blockOf, FLAG_COLORS, FLAGS, freshName, isSection, move, readRows, ROW_LIMITS, SECTION_NAME_MAX, sectionEnd, sectionName, sectionStops, type SortCol, type WatchPart, type WatchView, withoutSection } from '../lib/watchlist';
 import { gridOf, rowsInView, shownColumns, WATCH_PARTS } from '../lib/watchlist-view';
 import { addList, closeThen, deleteList, duplicateList, groupsOf, nextSort, rangeOf, readFilter, readSort, readView, renameList, shownOrder, SLOT_HOLD_MS, slotPicks, slotPress, stepFrom, UNFLAGGED, watchKey, without } from '../lib/watch-ops';
 import { FlagMenu, menuUnder } from '../components/FlagMark';
@@ -416,11 +416,14 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
 
   const remove = (item: string) => {
     if (isSection(item)) {
-      // The section goes; its symbols stay, in the section above.
-      setItems(
-        items().filter((m) => m !== item),
-        collapsed().filter((n) => n !== sectionName(item)),
-      );
+      // A section is a list of its own: it goes with its symbols (flags and notes stay).
+      const all = items();
+      const at = all.indexOf(item);
+      if (at === -1) return;
+      const n = sectionEnd(all, at) - at - 1;
+      if (n > 0 && !confirm(tlf('Delete the section “{0}” and its {1} symbols? Their flags and notes stay.', sectionName(item), n))) return;
+      setItems(withoutSection(all, at), collapsed().filter((c) => c !== sectionName(item)));
+      setSel(new Set<string>());
       return;
     }
     removeMarkets([item]);

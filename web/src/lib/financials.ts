@@ -44,6 +44,26 @@ export function line(t: FinTable | undefined, name: string): (number | null)[] |
 }
 
 const last = (xs: (number | null)[] | null, back = 0): number | null => (xs && xs.length > back ? (xs[xs.length - 1 - back] ?? null) : null);
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+/** A column's period as months since year 0 (`Sep 2025`), or null for one that is not a date (`TTM`). */
+function monthOf(label: string | undefined): number | null {
+  const m = /^([a-z]{3})[a-z]*\.?\s+(\d{4})$/i.exec((label ?? '').trim());
+  const at = m ? MONTHS.indexOf(m[1]!.toLowerCase()) : -1;
+  return m && at >= 0 ? Number(m[2]) * 12 + at : null;
+}
+
+/**
+ * The column `months` before column `i`, found by its date, so a quarter missing from the page
+ * does not set a quarter against the wrong one; none when that period is not there. A column that
+ * is not a date (`TTM`), or a table whose columns are not dates, goes `back` columns instead.
+ */
+export function periodBefore(columns: readonly string[], i: number, months: number, back: number): number | null {
+  const at = monthOf(columns[i]);
+  if (at === null || !columns.some((c, j) => j !== i && monthOf(c) !== null)) return i >= back ? i - back : null;
+  const j = columns.findIndex((c) => monthOf(c) === at - months);
+  return j >= 0 ? j : null;
+}
 const growth = (now: number | null, then: number | null): number | null => (now !== null && then !== null && then > 0 ? (now / then - 1) * 100 : null);
 const ratio = (c: Company, name: string): string | null => c.ratios.find(([n]) => n.toLowerCase() === name.toLowerCase())?.[1] ?? null;
 const pct = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(0)}%`;
@@ -58,8 +78,13 @@ export function keyFigures(c: Company): Fact[] {
   const roce = ratio(c, 'ROCE');
   if (roe || roce) out.push({ label: 'ROE · ROCE', value: `${roe ?? '–'} · ${roce ?? '–'}`, tip: 'Return on equity and on capital employed, last year: above 15% is a good business' });
   // The latest quarter against the same quarter a year before.
-  const sales = growth(last(line(q, 'Sales') ?? line(q, 'Revenue')), last(line(q, 'Sales') ?? line(q, 'Revenue'), 4));
-  const profit = growth(last(line(q, 'Net Profit')), last(line(q, 'Net Profit'), 4));
+  // How many columns back that quarter is, found by its date (a quarter missing from the page shifts no figure).
+  const n = q?.columns.length ?? 0;
+  const yearAgo = n ? periodBefore(q!.columns, n - 1, 12, 4) : null;
+  const then = (xs: (number | null)[] | null) => (yearAgo === null ? null : last(xs, n - 1 - yearAgo));
+  const salesLine = line(q, 'Sales') ?? line(q, 'Revenue');
+  const sales = growth(last(salesLine), then(salesLine));
+  const profit = growth(last(line(q, 'Net Profit')), then(line(q, 'Net Profit')));
   if (sales !== null || profit !== null)
     out.push({ label: 'Qtr YoY', value: `Sales ${sales === null ? '–' : pct(sales)} · Profit ${profit === null ? '–' : pct(profit)}`, tip: `${q?.columns[q.columns.length - 1] ?? 'The latest quarter'} against the same quarter a year before`, tone: (profit ?? 0) >= 20 && (sales ?? 0) >= 10 ? 'up' : (profit ?? 0) < 0 ? 'down' : undefined });
   const bs = c.tables['balance-sheet'];
@@ -116,10 +141,11 @@ export function kindOf(label: string): { kind: RowKind; unit: ShownRow['unit'] }
   return { kind: 'plain', unit: /%/.test(label) ? '%' : '' };
 }
 
-/** Growth of a line against `back` periods before, in percent; none where the base is not above 0. */
-function growthRow(values: (number | null)[], back: number): (number | null)[] {
+/** Growth of a line against the period `months` before (else `back` columns before), in percent; none where the base is not above 0. */
+function growthRow(columns: readonly string[], values: (number | null)[], months: number, back: number): (number | null)[] {
   return values.map((v, i) => {
-    const then = i >= back ? values[i - back] : null;
+    const j = periodBefore(columns, i, months, back);
+    const then = j === null ? null : values[j];
     return v !== null && then != null && then > 0 ? Math.round((v / then - 1) * 1000) / 10 : null;
   });
 }
@@ -139,11 +165,11 @@ export function shownRows(section: string, t: FinTable): ShownRow[] {
     // Yearly figures end with TTM: its growth is against the last full year, so left as Screener has it.
     const sales = /^(sales|revenue)$/i.test(r.label);
     const profit = /^net profit$/i.test(r.label);
-    if (sales && !has(/^(yoy )?(sales|revenue) growth/i)) out.push({ label: back === 4 ? 'YoY Sales growth' : 'Sales growth', kind: 'growth', unit: '%', values: growthRow(r.values, back), derived: true });
-    if (profit && !has(/^(yoy )?profit growth/i)) out.push({ label: back === 4 ? 'YoY Profit growth' : 'Profit growth', kind: 'growth', unit: '%', values: growthRow(r.values, back), derived: true });
+    if (sales && !has(/^(yoy )?(sales|revenue) growth/i)) out.push({ label: back === 4 ? 'YoY Sales growth' : 'Sales growth', kind: 'growth', unit: '%', values: growthRow(t.columns, r.values, 12, back), derived: true });
+    if (profit && !has(/^(yoy )?profit growth/i)) out.push({ label: back === 4 ? 'YoY Profit growth' : 'Profit growth', kind: 'growth', unit: '%', values: growthRow(t.columns, r.values, 12, back), derived: true });
     // Quarterly: also against the quarter just before.
-    if (back === 4 && sales) out.push({ label: 'QoQ Sales growth', kind: 'growth', unit: '%', values: growthRow(r.values, 1), derived: true });
-    if (back === 4 && profit) out.push({ label: 'QoQ Profit growth', kind: 'growth', unit: '%', values: growthRow(r.values, 1), derived: true });
+    if (back === 4 && sales) out.push({ label: 'QoQ Sales growth', kind: 'growth', unit: '%', values: growthRow(t.columns, r.values, 3, 1), derived: true });
+    if (back === 4 && profit) out.push({ label: 'QoQ Profit growth', kind: 'growth', unit: '%', values: growthRow(t.columns, r.values, 3, 1), derived: true });
   }
   return out;
 }

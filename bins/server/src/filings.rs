@@ -352,7 +352,13 @@ pub struct Filings {
     rss_at: AtomicI64,
     /// NSE's stocks, to give each RSS item its ticker.
     nse: Option<Arc<crate::bhavcopy::Bhavcopy>>,
+    /// One company's filings or actions asked of NSE or BSE for a page, a few at a time: a
+    /// crowd of charts opening (any reader's, signed in or not) is not a burst at the exchanges.
+    on_demand: tokio::sync::Semaphore,
 }
+
+/// Questions for a page's company asked of the exchanges at once, at most.
+const ON_DEMAND_AT_ONCE: usize = 2;
 
 /// One of BSE's listed equities, from its list of securities.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -382,7 +388,7 @@ impl Filings {
             .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
             .timeout(Duration::from_secs(30))
             .build()?;
-        let me = Arc::new(Self { dir, bse_dir, http, cookies: Mutex::new(None), recent: RwLock::new(Vec::new()), companies: Mutex::new(HashMap::new()), actions: Mutex::new(HashMap::new()), nse_blocked_until: AtomicI64::new(0), bse_scrips: RwLock::new(Vec::new()), bse_blocked_until: AtomicI64::new(0), rss_at: AtomicI64::new(0), nse });
+        let me = Arc::new(Self { dir, bse_dir, http, cookies: Mutex::new(None), recent: RwLock::new(Vec::new()), companies: Mutex::new(HashMap::new()), actions: Mutex::new(HashMap::new()), nse_blocked_until: AtomicI64::new(0), bse_scrips: RwLock::new(Vec::new()), bse_blocked_until: AtomicI64::new(0), rss_at: AtomicI64::new(0), nse, on_demand: tokio::sync::Semaphore::new(ON_DEMAND_AT_ONCE) });
         if let Ok(bytes) = std::fs::read(me.scrips_path()) {
             if let Ok(list) = serde_json::from_slice::<Vec<Scrip>>(&bytes) {
                 *me.bse_scrips.write().unwrap_or_else(|e| e.into_inner()) = list;
@@ -632,6 +638,13 @@ impl Filings {
                 return Ok((**l).clone());
             }
         }
+        let _turn = self.on_demand.acquire().await?;
+        // Read meanwhile by the ask ahead of this one.
+        if let Some((at, l)) = self.companies.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
+            && now_ms() - at < COMPANY_FOR
+        {
+            return Ok((**l).clone());
+        }
         let today = (now_ms() + IST).div_euclid(DAY);
         let mut got = parse_bse(&serde_json::json!({ "Table": self.bse_rows(today - 730, today, Some(code)).await? }));
         got.sort_by(|a, b| b.at.cmp(&a.at));
@@ -706,7 +719,11 @@ impl Filings {
         if let Some(l) = kept.as_ref().filter(|_| fresh || self.bse_ready().is_err()) {
             return Ok(l.clone());
         }
-        match self.ask_actions_bse(&code).await {
+        let got = {
+            let _turn = self.on_demand.acquire().await?;
+            self.ask_actions_bse(&code).await
+        };
+        match got {
             Ok(got) => {
                 std::fs::create_dir_all(path.parent().expect("a folder"))?;
                 std::fs::write(&path, serde_json::to_vec(&got)?)?;
@@ -824,6 +841,7 @@ impl Filings {
         let mut list: Vec<Filing> = match held {
             Some(l) => (*l).clone(),
             None => {
+                let _turn = self.on_demand.acquire().await?;
                 let mut q = String::from("&symbol=");
                 for b in symbol.bytes() {
                     if b.is_ascii_alphanumeric() || b == b'-' {

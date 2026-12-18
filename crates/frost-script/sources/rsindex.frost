@@ -1,0 +1,94 @@
+// Relative strength vs index
+// The charted stock against an index, in a pane under its candles: rising
+// where the stock beats the index, falling where it lags. Three ways to draw it:
+// - Ratio line: the stock's close over the index's, its RS line, scaled by a
+//   power of ten to read between 10 and 100. A dot marks a new RS high over
+//   the last 52 weeks (252 bars on a day chart or shorter, 52 weekly, 12
+//   monthly), or only those made before the price's own high, as MarketSmith
+//   marks the leaders.
+// - Ratio candles: each bar's open, high, low and close over the index's.
+// - % performance: both from 0% at the first bar in view (or a date you pick),
+//   the stock and the index a line each, the gap between them shaded in the
+//   theme's up where the stock leads and its down where it lags.
+// Bars are matched by their time: a day the index has no bar is a gap, never
+// a shift. "Sector" is the stock's own sector index (daily and longer). Each
+// index is close("index:NIFTY_50_NSEI") and the like: copy this to read any.
+pane own
+input against = "NIFTY 50" from "NIFTY 50", "NIFTY Smallcap 100", "NIFTY Midcap 150", "NIFTY 500", "Sector" "Index"
+input kind = "Ratio line" from "Ratio line", "Ratio candles", "% performance" "Chart type"
+input highs = "New RS high" from "Off", "New RS high", "Before price" "Mark RS highs"
+input from = "First visible bar" from "First visible bar", "Date" "% from"
+input start = date(2026, 1, 1) "From date"
+
+title("RS vs " + against + (kind == "Ratio line" ? "" : kind == "Ratio candles" ? " · candles" : " · %"))
+
+market = against == "NIFTY 50" ? "index:NIFTY_50_NSEI" : against == "NIFTY Smallcap 100" ? "index:NIFTY_SMALLCAP_100_NSEI" : against == "NIFTY Midcap 150" ? "index:NIFTY_MIDCAP_150_NSEI" : against == "NIFTY 500" ? "index:NIFTY_500_NSEI" : "sector"
+io = open(market)
+ih = high(market)
+il = low(market)
+ic = close(market)
+
+// The index's last close, carried over a bar it lacks so the line runs on; how many it has had.
+state lastIndex = na
+state got = 0
+if not isna(ic) {
+  lastIndex = ic
+  got = got + 1
+}
+
+// A power of ten, from the first bar both have, that puts the ratio between 10 and 100.
+state scale = na
+if isna(scale) and not isna(ic) and ic > 0 and close > 0 {
+  scale = pow(10, 1 - floor(log10(close / ic)))
+}
+rs = lastIndex > 0 ? close / lastIndex * scale : na
+
+// New highs of the ratio, and of the price, over about 52 weeks of bars.
+span = interval >= 2419200000 ? 12 : interval >= 604800000 ? 52 : 252
+rsHigh12 = highest(rs, 12)
+rsHigh52 = highest(rs, 52)
+rsHigh252 = highest(rs, 252)
+priceHigh12 = highest(high, 12)
+priceHigh52 = highest(high, 52)
+priceHigh252 = highest(high, 252)
+rsHigh = span == 12 ? rsHigh12 : span == 52 ? rsHigh52 : rsHigh252
+priceHigh = span == 12 ? priceHigh12 : span == 52 ? priceHigh52 : priceHigh252
+state seen = 0
+if not isna(rs) {
+  seen = seen + 1
+}
+newHigh = highs != "Off" and kind != "% performance" and seen > span and rs >= rsHigh
+marked = newHigh and (highs == "New RS high" or high < priceHigh)
+
+// Each bar over the index's; na where the index has no bar.
+both = not isna(io) and not isna(ic) and io > 0 and ih > 0 and il > 0 and ic > 0
+ro = both ? open / io * scale : na
+rc = both ? close / ic * scale : na
+rh = both ? max(high / ih * scale, ro, rc) : na
+rl = both ? min(low / il * scale, ro, rc) : na
+
+// % performance from the first bar at or after the start, both sides from there.
+startAt = kind != "% performance" ? na : from == "First visible bar" ? close("visible") : start
+state stockBase = na
+state indexBase = na
+if isna(stockBase) and time >= startAt and not isna(ic) and ic > 0 and close > 0 {
+  stockBase = close
+  indexBase = ic
+}
+pct = kind == "% performance" and not isna(stockBase)
+stockPct = pct ? (close / stockBase - 1) * 100 : na
+indexPct = pct and not isna(lastIndex) ? (lastIndex / indexBase - 1) * 100 : na
+
+plot(kind == "Ratio line" ? rs : na, "RS", theme1, 2)
+candles(kind == "Ratio candles" ? ro : na, kind == "Ratio candles" ? rh : na, kind == "Ratio candles" ? rl : na, kind == "Ratio candles" ? rc : na, "RS candles")
+plot(marked ? rs : na, "RS new high", upcolor, 4, dots)
+plot(stockPct, "Stock %", theme1, 2)
+plot(indexPct, "Index %", themetext, 1.5)
+fill("Stock %", "Index %", upcolor)
+hline(kind == "% performance" ? 0 : na, "Zero", themetext, 1, dotted)
+
+// Said in the pane where there is nothing to draw.
+table("middle center")
+if islast and got == 0 {
+  cell(0, 0, against == "Sector" ? "No sector index here: an NSE stock's, on D, W or M" : "No " + against + " bars on this timeframe", themetext)
+}

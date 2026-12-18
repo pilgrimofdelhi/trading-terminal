@@ -12,7 +12,7 @@ import { demoHit } from '../lib/demo';
 import { same } from '../lib/same';
 import { errorText } from '../lib/error-text';
 import { PERP_MARKS, markIndex } from '../lib/mark-order';
-import { inBillions, parseMarket, ratioLegs, sessionAnchor, type MarketRef } from '../lib/markets';
+import { inBillions, NSE_SESSION_ANCHOR, NSE_SESSION_LENGTH, parseMarket, ratioLegs, sessionAnchor, type MarketRef } from '../lib/markets';
 import { concatCols, emptyCols, formingRows, intervalMs, lowerBound, openSeries, rangeCols, readKept, sameCols, sliceCols, type CandleSeries, type Cols } from './history';
 import type { RatioSeries } from './ratio';
 import type { TradeSeries } from './seconds';
@@ -609,6 +609,7 @@ class Slot {
         need: (series, n) => (series === this.series ? 0 : baseBars(series, tf, n)),
         combiner: (history) => combiner(tf.timeframe, history, anchor),
         due: () => gen === this.gen && this.formulasDue(),
+        visible: () => (this.visibleAt = this.firstVisible()),
       });
     }
     // A script that stopped says nothing of what it reads: nothing is let go then.
@@ -618,6 +619,24 @@ class Slot {
       // Run again, given them: NaN until each is in.
       this.formulasDue();
     }
+  }
+
+  /** The open time of the first bar in view, as the formulas last read it: NaN before any. */
+  private visibleAt = Number.NaN;
+
+  /** The open time of the first whole bar in view, of those the formulas run over. */
+  private firstVisible(): number {
+    const time = this.formulaBars?.time;
+    if (!time || time.length === 0) return Number.NaN;
+    const i = Math.min(time.length - 1, Math.max(0, Math.ceil(this.engine.visible_from() - 1e-6)));
+    return time[i]!;
+  }
+
+  /** The view moved under a script that reads it (`close("visible")`): it runs again from the new first bar. */
+  private visibleMoved(): void {
+    if (!this.others?.held.has('visible')) return;
+    const at = this.firstVisible();
+    if (at !== this.visibleAt && !(Number.isNaN(at) && Number.isNaN(this.visibleAt))) this.formulasDue();
   }
 
   /** The forming bar moved: formulas run over it again, but no more often than they can afford. */
@@ -826,7 +845,7 @@ class Slot {
     this.market = market;
     this.timeframe = timeframe;
     this.anchor = sessionAnchor(market);
-    this.engine.set_session_anchor(this.anchor);
+    this.engine.set_session_anchor(this.anchor, this.anchor === NSE_SESSION_ANCHOR ? NSE_SESSION_LENGTH : 0);
     this.bars = bars;
     this.depth = 0;
     this.closed = emptyCols();
@@ -1474,6 +1493,7 @@ class Slot {
     this.narrow();
     if (this.engine.draw(now)) {
       this.noteView();
+      this.visibleMoved();
       const legend = this.engine.legend();
       if (!same(legend, this.legendSent)) {
         this.legendSent = legend;

@@ -10,7 +10,7 @@
 //! quarterly results, profit and loss, balance sheet, cash flow, ratios and
 //! shareholding, each a row of periods and a row of figures a line.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,6 +30,9 @@ const GAP: Duration = Duration::from_secs(15);
 const STALE: i64 = 30 * DAY;
 /// After Screener turns the server away.
 const BACK_OFF: i64 = HOUR;
+/// A company whose page could not be read (none on screener.in, or none that reads) is
+/// asked for again after this long: it does not hold up every company after it meanwhile.
+const FAILED_RETRY: i64 = DAY;
 /// The tables read, by their section's id on the page.
 const SECTIONS: [&str; 6] = ["quarters", "profit-loss", "balance-sheet", "cash-flow", "ratios", "shareholding"];
 
@@ -66,7 +69,7 @@ pub struct Company {
 const QUARTERS_STALE: i64 = 270 * DAY;
 
 /// The day (since the epoch) a period's column ends: `Sep 2026` is 30 Sep 2026; `TTM` none.
-fn period_end(col: &str) -> Option<i64> {
+pub(crate) fn period_end(col: &str) -> Option<i64> {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let (m, y) = col.trim().split_once(' ')?;
     let m = MONTHS.iter().position(|x| x.eq_ignore_ascii_case(m))? as u32 + 1;
@@ -94,6 +97,20 @@ pub struct Financials {
     /// When the last page was asked for, ms: the gap is kept across the queue and the page's asks.
     last_ask: tokio::sync::Mutex<i64>,
     blocked_until: AtomicI64,
+    /// Tickers whose page did not read, and until when they are passed over.
+    failed: Mutex<HashMap<String, i64>>,
+}
+
+/// The next company to read: the page's asks first, then the biggest due, each passed over
+/// while its last read failed (`FAILED_RETRY`).
+fn next_in_line(wanted: &mut VecDeque<String>, by_size: impl IntoIterator<Item = String>, due: impl Fn(&str) -> bool, failed: &HashMap<String, i64>, now: i64) -> Option<String> {
+    let resting = |t: &str| failed.get(t).is_some_and(|&until| now < until);
+    while let Some(t) = wanted.pop_front() {
+        if !resting(&t) {
+            return Some(t);
+        }
+    }
+    by_size.into_iter().find(|t| !resting(t) && due(t))
 }
 
 impl Financials {
@@ -105,7 +122,7 @@ impl Financials {
             .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
             .timeout(Duration::from_secs(30))
             .build()?;
-        let me = Arc::new(Self { dir, http, nse, wanted: Mutex::new(VecDeque::new()), last_ask: tokio::sync::Mutex::new(0), blocked_until: AtomicI64::new(0) });
+        let me = Arc::new(Self { dir, http, nse, wanted: Mutex::new(VecDeque::new()), last_ask: tokio::sync::Mutex::new(0), blocked_until: AtomicI64::new(0), failed: Mutex::new(HashMap::new()) });
         tokio::spawn(me.clone().run());
         Ok(me)
     }
@@ -122,6 +139,18 @@ impl Financials {
 
     /// A company's financials: the kept ones, or its page read now (put ahead of the queue).
     pub async fn company(&self, ticker: &str) -> anyhow::Result<Company> {
+        // While screener.in turns the server away, a page's ask is answered now, not held for the hour.
+        let blocked = now_ms() < self.blocked_until.load(Ordering::Relaxed);
+        if blocked {
+            if let Some(c) = self.kept(ticker) {
+                return Ok(c);
+            }
+            bail!("screener.in turned the server away lately; it is asked again within the hour");
+        }
+        let resting = self.failed.lock().unwrap_or_else(|e| e.into_inner()).get(ticker).is_some_and(|&until| now_ms() < until);
+        if resting && self.kept(ticker).is_none() {
+            bail!("screener.in had no page that reads for {ticker} lately; it is asked again within a day");
+        }
         if let Some(c) = self.kept(ticker) {
             if !self.due(&c) {
                 return Ok(c);
@@ -135,7 +164,11 @@ impl Financials {
             self.want(ticker);
             return Ok(c);
         }
-        self.read(ticker).await
+        let got = self.read(ticker).await;
+        if got.is_err() && now_ms() >= self.blocked_until.load(Ordering::Relaxed) {
+            self.failed.lock().unwrap_or_else(|e| e.into_inner()).insert(ticker.to_string(), now_ms() + FAILED_RETRY);
+        }
+        got
     }
 
     fn want(&self, ticker: &str) {
@@ -162,11 +195,28 @@ impl Financials {
         // A while after start, the stocks built first.
         tokio::time::sleep(Duration::from_secs(120)).await;
         loop {
-            let next = self.wanted.lock().unwrap_or_else(|e| e.into_inner()).pop_front().or_else(|| self.nse.tickers_by_size().into_iter().find(|t| self.kept(t).is_none_or(|c| self.due(&c))));
+            let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let mut wanted = std::mem::take(&mut *self.wanted.lock().unwrap_or_else(|e| e.into_inner()));
+            let next = next_in_line(&mut wanted, self.nse.tickers_by_size(), |t| self.kept(t).is_none_or(|c| self.due(&c)), &failed, now_ms());
+            // The asks not taken stay ahead of any that came meanwhile.
+            {
+                let mut q = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
+                for t in wanted.into_iter().rev() {
+                    if !q.contains(&t) {
+                        q.push_front(t);
+                    }
+                }
+            }
             match next {
                 Some(t) => {
                     if let Err(e) = self.read(&t).await {
                         tracing::warn!(error = format!("{e:#}"), ticker = t, "reading a company's financials from screener.in");
+                        // Its own failing (not screener.in turning every page away): passed over for a while.
+                        if now_ms() >= self.blocked_until.load(Ordering::Relaxed) {
+                            let mut f = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+                            f.retain(|_, until| *until > now_ms());
+                            f.insert(t, now_ms() + FAILED_RETRY);
+                        }
                     }
                 }
                 None => tokio::time::sleep(Duration::from_secs(30 * 60)).await,
@@ -334,6 +384,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_company_whose_page_fails_holds_up_no_other() {
+        let by_size = || vec!["BIG".to_string(), "MID".to_string(), "SMALL".to_string()];
+        let due = |t: &str| t != "MID";
+        let mut failed = HashMap::new();
+        let mut wanted = VecDeque::new();
+        assert_eq!(next_in_line(&mut wanted, by_size(), due, &failed, 1_000).as_deref(), Some("BIG"));
+        // BIG has no page on screener.in: before, it was asked for again and again, every company after it never.
+        failed.insert("BIG".to_string(), 1_000 + FAILED_RETRY);
+        assert_eq!(next_in_line(&mut wanted, by_size(), due, &failed, 2_000).as_deref(), Some("SMALL"));
+        assert_eq!(next_in_line(&mut wanted, by_size(), due, &failed, 1_000 + FAILED_RETRY).as_deref(), Some("BIG"), "asked again a day on");
+        wanted.extend(["BIG".to_string(), "ASKED".to_string()]);
+        assert_eq!(next_in_line(&mut wanted, by_size(), due, &failed, 2_000).as_deref(), Some("ASKED"), "a page's ask first, a resting one passed over");
+    }
+
+    #[test]
     fn periods_end_where_they_should() {
         assert_eq!(period_end("Sep 2026"), Some(tradoor_core::time::days_from_civil(2026, 9, 30)));
         assert_eq!(period_end("Dec 2021"), Some(tradoor_core::time::days_from_civil(2021, 12, 31)));
@@ -367,57 +432,59 @@ mod tests {
 
 
 
-/// A company's figures the screens read, worked out of its kept page.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Fundamentals {
-    /// The latest quarter: `Sep 2026`.
-    pub quarter: String,
-    /// Growth against the same quarter a year before, in percent: the latest, and the two quarters before it.
-    pub sales_yoy: Option<f64>,
-    pub profit_yoy: Option<f64>,
-    pub profit_yoy_prev: Option<f64>,
-    pub profit_yoy_prev2: Option<f64>,
-    /// The latest quarter's net profit, and the same quarter's a year before (crores).
-    pub profit: Option<f64>,
-    pub profit_year_ago: Option<f64>,
-    pub roe: Option<f64>,
-    pub roce: Option<f64>,
-    pub pe: Option<f64>,
-    pub debt_equity: Option<f64>,
-}
+/// A company's figures the screens read (`tradoor_screens::Fundamentals`), worked out of its kept page by [`fundamentals_of`].
+pub use tradoor_screens::Fundamentals;
 
-impl Fundamentals {
-    /// Out of a company's page; none where it has no quarters.
-    pub fn of(c: &Company) -> Option<Self> {
-        let q = c.tables.get("quarters")?;
-        let line = |t: &Table, names: &[&str]| t.rows.iter().find(|r| names.iter().any(|n| r.label.eq_ignore_ascii_case(n))).map(|r| r.values.clone());
-        let sales = line(q, &["Sales", "Revenue"]);
-        let profit = line(q, &["Net Profit"]);
-        let at = |xs: &Option<Vec<Option<f64>>>, back: usize| xs.as_ref().and_then(|v| v.len().checked_sub(1 + back).and_then(|i| v[i]));
-        let yoy = |xs: &Option<Vec<Option<f64>>>, back: usize| match (at(xs, back), at(xs, back + 4)) {
-            (Some(now), Some(then)) if then > 0.0 => Some((now / then - 1.0) * 100.0),
-            _ => None,
-        };
-        let ratio = |name: &str| c.ratios.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).and_then(|(_, v)| v.chars().filter(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == '-').collect::<String>().parse::<f64>().ok());
-        let debt_equity = c.tables.get("balance-sheet").and_then(|bs| {
-            let last = |names: &[&str]| line(bs, names).and_then(|v| v.last().copied().flatten());
-            let equity = last(&["Equity Capital"]).unwrap_or(0.0) + last(&["Reserves"]).unwrap_or(0.0);
-            (equity > 0.0).then(|| last(&["Borrowings"]).unwrap_or(0.0) / equity)
-        });
-        Some(Self {
-            quarter: q.columns.last().cloned().unwrap_or_default(),
-            sales_yoy: yoy(&sales, 0),
-            profit_yoy: yoy(&profit, 0),
-            profit_yoy_prev: yoy(&profit, 1),
-            profit_yoy_prev2: yoy(&profit, 2),
-            profit: at(&profit, 0),
-            profit_year_ago: at(&profit, 4),
-            roe: ratio("ROE"),
-            roce: ratio("ROCE"),
-            pe: ratio("Stock P/E"),
-            debt_equity,
-        })
-    }
+/// A company's figures out of its page; none where it has no quarters.
+pub fn fundamentals_of(c: &Company) -> Option<Fundamentals> {
+    let q = c.tables.get("quarters")?;
+    let line = |t: &Table, names: &[&str]| t.rows.iter().find(|r| names.iter().any(|n| r.label.eq_ignore_ascii_case(n))).map(|r| r.values.clone());
+    let sales = line(q, &["Sales", "Revenue"]);
+    let profit = line(q, &["Net Profit"]);
+    // Periods are matched by their dates, not their places: a quarter missing from the
+    // page must not make a year-ago comparison of Sep 2026 against Jun 2025.
+    let ends: Vec<Option<i64>> = q.columns.iter().map(|c| period_end(c)).collect();
+    let latest = ends.iter().rposition(Option::is_some);
+    // The column `back` quarters before the latest (by date), or that column's year-ago one.
+    let quarter = |back: usize| -> Option<usize> {
+        let l = latest?;
+        if back == 0 {
+            return Some(l);
+        }
+        let end = ends[l]?;
+        let want = back as i64 * 91;
+        ends[..l].iter().rposition(|e| e.is_some_and(|e| (end - e - want).abs() <= 15))
+    };
+    let year_before = |i: usize| -> Option<usize> {
+        let end = ends[i]?;
+        ends[..i].iter().rposition(|e| e.is_some_and(|e| (350..=380).contains(&(end - e))))
+    };
+    let val = |xs: &Option<Vec<Option<f64>>>, i: Option<usize>| i.and_then(|i| xs.as_ref().and_then(|v| v.get(i).copied().flatten()));
+    let at = |xs: &Option<Vec<Option<f64>>>, back: usize| val(xs, quarter(back));
+    let ago = |xs: &Option<Vec<Option<f64>>>, back: usize| val(xs, quarter(back).and_then(year_before));
+    let yoy = |xs: &Option<Vec<Option<f64>>>, back: usize| match (at(xs, back), ago(xs, back)) {
+        (Some(now), Some(then)) if then > 0.0 => Some((now / then - 1.0) * 100.0),
+        _ => None,
+    };
+    let ratio = |name: &str| c.ratios.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).and_then(|(_, v)| v.chars().filter(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == '-').collect::<String>().parse::<f64>().ok());
+    let debt_equity = c.tables.get("balance-sheet").and_then(|bs| {
+        let last = |names: &[&str]| line(bs, names).and_then(|v| v.last().copied().flatten());
+        let equity = last(&["Equity Capital"]).unwrap_or(0.0) + last(&["Reserves"]).unwrap_or(0.0);
+        (equity > 0.0).then(|| last(&["Borrowings"]).unwrap_or(0.0) / equity)
+    });
+    Some(Fundamentals {
+        quarter: latest.map(|l| q.columns[l].clone()).unwrap_or_default(),
+        sales_yoy: yoy(&sales, 0),
+        profit_yoy: yoy(&profit, 0),
+        profit_yoy_prev: yoy(&profit, 1),
+        profit_yoy_prev2: yoy(&profit, 2),
+        profit: at(&profit, 0),
+        profit_year_ago: ago(&profit, 0),
+        roe: ratio("ROE"),
+        roce: ratio("ROCE"),
+        pe: ratio("Stock P/E"),
+        debt_equity,
+    })
 }
 
 /// Every kept company's fundamentals, by NSE ticker, read from `{data}/financials/`.
@@ -428,7 +495,7 @@ pub fn kept_fundamentals(data_dir: &std::path::Path) -> std::collections::HashMa
             continue;
         }
         let Some(c) = std::fs::read(f.path()).ok().and_then(|b| serde_json::from_slice::<Company>(&b).ok()) else { continue };
-        if let Some(fun) = Fundamentals::of(&c) {
+        if let Some(fun) = fundamentals_of(&c) {
             out.insert(c.ticker.clone(), fun);
         }
     }
@@ -443,15 +510,35 @@ mod fundamentals_tests {
     fn fundamentals_are_worked_out() {
         let mut c = Company { ratios: vec![("ROE".into(), "15.4 %".into()), ("ROCE".into(), "19.6 %".into()), ("Stock P/E".into(), "112".into())], ..Company::default() };
         let row = |label: &str, v: &[f64]| Row { label: label.into(), values: v.iter().map(|x| Some(*x)).collect() };
-        c.tables.insert("quarters".into(), Table { columns: (1..=7).map(|i| format!("Q{i}")).collect(), rows: vec![row("Sales", &[100., 100., 100., 100., 110., 120., 150.]), row("Net Profit", &[10., 10., 10., 10., 11., 13., 20.])] });
+        c.tables.insert("quarters".into(), Table { columns: ["Mar 2025", "Jun 2025", "Sep 2025", "Dec 2025", "Mar 2026", "Jun 2026", "Sep 2026"].map(String::from).to_vec(), rows: vec![row("Sales", &[100., 100., 100., 100., 110., 120., 150.]), row("Net Profit", &[10., 10., 10., 10., 11., 13., 20.])] });
         c.tables.insert("balance-sheet".into(), Table { columns: vec!["Mar".into()], rows: vec![row("Equity Capital", &[10.]), row("Reserves", &[90.]), row("Borrowings", &[25.])] });
-        let f = Fundamentals::of(&c).unwrap();
-        assert_eq!(f.quarter, "Q7");
+        let f = fundamentals_of(&c).unwrap();
+        assert_eq!(f.quarter, "Sep 2026");
         assert_eq!(f.sales_yoy.map(|v| v.round()), Some(50.0));
         assert_eq!(f.profit_yoy.map(|v| v.round()), Some(100.0));
         assert_eq!(f.profit_yoy_prev.map(|v| v.round()), Some(30.0));
         assert_eq!(f.profit_yoy_prev2.map(|v| v.round()), Some(10.0));
         assert_eq!((f.roe, f.roce, f.pe), (Some(15.4), Some(19.6), Some(112.0)));
         assert_eq!(f.debt_equity, Some(0.25));
+    }
+
+    /// WP-2: a quarter missing from the page compares each quarter with its own year-ago
+    /// quarter (by date), never the column four places back.
+    #[test]
+    fn growth_is_matched_by_date_when_a_quarter_is_missing() {
+        let mut c = Company::default();
+        let row = |label: &str, v: &[f64]| Row { label: label.into(), values: v.iter().map(|x| Some(*x)).collect() };
+        // Dec 2025 is missing: position 4 back from Sep 2026 is Jun 2025.
+        c.tables.insert("quarters".into(), Table { columns: ["Jun 2025", "Sep 2025", "Mar 2026", "Jun 2026", "Sep 2026"].map(String::from).to_vec(), rows: vec![row("Sales", &[50., 100., 110., 120., 150.]), row("Net Profit", &[5., 10., 12., 12., 20.])] });
+        let f = fundamentals_of(&c).unwrap();
+        assert_eq!(f.sales_yoy.map(|v| v.round()), Some(50.0), "Sep 2026 against Sep 2025");
+        assert_eq!(f.profit_yoy.map(|v| v.round()), Some(100.0));
+        assert_eq!(f.profit_year_ago, Some(10.0));
+        assert_eq!(f.profit_yoy_prev.map(|v| v.round()), Some(140.0), "Jun 2026 against Jun 2025");
+        assert_eq!(f.profit_yoy_prev2, None, "Mar 2026 has no Mar 2025 on the page");
+        // A page with no year-ago quarter gives no growth at all.
+        c.tables.get_mut("quarters").unwrap().columns = ["Jun 2025", "Dec 2025", "Mar 2026", "Jun 2026", "Sep 2026"].map(String::from).to_vec();
+        let f = fundamentals_of(&c).unwrap();
+        assert_eq!(f.sales_yoy, None, "Sep 2026 has no Sep 2025");
     }
 }

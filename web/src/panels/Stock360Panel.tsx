@@ -8,7 +8,9 @@
  */
 import { createMemo, createResource, For, Show } from 'solid-js';
 import { MarketLogo } from '../lib/exchanges';
+import { HeatLegend, HeatTd } from '../components/FinHeat';
 import { financialsOf, keyFigures, line } from '../lib/financials';
+import { heatTable } from '../lib/fin-heat';
 import { calendarOf, dealCrores, dealsOf, nextResults, whenFrom } from '../lib/calendar';
 import type { Health } from '../lib/holdings';
 import { stockExchange, symbolOf } from '../lib/markets';
@@ -82,6 +84,8 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
       return { price: own.map((r) => r[1]), rs };
     },
   );
+  /** The price cards' word while they have no line: still reading, or why there is none (not "Reading…" for ever). */
+  const linesNote = () => (lines.loading ? tl('Reading…') : lines.error ? `${tl('Not read:')} ${String((lines.error as Error)?.message ?? lines.error)}` : tl('No prices kept for it yet.'));
   const [meetings] = createResource(() => calendarOf().catch(() => []));
   const nextMeeting = () => nextResults(ok(meetings) ?? [], market());
   const [stockDeals] = createResource(() => (exch() === 'NSE' ? market() : null), (m) => dealsOf(m));
@@ -103,10 +107,18 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
   const quarters = createMemo(() => {
     const q = ok(fin)?.tables.quarters;
     if (!q) return null;
+    // Each cell's colour against the same quarter a year before, worked on the whole table (lib/fin-heat).
+    const heat = heatTable('quarters', q.columns, q.rows);
     // The last five quarters, newest first as the Financials panel shows them; a bank's margin is its financing margin (no OPM on its page).
-    const pick = (name: string) => (line(q, name) ?? []).slice(-5).reverse();
+    const pick = (name: string) => {
+      const at = q.rows.findIndex((r) => r.label.toLowerCase().replace(/\s*%$/, '') === name.toLowerCase().replace(/\s*%$/, ''));
+      if (at < 0) return [];
+      const cells = heat[at]!;
+      return q.rows[at]!.values.map((v, i) => ({ v, heat: cells[i] ?? null })).slice(-5).reverse();
+    };
     const bank = !line(q, 'OPM %') && !!line(q, 'Financing Margin %');
-    return { cols: q.columns.slice(-5).reverse(), sales: pick('Sales').length ? pick('Sales') : pick('Revenue'), profit: pick('Net Profit'), opm: bank ? pick('Financing Margin %') : pick('OPM %'), margin: bank ? 'Fin. margin' : 'OPM' };
+    const sales = pick('Sales').length ? pick('Sales') : pick('Revenue');
+    return { cols: q.columns.slice(-5).reverse(), sales, profit: pick('Net Profit'), opm: bank ? pick('Financing Margin %') : pick('OPM %'), margin: bank ? 'Fin. margin' : 'OPM' };
   });
   const reactions = createMemo(() => (ok(events) ?? []).filter((e) => e.kind === 'results' && typeof e.reaction === 'number').sort((a, b) => b.at - a.at).slice(0, 8));
   const peers = createMemo(() => {
@@ -182,7 +194,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
           <div class="pl-grid">
             <section class="pl-card">
               <h4>{tl('Price, 1 year')}</h4>
-              <Show when={ok(lines)?.price.length} fallback={<p class="dim">{tl('Reading…')}</p>}>
+              <Show when={ok(lines)?.price.length} fallback={<p class="dim">{linesNote()}</p>}>
                 <svg viewBox="0 0 200 60" preserveAspectRatio="none" class="s3-line">
                   <path d={path(ok(lines)!.price, 200, 60)} classList={{ up: ok(lines)!.price.at(-1)! >= ok(lines)!.price[0]!, down: ok(lines)!.price.at(-1)! < ok(lines)!.price[0]! }} />
                 </svg>
@@ -193,12 +205,12 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
             </section>
             <section class="pl-card">
               <h4>{tl('RS line vs NIFTY 50, 1 year')}</h4>
-              <Show when={ok(lines)?.rs.length} fallback={<p class="dim">{tl('Reading…')}</p>}>
+              <Show when={ok(lines)?.rs.length} fallback={<p class="dim">{linesNote()}</p>}>
                 <svg viewBox="0 0 200 60" preserveAspectRatio="none" class="s3-line">
                   <path d={path(ok(lines)!.rs, 200, 60)} classList={{ up: ok(lines)!.rs.at(-1)! >= ok(lines)!.rs[0]!, down: ok(lines)!.rs.at(-1)! < ok(lines)!.rs[0]! }} />
                 </svg>
                 <p class="dim">
-                  {tl('Rising: beating the market.')} {tl('vs NIFTY over the year')} {signed((ok(lines)!.rs.at(-1)! / ok(lines)!.rs[0]! - 1) * 100)}
+                  {ok(lines)!.rs.at(-1)! >= ok(lines)!.rs[0]! ? tl('Rising: beating the market.') : tl('Falling: trailing the market.')} {tl('vs NIFTY over the year')} {signed((ok(lines)!.rs.at(-1)! / ok(lines)!.rs[0]! - 1) * 100)}
                 </p>
               </Show>
             </section>
@@ -247,19 +259,22 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                     <tbody>
                       <tr>
                         <td>{tl('Sales')}</td>
-                        <For each={q().sales}>{(v) => <td class="num">{v == null ? '' : Math.round(v).toLocaleString('en-IN')}</td>}</For>
+                        <For each={q().sales}>{(c) => <HeatTd c={c}>{c.v == null ? '' : Math.round(c.v).toLocaleString('en-IN')}</HeatTd>}</For>
                       </tr>
                       <tr>
                         <td>{tl('Net profit')}</td>
-                        <For each={q().profit}>{(v) => <td class="num" classList={{ bear: (v ?? 0) < 0 }}>{v == null ? '' : Math.round(v).toLocaleString('en-IN')}</td>}</For>
+                        <For each={q().profit}>{(c) => <HeatTd c={c} bear={(c.v ?? 0) < 0}>{c.v == null ? '' : Math.round(c.v).toLocaleString('en-IN')}</HeatTd>}</For>
                       </tr>
                       <tr>
                         <td>{tl(q().margin)}</td>
-                        <For each={q().opm}>{(v) => <td class="num">{v == null ? '' : `${v}%`}</td>}</For>
+                        <For each={q().opm}>{(c) => <HeatTd c={c}>{c.v == null ? '' : `${c.v}%`}</HeatTd>}</For>
                       </tr>
                     </tbody>
                   </table>
                 )}
+              </Show>
+              <Show when={quarters()}>
+                <HeatLegend section="quarters" />
               </Show>
             </section>
             <section class="pl-card">

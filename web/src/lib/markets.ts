@@ -132,6 +132,8 @@ export function stockExchange(ref: string): 'NSE' | 'BSE' | null {
 
 /** NSE's open, 09:15 IST, as ms after UTC midnight (03:45 UTC). */
 export const NSE_SESSION_ANCHOR = 13_500_000;
+/** How long NSE's session runs from it: to 15:30 IST. */
+export const NSE_SESSION_LENGTH = 22_500_000;
 
 /**
  * Where a market's intraday bars start counting, as ms after UTC midnight, for the

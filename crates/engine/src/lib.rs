@@ -42,6 +42,7 @@
 #![forbid(unsafe_code)]
 
 pub mod action;
+pub mod charges;
 pub mod entry;
 pub mod exit_plan;
 pub mod indicators;

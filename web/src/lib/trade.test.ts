@@ -3,6 +3,7 @@
 import { assert, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
 import {
   api,
+  call,
   clampQty,
   countdownText,
   DEFAULT_SETTINGS,
@@ -16,6 +17,12 @@ import {
   mergePlan,
   nextLoad,
   nseFinder,
+  loadAll,
+  positions as tradePositions,
+  manualOrderOf,
+  manualTag,
+  manualTagNew,
+  mayHavePlaced,
   orderProblem,
   ruleStop,
   overrideOpen,
@@ -215,6 +222,16 @@ Deno.test('fetch errors in plain words: 401, 403, 404, 409 with its reason, 500,
   assertEquals(JSON.parse(asked[0]!.init!.body as string).product, 'intraday');
   assert('x-tradoor-owner' in (asked[0]!.init!.headers as Record<string, string>) || 'x-tradoor-session' in (asked[0]!.init!.headers as Record<string, string>), 'owner-authenticated');
 
+  // WT-23: a change the server never answers is given up, saying it may have gone through.
+  const hung: typeof fetch = (_u, init) =>
+    new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)));
+  const late = await call('/orders', { method: 'POST', body: {}, timeoutMs: 20 }, () => ({}), hung);
+  assert(!late.ok && late.trouble.kind === 'offline');
+  assertStringIncludes(late.trouble.text, 'may or may not have gone through');
+  // No answer, or a server error, may have placed it; a refusal is an answer (nothing placed).
+  assert(!late.ok && mayHavePlaced(late.trouble));
+  assert(mayHavePlaced(troubleOf(502)) && !mayHavePlaced(troubleOf(409, 'limit')) && !mayHavePlaced(troubleOf(400)));
+
   // A ticket gone says so, not "update the server".
   const gone = await api.confirm('t9', 10, mockFetch({ '/api/trade/tickets/t9/confirm': () => new Response('', { status: 404 }) }));
   assert(!gone.ok);
@@ -389,4 +406,53 @@ Deno.test('a ladder position answers its stops, one per filled rung', () => {
   ]);
   const [q] = parsePositions([{ id: 'p2', market: 'index:TCS_NS', qty: 5, entry: 100, stop: 95 }]);
   assert(!('stops' in q!), 'no stops key for a position that is not a ladder');
+});
+
+Deno.test('the manual ticket: a sell takes no stop left from a buy; the same order sent again keeps its tag', () => {
+  const f = { market: 'index:RELIANCE_NS', side: 'buy' as const, qty: '10', kind: 'limit' as const, product: 'intraday' as const, price: '1500', trigger: '', stop: '1480' };
+  assertEquals(manualOrderOf(f), { market: 'index:RELIANCE_NS', side: 'buy', qty: 10, kind: 'limit', product: 'intraday', price: 1500, stop: 1480 });
+  // Switched to a sell with the buy's stop still in its box: the stop is not sent (paper sells close what is held).
+  const sell = manualOrderOf({ ...f, side: 'sell' });
+  assertEquals(sell.stop, undefined);
+  assertEquals(orderProblem(sell), null);
+  // A retry of the same order keeps its tag (the server answers the first); an edited one is new.
+  let n = 0;
+  const fresh = () => `mt-${++n}`;
+  const a = manualTag(null, manualOrderOf(f), fresh);
+  const again = manualTag(a, { ...manualOrderOf(f), tag: a.tag }, fresh);
+  assertEquals(again.tag, a.tag);
+  const edited = manualTag(a, manualOrderOf({ ...f, qty: '11' }), fresh);
+  assert(edited.tag !== a.tag);
+  // After a send with no answer, a changed order keeps the tag too: if the first was placed, the server answers it, not a second.
+  const unsure = manualTag(a, manualOrderOf({ ...f, stop: '1479' }), fresh, true);
+  assertEquals(unsure.tag, a.tag);
+  assertEquals(manualTag(unsure, manualOrderOf({ ...f, stop: '1479' }), fresh).tag, a.tag, 'the same again keeps it');
+  // The tag is what the server takes: letters, digits, -, at most 40.
+  assert(/^[A-Za-z0-9_:-]{1,40}$/.test(manualTagNew(1_781_600_000_000, 0.999999)));
+});
+
+Deno.test('an older load answering after a newer one is not shown over it', async () => {
+  // A poll asked before an exit answers last: the position it still lists open must not come back.
+  const real = globalThis.fetch;
+  const gates: (() => void)[] = [];
+  let round = 0;
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const url = String(input);
+    const mine = url.includes('/positions') ? round : -1;
+    const body = url.includes('/positions') ? JSON.stringify(mine === 0 ? [{ id: 'p1', market: 'index:A_NS', qty: 5, entry: 100, stop: 95, status: 'open' }] : [{ id: 'p1', market: 'index:A_NS', qty: 5, entry: 100, stop: 95, status: 'closed' }]) : url.includes('/tickets') || url.includes('/review') ? '[]' : '{}';
+    const res = () => new Response(body, { status: 200 });
+    if (mine === 0) return new Promise<Response>((r) => gates.push(() => r(res())));
+    return Promise.resolve(res());
+  }) as typeof fetch;
+  try {
+    const old = loadAll('2026-12-17');
+    round = 1;
+    await loadAll('2026-12-17');
+    gates.forEach((g) => g());
+    await old;
+    const shown = tradePositions();
+    assert(shown.kind === 'ok' && shown.value[0]?.status === 'closed', 'the newer answer stays');
+  } finally {
+    globalThis.fetch = real;
+  }
 });

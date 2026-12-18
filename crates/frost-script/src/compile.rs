@@ -284,6 +284,12 @@ pub const COLOURS: [(&str, u32); 21] = [
 pub const UPCOLOR: u32 = 1;
 pub const DOWNCOLOR: u32 = 2;
 
+/// The theme's other colours, whatever it is, light or dark: `themetext` its axis text, and
+/// `theme1` to `theme6` its six study colours (Settings, Theme). Small numbers that stand for
+/// them, as UPCOLOR does, drawn by the chart in the theme's. Added after scripts were written,
+/// so a variable of a script's may have one of these names: read so only where none does.
+pub const THEME_COLOURS: [(&str, u32); 7] = [("themetext", 3), ("theme1", 4), ("theme2", 5), ("theme3", 6), ("theme4", 7), ("theme5", 8), ("theme6", 9)];
+
 /// What a line, a label and a box are drawn in where no colour is named.
 const BLUE: u32 = 0x2962_ffff;
 
@@ -911,7 +917,7 @@ fn atan2(y: f64, x: f64) -> f64 {
 fn names_colour(node: &Node) -> bool {
     match &node.expr {
         Expr::Colour(_) => true,
-        Expr::Name(w) => COLOURS.iter().any(|(n, _)| n == w),
+        Expr::Name(w) => COLOURS.iter().chain(&THEME_COLOURS).any(|(n, _)| n == w),
         Expr::Call(name, ..) => name == "rgb" || name == "alpha",
         _ => false,
     }
@@ -1842,7 +1848,7 @@ impl<'a> Compiler<'a> {
         if let Some((_, s)) = SERIES.iter().chain(&STOCK).find(|(n, _)| *n == w) {
             return Ok(Any::N(Ex::Bar(*s)));
         }
-        if let Some((_, c)) = COLOURS.iter().find(|(n, _)| *n == w) {
+        if let Some((_, c)) = COLOURS.iter().chain(&THEME_COLOURS).find(|(n, _)| *n == w) {
             return Ok(Any::N(Ex::Num(f64::from(*c))));
         }
         if let Some((_, v)) = CONSTS.iter().find(|(n, _)| *n == w) {

@@ -219,8 +219,11 @@ impl ChartEngine {
 
     /// Where the market's session opens, ms after UTC midnight: 0 for crypto,
     /// 03:45 for NSE. Its countdown and future slots then match `bar_start`.
-    pub fn set_session_anchor(&mut self, anchor: f64) {
-        self.chart.set_session_anchor(anchor as i64);
+    /// `length`: how long the session runs on a weekday (NSE 6h15m), for the
+    /// countdown to stop at the bell; left out or 0, it never closes.
+    pub fn set_session_anchor(&mut self, anchor: f64, length: Option<f64>) {
+        self.chart.set_session_anchor(if anchor.is_finite() { anchor as i64 } else { 0 });
+        self.chart.set_session_len(length.filter(|l| l.is_finite()).map_or(0, |l| l as i64));
     }
 
     /// `1d`, `1w`, `1M`, `asia`, `london`, `ny`, `intraday` or `custom` draws

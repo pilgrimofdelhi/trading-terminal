@@ -3,8 +3,10 @@
 //!
 //! - **Open risk** = Σ max(0, entry − stop) × qty over open positions. A stop
 //!   at or above entry frees a position's risk; unrealised profit does not.
-//! - **Daily loss** = the day's realised loss (net realised P&L, if negative)
-//!   plus Σ the same worst case at current stops. Once it reaches
+//! - **Daily loss** = the day's net realised loss (net realised P&L, charges
+//!   and MTF interest included, if negative: the owner's choice, so a profit
+//!   earlier in the day offsets later losses) plus Σ the same worst case at
+//!   current stops. Once it reaches
 //!   `dailyLossPct` of capital the book locks: no new entries for the rest of
 //!   the day, even if stops later move up. A new entry is also refused if its
 //!   risk would take the daily figure to the limit, so in practice the lock
@@ -84,6 +86,11 @@ const RS_EPS: f64 = 1e-6;
 pub struct RiskBook {
     /// Net realised P&L today.
     pub realised: f64,
+    /// Today's realised losses alone (rupees, positive), no profit set against them.
+    /// Not used by the daily loss limit, which counts the net (`realised`, the owner's
+    /// choice); kept in `book.json` (`serde(default)`: older books read with 0).
+    #[serde(default)]
+    pub losses: f64,
     /// Set once the daily loss limit is hit; stays for the day.
     pub lock: Option<String>,
 }
@@ -110,12 +117,23 @@ impl RiskBook {
 
     /// A fill's realised P&L ([`crate::Outcome::realised`]).
     pub fn add_realised(&mut self, pnl: f64) {
+        if !pnl.is_finite() {
+            return;
+        }
         self.realised += pnl;
+        if pnl < 0.0 {
+            self.losses -= pnl;
+        }
     }
 
-    /// Realised loss plus the worst case at current stops, rupees.
+    /// Net realised loss plus the worst case at current stops, rupees.
     pub fn daily_worst(&self, positions: &[Position]) -> f64 {
-        (-self.realised).max(0.0) + open_risk(positions)
+        self.realised_losses() + open_risk(positions)
+    }
+
+    /// Today's net realised loss (zero on a net profitable day): the owner's choice.
+    pub fn realised_losses(&self) -> f64 {
+        (-self.realised).max(0.0)
     }
 
     /// Locks the book if the daily loss figure has reached its limit; true if locked.
@@ -126,7 +144,7 @@ impl RiskBook {
             // losses alone reach it.
             let worst = self.daily_worst(positions);
             let limit = pct(s.capital, s.daily_loss_pct);
-            if worst > limit + RS_EPS || (-self.realised) >= limit - RS_EPS {
+            if worst > limit + RS_EPS || self.realised_losses() >= limit - RS_EPS {
                 self.lock = Some(format!(
                     "Daily loss limit hit: {} ({:.2}% of capital) past {}%; no new entries today",
                     rs(worst),
@@ -269,6 +287,12 @@ mod tests {
         assert!(!snap.locked);
         assert_eq!(snap.open_risk, 5000.0);
         assert_eq!(snap.open_risk_pct, 0.5);
+        // The owner's choice: net. A morning's profit offsets the afternoon's losses.
+        book.add_realised(-15_000.0);
+        assert_eq!(book.daily_worst(&ps), 5_000.0, "net +15,000: only the 5,000 at the stop counts");
+        book.add_realised(-40_000.0);
+        assert_eq!(book.daily_worst(&[]), 25_000.0, "net −25,000");
+        assert!(book.update_lock(&s, &[]), "a net loss past 2% locks the day");
     }
 
     #[test]

@@ -20,7 +20,7 @@ export interface BrokerFeed {
   retryInMs?: number;
 }
 
-export type BackfillPhase = 'idle' | 'no-broker' | 'waiting-for-instruments' | 'market-hours' | 'running' | 'waiting-for-token' | 'daily-limit' | 'failing';
+export type BackfillPhase = 'idle' | 'no-broker' | 'waiting-for-instruments' | 'market-hours' | 'running' | 'waiting-for-token' | 'daily-limit' | 'failing' | 'waiting-for-day';
 
 export interface Backfill {
   running: boolean;
@@ -343,6 +343,8 @@ export function backfillText(b: Backfill | null | undefined): { text: string; pa
       return { text: `History download waits for Dhan to connect${queued}`, part: null };
     case 'waiting-for-instruments':
       return { text: `History download is getting ready…${queued}`, part: null };
+    case 'waiting-for-day':
+      return { text: `History download: Dhan has not finished the last session's bars yet, trying again in an hour${queued}`, part: null };
     case 'failing':
       return { text: `History download paused: Dhan refuses requests${b.lastError ? ` (${b.lastError.replace(/^broker error /, '')})` : ''}, trying again in 15 min${queued}`, part: null };
   }
