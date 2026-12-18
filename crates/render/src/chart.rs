@@ -42,6 +42,8 @@ const FEW_BARS: f64 = 30.0;
 const MAX_SHOWN_SHORT_BARS: f64 = 1_500.0;
 const SHORT_BAR_MS: i64 = 15 * 60_000;
 const RIGHT_MARGIN_BARS: f64 = 2.0;
+/// The last of the small numbers a script names a theme colour by (crates/frost-script `THEME_COLOURS`): 1 and 2 its up and down, 3 its text, 4 to 9 its study colours.
+const THEME_INKS: u32 = 9;
 /// The Stonky logo's height on the chart, in CSS pixels; the page draws it (`Legend::mark`).
 const MARK: f32 = 26.0;
 
@@ -2715,7 +2717,8 @@ impl Chart {
         self.styles
             .of(owner, line.key)
             .color
-            .or_else(|| line.rgba.filter(|c| *c > 2).map(Color::rgba))
+            // A script's line named na is drawn in nothing: it is there for its figures.
+            .or_else(|| line.rgba.map(|c| self.ink(c)))
             .or_else(|| line.color.and_then(|c| self.named_color(c)))
             .unwrap_or(self.theme.study_palette[(study_index + line_index) % self.theme.study_palette.len()])
     }
@@ -2726,7 +2729,11 @@ impl Chart {
     /// colour named is the theme's up or down by the value's sign.
     fn shown_color(&self, owner: &str, line: &tradoor_core::studies::StudyLine, study_index: usize, line_index: usize) -> Color {
         let own = self.styles.of(owner, line.key).color;
-        let named = line.rgba.filter(|c| *c > 2).is_some() || line.color.is_some();
+        // Its figures in the theme's text where the line itself is drawn in nothing.
+        if own.is_none() && line.rgba == Some(0) {
+            return self.theme.text;
+        }
+        let named = line.rgba.filter(|c| *c != 0).is_some() || line.color.is_some();
         if own.is_some() || named {
             return self.line_color(owner, line, study_index, line_index);
         }
@@ -2764,7 +2771,7 @@ impl Chart {
                     }
                     if c != 0 {
                         let (x0, x1) = (self.time.x(i as f64) as f32 - half, self.time.x(j as f64) as f32 + half);
-                        f.rect(x0, pane.plot.y, x1 - x0, pane.plot.h, Color::rgba(c).shade());
+                        f.rect(x0, pane.plot.y, x1 - x0, pane.plot.h, self.ink(c).shade());
                     }
                     i = j + 1;
                 }
@@ -2891,7 +2898,7 @@ impl Chart {
                 if c.background != 0 {
                     f.rect(cx, cy, w, row_h, Color::rgba(c.background));
                 }
-                let ink = if c.color != 0 { Color::rgba(c.color) } else { t.text };
+                let ink = if c.color != 0 { self.ink(c.color) } else { t.text };
                 f.text(cx + 7.0, cy + row_h / 2.0, c.text.clone(), ink, Align::Left, Baseline::Middle, size, None, Some(plot));
             }
         }
@@ -2918,11 +2925,14 @@ impl Chart {
         }
     }
 
-    /// A script's colour bar by bar: `upcolor` and `downcolor` (1 and 2) are the theme's own.
+    /// A script's colour bar by bar: `upcolor` and `downcolor` (1 and 2) are the theme's own,
+    /// `themetext` (3) its text and `theme1` to `theme6` (4 to 9) its study colours.
     fn ink(&self, c: u32) -> Color {
         match c {
             1 => self.theme.study_up,
             2 => self.theme.study_down,
+            3 => self.theme.text,
+            4..=THEME_INKS => self.theme.study_palette[(c - 4) as usize % self.theme.study_palette.len()],
             c => Color::rgba(c),
         }
     }
@@ -3202,7 +3212,7 @@ impl Chart {
                     (LineType::Histogram, _) => {
                         // A formula's histogram in the colour it names, or bar by bar; else above zero and below in the theme's.
                         // `upcolor` and `downcolor` (1 and 2) are the theme's own: as no colour at all.
-                        let own_colour = (study.kind == StudyKind::Formula).then(|| own.color.or_else(|| line.rgba.filter(|c| *c > 2).map(Color::rgba)).or_else(|| line.color.and_then(Color::parse))).flatten();
+                        let own_colour = (study.kind == StudyKind::Formula).then(|| own.color.or_else(|| line.rgba.filter(|c| *c > 2).map(|c| self.ink(c))).or_else(|| line.color.and_then(Color::parse))).flatten();
                         let bars = line.bar_rgba.as_deref().filter(|_| own.color.is_none());
                         self.paint_histogram(f, &pane.scale, &line.values, i0, i1, body, &study.id, own_colour, bars);
                     }
@@ -3261,7 +3271,7 @@ impl Chart {
                     Tone::Bear => t.study_down,
                     Tone::Neutral => t.text,
                     Tone::Ink(ink) => self.named_color(ink).unwrap_or(t.text),
-                    Tone::Rgba(v) => Color::rgba(v),
+                    Tone::Rgba(v) => self.ink(v),
                 });
                 // On a price of its own: a dot there, and its text in a box of its colour beyond it.
                 if let Some(price) = m.price {
@@ -3715,11 +3725,17 @@ impl Chart {
         if a.is_empty() || b.is_empty() {
             return;
         }
-        let paint = |key: &str, color: &str| {
-            let own = self.styles.of(&study.id, key);
-            if own.off { None } else { own.color.or_else(|| (fill.rgba != 0).then(|| Color::rgba(fill.rgba).shade())).or_else(|| self.named_color(color)) }
+        // A script's fill in `upcolor` or `downcolor` takes the other where its lines cross: a lead and a lag.
+        let crossed = match fill.rgba {
+            1 => 2,
+            2 => 1,
+            c => c,
         };
-        let (over, under) = (paint(fill.key, fill.color), paint(fill.crossed_key, fill.crossed_color));
+        let paint = |key: &str, color: &str, rgba: u32| {
+            let own = self.styles.of(&study.id, key);
+            if own.off { None } else { own.color.or_else(|| (rgba != 0).then(|| self.ink(rgba).shade())).or_else(|| self.named_color(color)) }
+        };
+        let (over, under) = (paint(fill.key, fill.color, fill.rgba), paint(fill.crossed_key, fill.crossed_color, crossed));
         let (mut top, mut bottom) = (Vec::new(), Vec::new());
         let mut above = true;
         let flush = |f: &mut Frame, top: &mut Vec<(f32, f32)>, bottom: &mut Vec<(f32, f32)>, above: bool| {
@@ -6550,6 +6566,34 @@ mod tests {
         c.set_formula("fx-h", "H", "pane\t1\nplot\thistogram\t-\t15\t0\t0\t0\tH\n", &values, false);
         let meta = c.studies_meta().into_iter().find(|m| m.id == "fx-h").expect("listed");
         assert_eq!(meta.lines[0].2, bear.with_alpha(255));
+    }
+
+    #[test]
+    fn a_script_names_the_theme_s_text_and_study_colours_and_an_upcolor_fill_turns_where_its_lines_cross() {
+        let mut c = chart();
+        let n = c.candles().len();
+        // The stock ahead of its index, then behind it for the last 40 bars.
+        let mut values: Vec<f64> = (0..n).map(|i| if i < n - 40 { 2.0 } else { 0.0 }).collect();
+        values.extend(std::iter::repeat_n(1.0, n));
+        c.set_formula("fx-rs", "RS", "pane\t1\nplot\tline\t4\t15\t0\t0\t0\tStock\nplot\tline\t3\t15\t0\t0\t0\tIndex\nfill\t0\t1\t1\n", &values, false);
+        let meta = c.studies_meta().into_iter().find(|m| m.id == "fx-rs").expect("listed");
+        assert_eq!((meta.lines[0].2, meta.lines[1].2), (c.theme.study_palette[0], c.theme.text), "theme1 and themetext, as the theme has them");
+        c.theme.study_palette[0] = Color::hex(0x1c3fd1);
+        c.theme.text = Color::hex(0x3c4150);
+        let meta = c.studies_meta().into_iter().find(|m| m.id == "fx-rs").expect("listed");
+        assert_eq!((meta.lines[0].2, meta.lines[1].2), (Color::hex(0x1c3fd1), Color::hex(0x3c4150)), "another theme's, the script unchanged");
+        let (up, down) = (c.theme.study_up.shade(), c.theme.study_down.shade());
+        let frame = c.render(1_800_000_000_000);
+        let has = |k: Color| frame.colors.chunks(4).any(|p| *p == [k.r, k.g, k.b, k.a]);
+        assert!(has(up), "the lead in the theme's up");
+        assert!(has(down), "the lag in its down, where the lines cross");
+        assert!(has(Color::hex(0x1c3fd1)) && has(Color::hex(0x3c4150)), "the lines in the theme's colours");
+        // A line named na is drawn in nothing, its figures in the theme's text.
+        let n = c.candles().len();
+        c.set_formula("fx-na", "Na", "pane\t1\nplot\tline\t0\t15\t0\t0\t0\tLead\n", &vec![1.0; n], false);
+        assert_eq!(c.line_color("fx-na", &c.formulas[1].lines[0], 0, 0).a, 0);
+        let meta = c.studies_meta().into_iter().find(|m| m.id == "fx-na").expect("listed");
+        assert_eq!(meta.lines[0].2, c.theme.text);
     }
 
     #[test]
