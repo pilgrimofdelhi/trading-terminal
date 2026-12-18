@@ -1,12 +1,13 @@
-# Every push and pull request: Rust tests, the WASM engine, and the web app's
-# type check, build and size budget. A push to main then ships: the image goes to
-# GitHub Container Registry tagged with the commit, and the server switches to it.
+# A push to main, or a run by hand from the Actions tab: Rust tests, the WASM
+# engine, and the web app's type check, build and size budget. A push to main then
+# ships: the image goes to GitHub Container Registry tagged with the commit, and the
+# server switches to it. Branch pushes and pull requests are left out to save the
+# account's Actions minutes (the tests run before each push instead).
 name: CI and deploy
 
 on:
   push:
-    branches: ["**"]
-  pull_request:
+    branches: ["main"]
   workflow_dispatch:
 
 concurrency:
