@@ -15,6 +15,9 @@
  *   section drawer open, and once one exists (linked or not), never a second.
  * - The financial tables' heatmap: cells shaded with a reason; "Colour cells"
  *   off clears them, and stays off after a reload.
+ * - The colour picker's My colours: a colour saved from a chart's settings goes
+ *   on the candles' body, is sent with the workspace, and is still there after
+ *   a reload, in every picker; Delete removes it.
  *
  * Not run in CI. Against a built app served by `vite preview`:
  *
@@ -348,9 +351,65 @@ async function finHeat(browser) {
   await context.close();
 }
 
+/**
+ * The colour picker's "My colours" (components/ColorPopover): from a chart's
+ * settings, + and a hex saves a colour and puts it on the up candles' body; the
+ * workspace sent to the server carries it; after a reload the swatch is still
+ * there and applies; Delete on it removes it.
+ */
+async function savedColours(browser) {
+  const PICK = '#7b1fa3';
+  const { context, page, sent, errors } = await open(browser, { type: 'chart' }, async () => null);
+  const settings = async () => {
+    await page.locator('.chartcol .cs-gear').first().click({ timeout: 6000 });
+    await page.waitForSelector('.dialog.cs-dialog', { timeout: 4000 });
+  };
+  const upBody = () => page.locator('.cs-dialog button.swatchbtn[aria-label^="Up candles"]');
+  await settings();
+  await upBody().click();
+  await page.waitForSelector('.cpop .cp-sw', { timeout: 4000 });
+  check('colours: the picker has the palette, outlined colour and My colours', (await page.locator('.cpop .cp-palette .cp-sw').count()) === 80 && (await page.locator('.cpop .cp-cap').innerText()).toLowerCase().includes('my colours'));
+  await page.locator('.cpop .cp-add').click();
+  await page.locator('.cpop .cp-hex').fill(PICK);
+  await page.locator('.cpop .cp-hex').press('Enter');
+  await page.waitForTimeout(300);
+  const mine = () => page.locator(`.cpop .cp-mine .cp-sw[data-saved="${PICK}"]`);
+  check('colours: + and a hex saves the colour to My colours', (await mine().count()) === 1);
+  check('colours: and puts it on the up candles\' body', ((await upBody().getAttribute('aria-label')) ?? '').includes(PICK), await upBody().getAttribute('aria-label'));
+  check('colours: the saved swatch is outlined as the colour in use', await mine().evaluate((b) => b.classList.contains('cur') && b.getAttribute('aria-current') === 'true'));
+  // Escape closes the picker alone, the focus back on its swatch; a second closes the dialog.
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  check('colours: Escape closes the picker, not the dialog', (await page.locator('.cpop').count()) === 0 && (await page.locator('.dialog.cs-dialog').count()) === 1);
+  check('colours: and hands the focus back to the swatch', await page.evaluate(() => document.activeElement?.getAttribute('aria-label')?.startsWith('Up candles') ?? false));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(1500);
+  const puts = sent['/api/workspaces/default'] ?? [];
+  check('colours: the workspace sent to the server carries them', puts.some((b) => b?.doc?.colours?.includes(PICK)), `${puts.length} saves`);
+  await page.reload();
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  await page.waitForTimeout(1200);
+  await settings();
+  check('colours: after a reload the candles keep it', ((await upBody().getAttribute('aria-label')) ?? '').includes(PICK));
+  // The down candles' picker shows the same saved colour: one list for every picker.
+  await page.locator('.cs-dialog button.swatchbtn[aria-label^="Down candles"]').click();
+  await page.waitForSelector('.cpop .cp-sw', { timeout: 4000 });
+  check('colours: after a reload the swatch is still there, in another picker', (await mine().count()) === 1);
+  await mine().click();
+  await page.waitForTimeout(200);
+  const down = await page.locator('.cs-dialog button.swatchbtn[aria-label^="Down candles"]').getAttribute('aria-label');
+  check('colours: clicking it applies it', (down ?? '').includes(PICK), down);
+  await mine().focus();
+  await page.keyboard.press('Delete');
+  await page.waitForTimeout(200);
+  check('colours: Delete on a saved swatch removes it', (await mine().count()) === 0);
+  check('colours: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours]]) {
     try {
       await flow(browser);
     } catch (e) {

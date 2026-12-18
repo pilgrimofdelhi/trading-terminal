@@ -81,6 +81,9 @@ const wl = (more = {}) => ({ type: 'watchlist', markets: WATCHLIST, flags: WL_FL
 /** The catalogue as the server sends it, a few markets: what the import matches against. */
 const CATALOG = { updatedAt: 0, venues: [], columns: ['symbol', 'base', 'quote', 'priceDecimals', 'quoteVolume24h', 'lastPrice', 'changePct', 'native', 'name', 'class'], markets: { index: [['RELIANCE_NS', 'RELIANCE', 'INR', 2, null, 1452.3, 0.4, null, 'Reliance Industries', 'stock'], ['M_M_NS', 'M&M', 'INR', 2, null, 3010, 1.1, null, 'Mahindra & Mahindra', 'stock'], ['NIFTY_50_NSEI', 'NIFTY 50', 'INR', 2, null, 24100, 0.2, null, 'NIFTY 50', 'index'], ['SENSEX', 'SENSEX', 'INR', 2, null, 80100, 0.1, null, 'SENSEX', 'index']] } };
 
+/** "My colours" in the colour picker's scenes: light, dark and vivid, against every theme. */
+const SAVED_COLOURS = ['#e040fb', '#00e676', '#ff6d00', '#ffffff', '#000000', '#2962ff'];
+
 /** Every panel type, filling the workspace. */
 const PANELS = [
   ['chart', { type: 'chart' }],
@@ -376,6 +379,24 @@ const SCENES = [
   ['settings', '.dialog.settings', null, click('.item.icon[data-tip="Settings and colours"]')],
   // A chart's own settings, from the gear by the A and L buttons: tab by tab, as Settings.
   ['chart-settings', '.dialog.cs-dialog', { type: 'chart' }, click('.chartcol .cs-gear', 1200)],
+  // The colour picker (components/ColorPopover) over a chart's settings: the palette, My colours with a colour
+  // being added, the colour in use outlined; then an indicator's line colour, which keeps an opacity.
+  ['colour-picker', '.cpop', { type: 'chart', _doc: { colours: SAVED_COLOURS } }, async (page) => {
+    await click('.chartcol .cs-gear', 1200)(page);
+    await page.locator('.cs-dialog button.swatchbtn[aria-label^="Up candles"]').click({ timeout: 4000 });
+    await page.waitForSelector('.cpop .cp-sw', { timeout: 4000 });
+    await page.locator('.cpop .cp-add').click();
+    await page.waitForTimeout(400);
+  }],
+  ['colour-picker-opacity', '.cpop', { type: 'chart', _doc: { colours: SAVED_COLOURS } }, async (page) => {
+    await page.locator('.chartcol .btns button[aria-label="Settings"]').first().click({ timeout: 4000, force: true });
+    await page.waitForTimeout(1200);
+    await page.locator('.study-settings button', { hasText: 'Style' }).first().click({ timeout: 4000 });
+    await page.waitForTimeout(400);
+    await page.locator('.study-settings button.swatchbtn').first().click({ timeout: 4000 });
+    await page.waitForSelector('.cpop .cp-opacity', { timeout: 4000 });
+    await page.waitForTimeout(400);
+  }],
   ['mobile', 'body', { type: 'chart' }, async () => {}, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }],
   // The rail with the measure armed (its button picked, the steps over the chart), then a measure dragged out,
   // read on the chart's colour; its box and label are the engine's, checked in themes.test.ts.
