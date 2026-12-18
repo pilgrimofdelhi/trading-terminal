@@ -9,10 +9,11 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use crate::compile::{math, Ex, Field, Fmt, Keep, ListOp, Order, Program, Ret, Run, Series, ShapeOp, Target, Tx};
+use crate::compile::{math, Ex, Field, Fmt, Keep, ListOp, Order, Program, Ret, Run, Sec, Series, ShapeOp, Target, Tx};
+use crate::timeframe;
 use crate::strategy::{Broker, Report, Signals};
 use crate::syntax::{At, Op};
-use crate::{Bars, BoxArt, Candles, Cell, Alerted, Error, DELIVERY, Fill, LabelArt, LineArt, Mark, Output, Plot, Table, MAX_AHEAD, MAX_BOXES, MAX_LABELS, MAX_LINES, MAX_LIST, MAX_LOOKBACK, MAX_LOOP, MAX_MARKETS, MAX_STEPS, MAX_TIMEFRAMES, TABLE_COLUMNS, TABLE_ROWS};
+use crate::{Bars, BoxArt, Candles, Cell, Alerted, Error, DELIVERY, FRAME, Fill, LabelArt, LineArt, Mark, Output, Plot, Table, MAX_AHEAD, MAX_BOXES, MAX_LABELS, MAX_LINES, MAX_LIST, MAX_LOOKBACK, MAX_LOOP, MAX_MARKETS, MAX_STEPS, MAX_TIMEFRAMES, TABLE_COLUMNS, TABLE_ROWS};
 use tradoor_core::format::fixed;
 use tradoor_core::studies::{FROM_EDGE, RIGHT_EDGE};
 use tradoor_core::num::Within;
@@ -620,6 +621,69 @@ struct Machine<'a> {
     read: Vec<bool>,
     /// The higher timeframes read, as the script names them, built the first time each is.
     frames: Vec<(Rc<str>, Frame)>,
+    /// What a `security(…)`'s own run is built from.
+    layout: Rc<Layout>,
+    /// Each `security(…)`'s value on every chart bar, worked out the first time it is reached
+    /// (none where it is the chart's own timeframe), and the timeframe it was worked out at.
+    secs: Vec<Option<(Rc<str>, Option<Vec<f64>>)>>,
+    notes: Vec<String>,
+}
+
+/// The script's variables and memory, as a machine of its own for a `security(…)` is built with.
+struct Layout {
+    nums: usize,
+    texts: usize,
+    kept: Vec<bool>,
+    kept_texts: Vec<bool>,
+    remembered: Vec<usize>,
+    sites: Vec<Keep>,
+    lists: usize,
+    securities: usize,
+}
+
+impl<'a> Machine<'a> {
+    /// Ready to run over `bars`, drawing nothing yet: `run_with` gives it what it draws.
+    fn new(layout: Rc<Layout>, bars: &'a Bars<'a>, decimals: u8, broker: Option<Broker<'a>>, limit: u64) -> Self {
+        let l = &*layout;
+        let empty: Rc<str> = Rc::from("");
+        Machine {
+            bars,
+            n: bars.len(),
+            i: 0,
+            decimals,
+            interval: interval_of(bars),
+            nums: vec![NA; l.nums],
+            texts: vec![empty.clone(); l.texts],
+            started: vec![false; l.nums],
+            started_texts: vec![false; l.texts],
+            past: vec![VecDeque::new(); l.nums],
+            states: l.sites.iter().map(|k| State::new(*k)).collect(),
+            steps: 0,
+            limit,
+            looping: Vec::new(),
+            alerts: Vec::new(),
+            plots: Vec::new(),
+            plot_colors: Vec::new(),
+            fill_colors: Vec::new(),
+            candles: None,
+            candle_paint: [None, None, None],
+            marks: Vec::new(),
+            backgrounds: Vec::new(),
+            bar_colors: None,
+            lists: vec![VecDeque::new(); l.lists],
+            shapes: Shapes::default(),
+            cells: Vec::new(),
+            empty,
+            broker,
+            signals: Signals::default(),
+            wanted: Vec::new(),
+            read: vec![false; bars.others.len()],
+            frames: Vec::new(),
+            secs: vec![None; l.securities],
+            layout,
+            notes: Vec::new(),
+        }
+    }
 }
 
 /// A timeframe's length: fixed, or whole weeks (from Monday) or months, UTC.
@@ -739,42 +803,17 @@ pub fn run(p: &Program, bars: &Bars, decimals: u8, limit: u64) -> Result<Output,
 pub fn run_with<'a>(p: &Program, bars: &'a Bars<'a>, decimals: u8, broker: Option<Broker<'a>>, limit: u64) -> Result<(Output, Option<Report>), Error> {
     let limit = limit.min(MAX_STEPS);
     let n = bars.len();
-    let interval = interval_of(bars);
-    let empty: Rc<str> = Rc::from("");
-    let mut m = Machine {
-        bars,
-        n,
-        i: 0,
-        decimals,
-        interval,
-        nums: vec![NA; p.nums],
-        texts: vec![empty.clone(); p.texts],
-        started: vec![false; p.nums],
-        started_texts: vec![false; p.texts],
-        past: vec![VecDeque::new(); p.nums],
-        states: p.sites.iter().map(|k| State::new(*k)).collect(),
-        steps: 0,
-        limit,
-        looping: Vec::new(),
-        alerts: vec![None; p.alerts.len()],
-        plots: vec![vec![NA; n]; p.plots.len()],
-        plot_colors: p.plots.iter().map(|s| s.per_bar.then(|| vec![0; n])).collect(),
-        fill_colors: p.fills.iter().map(|f| f.3.then(|| vec![0; n])).collect(),
-        candles: p.candles.as_ref().map(|_| vec![[NA; 4]; n]),
-        candle_paint: [0, 1, 2].map(|k| p.candles.as_ref().filter(|c| c.given[k]).map(|_| vec![0; n])),
-        marks: vec![vec![false; n]; p.marks.len()],
-        backgrounds: vec![vec![0; n]; p.backgrounds],
-        bar_colors: p.bar_colors.then(|| vec![0; n]),
-        lists: vec![VecDeque::new(); p.lists],
-        shapes: Shapes::default(),
-        cells: Vec::new(),
-        empty,
-        broker,
-        signals: Signals::default(),
-        wanted: Vec::new(),
-        read: vec![false; bars.others.len()],
-        frames: Vec::new(),
-    };
+    let layout = Rc::new(Layout { nums: p.nums, texts: p.texts, kept: p.kept.clone(), kept_texts: p.kept_texts.clone(), remembered: p.remembered.clone(), sites: p.sites.clone(), lists: p.lists, securities: p.securities });
+    let mut m = Machine::new(layout, bars, decimals, broker, limit);
+    m.alerts = vec![None; p.alerts.len()];
+    m.plots = vec![vec![NA; n]; p.plots.len()];
+    m.plot_colors = p.plots.iter().map(|s| s.per_bar.then(|| vec![0; n])).collect();
+    m.fill_colors = p.fills.iter().map(|f| f.3.then(|| vec![0; n])).collect();
+    m.candles = p.candles.as_ref().map(|_| vec![[NA; 4]; n]);
+    m.candle_paint = [0, 1, 2].map(|k| p.candles.as_ref().filter(|c| c.given[k]).map(|_| vec![0; n]));
+    m.marks = vec![vec![false; n]; p.marks.len()];
+    m.backgrounds = vec![vec![0; n]; p.backgrounds];
+    m.bar_colors = p.bar_colors.then(|| vec![0; n]);
     for i in 0..n {
         m.i = i;
         if let Some(b) = &mut m.broker {
@@ -830,7 +869,7 @@ pub fn run_with<'a>(p: &Program, bars: &'a Bars<'a>, decimals: u8, broker: Optio
     }).collect();
     let table = (!m.cells.is_empty()).then_some(Table { down: p.table.0, across: p.table.1, cells: m.cells });
     let report = m.broker.map(|b| b.finish(bars));
-    Ok((Output { own_pane: p.own_pane, plots, candles, fills, marks, backgrounds: m.backgrounds, bar_colors: m.bar_colors, lines, labels, boxes, table, wanted: m.wanted.iter().map(|w| w.to_string()).collect(), read: bars.others.iter().zip(&m.read).filter(|(_, r)| **r).map(|(o, _)| o.market.to_string()).collect(), overlay: p.overlay, title: p.title.clone(), alerts: p.alerts.iter().zip(m.alerts).map(|(&mark, text)| Alerted { mark, text }).collect() }, report))
+    Ok((Output { own_pane: p.own_pane, plots, candles, fills, marks, backgrounds: m.backgrounds, bar_colors: m.bar_colors, lines, labels, boxes, table, wanted: m.wanted.iter().map(|w| w.to_string()).collect(), read: bars.others.iter().zip(&m.read).filter(|(_, r)| **r).map(|(o, _)| o.market.to_string()).collect(), overlay: p.overlay, title: p.title.clone(), alerts: p.alerts.iter().zip(m.alerts).map(|(&mark, text)| Alerted { mark, text }).collect(), notes: m.notes }, report))
 }
 
 /// A shape's place kept in reach: up to `MAX_AHEAD` bars either side of the bars, or, counted from
@@ -1363,7 +1402,101 @@ impl Machine<'_> {
                 self.lines(body)?;
                 self.nums[*slot]
             }
+            Ex::Security(sec) => self.security(sec)?,
         })
+    }
+
+    /// `security(timeframe, value)` on this bar: worked out over the timeframe's candles the first
+    /// time it is reached, or, where the timeframe is the chart's own, on this bar as any value is.
+    fn security(&mut self, sec: &Sec) -> Result<f64, Error> {
+        let tf = self.tx(&sec.tf)?;
+        let had = match self.secs.get(sec.id) {
+            Some(Some((was, _))) if *was != tf => return Err(Error::at(sec.at, "security(…)'s timeframe is the same on every bar")),
+            Some(Some((_, values))) => Some(values.as_ref().map(|v| v.get(self.i).copied().unwrap_or(NA))),
+            _ => None,
+        };
+        let value = match had {
+            Some(v) => v,
+            None => {
+                let values = self.worked_out(sec, &tf)?;
+                let v = values.as_ref().map(|v| v.get(self.i).copied().unwrap_or(NA));
+                if let Some(slot) = self.secs.get_mut(sec.id) {
+                    *slot = Some((tf, values));
+                }
+                v
+            }
+        };
+        match value {
+            Some(v) => Ok(v),
+            None => self.ex(&sec.value),
+        }
+    }
+
+    /// The value over `tf`'s candles at every chart bar (`timeframe::merge`); None where the
+    /// timeframe is the chart's own, or shorter (noted: TradingView reads a shorter one's last
+    /// candle in each bar, which the chart does not hold).
+    fn worked_out(&mut self, sec: &Sec, tf: &str) -> Result<Option<Vec<f64>>, Error> {
+        if timeframe::code(tf).is_none() {
+            return Err(Error::at(sec.at, format!("\"{tf}\" is not a timeframe: minutes as \"5\" or \"45m\", hours as \"1h\", or \"D\", \"W\", \"M\"")));
+        }
+        let Some(period) = timeframe::chart_tf(tf) else { return Ok(None) };
+        let b = self.bars;
+        let tf_ms = period.approx_ms() as f64;
+        if self.interval.is_finite() && tf_ms * 1.1 < self.interval {
+            let name = timeframe::code(tf).and_then(timeframe::text).unwrap_or_default();
+            let note = format!("{name} is shorter than the chart's timeframe: worked out on the chart's own bars");
+            if !self.notes.contains(&note) {
+                self.notes.push(note);
+            }
+            return Ok(None);
+        }
+        // Intraday candles from the session's open: NSE's from 09:15 IST.
+        let anchor = if tf_ms < DAY as f64 { timeframe::session_open(b.time) } else { 0 };
+        let keys: Vec<i64> = b.time.iter().map(|t| period.align_at(*t as i64, anchor)).collect();
+        self.count(self.n as u64 * 2, None)?;
+        if keys.windows(2).all(|w| w[0] != w[1]) {
+            return Ok(None);
+        }
+        // The timeframe's own candles where the page gives them, asked for where it does not.
+        let name = format!("{FRAME}{}", period.name());
+        let fetched = self.other(&name)?.map(|k| {
+            let o = &b.others[k];
+            [o.buy, o.open, o.high, o.low, o.close, o.volume]
+        });
+        let candles = timeframe::Candles::build(period, anchor, fetched, &keys, [b.open, b.high, b.low, b.close, b.volume]);
+        self.count(candles.len() as u64 * 4, None)?;
+        let htf = Bars { time: &candles.time, open: &candles.open, high: &candles.high, low: &candles.low, close: &candles.close, volume: &candles.volume, buy: &[], others: &[] };
+        let layout = self.layout.clone();
+        let mut sub = Machine::new(layout.clone(), &htf, self.decimals, None, self.limit);
+        sub.steps = self.steps;
+        let mut values = Vec::with_capacity(candles.len());
+        for j in 0..candles.len() {
+            sub.i = j;
+            for s in sec.nums.clone() {
+                if !layout.kept.get(s).copied().unwrap_or(false) {
+                    sub.nums[s] = NA;
+                }
+            }
+            for s in sec.texts.clone() {
+                if !layout.kept_texts.get(s).copied().unwrap_or(false) {
+                    sub.texts[s] = sub.empty.clone();
+                }
+            }
+            values.push(sub.ex(&sec.value)?);
+            for s in sec.nums.clone() {
+                let deep = layout.remembered.get(s).copied().unwrap_or(0);
+                if deep > 0 {
+                    sub.count(1, None)?;
+                    let past = &mut sub.past[s];
+                    past.push_back(sub.nums[s]);
+                    if past.len() > deep {
+                        past.pop_front();
+                    }
+                }
+            }
+        }
+        self.steps = sub.steps;
+        Ok(Some(timeframe::merge(&keys, &candles.key, &values)))
     }
 
     fn tx(&mut self, t: &Tx) -> Result<Rc<str>, Error> {

@@ -24,6 +24,7 @@ mod compile;
 mod run;
 mod strategy;
 mod syntax;
+mod timeframe;
 
 pub use strategy::{Exit, Funding, Inner, Reason, Report, Settings, Size, Trade, MAX_ASKED, MAX_TRADES};
 pub use syntax::At;
@@ -82,6 +83,12 @@ pub const MAX_MARKETS: usize = 40;
 pub const DELIVERY: &str = "delivery";
 /// Higher timeframes one script reads: `high("1D", 1)`.
 pub const MAX_TIMEFRAMES: usize = 8;
+/// `security(timeframe, value)` calls in one script: each works its value out over that timeframe's candles.
+pub const MAX_SECURITIES: usize = 24;
+/// What the page gives as a timeframe's own candles, `frame:` and the chart's name for it
+/// (`frame:1h`, `frame:1d`, `frame:1w`): oldest first, open, high, low, close and volume in the
+/// first five columns, each candle's open time in the sixth, NaN past the last. Only closed ones.
+pub const FRAME: &str = "frame:";
 pub const MAX_LISTS: usize = 32;
 /// What one list holds: pushed when full, its oldest value is let go.
 pub const MAX_LIST: usize = 5_000;
@@ -130,6 +137,9 @@ pub enum InputKind {
     Choice,
     /// A moment, in milliseconds since 1970, UTC.
     Time,
+    /// A timeframe, `timeframe("D")`: 0 the chart's own, else as `timeframe::code` numbers one.
+    /// The script reads it as its text ("", "45m", "1h", "D", "W", "M"), for `security(…)`.
+    Timeframe,
 }
 
 /// One setting a script offers: `input length = 14 min 2 max 500`.
@@ -353,6 +363,8 @@ pub struct Output {
     pub title: Option<String>,
     /// Its `alert(…)` calls, in order.
     pub alerts: Vec<Alerted>,
+    /// What the reader should know of how it was worked out: a timeframe shorter than the chart's, drawn on the chart's own.
+    pub notes: Vec<String>,
 }
 
 /// What a script offers and draws, read without running it: for its settings and the editor.
@@ -423,7 +435,8 @@ pub fn run_alerts(src: &str, inputs: &[f64], bars: &Bars, decimals: u8, steps: u
     if out.wanted.iter().any(|w| w == DELIVERY) {
         return Err(Error::whole("an alert's script reads its own bars alone: delivery and delivered are read on a chart"));
     }
-    if !out.wanted.is_empty() {
+    // A timeframe's candles are built from the bars given where the page does not give them.
+    if out.wanted.iter().any(|w| !w.starts_with(FRAME)) {
         return Err(Error::whole("an alert's script reads its own market alone"));
     }
     Ok(out)
@@ -456,3 +469,6 @@ mod strategy_tests;
 
 #[cfg(test)]
 mod pine_tests;
+
+#[cfg(test)]
+mod security_tests;

@@ -96,6 +96,7 @@ fn input_kind(k: InputKind) -> &'static str {
         InputKind::Colour => "colour",
         InputKind::Choice => "choice",
         InputKind::Time => "time",
+        InputKind::Timeframe => "timeframe",
     }
 }
 
@@ -215,6 +216,9 @@ fn drawing(out: &Output, n: usize) -> (String, Vec<f64>) {
         for c in &table.cells {
             row(&mut t, "cell", &[&c.col, &c.row, &c.color, &c.background, &multiline(&c.text)]);
         }
+    }
+    for note in &out.notes {
+        row(&mut t, "note", &[&clean(note)]);
     }
     if let Some(title) = &out.title {
         row(&mut t, "title", &[&clean(title)]);

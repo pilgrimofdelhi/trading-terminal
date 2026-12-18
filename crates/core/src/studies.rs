@@ -96,6 +96,34 @@ pub enum Group {
 pub const FORMULA_PANES: [&str; 8] = ["fx0", "fx1", "fx2", "fx3", "fx4", "fx5", "fx6", "fx7"];
 pub const FORMULA_LINES: [&str; 33] = ["p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "p11", "p12", "p13", "p14", "p15", "p16", "p17", "p18", "p19", "p20", "p21", "p22", "p23", "p24", "p25", "p26", "p27", "p28", "p29", "p30", "p31", "p32"];
 pub const FORMULA_FILLS: [&str; 16] = ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15"];
+/// The theme's indicator colours (Settings, Theme → Indicator colours), by the name a script
+/// reads each by after `theme` (`themebull1`) and a workspace keeps it under after `ink`
+/// (`inkBull1`): the ids from 10 on, in this order, as `crates/frost-script` encodes them and
+/// `crates/render` draws them. A theme sets any it likes; the rest are worked out from its
+/// up and down, its study colours and its background (render's `Theme::inks`).
+/// - `bull1`–`bull4`, `bear1`–`bear4`: a ramp from the shade that stands out most against the
+///   background to the one that stands out least: pale to deep on a dark chart, deep to pale on a light one.
+/// - `neutral`: neither up nor down; `line1`–`line5`: a set of lines (the EMA ribbon's), `fore`
+///   the strongest ink (a line in Pine's black, on any background); `high`, `low`: a climax's dots;
+///   `zone`: a band's fill (a neutral zone); `level`: a level's line (a zero line).
+pub const INDICATOR_INKS: [&str; 19] = ["bull1", "bull2", "bull3", "bull4", "bear1", "bear2", "bear3", "bear4", "neutral", "line1", "line2", "line3", "line4", "line5", "fore", "high", "low", "zone", "level"];
+/// The id of `INDICATOR_INKS[0]`: 1 to 9 are the older theme colours (up, down, text, six study colours).
+pub const FIRST_INK: u32 = 10;
+/// A theme colour as a script holds it, `0x0001IIAA`: its id and its opacity, which `alpha(…)` sets.
+pub const fn theme_ink(id: u32, alpha: u32) -> u32 {
+    0x0001_0000 | (id & 255) << 8 | (alpha & 255)
+}
+/// A theme colour's id and opacity, where `c` is one (`theme_ink`, or an older 1–9, opaque).
+pub const fn ink_of(c: u32) -> Option<(u32, u32)> {
+    if c >= 1 && c <= 9 {
+        Some((c, 255))
+    } else if c >> 16 == 1 && (c >> 8) & 255 >= 1 {
+        Some(((c >> 8) & 255, c & 255))
+    } else {
+        None
+    }
+}
+
 pub const FORMULA_MARKS: [&str; 16] = ["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12", "m13", "m14", "m15"];
 
 impl Group {
