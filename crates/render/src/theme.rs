@@ -271,14 +271,37 @@ fn standing(c: Color, l: f64, bg: Color, min: f64, dark: bool) -> Color {
     out
 }
 
+/// How far apart two hues are, in sixths of a turn (0 to 3).
+fn hue_gap(a: f64, b: f64) -> f64 {
+    let d = (a - b).abs() % 6.0;
+    d.min(6.0 - d)
+}
+
+/// Up and down as a ramp can be made of each and told apart: a grey side (white or black
+/// candles) takes TradingView's blue or green for up, its red or orange for down, whichever
+/// is further in hue from the other side; both grey, blue and red, as the Pine scripts have them.
+fn told_apart(up: Color, down: Color) -> (Color, Color) {
+    let chroma = |c: Color| f64::from(c.r.max(c.g).max(c.b)) / 255.0 - f64::from(c.r.min(c.g).min(c.b)) / 255.0;
+    let (ups, downs) = ([Color::hex(0x2962ff), Color::hex(0x4caf50)], [Color::hex(0xf23645), Color::hex(0xff9800)]);
+    let furthest = |from: Color, pick: [Color; 2]| if hue_gap(hsl(pick[0]).0, hsl(from).0) >= hue_gap(hsl(pick[1]).0, hsl(from).0) { pick[0] } else { pick[1] };
+    match (chroma(up) >= 0.12, chroma(down) >= 0.12) {
+        (true, true) if hue_gap(hsl(up).0, hsl(down).0) >= 0.5 => (up, down),
+        (true, false) => (up, furthest(up, downs)),
+        (false, true) => (furthest(down, ups), down),
+        _ => (ups[0], downs[0]),
+    }
+}
+
 /// The indicator colours a theme does not set, from its background, its studies' up and down
 /// and its study colours, in `INDICATOR_INKS` order. Each line stands 3:1 from the background
 /// (WCAG's for graphics), the strongest ink 7:1, the neutral greys 2.5:1. The up and down ramps
 /// stand 3, 2.4, 1.7 and 1.3:1, as areas laid over each other are told apart from each other
 /// more than from the background: on a dark chart they run pale to deep, on a light one deep to
 /// pale, so the first always stands out most, as TradingView's "Dark" and "Light" sets for
-/// Trend Strength do. `web/src/lib/inks.ts` works out the same.
+/// Trend Strength do. Up and down too alike to tell apart (`told_apart`) take TradingView's.
+/// `web/src/lib/inks.ts` works out the same.
 pub fn derive_inks(bg: Color, up: Color, down: Color, palette: &[Color; 6]) -> [Color; INKS] {
+    let (up, down) = told_apart(up, down);
     let dark = luminance(bg) < 0.179;
     let ramp: [(f64, f64); 4] = if dark { [(0.86, 3.0), (0.74, 2.4), (0.60, 1.7), (0.42, 1.3)] } else { [(0.30, 3.0), (0.42, 2.4), (0.58, 1.7), (0.76, 1.3)] };
     let (white, black) = (Color::hex(0xffffff), Color::hex(0x000000));
@@ -343,6 +366,11 @@ mod tests {
         // The same numbers web/src/lib/inks.test.ts holds the page's working to.
         assert_eq!(Theme::default().ink_colors.map(hex).join(" "), "#dae8cf #bbd4a6 #96bc76 #689046 #f1cbc5 #e59f94 #d76b5b #ad3b2a #7b7b7b #ffd166 #9ae66e #4ecdc4 #7fb2ff #dbdbdb #dbdbdb #ffb406 #da1ee7 #7b7b7b #7b7b7b");
         assert_eq!(light().ink_colors.map(hex).join(" "), "#08917b #0ab89b #0cdfbc #6ef7e1 #900914 #c90d1c #f23645 #f88c95 #8c8c8c #d68000 #49a84d #00a1b5 #2962ff #262626 #262626 #be8400 #da1ee7 #8c8c8c #8c8c8c");
+        // Grey candles: TradingView's blue and red; white up over blue down: its green for up.
+        let classic = ["#2962ff", "#9c27b0", "#ff9800", "#00bcd4", "#e91e63", "#4caf50"].map(|c| Color::parse(c).unwrap());
+        let hexes = |bg, up, down| derive_inks(Color::parse(bg).unwrap(), Color::parse(up).unwrap(), Color::parse(down).unwrap(), &classic).map(hex).join(" ");
+        assert_eq!(hexes("#4a4a4a", "#808080", "#010101"), "#b8cbff #7a9eff #3369ff #0044ff #fbbcc1 #f7828c #f33f4e #c90d1c #9b9b9b #ff9800 #4caf50 #00bcd4 #7096ff #e9e9e9 #e9e9e9 #ffb406 #e55fee #9b9b9b #9b9b9b");
+        assert_eq!(hexes("#000000", "#ffffff", "#4f86f7"), "#cde9ce #a3d7a5 #71c174 #419544 #bbd0fc #80a8f9 #3c79f6 #0949cd #737373 #ff9800 #4caf50 #00bcd4 #2962ff #d9d9d9 #d9d9d9 #ffb406 #da1ee7 #737373 #737373");
         let mut t = Theme::default();
         assert!(t.set("inkBull1", "#123456"));
         assert_eq!(t.ink_by_id(10), Color::hex(0x123456));
