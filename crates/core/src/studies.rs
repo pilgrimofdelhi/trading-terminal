@@ -406,11 +406,13 @@ pub struct StudyLine {
     pub bar_rgba: Option<Vec<u32>>,
     /// A dot a bar, with nothing between.
     pub dots: bool,
+    /// Shaded from the line to 0 in its colour, as Pine's area, in its place among the lines.
+    pub area: bool,
 }
 
 impl StudyLine {
     fn line(key: &'static str, label: impl Into<String>, values: Series) -> Self {
-        Self { key, label: label.into(), kind: LineType::Line, values, style: LineStyle::Solid, pattern: Pattern::Solid, color: None, width: 1.0, badge: true, rgba: None, bar_rgba: None, dots: false }
+        Self { key, label: label.into(), kind: LineType::Line, values, style: LineStyle::Solid, pattern: Pattern::Solid, color: None, width: 1.0, badge: true, rgba: None, bar_rgba: None, dots: false, area: false }
     }
 
     fn inked(key: &'static str, label: &'static str, values: Series, color: &'static str) -> Self {
@@ -476,7 +478,7 @@ pub struct StudyMarker {
 }
 
 /// The shade between two lines, in another colour where they have crossed.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StudyFill {
     pub upper: &'static str,
     pub lower: &'static str,
@@ -486,12 +488,14 @@ pub struct StudyFill {
     pub crossed_color: &'static str,
     /// A script's colour, `0xRRGGBBAA`, over both; 0 for none of its own.
     pub rgba: u32,
+    /// A script's colour a bar, where it shades bar by bar: each stretch in the later bar's, 0 none.
+    pub bar_rgba: Option<Vec<u32>>,
 }
 
 impl StudyFill {
     /// One colour, whichever line is on top: a channel's background.
     const fn between(upper: &'static str, lower: &'static str, key: &'static str, color: &'static str) -> Self {
-        Self { upper, lower, key, color, crossed_key: key, crossed_color: color, rgba: 0 }
+        Self { upper, lower, key, color, crossed_key: key, crossed_color: color, rgba: 0, bar_rgba: None }
     }
 }
 
@@ -799,7 +803,7 @@ fn ichimoku(candles: &[Candle], close: &Series, lengths: [usize; 3], shift: usiz
             unbadged(StudyLine::inked("leadA", "Lead A", ahead(&span_a), "#a5d6a7")),
             unbadged(StudyLine::inked("leadB", "Lead B", ahead(&span_b), "#ef9a9a")),
         ],
-        vec![StudyFill { upper: "leadA", lower: "leadB", key: "cloudUp", color: "#43a04733", crossed_key: "cloudDown", crossed_color: "#f4433633", rgba: 0 }],
+        vec![StudyFill { upper: "leadA", lower: "leadB", key: "cloudUp", color: "#43a04733", crossed_key: "cloudDown", crossed_color: "#f4433633", rgba: 0, bar_rgba: None }],
     )
 }
 

@@ -599,6 +599,7 @@ struct Machine<'a> {
     alerts: Vec<Option<String>>,
     plots: Vec<Vec<f64>>,
     plot_colors: Vec<Option<Vec<u32>>>,
+    fill_colors: Vec<Option<Vec<u32>>>,
     candles: Option<Vec<[f64; 4]>>,
     /// The body's, wicks' and border's colours a bar, each where the script gives it.
     candle_paint: [Option<Vec<u32>>; 3],
@@ -758,6 +759,7 @@ pub fn run_with<'a>(p: &Program, bars: &'a Bars<'a>, decimals: u8, broker: Optio
         alerts: vec![None; p.alerts.len()],
         plots: vec![vec![NA; n]; p.plots.len()],
         plot_colors: p.plots.iter().map(|s| s.per_bar.then(|| vec![0; n])).collect(),
+        fill_colors: p.fills.iter().map(|f| f.3.then(|| vec![0; n])).collect(),
         candles: p.candles.as_ref().map(|_| vec![[NA; 4]; n]),
         candle_paint: [0, 1, 2].map(|k| p.candles.as_ref().filter(|c| c.given[k]).map(|_| vec![0; n])),
         marks: vec![vec![false; n]; p.marks.len()],
@@ -814,7 +816,7 @@ pub fn run_with<'a>(p: &Program, bars: &'a Bars<'a>, decimals: u8, broker: Optio
         .collect();
     let candles = p.candles.as_ref().zip(m.candles).map(|(spec, bars)| Candles { title: spec.title.clone(), ohlc: spec.ohlc, bars, paint: m.candle_paint });
     let marks = p.marks.iter().zip(m.marks).map(|(s, hits)| Mark { text: s.text.clone(), above: s.above, color: s.color, hits }).collect();
-    let fills = p.fills.iter().map(|(upper, lower, color)| Fill { upper: *upper, lower: *lower, color: *color }).collect();
+    let fills = p.fills.iter().zip(m.fill_colors).map(|((upper, lower, color, _), colors)| Fill { upper: *upper, lower: *lower, color: *color, colors }).collect();
     let reach = |x: f64| reach(x, n);
     let ok = |v: &[f64]| v.iter().all(|x| x.is_finite());
     let lines = m.shapes.lines.into_iter().map(|(_, l)| l).filter(|l| ok(&[l.x1, l.y1, l.x2, l.y2])).map(|l| {
@@ -1048,6 +1050,13 @@ impl Machine<'_> {
                 Run::Background(index, e) => {
                     let c = colour(self.ex(e)?);
                     if let Some(cell) = self.backgrounds.get_mut(*index).and_then(|b| b.get_mut(self.i)) {
+                        *cell = c;
+                    }
+                }
+                Run::Fill(index, e) => {
+                    let c = colour(self.ex(e)?);
+                    let i = self.i;
+                    if let Some(cell) = self.fill_colors.get_mut(*index).and_then(|f| f.as_mut()).and_then(|f| f.get_mut(i)) {
                         *cell = c;
                     }
                 }

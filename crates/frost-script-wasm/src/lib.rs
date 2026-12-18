@@ -10,11 +10,12 @@
 //!
 //! ```text
 //! pane    1
-//! plot    line  4278190335  15  0  0  0  RSI    kind, colour, width in tenths, style, offset, coloured a bar each, title
+//! plot    line  4278190335  15  0  0  0  RSI    kind, colour, width in tenths, style (0 line, 1 dashed, 2 dotted,
+//!                                                 3 steps, 4 dots, 5 area), offset, coloured a bar each, title
 //!                                                 + a value a bar, then a colour a bar where it is coloured so
 //! candles 0     1    0  0  Shifted              bars (ohlc), body coloured, wicks, borders, title
 //!                                                 + open, high, low, close a bar each, then a colour a bar for each one given
-//! fill    0     2    4278190335                  upper, lower, colour
+//! fill    0     2    4278190335  0               upper, lower, colour, coloured a bar each   + a colour a bar where so
 //! mark    0     4278190335   Buy                 above, colour, text      + 1 or 0 a bar
 //! bg                                              a colour a bar
 //! bars                                            a colour a bar
@@ -84,6 +85,7 @@ fn style(s: PlotStyle) -> u8 {
         PlotStyle::Dotted => 2,
         PlotStyle::Steps => 3,
         PlotStyle::Dots => 4,
+        PlotStyle::Area => 5,
     }
 }
 
@@ -179,7 +181,10 @@ fn drawing(out: &Output, n: usize) -> (String, Vec<f64>) {
         }
     }
     for f in &out.fills {
-        row(&mut t, "fill", &[&f.upper, &f.lower, &f.color]);
+        row(&mut t, "fill", &[&f.upper, &f.lower, &f.color, &u8::from(f.colors.is_some())]);
+        if let Some(c) = &f.colors {
+            values.extend(c.iter().map(|c| f64::from(*c)));
+        }
     }
     for m in &out.marks {
         row(&mut t, "mark", &[&u8::from(m.above), &m.color, &clean(&m.text)]);

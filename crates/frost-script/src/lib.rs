@@ -166,6 +166,8 @@ pub enum PlotStyle {
     Dots,
     Dashed,
     Dotted,
+    /// Pine's area: shaded from the line down (or up) to 0 in its colour, the line along its edge.
+    Area,
 }
 
 /// The candles a script reads, oldest first, every column as long as the others.
@@ -241,6 +243,9 @@ pub struct Fill {
     pub upper: usize,
     pub lower: usize,
     pub color: u32,
+    /// One a bar where the script colours it bar by bar (`color` then 0): each stretch between
+    /// two bars in the colour of the later, as Pine's; 0 leaves it unshaded.
+    pub colors: Option<Vec<u32>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -448,3 +453,6 @@ mod tests;
 
 #[cfg(test)]
 mod strategy_tests;
+
+#[cfg(test)]
+mod pine_tests;

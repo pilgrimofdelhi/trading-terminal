@@ -310,6 +310,20 @@ fn stroke(f: &mut Frame, points: &[(f32, f32)], width: f32, color: Color, patter
     }
 }
 
+/// The shade between two lines over one bar's stretch, from `u0` and `l0` to `u1` and `l1`:
+/// where they cross on the way, two triangles meeting there, so none of it is shaded twice.
+fn shade_stretch(f: &mut Frame, (u0, l0): ((f32, f32), (f32, f32)), (u1, l1): ((f32, f32), (f32, f32)), color: Color) {
+    let (d0, d1) = (u0.1 - l0.1, u1.1 - l1.1);
+    if d0 * d1 < 0.0 {
+        let t = d0 / (d0 - d1);
+        let p = (u0.0 + t * (u1.0 - u0.0), u0.1 + t * (u1.1 - u0.1));
+        f.triangle(u0, l0, p, color);
+        f.triangle(p, u1, l1, color);
+    } else {
+        f.band(&[u0, u1], &[l0, l1], color);
+    }
+}
+
 /// Volume by price over the bars on screen.
 struct VisibleProfile {
     low: f64,
@@ -1200,6 +1214,7 @@ impl Chart {
                         rgba: color.parse::<u32>().ok(),
                         bar_rgba: bar_rgba.map(moved_colours),
                         dots: style == 4,
+                        area: style == 5,
                     };
                     study.lines.push(line);
                 }
@@ -1231,13 +1246,21 @@ impl Chart {
                         rgba: None,
                         bar_rgba: None,
                         dots: false,
+                        area: false,
                     });
                 }
-                ["fill", upper, lower, color] => {
+                ["fill", upper, lower, color, rest @ ..] => {
+                    // Coloured bar by bar: a colour a bar follows, taken whether or not its lines are known.
+                    let bar_rgba = if rest.first() == Some(&"1") {
+                        let Some(c) = take(n) else { return };
+                        Some(colours(c))
+                    } else {
+                        None
+                    };
                     let (Ok(a), Ok(b)) = (upper.parse::<usize>(), lower.parse::<usize>()) else { continue };
                     let (Some(a), Some(b)) = (FORMULA_LINES.get(a), FORMULA_LINES.get(b)) else { continue };
                     let key = FORMULA_FILLS[study.fills.len() % FORMULA_FILLS.len()];
-                    study.fills.push(StudyFill { upper: a, lower: b, key, color: "#2962ff1f", crossed_key: key, crossed_color: "#2962ff1f", rgba: int(color) });
+                    study.fills.push(StudyFill { upper: a, lower: b, key, color: "#2962ff1f", crossed_key: key, crossed_color: "#2962ff1f", rgba: int(color), bar_rgba });
                 }
                 ["mark", above, color, text] => {
                     let Some(hits) = take(n) else { return };
@@ -3217,6 +3240,33 @@ impl Chart {
                         self.paint_histogram(f, &pane.scale, &line.values, i0, i1, body, &study.id, own_colour, bars);
                     }
                     (LineType::Line, LineStyle::None) => {}
+                    // Pine's area: shaded to 0 and its line along the edge, each stretch in its later bar's colour,
+                    // drawn in its place among the lines so a later one covers it.
+                    (LineType::Line, _) if line.area => {
+                        let color = self.line_color(&study.id, line, index, li);
+                        let bars = line.bar_rgba.as_deref().filter(|_| own.color.is_none());
+                        let zero = pane.scale.y(0.0) as f32;
+                        let width = own.width.unwrap_or(line.width);
+                        let end = far.min(line.values.len().saturating_sub(1));
+                        let mut prev: Option<(f32, f32)> = None;
+                        for i in i0..=end {
+                            let Some(v) = line.values.get(i).copied().flatten() else {
+                                prev = None;
+                                continue;
+                            };
+                            let p = (self.time.x(i as f64) as f32, pane.scale.y(v) as f32);
+                            let c = bars.map_or(color, |b| b.get(i).copied().filter(|c| *c != 0).map_or(Color::rgba(0), |c| self.ink(c)));
+                            if let Some(a) = prev
+                                && c.a > 0
+                            {
+                                shade_stretch(f, (a, (a.0, zero)), (p, (p.0, zero)), c);
+                                if width > 0.0 {
+                                    stroke(f, &[a, p], width, c, own.pattern.unwrap_or(line.pattern));
+                                }
+                            }
+                            prev = Some(p);
+                        }
+                    }
                     (LineType::Line, _) if line.dots => {
                         let color = self.line_color(&study.id, line, index, li);
                         for (i, v) in line.values.iter().enumerate().take(far.saturating_add(1)).skip(i0) {
@@ -3723,6 +3773,31 @@ impl Chart {
         let (Some(a), Some(b)) = (values(fill.upper), values(fill.lower)) else { return };
         // Only a forming bar, as on a coin listed this month: no lines yet.
         if a.is_empty() || b.is_empty() {
+            return;
+        }
+        // A script's colour bar by bar: each stretch between two bars in the later's, as Pine's.
+        if let Some(bars) = fill.bar_rgba.as_deref() {
+            let own = self.styles.of(&study.id, fill.key);
+            if own.off {
+                return;
+            }
+            let mut prev = None;
+            for i in i0..=far.min(a.len().min(b.len()) - 1) {
+                let (Some(x), Some(y)) = (a[i], b[i]) else {
+                    prev = None;
+                    continue;
+                };
+                let px = self.time.x(i as f64) as f32;
+                let point = ((px, scale.y(x) as f32), (px, scale.y(y) as f32));
+                let c = bars.get(i).copied().unwrap_or(0);
+                if let Some(from) = prev
+                    && c != 0
+                    && !self.turned(anchored, i)
+                {
+                    shade_stretch(f, from, point, own.color.unwrap_or_else(|| self.ink(c).shade()));
+                }
+                prev = Some(point);
+            }
             return;
         }
         // A script's fill in `upcolor` or `downcolor` takes the other where its lines cross: a lead and a lag.
@@ -6543,6 +6618,36 @@ mod tests {
         assert_eq!(c.formulas[1].stats, vec![("Error", "line 3: ema(value, length)".to_string())]);
         c.keep_formulas("fx-bad");
         assert!(c.formulas.iter().all(|s| s.id != "fx-abc:14"));
+    }
+
+    #[test]
+    fn an_area_and_a_fill_take_their_colour_bar_by_bar_in_their_order() {
+        let mut c = chart();
+        let n = c.candles().len();
+        let (blue, red, pale, dark) = (0x2962_ff80_u32, 0xff00_0080_u32, 0xbbd9_fbff_u32, 0x1848_ccff_u32);
+        // An area above 0 and below it, in blue and red by its sign; a later, smaller one over it.
+        let wave: Vec<f64> = (0..n).map(|i| if (i / 20) % 2 == 0 { 3.0 } else { -3.0 }).collect();
+        let mut values = wave.clone();
+        values.extend(wave.iter().map(|v| f64::from(if *v >= 0.0 { pale } else { red })));
+        values.extend(wave.iter().map(|v| v / 3.0));
+        values.extend(wave.iter().map(|_| f64::from(dark)));
+        // Two lines, the space between them shaded blue on even bars' stretches, none on the odd.
+        values.extend((0..n).map(|_| 10.0));
+        values.extend((0..n).map(|_| 8.0));
+        values.extend((0..n).map(|i| if i % 2 == 0 { f64::from(blue) } else { 0.0 }));
+        let meta = "pane\t1\nplot\tline\t-\t0\t5\t0\t1\tFast\nplot\tline\t-\t0\t5\t0\t1\tSlow\nplot\tline\t-\t15\t0\t0\t0\tTop\nplot\tline\t-\t15\t0\t0\t0\tBottom\nfill\t2\t3\t0\t1\n";
+        let meta = meta.replace("plot\tline\t-\t15\t0\t0\t0\tTop", &format!("plot\tline\t{blue}\t15\t0\t0\t0\tTop")).replace("plot\tline\t-\t15\t0\t0\t0\tBottom", &format!("plot\tline\t{blue}\t15\t0\t0\t0\tBottom"));
+        c.set_formula("fx-area", "Area", &meta, &values, false);
+        let study = c.formulas.iter().find(|s| s.id == "fx-area").expect("kept");
+        assert!(study.lines[0].area && study.lines[1].area && !study.lines[2].area);
+        assert_eq!(study.fills[0].bar_rgba.as_ref().map(|b| (b[0], b[1])), Some((blue, 0)));
+        let frame = c.render(1_800_000_000_000);
+        let (pale, dark, red) = (Color::rgba(pale), Color::rgba(dark), Color::rgba(red));
+        assert!(painted(&frame, pale) > 0 && painted(&frame, dark) > 0 && painted(&frame, red) > 0, "each area's colours, in its own order");
+        assert!(painted(&frame, Color::rgba(blue)) > 0, "the fill, bar by bar");
+        // The later area is drawn after the earlier, over it.
+        let first = |k: Color| frame.colors.chunks(4).position(|p| *p == [k.r, k.g, k.b, k.a]);
+        assert!(first(pale) < first(dark), "the slower one over the faster");
     }
 
     #[test]

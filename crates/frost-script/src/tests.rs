@@ -140,7 +140,7 @@ fn bollinger_and_keltner_bands_are_the_charts_own() {
     same("bb upper", line(&out, "Upper"), &b.upper, true);
     same("bb basis", line(&out, "Basis"), &b.basis, true);
     same("bb lower", line(&out, "Lower"), &b.lower, true);
-    assert_eq!(out.fills, vec![Fill { upper: 0, lower: 2, color: 0x2962_ffff }]);
+    assert_eq!(out.fills, vec![Fill { upper: 0, lower: 2, color: 0x2962_ffff, colors: None }]);
 
     let out = run_source("keltner", &[20.0, 2.0, 10.0], &c);
     let kc = compute_study(&parse_studies("keltner:20:2:10", 12)[0], &c);

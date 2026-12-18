@@ -342,7 +342,7 @@ fn called(w: &str) -> bool {
     MATH.iter().any(|(n, ..)| *n == w) || KEEPS.iter().any(|(n, ..)| *n == w) || DRAWS.contains(&w) || SHAPES.contains(&w) || OTHERS.contains(&w) || ORDERS.iter().any(|(n, _)| *n == w)
 }
 
-const PLOT_STYLES: [(&str, f64); 7] = [("line", 0.0), ("solid", 0.0), ("dashed", 1.0), ("dotted", 2.0), ("steps", 3.0), ("dots", 4.0), ("circles", 4.0)];
+const PLOT_STYLES: [(&str, f64); 8] = [("line", 0.0), ("solid", 0.0), ("dashed", 1.0), ("dotted", 2.0), ("steps", 3.0), ("dots", 4.0), ("circles", 4.0), ("area", 5.0)];
 const LINE_STYLES: [(&str, f64); 3] = [("solid", 0.0), ("dashed", 1.0), ("dotted", 2.0)];
 const EXTENDS: [(&str, f64); 4] = [("none", 0.0), ("left", 1.0), ("right", 2.0), ("both", 3.0)];
 const PLACES: [(&str, f64); 5] = [("above", 0.0), ("below", 1.0), ("left", 2.0), ("right", 3.0), ("center", 4.0)];
@@ -529,6 +529,8 @@ pub enum Run {
     Alert(usize, usize, Ex, Tx),
     Background(usize, Ex),
     BarColor(Ex),
+    /// A fill's colour where it changes from bar to bar.
+    Fill(usize, Ex),
     Cell(Ex, Ex, Tx, Ex, Ex),
     /// An order: its condition or price, and a limit price for an entry.
     Order(Order, Ex, Option<Ex>),
@@ -584,7 +586,8 @@ pub struct Program {
     pub marks: Vec<MarkSpec>,
     /// `alert(…)` calls: the mark each draws.
     pub alerts: Vec<usize>,
-    pub fills: Vec<(usize, usize, u32)>,
+    /// Upper and lower line, and colour: 0 with `true` where it is coloured bar by bar.
+    pub fills: Vec<(usize, usize, u32, bool)>,
     pub backgrounds: usize,
     pub bar_colors: bool,
     pub table: (u8, u8),
@@ -1507,6 +1510,7 @@ impl<'a> Compiler<'a> {
                     2 => PlotStyle::Dotted,
                     3 => PlotStyle::Steps,
                     4 => PlotStyle::Dots,
+                    5 => PlotStyle::Area,
                     _ => PlotStyle::Line,
                 };
                 self.program.plots.push(PlotSpec { title, kind, style, color, width, offset, per_bar: per_bar.is_some() });
@@ -1551,12 +1555,16 @@ impl<'a> Compiler<'a> {
                 if self.program.fills.len() >= MAX_FILLS {
                     return Err(Error::at(node.at, format!("{MAX_FILLS} fills at most")));
                 }
-                let colour = match self.fixed_colour(a[2])? {
-                    None => self.program.plots[ia].color.unwrap_or(COLOURS[5].1),
-                    Some(e) => Self::colour_of(&e).ok_or_else(|| Error::at(node.at, "a fill's colour is the same on every bar"))?.unwrap_or(0),
+                // A colour that changes from bar to bar shades each stretch in its own, as Pine's.
+                let (colour, per_bar) = match self.fixed_colour(a[2])? {
+                    None => (self.program.plots[ia].color.unwrap_or(COLOURS[5].1), None),
+                    Some(e) => match Self::colour_of(&e) {
+                        Some(c) => (c.unwrap_or(0), None),
+                        None => (0, Some(e)),
+                    },
                 };
-                self.program.fills.push((ia, ib, colour));
-                Ok(None)
+                self.program.fills.push((ia, ib, colour, per_bar.is_some()));
+                Ok(per_bar.map(|e| Run::Fill(self.program.fills.len() - 1, e)))
             }
             // An alert draws a mark of its own, amber above the bar, and is told where it holds.
             "mark" | "alert" => {
