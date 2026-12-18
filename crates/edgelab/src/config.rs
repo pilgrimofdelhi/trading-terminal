@@ -282,6 +282,8 @@ impl ModelSpec {
 
 /// The paper-like ORB: 5-minute range, the 20 most in play, a stop 10% of ATR under the entry.
 pub const ORB_PAPER: Model = Model::Orb { minutes: 5, top_k: 20, require_up: true, stop: OrbStop::AtrFrac { frac: 0.1 } };
+/// The same ORB with the stop under the opening range's low: wider, so costs weigh less on each R.
+pub const ORB_RANGE_LOW: Model = Model::Orb { minutes: 5, top_k: 20, require_up: true, stop: OrbStop::OrLow };
 /// The dip by default: RSI(2) under 10 above the 50-day, bought at the open, 2 ATR stop, out above the 5-day average or after 10 sessions.
 pub const DIP_DEFAULT: Model = Model::Dip { trigger: DipTrigger::Rsi2 { below: 10.0 }, entry: DipEntry::Open, stop: DipStop::Atr { mult: 2.0 }, exit_ma: 5, max_days: 10, mtf: false };
 
@@ -291,6 +293,7 @@ pub fn model_presets() -> Vec<ModelSpec> {
     vec![
         ModelSpec { id: "pdh".into(), label: "S1 · PDH breakout".into(), model: Model::Pdh, exits: all_exits.clone() },
         ModelSpec { id: "orb5".into(), label: "ORB 5m · in play".into(), model: ORB_PAPER, exits: vec![ExitVariant::HoldClose, ExitVariant::Rulebook] },
+        ModelSpec { id: "orb5low".into(), label: "ORB 5m · range-low stop".into(), model: ORB_RANGE_LOW, exits: vec![ExitVariant::HoldClose, ExitVariant::Rulebook] },
         ModelSpec { id: "dip".into(), label: "Dip in a strong stock".into(), model: DIP_DEFAULT, exits: vec![] },
     ]
 }

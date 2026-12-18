@@ -359,7 +359,8 @@ async fn shortlist_and_momentum_runs_through_the_api() {
     assert!(setups["screens"].as_array().unwrap().iter().any(|s| s["id"] == "trend-template" && s["default"] == true));
     assert!(setups["screens"].as_array().unwrap().iter().any(|s| s["id"] == "losers" && s["default"] == false && s["bearish"] == true));
     assert!(setups["screens"].as_array().unwrap().iter().any(|s| s["id"] == "quality" && s["untestable"].is_string()));
-    assert_eq!(setups["models"].as_array().unwrap().len(), 3);
+    assert_eq!(setups["models"].as_array().unwrap().len(), 4);
+    assert!(setups["models"].as_array().unwrap().iter().any(|m| m["id"] == "orb5low" && m["model"]["stop"]["kind"] == "orLow"));
     let wait = |id: String| {
         let get = get.clone();
         let url = url.clone();
