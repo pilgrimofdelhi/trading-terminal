@@ -4,6 +4,7 @@
  * formula's first text. Loaded with the editor and the settings dialog alone.
  */
 import type { CommunityScript } from './api';
+import type { Category } from './study-schema';
 import atr from '../../../crates/frost-script/sources/atr.frost?raw';
 import avwap from '../../../crates/frost-script/sources/avwap.frost?raw';
 import bb from '../../../crates/frost-script/sources/bb.frost?raw';
@@ -19,6 +20,7 @@ import aggregatedvolume from '../../../crates/frost-script/sources/aggregatedvol
 import coinbasepremium from '../../../crates/frost-script/sources/coinbasepremium.frost?raw';
 import cvdaggregated from '../../../crates/frost-script/sources/cvdaggregated.frost?raw';
 import delivery from '../../../crates/frost-script/sources/delivery.frost?raw';
+import rsindex from '../../../crates/frost-script/sources/rsindex.frost?raw';
 import ichimoku from '../../../crates/frost-script/sources/ichimoku.frost?raw';
 import keltner from '../../../crates/frost-script/sources/keltner.frost?raw';
 import keylevels from '../../../crates/frost-script/sources/keylevels.frost?raw';
@@ -66,7 +68,14 @@ export const SOURCES: Record<string, { name: string; source: string }> = {
  * Stonky's own scripts the picker offers beside the built-in indicators, by id
  * (an id with a dot is never one the server gives): what the picker lists, and their text.
  */
-export const BUILT_IN: Record<string, { name: string; about: string; keywords: string; where: string }> = {
+export const BUILT_IN: Record<string, { name: string; about: string; keywords: string; where: string; category?: Category }> = {
+  'tradoor.rsindex': {
+    name: 'Relative strength vs index',
+    where: 'own pane',
+    category: 'Momentum',
+    about: 'The stock against NIFTY 50, Smallcap 100, Midcap 150, NIFTY 500 or its own sector, in a pane under the candles: its RS line (its price over the index’s, a dot on each new 52-week high), ratio candles, or both as % performance from the first bar in view with the gap shaded. Rising means it beats that index. Index and chart type on its legend row. A Frost Script: close("index:NIFTY_50_NSEI").',
+    keywords: 'relative strength rs line ratio comparative compare vs versus nifty 50 smallcap midcap 500 sector index benchmark outperform underperform marketsmith ibd leader performance % frost script',
+  },
   'tradoor.cvdaggregated': {
     name: 'CVD Aggregated',
     where: 'under candles',
@@ -141,7 +150,7 @@ export const BUILT_IN: Record<string, { name: string; about: string; keywords: s
   },
 };
 
-export const SCRIPTS: Record<string, string> = { 'tradoor.cvdaggregated': cvdaggregated, 'tradoor.aggregatedvolume': aggregatedvolume, 'tradoor.aggregatedliquidations': aggregatedliquidations, 'tradoor.aggregatedfunding': aggregatedfunding, 'tradoor.longshortratio': longshortratio, 'tradoor.coinbasepremium': coinbasepremium, 'tradoor.delivery': delivery, 'tradoor.flowmarks': flowmarks, 'tradoor.fvg': fvg, 'tradoor.obv': obv, 'tradoor.emacross': emacross, 'tradoor.smacross': smacross };
+export const SCRIPTS: Record<string, string> = { 'tradoor.cvdaggregated': cvdaggregated, 'tradoor.aggregatedvolume': aggregatedvolume, 'tradoor.aggregatedliquidations': aggregatedliquidations, 'tradoor.aggregatedfunding': aggregatedfunding, 'tradoor.longshortratio': longshortratio, 'tradoor.coinbasepremium': coinbasepremium, 'tradoor.delivery': delivery, 'tradoor.rsindex': rsindex, 'tradoor.flowmarks': flowmarks, 'tradoor.fvg': fvg, 'tradoor.obv': obv, 'tradoor.emacross': emacross, 'tradoor.smacross': smacross };
 
 /** One of them, as the Community gives a script; not found, as it says so. */
 export function builtIn(id: string): CommunityScript & { source: string } {
@@ -160,7 +169,7 @@ export const UNWRITTEN: Record<string, string> = {
 };
 
 /** To start from in the editor: the built-ins, and Stonky's own scripts. */
-export const EXAMPLES: { name: string; source: string }[] = [...Object.values(SOURCES), { name: 'CVD Aggregated', source: cvdaggregated }, { name: 'Aggregated Volume', source: aggregatedvolume }, { name: 'Aggregated Liquidations', source: aggregatedliquidations }, { name: 'Aggregated Funding', source: aggregatedfunding }, { name: 'Long/Short Ratio', source: longshortratio }, { name: 'Coinbase Premium', source: coinbasepremium }, { name: 'Delivery %', source: delivery }, { name: 'On-Balance Volume', source: obv }, { name: 'FVG Order Blocks', source: fvg }, { name: 'EMA Cross', source: emacross }, { name: 'SMA Cross', source: smacross }];
+export const EXAMPLES: { name: string; source: string }[] = [...Object.values(SOURCES), { name: 'CVD Aggregated', source: cvdaggregated }, { name: 'Aggregated Volume', source: aggregatedvolume }, { name: 'Aggregated Liquidations', source: aggregatedliquidations }, { name: 'Aggregated Funding', source: aggregatedfunding }, { name: 'Long/Short Ratio', source: longshortratio }, { name: 'Coinbase Premium', source: coinbasepremium }, { name: 'Delivery %', source: delivery }, { name: 'Relative strength vs index', source: rsindex }, { name: 'On-Balance Volume', source: obv }, { name: 'FVG Order Blocks', source: fvg }, { name: 'EMA Cross', source: emacross }, { name: 'SMA Cross', source: smacross }];
 
 export const NEW_FORMULA = `// My indicator
 // Lines that start with // are notes. Each line below is worked out on every bar.

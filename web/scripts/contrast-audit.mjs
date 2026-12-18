@@ -85,6 +85,9 @@ const CATALOG = { updatedAt: 0, venues: [], columns: ['symbol', 'base', 'quote',
 const PANELS = [
   ['chart', { type: 'chart' }],
   ['chart-volcandles', { type: 'chart', volCandles: true }],
+  // Relative strength vs index in its pane, as a line and as % performance (lib/rs-index).
+  ['chart-rs', { type: 'chart', studies: 'fx-tradoor.rsindex' }],
+  ['chart-rs-pct', { type: 'chart', studies: 'fx-tradoor.rsindex:1:2' }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: WATCHLIST }],

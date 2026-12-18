@@ -35,6 +35,7 @@ import { readJson, readPref, writePref } from '../lib/prefs';
 import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from '../lib/chart-view';
 import { candleStyles, CHART_THEME, LEGEND, UI_THEME, volumeCandleStyles, WATERMARK } from '../lib/theme';
 import { contrastLib } from '../lib/contrast-lazy';
+import { isRs, legendShows } from '../lib/rs-index';
 import { circuitOf, classLine, facts, healthOf, resultsFact, withCircuit } from '../lib/stock-info';
 import { watchRvol, withLiveRvol, type RvolReading } from '../lib/rvol';
 import { authHeaders, session } from '../lib/owner';
@@ -136,6 +137,7 @@ const BENCHMARKS = [
   { market: 'index:NIFTY_SMALLCAP_100_NSEI', label: 'Smallcap 100' },
 ];
 const EVENT_KIND: Record<string, number> = { split: 0, order: 1, results: 2, board: 3, dividend: 4, bonus: 5, deal: 6 };
+const RsLegendPick = lazy(() => import('../components/RsLegendPick').then((m) => ({ default: m.RsLegendPick })));
 const FootprintLens = lazy(() => import('../components/FootprintLens').then((m) => ({ default: m.FootprintLens })));
 const Heatmap = lazy(() => import('../components/Heatmap').then((m) => ({ default: m.Heatmap })));
 const StrategyTester = lazy(() => import('../components/StrategyTester').then((m) => ({ default: m.StrategyTester })));
@@ -1904,7 +1906,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       onSettings={() => (s.id.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : editStudy(s.id))}
       // VWAP levels are read off their labels: two dozen figures would fill the row.
       bg={props.panel.chartTheme?.background}
-      values={s.hidden || !shows(LEGEND.values) || s.id.startsWith('vwaplevels') ? [] : s.lines.filter((line) => !plotStyle(props.panel.studyStyles, s.id, line.id.slice(s.id.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
+      // Relative strength vs index: its index and chart type to pick from on the row.
+      extra={isRs(s.id) && !s.hidden && !chartView().lockIndicators ? <RsLegendPick panel={props.panel} id={s.id} /> : undefined}
+      values={s.hidden || !shows(LEGEND.values) || s.id.startsWith('vwaplevels') ? [] : s.lines.filter((line) => legendShows(s.id, line.label) && !plotStyle(props.panel.studyStyles, s.id, line.id.slice(s.id.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
       stats={s.hidden || !shows(LEGEND.values) || plotStyle(props.panel.studyStyles, s.id, 'stats').off ? [] : s.stats}
     />
   );
@@ -3269,6 +3273,8 @@ function LayerRow(props: {
   onSettings?: () => void;
   /** The chart's own background, where it has one. */
   bg?: string;
+  /** Controls of the study's own, after its name. */
+  extra?: JSX.Element;
   values?: { color: string; text: () => string }[];
   stats?: { label: string; value: string }[];
 }) {
@@ -3284,6 +3290,7 @@ function LayerRow(props: {
       >
         {tl(props.label)}
       </span>
+      {props.extra}
       {/* After the first figure the rest are extra: a narrow chart leaves them out (styles.css). */}
       <For each={props.values ?? []}>
         {(v, i) => (

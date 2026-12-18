@@ -860,6 +860,11 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .layer .btns button { display: flex; color: var(--muted); }
 .layer .btns button:hover { color: var(--primary); }
 .layer .val { font-variant-numeric: tabular-nums; }
+/* Relative strength vs index: its index and chart type, picked on its row (components/RsLegendPick). */
+.layer .rs-picks { display: flex; gap: 2px; }
+.layer select.rs-pick { appearance: none; -webkit-appearance: none; field-sizing: content; min-width: 0; padding: 0 4px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
+.layer select.rs-pick:hover { border-color: var(--muted); }
+.layer select.rs-pick option { color: var(--text); background: var(--surface); }
 /* A pane's own legend, at its top. */
 .legend.pane-legend { top: 0; }
 /* A pane's buttons at its top right, by the price axis: faint while the pointer is on the chart, full on them. */
@@ -881,6 +886,8 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 /* A narrow chart, a phone's: a row keeps its name and first figure, the symbol line its prices. */
 @container (max-width: 520px) {
   .layer .val.extra, .layer > .dim { display: none; }
+  /* Relative strength's index and chart type: in its settings there. */
+  .layer .rs-picks { display: none; }
   .layer .name { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .legend .line .where, .legend .line .vol { display: none; }
   /* The symbol and the bar's change on one line, the four prices smaller on the next. */
