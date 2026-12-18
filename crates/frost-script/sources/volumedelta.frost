@@ -4,4 +4,4 @@
 // does; elsewhere estimated from where the bar closed in its range.
 pane own
 move = delta()
-histogram(move, "Delta", move >= 0 ? alpha(green, 0.5) : alpha(red, 0.5))
+histogram(move, "Delta", move >= 0 ? alpha(upcolor, 0.5) : alpha(downcolor, 0.5))

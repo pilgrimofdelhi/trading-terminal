@@ -1,15 +1,16 @@
 // RSI Ribbon
 // Three RSIs (9, 14 and 20) of a lightly smoothed close, and a 50 EMA of the
 // middle one, each less 50 so that 0 is the RSI's midpoint. The middle RSI is
-// shaded down to 0, blue above it and red below; the space between the RSIs
-// is shaded in the faster one's colour: its bull colour while it is above 0
-// and above the EMA, its bear colour while below 0 and below the EMA, grey
-// between. A dot marks a 52-week (252-bar) high or low of the middle RSI, and
-// a grey band the neutral zone either side of 0. A port of the TW - RSI Ribbon
-// (Normalized) Pine script.
-// Timeframe: the RSIs and EMA of a day's, week's or month's candles on a
-// shorter chart, each bar taking that candle so far, as Pine's
-// request.security gives on the live bar.
+// shaded down to 0, in the theme's up colour above it and its down colour
+// below; the space between the RSIs is shaded in the faster one's colour: its
+// up colour while it is above 0 and above the EMA, its down colour while below
+// 0 and below the EMA, neutral between. A dot marks a 52-week (252-bar) high
+// or low of the middle RSI, and a band the neutral zone either side of 0. A
+// port of the TW - RSI Ribbon (Normalized) Pine script.
+// Timeframe: the RSIs and EMA of another timeframe's candles (any of
+// TradingView's), as Pine's request.security gives them: on past bars the
+// candle before until the last bar of each, on the newest the one forming.
+// Colours: the theme's (Settings, Theme, Indicator colours) until set here.
 pane own
 input rsi1_len = 9 min 1 max 500 "RSI 1 length"
 input rsi2_len = 14 min 1 max 500 "RSI 2 length"
@@ -21,104 +22,43 @@ input ema_smooth_type = "None" from "None", "EMA", "SMA" "EMA smoothing"
 input ema_smooth_len = 2 min 1 max 100 "EMA smoothing length"
 input source_smooth_type = "EMA" from "None", "EMA", "SMA" "Source smoothing"
 input source_smooth_len = 2 min 1 max 100 "Source smoothing length"
-input rsi1_bull = rgb(0, 102, 255) "RSI 1 bull"
-input rsi1_bear = rgb(255, 82, 82) "RSI 1 bear"
-input rsi2_bull = rgb(24, 72, 204) "RSI 2 bull"
-input rsi2_bear = rgb(242, 54, 69) "RSI 2 bear"
-input rsi3_bull = rgb(84, 145, 255) "RSI 3 bull"
-input rsi3_bear = rgb(186, 28, 28) "RSI 3 bear"
-input neutral = #787b86 "Neutral"
-input area_bull = rgb(24, 72, 204) "Area bull"
-input area_bear = rgb(242, 54, 69) "Area bear"
-input ema_color = #000000 "EMA line"
+input rsi1_bull = themebull2 "RSI 1 bull"
+input rsi1_bear = themebear2 "RSI 1 bear"
+input rsi2_bull = themebull3 "RSI 2 bull"
+input rsi2_bear = themebear3 "RSI 2 bear"
+input rsi3_bull = themebull1 "RSI 3 bull"
+input rsi3_bear = themebear1 "RSI 3 bear"
+input neutral = themeneutral "Neutral"
+input area_bull = themebull3 "Area bull"
+input area_bear = themebear3 "Area bear"
+input ema_color = themefore "EMA line"
 input showClimaxDots = true "Show 52-week high and low dots"
-input dot_high = rgb(255, 180, 6) "52-week high dot"
-input dot_low = rgb(218, 30, 231) "52-week low dot"
+input dot_high = themehigh "52-week high dot"
+input dot_low = themelow "52-week low dot"
 input neutralUpper = 5 min -50 max 50 "Neutral zone upper"
 input neutralLower = -5 min -50 max 50 "Neutral zone lower"
 input overbought = 20 min -50 max 50 "Overbought"
 input oversold = -20 min -50 max 50 "Oversold"
-input resolution = "Chart" from "Chart", "D", "W", "M" "Timeframe"
+input resolution = timeframe("") "Timeframe"
 
-title("RSI Ribbon" + (resolution == "Chart" ? "" : " · " + resolution))
+title("RSI Ribbon" + (resolution == "" ? "" : " · " + resolution))
 
-useTF = resolution != "Chart"
-fresh = not useTF or (resolution == "D" ? changed(day) : resolution == "W" ? changed(week) : changed(month))
-
-// Pine's ta.ema and ta.rma over the timeframe's candles: seeded with the average
-// of the first `len`, then each candle's value weighed in at `w`. The candle
-// still forming is weighed in as it stands; one that has closed is kept.
-fn tfSmooth(x, len, w, fresh) {
-  state kept = na
-  state count = 0
-  state sum = 0
-  state cur = na
-  state curX = na
-  if fresh and not isna(curX) {
-    if isna(kept) {
-      sum = sum + curX
-      count = count + 1
-      if count == len {
-        kept = sum / len
-      }
-    } else {
-      kept = cur
-    }
-  }
-  curX = x
-  if isna(x) {
-    cur = na
-  } else if isna(kept) {
-    cur = count == len - 1 ? (sum + x) / len : na
-  } else {
-    cur = w * x + (1 - w) * kept
-  }
-  return cur
+// Pine's source, smoothed as set, and its RSI: worked out on the timeframe's candles.
+fn source() {
+  return source_smooth_type == "EMA" ? ema(close, source_smooth_len) : source_smooth_type == "SMA" ? sma(close, source_smooth_len) : close
 }
-
-// Pine's ta.sma over the timeframe's candles: the last `len - 1` closed and the one forming.
-fn tfSma(x, len, fresh) {
-  state closed = list()
-  state curX = na
-  if fresh and not isna(curX) {
-    closed.push(curX)
-    if closed.size() > len - 1 {
-      closed.shift()
-    }
-  }
-  curX = x
-  return isna(x) or closed.size() < len - 1 ? na : (closed.sum() + x) / len
-}
-
-// A value as the candle before this one left it: Pine's x[1] on the timeframe.
-fn tfPrev(x, fresh) {
-  state before = na
-  state now = na
-  if fresh {
-    before = now
-  }
-  now = x
-  return before
-}
-
-// Pine's ta.rsi: Wilder's averages of the rises and falls from one candle to the next.
-fn tfRsi(x, len, fresh) {
-  d = x - tfPrev(x, fresh)
-  up = tfSmooth(max(d, 0), len, 1 / len, fresh)
-  down = tfSmooth(max(-d, 0), len, 1 / len, fresh)
-  return isna(up) or isna(down) ? na : down == 0 ? 100 : up == 0 ? 0 : 100 - 100 / (1 + up / down)
+fn rsiOf(len) {
+  return rsi(source(), len)
 }
 
 fn smoothed(x, kind, len) {
   return kind == "EMA" ? ema(x, len) : kind == "SMA" ? sma(x, len) : x
 }
 
-tfClose = useTF ? close(resolution == "D" ? "1D" : resolution == "W" ? "1W" : "1M") : close
-src = source_smooth_type == "EMA" ? tfSmooth(tfClose, source_smooth_len, 2 / (source_smooth_len + 1), fresh) : source_smooth_type == "SMA" ? tfSma(tfClose, source_smooth_len, fresh) : tfClose
-rsi1 = tfRsi(src, rsi1_len, fresh)
-rsi2 = tfRsi(src, rsi2_len, fresh)
-rsi3 = tfRsi(src, rsi3_len, fresh)
-emaRsi = tfSmooth(rsi2, ema_len, 2 / (ema_len + 1), fresh)
+rsi1 = security(resolution, rsiOf(rsi1_len))
+rsi2 = security(resolution, rsiOf(rsi2_len))
+rsi3 = security(resolution, rsiOf(rsi3_len))
+emaRsi = security(resolution, ema(rsiOf(rsi2_len), ema_len))
 
 rsi1n = smoothed(rsi1, rsi_smooth_type, rsi_smooth_len) - 50
 rsi2s = smoothed(rsi2, rsi_smooth_type, rsi_smooth_len)
@@ -137,18 +77,18 @@ c1 = tone(rsi1n, eman, rsi1_bull, rsi1_bear, neutral)
 c2 = tone(rsi2n, eman, rsi2_bull, rsi2_bear, neutral)
 c3 = tone(rsi3n, eman, rsi3_bull, rsi3_bear, neutral)
 
-// Drawn in this order, the fills under them all; black, Pine's default, is read as the theme's text.
+// Drawn in this order, the fills under them all.
 plot(rsi1n, "RSI 1", c1, 2)
 plot(rsi2n, "RSI 2", c2, 2)
 plot(rsi3n, "RSI 3", c3, 2)
 plot(rsi2n, "RSI 2 area", rsi2n >= 0 ? alpha(area_bull, 0.9) : alpha(area_bear, 0.9), 1, area)
-plot(eman, "EMA", ema_color == #000000 ? themetext : ema_color, 2)
-hline(0, "Zero", #787b86, 1, solid)
+plot(eman, "EMA", ema_color, 2)
+hline(0, "Zero", themelevel, 1, solid)
 hline(neutralUpper, "Neutral upper", na)
 hline(neutralLower, "Neutral lower", na)
 hline(overbought, "Overbought", na)
 hline(oversold, "Oversold", na)
-fill("Neutral upper", "Neutral lower", alpha(#787b86, 0.15))
+fill("Neutral upper", "Neutral lower", alpha(themezone, 0.15))
 fill("RSI 1", "RSI 2", alpha(c1, 0.35))
 fill("RSI 2", "RSI 3", alpha(c2, 0.35))
 plot(showClimaxDots and isRSIHigh ? rsi2n + 2.5 : na, "52W high", dot_high, 2.5, dots)
@@ -157,5 +97,5 @@ plot(showClimaxDots and isRSILow ? rsi2n - 2.5 : na, "52W low", dot_low, 2.5, do
 // The timeframe it is worked out on, by the newest bar: Pine's names, D, W, M or minutes.
 chartTF = interval >= 2419200000 ? "M" : interval >= 604800000 ? "W" : interval >= 86400000 ? "D" : str(round(interval / 60000))
 if islast {
-  tfLabel = label(bar, 0, "TF → " + (useTF ? resolution : chartTF), place = right, size = small, box = false)
+  tfLabel = label(bar, 0, "TF → " + (resolution != "" ? resolution : chartTF), place = right, size = small, box = false)
 }

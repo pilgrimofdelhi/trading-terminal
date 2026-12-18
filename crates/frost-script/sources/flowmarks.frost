@@ -11,8 +11,8 @@ input size = 5000000 min 1000 max 10000000000 "Size of a minute, USD"
 input grow = true "Grow it with the bar's minutes"
 input bought = true "Bought"
 input sold = true "Sold"
-input buyColor = #26a69a "Bought colour"
-input sellColor = #ef5350 "Sold colour"
+input buyColor = upcolor "Bought colour"
+input sellColor = downcolor "Sold colour"
 
 title("Net Taker Flow Marks · " + str(size / 1000000) + "M")
 minutes = max(interval / 60000, 1)

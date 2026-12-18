@@ -44,5 +44,5 @@ for j = 0 to 2 {
     }
   }
 }
-mark(fullHere, "", above, #f5efc8)
-mark(newHere, "", below, #9aa0a6)
+mark(fullHere, "", above, themehigh)
+mark(newHere, "", below, themeneutral)

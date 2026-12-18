@@ -2916,7 +2916,7 @@ impl Chart {
                 if c.background != 0 {
                     f.rect(cx, cy, w, row_h, self.ink(c.background));
                 }
-                let ink = if c.color != 0 { self.ink(c.color) } else { t.text };
+                let ink = if c.color != 0 { self.ink(c.color) } else if c.background != 0 { self.ink(c.background).over(t.label_background).ink() } else { t.text };
                 f.text(cx + 7.0, cy + row_h / 2.0, c.text.clone(), ink, Align::Left, Baseline::Middle, size, None, Some(plot));
             }
         }

@@ -24,13 +24,13 @@ input labelSize = "small" from "tiny", "small", "normal", "large" "Label size"
 // ---- Live preview: the swing still forming
 input showLiveSwing = true "Show live, unconfirmed swing"
 input avgTolerancePct = 20 min 1 max 100 step 1 "Near-average tolerance (%)"
-input liveUpColor = blue "Live up"
-input liveDownColor = orange "Live down"
-input nearAvgColor = yellow "Near-average colour"
+input liveUpColor = themeline4 "Live up"
+input liveDownColor = themeline1 "Live down"
+input nearAvgColor = themehigh "Near-average colour"
 
 // ---- Colours
-input upColor = green "Up"
-input downColor = red "Down"
+input upColor = upcolor "Up"
+input downColor = downcolor "Down"
 input lineWidth = 2 min 1 max 5 "Line width"
 
 // ---- Stats table
@@ -82,7 +82,7 @@ fn renderPoint(i) {
   newLabel = na
   if i == 0 {
     if showTag {
-      newLabel = label(barI, priceI, tag, color = highI == 1 ? upColor : downColor, textcolor = white, place = highI == 1 ? above : below, size = lsize)
+      newLabel = label(barI, priceI, tag, color = highI == 1 ? upColor : downColor, place = highI == 1 ? above : below, size = lsize)
     }
   } else {
     prevBar = ptBar.get(i - 1)
@@ -101,7 +101,7 @@ fn renderPoint(i) {
       durText = duration(ptTime.get(i) - prevTime)
       txt = txt == "" ? durText : txt + "\n" + durText
     }
-    newLabel = label(barI, priceI, txt, color = col, textcolor = white, place = highI == 1 ? above : below, size = lsize)
+    newLabel = label(barI, priceI, txt, color = col, place = highI == 1 ? above : below, size = lsize)
   }
   if legLine.size() <= i {
     legLine.push(newLine)
@@ -166,13 +166,13 @@ if not isna(pl) and pivotInRange {
 }
 
 // ---- The range shaded, its ends marked
-background(showRangeBox and time >= rangeStart and time <= rangeEnd ? alpha(blue, 0.05) : na)
+background(showRangeBox and time >= rangeStart and time <= rangeEnd ? alpha(themeline4, 0.05) : na)
 if islast and showRangeBox {
   startBar = barat(rangeStart)
   if not isna(startBar) {
-    startLine = line(startBar, low, startBar, high, color = alpha(gray, 0.5), style = dashed, extend = both)
+    startLine = line(startBar, low, startBar, high, color = alpha(themelevel, 0.5), style = dashed, extend = both)
   }
-  endLine = line(barat(rangeEnd), low, barat(rangeEnd), high, color = alpha(gray, 0.5), style = dashed, extend = both)
+  endLine = line(barat(rangeEnd), low, barat(rangeEnd), high, color = alpha(themelevel, 0.5), style = dashed, extend = both)
 }
 
 // ---- The average rise and drop, and how long each took, from the points in the range
@@ -247,20 +247,20 @@ if nPtsNow > 0 {
     if nearAvg {
       liveText = liveText + "\nNear avg " + (nextHigh == 1 ? "rise" : "drop")
     }
-    liveLabel = label(provExtremeBar, provExtreme, liveText, color = alpha(liveCol, 0.75), textcolor = white, place = nextHigh == 1 ? above : below, size = lsize)
+    liveLabel = label(provExtremeBar, provExtreme, liveText, color = alpha(liveCol, 0.75), place = nextHigh == 1 ? above : below, size = lsize)
   }
 }
 
 // ---- The stats table
 if islast and showStatsBox {
-  cell(0, 0, "Range swing stats", white, alpha(blue, 0.6))
-  cell(1, 0, "", white, alpha(blue, 0.6))
-  cell(0, 1, "Avg rise (after L)", gray)
+  cell(0, 0, "Range swing stats", na, alpha(themeline4, 0.6))
+  cell(1, 0, "", na, alpha(themeline4, 0.6))
+  cell(0, 1, "Avg rise (after L)", themetext)
   cell(1, 1, isna(avgUpPct) ? "n/a" : "+" + str(round(avgUpPct, 2)) + "%", upColor)
-  cell(0, 2, "Avg rise duration", gray)
+  cell(0, 2, "Avg rise duration", themetext)
   cell(1, 2, isna(avgUpDur) ? "n/a" : duration(avgUpDur), upColor)
-  cell(0, 3, "Avg drop (after H)", gray)
+  cell(0, 3, "Avg drop (after H)", themetext)
   cell(1, 3, isna(avgDnPct) ? "n/a" : str(round(avgDnPct, 2)) + "%", downColor)
-  cell(0, 4, "Avg drop duration", gray)
+  cell(0, 4, "Avg drop duration", themetext)
   cell(1, 4, isna(avgDnDur) ? "n/a" : duration(avgDnDur), downColor)
 }

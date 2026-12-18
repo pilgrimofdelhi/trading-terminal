@@ -28,20 +28,20 @@ was = trend
 trend = isna(range) ? trend : trend == -1 and close > down1 ? 1 : trend == 1 and close < up1 ? -1 : trend
 turned = trend != was and had
 
-plot(trend == 1 ? up : na, "Up trend", green, 2)
-plot(trend == -1 ? down : na, "Down trend", red, 2)
+plot(trend == 1 ? up : na, "Up trend", upcolor, 2)
+plot(trend == -1 ? down : na, "Down trend", downcolor, 2)
 plot(ohlc4, "Middle", na)
-fill("Up trend", "Middle", shading ? alpha(green, 0.12) : na)
-fill("Middle", "Down trend", shading ? alpha(red, 0.12) : na)
+fill("Up trend", "Middle", shading ? alpha(upcolor, 0.12) : na)
+fill("Middle", "Down trend", shading ? alpha(downcolor, 0.12) : na)
 buy = turned and trend == 1
 sell = turned and trend == -1
-plot(buy ? up : na, "Up trend begins", green, 4, dots)
-plot(sell ? down : na, "Down trend begins", red, 4, dots)
+plot(buy ? up : na, "Up trend begins", upcolor, 4, dots)
+plot(sell ? down : na, "Down trend begins", downcolor, 4, dots)
 if signals and buy {
-  label(bar, up, "Buy", color = green, textcolor = white, place = below, size = small)
+  label(bar, up, "Buy", color = upcolor, place = below, size = small)
 }
 if signals and sell {
-  label(bar, down, "Sell", color = red, textcolor = white, place = above, size = small)
+  label(bar, down, "Sell", color = downcolor, place = above, size = small)
 }
 alert(buy, "SuperTrend Buy")
 alert(sell, "SuperTrend Sell")

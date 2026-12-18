@@ -4,4 +4,4 @@
 pane own
 input length = 14 min 2 max 1000 "Length"
 range = bar == 0 ? high - low : max(high - low, abs(high - close[1]), abs(low - close[1]))
-plot(rma(range, length), "ATR", red)
+plot(rma(range, length), "ATR", theme5)

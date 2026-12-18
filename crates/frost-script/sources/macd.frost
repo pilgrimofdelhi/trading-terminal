@@ -8,5 +8,5 @@ input signal = 9 min 1 max 1000 "Signal length"
 gap = ema(close, fast) - ema(close, slow)
 average = ema(gap, signal)
 histogram(gap - average, "Histogram")
-plot(gap, "MACD", blue)
-plot(average, "Signal", orange)
+plot(gap, "MACD", themeline4)
+plot(average, "Signal", themeline1)

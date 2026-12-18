@@ -225,6 +225,11 @@ fn rgb(c: u32) -> u32 {
     c >> 8
 }
 
+/// A theme colour by its name, opaque.
+fn tok(name: &str) -> u32 {
+    compile::theme_ink_named(name).unwrap_or_else(|| panic!("no {name}"))
+}
+
 fn cell_text(out: &Output, col: u8, row: u8) -> String {
     out.table
         .as_ref()
@@ -243,7 +248,7 @@ fn each_compiles_with_its_pine_settings() {
     let defaults: Vec<f64> = d.inputs.iter().take(8).map(|i| i.default).collect();
     assert_eq!(
         defaults,
-        [0.0, 0.0, 10.0, 21.0, 30.0, 50.0, 100.0, 4.0],
+        [0.0, 1_000_001.0, 10.0, 21.0, 30.0, 50.0, 100.0, 4.0],
         "Pine's lengths and smoothing"
     );
     assert!(!d.own_pane);
@@ -299,12 +304,8 @@ fn ema_ribbon_is_pines_smoothed_emas_and_its_shade_reads_their_order() {
             1e-9,
         );
     }
-    assert_eq!(
-        line(&out, "EMA 5").color,
-        Some(compile::THEME_COLOURS[0].1),
-        "black reads as the theme's text"
-    );
-    assert_eq!(line(&out, "EMA 1").color, Some(0xff98_00ff));
+    assert_eq!(line(&out, "EMA 5").color, Some(tok("themeline5")), "Pine's black: the theme's line 5, its strongest ink");
+    assert_eq!(line(&out, "EMA 1").color, Some(tok("themeline1")));
     assert_eq!(out.fills.len(), 3);
     let colours = out.fills[0].colors.as_ref().expect("a shade a bar");
     let (mut bull, mut bear, mut flat) = (0, 0, 0);
@@ -312,13 +313,13 @@ fn ema_ribbon_is_pines_smoothed_emas_and_its_shade_reads_their_order() {
         let e: Vec<f64> = lines.iter().map(|l| l[i]).collect();
         let want = if e[0] > e[1] && e[1] > e[2] && e[2] > e[3] {
             bull += 1;
-            0x2166f0
+            rgb(tok("themebull2"))
         } else if e[0] < e[1] && e[1] < e[2] && e[2] < e[3] {
             bear += 1;
-            0xf23645
+            rgb(tok("themebear2"))
         } else {
             flat += 1;
-            0x787b86
+            rgb(tok("themeneutral"))
         };
         assert_eq!(rgb(colours[i]), want, "bar {i}");
         assert!((25..=26).contains(&(colours[i] & 255)), "transparency 90");
@@ -342,7 +343,7 @@ fn ema_ribbon_is_pines_smoothed_emas_and_its_shade_reads_their_order() {
 fn ema_ribbon_on_a_day_s_candles_is_pine_s_of_daily_closes() {
     let close = walk(7 * 300);
     let k = bars_of(hours(300), close.clone());
-    let out = k.run("emaribbon", &[1.0, 0.0]);
+    let out = k.run("emaribbon", &[1.0, 1_000_001.0]);
     let e1 = &line(&out, "EMA 1").values;
     // Each day's close is its last hour's.
     let daily: Vec<f64> = close.chunks(7).map(|d| d[6]).collect();
@@ -359,17 +360,18 @@ fn ema_ribbon_on_a_day_s_candles_is_pine_s_of_daily_closes() {
             );
         }
     }
-    // Inside a day, the day so far weighed onto the days before it.
+    // Inside a day, the day before's, closed (Pine's lookahead off on past bars); on the newest
+    // bar, the day so far weighed onto the days before it, as on a live bar.
     let (d, h) = (200, 2);
+    assert_eq!(e1[d * 7 + h], outer[d - 1]);
     let (a, b) = (2.0 / 11.0, 2.0 / 5.0);
+    let short = bars_of(k.time[..d * 7 + h + 1].to_vec(), close[..d * 7 + h + 1].to_vec());
+    let now = short.run("emaribbon", &[1.0, 1_000_001.0]);
     let x = close[d * 7 + h];
     let inner_now = a * x + (1.0 - a) * inner[d - 1];
     let want = b * inner_now + (1.0 - b) * outer[d - 1];
-    assert!(
-        (e1[d * 7 + h] - want).abs() < 1e-9 * want,
-        "{} against {want}",
-        e1[d * 7 + h]
-    );
+    let got = *line(&now, "EMA 1").values.last().unwrap();
+    assert!((got - want).abs() < 1e-9 * want, "{got} against {want}");
     assert_eq!(out.title.as_deref(), Some("EMA Ribbon · D"));
 }
 
@@ -456,11 +458,11 @@ fn rsi_ribbon_is_pine_s_and_marks_its_52_week_climaxes() {
     for i in 300..close.len() {
         let (v, e) = (r1.values[i], ema[i]);
         let want = if v > 0.0 && v > e {
-            0x0066ff
+            rgb(tok("themebull2"))
         } else if v < 0.0 && v < e {
-            0xff5252
+            rgb(tok("themebear2"))
         } else {
-            0x787b86
+            rgb(tok("themeneutral"))
         };
         assert_eq!(rgb(c1[i]), want, "bar {i}");
     }
@@ -487,14 +489,18 @@ fn rsi_ribbon_on_a_week_s_candles_is_pine_s_of_weekly_closes() {
     let out = k.run(
         "rsiribbon",
         &[
-            9.0, 14.0, 20.0, 50.0, 0.0, 2.0, 0.0, 2.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 5.0, -5.0, 20.0, -20.0, 2.0,
+            9.0, 14.0, 20.0, 50.0, 0.0, 2.0, 0.0, 2.0, 0.0, 2.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN, f64::NAN, f64::NAN, f64::NAN,
+            f64::NAN, f64::NAN, f64::NAN, 1.0, f64::NAN, f64::NAN, 5.0, -5.0, 20.0, -20.0, 2_000_001.0,
         ],
     );
     let weekly: Vec<f64> = close.chunks(5).map(|w| w[4]).collect();
     let want = pine_rsi(&weekly, 14);
     let rsi = &line(&out, "RSI 2").values;
+    // On a week's last day, that week's; on the days before it, the week before's.
     for (w, want) in want.iter().enumerate().filter(|(_, v)| !v.is_nan()) {
+        if (w + 1) * 5 + 3 < close.len() - 1 {
+            assert_eq!(rsi[w * 5 + 4], rsi[(w + 1) * 5 + 3]);
+        }
         let got = rsi[w * 5 + 4] + 50.0;
         assert!(
             (got - want).abs() < 1e-9 * want.max(1.0),
@@ -535,9 +541,9 @@ fn dpz_holds_each_bearish_turn_s_zone_and_colours_the_candles() {
             "bar {i}"
         );
         let candle = if rsi14[i] > 50.0 && close[i] > ema21[i] {
-            0x2662ff
+            rgb(tok("themebull2"))
         } else if rsi14[i] < 50.0 && close[i] < ema21[i] {
-            0xff0303
+            rgb(tok("themebear2"))
         } else {
             0
         };
@@ -545,9 +551,9 @@ fn dpz_holds_each_bearish_turn_s_zone_and_colours_the_candles() {
         assert_eq!(
             rgb(fill[i]),
             if close[i] > zone_high {
-                0x2962ff
+                rgb(tok("themebull2"))
             } else {
-                0xff5252
+                rgb(tok("themebear2"))
             },
             "bar {i}"
         );
@@ -607,8 +613,8 @@ fn trend_strength_is_pine_s_slopes_with_its_state_and_climaxes() {
             pine_ema(&norm, 5)
         })
         .collect();
-    let bulls = [0xbbd9fb, 0x90bff9, 0x5b9cf6, 0x1848cc];
-    let bears = [0xfccbcd, 0xfaa1a4, 0xf7525f, 0xd62728];
+    let bulls = ["themebull1", "themebull2", "themebull3", "themebull4"].map(|t| rgb(tok(t)));
+    let bears = ["themebear1", "themebear2", "themebear3", "themebear4"].map(|t| rgb(tok(t)));
     for (k, s) in smooth.iter().enumerate() {
         let p = line(&out, &format!("EMA {}", k + 1));
         close_to(&p.title, &p.values, s, 1e-9);
@@ -672,13 +678,15 @@ fn trend_strength_is_pine_s_slopes_with_its_state_and_climaxes() {
 }
 
 #[test]
-fn trend_strength_light_colours_are_the_other_set() {
+fn trend_strength_takes_the_theme_s_ramps_and_its_box_reads_on_any() {
+    // No Dark and Light setting: the theme's ramps are pale to deep on a dark chart, deep to pale on a light one.
+    let d = describe(src("trendstrength")).unwrap();
+    assert_eq!(d.inputs[0].name, "ema1_len");
     let k = bars_of(days(400), walk(400));
-    let out = k.run("trendstrength", &[1.0]);
-    let p = line(&out, "EMA 1");
-    let c = p.colors.as_ref().unwrap();
-    let i = (200..400).find(|i| p.values[*i] >= 0.0).unwrap();
-    assert_eq!(rgb(c[i]), 0x0b4cc0);
+    let out = k.run("trendstrength", &[]);
+    let cell = &out.table.as_ref().unwrap().cells[0];
+    assert_eq!(cell.color, 0, "its text whichever of dark and light reads on its box");
+    assert!([1, 2].contains(&cell.background) || cell.background >> 16 == 1, "the theme's up or down: {:x}", cell.background);
 }
 
 #[test]

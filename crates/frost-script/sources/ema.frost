@@ -5,4 +5,4 @@ input length = 50 min 2 max 1000 "Length"
 weight = 2 / (length + 1)
 start = sma(close, length)
 average = isna(average[1]) ? start : weight * close + (1 - weight) * average[1]
-plot(average, "EMA", blue)
+plot(average, "EMA", themeline4)
