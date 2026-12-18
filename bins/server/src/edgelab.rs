@@ -34,7 +34,8 @@ use tradoor_codec::Period;
 use tradoor_core::time::{DAY, MINUTE};
 use tradoor_core::{Candle, Interval};
 use tradoor_edgelab::data::{day_str, session_open_ms};
-use tradoor_edgelab::{DataSource, Day, DayBar, Filter, Progress, Quarter, RunConfig, RunResult, StockInfo, Variant};
+use tradoor_edgelab::config::Mode;
+use tradoor_edgelab::{DataSource, Day, DayBar, Filter, Progress, Quarter, RunConfig, RunResult, StockInfo, Variant, VariantResult};
 use tradoor_store::{now_ms, DataDir};
 use tradoor_venues::{MarketRef, Venue};
 
@@ -104,6 +105,8 @@ impl Lru {
 /// Each stock's ticker by its symbol (the bhavcopy's listing), and a stock's corporate actions.
 pub type Listing = Arc<dyn Fn() -> HashMap<String, String> + Send + Sync>;
 pub type Actions = Arc<dyn Fn(&str) -> Daily + Send + Sync>;
+/// Every kept day's delivery by NSE ticker (bhavcopy.rs's delivery files).
+pub type Delivery = Arc<dyn Fn() -> HashMap<String, Vec<(i64, f64, f64)>> + Send + Sync>;
 
 /// The server's stores as Edge Lab reads them. One per run (its caches are the run's).
 pub struct ServerSource {
@@ -114,6 +117,7 @@ pub struct ServerSource {
     actions: Actions,
     files: Mutex<Lru>,
     daily_of: Mutex<HashMap<String, Arc<Daily>>>,
+    delivery: Option<Delivery>,
 }
 
 fn market(symbol: &str) -> Option<MarketRef> {
@@ -136,7 +140,14 @@ impl ServerSource {
             actions,
             files: Mutex::new(Lru::default()),
             daily_of: Mutex::new(HashMap::new()),
+            delivery: None,
         }
+    }
+
+    /// With the delivery files' history, for the delivery screens.
+    pub fn with_delivery(mut self, d: Delivery) -> Self {
+        self.delivery = Some(d);
+        self
     }
 
     fn ticker_of(&self, symbol: &str) -> String {
@@ -207,8 +218,8 @@ impl DataSource for ServerSource {
             .filter(|s| s.ends_with("_NS") && dir.join(s).join("1d").is_dir())
             .map(|symbol| {
                 let ticker = self.ticker_of(&symbol);
-                let sector = crate::sectors::Map::get().class_of(&ticker).sector;
-                StockInfo { symbol, ticker, sector }
+                let class = crate::sectors::Map::get().class_of(&ticker);
+                StockInfo { symbol, ticker, sector: class.sector, industry: class.industry }
             })
             .collect();
         out.sort_by(|a, b| a.symbol.cmp(&b.symbol));
@@ -243,6 +254,16 @@ impl DataSource for ServerSource {
     fn intraday_span(&self, symbol: &str) -> Option<(Day, Day)> {
         let (a, b) = self.intraday.span(symbol, Interval::M5)?;
         Some((tradoor_edgelab::data::day_of_ms(a), tradoor_edgelab::data::day_of_ms(b)))
+    }
+
+    fn delivery(&self) -> HashMap<String, Vec<(Day, f64, f64)>> {
+        let Some(d) = &self.delivery else { return HashMap::new() };
+        let by_ticker = d();
+        self.tickers.iter().filter_map(|(symbol, ticker)| by_ticker.get(ticker).map(|v| (symbol.clone(), v.clone()))).collect()
+    }
+
+    fn benchmark_daily(&self, name: &str) -> Vec<DayBar> {
+        if name.ends_with("_NSEI") && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') { self.day_bars(name) } else { Vec::new() }
     }
 }
 
@@ -291,6 +312,16 @@ pub struct RunMeta {
     pub carry: bool,
     pub variants: Vec<VariantMeta>,
     pub error: Option<String>,
+    /// What the run tested; old runs are the universe mode.
+    #[serde(default)]
+    pub mode: Mode,
+    /// Shortlist runs: pairs run, judged and passed as an edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairs: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judged: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edges: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -351,6 +382,11 @@ fn valid_id(id: &str) -> bool {
     (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
+/// A pair's file name: `{screen}~{model}.{exit}` as letters, digits, `-`, `~` and `.` only, never `..`.
+fn pair_file(pair: &str) -> Option<String> {
+    ((1..=80).contains(&pair.len()) && pair.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'~' | b'.')) && !pair.contains("..") && !pair.starts_with('.')).then(|| format!("{pair}.json"))
+}
+
 fn meta_of(id: &str, status: &str, created: i64, cfg: &RunConfig, result: Option<&RunResult>, error: Option<String>) -> RunMeta {
     RunMeta {
         id: id.into(),
@@ -360,11 +396,19 @@ fn meta_of(id: &str, status: &str, created: i64, cfg: &RunConfig, result: Option
         from: result.and_then(|r| r.from.clone()).or_else(|| cfg.from.clone()),
         to: result.and_then(|r| r.to.clone()).or_else(|| cfg.to.clone()),
         carry: cfg.carry,
-        variants: match result {
-            Some(r) => r.variants.iter().map(|v| VariantMeta { id: v.id.clone(), label: v.label.clone(), trades: v.summary.trades, expectancy_r: v.summary.expectancy_r, verdict: v.verdict.kind.clone() }).collect(),
-            None => cfg.variants.iter().map(|v| VariantMeta { id: v.id.clone(), label: v.label.clone(), trades: 0, expectancy_r: 0.0, verdict: String::new() }).collect(),
+        variants: match (cfg.mode, result) {
+            (Mode::Universe, Some(r)) => r.variants.iter().map(|v| VariantMeta { id: v.id.clone(), label: v.label.clone(), trades: v.summary.trades, expectancy_r: v.summary.expectancy_r, verdict: v.verdict.kind.clone() }).collect(),
+            (Mode::Universe, None) => cfg.variants.iter().map(|v| VariantMeta { id: v.id.clone(), label: v.label.clone(), trades: 0, expectancy_r: 0.0, verdict: String::new() }).collect(),
+            // A shortlist run lists its edges (the matrix holds the rest).
+            (Mode::Shortlists, Some(r)) => r.matrix.iter().flat_map(|m| m.cells.iter().filter(|c| c.verdict.kind == "edge").take(12).map(|c| VariantMeta { id: c.pair.clone(), label: c.pair.clone(), trades: c.trades, expectancy_r: c.expectancy_r, verdict: c.verdict.kind.clone() })).collect(),
+            (Mode::Momentum, Some(r)) => r.momentum.iter().flat_map(|m| m.portfolios.iter().map(|p| VariantMeta { id: p.id.clone(), label: p.label.clone(), trades: p.rebalances, expectancy_r: p.metrics.cagr_pct, verdict: String::new() })).collect(),
+            _ => Vec::new(),
         },
         error,
+        mode: cfg.mode,
+        pairs: result.and_then(|r| r.matrix.as_ref()).map(|m| m.pairs),
+        judged: result.and_then(|r| r.matrix.as_ref()).map(|m| m.judged),
+        edges: result.and_then(|r| r.matrix.as_ref()).map(|m| m.edges),
     }
 }
 
@@ -398,6 +442,47 @@ impl EdgeLab {
 
     fn path(&self, id: &str) -> PathBuf {
         self.runs_dir().join(format!("{id}.json"))
+    }
+
+    /// A shortlist run's pairs, one file each (the main file holds the matrix).
+    fn pairs_dir(&self, id: &str) -> PathBuf {
+        self.runs_dir().join(format!("{id}.pairs"))
+    }
+
+    /// Writes a shortlist run's pairs to their own files and leaves the matrix in the result.
+    fn save_pairs(&self, id: &str, result: &mut RunResult) {
+        if result.mode != Mode::Shortlists || result.variants.is_empty() {
+            return;
+        }
+        let dir = self.pairs_dir(id);
+        if let Err(e) = tradoor_brokers::config::private_dir(&self.dir).and_then(|()| tradoor_brokers::config::private_dir(&dir)) {
+            return tracing::warn!(error = %e, "edgelab: a run's pairs could not be written");
+        }
+        for v in std::mem::take(&mut result.variants) {
+            let Some(name) = pair_file(&v.id) else { continue };
+            match serde_json::to_vec(&v) {
+                Ok(b) => {
+                    if let Err(e) = tradoor_brokers::config::write_private(&dir.join(name), &b) {
+                        tracing::warn!(error = %e, "edgelab: a pair could not be written");
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "edgelab: a pair could not be written"),
+            }
+        }
+    }
+
+    /// One pair of a shortlist run.
+    pub fn pair(&self, id: &str, pair: &str) -> Option<VariantResult> {
+        if !valid_id(id) {
+            return None;
+        }
+        let bytes = std::fs::read(self.pairs_dir(id).join(pair_file(pair)?)).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    fn remove_run(&self, id: &str) -> bool {
+        let _ = std::fs::remove_dir_all(self.pairs_dir(id));
+        std::fs::remove_file(self.path(id)).is_ok()
     }
 
     fn save(&self, f: &RunFile) {
@@ -502,6 +587,10 @@ impl EdgeLab {
                 }
             };
             tracing::info!(id = run_id, status, secs = started.elapsed().as_secs(), "edgelab: run ended");
+            let mut result = result;
+            if let Some(r) = result.as_mut() {
+                me.save_pairs(&run_id, r);
+            }
             let file = RunFile { meta: meta_of(&run_id, status, now, &cfg, result.as_ref(), error), config: cfg, result };
             me.save(&file);
             *me.job.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -529,12 +618,12 @@ impl EdgeLab {
         if self.job.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|j| j.id == id) {
             return Err(ApiError(StatusCode::CONFLICT, "the run is running: cancel it first".into()));
         }
-        Ok(valid_id(id) && std::fs::remove_file(self.path(id)).is_ok())
+        Ok(valid_id(id) && self.remove_run(id))
     }
 
     fn prune(&self) {
         for m in self.metas().into_iter().filter(|m| m.status != "running").skip(KEEP) {
-            let _ = std::fs::remove_file(self.path(&m.id));
+            self.remove_run(&m.id);
         }
     }
 
@@ -569,6 +658,65 @@ impl EdgeLab {
             Some(json!({ "runId": f.meta.id, "finishedAt": f.meta.finished_at, "from": found.from, "to": found.to, "summary": found.summary, "outSample": found.out_sample, "verdict": found.verdict }))
         });
         json!({ "list": list, "tested": tested })
+    }
+}
+
+impl EdgeLab {
+    /// Today's names of the pairs that passed as an edge in the newest finished
+    /// shortlist run: each pair's screen run on the latest close, with the pair's
+    /// tested figures. Nothing is added anywhere: the page adds names to the Trade
+    /// Plan only when the owner ticks them and confirms.
+    pub fn today_pairs(&self) -> Value {
+        let Some(f) = self.metas().into_iter().filter(|m| m.status == "done" && m.mode == Mode::Shortlists).find_map(|m| self.load(&m.id)) else {
+            return json!({ "run": null, "pairs": [] });
+        };
+        let Some(mx) = f.result.as_ref().and_then(|r| r.matrix.as_ref()) else { return json!({ "run": null, "pairs": [] }) };
+        let run = json!({ "id": f.meta.id, "finishedAt": f.meta.finished_at, "from": f.meta.from, "to": f.meta.to, "pairs": mx.pairs, "judged": mx.judged, "edges": mx.edges, "expectedFalse": mx.expected_false });
+        let passed: Vec<&tradoor_edgelab::matrix::Cell> = mx.cells.iter().filter(|c| c.verdict.kind == "edge").collect();
+        if passed.is_empty() {
+            return json!({ "run": run, "pairs": [] });
+        }
+        let mut cfg = f.config.clone();
+        cfg.settings = self.defaults().settings;
+        let mut screens: Vec<String> = passed.iter().filter_map(|c| mx.rows.get(c.row).map(|r| r.id.clone())).collect();
+        screens.sort();
+        screens.dedup();
+        cfg.shortlist.screens = screens;
+        let latest = tradoor_edgelab::shortlist::latest_lists((self.source)().as_ref(), &cfg);
+        let as_of = latest.as_ref().map(|l| day_str(l.0));
+        let lists: HashMap<String, Vec<tradoor_edgelab::shortlist::ListName>> = latest.map(|l| l.1.into_iter().collect()).unwrap_or_default();
+        let models: HashMap<String, tradoor_edgelab::config::Model> = cfg.shortlist.models.iter().flat_map(|m| m.columns().into_iter().map(|(id, _)| (id, m.model))).collect();
+        let pairs: Vec<Value> = passed
+            .iter()
+            .map(|c| {
+                let row = &mx.rows[c.row];
+                let col = mx.cols.get(c.col).cloned().unwrap_or_default();
+                let model = models.get(&col.id).copied();
+                let names: Vec<Value> = lists
+                    .get(&row.id)
+                    .map(|l| {
+                        l.iter()
+                            .take(60)
+                            .map(|(symbol, ticker, rank, facts)| {
+                                // The dip trades only names pulled back at this close.
+                                let signal = match (model, facts) {
+                                    (Some(m @ tradoor_edgelab::config::Model::Dip { .. }), Some(fx)) => Some(tradoor_edgelab::swing::is_dip(&m, fx)),
+                                    _ => None,
+                                };
+                                json!({ "symbol": symbol, "ticker": ticker, "rank": rank, "close": facts.map(|f| f.close), "signal": signal })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                json!({
+                    "pair": c.pair, "screen": row.id, "screenName": row.name, "column": col.id, "label": col.label,
+                    "intraday": model.is_some_and(|m| m.is_intraday()),
+                    "trades": c.trades, "expectancyR": c.expectancy_r, "winRate": c.win_rate, "ci90": c.ci90, "ciAdj": c.ci_adj,
+                    "oosTrades": c.oos_trades, "oosExpectancyR": c.oos_expectancy_r, "verdict": c.verdict, "names": names,
+                })
+            })
+            .collect();
+        json!({ "run": run, "asOf": as_of, "pairs": pairs })
     }
 }
 
@@ -658,7 +806,9 @@ pub fn router<S>(api: EdgeLabApi) -> Router<S> {
         .route("/runs", get(runs).post(start))
         .route("/runs/{id}", get(run_get).delete(run_delete))
         .route("/runs/{id}/cancel", post(run_cancel))
+        .route("/runs/{id}/pairs/{pair}", get(pair_get))
         .route("/today", get(today))
+        .route("/today/pairs", get(today_pairs))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .with_state(api)
 }
@@ -716,6 +866,18 @@ async fn run_get(State(api): State<EdgeLabApi>, headers: HeaderMap, UrlPath(id):
     owner(&api, headers).await?;
     let lab = api.lab.clone();
     blocking(move || lab.get(&id)).await?.map(Json).ok_or_else(|| ApiError::not_found("no such run"))
+}
+
+async fn pair_get(State(api): State<EdgeLabApi>, headers: HeaderMap, UrlPath((id, pair)): UrlPath<(String, String)>) -> ApiResult<Json<VariantResult>> {
+    owner(&api, headers).await?;
+    let lab = api.lab.clone();
+    blocking(move || lab.pair(&id, &pair)).await?.map(Json).ok_or_else(|| ApiError::not_found("no such pair"))
+}
+
+async fn today_pairs(State(api): State<EdgeLabApi>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    owner(&api, headers).await?;
+    let lab = api.lab.clone();
+    Ok(Json(blocking(move || lab.today_pairs()).await?))
 }
 
 async fn run_cancel(State(api): State<EdgeLabApi>, headers: HeaderMap, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Value>> {

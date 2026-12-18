@@ -316,3 +316,86 @@ fn snapshot() {
     let tested = json!({ "runId": file.meta.id, "finishedAt": file.meta.finished_at, "from": found.from, "to": found.to, "summary": found.summary, "outSample": found.out_sample, "verdict": found.verdict });
     std::fs::write(out.join("today.json"), json!({ "list": list, "tested": tested }).to_string()).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shortlist_and_momentum_runs_through_the_api() {
+    let dir = temp_dir("modes");
+    let _gone = Gone(dir.clone());
+    write_market(&dir, &generate(Spec { stocks: 16, days: 330, intraday_days: 90, ..Spec::default() }));
+    let lab = lab_on(&dir);
+    let app: axum::Router = axum::Router::new().nest("/api/edgelab", router(EdgeLabApi { lab: lab.clone(), auth: auth() }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = reqwest::Client::new();
+    let url = |p: &str| format!("http://{addr}/api/edgelab{p}");
+    for p in ["/runs/x/pairs/gainers~pdh.rb", "/today/pairs"] {
+        assert_eq!(http.get(url(p)).send().await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED, "{p}");
+        assert_eq!(http.get(url(p)).header("x-who", "other").send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN, "{p}");
+    }
+    let get = |p: String| {
+        let http = http.clone();
+        async move { http.get(p).header("x-who", "owner").send().await.unwrap().text().await.unwrap().parse::<Value>().unwrap() }
+    };
+    let setups = get(url("/setups")).await;
+    assert!(setups["screens"].as_array().unwrap().iter().any(|s| s["id"] == "trend-template" && s["default"] == true));
+    assert!(setups["screens"].as_array().unwrap().iter().any(|s| s["id"] == "losers" && s["default"] == false && s["bearish"] == true));
+    assert!(setups["screens"].as_array().unwrap().iter().any(|s| s["id"] == "quality" && s["untestable"].is_string()));
+    assert_eq!(setups["models"].as_array().unwrap().len(), 3);
+    let wait = |id: String| {
+        let get = get.clone();
+        let url = url.clone();
+        async move {
+            for _ in 0..1200 {
+                let v = get(url(&format!("/runs/{id}"))).await;
+                if v["status"] != "running" {
+                    return v;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Value::Null
+        }
+    };
+    // An untestable screen is refused with the reason.
+    let res = http.post(url("/runs")).header("x-who", "owner").body(r#"{"mode": "shortlists", "shortlist": {"screens": ["quality"]}}"#).send().await.unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(res.text().await.unwrap().contains("cannot be tested"));
+    let body = json!({ "mode": "shortlists", "bootstrap": 200, "shortlist": { "screens": ["gainers", "inside-day"], "minTrades": 10, "models": [
+        { "id": "pdh", "label": "S1", "model": { "kind": "pdh" }, "exits": [{ "kind": "rulebook" }, { "kind": "holdClose" }] },
+        { "id": "dip", "label": "Dip", "model": tradoor_edgelab::config::DIP_DEFAULT },
+    ] } });
+    let res = http.post(url("/runs")).header("x-who", "owner").body(body.to_string()).send().await.unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::ACCEPTED);
+    let id = res.text().await.unwrap().parse::<Value>().unwrap()["id"].as_str().unwrap().to_string();
+    let done = wait(id.clone()).await;
+    assert_eq!(done["status"], "done", "{}", done["error"]);
+    assert_eq!(done["mode"], "shortlists");
+    assert_eq!(done["pairs"], 6);
+    let mx = &done["result"]["matrix"];
+    assert_eq!((mx["rows"].as_array().unwrap().len(), mx["cols"].as_array().unwrap().len(), mx["cells"].as_array().unwrap().len()), (2, 3, 6));
+    assert_eq!(done["result"]["variants"].as_array().unwrap().len(), 0, "the pairs live in their own files");
+    // A pair's full result, the same verdict as its cell.
+    let cell = &mx["cells"][0];
+    let pair = get(url(&format!("/runs/{id}/pairs/{}", cell["pair"].as_str().unwrap()))).await;
+    assert_eq!(pair["id"], cell["pair"]);
+    assert_eq!(pair["verdict"], cell["verdict"]);
+    assert!(pair["trades"].is_array());
+    assert_eq!(http.get(url(&format!("/runs/{id}/pairs/..%2F..%2Fx"))).header("x-who", "owner").send().await.unwrap().status(), reqwest::StatusCode::NOT_FOUND);
+    // Today: the newest shortlist run and its passing pairs (none need pass on synthetic data).
+    let today = get(url("/today/pairs")).await;
+    assert_eq!(today["run"]["id"], id.as_str());
+    assert!(today["pairs"].is_array());
+    // Momentum: two scores with and without the regime filter, NIFTY as the benchmark.
+    let res = http.post(url("/runs")).header("x-who", "owner").body(r#"{"mode": "momentum", "momentum": {"universe": 20, "topN": 5}}"#).send().await.unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::ACCEPTED);
+    let mid = res.text().await.unwrap().parse::<Value>().unwrap()["id"].as_str().unwrap().to_string();
+    let done = wait(mid.clone()).await;
+    assert_eq!(done["status"], "done", "{}", done["error"]);
+    let mo = &done["result"]["momentum"];
+    assert_eq!(mo["portfolios"].as_array().unwrap().len(), 4);
+    assert_eq!(mo["benchmarks"][0]["id"], "nifty50");
+    // Deleting a shortlist run takes its pairs with it.
+    assert!(dir.join(format!("edgelab/runs/{id}.pairs")).is_dir());
+    assert_eq!(http.delete(url(&format!("/runs/{id}"))).header("x-who", "owner").send().await.unwrap().status(), reqwest::StatusCode::NO_CONTENT);
+    assert!(!dir.join(format!("edgelab/runs/{id}.pairs")).exists());
+}

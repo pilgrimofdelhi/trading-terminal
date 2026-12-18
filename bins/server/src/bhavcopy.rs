@@ -960,6 +960,11 @@ impl Bhavcopy {
         self.analysis.read().unwrap_or_else(|e| e.into_inner()).delivery.get(ticker).cloned()
     }
 
+    /// Every kept day's delivery by NSE ticker, oldest first (Edge Lab's shortlists read it point in time).
+    pub fn delivery_history(&self) -> HashMap<String, Vec<(i64, f64, f64)>> {
+        self.delivery_by_ticker(DELIVERY_DAYS)
+    }
+
     /// The last `days_wanted` days' delivery by NSE ticker, oldest first.
     fn delivery_by_ticker(&self, days_wanted: usize) -> HashMap<String, Vec<(i64, f64, f64)>> {
         let mut out: HashMap<String, Vec<(i64, f64, f64)>> = HashMap::new();
