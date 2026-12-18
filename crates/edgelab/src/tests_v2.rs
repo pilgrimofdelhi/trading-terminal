@@ -1,0 +1,346 @@
+//! The shortlist mode, the entry models and momentum: hand-made sessions and
+//! whole runs on the synthetic market.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use tradoor_core::Candle;
+use tradoor_core::time::MINUTE;
+
+use crate::config::{ExitVariant, Mode, Model, ModelSpec, OrbStop, RunConfig, ShortlistConfig, Variant, DIP_DEFAULT, ORB_PAPER};
+use crate::data::{Day, parse_day, session_open_ms};
+use crate::prepare::Calendar;
+use crate::setup::{PDH_BREAKOUT, setup_of};
+use crate::sim::{Case, EntryMeta, MarketDay, VariantSim};
+use crate::synth::{Spec, SynthMarket, generate};
+
+fn day() -> Day {
+    parse_day("2024-06-03").unwrap()
+}
+
+fn at(slot: i64) -> i64 {
+    session_open_ms(day()) + slot * 5 * MINUTE
+}
+
+fn candle(t: i64, o: f64, h: f64, l: f64, c: f64) -> Candle {
+    Candle { open_time: t, open: o, high: h, low: l, close: c, volume: 1000.0, quote_volume: None, taker_buy: None }
+}
+
+/// 75 bars: the given ones by slot, the rest flat at the last close.
+fn session(given: &[(i64, f64, f64, f64, f64)], start: f64) -> Vec<Candle> {
+    let by: HashMap<i64, (f64, f64, f64, f64)> = given.iter().map(|&(s, o, h, l, c)| (s, (o, h, l, c))).collect();
+    let mut last = start;
+    (0..75)
+        .map(|s| {
+            let (o, h, l, c) = by.get(&s).copied().unwrap_or((last, last, last, last));
+            last = c;
+            candle(at(s), o, h, l, c)
+        })
+        .collect()
+}
+
+fn case(bars: Vec<Candle>, atr: f64) -> Case {
+    let n = bars.len();
+    Case { cand: 0, stock: 1, symbol: Arc::from("S1_NS"), sector: None, bars, rvol: vec![Some(1.0); n], trail0: tradoor_engine::Trail5m::new(24), pdh: 101.0, atr: Some(atr) }
+}
+
+fn book(model: Model, exit: ExitVariant) -> VariantSim {
+    let cfg = Arc::new(RunConfig::default());
+    VariantSim::new(Variant { id: "o".into(), label: "o".into(), filters: vec![] }, cfg, setup_of(PDH_BREAKOUT).unwrap()).with_model(model, exit, true)
+}
+
+fn run(b: &mut VariantSim, c: &Case) {
+    b.run_day(&MarketDay { day: day(), ..MarketDay::default() }, &[(c, EntryMeta { rank: Some(1), or_rvol: Some(3.0), ..EntryMeta::default() })]);
+}
+
+/// The first 5 minutes: 100 → 100.8, range 99.9–101.0, closing up.
+fn orb_day(after: &[(i64, f64, f64, f64, f64)]) -> Vec<Candle> {
+    let mut given = vec![(0, 100.0, 101.0, 99.9, 100.8)];
+    given.extend_from_slice(after);
+    session(&given, 100.8)
+}
+
+#[test]
+fn orb_buys_the_break_of_the_range_high_with_a_stop_order() {
+    // The 09:30 bar trades up through 101.05 (a tick over the range's high): filled there plus slippage.
+    let c = case(orb_day(&[(3, 100.8, 101.6, 100.7, 101.5)]), 6.0);
+    let mut b = book(ORB_PAPER, ExitVariant::HoldClose);
+    run(&mut b, &c);
+    assert_eq!(b.trades.len(), 1, "{:?}", b.counters);
+    let t = &b.trades[0];
+    assert!((t.entry_price - 101.05 * 1.0005).abs() < 1e-9, "{}", t.entry_price);
+    assert_eq!(t.entry_ts, at(3) + 2 * MINUTE, "the walk reaches the trigger on its way to the high");
+    // Stop: 10% of the daily ATR (6) under the fill, to a tick: 101.10 − 0.6 → 100.50.
+    assert_eq!(t.initial_stop, 100.5);
+    assert_eq!(t.stop_basis, "atrFrac");
+    assert_eq!((t.exit_reason.as_str(), t.exit_ts), ("squareOff", at(72)), "held to the close");
+    assert_eq!(b.counters.stops_placed, 1);
+    // The opening range's low instead: 99.85 (a tick under 99.9).
+    let m = Model::Orb { minutes: 5, top_k: 20, require_up: true, stop: OrbStop::OrLow };
+    let mut b = book(m, ExitVariant::HoldClose);
+    run(&mut b, &c);
+    assert_eq!(b.trades[0].initial_stop, 99.85);
+    assert_eq!(b.trades[0].stop_basis, "orLow");
+}
+
+#[test]
+fn orb_fills_a_gap_at_the_open_and_never_before_the_range_is_done() {
+    // A gap above the trigger at 09:25: bought at that open plus slippage.
+    let c = case(orb_day(&[(2, 102.0, 102.5, 101.8, 102.2)]), 6.0);
+    let mut b = book(ORB_PAPER, ExitVariant::HoldClose);
+    run(&mut b, &c);
+    assert!((b.trades[0].entry_price - 102.0 * 1.0005).abs() < 1e-9);
+    assert_eq!(b.trades[0].entry_ts, at(2));
+    // The 15-minute range: the 09:20 bar's high (103) is inside it; no entry before 09:30.
+    let m = Model::Orb { minutes: 15, top_k: 20, require_up: false, stop: OrbStop::OrLow };
+    let c = case(session(&[(0, 100.0, 101.0, 99.9, 100.8), (1, 100.8, 103.0, 100.5, 102.0), (2, 102.0, 102.4, 101.5, 101.9), (3, 101.9, 103.5, 101.9, 103.4)], 100.0), 6.0);
+    let mut b = book(m, ExitVariant::HoldClose);
+    run(&mut b, &c);
+    assert_eq!(b.trades.len(), 1);
+    assert_eq!(b.trades[0].entry_ts, at(3) + 2 * MINUTE);
+    assert!((b.trades[0].entry_price - 103.05 * 1.0005).abs() < 1e-9);
+    assert_eq!(b.trades[0].initial_stop, 99.85);
+}
+
+#[test]
+fn orb_needs_an_up_range_and_a_break_before_the_window_ends() {
+    // The range closed down (100 → 99.95): no order when the up range is required.
+    let down = case(session(&[(0, 100.0, 101.0, 99.9, 99.95), (3, 100.0, 102.0, 100.0, 101.8)], 99.95), 6.0);
+    let mut b = book(ORB_PAPER, ExitVariant::HoldClose);
+    run(&mut b, &down);
+    assert_eq!((b.trades.len(), b.counters.stops_placed), (0, 0));
+    // Never reaching the trigger: the order lapses at the window's end, counted.
+    let flat = case(orb_day(&[]), 6.0);
+    let mut b = book(ORB_PAPER, ExitVariant::HoldClose);
+    run(&mut b, &flat);
+    assert_eq!((b.trades.len(), b.counters.untriggered), (0, 1));
+    // A break at 14:05 (slot 58) is after the window: no trade.
+    let late = case(orb_day(&[(58, 100.8, 102.0, 100.8, 101.9)]), 6.0);
+    let mut b = book(ORB_PAPER, ExitVariant::HoldClose);
+    run(&mut b, &late);
+    assert_eq!(b.trades.len(), 0);
+}
+
+#[test]
+fn exit_variants_take_the_same_trade_off_differently() {
+    // S1 at 100.5 (PDH 100): up 4.5%, then back to 101 by the close.
+    let mut given = vec![(0, 99.5, 99.8, 99.0, 99.6), (1, 99.6, 100.6, 99.5, 100.5), (2, 100.6, 101.0, 100.5, 100.9)];
+    for s in 3..20 {
+        let p = 100.9 + (s - 2) as f64 * 0.25;
+        given.push((s, p - 0.25, p + 0.05, p - 0.3, p));
+    }
+    given.push((20, 105.15, 105.2, 103.0, 103.2));
+    for s in 21..75 {
+        given.push((s, 103.2 - (s - 21) as f64 * 0.04, 103.25 - (s - 21) as f64 * 0.04, 103.0 - (s - 21) as f64 * 0.04 - 0.2, 103.2 - (s - 20) as f64 * 0.04));
+    }
+    let bars = session(&given, 99.5);
+    let mut rv = vec![Some(1.0); 75];
+    rv[1] = Some(3.0);
+    let c = Case { rvol: rv, pdh: 100.0, ..case(bars, 2.0) };
+    let mut out = HashMap::new();
+    for e in [ExitVariant::Rulebook, ExitVariant::HoldClose, ExitVariant::TrailOnly, ExitVariant::WideTrail { atr_mult: 3.0 }] {
+        let mut b = book(Model::Pdh, e);
+        run(&mut b, &c);
+        assert_eq!(b.trades.len(), 1, "{e:?}: {:?}", b.counters);
+        out.insert(e.id(), b.trades[0].clone());
+    }
+    let rb = &out["rb"];
+    assert!(rb.partial && rb.legs.len() == 2, "the rulebook books half at +4%: {:?}", rb.legs);
+    let close = &out["close"];
+    assert!(!close.partial && close.legs.len() == 1 && close.exit_reason == "squareOff", "stop only: {} {:?}", close.exit_reason, close.legs);
+    let trail = &out["trail"];
+    assert!(!trail.partial && trail.exit_reason == "trail", "trail only: {}", trail.exit_reason);
+    // The wider trail gives back more, or holds on longer.
+    let wide = &out["wide30"];
+    assert!(!wide.partial && wide.exit_ts >= trail.exit_ts, "{} {}", wide.exit_ts, trail.exit_ts);
+    // Same entry for all four.
+    assert!(out.values().all(|t| t.entry_price == rb.entry_price && t.initial_stop == rb.initial_stop));
+}
+
+fn market() -> SynthMarket {
+    generate(Spec { stocks: 30, days: 420, intraday_days: 120, ..Spec::default() })
+}
+
+fn shortlist_cfg(screens: &[&str], models: Vec<ModelSpec>) -> RunConfig {
+    RunConfig { mode: Mode::Shortlists, bootstrap: 200, shortlist: ShortlistConfig { screens: screens.iter().map(|s| s.to_string()).collect(), models, min_trades: 20, family_alpha: 0.05 }, ..RunConfig::default() }
+}
+
+#[test]
+fn a_list_is_the_live_screens_output_as_of_the_close_before() {
+    let m = market();
+    let cfg = RunConfig { min_avg_value_cr: 0.0, min_price: 0.0, shortlist: ShortlistConfig { screens: vec!["top-picks".into(), "trend-template".into(), "gainers".into(), "ti65".into(), "inside-day".into()], ..ShortlistConfig::default() }, ..RunConfig::default() };
+    let cal = Calendar::new(m.nifty.iter().map(|b| b.day).collect());
+    let p = cal.days.len() - 40;
+    let lists = crate::lists::build(&m, &cfg, &m.stocks, &cal, p, p, false, &AtomicBool::new(false), &|_, _| {}).unwrap();
+    // The live screens on the stocks' bars up to that close (the server's own call).
+    let bars: Vec<Vec<tradoor_screens::Bar>> = m
+        .stocks
+        .iter()
+        .map(|s| m.daily[&s.symbol].iter().filter(|b| b.day <= cal.days[p]).map(|b| tradoor_screens::Bar { day: b.day, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }).collect())
+        .collect();
+    let fins: Vec<Option<tradoor_screens::Fundamentals>> = m.stocks.iter().map(|s| m.quarters.get(&s.symbol).and_then(|q| crate::lists::fundamentals_on(q, cal.days[p], cfg.fundamentals_lag_days))).collect();
+    let bench: HashMap<i64, f64> = m.nifty.iter().filter(|b| b.day <= cal.days[p]).map(|b| (b.day, b.close)).collect();
+    // Each stock's sector's three months against NIFTY, from the day's stocks (as the server does).
+    let n3 = {
+        let c: Vec<f64> = m.nifty.iter().filter(|b| b.day <= cal.days[p]).map(|b| b.close).collect();
+        (c[c.len() - 1] / c[c.len() - 64] - 1.0) * 100.0
+    };
+    let mut by_sector: HashMap<String, (f64, u32)> = HashMap::new();
+    for (k, b) in bars.iter().enumerate() {
+        let w = &b[b.len().saturating_sub(tradoor_screens::KEPT)..];
+        if w.len() > 63 {
+            let e = by_sector.entry(m.stocks[k].sector.clone().unwrap()).or_default();
+            e.0 += (w[w.len() - 1].close / w[w.len() - 64].close - 1.0) * 100.0;
+            e.1 += 1;
+        }
+    }
+    let listed: Vec<tradoor_screens::Listed<'_>> = m
+        .stocks
+        .iter()
+        .enumerate()
+        .map(|(k, s)| tradoor_screens::Listed {
+            market: s.symbol.clone(),
+            ticker: s.ticker.clone(),
+            name: None,
+            bars: &bars[k][bars[k].len().saturating_sub(tradoor_screens::KEPT)..],
+            delivery: &[],
+            fin: fins[k].as_ref(),
+            group: by_sector.get(s.sector.as_deref().unwrap()).map(|(a, n)| a / *n as f64 - n3),
+            sector: None,
+        })
+        .collect();
+    let live = tradoor_screens::run(&listed, Some(&bench));
+    let mut checked = 0;
+    for (k, id) in cfg.shortlist.screens.iter().enumerate() {
+        let want: Vec<String> = live.iter().find(|s| s.id == id).unwrap().hits.iter().map(|h| h.market.clone()).collect();
+        let got: Vec<String> = lists.by_day[p].as_ref().unwrap()[k].iter().map(|s| m.stocks[*s as usize].symbol.clone()).collect();
+        if id == "top-picks" {
+            assert_eq!(got[..want.len().min(got.len())], want[..], "Top Picks: the live 15 lead the whole list");
+        } else {
+            assert_eq!(got, want, "{id}: the same names in the same order");
+        }
+        checked += got.len();
+    }
+    assert!(checked > 20, "the lists are not all empty: {checked}");
+    // Nothing after the close is read: tomorrow's bars changed, the list is the same.
+    let mut later = m.clone();
+    for bars in later.daily.values_mut() {
+        for b in bars.iter_mut().filter(|b| b.day > cal.days[p]) {
+            b.close *= 1.5;
+            b.high *= 1.5;
+            b.volume *= 9.0;
+        }
+    }
+    for b in later.nifty.iter_mut().filter(|b| b.day > cal.days[p]) {
+        b.close *= 0.5;
+    }
+    let again = crate::lists::build(&later, &cfg, &later.stocks, &cal, p, p, false, &AtomicBool::new(false), &|_, _| {}).unwrap();
+    assert_eq!(again.by_day[p], lists.by_day[p]);
+}
+
+#[test]
+fn a_shortlist_run_trades_each_pair_on_its_own_list() {
+    let m = market();
+    let models = vec![
+        ModelSpec { id: "pdh".into(), label: "S1".into(), model: Model::Pdh, exits: vec![ExitVariant::Rulebook, ExitVariant::HoldClose] },
+        ModelSpec { id: "orb".into(), label: "ORB".into(), model: Model::Orb { minutes: 5, top_k: 5, require_up: false, stop: OrbStop::OrLow }, exits: vec![ExitVariant::HoldClose] },
+        ModelSpec { id: "dip".into(), label: "Dip".into(), model: DIP_DEFAULT, exits: vec![] },
+    ];
+    let cfg = shortlist_cfg(&["gainers", "inside-day", "universe", "top-picks"], models);
+    cfg.validate().unwrap();
+    let phases = std::sync::Mutex::new(Vec::new());
+    let r = crate::run(&m, &cfg, &AtomicBool::new(false), &|p| phases.lock().unwrap().push(p.phase.clone())).unwrap();
+    let mx = r.matrix.as_ref().unwrap();
+    assert_eq!((mx.rows.len(), mx.cols.len(), mx.cells.len(), r.variants.len()), (4, 4, 16, 16));
+    assert_eq!(r.mode, Mode::Shortlists);
+    assert!(r.warnings.iter().any(|w| w.contains("16 pairs tested")), "{:?}", r.warnings);
+    let trades: usize = r.variants.iter().map(|v| v.summary.trades).sum();
+    assert!(trades > 30, "{trades}");
+    // Each pair's trades were on its list at the previous close (rank given), in the period.
+    let cal = Calendar::new(m.nifty.iter().map(|b| b.day).collect());
+    let lists = crate::lists::build(&m, &cfg, &m.stocks, &cal, 0, cal.days.len() - 2, false, &AtomicBool::new(false), &|_, _| {}).unwrap();
+    for (v, cell) in r.variants.iter().zip(&mx.cells) {
+        assert_eq!(v.id, cell.pair);
+        assert_eq!(v.verdict, cell.verdict);
+        for t in &v.trades {
+            let ci = cal.pos(parse_day(&t.day).unwrap()).unwrap();
+            let list = lists.for_trading(ci, cell.row);
+            let stock = m.stocks.iter().position(|s| s.symbol == t.symbol).unwrap() as u32;
+            let pos = list.iter().position(|s| *s == stock);
+            assert!(pos.is_some(), "{} traded {} on {} off its list", v.id, t.symbol, t.day);
+            if mx.rows[cell.row].id != "universe" {
+                assert_eq!(t.meta.rank, pos.map(|p| p as u32 + 1));
+            }
+            assert!(t.day.as_str() >= r.from.as_deref().unwrap());
+        }
+    }
+    // The ORB pairs trade only stocks in play; the dip pairs hold overnight on delivery charges.
+    let orb: Vec<_> = r.variants.iter().filter(|v| v.id.ends_with("orb.close")).flat_map(|v| &v.trades).collect();
+    assert!(orb.iter().all(|t| t.meta.or_rvol.is_some_and(|x| x > 1.0) && t.stop_basis == "orLow"));
+    let dips: Vec<_> = r.variants.iter().filter(|v| v.id.ends_with("~dip")).flat_map(|v| &v.trades).collect();
+    assert!(dips.iter().all(|t| t.exit_day >= t.day));
+    // Same data, same answer.
+    let again = crate::run(&m, &cfg, &AtomicBool::new(false), &|_| {}).unwrap();
+    assert_eq!(again, r);
+    let ph = phases.lock().unwrap();
+    assert_eq!((ph.first().map(String::as_str), ph.last().map(String::as_str)), (Some("lists"), Some("done")));
+}
+
+#[test]
+fn old_runs_and_configs_read_as_the_universe_mode() {
+    // A run saved before the modes: no mode, no matrix, no momentum.
+    let mut old = serde_json::to_value(crate::RunResult { setup: "pdh-breakout".into(), ..crate::RunResult::default() }).unwrap();
+    let o = old.as_object_mut().unwrap();
+    o.remove("mode");
+    assert!(!o.contains_key("matrix") && !o.contains_key("momentum"));
+    let r: crate::RunResult = serde_json::from_value(old).unwrap();
+    assert_eq!((r.mode, r.matrix.is_none(), r.momentum.is_none()), (Mode::Universe, true, true));
+    let c: RunConfig = serde_json::from_str(r#"{"from":"2024-01-01"}"#).unwrap();
+    assert_eq!(c.mode, Mode::Universe);
+    c.validate().unwrap();
+}
+
+#[test]
+fn a_momentum_run_against_nifty() {
+    let m = generate(Spec { stocks: 60, days: 700, intraday_days: 0, ..Spec::default() });
+    let cfg = RunConfig { mode: Mode::Momentum, momentum: crate::config::MomentumConfig { universe: 40, top_n: 8, ..Default::default() }, ..RunConfig::default() };
+    cfg.validate().unwrap();
+    let r = crate::run(&m, &cfg, &AtomicBool::new(false), &|_| {}).unwrap();
+    let mo = r.momentum.as_ref().unwrap();
+    assert_eq!(mo.portfolios.len(), 4, "two scores, with and without the regime filter");
+    assert_eq!(mo.benchmarks.len(), 1, "NIFTY 50; no NIFTY 200 kept");
+    let n = mo.benchmarks[0].curve.len();
+    for p in &mo.portfolios {
+        assert_eq!(p.curve.len(), n);
+        assert!(p.rebalances >= 15, "{}", p.rebalances);
+        assert!(p.metrics.turnover_pct.unwrap() > 0.0 && p.metrics.costs.unwrap() > 0.0);
+        assert!(p.avg_names <= 8.0);
+        assert!(!p.years.is_empty() && p.years.iter().all(|y| y.bench_pct.is_some()));
+    }
+    // Before the first rebalance's next open nothing is held: the first point is the capital.
+    assert_eq!(mo.portfolios[0].curve[0].1, cfg.settings.capital);
+    assert!(r.warnings[0].starts_with("Survivorship"));
+    let again = crate::run(&m, &cfg, &AtomicBool::new(false), &|_| {}).unwrap();
+    assert_eq!(again, r);
+}
+
+/// How long a shortlist run takes on a larger synthetic market (run by hand: `-- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn time_a_shortlist_run() {
+    let m = generate(Spec { stocks: 200, days: 600, intraday_days: 250, ..Spec::default() });
+    let cfg = RunConfig { mode: Mode::Shortlists, shortlist: ShortlistConfig::default(), ..RunConfig::default() };
+    let t = std::time::Instant::now();
+    let phase = std::sync::Mutex::new((String::new(), std::time::Instant::now()));
+    let r = crate::run(&m, &cfg, &AtomicBool::new(false), &|p| {
+        let mut g = phase.lock().unwrap();
+        if g.0 != p.phase {
+            eprintln!("{} after {:?}", p.phase, t.elapsed());
+            *g = (p.phase.clone(), std::time::Instant::now());
+        }
+    })
+    .unwrap();
+    let mx = r.matrix.unwrap();
+    eprintln!("{} pairs, {} judged, {} trades, {} cases in {:?}", mx.pairs, mx.judged, r.variants.iter().map(|v| v.summary.trades).sum::<usize>(), r.data.cases, t.elapsed());
+}

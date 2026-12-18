@@ -40,8 +40,12 @@ fn session(given: &[(i64, f64, f64, f64, f64)], start: f64) -> Vec<Candle> {
 }
 
 /// 120 flat bars before the session at `px`, for the trail's warm-up.
-fn seed(px: f64) -> Vec<Candle> {
-    (0..120).map(|i| candle(session_open_ms(day() - 3) + i * 5 * MINUTE, px, px + 0.05, px - 0.05, px)).collect()
+fn seed(px: f64) -> tradoor_engine::Trail5m {
+    let mut t = tradoor_engine::Trail5m::new(tradoor_engine::Settings::default().trail_ema);
+    for i in 0..120 {
+        t.update(&candle(session_open_ms(day() - 3) + i * 5 * MINUTE, px, px + 0.05, px - 0.05, px), 1.0);
+    }
+    t
 }
 
 fn case(stock: u32, bars: Vec<Candle>, rvol_at: &[(usize, f64)], pdh: f64) -> Case {
@@ -49,7 +53,7 @@ fn case(stock: u32, bars: Vec<Candle>, rvol_at: &[(usize, f64)], pdh: f64) -> Ca
     for &(i, r) in rvol_at {
         rvol[i] = Some(r);
     }
-    Case { cand: 0, stock, symbol: Arc::from(format!("S{stock}_NS").as_str()), sector: Some(Arc::from("Tests")), bars, rvol, seed: seed(pdh - 1.0), pdh, atr: None }
+    Case { cand: 0, stock, symbol: Arc::from(format!("S{stock}_NS").as_str()), sector: Some(Arc::from("Tests")), bars, rvol, trail0: seed(pdh - 1.0), pdh, atr: None }
 }
 
 fn cfg(edit: impl FnOnce(&mut RunConfig)) -> Arc<RunConfig> {
@@ -369,17 +373,24 @@ fn rvol_at_a_bar_reads_only_what_came_before() {
     let setup = setup_of(PDH_BREAKOUT).unwrap();
     let p = crate::prepare::prepare(&m, &cfg, setup, &AtomicBool::new(false), &|_, _| {}).unwrap();
     let (k, c) = p.candidates.iter().enumerate().rev().find(|(_, c)| p.intraday[c.stock as usize].is_some_and(|(a, _)| c.day > a + 60)).unwrap();
-    let before = crate::run::load_case(&m, &p, c, k).unwrap();
+    let before = crate::run::load_case(&m, &p, c, k, cfg.settings.trail_ema).unwrap();
     // A later bar of the same session made enormous: the earlier readings do not move.
     let sym = p.symbols[c.stock as usize].to_string();
     let bars = m.intraday.get_mut(&sym).unwrap();
     let i = bars.iter().position(|b| day_of_ms(b.open_time) == c.day).unwrap() + 40;
     bars[i].volume *= 1000.0;
-    let after = crate::run::load_case(&m, &p, c, k).unwrap();
+    bars[i].close *= 1.01;
+    let after = crate::run::load_case(&m, &p, c, k, cfg.settings.trail_ema).unwrap();
     assert_eq!(before.rvol[..40], after.rvol[..40]);
     assert_ne!(before.rvol[40], after.rvol[40]);
-    // And the day's own bars are not in its baseline or its warm-up.
-    assert!(after.seed.iter().all(|b| day_of_ms(b.open_time) < c.day));
+    // And the day's own bars are not in its warm-up: the trail is warmed on the 120 bars before the day.
+    let prior: Vec<Candle> = m.intraday[&sym].iter().filter(|b| day_of_ms(b.open_time) < c.day).copied().collect();
+    let mut expect = tradoor_engine::Trail5m::new(cfg.settings.trail_ema);
+    for b in &prior[prior.len() - 120..] {
+        expect.update(b, 1.0);
+    }
+    assert_eq!(after.trail0, expect);
+    assert_eq!(before.trail0, after.trail0);
 }
 
 #[test]

@@ -59,6 +59,9 @@ pub struct Summary {
     pub cagr_pct: Option<f64>,
     /// Bootstrap 90% interval of the expectancy, R.
     pub ci90: Option<[f64; 2]>,
+    /// The bootstrap's standard error of the expectancy (the resampled means' spread), R.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_r: Option<f64>,
     pub enough: bool,
     pub days: usize,
     pub from: Option<String>,
@@ -146,6 +149,11 @@ pub fn bootstrap_ci(rs: &[f64], iterations: u32, seed: u64) -> Option<[f64; 2]> 
 /// and a count: one day's trades), the groups resampled whole: a cluster
 /// bootstrap, honest when items inside a group move together.
 pub fn bootstrap_ci_grouped(groups: &[(f64, usize)], iterations: u32, seed: u64) -> Option<[f64; 2]> {
+    bootstrap_grouped(groups, iterations, seed).map(|b| b.0)
+}
+
+/// [`bootstrap_ci_grouped`]'s interval and the resampled means' standard deviation (the standard error).
+pub fn bootstrap_grouped(groups: &[(f64, usize)], iterations: u32, seed: u64) -> Option<([f64; 2], f64)> {
     let items: usize = groups.iter().map(|g| g.1).sum();
     if groups.len() < 2 || items < 2 || iterations == 0 {
         return None;
@@ -163,7 +171,9 @@ pub fn bootstrap_ci_grouped(groups: &[(f64, usize)], iterations: u32, seed: u64)
         })
         .collect();
     means.sort_by(f64::total_cmp);
-    Some([quantile(&means, 0.05), quantile(&means, 0.95)])
+    let m = mean(&means);
+    let sd = (means.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (means.len().max(2) - 1) as f64).sqrt();
+    Some(([quantile(&means, 0.05), quantile(&means, 0.95)], sd))
 }
 
 /// Trades' net R summed by entry day: the groups of [`bootstrap_ci_grouped`].
@@ -233,6 +243,7 @@ pub fn summarise(trades: &[&TradeRecord], equity: &[EquityPoint], capital: f64, 
     let years = days as f64 / 250.0;
     let cagr = (years >= 0.25 && capital > 0.0 && end > 0.0).then(|| ((end / capital).powf(1.0 / years) - 1.0) * 100.0);
     let seed = 0x5eed_0000 ^ n as u64;
+    let boot = bootstrap_grouped(&by_day(trades), bootstrap, seed);
     Summary {
         trades: n,
         wins: wins.len(),
@@ -256,7 +267,8 @@ pub fn summarise(trades: &[&TradeRecord], equity: &[EquityPoint], capital: f64, 
         exposure_pct: if days > 0 { held.len() as f64 / days as f64 * 100.0 } else { 0.0 },
         return_pct: if capital > 0.0 { net / capital * 100.0 } else { 0.0 },
         cagr_pct: cagr,
-        ci90: bootstrap_ci_grouped(&by_day(trades), bootstrap, seed),
+        ci90: boot.map(|b| b.0),
+        se_r: boot.map(|b| b.1),
         enough: n >= MIN_TRADES,
         days,
         from: equity.first().map(|e| day_str(e.day)),

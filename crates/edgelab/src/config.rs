@@ -90,9 +90,317 @@ pub fn growth_variants(min_pct: f64) -> Vec<Variant> {
 /// The most variants one run may compare.
 pub const MAX_VARIANTS: usize = 6;
 
+/// What a run tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    /// A setup and its variants on every liquid stock (the first Edge Lab).
+    #[default]
+    Universe,
+    /// Every screen chosen as a daily shortlist, point in time, crossed with every entry model chosen: each pair its own book.
+    Shortlists,
+    /// A cross-sectional momentum portfolio on daily bars against NIFTY.
+    Momentum,
+}
+
+/// Where an opening-range breakout's stop goes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum OrbStop {
+    /// The opening range's low.
+    OrLow,
+    /// A fraction of the daily ATR(14) below the entry (Zarattini, Barbon & Aziz use 10%).
+    #[serde(rename_all = "camelCase")]
+    AtrFrac { frac: f64 },
+}
+
+/// What makes a dip in a strong stock.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DipTrigger {
+    /// This many lower closes in a row.
+    DownDays { n: u32 },
+    /// RSI(2) of the closes under this (Connors).
+    Rsi2 { below: f64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DipEntry {
+    /// At the next session's open.
+    Open,
+    /// A buy limit this many percent under the signal day's close, for the next session only.
+    LimitBelow { pct: f64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DipStop {
+    /// Under the lowest low of the last three sessions up to the signal.
+    PullbackLow,
+    /// This many daily ATR(14) under the entry.
+    Atr { mult: f64 },
+}
+
+/// An entry model: how a stock on a list gets in. Each runs with every shortlist chosen (or the whole universe).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Model {
+    /// S1, the rulebook's: a 5-min close above the previous day's high with RVol ≥ 2, its stop and size.
+    Pdh,
+    /// An opening-range breakout on the stocks in play (Zarattini, Barbon & Aziz 2024).
+    #[serde(rename_all = "camelCase")]
+    Orb {
+        /// The opening range: the first 5, 15 or 30 minutes.
+        minutes: u32,
+        /// In play: the list's this many with the highest opening-range volume against its 14-session average.
+        top_k: u32,
+        /// Only when the opening range closed up.
+        require_up: bool,
+        stop: OrbStop,
+    },
+    /// Buy the dip in a strong stock: a pullback above the 50-day average, held a few days as delivery.
+    #[serde(rename_all = "camelCase")]
+    Dip {
+        trigger: DipTrigger,
+        entry: DipEntry,
+        stop: DipStop,
+        /// Out at the next open after a close above this many days' average close.
+        exit_ma: u32,
+        /// Out at the next open after this many sessions held.
+        max_days: u32,
+        /// Bought on margin (MTF, interest charged) instead of cash (CNC).
+        mtf: bool,
+    },
+}
+
+/// How an intraday model's trade comes off (the dip model has its own exits).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ExitVariant {
+    /// 50% at +4%, the stop to breakeven, the rest on the 5-min EMA − ATR trail; 15:15 square-off.
+    Rulebook,
+    /// Only the stop, then the 15:15 square-off.
+    HoldClose,
+    /// The 5-min EMA − ATR trail from the entry, no partial, no breakeven.
+    TrailOnly,
+    /// The same trail, further away: EMA − this many 5-min ATRs.
+    #[serde(rename_all = "camelCase")]
+    WideTrail { atr_mult: f64 },
+}
+
+impl ExitVariant {
+    pub fn id(&self) -> String {
+        match self {
+            ExitVariant::Rulebook => "rb".into(),
+            ExitVariant::HoldClose => "close".into(),
+            ExitVariant::TrailOnly => "trail".into(),
+            ExitVariant::WideTrail { atr_mult } => format!("wide{}", (atr_mult * 10.0).round() as i64),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            ExitVariant::Rulebook => "rulebook exits".into(),
+            ExitVariant::HoldClose => "hold to close".into(),
+            ExitVariant::TrailOnly => "trail only".into(),
+            ExitVariant::WideTrail { atr_mult } => format!("wide trail {atr_mult}×ATR"),
+        }
+    }
+}
+
+impl Model {
+    pub fn is_intraday(&self) -> bool {
+        !matches!(self, Model::Dip { .. })
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        let ok = |v: f64, lo: f64, hi: f64| v.is_finite() && (lo..=hi).contains(&v);
+        match *self {
+            Model::Pdh => Ok(()),
+            Model::Orb { minutes, top_k, stop, .. } => {
+                if !matches!(minutes, 5 | 15 | 30) {
+                    return Err("the opening range is 5, 15 or 30 minutes".into());
+                }
+                if !(1..=200).contains(&top_k) {
+                    return Err("stocks in play: 1 to 200".into());
+                }
+                if let OrbStop::AtrFrac { frac } = stop
+                    && !ok(frac, 0.01, 3.0)
+                {
+                    return Err("the ORB stop's ATR fraction must be 0.01 to 3".into());
+                }
+                Ok(())
+            }
+            Model::Dip { trigger, entry, stop, exit_ma, max_days, .. } => {
+                match trigger {
+                    DipTrigger::DownDays { n } if !(1..=10).contains(&n) => return Err("down days: 1 to 10".into()),
+                    DipTrigger::Rsi2 { below } if !ok(below, 1.0, 50.0) => return Err("RSI(2) threshold: 1 to 50".into()),
+                    _ => {}
+                }
+                if let DipEntry::LimitBelow { pct } = entry
+                    && !ok(pct, 0.0, 10.0)
+                {
+                    return Err("the dip's limit: 0% to 10% under the close".into());
+                }
+                if let DipStop::Atr { mult } = stop
+                    && !ok(mult, 0.2, 10.0)
+                {
+                    return Err("the dip's stop: 0.2 to 10 ATR".into());
+                }
+                if !(2..=50).contains(&exit_ma) || !(1..=60).contains(&max_days) {
+                    return Err("the dip's exit average 2 to 50 days, its time stop 1 to 60 sessions".into());
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// An entry model as a column family of the matrix: its id, a label, and the exits it runs with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSpec {
+    pub id: String,
+    pub label: String,
+    pub model: Model,
+    /// Intraday models: one column per exit (none: the rulebook's). The dip model ignores them.
+    #[serde(default)]
+    pub exits: Vec<ExitVariant>,
+}
+
+impl ModelSpec {
+    /// The columns: (column id, the exit; none for the dip).
+    pub fn columns(&self) -> Vec<(String, Option<ExitVariant>)> {
+        if !self.model.is_intraday() {
+            return vec![(self.id.clone(), None)];
+        }
+        let exits = if self.exits.is_empty() { vec![ExitVariant::Rulebook] } else { self.exits.clone() };
+        exits.into_iter().map(|e| (format!("{}.{}", self.id, e.id()), Some(e))).collect()
+    }
+}
+
+/// The paper-like ORB: 5-minute range, the 20 most in play, a stop 10% of ATR under the entry.
+pub const ORB_PAPER: Model = Model::Orb { minutes: 5, top_k: 20, require_up: true, stop: OrbStop::AtrFrac { frac: 0.1 } };
+/// The dip by default: RSI(2) under 10 above the 50-day, bought at the open, 2 ATR stop, out above the 5-day average or after 10 sessions.
+pub const DIP_DEFAULT: Model = Model::Dip { trigger: DipTrigger::Rsi2 { below: 10.0 }, entry: DipEntry::Open, stop: DipStop::Atr { mult: 2.0 }, exit_ma: 5, max_days: 10, mtf: false };
+
+/// The entry models offered, each with its exits (the panel's presets).
+pub fn model_presets() -> Vec<ModelSpec> {
+    let all_exits = vec![ExitVariant::Rulebook, ExitVariant::HoldClose, ExitVariant::TrailOnly, ExitVariant::WideTrail { atr_mult: 2.0 }];
+    vec![
+        ModelSpec { id: "pdh".into(), label: "S1 · PDH breakout".into(), model: Model::Pdh, exits: all_exits.clone() },
+        ModelSpec { id: "orb5".into(), label: "ORB 5m · in play".into(), model: ORB_PAPER, exits: vec![ExitVariant::HoldClose, ExitVariant::Rulebook] },
+        ModelSpec { id: "dip".into(), label: "Dip in a strong stock".into(), model: DIP_DEFAULT, exits: vec![] },
+    ]
+}
+
+/// The whole liquid universe as a row of the matrix (a list of every stock that passes the liquidity floor).
+pub const UNIVERSE_ROW: &str = "universe";
+
+/// Screens bearish by nature: offered, not chosen by default.
+pub const BEARISH_SCREENS: [&str; 6] = ["losers", "low52", "death-cross", "burst4-down", "gap-down", "rsi-overbought"];
+
+/// Screens that cannot be tested honestly: they read figures kept only as they are today.
+pub const UNTESTABLE_SCREENS: [(&str, &str); 1] = [("quality", "ROE, ROCE and debt are kept only as screener.in shows them today, not as they were")];
+
+/// The shortlist mode's choices.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ShortlistConfig {
+    /// Screen ids (tradoor-screens' and `top-picks`), and `universe` for the whole liquid universe.
+    pub screens: Vec<String>,
+    pub models: Vec<ModelSpec>,
+    /// A pair needs this many trades before it can be judged.
+    pub min_trades: usize,
+    /// The family's error rate for Holm's correction, one-sided (0.05 matches a 90% two-sided interval's lower bound).
+    pub family_alpha: f64,
+}
+
+impl Default for ShortlistConfig {
+    fn default() -> Self {
+        Self { screens: default_screens(), models: model_presets(), min_trades: 50, family_alpha: 0.05 }
+    }
+}
+
+/// Every long-bias screen that can be tested: the default rows.
+pub fn default_screens() -> Vec<String> {
+    let mut v = vec!["top-picks".to_string()];
+    v.extend(tradoor_screens::RULES.iter().map(|r| r.0).filter(|id| !BEARISH_SCREENS.contains(id) && !UNTESTABLE_SCREENS.iter().any(|u| u.0 == *id)).map(str::to_string));
+    v
+}
+
+/// Every screen a run may choose: Top Picks, the rules, the universe.
+pub fn known_screen(id: &str) -> bool {
+    id == "top-picks" || id == UNIVERSE_ROW || tradoor_screens::RULES.iter().any(|r| r.0 == id)
+}
+
+/// How momentum scores a stock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MomentumScore {
+    /// The 12-month return skipping the latest month (Jegadeesh & Titman).
+    #[default]
+    TwelveOne,
+    /// The 6- and 12-month returns over the year's volatility, z-scored and averaged (the Nifty200 Momentum 30 way).
+    VolAdjusted,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MomentumConfig {
+    pub scores: Vec<MomentumScore>,
+    /// Rebalance every this many months, on the month's last session (traded at the next open).
+    pub months: u32,
+    /// The universe: this many stocks by 6-month average traded value at each rebalance.
+    pub universe: usize,
+    /// Hold this many, equal weight.
+    pub top_n: usize,
+    /// A holding is kept while it ranks within this multiple of `topN`.
+    pub buffer: f64,
+    /// Also run each score with the regime filter: NIFTY above its 200-day average at the rebalance, else cash.
+    pub regime: bool,
+    /// Slippage a side, percent.
+    pub slippage_pct: f64,
+    /// The risk-free rate for Sharpe and Sortino, percent a year.
+    pub rf_pct: f64,
+}
+
+impl Default for MomentumConfig {
+    fn default() -> Self {
+        Self { scores: vec![MomentumScore::TwelveOne, MomentumScore::VolAdjusted], months: 1, universe: 300, top_n: 25, buffer: 1.5, regime: true, slippage_pct: 0.1, rf_pct: 6.0 }
+    }
+}
+
+impl MomentumConfig {
+    fn check(&self, errs: &mut Vec<String>) {
+        if self.scores.is_empty() || self.scores.len() > 2 {
+            errs.push("momentum: one or both scores".into());
+        }
+        if !(1..=12).contains(&self.months) {
+            errs.push("momentum: rebalance every 1 to 12 months".into());
+        }
+        if !(20..=3000).contains(&self.universe) || !(5..=100).contains(&self.top_n) || self.top_n * 2 > self.universe {
+            errs.push("momentum: a universe of 20 to 3000, top 5 to 100, and the universe at least twice the top".into());
+        }
+        if !(self.buffer.is_finite() && (1.0..=3.0).contains(&self.buffer)) {
+            errs.push("momentum: the buffer is 1 to 3 times the top".into());
+        }
+        if !(self.slippage_pct.is_finite() && (0.0..=2.0).contains(&self.slippage_pct)) || !(self.rf_pct.is_finite() && (0.0..=20.0).contains(&self.rf_pct)) {
+            errs.push("momentum: slippage 0% to 2%, risk-free 0% to 20%".into());
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RunConfig {
+    /// What the run tests; old runs (no mode) are the universe mode.
+    pub mode: Mode,
+    /// The shortlist mode's screens and entry models.
+    pub shortlist: ShortlistConfig,
+    /// The momentum portfolio's settings.
+    pub momentum: MomentumConfig,
     /// A setup's id ([`crate::setup::SETUPS`]).
     pub setup: String,
     /// Run side by side over the same data; at least one.
@@ -135,6 +443,9 @@ pub struct RunConfig {
 impl Default for RunConfig {
     fn default() -> Self {
         Self {
+            mode: Mode::Universe,
+            shortlist: ShortlistConfig::default(),
+            momentum: MomentumConfig::default(),
             setup: crate::setup::PDH_BREAKOUT.into(),
             variants: growth_variants(25.0),
             from: None,
@@ -217,6 +528,55 @@ impl RunConfig {
         }
         if !(0..=365).contains(&self.fundamentals_lag_days) {
             errs.push(format!("fundamentalsLagDays must be 0 to 365 (got {})", self.fundamentals_lag_days));
+        }
+        match self.mode {
+            Mode::Universe => {}
+            Mode::Shortlists => {
+                let sl = &self.shortlist;
+                if sl.screens.is_empty() || sl.screens.len() > 60 {
+                    errs.push(format!("1 to 60 screens, not {}", sl.screens.len()));
+                }
+                for id in &sl.screens {
+                    if !known_screen(id) {
+                        errs.push(format!("no screen called {id:?}"));
+                    } else if let Some((_, why)) = UNTESTABLE_SCREENS.iter().find(|u| u.0 == id) {
+                        errs.push(format!("the {id} screen cannot be tested: {why}"));
+                    }
+                }
+                if sl.models.is_empty() || sl.models.len() > 8 {
+                    errs.push(format!("1 to 8 entry models, not {}", sl.models.len()));
+                }
+                let mut ids = std::collections::HashSet::new();
+                for m in &sl.models {
+                    if m.id.is_empty() || m.id.len() > 16 || !m.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || !ids.insert(m.id.clone()) {
+                        errs.push(format!("model id {:?} must be 1 to 16 letters, digits or dashes, and unique", m.id));
+                    }
+                    if m.label.len() > 80 || m.exits.len() > 6 {
+                        errs.push(format!("model {:?}: a label of at most 80 characters and at most 6 exits", m.id));
+                    }
+                    if let Err(e) = m.model.check() {
+                        errs.push(format!("model {:?}: {e}", m.id));
+                    }
+                    for e in &m.exits {
+                        if let ExitVariant::WideTrail { atr_mult } = e
+                            && !(atr_mult.is_finite() && (0.2..=10.0).contains(atr_mult))
+                        {
+                            errs.push("a wide trail's ATR multiple must be 0.2 to 10".into());
+                        }
+                    }
+                }
+                let pairs: usize = sl.screens.len() * sl.models.iter().map(|m| m.columns().len()).sum::<usize>();
+                if pairs > 600 {
+                    errs.push(format!("at most 600 screen × model pairs in one run, not {pairs}"));
+                }
+                if !(10..=10_000).contains(&sl.min_trades) {
+                    errs.push("minTrades must be 10 to 10000".into());
+                }
+                if !(sl.family_alpha.is_finite() && (0.001..=0.2).contains(&sl.family_alpha)) {
+                    errs.push("familyAlpha must be 0.001 to 0.2".into());
+                }
+            }
+            Mode::Momentum => self.momentum.check(&mut errs),
         }
         if self.bootstrap > 20_000 {
             errs.push(format!("bootstrap must be at most 20000 (got {})", self.bootstrap));

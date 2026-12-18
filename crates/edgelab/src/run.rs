@@ -13,13 +13,14 @@ use serde::{Deserialize, Serialize};
 use tradoor_brokers::rvol::{baseline, rvol};
 use tradoor_core::Candle;
 use tradoor_core::time::MINUTE;
-use tradoor_engine::Sma;
+use tradoor_engine::{Sma, Trail5m};
 
 use crate::config::{RunConfig, Variant};
 use crate::data::{DataSource, Day, day_of_ms, day_str};
 use crate::prepare::{Candidate, PrepCounts, Prepared, passes, prepare};
 use crate::setup::setup_of;
 use crate::sim::{Case, Counters, EntryMeta, MarketDay, TradeRecord, VariantSim};
+pub use crate::sim::EquityPoint;
 use crate::stats::{self, Bin, CurvePoint, Row, Summary, Verdict};
 
 /// Sessions before a day whose 5-min bars make its RVol baseline (rvol.rs's look-back).
@@ -92,6 +93,9 @@ pub struct VariantResult {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunResult {
+    /// What was tested; old runs are the universe mode.
+    #[serde(default)]
+    pub mode: crate::config::Mode,
     pub setup: String,
     pub setup_name: String,
     pub from: Option<String>,
@@ -104,6 +108,12 @@ pub struct RunResult {
     /// What makes this run's figures less trustworthy than they look (shown above the results).
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// The shortlist mode's matrix (its pairs are `variants`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matrix: Option<crate::matrix::Matrix>,
+    /// The momentum mode's portfolios and benchmark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub momentum: Option<crate::momentum::MomentumResult>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -123,26 +133,40 @@ impl std::fmt::Display for RunError {
 }
 
 /// A candidate's session at 5-min: its bars, RVol at each close and the trail's warm-up.
-pub fn load_case(src: &dyn DataSource, p: &Prepared, c: &Candidate, index: usize) -> Result<Case, &'static str> {
+pub fn load_case(src: &dyn DataSource, p: &Prepared, c: &Candidate, index: usize, trail_ema: u32) -> Result<Case, &'static str> {
     let cal = &p.calendar.days;
     let first = cal[c.cal.saturating_sub(RVOL_LOOK_BACK)];
     let bars = src.intraday(&p.symbols[c.stock as usize], first, c.day);
-    let mut by_day: BTreeMap<Day, Vec<Candle>> = cal[c.cal.saturating_sub(RVOL_LOOK_BACK)..c.cal].iter().map(|d| (*d, Vec::new())).collect();
+    let (today, sessions) = split_sessions(bars, &cal[c.cal.saturating_sub(RVOL_LOOK_BACK)..c.cal], c.day);
+    let (bars, rvol, trail0) = session_case(today, &sessions, trail_ema)?;
+    Ok(Case { cand: index, stock: c.stock, symbol: p.symbols[c.stock as usize].clone(), sector: p.sectors[c.stock as usize].clone(), bars, rvol, trail0, pdh: c.pdh, atr: c.atr })
+}
+
+/// A stock's 5-min bars split into `day`'s (sorted) and each of `before`'s (calendar days, in order; empty where none).
+pub fn split_sessions(bars: Vec<Candle>, before: &[Day], day: Day) -> (Vec<Candle>, Vec<Vec<Candle>>) {
+    let mut by_day: BTreeMap<Day, Vec<Candle>> = before.iter().map(|d| (*d, Vec::new())).collect();
     let mut today = Vec::new();
     for b in bars {
         let d = day_of_ms(b.open_time);
-        if d == c.day {
+        if d == day {
             today.push(b);
         } else if let Some(v) = by_day.get_mut(&d) {
             v.push(b);
         }
     }
+    today.sort_by_key(|b| b.open_time);
+    (today, by_day.into_values().collect())
+}
+
+/// A session ready to trade from its bars and the sessions before it: RVol at
+/// each close against rvol.rs's baseline of those sessions (nothing after the
+/// bar read), and the 5-min trail warmed on the last 120 bars before it.
+#[allow(clippy::type_complexity)]
+pub fn session_case(today: Vec<Candle>, sessions: &[Vec<Candle>], trail_ema: u32) -> Result<(Vec<Candle>, Vec<Option<f64>>, Trail5m), &'static str> {
     if today.is_empty() {
         return Err("noIntraday");
     }
-    today.sort_by_key(|b| b.open_time);
-    let sessions: Vec<Vec<Candle>> = by_day.into_values().collect();
-    let Some(base) = baseline(&sessions) else { return Err("noBaseline") };
+    let Some(base) = baseline(sessions) else { return Err("noBaseline") };
     let mut cum = 0.0;
     let rv: Vec<Option<f64>> = today
         .iter()
@@ -151,11 +175,13 @@ pub fn load_case(src: &dyn DataSource, p: &Prepared, c: &Candidate, index: usize
             rvol(&base, cum, b.open_time + 5 * MINUTE).map(|r| r.rvol)
         })
         .collect();
-    let mut seed: Vec<Candle> = sessions.into_iter().flatten().collect();
-    if seed.len() > TRAIL_SEED {
-        seed.drain(..seed.len() - TRAIL_SEED);
+    let seed: Vec<&Candle> = sessions.iter().flatten().collect();
+    let mut trail = Trail5m::new(trail_ema);
+    for b in &seed[seed.len().saturating_sub(TRAIL_SEED)..] {
+        // The level is not kept: the multiple does not change the state.
+        trail.update(b, 1.0);
     }
-    Ok(Case { cand: index, stock: c.stock, symbol: p.symbols[c.stock as usize].clone(), sector: p.sectors[c.stock as usize].clone(), bars: today, rvol: rv, seed, pdh: c.pdh, atr: c.atr })
+    Ok((today, rv, trail))
 }
 
 fn meta_of(c: &Candidate, p: &Prepared) -> EntryMeta {
@@ -167,6 +193,32 @@ fn meta_of(c: &Candidate, p: &Prepared) -> EntryMeta {
         sales_yoy: c.growth.sales_yoy,
         profit_yoy: c.growth.profit_yoy,
         ..EntryMeta::default()
+    }
+}
+
+/// What the market said before and during session `day` (calendar index `cal_i`),
+/// with the daily bars of the stocks held overnight.
+pub fn market_day(src: &dyn DataSource, p: &Prepared, cfg: &RunConfig, cal_i: usize, day: Day, held_stocks: &HashSet<u32>) -> MarketDay {
+    let nifty_bars = src.index_intraday(day, day);
+    let prev = cal_i.checked_sub(1);
+    let nifty_closes: Vec<f64> = p.market.nifty[..cal_i].iter().flatten().map(|b| b.close).collect();
+    let mut held: HashMap<u32, (Option<crate::data::DayBar>, Option<f64>)> = HashMap::new();
+    for &st in held_stocks {
+        let bars = p.daily.get(&st);
+        let today = bars.and_then(|b| b.iter().find(|x| x.day == day).copied());
+        let prev_low = bars.and_then(|b| b.iter().rev().find(|x| x.day < day).map(|x| x.low));
+        held.insert(st, (today, prev_low));
+    }
+    MarketDay {
+        day,
+        nifty_bars,
+        nifty_prev_close: prev.and_then(|i| p.market.nifty[i]).map(|b| b.close),
+        nifty_open: p.market.nifty[cal_i].map(|b| b.open),
+        nifty_close: p.market.nifty[cal_i].map(|b| b.close),
+        nifty_sma: Sma::last_of(&nifty_closes, cfg.settings.market_sma),
+        nifty_above_sma: prev.and_then(|i| p.market.above_sma(i)),
+        breadth: prev.and_then(|i| p.market.breadth[i]),
+        held,
     }
 }
 
@@ -198,9 +250,18 @@ pub fn notes(cfg: &RunConfig) -> Vec<String> {
     n
 }
 
-/// Runs `cfg` over `src`. `progress` is called often; `cancel` is read between stocks and sessions.
+/// Runs `cfg` over `src` in its mode. `progress` is called often; `cancel` is read between stocks and sessions.
 pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<RunResult, RunError> {
     cfg.validate().map_err(RunError::Invalid)?;
+    match cfg.mode {
+        crate::config::Mode::Universe => run_universe(src, cfg, cancel, progress),
+        crate::config::Mode::Shortlists => crate::shortlist::run(src, cfg, cancel, progress),
+        crate::config::Mode::Momentum => crate::momentum::run(src, cfg, cancel, progress),
+    }
+}
+
+/// The universe mode: a setup and its variants over every liquid stock.
+fn run_universe(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<RunResult, RunError> {
     let setup = setup_of(&cfg.setup).ok_or_else(|| RunError::Invalid("no such setup".into()))?;
     let tick = |done: usize, total: usize| {
         if done.is_multiple_of(25) || done == total {
@@ -233,7 +294,6 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
     let mut considered = vec![0usize; sims.len()];
     let mut used = DataUsed { prep: p.counts.clone(), intraday_from: Some(day_str(i_from)), intraday_to: Some(day_str(i_to)), fundamentals_from: p.fundamentals_from.map(day_str), ..DataUsed::default() };
     let mut ci = p.candidates.partition_point(|c| c.day < start);
-    let nifty5 = |d: Day| src.index_intraday(d, d);
     let total = days.len();
     for (k, &(cal_i, day)) in days.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -264,7 +324,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
                 if !covered {
                     used.no_intraday += 1;
                 } else {
-                    match load_case(src, &p, c, ci) {
+                    match load_case(src, &p, c, ci, cfg.settings.trail_ema) {
                         Ok(case) => {
                             used.cases += 1;
                             cases.push((case, pass));
@@ -277,29 +337,9 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
             ci += 1;
         }
         // The market's day.
-        let nifty_bars = nifty5(day);
-        used.nifty_intraday_days += !nifty_bars.is_empty() as usize;
-        let prev = cal_i.checked_sub(1);
-        let nifty_closes: Vec<f64> = p.market.nifty[..cal_i].iter().flatten().map(|b| b.close).collect();
-        let mut held: HashMap<u32, (Option<crate::data::DayBar>, Option<f64>)> = HashMap::new();
         let held_stocks: HashSet<u32> = sims.iter().flat_map(|s| s.held_stocks()).collect();
-        for st in held_stocks {
-            let bars = p.daily.get(&st);
-            let today = bars.and_then(|b| b.iter().find(|x| x.day == day).copied());
-            let prev_low = bars.and_then(|b| b.iter().rev().find(|x| x.day < day).map(|x| x.low));
-            held.insert(st, (today, prev_low));
-        }
-        let m = MarketDay {
-            day,
-            nifty_bars,
-            nifty_prev_close: prev.and_then(|i| p.market.nifty[i]).map(|b| b.close),
-            nifty_open: p.market.nifty[cal_i].map(|b| b.open),
-            nifty_close: p.market.nifty[cal_i].map(|b| b.close),
-            nifty_sma: Sma::last_of(&nifty_closes, cfg.settings.market_sma),
-            nifty_above_sma: prev.and_then(|i| p.market.above_sma(i)),
-            breadth: prev.and_then(|i| p.market.breadth[i]),
-            held,
-        };
+        let m = market_day(src, &p, cfg, cal_i, day, &held_stocks);
+        used.nifty_intraday_days += !m.nifty_bars.is_empty() as usize;
         for (vi, sim) in sims.iter_mut().enumerate() {
             if day < starts[vi] {
                 continue;
@@ -324,6 +364,9 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
     let variants = sims.into_iter().enumerate().map(|(vi, sim)| result_of(sim, cfg, &all_days, starts[vi], watched[vi], no_fund[vi])).collect();
     progress(Progress { phase: "done".into(), done: total, total, ..Progress::default() });
     Ok(RunResult {
+        mode: crate::config::Mode::Universe,
+        matrix: None,
+        momentum: None,
         setup: setup.id().into(),
         setup_name: setup.name().into(),
         from: Some(day_str(days[0].1)),
@@ -412,28 +455,39 @@ pub fn breakdowns(trades: &[&TradeRecord]) -> BTreeMap<String, Vec<Row>> {
     b.insert("partial".into(), stats::breakdown(trades, |t| if t.partial { "Partial booked".into() } else { "No partial".into() }));
     b.insert("entryNo".into(), stats::breakdown(trades, |t| if t.meta.entry_no > 1 { "Re-entry".into() } else { "First entry".into() }));
     b.insert("stopBasis".into(), stats::breakdown(trades, |t| t.stop_basis.clone()));
+    if trades.iter().any(|t| t.meta.rank.is_some()) {
+        b.insert("rank".into(), stats::breakdown(trades, |t| bucket(t.meta.rank.map(f64::from), &[(1.0, "1–5"), (6.0, "6–15"), (16.0, "16–50"), (51.0, "51+")], "Unknown")));
+    }
+    if trades.iter().any(|t| t.meta.or_rvol.is_some()) {
+        b.insert("orRvol".into(), stats::breakdown(trades, |t| bucket(t.meta.or_rvol, &[(0.0, "< 2"), (2.0, "2–4"), (4.0, "4–8"), (8.0, "≥ 8")], "Unknown")));
+    }
     b
 }
 
 fn result_of(sim: VariantSim, cfg: &RunConfig, all_days: &[Day], start: Day, watched: usize, no_fund: usize) -> VariantResult {
-    let v: &Variant = &sim.variant;
+    result_from(&sim.variant, &sim.trades, &sim.equity, &sim.counters, cfg, all_days, start, watched, no_fund)
+}
+
+/// A book's result from its trades, its equity curve and its counters.
+#[allow(clippy::too_many_arguments)]
+pub fn result_from(v: &Variant, trades: &[TradeRecord], equity: &[crate::sim::EquityPoint], counters: &Counters, cfg: &RunConfig, all_days: &[Day], start: Day, watched: usize, no_fund: usize) -> VariantResult {
     let days: Vec<Day> = all_days.iter().copied().filter(|d| *d >= start).collect();
     let split = stats::split_day(&days, cfg.oos_fraction);
     let capital = cfg.settings.capital;
-    let refs: Vec<&TradeRecord> = sim.trades.iter().collect();
+    let refs: Vec<&TradeRecord> = trades.iter().collect();
     let is_in = |t: &&TradeRecord| split.is_none_or(|s| crate::data::parse_day(&t.day).unwrap_or(0) < s);
     let ins: Vec<&TradeRecord> = refs.iter().copied().filter(is_in).collect();
     let outs: Vec<&TradeRecord> = refs.iter().copied().filter(|t| !is_in(t)).collect();
-    let eq_in: Vec<_> = sim.equity.iter().copied().filter(|e| split.is_none_or(|s| e.day < s)).collect();
-    let eq_out: Vec<_> = sim.equity.iter().copied().filter(|e| split.is_some_and(|s| e.day >= s)).collect();
-    let summary = stats::summarise(&refs, &sim.equity, capital, cfg.bootstrap);
+    let eq_in: Vec<_> = equity.iter().copied().filter(|e| split.is_none_or(|s| e.day < s)).collect();
+    let eq_out: Vec<_> = equity.iter().copied().filter(|e| split.is_some_and(|s| e.day >= s)).collect();
+    let summary = stats::summarise(&refs, equity, capital, cfg.bootstrap);
     let in_sample = stats::summarise(&ins, &eq_in, capital, cfg.bootstrap);
     // Out of sample starts from the equity it reached, so its drawdown and return are its own.
     let out_base = eq_in.last().map_or(capital, |e| e.equity);
     let rebased: Vec<_> = eq_out.iter().map(|e| crate::sim::EquityPoint { equity: e.equity - out_base + capital, ..*e }).collect();
     let out_sample = stats::summarise(&outs, &rebased, capital, cfg.bootstrap);
     let verdict = stats::verdict(&summary, &in_sample, &out_sample);
-    let mut trades = sim.trades.clone();
+    let mut trades = trades.to_vec();
     trades.sort_by_key(|t| (t.entry_ts, t.id.clone()));
     VariantResult {
         id: v.id.clone(),
@@ -442,14 +496,14 @@ fn result_of(sim: VariantSim, cfg: &RunConfig, all_days: &[Day], start: Day, wat
         from: days.first().map(|d| day_str(*d)),
         to: days.last().map(|d| day_str(*d)),
         split: split.map(day_str),
-        curve: stats::curve(&sim.equity),
+        curve: stats::curve(equity),
         histogram: stats::histogram(&refs),
         breakdowns: breakdowns(&refs),
         summary,
         in_sample,
         out_sample,
         verdict,
-        counters: sim.counters.clone(),
+        counters: counters.clone(),
         watched,
         no_fundamentals: no_fund,
         trades,

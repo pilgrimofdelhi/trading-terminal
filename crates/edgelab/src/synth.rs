@@ -193,7 +193,7 @@ pub fn generate(spec: Spec) -> SynthMarket {
             }
             m.quarters.insert(symbol.clone(), q);
         }
-        m.stocks.push(StockInfo { symbol: symbol.clone(), ticker, sector: Some(SECTORS[s % SECTORS.len()].to_string()) });
+        m.stocks.push(StockInfo { symbol: symbol.clone(), ticker, sector: Some(SECTORS[s % SECTORS.len()].to_string()), industry: None });
         m.daily.insert(symbol.clone(), daily);
         m.intraday.insert(symbol, intraday);
     }

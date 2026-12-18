@@ -92,7 +92,34 @@ pub fn catalogue() -> serde_json::Value {
         Filter::Breadth { min_pct: 50.0 },
         Filter::RelStrength { sector_leading: true },
     ];
+    use crate::config::{BEARISH_SCREENS, ExitVariant, UNTESTABLE_SCREENS, UNIVERSE_ROW, default_screens, model_presets};
+    let defaults = default_screens();
+    let mut screens = vec![serde_json::json!({ "id": "top-picks", "name": "Top Picks", "group": "Best", "about": tradoor_screens::TOP_PICKS_ABOUT, "default": true })];
+    screens.extend(tradoor_screens::RULES.iter().map(|r| {
+        serde_json::json!({
+            "id": r.0, "group": r.1, "name": r.2, "about": r.3,
+            "bearish": BEARISH_SCREENS.contains(&r.0),
+            "untestable": UNTESTABLE_SCREENS.iter().find(|u| u.0 == r.0).map(|u| u.1),
+            "default": defaults.iter().any(|d| d == r.0),
+        })
+    }));
+    screens.push(serde_json::json!({ "id": UNIVERSE_ROW, "group": "Universe", "name": "Whole liquid universe", "about": "Every stock above the liquidity floor, every day: the rule alone, without a shortlist (the first Edge Lab's test).", "default": false }));
+    let exits = [
+        (ExitVariant::Rulebook, "50% sold at +4%, the stop to breakeven, the rest on the 5-min EMA − ATR trail; out by 15:15."),
+        (ExitVariant::HoldClose, "Only the stop until the 15:15 square-off: shows what the trade does on its own."),
+        (ExitVariant::TrailOnly, "No partial, no breakeven: the 5-min EMA − ATR trail from the entry."),
+        (ExitVariant::WideTrail { atr_mult: 2.0 }, "The same trail twice as far: gives a winner more room, gives back more."),
+    ];
     serde_json::json!({
+        "screens": screens,
+        "models": model_presets(),
+        "modelHelp": {
+            "pdh": "S1, the rulebook's: a 5-min close above the previous day's high with RVol ≥ 2, 09:15–14:00, the rulebook's stop and size.",
+            "orb": "Opening-range breakout on stocks in play (Zarattini, Barbon & Aziz 2024): of the list's names, the K with the most opening-range volume against its usual; a buy-stop over the range's high; stop at the range's low or a fraction of ATR.",
+            "dip": "Buy the dip in a strong stock: RSI(2) under 10 (or N down closes) while above the 50-day, bought next morning, held as delivery until a close above the 5-day average or 10 sessions."
+        },
+        "exits": exits.iter().map(|(e, help)| serde_json::json!({ "exit": e, "id": e.id(), "label": e.label(), "help": help })).collect::<Vec<_>>(),
+        "momentum": crate::config::MomentumConfig::default(),
         "setups": setups,
         "filters": filters.iter().map(|f| serde_json::json!({ "filter": f, "label": f.label(), "fundamentals": f.needs_fundamentals() })).collect::<Vec<_>>(),
     })

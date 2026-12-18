@@ -75,6 +75,9 @@ pub struct StockInfo {
     /// As NSE names it: `RELIANCE`.
     pub ticker: String,
     pub sector: Option<String>,
+    /// Its industry, where the sector map has one (the screens' group strength reads it before the sector).
+    #[serde(default)]
+    pub industry: Option<String>,
 }
 
 /// What a backtest reads. Every call may be slow (it reads files): the
@@ -96,6 +99,15 @@ pub trait DataSource: Send + Sync {
     fn quarters(&self, symbol: &str) -> Option<Vec<Quarter>>;
     /// The first and last day with 5-min bars kept, if any (for the coverage report).
     fn intraday_span(&self, symbol: &str) -> Option<(Day, Day)>;
+    /// Every stock's delivery by day where NSE's delivery files are kept, by symbol:
+    /// the day, the delivered share of the volume (percent) and the shares delivered.
+    fn delivery(&self) -> std::collections::HashMap<String, Vec<(Day, f64, f64)>> {
+        std::collections::HashMap::new()
+    }
+    /// Another index's daily bars, by its store name (`NIFTY_200_NSEI`); empty where none are kept.
+    fn benchmark_daily(&self, _name: &str) -> Vec<DayBar> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]

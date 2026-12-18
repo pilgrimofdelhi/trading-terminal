@@ -18,14 +18,20 @@
 //! - [`synth`]: a synthetic market for tests.
 #![forbid(unsafe_code)]
 
+pub mod cases;
 pub mod config;
 pub mod data;
 pub mod fundamentals;
+pub mod lists;
+pub mod matrix;
+pub mod momentum;
 pub mod prepare;
 pub mod run;
 pub mod setup;
+pub mod shortlist;
 pub mod sim;
 pub mod stats;
+pub mod swing;
 pub mod synth;
 pub mod today;
 
@@ -36,3 +42,5 @@ pub use today::{TodayList, today};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_v2;

@@ -2863,6 +2863,7 @@ dependencies = [
  "tradoor-brokers",
  "tradoor-core",
  "tradoor-engine",
+ "tradoor-screens",
 ]
 
 [[package]]

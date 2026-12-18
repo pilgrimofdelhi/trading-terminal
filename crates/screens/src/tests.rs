@@ -36,13 +36,13 @@ fn many_random_stocks_with_and_without_figures_never_panic() {
                 .collect()
         })
         .collect();
-    let fin = |k: usize| (k % 3 != 0).then(|| Fundamentals { quarter: "Sep 2026".into(), sales_yoy: Some(k as f64 % 40.0), profit_yoy: Some(k as f64 % 90.0 - 10.0), profit_yoy_prev: (k % 2 == 0).then_some(5.0), profit_yoy_prev2: None, profit: Some(1.0), profit_year_ago: Some(-1.0), roe: Some(18.0), roce: None, pe: Some(30.0), debt_equity: Some(0.2) });
+    let fin = |k: usize| (!k.is_multiple_of(3)).then(|| Fundamentals { quarter: "Sep 2026".into(), sales_yoy: Some(k as f64 % 40.0), profit_yoy: Some(k as f64 % 90.0 - 10.0), profit_yoy_prev: (k.is_multiple_of(2)).then_some(5.0), profit_yoy_prev2: None, profit: Some(1.0), profit_year_ago: Some(-1.0), roe: Some(18.0), roce: None, pe: Some(30.0), debt_equity: Some(0.2) });
     let fins: Vec<Option<Fundamentals>> = (0..300).map(fin).collect();
     const DEL: [(i64, f64, f64); 2] = [(258, 40.0, 1.0), (259, 70.0, 2.0)];
     let stocks: Vec<Listed<'_>> = all
         .iter()
         .enumerate()
-        .map(|(k, b)| Listed { market: format!("index:S{k}_NS"), ticker: format!("S{k}"), name: None, bars: b, delivery: if k % 5 == 0 { &DEL } else { &[] }, fin: fins[k].as_ref(), group: (k % 4 != 0).then_some(k as f64 % 20.0 - 10.0), sector: None })
+        .map(|(k, b)| Listed { market: format!("index:S{k}_NS"), ticker: format!("S{k}"), name: None, bars: b, delivery: if k % 5 == 0 { &DEL } else { &[] }, fin: fins[k].as_ref(), group: (!k.is_multiple_of(4)).then_some(k as f64 % 20.0 - 10.0), sector: None })
         .collect();
     let bench: HashMap<i64, f64> = (0..260).map(|d| (d, 100.0 + d as f64 * 0.05)).collect();
     let screens = run(&stocks, Some(&bench));
@@ -81,7 +81,7 @@ fn top_picks_follow_the_days_but_turn_over_slowly() {
                 .collect()
         })
         .collect();
-    let fin = |k: usize| (k % 3 != 0).then(|| Fundamentals { quarter: "Sep 2026".into(), sales_yoy: Some((k * 7 % 45) as f64), profit_yoy: Some((k * 13 % 110) as f64 - 5.0), profit_yoy_prev: Some(20.0), roe: (k % 2 == 0).then_some(18.0), roce: (k % 4 == 0).then_some(20.0), ..Default::default() });
+    let fin = |k: usize| (!k.is_multiple_of(3)).then(|| Fundamentals { quarter: "Sep 2026".into(), sales_yoy: Some((k * 7 % 45) as f64), profit_yoy: Some((k * 13 % 110) as f64 - 5.0), profit_yoy_prev: Some(20.0), roe: (k.is_multiple_of(2)).then_some(18.0), roce: (k.is_multiple_of(4)).then_some(20.0), ..Default::default() });
     let fins: Vec<Option<Fundamentals>> = (0..400).map(fin).collect();
     let mut lists: Vec<Vec<String>> = Vec::new();
     let (mut slow, mut rs, mut fast) = (0.0, 0.0, 0.0);
@@ -160,7 +160,7 @@ fn top_picks_score_a_growing_leader_and_skip_the_rest() {
     assert!(p.tags.contains(&"Burst".to_string()), "{p:?}");
     assert!(p.stop < picks.hits[0].close && p.risk > 0.0);
     assert!(p.why.starts_with("Profit +60% · Sales +30% (Sep 2026)"));
-    assert!(hit(&screens, "earnings-growth") && hit(&screens, "earnings-acceleration") == false, "two quarters known, not three");
+    assert!(hit(&screens, "earnings-growth") && !hit(&screens, "earnings-acceleration"), "two quarters known, not three");
 }
 
 #[test]
@@ -236,6 +236,7 @@ fn rsi_reads_a_fall_as_oversold() {
 
 /// A deterministic market for the screens' snapshot: 160 stocks of 300 days, with
 /// figures, delivery, groups and NIFTY, varied enough that every screen finds something.
+#[allow(clippy::type_complexity)]
 fn golden_market() -> (Vec<Vec<Bar>>, Vec<Option<Fundamentals>>, Vec<Vec<(i64, f64, f64)>>, HashMap<i64, f64>) {
     let mut seed = 0x9e37_79b9u64;
     let mut rnd = move || {
@@ -261,18 +262,18 @@ fn golden_market() -> (Vec<Vec<Bar>>, Vec<Option<Fundamentals>>, Vec<Vec<(i64, f
             bars.push(Bar { day: 19_000 + i as i64, open: (o * 100.0).round() / 100.0, high: (h * 100.0).round() / 100.0, low: (l * 100.0).round() / 100.0, close: (c * 100.0).round() / 100.0, volume: v.round() });
         }
         all.push(bars);
-        fins.push((k % 4 != 0).then(|| Fundamentals {
+        fins.push((!k.is_multiple_of(4)).then(|| Fundamentals {
             quarter: "Sep 2026".into(),
             sales_yoy: Some((k * 7 % 60) as f64 - 10.0),
             profit_yoy: Some((k * 13 % 120) as f64 - 20.0),
-            profit_yoy_prev: (k % 3 != 0).then_some((k * 5 % 50) as f64),
-            profit_yoy_prev2: (k % 5 != 0).then_some((k * 3 % 30) as f64),
+            profit_yoy_prev: (!k.is_multiple_of(3)).then_some((k * 5 % 50) as f64),
+            profit_yoy_prev2: (!k.is_multiple_of(5)).then_some((k * 3 % 30) as f64),
             profit: Some((k % 7) as f64 - 2.0),
             profit_year_ago: Some((k % 5) as f64 - 2.5),
             roe: Some((k % 30) as f64),
             roce: Some((k % 28) as f64),
             pe: Some(25.0),
-            debt_equity: (k % 6 != 0).then_some((k % 10) as f64 / 10.0),
+            debt_equity: (!k.is_multiple_of(6)).then_some((k % 10) as f64 / 10.0),
         }));
         dels.push(if k % 3 == 0 { (250..300).map(|i| (19_000 + i as i64, 20.0 + ((k + i) % 70) as f64, 10_000.0 * (1 + (k + i) % 9) as f64)).collect() } else { Vec::new() });
     }

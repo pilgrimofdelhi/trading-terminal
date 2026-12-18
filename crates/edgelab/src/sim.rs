@@ -39,9 +39,9 @@ use tradoor_engine::price::EPS;
 use tradoor_engine::review::{self, ReviewInput};
 use tradoor_engine::risk::{self, BlockKind, RiskBook};
 use tradoor_engine::sizing::{self, OrderPlan, SizingInput};
-use tradoor_engine::{Action, OrderRole, Outcome, Position, Settings, Trail5m};
+use tradoor_engine::{Action, ExitPlanSpec, OrderRole, Outcome, PlanContext, Position, Preset, Settings, Trail5m, TrailKind, TrailSpec};
 
-use crate::config::{Filter, RunConfig, Variant};
+use crate::config::{ExitVariant, Filter, Model, OrbStop, RunConfig, Variant};
 use crate::data::{Day, DayBar, day_of_ms, day_str, session_open_ms};
 use crate::setup::Setup;
 
@@ -57,8 +57,8 @@ pub struct Case {
     pub sector: Option<Arc<str>>,
     pub bars: Vec<Candle>,
     pub rvol: Vec<Option<f64>>,
-    /// The last 120 5-min bars before the session (the live trail's warm-up).
-    pub seed: Vec<Candle>,
+    /// The 5-min trail's EMA and ATR warmed on the 120 bars before the session (the live trail's warm-up).
+    pub trail0: Trail5m,
     pub pdh: f64,
     pub atr: Option<f64>,
 }
@@ -104,6 +104,12 @@ pub struct EntryMeta {
     pub rs3m: Option<f64>,
     pub sales_yoy: Option<f64>,
     pub profit_yoy: Option<f64>,
+    /// The stock's place on its shortlist that day (1 = the screen's best), in the shortlist mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<u32>,
+    /// ORB: the opening range's volume over its 14-session average.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub or_rvol: Option<f64>,
 }
 
 /// One closed trade, net of costs.
@@ -187,6 +193,11 @@ pub struct Counters {
     pub max_trades: u32,
     /// Signals dropped by an intraday filter (NIFTY down).
     pub filtered_intraday: u32,
+    /// ORB: buy-stops placed at the opening range's close, and those the price never reached by the entry window's end.
+    #[serde(default)]
+    pub stops_placed: u32,
+    #[serde(default)]
+    pub untriggered: u32,
     pub carried: u32,
     /// Reviews that judged the market on NIFTY's daily close (no 5-min bars kept).
     pub review_daily_nifty: u32,
@@ -233,7 +244,9 @@ struct Pending {
     plan: OrderPlan,
     meta: EntryMeta,
     sector: Option<Arc<str>>,
-    /// Fills only in this bar (the one after the trigger bar).
+    /// A buy-stop at this price (ORB), working from `bar_time` to the deadline; none: a buy limit for one bar.
+    trigger: Option<f64>,
+    /// A limit fills only in this bar (the one after the trigger bar); a stop works from it.
     bar_time: i64,
     /// And not after the live ticket's deadline: its time to live, never past `entryEnd` + a minute (`entry_deadline`).
     deadline: i64,
@@ -266,6 +279,19 @@ pub struct VariantSim {
     carry: HashMap<String, bool>,
     entries_today: u32,
     day: Day,
+    /// The entry model, its exits, and whether same-time signals go by the shortlist's rank (else by RVol).
+    model: Model,
+    exit: ExitVariant,
+    by_rank: bool,
+    /// ORB: today's daily ATR(14) by stock (as of the previous close), for an ATR-fraction stop.
+    orb_atr: HashMap<u32, f64>,
+}
+
+impl Pending {
+    /// Whether it may fill in the bar opening at `t`.
+    fn live_in(&self, t: i64) -> bool {
+        if self.trigger.is_some() { t >= self.bar_time && t <= self.deadline } else { self.bar_time == t }
+    }
 }
 
 /// The walk of a bar: open, then the extreme on the side it did not close
@@ -308,7 +334,110 @@ impl VariantSim {
             carry: HashMap::new(),
             entries_today: 0,
             day: 0,
+            model: Model::Pdh,
+            exit: ExitVariant::Rulebook,
+            by_rank: false,
+            orb_atr: HashMap::new(),
         }
+    }
+
+    /// The exit plan an entry runs with: none for S1 with the rulebook's own exits (the
+    /// position manager's partial, breakeven and trail, as live); else the engine's exit
+    /// plans: the rulebook preset, stop only, or the 5-min EMA − ATR trail from the entry.
+    fn exit_spec(&self) -> Option<ExitPlanSpec> {
+        let trail = |mult: f64| TrailSpec { kind: TrailKind::EmaAtr, value: mult, ema: Some(self.s.trail_ema), activation: None, after_first_target: false };
+        match self.exit {
+            ExitVariant::Rulebook if self.model == Model::Pdh => None,
+            ExitVariant::Rulebook => Some(ExitPlanSpec { preset: Some(Preset::Rulebook), ..ExitPlanSpec::default() }),
+            ExitVariant::HoldClose => Some(ExitPlanSpec { preset: Some(Preset::Custom), ..ExitPlanSpec::default() }),
+            ExitVariant::TrailOnly => Some(ExitPlanSpec { preset: Some(Preset::Custom), trail: Some(trail(self.s.trail_atr_mult)), ..ExitPlanSpec::default() }),
+            ExitVariant::WideTrail { atr_mult } => Some(ExitPlanSpec { preset: Some(Preset::Custom), trail: Some(trail(atr_mult)), ..ExitPlanSpec::default() }),
+        }
+    }
+
+    /// ORB at the opening range's close: a buy-stop a tick over its high for each
+    /// stock in play (the cases this book was given), working until the entry
+    /// window ends. Sized now from the range's high and the stop; the day's limits
+    /// (trades, open risk, daily loss) are checked when one triggers, so the first
+    /// to break out are taken (same bar: the list's order).
+    #[allow(clippy::too_many_arguments)]
+    fn orb_signals(&mut self, cases: &[(&Case, EntryMeta)], at: &[Vec<Option<usize>>], slot: usize, close_at: i64, minutes: u32, require_up: bool, stop: OrbStop) {
+        let n = (minutes / 5) as usize;
+        if slot + 1 != n {
+            return;
+        }
+        let s = self.s.clone();
+        let tick = self.cfg.tick;
+        let deadline = tradoor_engine::entry::entry_deadline(&s, close_at, i64::MAX / 4);
+        for (ci, (c, meta)) in cases.iter().enumerate() {
+            let range: Vec<&Candle> = (0..n).filter_map(|k| at[ci][k].map(|bi| &c.bars[bi])).collect();
+            if range.len() != n || self.index_of(c.stock).is_some() || self.pending.iter().any(|p| p.stock == c.stock) {
+                continue;
+            }
+            let (hi, lo) = range.iter().fold((f64::MIN, f64::MAX), |(h, l), b| (h.max(b.high), l.min(b.low)));
+            if require_up && range[n - 1].close <= range[0].open {
+                continue;
+            }
+            self.counters.signals += 1;
+            let trigger = tradoor_engine::price::ceil_tick(hi + tick, tick);
+            let stop_px = match stop {
+                OrbStop::OrLow => tradoor_engine::price::floor_tick(lo - tick, tick),
+                OrbStop::AtrFrac { frac } => match c.atr {
+                    Some(a) => {
+                        self.orb_atr.insert(c.stock, a);
+                        tradoor_engine::price::floor_tick(trigger - frac * a, tick)
+                    }
+                    None => continue,
+                },
+            };
+            let risk_per_share = trigger - stop_px;
+            if !(stop_px > 0.0 && risk_per_share > 0.0) {
+                *self.counters.blocked.entry("badStop".into()).or_default() += 1;
+                continue;
+            }
+            // The rulebook's size: 0.5% risk, at most 50% of capital, within MIS margin.
+            let used: f64 = self.open.iter().filter(|sp| sp.p.is_open()).map(|sp| sp.p.qty as f64 * sp.p.entry / self.cfg.mis_leverage).sum();
+            let by_risk = (s.capital * s.risk_pct / 100.0 / risk_per_share).floor();
+            let by_notional = (s.capital * s.max_notional_pct / 100.0 / trigger).floor();
+            let by_margin = ((s.capital - used).max(0.0) * self.cfg.mis_leverage / trigger).floor();
+            let (qty, cap) = [(by_risk, tradoor_engine::SizeCap::Risk), (by_notional, tradoor_engine::SizeCap::Notional), (by_margin, tradoor_engine::SizeCap::Margin)].into_iter().fold((f64::MAX, tradoor_engine::SizeCap::Risk), |a, b| if b.0 < a.0 { b } else { a });
+            if qty < 1.0 {
+                *self.counters.blocked.entry("zeroQty".into()).or_default() += 1;
+                continue;
+            }
+            let qty = qty as u32;
+            let notional = qty as f64 * trigger;
+            let plan = OrderPlan {
+                qty,
+                entry_limit: trigger,
+                stop: stop_px,
+                sl_limit: tradoor_engine::sizing::sl_limit(&s, stop_px, tick),
+                tick,
+                risk_per_share,
+                risk_rs: qty as f64 * risk_per_share,
+                risk_pct: qty as f64 * risk_per_share / s.capital * 100.0,
+                notional,
+                margin: notional / self.cfg.mis_leverage,
+                stop_basis: tradoor_engine::StopBasis::Manual,
+                cap,
+            };
+            self.counters.stops_placed += 1;
+            let meta = EntryMeta { above_pdh_pct: (trigger / c.pdh - 1.0) * 100.0, entry_no: 1, ..meta.clone() };
+            self.pending.push(Pending { stock: c.stock, plan, meta, sector: c.sector.clone(), trigger: Some(trigger), bar_time: close_at, deadline });
+        }
+    }
+
+    /// A shortlist book: its entry model, its exits, and same-time signals by the list's rank.
+    pub fn with_model(mut self, model: Model, exit: ExitVariant, by_rank: bool) -> Self {
+        self.model = model;
+        self.exit = exit;
+        self.by_rank = by_rank;
+        self
+    }
+
+    /// The 15:00 review's carry: the rulebook's S1 with its own exits only.
+    fn carries(&self) -> bool {
+        self.cfg.carry && self.model == Model::Pdh && self.exit == ExitVariant::Rulebook
     }
 
     /// The stocks held overnight now.
@@ -328,6 +457,7 @@ impl VariantSim {
         self.pending.clear();
         self.sym.clear();
         self.carry.clear();
+        self.orb_atr.clear();
         self.entries_today = 0;
         self.counters.days += 1;
         if !cases.is_empty() {
@@ -360,17 +490,24 @@ impl VariantSim {
                 sd.day_high = sd.day_high.max(bar.high);
                 self.walk(c.stock, bar, Some((c, bi)));
             }
-            // Entries not filled in their bar are cancelled.
-            let before = self.pending.len();
-            self.pending.retain(|p| p.bar_time > t);
-            self.counters.unfilled += (before - self.pending.len()) as u32;
+            // Entries not filled in their bar are cancelled; buy-stops at their deadline.
+            let (mut unfilled, mut untriggered) = (0, 0);
+            self.pending.retain(|p| {
+                let keep = if p.trigger.is_some() { p.deadline > close_at } else { p.bar_time > t };
+                if !keep {
+                    if p.trigger.is_some() { untriggered += 1 } else { unfilled += 1 }
+                }
+                keep
+            });
+            self.counters.unfilled += unfilled;
+            self.counters.untriggered += untriggered;
             // The bar's close: the trail.
             for (ci, (c, _)) in cases.iter().enumerate() {
                 let Some(bi) = at[ci][slot] else { continue };
                 self.bar_close(c.stock, &c.bars[bi], close_at);
             }
             self.lock();
-            if close_at == review_at && self.cfg.carry {
+            if close_at == review_at && self.carries() {
                 self.review(m, close_at);
             }
             if close_at >= square_at {
@@ -426,14 +563,18 @@ impl VariantSim {
     fn levels(&self, stock: u32) -> Vec<f64> {
         let mut out = Vec::new();
         if let Some(p) = self.pending.iter().find(|p| p.stock == stock) {
-            out.push(p.plan.entry_limit);
+            out.push(p.trigger.unwrap_or(p.plan.entry_limit));
         }
         if let Some(i) = self.index_of(stock) {
             let sp = &self.open[i];
             if let Some(st) = sp.orders.stop {
                 out.push(st.trigger);
             }
-            if !sp.p.partial_done && !sp.p.manual && sp.p.exit.is_none() {
+            if let Some(plan) = &sp.p.exit_plan {
+                if sp.p.exit.is_none() {
+                    out.extend(plan.tranches.iter().filter(|t| !t.hit).map(|t| t.price));
+                }
+            } else if !sp.p.partial_done && !sp.p.manual && sp.p.exit.is_none() {
                 out.push(sp.p.entry * (1.0 + self.s.partial_at_pct / 100.0));
             }
         }
@@ -446,7 +587,7 @@ impl VariantSim {
         if case.is_some() && self.index_of(stock).is_some_and(|i| self.open[i].p.product == Product::Mtf) {
             return;
         }
-        if self.index_of(stock).is_none() && !self.pending.iter().any(|p| p.stock == stock && p.bar_time == bar.open_time) {
+        if self.index_of(stock).is_none() && !self.pending.iter().any(|p| p.stock == stock && p.live_in(bar.open_time)) {
             return;
         }
         // A carried position's day is one daily bar: whether its high or its low came first is
@@ -471,10 +612,17 @@ impl VariantSim {
     }
 
     fn on_price(&mut self, stock: u32, px: f64, ts: i64, first: bool, case: Option<(&Case, usize)>) {
-        if let Some(k) = self.pending.iter().position(|p| p.stock == stock && px <= p.plan.entry_limit + EPS && ts <= p.deadline) {
+        if let Some(k) = self.pending.iter().position(|p| p.stock == stock && p.trigger.is_none() && px <= p.plan.entry_limit + EPS && ts <= p.deadline) {
             let pend = self.pending.remove(k);
             let price = if first { (px * (1.0 + self.slip())).min(pend.plan.entry_limit) } else { px.min(pend.plan.entry_limit) };
             self.enter(pend, price, ts, case);
+        } else if let Some(k) = self.pending.iter().position(|p| p.stock == stock && p.trigger.is_some_and(|tr| px >= tr - EPS) && ts <= p.deadline && case.is_some_and(|(c, bi)| c.bars[bi].open_time >= p.bar_time)) {
+            // A buy-stop: a market order once touched, at the price then (the open, on a gap above it) plus slippage.
+            let pend = self.pending.remove(k);
+            let price = px.max(pend.trigger.unwrap_or(px)) * (1.0 + self.slip());
+            if let Some(pend) = self.stop_entry_allowed(pend, price) {
+                self.enter(pend, price, ts, case);
+            }
         }
         let Some(i) = self.index_of(stock) else { return };
         let s = self.s.clone();
@@ -484,18 +632,68 @@ impl VariantSim {
         self.close_done();
     }
 
+    /// A triggered buy-stop: the day's limits checked now, with the stop worked
+    /// out from the fill (an ATR fraction under it, or the range's low). None: blocked.
+    fn stop_entry_allowed(&mut self, mut pend: Pending, price: f64) -> Option<Pending> {
+        let s = self.s.clone();
+        if let Model::Orb { stop: OrbStop::AtrFrac { frac }, .. } = self.model
+            && let Some(atr) = self.orb_atr.get(&pend.stock).copied()
+        {
+            pend.plan.stop = tradoor_engine::price::floor_tick(price - frac * atr, pend.plan.tick);
+            pend.plan.sl_limit = tradoor_engine::sizing::sl_limit(&s, pend.plan.stop, pend.plan.tick);
+        }
+        pend.plan.risk_per_share = price - pend.plan.stop;
+        pend.plan.risk_rs = pend.plan.qty as f64 * pend.plan.risk_per_share;
+        let blocked = if pend.plan.risk_per_share <= 0.0 {
+            Some("badStop")
+        } else if self.entries_today + self.pending.iter().filter(|p| p.trigger.is_none()).count() as u32 >= self.cfg.max_trades_per_day {
+            self.counters.max_trades += 1;
+            return None;
+        } else {
+            let ps: Vec<Position> = self.open.iter().map(|sp| sp.p.clone()).collect();
+            match self.book.check_entry(&s, &ps, pend.plan.risk_rs) {
+                Ok(()) => None,
+                Err(b) => {
+                    let key = serde_json::to_value(b.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+                    *self.counters.blocked.entry(key).or_default() += 1;
+                    return None;
+                }
+            }
+        };
+        if let Some(k) = blocked {
+            *self.counters.blocked.entry(k.into()).or_default() += 1;
+            return None;
+        }
+        Some(pend)
+    }
+
     fn enter(&mut self, pend: Pending, price: f64, ts: i64, case: Option<(&Case, usize)>) {
         self.seq += 1;
         let Some((c, bi)) = case else { return };
         let id = format!("{}-{}", self.variant.id, self.seq);
         let s = self.s.clone();
-        let (p, out) = Position::open(id, c.symbol.to_string(), &pend.plan, pend.plan.qty, price, ts, &s);
-        let mut trail = Trail5m::new(s.trail_ema);
-        for b in c.seed.iter().chain(&c.bars[..bi]) {
+        let mut trail = c.trail0.clone();
+        for b in &c.bars[..bi] {
             trail.update(b, s.trail_atr_mult);
         }
+        // The model's own stop (ORB) is kept as it is; S1's is never closer than the rulebook's 1%.
+        let (mut p, mut out) = if self.model == Model::Pdh { Position::open(id, c.symbol.to_string(), &pend.plan, pend.plan.qty, price, ts, &s) } else { Position::open_manual(id, c.symbol.to_string(), &pend.plan, pend.plan.qty, price, ts, &s) };
+        if let Some(spec) = self.exit_spec() {
+            let ctx = PlanContext { dir: tradoor_engine::Dir::Long, entry: price, stop: p.initial_stop, qty: p.qty, lot: 1, tick: pend.plan.tick, now_ms: ts, intraday: true, square_off: s.square_off };
+            if let Ok(plan) = spec.expanded(&s).and_then(|e| e.plan(&ctx)) {
+                let more = p.attach_plan(plan, &[], ts, &s);
+                out.actions.extend(more.actions);
+                if let Some(pl) = p.exit_plan.as_mut() {
+                    pl.ind = Some(trail.clone());
+                }
+            }
+        }
         let risk_rs = (p.entry - p.initial_stop) * p.qty as f64;
-        let stop_basis = serde_json::to_value(pend.plan.stop_basis).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+        let stop_basis = match self.model {
+            Model::Orb { stop: OrbStop::OrLow, .. } => "orLow".to_string(),
+            Model::Orb { stop: OrbStop::AtrFrac { .. }, .. } => "atrFrac".to_string(),
+            _ => serde_json::to_value(pend.plan.stop_basis).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
+        };
         self.open.push(SimPos {
             stock: pend.stock,
             sector: pend.sector,
@@ -598,7 +796,7 @@ impl VariantSim {
             }
         };
         let today = day_str(m.day);
-        for sp in self.open.iter().filter(|sp| sp.p.is_open() && sp.p.product == Product::Mis) {
+        for sp in self.open.iter().filter(|sp| sp.p.is_open() && sp.p.product == Product::Mis && sp.p.exit_plan.is_none() && !sp.p.manual) {
             let sd = self.sym.get(&sp.stock).copied().unwrap_or_default();
             let input = ReviewInput {
                 product: ItemProduct::Auto,
@@ -670,6 +868,10 @@ impl VariantSim {
 
     fn signals(&mut self, m: &MarketDay, cases: &[(&Case, EntryMeta)], at: &[Vec<Option<usize>>], slot: usize, close_at: i64) {
         let s = self.s.clone();
+        if let Model::Orb { minutes, require_up, stop, .. } = self.model {
+            self.orb_signals(cases, at, slot, close_at, minutes, require_up, stop);
+            return;
+        }
         let mut sigs: Vec<(EntrySignal, usize)> = Vec::new();
         for (ci, (c, _)) in cases.iter().enumerate() {
             let Some(bi) = at[ci][slot] else { continue };
@@ -696,8 +898,13 @@ impl VariantSim {
         if sigs.is_empty() {
             return;
         }
-        // Conflicts: the same close time, so the higher RVol first.
-        sigs.sort_by(|a, b| b.0.rvol.total_cmp(&a.0.rvol).then_with(|| a.0.market.cmp(&b.0.market)));
+        // Conflicts: the same close time, so the list's better rank first (shortlists), else the higher RVol.
+        let rank = |ci: usize| cases[ci].1.rank.unwrap_or(u32::MAX);
+        if self.by_rank {
+            sigs.sort_by(|a, b| rank(a.1).cmp(&rank(b.1)).then_with(|| b.0.rvol.total_cmp(&a.0.rvol)).then_with(|| a.0.market.cmp(&b.0.market)));
+        } else {
+            sigs.sort_by(|a, b| b.0.rvol.total_cmp(&a.0.rvol).then_with(|| a.0.market.cmp(&b.0.market)));
+        }
         let max_drop = self.variant.filters.iter().find_map(|f| match f {
             Filter::NiftyNotDown { max_drop_pct } => Some(*max_drop_pct),
             _ => None,
@@ -737,7 +944,7 @@ impl VariantSim {
                 Ok(plan) => {
                     let meta = EntryMeta { rvol: sig.rvol, above_pdh_pct: (plan.entry_limit / sig.pdh - 1.0) * 100.0, entry_no: sig.entry_no, ..meta.clone() };
                     let deadline = tradoor_engine::entry::entry_deadline(&s, close_at, s.ticket_ttl_sec as i64 * 1000);
-                    self.pending.push(Pending { stock: c.stock, plan, meta, sector: c.sector.clone(), bar_time: close_at, deadline });
+                    self.pending.push(Pending { stock: c.stock, plan, meta, sector: c.sector.clone(), trigger: None, bar_time: close_at, deadline });
                 }
                 Err(b) => {
                     let key = serde_json::to_value(b.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();

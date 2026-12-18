@@ -538,19 +538,6 @@ pub fn adr(s: &[Bar], len: usize, back: usize) -> Option<f64> {
     Some(part.iter().filter(|b| b.low > 0.0).map(|b| (b.high / b.low - 1.0) * 100.0).sum::<f64>() / len as f64)
 }
 
-/// Top Picks: the liquid stocks in an uptrend with RS 70 or more, within 25% of
-/// the year's high and not shrinking (where their figures are known), scored out
-/// of 100 and the best 15 kept, each with its parts, its setup and a stop.
-///
-/// - RS (25): the rating above 70.
-/// - Earnings (25): the quarter's profit and sales growth on a year before, its
-///   acceleration, ROE and ROCE. None for a company whose page is not read yet.
-/// - Setup (20): how near the year's high, and how much the daily range has
-///   tightened (the last 10 days' against the 50 before).
-/// - Demand (15): volume on up days against down days over 20, delivery above
-///   its average, the day's volume.
-/// - Sector (10): its industry's three months against NIFTY.
-
 /// How a stock scores for Top Picks, if it passes the gates: a liquid stock
 /// in an uptrend with RS 70 or more, within 25% of the year's high and not
 /// shrinking (where its figures are known), scored out of 100, with its
@@ -578,10 +565,10 @@ pub fn pick_of(s: &Listed<'_>, c: &Ctx<'_>, seen: usize) -> Option<(f64, Pick)> 
     if rating < 70 || last.close < a50 || a200.is_some_and(|a| a50 < a) || off > 25.0 {
         return None;
     }
-    if let Some(f) = &c.fin {
-        if f.profit_yoy.is_some_and(|p| p < 0.0) || f.sales_yoy.is_some_and(|v| v < 0.0) {
-            return None;
-        }
+    if let Some(f) = &c.fin
+        && (f.profit_yoy.is_some_and(|p| p < 0.0) || f.sales_yoy.is_some_and(|v| v < 0.0))
+    {
+        return None;
     }
     let p_rs = clamp((f64::from(rating) - 70.0) / 29.0 * 25.0, 25.0);
     let (p_earn, why) = match &c.fin {
@@ -610,13 +597,12 @@ pub fn pick_of(s: &Listed<'_>, c: &Ctx<'_>, seen: usize) -> Option<(f64, Pick)> 
     }
     let ud = if down > 0.0 { up / down } else { 2.0 };
     let mut p_demand = clamp((ud - 1.0) * 8.0, 8.0);
-    if let (Some((pct, _)), Some(avg)) = (c.delivered(), {
-        let part = &c.delivery[c.delivery.len().saturating_sub(21)..c.delivery.len().saturating_sub(1)];
-        (!part.is_empty()).then(|| part.iter().map(|d| d.1).sum::<f64>() / part.len() as f64)
-    }) {
-        if pct >= avg * 1.2 {
-            p_demand += 4.0;
-        }
+    let part = &c.delivery[c.delivery.len().saturating_sub(21)..c.delivery.len().saturating_sub(1)];
+    let avg = (!part.is_empty()).then(|| part.iter().map(|d| d.1).sum::<f64>() / part.len() as f64);
+    if let (Some((pct, _)), Some(avg)) = (c.delivered(), avg)
+        && pct >= avg * 1.2
+    {
+        p_demand += 4.0;
     }
     if c.vol_ratio(50).is_some_and(|r| r >= 1.5) && c.change() > 0.0 {
         p_demand += 3.0;

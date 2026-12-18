@@ -159,6 +159,12 @@ pub type Tick<'a> = &'a dyn Fn(usize, usize);
 
 /// The pass over every stock's daily bars. `None` when cancelled.
 pub fn prepare(src: &dyn DataSource, cfg: &RunConfig, setup: &dyn Setup, cancel: &AtomicBool, tick: Tick) -> Option<Prepared> {
+    prepare_with(src, cfg, setup, None, cancel, tick)
+}
+
+/// [`prepare`], keeping only the candidates `keep(stock, calendar index)` wants
+/// (the shortlist mode: stocks on some list that day). Everything else is counted as before.
+pub fn prepare_with(src: &dyn DataSource, cfg: &RunConfig, setup: &dyn Setup, keep: Option<&dyn Fn(u32, usize) -> bool>, cancel: &AtomicBool, tick: Tick) -> Option<Prepared> {
     let s = &cfg.settings;
     let stocks = src.stocks();
     let nifty_bars = src.index_daily();
@@ -262,6 +268,9 @@ pub fn prepare(src: &dyn DataSource, cfg: &RunConfig, setup: &dyn Setup, cancel:
             let ctx = DayCtx { pdh: prev.high, prev_low: prev.low, prev_close: prev.close, high: b.high, low: b.low };
             if !setup.could_trigger(s, &ctx) {
                 counts.no_trigger += 1;
+                continue;
+            }
+            if keep.is_some_and(|k| !k(si as u32, ci)) {
                 continue;
             }
             let atr = Atr::last_of(&candles(&bars[i.saturating_sub(400)..i]), 14);
