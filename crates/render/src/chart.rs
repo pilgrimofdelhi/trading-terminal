@@ -2336,14 +2336,11 @@ impl Chart {
         let plot_w = (self.width - self.axis_width).max(10.0);
         let avail = self.time_axis_top();
 
-        let total: f64 = groups.iter().map(|g| self.weight(*g)).sum();
         let mut panes = Vec::with_capacity(groups.len());
-        // The last pane with any weight takes what is left; one weighed at nothing (another maximized) has no height.
-        let last = groups.iter().rposition(|g| self.weight(*g) > 0.0).unwrap_or(0);
+        // Each pane's share (crate::panes): one weighed at nothing (another maximized) has no height.
+        let heights = crate::panes::pane_heights(&groups.iter().map(|g| self.weight(*g)).collect::<Vec<_>>(), avail, MIN_PANE_HEIGHT);
         let mut y = 0.0f32;
-        for (i, g) in groups.iter().enumerate() {
-            let w = self.weight(*g);
-            let h = if w <= 0.0 { 0.0 } else if i == last { avail - y } else { ((f64::from(avail) * w / total) as f32).max(MIN_PANE_HEIGHT) };
+        for (g, h) in groups.iter().zip(heights) {
             let state = self.pane_state[g];
             let mode = if *g == Group::Price && self.log_scale && !self.percent_scale { ScaleMode::Log } else { ScaleMode::Normal };
             let mut margins = state.margins;
@@ -3555,6 +3552,10 @@ impl Chart {
         for (index, study) in self.visible_studies().filter(|(_, s)| !self.styles.of(&s.id, "scale").off) {
             let Some(pane_index) = self.panes.iter().position(|pn| pn.group == self.pane_group(study)) else { continue };
             let pane = self.panes[pane_index];
+            // A pane another's maximize hid shows no value on the axis.
+            if pane.plot.h <= 0.0 {
+                continue;
+            }
             for (li, line) in study.lines.iter().enumerate().filter(|(_, l)| l.kind == LineType::Line && l.badge && !self.styles.of(&study.id, l.key).off) {
                 if let Some(v) = last_value(&line.values) {
                     // Candles take the colour of the last one, as the price badge does.
@@ -3585,7 +3586,7 @@ impl Chart {
         // An overlay's scale is read off its badges: ticks would sit among the candle pane's,
         // and the candle pane's are not written where an overlay lies, which holds no candles.
         let overlaid = self.panes.iter().filter(|p| p.over).map(|p| p.plot.y).fold(f32::INFINITY, f32::min);
-        for (pi, pane) in self.panes.iter().enumerate().filter(|(_, p)| !p.over) {
+        for (pi, pane) in self.panes.iter().enumerate().filter(|(_, p)| !p.over && p.plot.h > 0.0) {
             let axis = Rect { x: plot_w, y: pane.plot.y, w: self.axis_width, h: pane.plot.h };
             // A label every 35 to 70 pixels, as dense as the badges between them allow.
             let ticks = self.axis_ticks(pane);
@@ -8160,6 +8161,22 @@ mod tests {
         c.set_pane_weights("price:3,pct:1");
         c.render(1_800_000_000_000);
         assert!(c.panes[0].plot.h > c.panes[1].plot.h, "back as it was");
+    }
+
+    #[test]
+    fn the_price_pane_maximized_hides_the_lower_panes_but_their_studies_keep_running() {
+        let mut c = chart();
+        c.set_studies("rsi:14,macd:12:26:9");
+        c.set_pane_weights("price:50,pct:0,macd:0");
+        c.render(1_800_000_000_000);
+        assert_eq!(c.panes[0].plot.h, c.time_axis_top(), "the candles fill the chart");
+        assert!(c.panes[1..].iter().filter(|p| !p.over).all(|p| p.plot.h == 0.0), "RSI and MACD have no height");
+        let legend = c.legend();
+        assert!(legend.values.iter().any(|(id, _)| id == "rsi:14:rsi"), "RSI still computed, its value there for the legend");
+        assert!(legend.values.iter().any(|(id, _)| id.starts_with("macd:")), "MACD too");
+        c.set_pane_weights("price:3,pct:1,macd:1");
+        c.render(1_800_000_000_000);
+        assert!(c.panes.iter().all(|p| p.plot.h > 0.0), "restored: every pane back");
     }
 
     #[test]
