@@ -57,6 +57,32 @@ function candles(symbol, limit = 260) {
 }
 
 /**
+ * An NSE session's intraday bars, 09:15 to 15:30 IST (03:45 to 10:00 UTC), each
+ * `interval` long from the open, on weekdays up to NOW: the day's swing plus a
+ * slow trend, the same whichever request asks. Those opening before `end`.
+ */
+function intraday(symbol, interval, end, limit) {
+  const ms = Number(interval.slice(0, -1)) * (interval.endsWith('h') ? 3_600_000 : 60_000);
+  // The same prices whatever the bar's length: an hour's candle is its twelve five-minute bars'.
+  const base = symbol.startsWith('NIFTY') ? 24_000 : 400 + seeded(symbol)() * 2400;
+  const r = seeded(`${symbol}:${interval}`);
+  const at = (t) => base * (1 + 0.06 * Math.sin(t / DAY / 9) + 0.012 * Math.sin(t / 3_600_000 / 1.3) + 0.006 * Math.sin(t / 600_000 / 2.1));
+  const rows = [];
+  for (let day = Math.floor(NOW / DAY) * DAY; rows.length < limit && day > NOW - 400 * DAY; day -= DAY) {
+    if (!(new Date(day).getUTCDay() % 6)) continue;
+    const bars = [];
+    for (let t = day + 13_500_000; t < day + 36_000_000 && t <= NOW; t += ms) {
+      if (t >= end) continue;
+      const o = at(t - ms / 2);
+      const c = at(t + ms / 2);
+      bars.push([t, +o.toFixed(2), +(Math.max(o, c) * (1 + 0.0015 * r())).toFixed(2), +(Math.min(o, c) * (1 - 0.0015 * r())).toFixed(2), +c.toFixed(2), Math.round(2e4 + r() * 3e5)]);
+    }
+    rows.unshift(...bars);
+  }
+  return rows.slice(-limit);
+}
+
+/**
  * Years of weekday closes, for what pages back through a whole history (Seasonality):
  * answered when a request asks for more than a chart's first page, or for bars before a time.
  */
@@ -210,6 +236,7 @@ export function answer(path, q) {
   const health1 = STOCKS.map(health);
   switch (path) {
     case '/api/index/candles':
+      if (/^\d+[mh]$/.test(q.get('interval') ?? '')) return intraday(q.get('symbol') || 'X', q.get('interval'), q.get('end') ? Number(q.get('end')) : NOW + 1, Math.min(Number(q.get('limit')) || 500, 5_000));
       if (q.get('end') || Number(q.get('limit')) > 400) return history(q.get('symbol') || 'X', q.get('end') ? Number(q.get('end')) : null, Math.min(Number(q.get('limit')) || 500, 2_000));
       return candles(q.get('symbol') || 'X', Math.min(Number(q.get('limit')) || 260, 400));
     case '/api/stock-health':
