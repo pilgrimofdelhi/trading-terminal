@@ -204,7 +204,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
     if (p.param.kind === 'colour') {
       // The colour's own opacity kept: the picker gives red, green and blue alone.
       const hex = () => `#${(Math.floor(value() / 256) >>> 0).toString(16).padStart(6, '0')}`;
-      return row(<input class="dswatch" type="color" aria-label={tl(ui.label)} value={hex()} onInput={(e) => set((parseInt(e.currentTarget.value.slice(1), 16) * 256 + (value() % 256)) >>> 0)} />);
+      return row(<ColorField class="dswatch" alpha={false} title={tl(ui.label)} value={hex()} onChange={(v) => set((parseInt(v.slice(1, 7), 16) * 256 + (value() % 256)) >>> 0)} />);
     }
     if (p.param.kind === 'choice') {
       return row(

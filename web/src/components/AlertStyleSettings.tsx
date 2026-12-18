@@ -31,7 +31,7 @@ export function AlertStyleSettings(props: { title: string; style: AlertStyle | u
   onMount(() => {
     const onDown = (e: PointerEvent) => {
       const at = e.target as Element;
-      if (panel.contains(at) || at.closest?.('.palette')) return;
+      if (panel.contains(at) || at.closest?.('.cpop')) return;
       if (changed()) ok();
       else props.onCancel();
     };

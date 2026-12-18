@@ -23,6 +23,7 @@ import type { ChartPanelState } from '../workspace/model';
 import { tfMs } from '../lib/timeframes';
 import { formatClock } from '../lib/timezone';
 import { Segmented, Switch, Tabs } from './controls';
+import { ColorField } from './ColorField';
 import { tl, tlf } from '../lib/i18n';
 import { bookSource, fetchBook, holdDepth, isNseStock, noIndianBook, type DepthBook } from '../lib/nse-depth';
 import { authHeaders, session } from '../lib/owner';
@@ -545,14 +546,14 @@ export function Heatmap(own: HeatmapProps) {
               />
               <div class="heat-row" data-tip="The book now's bids and asks: the candles' colours, following the theme, unless chosen here">
                 <span class="dim">{tl('Book colours')}</span>
-                <label class="heat-colour" data-tip="Bids' colour">
-                  <input type="color" value={hex(sides()[0])} onInput={(e) => change({ bidColor: e.currentTarget.value })} />
+                <span class="heat-colour">
+                  <ColorField alpha={false} title={tl("Bids' colour")} value={hex(sides()[0])} onChange={(v) => change({ bidColor: v })} />
                   <span class="dim">{tl('Bids')}</span>
-                </label>
-                <label class="heat-colour" data-tip="Asks' colour">
-                  <input type="color" value={hex(sides()[1])} onInput={(e) => change({ askColor: e.currentTarget.value })} />
+                </span>
+                <span class="heat-colour">
+                  <ColorField alpha={false} title={tl("Asks' colour")} value={hex(sides()[1])} onChange={(v) => change({ askColor: v })} />
                   <span class="dim">{tl('Asks')}</span>
-                </label>
+                </span>
                 <Show when={settings().askColor || settings().bidColor}>
                   <button class="tb" data-tip="Back to the candles' colours" onClick={() => change({ askColor: '', bidColor: '' })}>
                     {tl('Candles')}

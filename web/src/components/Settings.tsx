@@ -28,12 +28,13 @@ import { BrokerPanel } from './BrokerStatus';
 import { DepthRecordings } from './DepthRecordings';
 import { DEFAULT_SETTINGS, FIELD_GROUPS, FIELDS, type Field, loadSettings, type Mode, paperResetNotice, paperResetOffer, resetSettings, rupees, saveSettings, settings as tradeSettings, settingsProblem, troubleOfLoad, type TradeSettings, valueOf } from '../lib/trade';
 import { PaperResetButton } from './PaperReset';
+import { ColorField } from './ColorField';
 
 function Swatch(props: { name: string; label: string; fallback: string }) {
   const value = () => doc.theme[props.name] ?? props.fallback;
   return (
-    <label class="swatch" classList={{ changed: !!doc.theme[props.name] }}>
-      <input type="color" value={value()} onInput={(e) => setThemeValue(props.name, e.currentTarget.value)} />
+    <div class="swatch" classList={{ changed: !!doc.theme[props.name] }}>
+      <ColorField alpha={false} value={value()} title={tl(props.label)} onChange={(v) => setThemeValue(props.name, v)} />
       <span class="name">{tl(props.label)}</span>
       <span class="num dim">{value()}</span>
       <Show when={doc.theme[props.name]}>
@@ -49,7 +50,7 @@ function Swatch(props: { name: string; label: string; fallback: string }) {
           ↺
         </button>
       </Show>
-    </label>
+    </div>
   );
 }
 
@@ -93,9 +94,7 @@ const CHART_GROUPS: readonly { group: ChartGroup; title: string; hint: string }[
 /** A colour as a small square to click, `fallback` where none is set. */
 function ChipSwatch(props: { name: string; fallback: () => string; tip: string }) {
   return (
-    <label class="chip-swatch" classList={{ changed: !!doc.theme[props.name] }} style={{ background: doc.theme[props.name] ?? props.fallback() }} data-tip={tl(props.tip)}>
-      <input type="color" value={doc.theme[props.name] ?? props.fallback()} onInput={(e) => setThemeValue(props.name, e.currentTarget.value)} />
-    </label>
+    <ColorField class={doc.theme[props.name] ? 'chip changed' : 'chip'} alpha={false} value={doc.theme[props.name] ?? props.fallback()} title={tl(props.tip)} onChange={(v) => setThemeValue(props.name, v)} />
   );
 }
 
@@ -205,10 +204,9 @@ function Palette() {
     <div class="study-colors">
       <For each={keys}>
         {(t, i) => (
-          <label class="chip-swatch" classList={{ changed: !!doc.theme[t.name] }} style={{ background: doc.theme[t.name] ?? t.value }} data-tip={tl(t.label)}>
-            <input type="color" value={doc.theme[t.name] ?? t.value} onInput={(e) => setThemeValue(t.name, e.currentTarget.value)} />
+          <ColorField class={doc.theme[t.name] ? 'chip changed' : 'chip'} alpha={false} value={doc.theme[t.name] ?? t.value} title={tl(t.label)} onChange={(v) => setThemeValue(t.name, v)}>
             <span>{i() + 1}</span>
-          </label>
+          </ColorField>
         )}
       </For>
       <Show when={keys.some((t) => doc.theme[t.name])}>
@@ -854,7 +852,7 @@ function WatermarkCard() {
         </Row>
         <Row label="Colour and opacity" tip="The page's text colour unless you pick one; how strongly it shows over the chart">
           <div class="set-inline">
-            <input type="color" disabled={!on()} value={doc.theme[WATERMARK.color] ?? '#dfe6e0'} onInput={(e) => setThemeValue(WATERMARK.color, e.currentTarget.value)} />
+            <ColorField alpha={false} disabled={!on()} value={doc.theme[WATERMARK.color] ?? '#dfe6e0'} title={tl('Watermark colour')} onChange={(v) => setThemeValue(WATERMARK.color, v)} />
             <input type="range" disabled={!on()} min={2} max={60} value={doc.theme[WATERMARK.alpha] ?? '9'} onInput={(e) => setThemeValue(WATERMARK.alpha, e.currentTarget.value === '9' ? null : e.currentTarget.value)} />
             <span class="num dim">{doc.theme[WATERMARK.alpha] ?? '9'}%</span>
           </div>
@@ -905,11 +903,11 @@ function ChartCard() {
               <input type="checkbox" checked={!sepOff()} onChange={(e) => setThemeValue('separatorOff', e.currentTarget.checked ? null : '1')} />
               <span>{sepOff() ? tl('None') : tl('Shown')}</span>
             </label>
-            <input type="color" disabled={sepOff()} value={doc.theme.separator ?? doc.theme.border ?? '#232823'} onInput={(e) => setThemeValue('separator', e.currentTarget.value)} />
+            <ColorField alpha={false} disabled={sepOff()} value={doc.theme.separator ?? doc.theme.border ?? '#232823'} title={tl('Separator colour')} onChange={(v) => setThemeValue('separator', v)} />
           </div>
         </Row>
         <Row label="Crosshair" tip="The crosshair's lines; the theme's colour unless you pick one">
-          <input type="color" value={doc.theme.crosshair ?? '#7c847d'} onInput={(e) => setThemeValue('crosshair', e.currentTarget.value)} />
+          <ColorField alpha={false} value={doc.theme.crosshair ?? '#7c847d'} title={tl('Crosshair colour')} onChange={(v) => setThemeValue('crosshair', v)} />
         </Row>
       </div>
     </>
