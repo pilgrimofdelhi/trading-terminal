@@ -454,8 +454,12 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
                 let equity = b.cash + b.pos.iter().map(|(s, (q, _))| *q as f64 * last_px(*s, i, true).unwrap_or(0.0)).sum::<f64>();
                 let new: Vec<u32> = target.iter().copied().filter(|s| !b.pos.contains_key(s)).collect();
                 let slot = equity / mc.top_n as f64;
+                let mut missed = false;
                 for (j, s) in new.iter().enumerate() {
-                    let Some(open) = today(*s) else { continue };
+                    let Some(open) = today(*s) else {
+                        missed = true;
+                        continue;
+                    };
                     let price = open * (1.0 + slip);
                     let budget = slot.min(b.cash / (new.len() - j) as f64 * 1.0).min(b.cash) * 0.998;
                     let q = (budget / price).floor();
@@ -468,8 +472,8 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
                     b.traded += q * price;
                     b.pos.insert(*s, (q as u64, price));
                 }
-                // Names held over a missing open are tried again tomorrow.
-                if b.pos.keys().any(|s| !target.contains(s)) {
+                // Names held over, or not bought, for a missing open are tried again tomorrow.
+                if missed || b.pos.keys().any(|s| !target.contains(s)) {
                     b.target = Some(target);
                 }
             }

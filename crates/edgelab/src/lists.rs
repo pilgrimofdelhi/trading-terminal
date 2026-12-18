@@ -62,8 +62,9 @@ pub struct Lists {
     /// Per calendar day (by index): per screen, its stocks as of that day's close, best first;
     /// `None` outside the days the run trades on (and the day before its first).
     pub by_day: Vec<Option<Vec<Vec<u32>>>>,
-    /// Per calendar day: the facts of every stock on some list, by stock.
-    pub facts: Vec<HashMap<u32, Facts>>,
+    /// Per calendar day: the facts of every stock on some list, sorted by stock (a
+    /// sorted vector, not a map: hundreds of names a day over years of days).
+    pub facts: Vec<Vec<(u32, Facts)>>,
     /// Per screen: list-days with at least one name, and the names summed over them.
     pub stats: Vec<(usize, usize)>,
     /// Per calendar day: every stock on some list, sorted.
@@ -82,7 +83,13 @@ impl Lists {
     }
 
     pub fn facts_for_trading(&self, cal: usize, stock: u32) -> Option<&Facts> {
-        self.facts.get(cal.checked_sub(1)?)?.get(&stock)
+        self.facts_on(cal.checked_sub(1)?, stock)
+    }
+
+    /// The facts of `stock` at calendar day `cal`'s close, if it was on a list.
+    pub fn facts_on(&self, cal: usize, stock: u32) -> Option<&Facts> {
+        let day = self.facts.get(cal)?;
+        day.binary_search_by_key(&stock, |f| f.0).ok().map(|k| &day[k].1)
     }
 }
 
@@ -208,7 +215,7 @@ fn join_all<T>(handles: Vec<std::thread::ScopedJoinHandle<'_, Vec<T>>>) -> Vec<T
 pub fn build(src: &dyn DataSource, cfg: &RunConfig, stocks: &[StockInfo], calendar: &Calendar, first: usize, last: usize, facts: bool, cancel: &AtomicBool, tick: &dyn Fn(usize, usize)) -> Option<Lists> {
     let screens = cfg.shortlist.screens.clone();
     let n_cal = calendar.days.len();
-    let mut out = Lists { screens: screens.clone(), by_day: vec![None; n_cal], facts: vec![HashMap::new(); n_cal], stats: vec![(0, 0); screens.len()], union: vec![Vec::new(); n_cal] };
+    let mut out = Lists { screens: screens.clone(), by_day: vec![None; n_cal], facts: vec![Vec::new(); n_cal], stats: vec![(0, 0); screens.len()], union: vec![Vec::new(); n_cal] };
     if first > last || last >= n_cal {
         return Some(out);
     }
@@ -260,7 +267,7 @@ pub fn build(src: &dyn DataSource, cfg: &RunConfig, stocks: &[StockInfo], calend
         let shots: Vec<Vec<Bar>> = chunk.iter().map(|b| b.iter().map(bar).collect()).collect();
         let days: Vec<usize> = (c0..=c1).collect();
         #[allow(clippy::type_complexity)]
-        let results: Vec<(usize, Vec<Vec<u32>>, HashMap<u32, Facts>)> = std::thread::scope(|scope| {
+        let results: Vec<(usize, Vec<Vec<u32>>, Vec<(u32, Facts)>)> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..workers)
                 .map(|w| {
                     let days = &days;
@@ -337,16 +344,18 @@ pub fn build(src: &dyn DataSource, cfg: &RunConfig, stocks: &[StockInfo], calend
                                     local.into_iter().filter(|&k| floor[k]).map(|k| ids[k]).collect()
                                 })
                                 .collect();
-                            let mut fx = HashMap::new();
+                            let mut fx: Vec<(u32, Facts)> = Vec::new();
                             if facts {
-                                for l in &lists {
-                                    for &si in l {
-                                        if let std::collections::hash_map::Entry::Vacant(e) = fx.entry(si) {
-                                            let k = ids.binary_search(&si).unwrap_or(0);
-                                            e.insert(facts_at(&chunk[si as usize], at[k], next_day));
-                                        }
-                                    }
-                                }
+                                let mut need: Vec<u32> = lists.iter().flatten().copied().collect();
+                                need.sort_unstable();
+                                need.dedup();
+                                fx = need
+                                    .into_iter()
+                                    .map(|si| {
+                                        let k = ids.binary_search(&si).unwrap_or(0);
+                                        (si, facts_at(&chunk[si as usize], at[k], next_day))
+                                    })
+                                    .collect();
                             }
                             out.push((p, lists, fx));
                         }
@@ -414,6 +423,15 @@ mod tests {
         assert_eq!((late.profit, late.profit_year_ago), (Some(20.0), Some(10.0)));
         assert_eq!((late.roe, late.roce, late.debt_equity), (None, None, None), "not known historically");
         assert!(fundamentals_on(&qs, d("2023-04-01"), 60).is_none());
+    }
+
+    #[test]
+    fn facts_are_read_by_stock_for_the_next_session() {
+        let f = |c: f64| Facts { close: c, ..Facts::default() };
+        let lists = Lists { facts: vec![vec![(2, f(20.0)), (7, f(70.0)), (9, f(90.0))], vec![]], ..Lists::default() };
+        assert_eq!(lists.facts_on(0, 7).map(|x| x.close), Some(70.0));
+        assert_eq!(lists.facts_for_trading(1, 9).map(|x| x.close), Some(90.0), "trading day 1 reads day 0's close");
+        assert!(lists.facts_on(0, 3).is_none() && lists.facts_for_trading(0, 2).is_none() && lists.facts_on(5, 2).is_none());
     }
 
     #[test]

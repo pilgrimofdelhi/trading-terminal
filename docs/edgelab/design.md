@@ -482,9 +482,11 @@ the ₹10 cr floor, 1,700 sessions 2020–2026, ~600 listed stock-days a session
 needing 5-min bars): lists ~20–40 s, S1 candidates ~1 min, sessions ~0.25 s each
 ≈ 7 min, 5-min reads ~1.5–2.5 min (40 chunks × ~700 stocks × ~3 ms), plus the
 quarter rest: **about 12–15 minutes** on this machine, less on an M-series Mac's
-faster cores. Memory: the lists (~30 MB), a chunk's compact cases (~60 MB), and
-every pair's trades until the run ends (~0.6 KB a trade: 200,000 trades ≈
-120 MB).
+faster cores. Memory: the lists and their daily facts (the facts of every name
+on some list, every session, ~150 bytes each, kept as sorted vectors: with the
+broad lists, uncut, several hundred names a session, so ~600 × 1,700 sessions ≈
+150 MB; the lists' ids ~20 MB), a chunk's compact cases (~60 MB), and every
+pair's trades until the run ends (~0.6 KB a trade: 200,000 trades ≈ 120 MB).
 
 ## 13. Many pairs: the correction (multiple testing)
 
@@ -516,6 +518,14 @@ plain interval below zero); *inconclusive* (under 15 out-of-sample trades);
 Holm); *edge*. The pair's own result (clicked from the matrix) carries the same
 corrected verdict. The universe mode's verdicts are as before (§4): it compares
 at most 6 variants and warns that the best of several looks better than it is.
+
+Pairs are not independent: one screen under four exits trades the same
+entries, and overlapping screens share names. Holm's guarantee holds under any
+dependence (it is only more conservative), but two neighbouring cells passing
+are one finding, not two confirmations. The out-of-sample part is also inside
+the whole-period test: it guards against a decaying edge, it is not a second,
+independent test. A pair with no bootstrap standard error (bootstrap off, or
+every trade on one day) gets p = 1: it cannot pass.
 
 What the correction does not fix: the owner looking at matrix after matrix,
 changing a setting and running again, is more testing than one run counts.

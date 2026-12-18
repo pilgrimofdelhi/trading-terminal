@@ -345,3 +345,63 @@ fn time_a_shortlist_run() {
     let mx = r.matrix.unwrap();
     eprintln!("{} pairs, {} judged, {} trades, {} cases in {:?}", mx.pairs, mx.judged, r.variants.iter().map(|v| v.summary.trades).sum::<usize>(), r.data.cases, t.elapsed());
 }
+
+/// The synthetic market with some sessions' stock bars taken away, and a NIFTY 200 kept from late in it.
+struct Gappy {
+    m: SynthMarket,
+    gone: std::collections::HashSet<Day>,
+    n200_from: Option<Day>,
+}
+
+impl crate::data::DataSource for Gappy {
+    fn stocks(&self) -> Vec<crate::data::StockInfo> {
+        self.m.stocks()
+    }
+    fn daily(&self, symbol: &str) -> Vec<crate::data::DayBar> {
+        self.m.daily(symbol).into_iter().filter(|b| !self.gone.contains(&b.day)).collect()
+    }
+    fn index_daily(&self) -> Vec<crate::data::DayBar> {
+        self.m.index_daily()
+    }
+    fn intraday(&self, symbol: &str, from: Day, to: Day) -> Vec<Candle> {
+        self.m.intraday(symbol, from, to)
+    }
+    fn index_intraday(&self, from: Day, to: Day) -> Vec<Candle> {
+        self.m.index_intraday(from, to)
+    }
+    fn quarters(&self, symbol: &str) -> Option<Vec<crate::data::Quarter>> {
+        self.m.quarters(symbol)
+    }
+    fn intraday_span(&self, symbol: &str) -> Option<(Day, Day)> {
+        self.m.intraday_span(symbol)
+    }
+    fn benchmark_daily(&self, name: &str) -> Vec<crate::data::DayBar> {
+        match (name, self.n200_from) {
+            ("NIFTY_200_NSEI", Some(f)) => self.m.index_daily().into_iter().filter(|b| b.day >= f).collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[test]
+fn momentum_buys_at_the_next_open_when_the_first_is_missing() {
+    use crate::data::DataSource;
+    let m = generate(Spec { stocks: 60, days: 700, intraday_days: 0, ..Spec::default() });
+    // Every month's first session has no stock bars: each rebalance's own open is missing.
+    let cal: Vec<Day> = m.index_daily().iter().map(|b| b.day).collect();
+    let month = |d: Day| tradoor_core::time::civil_from_days(d).1;
+    let gone: std::collections::HashSet<Day> = cal.windows(2).filter(|w| month(w[0]) != month(w[1])).map(|w| w[1]).collect();
+    let late = cal[cal.len() - 100];
+    let src = Gappy { m, gone, n200_from: Some(late) };
+    let cfg = RunConfig { mode: Mode::Momentum, momentum: crate::config::MomentumConfig { universe: 40, top_n: 8, regime: false, ..Default::default() }, ..RunConfig::default() };
+    let r = crate::run(&src, &cfg, &AtomicBool::new(false), &|_| {}).unwrap();
+    let mo = r.momentum.as_ref().unwrap();
+    for p in &mo.portfolios {
+        // Bought a session late, not left in cash for the whole month (or for ever).
+        assert!(p.curve.iter().any(|c| (c.1 - cfg.settings.capital).abs() > 1.0), "{} never invested", p.id);
+        assert!(p.metrics.costs.unwrap() > 0.0);
+    }
+    // NIFTY 200 kept only for the last 100 sessions: left out, said so, not drawn flat before.
+    assert_eq!(mo.benchmarks.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["nifty50"]);
+    assert!(r.warnings.iter().any(|w| w.starts_with("NIFTY 200 is kept only from")), "{:?}", r.warnings);
+}

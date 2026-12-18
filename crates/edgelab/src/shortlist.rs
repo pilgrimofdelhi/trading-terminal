@@ -409,6 +409,6 @@ pub fn latest_lists(src: &dyn DataSource, cfg: &RunConfig) -> Option<(Day, Vec<(
     let last = calendar.days.len().checked_sub(1)?;
     let lists: Lists = lists::build(src, cfg, &stocks, &calendar, last, last, true, &AtomicBool::new(false), &|_, _| {})?;
     let today = lists.by_day[last].as_ref()?;
-    let names = |l: &Vec<u32>| -> Vec<ListName> { l.iter().enumerate().map(|(i, s)| (stocks[*s as usize].symbol.clone(), stocks[*s as usize].ticker.clone(), i as u32 + 1, lists.facts[last].get(s).copied())).collect() };
+    let names = |l: &Vec<u32>| -> Vec<ListName> { l.iter().enumerate().map(|(i, s)| (stocks[*s as usize].symbol.clone(), stocks[*s as usize].ticker.clone(), i as u32 + 1, lists.facts_on(last, *s).copied())).collect() };
     Some((calendar.days[last], cfg.shortlist.screens.iter().cloned().zip(today.iter().map(names)).collect()))
 }
