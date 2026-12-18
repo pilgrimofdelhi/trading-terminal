@@ -188,6 +188,20 @@ pub fn facts_at(bars: &[DayBar], i: usize, next_day: Option<Day>) -> Facts {
     }
 }
 
+/// Every worker's output, in order. A worker that panicked fails the whole
+/// pass (the run reports it) instead of leaving its days without a list, which
+/// would read as quiet days and bias every pair.
+fn join_all<T>(handles: Vec<std::thread::ScopedJoinHandle<'_, Vec<T>>>) -> Vec<T> {
+    let mut out = Vec::new();
+    for h in handles {
+        match h.join() {
+            Ok(v) => out.extend(v),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+    out
+}
+
 /// Every chosen screen's list for each calendar day in `[first, last]` (by
 /// index), and the facts of the stocks on them (`facts`: whether any model needs them).
 #[allow(clippy::too_many_arguments)]
@@ -340,7 +354,7 @@ pub fn build(src: &dyn DataSource, cfg: &RunConfig, stocks: &[StockInfo], calend
                     })
                 })
                 .collect();
-            handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+            join_all(handles)
         });
         if cancel.load(Ordering::Relaxed) {
             return None;
@@ -400,6 +414,19 @@ mod tests {
         assert_eq!((late.profit, late.profit_year_ago), (Some(20.0), Some(10.0)));
         assert_eq!((late.roe, late.roce, late.debt_equity), (None, None, None), "not known historically");
         assert!(fundamentals_on(&qs, d("2023-04-01"), 60).is_none());
+    }
+
+    #[test]
+    fn a_worker_that_panics_fails_the_pass() {
+        let caught = std::panic::catch_unwind(|| {
+            std::thread::scope(|scope| {
+                let hs = vec![scope.spawn(|| vec![1, 2]), scope.spawn(|| -> Vec<i32> { panic!("bad file") })];
+                join_all(hs)
+            })
+        });
+        assert!(caught.is_err(), "a lost worker's days must not vanish quietly");
+        let ok = std::thread::scope(|scope| join_all(vec![scope.spawn(|| vec![1, 2]), scope.spawn(|| vec![3])]));
+        assert_eq!(ok, [1, 2, 3]);
     }
 
     #[test]

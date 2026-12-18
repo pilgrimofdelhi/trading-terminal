@@ -183,7 +183,9 @@ pub fn verdict(all: &Summary, ins: &Summary, oos: &Summary, min_trades: usize, a
 pub fn build(rows: Vec<RowInfo>, cols: Vec<ColInfo>, results: &mut [VariantResult], at: &[(usize, usize)], min_trades: usize, alpha: f64) -> Matrix {
     let judged_idx: Vec<usize> = (0..results.len()).filter(|&i| results[i].summary.trades >= min_trades).collect();
     let m = judged_idx.len();
-    let p_of = |s: &Summary| s.se_r.filter(|se| *se > 0.0).map(|se| upper_tail(s.expectancy_r / se)).unwrap_or(if s.expectancy_r > 0.0 { 0.0 } else { 1.0 });
+    // No standard error (bootstrap off, or every trade on one day: one cluster): nothing to
+    // test with, so the pair cannot pass (p = 1), never a free pass (p = 0).
+    let p_of = |s: &Summary| s.se_r.filter(|se| se.is_finite() && *se > 0.0).map_or(1.0, |se| upper_tail(s.expectancy_r / se));
     let ps: Vec<f64> = judged_idx.iter().map(|&i| p_of(&results[i].summary)).collect();
     let pass = holm(&ps, alpha);
     let z_adj = if m > 0 { normal_quantile(1.0 - alpha / m as f64) } else { 0.0 };
@@ -230,7 +232,7 @@ pub fn build(rows: Vec<RowInfo>, cols: Vec<ColInfo>, results: &mut [VariantResul
         naive_edges: naive,
         edges,
         method: format!(
-            "Each pair with at least {min_trades} trades is tested one-sided (expectancy over its day-clustered bootstrap standard error); Holm's step-down over the {m} judged pairs keeps the chance of any false edge at {:.0}%; the corrected interval is Bonferroni's (±{z_adj:.2} standard errors); an edge also needs at least {MIN_OOS_TRADES} out-of-sample trades with a positive expectancy.",
+            "Each pair with at least {min_trades} trades is tested one-sided (expectancy over its day-clustered bootstrap standard error); Holm's step-down over the {m} judged pairs keeps the chance of any false edge at {:.0}%; the corrected interval is Bonferroni's (±{z_adj:.2} standard errors); an edge also needs at least {MIN_OOS_TRADES} out-of-sample trades with a positive expectancy. Pairs share trades (one screen under several exits, overlapping screens): Holm holds whatever the overlap, but two passing neighbours are one finding, not two confirmations, and the out-of-sample part is also inside the whole-period test.",
             alpha * 100.0
         ),
     }
@@ -289,5 +291,24 @@ mod tests {
         // The pair's own result carries the corrected verdict.
         assert_eq!(rs[3].verdict.kind, "inconclusive");
         assert!(rs[3].verdict.text.contains("39 pairs"), "{}", rs[3].verdict.text);
+    }
+
+    #[test]
+    fn a_pair_without_a_standard_error_never_passes() {
+        // The bootstrap off (or every trade on one day): no SE. A large positive expectancy
+        // must not be read as p = 0 and passed through Holm untested.
+        let mut lucky = res("nose", 200, 0.8, 0.1, 60, 0.5);
+        lucky.summary.se_r = None;
+        lucky.summary.ci90 = None;
+        let mut zero = res("zero", 200, 0.8, 0.1, 60, 0.5);
+        zero.summary.se_r = Some(0.0);
+        let mut rs = vec![lucky, zero, res("real", 400, 0.5, 0.1, 120, 0.4)];
+        let m = build(vec![], vec![], &mut rs, &[(0, 0), (1, 0), (2, 0)], 50, 0.05);
+        assert_eq!(m.cells[0].p_value, Some(1.0));
+        assert_eq!(m.cells[1].p_value, Some(1.0));
+        assert!(!m.cells[0].holm && !m.cells[1].holm);
+        assert_eq!(m.cells[0].verdict.kind, "inconclusive");
+        assert_eq!(m.cells[2].verdict.kind, "edge");
+        assert_eq!(m.edges, 1);
     }
 }

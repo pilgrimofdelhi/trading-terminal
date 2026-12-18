@@ -255,6 +255,37 @@ pub fn select(ranked: &[(u32, f64)], held: &[u32], n: usize, buffer: f64) -> Vec
     out
 }
 
+/// A benchmark bought at the period's first close and held, on the period's days
+/// (`capital` at the start; a missing day carries the last close). None when its
+/// bars do not reach back to the start (a close within a week before or on the
+/// first day): shown flat until its data began, its figures would be wrong.
+pub fn bench_series(bars: &[DayBar], period: &[Day], capital: f64) -> Option<Vec<(Day, f64)>> {
+    let first = *period.first()?;
+    let k = bars.partition_point(|b| b.day <= first);
+    let base = bars[..k].last().filter(|b| first - b.day <= 7 && b.close > 0.0)?.close;
+    let mut j = k;
+    let mut last = base;
+    Some(
+        period
+            .iter()
+            .map(|&d| {
+                while j < bars.len() && bars[j].day <= d {
+                    last = bars[j].close;
+                    j += 1;
+                }
+                (d, capital * last / base)
+            })
+            .collect(),
+    )
+}
+
+/// How deep in a ranking [`select`] can reach, whatever is held: the kept ones lie
+/// within `buffer × n`, and the places left are filled from the top, skipping only
+/// the kept ones, so within the first `n` ranks.
+pub fn select_reach(n: usize, buffer: f64) -> usize {
+    ((n as f64 * buffer).ceil() as usize).max(n)
+}
+
 struct Book {
     score: MomentumScore,
     regime: bool,
@@ -374,12 +405,14 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         }
     }
     let ranks: Vec<HashMap<MomentumScore, Vec<(u32, f64)>>> = universes.iter().map(|u| mc.scores.iter().map(|s| (*s, rank(u, *s))).collect()).collect();
+    // Every stock a book can come to want: not a replay of the selections (a book's real
+    // holdings differ when a buy fails, e.g. a share dearer than its slot, and its later
+    // choices with them), but each rebalance's top `reach` ranks, where every selection lies.
+    let reach = select_reach(mc.top_n, mc.buffer);
     let mut ever: HashSet<u32> = HashSet::new();
-    for b in &books {
-        let mut held: Vec<u32> = Vec::new();
-        for (ri, &ci) in rebal.iter().enumerate() {
-            held = if b.regime && !regime_ok(ci) { Vec::new() } else { select(&ranks[ri][&b.score], &held, mc.top_n, mc.buffer) };
-            ever.extend(&held);
+    for r in &ranks {
+        for v in r.values() {
+            ever.extend(v.iter().take(reach).map(|x| x.0));
         }
     }
     // Pass 2: the held stocks' opens and closes on the calendar.
@@ -461,22 +494,15 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
         }
     }
     // The benchmarks, on the same days.
-    let bench_of = |bars: &[DayBar]| -> Vec<(Day, f64)> {
-        let by: HashMap<Day, f64> = bars.iter().map(|b| (b.day, b.close)).collect();
-        let first_close = days.iter().find_map(|&i| by.get(&cal[i]).copied());
-        let Some(f) = first_close.filter(|f| *f > 0.0) else { return Vec::new() };
-        let mut last = f;
-        days.iter().map(|&i| {
-            if let Some(c) = by.get(&cal[i]) {
-                last = *c;
-            }
-            (cal[i], capital * last / f)
-        })
-        .collect()
-    };
+    let period: Vec<Day> = days.iter().map(|&i| cal[i]).collect();
+    let bench_of = |bars: &[DayBar]| -> Vec<(Day, f64)> { bench_series(bars, &period, capital).unwrap_or_default() };
     let n50 = bench_of(&nifty);
     let n200_bars = src.benchmark_daily("NIFTY_200_NSEI");
     let n200 = bench_of(&n200_bars);
+    let mut warnings = vec![];
+    if !n200_bars.is_empty() && n200.is_empty() {
+        warnings.push(format!("NIFTY 200 is kept only from {}: it does not cover the period's start, so it is left out rather than shown flat before its data.", day_str(n200_bars[0].day)));
+    }
     let years_n50 = yearly(&n50);
     let mut portfolios = Vec::new();
     for b in &books {
@@ -528,7 +554,7 @@ pub fn run(src: &dyn DataSource, cfg: &RunConfig, cancel: &AtomicBool, progress:
             format!("Sharpe and Sortino against a risk-free {}% a year; cash earns nothing.", mc.rf_pct),
             "Both sides are price returns: dividends are in neither the stocks' prices nor NIFTY's index.".into(),
         ],
-        warnings: vec![survivorship.clone()],
+        warnings: std::iter::once(survivorship.clone()).chain(warnings).collect(),
         matrix: None,
         momentum: Some(MomentumResult { portfolios, benchmarks, avg_universe: mean(&universe_sizes), rebalances: rebal.len(), survivorship }),
     })
@@ -550,6 +576,51 @@ mod tests {
         // Top 2 with a 1.5× buffer (keep within 3): holding 3 and 5; 3 is kept (rank 3), 5 goes, 1 comes in.
         assert_eq!(select(&r, &[3, 5], 2, 1.5), [3, 1]);
         assert_eq!(select(&r, &[], 2, 1.5), [1, 2]);
+    }
+
+    #[test]
+    fn every_selection_lies_within_its_reach() {
+        // Whatever a book holds (its real holdings drift from the plan when a buy fails),
+        // what it selects is among the top `select_reach` ranks: those are the prices loaded.
+        let ranked: Vec<(u32, f64)> = (0..60).map(|i| (i, 100.0 - i as f64)).collect();
+        let mut seed = 0x9e37_79b9_u64;
+        for _ in 0..2000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let n = 1 + (seed % 10) as usize;
+            let buffer = 1.0 + (seed >> 8) as f64 % 200.0 / 100.0;
+            let held: Vec<u32> = (0..60).filter(|i| (seed >> (i % 50)) & 3 == 0).take(n).collect();
+            let reach = select_reach(n, buffer);
+            let top: Vec<u32> = ranked.iter().take(reach).map(|r| r.0).collect();
+            let out = select(&ranked, &held, n, buffer);
+            assert!(out.iter().all(|s| top.contains(s)), "n {n} buffer {buffer} held {held:?} → {out:?} beyond {reach}");
+        }
+        // The case that broke the old replay: planned {0, 1}, but 1 was never bought; the next
+        // ranking keeps 0 and fills with 2, a name the plan never chose.
+        assert_eq!(select(&ranked, &[0], 2, 1.5), [0, 1]);
+        let later: Vec<(u32, f64)> = [(2, 9.0), (0, 8.0), (1, 7.0), (3, 6.0)].into();
+        assert_eq!(select(&later, &[0], 2, 1.5), [0, 2]);
+        assert_eq!(select(&later, &[0, 1], 2, 1.5), [0, 1]);
+        assert!(select_reach(2, 1.5) >= 3);
+    }
+
+    #[test]
+    fn a_benchmark_must_cover_the_period() {
+        let bar = |day: Day, close: f64| DayBar { day, open: close, high: close, low: close, close, volume: 0.0 };
+        let period: Vec<Day> = vec![100, 101, 102, 105];
+        // Kept from day 102 only: not drawn flat at the capital for days 100-101 and judged on that.
+        assert_eq!(bench_series(&[bar(102, 50.0), bar(105, 55.0)], &period, 1000.0), None);
+        // From before the start: bought at the first day's close, carried over a missing day.
+        let s = bench_series(&[bar(90, 40.0), bar(100, 50.0), bar(102, 60.0), bar(105, 55.0)], &period, 1000.0).unwrap();
+        assert_eq!(s, vec![(100, 1000.0), (101, 1000.0), (102, 1200.0), (105, 1100.0)]);
+        // The index's day off on the first day: its close before it is the price paid.
+        let s = bench_series(&[bar(98, 50.0), bar(101, 55.0)], &period, 1000.0).unwrap();
+        assert_eq!(s[0], (100, 1000.0));
+        assert_eq!(s[1], (101, 1100.0));
+        // A close weeks before the start is no base.
+        assert_eq!(bench_series(&[bar(60, 50.0), bar(101, 55.0)], &period, 1000.0), None);
+        assert_eq!(bench_series(&[], &period, 1000.0), None);
     }
 
     #[test]

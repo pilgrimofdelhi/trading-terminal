@@ -536,8 +536,12 @@ impl RunConfig {
                 if sl.screens.is_empty() || sl.screens.len() > 60 {
                     errs.push(format!("1 to 60 screens, not {}", sl.screens.len()));
                 }
+                let mut seen = std::collections::HashSet::new();
                 for id in &sl.screens {
-                    if !known_screen(id) {
+                    if !seen.insert(id.as_str()) {
+                        // Twice the same row: two books with one pair id, one file overwriting the other.
+                        errs.push(format!("the screen {id:?} is chosen twice"));
+                    } else if !known_screen(id) {
                         errs.push(format!("no screen called {id:?}"));
                     } else if let Some((_, why)) = UNTESTABLE_SCREENS.iter().find(|u| u.0 == id) {
                         errs.push(format!("the {id} screen cannot be tested: {why}"));
@@ -628,5 +632,13 @@ mod tests {
         c.to = None;
         c.variants[1].id = "a".into();
         assert!(c.validate().unwrap_err().contains("unique"));
+    }
+
+    #[test]
+    fn a_screen_chosen_twice_is_refused() {
+        let mut c = RunConfig { mode: Mode::Shortlists, ..RunConfig::default() };
+        c.validate().unwrap();
+        c.shortlist.screens = vec!["top-picks".into(), "top-picks".into()];
+        assert!(c.validate().unwrap_err().contains("twice"));
     }
 }
