@@ -42,8 +42,6 @@ const FEW_BARS: f64 = 30.0;
 const MAX_SHOWN_SHORT_BARS: f64 = 1_500.0;
 const SHORT_BAR_MS: i64 = 15 * 60_000;
 const RIGHT_MARGIN_BARS: f64 = 2.0;
-/// The last of the small numbers a script names a theme colour by (crates/frost-script `THEME_COLOURS`): 1 and 2 its up and down, 3 its text, 4 to 9 its study colours.
-const THEME_INKS: u32 = 9;
 /// The Stonky logo's height on the chart, in CSS pixels; the page draws it (`Legend::mark`).
 const MARK: f32 = 26.0;
 
@@ -2772,7 +2770,7 @@ impl Chart {
 
     /// A script's colour for candle `i`, where one colours them.
     fn bar_rgba(&self, i: usize) -> Option<Color> {
-        self.formulas.iter().filter(|s| !self.hidden.contains(&s.id)).filter_map(|s| s.art.as_ref()?.bar_colors.get(i).copied()).filter(|c| *c != 0).last().map(Color::rgba)
+        self.formulas.iter().filter(|s| !self.hidden.contains(&s.id)).filter_map(|s| s.art.as_ref()?.bar_colors.get(i).copied()).filter(|c| *c != 0).last().map(|c| self.ink(c))
     }
 
     /// What a script shades behind its bars, in its own pane: runs of a colour as one box each.
@@ -2809,10 +2807,10 @@ impl Chart {
         for b in &art.boxes {
             let (x0, x1, y0, y1) = (x(b.x1).min(x(b.x2)), x(b.x1).max(x(b.x2)), y(b.y1).min(y(b.y2)), y(b.y1).max(y(b.y2)));
             if b.fill != 0 {
-                f.rect(x0, y0, x1 - x0, y1 - y0, Color::rgba(b.fill));
+                f.rect(x0, y0, x1 - x0, y1 - y0, self.ink(b.fill));
             }
             if b.border != 0 {
-                f.stroke_rect(x0, y0, x1 - x0, y1 - y0, b.width, Color::rgba(b.border));
+                f.stroke_rect(x0, y0, x1 - x0, y1 - y0, b.width, self.ink(b.border));
             }
         }
         for l in &art.lines {
@@ -2832,7 +2830,7 @@ impl Chart {
                     b = (b.0 + dx * far, b.1 + dy * far);
                 }
             }
-            let color = Color::rgba(l.color);
+            let color = self.ink(l.color);
             match l.style {
                 1 => f.dashed_line(a.0, a.1, b.0, b.1, l.width, color, 6.0, 4.0),
                 2 => f.dashed_line(a.0, a.1, b.0, b.1, l.width, color, l.width.max(1.5), 3.0),
@@ -2864,7 +2862,7 @@ impl Chart {
             let moved = left != was;
             let boxed = !l.plain && l.color != 0;
             if boxed {
-                let fill = Color::rgba(l.color);
+                let fill = self.ink(l.color);
                 f.rect(left, top, w, h, fill);
                 // A point from the box to its price.
                 match l.place {
@@ -2876,11 +2874,11 @@ impl Chart {
                 }
             }
             let ink = if l.text_color != 0 {
-                Color::rgba(l.text_color)
+                self.ink(l.text_color)
             } else if boxed {
-                Color::rgba(l.color).ink()
+                self.ink(l.color).ink()
             } else if l.color != 0 {
-                Color::rgba(l.color)
+                self.ink(l.color)
             } else {
                 t.text
             };
@@ -2916,7 +2914,7 @@ impl Chart {
                 let cy = top + f32::from(c.row) * row_h;
                 let w = widths[usize::from(c.col)];
                 if c.background != 0 {
-                    f.rect(cx, cy, w, row_h, Color::rgba(c.background));
+                    f.rect(cx, cy, w, row_h, self.ink(c.background));
                 }
                 let ink = if c.color != 0 { self.ink(c.color) } else { t.text };
                 f.text(cx + 7.0, cy + row_h / 2.0, c.text.clone(), ink, Align::Left, Baseline::Middle, size, None, Some(plot));
@@ -2947,13 +2945,11 @@ impl Chart {
 
     /// A script's colour bar by bar: `upcolor` and `downcolor` (1 and 2) are the theme's own,
     /// `themetext` (3) its text and `theme1` to `theme6` (4 to 9) its study colours.
+    /// From 10 the theme's indicator colours, each with the opacity `alpha(…)` gave it (`tradoor_core::studies::theme_ink`).
     fn ink(&self, c: u32) -> Color {
-        match c {
-            1 => self.theme.study_up,
-            2 => self.theme.study_down,
-            3 => self.theme.text,
-            4..=THEME_INKS => self.theme.study_palette[(c - 4) as usize % self.theme.study_palette.len()],
-            c => Color::rgba(c),
+        match tradoor_core::studies::ink_of(c) {
+            Some((id, alpha)) => self.theme.ink_by_id(id).faded(alpha as u8),
+            None => Color::rgba(c),
         }
     }
 
@@ -3559,7 +3555,7 @@ impl Chart {
             for (li, line) in study.lines.iter().enumerate().filter(|(_, l)| l.kind == LineType::Line && l.badge && !self.styles.of(&study.id, l.key).off) {
                 if let Some(v) = last_value(&line.values) {
                     // Candles take the colour of the last one, as the price badge does.
-                    let given = study.art.as_ref().and_then(|a| a.candle_colors.iter().rev().find(|c| **c != 0)).map(|c| Color::rgba(*c));
+                    let given = study.art.as_ref().and_then(|a| a.candle_colors.iter().rev().find(|c| **c != 0)).map(|c| self.ink(*c));
                     let color = match study.candles.iter().rev().flatten().next() {
                         Some(_) if given.is_some() => given.unwrap_or(t.study_up),
                         Some(b) if b[3] >= b[0] => self.styles.color(&study.id, "up", t.study_up),
@@ -4010,12 +4006,12 @@ impl Chart {
             // A colour of na from the script: no candle on that bar.
             let color = match given(bodies, i) {
                 Some(0) => continue,
-                Some(rgba) => Color::rgba(rgba),
+                Some(rgba) => self.ink(rgba),
                 None if c >= o => up,
                 None => down,
             };
             let wick_color = match given(wicks, i) {
-                Some(rgba) => Color::rgba(rgba),
+                Some(rgba) => self.ink(rgba),
                 None => color,
             };
             let x = f.snap(self.time.x(i as f64) as f32);
@@ -4034,7 +4030,7 @@ impl Chart {
             if body >= 2.0 {
                 f.crisp_rect(x - body / 2.0, top, body, (bottom - top).max(1.0 / f.dpr), color);
                 if let Some(rgba) = given(borders, i).filter(|c| *c != 0) {
-                    f.stroke_rect(x - body / 2.0, top, body, (bottom - top).max(1.0 / f.dpr), wick, Color::rgba(rgba));
+                    f.stroke_rect(x - body / 2.0, top, body, (bottom - top).max(1.0 / f.dpr), wick, self.ink(rgba));
                 }
             }
         }
@@ -4058,7 +4054,7 @@ impl Chart {
                 Some(0) => continue,
                 Some(1) => above,
                 Some(2) => below,
-                Some(c) => Color::rgba(c),
+                Some(c) => self.ink(c),
                 None if v >= 0.0 => above,
                 None => below,
             };
