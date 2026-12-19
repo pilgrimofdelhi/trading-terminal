@@ -52,6 +52,11 @@ pub struct Facts {
     pub low3: f64,
     /// The next trading day's bar, when the stock traded on it.
     pub next: Option<DayBar>,
+    /// Its RS rating that day (1 to 99), as the screens rated it.
+    pub rs: Option<u8>,
+    /// Where its industry's (else sector's) three months against NIFTY ranked among the
+    /// day's stocks', 0 (weakest) to 100 (strongest); none without a group or NIFTY.
+    pub group_pct: Option<f64>,
 }
 
 /// The lists of one run.
@@ -192,6 +197,8 @@ pub fn facts_at(bars: &[DayBar], i: usize, next_day: Option<Day>) -> Facts {
         down_days: down,
         low3: bars[(i + 1).saturating_sub(3)..=i].iter().map(|x| x.low).fold(f64::INFINITY, f64::min),
         next: next_day.and_then(|d| bars.get(i + 1).filter(|x| x.day == d).copied()),
+        rs: None,
+        group_pct: None,
     }
 }
 
@@ -346,6 +353,10 @@ pub fn build(src: &dyn DataSource, cfg: &RunConfig, stocks: &[StockInfo], calend
                                 .collect();
                             let mut fx: Vec<(u32, Facts)> = Vec::new();
                             if facts {
+                                // Each group's strength placed among the day's stocks with one.
+                                let mut groups: Vec<f64> = listed.iter().filter_map(|l| l.group).collect();
+                                groups.sort_by(f64::total_cmp);
+                                let pct = |g: f64| if groups.len() < 2 { 50.0 } else { groups.partition_point(|v| *v < g) as f64 * 100.0 / (groups.len() - 1) as f64 };
                                 let mut need: Vec<u32> = lists.iter().flatten().copied().collect();
                                 need.sort_unstable();
                                 need.dedup();
@@ -353,7 +364,10 @@ pub fn build(src: &dyn DataSource, cfg: &RunConfig, stocks: &[StockInfo], calend
                                     .into_iter()
                                     .map(|si| {
                                         let k = ids.binary_search(&si).unwrap_or(0);
-                                        (si, facts_at(&chunk[si as usize], at[k], next_day))
+                                        let mut f = facts_at(&chunk[si as usize], at[k], next_day);
+                                        f.rs = ev.rs.get(k).copied().flatten();
+                                        f.group_pct = listed[k].group.map(|g| pct(g).min(100.0));
+                                        (si, f)
                                     })
                                     .collect();
                             }

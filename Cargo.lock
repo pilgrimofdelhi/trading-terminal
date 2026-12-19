@@ -2940,6 +2940,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tradoor-quality"
+version = "0.12.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tradoor-core",
+ "tradoor-edgelab",
+ "tradoor-engine",
+ "tradoor-screens",
+ "tradoor-volatility",
+]
+
+[[package]]
 name = "tradoor-recorder"
 version = "0.12.1"
 dependencies = [

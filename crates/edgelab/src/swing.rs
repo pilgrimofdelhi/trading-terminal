@@ -360,7 +360,7 @@ mod tests {
     }
 
     fn facts(close: f64, next: DayBar) -> Facts {
-        Facts { close, high: close + 1.0, atr: Some(4.0), rsi2: Some(5.0), sma50: Some(90.0), down_days: 3, low3: 97.0, next: Some(next) }
+        Facts { close, high: close + 1.0, atr: Some(4.0), rsi2: Some(5.0), sma50: Some(90.0), down_days: 3, low3: 97.0, next: Some(next), ..Facts::default() }
     }
 
     fn cand(f: &Facts) -> DipCandidate<'_> {
