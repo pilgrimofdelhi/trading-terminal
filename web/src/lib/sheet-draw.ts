@@ -10,23 +10,10 @@
  * in public/fonts/sheet, fetched with the first picture). Loaded with the
  * first export, never with the app.
  */
-import { EXTREMES, fromExtreme, handleText, inr, price, signed, tone, type Extreme, type Facts, type SheetRow } from './sheet-rows';
+import { inkFrom, tint, type Ink } from './sheet-ink';
+import { EXTREMES, fromExtreme, handleText, heatOf, inr, price, signed, tintShare, tone, type Extreme, type Facts, type HeatColumn, type SheetRow } from './sheet-rows';
 
-/** The sheet's colours, as `rgb(…)`. */
-export interface Ink {
-  surface: string;
-  text: string;
-  up: string;
-  down: string;
-  /** Labels and quiet figures: the text over the surface. */
-  mute: string;
-  /** Rows' hairlines. */
-  rule: string;
-  /** The column heads' rule: the border with a little of the text. */
-  head: string;
-  /** A logo's place when there is none. */
-  well: string;
-}
+export type { Ink } from './sheet-ink';
 
 type Rgb = [number, number, number];
 
@@ -43,33 +30,6 @@ function bytesOf(css: string, fallback: Rgb): Rgb {
   return [r!, g!, b!];
 }
 
-const lin = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
-const gam = (v: number) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
-
-function oklab([r8, g8, b8]: Rgb): Rgb {
-  const [r, g, b] = [lin(r8 / 255), lin(g8 / 255), lin(b8 / 255)];
-  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
-}
-
-function srgb([L, a, b]: Rgb): Rgb {
-  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
-  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
-  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
-  const out = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s];
-  return out.map((v) => Math.round(Math.min(1, Math.max(0, gam(v))) * 255)) as Rgb;
-}
-
-/** `share` of `a` with the rest `b`, mixed as CSS's `color-mix(in oklab, …)` does. */
-export function mix(a: Rgb, b: Rgb, share: number): Rgb {
-  const [x, y] = [oklab(a), oklab(b)];
-  return srgb([0, 1, 2].map((i) => x[i]! * share + y[i]! * (1 - share)) as Rgb);
-}
-
-const rgb = (c: Rgb) => `rgb(${c[0]},${c[1]},${c[2]})`;
-
 /** The active theme's colours, read off the page. */
 export function inkOf(root: HTMLElement = document.documentElement): Ink {
   const probe = document.createElement('span');
@@ -79,19 +39,13 @@ export function inkOf(root: HTMLElement = document.documentElement): Ink {
     const css = getComputedStyle(probe).color;
     return css ? bytesOf(css, fallback) : fallback;
   };
-  const surface = read('--surface', [15, 15, 15]);
-  const text = read('--text', [230, 230, 230]);
-  const border = read('--border', [36, 36, 36]);
-  const ink = {
-    surface: rgb(surface),
-    text: rgb(text),
-    up: rgb(read('--bull', [170, 253, 53])),
-    down: rgb(read('--bear', [255, 77, 95])),
-    mute: rgb(mix(text, surface, 0.55)),
-    rule: rgb(mix(border, surface, 0.75)),
-    head: rgb(mix(border, text, 0.9)),
-    well: rgb(mix(text, surface, 0.08)),
-  };
+  const ink = inkFrom({
+    surface: read('--surface', [15, 15, 15]),
+    text: read('--text', [230, 230, 230]),
+    border: read('--border', [36, 36, 36]),
+    up: read('--bull', [170, 253, 53]),
+    down: read('--bear', [255, 77, 95]),
+  });
   probe.remove();
   return ink;
 }
@@ -150,6 +104,10 @@ export const SHEET_WIDE = CONTENT + PAD_X * 2;
 const ASC = 0.96875;
 const LINE = 1.2109375;
 const ROW = 45;
+/** The column heads' size, and the picture and handle's top right. */
+const HEAD = 15.5;
+const FACE = 50;
+const HANDLE = 19;
 const LOGO = 26;
 const SPARK_W = 84;
 const SPARK_H = 22;
@@ -172,12 +130,15 @@ interface Column {
   /** The column's width without padding: fixed, or measured. */
   fixed?: number;
   cell?: (r: SheetRow) => Cell;
+  /** What the cell's tint is worked out from; none for an untinted column. */
+  heat?: HeatColumn;
 }
 
-const num = (v: number | null, digits: number): Cell => ({
-  text: signed(v, digits),
-  color: tone(v, digits) ?? (v === null ? 'mute' : 'text'),
-});
+/** A signed figure, in up's or down's colour (each readable on its own side's tints). */
+const num = (v: number | null, digits: number): Cell => {
+  const t = tone(v, digits);
+  return { text: signed(v, digits), color: t === 'up' ? 'upNum' : t === 'down' ? 'downNum' : v === null ? 'muteNum' : 'text' };
+};
 
 function columns(ext: Extreme): Column[] {
   const e = EXTREMES[ext];
@@ -197,6 +158,7 @@ function columns(ext: Extreme): Column[] {
     {
       head: e.column,
       align: 'right',
+      heat: 'extreme',
       cell: (r) => {
         const x = fromExtreme(r, ext);
         if (x.at)
@@ -204,38 +166,41 @@ function columns(ext: Extreme): Column[] {
             text: e.at,
             weight: 700,
             size: 12.5,
-            color: ext === 'low52' ? 'down' : 'up',
+            color: ext === 'low52' ? 'downNum' : 'upNum',
             spacing: 0.5,
           };
-        return { text: signed(x.pct, 1), color: 'mute' };
+        return { text: signed(x.pct, 1), color: 'muteNum' };
       },
     },
     { head: '1 month', align: 'center', fixed: SPARK_W },
-    { head: '1M %', align: 'right', cell: (r) => num(r.ret1m, 1) },
-    { head: '3M %', align: 'right', cell: (r) => num(r.ret3m, 1) },
+    { head: '1M %', align: 'right', heat: 'ret1m', cell: (r) => num(r.ret1m, 1) },
+    { head: '3M %', align: 'right', heat: 'ret3m', cell: (r) => num(r.ret3m, 1) },
     {
       head: 'Sales YoY %',
       align: 'right',
       gap: 16,
+      heat: 'salesYoy',
       cell: (r) => num(r.salesYoy, 0),
     },
-    { head: 'Profit YoY %', align: 'right', cell: (r) => num(r.profitYoy, 0) },
+    { head: 'Profit YoY %', align: 'right', heat: 'profitYoy', cell: (r) => num(r.profitYoy, 0) },
     {
       head: 'RS',
       align: 'right',
       gap: 16,
+      heat: 'rs',
       cell: (r) => ({
         text: r.rs === null ? '–' : String(Math.round(r.rs)),
         weight: 700,
-        color: r.rs === null ? 'mute' : 'text',
+        color: r.rs === null ? 'muteNum' : 'textNum',
       }),
     },
     {
       head: 'RVol ×',
       align: 'right',
+      heat: 'rvol',
       cell: (r) => ({
         text: r.rvol === null ? '–' : r.rvol.toFixed(1),
-        color: 'mute',
+        color: 'muteNum',
       }),
     },
   ];
@@ -290,8 +255,8 @@ export function drawSheet(p: SheetPage): HTMLCanvasElement {
     return LOGO + 10 + Math.min(name, STOCK_MOST - LOGO - 10 - 70) + 6 + width(symbolOf(r), 400, 12);
   };
   const natural = cols.map((c, i) => {
-    if (c.fixed) return Math.max(c.fixed, width(c.head, 600, 12.5));
-    const head = width(c.head, 600, 12.5);
+    if (c.fixed) return Math.max(c.fixed, width(c.head, 700, HEAD));
+    const head = width(c.head, 700, HEAD);
     const cells = p.all.map((r) =>
       i === 1 ? Math.min(STOCK_MOST, stockWide(r)) : c.cell ? (({ text, weight, size, spacing }) => width(text, weight ?? 400, size ?? 14, spacing ?? 0))(c.cell(r)) : 0,
     );
@@ -303,6 +268,8 @@ export function drawSheet(p: SheetPage): HTMLCanvasElement {
   const growable = natural.reduce((s, w, i) => s + (i === 0 ? 0 : w + pad(i)), 0);
   const spare = Math.max(0, CONTENT - used);
   const widths = natural.map((w, i) => w + pad(i) + (i === 0 ? 0 : (spare * (w + pad(i))) / growable));
+  // Too wide (long heads, a 52-week-low list): the stock's column gives the room back, its names cut shorter.
+  if (used > CONTENT) widths[1] = Math.max(widths[1]! - (used - CONTENT), 160);
   const lefts = widths.map((_, i) => PAD_X + widths.slice(0, i).reduce((s, w) => s + w, 0));
   const stockRoom = widths[1]! - 20;
 
@@ -313,7 +280,7 @@ export function drawSheet(p: SheetPage): HTMLCanvasElement {
   const factsTop = ruleY + 2;
   const factsRule = factsTop + 14 + 15 * LINE + 16;
   const headTop = factsRule + 1;
-  const headRule = headTop + 16 + 12.5 * LINE + 8;
+  const headRule = headTop + 16 + HEAD * LINE + 8;
   const rowsTop = headRule + 1;
   const footTop = rowsTop + p.rows.length * ROW + 18;
   const height = Math.ceil(footTop + 24 + PAD_BOTTOM);
@@ -356,7 +323,7 @@ export function drawSheet(p: SheetPage): HTMLCanvasElement {
   ctx.font = font(900, titleSize, true);
   ctx.letterSpacing = `${-0.035 * titleSize}px`;
   const handle = handleText(p.handle);
-  const byWide = (p.avatar ? 50 : 0) + (handle ? width(handle, 600, 15) : 0);
+  const byWide = (p.avatar ? FACE + 12 : 0) + (handle ? width(handle, 600, HANDLE) : 0);
   const title = fitted(ctx, p.title, CONTENT - (byWide ? byWide + 32 : 0));
   text(title, PAD_X, PAD_TOP + (titleSize - LINE * titleSize) / 2 + ASC * titleSize, {
     weight: 900,
@@ -367,22 +334,24 @@ export function drawSheet(p: SheetPage): HTMLCanvasElement {
   });
   text(p.date, PAD_X, dateTop + ASC * 15, { size: 15, color: p.ink.mute });
   const byBottom = dateTop + 15 * LINE;
+  // The picture and the handle sit on the day's line, the handle centred on the picture.
+  const byMid = byBottom - (p.avatar ? FACE : HANDLE * LINE) / 2;
   let right = PAD_X + CONTENT;
   if (handle) {
-    text(handle, right, byBottom - 20 + (ASC - LINE / 2) * 15, {
+    text(handle, right, byMid + (ASC - LINE / 2) * HANDLE, {
       weight: 600,
-      size: 15,
+      size: HANDLE,
       color: p.ink.text,
       align: 'right',
     });
-    right -= width(handle, 600, 15) + 10;
+    right -= width(handle, 600, HANDLE) + 12;
   }
   if (p.avatar) {
     ctx.save();
     ctx.beginPath();
-    ctx.arc(right - 20, byBottom - 20, 20, 0, Math.PI * 2);
+    ctx.arc(right - FACE / 2, byMid, FACE / 2, 0, Math.PI * 2);
     ctx.clip();
-    ctx.drawImage(p.avatar, right - 40, byBottom - 40, 40, 40);
+    ctx.drawImage(p.avatar, right - FACE, byMid - FACE / 2, FACE, FACE);
     ctx.restore();
   }
   hline(ruleY, 2, p.ink.text);
@@ -405,16 +374,18 @@ export function drawSheet(p: SheetPage): HTMLCanvasElement {
   }
   hline(factsRule, 1, p.ink.rule);
 
-  // ---- the column heads
-  const headBase = headTop + 16 + ASC * 12.5;
+  // ---- the column heads, bold on a faint ground
+  ctx.fillStyle = p.ink.headFill;
+  ctx.fillRect(PAD_X, headTop, CONTENT, headRule - headTop);
+  const headBase = headTop + 16 + ASC * HEAD;
   cols.forEach((c, i) => {
     if (!c.head) return;
     const [l, w] = [lefts[i]!, widths[i]!];
     const at = c.align === 'left' ? l + 10 : c.align === 'center' ? l + (c.gap ?? 0) + (w - (c.gap ?? 0)) / 2 : l + w - 10;
     text(c.head, at, headBase, {
-      weight: 600,
-      size: 12.5,
-      color: p.ink.mute,
+      weight: 700,
+      size: HEAD,
+      color: p.ink.headText,
       align: c.align,
     });
   });
@@ -425,6 +396,14 @@ export function drawSheet(p: SheetPage): HTMLCanvasElement {
     const top = rowsTop + k * ROW;
     const base = top + 22 + ASC * 14 - (LINE * 14) / 2;
     const stockBase = top + 9 + LOGO / 2 + 3.82;
+    // The cells' tints first, under everything: up's colour for the stronger, down's for the weaker.
+    cols.forEach((c, i) => {
+      if (!c.heat || !c.cell || c.cell(r).text === '–') return;
+      const t = heatOf(r, c.heat, p.ext);
+      if (t === 0) return;
+      ctx.fillStyle = tint(p.ink, t, tintShare(t));
+      ctx.fillRect(lefts[i]!, top, widths[i]!, ROW - 1);
+    });
     text(String(p.first + k), lefts[0]! + widths[0]! - 10, base, {
       size: 14,
       color: p.ink.mute,
@@ -501,6 +480,23 @@ export function drawSheet(p: SheetPage): HTMLCanvasElement {
       ctx.drawImage(tint, wmLeft, footMid - h / 2, w, h);
     }
   }
+  // The key, bottom left: five grounds from strongly weaker to strongly stronger.
+  const keys = [-30, -12, 0, 12, 30];
+  keys.forEach((k, i) => {
+    const kx = PAD_X + i * 19;
+    ctx.beginPath();
+    ctx.roundRect(kx, footMid - 5, 16, 10, 2);
+    ctx.fillStyle = k === 0 ? p.ink.surface : tint(p.ink, k, Math.abs(k) / 100);
+    ctx.fill();
+    if (k === 0) {
+      ctx.beginPath();
+      ctx.roundRect(kx + 0.5, footMid - 4.5, 15, 9, 1.5);
+      ctx.strokeStyle = p.ink.rule;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+  });
+  text('weaker → stronger', PAD_X + keys.length * 19 - 3 + 8, footMid + (ASC - LINE / 2) * 12, { size: 12, color: p.ink.mute });
   if (p.pages > 1) text(`Page ${p.page} of ${p.pages}`, wmLeft - 16, footMid + (ASC - LINE / 2) * 12, { size: 12, color: p.ink.mute, align: 'right' });
   return canvas;
 }

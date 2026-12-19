@@ -28,7 +28,8 @@
  *   only the figures' text changes (no rows or spans built again).
  *
  * - The Screener's Export: a picture (2×, the theme's colours, named for the
- *   screen and day) and a CSV of the list as shown; a long list in pages.
+ *   screen and day), its strongest 1M cell tinted with up's colour, and a CSV of
+ *   the list as shown; a long list in pages.
  *
  * Not run in CI. Against a built app served by `vite preview`:
  *
@@ -570,6 +571,10 @@ async function screenerExport(browser) {
       for (let y = 240; y < 400 && rule === null; y++) if (px(200, y) === css('--text')) rule = y;
       return { w: img.width, h: img.height, corner: px(4, 4), surface: css('--surface'), rule };
     }, bytes.toString('base64'));
+  // One stock's month made strong (+24.5%: past the 20% that tints fully), for its cell's tint to be found.
+  const strong = exportAnswer(mockAnswer('/api/screens', new URLSearchParams()), 'minervini');
+  strong.rows[6].ret1m = 24.5;
+  await context.route('**/api/screens/export?**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(strong) }));
   const [png] = await take('Picture');
   check('export: a picture named for the screen and the day', /^minervini-trend-template-with-a-long-screen-name-2026-12-15\.png$/.test(png?.name ?? ''), png?.name);
   check('export: a PNG', png?.bytes.subarray(1, 4).toString() === 'PNG');
@@ -579,6 +584,46 @@ async function screenerExport(browser) {
   const [csv] = await take('CSV');
   const text = csv?.bytes.toString('utf8').replace(/^\uFEFF/, '') ?? '';
   const lines = text.trim().split('\r\n');
+  // The strongest month in the list: its 1M cell tinted with up's colour, t = 1M / 20, 6% + t × 26% into the surface.
+  const rows = lines.slice(1).map((x) => Number(x.split(',')[7]));
+  const k = rows.indexOf(Math.max(...rows));
+  const share = 6 + Math.min(1, rows[k] / 20) * 26;
+  const tinted = await page.evaluate(
+    async ([b64, row, pct]) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement('canvas');
+      [c.width, c.height] = [img.width, img.height];
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      const probe = document.createElement('span');
+      document.body.append(probe);
+      const css = (v) => {
+        probe.style.color = v;
+        const p = document.createElement('canvas').getContext('2d');
+        p.fillStyle = getComputedStyle(probe).color;
+        p.fillRect(0, 0, 1, 1);
+        return [...p.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+      };
+      const want = css(`color-mix(in oklab, var(--bull) ${pct}%, var(--surface))`);
+      const surface = css('var(--surface)');
+      // The row's band, a few pixels under its top (the table's rows start 225 CSS pixels down, 45 apart), across the picture.
+      const y = Math.round((225.1 + 45 * row + 4) * 2);
+      const line = ctx.getImageData(0, y, img.width, 1).data;
+      let run = 0;
+      let best = 0;
+      for (let x = 0; x < img.width; x++) {
+        const px = [line[x * 4], line[x * 4 + 1], line[x * 4 + 2]];
+        run = px.every((v, i) => Math.abs(v - want[i]) <= 2) ? run + 1 : 0;
+        best = Math.max(best, run);
+      }
+      return { want, surface, best };
+    },
+    [png.bytes.toString('base64'), k, share],
+  );
+  check('export: the strongest month’s 1M cell tinted with up’s colour (Stonky dark)', rows[k] >= 20 && tinted.best >= 80 && tinted.want[1] > tinted.surface[1] + 20, JSON.stringify({ oneMonth: rows[k], row: k, ...tinted }));
+
   check('export: a CSV named for the screen and the day', /^minervini-trend-template-with-a-long-screen-name-2026-12-15\.csv$/.test(csv?.name ?? ''), csv?.name);
   check('export: the CSV holds a head and the 14 rows, in the panel’s order', lines.length === 15 && lines[0].startsWith('#,Stock,Symbol,Price,Market cap (Rs cr),From ATH %') && lines[1].startsWith('1,Macpower CNC Machines,MACPOWER,1234.5,'), `${lines.length} ${lines[1]}`);
   check('export: the CSV’s numbers plain, the names with commas quoted', !/\d,\d\d,\d\d\d\.\d/.test(lines.slice(1).map((x) => x.split(',').slice(3, 5).join(';')).join('\n')) && lines.some((x) => x.includes('Mahindra & Mahindra')), lines[2]);

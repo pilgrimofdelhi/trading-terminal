@@ -144,16 +144,71 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const IST_MS = 5.5 * 3_600_000;
 
-/** `Friday 18 December 2026, at the close`; a list worked out from live prices says when, in Mumbai's time. */
+/** `Friday 18 December 2026 / EOD`; a list worked out from live prices says when, in Mumbai's time: `… / 14:35 IST`. */
 export function dateLine(a: Pick<SheetAnswer, 'asOf' | 'builtAt' | 'live'>): string {
   const d = new Date(a.asOf);
   const day = `${WEEKDAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
   if (a.live && a.builtAt) {
     const t = new Date(a.builtAt + IST_MS);
-    return `${day}, at ${String(t.getUTCHours()).padStart(2, '0')}:${String(t.getUTCMinutes()).padStart(2, '0')} IST`;
+    return `${day} / ${String(t.getUTCHours()).padStart(2, '0')}:${String(t.getUTCMinutes()).padStart(2, '0')} IST`;
   }
-  return `${day}, at the close`;
+  return `${day} / EOD`;
 }
+
+// ------------------------------------------------------------------ the cells' tints
+
+/** The columns the picture tints: price, market cap and the sparkline never are. */
+export type HeatColumn = 'ret1m' | 'ret3m' | 'salesYoy' | 'profitYoy' | 'extreme' | 'rs' | 'rvol';
+
+const clamp1 = (t: number): number => Math.max(-1, Math.min(1, t));
+
+/**
+ * How strong a cell is, from -1 (strongly weak: the down colour) to 1
+ * (strongly strong: the up colour); 0 for no tint, and for a figure not known.
+ * Returns run on ±20% a month and ±35% in three; sales growth on ±50% and
+ * profit's on ±70% a year; RS around 70 (100 is 1, 40 is -1); relative volume
+ * only from 2× (2× is 0.25, 3.5× and more 1).
+ *
+ * From the extreme: under a high (ATH or the 52-week), at it is 1, within 3%
+ * 0.5, within 8% nothing, further -0.35. Over the 52-week low, the lists of
+ * falling stocks, the same steps mirrored: at the low is -1 (as its "Low" is
+ * the down colour), within 3% over it -0.5, within 8% nothing, further 0.35 —
+ * the up colour always the stronger side, as the legend says.
+ */
+export function heatOf(r: SheetRow, col: HeatColumn, ext: Extreme): number {
+  const of = (v: number | null, scale: number) => (fin(v) ? clamp1(v / scale) : 0);
+  switch (col) {
+    case 'ret1m':
+      return of(r.ret1m, 20);
+    case 'ret3m':
+      return of(r.ret3m, 35);
+    case 'salesYoy':
+      return of(r.salesYoy, 50);
+    case 'profitYoy':
+      return of(r.profitYoy, 70);
+    case 'rs':
+      return fin(r.rs) ? clamp1((r.rs - 70) / 30) : 0;
+    case 'rvol':
+      return fin(r.rvol) && r.rvol >= 2 ? clamp1((r.rvol - 1.5) / 2) : 0;
+    case 'extreme': {
+      const x = fromExtreme(r, ext);
+      const sign = ext === 'low52' ? -1 : 1;
+      if (x.at) return sign;
+      if (x.pct === null) return 0;
+      // How far from the extreme, in percent: under a high, or over a low.
+      const away = sign * -x.pct;
+      return away < 3 ? sign * 0.5 : away < 8 ? 0 : sign * -0.35;
+    }
+  }
+}
+
+/** The share of up's or down's colour mixed into the surface for a cell of strength `t`: none at 0, 6% to 32%. */
+export function tintShare(t: number): number {
+  return t === 0 || !Number.isFinite(t) ? 0 : 0.06 + Math.min(1, Math.abs(t)) * 0.26;
+}
+
+/** The strongest tint's share: the colours on it are checked to read at 4.5:1. */
+export const TINT_MOST = 0.32;
 
 /** A file's name: the screen's, the day's and the page's, `52-week-high-2026-12-18-2-of-3.png`. */
 export function fileName(screen: string, asOf: number, ext: 'png' | 'csv', page?: number, pages?: number): string {
