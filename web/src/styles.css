@@ -869,7 +869,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .canvasbox .pane-tools:hover { opacity: 1; }
 .pane-tools button { display: flex; padding: 2px 3px; color: var(--muted); }
 .pane-tools button:hover { color: var(--primary); }
-.pane-tools button.on { color: var(--primary); }
+.pane-tools button.on { color: var(--text); background: color-mix(in oklab, var(--text) 14%, var(--surface)); }
 .pane-tools .more { display: none; }
 /* Reached by Tab, and a maximized pane's Restore kept in sight: the one sign the other panes are hidden. */
 .pane-tools.on, .pane-tools:focus-within { opacity: 1; }
