@@ -45,6 +45,25 @@ const BSE_BACK: i64 = 5;
 /// Mumbai is UTC+5:30.
 pub const IST: i64 = 5 * HOUR + 30 * MINUTE;
 const POLL: Duration = Duration::from_secs(15 * 60);
+/// A day's file read this long after the day ended (IST) holds the whole day; one read earlier,
+/// say while the machine slept through the evening, is read again.
+const SETTLED_AFTER: i64 = 2 * HOUR;
+/// The last days whose files are read again until they hold the whole day.
+const RECHECK_DAYS: i64 = 4;
+
+/// Whether `path`, the file of IST day `day`, was written once the day was over.
+fn settled(path: &std::path::Path, day: i64) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .is_some_and(|t| written_after_day(t.as_millis() as i64, day))
+}
+
+/// A write at `at_ms` (UTC) came after IST day `day` ended, with a margin for late filings.
+fn written_after_day(at_ms: i64, day: i64) -> bool {
+    at_ms + IST >= (day + 1) * DAY + SETTLED_AFTER
+}
 /// One company's older filings, kept this long once asked for.
 const COMPANY_FOR: i64 = 6 * HOUR;
 /// A summary longer than this is cut: the filing itself is a link away.
@@ -466,6 +485,24 @@ impl Filings {
                 }
                 backfilled = true;
             }
+            // The last few days whose files were written before the day was over (the machine
+            // asleep or off through the evening, NSE or BSE refusing for a while): read again,
+            // so a filing made late in a day is not lost for good.
+            for day in today - RECHECK_DAYS..today {
+                if !settled(&self.dir.join(format!("{}.json", compact(day))), day) {
+                    match self.fetch_day(day).await {
+                        Ok(()) => changed = true,
+                        Err(e) => tracing::warn!(error = format!("{e:#}"), day = compact(day), "reading NSE's announcements again"),
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                if day >= today - BSE_BACK && !settled(&self.bse_dir.join(format!("{}.json", compact(day))), day) {
+                    match self.fetch_bse_day(day).await {
+                        Ok(()) => changed = true,
+                        Err(e) => tracing::warn!(error = format!("{e:#}"), day = compact(day), "reading BSE's announcements again"),
+                    }
+                }
+            }
             // NSE's RSS feed, every pass and whatever the hour: its latest items, kept.
             match self.fetch_rss().await {
                 Ok(n) => changed |= n > 0,
@@ -868,6 +905,17 @@ impl Filings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_day_read_before_it_ended_is_read_again() {
+        use super::*;
+        let day = 20_000; // an IST day number
+        let end_utc = (day + 1) * DAY - IST; // midnight IST, in UTC ms
+        assert!(!written_after_day(end_utc - HOUR, day), "read at 23:00 IST: not the whole day");
+        assert!(!written_after_day(end_utc + HOUR, day), "read at 01:00 IST: within the margin");
+        assert!(written_after_day(end_utc + 2 * HOUR, day), "read at 02:00 IST the next day: settled");
+        assert!(!settled(std::path::Path::new("/no/such/file.json"), day), "no file: not settled");
+    }
+
     use super::*;
 
     #[test]
