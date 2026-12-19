@@ -99,6 +99,8 @@ pub struct Financials {
     blocked_until: AtomicI64,
     /// Tickers whose page did not read, and until when they are passed over.
     failed: Mutex<HashMap<String, i64>>,
+    /// The announcements a company's page lists, kept for screener_news.rs: read from the same page.
+    news: Option<Arc<crate::screener_news::Store>>,
 }
 
 /// The next company to read: the page's asks first, then the biggest due, each passed over
@@ -114,7 +116,7 @@ fn next_in_line(wanted: &mut VecDeque<String>, by_size: impl IntoIterator<Item =
 }
 
 impl Financials {
-    pub fn start(data_dir: &std::path::Path, doh: &Arc<Doh>, nse: Arc<Bhavcopy>) -> anyhow::Result<Arc<Self>> {
+    pub fn start(data_dir: &std::path::Path, doh: &Arc<Doh>, nse: Arc<Bhavcopy>, news: Option<Arc<crate::screener_news::Store>>) -> anyhow::Result<Arc<Self>> {
         let dir = data_dir.join("financials");
         std::fs::create_dir_all(&dir)?;
         let http = reqwest::Client::builder()
@@ -122,7 +124,7 @@ impl Financials {
             .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
             .timeout(Duration::from_secs(30))
             .build()?;
-        let me = Arc::new(Self { dir, http, nse, wanted: Mutex::new(VecDeque::new()), last_ask: tokio::sync::Mutex::new(0), blocked_until: AtomicI64::new(0), failed: Mutex::new(HashMap::new()) });
+        let me = Arc::new(Self { dir, http, nse, wanted: Mutex::new(VecDeque::new()), last_ask: tokio::sync::Mutex::new(0), blocked_until: AtomicI64::new(0), failed: Mutex::new(HashMap::new()), news });
         tokio::spawn(me.clone().run());
         Ok(me)
     }
@@ -224,6 +226,20 @@ impl Financials {
         }
     }
 
+    /// Whether screener.in may be asked now: not within the hour after it turned the server away.
+    pub fn open(&self) -> bool {
+        now_ms() >= self.blocked_until.load(Ordering::Relaxed)
+    }
+
+    /// Another page of screener.in's asked through this queue (the gap kept across
+    /// both): refused at once, not waited for, while Screener turns the server away.
+    pub async fn page(&self, url: &str) -> anyhow::Result<(reqwest::StatusCode, String)> {
+        if !self.open() {
+            bail!("screener.in turned the server away lately; it is asked again within the hour");
+        }
+        self.get(url).await
+    }
+
     /// Waits out the gap since the last page, then asks for this one.
     async fn get(&self, url: &str) -> anyhow::Result<(reqwest::StatusCode, String)> {
         let blocked = self.blocked_until.load(Ordering::Relaxed);
@@ -265,6 +281,11 @@ impl Financials {
             if !status.is_success() {
                 bail!("{status} from {url}");
             }
+            // Its announcements, for screener_news.rs, from the page already read.
+            if let Some(news) = &self.news {
+                let name = self.nse.stock_of(&crate::live::nse_market(ticker)["index:".len()..]).and_then(|s| s.name);
+                news.absorb(ticker, "NSE", name.as_deref(), &html, now_ms());
+            }
             let mut c = parse_page(&html);
             c.consolidated = consolidated;
             let empty = c.tables.get("quarters").is_none_or(|t| t.columns.is_empty() || t.rows.is_empty());
@@ -295,7 +316,7 @@ impl Financials {
 }
 
 /// Text of an HTML fragment: tags out, entities read, spaces folded.
-fn text_of(html: &str) -> String {
+pub(crate) fn text_of(html: &str) -> String {
     let mut out = String::new();
     let mut in_tag = false;
     for ch in html.chars() {

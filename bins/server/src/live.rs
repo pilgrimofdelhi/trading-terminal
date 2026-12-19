@@ -508,6 +508,11 @@ impl LiveHub {
         }
     }
 
+    /// The account's positions and holdings, as `set_positions` last gave them.
+    pub fn position_markets(&self) -> Vec<String> {
+        self.positions.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// The trade plan's markets and the paper positions', as `set_trade_markets` last gave them (the depth recorder's shortlist).
     pub fn trade_markets(&self) -> Vec<String> {
         self.trade.read().unwrap_or_else(|e| e.into_inner()).clone()
@@ -981,30 +986,32 @@ pub fn watched(lists: &[serde_json::Value]) -> Vec<String> {
     v.into_iter().map(|(m, _)| m.to_string()).collect()
 }
 
+/// Signed-in accounts' watchlists' markets, of workspaces used in the last month, the most watched first.
+pub async fn account_watchlists(pool: &deadpool_postgres::Pool) -> Vec<String> {
+    const SQL: &str = "SELECT p.value->'markets' FROM workspace w \
+        CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(w.doc->'panels') = 'object' THEN w.doc->'panels' ELSE '{}'::jsonb END) p \
+        WHERE p.value->>'type' = 'watchlist' AND w.owner IN (SELECT owner FROM account) AND w.updated_at > now() - interval '30 days'";
+    let rows = async {
+        let client = pool.get().await?;
+        let rows = client.query(SQL, &[]).await?;
+        anyhow::Ok(rows.iter().filter_map(|r| r.try_get::<_, serde_json::Value>(0).ok()).collect::<Vec<_>>())
+    };
+    match rows.await {
+        Ok(lists) => watched(&lists),
+        Err(e) => {
+            tracing::warn!(error = %e, "reading watchlists");
+            Vec::new()
+        }
+    }
+}
+
 impl PlanSources for ServerSources {
     fn shortlist(&self) -> BoxFuture<'_, Vec<String>> {
         Box::pin(async move { self.indices.nse_stocks().and_then(|b| b.screens()).map(|s| top_picks(&s)).unwrap_or_default() })
     }
 
     fn watchlists(&self) -> BoxFuture<'_, Vec<String>> {
-        Box::pin(async move {
-            // Signed-in accounts' watchlists, of workspaces used in the last month.
-            const SQL: &str = "SELECT p.value->'markets' FROM workspace w \
-                CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(w.doc->'panels') = 'object' THEN w.doc->'panels' ELSE '{}'::jsonb END) p \
-                WHERE p.value->>'type' = 'watchlist' AND w.owner IN (SELECT owner FROM account) AND w.updated_at > now() - interval '30 days'";
-            let rows = async {
-                let client = self.pool.get().await?;
-                let rows = client.query(SQL, &[]).await?;
-                anyhow::Ok(rows.iter().filter_map(|r| r.try_get::<_, serde_json::Value>(0).ok()).collect::<Vec<_>>())
-            };
-            match rows.await {
-                Ok(lists) => watched(&lists),
-                Err(e) => {
-                    tracing::warn!(error = %e, "reading watchlists for the live feed");
-                    Vec::new()
-                }
-            }
-        })
+        Box::pin(account_watchlists(&self.pool))
     }
 
     fn turnover(&self) -> BoxFuture<'_, Vec<String>> {

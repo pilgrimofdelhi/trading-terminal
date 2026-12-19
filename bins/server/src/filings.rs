@@ -13,7 +13,11 @@
 //! When NSE's site and BSE's API turn the server away (as they do from many
 //! homes), NSE's own RSS feed of announcements on its archive server is read
 //! every pass instead and its equities' items are kept in the same day files,
-//! so the days build up and are never asked for again.
+//! so the days build up and are never asked for again. The feed holds only the
+//! latest items, so a followed set of companies is also read from screener.in
+//! (screener_news.rs) and joined in, each filing once (`dedup`); a company a
+//! page asks about is read there when NSE does not answer for it. While an
+//! exchange is left alone after turning the server away, nothing is asked of it.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -89,11 +93,30 @@ pub struct Filing {
     /// The filing as filed, a PDF on NSE's archive.
     pub link: Option<String>,
     pub category: &'static str,
+    /// Where it was read, when not from the exchange itself: `screener` (screener.in).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<&'static str>,
+}
+
+/// A filing's link as shown: `https` on NSE's or BSE's own sites only (a page
+/// opens it as is), a space escaped; anything else none.
+pub fn safe_link(link: &str) -> Option<String> {
+    let link = link.trim();
+    let rest = link.strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next()?.to_ascii_lowercase();
+    let on = |site: &str| host == site || host.strip_suffix(site).is_some_and(|h| h.ends_with('.'));
+    if !(on("nseindia.com") || on("nseindia.in") || on("bseindia.com")) {
+        return None;
+    }
+    if link.chars().any(|c| c.is_control() || matches!(c, '"' | '\'' | '<' | '>' | '\\' | '`')) {
+        return None;
+    }
+    Some(link.replace(' ', "%20"))
 }
 
 /// What a filing is about, from its subject and summary: the first that fits.
 const CATEGORIES: &[(&str, &[&str])] = &[
-    ("order", &["bagging", "receiving of order", "order received", "orders received", "work order", "purchase order", "letter of award", "letter of acceptance", "loa ", "contract award", "awarded", "secured an order", "receipt of order"]),
+    ("order", &["bagging", "receiving of order", "order received", "orders received", "work order", "purchase order", "letter of award", "letter of acceptance", "loa ", "contract award", "awarding of order", "awarded", "secured an order", "receipt of order"]),
     ("results", &["financial result", "quarterly result", "audited result", "unaudited result"]),
     ("board", &["board meeting", "outcome of board"]),
     ("dividend", &["dividend"]),
@@ -143,11 +166,12 @@ pub fn parse(answer: &Value) -> Vec<Filing> {
                 company: s("sm_name").unwrap_or(&symbol).to_string(),
                 category: category_of(&subject, &text),
                 // A full address, or (as some of NSE's answers give it) a file on its archive.
-                link: s("attchmntFile").filter(|l| *l != "-").map(|l| if l.starts_with("https://") { l.to_string() } else { format!("https://nsearchives.nseindia.com/corporate/ANNC/{l}") }),
+                link: s("attchmntFile").filter(|l| *l != "-").map(|l| if l.starts_with("https://") { l.to_string() } else { format!("https://nsearchives.nseindia.com/corporate/ANNC/{l}") }).and_then(|l| safe_link(&l)),
                 symbol,
                 at,
                 subject,
                 text,
+                source: None,
             })
         })
         .collect()
@@ -235,11 +259,12 @@ pub fn parse_bse(answer: &Value) -> Vec<Filing> {
                 exchange: "BSE",
                 market: None,
                 category: category_of(&kind, &text),
-                link: s("ATTACHMENTNAME").map(|a| format!("{BSE_PDF}{a}")),
+                link: s("ATTACHMENTNAME").and_then(|a| safe_link(&format!("{BSE_PDF}{a}"))),
                 symbol: code,
                 at,
                 subject,
                 text,
+                source: None,
             })
         })
         .collect()
@@ -374,6 +399,48 @@ pub struct Filings {
     /// One company's filings or actions asked of NSE or BSE for a page, a few at a time: a
     /// crowd of charts opening (any reader's, signed in or not) is not a burst at the exchanges.
     on_demand: tokio::sync::Semaphore,
+    /// screener.in's announcements of the followed companies (screener_news.rs).
+    screener: Arc<crate::screener_news::Store>,
+    /// screener.in's queue (financials.rs), every page to it asked through: set once it starts.
+    screener_queue: std::sync::OnceLock<Arc<crate::financials::Financials>>,
+    /// A page's own asks of screener.in, a couple at a time; one company's once.
+    screener_demand: Arc<tokio::sync::Semaphore>,
+    screener_reading: Mutex<std::collections::HashSet<String>>,
+    /// When NSE and BSE last answered and last turned the server away, ms (0: never).
+    nse_ok_at: AtomicI64,
+    nse_refused_at: AtomicI64,
+    bse_ok_at: AtomicI64,
+    bse_refused_at: AtomicI64,
+}
+
+/// Whether an exchange turns the server away now: it did, and has not answered since.
+fn refusing(ok_at: i64, refused_at: i64) -> bool {
+    refused_at > ok_at
+}
+
+/// Two filings that are one: the same exchange's and company's at the same time with the same
+/// subject; or one read from screener.in that the exchange's own list has (by its file, else
+/// its subject within a quarter hour).
+pub fn dedup(mut list: Vec<Filing>) -> Vec<Filing> {
+    use crate::screener_news::file_of;
+    list.sort_by(|a, b| b.at.cmp(&a.at).then(a.source.is_some().cmp(&b.source.is_some())));
+    list.dedup_by(|a, b| a.exchange == b.exchange && a.symbol == b.symbol && a.at == b.at && a.subject == b.subject);
+    // The exchange's own filings by company: when, the subject in lower case, the file.
+    type Own = Vec<(i64, String, String)>;
+    let mut own: HashMap<(&'static str, String), Own> = HashMap::new();
+    for f in list.iter().filter(|f| f.source.is_none()) {
+        let file = f.link.as_deref().map(file_of).unwrap_or_default();
+        own.entry((f.exchange, f.symbol.clone())).or_default().push((f.at, f.subject.to_ascii_lowercase(), file));
+    }
+    list.retain(|f| {
+        if f.source.is_none() {
+            return true;
+        }
+        let file = f.link.as_deref().map(file_of).unwrap_or_default();
+        let subject = f.subject.to_ascii_lowercase();
+        !own.get(&(f.exchange, f.symbol.clone())).is_some_and(|l| l.iter().any(|(at, s, fl)| (!file.is_empty() && *fl == file) || (*s == subject && (at - f.at).abs() <= 15 * MINUTE)))
+    });
+    list
 }
 
 /// Questions for a page's company asked of the exchanges at once, at most.
@@ -407,7 +474,21 @@ impl Filings {
             .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
             .timeout(Duration::from_secs(30))
             .build()?;
-        let me = Arc::new(Self { dir, bse_dir, http, cookies: Mutex::new(None), recent: RwLock::new(Vec::new()), companies: Mutex::new(HashMap::new()), actions: Mutex::new(HashMap::new()), nse_blocked_until: AtomicI64::new(0), bse_scrips: RwLock::new(Vec::new()), bse_blocked_until: AtomicI64::new(0), rss_at: AtomicI64::new(0), nse, on_demand: tokio::sync::Semaphore::new(ON_DEMAND_AT_ONCE) });
+        let me = Arc::new(Self {
+            dir,
+            bse_dir,
+            http, cookies: Mutex::new(None), recent: RwLock::new(Vec::new()), companies: Mutex::new(HashMap::new()), actions: Mutex::new(HashMap::new()), nse_blocked_until: AtomicI64::new(0), bse_scrips: RwLock::new(Vec::new()), bse_blocked_until: AtomicI64::new(0), rss_at: AtomicI64::new(0),
+            nse,
+            on_demand: tokio::sync::Semaphore::new(ON_DEMAND_AT_ONCE),
+            screener: crate::screener_news::Store::open(&data_dir.join("filings")),
+            screener_queue: std::sync::OnceLock::new(),
+            screener_demand: Arc::new(tokio::sync::Semaphore::new(ON_DEMAND_AT_ONCE)),
+            screener_reading: Mutex::new(std::collections::HashSet::new()),
+            nse_ok_at: AtomicI64::new(0),
+            nse_refused_at: AtomicI64::new(0),
+            bse_ok_at: AtomicI64::new(0),
+            bse_refused_at: AtomicI64::new(0),
+        });
         if let Ok(bytes) = std::fs::read(me.scrips_path()) {
             if let Ok(list) = serde_json::from_slice::<Vec<Scrip>>(&bytes) {
                 *me.bse_scrips.write().unwrap_or_else(|e| e.into_inner()) = list;
@@ -457,7 +538,7 @@ impl Filings {
             let awake = now.rem_euclid(DAY) >= 8 * HOUR;
             let mut changed = false;
             if !backfilled {
-                for day in today - RECENT_DAYS..today {
+                for day in (today - RECENT_DAYS..today).take_while(|_| self.nse_open()) {
                     if self.dir.join(format!("{}.json", compact(day))).is_file() {
                         continue;
                     }
@@ -471,7 +552,7 @@ impl Filings {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
                 // BSE's days are many pages each: the last few only.
-                for day in today - BSE_BACK..today {
+                for day in (today - BSE_BACK..today).take_while(|_| self.bse_ready().is_ok()) {
                     if self.bse_dir.join(format!("{}.json", compact(day))).is_file() {
                         continue;
                     }
@@ -488,15 +569,16 @@ impl Filings {
             // The last few days whose files were written before the day was over (the machine
             // asleep or off through the evening, NSE or BSE refusing for a while): read again,
             // so a filing made late in a day is not lost for good.
+            // Not while an exchange is left alone after turning the server away: its back-off stands.
             for day in today - RECHECK_DAYS..today {
-                if !settled(&self.dir.join(format!("{}.json", compact(day))), day) {
+                if self.nse_open() && !settled(&self.dir.join(format!("{}.json", compact(day))), day) {
                     match self.fetch_day(day).await {
                         Ok(()) => changed = true,
                         Err(e) => tracing::warn!(error = format!("{e:#}"), day = compact(day), "reading NSE's announcements again"),
                     }
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
-                if day >= today - BSE_BACK && !settled(&self.bse_dir.join(format!("{}.json", compact(day))), day) {
+                if day >= today - BSE_BACK && self.bse_ready().is_ok() && !settled(&self.bse_dir.join(format!("{}.json", compact(day))), day) {
                     match self.fetch_bse_day(day).await {
                         Ok(()) => changed = true,
                         Err(e) => tracing::warn!(error = format!("{e:#}"), day = compact(day), "reading BSE's announcements again"),
@@ -508,11 +590,13 @@ impl Filings {
                 Ok(n) => changed |= n > 0,
                 Err(e) => tracing::warn!(error = format!("{e:#}"), "reading NSE's announcements feed"),
             }
-            if awake {
+            if awake && self.nse_open() {
                 match self.fetch_day(today).await {
                     Ok(()) => changed = true,
                     Err(e) => tracing::warn!(error = format!("{e:#}"), "reading NSE's announcements"),
                 }
+            }
+            if awake && self.bse_ready().is_ok() {
                 match self.fetch_bse_day(today).await {
                     Ok(()) => changed = true,
                     Err(e) => tracing::warn!(error = format!("{e:#}"), "reading BSE's announcements"),
@@ -521,6 +605,7 @@ impl Filings {
             if changed {
                 self.load();
             }
+            self.screener.save_if_due(now_ms());
             tokio::time::sleep(POLL).await;
         }
     }
@@ -562,6 +647,9 @@ impl Filings {
         let got = self.ask_nse(query).await;
         if got.is_err() {
             self.nse_blocked_until.store(now_ms() + NSE_BACK_OFF, Ordering::Relaxed);
+            self.nse_refused_at.store(now_ms(), Ordering::Relaxed);
+        } else {
+            self.nse_ok_at.store(now_ms(), Ordering::Relaxed);
         }
         got
     }
@@ -627,6 +715,7 @@ impl Filings {
             self.bse_refused(status);
             bail!("{status} from BSE's announcements");
         }
+        self.bse_ok_at.store(now_ms(), Ordering::Relaxed);
         serde_json::from_str(&body).with_context(|| format!("BSE's answer is no JSON: {}", body.chars().take(80).collect::<String>()))
     }
 
@@ -808,6 +897,7 @@ impl Filings {
     fn bse_refused(&self, status: reqwest::StatusCode) {
         if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             self.bse_blocked_until.store(now_ms() + BSE_BACK_OFF, Ordering::Relaxed);
+            self.bse_refused_at.store(now_ms(), Ordering::Relaxed);
         }
     }
 
@@ -861,14 +951,27 @@ impl Filings {
     }
 
     /// The kept filings of one NSE ticker (NSE's own days and its RSS feed's), newest first.
+    /// With screener.in's kept items of it, those the exchange's do not have.
     pub fn saved(&self, ticker: &str) -> Vec<Filing> {
-        self.recent.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| f.exchange == "NSE" && f.symbol == ticker).cloned().collect()
+        let mut list: Vec<Filing> = self.recent.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| f.exchange == "NSE" && f.symbol == ticker).cloned().collect();
+        list.extend(self.screener.filings_of(ticker).into_iter().filter(|f| f.exchange == "NSE"));
+        dedup(list)
+    }
+
+    /// A BSE-only company's items read from screener.in, by its scrip code.
+    pub fn screener_bse(&self, code: &str) -> Vec<Filing> {
+        self.screener.filings_of(code).into_iter().filter(|f| f.exchange == "BSE").collect()
     }
 
     /// The recent days' filings, newest first: of one category, or all.
     pub fn recent(&self, category: Option<&str>, days: i64, most: usize) -> Vec<Filing> {
         let from = now_ms() - days.clamp(1, RECENT_DAYS) * DAY;
-        self.recent.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| f.at >= from && category.is_none_or(|c| f.category == c)).take(most).cloned().collect()
+        let mut list: Vec<Filing> = self.recent.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| f.at >= from && category.is_none_or(|c| f.category == c)).cloned().collect();
+        // The followed companies' items from screener.in, those the exchanges' lists do not have.
+        list.extend(self.screener.recent(from).into_iter().filter(|f| category.is_none_or(|c| f.category == c)));
+        let mut list = dedup(list);
+        list.truncate(most);
+        list
     }
 
     /// One company's filings, newest first: NSE asked for its whole list the
@@ -900,6 +1003,93 @@ impl Filings {
         list.sort_by(|a, b| b.at.cmp(&a.at));
         list.dedup_by(|a, b| a.at == b.at && a.subject == b.subject);
         Ok(list)
+    }
+
+    /// screener.in's kept announcements (screener_news.rs).
+    pub fn screener(&self) -> Arc<crate::screener_news::Store> {
+        self.screener.clone()
+    }
+
+    /// Every page to screener.in asked through financials.rs's queue, once it starts.
+    pub fn attach_screener_queue(&self, queue: Arc<crate::financials::Financials>) {
+        let _ = self.screener_queue.set(queue);
+    }
+
+    /// Whether screener.in may be asked now.
+    pub fn screener_open(&self) -> bool {
+        self.screener_queue.get().is_some_and(|q| q.open())
+    }
+
+    /// Whether NSE and BSE turn the server away now (each tried and refused, and not answered since).
+    pub fn refusing(&self) -> (bool, bool) {
+        let l = |a: &AtomicI64| a.load(Ordering::Relaxed);
+        (refusing(l(&self.nse_ok_at), l(&self.nse_refused_at)), refusing(l(&self.bse_ok_at), l(&self.bse_refused_at)))
+    }
+
+    /// One company's announcements read from screener.in and kept: its small fragment
+    /// where its id is known, else its page (which gives the id).
+    pub async fn screener_fetch(&self, code: &str, exchange: &'static str, name: Option<&str>) -> anyhow::Result<usize> {
+        let queue = self.screener_queue.get().ok_or_else(|| anyhow::anyhow!("screener.in is not read on this server"))?;
+        let mut id = self.screener.id(code);
+        for _ in 0..2 {
+            let url = match id {
+                Some(id) => crate::screener_news::recent_url(id),
+                None => crate::screener_news::company_url(code).ok_or_else(|| anyhow::anyhow!("no code for screener.in"))?,
+            };
+            if !crate::screener_news::may_ask(&url) {
+                bail!("{url} is not asked of screener.in");
+            }
+            let (status, html) = queue.page(&url).await?;
+            if status == reqwest::StatusCode::NOT_FOUND {
+                if id.is_some() {
+                    // Its id moved: the page gives the new one.
+                    self.screener.forget_id(code);
+                    id = None;
+                    continue;
+                }
+                self.screener.none_there(code, exchange, now_ms());
+                return Ok(0);
+            }
+            if !status.is_success() {
+                bail!("{status} from {url}");
+            }
+            return Ok(self.screener.absorb(code, exchange, name, &html, now_ms()));
+        }
+        bail!("screener.in has no page for {code}")
+    }
+
+    /// For a page about one company: its screener.in announcements read now where
+    /// they are not fresh, waited for a while (a slow read goes on and is kept for
+    /// the next ask); a couple of pages' reads at a time, one company's once.
+    pub async fn screener_fresh(self: &Arc<Self>, market: &str, code: &str, exchange: &'static str, name: Option<String>) {
+        self.screener.ask(market, now_ms());
+        if crate::screener_news::fresh(self.screener.read_at(code), now_ms()) || !self.screener_open() {
+            return;
+        }
+        let wait = Duration::from_secs(20);
+        if !self.screener_reading.lock().unwrap_or_else(|e| e.into_inner()).insert(code.to_string()) {
+            // Read already for another of the page's asks (its chart's marks, its Stock 360): waited for as well.
+            let _ = tokio::time::timeout(wait, async {
+                while self.screener_reading.lock().unwrap_or_else(|e| e.into_inner()).contains(code) {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            })
+            .await;
+            return;
+        }
+        let Ok(turn) = self.screener_demand.clone().try_acquire_owned() else {
+            self.screener_reading.lock().unwrap_or_else(|e| e.into_inner()).remove(code);
+            return;
+        };
+        let (me, code) = (self.clone(), code.to_string());
+        let task = tokio::spawn(async move {
+            let _turn = turn;
+            if let Err(e) = me.screener_fetch(&code, exchange, name.as_deref()).await {
+                tracing::info!(error = format!("{e:#}"), code, "reading a company's announcements from screener.in for a page");
+            }
+            me.screener_reading.lock().unwrap_or_else(|e| e.into_inner()).remove(&code);
+        });
+        let _ = tokio::time::timeout(wait, task).await;
     }
 }
 
@@ -952,6 +1142,30 @@ mod tests {
         assert_eq!(bse[0].link.as_deref(), Some("https://www.bseindia.com/xml-data/corpfiling/AttachLive/abc.pdf"));
         assert_eq!(bse[0].at, parse_sort_date("2026-12-13 11:02:46").unwrap());
         assert_eq!(category_of("Shareholding", "nothing"), "other");
+    }
+
+    #[test]
+    fn screener_s_items_stand_only_where_the_exchange_s_do_not() {
+        let f = |at: i64, subject: &str, link: Option<&str>, source: Option<&'static str>| Filing { symbol: "MARINE".into(), exchange: "NSE", market: None, company: "Marine".into(), at, subject: subject.into(), text: String::new(), link: link.map(str::to_string), category: "other", source };
+        let t = parse_sort_date("2026-12-17 11:45:00").unwrap();
+        let list = vec![
+            // NSE's RSS item, and Screener's of the same filing (its link on `.in`, seven seconds on).
+            f(t, "General Updates", Some("https://nsearchives.nseindia.com/corporate/MARINE_17122026114359_x.pdf"), None),
+            f(t + 7_000, "General Updates", Some("https://nsearchives.nseindia.in/corporate/MARINE_17122026114359_x.pdf"), Some("screener")),
+            // A BSE PDF for the filing NSE lists with no link: matched by subject and time.
+            f(t - 10 * MINUTE, "Bagging/Receiving of orders/contracts", None, None),
+            f(t - 5 * MINUTE, "Bagging/Receiving of Orders/Contracts", Some("https://www.bseindia.com/a.pdf"), Some("screener")),
+            // Screener's alone: kept.
+            f(t - DAY, "Investor Presentation", Some("https://nsearchives.nseindia.in/corporate/MARINE_p.pdf"), Some("screener")),
+            // The exchange's twice (its company list and its day file): once.
+            f(t - 2 * DAY, "Outcome of Board Meeting", None, None),
+            f(t - 2 * DAY, "Outcome of Board Meeting", None, None),
+        ];
+        let got = dedup(list);
+        let shown: Vec<(&str, Option<&str>)> = got.iter().map(|f| (f.subject.as_str(), f.source)).collect();
+        assert_eq!(shown, [("General Updates", None), ("Bagging/Receiving of orders/contracts", None), ("Investor Presentation", Some("screener")), ("Outcome of Board Meeting", None)]);
+        assert!(!refusing(0, 0), "never asked: not refusing");
+        assert!(refusing(10, 20) && !refusing(30, 20), "refused, then answered");
     }
 
     #[test]
