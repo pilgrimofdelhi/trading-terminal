@@ -2767,7 +2767,7 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 /* The Screener's export menu, under its button. */
 .sc-exp-menu { min-width: 170px; }
 /* Settings → Export: the picture as it shows, round. */
-.exp-avatar { width: 32px; height: 32px; flex: none; border-radius: 50%; object-fit: cover; border: 1px solid var(--border); }
+.exp-avatar { width: 32px; height: 32px; flex: none; align-self: center; border-radius: 50%; object-fit: cover; border: 1px solid var(--border); }
 .exp-avatar.empty { display: inline-block; background: var(--surface-3); }
 .exp-preview { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
 .exp-preview .exp-avatar { width: 20px; height: 20px; }
