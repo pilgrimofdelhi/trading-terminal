@@ -647,7 +647,7 @@ const DOWN = ['top', 'middle', 'bottom'] as const;
 
 /** One of a place's lists: top, middle, bottom, or left, center, right. */
 const where = (key: string, fallback: string, options: readonly string[], str: (k: string, f?: string) => string, set: (k: string, v: string) => void, tip?: string) => (
-  <select class="dinput narrow" aria-label={tip && tl(tip)} data-tip={tip} value={str(key, fallback)} onChange={(e) => set(key, e.currentTarget.value)}>
+  <select class="dinput narrow place" aria-label={tip && tl(tip)} data-tip={tip} value={str(key, fallback)} onChange={(e) => set(key, e.currentTarget.value)}>
     <For each={options}>{(o) => <option value={o}>{tl(o[0]!.toUpperCase() + o.slice(1))}</option>}</For>
   </select>
 );

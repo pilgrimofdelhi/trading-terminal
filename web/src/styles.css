@@ -1493,6 +1493,7 @@ table.venues tr.off td { color: var(--dim); }
 .dvis-quick { display: flex; gap: 8px; margin-top: 8px; }
 .dinput { height: 26px; min-width: 0; width: 120px; padding: 0 6px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; font-size: .75rem; }
 .dinput.narrow { width: 74px; }
+.dinput.narrow.place { width: 92px; }
 .dinput.when { width: 172px; }
 .dinput:focus { border-color: var(--primary); outline: 0; }
 .dinput:disabled { color: var(--dim); }
