@@ -56,16 +56,42 @@ export const RISK_TICKS = [0.25, 0.5, 1, 1.5, 2] as const;
 export const riskRs = (pct: number, capital: number): number => (capital > 0 && pct > 0 ? (capital * pct) / 100 : 0);
 
 /**
- * The risk box read: a percent (`0.5`, `0.5%`), or rupees (`₹5,000`, or any figure of 50 and up, which cannot be a
- * percent of capital a trader means) turned into the percent of `capital`. Null when it reads as neither.
+ * What a typed figure becomes: the value taken, a message saying why it was not taken (the box shows it, and
+ * nothing changes), or null for an empty box. Nothing typed is ever guessed into a bigger size: a figure that could
+ * mean two things, or is out of bounds, is refused with words saying what to type.
  */
-export function parseRisk(text: string, capital: number): number | null {
-  const s = text.replace(/[,\s]/g, '');
-  const rupees = s.startsWith('₹') || /rs\.?$/i.test(s);
-  const n = Number(s.replace(/^₹/, '').replace(/rs\.?$/i, '').replace(/%$/, ''));
-  if (!Number.isFinite(n) || !(n > 0)) return null;
-  if (rupees || n >= 50) return capital > 0 ? round6((n / capital) * 100) : null;
-  return n;
+export type Typed = number | string | null;
+
+const inrPlain = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
+/** A figure's text without spaces and commas, its ₹ / Rs prefix, its % / × / R suffix, and the number. */
+function figure(text: string): { n: number; rs: boolean; pct: boolean; x: boolean; r: boolean } | null {
+  const s = text.replace(/[,\s]/g, '').toLowerCase();
+  if (!s) return null;
+  const rs = /^(₹|rs\.?|inr)/.test(s) || /(rs\.?|₹)$/.test(s);
+  const body = s.replace(/^(₹|rs\.?|inr)/, '').replace(/(rs\.?|₹)$/, '');
+  const pct = body.endsWith('%');
+  const x = /[×x]$/.test(body);
+  const r = body.endsWith('r');
+  return { n: Number(body.replace(/[%×xr]$/, '')), rs, pct, x, r };
+}
+
+/**
+ * The risk box read: a percent of capital (`0.5`, `0.5%`), or rupees only when marked (`₹5,000`, `5000 rs`), turned
+ * into the percent of `capital`. A plain figure is always a percent: `5000` is refused as over the most, never read
+ * as rupees. Outside the slider's range (0.10% to the account's top) it is refused, not clamped: a mistyped risk
+ * never sizes up, and never lands somewhere the slider cannot show.
+ */
+export function parseRisk(text: string, capital: number, range: Range = riskRange()): Typed {
+  const f = figure(text);
+  if (!f) return null;
+  if (!Number.isFinite(f.n) || !(f.n > 0) || f.x || f.r || (f.rs && f.pct)) return 'Type a percent of capital (0.5) or rupees (₹5000)';
+  if (f.rs && !(capital > 0)) return 'Capital unknown: type the risk as a percent';
+  const pct = f.rs ? round6((f.n / capital) * 100) : f.n;
+  const what = f.rs ? `₹${inrPlain(f.n)} is ${Number(pct.toFixed(2))}% of capital, ` : `${inrPlain(f.n)}% is `;
+  if (pct > range.max + 1e-9) return `${what}over the ${range.max}% most: not taken${!f.rs && f.n >= 50 ? ` (for rupees, type ₹${inrPlain(f.n)})` : ''}`;
+  if (pct < range.min - 1e-9) return `${what}under the ${range.min}% least: not taken`;
+  return pct;
 }
 
 /**
@@ -143,17 +169,43 @@ export function stopTicks(unit: StopUnit, r: Range): { at: number; label: string
   return out;
 }
 
+/** The farthest a typed stop may be from the entry, as a share of it: wider is refused, never read as a price. */
+export const STOP_FARTHEST = 0.3;
+
 /**
- * A stop's box read in its unit; a figure no stop in that unit could be but a price on the stop's side of the entry
- * could is read as that price (typing 1462 in the % box puts the stop at ₹1,462). The answer is the stop's price.
+ * A stop's box read; the answer is the stop's price. Marked figures mean what they say: `1.5%` a percent, `1.5×` normal
+ * moves, `₹1462` a price (in the ₹ box a ₹ is its unit: a distance, or a price when no distance could be). A plain
+ * figure is read both ways, in the box's unit and as a price on the stop's side, each only as a stop within 30% of
+ * the entry: the one that can be is taken, and when both can be (an ₹18 stop on a ₹20 entry typed `18` in the % box)
+ * the box asks which. A stop is never put far away (₹6 under ₹1,500) because a figure was over the slider's end.
  */
-export function parseStop(text: string, o: { side: Side; entry: number | null; unit: StopUnit; sigmaPct: number | null; tick: number; max: number }): number | null {
-  const n = Number(text.replace(/[,₹\s%×x]/gi, ''));
-  if (!Number.isFinite(n) || !(n > 0) || o.entry === null) return null;
-  const priceSide = o.side === 'buy' ? n < o.entry : n > o.entry;
-  if (n > o.max && priceSide) return onTick(n, o.tick, o.side === 'buy' ? 'down' : 'up');
-  const d = fromUnit(n, o.unit, o.entry, o.sigmaPct);
-  return d === null || !(d > 0) || (o.side === 'buy' && d >= o.entry) ? null : stopAt(o.side, o.entry, d, o.tick);
+export function parseStop(text: string, o: { side: Side; entry: number | null; unit: StopUnit; sigmaPct: number | null; tick: number; max?: number }): Typed {
+  const f = figure(text);
+  if (!f) return null;
+  if (o.entry === null || !(o.entry > 0)) return 'Set the entry first';
+  if (!Number.isFinite(f.n) || !(f.n > 0) || f.r) return 'Type the stop’s distance or its price';
+  const entry = o.entry;
+  const far = entry * STOP_FARTHEST;
+  const where = o.side === 'buy' ? 'under' : 'over';
+  const asPrice = (): number | null => {
+    const d = o.side === 'buy' ? entry - f.n : f.n - entry;
+    return d > 0 && d <= far + 1e-9 ? onTick(f.n, o.tick, o.side === 'buy' ? 'down' : 'up') : null;
+  };
+  const asUnit = (u: StopUnit): number | null => {
+    const d = fromUnit(f.n, u, entry, o.sigmaPct);
+    return d !== null && d > 0 && d <= far + 1e-9 ? stopAt(o.side, entry, d, o.tick) : null;
+  };
+  const tooFar = `A stop goes ${where} the entry, at most 30% away: type its distance or its price`;
+  if (f.pct) return asUnit('pct') ?? tooFar;
+  if (f.x) return o.sigmaPct && o.sigmaPct > 0 ? (asUnit('sigma') ?? tooFar) : 'No normal-move figure for this stock: type a percent or a price';
+  if (f.rs && o.unit !== 'rs') return asPrice() ?? tooFar;
+  const p = asPrice();
+  const u = asUnit(o.unit);
+  if (p !== null && u !== null && Math.abs(p - u) > 1e-9) {
+    const as = o.unit === 'pct' ? `${inrPlain(f.n)}%` : o.unit === 'sigma' ? `${inrPlain(f.n)}×` : `${inrPlain(f.n)} with the unit on %`;
+    return `${inrPlain(f.n)} could be the price or the distance: type ₹${inrPlain(f.n)} for the price, or ${as}`;
+  }
+  return u ?? p ?? tooFar;
 }
 
 // ---------------------------------------------------------------- the target
@@ -169,21 +221,46 @@ export function rOf(side: Side, entry: number | null, stop: number | null, targe
   return gain > 0 ? gain / risk : null;
 }
 
-/** The target box: R (`2`, `2r`), or a figure above 5 on the target's side of the entry read as the price. Answers R. */
-export function parseTargetR(text: string, o: { side: Side; entry: number | null; stop: number | null }): number | null {
-  const n = Number(text.replace(/[,₹\s]/g, '').replace(/r$/i, ''));
-  if (!Number.isFinite(n) || !(n > 0)) return null;
-  if (n > R_RANGE.max && o.entry !== null && (o.side === 'buy' ? n > o.entry : n < o.entry)) return rOf(o.side, o.entry, o.stop, n);
-  return n;
+/** The farthest R a plain figure in the target box is read as; above it a figure is a price, or refused. */
+export const R_FARTHEST = 20;
+
+/**
+ * The target box: R (`2`, `2r`), or a price (`₹1650`, or a plain figure that cannot be an R but is a price on the
+ * target's side). A plain figure that could be either (`15` on a ₹10 buy) is asked about, not guessed. Answers R.
+ */
+export function parseTargetR(text: string, o: { side: Side; entry: number | null; stop: number | null }): Typed {
+  const f = figure(text);
+  if (!f) return null;
+  if (!Number.isFinite(f.n) || !(f.n > 0) || f.pct || f.x) return 'Type the target in R (2) or its price (₹1650)';
+  const asPrice = (): number | null => {
+    if (o.entry === null) return null;
+    const gain = o.side === 'buy' ? f.n - o.entry : o.entry - f.n;
+    return gain > 0 ? rOf(o.side, o.entry, o.stop, f.n) : null;
+  };
+  const onSide = o.entry !== null && (o.side === 'buy' ? f.n > o.entry : f.n < o.entry);
+  if (f.r) return f.n <= R_FARTHEST ? f.n : `At most ${R_FARTHEST}R`;
+  if (f.rs) return onSide ? (asPrice() ?? 'Set the stop first: a target’s R is over the stop’s distance') : `A target goes ${o.side === 'buy' ? 'over' : 'under'} the entry`;
+  const rOk = f.n <= R_FARTHEST;
+  if (rOk && onSide) return `${inrPlain(f.n)} could be R or a price: type ${inrPlain(f.n)}R, or ₹${inrPlain(f.n)} for the price`;
+  if (rOk) return f.n;
+  if (onSide) return asPrice() ?? 'Set the stop first: a target’s R is over the stop’s distance';
+  return `Type the target in R (2) or its price, ${o.side === 'buy' ? 'over' : 'under'} the entry`;
 }
 
 // ---------------------------------------------------------------- a price around the last
 
-/** A price slider: the last price ± `pct` %, on the tick (a breakout's level from the last price up). */
-export function priceRange(last: number, tick = 0.05, pct = 5, upOnly = false): Range {
+/**
+ * A price slider: the last price ± `pct` %, on the tick (a breakout's level from the last price up), stretched to take
+ * a price already set outside it, so a key on the slider steps from that price and never jumps it to the slider's end.
+ */
+export function priceRange(last: number, tick = 0.05, pct = 5, upOnly = false, current: number | null = null): Range {
   const t = tick > 0 ? tick : 0.05;
-  const min = upOnly ? onTick(last, t, 'down') : onTick(last * (1 - pct / 100), t, 'down');
-  const max = onTick(last * (1 + pct / 100), t, 'up');
+  let min = upOnly ? onTick(last, t, 'down') : onTick(last * (1 - pct / 100), t, 'down');
+  let max = onTick(last * (1 + pct / 100), t, 'up');
+  if (current !== null && Number.isFinite(current) && current > 0) {
+    if (current < min) min = onTick(current, t, 'down');
+    if (current > max) max = onTick(current, t, 'up');
+  }
   return { min, max, step: t };
 }
 

@@ -82,8 +82,10 @@ Deno.test('risk ↔ quantity ↔ stop: the risk slider, its rupees, and the shar
   assertEquals(parseRisk('0.75', 10_00_000), 0.75);
   assertEquals(parseRisk('1%', 10_00_000), 1);
   assertEquals(parseRisk('₹5,000', 10_00_000), 0.5);
-  assertEquals(parseRisk('7500', 10_00_000), 0.75, '50 and up is rupees');
-  assertEquals(parseRisk('x', 10_00_000), null);
+  assertEquals(parseRisk('7500 rs', 10_00_000), 0.75, 'rupees when marked');
+  assertEquals(parseRisk('Rs. 7,500', 10_00_000), 0.75);
+  assertEquals(parseRisk('', 10_00_000), null);
+  assert(typeof parseRisk('x', 10_00_000) === 'string', 'not a figure: said, not taken');
   assertEquals(riskText(0.5, 4974), 'Risk 0.5 percent, ₹4,974');
 });
 
@@ -108,7 +110,7 @@ Deno.test('σ units: a stop distance in %, ₹ and normal moves, and back; the s
   assertEquals(parseStop('2', o), 1470);
   assertEquals(parseStop('1462', o), 1462, 'a price typed in the % box');
   assertEquals(parseStop('1.5', { ...o, unit: 'sigma' }), 1455);
-  assertEquals(parseStop('1600', o), null, 'above a buy’s entry: neither');
+  assert(typeof parseStop('1600', o) === 'string', 'above a buy’s entry: neither, and said');
   assertEquals(stopText(1.5, 'sigma', 1461.55), 'Stop 1.5 times a normal day’s move, at ₹1,461.55');
 });
 
@@ -184,4 +186,69 @@ Deno.test('regime scaling: the ticket’s shares are the Trade Plan helper’s, 
   assertEquals(regimeQty(118, 0.6), 70);
   assertEquals(effectiveRisk(0.5, 0.6), 0.3);
   assertEquals(effectiveRisk(0.5, 1.4), 0.5, 'never above the risk asked');
+});
+
+// Review fixes: a typed figure is never guessed into a bigger size or a far-off stop (docs/design/order-ticket.md v8.1).
+Deno.test('risk box: a plain figure is a percent; over the slider’s most or under its least it is refused, never clamped', () => {
+  const cap = 10_00_000;
+  // Was: 7500 read as ₹7,500 (0.75%), and 20 read as 20% and taken, sizing ten times up.
+  const big = parseRisk('5000', cap);
+  assert(typeof big === 'string' && /over the 2% most/.test(big) && /₹5,000/.test(big), String(big));
+  assert(typeof parseRisk('20', cap) === 'string', '20% is over the 2% most');
+  assert(typeof parseRisk('2.5%', cap) === 'string');
+  assertEquals(parseRisk('2', cap), 2, 'the most itself is taken');
+  const r = parseRisk('₹50,000', cap);
+  assert(typeof r === 'string' && /5% of capital/.test(r), 'rupees over the most: said in percent, not taken');
+  assert(typeof parseRisk('₹50', cap) === 'string', '₹50 is under the 0.1% least: refused, not snapped up to 0.1%');
+  assertEquals(parseRisk('3', cap, riskRange(3.2)), 3, 'an account allowing 3.5% takes 3');
+  assert(typeof parseRisk('₹5000', 0) === 'string', 'rupees with no capital: refused');
+  assert(typeof parseRisk('₹1%', cap) === 'string', 'two marks: refused');
+});
+
+Deno.test('stop box: a figure over the slider’s end is not read as a far price; two readings are asked about', () => {
+  const o = { side: 'buy' as const, entry: 1500, unit: 'pct' as const, sigmaPct: 2, tick: 0.05 };
+  // Was: 6 in the % box (max 5) put a buy's stop at ₹6, ₹1,494 away.
+  assertEquals(parseStop('6', o), 1410, '6 is 6%');
+  assertEquals(parseStop('6%', o), 1410);
+  assertEquals(parseStop('₹1462', o), 1462, 'marked as a price');
+  assertEquals(parseStop('1.5x', o), 1455, 'marked as normal moves, in the % box');
+  assert(typeof parseStop('40', o) === 'string', '40% is past the 30% farthest; ₹40 is ₹1,460 away: neither');
+  assert(typeof parseStop('₹6', o) === 'string', 'a price ₹1,494 away: refused');
+  // Rupees: entry ₹1,500 in the ₹ box: 30 is a distance, 1462 a price (no figure can be both there).
+  assertEquals(parseStop('30', { ...o, unit: 'rs' }), 1470);
+  assertEquals(parseStop('1462', { ...o, unit: 'rs' }), 1462);
+  // A ₹20 stock: 18 in the % box could be 18% (₹16.40) or ₹18: asked, not guessed.
+  const both = parseStop('18', { ...o, entry: 20 });
+  assert(typeof both === 'string' && /₹18/.test(both) && /18%/.test(both), String(both));
+  assertEquals(parseStop('18%', { ...o, entry: 20 }), 16.4);
+  assertEquals(parseStop('₹18', { ...o, entry: 20 }), 18);
+  // A sell's stop above: 1530 a price, 2 a percent; 1470 (under a sell) neither reading as a price.
+  const s = { ...o, side: 'sell' as const };
+  assertEquals(parseStop('1530', s), 1530);
+  assertEquals(parseStop('2', s), 1530);
+  assert(typeof parseStop('1470', s) === 'string');
+  // No forecast: × refused with words.
+  assert(typeof parseStop('1.5×', { ...o, sigmaPct: null }) === 'string');
+  assert(typeof parseStop('2', { ...o, entry: null }) === 'string', 'no entry yet');
+});
+
+Deno.test('target box: R or a price; a figure that could be both is asked about', () => {
+  const b = { side: 'buy' as const, entry: 1500, stop: 1450 };
+  assertEquals(parseTargetR('6', b), 6, 'six R (₹6 is under a buy)');
+  assertEquals(parseTargetR('₹1650', b), 3);
+  // A sell at ₹1,500, stop ₹1,550: 6 was read as a ₹6 target (about 30R).
+  const s = { side: 'sell' as const, entry: 1500, stop: 1550 };
+  const six = parseTargetR('6', s);
+  assert(typeof six === 'string', 'could be 6R or ₹6: asked');
+  assertEquals(parseTargetR('6r', s), 6);
+  assertEquals(parseTargetR('1400', s), 2);
+  assert(typeof parseTargetR('₹1650', { ...b, stop: null }) === 'string', 'a price with no stop: no R');
+  assert(typeof parseTargetR('25r', b) === 'string', 'over 20R');
+});
+
+Deno.test('price slider: stretched to a price set outside ±5%, so a key steps from it', () => {
+  const r = priceRange(1500, 0.05, 5, false, 1200);
+  assertEquals(r.min, 1200);
+  assertEquals(sliderKey('ArrowRight', false, 1200, r), 1200.05, 'one tick from the limit, not a jump to ₹1,425');
+  assertEquals(priceRange(1500, 0.05, 5, false, 1500).min, 1425);
 });

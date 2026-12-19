@@ -1176,7 +1176,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   /** A price set around the last price (a limit, a trigger, a breakout's level): a slider ±5 % on the tick, its box. */
   const PriceRow = (p: { label: string; field: 'price' | 'trigger'; value: number | null; upOnly?: boolean; onSet(v: number | null): void }) => {
     const centre = () => last() ?? p.value;
-    const range = () => priceRange(centre() ?? 0, tick(), 5, !!p.upOnly);
+    const range = () => priceRange(centre() ?? 0, tick(), 5, !!p.upOnly, p.value);
     const parse = (s: string) => {
       const n = num(s.replace(/[,₹\s]/g, ''));
       return n !== null && n > 0 ? onTick(n, tick()) : null;
@@ -1260,7 +1260,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         valueText={`${riskText(pct(), rs())}${eff() !== null ? `; after the market regime ${Number(eff()!.toFixed(2))} percent` : ''}`}
         ticks={RISK_TICKS.filter((x) => x <= range().max).map((x) => ({ at: x, label: x >= 1 && Number.isInteger(x) ? `${x}%` : String(x) }))}
         onInput={take}
-        box={{ text: pct().toFixed(2), post: '%', label: 'Risk, percent of capital', hint: 'A percent of capital, or rupees (₹5000)', parse: (s) => parseRisk(s, capital()), onTyped: take }}
+        box={{ text: pct().toFixed(2), post: '%', label: 'Risk, percent of capital', hint: 'A percent of capital (0.5), or rupees with ₹ (₹5000)', parse: (s) => parseRisk(s, capital(), range()), onTyped: take }}
         out={
           <Show
             when={eff() !== null}
@@ -1329,7 +1329,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
           field="stopLoss"
           range={range()}
           value={val()}
-          valueText={val() !== null ? stopText(val()!, u(), t().stopLoss) : 'Stop-loss not set'}
+          valueText={val() !== null ? stopText(val()!, u(), t().stopLoss) : t().stopLoss !== null && e() !== null ? `Stop-loss at ${inr(t().stopLoss)} rupees, on the wrong side of the entry` : 'Stop-loss not set'}
           ticks={stopTicks(u(), range())}
           zone={zone()}
           onInput={(v) => {
@@ -1343,7 +1343,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
             pre: u() === 'rs' ? '₹' : undefined,
             post: u() === 'pct' ? '%' : u() === 'sigma' ? '×' : undefined,
             label: u() === 'pct' ? 'Stop, percent from the entry' : u() === 'rs' ? 'Stop, rupees a share from the entry' : 'Stop, normal days’ moves from the entry',
-            hint: 'In this unit, or the stop’s price (1462)',
+            hint: 'In this unit (2), with its mark (2% or 1.5×), or the stop’s price (₹1462)',
             parse: (s) => parseStop(s, { side: side(), entry: e(), unit: u(), sigmaPct: sigma(), tick: tick(), max: range().max }),
             onTyped: (price) => typed('stopLoss', price),
           }}
@@ -1414,7 +1414,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                 ×
               </button>
             }
-            box={{ text: r() === null ? '' : r()!.toFixed(1), post: 'R', label: 'Target, R multiples of the stop’s distance', hint: 'R (2), or the target’s price', parse: (s) => parseTargetR(s, { side: side(), entry: e(), stop: stop() }), onTyped: (v) => setTargetR(Math.round(v * 100) / 100) }}
+            box={{ text: r() === null ? '' : r()!.toFixed(1), post: 'R', label: 'Target, R multiples of the stop’s distance', hint: 'R (2 or 2R), or the target’s price (₹1650)', parse: (s) => parseTargetR(s, { side: side(), entry: e(), stop: stop() }), onTyped: (v) => setTargetR(Math.round(v * 100) / 100) }}
             out={
               <>
                 <span>

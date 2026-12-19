@@ -370,9 +370,16 @@ sets them, its tracks are aligned and longer (finer drag), and it is shorter.
 
 - **One card, top to bottom: entry → risk → stop → target → quantity.** With room (the 664 px dock) one aligned grid:
   label | track | number box, the readout under the track; under 600 px each row stacks.
-- **Every slider keeps a number box** for exact typing, in the slider's own unit. A figure no value in that unit could
-  be but a sensible price is read as the price (1462 typed in the stop's % box puts the stop at ₹1,462; a target above
-  5 on the right side of the entry is read as its price); the risk box takes rupees (₹5000, or any figure of 50 up).
+- **Every slider keeps a number box** for exact typing, in the slider's own unit (v8.1, after review: nothing typed
+  is guessed into a bigger size or a far-off stop). Marks mean what they say: `2%`, `1.5×`, `2R`, `₹1462` (a price in
+  the stop and target boxes, rupees in the risk box). A plain figure is read in the box's unit, or as a price only
+  when the unit cannot hold it: a stop at most 30 % from the entry either way (1462 in the % box of a ₹1,500 buy is
+  ₹1,462; 6 is 6 %, never a ₹6 stop), a target at most 20R. When both readings could be (18 in the % box of a ₹20
+  stock) the box asks which. **The risk box:** a plain figure is always a percent; rupees only with ₹ or Rs; outside
+  the slider's range (0.10 % to the account's top) it is refused, not clamped (5000 says "over the 2 % most … for
+  rupees, type ₹5,000"). A refused figure changes nothing, its words show under the box until the next figure or the
+  slider moves, and Enter on it stays in the ticket instead of reviewing. A price slider stretches to a limit already
+  set outside its ±5 %, so a key steps from that price.
 - **Keys:** arrows a step, Shift five, PageUp/PageDown ten, Home/End the ends (`sliderKey`); Enter still reviews.
   `aria-valuetext` says the value in words ("Risk 0.5 percent, ₹5,000"; "Stop 1.5 times a normal day's move, at
   ₹1,461.55"). On a coarse pointer the track and thumb grow.

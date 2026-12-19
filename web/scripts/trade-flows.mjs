@@ -1034,6 +1034,27 @@ async function ticketSliders(browser) {
   const tText = await dock.locator('[data-field="target"] .ct-sl-out').textContent();
   const shownTarget = Number(/at ₹([\d,.]+)/.exec(tText)?.[1].replace(/,/g, ''));
   check('ticket sliders: the target at 2R shows its price', (await boxOf('target').inputValue()) === '2.0' && Math.abs(shownTarget - wantTarget) < 0.001, `box ${await boxOf('target').inputValue()} · ₹${shownTarget}, want ₹${wantTarget.toFixed(2)}`);
+  // A mistyped risk never sizes up: 5000 (no ₹) is a percent over the 2% most, refused with words; the risk stays.
+  const qtyHeld = await qtyNow();
+  await boxOf('risk').fill('5000');
+  await boxOf('risk').press('Enter');
+  await page.waitForTimeout(250);
+  const riskSaid = (await dock.locator('[data-field="risk"] .ct-sl-said').textContent().catch(() => '')) ?? '';
+  check('ticket sliders: Enter on a refused figure stays in the ticket (no review)', (await page.locator('.ct-dock.review').count()) === 0);
+  check('ticket sliders: 5000 in the risk box refused, said why', (await boxOf('risk').inputValue()) === '0.45' && /over the 2% most/.test(riskSaid) && (await qtyNow()) === qtyHeld, `box ${await boxOf('risk').inputValue()} · “${riskSaid}” · ${await qtyNow()} shares`);
+  // A stop typed past the slider's end is not read as a far-off price (it was: 9 in the × box put the stop at ₹9).
+  const stopHeld = (await dock.locator('[data-field="stopLoss"] .ct-sl-out').textContent()) ?? '';
+  await boxOf('stopLoss').fill('₹9');
+  await boxOf('stopLoss').press('Enter');
+  await page.waitForTimeout(250);
+  const stopSaid = (await dock.locator('[data-field="stopLoss"] .ct-sl-said').textContent().catch(() => '')) ?? '';
+  check('ticket sliders: a stop ₹9 (far under the entry) refused, the stop kept', /at most 30% away/.test(stopSaid) && ((await dock.locator('[data-field="stopLoss"] .ct-sl-out').textContent()) ?? '') === stopHeld, `“${stopSaid}”`);
+  // Its slider moved: the words go.
+  await risk.focus();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForTimeout(150);
+  check('ticket sliders: the refusal’s words go once the risk slider moves', (await dock.locator('[data-field="risk"] .ct-sl-said').count()) === 0);
   const qty = await qtyNow();
   const wantQty = Math.floor((10_00_000 * 0.0045) / (entry - shownStop) + 1e-9);
   check('ticket sliders: the shares from 0.45% and that stop', qty === wantQty, `${qty}, want ${wantQty}`);

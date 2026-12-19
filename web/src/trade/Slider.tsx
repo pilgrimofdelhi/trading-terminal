@@ -7,8 +7,8 @@
  * the same (lib/ticket-sliders `sliderKey`: arrows a step, Shift five, PageUp/PageDown ten, Home/End the ends).
  * `valueText` is what a screen reader says, in plain words.
  */
-import { For, type JSX, Show } from 'solid-js';
-import { pctAlong, type Range, sliderKey, snap } from '../lib/ticket-sliders';
+import { createSignal, For, type JSX, Show } from 'solid-js';
+import { pctAlong, type Range, sliderKey, snap, type Typed } from '../lib/ticket-sliders';
 
 export interface Tick {
   at: number;
@@ -28,8 +28,8 @@ export default function Slider(props: {
   zone?: number | null;
   /** Live, as it moves (and from the keys). */
   onInput(v: number): void;
-  /** The number box: what it shows, its prefix or unit, and a typed value read (null: not taken). */
-  box?: { text: string; pre?: string; post?: string; hint?: string; label: string; parse(s: string): number | null; onTyped(v: number): void };
+  /** The number box: what it shows, its prefix or unit, and a typed value read (a number taken; words: not taken, and why, shown under the box; null: nothing). */
+  box?: { text: string; pre?: string; post?: string; hint?: string; label: string; parse(s: string): Typed; onTyped(v: number): void };
   /** Beside the label: a unit switch, a "rule" mark. */
   head?: JSX.Element;
   /** Under the track. */
@@ -40,6 +40,8 @@ export default function Slider(props: {
   centred?: boolean;
 }) {
   const v = () => (props.value === null ? props.range.min : snap(props.value, props.range));
+  /** Why the last figure typed was not taken: shown until the next one, or the slider moved. */
+  const [said, setSaid] = createSignal<string | null>(null);
   const at = () => pctAlong(v(), props.range);
   const mid = () => pctAlong((props.range.min + props.range.max) / 2, props.range);
   const fill = () => (props.centred ? { left: `${Math.min(at(), mid())}%`, width: `${Math.abs(at() - mid())}%` } : { width: `${at()}%` });
@@ -48,14 +50,20 @@ export default function Slider(props: {
     if (to === null) return;
     e.preventDefault();
     e.stopPropagation();
+    setSaid(null);
     if (to !== v()) props.onInput(to);
   };
-  const commit = (el: HTMLInputElement) => {
+  /** The box's figure read and taken; false when it was refused (its words shown, nothing changed). */
+  const commit = (el: HTMLInputElement): boolean => {
     const b = props.box;
-    if (!b || el.value === b.text) return;
+    if (!b || el.value === b.text) return true;
     const got = b.parse(el.value);
-    if (got !== null) b.onTyped(got);
+    if (typeof got === 'number') {
+      setSaid(null);
+      b.onTyped(got);
+    } else setSaid(got);
     el.value = props.box?.text ?? '';
+    return typeof got === 'number' || got === null;
   };
   return (
     <div class={`ct-sl ct-sl-${props.tone}`} classList={{ bad: !!props.error, none: props.value === null }} data-field={props.field}>
@@ -75,12 +83,20 @@ export default function Slider(props: {
               class="ct-in num"
               inputMode="decimal"
               aria-label={b().label}
+              aria-invalid={said() ? true : undefined}
               title={b().hint}
               value={b().text}
               onFocus={(e) => e.currentTarget.select()}
               onChange={(e) => commit(e.currentTarget)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') return commit(e.currentTarget);
+                if (e.key === 'Enter') {
+                  // A refused figure: Enter stays here, its words shown, rather than going on to the review.
+                  if (!commit(e.currentTarget)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }
+                  return;
+                }
                 if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
                 key(e);
               }}
@@ -117,12 +133,20 @@ export default function Slider(props: {
           value={v()}
           aria-label={props.label}
           aria-valuetext={props.valueText}
-          onInput={(e) => props.onInput(snap(Number(e.currentTarget.value), props.range))}
+          onInput={(e) => {
+            setSaid(null);
+            props.onInput(snap(Number(e.currentTarget.value), props.range));
+          }}
           onKeyDown={key}
         />
       </div>
       <Show when={props.out}>
         <div class="ct-sl-out num">{props.out}</div>
+      </Show>
+      <Show when={said()}>
+        <p class="ct-err ct-sl-said" role="alert">
+          {said()}
+        </p>
       </Show>
       <Show when={props.error}>
         <p class="ct-err" role="alert">
