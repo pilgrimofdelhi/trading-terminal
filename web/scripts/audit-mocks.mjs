@@ -516,7 +516,7 @@ export const MOCK_STOCK = 'index:MACPOWER_NS';
 /**
  * A drawing's settings on its Text tab, for the audits: a server that keeps
  * the drawings made, a horizontal ray drawn (Alt+J), its settings by a double
- * click, its text "Previous ATH", Right and Bold.
+ * click, its text "Previous ATH", Right and Bold, wrapped (its width shown).
  */
 export async function drawingTextTab(page) {
   const list = [];
@@ -542,5 +542,6 @@ export async function drawingTextTab(page) {
   await page.locator('.dsettings textarea').fill('Previous ATH');
   await page.locator('.dsettings select[aria-label="Horizontal alignment"]').selectOption('right');
   await page.locator('.dsettings button[aria-label="Bold"]').click();
+  await page.locator('.dsettings input[aria-label="Wrap text"]').check();
   await page.waitForTimeout(400);
 }

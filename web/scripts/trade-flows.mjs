@@ -34,6 +34,10 @@
  *   Bold, is saved so and drawn over the ray at the right edge; a Text
  *   drawing is picked by its words and dragged ~100px (its anchor moves),
  *   and once locked it stays put.
+ * - Text wrap: a Text drawing with a long sentence, "Wrap text" on at 160px
+ *   on its Style tab, saved so (wrap, wrapW); drawn narrower and in several
+ *   lines (a pixel diff against the chart without it), and dragged by a word
+ *   on its second line.
  *
  * - The Screener's Export: a picture (2×, the theme's colours, named for the
  *   screen and day), its strongest 1M cell tinted with up's colour, and a CSV of
@@ -856,11 +860,105 @@ async function drawingText(browser) {
   await context.close();
 }
 
+/** Where two pictures differ: the box around it, and its rows of text (runs of differing rows). */
+async function differ(page, a, b) {
+  return page.evaluate(
+    async ([a, b]) => {
+      const load = async (b64) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${b64}`;
+        await img.decode();
+        const c = document.createElement('canvas');
+        [c.width, c.height] = [img.width, img.height];
+        const k = c.getContext('2d');
+        k.drawImage(img, 0, 0);
+        return k.getImageData(0, 0, img.width, img.height);
+      };
+      const [p, q] = [await load(a), await load(b)];
+      let [l, t, r, bt] = [Infinity, Infinity, -1, -1];
+      const rows = [];
+      for (let y = 0; y < p.height; y++) {
+        let [rl, rr] = [Infinity, -1];
+        for (let x = 0; x < p.width; x++) {
+          const i = (y * p.width + x) * 4;
+          if (Math.abs(p.data[i] - q.data[i]) + Math.abs(p.data[i + 1] - q.data[i + 1]) + Math.abs(p.data[i + 2] - q.data[i + 2]) > 60) [rl, rr] = [Math.min(rl, x), Math.max(rr, x)];
+        }
+        if (rr < 0) continue;
+        [l, t, r, bt] = [Math.min(l, rl), Math.min(t, y), Math.max(r, rr), Math.max(bt, y)];
+        const last = rows[rows.length - 1];
+        if (last && y - last.b <= 2) Object.assign(last, { b: y, l: Math.min(last.l, rl), r: Math.max(last.r, rr) });
+        else rows.push({ t: y, b: y, l: rl, r: rr });
+      }
+      return { l, t, r, b: bt, w: r - l, h: bt - t, rows };
+    },
+    [a.toString('base64'), b.toString('base64')],
+  );
+}
+
+async function textWrap(browser) {
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const box = await canvas.boundingBox();
+  const shot = async () => {
+    await page.mouse.click(box.x + 30, box.y + box.height - 60);
+    await page.mouse.move(box.x + box.width / 2, box.y - 40);
+    await page.waitForTimeout(400);
+    return canvas.screenshot();
+  };
+  const bare = await shot();
+  // A Text drawing (Alt+N) with a long sentence, low on the left.
+  const [tx, ty] = [box.x + box.width * 0.2, box.y + box.height * 0.7];
+  const words = 'Breakout above the prior swing high on rising volume, watch for a retest';
+  await page.keyboard.press('Alt+KeyN');
+  await page.mouse.click(tx, ty);
+  await page.waitForSelector('.dialog input.q, .dialog textarea.q', { timeout: 4000 });
+  await page.locator('.dialog .q').fill(words);
+  await page.locator('.dialog button[type="submit"]').click();
+  await page.waitForTimeout(700);
+  check('text wrap: a Text drawing placed', store.list.some((d) => d.kind === 'text' && d.label === words), JSON.stringify(store.list));
+  const one = await differ(page, bare, await shot());
+  check('text wrap: unwrapped, one long line', one.rows.length === 1 && one.w > 300, JSON.stringify({ ...one, rows: one.rows.length }));
+  // Its settings by a double click on its words: Wrap text on, 160px.
+  await page.mouse.dblclick(box.x + one.l + 60, box.y + (one.t + one.b) / 2);
+  await page.waitForSelector('.dsettings', { timeout: 4000 });
+  const tab = page.locator('.dsettings');
+  const wrap = tab.locator('input[type="checkbox"][aria-label="Wrap text"]');
+  const width = tab.locator('input[type="number"][aria-label="Wrap width"]');
+  check('text wrap: "Wrap text" offered, off, its width hidden', (await wrap.count()) === 1 && !(await wrap.isChecked()) && (await width.count()) === 0);
+  await wrap.check();
+  check('text wrap: its width shown once on, 240 to start', (await width.count()) === 1 && (await width.inputValue()) === '240');
+  await width.fill('160');
+  await width.press('Tab');
+  await tab.locator('footer .dbtn.primary').click();
+  await page.waitForTimeout(800);
+  const saved = store.list.find((d) => d.kind === 'text');
+  check('text wrap: saved with wrap on at 160px', saved?.style.wrap === true && Number(saved?.style.wrapW) === 160, JSON.stringify(saved?.style));
+  const many = await differ(page, bare, await shot());
+  check('text wrap: drawn narrower than unwrapped, no wider than 160px', many.w < one.w && many.w <= 170, JSON.stringify({ one: one.w, many: many.w }));
+  check('text wrap: drawn taller, in several lines', many.h > one.h * 2 && many.rows.length >= 3, JSON.stringify({ one: one.h, many: many.h, rows: many.rows }));
+  // Picked and dragged by a word on its second line, well over the one line it was.
+  const line = many.rows[1];
+  const [wx, wy] = [box.x + (line.l + line.r) / 2, box.y + (line.t + line.b) / 2];
+  const anchor = { ...saved.points[0] };
+  await page.mouse.click(wx, wy);
+  await page.waitForTimeout(300);
+  await page.mouse.move(wx, wy);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(wx + i * 10, wy + i * 2);
+  await page.mouse.up();
+  await page.waitForTimeout(700);
+  const moved = store.list.find((d) => d.kind === 'text').points[0];
+  check('text wrap: dragged by a word on its second line, its anchor moves right', moved.time > anchor.time, JSON.stringify({ was: anchor, now: moved }));
+  check('text wrap: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

@@ -243,7 +243,8 @@ export function DrawingSettings(props: {
               <SizeSelect value={num('textSize', 14)} onChange={(v) => set('textSize', v)} />
               <Faces flag={flag} set={set} />
             </SettingRow>
-            <textarea class="dtext" rows={4} value={label() ?? ''} onInput={(e) => setLabel(e.currentTarget.value)} />
+            <textarea class="dtext" rows={4} aria-label={tl('Text')} value={label() ?? ''} onInput={(e) => setLabel(e.currentTarget.value)} />
+            <Wrap flag={flag} num={num} set={set} />
             <SettingRow label="Background">
               <input type="checkbox" checked={str('textBg') !== ''} onChange={(e) => set('textBg', e.currentTarget.checked ? '#2962ff33' : '')} />
               <Show when={str('textBg') !== ''}>
@@ -368,6 +369,7 @@ export function DrawingSettings(props: {
               </SettingRow>
             )}
           </Show>
+          <Wrap flag={flag} num={num} set={set} box={kind === 'rect' || kind === 'measure' || MIDDLE.has(kind)} />
         </Show>
 
         <Show when={tab() === 'coordinates'}>
@@ -524,10 +526,11 @@ function VwapInputs(props: Read) {
   );
 }
 
-function NumberField(props: { value: number; min: number; max: number; step?: number; onChange(v: number): void }) {
+function NumberField(props: { value: number; min: number; max: number; step?: number; label?: string; onChange(v: number): void }) {
   return (
     <input
       class="dinput narrow"
+      aria-label={props.label && tl(props.label)}
       type="number"
       min={props.min}
       max={props.max}
@@ -650,6 +653,17 @@ const where = (key: string, fallback: string, options: readonly string[], str: (
   <select class="dinput narrow place" aria-label={tip && tl(tip)} data-tip={tip} value={str(key, fallback)} onChange={(e) => set(key, e.currentTarget.value)}>
     <For each={options}>{(o) => <option value={o}>{tl(o[0]!.toUpperCase() + o.slice(1))}</option>}</For>
   </select>
+);
+
+/** TradingView's "Text wrap": a box's text to its inside, any other's to a width. */
+const Wrap = (p: { flag(k: string): boolean; num(k: string, f: number): number; set(k: string, v: boolean | number): void; box?: boolean }) => (
+  <SettingRow label="Wrap text">
+    <input type="checkbox" aria-label={tl('Wrap text')} checked={p.flag('wrap')} onChange={(e) => p.set('wrap', e.currentTarget.checked)} />
+    <Show when={!p.box && p.flag('wrap')}>
+      <NumberField label="Wrap width" value={p.num('wrapW', 240)} min={20} max={2000} step={10} onChange={(v) => p.set('wrapW', v)} />
+      px
+    </Show>
+  </SettingRow>
 );
 
 /** Bold and italic, as toggles. */

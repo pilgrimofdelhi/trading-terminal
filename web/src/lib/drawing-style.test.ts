@@ -34,4 +34,5 @@ Deno.test('a new line takes TradingView text placement; its look carries alignme
   assertEquals(defaultStyle('ray').textV, undefined, 'a ray: as its text always sat');
   assertEquals(defaultStyle('rect').textV, undefined);
   assertEquals(lookOf({ textV: 'top', textH: 'right', bold: true, italic: false, extendRight: true }), { textV: 'top', textH: 'right', bold: true, italic: false });
+  assertEquals(lookOf({ wrap: true, wrapW: 160, extendLeft: true }), { wrap: true, wrapW: 160 }, 'text wrap carries with the look');
 });
