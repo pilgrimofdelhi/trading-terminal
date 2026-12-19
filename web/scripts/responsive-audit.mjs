@@ -381,6 +381,8 @@ const SCENES = [
     await page.waitForTimeout(1200);
   }],
   ['settings', '.dialog.settings', click('.item.icon[data-tip="Settings and colours"]')],
+  // The Screener's Export menu, under its button, on the screen whatever its width.
+  ['screener-export-menu', '.sc-exp-menu', click('.tabs .panelbody .sc-exp'), { doc: workspaceWith({ type: 'screener', exchange: 'nse', screen: 'minervini' }) }],
   // Crypto Paper (the training view) over the workspace, from its top-bar button.
   ['paper-trading', '.journal.training', click('button.item:has-text("Crypto Paper")')],
   // A trade's details over the journal in its drawer: the mini chart above its figures, never over them.

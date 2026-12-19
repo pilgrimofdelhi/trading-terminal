@@ -29,6 +29,8 @@ import { DepthRecordings } from './DepthRecordings';
 import { DEFAULT_SETTINGS, FIELD_GROUPS, FIELDS, type Field, loadSettings, type Mode, paperResetNotice, paperResetOffer, resetSettings, rupees, saveSettings, settings as tradeSettings, settingsProblem, troubleOfLoad, type TradeSettings, valueOf } from '../lib/trade';
 import { PaperResetButton } from './PaperReset';
 import { ColorField } from './ColorField';
+import { avatar, handle, setAvatar, setHandle, squareAvatar } from '../lib/sheet-identity';
+import { handleText } from '../lib/sheet-rows';
 
 function Swatch(props: { name: string; label: string; fallback: string }) {
   const value = () => doc.theme[props.name] ?? props.fallback;
@@ -1036,6 +1038,63 @@ function GeneralSection() {
   );
 }
 
+/** Who the Screener's pictures are by: a round picture and a handle, top right of each (lib/sheet-draw). */
+function ExportSection() {
+  const [problem, setProblem] = createSignal('');
+  let file!: HTMLInputElement;
+  const pick = async (f: File | undefined) => {
+    setProblem('');
+    if (!f) return;
+    try {
+      setAvatar(await squareAvatar(f));
+    } catch (e) {
+      setProblem(errorText(e));
+    }
+  };
+  return (
+    <>
+      <h2>{tl('Export')}</h2>
+      <p class="lead">{tl('The Screener’s pictures (Export, in its toolbar) show your picture and handle at the top right. Leave both empty for none. Kept in this browser.')}</p>
+      <h3 class="set-sub">{tl('Picture and handle')}</h3>
+      <div class="set-card exp-id">
+        <Row label="Picture" tip="Cropped to a square from its middle and made small: it shows round, 40 pixels across">
+          <div class="set-inline">
+            <Show when={avatar()} fallback={<span class="exp-avatar empty" aria-hidden="true" />}>
+              {(src) => <img class="exp-avatar" src={src()} alt={tl('Your picture')} width={32} height={32} />}
+            </Show>
+            <input ref={file} type="file" accept="image/*" hidden onChange={(e) => {
+                const el = e.currentTarget;
+                void pick(el.files?.[0]).finally(() => (el.value = ''));
+              }} />
+            <button class="btn" onClick={() => file.click()}>
+              {avatar() ? tl('Change…') : tl('Upload…')}
+            </button>
+            <Show when={avatar()}>
+              <button class="btn danger" onClick={() => setAvatar(null)}>
+                {tl('Remove')}
+              </button>
+            </Show>
+          </div>
+        </Row>
+        <Show when={problem()}>
+          <p class="exp-problem">{problem()}</p>
+        </Show>
+        <Row label="Handle" tip="Your name on X (Twitter) or anywhere else, up to 40 letters; a bare name gets its @">
+          <input class="box wide" maxLength={40} placeholder="@yourname" value={handle()} aria-label={tl('Handle')} onChange={(e) => setHandle(e.currentTarget.value)} />
+        </Row>
+        <Show when={avatar() || handle()}>
+          <Row label="Shows as">
+            <span class="exp-preview">
+              <Show when={avatar()}>{(src) => <img class="exp-avatar" src={src()} alt="" width={20} height={20} />}</Show>
+              <b>{handleText(handle())}</b>
+            </span>
+          </Row>
+        </Show>
+      </div>
+    </>
+  );
+}
+
 type SoundPlace = 'alerts' | 'liquidations' | 'trades';
 
 /** What a place's preview plays: a buy then a sell, or a long then a short closed out, at ten times the smallest size. */
@@ -1703,6 +1762,7 @@ const SECTIONS: { id: string; label: string; icon: IconName; short?: string }[] 
   { id: 'general', label: 'General', icon: 'settings' },
   { id: 'themes', label: 'Themes', icon: 'droplet' },
   { id: 'layouts', label: 'Layouts', icon: 'layout' },
+  { id: 'export', label: 'Export', icon: 'camera' },
   { id: 'advanced', label: 'Advanced', icon: 'command' },
 ];
 /** The section open last, for the next time Settings opens. */
@@ -1799,6 +1859,9 @@ export function Settings(props: { onClose(): void }) {
             </Show>
             <Show when={section() === 'layouts'}>
               <LayoutsSection />
+            </Show>
+            <Show when={section() === 'export'}>
+              <ExportSection />
             </Show>
             <Show when={section() === 'advanced'}>
               <AdvancedSection onClose={props.onClose} />

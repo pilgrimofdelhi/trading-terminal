@@ -22,6 +22,9 @@
  *   RSI no height (its value read in the main legend); Escape restores; the
  *   state survives a reload; a new indicator pane added meanwhile restores.
  *
+ * - The Screener's Export: a picture (2×, the theme's colours, named for the
+ *   screen and day) and a CSV of the list as shown; a long list in pages.
+ *
  * Not run in CI. Against a built app served by `vite preview`:
  *
  *   cd web && deno task build && npx vite preview --port 4173 &
@@ -30,7 +33,8 @@
  * Exit code 1 when a flow fails.
  */
 import { createRequire } from 'node:module';
-import { mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
+import { readFileSync } from 'node:fs';
+import { answer as mockAnswer, exportAnswer, mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -77,7 +81,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * each body kept in `sent[path]`.
  */
 async function open(browser, panel, answer, extraInit) {
-  const context = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
+  const context = await browser.newContext({ viewport: { width: 1500, height: 1000 }, acceptDownloads: true });
   await mockRoutes(context, BASE);
   const sent = {};
   // Registered last, asked first.
@@ -470,9 +474,85 @@ async function paneMaximize(browser) {
   await context.close();
 }
 
+/**
+ * The Screener's Export menu: a picture of the list, at twice its size, in the
+ * theme's colours and named for the screen and day; the CSV, the same rows in
+ * the same order with plain numbers; a list of 30 in two pictures.
+ */
+async function screenerExport(browser) {
+  const { context, page, errors } = await open(browser, { type: 'screener', exchange: 'nse', screen: 'minervini' }, async () => null, { 'tradoor:export-handle': 'tradingwick_' });
+  const take = async (item, count = 1) => {
+    const files = [];
+    const got = new Promise((resolve) => {
+      page.on('download', function on(d) {
+        files.push(d);
+        if (files.length === count) {
+          page.off('download', on);
+          resolve();
+        }
+      });
+    });
+    await page.locator('.sc-exp').click({ timeout: 4000 });
+    await page.locator('.sc-exp-menu button', { hasText: item }).click({ timeout: 4000 });
+    await Promise.race([got, sleep(20_000)]);
+    return Promise.all(files.map(async (d) => ({ name: d.suggestedFilename(), bytes: readFileSync(await d.path()) })));
+  };
+  // What the picture is: its size, and its colours at the corner and on the rule under the title.
+  const look = (bytes) =>
+    page.evaluate(async (b64) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement('canvas');
+      [c.width, c.height] = [img.width, img.height];
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      const px = (x, y) => [...ctx.getImageData(x, y, 1, 1).data.slice(0, 3)].join(',');
+      const probe = document.createElement('span');
+      document.body.append(probe);
+      const css = (v) => {
+        probe.style.color = `var(${v})`;
+        const k = document.createElement('canvas').getContext('2d');
+        k.fillStyle = getComputedStyle(probe).color;
+        k.fillRect(0, 0, 1, 1);
+        return [...k.getImageData(0, 0, 1, 1).data.slice(0, 3)].join(',');
+      };
+      // The 2px rule under the title spans the content: found down the column 200px in.
+      let rule = null;
+      for (let y = 240; y < 400 && rule === null; y++) if (px(200, y) === css('--text')) rule = y;
+      return { w: img.width, h: img.height, corner: px(4, 4), surface: css('--surface'), rule };
+    }, bytes.toString('base64'));
+  const [png] = await take('Picture');
+  check('export: a picture named for the screen and the day', /^minervini-trend-template-with-a-long-screen-name-2026-12-15\.png$/.test(png?.name ?? ''), png?.name);
+  check('export: a PNG', png?.bytes.subarray(1, 4).toString() === 'PNG');
+  const l = await look(png.bytes);
+  check('export: drawn at 2× (1268 CSS pixels across) with 14 rows', l.w === 2536 && l.h > 1500 && l.h < 2000, JSON.stringify(l));
+  check('export: the theme’s surface, the rule in its text colour', l.corner === l.surface && l.rule !== null, JSON.stringify(l));
+  const [csv] = await take('CSV');
+  const text = csv?.bytes.toString('utf8').replace(/^\uFEFF/, '') ?? '';
+  const lines = text.trim().split('\r\n');
+  check('export: a CSV named for the screen and the day', /^minervini-trend-template-with-a-long-screen-name-2026-12-15\.csv$/.test(csv?.name ?? ''), csv?.name);
+  check('export: the CSV holds a head and the 14 rows, in the panel’s order', lines.length === 15 && lines[0].startsWith('#,Stock,Symbol,Price,Market cap (Rs cr),From ATH %') && lines[1].startsWith('1,Macpower CNC Machines,MACPOWER,1234.5,'), `${lines.length} ${lines[1]}`);
+  check('export: the CSV’s numbers plain, the names with commas quoted', !/\d,\d\d,\d\d\d\.\d/.test(lines.slice(1).map((x) => x.split(',').slice(3, 5).join(';')).join('\n')) && lines.some((x) => x.includes('Mahindra & Mahindra')), lines[2]);
+  // A list of 30: two pictures of 15.
+  const base = mockAnswer('/api/screens', new URLSearchParams());
+  const hits = Array.from({ length: 30 }, (_, i) => ({ ...base.screens[1].hits[i % 14], market: `index:S${i}_NS`, ticker: `S${i}` }));
+  const big = { ...base, screens: [{ id: 'high52', group: 'Classic', name: '52-week high', about: 'At a new 52-week high', hits }] };
+  await context.route('**/api/screens?**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(big) }));
+  await context.route('**/api/screens/export?**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(exportAnswer(big, 'high52')) }));
+  await page.locator('.sc .toolbar .iconbtn[data-tip="Ask the server again"]').click();
+  await page.waitForTimeout(1200);
+  const pages = await take('Picture', 2);
+  check('export: 30 stocks in two pictures, named by page', pages.map((p) => p.name).join(' ') === '52-week-high-2026-12-15-1-of-2.png 52-week-high-2026-12-15-2-of-2.png', pages.map((p) => p.name).join(' '));
+  const sizes = await Promise.all(pages.map((p) => look(p.bytes)));
+  check('export: each page the same width, 15 rows high', sizes.every((s) => s.w === 2536 && Math.abs(s.h - sizes[0].h) < 2), JSON.stringify(sizes));
+  check('export: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['screener export', screenerExport]]) {
     try {
       await flow(browser);
     } catch (e) {

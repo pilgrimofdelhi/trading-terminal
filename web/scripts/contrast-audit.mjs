@@ -319,6 +319,8 @@ const SCENES = [
   // A symbol's flag in the chart's header, its colours picked from.
   // Crypto Paper (the training view) over the workspace, from its top-bar button.
   ['paper-trading', '.journal.training', null, click('button.item:has-text("Crypto Paper")', 2500)],
+  // The Screener's Export menu: a picture or a CSV of the list.
+  ['screener-export-menu', '.sc-exp-menu', { type: 'screener', exchange: 'nse', screen: 'minervini' }, click('.tabs .panelbody .sc-exp', 600)],
   ['chart-flag', '.wl-fm-menu', { type: 'chart', _doc: { watch: { ...WL_DOC.watch, flags: { [MOCK_STOCK]: 'red' } } } }, click('.tabs .panelbody .wl-fm', 600)],
   ['symbol-search', '.dialog', { type: 'chart' }, async (page) => {
     await page.locator('.tabs .panelbody .sym-btn, .tabs .panelbody .symbol').first().click({ timeout: 4000 });

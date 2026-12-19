@@ -4,6 +4,7 @@
  * under it. A row opens its stock on the linked chart, or the chart last used.
  */
 import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
+import { Portal } from 'solid-js/web';
 import { Segmented } from '../components/controls';
 import { formatVolume } from '../lib/format';
 import { Icon } from '../lib/icons';
@@ -17,6 +18,8 @@ import { FlagMark } from '../components/FlagMark';
 import { doc, marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { tl } from '../lib/i18n';
 import { eodNote, eodTip, type Provisional } from '../lib/eod-note';
+import { useDismiss } from '../lib/dismiss';
+import { errorText } from '../lib/api';
 
 export interface ScreenHit {
   market: string;
@@ -167,6 +170,30 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
     toast({ tone: 'info', title: `${r.added} stock${r.added === 1 ? '' : 's'} saved to ${list.name} › ${r.name}`, body: notes ? `${notes}.` : tl('A new section at the end of the watchlist.') }, 8000);
   };
 
+  // ---------------------------------------------------------------- export: pictures to share, or a CSV
+  /** The export menu's place, under its button (the toolbar clips what overflows it), or null when shut. */
+  const [exportAt, setExportAt] = createSignal<{ right: number; top: number } | null>(null);
+  const exportOpen = () => exportAt() !== null;
+  const [exporting, setExporting] = createSignal(false);
+  useDismiss(exportOpen, () => setExportAt(null));
+  const exportAs = async (kind: 'png' | 'csv') => {
+    setExportAt(null);
+    const s = screen();
+    if (!s || exporting()) return;
+    setExporting(true);
+    try {
+      const m = await import('../lib/sheet-export');
+      const ask = { exchange: props.panel.exchange, screen: s.id, markets: hits().map((h) => h.market) };
+      const done = await (kind === 'png' ? m.exportImages(ask) : m.exportCsv(ask));
+      const what = kind === 'csv' ? 'CSV saved' : done.files === 1 ? 'Picture saved' : `${done.files} pictures saved`;
+      toast({ tone: 'info', title: what, body: `${s.name}: ${done.stocks} stock${done.stocks === 1 ? '' : 's'}.` }, 5000);
+    } catch (e) {
+      toast({ tone: 'warn', title: tl('Not exported'), body: errorText(e) }, 7000);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const open = (market: string) => {
     if (props.panel.link) return setLinkMarket(props.panel.link, market);
     const chart = targetChart();
@@ -220,6 +247,37 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
         <button class="iconbtn" classList={{ on: naming() !== null }} data-tip="Save these stocks as a new dated section of your watchlist, named for the day they are for: the next trading day after an end-of-day screen" aria-label={tl('Save as watchlist')} disabled={!hits().length} onClick={() => (naming() === null ? startSave() : setNaming(null))}>
           <Icon name="plus" size={13} />
         </button>
+        <button
+          class="iconbtn sc-exp"
+          classList={{ on: exportOpen() }}
+          data-tip="Export this list: pictures to share, or a CSV"
+          aria-label={tl('Export')}
+          aria-haspopup="menu"
+          aria-expanded={exportOpen()}
+          disabled={!hits().length || exporting()}
+          onPointerDown={(e) => exportOpen() && e.stopPropagation()}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            setExportAt(exportOpen() ? null : { right: Math.max(4, innerWidth - r.right), top: r.bottom + 2 });
+          }}
+        >
+          <Icon name="download" size={13} />
+        </button>
+        <Show when={exportAt()}>
+          {(at) => (
+            <Portal>
+              <div class="menu sc-exp-menu" role="menu" style={{ position: 'fixed', right: `${at().right}px`, top: `${at().top}px` }} onPointerDown={(e) => e.stopPropagation()}>
+                <button role="menuitem" onClick={() => void exportAs('png')}>
+                  {tl('Picture (PNG)')}
+                  <span class="dim">{hits().length > 25 ? `${Math.ceil(hits().length / 25)} ${tl('pages')}` : ''}</span>
+                </button>
+                <button role="menuitem" onClick={() => void exportAs('csv')}>
+                  {tl('Spreadsheet (CSV)')}
+                </button>
+              </div>
+            </Portal>
+          )}
+        </Show>
         <button
           class="iconbtn"
           data-tip="Ask the server again"
