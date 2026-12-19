@@ -37,6 +37,8 @@ export interface Legend {
   mark: { x: number; y: number; accent: string; bear: string } | null;
   /** Each pane below the price pane, by its group, and the y of its top: where its own legend stands. */
   panes: { group: string; top: number; over: boolean }[];
+  /** The bottom of a script's table at the price pane's top right, under which the info box starts; null with none. */
+  table?: number | null;
 }
 
 /** A TPO profile under the pointer: when it runs, its neighbours' starts, how it

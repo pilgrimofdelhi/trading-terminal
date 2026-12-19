@@ -1722,7 +1722,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const infoBoxPlace = (right: string): Record<string, string> => {
     // Side by side while the legend's rows end left of where the box begins.
     const narrow = axisX() > 0 && legendBox().rows + 8 > axisX() - 8 - Math.min(290, axisX() - 16);
-    const top = narrow ? priceTop() + legendBox().height + 10 : Math.max(34, priceTop() + 34);
+    // Under a script's table in the same corner (DPZ's, the engine's `table`), never over it.
+    const table = legend()?.table;
+    const top = Math.max(narrow ? priceTop() + legendBox().height + 10 : Math.max(34, priceTop() + 34), table != null ? table + 6 : 0);
     const room = priceBottom() - top - 6;
     return { right, '--si-right': right, top: `${top}px`, ...(room > 0 ? { 'max-height': `${Math.max(90, room)}px` } : {}) };
   };

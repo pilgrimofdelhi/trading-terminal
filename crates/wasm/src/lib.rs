@@ -584,6 +584,7 @@ impl ChartEngine {
             panes.push(&p);
         }
         set(&o, "panes", panes);
+        set(&o, "table", opt(l.table.map(f64::from)));
         set(&o, "barX", opt(l.bar_x.map(f64::from)));
         match l.alert {
             Some((id, y)) => {

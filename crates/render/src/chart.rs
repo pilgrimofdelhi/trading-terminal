@@ -229,6 +229,20 @@ impl Cursor {
     }
 }
 
+/// The page's pane buttons (`.pane-tools`, web): 3 px under a pane's top, a row 21 px
+/// tall, up to five buttons (about 120 px) left of the plot's right edge.
+const PANE_TOOLS_ROW: f32 = 28.0;
+const PANE_TOOLS_WIDTH: f32 = 124.0;
+
+/// A script table laid out on its pane (`Chart::table_box`).
+struct TableBox {
+    left: f32,
+    top: f32,
+    widths: Vec<f32>,
+    row_h: f32,
+    size: f32,
+}
+
 /// The OHLC readout for the bar under the pointer, or the newest bar.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Legend {
@@ -267,6 +281,8 @@ pub struct Legend {
     /// for the page to list a pane's studies at its own top. True for a strip
     /// under the candles, inside the price pane: no pane to move, fold or maximize.
     pub panes: Vec<(&'static str, f32, bool)>,
+    /// The bottom of a script's table at the price pane's top right: the page's info box starts under it.
+    pub table: Option<f32>,
 }
 
 /// One footprint row under the pointer: its bar, the prices it covers, what
@@ -2886,29 +2902,11 @@ impl Chart {
                 f.text(left + w / 2.0, top + pad_y + leading * (k as f32 + 0.5), (*line).to_string(), ink, Align::Center, Baseline::Middle, size, None, Some(pane.plot));
             }
         }
-        if let (Some((down, across)), false) = (art.table, art.cells.is_empty()) {
-            let size = t.font_px - 1.0;
-            let cols = art.cells.iter().map(|c| usize::from(c.col) + 1).max().unwrap_or(0);
-            let rows = art.cells.iter().map(|c| usize::from(c.row) + 1).max().unwrap_or(0);
-            let mut widths = vec![0f32; cols];
-            for c in &art.cells {
-                let w = c.text.chars().count() as f32 * self.char_width * size / t.font_px + 14.0;
-                widths[usize::from(c.col)] = widths[usize::from(c.col)].max(w);
-            }
-            let (row_h, margin) = (size * 1.6, 8.0);
-            let (tw, th) = (widths.iter().sum::<f32>(), rows as f32 * row_h);
+        if let Some(TableBox { left, top, widths, row_h, size }) = self.table_box(pane, art) {
             let plot = pane.plot;
-            let left = match across {
-                0 => plot.x + margin,
-                1 => plot.x + (plot.w - tw) / 2.0,
-                _ => plot.right() - tw - margin,
-            };
-            let top = match down {
-                0 => plot.y + margin,
-                1 => plot.y + (plot.h - th) / 2.0,
-                _ => plot.bottom() - th - margin,
-            };
-            f.rect(left, top, tw, th, t.label_background.with_alpha(230));
+            let tw = widths.iter().sum::<f32>();
+            let rows = art.cells.iter().map(|c| usize::from(c.row) + 1).max().unwrap_or(0);
+            f.rect(left, top, tw, rows as f32 * row_h, t.label_background.with_alpha(230));
             for c in &art.cells {
                 let cx = left + widths[..usize::from(c.col)].iter().sum::<f32>();
                 let cy = top + f32::from(c.row) * row_h;
@@ -2920,6 +2918,65 @@ impl Chart {
                 f.text(cx + 7.0, cy + row_h / 2.0, c.text.clone(), ink, Align::Left, Baseline::Middle, size, None, Some(plot));
             }
         }
+    }
+
+    /// Whether the page puts its pane buttons (`.pane-tools`, web) at this pane's top right:
+    /// every pane of its own under the candles, and the price pane once there is one.
+    /// A strip inside the price pane has none.
+    fn has_pane_tools(&self, pane: &PaneView) -> bool {
+        let first = self.panes.first().is_some_and(|p| p.group == pane.group);
+        !pane.over && (!first || self.panes.iter().any(|p| !p.over && p.group != pane.group))
+    }
+
+    /// Where a script's table stands on its pane, and its columns: `None` with no table or no cells.
+    /// A table at the top whose right edge reaches the pane buttons' corner starts under
+    /// their row, so they never cover its text (Trend Strength's state, DPZ's figures).
+    fn table_box(&self, pane: &PaneView, art: &tradoor_core::studies::FormulaArt) -> Option<TableBox> {
+        let (down, across) = art.table?;
+        if art.cells.is_empty() {
+            return None;
+        }
+        let t = &self.theme;
+        let size = t.font_px - 1.0;
+        let cols = art.cells.iter().map(|c| usize::from(c.col) + 1).max().unwrap_or(0);
+        let rows = art.cells.iter().map(|c| usize::from(c.row) + 1).max().unwrap_or(0);
+        let mut widths = vec![0f32; cols];
+        for c in &art.cells {
+            let w = c.text.chars().count() as f32 * self.char_width * size / t.font_px + 14.0;
+            widths[usize::from(c.col)] = widths[usize::from(c.col)].max(w);
+        }
+        let (row_h, margin) = (size * 1.6, 8.0);
+        let (tw, th) = (widths.iter().sum::<f32>(), rows as f32 * row_h);
+        let plot = pane.plot;
+        let left = match across {
+            0 => plot.x + margin,
+            1 => plot.x + (plot.w - tw) / 2.0,
+            _ => plot.right() - tw - margin,
+        };
+        let under_tools = left + tw > plot.right() - PANE_TOOLS_WIDTH && self.has_pane_tools(pane);
+        let top = match down {
+            0 if under_tools => plot.y + PANE_TOOLS_ROW,
+            0 => plot.y + margin,
+            1 => plot.y + (plot.h - th) / 2.0,
+            _ => plot.bottom() - th - margin,
+        };
+        Some(TableBox { left, top, widths, row_h, size })
+    }
+
+    /// The bottom of the lowest script table at the price pane's top right, where the
+    /// page's info box must start below it; `None` with no table there.
+    fn price_table_bottom(&self) -> Option<f32> {
+        let pane = self.panes.first()?;
+        self.visible_studies()
+            .filter(|(_, s)| self.pane_group(s) == pane.group)
+            .filter_map(|(_, s)| s.art.as_ref())
+            .filter(|art| matches!(art.table, Some((0, 2))))
+            .filter_map(|art| {
+                let b = self.table_box(pane, art)?;
+                let rows = art.cells.iter().map(|c| usize::from(c.row) + 1).max().unwrap_or(0);
+                Some(b.top + rows as f32 * b.row_h)
+            })
+            .reduce(f32::max)
     }
 
     /// A line coloured bar by bar: each stretch in the colour of the bar it ends at.
@@ -4356,6 +4413,7 @@ impl Chart {
                 .and_then(|(k, bar)| tpo::hover(self.tpo_profiles.as_ref()?, &self.tpo_settings, k, self.bar(bar).map(|b| (bar, b.time)))),
             mark: mark_at(pane.plot, self.table_top().unwrap_or(pane.plot.bottom())).filter(|_| self.page_mark).map(|(x, y)| (self.page_x(x), y, self.theme.ribbon_fast, self.theme.bear)),
             panes: self.stacked().into_iter().map(|(g, y, over)| (g.as_str(), y, over)).collect(),
+            table: self.price_table_bottom(),
         }
     }
 
@@ -6574,6 +6632,41 @@ mod tests {
         assert_eq!(distinct(study.fills.iter().map(|f| f.key).collect()), 16);
         let mark = |text: &str| study.markers.iter().find(|m| m.text == text).map(|m| m.plot);
         assert_eq!((mark("Mark 0"), mark("Mark 1"), mark("Mark 15")), (Some("m0"), Some("m1"), Some("m15")));
+    }
+
+    #[test]
+    fn a_table_at_the_top_right_starts_under_the_pane_buttons() {
+        let mut c = chart();
+        let n = c.candles().len();
+        let values: Vec<f64> = (0..n).map(|i| i as f64).collect();
+        let table = |pane: &str, place: &str| format!("{pane}plot\tline\t-\t15\t0\t0\t0\tA\ntable\t{place}\ncell\t0\t0\t0\t0\tBullish Momentum Accelerating\n");
+        // On the price pane alone there are no pane buttons: the table keeps its corner.
+        c.set_formula("fx-dpz", "DPZ", &table("", "0\t2"), &values, false);
+        c.render(1_800_000_000_000);
+        let top = |c: &Chart, id: &str| {
+            let s = c.formulas.iter().find(|s| s.id == id).expect("kept");
+            let pane = c.panes.iter().find(|p| p.group == c.pane_group(s)).copied().expect("its pane");
+            (c.table_box(&pane, s.art.as_ref().expect("art")).expect("a table").top - pane.plot.y, pane)
+        };
+        assert_eq!(top(&c, "fx-dpz").0, 8.0);
+        let alone = c.legend().table.expect("the price pane's table");
+        // A pane of its own under the candles: both panes have buttons, and each table clears them.
+        c.set_formula("fx-trend", "Trend Strength", &table("pane\t1\n", "0\t2"), &values, false);
+        c.render(1_800_000_000_000);
+        let (lower, pane) = top(&c, "fx-trend");
+        assert!(pane.plot.y > 100.0, "its own pane, under the price pane");
+        assert_eq!(lower, PANE_TOOLS_ROW);
+        assert_eq!(top(&c, "fx-dpz").0, PANE_TOOLS_ROW);
+        // The page's info box goes under the price pane's table.
+        assert!((c.legend().table.expect("still there") - alone - (PANE_TOOLS_ROW - 8.0)).abs() < 0.01);
+        // At the top left, or the bottom right, nothing moves.
+        c.set_formula("fx-trend", "Trend Strength", &table("pane\t1\n", "0\t0"), &values, false);
+        c.render(1_800_000_000_000);
+        assert_eq!(top(&c, "fx-trend").0, 8.0);
+        c.set_formula("fx-trend", "Trend Strength", &table("pane\t1\n", "2\t2"), &values, false);
+        c.render(1_800_000_000_000);
+        let (bottom, pane) = top(&c, "fx-trend");
+        assert!(bottom > pane.plot.h / 2.0, "at the bottom");
     }
 
     #[test]
