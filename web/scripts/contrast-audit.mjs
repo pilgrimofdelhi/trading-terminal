@@ -103,6 +103,7 @@ const PANELS = [
   ['watchlist', { type: 'watchlist', markets: WATCHLIST }],
   ['screener', { type: 'screener', exchange: 'nse', screen: 'minervini' }],
   ['breadth', { type: 'breadth', exchange: 'nse' }],
+  ['regime', { type: 'regime' }],
   ['sectors', { type: 'sectors' }],
   ['seasonality', { type: 'seasonality' }],
   ['holdings', { type: 'holdings', source: 'both', view: 'gains' }],
@@ -375,6 +376,8 @@ const SCENES = [
     });
     await page.waitForTimeout(200);
   }],
+  // The Market Regime panel with "How this works" open: its check and the model's tables.
+  ['regime-how', '.rg', { type: 'regime' }, click('.rg-how > summary', 600)],
   ['journal-detail', '.jr-drawer', { type: 'chart' }, async (page) => {
     await click('.tsb-btn[aria-label="Journal"]', 2000)(page);
     await page.locator('.sdr .jr-trades tr.pick').first().click({ timeout: 4000 });

@@ -9,6 +9,7 @@
  */
 import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, Show } from 'solid-js';
 import { Dialog } from './Dialog';
+import { NAME, regimeReport, scaledQty, scaleOn, sizeText, type Today } from '../lib/regime';
 import { catalog } from '../lib/api';
 import { readPref, writePref } from '../lib/prefs';
 import { toast } from '../lib/toasts';
@@ -125,6 +126,14 @@ function TicketCard(props: { ticket: Ticket; queued: number; now: number; sound:
   const t = props.ticket;
   const shownAt = Date.now();
   const [qty, setQty] = createSignal(t.qty);
+  // "Scale risk by market regime" on: the quantity starts at the regime's share of the ticket's (lowering is always allowed).
+  const [regime, setRegime] = createSignal<Today | null>(null);
+  let qtyTouched = false;
+  void regimeReport().then((g) => {
+    if (g.kind !== 'ok' || !g.report.today) return;
+    setRegime(g.report.today);
+    if (scaleOn() && !qtyTouched) setQty(scaledQty(t.qty, g.report.today.multiplier));
+  });
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   let qtyBox!: HTMLInputElement;
@@ -208,7 +217,10 @@ function TicketCard(props: { ticket: Ticket; queued: number; now: number; sound:
             max={t.qty}
             step={1}
             value={qty()}
-            onInput={(e) => setQty(clampQty(e.currentTarget.value, t.qty))}
+            onInput={(e) => {
+              qtyTouched = true;
+              setQty(clampQty(e.currentTarget.value, t.qty));
+            }}
             onBlur={(e) => (e.currentTarget.value = String(qty()))}
           />
         </label>
@@ -216,6 +228,9 @@ function TicketCard(props: { ticket: Ticket; queued: number; now: number; sound:
         <Cell label="Stop" value={price(t.stop)} tone="bear" />
         <Cell label="SL-limit" value={price(t.slLimit)} tip="The stop order’s limit: if price gaps past it, the position exits with an aggressive limit" />
         <Cell label="Risk if stopped" value={`${rupees(at().riskRs)} · ${at().riskPct.toFixed(2)}% of capital`} tip="What you lose if the stop is hit" wide />
+        <Show when={scaleOn() && regime()}>
+          {(r) => <Cell label="Market regime" value={`${sizeText(r())} (${scaledQty(t.qty, r().multiplier)} of ${t.qty})`} tone={r().state === 'up' ? 'bull' : r().state === 'down' ? 'bear' : undefined} tip={`Scale risk by market regime is on: in a ${NAME[r().state].toLowerCase()} market the quantity starts at ${Math.round(r().multiplier * 100)}% of the rules' size. You can still change it, up to ${t.qty}.`} wide />}
+        </Show>
         <Cell label="Notional" value={rupees(at().notional)} tip="What the shares cost at the entry limit" />
         <Cell label="RVol" value={t.rvol === null ? '–' : `${t.rvol.toFixed(1)}×`} tone={t.rvol !== null && t.rvol >= 2 ? 'bull' : undefined} />
         <Cell
@@ -343,6 +358,17 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
     setQty(String(z.qty));
     const s = valueOf(settings())!;
     setNote(`${z.qty} shares risk ${rupees(z.riskRs)} (${s.riskPct}% of ${rupees(s.capital)}), worth ${rupees(z.notional)}${z.capped ? ` — capped at ${s.maxNotionalPct}% of capital` : ''}.`);
+    // "Scale risk by market regime" on: the size by risk scaled by today's regime, said so.
+    if (scaleOn()) {
+      void regimeReport().then((g) => {
+        const r = g.kind === 'ok' ? g.report.today : null;
+        if (!r || r.multiplier >= 1) return;
+        const q = scaledQty(z.qty, r.multiplier);
+        const e = entry();
+        setQty(String(q));
+        setNote(`${sizeText(r)}: ${q} shares instead of ${z.qty}, risking about ${rupees((z.riskRs * q) / z.qty)}${e ? `, worth ${rupees(e * q)}` : ''}.`);
+      });
+    }
   };
   const send = async () => {
     if (busy()) return;

@@ -16,7 +16,7 @@ import { emptyWatch, ensureWatch, isObj, readCollapsed, readItems, readWatch, WA
 import { allTimeframes, FAVORITE_TIMEFRAMES, isTimeframe, TIMEFRAMES, tfLonger, tfMs } from '../lib/timeframes';
 
 /** What a new panel can be. `tpo` is a preset: a chart drawn as TPO profiles. */
-export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings' | 'sectors' | 'financials' | 'pulse' | 'stock360' | 'account' | 'tradeplan' | 'journal' | 'seasonality' | 'edgelab';
+export type PanelType = 'chart' | 'watchlist' | 'tpo' | 'values' | 'liquidations' | 'liqmap' | 'flow' | 'signals' | 'alerts' | 'dom' | 'tape' | 'econ' | 'trade' | 'positions' | 'screener' | 'breadth' | 'holdings' | 'filings' | 'sectors' | 'financials' | 'pulse' | 'stock360' | 'account' | 'tradeplan' | 'journal' | 'seasonality' | 'edgelab' | 'regime';
 
 /** How a footprint level reads, named as every footprint chart names them. */
 export const FOOTPRINT_MODES: readonly { value: string; label: string }[] = [
@@ -66,8 +66,8 @@ export function tpoFits(period: string, timeframe: string): boolean {
 export type LinkColor = 'green' | 'blue' | 'red' | 'yellow';
 
 export const LINK_COLORS: readonly LinkColor[] = ['green', 'blue', 'red', 'yellow'];
-export const PANEL_TYPES: readonly PanelType[] = ['chart', 'pulse', 'stock360', 'watchlist', 'screener', 'breadth', 'sectors', 'holdings', 'account', 'tradeplan', 'journal', 'edgelab', 'filings', 'financials', 'seasonality', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
-export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements', sectors: 'Sectors', financials: 'Financials', pulse: 'Market Pulse', stock360: 'Stock 360', account: 'Account (Dhan)', tradeplan: 'Trade Plan', journal: 'Trade Journal', seasonality: 'Seasonality', edgelab: 'Edge Lab' };
+export const PANEL_TYPES: readonly PanelType[] = ['chart', 'pulse', 'stock360', 'watchlist', 'screener', 'breadth', 'regime', 'sectors', 'holdings', 'account', 'tradeplan', 'journal', 'edgelab', 'filings', 'financials', 'seasonality', 'tpo', 'values', 'dom', 'tape', 'trade', 'positions', 'liquidations', 'liqmap', 'flow', 'signals', 'alerts', 'econ'];
+export const PANEL_TITLE: Record<PanelType, string> = { chart: 'Chart', watchlist: 'Watchlist', tpo: 'TPO', values: 'Values', liquidations: 'Liquidations', liqmap: 'Liquidation Map', flow: 'Flow', signals: 'Signal', alerts: 'Alerts', dom: 'DOM', tape: 'Tape', econ: 'US Economic Calendar', trade: 'Trade · Testnet', positions: 'Positions · Testnet', screener: 'Screener', breadth: 'Market Breadth', holdings: 'Holdings', filings: 'Announcements', sectors: 'Sectors', financials: 'Financials', pulse: 'Market Pulse', stock360: 'Stock 360', account: 'Account (Dhan)', tradeplan: 'Trade Plan', journal: 'Trade Journal', seasonality: 'Seasonality', edgelab: 'Edge Lab', regime: 'Market Regime' };
 
 interface PanelBase {
   id: string;
@@ -321,6 +321,11 @@ export interface TradePlanPanelState extends PanelBase {
   type: 'tradeplan';
 }
 
+/** The market regime gauge, the owner's; see panels/RegimePanel. */
+export interface RegimePanelState extends PanelBase {
+  type: 'regime';
+}
+
 /** Every paper and Dhan trade, journalled by the server with no input; see panels/TradeJournalPanel. */
 export interface TradeJournalPanelState extends PanelBase {
   type: 'journal';
@@ -378,7 +383,7 @@ export interface SectorsPanelState extends PanelBase {
   rotation?: boolean;
 }
 
-export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState | PulsePanelState | Stock360PanelState | AccountPanelState | TradePlanPanelState | TradeJournalPanelState | SeasonalityPanelState | EdgeLabPanelState;
+export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState | PulsePanelState | Stock360PanelState | AccountPanelState | TradePlanPanelState | TradeJournalPanelState | SeasonalityPanelState | EdgeLabPanelState | RegimePanelState;
 
 export interface SplitNode {
   kind: 'split';
@@ -572,6 +577,7 @@ export function newPanel(type: PanelType, from?: Partial<Pick<PanelBase, 'link' 
     case 'account':
       return { ...base, type, tab: 'positions' };
     case 'tradeplan':
+    case 'regime':
       return { ...base, type };
     case 'journal':
       return { ...base, type };

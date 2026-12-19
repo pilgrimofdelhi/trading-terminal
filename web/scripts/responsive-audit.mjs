@@ -71,6 +71,7 @@ const PANELS = [
   ['screener', { type: 'screener', exchange: 'nse', screen: 'minervini' }],
   ['screener-picks', { type: 'screener', exchange: 'nse', screen: 'top-picks' }],
   ['breadth', { type: 'breadth', exchange: 'nse' }],
+  ['regime', { type: 'regime' }],
   ['sectors', { type: 'sectors' }],
   ['sectors-rotation', { type: 'sectors', rotation: true }],
   ['holdings-dhan', { type: 'holdings', source: 'dhan' }],
@@ -403,6 +404,8 @@ const SCENES = [
   }, { doc: WL_BESIDE }],
   // A chart's own settings, from the gear by the A and L buttons, every tab; and the chart's right-click menu that opens them too.
   ['chart-settings', '.dialog.cs-dialog', click('.chartcol .cs-gear'), { doc: workspaceWith({ type: 'chart' }) }],
+  // The Market Regime panel with "How this works" open: its check and the model's tables.
+  ['regime-how', '.rg', click('.rg-how > summary'), { doc: workspaceWith({ type: 'regime' }) }],
   // The colour picker over a chart's settings, a colour being added to My colours: on the screen, never off its side.
   ['colour-picker', '.cpop', async (page) => {
     await click('.chartcol .cs-gear')(page);

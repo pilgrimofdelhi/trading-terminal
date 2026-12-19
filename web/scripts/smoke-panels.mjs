@@ -49,6 +49,7 @@ const PANELS = [
   ['screener-bse', { type: 'screener', exchange: 'bse', screen: 'nope' }],
   ['breadth', { type: 'breadth', exchange: 'nse' }],
   ['breadth-bse', { type: 'breadth', exchange: 'bse' }],
+  ['regime', { type: 'regime' }],
   ['sectors', { type: 'sectors' }],
   ['sectors-industry', { type: 'sectors', view: 'industry', chosen: 'nope' }],
   ['sectors-rotation', { type: 'sectors', rotation: true }],

@@ -267,6 +267,61 @@ export function exportAnswer(screens, id) {
 }
 
 /** The JSON answer for an `/api` path and query, or undefined for a 404. */
+/**
+ * The owner's market regime (bins/server regime.rs), as the server answers it: two and a half
+ * years of out-of-sample days moving through uptrends, choppy spells and a downtrend, today choppy.
+ */
+export function regimeReport(state = 'choppy') {
+  const r = seeded('regime');
+  const history = [];
+  let close = 17_800;
+  const plan = [['up', 120], ['choppy', 60], ['down', 45], ['choppy', 40], ['up', 160], ['choppy', 35], ['up', 110], ['down', 30], ['choppy', 30]];
+  let t = NOW - 884 * DAY;
+  for (const [s, n] of plan)
+    for (let i = 0; i < n; i++) {
+      do t += DAY;
+      while (!(new Date(t).getUTCDay() % 6));
+      close *= 1 + (s === 'up' ? 0.0009 : s === 'down' ? -0.0016 : 0) + (r() - 0.5) * (s === 'down' ? 0.03 : 0.014);
+      const lead = 0.55 + r() * 0.4;
+      const rest = 1 - lead;
+      const p = s === 'up' ? [lead, rest * 0.7, rest * 0.3] : s === 'down' ? [rest * 0.3, rest * 0.7, lead] : [rest * 0.5, lead, rest * 0.5];
+      history.push([Math.floor(t / DAY) * DAY, +close.toFixed(2), ...p.map((x) => +x.toFixed(3))]);
+    }
+  const probs = state === 'up' ? { up: 0.78, choppy: 0.17, down: 0.05 } : state === 'down' ? { up: 0.04, choppy: 0.21, down: 0.75 } : { up: 0.19, choppy: 0.66, down: 0.15 };
+  const names = { up: 'Uptrend', choppy: 'Choppy', down: 'Downtrend' };
+  const mult = { up: 1, choppy: 0.6, down: 0.3 };
+  const row = (st, days, niftyAvg, niftyUpShare, hitsAvg, hitsCount) => ({ state: st, days, niftyAvg, niftyUpShare, hitsAvg, hitsCount });
+  return {
+    status: 'ready',
+    note: null,
+    asOf: history[history.length - 1][0],
+    today: { state, label: { up: 'Uptrend (risk-on)', choppy: 'Choppy', down: 'Downtrend (risk-off)' }[state], probs, days: 12, typicalDays: state === 'up' ? 31.4 : 18.2, switchWeek: 0.214, score: Math.round(50 + 50 * (probs.up - probs.down)), multiplier: mult[state], headline: `${names[state]}: ${Math.round(probs[state] * 100)}% likely. Usually lasts ${state === 'up' ? '~6 weeks' : '~4 weeks'}. Breakouts have done about as well as usual in this regime.` },
+    history,
+    validation: {
+      rows: [row('up', 812, 2.14, 71.3, 3.87, 41_235), row('choppy', 498, 0.42, 54.8, 1.12, 12_870), row('down', 233, -1.86, 38.2, -2.45, 2_104), row('all', 1_543, 1.08, 61.4, 3.02, 56_209)],
+      verdict: 'some',
+      note: 'Out of sample, NIFTY did somewhat better after uptrend readings than after downtrend ones, but the gap is not large next to the noise. (Gap +4.0 points; about 77 independent 20-day stretches.)',
+      from: Date.UTC(2020, 6, 1),
+      to: history[history.length - 21][0],
+    },
+    model: {
+      features: ["NIFTY 50's 5-day return", "NIFTY 50's 20-day volatility (log)", 'Share of stocks above their 50-day average', 'Share of stocks above their 200-day average', 'New 52-week highs less lows, 10-day average', 'Advancers less decliners, 10-day average', 'NIFTY 50 against its 200-day average'],
+      states: [
+        { state: 'up', label: 'Uptrend (risk-on)', ret5Pct: 0.84, volPct: 11.2, above200Pct: 71, typicalDays: 31.4 },
+        { state: 'choppy', label: 'Choppy', ret5Pct: 0.05, volPct: 14.8, above200Pct: 52, typicalDays: 18.2 },
+        { state: 'down', label: 'Downtrend (risk-off)', ret5Pct: -1.12, volPct: 24.6, above200Pct: 28, typicalDays: 12.5 },
+      ],
+      transition: [[0.968, 0.027, 0.005], [0.031, 0.945, 0.024], [0.012, 0.068, 0.92]],
+      refits: 71,
+      trainedFrom: Date.UTC(2018, 10, 1),
+      trainedThrough: Date.UTC(2026, 10, 30),
+      outOfSampleFrom: Date.UTC(2020, 6, 1),
+      logLik: -12_345.6,
+    },
+    multipliers: mult,
+  };
+}
+
 export function answer(path, q) {
   const health1 = STOCKS.map(health);
   switch (path) {
@@ -294,6 +349,8 @@ export function answer(path, q) {
       return { filings: Array.from({ length: 14 }, (_, i) => ({ symbol: STOCKS[i % STOCKS.length][0], exchange: i % 2 ? 'BSE' : 'NSE', market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, company: i % 2 ? 'Macpower CNC Machines Limited' : 'Rail Vikas Nigam Limited', at: NOW - i * 3_600_000, subject: i % 3 ? 'Bagging/Receiving of orders/contracts worth ₹1,23,45,678.90 from Ministry of Railways for the supply of CNC machines' : 'Financial Results', text: 'Intimation under Regulation 30 of SEBI (LODR) Regulations, 2015 — receipt of a large order', link: 'https://example.com/f.pdf', category: ['order', 'results', 'board', 'other'][i % 4] })) };
     case '/api/sectors':
       return { groups: [...SECTOR_NAMES.map((n, k) => group('sector', n, k)), ...INDUSTRY_NAMES.map((n, k) => group('industry', n, k + 3)), ...THEME_NAMES.map((n, k) => group('theme', n, k + 5))] };
+    case '/api/regime':
+      return regimeReport();
     case '/api/breadth':
       return { exchange: (q.get('exchange') || 'nse').toUpperCase(), days: Array.from({ length: 30 }, (_, i) => BREADTH_DAY(i)) };
     case '/api/screens':

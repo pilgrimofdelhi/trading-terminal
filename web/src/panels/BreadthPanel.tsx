@@ -14,6 +14,10 @@ import type { BreadthPanelState } from '../workspace/model';
 import { patchPanel } from '../workspace/store';
 import { tl } from '../lib/i18n';
 import { eodNote, eodTip, type Provisional } from '../lib/eod-note';
+import { lazy } from '../lib/lazy';
+
+// The owner's market regime gauge (components/RegimePill): its own chunk, so the breadth does not wait on it.
+const RegimePill = lazy(() => import('../components/RegimePill'));
 
 export interface BreadthDay {
   day: number;
@@ -116,6 +120,7 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
           value={span()}
           onChange={setSpan}
         />
+        <RegimePill />
         <span class="spacer" />
         <Show when={got()}>
           <span class="br-note" data-tip={eodTip(provisional.get(props.panel.exchange))}>

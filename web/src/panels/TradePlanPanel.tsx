@@ -7,6 +7,7 @@
 import { createMemo, createSignal, For, Index, type JSX, onCleanup, Show } from 'solid-js';
 import { Confirm, nseStocks, PaperBadge } from '../components/OrderTicket';
 import { PaperResetButton } from '../components/PaperReset';
+import { RegimeSize } from '../components/RegimeSize';
 import {
   api,
   CHECKS,
@@ -265,6 +266,7 @@ function RiskBar() {
                 )}
               </Show>
             </div>
+            <RegimeSize riskRs={valueOf(settings()) ? (valueOf(settings())!.capital * valueOf(settings())!.riskPct) / 100 : null} />
           </>
         )}
       </Show>
