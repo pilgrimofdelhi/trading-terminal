@@ -3113,3 +3113,20 @@ async fn a_working_manual_entry_risks_its_own_stop() {
     // A third over what is left is refused all the same.
     assert_eq!(t.trade.order(mbuy(B, 1000, "limit", Some(190.0), "intraday", Some(189.0))).unwrap_err().0, axum::http::StatusCode::CONFLICT);
 }
+
+/// The ticket's Split slider off even (docs/design/order-ticket.md v8): a range ladder sent with its ends and each
+/// leg's shares (`qtys`) is placed leg by leg as sent; shares that do not add up to the order, or a count that is
+/// not the legs', are refused with nothing placed.
+#[tokio::test]
+async fn a_range_ladder_split_off_even_places_each_leg_s_shares() {
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    t.tick(B, 10, 0, 0, 200.0).await;
+    let short = with_entry(mbuy(B, 30, "limit", None, "intraday", None), json!({ "type": "ladder", "from": 199, "to": 181, "rungs": 3, "qtys": [5, 10, 14], "rungStop": { "mode": "pct", "value": 1 } }));
+    assert!(t.trade.order(short).is_err(), "29 shares in the legs, 30 in the order");
+    let count = with_entry(mbuy(B, 30, "limit", None, "intraday", None), json!({ "type": "ladder", "from": 199, "to": 181, "rungs": 3, "qtys": [15, 15], "rungStop": { "mode": "pct", "value": 1 } }));
+    assert!(t.trade.order(count).is_err(), "two quantities for three legs");
+    assert!(open_buys(&t, B).is_empty(), "nothing placed by a refusal");
+    let o = with_entry(mbuy(B, 30, "limit", None, "intraday", None), json!({ "type": "ladder", "from": 199, "to": 181, "rungs": 3, "qtys": [5, 10, 15], "rungStop": { "mode": "pct", "value": 1 } }));
+    t.trade.order(o).unwrap();
+    assert_eq!(open_buys(&t, B), [(199.0, 5), (190.0, 10), (181.0, 15)]);
+}
