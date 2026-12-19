@@ -82,6 +82,7 @@ mod signals;
 mod telegram;
 mod trades;
 mod training;
+mod vol;
 mod workspaces;
 
 use std::net::SocketAddr;
@@ -519,7 +520,19 @@ async fn main() -> anyhow::Result<()> {
                 let defaults: edgelab::Defaults = Arc::new(move || tradoor_edgelab::RunConfig { settings: trade_settings.settings(), charges: journal::auto::charges::read(&charges_path), ..tradoor_edgelab::RunConfig::default() });
                 edgelab::EdgeLab::open(&cli.data_dir, sources, defaults)
             };
+            // Volatility forecasts after each daily build, under {data}/vol (private).
+            let vol = {
+                let (data, intraday, indices_for_listing, indices_for_actions, indices_for_newest) = (cli.data_dir.clone(), intraday.clone(), indices.clone(), indices.clone(), indices.clone());
+                let listing: edgelab::Listing = Arc::new(move || {
+                    indices_for_listing.nse_stocks().map(|b| b.maps().2.into_iter().map(|(ticker, symbol)| (symbol, ticker)).collect()).unwrap_or_default()
+                });
+                let actions: edgelab::Actions = Arc::new(move |symbol: &str| indices_for_actions.daily_of(symbol));
+                let sources: edgelab::Sources = Arc::new(move || Arc::new(edgelab::ServerSource::new(&data, intraday.clone(), &listing, actions.clone())) as Arc<dyn tradoor_edgelab::DataSource>);
+                let newest: vol::Newest = Arc::new(move || indices_for_newest.nse_stocks().and_then(|b| b.newest_day()));
+                vol::Vol::start(&cli.data_dir, sources, newest, brokers.clock.clone())
+            };
             let state = api::AppState {
+                vol,
                 edgelab,
                 depth,
                 auto_journal,

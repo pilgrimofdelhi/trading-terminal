@@ -3025,6 +3025,7 @@ dependencies = [
  "tradoor-screens",
  "tradoor-store",
  "tradoor-venues",
+ "tradoor-volatility",
  "zip",
 ]
 
@@ -3067,6 +3068,14 @@ dependencies = [
  "serde_json",
  "tradoor-codec",
  "tradoor-core",
+]
+
+[[package]]
+name = "tradoor-volatility"
+version = "0.12.1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
