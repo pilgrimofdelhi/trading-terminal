@@ -39,6 +39,7 @@ mod screen_export;
 mod screener_news;
 mod sectors;
 mod filings;
+mod filing_feeds;
 mod financials;
 mod import;
 mod hl_liquidations;
@@ -410,7 +411,7 @@ async fn main() -> anyhow::Result<()> {
                 bse.set_newer(nse);
             }
             // Company announcements come with NSE's stocks.
-            let filings = if bhavcopy.iter().any(|b| b.exchange() == bhavcopy::Exch::Nse) { Some(filings::Filings::start(&cli.data_dir, &doh, bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Nse).cloned())?) } else { None };
+            let filings = if bhavcopy.iter().any(|b| b.exchange() == bhavcopy::Exch::Nse) { Some(filings::Filings::start(&cli.data_dir, &doh, bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Nse).cloned(), bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Bse).cloned())?) } else { None };
             // Each NSE company's financials, read slowly from screener.in (financials.rs).
             let financials = match bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Nse) {
                 Some(nse) => Some(financials::Financials::start(&cli.data_dir, &doh, nse.clone(), filings.as_ref().map(|f| f.screener()))?),

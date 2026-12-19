@@ -11,9 +11,10 @@
 //! subject and summary, an order won among them.
 //!
 //! When NSE's site and BSE's API turn the server away (as they do from many
-//! homes), NSE's own RSS feed of announcements on its archive server is read
-//! every pass instead and its equities' items are kept in the same day files,
-//! so the days build up and are never asked for again. The feed holds only the
+//! homes), the exchanges' own RSS feeds stand in (filing_feeds.rs): NSE's
+//! announcements and structured feeds on its archive server, BSE's announcements
+//! on its www host, read every 5 to 30 minutes, their items kept in the same day
+//! files, so the days build up and are never asked for again. The feed holds only the
 //! latest items, so a followed set of companies is also read from screener.in
 //! (screener_news.rs) and joined in, each filing once (`dedup`); a company a
 //! page asks about is read there when NSE does not answer for it. While an
@@ -32,14 +33,13 @@ use tradoor_core::time::{civil_from_days, DAY, HOUR, MINUTE};
 use tradoor_store::now_ms;
 
 use crate::dns::Doh;
+use crate::filing_feeds::{Feed, FeedState, ScripMap};
 
 const HOME: &str = "https://www.nseindia.com/";
 const API: &str = "https://www.nseindia.com/api/corporate-announcements?index=equities";
 const REFERER: &str = "https://www.nseindia.com/companies-listing/corporate-filings-announcements";
 /// Days kept of every company's filings.
 const RECENT_DAYS: i64 = 90;
-/// NSE's RSS feed of the latest announcements, on the archive server its Bhavcopy comes from.
-const RSS: &str = "https://nsearchives.nseindia.com/content/RSS/Online_announcements.xml";
 /// After BSE turns the server away, it is asked again this much later.
 const BSE_BACK_OFF: i64 = HOUR;
 /// One scrip's corporate actions from BSE, kept as a file, read again this often.
@@ -259,7 +259,8 @@ pub fn parse_bse(answer: &Value) -> Vec<Filing> {
                 exchange: "BSE",
                 market: None,
                 category: category_of(&kind, &text),
-                link: s("ATTACHMENTNAME").and_then(|a| safe_link(&format!("{BSE_PDF}{a}"))),
+                // A file on BSE's archive, or (as its RSS feed's items are kept) a full address.
+                link: s("ATTACHMENTNAME").and_then(|a| safe_link(&if a.starts_with("https://") { a.to_string() } else { format!("{BSE_PDF}{a}") })),
                 symbol: code,
                 at,
                 subject,
@@ -311,7 +312,7 @@ pub struct RssItem {
     pub file_ticker: Option<String>,
 }
 
-fn unescape(s: &str) -> String {
+pub(crate) fn unescape(s: &str) -> String {
     let s = s.trim();
     let s = s.strip_prefix("<![CDATA[").and_then(|x| x.strip_suffix("]]>")).unwrap_or(s);
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&#39;", "'").replace("&amp;", "&").trim().to_string()
@@ -353,7 +354,7 @@ pub fn name_key(name: &str) -> String {
     k.strip_suffix("LIMITED").or_else(|| k.strip_suffix("LTD")).unwrap_or(&k).to_string()
 }
 
-fn parse_an_dt(s: &str) -> Option<i64> {
+pub(crate) fn parse_an_dt(s: &str) -> Option<i64> {
     const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
     let (date, time) = s.split_once(' ').unwrap_or((s, "00:00:00"));
     let mut p = date.split('-');
@@ -411,6 +412,16 @@ pub struct Filings {
     nse_refused_at: AtomicI64,
     bse_ok_at: AtomicI64,
     bse_refused_at: AtomicI64,
+    /// BSE's stocks (scrip code and ISIN), to give a BSE filing its NSE ticker.
+    bse: Option<Arc<crate::bhavcopy::Bhavcopy>>,
+    /// NSE's calendar: a feed with no item on a trading day is a gap.
+    clock: tradoor_brokers::NseClock,
+    /// What is known of each RSS feed's reads (filing_feeds.rs).
+    feeds: Mutex<HashMap<Feed, FeedState>>,
+    /// BSE scrip codes to NSE tickers, with when it was built.
+    scrip_map: Mutex<(i64, Arc<ScripMap>)>,
+    /// Corporate actions from NSE's feed of them, by ticker: ex-date and purpose.
+    feed_actions: RwLock<HashMap<String, Vec<Action>>>,
 }
 
 /// Whether an exchange turns the server away now: it did, and has not answered since.
@@ -421,26 +432,118 @@ fn refusing(ok_at: i64, refused_at: i64) -> bool {
 /// Two filings that are one: the same exchange's and company's at the same time with the same
 /// subject; or one read from screener.in that the exchange's own list has (by its file, else
 /// its subject within a quarter hour).
-pub fn dedup(mut list: Vec<Filing>) -> Vec<Filing> {
+pub fn dedup(list: Vec<Filing>) -> Vec<Filing> {
+    dedup_with(list, |_, _| None)
+}
+
+/// `dedup`, a BSE filing's company known as NSE's by `nse_ticker` (scrip code, company):
+/// then screener.in's item of it goes when either exchange's own list has it, and BSE's own
+/// filing goes when NSE's own list has it (by file, else subject within a quarter hour).
+pub fn dedup_with(mut list: Vec<Filing>, nse_ticker: impl Fn(&str, &str) -> Option<String>) -> Vec<Filing> {
     use crate::screener_news::file_of;
     list.sort_by(|a, b| b.at.cmp(&a.at).then(a.source.is_some().cmp(&b.source.is_some())));
     list.dedup_by(|a, b| a.exchange == b.exchange && a.symbol == b.symbol && a.at == b.at && a.subject == b.subject);
-    // The exchange's own filings by company: when, the subject in lower case, the file.
-    type Own = Vec<(i64, String, String)>;
+    // The company each filing is of: NSE's ticker where it has one.
+    let company: Vec<(&'static str, String)> = list.iter().map(|f| if f.exchange == "BSE" { nse_ticker(&f.symbol, &f.company).map_or(("BSE", f.symbol.clone()), |t| ("NSE", t)) } else { (f.exchange, f.symbol.clone()) }).collect();
+    // The exchanges' own filings by company: when, the subject in lower case, the file, whether NSE's.
+    type Own = Vec<(i64, String, String, bool)>;
     let mut own: HashMap<(&'static str, String), Own> = HashMap::new();
-    for f in list.iter().filter(|f| f.source.is_none()) {
+    for (f, c) in list.iter().zip(&company).filter(|(f, _)| f.source.is_none()) {
         let file = f.link.as_deref().map(file_of).unwrap_or_default();
-        own.entry((f.exchange, f.symbol.clone())).or_default().push((f.at, f.subject.to_ascii_lowercase(), file));
+        own.entry(c.clone()).or_default().push((f.at, f.subject.to_ascii_lowercase(), file, f.exchange == "NSE"));
     }
-    list.retain(|f| {
-        if f.source.is_none() {
+    let mut keep = company.iter().zip(&list).map(|(c, f)| {
+        let bse_own = f.source.is_none() && f.exchange == "BSE";
+        if f.source.is_none() && !bse_own {
             return true;
         }
         let file = f.link.as_deref().map(file_of).unwrap_or_default();
         let subject = f.subject.to_ascii_lowercase();
-        !own.get(&(f.exchange, f.symbol.clone())).is_some_and(|l| l.iter().any(|(at, s, fl)| (!file.is_empty() && *fl == file) || (*s == subject && (at - f.at).abs() <= 15 * MINUTE)))
-    });
+        !own.get(c).is_some_and(|l| l.iter().filter(|o| !bse_own || o.3).any(|(at, s, fl, _)| (!file.is_empty() && *fl == file) || (*s == subject && (at - f.at).abs() <= 15 * MINUTE)))
+    }).collect::<Vec<bool>>().into_iter();
+    list.retain(|_| keep.next().unwrap_or(true));
     list
+}
+
+/// A feed that turned the server away (403, 401, 429): left alone a while.
+#[derive(Debug)]
+struct Refused(reqwest::StatusCode);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// An item of BSE's feed kept as BSE's own answers' rows are (`parse_bse`).
+fn bse_row(i: &crate::filing_feeds::BseItem) -> Value {
+    let headline = if i.text == i.subject { String::new() } else { i.text.clone() };
+    serde_json::json!({ "SCRIP_CD": i.code, "SLONGNAME": i.company, "NEWSSUB": i.subject, "HEADLINE": headline, "DT_TM": crate::filing_feeds::bse_time(i.at), "ATTACHMENTNAME": i.link })
+}
+
+/// One filing in a BSE day file: its scrip and file, else its subject and time.
+fn bse_key(r: &Value) -> String {
+    let s = |k: &str| r[k].as_str().map(str::to_string).or_else(|| r[k].as_i64().map(|n| n.to_string())).unwrap_or_default();
+    let file = crate::screener_news::file_of(&s("ATTACHMENTNAME"));
+    if file.is_empty() { format!("{}|{}|{}", s("SCRIP_CD"), s("NEWSSUB"), s("DT_TM")) } else { format!("{}|{file}", s("SCRIP_CD")) }
+}
+
+/// One filing in an NSE day file: its ticker, subject and file.
+fn nse_key(r: &Value) -> String {
+    let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
+    format!("{}|{}|{}", s("symbol"), s("desc"), crate::screener_news::file_of(&s("attchmntFile")))
+}
+
+/// A corporate action a feed's row carries (`ex_dt`, `purpose`), with its ticker.
+fn feed_action(r: &Value) -> Option<(String, Action)> {
+    let purpose = r["purpose"].as_str()?.to_string();
+    Some((r["symbol"].as_str()?.to_string(), Action { day: r["ex_dt"].as_i64()?, kind: action_kind(&purpose), purpose }))
+}
+
+/// Which IST day a feed's item filed at `at` is kept in, at `now`: one of the last
+/// `RECHECK_DAYS` (read again from the exchange, should it answer, until settled), or
+/// an older day whose file is there already; none for older days (a file made for one
+/// would stand in for the exchange's whole day) nor for a time ahead.
+fn feed_day(at: i64, now: i64, has_file: impl Fn(i64) -> bool) -> Option<i64> {
+    let (day, today) = ((at + IST).div_euclid(DAY), (now + IST).div_euclid(DAY));
+    if at > now + HOUR || day < today - RECENT_DAYS {
+        return None;
+    }
+    (day >= today - RECHECK_DAYS || has_file(day)).then_some(day)
+}
+
+/// A feed's rows (each with when it was filed) added to the day files under `dir`, each
+/// once by `key`: the rows that were new.
+fn keep_rows(dir: &std::path::Path, rows: Vec<(i64, Value)>, key: fn(&Value) -> String) -> anyhow::Result<Vec<Value>> {
+    let now = now_ms();
+    let path_of = |day: i64| dir.join(format!("{}.json", compact(day)));
+    let mut days: HashMap<i64, Vec<Value>> = HashMap::new();
+    for (at, row) in rows {
+        if let Some(day) = feed_day(at, now, |d| path_of(d).is_file()) {
+            days.entry(day).or_default().push(row);
+        }
+    }
+    let mut new = Vec::new();
+    for (day, rows) in days {
+        let path = path_of(day);
+        let mut kept: Vec<Value> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut seen: std::collections::HashSet<String> = kept.iter().map(key).collect();
+        let before = kept.len();
+        for r in rows {
+            if seen.insert(key(&r)) {
+                new.push(r.clone());
+                kept.push(r);
+            }
+        }
+        if kept.len() > before {
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, serde_json::to_vec(&kept)?)?;
+            std::fs::rename(&tmp, &path)?;
+        }
+    }
+    Ok(new)
 }
 
 /// Questions for a page's company asked of the exchanges at once, at most.
@@ -464,7 +567,7 @@ const NSE_BACK_OFF: i64 = 6 * HOUR;
 const SCRIPS_EVERY: i64 = 7 * DAY;
 
 impl Filings {
-    pub fn start(data_dir: &std::path::Path, doh: &Arc<Doh>, nse: Option<Arc<crate::bhavcopy::Bhavcopy>>) -> anyhow::Result<Arc<Self>> {
+    pub fn start(data_dir: &std::path::Path, doh: &Arc<Doh>, nse: Option<Arc<crate::bhavcopy::Bhavcopy>>, bse: Option<Arc<crate::bhavcopy::Bhavcopy>>) -> anyhow::Result<Arc<Self>> {
         let dir = data_dir.join("filings").join("nse");
         std::fs::create_dir_all(&dir)?;
         let bse_dir = data_dir.join("filings").join("bse");
@@ -488,6 +591,11 @@ impl Filings {
             nse_refused_at: AtomicI64::new(0),
             bse_ok_at: AtomicI64::new(0),
             bse_refused_at: AtomicI64::new(0),
+            bse,
+            clock: tradoor_brokers::NseClock::load(data_dir).unwrap_or_default(),
+            feeds: Mutex::new(HashMap::new()),
+            scrip_map: Mutex::new((0, Arc::new(ScripMap::default()))),
+            feed_actions: RwLock::new(HashMap::new()),
         });
         if let Ok(bytes) = std::fs::read(me.scrips_path()) {
             if let Ok(list) = serde_json::from_slice::<Vec<Scrip>>(&bytes) {
@@ -503,11 +611,15 @@ impl Filings {
     fn load(&self) {
         let today = (now_ms() + IST).div_euclid(DAY);
         let mut all = Vec::new();
+        let mut actions: HashMap<String, Vec<Action>> = HashMap::new();
         for day in today - RECENT_DAYS..=today {
-            if let Ok(bytes) = std::fs::read(self.dir.join(format!("{}.json", compact(day)))) {
-                if let Ok(list) = serde_json::from_slice::<Vec<Value>>(&bytes) {
-                    all.extend(parse(&Value::Array(list)));
+            if let Ok(bytes) = std::fs::read(self.dir.join(format!("{}.json", compact(day))))
+                && let Ok(list) = serde_json::from_slice::<Vec<Value>>(&bytes)
+            {
+                for (ticker, a) in list.iter().filter_map(feed_action) {
+                    actions.entry(ticker).or_default().push(a);
                 }
+                all.extend(parse(&Value::Array(list)));
             }
             if let Ok(bytes) = std::fs::read(self.bse_dir.join(format!("{}.json", compact(day)))) {
                 if let Ok(list) = serde_json::from_slice::<Vec<Value>>(&bytes) {
@@ -515,6 +627,21 @@ impl Filings {
                 }
             }
         }
+        self.set_recent(all);
+        for list in actions.values_mut() {
+            list.sort_by_key(|a| a.day);
+            list.dedup();
+        }
+        *self.feed_actions.write().unwrap_or_else(|e| e.into_inner()) = actions;
+    }
+
+    /// Filings read from a feed just now, joined to the recent ones without reading the days again.
+    fn add_recent(&self, new: Vec<Filing>) {
+        if new.is_empty() {
+            return;
+        }
+        let mut all = self.recent.read().unwrap_or_else(|e| e.into_inner()).clone();
+        all.extend(new);
         self.set_recent(all);
     }
 
@@ -524,9 +651,34 @@ impl Filings {
         *self.recent.write().unwrap_or_else(|e| e.into_inner()) = all;
     }
 
+    /// Every minute: each RSS feed when it is due (filing_feeds.rs), and every quarter
+    /// hour the exchanges' own lists, tried while they answer the server.
     async fn run(self: Arc<Self>) {
         let mut backfilled = false;
+        let mut last_pass = 0;
         loop {
+            let mut changed = false;
+            if now_ms() - last_pass >= POLL.as_millis() as i64 - 30_000 {
+                last_pass = now_ms();
+                changed |= self.pass(&mut backfilled).await;
+            }
+            for feed in Feed::ALL {
+                let due = self.feeds.lock().unwrap_or_else(|e| e.into_inner()).entry(feed).or_default().due(feed, now_ms());
+                if due {
+                    self.poll_feed(feed).await;
+                }
+            }
+            if changed {
+                self.load();
+            }
+            self.screener.save_if_due(now_ms());
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    }
+
+    /// The exchanges' own lists: the days missing, those read before they ended, and today's.
+    async fn pass(&self, backfilled: &mut bool) -> bool {
+        {
             let stale = std::fs::metadata(self.scrips_path()).and_then(|m| m.modified()).map_or(true, |t| t.elapsed().map_or(true, |e| e.as_millis() as i64 > SCRIPS_EVERY));
             if stale || self.bse_scrips.read().unwrap_or_else(|e| e.into_inner()).is_empty() {
                 if let Err(e) = self.fetch_scrips().await {
@@ -537,7 +689,7 @@ impl Filings {
             let today = now.div_euclid(DAY);
             let awake = now.rem_euclid(DAY) >= 8 * HOUR;
             let mut changed = false;
-            if !backfilled {
+            if !*backfilled {
                 for day in (today - RECENT_DAYS..today).take_while(|_| self.nse_open()) {
                     if self.dir.join(format!("{}.json", compact(day))).is_file() {
                         continue;
@@ -566,7 +718,7 @@ impl Filings {
                 }
                 // Done only once every day is on disk: a backfill an exchange cut short (it refused
                 // the server) is taken up again on a later pass, once its back-off has run out.
-                backfilled = (today - RECENT_DAYS..today).all(|d| self.dir.join(format!("{}.json", compact(d))).is_file())
+                *backfilled = (today - RECENT_DAYS..today).all(|d| self.dir.join(format!("{}.json", compact(d))).is_file())
                     && (today - BSE_BACK..today).all(|d| self.bse_dir.join(format!("{}.json", compact(d))).is_file());
             }
             // The last few days whose files were written before the day was over (the machine
@@ -588,11 +740,6 @@ impl Filings {
                     }
                 }
             }
-            // NSE's RSS feed, every pass and whatever the hour: its latest items, kept.
-            match self.fetch_rss().await {
-                Ok(n) => changed |= n > 0,
-                Err(e) => tracing::warn!(error = format!("{e:#}"), "reading NSE's announcements feed"),
-            }
             if awake && self.nse_open() {
                 match self.fetch_day(today).await {
                     Ok(()) => changed = true,
@@ -605,11 +752,7 @@ impl Filings {
                     Err(e) => tracing::warn!(error = format!("{e:#}"), "reading BSE's announcements"),
                 }
             }
-            if changed {
-                self.load();
-            }
-            self.screener.save_if_due(now_ms());
-            tokio::time::sleep(POLL).await;
+            changed
         }
     }
 
@@ -909,56 +1052,171 @@ impl Filings {
         now_ms() - self.rss_at.load(Ordering::Relaxed) < HOUR
     }
 
-    /// NSE's RSS feed read: its equities' items, given their tickers, added to the
-    /// day files they fall in (kept as NSE's own answers are): how many were new.
-    async fn fetch_rss(&self) -> anyhow::Result<usize> {
-        let Some(nse) = &self.nse else { return Ok(0) };
-        let resp = self.http.get(RSS).header(reqwest::header::REFERER, "https://www.nseindia.com/").send().await.context("asking NSE's announcements feed")?;
-        if !resp.status().is_success() {
-            bail!("{} from NSE's announcements feed", resp.status());
+    /// One RSS feed read: its items kept in the day files they fall in, the new ones joined to
+    /// the recent filings; each read's count logged, and each day's once it is over.
+    async fn poll_feed(&self, feed: Feed) {
+        let got = self.read_feed(feed).await;
+        let now = now_ms();
+        let mut feeds = self.feeds.lock().unwrap_or_else(|e| e.into_inner());
+        let state = feeds.entry(feed).or_default();
+        let day_done = match &got {
+            Ok((items, new)) => {
+                tracing::info!(feed = feed.name(), items, new, "filings feed read");
+                state.answered(now, *items, *new)
+            }
+            Err(e) => {
+                let refused = e.downcast_ref::<Refused>().is_some();
+                tracing::warn!(feed = feed.name(), error = format!("{e:#}"), "reading a filings feed");
+                state.failed(now, refused)
+            }
+        };
+        if let Some(d) = day_done {
+            let (y, m, dd) = civil_from_days(d.day);
+            tracing::info!(feed = feed.name(), day = format!("{y:04}-{m:02}-{dd:02}"), new = d.new, most_in_one_read = d.most, "filings feed: the day's total");
+        }
+    }
+
+    /// The feed's items in it now and how many were new.
+    async fn read_feed(&self, feed: Feed) -> anyhow::Result<(usize, usize)> {
+        let resp = self
+            .http
+            .get(feed.url())
+            .header(reqwest::header::ACCEPT, "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8")
+            .header(reqwest::header::REFERER, feed.referer())
+            .send()
+            .await
+            .with_context(|| format!("asking {}", feed.url()))?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(anyhow::Error::new(Refused(status)).context(format!("{} turned the server away", feed.url())));
+        }
+        if !status.is_success() {
+            bail!("{status} from {}", feed.url());
         }
         let xml = resp.text().await?;
-        let items = parse_rss(&xml);
-        if items.is_empty() && !xml.contains("<rss") {
-            bail!("NSE's announcements feed is no RSS");
+        if !xml.contains("<rss") {
+            bail!("{} is no RSS: {}", feed.url(), xml.chars().take(80).collect::<String>());
         }
-        self.rss_at.store(now_ms(), Ordering::Relaxed);
-        let (by_ticker, by_name) = nse.ticker_names();
-        let mut days: HashMap<i64, Vec<Value>> = HashMap::new();
-        for it in items {
-            let ticker = it.file_ticker.as_deref().filter(|t| by_ticker.contains(*t)).map(str::to_string).or_else(|| by_name.get(&name_key(&it.company)).cloned());
-            let (Some(ticker), Some(at)) = (ticker, parse_an_dt(&it.an_dt)) else { continue };
-            let day = (at + IST).div_euclid(DAY);
-            days.entry(day).or_default().push(serde_json::json!({ "symbol": ticker, "desc": it.subject, "attchmntText": it.text, "attchmntFile": it.link, "sm_name": it.company, "an_dt": it.an_dt }));
+        if feed == Feed::NseAnnouncements {
+            self.rss_at.store(now_ms(), Ordering::Relaxed);
         }
-        let mut new = 0;
-        for (day, rows) in days {
-            let path = self.dir.join(format!("{}.json", compact(day)));
-            let mut kept: Vec<Value> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            let key = |r: &Value| (r["symbol"].as_str().unwrap_or("").to_string(), r["desc"].as_str().unwrap_or("").to_string(), r["attchmntFile"].as_str().unwrap_or("").to_string());
-            let mut seen: std::collections::HashSet<_> = kept.iter().map(key).collect();
-            let before = kept.len();
-            for r in rows {
-                if seen.insert(key(&r)) {
-                    kept.push(r);
+        let (items, new) = match feed {
+            Feed::BseAnnouncements => {
+                let items = crate::filing_feeds::parse_bse_rss(&xml);
+                let map = self.scrip_map();
+                let mapped = items.iter().filter(|i| map.nse_ticker(&i.code, &i.company).is_some()).count();
+                tracing::debug!(items = items.len(), mapped, "BSE's feed: scrip codes with an NSE ticker");
+                let rows = items.iter().map(|i| (i.at, bse_row(i))).collect();
+                let new = keep_rows(&self.bse_dir, rows, bse_key)?;
+                self.add_recent(parse_bse(&serde_json::json!({ "Table": new })));
+                (items.len(), new.len())
+            }
+            _ => {
+                let Some(nse) = &self.nse else { return Ok((0, 0)) };
+                let (by_ticker, by_name) = nse.ticker_names();
+                let mut rows = Vec::new();
+                let count;
+                if feed == Feed::NseAnnouncements {
+                    let items = parse_rss(&xml);
+                    count = items.len();
+                    for it in items {
+                        let ticker = it.file_ticker.as_deref().filter(|t| by_ticker.contains(*t)).map(str::to_string).or_else(|| by_name.get(&name_key(&it.company)).cloned());
+                        let (Some(ticker), Some(at)) = (ticker, parse_an_dt(&it.an_dt)) else { continue };
+                        rows.push((at, serde_json::json!({ "symbol": ticker, "desc": it.subject, "attchmntText": it.text, "attchmntFile": it.link, "sm_name": it.company, "an_dt": it.an_dt })));
+                    }
+                } else {
+                    let items = crate::filing_feeds::parse_nse_feed(feed, &xml);
+                    count = items.len();
+                    for it in items {
+                        let Some(ticker) = by_name.get(&name_key(&it.company)).cloned() else { continue };
+                        let mut row = serde_json::json!({ "symbol": ticker, "desc": it.subject, "attchmntText": it.text, "sm_name": it.company, "an_dt": crate::filing_feeds::nse_time(it.at) });
+                        if let Some(l) = &it.link {
+                            row["attchmntFile"] = Value::from(l.clone());
+                        }
+                        if let Some((day, purpose)) = &it.action {
+                            row["ex_dt"] = Value::from(*day);
+                            row["purpose"] = Value::from(purpose.clone());
+                        }
+                        rows.push((it.at, row));
+                    }
                 }
+                let new = keep_rows(&self.dir, rows, nse_key)?;
+                {
+                    let mut held = self.feed_actions.write().unwrap_or_else(|e| e.into_inner());
+                    for (ticker, a) in new.iter().filter_map(feed_action) {
+                        let list = held.entry(ticker).or_default();
+                        if !list.contains(&a) {
+                            list.push(a);
+                            list.sort_by_key(|a| a.day);
+                        }
+                    }
+                }
+                self.add_recent(parse(&Value::Array(new.clone())));
+                (count, new.len())
             }
-            if kept.len() > before {
-                new += kept.len() - before;
-                let tmp = path.with_extension("tmp");
-                std::fs::write(&tmp, serde_json::to_vec(&kept)?)?;
-                std::fs::rename(&tmp, &path)?;
+        };
+        Ok((items, new))
+    }
+
+    /// BSE scrip codes to NSE tickers, built again hourly from the stocks kept here.
+    fn scrip_map(&self) -> Arc<ScripMap> {
+        let mut held = self.scrip_map.lock().unwrap_or_else(|e| e.into_inner());
+        if now_ms() - held.0 < HOUR && held.1.len() > 0 {
+            return held.1.clone();
+        }
+        let bse: Vec<(String, String)> = self.bse.as_ref().map(|b| b.identities().into_iter().filter_map(|(isin, code, ..)| Some((code?, isin))).collect()).unwrap_or_default();
+        let saved: Vec<(String, String, String)> = self.bse_scrips.read().unwrap_or_else(|e| e.into_inner()).iter().map(|s| (s.code.clone(), s.isin.clone(), s.id.clone())).collect();
+        let nse: Vec<(String, String, Option<String>)> = self.nse.as_ref().map(|b| b.identities().into_iter().map(|(isin, _, ticker, name)| (isin, ticker, name)).collect()).unwrap_or_default();
+        let map = Arc::new(ScripMap::build(&bse, &saved, &nse));
+        *held = (now_ms(), map.clone());
+        map
+    }
+
+    /// Each feed's state, for `/api/filings`' `sources`: `bse_rss_ok`, `nse_rss_ok` and
+    /// when each last answered (`*_at`, ms), and every feed's own under `feeds`.
+    pub fn feed_sources(&self) -> serde_json::Map<String, Value> {
+        let now = now_ms();
+        let trading = self.clock.is_trading_day(tradoor_brokers::IstDate::of_ms(now));
+        let feeds = self.feeds.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = serde_json::Map::new();
+        let mut each = serde_json::Map::new();
+        for feed in Feed::ALL {
+            let st = feeds.get(&feed).cloned().unwrap_or_default();
+            let ok = st.ok(feed, now, trading);
+            let at = (st.last_ok > 0).then_some(st.last_ok);
+            each.insert(feed.name().into(), serde_json::json!({ "ok": ok, "at": at, "items": st.last_items, "today": st.day_new }));
+            if feed.announcements() {
+                out.insert(format!("{}_ok", feed.name()), Value::from(ok));
+                out.insert(format!("{}_at", feed.name()), serde_json::json!(at));
             }
         }
-        Ok(new)
+        out.insert("feeds".into(), Value::Object(each));
+        out
+    }
+
+    /// The corporate actions NSE's feed of them gave for a ticker, by ex-date.
+    pub fn feed_actions(&self, ticker: &str) -> Vec<Action> {
+        self.feed_actions.read().unwrap_or_else(|e| e.into_inner()).get(ticker).cloned().unwrap_or_default()
     }
 
     /// The kept filings of one NSE ticker (NSE's own days and its RSS feed's), newest first.
     /// With screener.in's kept items of it, those the exchange's do not have.
+    /// With BSE's own filings of the company (its feed's, kept), where its scrip code is known as this ticker.
     pub fn saved(&self, ticker: &str) -> Vec<Filing> {
-        let mut list: Vec<Filing> = self.recent.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| f.exchange == "NSE" && f.symbol == ticker).cloned().collect();
+        let map = self.scrip_map();
+        let mut list: Vec<Filing> = self.recent.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| f.symbol == ticker && f.exchange == "NSE" || f.exchange == "BSE" && map.nse_ticker(&f.symbol, &f.company) == Some(ticker)).cloned().collect();
         list.extend(self.screener.filings_of(ticker).into_iter().filter(|f| f.exchange == "NSE"));
-        dedup(list)
+        dedup_with(list, |c, n| map.nse_ticker(c, n).map(str::to_string))
+    }
+
+    /// The kept BSE filings of one scrip code (BSE's feed's, or its own days').
+    pub fn saved_bse(&self, code: &str) -> Vec<Filing> {
+        self.recent.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| f.exchange == "BSE" && f.symbol == code).cloned().collect()
+    }
+
+    /// Whether BSE's feed answered within the last hour.
+    pub fn bse_feed_live(&self) -> bool {
+        self.feeds.lock().unwrap_or_else(|e| e.into_inner()).get(&Feed::BseAnnouncements).is_some_and(|s| now_ms() - s.last_ok < HOUR)
     }
 
     /// A BSE-only company's items read from screener.in, by its scrip code.
@@ -972,7 +1230,8 @@ impl Filings {
         let mut list: Vec<Filing> = self.recent.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| f.at >= from && category.is_none_or(|c| f.category == c)).cloned().collect();
         // The followed companies' items from screener.in, those the exchanges' lists do not have.
         list.extend(self.screener.recent(from).into_iter().filter(|f| category.is_none_or(|c| f.category == c)));
-        let mut list = dedup(list);
+        let map = self.scrip_map();
+        let mut list = dedup_with(list, |c, n| map.nse_ticker(c, n).map(str::to_string));
         list.truncate(most);
         list
     }
@@ -1200,5 +1459,86 @@ mod tests {
         assert_eq!(items[0].file_ticker.as_deref(), Some("RVNL"));
         assert_eq!(parse_an_dt(&items[0].an_dt), parse_sort_date("2026-11-08 14:53:00"));
         assert_eq!(name_key("Rail Vikas Nigam Limited"), name_key("RAIL VIKAS NIGAM LTD"));
+    }
+
+    fn filing(exchange: &'static str, symbol: &str, at: i64, subject: &str, link: Option<&str>, source: Option<&'static str>) -> Filing {
+        Filing { symbol: symbol.into(), exchange, market: None, company: "Co Ltd".into(), at, subject: subject.into(), text: String::new(), link: link.map(str::to_string), category: category_of(subject, ""), source }
+    }
+
+    #[test]
+    fn one_filing_from_four_sources_is_kept_once() {
+        let at = parse_sort_date("2026-12-21 11:00:00").unwrap();
+        let map = |code: &str, _: &str| (code == "500325").then(|| "RELIANCE".to_string());
+        let list = vec![
+            // NSE's announcements feed, read twice.
+            filing("NSE", "RELIANCE", at, "Outcome of Board Meeting", Some("https://nsearchives.nseindia.com/corporate/RELIANCE_21122026110000_x.pdf"), None),
+            filing("NSE", "RELIANCE", at, "Outcome of Board Meeting", Some("https://nsearchives.nseindia.com/corporate/RELIANCE_21122026110000_x.pdf"), None),
+            // NSE's structured feed of results: its own subject, kept beside it.
+            filing("NSE", "RELIANCE", at + 5 * MINUTE, "Financial results: Third Quarter, period ended 31-Dec-2026", None, None),
+            // screener.in's, linking NSE's file on the .in host.
+            filing("NSE", "RELIANCE", at + 2 * MINUTE, "Board meeting outcome", Some("https://nsearchives.nseindia.in/corporate/RELIANCE_21122026110000_x.pdf"), Some("screener")),
+            // BSE's feed: the same subject within a quarter hour, and another with its own PDF.
+            filing("BSE", "500325", at + 3 * MINUTE, "Outcome of Board Meeting", Some("https://www.bseindia.com/xml-data/corpfiling/AttachLive/aaa.pdf"), None),
+            filing("BSE", "500325", at + 40 * MINUTE, "Intimation under Regulation 30", Some("https://www.bseindia.com/xml-data/corpfiling/AttachLive/bbb.pdf"), None),
+            // screener.in's of BSE's file.
+            filing("NSE", "RELIANCE", at + 41 * MINUTE, "Intimation", Some("https://www.bseindia.com/xml-data/corpfiling/AttachLive/bbb.pdf"), Some("screener")),
+            // A BSE-only company's: untouched.
+            filing("BSE", "543210", at, "Outcome of Board Meeting", Some("https://www.bseindia.com/xml-data/corpfiling/AttachLive/ccc.pdf"), None),
+        ];
+        let got = dedup_with(list.clone(), map);
+        let kept: Vec<(&str, &str, Option<&str>)> = got.iter().map(|f| (f.exchange, f.subject.as_str(), f.source)).collect();
+        assert_eq!(kept, vec![
+            ("BSE", "Intimation under Regulation 30", None),
+            ("NSE", "Financial results: Third Quarter, period ended 31-Dec-2026", None),
+            ("NSE", "Outcome of Board Meeting", None),
+            ("BSE", "Outcome of Board Meeting", None),
+        ]);
+        assert_eq!(got[3].symbol, "543210");
+        // Without the scrip map BSE's and NSE's stand apart, as before.
+        assert_eq!(dedup(list).len(), 6);
+    }
+
+    #[test]
+    fn bse_s_feed_items_keep_as_its_answers_rows() {
+        let xml = include_str!("../tests/fixtures/rss/bse_announcements.xml");
+        let it = &crate::filing_feeds::parse_bse_rss(xml)[0];
+        let row = bse_row(it);
+        let f = &parse_bse(&serde_json::json!({ "Table": [row.clone()] }))[0];
+        assert_eq!((f.exchange, f.symbol.as_str(), f.company.as_str(), f.at), ("BSE", "526125", "BN Agrochem Ltd", it.at));
+        assert_eq!(f.link.as_deref(), Some(it.link.as_str()));
+        assert_eq!(f.text, it.text);
+        // The same item read again, its file given as BSE's own answers give it: one key.
+        let mut again = row.clone();
+        again["ATTACHMENTNAME"] = Value::from("7ab1df10-c54b-4e45-ba34-1786553c4a98.pdf");
+        assert_eq!(bse_key(&row), bse_key(&again));
+    }
+
+    #[test]
+    fn feed_items_are_kept_once_in_their_days() {
+        let dir = std::env::temp_dir().join(format!("filings-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = now_ms();
+        let row = |s: &str, f: &str| serde_json::json!({ "symbol": s, "desc": "Insider trading disclosure (PIT)", "attchmntFile": f, "an_dt": "x" });
+        let rows = vec![(now, row("HCLTECH", "https://nsearchives.nseindia.com/corporate/xbrl/IT_1.xml")), (now, row("HCLTECH", "https://nsearchives.nseindia.com/corporate/xbrl/IT_1.xml")), (now, row("HCLTECH", "https://nsearchives.nseindia.com/corporate/xbrl/IT_2.xml"))];
+        assert_eq!(keep_rows(&dir, rows.clone(), nse_key).unwrap().len(), 2);
+        assert_eq!(keep_rows(&dir, rows, nse_key).unwrap().len(), 0, "read again: nothing new");
+        // An item months old (the insider feed holds some) makes no day file.
+        let old = now - 200 * DAY;
+        assert!(keep_rows(&dir, vec![(old, row("X", "a.xml"))], nse_key).unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+        let today = (now + IST).div_euclid(DAY);
+        let noon = |d: i64| d * DAY + 12 * HOUR - IST;
+        assert_eq!(feed_day(noon(today - 2), now, |_| false), Some(today - 2));
+        assert_eq!(feed_day(noon(today - 30), now, |_| false), None, "a whole old day is the exchange's to fill");
+        assert_eq!(feed_day(noon(today - 30), now, |_| true), Some(today - 30));
+        assert_eq!(feed_day(now + 2 * HOUR, now, |_| true), None);
+    }
+
+    #[test]
+    fn a_feed_s_corporate_action_reaches_the_chart() {
+        let row = serde_json::json!({ "symbol": "BOSCHLTD", "desc": "Corporate action: BONUS 1:1", "ex_dt": 20_000, "purpose": "BONUS 1:1" });
+        assert_eq!(feed_action(&row), Some(("BOSCHLTD".to_string(), Action { day: 20_000, purpose: "BONUS 1:1".into(), kind: "bonus" })));
+        assert_eq!(feed_action(&serde_json::json!({ "symbol": "X", "desc": "y" })), None);
     }
 }

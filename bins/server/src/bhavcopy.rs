@@ -1419,6 +1419,12 @@ impl Bhavcopy {
         (tickers, names)
     }
 
+    /// Each listed stock's ISIN, BSE scrip code (BSE's stocks), ticker and name (filing_feeds.rs `ScripMap`).
+    pub fn identities(&self) -> Vec<(String, Option<String>, String, Option<String>)> {
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        listing.stocks.iter().map(|s| (s.isin.clone(), s.code.clone(), s.ticker.clone(), s.name.clone())).collect()
+    }
+
     /// The listed stocks' symbols by ISIN, by BSE scrip code, and by ticker.
     pub fn maps(&self) -> (HashMap<String, String>, HashMap<String, String>, HashMap<String, String>) {
         let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());

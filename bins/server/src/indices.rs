@@ -1528,8 +1528,10 @@ impl Indices {
                 (None, Some(b)) => {
                     if let Some(code) = b.code.clone() {
                         filings.screener_fresh(market, &code, "BSE", b.name.clone()).await;
-                        let kept = filings.screener_bse(&code);
-                        answered |= !kept.is_empty();
+                        let mut kept = filings.screener_bse(&code);
+                        // BSE's own, from its feed, kept day by day.
+                        kept.extend(filings.saved_bse(&code));
+                        answered |= !kept.is_empty() || filings.bse_feed_live();
                         list.extend(kept);
                     }
                 }
@@ -1621,7 +1623,11 @@ pub async fn filings(State(state): State<AppState>, Query(ask): Query<FilingsAsk
     };
     // Where the announcements come from now: the exchanges, or (while they turn the server away) screener.in.
     let (nse_refusing, bse_refusing) = filings.refusing();
-    let sources = serde_json::json!({ "nse_refusing": nse_refusing, "bse_refusing": bse_refusing, "screener_followed": filings.screener().followed_len(), "screener_open": filings.screener_open() });
+    // And how the exchanges' RSS feeds fare (filing_feeds.rs): `bse_rss_ok`, `nse_rss_ok`, when each last answered.
+    let mut sources = serde_json::json!({ "nse_refusing": nse_refusing, "bse_refusing": bse_refusing, "screener_followed": filings.screener().followed_len(), "screener_open": filings.screener_open() });
+    if let Some(o) = sources.as_object_mut() {
+        o.extend(filings.feed_sources());
+    }
     let body = serde_json::to_vec(&serde_json::json!({ "filings": list, "notes": notes, "sources": sources })).map_err(|e| ApiError::bad_request(e.to_string()))?;
     Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=120")], Bytes::from(body)).into_response())
 }
@@ -1681,6 +1687,14 @@ pub async fn chart_events(State(state): State<AppState>, Query(ask): Query<Event
         match filings.actions_bse(&code).await {
             Ok(a) => listed = a,
             Err(e) => tracing::warn!(error = format!("{e:#}"), "reading BSE's corporate actions"),
+        }
+    }
+    // Those NSE's feed of corporate actions gave lately, where the files have none of that kind within a few days.
+    if let (Some(f), Some(t)) = (state.indices.filings.as_ref(), nse_ticker.as_deref()) {
+        for a in f.feed_actions(t) {
+            if !listed.iter().any(|l| l.kind == a.kind && (l.day - a.day).abs() <= 3) {
+                listed.push(a);
+            }
         }
     }
     let mut events: Vec<Value> = listed
