@@ -718,6 +718,25 @@ async function infoBoxFields(browser) {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
   check('info box: Escape cancels, back to the choice it opened with', (await page.locator('.info-settings').count()) === 0 && JSON.stringify(await rowsNow()) === JSON.stringify(reloaded) && (await sectorNow()) === '', (await rowsNow()).join(', '));
+  // Stock 360 follows the same choice: RVol and the sector off there too, and its Fields… opens the same settings.
+  await page.locator('.tabs').first().locator('button.tb', { hasText: /^360$/ }).click();
+  await page.waitForSelector('.s360 .s3-fact', { timeout: 10_000 });
+  await page.waitForTimeout(800);
+  const s360Facts = () => page.evaluate(() => [...document.querySelectorAll('.s360 .s3-fact > span:first-child')].map((s) => s.textContent));
+  const s360Sector = () => page.evaluate(() => document.querySelector('.s360 .s3-title > .dim')?.textContent ?? '');
+  let facts360 = await s360Facts();
+  check('info box: Stock 360 leaves RVol out too, the other facts stay', !facts360.includes('RVol') && facts360.includes('RS') && facts360.includes('ATR'), facts360.join(', '));
+  check('info box: and its sector line', !(await s360Sector()).includes('·'), await s360Sector());
+  await page.locator('.s360 button.s3-fields').click();
+  await page.waitForSelector('.info-settings', { timeout: 6000 });
+  check('info box: Stock 360’s Fields… opens the same settings, RVol unticked', !(await field('RVol').isChecked()) && (await field('RS').isChecked()));
+  await field('RVol').check();
+  await page.waitForTimeout(300);
+  facts360 = await s360Facts();
+  check('info box: RVol ticked there comes back in Stock 360 and in the chart’s box', facts360.includes('RVol') && (await rowsNow()).includes('RVol'), facts360.join(', '));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  check('info box: Escape there cancels in both', !(await s360Facts()).includes('RVol') && !(await rowsNow()).includes('RVol'));
   check('info box: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }

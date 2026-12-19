@@ -2546,6 +2546,8 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .bc-down { fill: var(--bear); }
 .s3-next { margin: 0 0 6px; font-size: .6875rem; color: var(--muted); }
 .s3-next b { color: var(--warn); font-weight: 500; }
+/* The info box's field settings, shared with the chart (lib/stock360-fields). */
+.s3-fields { float: right; margin: -4px 0 0 8px; font-weight: 400; }
 .s3-client { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 .pl-row b { white-space: nowrap; flex: none; }
 .pl-row .pl-name { flex: 1; }
