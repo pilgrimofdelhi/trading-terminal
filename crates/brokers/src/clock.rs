@@ -60,8 +60,8 @@ const SEARCH_DAYS: i64 = 400;
 
 /// NSE's weekday trading holidays (equities), `YYYY-MM-DD` and the occasion:
 /// the same list as `NSE_HOLIDAYS` in web/src/lib/market-clock.ts, kept in
-/// step by hand. 2027 is tentative until NSE's circular (due December 2026);
-/// `sessions.json` corrects it without a release.
+/// step by hand (a test checks). 2027 is the brokers' common dates until NSE's
+/// circular (due December 2026); `sessions.json` corrects it without a release.
 pub const NSE_HOLIDAYS: &[(&str, &str)] = &[
     ("2026-01-15", "Municipal elections (Maharashtra)"),
     ("2026-01-26", "Republic Day"),
@@ -79,14 +79,21 @@ pub const NSE_HOLIDAYS: &[(&str, &str)] = &[
     ("2026-11-10", "Diwali Balipratipada"),
     ("2026-11-24", "Prakash Gurpurb Sri Guru Nanak Dev"),
     ("2026-12-25", "Christmas"),
-    // 2027: tentative.
+    // 2027: until NSE's circular (not out as of 19 Dec 2026), the weekday
+    // closures that at least three broker/market sites agree on: Choice
+    // Broking, Pocketful, Alice Blue, aoccalculator.in, beinoptions.com and
+    // wellstrack.com (URLs and dissents in docs/market-calendar-2027.md).
+    // "(tentative)": a lunar date some calendars put a day apart.
     ("2027-01-26", "Republic Day"),
     ("2027-03-10", "Id-ul-Fitr (tentative)"),
     ("2027-03-22", "Holi (tentative)"),
     ("2027-03-26", "Good Friday"),
     ("2027-04-14", "Dr. Baba Saheb Ambedkar Jayanti"),
-    ("2027-04-15", "Shri Ram Navami (tentative)"),
-    ("2027-04-19", "Shri Mahavir Jayanti (tentative)"),
+    ("2027-04-15", "Shri Ram Navami"),
+    ("2027-04-19", "Shri Mahavir Jayanti"),
+    ("2027-05-17", "Bakri Id (tentative)"),
+    ("2027-06-16", "Muharram (tentative)"),
+    ("2027-10-29", "Diwali Laxmi Pujan"),
 ];
 
 /// A calendar date in Mumbai: days since 1970-01-01. Written `YYYY-MM-DD`.
@@ -642,6 +649,47 @@ mod tests {
             assert!(!d.is_weekend(), "{d} {name}");
             assert_eq!(clock.day_kind(d), DayKind::Holiday { name: name.to_string() });
         }
+    }
+
+    #[test]
+    fn the_2027_calendar_is_the_brokers_common_dates() {
+        let clock = NseClock::new();
+        let year: Vec<_> = NSE_HOLIDAYS.iter().filter(|(d, _)| d.starts_with("2027-")).map(|(d, _)| *d).collect();
+        assert_eq!(
+            year,
+            ["2027-01-26", "2027-03-10", "2027-03-22", "2027-03-26", "2027-04-14", "2027-04-15", "2027-04-19", "2027-05-17", "2027-06-16", "2027-10-29"]
+        );
+        // Ten weekday closures leave 251 sessions, the brokers' count.
+        let (first, last) = (date("2027-01-01"), date("2027-12-31"));
+        let sessions = (first.0..=last.0).filter(|&d| clock.is_trading_day(IstDate(d))).count();
+        assert_eq!(sessions, 251);
+        // Diwali Laxmi Pujan (Friday) closes; the weekend after it too.
+        assert_eq!(clock.holiday(date("2027-10-29")), Some("Diwali Laxmi Pujan"));
+        assert_eq!(clock.next_trading_day(date("2027-10-28")), Some(date("2027-11-01")));
+        // Ambedkar Jayanti and Ram Navami back to back, then Mahavir Jayanti.
+        assert_eq!(clock.next_trading_day(date("2027-04-13")), Some(date("2027-04-16")));
+        assert_eq!(clock.next_trading_day(date("2027-04-16")), Some(date("2027-04-20")));
+        // Unconfirmed dates stay trading days: Holi's other date, Muharram's
+        // other date, Balipratipada on 1 November.
+        for d in ["2027-03-23", "2027-06-15", "2027-11-01"] {
+            assert!(clock.is_trading_day(date(d)), "{d}");
+        }
+    }
+
+    #[test]
+    fn the_holiday_list_matches_the_web_copy() {
+        let web = include_str!("../../../web/src/lib/market-clock.ts");
+        let body = &web[web.find("export const NSE_HOLIDAYS").expect("web list")..];
+        let body = &body[..body.find("};").expect("end of the web list")];
+        let entries: Vec<(&str, &str)> = body
+            .lines()
+            .filter_map(|l| {
+                let l = l.trim().strip_prefix('\'')?;
+                let (d, rest) = l.split_once("': '")?;
+                Some((d, rest.strip_suffix("',")?))
+            })
+            .collect();
+        assert_eq!(entries, NSE_HOLIDAYS, "web/src/lib/market-clock.ts and NSE_HOLIDAYS differ");
     }
 
     #[test]

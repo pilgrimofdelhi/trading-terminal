@@ -7,8 +7,9 @@ const IST_MS = 5.5 * 3_600_000;
 /**
  * NSE's weekday trading holidays (equities), `YYYY-MM-DD` and the occasion.
  * 2026 from NSE's list as brokers publish it (Zerodha, Angel One, Upstox,
- * Kotak); 2027 tentative — the dates most brokers agree on before NSE's own
- * circular (due in December 2026): replace them with NSE's once it is out.
+ * Kotak); 2027 tentative — the dates at least three brokers agree on before
+ * NSE's own circular (due in December 2026): replace them with NSE's once it
+ * is out. Kept in step with NSE_HOLIDAYS in crates/brokers/src/clock.rs.
  */
 export const NSE_HOLIDAYS: Record<string, string> = {
   '2026-01-15': 'Municipal elections (Maharashtra)',
@@ -27,14 +28,21 @@ export const NSE_HOLIDAYS: Record<string, string> = {
   '2026-11-10': 'Diwali Balipratipada',
   '2026-11-24': 'Prakash Gurpurb Sri Guru Nanak Dev',
   '2026-12-25': 'Christmas',
-  // 2027: tentative.
+  // 2027: until NSE's circular (not out as of 19 Dec 2026), the weekday
+  // closures that at least three broker/market sites agree on: Choice
+  // Broking, Pocketful, Alice Blue, aoccalculator.in, beinoptions.com and
+  // wellstrack.com (URLs and dissents in docs/market-calendar-2027.md).
+  // "(tentative)": a lunar date some calendars put a day apart.
   '2027-01-26': 'Republic Day',
   '2027-03-10': 'Id-ul-Fitr (tentative)',
   '2027-03-22': 'Holi (tentative)',
   '2027-03-26': 'Good Friday',
   '2027-04-14': 'Dr. Baba Saheb Ambedkar Jayanti',
-  '2027-04-15': 'Shri Ram Navami (tentative)',
-  '2027-04-19': 'Shri Mahavir Jayanti (tentative)',
+  '2027-04-15': 'Shri Ram Navami',
+  '2027-04-19': 'Shri Mahavir Jayanti',
+  '2027-05-17': 'Bakri Id (tentative)',
+  '2027-06-16': 'Muharram (tentative)',
+  '2027-10-29': 'Diwali Laxmi Pujan',
 };
 
 /** The holiday a day (days since the epoch, Mumbai's) is, if one. */
