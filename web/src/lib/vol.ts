@@ -8,8 +8,6 @@
  * Plain words first: the maths (a HAR model of the stock's own realised
  * volatility) stays behind "How this works".
  */
-import type { Fact } from './stock-info';
-
 export interface VolRow {
   market: string;
   /** The last session worked from, and the one forecast (UTC midnight ms of the IST date). */
@@ -81,13 +79,6 @@ export const suggestedStop = (entry: number, r: VolRow, k: number, side: 'buy' |
 
 /** Today's move so far as a multiple of a normal day: `null` without a price. */
 export const todayTimes = (price: number | null, r: VolRow): number | null => (price && price > 0 ? Math.abs(Math.log(price / r.close)) / (r.sigma1 / 100) : null);
-
-/** The info box's row (lib/info-fields: `Exp. move`). */
-export const volFact = (r: VolRow): Fact => ({
-  label: 'Exp. move',
-  value: `±${pctText(r.sigma1)} · ₹${rs(r.band)}`,
-  tip: `How far it normally moves in a session: about ±${pctText(r.sigma1)} (±₹${rs(r.band)}) from the last close; two days in three stay inside. Volatility now: ${LEVEL_WORDS[r.level]} for this stock. Its forecast for the next session, worked out after each close`,
-});
 
 /** The plain account under "How this works". */
 export const HOW =

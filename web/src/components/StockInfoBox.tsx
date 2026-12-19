@@ -10,7 +10,7 @@ import { tl } from '../lib/i18n';
 import { shownFacts } from '../lib/info-fields';
 import { authHeaders } from '../lib/owner';
 import { classLine, type Fact } from '../lib/stock-info';
-import { volFact, volOf } from '../lib/vol';
+import { volFact, volRowOf } from '../lib/vol-fact';
 import { doc } from '../workspace/store';
 
 export default function StockInfoBox(props: {
@@ -22,9 +22,9 @@ export default function StockInfoBox(props: {
   style: Record<string, string>;
   onHide(): void;
 }) {
-  // The volatility forecast's row (lib/vol), the server owner's: read here, so the page carries none of it,
+  // The volatility forecast's row (lib/vol-fact), the server owner's: read here, so the page carries none of it,
   // and placed and switched as every row is (lib/info-fields).
-  const [vol] = createResource(() => props.health.market, (m) => volOf(m, authHeaders()));
+  const [vol] = createResource(() => props.health.market, (m) => volRowOf(m, authHeaders()));
   const rows = () => {
     const v = vol.latest;
     if (!v || v.market !== props.health.market) return props.rows;

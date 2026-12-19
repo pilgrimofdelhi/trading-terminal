@@ -1,5 +1,6 @@
 import { assert, assertEquals } from 'jsr:@std/assert';
-import { moveText, stopVerdict, suggestedStop, todayTimes, volFact, type VolRow } from './vol.ts';
+import { moveText, stopVerdict, suggestedStop, todayTimes, type VolRow } from './vol.ts';
+import { volFact } from './vol-fact.ts';
 
 const row: VolRow = { market: 'index:RELIANCE_NS', day: 0, next: null, close: 1000, sigma1: 2, sigma5: 4.6, band: 20, lastReturn: 1, lastMove: 0.5, percentile: 50, level: 'normal', source: '5-min' };
 
