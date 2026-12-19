@@ -136,7 +136,7 @@ export function templates(): Record<string, Style> {
  *  drawing to the next of its kind, and make a saved style. Extending a line,
  *  its arrows, a position's size and the like stay with the drawing. */
 export const LOOK_KEYS = [
-  'color', 'width', 'dash', 'fill', 'fillOn', 'textColor', 'textSize', 'textBg', 'levels', 'levelLabels', 'trendOn', 'trendWidth', 'trendDash', 'showPrices', 'showLevels', 'levelsAs', 'labelH', 'labelV', 'textOn', 'textH', 'textV', 'logLevels', 'profitFill', 'stopFill', 'profitLine', 'stopLine',
+  'color', 'width', 'dash', 'fill', 'fillOn', 'textColor', 'textSize', 'textBg', 'levels', 'levelLabels', 'trendOn', 'trendWidth', 'trendDash', 'showPrices', 'showLevels', 'levelsAs', 'labelH', 'labelV', 'textOn', 'textH', 'textV', 'bold', 'italic', 'logLevels', 'profitFill', 'stopFill', 'profitLine', 'stopLine',
   // An anchored VWAP's and a volume profile's settings: the next one is drawn as the last was set.
   'source', 'bandMode', 'bands', 'rowsBy', 'rows', 'volume', 'valueArea', 'profileOn', 'values', 'valuesColor', 'profileWidth', 'placement',
   'upColor', 'downColor', 'vaUpColor', 'vaDownColor', 'poc', 'vah', 'val', 'devPoc', 'devVa', 'boxColor', 'scaleLabels',
@@ -173,7 +173,10 @@ export function forgetLook(kind: string): void {
 export function defaultStyle(tool: string): Style {
   const preset = PRESETS[tool];
   const defining = preset ? Object.fromEntries(Object.entries(preset.style).filter(([k]) => !LOOK_KEYS.includes(k))) : {};
-  return { ...factoryStyle(tool), ...(templates()[tool] ?? {}), ...(lastLooks()[tool] ?? {}), ...defining, ...(preset ? { tool } : {}) };
+  // A new line's text runs along it and a vertical line's up it, as TradingView
+  // has them; one saved before any alignment (no `textV`) keeps its level text.
+  const along = /^(trendline|vertical|channel|regression|flat|disjoint|pitchfork|m?schiff|fibfan|gann(box|fan))$/.test(engineKind(tool));
+  return { ...(along ? { textV: 'top' } : {}), ...factoryStyle(tool), ...(templates()[tool] ?? {}), ...(lastLooks()[tool] ?? {}), ...defining, ...(preset ? { tool } : {}) };
 }
 
 // ---------------------------------------------------------------- visibility

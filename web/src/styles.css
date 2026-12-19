@@ -1530,6 +1530,9 @@ table.venues tr.off td { color: var(--dim); }
 .dbtn.primary { background: var(--text); border-color: var(--text); color: var(--bg); }
 .dbtn.icon { width: 36px; padding: 0; font-size: .6875rem; }
 .dbtn.on { border-color: var(--primary); color: var(--primary); }
+.dbtn.face { width: 28px; padding: 0; }
+.dbtn.bold { font-weight: 700; }
+.dbtn.italic { font-style: italic; font-family: Georgia, serif; }
 .dcolor { position: relative; display: inline-flex; }
 .swatchbtn { width: 26px; height: 26px; border: 1px solid var(--border); background: linear-gradient(var(--c), var(--c)), repeating-conic-gradient(#555 0 25%, #333 0 50%) 0 0 / 8px 8px; }
 .swatchbtn:hover { border-color: var(--muted); }

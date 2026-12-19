@@ -26,3 +26,12 @@ Deno.test('a drawing shows on the timeframes its units and ranges keep', async (
   assertEquals(withRange(hours, 'h', 1, 24).tfRange, '', 'the whole unit keeps nothing');
   assertEquals(['1h', '3h', '1d'].every((tf) => visibleOn(everywhere(fib), tf)), true);
 });
+
+Deno.test('a new line takes TradingView text placement; its look carries alignment, bold and italic', async () => {
+  const { defaultStyle } = await import('./drawing-style.ts');
+  assertEquals(defaultStyle('trendray').textV, 'top', 'a new line: text along it');
+  assertEquals(defaultStyle('vertical').textV, 'top');
+  assertEquals(defaultStyle('ray').textV, undefined, 'a ray: as its text always sat');
+  assertEquals(defaultStyle('rect').textV, undefined);
+  assertEquals(lookOf({ textV: 'top', textH: 'right', bold: true, italic: false, extendRight: true }), { textV: 'top', textH: 'right', bold: true, italic: false });
+});
