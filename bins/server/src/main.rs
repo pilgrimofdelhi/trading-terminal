@@ -70,6 +70,7 @@ mod presence;
 mod push;
 mod scripts;
 mod username;
+mod regime;
 mod relay;
 mod replay;
 mod rule_watch;

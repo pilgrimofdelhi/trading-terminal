@@ -367,6 +367,8 @@ pub struct Bhavcopy {
     newer: RwLock<Option<std::sync::Weak<Bhavcopy>>>,
     /// Held while the stocks are built: the pass's builds and dhan_eod.rs's take turns.
     building: tokio::sync::Mutex<()>,
+    /// NSE's: the market regime as served (regime.rs), rebuilt after each build.
+    regime: RwLock<Option<axum::body::Bytes>>,
 }
 
 impl Bhavcopy {
@@ -378,7 +380,8 @@ impl Bhavcopy {
         let listing = std::fs::read(raw.join("stocks.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
         let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json"), sectors: read("sectors.json"), delivery: Arc::default(), actions: Arc::default() });
-        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), joined: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None), newer: RwLock::new(None), building: tokio::sync::Mutex::new(()) };
+        let regime = RwLock::new(read(crate::regime::REPORT));
+        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), joined: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None), newer: RwLock::new(None), building: tokio::sync::Mutex::new(()), regime };
         // The delivery kept, for the charts, before the first rebuild.
         let year = me.delivery_by_ticker(DELIVERY_DAYS);
         me.analysis.write().unwrap_or_else(|e| e.into_inner()).delivery = Arc::new(year);
@@ -1351,6 +1354,12 @@ impl Bhavcopy {
             std::fs::write(&tmp, body)?;
             std::fs::rename(&tmp, self.raw.join(name))?;
         }
+        // The market regime from NSE's breadth and NIFTY 50 (regime.rs): a new month's fit at most.
+        if self.exch == Exch::Nse {
+            if let Some(regime) = crate::regime::rebuild(&self.raw, &tracker.breadth, &tracker.hits, bench.as_ref()) {
+                *self.regime.write().unwrap_or_else(|e| e.into_inner()) = Some(regime);
+            }
+        }
         let actions = self.analysis.read().unwrap_or_else(|e| e.into_inner()).actions.clone();
         *self.analysis.write().unwrap_or_else(|e| e.into_inner()) = Analysis {
             screens: Some(screens.into()),
@@ -1366,6 +1375,11 @@ impl Bhavcopy {
     /// The screens as JSON, once the stocks have been built.
     pub fn screens(&self) -> Option<axum::body::Bytes> {
         self.analysis.read().unwrap_or_else(|e| e.into_inner()).screens.clone()
+    }
+
+    /// The market regime as JSON (regime.rs), NSE's once built.
+    pub fn regime(&self) -> Option<axum::body::Bytes> {
+        self.regime.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Every day's breadth as JSON, once the stocks have been built.
