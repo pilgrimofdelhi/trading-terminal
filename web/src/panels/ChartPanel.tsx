@@ -36,7 +36,7 @@ import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from
 import { candleStyles, CHART_THEME, LEGEND, UI_THEME, volumeCandleStyles, WATERMARK } from '../lib/theme';
 import { contrastLib } from '../lib/contrast-lazy';
 import { isRs, legendShows } from '../lib/rs-index';
-import { circuitOf, classLine, facts, healthOf, resultsFact, withCircuit } from '../lib/stock-info';
+import { circuitOf, facts, healthOf, resultsFact, withCircuit } from '../lib/stock-info';
 import { watchRvol, withLiveRvol, type RvolReading } from '../lib/rvol';
 import { authHeaders, session } from '../lib/owner';
 import { loadMtf, mtfChip, mtfOf } from '../lib/mtf';
@@ -91,6 +91,8 @@ const TradeMenu = lazy(() => import('../trade/ChartTrade').then((m) => ({ defaul
 const PhoneDesktops = lazy(() => import('../components/Desktops').then((m) => ({ default: m.PhoneDesktops })));
 const DrawingSettings = lazy(() => import('../components/DrawingSettings').then((m) => ({ default: m.DrawingSettings })));
 const StudySettings = lazy(() => import('../components/StudySettings').then((m) => ({ default: m.StudySettings })));
+/** Loaded with the first stock chart that shows its info box. */
+const StockInfoBox = lazy(() => import('../components/StockInfoBox'));
 const InfoBoxSettings = lazy(() => import('../components/StudySettings').then((m) => ({ default: m.InfoBoxSettings })));
 const AlertStyleSettings = lazy(() => import('../components/AlertStyleSettings').then((m) => ({ default: m.AlertStyleSettings })));
 const ORDER_MOVES: [OrderMove, string][] = [
@@ -2643,32 +2645,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           </Show>
           {/* An Indian stock's info box, top right of the price pane (lib/stock-info); "Info" in the header shows and hides it. */}
           <Show when={!props.panel.infoShut && !infoEmpty() && stockHealth()}>
-            {(h) => (
-              <div class="stock-info" style={infoBoxPlace(props.panel.axisLeft || axisX() <= 0 ? '8px' : `${(box?.clientWidth ?? 0) - axisX() + 8}px`)} onPointerDown={(e) => e.stopPropagation()}>
-                <div class="si-head">
-                  {/* Left empty when turned off: it still holds the close button to the right. */}
-                  <span class="si-class" data-tip={!infoOn('sector') ? undefined : (h().themes ?? []).length ? `Themes: ${(h().themes ?? []).join(', ')}` : 'Sector · industry'}>{infoOn('sector') ? classLine(h()) || '—' : ''}</span>
-                  <Show when={infoOn('mtf') && mtfState()}>
-                    {(c) => (
-                      <span class="mtf-chip" classList={{ 'mtf-on': c().on, 'mtf-off': !c().on }} data-tip={c().tip}>
-                        {c().text}
-                      </span>
-                    )}
-                  </Show>
-                  <button class="iconbtn" aria-label={tl('Hide')} data-tip="Hide the box — “Info” in the chart’s header brings it back" onClick={() => patchPanel(id, { infoShut: true })}>
-                    <Icon name="close" size={9} />
-                  </button>
-                </div>
-                <For each={infoRows()}>
-                  {(f) => (
-                    <div class="si-row" data-tip={f.tip}>
-                      <span>{tl(f.label)}</span>
-                      <b class={[f.tone, 'cls' in f ? f.cls : undefined].filter(Boolean).join(' ')}>{f.value}</b>
-                    </div>
-                  )}
-                </For>
-              </div>
-            )}
+            {(h) => <StockInfoBox health={h()} rows={infoRows()} sector={infoOn('sector')} mtf={infoOn('mtf') ? mtfState() : null} style={infoBoxPlace(props.panel.axisLeft || axisX() <= 0 ? '8px' : `${(box?.clientWidth ?? 0) - axisX() + 8}px`)} onHide={() => patchPanel(id, { infoShut: true })} />}
           </Show>
           {/* Stonky's logo, bottom left of the price pane where the engine says it has room; a picture of the chart carries it too (lib/capture-title). */}
           <Show when={legend()?.mark}>{(m) => <span class="chart-logo" aria-hidden="true" style={{ left: `${m().x}px`, top: `${m().y}px` }} />}</Show>

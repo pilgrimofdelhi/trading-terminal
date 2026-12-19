@@ -1608,10 +1608,11 @@ table.venues tr.off td { color: var(--dim); }
 .dsettings.info-settings > header { cursor: default; }
 .info-settings .dplot { min-height: 26px; }
 .info-settings .dplot .dim { margin-left: 4px; font-size: .6875rem; }
-.info-settings .dplot .iconbtn { min-width: 26px; min-height: 24px; }
+.info-settings .dplot .iconbtn { min-width: 26px; min-height: 24px; color: var(--muted); }
 .info-settings .dplot .iconbtn.up svg { transform: rotate(180deg); }
 .info-settings .dplot .iconbtn:disabled { opacity: .3; pointer-events: none; }
 .info-settings > footer { flex-wrap: wrap; }
+.info-settings .is-end { display: flex; gap: 8px; margin-left: auto; }
 @media (pointer: coarse) { .info-settings .dplot { min-height: 40px; } .info-settings .dplot .iconbtn { min-width: 40px; min-height: 36px; } }
 .dbits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10px; }
 .dplot { display: flex; align-items: center; gap: 6px; min-height: 28px; }

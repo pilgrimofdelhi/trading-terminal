@@ -411,6 +411,13 @@ const SCENES = [
     await page.locator('.cpop .cp-add').click();
     await page.waitForTimeout(400);
   }, { doc: workspaceWith({ type: 'chart', _doc: { colours: ['#e040fb', '#00e676', '#ff6d00', '#ffffff', '#000000', '#2962ff', '#f23645', '#089981', '#ffeb3b', '#9c27b0', '#00bcd4'] } }), check: pickerOnScreen }],
+  // The info box's fields from the gear on its legend row: a bottom sheet on a phone, the box shrunk beside it.
+  ['infobox-settings', '.info-settings', async (page) => {
+    await page.waitForSelector('.chartcol .stock-info', { timeout: 8000 });
+    await page.locator('.chartcol .legend .layer', { hasText: 'Info box' }).first().locator('button[aria-label="Settings"]').click({ timeout: 4000, force: true });
+    await page.waitForSelector('.info-settings', { timeout: 4000 });
+    await page.waitForTimeout(600);
+  }, { doc: workspaceWith({ type: 'chart', legendShut: false, _doc: { infoBox: { hidden: ['sector', 'RVol', 'ATR'], order: ['RS', 'M.Cap'] } } }) }],
   ['chart-menu', '.chartcol .menu', async (page) => {
     const box = await page.locator('.chartcol canvas').first().boundingBox();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });

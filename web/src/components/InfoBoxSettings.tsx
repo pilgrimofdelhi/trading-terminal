@@ -21,7 +21,9 @@ export default function InfoBoxSettings(props: { anchor: HTMLElement; onClose():
   const opened = untrack((): InfoPrefs => ({ hidden: [...prefs().hidden], order: [...prefs().order] }));
   const at = untrack(() => {
     const r = props.anchor.getBoundingClientRect();
-    return { left: Math.min(Math.max(8, r.right - WIDTH - 8), Math.max(8, innerWidth - WIDTH - 8)), top: Math.min(Math.max(8, r.top + 34), Math.max(8, innerHeight - 240)) };
+    // Beside the box, not over it: each change shows in it at once.
+    const info = props.anchor.querySelector('.stock-info')?.getBoundingClientRect();
+    return { left: Math.min(Math.max(8, (info && info.left - WIDTH - 12 > r.left ? info.left - 4 : r.right) - WIDTH - 8), Math.max(8, innerWidth - WIDTH - 8)), top: Math.min(Math.max(8, r.top + 34), Math.max(8, innerHeight - 240)) };
   });
   const cancel = () => {
     setInfoBox(opened);
@@ -97,13 +99,15 @@ export default function InfoBoxSettings(props: { anchor: HTMLElement; onClose():
           <button class="dbtn" disabled={isDefault(prefs())} data-tip="Every field on, in the box’s own order" onClick={() => setInfoBox(defaultInfoPrefs())}>
             {tl('Reset to default')}
           </button>
-          <span class="spacer" />
-          <button class="dbtn" onClick={cancel}>
-            {tl('Cancel')}
-          </button>
-          <button class="dbtn primary" onClick={() => props.onClose()}>
-            {tl('Ok')}
-          </button>
+          {/* Together, on the right: on a narrow screen they wrap as a pair. */}
+          <span class="is-end">
+            <button class="dbtn" onClick={cancel}>
+              {tl('Cancel')}
+            </button>
+            <button class="dbtn primary" onClick={() => props.onClose()}>
+              {tl('Ok')}
+            </button>
+          </span>
         </footer>
       </div>
     </Portal>

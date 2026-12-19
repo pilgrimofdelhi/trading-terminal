@@ -401,6 +401,14 @@ const SCENES = [
     await page.waitForSelector('.cpop .cp-opacity', { timeout: 4000 });
     await page.waitForTimeout(400);
   }],
+  // The info box's fields (components/InfoBoxSettings) from the gear on its legend row, with three of them off
+  // and a row moved: the settings, and the box shrunk beside them.
+  ['infobox-settings', '.info-settings, .chartcol .stock-info', { type: 'chart', legendShut: false, _doc: { infoBox: { hidden: ['sector', 'RVol', 'ATR'], order: ['RS', 'M.Cap'] } } }, async (page) => {
+    await page.waitForSelector('.chartcol .stock-info', { timeout: 8000 });
+    await page.locator('.chartcol .legend .layer', { hasText: 'Info box' }).first().locator('button[aria-label="Settings"]').click({ timeout: 4000, force: true });
+    await page.waitForSelector('.info-settings', { timeout: 4000 });
+    await page.waitForTimeout(600);
+  }],
   ['mobile', 'body', { type: 'chart' }, async () => {}, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }],
   // The rail with the measure armed (its button picked, the steps over the chart), then a measure dragged out,
   // read on the chart's colour; its box and label are the engine's, checked in themes.test.ts.
