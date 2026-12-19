@@ -367,6 +367,10 @@ export function answer(path, q) {
       return { groups: [...SECTOR_NAMES.map((n, k) => group('sector', n, k)), ...INDUSTRY_NAMES.map((n, k) => group('industry', n, k + 3)), ...THEME_NAMES.map((n, k) => group('theme', n, k + 5))] };
     case '/api/regime':
       return regimeReport();
+    case '/api/quality':
+      return qualityAnswer(q);
+    case '/api/quality/report':
+      return QUALITY_REPORT;
     case '/api/breadth':
       return { exchange: (q.get('exchange') || 'nse').toUpperCase(), days: Array.from({ length: 30 }, (_, i) => BREADTH_DAY(i)) };
     case '/api/screens':
@@ -618,3 +622,43 @@ export async function drawingTextTab(page) {
   await page.locator('.dsettings input[aria-label="Wrap text"]').check();
   await page.waitForTimeout(400);
 }
+
+
+// ---------------------------------------------------------------- Setup quality (bins/server quality.rs, the owner's)
+
+const Q_REASONS = [
+  ['Strong RS (94)', '3 pocket pivots in 20 days', 'Tight base', 'Market in uptrend'],
+  ['Heavy volume (3.4× normal)', 'At its 52-week high', 'Profit up 148% on a year ago'],
+  ['Strong industry', 'Rising 50-day average'],
+];
+const qualityRow = (k) => {
+  const reasons = Q_REASONS[k % 3];
+  return { q: +(52.4 - k * 4.7).toFixed(1), reasons, against: k % 2 ? ['Stretched 38% above its 50-day', 'Wild daily swings (6.2%)'] : [], line: k % 3 === 0 ? 'Strong RS (94), 3 pocket pivots in 20 days, tight base; market in uptrend' : reasons.join(', ').replace(/, ([A-Z])/g, (_, c) => `, ${c.toLowerCase()}`), rank: k + 1 };
+};
+const Q_HEAD = { day: Math.floor(NOW / DAY) * DAY, lift: true, verdict: 'lift', headline: 'It helps: in years it never trained on, the top fifth of setups by Quality reached +2× a normal move first 41% of the time, against 28% for all setups and 17% for the bottom fifth.', baseRate: 27.8, trainedAt: NOW - 2 * DAY };
+
+/** A screen's rows by market (the Empty screen stands for a check that found no lift: Quality hidden, its note shown); one market's screens. */
+function qualityAnswer(q) {
+  const market = q.get('market');
+  if (market) {
+    return { ...Q_HEAD, best: qualityRow(0), screens: [{ ...qualityRow(0), screen: 'vcp', name: 'VCP (volatility contraction)' }, { ...qualityRow(2), screen: 'trend-template', name: 'Trend template' }, { ...qualityRow(4), screen: 'top-picks', name: 'Top Picks' }] };
+  }
+  if (q.get('screen') === 'empty') return { ...Q_HEAD, lift: false, verdict: 'no-lift', headline: 'No reliable edge found: in years it never trained on, high-Quality setups did not do clearly better than the rest, so the Screener does not show Quality.', rows: {} };
+  // The last stock left out: too thin to score (the dash).
+  return { ...Q_HEAD, rows: Object.fromEntries(STOCKS.slice(0, -1).map(([s], k) => [`index:${s}_NS`, qualityRow(k)])) };
+}
+
+const Q_CELL = (n, hit, ret, r) => ({ n, hit, ret, r });
+const QUALITY_REPORT = {
+  version: 1, verdict: 'lift', headline: Q_HEAD.headline, note: 'Past results, costs included; a guide to which names to look at first, not a promise. Markets change: the check is run again every week.',
+  from: Date.UTC(2020, 0, 2), to: Date.UTC(2026, 10, 28), events: 386_412, seen: 1_912_334, keepRate: 0.25, scored: 318_220, baseRate: 27.8, auc: 0.584,
+  folds: [2021, 2022, 2023, 2024, 2025].map((y, k) => ({ from: Date.UTC(y, 0, 3), to: Date.UTC(y, 11, 29), train: 60_000 * (k + 1), test: 63_644, purged: 1_204, auc: 0.57 + k * 0.006, topHit: 38.4 + k, allHit: 27.1 + k * 0.3 })),
+  reliability: Array.from({ length: 10 }, (_, k) => ({ n: 31_822, predicted: 14 + k * 3.6, actual: 13.2 + k * 3.8 })),
+  lift: [Q_CELL(63_644, 41.2, 2.84, 0.212), Q_CELL(63_644, 31.5, 1.31, 0.034), Q_CELL(63_644, 27.0, 0.62, -0.051), Q_CELL(63_644, 22.6, -0.1, -0.142), Q_CELL(63_644, 17.1, -1.24, -0.268), Q_CELL(318_220, 27.8, 0.69, -0.043)].map((c, k) => ({ label: ['Top 20%', 'Next 20%', 'Middle 20%', 'Next 20%', 'Bottom 20%', 'All'][k], ...c })),
+  thresholds: [25, 30, 35, 40, 50],
+  filter: [['all', 'Every screen'], ['top-picks', 'Top Picks'], ['vcp', 'VCP (volatility contraction)'], ['pivot-breakout', 'Pivot breakout'], ['strongest-vs-nifty', 'Strongest vs NIFTY'], ['earnings-acceleration', 'Earnings acceleration with a long name']].map(([screen, name], k) => ({
+    screen, name, all: Q_CELL(318_220 / (k + 1) | 0, 27.8 - k, 0.69, -0.043 + k * 0.01), by: [25, 30, 35, 40, 50].map((x, j) => Q_CELL(Math.max(12, (200_000 >> j) / (k + 1)) | 0, 30 + j * 3, 1 + j * 0.4, k === 3 && j > 2 ? -0.12 : 0.01 + j * 0.06)),
+  })),
+  importance: [['RS rating', 21.4], ['Market uptrend odds', 14.2], ['Pocket pivots (20 days)', 11.8], ['From 52-week high', 9.6], ['Base tightness', 8.1], ['Screen’s record', 7.7], ['Profit growth', 6.2], ['Industry strength', 5.4], ['Vs 50-day average', 4.9], ['Relative volume', 3.3], ['Gap', 0.6]],
+  barrier: { up: 2, down: 1, horizon: 10 }, trainedAt: NOW - 2 * DAY, trainedOn: Math.floor(NOW / DAY) * DAY - 2 * DAY,
+};

@@ -20,6 +20,8 @@ import { tl } from '../lib/i18n';
 import { eodNote, eodTip, type Provisional } from '../lib/eod-note';
 import { useDismiss } from '../lib/dismiss';
 import { errorText } from '../lib/api';
+import { csvQuality, hiddenNote, qualityOfScreen } from '../lib/quality';
+import { HowQuality, QualityCell } from '../components/QualityParts';
 
 export interface ScreenHit {
   market: string;
@@ -76,7 +78,7 @@ export async function screensOf(exchange: string): Promise<Screens> {
   return answer;
 }
 
-type SortKey = 'screen' | 'change' | 'vol_ratio' | 'rs' | 'close';
+type SortKey = 'screen' | 'change' | 'vol_ratio' | 'rs' | 'close' | 'quality';
 
 export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
   const [aboutOpen, setAboutOpen] = createSignal(false);
@@ -107,6 +109,13 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
     for (const s of got()?.screens ?? []) out.set(s.group, [...(out.get(s.group) ?? []), s]);
     return [...out];
   });
+  // Setup quality (lib/quality): the owner's NSE screens, shown only when the check found it helps.
+  const [quality] = createResource(
+    () => (props.panel.exchange === 'nse' && screen()?.id) || null,
+    (id) => qualityOfScreen(id),
+  );
+  const qual = () => (quality.error ? null : (quality() ?? null));
+  const qOn = () => !!qual()?.lift;
   const [sector, setSector] = createSignal('');
   // Every sector any screen found a stock in today, so the list is the same whichever screen is open.
   const sectorsHere = createMemo(() => [...new Set((got()?.screens ?? []).flatMap((s) => s.hits.map((h) => h.sector)).filter((s): s is string => !!s))].sort());
@@ -115,7 +124,10 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
   const hits = createMemo(() => {
     const list = (screen()?.hits ?? []).filter((h) => !shownSector() || h.sector === shownSector());
     const key = sort();
-    if (key !== 'screen') list.sort((a, b) => (b[key] ?? -1) - (a[key] ?? -1));
+    if (key === 'quality') {
+      const rows = qual()?.rows ?? {};
+      list.sort((a, b) => (rows[b.market]?.q ?? -1) - (rows[a.market]?.q ?? -1));
+    } else if (key !== 'screen') list.sort((a, b) => (b[key] ?? -1) - (a[key] ?? -1));
     return list;
   });
   const asOf = () => {
@@ -183,7 +195,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
     setExporting(true);
     try {
       const m = await import('../lib/sheet-export');
-      const ask = { exchange: props.panel.exchange, screen: s.id, markets: hits().map((h) => h.market) };
+      const ask = { exchange: props.panel.exchange, screen: s.id, markets: hits().map((h) => h.market), quality: csvQuality(qual()) };
       const done = await (kind === 'png' ? m.exportImages(ask) : m.exportCsv(ask));
       const what = kind === 'csv' ? 'CSV saved' : done.files === 1 ? 'Picture saved' : `${done.files} pictures saved`;
       toast({ tone: 'info', title: what, body: `${s.name}: ${done.stocks} stock${done.stocks === 1 ? '' : 's'}.` }, 5000);
@@ -320,7 +332,15 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
         )}
       </Show>
       <Show when={screen()?.market}>{(m) => <p class="sc-market" classList={{ warn: /under its 50 and 200|careful|choosy/.test(m()) }}>{m()}</p>}</Show>
-      <div class="sc-list">
+      <Show when={hiddenNote(qual())}>
+        {(n) => (
+          <div class="sc-qnote">
+            <span>{n()}</span>
+            <HowQuality head={qual()} />
+          </div>
+        )}
+      </Show>
+      <div class="sc-list" classList={{ 'sc-q': qOn() }}>
         <Show when={!failed()} fallback={<div class="empty warn">{tl('Screens not loaded:')} {failed()}</div>}>
           <Show when={got()} fallback={<div class="empty">{tl('Reading the screens')}</div>}>
             <div class="sc-head">
@@ -329,6 +349,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
               {head('change', tl('Chg%'), 'Sort by the day’s change')}
               {head('vol_ratio', tl('Vol×'), 'Sort by volume over its 50-day average')}
               {head('rs', 'RS', 'Sort by relative strength, 1 to 99: the year’s weighted performance ranked among all liquid stocks')}
+              <Show when={qOn()}>{head('quality', tl('Quality'), `Sort by setup quality: how often setups like this one reached +2× a normal move before −1× in the past (the average: ${Math.round(qual()?.baseRate ?? 0)}%)`)}</Show>
               <span class="sc-note-h">{tl('Why')}</span>
             </div>
             <For each={hits()} fallback={<div class="empty">{tl('No stock passes this screen today.')}</div>}>
@@ -348,6 +369,9 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
                     {h.vol_ratio.toFixed(1)}×
                   </span>
                   <span class="num r" classList={{ bull: (h.rs ?? 0) >= 80 }}>{h.rs ?? '–'}</span>
+                  <Show when={qOn()}>
+                    <QualityCell row={qual()?.rows[h.market]} base={qual()?.baseRate ?? null} />
+                  </Show>
                   <span class="sc-note">{h.note}</span>
                   <Show when={h.pick}>
                     {(p) => (

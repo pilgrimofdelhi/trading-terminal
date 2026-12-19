@@ -7,7 +7,7 @@
  * (the next session's A+ list, added to the Trade Plan by hand) and Coverage
  * (what data there is). See lib/edgelab and docs/edgelab/design.md.
  */
-import { batch, createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js';
+import { batch, createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show, Suspense } from 'solid-js';
 import {
   BREAKDOWNS,
   binLabel,
@@ -56,6 +56,10 @@ import { activate, tabsOf, type ChartPanelState, type EdgeLabPanelState } from '
 import { doc, focusPanel, marketOf, setLinkMarket, setPanelMarket, setPanelTimeframe, targetChart, update } from '../workspace/store';
 import { MatrixView, MomentumForm, MomentumView, shortlistBody, shortlistDefaults, type ShortlistChoice, ShortlistForm, TodayPairsView } from './edgelab-modes';
 import './edgelab.css';
+import { lazy } from '../lib/lazy';
+
+/** The setup-quality check (panels/QualityFilter): its own chunk, loaded when its view is opened. */
+const QualityFilter = lazy(() => import('./QualityFilter'));
 
 type Tab = EdgeLabPanelState['tab'];
 
@@ -68,6 +72,8 @@ const TABS: { id: Tab; label: string; tip: string }[] = [
 ];
 
 export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
+  /** Results: the backtest's, or the setup-quality check's. */
+  const [qview, setQview] = createSignal(false);
   const tab = () => props.panel.tab;
   const setTab = (t: Tab) => update((d) => {
     const p = d.panels[props.panel.id];
@@ -205,43 +211,60 @@ export function EdgeLabPanel(props: { panel: EdgeLabPanelState }) {
           <RunTab setups={valueOf(setups())} runs={valueOf(runs()) ?? []} current={file()} running={running()} starting={starting()} onStart={start} onCancel={cancel} onOpen={(id) => batch(() => { setRunId(id); setTab('results'); })} onDelete={remove} />
         </Show>
         <Show when={tab() === 'results'}>
-          <Show when={result()} fallback={<Empty file={file()} />}>
-            {(r) => (
-              <Show when={r().mode === 'shortlists' && r().matrix} fallback={
-                <Show when={r().mode === 'momentum' && r().momentum} fallback={<Results file={file()!} result={r()} />}>
-                  {(m) => <MomentumResults file={file()!} result={r()}>{<MomentumView r={m()} />}</MomentumResults>}
-                </Show>
-              }>
-                {(m) => (
-                  <div class="el-results">
-                    <RunHead file={file()!} result={r()} />
-                    <Show when={r().warnings?.filter((w) => !w.includes('pairs tested')).length}>
-                      <ul class="el-warnings" role="alert">
-                        <For each={r().warnings?.filter((w) => !w.includes('pairs tested'))}>{(w) => <li>{w}</li>}</For>
-                      </ul>
-                    </Show>
-                    <MatrixView m={m()} picked={pairId()} onPick={(p) => void pickPair(p)} />
-                    <Show when={pair()}>
-                      {(pl) => (
-                        <Show when={valueOf(pl())} fallback={<div class="el-empty">{troubleOfLoad(pl())?.text ?? 'Reading the pair…'}</div>}>
-                          {(v) => (
-                            <div class="el-pair">
-                              <div class="el-head">
-                                <b>{v().label}</b>
-                                <span class="el-dim">{v().from} → {v().to}</span>
-                                <Show when={m().cols.find((c) => v().id.endsWith(`~${c.id}`))?.stress}>{(st) => <span class="el-stress" data-tip="This column's fills were stress-tested">stress: {st()}</span>}</Show>
+          <div class="el-qswitch">
+            <div class="el-seg" role="tablist" aria-label="Results view">
+              <button role="tab" aria-selected={!qview()} classList={{ on: !qview() }} data-tip="The backtest run's results" onClick={() => setQview(false)}>
+                Backtest
+              </button>
+              <button role="tab" aria-selected={qview()} classList={{ on: qview() }} data-tip="Does the Screener's setup-quality score pick better setups? Checked on years it never trained on, with Edge Lab's costs" onClick={() => setQview(true)}>
+                Quality filter
+              </button>
+            </div>
+          </div>
+          <Show when={qview()}>
+            <Suspense fallback={<div class="el-empty">Reading the Quality check…</div>}>
+              <QualityFilter />
+            </Suspense>
+          </Show>
+          <Show when={!qview()}>
+            <Show when={result()} fallback={<Empty file={file()} />}>
+              {(r) => (
+                <Show when={r().mode === 'shortlists' && r().matrix} fallback={
+                  <Show when={r().mode === 'momentum' && r().momentum} fallback={<Results file={file()!} result={r()} />}>
+                    {(m) => <MomentumResults file={file()!} result={r()}>{<MomentumView r={m()} />}</MomentumResults>}
+                  </Show>
+                }>
+                  {(m) => (
+                    <div class="el-results">
+                      <RunHead file={file()!} result={r()} />
+                      <Show when={r().warnings?.filter((w) => !w.includes('pairs tested')).length}>
+                        <ul class="el-warnings" role="alert">
+                          <For each={r().warnings?.filter((w) => !w.includes('pairs tested'))}>{(w) => <li>{w}</li>}</For>
+                        </ul>
+                      </Show>
+                      <MatrixView m={m()} picked={pairId()} onPick={(p) => void pickPair(p)} />
+                      <Show when={pair()}>
+                        {(pl) => (
+                          <Show when={valueOf(pl())} fallback={<div class="el-empty">{troubleOfLoad(pl())?.text ?? 'Reading the pair…'}</div>}>
+                            {(v) => (
+                              <div class="el-pair">
+                                <div class="el-head">
+                                  <b>{v().label}</b>
+                                  <span class="el-dim">{v().from} → {v().to}</span>
+                                  <Show when={m().cols.find((c) => v().id.endsWith(`~${c.id}`))?.stress}>{(st) => <span class="el-stress" data-tip="This column's fills were stress-tested">stress: {st()}</span>}</Show>
+                                </div>
+                                <Detail v={v()} />
                               </div>
-                              <Detail v={v()} />
-                            </div>
-                          )}
-                        </Show>
-                      )}
-                    </Show>
-                    <Notes result={r()} />
-                  </div>
-                )}
-              </Show>
-            )}
+                            )}
+                          </Show>
+                        )}
+                      </Show>
+                      <Notes result={r()} />
+                    </div>
+                  )}
+                </Show>
+              )}
+            </Show>
           </Show>
         </Show>
         <Show when={tab() === 'trades'}>

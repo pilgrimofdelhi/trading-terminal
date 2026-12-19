@@ -6,7 +6,7 @@
  * over three months; and its peers in the same industry. A peer clicked opens
  * on the linked chart, and so on this panel.
  */
-import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
+import { createMemo, createResource, createSignal, For, Show, Suspense } from 'solid-js';
 import { lazy } from '../lib/lazy';
 import { MarketLogo } from '../lib/exchanges';
 import { HeatLegend, HeatTd } from '../components/FinHeat';
@@ -24,6 +24,8 @@ import { doc, marketOf, setLinkMarket, setPanelMarket, targetChart } from '../wo
 
 /** The chart info box's field settings, shared: one choice for the box and Stock 360. */
 const InfoBoxSettings = lazy(() => import('../components/InfoBoxSettings'));
+/** The owner's "Setup quality" line (components/QualityParts): its own chunk, so the panel does not wait on it. */
+const SetupQuality = lazy(() => import('../components/QualityParts'));
 
 interface StockEvent {
   at: number;
@@ -181,6 +183,11 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
               )}
             </Show>
           </div>
+          <Show when={exch() === 'NSE'}>
+            <Suspense>
+              <SetupQuality market={market()} />
+            </Suspense>
+          </Show>
           <Show when={parts().nextResults && nextMeeting()}>
             {(m) => (
               <p class="s3-next" data-tip={m().purpose}>

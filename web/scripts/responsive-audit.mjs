@@ -71,6 +71,7 @@ const PANELS = [
   ['watchlist-sorted', { type: 'watchlist', markets: LONG_WATCHLIST, flags: WL_FLAGS, view: 'flat', sort: { col: 'sym', dir: -1 }, _doc: WL_DOC }],
   ['screener', { type: 'screener', exchange: 'nse', screen: 'minervini' }],
   ['screener-picks', { type: 'screener', exchange: 'nse', screen: 'top-picks' }],
+  ['screener-noquality', { type: 'screener', exchange: 'nse', screen: 'empty' }],
   ['breadth', { type: 'breadth', exchange: 'nse' }],
   ['regime', { type: 'regime' }],
   ['sectors', { type: 'sectors' }],
@@ -407,6 +408,9 @@ const SCENES = [
   ['chart-settings', '.dialog.cs-dialog', click('.chartcol .cs-gear'), { doc: workspaceWith({ type: 'chart' }) }],
   // The Market Regime panel with "How this works" open: its check and the model's tables.
   ['regime-how', '.rg', click('.rg-how > summary'), { doc: workspaceWith({ type: 'regime' }) }],
+  // Setup quality: Edge Lab's Quality filter view; Stock 360's line with "How this works" open.
+  ['edgelab-quality', '.q-filter', click('.el-qswitch button:nth-child(2)'), { doc: workspaceWith({ type: 'edgelab', tab: 'results' }) }],
+  ['stock360-quality', '.q-360', click('.q-360 .q-how > summary'), { doc: workspaceWith({ type: 'stock360' }) }],
   // The colour picker over a chart's settings, a colour being added to My colours: on the screen, never off its side.
   ['colour-picker', '.cpop', async (page) => {
     await click('.chartcol .cs-gear')(page);

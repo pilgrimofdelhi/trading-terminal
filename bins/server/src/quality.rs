@@ -293,10 +293,12 @@ async fn rows(State(api): State<QualityApi>, headers: HeaderMap, Query(ask): Que
             return Err(ApiError::not_found("not on a long-bias screen's list at the last close"));
         }
         mine.sort_by(|a, b| b.quality.total_cmp(&a.quality).then(a.screen.cmp(&b.screen)));
+        let names = screen_names();
         body.insert("best".into(), row_json(mine[0]));
         body.insert("screens".into(), Value::Array(mine.iter().map(|r| {
             let mut v = row_json(r);
             v["screen"] = json!(r.screen);
+            v["name"] = json!(names.get(r.screen.as_str()).copied().unwrap_or(r.screen.as_str()));
             v
         }).collect()));
         return Ok(private(Value::Object(body)));
@@ -310,6 +312,11 @@ async fn rows(State(api): State<QualityApi>, headers: HeaderMap, Query(ask): Que
     Ok(private(Value::Object(body)))
 }
 
+/// Each screen's name as the page shows it, by id.
+fn screen_names() -> HashMap<&'static str, &'static str> {
+    tradoor_screens::RULES.iter().map(|r| (r.0, r.2)).chain([("top-picks", "Top Picks"), ("all", "Every screen")]).collect()
+}
+
 /// `GET /api/quality/report`: the out-of-sample check (crates/quality `Report`), with when it was trained.
 async fn report(State(api): State<QualityApi>, headers: HeaderMap) -> ApiResult<Response> {
     owner(&api, headers).await?;
@@ -317,7 +324,7 @@ async fn report(State(api): State<QualityApi>, headers: HeaderMap) -> ApiResult<
     let mut v = serde_json::to_value(&kept.report).unwrap_or(Value::Null);
     v["trainedAt"] = json!(kept.trained_at);
     v["trainedOn"] = json!(kept.trained_on * DAY);
-    let names: HashMap<&str, &str> = tradoor_screens::RULES.iter().map(|r| (r.0, r.2)).chain([("top-picks", "Top Picks"), ("all", "Every screen")]).collect();
+    let names = screen_names();
     if let Some(rows) = v["filter"].as_array_mut() {
         for r in rows {
             let id = r["screen"].as_str().unwrap_or("").to_string();
@@ -412,6 +419,7 @@ mod tests {
         let (s, v) = get_json(api(q.clone(), Caller::Owner, true), &format!("?market=index:{}", first.symbol)).await;
         assert_eq!(s, StatusCode::OK);
         assert!(v["best"]["q"].is_number() && !v["screens"].as_array().unwrap().is_empty());
+        assert!(v["screens"][0]["name"].as_str().is_some_and(|n| !n.is_empty()));
         assert_eq!(get_json(api(q.clone(), Caller::Owner, true), "?market=index:NOPE_NS").await.0, StatusCode::NOT_FOUND);
         assert_eq!(get_json(api(q.clone(), Caller::Owner, true), "").await.0, StatusCode::BAD_REQUEST);
         let (s, v) = get_json(api(q.clone(), Caller::Owner, true), "/report").await;

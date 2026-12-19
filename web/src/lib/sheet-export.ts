@@ -16,6 +16,8 @@ export interface ExportAsk {
   screen: string;
   /** The markets as the panel shows them: filtered and sorted. */
   markets: readonly string[];
+  /** Setup quality by market (lib/quality), when the Screener shows it: a column of the CSV alone. */
+  quality?: Readonly<Record<string, number>>;
 }
 
 /** A file offered to the browser to keep. */
@@ -38,7 +40,7 @@ export async function exportCsv(ask: ExportAsk): Promise<{ files: number; stocks
   const a = await answerFor(ask);
   // A byte-order mark, so a spreadsheet reads the names as UTF-8.
   keep(
-    new Blob(['\uFEFF', sheetCsv(a.rows, extremeOf(a.screen.id))], {
+    new Blob(['\uFEFF', sheetCsv(a.rows, extremeOf(a.screen.id), ask.quality)], {
       type: 'text/csv;charset=utf-8',
     }),
     fileName(a.screen.name, a.asOf, 'csv'),

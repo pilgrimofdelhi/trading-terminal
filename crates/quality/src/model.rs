@@ -451,6 +451,7 @@ mod tests {
         let (top, bottom) = (&rep.lift[0].cell, &rep.lift[4].cell);
         assert!(top.hit > bottom.hit + 15.0, "{top:?} vs {bottom:?}");
         assert_eq!(rep.folds.len(), 5);
+        eprintln!("planted signal: AUC {:?}, top fifth {:?}, bottom {:?}, all {:?}, reliability {:?}", rep.auc, top, bottom, rep.lift[5].cell, rep.reliability);
         // Calibrated: each decile's prediction within a few points of what happened.
         let gap = rep.reliability.iter().map(|b| (b.predicted - b.actual).abs()).sum::<f64>() / rep.reliability.len() as f64;
         assert!(gap < 5.0, "{:?}", rep.reliability);
@@ -495,6 +496,7 @@ mod tests {
         let ds = made(900, 8, false, 4);
         let (model, rep) = train(&ds, &Options::default(), &AtomicBool::new(false)).unwrap();
         assert_eq!(rep.verdict, "no-lift", "{:?} {:?}", rep.auc, rep.lift);
+        eprintln!("noise: AUC {:?}, top fifth {:?}, all {:?}", rep.auc, rep.lift[0].cell, rep.lift[5].cell);
         assert!(!model.lift && rep.headline.starts_with("No reliable edge"));
     }
 
