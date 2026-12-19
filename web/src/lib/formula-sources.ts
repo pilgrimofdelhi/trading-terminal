@@ -98,8 +98,8 @@ export const BUILT_IN: Record<string, { name: string; about: string; keywords: s
     name: 'Trend Strength',
     where: 'own pane',
     category: 'Momentum',
-    about: 'How steeply the 21, 30, 50 and 100 EMAs climb or fall, each its change from the bar before in percent, smoothed: four areas from 0, in the theme’s up shades above and its down shades below. Their average gives the state in the corner (bullish momentum accelerating or fading, bearish momentum weakening or strengthening) and a dot at its 52-week high and low; each is an alert(…). Optionally of another timeframe’s candles (any of TradingView’s), as Pine’s request.security with lookahead off. A port of the TW - Trend Strength Pine script, as a Frost Script.',
-    keywords: 'trend strength slope ema 21 30 50 100 timeframe weekly security momentum accelerating fading weakening strengthening area 52 week dots alert tw pine tradingview frost script',
+    about: 'How steeply the 21, 30, 50 and 100 EMAs climb or fall, each its change from the bar before in percent, smoothed: four areas from 0, in the theme’s up shades above and its down shades below. Their average gives the state in the corner (bullish momentum accelerating or fading, bearish momentum weakening or strengthening), a dot at its 52-week high and low, each an alert(…), and a 50 EMA of it drawn as a line, as RSI Ribbon’s. Optionally of another timeframe’s candles (any of TradingView’s), as Pine’s request.security with lookahead off. A port of the TW - Trend Strength Pine script, as a Frost Script.',
+    keywords: 'trend strength slope ema 21 30 50 100 ema line average timeframe weekly security momentum accelerating fading weakening strengthening area 52 week dots alert tw pine tradingview frost script',
   },
   'tradoor.rsindex': {
     name: 'Relative strength vs index',

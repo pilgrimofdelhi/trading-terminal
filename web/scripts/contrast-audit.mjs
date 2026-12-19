@@ -41,7 +41,7 @@
 import { createRequire } from 'node:module';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
+import { drawingTextTab, mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -193,6 +193,8 @@ const SCENES = [
     await page.waitForTimeout(600);
   }],
   ['chart-style-menu', '.type-menu', { type: 'chart', volCandles: true }, click('.chart-type')],
+  // A drawing's settings on the Text tab: colour, size, Bold and Italic, its text and the two alignment lists.
+  ['drawing-text', '.dsettings', { type: 'chart' }, drawingTextTab],
   // Trading from a stock's chart on paper (trade/ChartTrade, docs/design/order-ticket.md v6): the BUY/SELL buttons, the
   // quick order popover, the full ticket's cards (a sell's too, with its broker's own fields under Advanced), its review
   // in the order preview card, a target in R.
@@ -400,6 +402,14 @@ const SCENES = [
     await page.locator('.study-settings button.swatchbtn').first().click({ timeout: 4000 });
     await page.waitForSelector('.cpop .cp-opacity', { timeout: 4000 });
     await page.waitForTimeout(400);
+  }],
+  // The info box's fields (components/InfoBoxSettings) from the gear on its legend row, with three of them off
+  // and a row moved: the settings, and the box shrunk beside them.
+  ['infobox-settings', '.info-settings, .chartcol .stock-info', { type: 'chart', legendShut: false, _doc: { infoBox: { hidden: ['sector', 'RVol', 'ATR'], order: ['RS', 'M.Cap'] } } }, async (page) => {
+    await page.waitForSelector('.chartcol .stock-info', { timeout: 8000 });
+    await page.locator('.chartcol .legend .layer', { hasText: 'Info box' }).first().locator('button[aria-label="Settings"]').click({ timeout: 4000, force: true });
+    await page.waitForSelector('.info-settings', { timeout: 4000 });
+    await page.waitForTimeout(600);
   }],
   ['mobile', 'body', { type: 'chart' }, async () => {}, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }],
   // The rail with the measure armed (its button picked, the steps over the chart), then a measure dragged out,

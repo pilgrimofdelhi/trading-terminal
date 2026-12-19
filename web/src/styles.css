@@ -1493,6 +1493,7 @@ table.venues tr.off td { color: var(--dim); }
 .dvis-quick { display: flex; gap: 8px; margin-top: 8px; }
 .dinput { height: 26px; min-width: 0; width: 120px; padding: 0 6px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; font-size: .75rem; }
 .dinput.narrow { width: 74px; }
+.dinput.narrow.place { width: 92px; }
 .dinput.when { width: 172px; }
 .dinput:focus { border-color: var(--primary); outline: 0; }
 .dinput:disabled { color: var(--dim); }
@@ -1530,6 +1531,9 @@ table.venues tr.off td { color: var(--dim); }
 .dbtn.primary { background: var(--text); border-color: var(--text); color: var(--bg); }
 .dbtn.icon { width: 36px; padding: 0; font-size: .6875rem; }
 .dbtn.on { border-color: var(--primary); color: var(--primary); }
+.dbtn.face { width: 28px; padding: 0; }
+.dbtn.bold { font-weight: 700; }
+.dbtn.italic { font-style: italic; font-family: Georgia, serif; }
 .dcolor { position: relative; display: inline-flex; }
 .swatchbtn { width: 26px; height: 26px; border: 1px solid var(--border); background: linear-gradient(var(--c), var(--c)), repeating-conic-gradient(#555 0 25%, #333 0 50%) 0 0 / 8px 8px; }
 .swatchbtn:hover { border-color: var(--muted); }
@@ -1603,6 +1607,17 @@ table.venues tr.off td { color: var(--dim); }
 .dsettings.study-settings { position: fixed; right: auto; z-index: 60; width: 390px; }
 .dsettings.study-settings > header { touch-action: none; }
 .dsettings.study-settings .dlabel { flex-basis: 136px; }
+/* The info box's fields (components/InfoBoxSettings): a box each, the rows moved with the arrows. */
+.dsettings.info-settings { width: 330px; }
+.dsettings.info-settings > header { cursor: default; }
+.info-settings .dplot { min-height: 26px; }
+.info-settings .dplot .dim { margin-left: 4px; font-size: .6875rem; }
+.info-settings .dplot .iconbtn { min-width: 26px; min-height: 24px; color: var(--muted); }
+.info-settings .dplot .iconbtn.up svg { transform: rotate(180deg); }
+.info-settings .dplot .iconbtn:disabled { opacity: .3; pointer-events: none; }
+.info-settings > footer { flex-wrap: wrap; }
+.info-settings .is-end { display: flex; gap: 8px; margin-left: auto; }
+@media (pointer: coarse) { .info-settings .dplot { min-height: 40px; } .info-settings .dplot .iconbtn { min-width: 40px; min-height: 36px; } }
 .dbits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10px; }
 .dplot { display: flex; align-items: center; gap: 6px; min-height: 28px; }
 .dplot-name { min-width: 0; color: var(--text); }

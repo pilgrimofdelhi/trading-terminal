@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { csvCell, dateLine, extremeOf, factsOf, fileName, fromExtreme, handleText, inOrder, median, paginate, price, sheetCsv, signed, tone, type SheetRow } from './sheet-rows.ts';
+import { csvCell, dateLine, extremeOf, factsOf, fileName, fromExtreme, handleText, heatOf, inOrder, median, paginate, price, sheetCsv, signed, tintShare, tone, type SheetRow } from './sheet-rows.ts';
 
 const row = (over: Partial<SheetRow>): SheetRow => ({
   market: 'index:AAA_NS',
@@ -91,10 +91,11 @@ Deno.test('a long list in pages as even as can be', () => {
   assertEquals(paginate(n(200)).flat(), n(200), 'every row once, in order');
 });
 
-Deno.test('the date as a sentence, the close or the time', () => {
+Deno.test('the date as a sentence, EOD or the time', () => {
   const asOf = Date.UTC(2026, 11, 18);
-  assertEquals(dateLine({ asOf }), 'Friday 18 December 2026, at the close');
-  assertEquals(dateLine({ asOf, live: true, builtAt: Date.UTC(2026, 11, 18, 9, 2) }), 'Friday 18 December 2026, at 14:32 IST');
+  assertEquals(dateLine({ asOf }), 'Friday 18 December 2026 / EOD');
+  assertEquals(dateLine({ asOf, live: true, builtAt: Date.UTC(2026, 11, 18, 9, 2) }), 'Friday 18 December 2026 / 14:32 IST');
+  assertEquals(dateLine({ asOf, live: true }), 'Friday 18 December 2026 / EOD', 'live with no time: the day alone');
 });
 
 Deno.test('files named for the screen, the day and the page', () => {
@@ -124,4 +125,57 @@ Deno.test('CSV cells are escaped, and formulas kept as text', () => {
   const [head, line] = csv.split('\r\n');
   assert(head!.startsWith('#,Stock,Symbol,Price,Market cap (Rs cr),From ATH %,At ATH,1M %,3M %,Sales YoY %,Profit YoY %'));
   assertEquals(line, '1,"Bajaj, Auto",AAA,100,123456.78,-16.67,no,5,10,20,30,Sep 2026,80,1.5,25,15,110,60,120,40,1,index:AAA_NS');
+});
+
+const near = (a: number, b: number) => Math.abs(a - b) < 1e-9;
+
+Deno.test('tints: each column on its own scale, clamped to ±1', () => {
+  const r = row({ ret1m: 10, ret3m: -70, salesYoy: 25, profitYoy: 140, rs: 85, rvol: 2.5 });
+  assert(near(heatOf(r, 'ret1m', 'ath'), 0.5), '10% a month of 20');
+  assertEquals(heatOf(r, 'ret3m', 'ath'), -1, '−70% in three months clamped');
+  assert(near(heatOf(r, 'salesYoy', 'ath'), 0.5), '25% of 50');
+  assertEquals(heatOf(r, 'profitYoy', 'ath'), 1, '140% clamped');
+  assert(near(heatOf(r, 'rs', 'ath'), 0.5), 'RS 85: (85 − 70) / 30');
+  assert(near(heatOf(row({ rs: 40 }), 'rs', 'ath'), -1));
+  assertEquals(heatOf(row({ rs: 20 }), 'rs', 'ath'), -1, 'RS under 40 clamped');
+  assert(near(heatOf(r, 'rvol', 'ath'), 0.5), 'RVol 2.5: (2.5 − 1.5) / 2');
+  assertEquals(heatOf(row({ rvol: 1.99 }), 'rvol', 'ath'), 0, 'under 2× no tint');
+  assert(near(heatOf(row({ rvol: 2 }), 'rvol', 'ath'), 0.25), 'from 2× a tint');
+  assertEquals(heatOf(row({ rvol: 9 }), 'rvol', 'ath'), 1);
+});
+
+Deno.test('tints: none for a figure not known, nor for zero', () => {
+  const r = row({ ret1m: null, ret3m: Number.NaN, salesYoy: null, profitYoy: null, rs: null, rvol: null, close: null });
+  for (const c of ['ret1m', 'ret3m', 'salesYoy', 'profitYoy', 'rs', 'rvol', 'extreme'] as const) assertEquals(heatOf(r, c, 'ath'), 0, c);
+  assertEquals(heatOf(row({ ret1m: 0 }), 'ret1m', 'ath'), 0);
+  assertEquals(tintShare(0), 0);
+  assertEquals(tintShare(Number.NaN), 0);
+});
+
+Deno.test('tints: the share of colour, 6% to 32%', () => {
+  assert(near(tintShare(1), 0.32));
+  assert(near(tintShare(-1), 0.32));
+  assert(near(tintShare(0.5), 0.19));
+  assert(near(tintShare(-3), 0.32), 'clamped');
+  assert(near(tintShare(0.001), 0.06026));
+});
+
+Deno.test('tints: under a high, at it the strongest; further off, the weaker side', () => {
+  // ATH 120, 52-week high 110; the day's high under both unless set.
+  const at = row({ dayHigh: 120, close: 118 });
+  assertEquals(heatOf(at, 'extreme', 'ath'), 1);
+  assertEquals(heatOf(row({ close: 117 }), 'extreme', 'ath'), 0.5, '2.5% under: within 3%');
+  assertEquals(heatOf(row({ close: 112 }), 'extreme', 'ath'), 0, '6.7% under: within 8%, no tint');
+  assertEquals(heatOf(row({ close: 100 }), 'extreme', 'ath'), -0.35, '16.7% under');
+  assertEquals(heatOf(row({ close: 108 }), 'extreme', 'high52'), 0.5, 'from the 52-week high');
+  assertEquals(heatOf(row({ close: 100 }), 'extreme', 'high52'), -0.35, '9.1% under the 52-week high');
+});
+
+Deno.test('tints: over the 52-week low, mirrored — at the low the weakest, well off it the stronger side', () => {
+  // The 52-week low 60; the day's low over it unless set.
+  assertEquals(heatOf(row({ close: 61, dayLow: 60 }), 'extreme', 'low52'), -1, 'at the low');
+  assertEquals(heatOf(row({ close: 61, dayLow: 60.5 }), 'extreme', 'low52'), -0.5, '1.7% over: within 3%');
+  assertEquals(heatOf(row({ close: 63, dayLow: 62 }), 'extreme', 'low52'), 0, '5% over: within 8%, no tint');
+  assertEquals(heatOf(row({ close: 80, dayLow: 79 }), 'extreme', 'low52'), 0.35, '33% over the low');
+  assertEquals(heatOf(row({ close: 80, low52: null }), 'extreme', 'low52'), 0, 'no low known');
 });

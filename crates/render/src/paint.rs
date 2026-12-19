@@ -58,7 +58,15 @@ pub struct TextCmd {
     /// A filled box behind the text, the way an axis badge is drawn.
     pub background: Option<Color>,
     pub clip: Option<Rect>,
+    /// Which way it runs, as a cosine and a sine: `(1, 0)` level, `(0, -1)` up
+    /// the screen. Turned about its anchor; a drawing's text along its line.
+    pub dir: (f32, f32),
+    /// [`BOLD`] and [`ITALIC`], or neither.
+    pub face: u8,
 }
+
+pub const BOLD: u8 = 1;
+pub const ITALIC: u8 = 2;
 
 /// A badge the platform draws for us — the venue's own mark, whose artwork the
 /// engine never holds. Only where, how big, and how strongly it shows.
@@ -459,7 +467,14 @@ impl Frame {
 
     #[allow(clippy::too_many_arguments)]
     pub fn text(&mut self, x: f32, y: f32, text: impl Into<String>, color: Color, align: Align, baseline: Baseline, size: f32, background: Option<Color>, clip: Option<Rect>) {
-        self.texts.push(TextCmd { x, y, text: text.into(), color, align, baseline, size, background, clip });
+        self.texts.push(TextCmd { x, y, text: text.into(), color, align, baseline, size, background, clip, dir: (1.0, 0.0), face: 0 });
+    }
+
+    /// The text just added, turned to run along `dir` and in `face`.
+    pub fn restyle_last(&mut self, dir: (f32, f32), face: u8) {
+        if let Some(t) = self.texts.last_mut() {
+            (t.dir, t.face) = (dir, face);
+        }
     }
 
     pub fn icon(&mut self, x: f32, y: f32, size: f32, alpha: u8, mark: u8, clip: Option<Rect>) {

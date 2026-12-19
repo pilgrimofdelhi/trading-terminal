@@ -49,6 +49,12 @@ const STUDY_KINDS = new Set(['avwap', 'vprofile', 'avprofile']);
 /** Closed shapes: a border and a background, as a zone has. */
 /** Marks drawn in one colour. */
 const MARK_KINDS = new Set(['barspattern', 'marker', 'markup', 'markdown', 'pricelabel', 'pricenote', 'pin', 'flag']);
+/** Where a kind's text sits before an alignment is chosen, as the engine has it
+ *  (`text_default`): none for a kind whose text takes no alignment. */
+const ALONG = new Set(['trendline', 'channel', 'regression', 'flat', 'disjoint', 'pitchfork', 'schiff', 'mschiff', 'fibfan', 'gannbox', 'gannfan']);
+const MIDDLE = new Set(['rotrect', 'disk', 'ellipse', 'triangle', 'arc', 'curve', 'dcurve', 'fib', 'fibext']);
+const textPlace = (kind: string): [string, string] | null =>
+  kind === 'vertical' ? ['top', 'right'] : ALONG.has(kind) ? ['top', 'center'] : MIDDLE.has(kind) ? ['middle', 'center'] : ['rect', 'measure', 'horizontal', 'cross', 'ray'].includes(kind) ? ['top', 'left'] : null;
 const SHAPE_KINDS = new Set(['rotrect', 'disk', 'ellipse', 'triangle', 'regression', 'flat', 'disjoint', 'pitchfork', 'schiff', 'mschiff', 'gannbox', 'xabcd', 'cypher', 'headshoulders', 'abcd', 'tripattern', 'threedrives', 'timecycles']);
 
 export function DrawingSettings(props: {
@@ -235,8 +241,10 @@ export function DrawingSettings(props: {
             <SettingRow label="Text">
               <ColorField value={str('textColor', '#2962ff')} onChange={(v) => set('textColor', v)} />
               <SizeSelect value={num('textSize', 14)} onChange={(v) => set('textSize', v)} />
+              <Faces flag={flag} set={set} />
             </SettingRow>
-            <textarea class="dtext" rows={4} value={label() ?? ''} onInput={(e) => setLabel(e.currentTarget.value)} />
+            <textarea class="dtext" rows={4} aria-label={tl('Text')} value={label() ?? ''} onInput={(e) => setLabel(e.currentTarget.value)} />
+            <Wrap flag={flag} num={num} set={set} />
             <SettingRow label="Background">
               <input type="checkbox" checked={str('textBg') !== ''} onChange={(e) => set('textBg', e.currentTarget.checked ? '#2962ff33' : '')} />
               <Show when={str('textBg') !== ''}>
@@ -350,8 +358,18 @@ export function DrawingSettings(props: {
           <SettingRow label="Text">
             <ColorField value={str('textColor', str('color', '#2962ff'))} onChange={(v) => set('textColor', v)} />
             <SizeSelect value={num('textSize', 11)} onChange={(v) => set('textSize', v)} />
+            <Faces flag={flag} set={set} />
           </SettingRow>
-          <textarea class="dtext" rows={3} placeholder={tl('Add text')} value={label() ?? ''} onInput={(e) => setLabel(e.currentTarget.value)} />
+          <textarea class="dtext" rows={3} placeholder={tl('Add text')} aria-label={tl('Text')} value={label() ?? ''} onInput={(e) => setLabel(e.currentTarget.value)} />
+          <Show when={textPlace(kind)}>
+            {(at) => (
+              <SettingRow label="Text alignment">
+                {where('textV', at()[0], DOWN, str, set, 'Vertical alignment')}
+                {where('textH', at()[1], ACROSS, str, set, 'Horizontal alignment')}
+              </SettingRow>
+            )}
+          </Show>
+          <Wrap flag={flag} num={num} set={set} box={kind === 'rect' || kind === 'measure' || MIDDLE.has(kind)} />
         </Show>
 
         <Show when={tab() === 'coordinates'}>
@@ -508,10 +526,11 @@ function VwapInputs(props: Read) {
   );
 }
 
-function NumberField(props: { value: number; min: number; max: number; step?: number; onChange(v: number): void }) {
+function NumberField(props: { value: number; min: number; max: number; step?: number; label?: string; onChange(v: number): void }) {
   return (
     <input
       class="dinput narrow"
+      aria-label={props.label && tl(props.label)}
       type="number"
       min={props.min}
       max={props.max}
@@ -629,6 +648,37 @@ const DASHES: { value: Dash; label: string }[] = [
 const ACROSS = ['left', 'center', 'right'] as const;
 const DOWN = ['top', 'middle', 'bottom'] as const;
 
+/** One of a place's lists: top, middle, bottom, or left, center, right. */
+const where = (key: string, fallback: string, options: readonly string[], str: (k: string, f?: string) => string, set: (k: string, v: string) => void, tip?: string) => (
+  <select class="dinput narrow place" aria-label={tip && tl(tip)} data-tip={tip} value={str(key, fallback)} onChange={(e) => set(key, e.currentTarget.value)}>
+    <For each={options}>{(o) => <option value={o}>{tl(o[0]!.toUpperCase() + o.slice(1))}</option>}</For>
+  </select>
+);
+
+/** TradingView's "Text wrap": a box's text to its inside, any other's to a width. */
+const Wrap = (p: { flag(k: string): boolean; num(k: string, f: number): number; set(k: string, v: boolean | number): void; box?: boolean }) => (
+  <SettingRow label="Wrap text">
+    <input type="checkbox" aria-label={tl('Wrap text')} checked={p.flag('wrap')} onChange={(e) => p.set('wrap', e.currentTarget.checked)} />
+    <Show when={!p.box && p.flag('wrap')}>
+      <NumberField label="Wrap width" value={p.num('wrapW', 240)} min={20} max={2000} step={10} onChange={(v) => p.set('wrapW', v)} />
+      px
+    </Show>
+  </SettingRow>
+);
+
+/** Bold and italic, as toggles. */
+function Faces(props: { flag(key: string): boolean; set(key: string, v: boolean): void }) {
+  return (
+    <For each={[['bold', 'B', 'Bold'], ['italic', 'I', 'Italic']] as const}>
+      {([key, mark, name]) => (
+        <button class={`dbtn face ${key}`} classList={{ on: props.flag(key) }} aria-pressed={props.flag(key)} aria-label={tl(name)} data-tip={name} onClick={() => props.set(key, !props.flag(key))}>
+          {mark}
+        </button>
+      )}
+    </For>
+  );
+}
+
 /** A fib's style: its trend line, levels line, extension, 24 levels in two
  *  columns, one colour for all, background, reverse, labels, text and log levels. */
 function FibStyle(props: {
@@ -645,11 +695,6 @@ function FibStyle(props: {
   const dash = (): Dash => levels().find((l) => l.on)?.dash ?? 'solid';
   const fill = () => splitColor(props.str('fill', '#2962ff14'));
   const half = () => Math.ceil(levels().length / 2);
-  const where = (key: string, fallback: string, options: readonly string[]) => (
-    <select class="dinput narrow" value={props.str(key, fallback)} onChange={(e) => props.set(key, e.currentTarget.value)}>
-      <For each={options}>{(o) => <option value={o}>{tl(o[0]!.toUpperCase() + o.slice(1))}</option>}</For>
-    </select>
-  );
   return (
     <>
       <div class="drow">
@@ -726,14 +771,14 @@ function FibStyle(props: {
         </div>
       </div>
       <SettingRow label="Labels">
-        {where('labelH', 'left', ACROSS)}
-        {where('labelV', 'top', DOWN)}
+        {where('labelH', 'left', ACROSS, props.str, props.set)}
+        {where('labelV', 'top', DOWN, props.str, props.set)}
       </SettingRow>
       <div class="drow">
         <Check label="Text" checked={props.flag('textOn', true)} onChange={(v) => props.set('textOn', v)} />
         <div class="dctl fibctl">
-          {where('textH', 'center', ACROSS)}
-          {where('textV', 'middle', DOWN)}
+          {where('textH', 'center', ACROSS, props.str, props.set)}
+          {where('textV', 'middle', DOWN, props.str, props.set)}
         </div>
       </div>
       <SettingRow label="Font size">

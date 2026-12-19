@@ -9,7 +9,7 @@ import { readPref, writePref } from './prefs';
 
 const AVATAR = 'export-avatar';
 const HANDLE = 'export-handle';
-/** Across, in pixels: twice the 40 the picture shows it at, with room to spare. */
+/** Across, in pixels: more than twice the 50 the picture shows it at. */
 export const AVATAR_PX = 160;
 /** A picture larger than this is not read. */
 export const AVATAR_MAX_BYTES = 20 * 1024 * 1024;

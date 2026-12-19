@@ -1,6 +1,6 @@
 //! The text layer: a 2D canvas over the GPU one.
 
-use tradoor_render::{Align, Baseline, Color, Frame, Rect};
+use tradoor_render::{Align, Baseline, Color, Frame, Rect, BOLD, ITALIC};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{OffscreenCanvas, OffscreenCanvasRenderingContext2d as Ctx, Path2d};
 
@@ -30,7 +30,11 @@ pub struct TextLayer {
 }
 
 fn font(size: f32, bold: bool) -> String {
-    format!("{}{}px ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", if bold { "bold " } else { "" }, tradoor_core::format::plain(f64::from(size)))
+    face_font(size, if bold { BOLD } else { 0 })
+}
+
+fn face_font(size: f32, face: u8) -> String {
+    format!("{}{}{}px ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", if face & ITALIC != 0 { "italic " } else { "" }, if face & BOLD != 0 { "bold " } else { "" }, tradoor_core::format::plain(f64::from(size)))
 }
 
 impl TextLayer {
@@ -135,7 +139,7 @@ impl TextLayer {
         let ctx = &self.ctx;
         let mut clip: Option<Rect> = None;
         // What the canvas holds now; none where a restore may have put back another.
-        let mut size: Option<f32> = None;
+        let mut size: Option<(f32, u8)> = None;
         let mut align: Option<Align> = None;
         let mut baseline: Option<Baseline> = None;
         let mut color: Option<Color> = None;
@@ -153,9 +157,10 @@ impl TextLayer {
                 }
                 clip = t.clip;
             }
-            if size != Some(t.size) {
-                ctx.set_font(&font(t.size, self.bold));
-                size = Some(t.size);
+            let face = t.face | if self.bold { BOLD } else { 0 };
+            if size != Some((t.size, face)) {
+                ctx.set_font(&face_font(t.size, face));
+                size = Some((t.size, face));
             }
             if align != Some(t.align) {
                 ctx.set_text_align(match t.align {
@@ -173,7 +178,17 @@ impl TextLayer {
                 });
                 baseline = Some(t.baseline);
             }
-            let (x, y) = (f64::from(t.x), f64::from(t.y));
+            // Turned text is drawn about its anchor, the canvas turned under it: a
+            // save and restore keep the font, alignment and colour set before.
+            let turned = t.dir != (1.0, 0.0);
+            let (x, y) = if turned {
+                ctx.save();
+                let (c, s) = (f64::from(t.dir.0), f64::from(t.dir.1));
+                let _ = ctx.transform(c, s, -s, c, f64::from(t.x), f64::from(t.y));
+                (0.0, 0.0)
+            } else {
+                (f64::from(t.x), f64::from(t.y))
+            };
             if let Some(bg) = t.background {
                 let width = ctx.measure_text(&t.text).map_or(0.0, |m| m.width());
                 let left = match t.align {
@@ -196,6 +211,11 @@ impl TextLayer {
                 color = Some(t.color);
             }
             let _ = ctx.fill_text(&t.text, x, y);
+            if turned {
+                ctx.restore();
+                // The fill set inside is undone with the turn.
+                color = None;
+            }
         }
         if clip.is_some() {
             ctx.restore();

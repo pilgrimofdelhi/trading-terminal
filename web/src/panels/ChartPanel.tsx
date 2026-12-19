@@ -3,7 +3,7 @@
  * the DOM around them — toolbar, drawing rail, legend, menus — and forwards
  * pointer input.
  */
-import { batch, createEffect, createMemo, createResource, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
+import { batch, createEffect, createMemo, createResource, createSignal, For, Index, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { lazy } from '../lib/lazy';
 import { pricePick, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, paperShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setSectionOpen, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
 import { Brand } from '../components/Brand';
@@ -36,11 +36,12 @@ import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from
 import { candleStyles, CHART_THEME, LEGEND, UI_THEME, volumeCandleStyles, WATERMARK } from '../lib/theme';
 import { contrastLib } from '../lib/contrast-lazy';
 import { isRs, legendShows } from '../lib/rs-index';
-import { circuitOf, classLine, facts, healthOf, resultsFact, withCircuit } from '../lib/stock-info';
+import { circuitOf, facts, healthOf, resultsFact, withCircuit } from '../lib/stock-info';
 import { watchRvol, withLiveRvol, type RvolReading } from '../lib/rvol';
 import { authHeaders, session } from '../lib/owner';
 import { loadMtf, mtfChip, mtfOf } from '../lib/mtf';
 import { financialsOf, keyFigures } from '../lib/financials';
+import { shownFacts } from '../lib/info-fields';
 import { calendarOf, nextResults, whenFrom } from '../lib/calendar';
 /** Loaded once a watermark is turned on: most charts never need it. */
 const Watermark = lazy(() => import('../components/Watermark'));
@@ -90,6 +91,9 @@ const TradeMenu = lazy(() => import('../trade/ChartTrade').then((m) => ({ defaul
 const PhoneDesktops = lazy(() => import('../components/Desktops').then((m) => ({ default: m.PhoneDesktops })));
 const DrawingSettings = lazy(() => import('../components/DrawingSettings').then((m) => ({ default: m.DrawingSettings })));
 const StudySettings = lazy(() => import('../components/StudySettings').then((m) => ({ default: m.StudySettings })));
+/** Loaded with the first stock chart that shows its info box. */
+const StockInfoBox = lazy(() => import('../components/StockInfoBox'));
+const InfoBoxSettings = lazy(() => import('../components/StudySettings').then((m) => ({ default: m.InfoBoxSettings })));
 const AlertStyleSettings = lazy(() => import('../components/AlertStyleSettings').then((m) => ({ default: m.AlertStyleSettings })));
 const ORDER_MOVES: [OrderMove, string][] = [
   ['front', 'Bring to front'],
@@ -450,6 +454,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const sid = chart.id;
   // Offered outside the chart too: the alert form's rule lines.
   createEffect(() => publishStudies(id, studies()));
+  // A new market, timeframe or set of studies: the legend's figures may shrink again (`hold`).
+  createEffect(on([market, timeframe, () => props.panel.studies], () => box?.querySelectorAll<HTMLElement>('.legend .held').forEach((el) => el.style.removeProperty('min-width')), { defer: true }));
   const price = () => {
     const p = lastPrice(id);
     return p && p.market === market() ? p : null;
@@ -548,6 +554,14 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     () => (!props.panel.infoShut && stockExchange(market()) ? true : null),
     () => calendarOf().catch(() => []),
   );
+  // Which of its fields the box shows, one choice for every chart (lib/info-fields, the Info box row's gear).
+  const infoOn = (field: string) => !doc.infoBox?.hidden.includes(field);
+  const infoRows = () => {
+    const h = stockHealth();
+    return h ? shownFacts([...withLiveRvol(withCircuit(facts(h), circuitAnswer(), price()?.price), liveRvol()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : []), ...[resultsFact(eventList())].filter((f): f is NonNullable<typeof f> => f !== null), ...nextResultsFact()], doc.infoBox) : [];
+  };
+  /** Nothing left to show, every field turned off: the box hides itself and its legend row says so. */
+  const infoEmpty = () => !!stockHealth() && !infoRows().length && !infoOn('sector') && !(infoOn('mtf') && mtfState());
   const nextResultsFact = () => {
     const m = nextResults(meetings.error ? [] : (meetings() ?? []), market());
     return m ? [{ label: 'Next results', value: whenFrom(m.at), tip: `NSE lists its board meeting: ${m.purpose}`, tone: 'up' as const }] : [];
@@ -1917,24 +1931,34 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** A name with its settings after it, or the name alone: `Stochastics 80 20 …` is `Stochastics`. */
   const named = (label: string) => (shows(LEGEND.inputs) ? label : label.replace(/(\s+[-+]?[\d.,/]+%?)+$/, '').replace(/ [\d/]+ ribbon$/, ' ribbon') || label);
 
-  /** A study's row in a legend: its name, its figures, and its buttons. */
-  const studyRow = (s: StudyMeta) => (
-    <LayerRow
-      label={named(tl(s.label))}
-      off={s.hidden}
-      locked={chartView().lockIndicators}
-      onToggle={() => toggleLayer(s.id)}
-      // The strategy tester's rows: taken off by the tester, set in it.
-      onRemove={() => (s.id === 'bt' ? patchTester({ open: false, alerts: false }) : s.id === 'bt-trades' ? patchTester({ draw: false }) : removeStudy(s.id))}
-      onSettings={() => (s.id.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : editStudy(s.id))}
-      // VWAP levels are read off their labels: two dozen figures would fill the row.
-      bg={props.panel.chartTheme?.background}
-      // Relative strength vs index: its index and chart type to pick from on the row.
-      extra={isRs(s.id) && !s.hidden && !chartView().lockIndicators ? <RsLegendPick panel={props.panel} id={s.id} /> : undefined}
-      values={s.hidden || !shows(LEGEND.values) || s.id.startsWith('vwaplevels') ? [] : s.lines.filter((line) => legendShows(s.id, line.label) && !plotStyle(props.panel.studyStyles, s.id, line.id.slice(s.id.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
-      stats={s.hidden || !shows(LEGEND.values) || plotStyle(props.panel.studyStyles, s.id, 'stats').off ? [] : s.stats}
-    />
-  );
+  /**
+   * A study's row in a legend: its name, its figures, and its buttons. Keyed by
+   * the study's id, not its object: the engine sends the list afresh whenever a
+   * study's label or stats change, and rows keyed by the object were all built
+   * again, under the pointer too (the legend flickered, 2026-12-19).
+   */
+  const studyRow = (sid: string) => {
+    let last!: StudyMeta;
+    const study = () => (last = studies().find((x) => x.id === sid) ?? last);
+    const off = createMemo(() => study().hidden);
+    return (
+      <LayerRow
+        label={named(tl(study().label))}
+        off={off()}
+        locked={chartView().lockIndicators}
+        onToggle={() => toggleLayer(sid)}
+        // The strategy tester's rows: taken off by the tester, set in it.
+        onRemove={() => (sid === 'bt' ? patchTester({ open: false, alerts: false }) : sid === 'bt-trades' ? patchTester({ draw: false }) : removeStudy(sid))}
+        onSettings={() => (sid.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : editStudy(sid))}
+        // VWAP levels are read off their labels: two dozen figures would fill the row.
+        bg={props.panel.chartTheme?.background}
+        // Relative strength vs index: its index and chart type to pick from on the row.
+        extra={isRs(sid) && !off() && !chartView().lockIndicators ? <RsLegendPick panel={props.panel} id={sid} /> : undefined}
+        values={off() || !shows(LEGEND.values) || sid.startsWith('vwaplevels') ? [] : study().lines.filter((line) => legendShows(sid, line.label) && !plotStyle(props.panel.studyStyles, sid, line.id.slice(sid.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
+        stats={off() || !shows(LEGEND.values) || plotStyle(props.panel.studyStyles, sid, 'stats').off ? [] : study().stats}
+      />
+    );
+  };
 
   /** A finger off the glass; true when the chart should hear nothing of it. */
   const lift = (e: PointerEvent) => {
@@ -2620,32 +2644,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             {(d) => <DrawingToolbar drawing={d()} onRestyle={(patch) => restyle(d(), patch)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
           </Show>
           {/* An Indian stock's info box, top right of the price pane (lib/stock-info); "Info" in the header shows and hides it. */}
-          <Show when={!props.panel.infoShut && stockHealth()}>
-            {(h) => (
-              <div class="stock-info" style={infoBoxPlace(props.panel.axisLeft || axisX() <= 0 ? '8px' : `${(box?.clientWidth ?? 0) - axisX() + 8}px`)} onPointerDown={(e) => e.stopPropagation()}>
-                <div class="si-head">
-                  <span class="si-class" data-tip={(h().themes ?? []).length ? `Themes: ${(h().themes ?? []).join(', ')}` : 'Sector · industry'}>{classLine(h()) || '—'}</span>
-                  <Show when={mtfState()}>
-                    {(c) => (
-                      <span class="mtf-chip" classList={{ 'mtf-on': c().on, 'mtf-off': !c().on }} data-tip={c().tip}>
-                        {c().text}
-                      </span>
-                    )}
-                  </Show>
-                  <button class="iconbtn" aria-label={tl('Hide')} data-tip="Hide the box — “Info” in the chart’s header brings it back" onClick={() => patchPanel(id, { infoShut: true })}>
-                    <Icon name="close" size={9} />
-                  </button>
-                </div>
-                <For each={[...withLiveRvol(withCircuit(facts(h()), circuitAnswer(), price()?.price), liveRvol()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : []), ...[resultsFact(eventList())].filter((f): f is NonNullable<typeof f> => f !== null), ...nextResultsFact()]}>
-                  {(f) => (
-                    <div class="si-row" data-tip={f.tip}>
-                      <span>{tl(f.label)}</span>
-                      <b class={[f.tone, 'cls' in f ? f.cls : undefined].filter(Boolean).join(' ')}>{f.value}</b>
-                    </div>
-                  )}
-                </For>
-              </div>
-            )}
+          <Show when={!props.panel.infoShut && !infoEmpty() && stockHealth()}>
+            {(h) => <StockInfoBox health={h()} rows={infoRows()} sector={infoOn('sector')} mtf={infoOn('mtf') ? mtfState() : null} style={infoBoxPlace(props.panel.axisLeft || axisX() <= 0 ? '8px' : `${(box?.clientWidth ?? 0) - axisX() + 8}px`)} onHide={() => patchPanel(id, { infoShut: true })} />}
           </Show>
           {/* Stonky's logo, bottom left of the price pane where the engine says it has room; a picture of the chart carries it too (lib/capture-title). */}
           <Show when={legend()?.mark}>{(m) => <span class="chart-logo" aria-hidden="true" style={{ left: `${m().x}px`, top: `${m().y}px` }} />}</Show>
@@ -2779,19 +2779,22 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                   <>
                     {/* Each figure apart from its letter, coloured as its bar: run together, O3.2316H… was hard to read. */}
                     <span class="num ohlc" classList={{ bull: l().up, bear: !l().up }}>
-                      <For each={l().ohlc.split(/\s+/)}>
+                      {/* By place, not by text: only the figures change as the crosshair moves, each as wide as it has been. */}
+                      <Index each={l().ohlc.split(/\s+/)}>
                         {(part) => (
-                          <span>
-                            <i>{part[0]}</i>
-                            {part.slice(1)}
+                          <span ref={hold}>
+                            <i>{part()[0]}</i>
+                            {part().slice(1)}
                           </span>
                         )}
-                      </For>
+                      </Index>
                     </span>
-                    <span class="num" classList={{ bull: l().up, bear: !l().up }}>
+                    <span class="num" ref={hold} classList={{ bull: l().up, bear: !l().up }}>
                       {l().change}
                     </span>
-                    <span class="num dim vol">{l().volume}</span>
+                    <span class="num dim vol" ref={hold}>
+                      {l().volume}
+                    </span>
                   </>
                 )}
               </Show>
@@ -2803,10 +2806,10 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               <For each={layers()}>{(layer) => <LayerRow label={named(layerLabel(layer.id, layer.label))} off={hidden().has(layer.id) || chartView().hideIndicators} locked={chartView().lockIndicators} onToggle={() => toggleLayer(layer.id)} onRemove={() => removeLayer(layer.id)} onSettings={() => editStudy(layer.id)} />}</For>
               {/* An Indian stock's info box, turned on and off from its eye like an indicator. */}
               <Show when={stockExchange(market())}>
-                <LayerRow label={tl('Info box')} off={!!props.panel.infoShut} locked={chartView().lockIndicators} onToggle={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })} />
+                <LayerRow label={!props.panel.infoShut && infoEmpty() ? 'Info box (no fields)' : 'Info box'} off={!!props.panel.infoShut} locked={chartView().lockIndicators} onToggle={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })} onSettings={() => editStudy('@info')} />
               </Show>
             </Show>
-            <For each={props.panel.legendShut ? [] : topStudies()}>{(s) => studyRow(s)}</For>
+            <For each={props.panel.legendShut ? [] : topStudies().map((s) => s.id)}>{studyRow}</For>
             {/* The list's own handle, under it: folded, the count is all that
                 says what is down there. */}
             <Show when={folded() > 0}>
@@ -2841,7 +2844,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               <>
                 <Show when={!props.panel.legendShut}>
                   <div class="legend pane-legend" style={{ top: `${(paneTops().get(group) ?? 0) + 3}px`, left: plotLeft() ? `${plotLeft() + 6}px` : undefined }}>
-                    <For each={paneStudies(group)}>{(s) => studyRow(s)}</For>
+                    <For each={paneStudies(group).map((s) => s.id)}>{studyRow}</For>
                   </div>
                 </Show>
                 <Show when={!props.panel.legendShut || maxed() === group}>
@@ -3147,7 +3150,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       </div>
 
       <Show when={studyEditing()?.panelId === id && studyEditing()!.id} keyed>
-        {(target) => <StudySettings panel={props.panel} target={target} meta={(study) => studies().find((s) => s.id === study)} anchor={box} onClose={() => setStudyEditing(null)} />}
+        {/* The info box's fields open here too, as its gear's: one settings box at a time. */}
+        {(target) => target === '@info' ? <InfoBoxSettings anchor={box} onClose={() => setStudyEditing(null)} /> : <StudySettings panel={props.panel} target={target} meta={(study) => studies().find((s) => s.id === study)} anchor={box} onClose={() => setStudyEditing(null)} />}
       </Show>
       <Show when={settingsOpen()}>
         <ChartSettings panel={props.panel} auto={autoScale()} autoScale={() => send({ t: 'autoScale', id: sid })} onClose={() => setSettingsOpen(false)} />
@@ -3286,6 +3290,27 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   );
 }
 
+/**
+ * A legend's figure keeps the widest it has been on this chart: digits come and
+ * go as the crosshair moves (9.87 to 10.12, — to 27.419), and each change moved
+ * everything after it on the row, the eye, settings and remove buttons too, out
+ * from under the pointer: the row's hover box jumped and flickered (2026-12-19).
+ * Measured, not counted in `ch`, as signs, letters and dashes are not a digit wide.
+ * ChartPanel lets them shrink again on a new market, timeframe or study list.
+ */
+const holder = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver((seen) => {
+  for (const e of seen) {
+    const el = e.target as HTMLElement;
+    const wide = Math.ceil(e.borderBoxSize?.[0]?.inlineSize ?? el.offsetWidth);
+    if (wide > (Number.parseFloat(el.style.minWidth) || 0)) el.style.minWidth = `${wide}px`;
+  }
+});
+function hold(el: HTMLElement): void {
+  el.classList.add('held');
+  holder?.observe(el);
+  onCleanup(() => holder?.unobserve(el));
+}
+
 /** A study's figure in the legend, in its line's colour moved as little as it takes to read at 4.5:1 on the chart. */
 function legendColour(colour: string, own?: string): string {
   const lib = contrastLib();
@@ -3329,13 +3354,14 @@ function LayerRow(props: {
       </span>
       {props.extra}
       {/* After the first figure the rest are extra: a narrow chart leaves them out (styles.css). */}
-      <For each={props.values ?? []}>
+      {/* By place: the figures' text changes, the spans stay, each as wide as it has been. */}
+      <Index each={props.values ?? []}>
         {(v, i) => (
-          <span class="val" classList={{ extra: i() > 0 }} style={{ color: legendColour(v.color, props.bg) }}>
-            {v.text()}
+          <span class="val" ref={hold} classList={{ extra: i > 0 }} style={{ color: legendColour(v().color, props.bg) }}>
+            {v().text()}
           </span>
         )}
-      </For>
+      </Index>
       <For each={props.stats ?? []}>
         {(s) => (
           <span class="dim">

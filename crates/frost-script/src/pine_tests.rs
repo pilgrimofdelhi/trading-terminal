@@ -140,6 +140,24 @@ fn pine_ema(xs: &[f64], len: usize) -> Vec<f64> {
     pine_smooth(xs, len, 2.0 / (len as f64 + 1.0))
 }
 
+/// An EMA written out as a plain loop over the bars, apart from `pine_smooth`: na until the
+/// first `len` values (na ones skipped), seeded with their average, then 2/(len+1) of each new one.
+fn plain_ema(xs: &[f64], len: usize) -> Vec<f64> {
+    let k = 2.0 / (len as f64 + 1.0);
+    let first = xs.iter().position(|x| !x.is_nan()).unwrap_or(xs.len());
+    let mut out = vec![f64::NAN; xs.len()];
+    if first + len > xs.len() {
+        return out;
+    }
+    let mut e = xs[first..first + len].iter().sum::<f64>() / len as f64;
+    out[first + len - 1] = e;
+    for i in first + len..xs.len() {
+        e = k * xs[i] + (1.0 - k) * e;
+        out[i] = e;
+    }
+    out
+}
+
 /// Pine's ta.rsi: Wilder's (ta.rma) averages of the rises and falls.
 fn pine_rsi(xs: &[f64], len: usize) -> Vec<f64> {
     let change: Vec<f64> = (0..xs.len())
@@ -648,6 +666,24 @@ fn trend_strength_is_pine_s_slopes_with_its_state_and_climaxes() {
         marked += usize::from(avg[i] == hi[i]) + usize::from(avg[i] == lo[i]);
     }
     assert!(marked > 3);
+    // The EMA of the average slope, a line over the areas in the theme's foreground, as RSI Ribbon's of its RSI.
+    let ema = line(&out, "EMA");
+    close_to("EMA", &ema.values, &plain_ema(&avg, 50), 1e-9);
+    assert_eq!((ema.style, ema.color.map(rgb), ema.width), (PlotStyle::Line, Some(rgb(tok("themefore"))), 2.0));
+    let at = |t: &str| out.plots.iter().position(|p| p.title == t).unwrap();
+    assert!(at("EMA") > at("EMA 4") && at("EMA") < at("52W high"), "drawn over the areas, under the dots");
+    // Its settings after the timeframe, so a chart saved before them takes their defaults.
+    let names: Vec<String> = describe(src("trendstrength")).unwrap().inputs.into_iter().map(|i| i.name).collect();
+    assert_eq!(names[8..], ["resolution", "ema_len", "ema_smooth_type", "ema_smooth_len", "show_ema", "ema_color"]);
+    // Smoothed again by an SMA of 3, and taken away.
+    let nan = f64::NAN;
+    let sma = k.run("trendstrength", &[21.0, 30.0, 50.0, 100.0, 5.0, 1.0, nan, nan, 0.0, 20.0, 2.0, 3.0, 1.0]);
+    let e20 = plain_ema(&avg, 20);
+    let want: Vec<f64> = (0..e20.len()).map(|i| if i < 2 { nan } else { (e20[i] + e20[i - 1] + e20[i - 2]) / 3.0 }).collect();
+    close_to("EMA smoothed", &line(&sma, "EMA").values, &want, 1e-9);
+    let off = k.run("trendstrength", &[21.0, 30.0, 50.0, 100.0, 5.0, 1.0, nan, nan, 0.0, 50.0, 0.0, 2.0, 0.0]);
+    assert!(line(&off, "EMA").values.iter().all(|v| v.is_nan()), "Show EMA off");
+    assert!(line(&off, "EMA 1").values.iter().zip(&line(&out, "EMA 1").values).all(|(a, b)| a.to_bits() == b.to_bits()));
     // The state on the last fifth bar, as Pine's table is set.
     let n = close.len() - 1;
     let at = n - n % 5;
@@ -692,7 +728,7 @@ fn trend_strength_on_a_week_s_candles_is_trend_strength_run_on_weekly_candles() 
     let on_weeks = weekly.run("trendstrength", &[]);
     assert_eq!(out.title.as_deref(), Some("Trend Strength · W"));
     let n = close.len();
-    for t in ["EMA 1", "EMA 2", "EMA 3", "EMA 4"] {
+    for t in ["EMA 1", "EMA 2", "EMA 3", "EMA 4", "EMA"] {
         let (day, week) = (&line(&out, t).values, &line(&on_weeks, t).values);
         for (i, got) in day.iter().enumerate() {
             // Lookahead off: a week's value from its last day, the week before's until then.

@@ -274,6 +274,9 @@ export function answer(path, q) {
       if (/^\d+[mh]$/.test(q.get('interval') ?? '')) return intraday(q.get('symbol') || 'X', q.get('interval'), q.get('end') ? Number(q.get('end')) : NOW + 1, Math.min(Number(q.get('limit')) || 500, 5_000));
       if (q.get('end') || Number(q.get('limit')) > 400) return history(q.get('symbol') || 'X', q.get('end') ? Number(q.get('end')) : null, Math.min(Number(q.get('limit')) || 500, 2_000));
       return candles(q.get('symbol') || 'X', Math.min(Number(q.get('limit')) || 260, 400));
+    // No drawings yet, the server up: the drawing tools on, as with a server.
+    case '/api/drawings':
+      return { count: 0, drawings: [] };
     case '/api/stock-health':
       return { stocks: health1 };
     case '/api/financials':
@@ -509,3 +512,36 @@ export async function mockRoutes(context, base) {
 }
 
 export const MOCK_STOCK = 'index:MACPOWER_NS';
+
+/**
+ * A drawing's settings on its Text tab, for the audits: a server that keeps
+ * the drawings made, a horizontal ray drawn (Alt+J), its settings by a double
+ * click, its text "Previous ATH", Right and Bold, wrapped (its width shown).
+ */
+export async function drawingTextTab(page) {
+  const list = [];
+  await page.context().route('**/api/drawings**', (route) => {
+    const req = route.request();
+    if (req.method() === 'GET') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ count: list.length, drawings: list }) });
+    const body = req.postDataJSON?.() ?? {};
+    const id = Number(new URL(req.url()).pathname.split('/')[3]);
+    let d = list.find((x) => x.id === id);
+    if (d) Object.assign(d, body);
+    else list.push((d = { id: list.length + 1, market: MOCK_STOCK, timeframe: '1d', label: null, style: {}, createdAt: NOW, ...body }));
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ drawing: d }) });
+  });
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const [x, y] = [box.x + box.width * 0.3, box.y + box.height * 0.55];
+  await page.mouse.click(box.x + 30, box.y + box.height - 60);
+  await page.keyboard.press('Alt+KeyJ');
+  await page.mouse.click(x, y);
+  await page.waitForTimeout(600);
+  await page.mouse.dblclick(x + Math.min(120, box.width * 0.2), y);
+  await page.waitForSelector('.dsettings', { timeout: 4000 });
+  await page.locator('.dsettings [role="tab"]', { hasText: 'Text' }).first().click();
+  await page.locator('.dsettings textarea').fill('Previous ATH');
+  await page.locator('.dsettings select[aria-label="Horizontal alignment"]').selectOption('right');
+  await page.locator('.dsettings button[aria-label="Bold"]').click();
+  await page.locator('.dsettings input[aria-label="Wrap text"]').check();
+  await page.waitForTimeout(400);
+}

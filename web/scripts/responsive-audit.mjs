@@ -21,7 +21,7 @@
 import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
+import { drawingTextTab, mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -411,11 +411,20 @@ const SCENES = [
     await page.locator('.cpop .cp-add').click();
     await page.waitForTimeout(400);
   }, { doc: workspaceWith({ type: 'chart', _doc: { colours: ['#e040fb', '#00e676', '#ff6d00', '#ffffff', '#000000', '#2962ff', '#f23645', '#089981', '#ffeb3b', '#9c27b0', '#00bcd4'] } }), check: pickerOnScreen }],
+  // The info box's fields from the gear on its legend row: a bottom sheet on a phone, the box shrunk beside it.
+  ['infobox-settings', '.info-settings', async (page) => {
+    await page.waitForSelector('.chartcol .stock-info', { timeout: 8000 });
+    await page.locator('.chartcol .legend .layer', { hasText: 'Info box' }).first().locator('button[aria-label="Settings"]').click({ timeout: 4000, force: true });
+    await page.waitForSelector('.info-settings', { timeout: 4000 });
+    await page.waitForTimeout(600);
+  }, { doc: workspaceWith({ type: 'chart', legendShut: false, _doc: { infoBox: { hidden: ['sector', 'RVol', 'ATR'], order: ['RS', 'M.Cap'] } } }) }],
   ['chart-menu', '.chartcol .menu', async (page) => {
     const box = await page.locator('.chartcol canvas').first().boundingBox();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
     await page.waitForTimeout(800);
   }, { doc: workspaceWith({ type: 'chart' }) }],
+  // A drawing's settings on the Text tab: colour, size, Bold and Italic, its text and the two alignment lists.
+  ['drawing-text', '.dsettings', drawingTextTab, { doc: workspaceWith({ type: 'chart' }) }],
   // The chart's style menu, Volume candles among the styles.
   ['chart-style-menu', '.chartcol .type-menu', click('.chartcol .chart-type'), { doc: workspaceWith({ type: 'chart', volCandles: true }) }],
   // The paper order ticket over a stock's chart (trade/ChartTrade, docs/design/order-ticket.md): the full ticket from

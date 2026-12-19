@@ -22,8 +22,26 @@
  *   RSI no height (its value read in the main legend); Escape restores; the
  *   state survives a reload; a new indicator pane added meanwhile restores.
  *
+ * - The chart legend holds still: with five indicators on, the pointer run
+ *   along a legend row's name (the crosshair moving bar to bar under it) and
+ *   then across the bars, the rows keep their boxes, the buttons stay put, and
+ *   only the figures' text changes (no rows or spans built again).
+ *
+ * - The info box's fields: its legend row's gear opens a box per field; RVol
+ *   and Sector turned off leave the box and the rest stay; kept after a
+ *   reload; Reset to default brings them back; every field off hides the box.
+ * - Drawing text: a horizontal ray's text set to "Previous ATH", Top + Right,
+ *   Bold, is saved so and drawn over the ray at the right edge; a Text
+ *   drawing is picked by its words and dragged ~100px (its anchor moves),
+ *   and once locked it stays put.
+ * - Text wrap: a Text drawing with a long sentence, "Wrap text" on at 160px
+ *   on its Style tab, saved so (wrap, wrapW); drawn narrower and in several
+ *   lines (a pixel diff against the chart without it), and dragged by a word
+ *   on its second line.
+ *
  * - The Screener's Export: a picture (2×, the theme's colours, named for the
- *   screen and day) and a CSV of the list as shown; a long list in pages.
+ *   screen and day), its strongest 1M cell tinted with up's colour, and a CSV of
+ *   the list as shown; a long list in pages.
  *
  * Not run in CI. Against a built app served by `vite preview`:
  *
@@ -80,7 +98,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * by `answer(path, body, n)` (n: how many times that path was posted) with
  * each body kept in `sent[path]`.
  */
-async function open(browser, panel, answer, extraInit) {
+async function open(browser, panel, answer, extraInit, before) {
   const context = await browser.newContext({ viewport: { width: 1500, height: 1000 }, acceptDownloads: true });
   await mockRoutes(context, BASE);
   const sent = {};
@@ -107,6 +125,7 @@ async function open(browser, panel, answer, extraInit) {
     },
     [workspace(panel), extraInit ?? {}],
   );
+  await before?.(context);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -475,6 +494,49 @@ async function paneMaximize(browser) {
 }
 
 /**
+ * The legend under the pointer (owner, 2026-12-19: "hovering the indicator names … the whole container keeps on
+ * flickering"): figures that changed width moved the row's buttons and hover box out from under the pointer, and
+ * the OHLC figures were built again with each bar. One pass along the row to let each figure reach its widest,
+ * then the same pass again: every row's box the same throughout, and no element added or taken away.
+ */
+async function legendSteady(browser) {
+  const studies = 'fx-tradoor.emaribbon,fx-tradoor.rsiribbon,fx-tradoor.trendstrength,fx-tradoor.rsindex';
+  const { context, page, errors } = await open(browser, { ...CHART, studies, legendShut: false }, async () => null);
+  await page.waitForTimeout(1500);
+  const row = await page.evaluate(() => {
+    const r = [...document.querySelectorAll('.chartcol .legend .layer')].find((x) => /RSI Ribbon/.test(x.textContent ?? ''));
+    return r?.querySelector('.name')?.getBoundingClientRect().toJSON() ?? null;
+  });
+  const canvas = await page.locator('.canvasbox').first().boundingBox();
+  check('legend: RSI Ribbon has a row', !!row && !!canvas);
+  if (!row || !canvas) return context.close();
+  const sweep = async (watch) => {
+    const boxes = new Set();
+    const pass = [...Array.from({ length: 24 }, (_, k) => [row.x + 2 + k * 3, row.y + row.height / 2]), ...Array.from({ length: 30 }, (_, k) => [canvas.x + 250 + k * 14, canvas.y + 330])];
+    for (const [x, y] of pass) {
+      await page.mouse.move(x, y);
+      await page.waitForTimeout(25);
+      if (watch) boxes.add(await page.evaluate(() => [...document.querySelectorAll('.chartcol .legend .layer, .chartcol .legend .line')].map((r) => { const b = r.getBoundingClientRect(); return `${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.width)},${Math.round(b.height)}`; }).join('|')));
+    }
+    return boxes;
+  };
+  await sweep(false);
+  await page.evaluate(() => {
+    window.__churn = 0;
+    const mo = new MutationObserver((ms) => { for (const m of ms) window.__churn += m.addedNodes.length + m.removedNodes.length; });
+    for (const l of document.querySelectorAll('.chartcol .legend')) mo.observe(l, { childList: true, subtree: true });
+  });
+  const boxes = await sweep(true);
+  const churn = await page.evaluate(() => window.__churn);
+  const values = await page.evaluate(() => [...document.querySelectorAll('.chartcol .legend .val')].map((v) => v.textContent).join(' '));
+  check('legend: the figures follow the crosshair', /\d/.test(values), values.slice(0, 80));
+  check('legend: every row keeps its box as the crosshair moves, under the pointer too', boxes.size === 1, `${boxes.size} layouts`);
+  check('legend: only text changes, no elements built again', churn <= 4, `${churn} nodes added or removed`);
+  check('legend: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
  * The Screener's Export menu: a picture of the list, at twice its size, in the
  * theme's colours and named for the screen and day; the CSV, the same rows in
  * the same order with plain numbers; a list of 30 in two pictures.
@@ -522,6 +584,10 @@ async function screenerExport(browser) {
       for (let y = 240; y < 400 && rule === null; y++) if (px(200, y) === css('--text')) rule = y;
       return { w: img.width, h: img.height, corner: px(4, 4), surface: css('--surface'), rule };
     }, bytes.toString('base64'));
+  // One stock's month made strong (+24.5%: past the 20% that tints fully), for its cell's tint to be found.
+  const strong = exportAnswer(mockAnswer('/api/screens', new URLSearchParams()), 'minervini');
+  strong.rows[6].ret1m = 24.5;
+  await context.route('**/api/screens/export?**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(strong) }));
   const [png] = await take('Picture');
   check('export: a picture named for the screen and the day', /^minervini-trend-template-with-a-long-screen-name-2026-12-15\.png$/.test(png?.name ?? ''), png?.name);
   check('export: a PNG', png?.bytes.subarray(1, 4).toString() === 'PNG');
@@ -531,6 +597,46 @@ async function screenerExport(browser) {
   const [csv] = await take('CSV');
   const text = csv?.bytes.toString('utf8').replace(/^\uFEFF/, '') ?? '';
   const lines = text.trim().split('\r\n');
+  // The strongest month in the list: its 1M cell tinted with up's colour, t = 1M / 20, 6% + t × 26% into the surface.
+  const rows = lines.slice(1).map((x) => Number(x.split(',')[7]));
+  const k = rows.indexOf(Math.max(...rows));
+  const share = 6 + Math.min(1, rows[k] / 20) * 26;
+  const tinted = await page.evaluate(
+    async ([b64, row, pct]) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement('canvas');
+      [c.width, c.height] = [img.width, img.height];
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      const probe = document.createElement('span');
+      document.body.append(probe);
+      const css = (v) => {
+        probe.style.color = v;
+        const p = document.createElement('canvas').getContext('2d');
+        p.fillStyle = getComputedStyle(probe).color;
+        p.fillRect(0, 0, 1, 1);
+        return [...p.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+      };
+      const want = css(`color-mix(in oklab, var(--bull) ${pct}%, var(--surface))`);
+      const surface = css('var(--surface)');
+      // The row's band, a few pixels under its top (the table's rows start 225 CSS pixels down, 45 apart), across the picture.
+      const y = Math.round((225.1 + 45 * row + 4) * 2);
+      const line = ctx.getImageData(0, y, img.width, 1).data;
+      let run = 0;
+      let best = 0;
+      for (let x = 0; x < img.width; x++) {
+        const px = [line[x * 4], line[x * 4 + 1], line[x * 4 + 2]];
+        run = px.every((v, i) => Math.abs(v - want[i]) <= 2) ? run + 1 : 0;
+        best = Math.max(best, run);
+      }
+      return { want, surface, best };
+    },
+    [png.bytes.toString('base64'), k, share],
+  );
+  check('export: the strongest month’s 1M cell tinted with up’s colour (Stonky dark)', rows[k] >= 20 && tinted.best >= 80 && tinted.want[1] > tinted.surface[1] + 20, JSON.stringify({ oneMonth: rows[k], row: k, ...tinted }));
+
   check('export: a CSV named for the screen and the day', /^minervini-trend-template-with-a-long-screen-name-2026-12-15\.csv$/.test(csv?.name ?? ''), csv?.name);
   check('export: the CSV holds a head and the 14 rows, in the panel’s order', lines.length === 15 && lines[0].startsWith('#,Stock,Symbol,Price,Market cap (Rs cr),From ATH %') && lines[1].startsWith('1,Macpower CNC Machines,MACPOWER,1234.5,'), `${lines.length} ${lines[1]}`);
   check('export: the CSV’s numbers plain, the names with commas quoted', !/\d,\d\d,\d\d\d\.\d/.test(lines.slice(1).map((x) => x.split(',').slice(3, 5).join(';')).join('\n')) && lines.some((x) => x.includes('Mahindra & Mahindra')), lines[2]);
@@ -550,9 +656,310 @@ async function screenerExport(browser) {
   await context.close();
 }
 
+/**
+ * The info box's fields (components/InfoBoxSettings): from the gear on its
+ * legend row, RVol and Sector turned off leave the box, the other rows stay,
+ * the choice goes to the server with the workspace and is there after a
+ * reload; Reset to default brings them back; every field off hides the box and
+ * the legend row says so.
+ */
+async function infoBoxFields(browser) {
+  const { context, page, sent, errors } = await open(browser, { ...CHART, legendShut: false }, async () => null);
+  const infoRow = () => page.locator('.chartcol .legend .layer', { hasText: 'Info box' }).first();
+  const rowsNow = () => page.evaluate(() => [...document.querySelectorAll('.chartcol .stock-info .si-row > span:first-child')].map((s) => s.textContent));
+  const sectorNow = () => page.evaluate(() => document.querySelector('.chartcol .stock-info .si-class')?.textContent ?? null);
+  const gear = async () => {
+    await infoRow().hover();
+    await infoRow().locator('button[aria-label="Settings"]').click({ timeout: 6000 });
+    await page.waitForSelector('.info-settings', { timeout: 6000 });
+  };
+  const field = (key) => page.locator(`.info-settings .dplot[data-field="${key}"] input[type="checkbox"]`);
+  await page.waitForSelector('.chartcol .stock-info .si-row', { timeout: 10_000 });
+  const before = await rowsNow();
+  const sectorBefore = await sectorNow();
+  check('info box: shows RVol and the sector to begin with', before.includes('RVol') && !!sectorBefore && sectorBefore !== '—', `${before.join(', ')} · ${sectorBefore}`);
+  await gear();
+  const listed = await page.locator('.info-settings .dplot').count();
+  check('info box: the settings list a box per field, every one ticked', listed === 20 && (await page.locator('.info-settings .dplot input:checked').count()) === 20, `${listed}`);
+  check('info box: each field says what it is', (await page.locator('.info-settings .dplot label[data-tip]').count()) === 20);
+  await field('RVol').uncheck();
+  // By keyboard: the focus on Sector's box, Space unticks it.
+  await field('sector').focus();
+  await page.keyboard.press('Space');
+  await page.waitForTimeout(300);
+  const after = await rowsNow();
+  check('info box: RVol leaves the box, the other rows stay', !after.includes('RVol') && after.length === before.length - 1 && before.filter((l) => l !== 'RVol').every((l, i) => after[i] === l), after.join(', '));
+  check('info box: the sector line is left empty', (await sectorNow()) === '');
+  await page.locator('.info-settings footer .dbtn.primary').click();
+  await page.waitForTimeout(1500);
+  const puts = sent['/api/workspaces/default'] ?? [];
+  check('info box: the choice goes with the workspace', puts.some((b) => ['RVol', 'sector'].every((k) => b?.doc?.infoBox?.hidden?.includes(k))), `${puts.length} saves`);
+  await page.reload();
+  await page.waitForSelector('.chartcol .stock-info .si-row', { timeout: 15_000 });
+  await page.waitForTimeout(1200);
+  const reloaded = await rowsNow();
+  check('info box: after a reload RVol and the sector are still off', !reloaded.includes('RVol') && reloaded.length === after.length && (await sectorNow()) === '', reloaded.join(', '));
+  await gear();
+  check('info box: and their boxes still unticked', !(await field('RVol').isChecked()) && !(await field('sector').isChecked()) && (await field('RS').isChecked()));
+  // A row moved up: the box follows.
+  await page.locator('.info-settings .dplot[data-field="ATR"] button.up').click();
+  await page.waitForTimeout(200);
+  const moved = await rowsNow();
+  check('info box: a row moved up moves in the box', moved.indexOf('ATR') === moved.indexOf('ADR') - 1, moved.join(', '));
+  await page.locator('.info-settings footer .dbtn', { hasText: 'Reset to default' }).click();
+  await page.waitForTimeout(300);
+  check('info box: Reset to default brings them back, in the box’s own order', JSON.stringify(await rowsNow()) === JSON.stringify(before) && (await sectorNow()) === sectorBefore, (await rowsNow()).join(', '));
+  // Every field off: no box, and the legend row says why.
+  for (const box of await page.locator('.info-settings .dplot input[type="checkbox"]').all()) await box.uncheck();
+  await page.waitForTimeout(300);
+  check('info box: every field off hides the box', (await page.locator('.chartcol .stock-info').count()) === 0);
+  check('info box: and its legend row says “(no fields)”', /\(no fields\)/.test(await infoRow().innerText()), await infoRow().innerText());
+  // Escape is Cancel: back to the choice the settings opened with (RVol and Sector off), the reset undone too.
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  check('info box: Escape cancels, back to the choice it opened with', (await page.locator('.info-settings').count()) === 0 && JSON.stringify(await rowsNow()) === JSON.stringify(reloaded) && (await sectorNow()) === '', (await rowsNow()).join(', '));
+  check('info box: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** The drawings a flow's server keeps: listed, created and changed as the server does. */
+function drawingStore() {
+  const list = [];
+  return {
+    list,
+    before: (context) =>
+      context.route('**/api/drawings?**', (route) =>
+        route.request().method() === 'GET' ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ count: list.length, drawings: list }) }) : route.fallback(),
+      ),
+    answer: (path, body) => {
+      if (path === '/api/drawings') {
+        const d = { id: list.length + 1, market: MOCK_STOCK, timeframe: '1d', label: null, style: {}, createdAt: Date.now(), ...body };
+        list.push(d);
+        return { body: { drawing: d } };
+      }
+      const m = /^\/api\/drawings\/(\d+)$/.exec(path);
+      const d = m && list.find((x) => x.id === Number(m[1]));
+      if (!d) return null;
+      Object.assign(d, body?.points ? { points: body.points } : {}, body && 'label' in body ? { label: body.label } : {}, body?.style ? { style: body.style } : {});
+      return { body: { drawing: d } };
+    },
+  };
+}
+
+async function drawingText(browser) {
+  const store = drawingStore();
+  const { context, page, sent, errors } = await open(browser, { type: 'chart' }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const away = () => page.mouse.move(box.x + box.width / 2, box.y - 40);
+  // Nothing chosen, the pointer off the chart: only the text differs between two.
+  const shot = async () => {
+    await page.mouse.click(box.x + 30, box.y + box.height - 60);
+    await away();
+    await page.waitForTimeout(400);
+    return page.locator('.chartcol .canvasbox').first().screenshot();
+  };
+  // A horizontal ray (Alt+J) a third of the way in, under the info box.
+  const [x0, y0] = [box.x + box.width * 0.3, box.y + box.height * 0.55];
+  await page.mouse.click(box.x + 30, box.y + box.height - 60);
+  await page.keyboard.press('Alt+KeyJ');
+  await page.mouse.click(x0, y0);
+  await page.waitForTimeout(600);
+  const ray = store.list.find((d) => d.kind === 'ray');
+  check('drawing text: a horizontal ray drawn and saved', !!ray, JSON.stringify(sent['/api/drawings'] ?? []));
+  const before = await shot();
+  // Its settings by a double click on it; the Text tab: text, Top, Right, Bold.
+  await page.mouse.dblclick(x0 + 120, y0);
+  await page.waitForSelector('.dsettings', { timeout: 4000 });
+  await page.locator('.dsettings .tabs button, .dsettings [role="tab"]', { hasText: 'Text' }).first().click();
+  const tab = page.locator('.dsettings');
+  check('drawing text: the Text tab has B and I toggles and two alignment lists', (await tab.locator('button[aria-pressed]').count()) === 2 && (await tab.locator('select[aria-label="Vertical alignment"], select[aria-label="Horizontal alignment"]').count()) === 2);
+  await tab.locator('textarea').fill('Previous ATH');
+  await tab.locator('select[aria-label="Vertical alignment"]').selectOption('top');
+  await tab.locator('select[aria-label="Horizontal alignment"]').selectOption('right');
+  await tab.locator('button[aria-label="Bold"]').click();
+  check('drawing text: Bold reads as pressed', (await tab.locator('button[aria-label="Bold"]').getAttribute('aria-pressed')) === 'true');
+  await tab.locator('footer .dbtn.primary').click();
+  await page.waitForTimeout(800);
+  const saved = store.list.find((d) => d.kind === 'ray');
+  check(
+    'drawing text: saved with its text, Top, Right and Bold',
+    saved?.label === 'Previous ATH' && saved.style.textV === 'top' && saved.style.textH === 'right' && saved.style.bold === true,
+    JSON.stringify({ label: saved?.label, style: saved?.style }),
+  );
+  // Where it is drawn: what changed on the chart, over the ray, by the right edge.
+  const after = await shot();
+  const at = await page.evaluate(
+    async ([a, b, line, from]) => {
+      const load = async (b64) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${b64}`;
+        await img.decode();
+        const c = document.createElement('canvas');
+        [c.width, c.height] = [img.width, img.height];
+        const k = c.getContext('2d');
+        k.drawImage(img, 0, 0);
+        return k.getImageData(0, 0, img.width, img.height);
+      };
+      const [p, q] = [await load(a), await load(b)];
+      let [l, t, r, bt] = [Infinity, Infinity, -1, -1];
+      for (let y = Math.max(0, line - 40); y < Math.min(p.height, line + 40); y++)
+        for (let x = 0; x < p.width; x++) {
+          const i = (y * p.width + x) * 4;
+          if (Math.abs(p.data[i] - q.data[i]) + Math.abs(p.data[i + 1] - q.data[i + 1]) + Math.abs(p.data[i + 2] - q.data[i + 2]) > 60) [l, t, r, bt] = [Math.min(l, x), Math.min(t, y), Math.max(r, x), Math.max(bt, y)];
+        }
+      return { l, t, r, b: bt, w: p.width, from };
+    },
+    [before.toString('base64'), after.toString('base64'), Math.round(y0 - box.y), Math.round(x0 - box.x)],
+  );
+  check('drawing text: drawn over the ray (its bottom above the line)', at.b >= 0 && at.b <= Math.round(y0 - box.y) && at.t > Math.round(y0 - box.y) - 30, JSON.stringify(at));
+  check('drawing text: at the right, by the price scale, not by the ray’s start', at.l > at.from + 150 && at.r > at.w * 0.75 && at.r - at.l > 60, JSON.stringify(at));
+
+  // A Text drawing (Alt+N): typed, then picked by its words and dragged ~100px.
+  const [tx, ty] = [box.x + box.width * 0.25, box.y + box.height * 0.65];
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Alt+KeyN');
+  await page.mouse.click(tx, ty);
+  await page.waitForSelector('.dialog input.q, .dialog textarea.q', { timeout: 4000 });
+  await page.locator('.dialog .q').fill('Breakout zone here');
+  await page.locator('.dialog button[type="submit"]').click();
+  await page.waitForTimeout(700);
+  const note = store.list.find((d) => d.kind === 'text');
+  check('drawing text: a Text drawing placed', !!note && note.label === 'Breakout zone here', JSON.stringify(note));
+  const anchor = note && { ...note.points[0] };
+  // Its words run right of the anchor: picked well past it, then dragged.
+  const [wx, wy] = [tx + 90, ty - 9];
+  await page.mouse.click(wx, wy);
+  await page.waitForTimeout(300);
+  const drag = async () => {
+    await page.mouse.move(wx, wy);
+    await page.mouse.down();
+    for (let i = 1; i <= 10; i++) await page.mouse.move(wx + i * 10, wy + i * 2);
+    await page.mouse.up();
+    await page.waitForTimeout(700);
+  };
+  await drag();
+  const moved = store.list.find((d) => d.kind === 'text');
+  check('drawing text: dragged by its words, its anchor moves right', !!moved && moved.points[0].time > anchor.time, JSON.stringify({ was: anchor, now: moved?.points[0] }));
+  // Locked from its toolbar: a drag leaves it where it is.
+  const lock = page.locator('.chartcol button.lock[aria-pressed]').first();
+  await page.mouse.click(wx + 100, wy + 20);
+  await page.waitForTimeout(300);
+  await lock.click({ timeout: 3000 });
+  await page.waitForTimeout(600);
+  const held = { ...store.list.find((d) => d.kind === 'text').points[0] };
+  check('drawing text: locked from its toolbar', store.list.find((d) => d.kind === 'text').style.locked === true);
+  const [lx, ly] = [wx + 100, wy + 20];
+  await page.mouse.move(lx, ly);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(lx + i * 10, ly);
+  await page.mouse.up();
+  await page.waitForTimeout(700);
+  const still = store.list.find((d) => d.kind === 'text').points[0];
+  check('drawing text: a locked text stays put', still.time === held.time && still.price === held.price, JSON.stringify({ held, still }));
+  check('drawing text: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** Where two pictures differ: the box around it, and its rows of text (runs of differing rows). */
+async function differ(page, a, b) {
+  return page.evaluate(
+    async ([a, b]) => {
+      const load = async (b64) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${b64}`;
+        await img.decode();
+        const c = document.createElement('canvas');
+        [c.width, c.height] = [img.width, img.height];
+        const k = c.getContext('2d');
+        k.drawImage(img, 0, 0);
+        return k.getImageData(0, 0, img.width, img.height);
+      };
+      const [p, q] = [await load(a), await load(b)];
+      let [l, t, r, bt] = [Infinity, Infinity, -1, -1];
+      const rows = [];
+      for (let y = 0; y < p.height; y++) {
+        let [rl, rr] = [Infinity, -1];
+        for (let x = 0; x < p.width; x++) {
+          const i = (y * p.width + x) * 4;
+          if (Math.abs(p.data[i] - q.data[i]) + Math.abs(p.data[i + 1] - q.data[i + 1]) + Math.abs(p.data[i + 2] - q.data[i + 2]) > 60) [rl, rr] = [Math.min(rl, x), Math.max(rr, x)];
+        }
+        if (rr < 0) continue;
+        [l, t, r, bt] = [Math.min(l, rl), Math.min(t, y), Math.max(r, rr), Math.max(bt, y)];
+        const last = rows[rows.length - 1];
+        if (last && y - last.b <= 2) Object.assign(last, { b: y, l: Math.min(last.l, rl), r: Math.max(last.r, rr) });
+        else rows.push({ t: y, b: y, l: rl, r: rr });
+      }
+      return { l, t, r, b: bt, w: r - l, h: bt - t, rows };
+    },
+    [a.toString('base64'), b.toString('base64')],
+  );
+}
+
+async function textWrap(browser) {
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const box = await canvas.boundingBox();
+  const shot = async () => {
+    await page.mouse.click(box.x + 30, box.y + box.height - 60);
+    await page.mouse.move(box.x + box.width / 2, box.y - 40);
+    await page.waitForTimeout(400);
+    return canvas.screenshot();
+  };
+  const bare = await shot();
+  // A Text drawing (Alt+N) with a long sentence, low on the left.
+  const [tx, ty] = [box.x + box.width * 0.2, box.y + box.height * 0.7];
+  const words = 'Breakout above the prior swing high on rising volume, watch for a retest';
+  await page.keyboard.press('Alt+KeyN');
+  await page.mouse.click(tx, ty);
+  await page.waitForSelector('.dialog input.q, .dialog textarea.q', { timeout: 4000 });
+  await page.locator('.dialog .q').fill(words);
+  await page.locator('.dialog button[type="submit"]').click();
+  await page.waitForTimeout(700);
+  check('text wrap: a Text drawing placed', store.list.some((d) => d.kind === 'text' && d.label === words), JSON.stringify(store.list));
+  const one = await differ(page, bare, await shot());
+  check('text wrap: unwrapped, one long line', one.rows.length === 1 && one.w > 300, JSON.stringify({ ...one, rows: one.rows.length }));
+  // Its settings by a double click on its words: Wrap text on, 160px.
+  await page.mouse.dblclick(box.x + one.l + 60, box.y + (one.t + one.b) / 2);
+  await page.waitForSelector('.dsettings', { timeout: 4000 });
+  const tab = page.locator('.dsettings');
+  const wrap = tab.locator('input[type="checkbox"][aria-label="Wrap text"]');
+  const width = tab.locator('input[type="number"][aria-label="Wrap width"]');
+  check('text wrap: "Wrap text" offered, off, its width hidden', (await wrap.count()) === 1 && !(await wrap.isChecked()) && (await width.count()) === 0);
+  await wrap.check();
+  check('text wrap: its width shown once on, 240 to start', (await width.count()) === 1 && (await width.inputValue()) === '240');
+  await width.fill('160');
+  await width.press('Tab');
+  await tab.locator('footer .dbtn.primary').click();
+  await page.waitForTimeout(800);
+  const saved = store.list.find((d) => d.kind === 'text');
+  check('text wrap: saved with wrap on at 160px', saved?.style.wrap === true && Number(saved?.style.wrapW) === 160, JSON.stringify(saved?.style));
+  const many = await differ(page, bare, await shot());
+  check('text wrap: drawn narrower than unwrapped, no wider than 160px', many.w < one.w && many.w <= 170, JSON.stringify({ one: one.w, many: many.w }));
+  check('text wrap: drawn taller, in several lines', many.h > one.h * 2 && many.rows.length >= 3, JSON.stringify({ one: one.h, many: many.h, rows: many.rows }));
+  // Picked and dragged by a word on its second line, well over the one line it was.
+  const line = many.rows[1];
+  const [wx, wy] = [box.x + (line.l + line.r) / 2, box.y + (line.t + line.b) / 2];
+  const anchor = { ...saved.points[0] };
+  await page.mouse.click(wx, wy);
+  await page.waitForTimeout(300);
+  await page.mouse.move(wx, wy);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(wx + i * 10, wy + i * 2);
+  await page.mouse.up();
+  await page.waitForTimeout(700);
+  const moved = store.list.find((d) => d.kind === 'text').points[0];
+  check('text wrap: dragged by a word on its second line, its anchor moves right', moved.time > anchor.time, JSON.stringify({ was: anchor, now: moved }));
+  check('text wrap: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** `--only <name>`: the flows whose name holds it. */
+const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['screener export', screenerExport]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap]]) {
+    if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
     } catch (e) {
