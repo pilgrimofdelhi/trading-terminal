@@ -7147,6 +7147,126 @@ mod tests {
     }
 
     #[test]
+    fn a_wrapped_text_is_drawn_in_lines_and_picked_and_dragged_by_any_of_them() {
+        let mut c = chart();
+        let at = Anchor { time: c.times[400], price: c.panes[0].scale.price(200.0) };
+        let x = c.time.x(400.0) as f32;
+        let mut note = DrawingShape::new(Some(5), DrawingKind::Text, vec![at]);
+        note.label = Some("Previous ATH breakout above the range".into());
+        // Size 14: a glyph 8.4 px, so 160 px holds 19 characters.
+        note.style = DrawingStyle::from_pairs([("textSize", "14"), ("wrap", "1"), ("wrapW", "160")]);
+        c.set_drawings(vec![note.clone()]);
+        let lines: Vec<(String, f32, f32)> = c.render(1_800_000_000_000).texts.iter().filter(|t| t.size == 14.0).map(|t| (t.text.clone(), t.x, t.y)).collect();
+        let (x0, y0) = (x + 6.0, 198.0);
+        assert_eq!(lines, [("Previous ATH".into(), x0, y0 - 36.0), ("breakout above the".into(), x0, y0 - 18.0), ("range".into(), x0, y0)], "up from its anchor, its last line on it");
+        // "above", on the second line: well over the one line it was.
+        let (wx, wy) = (x0 + 11.5 * 8.4, y0 - 18.0 - 7.0);
+        assert_eq!(c.drawing_at(wx, wy), Some(5), "its second line is its body");
+        assert_eq!(c.drawing_at(x0 + 18.0 * 8.4 + 30.0, y0 - 7.0), None, "no wider than its longest line");
+        assert_eq!(c.drawing_at(x0 + 4.0 * 8.4, y0 - 36.0 - 7.0), Some(5), "its first line too");
+        click(&mut c, wx, wy);
+        assert_eq!(c.take_events(), vec![Event::SelectionChanged(Some(5))]);
+        c.pointer_down(wx, wy, 0);
+        c.pointer_move(wx + 100.0, wy + 40.0);
+        c.pointer_up(wx + 100.0, wy + 40.0);
+        let Some(Event::DrawingChanged { id: 5, points }) = c.take_events().into_iter().find(|e| matches!(e, Event::DrawingChanged { .. })) else { panic!("no move") };
+        assert!(points[0].time > at.time && points[0].price < at.price, "moved right and down: {points:?}");
+
+        // Unwrapped, one line, and the second line's place is nothing.
+        note.style = DrawingStyle::from_pairs([("textSize", "14")]);
+        c.set_drawings(vec![note]);
+        assert_eq!(c.render(1_800_000_000_000).texts.iter().filter(|t| t.size == 14.0).count(), 1);
+        assert_eq!(c.drawing_at(wx, wy - 18.0), None);
+    }
+
+    #[test]
+    fn a_wrapped_comment_and_signpost_grow_up_from_their_foot_and_are_picked_there() {
+        let mut c = chart();
+        let at = Anchor { time: c.times[400], price: c.panes[0].scale.price(300.0) };
+        let x = c.time.x(400.0) as f32;
+        for kind in [DrawingKind::Comment, DrawingKind::Signpost] {
+            let mut d = DrawingShape::new(Some(6), kind, vec![at]);
+            d.label = Some("one two three four five six".into());
+            // Size 10: a glyph 6 px, so 60 px holds 10 characters.
+            d.style = DrawingStyle::from_pairs([("textSize", "10"), ("wrap", "1"), ("wrapW", "60")]);
+            c.set_drawings(vec![d]);
+            let texts: Vec<_> = c.render(1_800_000_000_000).texts.iter().filter(|t| t.size == 10.0 && t.background.is_some()).cloned().collect();
+            assert_eq!(texts.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["one two", "three four", "five six"], "{kind:?}");
+            let foot = if kind == DrawingKind::Comment { 290.0 } else { 270.0 };
+            assert_eq!(texts.iter().map(|t| t.y).collect::<Vec<_>>(), [foot - 28.0, foot - 14.0, foot]);
+            let mid = if kind == DrawingKind::Comment { x + 15.0 } else { x };
+            assert_eq!(c.drawing_at(mid, foot - 28.0 - 5.0), Some(6), "{kind:?}: its top line is its body");
+        }
+    }
+
+    #[test]
+    fn a_rectangle_wraps_its_text_to_its_inside_at_each_alignment() {
+        let mut c = chart();
+        let scale = c.panes[0].scale;
+        let (xl, xr) = (c.time.x(400.0) as f32, c.time.x(420.0) as f32);
+        let corners = vec![Anchor { time: c.times[400], price: scale.price(100.0) }, Anchor { time: c.times[420], price: scale.price(300.0) }];
+        let words = "Demand zone where buyers stepped in twice before the breakout";
+        let fit = (xr - xl - 8.0) / 6.0;
+        for (h, x) in [("left", xl + 4.0), ("center", (xl + xr) / 2.0), ("right", xr - 4.0)] {
+            let mut r = DrawingShape::new(Some(7), DrawingKind::Rect, vec![corners[0], corners[1]]);
+            r.label = Some(words.into());
+            r.style = DrawingStyle::from_pairs([("textSize", "10"), ("italic", "1"), ("textV", "top"), ("textH", h), ("wrap", "1")]);
+            c.set_drawings(vec![r]);
+            let lines: Vec<_> = c.render(1_800_000_000_000).texts.iter().filter(|t| t.face == ITALIC).cloned().collect();
+            assert!(lines.len() >= 3, "{h}: {lines:?}");
+            assert_eq!(lines.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" "), words, "every word, in order");
+            for (i, t) in lines.iter().enumerate() {
+                assert!(t.text.chars().count() as f32 <= fit, "{h}: {:?} is wider than the box's inside", t.text);
+                assert_eq!((t.x, t.y, t.baseline), (x, 103.0 + 14.0 * i as f32, Baseline::Top), "{h}: down from its top, each line lined up on its own");
+            }
+            assert!(lines.iter().all(|t| t.align == [Align::Left, Align::Center, Align::Right][["left", "center", "right"].iter().position(|a| *a == h).unwrap()]));
+        }
+        // Wrap off: one line, as before.
+        let mut r = DrawingShape::new(Some(7), DrawingKind::Rect, corners);
+        r.label = Some(words.into());
+        r.style = DrawingStyle::from_pairs([("textSize", "10")]);
+        c.set_drawings(vec![r]);
+        assert_eq!(c.render(1_800_000_000_000).texts.iter().filter(|t| t.text == words).count(), 1);
+    }
+
+    #[test]
+    fn a_horizontal_ray_s_wrapped_text_stacks_up_from_over_it() {
+        let mut c = chart();
+        let at = Anchor { time: c.times[400], price: c.panes[0].scale.price(200.0) };
+        let plot = c.panes[0].plot;
+        let mut ray = DrawingShape::new(Some(8), DrawingKind::Ray, vec![at]);
+        ray.label = Some("Previous ATH, sellers waited here".into());
+        ray.style = DrawingStyle::from_pairs([("textSize", "10"), ("italic", "1"), ("textV", "top"), ("textH", "right"), ("wrap", "1"), ("wrapW", "120")]);
+        c.set_drawings(vec![ray.clone()]);
+        let lines: Vec<_> = c.render(1_800_000_000_000).texts.iter().filter(|t| t.face == ITALIC).map(|t| (t.text.clone(), t.x, t.y, t.align)).collect();
+        let r = plot.right() - 6.0;
+        assert_eq!(lines, [("Previous ATH,".into(), r, 183.0, Align::Right), ("sellers waited here".into(), r, 197.0, Align::Right)]);
+        // Under it, the block grows down.
+        ray.style = DrawingStyle::from_pairs([("textSize", "10"), ("italic", "1"), ("textV", "bottom"), ("textH", "left"), ("wrap", "1"), ("wrapW", "120")]);
+        c.set_drawings(vec![ray]);
+        let ys: Vec<f32> = c.render(1_800_000_000_000).texts.iter().filter(|t| t.face == ITALIC).map(|t| t.y).collect();
+        assert_eq!(ys, [203.0, 217.0]);
+    }
+
+    #[test]
+    fn a_sloped_line_s_wrapped_text_wraps_along_it() {
+        let mut c = chart();
+        let scale = c.panes[0].scale;
+        let (a, b) = (Anchor { time: c.times[380], price: scale.price(300.0) }, Anchor { time: c.times[460], price: scale.price(150.0) });
+        let mut t = DrawingShape::new(Some(9), DrawingKind::Trendline, vec![a, b]);
+        t.label = Some("a long note that runs along the line".into());
+        t.style = DrawingStyle::from_pairs([("textSize", "10"), ("italic", "1"), ("textV", "top"), ("textH", "center"), ("wrap", "1"), ("wrapW", "90")]);
+        c.set_drawings(vec![t]);
+        let lines: Vec<_> = c.render(1_800_000_000_000).texts.iter().filter(|t| t.face == ITALIC).cloned().collect();
+        assert!(lines.len() >= 3 && lines.iter().all(|l| l.text.chars().count() <= 15), "{lines:?}");
+        let dir = lines[0].dir;
+        assert!(dir.0 > 0.0 && dir.1 < 0.0 && lines.iter().all(|l| l.dir == dir), "turned to the line");
+        // Each line a step across the line from the next: down its own face, not down the screen.
+        let (dx, dy) = (lines[1].x - lines[0].x, lines[1].y - lines[0].y);
+        assert!((dx - -dir.1 * 14.0).abs() < 0.01 && (dy - dir.0 * 14.0).abs() < 0.01, "({dx}, {dy}) for {dir:?}");
+    }
+
+    #[test]
     fn a_text_is_picked_by_its_words_and_dragged_anywhere_unless_locked() {
         let mut c = chart();
         let at = Anchor { time: c.times[400], price: c.panes[0].scale.price(200.0) };
