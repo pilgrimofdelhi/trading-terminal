@@ -564,7 +564,10 @@ impl Filings {
                         }
                     }
                 }
-                backfilled = true;
+                // Done only once every day is on disk: a backfill an exchange cut short (it refused
+                // the server) is taken up again on a later pass, once its back-off has run out.
+                backfilled = (today - RECENT_DAYS..today).all(|d| self.dir.join(format!("{}.json", compact(d))).is_file())
+                    && (today - BSE_BACK..today).all(|d| self.bse_dir.join(format!("{}.json", compact(d))).is_file());
             }
             // The last few days whose files were written before the day was over (the machine
             // asleep or off through the evening, NSE or BSE refusing for a while): read again,
