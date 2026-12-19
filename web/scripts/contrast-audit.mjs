@@ -209,7 +209,7 @@ const SCENES = [
   ['chart-ticket-quick', '.ct-dock', { type: 'chart' }, click('.tabs .panelbody .ct-q-buy', 1500)],
   ['chart-ticket', '.ct-dock', { type: 'chart' }, async (page) => {
     await fullTicket(page, 'buy');
-    await page.locator('.ct-dock .ct-r', { hasText: '2R' }).first().click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="target"] .ct-add').first().click({ timeout: 4000 });
     await page.waitForTimeout(300);
   }],
   // The ticket's volatility line under the stop (trade/VolHint): a normal day's move, the stop against it, "Suggest
@@ -259,7 +259,8 @@ const SCENES = [
     await fullTicket(page, 'buy');
     await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
     await page.locator('.ct-dock .ct-lin button', { hasText: 'Range' }).click({ timeout: 4000 });
-    await page.locator('.ct-dock .ct-dist button', { hasText: 'More lower' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="split"] input[type=range]').focus({ timeout: 4000 });
+    await page.keyboard.press('End');
     await page.waitForTimeout(400);
   }],
   // The gap input (the default): Same qty off, its rung list's grey fields (one left empty: its placeholder), a target per rung.
@@ -267,7 +268,6 @@ const SCENES = [
     await fullTicket(page, 'buy');
     await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
     await page.locator('.ct-dock .ct-modes select').last().selectOption('pct', { timeout: 4000 });
-    await page.locator('.ct-dock .ct-size button', { hasText: 'Shares' }).first().click({ timeout: 4000 });
     await page.locator('.ct-dock .ct-same input').uncheck({ timeout: 4000 });
     await page.waitForTimeout(400);
   }],
@@ -279,6 +279,16 @@ const SCENES = [
     await page.locator('.ct-dock .ct-modes select').last().selectOption('pct', { timeout: 4000 });
     await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
     await page.waitForTimeout(600);
+  }],
+  // The plan's sliders (v8): the stop in normal days' moves (its noise zone, ticks, verdict), a target at 2R, the
+  // market regime's scaling said with its why, the quantity nudged (risk now, Size by risk again), the risk focused.
+  ['chart-ticket-sliders', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-sl-units button', { hasText: '× move' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="target"] .ct-add').click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="qty"] .ct-pm').last().click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="risk"] input[type=range]').focus();
+    await page.waitForTimeout(300);
   }],
   // Sized at 2% of capital, held back by Trade Plan's largest position: the cap's note in warning ink (v7).
   ['chart-ticket-capped', '.ct-dock', { type: 'chart' }, async (page) => {

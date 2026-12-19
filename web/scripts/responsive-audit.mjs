@@ -449,9 +449,17 @@ const SCENES = [
   }, { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-review', '.ct-dock', async (page) => {
     await fullTicket()(page);
-    await page.locator('.ct-dock .ct-r', { hasText: '2R' }).first().click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="target"] .ct-add').first().click({ timeout: 4000 });
     await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
     await page.waitForTimeout(600);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  // The plan's sliders (v8): the stop in normal days' moves, a target at 2R, the quantity nudged.
+  ['chart-ticket-sliders', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-sl-units button', { hasText: '× move' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="target"] .ct-add').click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="qty"] .ct-pm').last().click({ timeout: 4000 });
+    await page.waitForTimeout(300);
   }, { doc: workspaceWith({ type: 'chart' }) }],
   // Sized at 2% of capital, held back by the largest position: the cap's note in the Quantity card (v7).
   ['chart-ticket-capped', '.ct-dock', async (page) => {

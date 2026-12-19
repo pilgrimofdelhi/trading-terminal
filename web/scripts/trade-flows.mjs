@@ -7,6 +7,8 @@
  *   keys come; Esc does not leave the review while the order is on its way; a
  *   retry after a server error sends the same tag (the server places it once);
  *   after no answer in 30 s, the next order sent keeps the tag even if changed.
+ * - The chart ticket's sliders: the risk dragged sizes the shares, the stop at 1.5 normal moves, the target at
+ *   2R, the keys step them, and the order placed through the review carries what they set.
  * - The manual ticket (Trade Plan → + New order): a double click places once;
  *   a retry keeps its tag; a sell carries no stop left from the buy.
  * - Edge Lab: a double click on Run starts one run; a run is deleted on the
@@ -973,11 +975,85 @@ async function textWrap(browser) {
   await context.close();
 }
 
+/**
+ * The ticket's sliders (v8, docs/design/order-ticket.md): the risk slider dragged sizes the shares; the stop's unit
+ * switched to "× move" and set to 1.5 (σ 2.14 % from the mocks) puts the stop 1.5 normal moves under the entry; the
+ * target at 2R by the keys shows its price; Shift+arrow steps the risk five; placed through the review on paper, the
+ * order sent carries those shares, that stop and that target.
+ */
+async function ticketSliders(browser) {
+  const { context, page, sent, errors } = await open(browser, { type: 'chart' }, async (path) => (path === '/api/trade/orders' ? { body: PLACED } : null), { 'tradoor:ticket-full': '1' });
+  await page.locator('.chartcol .ct-q-buy').first().click({ timeout: 6000 });
+  await page.waitForSelector('.ct-dock .ct-plan', { timeout: 6000 });
+  await page.waitForTimeout(900);
+  const dock = page.locator('.ct-dock');
+  const qtyNow = async () => Number((await dock.locator('.ct-qty-n').textContent()).replace(/[^\d]/g, ''));
+  const boxOf = (f) => dock.locator(`[data-field="${f}"] .ct-sl-box input`);
+  const before = await qtyNow();
+  // Drag the risk slider's thumb to about 1 %.
+  const risk = dock.locator('[data-field="risk"] input[type=range]');
+  const rb = await risk.boundingBox();
+  const at = (pct) => rb.x + 9 + ((rb.width - 18) * (pct - 0.1)) / 1.9;
+  await page.mouse.move(at(0.5), rb.y + rb.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(at(1.0), rb.y + rb.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  const riskBox = Number(await boxOf('risk').inputValue());
+  check('ticket sliders: the risk slider dragged to about 1%', riskBox > 0.8 && riskBox < 1.2, `${riskBox}%`);
+  check('ticket sliders: the shares follow the risk', (await qtyNow()) > before, `${before} → ${await qtyNow()}`);
+  // Keyboard: Home, two steps, Shift+→ (five): 0.10 + 0.10 + 0.25 = 0.45 %; Shift+← back five.
+  await risk.focus();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowLeft');
+  check('ticket sliders: keys step the risk (arrows one, Shift five)', (await boxOf('risk').inputValue()) === '0.45', await boxOf('risk').inputValue());
+  check('ticket sliders: the risk says itself in words', /^Risk 0\.45 percent, ₹/.test((await risk.getAttribute('aria-valuetext')) ?? ''), await risk.getAttribute('aria-valuetext'));
+  // The stop in normal days' moves, 1.5 typed in its box.
+  await dock.locator('.ct-sl-units button', { hasText: '× move' }).click();
+  await boxOf('stopLoss').fill('1.5');
+  await boxOf('stopLoss').press('Tab');
+  await page.waitForTimeout(300);
+  const entry = Number((await boxOf('price').inputValue()).replace(/,/g, ''));
+  const wantStop = Math.floor((entry * (1 - (1.5 * 2.14) / 100)) / 0.05 + 1e-9) * 0.05;
+  const stopText = await dock.locator('[data-field="stopLoss"] .ct-sl-out').textContent();
+  const shownStop = Number(/at ₹([\d,.]+)/.exec(stopText)?.[1].replace(/,/g, ''));
+  check('ticket sliders: the stop at 1.5 normal moves', Math.abs(shownStop - wantStop) < 0.001 && (await boxOf('stopLoss').inputValue()).startsWith('1.5'), `₹${shownStop}, want ₹${wantStop.toFixed(2)} · box ${await boxOf('stopLoss').inputValue()}`);
+  check('ticket sliders: the verdict beside it', /1\.5× a normal day’s move: reasonable/.test(stopText), stopText);
+  // The target at 2R from the keys: Home (0.5R) and fifteen steps of 0.1.
+  await dock.locator('[data-field="target"] .ct-add').click();
+  const tr = dock.locator('[data-field="target"] input[type=range]');
+  await tr.focus();
+  await page.keyboard.press('Home');
+  for (let i = 0; i < 15; i++) await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(200);
+  const wantTarget = Math.ceil((entry + 2 * (entry - shownStop)) / 0.05 - 1e-9) * 0.05;
+  const tText = await dock.locator('[data-field="target"] .ct-sl-out').textContent();
+  const shownTarget = Number(/at ₹([\d,.]+)/.exec(tText)?.[1].replace(/,/g, ''));
+  check('ticket sliders: the target at 2R shows its price', (await boxOf('target').inputValue()) === '2.0' && Math.abs(shownTarget - wantTarget) < 0.001, `box ${await boxOf('target').inputValue()} · ₹${shownTarget}, want ₹${wantTarget.toFixed(2)}`);
+  const qty = await qtyNow();
+  const wantQty = Math.floor((10_00_000 * 0.0045) / (entry - shownStop) + 1e-9);
+  check('ticket sliders: the shares from 0.45% and that stop', qty === wantQty, `${qty}, want ${wantQty}`);
+  // Through the review on paper.
+  await dock.locator('.ct-go').click();
+  await page.waitForSelector('.ct-dock.review', { timeout: 4000 });
+  await dock.locator('.ct-place').click();
+  await page.waitForTimeout(800);
+  const body = (sent['/api/trade/orders'] ?? [])[0];
+  check('ticket sliders: one order sent', (sent['/api/trade/orders'] ?? []).length === 1);
+  check('ticket sliders: the order sent is the plan', !!body && body.side === 'buy' && body.kind === 'limit' && body.qty === qty && Math.abs(body.stop - shownStop) < 0.001 && Math.abs(body.target - shownTarget) < 0.001 && Math.abs(body.price - entry) < 0.001 && /^st-/.test(body.tag ?? ''), JSON.stringify(body));
+  check('ticket sliders: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

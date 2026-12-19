@@ -39,6 +39,8 @@ export default function VolHint(props: {
   stop: number | null;
   last: number | null;
   tick: number;
+  /** The verdict ("1.3× a normal day's move: reasonable") is shown elsewhere (the ticket's stop slider). */
+  hideVerdict?: boolean;
   /** The shares the risk asked would buy with a stop here; null when not sized by risk. */
   qtyAt(stop: number): number | null;
   onStop(price: number): void;
@@ -93,7 +95,7 @@ export default function VolHint(props: {
               <Show when={today()}>{(x) => ` · today ${x().toFixed(1)}× a normal day`}</Show>
             </span>
           </div>
-          <Show when={verdict()}>{(v) => <div class={`ct-vol-say ${v().tone}`}>{v().words}</div>}</Show>
+          <Show when={!props.hideVerdict && verdict()}>{(v) => <div class={`ct-vol-say ${v().tone}`}>{v().words}</div>}</Show>
           <Show when={suggested()}>
             {(s) => {
               const q = () => props.qtyAt(s());

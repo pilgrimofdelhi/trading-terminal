@@ -1,0 +1,149 @@
+/**
+ * The order ticket's slider (docs/design/order-ticket.md v8): a native range input laid over a drawn track (its fill,
+ * tick marks with labels, and for a stop the "noise" zone closer than one normal move), with a compact number box
+ * beside it for exact typing and a readout under it. Loaded with the ticket (trade/ChartTrade) only.
+ *
+ * The native input gives touch, pointer drag and the slider role; the keys are this file's own so every browser does
+ * the same (lib/ticket-sliders `sliderKey`: arrows a step, Shift five, PageUp/PageDown ten, Home/End the ends).
+ * `valueText` is what a screen reader says, in plain words.
+ */
+import { For, type JSX, Show } from 'solid-js';
+import { pctAlong, type Range, sliderKey, snap } from '../lib/ticket-sliders';
+
+export interface Tick {
+  at: number;
+  label: string;
+}
+
+export default function Slider(props: {
+  /** The row's name, shown and said. */
+  label: string;
+  /** stop / target / risk / entry: the fill's colour. */
+  tone: 'risk' | 'stop' | 'target' | 'entry' | 'split';
+  range: Range;
+  value: number | null;
+  valueText: string;
+  ticks?: Tick[];
+  /** The noise zone's far end, in the slider's unit (a stop: one normal move). */
+  zone?: number | null;
+  /** Live, as it moves (and from the keys). */
+  onInput(v: number): void;
+  /** The number box: what it shows, its prefix or unit, and a typed value read (null: not taken). */
+  box?: { text: string; pre?: string; post?: string; hint?: string; label: string; parse(s: string): number | null; onTyped(v: number): void };
+  /** Beside the label: a unit switch, a "rule" mark. */
+  head?: JSX.Element;
+  /** Under the track. */
+  out?: JSX.Element;
+  field?: string;
+  error?: string | null;
+  /** The fill from the middle (a price around the last), not from the left. */
+  centred?: boolean;
+}) {
+  const v = () => (props.value === null ? props.range.min : snap(props.value, props.range));
+  const at = () => pctAlong(v(), props.range);
+  const mid = () => pctAlong((props.range.min + props.range.max) / 2, props.range);
+  const fill = () => (props.centred ? { left: `${Math.min(at(), mid())}%`, width: `${Math.abs(at() - mid())}%` } : { width: `${at()}%` });
+  const key = (e: KeyboardEvent) => {
+    const to = sliderKey(e.key, e.shiftKey, v(), props.range);
+    if (to === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (to !== v()) props.onInput(to);
+  };
+  const commit = (el: HTMLInputElement) => {
+    const b = props.box;
+    if (!b || el.value === b.text) return;
+    const got = b.parse(el.value);
+    if (got !== null) b.onTyped(got);
+    el.value = props.box?.text ?? '';
+  };
+  return (
+    <div class={`ct-sl ct-sl-${props.tone}`} classList={{ bad: !!props.error, none: props.value === null }} data-field={props.field}>
+      <div class="ct-sl-head">
+        <span class="ct-sl-lab">{props.label}</span>
+        {props.head}
+      </div>
+      <Show when={props.box}>
+        {(b) => (
+          <div class="ct-box ct-sl-box">
+            <Show when={b().pre}>
+              <span class="ct-pre" aria-hidden="true">
+                {b().pre}
+              </span>
+            </Show>
+            <input
+              class="ct-in num"
+              inputMode="decimal"
+              aria-label={b().label}
+              title={b().hint}
+              value={b().text}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => commit(e.currentTarget)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') return commit(e.currentTarget);
+                if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+                key(e);
+              }}
+            />
+            <Show when={b().post}>
+              <span class="ct-post" aria-hidden="true">
+                {b().post}
+              </span>
+            </Show>
+          </div>
+        )}
+      </Show>
+      <div class="ct-sl-rail">
+        <div class="ct-sl-inner" aria-hidden="true">
+          <Show when={props.zone && props.zone > props.range.min}>
+            <span class="ct-sl-zone" style={{ width: `${pctAlong(props.zone!, props.range)}%` }} />
+          </Show>
+          <span class="ct-sl-fill" style={fill()} />
+          <For each={props.ticks ?? []}>
+            {(t) => (
+              <span class="ct-sl-tick" classList={{ start: pctAlong(t.at, props.range) < 3, end: pctAlong(t.at, props.range) > 97 }} style={{ left: `${pctAlong(t.at, props.range)}%` }}>
+                <i />
+                <b>{t.label}</b>
+              </span>
+            )}
+          </For>
+        </div>
+        <input
+          type="range"
+          class="ct-sl-in"
+          min={props.range.min}
+          max={props.range.max}
+          step={props.range.step}
+          value={v()}
+          aria-label={props.label}
+          aria-valuetext={props.valueText}
+          onInput={(e) => props.onInput(snap(Number(e.currentTarget.value), props.range))}
+          onKeyDown={key}
+        />
+      </div>
+      <Show when={props.out}>
+        <div class="ct-sl-out num">{props.out}</div>
+      </Show>
+      <Show when={props.error}>
+        <p class="ct-err" role="alert">
+          {props.error}
+        </p>
+      </Show>
+    </div>
+  );
+}
+
+/** A ladder's split as a stacked bar: each leg's share, its % inside when it fits, its shares in the tip. */
+export function SplitBar(props: { legs: { price: number; qty: number; pct: number }[]; money(v: number): string }) {
+  return (
+    <div class="ct-split num" role="img" aria-label={`The split: ${props.legs.map((l, i) => `leg ${i + 1} ${l.pct}%`).join(', ')}`}>
+      <For each={props.legs}>
+        {(l, i) => (
+          <span style={{ 'flex-grow': Math.max(l.qty, 0.0001) }} data-tip={`Leg ${i() + 1}: ${l.qty.toLocaleString('en-IN')} shares at ₹${props.money(l.price)} (${l.pct}%)`}>
+            {l.pct >= 8 && props.legs.length <= 12 ? `${l.pct}%` : ''}
+          </span>
+        )}
+      </For>
+    </div>
+  );
+}

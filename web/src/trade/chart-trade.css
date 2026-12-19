@@ -375,3 +375,74 @@
 .ct-vol-how summary { width: fit-content; color: var(--dim); cursor: pointer; }
 .ct-vol-how summary:hover { color: var(--text); }
 .ct-vol-how p { margin: 4px 0 0; }
+
+/* v8: the plan card (docs/design/order-ticket.md): the entry, the risk, the stop, the target and the shares, top to
+   bottom, each a slider (trade/Slider) with its number box. Stacked (label and box, the track, the readout) in a
+   narrow ticket; with room, one aligned grid: label | track | box, the readout under the track. */
+.ct-plan { gap: 0; padding-block: 4px 8px; }
+.ct-plan > * { padding-block: 6px 4px; }
+.ct-plan > * + * { border-top: 1px solid color-mix(in oklab, var(--text) 7%, var(--surface)); }
+.ct-plan > .ct-cap { margin-top: 4px; padding: 4px 8px; border-top: 1px solid color-mix(in oklab, var(--warn) 35%, transparent); }
+.ct-sl { --ct-sl: var(--ct-side); display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "head box" "rail rail" "out out" "err err"; align-items: center; gap: 2px 8px; min-width: 0; }
+.ct-sl-stop { --ct-sl: var(--bear); }
+.ct-sl-target { --ct-sl: var(--bull); }
+.ct-sl-entry, .ct-sl-split { --ct-sl: var(--muted); }
+.ct-sl-head { grid-area: head; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.ct-sl-lab { flex: none; font-size: .75rem; color: var(--text); white-space: nowrap; }
+.ct-sl > .ct-box { grid-area: box; justify-self: end; }
+.ct-sl-box .ct-in { width: 82px; }
+.ct-sl-rail { grid-area: rail; position: relative; height: 33px; min-width: 0; }
+/* The drawn track sits inside the thumb's travel (half a thumb in from each end), the native input over all of it. */
+.ct-sl-inner { position: absolute; inset: 0 9px; pointer-events: none; }
+.ct-sl-inner::before { content: ''; position: absolute; left: 0; right: 0; top: 10px; height: 4px; background: var(--ct-line); border-radius: 2px; }
+.ct-sl-fill { position: absolute; left: 0; top: 10px; height: 4px; background: var(--ct-sl); border-radius: 2px; }
+.ct-sl-zone { position: absolute; left: 0; top: 6px; height: 12px; background: color-mix(in oklab, var(--warn) 24%, transparent); border-radius: 3px; }
+.ct-sl-tick { position: absolute; top: 17px; width: 0; }
+.ct-sl-tick i { position: absolute; left: -.5px; top: 0; width: 1px; height: 4px; background: var(--dim); }
+.ct-sl-tick b { position: absolute; top: 6px; left: 0; transform: translateX(-50%); font-size: .625rem; font-weight: 400; line-height: 1; color: var(--muted); white-space: nowrap; }
+.ct-sl-tick.start b { transform: none; }
+.ct-sl-tick.end b { transform: translateX(-100%); }
+.ct-sl-in { position: absolute; left: 0; right: 0; top: 0; width: 100%; height: 24px; margin: 0; padding: 0; background: none; border: 0; appearance: none; -webkit-appearance: none; cursor: pointer; touch-action: none; }
+.ct-sl-in::-webkit-slider-runnable-track { height: 24px; background: none; border: 0; }
+.ct-sl-in::-moz-range-track { height: 24px; background: none; border: 0; }
+.ct-sl-in::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 18px; height: 18px; margin-top: 3px; background: var(--surface); border: 2px solid var(--ct-sl); border-radius: 50%; box-shadow: 0 1px 3px color-mix(in oklab, #000 35%, transparent); }
+.ct-sl-in::-moz-range-thumb { box-sizing: border-box; width: 18px; height: 18px; background: var(--surface); border: 2px solid var(--ct-sl); border-radius: 50%; }
+.ct-sl-in:hover::-webkit-slider-thumb { border-width: 3px; }
+.ct-sl-in:focus-visible { outline: 0; box-shadow: none; }
+.ct-sl-in:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); }
+.ct-sl-in:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); }
+.ct-sl.none .ct-sl-in::-webkit-slider-thumb { border-color: var(--dim); }
+@media (pointer: coarse) { .ct-sl-rail { height: 42px; } .ct-sl-in { height: 32px; } .ct-sl-in::-webkit-slider-runnable-track { height: 32px; } .ct-sl-in::-webkit-slider-thumb { width: 24px; height: 24px; margin-top: 4px; } .ct-sl-inner::before, .ct-sl-fill { top: 14px; } .ct-sl-zone { top: 10px; } .ct-sl-tick { top: 22px; } }
+.ct-sl-out { grid-area: out; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 10px; min-width: 0; font-size: .6875rem; line-height: 1.4; color: var(--muted); }
+.ct-sl-out b { color: var(--text); font-weight: 600; }
+.ct-sl-out .ct-link { font-size: .6875rem; }
+.ct-sl-hint { color: var(--dim); }
+.ct-sl-why { flex: 1 1 100%; color: var(--text); }
+.ct-sl > .ct-err { grid-area: err; margin: 0; }
+.ct-sl.bad .ct-box { border-color: var(--bear); }
+.ct-say { text-align: right; }
+.ct-say-ok { color: var(--text); }
+.ct-say-warn { color: var(--warn-ink); }
+.ct-say-wide { color: var(--info-ink); }
+.ct-sl-x { vertical-align: middle; }
+.ct-sl-units button { min-width: 0; min-height: 22px; padding: 0 6px; font-size: .6875rem; }
+/* The shares: the label, the figure, what made it, − / + at the right. */
+.ct-qty-row { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 10px; min-width: 0; }
+.ct-qty-n { font-size: .9375rem; font-weight: 700; color: var(--text); white-space: nowrap; }
+.ct-qty-what { flex: 1 1 12em; min-width: 0; font-size: .6875rem; line-height: 1.4; color: var(--muted); }
+.ct-qty-what .ct-link { font-size: inherit; }
+.ct-qty-row > .ct-box { margin-left: auto; }
+.ct-qty-row > .ct-err { flex: 1 1 100%; margin: 0; }
+.ct-qty-row.bad .ct-box { border-color: var(--bear); }
+/* A ladder's split as a stacked bar, each leg's share. */
+.ct-split { display: flex; flex: 1 1 100%; gap: 1px; height: 16px; margin-top: 3px; overflow: hidden; border-radius: 4px; }
+.ct-split span { flex: 1 1 0; display: grid; place-items: center; min-width: 2px; overflow: hidden; font-size: .5625rem; line-height: 1; color: var(--ct-side-ink); background: color-mix(in oklab, var(--ct-side) 20%, var(--surface)); }
+.ct-split span:nth-child(even) { background: color-mix(in oklab, var(--ct-side) 13%, var(--surface)); }
+@container ct (min-width: 600px) {
+  .ct-plan .ct-sl { grid-template-columns: 112px minmax(0, 1fr) auto; grid-template-areas: "head rail box" "head out out" "head err err"; grid-template-rows: auto auto 1fr; gap: 0 12px; align-items: start; }
+  .ct-plan .ct-sl-head { align-items: center; gap: 4px 6px; padding-top: 5px; }
+  .ct-plan .ct-sl-head .ct-seg { flex-basis: auto; }
+  .ct-plan .ct-sl-lab { white-space: normal; }
+  .ct-plan .ct-sl-rail { margin-top: 2px; }
+  .ct-plan .ct-qty-row .ct-sl-lab { width: 112px; margin-right: 2px; }
+}
