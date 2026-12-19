@@ -678,6 +678,70 @@ fn trend_strength_is_pine_s_slopes_with_its_state_and_climaxes() {
 }
 
 #[test]
+fn trend_strength_on_a_week_s_candles_is_trend_strength_run_on_weekly_candles() {
+    // 800 weeks of days, the newest a Friday: the newest bar's week is closed.
+    let close = walk(5 * 800);
+    let k = bars_of(days(5 * 800), close.clone());
+    let w = [21.0, 30.0, 50.0, 100.0, 5.0, 1.0, f64::NAN, f64::NAN, 2_000_001.0];
+    let out = k.run("trendstrength", &w);
+    // The same script on the weeks' own candles, the chart's timeframe.
+    let weekly = bars_of(
+        (0..800).map(|i| MONDAY + i as f64 * 7.0 * DAY).collect(),
+        close.chunks(5).map(|d| d[4]).collect(),
+    );
+    let on_weeks = weekly.run("trendstrength", &[]);
+    assert_eq!(out.title.as_deref(), Some("Trend Strength · W"));
+    let n = close.len();
+    for t in ["EMA 1", "EMA 2", "EMA 3", "EMA 4"] {
+        let (day, week) = (&line(&out, t).values, &line(&on_weeks, t).values);
+        for (i, got) in day.iter().enumerate() {
+            // Lookahead off: a week's value from its last day, the week before's until then.
+            let want = if i % 5 == 4 { week[i / 5] } else if i >= 5 { week[i / 5 - 1] } else { f64::NAN };
+            assert!(
+                (got.is_nan() && want.is_nan()) || (got - want).abs() <= 1e-12 * want.abs().max(1.0),
+                "{t} day {i}: {got} against the week's {want}"
+            );
+        }
+        assert_eq!(
+            line(&out, t).colors.as_ref().map(|c| c[n - 1]),
+            line(&on_weeks, t).colors.as_ref().map(|c| c[799]),
+            "{t}: the newest bar in the week's colour"
+        );
+    }
+    // A dot and an alert once a week, on the day the week's value first shows: its last.
+    let mut marked = 0;
+    for t in ["52W high", "52W low"] {
+        let (day, week) = (&line(&out, t).values, &line(&on_weeks, t).values);
+        for (i, got) in day.iter().enumerate() {
+            let want = if i % 5 == 4 { week[i / 5] } else { f64::NAN };
+            assert!(
+                (got.is_nan() && want.is_nan()) || (got - want).abs() <= 1e-12 * want.abs().max(1.0),
+                "{t} day {i}: {got} against the week's {want}"
+            );
+            marked += usize::from(!got.is_nan());
+        }
+    }
+    assert!(marked > 3, "some 52-week climaxes");
+    let hits = |o: &Output, k: usize| -> Vec<usize> {
+        o.marks[o.alerts[k].mark].hits.iter().enumerate().filter(|(_, h)| **h).map(|(i, _)| i).collect()
+    };
+    for a in 0..6 {
+        let on_days = hits(&out, a);
+        let want: Vec<usize> = hits(&on_weeks, a).iter().map(|w| w * 5 + 4).filter(|i| *i > 4).collect();
+        assert_eq!(on_days.into_iter().filter(|i| *i > 4).collect::<Vec<_>>(), want, "alert {a}: on each week's last day");
+    }
+    assert!((2..6).all(|a| !hits(&out, a).is_empty()));
+    // The state in the corner: the weeks' own, set on every fifth week.
+    assert_eq!(cell_text(&out, 0, 0), cell_text(&on_weeks, 0, 0));
+    // On the chart's own timeframe, as before: a day's run is unchanged by the setting at its default.
+    let plain = k.run("trendstrength", &[]);
+    let chart = k.run("trendstrength", &[21.0, 30.0, 50.0, 100.0, 5.0, 1.0, f64::NAN, f64::NAN, 0.0]);
+    assert_eq!(line(&plain, "EMA 4").values.len(), line(&chart, "EMA 4").values.len());
+    assert!(line(&plain, "EMA 4").values.iter().zip(&line(&chart, "EMA 4").values).all(|(a, b)| a.to_bits() == b.to_bits()));
+    assert_eq!(plain.title.as_deref(), Some("Trend Strength"));
+}
+
+#[test]
 fn trend_strength_takes_the_theme_s_ramps_and_its_box_reads_on_any() {
     // No Dark and Light setting: the theme's ramps are pale to deep on a dark chart, deep to pale on a light one.
     let d = describe(src("trendstrength")).unwrap();
@@ -732,6 +796,7 @@ fn each_runs_within_its_steps_on_a_long_chart() {
     let d = bars_of(days(5_000), walk(5_000));
     d.run("emaribbon", &[1.0, 2.0]);
     d.run("dpz", &[3.0]);
+    d.run("trendstrength", &[21.0, 30.0, 50.0, 100.0, 5.0, 1.0, f64::NAN, f64::NAN, 2_000_001.0]);
     // Trend Strength's alerts, as the server weighs one at a close over a year and more of bars.
     let bars = Bars {
         time: &d.time,
