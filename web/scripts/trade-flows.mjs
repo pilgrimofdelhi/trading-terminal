@@ -680,8 +680,8 @@ async function infoBoxFields(browser) {
   check('info box: shows RVol and the sector to begin with', before.includes('RVol') && !!sectorBefore && sectorBefore !== '—', `${before.join(', ')} · ${sectorBefore}`);
   await gear();
   const listed = await page.locator('.info-settings .dplot').count();
-  check('info box: the settings list a box per field, every one ticked', listed === 20 && (await page.locator('.info-settings .dplot input:checked').count()) === 20, `${listed}`);
-  check('info box: each field says what it is', (await page.locator('.info-settings .dplot label[data-tip]').count()) === 20);
+  check('info box: the settings list a box per field, every one ticked', listed === 21 && (await page.locator('.info-settings .dplot input:checked').count()) === 21, `${listed}`);
+  check('info box: each field says what it is', (await page.locator('.info-settings .dplot label[data-tip]').count()) === 21);
   await field('RVol').uncheck();
   // By keyboard: the focus on Sector's box, Space unticks it.
   await field('sector').focus();
