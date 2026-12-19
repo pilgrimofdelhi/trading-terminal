@@ -25,6 +25,15 @@ export interface Filing {
   text: string;
   link: string | null;
   category: string;
+  /** Where it was read when not from the exchange itself: `screener` (screener.in). */
+  source?: string;
+}
+
+/** Where the server reads announcements from now. */
+interface Sources {
+  nse_refusing?: boolean;
+  bse_refusing?: boolean;
+  screener_followed?: number;
 }
 
 export const FILING_KINDS: { id: string; label: string }[] = [
@@ -46,13 +55,22 @@ const KIND_NAME = new Map(FILING_KINDS.map((k) => [k.id, k.label]));
 
 /** What an exchange that did not answer said, by the answer it came with: each panel shows its own answer's. */
 const notesOf = new WeakMap<Filing[], string[]>();
+const sourcesOf = new WeakMap<Filing[], Sources>();
 
 async function ask(url: string): Promise<Filing[]> {
   const res = await fetch(url);
-  const body = (await res.json()) as { filings?: Filing[]; notes?: string[]; error?: string };
+  const body = (await res.json()) as { filings?: Filing[]; notes?: string[]; sources?: Sources; error?: string };
   if (!res.ok || !body.filings) throw new Error(body.error || `the server answered ${res.status}`);
   notesOf.set(body.filings, body.notes ?? []);
+  sourcesOf.set(body.filings, body.sources ?? {});
   return body.filings;
+}
+
+/** Which exchanges turn the server away, in words, or null while both answer. */
+export function refusingNote(s: Sources | undefined): string | null {
+  if (!s || (!s.nse_refusing && !s.bse_refusing)) return null;
+  const who = s.nse_refusing && s.bse_refusing ? 'The exchanges are' : s.nse_refusing ? 'NSE is' : 'BSE is';
+  return `${who} refusing the server; announcements come from screener.in for followed stocks${s.screener_followed ? ` (${s.screener_followed})` : ''}.`;
 }
 
 /** The filing's stock: as the server placed it, else (an NSE filing) by its ticker. */
@@ -67,7 +85,10 @@ export function FilingsPanel(props: { panel: FilingsPanelState }) {
     () => [props.panel.scope, props.panel.scope === 'stock' ? stock() : null] as const,
     ([scope, market]) => {
       if (scope === 'stock') return market ? ask(`/api/filings?market=${encodeURIComponent(market)}`) : Promise.resolve([] as Filing[]);
-      return ask(`/api/filings?days=${scope === 'holdings' ? 30 : 7}`);
+      if (scope !== 'holdings') return ask('/api/filings?days=7');
+      // The holdings are kept in this browser: the server follows them on screener.in while the exchanges refuse it.
+      const held = [...new Set(loadHoldings().map((h) => marketOfHolding(h.instrument)))].slice(0, 100);
+      return ask(`/api/filings?days=30${held.length ? `&follow=${encodeURIComponent(held.join(','))}` : ''}`);
     },
   );
   const failed = () => (list.error ? String((list.error as Error)?.message ?? list.error) : null);
@@ -126,6 +147,7 @@ export function FilingsPanel(props: { panel: FilingsPanelState }) {
       <Show when={props.panel.scope === 'stock' && (notesOf.get(got() ?? []) ?? []).length}>
         <p class="sc-about warn">{tl('Showing what the other exchange has:')} {(notesOf.get(got()!) ?? []).join('; ')}</p>
       </Show>
+      <Show when={refusingNote(sourcesOf.get(got() ?? []))}>{(note) => <p class="sc-about dim">{note()}</p>}</Show>
       <div class="sc-list">
         <Show when={!(props.panel.scope === 'stock' && !stock())} fallback={<div class="empty">{tl('Open an NSE or BSE stock on the linked chart to see its announcements.')}</div>}>
           <Show when={!failed()} fallback={<div class="empty warn">{tl('Announcements not loaded:')} {failed()}</div>}>
@@ -142,9 +164,12 @@ export function FilingsPanel(props: { panel: FilingsPanelState }) {
                       </Show>
                       <span class={`fl-tag ${f.category}`}>{tl(KIND_NAME.get(f.category) ?? 'Other')}</span>
                       <Show when={f.exchange}>{(x) => <span class="dim fl-exch">{x()}</span>}</Show>
+                      <Show when={f.source === 'screener'}>
+                        <span class="dim fl-exch" data-tip="Read from the company’s page on screener.in">screener.in</span>
+                      </Show>
                       <Show when={f.link}>
                         {(href) => (
-                          <a class="fl-pdf" href={href()} target="_blank" rel="noopener" data-tip="The filing as filed, on NSE">
+                          <a class="fl-pdf" href={href()} target="_blank" rel="noopener" data-tip="The filing as filed, on the exchange’s site">
                             PDF ↗
                           </a>
                         )}

@@ -56,6 +56,6 @@ fn sessionBox(inside, name, colour) {
   }
 }
 
-sessionBox(short and showAsia and minuteOfDay < 480, "Asia", #e3cd2a)
-sessionBox(short and showLondon and minuteOfDay >= 480 - londonShift and minuteOfDay < 990 - londonShift, "London", #c8202e)
-sessionBox(short and showNewYork and minuteOfDay >= 570 + newYorkBehind and minuteOfDay < 960 + newYorkBehind, "New York", #2f5bd8)
+sessionBox(short and showAsia and minuteOfDay < 480, "Asia", themehigh)
+sessionBox(short and showLondon and minuteOfDay >= 480 - londonShift and minuteOfDay < 990 - londonShift, "London", themebear2)
+sessionBox(short and showNewYork and minuteOfDay >= 570 + newYorkBehind and minuteOfDay < 960 + newYorkBehind, "New York", themeline4)

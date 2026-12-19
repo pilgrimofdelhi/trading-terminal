@@ -59,6 +59,9 @@ const PANELS = [
   // Bodies as wide as their volume: the same header, its style named Volume candles.
   ['chart-volcandles', { type: 'chart', volCandles: true }],
   ['chart-rs', { type: 'chart', studies: 'fx-tradoor.rsindex:1:2' }],
+  // The price pane maximized over RSI and MACD: its Restore button shown at the pane's top right, their values in the main legend.
+  ['chart-panemax', { type: 'chart', studies: 'rsi:14,macd:12:26:9', legendShut: false, paneMax: 'price' }],
+  ['chart-pine', { type: 'chart', studies: 'fx-tradoor.emaribbon,fx-tradoor.dpz,fx-tradoor.rsiribbon,fx-tradoor.trendstrength' }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: LONG_WATCHLIST }],
@@ -378,6 +381,8 @@ const SCENES = [
     await page.waitForTimeout(1200);
   }],
   ['settings', '.dialog.settings', click('.item.icon[data-tip="Settings and colours"]')],
+  // The Screener's Export menu, under its button, on the screen whatever its width.
+  ['screener-export-menu', '.sc-exp-menu', click('.tabs .panelbody .sc-exp'), { doc: workspaceWith({ type: 'screener', exchange: 'nse', screen: 'minervini' }) }],
   // Crypto Paper (the training view) over the workspace, from its top-bar button.
   ['paper-trading', '.journal.training', click('button.item:has-text("Crypto Paper")')],
   // A trade's details over the journal in its drawer: the mini chart above its figures, never over them.
@@ -398,6 +403,14 @@ const SCENES = [
   }, { doc: WL_BESIDE }],
   // A chart's own settings, from the gear by the A and L buttons, every tab; and the chart's right-click menu that opens them too.
   ['chart-settings', '.dialog.cs-dialog', click('.chartcol .cs-gear'), { doc: workspaceWith({ type: 'chart' }) }],
+  // The colour picker over a chart's settings, a colour being added to My colours: on the screen, never off its side.
+  ['colour-picker', '.cpop', async (page) => {
+    await click('.chartcol .cs-gear')(page);
+    await page.locator('.cs-dialog button.swatchbtn').first().click({ timeout: 4000 });
+    await page.waitForSelector('.cpop .cp-sw', { timeout: 4000 });
+    await page.locator('.cpop .cp-add').click();
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart', _doc: { colours: ['#e040fb', '#00e676', '#ff6d00', '#ffffff', '#000000', '#2962ff', '#f23645', '#089981', '#ffeb3b', '#9c27b0', '#00bcd4'] } }), check: pickerOnScreen }],
   ['chart-menu', '.chartcol .menu', async (page) => {
     const box = await page.locator('.chartcol canvas').first().boundingBox();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
@@ -506,6 +519,26 @@ const SCENES = [
 ];
 
 const issue = (kind, sig, px, text = '') => ({ kind, sig, px: Math.round(px), text, extra: '' });
+
+/** The colour picker: wholly in the window, every swatch at least 16 px and none cut off, nothing scrolled sideways. */
+async function pickerOnScreen(page) {
+  return page.evaluate(() => {
+    const out = [];
+    const box = document.querySelector('.cpop');
+    if (!box) return [{ kind: 'missing', sig: '.cpop', px: 0, text: '', extra: '' }];
+    const r = box.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth;
+    const off = Math.max(0 - r.left, r.right - vw, 0 - r.top, r.bottom - innerHeight);
+    if (off > 0.5) out.push({ kind: 'offscreen', sig: '.cpop', px: Math.round(off), text: '', extra: '' });
+    if (box.scrollWidth > box.clientWidth + 1) out.push({ kind: 'overflow-x', sig: '.cpop', px: box.scrollWidth - box.clientWidth, text: '', extra: '' });
+    for (const b of box.querySelectorAll('.cp-sw')) {
+      const q = b.getBoundingClientRect();
+      if (q.width < 16) out.push({ kind: 'small', sig: '.cp-sw', px: Math.round(q.width), text: b.getAttribute('aria-label') ?? '', extra: '' });
+      if (q.right > r.right + 0.5 || q.left < r.left - 0.5) out.push({ kind: 'clipped', sig: '.cp-sw', px: 0, text: b.getAttribute('aria-label') ?? '', extra: '' });
+    }
+    return out;
+  });
+}
 
 /** The journal's trade drawer: its mini chart ends above the figures that follow it. */
 async function chartClearOfFigures(page) {

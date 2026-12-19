@@ -12,5 +12,5 @@ obv = cum(sign(change(close)) * (unit == "USD" ? volume * close : volume))
 smoothed = average == "SMA" ? sma(obv, length) : average == "EMA" ? ema(obv, length) : na
 
 title("OBV" + (average == "None" ? "" : " · " + average + " " + str(length)) + (unit == "USD" ? " · USD" : ""))
-plot(obv, "OBV", blue)
-plot(smoothed, "Average", orange)
+plot(obv, "OBV", themeline4)
+plot(smoothed, "Average", themeline1)

@@ -1,0 +1,60 @@
+// EMA Ribbon
+// Five exponential averages of the close, each smoothed again by a short EMA
+// (Smooth factor), the space between the first four shaded in the theme's up
+// colour while they stand fastest on top (an uptrend), its down colour while
+// they stand the other way up, and grey while they are mixed. A port of the
+// TW - EMA Ribbon Pine script.
+// Custom timeframe: the averages of another timeframe's candles, TradingView's
+// any (1, 5, 45 minutes, 1h, 4h, D, W, M…), as Pine's request.security gives
+// them: on past bars the candle before until the last bar of each, on the
+// newest the one forming. A timeframe shorter than the chart's is the chart's.
+// Colours: the theme's (Settings, Theme, Indicator colours) until set here.
+input useCustomTF = false "Enable custom timeframe"
+input customTF = timeframe("D") "Custom timeframe"
+input ema1_len = 10 min 1 max 1000 "EMA 1 length"
+input ema2_len = 21 min 1 max 1000 "EMA 2 length"
+input ema3_len = 30 min 1 max 1000 "EMA 3 length"
+input ema4_len = 50 min 1 max 1000 "EMA 4 length"
+input ema5_len = 100 min 1 max 1000 "EMA 5 length"
+input smooth_factor = 4 min 1 max 100 "Smooth factor"
+input show_ema1 = true "Show EMA 1"
+input show_ema2 = true "Show EMA 2"
+input show_ema3 = true "Show EMA 3"
+input show_ema4 = true "Show EMA 4"
+input show_ema5 = true "Show EMA 5"
+input enable_ribbon = true "Enable ribbon fill"
+input ema1_color = themeline1 "EMA 1 colour"
+input ema2_color = themeline2 "EMA 2 colour"
+input ema3_color = themeline3 "EMA 3 colour"
+input ema4_color = themeline4 "EMA 4 colour"
+input ema5_color = themeline5 "EMA 5 colour"
+input bullColor = themebull2 "Bullish ribbon"
+input bearColor = themebear2 "Bearish ribbon"
+input neutralColor = themeneutral "Neutral ribbon"
+input ribbonTransparency = 90 min 0 max 100 "Ribbon transparency"
+
+title("EMA Ribbon" + (useCustomTF and customTF != "" ? " · " + customTF : ""))
+
+// Each average of the close, smoothed: Pine's ta.ema(ta.ema(close, len), smooth_factor).
+fn smoothed(len) {
+  return ema(ema(close, len), smooth_factor)
+}
+
+e1 = security(useCustomTF ? customTF : "", smoothed(ema1_len))
+e2 = security(useCustomTF ? customTF : "", smoothed(ema2_len))
+e3 = security(useCustomTF ? customTF : "", smoothed(ema3_len))
+e4 = security(useCustomTF ? customTF : "", smoothed(ema4_len))
+e5 = security(useCustomTF ? customTF : "", smoothed(ema5_len))
+
+// Fastest on top is bullish, slowest on top bearish, anything else neutral.
+ribbon = e1 > e2 and e2 > e3 and e3 > e4 ? bullColor : e1 < e2 and e2 < e3 and e3 < e4 ? bearColor : neutralColor
+shade = alpha(ribbon, 1 - ribbonTransparency / 100)
+
+plot(show_ema1 ? e1 : na, "EMA 1", ema1_color, 1)
+plot(show_ema2 ? e2 : na, "EMA 2", ema2_color, 1)
+plot(show_ema3 ? e3 : na, "EMA 3", ema3_color, 1)
+plot(show_ema4 ? e4 : na, "EMA 4", ema4_color, 1)
+plot(show_ema5 ? e5 : na, "EMA 5", ema5_color, 1)
+fill("EMA 1", "EMA 2", enable_ribbon ? shade : na)
+fill("EMA 2", "EMA 3", enable_ribbon ? shade : na)
+fill("EMA 3", "EMA 4", enable_ribbon ? shade : na)

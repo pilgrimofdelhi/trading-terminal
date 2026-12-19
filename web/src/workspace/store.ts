@@ -357,9 +357,15 @@ export function setThemeValue(key: string, value: string | null): void {
   touched();
 }
 
+/** The reader's saved colours ("My colours", lib/saved-colours), shared by every colour picker. */
+export function setSavedColours(list: string[]): void {
+  setDoc('colours', list);
+  touched();
+}
+
 export function resetWorkspace(): void {
-  // The reader's lists, flags and notes are theirs, not the layout's.
-  update((d) => Object.assign(d, indiaWorkspace(), { watch: d.watch }));
+  // The reader's lists, flags, notes and saved colours are theirs, not the layout's.
+  update((d) => Object.assign(d, indiaWorkspace(), { watch: d.watch, colours: d.colours }));
 }
 
 /** The shared watchlists, flags and notes changed: cloned, mutated, reconciled, saved. */

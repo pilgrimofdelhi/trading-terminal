@@ -140,7 +140,7 @@ fn bollinger_and_keltner_bands_are_the_charts_own() {
     same("bb upper", line(&out, "Upper"), &b.upper, true);
     same("bb basis", line(&out, "Basis"), &b.basis, true);
     same("bb lower", line(&out, "Lower"), &b.lower, true);
-    assert_eq!(out.fills, vec![Fill { upper: 0, lower: 2, color: 0x2962_ffff }]);
+    assert_eq!(out.fills, vec![Fill { upper: 0, lower: 2, color: compile::theme_ink_named("themeline4").unwrap(), colors: None }]);
 
     let out = run_source("keltner", &[20.0, 2.0, 10.0], &c);
     let kc = compute_study(&parse_studies("keltner:20:2:10", 12)[0], &c);
@@ -219,7 +219,7 @@ fn fvg_blocks_stand_where_no_close_has_gone_through_them() {
     for b in &blocks {
         let (top, bottom) = (b.y1.max(b.y2), b.y1.min(b.y2));
         let from = b.x1 as usize + 2;
-        let rising = b.border == 0x14be_94ff;
+        let rising = b.border == compile::theme_ink_named("themebull2").unwrap();
         for k in &c[from..] {
             assert!(if rising { k.close >= bottom } else { k.close <= top }, "a close through a block breaks it");
         }
@@ -296,7 +296,7 @@ fn the_ribbon_ema_200_and_volume_are_the_charts_own() {
     let volume: Series = c.iter().map(|k| Some(k.volume)).collect();
     let out = run_source("volume", &[], &c);
     same("volume", line(&out, "Volume"), &volume, true);
-    assert!(out.plots[0].colors.as_ref().unwrap().iter().zip(&c).all(|(col, k)| (*col == 0x26a6_9a99) == (k.close >= k.open)), "green where it closed up");
+    assert!(out.plots[0].colors.as_ref().unwrap().iter().zip(&c).all(|(col, k)| (*col == tradoor_core::studies::theme_ink(1, 153)) == (k.close >= k.open)), "the theme's up where it closed up");
 }
 
 #[test]
@@ -1195,7 +1195,7 @@ fn the_delivery_pane_averages_days_and_marks_the_high_ones() {
     assert!(avg[23].is_nan(), "no line where there is no bar");
     let hist = out.plots.iter().find(|p| p.title == "Delivery %").unwrap();
     let colours = hist.colors.as_ref().expect("bar by bar");
-    let (teal, grey) = (0x26a6_9ac8, 0x787b_8696);
+    let (teal, grey) = (tradoor_core::studies::theme_ink(1, 199), compile::theme_ink_named("themeneutral").unwrap() & !255 | 150);
     assert_eq!((colours[19], colours[20], colours[21]), (grey, teal, grey));
     // The level off and 1.3x its average on: 55 is not, 70 is (70 > 1.3 x 41.5).
     let spike = run(source("delivery"), &[20.0, 0.0], &bars, 2).unwrap();
@@ -1212,4 +1212,31 @@ fn the_delivery_pane_averages_days_and_marks_the_high_ones() {
     let out = run(source("delivery"), &[], &intraday, 2).unwrap();
     let avg = line(&out, "Average");
     assert_eq!((avg[6], avg[13], avg[20]), (30.0, 45.0, 60.0));
+}
+
+/// The owner's rule: a built-in names its colours by the theme's (themebull1, themeline4,
+/// upcolor…), never by a value, so each follows the theme and reads on it. Comments aside.
+#[test]
+fn no_built_in_hard_codes_a_colour() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/sources");
+    let named: Vec<&str> = compile::COLOURS.iter().map(|(n, _)| *n).filter(|n| *n != "upcolor" && *n != "downcolor").collect();
+    let mut seen = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) != Some("frost") {
+            continue;
+        }
+        seen += 1;
+        let text = std::fs::read_to_string(&path).unwrap();
+        for (k, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            // Texts aside too: a word in quotes is a title, not a colour.
+            let code: String = code.split('"').step_by(2).collect::<Vec<_>>().join(" ");
+            let words: Vec<&str> = code.split(|c: char| !c.is_ascii_alphanumeric() && c != '#' && c != '_').filter(|w| !w.is_empty()).collect();
+            let bad = words.iter().find(|w| (w.starts_with('#') && w.len() >= 4) || named.contains(w) || **w == "rgb");
+            assert!(bad.is_none(), "{}:{}: {} is a colour of its own: name one of the theme's", path.display(), k + 1, bad.unwrap());
+        }
+        describe(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    }
+    assert!(seen >= 38, "{seen} built-ins");
 }

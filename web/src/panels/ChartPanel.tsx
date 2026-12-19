@@ -1015,6 +1015,11 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           void call('key', { id: sid, key });
           return Promise.resolve(true);
         }
+        // Escape the engine had no use for (no drawing being placed, nothing selected) restores a
+        // maximized pane, on the chart in focus, with no menu open and no tool in hand.
+        if (key === 'Escape' && maxed() && !tool() && focusedPanelId() === id && !document.querySelector('.menu')) {
+          return call('key', { id: sid, key }).then((used) => used || (toggleMax(maxed()!), true));
+        }
         return call('key', { id: sid, key });
       },
       tool: (kind) => {
@@ -1839,7 +1844,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** The panes that stack, top first: the strips under the candles left out. */
   const stacking = () => paneStack().filter((g) => !strips().includes(g));
   /** The studies listed under the symbol: the price pane's, and those whose pane is not drawn. A pane's own are listed at its top. */
-  const topStudies = () => studies().filter((s) => s.group === 'price' || !paneTops().has(s.group));
+  const topStudies = () => studies().filter((s) => s.group === 'price' || !paneTops().has(s.group) || !paneShown(s.group));
   const paneStudies = (group: string) => studies().filter((s) => s.group === group);
   /** RSI and Stoch RSI both shown: only then do they share a pane, or part. */
   const kindShown = (kind: string) => studies().some((s) => !s.hidden && s.id.split(':')[0] === kind);
@@ -1885,6 +1890,24 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     patchPanel(id, { paneShut: next.join(',') || undefined, paneMax: undefined });
   };
   const toggleMax = (group: string) => patchPanel(id, { paneMax: props.panel.paneMax === group ? undefined : group, paneShut: undefined });
+
+  /** A study added (or shown again) while a pane is maximized: once the engine places it, a pane of
+   *  its own the maximize would hide brings every pane back, so nothing added is unseen. */
+  const fresh = new Set<string>();
+  let known: Set<string> | undefined;
+  createEffect(() => {
+    const hidden = splitList(props.panel.hidden);
+    const now = new Set(splitList(props.panel.studies).filter((s) => !hidden.includes(s)));
+    if (known) for (const s of now) if (!known.has(s)) fresh.add(s);
+    known = now;
+  });
+  createEffect(() => {
+    for (const s of studies()) {
+      if (!fresh.delete(s.id)) continue;
+      const max = untrack(maxed);
+      if (max && s.group !== max && !(max === 'price' && (s.group === 'price' || untrack(strips).includes(s.group)))) toggleMax(max);
+    }
+  });
 
   /** What the legend holds under its arrow: every row, the lower panes' too, as one handle folds them all. */
   const folded = () => layers().length + studies().length;
@@ -2804,6 +2827,15 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           </div>
           {/* A pane's own studies at its own top; the one handle above folds them with the rest.
               Its buttons at its top right, by the price axis, fold with them. */}
+          {/* The price pane's own button, at its top right: the candles alone, the lower panes' studies
+              listed in the legend above meanwhile; shown while there is a pane to hide, and always while maximized. */}
+          <Show when={stacking().length > 1 && paneShown('price') && (!props.panel.legendShut || maxed() === 'price')}>
+            <div class="pane-tools price-tools" classList={{ on: maxed() === 'price' }} style={{ top: `${priceTop() + 3}px`, left: `${plotRight() - 4}px` }} onPointerDown={(e) => e.stopPropagation()}>
+              <button classList={{ on: maxed() === 'price' }} data-tip={maxed() === 'price' ? 'Restore panes' : 'Maximize pane'} aria-label={tl(maxed() === 'price' ? 'Restore panes' : 'Maximize pane')} aria-pressed={maxed() === 'price'} onClick={() => toggleMax('price')}>
+                <Icon name={maxed() === 'price' ? 'minimize' : 'maximize'} size={15} />
+              </button>
+            </div>
+          </Show>
           <For each={paneGroups().filter(paneShown)}>
             {(group) => (
               <>
@@ -2811,7 +2843,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                   <div class="legend pane-legend" style={{ top: `${(paneTops().get(group) ?? 0) + 3}px`, left: plotLeft() ? `${plotLeft() + 6}px` : undefined }}>
                     <For each={paneStudies(group)}>{(s) => studyRow(s)}</For>
                   </div>
-                <div class="pane-tools" classList={{ open: toolsOpen() === group }} style={{ top: `${(paneTops().get(group) ?? 0) + 3}px`, left: `${plotRight() - 4}px` }} onPointerDown={(e) => e.stopPropagation()}>
+                </Show>
+                <Show when={!props.panel.legendShut || maxed() === group}>
+                <div class="pane-tools" classList={{ open: toolsOpen() === group, on: maxed() === group }} style={{ top: `${(paneTops().get(group) ?? 0) + 3}px`, left: `${plotRight() - 4}px` }} onPointerDown={(e) => e.stopPropagation()}>
                   <button class="more" data-tip="Pane buttons" aria-label={tl('Pane buttons')} aria-expanded={toolsOpen() === group} onClick={() => setToolsOpen((g) => (g === group ? null : group))}>
                     <Icon name={toolsOpen() === group ? 'close' : 'more'} size={15} />
                   </button>
@@ -2838,11 +2872,14 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                     <Icon name="trash" size={15} />
                   </button>
                   <Show when={!strips().includes(group)}>
-                    <button classList={{ on: shut().includes(group) }} data-tip={shut().includes(group) ? 'Open pane' : 'Collapse pane'} aria-label={tl(shut().includes(group) ? 'Open pane' : 'Collapse pane')} onClick={() => toggleShut(group)}>
-                      <Icon name="minimize" size={15} />
-                    </button>
-                    <button classList={{ on: maxed() === group }} data-tip={maxed() === group ? 'Restore panes' : 'Maximize pane'} aria-label={tl(maxed() === group ? 'Restore panes' : 'Maximize pane')} onClick={() => toggleMax(group)}>
-                      <Icon name="maximize" size={15} />
+                    {/* Maximized, the pane has one way back, Restore: its icon is the collapse's. */}
+                    <Show when={maxed() !== group}>
+                      <button classList={{ on: shut().includes(group) }} data-tip={shut().includes(group) ? 'Open pane' : 'Collapse pane'} aria-label={tl(shut().includes(group) ? 'Open pane' : 'Collapse pane')} onClick={() => toggleShut(group)}>
+                        <Icon name="minimize" size={15} />
+                      </button>
+                    </Show>
+                    <button classList={{ on: maxed() === group }} data-tip={maxed() === group ? 'Restore panes' : 'Maximize pane'} aria-label={tl(maxed() === group ? 'Restore panes' : 'Maximize pane')} aria-pressed={maxed() === group} onClick={() => toggleMax(group)}>
+                      <Icon name={maxed() === group ? 'minimize' : 'maximize'} size={15} />
                     </button>
                   </Show>
                 </div>

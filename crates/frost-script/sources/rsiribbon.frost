@@ -1,0 +1,101 @@
+// RSI Ribbon
+// Three RSIs (9, 14 and 20) of a lightly smoothed close, and a 50 EMA of the
+// middle one, each less 50 so that 0 is the RSI's midpoint. The middle RSI is
+// shaded down to 0, in the theme's up colour above it and its down colour
+// below; the space between the RSIs is shaded in the faster one's colour: its
+// up colour while it is above 0 and above the EMA, its down colour while below
+// 0 and below the EMA, neutral between. A dot marks a 52-week (252-bar) high
+// or low of the middle RSI, and a band the neutral zone either side of 0. A
+// port of the TW - RSI Ribbon (Normalized) Pine script.
+// Timeframe: the RSIs and EMA of another timeframe's candles (any of
+// TradingView's), as Pine's request.security gives them: on past bars the
+// candle before until the last bar of each, on the newest the one forming.
+// Colours: the theme's (Settings, Theme, Indicator colours) until set here.
+pane own
+input rsi1_len = 9 min 1 max 500 "RSI 1 length"
+input rsi2_len = 14 min 1 max 500 "RSI 2 length"
+input rsi3_len = 20 min 1 max 500 "RSI 3 length"
+input ema_len = 50 min 1 max 1000 "EMA length (of RSI 2)"
+input rsi_smooth_type = "EMA" from "None", "EMA", "SMA" "RSI smoothing"
+input rsi_smooth_len = 2 min 1 max 100 "RSI smoothing length"
+input ema_smooth_type = "None" from "None", "EMA", "SMA" "EMA smoothing"
+input ema_smooth_len = 2 min 1 max 100 "EMA smoothing length"
+input source_smooth_type = "EMA" from "None", "EMA", "SMA" "Source smoothing"
+input source_smooth_len = 2 min 1 max 100 "Source smoothing length"
+input rsi1_bull = themebull2 "RSI 1 bull"
+input rsi1_bear = themebear2 "RSI 1 bear"
+input rsi2_bull = themebull3 "RSI 2 bull"
+input rsi2_bear = themebear3 "RSI 2 bear"
+input rsi3_bull = themebull1 "RSI 3 bull"
+input rsi3_bear = themebear1 "RSI 3 bear"
+input neutral = themeneutral "Neutral"
+input area_bull = themebull3 "Area bull"
+input area_bear = themebear3 "Area bear"
+input ema_color = themefore "EMA line"
+input showClimaxDots = true "Show 52-week high and low dots"
+input dot_high = themehigh "52-week high dot"
+input dot_low = themelow "52-week low dot"
+input neutralUpper = 5 min -50 max 50 "Neutral zone upper"
+input neutralLower = -5 min -50 max 50 "Neutral zone lower"
+input overbought = 20 min -50 max 50 "Overbought"
+input oversold = -20 min -50 max 50 "Oversold"
+input resolution = timeframe("") "Timeframe"
+
+title("RSI Ribbon" + (resolution == "" ? "" : " · " + resolution))
+
+// Pine's source, smoothed as set, and its RSI: worked out on the timeframe's candles.
+fn source() {
+  return source_smooth_type == "EMA" ? ema(close, source_smooth_len) : source_smooth_type == "SMA" ? sma(close, source_smooth_len) : close
+}
+fn rsiOf(len) {
+  return rsi(source(), len)
+}
+
+fn smoothed(x, kind, len) {
+  return kind == "EMA" ? ema(x, len) : kind == "SMA" ? sma(x, len) : x
+}
+
+rsi1 = security(resolution, rsiOf(rsi1_len))
+rsi2 = security(resolution, rsiOf(rsi2_len))
+rsi3 = security(resolution, rsiOf(rsi3_len))
+emaRsi = security(resolution, ema(rsiOf(rsi2_len), ema_len))
+
+rsi1n = smoothed(rsi1, rsi_smooth_type, rsi_smooth_len) - 50
+rsi2s = smoothed(rsi2, rsi_smooth_type, rsi_smooth_len)
+rsi2n = rsi2s - 50
+rsi3n = smoothed(rsi3, rsi_smooth_type, rsi_smooth_len) - 50
+eman = smoothed(emaRsi, ema_smooth_type, ema_smooth_len) - 50
+
+// A 52-week climax: the smoothed RSI 2 at its highest or lowest of the last 252 bars, this one's included.
+isRSIHigh = rsi2s == highest(rsi2s, 252)
+isRSILow = rsi2s == lowest(rsi2s, 252)
+
+fn tone(v, e, bull, bear, flat) {
+  return v > 0 ? (v > e ? bull : flat) : v < 0 ? (v < e ? bear : flat) : flat
+}
+c1 = tone(rsi1n, eman, rsi1_bull, rsi1_bear, neutral)
+c2 = tone(rsi2n, eman, rsi2_bull, rsi2_bear, neutral)
+c3 = tone(rsi3n, eman, rsi3_bull, rsi3_bear, neutral)
+
+// Drawn in this order, the fills under them all.
+plot(rsi1n, "RSI 1", c1, 2)
+plot(rsi2n, "RSI 2", c2, 2)
+plot(rsi3n, "RSI 3", c3, 2)
+plot(rsi2n, "RSI 2 area", rsi2n >= 0 ? alpha(area_bull, 0.9) : alpha(area_bear, 0.9), 1, area)
+plot(eman, "EMA", ema_color, 2)
+hline(0, "Zero", themelevel, 1, solid)
+hline(neutralUpper, "Neutral upper", na)
+hline(neutralLower, "Neutral lower", na)
+hline(overbought, "Overbought", na)
+hline(oversold, "Oversold", na)
+fill("Neutral upper", "Neutral lower", alpha(themezone, 0.15))
+fill("RSI 1", "RSI 2", alpha(c1, 0.35))
+fill("RSI 2", "RSI 3", alpha(c2, 0.35))
+plot(showClimaxDots and isRSIHigh ? rsi2n + 2.5 : na, "52W high", dot_high, 2.5, dots)
+plot(showClimaxDots and isRSILow ? rsi2n - 2.5 : na, "52W low", dot_low, 2.5, dots)
+
+// The timeframe it is worked out on, by the newest bar: Pine's names, D, W, M or minutes.
+chartTF = interval >= 2419200000 ? "M" : interval >= 604800000 ? "W" : interval >= 86400000 ? "D" : str(round(interval / 60000))
+if islast {
+  tfLabel = label(bar, 0, "TF → " + (resolution != "" ? resolution : chartTF), place = right, size = small, box = false)
+}

@@ -1405,7 +1405,12 @@ pub struct FilingsAsk {
     market: Option<String>,
     category: Option<String>,
     days: Option<i64>,
+    /// Stocks the page follows (the holdings it keeps), comma separated: followed on screener.in a few days.
+    follow: Option<String>,
 }
+
+/// Stocks a page names to follow, at most.
+const FOLLOW_ASKED_MOST: usize = 100;
 
 impl Indices {
     pub(crate) fn exchange(&self, e: crate::bhavcopy::Exch) -> Option<&Arc<Bhavcopy>> {
@@ -1415,6 +1420,29 @@ impl Indices {
     /// NSE's stocks, when the server reads them: the live planner's shortlist and turnover.
     pub fn nse_stocks(&self) -> Option<Arc<Bhavcopy>> {
         self.exchange(crate::bhavcopy::Exch::Nse).cloned()
+    }
+
+    /// A screen's export rows (screen_export.rs), for the owner: an NSE stock's
+    /// days joined with the broker's older ones, its figures as kept (never read now).
+    pub(crate) fn screen_export(&self, exchange: &str, screen: &str) -> Result<Value, ApiError> {
+        let exch = crate::bhavcopy::Exch::parse(exchange).ok_or_else(|| ApiError::bad_request("no such exchange: nse or bse"))?;
+        let stocks = self.exchange(exch).cloned().ok_or_else(|| ApiError::bad_request("this server does not read that exchange's Bhavcopy (TRADOOR_BHAVCOPY)"))?;
+        let screens = stocks.screens().ok_or_else(|| ApiError::bad_request("the screens are not built yet: the history is still being read"))?;
+        let health = stocks.health().unwrap_or_default();
+        let older = crate::dhan_daily::handle().filter(|_| Self::joins_older(&stocks));
+        let nse = self.exchange(crate::bhavcopy::Exch::Nse).cloned();
+        let days_of = |symbol: &str| match &older {
+            Some(o) => stocks.bars_joined(symbol, Interval::D1, None, None, usize::MAX, o),
+            None => stocks.bars(symbol, Interval::D1, None, None, usize::MAX),
+        };
+        // NSE's ticker for a stock (a BSE listing by its ISIN): the financials are kept by it.
+        let fin_of = |symbol: &str, ticker: &str| {
+            let reader = self.financials.as_ref()?;
+            let nse = nse.as_ref()?;
+            let ticker = if Arc::ptr_eq(nse, &stocks) { ticker.to_string() } else { nse.stock_of(&nse.symbol_of_isin(&stocks.stock_of(symbol)?.isin)?)?.ticker };
+            crate::financials::fundamentals_of(&reader.kept(&ticker)?)
+        };
+        crate::screen_export::assemble(&screens, &health, screen, days_of, fin_of)
     }
 
     /// Each filing's stock as the page names it: NSE's where the company is
@@ -1482,13 +1510,30 @@ impl Indices {
             notes.push("no BSE scrip code is known for it yet".to_string());
         }
         // NSE besides, while it answers the server; it is left alone for hours once it turns it away.
+        let mut nse_answered = false;
         if nse_stock.is_some() && filings.nse_open() {
             match filings.company(&ticker).await {
                 Ok(l) => {
                     answered = true;
+                    nse_answered = true;
                     list.extend(l);
                 }
                 Err(e) => tracing::info!(error = format!("{e:#}"), "NSE's announcements: BSE's stand alone"),
+            }
+        }
+        // Neither exchange's list of it: screener.in's (its latest few, kept as they are read).
+        if !nse_answered {
+            match (&nse_stock, &bse_stock) {
+                (Some(n), _) => filings.screener_fresh(market, &n.ticker, "NSE", n.name.clone()).await,
+                (None, Some(b)) => {
+                    if let Some(code) = b.code.clone() {
+                        filings.screener_fresh(market, &code, "BSE", b.name.clone()).await;
+                        let kept = filings.screener_bse(&code);
+                        answered |= !kept.is_empty();
+                        list.extend(kept);
+                    }
+                }
+                _ => {}
             }
         }
         // What was kept of it: NSE's days and its RSS feed's items, saved as they came.
@@ -1520,6 +1565,7 @@ impl Indices {
                     subject,
                     text,
                     link: None,
+                    source: None,
                 });
             }
             list.extend(saved);
@@ -1528,7 +1574,7 @@ impl Indices {
             return Err(anyhow!(notes.join("; ")));
         }
         let notes = if answered { Vec::new() } else { notes };
-        Ok((self.place(list), notes))
+        Ok((self.place(crate::filings::dedup(list)), notes))
     }
 }
 
@@ -1540,6 +1586,15 @@ pub async fn filings(State(state): State<AppState>, Query(ask): Query<FilingsAsk
     let (list, notes) = match ask.market.as_deref() {
         Some(m) => state.indices.company_filings(m).await.map_err(|e| ApiError::bad_request(format!("{e:#}")))?,
         None => {
+            // The page's holdings, followed on screener.in for a few days: listed stocks only.
+            if let Some(follow) = ask.follow.as_deref() {
+                let store = filings.screener();
+                for m in follow.split(',').map(str::trim).filter(|m| m.starts_with("index:") && m.len() <= 40).take(FOLLOW_ASKED_MOST) {
+                    if state.indices.stocks.iter().any(|b| b.stock_of(&m["index:".len()..]).is_some()) {
+                        store.ask(m, tradoor_store::now_ms());
+                    }
+                }
+            }
             let category = ask.category.as_deref().filter(|c| !c.is_empty() && *c != "all");
             let days = ask.days.unwrap_or(7).clamp(1, 90);
             let mut list = filings.recent(category, days, 5000);
@@ -1556,7 +1611,7 @@ pub async fn filings(State(state): State<AppState>, Query(ask): Query<FilingsAsk
                     if category.is_some_and(|c| c != kind) {
                         continue;
                     }
-                    list.push(crate::filings::Filing { company: name.unwrap_or_else(|| ticker.clone()), symbol: ticker, exchange: "NSE", market: None, at: day * DAY + 12 * HOUR - crate::filings::IST, category: kind, subject, text, link: None });
+                    list.push(crate::filings::Filing { company: name.unwrap_or_else(|| ticker.clone()), symbol: ticker, exchange: "NSE", market: None, at: day * DAY + 12 * HOUR - crate::filings::IST, category: kind, subject, text, link: None, source: None });
                 }
                 list.sort_by(|a, b| b.at.cmp(&a.at));
                 list.truncate(5000);
@@ -1564,7 +1619,10 @@ pub async fn filings(State(state): State<AppState>, Query(ask): Query<FilingsAsk
             (state.indices.place(list), Vec::new())
         }
     };
-    let body = serde_json::to_vec(&serde_json::json!({ "filings": list, "notes": notes })).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    // Where the announcements come from now: the exchanges, or (while they turn the server away) screener.in.
+    let (nse_refusing, bse_refusing) = filings.refusing();
+    let sources = serde_json::json!({ "nse_refusing": nse_refusing, "bse_refusing": bse_refusing, "screener_followed": filings.screener().followed_len(), "screener_open": filings.screener_open() });
+    let body = serde_json::to_vec(&serde_json::json!({ "filings": list, "notes": notes, "sources": sources })).map_err(|e| ApiError::bad_request(e.to_string()))?;
     Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=120")], Bytes::from(body)).into_response())
 }
 
@@ -1735,7 +1793,7 @@ mod event_tests {
 
     #[test]
     fn a_day_s_filings_are_one_mark() {
-        let f = |at: i64, cat: &'static str, subject: &str, text: &str, ex: &'static str| crate::filings::Filing { symbol: "X".into(), exchange: ex, market: None, company: "X".into(), at, subject: subject.into(), text: text.into(), link: None, category: cat };
+        let f = |at: i64, cat: &'static str, subject: &str, text: &str, ex: &'static str| crate::filings::Filing { symbol: "X".into(), exchange: ex, market: None, company: "X".into(), at, subject: subject.into(), text: text.into(), link: None, category: cat, source: None };
         let day = 20_000 * super::DAY;
         let list = [
             f(day + 3_600_000, "order", "Bagging/Receiving of orders/contracts", "Order from NTPC", "NSE"),

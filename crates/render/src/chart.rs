@@ -42,8 +42,6 @@ const FEW_BARS: f64 = 30.0;
 const MAX_SHOWN_SHORT_BARS: f64 = 1_500.0;
 const SHORT_BAR_MS: i64 = 15 * 60_000;
 const RIGHT_MARGIN_BARS: f64 = 2.0;
-/// The last of the small numbers a script names a theme colour by (crates/frost-script `THEME_COLOURS`): 1 and 2 its up and down, 3 its text, 4 to 9 its study colours.
-const THEME_INKS: u32 = 9;
 /// The Stonky logo's height on the chart, in CSS pixels; the page draws it (`Legend::mark`).
 const MARK: f32 = 26.0;
 
@@ -307,6 +305,20 @@ fn stroke(f: &mut Frame, points: &[(f32, f32)], width: f32, color: Color, patter
         Pattern::Solid => f.polyline(points, width, color),
         Pattern::Dashed => f.dashed_polyline(points, width, color, 6.0, 4.0),
         Pattern::Dotted => f.dashed_polyline(points, width, color, width.max(1.5), 3.0),
+    }
+}
+
+/// The shade between two lines over one bar's stretch, from `u0` and `l0` to `u1` and `l1`:
+/// where they cross on the way, two triangles meeting there, so none of it is shaded twice.
+fn shade_stretch(f: &mut Frame, (u0, l0): ((f32, f32), (f32, f32)), (u1, l1): ((f32, f32), (f32, f32)), color: Color) {
+    let (d0, d1) = (u0.1 - l0.1, u1.1 - l1.1);
+    if d0 * d1 < 0.0 {
+        let t = d0 / (d0 - d1);
+        let p = (u0.0 + t * (u1.0 - u0.0), u0.1 + t * (u1.1 - u0.1));
+        f.triangle(u0, l0, p, color);
+        f.triangle(p, u1, l1, color);
+    } else {
+        f.band(&[u0, u1], &[l0, l1], color);
     }
 }
 
@@ -1200,6 +1212,7 @@ impl Chart {
                         rgba: color.parse::<u32>().ok(),
                         bar_rgba: bar_rgba.map(moved_colours),
                         dots: style == 4,
+                        area: style == 5,
                     };
                     study.lines.push(line);
                 }
@@ -1231,13 +1244,21 @@ impl Chart {
                         rgba: None,
                         bar_rgba: None,
                         dots: false,
+                        area: false,
                     });
                 }
-                ["fill", upper, lower, color] => {
+                ["fill", upper, lower, color, rest @ ..] => {
+                    // Coloured bar by bar: a colour a bar follows, taken whether or not its lines are known.
+                    let bar_rgba = if rest.first() == Some(&"1") {
+                        let Some(c) = take(n) else { return };
+                        Some(colours(c))
+                    } else {
+                        None
+                    };
                     let (Ok(a), Ok(b)) = (upper.parse::<usize>(), lower.parse::<usize>()) else { continue };
                     let (Some(a), Some(b)) = (FORMULA_LINES.get(a), FORMULA_LINES.get(b)) else { continue };
                     let key = FORMULA_FILLS[study.fills.len() % FORMULA_FILLS.len()];
-                    study.fills.push(StudyFill { upper: a, lower: b, key, color: "#2962ff1f", crossed_key: key, crossed_color: "#2962ff1f", rgba: int(color) });
+                    study.fills.push(StudyFill { upper: a, lower: b, key, color: "#2962ff1f", crossed_key: key, crossed_color: "#2962ff1f", rgba: int(color), bar_rgba });
                 }
                 ["mark", above, color, text] => {
                     let Some(hits) = take(n) else { return };
@@ -2313,14 +2334,11 @@ impl Chart {
         let plot_w = (self.width - self.axis_width).max(10.0);
         let avail = self.time_axis_top();
 
-        let total: f64 = groups.iter().map(|g| self.weight(*g)).sum();
         let mut panes = Vec::with_capacity(groups.len());
-        // The last pane with any weight takes what is left; one weighed at nothing (another maximized) has no height.
-        let last = groups.iter().rposition(|g| self.weight(*g) > 0.0).unwrap_or(0);
+        // Each pane's share (crate::panes): one weighed at nothing (another maximized) has no height.
+        let heights = crate::panes::pane_heights(&groups.iter().map(|g| self.weight(*g)).collect::<Vec<_>>(), avail, MIN_PANE_HEIGHT);
         let mut y = 0.0f32;
-        for (i, g) in groups.iter().enumerate() {
-            let w = self.weight(*g);
-            let h = if w <= 0.0 { 0.0 } else if i == last { avail - y } else { ((f64::from(avail) * w / total) as f32).max(MIN_PANE_HEIGHT) };
+        for (g, h) in groups.iter().zip(heights) {
             let state = self.pane_state[g];
             let mode = if *g == Group::Price && self.log_scale && !self.percent_scale { ScaleMode::Log } else { ScaleMode::Normal };
             let mut margins = state.margins;
@@ -2752,7 +2770,7 @@ impl Chart {
 
     /// A script's colour for candle `i`, where one colours them.
     fn bar_rgba(&self, i: usize) -> Option<Color> {
-        self.formulas.iter().filter(|s| !self.hidden.contains(&s.id)).filter_map(|s| s.art.as_ref()?.bar_colors.get(i).copied()).filter(|c| *c != 0).last().map(Color::rgba)
+        self.formulas.iter().filter(|s| !self.hidden.contains(&s.id)).filter_map(|s| s.art.as_ref()?.bar_colors.get(i).copied()).filter(|c| *c != 0).last().map(|c| self.ink(c))
     }
 
     /// What a script shades behind its bars, in its own pane: runs of a colour as one box each.
@@ -2789,10 +2807,10 @@ impl Chart {
         for b in &art.boxes {
             let (x0, x1, y0, y1) = (x(b.x1).min(x(b.x2)), x(b.x1).max(x(b.x2)), y(b.y1).min(y(b.y2)), y(b.y1).max(y(b.y2)));
             if b.fill != 0 {
-                f.rect(x0, y0, x1 - x0, y1 - y0, Color::rgba(b.fill));
+                f.rect(x0, y0, x1 - x0, y1 - y0, self.ink(b.fill));
             }
             if b.border != 0 {
-                f.stroke_rect(x0, y0, x1 - x0, y1 - y0, b.width, Color::rgba(b.border));
+                f.stroke_rect(x0, y0, x1 - x0, y1 - y0, b.width, self.ink(b.border));
             }
         }
         for l in &art.lines {
@@ -2812,7 +2830,7 @@ impl Chart {
                     b = (b.0 + dx * far, b.1 + dy * far);
                 }
             }
-            let color = Color::rgba(l.color);
+            let color = self.ink(l.color);
             match l.style {
                 1 => f.dashed_line(a.0, a.1, b.0, b.1, l.width, color, 6.0, 4.0),
                 2 => f.dashed_line(a.0, a.1, b.0, b.1, l.width, color, l.width.max(1.5), 3.0),
@@ -2844,7 +2862,7 @@ impl Chart {
             let moved = left != was;
             let boxed = !l.plain && l.color != 0;
             if boxed {
-                let fill = Color::rgba(l.color);
+                let fill = self.ink(l.color);
                 f.rect(left, top, w, h, fill);
                 // A point from the box to its price.
                 match l.place {
@@ -2856,11 +2874,11 @@ impl Chart {
                 }
             }
             let ink = if l.text_color != 0 {
-                Color::rgba(l.text_color)
+                self.ink(l.text_color)
             } else if boxed {
-                Color::rgba(l.color).ink()
+                self.ink(l.color).ink()
             } else if l.color != 0 {
-                Color::rgba(l.color)
+                self.ink(l.color)
             } else {
                 t.text
             };
@@ -2896,9 +2914,9 @@ impl Chart {
                 let cy = top + f32::from(c.row) * row_h;
                 let w = widths[usize::from(c.col)];
                 if c.background != 0 {
-                    f.rect(cx, cy, w, row_h, Color::rgba(c.background));
+                    f.rect(cx, cy, w, row_h, self.ink(c.background));
                 }
-                let ink = if c.color != 0 { self.ink(c.color) } else { t.text };
+                let ink = if c.color != 0 { self.ink(c.color) } else if c.background != 0 { self.ink(c.background).over(t.label_background).ink() } else { t.text };
                 f.text(cx + 7.0, cy + row_h / 2.0, c.text.clone(), ink, Align::Left, Baseline::Middle, size, None, Some(plot));
             }
         }
@@ -2927,13 +2945,11 @@ impl Chart {
 
     /// A script's colour bar by bar: `upcolor` and `downcolor` (1 and 2) are the theme's own,
     /// `themetext` (3) its text and `theme1` to `theme6` (4 to 9) its study colours.
+    /// From 10 the theme's indicator colours, each with the opacity `alpha(…)` gave it (`tradoor_core::studies::theme_ink`).
     fn ink(&self, c: u32) -> Color {
-        match c {
-            1 => self.theme.study_up,
-            2 => self.theme.study_down,
-            3 => self.theme.text,
-            4..=THEME_INKS => self.theme.study_palette[(c - 4) as usize % self.theme.study_palette.len()],
-            c => Color::rgba(c),
+        match tradoor_core::studies::ink_of(c) {
+            Some((id, alpha)) => self.theme.ink_by_id(id).faded(alpha as u8),
+            None => Color::rgba(c),
         }
     }
 
@@ -3217,6 +3233,33 @@ impl Chart {
                         self.paint_histogram(f, &pane.scale, &line.values, i0, i1, body, &study.id, own_colour, bars);
                     }
                     (LineType::Line, LineStyle::None) => {}
+                    // Pine's area: shaded to 0 and its line along the edge, each stretch in its later bar's colour,
+                    // drawn in its place among the lines so a later one covers it.
+                    (LineType::Line, _) if line.area => {
+                        let color = self.line_color(&study.id, line, index, li);
+                        let bars = line.bar_rgba.as_deref().filter(|_| own.color.is_none());
+                        let zero = pane.scale.y(0.0) as f32;
+                        let width = own.width.unwrap_or(line.width);
+                        let end = far.min(line.values.len().saturating_sub(1));
+                        let mut prev: Option<(f32, f32)> = None;
+                        for i in i0..=end {
+                            let Some(v) = line.values.get(i).copied().flatten() else {
+                                prev = None;
+                                continue;
+                            };
+                            let p = (self.time.x(i as f64) as f32, pane.scale.y(v) as f32);
+                            let c = bars.map_or(color, |b| b.get(i).copied().filter(|c| *c != 0).map_or(Color::rgba(0), |c| self.ink(c)));
+                            if let Some(a) = prev
+                                && c.a > 0
+                            {
+                                shade_stretch(f, (a, (a.0, zero)), (p, (p.0, zero)), c);
+                                if width > 0.0 {
+                                    stroke(f, &[a, p], width, c, own.pattern.unwrap_or(line.pattern));
+                                }
+                            }
+                            prev = Some(p);
+                        }
+                    }
                     (LineType::Line, _) if line.dots => {
                         let color = self.line_color(&study.id, line, index, li);
                         for (i, v) in line.values.iter().enumerate().take(far.saturating_add(1)).skip(i0) {
@@ -3505,10 +3548,14 @@ impl Chart {
         for (index, study) in self.visible_studies().filter(|(_, s)| !self.styles.of(&s.id, "scale").off) {
             let Some(pane_index) = self.panes.iter().position(|pn| pn.group == self.pane_group(study)) else { continue };
             let pane = self.panes[pane_index];
+            // A pane another's maximize hid shows no value on the axis.
+            if pane.plot.h <= 0.0 {
+                continue;
+            }
             for (li, line) in study.lines.iter().enumerate().filter(|(_, l)| l.kind == LineType::Line && l.badge && !self.styles.of(&study.id, l.key).off) {
                 if let Some(v) = last_value(&line.values) {
                     // Candles take the colour of the last one, as the price badge does.
-                    let given = study.art.as_ref().and_then(|a| a.candle_colors.iter().rev().find(|c| **c != 0)).map(|c| Color::rgba(*c));
+                    let given = study.art.as_ref().and_then(|a| a.candle_colors.iter().rev().find(|c| **c != 0)).map(|c| self.ink(*c));
                     let color = match study.candles.iter().rev().flatten().next() {
                         Some(_) if given.is_some() => given.unwrap_or(t.study_up),
                         Some(b) if b[3] >= b[0] => self.styles.color(&study.id, "up", t.study_up),
@@ -3535,7 +3582,7 @@ impl Chart {
         // An overlay's scale is read off its badges: ticks would sit among the candle pane's,
         // and the candle pane's are not written where an overlay lies, which holds no candles.
         let overlaid = self.panes.iter().filter(|p| p.over).map(|p| p.plot.y).fold(f32::INFINITY, f32::min);
-        for (pi, pane) in self.panes.iter().enumerate().filter(|(_, p)| !p.over) {
+        for (pi, pane) in self.panes.iter().enumerate().filter(|(_, p)| !p.over && p.plot.h > 0.0) {
             let axis = Rect { x: plot_w, y: pane.plot.y, w: self.axis_width, h: pane.plot.h };
             // A label every 35 to 70 pixels, as dense as the badges between them allow.
             let ticks = self.axis_ticks(pane);
@@ -3723,6 +3770,31 @@ impl Chart {
         let (Some(a), Some(b)) = (values(fill.upper), values(fill.lower)) else { return };
         // Only a forming bar, as on a coin listed this month: no lines yet.
         if a.is_empty() || b.is_empty() {
+            return;
+        }
+        // A script's colour bar by bar: each stretch between two bars in the later's, as Pine's.
+        if let Some(bars) = fill.bar_rgba.as_deref() {
+            let own = self.styles.of(&study.id, fill.key);
+            if own.off {
+                return;
+            }
+            let mut prev = None;
+            for i in i0..=far.min(a.len().min(b.len()) - 1) {
+                let (Some(x), Some(y)) = (a[i], b[i]) else {
+                    prev = None;
+                    continue;
+                };
+                let px = self.time.x(i as f64) as f32;
+                let point = ((px, scale.y(x) as f32), (px, scale.y(y) as f32));
+                let c = bars.get(i).copied().unwrap_or(0);
+                if let Some(from) = prev
+                    && c != 0
+                    && !self.turned(anchored, i)
+                {
+                    shade_stretch(f, from, point, own.color.unwrap_or_else(|| self.ink(c).shade()));
+                }
+                prev = Some(point);
+            }
             return;
         }
         // A script's fill in `upcolor` or `downcolor` takes the other where its lines cross: a lead and a lag.
@@ -3934,12 +4006,12 @@ impl Chart {
             // A colour of na from the script: no candle on that bar.
             let color = match given(bodies, i) {
                 Some(0) => continue,
-                Some(rgba) => Color::rgba(rgba),
+                Some(rgba) => self.ink(rgba),
                 None if c >= o => up,
                 None => down,
             };
             let wick_color = match given(wicks, i) {
-                Some(rgba) => Color::rgba(rgba),
+                Some(rgba) => self.ink(rgba),
                 None => color,
             };
             let x = f.snap(self.time.x(i as f64) as f32);
@@ -3958,7 +4030,7 @@ impl Chart {
             if body >= 2.0 {
                 f.crisp_rect(x - body / 2.0, top, body, (bottom - top).max(1.0 / f.dpr), color);
                 if let Some(rgba) = given(borders, i).filter(|c| *c != 0) {
-                    f.stroke_rect(x - body / 2.0, top, body, (bottom - top).max(1.0 / f.dpr), wick, Color::rgba(rgba));
+                    f.stroke_rect(x - body / 2.0, top, body, (bottom - top).max(1.0 / f.dpr), wick, self.ink(rgba));
                 }
             }
         }
@@ -3982,7 +4054,7 @@ impl Chart {
                 Some(0) => continue,
                 Some(1) => above,
                 Some(2) => below,
-                Some(c) => Color::rgba(c),
+                Some(c) => self.ink(c),
                 None if v >= 0.0 => above,
                 None => below,
             };
@@ -6546,6 +6618,36 @@ mod tests {
     }
 
     #[test]
+    fn an_area_and_a_fill_take_their_colour_bar_by_bar_in_their_order() {
+        let mut c = chart();
+        let n = c.candles().len();
+        let (blue, red, pale, dark) = (0x2962_ff80_u32, 0xff00_0080_u32, 0xbbd9_fbff_u32, 0x1848_ccff_u32);
+        // An area above 0 and below it, in blue and red by its sign; a later, smaller one over it.
+        let wave: Vec<f64> = (0..n).map(|i| if (i / 20) % 2 == 0 { 3.0 } else { -3.0 }).collect();
+        let mut values = wave.clone();
+        values.extend(wave.iter().map(|v| f64::from(if *v >= 0.0 { pale } else { red })));
+        values.extend(wave.iter().map(|v| v / 3.0));
+        values.extend(wave.iter().map(|_| f64::from(dark)));
+        // Two lines, the space between them shaded blue on even bars' stretches, none on the odd.
+        values.extend((0..n).map(|_| 10.0));
+        values.extend((0..n).map(|_| 8.0));
+        values.extend((0..n).map(|i| if i % 2 == 0 { f64::from(blue) } else { 0.0 }));
+        let meta = "pane\t1\nplot\tline\t-\t0\t5\t0\t1\tFast\nplot\tline\t-\t0\t5\t0\t1\tSlow\nplot\tline\t-\t15\t0\t0\t0\tTop\nplot\tline\t-\t15\t0\t0\t0\tBottom\nfill\t2\t3\t0\t1\n";
+        let meta = meta.replace("plot\tline\t-\t15\t0\t0\t0\tTop", &format!("plot\tline\t{blue}\t15\t0\t0\t0\tTop")).replace("plot\tline\t-\t15\t0\t0\t0\tBottom", &format!("plot\tline\t{blue}\t15\t0\t0\t0\tBottom"));
+        c.set_formula("fx-area", "Area", &meta, &values, false);
+        let study = c.formulas.iter().find(|s| s.id == "fx-area").expect("kept");
+        assert!(study.lines[0].area && study.lines[1].area && !study.lines[2].area);
+        assert_eq!(study.fills[0].bar_rgba.as_ref().map(|b| (b[0], b[1])), Some((blue, 0)));
+        let frame = c.render(1_800_000_000_000);
+        let (pale, dark, red) = (Color::rgba(pale), Color::rgba(dark), Color::rgba(red));
+        assert!(painted(&frame, pale) > 0 && painted(&frame, dark) > 0 && painted(&frame, red) > 0, "each area's colours, in its own order");
+        assert!(painted(&frame, Color::rgba(blue)) > 0, "the fill, bar by bar");
+        // The later area is drawn after the earlier, over it.
+        let first = |k: Color| frame.colors.chunks(4).position(|p| *p == [k.r, k.g, k.b, k.a]);
+        assert!(first(pale) < first(dark), "the slower one over the faster");
+    }
+
+    #[test]
     fn a_line_in_upcolor_and_downcolor_is_drawn_in_the_theme_s() {
         let mut c = chart();
         let n = c.candles().len();
@@ -8055,6 +8157,22 @@ mod tests {
         c.set_pane_weights("price:3,pct:1");
         c.render(1_800_000_000_000);
         assert!(c.panes[0].plot.h > c.panes[1].plot.h, "back as it was");
+    }
+
+    #[test]
+    fn the_price_pane_maximized_hides_the_lower_panes_but_their_studies_keep_running() {
+        let mut c = chart();
+        c.set_studies("rsi:14,macd:12:26:9");
+        c.set_pane_weights("price:50,pct:0,macd:0");
+        c.render(1_800_000_000_000);
+        assert_eq!(c.panes[0].plot.h, c.time_axis_top(), "the candles fill the chart");
+        assert!(c.panes[1..].iter().filter(|p| !p.over).all(|p| p.plot.h == 0.0), "RSI and MACD have no height");
+        let legend = c.legend();
+        assert!(legend.values.iter().any(|(id, _)| id == "rsi:14:rsi"), "RSI still computed, its value there for the legend");
+        assert!(legend.values.iter().any(|(id, _)| id.starts_with("macd:")), "MACD too");
+        c.set_pane_weights("price:3,pct:1,macd:1");
+        c.render(1_800_000_000_000);
+        assert!(c.panes.iter().all(|p| p.plot.h > 0.0), "restored: every pane back");
     }
 
     #[test]

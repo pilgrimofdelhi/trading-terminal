@@ -185,7 +185,7 @@ export function describeFormula(x: Exports, src: string): FormulaDescription {
   if ('message' in result) return { ok: false, ...result };
   if (!result.ok) return { ok: false, ...parseError(result.t) };
   const d: FormulaDescription & { ok: true } = { ok: true, ownPane: false, inputs: [], plots: [], marks: [], draws: false, strategy: false };
-  const kinds = new Set(['number', 'bool', 'colour', 'choice', 'time']);
+  const kinds = new Set(['number', 'bool', 'colour', 'choice', 'time', 'timeframe']);
   for (const row of result.t.split('\n')) {
     const f = row.split('\t');
     if (f[0] === 'pane') d.ownPane = f[1] === '1';

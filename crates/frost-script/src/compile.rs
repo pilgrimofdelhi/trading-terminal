@@ -10,6 +10,7 @@
 //! written out, is refused.
 use std::rc::Rc;
 use tradoor_core::num::Within;
+use tradoor_core::studies::{theme_ink, FIRST_INK, INDICATOR_INKS};
 
 use crate::syntax::{At, Default as Given, Expr, Input, Line, Node, Op, Stmt};
 use crate::{
@@ -290,6 +291,13 @@ pub const DOWNCOLOR: u32 = 2;
 /// so a variable of a script's may have one of these names: read so only where none does.
 pub const THEME_COLOURS: [(&str, u32); 7] = [("themetext", 3), ("theme1", 4), ("theme2", 5), ("theme3", 6), ("theme4", 7), ("theme5", 8), ("theme6", 9)];
 
+/// A theme's indicator colour by its name, `theme` and one of `INDICATOR_INKS`: `themebull1`.
+pub fn theme_ink_named(w: &str) -> Option<u32> {
+    let rest = w.strip_prefix("theme")?;
+    let i = INDICATOR_INKS.iter().position(|n| *n == rest)?;
+    Some(theme_ink(FIRST_INK + i as u32, 255))
+}
+
 /// What a line, a label and a box are drawn in where no colour is named.
 const BLUE: u32 = 0x2962_ffff;
 
@@ -320,7 +328,7 @@ const SHAPES: [&str; 22] = [
     "line", "label", "box", "delete", "set_x1", "set_y1", "set_x2", "set_y2", "set_xy1", "set_xy2", "set_x", "set_y", "set_xy", "set_text", "set_color", "set_textcolor", "set_width", "get_x1", "get_y1", "get_x2", "get_y2",
     "get_text",
 ];
-const OTHERS: [&str; 6] = ["list", "cell", "table", "str", "duration", "barat"];
+const OTHERS: [&str; 8] = ["list", "cell", "table", "str", "duration", "barat", "security", "timeframe"];
 /// A strategy's orders, at its top level: what a backtest fills (strategy.rs).
 const ORDERS: [(&str, Order); 5] = [("long", Order::Long), ("short", Order::Short), ("exit", Order::Exit), ("stop", Order::Stop), ("target", Order::Target)];
 const KEYWORDS: [&str; 18] = ["input", "state", "if", "else", "for", "to", "while", "break", "continue", "fn", "return", "and", "or", "not", "pane", "na", "true", "false"];
@@ -342,7 +350,7 @@ fn called(w: &str) -> bool {
     MATH.iter().any(|(n, ..)| *n == w) || KEEPS.iter().any(|(n, ..)| *n == w) || DRAWS.contains(&w) || SHAPES.contains(&w) || OTHERS.contains(&w) || ORDERS.iter().any(|(n, _)| *n == w)
 }
 
-const PLOT_STYLES: [(&str, f64); 7] = [("line", 0.0), ("solid", 0.0), ("dashed", 1.0), ("dotted", 2.0), ("steps", 3.0), ("dots", 4.0), ("circles", 4.0)];
+const PLOT_STYLES: [(&str, f64); 8] = [("line", 0.0), ("solid", 0.0), ("dashed", 1.0), ("dotted", 2.0), ("steps", 3.0), ("dots", 4.0), ("circles", 4.0), ("area", 5.0)];
 const LINE_STYLES: [(&str, f64); 3] = [("solid", 0.0), ("dashed", 1.0), ("dotted", 2.0)];
 const EXTENDS: [(&str, f64); 4] = [("none", 0.0), ("left", 1.0), ("right", 2.0), ("both", 3.0)];
 const PLACES: [(&str, f64); 5] = [("above", 0.0), ("below", 1.0), ("left", 2.0), ("right", 3.0), ("center", 4.0)];
@@ -458,6 +466,21 @@ pub enum Ex {
     Of(Field, Box<Tx>, Box<Ex>),
     /// A function of the script's, written out here: its lines, then the slot it gives back in.
     Call(Box<(Vec<Run>, usize)>),
+    /// `security(timeframe, value)`: the value worked out over that timeframe's candles.
+    Security(Box<Sec>),
+}
+
+/// `security(timeframe, value)`, Pine's `request.security(syminfo.tickerid, timeframe, value)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sec {
+    /// Which of the script's, from 0.
+    pub id: usize,
+    pub tf: Tx,
+    pub value: Ex,
+    /// The variables and texts it works out with, its functions' own: none of the script's.
+    pub nums: std::ops::Range<usize>,
+    pub texts: std::ops::Range<usize>,
+    pub at: At,
 }
 
 /// What a script reads of another market's bar.
@@ -529,6 +552,8 @@ pub enum Run {
     Alert(usize, usize, Ex, Tx),
     Background(usize, Ex),
     BarColor(Ex),
+    /// A fill's colour where it changes from bar to bar.
+    Fill(usize, Ex),
     Cell(Ex, Ex, Tx, Ex, Ex),
     /// An order: its condition or price, and a limit price for an entry.
     Order(Order, Ex, Option<Ex>),
@@ -577,6 +602,8 @@ pub struct Program {
     pub kept_back: u64,
     pub sites: Vec<Keep>,
     pub lists: usize,
+    /// `security(…)` calls.
+    pub securities: usize,
     pub body: Vec<Run>,
     pub plots: Vec<PlotSpec>,
     /// `candles(…)` or `ohlc(…)`, once a script.
@@ -584,7 +611,8 @@ pub struct Program {
     pub marks: Vec<MarkSpec>,
     /// `alert(…)` calls: the mark each draws.
     pub alerts: Vec<usize>,
-    pub fills: Vec<(usize, usize, u32)>,
+    /// Upper and lower line, and colour: 0 with `true` where it is coloured bar by bar.
+    pub fills: Vec<(usize, usize, u32, bool)>,
     pub backgrounds: usize,
     pub bar_colors: bool,
     pub table: (u8, u8),
@@ -645,11 +673,14 @@ struct Compiler<'a> {
     level: usize,
     /// Past values its windows and `[n]` keep at once, all told.
     kept: usize,
+    /// Inside `security(…)`: the first variable, text and list of its own. What is older is the
+    /// chart's, worked out on its bars, and not to be read on the timeframe's candles.
+    security: Option<(usize, usize, usize)>,
 }
 
 /// `given` are the inputs' values in the order they are written; missing ones take their default.
 pub fn compile(lines: &[Line], given: &[f64]) -> Result<Program, Error> {
-    let mut c = Compiler { program: Program { table: (0, 2), ..Program::default() }, globals: Vec::new(), frames: Vec::new(), functions: Vec::new(), calling: Vec::new(), loops: 0, nodes: 0, level: 0, kept: 0 };
+    let mut c = Compiler { program: Program { table: (0, 2), ..Program::default() }, globals: Vec::new(), frames: Vec::new(), functions: Vec::new(), calling: Vec::new(), loops: 0, nodes: 0, level: 0, kept: 0, security: None };
     for line in lines {
         match &line.stmt {
             Stmt::Input(input) => c.input(input, line.at, given)?,
@@ -829,6 +860,11 @@ pub fn math(f: Math, v: &[f64]) -> f64 {
         Math::Atan2 => atan2(a, b.unwrap_or(nan)),
         // An opacity from 0 to 1, as CSS writes it.
         Math::Rgb => rgba(a, b.unwrap_or(nan), v.get(2).copied().unwrap_or(nan), v.get(3).map_or(255.0, |o| o.within(0.0, 1.0) * 255.0)),
+        // A theme's colour keeps its name, with this opacity: the chart draws it in the theme's.
+        Math::Alpha if (1.0..=9.0).contains(&a) && a.fract() == 0.0 => match b {
+            Some(o) if !o.is_nan() => f64::from(theme_ink(a as u32, (o.within(0.0, 1.0) * 255.0).round() as u32)),
+            _ => nan,
+        },
         Math::Alpha => match (channels(a), b) {
             (Some([r, g, bl, _]), Some(o)) => rgba(r, g, bl, o.within(0.0, 1.0) * 255.0),
             _ => nan,
@@ -917,7 +953,7 @@ fn atan2(y: f64, x: f64) -> f64 {
 fn names_colour(node: &Node) -> bool {
     match &node.expr {
         Expr::Colour(_) => true,
-        Expr::Name(w) => COLOURS.iter().chain(&THEME_COLOURS).any(|(n, _)| n == w),
+        Expr::Name(w) => COLOURS.iter().chain(&THEME_COLOURS).any(|(n, _)| n == w) || theme_ink_named(w).is_some(),
         Expr::Call(name, ..) => name == "rgb" || name == "alpha",
         _ => false,
     }
@@ -998,6 +1034,26 @@ impl<'a> Compiler<'a> {
                 spec.value = pick as f64;
                 spec.options = options.clone();
                 Bind::ConstText(Rc::from(options[pick].as_str()))
+            }
+            // A timeframe: timeframe("D"), timeframe("60"), timeframe("") for the chart's own.
+            Given::Value(node) if matches!(&node.expr, Expr::Call(n, ..) if n == "timeframe") => {
+                let Expr::Call(_, args, _) = &node.expr else { unreachable!() };
+                let first = match args.as_slice() {
+                    [] => Some(""),
+                    [a] => match &a.expr {
+                        Expr::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let Some(default) = first.and_then(crate::timeframe::code) else {
+                    return Err(Error::at(at, "timeframe(\"D\"): \"\" for the chart's own, minutes as \"5\" or \"45m\", hours as \"1h\", or \"D\", \"W\", \"M\""));
+                };
+                let value = given.filter(|v| crate::timeframe::text(*v).is_some()).unwrap_or(default);
+                spec.kind = InputKind::Timeframe;
+                spec.default = default;
+                spec.value = value;
+                Bind::ConstText(Rc::from(crate::timeframe::text(value).unwrap_or_default().as_str()))
             }
             Given::Value(node) => {
                 let kind = match &node.expr {
@@ -1313,6 +1369,9 @@ impl<'a> Compiler<'a> {
             return Err(Error::at(node.at, "this works out a value and keeps it nowhere: name it, as x = …"));
         };
         // Anywhere, as Pine's strategy.entry is given inside an if: an order given on a bar stands for that bar.
+        if ORDERS.iter().any(|(n, _)| *n == name.as_str()) || name == "cell" {
+            self.not_in_security(&format!("{name}(…)"), node.at)?;
+        }
         if let Some((_, order)) = ORDERS.iter().find(|(n, _)| *n == name.as_str()) {
             return Ok(vec![self.order(node, name, *order, args, named, top && self.frames.is_empty())?]);
         }
@@ -1507,6 +1566,7 @@ impl<'a> Compiler<'a> {
                     2 => PlotStyle::Dotted,
                     3 => PlotStyle::Steps,
                     4 => PlotStyle::Dots,
+                    5 => PlotStyle::Area,
                     _ => PlotStyle::Line,
                 };
                 self.program.plots.push(PlotSpec { title, kind, style, color, width, offset, per_bar: per_bar.is_some() });
@@ -1551,12 +1611,16 @@ impl<'a> Compiler<'a> {
                 if self.program.fills.len() >= MAX_FILLS {
                     return Err(Error::at(node.at, format!("{MAX_FILLS} fills at most")));
                 }
-                let colour = match self.fixed_colour(a[2])? {
-                    None => self.program.plots[ia].color.unwrap_or(COLOURS[5].1),
-                    Some(e) => Self::colour_of(&e).ok_or_else(|| Error::at(node.at, "a fill's colour is the same on every bar"))?.unwrap_or(0),
+                // A colour that changes from bar to bar shades each stretch in its own, as Pine's.
+                let (colour, per_bar) = match self.fixed_colour(a[2])? {
+                    None => (self.program.plots[ia].color.unwrap_or(COLOURS[5].1), None),
+                    Some(e) => match Self::colour_of(&e) {
+                        Some(c) => (c.unwrap_or(0), None),
+                        None => (0, Some(e)),
+                    },
                 };
-                self.program.fills.push((ia, ib, colour));
-                Ok(None)
+                self.program.fills.push((ia, ib, colour, per_bar.is_some()));
+                Ok(per_bar.map(|e| Run::Fill(self.program.fills.len() - 1, e)))
             }
             // An alert draws a mark of its own, amber above the bar, and is told where it holds.
             "mark" | "alert" => {
@@ -1732,6 +1796,65 @@ impl<'a> Compiler<'a> {
         Ok((start, frame.and_then(|f| f.returns).unwrap_or_default()))
     }
 
+    // ---------------------------------------------------------------- security(…)
+
+    /// Inside `security(…)`, a name it may read: a setting, a number, or its own functions' variables.
+    fn own_in_security(&self, w: &str, bind: &Bind, at: At) -> Result<(), Error> {
+        let Some((nums, texts, lists)) = self.security else { return Ok(()) };
+        let chart = match bind {
+            Bind::Num(s) => *s < nums,
+            Bind::Text(s) => *s < texts,
+            Bind::List(id) => *id < lists,
+            Bind::Later => true,
+            Bind::Const(_) | Bind::ConstText(_) => false,
+        };
+        if chart {
+            return Err(Error::at(at, format!("{w} is worked out on the chart's bars: security(…) works its value out on the timeframe's own candles, from settings, numbers, the bar's values (close, high…) and functions called inside it")));
+        }
+        Ok(())
+    }
+
+    /// `security(timeframe, value)`: the value worked out over the timeframe's candles, each
+    /// chart bar given the last closed (the forming one on the newest bar), as Pine's
+    /// `request.security` with `lookahead_off`.
+    fn security(&mut self, node: &Node, args: &[Node], top: bool) -> Result<Any, Error> {
+        if !top {
+            return Err(Error::at(node.at, "security(…) works over every candle: call it outside if, for and while (work it out above, use it inside)"));
+        }
+        if self.security.is_some() {
+            return Err(Error::at(node.at, "security(…) inside security(…): one timeframe at a time"));
+        }
+        let [tf, value] = args else { return Err(Error::at(node.at, "security(timeframe, value): security(\"D\", ema(close, 21))")) };
+        let tf = match self.any(tf, top)? {
+            Any::T(t) => t,
+            _ => return Err(Error::at(tf.at, "a timeframe is a text: \"15\", \"1h\", \"D\", \"W\" or \"M\", or a timeframe(…) setting")),
+        };
+        if let Tx::Lit(t) = &tf
+            && crate::timeframe::code(t).is_none()
+        {
+            return Err(Error::at(args[0].at, format!("\"{t}\" is not a timeframe: minutes as \"5\" or \"45m\", hours as \"1h\", or \"D\", \"W\", \"M\" (\"2D\", \"3M\")")));
+        }
+        if self.program.securities >= crate::MAX_SECURITIES {
+            return Err(Error::at(node.at, format!("{} security(…) calls at most", crate::MAX_SECURITIES)));
+        }
+        let floors = (self.program.nums, self.program.texts, self.program.lists);
+        self.security = Some(floors);
+        let worked = self.num(value, top);
+        self.security = None;
+        let value = worked?;
+        let id = self.program.securities;
+        self.program.securities += 1;
+        Ok(Any::N(Ex::Security(Box::new(Sec { id, tf, value, nums: floors.0..self.program.nums, texts: floors.1..self.program.texts, at: node.at }))))
+    }
+
+    /// What `security(…)` cannot do on another timeframe's candles.
+    fn not_in_security(&self, what: &str, at: At) -> Result<(), Error> {
+        if self.security.is_some() {
+            return Err(Error::at(at, format!("{what} inside security(…): security works a value out on the timeframe's candles, and reads this market's alone")));
+        }
+        Ok(())
+    }
+
     // ---------------------------------------------------------------- values
 
     fn num(&mut self, node: &Node, top: bool) -> Result<Ex, Error> {
@@ -1763,6 +1886,9 @@ impl<'a> Compiler<'a> {
             Expr::Colour(v) => Any::N(Ex::Num(f64::from(*v))),
             Expr::Name(w) => self.name(w, node.at)?,
             Expr::Back(w, back) => {
+                if let Some(bind) = self.lookup(w) {
+                    self.own_in_security(w, &bind, node.at)?;
+                }
                 let target = match self.lookup(w) {
                     Some(Bind::Num(s)) => Target::Slot(s),
                     Some(Bind::Later) => Target::Slot(self.read_later(w, node.at)?),
@@ -1836,6 +1962,7 @@ impl<'a> Compiler<'a> {
             _ => {}
         }
         if let Some(bind) = self.lookup(w) {
+            self.own_in_security(w, &bind, at)?;
             return Ok(match bind {
                 Bind::Num(s) => Any::N(Ex::Slot(s)),
                 Bind::Text(s) => Any::T(Tx::Slot(s)),
@@ -1850,6 +1977,9 @@ impl<'a> Compiler<'a> {
         }
         if let Some((_, c)) = COLOURS.iter().chain(&THEME_COLOURS).find(|(n, _)| *n == w) {
             return Ok(Any::N(Ex::Num(f64::from(*c))));
+        }
+        if let Some(c) = theme_ink_named(w) {
+            return Ok(Any::N(Ex::Num(f64::from(c))));
         }
         if let Some((_, v)) = CONSTS.iter().find(|(n, _)| *n == w) {
             return Ok(Any::N(Ex::Num(*v)));
@@ -1901,7 +2031,10 @@ impl<'a> Compiler<'a> {
                 let x = self.num(x, top)?;
                 return Ok(Any::T(Tx::Num(Box::new(x), Fmt::Duration)));
             }
+            "security" => return self.security(node, args, top),
+            "timeframe" => return Err(Error::at(node.at, "timeframe(\"D\") is a setting's start: input tf = timeframe(\"D\") \"Timeframe\"")),
             _ if (1..=2).contains(&args.len()) && FIELDS.iter().any(|(n, _)| *n == name) => {
+                self.not_in_security(&format!("{name}(market)"), node.at)?;
                 let field = FIELDS.iter().find(|(n, _)| *n == name).map(|(_, f)| *f).unwrap_or(Field::Close);
                 let back = match args.get(1) {
                     Some(b) => self.num(b, top)?,
@@ -1913,12 +2046,14 @@ impl<'a> Compiler<'a> {
                 };
             }
             "barat" => {
+                self.not_in_security("barat(…)", node.at)?;
                 let [t] = args else { return Err(Error::at(node.at, "barat(time)")) };
                 return Ok(Any::N(Ex::BarAt(Box::new(self.num(t, top)?))));
             }
             _ => {}
         }
         if SHAPES.contains(&name) {
+            self.not_in_security(&format!("{name}(…)"), node.at)?;
             return self.shape(node, name, args, named);
         }
         if let Some((_, f, least, most)) = MATH.iter().find(|(n, ..)| *n == name) {
@@ -1965,6 +2100,7 @@ impl<'a> Compiler<'a> {
             match (self.any(&args[0], top)?, args.get(1)) {
                 (Any::N(c), None) => (vec![c], Vec::new()),
                 (Any::T(market), reset) => {
+                    self.not_in_security("cvd(market)", node.at)?;
                     let reset = match reset {
                         Some(r) => self.num(r, top)?,
                         None => Ex::Num(f64::NAN),
@@ -2049,7 +2185,10 @@ impl<'a> Compiler<'a> {
     fn list_op(&mut self, node: &Node, method: &str, args: &[Node]) -> Result<Any, Error> {
         let list = match &args[0].expr {
             Expr::Name(w) => match self.lookup(w) {
-                Some(Bind::List(id)) => id,
+                Some(Bind::List(id)) => {
+                    self.own_in_security(w, &Bind::List(id), node.at)?;
+                    id
+                }
                 _ => return Err(Error::at(node.at, format!("{w} is not a list: {w} = list() makes one"))),
             },
             _ => return Err(Error::at(node.at, "a list's functions are called on its name")),
@@ -2196,7 +2335,7 @@ fn join(a: Tx, b: Tx) -> Tx {
 
 fn has_keep(e: &Ex) -> bool {
     match e {
-        Ex::Keep(..) | Ex::Call(..) => true,
+        Ex::Keep(..) | Ex::Call(..) | Ex::Security(..) => true,
         Ex::Back(_, a, _) | Ex::Neg(a) | Ex::Not(a) | Ex::BarAt(a) | Ex::Of(_, _, a) => has_keep(a),
         Ex::Bin(_, a, b) => has_keep(a) || has_keep(b),
         Ex::Pick(c, a, b) => has_keep(c) || has_keep(a) || has_keep(b),

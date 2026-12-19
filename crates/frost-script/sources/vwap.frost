@@ -17,7 +17,7 @@ prices = prices + hlc3 * volume
 squares = squares + hlc3 * hlc3 * volume
 vwap = volumes > 0 ? prices / volumes : na
 spread = mult * sqrt(max(squares / volumes - vwap * vwap, 0))
-plot(vwap + spread, "Value Area High", gray)
-plot(vwap, "VWAP", blue)
-plot(vwap - spread, "Value Area Low", gray)
-fill("Value Area High", "Value Area Low", blue)
+plot(vwap + spread, "Value Area High", themelevel)
+plot(vwap, "VWAP", themeline4)
+plot(vwap - spread, "Value Area Low", themelevel)
+fill("Value Area High", "Value Area Low", themeline4)

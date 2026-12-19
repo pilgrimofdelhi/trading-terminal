@@ -196,6 +196,8 @@ export async function formulaDefinition(kind: string): Promise<StudyDefinition |
         return [0, Math.max(0, i.options.length - 1)];
       case 'time':
         return [-8.64e15, 8.64e15];
+      case 'timeframe':
+        return [0, 3_000_999];
       default:
         return [i.min ?? -1e12, i.max ?? 1e12];
     }

@@ -57,6 +57,32 @@ function candles(symbol, limit = 260) {
 }
 
 /**
+ * An NSE session's intraday bars, 09:15 to 15:30 IST (03:45 to 10:00 UTC), each
+ * `interval` long from the open, on weekdays up to NOW: the day's swing plus a
+ * slow trend, the same whichever request asks. Those opening before `end`.
+ */
+function intraday(symbol, interval, end, limit) {
+  const ms = Number(interval.slice(0, -1)) * (interval.endsWith('h') ? 3_600_000 : 60_000);
+  // The same prices whatever the bar's length: an hour's candle is its twelve five-minute bars'.
+  const base = symbol.startsWith('NIFTY') ? 24_000 : 400 + seeded(symbol)() * 2400;
+  const r = seeded(`${symbol}:${interval}`);
+  const at = (t) => base * (1 + 0.06 * Math.sin(t / DAY / 9) + 0.012 * Math.sin(t / 3_600_000 / 1.3) + 0.006 * Math.sin(t / 600_000 / 2.1));
+  const rows = [];
+  for (let day = Math.floor(NOW / DAY) * DAY; rows.length < limit && day > NOW - 400 * DAY; day -= DAY) {
+    if (!(new Date(day).getUTCDay() % 6)) continue;
+    const bars = [];
+    for (let t = day + 13_500_000; t < day + 36_000_000 && t <= NOW; t += ms) {
+      if (t >= end) continue;
+      const o = at(t - ms / 2);
+      const c = at(t + ms / 2);
+      bars.push([t, +o.toFixed(2), +(Math.max(o, c) * (1 + 0.0015 * r())).toFixed(2), +(Math.min(o, c) * (1 - 0.0015 * r())).toFixed(2), +c.toFixed(2), Math.round(2e4 + r() * 3e5)]);
+    }
+    rows.unshift(...bars);
+  }
+  return rows.slice(-limit);
+}
+
+/**
  * Years of weekday closes, for what pages back through a whole history (Seasonality):
  * answered when a request asks for more than a chart's first page, or for bars before a time.
  */
@@ -205,11 +231,47 @@ const tick = (v) => Math.round(v * 20) / 20;
 /** The paper position of the mock stock, about its price: its average under it, its stop and target either side. */
 const CHART_POSITION = () => ({ entry: tick(LAST() * 0.98), initialStop: tick(LAST() * 0.96), stop: tick(LAST() * 0.965), slLimit: tick(LAST() * 0.96), ltp: LAST(), target: tick(LAST() * 1.045) });
 
+/** Company names for the Screener's export (the pictures show them). */
+const COMPANY = { MACPOWER: 'Macpower CNC Machines', RELIANCE: 'Reliance Industries', HDFCBANK: 'HDFC Bank', BAJAJ_AUTO: 'Bajaj Auto', M_M: 'Mahindra & Mahindra', TCS: 'Tata Consultancy Services', SAILIFE: 'Sai Life Sciences', BEL: 'Bharat Electronics', HAL: 'Hindustan Aeronautics', RVNL: 'Rail Vikas Nigam', KAYNES: 'Kaynes Technology India', TEXRAIL: 'Texmaco Rail & Engineering', JYOTICNC: 'Jyoti CNC Automation', GRSE: 'Garden Reach Shipbuilders & Engineers' };
+
+/**
+ * A screen's export rows as the server answers them (bins/server screen_export.rs): the hits' own
+ * figures, a month of closes for the sparkline, the extremes (every third stock made its all-time high
+ * on the newest day) and the latest quarter's growth (one stock with none read yet).
+ */
+export function exportAnswer(screens, id) {
+  const screen = screens.screens.find((s) => s.id === id);
+  if (!screen) return undefined;
+  const rows = screen.hits.map((h, k) => {
+    const sym = h.ticker;
+    const r = seeded(`${sym}:export:${k}`);
+    const bars = candles(`${sym}_NS:${k}`, 70);
+    const scale = h.close / bars.at(-1)[4];
+    const closes = bars.slice(-22).map((b) => +(b[4] * scale).toFixed(2));
+    const highs = bars.map((b) => b[2] * scale);
+    const last = bars.at(-1);
+    const dayHigh = +(last[2] * scale).toFixed(2);
+    const top = k % 3 === 0;
+    // At the high: the newest day's high the highest of all, the close a little under it.
+    const high52 = top ? h.close * 1.006 : Math.max(...highs, h.close * 1.01);
+    const ath = top ? high52 : high52 * (1 + r() * 0.25);
+    return {
+      market: h.market, ticker: sym, name: COMPANY[sym] ?? h.name ?? sym, close: h.close, change: h.change,
+      mcap: sym === 'RELIANCE' ? 18_45_678.9 : Math.round(500 + r() * 1_50_000), rs: h.rs, rvol: h.vol_ratio, delivery: +(20 + r() * 60).toFixed(1),
+      dayHigh: top ? +ath.toFixed(2) : dayHigh, dayLow: +(last[3] * scale).toFixed(2), ath: +ath.toFixed(2), high52: +high52.toFixed(2), low52: +(Math.min(...bars.map((b) => b[3])) * scale * 0.8).toFixed(2),
+      ret1m: +((closes.at(-1) / closes[0] - 1) * 100).toFixed(2), ret3m: +((h.close / (bars.at(-64)[4] * scale) - 1) * 100).toFixed(2), closes,
+      quarter: k === 4 ? null : 'Sep 2026', salesYoy: k === 4 ? null : +((r() - 0.2) * 80).toFixed(1), profitYoy: k === 4 ? null : +((r() - 0.3) * 140).toFixed(1), pe: +(12 + r() * 80).toFixed(1), roe: +(5 + r() * 30).toFixed(1),
+    };
+  });
+  return { exchange: screens.exchange, asOf: Math.floor(screens.asOf / DAY) * DAY, builtAt: screens.asOf, provisional: null, screen: { id: screen.id, name: screen.name, group: screen.group }, rows };
+}
+
 /** The JSON answer for an `/api` path and query, or undefined for a 404. */
 export function answer(path, q) {
   const health1 = STOCKS.map(health);
   switch (path) {
     case '/api/index/candles':
+      if (/^\d+[mh]$/.test(q.get('interval') ?? '')) return intraday(q.get('symbol') || 'X', q.get('interval'), q.get('end') ? Number(q.get('end')) : NOW + 1, Math.min(Number(q.get('limit')) || 500, 5_000));
       if (q.get('end') || Number(q.get('limit')) > 400) return history(q.get('symbol') || 'X', q.get('end') ? Number(q.get('end')) : null, Math.min(Number(q.get('limit')) || 500, 2_000));
       return candles(q.get('symbol') || 'X', Math.min(Number(q.get('limit')) || 260, 400));
     case '/api/stock-health':
@@ -237,6 +299,8 @@ export function answer(path, q) {
         { id: 'minervini', group: 'Trend', name: 'Minervini Trend Template with a long screen name', about: 'Stage 2 uptrends', hits: STOCKS.map(([s], k) => pick(s, 60, [], k)) },
         { id: 'empty', group: 'Trend', name: 'Empty screen', about: 'Nothing today', hits: [] },
       ] };
+    case '/api/screens/export':
+      return exportAnswer(answer('/api/screens', q), q.get('screen'));
     case '/api/calendar':
       return { meetings: STOCKS.slice(0, 5).map(([s], k) => ({ market: `index:${s}_NS`, ticker: s, at: NOW + k * DAY, purpose: 'Financial Results and to consider the recommendation of the final dividend', results: true })) };
     case '/api/deals':

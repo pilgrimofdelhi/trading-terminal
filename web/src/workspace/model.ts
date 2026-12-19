@@ -6,6 +6,7 @@
  * Every operation here mutates a draft; the store clones, applies and
  * reconciles, so the tree functions stay plain and testable.
  */
+import { readSavedColours } from '../lib/saved-colours';
 import { DEFAULT_MARKET, isChartMarket, isMarket, VENUES, type Venue } from '../lib/markets';
 import { readStyles, type StudyStyles } from '../lib/study-style';
 import { parseView } from '../lib/chart-view';
@@ -444,6 +445,8 @@ export interface WorkspaceDoc {
   migrations?: string[];
   /** The watchlists, flags and notes, shared by every watchlist panel on every desktop (lib/watch-store). */
   watch: WatchStore;
+  /** The reader's saved colours, "My colours" in every colour picker, newest first (lib/saved-colours). */
+  colours?: string[];
 }
 
 /** A desktop: a whole layout behind a number, only the one on screen running. */
@@ -973,7 +976,7 @@ export function validate(raw: unknown): WorkspaceDoc | null {
   const migrating = !migrations.includes(WATCH_MIGRATION);
   const watch = ensureWatch({ watch: readWatch(raw.watch), panels, desktops }, migrating);
   if (migrating) migrations.push(WATCH_MIGRATION);
-  return { v: 1, name: str(raw.name, '').slice(0, 120) || 'Default', savedAt: Number.isFinite(savedAt) ? savedAt : 0, root, panels, links, theme, timeframes, customTimeframes, sync, ownTimeframes: true, studyDefaults: isObj(raw.studyDefaults) ? raw.studyDefaults : {}, desktops, desktopsAt: Number.isFinite(Number(raw.desktopsAt)) ? Number(raw.desktopsAt) : 0, migrations, watch };
+  return { v: 1, name: str(raw.name, '').slice(0, 120) || 'Default', savedAt: Number.isFinite(savedAt) ? savedAt : 0, root, panels, links, theme, timeframes, customTimeframes, sync, ownTimeframes: true, studyDefaults: isObj(raw.studyDefaults) ? raw.studyDefaults : {}, desktops, desktopsAt: Number.isFinite(Number(raw.desktopsAt)) ? Number(raw.desktopsAt) : 0, migrations, watch, colours: readSavedColours(raw.colours) };
 }
 
 // ---------------------------------------------------------------- the tree

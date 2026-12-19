@@ -9,6 +9,7 @@
  */
 import { createSignal, For, type JSX, Show } from 'solid-js';
 import { Dialog } from './Dialog';
+import { ColorField } from './ColorField';
 import { ThemePreview } from './ThemePreview';
 import { SCALE_MODES, scaleMode, scaleModePatch } from './ScaleMenu';
 import { contrastLib } from '../lib/contrast-lazy';
@@ -139,7 +140,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
     </label>
   );
   const Colour = (p: { k: string; label: string; fallback?: string; disabled?: boolean }) => (
-    <input type="color" aria-label={tl(p.label)} data-tip={tl(p.label)} disabled={p.disabled} value={(get(p.k) || p.fallback || '#000000').slice(0, 7)} onInput={(e) => set(p.k, e.currentTarget.value)} />
+    <ColorField alpha={false} title={tl(p.label)} disabled={p.disabled} value={(get(p.k) || p.fallback || '#000000').slice(0, 7)} onChange={(v) => set(p.k, v)} />
   );
   const Seg = (p: { value: string; options: readonly { value: string; label: string; tip?: string }[]; label: string; onPick(v: string): void }) => (
     <div class="seg-mini" role="group" aria-label={tl(p.label)}>

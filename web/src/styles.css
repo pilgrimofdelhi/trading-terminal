@@ -645,14 +645,10 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .seg-mini button.on { background: var(--surface-3); color: var(--text); }
 .candle-part.off .seg-mini { opacity: .35; }
 .study-colors { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.chip-swatch { position: relative; display: grid; place-items: center; flex: none; width: 30px; height: 30px; border: 1px solid var(--border); cursor: pointer; }
-.chip-swatch input { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; opacity: 0; cursor: pointer; }
-.chip-swatch span { pointer-events: none; color: #000c; font-size: .625rem; font-weight: 700; }
-.chip-swatch.changed { outline: 1px solid var(--muted); outline-offset: 1px; }
 .candle-part .check, .candle-check { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: .6875rem; cursor: pointer; }
 .candle-part { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; }
 .candle-part .check { flex: 1; min-width: 0; }
-.candle-part.off .chip-swatch { opacity: .35; }
+.candle-part.off .swatchbtn { opacity: .35; }
 .candle-check { margin: 0 0 10px; }
 .candle-reset { display: block; margin: 2px 0 6px; font-size: .625rem; }
 .color-group .swatch { min-width: 0; }
@@ -873,13 +869,16 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .canvasbox .pane-tools:hover { opacity: 1; }
 .pane-tools button { display: flex; padding: 2px 3px; color: var(--muted); }
 .pane-tools button:hover { color: var(--primary); }
+.pane-tools button.on { color: var(--text); background: color-mix(in oklab, var(--text) 14%, var(--surface)); }
 .pane-tools .more { display: none; }
+/* Reached by Tab, and a maximized pane's Restore kept in sight: the one sign the other panes are hidden. */
+.pane-tools.on, .pane-tools:focus-within { opacity: 1; }
 /* On a touch screen, always shown and solid, but folded behind one button till tapped:
    the pane's legend keeps the room, its rows wrapping short of the buttons. */
 @media (hover: none) {
   .pane-tools { opacity: 1; }
   .pane-tools .more { display: flex; }
-  .pane-tools:not(.open) > button:not(.more) { display: none; }
+  .pane-tools:not(.open, .price-tools) > button:not(.more) { display: none; }
   .legend.pane-legend { max-width: calc(100% - 110px); }
   .legend.pane-legend .layer { flex-wrap: wrap; max-width: 100%; }
 }
@@ -1534,13 +1533,45 @@ table.venues tr.off td { color: var(--dim); }
 .dcolor { position: relative; display: inline-flex; }
 .swatchbtn { width: 26px; height: 26px; border: 1px solid var(--border); background: linear-gradient(var(--c), var(--c)), repeating-conic-gradient(#555 0 25%, #333 0 50%) 0 0 / 8px 8px; }
 .swatchbtn:hover { border-color: var(--muted); }
-.palette { position: fixed; z-index: 60; width: 232px; padding: 8px; border: 1px solid var(--border); background: var(--surface); box-shadow: 0 8px 28px #000c; }
-.palette .grid { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; }
-.palette .grid button { aspect-ratio: 1; border: 1px solid #0006; }
-.palette .grid button.cur { outline: 2px solid var(--primary); outline-offset: 1px; }
-.palette .custom, .palette .opacity { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--muted); font-size: .6875rem; }
-.palette .custom input { width: 26px; height: 22px; padding: 0; border: 1px solid var(--border); background: none; }
-.palette .opacity input { flex: 1; }
+.swatchbtn:disabled { opacity: .4; cursor: default; }
+.swatchbtn:disabled:hover { border-color: var(--border); }
+.swatchbtn.open { border-color: var(--text); }
+/* Settings' larger squares, the indicators' numbered. */
+.swatchbtn.chip { display: grid; flex: none; place-items: center; width: 30px; height: 30px; }
+.swatchbtn.chip span { pointer-events: none; color: #000c; font-size: .625rem; font-weight: 700; }
+.swatchbtn.chip.changed { outline: 1px solid var(--muted); outline-offset: 1px; }
+.cs-body .swatchbtn { width: 28px; height: 22px; }
+.set-card .swatchbtn:not(.chip), .swatch .swatchbtn { width: 26px; height: 20px; }
+.heat-colour .swatchbtn { width: 22px; height: 16px; border-radius: 3px; }
+.dswatch.swatchbtn { width: 34px; height: 22px; padding: 0; }
+/* The colour picker (ColorPopover): the palette, a line, My colours, a new colour, the opacity. */
+.cpop { position: fixed; z-index: 60; box-sizing: border-box; width: min(262px, calc(100vw - 8px)); max-height: calc(100dvh - 8px); overflow-y: auto; padding: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); box-shadow: 0 8px 28px #000c; font-size: .6875rem; }
+.cpop .cp-palette, .cpop .cp-mine { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px; }
+.cpop .cp-sw { position: relative; aspect-ratio: 1; width: 100%; min-width: 0; min-height: 0; padding: 0; border: 1px solid color-mix(in srgb, var(--text) 22%, transparent); border-radius: 2px; background: var(--c); color: var(--text); cursor: pointer; }
+.cpop .cp-sw:hover { z-index: 1; transform: scale(1.12); }
+.cpop .cp-sw.cur { z-index: 1; box-shadow: 0 0 0 1px var(--surface), 0 0 0 3px var(--text); }
+.cpop .cp-sw:focus-visible { z-index: 2; outline: 2px solid var(--text); outline-offset: 4px; box-shadow: 0 0 0 1px var(--surface), 0 0 0 3px var(--text); }
+.cpop .cp-rule { height: 1px; margin: 10px 0 8px; background: var(--border); }
+.cpop .cp-cap { margin-bottom: 6px; color: var(--muted); font-size: .625rem; letter-spacing: .1em; text-transform: uppercase; }
+.cpop .cp-saved { position: relative; display: flex; }
+/* The ×, a badge across the swatch's corner: clear of its middle, where a click applies it. */
+.cpop .cp-x { position: absolute; top: -5px; left: -5px; z-index: 3; display: none; place-items: center; width: 12px; height: 12px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: var(--surface); color: var(--text); font-size: .5625rem; line-height: 1; }
+.cpop .cp-x:hover { border-color: var(--text); }
+.cpop .cp-saved:hover .cp-x, .cpop .cp-saved:focus-within .cp-x { display: grid; }
+@media (hover: none) { .cpop .cp-x { display: grid; } }
+.cpop .cp-add { display: grid; place-items: center; border: 1px dashed var(--muted); background: transparent; color: var(--text); font-size: .875rem; line-height: 1; }
+.cpop .cp-add:hover, .cpop .cp-add.on { border-style: solid; border-color: var(--text); background: var(--surface-3); transform: none; }
+.cpop .cp-new { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.cpop .cp-new input[type='color'] { flex: none; width: 30px; height: 24px; padding: 0; border: 1px solid var(--border); background: none; cursor: pointer; }
+.cpop .cp-new input[type='color']::-webkit-color-swatch-wrapper { padding: 0; }
+.cpop .cp-new input[type='color']::-webkit-color-swatch { border: 0; }
+.cpop .cp-hex { flex: 1 1 auto; min-width: 0; height: 24px; padding: 0 6px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; text-transform: lowercase; }
+.cpop .cp-save { flex: none; height: 24px; padding: 0 10px; border: 1px solid var(--text); background: var(--text); color: var(--surface); font: inherit; }
+.cpop .cp-save:disabled { opacity: .45; }
+.cpop .cp-opacity { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--muted); }
+.cpop .cp-opacity input[type='range'] { flex: 1 1 auto; min-width: 0; }
+.cpop .cp-pct { display: inline-flex; align-items: center; gap: 2px; color: var(--text); }
+.cpop .cp-pct input { width: 44px; height: 22px; padding: 0 4px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; text-align: right; }
 .dtoolbar { position: absolute; top: 6px; left: 50%; z-index: 7; display: flex; align-items: center; gap: 4px; transform: translateX(-50%); padding: 3px 4px 3px 8px; border: 1px solid var(--border); background: var(--surface); box-shadow: 0 6px 20px #0009; font-size: .6875rem; }
 .dtoolbar .name { margin-right: 4px; color: var(--muted); white-space: nowrap; }
 .dtoolbar > button { display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; color: var(--muted); }
@@ -2733,3 +2764,11 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .tr-state { margin: 0; font-size: .6875rem; }
 @media (max-width: 760px) { .tr-row { grid-template-columns: 1fr; } .tr-help { grid-column: 1; } }
 .tr-input input.box[type='time'] { width: 116px; }
+/* The Screener's export menu, under its button. */
+.sc-exp-menu { min-width: 170px; }
+/* Settings → Export: the picture as it shows, round. */
+.exp-avatar { width: 32px; height: 32px; flex: none; align-self: center; border-radius: 50%; object-fit: cover; border: 1px solid var(--border); }
+.exp-avatar.empty { display: inline-block; background: var(--surface-3); }
+.exp-preview { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
+.exp-preview .exp-avatar { width: 20px; height: 20px; }
+.exp-problem { margin: 0; color: var(--bear-ink); font-size: .6875rem; }

@@ -1,0 +1,103 @@
+// Dynamic Price Zones (DPZ)
+// The zone of the last bearish turn: the bar where the close first falls under
+// its 20 EMA with RSI(9) under 50 marks its high (DPZ High) and its low
+// (DPZ Low), held until the next such turn. The zone is shaded in the theme's
+// up colour while the close is above DPZ High and its down colour otherwise.
+// Candles take the up colour while RSI(14) is over 50 with the close over its
+// 21 EMA, the down colour while RSI(14) is under 50 with the close under it. A
+// table gives RSI(14), the session's VWAP, the change from the day before,
+// and the zone. A port of the JTW - DPZ Pine script.
+// Timeframe: the zone, the candles' colours and the table's RSI and VWAP of
+// another timeframe's candles (any of TradingView's), as Pine's
+// request.security gives them: on past bars the candle before until the last
+// bar of each, on the newest the one forming.
+// Colours: the theme's (Settings, Theme, Indicator colours) until set here.
+input customTF = timeframe("") "Timeframe"
+input tablePos = "top right" from "top left", "top center", "top right", "middle left", "middle right", "bottom left", "bottom center", "bottom right" "Table position"
+input showRsi = true "Show RSI"
+input rsiColor = themefore "RSI colour"
+input showVwap = true "Show VWAP"
+input vwapColor = themefore "VWAP colour"
+input showChange = true "Show % change"
+input showHigh = true "Show DPZ-H"
+input highColor = themebear2 "DPZ-H colour"
+input showLow = true "Show DPZ-L"
+input lowColor = themebull2 "DPZ-L colour"
+
+title("DPZ" + (customTF == "" ? "" : " · " + customTF))
+
+// The bar a bearish turn begins: under the 20 EMA with RSI(9) under 50, and not so the bar before.
+fn bearishTurn() {
+  e = ema(close, 20)
+  r = rsi(close, 9)
+  return close < e and r < 50 and not (close[1] < e[1] and r[1] < 50)
+}
+
+// Pine's ta.vwap(close): from each session's first bar, the close weighted by volume.
+// A day's candle or longer is a session of its own: its VWAP is its close.
+fn sessionVwap() {
+  state pv = 0
+  state vv = 0
+  fresh = changed(day)
+  if fresh {
+    pv = 0
+    vv = 0
+  }
+  pv = pv + close * volume
+  vv = vv + volume
+  return vv > 0 ? pv / vv : na
+}
+
+tfClose = security(customTF, close)
+tfHigh = security(customTF, high)
+tfLow = security(customTF, low)
+singleEMA = security(customTF, ema(close, 21))
+rsiValue = security(customTF, rsi(close, 14))
+bearish = security(customTF, bearishTurn())
+vwap = security(customTF, sessionVwap())
+
+state bearish_high = na
+state bearish_low = na
+if bearish {
+  bearish_high = tfHigh
+  bearish_low = tfLow
+}
+
+barcolor(rsiValue > 50 and tfClose > singleEMA ? themebull2 : rsiValue < 50 and tfClose < singleEMA ? themebear2 : na)
+plot(bearish_high, "DPZ High line", highColor, 2)
+plot(bearish_low, "DPZ Low line", lowColor, 2)
+fill("DPZ High line", "DPZ Low line", close > bearish_high ? alpha(themebull2, 0.3) : alpha(themebear2, 0.3))
+
+// The change from the day before: the daily candle before this one's close
+// (Pine's request.security("D", close[1])), the chart's own bar before on a longer chart.
+before = security(interval >= 86400000 ? "" : "D", close[1])
+change = before > 0 ? (close / before - 1) * 100 : na
+
+table(tablePos)
+if islast {
+  row = 0
+  if showRsi {
+    cell(0, row, "RSI", themetext)
+    cell(1, row, isna(rsiValue) ? "—" : str(round(rsiValue)), rsiColor)
+    row = row + 1
+  }
+  if showVwap {
+    cell(0, row, "VWAP", themetext)
+    cell(1, row, isna(vwap) ? "—" : str(round(vwap)), vwapColor)
+    row = row + 1
+  }
+  if showChange {
+    cell(0, row, "% Change", themetext)
+    cell(1, row, isna(change) ? "—" : (change > 0 ? "+" : "") + str(change, 2) + "%", change >= 0 ? upcolor : downcolor)
+    row = row + 1
+  }
+  if showHigh {
+    cell(0, row, "DPZ-H", themetext)
+    cell(1, row, isna(bearish_high) ? "—" : str(bearish_high, decimals), highColor)
+    row = row + 1
+  }
+  if showLow {
+    cell(0, row, "DPZ-L", themetext)
+    cell(1, row, isna(bearish_low) ? "—" : str(bearish_low, decimals), lowColor)
+  }
+}

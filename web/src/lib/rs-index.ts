@@ -22,5 +22,8 @@ export function rsChoice(id: string): { index: number; type: number } {
   return { index: place(index, RS_INDICES.length), type: place(type, RS_TYPES.length) };
 }
 
+/** Lines of Stonky's own scripts with no figure of their own in the legend: levels, and the RSI Ribbon's area (RSI 2 again), as TradingView's legend leaves them. */
+const UNSHOWN: Record<string, readonly string[]> = { 'fx-tradoor.rsiribbon': ['RSI 2 area', 'Zero', 'Neutral upper', 'Neutral lower', 'Overbought', 'Oversold'] };
+
 /** Whether a study's line has its figure in the legend: this indicator's, only its chart type's lines. */
-export const legendShows = (id: string, label: string): boolean => !isRs(id) || SHOWN[rsChoice(id).type]!.includes(label);
+export const legendShows = (id: string, label: string): boolean => (isRs(id) ? SHOWN[rsChoice(id).type]!.includes(label) : !UNSHOWN[id.split(':')[0]!]?.includes(label));

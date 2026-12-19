@@ -1,11 +1,11 @@
 import { setSettingsSection, settingsSection, setSmoothZoom, smoothZoom } from '../app/ui';
-import { createResource, createSignal, For, type JSX, lazy, onCleanup, Show } from 'solid-js';
+import { createMemo, createResource, createSignal, For, type JSX, lazy, onCleanup, Show } from 'solid-js';
 import { api, type DiscordStatus, errorText, json, type PushStatus, type TelegramStatus } from '../lib/api';
 import { authHeaders, OWNER_PATTERN, ownerId, session, switchOwner } from '../lib/owner';
 import { ALL_EXCHANGES, ExchangeLogo } from '../lib/exchanges';
 import { Icon, type IconName } from '../lib/icons';
 import { deviceZone, LOCAL_ZONE, offsetLabel, offsetMinutes, TIME_ZONE_KEY, timeZone } from '../lib/timezone';
-import { CANDLE_PARTS, CHART_THEME, FONT_BOLD, FONT_PX, LEGEND, TEXT_SCALE, UI_THEME, WATERMARK } from '../lib/theme';
+import { CANDLE_PARTS, CHART_THEME, FONT_BOLD, FONT_PX, INK_THEME, LEGEND, TEXT_SCALE, UI_THEME, WATERMARK } from '../lib/theme';
 import { WATERMARK_PARTS, WATERMARK_PLACES } from './Watermark';
 import { THEMES, themeOf, withTheme, type ThemePreset } from '../lib/themes';
 import { ThemePreview } from './ThemePreview';
@@ -28,12 +28,15 @@ import { BrokerPanel } from './BrokerStatus';
 import { DepthRecordings } from './DepthRecordings';
 import { DEFAULT_SETTINGS, FIELD_GROUPS, FIELDS, type Field, loadSettings, type Mode, paperResetNotice, paperResetOffer, resetSettings, rupees, saveSettings, settings as tradeSettings, settingsProblem, troubleOfLoad, type TradeSettings, valueOf } from '../lib/trade';
 import { PaperResetButton } from './PaperReset';
+import { ColorField } from './ColorField';
+import { avatar, handle, setAvatar, setHandle, squareAvatar } from '../lib/sheet-identity';
+import { handleText } from '../lib/sheet-rows';
 
 function Swatch(props: { name: string; label: string; fallback: string }) {
   const value = () => doc.theme[props.name] ?? props.fallback;
   return (
-    <label class="swatch" classList={{ changed: !!doc.theme[props.name] }}>
-      <input type="color" value={value()} onInput={(e) => setThemeValue(props.name, e.currentTarget.value)} />
+    <div class="swatch" classList={{ changed: !!doc.theme[props.name] }}>
+      <ColorField alpha={false} value={value()} title={tl(props.label)} onChange={(v) => setThemeValue(props.name, v)} />
       <span class="name">{tl(props.label)}</span>
       <span class="num dim">{value()}</span>
       <Show when={doc.theme[props.name]}>
@@ -49,7 +52,7 @@ function Swatch(props: { name: string; label: string; fallback: string }) {
           ↺
         </button>
       </Show>
-    </label>
+    </div>
   );
 }
 
@@ -93,9 +96,7 @@ const CHART_GROUPS: readonly { group: ChartGroup; title: string; hint: string }[
 /** A colour as a small square to click, `fallback` where none is set. */
 function ChipSwatch(props: { name: string; fallback: () => string; tip: string }) {
   return (
-    <label class="chip-swatch" classList={{ changed: !!doc.theme[props.name] }} style={{ background: doc.theme[props.name] ?? props.fallback() }} data-tip={tl(props.tip)}>
-      <input type="color" value={doc.theme[props.name] ?? props.fallback()} onInput={(e) => setThemeValue(props.name, e.currentTarget.value)} />
-    </label>
+    <ColorField class={doc.theme[props.name] ? 'chip changed' : 'chip'} alpha={false} value={doc.theme[props.name] ?? props.fallback()} title={tl(props.tip)} onChange={(v) => setThemeValue(props.name, v)} />
   );
 }
 
@@ -205,10 +206,9 @@ function Palette() {
     <div class="study-colors">
       <For each={keys}>
         {(t, i) => (
-          <label class="chip-swatch" classList={{ changed: !!doc.theme[t.name] }} style={{ background: doc.theme[t.name] ?? t.value }} data-tip={tl(t.label)}>
-            <input type="color" value={doc.theme[t.name] ?? t.value} onInput={(e) => setThemeValue(t.name, e.currentTarget.value)} />
+          <ColorField class={doc.theme[t.name] ? 'chip changed' : 'chip'} alpha={false} value={doc.theme[t.name] ?? t.value} title={tl(t.label)} onChange={(v) => setThemeValue(t.name, v)}>
             <span>{i() + 1}</span>
-          </label>
+          </ColorField>
         )}
       </For>
       <Show when={keys.some((t) => doc.theme[t.name])}>
@@ -217,6 +217,53 @@ function Palette() {
         </button>
       </Show>
     </div>
+  );
+}
+
+/**
+ * The indicators' theme colours (lib/inks): each as the theme sets it, or as the chart works it
+ * out from the theme's candles, background and study colours (dimmed, and followed as the theme
+ * changes); a click sets one, ↺ puts it back to the worked-out one.
+ */
+function IndicatorInks() {
+  const [inks] = createResource(() => import('../lib/inks'));
+  const worked = createMemo(() => {
+    const m = inks();
+    return m ? m.themeInks(m.themeReader({ ...doc.theme, ...Object.fromEntries(INK_THEME.map((k) => [k, undefined])) })) : [];
+  });
+  return (
+    <Show when={inks()}>
+      {(m) => (
+        <div class="swatches one">
+          <For each={m().INKS}>
+            {(ink, i) => {
+              const own = () => doc.theme[ink.key];
+              const value = () => own() ?? worked()[i()] ?? '#808080';
+              return (
+                <div class="swatch" classList={{ changed: !!own() }} data-tip={ink.tip}>
+                  <ColorField alpha={false} value={value()} title={tl(ink.label)} onChange={(v) => setThemeValue(ink.key, v)} />
+                  <span class="name">{tl(ink.label)}</span>
+                  <span class="num dim">{own() ? value() : tl('from the theme')}</span>
+                  <Show when={own()}>
+                    <button
+                      class="dim"
+                      data-tip="Back to the theme's own: worked out from its candles and background"
+                      aria-label={tl('Back to the theme colour')}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setThemeValue(ink.key, null);
+                      }}
+                    >
+                      ↺
+                    </button>
+                  </Show>
+                </div>
+              );
+            }}
+          </For>
+        </div>
+      )}
+    </Show>
   );
 }
 
@@ -854,7 +901,7 @@ function WatermarkCard() {
         </Row>
         <Row label="Colour and opacity" tip="The page's text colour unless you pick one; how strongly it shows over the chart">
           <div class="set-inline">
-            <input type="color" disabled={!on()} value={doc.theme[WATERMARK.color] ?? '#dfe6e0'} onInput={(e) => setThemeValue(WATERMARK.color, e.currentTarget.value)} />
+            <ColorField alpha={false} disabled={!on()} value={doc.theme[WATERMARK.color] ?? '#dfe6e0'} title={tl('Watermark colour')} onChange={(v) => setThemeValue(WATERMARK.color, v)} />
             <input type="range" disabled={!on()} min={2} max={60} value={doc.theme[WATERMARK.alpha] ?? '9'} onInput={(e) => setThemeValue(WATERMARK.alpha, e.currentTarget.value === '9' ? null : e.currentTarget.value)} />
             <span class="num dim">{doc.theme[WATERMARK.alpha] ?? '9'}%</span>
           </div>
@@ -905,11 +952,11 @@ function ChartCard() {
               <input type="checkbox" checked={!sepOff()} onChange={(e) => setThemeValue('separatorOff', e.currentTarget.checked ? null : '1')} />
               <span>{sepOff() ? tl('None') : tl('Shown')}</span>
             </label>
-            <input type="color" disabled={sepOff()} value={doc.theme.separator ?? doc.theme.border ?? '#232823'} onInput={(e) => setThemeValue('separator', e.currentTarget.value)} />
+            <ColorField alpha={false} disabled={sepOff()} value={doc.theme.separator ?? doc.theme.border ?? '#232823'} title={tl('Separator colour')} onChange={(v) => setThemeValue('separator', v)} />
           </div>
         </Row>
         <Row label="Crosshair" tip="The crosshair's lines; the theme's colour unless you pick one">
-          <input type="color" value={doc.theme.crosshair ?? '#7c847d'} onInput={(e) => setThemeValue('crosshair', e.currentTarget.value)} />
+          <ColorField alpha={false} value={doc.theme.crosshair ?? '#7c847d'} title={tl('Crosshair colour')} onChange={(v) => setThemeValue('crosshair', v)} />
         </Row>
       </div>
     </>
@@ -987,6 +1034,63 @@ function GeneralSection() {
       <WatermarkCard />
       <BrowserFootprints />
       <BrowserHistory />
+    </>
+  );
+}
+
+/** Who the Screener's pictures are by: a round picture and a handle, top right of each (lib/sheet-draw). */
+function ExportSection() {
+  const [problem, setProblem] = createSignal('');
+  let file!: HTMLInputElement;
+  const pick = async (f: File | undefined) => {
+    setProblem('');
+    if (!f) return;
+    try {
+      setAvatar(await squareAvatar(f));
+    } catch (e) {
+      setProblem(errorText(e));
+    }
+  };
+  return (
+    <>
+      <h2>{tl('Export')}</h2>
+      <p class="lead">{tl('The Screener’s pictures (Export, in its toolbar) show your picture and handle at the top right. Leave both empty for none. Kept in this browser.')}</p>
+      <h3 class="set-sub">{tl('Picture and handle')}</h3>
+      <div class="set-card exp-id">
+        <Row label="Picture" tip="Cropped to a square from its middle and made small: it shows round, 40 pixels across">
+          <div class="set-inline">
+            <Show when={avatar()} fallback={<span class="exp-avatar empty" aria-hidden="true" />}>
+              {(src) => <img class="exp-avatar" src={src()} alt={tl('Your picture')} width={32} height={32} />}
+            </Show>
+            <input ref={file} type="file" accept="image/*" hidden onChange={(e) => {
+                const el = e.currentTarget;
+                void pick(el.files?.[0]).finally(() => (el.value = ''));
+              }} />
+            <button class="btn" onClick={() => file.click()}>
+              {avatar() ? tl('Change…') : tl('Upload…')}
+            </button>
+            <Show when={avatar()}>
+              <button class="btn danger" onClick={() => setAvatar(null)}>
+                {tl('Remove')}
+              </button>
+            </Show>
+          </div>
+        </Row>
+        <Show when={problem()}>
+          <p class="exp-problem">{problem()}</p>
+        </Show>
+        <Row label="Handle" tip="Your name on X (Twitter) or anywhere else, up to 40 letters; a bare name gets its @">
+          <input class="box wide" maxLength={40} placeholder="@yourname" value={handle()} aria-label={tl('Handle')} onChange={(e) => setHandle(e.currentTarget.value)} />
+        </Row>
+        <Show when={avatar() || handle()}>
+          <Row label="Shows as">
+            <span class="exp-preview">
+              <Show when={avatar()}>{(src) => <img class="exp-avatar" src={src()} alt="" width={20} height={20} />}</Show>
+              <b>{handleText(handle())}</b>
+            </span>
+          </Row>
+        </Show>
+      </div>
     </>
   );
 }
@@ -1298,6 +1402,11 @@ function ThemesSection() {
             <h4>{tl('Indicators')}</h4>
             <p>{tl('Taken in turn as indicators are added; each one\'s own colour is in its settings')}</p>
             <Palette />
+          </section>
+          <section class="color-group">
+            <h4>{tl('Indicator colours')}</h4>
+            <p>{tl('What the built-in indicators draw in, by meaning: worked out from the candles and background so each reads on the chart, unless set here')}</p>
+            <IndicatorInks />
           </section>
         </div>
         <p class="lead">{tl('The size of the chart\'s text, and bold, are in General → Text.')}</p>
@@ -1653,6 +1762,7 @@ const SECTIONS: { id: string; label: string; icon: IconName; short?: string }[] 
   { id: 'general', label: 'General', icon: 'settings' },
   { id: 'themes', label: 'Themes', icon: 'droplet' },
   { id: 'layouts', label: 'Layouts', icon: 'layout' },
+  { id: 'export', label: 'Export', icon: 'camera' },
   { id: 'advanced', label: 'Advanced', icon: 'command' },
 ];
 /** The section open last, for the next time Settings opens. */
@@ -1749,6 +1859,9 @@ export function Settings(props: { onClose(): void }) {
             </Show>
             <Show when={section() === 'layouts'}>
               <LayoutsSection />
+            </Show>
+            <Show when={section() === 'export'}>
+              <ExportSection />
             </Show>
             <Show when={section() === 'advanced'}>
               <AdvancedSection onClose={props.onClose} />

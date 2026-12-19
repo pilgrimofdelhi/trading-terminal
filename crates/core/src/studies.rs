@@ -96,6 +96,34 @@ pub enum Group {
 pub const FORMULA_PANES: [&str; 8] = ["fx0", "fx1", "fx2", "fx3", "fx4", "fx5", "fx6", "fx7"];
 pub const FORMULA_LINES: [&str; 33] = ["p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "p11", "p12", "p13", "p14", "p15", "p16", "p17", "p18", "p19", "p20", "p21", "p22", "p23", "p24", "p25", "p26", "p27", "p28", "p29", "p30", "p31", "p32"];
 pub const FORMULA_FILLS: [&str; 16] = ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15"];
+/// The theme's indicator colours (Settings, Theme → Indicator colours), by the name a script
+/// reads each by after `theme` (`themebull1`) and a workspace keeps it under after `ink`
+/// (`inkBull1`): the ids from 10 on, in this order, as `crates/frost-script` encodes them and
+/// `crates/render` draws them. A theme sets any it likes; the rest are worked out from its
+/// up and down, its study colours and its background (render's `Theme::inks`).
+/// - `bull1`–`bull4`, `bear1`–`bear4`: a ramp from the shade that stands out most against the
+///   background to the one that stands out least: pale to deep on a dark chart, deep to pale on a light one.
+/// - `neutral`: neither up nor down; `line1`–`line5`: a set of lines (the EMA ribbon's), `fore`
+///   the strongest ink (a line in Pine's black, on any background); `high`, `low`: a climax's dots;
+///   `zone`: a band's fill (a neutral zone); `level`: a level's line (a zero line).
+pub const INDICATOR_INKS: [&str; 19] = ["bull1", "bull2", "bull3", "bull4", "bear1", "bear2", "bear3", "bear4", "neutral", "line1", "line2", "line3", "line4", "line5", "fore", "high", "low", "zone", "level"];
+/// The id of `INDICATOR_INKS[0]`: 1 to 9 are the older theme colours (up, down, text, six study colours).
+pub const FIRST_INK: u32 = 10;
+/// A theme colour as a script holds it, `0x0001IIAA`: its id and its opacity, which `alpha(…)` sets.
+pub const fn theme_ink(id: u32, alpha: u32) -> u32 {
+    0x0001_0000 | (id & 255) << 8 | (alpha & 255)
+}
+/// A theme colour's id and opacity, where `c` is one (`theme_ink`, or an older 1–9, opaque).
+pub const fn ink_of(c: u32) -> Option<(u32, u32)> {
+    if c >= 1 && c <= 9 {
+        Some((c, 255))
+    } else if c >> 16 == 1 && (c >> 8) & 255 >= 1 {
+        Some(((c >> 8) & 255, c & 255))
+    } else {
+        None
+    }
+}
+
 pub const FORMULA_MARKS: [&str; 16] = ["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12", "m13", "m14", "m15"];
 
 impl Group {
@@ -406,15 +434,22 @@ pub struct StudyLine {
     pub bar_rgba: Option<Vec<u32>>,
     /// A dot a bar, with nothing between.
     pub dots: bool,
+    /// Shaded from the line to 0 in its colour, as Pine's area, in its place among the lines.
+    pub area: bool,
 }
 
 impl StudyLine {
     fn line(key: &'static str, label: impl Into<String>, values: Series) -> Self {
-        Self { key, label: label.into(), kind: LineType::Line, values, style: LineStyle::Solid, pattern: Pattern::Solid, color: None, width: 1.0, badge: true, rgba: None, bar_rgba: None, dots: false }
+        Self { key, label: label.into(), kind: LineType::Line, values, style: LineStyle::Solid, pattern: Pattern::Solid, color: None, width: 1.0, badge: true, rgba: None, bar_rgba: None, dots: false, area: false }
     }
 
     fn inked(key: &'static str, label: &'static str, values: Series, color: &'static str) -> Self {
         Self { color: Some(color), ..Self::line(key, label, values) }
+    }
+
+    /// A line in one of the theme's colours (`theme_ink`), the same whatever else is on the chart.
+    fn themed(key: &'static str, label: impl Into<String>, values: Series, ink: u32) -> Self {
+        Self { rgba: Some(theme_ink(ink, 255)), ..Self::line(key, label, values) }
     }
 }
 
@@ -476,7 +511,7 @@ pub struct StudyMarker {
 }
 
 /// The shade between two lines, in another colour where they have crossed.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StudyFill {
     pub upper: &'static str,
     pub lower: &'static str,
@@ -486,12 +521,14 @@ pub struct StudyFill {
     pub crossed_color: &'static str,
     /// A script's colour, `0xRRGGBBAA`, over both; 0 for none of its own.
     pub rgba: u32,
+    /// A script's colour a bar, where it shades bar by bar: each stretch in the later bar's, 0 none.
+    pub bar_rgba: Option<Vec<u32>>,
 }
 
 impl StudyFill {
     /// One colour, whichever line is on top: a channel's background.
     const fn between(upper: &'static str, lower: &'static str, key: &'static str, color: &'static str) -> Self {
-        Self { upper, lower, key, color, crossed_key: key, crossed_color: color, rgba: 0 }
+        Self { upper, lower, key, color, crossed_key: key, crossed_color: color, rgba: 0, bar_rgba: None }
     }
 }
 
@@ -633,13 +670,13 @@ pub fn compute_study_with(spec: &StudySpec, candles: &[Candle], inputs: &StudyIn
         StudyKind::Sma => study.lines.push(StudyLine::line("sma", label, indicators::sma(&close, param(0)))),
         StudyKind::Bb => {
             let b = indicators::bollinger(&close, param(0), param(1) as f64);
-            study.lines = vec![StudyLine::line("upper", "Upper", b.upper), StudyLine::line("basis", "Basis", b.basis), StudyLine::line("lower", "Lower", b.lower)];
-            study.fills = vec![StudyFill::between("upper", "lower", "fill", BAND_FILL)];
+            study.lines = vec![StudyLine::themed("upper", "Upper", b.upper, LINE4), StudyLine::themed("basis", "Basis", b.basis, LINE1), StudyLine::themed("lower", "Lower", b.lower, LINE4)];
+            study.fills = vec![band_fill()];
         }
         StudyKind::Keltner => {
             let (basis, atr, k) = (indicators::ema(&close, param(0)), indicators::atr(candles, param(2)), spec.number(1));
-            study.lines = vec![StudyLine::inked("upper", "Upper", mixed(&basis, &atr, 1.0, k), "#2962ff"), StudyLine::inked("basis", "Basis", basis.clone(), "#2962ff"), StudyLine::inked("lower", "Lower", mixed(&basis, &atr, 1.0, -k), "#2962ff")];
-            study.fills = vec![StudyFill::between("upper", "lower", "fill", BAND_FILL)];
+            study.lines = vec![StudyLine::themed("upper", "Upper", mixed(&basis, &atr, 1.0, k), LINE4), StudyLine::themed("basis", "Basis", basis.clone(), LINE4), StudyLine::themed("lower", "Lower", mixed(&basis, &atr, 1.0, -k), LINE4)];
+            study.fills = vec![band_fill()];
         }
         StudyKind::Supertrend => (study.lines, study.fills, study.markers) = supertrend(candles, spec),
         StudyKind::Ichimoku => (study.lines, study.fills) = ichimoku(candles, &close, [param(0), param(1), param(2)], param(3)),
@@ -655,18 +692,18 @@ pub fn compute_study_with(spec: &StudySpec, candles: &[Candle], inputs: &StudyIn
             let level = |key, label, color| StudyLine { style: LineStyle::None, color: Some(color), badge: false, ..StudyLine::line(key, label, Vec::new()) };
             study.lines = vec![level("poc", "POC", "#e6f5d3"), level("vah", "VAH", "#7c847d"), level("val", "VAL", "#7c847d")];
         }
-        StudyKind::Rsi => study.lines.push(StudyLine::line("rsi", label, indicators::rsi(&close, param(0)))),
+        StudyKind::Rsi => study.lines.push(StudyLine::themed("rsi", label, indicators::rsi(&close, param(0)), STUDY1)),
         StudyKind::StochRsi => {
             let s = indicators::stoch_rsi(&close, param(0), param(1), param(2), param(3));
-            study.lines = vec![StudyLine::line("k", "%K", s.k), StudyLine::line("d", "%D", s.d)];
+            study.lines = vec![StudyLine::themed("k", "%K", s.k, LINE4), StudyLine::themed("d", "%D", s.d, LINE1)];
         }
         StudyKind::Macd => {
             let m = indicators::macd(&close, param(0), param(1), param(2));
             // Histogram first so the lines are drawn over the bars.
             study.lines = vec![
                 StudyLine { kind: LineType::Histogram, ..StudyLine::line("histogram", "Histogram", m.histogram) },
-                StudyLine::line("macd", "MACD", m.macd),
-                StudyLine::line("signal", "Signal", m.signal),
+                StudyLine::themed("macd", "MACD", m.macd, LINE4),
+                StudyLine::themed("signal", "Signal", m.signal, LINE1),
             ];
         }
         // Its marks are minutes the server measured, not anything the candles
@@ -699,7 +736,15 @@ pub fn compute_study_with(spec: &StudySpec, candles: &[Candle], inputs: &StudyIn
 }
 
 const OI_COLOR: &str = "#f0b90b";
-const BAND_FILL: &str = "#2196f31a";
+/// The theme colours the classic studies draw in, as their Frost Script versions do
+/// (sources/rsi, macd, bb): the same in every theme's place, whatever else is on the chart.
+const STUDY1: u32 = 5;
+const LINE1: u32 = FIRST_INK + 9;
+const LINE4: u32 = FIRST_INK + 12;
+/// A band's shading: its edges' colour, faint.
+fn band_fill() -> StudyFill {
+    StudyFill { rgba: theme_ink(LINE4, 0x1a), ..StudyFill::between("upper", "lower", "fill", "") }
+}
 
 /// How long a bar is: the shortest gap among the first few, so a weekend or a
 /// listing gap at the start of the window is not taken for one.
@@ -799,7 +844,7 @@ fn ichimoku(candles: &[Candle], close: &Series, lengths: [usize; 3], shift: usiz
             unbadged(StudyLine::inked("leadA", "Lead A", ahead(&span_a), "#a5d6a7")),
             unbadged(StudyLine::inked("leadB", "Lead B", ahead(&span_b), "#ef9a9a")),
         ],
-        vec![StudyFill { upper: "leadA", lower: "leadB", key: "cloudUp", color: "#43a04733", crossed_key: "cloudDown", crossed_color: "#f4433633", rgba: 0 }],
+        vec![StudyFill { upper: "leadA", lower: "leadB", key: "cloudUp", color: "#43a04733", crossed_key: "cloudDown", crossed_color: "#f4433633", rgba: 0, bar_rgba: None }],
     )
 }
 
@@ -1564,6 +1609,20 @@ mod tests {
         let out = compute_study(&parse_studies("macd", 12)[0], &candles);
         assert_eq!(out.lines.iter().map(|l| l.key).collect::<Vec<_>>(), ["histogram", "macd", "signal"]);
         assert_eq!(out.lines[0].kind, LineType::Histogram);
+    }
+
+    #[test]
+    fn the_classic_studies_draw_in_the_theme_s_colours_wherever_they_stand() {
+        let candles = series("2026-08-01", 61, DAY, |i| (None, None, None, Some(100.0 + (i as f64).sin() * 5.0), None));
+        let inks = |id: &str| compute_study(&parse_studies(id, 12)[0], &candles).lines.iter().map(|l| l.rgba.and_then(ink_of).map(|(i, _)| i)).collect::<Vec<_>>();
+        let (line1, line4) = (FIRST_INK + 9, FIRST_INK + 12);
+        assert_eq!(INDICATOR_INKS[9..13], ["line1", "line2", "line3", "line4"]);
+        assert_eq!(inks("rsi:14"), [Some(5)], "the theme's second study colour, as sources/rsi.frost");
+        assert_eq!(inks("macd"), [None, Some(line4), Some(line1)], "the histogram in up and down");
+        assert_eq!(inks("bb"), [Some(line4), Some(line1), Some(line4)]);
+        assert_eq!(inks("stochrsi"), [Some(line4), Some(line1)]);
+        let bb = compute_study(&parse_studies("bb", 12)[0], &candles);
+        assert_eq!(ink_of(bb.fills[0].rgba), Some((line4, 0x1a)), "its shading its edges' colour, faint");
     }
 
     #[test]

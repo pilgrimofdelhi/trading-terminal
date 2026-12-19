@@ -4,7 +4,7 @@
  * traders share, whose chart colours they keep — background, grid, axis text, crosshair, candles — with a page around
  * the chart to match, light or dark.
  */
-import { CHART_THEME, SCHEME, UI_THEME } from './theme';
+import { CHART_THEME, INK_THEME, SCHEME, UI_THEME } from './theme';
 
 export interface ThemePreset {
   id: string;
@@ -25,7 +25,7 @@ const EXTRAS: Record<string, string> = {
 };
 
 /** Every key a theme sets: picking one clears what another set and it does not. */
-export const THEME_KEYS: readonly string[] = [...CHART_THEME.map((t) => t.name), ...UI_THEME.map((t) => t.name), SCHEME.name, ...Object.keys(EXTRAS)];
+export const THEME_KEYS: readonly string[] = [...CHART_THEME.map((t) => t.name), ...INK_THEME, ...UI_THEME.map((t) => t.name), SCHEME.name, ...Object.keys(EXTRAS)];
 
 /** Classic study colours, for the themes that come with them. */
 const CLASSIC_STUDIES = { study0: '#2962FF', study1: '#9C27B0', study2: '#FF9800', study3: '#00BCD4', study4: '#E91E63', study5: '#4CAF50' };
@@ -156,6 +156,25 @@ export const THEMES: readonly ThemePreset[] = [
     },
   },
   {
+    id: 'warm-dark',
+    name: 'Warm Dark',
+    note: 'Espresso brown, bright and easy on the eyes: warm off-white text, sage-green and brick candles told apart by lightness too',
+    // A dark theme that is not black: the chart a warm charcoal, the panels a step lighter than the page,
+    // text near 14:1. Up is a light sage green and down a deeper brick, so they differ in lightness
+    // (about 2:1) as well as hue, for red-green colour blindness. Study colours and the climax dots
+    // are warm (honey, tangerine, olive, sage, rose, orchid); one muted blue-grey line stays for contrast.
+    colors: {
+      background: '#1F1A16', border: '#3A3129', text: '#C2B5A3', crosshair: '#8F8273', labelBackground: '#3A3129',
+      bull: '#6CC08B', bear: '#C0452E', ribbonFast: '#6CC08B', ribbonSlow: '#C0452E', ema200: '#E8A54B',
+      tpo: '#B08A5A', tpoOutside: '#5A4F44', tpoPoc: '#F2E8DA',
+      drawing: '#E78AC3', drawingSelected: '#F3C2E0',
+      study0: '#E9B44C', study1: '#C98BB9', study2: '#F08A4B', study3: '#7FB7A4', study4: '#E07A8A', study5: '#A9C46C',
+      inkLine5: '#F2E8DA', inkFore: '#F2E8DA', inkHigh: '#F2B33D', inkLow: '#D16BA5',
+      grid: '1', gridColor: '#29231E',
+      'ui.primary': '#E8A54B', 'ui.bg': '#181411', 'ui.surface': '#1F1A16', 'ui.border': '#3A3129', 'ui.text': '#F2E8DA', 'ui.bull': '#6CC08B', 'ui.bear': '#C0452E',
+    },
+  },
+  {
     id: 'daylight',
     name: 'Daylight',
     note: 'All white, green and red candles',
@@ -231,6 +250,8 @@ export const THEMES: readonly ThemePreset[] = [
       tpo: '#9A9A9A', tpoOutside: '#666666', tpoPoc: '#ECF0F1',
       drawing: '#E05C1A', drawingSelected: '#F0A27A', ...CLASSIC_STUDIES,
       candleBorder: '1', borderUp: '#000000', borderDown: '#000000', wickUp: '#000000', wickDown: '#000000',
+      // Grey and black candles have no up and down hue for the indicators: the page's mint and salmon, as ramps.
+      inkBull1: '#CDE9D4', inkBull2: '#A3D7B0', inkBull3: '#71C185', inkBull4: '#419556', inkBear1: '#F8CBBF', inkBear2: '#F29E88', inkBear3: '#EB6A47', inkBear4: '#C13A15',
       'ui.primary': '#E05C1A', 'ui.bg': '#3A3A3A', 'ui.surface': '#444444', 'ui.border': '#5A5A5A', 'ui.text': '#ECF0F1', 'ui.bull': '#B8E0C2', 'ui.bear': '#F2A08A',
     },
   },

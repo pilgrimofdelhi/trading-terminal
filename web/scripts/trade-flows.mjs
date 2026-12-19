@@ -15,6 +15,15 @@
  *   section drawer open, and once one exists (linked or not), never a second.
  * - The financial tables' heatmap: cells shaded with a reason; "Colour cells"
  *   off clears them, and stays off after a reload.
+ * - The colour picker's My colours: a colour saved from a chart's settings goes
+ *   on the candles' body, is sent with the workspace, and is still there after
+ *   a reload, in every picker; Delete removes it.
+ * - Pane maximize: RSI added from the picker, the price pane maximized leaves
+ *   RSI no height (its value read in the main legend); Escape restores; the
+ *   state survives a reload; a new indicator pane added meanwhile restores.
+ *
+ * - The Screener's Export: a picture (2×, the theme's colours, named for the
+ *   screen and day) and a CSV of the list as shown; a long list in pages.
  *
  * Not run in CI. Against a built app served by `vite preview`:
  *
@@ -24,7 +33,8 @@
  * Exit code 1 when a flow fails.
  */
 import { createRequire } from 'node:module';
-import { mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
+import { readFileSync } from 'node:fs';
+import { answer as mockAnswer, exportAnswer, mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -71,7 +81,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * each body kept in `sent[path]`.
  */
 async function open(browser, panel, answer, extraInit) {
-  const context = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
+  const context = await browser.newContext({ viewport: { width: 1500, height: 1000 }, acceptDownloads: true });
   await mockRoutes(context, BASE);
   const sent = {};
   // Registered last, asked first.
@@ -348,9 +358,201 @@ async function finHeat(browser) {
   await context.close();
 }
 
+/**
+ * The colour picker's "My colours" (components/ColorPopover): from a chart's
+ * settings, + and a hex saves a colour and puts it on the up candles' body; the
+ * workspace sent to the server carries it; after a reload the swatch is still
+ * there and applies; Delete on it removes it.
+ */
+async function savedColours(browser) {
+  const PICK = '#7b1fa3';
+  const { context, page, sent, errors } = await open(browser, { type: 'chart' }, async () => null);
+  const settings = async () => {
+    await page.locator('.chartcol .cs-gear').first().click({ timeout: 6000 });
+    await page.waitForSelector('.dialog.cs-dialog', { timeout: 4000 });
+  };
+  const upBody = () => page.locator('.cs-dialog button.swatchbtn[aria-label^="Up candles"]');
+  await settings();
+  await upBody().click();
+  await page.waitForSelector('.cpop .cp-sw', { timeout: 4000 });
+  check('colours: the picker has the palette, outlined colour and My colours', (await page.locator('.cpop .cp-palette .cp-sw').count()) === 80 && (await page.locator('.cpop .cp-cap').innerText()).toLowerCase().includes('my colours'));
+  await page.locator('.cpop .cp-add').click();
+  await page.locator('.cpop .cp-hex').fill(PICK);
+  await page.locator('.cpop .cp-hex').press('Enter');
+  await page.waitForTimeout(300);
+  const mine = () => page.locator(`.cpop .cp-mine .cp-sw[data-saved="${PICK}"]`);
+  check('colours: + and a hex saves the colour to My colours', (await mine().count()) === 1);
+  check('colours: and puts it on the up candles\' body', ((await upBody().getAttribute('aria-label')) ?? '').includes(PICK), await upBody().getAttribute('aria-label'));
+  check('colours: the saved swatch is outlined as the colour in use', await mine().evaluate((b) => b.classList.contains('cur') && b.getAttribute('aria-current') === 'true'));
+  // Escape closes the picker alone, the focus back on its swatch; a second closes the dialog.
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  check('colours: Escape closes the picker, not the dialog', (await page.locator('.cpop').count()) === 0 && (await page.locator('.dialog.cs-dialog').count()) === 1);
+  check('colours: and hands the focus back to the swatch', await page.evaluate(() => document.activeElement?.getAttribute('aria-label')?.startsWith('Up candles') ?? false));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(1500);
+  const puts = sent['/api/workspaces/default'] ?? [];
+  check('colours: the workspace sent to the server carries them', puts.some((b) => b?.doc?.colours?.includes(PICK)), `${puts.length} saves`);
+  await page.reload();
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  await page.waitForTimeout(1200);
+  await settings();
+  check('colours: after a reload the candles keep it', ((await upBody().getAttribute('aria-label')) ?? '').includes(PICK));
+  // The down candles' picker shows the same saved colour: one list for every picker.
+  await page.locator('.cs-dialog button.swatchbtn[aria-label^="Down candles"]').click();
+  await page.waitForSelector('.cpop .cp-sw', { timeout: 4000 });
+  check('colours: after a reload the swatch is still there, in another picker', (await mine().count()) === 1);
+  await mine().click();
+  await page.waitForTimeout(200);
+  const down = await page.locator('.cs-dialog button.swatchbtn[aria-label^="Down candles"]').getAttribute('aria-label');
+  check('colours: clicking it applies it', (down ?? '').includes(PICK), down);
+  await mine().focus();
+  await page.keyboard.press('Delete');
+  await page.waitForTimeout(200);
+  check('colours: Delete on a saved swatch removes it', (await mine().count()) === 0);
+  check('colours: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
+ * The price pane maximized (ChartPanel's `.price-tools`): the other panes take no
+ * height and their studies' values move to the main legend; Escape on the chart
+ * restores; the state is saved with the layout; a pane added restores them all.
+ */
+async function paneMaximize(browser) {
+  const { context, page, errors } = await open(browser, { ...CHART, legendShut: false }, async () => null);
+  const addIndicator = async (name) => {
+    await page.locator('.chartcol button.tb', { hasText: 'Indicators' }).first().click({ timeout: 6000 });
+    await page.locator('.picker input.q').fill(name);
+    await page.waitForTimeout(400);
+    await page.locator('.picker .ind').first().click();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(1200);
+  };
+  const state = () =>
+    page.evaluate(() => {
+      const tops = [...document.querySelectorAll('.pane-legend')].map((e) => e.textContent ?? '');
+      const main = document.querySelector('.chartcol .legend:not(.pane-legend)')?.textContent ?? '';
+      const btn = document.querySelector('.price-tools button');
+      const doc = JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}');
+      return { paneLegends: tops.length, rsiInMain: /RSI/.test(main), pressed: btn?.getAttribute('aria-pressed'), label: btn?.getAttribute('aria-label'), paneMax: Object.values(doc.panels ?? {})[0]?.paneMax ?? null };
+    });
+  await addIndicator('RSI');
+  let s = await state();
+  check('panes: RSI added opens a pane of its own, the price pane gets its button', s.paneLegends === 1 && s.pressed === 'false' && s.label === 'Maximize pane', JSON.stringify(s));
+  // Its pane's own height, read from the engine's layout: the RSI legend's top inside the chart.
+  const rsiTop = () => page.locator('.pane-legend').first().evaluate((e) => e.getBoundingClientRect().top).catch(() => null);
+  const before = await rsiTop();
+  await page.locator('.canvasbox').first().hover();
+  await page.locator('.price-tools button').click();
+  await page.waitForTimeout(600);
+  s = await state();
+  check('panes: the price pane maximized hides the RSI pane (no legend, no height)', s.paneLegends === 0 && s.pressed === 'true' && s.label === 'Restore panes', JSON.stringify(s));
+  check('panes: the hidden RSI still runs, its value in the main legend', s.rsiInMain);
+  check('panes: the maximize is saved with the layout', s.paneMax === 'price', JSON.stringify(s));
+  // Escape on the focused chart, nothing selected and no menu open: restored.
+  await page.locator('.canvasbox').first().click({ position: { x: 300, y: 300 } });
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(600);
+  s = await state();
+  const after = await rsiTop();
+  check('panes: Escape restores the panes, RSI back at its height', s.paneLegends === 1 && s.pressed === 'false' && s.paneMax === null && before !== null && Math.abs((after ?? 0) - before) < 2, `${JSON.stringify(s)} top ${before} → ${after}`);
+  // Maximized again, then a reload: still maximized.
+  await page.locator('.canvasbox').first().hover();
+  await page.locator('.price-tools button').click();
+  await page.waitForTimeout(1500);
+  await page.reload();
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  await page.waitForTimeout(2000);
+  s = await state();
+  check('panes: after a reload the price pane is still maximized', s.paneLegends === 0 && s.pressed === 'true' && s.paneMax === 'price', JSON.stringify(s));
+  // A new indicator pane while maximized: every pane comes back, so it is not added unseen.
+  await addIndicator('MACD');
+  s = await state();
+  check('panes: adding a pane while maximized restores the panes', s.paneLegends === 2 && s.pressed === 'false' && s.paneMax === null, JSON.stringify(s));
+  check('panes: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
+ * The Screener's Export menu: a picture of the list, at twice its size, in the
+ * theme's colours and named for the screen and day; the CSV, the same rows in
+ * the same order with plain numbers; a list of 30 in two pictures.
+ */
+async function screenerExport(browser) {
+  const { context, page, errors } = await open(browser, { type: 'screener', exchange: 'nse', screen: 'minervini' }, async () => null, { 'tradoor:export-handle': 'tradingwick_' });
+  const take = async (item, count = 1) => {
+    const files = [];
+    const got = new Promise((resolve) => {
+      page.on('download', function on(d) {
+        files.push(d);
+        if (files.length === count) {
+          page.off('download', on);
+          resolve();
+        }
+      });
+    });
+    await page.locator('.sc-exp').click({ timeout: 4000 });
+    await page.locator('.sc-exp-menu button', { hasText: item }).click({ timeout: 4000 });
+    await Promise.race([got, sleep(20_000)]);
+    return Promise.all(files.map(async (d) => ({ name: d.suggestedFilename(), bytes: readFileSync(await d.path()) })));
+  };
+  // What the picture is: its size, and its colours at the corner and on the rule under the title.
+  const look = (bytes) =>
+    page.evaluate(async (b64) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement('canvas');
+      [c.width, c.height] = [img.width, img.height];
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      const px = (x, y) => [...ctx.getImageData(x, y, 1, 1).data.slice(0, 3)].join(',');
+      const probe = document.createElement('span');
+      document.body.append(probe);
+      const css = (v) => {
+        probe.style.color = `var(${v})`;
+        const k = document.createElement('canvas').getContext('2d');
+        k.fillStyle = getComputedStyle(probe).color;
+        k.fillRect(0, 0, 1, 1);
+        return [...k.getImageData(0, 0, 1, 1).data.slice(0, 3)].join(',');
+      };
+      // The 2px rule under the title spans the content: found down the column 200px in.
+      let rule = null;
+      for (let y = 240; y < 400 && rule === null; y++) if (px(200, y) === css('--text')) rule = y;
+      return { w: img.width, h: img.height, corner: px(4, 4), surface: css('--surface'), rule };
+    }, bytes.toString('base64'));
+  const [png] = await take('Picture');
+  check('export: a picture named for the screen and the day', /^minervini-trend-template-with-a-long-screen-name-2026-12-15\.png$/.test(png?.name ?? ''), png?.name);
+  check('export: a PNG', png?.bytes.subarray(1, 4).toString() === 'PNG');
+  const l = await look(png.bytes);
+  check('export: drawn at 2× (1268 CSS pixels across) with 14 rows', l.w === 2536 && l.h > 1500 && l.h < 2000, JSON.stringify(l));
+  check('export: the theme’s surface, the rule in its text colour', l.corner === l.surface && l.rule !== null, JSON.stringify(l));
+  const [csv] = await take('CSV');
+  const text = csv?.bytes.toString('utf8').replace(/^\uFEFF/, '') ?? '';
+  const lines = text.trim().split('\r\n');
+  check('export: a CSV named for the screen and the day', /^minervini-trend-template-with-a-long-screen-name-2026-12-15\.csv$/.test(csv?.name ?? ''), csv?.name);
+  check('export: the CSV holds a head and the 14 rows, in the panel’s order', lines.length === 15 && lines[0].startsWith('#,Stock,Symbol,Price,Market cap (Rs cr),From ATH %') && lines[1].startsWith('1,Macpower CNC Machines,MACPOWER,1234.5,'), `${lines.length} ${lines[1]}`);
+  check('export: the CSV’s numbers plain, the names with commas quoted', !/\d,\d\d,\d\d\d\.\d/.test(lines.slice(1).map((x) => x.split(',').slice(3, 5).join(';')).join('\n')) && lines.some((x) => x.includes('Mahindra & Mahindra')), lines[2]);
+  // A list of 30: two pictures of 15.
+  const base = mockAnswer('/api/screens', new URLSearchParams());
+  const hits = Array.from({ length: 30 }, (_, i) => ({ ...base.screens[1].hits[i % 14], market: `index:S${i}_NS`, ticker: `S${i}` }));
+  const big = { ...base, screens: [{ id: 'high52', group: 'Classic', name: '52-week high', about: 'At a new 52-week high', hits }] };
+  await context.route('**/api/screens?**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(big) }));
+  await context.route('**/api/screens/export?**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(exportAnswer(big, 'high52')) }));
+  await page.locator('.sc .toolbar .iconbtn[data-tip="Ask the server again"]').click();
+  await page.waitForTimeout(1200);
+  const pages = await take('Picture', 2);
+  check('export: 30 stocks in two pictures, named by page', pages.map((p) => p.name).join(' ') === '52-week-high-2026-12-15-1-of-2.png 52-week-high-2026-12-15-2-of-2.png', pages.map((p) => p.name).join(' '));
+  const sizes = await Promise.all(pages.map((p) => look(p.bytes)));
+  check('export: each page the same width, 15 rows high', sizes.every((s) => s.w === 2536 && Math.abs(s.h - sizes[0].h) < 2), JSON.stringify(sizes));
+  check('export: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['screener export', screenerExport]]) {
     try {
       await flow(browser);
     } catch (e) {

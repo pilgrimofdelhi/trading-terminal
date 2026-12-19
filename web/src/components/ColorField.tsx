@@ -1,18 +1,13 @@
-/** A colour swatch that opens a palette, a custom colour and an opacity slider.
- *  Kept apart from the drawing dialog so the chart's toolbar can use it without
- *  loading the dialog. */
-import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
+/** A colour swatch that opens the colour picker (ColorPopover): the palette,
+ *  the reader's saved colours, a custom colour and, where the setting keeps
+ *  one, an opacity. Every colour in the app is chosen through it. Kept apart
+ *  from the drawing dialog so the chart's toolbar can use it without loading
+ *  the dialog, and the picker itself is loaded on the first open. */
+import { createSignal, type JSX, lazy, onCleanup, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { tl } from '../lib/i18n';
 
-/** A palette: greys, then hues in three strengths. */
-export const PALETTE = [
-  '#ffffff', '#d1d4dc', '#b2b5be', '#9598a1', '#787b86', '#5d606b', '#434651', '#2a2e39', '#131722', '#000000',
-  '#f23645', '#ff9800', '#ffeb3b', '#4caf50', '#089981', '#00bcd4', '#2962ff', '#673ab7', '#9c27b0', '#e91e63',
-  '#fccbcd', '#ffe0b2', '#fff9c4', '#c8e6c9', '#ace5dc', '#b2ebf2', '#bbd9fb', '#d1c4e9', '#e1bee7', '#f8bbd0',
-  '#f7525f', '#ffb74d', '#fff176', '#81c784', '#42bda8', '#4dd0e1', '#5b9cf6', '#9575cd', '#ba68c8', '#f06292',
-  '#b22833', '#f57c00', '#fbc02d', '#388e3c', '#056656', '#0097a7', '#1848cc', '#512da8', '#7b1fa2', '#c2185b',
-];
+const ColorPopover = lazy(() => import('./ColorPopover'));
 
 /** `#rrggbb` and an opacity 0–100 out of any `#rgb`, `#rrggbb` or `#rrggbbaa`. */
 export function splitColor(color: unknown, fallback = '#2962ff'): { hex: string; opacity: number } {
@@ -31,85 +26,73 @@ export function joinColor(hex: string, opacity: number): string {
   return `${hex}${a}`;
 }
 
-/** Only one palette is open at a time: opening one closes the last. */
+/** Only one picker is open at a time: opening one closes the last. */
 let closeOpenPalette: (() => void) | null = null;
 
-/** A colour swatch that opens the palette, a custom colour, and opacity. */
-export function ColorField(props: { value: string; onChange(v: string): void; title?: string }) {
+export interface ColorFieldProps {
+  value: string;
+  onChange(v: string): void;
+  /** What it colours: the swatch's tooltip and name, and the picker's. */
+  title?: string;
+  /** Whether the setting keeps an opacity (`#rrggbbaa`); without it the picker has no opacity and hands back `#rrggbb`. Default true. */
+  alpha?: boolean;
+  disabled?: boolean;
+  /** Classes for the swatch, as `chip` for Settings' larger squares. */
+  class?: string;
+  /** Drawn over the swatch (Settings' indicator colours are numbered). */
+  children?: JSX.Element;
+}
+
+/** A colour swatch that opens the picker. */
+export function ColorField(props: ColorFieldProps) {
   // Placed on the page's body, not in the dialog or the chart: a scroll box
   // would clip it, and a panel's container query would make `fixed` mean the panel.
-  const [open, setOpenState] = createSignal<{ left: number; top: number } | null>(null);
-  const close = () => setOpenState(null);
+  const [open, setOpen] = createSignal(false);
   let button!: HTMLButtonElement;
-  const toggle = () => {
-    let next: { left: number; top: number } | null = null;
-    if (!open()) {
-      const r = button.getBoundingClientRect();
-      next = { left: Math.max(4, Math.min(r.left, innerWidth - 240)), top: r.bottom + 222 > innerHeight ? Math.max(4, r.top - 222) : r.bottom + 4 };
-    }
-    if (next && closeOpenPalette !== close) closeOpenPalette?.();
-    closeOpenPalette = next ? close : null;
-    setOpenState(next);
+  const close = (focusBack = false) => {
+    if (closeOpenPalette === shut) closeOpenPalette = null;
+    setOpen(false);
+    if (focusBack) button.focus();
   };
-  let palette: HTMLDivElement | undefined;
-  // Closed by a press anywhere outside it, heard on the way down: a dialog the
-  // field sits in keeps its own presses from the chart, and the palette stayed
-  // open over the dialog's buttons. Escape closes it and hands the focus back
-  // to the swatch, so a second Escape reaches the dialog.
-  createEffect(() => {
-    if (!open()) return;
-    const onDown = (e: PointerEvent) => {
-      const at = e.target as Node;
-      if (!palette?.contains(at) && !button.contains(at)) close();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.stopPropagation();
-      close();
-      button.focus();
-    };
-    addEventListener('pointerdown', onDown, true);
-    addEventListener('keydown', onKey, true);
-    onCleanup(() => {
-      removeEventListener('pointerdown', onDown, true);
-      removeEventListener('keydown', onKey, true);
-    });
-  });
+  const shut = () => close();
+  const toggle = () => {
+    if (open()) return close();
+    if (closeOpenPalette !== shut) closeOpenPalette?.();
+    closeOpenPalette = shut;
+    setOpen(true);
+  };
   onCleanup(() => {
-    if (closeOpenPalette === close) closeOpenPalette = null;
+    if (closeOpenPalette === shut) closeOpenPalette = null;
   });
+  const alpha = () => props.alpha !== false;
   const parts = () => splitColor(props.value);
+  const name = () => props.title ?? tl('Colour');
+  const said = () => `${name()}: ${parts().hex}${alpha() && parts().opacity < 100 ? `, ${parts().opacity}%` : ''}`;
   return (
     <span class="dcolor">
       <button
         ref={button}
-        class="swatchbtn"
-        data-tip={props.title ?? 'Colour'}
+        type="button"
+        class={`swatchbtn${props.class ? ` ${props.class}` : ''}`}
+        classList={{ open: open() }}
+        // The tooltip names it for screen readers too (lib/tooltip): what it colours and the colour.
+        data-tip={said()}
+        aria-label={said()}
+        aria-haspopup="dialog"
+        aria-expanded={open()}
+        disabled={props.disabled}
         onPointerDown={(e) => e.stopPropagation()}
+        onPointerEnter={() => void import('./ColorPopover')}
         onClick={toggle}
         style={{ '--c': props.value || 'transparent' }}
-      />
+      >
+        {props.children}
+      </button>
       <Show when={open()}>
         <Portal>
-          <div ref={palette} class="palette" style={{ left: `${open()!.left}px`, top: `${open()!.top}px` }} onPointerDown={(e) => e.stopPropagation()}>
-            <div class="grid">
-              <For each={PALETTE}>
-                {(c) => <button classList={{ cur: parts().hex.toLowerCase() === c }} style={{ background: c }} data-tip={c} onClick={() => props.onChange(joinColor(c, parts().opacity))} />}
-              </For>
-            </div>
-            <label class="custom">
-              <input type="color" value={parts().hex} onInput={(e) => props.onChange(joinColor(e.currentTarget.value, parts().opacity))} />
-              {tl('Custom')}
-            </label>
-            <label class="opacity">
-              {tl('Opacity')}
-              <input type="range" min="0" max="100" value={parts().opacity} onInput={(e) => props.onChange(joinColor(parts().hex, Number(e.currentTarget.value)))} />
-              <span class="num">{parts().opacity}%</span>
-            </label>
-          </div>
+          <ColorPopover anchor={button} value={props.value} alpha={alpha()} title={name()} onChange={(v) => props.onChange(v)} onClose={close} />
         </Portal>
       </Show>
     </span>
   );
 }
-

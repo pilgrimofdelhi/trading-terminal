@@ -35,6 +35,8 @@ mod bhavcopy;
 mod broker_account;
 mod brokers;
 mod screens;
+mod screen_export;
+mod screener_news;
 mod sectors;
 mod filings;
 mod financials;
@@ -411,9 +413,14 @@ async fn main() -> anyhow::Result<()> {
             let filings = if bhavcopy.iter().any(|b| b.exchange() == bhavcopy::Exch::Nse) { Some(filings::Filings::start(&cli.data_dir, &doh, bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Nse).cloned())?) } else { None };
             // Each NSE company's financials, read slowly from screener.in (financials.rs).
             let financials = match bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Nse) {
-                Some(nse) => Some(financials::Financials::start(&cli.data_dir, &doh, nse.clone())?),
+                Some(nse) => Some(financials::Financials::start(&cli.data_dir, &doh, nse.clone(), filings.as_ref().map(|f| f.screener()))?),
                 None => None,
             };
+            // The announcements read from screener.in go through its queue (screener_news.rs).
+            if let (Some(f), Some(q)) = (&filings, &financials) {
+                f.attach_screener_queue(q.clone());
+            }
+            let screener_news = filings.clone();
             let indices = indices::Indices::start(pool.clone(), &doh, &cli.data_dir, bhavcopy, filings, financials)?;
             catalog.list_indices(indices.clone());
             catalog.keep_fresh();
@@ -465,6 +472,10 @@ async fn main() -> anyhow::Result<()> {
                 None => live::LiveHub::start(&brokers, &intraday, &indices, work.clone(), notify.clone(), cli.live_max),
             };
             intraday_backfill::start(&brokers, &intraday, &indices, &cli.data_dir, cli.intraday_universe, cli.intraday_depth_days);
+            // The followed companies' announcements from screener.in, kept fresh (screener_news.rs).
+            if let Some(f) = screener_news.clone() {
+                screener_news::start(f, indices.clone(), work.clone(), live.clone());
+            }
             // Today's NSE bars from Dhan's quotes after the close, ahead of NSE's evening file (provisional).
             dhan_eod::start(&brokers, &indices);
             // NIFTY/BANKNIFTY/SENSEX/BANKEX futures and BANKEX: their daily bars and search entries, from the broker.

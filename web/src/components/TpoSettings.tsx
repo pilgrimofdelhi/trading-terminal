@@ -59,7 +59,7 @@ export function TpoSettings(props: { panel: ChartPanelState; onClose(): void }) 
                   else change(i, { end: m });
                 }}
               />
-              <ColorField value={s().color} onChange={(c) => change(i, { color: c.slice(0, 7) })} title={tlf('Session {0} colour', i + 1)} />
+              <ColorField alpha={false} value={s().color} onChange={(c) => change(i, { color: c.slice(0, 7) })} title={tlf('Session {0} colour', i + 1)} />
               <button class="dim" data-tip="Remove this session" aria-label={tlf('Remove session {0}', i + 1)} onClick={() => save(list().filter((_, j) => j !== i))}>
                 ✕
               </button>

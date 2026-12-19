@@ -33,6 +33,8 @@ interface Filing {
   link: string | null;
   category: string;
   exchange?: string;
+  /** `screener` where read from screener.in. */
+  source?: string;
 }
 interface Group {
   kind: string;
@@ -383,6 +385,9 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                         <a class="pl-name" href={f.link!} target="_blank" rel="noopener noreferrer" data-tip={f.text}>
                           {f.subject}
                         </a>
+                      </Show>
+                      <Show when={f.source === 'screener'}>
+                        <span class="dim" data-tip="Read from the company’s page on screener.in">screener.in</span>
                       </Show>
                     </div>
                   )}

@@ -10,8 +10,8 @@ input showGaps = true "Fair value gaps"
 input blocks = 6 min 1 max 30 "Blocks each way"
 input showBroken = false "Broken blocks"
 input signals = false "Retest marks"
-input bullColor = #14be94 "Rising"
-input bearColor = #c21919 "Falling"
+input bullColor = themebull2 "Rising"
+input bearColor = themebear2 "Falling"
 
 depth = atr(200)
 upGap = (low - high[2]) / low * 100
@@ -51,7 +51,7 @@ fn broke(b, t) {
   delete(t)
   if showBroken {
     set_x2(b, bar)
-    set_color(b, alpha(gray, 0.18))
+    set_color(b, alpha(themezone, 0.18))
     set_width(b, 0.5)
     brokenBox.push(b)
     if brokenBox.size() > 20 {
@@ -106,7 +106,7 @@ while i >= 0 {
 if bullGap {
   size = str(round(upGap, 2)) + "%"
   if showGaps {
-    keepGap(box(bar - 1, low, bar + 5, high[2], color = alpha(gray, 0.3), border = na), label(bar + 2, (low + high[2]) / 2, size, color = na, place = center, size = tiny, box = false))
+    keepGap(box(bar - 1, low, bar + 5, high[2], color = alpha(themezone, 0.3), border = na), label(bar + 2, (low + high[2]) / 2, size, color = na, place = center, size = tiny, box = false))
   }
   top = high[2]
   bottom = high[2] - depth
@@ -136,7 +136,7 @@ if bullGap {
 if bearGap {
   size = str(round(downGap, 2)) + "%"
   if showGaps {
-    keepGap(box(bar - 1, low[2], bar + 5, high, color = alpha(gray, 0.3), border = na), label(bar + 2, (low[2] + high) / 2, "-" + size, color = na, place = center, size = tiny, box = false))
+    keepGap(box(bar - 1, low[2], bar + 5, high, color = alpha(themezone, 0.3), border = na), label(bar + 2, (low[2] + high) / 2, "-" + size, color = na, place = center, size = tiny, box = false))
   }
   top = low[2] + depth
   bottom = low[2]
