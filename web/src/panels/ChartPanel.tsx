@@ -3,7 +3,7 @@
  * the DOM around them — toolbar, drawing rail, legend, menus — and forwards
  * pointer input.
  */
-import { batch, createEffect, createMemo, createResource, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
+import { batch, createEffect, createMemo, createResource, createSignal, For, Index, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { lazy } from '../lib/lazy';
 import { pricePick, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, paperShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setSectionOpen, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
 import { Brand } from '../components/Brand';
@@ -450,6 +450,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const sid = chart.id;
   // Offered outside the chart too: the alert form's rule lines.
   createEffect(() => publishStudies(id, studies()));
+  // A new market, timeframe or set of studies: the legend's figures may shrink again (`hold`).
+  createEffect(on([market, timeframe, () => props.panel.studies], () => box?.querySelectorAll<HTMLElement>('.legend .held').forEach((el) => el.style.removeProperty('min-width')), { defer: true }));
   const price = () => {
     const p = lastPrice(id);
     return p && p.market === market() ? p : null;
@@ -1917,24 +1919,34 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** A name with its settings after it, or the name alone: `Stochastics 80 20 …` is `Stochastics`. */
   const named = (label: string) => (shows(LEGEND.inputs) ? label : label.replace(/(\s+[-+]?[\d.,/]+%?)+$/, '').replace(/ [\d/]+ ribbon$/, ' ribbon') || label);
 
-  /** A study's row in a legend: its name, its figures, and its buttons. */
-  const studyRow = (s: StudyMeta) => (
-    <LayerRow
-      label={named(tl(s.label))}
-      off={s.hidden}
-      locked={chartView().lockIndicators}
-      onToggle={() => toggleLayer(s.id)}
-      // The strategy tester's rows: taken off by the tester, set in it.
-      onRemove={() => (s.id === 'bt' ? patchTester({ open: false, alerts: false }) : s.id === 'bt-trades' ? patchTester({ draw: false }) : removeStudy(s.id))}
-      onSettings={() => (s.id.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : editStudy(s.id))}
-      // VWAP levels are read off their labels: two dozen figures would fill the row.
-      bg={props.panel.chartTheme?.background}
-      // Relative strength vs index: its index and chart type to pick from on the row.
-      extra={isRs(s.id) && !s.hidden && !chartView().lockIndicators ? <RsLegendPick panel={props.panel} id={s.id} /> : undefined}
-      values={s.hidden || !shows(LEGEND.values) || s.id.startsWith('vwaplevels') ? [] : s.lines.filter((line) => legendShows(s.id, line.label) && !plotStyle(props.panel.studyStyles, s.id, line.id.slice(s.id.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
-      stats={s.hidden || !shows(LEGEND.values) || plotStyle(props.panel.studyStyles, s.id, 'stats').off ? [] : s.stats}
-    />
-  );
+  /**
+   * A study's row in a legend: its name, its figures, and its buttons. Keyed by
+   * the study's id, not its object: the engine sends the list afresh whenever a
+   * study's label or stats change, and rows keyed by the object were all built
+   * again, under the pointer too (the legend flickered, 2026-12-19).
+   */
+  const studyRow = (sid: string) => {
+    let last!: StudyMeta;
+    const study = () => (last = studies().find((x) => x.id === sid) ?? last);
+    const off = createMemo(() => study().hidden);
+    return (
+      <LayerRow
+        label={named(tl(study().label))}
+        off={off()}
+        locked={chartView().lockIndicators}
+        onToggle={() => toggleLayer(sid)}
+        // The strategy tester's rows: taken off by the tester, set in it.
+        onRemove={() => (sid === 'bt' ? patchTester({ open: false, alerts: false }) : sid === 'bt-trades' ? patchTester({ draw: false }) : removeStudy(sid))}
+        onSettings={() => (sid.startsWith('bt') ? patchTester({ open: true, tab: 'strategy' }) : editStudy(sid))}
+        // VWAP levels are read off their labels: two dozen figures would fill the row.
+        bg={props.panel.chartTheme?.background}
+        // Relative strength vs index: its index and chart type to pick from on the row.
+        extra={isRs(sid) && !off() && !chartView().lockIndicators ? <RsLegendPick panel={props.panel} id={sid} /> : undefined}
+        values={off() || !shows(LEGEND.values) || sid.startsWith('vwaplevels') ? [] : study().lines.filter((line) => legendShows(sid, line.label) && !plotStyle(props.panel.studyStyles, sid, line.id.slice(sid.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
+        stats={off() || !shows(LEGEND.values) || plotStyle(props.panel.studyStyles, sid, 'stats').off ? [] : study().stats}
+      />
+    );
+  };
 
   /** A finger off the glass; true when the chart should hear nothing of it. */
   const lift = (e: PointerEvent) => {
@@ -2779,19 +2791,22 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                   <>
                     {/* Each figure apart from its letter, coloured as its bar: run together, O3.2316H… was hard to read. */}
                     <span class="num ohlc" classList={{ bull: l().up, bear: !l().up }}>
-                      <For each={l().ohlc.split(/\s+/)}>
+                      {/* By place, not by text: only the figures change as the crosshair moves, each as wide as it has been. */}
+                      <Index each={l().ohlc.split(/\s+/)}>
                         {(part) => (
-                          <span>
-                            <i>{part[0]}</i>
-                            {part.slice(1)}
+                          <span ref={hold}>
+                            <i>{part()[0]}</i>
+                            {part().slice(1)}
                           </span>
                         )}
-                      </For>
+                      </Index>
                     </span>
-                    <span class="num" classList={{ bull: l().up, bear: !l().up }}>
+                    <span class="num" ref={hold} classList={{ bull: l().up, bear: !l().up }}>
                       {l().change}
                     </span>
-                    <span class="num dim vol">{l().volume}</span>
+                    <span class="num dim vol" ref={hold}>
+                      {l().volume}
+                    </span>
                   </>
                 )}
               </Show>
@@ -2806,7 +2821,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                 <LayerRow label={tl('Info box')} off={!!props.panel.infoShut} locked={chartView().lockIndicators} onToggle={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })} />
               </Show>
             </Show>
-            <For each={props.panel.legendShut ? [] : topStudies()}>{(s) => studyRow(s)}</For>
+            <For each={props.panel.legendShut ? [] : topStudies().map((s) => s.id)}>{studyRow}</For>
             {/* The list's own handle, under it: folded, the count is all that
                 says what is down there. */}
             <Show when={folded() > 0}>
@@ -2841,7 +2856,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               <>
                 <Show when={!props.panel.legendShut}>
                   <div class="legend pane-legend" style={{ top: `${(paneTops().get(group) ?? 0) + 3}px`, left: plotLeft() ? `${plotLeft() + 6}px` : undefined }}>
-                    <For each={paneStudies(group)}>{(s) => studyRow(s)}</For>
+                    <For each={paneStudies(group).map((s) => s.id)}>{studyRow}</For>
                   </div>
                 </Show>
                 <Show when={!props.panel.legendShut || maxed() === group}>
@@ -3286,6 +3301,27 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   );
 }
 
+/**
+ * A legend's figure keeps the widest it has been on this chart: digits come and
+ * go as the crosshair moves (9.87 to 10.12, — to 27.419), and each change moved
+ * everything after it on the row, the eye, settings and remove buttons too, out
+ * from under the pointer: the row's hover box jumped and flickered (2026-12-19).
+ * Measured, not counted in `ch`, as signs, letters and dashes are not a digit wide.
+ * ChartPanel lets them shrink again on a new market, timeframe or study list.
+ */
+const holder = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver((seen) => {
+  for (const e of seen) {
+    const el = e.target as HTMLElement;
+    const wide = Math.ceil(e.borderBoxSize?.[0]?.inlineSize ?? el.offsetWidth);
+    if (wide > (Number.parseFloat(el.style.minWidth) || 0)) el.style.minWidth = `${wide}px`;
+  }
+});
+function hold(el: HTMLElement): void {
+  el.classList.add('held');
+  holder?.observe(el);
+  onCleanup(() => holder?.unobserve(el));
+}
+
 /** A study's figure in the legend, in its line's colour moved as little as it takes to read at 4.5:1 on the chart. */
 function legendColour(colour: string, own?: string): string {
   const lib = contrastLib();
@@ -3329,13 +3365,14 @@ function LayerRow(props: {
       </span>
       {props.extra}
       {/* After the first figure the rest are extra: a narrow chart leaves them out (styles.css). */}
-      <For each={props.values ?? []}>
+      {/* By place: the figures' text changes, the spans stay, each as wide as it has been. */}
+      <Index each={props.values ?? []}>
         {(v, i) => (
-          <span class="val" classList={{ extra: i() > 0 }} style={{ color: legendColour(v.color, props.bg) }}>
-            {v.text()}
+          <span class="val" ref={hold} classList={{ extra: i > 0 }} style={{ color: legendColour(v().color, props.bg) }}>
+            {v().text()}
           </span>
         )}
-      </For>
+      </Index>
       <For each={props.stats ?? []}>
         {(s) => (
           <span class="dim">

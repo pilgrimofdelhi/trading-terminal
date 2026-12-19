@@ -22,6 +22,11 @@
  *   RSI no height (its value read in the main legend); Escape restores; the
  *   state survives a reload; a new indicator pane added meanwhile restores.
  *
+ * - The chart legend holds still: with five indicators on, the pointer run
+ *   along a legend row's name (the crosshair moving bar to bar under it) and
+ *   then across the bars, the rows keep their boxes, the buttons stay put, and
+ *   only the figures' text changes (no rows or spans built again).
+ *
  * - The Screener's Export: a picture (2×, the theme's colours, named for the
  *   screen and day) and a CSV of the list as shown; a long list in pages.
  *
@@ -475,6 +480,49 @@ async function paneMaximize(browser) {
 }
 
 /**
+ * The legend under the pointer (owner, 2026-12-19: "hovering the indicator names … the whole container keeps on
+ * flickering"): figures that changed width moved the row's buttons and hover box out from under the pointer, and
+ * the OHLC figures were built again with each bar. One pass along the row to let each figure reach its widest,
+ * then the same pass again: every row's box the same throughout, and no element added or taken away.
+ */
+async function legendSteady(browser) {
+  const studies = 'fx-tradoor.emaribbon,fx-tradoor.rsiribbon,fx-tradoor.trendstrength,fx-tradoor.rsindex';
+  const { context, page, errors } = await open(browser, { ...CHART, studies, legendShut: false }, async () => null);
+  await page.waitForTimeout(1500);
+  const row = await page.evaluate(() => {
+    const r = [...document.querySelectorAll('.chartcol .legend .layer')].find((x) => /RSI Ribbon/.test(x.textContent ?? ''));
+    return r?.querySelector('.name')?.getBoundingClientRect().toJSON() ?? null;
+  });
+  const canvas = await page.locator('.canvasbox').first().boundingBox();
+  check('legend: RSI Ribbon has a row', !!row && !!canvas);
+  if (!row || !canvas) return context.close();
+  const sweep = async (watch) => {
+    const boxes = new Set();
+    const pass = [...Array.from({ length: 24 }, (_, k) => [row.x + 2 + k * 3, row.y + row.height / 2]), ...Array.from({ length: 30 }, (_, k) => [canvas.x + 250 + k * 14, canvas.y + 330])];
+    for (const [x, y] of pass) {
+      await page.mouse.move(x, y);
+      await page.waitForTimeout(25);
+      if (watch) boxes.add(await page.evaluate(() => [...document.querySelectorAll('.chartcol .legend .layer, .chartcol .legend .line')].map((r) => { const b = r.getBoundingClientRect(); return `${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.width)},${Math.round(b.height)}`; }).join('|')));
+    }
+    return boxes;
+  };
+  await sweep(false);
+  await page.evaluate(() => {
+    window.__churn = 0;
+    const mo = new MutationObserver((ms) => { for (const m of ms) window.__churn += m.addedNodes.length + m.removedNodes.length; });
+    for (const l of document.querySelectorAll('.chartcol .legend')) mo.observe(l, { childList: true, subtree: true });
+  });
+  const boxes = await sweep(true);
+  const churn = await page.evaluate(() => window.__churn);
+  const values = await page.evaluate(() => [...document.querySelectorAll('.chartcol .legend .val')].map((v) => v.textContent).join(' '));
+  check('legend: the figures follow the crosshair', /\d/.test(values), values.slice(0, 80));
+  check('legend: every row keeps its box as the crosshair moves, under the pointer too', boxes.size === 1, `${boxes.size} layouts`);
+  check('legend: only text changes, no elements built again', churn <= 4, `${churn} nodes added or removed`);
+  check('legend: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
  * The Screener's Export menu: a picture of the list, at twice its size, in the
  * theme's colours and named for the screen and day; the CSV, the same rows in
  * the same order with plain numbers; a list of 30 in two pictures.
@@ -552,7 +600,7 @@ async function screenerExport(browser) {
 
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['screener export', screenerExport]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport]]) {
     try {
       await flow(browser);
     } catch (e) {
