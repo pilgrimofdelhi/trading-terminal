@@ -36,13 +36,6 @@ import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from
 import { candleStyles, CHART_THEME, LEGEND, UI_THEME, volumeCandleStyles, WATERMARK } from '../lib/theme';
 import { contrastLib } from '../lib/contrast-lazy';
 import { isRs, legendShows } from '../lib/rs-index';
-import { circuitOf, facts, healthOf, resultsFact, withCircuit } from '../lib/stock-info';
-import { watchRvol, withLiveRvol, type RvolReading } from '../lib/rvol';
-import { authHeaders, session } from '../lib/owner';
-import { loadMtf, mtfChip, mtfOf } from '../lib/mtf';
-import { financialsOf, keyFigures } from '../lib/financials';
-import { shownFacts } from '../lib/info-fields';
-import { calendarOf, nextResults, whenFrom } from '../lib/calendar';
 /** Loaded once a watermark is turned on: most charts never need it. */
 const Watermark = lazy(() => import('../components/Watermark'));
 /** The price scale's right-click menu, loaded the first time it is opened. */
@@ -54,7 +47,7 @@ import { WatchlistToggle } from '../components/WatchlistToggle';
 import { liquidationVenues } from '../lib/liquidation-venues';
 import { formatAlertTime, formatClock, formatDateTime, formatFileTime, timeZone, zoneLabel } from '../lib/timezone';
 import { dropOwner, numberOf, plotStyle, serializeStyles, splitList, withoutLayer } from '../lib/study-style';
-import { NAKED_TIP, serializeTpo, TPO_PRESET_TIPS, TPO_PRESETS, tpoPreset, tpoValue, withTpoPreset, withTpoValue } from '../lib/tpo-settings';
+import { serializeTpo, tpoValue } from '../lib/tpo-settings';
 import { isGroupIndex, isRatio, stockExchange, symbolOf, venueLabel } from '../lib/markets';
 import { publishStudies } from '../lib/chart-studies';
 import { alertState, createAlert, deleteAlert, digitsFor, editAlert, styleAlert, titleOf } from '../lib/alerts';
@@ -92,7 +85,7 @@ const PhoneDesktops = lazy(() => import('../components/Desktops').then((m) => ({
 const DrawingSettings = lazy(() => import('../components/DrawingSettings').then((m) => ({ default: m.DrawingSettings })));
 const StudySettings = lazy(() => import('../components/StudySettings').then((m) => ({ default: m.StudySettings })));
 /** Loaded with the first stock chart that shows its info box. */
-const StockInfoBox = lazy(() => import('../components/StockInfoBox'));
+const ChartInfo = lazy(() => import('../components/ChartInfo'));
 const InfoBoxSettings = lazy(() => import('../components/StudySettings').then((m) => ({ default: m.InfoBoxSettings })));
 const AlertStyleSettings = lazy(() => import('../components/AlertStyleSettings').then((m) => ({ default: m.AlertStyleSettings })));
 const ORDER_MOVES: [OrderMove, string][] = [
@@ -106,6 +99,8 @@ const [copied, setCopied] = createSignal<Pick<Drawing, 'kind' | 'points' | 'labe
 const DrawingToolbar = lazy(() => import('../components/DrawingToolbar').then((m) => ({ default: m.DrawingToolbar })));
 const LayersPanel = lazy(() => import('../components/LayersPanel').then((m) => ({ default: m.LayersPanel })));
 const DrawingSheet = lazy(() => import('../components/DrawingSheet').then((m) => ({ default: m.DrawingSheet })));
+/** The TPO chart's quick settings, loaded when first opened. */
+const TpoMenu = lazy(() => import('../components/TpoMenu'));
 const TimeframeMenu = lazy(() => import('../components/TimeframeMenu').then((m) => ({ default: m.TimeframeMenu })));
 ready(DrawingSettings, StudySettings, TimeframeMenu);
 /** The card over a flow mark: loaded the first time one is hovered. */
@@ -147,84 +142,20 @@ const Heatmap = lazy(() => import('../components/Heatmap').then((m) => ({ defaul
 const StrategyTester = lazy(() => import('../components/StrategyTester').then((m) => ({ default: m.StrategyTester })));
 
 
-/** What each click is for, in order — on a position tool the order is the meaning. */
 /** `?debug`: a line of what the engine holds, for a phone with no console to read. */
 const DEBUG = new URLSearchParams(location.search).has('debug');
 
-const TOOL_STEPS: Record<string, string> = {
-  path: 'Path: click each turn, then Enter or double-click to finish · right-click or esc cancels',
-  brush: 'Brush: drag across the chart to draw',
-  trendline: 'Trendline: click the first point, then the second · right-click or esc cancels',
-  horizontal: 'Level: click the price',
-  ray: 'Horizontal ray: click where the level starts',
-  vertical: 'Vertical line: click the time',
-  cross: 'Crossline: click the point',
-  trendray: 'Ray: click the first point, then one it runs through · right-click or esc cancels',
-  infoline: 'Info line: click the first point, then the second · right-click or esc cancels',
-  extended: 'Extended line: click two points on it · right-click or esc cancels',
-  angle: 'Trend angle: click the first point, then the second · right-click or esc cancels',
-  arrow: 'Arrow: click where it starts, then where it points · right-click or esc cancels',
-  marker: 'Arrow marker: click where it starts, then where it points · right-click or esc cancels',
-  markup: 'Arrow mark up: click under the bar',
-  markdown: 'Arrow mark down: click over the bar',
-  callout: 'Callout: click what it is about, then where the note goes · right-click or esc cancels',
-  pricenote: 'Price note: click the price, then where its tag goes · right-click or esc cancels',
-  pricelabel: 'Price label: click the price',
-  pin: 'Pin: click where it goes',
-  flag: 'Flag: click where it goes',
-  fibext: 'Fib extension: click where the move starts, where it ends, then where to lay it off from · right-click or esc cancels',
-  fibchannel: 'Fib channel: click both ends of one line, then how wide · right-click or esc cancels',
-  fibtime: 'Fib time zone: click the start, then one span on · right-click or esc cancels',
-  fibfan: 'Fib fan: click the start of the move, then its end · right-click or esc cancels',
-  fibcircles: 'Fib circles: click the centre, then a point · right-click or esc cancels',
-  gannbox: 'Gann box: click one corner, then the opposite one · right-click or esc cancels',
-  gannfan: 'Gann fan: click the start, then the end of the 1×1 line · right-click or esc cancels',
-  xabcd: 'XABCD pattern: click X, then A, B, C and D · right-click or esc cancels',
-  cypher: 'Cypher pattern: click X, then A, B, C and D · right-click or esc cancels',
-  headshoulders: 'Head and shoulders: click the start, left shoulder, trough, head, trough, right shoulder, then the end · right-click or esc cancels',
-  abcd: 'ABCD pattern: click A, then B, C and D · right-click or esc cancels',
-  tripattern: 'Triangle pattern: click A, then B, C and D · right-click or esc cancels',
-  threedrives: 'Three drives pattern: click the start, then each drive and the pullback after it, seven points · right-click or esc cancels',
-  elliott5: 'Elliott impulse wave: click the start, then the ends of waves 1 to 5 · right-click or esc cancels',
-  elliott3: 'Elliott correction wave: click the start, then the ends of A, B and C · right-click or esc cancels',
-  elliotttri: 'Elliott triangle wave: click the start, then the ends of A to E · right-click or esc cancels',
-  elliottwxy: 'Elliott double combo wave: click the start, then the ends of W, X and Y · right-click or esc cancels',
-  elliottwxyxz: 'Elliott triple combo wave: click the start, then the ends of W, X, Y, X and Z · right-click or esc cancels',
-  cyclic: 'Cyclic lines: click the start, then one span on · right-click or esc cancels',
-  timecycles: 'Time cycles: click where a cycle starts, then where it ends · right-click or esc cancels',
-  sine: 'Sine line: click a crest, then the next trough · right-click or esc cancels',
-  avwap: 'Anchored VWAP: click the bar it starts from',
-  forecast: 'Forecast: click where it starts, then the target · right-click or esc cancels',
-  barspattern: 'Bars pattern: click the first bar, the last, then where the copy goes · right-click or esc cancels',
-  vprofile: 'Volume profile: click the first time, then the last · right-click or esc cancels',
-  avprofile: 'Anchored volume profile: click the bar it starts from',
-  signpost: 'Signpost: click where it stands',
-  comment: 'Comment: click where it points',
-  pricerange: 'Price range: click from, then to · right-click or esc cancels',
-  daterange: 'Date range: click from, then to · right-click or esc cancels',
-  regression: 'Regression trend: click the first time, then the last · right-click or esc cancels',
-  flat: 'Flat top/bottom: click both ends of the trendline, then the level · right-click or esc cancels',
-  disjoint: 'Disjoint channel: click both ends of the first line, then where the second starts · right-click or esc cancels',
-  pitchfork: 'Pitchfork: click the pivot, then the two swings after it · right-click or esc cancels',
-  schiff: 'Schiff pitchfork: click the pivot, then the two swings after it · right-click or esc cancels',
-  mschiff: 'Modified Schiff pitchfork: click the pivot, then the two swings after it · right-click or esc cancels',
-  rotrect: 'Rotated rectangle: click both ends of one side, then how far it reaches · right-click or esc cancels',
-  disk: 'Circle: click the centre, then the edge · right-click or esc cancels',
-  ellipse: 'Ellipse: click one corner of its box, then the opposite one · right-click or esc cancels',
-  triangle: 'Triangle: click its three corners · right-click or esc cancels',
-  arc: 'Arc: click both ends, then a point it passes through · right-click or esc cancels',
-  curve: 'Curve: click both ends, then where it bends towards · right-click or esc cancels',
-  dcurve: 'Double curve: click both ends, then its first bend and its second · right-click or esc cancels',
-  highlighter: 'Highlighter: drag across the chart to mark it',
-  rect: 'Zone: click one corner, then the opposite corner · right-click or esc cancels',
-  fib: 'Fib: click the 100% end — where the move started — then the 0% end · right-click or esc cancels',
-  text: 'Note: click where the note goes',
-  measure: 'Date and price range: click from, then to · right-click or esc cancels',
-  ruler: 'Measure: drag, or click from and then to · shown until the next click, never saved · esc cancels',
-  channel: 'Channel: click both ends of the first line, then where the parallel line runs · shift keeps it level · right-click or esc cancels',
-  long: 'Long: click where the entry goes',
-  short: 'Short: click where the entry goes',
-};
+/** What each click is for (lib/tool-steps): a table of its own, fetched when a tool is first picked. */
+const [toolSteps, setToolSteps] = createSignal<Record<string, string>>({});
+let stepsAsked = false;
+function askToolSteps(): void {
+  if (stepsAsked) return;
+  stepsAsked = true;
+  import('../lib/tool-steps').then(
+    (m) => setToolSteps(m.TOOL_STEPS),
+    () => (stepsAsked = false),
+  );
+}
 
 /** A wheel delta this large is a mouse's notch, glided out when zoom is smooth; a trackpad's are smaller. */
 const WHEEL_NOTCH = 40;
@@ -365,6 +296,14 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const [cursor, setCursor] = createSignal('crosshair');
   // The tool armed is every chart's: picked on a rail, it draws on whichever chart is clicked next.
   const tool = armedTool;
+  /** The armed tool's steps, over the chart; a finger's are the same for every tool. */
+  const toolHint = () => {
+    const kind = tool();
+    if (!kind) return '';
+    if (mobile() && engineKind(kind) !== 'brush') return TOUCH_STEPS;
+    askToolSteps();
+    return toolSteps()[kind] ?? '';
+  };
   const setTool = setArmedTool;
   const [autoScale, setAutoScale] = createSignal(true);
   const [selected, setSelected] = createSignal<number | null>(null);
@@ -508,64 +447,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   createEffect(() => send({ t: 'events', id: sid, marks: shownEvents().map((e) => ({ at: e.at, kind: EVENT_KIND[e.kind] ?? 3 })) }));
 
   // ---------------------------------------------------------------- stock info
-  // An Indian stock's day from the server's health (lib/stock-info): the box at
-  // the top right of the price pane. Its delivery by day is the Delivery % indicator.
-  const [health] = createResource(
-    () => stockExchange(market()),
-    async (ex) => healthOf(ex === 'NSE' ? 'nse' : 'bse'),
-  );
-  const stockHealth = () => (health.error ? undefined : health()?.get(market()));
-  // Time-of-day RVol, live while NSE is open (lib/rvol): in the box in place of the day's figure.
-  const [liveRvol, setLiveRvol] = createSignal<RvolReading | null>(null);
-  createEffect(() => {
-    const m = market();
-    setLiveRvol(null);
-    if (props.panel.infoShut || stockExchange(m) !== 'NSE') return;
-    onCleanup(watchRvol(m, (r) => setLiveRvol(r), authHeaders));
-  });
-  // Dhan's exact circuit limits for today, for a signed-in account (lib/stock-info
-  // `circuitOf`): in place of the bhavcopy's band row when the server has them.
-  const [circuitRes] = createResource(
-    () => (!props.panel.infoShut && stockExchange(market()) && session() ? market() : null),
-    async (m) => ({ market: m, answer: await circuitOf(m, authHeaders()) }),
-  );
-  const circuitAnswer = () => {
-    const got = circuitRes.error ? undefined : circuitRes();
-    return got && got.market === market() ? got.answer : null;
-  };
-  // On the broker's MTF list (lib/mtf): a chip in the box's head, for NSE stocks.
-  const [mtfList] = createResource(
-    () => (!props.panel.infoShut && stockExchange(market()) === 'NSE' ? true : null),
-    () => loadMtf().catch(() => null),
-  );
-  const mtfState = () => {
-    const list = mtfList.error ? null : mtfList();
-    const state = list ? mtfOf(list, market()) : null;
-    return list && state ? mtfChip(state, list) : null;
-  };
-  // Its financials from screener.in (lib/financials), once the box is open: P/E, ROE, growth, debt, promoters.
-  const [finRes] = createResource(
-    () => (!props.panel.infoShut && stockExchange(market()) ? market() : null),
-    async (m) => ({ market: m, company: await financialsOf(m) }),
-  );
-  const financials = () => (finRes.error ? undefined : finRes());
-  // NSE's listed board meetings: the stock's next results, for the info box.
-  const [meetings] = createResource(
-    () => (!props.panel.infoShut && stockExchange(market()) ? true : null),
-    () => calendarOf().catch(() => []),
-  );
-  // Which of its fields the box shows, one choice for every chart (lib/info-fields, the Info box row's gear).
-  const infoOn = (field: string) => !doc.infoBox?.hidden.includes(field);
-  const infoRows = () => {
-    const h = stockHealth();
-    return h ? shownFacts([...withLiveRvol(withCircuit(facts(h), circuitAnswer(), price()?.price), liveRvol()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : []), ...[resultsFact(eventList())].filter((f): f is NonNullable<typeof f> => f !== null), ...nextResultsFact()], doc.infoBox) : [];
-  };
-  /** Nothing left to show, every field turned off: the box hides itself and its legend row says so. */
-  const infoEmpty = () => !!stockHealth() && !infoRows().length && !infoOn('sector') && !(infoOn('mtf') && mtfState());
-  const nextResultsFact = () => {
-    const m = nextResults(meetings.error ? [] : (meetings() ?? []), market());
-    return m ? [{ label: 'Next results', value: whenFrom(m.at), tip: `NSE lists its board meeting: ${m.purpose}`, tone: 'up' as const }] : [];
-  };
+  // An Indian stock's info box at the top right of the price pane (components/ChartInfo,
+  // loaded with the first that shows it); every field turned off, it hides and says so here.
+  const [infoEmpty, setInfoEmpty] = createSignal(false);
   const hoveredEvent = () => {
     const at = legend()?.event;
     const e = at && shownEvents()[at.index];
@@ -1180,8 +1064,6 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     setMenu(null);
     void import('../lib/tpo-edits').then((m) => patchPanel(id, { tpoEdits: m[change](props.panel.tpoEdits ?? '', h) }));
   };
-  const tpoSet = (key: string, value: string) => patchPanel(id, { tpoSettings: withTpoValue(props.panel.tpoSettings, key, value) });
-  const tpoOn = (key: string) => tpoValue(props.panel.tpoSettings, key) === '1';
   createEffect(() => send({ t: 'paneWeights', id: sid, value: paneWeightsSent() }));
   createEffect(() => send({ t: 'pctApart', id: sid, value: props.panel.pctApart === true }));
   createEffect(() => send({ t: 'footprintShown', id: sid, value: footprintOn() }));
@@ -2277,100 +2159,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       </Show>
 
       <Show when={tpoMenu()} keyed>
-        {(left) => (
-          <div class="menu" style={{ left: `${Math.max(0, Math.min(left - 170, box.clientWidth - 250))}px`, top: '25px', width: '240px' }} onPointerDown={(e) => e.stopPropagation()}>
-            {/* How long a profile runs: the one picked is remembered for the next TPO chart. */}
-            <div class="menu-head">{tl('Period')}</div>
-            <div class="group tpo-periods">
-              <For each={fittingSplits()}>
-                {(sp) => (
-                  <button classList={{ cur: split() === sp.value }} onClick={() => setTpoSplit(sp.value)}>
-                    {tl(sp.label)}
-                  </button>
-                )}
-              </For>
-            </div>
-            <hr />
-            {/* A whole look in one click; "Custom" once anything is changed by hand. */}
-            <div class="menu-head">
-              {tl('Preset')}
-              <span class="dim">{tl(tpoPreset(props.panel.tpoSettings) || 'Custom')}</span>
-            </div>
-            <div class="group tpo-periods">
-              <For each={Object.keys(TPO_PRESETS)}>
-                {(name) => (
-                  <button classList={{ cur: tpoPreset(props.panel.tpoSettings) === name }} data-tip={TPO_PRESET_TIPS[name]} onClick={() => patchPanel(id, { tpoSettings: withTpoPreset(props.panel.tpoSettings, name) })}>
-                    {tl(name)}
-                  </button>
-                )}
-              </For>
-            </div>
-            <hr />
-            {/* The options read most often, a click away; kept inside the panel. */}
-            <For
-              each={[
-                { value: 'brightness', label: 'Brightness' },
-                { value: 'solid', label: 'Solid colour' },
-                { value: 'heatmap', label: 'Heat map' },
-                { value: 'candle', label: 'Candle up/down' },
-              ]}
-            >
-              {(mode) => (
-                <button classList={{ cur: tpoValue(props.panel.tpoSettings, 'blockMode') === mode.value }} onClick={() => tpoSet('blockMode', mode.value)}>
-                  {tl(mode.label)}
-                </button>
-              )}
-            </For>
-            {/* Levels first, each with its own options indented under it and off while it is; then how the profile is drawn. */}
-            <For
-              each={[
-                { head: 'Levels' },
-                { key: 'poc', label: 'Point of control', tip: 'The price most brackets traded at' },
-                { key: 'nakedPoc', label: 'Naked POC', tip: NAKED_TIP, of: 'poc' },
-                { key: 'vaRays', label: 'Value area rays', tip: 'Lines at the value area high and low' },
-                { key: 'singlePrints', label: 'Single prints', tip: 'Rows only one bracket traded, inside the profile: gaps price tends to come back and fill' },
-                { key: 'spLabels', label: 'Single print labels', tip: 'Each run’s price range and rows beside it', of: 'singlePrints' },
-                { key: 'tailLabels', label: 'Tails', tip: 'Two or more single prints at the very low (BT) or high (ST), named with their range' },
-                { key: 'poor', label: 'Poor high low', tip: 'A high or low two brackets or more share, with no tail: unfinished business' },
-                { key: 'ib', label: 'Initial balance', tip: 'The first hour’s range on 30-minute bars' },
-                { key: 'ibTargets', label: 'IB targets', tip: '1.5× and 2× the range out from the high and the low', of: 'ib' },
-                { head: 'Display' },
-                { key: 'letters', label: 'Letters in blocks', tip: 'Each block’s bracket letter, once zoomed in far enough to read' },
-                { key: 'highlight', label: 'Highlight start end', tip: 'The open’s block and the close’s block in their own colours' },
-                { key: 'sessionHeader', label: 'Session header', tip: 'Each profile’s session or day written over it' },
-                { key: 'stats', label: 'Header stats', tip: 'A few lines over each profile: its shape, range and rotation, and where it opened' },
-                { key: 'statShape', label: 'Shape', tip: 'D, P, b or DD: where the brackets sit in the range', of: 'stats' },
-                { key: 'statRange', label: 'Range and rotation', tip: 'The high to low, and the rotation factor: each bracket’s high and low against the one before, +1 up, −1 down', of: 'stats' },
-                { key: 'statOpen', label: 'Open and 80% rule', tip: 'Where it opened against the last profile’s value area; the 80% rule once it is back inside for an hour, ✓ once at the far side', of: 'stats' },
-                { key: 'dayType', label: 'Day type', tip: 'Each day’s type, from its initial balance and how far price went past it' },
-                { key: 'vp', label: 'Volume profile', tip: 'Volume against time, beside each profile' },
-              ]}
-            >
-              {(item) =>
-                item.key === undefined ? (
-                  <>
-                    <hr />
-                    <div class="menu-head">{tl(item.head)}</div>
-                  </>
-                ) : (
-                  <button classList={{ sub: !!item.of }} disabled={!!item.of && !tpoOn(item.of)} data-tip={item.tip} onClick={() => tpoSet(item.key, tpoOn(item.key) ? '0' : '1')}>
-                    {tl(item.label)}
-                    <span class={tpoOn(item.key) ? 'bull' : 'dim'}>{tl(tpoOn(item.key) ? 'on' : 'off')}</span>
-                  </button>
-                )
-              }
-            </For>
-            <hr />
-            <button
-              onClick={() => {
-                setTpoMenu(null);
-                setOverlay({ kind: 'tpoSettings', panelId: id });
-              }}
-            >
-              {tl('TPO settings…')}
-            </button>
-          </div>
-        )}
+        {(left) => <TpoMenu panel={props.panel} left={left} width={box.clientWidth} splits={fittingSplits()} split={split()} onSplit={setTpoSplit} onClose={() => setTpoMenu(null)} />}
       </Show>
 
       <Show when={tfMenu()} keyed>
@@ -2603,9 +2392,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               </button>
             </div>
           </Show>
-          <Show when={tool() !== '' || selected() !== null || drawError() || replayPicking()}>
+          <Show when={toolHint() || selected() !== null || drawError() || replayPicking()}>
             <div class="hint" classList={{ 'over-replay': replayOpen() && !(footprintOn() && props.panel.footprintStats === true) }}>
-              {replayPicking() ? tlf('{0} the bar to replay from: every bar after it is hidden{1}', mobile() ? tl('Tap') : tl('Click'), mobile() ? '' : ' · esc cancels') : tool() ? tl(mobile() && engineKind(tool()) !== 'brush' ? TOUCH_STEPS : TOOL_STEPS[tool()]) : selected() !== null ? tl('Drawing selected · double-click for settings · Delete removes it, esc deselects') : ''}
+              {replayPicking() ? tlf('{0} the bar to replay from: every bar after it is hidden{1}', mobile() ? tl('Tap') : tl('Click'), mobile() ? '' : ' · esc cancels') : tool() ? tl(toolHint()) : selected() !== null ? tl('Drawing selected · double-click for settings · Delete removes it, esc deselects') : ''}
               <Show when={drawError()}>{(err) => <span class="warn"> ▲ {err()}</span>}</Show>
             </div>
           </Show>
@@ -2644,8 +2433,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             {(d) => <DrawingToolbar drawing={d()} onRestyle={(patch) => restyle(d(), patch)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
           </Show>
           {/* An Indian stock's info box, top right of the price pane (lib/stock-info); "Info" in the header shows and hides it. */}
-          <Show when={!props.panel.infoShut && !infoEmpty() && stockHealth()}>
-            {(h) => <StockInfoBox health={h()} rows={infoRows()} sector={infoOn('sector')} mtf={infoOn('mtf') ? mtfState() : null} style={infoBoxPlace(props.panel.axisLeft || axisX() <= 0 ? '8px' : `${(box?.clientWidth ?? 0) - axisX() + 8}px`)} onHide={() => patchPanel(id, { infoShut: true })} />}
+          <Show when={!props.panel.infoShut && stockExchange(market())}>
+            <ChartInfo market={market()} last={price()?.price} events={eventList()} style={infoBoxPlace(props.panel.axisLeft || axisX() <= 0 ? '8px' : `${(box?.clientWidth ?? 0) - axisX() + 8}px`)} onHide={() => patchPanel(id, { infoShut: true })} onEmpty={setInfoEmpty} />
           </Show>
           {/* Stonky's logo, bottom left of the price pane where the engine says it has room; a picture of the chart carries it too (lib/capture-title). */}
           <Show when={legend()?.mark}>{(m) => <span class="chart-logo" aria-hidden="true" style={{ left: `${m().x}px`, top: `${m().y}px` }} />}</Show>
