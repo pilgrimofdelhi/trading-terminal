@@ -5378,6 +5378,7 @@ fn candle_widths(bar_spacing: f64, dpr: f32) -> (f32, f32) {
 mod tests {
     use super::*;
     use tradoor_core::time::HOUR;
+    use crate::paint::{BOLD, ITALIC};
 
     fn candles(n: usize) -> Vec<Candle> {
         (0..n)
@@ -6842,6 +6843,58 @@ mod tests {
         c.settle_live(i64::MAX);
         assert!(c.engine.crosses.iter().any(|x| x.index == 300), "the cross is on the forming bar: {:?}", c.engine.crosses.iter().map(|x| x.index).collect::<Vec<_>>());
         c.render(1_800_000_000_000);
+    }
+
+    #[test]
+    fn drawing_text_sits_where_its_alignment_puts_it_and_older_drawings_keep_theirs() {
+        let mut c = chart();
+        let scale = c.panes[0].scale;
+        let price = |y: f32| scale.price(f64::from(y));
+        let (a, b) = (Anchor { time: c.times[400], price: price(200.0) }, Anchor { time: c.times[450], price: price(150.0) });
+        let (xa, xb) = (c.time.x(400.0) as f32, c.time.x(450.0) as f32);
+        let found = |c: &mut Chart, text: &str| c.render(1_800_000_000_000).texts.iter().find(|t| t.text == text).cloned().expect(text);
+        // A trendline saved before there was an alignment: level, over its middle, as always.
+        let mut old = DrawingShape::new(Some(1), DrawingKind::Trendline, vec![a, b]);
+        old.label = Some("old".into());
+        c.set_drawings(vec![old.clone()]);
+        let t = found(&mut c, "old");
+        assert_eq!((t.dir, t.align, t.baseline, t.face), ((1.0, 0.0), Align::Center, Baseline::Bottom, 0));
+        assert!((t.x - (xa + xb) / 2.0).abs() < 0.5 && (t.y - 171.0).abs() < 0.5, "{t:?}");
+        // Aligned: turned along it, bold and italic.
+        old.style = DrawingStyle::from_pairs([("textV", "middle"), ("textH", "right"), ("bold", "1"), ("italic", "1")]);
+        c.set_drawings(vec![old]);
+        let t = found(&mut c, "old");
+        assert!(t.dir.0 > 0.0 && t.dir.1 < 0.0, "up the line: {:?}", t.dir);
+        assert_eq!((t.align, t.baseline, t.face), (Align::Right, Baseline::Middle, BOLD | ITALIC));
+        assert!(t.x < xb && t.x > xb - 8.0, "in from its right end: {t:?}");
+        assert_eq!(t.background, Some(Theme::default().background), "in a gap cut from the line");
+
+        // A horizontal ray: "Previous ATH" over it at the right edge.
+        let mut ray = DrawingShape::new(Some(2), DrawingKind::Ray, vec![a]);
+        ray.label = Some("Previous ATH".into());
+        c.set_drawings(vec![ray.clone()]);
+        let t = found(&mut c, "Previous ATH");
+        assert_eq!((t.x, t.y, t.align), (xa + 6.0, 197.0, Align::Left), "an older ray's text, where it always was");
+        ray.style = DrawingStyle::from_pairs([("textV", "top"), ("textH", "right"), ("bold", "1")]);
+        c.set_drawings(vec![ray]);
+        let plot = c.panes[0].plot;
+        let t = found(&mut c, "Previous ATH");
+        assert_eq!((t.x, t.y, t.align, t.baseline, t.face), (plot.right() - 6.0, 197.0, Align::Right, Baseline::Bottom, BOLD));
+
+        // A vertical line: upright text by it.
+        let mut v = DrawingShape::new(Some(3), DrawingKind::Vertical, vec![a]);
+        v.label = Some("Budget".into());
+        v.style = DrawingStyle::from_pairs([("textV", "top")]);
+        c.set_drawings(vec![v]);
+        let t = found(&mut c, "Budget");
+        assert_eq!((t.dir, t.x, t.y, t.align), ((0.0, -1.0), xa + 3.0, plot.y + 6.0, Align::Right), "near the top, on its right");
+
+        // A rectangle half off the top: its text stays in sight.
+        let mut r = DrawingShape::new(Some(4), DrawingKind::Rect, vec![Anchor { time: a.time, price: price(-200.0) }, b]);
+        r.label = Some("zone".into());
+        c.set_drawings(vec![r]);
+        let t = found(&mut c, "zone");
+        assert_eq!((t.x, t.y, t.align, t.baseline), (xa + 4.0, plot.y + 3.0, Align::Left, Baseline::Top));
     }
 
     #[test]

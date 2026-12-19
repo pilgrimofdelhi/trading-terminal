@@ -23,5 +23,5 @@ pub mod volume_candles;
 pub use chart::{Chart, Cursor, Event, Legend, Magnet, StudyMeta};
 pub use color::Color;
 pub use drawings::{Anchor, Dash, DrawingKind, DrawingShape, DrawingStyle, Level};
-pub use paint::{Align, Baseline, Batch, Frame, IconCmd, Rect, TextCmd};
+pub use paint::{Align, Baseline, Batch, Frame, IconCmd, Rect, TextCmd, BOLD, ITALIC};
 pub use theme::Theme;
