@@ -96,17 +96,32 @@ const hueGap = (a: number, b: number) => {
   return Math.min(d, 6 - d);
 };
 
-/** Up and down as two ramps can be told apart: crates/render `told_apart`. */
+const chroma = (c: Rgb) => Math.max(...c) / 255 - Math.min(...c) / 255;
+const hued = (c: Rgb) => chroma(c) >= 0.12;
+
+/** Up and down as two ramps can be told apart, each its candle's hue: crates/render `told_apart`. */
 function toldApart(up: Rgb, down: Rgb): [Rgb, Rgb] {
-  const chroma = (c: Rgb) => Math.max(...c) / 255 - Math.min(...c) / 255;
-  const ups: [Rgb, Rgb] = [[41, 98, 255], [76, 175, 80]];
-  const downs: [Rgb, Rgb] = [[242, 54, 69], [255, 152, 0]];
-  const furthest = (from: Rgb, pick: [Rgb, Rgb]) => (hueGap(hsl(pick[0])[0], hsl(from)[0]) >= hueGap(hsl(pick[1])[0], hsl(from)[0]) ? pick[0] : pick[1]);
-  const [cu, cd] = [chroma(up) >= 0.12, chroma(down) >= 0.12];
+  const vivid = (c: Rgb): Rgb => {
+    const [h, s, l] = hsl(c);
+    return s >= 0.5 ? c : fromHsl(h, 0.5, l);
+  };
+  const [cu, cd] = [hued(up), hued(down)];
   if (cu && cd && hueGap(hsl(up)[0], hsl(down)[0]) >= 0.5) return [up, down];
-  if (cu && !cd) return [up, furthest(up, downs)];
-  if (!cu && cd) return [furthest(down, ups), down];
-  return [ups[0], downs[0]];
+  if (cu && !cd) return [vivid(up), down];
+  if (!cu && cd) return [up, vivid(down)];
+  return [[41, 98, 255], [242, 54, 69]];
+}
+
+/** A 52-week climax's dots, clear of the ramps' hues: crates/render `climax_dots`. */
+function climaxDots(up: Rgb, down: Rgb): [Rgb, Rgb] {
+  const hue = (c: Rgb) => (hued(c) ? hsl(c)[0] : null);
+  const pick = (from: number[], own: number | null, other: (number | null)[]): Rgb => {
+    const all = from.map((v): Rgb => [(v >> 16) & 255, (v >> 8) & 255, v & 255]);
+    const clear = (c: Rgb) => (own === null || hueGap(hsl(c)[0], own) >= 0.6) && other.every((o) => o === null || hueGap(hsl(c)[0], o) >= 0.25);
+    return all.find(clear) ?? all[0]!;
+  };
+  const high = pick([0xffb406, 0x00c2d6, 0xb6e000], hue(up), [hue(down)]);
+  return [high, pick([0xda1ee7, 0xff6d00, 0x8c5cff], hue(down), [hue(up), hsl(high)[0]])];
 }
 
 /** Each indicator colour a theme does not set, from its background, up, down and study colours: crates/render `derive_inks`. */
@@ -116,12 +131,13 @@ export function deriveInks(background: string, upColour: string, downColour: str
   const dark = luminance(bg) < 0.179;
   const ramp: [number, number][] = dark ? [[0.86, 3], [0.74, 2.4], [0.6, 1.7], [0.42, 1.3]] : [[0.3, 3], [0.42, 2.4], [0.58, 1.7], [0.76, 1.3]];
   const toward: Rgb = dark ? [255, 255, 255] : [0, 0, 0];
-  const grey = mix(bg, toward, 0.45);
+  const grey = mix(bg, toward, hued(up) && hued(down) ? 0.45 : 0.3);
   const neutral = standing(grey, hsl(grey)[2], bg, 2.5, dark);
   const ink = mix(bg, toward, 0.85);
   const fore = standing(ink, hsl(ink)[2], bg, 7, dark);
   const line = (c: Rgb) => standing(c, hsl(c)[2], bg, 3, dark);
   const p = palette.map(parse);
+  const [high, low] = climaxDots(up, down);
   const out: Rgb[] = [
     ...ramp.map(([l, min]) => standing(up, l, bg, min, dark)),
     ...ramp.map(([l, min]) => standing(down, l, bg, min, dark)),
@@ -132,8 +148,8 @@ export function deriveInks(background: string, upColour: string, downColour: str
     line(p[0]!),
     fore,
     fore,
-    line([255, 180, 6]),
-    line([218, 30, 231]),
+    line(high),
+    line(low),
     neutral,
     neutral,
   ];

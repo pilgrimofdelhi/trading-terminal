@@ -231,6 +231,8 @@ export const THEMES: readonly ThemePreset[] = [
       tpo: '#9A9A9A', tpoOutside: '#666666', tpoPoc: '#ECF0F1',
       drawing: '#E05C1A', drawingSelected: '#F0A27A', ...CLASSIC_STUDIES,
       candleBorder: '1', borderUp: '#000000', borderDown: '#000000', wickUp: '#000000', wickDown: '#000000',
+      // Grey and black candles have no up and down hue for the indicators: the page's mint and salmon, as ramps.
+      inkBull1: '#CDE9D4', inkBull2: '#A3D7B0', inkBull3: '#71C185', inkBull4: '#419556', inkBear1: '#F8CBBF', inkBear2: '#F29E88', inkBear3: '#EB6A47', inkBear4: '#C13A15',
       'ui.primary': '#E05C1A', 'ui.bg': '#3A3A3A', 'ui.surface': '#444444', 'ui.border': '#5A5A5A', 'ui.text': '#ECF0F1', 'ui.bull': '#B8E0C2', 'ui.bear': '#F2A08A',
     },
   },

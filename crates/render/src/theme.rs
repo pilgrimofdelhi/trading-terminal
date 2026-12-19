@@ -277,36 +277,67 @@ fn hue_gap(a: f64, b: f64) -> f64 {
     d.min(6.0 - d)
 }
 
-/// Up and down as a ramp can be made of each and told apart: a grey side (white or black
-/// candles) takes TradingView's blue or green for up, its red or orange for down, whichever
-/// is further in hue from the other side; both grey, blue and red, as the Pine scripts have them.
+fn chroma(c: Color) -> f64 {
+    f64::from(c.r.max(c.g).max(c.b)) / 255.0 - f64::from(c.r.min(c.g).min(c.b)) / 255.0
+}
+
+/// Whether a colour has a hue to speak of: white, black and greys (Crayons' white candles) have none.
+fn hued(c: Color) -> bool {
+    chroma(c) >= 0.12
+}
+
+/// Up and down as two ramps can be made of each and told apart. Each side keeps its own
+/// candle's hue, a grey one (white or black candles) a ramp of greys; where one side is grey,
+/// the other is made at least half saturated, so colour against grey reads at a glance. Both
+/// grey, or both hued alike: TradingView's blue and red, as the Pine scripts have them.
 fn told_apart(up: Color, down: Color) -> (Color, Color) {
-    let chroma = |c: Color| f64::from(c.r.max(c.g).max(c.b)) / 255.0 - f64::from(c.r.min(c.g).min(c.b)) / 255.0;
-    let (ups, downs) = ([Color::hex(0x2962ff), Color::hex(0x4caf50)], [Color::hex(0xf23645), Color::hex(0xff9800)]);
-    let furthest = |from: Color, pick: [Color; 2]| if hue_gap(hsl(pick[0]).0, hsl(from).0) >= hue_gap(hsl(pick[1]).0, hsl(from).0) { pick[0] } else { pick[1] };
-    match (chroma(up) >= 0.12, chroma(down) >= 0.12) {
+    let vivid = |c: Color| {
+        let (h, s, l) = hsl(c);
+        if s >= 0.5 { c } else { from_hsl(h, 0.5, l) }
+    };
+    match (hued(up), hued(down)) {
         (true, true) if hue_gap(hsl(up).0, hsl(down).0) >= 0.5 => (up, down),
-        (true, false) => (up, furthest(up, downs)),
-        (false, true) => (furthest(down, ups), down),
-        _ => (ups[0], downs[0]),
+        (true, false) => (vivid(up), down),
+        (false, true) => (up, vivid(down)),
+        _ => (Color::hex(0x2962ff), Color::hex(0xf23645)),
     }
+}
+
+/// A 52-week climax's dot: the first of these hues a tenth of a turn and more from its own side's
+/// ramp (the high's the up ramp, as it sits by the up shades), a twenty-fourth from the other's
+/// and from the other dot (amber, else cyan or lime for a high; magenta, else orange or violet for
+/// a low), so a dot is never taken for a ramp's shade: purple down candles take an orange low,
+/// amber ones a cyan high.
+fn climax_dots(up: Color, down: Color) -> (Color, Color) {
+    let hue = |c: Color| hued(c).then(|| hsl(c).0);
+    let pick = |from: [u32; 3], own: Option<f64>, other: [Option<f64>; 2]| {
+        let clear = |c: Color| {
+            let h = hsl(c).0;
+            own.is_none_or(|o| hue_gap(h, o) >= 0.6) && other.iter().flatten().all(|o| hue_gap(h, *o) >= 0.25)
+        };
+        from.map(Color::hex).into_iter().find(|c| clear(*c)).unwrap_or(Color::hex(from[0]))
+    };
+    let high = pick([0xffb406, 0x00c2d6, 0xb6e000], hue(up), [hue(down), None]);
+    (high, pick([0xda1ee7, 0xff6d00, 0x8c5cff], hue(down), [hue(up), Some(hsl(high).0)]))
 }
 
 /// The indicator colours a theme does not set, from its background, its studies' up and down
 /// and its study colours, in `INDICATOR_INKS` order. Each line stands 3:1 from the background
 /// (WCAG's for graphics), the strongest ink 7:1, the neutral greys 2.5:1. The up and down ramps
-/// stand 3, 2.4, 1.7 and 1.3:1, as areas laid over each other are told apart from each other
-/// more than from the background: on a dark chart they run pale to deep, on a light one deep to
-/// pale, so the first always stands out most, as TradingView's "Dark" and "Light" sets for
-/// Trend Strength do. Up and down too alike to tell apart (`told_apart`) take TradingView's.
-/// `web/src/lib/inks.ts` works out the same.
+/// are the candles' own hues (`told_apart`) and stand 3, 2.4, 1.7 and 1.3:1, as areas laid over
+/// each other are told apart from each other more than from the background: on a dark chart
+/// they run pale to deep, on a light one deep to pale, so the first always stands out most, as
+/// TradingView's "Dark" and "Light" sets for Trend Strength do. Where a ramp is grey, neutral
+/// steps back (2.5:1 from a nearer grey) to stay quieter than it. The lines are the theme's study
+/// colours, always in the same order; the climax dots keep clear of the ramps' hues.
+/// `web/src/lib/inks.ts` works out the same, held to the same numbers (inks-vectors.json).
 pub fn derive_inks(bg: Color, up: Color, down: Color, palette: &[Color; 6]) -> [Color; INKS] {
     let (up, down) = told_apart(up, down);
     let dark = luminance(bg) < 0.179;
     let ramp: [(f64, f64); 4] = if dark { [(0.86, 3.0), (0.74, 2.4), (0.60, 1.7), (0.42, 1.3)] } else { [(0.30, 3.0), (0.42, 2.4), (0.58, 1.7), (0.76, 1.3)] };
     let (white, black) = (Color::hex(0xffffff), Color::hex(0x000000));
     let toward = if dark { white } else { black };
-    let neutral = mix(bg, toward, 0.45);
+    let neutral = mix(bg, toward, if hued(up) && hued(down) { 0.45 } else { 0.3 });
     let neutral = standing(neutral, hsl(neutral).2, bg, 2.5, dark);
     let fore = mix(bg, toward, 0.85);
     let fore = standing(fore, hsl(fore).2, bg, 7.0, dark);
@@ -316,6 +347,7 @@ pub fn derive_inks(bg: Color, up: Color, down: Color, palette: &[Color; 6]) -> [
         out[k] = standing(up, *l, bg, *min, dark);
         out[4 + k] = standing(down, *l, bg, *min, dark);
     }
+    let (high, low) = climax_dots(up, down);
     out[8] = neutral;
     out[9] = line(palette[2]);
     out[10] = line(palette[5]);
@@ -323,8 +355,8 @@ pub fn derive_inks(bg: Color, up: Color, down: Color, palette: &[Color; 6]) -> [
     out[12] = line(palette[0]);
     out[13] = fore;
     out[14] = fore;
-    out[15] = line(Color::hex(0xffb406));
-    out[16] = line(Color::hex(0xda1ee7));
+    out[15] = line(high);
+    out[16] = line(low);
     out[17] = neutral;
     out[18] = neutral;
     out
@@ -363,14 +395,8 @@ mod tests {
                 assert!(contrast(*ink, t.background) >= min, "{} {} on {}", tradoor_core::studies::INDICATOR_INKS[i], hex(*ink), hex(t.background));
             }
         }
-        // The same numbers web/src/lib/inks.test.ts holds the page's working to.
+        // Stonky's own, as the page works them out (web/src/lib/inks.test.ts reads the same vectors).
         assert_eq!(Theme::default().ink_colors.map(hex).join(" "), "#dae8cf #bbd4a6 #96bc76 #689046 #f1cbc5 #e59f94 #d76b5b #ad3b2a #7b7b7b #ffd166 #9ae66e #4ecdc4 #7fb2ff #dbdbdb #dbdbdb #ffb406 #da1ee7 #7b7b7b #7b7b7b");
-        assert_eq!(light().ink_colors.map(hex).join(" "), "#08917b #0ab89b #0cdfbc #6ef7e1 #900914 #c90d1c #f23645 #f88c95 #8c8c8c #d68000 #49a84d #00a1b5 #2962ff #262626 #262626 #be8400 #da1ee7 #8c8c8c #8c8c8c");
-        // Grey candles: TradingView's blue and red; white up over blue down: its green for up.
-        let classic = ["#2962ff", "#9c27b0", "#ff9800", "#00bcd4", "#e91e63", "#4caf50"].map(|c| Color::parse(c).unwrap());
-        let hexes = |bg, up, down| derive_inks(Color::parse(bg).unwrap(), Color::parse(up).unwrap(), Color::parse(down).unwrap(), &classic).map(hex).join(" ");
-        assert_eq!(hexes("#4a4a4a", "#808080", "#010101"), "#b8cbff #7a9eff #3369ff #0044ff #fbbcc1 #f7828c #f33f4e #c90d1c #9b9b9b #ff9800 #4caf50 #00bcd4 #7096ff #e9e9e9 #e9e9e9 #ffb406 #e55fee #9b9b9b #9b9b9b");
-        assert_eq!(hexes("#000000", "#ffffff", "#4f86f7"), "#cde9ce #a3d7a5 #71c174 #419544 #bbd0fc #80a8f9 #3c79f6 #0949cd #737373 #ff9800 #4caf50 #00bcd4 #2962ff #d9d9d9 #d9d9d9 #ffb406 #da1ee7 #737373 #737373");
         let mut t = Theme::default();
         assert!(t.set("inkBull1", "#123456"));
         assert_eq!(t.ink_by_id(10), Color::hex(0x123456));
@@ -379,6 +405,50 @@ mod tests {
         assert!(!t.set("inkSideways", "#123456"));
         assert!(t.set("background", "#ffffff"));
         assert_ne!(t.ink_by_id(10), Theme::default().ink_by_id(10), "a light chart's ramp is its own");
+    }
+
+    /// Every theme's inputs and some edge cases, and what both this and web/src/lib/inks.ts work out from them.
+    fn vectors() -> Vec<(Vec<Color>, String)> {
+        include_str!("inks-vectors.json")
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(|row| {
+                let (given, want) = row.split_once(" = ").expect("given = wanted");
+                (given.split(' ').map(|c| Color::parse(c).unwrap()).collect(), want.to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_page_and_the_chart_work_the_same_colours_out() {
+        let rows = vectors();
+        assert!(rows.len() >= 26);
+        for (given, want) in rows {
+            let palette: [Color; 6] = given[3..9].try_into().unwrap();
+            assert_eq!(derive_inks(given[0], given[1], given[2], &palette).map(hex).join(" "), want, "from {}", given.iter().map(|c| hex(*c)).collect::<Vec<_>>().join(" "));
+        }
+    }
+
+    #[test]
+    fn each_ramp_is_its_candles_hue_and_a_grey_candle_a_grey_ramp() {
+        let classic = ["#2962ff", "#9c27b0", "#ff9800", "#00bcd4", "#e91e63", "#4caf50"].map(|c| Color::parse(c).unwrap());
+        let hue_of = |c: Color| hsl(c).0;
+        // Cobalt Night: white over blue. Up is a ramp of greys, not some other theme's green.
+        let c = derive_inks(Color::hex(0x000000), Color::hex(0xffffff), Color::hex(0x4f86f7), &classic);
+        assert!(c[..4].iter().all(|g| g.r == g.g && g.g == g.b), "greys: {}", c[..4].iter().map(|c| hex(*c)).collect::<Vec<_>>().join(" "));
+        assert!(c[4..8].iter().all(|b| hue_gap(hue_of(*b), hue_of(Color::hex(0x4f86f7))) < 0.1), "the candles' blue");
+        // Neutral stays quieter than the grey ramp's first three shades.
+        assert!(c[..3].iter().all(|g| contrast(*g, Color::hex(0)) > contrast(c[8], Color::hex(0)) + 1.0));
+        // A greyish blue beside a grey is made at least half saturated, its hue kept.
+        let (_, down) = told_apart(Color::hex(0xf7f7f7), Color::hex(0x8396b1));
+        assert!(hsl(down).1 >= 0.49 && hue_gap(hue_of(down), hue_of(Color::hex(0x8396b1))) < 0.05);
+        // Both grey: TradingView's blue and red.
+        assert_eq!(told_apart(Color::hex(0x808080), Color::hex(0x010101)), (Color::hex(0x2962ff), Color::hex(0xf23645)));
+        // The dots keep clear of the ramps: amber down candles, a cyan high; purple ones, an orange low.
+        assert_eq!(climax_dots(Color::hex(0xffffff), Color::hex(0xf57c00)).0, Color::hex(0x00c2d6));
+        assert_eq!(climax_dots(Color::hex(0x6c6c7a), Color::hex(0x673ab7)).1, Color::hex(0xff6d00));
+        assert_eq!(climax_dots(Color::hex(0x089981), Color::hex(0xf23645)), (Color::hex(0xffb406), Color::hex(0xda1ee7)), "TradingView's, where they are clear");
     }
 
     #[test]
