@@ -20,6 +20,7 @@ import aggregatedvolume from '../../../crates/frost-script/sources/aggregatedvol
 import coinbasepremium from '../../../crates/frost-script/sources/coinbasepremium.frost?raw';
 import cvdaggregated from '../../../crates/frost-script/sources/cvdaggregated.frost?raw';
 import delivery from '../../../crates/frost-script/sources/delivery.frost?raw';
+import expmove from '../../../crates/frost-script/sources/expmove.frost?raw';
 import rsindex from '../../../crates/frost-script/sources/rsindex.frost?raw';
 import emaribbon from '../../../crates/frost-script/sources/emaribbon.frost?raw';
 import dpz from '../../../crates/frost-script/sources/dpz.frost?raw';
@@ -100,6 +101,13 @@ export const BUILT_IN: Record<string, { name: string; about: string; keywords: s
     category: 'Momentum',
     about: 'How steeply the 21, 30, 50 and 100 EMAs climb or fall, each its change from the bar before in percent, smoothed: four areas from 0, in the theme’s up shades above and its down shades below. Their average gives the state in the corner (bullish momentum accelerating or fading, bearish momentum weakening or strengthening), a dot at its 52-week high and low, each an alert(…), and a 50 EMA of it drawn as a line, as RSI Ribbon’s. Optionally of another timeframe’s candles (any of TradingView’s), as Pine’s request.security with lookahead off. A port of the TW - Trend Strength Pine script, as a Frost Script.',
     keywords: 'trend strength slope ema 21 30 50 100 ema line average timeframe weekly security momentum accelerating fading weakening strengthening area 52 week dots alert tw pine tradingview frost script',
+  },
+  'tradoor.expmove': {
+    name: 'Expected move (volatility forecast)',
+    where: 'on candles',
+    category: 'Volatility',
+    about: 'How far this stock normally moves in a session: a shaded band one forecast σ either side of the close before it. About two sessions in three close inside it; a close well outside is an unusual day. The last band is the session ahead. From the Stonky server’s volatility forecast (each stock’s own day-to-day volatility, worked out after every close), for its owner, on NSE stocks at a day or shorter. A Frost Script: close("expmove").',
+    keywords: 'expected move volatility forecast sigma σ normal day range band har realised realized stop noise nse frost script',
   },
   'tradoor.rsindex': {
     name: 'Relative strength vs index',
@@ -182,7 +190,7 @@ export const BUILT_IN: Record<string, { name: string; about: string; keywords: s
   },
 };
 
-export const SCRIPTS: Record<string, string> = { 'tradoor.cvdaggregated': cvdaggregated, 'tradoor.aggregatedvolume': aggregatedvolume, 'tradoor.aggregatedliquidations': aggregatedliquidations, 'tradoor.aggregatedfunding': aggregatedfunding, 'tradoor.longshortratio': longshortratio, 'tradoor.coinbasepremium': coinbasepremium, 'tradoor.delivery': delivery, 'tradoor.rsindex': rsindex, 'tradoor.emaribbon': emaribbon, 'tradoor.dpz': dpz, 'tradoor.rsiribbon': rsiribbon, 'tradoor.trendstrength': trendstrength, 'tradoor.flowmarks': flowmarks, 'tradoor.fvg': fvg, 'tradoor.obv': obv, 'tradoor.emacross': emacross, 'tradoor.smacross': smacross };
+export const SCRIPTS: Record<string, string> = { 'tradoor.cvdaggregated': cvdaggregated, 'tradoor.aggregatedvolume': aggregatedvolume, 'tradoor.aggregatedliquidations': aggregatedliquidations, 'tradoor.aggregatedfunding': aggregatedfunding, 'tradoor.longshortratio': longshortratio, 'tradoor.coinbasepremium': coinbasepremium, 'tradoor.delivery': delivery, 'tradoor.expmove': expmove, 'tradoor.rsindex': rsindex, 'tradoor.emaribbon': emaribbon, 'tradoor.dpz': dpz, 'tradoor.rsiribbon': rsiribbon, 'tradoor.trendstrength': trendstrength, 'tradoor.flowmarks': flowmarks, 'tradoor.fvg': fvg, 'tradoor.obv': obv, 'tradoor.emacross': emacross, 'tradoor.smacross': smacross };
 
 /** One of them, as the Community gives a script; not found, as it says so. */
 export function builtIn(id: string): CommunityScript & { source: string } {

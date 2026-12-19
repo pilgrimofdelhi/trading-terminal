@@ -88,6 +88,7 @@ fn source(name: &str) -> &'static str {
         "coinbasepremium" => include_str!("../sources/coinbasepremium.frost"),
         "delivery" => include_str!("../sources/delivery.frost"),
         "rsindex" => include_str!("../sources/rsindex.frost"),
+        "expmove" => include_str!("../sources/expmove.frost"),
         _ => panic!("no source {name}"),
     }
 }
@@ -1212,6 +1213,33 @@ fn the_delivery_pane_averages_days_and_marks_the_high_ones() {
     let out = run(source("delivery"), &[], &intraday, 2).unwrap();
     let avg = line(&out, "Average");
     assert_eq!((avg[6], avg[13], avg[20]), (30.0, 45.0, 60.0));
+}
+
+#[test]
+fn the_expected_move_band_is_sigma_either_side_of_the_close_before() {
+    const DAY: f64 = 86_400_000.0;
+    let time: Vec<f64> = (0..3).map(|i| 1_767_225_600_000.0 + i as f64 * DAY).collect();
+    let flat = vec![100.0; 3];
+    let bare = Bars { time: &time, open: &flat, high: &flat, low: &flat, close: &flat, volume: &flat, buy: &[], others: &[] };
+    let first = run(source("expmove"), &[], &bare, 2).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(first.wanted, ["expmove"], "asked of the page as a market is (web engine/others.ts)");
+    assert!(!first.own_pane, "on the candles");
+    // σ 2% around 1,000, then 1.5% around 1,010; the third day not forecast.
+    let (sigma, around) = ([2.0, 1.5, f64::NAN], [1000.0, 1010.0, f64::NAN]);
+    let given = [Other { market: "expmove", open: &sigma, high: &sigma, low: &sigma, close: &sigma, volume: &around, buy: &[] }];
+    let out = run(source("expmove"), &[], &Bars { others: &given, ..bare }, 2).unwrap();
+    let (up, down) = (line(&out, "Upper"), line(&out, "Lower"));
+    assert!((up[0] - 1020.0).abs() < 1e-9 && (down[0] - 980.0).abs() < 1e-9);
+    assert!((up[1] - 1025.15).abs() < 1e-9 && (down[1] - 994.85).abs() < 1e-9);
+    assert!(up[2].is_nan());
+    assert_eq!(out.fills.len(), 1);
+    // Twice as wide.
+    let wide = run(source("expmove"), &[2.0], &Bars { others: &given, ..bare }, 2).unwrap();
+    assert!((line(&wide, "Upper")[0] - 1040.0).abs() < 1e-9);
+    // A weekly chart: nothing (a week's bar would sum its days' closes).
+    let weeks: Vec<f64> = (0..3).map(|i| 1_767_225_600_000.0 + i as f64 * 7.0 * DAY).collect();
+    let weekly = run(source("expmove"), &[], &Bars { time: &weeks, others: &given, ..bare }, 2).unwrap();
+    assert!(line(&weekly, "Upper").iter().all(|v| v.is_nan()));
 }
 
 /// The owner's rule: a built-in names its colours by the theme's (themebull1, themeline4,

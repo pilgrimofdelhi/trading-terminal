@@ -17,8 +17,9 @@ Deno.test('the default shows every field, in the box’s own order', () => {
 });
 
 Deno.test('every row the box can show has a field in the settings, in the box’s order', () => {
-  // The box's own labels (lib/stock-info facts, dhanCircuitFacts; lib/financials keyFigures; resultsFact; Next results).
-  const known = ['M.Cap', 'Circuit', 'To circuit', 'RS', 'RVol', 'Delivery', 'ADR', 'ATR', '52w high', '52w low', 'Trend', 'P/E', 'ROE · ROCE', 'Qtr YoY', 'Debt/Equity', 'Promoters', 'Results move', 'Next results'];
+  // The box's own labels (lib/stock-info facts, dhanCircuitFacts; lib/vol volFact, placed after ATR by components/StockInfoBox;
+  // lib/financials keyFigures; resultsFact; Next results).
+  const known = ['M.Cap', 'Circuit', 'To circuit', 'RS', 'RVol', 'Delivery', 'ADR', 'ATR', 'Exp. move', '52w high', '52w low', 'Trend', 'P/E', 'ROE · ROCE', 'Qtr YoY', 'Debt/Equity', 'Promoters', 'Results move', 'Next results'];
   assertEquals(KEYS, [...HEAD, ...known]);
 });
 

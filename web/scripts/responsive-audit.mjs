@@ -62,6 +62,7 @@ const PANELS = [
   // The price pane maximized over RSI and MACD: its Restore button shown at the pane's top right, their values in the main legend.
   ['chart-panemax', { type: 'chart', studies: 'rsi:14,macd:12:26:9', legendShut: false, paneMax: 'price' }],
   ['chart-pine', { type: 'chart', studies: 'fx-tradoor.emaribbon,fx-tradoor.dpz,fx-tradoor.rsiribbon,fx-tradoor.trendstrength' }],
+  ['chart-expmove', { type: 'chart', studies: 'fx-tradoor.expmove', legendShut: false }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: LONG_WATCHLIST }],
@@ -436,6 +437,12 @@ const SCENES = [
   // quick order popover the buttons open first, and the ticket dragged off its dock.
   ['chart-ticket', '.ct-dock', fullTicket(), { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-lines', '.chartcol', fullTicket(), { doc: workspaceWith({ type: 'chart' }) }],
+  // Its volatility line (trade/VolHint) with "How this works" open.
+  ['chart-ticket-vol', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-vol-how summary').click({ timeout: 4000 });
+    await page.waitForTimeout(500);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-review', '.ct-dock', async (page) => {
     await fullTicket()(page);
     await page.locator('.ct-dock .ct-r', { hasText: '2R' }).first().click({ timeout: 4000 });

@@ -129,8 +129,9 @@ export class OtherMarkets {
       return;
     }
     // An NSE stock's delivery, `delivery` and `delivered`: nothing for any other market.
-    if (name === DELIVERY) {
-      const delivery = deliveryOf(this.chart, this.host.barMs, () => this.host.due());
+    // And its volatility forecast, `expmove` (sources/expmove.frost), read the same way.
+    if (name === DELIVERY || name === 'expmove') {
+      const delivery = deliveryOf(this.chart, this.host.barMs, () => this.host.due(), undefined, name === DELIVERY ? undefined : '/api/vol/days');
       h.served = delivery;
       if (delivery) h.off.push(() => delivery.stop());
       this.host.due();

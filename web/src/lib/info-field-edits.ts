@@ -20,6 +20,7 @@ export const FIELDS: [field: string, name: string, tip: string][] = [
   ['Delivery', 'Delivery %', 'Share of the last day’s volume taken into demat, and its 20-day average'],
   ['ADR', 'ADR', 'Average daily range over 20 days, high to low, in percent'],
   ['ATR', 'ATR', '14-day average true range, in rupees and as a share of the price'],
+  ['Exp. move', 'Expected move', 'How far it normally moves in a session, ± in percent and rupees: the volatility forecast for the next one (for this server’s owner)'],
   ['52w high', '52-week high', 'How far below the year’s high it closed'],
   ['52w low', '52-week low', 'How far above the year’s low it closed'],
   ['Trend', 'Trend', 'Stage 2 (Minervini’s trend template), or where it sits against its 200-day average'],

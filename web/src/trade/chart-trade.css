@@ -359,3 +359,19 @@
 /* A table wider than its card (a narrow column, many digits) scrolls sideways inside it, never past it. */
 .ct-tblwrap { min-width: 0; overflow-x: auto; scrollbar-width: thin; }
 .ct-tblwrap:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 8px; }
+
+/* The volatility line under the stop-loss (trade/VolHint): a normal day's move, the stop against it, a suggested stop. */
+.ct-vol { display: flex; flex-direction: column; gap: 3px; margin: -2px 0 2px; padding: 6px 8px; font-size: .6875rem; line-height: 1.4; color: var(--muted); background: var(--ct-card); border: 1px solid var(--ct-line); border-radius: 8px; }
+.ct-vol-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px; }
+.ct-vol-line b { color: var(--text); font-weight: 600; }
+.ct-vol-dim { color: var(--dim); }
+.ct-vol-say { color: var(--text); }
+.ct-vol-say.warn { color: var(--warn-ink); }
+.ct-vol-say.wide { color: var(--info-ink); }
+.ct-vol-sug { justify-content: flex-start; align-items: center; }
+.ct-vol-sug .ct-add { min-height: 22px; padding: 0 8px; font-size: .6875rem; }
+.ct-vol-k { display: inline-flex; align-items: center; gap: 4px; }
+.ct-vol-k input { width: 4.6em; height: 22px; padding: 0 4px; font: inherit; color: var(--text); background: var(--ct-field); border: 1px solid var(--ct-line); border-radius: 5px; }
+.ct-vol-how summary { width: fit-content; color: var(--dim); cursor: pointer; }
+.ct-vol-how summary:hover { color: var(--text); }
+.ct-vol-how p { margin: 4px 0 0; }

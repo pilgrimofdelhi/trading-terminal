@@ -97,6 +97,7 @@ import {
   targetLevelOf,
 } from '../lib/ladder';
 import { cancelLine, type DraftLine, refreshBook, setTicketDraft, watchBook } from './paper-lines';
+import VolHint from './VolHint';
 
 const inr = (v: number | null | undefined, digits = 2): string => (v == null || !Number.isFinite(v) ? '–' : v.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits }));
 const num = (s: string): number | null => {
@@ -1778,6 +1779,22 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                     >
                       <Stepper pre="₹" label="Stop-loss" value={t().stopLoss} step={tick()} parse={(s) => parseLevel(s, { entry: entry(), below: side() === 'buy', tick: tick() })} hint="A price, or % from the entry (1.5%)" onChange={(v) => typed('stopLoss', v)} />
                     </Leg>
+                  </Show>
+                  {/* How far the stock normally moves, and the stop against it (trade/VolHint): the owner's, NSE stocks. */}
+                  <Show when={!paperCnc() && props.market.endsWith('_NS')}>
+                    <VolHint
+                      market={props.market}
+                      side={side()}
+                      entry={entry()}
+                      stop={t().stopOn ? t().stopLoss : null}
+                      last={last()}
+                      tick={tick()}
+                      qtyAt={(stop) => sizeOf(unit() === 'qty' ? 'pct' : unit(), unit() === 'qty' ? (rules()?.riskPct ?? 0.5) : sizeValue(unit() as 'pct' | 'rs'), { side: side(), entry: entry(), stop, capital: capital(), maxNotionalPct: rules()?.maxNotionalPct }).qty || null}
+                      onStop={(v) => {
+                        if (!t().stopOn) set({ stopOn: true });
+                        typed('stopLoss', v);
+                      }}
+                    />
                   </Show>
                   <Show when={!compact() && !paperCnc()}>
                     <Show

@@ -345,6 +345,22 @@ export function answer(path, q) {
       const r = seeded(`${symbol}:delivery`);
       return history(symbol, null, 261).slice(0, -1).map((row) => [Math.floor(row[0] / DAY) * DAY, +(25 + r() * 50).toFixed(2), Math.round(row[5] * (0.25 + r() * 0.5))]);
     }
+    // The volatility forecast (bins/server vol.rs, the owner's): a normal day of about ±2.1%, its σ, the close it is
+    // around; the bands (`/days`) as the server gives them, [the day's UTC midnight, σ %, the close before], the
+    // next session's last; and its out-of-sample check.
+    case '/api/vol': {
+      const m = q.get('market') || MOCK_STOCK;
+      const rows = history(m.replace(/^index:/, ''), null, 2);
+      const close = rows.at(-1)[4];
+      return { market: m, day: Math.floor(NOW / DAY) * DAY, next: Math.floor(NOW / DAY) * DAY + DAY, close, sigma1: 2.14, sigma5: 4.87, band: +((close * 2.14) / 100).toFixed(2), lastReturn: 1.26, lastMove: 0.6, percentile: 58, level: 'normal', source: '5-min', own: 0.67, days: 500 };
+    }
+    case '/api/vol/days': {
+      const rows = history((q.get('market') || '').replace(/^index:/, ''), null, 261);
+      const out = rows.slice(1).map((row, i) => [Math.floor(row[0] / DAY) * DAY, +(1.6 + 0.9 * Math.abs(Math.sin(i / 17))).toFixed(3), rows[i][4]]);
+      return [...out, [Math.floor(rows.at(-1)[0] / DAY) * DAY + DAY, 2.14, rows.at(-1)[4]]];
+    }
+    case '/api/vol/validation':
+      return { stocks: 200, stockDays: 49_800, measured: 0.97, harWins: true, scores: [{ name: 'HAR (this forecast)', qlike: 0.214, mse: 9.5, harBeats: null }, { name: 'ATR(14), scaled', qlike: 0.241, mse: 10.8, harBeats: 0.78 }, { name: '20-day σ', qlike: 0.276, mse: 12, harBeats: 0.86 }, { name: '20-day σ, scaled', qlike: 0.27, mse: 13.1, harBeats: 0.88 }] };
     case '/api/filings':
       return { filings: Array.from({ length: 14 }, (_, i) => ({ symbol: STOCKS[i % STOCKS.length][0], exchange: i % 2 ? 'BSE' : 'NSE', market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, company: i % 2 ? 'Macpower CNC Machines Limited' : 'Rail Vikas Nigam Limited', at: NOW - i * 3_600_000, subject: i % 3 ? 'Bagging/Receiving of orders/contracts worth ₹1,23,45,678.90 from Ministry of Railways for the supply of CNC machines' : 'Financial Results', text: 'Intimation under Regulation 30 of SEBI (LODR) Regulations, 2015 — receipt of a large order', link: 'https://example.com/f.pdf', category: ['order', 'results', 'board', 'other'][i % 4] })) };
     case '/api/sectors':

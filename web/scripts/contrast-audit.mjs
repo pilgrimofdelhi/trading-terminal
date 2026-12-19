@@ -98,6 +98,8 @@ const PANELS = [
   ['chart-dpz', { type: 'chart', studies: 'fx-tradoor.dpz' }],
   ['chart-rsiribbon', { type: 'chart', studies: 'fx-tradoor.rsiribbon' }],
   ['chart-trendstrength', { type: 'chart', studies: 'fx-tradoor.trendstrength' }],
+  // The volatility forecast's band on the candles (sources/expmove.frost), the info box's "Exp. move" beside it.
+  ['chart-expmove', { type: 'chart', studies: 'fx-tradoor.expmove', legendShut: false }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: WATCHLIST }],
@@ -207,6 +209,14 @@ const SCENES = [
     await fullTicket(page, 'buy');
     await page.locator('.ct-dock .ct-r', { hasText: '2R' }).first().click({ timeout: 4000 });
     await page.waitForTimeout(300);
+  }],
+  // The ticket's volatility line under the stop (trade/VolHint): a normal day's move, the stop against it, "Suggest
+  // stop", and "How this works" opened with its check.
+  ['chart-ticket-vol', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-vol-how summary').click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-vol-how summary').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(500);
   }],
   ['chart-ticket-sell', '.ct-dock', { type: 'chart' }, async (page) => {
     await fullTicket(page, 'sell');
