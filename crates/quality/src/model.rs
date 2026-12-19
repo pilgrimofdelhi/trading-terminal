@@ -509,6 +509,9 @@ mod tests {
         let b = train(&ds, &Options::default(), &AtomicBool::new(false)).unwrap();
         assert_eq!(a, b);
         let back: Model = serde_json::from_str(&serde_json::to_string(&a.0).unwrap()).unwrap();
+        assert_eq!(back.trees.trees.len(), a.0.trees.trees.len(), "every figure reads back from JSON (an infinity would be written as null)");
+        let rep: Report = serde_json::from_str(&serde_json::to_string(&a.1).unwrap()).unwrap();
+        assert_eq!((rep.verdict.as_str(), rep.events), (a.1.verdict.as_str(), a.1.events));
         assert_eq!(back.quality(&ds.events[5], &ds.screens), a.0.quality(&ds.events[5], &ds.screens), "kept on disk and read back, the same scores");
     }
 

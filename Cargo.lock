@@ -3034,6 +3034,7 @@ dependencies = [
  "tradoor-engine",
  "tradoor-frost-script",
  "tradoor-limits",
+ "tradoor-quality",
  "tradoor-regime",
  "tradoor-screens",
  "tradoor-store",

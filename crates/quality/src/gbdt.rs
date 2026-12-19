@@ -259,7 +259,7 @@ fn grow(cols: &[Vec<u8>], binner: &Binner, nb: usize, g: &[f64], h: &[f64], rows
         let li = tree.nodes.len();
         tree.nodes.push(Node { value: -gl / (hl + p.lambda) * lr, split: None });
         tree.nodes.push(Node { value: -gr / (hr + p.lambda) * lr, split: None });
-        let cut = binner.cuts[best.feature].get(best.bin as usize).copied().unwrap_or(f32::INFINITY);
+        let cut = binner.cuts[best.feature].get(best.bin as usize).copied().unwrap_or(f32::MAX);
         tree.nodes[at].split = Some((best.feature as u16, cut, best.missing_left, li as u32, li as u32 + 1));
         open.push((li + 1, right, gr, hr, depth + 1));
         open.push((li, left, gl, hl, depth + 1));

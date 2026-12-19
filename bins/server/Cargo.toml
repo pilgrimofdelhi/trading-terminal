@@ -18,6 +18,7 @@ tradoor-screens = { path = "../../crates/screens" }
 tradoor-edgelab = { path = "../../crates/edgelab" }
 tradoor-regime = { path = "../../crates/regime" }
 tradoor-volatility = { path = "../../crates/volatility" }
+tradoor-quality = { path = "../../crates/quality" }
 tradoor-store = { path = "../../crates/store" }
 anyhow = "1.0.104"
 axum = { version = "0.8.9", features = ["ws"] }

@@ -68,6 +68,7 @@ mod funding;
 mod history_import;
 mod presence;
 mod push;
+mod quality;
 mod scripts;
 mod username;
 mod regime;
@@ -531,8 +532,24 @@ async fn main() -> anyhow::Result<()> {
                 let newest: vol::Newest = Arc::new(move || indices_for_newest.nse_stocks().and_then(|b| b.newest_day()));
                 vol::Vol::start(&cli.data_dir, sources, newest, brokers.clock.clone())
             };
+            // Setup quality: trained weekly on every screen's lists since 2020, today's hits scored after each build, under {data}/quality (private).
+            let quality = {
+                let (data, intraday, indices_for_listing, indices_for_actions, indices_for_delivery, indices_for_newest, indices_for_regime) = (cli.data_dir.clone(), intraday.clone(), indices.clone(), indices.clone(), indices.clone(), indices.clone(), indices.clone());
+                let listing: edgelab::Listing = Arc::new(move || {
+                    indices_for_listing.nse_stocks().map(|b| b.maps().2.into_iter().map(|(ticker, symbol)| (symbol, ticker)).collect()).unwrap_or_default()
+                });
+                let actions: edgelab::Actions = Arc::new(move |symbol: &str| indices_for_actions.daily_of(symbol));
+                let delivery: edgelab::Delivery = Arc::new(move || indices_for_delivery.nse_stocks().map(|b| b.delivery_history()).unwrap_or_default());
+                let sources: edgelab::Sources = Arc::new(move || Arc::new(edgelab::ServerSource::new(&data, intraday.clone(), &listing, actions.clone()).with_delivery(delivery.clone())) as Arc<dyn tradoor_edgelab::DataSource>);
+                let (trade_settings, charges_path) = (trade.clone(), cli.data_dir.join("journal").join("charges.json"));
+                let defaults: edgelab::Defaults = Arc::new(move || tradoor_edgelab::RunConfig { settings: trade_settings.settings(), charges: journal::auto::charges::read(&charges_path), ..tradoor_edgelab::RunConfig::default() });
+                let newest: vol::Newest = Arc::new(move || indices_for_newest.nse_stocks().and_then(|b| b.newest_day()));
+                let regime: quality::RegimeSource = Arc::new(move || indices_for_regime.nse_stocks().and_then(|b| b.regime()));
+                quality::Quality::start(&cli.data_dir, sources, defaults, newest, regime)
+            };
             let state = api::AppState {
                 vol,
+                quality,
                 edgelab,
                 depth,
                 auto_journal,
