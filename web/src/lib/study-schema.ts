@@ -390,7 +390,8 @@ export function studyPlots(id: string, lines: readonly StudyLine[]): StylePlot[]
     const at = out.findIndex((p) => p.key.startsWith('prev'));
     out.splice(at < 0 ? out.length : at, 0, ...fills.filter(([n]) => out.some((p) => p.key === `upper${n}`)).map(([n, label, color]): StylePlot => ({ key: `fill${n}`, label, color, noWidth: true })));
   }
-  if (kind === 'bb' || kind === 'keltner') out.push({ key: 'fill', label: 'Background', color: '#2196f31a', noWidth: true });
+  // A band's shading is its edges' colour, faint, as the chart draws it.
+  if (kind === 'bb' || kind === 'keltner') out.push({ key: 'fill', label: 'Background', color: `${(out.find((p) => p.key === 'upper')?.color ?? '#2196f3').slice(0, 7)}1a`, noWidth: true });
   if (kind === 'supertrend') out.push({ key: 'upFill', label: 'Up trend shading', theme: 'lastUp', alpha: '1f', noWidth: true }, { key: 'downFill', label: 'Down trend shading', theme: 'lastDown', alpha: '1f', noWidth: true }, { key: 'buy', label: 'Buy', theme: 'lastUp', noWidth: true }, { key: 'sell', label: 'Sell', theme: 'lastDown', noWidth: true });
   if (kind === 'ichimoku') out.push({ key: 'cloudUp', label: 'Cloud, A above B', color: '#43a04733', noWidth: true }, { key: 'cloudDown', label: 'Cloud, A below B', color: '#f4433633', noWidth: true });
   if (kind === 'sessions') out.push({ key: 'asia', label: 'Asia', color: '#e3cd2a', noWidth: true }, { key: 'london', label: 'London', color: '#c8202e', noWidth: true }, { key: 'ny', label: 'New York', color: '#2f5bd8', noWidth: true });
