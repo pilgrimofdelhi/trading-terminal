@@ -1417,6 +1417,29 @@ impl Indices {
         self.exchange(crate::bhavcopy::Exch::Nse).cloned()
     }
 
+    /// A screen's export rows (screen_export.rs), for the owner: an NSE stock's
+    /// days joined with the broker's older ones, its figures as kept (never read now).
+    pub(crate) fn screen_export(&self, exchange: &str, screen: &str) -> Result<Value, ApiError> {
+        let exch = crate::bhavcopy::Exch::parse(exchange).ok_or_else(|| ApiError::bad_request("no such exchange: nse or bse"))?;
+        let stocks = self.exchange(exch).cloned().ok_or_else(|| ApiError::bad_request("this server does not read that exchange's Bhavcopy (TRADOOR_BHAVCOPY)"))?;
+        let screens = stocks.screens().ok_or_else(|| ApiError::bad_request("the screens are not built yet: the history is still being read"))?;
+        let health = stocks.health().unwrap_or_default();
+        let older = crate::dhan_daily::handle().filter(|_| Self::joins_older(&stocks));
+        let nse = self.exchange(crate::bhavcopy::Exch::Nse).cloned();
+        let days_of = |symbol: &str| match &older {
+            Some(o) => stocks.bars_joined(symbol, Interval::D1, None, None, usize::MAX, o),
+            None => stocks.bars(symbol, Interval::D1, None, None, usize::MAX),
+        };
+        // NSE's ticker for a stock (a BSE listing by its ISIN): the financials are kept by it.
+        let fin_of = |symbol: &str, ticker: &str| {
+            let reader = self.financials.as_ref()?;
+            let nse = nse.as_ref()?;
+            let ticker = if Arc::ptr_eq(nse, &stocks) { ticker.to_string() } else { nse.stock_of(&nse.symbol_of_isin(&stocks.stock_of(symbol)?.isin)?)?.ticker };
+            crate::financials::fundamentals_of(&reader.kept(&ticker)?)
+        };
+        crate::screen_export::assemble(&screens, &health, screen, days_of, fin_of)
+    }
+
     /// Each filing's stock as the page names it: NSE's where the company is
     /// listed there, else BSE's. A filing the company made on both exchanges
     /// within two hours, of one kind, is kept once, as NSE's.

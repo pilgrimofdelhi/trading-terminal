@@ -173,6 +173,8 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
     let trade = crate::trade::api::router(crate::trade::api::TradeApi { trade: state.trade.clone(), auth: auth.clone() });
     let replay = state.replay.clone().map(|r| crate::replay::router(crate::replay::ReplayApi { replay: r, auth: auth.clone() }));
     let edgelab = crate::edgelab::router(crate::edgelab::EdgeLabApi { lab: state.edgelab.clone(), auth: auth.clone() });
+    let indices = state.indices.clone();
+    let screen_export = crate::screen_export::router(crate::screen_export::ExportApi { source: Arc::new(move |exchange, screen| indices.screen_export(exchange, screen)), auth: auth.clone() });
     let auto_journal = crate::journal::auto::api::router(crate::journal::auto::api::JournalApi { journal: state.auto_journal.clone(), auth });
     let mut api = Router::new();
     if let Some(r) = replay {
@@ -182,6 +184,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .nest("/trade", trade)
         .nest("/edgelab", edgelab)
         .merge(auto_journal)
+        .merge(screen_export)
         .route("/health", get(health))
         .route("/presence", axum::routing::post(crate::presence::ping))
         // A message is far less than 4 KB: a body past that is refused before it is read.
