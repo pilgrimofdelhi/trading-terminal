@@ -41,7 +41,7 @@
 import { createRequire } from 'node:module';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
+import { drawingTextTab, mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -193,6 +193,8 @@ const SCENES = [
     await page.waitForTimeout(600);
   }],
   ['chart-style-menu', '.type-menu', { type: 'chart', volCandles: true }, click('.chart-type')],
+  // A drawing's settings on the Text tab: colour, size, Bold and Italic, its text and the two alignment lists.
+  ['drawing-text', '.dsettings', { type: 'chart' }, drawingTextTab],
   // Trading from a stock's chart on paper (trade/ChartTrade, docs/design/order-ticket.md v6): the BUY/SELL buttons, the
   // quick order popover, the full ticket's cards (a sell's too, with its broker's own fields under Advanced), its review
   // in the order preview card, a target in R.

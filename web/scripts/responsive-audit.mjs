@@ -21,7 +21,7 @@
 import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
+import { drawingTextTab, mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -423,6 +423,8 @@ const SCENES = [
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
     await page.waitForTimeout(800);
   }, { doc: workspaceWith({ type: 'chart' }) }],
+  // A drawing's settings on the Text tab: colour, size, Bold and Italic, its text and the two alignment lists.
+  ['drawing-text', '.dsettings', drawingTextTab, { doc: workspaceWith({ type: 'chart' }) }],
   // The chart's style menu, Volume candles among the styles.
   ['chart-style-menu', '.chartcol .type-menu', click('.chartcol .chart-type'), { doc: workspaceWith({ type: 'chart', volCandles: true }) }],
   // The paper order ticket over a stock's chart (trade/ChartTrade, docs/design/order-ticket.md): the full ticket from
