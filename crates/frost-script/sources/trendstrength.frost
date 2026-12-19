@@ -6,9 +6,11 @@
 // slowest least in front. Their average
 // gives the state in the corner (bullish momentum accelerating or fading,
 // bearish momentum weakening or strengthening) and a dot on its 52-week
-// (252-bar) high and low. Each new 52-week high or low and each change of state
+// (252-bar) high and low, and a 50 EMA of it is drawn as a line over the
+// areas, as RSI Ribbon's EMA of its RSI 2 (optionally smoothed again, by an
+// EMA or SMA; "Show EMA" off takes it away). Each new 52-week high or low and each change of state
 // is an alert(…). A port of the TW - Trend Strength Pine script.
-// Timeframe: the slopes, their average, its 52-week dots, the state and the
+// Timeframe: the slopes, their average, its EMA, its 52-week dots, the state and the
 // alerts of another timeframe's candles (any of TradingView's), as Pine's
 // request.security gives them with lookahead off: on past bars the candle
 // before until the last bar of each, on the newest the one forming. A dot and
@@ -16,7 +18,10 @@
 // Colours: the theme's up and down ramps (Settings, Theme, Indicator colours):
 // on a dark chart pale to deep, the TradingView "Dark" set's way, on a light
 // one deep to pale, its "Light" set's; the state's box in the theme's up and
-// down, faded while fading or weakening.
+// down, faded while fading or weakening; the EMA in the theme's foreground
+// line colour, as RSI Ribbon's.
+// The EMA's settings come after the timeframe: a chart saved before them keeps
+// its settings and takes their defaults.
 pane own
 input ema1_len = 21 min 1 max 1000 "EMA 1 length"
 input ema2_len = 30 min 1 max 1000 "EMA 2 length"
@@ -27,6 +32,11 @@ input show_slope_dots = true "Show 52-week high and low dots"
 input dot_high_color = themehigh "52-week high dot"
 input dot_low_color = themelow "52-week low dot"
 input resolution = timeframe("") "Timeframe"
+input ema_len = 50 min 1 max 1000 "EMA length (of the average slope)"
+input ema_smooth_type = "None" from "None", "EMA", "SMA" "EMA smoothing"
+input ema_smooth_len = 2 min 1 max 100 "EMA smoothing length"
+input show_ema = true "Show EMA"
+input ema_color = themefore "EMA line"
 
 title("Trend Strength" + (resolution == "" ? "" : " · " + resolution))
 
@@ -38,6 +48,13 @@ fn slope(len) {
 }
 fn average() {
   return (slope(ema1_len) + slope(ema2_len) + slope(ema3_len) + slope(ema4_len)) / 4
+}
+fn smoothed(x, kind, len) {
+  return kind == "EMA" ? ema(x, len) : kind == "SMA" ? sma(x, len) : x
+}
+// The average's EMA, smoothed as set: on the timeframe's candles, so a week's is the weekly chart's own.
+fn averageEma() {
+  return smoothed(ema(average(), ema_len), ema_smooth_type, ema_smooth_len)
 }
 // On one candle, as one number: the state (0 to 3, as the four are written below),
 // 4 its 52-week (252-candle) high, 8 its low, 16 times the state shown in the
@@ -59,6 +76,7 @@ smooth3 = security(resolution, slope(ema3_len))
 smooth4 = security(resolution, slope(ema4_len))
 avg_slope = (smooth1 + smooth2 + smooth3 + smooth4) / 4
 code = security(resolution, reading())
+avg_ema = security(resolution, averageEma())
 slope_state = code % 4
 // The first bar a candle's value shows on: its dots and alerts there alone.
 fresh = isna(code[1]) or floor(code / 64) != floor(code[1] / 64)
@@ -75,6 +93,8 @@ plot(smooth1, "EMA 1", smooth1 >= 0 ? themebull1 : themebear1, 2, area)
 plot(smooth2, "EMA 2", smooth2 >= 0 ? themebull2 : themebear2, 2, area)
 plot(smooth3, "EMA 3", smooth3 >= 0 ? themebull3 : themebear3, 2, area)
 plot(smooth4, "EMA 4", smooth4 >= 0 ? themebull4 : themebear4, 2, area)
+// Over the areas, under the dots.
+plot(show_ema ? avg_ema : na, "EMA", ema_color, 2)
 plot(show_slope_dots and is_highest_avg ? avg_slope : na, "52W high", dot_high_color, 4, dots)
 plot(show_slope_dots and is_lowest_avg ? avg_slope : na, "52W low", dot_low_color, 4, dots)
 
