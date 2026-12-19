@@ -30,6 +30,10 @@
  * - The info box's fields: its legend row's gear opens a box per field; RVol
  *   and Sector turned off leave the box and the rest stay; kept after a
  *   reload; Reset to default brings them back; every field off hides the box.
+ * - Drawing text: a horizontal ray's text set to "Previous ATH", Top + Right,
+ *   Bold, is saved so and drawn over the ray at the right edge; a Text
+ *   drawing is picked by its words and dragged ~100px (its anchor moves),
+ *   and once locked it stays put.
  *
  * - The Screener's Export: a picture (2×, the theme's colours, named for the
  *   screen and day), its strongest 1M cell tinted with up's colour, and a CSV of
@@ -90,7 +94,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * by `answer(path, body, n)` (n: how many times that path was posted) with
  * each body kept in `sent[path]`.
  */
-async function open(browser, panel, answer, extraInit) {
+async function open(browser, panel, answer, extraInit, before) {
   const context = await browser.newContext({ viewport: { width: 1500, height: 1000 }, acceptDownloads: true });
   await mockRoutes(context, BASE);
   const sent = {};
@@ -117,6 +121,7 @@ async function open(browser, panel, answer, extraInit) {
     },
     [workspace(panel), extraInit ?? {}],
   );
+  await before?.(context);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -713,9 +718,150 @@ async function infoBoxFields(browser) {
   await context.close();
 }
 
+/** The drawings a flow's server keeps: listed, created and changed as the server does. */
+function drawingStore() {
+  const list = [];
+  return {
+    list,
+    before: (context) =>
+      context.route('**/api/drawings?**', (route) =>
+        route.request().method() === 'GET' ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ count: list.length, drawings: list }) }) : route.fallback(),
+      ),
+    answer: (path, body) => {
+      if (path === '/api/drawings') {
+        const d = { id: list.length + 1, market: MOCK_STOCK, timeframe: '1d', label: null, style: {}, createdAt: Date.now(), ...body };
+        list.push(d);
+        return { body: { drawing: d } };
+      }
+      const m = /^\/api\/drawings\/(\d+)$/.exec(path);
+      const d = m && list.find((x) => x.id === Number(m[1]));
+      if (!d) return null;
+      Object.assign(d, body?.points ? { points: body.points } : {}, body && 'label' in body ? { label: body.label } : {}, body?.style ? { style: body.style } : {});
+      return { body: { drawing: d } };
+    },
+  };
+}
+
+async function drawingText(browser) {
+  const store = drawingStore();
+  const { context, page, sent, errors } = await open(browser, { type: 'chart' }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const away = () => page.mouse.move(box.x + box.width / 2, box.y - 40);
+  // Nothing chosen, the pointer off the chart: only the text differs between two.
+  const shot = async () => {
+    await page.mouse.click(box.x + 30, box.y + box.height - 60);
+    await away();
+    await page.waitForTimeout(400);
+    return page.locator('.chartcol .canvasbox').first().screenshot();
+  };
+  // A horizontal ray (Alt+J) a third of the way in, under the info box.
+  const [x0, y0] = [box.x + box.width * 0.3, box.y + box.height * 0.55];
+  await page.mouse.click(box.x + 30, box.y + box.height - 60);
+  await page.keyboard.press('Alt+KeyJ');
+  await page.mouse.click(x0, y0);
+  await page.waitForTimeout(600);
+  const ray = store.list.find((d) => d.kind === 'ray');
+  check('drawing text: a horizontal ray drawn and saved', !!ray, JSON.stringify(sent['/api/drawings'] ?? []));
+  const before = await shot();
+  // Its settings by a double click on it; the Text tab: text, Top, Right, Bold.
+  await page.mouse.dblclick(x0 + 120, y0);
+  await page.waitForSelector('.dsettings', { timeout: 4000 });
+  await page.locator('.dsettings .tabs button, .dsettings [role="tab"]', { hasText: 'Text' }).first().click();
+  const tab = page.locator('.dsettings');
+  check('drawing text: the Text tab has B and I toggles and two alignment lists', (await tab.locator('button[aria-pressed]').count()) === 2 && (await tab.locator('select[aria-label="Vertical alignment"], select[aria-label="Horizontal alignment"]').count()) === 2);
+  await tab.locator('textarea').fill('Previous ATH');
+  await tab.locator('select[aria-label="Vertical alignment"]').selectOption('top');
+  await tab.locator('select[aria-label="Horizontal alignment"]').selectOption('right');
+  await tab.locator('button[aria-label="Bold"]').click();
+  check('drawing text: Bold reads as pressed', (await tab.locator('button[aria-label="Bold"]').getAttribute('aria-pressed')) === 'true');
+  await tab.locator('footer .dbtn.primary').click();
+  await page.waitForTimeout(800);
+  const saved = store.list.find((d) => d.kind === 'ray');
+  check(
+    'drawing text: saved with its text, Top, Right and Bold',
+    saved?.label === 'Previous ATH' && saved.style.textV === 'top' && saved.style.textH === 'right' && saved.style.bold === true,
+    JSON.stringify({ label: saved?.label, style: saved?.style }),
+  );
+  // Where it is drawn: what changed on the chart, over the ray, by the right edge.
+  const after = await shot();
+  const at = await page.evaluate(
+    async ([a, b, line, from]) => {
+      const load = async (b64) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${b64}`;
+        await img.decode();
+        const c = document.createElement('canvas');
+        [c.width, c.height] = [img.width, img.height];
+        const k = c.getContext('2d');
+        k.drawImage(img, 0, 0);
+        return k.getImageData(0, 0, img.width, img.height);
+      };
+      const [p, q] = [await load(a), await load(b)];
+      let [l, t, r, bt] = [Infinity, Infinity, -1, -1];
+      for (let y = Math.max(0, line - 40); y < Math.min(p.height, line + 40); y++)
+        for (let x = 0; x < p.width; x++) {
+          const i = (y * p.width + x) * 4;
+          if (Math.abs(p.data[i] - q.data[i]) + Math.abs(p.data[i + 1] - q.data[i + 1]) + Math.abs(p.data[i + 2] - q.data[i + 2]) > 60) [l, t, r, bt] = [Math.min(l, x), Math.min(t, y), Math.max(r, x), Math.max(bt, y)];
+        }
+      return { l, t, r, b: bt, w: p.width, from };
+    },
+    [before.toString('base64'), after.toString('base64'), Math.round(y0 - box.y), Math.round(x0 - box.x)],
+  );
+  check('drawing text: drawn over the ray (its bottom above the line)', at.b >= 0 && at.b <= Math.round(y0 - box.y) && at.t > Math.round(y0 - box.y) - 30, JSON.stringify(at));
+  check('drawing text: at the right, by the price scale, not by the ray’s start', at.l > at.from + 150 && at.r > at.w * 0.75 && at.r - at.l > 60, JSON.stringify(at));
+
+  // A Text drawing (Alt+N): typed, then picked by its words and dragged ~100px.
+  const [tx, ty] = [box.x + box.width * 0.25, box.y + box.height * 0.65];
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Alt+KeyN');
+  await page.mouse.click(tx, ty);
+  await page.waitForSelector('.dialog input.q, .dialog textarea.q', { timeout: 4000 });
+  await page.locator('.dialog .q').fill('Breakout zone here');
+  await page.locator('.dialog button[type="submit"]').click();
+  await page.waitForTimeout(700);
+  const note = store.list.find((d) => d.kind === 'text');
+  check('drawing text: a Text drawing placed', !!note && note.label === 'Breakout zone here', JSON.stringify(note));
+  const anchor = note && { ...note.points[0] };
+  // Its words run right of the anchor: picked well past it, then dragged.
+  const [wx, wy] = [tx + 90, ty - 9];
+  await page.mouse.click(wx, wy);
+  await page.waitForTimeout(300);
+  const drag = async () => {
+    await page.mouse.move(wx, wy);
+    await page.mouse.down();
+    for (let i = 1; i <= 10; i++) await page.mouse.move(wx + i * 10, wy + i * 2);
+    await page.mouse.up();
+    await page.waitForTimeout(700);
+  };
+  await drag();
+  const moved = store.list.find((d) => d.kind === 'text');
+  check('drawing text: dragged by its words, its anchor moves right', !!moved && moved.points[0].time > anchor.time, JSON.stringify({ was: anchor, now: moved?.points[0] }));
+  // Locked from its toolbar: a drag leaves it where it is.
+  const lock = page.locator('.chartcol button.lock[aria-pressed]').first();
+  await page.mouse.click(wx + 100, wy + 20);
+  await page.waitForTimeout(300);
+  await lock.click({ timeout: 3000 });
+  await page.waitForTimeout(600);
+  const held = { ...store.list.find((d) => d.kind === 'text').points[0] };
+  check('drawing text: locked from its toolbar', store.list.find((d) => d.kind === 'text').style.locked === true);
+  const [lx, ly] = [wx + 100, wy + 20];
+  await page.mouse.move(lx, ly);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(lx + i * 10, ly);
+  await page.mouse.up();
+  await page.waitForTimeout(700);
+  const still = store.list.find((d) => d.kind === 'text').points[0];
+  check('drawing text: a locked text stays put', still.time === held.time && still.price === held.price, JSON.stringify({ held, still }));
+  check('drawing text: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** `--only <name>`: the flows whose name holds it. */
+const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText]]) {
+    if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
     } catch (e) {
