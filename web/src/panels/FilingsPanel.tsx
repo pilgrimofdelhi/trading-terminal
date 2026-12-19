@@ -34,6 +34,9 @@ interface Sources {
   nse_refusing?: boolean;
   bse_refusing?: boolean;
   screener_followed?: number;
+  /** The exchanges' RSS feeds look whole: no long error, items on a trading day. */
+  nse_rss_ok?: boolean;
+  bse_rss_ok?: boolean;
 }
 
 export const FILING_KINDS: { id: string; label: string }[] = [
@@ -66,11 +69,13 @@ async function ask(url: string): Promise<Filing[]> {
   return body.filings;
 }
 
-/** Which exchanges turn the server away, in words, or null while both answer. */
+/** Which exchanges turn the server away and whether a feed has gaps, in words; null while all is well. */
 export function refusingNote(s: Sources | undefined): string | null {
-  if (!s || (!s.nse_refusing && !s.bse_refusing)) return null;
+  if (!s) return null;
+  const gap = s.nse_rss_ok === false || s.bse_rss_ok === false ? ' An exchange feed is failing or empty today: there may be gaps.' : '';
+  if (!s.nse_refusing && !s.bse_refusing) return gap.trim() || null;
   const who = s.nse_refusing && s.bse_refusing ? 'The exchanges are' : s.nse_refusing ? 'NSE is' : 'BSE is';
-  return `${who} refusing the server; announcements come from screener.in for followed stocks${s.screener_followed ? ` (${s.screener_followed})` : ''}.`;
+  return `${who} refusing the server; announcements come from their RSS feeds and screener.in for followed stocks${s.screener_followed ? ` (${s.screener_followed})` : ''}.${gap}`;
 }
 
 /** The filing's stock: as the server placed it, else (an NSE filing) by its ticker. */
