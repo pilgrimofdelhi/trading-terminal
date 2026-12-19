@@ -27,6 +27,10 @@
  *   then across the bars, the rows keep their boxes, the buttons stay put, and
  *   only the figures' text changes (no rows or spans built again).
  *
+ * - The info box's fields: its legend row's gear opens a box per field; RVol
+ *   and Sector turned off leave the box and the rest stay; kept after a
+ *   reload; Reset to default brings them back; every field off hides the box.
+ *
  * - The Screener's Export: a picture (2×, the theme's colours, named for the
  *   screen and day), its strongest 1M cell tinted with up's colour, and a CSV of
  *   the list as shown; a long list in pages.
@@ -643,9 +647,75 @@ async function screenerExport(browser) {
   await context.close();
 }
 
+/**
+ * The info box's fields (components/InfoBoxSettings): from the gear on its
+ * legend row, RVol and Sector turned off leave the box, the other rows stay,
+ * the choice goes to the server with the workspace and is there after a
+ * reload; Reset to default brings them back; every field off hides the box and
+ * the legend row says so.
+ */
+async function infoBoxFields(browser) {
+  const { context, page, sent, errors } = await open(browser, { ...CHART, legendShut: false }, async () => null);
+  const infoRow = () => page.locator('.chartcol .legend .layer', { hasText: 'Info box' }).first();
+  const rowsNow = () => page.evaluate(() => [...document.querySelectorAll('.chartcol .stock-info .si-row > span:first-child')].map((s) => s.textContent));
+  const sectorNow = () => page.evaluate(() => document.querySelector('.chartcol .stock-info .si-class')?.textContent ?? null);
+  const gear = async () => {
+    await infoRow().hover();
+    await infoRow().locator('button[aria-label="Settings"]').click({ timeout: 6000 });
+    await page.waitForSelector('.info-settings', { timeout: 6000 });
+  };
+  const field = (key) => page.locator(`.info-settings .dplot[data-field="${key}"] input[type="checkbox"]`);
+  await page.waitForSelector('.chartcol .stock-info .si-row', { timeout: 10_000 });
+  const before = await rowsNow();
+  const sectorBefore = await sectorNow();
+  check('info box: shows RVol and the sector to begin with', before.includes('RVol') && !!sectorBefore && sectorBefore !== '—', `${before.join(', ')} · ${sectorBefore}`);
+  await gear();
+  const listed = await page.locator('.info-settings .dplot').count();
+  check('info box: the settings list a box per field, every one ticked', listed === 20 && (await page.locator('.info-settings .dplot input:checked').count()) === 20, `${listed}`);
+  check('info box: each field says what it is', (await page.locator('.info-settings .dplot label[data-tip]').count()) === 20);
+  await field('RVol').uncheck();
+  // By keyboard: the focus on Sector's box, Space unticks it.
+  await field('sector').focus();
+  await page.keyboard.press('Space');
+  await page.waitForTimeout(300);
+  const after = await rowsNow();
+  check('info box: RVol leaves the box, the other rows stay', !after.includes('RVol') && after.length === before.length - 1 && before.filter((l) => l !== 'RVol').every((l, i) => after[i] === l), after.join(', '));
+  check('info box: the sector line is left empty', (await sectorNow()) === '');
+  await page.locator('.info-settings footer .dbtn.primary').click();
+  await page.waitForTimeout(1500);
+  const puts = sent['/api/workspaces/default'] ?? [];
+  check('info box: the choice goes with the workspace', puts.some((b) => ['RVol', 'sector'].every((k) => b?.doc?.infoBox?.hidden?.includes(k))), `${puts.length} saves`);
+  await page.reload();
+  await page.waitForSelector('.chartcol .stock-info .si-row', { timeout: 15_000 });
+  await page.waitForTimeout(1200);
+  const reloaded = await rowsNow();
+  check('info box: after a reload RVol and the sector are still off', !reloaded.includes('RVol') && reloaded.length === after.length && (await sectorNow()) === '', reloaded.join(', '));
+  await gear();
+  check('info box: and their boxes still unticked', !(await field('RVol').isChecked()) && !(await field('sector').isChecked()) && (await field('RS').isChecked()));
+  // A row moved up: the box follows.
+  await page.locator('.info-settings .dplot[data-field="ATR"] button.up').click();
+  await page.waitForTimeout(200);
+  const moved = await rowsNow();
+  check('info box: a row moved up moves in the box', moved.indexOf('ATR') === moved.indexOf('ADR') - 1, moved.join(', '));
+  await page.locator('.info-settings footer .dbtn', { hasText: 'Reset to default' }).click();
+  await page.waitForTimeout(300);
+  check('info box: Reset to default brings them back, in the box’s own order', JSON.stringify(await rowsNow()) === JSON.stringify(before) && (await sectorNow()) === sectorBefore, (await rowsNow()).join(', '));
+  // Every field off: no box, and the legend row says why.
+  for (const box of await page.locator('.info-settings .dplot input[type="checkbox"]').all()) await box.uncheck();
+  await page.waitForTimeout(300);
+  check('info box: every field off hides the box', (await page.locator('.chartcol .stock-info').count()) === 0);
+  check('info box: and its legend row says “(no fields)”', /\(no fields\)/.test(await infoRow().innerText()), await infoRow().innerText());
+  // Escape is Cancel: back to the choice the settings opened with (RVol and Sector off), the reset undone too.
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  check('info box: Escape cancels, back to the choice it opened with', (await page.locator('.info-settings').count()) === 0 && JSON.stringify(await rowsNow()) === JSON.stringify(reloaded) && (await sectorNow()) === '', (await rowsNow()).join(', '));
+  check('info box: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields]]) {
     try {
       await flow(browser);
     } catch (e) {

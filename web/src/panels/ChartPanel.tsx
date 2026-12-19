@@ -41,6 +41,7 @@ import { watchRvol, withLiveRvol, type RvolReading } from '../lib/rvol';
 import { authHeaders, session } from '../lib/owner';
 import { loadMtf, mtfChip, mtfOf } from '../lib/mtf';
 import { financialsOf, keyFigures } from '../lib/financials';
+import { shownFacts } from '../lib/info-fields';
 import { calendarOf, nextResults, whenFrom } from '../lib/calendar';
 /** Loaded once a watermark is turned on: most charts never need it. */
 const Watermark = lazy(() => import('../components/Watermark'));
@@ -90,6 +91,7 @@ const TradeMenu = lazy(() => import('../trade/ChartTrade').then((m) => ({ defaul
 const PhoneDesktops = lazy(() => import('../components/Desktops').then((m) => ({ default: m.PhoneDesktops })));
 const DrawingSettings = lazy(() => import('../components/DrawingSettings').then((m) => ({ default: m.DrawingSettings })));
 const StudySettings = lazy(() => import('../components/StudySettings').then((m) => ({ default: m.StudySettings })));
+const InfoBoxSettings = lazy(() => import('../components/StudySettings').then((m) => ({ default: m.InfoBoxSettings })));
 const AlertStyleSettings = lazy(() => import('../components/AlertStyleSettings').then((m) => ({ default: m.AlertStyleSettings })));
 const ORDER_MOVES: [OrderMove, string][] = [
   ['front', 'Bring to front'],
@@ -550,6 +552,14 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     () => (!props.panel.infoShut && stockExchange(market()) ? true : null),
     () => calendarOf().catch(() => []),
   );
+  // Which of its fields the box shows, one choice for every chart (lib/info-fields, the Info box row's gear).
+  const infoOn = (field: string) => !doc.infoBox?.hidden.includes(field);
+  const infoRows = () => {
+    const h = stockHealth();
+    return h ? shownFacts([...withLiveRvol(withCircuit(facts(h), circuitAnswer(), price()?.price), liveRvol()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : []), ...[resultsFact(eventList())].filter((f): f is NonNullable<typeof f> => f !== null), ...nextResultsFact()], doc.infoBox) : [];
+  };
+  /** Nothing left to show, every field turned off: the box hides itself and its legend row says so. */
+  const infoEmpty = () => !!stockHealth() && !infoRows().length && !infoOn('sector') && !(infoOn('mtf') && mtfState());
   const nextResultsFact = () => {
     const m = nextResults(meetings.error ? [] : (meetings() ?? []), market());
     return m ? [{ label: 'Next results', value: whenFrom(m.at), tip: `NSE lists its board meeting: ${m.purpose}`, tone: 'up' as const }] : [];
@@ -2632,12 +2642,13 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             {(d) => <DrawingToolbar drawing={d()} onRestyle={(patch) => restyle(d(), patch)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
           </Show>
           {/* An Indian stock's info box, top right of the price pane (lib/stock-info); "Info" in the header shows and hides it. */}
-          <Show when={!props.panel.infoShut && stockHealth()}>
+          <Show when={!props.panel.infoShut && !infoEmpty() && stockHealth()}>
             {(h) => (
               <div class="stock-info" style={infoBoxPlace(props.panel.axisLeft || axisX() <= 0 ? '8px' : `${(box?.clientWidth ?? 0) - axisX() + 8}px`)} onPointerDown={(e) => e.stopPropagation()}>
                 <div class="si-head">
-                  <span class="si-class" data-tip={(h().themes ?? []).length ? `Themes: ${(h().themes ?? []).join(', ')}` : 'Sector · industry'}>{classLine(h()) || '—'}</span>
-                  <Show when={mtfState()}>
+                  {/* Left empty when turned off: it still holds the close button to the right. */}
+                  <span class="si-class" data-tip={!infoOn('sector') ? undefined : (h().themes ?? []).length ? `Themes: ${(h().themes ?? []).join(', ')}` : 'Sector · industry'}>{infoOn('sector') ? classLine(h()) || '—' : ''}</span>
+                  <Show when={infoOn('mtf') && mtfState()}>
                     {(c) => (
                       <span class="mtf-chip" classList={{ 'mtf-on': c().on, 'mtf-off': !c().on }} data-tip={c().tip}>
                         {c().text}
@@ -2648,7 +2659,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                     <Icon name="close" size={9} />
                   </button>
                 </div>
-                <For each={[...withLiveRvol(withCircuit(facts(h()), circuitAnswer(), price()?.price), liveRvol()), ...(financials()?.market === market() ? keyFigures(financials()!.company) : []), ...[resultsFact(eventList())].filter((f): f is NonNullable<typeof f> => f !== null), ...nextResultsFact()]}>
+                <For each={infoRows()}>
                   {(f) => (
                     <div class="si-row" data-tip={f.tip}>
                       <span>{tl(f.label)}</span>
@@ -2818,7 +2829,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               <For each={layers()}>{(layer) => <LayerRow label={named(layerLabel(layer.id, layer.label))} off={hidden().has(layer.id) || chartView().hideIndicators} locked={chartView().lockIndicators} onToggle={() => toggleLayer(layer.id)} onRemove={() => removeLayer(layer.id)} onSettings={() => editStudy(layer.id)} />}</For>
               {/* An Indian stock's info box, turned on and off from its eye like an indicator. */}
               <Show when={stockExchange(market())}>
-                <LayerRow label={tl('Info box')} off={!!props.panel.infoShut} locked={chartView().lockIndicators} onToggle={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })} />
+                <LayerRow label={!props.panel.infoShut && infoEmpty() ? 'Info box (no fields)' : 'Info box'} off={!!props.panel.infoShut} locked={chartView().lockIndicators} onToggle={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })} onSettings={() => editStudy('@info')} />
               </Show>
             </Show>
             <For each={props.panel.legendShut ? [] : topStudies().map((s) => s.id)}>{studyRow}</For>
@@ -3162,7 +3173,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       </div>
 
       <Show when={studyEditing()?.panelId === id && studyEditing()!.id} keyed>
-        {(target) => <StudySettings panel={props.panel} target={target} meta={(study) => studies().find((s) => s.id === study)} anchor={box} onClose={() => setStudyEditing(null)} />}
+        {/* The info box's fields open here too, as its gear's: one settings box at a time. */}
+        {(target) => target === '@info' ? <InfoBoxSettings anchor={box} onClose={() => setStudyEditing(null)} /> : <StudySettings panel={props.panel} target={target} meta={(study) => studies().find((s) => s.id === study)} anchor={box} onClose={() => setStudyEditing(null)} />}
       </Show>
       <Show when={settingsOpen()}>
         <ChartSettings panel={props.panel} auto={autoScale()} autoScale={() => send({ t: 'autoScale', id: sid })} onClose={() => setSettingsOpen(false)} />

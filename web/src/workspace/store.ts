@@ -12,6 +12,7 @@ import { readJson, readPref, writePref } from '../lib/prefs';
 import { activate, indiaWorkspace, panelTimeframe, tabsOf, validate, type ChartPanelState, type LinkColor, type Panel, type SyncState, type WorkspaceDoc } from './model';
 import { aheadOf, keepMarkets, merge, merge3, moveTo, pack, sameDoc, unpack, type MergeWatch } from './desktops';
 import { allTimeframes } from '../lib/timeframes';
+import type { InfoPrefs } from '../lib/info-fields';
 import { ensureWatch, type WatchStore } from '../lib/watch-store';
 
 const LOCAL_KEY = 'workspace';
@@ -360,6 +361,12 @@ export function setThemeValue(key: string, value: string | null): void {
 /** The reader's saved colours ("My colours", lib/saved-colours), shared by every colour picker. */
 export function setSavedColours(list: string[]): void {
   setDoc('colours', list);
+  touched();
+}
+
+/** Every chart's info box fields (lib/info-fields); the default leaves nothing stored. */
+export function setInfoBox(prefs: InfoPrefs): void {
+  setDoc('infoBox', prefs.hidden.length || prefs.order.length ? prefs : undefined);
   touched();
 }
 

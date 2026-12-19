@@ -32,6 +32,8 @@ const PATTERNS = [
   ['2', 'Dotted'],
 ] as const;
 const DIALOG_WIDTH = 390;
+/** In this chunk, not one of its own: the chart's info box settings (components/InfoBoxSettings). */
+export { default as InfoBoxSettings } from './InfoBoxSettings';
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 /** The last price line's colours, left empty, are the candles' own. */
 const UNSET: Record<string, string> = { lastUp: 'bull', lastDown: 'bear' };
