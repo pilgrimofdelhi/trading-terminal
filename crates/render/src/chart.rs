@@ -7147,6 +7147,36 @@ mod tests {
     }
 
     #[test]
+    fn a_text_is_picked_by_its_words_and_dragged_anywhere_unless_locked() {
+        let mut c = chart();
+        let at = Anchor { time: c.times[400], price: c.panes[0].scale.price(200.0) };
+        let x = c.time.x(400.0) as f32;
+        let mut note = DrawingShape::new(Some(5), DrawingKind::Text, vec![at]);
+        note.label = Some("Previous ATH breakout".into());
+        note.style = DrawingStyle::from_pairs([("textSize", "14")]);
+        c.set_drawings(vec![note.clone()]);
+        c.render(1_800_000_000_000);
+        // On the words' far end, well past the anchor: what stopped it being picked before.
+        let (wx, wy) = (x + 6.0 + 18.0 * 14.0 * 0.6, 193.0);
+        assert_eq!(c.drawing_at(wx, wy), Some(5), "its words are its body");
+        assert_eq!(c.drawing_at(wx + 60.0, wy), None, "past them, nothing");
+        assert_eq!(c.drawing_at(x + 40.0, 230.0), None, "under it, nothing");
+        click(&mut c, wx, wy);
+        assert_eq!(c.take_events(), vec![Event::SelectionChanged(Some(5))]);
+        c.pointer_down(wx, wy, 0);
+        c.pointer_move(wx + 100.0, wy + 40.0);
+        c.pointer_up(wx + 100.0, wy + 40.0);
+        let Some(Event::DrawingChanged { id: 5, points }) = c.take_events().into_iter().find(|e| matches!(e, Event::DrawingChanged { .. })) else { panic!("no move") };
+        assert!(points[0].time > at.time && points[0].price < at.price, "moved right and down: {points:?}");
+
+        // Locked, it is not picked, so not moved.
+        note.style = DrawingStyle::from_pairs([("textSize", "14"), ("locked", "1")]);
+        c.set_drawings(vec![note]);
+        c.render(1_800_000_000_000);
+        assert_eq!(c.drawing_at(wx, wy), None);
+    }
+
+    #[test]
     fn a_drawing_moves_by_dragging_it_and_reshapes_by_its_handles() {
         let mut c = chart();
         let (a, b) = (Anchor { time: c.times[400], price: c.panes[0].scale.price(200.0) }, Anchor { time: c.times[450], price: c.panes[0].scale.price(150.0) });

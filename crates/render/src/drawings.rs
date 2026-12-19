@@ -2292,6 +2292,50 @@ fn run_to(entry: f64, end: f64, qty: f64, legs: &[(u8, f64, f64)], dir: f64) -> 
     (proceeds - cost) * dir
 }
 
+/// A monospace glyph's width for its size: the text layer's font is a
+/// monospace stack, about 0.6 of its size wide, a touch more in bold.
+fn glyph_px(size: f32, bold: bool) -> f32 {
+    size * if bold { 0.64 } else { 0.6 }
+}
+
+/// Where a text drawing's words are on screen, as `paint` lays them out:
+/// `(left, top, right, bottom)`, with their background's padding. For the
+/// text, a callout, a comment and a signpost; `None` with nothing written.
+pub fn text_box(d: &Placed<'_>) -> Option<(f32, f32, f32, f32)> {
+    let text = d.shape.label.as_deref().filter(|t| !t.trim().is_empty())?;
+    let style = &d.shape.style;
+    let (x, y) = *d.points.first()?;
+    let lines: Vec<&str> = text.split('\n').collect();
+    let n = lines.len() as f32;
+    let widest = |size: f32| lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * glyph_px(size, style.bold);
+    match d.shape.kind {
+        DrawingKind::Text => {
+            let size = style.text_size.unwrap_or(12.0);
+            Some((x, y - 2.0 - (n - 1.0) * (size + 4.0) - size, x + 6.0 + widest(size), y + 2.0))
+        }
+        DrawingKind::Callout => {
+            let (bx, by) = *d.points.get(1)?;
+            let size = style.text_size.unwrap_or(10.0);
+            Some((bx - 3.0, by - size / 2.0 - 2.0, bx + widest(size) + 3.0, by + (n - 1.0) * (size + 4.0) + size / 2.0 + 2.0))
+        }
+        DrawingKind::Comment | DrawingKind::Signpost => {
+            // One line, as the canvas draws it.
+            let size = style.text_size.unwrap_or(10.0);
+            let w = text.chars().count() as f32 * glyph_px(size, style.bold);
+            let (left, bottom) = if d.shape.kind == DrawingKind::Comment { (x, y - 10.0) } else { (x - w / 2.0, y - 30.0) };
+            Some((left - 3.0, bottom - size - 4.0, left + w + 3.0, bottom))
+        }
+        _ => None,
+    }
+}
+
+/// How far a point is from a box; none inside it.
+fn box_distance(p: (f32, f32), (l, t, r, b): (f32, f32, f32, f32)) -> f32 {
+    let dx = (l - p.0).max(p.0 - r).max(0.0);
+    let dy = (t - p.1).max(p.1 - b).max(0.0);
+    dx.hypot(dy)
+}
+
 /// How far the pointer is from a drawing, in pixels — zero inside a filled
 /// shape that is picked by its body.
 pub fn distance(d: &Placed<'_>, cursor: (f32, f32), plot: Rect) -> f32 {
@@ -2384,7 +2428,13 @@ pub fn distance(d: &Placed<'_>, cursor: (f32, f32), plot: Rect) -> f32 {
         }
         DrawingKind::Signpost | DrawingKind::Comment => {
             let (x, y) = d.points[0];
-            ((cursor.0 - x).hypot(cursor.1 - (y - 22.0)) - 18.0).max(0.0)
+            let body = text_box(d).map_or(f32::INFINITY, |b| box_distance(cursor, b));
+            ((cursor.0 - x).hypot(cursor.1 - (y - 22.0)) - 18.0).max(0.0).min(body)
+        }
+        // Its words, as wide and as many lines as they are drawn, and its anchor.
+        DrawingKind::Text => {
+            let (x, y) = d.points[0];
+            text_box(d).map_or(f32::INFINITY, |b| box_distance(cursor, b)).min((cursor.0 - x).hypot(cursor.1 - y))
         }
         DrawingKind::Regression | DrawingKind::Flat | DrawingKind::Disjoint | DrawingKind::Pitchfork | DrawingKind::Schiff | DrawingKind::ModSchiff | DrawingKind::FibFan | DrawingKind::GannBox | DrawingKind::GannFan => match figure(d) {
             Some((lines, band)) => {
@@ -2409,6 +2459,7 @@ pub fn distance(d: &Placed<'_>, cursor: (f32, f32), plot: Rect) -> f32 {
         DrawingKind::Marker | DrawingKind::PriceNote | DrawingKind::Callout if d.points.len() >= 2 => {
             let (a, b) = (d.points[0], d.points[1]);
             let tag = if kind == DrawingKind::Marker { f32::INFINITY } else { ((cursor.0 - b.0).hypot(cursor.1 - b.1) - 16.0).max(0.0) };
+            let tag = tag.min(text_box(d).map_or(f32::INFINITY, |bx| box_distance(cursor, bx)));
             distance_to_segment(cursor, a, b).min(tag)
         }
         DrawingKind::Vertical => (cursor.0 - d.points[0].0).abs(),
