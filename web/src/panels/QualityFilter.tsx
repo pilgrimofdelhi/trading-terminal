@@ -8,16 +8,19 @@
  */
 import { createResource, For, Show } from 'solid-js';
 import { HowQuality } from '../components/QualityParts';
-import { type Cell, pct, qualityReport } from '../lib/quality';
+import { type Cell, pct, qualityReport, sureOf } from '../lib/quality';
 import '../components/quality.css';
 
 const rTxt = (r: number | null) => (r == null ? '–' : `${r > 0 ? '+' : ''}${r.toFixed(2)}R`);
 const retTxt = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(1)}%`;
 const day = (ms: number | null | undefined) => (ms ? new Date(ms).toLocaleDateString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' }) : '–');
 
-/** Better than the whole screen's setups, with enough of them to say so. */
-const better = (c: Cell, all: Cell) => c.n >= 30 && c.r != null && all.r != null && c.r > all.r;
-const worse = (c: Cell, all: Cell) => c.n >= 30 && c.r != null && all.r != null && c.r < all.r;
+/**
+ * Clearly better (or worse) than the rest of the screen's setups: the server's test, which allows for every cell of
+ * the table being looked at, so the best-looking threshold of a screen is not green by luck alone. A cell the server
+ * did not mark (an older report) stays plain.
+ */
+const cellTip = (c: Cell, s: number) => `${c.n} setups, ${pct(c.hit)} worked${c.n >= 30 && s === 0 ? ' · not clearly different from the screen’s other setups: with this many cells to compare, a gap this size can be luck' : ''}`;
 
 export default function QualityFilter() {
   const [got] = createResource(() => qualityReport());
@@ -79,7 +82,7 @@ export default function QualityFilter() {
             </div>
             <Show when={r().thresholds.length && r().filter.length}>
               <h4 class="q-h">Trading only Quality ≥ X: the average result per screen</h4>
-              <p class="el-dim q-p">Each trade bought at the next open, out at +2× ATR, −1× ATR or after 10 sessions, after Edge Lab’s slippage and charges. Green: better than the screen’s every setup (30 trades or more); the small number is how many.</p>
+              <p class="el-dim q-p">Each trade bought at the next open, out at +2× ATR, −1× ATR or after 10 sessions, after Edge Lab’s slippage and charges. Green: clearly better than the screen’s other setups, even allowing for picking among every cell here (red: clearly worse); plain: could be luck. The small number is how many.</p>
               <div class="el-scroll">
                 <table class="el-table q-mx">
                   <thead>
@@ -98,8 +101,8 @@ export default function QualityFilter() {
                             {rTxt(f.all.r)} <span class="el-dim">{f.all.n}</span>
                           </td>
                           <For each={f.by}>
-                            {(c) => (
-                              <td classList={{ bull: better(c, f.all), bear: worse(c, f.all), 'el-dim': c.n < 30 }} data-tip={`${c.n} setups, ${pct(c.hit)} worked`}>
+                            {(c, i) => (
+                              <td classList={{ bull: sureOf(f, i()) > 0, bear: sureOf(f, i()) < 0, 'el-dim': c.n < 30 }} data-tip={cellTip(c, sureOf(f, i()))}>
                                 {c.n ? rTxt(c.r) : '–'} <span class="el-dim">{c.n}</span>
                               </td>
                             )}

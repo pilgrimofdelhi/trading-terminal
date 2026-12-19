@@ -1,7 +1,7 @@
 /// <reference lib="deno.ns" />
 /// <reference lib="dom" />
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { barWidth, csvQuality, forgetQuality, hiddenNote, qualityOfMarket, qualityOfScreen, qualityReport, type ScreenQuality, tipOf, toneOf } from './quality.ts';
+import { barWidth, csvQuality, forgetQuality, hiddenNote, qualityOfMarket, qualityOfScreen, qualityReport, type ScreenQuality, sureOf, tipOf, toneOf } from './quality.ts';
 
 const head = { day: Date.UTC(2026, 11, 18), lift: true, verdict: 'lift' as const, headline: 'It helps.', baseRate: 27, trainedAt: 1 };
 const screen: ScreenQuality = { ...head, rows: { 'index:ABB_NS': { q: 41.5, line: 'Strong RS (92)', reasons: ['Strong RS (92)'], against: [], rank: 1 } } };
@@ -56,4 +56,13 @@ Deno.test('the CSV gets Quality only when it is shown', () => {
   assertEquals(csvQuality(screen), { 'index:ABB_NS': 41.5 });
   assertEquals(csvQuality({ ...screen, lift: false }), undefined);
   assertEquals(csvQuality(null), undefined);
+});
+
+Deno.test('the Quality ≥ X table colours a cell only from the server’s multiple-testing check', () => {
+  // A cell above the screen's average but not past the Bonferroni z: plain, not green.
+  assertEquals(sureOf({ sure: [1, 0, -1] }, 0), 1);
+  assertEquals(sureOf({ sure: [1, 0, -1] }, 1), 0);
+  assertEquals(sureOf({ sure: [1, 0, -1] }, 2), -1);
+  assertEquals(sureOf({}, 0), 0, 'an older report: plain');
+  assertEquals(sureOf({ sure: [7] }, 0), 0, 'anything else: plain');
 });

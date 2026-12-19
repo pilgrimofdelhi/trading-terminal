@@ -67,7 +67,7 @@ kept: the forward 10-session return (the tenth close over the entry).
 | Vs the 50- and 200-day, 50-day slope | percent; the slope over 10 sessions |
 | Sales, profit YoY | the latest quarter usable that day (end + 60 days) against the same quarter a year before |
 | Industry strength | its industry's (else sector's) 3 months against NIFTY, ranked among the day's stocks, 0–100 |
-| Market P(up), market state | the regime model's **filtered** reading that day (no smoothing: no look-ahead); missing before its first out-of-sample day |
+| Market P(up), market state | the regime model's **filtered** reading that day (no smoothing: no look-ahead). Missing only before its first out-of-sample day, which would make "missing" mean "early" (a stand-in for the date): those setups are **left out** of training and the check (the report says how many); when the readings start so late that over half the setups precede them, the regime's two features are blanked on every setup instead (`model::regime_cut`, VERSION 2) |
 | Volatility percentile | the HAR's three horizons (the day, the week and the month of daily range variance, Garman–Klass plus the overnight gap) averaged, ranked in the stock's own year. The fitted HAR per stock-day would need 5-minute bars back to 2020 |
 | Gap | the day's open over the close before |
 | Screens it is on | how many long-bias screens list it that day |
@@ -108,7 +108,13 @@ drawn by a seeded generator. Deterministic: the same data, the same model.
   out-of-fold Quality by tenth against what happened); per period, the top
   fifth's hit rate against all; per screen, **every setup against Quality ≥ X**
   (X = 20, 25, 30, 35, 40, 50, 60 where 30 setups or more pass), net R with
-  Edge Lab's costs; what the trees read most (split gain).
+  Edge Lab's costs; what the trees read most (split gain). A cell is coloured
+  only when its net R is **clearly** better (green) or worse (red) than the
+  rest of its screen's setups: Welch's z past the one-sided 5% level
+  **Bonferroni-corrected over every cell of the table** (about 3.2 for 50
+  cells; `filterZ` in the report). Picking the best-looking X per screen from
+  ~50–100 cells would otherwise find a "winner" by luck. Same-day events are
+  correlated, so even this is generous; no X is chosen automatically.
 - **The verdict**: *lift* when the out-of-fold AUC ≥ 0.53, the top fifth hit
   at least 3 points more often than all events, its net R beat all events', and
   it beat all events in at least 60% of the folds. *Too few* under 600
@@ -201,3 +207,24 @@ owner's server after its first weekly training): a planted signal (RS, pocket
 pivots, market) gives AUC > 0.6, the top fifth hits 15+ points more than the
 bottom, calibration within 5 points a decile, verdict *lift*; pure noise gives
 *no lift*. At 408,000 synthetic events: AUC 0.66, 40 s.
+
+## 11. Review rulings (independent review, v2)
+
+| Open decision | Ruling | Why |
+|---|---|---|
+| ATR as the barrier unit | Keep | Point-in-time for every stock-day since 2020 from daily bars; the HAR σ needs 5-minute history that does not go back. Open (low): the Screener's tooltip says "a normal move" for ATR(14), while the ticket's "normal move" is the HAR σ (ATR is the larger); Edge Lab says ATR |
+| Time-barrier exits labelled 0 | Keep | The question asked is "+2 before −1"; a drift is not the setup working. The filter's net R still prices time exits at the tenth close, so the economics are not distorted |
+| Events from page-cut lists, ₹10 cr floor | Keep | It matches what the owner can actually see and trade; the floor keeps fills realistic. Survivorship as Edge Lab |
+| 400k cap by stock-day hash | Keep | Uniform in time (earlier segments re-thinned at each halving), deterministic, keeps a stock-day's screens together so uniqueness weights stay right |
+| Fixed hyperparameters and verdict thresholds | Keep | Fixed before seeing real data is what keeps the out-of-fold numbers honest; tuning on the folds would need a further holdout |
+| Scoring per (stock, screen), best shown | Keep | Screens differ only by the screen's record and count; the max over a stock's screens is mildly optimistic (a few points), stated as the best screen's figure |
+| Regime missing before its first reading | **Fixed**: setups before it left out (or the regime blanked when it starts too late) | A missing value only in the early years lets trees learn the period through it, and a fold model trained on early blocks carries that into later ones |
+| Calibration fitted on out-of-fold scores, applied to the all-data trees | Keep | The standard cross-validated calibration (as `CalibratedClassifierCV(ensemble=False)`); fixed settings keep the scale close. Watch the live reliability once outcomes arrive |
+| Volatility percentile definition | Keep | Equal-weight HAR blend of day/week/month range variance, ranked in the stock's own trailing 252 sessions (not the calendar year): point-in-time |
+| Quality only when the verdict is "lift" | Keep | Showing a number with no tested edge invites trading on noise; the verdict is re-run weekly |
+| Per-screen "Quality ≥ X" table | **Fixed**: colour only cells clear after Bonferroni | Many cells: the best-looking threshold per screen is otherwise chance |
+
+Also checked: features cut off at the day (tests), fundamentals lagged 60 days, the industry rank and RS from the day's
+lists, the regime by day from its filtered history, the screen's record from each fold's training events only (inside
+a training fold an event's own outcome is one of thousands in its screen's record: negligible), purge (window reaching
+the test's first entry) and embargo (10 sessions), uniqueness per stock, the lift judged per fold and after costs.

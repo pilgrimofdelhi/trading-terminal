@@ -66,7 +66,10 @@ export interface QualityReport {
   reliability: { n: number; predicted: number; actual: number }[];
   lift: (Cell & { label: string })[];
   thresholds: number[];
-  filter: { screen: string; name: string; all: Cell; by: Cell[] }[];
+  /** `sure`, per threshold: +1 clearly better than the rest of the screen's setups, −1 clearly worse, 0 could be chance (allowing for every cell compared). */
+  filter: { screen: string; name: string; all: Cell; by: Cell[]; sure?: number[] }[];
+  /** The z a cell's gap had to pass (Bonferroni over the table). */
+  filterZ?: number | null;
   importance: [string, number][];
   trainedAt: number;
 }
@@ -123,6 +126,16 @@ export function tipOf(q: number, base: number | null): string {
 }
 
 /** The bar's width: the figure on a 0–80% scale (no setup type comes near 100%). */
+/**
+ * A "Quality ≥ X" cell's verdict from the server's test (+1 clearly better than the screen's other setups, −1 clearly
+ * worse, 0 could be luck, allowing for every cell compared). Never worked out here from the raw figures: a cell merely
+ * above the screen's average is not coloured. An older report without the test: 0 (plain).
+ */
+export const sureOf = (f: { sure?: number[] }, i: number): number => {
+  const v = f.sure?.[i];
+  return v === 1 || v === -1 ? v : 0;
+};
+
 export const barWidth = (q: number): number => Math.max(2, Math.min(100, (q / 80) * 100));
 
 /** Why the column is not there, or null when it is. */

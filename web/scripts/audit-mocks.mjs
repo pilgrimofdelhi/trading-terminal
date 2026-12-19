@@ -658,7 +658,10 @@ const QUALITY_REPORT = {
   thresholds: [25, 30, 35, 40, 50],
   filter: [['all', 'Every screen'], ['top-picks', 'Top Picks'], ['vcp', 'VCP (volatility contraction)'], ['pivot-breakout', 'Pivot breakout'], ['strongest-vs-nifty', 'Strongest vs NIFTY'], ['earnings-acceleration', 'Earnings acceleration with a long name']].map(([screen, name], k) => ({
     screen, name, all: Q_CELL(318_220 / (k + 1) | 0, 27.8 - k, 0.69, -0.043 + k * 0.01), by: [25, 30, 35, 40, 50].map((x, j) => Q_CELL(Math.max(12, (200_000 >> j) / (k + 1)) | 0, 30 + j * 3, 1 + j * 0.4, k === 3 && j > 2 ? -0.12 : 0.01 + j * 0.06)),
+    // The server's test over the table's cells: clearly better (+1), clearly worse (−1), could be luck (0).
+    sure: [25, 30, 35, 40, 50].map((x, j) => (k === 3 && j > 2 ? -1 : k < 2 && j < 3 ? 1 : 0)),
   })),
+  filterZ: 3.19,
   importance: [['RS rating', 21.4], ['Market uptrend odds', 14.2], ['Pocket pivots (20 days)', 11.8], ['From 52-week high', 9.6], ['Base tightness', 8.1], ['Screen’s record', 7.7], ['Profit growth', 6.2], ['Industry strength', 5.4], ['Vs 50-day average', 4.9], ['Relative volume', 3.3], ['Gap', 0.6]],
   barrier: { up: 2, down: 1, horizon: 10 }, trainedAt: NOW - 2 * DAY, trainedOn: Math.floor(NOW / DAY) * DAY - 2 * DAY,
 };
