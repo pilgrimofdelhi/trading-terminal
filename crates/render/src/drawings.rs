@@ -1359,29 +1359,23 @@ pub fn wrap_lines(text: &str, max_px: f32, size: f32, bold: bool) -> Vec<String>
     let max = ((max_px / glyph_px(size, bold) + 1e-3).floor() as usize).max(1);
     let mut out = Vec::new();
     for para in text.split('\n') {
-        let para = para.strip_suffix('\r').unwrap_or(para);
         let (mut line, mut n) = (String::new(), 0usize);
-        for word in para.split_whitespace() {
-            let len = word.chars().count();
-            if n > 0 && n + 1 + len <= max {
+        for word in para.split([' ', '\t', '\r']).filter(|w| !w.is_empty()) {
+            if n > 0 && n + 1 + word.chars().count() <= max {
                 line.push(' ');
-                line.push_str(word);
-                n += 1 + len;
-                continue;
-            }
-            if n > 0 {
+                n += 1;
+            } else if n > 0 {
                 out.push(std::mem::take(&mut line));
+                n = 0;
             }
             // A word too long for a line: as much of it as fits, a line each.
-            let chars: Vec<char> = word.chars().collect();
-            let mut pieces = chars.chunks(max).peekable();
-            while let Some(piece) = pieces.next() {
-                if pieces.peek().is_some() {
-                    out.push(piece.iter().collect());
-                } else {
-                    line = piece.iter().collect();
-                    n = piece.len();
+            for c in word.chars() {
+                if n == max {
+                    out.push(std::mem::take(&mut line));
+                    n = 0;
                 }
+                line.push(c);
+                n += 1;
             }
         }
         out.push(line);
