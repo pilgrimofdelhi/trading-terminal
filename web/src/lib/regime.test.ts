@@ -52,6 +52,7 @@ Deno.test('a quantity scaled by the regime never rises and never drops under one
   assertEquals(scaledQty(50, 1.5), 50, 'never more than the rules sized');
   assertEquals(scaledQty(0, 0.6), 0);
   assertEquals(scaledQty(NaN, 0.6), 0);
+  assertEquals(scaledQty(50, NaN), 50, 'a multiplier not a number: unscaled');
 });
 
 Deno.test('the history band: runs of one state, the last two years, the line', () => {

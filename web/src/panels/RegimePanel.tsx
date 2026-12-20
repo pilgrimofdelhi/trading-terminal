@@ -46,6 +46,14 @@ export default function RegimePanel() {
 }
 
 function Ready(props: { report: Report }) {
+  const [saving, setSaving] = createSignal(false);
+  const [problem, setProblem] = createSignal<string | null>(null);
+  const inForce = () => props.report.sizing?.regime ?? null;
+  const flip = async (on: boolean) => {
+    setSaving(true);
+    setProblem(await setScaleOn(on));
+    setSaving(false);
+  };
   const t = () => props.report.today!;
   const tone = () => TONE[t().state];
   const verdict = () => props.report.validation?.verdict;
@@ -95,15 +103,26 @@ function Ready(props: { report: Report }) {
 
       <section class="rg-sec rg-scale">
         <label class="rg-switch">
-          <input type="checkbox" checked={scaleOn()} onChange={(e) => setScaleOn(e.currentTarget.checked)} />
+          <input type="checkbox" checked={scaleOn()} disabled={saving()} onChange={(e) => void flip(e.currentTarget.checked)} />
           <span>Scale risk by market regime</span>
         </label>
         <p class="rg-dim">
           <Show when={scaleOn()} fallback={<>Off: trades are sized as usual. Turned on, today’s size would be {multText(t().multiplier)}: a trade that would risk ₹10,000 would risk {rs(10_000 * t().multiplier)}.</>}>
-            On: order tickets you confirm and “Size by risk” use {multText(t().multiplier)} today, so a trade that would risk ₹10,000 risks {rs(10_000 * t().multiplier)}. Orders the Trade Plan places by itself (Auto mode) are not scaled.
+            <Show when={inForce()} fallback={<>On. {props.report.sizing?.note ?? 'No market regime is in force now: trades are sized as usual (×1).'}</>}>
+              {(g) => (
+                <>
+                  On: every trade the rules size uses {multText(g().multiplier)} today, so a trade that would risk ₹10,000 risks {rs(10_000 * g().multiplier)}. That includes the orders Auto mode places by itself, tickets you confirm and “Size by risk”.
+                </>
+              )}
+            </Show>
           </Show>{' '}
           Uptrend {multText(props.report.multipliers.up)}, Choppy {multText(props.report.multipliers.choppy)}, Downtrend {multText(props.report.multipliers.down)}.
         </p>
+        <Show when={problem()}>
+          <p class="rg-caution" role="alert">
+            {problem()}
+          </p>
+        </Show>
       </section>
 
       <History rows={props.report.history} />

@@ -16,3 +16,4 @@
 .rg-size-name:hover { text-decoration: underline; }
 .rg-size-switch { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: var(--text); cursor: pointer; white-space: nowrap; }
 .rg-size-switch input { margin: 0; accent-color: var(--primary); }
+.rg-size-problem { flex-basis: 100%; color: var(--bear-ink); }

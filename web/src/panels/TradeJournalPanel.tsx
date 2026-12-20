@@ -10,7 +10,7 @@
  */
 import { batch, createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js';
 import { linePath } from '../lib/breadth-series';
-import { nextLoad, type Loaded, troubleOfLoad, valueOf } from '../lib/trade';
+import { nextLoad, type Loaded, regimeTip, regimeWords, troubleOfLoad, valueOf } from '../lib/trade';
 import {
   addTag,
   barOf,
@@ -563,6 +563,13 @@ function TradeList(props: { page: TradePage; empty: string; onOpen(id: string): 
                     </td>
                     <td class="jr-hide-sm">{exitText(t)}</td>
                     <td class="jr-hide-sm">
+                      <Show when={t.regime}>
+                        {(g) => (
+                          <span class="jr-tag" data-tip={regimeTip(g(), t.qty)}>
+                            {regimeWords(g())}
+                          </span>
+                        )}
+                      </Show>
                       <For each={[...t.tags, ...t.autoTags].slice(0, 4)}>{(g) => <span class="jr-tag">{g}</span>}</For>
                     </td>
                   </tr>
@@ -657,6 +664,7 @@ function Drawer(props: { id: string; known: { tag: string; count: number }[]; on
                   {fig('Slippage', t().slippageRs == null ? '–' : `${money(-t().slippageRs!, 0)} · ${t().slippageBps?.toFixed(1)} bps`, 'Against the limit: positive costs you')}
                   {fig('Stop', t().initialStop == null ? 'unknown' : `${t().initialStop!.toFixed(2)} (${BASIS[t().stopBasis ?? ''] ?? t().stopBasis ?? '–'})`)}
                   {fig('Risk', t().riskRs == null ? '–' : `${money(t().riskRs).replace('+', '')}${t().riskPct == null ? '' : ` · ${t().riskPct!.toFixed(2)}%`}`)}
+                  <Show when={t().regime}>{(g) => fig('Size', g().fullQty !== null && g().fullQty !== t().qty ? `${regimeWords(g())}: ${t().qty} of ${g().fullQty}` : regimeWords(g()), regimeTip(g(), t().qty))}</Show>
                   {fig('Exit', t().status === 'open' ? 'open' : `${t().exitPrice?.toFixed(2) ?? '–'} · ${exitText(t())}`)}
                   {fig('Held', holdText(t().holdingMs))}
                   {fig('P&L gross', <span class={tone(t().pnlGross)}>{money(t().pnlGross)}</span>)}

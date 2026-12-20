@@ -6,7 +6,7 @@
  */
 import { onTick } from './order-model';
 import type { Side } from './order-model';
-import { scaledQty } from './regime';
+import { regimeQty } from './regime-qty';
 
 export interface Range {
   min: number;
@@ -94,11 +94,8 @@ export function parseRisk(text: string, capital: number, range: Range = riskRang
   return pct;
 }
 
-/**
- * The shares after the market regime: the risk-sized quantity through lib/regime's `scaledQty`, the helper the Trade
- * Plan's confirm ticket uses, so both tickets give the same shares; unchanged without a multiplier under 1.
- */
-export const regimeQty = (qty: number, multiplier: number | null): number => (multiplier !== null && multiplier < 1 ? scaledQty(qty, multiplier) : qty);
+/** The shares after the market regime: lib/regime-qty's, the server's sum. */
+export { regimeQty };
 
 /** The risk after the market regime: the percent asked × today's multiplier (1 when scaling is off). */
 export const effectiveRisk = (pct: number, multiplier: number): number => round6(pct * Math.min(1, Math.max(0, multiplier)));

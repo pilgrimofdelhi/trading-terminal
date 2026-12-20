@@ -282,7 +282,7 @@ Deno.test('answers read defensively: missing figures are numbers or null, never 
 
 Deno.test('manual orders: size by risk, the notional cap, and problems in words', () => {
   // ₹10L capital, 0.5% risk = ₹5,000; ₹20 a share risk → 250 shares; 50% notional at ₹1,000 = 500 cap.
-  assertEquals(sizeByRisk(DEFAULT_SETTINGS, 1000, 980), { qty: 250, riskRs: 5000, notional: 250000, capped: false });
+  assertEquals(sizeByRisk(DEFAULT_SETTINGS, 1000, 980), { qty: 250, riskRs: 5000, notional: 250000, capped: false, full: 250 });
   // A tight stop is capped by the notional: 5000/2 = 2500 shares but 500,000/1000 = 500.
   assertEquals(sizeByRisk(DEFAULT_SETTINGS, 1000, 998).qty, 500);
   assert(sizeByRisk(DEFAULT_SETTINGS, 1000, 998).capped);

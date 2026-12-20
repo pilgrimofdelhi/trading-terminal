@@ -210,7 +210,7 @@ const TRADE = {
   charges: { brokerage: 60, stt: 48.1, exchange: 11.2, sebi: 0.38, gst: 12.87, stamp: 5.54, dp: 0, total: 138.09 }, interest: 0, pnlNet: 1_34_542.96, rMultiple: 1.63, maeR: 0.2, mfeR: 2.1, maeRs: 945.36, mfeRs: 9_926.28, rvol: 2.5, pdh: 2_400, abovePdhPct: 1.6, entryNo: 1, review: null, carried: false,
   autoTags: ['partial', 'trailed-out'], tags: ['A+', 'Momentum ignition'], notes: 'Clean breakout above PDH on 2.5× RVol; partial at +4%, trailed the rest.', rating: 4, linked: null,
 };
-const trades = Array.from({ length: 14 }, (_, i) => ({ ...TRADE, id: `${TRADE.id}-${i}`, symbol: STOCKS[i % STOCKS.length][0], market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, pnlNet: i % 3 ? -23_456.78 : 1_23_456.9, rMultiple: i % 3 ? -1 : 2.4, entryDay: `2026-12-${String(1 + i).padStart(2, '0')}`, exitDay: `2026-12-${String(1 + i).padStart(2, '0')}`, status: i === 0 ? 'open' : 'closed' }));
+const trades = Array.from({ length: 14 }, (_, i) => ({ ...TRADE, id: `${TRADE.id}-${i}`, symbol: STOCKS[i % STOCKS.length][0], market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, pnlNet: i % 3 ? -23_456.78 : 1_23_456.9, rMultiple: i % 3 ? -1 : 2.4, entryDay: `2026-12-${String(1 + i).padStart(2, '0')}`, exitDay: `2026-12-${String(1 + i).padStart(2, '0')}`, status: i === 0 ? 'open' : 'closed', ...(i % 4 === 1 ? { regime: { state: i % 8 === 1 ? 'choppy' : 'down', probability: 0.7, multiplier: i % 8 === 1 ? 0.6 : 0.3, fullQty: 2_000 } } : {}) }));
 const GROUP = (key) => ({ key, trades: 12, wins: 7, losses: 5, winRate: 58.3, grossPnl: 1_23_456.7, netPnl: -1_12_345.6, totalR: 3.5, avgR: 0.29, profitFactor: 1.8 });
 
 const account = {
@@ -293,6 +293,8 @@ export function regimeReport(state = 'choppy') {
   const row = (st, days, niftyAvg, niftyUpShare, hitsAvg, hitsCount) => ({ state: st, days, niftyAvg, niftyUpShare, hitsAvg, hitsCount });
   return {
     status: 'ready',
+    // The regime the trade service sizes by now (regime.rs `in_force`).
+    sizing: { regime: { state, probability: probs[state], multiplier: mult[state] }, note: null },
     note: null,
     asOf: history[history.length - 1][0],
     today: { state, label: { up: 'Uptrend (risk-on)', choppy: 'Choppy', down: 'Downtrend (risk-off)' }[state], probs, days: 12, typicalDays: state === 'up' ? 31.4 : 18.2, switchWeek: 0.214, score: Math.round(50 + 50 * (probs.up - probs.down)), multiplier: mult[state], headline: `${names[state]}: ${Math.round(probs[state] * 100)}% likely. Usually lasts ${state === 'up' ? '~6 weeks' : '~4 weeks'}. Breakouts have done about as well as usual in this regime.` },
@@ -398,9 +400,9 @@ export function answer(path, q) {
     case '/api/trade/plan':
       return { date: '2026-12-15', items: STOCKS.slice(0, 8).map(([s], i) => ({ market: `index:${s}_NS`, mode: ['inherit', 'off', 'confirm', 'auto'][i % 4], product: ['auto', 'mis', 'swing'][i % 3], mtf: { eligible: i % 2 === 0, leverage: 4.5 }, state: { pdh: 2_400.55, ltp: 2_480.4, distPct: i % 2 ? -0.42 : 1.3, rvol: 2.4, dayLow: 2_350, atrDaily: 84.3, status: ['waiting', 'armed', 'ticket', 'in-trade', 'done', 'skipped', 'blocked', 'waiting'][i], reason: i === 6 ? 'daily loss limit hit — no new entries until tomorrow' : 'waiting for a 5-min close above PDH', entries: i % 2 } })) };
     case '/api/trade/tickets':
-      return [{ id: 't1', market: 'index:MACPOWER_NS', side: 'buy', qty: 1_240, entryLimit: 2_480.4, stop: 2_401.55, slLimit: 2_395, riskRs: 97_774.0, riskPct: 0.98, notional: 30_75_696, rvol: 2.3, reason: 'PDH break on 2.3× relative volume', created: NOW, expires: NOW + 120_000 }];
+      return [{ id: 't1', market: 'index:MACPOWER_NS', side: 'buy', qty: 1_240, entryLimit: 2_480.4, stop: 2_401.55, slLimit: 2_395, riskRs: 97_774.0, riskPct: 0.98, notional: 30_75_696, rvol: 2.3, reason: 'PDH break on 2.3× relative volume', created: NOW, expires: NOW + 120_000, regime: { state: 'choppy', probability: 0.66, multiplier: 0.6, fullQty: 2_066 } }];
     case '/api/trade/positions':
-      return STOCKS.slice(0, 5).map(([s], i) => ({ id: `p${i}`, market: `index:${s}_NS`, product: i % 2 ? 'mtf' : 'intraday', qty: 1_250, entry: 2_401.55, initialStop: 2_350, stop: 2_380.05, slLimit: 2_375, ltp: 2_480.4, pnl: i % 2 ? -98_765.43 : 1_23_456.78, r: 1.2, rMultiple: i % 2 ? -0.8 : 1.53, partialDone: i % 2 === 0, trailing: true, carried: i === 1, mae: -0.2, mfe: 2.1, opened: NOW - 3_600_000, status: i === 4 ? 'closed' : 'open', exitReason: i === 4 ? 'stop' : null, target: null, ...(i === 0 ? CHART_POSITION() : {}) }));
+      return STOCKS.slice(0, 5).map(([s], i) => ({ id: `p${i}`, market: `index:${s}_NS`, product: i % 2 ? 'mtf' : 'intraday', qty: 1_250, entry: 2_401.55, initialStop: 2_350, stop: 2_380.05, slLimit: 2_375, ltp: 2_480.4, pnl: i % 2 ? -98_765.43 : 1_23_456.78, r: 1.2, rMultiple: i % 2 ? -0.8 : 1.53, partialDone: i % 2 === 0, trailing: true, carried: i === 1, mae: -0.2, mfe: 2.1, opened: NOW - 3_600_000, status: i === 4 ? 'closed' : 'open', exitReason: i === 4 ? 'stop' : null, target: null, ...(i === 0 ? CHART_POSITION() : {}), ...(i === 2 ? { regime: { state: 'choppy', probability: 0.66, multiplier: 0.6, fullQty: 2_083 } } : {}) }));
     // The chart's paper order ticket (trade/ChartTrade): the stock's facts, its working orders, its circuit.
     case '/api/trade/instrument':
       return { market: q.get('market'), symbol: 'MACPOWER', tick: 0.05, last: LAST(), mtf: { eligible: true, leverage: 4.5 }, misLeverage: 5, open: true, sellable: { intraday: 0, cnc: 1_250, mtf: 0 }, managed: true };

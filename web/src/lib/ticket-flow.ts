@@ -7,6 +7,7 @@
  * The decisions run as a trader makes them: side → type → entry → stop →
  * quantity (from the risk) → target → review → place.
  */
+import { riskShares } from './regime-qty';
 import { CAPS, freshTicket, levelAt, onTick, type OrderType, type Side, type TicketSeed, type TicketState } from './order-model';
 
 // ---------------------------------------------------------------- fields
@@ -106,20 +107,23 @@ const entryOfState = (t: { type: OrderType; price: number | null; trigger: numbe
 /** What the size box holds: percent of capital at risk, rupees at risk, or shares. */
 export type SizeUnit = 'pct' | 'rs' | 'qty';
 
-/** Shares for what the size box holds, and the rupees they risk at the stop (capped by the largest position). */
-export function sizeOf(unit: SizeUnit, value: number | null, o: { side: Side; entry: number | null; stop: number | null; capital: number; maxNotionalPct?: number }): { qty: number; riskRs: number | null; capped: boolean } {
+/**
+ * Shares for what the size box holds, and the rupees they risk at the stop (capped by the largest position). Sized by
+ * risk with a regime `multiplier` (the switch on, one in force): the risk's shares scaled first, then the cap, as the
+ * server sizes (lib/regime-qty `riskShares`); `full` is the shares without the regime.
+ */
+export function sizeOf(unit: SizeUnit, value: number | null, o: { side: Side; entry: number | null; stop: number | null; capital: number; maxNotionalPct?: number; multiplier?: number | null }): { qty: number; riskRs: number | null; capped: boolean; full: number } {
   const per = o.entry !== null && o.stop !== null ? (o.side === 'buy' ? o.entry - o.stop : o.stop - o.entry) : null;
   const riskOf = (q: number) => (per !== null && per > 0 ? q * per : null);
   if (unit === 'qty') {
     const q = value !== null && value > 0 ? Math.round(value) : 0;
-    return { qty: q, riskRs: riskOf(q), capped: false };
+    return { qty: q, riskRs: riskOf(q), capped: false, full: q };
   }
   const budget = value === null || !(value > 0) ? 0 : unit === 'pct' ? (o.capital * value) / 100 : value;
-  if (per === null || !(per > 0) || !(budget > 0) || o.entry === null) return { qty: 0, riskRs: null, capped: false };
-  const byRisk = Math.floor(budget / per + 1e-9);
-  const byNotional = o.maxNotionalPct && o.capital > 0 ? Math.floor((o.capital * o.maxNotionalPct) / 100 / o.entry) : Number.POSITIVE_INFINITY;
-  const qty = Math.max(0, Math.min(byRisk, byNotional));
-  return { qty, riskRs: riskOf(qty), capped: byNotional < byRisk };
+  if (per === null || !(per > 0) || !(budget > 0) || o.entry === null) return { qty: 0, riskRs: null, capped: false, full: 0 };
+  const maxNotional = o.maxNotionalPct && o.capital > 0 ? (o.capital * o.maxNotionalPct) / 100 : null;
+  const z = riskShares(budget, per, o.entry, maxNotional, o.multiplier);
+  return { qty: z.qty, riskRs: riskOf(z.qty), capped: z.capped, full: z.full };
 }
 
 /** The size box's step for − / + and ↑ / ↓. */

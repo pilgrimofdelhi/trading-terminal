@@ -55,13 +55,13 @@ Deno.test('targets at R multiples', () => {
 
 Deno.test('size: % of capital or ₹ at risk to shares, capped by the largest position; shares as typed', () => {
   const o = { side: 'buy' as const, entry: 100, stop: 98, capital: 10_00_000, maxNotionalPct: 50 };
-  assertEquals(sizeOf('pct', 0.5, o), { qty: 2500, riskRs: 5000, capped: false });
-  assertEquals(sizeOf('rs', 3000, o), { qty: 1500, riskRs: 3000, capped: false });
-  assertEquals(sizeOf('qty', 120, o), { qty: 120, riskRs: 240, capped: false });
+  assertEquals(sizeOf('pct', 0.5, o), { qty: 2500, riskRs: 5000, capped: false, full: 2500 });
+  assertEquals(sizeOf('rs', 3000, o), { qty: 1500, riskRs: 3000, capped: false, full: 1500 });
+  assertEquals(sizeOf('qty', 120, o), { qty: 120, riskRs: 240, capped: false, full: 120 });
   const capped = sizeOf('pct', 0.5, { ...o, stop: 99.9 });
   assertEquals([capped.qty, Math.round(capped.riskRs!), capped.capped], [5000, 500, true]);
   assertEquals(sizeOf('pct', 0.5, { ...o, stop: 101 }).qty, 0, 'a stop above a buy sizes nothing');
-  assertEquals(sizeOf('qty', 7, { ...o, stop: null }), { qty: 7, riskRs: null, capped: false });
+  assertEquals(sizeOf('qty', 7, { ...o, stop: null }), { qty: 7, riskRs: null, capped: false, full: 7 });
 });
 
 Deno.test('typing a stop or a target: a price, a percent, R multiples', () => {

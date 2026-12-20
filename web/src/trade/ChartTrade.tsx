@@ -100,7 +100,7 @@ import { cancelLine, type DraftLine, refreshBook, setTicketDraft, watchBook } fr
 import VolHint from './VolHint';
 import Slider, { SplitBar } from './Slider';
 import { stopVerdict, volOf } from '../lib/vol';
-import { multText, NAME, regimeReport, scaleOn } from '../lib/regime';
+import { multText, NAME, regimeReport, sizingMult, sizingRegime } from '../lib/regime';
 import {
   effectiveRisk,
   fromUnit,
@@ -112,7 +112,6 @@ import {
   priceTicks,
   R_RANGE,
   R_TICKS,
-  regimeQty,
   RISK_TICKS,
   riskRange,
   riskText,
@@ -566,13 +565,14 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   const sigma = () => vol()?.sigma1 ?? null;
   // "Scale risk by market regime" on: today's multiplier under 1 sizes the risk down (lib/regime, as the Trade Plan's).
   const [regime] = createResource(() => regimeReport());
+  /** The server's regime in force (stale or missing: none), with the switch on: what sizes Auto mode and the tickets too. */
   const regimeToday = () => {
     const g = regime();
-    return g?.kind === 'ok' ? g.report.today : null;
+    return g?.kind === 'ok' ? sizingRegime(g.report) : null;
   };
   const regimeMult = () => {
-    const r = regimeToday();
-    return scaleOn() && r && r.multiplier < 1 ? r.multiplier : null;
+    const g = regime();
+    return g?.kind === 'ok' ? sizingMult(g.report) : null;
   };
   const [regimeWhy, setRegimeWhy] = createSignal(false);
   /** The stop slider's unit, kept in this browser; "× move" only with a forecast. */
@@ -692,9 +692,9 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
       // Held back by the largest position: fewer shares than the risk alone gives.
       return { qty, riskRs: null, capped: maxQty !== undefined && qty < rangeQty(budget, ed(), { lot, tick: tick() }) };
     }
-    const z = sizeOf(u, u === 'qty' ? x.qty : sizeValue(u), { side: x.side, entry: entry(), stop: x.stopOn ? x.stopLoss : null, capital: capital(), maxNotionalPct: rules()?.maxNotionalPct });
-    // The regime's scaling on the shares the risk gives: lib/regime's scaledQty, as the Trade Plan's confirm ticket.
-    return u === 'qty' ? z : { ...z, byRisk: z.qty, qty: regimeQty(z.qty, regimeMult()) };
+    // The regime scales the risk's shares before the largest-position cap, as the server sizes Auto mode's and the tickets (lib/regime-qty).
+    const z = sizeOf(u, u === 'qty' ? x.qty : sizeValue(u), { side: x.side, entry: entry(), stop: x.stopOn ? x.stopLoss : null, capital: capital(), maxNotionalPct: rules()?.maxNotionalPct, multiplier: regimeMult() });
+    return u === 'qty' ? z : { ...z, byRisk: z.full };
   });
   createEffect(() => {
     if (stage() === 'review' || effUnit() === 'qty') return;
@@ -892,6 +892,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   /** The body for `/api/trade/orders`: the order, a breakout's or ladder's entry, the exit plan. */
   const bodyOf = (): ManualOrder => {
     const body = toPaper(order());
+    // A single buy sized by risk with the regime under ×1: the server keeps the regime with the position.
+    if (body.side === 'buy' && mode() === 'single' && effUnit() !== 'qty' && regimeMult() !== null) body.regimeSized = true;
     const how = entrySpecOf(ed(), tick(), instrument().lot, t().qty ?? 0);
     if (how) {
       // The server makes the breakout's or the ladder's orders from it.
@@ -1284,7 +1286,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
             </button>
             <Show when={regimeWhy()}>
               <span class="ct-sl-why">
-                “Scale risk by market regime” is on, and today’s market is {NAME[regimeToday()!.state].toLowerCase()}: trades are sized {multText(regimeMult()!)}, as on the Trade Plan. Turn it off in the Market Regime panel.
+                “Scale risk by market regime” is on, and today’s market is {NAME[regimeToday()!.state].toLowerCase()}: trades are sized {multText(regimeMult()!)}, as on the Trade Plan and in Auto mode. Turn it off in the Market Regime panel.
               </span>
             </Show>
           </Show>
@@ -2121,7 +2123,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                   last={last()}
                   tick={tick()}
                   hideVerdict
-                  qtyAt={(stop) => (riskable() && effUnit() !== 'qty' ? regimeQty(sizeOf(effUnit(), sizeValue(effUnit() as 'pct' | 'rs'), { side: side(), entry: entry(), stop, capital: capital(), maxNotionalPct: rules()?.maxNotionalPct }).qty, regimeMult()) || null : null)}
+                  qtyAt={(stop) => (riskable() && effUnit() !== 'qty' ? sizeOf(effUnit(), sizeValue(effUnit() as 'pct' | 'rs'), { side: side(), entry: entry(), stop, capital: capital(), maxNotionalPct: rules()?.maxNotionalPct, multiplier: regimeMult() }).qty || null : null)}
                   onStop={(v) => {
                     if (!t().stopOn) set({ stopOn: true });
                     typed('stopLoss', v);

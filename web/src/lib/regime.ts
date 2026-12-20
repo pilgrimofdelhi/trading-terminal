@@ -1,14 +1,15 @@
 /**
  * The market regime gauge (bins/server regime.rs, crates/regime): the owner's
  * `/api/regime` read and kept a few minutes, the "Scale risk by market regime"
- * switch (off unless turned on, kept in this browser), and the pure helpers
+ * switch (off unless turned on, the owner's trade setting `regimeScale` on the
+ * server, which sizes Auto mode's own entries by it too), and the pure helpers
  * the pill, the Regime panel, the Trade Plan and the order ticket share.
  *
  * Imported only by lazy chunks: none of it is in the page's first load.
  */
 import { createSignal } from 'solid-js';
 import { authHeaders } from './owner';
-import { readPref, writePref } from './prefs';
+import { clearPref, readPref } from './prefs';
 
 export type State = 'up' | 'choppy' | 'down';
 export const STATES: readonly State[] = ['up', 'choppy', 'down'];
@@ -76,8 +77,23 @@ export interface ModelInfo {
 /** `[day ms, NIFTY close, P(up), P(choppy), P(down)]`. */
 export type HistoryRow = [number, number, number, number, number];
 
+/** The regime the server sizes entries by now (`sizing`): none when the report is missing, stale or too short. */
+export interface InForce {
+  state: State;
+  probability: number;
+  multiplier: number;
+}
+
+export interface Sizing {
+  regime: InForce | null;
+  /** Why none is in force, in plain words. */
+  note: string | null;
+}
+
 export interface Report {
   status: 'ready' | 'short';
+  /** Null from an older server. */
+  sizing: Sizing | null;
   note: string | null;
   asOf: number | null;
   today: Today | null;
@@ -113,8 +129,13 @@ export function parseReport(raw: unknown): Report | null {
       : null;
   const history = Array.isArray(r.history) ? (r.history.filter((h) => Array.isArray(h) && h.length === 5 && h.every((x) => typeof x === 'number' && Number.isFinite(x))) as HistoryRow[]) : [];
   const m = (r.multipliers ?? {}) as Record<string, unknown>;
+  const z = r.sizing as Record<string, unknown> | null | undefined;
+  const g = z?.regime as Record<string, unknown> | null | undefined;
+  const mult = num(g?.multiplier);
+  const inForce: InForce | null = g && isState(g.state) && mult !== null && mult > 0 && mult <= 1 ? { state: g.state, probability: num(g.probability) ?? 0, multiplier: mult } : null;
   return {
     status: r.status,
+    sizing: z && typeof z === 'object' ? { regime: inForce, note: typeof z.note === 'string' ? z.note : null } : null,
     note: typeof r.note === 'string' ? r.note : null,
     asOf: num(r.asOf),
     today,
@@ -153,13 +174,77 @@ export function regimeReport(again = false, fetcher: typeof fetch = fetch): Prom
 
 // ---------------------------------------------------------------- the switch
 
-const SCALE_KEY = 'regimeScale';
-const [scaleOn, setScale] = createSignal(readPref(SCALE_KEY) === '1');
-/** "Scale risk by market regime": off unless the owner turns it on. */
-export { scaleOn };
-export function setScaleOn(on: boolean): void {
-  writePref(SCALE_KEY, on ? '1' : '');
-  setScale(on);
+/** Where this browser kept the switch before the server did: moved there once, then cleared. */
+export const LEGACY_KEY = 'regimeScale';
+const [on, setOn] = createSignal(false);
+let asked: Promise<void> | null = null;
+
+const put = async (value: boolean, fetcher: typeof fetch): Promise<boolean | null> => {
+  try {
+    const res = await fetcher('/api/trade/settings', { method: 'PUT', headers: { ...authHeaders(), 'content-type': 'application/json' }, body: JSON.stringify({ regimeScale: value }) });
+    if (!res.ok) return null;
+    const body = (await res.json().catch(() => null)) as { regimeScale?: unknown } | null;
+    return body?.regimeScale === true;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The switch as the server keeps it, asked once a page (`again` asks anew). A
+ * switch this browser kept on before is moved to the server once, then its
+ * local copy cleared; nothing is cleared until the server has it.
+ */
+export function loadScale(again = false, fetcher: typeof fetch = fetch): Promise<void> {
+  if (asked && !again) return asked;
+  const ask = (async () => {
+    try {
+      const res = await fetcher('/api/trade/settings', { headers: authHeaders() });
+      // Signed out, or not the owner: off, and nothing moved.
+      if (!res.ok) return;
+      const body = (await res.json().catch(() => null)) as { regimeScale?: unknown } | null;
+      let value = body?.regimeScale === true;
+      const legacy = readPref(LEGACY_KEY);
+      if (legacy === '1' && !value) value = (await put(true, fetcher)) ?? value;
+      if (legacy !== null && (legacy !== '1' || value)) clearPref(LEGACY_KEY);
+      setOn(value);
+    } catch {
+      // The connection: asked again on the next use.
+      asked = null;
+    }
+  })();
+  asked = ask;
+  return ask;
+}
+
+/** "Scale risk by market regime": off unless the owner turns it on (the server's setting, read on first use). */
+export function scaleOn(): boolean {
+  void loadScale();
+  return on();
+}
+
+/** Turns the switch on or off on the server; shown at once, put back if the server says no. The problem in words, or null. */
+export async function setScaleOn(value: boolean, fetcher: typeof fetch = fetch): Promise<string | null> {
+  const was = on();
+  setOn(value);
+  const got = await put(value, fetcher);
+  if (got === value) return null;
+  setOn(was);
+  return 'The server did not take the change: try again.';
+}
+
+/**
+ * The multiplier entries are sized by now: the server's regime in force (`sizing`), with the switch on and under
+ * ×1; null for none (the rules' own size).
+ */
+export function sizingMult(r: Report | null | undefined): number | null {
+  const g = r?.sizing?.regime;
+  return scaleOn() && g && g.multiplier < 1 ? g.multiplier : null;
+}
+
+/** The regime in force, with the switch on: what sizes the tickets (a × 1 uptrend included). */
+export function sizingRegime(r: Report | null | undefined): InForce | null {
+  return scaleOn() ? (r?.sizing?.regime ?? null) : null;
 }
 
 // ---------------------------------------------------------------- words and figures
@@ -186,11 +271,7 @@ export function sizeText(t: Today): string {
   return `Regime: ${NAME[t.state]} → size ${multText(t.multiplier)}`;
 }
 
-/** A quantity scaled by the regime, never below one share (nor above what it was). */
-export function scaledQty(qty: number, multiplier: number): number {
-  if (!(qty > 0)) return 0;
-  return Math.min(qty, Math.max(1, Math.floor(qty * Math.min(1, Math.max(0, multiplier)))));
-}
+export { regimeQty, scaledQty } from './regime-qty';
 
 /** What it means for the owner today, in plain words. */
 export function adviceOf(state: State, mult: number): string[] {

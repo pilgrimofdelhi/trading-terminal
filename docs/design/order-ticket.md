@@ -390,9 +390,13 @@ sets them, its tracks are aligned and longer (finer drag), and it is shorter.
 - **Risk:** starts at the account's risk setting; the range grows to it if it is above 2 %. The v7 cap note shows under
   the quantity when the largest-position cap binds. The Size by Shares / Risk % / Risk ₹ switch is gone: the shares
   follow the risk unless nudged with − / +, which shows "Risk now ₹X (0.43%) · Size by risk again".
-- **Market regime:** with "Scale risk by market regime" on and today's multiplier under 1, the risk readout says
-  "0.5% × 0.6 regime = 0.3% · ₹3,000" with "Why smaller?", and the shares are the risk's through `scaledQty`
-  (lib/regime), the Trade Plan confirm ticket's helper (`regimeQty`, tested equal). A ladder's risk budget is scaled.
+- **Market regime:** with "Scale risk by market regime" on (the owner's trade setting `regimeScale`, on the server)
+  and the server's regime in force under ×1 (`/api/regime`'s `sizing`), the risk readout says
+  "0.5% × 0.6 regime = 0.3% · ₹3,000" with "Why smaller?". The risk's shares are scaled first and the largest-position
+  cap binds after (lib/regime-qty `riskShares`), the server's own sum (crates/engine `size`, `regime_qty`, tested on
+  the same vectors, crates/engine/src/regime-vectors.json), so a ticket here sizes as Auto mode's entries and the Trade
+  Plan's tickets do. A single buy so sized is sent with `regimeSized`, and the server keeps the regime with the
+  position. A ladder's risk budget is scaled.
 - **Ladder split:** a Split slider (more at the top · even · more at the bottom) with a stacked bar of each leg's share
   (whole percents summing to 100, at least a lot a leg). Even is v7's equal split; off even the ticket sends each
   leg's shares (`qtys`), for a gap ladder and for a range (which the server takes with its ends). Sized by risk, the

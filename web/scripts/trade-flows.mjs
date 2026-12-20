@@ -41,6 +41,12 @@
  *   lines (a pixel diff against the chart without it), and dragged by a word
  *   on its second line.
  *
+ * - Scale risk by market regime: the switch is the server's (`regimeScale` in
+ *   /api/trade/settings). A switch this browser kept on before is moved there
+ *   once and the local copy cleared; turned off and on in the Regime panel, it
+ *   is written to the server and still so after a reload; the panel says it
+ *   applies to Auto mode's own orders too.
+ *
  * - The Screener's Export: a picture (2×, the theme's colours, named for the
  *   screen and day), its strongest 1M cell tinted with up's colour, and a CSV of
  *   the list as shown; a long list in pages.
@@ -1127,11 +1133,53 @@ async function ticketBoxTyping(browser) {
   await context.close();
 }
 
+/** Scale risk by market regime: the server's switch, the browser's old copy moved there once, kept across reloads. */
+async function regimeSwitch(browser) {
+  let server = false;
+  const puts = [];
+  const { context, page, errors } = await open(browser, { type: 'regime' }, async () => null, { 'tradoor:regimeScale': '1' }, async (ctx) => {
+    await ctx.route('**/api/trade/settings', async (route) => {
+      const req = route.request();
+      if (req.method() === 'PUT') {
+        const body = req.postDataJSON();
+        puts.push(body);
+        if (typeof body?.regimeScale === 'boolean') server = body.regimeScale;
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ capital: 10_00_000, mode: 'confirm', paper: true, regimeScale: server }) });
+    });
+  });
+  const box = page.locator('.rg-scale input[type=checkbox]');
+  await box.waitFor({ timeout: 8000 });
+  await page.waitForTimeout(600);
+  const local = () => page.evaluate(() => localStorage.getItem('tradoor:regimeScale'));
+  check('regime switch: the browser’s old “on” moved to the server once', puts.length === 1 && puts[0].regimeScale === true && server === true, JSON.stringify(puts));
+  check('regime switch: the local copy cleared', (await local()) === null, String(await local()));
+  check('regime switch: shown on', await box.isChecked());
+  const words = (await page.locator('.rg-scale .rg-dim').textContent()) ?? '';
+  check('regime switch: says it applies to Auto mode too', /Auto mode places by itself/.test(words) && !/not scaled/.test(words), words.slice(0, 160));
+  await page.reload({ waitUntil: 'load' });
+  await box.waitFor({ timeout: 8000 });
+  await page.waitForTimeout(600);
+  check('regime switch: still on after a reload, from the server', (await box.isChecked()) && puts.length === 1, `${await box.isChecked()} · ${puts.length} writes`);
+  await box.click();
+  await page.waitForTimeout(500);
+  check('regime switch: turned off, written to the server', server === false && puts.at(-1)?.regimeScale === false, JSON.stringify(puts.at(-1)));
+  await page.reload({ waitUntil: 'load' });
+  await box.waitFor({ timeout: 8000 });
+  await page.waitForTimeout(600);
+  check('regime switch: still off after a reload', !(await box.isChecked()) && (await local()) === null);
+  await box.click();
+  await page.waitForTimeout(500);
+  check('regime switch: on again, written', server === true && (await box.isChecked()));
+  check('regime switch: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
