@@ -3316,3 +3316,84 @@ async fn a_scaled_ticket_confirmed_after_the_switch_is_off_keeps_its_size_and_sa
     assert_eq!(p["qty"], 545, "never more than the ticket offered");
     assert_eq!(p["regime"]["state"], "down", "the ticket's regime set its size: kept");
 }
+
+// ---------------------------------------------------------------- the market regime's sizing: review (independent reviewer)
+
+/// A manual order sent before any bar or timer has read the report (just after a restart) is stamped by the
+/// report the server holds now, not by none.
+#[tokio::test]
+async fn a_regime_sized_manual_order_reads_the_report_held_now() {
+    let mut t = T::new(Settings { mode: Mode::Confirm, regime_scale: true, ..Settings::default() }).await;
+    t.tick(B, 10, 0, 0, 200.0).await;
+    // The report is built only now: no bar has closed and no timer run since.
+    *t.info.regime.lock().unwrap() = Some(regime_report(FRI, "down", 0.3));
+    let o = t.trade.order(ManualOrder { regime_sized: true, ..mbuy(B, 15, "limit", Some(195.0), "intraday", Some(190.0)) }).unwrap();
+    let row = t.trade.orders_view().as_array().unwrap().iter().find(|r| r["id"] == o["orderId"]).cloned().unwrap();
+    assert_eq!(row["regime"]["state"], "down", "{row}");
+    assert_eq!(row["qty"], 15, "the web's shares as sent: never scaled again by the server");
+}
+
+/// A ladder the chart ticket sized by risk with the regime: every leg keeps the regime, and its shares are the ones sent.
+#[tokio::test]
+async fn a_regime_sized_ladder_keeps_the_regime_on_every_leg_and_its_shares() {
+    let mut t = T::new(Settings { mode: Mode::Confirm, regime_scale: true, ..Settings::default() }).await;
+    *t.info.regime.lock().unwrap() = Some(regime_report(FRI, "choppy", 0.6));
+    t.tick(B, 10, 0, 0, 200.0).await;
+    let o = with_entry(ManualOrder { regime_sized: true, ..mbuy(B, 30, "limit", None, "intraday", None) }, json!({ "type": "ladder", "from": 199, "to": 181, "rungs": 3, "qtys": [5, 10, 15], "rungStop": { "mode": "pct", "value": 1 } }));
+    t.trade.order(o).unwrap();
+    assert_eq!(open_buys(&t, B), [(199.0, 5), (190.0, 10), (181.0, 15)], "the shares sent, not scaled again");
+    let rows: Vec<Value> = t.trade.orders_view().as_array().unwrap().iter().filter(|r| r["market"] == B && r["side"] == "buy").cloned().collect();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|r| r["regime"]["state"] == "choppy"), "{rows:?}");
+    // The same ladder sent without the flag: nothing recorded.
+    let o = with_entry(mbuy(B, 30, "limit", None, "intraday", None), json!({ "type": "ladder", "from": 198, "to": 180, "rungs": 3, "qtys": [5, 10, 15], "rungStop": { "mode": "pct", "value": 1 } }));
+    t.trade.order(o).unwrap();
+    let rows: Vec<Value> = t.trade.orders_view().as_array().unwrap().iter().filter(|r| r["market"] == B && r["side"] == "buy" && r["price"] == 198.0).cloned().collect();
+    assert!(rows.iter().all(|r| r["regime"].is_null()), "{rows:?}");
+}
+
+/// A choppy ×0.6 ticket confirmed once the report says uptrend ×1: the ticket's shares, and the ticket's regime
+/// (what sized them), not the uptrend's ×1.
+#[tokio::test]
+async fn a_scaled_ticket_confirmed_after_the_regime_changed_keeps_the_regime_that_sized_it() {
+    let mut t = T::new(Settings { mode: Mode::Confirm, regime_scale: true, ..Settings::default() }).await;
+    *t.info.regime.lock().unwrap() = Some(regime_report(FRI, "choppy", 0.6));
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    let tk = t.trade.tickets_view()[0].clone();
+    assert_eq!(tk["qty"], 1090);
+    *t.info.regime.lock().unwrap() = Some(regime_report(FRI, "up", 1.0));
+    t.trade.confirm(tk["id"].as_str().unwrap(), None).unwrap();
+    let p = t.position(A);
+    assert_eq!(p["qty"], 1090, "never more than the ticket offered");
+    assert_eq!((p["regime"]["state"].clone(), p["regime"]["multiplier"].clone()), (json!("choppy"), json!(0.6)), "{p}");
+}
+
+/// A ticket sized without the regime and confirmed once a downtrend is in force: sized down at the confirm, with the regime now.
+#[tokio::test]
+async fn an_unscaled_ticket_confirmed_once_a_regime_is_in_force_is_sized_down() {
+    let mut t = T::new(Settings { mode: Mode::Confirm, regime_scale: true, ..Settings::default() }).await;
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    let tk = t.trade.tickets_view()[0].clone();
+    assert_eq!(tk["qty"], 1818);
+    assert!(tk.get("regime").is_none());
+    *t.info.regime.lock().unwrap() = Some(regime_report(FRI, "down", 0.3));
+    t.trade.confirm(tk["id"].as_str().unwrap(), None).unwrap();
+    let p = t.position(A);
+    assert_eq!(p["qty"], 545, "the re-check at the confirm sizes by the regime now");
+    assert_eq!(p["regime"]["state"], "down");
+}
+
+/// The regime kept with a position survives a restart.
+#[tokio::test]
+async fn the_regime_on_a_position_survives_a_restart() {
+    let mut t = auto_entry(true, Some(regime_report(FRI, "choppy", 0.6))).await;
+    let before = t.position(A);
+    assert_eq!(before["regime"]["state"], "choppy");
+    t.trade.flush().await;
+    t.trade = T::open_trade(&t.r, t.info.clone());
+    let after = t.position(A);
+    assert_eq!(after["regime"], before["regime"], "{after}");
+    assert_eq!(after["qty"], 1090);
+}

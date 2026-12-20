@@ -3111,9 +3111,10 @@ impl Trade {
         // the price now (never more than the ticket's qty).
         let mode = inner.plan.items.iter().find(|i| i.market == t.market).map_or(Mode::Off, |i| inner.mode_of(&env, i));
         let plan = match inner.recheck(&env, &t, mode) {
-            // Fewer shares than sized now because the ticket was sized by the regime (since gone stale, or the
-            // switch turned off): the ticket's regime stays with them, for the audit trail.
-            Ok(fresh) => OrderPlan { regime: fresh.regime.or(t.plan.regime.filter(|_| qty < fresh.qty)), ..fresh.with_qty(qty.min(fresh.qty), &s) },
+            // Fewer shares than sized now: the ticket's own (or fewer) set the size, so the ticket's regime is the one
+            // that sized them (since gone stale, turned off or changed: an uptrend's ×1 now does not say how a choppy
+            // ×0.6 ticket was sized), for the audit trail. Otherwise the size is sized now, with the regime now.
+            Ok(fresh) => OrderPlan { regime: if qty < fresh.qty { t.plan.regime.or(fresh.regime) } else { fresh.regime }, ..fresh.with_qty(qty.min(fresh.qty), &s) },
             Err(why) => {
                 inner.st.tickets.remove(at);
                 inner.journal_value(&env, json!({ "type": "ticketRefused", "ts": env.now, "market": t.market, "ticketId": t.id, "reason": why }));
@@ -3185,6 +3186,8 @@ impl Trade {
     ///   what is already on sell orders; not while a managed position is open
     ///   in the stock (exit it from Positions).
     pub fn order(&self, o: ManualOrder) -> Result<Value, ApiError> {
+        // The regime report as held now: a regime-sized order's audit stamp is of the report in force, not one read before.
+        self.sync_regime();
         let env = self.env();
         let mut inner = self.lock();
         self.order_in(&env, &mut inner, o)
