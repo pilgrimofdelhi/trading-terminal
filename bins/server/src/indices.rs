@@ -1412,6 +1412,40 @@ pub struct FilingsAsk {
 /// Stocks a page names to follow, at most.
 const FOLLOW_ASKED_MOST: usize = 100;
 
+/// Which filings stand (true) once BSE's copies of NSE's go: a BSE filing goes for an NSE
+/// filing of the same company (`market_of`) and kind within two hours, the nearest, each NSE
+/// filing standing for one BSE copy at most: two orders won the same afternoon, one of them
+/// missing from NSE's list, are not both taken for the one NSE has.
+fn bse_copies(list: &[crate::filings::Filing], market_of: impl Fn(&crate::filings::Filing) -> Option<String>) -> Vec<bool> {
+    let markets: Vec<Option<String>> = list.iter().map(&market_of).collect();
+    let mut nse: HashMap<(&str, &'static str), Vec<usize>> = HashMap::new();
+    for (j, f) in list.iter().enumerate().filter(|(_, f)| f.exchange == "NSE") {
+        if let Some(m) = &markets[j] {
+            nse.entry((m.as_str(), f.category)).or_default().push(j);
+        }
+    }
+    // Every BSE filing with each NSE filing it may copy, the nearest pairs first.
+    let mut pairs: Vec<(i64, usize, usize)> = Vec::new();
+    for (i, f) in list.iter().enumerate().filter(|(_, f)| f.exchange != "NSE") {
+        let Some(m) = &markets[i] else { continue };
+        for &j in nse.get(&(m.as_str(), f.category)).into_iter().flatten() {
+            let apart = (list[j].at - f.at).abs();
+            if apart <= 2 * 3_600_000 {
+                pairs.push((apart, i, j));
+            }
+        }
+    }
+    pairs.sort();
+    let mut keep = vec![true; list.len()];
+    let mut used = std::collections::HashSet::new();
+    for (_, i, j) in pairs {
+        if keep[i] && used.insert(j) {
+            keep[i] = false;
+        }
+    }
+    keep
+}
+
 impl Indices {
     pub(crate) fn exchange(&self, e: crate::bhavcopy::Exch) -> Option<&Arc<Bhavcopy>> {
         self.stocks.iter().find(|s| s.exchange() == e)
@@ -1464,13 +1498,9 @@ impl Indices {
             };
         }
         list.sort_by(|a, b| b.at.cmp(&a.at));
-        let mut nse_at: HashMap<(String, &'static str), Vec<i64>> = HashMap::new();
-        for f in list.iter().filter(|f| f.exchange == "NSE") {
-            if let Some(m) = &f.market {
-                nse_at.entry((m.clone(), f.category)).or_default().push(f.at);
-            }
-        }
-        list.retain(|f| f.exchange == "NSE" || f.market.as_ref().is_none_or(|m| !nse_at.get(&(m.clone(), f.category)).is_some_and(|ats| ats.iter().any(|a| (a - f.at).abs() <= 2 * 3_600_000))));
+        let keep = bse_copies(&list, |f| f.market.clone());
+        let mut keep = keep.into_iter();
+        list.retain(|_| keep.next().unwrap_or(true));
         list
     }
 
@@ -1583,23 +1613,27 @@ impl Indices {
 /// `GET /api/filings?market=index:RVNL_NS`: one company's announcements on NSE
 /// and BSE, newest first; with no market, every company's of the last `days`
 /// (7 by default), of one `category` (`order`, `results`…) where named. See filings.rs.
-pub async fn filings(State(state): State<AppState>, Query(ask): Query<FilingsAsk>) -> ApiResult<Response> {
+pub async fn filings(State(state): State<AppState>, headers: HeaderMap, Query(ask): Query<FilingsAsk>) -> ApiResult<Response> {
     let filings = state.indices.filings.clone().ok_or_else(|| ApiError::bad_request("announcements are read with NSE's stocks (TRADOOR_BHAVCOPY=nse)"))?;
+    // The filings are public; which companies screener.in is read for is not: that set is the
+    // owner's holdings, positions, plan and watchlists. So the market-wide list carries
+    // screener.in's items, and `follow` names companies to it, for the owner only.
+    let owner = matches!(crate::brokers::caller_of(&state, &headers).await.0, crate::brokers::Caller::Owner);
     let (list, notes) = match ask.market.as_deref() {
         Some(m) => state.indices.company_filings(m).await.map_err(|e| ApiError::bad_request(format!("{e:#}")))?,
         None => {
             // The page's holdings, followed on screener.in for a few days: listed stocks only.
-            if let Some(follow) = ask.follow.as_deref() {
+            if let (true, Some(follow)) = (owner, ask.follow.as_deref()) {
                 let store = filings.screener();
                 for m in follow.split(',').map(str::trim).filter(|m| m.starts_with("index:") && m.len() <= 40).take(FOLLOW_ASKED_MOST) {
                     if state.indices.stocks.iter().any(|b| b.stock_of(&m["index:".len()..]).is_some()) {
-                        store.ask(m, tradoor_store::now_ms());
+                        store.pin(m, tradoor_store::now_ms());
                     }
                 }
             }
             let category = ask.category.as_deref().filter(|c| !c.is_empty() && *c != "all");
             let days = ask.days.unwrap_or(7).clamp(1, 90);
-            let mut list = filings.recent(category, days, 5000);
+            let mut list = filings.recent(category, days, 5000, owner);
             // The days NSE's daily announcements files hold that the feed did not: the feed
             // began today, the files go back years. One the feed has for that day stands instead.
             if let Some(nse) = state.indices.exchange(crate::bhavcopy::Exch::Nse) {
@@ -1629,7 +1663,8 @@ pub async fn filings(State(state): State<AppState>, Query(ask): Query<FilingsAsk
         o.extend(filings.feed_sources());
     }
     let body = serde_json::to_vec(&serde_json::json!({ "filings": list, "notes": notes, "sources": sources })).map_err(|e| ApiError::bad_request(e.to_string()))?;
-    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=120")], Bytes::from(body)).into_response())
+    // Private: the owner's answer differs from anyone else's (screener.in's items, see above).
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "private, max-age=120")], Bytes::from(body)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -1786,6 +1821,18 @@ fn day_marks<'a>(list: impl Iterator<Item = &'a crate::filings::Filing>) -> Vec<
 
 #[cfg(test)]
 mod event_tests {
+    #[test]
+    fn one_nse_filing_stands_for_one_bse_copy() {
+        let f = |exchange: &'static str, at: i64, category: &'static str| crate::filings::Filing { symbol: "X".into(), exchange, market: Some("index:X_NS".into()), company: "X Ltd".into(), at, subject: "s".into(), text: String::new(), link: None, category, source: None };
+        let h = 3_600_000;
+        // NSE has one order; BSE has it (30 minutes on) and a second (90 minutes on), and a result.
+        let list = vec![f("BSE", 90 * h / 60, "order"), f("BSE", h / 2, "order"), f("BSE", h / 2, "results"), f("NSE", 0, "order")];
+        assert_eq!(super::bse_copies(&list, |f| f.market.clone()), [true, false, true, true], "the nearer copy goes; the second order and the result stand");
+        // None within two hours: BSE's stands.
+        let list = vec![f("BSE", 3 * h, "order"), f("NSE", 0, "order")];
+        assert_eq!(super::bse_copies(&list, |f| f.market.clone()), [true, true]);
+    }
+
     #[test]
     fn bse_history_runs_on_into_nse() {
         let c = |t: i64| tradoor_core::Candle { open_time: t, open: 1.0, high: 1.0, low: 1.0, close: t as f64, volume: 1.0, quote_volume: None, taker_buy: None };

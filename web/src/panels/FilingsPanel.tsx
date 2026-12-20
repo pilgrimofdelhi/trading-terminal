@@ -8,6 +8,7 @@
 import { createMemo, createResource, For, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { loadHoldings, marketOfHolding } from '../lib/holdings';
+import { authHeaders } from '../lib/owner';
 import { symbolOf, stockExchange } from '../lib/markets';
 import type { FilingsPanelState } from '../workspace/model';
 import { marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
@@ -61,7 +62,8 @@ const notesOf = new WeakMap<Filing[], string[]>();
 const sourcesOf = new WeakMap<Filing[], Sources>();
 
 async function ask(url: string): Promise<Filing[]> {
-  const res = await fetch(url);
+  // As this browser: the owner's list carries screener.in's items and follows the holdings (the server's own rule).
+  const res = await fetch(url, { headers: authHeaders() });
   const body = (await res.json()) as { filings?: Filing[]; notes?: string[]; sources?: Sources; error?: string };
   if (!res.ok || !body.filings) throw new Error(body.error || `the server answered ${res.status}`);
   notesOf.set(body.filings, body.notes ?? []);

@@ -89,6 +89,8 @@ pub fn in_window(now: i64) -> bool {
     (now + IST).rem_euclid(DAY) >= 8 * HOUR
 }
 
+/// From this time of day (IST) an announcements feed is read once more before midnight.
+const LAST_CALL: i64 = DAY - 3 * MINUTE;
 /// A feed that turned the server away (403, 429) is asked again this much later.
 pub const REFUSED_BACK_OFF: i64 = HOUR;
 /// An error for longer than this marks the feed down.
@@ -130,6 +132,12 @@ impl FeedState {
     /// Whether the feed is to be read at `now`.
     pub fn due(&self, feed: Feed, now: i64) -> bool {
         if self.last_try == 0 {
+            return true;
+        }
+        // The day's last minutes: an announcements feed holds the day only, so it is read once
+        // more before midnight, keeping the filings since the last read.
+        let since_midnight = (now + IST).rem_euclid(DAY);
+        if feed.announcements() && !self.refused && since_midnight >= LAST_CALL && now - self.last_try > since_midnight - LAST_CALL {
             return true;
         }
         let wait = if self.refused {
@@ -596,6 +604,19 @@ mod tests {
             s.failed(at(13, 0), false);
         }
         assert!(s.due(Feed::BseAnnouncements, at(14, 0)), "never more than an hour");
+        // Read at 23:55: once more from 23:57, before the feed starts the new day; then not again.
+        let mut s = FeedState::default();
+        s.answered(at(23, 55), 10, 0);
+        assert!(!s.due(Feed::BseAnnouncements, at(23, 56)));
+        assert!(s.due(Feed::BseAnnouncements, at(23, 57)), "the day's last call");
+        s.answered(at(23, 57), 10, 1);
+        assert!(!s.due(Feed::BseAnnouncements, at(23, 58)) && !s.due(Feed::BseAnnouncements, at(23, 59)));
+        let mut r = FeedState::default();
+        r.answered(at(23, 50), 3, 0);
+        assert!(!r.due(Feed::NseResults, at(23, 58)), "a structured feed keeps its pace");
+        let mut s = FeedState::default();
+        s.failed(at(23, 50), true);
+        assert!(!s.due(Feed::BseAnnouncements, at(23, 58)), "turned away: the hour stands");
     }
 
     #[test]

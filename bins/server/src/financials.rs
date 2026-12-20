@@ -259,7 +259,8 @@ impl Financials {
         if matches!(status.as_u16(), 403 | 429 | 503) {
             self.blocked_until.store(now_ms() + BACK_OFF, Ordering::Relaxed);
         }
-        Ok((status, resp.text().await.unwrap_or_default()))
+        // A page is a few hundred kB: one far larger (broken, hostile) is not read whole.
+        Ok((status, crate::filings::text_capped(resp, 8 << 20).await.unwrap_or_default()))
     }
 
     /// A company's page read (the group's figures, else its own) and kept.
