@@ -139,6 +139,11 @@ impl DhanDaily {
     }
 
     /// `symbol`'s bars as the broker gave them, oldest first; none kept, none.
+    /// Whether any of `symbol`'s older days are kept (the backfill's cursors rebuilt from it).
+    pub fn kept(&self, symbol: &str) -> bool {
+        self.path(symbol).is_some_and(|p| p.exists())
+    }
+
     pub fn read(&self, symbol: &str) -> Arc<Vec<Candle>> {
         if let Some(bars) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(symbol) {
             return bars.clone();

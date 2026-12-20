@@ -371,6 +371,18 @@ impl Intraday {
         Some((first, last.max(first)))
     }
 
+    /// The IST days (days since the epoch, oldest first) with a kept bar of `base`:
+    /// what the backfill rebuilds its cursors from when they are lost. One file a
+    /// period read, a market at a time.
+    pub fn days(&self, symbol: &str, base: Interval) -> Vec<i64> {
+        let Ok(market) = Self::market(symbol) else { return Vec::new() };
+        let Ok(periods) = self.dir.periods(&market, base) else { return Vec::new() };
+        let mut days: Vec<i64> = periods.into_iter().filter_map(|p| self.dir.read(&market, base, p).ok().flatten()).flat_map(|t| t.open_time.into_iter().map(|ms| IstDate::of_ms(ms).0)).collect();
+        days.sort_unstable();
+        days.dedup();
+        days
+    }
+
     /// The first kept bar's open time of `base`, if any is kept.
     pub fn first(&self, symbol: &str, base: Interval) -> Option<i64> {
         let market = Self::market(symbol).ok()?;
