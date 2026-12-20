@@ -56,7 +56,7 @@ export default function VolHint(props: {
   const verdict = () => {
     const v = vol.latest;
     const e = props.entry;
-    return v && e !== null && props.stop !== null ? stopVerdict(e, props.stop, v) : null;
+    return v && e !== null && props.stop !== null ? stopVerdict(e, props.stop, v, props.side) : null;
   };
   const suggested = () => {
     const v = vol.latest;

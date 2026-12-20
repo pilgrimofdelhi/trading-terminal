@@ -15,6 +15,15 @@ Deno.test('a stop is read against a normal day’s move at the entry', () => {
   assertEquals(stopVerdict(0, 10, row), null);
 });
 
+Deno.test('a stop on the wrong side of the entry gets no verdict', () => {
+  // A sell's stop 1.5 normal moves under the entry is no stop at all: never "reasonable".
+  assertEquals(stopVerdict(1000, 970, row, 'sell'), null);
+  assertEquals(stopVerdict(1000, 1030, row, 'buy'), null);
+  assertEquals(stopVerdict(1000, 1000, row, 'buy'), null);
+  assertEquals(stopVerdict(1000, 1030, row, 'sell')?.words, 'Your stop is 1.5× a normal day’s move: reasonable');
+  assertEquals(stopVerdict(1000, 970, row, 'buy')?.words, 'Your stop is 1.5× a normal day’s move: reasonable');
+});
+
 Deno.test('the suggested stop is k normal moves from the entry, on the far side', () => {
   assertEquals(suggestedStop(1000, row, 1.5, 'buy'), 970);
   assertEquals(suggestedStop(1000, row, 1.5, 'sell'), 1030);

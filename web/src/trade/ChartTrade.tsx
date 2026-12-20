@@ -1303,7 +1303,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     const zone = () => (e() !== null && sigma() ? toUnit((e()! * sigma()!) / 100, u(), e()!, sigma()) : null);
     const verdict = () => {
       const v = vol();
-      return v && e() !== null && t().stopLoss !== null ? stopVerdict(e()!, t().stopLoss!, v) : null;
+      return v && e() !== null && t().stopLoss !== null ? stopVerdict(e()!, t().stopLoss!, v, side()) : null;
     };
     const units = () => [
       { id: 'pct' as StopUnit, label: '%', tip: 'The stop’s distance as a percent of the entry' },
@@ -2121,7 +2121,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                   last={last()}
                   tick={tick()}
                   hideVerdict
-                  qtyAt={(stop) => regimeQty(sizeOf('pct', sizeValue('pct'), { side: side(), entry: entry(), stop, capital: capital(), maxNotionalPct: rules()?.maxNotionalPct }).qty, regimeMult()) || null}
+                  qtyAt={(stop) => (riskable() && effUnit() !== 'qty' ? regimeQty(sizeOf(effUnit(), sizeValue(effUnit() as 'pct' | 'rs'), { side: side(), entry: entry(), stop, capital: capital(), maxNotionalPct: rules()?.maxNotionalPct }).qty, regimeMult()) || null : null)}
                   onStop={(v) => {
                     if (!t().stopOn) set({ stopOn: true });
                     typed('stopLoss', v);

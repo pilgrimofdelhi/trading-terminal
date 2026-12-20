@@ -63,10 +63,14 @@ export interface StopVerdict {
   tone: 'warn' | 'ok' | 'wide';
 }
 
-/** Under 1× a normal day: noise can reach it. 1–2.5×: room for a normal day. Wider: a wide stop. */
-export function stopVerdict(entry: number, stop: number, r: VolRow): StopVerdict | null {
+/**
+ * Under 1× a normal day: noise can reach it. 1–2.5×: room for a normal day. Wider: a wide stop. With `side`, a stop on
+ * the wrong side of the entry (above a buy, below a sell, or at it) gets no verdict: no distance makes it "reasonable".
+ */
+export function stopVerdict(entry: number, stop: number, r: VolRow, side?: 'buy' | 'sell'): StopVerdict | null {
   const day = (entry * r.sigma1) / 100;
   if (!(entry > 0) || !(day > 0) || !Number.isFinite(stop)) return null;
+  if (side && (side === 'buy' ? stop >= entry : stop <= entry)) return null;
   const times = Math.abs(entry - stop) / day;
   const x = `${times < 10 ? times.toFixed(1) : Math.round(times)}×`;
   if (times < 1) return { times, tone: 'warn', words: `Your stop is ${x} a normal day’s move: likely to be hit by noise` };
