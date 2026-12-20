@@ -190,27 +190,42 @@ const put = async (value: boolean, fetcher: typeof fetch): Promise<boolean | nul
   }
 };
 
+/** When the switch was last asked, and how many changes this page has sent (an answer to an older ask never undoes one). */
+let askedAt = 0;
+let writes = 0;
+
 /**
- * The switch as the server keeps it, asked once a page (`again` asks anew). A
- * switch this browser kept on before is moved to the server once, then its
- * local copy cleared; nothing is cleared until the server has it.
+ * The switch as the server keeps it, asked on first use and again once it is a few minutes old (`again` asks anew):
+ * a change made on another device, or a sign-in after the page loaded, shows. A switch this browser kept on before is
+ * moved to the server once, then its local copy cleared; nothing is cleared until the server has it.
  */
 export function loadScale(again = false, fetcher: typeof fetch = fetch): Promise<void> {
-  if (asked && !again) return asked;
-  const ask = (async () => {
+  if (asked && !again && Date.now() - askedAt < FRESH_MS) return asked;
+  const sent = writes;
+  askedAt = Date.now();
+  // Declared first: a fetcher that throws at once reaches the catch before the promise is named.
+  let ask: Promise<void> | null = null;
+  ask = (async () => {
     try {
       const res = await fetcher('/api/trade/settings', { headers: authHeaders() });
-      // Signed out, or not the owner: off, and nothing moved.
-      if (!res.ok) return;
+      // Signed out, or not the owner: off, and nothing moved. Another refusal (the server busy): as it was, asked again.
+      if (res.status === 401 || res.status === 403) {
+        if (writes === sent) setOn(false);
+        return;
+      }
+      if (!res.ok) {
+        if (asked === ask) asked = null;
+        return;
+      }
       const body = (await res.json().catch(() => null)) as { regimeScale?: unknown } | null;
       let value = body?.regimeScale === true;
       const legacy = readPref(LEGACY_KEY);
       if (legacy === '1' && !value) value = (await put(true, fetcher)) ?? value;
       if (legacy !== null && (legacy !== '1' || value)) clearPref(LEGACY_KEY);
-      setOn(value);
+      if (writes === sent) setOn(value);
     } catch {
       // The connection: asked again on the next use.
-      asked = null;
+      if (asked === ask) asked = null;
     }
   })();
   asked = ask;
@@ -223,13 +238,17 @@ export function scaleOn(): boolean {
   return on();
 }
 
-/** Turns the switch on or off on the server; shown at once, put back if the server says no. The problem in words, or null. */
+/**
+ * Turns the switch on or off on the server; shown at once, and put back to what the server holds if it says no (its
+ * answer, or as it was when there is none). The problem in words, or null.
+ */
 export async function setScaleOn(value: boolean, fetcher: typeof fetch = fetch): Promise<string | null> {
   const was = on();
+  writes += 1;
   setOn(value);
   const got = await put(value, fetcher);
   if (got === value) return null;
-  setOn(was);
+  setOn(got ?? was);
   return 'The server did not take the change: try again.';
 }
 

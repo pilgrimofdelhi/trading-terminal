@@ -1136,6 +1136,7 @@ async function ticketBoxTyping(browser) {
 /** Scale risk by market regime: the server's switch, the browser's old copy moved there once, kept across reloads. */
 async function regimeSwitch(browser) {
   let server = false;
+  let refuse = false;
   const puts = [];
   const { context, page, errors } = await open(browser, { type: 'regime' }, async () => null, { 'tradoor:regimeScale': '1' }, async (ctx) => {
     await ctx.route('**/api/trade/settings', async (route) => {
@@ -1143,6 +1144,7 @@ async function regimeSwitch(browser) {
       if (req.method() === 'PUT') {
         const body = req.postDataJSON();
         puts.push(body);
+        if (refuse) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"busy"}' });
         if (typeof body?.regimeScale === 'boolean') server = body.regimeScale;
       }
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ capital: 10_00_000, mode: 'confirm', paper: true, regimeScale: server }) });
@@ -1171,6 +1173,12 @@ async function regimeSwitch(browser) {
   await box.click();
   await page.waitForTimeout(500);
   check('regime switch: on again, written', server === true && (await box.isChecked()));
+  // The server refuses a change: the switch goes back to what it holds, and says so.
+  refuse = true;
+  await box.click();
+  await page.waitForTimeout(500);
+  const alert = ((await page.locator('.rg-scale [role=alert]').textContent().catch(() => '')) ?? '').trim();
+  check('regime switch: a refused change is put back, said so', server === true && (await box.isChecked()) && /did not take/.test(alert), `${await box.isChecked()} · ${alert}`);
   check('regime switch: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }

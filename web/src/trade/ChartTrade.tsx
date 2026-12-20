@@ -892,8 +892,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   /** The body for `/api/trade/orders`: the order, a breakout's or ladder's entry, the exit plan. */
   const bodyOf = (): ManualOrder => {
     const body = toPaper(order());
-    // A single buy sized by risk with the regime under ×1: the server keeps the regime with the position.
-    if (body.side === 'buy' && mode() === 'single' && effUnit() !== 'qty' && regimeMult() !== null) body.regimeSized = true;
+    // A buy sized by risk with the regime under ×1 (a single order, or a ladder's risk for all legs): the server keeps the regime with the position(s).
+    if (body.side === 'buy' && effUnit() !== 'qty' && regimeMult() !== null) body.regimeSized = true;
     const how = entrySpecOf(ed(), tick(), instrument().lot, t().qty ?? 0);
     if (how) {
       // The server makes the breakout's or the ladder's orders from it.

@@ -98,6 +98,32 @@ Deno.test('turning the switch writes the server; a refusal puts it back', async 
   assert(!scaleOn(), 'put back');
 });
 
+Deno.test('the switch shows the server’s value: a denied first ask is asked again, an answer older than a change never undoes it', async () => {
+  // Signed out at first (the page loaded before the sign-in): off; asked again later, the owner's "on" shows.
+  await loadScale(true, server(null).f);
+  assert(!scaleOn());
+  await loadScale(true, server({ regimeScale: true }).f);
+  assert(scaleOn(), 'the server’s on shows once it answers');
+  // The server busy: what was shown stays (not turned off by a 500).
+  await loadScale(true, (async () => new Response('{}', { status: 503 })) as typeof fetch);
+  assert(scaleOn(), 'a 500 is no answer');
+  // A slow read sent before the owner turned it off answers "on" after: the change stands.
+  let release!: () => void;
+  const slow = (async () => {
+    await new Promise<void>((r) => (release = r));
+    return Response.json({ regimeScale: true });
+  }) as typeof fetch;
+  const reading = loadScale(true, slow);
+  assertEquals(await setScaleOn(false, server({ regimeScale: true }).f), null);
+  release();
+  await reading;
+  assert(!scaleOn(), 'the older read did not undo the change');
+  // A refusal that says what the server holds: shown as the server has it.
+  const holds = (async () => Response.json({ regimeScale: false })) as typeof fetch;
+  assert(await setScaleOn(true, holds));
+  assert(!scaleOn());
+});
+
 Deno.test('tickets size by the server’s regime in force, with the switch on', async () => {
   const base = { status: 'ready', asOf: 1, today: { state: 'choppy', probs: { up: 0.2, choppy: 0.7, down: 0.1 }, multiplier: 0.6 }, history: [], multipliers: {} };
   const inForce = parseReport({ ...base, sizing: { regime: { state: 'choppy', probability: 0.7, multiplier: 0.6 }, note: null } })!;
