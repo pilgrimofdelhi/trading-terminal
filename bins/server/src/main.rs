@@ -72,6 +72,7 @@ mod quality;
 mod scripts;
 mod username;
 mod regime;
+mod results_days;
 mod relay;
 mod replay;
 mod rule_watch;

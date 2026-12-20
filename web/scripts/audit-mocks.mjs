@@ -339,7 +339,14 @@ export function answer(path, q) {
     case '/api/financials':
       return financials('MACPOWER');
     case '/api/chart-events':
-      return { events: Array.from({ length: 10 }, (_, i) => ({ at: NOW - (i + 1) * 91 * DAY, kind: 'results', title: 'Financial results for the quarter', reaction: i % 2 ? -7.8 : 12.4 })) };
+      // As the server answers (indices.rs `results_marks`): a results day a quarter, NSE's board meeting where one is
+      // kept, else an estimate from a volume spike (`estimated`, its title saying est.).
+      return {
+        events: Array.from({ length: 10 }, (_, i) => {
+          const estimated = i % 3 === 2;
+          return { at: NOW - (i + 1) * 91 * DAY, kind: 'results', title: estimated ? 'Results day (est.): quarter' : 'Results: quarter', reaction: i % 2 ? -7.8 : 12.4, estimated, source: estimated ? 'volume-spike' : 'nse-board-meeting' };
+        }),
+      };
     // As the server answers (indices.rs `delivery`): [the day's UTC midnight, percent, shares] for the
     // last year of the stock's days, oldest first; the newest day none yet (NSE's file comes after the close).
     case '/api/delivery': {

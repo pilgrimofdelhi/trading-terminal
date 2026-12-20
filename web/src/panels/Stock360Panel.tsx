@@ -33,6 +33,10 @@ interface StockEvent {
   kind: string;
   title: string;
   reaction?: number;
+  /** A results day the server estimated from a volume spike: no announced day is kept for that quarter. */
+  estimated?: boolean;
+  /** `Sep 2024`: the quarter a results day is of. */
+  quarter?: string;
 }
 interface Filing {
   at: number;
@@ -313,8 +317,14 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
               <Show when={reactions().length} fallback={<p class="dim">{tl('No results days known yet.')}</p>}>
                 <For each={reactions()}>
                   {(e) => (
-                    <div class="pl-row">
-                      <span class="pl-name">{day(e.at)}</span>
+                    <div class="pl-row" data-tip={e.estimated ? tl('Estimated: no announced results day is kept for this quarter, so the day of its largest volume spike in the results window is shown. Not an announced date.') : e.quarter ? `${e.quarter} ${tl('quarter')}` : undefined}>
+                      <span class="pl-name">
+                        {day(e.at)}
+                        <Show when={e.estimated}>
+                          {' '}
+                          <span class="dim s3-est">{tl('est.')}</span>
+                        </Show>
+                      </span>
                       <b class="num" classList={{ bull: e.reaction! > 0, bear: e.reaction! < 0 }}>{signed(e.reaction)}</b>
                     </div>
                   )}

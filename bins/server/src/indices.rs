@@ -1749,9 +1749,8 @@ pub async fn chart_events(State(state): State<AppState>, Query(ask): Query<Event
     // marked on its ex-date above, so its announcement is left to the Announcements panel.
     // One mark a kind a day: the same filing comes from NSE's feed, its daily file and BSE, and
     // a company often files an order twice (its PDF and its XBRL); the mark lists each once.
-    if let Ok((list, _)) = state.indices.company_filings(&ask.market).await {
-        events.extend(day_marks(list.iter().filter(|f| matches!(f.category, "order" | "results" | "board") || (f.category == "dividend" && listed.is_empty()))));
-    }
+    let company = state.indices.company_filings(&ask.market).await.map(|(list, _)| list).unwrap_or_default();
+    events.extend(day_marks(company.iter().filter(|f| matches!(f.category, "order" | "results" | "board") || (f.category == "dividend" && listed.is_empty()))));
     // Bulk and block deals, a mark a day: who bought and sold, the largest first.
     if let Some(nse) = state.indices.exchange(crate::bhavcopy::Exch::Nse) {
         if let Some(t) = nse.stock_of(symbol).map(|s| s.ticker) {
@@ -1767,17 +1766,56 @@ pub async fn chart_events(State(state): State<AppState>, Query(ask): Query<Event
             }
         }
     }
-    // Each results day's price reaction: the close before it to the close the day after.
-    let closes = state.indices.stocks.iter().find(|b| b.stock_of(symbol).is_some()).map(|b| b.daily_closes(symbol)).unwrap_or_default();
-    for e in events.iter_mut().filter(|e| e["kind"] == "results") {
-        let day = e["at"].as_i64().unwrap_or(0).div_euclid(DAY);
-        if let Some(r) = reaction(&closes, day) {
-            e["reaction"] = serde_json::json!((r * 10.0).round() / 10.0);
+    // A results day a quarter (results_days.rs): NSE's board meetings, else the results filings, else
+    // a clear volume spike marked as an estimate; each with its price reaction, the close before
+    // it to the close the day after. A results filing on another day is a mark without one.
+    let store = state.indices.stocks.iter().find(|b| b.stock_of(symbol).is_some());
+    let closes = store.map(|b| b.daily_closes(symbol)).unwrap_or_default();
+    let volumes: Vec<(i64, f64)> = store.map(|b| b.bars(symbol, Interval::D1, None, None, 1500)).unwrap_or_default().iter().map(|c| (c.open_time.div_euclid(DAY), c.volume)).collect();
+    // Read off the runtime's threads: the first read after new files goes through every kept one.
+    let meetings = match (nse, nse_ticker.clone()) {
+        (Some(b), Some(t)) => {
+            let b = b.clone();
+            tokio::task::spawn_blocking(move || b.results_meetings_of(&t)).await.unwrap_or_default()
         }
-    }
+        _ => Vec::new(),
+    };
+    let today = (tradoor_store::now_ms() + crate::filings::IST).div_euclid(DAY);
+    results_marks(&mut events, &meetings, &company, &volumes, &closes, today);
     events.sort_by_key(|e| e["at"].as_i64().unwrap_or(0));
     let body = serde_json::to_vec(&serde_json::json!({ "events": events })).map_err(|e| ApiError::bad_request(e.to_string()))?;
     Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=600")], Bytes::from(body)).into_response())
+}
+
+/// Each quarter's results day (results_days.rs) on the chart's marks: its reaction, and
+/// whether it is an estimate, on the results mark of its day, or a mark of its own.
+fn results_marks(events: &mut Vec<Value>, meetings: &[crate::bhavcopy::ResultsMeeting], company: &[crate::filings::Filing], volumes: &[(i64, f64)], closes: &[(i64, f64)], today: i64) {
+    use crate::results_days as rd;
+    let meetings: Vec<rd::Candidate> = meetings.iter().map(|m| rd::Candidate { day: m.day, listed: Some(m.listed), text: m.purpose.clone() }).collect();
+    let filings: Vec<rd::Candidate> = company
+        .iter()
+        .filter(|f| rd::is_results_filing(f.category, &f.subject, &f.text))
+        .map(|f| rd::Candidate { day: (f.at + crate::filings::IST).div_euclid(DAY), listed: None, text: format!("{} {}", f.subject, f.text) })
+        .collect();
+    for r in rd::merged(rd::real_days(&meetings, &filings, today), volumes, today) {
+        let at = r.day * DAY;
+        let i = match events.iter().position(|e| e["kind"] == "results" && e["at"].as_i64() == Some(at)) {
+            Some(i) => i,
+            None => {
+                let title = if r.estimated { format!("Results day (est.): {} quarter", rd::quarter_name(r.quarter)) } else { format!("Results: {} quarter", rd::quarter_name(r.quarter)) };
+                let exchange = if r.source == "nse-board-meeting" { Value::from("NSE") } else { Value::Null };
+                events.push(serde_json::json!({ "at": at, "kind": "results", "title": title, "text": r.note, "link": Value::Null, "exchange": exchange }));
+                events.len() - 1
+            }
+        };
+        let e = &mut events[i];
+        e["quarter"] = Value::from(rd::quarter_name(r.quarter));
+        e["estimated"] = Value::from(r.estimated);
+        e["source"] = Value::from(r.source);
+        if let Some(x) = reaction(closes, r.day) {
+            e["reaction"] = serde_json::json!((x * 10.0).round() / 10.0);
+        }
+    }
 }
 
 /// The move around a day, in percent: the last close before it to the close of the
@@ -1867,6 +1905,37 @@ mod event_tests {
         assert_eq!(marks.len(), 2, "one order mark, one board mark");
         assert_eq!(marks[0]["title"], "Bagging/Receiving of orders/contracts (+1 more)");
         assert!(marks[0]["text"].as_str().unwrap().contains("Railways"));
+    }
+
+    #[test]
+    fn results_marks_a_quarter_each_real_before_estimated() {
+        use tradoor_core::time::days_from_civil as d;
+        let day = super::DAY;
+        // MARINE as the server holds it: no results filings (NSE's API refused, screener.in's newest five
+        // are orders), NSE's board meeting of 12 Nov 2024 from the 31 Oct file, and a volume spike on 9 Aug 2024.
+        let meetings = [crate::bhavcopy::ResultsMeeting { listed: d(2024, 10, 31), day: d(2024, 11, 12), purpose: "Financial Results To consider and approve the Unaudited financial results for the period ended September 30, 2024".into() }];
+        let order = crate::filings::Filing { symbol: "MARINE".into(), exchange: "NSE", market: None, company: "Marine".into(), at: d(2024, 12, 10) * day, subject: "Bagging/Receiving of orders/contracts".into(), text: String::new(), link: None, category: "order", source: Some("screener") };
+        let weekdays: Vec<i64> = (d(2024, 5, 1)..=d(2024, 12, 31)).filter(|x| (x + 3).rem_euclid(7) < 5).collect();
+        let volumes: Vec<(i64, f64)> = weekdays.iter().map(|&x| (x, if x == d(2024, 8, 9) { 600.0 } else { 100.0 })).collect();
+        let closes: Vec<(i64, f64)> = weekdays.iter().map(|&x| (x, if x < d(2024, 8, 9) { 200.0 } else if x <= d(2024, 11, 12) { 220.0 } else { 198.0 })).collect();
+        let mut events = super::day_marks([order].iter());
+        super::results_marks(&mut events, &meetings, &[], &volumes, &closes, d(2025, 1, 1));
+        let results: Vec<&serde_json::Value> = events.iter().filter(|e| e["kind"] == "results").collect();
+        assert_eq!(results.len(), 2, "{results:?}");
+        let aug = results.iter().find(|e| e["at"] == d(2024, 8, 9) * day).unwrap();
+        assert_eq!((aug["estimated"].as_bool(), aug["quarter"].as_str(), aug["reaction"].as_f64()), (Some(true), Some("Jun 2024"), Some(10.0)));
+        assert!(aug["title"].as_str().unwrap().contains("(est.)"));
+        let nov = results.iter().find(|e| e["at"] == d(2024, 11, 12) * day).unwrap();
+        assert_eq!((nov["estimated"].as_bool(), nov["source"].as_str(), nov["reaction"].as_f64()), (Some(false), Some("nse-board-meeting"), Some(-10.0)));
+        assert_eq!(nov["title"], "Results: Sep 2024 quarter");
+        // A results filing on the day takes the reaction; one on another day stays a mark without one.
+        let filed = |at: i64, subject: &str| crate::filings::Filing { symbol: "MARINE".into(), exchange: "NSE", market: None, company: "Marine".into(), at, subject: subject.into(), text: String::new(), link: None, category: "results", source: None };
+        let list = [filed(d(2024, 11, 12) * day + 10 * 3_600_000, "Financial Result Updates"), filed(d(2024, 11, 20) * day, "Financial results: period ended 30-Sep-2024")];
+        let mut events = super::day_marks(list.iter());
+        super::results_marks(&mut events, &meetings, &list, &volumes, &closes, d(2025, 1, 1));
+        let with: Vec<i64> = events.iter().filter(|e| e.get("reaction").is_some()).map(|e| e["at"].as_i64().unwrap() / day).collect();
+        assert_eq!(with, [d(2024, 11, 12), d(2024, 8, 9)]);
+        assert_eq!(events.iter().filter(|e| e["kind"] == "results").count(), 3);
     }
 
     #[test]

@@ -137,6 +137,10 @@ const DELIVERY_DAYS: usize = 260;
 const DELIVERY_SCREENED: usize = 40;
 /// NSE's PR zips read in one pass: the years since 2018 come over some hours, gently.
 const PR_PER_PASS: usize = 150;
+/// NSE's board meetings files (`bm` of each PR zip) kept this far back: the results
+/// days of about five years come from them (results_days.rs). Older days' zips are read
+/// again for their `bm` alone, `PR_PER_PASS` a pass, newest first.
+const BM_KEPT_DAYS: i64 = 5 * 366;
 /// A stock not traded in this many days of the newest file is left out of the search.
 const LISTED_WITHIN: i64 = 14;
 /// A symbol seen again within this many days with a new ISIN is the same stock (a split).
@@ -369,6 +373,20 @@ pub struct Bhavcopy {
     building: tokio::sync::Mutex<()>,
     /// NSE's: the market regime as served (regime.rs), rebuilt after each build.
     regime: RwLock<Option<axum::body::Bytes>>,
+    /// NSE's: the results board meetings of every kept `bm` file, by ticker, and how many
+    /// files they were read from (read again once that changes). See `results_meetings_of`.
+    results_bm: Mutex<(usize, Arc<HashMap<String, Vec<ResultsMeeting>>>)>,
+}
+
+/// A board meeting NSE listed to consider a company's financial results.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResultsMeeting {
+    /// The day NSE listed it (its PR zip's day), days since the epoch.
+    pub listed: i64,
+    /// The meeting's day.
+    pub day: i64,
+    /// As NSE gave it: "Financial Results To consider and approve the financial results for the period ended…".
+    pub purpose: String,
 }
 
 impl Bhavcopy {
@@ -381,7 +399,7 @@ impl Bhavcopy {
         let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
         let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json"), sectors: read("sectors.json"), delivery: Arc::default(), actions: Arc::default() });
         let regime = RwLock::new(read(crate::regime::REPORT));
-        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), joined: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None), newer: RwLock::new(None), building: tokio::sync::Mutex::new(()), regime };
+        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), joined: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None), newer: RwLock::new(None), building: tokio::sync::Mutex::new(()), regime, results_bm: Mutex::new((usize::MAX, Arc::default())) };
         // The delivery kept, for the charts, before the first rebuild.
         let year = me.delivery_by_ticker(DELIVERY_DAYS);
         me.analysis.write().unwrap_or_else(|e| e.into_inner()).delivery = Arc::new(year);
@@ -716,9 +734,10 @@ impl Bhavcopy {
             let path = dir.join(y.to_string()).join(format!("{}.csv", compact(day)));
             let want_mcap = Some(day) == newest && !dir.join(format!("mcap-{}.csv", compact(day))).is_file();
             let an_path = self.an_dir().join(y.to_string()).join(format!("{}.txt", compact(day)));
-            // The board meetings NSE lists each day: the last month's days' are kept, for what is coming.
+            // The board meetings NSE lists each day, kept for about five years: what is coming,
+            // and the results days gone by (results_days.rs). A zip read before they were kept is read again for them.
             let bm_path = self.bm_dir().join(format!("{}.txt", compact(day)));
-            let want_bm = newest.is_some_and(|n| day > n - 31) && !bm_path.is_file();
+            let want_bm = newest.is_some_and(|n| day > n - BM_KEPT_DAYS) && !bm_path.is_file();
             if missing.contains(&day) || (path.is_file() && an_path.is_file() && !want_mcap && !want_bm) {
                 continue;
             }
@@ -768,9 +787,9 @@ impl Bhavcopy {
             // by a stop would lose its corporate actions (and their adjustments) for good.
             write_whole(&path, bc)?;
             if want_bm {
-                if let Some((_, t)) = members.iter().find(|(n, _)| n.starts_with("bm")) {
-                    write_whole(&bm_path, t)?;
-                }
+                // A day without the file is kept empty: it is not asked for again.
+                let bm = members.iter().find(|(n, _)| n.starts_with("bm")).map(|(_, t)| t.as_str()).unwrap_or("");
+                write_whole(&bm_path, bm)?;
             }
             // The day's announcements, kept as NSE wrote them and filed by company.
             if !an_path.is_file() {
@@ -864,6 +883,25 @@ impl Bhavcopy {
         let mut out: Vec<(String, i64, String)> = seen.into_iter().map(|((t, d), p)| (t, d, p)).collect();
         out.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         out
+    }
+
+    /// One NSE ticker's results board meetings from every kept `bm` file (about five
+    /// years'), in the order NSE listed them. Read once and again when files are added.
+    pub fn results_meetings_of(&self, ticker: &str) -> Vec<ResultsMeeting> {
+        let files: Vec<PathBuf> = std::fs::read_dir(self.bm_dir()).into_iter().flatten().filter_map(Result::ok).map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "txt")).collect();
+        let held = {
+            let held = self.results_bm.lock().unwrap_or_else(|e| e.into_inner());
+            (held.0 == files.len()).then(|| held.1.clone())
+        };
+        let index = match held {
+            Some(i) => i,
+            None => {
+                let i = Arc::new(results_meetings(&files));
+                *self.results_bm.lock().unwrap_or_else(|e| e.into_inner()) = (files.len(), i.clone());
+                i
+            }
+        };
+        index.get(ticker).cloned().unwrap_or_default()
     }
 
     /// NSE's daily announcements files (`an` of each day's PR zip), kept for good.
@@ -2118,6 +2156,28 @@ fn parse_bm(text: &str) -> Vec<(String, i64, String)> {
     out
 }
 
+/// The results board meetings of `bm` files named by the day NSE listed them
+/// (`20241031.txt`), by ticker, each ticker's in the order listed.
+fn results_meetings(files: &[PathBuf]) -> HashMap<String, Vec<ResultsMeeting>> {
+    let mut out: HashMap<String, Vec<ResultsMeeting>> = HashMap::new();
+    for f in files {
+        let Some(listed) = f.file_stem().and_then(|s| s.to_str()).and_then(parse_compact) else { continue };
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        for (ticker, day, purpose) in parse_bm(&text) {
+            if !purpose.to_ascii_lowercase().contains("result") {
+                continue;
+            }
+            let cut = (0..=purpose.len().min(400)).rev().find(|&i| purpose.is_char_boundary(i)).unwrap_or(0);
+            out.entry(ticker).or_default().push(ResultsMeeting { listed, day, purpose: purpose[..cut].to_string() });
+        }
+    }
+    for list in out.values_mut() {
+        list.sort_by_key(|m| (m.listed, m.day));
+        list.dedup();
+    }
+    out
+}
+
 /// NSE's `mcap` file of a PR zip: each equity's issue size (shares), by its header's names.
 fn parse_mcap(text: &str) -> HashMap<String, f64> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
@@ -2634,6 +2694,21 @@ pub(crate) mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!((got[0].0.as_str(), got[0].1), ("MASON", days_from_civil(2026, 12, 14)));
         assert!(got[0].2.starts_with("Financial Results"));
+    }
+
+    #[test]
+    fn results_meetings_come_from_every_kept_board_meetings_file() {
+        // NSE's own `bm` files of 31 Oct and 14 Nov 2024 (cut down): MARINE's Q2 meeting was listed on the 31st.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nse_bm");
+        let files: Vec<PathBuf> = ["20241031.txt", "20241114.txt", "not-a-day.txt"].iter().map(|f| dir.join(f)).collect();
+        let got = results_meetings(&files);
+        let marine = &got["MARINE"];
+        assert_eq!(marine.len(), 1);
+        assert_eq!((marine[0].listed, marine[0].day), (days_from_civil(2024, 10, 31), days_from_civil(2024, 11, 12)));
+        assert!(marine[0].purpose.contains("period ended September 30, 2024"));
+        assert_eq!(got["SAHAJ"][0].day, days_from_civil(2024, 11, 25), "the re-scheduled day NSE lists");
+        assert!(!got.contains_key("ASHOKLEY"), "a dividend meeting is no results day");
+        assert!(got.contains_key("INGERRAND") && got.contains_key("SHIRPUR-G"));
     }
 
     #[test]
