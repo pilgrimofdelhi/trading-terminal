@@ -2488,6 +2488,9 @@ impl Chart {
                 (false, Some(range)) => pane.scale.range = range,
                 _ => {
                     let (mut lo, mut hi) = self.pane_extent(pane.group, i0, i1);
+                    if matches!(pane.group, Group::Formula(_)) && pane.scale.mode == ScaleMode::Normal {
+                        (lo, hi) = self.label_room(pane, i0, i1, lo, hi);
+                    }
                     // TPO blocks stay square: the range is never so tight that a row
                     // would stand taller than a column is wide.
                     if let Some(span) = self.tpo_square_span(pane).filter(|span| hi - lo < *span) {
@@ -2498,6 +2501,41 @@ impl Chart {
                 }
             }
         }
+    }
+
+    /// A script's own pane widened so the labels it places above or below a point in view fit
+    /// whole inside it: Pocket Pivot Volume's HVE over the tallest bar, its Bull Snort under 0.
+    /// Sized as `paint_art` draws them; a label that would need over half the pane is left be.
+    fn label_room(&self, pane: &PaneView, i0: usize, i1: usize, lo: f64, hi: f64) -> (f64, f64) {
+        let t = &self.theme;
+        let tall = pane.scale.height * (1.0 - pane.scale.margins.0 - pane.scale.margins.1);
+        if tall <= 0.0 || hi <= lo {
+            return (lo, hi);
+        }
+        let arts = self.visible_studies().filter(|(_, s)| self.pane_group(s) == pane.group).filter_map(|(_, s)| s.art.as_ref());
+        // Each label's point, whether above it, and the share of the pane it needs.
+        let wants: Vec<(f64, bool, f64)> = arts
+            .flat_map(|a| &a.labels)
+            .filter(|l| l.place <= 1 && l.x >= i0 as f64 && l.x <= i1 as f64 && l.y.is_finite())
+            .map(|l| {
+                let size = t.font_px * [0.8, 0.9, 1.0, 1.25][usize::from(l.size.min(3))];
+                (l.y, l.place == 0, f64::from(l.text.split('\n').count() as f32 * size * 1.3 + 6.0 + 7.0 + 2.0) / tall)
+            })
+            .filter(|w| w.2 < 0.5)
+            .collect();
+        // Room above moves the room below and back: a few rounds settle both.
+        let (mut top, mut bottom) = (hi, lo);
+        for _ in 0..if wants.is_empty() { 0 } else { 12 } {
+            for &(y, above, need) in &wants {
+                // The span over which the label's height is `need` of the pane, its point kept where it is.
+                if above {
+                    top = top.max((y - need * bottom) / (1.0 - need));
+                } else {
+                    bottom = bottom.min((y - need * top) / (1.0 - need));
+                }
+            }
+        }
+        (bottom, top)
     }
 
     /// The price span that makes a TPO row as tall as a column is wide, on the price pane.
@@ -6632,6 +6670,33 @@ mod tests {
         assert_eq!(distinct(study.fills.iter().map(|f| f.key).collect()), 16);
         let mark = |text: &str| study.markers.iter().find(|m| m.text == text).map(|m| m.plot);
         assert_eq!((mark("Mark 0"), mark("Mark 1"), mark("Mark 15")), (Some("m0"), Some("m1"), Some("m15")));
+    }
+
+    #[test]
+    fn a_script_pane_makes_room_for_its_labels_above_and_below() {
+        let mut c = chart();
+        let n = c.candles().len();
+        let values: Vec<f64> = (0..n).map(|i| 100.0 + (i % 7) as f64).collect();
+        let hist = "pane\t1\nplot\thistogram\t-\t15\t0\t0\t0\tVolume\n";
+        let range = |c: &mut Chart| {
+            c.render(1_800_000_000_000);
+            let pane = c.panes.iter().find(|p| matches!(p.group, Group::Formula(_))).expect("its pane");
+            pane.scale.range
+        };
+        c.set_formula("fx-v", "Vol", hist, &values, false);
+        let (lo, hi) = range(&mut c);
+        // A label over the tallest bar in view, and a square under 0.
+        let last = (n - 1) as f64;
+        let labels = format!("{hist}label\t0\t0\t0\t0\t0\tHVE\u{1f}12.5 L\nlabel\t0\t0\t1\t0\t1\t■\n");
+        let mut with = values.clone();
+        with.extend([last, 106.0, last, 0.0]);
+        c.set_formula("fx-v", "Vol", &labels, &with, false);
+        let (lo2, hi2) = range(&mut c);
+        assert!(hi2 > hi + 1.0 && lo2 < lo, "room above and below: {lo}..{hi} became {lo2}..{hi2}");
+        let pane = *c.panes.iter().find(|p| matches!(p.group, Group::Formula(_))).unwrap();
+        let tall = pane.scale.height * (1.0 - pane.scale.margins.0 - pane.scale.margins.1);
+        assert!((hi2 - 106.0) / (hi2 - lo2) * tall >= 2.0 * c.theme.font_px as f64 * 0.8 * 1.3 + 13.0, "two lines over the bar fit");
+        assert!((0.0 - lo2) / (hi2 - lo2) * tall >= c.theme.font_px as f64 * 0.8 * 1.3 + 13.0, "the square under 0 fits");
     }
 
     #[test]
