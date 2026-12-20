@@ -855,6 +855,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       send({ t: 'resize', id: sid, width: rect.width, height: rect.height, dpr: devicePixelRatio });
     } else {
       try {
+        // Drawn by the engine's worker: the workspace's picture asks the engine for them instead of reading them.
+        for (const c of [chart.gl, chart.text, chart.feed]) c.dataset.offscreen = '';
         const gl = chart.gl.transferControlToOffscreen();
         const text = chart.text.transferControlToOffscreen();
         const feed = chart.feed.transferControlToOffscreen();
@@ -2189,6 +2191,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         <div
           ref={box}
           class="canvasbox"
+          data-slot={sid}
           classList={{ 'replay-picking': replayPicking(), 'price-picking': !!pricePick() }}
           style={{ cursor: pricePick() ? 'crosshair' : cursor() }}
           onPointerDown={(e) => {

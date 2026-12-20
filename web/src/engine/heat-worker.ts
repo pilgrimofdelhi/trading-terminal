@@ -30,6 +30,8 @@ export type HeatIn =
   /** `totals`: an NSE stock's sides in shares (the server's), written at the ends of the book now. */
   | { t: 'col'; market: string; time: number; step: number; mid: number; base: number; sizes: Float32Array; bid: number; reach?: [number, number]; totals?: DepthTotals }
   | { t: 'hover'; id: string; x: number; y: number; grid: number }
+  /** A copy of the chart's picture as it stands, for the workspace's picture. */
+  | { t: 'shot'; id: string }
   | { t: 'keep'; on: boolean; days: number }
   /** How this browser is known to the server: an NSE stock's recorded book is its owner's alone. */
   | { t: 'auth'; headers: Record<string, string> };
@@ -65,7 +67,7 @@ export interface HeatEdge {
   reach: number;
 }
 
-export type HeatOut = { t: 'hover'; id: string; cell: HeatHover | null } | { t: 'levels'; id: string; levels: HeatLevels } | { t: 'edge'; id: string; edge: HeatEdge };
+export type HeatOut = { t: 'hover'; id: string; cell: HeatHover | null } | { t: 'shot'; id: string; picture: ImageBitmap | null } | { t: 'levels'; id: string; levels: HeatLevels } | { t: 'edge'; id: string; edge: HeatEdge };
 
 interface Heat {
   memory: WebAssembly.Memory;
@@ -284,6 +286,11 @@ class Chart {
   rebuild(): void {
     x!.chart_rebuild(this.id);
     this.draw();
+  }
+
+  /** A copy of the picture as it stands; null before the first is drawn. */
+  picture(): Promise<ImageBitmap | null> {
+    return this.canvas.width > 1 ? createImageBitmap(this.canvas) : Promise.resolve(null);
   }
 
   /** A frame at the next animation frame, however often it is asked for. */
@@ -562,6 +569,9 @@ function handle(m: HeatIn): void {
     tidy();
   } else if (m.t === 'auth') auth = m.headers;
   else if (m.t === 'hover') say({ t: 'hover', id: m.id, cell: charts.get(m.id)?.hover(m.x, m.y, m.grid) ?? null });
+  else if (m.t === 'shot') {
+    void (charts.get(m.id)?.picture() ?? Promise.resolve(null)).catch(() => null).then((picture) => say({ t: 'shot', id: m.id, picture }));
+  }
 }
 
 // Messages wait for the module, in the order they came.

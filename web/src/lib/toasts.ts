@@ -18,10 +18,16 @@ export { toasts };
 let next = 1;
 
 export function toast(t: Omit<Toast, 'id'>, ms = 12_000): void {
+  notice(t, ms);
+}
+
+/** As toast, giving its id, to dismiss it sooner. */
+export function notice(t: Omit<Toast, 'id'>, ms = 12_000): number {
   const id = next++;
   // The five newest are enough; older ones would only cover the chart.
   setToasts((list) => [...list, { ...t, id }].slice(-5));
   setTimeout(() => dismiss(id), ms);
+  return id;
 }
 
 export function dismiss(id: number): void {

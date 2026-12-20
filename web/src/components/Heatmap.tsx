@@ -27,11 +27,14 @@ import { ColorField } from './ColorField';
 import { tl, tlf } from '../lib/i18n';
 import { bookSource, fetchBook, holdDepth, isNseStock, noIndianBook, type DepthBook } from '../lib/nse-depth';
 import { authHeaders, session } from '../lib/owner';
+import { heatShots } from '../lib/heat-shots';
 
 let worker: Worker | null = null;
 const hovers = new Map<string, (cell: HeatHover | null) => void>();
 const levelsOf = new Map<string, (levels: HeatLevels) => void>();
 const edges = new Map<string, (edge: HeatEdge) => void>();
+/** A heatmap's copy asked for by the workspace's picture, waiting for its worker. */
+const shotWaits = new Map<string, (picture: ImageBitmap | null) => void>();
 
 function heat(): Worker {
   if (worker) return worker;
@@ -43,6 +46,10 @@ function heat(): Worker {
     if (m.t === 'hover') hovers.get(m.id)?.(m.cell);
     else if (m.t === 'levels') levelsOf.get(m.id)?.(m.levels);
     else if (m.t === 'edge') edges.get(m.id)?.(m.edge);
+    else if (m.t === 'shot') {
+      shotWaits.get(m.id)?.(m.picture);
+      shotWaits.delete(m.id);
+    }
   };
   return worker;
 }
@@ -242,6 +249,15 @@ export function Heatmap(own: HeatmapProps) {
 
   onMount(() => {
     props.box.insertBefore(canvas, props.gl);
+    // Drawn by the worker: the workspace's picture asks it for a copy instead of reading the canvas.
+    canvas.dataset.offscreen = '';
+    heatShots.set(canvas, () =>
+      new Promise((ok) => {
+        shotWaits.get(id)?.(null);
+        shotWaits.set(id, ok);
+        post({ t: 'shot', id });
+        setTimeout(() => shotWaits.get(id) === ok && (shotWaits.delete(id), ok(null)), 3_000);
+      }));
     const offscreen = canvas.transferControlToOffscreen();
     const channel = new MessageChannel();
     post({ t: 'chart', id, canvas: offscreen, port: channel.port2 }, [offscreen, channel.port2]);
