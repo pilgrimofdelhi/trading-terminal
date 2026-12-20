@@ -44,3 +44,5 @@
 .q-imp-bar { position: relative; height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
 .q-imp-bar b { position: absolute; inset: 0 auto 0 0; background: var(--info); border-radius: 3px; }
 .el-qswitch { display: flex; align-items: center; gap: 8px; }
+/* The Quality ≥ X table's mark beside a clearly better or worse cell: its meaning not by colour alone. */
+.q-sure { font-size: .8em; }

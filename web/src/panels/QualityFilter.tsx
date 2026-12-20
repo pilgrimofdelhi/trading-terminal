@@ -20,7 +20,9 @@ const day = (ms: number | null | undefined) => (ms ? new Date(ms).toLocaleDateSt
  * the table being looked at, so the best-looking threshold of a screen is not green by luck alone. A cell the server
  * did not mark (an older report) stays plain.
  */
-const cellTip = (c: Cell, s: number) => `${c.n} setups, ${pct(c.hit)} worked${c.n >= 30 && s === 0 ? ' · not clearly different from the screen’s other setups: with this many cells to compare, a gap this size can be luck' : ''}`;
+const cellTip = (c: Cell, s: number) => `${c.n} setups, ${pct(c.hit)} worked${s > 0 ? ' · clearly better than the screen’s other setups, even allowing for every cell compared' : s < 0 ? ' · clearly worse than the screen’s other setups, even allowing for every cell compared' : c.n >= 30 ? ' · not clearly different from the screen’s other setups: with this many cells to compare, a gap this size can be luck' : ''}`;
+/** Not by colour alone: a mark beside a clearly better (▲) or worse (▼) cell, said in words to a screen reader. */
+const SURE_MARK: Record<number, [string, string]> = { 1: ['▲', 'clearly better'], [-1]: ['▼', 'clearly worse'] };
 
 export default function QualityFilter() {
   const [got] = createResource(() => qualityReport());
@@ -82,7 +84,7 @@ export default function QualityFilter() {
             </div>
             <Show when={r().thresholds.length && r().filter.length}>
               <h4 class="q-h">Trading only Quality ≥ X: the average result per screen</h4>
-              <p class="el-dim q-p">Each trade bought at the next open, out at +2× ATR, −1× ATR or after 10 sessions, after Edge Lab’s slippage and charges. Green: clearly better than the screen’s other setups, even allowing for picking among every cell here (red: clearly worse); plain: could be luck. The small number is how many.</p>
+              <p class="el-dim q-p">Each trade bought at the next open, out at +2× ATR, −1× ATR or after 10 sessions, after Edge Lab’s slippage and charges. Green with ▲: clearly better than the screen’s other setups, even allowing for picking among every cell here (red with ▼: clearly worse); plain: could be luck. The small number is how many.</p>
               <div class="el-scroll">
                 <table class="el-table q-mx">
                   <thead>
@@ -103,6 +105,13 @@ export default function QualityFilter() {
                           <For each={f.by}>
                             {(c, i) => (
                               <td classList={{ bull: sureOf(f, i()) > 0, bear: sureOf(f, i()) < 0, 'el-dim': c.n < 30 }} data-tip={cellTip(c, sureOf(f, i()))}>
+                                <Show when={SURE_MARK[sureOf(f, i())]}>
+                                  {(m) => (
+                                    <span class="q-sure" role="img" aria-label={m()[1]}>
+                                      {m()[0]}{' '}
+                                    </span>
+                                  )}
+                                </Show>
                                 {c.n ? rTxt(c.r) : '–'} <span class="el-dim">{c.n}</span>
                               </td>
                             )}

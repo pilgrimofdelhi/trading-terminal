@@ -5,6 +5,7 @@
  * order won, results, a board meeting…), the company's summary and the filing
  * itself. A company's name opens its chart.
  */
+import { httpsLink } from '../lib/safe-link';
 import { createMemo, createResource, For, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { loadHoldings, marketOfHolding } from '../lib/holdings';
@@ -66,6 +67,8 @@ async function ask(url: string): Promise<Filing[]> {
   const res = await fetch(url, { headers: authHeaders() });
   const body = (await res.json()) as { filings?: Filing[]; notes?: string[]; sources?: Sources; error?: string };
   if (!res.ok || !body.filings) throw new Error(body.error || `the server answered ${res.status}`);
+  // An exchange's or screener.in's link reaches an href: https alone (lib/safe-link).
+  for (const f of body.filings) f.link = httpsLink(f.link);
   notesOf.set(body.filings, body.notes ?? []);
   sourcesOf.set(body.filings, body.sources ?? {});
   return body.filings;

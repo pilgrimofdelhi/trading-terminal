@@ -8,6 +8,7 @@
  */
 import { createMemo, createResource, createSignal, For, Show, Suspense } from 'solid-js';
 import { lazy } from '../lib/lazy';
+import { httpsLink } from '../lib/safe-link';
 import { MarketLogo } from '../lib/exchanges';
 import { HeatLegend, HeatTd } from '../components/FinHeat';
 import { financialsOf, keyFigures, line } from '../lib/financials';
@@ -82,7 +83,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
   const h = () => ok(health)?.get(market());
   const [fin] = createResource(() => (exch() === 'NSE' ? market() : null), (m) => financialsOf(m));
   const [events] = createResource(() => (exch() ? market() : null), (m) => json<{ events: StockEvent[] }>(`/api/chart-events?market=${encodeURIComponent(m)}`).then((b) => b.events));
-  const [filings] = createResource(() => (exch() ? market() : null), (m) => json<{ filings: Filing[] }>(`/api/filings?market=${encodeURIComponent(m)}`).then((b) => b.filings));
+  const [filings] = createResource(() => (exch() ? market() : null), (m) => json<{ filings: Filing[] }>(`/api/filings?market=${encodeURIComponent(m)}`).then((b) => b.filings.map((f) => ({ ...f, link: httpsLink(f.link) }))));
   const [delivery] = createResource(() => (exch() === 'NSE' ? market() : null), (m) => json<[number, number][]>(`/api/delivery?market=${encodeURIComponent(m)}`));
   const [lines] = createResource(
     () => (exch() ? sym() : null),
@@ -117,6 +118,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
   const parts = () => stock360Parts(doc.infoBox);
   const [fieldsOpen, setFieldsOpen] = createSignal(false);
   let col!: HTMLDivElement;
+  let fieldsBtn: HTMLButtonElement | undefined;
   const quarters = createMemo(() => {
     const q = ok(fin)?.tables.quarters;
     if (!q) return null;
@@ -256,7 +258,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
             <section class="pl-card pl-wide">
               <h4>
                 {tl('Key facts')}
-                <button class="tb s3-fields" data-tip="Which facts show, and in what order: the same choice as the chart’s info box" aria-haspopup="dialog" onClick={() => setFieldsOpen(true)}>
+                <button ref={fieldsBtn} class="tb s3-fields" data-tip="Which facts show, and in what order: the same choice as the chart’s info box" aria-haspopup="dialog" onClick={() => setFieldsOpen(true)}>
                   {tl('Fields…')}
                 </button>
               </h4>
@@ -425,7 +427,14 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
         </div>
       </Show>
       <Show when={fieldsOpen()}>
-        <InfoBoxSettings anchor={col} onClose={() => setFieldsOpen(false)} />
+        <InfoBoxSettings
+          anchor={col}
+          onClose={() => {
+            setFieldsOpen(false);
+            // Back where the keyboard was: the dialog took it when it opened.
+            fieldsBtn?.focus({ preventScroll: true });
+          }}
+        />
       </Show>
     </div>
   );
