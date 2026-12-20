@@ -139,25 +139,36 @@ export function FilingsPanel(props: { panel: FilingsPanelState }) {
           value={props.panel.scope}
           onChange={(scope) => patchPanel(props.panel.id, { scope })}
         />
+        <select
+          class="sc-pick fl-pick"
+          aria-label={tl('Kind of announcement')}
+          data-tip="Which kind of announcement to show"
+          value={props.panel.category}
+          onChange={(e) => patchPanel(props.panel.id, { category: e.currentTarget.value })}
+        >
+          <For each={FILING_KINDS}>
+            {(k) => (
+              <option value={k.id}>
+                {tl(k.label)}
+                {k.id !== 'all' && counts().get(k.id) ? ` (${counts().get(k.id)})` : ''}
+              </option>
+            )}
+          </For>
+        </select>
         <span class="spacer" />
-        <Show when={props.panel.scope === 'stock' && stock()}>{(m) => <span class="sc-asof">{symbolOf(m())}</span>}</Show>
-      </div>
-      <div class="fl-kinds">
-        <For each={FILING_KINDS}>
-          {(k) => (
-            <button class="fl-kind" classList={{ on: props.panel.category === k.id, order: k.id === 'order' }} onClick={() => patchPanel(props.panel.id, { category: k.id })}>
-              {tl(k.label)}
-              <Show when={k.id !== 'all' && counts().get(k.id)}>
-                <i>{counts().get(k.id)}</i>
-              </Show>
-            </button>
+        {/* Where the announcements come from, on hover only, so a picture of the panel leaves it out. */}
+        <Show when={refusingNote(sourcesOf.get(got() ?? []))}>
+          {(note) => (
+            <span class="fl-src dim" tabindex="0" role="img" aria-label={note()} data-tip={note()}>
+              ⓘ
+            </span>
           )}
-        </For>
+        </Show>
+        <Show when={props.panel.scope === 'stock' && stock()}>{(m) => <span class="sc-asof">{symbolOf(m())}</span>}</Show>
       </div>
       <Show when={props.panel.scope === 'stock' && (notesOf.get(got() ?? []) ?? []).length}>
         <p class="sc-about warn">{tl('Showing what the other exchange has:')} {(notesOf.get(got()!) ?? []).join('; ')}</p>
       </Show>
-      <Show when={refusingNote(sourcesOf.get(got() ?? []))}>{(note) => <p class="sc-about dim">{note()}</p>}</Show>
       <div class="sc-list">
         <Show when={!(props.panel.scope === 'stock' && !stock())} fallback={<div class="empty">{tl('Open an NSE or BSE stock on the linked chart to see its announcements.')}</div>}>
           <Show when={!failed()} fallback={<div class="empty warn">{tl('Announcements not loaded:')} {failed()}</div>}>

@@ -1056,12 +1056,8 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .rc-why { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hd-lt { white-space: nowrap; }
 /* Announcements: kinds to filter by, then a filing a card. */
-.fl-kinds { display: flex; flex-wrap: wrap; gap: 3px; padding: 4px 8px 6px; border-bottom: 1px solid var(--border); }
-.fl-kind { padding: 1px 7px; font: inherit; font-size: .625rem; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; cursor: pointer; }
-.fl-kind i { margin-left: 4px; font-style: normal; color: var(--dim); }
-.fl-kind.on { color: var(--bg); background: var(--primary); border-color: var(--primary); }
-.fl-kind.on i { color: inherit; }
-.fl-kind.order:not(.on) { color: var(--bull); }
+.fl-pick { flex: 0 1 auto; max-width: 11rem; }
+.fl-src { cursor: help; padding: 0 4px; }
 .fl-item { padding: 6px 10px 7px; border-bottom: 1px solid var(--border); font-size: .6875rem; }
 .fl-item.order { box-shadow: inset 2px 0 var(--bull); }
 .fl-item header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 2px; }
