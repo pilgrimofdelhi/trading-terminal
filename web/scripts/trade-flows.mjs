@@ -1097,7 +1097,8 @@ async function screenerQualitySwitch(browser) {
   const rows = await page.locator('.sc-list .sc-row, .sc-list [class*="sc-hit"]').count();
   check('screener quality: no figure from the last screen while the next is read', during === 0, `${during} Quality cells on Minervini before its answer (${rows} rows)`);
   await page.waitForTimeout(2500);
-  check('screener quality: hidden once the screen says it does not help', (await page.locator('.sc-list .q-cell').count()) === 0 && (await page.locator('.sc-qnote').count()) === 1);
+  // No proven edge: the column stays (the owner's choice) under a "Not proven" warning, with no figure carried over.
+  check('screener quality: an unproven screen says so', (await page.locator('.sc-qnote').innerText().catch(() => '')).includes('Not proven'));
   check('screener quality: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
