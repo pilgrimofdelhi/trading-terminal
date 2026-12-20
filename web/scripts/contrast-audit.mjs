@@ -100,7 +100,7 @@ const PANELS = [
   ['chart-trendstrength', { type: 'chart', studies: 'fx-tradoor.trendstrength' }],
   // The volatility forecast's band on the candles (sources/expmove.frost), the info box's "Exp. move" beside it.
   ['chart-expmove', { type: 'chart', studies: 'fx-tradoor.expmove', legendShut: false }],
-  // Pocket Pivot Volume's pane: its labels, Q/Y marks and table in the theme's colours (sources/ppv.frost).
+  // Pocket Pivot Volume along the price pane's foot: its labels, Q/Y marks and table in the theme's colours (sources/ppv.frost).
   ['chart-ppv', { type: 'chart', studies: 'fx-tradoor.ppv', legendShut: false }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],

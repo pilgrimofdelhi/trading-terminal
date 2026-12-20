@@ -8,3 +8,9 @@ rust-version.workspace = true
 
 [dependencies]
 tradoor-core.workspace = true
+
+[dev-dependencies]
+# Pocket Pivot Volume checked against Quality's pocket_pivot and the pocket-pivot screen (ppv_cross_tests).
+tradoor-quality = { path = "../quality" }
+tradoor-edgelab = { path = "../edgelab" }
+tradoor-screens = { path = "../screens" }

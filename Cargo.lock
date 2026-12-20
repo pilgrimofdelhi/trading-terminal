@@ -2887,6 +2887,9 @@ name = "tradoor-frost-script"
 version = "0.12.1"
 dependencies = [
  "tradoor-core",
+ "tradoor-edgelab",
+ "tradoor-quality",
+ "tradoor-screens",
 ]
 
 [[package]]

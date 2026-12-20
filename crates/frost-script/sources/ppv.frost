@@ -24,8 +24,12 @@
 //   up/down volume ratio, and, on the daily chart while NSE is open (09:15 to
 //   15:30 IST, by close("clock"), the page's time now), the projected volume
 //   (so far ÷ the share of the session gone) and its relative volume.
+// - Where: along the foot of the price chart, where the chart's own volume
+//   bars stand and as tall (Settings, Volume height), on a scale of its own;
+//   the chart's own volume bars give way while it is there. Or a pane of its
+//   own ("Show on", the last setting). On the price chart the table stands in
+//   its corner and the bands shade it whole, fainter, behind the candles.
 // Colours are the theme's (Settings, Theme, Indicator colours).
-pane own
 input upBy = "Previous close" from "Previous close", "Open" "Up day: close above"
 input maLen = 50 min 2 max 500 "Average length"
 input showMa = false "Draw the average line"
@@ -61,6 +65,10 @@ input thinCr = 1 min 0 max 10000 step 0.5 "Thin below ₹ crore a day"
 input showUd = true "Table: up/down volume ratio"
 input udLen = 50 min 5 max 500 "Up/down ratio: days"
 input showProj = true "Table: projected volume (live)"
+// Last, so settings saved before it read as they did.
+input showOn = "Price chart (bottom)" from "Price chart (bottom)", "Own pane" "Show on"
+pane own
+volumeband(showOn == "Price chart (bottom)")
 
 daily = interval >= 86400000
 prev = upBy == "Open" ? open : close[1]
@@ -171,8 +179,10 @@ if daily and hvMode != "Off" and (hve or hvy or hvq) {
 }
 
 // ---- backgrounds and candles
-background(showSnort and snortBg and snort ? alpha(themespark, 0.1) : na)
-background(showPower and power ? (move > 0 ? alpha(themebull1, 0.14) : alpha(themebear1, 0.14)) : na)
+// Across the whole price chart when drawn there: fainter, the candles over it.
+shade = showOn == "Own pane" ? 1 : 0.5
+background(showSnort and snortBg and snort ? alpha(themespark, 0.1 * shade) : na)
+background(showPower and power ? (move > 0 ? alpha(themebull1, 0.14 * shade) : alpha(themebear1, 0.14 * shade)) : na)
 paintInk = paint == "Pocket pivots" ? (ppv ? themesignal : na) : paint == "All signal bars" ? (hvBar ? hvInk : signalInk) : na
 barcolor(paintInk)
 

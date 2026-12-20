@@ -29,8 +29,10 @@
  *   then across the bars, the rows keep their boxes, the buttons stay put, and
  *   only the figures' text changes (no rows or spans built again).
  *
- * - Pocket Pivot Volume on the NSE stock's daily chart: its pane, legend row
- *   and table drawn, no page errors (--ppv-shot FILE keeps a picture).
+ * - Pocket Pivot Volume on the NSE stock's daily chart: along the price pane's
+ *   foot (no pane of its own), its legend row with the price pane's, the
+ *   chart's own volume not drawn under it as well (back in "Own pane"), no
+ *   page errors (--ppv-shot FILE keeps a picture).
  *
  * - The info box's fields: its legend row's gear opens a box per field; RVol
  *   and Sector turned off leave the box and the rest stay; kept after a
@@ -505,20 +507,62 @@ async function paneMaximize(browser) {
 }
 
 /**
- * Pocket Pivot Volume (sources/ppv.frost) on the NSE stock's daily chart: its pane, its legend
- * row with the average's figure though the line is not drawn, its table, and no page errors.
+ * Pocket Pivot Volume (sources/ppv.frost) on the NSE stock's daily chart, where it starts: along the
+ * price pane's foot in place of the chart's own volume bars. No pane of its own (no pane legend), its
+ * legend row with the price pane's, the average's figure in it though the line is not drawn, its table,
+ * and the chart's own volume not drawn as well: hiding the Volume layer changes no pixel of the chart
+ * while it shows, and does once it is in a pane of its own ("Show on", its last setting). No page errors.
  * `--ppv-shot FILE` keeps a picture of it.
  */
 async function pocketPivots(browser) {
-  const { context, page, errors } = await open(browser, { ...CHART, studies: 'fx-tradoor.ppv', legendShut: false }, async () => null);
-  await page.waitForTimeout(2500);
-  const row = await page.evaluate(() => [...document.querySelectorAll('.chartcol .legend .layer')].map((r) => r.textContent ?? '').find((t) => /Pocket Pivot Volume/.test(t)) ?? '');
-  check('pocket pivots: a legend row', row !== '', row.slice(0, 120));
+  // Its settings as the page saves them, each at its default but the last, "Show on": Own pane.
+  const inputs = readFileSync(new URL('../../crates/frost-script/sources/ppv.frost', import.meta.url), 'utf8')
+    .split('\n')
+    .filter((l) => l.startsWith('input '))
+    .map((l) => {
+      const v = l.slice(l.indexOf('=') + 1).trim();
+      const quoted = [...v.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+      if (v.startsWith('"')) return quoted.slice(1, -1).indexOf(quoted[0]);
+      return v.startsWith('true') ? 1 : v.startsWith('false') ? 0 : Number.parseFloat(v);
+    });
+  const OWN_PANE = ['fx-tradoor.ppv', ...inputs.slice(0, -1), 1].join(':');
+  const shot = async (panel) => {
+    const { context, page, errors } = await open(browser, { ...CHART, legendShut: false, ...panel }, async () => null);
+    await page.waitForTimeout(2500);
+    const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+    await page.mouse.move(5, 5);
+    await page.waitForTimeout(300);
+    // The price pane's foot, where the chart's own volume stands: over the next pane's top, or the time axis.
+    const paneTop = await page.locator('.chartcol .pane-legend').first().evaluate((e) => e.getBoundingClientRect().top - 3).catch(() => box.y + box.height - 30);
+    const clip = { x: box.x + 60, y: paneTop - 110, width: box.width - 200, height: 106 };
+    return { context, page, errors, picture: await page.screenshot({ clip }) };
+  };
+  const ppv = await shot({ studies: 'fx-tradoor.ppv' });
+  const { page, errors } = ppv;
+  const rows = await page.evaluate(() => ({
+    main: [...document.querySelectorAll('.chartcol .legend:not(.pane-legend) .layer')].map((r) => r.textContent ?? ''),
+    panes: [...document.querySelectorAll('.chartcol .pane-legend')].map((r) => r.textContent ?? ''),
+  }));
+  const row = rows.main.find((t) => /Pocket Pivot Volume/.test(t)) ?? '';
+  check('pocket pivots: its legend row with the price pane\'s', row !== '', JSON.stringify(rows).slice(0, 200));
+  check('pocket pivots: no pane of its own', rows.panes.length === 0, JSON.stringify(rows.panes).slice(0, 200));
   check('pocket pivots: the average\'s figure in it', /Volume MA/.test(row) || /\d/.test(row), row.slice(0, 120));
-  const shot = args.includes('--ppv-shot') ? args[args.indexOf('--ppv-shot') + 1] : null;
-  if (shot) await page.screenshot({ path: shot });
+  const file = args.includes('--ppv-shot') ? args[args.indexOf('--ppv-shot') + 1] : null;
+  if (file) await page.screenshot({ path: file });
   check('pocket pivots: no page errors', errors.length === 0, errors.join(' | '));
-  await context.close();
+  await ppv.context.close();
+  // The chart's own volume layer hidden: the same picture while the band takes its place.
+  const hidden = await shot({ studies: 'fx-tradoor.ppv', hidden: 'volume' });
+  await hidden.context.close();
+  check('pocket pivots: the chart\'s own volume is not drawn under it as well', Buffer.compare(ppv.picture, hidden.picture) === 0);
+  // In a pane of its own the chart's own volume is drawn again: hiding it shows.
+  const own = await shot({ studies: OWN_PANE });
+  const ownPanes = await own.page.locator('.chartcol .pane-legend').count();
+  await own.context.close();
+  const ownHidden = await shot({ studies: OWN_PANE, hidden: 'volume' });
+  await ownHidden.context.close();
+  check('pocket pivots: "Own pane" gives it a pane', ownPanes === 1, String(ownPanes));
+  check('pocket pivots: in its own pane, the chart\'s own volume is back', Buffer.compare(own.picture, ownHidden.picture) !== 0);
 }
 
 /**
