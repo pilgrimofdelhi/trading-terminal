@@ -981,6 +981,45 @@ async function textWrap(browser) {
   await context.close();
 }
 
+/** Line ends: a brush stroke (Alt+B) dragged across, its settings opened by a double click: both
+ *  ends offered; the right end set to an arrow is saved and drawn as a head at the stroke's end. */
+async function brushArrows(browser) {
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const box = await canvas.boundingBox();
+  const shot = async () => {
+    await page.mouse.click(box.x + 30, box.y + box.height - 60);
+    await page.mouse.move(box.x + box.width / 2, box.y - 40);
+    await page.waitForTimeout(400);
+    return canvas.screenshot();
+  };
+  const [x0, y0] = [box.x + box.width * 0.2, box.y + box.height * 0.5];
+  await page.mouse.click(box.x + 30, box.y + box.height - 60);
+  await page.keyboard.press('Alt+KeyB');
+  await page.mouse.move(x0, y0);
+  await page.mouse.down();
+  for (let i = 1; i <= 20; i++) await page.mouse.move(x0 + i * 10, y0 - i * 2);
+  await page.mouse.up();
+  await page.waitForTimeout(700);
+  check('brush arrows: a brush stroke drawn and saved', store.list.some((d) => d.kind === 'brush'), JSON.stringify(store.list.map((d) => d.kind)));
+  const plain = await shot();
+  await page.mouse.dblclick(x0 + 100, y0 - 20);
+  await page.waitForSelector('.dsettings', { timeout: 4000 });
+  const ends = page.locator('.dsettings button[data-tip^="Left end"], .dsettings button[data-tip^="Right end"]');
+  check('brush arrows: both ends offered', (await ends.count()) === 2);
+  await page.locator('.dsettings button[data-tip^="Right end"]').click();
+  await page.locator('.dsettings footer .dbtn.primary').click();
+  await page.waitForTimeout(800);
+  const saved = store.list.find((d) => d.kind === 'brush');
+  check('brush arrows: saved with an arrow at its right end only', saved?.style.rightArrow === true && !saved?.style.leftArrow, JSON.stringify(saved?.style));
+  const head = await differ(page, plain, await shot());
+  const [ex, ey] = [x0 + 200 - box.x, y0 - 40 - box.y];
+  check('brush arrows: a head drawn at the stroke\u2019s end, nowhere else', head.w > 0 && head.w < 40 && Math.abs((head.l + head.r) / 2 - ex) < 20 && Math.abs((head.t + head.b) / 2 - ey) < 20, JSON.stringify({ head, ex, ey }));
+  check('brush arrows: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /**
  * The ticket's sliders (v8, docs/design/order-ticket.md): the risk slider dragged sizes the shares; the stop's unit
  * switched to "× move" and set to 1.5 (σ 2.14 % from the mocks) puts the stop 1.5 normal moves under the entry; the
@@ -1188,7 +1227,7 @@ async function regimeSwitch(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
