@@ -307,6 +307,10 @@ impl Vol {
         // Each stock's days, and how much it trades.
         let mut prepared: Vec<Turnover<String, Prepared, (Sums, Sums)>> = Vec::new();
         for st in src.stocks() {
+            // Its realised variances are kept under its symbol: never a name that leaves the folder.
+            if !file_safe(&st.symbol) {
+                continue;
+            }
             let mut daily = src.daily(&st.symbol);
             if daily.last().is_none_or(|b| b.day != newest) || daily.len() < MIN_DAYS {
                 continue;
@@ -477,6 +481,14 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
     std::fs::write(&tmp, serde_json::to_vec(value)?)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+/// A symbol that is a plain file name: letters, digits, `_`, `-`, `&`, at most 64.
+fn file_safe(symbol: &str) -> bool {
+    (1..=64).contains(&symbol.len())
+        && symbol
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'&')
 }
 
 /// `index:RELIANCE_NS` as stored: `RELIANCE_NS`; anything but an NSE stock is none.
@@ -941,5 +953,7 @@ mod tests {
         assert_eq!(symbol_of("index:NIFTY_50_NSEI"), None);
         assert_eq!(symbol_of("binance:BTCUSDT"), None);
         assert_eq!(symbol_of("index:../x_NS"), None);
+        assert!(file_safe("M&M_NS") && file_safe("BAJAJ-AUTO_NS"));
+        assert!(!file_safe("../x_NS") && !file_safe("a/b") && !file_safe("") && !file_safe(".."));
     }
 }
