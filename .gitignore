@@ -17,3 +17,4 @@ web/src/wasm/lighter
 tradoor-backup*.sql
 web/public/logos
 backups/
+web/workspace-shots/
