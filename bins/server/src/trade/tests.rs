@@ -3301,3 +3301,18 @@ async fn the_switch_is_the_owners_and_survives_a_restart() {
     assert!(t.trade.settings().regime_scale);
     assert_eq!(t.trade.settings().risk_pct, 0.4);
 }
+
+#[tokio::test]
+async fn a_scaled_ticket_confirmed_after_the_switch_is_off_keeps_its_size_and_says_why() {
+    let mut t = T::new(Settings { mode: Mode::Confirm, regime_scale: true, ..Settings::default() }).await;
+    *t.info.regime.lock().unwrap() = Some(regime_report(FRI, "down", 0.3));
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    let tk = t.trade.tickets_view()[0].clone();
+    assert_eq!(tk["qty"], 545);
+    t.trade.put_settings(Settings { mode: Mode::Confirm, ..Settings::default() }).unwrap();
+    t.trade.confirm(tk["id"].as_str().unwrap(), None).unwrap();
+    let p = t.position(A);
+    assert_eq!(p["qty"], 545, "never more than the ticket offered");
+    assert_eq!(p["regime"]["state"], "down", "the ticket's regime set its size: kept");
+}

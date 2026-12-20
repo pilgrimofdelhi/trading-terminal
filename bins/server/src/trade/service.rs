@@ -3111,7 +3111,9 @@ impl Trade {
         // the price now (never more than the ticket's qty).
         let mode = inner.plan.items.iter().find(|i| i.market == t.market).map_or(Mode::Off, |i| inner.mode_of(&env, i));
         let plan = match inner.recheck(&env, &t, mode) {
-            Ok(fresh) => fresh.with_qty(qty.min(fresh.qty), &s),
+            // Fewer shares than sized now because the ticket was sized by the regime (since gone stale, or the
+            // switch turned off): the ticket's regime stays with them, for the audit trail.
+            Ok(fresh) => OrderPlan { regime: fresh.regime.or(t.plan.regime.filter(|_| qty < fresh.qty)), ..fresh.with_qty(qty.min(fresh.qty), &s) },
             Err(why) => {
                 inner.st.tickets.remove(at);
                 inner.journal_value(&env, json!({ "type": "ticketRefused", "ts": env.now, "market": t.market, "ticketId": t.id, "reason": why }));
