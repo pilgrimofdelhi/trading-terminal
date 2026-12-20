@@ -7,7 +7,7 @@
  * the same (lib/ticket-sliders `sliderKey`: arrows a step, Shift five, PageUp/PageDown ten, Home/End the ends).
  * `valueText` is what a screen reader says, in plain words.
  */
-import { createSignal, For, type JSX, Show } from 'solid-js';
+import { createEffect, createSignal, For, type JSX, Show, untrack } from 'solid-js';
 import { pctAlong, type Range, sliderKey, snap, type Typed } from '../lib/ticket-sliders';
 
 export interface Tick {
@@ -42,6 +42,16 @@ export default function Slider(props: {
   const v = () => (props.value === null ? props.range.min : snap(props.value, props.range));
   /** Why the last figure typed was not taken: shown until the next one, or the slider moved. */
   const [said, setSaid] = createSignal<string | null>(null);
+  /**
+   * The number box: while a figure is being typed in it, the live figure (a stop's distance as the last price moves,
+   * the forecast arriving) does not overwrite it; it shows again once the figure is taken or the box is left.
+   */
+  let boxEl: HTMLInputElement | undefined;
+  let typing = false;
+  createEffect(() => {
+    const text = props.box?.text ?? '';
+    if (boxEl && !typing) boxEl.value = text;
+  });
   const at = () => pctAlong(v(), props.range);
   const mid = () => pctAlong((props.range.min + props.range.max) / 2, props.range);
   const fill = () => (props.centred ? { left: `${Math.min(at(), mid())}%`, width: `${Math.abs(at() - mid())}%` } : { width: `${at()}%` });
@@ -62,6 +72,7 @@ export default function Slider(props: {
       setSaid(null);
       b.onTyped(got);
     } else setSaid(got);
+    typing = false;
     el.value = props.box?.text ?? '';
     return typeof got === 'number' || got === null;
   };
@@ -80,14 +91,20 @@ export default function Slider(props: {
               </span>
             </Show>
             <input
+              ref={boxEl}
               class="ct-in num"
               inputMode="decimal"
               aria-label={b().label}
               aria-invalid={said() ? true : undefined}
               title={b().hint}
-              value={b().text}
+              value={untrack(() => b().text)}
               onFocus={(e) => e.currentTarget.select()}
+              onInput={() => (typing = true)}
               onChange={(e) => commit(e.currentTarget)}
+              onBlur={(e) => {
+                typing = false;
+                e.currentTarget.value = props.box?.text ?? '';
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   // A refused figure: Enter stays here, its words shown, rather than going on to the review.
@@ -98,6 +115,8 @@ export default function Slider(props: {
                   return;
                 }
                 if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+                // A step from the keys: the box shows the stepped figure, whatever was half typed.
+                typing = false;
                 key(e);
               }}
             />

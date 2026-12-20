@@ -41,7 +41,15 @@ export function HowQuality(props: { head?: QualityHead | null }) {
 
 /** Stock 360's line: the stock's best Quality today and why; nothing when it is on no list or not the owner. */
 export default function SetupQuality(props: { market: string }) {
-  const [got] = createResource(() => props.market, (m) => qualityOfMarket(m));
+  const [read] = createResource(
+    () => props.market,
+    async (m) => ({ market: m, q: await qualityOfMarket(m) }),
+  );
+  // This stock's alone: while the next stock's is read, the last one's line must not show under its name.
+  const got = () => {
+    const r = read.error ? null : read.latest;
+    return r && r.market === props.market ? r.q : null;
+  };
   return (
     <Show when={got()}>
       {(g) => (

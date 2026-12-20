@@ -112,9 +112,13 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
   // Setup quality (lib/quality): the owner's NSE screens, shown only when the check found it helps.
   const [quality] = createResource(
     () => (props.panel.exchange === 'nse' && screen()?.id) || null,
-    (id) => qualityOfScreen(id),
+    async (id) => ({ id, head: await qualityOfScreen(id) }),
   );
-  const qual = () => (quality.error ? null : (quality() ?? null));
+  // The open screen's own: while another screen's is read, the last one's figures (by market) must not show against it.
+  const qual = () => {
+    const got = quality.error ? null : quality.latest;
+    return got && got.id === screen()?.id && props.panel.exchange === 'nse' ? got.head : null;
+  };
   const qOn = () => !!qual()?.lift;
   const [sector, setSector] = createSignal('');
   // Every sector any screen found a stock in today, so the list is the same whichever screen is open.

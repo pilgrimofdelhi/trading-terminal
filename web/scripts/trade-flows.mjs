@@ -1070,11 +1070,68 @@ async function ticketSliders(browser) {
   await context.close();
 }
 
+/**
+ * Screener Quality, switching screens (night audit NW-2): while the next screen's Quality is read, the last screen's
+ * figures (kept by market) must not show against it, nor go into its CSV. Top Picks' Quality is read at once; the
+ * Minervini screen's is held 2.5 s and then says Quality did not help there: during the wait no Quality cell shows,
+ * and after it the column stays away.
+ */
+async function screenerQualitySwitch(browser) {
+  const { context, page, errors } = await open(browser, { type: 'screener', exchange: 'nse', screen: 'top-picks' }, async () => null, {}, async (ctx) => {
+    await ctx.route('**/api/quality?screen=minervini*', async (route) => {
+      await sleep(2500);
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ day: 0, lift: false, verdict: 'no-lift', headline: 'No reliable edge found.', baseRate: 27.8, trainedAt: 0, rows: {} }) });
+    });
+  });
+  await page.waitForSelector('.sc-list .q-cell', { timeout: 6000 });
+  check('screener quality: Top Picks shows its Quality column', (await page.locator('.sc-list .q-cell').count()) > 0);
+  await page.locator('select.sc-pick').first().selectOption('minervini');
+  await page.waitForTimeout(800);
+  const during = await page.locator('.sc-list .q-cell').count();
+  const rows = await page.locator('.sc-list .sc-row, .sc-list [class*="sc-hit"]').count();
+  check('screener quality: no figure from the last screen while the next is read', during === 0, `${during} Quality cells on Minervini before its answer (${rows} rows)`);
+  await page.waitForTimeout(2500);
+  check('screener quality: hidden once the screen says it does not help', (await page.locator('.sc-list .q-cell').count()) === 0 && (await page.locator('.sc-qnote').count()) === 1);
+  check('screener quality: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
+ * The ticket's number boxes while typing (night audit NW-1): a figure half typed is not overwritten by the live one.
+ * The stop's unit kept as "× move" and the forecast held 2.5 s: the stop box shows % until it comes, then × moves.
+ * A figure typed in the box meanwhile stays as typed; the slider's own figure shows again once the box is left.
+ */
+async function ticketBoxTyping(browser) {
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async () => null, { 'tradoor:ticket-full': '1', 'stonky.stopUnit': 'sigma' }, async (ctx) => {
+    await ctx.route('**/api/vol?market=*', async (route) => {
+      await sleep(3000);
+      return route.fallback();
+    });
+  });
+  await page.locator('.chartcol .ct-q-buy').first().click({ timeout: 6000 });
+  await page.waitForSelector('.ct-dock .ct-plan', { timeout: 6000 });
+  const box = page.locator('.ct-dock [data-field="stopLoss"] .ct-sl-box input');
+  const post = page.locator('.ct-dock [data-field="stopLoss"] .ct-sl-box .ct-post');
+  const before = await post.textContent();
+  await box.click();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.type('1.2');
+  await page.waitForTimeout(3500);
+  const after = await post.textContent();
+  check('ticket box typing: the stop box changed unit meanwhile (the test’s premise)', before === '%' && after === '×', `${before} → ${after}`);
+  check('ticket box typing: the figure half typed is kept', (await box.inputValue()) === '1.2', await box.inputValue());
+  await page.locator('.ct-dock [data-field="risk"] .ct-sl-lab').click();
+  const shown = await box.inputValue();
+  check('ticket box typing: once left, the box shows the stop', shown !== '' && /^\d+\.\d\d$/.test(shown), shown);
+  check('ticket box typing: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
