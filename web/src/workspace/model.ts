@@ -381,6 +381,10 @@ export interface SectorsPanelState extends PanelBase {
   chosen: string;
   /** The rotation chart in place of the tiles (sectors and themes). */
   rotation?: boolean;
+  /** The seasonality table in place of the tiles: each group's return by year, quarter or month (panels/SectorSeason). */
+  season?: boolean;
+  /** Its settings, kept as stored, read with every value checked by lib/sector-season readSeason before anything uses them. */
+  ss?: unknown;
 }
 
 export type Panel = ChartPanelState | WatchlistPanelState | ValuesPanelState | LiquidationsPanelState | LiqMapPanelState | FlowPanelState | SignalsPanelState | AlertsPanelState | DomPanelState | TapePanelState | EconPanelState | TradePanelState | PositionsPanelState | ScreenerPanelState | BreadthPanelState | HoldingsPanelState | FilingsPanelState | SectorsPanelState | FinancialsPanelState | PulsePanelState | Stock360PanelState | AccountPanelState | TradePlanPanelState | TradeJournalPanelState | SeasonalityPanelState | EdgeLabPanelState | RegimePanelState;
@@ -722,7 +726,10 @@ function readPanel(id: string, raw: unknown): Panel | null {
     if (raw.view === 'industry' || raw.view === 'theme') p.view = raw.view;
     if (raw.metric === 'ret1m' || raw.metric === 'vs_nifty3m' || raw.metric === 'above50') p.metric = raw.metric;
     if (typeof raw.chosen === 'string' && raw.chosen.length <= 120) p.chosen = raw.chosen;
-    p.rotation = raw.rotation === true || undefined;
+    p.season = raw.season === true || undefined;
+    // One view at a time: the seasonality table over the rotation chart.
+    p.rotation = (!p.season && raw.rotation === true) || undefined;
+    if (isObj(raw.ss) && JSON.stringify(raw.ss).length <= 16_000) p.ss = raw.ss;
   }
   if (p.type === 'financials' && ['profit-loss', 'balance-sheet', 'cash-flow', 'ratios', 'shareholding'].includes(raw.view as string)) p.view = raw.view as typeof p.view;
   if (p.type === 'edgelab') {

@@ -112,6 +112,9 @@ const PANELS = [
   ['regime', { type: 'regime' }],
   ['sectors', { type: 'sectors' }],
   ['seasonality', { type: 'seasonality' }],
+  // Sectors' Seasonality: the rank tints (the accent by fifths), NIFTY 50's row and the legend; months' averages.
+  ['sectors-season', { type: 'sectors', season: true }],
+  ['sectors-season-months', { type: 'sectors', season: true, ss: { src: 'sector', unit: 'month' } }],
   ['holdings', { type: 'holdings', source: 'both', view: 'gains' }],
   ['account-orders', { type: 'account', tab: 'orders' }],
   ['account-funds', { type: 'account', tab: 'funds' }],
@@ -462,6 +465,13 @@ const SCENES = [
     await page.waitForTimeout(1500);
   }],
   ['seasonality-how', '.tabs .panelbody', { type: 'seasonality' }, click('.ssn-how', 600)],
+  // Sectors' Seasonality: a cell clicked lists its stocks beside the table; the rows' chooser open.
+  ['sectors-season-stocks', '.tabs .panelbody', { type: 'sectors', season: true, ss: { src: 'theme' } }, async (page) => {
+    await page.locator('.sse-grid tbody tr:not(.sse-ref)').nth(1).locator('td').nth(4).click({ timeout: 6000 });
+    await page.waitForSelector('.sse-drawer .sse-srow:not(.sse-shead)', { timeout: 6000 });
+    await page.waitForTimeout(400);
+  }],
+  ['sectors-season-choose', '.tabs .panelbody', { type: 'sectors', season: true }, click('.sse-bar button.tb:last-child', 600)],
 ];
 
 /* ------------------------------------------------------------------ in the page */

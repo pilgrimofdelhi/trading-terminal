@@ -56,6 +56,11 @@
  *   screen and day), its strongest 1M cell tinted with up's colour, and a CSV of
  *   the list as shown; a long list in pages.
  *
+ * - Sectors → Seasonality: years, months (the average of all years and one
+ *   year's) and quarters; a row hidden leaves the table and the ranks and is
+ *   kept with the layout; a name lists its stocks, a stock clicked turns the
+ *   linked chart to it; a cell lists them over its period; Esc closes.
+ *
  * Not run in CI. Against a built app served by `vite preview`:
  *
  *   cd web && deno task build && npx vite preview --port 4173 &
@@ -1238,6 +1243,67 @@ async function ticketBoxTyping(browser) {
 }
 
 /** Scale risk by market regime: the server's switch, the browser's old copy moved there once, kept across reloads. */
+/** Sectors → Seasonality: views switch, a row hidden leaves the ranks, a name lists its stocks, a stock opens on the chart. */
+async function sectorSeason(browser) {
+  const doc = layout(CHART, { type: 'sectors', view: 'sector', metric: 'change', chosen: '' });
+  const { context, page, errors } = await open(browser, {}, async () => null, { 'tradoor:workspace': JSON.stringify(doc) });
+  await page.locator('button.tb', { hasText: /^Seasonality$/ }).click();
+  await page.waitForSelector('.sse-grid tbody tr', { timeout: 8000 });
+  const heads = async () => (await page.locator('.sse-grid thead th').allTextContents()).map((t) => t.replace(/[▲▼]/g, '').trim());
+  let h = await heads();
+  check('sector season: years, oldest first, this year YTD', /^Price return/.test(h[0]) && h[1] === '2016' && /YTD$/.test(h.at(-1)), h.join(' '));
+  const n0 = await page.locator('.sse-grid tbody tr:not(.sse-ref)').count();
+  check('sector season: NIFTY 50 underneath for reference', (await page.locator('.sse-ref').textContent())?.includes('Nifty 50'));
+  await page.locator('.sse-bar button.tb', { hasText: /^Months$/ }).click();
+  await page.waitForTimeout(300);
+  h = await heads();
+  check('sector season: months, the average of all years first', h.slice(1, 13).join(' ') === 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec' && (await page.locator('.sse-sel').inputValue()) === 'avg', h.join(' '));
+  const tip = (await page.locator('.sse-grid tbody tr:not(.sse-ref)').first().locator('td').nth(2).getAttribute('data-tip')) ?? '';
+  check('sector season: an average says how often it was up and its rank', /Up in \d+ of \d+ years/.test(tip) && /of \d+ shown/.test(tip), tip.replace(/\n/g, ' · '));
+  await page.locator('.sse-sel').selectOption('2025');
+  await page.waitForTimeout(300);
+  h = await heads();
+  check('sector season: a year’s months and its total', h.at(-1) === 'Year' && h.length === 14, h.join(' '));
+  await page.locator('.sse-bar button.tb', { hasText: /^Quarters$/ }).click();
+  await page.waitForTimeout(300);
+  h = await heads();
+  check('sector season: quarters', h.slice(1, 5).join(' ') === 'Q1 Q2 Q3 Q4', h.join(' '));
+  await page.locator('.sse-bar button.tb', { hasText: /^Years$/ }).click();
+  // Hide the first row: one fewer, and the ranks count one fewer.
+  const first = (await page.locator('.sse-grid tbody tr:not(.sse-ref) .sse-n').first().textContent())?.trim();
+  const countOf = async () => Number(/of (\d+) shown/.exec((await page.locator('.sse-grid tbody tr:not(.sse-ref)').nth(1).locator('td').nth(3).getAttribute('data-tip')) ?? '')?.[1]);
+  const before = await countOf();
+  await page.locator('button', { hasText: /Choose rows/ }).click();
+  await page.locator('.sse-check', { hasText: first }).locator('input').uncheck();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  const n1 = await page.locator('.sse-grid tbody tr:not(.sse-ref)').count();
+  check('sector season: a hidden row leaves the table and the ranks', n1 === n0 - 1 && (await countOf()) === before - 1 && (await page.locator('.sse-choose').count()) === 0, `${n0}→${n1}, ranked ${before}→${await countOf()}`);
+  const stored = await page.evaluate(() => JSON.stringify(Object.values(JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}').panels ?? {}).find((p) => p.type === 'sectors')?.ss ?? null));
+  check('sector season: the hidden row kept with the layout', stored.includes(first), stored);
+  // A name clicked: its stocks, this year so far; a stock clicked: the chart turns to it.
+  const name = (await page.locator('.sse-grid tbody tr:not(.sse-ref) .sse-n').first().textContent())?.trim() ?? '';
+  await page.locator('.sse-grid tbody tr:not(.sse-ref) .sse-n').first().click();
+  await page.waitForSelector('.sse-drawer .sse-srow:not(.sse-shead)', { timeout: 8000 });
+  const title = (await page.locator('.sse-dtitle').textContent()) ?? '';
+  const rows = await page.locator('.sse-drawer .sse-srow:not(.sse-shead)').count();
+  check('sector season: a name lists its stocks, this year so far', rows > 0 && title.includes(name) && /so far/.test(title), `${rows} · ${title}`);
+  const stock = (await page.locator('.sse-drawer .sse-srow:not(.sse-shead) .name').first().textContent())?.trim();
+  await page.locator('.sse-drawer .sse-srow:not(.sse-shead)').first().click();
+  await page.waitForTimeout(800);
+  const chartTab = (await page.locator('.tabs').first().locator('.tab').first().textContent()) ?? '';
+  check('sector season: a stock clicked opens on the linked chart', !!stock && chartTab.includes(stock), `${stock} · ${chartTab}`);
+  // A cell clicked: its period; Esc closes the list.
+  await page.locator('.sse-grid tbody tr:not(.sse-ref)').first().locator('td').nth(2).click();
+  await page.waitForTimeout(300);
+  check('sector season: a cell lists the stocks over its period', /2018/.test((await page.locator('.sse-dtitle').textContent()) ?? ''));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  check('sector season: Esc closes the list', (await page.locator('.sse-drawer').count()) === 0);
+  check('sector season: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 async function regimeSwitch(browser) {
   let server = false;
   let refuse = false;
@@ -1291,7 +1357,7 @@ async function regimeSwitch(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

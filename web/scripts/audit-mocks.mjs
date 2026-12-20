@@ -197,6 +197,45 @@ const INDUSTRY_NAMES = [...new Set(STOCKS.map((s) => s[1]))];
 const THEME_NAMES = [...new Set(STOCKS.flatMap((s) => s[3]))];
 const group = (kind, name, k) => ({ kind, name, sector: kind === 'industry' ? 'Capital Goods' : null, markets: STOCKS.slice(0, 3 + (k % 6)).map((s) => `index:${s[0]}_NS`), advancing: 12 + k, declining: 30 - k, change: +((k % 7) - 3.2).toFixed(2), above50: 20 + ((k * 7) % 70), ret1m: +((k % 9) - 4.5).toFixed(1), ret3m: +((k % 13) - 5).toFixed(1), vs_nifty3m: +((k % 11) - 5).toFixed(1), rs: 30 + ((k * 13) % 69) });
 
+/**
+ * Sector seasonality's closes as the server sends them (bins/server sector_season.rs): the first close and each
+ * month's last, from January 2018 (Stonky's groups) or 2016 (NSE's indices; NIFTY 50) to NOW, a walk per name.
+ */
+function monthCloses(name, fromYear = 2018, startMonth = 0) {
+  const r = seeded(`ssn:${name}`);
+  const drift = (r() - 0.45) * 0.03;
+  const out = [];
+  let c = 1_000 + r() * 9_000;
+  let t = Date.UTC(fromYear, startMonth, 2);
+  out.push([t, +c.toFixed(2)]);
+  for (let y = fromYear, m = startMonth; Date.UTC(y, m, 1) <= NOW; m === 11 ? ((m = 0), y++) : m++) {
+    const last = Math.min(Date.UTC(y, m + 1, 0), Math.floor(NOW / DAY) * DAY);
+    c *= 1 + drift + (r() - 0.5) * 0.16 + (m === 2 ? -0.02 : m === 10 ? 0.025 : 0);
+    out.push([last, +c.toFixed(2)]);
+  }
+  return out;
+}
+const NSE_SECTOR_NAMES = [['Nifty Auto', 'sector', 'Automobile and Auto Components'], ['Nifty Bank', 'theme', 'Banking'], ['Nifty Consumer Durables', 'sector', 'Consumer Durables'], ['Nifty Financial Services', 'sector', 'Financial Services'], ['Nifty FMCG', 'sector', 'Fast Moving Consumer Goods'], ['Nifty Healthcare', 'sector', 'Healthcare'], ['Nifty IT', 'sector', 'Information Technology'], ['Nifty Media', 'sector', 'Media, Entertainment & Publication'], ['Nifty Metal', 'sector', 'Metals & Mining'], ['Nifty Oil & Gas', 'sector', 'Oil, Gas & Consumable Fuels'], ['Nifty Pharma', 'industry', 'Pharmaceuticals - Contract Research & Manufacturing Services'], ['Nifty Private Bank', 'industry', 'Private Sector Bank'], ['Nifty PSU Bank', 'theme', 'PSU Banks'], ['Nifty Realty', 'sector', 'Realty'], ['Nifty India Defence', 'theme', 'Defence'], ['Nifty Commodities']];
+const groupSymbol = (kind, name) => `${kind === 'sector' ? 'SEC' : kind === 'industry' ? 'IND' : 'TH'}_${name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_SX`;
+export function sectorSeason(source) {
+  const nifty = { name: 'Nifty 50', market: 'index:NIFTY_50_NSEI', closes: monthCloses('NIFTY 50', 2016) };
+  const series =
+    source === 'nse'
+      ? NSE_SECTOR_NAMES.map(([name, kind, group]) => ({ name, market: `index:${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_NSEI`, closes: monthCloses(name, name === 'Nifty India Defence' ? 2024 : 2016, name === 'Nifty India Defence' ? 5 : 0), groups: kind ? [[kind, group]] : [] }))
+      : (source === 'sector' ? SECTOR_NAMES : source === 'industry' ? INDUSTRY_NAMES : THEME_NAMES).map((name) => ({ name, market: `index:${groupSymbol(source, name)}`, closes: monthCloses(name), groups: [[source, name]] }));
+  return { source, asOf: Math.floor(NOW / DAY) * DAY, nifty, series };
+}
+export function sectorSeasonStocks(market) {
+  const all = ['nse', 'sector', 'industry', 'theme'].flatMap((s) => sectorSeason(s).series);
+  const hit = all.find((s) => s.market === market);
+  if (!hit) return undefined;
+  const groups = hit.groups ?? [];
+  const inGroup = ([, industry, sector, themes]) => groups.some(([k, n]) => (k === 'sector' ? sector === n : k === 'industry' ? industry === n : themes.includes(n)));
+  // A list to read in every case: the group's own stocks, else the first eight.
+  const members = groups.length ? (STOCKS.filter(inGroup).length ? STOCKS.filter(inGroup) : STOCKS.slice(0, 8)) : [];
+  return { market, name: hit.name, groups, stocks: members.map(([t]) => ({ market: `index:${t}_NS`, ticker: t, name: t === 'MACPOWER' ? 'Macpower CNC Machines Limited' : t, closes: monthCloses(t, t === 'SAILIFE' ? 2023 : 2018, t === 'SAILIFE' ? 3 : 0) })) };
+}
+
 const pick = (t, score, tags, k) => ({ market: `index:${t}_NS`, ticker: t, name: t === 'MACPOWER' ? 'Macpower CNC Machines Limited' : t, close: 1_234.5 + k * 321, change: k % 2 ? -2.35 : 4.2, volume: 12_34_567 * (k + 1), vol_ratio: 2.1, rs: 92 - k, note: `Score ${score} · VCP tightening near the 52-week high`, sector: 'Industrial Machinery & Heavy Electrical Equipment Manufacturers', pick: { score, parts: [['RS', 22, 25], ['Earnings', 19, 25], ['Setup', 14, 20], ['Demand', 11, 15], ['Sector', 8, 10], ['Screens', 4, 5]], tags, stop: 1_180.25, risk: 4.4, why: 'Profit +62% · Sales +28% (Sep 2026) · ROCE 24% · Order book ₹1,23,456 Cr' } });
 
 const BREADTH_DAY = (i) => ({ day: Math.floor((NOW - (29 - i) * DAY) / DAY), stocks: 2_000, advancing: 900 + i * 13, declining: 1_000 - i * 11, up4: 120 + i, down4: 80, up25q: 300, down25q: 120, up13x34: 400, down13x34: 220, above50: 1_000 + i * 5, of50: 1_900, above200: 950, of200: 1_800, highs: 64, lows: 21, above20: 1_100, of20: 1_950, near_high: 230 });
@@ -374,6 +413,10 @@ export function answer(path, q) {
       return { filings: Array.from({ length: 14 }, (_, i) => ({ symbol: STOCKS[i % STOCKS.length][0], exchange: i % 2 ? 'BSE' : 'NSE', market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, company: i % 2 ? 'Macpower CNC Machines Limited' : 'Rail Vikas Nigam Limited', at: NOW - i * 3_600_000, subject: i % 3 ? 'Bagging/Receiving of orders/contracts worth ₹1,23,45,678.90 from Ministry of Railways for the supply of CNC machines' : 'Financial Results', text: 'Intimation under Regulation 30 of SEBI (LODR) Regulations, 2015 — receipt of a large order', link: 'https://example.com/f.pdf', category: ['order', 'results', 'board', 'other'][i % 4] })) };
     case '/api/sectors':
       return { groups: [...SECTOR_NAMES.map((n, k) => group('sector', n, k)), ...INDUSTRY_NAMES.map((n, k) => group('industry', n, k + 3)), ...THEME_NAMES.map((n, k) => group('theme', n, k + 5))] };
+    case '/api/sector-seasonality':
+      return sectorSeason(q.get('source') || 'nse');
+    case '/api/sector-seasonality/stocks':
+      return sectorSeasonStocks(q.get('market') || '');
     case '/api/regime':
       return regimeReport();
     case '/api/quality':
