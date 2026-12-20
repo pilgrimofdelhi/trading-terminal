@@ -1312,6 +1312,7 @@ impl Chart {
                 }
                 ["table", down, across] => art.table = Some((small(down), small(across))),
                 ["overlay", height, gap] => art.overlay = Some((int(height).min(80) as f32 / 100.0, int(gap).min(50) as f32 / 100.0)),
+                ["band"] => art.band = true,
                 ["cell", col, row, color, background, words] => art.cells.push(ArtCell { col: small(col), row: small(row), text: text(words), color: int(color), background: int(background) }),
                 ["error", line, _, message] => study.stats.push(("Error", if *line == "0" { (*message).to_string() } else { format!("line {line}: {message}") })),
                 _ => {}
@@ -2211,13 +2212,26 @@ impl Chart {
 
     /// The scripts drawn over the candle pane's foot, by pane: each one's height and the gap above it, as shares of the pane.
     /// Taller together than most of the pane, each is shortened alike, so the candles keep room.
+    /// A volume band (`pane volume`) first, lowest, at the foot: as tall as the chart's own volume bars, a sliver over it.
     fn overlays(&self) -> Vec<(Group, f32, f32)> {
-        let mut list: Vec<(Group, f32, f32)> = self.visible_studies().filter_map(|(_, s)| s.art.as_ref()?.overlay.map(|(h, g)| (s.group, h, g))).collect();
+        let band = self.volume_share();
+        let arts = || self.visible_studies().filter_map(|(_, s)| Some((s.group, s.art.as_ref()?)));
+        let mut list: Vec<(Group, f32, f32)> = arts().filter(|(_, a)| a.band).map(|(g, _)| (g, band, 0.02)).chain(arts().filter(|(_, a)| !a.band).filter_map(|(g, a)| a.overlay.map(|(h, gap)| (g, h, gap)))).collect();
         let tall: f32 = list.iter().map(|o| o.1).sum();
         if tall > 0.85 {
             list.iter_mut().for_each(|o| o.1 *= 0.85 / tall);
         }
         list
+    }
+
+    /// The share of the price pane the chart's own volume bars take (Settings, Volume height): a volume band's too.
+    fn volume_share(&self) -> f32 {
+        self.styles.number("volume", "height", 18.0).within(5.0, 60.0) as f32 / 100.0
+    }
+
+    /// Whether `group` is a script's volume band, drawn along the price pane's foot (`pane volume`).
+    fn is_band(&self, group: Group) -> bool {
+        self.visible_studies().any(|(_, s)| s.group == group && s.art.as_ref().is_some_and(|a| a.band))
     }
 
     /// The share of the candle pane the overlays take, stacked, and the widest gap above them; nine tenths at most.
@@ -2394,7 +2408,12 @@ impl Chart {
         for (g, height, _) in &overlays {
             let h = (price.h * height).max(1.0);
             floor -= h;
-            panes.push(PaneView { group: *g, plot: Rect { x: 0.0, y: floor, w: plot_w, h }, scale: PriceScale::new(ScaleMode::Normal, f64::from(floor), f64::from(h), self.pane_state[g].margins), over: true });
+            // A volume band's bars stand on its foot, as the chart's own do.
+            let mut margins = self.pane_state[g].margins;
+            if self.is_band(*g) {
+                margins.1 = 0.0;
+            }
+            panes.push(PaneView { group: *g, plot: Rect { x: 0.0, y: floor, w: plot_w, h }, scale: PriceScale::new(ScaleMode::Normal, f64::from(floor), f64::from(h), margins), over: true });
         }
 
         self.time.width = f64::from(plot_w);
@@ -2827,12 +2846,12 @@ impl Chart {
         self.formulas.iter().filter(|s| !self.hidden.contains(&s.id)).filter_map(|s| s.art.as_ref()?.bar_colors.get(i).copied()).filter(|c| *c != 0).last().map(|c| self.ink(c))
     }
 
-    /// What a script shades behind its bars, in its own pane: runs of a colour as one box each.
+    /// What a script shades behind its bars, in its own pane (a volume band's, the whole price pane): runs of a colour as one box each.
     fn paint_backgrounds(&self, f: &mut Frame, i0: usize, i1: usize) {
         let half = self.time.bar_spacing as f32 / 2.0;
         for study in self.formulas.iter().filter(|s| !self.hidden.contains(&s.id)) {
             let Some(art) = study.art.as_ref() else { continue };
-            let Some(pane) = self.panes.iter().find(|p| p.group == study.group) else { continue };
+            let Some(pane) = self.panes.iter().find(|p| if art.band { p.group == Group::Price } else { p.group == study.group }) else { continue };
             for colours in &art.backgrounds {
                 let mut i = i0;
                 while i <= i1.min(colours.len().saturating_sub(1)) && !colours.is_empty() {
@@ -2940,8 +2959,11 @@ impl Chart {
                 f.text(left + w / 2.0, top + pad_y + leading * (k as f32 + 0.5), (*line).to_string(), ink, Align::Center, Baseline::Middle, size, None, Some(pane.plot));
             }
         }
-        if let Some(TableBox { left, top, widths, row_h, size }) = self.table_box(pane, art) {
-            let plot = pane.plot;
+        // A volume band's table stands on the price pane, as its backgrounds lie there.
+        let home = if art.band { self.panes[0] } else { *pane };
+        if let Some(TableBox { left, top, widths, row_h, size }) = self.table_box(&home, art) {
+            let plot = home.plot;
+            f.clip(Some(plot));
             let tw = widths.iter().sum::<f32>();
             let rows = art.cells.iter().map(|c| usize::from(c.row) + 1).max().unwrap_or(0);
             f.rect(left, top, tw, rows as f32 * row_h, t.label_background.with_alpha(230));
@@ -2955,6 +2977,7 @@ impl Chart {
                 let ink = if c.color != 0 { self.ink(c.color) } else if c.background != 0 { self.ink(c.background).over(t.label_background).ink() } else { t.text };
                 f.text(cx + 7.0, cy + row_h / 2.0, c.text.clone(), ink, Align::Left, Baseline::Middle, size, None, Some(plot));
             }
+            f.clip(Some(pane.plot));
         }
     }
 
@@ -3006,8 +3029,9 @@ impl Chart {
     fn price_table_bottom(&self) -> Option<f32> {
         let pane = self.panes.first()?;
         self.visible_studies()
-            .filter(|(_, s)| self.pane_group(s) == pane.group)
-            .filter_map(|(_, s)| s.art.as_ref())
+            .filter_map(|(_, s)| Some((self.pane_group(s), s.art.as_ref()?)))
+            .filter(|(g, art)| *g == pane.group || art.band)
+            .map(|(_, art)| art)
             .filter(|art| matches!(art.table, Some((0, 2))))
             .filter_map(|art| {
                 let b = self.table_box(pane, art)?;
@@ -3145,10 +3169,12 @@ impl Chart {
         let dpr = f.dpr;
         let (body_dev, wick) = candle_widths(self.time.bar_spacing, dpr);
         let body = body_dev / dpr;
-        if !tpo && !foot && !self.hidden.contains("volume") {
+        // A script's volume band (Pocket Pivot Volume) stands where these bars would: they give way to it.
+        let banded = self.visible_studies().any(|(_, s)| s.art.as_ref().is_some_and(|a| a.band));
+        if !tpo && !foot && !self.hidden.contains("volume") && !banded {
             let max_vol = (i0..=i1).filter_map(|i| self.bar(i)).map(|b| b.volume).fold(0.0, f64::max);
             if max_vol > 0.0 {
-                let share = self.styles.number("volume", "height", 18.0).within(5.0, 60.0) as f32 / 100.0;
+                let share = self.volume_share();
                 // Standing on the overlays, where a script lies along the foot.
                 let floor = price.plot.bottom() - price.plot.h * self.overlays().iter().map(|o| o.1).sum::<f32>();
                 let (top, h) = (floor - price.plot.h * share, price.plot.h * share);
@@ -3640,7 +3666,8 @@ impl Chart {
         }
         let last_value = |values: &[Option<f64>]| values.iter().rev().flatten().next().copied();
         // A study's "scale" style off keeps all its values off the axis.
-        for (index, study) in self.visible_studies().filter(|(_, s)| !self.styles.of(&s.id, "scale").off) {
+        // A volume band's values are read off the legend, as the chart's own volume is: none on the price axis.
+        for (index, study) in self.visible_studies().filter(|(_, s)| !self.styles.of(&s.id, "scale").off && !s.art.as_ref().is_some_and(|a| a.band)) {
             let Some(pane_index) = self.panes.iter().position(|pn| pn.group == self.pane_group(study)) else { continue };
             let pane = self.panes[pane_index];
             // A pane another's maximize hid shows no value on the axis.
@@ -4450,7 +4477,8 @@ impl Chart {
                 .filter(|_| self.tool.is_none())
                 .and_then(|(k, bar)| tpo::hover(self.tpo_profiles.as_ref()?, &self.tpo_settings, k, self.bar(bar).map(|b| (bar, b.time)))),
             mark: mark_at(pane.plot, self.table_top().unwrap_or(pane.plot.bottom())).filter(|_| self.page_mark).map(|(x, y)| (self.page_x(x), y, self.theme.ribbon_fast, self.theme.bear)),
-            panes: self.stacked().into_iter().map(|(g, y, over)| (g.as_str(), y, over)).collect(),
+            // A volume band is no strip of its own: its legend row stands with the price pane's.
+            panes: self.stacked().into_iter().filter(|(g, _, over)| !(*over && self.is_band(*g))).map(|(g, y, over)| (g.as_str(), y, over)).collect(),
             table: self.price_table_bottom(),
         }
     }
@@ -6609,6 +6637,62 @@ mod tests {
         // Sent to a pane of its own, it stacks again.
         c.set_formula("fx-tradoor.cvdaggregated", "CVD Aggregated", "pane\t1\nplot\tline\t-\t15\t0\t0\t0\tBinance\nplot\tline\t-\t15\t0\t0\t0\tTotal\n", &values, false);
         c.render(1_800_000_000_000);
+        assert!(c.panes.iter().all(|p| !p.over) && c.panes.len() == stacked + 1);
+    }
+
+    #[test]
+    fn a_volume_band_stands_where_the_charts_own_volume_does_and_takes_its_place() {
+        let mut c = chart();
+        let n = c.candles().len();
+        let stacked = c.panes.len();
+        // The chart's own volume bars: vertices in their colour, at the price pane's foot.
+        let own_volume = |c: &mut Chart| {
+            let up = c.theme.study_up.with_alpha(c.theme.volume_alpha);
+            let frame = c.render(1_800_000_000_000);
+            frame.colors.chunks(4).filter(|k| *k == [up.r, up.g, up.b, up.a]).count()
+        };
+        assert!(own_volume(&mut c) > 0, "the chart's own volume to start with");
+        let price_range = c.panes[0].scale.range;
+        // Pocket Pivot Volume as ppv.frost sends it: millions of shares a bar, a label over one,
+        // a faint band behind another, a table at the top left and an average line.
+        let shade = 0x2962_ff1f_u32;
+        let mut values: Vec<f64> = (0..n).map(|i| 4.0e6 + (i % 9) as f64 * 1.0e6).collect();
+        values.extend(vec![4_321_000.0; n]);
+        values.extend((0..n).map(|i| if i == n - 3 { f64::from(shade) } else { 0.0 }));
+        values.extend([(n - 1) as f64, 12.0e6]);
+        let meta = "pane\t1\nplot\thistogram\t-\t15\t0\t0\t0\tVolume\nplot\tline\t-\t15\t0\t0\t0\tVolume MA\nbg\nlabel\t0\t0\t0\t0\t0\tHVE\u{1f}1.2 Cr\ntable\t0\t0\ncell\t0\t0\t0\t0\tRVol\nband\n";
+        c.set_formula("fx-tradoor.ppv", "Pocket Pivot Volume", meta, &values, false);
+        assert_eq!(own_volume(&mut c), 0, "the chart's own volume bars give way: not drawn twice");
+        let frame = c.render(1_800_000_000_000).clone();
+        assert_eq!(c.panes.len(), stacked + 1, "no pane of its own");
+        let (price, band) = (c.panes[0], c.panes[stacked]);
+        assert!(band.over && matches!(band.group, Group::Formula(_)));
+        assert!((band.plot.bottom() - price.plot.bottom()).abs() < 0.5 && (band.plot.h - price.plot.h * 0.18).abs() < 0.5, "the foot of the price pane, the volume's 18%");
+        assert!(price.scale.margins.1 >= 0.2 - 1e-9, "the candles keep above it");
+        assert_eq!(band.scale.margins.1, 0.0, "its bars stand on the foot");
+        assert!(price.scale.range.1 < 1.0e5 && (price.scale.range.1 - price_range.1).abs() < (price_range.1 - price_range.0), "millions of shares leave the price scale be");
+        // The label over the tallest bar fits in the band, on its scale.
+        assert!(band.scale.range.1 > 12.0e6 && band.scale.y(12.0e6) as f32 > band.plot.y + 20.0, "room for HVE over the bar: {:?}", band.scale.range);
+        // Its table at the price pane's top left, its band across the whole price pane.
+        let cell = frame.texts.iter().find(|t| t.text == "RVol").expect("the table");
+        assert!(cell.y < price.plot.y + 40.0 && cell.x < 60.0, "on the price pane's top left: {}, {}", cell.x, cell.y);
+        let ink = c.ink(shade).shade();
+        let ys: Vec<f32> = frame.colors.chunks(4).zip(frame.positions.chunks(2)).filter(|(k, _)| *k == [ink.r, ink.g, ink.b, ink.a]).map(|(_, p)| p[1]).collect();
+        assert!(ys.iter().any(|y| (*y - price.plot.y).abs() < 0.5) && ys.iter().any(|y| (*y - price.plot.bottom()).abs() < 0.5), "the background top to foot");
+        // Nothing of it on the price axis; its figures in the price pane's legend.
+        assert!(!frame.texts.iter().any(|t| t.text.contains("4.32M")), "no badge");
+        let legend = c.legend();
+        assert!(!legend.panes.iter().any(|p| p.0 == band.group.as_str()), "no strip of its own to list it at");
+        assert!(legend.values.iter().any(|(k, v)| k.starts_with("fx-tradoor.ppv:") && v.contains("4.32")), "{:?}", legend.values);
+        // Hidden, the chart's own volume is back; the reader's hidden layers are as they were.
+        c.set_hidden("fx-tradoor.ppv");
+        assert!(own_volume(&mut c) > 0);
+        assert!(c.panes.iter().all(|p| !p.over));
+        c.set_hidden("");
+        assert_eq!(own_volume(&mut c), 0);
+        // In a pane of its own (the "Show on" setting), the volume is drawn again.
+        c.set_formula("fx-tradoor.ppv", "Pocket Pivot Volume", &meta.replace("band\n", ""), &values, false);
+        assert!(own_volume(&mut c) > 0);
         assert!(c.panes.iter().all(|p| !p.over) && c.panes.len() == stacked + 1);
     }
 

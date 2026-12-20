@@ -560,6 +560,10 @@ pub struct FormulaArt {
     pub cells: Vec<ArtCell>,
     /// `overlay(height, gap)`: drawn in the candle pane along its foot, this share of it tall, the candles kept the gap above.
     pub overlay: Option<(f32, f32)>,
+    /// `pane volume`: drawn along the price pane's foot where the chart's own volume bars stand, as tall,
+    /// on a scale of its own, the candles kept above it; its table and backgrounds on the price pane,
+    /// and the chart's own volume bars left out while it shows.
+    pub band: bool,
     /// The study's own candles drawn as bars: `ohlc(…)`.
     pub ohlc: bool,
     /// Its own candles' colours a bar each, where the script gives them (0 none): body, wick, border.
