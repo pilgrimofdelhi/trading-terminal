@@ -138,3 +138,26 @@ Deno.test('words', () => {
   const blank = cellTip('X', { kind: 'period', unit: 'year', year: 2019, slot: 0, label: '', partial: false }, { v: null }, null, 3, 0);
   assert(blank.includes('No figure'));
 });
+
+Deno.test('the average of all years leaves out a month that ran from an earlier month’s close (no closes the month before)', () => {
+  // June +10% in 2023 and 2025; 2024 has no closes in April and May (a stock suspended, an index not published),
+  // so its June runs from March's close: a three-month move, not June's.
+  const closes: [number, number][] = [[at(2023, 0, 2), 100], [at(2023, 4, 31), 100], [at(2023, 5, 30), 110], [at(2024, 2, 29), 100], [at(2024, 5, 28), 160], [at(2025, 4, 30), 100], [at(2025, 5, 30), 110]];
+  const by = periodCache(closes, NOW);
+  assert(by('month').get(2024 * 12 + 5)!.gap);
+  const c = cellOf(by, { kind: 'avg', unit: 'month', slot: 5, label: 'Jun' });
+  assertEquals([c.n, c.up, c.from, c.to], [2, 2, 2023, 2025]);
+  assertAlmostEquals(c.v!, 0.1);
+  // June 2024's own cell is still shown, saying what it ran from.
+  const jun = cellOf(by, { kind: 'period', unit: 'month', year: 2024, slot: 5, label: 'Jun', partial: false });
+  assertAlmostEquals(jun.v!, 0.6);
+  assert(cellTip('X', { kind: 'period', unit: 'month', year: 2024, slot: 5, label: 'Jun', partial: false }, jun, 1, 3, 0).includes('No closes in the period before'));
+});
+
+Deno.test('the years chooser works the first year out once, not once a year', () => {
+  let reads = 0;
+  const s = yearly('A', 2016, [110, 121, 133.1, 140, 150, 160, 170, 180, 190, 200, 210]);
+  const counted: Series = { ...s, closes: new Proxy(s.closes, { get: (t, k, r) => (k === 'map' && reads++, Reflect.get(t, k, r)) }) };
+  assertEquals(yearsOf([counted], NOW).length, 11);
+  assert(reads <= 2, `${reads} passes over the closes`);
+});

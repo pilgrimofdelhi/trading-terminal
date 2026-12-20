@@ -93,7 +93,7 @@ fn nse_sector(ticker: &str) -> Option<&'static (&'static [&'static str], &'stati
 
 /// Daily closes (days since the epoch, oldest first) thinned to what a
 /// calendar return needs: the first close and each month's last. Closes not
-/// above nought are left out. As `[ms, close]`, the close to four decimals.
+/// above nought are left out. As `[ms, close]`, the close trimmed (`trim`).
 pub fn month_closes(days: &[(i64, f64)]) -> Vec<(i64, f64)> {
     let ok: Vec<(i64, f64)> = days.iter().copied().filter(|(_, c)| c.is_finite() && *c > 0.0).collect();
     let mut out: Vec<(i64, f64)> = Vec::new();
@@ -104,10 +104,18 @@ pub fn month_closes(days: &[(i64, f64)]) -> Vec<(i64, f64)> {
             (ny, nm) != (y, m)
         });
         if i == 0 || last_of_month {
-            out.push((day * DAY_MS, (close * 10_000.0).round() / 10_000.0));
+            out.push((day * DAY_MS, trim(close)));
         }
     }
     out
+}
+
+/// A close to four decimals, or, under one rupee (a penny stock's old close back-adjusted for
+/// later splits and bonuses can be a fraction of a paisa), to six significant figures.
+fn trim(close: f64) -> f64 {
+    let decimals = if close >= 1.0 { 4 } else { (5 - close.log10().floor() as i32).clamp(4, 15) };
+    let scale = 10f64.powi(decimals);
+    (close * scale).round() / scale
 }
 
 fn closes_json(rows: &[(i64, f64)]) -> Value {
@@ -297,6 +305,21 @@ mod tests {
     fn bad_closes_are_left_out() {
         let days = vec![(d(2024, 1, 2), 0.0), (d(2024, 1, 3), f64::NAN), (d(2024, 1, 4), 50.0), (d(2024, 1, 31), -1.0)];
         assert_eq!(month_closes(&days), vec![(d(2024, 1, 4) * DAY_MS, 50.0)]);
+    }
+
+    /// A penny stock's old closes, back-adjusted for later splits and bonuses, can be a
+    /// fraction of a paisa: sent to a few significant figures, not four decimals, else its
+    /// returns are wrong (or its close nought, dropped).
+    #[test]
+    fn tiny_adjusted_closes_keep_their_figures() {
+        let days = vec![(d(2016, 1, 4), 0.000_123_4), (d(2016, 1, 29), 0.000_180_2), (d(2016, 2, 29), 0.000_04)];
+        let got = month_closes(&days);
+        assert_eq!(got.len(), 3);
+        let ret = got[1].1 / got[0].1 - 1.0;
+        assert!((ret - (0.000_180_2 / 0.000_123_4 - 1.0)).abs() < 1e-4, "{got:?}");
+        assert!(got.iter().all(|(_, c)| *c > 0.0), "{got:?}");
+        // Ordinary closes as before: to four decimals.
+        assert_eq!(month_closes(&[(d(2024, 1, 2), 22_123.456_78)])[0].1, 22_123.4568);
     }
 
     #[test]

@@ -108,8 +108,10 @@ export function cellOf(by: (unit: Unit) => Map<number, Period>, col: Col): Cell 
     const p = by(col.unit).get(keyOf(col.unit, col.year, col.slot));
     return p && usable(p) ? { v: p.ret, p } : { v: null };
   }
+  // Whole periods, each over its own month or quarter: one that ran from an earlier one's close
+  // (none the period before: a stock suspended, an index not published) is a longer move, left out.
   const xs: Period[] = [];
-  for (const p of by(col.unit).values()) if (p.slot === col.slot && whole(p)) xs.push(p);
+  for (const p of by(col.unit).values()) if (p.slot === col.slot && whole(p) && !p.gap) xs.push(p);
   if (!xs.length) return { v: null };
   const v = xs.reduce((a, p) => a + p.ret, 0) / xs.length;
   return { v, n: xs.length, up: xs.filter((p) => p.ret > 0).length, from: Math.min(...xs.map((p) => p.year)), to: Math.max(...xs.map((p) => p.year)) };
@@ -142,7 +144,8 @@ export function firstYear(series: readonly Series[], now: number): number {
 /** The years a series list has closes in, newest first: for the year chooser. */
 export function yearsOf(series: readonly Series[], now: number): number[] {
   const out: number[] = [];
-  for (let y = yearNow(now); y >= firstYear(series, now); y--) out.push(y);
+  const first = firstYear(series, now);
+  for (let y = yearNow(now); y >= first; y--) out.push(y);
   return out;
 }
 
@@ -304,6 +307,7 @@ export function cellTip(name: string, col: Col, cell: Cell, rank: number | null,
     const p = cell.p;
     lines.push(`Price return ${signed(cell.v, 2)}`);
     lines.push(`From ${p.first ? 'its first close' : 'the close'} of ${dayText(p.baseT)} to ${dayText(p.lastT)}${col.partial ? ' (still running)' : ''}`);
+    if (p.gap) lines.push('No closes in the period before: this runs from the last close there was, and is left out of the averages');
   }
   if (rank !== null) lines.push(`${ordinal(rank)} of ${count} shown${hidden ? ` (${hidden} hidden, not ranked)` : ''}`);
   return lines.join('\n');
