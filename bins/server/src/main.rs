@@ -37,6 +37,7 @@ mod brokers;
 mod screens;
 mod screen_export;
 mod screener_news;
+mod sector_season;
 mod sectors;
 mod filings;
 mod filing_feeds;

@@ -1509,6 +1509,18 @@ impl Bhavcopy {
         self.exch
     }
 
+    /// The sectors', industries' or themes' indices kept (`kind`: `sector`, `industry`, `theme`): symbol and name.
+    pub fn groups_of(&self, kind: &str) -> Vec<(String, String)> {
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        listing.groups.iter().filter(|g| g.kind == kind).map(|g| (g.symbol.clone(), g.name.clone())).collect()
+    }
+
+    /// Every stock (or, for NSE's indices, index) listed: symbol (`M_M_NS`), ticker (`M&M`) and name.
+    pub fn listed_stocks(&self) -> Vec<(String, String, Option<String>)> {
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        listing.stocks.iter().map(|s| (s.symbol.clone(), s.ticker.clone(), s.name.clone())).collect()
+    }
+
     /// Whether `symbol` is a stock listed here.
     pub fn has(&self, symbol: &str) -> bool {
         let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());

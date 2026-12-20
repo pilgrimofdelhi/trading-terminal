@@ -289,6 +289,8 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/calendar", get(indices::calendar))
         .route("/deals", get(indices::deals))
         .route("/sectors", get(indices::sectors))
+        .route("/sector-seasonality", get(crate::sector_season::series))
+        .route("/sector-seasonality/stocks", get(crate::sector_season::stocks))
         .route("/filings", get(indices::filings))
         .route("/chart-events", get(indices::chart_events))
         .route("/training", get(training::state))
