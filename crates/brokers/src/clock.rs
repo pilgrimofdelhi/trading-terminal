@@ -669,6 +669,17 @@ mod tests {
         // Ambedkar Jayanti and Ram Navami back to back, then Mahavir Jayanti.
         assert_eq!(clock.next_trading_day(date("2027-04-13")), Some(date("2027-04-16")));
         assert_eq!(clock.next_trading_day(date("2027-04-16")), Some(date("2027-04-20")));
+        // Across the year's end: 31 Dec 2026 (Thursday) to New Year's Day (NSE trades), then
+        // the weekend; and back over Christmas.
+        assert_eq!(clock.next_trading_day(date("2026-12-31")), Some(date("2027-01-01")));
+        assert_eq!(clock.next_trading_day(date("2027-01-01")), Some(date("2027-01-04")));
+        assert_eq!(clock.prev_trading_day(date("2027-01-04")), Some(date("2027-01-01")));
+        assert_eq!(clock.trading_days_back(date("2027-01-04"), 5), ["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01"].map(date));
+        let thu_close = date("2026-12-31").at_minute(15 * 60 + 30);
+        assert_eq!(clock.next_open(thu_close), Some(date("2027-01-01").at_minute(9 * 60 + 15)));
+        // No session on Diwali 2027 unless sessions.json adds its Muhurat: unconfirmed.
+        assert_eq!(clock.hours(date("2027-10-29")), None);
+        assert!(!clock.is_special(date("2027-10-29")));
         // Unconfirmed dates stay trading days: Holi's other date, Muharram's
         // other date, Balipratipada on 1 November.
         for d in ["2027-03-23", "2027-06-15", "2027-11-01"] {
