@@ -63,6 +63,10 @@ pub struct Kept {
 #[serde(rename_all = "camelCase")]
 pub struct Today {
     pub day: Option<i64>,
+    /// The bhavcopy's newest day the run was for: `day` (NIFTY 50's last
+    /// session) can lag it, and a run is not made again for the same newest day.
+    #[serde(default)]
+    pub asked: Option<i64>,
     pub rows: Vec<Scored>,
 }
 
@@ -116,7 +120,7 @@ impl Quality {
         let dir = data_dir.join("quality");
         let kept = read_json::<Kept>(&dir.join("model.json")).filter(|k| k.version == VERSION).map(Arc::new);
         let today = read_json::<Today>(&dir.join("today.json")).unwrap_or_default();
-        let last = (today.day, 0);
+        let last = (today.asked.or(today.day), 0);
         Arc::new(Self { sources, defaults, newest, regime, dir, kept: RwLock::new(kept), today: RwLock::new(Arc::new(today)), running: AtomicBool::new(false), last: Mutex::new(last) })
     }
 
@@ -156,7 +160,8 @@ impl Quality {
     }
 
     fn needs_training(&self, d: i64) -> bool {
-        self.kept.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|k| k.version != VERSION || d - k.trained_on >= RETRAIN_DAYS)
+        // A model trained on too little history (a store still filling) is trained again with each new day, not a week on.
+        self.kept.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|k| k.version != VERSION || d - k.trained_on >= RETRAIN_DAYS || (k.report.verdict == "too-few" && d > k.trained_on))
     }
 
     /// Trains (when due) and scores now on a thread of its own (one run at a time).
@@ -167,6 +172,8 @@ impl Quality {
         let q = self.clone();
         let spawned = std::thread::Builder::new().name("quality".into()).spawn(move || {
             crate::edgelab::lower_priority();
+            // After the volatility forecasts, when both fall due together.
+            let _turn = crate::vol::heavy_turn();
             let started = std::time::Instant::now();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| q.run(&AtomicBool::new(false))));
             let failed = match result {
@@ -211,19 +218,20 @@ impl Quality {
             *self.kept.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(kept));
         }
         let kept = self.kept.read().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(|| anyhow::anyhow!("no model"))?;
-        let n = self.score(src.as_ref(), &build, &kept.model)?;
+        let n = self.score(src.as_ref(), &build, &kept.model, newest)?;
         Ok(n)
     }
 
-    fn score(&self, src: &dyn DataSource, build: &Build<'_>, model: &Model) -> anyhow::Result<usize> {
+    fn score(&self, src: &dyn DataSource, build: &Build<'_>, model: &Model, newest: i64) -> anyhow::Result<usize> {
         let ds = tradoor_quality::dataset::latest(src, build).ok_or_else(|| anyhow::anyhow!("no lists for the newest close"))?;
         let day = ds.days.last().copied();
         let rows = model.score(&ds);
         let n = rows.len();
-        let today = Today { day, rows };
+        let today = Today { day, asked: Some(newest), rows };
         write_json(&self.dir.join("today.json"), &today)?;
         *self.today.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(today);
-        self.last.lock().unwrap_or_else(|e| e.into_inner()).0 = day;
+        // Done for this newest day, whichever session NIFTY's calendar ends on: not made again every ten minutes.
+        self.last.lock().unwrap_or_else(|e| e.into_inner()).0 = Some(newest);
         Ok(n)
     }
 
@@ -374,6 +382,38 @@ mod tests {
         let body = res.text().await.unwrap();
         server.abort();
         (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn a_newest_day_nifty_has_not_reached_is_scored_once_not_every_ten_minutes() {
+        let (q, dir, last_nifty) = rig(Some(r#"{"history":[]}"#));
+        // The bhavcopy's newest day is two sessions past NIFTY 50's last one (the index file late).
+        let newest = last_nifty + 2;
+        let q = Arc::new(Quality { newest: Arc::new(move || Some(newest)), ..Arc::try_unwrap(q).ok().unwrap() });
+        let n = tokio::task::spawn_blocking({
+            let q = q.clone();
+            move || q.run(&AtomicBool::new(false)).unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(n > 0);
+        assert_eq!(q.today().day, Some(last_nifty), "the lists are NIFTY's last session's");
+        let later = 2_000_000_000_000;
+        assert!(!q.due(newest, later, 0), "done for this newest day: not run again until the next");
+        assert!(q.due(newest + 1, later, 0), "the next day is");
+        // Read back after a restart: still done.
+        let q2 = Quality::new(&dir, q.sources.clone(), q.defaults.clone(), Arc::new(move || Some(newest)), Arc::new(|| None));
+        assert!(!q2.due(newest, later, 0));
+        // A model judged on too little history is trained again with the next day, not a week on.
+        let mut k = (*q.kept().unwrap()).clone();
+        k.report.verdict = "too-few".into();
+        *q.kept.write().unwrap() = Some(Arc::new(k.clone()));
+        assert!(!q.needs_training(k.trained_on));
+        assert!(q.needs_training(k.trained_on + 1));
+        k.report.verdict = "no-lift".into();
+        *q.kept.write().unwrap() = Some(Arc::new(k.clone()));
+        assert!(!q.needs_training(k.trained_on + 1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

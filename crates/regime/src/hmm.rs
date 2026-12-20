@@ -390,6 +390,67 @@ mod tests {
         assert_eq!(ahead, s.a[0]);
     }
 
+    /// Every state path of a small model summed by hand: the scaled passes must agree with it.
+    #[test]
+    #[allow(clippy::needless_range_loop)]
+    fn scaled_passes_match_brute_force() {
+        let h = Hmm { pi: vec![0.6, 0.4], a: vec![vec![0.7, 0.3], vec![0.2, 0.8]], mu: vec![vec![0.5, -1.0], vec![-0.5, 2.0]], var: vec![vec![0.4, 1.0], vec![2.0, 0.3]] };
+        // A far day too, whose densities differ by many orders: the scaling must not lose it.
+        let obs: Vec<Vec<f64>> = vec![vec![0.1, -0.8], vec![3.0, 2.5], vec![-0.4, 1.9], vec![6.0, -5.0], vec![0.6, -1.2]];
+        let dens = |s: usize, x: &[f64]| -> f64 { (0..2).map(|f| (-(x[f] - h.mu[s][f]).powi(2) / (2.0 * h.var[s][f])).exp() / (std::f64::consts::TAU * h.var[s][f]).sqrt()).product() };
+        let n = obs.len();
+        let (mut total, mut post) = (0.0, vec![vec![0.0; 2]; n]);
+        // Filtered: P(s_t | x_0..=t) from the paths of the first t+1 days.
+        let mut filt = vec![vec![0.0; 2]; n];
+        for path in 0..(1usize << n) {
+            let s = |t: usize| (path >> t) & 1;
+            let mut p = h.pi[s(0)] * dens(s(0), &obs[0]);
+            let mut prefix = vec![p];
+            for t in 1..n {
+                p *= h.a[s(t - 1)][s(t)] * dens(s(t), &obs[t]);
+                prefix.push(p);
+            }
+            total += p;
+            for t in 0..n {
+                post[t][s(t)] += p;
+                // Each prefix is counted once per completion of the later days: 2^(n-1-t) times.
+                filt[t][s(t)] += prefix[t] / (1usize << (n - 1 - t)) as f64;
+            }
+        }
+        let (f, ll) = h.filter(&obs);
+        assert!((ll - total.ln()).abs() < 1e-9 * total.ln().abs().max(1.0), "{ll} vs {}", total.ln());
+        let sm = h.smooth(&obs);
+        for t in 0..n {
+            let z: f64 = filt[t].iter().sum();
+            for k in 0..2 {
+                assert!((f[t][k] - filt[t][k] / z).abs() < 1e-9, "filtered day {t}");
+                assert!((sm[t][k] - post[t][k] / total).abs() < 1e-9, "smoothed day {t}");
+            }
+        }
+        // Five steps ahead is p·A⁵.
+        let mut a5 = vec![1.0, 0.0];
+        for _ in 0..5 {
+            a5 = vec![a5[0] * 0.7 + a5[1] * 0.2, a5[0] * 0.3 + a5[1] * 0.8];
+        }
+        let got = h.ahead(&[1.0, 0.0], 5);
+        assert!((got[0] - a5[0]).abs() < 1e-12 && (got[1] - a5[1]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn degenerate_data_fits_without_a_panic_or_a_nan() {
+        // Every day the same: the variances stop at their floor, the likelihood stays finite.
+        let flat = vec![vec![0.0, 0.0]; 60];
+        let (h, ll) = Hmm::fit(&flat, 3, &FitOptions { restarts: 2, ..Default::default() }, None).unwrap();
+        assert!(ll.is_finite());
+        assert!(h.var.iter().flatten().all(|v| *v >= VAR_FLOOR && v.is_finite()));
+        assert!(h.filter(&flat).0.iter().flatten().all(|p| p.is_finite()));
+        // Two values only, far apart.
+        let two: Vec<Vec<f64>> = (0..80).map(|i| vec![if i % 2 == 0 { -50.0 } else { 50.0 }]).collect();
+        let (h, _) = Hmm::fit(&two, 3, &FitOptions { restarts: 2, ..Default::default() }, None).unwrap();
+        assert!(h.filter(&two).0.iter().flatten().all(|p| p.is_finite()));
+        assert!(h.a.iter().all(|r| (r.iter().sum::<f64>() - 1.0).abs() < 1e-9));
+    }
+
     #[test]
     fn a_fit_is_the_same_every_time() {
         let (obs, _) = synthetic(300, 11);

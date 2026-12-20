@@ -103,7 +103,22 @@ struct Fits {
 struct RvFile {
     /// Every day up to this one was read.
     checked: i64,
+    /// The first day of 5-minute bars the store held when it was read: older
+    /// ones imported since (a history import) are read again.
+    #[serde(default)]
+    span_from: Option<i64>,
     rv: Vec<(i64, f64)>,
+}
+
+/// The heavy background jobs' turn (the volatility forecasts, the setup
+/// quality's training and scoring): one at a time, so the jobs that fall due
+/// together (each a quarter of an hour after a new day, and at start) do not
+/// all load a 4-core machine and the whole universe's bars at once.
+static HEAVY: Mutex<()> = Mutex::new(());
+
+/// Waits for, and holds while kept, the heavy jobs' turn.
+pub fn heavy_turn() -> std::sync::MutexGuard<'static, ()> {
+    HEAVY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub struct Vol {
@@ -195,6 +210,7 @@ impl Vol {
             .name("vol".into())
             .spawn(move || {
                 crate::edgelab::lower_priority();
+                let _turn = heavy_turn();
                 let started = std::time::Instant::now();
                 let src = (v.sources)();
                 let newest = (v.newest)();
@@ -245,16 +261,15 @@ impl Vol {
         let (Some(&first), Some(&last)) = (days.first(), days.last()) else {
             return HashMap::new();
         };
-        let from = if kept.checked > 0 {
+        let span = src.intraday_span(symbol);
+        // 5-minute days older than those read before have been imported since: all read again.
+        let older = matches!((span, kept.span_from), (Some((a, _)), Some(f)) if a < f);
+        let from = if kept.checked > 0 && !older {
             (kept.checked - RECHECK_DAYS).max(first)
         } else {
             first
         };
-        if from <= last
-            && src
-                .intraday_span(symbol)
-                .is_some_and(|(a, b)| b >= from && a <= last)
-        {
+        if from <= last && span.is_some_and(|(a, b)| b >= from && a <= last) {
             let mut by_day: BTreeMap<i64, Vec<(f64, f64)>> = BTreeMap::new();
             for c in src.intraday(symbol, from, last) {
                 by_day
@@ -270,6 +285,9 @@ impl Vol {
             );
         }
         kept.checked = kept.checked.max(last);
+        if let Some((a, _)) = span {
+            kept.span_from = Some(kept.span_from.map_or(a, |f| f.min(a)));
+        }
         // Only the window's days are kept.
         kept.rv.retain(|(d, _)| *d >= first);
         if let Err(e) = write_json(&path, &kept) {
@@ -287,8 +305,7 @@ impl Vol {
         let newest = newest.ok_or_else(|| anyhow::anyhow!("no bhavcopy day kept yet"))?;
         std::fs::create_dir_all(self.dir.join("rv"))?;
         // Each stock's days, and how much it trades.
-        let mut prepared: Vec<(String, Prepared, (Sums, Sums), f64, Option<Vec<DayObs>>)> =
-            Vec::new();
+        let mut prepared: Vec<Turnover<String, Prepared, (Sums, Sums)>> = Vec::new();
         for st in src.stocks() {
             let mut daily = src.daily(&st.symbol);
             if daily.last().is_none_or(|b| b.day != newest) || daily.len() < MIN_DAYS {
@@ -319,6 +336,11 @@ impl Vol {
             let sums = p.sums();
             let keep = (p.var.len() >= 250).then_some(obs);
             prepared.push((st.symbol, p, sums, turnover, keep));
+            // Only the most traded stocks' days are needed again (the pool's test): the rest let go as
+            // they fall behind, so the whole universe's bars are never held at once.
+            if prepared.iter().filter(|p| p.4.is_some()).count() > 2 * LIQUID {
+                drop_all_but_liquid(&mut prepared);
+            }
         }
         if prepared.is_empty() {
             anyhow::bail!("no stock traded on the newest day has {MIN_DAYS} days");
@@ -430,6 +452,23 @@ impl Vol {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+}
+
+/// A stock's row while the forecasts are worked out: its symbol, days and sums, 20-day turnover, and its daily bars where kept.
+type Turnover<A, B, C> = (A, B, C, f64, Option<Vec<DayObs>>);
+
+/// Lets go of the kept days of every stock but the [`LIQUID`] most traded among those keeping theirs.
+fn drop_all_but_liquid<A, B, C>(prepared: &mut [Turnover<A, B, C>]) {
+    let mut kept: Vec<usize> = (0..prepared.len())
+        .filter(|&i| prepared[i].4.is_some())
+        .collect();
+    if kept.len() <= LIQUID {
+        return;
+    }
+    kept.sort_by(|&a, &b| prepared[b].3.total_cmp(&prepared[a].3).then(a.cmp(&b)));
+    for &i in &kept[LIQUID..] {
+        prepared[i].4 = None;
     }
 }
 
@@ -810,6 +849,89 @@ mod tests {
         .unwrap();
         assert_eq!(rv.checked, newest);
         assert!(rv.rv.len() >= 55, "{}", rv.rv.len());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_the_most_traded_keep_their_days() {
+        let mut p: Vec<Turnover<(), (), ()>> = (0..2 * LIQUID + 1)
+            .map(|i| ((), (), (), i as f64, Some(Vec::new())))
+            .collect();
+        p.push(((), (), (), 1e12, None));
+        drop_all_but_liquid(&mut p);
+        let kept: Vec<f64> = p.iter().filter(|r| r.4.is_some()).map(|r| r.3).collect();
+        assert_eq!(kept.len(), LIQUID);
+        assert!(
+            kept.iter().all(|&t| t > (LIQUID as f64)),
+            "the top {LIQUID} by turnover"
+        );
+        assert!(
+            p.last().unwrap().4.is_none(),
+            "one without days is not given any"
+        );
+    }
+
+    #[test]
+    fn older_five_minute_days_imported_later_are_read() {
+        let (vol, market, dir) = rig(Spec {
+            stocks: 2,
+            days: 200,
+            intraday_days: 120,
+            ..Spec::default()
+        });
+        let newest = market
+            .daily
+            .values()
+            .filter_map(|d| d.last().map(|b| b.day))
+            .max();
+        vol.build(market.as_ref(), newest).unwrap();
+        let sym = &market.stocks[0].symbol;
+        let path = dir.join("vol").join("rv").join(format!("{sym}.json"));
+        let full: RvFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(full.rv.len() >= 100, "{}", full.rv.len());
+        // As if the store had held only the last ten days when it was read, and the rest were imported since.
+        let cut = full.rv[full.rv.len() - 10].0;
+        let short = RvFile {
+            checked: full.checked,
+            span_from: Some(cut),
+            rv: full.rv.iter().copied().filter(|(d, _)| *d >= cut).collect(),
+        };
+        std::fs::write(&path, serde_json::to_vec(&short).unwrap()).unwrap();
+        vol.build(market.as_ref(), newest).unwrap();
+        let again: RvFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(again.rv.len(), full.rv.len(), "the imported days read");
+        assert!(again.span_from.is_some_and(|f| f < cut));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_run_waits_its_turn_behind_another_heavy_job() {
+        let (vol, _market, dir) = rig(Spec {
+            stocks: 3,
+            days: 120,
+            intraday_days: 20,
+            ..Spec::default()
+        });
+        let turn = heavy_turn();
+        vol.clone().run_now();
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(
+            vol.snapshot().day.is_none(),
+            "not started while another job runs"
+        );
+        assert!(
+            vol.running.load(Ordering::SeqCst),
+            "and not asked twice meanwhile"
+        );
+        drop(turn);
+        let t = std::time::Instant::now();
+        while vol.running.load(Ordering::SeqCst) && t.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            vol.snapshot().day.is_some(),
+            "worked out once its turn came"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -367,6 +367,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn ols_is_exact_on_noiseless_data_and_the_forecast_is_corrected() {
+        // A target that is an exact line in the regressors: least squares gives it back, residual 0.
+        let mut v = Vec::new();
+        let mut x: u64 = 12345;
+        for _ in 0..300 {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            v.push(0.0001 * (1.0 + (x >> 40) as f64 / (1u64 << 24) as f64 * 3.0));
+        }
+        let beta = [-0.7, 0.3, 0.25, 0.35];
+        let mut s = Sums::default();
+        for t in MONTH..250 {
+            let r = regressors(&v, t).unwrap();
+            s.add(
+                r,
+                beta[0] + beta[1] * r[0] + beta[2] * r[1] + beta[3] * r[2],
+            );
+        }
+        let fit = s.fit().unwrap();
+        for (got, want) in fit.beta.iter().zip(beta) {
+            // Within the ridge whisker the solver adds (1e-10 of the trace).
+            assert!((got - want).abs() < 1e-4, "beta {:?}", fit.beta);
+        }
+        assert!(fit.resid < 1e-9);
+        // exp(ŷ + s²/2): the mean of a lognormal, not its median.
+        let with = HarFit { resid: 0.5, ..fit };
+        let r = regressors(&v, 260).unwrap();
+        let y = beta[0] + beta[1] * r[0] + beta[2] * r[1] + beta[3] * r[2];
+        assert!((with.forecast(&v, 260).unwrap() / (y + 0.25).exp() - 1.0).abs() < 1e-6);
+        // Three regressors that are one: still an answer, no panic, and the fit predicts the target.
+        let mut c = Sums::default();
+        for _ in 0..50 {
+            c.add([-8.0, -8.0, -8.0], -8.0);
+        }
+        let f = c.fit().unwrap();
+        let p = f.beta[0] + f.beta[1..].iter().sum::<f64>() * -8.0;
+        assert!((p + 8.0).abs() < 1e-3, "{f:?}");
+    }
+
+    #[test]
     fn a_flat_series_still_solves() {
         let v = vec![0.0004; 200];
         let fit = Sums::of(&v, 1, 200, usize::MAX).fit();

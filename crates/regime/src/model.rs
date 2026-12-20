@@ -337,8 +337,11 @@ pub fn duration_words(days: f64) -> String {
         format!("~{} days", days.round().max(1.0))
     } else if days < 60.0 {
         format!("~{} weeks", (days / 5.0).round())
-    } else {
+    } else if days < 250.0 {
         format!("~{} months", (days / 21.0).round())
+    } else {
+        // A state the fit has (almost) never seen end: 1 / (1 − p) runs to thousands of days.
+        "a year or more".to_string()
     }
 }
 
@@ -643,6 +646,8 @@ mod tests {
         assert_eq!(duration_words(3.2), "~3 days");
         assert_eq!(duration_words(30.0), "~6 weeks");
         assert_eq!(duration_words(126.0), "~6 months");
+        assert_eq!(duration_words(1e6), "a year or more", "a state that never ended is not '~47619 months'");
+        assert_eq!(duration_words(f64::INFINITY), "a year or more");
     }
 
     #[test]
