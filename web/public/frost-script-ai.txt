@@ -262,6 +262,12 @@ alert(condition, "Text")         alert() and alertcondition(): told on a closed
 background(color)                               bgcolor; opaque is shaded
 barcolor(color)                                 barcolor
 pane own                                        overlay=false
+pane volume                      along the price chart's foot where its own
+                                 volume bars stand (they give way), on a scale
+                                 of its own; table and background on the price
+                                 chart. volumeband(on): the same where a
+                                 setting says (on fixed true/false), else as
+                                 pane says
 Each plot, histogram and hline needs its own title (40 characters). At most
 32 lines, 16 fills, 16 marks, 4 backgrounds. plot(x, "T", color=na) draws
 nothing and keeps the values, as display=display.none.

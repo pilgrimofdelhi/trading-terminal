@@ -700,6 +700,24 @@ fn an_overlay_lies_along_the_candles_foot_or_a_setting_sends_it_to_its_own_pane(
 }
 
 #[test]
+fn pane_volume_lies_in_the_price_panes_volume_band_or_a_setting_leaves_it_where_pane_says() {
+    let out = check("pane volume\nhistogram(volume, \"V\")").unwrap();
+    assert_eq!((out.band, out.own_pane, out.overlay), (true, true, None));
+    assert!(describe("pane volume\nhistogram(volume, \"V\")").unwrap().band);
+    let src = "input place = \"Price chart (bottom)\" from \"Price chart (bottom)\", \"Own pane\" \"Show on\"\npane own\nvolumeband(place == \"Price chart (bottom)\")\nhistogram(volume, \"V\")";
+    let on = check(src).unwrap();
+    assert_eq!((on.band, on.own_pane), (true, true), "the setting at its default: the band");
+    let own = run_with_buyers(src, &[1.0], &candles()[..50]);
+    assert_eq!((own.band, own.own_pane), (false, true), "Own pane: as pane says");
+    assert!(!check("pane volume\npane own\nplot(close, \"C\")").unwrap().band, "the last pane statement holds");
+    assert!(!check("plot(close, \"C\")").unwrap().band);
+    fails("volumeband(close > open)\nplot(close, \"C\")", 1, "the same on every bar");
+    fails("pane volume\noverlay(30)\nplot(close, \"C\")", 2, "not both");
+    fails("overlay(30)\nvolumeband(true)\nplot(close, \"C\")", 2, "not both");
+    fails("pane bottom\nplot(close, \"C\")", 1, "pane volume");
+}
+
+#[test]
 fn a_title_names_the_script_in_the_legend_from_its_settings() {
     let c = &candles()[..50];
     assert_eq!(run_with_buyers(source("cvdaggregated"), &[], c).title.as_deref(), Some("CVD Aggregated · Perp · Coin"));
