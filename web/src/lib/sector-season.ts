@@ -6,9 +6,12 @@
  * month's last (bins/server sector_season.rs); the returns are worked out
  * here with the stock Seasonality's own period maths (lib/seasonality), on
  * India's calendar: a year's return runs from the last close of the year
- * before (YTD from last year's last close). Pure: tested in
- * sector-season.test.ts.
+ * before (YTD from last year's last close). A period is whole once the data
+ * reaches its last trading day, or a later period has closes: not by the wall
+ * clock, so a late file does not make a month half read look whole. Pure:
+ * tested in sector-season.test.ts.
  */
+import { holidayOn } from './market-clock';
 import { MONTHS, periods, QUARTERS, whole, type Period, type Unit } from './seasonality';
 
 export type Source = 'nse' | 'sector' | 'industry' | 'theme';
@@ -29,9 +32,9 @@ const DAY = 86_400_000;
 /** A column of the table. */
 export type Col =
   /** A calendar period: a year, or a month or quarter of one (`unit` year: the year's total). */
-  | { kind: 'period'; unit: Unit; year: number; slot: number; label: string; partial: boolean }
+  | { kind: 'period'; unit: Unit; year: number; slot: number; label: string; partial: boolean; id: string }
   /** A month's or quarter's average over every whole year. */
-  | { kind: 'avg'; unit: Unit; slot: number; label: string };
+  | { kind: 'avg'; unit: Unit; slot: number; label: string; id: string };
 
 /** A cell: its return (a fraction), and for an average how many years and how many up. */
 export interface Cell {
@@ -74,31 +77,74 @@ export function usable(p: Period): boolean {
 /** The current year on India's calendar. */
 export const yearNow = (now: number): number => new Date(now + TZ).getUTCFullYear();
 
-/** The periods of a series by unit, worked once. */
-export function periodsOf(closes: readonly (readonly number[])[], unit: Unit, now: number): Map<number, Period> {
+const endMonth = (unit: Unit, slot: number) => (unit === 'month' ? slot : unit === 'quarter' ? slot * 3 + 2 : 11);
+
+/**
+ * A period's last NSE trading day (days since the epoch, India's calendar):
+ * its last weekday that is not a holiday NSE lists. Holidays are listed only
+ * from 2026: before then a holiday at a period's end keeps it running until
+ * the next period's first close.
+ */
+export function lastTradingDay(unit: Unit, year: number, slot: number, holiday: (day: number) => unknown = holidayOn): number {
+  let day = Date.UTC(year, endMonth(unit, slot) + 1, 0) / DAY;
+  for (let i = 0; i < 14; i++, day--) {
+    const wd = new Date(day * DAY).getUTCDay();
+    if (wd !== 0 && wd !== 6 && !holiday(day)) break;
+  }
+  return day;
+}
+
+/** The day (days since the epoch, India's calendar) of a server's `asOf`. */
+const dayOf = (t: number) => Math.floor((t + TZ) / DAY);
+
+/** Whether the data, read to `asOf`, reaches a period's last trading day. */
+const doneBy = (asOf: number, unit: Unit, year: number, slot: number) => dayOf(asOf) >= lastTradingDay(unit, year, slot);
+
+/**
+ * The periods of a series by unit, worked once. `asOf`: the newest day the
+ * server read (else the series' own last close). A period is still running
+ * (`partial`) unless the data reaches its last trading day or a later period
+ * has closes.
+ */
+export function periodsOf(closes: readonly (readonly number[])[], unit: Unit, now: number, asOf?: number | null): Map<number, Period> {
   const out = new Map<number, Period>();
-  for (const p of periods(asBars(closes), unit, TZ, now)) out.set(p.key, p);
+  const ps = periods(asBars(closes), unit, TZ, now);
+  const newest = asOf ?? ps.at(-1)?.lastT;
+  ps.forEach((p, i) => {
+    p.partial = i === ps.length - 1 && newest !== undefined && !doneBy(newest, unit, p.year, p.slot);
+    out.set(p.key, p);
+  });
   return out;
 }
 
 const keyOf = (unit: Unit, year: number, slot: number) => (unit === 'month' ? year * 12 + slot : unit === 'quarter' ? year * 4 + slot : year);
 const slotLabels = (unit: Unit): readonly string[] => (unit === 'month' ? MONTHS : unit === 'quarter' ? QUARTERS : []);
 
-/** The columns of a view, years from `first` to now. */
-export function columns(view: View, first: number, now: number): Col[] {
+/**
+ * The columns of a view, years from `first` to now. A column is still running
+ * (`partial`) until the data, read to `asOf`, reaches its last trading day;
+ * without `asOf`, the period today is in. `id`: what a sort keeps, the same
+ * column whatever the year (`y2025`, `ytd` this year's, `s3` a month or
+ * quarter, `total` a year's).
+ */
+export function columns(view: View, first: number, now: number, asOf?: number | null): Col[] {
   const cur = yearNow(now);
   const nowMonth = new Date(now + TZ).getUTCMonth();
+  const running = (unit: Unit, year: number, slot: number) => (asOf == null ? year === cur && (unit === 'year' || slot === (unit === 'month' ? nowMonth : Math.floor(nowMonth / 3))) : !doneBy(asOf, unit, year, slot));
   if (view.unit === 'year') {
     const out: Col[] = [];
-    for (let y = first; y <= cur; y++) out.push({ kind: 'period', unit: 'year', year: y, slot: 0, label: y === cur ? `${y} YTD` : String(y), partial: y === cur });
+    for (let y = first; y <= cur; y++) {
+      const partial = running('year', y, 0);
+      out.push({ kind: 'period', unit: 'year', year: y, slot: 0, label: partial ? `${y} YTD` : String(y), partial, id: y === cur ? 'ytd' : `y${y}` });
+    }
     return out;
   }
   const labels = slotLabels(view.unit);
-  if (view.year === null) return labels.map((label, slot) => ({ kind: 'avg', unit: view.unit, slot, label }));
+  if (view.year === null) return labels.map((label, slot) => ({ kind: 'avg', unit: view.unit, slot, label, id: `s${slot}` }));
   const y = view.year;
-  const nowSlot = view.unit === 'month' ? nowMonth : Math.floor(nowMonth / 3);
-  const cols: Col[] = labels.map((label, slot) => ({ kind: 'period', unit: view.unit, year: y, slot, label, partial: y === cur && slot === nowSlot }));
-  cols.push({ kind: 'period', unit: 'year', year: y, slot: 0, label: y === cur ? 'YTD' : 'Year', partial: y === cur });
+  const cols: Col[] = labels.map((label, slot) => ({ kind: 'period', unit: view.unit, year: y, slot, label, partial: running(view.unit, y, slot), id: `s${slot}` }));
+  const partial = running('year', y, 0);
+  cols.push({ kind: 'period', unit: 'year', year: y, slot: 0, label: partial ? 'YTD' : 'Year', partial, id: 'total' });
   return cols;
 }
 
@@ -118,20 +164,20 @@ export function cellOf(by: (unit: Unit) => Map<number, Period>, col: Col): Cell 
 }
 
 /** A series' periods, each unit worked out the first time it is asked for. */
-export function periodCache(closes: readonly (readonly number[])[], now: number): (unit: Unit) => Map<number, Period> {
+export function periodCache(closes: readonly (readonly number[])[], now: number, asOf?: number | null): (unit: Unit) => Map<number, Period> {
   const kept = new Map<Unit, Map<number, Period>>();
   return (unit) => {
     let m = kept.get(unit);
-    if (!m) kept.set(unit, (m = periodsOf(closes, unit, now)));
+    if (!m) kept.set(unit, (m = periodsOf(closes, unit, now, asOf)));
     return m;
   };
 }
 
-/** The first year any series has a shown yearly return. */
-export function firstYear(series: readonly Series[], now: number): number {
+/** The first year any series has a shown return over `unit` (a whole year's, or any month's). */
+function firstOf(series: readonly Series[], now: number, unit: Unit): number {
   let first = yearNow(now);
   for (const s of series) {
-    for (const p of periodsOf(s.closes, 'year', now).values()) {
+    for (const p of periodsOf(s.closes, unit, now).values()) {
       if (usable(p)) {
         first = Math.min(first, p.year);
         break;
@@ -141,19 +187,22 @@ export function firstYear(series: readonly Series[], now: number): number {
   return first;
 }
 
-/** The years a series list has closes in, newest first: for the year chooser. */
+/** The first year any series has a shown yearly return: the years view's first column. */
+export const firstYear = (series: readonly Series[], now: number): number => firstOf(series, now, 'year');
+
+/** The years any series has a shown month in, newest first: for the year chooser (a history from April has that year's months). */
 export function yearsOf(series: readonly Series[], now: number): number[] {
   const out: number[] = [];
-  const first = firstYear(series, now);
+  const first = firstOf(series, now, 'month');
   for (let y = yearNow(now); y >= first; y--) out.push(y);
   return out;
 }
 
-/** The table: a row a series, a cell a column. */
-export function table(series: readonly Series[], view: View, now: number, first = firstYear(series, now)): { cols: Col[]; rows: TableRow[] } {
-  const cols = columns(view, first, now);
+/** The table: a row a series, a cell a column. `asOf`: the newest day the server read. */
+export function table(series: readonly Series[], view: View, now: number, first = firstYear(series, now), asOf?: number | null): { cols: Col[]; rows: TableRow[] } {
+  const cols = columns(view, first, now, asOf);
   const rows = series.map((s) => {
-    const by = periodCache(s.closes, now);
+    const by = periodCache(s.closes, now, asOf);
     return { name: s.name, market: s.market, groups: s.groups ?? [], cells: cols.map((c) => cellOf(by, c)) };
   });
   return { cols, rows };
@@ -198,28 +247,32 @@ export function ordinal(n: number): string {
 
 // ---------------------------------------------------------------- sorting
 
-/** By name, or by a column's value (-1: name). */
+/** By name (`name`), or by a column's value, the column by its `id` (`y2025`, `ytd`, `s3`, `total`): not its place, which moves each new year. */
 export interface Sort {
-  col: number;
+  col: string;
   dir: 'asc' | 'desc';
 }
 
-/** A header clicked: a column best first, then worst first, then back to by name. The name: A–Z, then Z–A. */
-export function nextSort(cur: Sort | null, col: number): Sort | null {
-  if (col < 0) return cur?.col === -1 && cur.dir === 'asc' ? { col: -1, dir: 'desc' } : { col: -1, dir: 'asc' };
+/** A column's id as a sort keeps it. */
+const SORT_ID = /^(name|ytd|total|y\d{4}|s\d{1,2})$/;
+
+/** A header clicked (`name`, or a column's id): a column best first, then worst first, then back to by name. The name: A–Z, then Z–A. */
+export function nextSort(cur: Sort | null, col: string): Sort | null {
+  if (col === 'name') return cur?.col === 'name' && cur.dir === 'asc' ? { col, dir: 'desc' } : { col, dir: 'asc' };
   if (!cur || cur.col !== col) return { col, dir: 'desc' };
   return cur.dir === 'desc' ? { col, dir: 'asc' } : null;
 }
 
-/** Rows in the order asked; blanks last whichever way; ties by name. */
-export function sortRows<R extends { name: string; cells: Cell[] }>(rows: readonly R[], sort: Sort | null): R[] {
+/** Rows in the order asked; blanks last whichever way; ties by name. `ids`: the columns' ids, in the cells' order; a column not shown sorts by name. */
+export function sortRows<R extends { name: string; cells: Cell[] }>(rows: readonly R[], sort: Sort | null, ids: readonly string[]): R[] {
   const byName = (a: R, b: R) => a.name.localeCompare(b.name);
   const out = [...rows];
-  if (!sort) return out.sort(byName);
-  if (sort.col < 0) return out.sort((a, b) => (sort.dir === 'asc' ? byName(a, b) : byName(b, a)));
+  const c = sort ? ids.indexOf(sort.col) : -1;
+  if (!sort || (sort.col !== 'name' && c < 0)) return out.sort(byName);
+  if (sort.col === 'name') return out.sort((a, b) => (sort.dir === 'asc' ? byName(a, b) : byName(b, a)));
   return out.sort((a, b) => {
-    const x = a.cells[sort.col]?.v ?? null;
-    const y = b.cells[sort.col]?.v ?? null;
+    const x = a.cells[c]?.v ?? null;
+    const y = b.cells[c]?.v ?? null;
     if (x === null || y === null) return x === null && y === null ? byName(a, b) : x === null ? 1 : -1;
     return (sort.dir === 'asc' ? x - y : y - x) || byName(a, b);
   });
@@ -260,8 +313,24 @@ export function readSeason(raw: unknown): SeasonSettings {
     }
   }
   const sort = r.sort as Record<string, unknown> | null | undefined;
-  if (sort && typeof sort === 'object' && Number.isInteger(sort.col) && (sort.col as number) >= -1 && (sort.col as number) < 64 && (sort.dir === 'asc' || sort.dir === 'desc')) s.sort = { col: sort.col as number, dir: sort.dir };
+  if (sort && typeof sort === 'object' && (sort.dir === 'asc' || sort.dir === 'desc')) {
+    const col = typeof sort.col === 'string' ? (SORT_ID.test(sort.col) ? sort.col : null) : oldSortCol(sort.col, s.unit);
+    if (col) s.sort = { col, dir: sort.dir };
+  }
   return s;
+}
+
+/**
+ * A sort stored by an older Stonky, as a column's place: the name's (−1); in
+ * months and quarters a place is the same column whatever the year; in years
+ * it is not (a new year moves them), so it is dropped.
+ */
+function oldSortCol(col: unknown, unit: Unit): string | null {
+  if (col === -1) return 'name';
+  if (!Number.isInteger(col) || unit === 'year') return null;
+  const n = col as number;
+  const slots = unit === 'month' ? 12 : 4;
+  return n >= 0 && n < slots ? `s${n}` : n === slots ? 'total' : null;
 }
 
 /** Only what differs from the defaults, to store. */

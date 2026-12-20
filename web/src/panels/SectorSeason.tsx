@@ -12,16 +12,18 @@ import { Segmented } from '../components/controls';
 import { MarketLogo } from '../lib/exchanges';
 import { loadHoldings, marketOfHolding } from '../lib/holdings';
 import { Icon } from '../lib/icons';
-import { tl } from '../lib/i18n';
+import { tl, tlf } from '../lib/i18n';
 import { symbolOf } from '../lib/markets';
-import { cellOf, cellTip, colName, firstYear, nextSort, num, periodCache, rankTable, readSeason, sortRows, step, STEPS, storedSeason, table, yearNow, yearsOf, type Cell, type Col, type SeasonSettings, type Series, type Source } from '../lib/sector-season';
+import { cellOf, cellTip, colName, columns, firstYear, nextSort, num, periodCache, rankTable, readSeason, sortRows, step, STEPS, storedSeason, table, yearNow, yearsOf, type Cell, type Col, type SeasonSettings, type Series, type Source } from '../lib/sector-season';
 import type { SectorsPanelState } from '../workspace/model';
 import { doc, marketOf, patchPanel } from '../workspace/store';
 import './sector-season.css';
 
 interface Answer {
   source: Source;
+  /** The newest day read: of the indices' file for NSE indices, else the stocks'; NIFTY 50's, the indices'. */
   asOf: number | null;
+  niftyAsOf?: number | null;
   nifty: Series;
   series: Series[];
 }
@@ -34,6 +36,10 @@ interface StockSeries {
 interface StocksAnswer {
   name: string;
   groups: [string, string][];
+  asOf?: number | null;
+  /** How many stocks are filed under it, and whether only the first of them were sent. */
+  total?: number;
+  capped?: boolean;
   stocks: StockSeries[];
 }
 
@@ -61,8 +67,11 @@ const SOURCE_ITEMS: { id: Source; label: string; tip: string; what: string }[] =
   { id: 'theme', label: 'Themes', what: 'themes', tip: 'Your custom themes (Defence, Railways, PSU Banks, EMS…): each an equal-weight index of its stocks today' },
 ];
 
-/** The column a name clicked lists its stocks over: this year so far. */
-const ytdCol = (now: number): Col => ({ kind: 'period', unit: 'year', year: yearNow(now), slot: 0, label: `${yearNow(now)} YTD`, partial: true });
+/** The column a name clicked lists its stocks over: this year (so far). */
+const ytdCol = (now: number, asOf: number | null | undefined): Col => columns({ unit: 'year', year: null }, yearNow(now), now, asOf)[0]!;
+
+/** The arrow keys' moves in the table: rows, columns. */
+const ARROWS: Record<string, [number, number]> = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
 
 /** `refresh`: the panel's Refresh presses, each asking the server again and taking today afresh. */
 export default function SectorSeason(props: { panel: SectorsPanelState; refresh?: number; onOpen(market: string): void }) {
@@ -86,17 +95,18 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
   // Columns from the first year any series of the source has, shown or not: hiding one does not move them.
   const first = createMemo(() => firstYear(all(), nowOf()));
   const years = createMemo(() => yearsOf(all(), nowOf()));
-  const built = createMemo(() => table(shown(), view(), nowOf(), first()));
+  const asOf = () => got()?.asOf;
+  const built = createMemo(() => table(shown(), view(), nowOf(), first(), asOf()));
   const nifty = createMemo(() => {
     const n = got()?.nifty;
-    return n && n.closes.length ? table([n], view(), nowOf(), first()).rows[0]! : null;
+    return n && n.closes.length ? table([n], view(), nowOf(), first(), got()?.niftyAsOf ?? asOf()).rows[0]! : null;
   });
   const ranked = createMemo(() => {
     const { rows, cols } = built();
     const r = rankTable(rows, cols.length);
     return { byName: new Map(rows.map((row, i) => [row.name, r.rank[i]!])), count: r.count };
   });
-  const rows = createMemo(() => sortRows(built().rows, s().sort && s().sort!.col < built().cols.length ? s().sort : null));
+  const rows = createMemo(() => sortRows(built().rows, s().sort, built().cols.map((c) => c.id)));
   const hiddenCount = () => all().length - shown().length;
 
   // ------------------------------------------------------------ the chooser of rows
@@ -125,7 +135,7 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
     const answer = listed();
     if (!o || !answer) return [];
     const keep = only() === 'watch' ? watched() : only() === 'held' ? holdings() : null;
-    const out = answer.stocks.filter((x) => !keep || keep.has(x.market)).map((x) => ({ ...x, cell: cellOf(periodCache(x.closes, nowOf()), o.col) }));
+    const out = answer.stocks.filter((x) => !keep || keep.has(x.market)).map((x) => ({ ...x, cell: cellOf(periodCache(x.closes, nowOf(), answer.asOf), o.col) }));
     const { by, dir } = stockSort();
     return out.sort((a, b) => {
       if (by === 'name') return dir * a.ticker.localeCompare(b.ticker);
@@ -136,32 +146,64 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
     });
   });
   const showRow = (name: string, market: string, colIndex: number | null) => {
-    const col = colIndex === null ? ytdCol(nowOf()) : built().cols[colIndex]!;
+    const col = colIndex === null ? ytdCol(nowOf(), asOf()) : built().cols[colIndex]!;
     const cur = open();
     if (cur && cur.market === market && cur.colIndex === colIndex) return setOpen(null);
     setOpen({ name, market, col, colIndex });
   };
   const sortStocks = (by: 'name' | 'ret') => setStockSort((c) => (c.by === by ? { by, dir: (c.dir * -1) as 1 | -1 } : { by, dir: by === 'name' ? 1 : -1 }));
 
-  const arrow = (col: number) => {
+  const arrow = (col: string) => {
     const so = s().sort;
-    return so && so.col === col ? (so.dir === 'desc' ? (col < 0 ? '▲' : '▼') : col < 0 ? '▼' : '▲') : '';
+    const name = col === 'name';
+    return so && so.col === col ? (so.dir === 'desc' ? (name ? '▲' : '▼') : name ? '▼' : '▲') : '';
   };
   const what = () => SOURCE_ITEMS.find((x) => x.id === s().src)!.what;
 
-  const cellTd = (name: string, market: string, cell: Cell, c: number, rank: number | null, ref: boolean) => {
+  // ------------------------------------------------------------ the keyboard in the table
+  // One cell of the ranked rows is in the Tab order at a time; the arrows (Home, End) move it, Enter or Space opens it.
+  let gridEl: HTMLTableElement | undefined;
+  const [at, setAt] = createSignal<[number, number]>([0, 0]);
+  const atNow = (): [number, number] => [Math.max(0, Math.min(at()[0], rows().length - 1)), Math.max(0, Math.min(at()[1], built().cols.length - 1))];
+  const moveTo = (r: number, c: number) => {
+    const rr = Math.max(0, Math.min(r, rows().length - 1));
+    const cc = Math.max(0, Math.min(c, built().cols.length - 1));
+    setAt([rr, cc]);
+    gridEl?.querySelector<HTMLElement>(`[data-at="${rr}:${cc}"]`)?.focus();
+  };
+  const cellKey = (e: KeyboardEvent, r: number, c: number, open: () => void) => {
+    const last = built().cols.length - 1;
+    const by = ARROWS[e.key];
+    if (by) moveTo(r + by[0], c + by[1]);
+    else if (e.key === 'Home') moveTo(e.ctrlKey ? 0 : r, 0);
+    else if (e.key === 'End') moveTo(e.ctrlKey ? rows().length - 1 : r, last);
+    else if (e.key === 'Enter' || e.key === ' ') open();
+    else return;
+    e.preventDefault();
+  };
+
+  const cellTd = (name: string, market: string, cell: Cell, c: number, rank: number | null, ref: boolean, r = -1) => {
     const col = () => built().cols[c]!;
     const tone = () => (ref || rank === null ? null : step(rank, ranked().count[c] ?? 0));
     const on = () => {
       const o = open();
       return !ref && !!o && o.market === market && o.colIndex === c;
     };
+    const what = () => (ref ? `${cellTip(name, col(), cell, null, 0, 0)}\nFor reference: not ranked` : cellTip(name, col(), cell, rank, ranked().count[c] ?? 0, hiddenCount()));
+    const tip = () => `${what()}${ref || cell.v === null ? '' : '\nClick or Enter: its stocks over this period'}`;
+    const pick = () => !ref && cell.v !== null && showRow(name, market, c);
     return (
       <td
         class="sse-c"
         classList={{ [`sse-s${tone()}`]: tone() !== null, 'sse-none': cell.v === null, 'sse-tot': col().kind === 'period' && col().unit === 'year' && s().unit !== 'year', 'sse-on': on(), 'sse-run': col().kind === 'period' && (col() as { partial: boolean }).partial }}
-        data-tip={ref ? `${cellTip(name, col(), cell, null, 0, 0)}\nFor reference: not ranked` : `${cellTip(name, col(), cell, rank, ranked().count[c] ?? 0, hiddenCount())}${cell.v === null ? '' : '\nClick: its stocks over this period'}`}
-        onClick={() => !ref && cell.v !== null && showRow(name, market, c)}
+        data-tip={tip()}
+        data-at={ref ? undefined : `${r}:${c}`}
+        tabIndex={ref ? undefined : atNow()[0] === r && atNow()[1] === c ? 0 : -1}
+        aria-label={ref ? undefined : what().replaceAll('\n', '. ')}
+        aria-selected={ref ? undefined : on()}
+        onFocus={() => !ref && setAt([r, c])}
+        onKeyDown={(e) => !ref && cellKey(e, r, c, pick)}
+        onClick={pick}
       >
         {num(cell.v)}
       </td>
@@ -236,21 +278,21 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
           <Show when={!failed()} fallback={<div class="empty warn">{tl('Seasonality not loaded:')} {failed()}</div>}>
             <Show when={got()} fallback={<div class="empty">{tl('Reading the closes')}</div>}>
               <Show when={all().length} fallback={<div class="empty">{tl('No series yet: the server is still reading the history.')}</div>}>
-                <table class="sse-grid" classList={{ [`sse-${s().unit}`]: true }}>
+                <table class="sse-grid" classList={{ [`sse-${s().unit}`]: true }} role="grid" aria-label={tl('Price return, %')} aria-readonly="true" ref={gridEl}>
                   <thead>
                     <tr>
                       <th class="sse-name">
-                        <button class="sse-h" data-tip="Price return, % · click: sort by name" onClick={() => set({ sort: nextSort(s().sort, -1) })}>
+                        <button class="sse-h" data-tip="Price return, % · click: sort by name" onClick={() => set({ sort: nextSort(s().sort, 'name') })}>
                           {tl('Price return, %')}
-                          <span class="sse-arrow">{arrow(-1)}</span>
+                          <span class="sse-arrow">{arrow('name')}</span>
                         </button>
                       </th>
                       <For each={built().cols}>
-                        {(col, c) => (
+                        {(col) => (
                           <th classList={{ 'sse-tot': col.kind === 'period' && col.unit === 'year' && s().unit !== 'year' }}>
-                            <button class="sse-h" data-tip={`${colName(col)} · click: best first, again worst first, again by name`} onClick={() => set({ sort: nextSort(s().sort, c()) })}>
+                            <button class="sse-h" data-tip={`${colName(col)} · click: best first, again worst first, again by name`} onClick={() => set({ sort: nextSort(s().sort, col.id) })}>
                               {col.label}
-                              <span class="sse-arrow">{arrow(c())}</span>
+                              <span class="sse-arrow">{arrow(col.id)}</span>
                             </button>
                           </th>
                         )}
@@ -259,14 +301,14 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
                   </thead>
                   <tbody>
                     <For each={rows()}>
-                      {(row) => (
+                      {(row, r) => (
                         <tr classList={{ 'sse-picked': open()?.market === row.market }}>
                           <th class="sse-name">
                             <button class="sse-n" data-tip={`${row.name}\nClick: its stocks, this year so far`} onClick={() => showRow(row.name, row.market, null)}>
                               {row.name}
                             </button>
                           </th>
-                          <For each={row.cells}>{(cell, c) => cellTd(row.name, row.market, cell, c(), ranked().byName.get(row.name)?.[c()] ?? null, false)}</For>
+                          <For each={row.cells}>{(cell, c) => cellTd(row.name, row.market, cell, c(), ranked().byName.get(row.name)?.[c()] ?? null, false, r())}</For>
                         </tr>
                       )}
                     </For>
@@ -298,6 +340,11 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
                     {tl('The colour is the rank among the rows shown, not up or down: a negative figure has a minus sign.')} {hiddenCount() ? `${hiddenCount()} ${tl('hidden, not ranked.')} ` : ''}
                     {tl('NIFTY 50 is for reference, not ranked. Blank: no closes yet. Click a name or a cell for its stocks.')}
                   </span>
+                  <Show when={s().src !== 'nse'}>
+                    <span class="dim" data-tip="Each is an index of the stocks filed under it today. Stocks that fell away, were delisted or moved group over the years are not in its past, so its older years can look better than they were.">
+                      {tl('Built from today’s members, so older years may look better than they were.')}
+                    </span>
+                  </Show>
                 </div>
               </Show>
             </Show>
@@ -337,6 +384,9 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
                 <div class="sse-dnote dim">
                   {listed()?.groups.length ? `${tl('Stonky’s stocks filed under')} ${listed()!.groups.map((g) => g[1]).join(', ')}: ${tl('NSE’s own list of members may differ.')}` : tl('Stonky files no stocks under a group matching this NSE index.')}
                 </div>
+              </Show>
+              <Show when={listed()?.capped}>
+                <div class="sse-dnote">{tlf('Only the first {0} of its {1} stocks are listed here.', listed()!.stocks.length, listed()!.total)}</div>
               </Show>
               <div class="sse-list">
                 <Show when={!stocks.error} fallback={<div class="empty warn">{tl('Stocks not loaded:')} {String((stocks.error as Error)?.message ?? stocks.error)}</div>}>

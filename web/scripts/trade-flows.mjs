@@ -1300,6 +1300,23 @@ async function sectorSeason(browser) {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
   check('sector season: Esc closes the list', (await page.locator('.sse-drawer').count()) === 0);
+  // The keyboard: one cell in the Tab order (the last clicked, 2018's), the arrows move it, Enter opens its stocks.
+  const tabbable = await page.locator('.sse-grid td[tabindex="0"]').count();
+  await page.locator('.sse-grid td[tabindex="0"]').focus();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowDown');
+  const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-at') ?? '');
+  const label = await page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? '');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  check('sector season: cells by keyboard (arrows, Enter)', tabbable === 1 && focused === '1:4' && /2020/.test(label) && /2020/.test((await page.locator('.sse-dtitle').textContent()) ?? ''), `${tabbable} · ${focused} · ${label}`);
+  await page.keyboard.press('Escape');
+  // A year's column sorted is kept as that year, not as a place.
+  await page.locator('.sse-grid thead th button', { hasText: /^2020/ }).click();
+  await page.waitForTimeout(600);
+  const sorted = await page.evaluate(() => JSON.stringify(Object.values(JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}').panels ?? {}).find((p) => p.type === 'sectors')?.ss?.sort ?? null));
+  check('sector season: a year’s sort kept as the year', sorted === '{"col":"y2020","dir":"desc"}', sorted);
   check('sector season: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
