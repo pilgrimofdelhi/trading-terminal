@@ -134,7 +134,7 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
       </div>
       <Show when={props.panel.season}>
         <Suspense fallback={<div class="empty">{tl('Loading')}</div>}>
-          <SectorSeason panel={props.panel} onOpen={open} />
+          <SectorSeason panel={props.panel} refresh={tick()} onOpen={open} />
         </Suspense>
       </Show>
       <Show when={props.panel.rotation}>

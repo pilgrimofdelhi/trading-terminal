@@ -38,18 +38,19 @@ interface StocksAnswer {
 }
 
 const KEEP_MS = 10 * 60_000;
-const held = new Map<string, { at: number; answer: Promise<unknown> }>();
+const held = new Map<string, { at: number; asked: number; answer: Promise<unknown> }>();
 
-function get<T>(url: string): Promise<T> {
+/** An answer, kept a while; asked again once the panel's Refresh is pressed (`asked` past the one kept). */
+function get<T>(url: string, asked: number): Promise<T> {
   const hit = held.get(url);
-  if (hit && Date.now() - hit.at < KEEP_MS) return hit.answer as Promise<T>;
-  const answer = fetch(url).then(async (res) => {
+  if (hit && hit.asked === asked && Date.now() - hit.at < KEEP_MS) return hit.answer as Promise<T>;
+  const answer = fetch(url, asked ? { cache: 'no-cache' } : undefined).then(async (res) => {
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.error || `the server answered ${res.status}`);
     return body as T;
   });
-  held.set(url, { at: Date.now(), answer });
-  answer.catch(() => held.delete(url));
+  held.set(url, { at: Date.now(), asked, answer });
+  answer.catch(() => held.get(url)?.answer === answer && held.delete(url));
   return answer;
 }
 
@@ -63,27 +64,32 @@ const SOURCE_ITEMS: { id: Source; label: string; tip: string; what: string }[] =
 /** The column a name clicked lists its stocks over: this year so far. */
 const ytdCol = (now: number): Col => ({ kind: 'period', unit: 'year', year: yearNow(now), slot: 0, label: `${yearNow(now)} YTD`, partial: true });
 
-export default function SectorSeason(props: { panel: SectorsPanelState; onOpen(market: string): void }) {
+/** `refresh`: the panel's Refresh presses, each asking the server again and taking today afresh. */
+export default function SectorSeason(props: { panel: SectorsPanelState; refresh?: number; onOpen(market: string): void }) {
   const s = createMemo(() => readSeason(props.panel.ss));
   const set = (patch: Partial<SeasonSettings>) => patchPanel(props.panel.id, { ss: storedSeason({ ...s(), ...patch }) });
-  const now = Date.now();
+  const asked = () => props.refresh ?? 0;
+  // Today (the running month, YTD) as of the last Refresh: not frozen at the panel's first showing.
+  const nowOf = createMemo(() => (asked(), Date.now()));
   const [data] = createResource(
-    () => s().src,
-    (src) => get<Answer>(`/api/sector-seasonality?source=${src}`),
+    () => `${s().src}|${asked()}`,
+    (key) => get<Answer>(`/api/sector-seasonality?source=${key.split('|')[0]}`, asked()),
   );
-  const got = () => (data.error ? undefined : data());
+  // Read only once in (`state`): a resource read while it loads would put the whole view in the panel's
+  // Suspense fallback, and one read after it failed throws to the panel's error boundary.
+  const got = () => (data.state === 'ready' ? data() : undefined);
   const failed = () => (data.error ? String((data.error as Error)?.message ?? data.error) : null);
   const hidden = createMemo(() => new Set(s().hidden[s().src] ?? []));
   const all = createMemo(() => got()?.series ?? []);
   const shown = createMemo(() => all().filter((x) => !hidden().has(x.name)));
   const view = createMemo(() => ({ unit: s().unit, year: s().unit === 'year' ? null : s().year }));
   // Columns from the first year any series of the source has, shown or not: hiding one does not move them.
-  const first = createMemo(() => firstYear(all(), now));
-  const years = createMemo(() => yearsOf(all(), now));
-  const built = createMemo(() => table(shown(), view(), now, first()));
+  const first = createMemo(() => firstYear(all(), nowOf()));
+  const years = createMemo(() => yearsOf(all(), nowOf()));
+  const built = createMemo(() => table(shown(), view(), nowOf(), first()));
   const nifty = createMemo(() => {
     const n = got()?.nifty;
-    return n && n.closes.length ? table([n], view(), now, first()).rows[0]! : null;
+    return n && n.closes.length ? table([n], view(), nowOf(), first()).rows[0]! : null;
   });
   const ranked = createMemo(() => {
     const { rows, cols } = built();
@@ -108,17 +114,18 @@ export default function SectorSeason(props: { panel: SectorsPanelState; onOpen(m
   const [only, setOnly] = createSignal<'all' | 'watch' | 'held'>('all');
   const [stockSort, setStockSort] = createSignal<{ by: 'name' | 'ret'; dir: 1 | -1 }>({ by: 'ret', dir: -1 });
   const [stocks] = createResource(
-    () => open()?.market,
-    (market) => get<StocksAnswer>(`/api/sector-seasonality/stocks?market=${encodeURIComponent(market)}`),
+    () => (open() ? `${asked()}|${open()!.market}` : undefined),
+    (key) => get<StocksAnswer>(`/api/sector-seasonality/stocks?market=${encodeURIComponent(key.slice(key.indexOf('|') + 1))}`, asked()),
   );
+  const listed = () => (stocks.state === 'ready' ? stocks() : undefined);
   const watched = createMemo(() => new Set(doc.watch.lists.flatMap((l) => l.items).filter((m) => !m.startsWith('#'))));
   const holdings = createMemo(() => new Set(loadHoldings().map((h) => marketOfHolding(h.instrument))));
   const stockRows = createMemo(() => {
     const o = open();
-    const answer = stocks.error ? undefined : stocks();
+    const answer = listed();
     if (!o || !answer) return [];
     const keep = only() === 'watch' ? watched() : only() === 'held' ? holdings() : null;
-    const out = answer.stocks.filter((x) => !keep || keep.has(x.market)).map((x) => ({ ...x, cell: cellOf(periodCache(x.closes, now), o.col) }));
+    const out = answer.stocks.filter((x) => !keep || keep.has(x.market)).map((x) => ({ ...x, cell: cellOf(periodCache(x.closes, nowOf()), o.col) }));
     const { by, dir } = stockSort();
     return out.sort((a, b) => {
       if (by === 'name') return dir * a.ticker.localeCompare(b.ticker);
@@ -129,7 +136,7 @@ export default function SectorSeason(props: { panel: SectorsPanelState; onOpen(m
     });
   });
   const showRow = (name: string, market: string, colIndex: number | null) => {
-    const col = colIndex === null ? ytdCol(now) : built().cols[colIndex]!;
+    const col = colIndex === null ? ytdCol(nowOf()) : built().cols[colIndex]!;
     const cur = open();
     if (cur && cur.market === market && cur.colIndex === colIndex) return setOpen(null);
     setOpen({ name, market, col, colIndex });
@@ -306,7 +313,8 @@ export default function SectorSeason(props: { panel: SectorsPanelState; onOpen(m
                 <div class="sse-dtitle">
                   <b>{o().name}</b>
                   <span class="dim">
-                    {colName(o().col)} · {stockRows().length} {tl('stocks')}
+                    {colName(o().col)}
+                    {listed() ? ` · ${stockRows().length} ${tl('stocks')}` : ''}
                   </span>
                 </div>
                 <button class="tb" data-tip="Chart this group’s index on the linked chart" onClick={() => props.onOpen(o().market)}>
@@ -325,9 +333,9 @@ export default function SectorSeason(props: { panel: SectorsPanelState; onOpen(m
                   onChange={setOnly}
                 />
               </Show>
-              <Show when={stocks()?.groups.length === 0 || (stocks() && s().src === 'nse')}>
+              <Show when={listed()?.groups.length === 0 || (listed() && s().src === 'nse')}>
                 <div class="sse-dnote dim">
-                  {stocks()?.groups.length ? `${tl('Stonky’s stocks filed under')} ${stocks()!.groups.map((g) => g[1]).join(', ')}: ${tl('NSE’s own list of members may differ.')}` : tl('Stonky files no stocks under a group matching this NSE index.')}
+                  {listed()?.groups.length ? `${tl('Stonky’s stocks filed under')} ${listed()!.groups.map((g) => g[1]).join(', ')}: ${tl('NSE’s own list of members may differ.')}` : tl('Stonky files no stocks under a group matching this NSE index.')}
                 </div>
               </Show>
               <div class="sse-list">

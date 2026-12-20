@@ -1304,6 +1304,44 @@ async function sectorSeason(browser) {
   await context.close();
 }
 
+/** Sectors → Seasonality when the server is slow or fails: the table stays while a list is read, a failed list says so, Refresh asks again. */
+async function sectorSeasonTrouble(browser) {
+  const doc = layout(CHART, { type: 'sectors', view: 'sector', metric: 'change', chosen: '', season: true });
+  let asked = 0;
+  let fail = true;
+  let release = () => {};
+  const { context, page, errors } = await open(browser, {}, async () => null, { 'tradoor:workspace': JSON.stringify(doc) }, async (ctx) => {
+    await ctx.route('**/api/sector-seasonality?*', async (route) => {
+      asked++;
+      return route.fallback();
+    });
+    await ctx.route('**/api/sector-seasonality/stocks?*', async (route) => {
+      if (fail) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"the disk is busy"}' });
+      await new Promise((r) => (release = r));
+      return route.fallback();
+    });
+  });
+  await page.waitForSelector('.sse-grid tbody tr', { timeout: 8000 });
+  await page.locator('.sse-grid tbody tr:not(.sse-ref) .sse-n').first().click();
+  await page.waitForTimeout(800);
+  const said = (await page.locator('.sse-drawer').textContent().catch(() => '')) ?? '';
+  check('sector season: a list that failed says so, the panel still there', /Stocks not loaded/.test(said) && (await page.locator('.panel-error').count()) === 0 && (await page.locator('.sse-grid').isVisible()), said.slice(0, 120));
+  await page.keyboard.press('Escape');
+  fail = false;
+  await page.locator('.sse-grid tbody tr:not(.sse-ref) .sse-n').nth(1).click();
+  await page.waitForTimeout(500);
+  const reading = (await page.locator('.sse-drawer').textContent().catch(() => '')) ?? '';
+  check('sector season: the table stays while a list is read', (await page.locator('.sse-grid').isVisible()) && /Reading its stocks/.test(reading), reading.slice(0, 120));
+  release();
+  await page.waitForTimeout(500);
+  const before = asked;
+  await page.locator('.sx .toolbar button[data-tip="Ask the server again"]').click();
+  await page.waitForTimeout(800);
+  check('sector season: Refresh asks the server again', asked > before && (await page.locator('.sse-grid tbody tr').count()) > 0, `${before} → ${asked}`);
+  check('sector season trouble: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 async function regimeSwitch(browser) {
   let server = false;
   let refuse = false;
@@ -1357,7 +1395,7 @@ async function regimeSwitch(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
