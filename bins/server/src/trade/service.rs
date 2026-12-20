@@ -444,6 +444,11 @@ pub struct Inner {
     /// (one position, one stop price), as a book saved before independent rungs has it.
     #[cfg(test)]
     pub legacy_ladders: bool,
+    /// The market regime's latest report (kept so it is read once) and what sizing needs of it.
+    regime_src: Option<axum::body::Bytes>,
+    regime_head: Option<crate::regime::Head>,
+    /// The day and kind of the last "no regime in force" logged: logged once.
+    regime_logged: Option<(IstDate, &'static str)>,
 }
 
 /// The paper broker's prices: the hub's, or none.
@@ -554,6 +559,39 @@ impl Inner {
     }
 
     /// The day's mode for a plan item: the kill switch, then the item, then the settings.
+    /// The regime report as read now: parsed again only when it is a new one.
+    fn take_regime(&mut self, body: Option<axum::body::Bytes>) {
+        let same = match (&self.regime_src, &body) {
+            (Some(a), Some(b)) => a.as_ptr() == b.as_ptr() && a.len() == b.len(),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.regime_head = body.as_deref().and_then(crate::regime::Head::parse);
+            self.regime_src = body;
+        }
+    }
+
+    /// The regime an entry is sized by now: with "Scale risk by market regime"
+    /// on, the one in force (`regime::in_force`); none (×1) otherwise, and
+    /// when none is in force (logged once a day for each reason).
+    fn regime_for_sizing(&mut self, env: &Env) -> Option<tradoor_engine::Regime> {
+        if !self.settings.regime_scale {
+            return None;
+        }
+        match crate::regime::in_force(self.regime_head.as_ref(), env.now, env.clock) {
+            Ok(r) => Some(r),
+            Err(why) => {
+                let key = (env.today(), why.kind());
+                if self.regime_logged != Some(key) {
+                    self.regime_logged = Some(key);
+                    tracing::warn!(why = why.kind(), "trade: scale by market regime is on but no regime is in force; entries are sized at ×1");
+                }
+                None
+            }
+        }
+    }
+
     fn mode_of(&self, env: &Env, item: &PlanItem) -> Mode {
         if self.st.mode_off == Some(env.today()) {
             return Mode::Off;
@@ -623,7 +661,7 @@ impl Inner {
             let day_low = env.day(&b.market).0.map_or(0.0, |c| c.low);
             let (raw, basis) = raw_stop(s, b.avg_price, day_low, self.daily.get(&b.market).and_then(|d| d.atr));
             let stop = floor_tick(raw, tick);
-            let plan = OrderPlan { qty: qty as u32, entry_limit: b.avg_price, stop, sl_limit: sl_limit(s, stop, tick), tick, risk_per_share: b.avg_price - stop, risk_rs: 0.0, risk_pct: 0.0, notional: 0.0, margin: 0.0, stop_basis: basis, cap: SizeCap::Risk };
+            let plan = OrderPlan { qty: qty as u32, entry_limit: b.avg_price, stop, sl_limit: sl_limit(s, stop, tick), tick, risk_per_share: b.avg_price - stop, risk_rs: 0.0, risk_pct: 0.0, notional: 0.0, margin: 0.0, stop_basis: basis, cap: SizeCap::Risk, regime: None };
             let (mut p, _) = Position::open(format!("unmanaged:{}", b.market), b.market.clone(), &plan, qty as u32, b.avg_price, env.now, s);
             if b.product == BProduct::Mtf {
                 p.product = Product::Mtf;
@@ -1748,7 +1786,12 @@ impl Inner {
         // Where the entry came from, for the trade journal (journal/auto): before its fill's lines.
         let pdh = self.daily.get(market).and_then(|d| d.pdh);
         let rvol = self.st.items.get(market).and_then(|i| i.rvol);
-        self.journal_value(env, json!({ "type": "entryOrder", "ts": env.now, "market": market, "positionId": pos_id, "origin": origin, "entryNo": entry_no, "qty": plan.qty, "limit": plan.entry_limit, "stop": plan.stop, "stopBasis": plan.stop_basis, "riskRs": plan.risk_rs, "riskPct": plan.risk_pct, "product": if mtf { "mtf" } else { "intraday" }, "pdh": pdh, "rvol": rvol }));
+        let mut line = json!({ "type": "entryOrder", "ts": env.now, "market": market, "positionId": pos_id, "origin": origin, "entryNo": entry_no, "qty": plan.qty, "limit": plan.entry_limit, "stop": plan.stop, "stopBasis": plan.stop_basis, "riskRs": plan.risk_rs, "riskPct": plan.risk_pct, "product": if mtf { "mtf" } else { "intraday" }, "pdh": pdh, "rvol": rvol });
+        // Sized down by the market regime: which, how likely and by how much (the audit trail).
+        if let Some(r) = &plan.regime {
+            line["regime"] = json!(r);
+        }
+        self.journal_value(env, line);
         self.st.pending.push(PendingEntry { pos_id, market: market.to_string(), plan, order_id: st.id.0.clone(), placed: env.now, expires, product, mtf, entry_no, target: link.target, exit_plan, manual: origin == "manual", rung, ladder: link.ladder, breakout: None });
         self.mark();
         let outs = if st.status == OrderStatus::Filled { self.fill_of_state(env, &st) } else { Vec::new() };
@@ -1791,7 +1834,8 @@ impl Inner {
         }
         let funds = self.broker.account();
         let leverage = if t.mtf { self.mtf_leverage(&t.market).ok_or("No longer on the MTF list")? } else { self.broker.config().mis_leverage };
-        let sizing = SizingInput { last, day_low: input.day_low, atr_daily: input.atr_daily, tick: input.tick, available_margin: funds.available, leverage };
+        let regime = self.regime_for_sizing(env);
+        let sizing = SizingInput { last, day_low: input.day_low, atr_daily: input.atr_daily, tick: input.tick, available_margin: funds.available, leverage, regime };
         sizing::size(&self.settings, &sizing).map_err(|b| b.reason)
     }
 
@@ -1836,7 +1880,7 @@ impl Inner {
         let tick = env.tick(&market);
         let funds = self.broker.account();
         let (mtf, leverage) = self.entry_terms(&market, item.product);
-        let sizing = SizingInput::from_signal(&sig, tick, funds.available, leverage);
+        let sizing = SizingInput::from_signal(&sig, tick, funds.available, leverage).with_regime(self.regime_for_sizing(env));
         let positions = self.risk_positions(env);
         let (mut res, mut events) = sizing::prepare_entry(&s, &sig, &sizing, &mut self.st.risk, &positions, env.now);
         if mtf
@@ -2500,7 +2544,7 @@ impl Inner {
             let tick = env.tick(&b.market);
             let (raw, basis) = raw_stop(&s, b.avg_price, 0.0, self.daily.get(&b.market).and_then(|d| d.atr));
             let stop = floor_tick(raw, tick);
-            let plan = OrderPlan { qty, entry_limit: b.avg_price, stop, sl_limit: sl_limit(&s, stop, tick), tick, risk_per_share: b.avg_price - stop, risk_rs: (b.avg_price - stop) * qty as f64, risk_pct: 0.0, notional: b.avg_price * qty as f64, margin: b.margin, stop_basis: basis, cap: SizeCap::Risk };
+            let plan = OrderPlan { qty, entry_limit: b.avg_price, stop, sl_limit: sl_limit(&s, stop, tick), tick, risk_per_share: b.avg_price - stop, risk_rs: (b.avg_price - stop) * qty as f64, risk_pct: 0.0, notional: b.avg_price * qty as f64, margin: b.margin, stop_basis: basis, cap: SizeCap::Risk, regime: None };
             let id = self.next_id(env, &b.market);
             let (mut p, _) = Position::open(id.clone(), b.market.clone(), &plan, qty, b.avg_price, env.now, &s);
             if b.product == BProduct::Mtf {
@@ -2618,6 +2662,9 @@ impl Trade {
             legacy,
             #[cfg(test)]
             legacy_ladders: false,
+            regime_src: None,
+            regime_head: None,
+            regime_logged: None,
         };
         {
             let env = Env { hub: hub.as_deref(), clock: &clock, now: now() };
@@ -2837,11 +2884,25 @@ impl Trade {
         } else {
             None
         };
+        self.sync_regime();
         let env = self.env();
         let mut inner = self.lock();
         inner.on_bar5(&env, market, &bar5, rvol);
         self.breakouts_on_bar(&env, &mut inner, market, &bar5);
         self.after(&mut inner);
+    }
+
+    /// The market regime's report as the server has it now (a cheap copy of what is held).
+    fn sync_regime(&self) {
+        let body = self.info.regime();
+        self.lock().take_regime(body);
+    }
+
+    /// The regime the service would size an entry by now, or why none (`GET /api/regime`'s `sizing`).
+    pub fn regime_in_force(&self) -> Result<tradoor_engine::Regime, crate::regime::NotInForce> {
+        self.sync_regime();
+        let inner = self.lock();
+        crate::regime::in_force(inner.regime_head.as_ref(), (self.now)(), &self.clock)
     }
 
     /// The day's clock: expiries, the review, the square-off, the close, a new day.
@@ -2864,6 +2925,7 @@ impl Trade {
         }
         // A new market (a manual buy's), or a retry of what was missing; nothing to read: nothing done.
         self.refresh_daily().await;
+        self.sync_regime();
         let env = self.env();
         let mut inner = self.lock();
         inner.expire(&env);
@@ -3012,18 +3074,26 @@ impl Trade {
                 .iter()
                 .filter(|t| t.expires > now)
                 .map(|t| {
-                    json!({
+                    (json!({
                         "id": t.id, "market": t.market, "symbol": symbol(&t.market), "side": "buy", "qty": t.plan.qty,
                         "entryLimit": t.plan.entry_limit, "stop": t.plan.stop, "slLimit": t.plan.sl_limit, "riskRs": t.plan.risk_rs,
                         "riskPct": t.plan.risk_pct, "notional": t.plan.notional, "rvol": t.rvol, "reason": t.reason, "product": if t.mtf { "mtf" } else { "intraday" },
                         "created": t.created, "expires": t.expires,
-                    })
+                    }), t)
+                })
+                .map(|(mut v, t)| {
+                    // Sized down by the market regime: which, and the rules' shares before it.
+                    if let Some(r) = &t.plan.regime {
+                        v["regime"] = json!(r);
+                    }
+                    v
                 })
                 .collect(),
         )
     }
 
     pub fn confirm(&self, id: &str, qty: Option<u32>) -> Result<Value, ApiError> {
+        self.sync_regime();
         let env = self.env();
         let mut inner = self.lock();
         let at = inner.st.tickets.iter().position(|t| t.id == id && t.expires > env.now).ok_or_else(|| ApiError::not_found("no such ticket: it expired or was already handled"))?;
@@ -3509,7 +3579,11 @@ impl Trade {
                         margin: notional / lev,
                         stop_basis: basis,
                         cap: SizeCap::Risk,
+                        regime: None,
                     };
+                    // Sized by the web by the regime (Size by risk): the regime kept with it, as the server's own sizing keeps it.
+                    let regime = if o.regime_sized { inner.regime_for_sizing(&env) } else { None };
+                    let plan = OrderPlan { regime: regime.map(|r| tradoor_engine::RegimeApplied { state: r.state, probability: r.probability, multiplier: r.multiplier, full_qty: None }), ..plan };
                     let pos_id = inner.next_id(&env, &market);
                     let entry_no = inner.st.items.get(&market).map_or(0, |i| i.entries) + 1;
                     let trigger = o.trigger;
@@ -3831,6 +3905,7 @@ impl Trade {
                 let r = inner.st.orders.get(&st.id.0)?;
                 let target = r.pos_id.as_ref().and_then(|id| inner.st.pending.iter().find(|e| &e.pos_id == id)).and_then(|e| e.target);
                 let stop = r.pos_id.as_ref().and_then(|id| inner.st.pending.iter().find(|e| &e.pos_id == id)).map(|e| e.plan.stop);
+                let regime = r.pos_id.as_ref().filter(|_| r.role == Some(OrderRole::Entry)).and_then(|id| inner.st.pending.iter().find(|e| &e.pos_id == id)).and_then(|e| e.plan.regime);
                 Some(json!({
                     "id": st.id.0,
                     "market": st.request.market,
@@ -3848,6 +3923,7 @@ impl Trade {
                     "stop": stop,
                     "target": target,
                     "updated": st.updated_ms,
+                    "regime": regime,
                 }))
                 .map(|mut v| {
                     // A ladder's rung stop: the rung whose shares it covers.
@@ -4384,6 +4460,11 @@ pub struct ManualOrder {
     /// A breakout or a scale-in ladder (docs/design/entries.md); absent: the order as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<EntrySpec>,
+    /// The ticket sized the shares by risk scaled by the market regime (lib/regime
+    /// `regimeQty`): the regime in force is kept with the position for the audit
+    /// trail, when "Scale risk by market regime" is on and one is in force.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub regime_sized: bool,
 }
 
 /// `POST /api/trade/exit-plan/check`'s body: what the ticket would send.
@@ -4429,6 +4510,9 @@ fn position_json(p: &Pos) -> Value {
     });
     if q.manual {
         v["manual"] = json!(true);
+    }
+    if let Some(r) = &p.plan.regime {
+        v["regime"] = json!(r);
     }
     if let Some(of) = &p.ladder {
         v["ladderId"] = json!(of.ladder);

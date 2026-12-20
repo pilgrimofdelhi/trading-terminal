@@ -1,0 +1,28 @@
+{
+  "about": "Shared test vectors: the server's sizing (crates/engine sizing.rs `regime_qty`, `size`) and the web's (lib/regime `regimeQty`, lib/trade `sizeByRisk`, lib/ticket-flow `sizeOf`) must give these same shares. Prices are on a 0.05 tick.",
+  "regimeQty": [
+    { "qty": 333, "multiplier": 1, "out": 333 },
+    { "qty": 333, "multiplier": 0.6, "out": 199 },
+    { "qty": 333, "multiplier": 0.3, "out": 99 },
+    { "qty": 10, "multiplier": 0.3, "out": 3 },
+    { "qty": 5, "multiplier": 0.6, "out": 3 },
+    { "qty": 5000, "multiplier": 0.6, "out": 3000 },
+    { "qty": 1, "multiplier": 0.3, "out": 1 },
+    { "qty": 2, "multiplier": 0.3, "out": 1 },
+    { "qty": 0, "multiplier": 0.6, "out": 0 },
+    { "qty": 7, "multiplier": 1.5, "out": 7 },
+    { "qty": 7, "multiplier": -1, "out": 1 }
+  ],
+  "size": [
+    { "capital": 1000000, "riskPct": 0.5, "maxNotionalPct": 50, "entry": 1001, "stop": 986, "multiplier": 1, "qty": 333, "fullQty": 333 },
+    { "capital": 1000000, "riskPct": 0.5, "maxNotionalPct": 50, "entry": 1001, "stop": 986, "multiplier": 0.6, "qty": 199, "fullQty": 333 },
+    { "capital": 1000000, "riskPct": 0.5, "maxNotionalPct": 50, "entry": 1001, "stop": 986, "multiplier": 0.3, "qty": 99, "fullQty": 333 },
+    { "capital": 1000000, "riskPct": 0.5, "maxNotionalPct": 5, "entry": 1001, "stop": 986, "multiplier": 0.6, "qty": 49, "fullQty": 49 },
+    { "capital": 1000000, "riskPct": 0.5, "maxNotionalPct": 5, "entry": 1001, "stop": 986, "multiplier": 0.3, "qty": 49, "fullQty": 49 },
+    { "capital": 1000000, "riskPct": 0.5, "maxNotionalPct": 10, "entry": 1001, "stop": 986, "multiplier": 0.3, "qty": 99, "fullQty": 99 },
+    { "capital": 1000000, "riskPct": 0.5, "maxNotionalPct": 50, "entry": 100, "stop": 99, "multiplier": 0.6, "qty": 3000, "fullQty": 5000 },
+    { "capital": 100000, "riskPct": 0.5, "maxNotionalPct": 50, "entry": 1000, "stop": 600, "multiplier": 0.3, "qty": 1, "fullQty": 1 },
+    { "capital": 500000, "riskPct": 1, "maxNotionalPct": 50, "entry": 250.5, "stop": 243.05, "multiplier": 0.6, "qty": 402, "fullQty": 671 },
+    { "capital": 1000, "riskPct": 0.5, "maxNotionalPct": 50, "entry": 100, "stop": 90, "multiplier": 0.6, "qty": 0, "fullQty": 0 }
+  ]
+}

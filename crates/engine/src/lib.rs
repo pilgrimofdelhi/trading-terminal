@@ -65,4 +65,4 @@ pub use position::{ExitReason, PendingExit, Position, PositionStatus, Product};
 pub use review::{DecidedBy, ReviewChecks, ReviewDecision, ReviewInput};
 pub use risk::{BlockKind, Blocked, GapLoss, RiskBook, RiskSnapshot};
 pub use settings::{HhMm, Mode, Settings, SettingsError};
-pub use sizing::{OrderPlan, SizeCap, SizingInput, StopBasis};
+pub use sizing::{OrderPlan, Regime, RegimeApplied, RegimeState, SizeCap, SizingInput, StopBasis, regime_qty};

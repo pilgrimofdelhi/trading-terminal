@@ -9,6 +9,13 @@
 //! - **Qty** = ⌊capital × `riskPct`% ÷ (entry limit − stop)⌋, capped by
 //!   ⌊capital × `maxNotionalPct`% ÷ entry limit⌋ and by
 //!   ⌊available margin × MIS leverage ÷ entry limit⌋. No shares: blocked.
+//! - **Market regime** (`regimeScale` on, and a regime in force: the server's
+//!   regime.rs `in_force`): the risk's shares × the regime's multiplier,
+//!   [`regime_qty`] (never below one share, never above the risk's), **before**
+//!   the notional and margin caps, which still bind. The one place it is done:
+//!   auto entries, confirm tickets and their re-check at the confirm all come
+//!   here, and the web's `regimeQty` (lib/regime) is the same sum, tested on
+//!   the same vectors (`regime-vectors.json`).
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +36,82 @@ pub enum StopBasis {
     Atr,
     /// The owner's own stop (a manual order's).
     Manual,
+}
+
+/// The market regime's most likely state (crates/regime).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RegimeState {
+    Up,
+    Choppy,
+    Down,
+}
+
+impl RegimeState {
+    /// `up`, `choppy` or `down`, as the regime report says it.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "up" => Some(Self::Up),
+            "choppy" => Some(Self::Choppy),
+            "down" => Some(Self::Down),
+            _ => None,
+        }
+    }
+
+    /// The state's plain name, as the page says it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Up => "Uptrend",
+            Self::Choppy => "Choppy",
+            Self::Down => "Downtrend",
+        }
+    }
+}
+
+/// The regime in force at a decision: its most likely state, that state's
+/// probability and the size multiplier (1, 0.6 or 0.3).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Regime {
+    pub state: RegimeState,
+    pub probability: f64,
+    pub multiplier: f64,
+}
+
+/// What the regime did to a plan, kept with it for the audit trail (the
+/// order, the position, the journal): the regime, and the shares the rules
+/// would have bought without it (`None` where not known: a manual order the
+/// web sized).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegimeApplied {
+    pub state: RegimeState,
+    pub probability: f64,
+    pub multiplier: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_qty: Option<u32>,
+}
+
+impl RegimeApplied {
+    /// "Regime: Choppy ×0.6", as the Journal and the positions say it.
+    pub fn words(&self) -> String {
+        format!("Regime: {} ×{}", self.state.name(), trim_mult(self.multiplier))
+    }
+}
+
+fn trim_mult(m: f64) -> String {
+    let s = format!("{:.2}", m);
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Shares scaled by the regime: ⌊`qty` × `multiplier`⌋ (the multiplier held to
+/// 0–1; not a number: unscaled), never below one share and never above `qty`.
+/// lib/regime's `regimeQty` is the same sum.
+pub fn regime_qty(qty: u32, multiplier: f64) -> u32 {
+    if qty == 0 || !multiplier.is_finite() {
+        return qty;
+    }
+    whole(qty as f64 * multiplier.clamp(0.0, 1.0)).clamp(1, qty)
 }
 
 /// Which limit set the quantity.
@@ -52,12 +135,20 @@ pub struct SizingInput {
     pub available_margin: f64,
     /// MIS leverage (notional per rupee of margin), e.g. 5.
     pub leverage: f64,
+    /// The market regime in force now (none: missing, stale or too short a
+    /// history; the size is then the rules' own). Used only with `regimeScale` on.
+    pub regime: Option<Regime>,
 }
 
 impl SizingInput {
     /// From a signal, with the account's figures.
     pub fn from_signal(sig: &EntrySignal, tick: f64, available_margin: f64, leverage: f64) -> Self {
-        Self { last: sig.last, day_low: sig.day_low, atr_daily: sig.atr_daily, tick, available_margin, leverage }
+        Self { last: sig.last, day_low: sig.day_low, atr_daily: sig.atr_daily, tick, available_margin, leverage, regime: None }
+    }
+
+    /// The same, with the regime in force.
+    pub fn with_regime(self, regime: Option<Regime>) -> Self {
+        Self { regime, ..self }
     }
 }
 
@@ -79,6 +170,9 @@ pub struct OrderPlan {
     pub margin: f64,
     pub stop_basis: StopBasis,
     pub cap: SizeCap,
+    /// Sized down by the market regime ("Scale risk by market regime" on). Left out of the JSON when not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regime: Option<RegimeApplied>,
 }
 
 impl OrderPlan {
@@ -100,6 +194,7 @@ impl OrderPlan {
             notional: self.notional,
             stop_basis: self.stop_basis,
             cap: self.cap,
+            regime: self.regime,
         }
     }
 
@@ -143,9 +238,13 @@ pub fn size(s: &Settings, i: &SizingInput) -> Result<OrderPlan, Blocked> {
         return Err(Blocked::new(BlockKind::BadStop, format!("No stop below entry {} (stop {})", rs(entry_limit), rs(stop))));
     }
     let leverage = if i.leverage.is_finite() && i.leverage > 0.0 { i.leverage } else { 1.0 };
-    let by_risk = whole(pct(s.capital, s.risk_pct) / risk_per_share);
+    let full = whole(pct(s.capital, s.risk_pct) / risk_per_share);
     let by_notional = whole(pct(s.capital, s.max_notional_pct) / entry_limit);
     let by_margin = whole(i.available_margin.max(0.0) * leverage / entry_limit);
+    // The regime scales the risk's shares, then the caps bind as ever: never more shares than without it.
+    let regime = i.regime.filter(|_| s.regime_scale);
+    let by_risk = regime.map_or(full, |r| regime_qty(full, r.multiplier));
+    let regime = regime.map(|r| RegimeApplied { state: r.state, probability: r.probability, multiplier: r.multiplier, full_qty: Some(full.min(by_notional).min(by_margin)) });
     let (mut qty, mut cap) = (by_risk, SizeCap::Risk);
     if by_notional < qty {
         (qty, cap) = (by_notional, SizeCap::Notional);
@@ -176,6 +275,7 @@ pub fn size(s: &Settings, i: &SizingInput) -> Result<OrderPlan, Blocked> {
         margin: notional / leverage,
         stop_basis,
         cap,
+        regime,
     })
 }
 
@@ -197,7 +297,7 @@ mod tests {
     use crate::position::tests::pos;
 
     fn input(last: f64, day_low: f64, atr: Option<f64>) -> SizingInput {
-        SizingInput { last, day_low, atr_daily: atr, tick: 0.05, available_margin: 1e9, leverage: 5.0 }
+        SizingInput { last, day_low, atr_daily: atr, tick: 0.05, available_margin: 1e9, leverage: 5.0, regime: None }
     }
 
     #[test]
@@ -324,5 +424,130 @@ mod tests {
         assert_eq!((q.qty, q.risk_rs, q.notional), (100, 1500.0, 100_100.0));
         assert!((q.margin - 20_020.0).abs() < 1e-6);
         assert_eq!(p.with_qty(10_000, &s).qty, 333);
+    }
+
+    fn regime(state: RegimeState, multiplier: f64) -> Option<Regime> {
+        Some(Regime { state, probability: 0.7, multiplier })
+    }
+
+    const VECTORS: &str = include_str!("regime-vectors.json");
+
+    #[test]
+    fn regime_qty_matches_the_shared_vectors() {
+        let v: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
+        for c in v["regimeQty"].as_array().unwrap() {
+            let (qty, m, out) = (c["qty"].as_u64().unwrap() as u32, c["multiplier"].as_f64().unwrap(), c["out"].as_u64().unwrap() as u32);
+            assert_eq!(regime_qty(qty, m), out, "{c}");
+        }
+        assert_eq!(regime_qty(7, f64::NAN), 7, "not a number: unscaled");
+        assert_eq!(regime_qty(7, f64::INFINITY), 7);
+    }
+
+    #[test]
+    fn size_matches_the_shared_vectors() {
+        let v: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
+        for c in v["size"].as_array().unwrap() {
+            let f = |k: &str| c[k].as_f64().unwrap();
+            let s = Settings { capital: f("capital"), risk_pct: f("riskPct"), max_notional_pct: f("maxNotionalPct"), entry_limit_pct: 0.0, min_stop_pct: 0.01, regime_scale: true, ..Settings::default() };
+            let i = SizingInput { regime: regime(RegimeState::Choppy, f("multiplier")), available_margin: 1e12, ..input(f("entry"), f("stop"), None) };
+            let want = c["qty"].as_u64().unwrap() as u32;
+            match size(&s, &i) {
+                Ok(p) => {
+                    assert_eq!((p.entry_limit, p.stop), (f("entry"), f("stop")), "{c}");
+                    assert_eq!(p.qty, want, "{c}");
+                    assert_eq!(p.regime.unwrap().full_qty, Some(c["fullQty"].as_u64().unwrap() as u32), "{c}");
+                }
+                Err(b) => {
+                    assert_eq!(want, 0, "{c}: {}", b.reason);
+                    assert_eq!(b.kind, BlockKind::ZeroQty);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_regime_scales_only_with_the_switch_on_and_a_regime_in_force() {
+        let on = Settings { regime_scale: true, ..Settings::default() };
+        let off = Settings::default();
+        // Entry 1001, ATR stop 986: 333 shares by risk.
+        let base = input(1000.0, 995.0, Some(30.0));
+        for (state, m, want) in [(RegimeState::Up, 1.0, 333), (RegimeState::Choppy, 0.6, 199), (RegimeState::Down, 0.3, 99)] {
+            let i = base.with_regime(regime(state, m));
+            let p = size(&on, &i).unwrap();
+            assert_eq!(p.qty, want, "{state:?} on");
+            assert_eq!(p.regime, Some(RegimeApplied { state, probability: 0.7, multiplier: m, full_qty: Some(333) }));
+            assert!((p.risk_rs - want as f64 * 15.0).abs() < 1e-9, "the risk is the scaled shares'");
+            let p = size(&off, &i).unwrap();
+            assert_eq!((p.qty, p.regime), (333, None), "{state:?} off: the rules' size, nothing recorded");
+        }
+        // On, but no regime in force (missing, stale, too short a history): the rules' size, nothing recorded.
+        let p = size(&on, &base).unwrap();
+        assert_eq!((p.qty, p.regime), (333, None));
+    }
+
+    #[test]
+    fn scaling_never_increases_the_size() {
+        for qty in 0..600u32 {
+            for m in [-0.5, 0.0, 0.01, 0.3, 0.6, 0.999, 1.0, 1.7, f64::NAN] {
+                assert!(regime_qty(qty, m) <= qty, "{qty} × {m}");
+            }
+        }
+        let on = Settings { regime_scale: true, ..Settings::default() };
+        for capital in [5e4, 2e5, 1e6, 7e6] {
+            for (last, low) in [(1000.0, 995.0), (100.0, 97.0), (2500.0, 2400.0), (35.0, 34.5)] {
+                for margin in [5e3, 1e5, 1e9] {
+                    let s = Settings { capital, ..on.clone() };
+                    let i = SizingInput { available_margin: margin, ..input(last, low, None) };
+                    let full = size(&s, &i).map(|p| p.qty).unwrap_or(0);
+                    for m in [0.3, 0.6, 1.0, 1.4] {
+                        let scaled = size(&s, &i.with_regime(regime(RegimeState::Choppy, m))).map(|p| p.qty).unwrap_or(0);
+                        assert!(scaled <= full, "capital {capital}, {last}/{low}, margin {margin}, × {m}: {scaled} > {full}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_caps_still_bind_after_scaling() {
+        let on = Settings { regime_scale: true, max_notional_pct: 5.0, ..Settings::default() };
+        // Notional: 50,000 / 1001 = 49 binds under the scaled 199.
+        let p = size(&on, &input(1000.0, 995.0, Some(30.0)).with_regime(regime(RegimeState::Choppy, 0.6))).unwrap();
+        assert_eq!((p.qty, p.cap), (49, SizeCap::Notional));
+        // Margin: 10,000 × 5 / 1001 = 49 binds under the scaled 99.
+        let on = Settings { regime_scale: true, ..Settings::default() };
+        let i = SizingInput { available_margin: 10_000.0, ..input(1000.0, 995.0, Some(30.0)) }.with_regime(regime(RegimeState::Down, 0.3));
+        let p = size(&on, &i).unwrap();
+        assert_eq!((p.qty, p.cap), (49, SizeCap::Margin));
+        // Open risk: the risk book checks the scaled plan's risk (16,000 open; 99 × 15 = 1,485 more passes the 2% cap of 20,000, 4,995 would not).
+        let sig = EntrySignal { market: "index:TCS_NS".into(), at: 1, pdh: 990.0, close: 999.0, last: 1000.0, rvol: 2.4, day_low: 995.0, atr_daily: Some(30.0), entry_limit: 1001.0, entry_no: 1, reason: "r".into() };
+        let s5 = Settings { daily_loss_pct: 5.0, regime_scale: true, ..Settings::default() };
+        let open = [pos(100.0, 99.0, 16_000)];
+        let i = SizingInput::from_signal(&sig, 0.05, 1e9, 5.0);
+        let (plan, _) = prepare_entry(&s5, &sig, &i, &mut RiskBook::new(), &open, 8);
+        assert_eq!(plan.unwrap_err().kind, BlockKind::OpenRisk, "unscaled: over the cap");
+        let (plan, ev) = prepare_entry(&s5, &sig, &i.with_regime(regime(RegimeState::Down, 0.3)), &mut RiskBook::new(), &open, 8);
+        assert_eq!(plan.unwrap().qty, 99, "scaled: within it");
+        assert!(matches!(&ev[1], JournalEvent::Ticket { qty: 99, regime: Some(RegimeApplied { state: RegimeState::Down, .. }), .. }), "the ticket line records the regime");
+        // The daily loss limit refuses the scaled entry as any other: 49,000 lost of the 50,000 allowed.
+        let mut book = RiskBook::new();
+        book.add_realised(-49_000.0);
+        let (plan, _) = prepare_entry(&s5, &sig, &i.with_regime(regime(RegimeState::Down, 0.3)), &mut book, &[], 9);
+        assert_eq!(plan.unwrap_err().kind, BlockKind::DailyLoss, "the daily loss limit still binds");
+    }
+
+    #[test]
+    fn with_qty_keeps_the_regime_and_words_say_it() {
+        let on = Settings { regime_scale: true, ..Settings::default() };
+        let p = size(&on, &input(1000.0, 995.0, Some(30.0)).with_regime(regime(RegimeState::Choppy, 0.6))).unwrap();
+        assert_eq!(p.with_qty(50, &on).regime, p.regime);
+        assert_eq!(p.regime.unwrap().words(), "Regime: Choppy ×0.6");
+        assert_eq!(RegimeApplied { state: RegimeState::Up, probability: 0.9, multiplier: 1.0, full_qty: None }.words(), "Regime: Uptrend ×1");
+        let json = serde_json::to_value(p.regime.unwrap()).unwrap();
+        assert_eq!(json, serde_json::json!({"state": "choppy", "probability": 0.7, "multiplier": 0.6, "fullQty": 333}));
+        // A plan of before the regime was kept reads as before.
+        let old: OrderPlan = serde_json::from_str(r#"{"qty":1,"entryLimit":1.0,"stop":0.5,"slLimit":0.45,"tick":0.05,"riskPerShare":0.5,"riskRs":0.5,"riskPct":0.0,"notional":1.0,"margin":0.2,"stopBasis":"minPct","cap":"risk"}"#).unwrap();
+        assert_eq!(old.regime, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("regime"));
     }
 }

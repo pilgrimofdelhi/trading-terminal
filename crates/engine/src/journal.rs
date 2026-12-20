@@ -9,7 +9,7 @@ use crate::exit_plan::{Preset, TrailSpec};
 use crate::position::{ExitReason, Product};
 use crate::review::{DecidedBy, ReviewChecks};
 use crate::risk::BlockKind;
-use crate::sizing::{SizeCap, StopBasis};
+use crate::sizing::{RegimeApplied, SizeCap, StopBasis};
 
 /// Why a stop moved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -60,6 +60,9 @@ pub enum JournalEvent {
         notional: f64,
         stop_basis: StopBasis,
         cap: SizeCap,
+        /// Sized down by the market regime. Left out when not.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        regime: Option<RegimeApplied>,
     },
     /// A fill; `expected` is the price asked for, so `slippage` is what the
     /// fill cost against it (positive: worse).
@@ -148,8 +151,25 @@ mod tests {
                 r#"{"type":"signal","ts":1,"market":"index:A_NS","pdh":100.0,"close":101.5,"last":101.6,"rvol":2.5,"entryNo":1,"reason":"r"}"#,
             ),
             (
-                JournalEvent::Ticket { ts: 2, market: "index:A_NS".into(), qty: 333, entry_limit: 1001.0, stop: 986.0, sl_limit: 981.05, risk_rs: 4995.0, risk_pct: 0.4995, notional: 333333.0, stop_basis: StopBasis::Atr, cap: SizeCap::Risk },
+                JournalEvent::Ticket { ts: 2, market: "index:A_NS".into(), qty: 333, entry_limit: 1001.0, stop: 986.0, sl_limit: 981.05, risk_rs: 4995.0, risk_pct: 0.4995, notional: 333333.0, stop_basis: StopBasis::Atr, cap: SizeCap::Risk, regime: None },
                 r#"{"type":"ticket","ts":2,"market":"index:A_NS","qty":333,"entryLimit":1001.0,"stop":986.0,"slLimit":981.05,"riskRs":4995.0,"riskPct":0.4995,"notional":333333.0,"stopBasis":"atr","cap":"risk"}"#,
+            ),
+            (
+                JournalEvent::Ticket {
+                    ts: 2,
+                    market: "index:A_NS".into(),
+                    qty: 199,
+                    entry_limit: 1001.0,
+                    stop: 986.0,
+                    sl_limit: 981.05,
+                    risk_rs: 2985.0,
+                    risk_pct: 0.2985,
+                    notional: 199199.0,
+                    stop_basis: StopBasis::Atr,
+                    cap: SizeCap::Risk,
+                    regime: Some(RegimeApplied { state: crate::sizing::RegimeState::Choppy, probability: 0.71, multiplier: 0.6, full_qty: Some(333) }),
+                },
+                r#"{"type":"ticket","ts":2,"market":"index:A_NS","qty":199,"entryLimit":1001.0,"stop":986.0,"slLimit":981.05,"riskRs":2985.0,"riskPct":0.2985,"notional":199199.0,"stopBasis":"atr","cap":"risk","regime":{"state":"choppy","probability":0.71,"multiplier":0.6,"fullQty":333}}"#,
             ),
             (
                 JournalEvent::Fill { ts: 3, market: "index:A_NS".into(), position_id: "p1".into(), role: OrderRole::Entry, buy: true, qty: 10, price: 100.0, expected: Some(100.1), slippage: None },

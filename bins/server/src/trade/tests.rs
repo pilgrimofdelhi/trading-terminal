@@ -32,6 +32,7 @@ struct FakeInfo {
     events: Mutex<HashMap<String, Vec<String>>>,
     mtf: Mutex<HashMap<String, Option<f64>>>,
     rvol: Mutex<HashMap<String, f64>>,
+    regime: Mutex<Option<axum::body::Bytes>>,
 }
 
 impl MarketInfo for FakeInfo {
@@ -58,6 +59,10 @@ impl MarketInfo for FakeInfo {
     fn rvol(&self, markets: &[String]) -> HashMap<String, f64> {
         let r = self.rvol.lock().unwrap();
         markets.iter().filter_map(|m| Some((m.clone(), *r.get(m)?))).collect()
+    }
+
+    fn regime(&self) -> Option<axum::body::Bytes> {
+        self.regime.lock().unwrap().clone()
     }
 }
 
@@ -3129,4 +3134,170 @@ async fn a_range_ladder_split_off_even_places_each_leg_s_shares() {
     let o = with_entry(mbuy(B, 30, "limit", None, "intraday", None), json!({ "type": "ladder", "from": 199, "to": 181, "rungs": 3, "qtys": [5, 10, 15], "rungStop": { "mode": "pct", "value": 1 } }));
     t.trade.order(o).unwrap();
     assert_eq!(open_buys(&t, B), [(199.0, 5), (190.0, 10), (181.0, 15)]);
+}
+
+
+// ---------------------------------------------------------------- the market regime's sizing
+
+/// A regime report as regime.rs serves it: `state` most likely, as of `day`.
+fn regime_report(day: IstDate, state: &str, mult: f64) -> axum::body::Bytes {
+    let p = |s: &str| if s == state { 0.7 } else { 0.15 };
+    format!(
+        r#"{{"status":"ready","note":null,"asOf":{},"today":{{"state":"{state}","label":"x","probs":{{"up":{},"choppy":{},"down":{}}},"days":4,"typicalDays":12.0,"switchWeek":0.2,"score":50,"multiplier":{mult},"headline":"h"}},"history":[],"validation":null,"model":null,"multipliers":{{"up":1.0,"choppy":0.6,"down":0.3}}}}"#,
+        day.utc_midnight_ms(),
+        p("up"),
+        p("choppy"),
+        p("down")
+    )
+    .into()
+}
+
+const FRI: IstDate = IstDate(MON.0 - 3);
+
+/// Auto mode's entry in A at the 10:00 bar, with the switch and the report given.
+async fn auto_entry(on: bool, report: Option<axum::body::Bytes>) -> T {
+    let mut t = T::new(Settings { mode: Mode::Auto, regime_scale: on, ..Settings::default() }).await;
+    *t.info.regime.lock().unwrap() = report;
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    t
+}
+
+#[tokio::test]
+async fn auto_mode_sizes_by_the_regime_with_the_switch_on() {
+    // 1,818 shares by risk (5,000 / 2.75); × 0.6 → 1,090; × 0.3 → 545.
+    for (on, state, mult, want) in [(false, "choppy", 0.6, 1818), (false, "down", 0.3, 1818), (true, "up", 1.0, 1818), (true, "choppy", 0.6, 1090), (true, "down", 0.3, 545)] {
+        let t = auto_entry(on, Some(regime_report(FRI, state, mult))).await;
+        let p = t.position(A);
+        assert_eq!((p["status"].clone(), p["qty"].clone()), (json!("open"), json!(want)), "{on} {state}: {p}");
+        t.trade.flush().await;
+        let lines = t.journal(MON);
+        let order = lines.iter().find(|l| l["type"] == "entryOrder").unwrap();
+        let ticket = lines.iter().find(|l| l["type"] == "ticket").unwrap();
+        if on {
+            let want_regime = json!({ "state": state, "probability": 0.7, "multiplier": mult, "fullQty": 1818 });
+            assert_eq!(p["regime"], want_regime, "the position keeps it");
+            assert_eq!(order["regime"], want_regime, "the order's line");
+            assert_eq!(ticket["regime"], want_regime, "the sized plan's line");
+            assert_eq!(order["origin"], "auto");
+            let rec = crate::journal::auto::AutoJournal::new(&t.r.dir, None, Arc::new(tradoor_brokers::now_ms)).fresh().records[0].clone();
+            assert_eq!(rec.regime.map(|g| g.words()).as_deref(), Some(format!("Regime: {} ×{}", tradoor_engine::RegimeState::parse(state).unwrap().name(), mult).as_str()), "the Journal says it");
+            // Its working entry order said it too, before the fill: the orders list's row.
+        } else {
+            assert!(p.get("regime").is_none(), "off: nothing recorded: {p}");
+            assert!(order.get("regime").is_none() && ticket.get("regime").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn auto_mode_sizes_at_one_without_a_regime_in_force() {
+    let short: axum::body::Bytes = r#"{"status":"short","note":"more history","asOf":1,"today":null,"history":[],"validation":null,"model":null,"multipliers":{"up":1,"choppy":0.6,"down":0.3}}"#.into();
+    let cases = [
+        ("missing", None),
+        ("short", Some(short)),
+        // Mon 7th: Tue, Wed, Thu, Fri, Mon is five trading days old.
+        ("stale", Some(regime_report(IstDate(MON.0 - 7), "down", 0.3))),
+        // Today's, during today's session: of a close still to come.
+        ("future", Some(regime_report(MON, "down", 0.3))),
+        ("unreadable", Some(axum::body::Bytes::from_static(b"{\"status\":\"ready\"}"))),
+    ];
+    for (why, report) in cases {
+        let t = auto_entry(true, report).await;
+        let p = t.position(A);
+        assert_eq!(p["qty"], 1818, "{why}: the rules' own size");
+        assert!(p.get("regime").is_none(), "{why}");
+        assert!(t.trade.regime_in_force().is_err(), "{why}");
+    }
+    // Three trading days old still sizes (Wed 9th → Thu, Fri, Mon).
+    let t = auto_entry(true, Some(regime_report(IstDate(MON.0 - 5), "down", 0.3))).await;
+    assert_eq!(t.position(A)["qty"], 545);
+}
+
+#[tokio::test]
+async fn a_confirm_ticket_is_sized_by_the_regime_and_never_above_it() {
+    let mut t = T::new(Settings { mode: Mode::Confirm, regime_scale: true, ..Settings::default() }).await;
+    *t.info.regime.lock().unwrap() = Some(regime_report(FRI, "choppy", 0.6));
+    t.plan(&[(A, ItemMode::Inherit, ItemProduct::Auto)]).await;
+    t.breakout_a().await;
+    let tk = t.trade.tickets_view()[0].clone();
+    assert_eq!(tk["qty"], 1090);
+    assert_eq!(tk["regime"]["state"], "choppy");
+    assert_eq!(tk["regime"]["fullQty"], 1818);
+    // More than the scaled ticket is refused; the ticket's own is placed, with the regime kept.
+    let id = tk["id"].as_str().unwrap().to_string();
+    assert_eq!(t.trade.confirm(&id, Some(1818)).unwrap_err().0, axum::http::StatusCode::BAD_REQUEST);
+    t.trade.confirm(&id, None).unwrap();
+    let p = t.position(A);
+    assert_eq!((p["qty"].clone(), p["regime"]["multiplier"].clone()), (json!(1090), json!(0.6)));
+    // A manual order the ticket sized by the regime (Size by risk) keeps the regime with its working order and position;
+    // one sized by hand does not.
+    t.tick(B, 10, 6, 0, 200.0).await;
+    let o = t.trade.order(ManualOrder { regime_sized: true, ..mbuy(B, 50, "limit", Some(195.0), "intraday", Some(190.0)) }).unwrap();
+    let id = o["orderId"].as_str().unwrap().to_string();
+    let row = t.trade.orders_view().as_array().unwrap().iter().find(|r| r["id"] == id.as_str()).cloned().unwrap();
+    assert_eq!(row["regime"]["state"], "choppy", "{row}");
+    assert!(row["regime"].get("fullQty").is_none(), "the web's sizing: the full size is not the server's to say");
+    let o = t.trade.order(mbuy(B, 50, "limit", Some(194.0), "intraday", Some(190.0))).unwrap();
+    let row = t.trade.orders_view().as_array().unwrap().iter().find(|r| r["id"] == o["orderId"]).cloned().unwrap();
+    assert!(row["regime"].is_null(), "{row}");
+}
+
+#[tokio::test]
+async fn the_switch_is_the_owners_and_survives_a_restart() {
+    use axum::http::HeaderMap;
+    use tradoor_brokers::BoxFuture;
+
+    use super::api::{router, Auth, TradeApi};
+    use crate::brokers::Caller;
+
+    let mut t = T::new(settings(Mode::Confirm)).await;
+    let auth: Auth = Arc::new(|h: HeaderMap| -> BoxFuture<'static, (Caller, Option<String>)> {
+        let who = h.get("x-who").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        Box::pin(async move {
+            match who.as_str() {
+                "owner" => (Caller::Owner, Some("owner-account-0000".to_string())),
+                "other" => (Caller::Account, Some("other-account-0000".to_string())),
+                _ => (Caller::Anonymous, None),
+            }
+        })
+    });
+    let app: axum::Router = axum::Router::new().nest("/api/trade", router(TradeApi { trade: t.trade.clone(), auth }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = reqwest::Client::new();
+    let url = format!("http://{addr}/api/trade/settings");
+    let put = |who: Option<&str>, body: Value| {
+        let mut r = http.put(&url).header("content-type", "application/json").body(body.to_string());
+        if let Some(w) = who {
+            r = r.header("x-who", w);
+        }
+        r.send()
+    };
+    // Off unless turned on.
+    let s: Value = http.get(&url).header("x-who", "owner").send().await.unwrap().text().await.unwrap().parse().unwrap();
+    assert_eq!(s["regimeScale"], false);
+    // Nobody but the owner turns it on.
+    assert_eq!(put(None, json!({ "regimeScale": true })).await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(put(Some("other"), json!({ "regimeScale": true })).await.unwrap().status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(!t.trade.settings().regime_scale);
+    // The owner's switch alone: nothing else moves.
+    let before = t.trade.settings();
+    let res = put(Some("owner"), json!({ "regimeScale": true })).await.unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    assert_eq!(res.text().await.unwrap().parse::<Value>().unwrap()["regimeScale"], true);
+    assert_eq!(t.trade.settings(), Settings { regime_scale: true, ..before.clone() });
+    assert_eq!(put(Some("owner"), json!({ "regimeScale": "yes" })).await.unwrap().status(), reqwest::StatusCode::BAD_REQUEST);
+    // A full settings save that leaves it out keeps it.
+    let mut full = serde_json::to_value(&before).unwrap();
+    full.as_object_mut().unwrap().remove("regimeScale");
+    full["riskPct"] = json!(0.4);
+    assert_eq!(put(Some("owner"), full).await.unwrap().status(), reqwest::StatusCode::OK);
+    assert!(t.trade.settings().regime_scale);
+    // Kept across a restart.
+    t.trade.flush().await;
+    t.trade = T::open_trade(&t.r, t.info.clone());
+    assert!(t.trade.settings().regime_scale);
+    assert_eq!(t.trade.settings().risk_pct, 0.4);
 }

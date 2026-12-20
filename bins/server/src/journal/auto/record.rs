@@ -167,6 +167,10 @@ pub struct TradeRecord {
     pub linked: Option<String>,
     pub timeline: Vec<Moment>,
     pub fills: Vec<FillRow>,
+    /// Sized down by the market regime ("Scale risk by market regime" on): the
+    /// regime at the decision, from the entry order's line (or the ticket's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regime: Option<tradoor_engine::RegimeApplied>,
 }
 
 impl TradeRecord {
@@ -692,6 +696,7 @@ impl PaperBuilder {
             rvol: order.as_ref().and_then(|o| f(o, "rvol")).or_else(|| signal.as_ref().and_then(|x| f(x, "rvol"))),
             pdh: order.as_ref().and_then(|o| f(o, "pdh")).or_else(|| signal.as_ref().and_then(|x| f(x, "pdh"))),
             entry_no: order.as_ref().and_then(|o| o.get("entryNo")?.as_u64()).or_else(|| signal.as_ref().and_then(|x| x.get("entryNo")?.as_u64())).map(|n| n as u32),
+            regime: order.as_ref().and_then(|o| o.get("regime")).or_else(|| ticket.as_ref().and_then(|x| x.get("regime"))).and_then(|v| serde_json::from_value(v.clone()).ok()),
             ..TradeRecord::default()
         };
         if let Some(sg) = &signal {
@@ -707,6 +712,10 @@ impl PaperBuilder {
                 _ => "manual order",
             };
             r.note(ts(o), "order", format!("Entry order: {} at {}, stop {} — {how}", f(o, "qty").unwrap_or(0.0), inr(f(o, "limit").unwrap_or(0.0)), inr(f(o, "stop").unwrap_or(0.0))));
+        }
+        if let Some(g) = r.regime {
+            let of = g.full_qty.filter(|&n| n as f64 != qty).map(|n| format!(": {qty} shares instead of {n}")).unwrap_or_default();
+            r.note(order.as_ref().map_or(t, ts), "regime", format!("{}{of} ({:.0}% likely)", g.words(), g.probability * 100.0));
         }
         let slip = expected.map(|e| format!(" (limit {}, {} a share)", inr(e), rs(price - e))).unwrap_or_default();
         r.note(t, "fill", format!("Bought {qty} at {}{slip}", inr(price)));

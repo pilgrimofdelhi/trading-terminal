@@ -444,6 +444,7 @@ impl VariantSim {
                 margin: notional / self.cfg.mis_leverage,
                 stop_basis: tradoor_engine::StopBasis::Manual,
                 cap,
+                regime: None,
             };
             self.counters.stops_placed += 1;
             let meta = EntryMeta { above_pdh_pct: (trigger / c.pdh - 1.0) * 100.0, entry_no: 1, ..meta.clone() };
