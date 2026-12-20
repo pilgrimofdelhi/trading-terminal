@@ -403,7 +403,7 @@ pub const RULES: &[(&str, &str, &str, &str, Rule)] = &[
     }),
     ("pocket-pivot", "Minervini", "Pocket pivot", "An up day above the 50-day average on more volume than any down day of the 10 days before.", |c| {
         let n = c.s.len();
-        let downs = c.s[n.checked_sub(11)?..n - 1].windows(2).filter(|w| w[1].close < w[0].close).map(|w| w[1].volume).fold(0.0, f64::max);
+        let downs = c.s[n.checked_sub(12)?..n - 1].windows(2).filter(|w| w[1].close < w[0].close).map(|w| w[1].volume).fold(0.0, f64::max);
         let r = c.vol_ratio(50)?;
         (c.last().close > c.prev().close && c.last().volume > downs && c.last().close > sma(c.s, 50, 0)?).then(|| (r, format!("{r:.1}× volume")))
     }),

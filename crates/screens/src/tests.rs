@@ -303,3 +303,22 @@ fn the_live_output_is_what_it_was_before_the_move() {
     assert_eq!(counts.iter().find(|c| c.0 == "trend-template"), Some(&("trend-template", 46)), "{counts:?}");
     assert_eq!((json.len(), format!("{h:#x}")), (279_142, "0x4e6a253163bc3598".to_string()), "{counts:?}");
 }
+
+#[test]
+fn a_pocket_pivot_weighs_every_down_day_of_the_ten_before() {
+    // Rising, above its 50-day average; a heavy down day exactly 10 sessions before today.
+    let mut closes: Vec<f64> = (0..70).map(|i| 100.0 + i as f64 * 0.5).collect();
+    let n = closes.len();
+    closes[n - 11] = closes[n - 12] - 1.0;
+    let mut b = bars(&closes, 100_000.0);
+    b[n - 11].volume = 300_000.0;
+    b[n - 1].volume = 200_000.0;
+    assert!(!hit(&run(&[listed(&b)], None), "pocket-pivot"), "less volume than the down day 10 sessions back");
+    // The same heavy down day 11 sessions back is outside the window.
+    let mut closes2: Vec<f64> = (0..70).map(|i| 100.0 + i as f64 * 0.5).collect();
+    closes2[n - 12] = closes2[n - 13] - 1.0;
+    let mut b2 = bars(&closes2, 100_000.0);
+    b2[n - 12].volume = 300_000.0;
+    b2[n - 1].volume = 200_000.0;
+    assert!(hit(&run(&[listed(&b2)], None), "pocket-pivot"), "the down day 11 sessions back no longer counts");
+}
