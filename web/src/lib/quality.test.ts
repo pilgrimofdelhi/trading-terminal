@@ -46,7 +46,7 @@ Deno.test('plain words: tone, tooltip, bar, why it is hidden', () => {
   assertEquals(barWidth(0), 2);
   assertEquals(barWidth(95), 100);
   assertEquals(hiddenNote(head), null);
-  assert(hiddenNote({ ...head, lift: false, verdict: 'no-lift' })!.includes('hidden'));
+  assert(hiddenNote({ ...head, lift: false, verdict: 'no-lift' })!.includes('Not proven'));
   assert(hiddenNote({ ...head, lift: false, verdict: 'too-few' })!.includes('not enough history'));
   assert(hiddenNote({ ...head, lift: false, verdict: 'training' })!.includes('worked out'));
   assertEquals(hiddenNote(null), null, 'not the owner: nothing said');
@@ -54,7 +54,8 @@ Deno.test('plain words: tone, tooltip, bar, why it is hidden', () => {
 
 Deno.test('the CSV gets Quality only when it is shown', () => {
   assertEquals(csvQuality(screen), { 'index:ABB_NS': 41.5 });
-  assertEquals(csvQuality({ ...screen, lift: false }), undefined);
+  assertEquals(csvQuality({ ...screen, lift: false, verdict: 'no-lift' }), { 'index:ABB_NS': 41.5 }, 'shown unproven: in the CSV too');
+  assertEquals(csvQuality({ ...screen, lift: false, verdict: 'too-few' }), undefined);
   assertEquals(csvQuality(null), undefined);
 });
 

@@ -5,7 +5,7 @@
  * reasons in plain words. Loaded with the panels that show them.
  */
 import { createResource, For, Show } from 'solid-js';
-import { againstLine, barWidth, HOW, pct, qualityOfMarket, TECH, tipOf, toneOf, type QualityHead, type QualityRow } from '../lib/quality';
+import { againstLine, barWidth, HOW, pct, qualityOfMarket, qualityShown, TECH, tipOf, toneOf, type QualityHead, unproven, UNPROVEN, type QualityRow } from '../lib/quality';
 import './quality.css';
 
 /** A row's Quality: a bar and the figure; a dash where the stock is not scored. */
@@ -55,15 +55,18 @@ export default function SetupQuality(props: { market: string }) {
       {(g) => (
         <div class="q-360">
           <Show
-            when={g().lift}
+            when={qualityShown(g())}
             fallback={
               <p class="q-360-line dim">
-                Setup quality: hidden — past setups gave no reliable edge.
+                Setup quality: hidden — not enough history yet to judge setups.
               </p>
             }
           >
             <p class="q-360-line">
               <span class="q-360-label">Setup quality</span>
+              <Show when={unproven(g())}>
+                <span class="q-unproven" data-tip={UNPROVEN} aria-label={UNPROVEN}>Not proven</span>
+              </Show>
               <QualityCell row={g().best} base={g().baseRate} />
               <span class="q-360-why">{g().best.line || 'No single reason stands out'}</span>
             </p>

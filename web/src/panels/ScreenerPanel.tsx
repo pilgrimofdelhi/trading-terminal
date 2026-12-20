@@ -20,7 +20,7 @@ import { tl } from '../lib/i18n';
 import { eodNote, eodTip, type Provisional } from '../lib/eod-note';
 import { useDismiss } from '../lib/dismiss';
 import { errorText } from '../lib/api';
-import { csvQuality, hiddenNote, qualityOfScreen } from '../lib/quality';
+import { csvQuality, hiddenNote, qualityOfScreen, qualityShown } from '../lib/quality';
 import { HowQuality, QualityCell } from '../components/QualityParts';
 
 export interface ScreenHit {
@@ -119,7 +119,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
     const got = quality.error ? null : quality.latest;
     return got && got.id === screen()?.id && props.panel.exchange === 'nse' ? got.head : null;
   };
-  const qOn = () => !!qual()?.lift;
+  const qOn = () => qualityShown(qual());
   const [sector, setSector] = createSignal('');
   // Every sector any screen found a stock in today, so the list is the same whichever screen is open.
   const sectorsHere = createMemo(() => [...new Set((got()?.screens ?? []).flatMap((s) => s.hits.map((h) => h.sector)).filter((s): s is string => !!s))].sort());

@@ -138,9 +138,18 @@ export const sureOf = (f: { sure?: number[] }, i: number): number => {
 
 export const barWidth = (q: number): number => Math.max(2, Math.min(100, (q / 80) * 100));
 
-/** Why the column is not there, or null when it is. */
+/** Shown: a proven edge, or (the owner's choice) one the check did not prove, with a warning. */
+export const qualityShown = (head: QualityHead | null): boolean => !!head && (head.lift || head.verdict === 'no-lift');
+
+/** Shown though the check found no edge: every figure carries this warning. */
+export const unproven = (head: QualityHead | null): boolean => !!head && !head.lift && head.verdict === 'no-lift';
+
+export const UNPROVEN = 'Not proven: in past years these scores did not pick better setups than chance. A rough guide only.';
+
+/** Why the column is not there (or, shown unproven, the warning), or null when it is shown proven. */
 export function hiddenNote(head: QualityHead | null): string | null {
   if (!head || head.lift) return null;
+  if (head.verdict === 'no-lift') return UNPROVEN;
   if (head.verdict === 'training') return 'Setup quality is being worked out (it reads every list since 2020): it shows here once checked.';
   if (head.verdict === 'too-few') return 'Setup quality is hidden: not enough history yet to judge setups.';
   return 'Setup quality is hidden: in past years it did not pick better setups than chance, so it would mislead.';
@@ -148,7 +157,7 @@ export function hiddenNote(head: QualityHead | null): string | null {
 
 /** The CSV's Quality column: each market's figure, for the markets with one. */
 export function csvQuality(head: ScreenQuality | null): Record<string, number> | undefined {
-  if (!head?.lift) return undefined;
+  if (!head || !qualityShown(head)) return undefined;
   const out: Record<string, number> = {};
   for (const [m, r] of Object.entries(head.rows)) if (num(r.q)) out[m] = r.q;
   return out;

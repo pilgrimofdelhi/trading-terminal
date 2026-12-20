@@ -46,3 +46,4 @@
 .el-qswitch { display: flex; align-items: center; gap: 8px; }
 /* The Quality ≥ X table's mark beside a clearly better or worse cell: its meaning not by colour alone. */
 .q-sure { font-size: .8em; }
+.q-unproven { font-size: 0.85em; color: var(--bear); border: 1px solid color-mix(in oklab, var(--bear) 45%, var(--surface)); border-radius: 3px; padding: 0 4px; }
