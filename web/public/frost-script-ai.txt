@@ -84,6 +84,9 @@ delivery delivered      an NSE stock's delivery that day (no Pine twin): the sha
                         percent and summed shares; a shorter bar: its day's. na on
                         a day not given yet (today until the evening) and on any
                         other market. Not in an alert's script.
+close("clock")          the page's time now (ms since 1970 UTC) on an Indian
+                        stock's newest bar; na on other bars and markets. Pine's
+                        timenow there alone
 
 SETTINGS (at the top level)
 
@@ -363,7 +366,7 @@ than the chart's (request.security_lower_tf); delta or cvd on a timeframe;
 strategy.* beyond the orders above
 (pyramiding, several named entries at once, partial exits, strategy.equity and
 the trade lists); alert.freq_* (an alert is told once a closed bar);
-timenow and the clock (use the newest bar's time instead); polyline.*;
+timenow and the clock but on an Indian stock's newest bar (close("clock"); elsewhere use the newest bar's time); polyline.*;
 matrix.* and map.*; str.* functions other than str.tostring; syminfo.* other
 than the price step; text lists; methods and types of your own; imports.
 

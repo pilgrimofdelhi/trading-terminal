@@ -8,7 +8,7 @@
  */
 import { fold_candles, timeframe_info } from '../wasm/pkg/tradoor_wasm.js';
 import { listing } from '../lib/catalog-wire';
-import { parseMarket, ratioLegs, sessionAnchor } from '../lib/markets';
+import { parseMarket, ratioLegs, sessionAnchor, stockExchange } from '../lib/markets';
 import { sectorIndexOf } from './sector-index';
 import { nativeOf } from '../lib/native';
 import { resolveOther } from '../lib/other-markets';
@@ -120,9 +120,13 @@ export class OtherMarkets {
 
   private async load(name: string, h: Held): Promise<void> {
     // The first bar in view's open time, on every bar: where a line from 0% starts.
-    if (name === 'visible') {
+    // `clock`: the page's time now on the newest bar of an Indian stock's chart, na elsewhere (no
+    // bars, no newest: a typed array lets the write at -1 go):
+    // Pocket Pivot Volume works out how far NSE's session has gone from it (sources/ppv.frost).
+    if (name === 'visible' || name === 'clock') {
       h.served = {
-        columns: (time, out, at) => out.fill(this.host.visible(), at + 3 * time.length, at + 4 * time.length),
+        columns: (time, out, at) =>
+          name === 'clock' ? stockExchange(this.chart) && (out[at + 4 * time.length - 1] = Date.now()) : out.fill(this.host.visible(), at + 3 * time.length, at + 4 * time.length),
         stop: () => undefined,
       };
       this.host.due();

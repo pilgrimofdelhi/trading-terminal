@@ -32,6 +32,7 @@ import keylevels from '../../../crates/frost-script/sources/keylevels.frost?raw'
 import macd from '../../../crates/frost-script/sources/macd.frost?raw';
 import moon from '../../../crates/frost-script/sources/moon.frost?raw';
 import obv from '../../../crates/frost-script/sources/obv.frost?raw';
+import ppv from '../../../crates/frost-script/sources/ppv.frost?raw';
 import ribbon from '../../../crates/frost-script/sources/ribbon.frost?raw';
 import rsi from '../../../crates/frost-script/sources/rsi.frost?raw';
 import sessions from '../../../crates/frost-script/sources/sessions.frost?raw';
@@ -73,7 +74,51 @@ export const SOURCES: Record<string, { name: string; source: string }> = {
  * Stonky's own scripts the picker offers beside the built-in indicators, by id
  * (an id with a dot is never one the server gives): what the picker lists, and their text.
  */
-export const BUILT_IN: Record<string, { name: string; about: string; keywords: string; where: string; category?: Category }> = {
+export const BUILT_IN: Record<string, { name: string; about: string; keywords: string; where: string; category?: Category; hints?: Record<string, string> }> = {
+  'tradoor.ppv': {
+    name: 'Pocket Pivot Volume',
+    where: 'own pane',
+    category: 'Flow and positioning',
+    about: 'Volume bars where only the days that matter stand out, the rest grey: blue for a pocket pivot (an up day on more volume than any down day of the last 10 trading days), green and red for up and down days above the 50-day average volume, orange for dried-up volume (a fifth of the average or less, Q and Y on the quarter’s and year’s lowest). On daily charts HVE, HVY and HVQ label the highest volume ever, in a year and in a quarter (IPO on the listing day). A purple square marks a Bull Snort (3× average volume, closing high and up); a faint band a 5% move on over 5 lakh shares. A table gives relative volume, turnover in ₹ crore, the up/down volume ratio and, while NSE is open, the projected day’s volume. Colours follow the theme. A Frost Script.',
+    keywords: 'pocket pivot volume ppv minervini o neil kell bull snort dry up dryup low volume hve hvy hvq highest volume ever ipo relative volume rvol buzz turnover crore up down ratio projected volume power volume nse frost script',
+    hints: {
+      upBy: 'What makes a day an up day: a close above the day before’s close (usual), or above its own open',
+      maLen: 'Days in the average volume that green, red and orange are measured against',
+      showMa: 'Draw the average as a line. Off, its value still shows in the legend',
+      lookback: 'A pocket pivot is an up day on more volume than every down day of this many days before it',
+      dryFrac: 'Orange when the day’s volume is at or under this share of the average: 0.2 is a fifth of it',
+      showQY: 'A small Q over the lowest volume of the last quarter (63 days), Y of the last year (252 days), once the day has closed',
+      hvMode: 'Labels on daily and longer charts: HVE the highest volume ever, HVY in over a year, HVQ in over a quarter. The latest of each, every one, or none',
+      hvVolume: 'Write the day’s volume in the label',
+      hvPct: 'Write the day’s volume as a percent of the average in the label',
+      ipoFirst: 'Call the first day on the chart IPO rather than HVE. Turn off where the chart’s history starts after the listing',
+      hvColour: 'Give the highest-volume days colours of their own (the theme’s climax and line colours)',
+      hvDown: 'Colour highest-volume down days too, not up days alone',
+      showSnort: 'Oliver Kell’s Bull Snort: volume at several times its average, a close in the top 35% of the day’s range and above the day before',
+      snortMult: 'How many times its average volume a Bull Snort needs',
+      snortLen: 'Days in the average a Bull Snort is measured against',
+      snortBg: 'Shade the pane faintly behind a Bull Snort',
+      showPower: 'Shade a day of big volume and a big move: up in the up colour, down in the down colour',
+      powerShares: 'The shares a day must trade over to count as power volume',
+      powerMove: 'How far the close must move from the day before’s, in percent',
+      powerDown: 'Shade falling days too, not rising days alone',
+      paint: 'Colour the price candles as their volume bars: pocket pivots alone, or every coloured bar',
+      numbers: 'Volumes as lakh and crore (12.5 L, 2.5 Cr) or thousands, millions and billions',
+      tablePos: 'Where the table sits in the pane',
+      tableAcross: 'Lay the table out across the pane instead of down it',
+      showRvol: 'Today’s volume against the average',
+      rvolAs: '× times the average, % of it, or volume buzz: how far above (+) or below (−) it, in percent',
+      rvolNow: 'Count today in the average. Off, today is measured against the days before it',
+      rvolHigh: 'Relative volume at or above this shows in the signal colour',
+      showTurnover: 'Today’s traded value, close × volume, and its average, in ₹ crore',
+      turnLen: 'Days in the average turnover',
+      turnBy: 'SMA: the average of close × volume. VWAP: of the day’s typical price (high + low + close ÷ 3) × volume',
+      thinCr: 'An average turnover under this, in ₹ crore a day, shows in the down colour: hard to trade in size',
+      showUd: 'Volume on up days over volume on down days: above 1 more is bought on up days',
+      udLen: 'Days the up/down volume ratio adds up',
+      showProj: 'On the daily chart while NSE is open: today’s volume so far ÷ the share of the 09:15–15:30 session gone, and that against the average. Early in the day it runs high',
+    },
+  },
   'tradoor.emaribbon': {
     name: 'EMA Ribbon',
     where: 'on candles',
@@ -190,7 +235,7 @@ export const BUILT_IN: Record<string, { name: string; about: string; keywords: s
   },
 };
 
-export const SCRIPTS: Record<string, string> = { 'tradoor.cvdaggregated': cvdaggregated, 'tradoor.aggregatedvolume': aggregatedvolume, 'tradoor.aggregatedliquidations': aggregatedliquidations, 'tradoor.aggregatedfunding': aggregatedfunding, 'tradoor.longshortratio': longshortratio, 'tradoor.coinbasepremium': coinbasepremium, 'tradoor.delivery': delivery, 'tradoor.expmove': expmove, 'tradoor.rsindex': rsindex, 'tradoor.emaribbon': emaribbon, 'tradoor.dpz': dpz, 'tradoor.rsiribbon': rsiribbon, 'tradoor.trendstrength': trendstrength, 'tradoor.flowmarks': flowmarks, 'tradoor.fvg': fvg, 'tradoor.obv': obv, 'tradoor.emacross': emacross, 'tradoor.smacross': smacross };
+export const SCRIPTS: Record<string, string> = { 'tradoor.cvdaggregated': cvdaggregated, 'tradoor.aggregatedvolume': aggregatedvolume, 'tradoor.aggregatedliquidations': aggregatedliquidations, 'tradoor.aggregatedfunding': aggregatedfunding, 'tradoor.longshortratio': longshortratio, 'tradoor.coinbasepremium': coinbasepremium, 'tradoor.delivery': delivery, 'tradoor.expmove': expmove, 'tradoor.rsindex': rsindex, 'tradoor.emaribbon': emaribbon, 'tradoor.dpz': dpz, 'tradoor.rsiribbon': rsiribbon, 'tradoor.trendstrength': trendstrength, 'tradoor.flowmarks': flowmarks, 'tradoor.fvg': fvg, 'tradoor.obv': obv, 'tradoor.ppv': ppv, 'tradoor.emacross': emacross, 'tradoor.smacross': smacross };
 
 /** One of them, as the Community gives a script; not found, as it says so. */
 export function builtIn(id: string): CommunityScript & { source: string } {
@@ -209,7 +254,7 @@ export const UNWRITTEN: Record<string, string> = {
 };
 
 /** To start from in the editor: the built-ins, and Stonky's own scripts. */
-export const EXAMPLES: { name: string; source: string }[] = [...Object.values(SOURCES), { name: 'CVD Aggregated', source: cvdaggregated }, { name: 'Aggregated Volume', source: aggregatedvolume }, { name: 'Aggregated Liquidations', source: aggregatedliquidations }, { name: 'Aggregated Funding', source: aggregatedfunding }, { name: 'Long/Short Ratio', source: longshortratio }, { name: 'Coinbase Premium', source: coinbasepremium }, { name: 'Delivery %', source: delivery }, { name: 'Relative strength vs index', source: rsindex }, { name: 'EMA Ribbon', source: emaribbon }, { name: 'Dynamic Price Zones (DPZ)', source: dpz }, { name: 'RSI Ribbon', source: rsiribbon }, { name: 'Trend Strength', source: trendstrength }, { name: 'On-Balance Volume', source: obv }, { name: 'FVG Order Blocks', source: fvg }, { name: 'EMA Cross', source: emacross }, { name: 'SMA Cross', source: smacross }];
+export const EXAMPLES: { name: string; source: string }[] = [...Object.values(SOURCES), { name: 'CVD Aggregated', source: cvdaggregated }, { name: 'Aggregated Volume', source: aggregatedvolume }, { name: 'Aggregated Liquidations', source: aggregatedliquidations }, { name: 'Aggregated Funding', source: aggregatedfunding }, { name: 'Long/Short Ratio', source: longshortratio }, { name: 'Coinbase Premium', source: coinbasepremium }, { name: 'Delivery %', source: delivery }, { name: 'Relative strength vs index', source: rsindex }, { name: 'EMA Ribbon', source: emaribbon }, { name: 'Dynamic Price Zones (DPZ)', source: dpz }, { name: 'RSI Ribbon', source: rsiribbon }, { name: 'Trend Strength', source: trendstrength }, { name: 'On-Balance Volume', source: obv }, { name: 'Pocket Pivot Volume', source: ppv }, { name: 'FVG Order Blocks', source: fvg }, { name: 'EMA Cross', source: emacross }, { name: 'SMA Cross', source: smacross }];
 
 export const NEW_FORMULA = `// My indicator
 // Lines that start with // are notes. Each line below is worked out on every bar.

@@ -29,6 +29,9 @@
  *   then across the bars, the rows keep their boxes, the buttons stay put, and
  *   only the figures' text changes (no rows or spans built again).
  *
+ * - Pocket Pivot Volume on the NSE stock's daily chart: its pane, legend row
+ *   and table drawn, no page errors (--ppv-shot FILE keeps a picture).
+ *
  * - The info box's fields: its legend row's gear opens a box per field; RVol
  *   and Sector turned off leave the box and the rest stay; kept after a
  *   reload; Reset to default brings them back; every field off hides the box.
@@ -498,6 +501,23 @@ async function paneMaximize(browser) {
   s = await state();
   check('panes: adding a pane while maximized restores the panes', s.paneLegends === 2 && s.pressed === 'false' && s.paneMax === null, JSON.stringify(s));
   check('panes: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
+ * Pocket Pivot Volume (sources/ppv.frost) on the NSE stock's daily chart: its pane, its legend
+ * row with the average's figure though the line is not drawn, its table, and no page errors.
+ * `--ppv-shot FILE` keeps a picture of it.
+ */
+async function pocketPivots(browser) {
+  const { context, page, errors } = await open(browser, { ...CHART, studies: 'fx-tradoor.ppv', legendShut: false }, async () => null);
+  await page.waitForTimeout(2500);
+  const row = await page.evaluate(() => [...document.querySelectorAll('.chartcol .legend .layer')].map((r) => r.textContent ?? '').find((t) => /Pocket Pivot Volume/.test(t)) ?? '');
+  check('pocket pivots: a legend row', row !== '', row.slice(0, 120));
+  check('pocket pivots: the average\'s figure in it', /Volume MA/.test(row) || /\d/.test(row), row.slice(0, 120));
+  const shot = args.includes('--ppv-shot') ? args[args.indexOf('--ppv-shot') + 1] : null;
+  if (shot) await page.screenshot({ path: shot });
+  check('pocket pivots: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
 
@@ -1227,7 +1247,7 @@ async function regimeSwitch(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

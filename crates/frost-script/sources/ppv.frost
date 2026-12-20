@@ -1,0 +1,229 @@
+// Pocket Pivot Volume
+// Volume bars where only the days that matter stand out; every other bar is a
+// quiet grey. Stonky's own workings of the usual pocket-pivot volume colours.
+// - Blue (themesignal): a pocket pivot, an up day on more volume than any down
+//   day of the last 10 trading days (5 or 20 in the settings), as Stonky's
+//   Quality check counts it (crates/quality features.rs pocket_pivot). Needs
+//   that many days and one more before it; a window with no down day takes any
+//   up day with volume. Equal volume is not more.
+// - Green and red (themebull2, themebear2): an up or a down day above the
+//   volume's 50-day average.
+// - Orange (themequiet): dried-up volume, at or under a fifth of the average
+//   (0.2 ×, in the settings), or the lowest of the last quarter (63 days, a "Q"
+//   above it) or year (252 days, "Y"), marked once the day has closed.
+// - Up and down: the close against the day before's, or against the open.
+// - Labels on daily and longer bars: HVE the highest volume of all the loaded
+//   history (IPO on the first day, the listing, when it is the highest), HVY
+//   the highest in over a year (252 days), HVQ in over a quarter (63 days);
+//   the latest of each or every one, with the volume and its % of average.
+// - Bull Snort (Oliver Kell): volume 3 × its 50-day average or more, a close
+//   in the top 35% of the day's range and above the day before's: a small
+//   purple square under the bar, and a faint purple background if asked.
+// - Power volume: over 5 lakh shares on a 5% move: a faint up or down band.
+// - Table: relative volume, today's turnover and its average in ₹ crore, the
+//   up/down volume ratio, and, on the daily chart while NSE is open (09:15 to
+//   15:30 IST, by close("clock"), the page's time now), the projected volume
+//   (so far ÷ the share of the session gone) and its relative volume.
+// Colours are the theme's (Settings, Theme, Indicator colours).
+pane own
+input upBy = "Previous close" from "Previous close", "Open" "Up day: close above"
+input maLen = 50 min 2 max 500 "Average length"
+input showMa = false "Draw the average line"
+input lookback = "10" from "5", "10", "20" "Pocket pivot: days back"
+input dryFrac = 0.2 min 0.05 max 0.9 step 0.05 "Dry volume at or under (× average)"
+input showQY = true "Mark lowest of quarter (Q) and year (Y)"
+input hvMode = "Latest only" from "Latest only", "All", "Off" "Highest-volume labels"
+input hvVolume = true "Labels: show the volume"
+input hvPct = false "Labels: show % of average"
+input ipoFirst = true "First day loaded is the listing (IPO)"
+input hvColour = false "Colour highest-volume bars"
+input hvDown = false "…on down days too"
+input showSnort = true "Bull Snort square"
+input snortMult = 3 min 1 max 20 step 0.5 "Bull Snort: × average"
+input snortLen = 50 min 2 max 500 "Bull Snort: average length"
+input snortBg = false "Bull Snort background"
+input showPower = true "Power volume background"
+input powerShares = 500000 min 0 max 1000000000 step 10000 "Power volume: shares over"
+input powerMove = 5 min 0.5 max 50 step 0.5 "Power volume: move % at least"
+input powerDown = true "Power volume: down days too"
+input paint = "Off" from "Off", "Pocket pivots", "All signal bars" "Colour the candles"
+input numbers = "Indian (L, Cr)" from "Indian (L, Cr)", "International (K, M, B)" "Number style"
+input tablePos = "top right" from "top left", "top center", "top right", "bottom left", "bottom center", "bottom right" "Table position"
+input tableAcross = false "Table across (not down)"
+input showRvol = true "Table: relative volume"
+input rvolAs = "×" from "×", "%", "Volume buzz" "Relative volume as"
+input rvolNow = false "Relative volume: today in the average"
+input rvolHigh = 1.5 min 1 max 20 step 0.1 "Relative volume: high at ×"
+input showTurnover = true "Table: turnover (₹ crore)"
+input turnLen = "50" from "10", "20", "50" "Average turnover: days"
+input turnBy = "SMA" from "SMA", "VWAP" "Average turnover: method"
+input thinCr = 1 min 0 max 10000 step 0.5 "Thin below ₹ crore a day"
+input showUd = true "Table: up/down volume ratio"
+input udLen = 50 min 5 max 500 "Up/down ratio: days"
+input showProj = true "Table: projected volume (live)"
+
+daily = interval >= 86400000
+prev = upBy == "Open" ? open : close[1]
+isUp = close > prev
+isDown = close < prev
+ma = sma(volume, maLen)
+title("Pocket Pivot Volume")
+
+// ---- pocket pivot: more than the most any down day of the window traded
+look = lookback == "5" ? 5 : lookback == "20" ? 20 : 10
+downVol = isDown ? volume : 0
+before = downVol[1]
+// A length is the same on every bar: each of the three, and the one chosen.
+mostDown = look == 5 ? highest(before, 5) : look == 20 ? highest(before, 20) : highest(before, 10)
+// The window's days and the close before the first of them.
+ppv = isUp and bar > look and volume > mostDown
+
+// ---- above the average, and dried up
+loud = volume > ma
+dry = volume > 0 and volume <= ma * dryFrac
+// Lower than every day of the quarter (63 days) or year (252) it ends.
+lowQ = volume > 0 and bar >= 62 and volume < lowest(volume[1], 62)
+lowY = volume > 0 and bar >= 251 and volume < lowest(volume[1], 251)
+
+// ---- the highest volumes: all the history, a year, a quarter (each before it)
+state most = 0
+hve = volume > most
+most = max(most, nz(volume))
+yearBefore = highest(volume[1], 252)
+quarterBefore = highest(volume[1], 63)
+hvy = not hve and bar >= 252 and volume > yearBefore
+hvq = not hve and not hvy and bar >= 63 and volume > quarterBefore
+
+// ---- Bull Snort and power volume
+snortMa = sma(volume, snortLen)
+range = high - low
+snort = volume >= snortMult * snortMa and range > 0 and close >= low + 0.65 * range and close > close[1]
+move = (close / close[1] - 1) * 100
+power = volume > powerShares and abs(move) >= powerMove and (move > 0 or powerDown)
+
+// ---- the bar's colour
+hvBar = daily and hvColour and (hve or hvy or hvq) and (isUp or hvDown)
+hvInk = hve ? themehigh : hvy ? themeline1 : themeline3
+noise = alpha(themeneutral, 0.55)
+signalInk = ppv ? themesignal : loud and isUp ? themebull2 : loud and isDown ? themebear2 : dry or lowQ or lowY ? themequiet : na
+barInk = hvBar ? hvInk : isna(signalInk) ? noise : signalInk
+histogram(volume, "Volume", barInk)
+plot(ma, "Volume MA", showMa ? themeline4 : na)
+
+// ---- the live session: how far through today's NSE session, 09:15 to 15:30 IST
+// (555 to 930 minutes into a Mumbai day), na when shut. close("clock") is the page's
+// time now, on an Indian stock's newest bar alone. A day with a bar of its own is a
+// trading day, so NSE's holidays need no list here; days since 1970 began on a
+// Thursday, so 2 and 3 are Saturday and Sunday.
+now = close("clock")
+istDay = floor((now + 19800000) / 86400000)
+istMinute = (now + 19800000 - istDay * 86400000) / 60000
+weekend = istDay % 7 == 2 or istDay % 7 == 3
+today = istDay == floor((time + 19800000) / 86400000)
+session = islast and today and not weekend and istMinute >= 555 and istMinute < 930 ? (istMinute - 555) / 375 : na
+live = not isna(session)
+
+// ---- marks and labels
+fn figure(v) {
+  a = abs(v)
+  indian = numbers == "Indian (L, Cr)"
+  out = str(round(v))
+  if indian and a >= 10000000 {
+    out = str(round(v / 10000000, 2)) + " Cr"
+  } else if indian and a >= 100000 {
+    out = str(round(v / 100000, 2)) + " L"
+  } else if not indian and a >= 1000000000 {
+    out = str(round(v / 1000000000, 2)) + "B"
+  } else if not indian and a >= 1000000 {
+    out = str(round(v / 1000000, 2)) + "M"
+  } else if a >= 1000 {
+    out = str(round(v / 1000, 1)) + "K"
+  }
+  return out
+}
+
+if showQY and not live and (lowQ or lowY) {
+  label(bar, volume, lowY ? "Y" : "Q", themequiet, place = above, size = tiny, box = false)
+}
+if showSnort and snort {
+  label(bar, 0, "■", themespark, place = below, size = tiny, box = false)
+}
+
+state lastE = na
+state lastY = na
+state lastQ = na
+if daily and hvMode != "Off" and (hve or hvy or hvq) {
+  kind = hve ? (isfirst and ipoFirst ? "IPO" : "HVE") : hvy ? "HVY" : "HVQ"
+  text = kind + (hvVolume ? "\n" + figure(volume) : "") + (hvPct and ma > 0 ? "\n" + str(round(volume / ma * 100)) + "%" : "")
+  id = label(bar, volume, text, alpha(themefore, 0.12), themefore, place = above, size = tiny)
+  if hvMode == "Latest only" {
+    if hve {
+      delete(lastE)
+      lastE = id
+    } else if hvy {
+      delete(lastY)
+      lastY = id
+    } else {
+      delete(lastQ)
+      lastQ = id
+    }
+  }
+}
+
+// ---- backgrounds and candles
+background(showSnort and snortBg and snort ? alpha(themespark, 0.1) : na)
+background(showPower and power ? (move > 0 ? alpha(themebull1, 0.14) : alpha(themebear1, 0.14)) : na)
+paintInk = paint == "Pocket pivots" ? (ppv ? themesignal : na) : paint == "All signal bars" ? (hvBar ? hvInk : signalInk) : na
+barcolor(paintInk)
+
+// ---- the table's figures
+avgBefore = ma[1]
+avgVol = rvolNow ? ma : avgBefore
+rvol = volume / avgVol
+tLen = turnLen == "10" ? 10 : turnLen == "20" ? 20 : 50
+rupees = close * volume
+smaTurn = tLen == 10 ? sma(rupees, 10) : tLen == 20 ? sma(rupees, 20) : sma(rupees, 50)
+weighed = hlc3 * volume
+vwapTurn = (tLen == 10 ? sum(weighed, 10) : tLen == 20 ? sum(weighed, 20) : sum(weighed, 50)) / tLen
+avgTurn = (turnBy == "SMA" ? smaTurn : vwapTurn) / 10000000
+turnover = rupees / 10000000
+upSum = sum(isUp ? volume : 0, udLen)
+downSum = sum(isDown ? volume : 0, udLen)
+udRatio = downSum > 0 ? upSum / downSum : na
+projected = live and interval == 86400000 and session > 0 ? volume / min(session, 1) : na
+projRvol = projected / avgBefore
+
+fn rvolText(r) {
+  return isna(r) ? "—" : rvolAs == "%" ? str(round(r * 100)) + "%" : rvolAs == "Volume buzz" ? (r >= 1 ? "+" : "") + str(round((r - 1) * 100)) + "%" : str(round(r, 2)) + "×"
+}
+fn rvolInk(r) {
+  return r >= rvolHigh ? themesignal : r <= dryFrac ? themequiet : themetext
+}
+
+// A name and its figure, the k-th: down a column, or across in pairs of rows.
+fn put(k, name, value, ink) {
+  col = tableAcross ? k % 4 : 0
+  row = tableAcross ? floor(k / 4) * 2 : k
+  cell(col, row, name, themetext)
+  cell(tableAcross ? col : 1, tableAcross ? row + 1 : row, value, ink)
+  return k + 1
+}
+
+table(tablePos)
+if islast {
+  k = 0
+  if showRvol {
+    k = put(k, "RVol", rvolText(rvol), rvolInk(rvol))
+  }
+  if showTurnover {
+    k = put(k, "Turnover ₹ Cr", isna(turnover) ? "—" : str(round(turnover, 2)), themetext)
+    k = put(k, str(tLen) + "d avg ₹ Cr", isna(avgTurn) ? "—" : str(round(avgTurn, 2)), avgTurn < thinCr ? themebear2 : themetext)
+  }
+  if showUd {
+    k = put(k, "U/D vol " + str(udLen) + "d", isna(udRatio) ? "—" : str(round(udRatio, 2)), udRatio >= 1.2 ? themebull2 : udRatio <= 0.8 ? themebear2 : themetext)
+  }
+  if showProj and not isna(projected) {
+    k = put(k, "Proj. vol", figure(projected), themetext)
+    k = put(k, "Proj. RVol", rvolText(projRvol), rvolInk(projRvol))
+  }
+}

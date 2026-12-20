@@ -18,7 +18,7 @@ import { CHART_THEME } from '../lib/theme';
 import type { ChartPanelState } from '../workspace/model';
 import { doc, patchPanel, update } from '../workspace/store';
 import { formulaDefinition, formulaLabels, formulaOf, isFormulaKind, isOurs, setEditing } from '../lib/formulas';
-import { SOURCES, UNWRITTEN } from '../lib/formula-sources';
+import { BUILT_IN, SOURCES, UNWRITTEN } from '../lib/formula-sources';
 import { ColorField } from './ColorField';
 import { NumField, SettingRow, Tabs } from './controls';
 import { tl, tlf } from '../lib/i18n';
@@ -195,7 +195,10 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
 
   const Param = (p: { param: StudyParam; index: number }) => {
     const label = labels()?.[p.param.name];
-    const ui = label ? { ...paramUi(kind, p.param), label } : paramUi(kind, p.param);
+    // One of Stonky's own scripts says what each of its settings does, in plain words.
+    const hint = BUILT_IN[kind.slice(3)]?.hints?.[p.param.name];
+    const base = paramUi(kind, p.param);
+    const ui = { ...base, ...(label ? { label } : {}), ...(hint ? { hint } : {}) };
     const value = () => values()[p.index] ?? p.param.default;
     const set = (v: number) => setValue(p.index, p.param, ui, v);
     // A Frost Script's setting of its own kind: a tick, a colour, one of a list, a moment.
