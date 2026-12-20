@@ -16,7 +16,8 @@
 //!   thinned the same way.
 //!
 //! Public market data, as `/api/sectors` is: no owner's data here. Each answer
-//! is kept until a new day's file is read (or half an hour).
+//! is kept until a new day's file is read, of the stocks or of the indices
+//! (NIFTY 50 comes from the indices' file), or half an hour.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -37,7 +38,10 @@ const DAY_MS: i64 = 86_400_000;
 const KEEP: Duration = Duration::from_secs(30 * 60);
 /// Answers kept at most: the four sources and the groups' stock lists last asked.
 const KEPT: usize = 48;
-/// Stocks a list answers at most.
+/// Bytes of answers kept at most (a big group's list is a few MB).
+const KEPT_BYTES: usize = 64 << 20;
+/// Stocks a list answers at most (the biggest group today has about 220): past it the
+/// answer says how many there are (`total`, `capped`), so the list says it shows only some.
 const MAX_STOCKS: usize = 800;
 pub const NIFTY: &str = "NIFTY_50_NSEI";
 
@@ -132,15 +136,24 @@ pub struct StocksAsk {
     market: String,
 }
 
-type Kept = Mutex<HashMap<String, (Option<i64>, Instant, Bytes)>>;
+/// The newest day read of the stocks' file and of the indices' file: an answer is
+/// worked out again once either moves on.
+type Stamp = (Option<i64>, Option<i64>);
+type Kept = Mutex<HashMap<String, (Stamp, Instant, Bytes)>>;
 
 fn kept() -> &'static Kept {
     static KEPT_ANSWERS: std::sync::OnceLock<Kept> = std::sync::OnceLock::new();
     KEPT_ANSWERS.get_or_init(Kept::default)
 }
 
-/// The answer kept for `key` while the newest day is the same and it is fresh; else worked out again (off the async threads).
-async fn cached(key: String, newest: Option<i64>, work: impl FnOnce() -> Result<Value, ApiError> + Send + 'static) -> ApiResult<Response> {
+/// The newest days of both files: a series answer's NIFTY 50 row is the indices', its
+/// sectors' rows may be the stocks'.
+fn stamp(state: &AppState) -> Stamp {
+    (store(state, Exch::Nse).and_then(|b| b.newest_day()), store(state, Exch::NseIndex).and_then(|b| b.newest_day()))
+}
+
+/// The answer kept for `key` while the files' newest days are the same and it is fresh; else worked out again (off the async threads).
+async fn cached(key: String, newest: Stamp, work: impl FnOnce() -> Result<Value, ApiError> + Send + 'static) -> ApiResult<Response> {
     if let Some((day, at, body)) = kept().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         if *day == newest && at.elapsed() < KEEP {
             return Ok(answer(body.clone()));
@@ -149,7 +162,7 @@ async fn cached(key: String, newest: Option<i64>, work: impl FnOnce() -> Result<
     let value = tokio::task::spawn_blocking(work).await.map_err(|e| ApiError(axum::http::StatusCode::INTERNAL_SERVER_ERROR, format!("sector seasonality: {e}")))??;
     let body = Bytes::from(serde_json::to_vec(&value).map_err(|e| ApiError(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?);
     let mut map = kept().lock().unwrap_or_else(|e| e.into_inner());
-    if map.len() >= KEPT {
+    if map.len() >= KEPT || map.values().map(|(_, _, b)| b.len()).sum::<usize>() + body.len() > KEPT_BYTES {
         map.clear();
     }
     map.insert(key, (newest, Instant::now(), body.clone()));
@@ -177,7 +190,8 @@ pub async fn series(State(state): State<AppState>, Query(ask): Query<SourceAsk>)
         return Err(ApiError::bad_request("this server does not read NSE's Bhavcopy (TRADOOR_BHAVCOPY)"));
     };
     let newest = from.newest_day();
-    cached(format!("series:{source}"), newest, move || {
+    let nifty_newest = indices.as_ref().and_then(|b| b.newest_day());
+    cached(format!("series:{source}"), stamp(&state), move || {
         let nifty = indices.as_ref().map(|b| month_closes(&b.daily_closes(NIFTY))).unwrap_or_default();
         let mut out: Vec<Value> = Vec::new();
         if source == "nse" {
@@ -208,6 +222,7 @@ pub async fn series(State(state): State<AppState>, Query(ask): Query<SourceAsk>)
         Ok(json!({
             "source": source,
             "asOf": newest.map(|d| d * DAY_MS),
+            "niftyAsOf": nifty_newest.map(|d| d * DAY_MS),
             "nifty": { "name": "Nifty 50", "market": format!("index:{NIFTY}"), "closes": closes_json(&nifty) },
             "series": out,
         }))
@@ -240,6 +255,22 @@ fn in_groups(class: &crate::sectors::Class, groups: &[(String, String)]) -> bool
     })
 }
 
+/// The members' rows (those with none left out) up to `cap`, how many members there are,
+/// and whether some were left out for the cap: never cut without saying so.
+fn up_to<T>(members: Vec<T>, cap: usize, mut row: impl FnMut(T) -> Option<Value>) -> (Vec<Value>, usize, bool) {
+    let total = members.len();
+    let mut out = Vec::new();
+    let mut capped = false;
+    for m in members {
+        if out.len() >= cap {
+            capped = true;
+            break;
+        }
+        out.extend(row(m));
+    }
+    (out, total, capped)
+}
+
 /// `GET /api/sector-seasonality/stocks?market=index:SEC_HEALTHCARE_SX`.
 pub async fn stocks(State(state): State<AppState>, Query(ask): Query<StocksAsk>) -> ApiResult<Response> {
     if ask.market.len() > 80 {
@@ -254,26 +285,15 @@ pub async fn stocks(State(state): State<AppState>, Query(ask): Query<StocksAsk>)
     };
     let newest = stocks.newest_day();
     let market = ask.market.clone();
-    cached(format!("stocks:{market}"), newest, move || {
+    cached(format!("stocks:{market}"), stamp(&state), move || {
         let map = crate::sectors::Map::get();
-        let mut out: Vec<Value> = Vec::new();
-        if !groups.is_empty() {
-            for (symbol, ticker, company) in stocks.listed_stocks() {
-                if out.len() >= MAX_STOCKS {
-                    break;
-                }
-                if !in_groups(&map.class_of(&ticker), &groups) {
-                    continue;
-                }
-                let closes = month_closes(&stocks.daily_closes(&symbol));
-                if closes.is_empty() {
-                    continue;
-                }
-                out.push(json!({ "market": format!("index:{symbol}"), "ticker": ticker, "name": company, "closes": closes_json(&closes) }));
-            }
-        }
+        let members = if groups.is_empty() { Vec::new() } else { stocks.listed_stocks().into_iter().filter(|(_, ticker, _)| in_groups(&map.class_of(ticker), &groups)).collect() };
+        let (out, total, capped) = up_to(members, MAX_STOCKS, |(symbol, ticker, company)| {
+            let closes = month_closes(&stocks.daily_closes(&symbol));
+            (!closes.is_empty()).then(|| json!({ "market": format!("index:{symbol}"), "ticker": ticker, "name": company, "closes": closes_json(&closes) }))
+        });
         let groups: Vec<Value> = groups.iter().map(|(k, n)| json!([k, n])).collect();
-        Ok(json!({ "market": market, "name": name, "groups": groups, "stocks": out }))
+        Ok(json!({ "market": market, "name": name, "groups": groups, "asOf": newest.map(|d| d * DAY_MS), "total": total, "capped": capped, "stocks": out }))
     })
     .await
 }
@@ -347,6 +367,38 @@ mod tests {
                 assert!(found, "{nse}: no {kind} named {name}");
             }
         }
+    }
+
+    /// A group bigger than the cap is not cut silently: the answer says it was, and of how many.
+    #[test]
+    fn a_list_past_the_cap_says_so() {
+        let (out, total, capped) = up_to((0..10).collect(), 4, |i| (i != 1).then(|| json!(i)));
+        assert_eq!((out, total, capped), (vec![json!(0), json!(2), json!(3), json!(4)], 10, true));
+        // Under the cap, nothing left out for it, though a stock without closes is.
+        let (out, total, capped) = up_to((0..3).collect(), 4, |i| (i != 1).then(|| json!(i)));
+        assert_eq!((out.len(), total, capped), (2, 3, false));
+        // Exactly the cap: not capped.
+        assert!(!up_to((0..4).collect(), 4, |i| Some(json!(i))).2);
+    }
+
+    /// The NIFTY 50 row comes from the indices' file: a new one read is a new answer, even
+    /// while the stocks' newest day is the same (a sectors answer was kept half an hour).
+    #[tokio::test]
+    async fn a_new_index_day_is_a_new_answer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static WORKED: AtomicUsize = AtomicUsize::new(0);
+        let work = || {
+            WORKED.fetch_add(1, Ordering::SeqCst);
+            Ok(json!(1))
+        };
+        let key = "test:a-new-index-day".to_string();
+        cached(key.clone(), (Some(100), Some(99)), work).await.unwrap();
+        cached(key.clone(), (Some(100), Some(99)), work).await.unwrap();
+        assert_eq!(WORKED.load(Ordering::SeqCst), 1);
+        cached(key.clone(), (Some(100), Some(100)), work).await.unwrap();
+        assert_eq!(WORKED.load(Ordering::SeqCst), 2);
+        cached(key, (Some(101), Some(100)), work).await.unwrap();
+        assert_eq!(WORKED.load(Ordering::SeqCst), 3);
     }
 
     #[test]
