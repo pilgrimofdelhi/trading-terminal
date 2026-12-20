@@ -6,7 +6,7 @@
  * Theme, Indicator colours); the rest are worked out from its background, its
  * studies' up and down and its study colours, here as crates/render theme.rs
  * `derive_inks` does, so Settings shows what the chart draws. A script names
- * them `themebull1` … `themelevel`, and holds each as `0x0001IIAA` (its id and
+ * them `themebull1` … `themespark`, and holds each as `0x0001IIAA` (its id and
  * opacity); `upcolor`, `downcolor`, `themetext` and `theme1`–`theme6` are 1 to 9.
  * Loaded with Settings and an indicator's settings alone.
  */
@@ -33,6 +33,9 @@ export const INKS: readonly { name: string; key: string; label: string; tip: str
   ['low', 'Climax low', 'The dot at a 52-week low'],
   ['zone', 'Zone', 'A band’s fill: the RSI Ribbon’s neutral zone'],
   ['level', 'Level', 'A level’s line: a zero line'],
+  ['signal', 'Signal', 'A bar that must stand out from up and down: Pocket Pivot Volume’s blue pivot days'],
+  ['quiet', 'Quiet', 'A second marker colour: Pocket Pivot Volume’s orange dried-up volume'],
+  ['spark', 'Spark', 'A third marker colour: Pocket Pivot Volume’s purple Bull Snort'],
 ].map(([name, label, tip], i) => ({ name: name!, key: INK_THEME[i]!, label: label!, tip: tip! }));
 const FIRST = 10;
 
@@ -124,6 +127,19 @@ function climaxDots(up: Rgb, down: Rgb): [Rgb, Rgb] {
   return [high, pick([0xda1ee7, 0xff6d00, 0x8c5cff], hue(down), [hue(up), hsl(high)[0]])];
 }
 
+/** Three marker colours clear of the up and down hues and of each other: crates/render `markers`. */
+function markers(up: Rgb, down: Rgb): Rgb[] {
+  const lists = [[0x2962ff, 0x00b8d4, 0x7c4dff], [0xff9800, 0xffd600, 0xff6d00], [0xb04dff, 0xff4fd8, 0x00c2d6]];
+  const taken = [up, down].filter(hued).map((c) => hsl(c)[0]);
+  return lists.map((from) => {
+    const gap = (c: Rgb) => taken.reduce((m, t) => Math.min(m, hueGap(hsl(c)[0], t)), 3);
+    const all = from.map((v): Rgb => [(v >> 16) & 255, (v >> 8) & 255, v & 255]);
+    const c = all.find((x) => gap(x) >= 0.4) ?? all.reduce((a, b) => (gap(b) > gap(a) ? b : a), all[0]!);
+    taken.push(hsl(c)[0]);
+    return c;
+  });
+}
+
 /** Each indicator colour a theme does not set, from its background, up, down and study colours: crates/render `derive_inks`. */
 export function deriveInks(background: string, upColour: string, downColour: string, palette: readonly string[]): string[] {
   const [up, down] = toldApart(parse(upColour), parse(downColour));
@@ -152,6 +168,7 @@ export function deriveInks(background: string, upColour: string, downColour: str
     line(low),
     neutral,
     neutral,
+    ...markers(up, down).map(line),
   ];
   return out.map(hex);
 }

@@ -8,7 +8,7 @@ import VECTORS from '../../../crates/render/src/inks-vectors.json' with { type: 
 const STONKY = ['#7fb2ff', '#c58fff', '#ffd166', '#4ecdc4', '#ff8fab', '#9ae66e'];
 
 Deno.test('the page works the indicator colours out as the chart does (crates/render theme.rs, the same vectors)', () => {
-  assertEquals(deriveInks('#0f0f0f', '#a4c588', '#d97161', STONKY).join(' '), '#dae8cf #bbd4a6 #96bc76 #689046 #f1cbc5 #e59f94 #d76b5b #ad3b2a #7b7b7b #ffd166 #9ae66e #4ecdc4 #7fb2ff #dbdbdb #dbdbdb #ffb406 #da1ee7 #7b7b7b #7b7b7b');
+  assertEquals(deriveInks('#0f0f0f', '#a4c588', '#d97161', STONKY).join(' '), '#dae8cf #bbd4a6 #96bc76 #689046 #f1cbc5 #e59f94 #d76b5b #ad3b2a #7b7b7b #ffd166 #9ae66e #4ecdc4 #7fb2ff #dbdbdb #dbdbdb #ffb406 #da1ee7 #7b7b7b #7b7b7b #2962ff #ff9800 #b04dff');
   for (const row of VECTORS) {
     const [given, want] = row.split(' = ') as [string, string];
     const [bg, up, down, ...palette] = given.split(' ');

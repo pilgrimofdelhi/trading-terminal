@@ -139,7 +139,9 @@ colours), themebull1..themebull4 and themebear1..themebear4 (up and down ramps,
 1 standing out most from the background; 2 for lines, candles, ribbons),
 themeneutral, themeline1..themeline5 (a set of lines; 4 a main line),
 themefore (the strongest ink: Pine's black), themehigh themelow (52-week dots),
-themezone (a band's fill), themelevel (a level's line). alpha(themebull2, 0.3)
+themezone (a band's fill), themelevel (a level's line), themesignal
+themequiet themespark (marker colours clear of up and down: blue, orange,
+purple where the theme allows). alpha(themebull2, 0.3)
 keeps it the theme's. Pine's color.blue as a line: themeline4; color.red for
 down: downcolor or themebear2; color.gray: themeneutral; black: themefore.
 

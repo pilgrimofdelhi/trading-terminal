@@ -106,7 +106,9 @@ pub const FORMULA_FILLS: [&str; 16] = ["f0", "f1", "f2", "f3", "f4", "f5", "f6",
 /// - `neutral`: neither up nor down; `line1`–`line5`: a set of lines (the EMA ribbon's), `fore`
 ///   the strongest ink (a line in Pine's black, on any background); `high`, `low`: a climax's dots;
 ///   `zone`: a band's fill (a neutral zone); `level`: a level's line (a zero line).
-pub const INDICATOR_INKS: [&str; 19] = ["bull1", "bull2", "bull3", "bull4", "bear1", "bear2", "bear3", "bear4", "neutral", "line1", "line2", "line3", "line4", "line5", "fore", "high", "low", "zone", "level"];
+/// - `signal`, `quiet`, `spark`: three marker colours clear of the up and down hues, for bars that
+///   must stand out from both (Pocket Pivot Volume's blue pivots, orange dry-ups and purple snorts).
+pub const INDICATOR_INKS: [&str; 22] = ["bull1", "bull2", "bull3", "bull4", "bear1", "bear2", "bear3", "bear4", "neutral", "line1", "line2", "line3", "line4", "line5", "fore", "high", "low", "zone", "level", "signal", "quiet", "spark"];
 /// The id of `INDICATOR_INKS[0]`: 1 to 9 are the older theme colours (up, down, text, six study colours).
 pub const FIRST_INK: u32 = 10;
 /// A theme colour as a script holds it, `0x0001IIAA`: its id and its opacity, which `alpha(…)` sets.
