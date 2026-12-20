@@ -1,3 +1,5 @@
+import { workspaceBand } from './workspace-band.ts';
+
 /**
  * A picture of the whole workspace, exactly as it is on screen: the charts are
  * drawn by the GPU in a worker, where a copy of the page's elements would come
@@ -25,10 +27,15 @@ export async function shootWorkspace(): Promise<void> {
     await new Promise((ok) => setTimeout(ok, 350));
     const [w, h] = [video.videoWidth, video.videoHeight];
     if (!w || !h) throw new Error('the capture gave no picture');
+    // Only the workspace: the top bar (commands, paper trading…) and the status bar
+    // (online, commands…) left out.
+    const { top, bottom } = workspaceBand(window.innerHeight, document.querySelector('.topbar')?.getBoundingClientRect().bottom, document.querySelector('.statusbar')?.getBoundingClientRect().top);
+    const k = h / window.innerHeight;
+    const [y0, y1] = [Math.round(top * k), Math.round(bottom * k)];
     const canvas = document.createElement('canvas');
     canvas.width = w;
-    canvas.height = h;
-    canvas.getContext('2d')!.drawImage(video, 0, 0, w, h);
+    canvas.height = Math.max(1, y1 - y0);
+    canvas.getContext('2d')!.drawImage(video, 0, y0, w, canvas.height, 0, 0, w, canvas.height);
     const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/png'));
     if (!blob) throw new Error('the picture could not be made');
     const a = document.createElement('a');
@@ -42,3 +49,4 @@ export async function shootWorkspace(): Promise<void> {
     for (const t of stream.getTracks()) t.stop();
   }
 }
+
