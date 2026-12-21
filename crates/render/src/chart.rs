@@ -15,7 +15,7 @@ use tradoor_core::{Candle, ChartTimeframe, Interval};
 use tradoor_core::timeframe::Source;
 
 use crate::color::Color;
-use crate::drawings::{self, Anchor, Dash, DrawingKind, DrawingShape, DrawingStyle, Placed, Profile, MAX_POINTS};
+use crate::drawings::{self, Anchor, Dash, DrawingKind, DrawingShape, DrawingStyle, PaneKey, Placed, Profile, MAX_POINTS};
 use crate::footprint;
 use crate::geometry::{logical_to_time, ribbon_runs, time_to_logical, visible_slice, RibbonRun};
 use crate::paint::{Align, Baseline, Frame, Rect};
@@ -141,7 +141,11 @@ const HISTORY_MARGIN_BARS: f64 = 80.0;
 pub enum Event {
     /// The last anchor landed; the page saves it. A `text` drawing still needs its label.
     /// `pane`: the lower pane it was drawn in, `None` for the price pane.
-    DrawingCreated { kind: DrawingKind, points: Vec<Anchor>, pane: Option<Group> },
+    DrawingCreated { kind: DrawingKind, points: Vec<Anchor>, pane: Option<PaneKey> },
+    /// A tool that reads the candles (a position, an anchored VWAP, a volume
+    /// profile, a bars pattern) was started in an indicator's pane: nothing is
+    /// drawn, and the page says it goes on the price pane.
+    CandlesOnly(DrawingKind),
     SelectionChanged(Option<i64>),
     DeleteRequested(i64),
     /// Moved or reshaped by hand; the page saves its new anchors.
@@ -4570,17 +4574,25 @@ impl Chart {
         Some(if longer && held { logical.floor() } else { logical })
     }
 
-    /// The pane a drawing stands in, when it is on the chart: its study's, gone with it.
+    /// The pane a drawing stands in, when it is on the chart: its study's or its
+    /// script's, gone with it and back when it is.
     fn pane_of(&self, shape: &DrawingShape) -> Option<usize> {
-        match shape.style.pane {
-            None => Some(0),
-            Some(group) => self.panes.iter().position(|p| p.group == group),
-        }
+        let group = match &shape.style.pane {
+            None => return Some(0),
+            Some(PaneKey::Study(group)) => *group,
+            Some(PaneKey::Script(kind)) => self.formulas.iter().find(|s| matches!(s.group, Group::Formula(_)) && s.id.split(':').next() == Some(kind.as_str()))?.group,
+        };
+        self.panes.iter().position(|p| p.group == group && !p.over)
     }
 
-    /// The group a drawing placed in pane `index` is kept by: none for the price pane.
-    fn group_of(&self, index: usize) -> Option<Group> {
-        self.panes.get(index).map(|p| p.group).filter(|_| index > 0)
+    /// The key a drawing placed in pane `index` is kept by: none for the price pane;
+    /// a script's pane by the script, not by its place among the chart's scripts.
+    fn group_of(&self, index: usize) -> Option<PaneKey> {
+        let group = self.panes.get(index).filter(|p| index > 0 && !p.over)?.group;
+        match group {
+            Group::Formula(_) => self.formulas.iter().find(|s| s.group == group).and_then(|s| s.id.split(':').next()).and_then(PaneKey::parse),
+            _ => Some(PaneKey::Study(group)),
+        }
     }
 
     fn created(&mut self, kind: DrawingKind, points: Vec<Anchor>) {
@@ -4613,7 +4625,7 @@ impl Chart {
         // A lower pane's values read to two places, as its axis has them.
         let precision = if index == 0 { self.precision() } else { 2 };
         // A fill's arrow at its bar: a little under the low, or over the high, whatever its price.
-        if shape.style.at_bar && matches!(shape.kind, DrawingKind::MarkUp | DrawingKind::MarkDown) {
+        if shape.style.at_bar && index == 0 && matches!(shape.kind, DrawingKind::MarkUp | DrawingKind::MarkDown) {
             let bar = shape.points.first().and_then(|a| self.drawing_logical(shape, a.time)).and_then(|l| self.bar(l.round().max(0.0) as usize));
             if let (Some(b), Some(p)) = (bar, points.first_mut()) {
                 p.1 = if shape.kind == DrawingKind::MarkUp { pane.scale.y(b.low) as f32 + 4.0 } else { pane.scale.y(b.high) as f32 - 4.0 };
@@ -4967,9 +4979,19 @@ impl Chart {
     fn point_in(&self, pane: usize, x: f32, y: f32) -> Option<Anchor> {
         let raw = self.anchor_in(pane, x, y)?;
         let magnet = self.magnet_now();
-        // A lower pane has no candles to hold on to.
-        if magnet == Magnet::Off || pane > 0 {
+        if magnet == Magnet::Off {
             return Some(raw);
+        }
+        // A lower pane has no candles to hold on to: its indicator's values at the bar instead.
+        if pane > 0 {
+            let view = self.panes.get(pane)?;
+            let slot = self.time.logical(f64::from(x)).round();
+            let i = slot.max(0.0) as usize;
+            let Some(bar) = self.bar(i).filter(|_| slot >= 0.0) else { return Some(raw) };
+            let distance = |v: f64| (view.scale.y(v) as f32 - y).abs();
+            let values = self.studies.iter().chain(&self.formulas).filter(|s| s.group == view.group).flat_map(|s| s.lines.iter().filter_map(|l| l.values.get(i).copied().flatten()));
+            let Some(nearest) = values.filter(|v| v.is_finite()).min_by(|a, b| distance(*a).total_cmp(&distance(*b))) else { return Some(raw) };
+            return Some(if magnet == Magnet::Strong || distance(nearest) <= MAGNET_PX { Anchor { time: bar.time as f64, price: nearest } } else { raw });
         }
         let pane = self.panes.first()?;
         let scale = 10f64.powi(self.precision() as i32);
@@ -5363,6 +5385,11 @@ impl Chart {
                     Drag::Press { start: (x, y), last_x: x, last_y: y, pane: p, panning: false, price_pan: false }
                 }
             }
+            // A tool that reads the candles, started in an indicator's pane: said, not drawn.
+            Zone::Plot(p) if p > 0 && self.placed.is_empty() && self.tool.is_some_and(|t| t.on_candles()) => {
+                self.events.extend(self.tool.map(Event::CandlesOnly));
+                Drag::None
+            }
             // With a tool armed, a drag places its anchors in one gesture, in the pane it starts in.
             Zone::Plot(p) if !matches!(self.tool, Some(DrawingKind::Text | DrawingKind::Path | DrawingKind::Long | DrawingKind::Short)) => {
                 if self.placed.is_empty() {
@@ -5572,8 +5599,11 @@ impl Chart {
             Some(DrawingKind::Brush) => {}
             Some(tool) => {
                 let Zone::Plot(p) = zone else { return };
-                // A position is priced: on the candles only.
-                if tool.is_position() && p > 0 {
+                // A position is priced, a VWAP or a profile reads the candles: on the price pane only.
+                if tool.on_candles() && p > 0 {
+                    if self.placed.is_empty() {
+                        self.events.push(Event::CandlesOnly(tool));
+                    }
                     return;
                 }
                 if self.placed.is_empty() {
@@ -8784,7 +8814,7 @@ mod tests {
         c.pointer_move(420.0, top);
         c.pointer_up(420.0, top);
         let Some(Event::DrawingCreated { kind: DrawingKind::Trendline, points, pane }) = c.take_events().into_iter().find(|e| matches!(e, Event::DrawingCreated { .. })) else { panic!("drawn") };
-        assert_eq!(pane, Some(Group::Pct));
+        assert_eq!(pane, Some(PaneKey::Study(Group::Pct)));
         let value = |y: f32| rsi.scale.price(f64::from(y));
         assert!((points[0].price - value(bottom)).abs() < 1e-6 && (points[1].price - value(top)).abs() < 1e-6, "its values, not prices");
 
@@ -8813,7 +8843,7 @@ mod tests {
             c.pointer_move(200.0 + i as f32 * 5.0, bottom - i as f32);
         }
         c.pointer_up(300.0, bottom - 20.0);
-        assert!(c.take_events().iter().any(|e| matches!(e, Event::DrawingCreated { kind: DrawingKind::Brush, pane: Some(Group::Pct), .. })));
+        assert!(c.take_events().iter().any(|e| matches!(e, Event::DrawingCreated { kind: DrawingKind::Brush, pane: Some(PaneKey::Study(Group::Pct)), .. })));
         c.set_tool(Some(DrawingKind::Long));
         c.pointer_down(300.0, bottom, 0);
         c.pointer_up(300.0, bottom);
@@ -8823,6 +8853,107 @@ mod tests {
         c.set_studies("");
         c.render(1_800_000_000_000);
         assert!(c.place(&c.drawings[0], false).is_none());
+    }
+
+    #[test]
+    fn drawings_go_in_a_script_pane_kept_by_the_script() {
+        let mut c = chart();
+        let n = c.candles.len();
+        // A line from 20 to 80 and back, in a pane of its own, after an overlay script.
+        let values: Vec<f64> = (0..n).map(|i| 20.0 + 60.0 * ((i % 40) as f64 / 40.0)).collect();
+        let own = "pane\t1\nplot\tline\t-\t15\t0\t0\t0\tRSI\n";
+        c.set_formula("fx-over:1", "Over", "pane\t0\nplot\tline\t-\t15\t0\t0\t0\tA\n", &vec![100.0; n], false);
+        c.set_formula("fx-tradoor.rsiribbon:14:2", "RSI Ribbon", own, &values, false);
+        c.render(1_800_000_000_000);
+        let index = c.panes.iter().position(|p| p.group == Group::Formula(1)).expect("its pane");
+        let pane = c.panes[index];
+        let (top, bottom) = (pane.plot.y + pane.plot.h * 0.2, pane.plot.y + pane.plot.h * 0.8);
+
+        // A line drawn across it is the script's, on its values.
+        c.set_tool(Some(DrawingKind::Trendline));
+        c.pointer_down(300.0, bottom, 0);
+        c.pointer_move(360.0, (top + bottom) / 2.0);
+        c.pointer_move(420.0, top);
+        c.pointer_up(420.0, top);
+        let Some(Event::DrawingCreated { points, pane: key, .. }) = c.take_events().into_iter().find(|e| matches!(e, Event::DrawingCreated { .. })) else { panic!("drawn") };
+        assert_eq!(key, Some(PaneKey::Script("fx-tradoor.rsiribbon".into())), "by the script, not its settings or place");
+        assert!((points[0].price - pane.scale.price(f64::from(bottom))).abs() < 1e-6);
+        // A horizontal line clicked there likewise.
+        c.set_tool(Some(DrawingKind::Horizontal));
+        click(&mut c, 500.0, top);
+        assert!(c.take_events().iter().any(|e| matches!(e, Event::DrawingCreated { kind: DrawingKind::Horizontal, pane: Some(PaneKey::Script(k)), .. } if k == "fx-tradoor.rsiribbon")));
+
+        // Kept, as the page saves it, it stands in that pane and is picked and dragged there.
+        let mut shape = DrawingShape::new(Some(9), DrawingKind::Trendline, points.clone());
+        shape.style.set("pane", key.as_ref().unwrap().as_str());
+        c.set_drawings(vec![shape]);
+        c.render(1_800_000_000_000);
+        let placed = c.place(&c.drawings[0], false).expect("placed");
+        assert_eq!(placed.plot, pane.plot);
+        assert!((placed.points[0].1 - bottom).abs() < 0.5 && (placed.points[1].1 - top).abs() < 0.5);
+        let middle = ((placed.points[0].0 + placed.points[1].0) / 2.0, (placed.points[0].1 + placed.points[1].1) / 2.0);
+        c.set_tool(None);
+        click(&mut c, middle.0, middle.1);
+        assert_eq!(c.selected, Some(9), "picked on its line");
+        c.take_events();
+        c.pointer_down(middle.0, middle.1, 0);
+        c.pointer_move(middle.0 + 20.0, middle.1 + 10.0);
+        c.pointer_up(middle.0 + 20.0, middle.1 + 10.0);
+        let Some(Event::DrawingChanged { id: 9, points: moved }) = c.take_events().into_iter().find(|e| matches!(e, Event::DrawingChanged { .. })) else { panic!("dragged") };
+        let dv = pane.scale.price(f64::from(middle.1 + 10.0)) - pane.scale.price(f64::from(middle.1));
+        assert!((moved[0].price - points[0].price - dv).abs() < 0.5, "moved on the pane's values");
+
+        // The overlay gone and the script's settings changed: its pane moved among the scripts, the drawing with it.
+        c.keep_formulas("fx-tradoor.rsiribbon:14:2");
+        c.set_formula("fx-tradoor.rsiribbon:21:2", "RSI Ribbon", own, &values, false);
+        c.keep_formulas("fx-tradoor.rsiribbon:21:2");
+        c.render(1_800_000_000_000);
+        let now = *c.panes.iter().find(|p| matches!(p.group, Group::Formula(_))).expect("its pane");
+        assert_eq!(c.place(&c.drawings[0], false).expect("still placed").plot, now.plot);
+        // The script removed, its drawing is hidden, not on the candles; back with it.
+        c.keep_formulas("");
+        c.render(1_800_000_000_000);
+        assert!(c.place(&c.drawings[0], false).is_none());
+        c.set_formula("fx-tradoor.rsiribbon:21:2", "RSI Ribbon", own, &values, false);
+        c.render(1_800_000_000_000);
+        assert!(c.place(&c.drawings[0], false).is_some());
+
+        // The magnet holds to the script's value at the bar, not to a candle.
+        let x = c.time.x(300.0) as f32;
+        let at = c.panes.iter().position(|p| matches!(p.group, Group::Formula(_))).unwrap();
+        let v = values[300];
+        let y = c.panes[at].scale.y(v) as f32;
+        c.set_magnet(Magnet::Weak);
+        assert!((c.point_in(at, x, y + 3.0).unwrap().price - v).abs() < 1e-9, "held to the line");
+        assert_ne!(c.point_in(at, x, y + 40.0).unwrap().price, v, "a weak magnet lets go further off");
+        c.set_magnet(Magnet::Off);
+        assert_ne!(c.point_in(at, x, y + 3.0).unwrap().price, v);
+
+        // A tool that reads the candles is not drawn there, and says so.
+        for tool in [DrawingKind::AnchoredVwap, DrawingKind::Long, DrawingKind::VolumeProfile] {
+            c.set_tool(Some(tool));
+            c.pointer_down(300.0, (top + bottom) / 2.0, 0);
+            c.pointer_move(360.0, top);
+            c.pointer_up(360.0, top);
+            let events = c.take_events();
+            assert!(events.contains(&Event::CandlesOnly(tool)), "{tool:?}");
+            assert!(!events.iter().any(|e| matches!(e, Event::DrawingCreated { .. })), "{tool:?}");
+        }
+    }
+
+    #[test]
+    fn pane_keys_read_as_saved() {
+        assert_eq!(PaneKey::parse("pct"), Some(PaneKey::Study(Group::Pct)));
+        assert_eq!(PaneKey::parse("vol"), Some(PaneKey::Study(Group::Volume)));
+        assert_eq!(PaneKey::parse("fx-tradoor.trendstrength"), Some(PaneKey::Script("fx-tradoor.trendstrength".into())));
+        // An older drawing's `fx0` (a script's place, which moves) or `price` is the price pane's, as it was.
+        for old in ["fx0", "price", "", "fx-", "fx-a b", "fx-<x>", "rsi"] {
+            assert_eq!(PaneKey::parse(old), None, "{old}");
+        }
+        assert_eq!(PaneKey::parse(&format!("fx-{}", "a".repeat(drawings::PANE_KEY_MAX))), None, "bounded");
+        let mut style = DrawingStyle::default();
+        style.set("pane", "fx-abc123");
+        assert_eq!(style.pane.as_ref().map(PaneKey::as_str), Some("fx-abc123"));
     }
 
     #[test]

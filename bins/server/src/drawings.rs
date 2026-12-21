@@ -82,6 +82,14 @@ pub fn parse_body(body: &Value) -> Result<DrawingInput, String> {
     Ok(DrawingInput { kind: kind.to_string(), points, style, label })
 }
 
+/// The longest pane a drawing names: a study's group (`pct`) or a script's kind (`fx-` and its id).
+pub const MAX_PANE: usize = 80;
+
+/// The pane a drawing on an indicator stands in, as the chart names it.
+fn valid_pane(pane: &str) -> bool {
+    (1..=MAX_PANE).contains(&pane.len()) && pane.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// A style object: flat, scalar values only, and small. `None` when absent; a
 /// non-object is read as no style, as before.
 pub fn parse_style(value: Option<&Value>) -> Result<Option<Map<String, Value>>, String> {
@@ -91,6 +99,11 @@ pub fn parse_style(value: Option<&Value>) -> Result<Option<Map<String, Value>>, 
     }
     if serde_json::to_string(style).map_or(0, |s| s.len()) > MAX_STYLE_BYTES {
         return Err(format!("style may be at most {MAX_STYLE_BYTES} bytes"));
+    }
+    if let Some(pane) = style.get("pane").filter(|v| !v.is_null()) {
+        if !pane.as_str().is_some_and(valid_pane) {
+            return Err(format!("style.pane must be a pane's name: up to {MAX_PANE} letters, digits, '.', '_' or '-'"));
+        }
     }
     Ok(Some(style.clone()))
 }
@@ -329,6 +342,14 @@ mod tests {
         assert!(parse_body(&json!({ "kind": "horizontal", "points": [point()], "style": [1, 2] })).unwrap().style.is_empty());
         assert_eq!(parse_body(&json!({ "kind": "horizontal", "points": [point()], "style": { "color": "#fff", "width": 2 } })).unwrap().style.len(), 2);
         rejects(json!({ "kind": "horizontal", "points": [point()], "style": { "levels": [1] } }), "style.levels must be");
+        // An indicator's pane: a study's or a script's, by a short, plain name.
+        for pane in ["pct", "fx-tradoor.rsiribbon", "fx-3f2a9c1e-77aa-4b1c-9d2e-0123456789ab"] {
+            let ok = parse_body(&json!({ "kind": "trendline", "points": [point(), point()], "style": { "pane": pane } })).unwrap();
+            assert_eq!(ok.style["pane"], pane);
+        }
+        for pane in [json!(""), json!("fx-<script>"), json!("a b"), json!("x".repeat(MAX_PANE + 1)), json!(3)] {
+            rejects(json!({ "kind": "trendline", "points": [point(), point()], "style": { "pane": pane } }), "style.pane must be");
+        }
         rejects(json!({ "kind": "channel", "points": [point(), point()] }), "needs exactly 3 points");
         assert_eq!(parse_body(&json!({ "kind": "horizontal", "points": [point()], "label": " R1 " })).unwrap().label.as_deref(), Some("R1"));
         assert_eq!(parse_body(&json!({ "kind": "horizontal", "points": [point()], "label": "  " })).unwrap().label, None);

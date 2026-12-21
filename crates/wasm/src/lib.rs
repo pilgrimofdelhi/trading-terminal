@@ -499,8 +499,8 @@ impl ChartEngine {
                     Event::DrawingCreated { kind, points, pane } => {
                         set(&o, "type", "drawingCreated");
                         set(&o, "kind", kind.as_str());
-                        if let Some(group) = pane {
-                            set(&o, "pane", group.as_str());
+                        if let Some(key) = pane {
+                            set(&o, "pane", key.as_str());
                         }
                         let list: Array = points.iter().map(|p| JsValue::from(js::point(p.time, p.price))).collect();
                         set(&o, "points", list);
@@ -524,6 +524,10 @@ impl ChartEngine {
                         set(&o, "id", id as f64);
                     }
                     Event::ToolFinished => set(&o, "type", "toolFinished"),
+                    Event::CandlesOnly(kind) => {
+                        set(&o, "type", "candlesOnly");
+                        set(&o, "kind", kind.as_str());
+                    }
                     Event::NeedHistory { before } => {
                         set(&o, "type", "needHistory");
                         set(&o, "before", before as f64);

@@ -306,6 +306,12 @@ impl DrawingKind {
     pub fn is_position(self) -> bool {
         matches!(self, Self::Long | Self::Short)
     }
+
+    /// Read off the candles — a position's prices, a VWAP or a profile of their
+    /// volume, a copy of their bars — so drawn on the price pane only.
+    pub fn on_candles(self) -> bool {
+        matches!(self, Self::Long | Self::Short | Self::AnchoredVwap | Self::VolumeProfile | Self::AnchoredProfile | Self::BarsPattern)
+    }
 }
 
 /// A fib's 24 levels before anyone changes them: the ratio in thousandths, then
@@ -527,6 +533,37 @@ impl Default for ProfileStyle {
     }
 }
 
+/// The pane below the candles a drawing is kept in: a built-in study's, by
+/// its group (`pct` for RSI and Stoch RSI, `oi`…), or a script's own, by the
+/// script's kind (`fx-tradoor.rsiribbon`) — the same whatever its settings or
+/// its place among the chart's scripts, so the drawing finds its pane again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaneKey {
+    Study(Group),
+    Script(String),
+}
+
+/// The longest script kind a drawing keeps: `fx-` and a 64-character id, with room.
+pub const PANE_KEY_MAX: usize = 80;
+
+impl PaneKey {
+    pub fn parse(value: &str) -> Option<Self> {
+        let study = [Group::Pct, Group::Stoch, Group::Macd, Group::Atr, Group::Oi, Group::Delta, Group::Cvd, Group::Volume].into_iter().find(|g| g.as_str() == value);
+        let script = || {
+            let safe = value.len() > 3 && value.len() <= PANE_KEY_MAX && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_');
+            (value.starts_with("fx-") && safe).then(|| Self::Script(value.to_string()))
+        };
+        study.map(Self::Study).or_else(script)
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Study(group) => group.as_str(),
+            Self::Script(kind) => kind,
+        }
+    }
+}
+
 /// How a drawing looks — every field optional, falling back to the theme and to
 /// what suits its kind. Keys and values come from the page as strings.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -591,9 +628,8 @@ pub struct DrawingStyle {
     pub always_stats: bool,
     /// Shown but not picked up: the pointer passes through it.
     pub locked: bool,
-    /// The lower pane it is drawn in, by its group (`pct` for RSI and Stoch
-    /// RSI, `oi`…), on that pane's values; `None` in the price pane.
-    pub pane: Option<Group>,
+    /// The lower pane it is drawn in, on that pane's values; `None` in the price pane.
+    pub pane: Option<PaneKey>,
     // Anchored VWAP.
     /// What of each bar is averaged, as the VWAP study numbers it: 0 (H+L+C)/3,
     /// then open, high, low, close, (H+L)/2, (O+H+L+C)/4, (H+L+C+C)/4.
@@ -716,7 +752,7 @@ impl DrawingStyle {
             "devVa" => self.profile.dev_va = LineSpec::parse(value),
             "boxColor" => self.profile.box_color = color(),
             "scaleLabels" => self.profile.scale_labels = Some(flag()),
-            "pane" => self.pane = [Group::Pct, Group::Stoch, Group::Macd, Group::Atr, Group::Oi, Group::Delta, Group::Cvd, Group::Volume].into_iter().find(|g| g.as_str() == value),
+            "pane" => self.pane = PaneKey::parse(value),
             _ => {}
         }
     }
