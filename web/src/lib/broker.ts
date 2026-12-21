@@ -44,6 +44,10 @@ export interface Backfill {
   resting?: number;
   /** Why the last run stopped as `failing`: Dhan's last refusal. */
   lastError?: string | null;
+  /** Waiting for the last session's bars: when Dhan is next asked for them (epoch ms)… */
+  nextCheck?: number | null;
+  /** …and every how many minutes. `nextRun` is when the download runs again at the latest. */
+  checkEveryMin?: number | null;
 }
 
 /** The token's automatic renewal (owner only): epoch ms, the error in plain words. */
@@ -344,7 +348,11 @@ export function backfillText(b: Backfill | null | undefined): { text: string; pa
     case 'waiting-for-instruments':
       return { text: `History download is getting ready…${queued}`, part: null };
     case 'waiting-for-day':
-      return { text: `History download: Dhan has not finished the last session's bars yet, trying again in an hour${queued}`, part: null };
+      if (b.nextCheck) {
+        const every = b.checkEveryMin ? ` every ${b.checkEveryMin} minute${b.checkEveryMin === 1 ? '' : 's'}` : '';
+        return { text: `History download: waiting for Dhan to publish the last session's bars — checking${every} (next check ${wall(b.nextCheck, IST_MIN).hm})${queued}`, part: null };
+      }
+      return { text: `History download: waiting for Dhan to publish the last session's bars — trying again${b.nextRun ? ` at ${wall(b.nextRun, IST_MIN).hm}` : ' soon'}${queued}`, part: null };
     case 'failing':
       return { text: `History download paused: Dhan refuses requests${b.lastError ? ` (${b.lastError.replace(/^broker error /, '')})` : ''}, trying again in 15 min${queued}`, part: null };
   }

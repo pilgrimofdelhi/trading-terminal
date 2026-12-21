@@ -168,7 +168,11 @@ Deno.test('the history download: progress, waiting, and up to date', () => {
   assertEquals(backfillText(fill({})), { text: 'History up to date', part: null });
   assertEquals(backfillText(fill({ queued: 2 }))!.text, 'History up to date · 2 charts waiting');
   assert(backfillText(fill({ phase: 'waiting-for-token' }))!.text.includes('waiting for a new token'));
-  assert(backfillText(fill({ phase: 'waiting-for-day' }))!.text.includes('trying again in an hour'));
+  // 17:42 IST = 12:12 UTC.
+  const at = (h: number, m: number) => Date.UTC(2026, 11, 14, h, m);
+  assertEquals(backfillText(fill({ phase: 'waiting-for-day', nextCheck: at(12, 12), checkEveryMin: 5, nextRun: at(13, 0) }))!.text, "History download: waiting for Dhan to publish the last session's bars — checking every 5 minutes (next check 17:42)");
+  assertEquals(backfillText(fill({ phase: 'waiting-for-day', nextRun: at(13, 0) }))!.text, "History download: waiting for Dhan to publish the last session's bars — trying again at 18:30");
+  assert(!backfillText(fill({ phase: 'waiting-for-day' }))!.text.includes('in an hour'));
   assert(backfillText(fill({ phase: 'market-hours' }))!.text.includes('after the market closes'));
   assertEquals(backfillText(fill({ phase: 'failing', lastError: 'broker error 400 DH-910: Something went wrong' }))!.text, 'History download paused: Dhan refuses requests (400 DH-910: Something went wrong), trying again in 15 min');
   assertEquals(backfillText(fill({ resting: 12 }))!.text, 'History download: 12 markets to ask again later');
