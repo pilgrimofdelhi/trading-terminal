@@ -60,6 +60,15 @@ export interface StudyLine {
   color: string;
   /** 0: not stroked, it only carries values for the legend and the axis. */
   width: number;
+  /** What it draws as by its own, a plot type's code (lib/study-style PLOT_TYPES); 0 or none where it has no choice of type. */
+  drawn?: number;
+}
+
+/** A script's shading between two of its plots. */
+export interface StudyFillMeta {
+  id: string;
+  label: string;
+  color: string;
 }
 
 export interface StudyMeta {
@@ -68,6 +77,8 @@ export interface StudyMeta {
   group: string;
   hidden: boolean;
   lines: StudyLine[];
+  /** A script's fills, each with a row to turn it off or colour it. */
+  fills?: StudyFillMeta[];
   stats: { label: string; value: string }[];
 }
 

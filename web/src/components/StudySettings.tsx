@@ -13,7 +13,7 @@ import { studyCatalog } from '../engine/client';
 import type { StudyMeta, StudyParam } from '../engine/protocol';
 import { currentDefault, entries, LAYER_DEFS, NOTES, otherOwners, paramOrder, paramUi, savedDefault, startingStyles, startingValues, studyId, studyNumbers, studyPlots, toHex, withScaleRow, withDefault, type NumberInput, type ParamUi, type StudyDefault, type StylePlot } from '../lib/study-schema';
 import { toast } from '../lib/toasts';
-import { dropOwner, numberOf, plotStyle, replaceStudy, splitList, withNumber, withPlot } from '../lib/study-style';
+import { dropOwner, isLineType, numberOf, PLOT_TYPES, plotStyle, replaceStudy, splitList, withNumber, withPlot } from '../lib/study-style';
 import { CHART_THEME } from '../lib/theme';
 import type { ChartPanelState } from '../workspace/model';
 import { doc, patchPanel, update } from '../workspace/store';
@@ -141,7 +141,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
   /** A script's marks and colours (lib/study-marks), each a row of the Style tab. */
   const marks = createMemo(() => styleRows(def()?.params ?? [], values(), labels() ?? {}, STYLE_ORDER[kind]));
   const markKeys = createMemo(() => marks().map((r) => r.index), undefined, { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
-  const plots = createMemo((): readonly StylePlot[] => layer?.plots ?? withScaleRow(current(), studyPlots(current(), props.meta(current())?.lines ?? [])));
+  const plots = createMemo((): readonly StylePlot[] => layer?.plots ?? withScaleRow(current(), studyPlots(current(), props.meta(current())?.lines ?? [], props.meta(current())?.fills ?? [])));
   /** Keyed by plot, not by the row built from each new reading: a row made anew would shut the colour palette open on it. */
   const plotKeys = createMemo(() => plots().map((p) => p.key), undefined, { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
   const [tab, setTab] = createSignal<'inputs' | 'style' | 'source'>('inputs');
@@ -447,49 +447,80 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
       return toHex(r?.color ?? '#000000');
     };
     const width = () => own().width || String(row()?.width ?? 1);
+    /** What it draws as now: the type picked, else its own. 0 where it has no choice of type. */
+    const drawn = () => Number(own().type) || row()?.drawn || 0;
+    // A histogram drawn as a line takes a width, and a line style; columns take neither, a histogram a width alone.
+    const widthShown = (r: StylePlot) => (r.drawn ? drawn() !== 7 && (!r.noWidth || r.drawn === 7) : !r.noWidth);
+    const patternShown = (r: StylePlot) => !r.noPattern && !painted()?.includes(r.label) && (!r.drawn || isLineType(drawn()));
     return (
       <Show when={row()}>
         {(r) => (
-          <div class="dplot">
-            <Show when={!r().noToggle} fallback={<span class="dplot-name" classList={{ indent: r().indent }}>{tl(r().label)}</span>}>
-              <label class="dcheck dplot-name">
-                <input type="checkbox" checked={!own().off} onChange={(e) => set({ off: !e.currentTarget.checked })} />
-                {tl(r().label)}
-              </label>
-            </Show>
-            <span class="spacer" />
-            <Show when={!r().onlyToggle}>
-              {/* A histogram whose bars take the script's colour settings: those are set under Colours, each kind of bar its own. */}
-              <Show when={!painted()?.includes(r().label) || own().color} fallback={<span class="dim dtheme" data-tip="Each kind of bar takes its own colour: set them under Colours below">{tl('Colours below')}</span>}>
-                <ColorField value={color()} onChange={(c) => set({ color: c })} title={tlf('{0} colour', r().label)} />
+          <div class="dplot-group" data-plot={r().key}>
+            <div class="dplot">
+              <Show when={!r().noToggle} fallback={<span class="dplot-name" classList={{ indent: r().indent }}>{tl(r().label)}</span>}>
+                <label class="dcheck dplot-name">
+                  <input type="checkbox" checked={!own().off} onChange={(e) => set({ off: !e.currentTarget.checked })} />
+                  {tl(r().label)}
+                </label>
               </Show>
-              <Show when={own().color}>
-                <button class="dim" data-tip="Back to its own colour: the theme's, where it takes one" aria-label={tl('Back to the theme colour')} onClick={() => set({ color: '' })}>
-                  ↺
-                </button>
-              </Show>
-              <Show when={!r().noWidth}>
-                <Show when={!r().noPattern && !painted()?.includes(r().label)}>
-                  <select class="dinput dpattern" aria-label={tlf('{0} line style', r().label)} onChange={(e) => set({ pattern: e.currentTarget.value })}>
-                    <For each={PATTERNS}>
-                      {([value, name]) => (
-                        <option value={value} selected={(own().pattern || r().pattern || '0') === value}>
-                          {name}
+              <span class="spacer" />
+              <Show when={!r().onlyToggle}>
+                {/* A histogram whose bars take the script's colour settings: those are set under Colours, each kind of bar its own. */}
+                <Show when={!r().noColor}>
+                  <Show when={!painted()?.includes(r().label) || own().color} fallback={<span class="dim dtheme" data-tip="Each kind of bar takes its own colour: set them under Colours below">{tl('Colours below')}</span>}>
+                    <ColorField value={color()} onChange={(c) => set({ color: c })} title={tlf('{0} colour', r().label)} />
+                  </Show>
+                  <Show when={own().color}>
+                    <button class="dim" data-tip="Back to its own colour: the theme's, where it takes one" aria-label={tl('Back to the theme colour')} onClick={() => set({ color: '' })}>
+                      ↺
+                    </button>
+                  </Show>
+                </Show>
+                <Show when={widthShown(r())}>
+                  <Show when={patternShown(r())}>
+                    <select class="dinput dpattern" aria-label={tlf('{0} line style', r().label)} onChange={(e) => set({ pattern: e.currentTarget.value })}>
+                      <For each={PATTERNS}>
+                        {([value, name]) => (
+                          <option value={value} selected={(own().pattern || r().pattern || '0') === value}>
+                            {name}
+                          </option>
+                        )}
+                      </For>
+                    </select>
+                  </Show>
+                  <select class="dinput dwidth" aria-label={tlf('{0} width', r().label)} onChange={(e) => set({ width: e.currentTarget.value })}>
+                    <For each={WIDTHS}>
+                      {(w) => (
+                        <option value={w} selected={width() === String(w)}>
+                          {w} {tl('px')}
                         </option>
                       )}
                     </For>
                   </select>
                 </Show>
-                <select class="dinput dwidth" aria-label={tlf('{0} width', r().label)} onChange={(e) => set({ width: e.currentTarget.value })}>
-                  <For each={WIDTHS}>
-                    {(w) => (
-                      <option value={w} selected={width() === String(w)}>
-                        {w} {tl('px')}
+              </Show>
+            </div>
+            {/* TradingView's Plot type: the same values as a line, step line, area, columns, histogram, circles or crosses. */}
+            <Show when={r().drawn && !r().onlyToggle}>
+              <div class="dplot dplot-type">
+                <span class="dplot-name indent dim">{tl('Plot type')}</span>
+                <span class="spacer" />
+                <select
+                  class="dinput dtype"
+                  aria-label={tlf('{0} plot type', r().label)}
+                  data-tip={PLOT_TYPES.find(([c]) => c === drawn())?.[2]}
+                  onChange={(e) => set({ type: e.currentTarget.value === String(r().drawn) ? '' : e.currentTarget.value })}
+                >
+                  <For each={PLOT_TYPES.filter(([c]) => !r().types || r().types!.includes(c))}>
+                    {([code, name, tip]) => (
+                      <option value={code} selected={drawn() === code} title={tl(tip)}>
+                        {tl(name)}
+                        {code === r().drawn ? ` (${tl('its own')})` : ''}
                       </option>
                     )}
                   </For>
                 </select>
-              </Show>
+              </div>
             </Show>
           </div>
         )}

@@ -5,7 +5,7 @@
  * holds only what it computes with.
  */
 import { OI_VENUES } from '../engine/open-interest';
-import type { StudyDefinition, StudyLine, StudyParam } from '../engine/protocol';
+import type { StudyDefinition, StudyFillMeta, StudyLine, StudyParam } from '../engine/protocol';
 import { readStyles, type StudyStyles } from './study-style';
 
 export const CATEGORIES = ['Frost Script', 'Trend and averages', 'VWAP', 'Momentum', 'Volatility', 'Levels and structure', 'Flow and positioning', 'Time and cycles', 'Built in'] as const;
@@ -78,6 +78,12 @@ export interface StylePlot {
   noPattern?: boolean;
   /** Its pattern unless changed: `0` solid, `1` dashed, `2` dotted. */
   pattern?: string;
+  /** What it draws as by its own (lib/study-style PLOT_TYPES): a Plot type to pick, this one first. None: no choice of type. */
+  drawn?: number;
+  /** The types it may be drawn as, where not all. */
+  types?: readonly number[];
+  /** A plot type and a width alone: its colours are rows of their own. */
+  noColor?: boolean;
 }
 
 export interface LayerDef extends Described {
@@ -118,6 +124,8 @@ export const LAYER_DEFS: readonly LayerDef[] = [
     candles: true,
     inputs: [{ key: 'height', label: 'Height, % of pane', default: 18, min: 5, max: 60 }],
     plots: [
+      // Never a bar without a value: no "with breaks" to choose.
+      { key: 'bars', label: 'Volume', noToggle: true, noColor: true, noPattern: true, width: 1.5, drawn: 7, types: [7, 8, 1, 3, 5, 9, 10] },
       { key: 'up', label: 'Up bars', theme: 'bull', alpha: '40', noToggle: true, noWidth: true },
       { key: 'down', label: 'Down bars', theme: 'bear', alpha: '40', noToggle: true, noWidth: true },
     ],
@@ -371,8 +379,8 @@ const NO_SCALE_LABELS = new Set(['vwaplevels', 'keylevels', 'vpvr', 'liqmap', 's
 /** Its Style rows and, where it has values on the axis, one to keep them off it. */
 export const withScaleRow = (id: string, plots: StylePlot[]): StylePlot[] => (NO_SCALE_LABELS.has(id.split(':')[0]!) ? plots : [...plots, { key: 'scale', label: 'Labels on price scale', onlyToggle: true }]);
 
-/** A study's rows on the Style tab: the lines it draws, and what else it paints. */
-export function studyPlots(id: string, lines: readonly StudyLine[]): StylePlot[] {
+/** A study's rows on the Style tab: the lines it draws, and what else it paints; a script's fills after its plots. */
+export function studyPlots(id: string, lines: readonly StudyLine[], fills: readonly StudyFillMeta[] = []): StylePlot[] {
   const kind = id.split(':')[0]!;
   const out: StylePlot[] = lines
     // A width of 0 only carries values for the legend; key levels draw theirs as segments.
@@ -381,8 +389,10 @@ export function studyPlots(id: string, lines: readonly StudyLine[]): StylePlot[]
       const key = l.id.slice(id.length + 1);
       // A VWAP level is a label and its stub, in a colour alone.
       const tag = kind === 'vwaplevels';
-      return { key, label: LABELS[kind]?.[key] ?? l.label, color: toHex(l.color), width: l.width || 1, noPattern: kind === 'keylevels' || tag, noWidth: tag, ...LINE_STYLE[kind]?.[key] };
+      return { key, label: LABELS[kind]?.[key] ?? l.label, color: toHex(l.color), width: l.width || 1, noPattern: kind === 'keylevels' || tag, noWidth: tag, ...(l.drawn ? { drawn: l.drawn } : {}), ...LINE_STYLE[kind]?.[key] };
     });
+  // A script's fills: each shown or not, in its colour or one picked. Off, a ribbon is its lines alone.
+  out.push(...fills.map((f): StylePlot => ({ key: f.id.slice(id.length + 1), label: f.label, color: toHex(f.color), noWidth: true })));
   if (kind === 'macd') out.splice(1, 0, { key: 'histogramDown', label: 'Histogram, below zero', theme: 'bear', alpha: '80', noToggle: true, noWidth: true, indent: true });
   if (kind === 'volumedelta' && out.some((p) => p.key === 'histogram')) out.push({ key: 'histogramDown', label: 'Delta, below zero', theme: 'bear', alpha: '80', noToggle: true, noWidth: true, indent: true });
   if (kind === 'vwap') {

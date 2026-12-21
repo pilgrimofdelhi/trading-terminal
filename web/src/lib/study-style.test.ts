@@ -18,13 +18,29 @@ Deno.test('a plot left at its defaults stores nothing', () => {
   let s = withPlot({}, 'ema:50', 'ema', { color: '#ff0000' });
   assertEquals(s, { 'ema:50/ema': '#ff0000,,' });
   s = withPlot(s, 'ema:50', 'ema', { width: '2', off: true });
-  assertEquals(plotStyle(s, 'ema:50', 'ema'), { color: '#ff0000', width: '2', off: true, pattern: '' });
+  assertEquals(plotStyle(s, 'ema:50', 'ema'), { color: '#ff0000', width: '2', off: true, pattern: '', type: '' });
   s = withPlot(s, 'ema:50', 'ema', { pattern: '2' });
   assertEquals(s, { 'ema:50/ema': '#ff0000,2,1,2' });
   assertEquals(plotStyle(s, 'ema:50', 'ema').pattern, '2');
   s = withPlot(s, 'ema:50', 'ema', { color: '', width: '', off: false, pattern: '' });
   assertEquals(s, {});
-  assertEquals(plotStyle(undefined, 'ema:50', 'ema'), { color: '', width: '', off: false, pattern: '' });
+  assertEquals(plotStyle(undefined, 'ema:50', 'ema'), { color: '', width: '', off: false, pattern: '', type: '' });
+});
+
+Deno.test('a plot type is kept after the pattern, and a chart saved before types reads as its own', () => {
+  let s = withPlot({}, 'fx-a', 'p0', { type: '7' });
+  assertEquals(s, { 'fx-a/p0': ',,,,7' });
+  assertEquals(plotStyle(s, 'fx-a', 'p0').type, '7');
+  s = withPlot(s, 'fx-a', 'p0', { pattern: '1', color: '#ff0000' });
+  assertEquals(s, { 'fx-a/p0': '#ff0000,,,1,7' });
+  // Stored, read back and sent to the engine as it was.
+  assertEquals(readStyles(s), s);
+  assertEquals(serializeStyles(s), 'fx-a/p0=#ff0000,,,1,7');
+  s = withPlot(s, 'fx-a', 'p0', { type: '' });
+  assertEquals(s, { 'fx-a/p0': '#ff0000,,,1' }, 'back to its own type: as an older chart has it');
+  assertEquals(withPlot(s, 'fx-a', 'p0', { color: '', pattern: '' }), {});
+  // An older chart's styles: no type, each the plot's own.
+  for (const old of ['#ff0000,,', '#ff0000,2,1,2', ',1.5,']) assertEquals(plotStyle({ 'ema:50/ema': old }, 'ema:50', 'ema').type, '');
 });
 
 Deno.test('a number back at its default is forgotten', () => {

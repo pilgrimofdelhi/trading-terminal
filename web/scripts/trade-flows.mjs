@@ -41,6 +41,9 @@
  *   pane's foot; its Bull Snort and HVE marks under the candles on the price
  *   chart, none in its pane, the pointer on one showing its words.
  *
+ * - Plot types: RSI Ribbon's RSI 1 set to Columns on its Style tab changes its pane and is kept after a
+ *   reload, its fills off leave its lines; Trend Strength's areas as lines; Pocket Pivot Volume's bars as a line.
+ *
  * - Pocket Pivot Volume's Style tab: its seven marks, each its shape and name (HVE, IPO, HVY, HVQ, Bull
  *   Snort, the quarter's and year's lowest), and its five bar colours; Bull Snort's colour changed there
  *   changes its square under the candles; HVQ turned off takes its triangle away; both kept after a reload.
@@ -1788,11 +1791,152 @@ async function regimeSwitch(browser) {
   await context.close();
 }
 
+/** The newest indicator pane, as a picture: from its legend's top to the time axis. */
+async function paneShot(page, path) {
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const top = await page.locator('.chartcol .pane-legend').last().evaluate((e) => e.getBoundingClientRect().top - 3);
+  await page.evaluate(() => document.querySelectorAll('.study-settings, .cpop').forEach((e) => (e.style.visibility = 'hidden')));
+  const png = await page.screenshot({ clip: { x: box.x, y: top, width: box.width, height: box.y + box.height - 22 - top }, ...(path ? { path } : {}) });
+  await page.evaluate(() => document.querySelectorAll('.study-settings, .cpop').forEach((e) => (e.style.visibility = '')));
+  return png;
+}
+
+/**
+ * Plot types (owner, 2026-12-21: "Add different visualization options like Line, Area, Columns, Histogram for indicators
+ * just like TradingView"): each plot's row on the Style tab has a Plot type, its own chosen to start with. RSI Ribbon's RSI 1
+ * set to Columns changes its pane, is kept with the layout and is still Columns after a reload; its fills turned off leave
+ * its lines; Trend Strength's areas as lines; Pocket Pivot Volume's bars as a line. `--plot-shots DIR` keeps pictures.
+ */
+async function plotTypes(browser) {
+  const dir = args.includes('--plot-shots') ? args[args.indexOf('--plot-shots') + 1] : null;
+  const shotPath = (name) => (dir ? `${dir}/${name}.png` : undefined);
+  const settle = (page) => page.waitForTimeout(1500);
+  const openStyle = async (page, name) => {
+    await page.locator('.chartcol .legend .layer', { hasText: name }).first().locator('button[aria-label="Settings"]').click({ timeout: 6000, force: true });
+    await page.waitForSelector('.study-settings', { timeout: 6000 });
+    await page.waitForTimeout(400);
+    await page.locator('.study-settings [role=tab], .study-settings button', { hasText: /^Style$/ }).first().click({ timeout: 4000 });
+    await page.waitForSelector('.study-settings .dplot-group', { timeout: 6000 });
+  };
+  const ok = async (page) => {
+    await page.locator('.study-settings button.primary', { hasText: 'Ok' }).click();
+    await settle(page);
+  };
+  const typeOf = (page, key) => page.locator(`.study-settings .dplot-group[data-plot="${key}"] select.dtype`);
+  const stored = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}').panels?.['p-flow']?.studyStyles ?? {});
+
+  // RSI Ribbon: RSI 1 as Columns.
+  {
+    const { context, page, errors } = await open(browser, { ...CHART, studies: 'fx-tradoor.rsiribbon', legendShut: false }, async () => null);
+    await settle(page);
+    await page.mouse.move(5, 5);
+    const before = await paneShot(page, shotPath('rsi-ribbon-own'));
+    await openStyle(page, 'RSI Ribbon');
+    const types = await page.locator('.study-settings select.dtype').evaluateAll((els) => els.map((e) => ({ plot: e.closest('.dplot-group')?.dataset.plot, value: e.value, own: e.selectedOptions[0]?.textContent ?? '' })));
+    check('plot types: RSI Ribbon\'s plots each offer a type, its own chosen', types.length >= 4 && types.every((t) => /its own/.test(t.own)), JSON.stringify(types));
+    const area = types.find((t) => t.plot === 'p3');
+    check('plot types: RSI 2 area starts as an area', area?.value === '6', JSON.stringify(area));
+    const fills = await page.locator('.study-settings .dplot-group[data-plot^="f"]').evaluateAll((els) => els.map((e) => e.textContent?.trim() ?? ''));
+    check('plot types: RSI Ribbon\'s fills each a row', fills.length === 3 && fills.some((t) => /RSI 1 to RSI 2/.test(t)), JSON.stringify(fills));
+    await typeOf(page, 'p0').selectOption('7');
+    await settle(page);
+    await page.mouse.move(5, 5);
+    const columns = await paneShot(page, shotPath('rsi-ribbon-rsi1-columns'));
+    if (dir) await page.locator('.study-settings').screenshot({ path: shotPath('rsi-ribbon-style-tab') });
+    check('plot types: RSI 1 as Columns changes the pane', Buffer.compare(before, columns) !== 0);
+    const key = Object.keys(await stored(page)).find((k) => k.endsWith('/p0'));
+    check('plot types: kept with the layout', key !== undefined && (await stored(page))[key].endsWith(',7'), JSON.stringify(await stored(page)));
+    // Its fills off: its lines alone.
+    for (const k of ['f0', 'f1', 'f2']) await page.locator(`.study-settings .dplot-group[data-plot="${k}"] input[type=checkbox]`).uncheck();
+    await settle(page);
+    await page.mouse.move(5, 5);
+    const bare = await paneShot(page, shotPath('rsi-ribbon-fills-off'));
+    check('plot types: RSI Ribbon\'s fills off change the pane', Buffer.compare(columns, bare) !== 0);
+    await ok(page);
+    await page.reload();
+    await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+    await page.waitForTimeout(3000);
+    await openStyle(page, 'RSI Ribbon');
+    check('plot types: after a reload RSI 1 is still Columns', (await typeOf(page, 'p0').inputValue()) === '7');
+    check('plot types: after a reload its fills are still off', !(await page.locator('.study-settings .dplot-group[data-plot="f1"] input[type=checkbox]').isChecked()));
+    // Defaults puts it back as it was.
+    await page.locator('.study-settings button', { hasText: /^Defaults/ }).click();
+    await page.locator('.study-settings [role=menuitem]', { hasText: 'Reset settings' }).click();
+    await settle(page);
+    check('plot types: Reset settings brings its own type back', (await typeOf(page, 'p0').inputValue()) === '2' && Object.keys(await stored(page)).every((k) => !k.endsWith('/p0')), JSON.stringify(await stored(page)));
+    check('plot types: no page errors with RSI Ribbon', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  // Trend Strength: its four areas as lines.
+  {
+    const { context, page, errors } = await open(browser, { ...CHART, studies: 'fx-tradoor.trendstrength', legendShut: false }, async () => null);
+    await settle(page);
+    await page.mouse.move(5, 5);
+    const before = await paneShot(page, shotPath('trend-strength-own'));
+    await openStyle(page, 'Trend Strength');
+    for (const k of ['p0', 'p1', 'p2', 'p3']) await typeOf(page, k).selectOption('1');
+    await settle(page);
+    await page.mouse.move(5, 5);
+    const lines = await paneShot(page, shotPath('trend-strength-lines'));
+    check('plot types: Trend Strength\'s areas as lines change the pane', Buffer.compare(before, lines) !== 0);
+    await typeOf(page, 'p0').selectOption('7');
+    await settle(page);
+    await page.mouse.move(5, 5);
+    await paneShot(page, shotPath('trend-strength-ema1-columns'));
+    check('plot types: no page errors with Trend Strength', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  // The chart's own volume: as a line, in its up and down colours.
+  {
+    const { context, page, errors } = await open(browser, { ...CHART, legendShut: false }, async () => null);
+    await settle(page);
+    await page.mouse.move(5, 5);
+    const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+    const foot = { x: box.x, y: box.y + box.height - 22 - 150, width: box.width - 80, height: 150 };
+    const before = await page.screenshot({ clip: foot });
+    await openStyle(page, 'Vol');
+    const own = await typeOf(page, 'bars').inputValue();
+    const offered = await typeOf(page, 'bars').locator('option').evaluateAll((els) => els.map((e) => e.value));
+    check('plot types: the chart\'s volume starts as Columns, no breaks to offer', own === '7' && !offered.includes('2'), JSON.stringify({ own, offered }));
+    await typeOf(page, 'bars').selectOption('1');
+    await settle(page);
+    await page.evaluate(() => document.querySelectorAll('.study-settings').forEach((e) => (e.style.visibility = 'hidden')));
+    await page.mouse.move(5, 5);
+    const line = await page.screenshot({ clip: foot, ...(dir ? { path: shotPath('volume-line') } : {}) });
+    check('plot types: the chart\'s volume as a line changes the foot of the price pane', Buffer.compare(before, line) !== 0);
+    check('plot types: no page errors with the chart\'s volume', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  // Pocket Pivot Volume: its bars as a line, then an area.
+  {
+    const { context, page, errors } = await open(browser, { ...CHART, studies: 'fx-tradoor.ppv', legendShut: false }, async () => null);
+    await page.waitForTimeout(2500);
+    await page.mouse.move(5, 5);
+    const bars = await barShare(page);
+    await paneShot(page, shotPath('ppv-own'));
+    await openStyle(page, 'Pocket Pivot Volume');
+    const own = await typeOf(page, 'p0').inputValue();
+    check('plot types: Pocket Pivot Volume\'s bars start as Columns', own === '7', own);
+    await typeOf(page, 'p0').selectOption('1');
+    await settle(page);
+    await page.mouse.move(5, 5);
+    const line = await barShare(page);
+    await paneShot(page, shotPath('ppv-line'));
+    check('plot types: Pocket Pivot Volume as a line has no tall bars', line.median < bars.median / 2, JSON.stringify({ bars, line }));
+    await typeOf(page, 'p0').selectOption('5');
+    await settle(page);
+    await page.mouse.move(5, 5);
+    await paneShot(page, shotPath('ppv-area'));
+    check('plot types: no page errors with Pocket Pivot Volume', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
