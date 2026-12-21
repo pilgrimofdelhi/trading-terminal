@@ -361,6 +361,8 @@ pub struct Output {
     pub overlay: Option<(f64, f64)>,
     /// In the price pane's volume band (`pane volume`): where the chart's own volume bars stand, on a scale of its own.
     pub band: bool,
+    /// `clipspikes(true)`: its scale tops out at what most of its values in view reach; taller bars are cut.
+    pub clip: bool,
     /// Its name in the legend, where it gives one.
     pub title: Option<String>,
     /// Its `alert(…)` calls, in order.

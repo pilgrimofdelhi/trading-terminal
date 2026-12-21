@@ -700,6 +700,17 @@ fn an_overlay_lies_along_the_candles_foot_or_a_setting_sends_it_to_its_own_pane(
 }
 
 #[test]
+fn clipspikes_asks_for_a_scale_cut_at_most_values_where_a_setting_says_so() {
+    assert!(check("clipspikes(true)\nhistogram(volume, \"V\")").unwrap().clip);
+    assert!(!check("histogram(volume, \"V\")").unwrap().clip, "off unless asked");
+    let src = "input spikes = \"Clip\" from \"Clip\", \"Show whole\" \"Tall spikes\"\npane own\nclipspikes(spikes == \"Clip\")\nhistogram(volume, \"V\")";
+    assert!(check(src).unwrap().clip, "the setting at its default: clipped");
+    assert!(!run_with_buyers(src, &[1.0], &candles()[..50]).clip, "Show whole");
+    fails("clipspikes(close > open)\nplot(close, \"C\")", 1, "the same on every bar");
+    fails("if close > open {\n  clipspikes(true)\n}\nplot(close, \"C\")", 2, "top level");
+}
+
+#[test]
 fn pane_volume_lies_in_the_price_panes_volume_band_or_a_setting_leaves_it_where_pane_says() {
     let out = check("pane volume\nhistogram(volume, \"V\")").unwrap();
     assert_eq!((out.band, out.own_pane, out.overlay), (true, true, None));

@@ -322,7 +322,7 @@ const CONSTS: [(&str, f64); 13] = [
 const ALERT_COLOUR: u32 = 0xff98_00ff;
 
 /// What a script draws along the bars, at its top level.
-const DRAWS: [&str; 13] = ["plot", "candles", "ohlc", "histogram", "hline", "fill", "mark", "alert", "background", "barcolor", "overlay", "volumeband", "title"];
+const DRAWS: [&str; 14] = ["plot", "candles", "ohlc", "histogram", "hline", "fill", "mark", "alert", "background", "barcolor", "overlay", "volumeband", "clipspikes", "title"];
 /// Shapes it keeps and moves, anywhere.
 const SHAPES: [&str; 22] = [
     "line", "label", "box", "delete", "set_x1", "set_y1", "set_x2", "set_y2", "set_xy1", "set_xy2", "set_x", "set_y", "set_xy", "set_text", "set_color", "set_textcolor", "set_width", "get_x1", "get_y1", "get_x2", "get_y2",
@@ -623,6 +623,9 @@ pub struct Program {
     /// `pane volume`, or `volumeband(true)`: drawn in the price pane's volume band, where the chart's own
     /// volume bars stand (and as tall), on a scale of its own; its table and backgrounds on the price pane.
     pub band: bool,
+    /// `clipspikes(true)`: its scale tops out at what most of its values in view reach (1.2 × the 95th
+    /// percentile of their size), not the tallest; a taller bar is cut at the top with a break in it.
+    pub clip: bool,
     /// `title(text)`: its name in the legend, from its settings — `CVD · Spot · USD`.
     pub title: Option<String>,
     /// The orders it gives, each once at most: a strategy where it gives an entry.
@@ -1736,6 +1739,15 @@ impl<'a> Compiler<'a> {
                     self.program.own_pane = true;
                     self.program.band = true;
                 }
+                Ok(None)
+            }
+            "clipspikes" => {
+                // A setting's choice, the same on every bar: the scale is the pane's, not a bar's.
+                let a = self.bind(node.at, name, &["on"], args, named)?;
+                let Some(on) = a[0] else { return Err(Error::at(node.at, "clipspikes(on)")) };
+                let e = self.num(on, true)?;
+                let on = constant(&e).ok_or_else(|| Error::at(node.at, "clipspikes(on) is true or false the same on every bar: a setting's, not a bar's"))?;
+                self.program.clip = truth(on);
                 Ok(None)
             }
             _ => {

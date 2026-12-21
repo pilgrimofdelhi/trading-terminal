@@ -564,6 +564,9 @@ pub struct FormulaArt {
     /// on a scale of its own, the candles kept above it; its table and backgrounds on the price pane,
     /// and the chart's own volume bars left out while it shows.
     pub band: bool,
+    /// `clipspikes(true)`: its scale tops out at what most of its values in view reach (1.2 × the 95th
+    /// percentile of their size), its taller bars cut at the top with a break, its labels kept inside the pane.
+    pub clip: bool,
     /// The study's own candles drawn as bars: `ohlc(…)`.
     pub ohlc: bool,
     /// Its own candles' colours a bar each, where the script gives them (0 none): body, wick, border.

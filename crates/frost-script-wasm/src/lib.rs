@@ -230,6 +230,9 @@ fn drawing(out: &Output, n: usize) -> (String, Vec<f64>) {
     if out.band {
         t += "band\n";
     }
+    if out.clip {
+        t += "clip\n";
+    }
     for w in &out.wanted {
         row(&mut t, "want", &[&clean(w)]);
     }

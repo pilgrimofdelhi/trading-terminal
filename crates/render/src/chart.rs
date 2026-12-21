@@ -338,6 +338,50 @@ fn shade_stretch(f: &mut Frame, (u0, l0): ((f32, f32), (f32, f32)), (u1, l1): ((
     }
 }
 
+/// Where `clipspikes` cuts a script's scale: 1.2 × the 95th percentile of its values' size in view
+/// (the nearest rank), so one bar of 30 × the rest no longer squeezes them into slivers. Under 20
+/// values the 95th is the largest, and nothing is cut; nor where most are 0 (a thin market's
+/// volume), which would cut every bar to nothing. `None` with no value at all.
+fn spike_cut(values: &[f64]) -> Option<f64> {
+    let mut size: Vec<f64> = values.iter().filter(|v| v.is_finite()).map(|v| v.abs()).collect();
+    if size.is_empty() {
+        return None;
+    }
+    size.sort_by(f64::total_cmp);
+    let most = size[(size.len() * 95).div_ceil(100).max(1) - 1];
+    let largest = size[size.len() - 1];
+    Some(if most > 0.0 { (most * SPIKE_ROOM).min(largest) } else { largest })
+}
+
+/// How far in from a cut bar's end its break is drawn, in pixels.
+const SPIKE_BREAK: f32 = 4.0;
+
+/// How far over the 95th percentile a `clipspikes` scale reaches: the bars just under it whole, with room.
+const SPIKE_ROOM: f64 = 1.2;
+
+/// Where a label above a point (`up`) or under one stands so it overprints none already drawn: moved past
+/// one it would cover. `sideways`, a label held in a pane's strip (`clipspikes`): beside it, on its own
+/// point's side, while that fits in the pane. Otherwise up from it for a label above (down when the pane's
+/// top is in the way), down for one under. A few moves at most; still covering one then, it stays where it got to.
+fn keep_off(taken: &[(f32, f32, f32, f32)], (mut left, mut top, w, h): (f32, f32, f32, f32), up: bool, sideways: bool, plot: Rect) -> (f32, f32) {
+    for _ in 0..8 {
+        let Some(&(ol, ot, ow, oh)) = taken.iter().find(|(ol, ot, ow, oh)| left < ol + ow + 1.0 && *ol < left + w + 1.0 && top < ot + oh + 1.0 && *ot < top + h + 1.0) else { break };
+        let side = if left + w / 2.0 >= ol + ow / 2.0 { ol + ow + 2.0 } else { ol - w - 2.0 };
+        if sideways && side >= plot.x + 2.0 && side + w <= plot.right() - 2.0 {
+            left = side;
+            continue;
+        }
+        let (above, below) = (ot - h - 2.0, ot + oh + 2.0);
+        let fits = |y: f32| y >= plot.y + 1.0 && y + h <= plot.bottom() - 1.0;
+        top = match (up, fits(above), fits(below)) {
+            (true, true, _) | (false, true, false) => above,
+            (_, _, true) => below,
+            _ => break,
+        };
+    }
+    (left, top)
+}
+
 /// Volume by price over the bars on screen.
 struct VisibleProfile {
     low: f64,
@@ -1313,6 +1357,7 @@ impl Chart {
                 ["table", down, across] => art.table = Some((small(down), small(across))),
                 ["overlay", height, gap] => art.overlay = Some((int(height).min(80) as f32 / 100.0, int(gap).min(50) as f32 / 100.0)),
                 ["band"] => art.band = true,
+                ["clip"] => art.clip = true,
                 ["cell", col, row, color, background, words] => art.cells.push(ArtCell { col: small(col), row: small(row), text: text(words), color: int(color), background: int(background) }),
                 ["error", line, _, message] => study.stats.push(("Error", if *line == "0" { (*message).to_string() } else { format!("line {line}: {message}") })),
                 _ => {}
@@ -2503,11 +2548,18 @@ impl Chart {
         let (i0, i1) = self.visible_indices(0.0);
         for pane in panes {
             let state = self.pane_state[&pane.group];
+            // `clipspikes`: the labels are kept inside the pane as it is, not given room by widening its scale;
+            // those under a point (Pocket Pivot Volume's Bull Snort) in a strip of their own along its foot.
+            let clips = self.clips(pane.group);
+            if clips {
+                let share = |strip: Option<f32>, was: f64| strip.map_or(was, |px| was.max(f64::from(px) / pane.scale.height.max(1.0)).min(0.3));
+                pane.scale.margins = (share(self.label_strip(pane.group, 0), pane.scale.margins.0), share(self.label_strip(pane.group, 1), pane.scale.margins.1));
+            }
             match (state.auto, state.manual) {
                 (false, Some(range)) => pane.scale.range = range,
                 _ => {
                     let (mut lo, mut hi) = self.pane_extent(pane.group, i0, i1);
-                    if matches!(pane.group, Group::Formula(_)) && pane.scale.mode == ScaleMode::Normal {
+                    if matches!(pane.group, Group::Formula(_)) && pane.scale.mode == ScaleMode::Normal && !clips {
                         (lo, hi) = self.label_room(pane, i0, i1, lo, hi);
                     }
                     // TPO blocks stay square: the range is never so tight that a row
@@ -2555,6 +2607,23 @@ impl Chart {
             }
         }
         (bottom, top)
+    }
+
+    /// Whether a script in this pane asks for `clipspikes`.
+    fn clips(&self, group: Group) -> bool {
+        self.visible_studies().any(|(_, s)| self.pane_group(s) == group && s.art.as_ref().is_some_and(|a| a.clip))
+    }
+
+    /// The strip a `clipspikes` pane keeps along its top (`place` 0) or foot (1) for the labels its scripts put
+    /// above or under a point (kept inside the pane, those past the bars stand in it): the tallest of them, box
+    /// and padding as `paint_art` draws it, whether in view or not, so the bars do not jump as the chart is moved.
+    fn label_strip(&self, group: Group, place: u8) -> Option<f32> {
+        self.visible_studies()
+            .filter(|(_, s)| self.pane_group(s) == group)
+            .filter_map(|(_, s)| s.art.as_ref())
+            .flat_map(|a| a.labels.iter().filter(move |l| l.place == place))
+            .map(|l| l.text.split('\n').count() as f32 * self.theme.font_px * [0.8, 0.9, 1.0, 1.25][usize::from(l.size.min(3))] * 1.3 + 6.0 + 3.0)
+            .reduce(f32::max)
     }
 
     /// The price span that makes a TPO row as tall as a column is wide, on the price pane.
@@ -2612,15 +2681,24 @@ impl Chart {
         }
         // VWAP levels are labels at the edge: a year's, far off, would squeeze the bars.
         for (_, study) in self.visible_studies().filter(|(_, s)| self.pane_group(s) == group && s.kind != StudyKind::VwapLevels) {
+            // `clipspikes`: its values gathered, and their span cut at what most of them reach.
+            let clip = study.art.as_ref().is_some_and(|a| a.clip);
+            let mut own = Vec::new();
+            let mut keep = |v: f64| if clip { own.push(v) } else { take(v) };
             for line in study.lines.iter().filter(|l| !self.styles.of(&study.id, l.key).off) {
-                series(&line.values, &mut take);
+                series(&line.values, &mut keep);
                 if line.kind == LineType::Histogram {
-                    take(0.0);
+                    keep(0.0);
                 }
             }
             for bar in study.candles.get(i0..=i1.min(study.candles.len().saturating_sub(1))).into_iter().flatten().flatten() {
-                take(bar[1]);
-                take(bar[2]);
+                keep(bar[1]);
+                keep(bar[2]);
+            }
+            if let Some(cut) = spike_cut(&own) {
+                for v in &own {
+                    take(v.clamp(-cut, cut));
+                }
             }
         }
         if lo > hi { (0.0, 1.0) } else { (lo, hi) }
@@ -2910,14 +2988,19 @@ impl Chart {
                 _ => f.line(a.0, a.1, b.0, b.1, l.width, color),
             }
         }
+        // `clipspikes`: a point past the scale stands at its edge, where its bar is cut.
+        let span = (pane.scale.untransform(pane.scale.range.0), pane.scale.untransform(pane.scale.range.1));
+        let pin = |p: f64| if art.clip && !pane.scale.invert && p.is_finite() { p.clamp(span.0, span.1) } else { p };
+        // Labels above or under a point already drawn, so the next keeps off them.
+        let mut taken: Vec<(f32, f32, f32, f32)> = Vec::new();
         for l in &art.labels {
             let size = t.font_px * [0.8, 0.9, 1.0, 1.25][usize::from(l.size.min(3))];
             let lines: Vec<&str> = l.text.split('\n').collect();
             let widest = lines.iter().map(|s| s.chars().count()).max().unwrap_or(0) as f32;
             let (pad_x, pad_y, gap, leading) = (5.0, 3.0, 7.0, size * 1.3);
             let (w, h) = (widest * self.char_width * size / t.font_px + pad_x * 2.0, lines.len() as f32 * leading + pad_y * 2.0);
-            let (px, py) = (x(l.x), y(l.y));
-            let (mut left, top) = match l.place {
+            let (px, py) = (x(l.x), y(pin(l.y)));
+            let (mut left, mut top) = match l.place {
                 0 => (px - w / 2.0, py - gap - h),
                 1 => (px - w / 2.0, py + gap),
                 2 => (px - gap - w, py - h / 2.0),
@@ -2933,14 +3016,38 @@ impl Chart {
                 left = left.min(plot.x + plot.w - w - 2.0).max(plot.x + 2.0);
             }
             let moved = left != was;
+            let natural = top;
+            let mut held = false;
+            let mut shifted = false;
+            if l.place <= 1 && px + w / 2.0 >= plot.x && px - w / 2.0 <= plot.right() {
+                // In a `clipspikes` pane, whole inside it; one that reaches into the strip along its top
+                // (over a cut bar, or a bar nearly as tall) stands in the strip, clear of the bars' tops.
+                if art.clip && h + 2.0 < plot.h {
+                    if l.place == 0 && top < pane.scale.y(span.1) as f32 && pane.scale.y(span.1) as f32 >= plot.y + h + 2.0 {
+                        top = plot.y + 1.0;
+                    }
+                    top = top.within(plot.y + 1.0, plot.bottom() - h - 1.0);
+                    held = top != natural;
+                }
+                let at = (left, top);
+                (left, top) = keep_off(&taken, (left, top, w, h), l.place == 0, held, plot);
+                shifted = (left, top) != at;
+                taken.push((left, top, w, h));
+            }
+            // Its point still under (or over) it where it was not moved off it: the pointer is drawn.
+            let lifted = shifted || if l.place == 0 { top + h > py - 2.0 } else { top < py + 2.0 };
             let boxed = !l.plain && l.color != 0;
             if boxed {
                 let fill = self.ink(l.color);
+                // Moved over the bars, it keeps them from showing through its words.
+                if (shifted || held) && art.clip {
+                    f.rect(left, top, w, h, t.background.with_alpha(220));
+                }
                 f.rect(left, top, w, h, fill);
-                // A point from the box to its price.
+                // A point from the box to its price, while the box stands where it points from.
                 match l.place {
-                    0 => f.triangle((px - 4.0, top + h), (px + 4.0, top + h), (px, py - 2.0), fill),
-                    1 => f.triangle((px - 4.0, top), (px + 4.0, top), (px, py + 2.0), fill),
+                    0 if !lifted => f.triangle((px - 4.0, top + h), (px + 4.0, top + h), (px, py - 2.0), fill),
+                    1 if !lifted => f.triangle((px - 4.0, top), (px + 4.0, top), (px, py + 2.0), fill),
                     2 if !moved => f.triangle((left + w, py - 4.0), (left + w, py + 4.0), (px - 2.0, py), fill),
                     3 if !moved => f.triangle((left, py - 4.0), (left, py + 4.0), (px + 2.0, py), fill),
                     _ => {}
@@ -3351,7 +3458,8 @@ impl Chart {
                         // `upcolor` and `downcolor` (1 and 2) are the theme's own: as no colour at all.
                         let own_colour = (study.kind == StudyKind::Formula).then(|| own.color.or_else(|| line.rgba.filter(|c| *c > 2).map(|c| self.ink(c))).or_else(|| line.color.and_then(Color::parse))).flatten();
                         let bars = line.bar_rgba.as_deref().filter(|_| own.color.is_none());
-                        self.paint_histogram(f, &pane.scale, &line.values, i0, i1, body, &study.id, own_colour, bars);
+                        let cut = study.art.as_ref().is_some_and(|a| a.clip && !pane.scale.invert).then(|| (pane.scale.untransform(pane.scale.range.0), pane.scale.untransform(pane.scale.range.1)));
+                        self.paint_histogram(f, &pane.scale, &line.values, i0, i1, body, &study.id, own_colour, bars, cut);
                     }
                     (LineType::Line, LineStyle::None) => {}
                     // Pine's area: shaded to 0 and its line along the edge, each stretch in its later bar's colour,
@@ -4161,7 +4269,9 @@ impl Chart {
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
-    fn paint_histogram(&self, f: &mut Frame, scale: &PriceScale, values: &[Option<f64>], i0: usize, i1: usize, body: f32, owner: &str, color: Option<Color>, bars: Option<&[u32]>) {
+    /// `cut`, a `clipspikes` scale's span: a bar past it stops at its edge, a break across it a few pixels in
+    /// (in the chart's background, wider than a thin bar) saying it goes on; its figure is still its own.
+    fn paint_histogram(&self, f: &mut Frame, scale: &PriceScale, values: &[Option<f64>], i0: usize, i1: usize, body: f32, owner: &str, color: Option<Color>, bars: Option<&[u32]>, cut: Option<(f64, f64)>) {
         let zero = scale.y(0.0) as f32;
         let w = (body * 0.7).max(1.0 / f.dpr);
         let (above, below) = match color {
@@ -4180,7 +4290,14 @@ impl Chart {
                 None if v >= 0.0 => above,
                 None => below,
             };
+            let over = cut.filter(|(lo, hi)| v > *hi || v < *lo).map(|(lo, hi)| scale.y(v.clamp(lo, hi)) as f32);
+            let y = over.unwrap_or(y);
             f.crisp_rect(x - w / 2.0, y.min(zero), w, (y - zero).abs().max(1.0 / f.dpr), ink);
+            if let Some(edge) = over.filter(|edge| (edge - zero).abs() > 12.0) {
+                let into = if edge < zero { SPIKE_BREAK } else { -SPIKE_BREAK - 2.0 };
+                let bw = (w + 2.0).max(6.0);
+                f.rect(x - bw / 2.0, edge + into, bw, 2.0, self.theme.background);
+            }
         }
     }
 
@@ -6781,6 +6898,115 @@ mod tests {
         let tall = pane.scale.height * (1.0 - pane.scale.margins.0 - pane.scale.margins.1);
         assert!((hi2 - 106.0) / (hi2 - lo2) * tall >= 2.0 * c.theme.font_px as f64 * 0.8 * 1.3 + 13.0, "two lines over the bar fit");
         assert!((0.0 - lo2) / (hi2 - lo2) * tall >= c.theme.font_px as f64 * 0.8 * 1.3 + 13.0, "the square under 0 fits");
+    }
+
+    #[test]
+    fn a_spike_cut_is_most_values_reach_and_a_little_more() {
+        // A hundred days of 2 to 5 lakh, and one of 30 × the usual: cut near the 95th percentile.
+        let mut v: Vec<f64> = (0..100).map(|i| 200_000.0 + (i % 4) as f64 * 100_000.0).collect();
+        v[50] = 11_000_000.0;
+        let cut = spike_cut(&v).unwrap();
+        assert!((cut - 500_000.0 * SPIKE_ROOM).abs() < 1.0, "{cut}");
+        // Even, nothing is cut: the largest is under 1.2 × the 95th.
+        let flat: Vec<f64> = (0..100).map(|i| 1_000.0 + (i % 10) as f64).collect();
+        assert_eq!(spike_cut(&flat), Some(1_009.0));
+        // Under 20 values the 95th percentile is the largest: a spike among few is shown whole.
+        assert_eq!(spike_cut(&[1.0, 2.0, 3.0, 300.0]), Some(300.0));
+        // Not a number is left out; all 0 cuts at 0, as the whole of it; none is none.
+        assert_eq!(spike_cut(&[f64::NAN, 5.0, f64::INFINITY, 4.0]), Some(5.0));
+        assert_eq!(spike_cut(&[0.0; 40]), Some(0.0));
+        assert_eq!(spike_cut(&[]), None);
+        assert_eq!(spike_cut(&[f64::NAN]), None);
+        // A thin market, 0 most days: not every bar cut to nothing.
+        let mut thin = vec![0.0; 100];
+        thin[10] = 500.0;
+        thin[20] = 900.0;
+        assert_eq!(spike_cut(&thin), Some(900.0));
+        // Below 0 counts by its size: a histogram either side of 0.
+        let both: Vec<f64> = (0..100).map(|i| if i % 2 == 0 { 10.0 } else { -10.0 }).chain([-1_000.0]).collect();
+        assert!((spike_cut(&both).unwrap() - 12.0).abs() < 1e-9);
+    }
+
+    /// Pocket Pivot Volume as it sends itself: bars of 2 to 5 lakh, one of 30 × in view, with its
+    /// HVE label over it and HVY over the bar after, and a Bull Snort square under 0 on another.
+    fn spiked(c: &mut Chart, extra: &str) -> (PaneView, Frame) {
+        let n = c.candles().len();
+        let mut values: Vec<f64> = (0..n).map(|i| 200_000.0 + (i % 4) as f64 * 100_000.0).collect();
+        values[n - 40] = 11_000_000.0;
+        values[n - 39] = 6_000_000.0;
+        let (spike, next) = ((n - 40) as f64, (n - 39) as f64);
+        values.extend([spike, 11_000_000.0, next, 6_000_000.0, (n - 30) as f64, 0.0]);
+        let meta = format!(
+            "pane\t1\nplot\thistogram\t-\t15\t0\t0\t0\tVolume\nlabel\t522133279\t0\t0\t0\t0\tHVE\u{1f}1.1 Cr\nlabel\t522133279\t0\t0\t0\t0\tHVY\u{1f}60.15 L\nlabel\t0\t0\t1\t0\t1\t■\n{extra}");
+        c.set_formula("fx-tradoor.ppv", "Pocket Pivot Volume", &meta, &values, false);
+        let frame = c.render(1_800_000_000_000).clone();
+        (*c.panes.iter().find(|p| matches!(p.group, Group::Formula(_))).expect("its pane"), frame)
+    }
+
+    #[test]
+    fn clipped_spikes_leave_the_other_bars_tall_and_say_they_go_higher() {
+        let mut c = chart();
+        let (whole, _) = spiked(&mut c, "");
+        let (pane, frame) = spiked(&mut c, "clip\n");
+        let tall = |p: &PaneView, v: f64| (p.scale.y(0.0) - p.scale.y(v)) / p.plot.h as f64;
+        // Shown whole, a usual bar of 3.5 lakh is a sliver; cut, it stands a quarter of the pane or more.
+        assert!(tall(&whole, 350_000.0) < 0.05, "{}", tall(&whole, 350_000.0));
+        assert!(tall(&pane, 350_000.0) >= 0.25, "{}: {:?}", tall(&pane, 350_000.0), pane.scale.range);
+        assert!(pane.scale.range.1 < 1_000_000.0 && pane.scale.range.1 >= 500_000.0, "{:?}", pane.scale.range);
+        // The labels do not widen it: the scale is what the bars ask for alone, strips besides for the
+        // labels over the cut bars and the square under 0.
+        assert!(pane.scale.range.1 <= 500_000.0 * SPIKE_ROOM + 1.0 && pane.scale.range.0 >= -1.0, "{:?}", pane.scale.range);
+        assert!(pane.scale.margins.1 > 0.08 && (pane.scale.y(0.0) as f32) + 18.0 <= pane.plot.bottom(), "a strip for the square under 0");
+        let two = 2.0 * c.theme.font_px * 0.8 * 1.3 + 6.0;
+        assert!(pane.scale.y(pane.scale.range.1) as f32 >= pane.plot.y + two, "a strip for two lines over the cut bars");
+        // The cut bar stops at the scale's top, a break in the background across it just under.
+        let top = pane.scale.y(pane.scale.range.1) as f32;
+        let bg = c.theme.background;
+        let breaks: Vec<f32> = frame.colors.chunks(4).zip(frame.positions.chunks(2)).filter(|(k, _)| *k == [bg.r, bg.g, bg.b, bg.a]).map(|(_, p)| p[1]).filter(|y| *y > pane.plot.y && *y < pane.plot.bottom()).collect();
+        assert!(breaks.iter().any(|y| (*y - (top + SPIKE_BREAK)).abs() < 0.5), "a break {SPIKE_BREAK} px under {top}: {breaks:?}");
+        // Labels inside the pane, the square in its strip; HVE and HVY on neighbouring bars kept apart.
+        let at = |t: &str| frame.texts.iter().find(|x| x.text == t).unwrap_or_else(|| panic!("no {t}")).y;
+        for t in ["HVE", "1.1 Cr", "HVY", "60.15 L", "■"] {
+            assert!(at(t) > pane.plot.y && at(t) < pane.plot.bottom(), "{t} at {} in {:?}", at(t), pane.plot);
+        }
+        assert!(at("■") > pane.scale.y(0.0) as f32, "the square under the bars");
+        // HVE and HVY over neighbouring cut bars: side by side in the strip, HVY to the right, its bar's side.
+        let text = |t: &str| frame.texts.iter().find(|x| x.text == t).unwrap();
+        let (e, y) = (text("1.1 Cr"), text("60.15 L"));
+        assert!((e.y - y.y).abs() < 0.5 && y.x - e.x >= 7.0 * c.char_width * 0.8, "HVE at {}, {} and HVY at {}, {} overprint", e.x, e.y, y.x, y.y);
+        assert!(at("HVE") < pane.scale.y(pane.scale.range.1) as f32, "over the bars, in the strip");
+    }
+
+    #[test]
+    fn clipped_spikes_in_the_volume_band_leave_its_bars_tall_and_its_labels_inside() {
+        let mut c = chart();
+        let (band, frame) = spiked(&mut c, "band\nclip\n");
+        assert!(band.over, "along the price pane's foot");
+        let tall = (band.scale.y(0.0) - band.scale.y(350_000.0)) / band.plot.h as f64;
+        assert!(tall >= 0.25, "{tall}: {:?}", band.scale.range);
+        for t in ["HVE", "HVY", "■"] {
+            let y = frame.texts.iter().find(|x| x.text == t).unwrap_or_else(|| panic!("no {t}")).y;
+            assert!(y > band.plot.y && y < band.plot.bottom(), "{t} at {y} in {:?}", band.plot);
+        }
+    }
+
+    #[test]
+    fn labels_above_neighbouring_points_keep_off_each_other() {
+        let plot = Rect { x: 0.0, y: 0.0, w: 400.0, h: 200.0 };
+        // Room above: moved up past it.
+        assert_eq!(keep_off(&[(100.0, 100.0, 40.0, 30.0)], (120.0, 100.0, 40.0, 30.0), true, false, plot), (120.0, 68.0));
+        // At the pane's top: moved down past it instead.
+        assert_eq!(keep_off(&[(100.0, 1.0, 40.0, 30.0)], (120.0, 1.0, 40.0, 30.0), true, false, plot), (120.0, 33.0));
+        // Under a point: down past it.
+        assert_eq!(keep_off(&[(100.0, 50.0, 40.0, 30.0)], (120.0, 50.0, 40.0, 30.0), false, false, plot), (120.0, 82.0));
+        // Apart already: where it is.
+        assert_eq!(keep_off(&[(100.0, 50.0, 40.0, 30.0)], (200.0, 50.0, 40.0, 30.0), true, false, plot), (200.0, 50.0));
+        // Two in the way: past both.
+        assert_eq!(keep_off(&[(100.0, 100.0, 40.0, 30.0), (100.0, 68.0, 40.0, 30.0)], (110.0, 100.0, 40.0, 30.0), true, false, plot), (110.0, 36.0));
+        // Held in a strip: beside it, on its own point's side; at the pane's edge, the other way round it.
+        assert_eq!(keep_off(&[(100.0, 1.0, 40.0, 30.0)], (120.0, 1.0, 40.0, 30.0), true, true, plot), (142.0, 1.0));
+        assert_eq!(keep_off(&[(100.0, 1.0, 40.0, 30.0)], (90.0, 1.0, 40.0, 30.0), true, true, plot), (58.0, 1.0));
+        assert_eq!(keep_off(&[(2.0, 1.0, 40.0, 30.0)], (0.0, 1.0, 40.0, 30.0), true, true, plot), (0.0, 33.0));
     }
 
     #[test]

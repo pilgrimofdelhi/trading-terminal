@@ -15,7 +15,7 @@ mark(crossover(close, average), "Up", below, green)
 
 ## What it does
 
-- **Draws:** lines, histograms, levels, fills, marks, labels, boxes, a table, background shading and candle colours, on the price chart, in a pane of its own, or (`pane volume`, `volumeband(on)`) along the price chart's foot in place of the chart's own volume bars, on a scale of its own.
+- **Draws:** lines, histograms, levels, fills, marks, labels, boxes, a table, background shading and candle colours, on the price chart, in a pane of its own, or (`pane volume`, `volumeband(on)`) along the price chart's foot in place of the chart's own volume bars, on a scale of its own; `clipspikes(on)` tops a pane's scale at what most of its values in view reach, a taller bar cut with a break.
 - **Backtests:** a script that gives orders (`long`, `short`, `exit`, `stop`, `target`) is a strategy. It is filled bar by bar as an exchange would fill it: at the next open, with fees, slippage, funding and liquidation, and with a lower timeframe's bars deciding a bar that reached both its stop and its target ([`src/strategy.rs`](src/strategy.rs)).
 - **Alerts:** `alert(condition, "Text")` marks each bar where the condition held, and makes the script an alert of its own. At each close it is run again, in the page or on the server (`bins/server/src/rule_watch.rs`, under `ALERT_STEPS`, 5 million steps), and sends the text of each `alert` that held on the bar just closed. 8 a script; the text may be made from values.
 - **Other markets:** `close("okx-spot:ETH")`, `cvd("bybit-perp")` and the like read another market on the chart's bars. Not in an alert's script, which reads its own market alone.
