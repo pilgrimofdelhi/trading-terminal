@@ -272,12 +272,18 @@ pub fn group_symbol(kind: &str, name: &str) -> String {
     format!("{prefix}_{}_SX", s.trim_matches('_'))
 }
 
+/// A group index's level before its first day, a stock's move taken at most, and the fewest stocks a day moves it.
+pub const GROUP_BASE: f64 = 1000.0;
+pub const GROUP_MOVE_CAP: f64 = 0.25;
+pub const GROUP_MIN_MEMBERS: u32 = 3;
+
 /// Each sector's and theme's equal-weight index, a day at a time: each stock's
 /// move from its last close at the open, high, low and close, averaged over the
 /// group's stocks that traded (a move past 25% is taken as 25%, a bad print not
 /// to swing it), compounded from 1,000. A group of fewer than three stocks that day keeps its level.
+/// sector_season.rs extends these back past the bhavcopy's first day the same way (`GROUP_*`).
 #[derive(Default)]
-struct GroupIndices {
+pub(crate) struct GroupIndices {
     member: HashMap<usize, Vec<String>>,
     names: HashMap<String, (String, &'static str)>,
     last: HashMap<usize, f64>,
@@ -294,7 +300,7 @@ impl GroupIndices {
         for (key, bar) in bars {
             let Some(groups) = self.member.get(key) else { continue };
             if let Some(&prev) = self.last.get(key).filter(|p| **p > 0.0) {
-                let mv = |v: f64| (v / prev - 1.0).clamp(-0.25, 0.25);
+                let mv = |v: f64| (v / prev - 1.0).clamp(-GROUP_MOVE_CAP, GROUP_MOVE_CAP);
                 let moves = [mv(bar.open), mv(bar.high), mv(bar.low), mv(bar.close)];
                 for g in groups {
                     let e = sums.entry(g.as_str()).or_insert(([0.0; 4], 0));
@@ -307,14 +313,26 @@ impl GroupIndices {
             self.last.insert(*key, bar.close);
         }
         for (g, (sum, n)) in sums {
-            if n < 3 {
+            if n < GROUP_MIN_MEMBERS {
                 continue;
             }
-            let level = *self.level.get(g).unwrap_or(&1000.0);
+            let level = *self.level.get(g).unwrap_or(&GROUP_BASE);
             let [o, h, l, c] = sum.map(|v| level * (1.0 + v / f64::from(n)));
             self.level.insert(g.to_string(), c);
             self.year.entry(g.to_string()).or_default().push((day * DAY, [o, h.max(o).max(c), l.min(o).min(c), c], f64::from(n)));
         }
+    }
+
+    /// For tests elsewhere (sector_season.rs): the closes of each group's index over
+    /// `days` (each day's stocks and closes), its members `member` (a stock's key and groups).
+    #[cfg(test)]
+    pub(crate) fn closes_for_test(member: &[(usize, Vec<String>)], days: &[(i64, Vec<(usize, f64)>)]) -> HashMap<String, Vec<(i64, f64)>> {
+        let mut g = GroupIndices { member: member.iter().cloned().collect(), ..Default::default() };
+        for (day, closes) in days {
+            let bars: Vec<(usize, screens::Bar)> = closes.iter().map(|&(k, c)| (k, screens::Bar { day: *day, open: c, high: c, low: c, close: c, volume: 1.0 })).collect();
+            g.add_day(*day, &bars);
+        }
+        g.take_year().into_iter().map(|(s, rows)| (s, rows.into_iter().map(|(t, b, _)| (t.div_euclid(DAY), b[3])).collect())).collect()
     }
 
     /// The year's bars of each index, taken.
@@ -1503,6 +1521,12 @@ impl Bhavcopy {
     /// A listed stock's (or index's) daily closes as kept: day (since the epoch) and close, oldest first.
     pub fn daily_closes(&self, symbol: &str) -> Vec<(i64, f64)> {
         MarketRef::new(Venue::Index, symbol).map(|m| load(&self.dir, &m).to_candles().into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect()).unwrap_or_default()
+    }
+
+    /// As `daily_closes`, only the days before `until` (days since the epoch): only the year files reaching there read.
+    pub fn closes_before(&self, symbol: &str, until: i64) -> Vec<(i64, f64)> {
+        let Some(market) = MarketRef::new(Venue::Index, symbol) else { return Vec::new() };
+        self.dir.read_range(&market, Interval::D1, i64::MIN, until * DAY).ok().flatten().map(|t| t.to_candles().into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect()).unwrap_or_default()
     }
 
     pub fn exchange(&self) -> Exch {
@@ -2958,6 +2982,65 @@ pub(crate) mod tests {
         z.write_all(text.as_bytes()).unwrap();
         z.finish().unwrap();
         buf.into_inner()
+    }
+
+    /// Sector seasonality's groups worked back before NSE's first day from the members'
+    /// older closes (sector_season.rs): four IT stocks, three with the broker's days
+    /// before, one whose join steps in its overlap (left out); kept until a day is read.
+    #[test]
+    fn groups_are_worked_back_from_their_members_older_days() {
+        let root = std::env::temp_dir().join(format!("tradoor-bhav-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let b = Bhavcopy::open(&root, Exch::Nse, "2018-01-01").unwrap();
+        let head = "SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN,\n";
+        let d1 = days_from_civil(2018, 1, 1);
+        let stocks = [("TCS", "INE1", 100.0), ("INFY", "INE2", 200.0), ("HCLTECH", "INE3", 300.0), ("WIPRO", "INE4", 400.0)];
+        let nse = |k: usize, day: i64| stocks[k].2 + (day - d1) as f64 + k as f64 * (day - d1) as f64 * 0.5;
+        let write_days = |b: &Bhavcopy, days: std::ops::Range<i64>| {
+            for day in days {
+                let rows: String = stocks.iter().enumerate().map(|(k, (t, isin, _))| { let c = nse(k, day); format!("{t},EQ,{c},{c},{c},{c},{c},{c},1000,1,x,1,{isin},\n") }).collect();
+                let path = b.day_path(day, "zip");
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, zip_of("cm.csv", &format!("{head}{rows}"))).unwrap();
+            }
+        };
+        write_days(&b, d1..d1 + 8);
+        *b.listing.write().unwrap() = b.rebuild().unwrap();
+        assert_eq!(b.first_day("SEC_INFORMATION_TECHNOLOGY_SX"), Some((d1 + 1) * DAY), "the kept index: from its stocks' second day");
+        // The broker's: TCS, INFY, HCLTECH from 40 days before, at half NSE's level, each up 1% a day
+        // until NSE's first; WIPRO's with a 10% step in its overlap, so not joined.
+        let older = crate::dhan_daily::DhanDaily::open(&root);
+        let dhan = |t: i64, close: f64| Candle { open_time: t * DAY, open: close, high: close, low: close, close, volume: 1.0, ..Default::default() };
+        for (k, (t, _, _)) in stocks.iter().enumerate() {
+            let bars: Vec<Candle> = (d1 - 40..d1 + 8)
+                .map(|day| {
+                    let c = if day >= d1 { nse(k, day) / 2.0 } else { nse(k, d1) / 2.0 / 1.01f64.powi((d1 - day) as i32) };
+                    dhan(day, if k == 3 && day >= d1 + 3 { c * 1.1 } else { c })
+                })
+                .collect();
+            older.write(&format!("{t}_NS"), &bars).unwrap();
+        }
+        let back = crate::sector_season::groups_back(&b, &older);
+        let it = &back["SEC_INFORMATION_TECHNOLOGY_SX"];
+        // Month ends: the first day worked out (23 Nov 2017), 30 Nov, 31 Dec, and 1 Jan, the level the kept index starts from.
+        assert_eq!(it.iter().map(|p| p.0).collect::<Vec<_>>(), [d1 - 39, days_from_civil(2017, 11, 30), days_from_civil(2017, 12, 31), d1]);
+        assert!((it[3].1 - GROUP_BASE).abs() < 1e-9);
+        // Every day before NSE's first, three stocks each up 1% (WIPRO's join refused: no move counted): 1% a day,
+        // to the paisa the broker's closes are kept to. WIPRO's 10% step joined would make it ~3.5% on 1 Jan.
+        assert!((it[2].1 / it[3].1 * 1.01 - 1.0).abs() < 2e-4, "{it:?}");
+        assert!((it[0].1 / it[3].1 / 1.01f64.powi(-39) - 1.0).abs() < 2e-3, "{it:?}");
+        let (joined, was) = crate::sector_season::with_back(Some(&back), "SEC_INFORMATION_TECHNOLOGY_SX", b.daily_closes("SEC_INFORMATION_TECHNOLOGY_SX"));
+        assert!(was && joined.windows(2).all(|w| w[0].0 < w[1].0) && joined[3].0 == d1 && joined[4].0 == d1 + 1, "{joined:?}");
+        // Kept: asked again, the same; the broker's bars moving on within the half hour, the same.
+        assert!(Arc::ptr_eq(&back, &crate::sector_season::groups_back(&b, &older)));
+        older.write("WIPRO_NS", &[dhan(d1 - 1, 1.0)]).unwrap();
+        assert!(Arc::ptr_eq(&back, &crate::sector_season::groups_back(&b, &older)));
+        // A new day read: worked out again.
+        write_days(&b, d1 + 8..d1 + 9);
+        *b.listing.write().unwrap() = b.rebuild().unwrap();
+        b.generation.fetch_add(1, Ordering::Relaxed);
+        assert!(!Arc::ptr_eq(&back, &crate::sector_season::groups_back(&b, &older)));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

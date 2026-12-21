@@ -59,7 +59,7 @@ const SNAP_PRICE: f64 = 0.002;
 /// A volume ratio this near the known actions' inverse (or 1) is taken as it.
 const SNAP_VOLUME: f64 = 0.15;
 /// Overlap days farther than this from the median ratio are reported.
-const DISAGREE: f64 = 0.03;
+pub const DISAGREE: f64 = 0.03;
 /// A day's close this far from the last (0.6 or 1.4 times it) is reported.
 const BIG_MOVE: f64 = 0.4;
 /// Split and bonus ratios a big move is named by: older over newer price.
@@ -161,6 +161,15 @@ impl DhanDaily {
         }
         cache.insert(symbol.to_string(), bars.clone());
         bars
+    }
+
+    /// As `read`, without keeping what it reads: for a pass over every market
+    /// (sector_season.rs), which would only push the charts' markets out of the cache.
+    pub fn read_passing(&self, symbol: &str) -> Arc<Vec<Candle>> {
+        if let Some(bars) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(symbol) {
+            return bars.clone();
+        }
+        Arc::new(self.path(symbol).and_then(|p| std::fs::read(p).ok()).and_then(|b| TickCandles::decode_gz(&b).ok()).map(|t| t.to_candles()).unwrap_or_default())
     }
 
     /// The markets kept, by symbol.
