@@ -118,7 +118,7 @@ export const BUILT_IN: Record<string, { name: string; about: string; keywords: s
       udLen: 'Days the up/down volume ratio adds up',
       showProj: 'On the daily chart while NSE is open: today’s volume so far ÷ the share of the 09:15–15:30 session gone, and that against the average. Early in the day it runs high',
       showOn: 'Price chart (bottom): the bars along the foot of the price chart, where its own volume bars stand (they give way), the table in its corner. Own pane: a pane of its own under the chart',
-      spikes: 'Clip: the scale tops out at what most bars in view reach, so one day of many times the usual volume no longer squeezes the rest to slivers; a taller bar is cut with a break near its top, its volume still in the legend and labels. Show whole: every bar whole, the tallest at the top',
+      spikes: 'Clip: the scale tops out at what most bars in view reach, so one day of many times the usual volume no longer squeezes the rest to slivers; a taller bar simply reaches the top (no mark), its real volume still in the legend and on hover. Show whole: every bar whole, the tallest at the top',
     },
   },
   'tradoor.emaribbon': {

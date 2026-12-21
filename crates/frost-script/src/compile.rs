@@ -626,7 +626,7 @@ pub struct Program {
     /// volume bars stand (and as tall), on a scale of its own; its table and backgrounds on the price pane.
     pub band: bool,
     /// `clipspikes(true)`: its scale tops out at what most of its values in view reach (1.2 × the 95th
-    /// percentile of their size), not the tallest; a taller bar is cut at the top with a break in it.
+    /// percentile of their size), not the tallest; a taller bar stops at the top, unmarked.
     pub clip: bool,
     /// `title(text)`: its name in the legend, from its settings — `CVD · Spot · USD`.
     pub title: Option<String>,

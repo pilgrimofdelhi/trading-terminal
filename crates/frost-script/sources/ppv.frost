@@ -81,7 +81,7 @@ input spikes = "Clip so other bars are bigger" from "Clip so other bars are bigg
 pane own
 volumeband(showOn == "Price chart (bottom)")
 // One day of 30 × the usual volume would squeeze every other bar to a sliver: the scale
-// tops out at what most bars in view reach, a taller bar cut with a break near its top.
+// tops out at what most bars in view reach, a taller bar simply reaching the top, unmarked.
 // Its figure (legend, labels, table) is still the whole of it.
 clipspikes(spikes == "Clip so other bars are bigger")
 

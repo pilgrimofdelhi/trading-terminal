@@ -272,7 +272,7 @@ clipspikes(on)                   (on fixed true/false) the script's scale tops
                                  out at 1.2 x the 95th percentile of its values
                                  in view, not the tallest: one bar of 30 x the
                                  rest no longer squeezes them; a taller bar is
-                                 cut with a break, its value still its own;
+                                 cut at the edge, unmarked, its value still its own;
                                  labels kept inside the pane; bars from 0 up
                                  with no label under them stand on its foot
 Each plot, histogram and hline needs its own title (40 characters). At most

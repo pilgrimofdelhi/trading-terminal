@@ -353,8 +353,6 @@ fn spike_cut(values: &[f64]) -> Option<f64> {
     Some(if most > 0.0 { (most * SPIKE_ROOM).min(largest) } else { largest })
 }
 
-/// How far in from a cut bar's end its break is drawn, in pixels.
-const SPIKE_BREAK: f32 = 4.0;
 
 /// How far over the 95th percentile a `clipspikes` scale reaches: the bars just under it whole, with room.
 const SPIKE_ROOM: f64 = 1.2;
@@ -4428,8 +4426,7 @@ impl Chart {
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
-    /// `cut`, a `clipspikes` scale's span: a bar past it stops at its edge, a break across it a few pixels in
-    /// (in the chart's background, wider than a thin bar) saying it goes on; its figure is still its own.
+    /// `cut`, a `clipspikes` scale's span: a bar past it stops at its edge, unmarked; its figure is still its own.
     fn paint_histogram(&self, f: &mut Frame, scale: &PriceScale, values: &[Option<f64>], i0: usize, i1: usize, body: f32, owner: &str, color: Option<Color>, bars: Option<&[u32]>, cut: Option<(f64, f64)>) {
         let zero = scale.y(0.0) as f32;
         let w = (body * 0.7).max(1.0 / f.dpr);
@@ -4451,12 +4448,9 @@ impl Chart {
             };
             let over = cut.filter(|(lo, hi)| v > *hi || v < *lo).map(|(lo, hi)| scale.y(v.clamp(lo, hi)) as f32);
             let y = over.unwrap_or(y);
+            // A cut bar simply reaches the pane's edge, no mark (owner, 2026-12-21: the break read as a stray
+            // square); its own figure is in the legend and on hover.
             f.crisp_rect(x - w / 2.0, y.min(zero), w, (y - zero).abs().max(1.0 / f.dpr), ink);
-            if let Some(edge) = over.filter(|edge| (edge - zero).abs() > 12.0) {
-                let into = if edge < zero { SPIKE_BREAK } else { -SPIKE_BREAK - 2.0 };
-                let bw = (w + 2.0).max(6.0);
-                f.rect(x - bw / 2.0, edge + into, bw, 2.0, self.theme.background);
-            }
         }
     }
 
@@ -7103,7 +7097,7 @@ mod tests {
     }
 
     #[test]
-    fn clipped_spikes_leave_the_other_bars_tall_and_say_they_go_higher() {
+    fn clipped_spikes_leave_the_other_bars_tall_and_stop_at_the_edge_unmarked() {
         let mut c = chart();
         let (whole, _) = spiked(&mut c, "");
         let (pane, frame) = spiked(&mut c, "clip\n");
@@ -7118,11 +7112,11 @@ mod tests {
         assert!(pane.scale.margins.1 > 0.08 && (pane.scale.y(0.0) as f32) + 18.0 <= pane.plot.bottom(), "a strip for the square under 0");
         let two = 2.0 * c.theme.font_px * 0.8 * 1.3 + 6.0;
         assert!(pane.scale.y(pane.scale.range.1) as f32 >= pane.plot.y + two, "a strip for two lines over the cut bars");
-        // The cut bar stops at the scale's top, a break in the background across it just under.
+        // The cut bar stops at the scale's top, with no break across it.
         let top = pane.scale.y(pane.scale.range.1) as f32;
         let bg = c.theme.background;
         let breaks: Vec<f32> = frame.colors.chunks(4).zip(frame.positions.chunks(2)).filter(|(k, _)| *k == [bg.r, bg.g, bg.b, bg.a]).map(|(_, p)| p[1]).filter(|y| *y > pane.plot.y && *y < pane.plot.bottom()).collect();
-        assert!(breaks.iter().any(|y| (*y - (top + SPIKE_BREAK)).abs() < 0.5), "a break {SPIKE_BREAK} px under {top}: {breaks:?}");
+        assert!(!breaks.iter().any(|y| *y > top && *y < top + 12.0), "no break under the cut top {top}: {breaks:?}");
         // Labels inside the pane, the square in its strip; HVE and HVY on neighbouring bars kept apart.
         let at = |t: &str| frame.texts.iter().find(|x| x.text == t).unwrap_or_else(|| panic!("no {t}")).y;
         for t in ["HVE", "1.1 Cr", "HVY", "60.15 L", "■"] {
