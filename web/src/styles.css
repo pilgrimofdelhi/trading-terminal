@@ -1620,7 +1620,7 @@ table.venues tr.off td { color: var(--dim); }
 .dplot { display: flex; align-items: center; gap: 6px; min-height: 28px; }
 .dplot-name { min-width: 0; color: var(--text); }
 .dplot-name.indent { padding-left: 21px; }
-.dinput.dwidth { width: 74px; }
+.dinput.dwidth { width: auto; min-width: 74px; flex-shrink: 0; }
 .dinput.dpattern { width: 82px; }
 .dplot-name { white-space: nowrap; }
 /* A script's marks and colours (lib/study-marks): the shape in its colour, as drawn under the candles; a colour's bar. */
