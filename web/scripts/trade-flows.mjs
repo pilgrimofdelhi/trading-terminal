@@ -55,6 +55,8 @@
  *   Bold, is saved so and drawn over the ray at the right edge; a Text
  *   drawing is picked by its words and dragged ~100px (its anchor moves),
  *   and once locked it stays put.
+ * - Draw on panes: a trend line and a horizontal line in RSI Ribbon's, Trend Strength's and RSI's panes, saved
+ *   with the pane's key, still there after a reload, dragged on the pane's values; a position in a pane says why not.
  * - Text wrap: a Text drawing with a long sentence, "Wrap text" on at 160px
  *   on its Style tab, saved so (wrap, wrapW); drawn narrower and in several
  *   lines (a pixel diff against the chart without it), and dragged by a word
@@ -1932,11 +1934,136 @@ async function plotTypes(browser) {
   }
 }
 
+/**
+ * Drawing on indicator panes (owner, 2026-12-21: "Add the ability to draw using tools on the indicator panes too"): a
+ * trend line and a horizontal line drawn in RSI Ribbon's, Trend Strength's and the native RSI's panes show there, are
+ * saved with the pane's key (the script's kind, `pct` for RSI), are still there after a reload and drag on the pane's
+ * values; a line on the candles is saved as before, with no pane; a long position started in a pane is not drawn and the
+ * hint says why. `--panes-shot FILE` keeps a picture.
+ */
+async function drawOnPanes(browser) {
+  const shotFile = args.includes('--panes-shot') ? args[args.indexOf('--panes-shot') + 1] : undefined;
+  const store = drawingStore();
+  const studies = 'fx-tradoor.rsiribbon,fx-tradoor.trendstrength,rsi:14';
+  const { context, page, errors } = await open(browser, { ...CHART, studies, legendShut: false }, async (path, body) => store.answer(path, body), undefined, store.before);
+  await page.waitForTimeout(2500);
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const box = await canvas.boundingBox();
+  // Each lower pane, from its legend's top to the next one's (the last to the time axis), and its name.
+  const panes = async () => {
+    const rows = await page.evaluate(() => [...document.querySelectorAll('.chartcol .pane-legend')].map((e) => ({ top: Number.parseFloat(e.style.top) - 3, name: e.textContent ?? '' })));
+    return rows.map((r, i) => ({ ...r, bottom: rows[i + 1]?.top ?? box.height - 24 }));
+  };
+  const lower = await panes();
+  check('draw on panes: three indicator panes', lower.length === 3, JSON.stringify(lower));
+  if (lower.length !== 3) return context.close();
+  const want = [
+    { find: /RSI Ribbon/, key: 'fx-tradoor.rsiribbon' },
+    { find: /Trend Strength/, key: 'fx-tradoor.trendstrength' },
+    { find: /^\s*RSI\b(?! Ribbon)/, key: 'pct' },
+  ].map((w) => ({ ...w, pane: lower.find((p) => w.find.test(p.name)) }));
+  check('draw on panes: each pane found by its legend', want.every((w) => w.pane), JSON.stringify(lower.map((p) => p.name)));
+  if (!want.every((w) => w.pane)) return context.close();
+  const away = async () => {
+    await page.mouse.move(box.x + box.width / 2, box.y - 40);
+    await page.waitForTimeout(500);
+  };
+  const shot = async () => {
+    await away();
+    return canvas.screenshot();
+  };
+  // How many pixels differ between two pictures inside a band of rows.
+  const changed = (a, b, top, bottom) =>
+    page.evaluate(
+      async ([a, b, top, bottom]) => {
+        const load = async (b64) => {
+          const img = new Image();
+          img.src = `data:image/png;base64,${b64}`;
+          await img.decode();
+          const c = document.createElement('canvas');
+          [c.width, c.height] = [img.width, img.height];
+          const k = c.getContext('2d');
+          k.drawImage(img, 0, 0);
+          return k.getImageData(0, 0, img.width, img.height);
+        };
+        const [p, q] = [await load(a), await load(b)];
+        const k = p.height / document.querySelector('.chartcol .canvasbox').getBoundingClientRect().height;
+        let n = 0;
+        for (let y = Math.round(top * k); y < Math.min(p.height, Math.round(bottom * k)); y++)
+          for (let x = 0; x < p.width * 0.85; x++) {
+            const i = (y * p.width + x) * 4;
+            if (Math.abs(p.data[i] - q.data[i]) + Math.abs(p.data[i + 1] - q.data[i + 1]) + Math.abs(p.data[i + 2] - q.data[i + 2]) > 60) n++;
+          }
+        return n;
+      },
+      [a.toString('base64'), b.toString('base64'), top, bottom],
+    );
+  const before = await shot();
+  for (const w of want) {
+    const { top, bottom } = w.pane;
+    const h = bottom - top;
+    // A trend line dragged across the pane, then a horizontal line clicked in it.
+    await page.keyboard.press('Alt+KeyT');
+    const [ax, ay, bx, by] = [box.x + box.width * 0.25, box.y + top + h * 0.75, box.x + box.width * 0.45, box.y + top + h * 0.3];
+    await page.mouse.move(ax, ay);
+    await page.mouse.down();
+    for (let i = 1; i <= 10; i++) await page.mouse.move(ax + ((bx - ax) * i) / 10, ay + ((by - ay) * i) / 10);
+    await page.mouse.up();
+    await page.waitForTimeout(600);
+    await page.keyboard.press('Alt+KeyH');
+    await page.mouse.click(box.x + box.width * 0.6, box.y + top + h * 0.5);
+    await page.waitForTimeout(600);
+    const mine = store.list.filter((d) => d.style.pane === w.key).map((d) => d.kind).sort();
+    check(`draw on panes: ${w.key} keeps a trend line and a horizontal line`, mine.join() === 'horizontal,trendline', JSON.stringify(store.list.map((d) => [d.kind, d.style.pane])));
+  }
+  const after = await shot();
+  for (const w of want) check(`draw on panes: drawn in ${w.key}'s pane`, (await changed(before, after, w.pane.top + 4, w.pane.bottom - 4)) > 150);
+  // On the candles, as before: no pane.
+  await page.keyboard.press('Alt+KeyT');
+  const priceBottom = lower.reduce((m, p) => Math.min(m, p.top), box.height);
+  await page.mouse.click(box.x + box.width * 0.2, box.y + priceBottom * 0.6);
+  await page.mouse.click(box.x + box.width * 0.4, box.y + priceBottom * 0.4);
+  await page.waitForTimeout(600);
+  const onPrice = store.list.filter((d) => d.kind === 'trendline' && !('pane' in d.style));
+  check('draw on panes: a line on the candles is saved with no pane', onPrice.length === 1, JSON.stringify(store.list.map((d) => [d.kind, d.style.pane])));
+  // A position started in a pane: nothing drawn, and the hint says it goes on the price pane.
+  const count = store.list.length;
+  await page.keyboard.press('Alt+KeyL');
+  await page.mouse.click(box.x + box.width * 0.5, box.y + want[0].pane.top + 30);
+  await page.waitForTimeout(500);
+  const hint = await page.locator('.chartcol .hint').first().textContent().catch(() => '');
+  check('draw on panes: a position is not drawn in a pane, and the hint says why', store.list.length === count && /price pane/.test(hint ?? ''), JSON.stringify({ hint, n: store.list.length }));
+  await page.keyboard.press('Escape');
+  // Dragged: the horizontal line in RSI Ribbon's pane, picked and moved down 20 px, moves on its values.
+  const ribbon = want[0].pane;
+  const line = store.list.find((d) => d.kind === 'horizontal' && d.style.pane === 'fx-tradoor.rsiribbon');
+  const was = line.points[0].price;
+  const [hx, hy] = [box.x + box.width * 0.3, box.y + ribbon.top + (ribbon.bottom - ribbon.top) * 0.5];
+  await page.mouse.click(hx, hy);
+  await page.waitForTimeout(300);
+  await page.mouse.move(hx, hy);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(hx, hy + i * 2);
+  await page.mouse.up();
+  await page.waitForTimeout(700);
+  const now = store.list.find((d) => d.id === line.id).points[0].price;
+  check('draw on panes: a line in a script pane drags on its values', now < was && was - now < 60, JSON.stringify({ was, now }));
+  // After a reload, from the server: each still in its pane.
+  await page.reload();
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  await page.waitForTimeout(3000);
+  const again = await shot();
+  for (const w of want) check(`draw on panes: still in ${w.key}'s pane after a reload`, (await changed(before, again, w.pane.top + 4, w.pane.bottom - 4)) > 150);
+  if (shotFile) await canvas.screenshot({ path: shotFile });
+  check('draw on panes: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['draw on panes', drawOnPanes]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

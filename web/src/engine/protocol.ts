@@ -123,13 +123,15 @@ export interface DrawingShape {
 }
 
 export type ChartEvent =
-  /** `pane`: the study pane it was drawn in (`pct`, `oi`…), on its values; absent for the candles'. */
+  /** `pane`: the indicator pane it was drawn in, on its values: a study's group (`pct`, `oi`…) or a script's kind (`fx-tradoor.rsiribbon`); absent for the candles'. */
   | { type: 'drawingCreated'; kind: string; points: DrawingPoint[]; pane?: string }
   | { type: 'selection'; id: number | null }
   | { type: 'delete'; id: number }
   | { type: 'drawingChanged'; id: number; points: DrawingPoint[] }
   | { type: 'editRequested'; id: number }
   | { type: 'toolFinished' }
+  /** A tool that reads the candles (a position, an anchored VWAP, a volume profile…) started in an indicator's pane: not drawn. */
+  | { type: 'candlesOnly'; kind: string }
   | { type: 'needHistory'; before: number }
   | { type: 'paneWeights'; value: string }
   /** The zoom and right offset settled on, `spacing,right`, for the panel to keep. */
