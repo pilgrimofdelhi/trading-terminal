@@ -339,6 +339,9 @@ export function DrawingSettings(props: {
                 <ArrowToggle title={tl('Right end')} on={flag('rightArrow')} onChange={(v) => set('rightArrow', v)} />
               </Show>
             </SettingRow>
+            <Show when={kind === 'brush'}>
+              <Check label="Smooth — evens out a shaky hand, keeps sharp corners" checked={flag('smooth', true)} onChange={(v) => set('smooth', v)} />
+            </Show>
             <Show when={kind === 'trendline'}>
               <ExtendRow flag={flag} set={set} />
               <Check label="Middle point" checked={flag('middle')} onChange={(v) => set('middle', v)} />

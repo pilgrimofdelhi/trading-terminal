@@ -124,6 +124,8 @@ pub enum Magnet {
     Strong,
 }
 const BRUSH_SAMPLE: f32 = 3.0;
+/// How far (px) a brush stroke kept thinned may stray from the one drawn.
+const BRUSH_THIN: f32 = 0.5;
 /// How long a liquidation stays in the feed before it is gone.
 const LIQUIDATION_TTL: i64 = 5_000;
 /// A new hit slides the stack up over this long, and fades in as it arrives.
@@ -831,6 +833,8 @@ pub struct Chart {
     /// A tap showed the crosshair on a touch screen: it stays until the next tap.
     pinned: bool,
     placed: Vec<Anchor>,
+    /// Where on the screen each of a brush stroke's `placed` points was taken, for thinning it when done.
+    brush_px: Vec<(f32, f32)>,
     draft: Option<DrawingShape>,
     /// The pane the drawing being placed is in: its first anchor's.
     draw_pane: usize,
@@ -931,6 +935,7 @@ impl Chart {
             selected_alert: None,
             tool: None,
             placed: Vec::new(),
+            brush_px: Vec::new(),
             draw_pane: 0,
             draft: None,
             events: Vec::new(),
@@ -5311,6 +5316,7 @@ impl Chart {
                 if (x - last.0).hypot(y - last.1) >= BRUSH_SAMPLE && self.placed.len() < MAX_POINTS {
                     if let Some(a) = self.anchor_at(x, y) {
                         self.placed.push(a);
+                        self.brush_px.push((x, y));
                         self.draft_with(DrawingKind::Brush, None);
                         self.drag = Drag::Brush { last: (x, y) };
                     }
@@ -5361,6 +5367,7 @@ impl Chart {
                 match self.anchor_at(x, y) {
                     Some(a) => {
                         self.placed = vec![a];
+                        self.brush_px = vec![(x, y)];
                         self.draft_with(DrawingKind::Brush, None);
                         Drag::Brush { last: (x, y) }
                     }
@@ -5449,8 +5456,14 @@ impl Chart {
                 }
             },
             Drag::Brush { .. } => {
-                let points = std::mem::take(&mut self.placed);
+                let mut points = std::mem::take(&mut self.placed);
+                let px = std::mem::take(&mut self.brush_px);
                 self.draft = None;
+                // Kept with only the points that shape it: none it drawn more than half a
+                // pixel from where it was. Those kept are where the hand put them.
+                if px.len() == points.len() {
+                    points = crate::freehand::thin(&px, BRUSH_THIN).into_iter().map(|i| points[i]).collect();
+                }
                 // A press with no movement is a dot, not a stroke.
                 if points.len() >= DrawingKind::Brush.arity() {
                     self.created(DrawingKind::Brush, points);
@@ -9095,7 +9108,55 @@ mod tests {
             c.pointer_move(100.0 + i as f32 * 5.0, 100.0 + i as f32);
         }
         c.pointer_up(200.0, 120.0);
-        assert!(matches!(&c.take_events()[0], Event::DrawingCreated { kind: DrawingKind::Brush, points, .. } if points.len() > 10));
+        // A straight stroke is kept as its two ends, where the hand put them.
+        let (start, end) = (c.anchor_in(0, 100.0, 100.0).unwrap(), c.anchor_in(0, 195.0, 119.0).unwrap());
+        assert!(matches!(&c.take_events()[0], Event::DrawingCreated { kind: DrawingKind::Brush, points, .. } if points == &vec![start, end]), "kept as its ends");
+    }
+
+    #[test]
+    fn a_brush_stroke_is_drawn_smooth_unless_turned_off() {
+        let mut c = chart();
+        c.set_tool(Some(DrawingKind::Brush));
+        // A level stroke, the hand 1.5px above and below it by turns.
+        let at = |i: usize| (100.0 + i as f32 * 4.0, 150.0 + if i % 2 == 0 { 1.5 } else { -1.5 });
+        c.pointer_down(at(0).0, at(0).1, 0);
+        for i in 1..60 {
+            c.pointer_move(at(i).0, at(i).1);
+        }
+        c.pointer_up(at(59).0, at(59).1);
+        let Event::DrawingCreated { points, .. } = c.take_events().remove(0) else { panic!("no stroke") };
+        let mut shape = DrawingShape { id: Some(1), kind: DrawingKind::Brush, points, label: None, style: DrawingStyle::from_pairs([("color", "#ff00ff")]), timeframe: None };
+        let mut drawn = |shape: &DrawingShape| {
+            c.set_drawings(vec![shape.clone()]);
+            let f = c.render(0);
+            f.positions.chunks(2).zip(f.colors.chunks(4)).filter(|(_, k)| k == &[255, 0, 255, 255]).map(|(p, _)| (p[0], p[1])).collect::<Vec<_>>()
+        };
+        let smooth = drawn(&shape);
+        shape.style.smooth = Some(false);
+        let raw = drawn(&shape);
+        assert!(!smooth.is_empty() && !raw.is_empty());
+        // Away from its ends: raw, its edges zig-zag with the hand; smooth, they run level, half its width off.
+        let off = |pts: &[(f32, f32)]| pts.iter().filter(|p| p.0 > 120.0 && p.0 < 320.0).map(|p| (p.1 - 150.0).abs()).fold(0.0f32, f32::max);
+        assert!(off(&smooth) < 1.4 && off(&raw) > 2.2, "smooth strays {} from its middle, raw {}", off(&smooth), off(&raw));
+    }
+
+    #[test]
+    fn a_brush_stroke_is_kept_thinned_to_its_shape() {
+        let mut c = chart();
+        c.set_tool(Some(DrawingKind::Brush));
+        let at = |i: usize| (100.0 + i as f32 * 4.0, 150.0 + 30.0 * (i as f32 / 6.0).sin() + if i % 2 == 0 { 0.3 } else { -0.3 });
+        c.pointer_down(at(0).0, at(0).1, 0);
+        let mut drawn = vec![c.anchor_in(0, at(0).0, at(0).1).unwrap()];
+        for i in 1..80 {
+            c.pointer_move(at(i).0, at(i).1);
+            drawn.push(c.anchor_in(0, at(i).0, at(i).1).unwrap());
+        }
+        c.pointer_up(at(79).0, at(79).1);
+        let Event::DrawingCreated { kind: DrawingKind::Brush, points, .. } = &c.take_events()[0] else { panic!("no stroke") };
+        assert!(points.len() > 8 && points.len() < 60, "{} of 80 kept", points.len());
+        assert_eq!((points[0], *points.last().unwrap()), (drawn[0], drawn[79]), "its ends kept");
+        // Each kept point is one the hand put down, exactly.
+        assert!(points.iter().all(|p| drawn.contains(p)));
     }
 
     #[test]

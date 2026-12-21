@@ -30,6 +30,11 @@ pub struct Batch {
     pub first: u32,
     pub count: u32,
     pub clip: Option<Rect>,
+    /// A pen's mark, 1 to 255, or 0: in a pen a pixel takes its colour once,
+    /// however many of the batch's triangles cover it (the GPU's depth test). A
+    /// see-through stroke's joins, caps and crossings are no darker than the rest
+    /// of it. A 2D canvas fills a colour's run as one shape anyway.
+    pub once: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +105,10 @@ pub struct Frame {
     /// stepped and beaded; a 2D canvas smooths its own edges, and fills a
     /// triangle in one colour, so it is not asked.
     pub smooth: bool,
+    /// The last pen's mark; see [`Batch::once`].
+    pen: u8,
+    /// An open pen's soft edges, laid after its solid cores: `(x, y, colour)`.
+    fringe: Option<Vec<(f32, f32, Color)>>,
 }
 
 impl Frame {
@@ -114,7 +123,9 @@ impl Frame {
         self.batches.clear();
         self.texts.clear();
         self.icons.clear();
-        self.batches.push(Batch { first: 0, count: 0, clip: None });
+        self.pen = 0;
+        self.fringe = None;
+        self.batches.push(Batch { first: 0, count: 0, clip: None, once: 0 });
     }
 
     pub fn vertex_count(&self) -> usize {
@@ -122,15 +133,155 @@ impl Frame {
     }
 
     pub fn clip(&mut self, clip: Option<Rect>) {
+        let once = self.batches.last().map_or(0, |b| b.once);
+        self.rebatch(clip, once);
+    }
+
+    fn rebatch(&mut self, clip: Option<Rect>, once: u8) {
         let first = self.vertex_count() as u32;
         let last = self.batches.last_mut().expect("begin() pushes a batch");
-        if last.clip == clip {
+        if last.clip == clip && last.once == once {
             return;
         }
         if last.count == 0 {
-            last.clip = clip;
+            (last.clip, last.once) = (clip, once);
         } else {
-            self.batches.push(Batch { first, count: 0, clip });
+            self.batches.push(Batch { first, count: 0, clip, once });
+        }
+    }
+
+    /// What `draw` lays, in one pen where `see_through`: each pixel coloured once
+    /// however its pieces overlap — a highlighter's joins and crossings are as
+    /// light as the rest of it. Soft edges go after the solid cores, so they
+    /// only fade out what the cores left. An opaque stroke needs none of it:
+    /// its overlaps are the same colour over itself.
+    pub fn pen(&mut self, see_through: bool, draw: impl FnOnce(&mut Self)) {
+        let opened = see_through && self.pen_open();
+        draw(self);
+        if opened {
+            self.pen_close();
+        }
+    }
+
+    /// A new pen, unless one is open already (a pen inside one is the same pen).
+    fn pen_open(&mut self) -> bool {
+        if self.fringe.is_some() {
+            return false;
+        }
+        let clip = self.batches.last().and_then(|b| b.clip);
+        self.pen = self.pen % 255 + 1;
+        self.rebatch(clip, self.pen);
+        self.fringe = Some(Vec::new());
+        true
+    }
+
+    fn pen_close(&mut self) {
+        for (x, y, c) in self.fringe.take().unwrap_or_default() {
+            self.vertex(x, y, c);
+        }
+        let clip = self.batches.last().and_then(|b| b.clip);
+        self.rebatch(clip, 0);
+    }
+
+    /// A soft edge's triangle: into the open pen's fringe, or straight on.
+    fn soft(&mut self, tri: [(f32, f32, Color); 3]) {
+        if tri.iter().all(|v| v.2.a == 0) {
+            return;
+        }
+        match &mut self.fringe {
+            Some(f) => f.extend_from_slice(&tri),
+            None => {
+                for (x, y, c) in tri {
+                    self.vertex(x, y, c);
+                }
+            }
+        }
+    }
+
+    /// A stroke through `points` as a pen draws it: as wide all along, its
+    /// corners and ends round, its edges softened where `smooth` is on. For a
+    /// see-through colour, inside [`Frame::pen`]: its pieces overlap at the joins.
+    pub fn stroke(&mut self, points: &[(f32, f32)], width: f32, color: Color) {
+        if color.a == 0 || !(width > 0.0) {
+            return;
+        }
+        let fade = if self.smooth { 1.0 / self.dpr } else { 0.0 };
+        // As `smooth_line`: core and two half-covered fades make the width.
+        let solid = if width >= fade { color } else { color.with_alpha((f32::from(color.a) * width / fade) as u8) };
+        let core = if self.smooth { ((width - fade) / 2.0).max(0.0) } else { width / 2.0 };
+        let mut pts: Vec<(f32, f32)> = Vec::with_capacity(points.len());
+        for &p in points.iter().filter(|p| p.0.is_finite() && p.1.is_finite()) {
+            if pts.last().is_none_or(|q: &(f32, f32)| (p.0 - q.0).hypot(p.1 - q.1) > 0.01) {
+                pts.push(p);
+            }
+        }
+        let Some(&first) = pts.first() else { return };
+        let pen = Pen { core, fade, solid };
+        if pts.len() == 1 {
+            if !self.beyond(first, first, width) {
+                pen.arc(self, first, (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0));
+                pen.arc(self, first, (-1.0, 0.0), (1.0, 0.0), (0.0, -1.0));
+            }
+            return;
+        }
+        let unit = |a: (f32, f32), b: (f32, f32)| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len = dx.hypot(dy);
+            (dx / len, dy / len)
+        };
+        let n = pts.len();
+        for w in pts.windows(2) {
+            if !self.beyond(w[0], w[1], width) {
+                pen.segment(self, w[0], w[1], unit(w[0], w[1]));
+            }
+        }
+        for i in 1..n - 1 {
+            let p = pts[i];
+            if self.beyond(p, p, width) {
+                continue;
+            }
+            let (u0, u1) = (unit(pts[i - 1], p), unit(p, pts[i + 1]));
+            let cross = u0.0 * u1.1 - u0.1 * u1.0;
+            // The outer side of the turn: the side away from where it turns.
+            let s = if cross > 0.0 { -1.0 } else { 1.0 };
+            let (a, b) = ((-u0.1 * s, u0.0 * s), (-u1.1 * s, u1.0 * s));
+            // However slight the turn, its notch is filled: a sliver left open runs
+            // from the middle out, and a sample falling in it speckles the stroke.
+            if a == b {
+                continue;
+            }
+            pen.arc(self, p, a, b, unit((0.0, 0.0), (u0.0 - u1.0, u0.1 - u1.1)));
+        }
+        let (u, l) = (unit(pts[0], pts[1]), pts[n - 1]);
+        if !self.beyond(first, first, width) {
+            pen.arc(self, first, (u.1, -u.0), (-u.1, u.0), (-u.0, -u.1));
+        }
+        let u = unit(pts[n - 2], l);
+        if !self.beyond(l, l, width) {
+            pen.arc(self, l, (-u.1, u.0), (u.1, -u.0), u);
+        }
+    }
+
+    /// A filled triangle with its corners rounded `r` across, as a pen draws it:
+    /// a see-through one inside [`Frame::pen`].
+    pub fn rounded_triangle(&mut self, a: (f32, f32), b: (f32, f32), c: (f32, f32), r: f32, color: Color) {
+        let side = |p: (f32, f32), q: (f32, f32)| (p.0 - q.0).hypot(p.1 - q.1);
+        let (la, lb, lc) = (side(b, c), side(c, a), side(a, b));
+        let per = la + lb + lc;
+        let area = ((b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)).abs() / 2.0;
+        if !(per > 0.0) || area <= 0.0 {
+            return;
+        }
+        // Drawn smaller by `r` all round about its incentre, then stroked `r` wide each side.
+        let centre = ((la * a.0 + lb * b.0 + lc * c.0) / per, (la * a.1 + lb * b.1 + lc * c.1) / per);
+        let inradius = 2.0 * area / per;
+        let r = r.clamp(0.0, inradius * 0.9);
+        let k = (inradius - r) / inradius;
+        let shrink = |p: (f32, f32)| (centre.0 + (p.0 - centre.0) * k, centre.1 + (p.1 - centre.1) * k);
+        let (a, b, c) = (shrink(a), shrink(b), shrink(c));
+        self.triangle(a, b, c, color);
+        if r > 0.0 {
+            self.stroke(&[a, b, c, a, b], r * 2.0, color);
         }
     }
 
@@ -369,32 +520,6 @@ impl Frame {
         }
     }
 
-    /// A stroke as one band, each stretch of it meeting the next edge to edge:
-    /// no piece laid over another, so a see-through colour (a highlighter's)
-    /// is as even along it as across it.
-    pub fn ribbon(&mut self, points: &[(f32, f32)], width: f32, color: Color) {
-        let n = points.len();
-        if n < 2 {
-            return;
-        }
-        let half = width / 2.0;
-        let edge = |i: usize| {
-            let (p, q) = (points[i.saturating_sub(1)], points[(i + 1).min(n - 1)]);
-            let (dx, dy) = (q.0 - p.0, q.1 - p.1);
-            let len = dx.hypot(dy).max(f32::EPSILON);
-            let (nx, ny) = (-dy / len * half, dx / len * half);
-            let c = points[i];
-            ((c.0 + nx, c.1 + ny), (c.0 - nx, c.1 - ny))
-        };
-        let mut last = edge(0);
-        for i in 1..n {
-            let next = edge(i);
-            self.triangle(last.0, last.1, next.0, color);
-            self.triangle(next.0, last.1, next.1, color);
-            last = next;
-        }
-    }
-
     /// A band between two lines sampled at the same x positions.
     /// A line through `points`, its dashes running on across the corners: bars
     /// closer together than a dash would otherwise draw it solid.
@@ -485,6 +610,90 @@ impl Frame {
     }
 }
 
+/// A stroke's cross-section: a solid core `core` each side of its middle, then
+/// `fade` going clear.
+struct Pen {
+    core: f32,
+    fade: f32,
+    solid: Color,
+}
+
+impl Pen {
+    /// A straight run from `a` to `b`, `u` its direction.
+    fn segment(&self, f: &mut Frame, a: (f32, f32), b: (f32, f32), u: (f32, f32)) {
+        let n = (-u.1, u.0);
+        let at = |p: (f32, f32), d: f32| (p.0 + n.0 * d, p.1 + n.1 * d);
+        // Each side its own pair, meeting on the middle line: the joins' and the
+        // ends' fans meet them at the middle point, a corner of both. A fan's
+        // corner on the middle of a long edge instead lets a sample slip
+        // between them, and the stroke is speckled.
+        if self.core > 0.0 {
+            for s in [self.core, -self.core] {
+                f.triangle(a, at(a, s), at(b, s), self.solid);
+                f.triangle(a, at(b, s), b, self.solid);
+            }
+        }
+        if self.fade > 0.0 {
+            let clear = self.solid.with_alpha(0);
+            for s in [1.0f32, -1.0] {
+                let (i, o) = (self.core * s, (self.core + self.fade) * s);
+                let (ai, bi, ao, bo) = (at(a, i), at(b, i), at(a, o), at(b, o));
+                f.soft([(ai.0, ai.1, self.solid), (bi.0, bi.1, self.solid), (ao.0, ao.1, clear)]);
+                f.soft([(bi.0, bi.1, self.solid), (bo.0, bo.1, clear), (ao.0, ao.1, clear)]);
+            }
+        }
+    }
+
+    /// The round of a join or an end about `p`: from the unit direction `a` to
+    /// `b` the short way through `mid`, cut fine enough that its edge is round
+    /// to a quarter pixel.
+    fn arc(&self, f: &mut Frame, p: (f32, f32), a: (f32, f32), b: (f32, f32), mid: (f32, f32)) {
+        let r = self.core + self.fade;
+        let mut steps = Vec::with_capacity(16);
+        steps.push(a);
+        if a.0 * b.0 + a.1 * b.1 > 0.0 {
+            // Under a quarter turn: halved as fine as it needs, often not at all.
+            Self::split(a, b, r, &mut steps, 0);
+        } else {
+            Self::split(a, mid, r, &mut steps, 0);
+            steps.push(mid);
+            Self::split(mid, b, r, &mut steps, 0);
+        }
+        steps.push(b);
+        let clear = self.solid.with_alpha(0);
+        let at = |d: (f32, f32), k: f32| (p.0 + d.0 * k, p.1 + d.1 * k);
+        for w in steps.windows(2) {
+            let (d0, d1) = (w[0], w[1]);
+            if self.core > 0.0 {
+                f.triangle(p, at(d0, self.core), at(d1, self.core), self.solid);
+            }
+            if self.fade > 0.0 {
+                let (i0, i1, o0, o1) = (at(d0, self.core), at(d1, self.core), at(d0, r), at(d1, r));
+                f.soft([(i0.0, i0.1, self.solid), (i1.0, i1.1, self.solid), (o0.0, o0.1, clear)]);
+                f.soft([(i1.0, i1.1, self.solid), (o1.0, o1.1, clear), (o0.0, o0.1, clear)]);
+            }
+        }
+    }
+
+    /// The directions strictly between `a` and `b` (a quarter turn apart at
+    /// most), halving until a chord of radius `r` strays no more than a quarter pixel.
+    fn split(a: (f32, f32), b: (f32, f32), r: f32, out: &mut Vec<(f32, f32)>, depth: u8) {
+        let chord = (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2);
+        if depth >= 6 || chord * r <= 2.0 {
+            return;
+        }
+        let (mx, my) = (a.0 + b.0, a.1 + b.1);
+        let len = mx.hypot(my);
+        if len < 1e-6 {
+            return;
+        }
+        let m = (mx / len, my / len);
+        Self::split(a, m, r, out, depth + 1);
+        out.push(m);
+        Self::split(m, b, r, out, depth + 1);
+    }
+}
+
 /// Cosine and sine of a turn in `segments` steps, from their series: a circle is
 /// never cut into fewer than eight, where they are good to a millionth, and the
 /// library's trigonometry weighs 8 kB of wasm for handling any angle at all.
@@ -501,6 +710,116 @@ fn rotated((c, s): (f32, f32), (dc, ds): (f32, f32)) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the frame leaves at `p` over a clear background, as a GPU draws it:
+    /// each triangle over the last, colours blended by their alpha, a pen's
+    /// triangles each pixel once. The alpha of the result, 0 to 1.
+    fn alpha_at(f: &Frame, p: (f32, f32)) -> f32 {
+        let at = |v: usize| (f.positions[v * 2], f.positions[v * 2 + 1]);
+        let mut out = 0.0f32;
+        let mut stamped = [false; 256];
+        for b in &f.batches {
+            for v in (b.first as usize..(b.first + b.count) as usize).step_by(3) {
+                let (a, bb, c) = (at(v), at(v + 1), at(v + 2));
+                let area = (bb.0 - a.0) * (c.1 - a.1) - (bb.1 - a.1) * (c.0 - a.0);
+                if area.abs() < 1e-9 {
+                    continue;
+                }
+                let w1 = ((p.0 - a.0) * (c.1 - a.1) - (p.1 - a.1) * (c.0 - a.0)) / area;
+                let w2 = ((bb.0 - a.0) * (p.1 - a.1) - (bb.1 - a.1) * (p.0 - a.0)) / area;
+                let w0 = 1.0 - w1 - w2;
+                if w0 < -1e-5 || w1 < -1e-5 || w2 < -1e-5 {
+                    continue;
+                }
+                if b.once != 0 && stamped[b.once as usize] {
+                    continue;
+                }
+                stamped[b.once as usize] = b.once != 0;
+                let alpha = |i: usize| f32::from(f.colors[(v + i) * 4 + 3]) / 255.0;
+                let src = w0 * alpha(0) + w1 * alpha(1) + w2 * alpha(2);
+                out += src * (1.0 - out);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_stroke_is_round_at_its_turns_and_ends_and_as_wide_all_along() {
+        let mut f = Frame::default();
+        f.begin(200.0, 200.0, 1.0, Color::hex(0));
+        let white = Color::hex(0xffffff);
+        // Right, then down: a right angle at (100, 50), 10px wide.
+        f.stroke(&[(50.0, 50.0), (100.0, 50.0), (100.0, 100.0)], 10.0, white);
+        let on = |p: (f32, f32)| alpha_at(&f, p) > 0.5;
+        // Round outside the corner: just inside its radius along the diagonal, not its square's corner.
+        assert!(on((100.0 + 3.4, 50.0 - 3.4)), "the round of the join");
+        assert!(!on((100.0 + 4.6, 50.0 - 4.6)), "no square corner");
+        // Round ends: half a width past each end, not beyond; not square at the end's corners.
+        assert!(on((50.0 - 4.7, 50.0)) && !on((50.0 - 5.3, 50.0)));
+        assert!(on((100.0, 100.0 + 4.7)) && !on((100.0, 100.0 + 5.3)));
+        assert!(!on((50.0 - 4.0, 50.0 - 4.0)), "a square cap's corner");
+        // As wide all along: in at 4.7 from its middle, out at 5.3, on both legs and round the turn.
+        for t in [55.0, 70.0, 90.0] {
+            assert!(on((t, 50.0 + 4.7)) && on((t, 50.0 - 4.7)) && !on((t, 50.0 + 5.3)) && !on((t, 50.0 - 5.3)), "across the first leg at {t}");
+            assert!(on((100.0 + 4.7, t)) && !on((100.0 + 5.3, t)), "across the second leg at {t}");
+        }
+        for k in 0..8 {
+            let a = -std::f32::consts::FRAC_PI_2 * k as f32 / 7.0;
+            let (c, s) = (a.cos(), a.sin());
+            assert!(on((100.0 + 4.7 * c, 50.0 + 4.7 * s)) && !on((100.0 + 5.3 * c, 50.0 + 5.3 * s)), "round the join at {k}");
+        }
+    }
+
+    #[test]
+    fn a_see_through_stroke_is_as_light_where_it_turns_and_crosses_itself() {
+        let yellow = Color::rgba(0xffeb3b59);
+        let a = f32::from(yellow.a) / 255.0;
+        // A zig-zag with sharp turns, then back across itself.
+        let line = [(20.0, 50.0), (60.0, 90.0), (70.0, 20.0), (90.0, 90.0), (110.0, 30.0), (10.0, 60.0)];
+        let darkest = |f: &Frame| {
+            let mut most = 0.0f32;
+            for y in 0..120 {
+                for x in 0..130 {
+                    most = most.max(alpha_at(f, (x as f32 + 0.5, y as f32 + 0.5)));
+                }
+            }
+            most
+        };
+        for smooth in [false, true] {
+            let mut f = Frame::default();
+            f.begin(130.0, 120.0, 1.0, Color::hex(0));
+            f.smooth = smooth;
+            f.pen(true, |f| f.stroke(&line, 8.0, yellow));
+            assert!((darkest(&f) - a).abs() < 0.01, "smooth {smooth}: darkest {} against {a}", darkest(&f));
+            assert_eq!(f.batches.iter().filter(|b| b.count > 0).map(|b| b.once).collect::<Vec<_>>(), vec![1], "one pen");
+            // Out of a pen, its overlaps are darker: what the pen is for.
+            let mut f = Frame::default();
+            f.begin(130.0, 120.0, 1.0, Color::hex(0));
+            f.smooth = smooth;
+            f.stroke(&line, 8.0, yellow);
+            assert!(darkest(&f) > a * 1.5);
+        }
+        // Pens go round their marks, and what follows one is drawn as ever.
+        let mut f = Frame::default();
+        f.begin(10.0, 10.0, 1.0, Color::hex(0));
+        for _ in 0..300 {
+            f.pen(true, |f| f.stroke(&[(1.0, 1.0), (5.0, 5.0), (9.0, 1.0)], 2.0, yellow));
+        }
+        f.rect(0.0, 0.0, 1.0, 1.0, yellow);
+        let marks: Vec<u8> = f.batches.iter().filter(|b| b.count > 0).map(|b| b.once).collect();
+        assert_eq!((marks[0], marks[254], marks[255], *marks.last().unwrap()), (1, 255, 1, 0));
+    }
+
+    #[test]
+    fn a_rounded_triangle_keeps_inside_its_corners() {
+        let mut f = Frame::default();
+        f.begin(100.0, 100.0, 1.0, Color::hex(0));
+        f.rounded_triangle((10.0, 10.0), (90.0, 10.0), (50.0, 80.0), 4.0, Color::hex(0xffffff));
+        let on = |p: (f32, f32)| alpha_at(&f, p) > 0.5;
+        assert!(on((50.0, 30.0)) && on((50.0, 10.5)) && on((50.0, 75.0)), "filled, its sides where they were");
+        assert!(!on((10.6, 10.4)), "a corner rounded off");
+        assert!(!on((50.0, 81.0)) && !on((50.0, 9.0)), "no bigger than it was");
+    }
 
     #[test]
     fn swapping_sides_puts_the_scale_left_and_keeps_full_width_runs() {

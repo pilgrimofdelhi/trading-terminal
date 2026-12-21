@@ -11,10 +11,11 @@ const VERTEX: &str = "#version 300 es
 layout(location = 0) in vec2 a_pos;
 layout(location = 1) in vec4 a_color;
 uniform vec2 u_size;
+uniform vec2 u_pen;
 out vec4 v_color;
 void main() {
   vec2 clip = a_pos / u_size * 2.0 - 1.0;
-  gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+  gl_Position = vec4(clip.x, -clip.y, u_pen.x, 1.0);
   v_color = a_color;
 }";
 
@@ -32,6 +33,8 @@ pub struct Gl {
     positions: WebGlBuffer,
     colors: WebGlBuffer,
     u_size: Option<WebGlUniformLocation>,
+    /// A pen's depth: see `draw`.
+    u_pen: Option<WebGlUniformLocation>,
     capacity: usize,
 }
 
@@ -59,7 +62,7 @@ fn compile(gl: &GL, kind: u32, source: &str) -> Result<WebGlShader, JsValue> {
 
 /// The program, vertex array and buffers a frame is drawn with: made with the
 /// context, and again when a lost context is given back.
-type Parts = (WebGlProgram, WebGlVertexArrayObject, WebGlBuffer, WebGlBuffer, Option<WebGlUniformLocation>);
+type Parts = (WebGlProgram, WebGlVertexArrayObject, WebGlBuffer, WebGlBuffer, Option<WebGlUniformLocation>, Option<WebGlUniformLocation>);
 
 fn parts(gl: &GL) -> Result<Parts, JsValue> {
     let program = gl.create_program().ok_or("could not create a program")?;
@@ -84,25 +87,26 @@ fn parts(gl: &GL) -> Result<Parts, JsValue> {
     gl.enable(GL::BLEND);
     gl.blend_func_separate(GL::SRC_ALPHA, GL::ONE_MINUS_SRC_ALPHA, GL::ONE, GL::ONE_MINUS_SRC_ALPHA);
     let u_size = gl.get_uniform_location(&program, "u_size");
-    Ok((program, vao, positions, colors, u_size))
+    let u_pen = gl.get_uniform_location(&program, "u_pen");
+    Ok((program, vao, positions, colors, u_size, u_pen))
 }
 
 impl Gl {
     pub fn new(canvas: OffscreenCanvas) -> Result<Self, JsValue> {
         let options = js_sys::Object::new();
-        for (key, value) in [("antialias", true), ("alpha", true), ("depth", false), ("stencil", false), ("preserveDrawingBuffer", false)] {
+        for (key, value) in [("antialias", true), ("alpha", true), ("depth", true), ("stencil", false), ("preserveDrawingBuffer", false)] {
             js_sys::Reflect::set(&options, &key.into(), &value.into())?;
         }
         let gl: GL = canvas.get_context_with_context_options("webgl2", &options)?.ok_or("WebGL2 is not available in this browser")?.dyn_into()?;
-        let (program, vao, positions, colors, u_size) = parts(&gl)?;
-        Ok(Self { canvas, gl, program, vao, positions, colors, u_size, capacity: 0 })
+        let (program, vao, positions, colors, u_size, u_pen) = parts(&gl)?;
+        Ok(Self { canvas, gl, program, vao, positions, colors, u_size, u_pen, capacity: 0 })
     }
 
     /// The context back after the browser took it — iOS takes a page's when it
     /// is put away or short of memory. Nothing made on it before survives, so
     /// it is all made again, and the next frame fills the buffers anew.
     pub fn restore(&mut self) -> Result<(), JsValue> {
-        (self.program, self.vao, self.positions, self.colors, self.u_size) = parts(&self.gl)?;
+        (self.program, self.vao, self.positions, self.colors, self.u_size, self.u_pen) = parts(&self.gl)?;
         self.capacity = 0;
         Ok(())
     }
@@ -127,7 +131,8 @@ impl Gl {
         // heatmap). The canvas is premultiplied: a clear background is clear in every channel.
         let a = f32::from(bg.a) / 255.0;
         gl.clear_color(f32::from(bg.r) / 255.0 * a, f32::from(bg.g) / 255.0 * a, f32::from(bg.b) / 255.0 * a, a);
-        gl.clear(GL::COLOR_BUFFER_BIT);
+        gl.clear(GL::COLOR_BUFFER_BIT | GL::DEPTH_BUFFER_BIT);
+        gl.disable(GL::DEPTH_TEST);
         let vertices = frame.vertex_count();
         if vertices == 0 {
             return;
@@ -157,7 +162,25 @@ impl Gl {
         }
         gl.uniform2f(self.u_size.as_ref(), frame.width, frame.height);
 
+        // A pen's pixels take its colour once (`Batch::once`): its triangles lie at
+        // one depth, nearer than the last pen's, and the depth test lets only
+        // the first through where they overlap. Pens go round from 1 to 255 in a
+        // frame: wrapped, the depths are cleared. Done with what the glue already
+        // has (no stencil calls), the engine's script stays as small.
+        let mut last_pen = 0u8;
         for batch in frame.batches.iter().filter(|b| b.count > 0) {
+            if batch.once == 0 {
+                gl.disable(GL::DEPTH_TEST);
+            } else {
+                if batch.once < last_pen {
+                    gl.disable(GL::SCISSOR_TEST);
+                    gl.clear(GL::DEPTH_BUFFER_BIT);
+                }
+                last_pen = batch.once;
+                gl.enable(GL::DEPTH_TEST);
+                // Cleared to 1, the farthest; drawn where nearer (LESS, the default).
+                gl.uniform2f(self.u_pen.as_ref(), 1.0 - f32::from(batch.once) / 128.0, 0.0);
+            }
             match batch.clip {
                 Some(c) => {
                     gl.enable(GL::SCISSOR_TEST);

@@ -7,6 +7,7 @@ use tradoor_core::studies::Group;
 use tradoor_core::ChartTimeframe;
 
 use crate::color::Color;
+use crate::freehand;
 use crate::geometry::{distance_to_drawing, distance_to_segment};
 use crate::paint::{Align, Baseline, Frame, Rect, BOLD, ITALIC};
 use crate::scale::PriceScale;
@@ -628,6 +629,9 @@ pub struct DrawingStyle {
     pub always_stats: bool,
     /// Shown but not picked up: the pointer passes through it.
     pub locked: bool,
+    /// A brush stroke drawn smooth, its corners kept (unset: on), or point to
+    /// point as the hand went.
+    pub smooth: Option<bool>,
     /// The lower pane it is drawn in, on that pane's values; `None` in the price pane.
     pub pane: Option<PaneKey>,
     // Anchored VWAP.
@@ -691,6 +695,7 @@ impl DrawingStyle {
             "bold" => self.bold = flag(),
             "italic" => self.italic = flag(),
             "wrap" => self.wrap = flag(),
+            "smooth" => self.smooth = Some(flag()),
             "wrapW" => self.wrap_w = size().map(|w| w.within(20.0, 2000.0)),
             "logLevels" => self.fib.log = flag(),
             "axis" => self.axis = value.bytes().next(),
@@ -1213,17 +1218,20 @@ fn paint_pattern(frame: &mut Frame, d: &Placed<'_>, plot: Rect, color: Color, wi
             }
         }
     }
-    if d.draft || dash != Dash::Solid {
-        for w in p.windows(2) {
-            stroke(frame, w[0], w[1], width, color, dash);
-        }
-    } else {
-        frame.polyline(p, width, color);
-    }
     let wave = kind.is_wave();
-    if wave {
-        end_arrows(frame, p, style, width, color, false);
-    }
+    // One pen for the line and its heads: a see-through one no darker where they meet.
+    frame.pen(color.a < 255, |frame| {
+        if d.draft || dash != Dash::Solid {
+            for w in p.windows(2) {
+                stroke(frame, w[0], w[1], width, color, dash);
+            }
+        } else {
+            frame.stroke(p, width, color);
+        }
+        if wave {
+            end_arrows(frame, p, style, width, color, false);
+        }
+    });
     for (i, name) in kind.turn_labels().iter().enumerate().filter(|(i, n)| *i < p.len() && !n.is_empty()) {
         let up = is_peak(p, i);
         let (x, y) = p[i];
@@ -1555,7 +1563,8 @@ fn stroke(frame: &mut Frame, a: (f32, f32), b: (f32, f32), width: f32, color: Co
         Dash::Dashed => frame.smooth_dashed_line(a.0, a.1, b.0, b.1, width, color, 6.0, 4.0),
         Dash::Dotted => frame.smooth_dashed_line(a.0, a.1, b.0, b.1, width, color, width.max(1.5), 3.0),
         Dash::Solid if a.1 == b.1 => frame.hline(a.0, b.0, a.1, width, color),
-        Dash::Solid => frame.smooth_line(a.0, a.1, b.0, b.1, width, color),
+        // Its ends round, as a pen leaves them.
+        Dash::Solid => frame.stroke(&[a, b], width, color),
     }
 }
 
@@ -1666,6 +1675,14 @@ fn paint_profile(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme, c
     }
 }
 
+/// How long an arrowhead's wings are for a line `width` across.
+fn head_size(width: f32) -> f32 {
+    5.0 + width * 2.5
+}
+
+/// An open arrowhead at `tip`, pointing away from `from`: two wings 35° off
+/// the line, drawn as the line is — its width, its colour, round at the tip
+/// and the wings' ends. A see-through line's goes in the same pen as the line.
 fn arrow(frame: &mut Frame, from: (f32, f32), tip: (f32, f32), width: f32, color: Color) {
     let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
     let len = dx.hypot(dy);
@@ -1673,10 +1690,11 @@ fn arrow(frame: &mut Frame, from: (f32, f32), tip: (f32, f32), width: f32, color
         return;
     }
     let (ux, uy) = (dx / len, dy / len);
-    let size = 7.0 + width * 1.5;
-    let back = (tip.0 - ux * size, tip.1 - uy * size);
-    frame.smooth_line(tip.0, tip.1, back.0 - uy * size * 0.5, back.1 + ux * size * 0.5, width, color);
-    frame.smooth_line(tip.0, tip.1, back.0 + uy * size * 0.5, back.1 - ux * size * 0.5, width, color);
+    let size = head_size(width);
+    // cos and sin of 35°.
+    let (back, side) = (size * 0.819, size * 0.574);
+    let wing = |s: f32| (tip.0 - ux * back - uy * side * s, tip.1 - uy * back + ux * side * s);
+    frame.stroke(&[wing(1.0), tip, wing(-1.0)], width, color);
 }
 
 /// The way a line runs at its end: from a point far enough back along it that a
@@ -1697,7 +1715,7 @@ fn end_dir(pts: &[(f32, f32)], reach: f32) -> Option<((f32, f32), (f32, f32))> {
 
 /// The heads a line's ends ask for: its first point's (left) and its last's (right).
 fn end_arrows(frame: &mut Frame, pts: &[(f32, f32)], style: &DrawingStyle, width: f32, color: Color, solid: bool) {
-    let reach = 7.0 + width * 1.5;
+    let reach = head_size(width);
     let ends = [(style.left_arrow, pts.iter().rev().copied().collect::<Vec<_>>()), (style.right_arrow, pts.to_vec())];
     for (on, run) in ends {
         let Some((from, tip)) = on.then(|| end_dir(&run, reach)).flatten() else { continue };
@@ -1708,7 +1726,8 @@ fn end_arrows(frame: &mut Frame, pts: &[(f32, f32)], style: &DrawingStyle, width
             let (ux, uy) = (dx / len, dy / len);
             let half = width;
             let point = (tip.0 + ux * width * 1.6, tip.1 + uy * width * 1.6);
-            frame.triangle((tip.0 - uy * half, tip.1 + ux * half), (tip.0 + uy * half, tip.1 - ux * half), point, color);
+            // Its corners a little round, as a marker's tip is.
+            frame.rounded_triangle((tip.0 - uy * half, tip.1 + ux * half), (tip.0 + uy * half, tip.1 - ux * half), point, (width * 0.15).min(2.0), color);
         } else {
             arrow(frame, from, tip, width, color);
         }
@@ -1795,20 +1814,30 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
 
     match (kind, b, c) {
         (DrawingKind::Path | DrawingKind::Brush, _, _) => {
-            let w = if kind == DrawingKind::Brush { width + 0.5 } else { width };
-            if kind == DrawingKind::Brush && dash == Dash::Solid {
-                // Solid while it is drawn too: a dashed brush stroke reads as broken.
-                frame.ribbon(&d.points, w, color);
-            } else if d.draft || dash != Dash::Solid {
-                for pair in d.points.windows(2) {
-                    stroke(frame, pair[0], pair[1], w, color, dash);
+            let brush = kind == DrawingKind::Brush;
+            let w = if brush { width + 0.5 } else { width };
+            // A brush stroke as the hand meant it: smooth, its corners kept (see `freehand`).
+            let smoothed = (brush && style.smooth.unwrap_or(true)).then(|| freehand::smooth(&d.points));
+            let pts = smoothed.as_deref().unwrap_or(&d.points);
+            // One pen for the stroke and its heads: a highlighter's see-through colour is as
+            // light where they meet and where the stroke crosses itself as anywhere.
+            frame.pen(color.a < 255, |frame| {
+                if brush && style.dash == Dash::Solid {
+                    // Solid while it is drawn too: a dashed brush stroke reads as broken.
+                    frame.stroke(pts, w, color);
+                } else if brush {
+                    trace(frame, pts, w, color, dash);
+                } else if d.draft || dash != Dash::Solid {
+                    for pair in pts.windows(2) {
+                        stroke(frame, pair[0], pair[1], w, color, dash);
+                    }
+                } else {
+                    frame.stroke(pts, w, color);
                 }
-            } else {
-                frame.polyline(&d.points, w, color);
-            }
-            // A highlighter's broad, see-through stroke ends in a solid head past its end, not
-            // one laid over it; a brush or a path's in two strokes, as a trendline's.
-            end_arrows(frame, &d.points, style, w, color, kind == DrawingKind::Brush && w > 4.0);
+                // A highlighter's broad, see-through stroke ends in a solid head past its end, not
+                // one laid over it; a brush or a path's in two strokes, as a trendline's.
+                end_arrows(frame, pts, style, w, color, brush && w > 4.0);
+            });
         }
         // Marks at one point: an arrow at a bar, a flag, a pin, a price's tag.
         (DrawingKind::MarkUp | DrawingKind::MarkDown | DrawingKind::Flag | DrawingKind::Pin | DrawingKind::PriceLabel, _, _) => {
@@ -2222,16 +2251,18 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             if closed {
                 line.push(pts[0]);
             }
-            if d.draft || dash != Dash::Solid {
-                for w in line.windows(2) {
-                    stroke(frame, w[0], w[1], width, color, dash);
+            frame.pen(color.a < 255, |frame| {
+                if d.draft || dash != Dash::Solid {
+                    for w in line.windows(2) {
+                        stroke(frame, w[0], w[1], width, color, dash);
+                    }
+                } else {
+                    frame.stroke(&line, width, color);
                 }
-            } else {
-                frame.polyline(&line, width, color);
-            }
-            if !closed {
-                end_arrows(frame, &pts, style, width, color, false);
-            }
+                if !closed {
+                    end_arrows(frame, &pts, style, width, color, false);
+                }
+            });
             if let Some(text) = &d.shape.label {
                 // In the box around it; its middle the shape's own, as it always was.
                 let at = if closed { centre(&pts) } else { mid(a, b) };
@@ -2243,13 +2274,15 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
         (_, Some(b), _) => {
             // Trendline.
             let (p, q) = extend(a, b, plot, ext_left, ext_right);
-            stroke(frame, p, q, width, color, dash);
-            if style.left_arrow {
-                arrow(frame, b, a, width, color);
-            }
-            if style.right_arrow {
-                arrow(frame, a, b, width, color);
-            }
+            frame.pen(color.a < 255, |frame| {
+                stroke(frame, p, q, width, color, dash);
+                if style.left_arrow {
+                    arrow(frame, b, a, width, color);
+                }
+                if style.right_arrow {
+                    arrow(frame, a, b, width, color);
+                }
+            });
             if style.middle {
                 let m = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
                 frame.circle(m.0, m.1, 3.0 + width / 2.0, color);
@@ -2797,6 +2830,8 @@ mod tests {
         assert_eq!(DrawingStyle::default().wrap_px(), None, "a drawing saved before: unwrapped");
         assert_eq!(DrawingStyle::from_pairs([("wrapW", "160")]).wrap_px(), None, "a width alone wraps nothing");
         assert_eq!(DrawingStyle::from_pairs([("wrap", "1")]).wrap_px(), Some(WRAP_PX));
+        // A brush stroke smooth unless turned off.
+        assert_eq!((DrawingStyle::default().smooth, DrawingStyle::from_pairs([("smooth", "0")]).smooth), (None, Some(false)));
         assert_eq!(DrawingStyle::from_pairs([("wrap", "true"), ("wrapW", "160")]).wrap_px(), Some(160.0));
         assert_eq!(DrawingStyle::from_pairs([("wrap", "1"), ("wrapW", "1")]).wrap_px(), Some(20.0), "kept to a usable width");
         assert_eq!(DrawingStyle::from_pairs([("wrap", "1"), ("wrapW", "nope")]).wrap_px(), Some(WRAP_PX));
