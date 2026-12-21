@@ -438,6 +438,14 @@ const SCENES = [
     await page.waitForSelector('.cpop .cp-opacity', { timeout: 4000 });
     await page.waitForTimeout(400);
   }],
+  // Pocket Pivot Volume's Style tab: its marks (each shape in its colour, its name) and bar colours, under Marks and Colours.
+  ['ppv-style', '.study-settings', { type: 'chart', studies: 'fx-tradoor.ppv', legendShut: false }, async (page) => {
+    await page.locator('.chartcol .legend .layer', { hasText: 'Pocket Pivot Volume' }).first().locator('button[aria-label="Settings"]').click({ timeout: 4000, force: true });
+    await page.waitForTimeout(1200);
+    await page.locator('.study-settings button', { hasText: 'Style' }).first().click({ timeout: 4000 });
+    await page.waitForSelector('.study-settings .dmark', { timeout: 4000 });
+    await page.waitForTimeout(400);
+  }],
   // The info box's fields (components/InfoBoxSettings) from the gear on its legend row, with three of them off
   // and a row moved: the settings, and the box shrunk beside them.
   ['infobox-settings', '.info-settings, .chartcol .stock-info', { type: 'chart', legendShut: false, _doc: { infoBox: { hidden: ['sector', 'RVol', 'ATR'], order: ['RS', 'M.Cap'] } } }, async (page) => {

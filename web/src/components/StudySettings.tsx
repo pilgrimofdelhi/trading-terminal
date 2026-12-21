@@ -387,6 +387,13 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
     );
   };
 
+  /** A mark's shape as the chart draws it under the candles (■ ● ▲ ▼ ◆), or a bar for a colour: a picture, in the colour. */
+  const Shape = (p: { shape: string | null; colour: string; off: boolean }) => (
+    <svg class="dshape" classList={{ off: p.off }} viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" fill={p.colour}>
+      {p.shape === null ? <rect x="3.5" y="0.5" width="5" height="11" rx="1" /> : p.shape === '●' ? <circle cx="6" cy="6" r="5" /> : p.shape === '▲' ? <path d="M6 1 11.5 11H.5z" /> : p.shape === '▼' ? <path d="M6 11 11.5 1H.5z" /> : p.shape === '◆' ? <path d="M6 0 12 6 6 12 0 6z" /> : <rect x="1" y="1" width="10" height="10" rx="1" />}
+    </svg>
+  );
+
   /** A mark or a colour of a script's: its shape (or a bar) in its colour, its name, on or off, and its colour. */
   const Mark = (p: { index: number }) => {
     const row = () => marks().find((r) => r.index === p.index);
@@ -403,18 +410,15 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
         {(r) => {
           const hex = () => drawnAs(r().colour, read());
           return (
-            <div class="dplot dmark" data-mark={r().name}>
+            <div class="dplot dmark" data-mark={r().name} data-shape={r().shape ?? ''}>
               <label class="dcheck dplot-name" data-tip={hint()}>
                 <input type="checkbox" checked={r().on} onChange={(e) => set(r(), r().colour, e.currentTarget.checked)} />
-                <span class="dshape" classList={{ bar: r().shape === null, off: !r().on }} style={{ color: hex() }} aria-hidden="true">
-                  {r().shape ?? ''}
-                </span>
+                <Shape shape={r().shape} colour={hex()} off={!r().on} />
                 {tl(r().label)}
               </label>
               <span class="spacer" />
               {/* The theme's colour, named in the swatch's tip: it follows the theme (Settings, Theme, Indicator colours) until one is picked. */}
               <ColorField
-                class="dswatch"
                 alpha={r().shape === null}
                 title={!r().own && inkOf(r().base) !== null ? tlf('{0} colour: the theme’s {1}, which follows the theme', r().label, tl(inkLabel(r().base) ?? '')) : tlf('{0} colour', r().label)}
                 value={r().shape === null ? hex() : hex().slice(0, 7)}
@@ -465,7 +469,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
                 </button>
               </Show>
               <Show when={!r().noWidth}>
-                <Show when={!r().noPattern}>
+                <Show when={!r().noPattern && !painted()?.includes(r().label)}>
                   <select class="dinput dpattern" aria-label={tlf('{0} line style', r().label)} onChange={(e) => set({ pattern: e.currentTarget.value })}>
                     <For each={PATTERNS}>
                       {([value, name]) => (

@@ -131,3 +131,34 @@ histogram(volume, "Volume", close > open ? upBar : na)
     assert!(out.plots[0].colors.as_ref().unwrap().iter().any(|c| f64::from(*c) == ink("themesignal")));
     assert!(go(src, &[f64::NAN, 0.0]).plots[0].colors.as_ref().unwrap().iter().all(|c| *c == 0), "the bar colour off");
 }
+
+/// Other built-ins' colours that are not a single line's (a line's colour is its plot's row in Style):
+/// the EMA Ribbon's shading, FVG's blocks, Delivery %'s bars, the expected move's band.
+#[test]
+fn other_built_ins_list_their_shading_and_bar_colours_in_style() {
+    for (src, names) in [
+        (include_str!("../sources/emaribbon.frost"), &["bullColor", "bearColor", "neutralColor"][..]),
+        (include_str!("../sources/fvg.frost"), &["bullColor", "bearColor"][..]),
+        (include_str!("../sources/delivery.frost"), &["hot", "usual"][..]),
+        (include_str!("../sources/expmove.frost"), &["shade"][..]),
+    ] {
+        let d = describe(src).unwrap();
+        let paints: Vec<&str> = d.inputs.iter().filter(|i| i.kind == InputKind::Paint).map(|i| i.name.as_str()).collect();
+        assert_eq!(paints, names);
+    }
+    // The ribbon's rising shade turned off: no stretch of it in that colour; the others still shaded.
+    let n = 400;
+    let time: Vec<f64> = (0..n).map(|i| 1_767_571_200_000.0 + i as f64 * 86_400_000.0).collect();
+    let close: Vec<f64> = (0..n).map(|i| 100.0 + 20.0 * (i as f64 / 40.0).sin() + i as f64 * 0.05).collect();
+    let (high, low): (Vec<f64>, Vec<f64>) = close.iter().map(|c| (c + 1.0, c - 1.0)).unzip();
+    let b = Bars { time: &time, open: &close, high: &high, low: &low, close: &close, volume: &vec![1.0; n], buy: &[], others: &[] };
+    let src = include_str!("../sources/emaribbon.frost");
+    let at = describe(src).unwrap().inputs.iter().position(|i| i.name == "bullColor").unwrap();
+    let shades = |inputs: &[f64]| -> Vec<u32> { run(src, inputs, &b, 2).unwrap().fills.iter().flat_map(|f| f.colors.clone().unwrap_or_default()).collect() };
+    let bull = |c: &u32| (*c >> 8) == (theme_ink_named("themebull2").unwrap() >> 8);
+    assert!(shades(&[]).iter().any(bull));
+    let mut off = vec![f64::NAN; at + 1];
+    off[at] = 0.0;
+    let now = shades(&off);
+    assert!(!now.iter().any(bull) && now.iter().any(|c| *c != 0));
+}

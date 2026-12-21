@@ -8,7 +8,7 @@
 // As a script: close("expmove") is the session's σ in percent, and
 // volume("expmove") the close it is around.
 input mult = 1 min 0.5 max 3 step 0.5 "Width (× a normal move)"
-input shade = alpha(themeneutral, 0.1) "Band"
+input shade = color(alpha(themeneutral, 0.1)) "Band"
 input edge = alpha(themeneutral, 0.55) "Edges"
 
 sigma = interval <= 86400000 ? close("expmove") : na

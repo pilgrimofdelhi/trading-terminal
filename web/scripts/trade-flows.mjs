@@ -784,7 +784,7 @@ async function ppvStyleTab(browser) {
   };
   const row = (name) => page.locator(`.study-settings .dmark[data-mark="${name}"]`);
   await openStyle();
-  const rows = await page.locator('.study-settings .dmark').evaluateAll((els) => els.map((e) => ({ name: e.dataset.mark, shape: e.querySelector('.dshape')?.textContent ?? '', text: (e.querySelector('.dplot-name')?.textContent ?? '').trim(), on: e.querySelector('input[type=checkbox]')?.checked, colour: getComputedStyle(e.querySelector('.dshape')).color })));
+  const rows = await page.locator('.study-settings .dmark').evaluateAll((els) => els.map((e) => ({ name: e.dataset.mark, shape: e.dataset.shape ?? '', text: (e.querySelector('.dplot-name')?.textContent ?? '').trim(), on: e.querySelector('input[type=checkbox]')?.checked, colour: e.querySelector('.dshape')?.getAttribute('fill') })));
   const marks = rows.filter((r) => r.shape !== '');
   check('ppv style: seven marks, each its shape and name', marks.length === 7 && JSON.stringify(marks.map((r) => r.shape)) === JSON.stringify(['◆', '●', '▲', '▲', '■', '▼', '■']) && /HVE: highest volume ever/.test(marks[0].text) && /Bull Snort/.test(marks[4].text), JSON.stringify(marks.map((r) => `${r.shape} ${r.text}`)));
   check('ppv style: the five bar colours after them', rows.length === 12 && rows.slice(7).every((r) => r.shape === ''), JSON.stringify(rows.slice(7).map((r) => r.text)));

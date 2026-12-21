@@ -1536,6 +1536,8 @@ table.venues tr.off td { color: var(--dim); }
 .swatchbtn:disabled { opacity: .4; cursor: default; }
 .swatchbtn:disabled:hover { border-color: var(--border); }
 .swatchbtn.open { border-color: var(--text); }
+/* The ring clear of the swatch, on the dialog: a swatch near the ring's own colour (amber by magenta) would hide it. */
+.swatchbtn:focus-visible { outline-offset: 2px; }
 /* Settings' larger squares, the indicators' numbered. */
 .swatchbtn.chip { display: grid; flex: none; place-items: center; width: 30px; height: 30px; }
 .swatchbtn.chip span { pointer-events: none; color: #000c; font-size: .625rem; font-weight: 700; }
@@ -1623,8 +1625,7 @@ table.venues tr.off td { color: var(--dim); }
 .dplot-name { white-space: nowrap; }
 /* A script's marks and colours (lib/study-marks): the shape in its colour, as drawn under the candles; a colour's bar. */
 .dmark .dplot-name { display: flex; align-items: center; gap: 6px; white-space: normal; line-height: 1.25; }
-.dmark .dshape { flex: none; width: 14px; text-align: center; font-size: .875rem; line-height: 1; }
-.dmark .dshape.bar { width: 8px; height: 14px; margin: 0 3px; border-radius: 1px; background: currentColor; }
+.dmark .dshape { flex: none; width: 12px; height: 12px; margin: 0 1px; }
 .dmark .dshape.off { opacity: .35; }
 .dsettings .dtheme { flex: none; font-size: .6875rem; }
 /* Where the ↺ back to the theme's colour stands once a colour is picked, so the swatches stay in a column. */
