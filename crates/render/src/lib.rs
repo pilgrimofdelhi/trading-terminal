@@ -14,6 +14,7 @@ pub mod footprint;
 pub mod geometry;
 pub mod paint;
 pub mod panes;
+pub mod plots;
 pub mod scale;
 pub mod theme;
 mod ticks;

@@ -438,11 +438,13 @@ pub struct StudyLine {
     pub dots: bool,
     /// Shaded from the line to 0 in its colour, as Pine's area, in its place among the lines.
     pub area: bool,
+    /// A script's `hline`: a level, with no choice of plot type.
+    pub level: bool,
 }
 
 impl StudyLine {
     fn line(key: &'static str, label: impl Into<String>, values: Series) -> Self {
-        Self { key, label: label.into(), kind: LineType::Line, values, style: LineStyle::Solid, pattern: Pattern::Solid, color: None, width: 1.0, badge: true, rgba: None, bar_rgba: None, dots: false, area: false }
+        Self { key, label: label.into(), kind: LineType::Line, values, style: LineStyle::Solid, pattern: Pattern::Solid, color: None, width: 1.0, badge: true, rgba: None, bar_rgba: None, dots: false, area: false, level: false }
     }
 
     fn inked(key: &'static str, label: &'static str, values: Series, color: &'static str) -> Self {

@@ -750,16 +750,29 @@ impl ChartEngine {
                 let lines: Array = s
                     .lines
                     .into_iter()
-                    .map(|(id, label, color, width)| {
+                    .map(|(id, label, color, width, drawn)| {
                         let l = obj();
                         set(&l, "id", id);
                         set(&l, "label", label);
                         set(&l, "color", color.css());
                         set(&l, "width", width);
+                        set(&l, "drawn", drawn);
                         JsValue::from(l)
                     })
                     .collect();
                 set(&o, "lines", lines);
+                let fills: Array = s
+                    .fills
+                    .into_iter()
+                    .map(|(id, label, color)| {
+                        let l = obj();
+                        set(&l, "id", id);
+                        set(&l, "label", label);
+                        set(&l, "color", color.css());
+                        JsValue::from(l)
+                    })
+                    .collect();
+                set(&o, "fills", fills);
                 let stats: Array = s
                     .stats
                     .into_iter()
