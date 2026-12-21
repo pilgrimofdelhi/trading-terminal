@@ -179,7 +179,7 @@ fn pocket_pivots_agree_with_quality_bar_for_bar_and_with_the_screen_on_its_last_
     let (mut pivots, mut screened) = (0, 0);
     for seed in SEEDS {
         let d = series(seed, BARS);
-        let out = go(&d, &settings(&[("hvMode", 2.0)]));
+        let out = go(&d, &settings(&[("hveInk", 0.0), ("ipoInk", 0.0), ("hvyInk", 0.0), ("hvqInk", 0.0)]));
         let colours = out.plots.iter().find(|p| p.title == "Volume").unwrap().colors.clone().unwrap();
         let ours: Vec<bool> = colours.iter().map(|c| *c == ink("themesignal")).collect();
         let qb = quality_bars(&d);
@@ -213,7 +213,7 @@ fn check(d: &Series, tag: &str) -> [usize; 8] {
     // The bars' colours, Q and Y, Bull Snort's square and its shade, power volume's.
     for (choice, look) in [(0.0, 5), (1.0, 10), (2.0, 20)] {
         let w = want(d, look);
-        let out = go(d, &settings(&[("lookback", choice), ("hvMode", 2.0), ("snortBg", 1.0), ("showPower", 1.0), ("showOn", 0.0)]));
+        let out = go(d, &settings(&[("lookback", choice), ("hveInk", 0.0), ("ipoInk", 0.0), ("hvyInk", 0.0), ("hvqInk", 0.0), ("snortBg", 1.0), ("showPower", 1.0), ("showOn", 0.0)]));
         let colours = out.plots.iter().find(|p| p.title == "Volume").unwrap().colors.clone().unwrap();
         for i in 0..n {
             let expect = if w.ppv[i] {
@@ -251,7 +251,7 @@ fn check(d: &Series, tag: &str) -> [usize; 8] {
     }
     // Every highest-volume label: the listing day IPO, then HVE, HVY and HVQ.
     let w = want(d, 10);
-    let out = go(d, &settings(&[("hvMode", 1.0), ("showQY", 0.0), ("showSnort", 0.0)]));
+    let out = go(d, &settings(&[("hvMode", 1.0), ("lowQInk", 0.0), ("lowYInk", 0.0), ("snortInk", 0.0)]));
     let hv: Vec<(usize, String)> = (0..n)
         .filter(|&i| w.hve[i] || w.hvy[i] || w.hvq[i])
         .map(|i| (i, if w.hve[i] { if i == 0 { "IPO" } else { "HVE" } } else if w.hvy[i] { "HVY" } else { "HVQ" }.to_string()))

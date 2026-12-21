@@ -336,6 +336,11 @@ function applyTheme(): void {
   createEffect(() => {
     if (!doc.migrations?.includes('indicator-inks-1')) void import('../workspace/ink-migration').then((m) => update(m.migrateInks));
   });
+  // Once a workspace: Pocket Pivot Volume's old mark ticks as its Style tab's marks (workspace/ppv-migration).
+  createEffect(() => {
+    if (doc.migrations?.includes('indicator-inks-1') && !doc.migrations.includes('ppv-marks-1'))
+      void import('../workspace/ppv-migration').then((m) => m.migrateWhenRead(doc, update, (kind) => import('../lib/formulas').then((f) => f.formulaDefinition(kind))));
+  });
   // A study's up and down: the page's where either candle colour is lost on the chart (white on white), else the candles'.
   // A measure's the same, made to stand out from the chart once lib/contrast is in.
   createEffect(() => {

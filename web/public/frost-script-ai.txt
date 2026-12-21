@@ -98,7 +98,15 @@ input size = "small" from "tiny", "small", "normal", "large" "Label size"
 input start = date(2024, 1, 1) "Range start"      a moment: date(y, m, d, h, min), UTC
 input tf = timeframe("D") "Timeframe"              a timeframe: its value the text "", "45m",
                                                    "1h", "D", "W", "M" ("" the chart's own)
-At most 32 settings.
+input hi = mark("◆", themehigh) "New high"         a mark, in the Style tab: shape ■ ● ▲ ▼ ◆,
+                                                   on/off and its colour; reads the colour, or
+                                                   na while off: if not isna(hi) and … {
+                                                   label(bar, 0, "◆\nNew high", hi, place = belowbar) }
+input upBar = color(themebull2) "Up bar"           a colour it paints with (bars, lines, shades),
+                                                   in the Style tab, on/off: na while off
+At most 64 settings. Give each shape a Pine script plots (plotshape, a
+coloured histogram's colours) a mark(…) or color(…) setting, so the reader
+sees in Style what each one means and can turn it off.
 
 VARIABLES
 
@@ -342,6 +350,9 @@ PINE TO FROST SCRIPT, IN SHORT
 //@version=6, indicator(...)      leave out; overlay=false is pane own
 input.int/float(14, "L", minval, maxval, step)   input l = 14 min .. max .. step .. "L"
 input.bool / input.color / input.string(options) / input.time
+plotshape(cond, "Name", shape.triangleup, location.belowbar, color.teal)
+                                   input m = mark("▲", teal) "Name"; if not isna(m)
+                                   and cond { label(bar, 0, "▲\nName", m, place = belowbar) }
 input.timeframe("D", "TF")         input tf = timeframe("D") "TF"
                                    as SETTINGS above; group, inline, tooltip,
                                    confirm are left out

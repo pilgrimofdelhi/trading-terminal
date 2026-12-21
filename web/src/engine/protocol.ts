@@ -82,8 +82,11 @@ export interface StudyParam {
   options?: string[];
 }
 
-/** What a Frost Script setting is: its value is a number whichever it is — 1 or 0, a colour's four bytes, a choice's place, a moment in ms. */
-export type FormulaInputKind = 'number' | 'bool' | 'colour' | 'choice' | 'time' | 'timeframe';
+/**
+ * What a Frost Script setting is: its value is a number whichever it is — 1 or 0, a colour's four bytes, a choice's place,
+ * a moment in ms; a mark's or a paint's its colour, below 0 while off (lib/study-marks), shown in the Style tab.
+ */
+export type FormulaInputKind = 'number' | 'bool' | 'colour' | 'choice' | 'time' | 'timeframe' | 'mark' | 'paint';
 
 /** What the engine computes with; lib/study-schema says the rest. */
 export interface StudyDefinition {

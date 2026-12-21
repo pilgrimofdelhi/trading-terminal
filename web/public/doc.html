@@ -175,14 +175,22 @@ input showLabels = true "Show labels"
 input lineColor = #2962ff "Line colour"
 input size = "small" from "tiny", "small", "normal", "large" "Label size"
 input start = date(2024, 1, 1) "Range start"
-input tf = timeframe("D") "Timeframe"</code></pre>
+input tf = timeframe("D") "Timeframe"
+input upMark = mark("▲", themebull2) "Breakout"
+input upBar = color(themesignal) "Breakout bar"</code></pre>
     <ul>
       <li>A setting is a <b>number</b>, a tick (<code>true</code> or <code>false</code>), a <b>colour</b>, a <b>choice</b> of texts, or a <b>moment</b> (<code>date(year, month, day, hour, minute)</code>, UTC). Its settings dialog shows a number field, a tick box, a colour picker, a list or a date to match.</li>
       <li>A number takes any of <code>min</code>, <code>max</code> and <code>step</code>. It takes whole numbers when its default is whole and its step, if it has one, is whole too.</li>
       <li>A choice's value is the text chosen: <code>size == "small"</code>.</li>
       <li>A <b>timeframe</b>, <code>timeframe("D")</code> (or <code>timeframe("")</code> for the chart's own), offers TradingView's list — 1, 3, 5, 10, 15, 30 and 45 minutes, 1, 2, 3 and 4 hours, D, W, M — and any other typed in (<code>7</code>, <code>3h</code>, <code>2D</code>). Its value is the text: <code>""</code>, <code>"45m"</code>, <code>"1h"</code>, <code>"D"</code>, <code>"W"</code>, <code>"M"</code>, for <a href="#security"><code>security</code></a> and a title.</li>
       <li>The label in quotes is what the settings dialog shows; without one it shows the name.</li>
-      <li>A setting is the same on every bar: use it anywhere a number goes, and as a length. Up to 32, at the top level.</li>
+      <li id="style-settings">A <b>mark</b>, <code>mark("▲", colour)</code> (its shape one of <code>■ ● ▲ ▼ ◆</code>), and a <b>colour it paints with</b>, <code>color(colour)</code> (a bar's, a line's, a shade's), are listed in the settings' <b>Style</b> tab rather than Inputs, as TradingView lists a script's plots: the shape (or a bar) in its colour, the label, a tick to turn it off and a colour picker, with ↺ back to a theme colour. Its value is the colour, or <code>na</code> while it is off, so a script draws with it and skips it when off:
+<pre><code>if not isna(upMark) and crossover(close, high[1]) {
+  label(bar, 0, "▲\nBreakout", upMark, place = belowbar)
+}
+histogram(volume, "Volume", close > open ? upBar : na)</code></pre>
+      Write the same shape first in the label's text: it is what the chart draws. A mark that stands where a tick setting once was reads a tick saved there as on or off, in its own colour.</li>
+      <li>A setting is the same on every bar: use it anywhere a number goes, and as a length. Up to 64 of every kind together, at the top level.</li>
     </ul>
 
     <h2 id="variables">Variables and state</h2>

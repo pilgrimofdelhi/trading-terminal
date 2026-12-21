@@ -37,6 +37,10 @@
  *   pane's foot; its Bull Snort and HVE marks under the candles on the price
  *   chart, none in its pane, the pointer on one showing its words.
  *
+ * - Pocket Pivot Volume's Style tab: its seven marks, each its shape and name (HVE, IPO, HVY, HVQ, Bull
+ *   Snort, the quarter's and year's lowest), and its five bar colours; Bull Snort's colour changed there
+ *   changes its square under the candles; HVQ turned off takes its triangle away; both kept after a reload.
+ *
  * - The info box's fields: its legend row's gear opens a box per field; RVol
  *   and Sector turned off leave the box and the rest stay; kept after a
  *   reload; Reset to default brings them back; every field off hides the box.
@@ -649,6 +653,8 @@ async function pocketPivots(browser) {
       const v = l.slice(l.indexOf('=') + 1).trim();
       const quoted = [...v.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
       if (v.startsWith('"')) return [name, quoted.slice(1, -1).indexOf(quoted[0])];
+      // A mark or a bar colour (the Style tab's): 1 reads as on, in its own colour.
+      if (/^(mark|color)\(/.test(v)) return [name, 1];
       return [name, v.startsWith('true') ? 1 : v.startsWith('false') ? 0 : Number.parseFloat(v)];
     });
   const ppvWith = (set) => ['fx-tradoor.ppv', ...inputs.map(([n, v]) => set[n] ?? v)].join(':');
@@ -726,6 +732,106 @@ async function pocketPivots(browser) {
   const hidden = await shot({ studies: BAND, hidden: 'volume' });
   await hidden.context.close();
   check('pocket pivots: on the price chart, the chart\'s own volume is not drawn under it as well', Buffer.compare(band.picture, hidden.picture) === 0);
+}
+
+/** Pixels of each colour (`#rrggbb`) over the price pane, nearly matched. */
+async function pricePixels(page, colours) {
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const paneTop = (await page.locator('.chartcol .pane-legend').count()) ? await page.locator('.chartcol .pane-legend').last().evaluate((e) => e.getBoundingClientRect().top - 3) : box.y + box.height;
+  // The settings dialog, where open, out of the picture: its swatches are the colours looked for.
+  await page.evaluate(() => document.querySelectorAll('.study-settings, .cpop').forEach((e) => (e.style.visibility = 'hidden')));
+  const png = await page.screenshot({ clip: { x: box.x, y: box.y, width: box.width - 80, height: paneTop - box.y } });
+  await page.evaluate(() => document.querySelectorAll('.study-settings, .cpop').forEach((e) => (e.style.visibility = '')));
+  return page.evaluate(async ([b64, list]) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement('canvas');
+    [c.width, c.height] = [img.width, img.height];
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    const { data } = g.getImageData(0, 0, img.width, img.height);
+    return list.map((hex) => {
+      const rgb = parseInt(hex.slice(1), 16);
+      let n = 0;
+      for (let i = 0; i < data.length; i += 4) if (Math.abs(data[i] - (rgb >> 16)) + Math.abs(data[i + 1] - ((rgb >> 8) & 255)) + Math.abs(data[i + 2] - (rgb & 255)) < 16) n++;
+      return n;
+    });
+  }, [png.toString('base64'), colours]);
+}
+
+/**
+ * Pocket Pivot Volume's Style tab (owner, 2026-12-21: "I cannot understand which shape means what, because it's not shown in
+ * the indicator settings"): each mark's shape, in its colour, and its name, with a tick and a colour, as TradingView's Style
+ * tab; the five bar colours under them. Bull Snort given a colour of one's own there is drawn so under the candles, HVQ turned
+ * off is gone, and both stay so after a reload. No mark rows in the Inputs tab. `--ppv-style-shot FILE` keeps a picture.
+ */
+async function ppvStyleTab(browser) {
+  const PICK = '#00e676';
+  const SNORT = '#b04dff';
+  const { context, page, errors } = await open(browser, { ...CHART, studies: 'fx-tradoor.ppv', legendShut: false }, async () => null);
+  await page.waitForTimeout(1500);
+  const openStyle = async () => {
+    await page.locator('.chartcol .legend .layer', { hasText: 'Pocket Pivot Volume' }).first().locator('button[aria-label="Settings"]').click({ timeout: 6000, force: true });
+    await page.waitForSelector('.study-settings', { timeout: 6000 });
+    await page.waitForTimeout(400);
+    await page.locator('.study-settings [role=tab], .study-settings button', { hasText: /^Style$/ }).first().click({ timeout: 4000 });
+    await page.waitForSelector('.study-settings .dmark', { timeout: 6000 });
+  };
+  const close = async () => {
+    await page.locator('.study-settings button.primary', { hasText: 'Ok' }).click();
+    await page.waitForTimeout(1500);
+  };
+  const row = (name) => page.locator(`.study-settings .dmark[data-mark="${name}"]`);
+  await openStyle();
+  const rows = await page.locator('.study-settings .dmark').evaluateAll((els) => els.map((e) => ({ name: e.dataset.mark, shape: e.querySelector('.dshape')?.textContent ?? '', text: (e.querySelector('.dplot-name')?.textContent ?? '').trim(), on: e.querySelector('input[type=checkbox]')?.checked, colour: getComputedStyle(e.querySelector('.dshape')).color })));
+  const marks = rows.filter((r) => r.shape !== '');
+  check('ppv style: seven marks, each its shape and name', marks.length === 7 && JSON.stringify(marks.map((r) => r.shape)) === JSON.stringify(['◆', '●', '▲', '▲', '■', '▼', '■']) && /HVE: highest volume ever/.test(marks[0].text) && /Bull Snort/.test(marks[4].text), JSON.stringify(marks.map((r) => `${r.shape} ${r.text}`)));
+  check('ppv style: the five bar colours after them', rows.length === 12 && rows.slice(7).every((r) => r.shape === ''), JSON.stringify(rows.slice(7).map((r) => r.text)));
+  check('ppv style: each in its own colour, on to start with', rows.every((r) => r.on) && new Set(marks.map((r) => r.colour)).size >= 5, JSON.stringify(rows.map((r) => r.colour)));
+  const shot = args.includes('--ppv-style-shot') ? args[args.indexOf('--ppv-style-shot') + 1] : null;
+  if (shot) await page.locator('.study-settings').screenshot({ path: shot });
+  const [before] = await pricePixels(page, [SNORT]);
+  // Bull Snort: a colour of one's own.
+  await row('snortInk').locator('button.swatchbtn').click();
+  await page.waitForSelector('.cpop .cp-sw', { timeout: 4000 });
+  await page.locator('.cpop .cp-add').click();
+  await page.locator('.cpop .cp-hex').fill(PICK);
+  await page.locator('.cpop .cp-hex').press('Enter');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(1500);
+  const [snortAfter, picked] = await pricePixels(page, [SNORT, PICK]);
+  check('ppv style: Bull Snort\'s new colour is drawn under the candles, its purple gone', before > 0 && snortAfter === 0 && picked > 0, JSON.stringify({ before, snortAfter, picked }));
+  check('ppv style: its row offers the theme colour back', (await row('snortInk').locator('button', { hasText: '↺' }).count()) === 1);
+  // HVQ: a colour of its own to find it by, then off.
+  const HVQ = '#ff1493';
+  await row('hvqInk').locator('button.swatchbtn').click();
+  await page.waitForSelector('.cpop .cp-sw', { timeout: 4000 });
+  await page.locator('.cpop .cp-add').click();
+  await page.locator('.cpop .cp-hex').fill(HVQ);
+  await page.locator('.cpop .cp-hex').press('Enter');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(1500);
+  const [hvqOn] = await pricePixels(page, [HVQ]);
+  await row('hvqInk').locator('input[type=checkbox]').uncheck();
+  await page.waitForTimeout(1500);
+  const [hvqOff] = await pricePixels(page, [HVQ]);
+  check('ppv style: HVQ turned off, its triangles are gone', hvqOn > 0 && hvqOff === 0, JSON.stringify({ hvqOn, hvqOff }));
+  // The Inputs tab no longer has the old ticks.
+  await page.locator('.study-settings button', { hasText: /^Inputs$/ }).first().click();
+  await page.waitForTimeout(300);
+  const inputs = (await page.locator('.study-settings .dbody').textContent()) ?? '';
+  check('ppv style: no mark ticks left in Inputs', !/Bull Snort square|Mark lowest of quarter/.test(inputs) && !/HVE: highest volume ever/.test(inputs), inputs.slice(0, 200));
+  await close();
+  await page.reload();
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  await page.waitForTimeout(3000);
+  const [snortKept, pickKept, hvqKept] = await pricePixels(page, [SNORT, PICK, HVQ]);
+  check('ppv style: after a reload Bull Snort keeps its colour and HVQ stays off', snortKept === 0 && pickKept > 0 && hvqKept === 0, JSON.stringify({ snortKept, pickKept, hvqKept }));
+  await openStyle();
+  check('ppv style: after a reload the Style tab says so', !(await row('hvqInk').locator('input[type=checkbox]').isChecked()) && (await row('snortInk').locator('button', { hasText: '↺' }).count()) === 1);
+  check('ppv style: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
 }
 
 /**
@@ -1593,7 +1699,7 @@ async function regimeSwitch(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

@@ -23,7 +23,7 @@ mark(crossover(close, average), "Up", below, green)
 - **Higher timeframes:** `high("1D", 1)` the chart's own; `close("bybit-perp@1h")` another market's, built from its bars on the chart's timeframe.
 - **Language:** numbers, texts, lists, functions of your own, `if`, `for … by`, `while`, `break`, `continue`, `state` kept from bar to bar, `x[n]` to look back.
 - **Built in:** the usual averages and windows (`sma`, `ema`, `rsi`, `atr`, `highest`, `pivothigh`, `crossover`…), maths, dates, and colours as `#hex`, `rgb()` and `alpha()`.
-- **Settings:** numbers, tick boxes, colours, choices and dates, shown in the chart's settings like any built-in's.
+- **Settings:** numbers, tick boxes, colours, choices and dates, shown in the chart's settings like any built-in's. A script's marks and the colours it paints with, `input hve = mark("◆", themehigh) "HVE: highest volume ever"` and `input pivot = color(themesignal) "Pocket pivot"`, are listed in the settings' Style tab as TradingView lists a script's plots: each shape in its colour with its name, a tick to turn it off and a colour picker; the script reads the colour, or `na` while it is off (`src/style_tests.rs`).
 
 ## Safe by design
 
@@ -31,7 +31,7 @@ A script someone else wrote can draw a wrong line at worst.
 
 - **Nothing to reach out with:** it runs in its own WebAssembly module that imports nothing, and the language has no word for the network, the page or an account.
 - **Bounded work, memory and depth:** every limit is in [`src/lib.rs`](src/lib.rs). A script that passes one stops with an error naming the line.
-  - **Length:** 40,000 characters, 12,000 words and signs.
+  - **Length:** 40,000 characters, 12,000 words and signs; 64 settings.
   - **Nesting:** brackets and blocks 40 deep, one expression 100, and the whole script 200 once its functions are written out where they are called.
   - **Work:** 40 million steps a run, where long texts, sorts and windows cost what they do, so a script that asks too much stops within about a second.
   - **Memory:** a million past values across every window and `[n]`, lists of 5,000, and 500 lines, 500 labels and 200 boxes.

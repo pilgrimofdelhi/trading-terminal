@@ -1621,6 +1621,15 @@ table.venues tr.off td { color: var(--dim); }
 .dinput.dwidth { width: 74px; }
 .dinput.dpattern { width: 82px; }
 .dplot-name { white-space: nowrap; }
+/* A script's marks and colours (lib/study-marks): the shape in its colour, as drawn under the candles; a colour's bar. */
+.dmark .dplot-name { display: flex; align-items: center; gap: 6px; white-space: normal; line-height: 1.25; }
+.dmark .dshape { flex: none; width: 14px; text-align: center; font-size: .875rem; line-height: 1; }
+.dmark .dshape.bar { width: 8px; height: 14px; margin: 0 3px; border-radius: 1px; background: currentColor; }
+.dmark .dshape.off { opacity: .35; }
+.dsettings .dtheme { flex: none; font-size: .6875rem; }
+/* Where the ↺ back to the theme's colour stands once a colour is picked, so the swatches stay in a column. */
+.dmark .dundo { flex: none; width: 14px; }
+.dhead { margin: 10px 0 2px; font-size: .6875rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 .dnote.warn { color: var(--warn); }
 .ticket { display: flex; flex-direction: column; gap: 10px; }
 .tgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }

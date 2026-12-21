@@ -192,6 +192,10 @@ export async function formulaDefinition(kind: string): Promise<StudyDefinition |
         return [0, 1];
       case 'colour':
         return [0, 4_294_967_295];
+      // Below 0 while off (lib/study-marks).
+      case 'mark':
+      case 'paint':
+        return [-4_294_967_296, 4_294_967_295];
       case 'choice':
         return [0, Math.max(0, i.options.length - 1)];
       case 'time':
@@ -204,6 +208,16 @@ export async function formulaDefinition(kind: string): Promise<StudyDefinition |
   };
   const params = d.ok ? d.inputs.map((i) => ({ name: i.name, default: i.default, min: range(i)[0], max: range(i)[1], step: i.kind === 'number' ? i.step : 1, kind: i.kind, options: i.options })) : [];
   return { kind, short: f.name, group: d.ok && d.ownPane ? 'formula' : 'price', params };
+}
+
+/**
+ * The titles of its histograms whose bars take its colour settings (`color(…)`, lib/study-marks): their colours are
+ * set there, each kind of bar its own, so the Style tab offers none for the whole histogram, which would paint over them.
+ */
+export async function paintedPlots(kind: string): Promise<string[]> {
+  const f = formulaOf(kind);
+  const d = f ? await describe(f.source) : null;
+  return d?.ok && d.inputs.some((i) => i.kind === 'paint') ? d.plots.filter((p) => p.kind === 'histogram').map((p) => p.title) : [];
 }
 
 /** Its settings' labels, as the formula writes them. */

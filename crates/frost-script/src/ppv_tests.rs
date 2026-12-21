@@ -91,7 +91,40 @@ fn it_reads_as_a_built_in_with_its_settings_in_plain_words() {
     assert!(d.inputs.iter().all(|i| i.label.len() <= MAX_TITLE));
     // Settings are saved by place: the newest last, after Show on.
     let names: Vec<&str> = d.inputs.iter().map(|i| i.name.as_str()).collect();
-    assert_eq!(names[names.len() - 2..], ["showOn", "spikes"]);
+    let at = names.iter().position(|n| *n == "showOn").unwrap();
+    assert_eq!(names[at..at + 2], ["showOn", "spikes"]);
+    // Then the marks and bar colours, the Style tab's, all after them.
+    assert!(d.inputs[at + 2..].iter().all(|i| matches!(i.kind, InputKind::Mark | InputKind::Paint)));
+    // Two stand where ticks were, so a tick saved there reads as the mark on or off.
+    assert_eq!((names[5], d.inputs[5].kind), ("lowQInk", InputKind::Mark));
+    assert_eq!((names[12], d.inputs[12].kind), ("snortInk", InputKind::Mark));
+    assert_eq!(d.inputs[6].options, ["Latest only", "All"]);
+}
+
+/// Each mark and bar colour turned off in the Style tab, or given a colour of the reader's own.
+#[test]
+fn each_mark_and_bar_colour_follows_its_style_setting() {
+    // A Bull Snort on the last day (3 × the average, closing at its high and up) that is also its HVE.
+    let (mut c, mut v) = base(60);
+    c[59] = 103.0;
+    v[59] = 9_000.0;
+    let d = days(&c, &v, DAY);
+    let snorts = |o: &Output| o.labels.iter().filter(|l| l.text.contains("Bull Snort")).map(|l| l.color).collect::<Vec<_>>();
+    let hves = |o: &Output| o.labels.iter().filter(|l| l.text.contains("HVE")).count();
+    let out = go(&d, &settings(&[]), &[]);
+    assert_eq!(snorts(&out), [ink("themespark")]);
+    assert_eq!(hves(&out), 1);
+    // A colour of one's own for Bull Snort; HVE off; the pocket pivot bar's colour off falls to the next that fits.
+    let mine = f64::from(0x12_34_56_ffu32);
+    let pivot = colours(&out)[59];
+    let out = go(&d, &settings(&[("snortInk", mine), ("hveInk", off_value(ink("themehigh") as f64))]), &[]);
+    assert_eq!(snorts(&out), [0x12_34_56_ff]);
+    assert_eq!(hves(&out), 0);
+    assert_eq!(pivot, ink("themesignal"));
+    let out = go(&d, &settings(&[("pivotInk", 0.0)]), &[]);
+    assert_eq!(colours(&out)[59], ink("themebull2"), "above average and up, once the pivot's colour is off");
+    let out = go(&d, &settings(&[("otherInk", f64::from(0xaabb_ccffu32))]), &[]);
+    assert_eq!(colours(&out)[10], 0xaabb_ccff, "every other bar in the colour picked");
 }
 
 #[test]
@@ -164,7 +197,7 @@ fn loud_days_are_green_and_red_quiet_ones_grey_and_dried_up_ones_orange() {
     v[12] = 2_000.0;
     c[13] = 95.5;
     v[13] = 150.0;
-    let out = go(&days(&c, &v, DAY), &settings(&[("maLen", 10.0), ("showQY", 0.0)]), &[]);
+    let out = go(&days(&c, &v, DAY), &settings(&[("maLen", 10.0), ("lowQInk", 0.0), ("lowYInk", 0.0)]), &[]);
     let k = colours(&out);
     assert_eq!(k[10], noise(), "an ordinary day");
     assert_eq!(k[11], ink("themebear2"));
@@ -172,7 +205,7 @@ fn loud_days_are_green_and_red_quiet_ones_grey_and_dried_up_ones_orange() {
     // 150 against an average of 1,045: at or under a fifth.
     assert_eq!(k[13], ink("themequiet"));
     // At a tenth it is not.
-    let tenth = go(&days(&c, &v, DAY), &settings(&[("maLen", 10.0), ("showQY", 0.0), ("dryFrac", 0.1)]), &[]);
+    let tenth = go(&days(&c, &v, DAY), &settings(&[("maLen", 10.0), ("lowQInk", 0.0), ("lowYInk", 0.0), ("dryFrac", 0.1)]), &[]);
     assert_eq!(colours(&tenth)[13], noise());
     // The average line hidden, its values kept for the legend.
     let ma = out.plots.iter().find(|p| p.title == "Volume MA").unwrap();

@@ -1070,6 +1070,42 @@ impl<'a> Compiler<'a> {
                 spec.value = value;
                 Bind::ConstText(Rc::from(crate::timeframe::text(value).unwrap_or_default().as_str()))
             }
+            // A mark or a colour the script draws with, for the Style tab: `mark("◆", themehigh)`, `color(themesignal)`.
+            Given::Value(node) if matches!(&node.expr, Expr::Call(n, ..) if n == "mark" || n == "color") => {
+                let Expr::Call(name, args, named) = &node.expr else { unreachable!() };
+                let mark = name == "mark";
+                let (shape, ink) = match (mark, args.as_slice()) {
+                    (true, [s, c]) if named.is_empty() => match &s.expr {
+                        Expr::Text(t) if crate::MARK_SHAPES.contains(&t.as_str()) => (Some(t.clone()), c),
+                        _ => return Err(Error::at(at, format!("a mark's shape is one of {}", crate::MARK_SHAPES.join(" ")))),
+                    },
+                    (false, [c]) if named.is_empty() => (None, c),
+                    _ => return Err(Error::at(at, if mark { "mark(\"◆\", colour): a shape and its colour" } else { "color(colour): the colour it starts with" })),
+                };
+                let e = self.num(ink, true)?;
+                let Some(default) = constant(&e).filter(|v| channels(*v).is_some()).map(f64::round) else {
+                    return Err(Error::at(at, "a colour: a name, #hex, rgb(…), alpha(…) or a theme colour"));
+                };
+                // Below 0 off, its colour kept; 1 and 0 a tick box's, from before the setting was a mark: on or off in its own colour.
+                let value = match given {
+                    None => default,
+                    Some(v) if v == 1.0 => default,
+                    Some(v) if v == 0.0 => crate::off_value(default),
+                    Some(v) => {
+                        let (c, on) = crate::style_value(v);
+                        match (channels(c), on) {
+                            (Some(_), true) => c.round(),
+                            (Some(_), false) => crate::off_value(c.round()),
+                            (None, _) => default,
+                        }
+                    }
+                };
+                spec.kind = if mark { InputKind::Mark } else { InputKind::Paint };
+                spec.default = default;
+                spec.value = value;
+                spec.options = shape.into_iter().collect();
+                Bind::Const(crate::style_value(value).1.then_some(value).unwrap_or(f64::NAN))
+            }
             Given::Value(node) => {
                 let kind = match &node.expr {
                     Expr::Name(w) if w == "true" || w == "false" => InputKind::Bool,
