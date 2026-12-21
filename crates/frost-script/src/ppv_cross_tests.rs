@@ -163,7 +163,10 @@ fn screen_bars(d: &Series) -> Vec<tradoor_screens::Bar> {
 }
 
 fn kinds(out: &Output, at: &[&str]) -> Vec<(usize, String)> {
-    let mut k: Vec<(usize, String)> = out.labels.iter().map(|l| (l.x as usize, l.text.lines().next().unwrap_or("").to_string())).filter(|(_, t)| at.contains(&t.as_str())).collect();
+    // Each a mark under its bar on the price chart: a shape, then its kind before ":" (or " ·") and the details.
+    assert!(out.labels.iter().all(|l| l.place == 5 && l.text.lines().count() == 2), "{:?}", out.labels.first());
+    let kind = |t: &str| t.lines().nth(1).unwrap_or("").split([':', '·']).next().unwrap_or("").trim().to_string();
+    let mut k: Vec<(usize, String)> = out.labels.iter().map(|l| (l.x as usize, kind(&l.text))).filter(|(_, t)| at.contains(&t.as_str())).collect();
     k.sort();
     k
 }
@@ -231,8 +234,8 @@ fn check(d: &Series, tag: &str) -> [usize; 8] {
         }
         let qy: Vec<(usize, String)> = (0..n).filter(|&i| w.low_q[i] || w.low_y[i]).map(|i| (i, if w.low_y[i] { "Y" } else { "Q" }.to_string())).collect();
         assert_eq!(kinds(&out, &["Q", "Y"]), qy, "{tag}: Q and Y");
-        let snorts: Vec<(usize, String)> = (0..n).filter(|&i| w.snort[i]).map(|i| (i, "■".to_string())).collect();
-        assert_eq!(kinds(&out, &["■"]), snorts, "{tag}: Bull Snort");
+        let snorts: Vec<(usize, String)> = (0..n).filter(|&i| w.snort[i]).map(|i| (i, "Bull Snort".to_string())).collect();
+        assert_eq!(kinds(&out, &["Bull Snort"]), snorts, "{tag}: Bull Snort");
         let (shade, power) = (&out.backgrounds[0], &out.backgrounds[1]);
         for i in 0..n {
             assert_eq!(shade[i], if w.snort[i] { faded("themespark", 0.05) } else { 0 }, "{tag}, bar {i}: Bull Snort's shade");

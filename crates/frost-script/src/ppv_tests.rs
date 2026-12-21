@@ -107,7 +107,7 @@ fn tall_spikes_are_clipped_by_default_and_shown_whole_when_asked() {
     let out = go(&d, &settings(&[]), &[]);
     let bars = &out.plots.iter().find(|p| p.title == "Volume").unwrap().values;
     assert_eq!(bars[29], 30_000.0);
-    assert!(out.labels.iter().any(|l| l.y == 30_000.0 && l.text.starts_with("HVE")), "{:?}", out.labels);
+    assert!(out.labels.iter().any(|l| l.x == 29.0 && l.text == "◆\nHVE: highest volume ever · 30K"), "{:?}", out.labels);
 }
 
 #[test]
@@ -188,9 +188,10 @@ fn the_lowest_volume_of_a_quarter_is_marked_q_once_the_day_has_closed() {
     v[66] = 400.0;
     let out = go(&days(&c, &v, DAY), &settings(&[("maLen", 20.0), ("dryFrac", 0.1)]), &[]);
     assert_eq!(colours(&out)[66], ink("themequiet"));
-    let q: Vec<_> = out.labels.iter().filter(|l| l.text == "Q").collect();
+    let q: Vec<_> = out.labels.iter().filter(|l| l.text.starts_with("▼\nQ:")).collect();
     assert_eq!(q.len(), 1);
-    assert_eq!((q[0].x, q[0].y), (66.0, 400.0));
+    // Under its candle on the price chart, an orange ▼; the volume when the pointer is on it.
+    assert_eq!((q[0].x, q[0].place, q[0].color, q[0].text.as_str()), (66.0, 5, ink("themequiet"), "▼\nQ: lowest volume in a quarter · 400"));
     // The newest day, still trading (NSE open): orange, but no mark yet.
     v[n - 1] = 300.0;
     let clock = clock(n, START + (n - 1) as f64 * DAY + ist(11.0, 0.0));
@@ -201,7 +202,7 @@ fn the_lowest_volume_of_a_quarter_is_marked_q_once_the_day_has_closed() {
     assert!(live.labels.iter().all(|l| l.x != (n - 1) as f64));
     // Closed: marked.
     let closed = go(&days(&c, &v, DAY), &settings(&[("maLen", 20.0), ("dryFrac", 0.1)]), &[]);
-    assert!(closed.labels.iter().any(|l| l.x == (n - 1) as f64 && l.text == "Q"));
+    assert!(closed.labels.iter().any(|l| l.x == (n - 1) as f64 && l.text.starts_with("▼\nQ:")));
 }
 
 #[test]
@@ -213,30 +214,33 @@ fn highest_volume_labels_on_daily_bars_the_first_day_an_ipo() {
     v[40] = 1_500.0;
     v[69] = 1_800.0;
     let out = go(&days(&c, &v, DAY), &settings(&[]), &[]);
-    let texts: Vec<(f64, &str)> = out.labels.iter().filter(|l| l.text.starts_with("IPO") || l.text.starts_with("HV")).map(|l| (l.x, l.text.as_str())).collect();
+    let hv = |o: &Output| o.labels.iter().filter(|l| l.text.contains("\nIPO") || l.text.contains("\nHV")).map(|l| (l.x, l.text.clone())).collect::<Vec<_>>();
     // 69 beats the 63 days before it (40 among them): HVQ; 40 had only 40 days before it.
-    assert_eq!(texts, vec![(0.0, "IPO\n50K"), (69.0, "HVQ\n1.8K")]);
+    assert_eq!(hv(&out), vec![(0.0, "●\nIPO: the listing day · 50K".to_string()), (69.0, "▲\nHVQ: highest volume in a quarter · 1.8K".to_string())]);
+    // Under the candles on the price chart, each kind its own colour.
+    let ipo = out.labels.iter().find(|l| l.x == 0.0).unwrap();
+    let hvq = out.labels.iter().find(|l| l.x == 69.0).unwrap();
+    assert_eq!((ipo.place, ipo.color, hvq.place, hvq.color), (5, ink("themehigh"), 5, ink("themeline3")));
     // With the volume as % of the average too, and not the listing.
     let more = go(&days(&c, &v, DAY), &settings(&[("hvVolume", 0.0), ("hvPct", 1.0), ("ipoFirst", 0.0)]), &[]);
     // The first day has no average yet; 1,800 is 175% of 1,026 (days 20 to 69).
-    let t: Vec<(f64, &str)> = more.labels.iter().filter(|l| l.text.starts_with("HV")).map(|l| (l.x, l.text.as_str())).collect();
-    assert_eq!(t, vec![(0.0, "HVE"), (69.0, "HVQ\n175%")]);
+    assert_eq!(hv(&more), vec![(0.0, "◆\nHVE: highest volume ever".to_string()), (69.0, "▲\nHVQ: highest volume in a quarter (175% of avg)".to_string())]);
     // Every one, not the latest alone: each day that beat all before it is an HVE.
     let rising: Vec<f64> = (0..5).map(|i| 1_000.0 + i as f64).collect();
     let all = go(&days(&[100.0, 101.0, 102.0, 103.0, 104.0], &rising, DAY), &settings(&[("hvMode", 1.0)]), &[]);
-    assert_eq!(all.labels.iter().filter(|l| l.text.starts_with("HVE") || l.text.starts_with("IPO")).count(), 5);
+    assert_eq!(all.labels.iter().filter(|l| l.text.contains("\nHVE") || l.text.contains("\nIPO")).count(), 5);
     let latest = go(&days(&[100.0, 101.0, 102.0, 103.0, 104.0], &rising, DAY), &settings(&[]), &[]);
     let kept: Vec<f64> = latest.labels.iter().map(|l| l.x).collect();
     assert_eq!(kept, vec![4.0]);
     // Indian lakh and crore.
     let big = go(&days(&[100.0, 101.0], &[1_250_000.0, 25_000_000.0], DAY), &settings(&[("hvMode", 1.0)]), &[]);
     let t: Vec<&str> = big.labels.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(t, vec!["IPO\n12.5 L", "HVE\n2.5 Cr"]);
+    assert_eq!(t, vec!["●\nIPO: the listing day · 12.5 L", "◆\nHVE: highest volume ever · 2.5 Cr"]);
     let intl = go(&days(&[100.0, 101.0], &[1_250_000.0, 25_000_000.0], DAY), &settings(&[("hvMode", 1.0), ("numbers", 1.0)]), &[]);
-    assert_eq!(intl.labels.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), vec!["IPO\n1.25M", "HVE\n25M"]);
+    assert_eq!(intl.labels.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), vec!["●\nIPO: the listing day · 1.25M", "◆\nHVE: highest volume ever · 25M"]);
     // Not on an hourly chart.
     let hourly = go(&days(&c, &v, DAY / 24.0), &settings(&[]), &[]);
-    assert!(hourly.labels.iter().all(|l| !l.text.starts_with("HV") && !l.text.starts_with("IPO")));
+    assert!(hourly.labels.iter().all(|l| !l.text.contains("\nHV") && !l.text.contains("\nIPO")));
 }
 
 #[test]
@@ -250,13 +254,15 @@ fn a_bull_snort_is_three_times_the_average_closing_high_and_up() {
     d.high[11] = 101.5; // close at 86% of the range
     let inputs = settings(&[("snortLen", 10.0), ("snortBg", 1.0)]);
     let out = go(&d, &inputs, &[]);
-    let snorts = |o: &Output| o.labels.iter().filter(|l| l.text == "■").map(|l| l.x).collect::<Vec<_>>();
+    let snorts = |o: &Output| o.labels.iter().filter(|l| l.text.starts_with("■\nBull Snort")).map(|l| l.x).collect::<Vec<_>>();
     // 3,000 against an average of 1,200 (its own day in it): 2.5×, not enough.
     assert!(snorts(&out).is_empty());
     d.volume[11] = 6_000.0; // average 1,500: 4×
     let out = go(&d, &inputs, &[]);
     assert_eq!(snorts(&out), vec![11.0]);
-    assert_eq!(out.labels.iter().find(|l| l.text == "■").unwrap().color, ink("themespark"));
+    // A purple square under the candle on the price chart; how many times the average, on it.
+    let snort = out.labels.iter().find(|l| l.x == 11.0).unwrap();
+    assert_eq!((snort.color, snort.place, snort.text.as_str()), (ink("themespark"), 5, "■\nBull Snort · 4× avg"));
     // In its own pane, where it starts: full strength; across the whole price chart, half.
     assert!(out.backgrounds.iter().any(|b| b[11] == faded("themespark", 0.1)));
     let band = go(&d, &settings(&[("snortLen", 10.0), ("snortBg", 1.0), ("showOn", 0.0)]), &[]);

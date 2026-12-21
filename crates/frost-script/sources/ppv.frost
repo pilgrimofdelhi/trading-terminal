@@ -9,16 +9,22 @@
 // - Green and red (themebull2, themebear2): an up or a down day above the
 //   volume's 50-day average.
 // - Orange (themequiet): dried-up volume, at or under a fifth of the average
-//   (0.2 ×, in the settings), or the lowest of the last quarter (63 days, a "Q"
-//   above it) or year (252 days, "Y"), marked once the day has closed.
+//   (0.2 ×, in the settings), or the lowest of the last quarter (63 days) or
+//   year (252 days), marked once the day has closed.
 // - Up and down: the close against the day before's, or against the open.
-// - Labels on daily and longer bars: HVE the highest volume of all the loaded
-//   history (IPO on the first day, the listing, when it is the highest), HVY
-//   the highest in over a year (252 days), HVQ in over a quarter (63 days);
-//   the latest of each or every one, with the volume and its % of average.
-// - Bull Snort (Oliver Kell): volume 3 × its 50-day average or more, a close
-//   in the top 35% of the day's range and above the day before's: a small
-//   purple square under the bar, and a faint purple background if asked.
+// - Marks under the candles on the price chart (wherever the bars are), a
+//   shape and colour each (the colours named as the default theme has them;
+//   web/src/lib/inks.test.ts keeps those of one shape apart in every theme),
+//   the details when the pointer is on one:
+//   ◆ amber (themehigh) HVE, the highest volume of all the loaded history;
+//   ● amber IPO, the first day, the listing, when it is the highest;
+//   ▲ blue (themeline4) HVY, the highest in over a year (252 days);
+//   ▲ teal (themeline3) HVQ, in over a quarter (63 days); the latest of each
+//   or every one (daily and longer bars), with the volume and its % of average;
+//   ■ purple (themespark) Bull Snort (Oliver Kell): volume 3 × its 50-day
+//   average or more, a close in the top 35% of the day's range and above the
+//   day before's (and a faint purple background if asked);
+//   ▼ orange (themequiet) the lowest volume of a quarter, ■ orange of a year.
 // - Power volume: over 5 lakh shares on a 5% move: a faint up or down band,
 //   off unless asked ("Background on big moves").
 // - Table: relative volume, today's turnover and its average in ₹ crore, the
@@ -31,8 +37,8 @@
 //   bars give way while it is there, its table stands in the price chart's
 //   corner and the bands shade it whole, fainter, behind the candles.
 // - Tall spikes: cut at the top by default, so the other bars are bigger ("Tall
-//   spikes", Show whole for the whole of every bar); the labels then stay inside the
-//   pane, over a cut bar's top, and the Bull Snort square in a strip along its foot.
+//   spikes", Show whole for the whole of every bar); the bars stand on the pane's
+//   foot, nothing else in the pane but the table.
 // Colours are the theme's (Settings, Theme, Indicator colours).
 input upBy = "Previous close" from "Previous close", "Open" "Up day: close above"
 input maLen = 50 min 2 max 500 "Average length"
@@ -40,9 +46,9 @@ input showMa = false "Draw the average line"
 input lookback = "10" from "5", "10", "20" "Pocket pivot: days back"
 input dryFrac = 0.2 min 0.05 max 0.9 step 0.05 "Dry volume at or under (× average)"
 input showQY = true "Mark lowest of quarter (Q) and year (Y)"
-input hvMode = "Latest only" from "Latest only", "All", "Off" "Highest-volume labels"
-input hvVolume = true "Labels: show the volume"
-input hvPct = false "Labels: show % of average"
+input hvMode = "Latest only" from "Latest only", "All", "Off" "Highest-volume marks"
+input hvVolume = true "Marks: show the volume"
+input hvPct = false "Marks: show % of average"
 input ipoFirst = true "First day loaded is the listing (IPO)"
 input hvColour = false "Colour highest-volume bars"
 input hvDown = false "…on down days too"
@@ -159,20 +165,23 @@ fn figure(v) {
   return out
 }
 
+// The marks stand under the candles on the price chart (place = belowbar), from its own pane too:
+// a shape in a colour of its own each, the words when the pointer is on it.
 if showQY and not live and (lowQ or lowY) {
-  label(bar, volume, lowY ? "Y" : "Q", themequiet, place = above, size = tiny, box = false)
+  label(bar, 0, lowY ? "■\nY: lowest volume in a year · " + figure(volume) : "▼\nQ: lowest volume in a quarter · " + figure(volume), themequiet, place = belowbar, size = small, box = false)
 }
 if showSnort and snort {
-  label(bar, 0, "■", themespark, place = below, size = tiny, box = false)
+  label(bar, 0, "■\nBull Snort · " + str(round(volume / snortMa, 1)) + "× avg", themespark, place = belowbar, size = small, box = false)
 }
 
 state lastE = na
 state lastY = na
 state lastQ = na
 if daily and hvMode != "Off" and (hve or hvy or hvq) {
-  kind = hve ? (isfirst and ipoFirst ? "IPO" : "HVE") : hvy ? "HVY" : "HVQ"
-  text = kind + (hvVolume ? "\n" + figure(volume) : "") + (hvPct and ma > 0 ? "\n" + str(round(volume / ma * 100)) + "%" : "")
-  id = label(bar, volume, text, alpha(themefore, 0.12), themefore, place = above, size = tiny)
+  ipo = hve and isfirst and ipoFirst
+  kind = ipo ? "●\nIPO: the listing day" : hve ? "◆\nHVE: highest volume ever" : hvy ? "▲\nHVY: highest volume in a year" : "▲\nHVQ: highest volume in a quarter"
+  text = kind + (hvVolume ? " · " + figure(volume) : "") + (hvPct and ma > 0 ? " (" + str(round(volume / ma * 100)) + "% of avg)" : "")
+  id = label(bar, 0, text, hve ? themehigh : hvy ? themeline4 : themeline3, place = belowbar, size = small, box = false)
   if hvMode == "Latest only" {
     if hve {
       delete(lastE)

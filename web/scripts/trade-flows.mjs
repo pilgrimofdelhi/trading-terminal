@@ -33,7 +33,9 @@
  *   foot (no pane of its own), its legend row with the price pane's, the
  *   chart's own volume not drawn under it as well (back in "Own pane"), no
  *   page errors (--ppv-shot FILE keeps a picture). A day of 30 × the usual
- *   volume in view: the usual bar a quarter of its pane or more.
+ *   volume in view: the usual bar a third of its pane or more, the bars on the
+ *   pane's foot; its Bull Snort and HVE marks under the candles on the price
+ *   chart, none in its pane, the pointer on one showing its words.
  *
  * - The info box's fields: its legend row's gear opens a box per field; RVol
  *   and Sector turned off leave the box and the rest stay; kept after a
@@ -537,6 +539,7 @@ async function barShare(page) {
     const at = (x, y) => (y * width + x) * 4;
     const bg = at(0, height - 1);
     const out = [];
+    const gaps = [];
     for (let x = 0; x < width; x++) {
       let best = 0;
       let run = 0;
@@ -547,11 +550,82 @@ async function barShare(page) {
         best = Math.max(best, run);
       }
       if (best >= 3) out.push(best);
+      // The lowest bar pixel: how far over the pane's foot the bars stand.
+      for (let y = height - 1; y >= 0; y--) {
+        const i = at(x, y);
+        if (best >= 3 && Math.abs(data[i] - data[bg]) + Math.abs(data[i + 1] - data[bg + 1]) + Math.abs(data[i + 2] - data[bg + 2]) > 24) {
+          gaps.push(height - 1 - y);
+          break;
+        }
+      }
     }
-    return out.sort((a, b) => a - b);
+    gaps.sort((a, b) => a - b);
+    return { runs: out.sort((a, b) => a - b), foot: gaps[Math.floor(gaps.length / 2)] ?? -1 };
   }, png.toString('base64'));
-  const median = runs[Math.floor(runs.length / 2)] ?? 0;
-  return { share: +(median / (bottom - top)).toFixed(3), median, pane: Math.round(bottom - top), columns: runs.length };
+  const median = runs.runs[Math.floor(runs.runs.length / 2)] ?? 0;
+  return { share: +(median / (bottom - top)).toFixed(3), median, pane: Math.round(bottom - top), columns: runs.runs.length, foot: runs.foot };
+}
+
+/**
+ * Where Pocket Pivot Volume's Bull Snort squares (the theme's spark, #b04dff) and HVE diamonds (its climax
+ * high, #ffb406) are painted: how many pixels of each over the price pane and in the script's own pane (the
+ * last), whether they stand under the low of the candles above them (no candle colour between them and the
+ * pane's foot is not asked: the column over the mark up to it holds a candle), and a square's middle.
+ */
+async function markPlaces(page) {
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  // With no pane of its own (on the price chart), all of the chart is the price pane's.
+  const paneTop = (await page.locator('.chartcol .pane-legend').count()) ? await page.locator('.chartcol .pane-legend').last().evaluate((e) => e.getBoundingClientRect().top - 3) : box.y + box.height;
+  const clip = { x: box.x, y: box.y, width: box.width - 80, height: box.height - 22 };
+  const png = await page.screenshot({ clip });
+  const found = await page.evaluate(async ([b64, split]) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.width;
+    c.height = img.height;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    const { data, width, height } = g.getImageData(0, 0, img.width, img.height);
+    const near = (i, rgb) => Math.abs(data[i] - (rgb >> 16)) + Math.abs(data[i + 1] - ((rgb >> 8) & 255)) + Math.abs(data[i + 2] - (rgb & 255)) < 16;
+    const out = { snort: { price: 0, pane: 0, xs: [], ys: [] }, hve: { price: 0, pane: 0, xs: [], ys: [] } };
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        for (const [k, rgb] of [['snort', 0xb04dff], ['hve', 0xffb406]]) {
+          if (!near(i, rgb)) continue;
+          const m = out[k];
+          if (y < split) {
+            m.price++;
+            m.xs.push(x);
+            m.ys.push(y);
+          } else m.pane++;
+        }
+      }
+    }
+    // Over the square's top, up its column: background, then a candle (its body or wick).
+    const s = out.snort;
+    let under = false;
+    if (s.price > 0) {
+      const x = Math.round(s.xs.reduce((a, b) => a + b, 0) / s.xs.length);
+      const top = Math.min(...s.ys);
+      const bg = (5 * width + 5) * 4;
+      const ground = (y) => {
+        const i = (y * width + x) * 4;
+        return Math.abs(data[i] - data[bg]) + Math.abs(data[i + 1] - data[bg + 1]) + Math.abs(data[i + 2] - data[bg + 2]) <= 60;
+      };
+      // Its own soft edge (a pixel) aside, two pixels of background over it, then the candle it is under.
+      let y = top - 2;
+      const clear = ground(y) && ground(y - 1);
+      while (y > 0 && ground(y)) y--;
+      under = clear && y > 0;
+    }
+    const at = s.price > 0 ? { x: s.xs.reduce((a, b) => a + b, 0) / s.xs.length, y: s.ys.reduce((a, b) => a + b, 0) / s.ys.length } : null;
+    return { snort: { price: out.snort.price, pane: out.snort.pane }, hve: { price: out.hve.price, pane: out.hve.pane }, under, at };
+  }, [png.toString('base64'), paneTop - box.y]);
+  if (found.at) found.at = { x: found.at.x + box.x, y: found.at.y + box.y };
+  return found;
 }
 
 /**
@@ -561,7 +635,9 @@ async function barShare(page) {
  * average's figure in it, and the chart's own volume not drawn as well (hiding the Volume layer changes
  * no pixel). No page errors. `--ppv-shot FILE` keeps a picture of it on the price chart,
  * `--ppv-own-shot FILE` in its own pane. Tall spikes: with a day of 30 × the usual volume in view the usual
- * bar stands a quarter of its pane or more (clipped, the default), and under half that shown whole.
+ * bar stands a third of its pane or more (clipped, the default), and under half that shown whole; the bars
+ * stand on the pane's foot. Its marks: the spike day's Bull Snort square and HVE diamond under the candles
+ * on the price chart, none in its own pane, and the pointer on the square shows its words.
  */
 async function pocketPivots(browser) {
   // Its settings as the page saves them, each at its default but those named: "Show on" at Price chart.
@@ -599,11 +675,33 @@ async function pocketPivots(browser) {
   const ownShot = args.includes('--ppv-own-shot') ? args[args.indexOf('--ppv-own-shot') + 1] : null;
   if (ownShot) await own.page.screenshot({ path: ownShot });
   const clipped = await barShare(own.page);
-  check('pocket pivots: a 30 × spike in view, the usual bar a quarter of the pane or more', clipped.share >= 0.25, JSON.stringify(clipped));
+  check('pocket pivots: a 30 × spike in view, the usual bar a third of the pane or more', clipped.share >= 0.33, JSON.stringify(clipped));
+  // The bars stand on the pane's foot (owner, 2026-12-21: "anchor the volume columns at the bottom"), as the
+  // chart's own volume does: no strip under them.
+  check('pocket pivots: the bars stand on the pane\'s foot', clipped.foot >= 0 && clipped.foot <= 2, JSON.stringify(clipped));
+  // Its marks (owner, 2026-12-21: "plot them below the candles"): the mock's spike day is a Bull Snort and an
+  // HVE, a purple square and an amber diamond under its candle on the price chart, none in its own pane;
+  // the pointer on one says what it is.
+  const marks = await markPlaces(own.page);
+  check('pocket pivots: the Bull Snort square under the candles on the price chart', marks.snort.price > 0 && marks.snort.pane === 0, JSON.stringify(marks));
+  check('pocket pivots: the HVE diamond there too, none in its own pane', marks.hve.price > 0 && marks.hve.pane === 0, JSON.stringify(marks));
+  check('pocket pivots: the square clear of what is over it', marks.under, JSON.stringify(marks));
+  if (marks.at) {
+    const near = { x: marks.at.x - 120, y: marks.at.y - 40, width: 360, height: 80 };
+    const quiet = await own.page.screenshot({ clip: near });
+    await own.page.mouse.move(marks.at.x, marks.at.y);
+    await own.page.waitForTimeout(400);
+    const pointed = await own.page.screenshot({ clip: near });
+    check('pocket pivots: the pointer on the square says what it is', Buffer.compare(quiet, pointed) !== 0);
+    const hoverShot = args.includes('--ppv-hover-shot') ? args[args.indexOf('--ppv-hover-shot') + 1] : null;
+    if (hoverShot) await own.page.screenshot({ path: hoverShot, clip: { x: marks.at.x - 200, y: marks.at.y - 80, width: 400, height: 160 } });
+    await own.page.mouse.move(5, 5);
+  }
   await own.context.close();
   const whole = await shot({ studies: ppvWith({ spikes: 1 }) });
   const shown = await barShare(whole.page);
   check('pocket pivots: "Show whole", the spike sets the scale (the check above can fail)', shown.share < clipped.share / 2, JSON.stringify(shown));
+  check('pocket pivots: "Show whole", the bars on the pane\'s foot too', shown.foot >= 0 && shown.foot <= 2, JSON.stringify(shown));
   await whole.context.close();
   const ownHidden = await shot({ studies: 'fx-tradoor.ppv', hidden: 'volume' });
   await ownHidden.context.close();
@@ -621,6 +719,8 @@ async function pocketPivots(browser) {
   check('pocket pivots: the average\'s figure in it', /Volume MA/.test(row) || /\d/.test(row), row.slice(0, 120));
   const file = args.includes('--ppv-shot') ? args[args.indexOf('--ppv-shot') + 1] : null;
   if (file) await page.screenshot({ path: file });
+  const bandMarks = await markPlaces(page);
+  check('pocket pivots: on the price chart, its marks under the candles still', bandMarks.snort.price > 0 && bandMarks.hve.price > 0, JSON.stringify(bandMarks));
   check('pocket pivots: no page errors on the price chart', errors.length === 0, errors.join(' | '));
   await band.context.close();
   const hidden = await shot({ studies: BAND, hidden: 'volume' });

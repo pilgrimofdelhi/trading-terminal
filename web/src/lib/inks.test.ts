@@ -50,3 +50,17 @@ Deno.test('a script’s theme colour reads as the theme has it, with its opacity
   // A theme's own colour for one is taken over the worked-out one.
   assertEquals(themeInks(themeReader({ inkBull1: '#123456' }))[0], '#123456');
 });
+
+Deno.test('Pocket Pivot Volume’s marks of one shape are told apart in every theme (sources/ppv.frost)', () => {
+  // ▲ HVY (line4) and HVQ (line3); ■ Bull Snort (spark) and the year's lowest (quiet).
+  const at = (k: string) => INKS.findIndex((i) => i.name === k);
+  const rgb = (h: string) => [1, 3, 5].map((i) => Number.parseInt(h.toLowerCase().slice(i, i + 2), 16));
+  const apart = (a: string, b: string) => Math.hypot(...rgb(a).map((v, i) => v - rgb(b)[i]!));
+  for (const t of THEMES) {
+    const inks = themeInks(themeReader(t.colors));
+    for (const [a, b] of [['line4', 'line3'], ['spark', 'quiet']] as const) {
+      const d = apart(inks[at(a)]!, inks[at(b)]!);
+      if (d < 40) throw new Error(`${t.name}: ${a} ${inks[at(a)]} and ${b} ${inks[at(b)]} only ${d.toFixed(0)} apart`);
+    }
+  }
+});
