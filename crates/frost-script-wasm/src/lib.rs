@@ -98,6 +98,8 @@ fn input_kind(k: InputKind) -> &'static str {
         InputKind::Choice => "choice",
         InputKind::Time => "time",
         InputKind::Timeframe => "timeframe",
+        InputKind::Mark => "mark",
+        InputKind::Paint => "paint",
     }
 }
 

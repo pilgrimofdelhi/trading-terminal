@@ -185,13 +185,13 @@ export function describeFormula(x: Exports, src: string): FormulaDescription {
   if ('message' in result) return { ok: false, ...result };
   if (!result.ok) return { ok: false, ...parseError(result.t) };
   const d: FormulaDescription & { ok: true } = { ok: true, ownPane: false, inputs: [], plots: [], marks: [], draws: false, strategy: false };
-  const kinds = new Set(['number', 'bool', 'colour', 'choice', 'time', 'timeframe']);
   for (const row of result.t.split('\n')) {
     const f = row.split('\t');
     if (f[0] === 'pane') d.ownPane = f[1] === '1';
     else if (f[0] === 'input') {
-      const num = (s?: string) => (s === undefined || s === '' ? undefined : Number(s));
-      const kind = (kinds.has(f[7] ?? '') ? f[7] : 'number') as FormulaInput['kind'];
+      const num = (s?: string) => (s ? Number(s) : undefined);
+      // As the module names it (crates/frost-script-wasm input_kind): one of FormulaInputKind's.
+      const kind = (f[7] || 'number') as FormulaInput['kind'];
       const input: FormulaInput = { name: f[1]!, default: Number(f[2]), min: num(f[3]), max: num(f[4]), step: Number(f[5]) || 1, label: f[6] ?? f[1]!, kind, options: f[8] ? f[8].split('\x1f') : [] };
       d.inputs.push(input);
     } else if (f[0] === 'plot') d.plots.push({ kind: f[1]!, color: f[2] === '-' || f[2] === undefined ? null : Number(f[2]), title: f[3] ?? '' });

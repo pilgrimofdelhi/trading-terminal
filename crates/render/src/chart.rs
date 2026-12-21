@@ -353,8 +353,6 @@ fn spike_cut(values: &[f64]) -> Option<f64> {
     Some(if most > 0.0 { (most * SPIKE_ROOM).min(largest) } else { largest })
 }
 
-/// How far in from a cut bar's end its break is drawn, in pixels.
-const SPIKE_BREAK: f32 = 4.0;
 
 /// How far over the 95th percentile a `clipspikes` scale reaches: the bars just under it whole, with room.
 const SPIKE_ROOM: f64 = 1.2;
@@ -612,7 +610,9 @@ enum Drag {
     Press { start: (f32, f32), last_x: f32, last_y: f32, pane: usize, panning: bool, price_pan: bool },
     PriceAxis { pane: usize, last_y: f32 },
     TimeAxis { last_x: f32 },
-    Separator { lower: usize, last_y: f32 },
+    /// The line over pane `lower`, held `grab` below (or above) it: it stands under the pointer
+    /// as far as the panes either side can give, and comes back with it from past them.
+    Separator { lower: Group, grab: f32 },
     /// The footprint table's top edge, held `grab` below or above where it stands.
     Table { grab: f32 },
     Brush { last: (f32, f32) },
@@ -4428,8 +4428,7 @@ impl Chart {
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
-    /// `cut`, a `clipspikes` scale's span: a bar past it stops at its edge, a break across it a few pixels in
-    /// (in the chart's background, wider than a thin bar) saying it goes on; its figure is still its own.
+    /// `cut`, a `clipspikes` scale's span: a bar past it stops at its edge, unmarked; its figure is still its own.
     fn paint_histogram(&self, f: &mut Frame, scale: &PriceScale, values: &[Option<f64>], i0: usize, i1: usize, body: f32, owner: &str, color: Option<Color>, bars: Option<&[u32]>, cut: Option<(f64, f64)>) {
         let zero = scale.y(0.0) as f32;
         let w = (body * 0.7).max(1.0 / f.dpr);
@@ -4451,12 +4450,9 @@ impl Chart {
             };
             let over = cut.filter(|(lo, hi)| v > *hi || v < *lo).map(|(lo, hi)| scale.y(v.clamp(lo, hi)) as f32);
             let y = over.unwrap_or(y);
+            // A cut bar simply reaches the pane's edge, no mark (owner, 2026-12-21: the break read as a stray
+            // square); its own figure is in the legend and on hover.
             f.crisp_rect(x - w / 2.0, y.min(zero), w, (y - zero).abs().max(1.0 / f.dpr), ink);
-            if let Some(edge) = over.filter(|edge| (edge - zero).abs() > 12.0) {
-                let into = if edge < zero { SPIKE_BREAK } else { -SPIKE_BREAK - 2.0 };
-                let bw = (w + 2.0).max(6.0);
-                f.rect(x - bw / 2.0, edge + into, bw, 2.0, self.theme.background);
-            }
         }
     }
 
@@ -4834,7 +4830,9 @@ impl Chart {
         if self.panes.is_empty() || x < 0.0 || y < 0.0 || x > self.width || y > self.height {
             return Zone::Outside;
         }
-        if let Some(i) = (0..self.panes.len()).find(|&i| !self.panes[i].over && self.panes[i].plot.y > 0.5 && (y - self.panes[i].plot.y).abs() <= SEPARATOR_GRAB) {
+        // A line between two panes with height: none at the foot of a maximized pane, over the ones it hid.
+        let grab = if self.touch_input { TABLE_EDGE_TOUCH } else { SEPARATOR_GRAB };
+        if let Some(i) = (0..self.panes.len()).find(|&i| self.pane_over(i).is_some() && (y - self.panes[i].plot.y).abs() <= grab) {
             return Zone::Separator(i);
         }
         let plot_w = self.plot_width();
@@ -5145,10 +5143,7 @@ impl Chart {
                 self.time.zoom_at(at, (f64::from(last_x - x) * 0.01).exp());
                 self.drag = Drag::TimeAxis { last_x: x };
             }
-            Drag::Separator { lower, last_y } => {
-                self.resize_panes(lower, y - last_y);
-                self.drag = Drag::Separator { lower, last_y: y };
-            }
+            Drag::Separator { lower, grab } => self.resize_panes(lower, y - grab),
             // The crosshair, set above, is all a held finger moves.
             Drag::Table { grab } => {
                 if let Some(pane) = self.panes.first() {
@@ -5222,7 +5217,7 @@ impl Chart {
         // taking hold of it: on a touch screen the alert waits for a hold.
         let grab_alerts = !self.touch_input;
         self.drag = match self.zone(x, y) {
-            Zone::Separator(i) if free => Drag::Separator { lower: i, last_y: y },
+            Zone::Separator(i) if free => Drag::Separator { lower: self.panes[i].group, grab: y - self.panes[i].plot.y },
             Zone::Plot(0) if free && self.on_table_edge(y) => Drag::Table { grab: y - self.table_top().unwrap_or(y) },
             // An alert's badge on the axis picks the alert, and moves it once
             // picked; the bare axis scales.
@@ -5378,6 +5373,13 @@ impl Chart {
         // A finger lifting leaves too: a pinned crosshair stays for it.
         if !self.pinned {
             self.crosshair = None;
+        }
+        // A line or the table's edge let go off the chart (the press cancelled) stays where it was
+        // left, and the page is told, as on a release: else the page's weights put it back later.
+        match self.drag {
+            Drag::Separator { .. } => self.events.push(Event::PaneWeightsChanged(self.pane_weights())),
+            Drag::Table { .. } => self.events.push(Event::FootprintTableChanged(self.footprint_table_row)),
+            _ => {}
         }
         if !matches!(self.drag, Drag::Brush { .. }) {
             self.drag = Drag::None;
@@ -5733,23 +5735,43 @@ impl Chart {
         self.set_manual(pane, |scale| scale.pan(f64::from(dy)));
     }
 
-    /// The line over pane `lower` moved: it and the pane above it, on screen, trade height.
-    fn resize_panes(&mut self, lower: usize, dy: f32) {
-        let Some(b) = self.panes.get(lower).copied() else { return };
-        let Some(upper) = self.panes.iter().position(|p| !p.over && (p.plot.bottom() - b.plot.y).abs() < 0.5) else { return };
-        let a = self.panes[upper];
-        let (ha, hb) = (a.plot.h + dy, b.plot.h - dy);
-        if ha < MIN_PANE_HEIGHT || hb < MIN_PANE_HEIGHT {
+    /// The pane on screen just above stacked pane `lower`, when both have height: the line between them drags.
+    fn pane_over(&self, lower: usize) -> Option<usize> {
+        let b = self.panes.get(lower).filter(|b| !b.over && b.plot.h > 0.0 && b.plot.y > 0.5)?;
+        self.panes.iter().position(|p| !p.over && p.plot.h > 0.0 && (p.plot.bottom() - b.plot.y).abs() < 0.5)
+    }
+
+    /// The line over pane `lower` taken to `to`: it and the pane above it, on screen, trade height,
+    /// neither going under `MIN_PANE_HEIGHT` (the line stops there however far the pointer goes).
+    ///
+    /// Every stacked pane is then weighed at the height it stands at, the weights' sum kept: laid
+    /// out again (crate::panes) they come back at those heights to the pixel. Moving the two
+    /// weights alone, as a share of every pane's weight, let the line wander off the pointer: the
+    /// sum counted the volume bands along the price pane's foot, which have no share of the
+    /// height, and a pane held at its legend's height, or the pane taking up the rounding, laid out
+    /// otherwise than its weight said.
+    fn resize_panes(&mut self, lower: Group, to: f32) {
+        let Some(lower) = self.panes.iter().position(|p| p.group == lower && !p.over) else { return };
+        let Some(upper) = self.pane_over(lower) else { return };
+        let (a, b) = (self.panes[upper].plot, self.panes[lower].plot);
+        // A pane already shorter than the least (too many for the room) is not made shorter still.
+        let lo = a.y + MIN_PANE_HEIGHT.min(a.h);
+        let hi = b.bottom() - MIN_PANE_HEIGHT.min(b.h);
+        let at = to.max(lo).min(hi.max(lo));
+        if (at - b.y).abs() < 0.01 {
             return;
         }
-        let total: f64 = self.panes.iter().map(|p| self.weight(p.group)).sum();
-        let avail = f64::from(self.time_axis_top());
-        for (group, h) in [(a.group, ha), (b.group, hb)] {
-            self.pane_state.entry(group).weight = f64::from(h) / avail * total;
+        self.panes[upper].plot.h = at - a.y;
+        self.panes[lower].plot.y = at;
+        self.panes[lower].plot.h = b.bottom() - at;
+        let stacked: Vec<(Group, f32)> = self.panes.iter().filter(|p| !p.over && p.plot.h > 0.0).map(|p| (p.group, p.plot.h)).collect();
+        let total: f64 = stacked.iter().map(|(g, _)| self.weight(*g)).sum();
+        let room: f64 = stacked.iter().map(|(_, h)| f64::from(*h)).sum();
+        if total > 0.0 && room > 0.0 {
+            for (group, h) in stacked {
+                self.pane_state.entry(group).weight = f64::from(h) / room * total;
+            }
         }
-        self.panes[upper].plot.h = ha;
-        self.panes[lower].plot.y += dy;
-        self.panes[lower].plot.h = hb;
         self.touch();
     }
 }
@@ -7103,7 +7125,7 @@ mod tests {
     }
 
     #[test]
-    fn clipped_spikes_leave_the_other_bars_tall_and_say_they_go_higher() {
+    fn clipped_spikes_leave_the_other_bars_tall_and_stop_at_the_edge_unmarked() {
         let mut c = chart();
         let (whole, _) = spiked(&mut c, "");
         let (pane, frame) = spiked(&mut c, "clip\n");
@@ -7118,11 +7140,11 @@ mod tests {
         assert!(pane.scale.margins.1 > 0.08 && (pane.scale.y(0.0) as f32) + 18.0 <= pane.plot.bottom(), "a strip for the square under 0");
         let two = 2.0 * c.theme.font_px * 0.8 * 1.3 + 6.0;
         assert!(pane.scale.y(pane.scale.range.1) as f32 >= pane.plot.y + two, "a strip for two lines over the cut bars");
-        // The cut bar stops at the scale's top, a break in the background across it just under.
+        // The cut bar stops at the scale's top, with no break across it.
         let top = pane.scale.y(pane.scale.range.1) as f32;
         let bg = c.theme.background;
         let breaks: Vec<f32> = frame.colors.chunks(4).zip(frame.positions.chunks(2)).filter(|(k, _)| *k == [bg.r, bg.g, bg.b, bg.a]).map(|(_, p)| p[1]).filter(|y| *y > pane.plot.y && *y < pane.plot.bottom()).collect();
-        assert!(breaks.iter().any(|y| (*y - (top + SPIKE_BREAK)).abs() < 0.5), "a break {SPIKE_BREAK} px under {top}: {breaks:?}");
+        assert!(!breaks.iter().any(|y| *y > top && *y < top + 12.0), "no break under the cut top {top}: {breaks:?}");
         // Labels inside the pane, the square in its strip; HVE and HVY on neighbouring bars kept apart.
         let at = |t: &str| frame.texts.iter().find(|x| x.text == t).unwrap_or_else(|| panic!("no {t}")).y;
         for t in ["HVE", "1.1 Cr", "HVY", "60.15 L", "■"] {
@@ -9338,6 +9360,137 @@ mod tests {
         c.render(1_800_000_000_000);
         assert!((c.panes[1].plot.h - (before + 40.0)).abs() < 2.0);
         assert!(c.take_events().iter().any(|e| matches!(e, Event::PaneWeightsChanged(_))));
+    }
+
+    /// The stacked panes' tops and heights, top first, as laid out.
+    fn stack(c: &Chart) -> Vec<(f32, f32)> {
+        let mut v: Vec<(f32, f32)> = c.panes.iter().filter(|p| !p.over).map(|p| (p.plot.y, p.plot.h)).collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v
+    }
+
+    fn same(a: (f32, f32), b: (f32, f32)) -> bool {
+        (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01
+    }
+
+    /// A chart with three panes under the price pane, as the owner's (RS, RSI Ribbon, Trend Strength…).
+    fn four_panes() -> Chart {
+        let mut c = chart();
+        c.set_studies("rsi:14,macd:12:26:9,atr:14");
+        c.render(1_800_000_000_000);
+        assert_eq!(stack(&c).len(), 4);
+        c
+    }
+
+    #[test]
+    fn a_separator_stays_under_the_pointer_past_its_neighbours_and_back() {
+        // Owner, 2026-12-21: "when I try to resize the indicator panes it starts glitching". A quick
+        // flick past the next line was refused whole, yet the next step counted from where the
+        // pointer had got to: the line stuck short of its stop, then ran off away from the pointer.
+        let mut c = four_panes();
+        let before = stack(&c);
+        let (y, x) = (before[2].0, 300.0);
+        c.pointer_down(x, y + 2.0, 0);
+        for to in [-30.0, -400.0, -400.0, -200.0, -100.0, -30.0, -12.0] {
+            c.pointer_move(x, y + 2.0 + to);
+            c.render(1_800_000_000_000);
+            let now = stack(&c);
+            let stop = before[1].0 + MIN_PANE_HEIGHT;
+            let want = (y + to).max(stop);
+            assert!((now[2].0 - want).abs() < 0.01, "the line at {want} for the pointer at {to}: {now:?}");
+            assert!(now[1].1 >= MIN_PANE_HEIGHT - 0.01, "the pane above keeps its least height: {now:?}");
+            assert!(same(now[3], before[3]), "the panes not either side of it stay put");
+            assert!(same(now[0], before[0]));
+        }
+        c.pointer_up(x, y - 10.0);
+        c.render(1_800_000_000_000);
+        assert!((stack(&c)[2].0 - (y - 12.0)).abs() < 0.01, "left where it was let go: {:?}", stack(&c));
+        assert!(c.take_events().iter().any(|e| matches!(e, Event::PaneWeightsChanged(_))));
+    }
+
+    #[test]
+    fn the_price_pane_line_stops_at_the_price_pane_s_least_height() {
+        let mut c = four_panes();
+        let y = stack(&c)[1].0;
+        c.pointer_down(300.0, y, 0);
+        c.pointer_move(300.0, -500.0);
+        c.render(1_800_000_000_000);
+        assert!((c.panes[0].plot.h - MIN_PANE_HEIGHT).abs() < 0.01, "the candles keep a legend's row: {:?}", stack(&c));
+        c.pointer_move(300.0, y - 20.0);
+        c.render(1_800_000_000_000);
+        assert!((stack(&c)[1].0 - (y - 20.0)).abs() < 0.01, "and come back with the pointer: {:?}", stack(&c));
+    }
+
+    #[test]
+    fn a_separator_dragged_moves_only_its_two_panes_with_a_volume_band_on_the_price_pane() {
+        // Pocket Pivot Volume along the price pane's foot: an overlay with a weight but no share of the
+        // height. Counted with the rest, each step grew the dragged pair's weights, and the panes not
+        // touched shrank under the pointer.
+        let mut c = four_panes();
+        let n = c.candles().len();
+        let values: Vec<f64> = (0..n).map(|i| 4.0e6 + (i % 9) as f64 * 1.0e6).collect();
+        c.set_formula("fx-tradoor.ppv", "Pocket Pivot Volume", "pane\t1\nplot\thistogram\t-\t15\t0\t0\t0\tVolume\nband\n", &values, false);
+        c.render(1_800_000_000_000);
+        assert!(c.panes.iter().any(|p| p.over), "a band over the price pane");
+        let before = stack(&c);
+        let y = before[2].0;
+        c.pointer_down(300.0, y, 0);
+        for k in 1..=30 {
+            c.pointer_move(300.0, y - k as f32);
+            c.render(1_800_000_000_000);
+        }
+        let now = stack(&c);
+        assert!((now[2].0 - (y - 30.0)).abs() < 0.01, "{now:?}");
+        assert!(same(now[0], before[0]), "the price pane as it was");
+        assert!(same(now[3], before[3]), "the pane below as it was");
+        c.pointer_up(300.0, y - 30.0);
+        // Saved and sent back, as the page does: the same layout.
+        let saved = c.take_events().into_iter().find_map(|e| if let Event::PaneWeightsChanged(w) = e { Some(w) } else { None }).expect("saved");
+        c.set_pane_weights(&saved);
+        c.render(1_800_000_000_000);
+        let back = stack(&c);
+        assert!(back.iter().zip(&now).all(|(a, b)| (a.0 - b.0).abs() < 0.2 && (a.1 - b.1).abs() < 0.2), "{now:?} → {back:?} from {saved}");
+    }
+
+    #[test]
+    fn a_folded_pane_beside_the_dragged_line_lays_out_where_it_was_left() {
+        // A pane folded to its legend's row (0.1 beside the price pane's 3) stands taller than its
+        // weight says; the line moved by weights alone landed away from the pointer.
+        let mut c = four_panes();
+        c.set_pane_weights("price:3,pct:0.1,macd:1,atr:1");
+        c.render(1_800_000_000_000);
+        let before = stack(&c);
+        assert!((before[1].1 - MIN_PANE_HEIGHT).abs() < 0.01, "{before:?}");
+        let y = before[2].0;
+        c.pointer_down(300.0, y, 0);
+        for k in 1..=40 {
+            c.pointer_move(300.0, y + k as f32);
+            c.render(1_800_000_000_000);
+            let now = stack(&c);
+            assert!((now[2].0 - (y + k as f32)).abs() < 0.01, "step {k}: {now:?}");
+            assert!(same(now[0], before[0]), "step {k}: the price pane stays put");
+        }
+        c.pointer_up(300.0, y + 40.0);
+    }
+
+    #[test]
+    fn a_line_let_go_off_the_chart_is_saved_where_it_was_left() {
+        let mut c = four_panes();
+        let y = stack(&c)[2].0;
+        c.pointer_down(300.0, y, 0);
+        c.pointer_move(300.0, y - 20.0);
+        c.pointer_leave();
+        assert!(c.take_events().iter().any(|e| matches!(e, Event::PaneWeightsChanged(_))), "the page is told");
+    }
+
+    #[test]
+    fn no_line_to_drag_at_the_foot_of_a_maximized_pane() {
+        let mut c = four_panes();
+        c.set_pane_weights("price:50,pct:0,macd:0,atr:0");
+        c.render(1_800_000_000_000);
+        let foot = c.time_axis_top();
+        assert!(!matches!(c.zone(300.0, foot - 1.0), Zone::Separator(_)), "the hidden panes have no line");
+        assert!(!matches!(c.zone(300.0, 1.0), Zone::Separator(_)));
     }
 
     #[test]

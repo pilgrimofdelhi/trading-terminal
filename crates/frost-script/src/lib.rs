@@ -45,7 +45,8 @@ pub const MAX_ARGS: usize = 12;
 pub const MAX_TEXT: usize = 200;
 /// A title's: a line's, a setting's label, a mark's name.
 pub const MAX_TITLE: usize = 40;
-pub const MAX_INPUTS: usize = 40;
+/// Settings, marks and colours together: `input`s of every kind.
+pub const MAX_INPUTS: usize = 64;
 /// What one choice setting offers.
 pub const MAX_CHOICES: usize = 16;
 /// Lines, histograms and levels together.
@@ -140,6 +141,26 @@ pub enum InputKind {
     /// A timeframe, `timeframe("D")`: 0 the chart's own, else as `timeframe::code` numbers one.
     /// The script reads it as its text ("", "45m", "1h", "D", "W", "M"), for `security(…)`.
     Timeframe,
+    /// A mark the script draws, `mark("◆", themehigh)`: its shape (`options[0]`, one of `MARK_SHAPES`), shown
+    /// in the Style tab with an on/off tick and its colour. The value is the colour (`0xRRGGBBAA`, or a theme
+    /// colour) while on and `off_value(colour)` while off; the script reads the colour, or `na` while off.
+    Mark,
+    /// A colour the script paints with, `color(themesignal)`: a bar's, a line's, a shade's. Shown in the
+    /// Style tab with an on/off tick, its value as a mark's: the script reads `na` while it is off.
+    Paint,
+}
+
+/// The shapes a `mark(…)` setting may have: those `label(…, place = belowbar)` draws as a shape.
+pub const MARK_SHAPES: [&str; 5] = ["■", "●", "▲", "▼", "◆"];
+
+/// A mark's or paint's value while off: below 0, its colour kept to come back to.
+pub fn off_value(colour: f64) -> f64 {
+    -colour - 1.0
+}
+
+/// A mark's or paint's value read: its colour, and whether it is on.
+pub fn style_value(v: f64) -> (f64, bool) {
+    if v < 0.0 { (-v - 1.0, false) } else { (v, true) }
 }
 
 /// One setting a script offers: `input length = 14 min 2 max 500`.
@@ -487,3 +508,6 @@ mod ppv_tests;
 
 #[cfg(test)]
 mod ppv_cross_tests;
+
+#[cfg(test)]
+mod style_tests;

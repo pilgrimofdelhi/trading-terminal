@@ -28,9 +28,9 @@ input ema2_color = themeline2 "EMA 2 colour"
 input ema3_color = themeline3 "EMA 3 colour"
 input ema4_color = themeline4 "EMA 4 colour"
 input ema5_color = themeline5 "EMA 5 colour"
-input bullColor = themebull2 "Bullish ribbon"
-input bearColor = themebear2 "Bearish ribbon"
-input neutralColor = themeneutral "Neutral ribbon"
+input bullColor = color(themebull2) "Bullish ribbon"
+input bearColor = color(themebear2) "Bearish ribbon"
+input neutralColor = color(themeneutral) "Neutral ribbon"
 input ribbonTransparency = 90 min 0 max 100 "Ribbon transparency"
 
 title("EMA Ribbon" + (useCustomTF and customTF != "" ? " · " + customTF : ""))

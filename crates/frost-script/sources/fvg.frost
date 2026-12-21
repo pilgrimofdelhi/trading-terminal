@@ -10,8 +10,8 @@ input showGaps = true "Fair value gaps"
 input blocks = 6 min 1 max 30 "Blocks each way"
 input showBroken = false "Broken blocks"
 input signals = false "Retest marks"
-input bullColor = themebull2 "Rising"
-input bearColor = themebear2 "Falling"
+input bullColor = color(themebull2) "Rising"
+input bearColor = color(themebear2) "Falling"
 
 depth = atr(200)
 upGap = (low - high[2]) / low * 100
@@ -164,7 +164,7 @@ if bearGap {
   }
 }
 
-mark(signals and retestUp, "▲", below, bullColor)
-mark(signals and retestDown, "▼", above, bearColor)
+mark(signals and retestUp and not isna(bullColor), "▲", below, bullColor)
+mark(signals and retestDown and not isna(bearColor), "▼", above, bearColor)
 alert(bullGap, "Rising fair value gap of " + str(round(upGap, 2)) + "%")
 alert(bearGap, "Falling fair value gap of " + str(round(downGap, 2)) + "%")

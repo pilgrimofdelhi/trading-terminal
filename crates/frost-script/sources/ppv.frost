@@ -39,20 +39,24 @@
 // - Tall spikes: cut at the top by default, so the other bars are bigger ("Tall
 //   spikes", Show whole for the whole of every bar); the bars stand on the pane's
 //   foot, nothing else in the pane but the table.
-// Colours are the theme's (Settings, Theme, Indicator colours).
+// Colours are the theme's (Settings, Theme, Indicator colours). Each mark and each bar colour
+// is a setting of its own (mark(…) and color(…)), listed in the settings' Style tab with its
+// shape, its name, a tick to turn it off and its colour, which a pick there overrides; the
+// script reads na for one turned off. Two stand where ticks once did ("Mark lowest of quarter
+// and year", "Bull Snort square"): a tick saved before reads as the mark on or off.
 input upBy = "Previous close" from "Previous close", "Open" "Up day: close above"
 input maLen = 50 min 2 max 500 "Average length"
 input showMa = false "Draw the average line"
 input lookback = "10" from "5", "10", "20" "Pocket pivot: days back"
 input dryFrac = 0.2 min 0.05 max 0.9 step 0.05 "Dry volume at or under (× average)"
-input showQY = true "Mark lowest of quarter (Q) and year (Y)"
-input hvMode = "Latest only" from "Latest only", "All", "Off" "Highest-volume marks"
+input lowQInk = mark("▼", themequiet) "Lowest volume of the quarter"
+input hvMode = "Latest only" from "Latest only", "All" "Highest-volume marks"
 input hvVolume = true "Marks: show the volume"
 input hvPct = false "Marks: show % of average"
 input ipoFirst = true "First day loaded is the listing (IPO)"
 input hvColour = false "Colour highest-volume bars"
 input hvDown = false "…on down days too"
-input showSnort = true "Bull Snort square"
+input snortInk = mark("■", themespark) "Bull Snort: 3× volume, closed high, up"
 input snortMult = 3 min 1 max 20 step 0.5 "Bull Snort: × average"
 input snortLen = 50 min 2 max 500 "Bull Snort: average length"
 input snortBg = false "Bull Snort background"
@@ -78,10 +82,21 @@ input showProj = true "Table: projected volume (live)"
 // Last, so settings saved before them read as they did.
 input showOn = "Own pane" from "Price chart (bottom)", "Own pane" "Show on"
 input spikes = "Clip so other bars are bigger" from "Clip so other bars are bigger", "Show whole" "Tall spikes"
+// The marks and bar colours (the Style tab), after every other setting so those keep their places.
+input hveInk = mark("◆", themehigh) "HVE: highest volume ever"
+input ipoInk = mark("●", themehigh) "IPO: the listing day"
+input hvyInk = mark("▲", themeline4) "HVY: highest volume in a year"
+input hvqInk = mark("▲", themeline3) "HVQ: highest volume in a quarter"
+input lowYInk = mark("■", themequiet) "Lowest volume of the year"
+input pivotInk = color(themesignal) "Pocket pivot"
+input upInk = color(themebull2) "Above average, up day"
+input downInk = color(themebear2) "Above average, down day"
+input dryInk = color(themequiet) "Dried-up volume"
+input otherInk = color(alpha(themeneutral, 0.55)) "Every other bar"
 pane own
 volumeband(showOn == "Price chart (bottom)")
 // One day of 30 × the usual volume would squeeze every other bar to a sliver: the scale
-// tops out at what most bars in view reach, a taller bar cut with a break near its top.
+// tops out at what most bars in view reach, a taller bar simply reaching the top, unmarked.
 // Its figure (legend, labels, table) is still the whole of it.
 clipspikes(spikes == "Clip so other bars are bigger")
 
@@ -127,9 +142,9 @@ power = volume > powerShares and abs(move) >= powerMove and (move > 0 or powerDo
 // ---- the bar's colour
 hvBar = daily and hvColour and (hve or hvy or hvq) and (isUp or hvDown)
 hvInk = hve ? themehigh : hvy ? themeline1 : themeline3
-noise = alpha(themeneutral, 0.55)
-signalInk = ppv ? themesignal : loud and isUp ? themebull2 : loud and isDown ? themebear2 : dry or lowQ or lowY ? themequiet : na
-barInk = hvBar ? hvInk : isna(signalInk) ? noise : signalInk
+// A colour turned off (na) leaves its bars to the next that fits, and at last to every other bar's.
+signalInk = ppv and not isna(pivotInk) ? pivotInk : loud and isUp and not isna(upInk) ? upInk : loud and isDown and not isna(downInk) ? downInk : (dry or lowQ or lowY) and not isna(dryInk) ? dryInk : na
+barInk = hvBar ? hvInk : isna(signalInk) ? otherInk : signalInk
 histogram(volume, "Volume", barInk)
 plot(ma, "Volume MA", showMa ? themeline4 : na)
 
@@ -166,22 +181,25 @@ fn figure(v) {
 }
 
 // The marks stand under the candles on the price chart (place = belowbar), from its own pane too:
-// a shape in a colour of its own each, the words when the pointer is on it.
-if showQY and not live and (lowQ or lowY) {
-  label(bar, 0, lowY ? "■\nY: lowest volume in a year · " + figure(volume) : "▼\nQ: lowest volume in a quarter · " + figure(volume), themequiet, place = belowbar, size = small, box = false)
+// a shape in a colour of its own each, the words when the pointer is on it. Each mark turned off
+// (Style) reads na; the year's lowest is the quarter's too, marked so where the year's is off.
+markY = lowY and not isna(lowYInk)
+if not live and (markY or (lowQ and not isna(lowQInk))) {
+  label(bar, 0, markY ? "■\nY: lowest volume in a year · " + figure(volume) : "▼\nQ: lowest volume in a quarter · " + figure(volume), markY ? lowYInk : lowQInk, place = belowbar, size = small, box = false)
 }
-if showSnort and snort {
-  label(bar, 0, "■\nBull Snort · " + str(round(volume / snortMa, 1)) + "× avg", themespark, place = belowbar, size = small, box = false)
+if not isna(snortInk) and snort {
+  label(bar, 0, "■\nBull Snort · " + str(round(volume / snortMa, 1)) + "× avg", snortInk, place = belowbar, size = small, box = false)
 }
 
 state lastE = na
 state lastY = na
 state lastQ = na
-if daily and hvMode != "Off" and (hve or hvy or hvq) {
-  ipo = hve and isfirst and ipoFirst
+ipo = hve and isfirst and ipoFirst
+hvMark = ipo ? ipoInk : hve ? hveInk : hvy ? hvyInk : hvqInk
+if daily and (hve or hvy or hvq) and not isna(hvMark) {
   kind = ipo ? "●\nIPO: the listing day" : hve ? "◆\nHVE: highest volume ever" : hvy ? "▲\nHVY: highest volume in a year" : "▲\nHVQ: highest volume in a quarter"
   text = kind + (hvVolume ? " · " + figure(volume) : "") + (hvPct and ma > 0 ? " (" + str(round(volume / ma * 100)) + "% of avg)" : "")
-  id = label(bar, 0, text, hve ? themehigh : hvy ? themeline4 : themeline3, place = belowbar, size = small, box = false)
+  id = label(bar, 0, text, hvMark, place = belowbar, size = small, box = false)
   if hvMode == "Latest only" {
     if hve {
       delete(lastE)
@@ -199,9 +217,9 @@ if daily and hvMode != "Off" and (hve or hvy or hvq) {
 // ---- backgrounds and candles
 // Across the whole price chart when drawn there: fainter, the candles over it.
 shade = showOn == "Own pane" ? 1 : 0.5
-background(showSnort and snortBg and snort ? alpha(themespark, 0.1 * shade) : na)
+background(not isna(snortInk) and snortBg and snort ? alpha(snortInk, 0.1 * shade) : na)
 background(showPower and power ? (move > 0 ? alpha(themebull1, 0.14 * shade) : alpha(themebear1, 0.14 * shade)) : na)
-paintInk = paint == "Pocket pivots" ? (ppv ? themesignal : na) : paint == "All signal bars" ? (hvBar ? hvInk : signalInk) : na
+paintInk = paint == "Pocket pivots" ? (ppv ? pivotInk : na) : paint == "All signal bars" ? (hvBar ? hvInk : signalInk) : na
 barcolor(paintInk)
 
 // ---- the table's figures

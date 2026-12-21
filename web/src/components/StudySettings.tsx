@@ -17,13 +17,14 @@ import { dropOwner, numberOf, plotStyle, replaceStudy, splitList, withNumber, wi
 import { CHART_THEME } from '../lib/theme';
 import type { ChartPanelState } from '../workspace/model';
 import { doc, patchPanel, update } from '../workspace/store';
-import { formulaDefinition, formulaLabels, formulaOf, isFormulaKind, isOurs, setEditing } from '../lib/formulas';
+import { formulaDefinition, formulaLabels, formulaOf, isFormulaKind, isOurs, paintedPlots, setEditing } from '../lib/formulas';
 import { BUILT_IN, SOURCES, UNWRITTEN } from '../lib/formula-sources';
 import { ColorField } from './ColorField';
 import { NumField, SettingRow, Tabs } from './controls';
 import { tl, tlf } from '../lib/i18n';
 import { drawnAs, inkLabel, inkOf, themeReader } from '../lib/inks';
 import { TIMEFRAMES, tfCode, tfText } from '../lib/frost-timeframe';
+import { isStyleKind, pickedColour, STYLE_ORDER, styleOf, styleRows, type StyleRow } from '../lib/study-marks';
 
 const WIDTHS = [1, 1.5, 2, 3, 4];
 const PATTERNS = [
@@ -47,6 +48,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
   // A formula's settings are the ones it writes, read by the formula module.
   const [defs] = createResource(() => (layer ? Promise.resolve([]) : formula ? formulaDefinition(kind).then((d) => (d ? [d] : [])) : studyCatalog()));
   const [labels] = createResource(() => (formula ? formulaLabels(kind) : Promise.resolve({} as Record<string, string>)));
+  const [painted] = createResource(() => (formula ? paintedPlots(kind) : Promise.resolve([] as string[])));
   /** How it is worked out, as a formula: a built-in's own, or the formula itself. */
   const source = () => (formula ? formulaOf(kind)?.source : SOURCES[kind]?.source);
   /** Why a built-in has no script: what it reads that a script is not given. */
@@ -133,7 +135,12 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
   };
 
   const numbers = (): readonly NumberInput[] => layer?.inputs ?? studyNumbers(kind);
-  const hasInputs = () => numbers().length > 0 || (def()?.params.length ?? 0) > 0;
+  /** The settings the Inputs tab shows: a script's marks and colours are the Style tab's. */
+  const inputOrder = () => paramOrder(kind, def()?.params.length ?? 0).filter((i) => !isStyleKind(def()!.params[i]!.kind));
+  const hasInputs = () => numbers().length > 0 || inputOrder().length > 0;
+  /** A script's marks and colours (lib/study-marks), each a row of the Style tab. */
+  const marks = createMemo(() => styleRows(def()?.params ?? [], values(), labels() ?? {}, STYLE_ORDER[kind]));
+  const markKeys = createMemo(() => marks().map((r) => r.index), undefined, { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
   const plots = createMemo((): readonly StylePlot[] => layer?.plots ?? withScaleRow(current(), studyPlots(current(), props.meta(current())?.lines ?? [])));
   /** Keyed by plot, not by the row built from each new reading: a row made anew would shut the colour palette open on it. */
   const plotKeys = createMemo(() => plots().map((p) => p.key), undefined, { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
@@ -380,6 +387,55 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
     );
   };
 
+  /** A mark's shape as the chart draws it under the candles (■ ● ▲ ▼ ◆), or a bar for a colour: a picture, in the colour. */
+  const Shape = (p: { shape: string | null; colour: string; off: boolean }) => (
+    <svg class="dshape" classList={{ off: p.off }} viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" fill={p.colour}>
+      {p.shape === null ? <rect x="3.5" y="0.5" width="5" height="11" rx="1" /> : p.shape === '●' ? <circle cx="6" cy="6" r="5" /> : p.shape === '▲' ? <path d="M6 1 11.5 11H.5z" /> : p.shape === '▼' ? <path d="M6 11 11.5 1H.5z" /> : p.shape === '◆' ? <path d="M6 0 12 6 6 12 0 6z" /> : <rect x="1" y="1" width="10" height="10" rx="1" />}
+    </svg>
+  );
+
+  /** A mark or a colour of a script's: its shape (or a bar) in its colour, its name, on or off, and its colour. */
+  const Mark = (p: { index: number }) => {
+    const row = () => marks().find((r) => r.index === p.index);
+    const param = () => def()!.params[p.index]!;
+    const read = createMemo(() => themeReader({ ...doc.theme, ...props.panel.chartTheme }));
+    const set = (r: StyleRow, colour: number, on: boolean) => {
+      const ui = { label: r.label };
+      setValue(p.index, param(), ui, styleOf(colour, on));
+    };
+    // One of Stonky's own scripts says what each mark and colour stands for, in plain words.
+    const hint = () => BUILT_IN[kind.slice(3)]?.hints?.[param().name];
+    return (
+      <Show when={row()}>
+        {(r) => {
+          const hex = () => drawnAs(r().colour, read());
+          return (
+            <div class="dplot dmark" data-mark={r().name} data-shape={r().shape ?? ''}>
+              <label class="dcheck dplot-name" data-tip={hint()}>
+                <input type="checkbox" checked={r().on} onChange={(e) => set(r(), r().colour, e.currentTarget.checked)} />
+                <Shape shape={r().shape} colour={hex()} off={!r().on} />
+                {tl(r().label)}
+              </label>
+              <span class="spacer" />
+              {/* The theme's colour, named in the swatch's tip: it follows the theme (Settings, Theme, Indicator colours) until one is picked. */}
+              <ColorField
+                alpha={r().shape === null}
+                title={!r().own && inkOf(r().base) !== null ? tlf('{0} colour: the theme’s {1}, which follows the theme', r().label, tl(inkLabel(r().base) ?? '')) : tlf('{0} colour', r().label)}
+                value={r().shape === null ? hex() : hex().slice(0, 7)}
+                onChange={(v) => set(r(), pickedColour(v, r().colour), r().on)}
+              />
+              <Show when={r().own} fallback={<span class="dundo" aria-hidden="true" />}>
+                <button class="dim dundo" data-tip={tlf('Back to the theme colour ({0}), which follows the theme', tl(inkLabel(r().base) ?? ''))} aria-label={tlf('{0}: back to the theme colour', r().label)} onClick={() => set(r(), r().base, r().on)}>
+                  ↺
+                </button>
+              </Show>
+            </div>
+          );
+        }}
+      </Show>
+    );
+  };
+
   const Plot = (p: { plotKey: string }) => {
     const row = () => plots().find((x) => x.key === p.plotKey);
     const own = () => plotStyle(styles(), owner(row()?.owner), p.plotKey);
@@ -403,14 +459,17 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
             </Show>
             <span class="spacer" />
             <Show when={!r().onlyToggle}>
-              <ColorField value={color()} onChange={(c) => set({ color: c })} title={tlf('{0} colour', r().label)} />
+              {/* A histogram whose bars take the script's colour settings: those are set under Colours, each kind of bar its own. */}
+              <Show when={!painted()?.includes(r().label) || own().color} fallback={<span class="dim dtheme" data-tip="Each kind of bar takes its own colour: set them under Colours below">{tl('Colours below')}</span>}>
+                <ColorField value={color()} onChange={(c) => set({ color: c })} title={tlf('{0} colour', r().label)} />
+              </Show>
               <Show when={own().color}>
                 <button class="dim" data-tip="Back to its own colour: the theme's, where it takes one" aria-label={tl('Back to the theme colour')} onClick={() => set({ color: '' })}>
                   ↺
                 </button>
               </Show>
               <Show when={!r().noWidth}>
-                <Show when={!r().noPattern}>
+                <Show when={!r().noPattern && !painted()?.includes(r().label)}>
                   <select class="dinput dpattern" aria-label={tlf('{0} line style', r().label)} onChange={(e) => set({ pattern: e.currentTarget.value })}>
                     <For each={PATTERNS}>
                       {([value, name]) => (
@@ -489,13 +548,21 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
             when={showing() === 'inputs'}
             fallback={
               <>
-                <For each={plotKeys()} fallback={<p class="dnote">{tl('Nothing to style while it draws nothing.')}</p>}>
+                <For each={plotKeys()} fallback={<Show when={markKeys().length === 0}><p class="dnote">{tl('Nothing to style while it draws nothing.')}</p></Show>}>
                   {(key) => <Plot plotKey={key} />}
                 </For>
+                <Show when={markKeys().some((i) => def()?.params[i]?.kind === 'mark')}>
+                  <p class="dhead">{tl('Marks')}</p>
+                </Show>
+                <For each={markKeys().filter((i) => def()?.params[i]?.kind === 'mark')}>{(i) => <Mark index={i} />}</For>
+                <Show when={markKeys().some((i) => def()?.params[i]?.kind === 'paint')}>
+                  <p class="dhead">{tl('Colours')}</p>
+                </Show>
+                <For each={markKeys().filter((i) => def()?.params[i]?.kind === 'paint')}>{(i) => <Mark index={i} />}</For>
               </>
             }
           >
-            <For each={paramOrder(kind, def()?.params.length ?? 0)}>{(i) => <Param param={def()!.params[i]!} index={i} />}</For>
+            <For each={inputOrder()}>{(i) => <Param param={def()!.params[i]!} index={i} />}</For>
             <For each={numbers()}>{(input) => <Num input={input} />}</For>
             <p class="dnote">{NOTES[kind] ?? about()?.about}</p>
           </Show>
