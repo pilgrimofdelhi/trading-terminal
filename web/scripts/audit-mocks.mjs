@@ -104,6 +104,9 @@ function history(symbol, end, limit) {
       c *= 1 + (r() - 0.485) * 0.03;
       rows.push([t, +o.toFixed(2), +(Math.max(o, c) * 1.005).toFixed(2), +(Math.min(o, c) * 0.995).toFixed(2), +c.toFixed(2), Math.round(1e5 + r() * 9e6)]);
     }
+    // The chart's stock: one day of some 30 × its usual volume, 40 sessions back, as a block deal brings
+    // (Pocket Pivot Volume's "Tall spikes": the other bars kept tall, trade-flows --only pocket).
+    if (symbol.startsWith('MACPOWER') && rows.length > 40) rows[rows.length - 40][5] = 30 * 4_600_000;
     histories.set(symbol, rows);
   }
   const rows = histories.get(symbol).filter((row) => end === null || row[0] <= end);

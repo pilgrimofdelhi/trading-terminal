@@ -79,7 +79,7 @@ export const BUILT_IN: Record<string, { name: string; about: string; keywords: s
     name: 'Pocket Pivot Volume',
     where: 'under candles',
     category: 'Flow and positioning',
-    about: 'Volume bars where only the days that matter stand out, the rest grey: blue for a pocket pivot (an up day on more volume than any down day of the last 10 trading days), green and red for up and down days above the 50-day average volume, orange for dried-up volume (a fifth of the average or less, Q and Y on the quarter’s and year’s lowest). On daily charts HVE, HVY and HVQ label the highest volume ever, in a year and in a quarter (IPO on the listing day). A purple square marks a Bull Snort (3× average volume, closing high and up); a faint band a 5% move on over 5 lakh shares. A table gives relative volume, turnover in ₹ crore, the up/down volume ratio and, while NSE is open, the projected day’s volume. Drawn along the foot of the price chart in place of its own volume bars (or in a pane of its own). Colours follow the theme. A Frost Script.',
+    about: 'Volume bars where only the days that matter stand out, the rest grey: blue for a pocket pivot (an up day on more volume than any down day of the last 10 trading days), green and red for up and down days above the 50-day average volume, orange for dried-up volume (a fifth of the average or less, Q and Y on the quarter’s and year’s lowest). On daily charts HVE, HVY and HVQ label the highest volume ever, in a year and in a quarter (IPO on the listing day). A purple square marks a Bull Snort (3× average volume, closing high and up); a faint band a 5% move on over 5 lakh shares. A table gives relative volume, turnover in ₹ crore, the up/down volume ratio and, while NSE is open, the projected day’s volume. In a pane of its own (or along the foot of the price chart, in place of its own volume bars); a day of many times the usual volume is cut at the top so the other bars stay tall. Colours follow the theme. A Frost Script.',
     keywords: 'pocket pivot volume ppv minervini o neil kell bull snort dry up dryup low volume hve hvy hvq highest volume ever ipo relative volume rvol buzz turnover crore up down ratio projected volume power volume nse frost script',
     hints: {
       upBy: 'What makes a day an up day: a close above the day before’s close (usual), or above its own open',
@@ -118,6 +118,7 @@ export const BUILT_IN: Record<string, { name: string; about: string; keywords: s
       udLen: 'Days the up/down volume ratio adds up',
       showProj: 'On the daily chart while NSE is open: today’s volume so far ÷ the share of the 09:15–15:30 session gone, and that against the average. Early in the day it runs high',
       showOn: 'Price chart (bottom): the bars along the foot of the price chart, where its own volume bars stand (they give way), the table in its corner. Own pane: a pane of its own under the chart',
+      spikes: 'Clip: the scale tops out at what most bars in view reach, so one day of many times the usual volume no longer squeezes the rest to slivers; a taller bar is cut with a break near its top, its volume still in the legend and labels. Show whole: every bar whole, the tallest at the top',
     },
   },
   'tradoor.emaribbon': {

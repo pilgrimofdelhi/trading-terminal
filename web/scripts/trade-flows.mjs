@@ -32,7 +32,8 @@
  * - Pocket Pivot Volume on the NSE stock's daily chart: along the price pane's
  *   foot (no pane of its own), its legend row with the price pane's, the
  *   chart's own volume not drawn under it as well (back in "Own pane"), no
- *   page errors (--ppv-shot FILE keeps a picture).
+ *   page errors (--ppv-shot FILE keeps a picture). A day of 30 × the usual
+ *   volume in view: the usual bar a quarter of its pane or more.
  *
  * - The info box's fields: its legend row's gear opens a box per field; RVol
  *   and Sector turned off leave the box and the rest stay; kept after a
@@ -512,24 +513,70 @@ async function paneMaximize(browser) {
 }
 
 /**
+ * The usual height of the bars in the chart's last pane, as a share of the pane: in each pixel column the
+ * longest unbroken run of other than the background (a bar; a grid line is one pixel, the gaps between
+ * bars none), the median of the columns with one. Clear of the legend at the left and the table and axis at
+ * the right.
+ */
+async function barShare(page) {
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const top = await page.locator('.chartcol .pane-legend').last().evaluate((e) => e.getBoundingClientRect().top - 3);
+  const bottom = box.y + box.height - 22;
+  const clip = { x: box.x + 380, y: top + 1, width: box.width - 380 - 260, height: bottom - top - 2 };
+  const png = await page.screenshot({ clip });
+  const runs = await page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.width;
+    c.height = img.height;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    const { data, width, height } = g.getImageData(0, 0, img.width, img.height);
+    const at = (x, y) => (y * width + x) * 4;
+    const bg = at(0, height - 1);
+    const out = [];
+    for (let x = 0; x < width; x++) {
+      let best = 0;
+      let run = 0;
+      for (let y = 0; y < height; y++) {
+        const i = at(x, y);
+        const d = Math.abs(data[i] - data[bg]) + Math.abs(data[i + 1] - data[bg + 1]) + Math.abs(data[i + 2] - data[bg + 2]);
+        run = d > 24 ? run + 1 : 0;
+        best = Math.max(best, run);
+      }
+      if (best >= 3) out.push(best);
+    }
+    return out.sort((a, b) => a - b);
+  }, png.toString('base64'));
+  const median = runs[Math.floor(runs.length / 2)] ?? 0;
+  return { share: +(median / (bottom - top)).toFixed(3), median, pane: Math.round(bottom - top), columns: runs.length };
+}
+
+/**
  * Pocket Pivot Volume (sources/ppv.frost) on the NSE stock's daily chart: where it starts, in a pane
  * of its own (owner, 2026-12-21), the chart's own volume bars still drawn. With "Show on" (its last
  * setting) at "Price chart (bottom)": no pane of its own, its legend row with the price pane's, the
  * average's figure in it, and the chart's own volume not drawn as well (hiding the Volume layer changes
- * no pixel). No page errors. `--ppv-shot FILE` keeps a picture of it on the price chart.
+ * no pixel). No page errors. `--ppv-shot FILE` keeps a picture of it on the price chart,
+ * `--ppv-own-shot FILE` in its own pane. Tall spikes: with a day of 30 × the usual volume in view the usual
+ * bar stands a quarter of its pane or more (clipped, the default), and under half that shown whole.
  */
 async function pocketPivots(browser) {
-  // Its settings as the page saves them, each at its default but the last, "Show on": Price chart.
+  // Its settings as the page saves them, each at its default but those named: "Show on" at Price chart.
   const inputs = readFileSync(new URL('../../crates/frost-script/sources/ppv.frost', import.meta.url), 'utf8')
     .split('\n')
     .filter((l) => l.startsWith('input '))
     .map((l) => {
+      const name = l.slice(6, l.indexOf('=')).trim();
       const v = l.slice(l.indexOf('=') + 1).trim();
       const quoted = [...v.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
-      if (v.startsWith('"')) return quoted.slice(1, -1).indexOf(quoted[0]);
-      return v.startsWith('true') ? 1 : v.startsWith('false') ? 0 : Number.parseFloat(v);
+      if (v.startsWith('"')) return [name, quoted.slice(1, -1).indexOf(quoted[0])];
+      return [name, v.startsWith('true') ? 1 : v.startsWith('false') ? 0 : Number.parseFloat(v)];
     });
-  const BAND = ['fx-tradoor.ppv', ...inputs.slice(0, -1), 0].join(':');
+  const ppvWith = (set) => ['fx-tradoor.ppv', ...inputs.map(([n, v]) => set[n] ?? v)].join(':');
+  const BAND = ppvWith({ showOn: 0 });
   const shot = async (panel) => {
     const { context, page, errors } = await open(browser, { ...CHART, legendShut: false, ...panel }, async () => null);
     await page.waitForTimeout(2500);
@@ -546,7 +593,18 @@ async function pocketPivots(browser) {
   const ownPanes = await own.page.locator('.chartcol .pane-legend').count();
   check('pocket pivots: in a pane of its own to start with', ownPanes === 1, String(ownPanes));
   check('pocket pivots: no page errors in its own pane', own.errors.length === 0, own.errors.join(' | '));
+  // Tall spikes (owner, 2026-12-21: zoomed out, one day of 1.1 Cr left every other bar a 1-3 px sliver):
+  // with a day of 30 × the usual volume in view (the mocks'), the usual bar still stands a quarter of
+  // the pane or more; shown whole, it would not.
+  const ownShot = args.includes('--ppv-own-shot') ? args[args.indexOf('--ppv-own-shot') + 1] : null;
+  if (ownShot) await own.page.screenshot({ path: ownShot });
+  const clipped = await barShare(own.page);
+  check('pocket pivots: a 30 × spike in view, the usual bar a quarter of the pane or more', clipped.share >= 0.25, JSON.stringify(clipped));
   await own.context.close();
+  const whole = await shot({ studies: ppvWith({ spikes: 1 }) });
+  const shown = await barShare(whole.page);
+  check('pocket pivots: "Show whole", the spike sets the scale (the check above can fail)', shown.share < clipped.share / 2, JSON.stringify(shown));
+  await whole.context.close();
   const ownHidden = await shot({ studies: 'fx-tradoor.ppv', hidden: 'volume' });
   await ownHidden.context.close();
   check('pocket pivots: in its own pane, the chart\'s own volume is drawn', Buffer.compare(own.picture, ownHidden.picture) !== 0);

@@ -89,6 +89,25 @@ fn it_reads_as_a_built_in_with_its_settings_in_plain_words() {
     assert!(d.own_pane && !d.band && d.draws && !d.strategy, "in a pane of its own unless asked for the price chart");
     assert!(d.inputs.len() <= MAX_INPUTS);
     assert!(d.inputs.iter().all(|i| i.label.len() <= MAX_TITLE));
+    // Settings are saved by place: the newest last, after Show on.
+    let names: Vec<&str> = d.inputs.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names[names.len() - 2..], ["showOn", "spikes"]);
+}
+
+#[test]
+fn tall_spikes_are_clipped_by_default_and_shown_whole_when_asked() {
+    let (c, v) = base(30);
+    let d = days(&c, &v, DAY);
+    assert!(go(&d, &settings(&[]), &[]).clip, "clipped unless asked");
+    assert!(!go(&d, &settings(&[("spikes", 1.0)]), &[]).clip, "Show whole");
+    // Either way, the bars and the labels keep the whole volume: only the scale is cut.
+    let mut v = v;
+    v[29] = 30_000.0;
+    let d = days(&c, &v, DAY);
+    let out = go(&d, &settings(&[]), &[]);
+    let bars = &out.plots.iter().find(|p| p.title == "Volume").unwrap().values;
+    assert_eq!(bars[29], 30_000.0);
+    assert!(out.labels.iter().any(|l| l.y == 30_000.0 && l.text.starts_with("HVE")), "{:?}", out.labels);
 }
 
 #[test]
