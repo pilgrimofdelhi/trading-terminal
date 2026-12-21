@@ -1,5 +1,5 @@
 import { assert, assertAlmostEquals, assertEquals } from 'jsr:@std/assert@1';
-import { cellOf, cellTip, colName, columns, DEFAULT_SEASON, firstYear, lastTradingDay, nextSort, num, ordinal, periodCache, ranks, rankTable, readSeason, sortRows, step, storedSeason, table, usable, yearsOf, type Series } from './sector-season.ts';
+import { cellOf, cellTip, colName, colOld, columns, DEFAULT_SEASON, fromNse, nseYear, firstYear, lastTradingDay, nextSort, num, ordinal, periodCache, ranks, rankTable, readSeason, sortRows, step, storedSeason, table, usable, yearsOf, type Series } from './sector-season.ts';
 import { newPanel, validate, type SectorsPanelState } from '../workspace/model.ts';
 
 /** A close as the server sends it: the day's UTC midnight (bins/server sector_season.rs). */
@@ -116,7 +116,7 @@ Deno.test('sorting: by name, or a column best first then worst first, blanks las
 
 Deno.test('settings read back checked, stored only where they differ', () => {
   assertEquals(readSeason(undefined), DEFAULT_SEASON);
-  assertEquals(readSeason({ src: 'theme', unit: 'month', year: 2024, hidden: { theme: ['PSU', 'PSU', 7, ''], bogus: ['x'] }, sort: { col: 's3', dir: 'asc' } }), { src: 'theme', unit: 'month', year: 2024, hidden: { theme: ['PSU'] }, sort: { col: 's3', dir: 'asc' } });
+  assertEquals(readSeason({ src: 'theme', unit: 'month', year: 2024, hidden: { theme: ['PSU', 'PSU', 7, ''], bogus: ['x'] }, sort: { col: 's3', dir: 'asc' } }), { src: 'theme', unit: 'month', year: 2024, hidden: { theme: ['PSU'] }, sort: { col: 's3', dir: 'asc' }, from: 'all' });
   assertEquals(readSeason({ src: 'nope', unit: 'week', year: 1.5, hidden: 'x', sort: { col: 99, dir: 'up' } }), DEFAULT_SEASON);
   assertEquals(storedSeason(DEFAULT_SEASON), {});
   assertEquals(storedSeason({ ...DEFAULT_SEASON, unit: 'quarter' }), { unit: 'quarter' });
@@ -224,4 +224,84 @@ Deno.test('F17: the years view sorts by a year, not a column position, and keeps
   assertEquals(readSeason({ sort: { col: -1, dir: 'desc' } }).sort, { col: 'name', dir: 'desc' });
   assertEquals(readSeason({ sort: { col: 'y1850x', dir: 'desc' } }).sort, null);
   assertEquals(readSeason({ sort: { col: 'y2024', dir: 'desc' } }).sort, { col: 'y2024', dir: 'desc' });
+});
+
+/** Month ends from December 2015, +2% every December, +1% every other month, to 19 Dec 2026 (December so far +1.5%). */
+function monthly(): [number, number][] {
+  const out: [number, number][] = [[at(2015, 11, 31), 100]];
+  let c = 100;
+  for (let y = 2016; y <= 2026; y++) {
+    for (let m = 0; m < 12; m++) {
+      if (y === 2026 && m === 11) {
+        out.push([at(2026, 11, 19), c * 1.015]);
+        break;
+      }
+      c *= m === 11 ? 1.02 : 1.01;
+      out.push([at(y, m + 1, 0), c]);
+    }
+  }
+  return out;
+}
+const NSE_FROM = at(2018, 0, 1);
+const DEC = { kind: 'avg' as const, unit: 'month' as const, slot: 11, label: 'Dec', id: 's11' };
+const NOW19 = Date.UTC(2026, 11, 21, 6);
+
+Deno.test('the average of all years shows the month running now beside it, never in it', () => {
+  const by = periodCache(monthly(), NOW19, at(2026, 11, 19));
+  const c = cellOf(by, DEC);
+  assertEquals([c.n, c.up, c.from, c.to], [10, 10, 2016, 2025], 'December 2026 is not in the average');
+  assertAlmostEquals(c.v!, 0.02);
+  assertAlmostEquals(c.now!.ret, 0.015);
+  assertEquals(c.now!.lastT, at(2026, 11, 19));
+  const tip = cellTip('IT', { ...DEC }, c, 2, 9, 0);
+  assert(tip.includes('IT: +1.5% so far this December (to 19 Dec); December’s average +2.0%, up in 10 of 10 years'), tip);
+  assert(tip.includes('this one left out until it ends'), tip);
+  // Other months: no "now".
+  assertEquals(cellOf(by, { ...DEC, slot: 10, label: 'Nov', id: 's10' }).now, undefined);
+  // Quarters alike: Q4 so far is October and November's +1% each and December's +1.5%.
+  const q = cellOf(by, { kind: 'avg', unit: 'quarter', slot: 3, label: 'Q4', id: 's3' });
+  assertAlmostEquals(q.now!.ret, 1.01 * 1.01 * 1.015 - 1);
+  assertEquals(q.n, 10);
+  assert(cellTip('IT', { kind: 'avg', unit: 'quarter', slot: 3, label: 'Q4', id: 's3' }, q, null, 0, 0).includes('so far this Q4'));
+  // December whole in the data (its last trading day read): in the average, no "now".
+  const done = [...monthly().slice(0, -1), [at(2026, 11, 31), 0] as [number, number]];
+  done[done.length - 1]![1] = done[done.length - 2]![1] * 1.02;
+  const whole = cellOf(periodCache(done, Date.UTC(2027, 0, 1, 6), at(2026, 11, 31)), DEC);
+  assertEquals([whole.n, whole.now], [11, undefined]);
+  // A series with no whole December yet: a blank average, the month so far still said.
+  const young = cellOf(periodCache([[at(2026, 10, 30), 100], [at(2026, 11, 19), 103]], NOW19, at(2026, 11, 19)), DEC);
+  assertEquals(young.v, null);
+  assertAlmostEquals(young.now!.ret, 0.03);
+  assert(cellTip('New', DEC, young, null, 0, 0).includes('no whole December yet'));
+});
+
+Deno.test('years before NSE’s own files (Dhan’s) are marked, and can be left out', () => {
+  const closes = monthly();
+  const by = periodCache(closes, NOW19, at(2026, 11, 19));
+  const year = (y: number) => ({ kind: 'period' as const, unit: 'year' as const, year: y, slot: 0, label: String(y), partial: false, id: `y${y}` });
+  assertEquals(cellOf(by, year(2017), NSE_FROM).old, 1);
+  assertEquals(cellOf(by, year(2018), NSE_FROM).old, undefined, '2018 is NSE’s, though it runs from Dhan’s last close of 2017');
+  assertEquals(cellOf(by, year(2017)).old, undefined, 'not marked unless asked');
+  assertEquals([colOld(year(2017), NSE_FROM), colOld(year(2018), NSE_FROM), colOld(DEC, NSE_FROM), colOld(year(2017), null)], [true, false, false, false]);
+  assert(cellTip('IT', year(2017), cellOf(by, year(2017), NSE_FROM), 1, 3, 0).includes('From Dhan’s daily bars'));
+  // An average says how many of its years are Dhan's.
+  const avg = cellOf(by, DEC, NSE_FROM);
+  assertEquals(avg.old, 2);
+  assert(cellTip('IT', DEC, avg, 1, 3, 0).includes('2 of the 10 years from Dhan’s daily bars'));
+  // "From 2018": the closes before left out but the last (2018's base): 2018 is the first year, December 2017 blank.
+  const cut = fromNse(closes, NSE_FROM);
+  assertEquals([cut[0]![0], cut[1]![0]], [at(2017, 11, 31), at(2018, 0, 31)]);
+  assertEquals(firstYear([{ name: 'IT', market: 'index:X', closes: cut }], NOW19), 2018);
+  assertEquals(yearsOf([{ name: 'IT', market: 'index:X', closes: cut }], NOW19).at(-1), 2018);
+  const byCut = periodCache(cut, NOW19, at(2026, 11, 19));
+  assertAlmostEquals(cellOf(byCut, year(2018)).v!, 1.01 ** 11 * 1.02 - 1);
+  assertEquals(cellOf(byCut, DEC).n, 8, 'Decembers 2018 to 2025');
+  assertEquals(fromNse(closes, null), closes);
+  assertEquals(fromNse([[at(2016, 0, 1), 1], [at(2017, 0, 1), 2]], NSE_FROM), [[at(2017, 0, 1), 2]]);
+  assertEquals(nseYear(NSE_FROM), 2018);
+  // The chooser kept with the layout; anything else is All.
+  assertEquals(readSeason({ from: 'nse' }).from, 'nse');
+  assertEquals(readSeason({ from: 'x' }).from, 'all');
+  assertEquals(storedSeason({ ...DEFAULT_SEASON, from: 'nse' }), { from: 'nse' });
+  assertEquals(storedSeason(DEFAULT_SEASON), {});
 });

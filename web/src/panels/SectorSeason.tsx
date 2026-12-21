@@ -4,8 +4,12 @@
  * tinted by its rank in its column, NIFTY 50 underneath for reference. Rows
  * can be hidden (kept with the layout). A name clicked lists the stocks
  * Stonky files under it with their return that year so far; a cell clicked,
- * over that cell's period. A stock clicked opens on the linked chart. The
- * figures: lib/sector-season; the closes: bins/server sector_season.rs.
+ * over that cell's period. A stock clicked opens on the linked chart. To the
+ * owner, years before NSE's own files (2018) come from Dhan's daily bars: left
+ * of a dashed line, and for Stonky's groups in italics (built from today's
+ * members). The average of all years shows the month or quarter running now
+ * beside its average. The figures: lib/sector-season; the closes: bins/server
+ * sector_season.rs.
  */
 import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
@@ -14,7 +18,7 @@ import { loadHoldings, marketOfHolding } from '../lib/holdings';
 import { Icon } from '../lib/icons';
 import { tl, tlf } from '../lib/i18n';
 import { symbolOf } from '../lib/markets';
-import { cellOf, cellTip, colName, columns, firstYear, nextSort, num, periodCache, rankTable, readSeason, sortRows, step, STEPS, storedSeason, table, yearNow, yearsOf, type Cell, type Col, type SeasonSettings, type Series, type Source } from '../lib/sector-season';
+import { cellOf, cellTip, colName, colOld, columns, firstYear, fromNse, nextSort, nseYear, num, periodCache, rankTable, readSeason, sortRows, step, STEPS, storedSeason, table, yearNow, yearsOf, type Cell, type Col, type SeasonSettings, type Series, type Source } from '../lib/sector-season';
 import type { SectorsPanelState } from '../workspace/model';
 import { doc, marketOf, patchPanel } from '../workspace/store';
 import './sector-season.css';
@@ -24,6 +28,10 @@ interface Answer {
   /** The newest day read: of the indices' file for NSE indices, else the stocks'; NIFTY 50's, the indices'. */
   asOf: number | null;
   niftyAsOf?: number | null;
+  /** When NSE's own files start: before it, closes are Dhan's daily bars (to the owner). */
+  nseFrom?: number | null;
+  /** Older closes in it: `some`; `waiting` (the owner's History download has fetched none yet); `off` (not signed in). */
+  older?: 'some' | 'waiting' | 'off';
   nifty: Series;
   series: Series[];
 }
@@ -37,6 +45,7 @@ interface StocksAnswer {
   name: string;
   groups: [string, string][];
   asOf?: number | null;
+  nseFrom?: number | null;
   /** How many stocks are filed under it, and whether only the first of them were sent. */
   total?: number;
   capped?: boolean;
@@ -89,18 +98,34 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
   const got = () => (data.state === 'ready' ? data() : undefined);
   const failed = () => (data.error ? String((data.error as Error)?.message ?? data.error) : null);
   const hidden = createMemo(() => new Set(s().hidden[s().src] ?? []));
-  const all = createMemo(() => got()?.series ?? []);
+  // Dhan's older closes, when the answer has any: all of them, or only from NSE's own files on (the History chooser).
+  const nseFrom = () => got()?.nseFrom ?? null;
+  const hasOld = () => got()?.older === 'some' && nseFrom() != null;
+  const trim = () => hasOld() && s().from === 'nse';
+  const markOld = () => (hasOld() && s().from === 'all' ? nseFrom() : null);
+  const nseY = () => (nseFrom() != null ? nseYear(nseFrom()!) : 2018);
+  const all = createMemo(() => {
+    const list = got()?.series ?? [];
+    return trim() ? list.map((x) => ({ ...x, closes: fromNse(x.closes, nseFrom()) })) : list;
+  });
   const shown = createMemo(() => all().filter((x) => !hidden().has(x.name)));
   const view = createMemo(() => ({ unit: s().unit, year: s().unit === 'year' ? null : s().year }));
   // Columns from the first year any series of the source has, shown or not: hiding one does not move them.
   const first = createMemo(() => firstYear(all(), nowOf()));
   const years = createMemo(() => yearsOf(all(), nowOf()));
   const asOf = () => got()?.asOf;
-  const built = createMemo(() => table(shown(), view(), nowOf(), first(), asOf()));
+  const built = createMemo(() => table(shown(), view(), nowOf(), first(), asOf(), markOld()));
   const nifty = createMemo(() => {
-    const n = got()?.nifty;
-    return n && n.closes.length ? table([n], view(), nowOf(), first(), got()?.niftyAsOf ?? asOf()).rows[0]! : null;
+    const raw = got()?.nifty;
+    const n = raw && trim() ? { ...raw, closes: fromNse(raw.closes, nseFrom()) } : raw;
+    return n && n.closes.length ? table([n], view(), nowOf(), first(), got()?.niftyAsOf ?? asOf(), markOld()).rows[0]! : null;
   });
+  // The dashed line: before the first column of NSE's own files, when an older one is shown.
+  const divider = (c: number) => {
+    const cols = built().cols;
+    const from = markOld();
+    return c > 0 && from != null && colOld(cols[c - 1]!, from) && !colOld(cols[c]!, from);
+  };
   const ranked = createMemo(() => {
     const { rows, cols } = built();
     const r = rankTable(rows, cols.length);
@@ -135,7 +160,9 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
     const answer = listed();
     if (!o || !answer) return [];
     const keep = only() === 'watch' ? watched() : only() === 'held' ? holdings() : null;
-    const out = answer.stocks.filter((x) => !keep || keep.has(x.market)).map((x) => ({ ...x, cell: cellOf(periodCache(x.closes, nowOf(), answer.asOf), o.col) }));
+    const from = answer.nseFrom ?? nseFrom();
+    const cut = trim() && from != null;
+    const out = answer.stocks.filter((x) => !keep || keep.has(x.market)).map((x) => ({ ...x, cell: cellOf(periodCache(cut ? fromNse(x.closes, from) : x.closes, nowOf(), answer.asOf), o.col, markOld() == null ? null : from) }));
     const { by, dir } = stockSort();
     return out.sort((a, b) => {
       if (by === 'name') return dir * a.ticker.localeCompare(b.ticker);
@@ -195,7 +222,7 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
     return (
       <td
         class="sse-c"
-        classList={{ [`sse-s${tone()}`]: tone() !== null, 'sse-none': cell.v === null, 'sse-tot': col().kind === 'period' && col().unit === 'year' && s().unit !== 'year', 'sse-on': on(), 'sse-run': col().kind === 'period' && (col() as { partial: boolean }).partial }}
+        classList={{ [`sse-s${tone()}`]: tone() !== null, 'sse-none': cell.v === null && !cell.now, 'sse-tot': col().kind === 'period' && col().unit === 'year' && s().unit !== 'year', 'sse-on': on(), 'sse-run': col().kind === 'period' && (col() as { partial: boolean }).partial, 'sse-old': !ref && !!cell.old && col().kind === 'period' && s().src !== 'nse', 'sse-div': divider(c) }}
         data-tip={tip()}
         data-at={ref ? undefined : `${r}:${c}`}
         tabIndex={ref ? undefined : atNow()[0] === r && atNow()[1] === c ? 0 : -1}
@@ -206,6 +233,7 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
         onClick={pick}
       >
         {num(cell.v)}
+        <Show when={cell.now}>{(p) => <span class="sse-now">{tl('now')} {num(p().ret)}</span>}</Show>
       </td>
     );
   };
@@ -241,6 +269,17 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
             <option value="avg">{tl('Average of all years')}</option>
             <For each={years()}>{(y) => <option value={String(y)}>{y}</option>}</For>
           </select>
+        </Show>
+        <Show when={hasOld()}>
+          <Segmented
+            items={[
+              { id: 'all' as const, label: tl('All years'), tip: `Every year there are closes for: before ${nseY()}, from Dhan’s daily bars` },
+              { id: 'nse' as const, label: `${tl('From')} ${nseY()}`, tip: `Only from ${nseY()}, when NSE’s own daily files start: the averages over those years alone` },
+            ]}
+            value={s().from}
+            onChange={(from) => (setOpen(null), set({ from }))}
+            label={tl('History')}
+          />
         </Show>
         <span class="spacer" />
         <button class="tb" classList={{ on: choosing() }} aria-expanded={choosing()} data-tip={`Choose which ${what()} are shown: hidden ones are left out of the ranks`} onClick={() => setChoosing(!choosing())}>
@@ -289,7 +328,7 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
                       </th>
                       <For each={built().cols}>
                         {(col) => (
-                          <th classList={{ 'sse-tot': col.kind === 'period' && col.unit === 'year' && s().unit !== 'year' }}>
+                          <th classList={{ 'sse-tot': col.kind === 'period' && col.unit === 'year' && s().unit !== 'year', 'sse-div': divider(built().cols.indexOf(col)), 'sse-oldh': markOld() != null && colOld(col, markOld()) }}>
                             <button class="sse-h" data-tip={`${colName(col)} · click: best first, again worst first, again by name`} onClick={() => set({ sort: nextSort(s().sort, col.id) })}>
                               {col.label}
                               <span class="sse-arrow">{arrow(col.id)}</span>
@@ -344,6 +383,17 @@ export default function SectorSeason(props: { panel: SectorsPanelState; refresh?
                     <span class="dim" data-tip="Each is an index of the stocks filed under it today. Stocks that fell away, were delisted or moved group over the years are not in its past, so its older years can look better than they were.">
                       {tl('Built from today’s members, so older years may look better than they were.')}
                     </span>
+                  </Show>
+                  <Show when={markOld() != null}>
+                    <span class="dim sse-oldnote" data-tip={`NSE’s own daily files start in ${nseY()}. The years before come from Dhan’s daily bars, joined on where both agree. Choose “From ${nseY()}” to leave them out.`}>
+                      {s().src === 'nse' ? `${tl('Left of the dashed line: before')} ${nseY()}, ${tl('from Dhan’s daily bars.')}` : `${tl('Before')} ${nseY()} (${tl('italics, left of the dashed line')}): ${tl('from Dhan’s daily bars of today’s listed members only, so those years lean further on the stocks that survived.')}`}
+                    </span>
+                  </Show>
+                  <Show when={got()?.older === 'waiting'}>
+                    <span class="dim">{tlf('Years before {0} appear once the History download (broker status) fetches Dhan’s older daily bars.', nseY())}</span>
+                  </Show>
+                  <Show when={s().unit !== 'year' && s().year === null}>
+                    <span class="dim">{tl('“now”: the month or quarter running, so far; it joins the average once it ends.')}</span>
                   </Show>
                 </div>
               </Show>

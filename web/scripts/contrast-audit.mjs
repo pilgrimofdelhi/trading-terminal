@@ -115,6 +115,8 @@ const PANELS = [
   // Sectors' Seasonality: the rank tints (the accent by fifths), NIFTY 50's row and the legend; months' averages.
   ['sectors-season', { type: 'sectors', season: true }],
   ['sectors-season-months', { type: 'sectors', season: true, ss: { src: 'sector', unit: 'month' } }],
+  // Stonky's sectors over every year: before 2018 (Dhan's daily bars) in italics left of a dashed line, the History chooser.
+  ['sectors-season-older', { type: 'sectors', season: true, ss: { src: 'sector' } }],
   ['holdings', { type: 'holdings', source: 'both', view: 'gains' }],
   ['account-orders', { type: 'account', tab: 'orders' }],
   ['account-funds', { type: 'account', tab: 'funds' }],

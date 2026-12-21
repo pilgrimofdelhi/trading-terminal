@@ -1254,12 +1254,20 @@ async function sectorSeason(browser) {
   check('sector season: years, oldest first, this year YTD', /^Price return/.test(h[0]) && h[1] === '2016' && /YTD$/.test(h.at(-1)), h.join(' '));
   const n0 = await page.locator('.sse-grid tbody tr:not(.sse-ref)').count();
   check('sector season: NIFTY 50 underneath for reference', (await page.locator('.sse-ref').textContent())?.includes('Nifty 50'));
+  // To the owner, the years before NSE's own files (2018) from Dhan's daily bars: a dashed line before 2018.
+  const divAt = (await page.locator('.sse-grid thead th.sse-div').allTextContents()).map((t) => t.trim());
+  check('sector season: a dashed line where NSE’s own files start', divAt.length === 1 && divAt[0] === '2018' && /Dhan’s daily bars/.test((await page.locator('.sse-legend').textContent()) ?? ''), divAt.join(' '));
   await page.locator('.sse-bar button.tb', { hasText: /^Months$/ }).click();
   await page.waitForTimeout(300);
   h = await heads();
   check('sector season: months, the average of all years first', h.slice(1, 13).join(' ') === 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec' && (await page.locator('.sse-sel').inputValue()) === 'avg', h.join(' '));
   const tip = (await page.locator('.sse-grid tbody tr:not(.sse-ref)').first().locator('td').nth(2).getAttribute('data-tip')) ?? '';
   check('sector season: an average says how often it was up and its rank', /Up in \d+ of \d+ years/.test(tip) && /of \d+ shown/.test(tip), tip.replace(/\n/g, ' · '));
+  // December, running: its figure so far beside its average, in no other month; the tip in plain words.
+  const firstRow = page.locator('.sse-grid tbody tr:not(.sse-ref)').first();
+  const decTip = (await firstRow.locator('td').nth(11).getAttribute('data-tip')) ?? '';
+  const nows = await page.locator('.sse-grid tbody tr:not(.sse-ref)').first().locator('.sse-now').count();
+  check('sector season: December so far beside its average, not in it', nows === 1 && (await firstRow.locator('td').nth(11).locator('.sse-now').count()) === 1 && /so far this December \(to 15 Dec\); December’s average [+−]\d/.test(decTip) && /up in \d+ of \d+ years/.test(decTip) && /left out until it ends/.test(decTip), decTip.replace(/\n/g, ' · '));
   await page.locator('.sse-sel').selectOption('2025');
   await page.waitForTimeout(300);
   h = await heads();
@@ -1317,6 +1325,21 @@ async function sectorSeason(browser) {
   await page.waitForTimeout(600);
   const sorted = await page.evaluate(() => JSON.stringify(Object.values(JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}').panels ?? {}).find((p) => p.type === 'sectors')?.ss?.sort ?? null));
   check('sector season: a year’s sort kept as the year', sorted === '{"col":"y2020","dir":"desc"}', sorted);
+  // Stonky's sectors: worked back before 2018 from today's members, in italics, said so; "From 2018" leaves those years out.
+  await page.locator('.sse-bar button.tb', { hasText: /^Sectors$/ }).click();
+  await page.waitForTimeout(400);
+  h = await heads();
+  const italic = await page.locator('.sse-grid tbody tr:not(.sse-ref)').first().locator('td').first().evaluate((el) => [getComputedStyle(el).fontStyle, el.className]);
+  const legend = (await page.locator('.sse-legend').textContent()) ?? '';
+  check('sector season: groups before 2018 in italics, from today’s members', h[1] === '2012' && italic[0] === 'italic' && /today’s listed members only/.test(legend), `${h[1]} · ${italic.join(' ')} · ${legend.slice(-160)}`);
+  await page.locator('.sse-bar button.tb', { hasText: /^From 2018$/ }).click();
+  await page.waitForTimeout(400);
+  h = await heads();
+  const keptFrom = await page.evaluate(() => JSON.stringify(Object.values(JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}').panels ?? {}).find((p) => p.type === 'sectors')?.ss?.from ?? null));
+  check('sector season: “From 2018” starts at NSE’s own files, kept', h[1] === '2018' && (await page.locator('.sse-grid .sse-div, .sse-grid .sse-old').count()) === 0 && keptFrom === '"nse"', `${h[1]} · ${keptFrom}`);
+  await page.locator('.sse-bar button.tb', { hasText: /^All years$/ }).click();
+  await page.waitForTimeout(300);
+  check('sector season: All years again', (await heads())[1] === '2012');
   check('sector season: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }

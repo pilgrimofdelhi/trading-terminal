@@ -38,6 +38,12 @@ button.sse-n:hover { color: var(--primary); background: var(--surface-2); }
 .sse-c.sse-tot { font-weight: 600; }
 .sse-c.sse-run { font-style: italic; }
 .sse-c.sse-on { outline: 2px solid var(--primary); outline-offset: -2px; }
+/* Before NSE's own files (Dhan's daily bars): a dashed line before the first year of NSE's, and a Stonky group's figures in italics. */
+.sse-grid .sse-div { border-left: 2px dashed var(--muted); }
+.sse-c.sse-old { font-style: italic; }
+.sse-oldh .sse-h { font-style: italic; }
+/* The month or quarter running now, beside its average: smaller, in the cell's own colour. */
+.sse-now { margin-left: 5px; padding-left: 5px; border-left: 1px solid currentColor; font-size: .5625rem; font-style: italic; white-space: nowrap; }
 
 /*
  * The rank's tint: one colour, the theme's accent, mixed into the cells' grey

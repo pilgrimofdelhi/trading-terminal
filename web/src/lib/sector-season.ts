@@ -8,8 +8,13 @@
  * India's calendar: a year's return runs from the last close of the year
  * before (YTD from last year's last close). A period is whole once the data
  * reaches its last trading day, or a later period has closes: not by the wall
- * clock, so a late file does not make a month half read look whole. Pure:
- * tested in sector-season.test.ts.
+ * clock, so a late file does not make a month half read look whole.
+ *
+ * NSE's own files start in 2018 (`nseFrom`); to the owner the server sends
+ * older closes too, from Dhan's daily bars: a cell whose return runs from
+ * before then is `old`. In the average of all years, the month or quarter
+ * running now is shown beside the average (`now`), never in it. Pure: tested
+ * in sector-season.test.ts.
  */
 import { holidayOn } from './market-clock';
 import { MONTHS, periods, QUARTERS, whole, type Period, type Unit } from './seasonality';
@@ -44,6 +49,10 @@ export interface Cell {
   up?: number;
   from?: number;
   to?: number;
+  /** A period's: it starts before NSE's own files (its closes Dhan's). An average's: how many of its years do. */
+  old?: number;
+  /** An average's: the month or quarter running now, so far (left out of the average). */
+  now?: Period;
 }
 
 export interface TableRow {
@@ -148,20 +157,51 @@ export function columns(view: View, first: number, now: number, asOf?: number | 
   return cols;
 }
 
-/** A series' cell in a column. */
-export function cellOf(by: (unit: Unit) => Map<number, Period>, col: Col): Cell {
+/**
+ * A series' cell in a column. `nseFrom`: when NSE's own files start (the
+ * server's `nseFrom`); a return from a close before it is `old`.
+ */
+export function cellOf(by: (unit: Unit) => Map<number, Period>, col: Col, nseFrom?: number | null): Cell {
+  // A period that starts before NSE's files: its closes are Dhan's (as `colOld` marks its column).
+  const isOld = (p: Period) => nseFrom != null && startOf(p.unit, p.year, p.slot) < nseFrom;
   if (col.kind === 'period') {
     const p = by(col.unit).get(keyOf(col.unit, col.year, col.slot));
-    return p && usable(p) ? { v: p.ret, p } : { v: null };
+    return p && usable(p) ? { v: p.ret, p, ...(isOld(p) ? { old: 1 } : {}) } : { v: null };
   }
   // Whole periods, each over its own month or quarter: one that ran from an earlier one's close
   // (none the period before: a stock suspended, an index not published) is a longer move, left out.
+  // The one running now is never in the average: shown beside it.
   const xs: Period[] = [];
-  for (const p of by(col.unit).values()) if (p.slot === col.slot && whole(p) && !p.gap) xs.push(p);
-  if (!xs.length) return { v: null };
+  let now: Period | undefined;
+  for (const p of by(col.unit).values()) {
+    if (p.slot !== col.slot) continue;
+    if (whole(p) && !p.gap) xs.push(p);
+    else if (p.partial && usable(p)) now = p;
+  }
+  const extra = now ? { now } : {};
+  if (!xs.length) return { v: null, ...extra };
   const v = xs.reduce((a, p) => a + p.ret, 0) / xs.length;
-  return { v, n: xs.length, up: xs.filter((p) => p.ret > 0).length, from: Math.min(...xs.map((p) => p.year)), to: Math.max(...xs.map((p) => p.year)) };
+  const old = xs.filter(isOld).length;
+  return { v, n: xs.length, up: xs.filter((p) => p.ret > 0).length, from: Math.min(...xs.map((p) => p.year)), to: Math.max(...xs.map((p) => p.year)), ...(old ? { old } : {}), ...extra };
 }
+
+/** Whether a column's period starts before NSE's own files (`nseFrom`): its figures are from Dhan's daily bars. */
+export const colOld = (col: Col, nseFrom: number | null | undefined): boolean => col.kind === 'period' && nseFrom != null && startOf(col.unit, col.year, col.slot) < nseFrom;
+
+/**
+ * Closes from NSE's own files on (`nseFrom`): the History chooser's "From
+ * 2018". The last close before stays, as the base the first month and year
+ * run from (with month ends only, NSE's first day itself is not among them):
+ * 2018 shows, as it does from NSE's files alone.
+ */
+export function fromNse(closes: [number, number][], nseFrom: number | null | undefined): [number, number][] {
+  if (nseFrom == null) return closes;
+  const i = closes.findIndex(([t]) => t >= nseFrom);
+  return i < 0 ? closes.slice(-1) : closes.slice(Math.max(0, i - 1));
+}
+
+/** The year NSE's own files start in, from the server's `nseFrom`. */
+export const nseYear = (nseFrom: number): number => new Date(nseFrom + TZ).getUTCFullYear();
 
 /** A series' periods, each unit worked out the first time it is asked for. */
 export function periodCache(closes: readonly (readonly number[])[], now: number, asOf?: number | null): (unit: Unit) => Map<number, Period> {
@@ -198,12 +238,12 @@ export function yearsOf(series: readonly Series[], now: number): number[] {
   return out;
 }
 
-/** The table: a row a series, a cell a column. `asOf`: the newest day the server read. */
-export function table(series: readonly Series[], view: View, now: number, first = firstYear(series, now), asOf?: number | null): { cols: Col[]; rows: TableRow[] } {
+/** The table: a row a series, a cell a column. `asOf`: the newest day the server read; `nseFrom`: when NSE's own files start. */
+export function table(series: readonly Series[], view: View, now: number, first = firstYear(series, now), asOf?: number | null, nseFrom?: number | null): { cols: Col[]; rows: TableRow[] } {
   const cols = columns(view, first, now, asOf);
   const rows = series.map((s) => {
     const by = periodCache(s.closes, now, asOf);
-    return { name: s.name, market: s.market, groups: s.groups ?? [], cells: cols.map((c) => cellOf(by, c)) };
+    return { name: s.name, market: s.market, groups: s.groups ?? [], cells: cols.map((c) => cellOf(by, c, nseFrom)) };
   });
   return { cols, rows };
 }
@@ -288,9 +328,11 @@ export interface SeasonSettings {
   /** The rows hidden, by name, per source. */
   hidden: Partial<Record<Source, string[]>>;
   sort: Sort | null;
+  /** Every year there are closes for (`all`: Dhan's older ones too, to the owner), or only from NSE's own files (`nse`, 2018 on). */
+  from: 'all' | 'nse';
 }
 
-export const DEFAULT_SEASON: SeasonSettings = { src: 'nse', unit: 'year', year: null, hidden: {}, sort: null };
+export const DEFAULT_SEASON: SeasonSettings = { src: 'nse', unit: 'year', year: null, hidden: {}, sort: null, from: 'all' };
 
 /** Names hidden at most per source, and their length: what a layout stores stays small. */
 const HIDDEN_MAX = 300;
@@ -302,6 +344,7 @@ export function readSeason(raw: unknown): SeasonSettings {
   const r = raw as Record<string, unknown>;
   if (SOURCES.includes(r.src as Source)) s.src = r.src as Source;
   if (r.unit === 'month' || r.unit === 'quarter') s.unit = r.unit;
+  if (r.from === 'nse') s.from = 'nse';
   if (Number.isInteger(r.year) && (r.year as number) >= 1990 && (r.year as number) <= 2200) s.year = r.year as number;
   if (r.hidden && typeof r.hidden === 'object' && !Array.isArray(r.hidden)) {
     for (const src of SOURCES) {
@@ -355,10 +398,16 @@ export function num(v: number | null | undefined, decimals = 1): string {
 
 const signed = (v: number, d = 1) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(d)}%`;
 const dayText = (t: number) => new Date(t + TZ).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const dayMonth = (t: number) => new Date(t + TZ).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const LONG_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const periodWord = (unit: Unit, slot: number) => (unit === 'month' ? LONG_MONTHS[slot]! : QUARTERS[slot]!);
+
+/** The running month's or quarter's line: `+1.8% so far this December (to 19 Dec)`. */
+export const nowText = (p: Period): string => `${signed(p.ret)} so far this ${periodWord(p.unit, p.slot)} (to ${dayMonth(p.lastT)})`;
 
 /** A column's name in words: `2024`, `Mar 2025`, `Q2 2026 (so far)`, `March, on average`. */
 export function colName(col: Col): string {
-  const long = col.unit === 'month' ? ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][col.slot]! : `${QUARTERS[col.slot]}`;
+  const long = periodWord(col.unit, col.slot);
   if (col.kind === 'avg') return `${long}, on average`;
   const base = col.unit === 'year' ? String(col.year) : `${col.unit === 'month' ? MONTHS[col.slot] : QUARTERS[col.slot]} ${col.year}`;
   return col.partial ? `${base} so far` : base;
@@ -367,15 +416,23 @@ export function colName(col: Col): string {
 /** A cell's tooltip: what the number is, its rank among the rows shown, and an average's years up. */
 export function cellTip(name: string, col: Col, cell: Cell, rank: number | null, count: number, hidden: number): string {
   const head = `${name} · ${colName(col)}`;
-  if (cell.v === null) return `${head}\nNo figure: the series had not started yet (or began part way through)`;
+  const word = col.kind === 'avg' ? periodWord(col.unit, col.slot) : '';
+  if (cell.v === null) {
+    if (cell.now) return `${head}\n${name}: ${nowText(cell.now)}; no whole ${word} yet to average`;
+    return `${head}\nNo figure: the series had not started yet (or began part way through)`;
+  }
   const lines = [head];
   if (col.kind === 'avg') {
-    lines.push(`Average ${signed(cell.v, 2)} a ${col.unit === 'month' ? 'month' : 'quarter'} over ${cell.n} year${cell.n === 1 ? '' : 's'} (${cell.from}–${cell.to})`);
-    lines.push(`Up in ${cell.up} of ${cell.n} years (${Math.round(((cell.up ?? 0) / (cell.n || 1)) * 100)}% of the time)`);
+    const n = cell.n ?? 0;
+    if (cell.now) lines.push(`${name}: ${nowText(cell.now)}; ${word}’s average ${signed(cell.v)}, up in ${cell.up} of ${n} year${n === 1 ? '' : 's'}`);
+    lines.push(`Average ${signed(cell.v, 2)} a ${col.unit === 'month' ? 'month' : 'quarter'} over ${n} year${n === 1 ? '' : 's'} (${cell.from}–${cell.to})${cell.now ? ', this one left out until it ends' : ''}`);
+    lines.push(`Up in ${cell.up} of ${n} years (${Math.round(((cell.up ?? 0) / (n || 1)) * 100)}% of the time)`);
+    if (cell.old) lines.push(`${cell.old} of the ${n} years from Dhan’s daily bars, before NSE’s own files`);
   } else if (cell.p) {
     const p = cell.p;
     lines.push(`Price return ${signed(cell.v, 2)}`);
     lines.push(`From ${p.first ? 'its first close' : 'the close'} of ${dayText(p.baseT)} to ${dayText(p.lastT)}${col.partial ? ' (still running)' : ''}`);
+    if (cell.old) lines.push('From Dhan’s daily bars: before NSE’s own files start');
     if (p.gap) lines.push('No closes in the period before: this runs from the last close there was, and is left out of the averages');
   }
   if (rank !== null) lines.push(`${ordinal(rank)} of ${count} shown${hidden ? ` (${hidden} hidden, not ranked)` : ''}`);

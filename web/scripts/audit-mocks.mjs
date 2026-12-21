@@ -198,10 +198,11 @@ const THEME_NAMES = [...new Set(STOCKS.flatMap((s) => s[3]))];
 const group = (kind, name, k) => ({ kind, name, sector: kind === 'industry' ? 'Capital Goods' : null, markets: STOCKS.slice(0, 3 + (k % 6)).map((s) => `index:${s[0]}_NS`), advancing: 12 + k, declining: 30 - k, change: +((k % 7) - 3.2).toFixed(2), above50: 20 + ((k * 7) % 70), ret1m: +((k % 9) - 4.5).toFixed(1), ret3m: +((k % 13) - 5).toFixed(1), vs_nifty3m: +((k % 11) - 5).toFixed(1), rs: 30 + ((k * 13) % 69) });
 
 /**
- * Sector seasonality's closes as the server sends them (bins/server sector_season.rs): the first close and each
- * month's last, from January 2018 (Stonky's groups) or 2016 (NSE's indices; NIFTY 50) to NOW, a walk per name.
+ * Sector seasonality's closes as the server sends them (bins/server sector_season.rs) to the owner: the first close
+ * and each month's last, to NOW, a walk per name. NSE's own files from 2018 (`nseFrom`); before, Dhan's daily bars
+ * (`older: 'some'`): Stonky's groups from 2012 (worked back from their members), NSE's indices from 2016, NIFTY 50 from 2006.
  */
-function monthCloses(name, fromYear = 2018, startMonth = 0) {
+function monthCloses(name, fromYear = 2012, startMonth = 0) {
   const r = seeded(`ssn:${name}`);
   const drift = (r() - 0.45) * 0.03;
   const out = [];
@@ -218,12 +219,12 @@ function monthCloses(name, fromYear = 2018, startMonth = 0) {
 const NSE_SECTOR_NAMES = [['Nifty Auto', 'sector', 'Automobile and Auto Components'], ['Nifty Bank', 'theme', 'Banking'], ['Nifty Consumer Durables', 'sector', 'Consumer Durables'], ['Nifty Financial Services', 'sector', 'Financial Services'], ['Nifty FMCG', 'sector', 'Fast Moving Consumer Goods'], ['Nifty Healthcare', 'sector', 'Healthcare'], ['Nifty IT', 'sector', 'Information Technology'], ['Nifty Media', 'sector', 'Media, Entertainment & Publication'], ['Nifty Metal', 'sector', 'Metals & Mining'], ['Nifty Oil & Gas', 'sector', 'Oil, Gas & Consumable Fuels'], ['Nifty Pharma', 'industry', 'Pharmaceuticals - Contract Research & Manufacturing Services'], ['Nifty Private Bank', 'industry', 'Private Sector Bank'], ['Nifty PSU Bank', 'theme', 'PSU Banks'], ['Nifty Realty', 'sector', 'Realty'], ['Nifty India Defence', 'theme', 'Defence'], ['Nifty Commodities']];
 const groupSymbol = (kind, name) => `${kind === 'sector' ? 'SEC' : kind === 'industry' ? 'IND' : 'TH'}_${name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_SX`;
 export function sectorSeason(source) {
-  const nifty = { name: 'Nifty 50', market: 'index:NIFTY_50_NSEI', closes: monthCloses('NIFTY 50', 2016) };
+  const nifty = { name: 'Nifty 50', market: 'index:NIFTY_50_NSEI', closes: monthCloses('NIFTY 50', 2006) };
   const series =
     source === 'nse'
       ? NSE_SECTOR_NAMES.map(([name, kind, group]) => ({ name, market: `index:${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_NSEI`, closes: monthCloses(name, name === 'Nifty India Defence' ? 2024 : 2016, name === 'Nifty India Defence' ? 5 : 0), groups: kind ? [[kind, group]] : [] }))
       : (source === 'sector' ? SECTOR_NAMES : source === 'industry' ? INDUSTRY_NAMES : THEME_NAMES).map((name) => ({ name, market: `index:${groupSymbol(source, name)}`, closes: monthCloses(name), groups: [[source, name]] }));
-  return { source, asOf: Math.floor(NOW / DAY) * DAY, nifty, series };
+  return { source, asOf: Math.floor(NOW / DAY) * DAY, nseFrom: Date.UTC(2018, 0, 1), older: 'some', nifty, series };
 }
 export function sectorSeasonStocks(market) {
   const all = ['nse', 'sector', 'industry', 'theme'].flatMap((s) => sectorSeason(s).series);
@@ -233,7 +234,7 @@ export function sectorSeasonStocks(market) {
   const inGroup = ([, industry, sector, themes]) => groups.some(([k, n]) => (k === 'sector' ? sector === n : k === 'industry' ? industry === n : themes.includes(n)));
   // A list to read in every case: the group's own stocks, else the first eight.
   const members = groups.length ? (STOCKS.filter(inGroup).length ? STOCKS.filter(inGroup) : STOCKS.slice(0, 8)) : [];
-  return { market, name: hit.name, groups, stocks: members.map(([t]) => ({ market: `index:${t}_NS`, ticker: t, name: t === 'MACPOWER' ? 'Macpower CNC Machines Limited' : t, closes: monthCloses(t, t === 'SAILIFE' ? 2023 : 2018, t === 'SAILIFE' ? 3 : 0) })) };
+  return { market, name: hit.name, groups, nseFrom: Date.UTC(2018, 0, 1), stocks: members.map(([t]) => ({ market: `index:${t}_NS`, ticker: t, name: t === 'MACPOWER' ? 'Macpower CNC Machines Limited' : t, closes: monthCloses(t, t === 'SAILIFE' ? 2023 : 2014, t === 'SAILIFE' ? 3 : 0) })) };
 }
 
 const pick = (t, score, tags, k) => ({ market: `index:${t}_NS`, ticker: t, name: t === 'MACPOWER' ? 'Macpower CNC Machines Limited' : t, close: 1_234.5 + k * 321, change: k % 2 ? -2.35 : 4.2, volume: 12_34_567 * (k + 1), vol_ratio: 2.1, rs: 92 - k, note: `Score ${score} · VCP tightening near the 52-week high`, sector: 'Industrial Machinery & Heavy Electrical Equipment Manufacturers', pick: { score, parts: [['RS', 22, 25], ['Earnings', 19, 25], ['Setup', 14, 20], ['Demand', 11, 15], ['Sector', 8, 10], ['Screens', 4, 5]], tags, stop: 1_180.25, risk: 4.4, why: 'Profit +62% · Sales +28% (Sep 2026) · ROCE 24% · Order book ₹1,23,456 Cr' } });
