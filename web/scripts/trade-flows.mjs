@@ -553,8 +553,12 @@ async function paneResize(browser) {
   let prev = 0;
   for (const d of [...Array.from({ length: 20 }, (_, k) => -(k + 1) * 2), ...Array.from({ length: 10 }, (_, k) => -40 + (k + 1) * 2)]) {
     await page.mouse.move(x, box.y + start[1] + d);
-    await page.waitForTimeout(30);
-    const now = await tops();
+    // The line is drawn by the worker a frame or two after the move: read it once it has caught up (or 300 ms).
+    let now = await tops();
+    for (let t = 0; t < 10 && now[1] !== start[1] + d; t++) {
+      await page.waitForTimeout(30);
+      now = await tops();
+    }
     off = Math.max(off, Math.abs(now[1] - (start[1] + d)));
     others &&= now[0] === start[0] && now[2] === start[2];
     // Each step the way the pointer went: up while it goes up, then down.
