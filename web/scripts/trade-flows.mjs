@@ -55,6 +55,9 @@
  *   Bold, is saved so and drawn over the ray at the right edge; a Text
  *   drawing is picked by its words and dragged ~100px (its anchor moves),
  *   and once locked it stays put.
+ * - Brush smooth: a stroke dragged with the pointer jittering ±2px is drawn without kinks, as thick all along,
+ *   no gaps, and saved thinned (fewer points); `--brush-shot FILE` keeps a scribble (curve, zig-zag with an
+ *   arrow, a highlighter crossing itself).
  * - Draw on panes: a trend line and a horizontal line in RSI Ribbon's, Trend Strength's and RSI's panes, saved
  *   with the pane's key, still there after a reload, dragged on the pane's values; a position in a pane says why not.
  * - Text wrap: a Text drawing with a long sentence, "Wrap text" on at 160px
@@ -1439,6 +1442,8 @@ async function brushArrows(browser) {
   await page.waitForSelector('.dsettings', { timeout: 4000 });
   const ends = page.locator('.dsettings button[data-tip^="Left end"], .dsettings button[data-tip^="Right end"]');
   check('brush arrows: both ends offered', (await ends.count()) === 2);
+  const smooth = page.locator('.dsettings label.dcheck', { hasText: 'Smooth' }).locator('input');
+  check('brush arrows: "Smooth" offered, on by default', (await smooth.count()) === 1 && (await smooth.isChecked()));
   await page.locator('.dsettings button[data-tip^="Right end"]').click();
   await page.locator('.dsettings footer .dbtn.primary').click();
   await page.waitForTimeout(800);
@@ -1448,6 +1453,127 @@ async function brushArrows(browser) {
   const [ex, ey] = [x0 + 200 - box.x, y0 - 40 - box.y];
   check('brush arrows: a head drawn at the stroke\u2019s end, nowhere else', head.w > 0 && head.w < 40 && Math.abs((head.l + head.r) / 2 - ex) < 20 && Math.abs((head.t + head.b) / 2 - ey) < 20, JSON.stringify({ head, ex, ey }));
   check('brush arrows: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** A freehand stroke drawn with a shaky hand comes out smooth: a wave dragged with the pointer
+ *  jittering ±2px, its middle runs without kinks (column to column), it is as thick all along,
+ *  with no gaps; saved with fewer points than the pointer gave. A scribble (a slow curve, a
+ *  zig-zag ending in an arrow, a highlighter crossing itself) kept with `--brush-shot FILE`. */
+async function brushSmooth(browser) {
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const box = await canvas.boundingBox();
+  const away = async () => {
+    await page.mouse.click(box.x + 30, box.y + box.height - 60);
+    await page.mouse.move(box.x + box.width / 2, box.y - 40);
+    await page.waitForTimeout(400);
+  };
+  let seed = 7;
+  const jitter = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648 - 0.5) * 4;
+  /** One stroke with the brush through `pts` (page pixels). */
+  const stroke = async (pts) => {
+    await page.mouse.click(box.x + 30, box.y + box.height - 60);
+    await page.keyboard.press('Alt+KeyB');
+    await page.mouse.move(pts[0][0], pts[0][1]);
+    await page.mouse.down();
+    for (const [x, y] of pts.slice(1)) await page.mouse.move(x, y);
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+  };
+  await away();
+  const blank = await canvas.screenshot();
+  // The wave: 320px across, 4px a move, the pointer ±2px off it every time.
+  const [wx, wy] = [box.x + box.width * 0.12, box.y + box.height * 0.3];
+  const wave = Array.from({ length: 81 }, (_, i) => [wx + i * 4, wy + 18 * Math.sin(i / 10) + jitter()]);
+  await stroke(wave);
+  await away();
+  const drawn = await canvas.screenshot();
+  const runs = await page.evaluate(
+    async ([a, b, left, right, top, bottom]) => {
+      const load = async (b64) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${b64}`;
+        await img.decode();
+        const c = document.createElement('canvas');
+        [c.width, c.height] = [img.width, img.height];
+        const k = c.getContext('2d');
+        k.drawImage(img, 0, 0);
+        return k.getImageData(0, 0, img.width, img.height);
+      };
+      const [p, q] = [await load(a), await load(b)];
+      const out = [];
+      // The page is at one pixel a CSS pixel.
+      for (let px = Math.round(left); px <= Math.round(right); px++) {
+        let [lo, hi, w] = [Infinity, -1, 0];
+        for (let y = Math.round(top); y <= Math.round(bottom); y++) {
+          const i = (y * p.width + px) * 4;
+          const d = Math.abs(p.data[i] - q.data[i]) + Math.abs(p.data[i + 1] - q.data[i + 1]) + Math.abs(p.data[i + 2] - q.data[i + 2]);
+          if (d > 90) [lo, hi, w] = [Math.min(lo, y), Math.max(hi, y), w + 1];
+        }
+        out.push(hi < 0 ? null : { mid: (lo + hi) / 2, w });
+      }
+      return out;
+    },
+    [blank.toString('base64'), drawn.toString('base64'), wx - box.x + 12, wx - box.x + 308, wy - box.y - 40, wy - box.y + 40],
+  );
+  const gaps = runs.filter((r) => !r).length;
+  const kink = Math.max(...runs.slice(2).map((r, i) => (r && runs[i] && runs[i + 1] ? Math.abs(r.mid - 2 * runs[i + 1].mid + runs[i].mid) : 0)));
+  const ws = runs.filter(Boolean).map((r) => r.w);
+  check('brush smooth: a shaky stroke drawn and saved', store.list.some((d) => d.kind === 'brush'), JSON.stringify(store.list.map((d) => d.kind)));
+  check('brush smooth: no gaps along it', gaps === 0, `${gaps} empty columns of ${runs.length}`);
+  check('brush smooth: its middle runs without kinks', kink <= 1.5, `largest bend column to column ${kink}px`);
+  check('brush smooth: as thick all along', Math.max(...ws) - Math.min(...ws) <= 3, JSON.stringify({ min: Math.min(...ws), max: Math.max(...ws) }));
+  const saved = store.list.find((d) => d.kind === 'brush');
+  check('brush smooth: saved with fewer points than the pointer gave', saved && saved.points.length < wave.length, `${saved?.points.length} of ${wave.length}`);
+
+  // The scribble: a slow curve under it, a zig-zag ending in an arrow, a highlighter crossing itself.
+  const [cx, cy] = [box.x + box.width * 0.12, box.y + box.height * 0.6];
+  await stroke(Array.from({ length: 90 }, (_, i) => [cx + i * 4, cy - 40 + 0.0025 * (i * 4 - 180) ** 2 + jitter() / 2]));
+  const [zx, zy] = [box.x + box.width * 0.5, box.y + box.height * 0.45];
+  const corners = [[0, 0], [30, 60], [60, 10], [90, 70], [120, 5], [150, 65], [190, -60]];
+  const zig = [];
+  for (let k = 1; k < corners.length; k++) {
+    const [a, b] = [corners[k - 1], corners[k]];
+    for (let t = 0; t < 1; t += 0.12) zig.push([zx + a[0] + (b[0] - a[0]) * t + jitter() / 3, zy + a[1] + (b[1] - a[1]) * t + jitter() / 3]);
+  }
+  zig.push([zx + 190, zy - 60]);
+  await stroke(zig);
+  const [hx, hy] = [box.x + box.width * 0.42, box.y + box.height * 0.16];
+  await stroke(Array.from({ length: 70 }, (_, i) => [hx + i * 4, hy + 30 * Math.sin(i / 5)]).concat(Array.from({ length: 30 }, (_, i) => [hx + 276 - i * 8, hy + 10])));
+  // Over a bare stretch: right 200px, then back 140px over itself (its first 60px once).
+  const [dx, dy] = [box.x + box.width * 0.16, box.y + box.height * 0.1];
+  await stroke(Array.from({ length: 51 }, (_, i) => [dx + i * 4, dy]).concat(Array.from({ length: 35 }, (_, i) => [dx + 196 - i * 4, dy])));
+  const brushes = store.list.filter((d) => d.kind === 'brush');
+  if (brushes.length >= 5) {
+    brushes[2].style = { ...brushes[2].style, rightArrow: true };
+    brushes[3].style = { ...brushes[3].style, color: '#ffeb3b59', width: 8, rightArrow: true, tool: 'highlighter' };
+    brushes[4].style = { ...brushes[4].style, color: '#ffeb3b59', width: 8, tool: 'highlighter' };
+    await page.reload();
+    await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+    await page.waitForTimeout(3000);
+  }
+  await away();
+  const pic = await canvas.screenshot();
+  const [twice, once, bare] = await page.evaluate(
+    async ([b64, pts]) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement('canvas');
+      [c.width, c.height] = [img.width, img.height];
+      const k = c.getContext('2d');
+      k.drawImage(img, 0, 0);
+      return pts.map(([x, y]) => [...k.getImageData(Math.round(x), Math.round(y), 1, 1).data.slice(0, 3)]);
+    },
+    [pic.toString('base64'), [[dx - box.x + 130, dy - box.y], [dx - box.x + 30, dy - box.y], [dx - box.x + 100, dy - box.y + 15]]],
+  );
+  const apart = (p, q) => Math.max(...p.map((v, i) => Math.abs(v - q[i])));
+  check('brush smooth: a highlighter is no darker where it goes over itself', apart(once, bare) > 20 && apart(twice, once) <= 4, JSON.stringify({ twice, once, bare }));
+  const file = args.includes('--brush-shot') ? args[args.indexOf('--brush-shot') + 1] : null;
+  if (file) await canvas.screenshot({ path: file });
+  check('brush smooth: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
 
@@ -2063,7 +2189,7 @@ async function drawOnPanes(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['draw on panes', drawOnPanes]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['draw on panes', drawOnPanes]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
