@@ -48,10 +48,10 @@
 //!
 //! What it costs, all of NSE's ~3,500 stocks: the whole history once, ~2,000
 //! daily requests and ~85,000 5m windows (up to 40 90-day windows a market
-//! since 2017, fewer for those listed since), ~12 hours at Dhan's 2 requests
-//! a second, longer while the market is open (a request every ~1.5 s), and
+//! since 2017, fewer for those listed since), ~6 hours of asking at 4 requests
+//! a second (Dhan allows 5), longer while the market is open (a request every ~1.5 s), and
 //! no more than `REQUESTS_A_DAY` (80,000) an IST day, Dhan allowing 100,000:
-//! about two days. Each night's top-up ~3,500, ~30 minutes. On disk, ~5 bytes
+//! about two days. Each night's top-up ~3,500, ~15 minutes. On disk, ~5 bytes
 //! a 5m bar (~350 MB a year of all of them, ~2.5 GB since 2017) and ~12 a
 //! daily one (~100 MB before 2018).
 //!
@@ -83,7 +83,8 @@
 //! request (90 days for Dhan) to its depth. So the recent days of every
 //! market are in before anyone's older ones, and nothing kept is asked
 //! again. One request at a time: the adapter's own limiter (`tradoor-limits`,
-//! 2 a second for Dhan) sets the pace. The status shows the stage (`daily`,
+//! 4 a second for Dhan, shared with charts' on-demand fetches and today's holes; half
+//! that for a while after Dhan says "too many") sets the pace. The status shows the stage (`daily`,
 //! `5m`, `1m`), the year of the window asked for, done/total and the time left.
 //!
 //! When it goes wrong: a market the adapter cannot resolve is skipped (the
@@ -128,7 +129,7 @@ use crate::intraday::{self, Intraday};
 
 /// NSE stocks kept in intraday history by default (`TRADOOR_INTRADAY_UNIVERSE`):
 /// 0, every one the bhavcopy lists. ~3,500 stocks: ~3,500 requests a night
-/// (~30 min) once their history is in, and ~350 MB a year of 5m bars on disk.
+/// (~15 min) once their history is in, and ~350 MB a year of 5m bars on disk.
 pub const DEFAULT_UNIVERSE: usize = 0;
 /// Markets the on-demand queue holds at most: more are refused until it drains.
 pub const QUEUE_CAP: usize = 50;
@@ -164,8 +165,9 @@ const NIGHTLY_MIN: u32 = 16 * 60 + 30;
 const GATE_BEFORE_OPEN_MIN: u32 = 15;
 /// …through five minutes past the close.
 const GATE_AFTER_CLOSE_MIN: u32 = 5;
-/// Extra wait before each request of a run while the market is open.
-const MARKET_HOURS_GAP_MS: u64 = 1_000;
+/// Extra wait before each request of a run while the market is open: with the limiter's
+/// quarter second, a request every ~1.5 s, as before the off-hours pace went up to 4 a second.
+const MARKET_HOURS_GAP_MS: u64 = 1_250;
 /// The cursors are written at most this often while a run goes, and at its end.
 const SAVE_EVERY_MS: i64 = 15_000;
 /// Their backup (`backfill.json.bak`) is written again at most this often.
@@ -178,8 +180,8 @@ const REBUILD_GAP_SESSIONS: usize = 15;
 const REBUILD_TOP_UP_DAYS: i64 = 10;
 /// A token refused is tried again after this long even if it did not change.
 const AUTH_RETRY_MS: i64 = 30 * MINUTE;
-/// Seconds a request takes, for an estimate before any was timed (2 a second).
-const SECS_PER_REQUEST: f64 = 0.5;
+/// Seconds a request takes, for an estimate before any was timed (4 a second).
+const SECS_PER_REQUEST: f64 = 0.25;
 /// A minute's REST bar is taken as whole this long after the minute ends.
 const WHOLE_AFTER_MS: i64 = 15_000;
 /// A market streamed from within this long after the open has no hole before it.
@@ -1670,7 +1672,7 @@ impl Backfill {
             *p = BackfillProgress { running: true, phase: Phase::Running, total, skipped, skipped_sample, last_run: p.last_run, next_run: Some(started_ms), eta_sec: Some((total as f64 * SECS_PER_REQUEST) as u64), requests_today: self.requests_today(started_ms), ..Default::default() };
         }
         // All of NSE's ~3,500 stocks back to 2017: ~3,000 daily requests and ~90,000 5m windows the
-        // first time (~13 h at 2 a second, over two days with the day's allowance), ~3,500 a night after.
+        // first time (~6 h at 4 a second, over two days with the day's allowance), ~3,500 a night after.
         let daily_jobs = jobs.iter().filter(|j| j.base == Interval::D1).count();
         let (stocks, indices, futures) = universe_split(jobs.iter().filter(|j| j.base == Interval::M5).map(|j| j.symbol.as_str()));
         tracing::info!(
@@ -2666,7 +2668,7 @@ mod tests {
         r.now.store(at + 35 * MINUTE, Ordering::Relaxed);
         let started = std::time::Instant::now();
         assert_eq!(b.day_step(&*md, at + 35 * MINUTE).await, DayStep::Rest(at + 40 * MINUTE));
-        assert!(started.elapsed() >= Duration::from_millis(3 * MARKET_HOURS_GAP_MS), "a request every second at most");
+        assert!(started.elapsed() >= Duration::from_millis(3 * MARKET_HOURS_GAP_MS), "at the market hours' pace");
         assert_eq!(md.calls().len(), 3);
 
         let (_tmp, r) = waiting_for_monday("probe-budget", ist(2026, 12, 14, 16, 30), |b| b.per_day = 1_000).await;

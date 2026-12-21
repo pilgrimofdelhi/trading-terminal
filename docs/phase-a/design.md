@@ -110,7 +110,7 @@ Fallback (stream down or signed out): existing Poller -> /api/index/latest (also
 **History:**
 ```
 nightly 16:30 IST (intraday_backfill.rs): universe = bhavcopy.tickers_by_turnover(20)[..1500]
-  per symbol: cursor in {data}/intraday/backfill.json -> MarketData::history(5m, 90-day chunks, <=2 req/s via limits)
+  per symbol: cursor in {data}/intraday/backfill.json -> MarketData::history(5m, 90-day chunks, <=4 req/s via limits, half after a 429)
   -> IntradayStore::merge_write -> {data}/series/index/{SYM}/5m/*
   1m: shortlist, positions and on-demand charts (~90 days) -> .../1m/*
   first run walks back 1 year; later runs top up the last day and replace the live-built Day file (REST is authoritative)
@@ -127,7 +127,7 @@ GET /api/index/candles?symbol=X_NS&interval=5m -> intraday.rs: stored base ∪ t
 - `{data}/nse/sessions.json`.
 - **Paper state:** in memory plus a JSON snapshot for Phase A. Phase C adds a SQL migration.
 
-Size estimate: ~3,500 stocks × 1 year of 5m bars ≈ 350 MB. The first download is ~17,500 requests (~2.5 h at 2 a second), a night's top-up ~3,500 (~30 min). A chart of a stock not fetched yet fetches its year on demand (`/api/index/candles` waits ~8 s for it).
+Size estimate: ~3,500 stocks × 1 year of 5m bars ≈ 350 MB. The first download is ~17,500 requests (~1.2 h at 4 a second), a night's top-up ~3,500 (~15 min). A chart of a stock not fetched yet fetches its year on demand (`/api/index/candles` waits ~8 s for it).
 
 ## (e) API
 | Route | Purpose |
@@ -177,7 +177,7 @@ Live and intraday data are served to a signed-in account only, because Dhan's da
 | 8 Session anchor | core timeframe.rs, wasm lib.rs, worker.ts | – | NSE 1h opens at 09:15 IST; crypto unchanged |
 | 9 LiveHub + brokers.rs | live.rs, brokers.rs | 2, 3, 7 | FakeBroker: planner, broadcast, flush, status and token endpoints |
 | 10 Live WS + web stream | live_ws.rs; venues/stonky/live.ts, streams.ts, day-feed.ts | 9 | chart and watchlist tick live; Poller fallback |
-| 11 Backfill | intraday_backfill.rs | 5, 7 | resumable; ≤2 req/s; nightly top-up |
+| 11 Backfill | intraday_backfill.rs | 5, 7 | resumable; ≤4 req/s; nightly top-up |
 | 12 RVol service | server rvol.rs; web stock-info.ts and info box | 3, 7, 9 | /api/rvol correct on a fixture |
 | 13 MTF | mtf.rs; web badge in Stock360Panel | 1 | scrape or CSV upload; flag shown |
 | 14 Paper broker | brokers/paper.rs | 1 | market, limit and SL fills against a fake PriceSource |
