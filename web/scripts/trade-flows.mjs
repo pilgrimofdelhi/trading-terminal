@@ -24,6 +24,10 @@
  *   RSI no height (its value read in the main legend); Escape restores; the
  *   state survives a reload; a new indicator pane added meanwhile restores.
  *
+ * - Pane resize: three panes and a volume band; each line dragged slowly stays under the
+ *   pointer and moves only its two panes, flicked past the next it stops there and comes back
+ *   with the pointer, the price pane keeps its least height, row-resize cursor, kept on reload.
+ *
  * - The chart legend holds still: with five indicators on, the pointer run
  *   along a legend row's name (the crosshair moving bar to bar under it) and
  *   then across the bars, the rows keep their boxes, the buttons stay put, and
@@ -519,6 +523,90 @@ async function paneMaximize(browser) {
 }
 
 /**
+ * Pane resize (owner, 2026-12-21: "when I try to resize the indicator panes it starts glitching"):
+ * three panes of their own and Pocket Pivot Volume along the price pane's foot. Each line dragged
+ * slowly stays under the pointer and only its two panes change; flicked past the next line it stops
+ * there and comes back with the pointer; the price pane keeps its least height; the cursor is
+ * row-resize on a line; a resize stays after the release and after a reload; no page errors.
+ */
+async function paneResize(browser) {
+  const studies = ['fx-tradoor.rsindex', 'fx-tradoor.rsiribbon', 'fx-tradoor.trendstrength', ppvWith({ showOn: 0 })].join(',');
+  const { context, page, errors } = await open(browser, { ...CHART, studies, legendShut: false }, async () => null);
+  await page.waitForTimeout(2000);
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  // Each lower pane's top inside the chart, from its legend (3 px under it).
+  const tops = () => page.evaluate(() => [...document.querySelectorAll('.chartcol .pane-legend')].map((e) => Number.parseFloat(e.style.top) - 3));
+  const start = await tops();
+  check('pane resize: three panes of their own', start.length === 3, JSON.stringify(start));
+  if (start.length !== 3) return context.close();
+  const x = box.x + box.width / 2;
+  await page.mouse.move(x, box.y + start[1]);
+  await page.waitForTimeout(100);
+  const cursor = await page.locator('.chartcol .canvasbox').first().evaluate((e) => getComputedStyle(e).cursor);
+  check('pane resize: the cursor on a line is row-resize', cursor === 'row-resize', cursor);
+  // Slowly up 40 and back down 20: the line under the pointer, the other panes still.
+  await page.mouse.down();
+  let off = 0;
+  let others = true;
+  let lastLine = start[1];
+  let monotonic = true;
+  let prev = 0;
+  for (const d of [...Array.from({ length: 20 }, (_, k) => -(k + 1) * 2), ...Array.from({ length: 10 }, (_, k) => -40 + (k + 1) * 2)]) {
+    await page.mouse.move(x, box.y + start[1] + d);
+    await page.waitForTimeout(30);
+    const now = await tops();
+    off = Math.max(off, Math.abs(now[1] - (start[1] + d)));
+    others &&= now[0] === start[0] && now[2] === start[2];
+    // Each step the way the pointer went: up while it goes up, then down.
+    if (now[1] - lastLine !== 0 && Math.sign(now[1] - lastLine) !== Math.sign(d - prev)) monotonic = false;
+    lastLine = now[1];
+    prev = d;
+  }
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  check('pane resize: a line dragged slowly stays under the pointer', off <= 1, `${off}px off`);
+  check('pane resize: only the two panes either side change', others);
+  check('pane resize: the line moves with the pointer, never against it', monotonic);
+  // Flicked past the next line and back: it stops at the next pane's least height and returns under the pointer.
+  const before = await tops();
+  await page.mouse.move(x, box.y + before[1]);
+  await page.mouse.down();
+  await page.mouse.move(x, box.y + before[1] - 400);
+  await page.waitForTimeout(60);
+  const stopped = await tops();
+  await page.mouse.move(x, box.y + before[1] - 200);
+  await page.mouse.move(x, box.y + before[1] - 15);
+  await page.waitForTimeout(60);
+  const back = await tops();
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  check('pane resize: flicked past the next line, it stops at that pane\'s least height', Math.abs(stopped[1] - stopped[0] - 40) <= 1, JSON.stringify(stopped));
+  check('pane resize: and comes back under the pointer', Math.abs(back[1] - (before[1] - 15)) <= 1 && back[0] === before[0] && back[2] === before[2], `${JSON.stringify(before)} → ${JSON.stringify(back)}`);
+  // The price pane's line far up: the candles keep their least height.
+  const p = await tops();
+  await page.mouse.move(x, box.y + p[0]);
+  await page.mouse.down();
+  await page.mouse.move(x, box.y - 300, { steps: 4 });
+  await page.waitForTimeout(60);
+  const floor = await tops();
+  await page.mouse.move(x, box.y + p[0] - 50, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForTimeout(600);
+  const priceDone = await tops();
+  check('pane resize: the price pane never goes under its least height', floor[0] >= 39, JSON.stringify(floor));
+  check('pane resize: the price pane\'s line comes back with the pointer', Math.abs(priceDone[0] - (p[0] - 50)) <= 1 && priceDone[1] === p[1], `${JSON.stringify(p)} → ${JSON.stringify(priceDone)}`);
+  const saved = await page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}').panels ?? {})[0]?.paneWeights ?? '');
+  check('pane resize: the heights are saved with the layout', /price:/.test(saved), saved);
+  await page.reload();
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  await page.waitForTimeout(2500);
+  const reloaded = await tops();
+  check('pane resize: after a reload the panes stand where they were left', reloaded.length === 3 && reloaded.every((t, i) => Math.abs(t - priceDone[i]) <= 1), `${JSON.stringify(priceDone)} → ${JSON.stringify(reloaded)}`);
+  check('pane resize: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
  * The usual height of the bars in the chart's last pane, as a share of the pane: in each pixel column the
  * longest unbroken run of other than the background (a bar; a grid line is one pixel, the gaps between
  * bars none), the median of the columns with one. Clear of the legend at the left and the table and axis at
@@ -643,21 +731,22 @@ async function markPlaces(page) {
  * stand on the pane's foot. Its marks: the spike day's Bull Snort square and HVE diamond under the candles
  * on the price chart, none in its own pane, and the pointer on the square shows its words.
  */
+// Pocket Pivot Volume's settings as the page saves them, each at its default but those named: "Show on" at Price chart.
+const inputs = readFileSync(new URL('../../crates/frost-script/sources/ppv.frost', import.meta.url), 'utf8')
+  .split('\n')
+  .filter((l) => l.startsWith('input '))
+  .map((l) => {
+    const name = l.slice(6, l.indexOf('=')).trim();
+    const v = l.slice(l.indexOf('=') + 1).trim();
+    const quoted = [...v.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+    if (v.startsWith('"')) return [name, quoted.slice(1, -1).indexOf(quoted[0])];
+    // A mark or a bar colour (the Style tab's): 1 reads as on, in its own colour.
+    if (/^(mark|color)\(/.test(v)) return [name, 1];
+    return [name, v.startsWith('true') ? 1 : v.startsWith('false') ? 0 : Number.parseFloat(v)];
+  });
+const ppvWith = (set) => ['fx-tradoor.ppv', ...inputs.map(([n, v]) => set[n] ?? v)].join(':');
+
 async function pocketPivots(browser) {
-  // Its settings as the page saves them, each at its default but those named: "Show on" at Price chart.
-  const inputs = readFileSync(new URL('../../crates/frost-script/sources/ppv.frost', import.meta.url), 'utf8')
-    .split('\n')
-    .filter((l) => l.startsWith('input '))
-    .map((l) => {
-      const name = l.slice(6, l.indexOf('=')).trim();
-      const v = l.slice(l.indexOf('=') + 1).trim();
-      const quoted = [...v.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
-      if (v.startsWith('"')) return [name, quoted.slice(1, -1).indexOf(quoted[0])];
-      // A mark or a bar colour (the Style tab's): 1 reads as on, in its own colour.
-      if (/^(mark|color)\(/.test(v)) return [name, 1];
-      return [name, v.startsWith('true') ? 1 : v.startsWith('false') ? 0 : Number.parseFloat(v)];
-    });
-  const ppvWith = (set) => ['fx-tradoor.ppv', ...inputs.map(([n, v]) => set[n] ?? v)].join(':');
   const BAND = ppvWith({ showOn: 0 });
   const shot = async (panel) => {
     const { context, page, errors } = await open(browser, { ...CHART, legendShut: false, ...panel }, async () => null);
@@ -1699,7 +1788,7 @@ async function regimeSwitch(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

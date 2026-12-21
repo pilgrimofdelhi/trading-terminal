@@ -697,6 +697,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   };
   /** Where the press that may pick a bar began: moved on from there, it was a pan. */
   let replayPress: { x: number; y: number } | null = null;
+  /** The pointer this chart holds captured from its press until it lifts. */
+  let pressed: number | undefined;
 
   // ---------------------------------------------------------------- alerts
   // The market's active alerts, drawn by the engine as levels. The style is
@@ -2198,6 +2200,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             if (e.button === 2) return;
             replayPress = local(e);
             box.setPointerCapture(e.pointerId);
+            pressed = e.pointerId;
             fingerLast = e.pointerType === 'touch';
             setFingered(fingerLast);
             setHolding(null);
@@ -2261,6 +2264,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           }}
           onPointerUp={(e) => {
             if (box.hasPointerCapture(e.pointerId)) box.releasePointerCapture(e.pointerId);
+            if (e.pointerId === pressed) pressed = undefined;
             dropHold();
             setHolding(null);
             if (e.pointerType === 'touch' && lift(e)) return;
@@ -2273,12 +2277,15 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             if (replayPicking() && e.button === 0 && replayPress && Math.hypot(p.x - replayPress.x, p.y - replayPress.y) <= REPLAY_CLICK_SLOP && p.x >= plotLeft() && p.x < plotRight()) replayFrom(p.x);
           }}
           onPointerCancel={(e) => {
+            if (e.pointerId === pressed) pressed = undefined;
             dropHold();
             setHolding(null);
             keepCrosshair = false;
             if (e.pointerType !== 'touch' || !lift(e)) pointer('leave', e);
           }}
           onPointerLeave={(e) => {
+            // Another pointer leaving (a pen's mouse, say) does not end the press this chart holds: a pane's line let go mid-drag.
+            if (pressed !== undefined && e.pointerId !== pressed && box.hasPointerCapture(pressed)) return;
             if (e.pointerType === 'touch' && keepCrosshair) {
               keepCrosshair = false;
               return;
