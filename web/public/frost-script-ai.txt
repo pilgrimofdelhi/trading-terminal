@@ -273,7 +273,8 @@ clipspikes(on)                   (on fixed true/false) the script's scale tops
                                  in view, not the tallest: one bar of 30 x the
                                  rest no longer squeezes them; a taller bar is
                                  cut with a break, its value still its own;
-                                 labels kept inside the pane
+                                 labels kept inside the pane; bars from 0 up
+                                 with no label under them stand on its foot
 Each plot, histogram and hline needs its own title (40 characters). At most
 32 lines, 16 fills, 16 marks, 4 backgrounds. plot(x, "T", color=na) draws
 nothing and keeps the values, as display=display.none.
@@ -309,6 +310,12 @@ lb = label(x, y, text, color, textcolor, place, size, box)
      place above below left right center (label_down is above, label_up below);
      size tiny small normal large; box=false is style_none (text alone, in
      color or textcolor)
+     place belowbar / abovebar: under the bar's low / over its high on the
+     PRICE chart, from any pane (pane own or volume too), y not read; stacked
+     clear of the candles and of each other. The text's first line is the
+     mark: ■ ● ▲ ▼ ◆ drawn as a shape in color, else written; the lines after
+     it shown when the pointer is on it. label(bar, 0, "▲\nHVQ · 1.8 L",
+     teal, place = belowbar)
 bx = box(x1, y1, x2, y2, color, border, width)     y1 top, y2 bottom
 delete(id)
 set_x1 set_y1 set_x2 set_y2 (id, v)   set_xy1 set_xy2 (id, x, y)
@@ -319,7 +326,9 @@ get_x1 get_y1 get_x2 get_y2(id)  get_text(id)
 - An id is a number: keep it in a state or a list. delete(na) does nothing.
 - The oldest goes past 500 lines, 500 labels or 200 boxes (max_lines_count).
 - xloc.bar_time: barat(t) gives the bar holding moment t.
-- yloc.abovebar / belowbar: y = high or low, place above or below.
+- yloc.abovebar / belowbar: y = high or low, place above or below; or, as a
+  shape under/over the candles (plotshape location.belowbar with a
+  tooltip), place = belowbar / abovebar.
 
 TABLE (Pine's table.*)
 

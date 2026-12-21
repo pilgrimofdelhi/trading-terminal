@@ -1666,7 +1666,7 @@ impl Machine<'_> {
                 let serial = s.next;
                 s.next += 1;
                 let text = text.map_or_else(String::new, |t| t.to_string());
-                s.labels.push_back((serial, LabelArt { x: v[0], y: v[1], text, color: colour(v[2]), text_color: colour(v[3]), place: small(v[4], 4.0), size: small(v[5], 3.0), plain: !truth(v[6]) }));
+                s.labels.push_back((serial, LabelArt { x: v[0], y: v[1], text, color: colour(v[2]), text_color: colour(v[3]), place: small(v[4], 6.0), size: small(v[5], 3.0), plain: !truth(v[6]) }));
                 if s.labels.len() > MAX_LABELS {
                     s.labels.pop_front();
                 }

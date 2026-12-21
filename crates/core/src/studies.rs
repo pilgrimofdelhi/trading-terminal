@@ -597,7 +597,8 @@ pub struct ArtLabel {
     pub color: u32,
     /// 0: whichever of dark and light reads on its box.
     pub text_color: u32,
-    /// 0 above, 1 below, 2 left of, 3 right of, 4 on its point.
+    /// 0 above, 1 below, 2 left of, 3 right of, 4 on its point; 5 under its bar and 6 over it on the price
+    /// chart, from any pane (`belowbar`, `abovebar`: render's `bar_marks`).
     pub place: u8,
     /// 0 tiny to 3 large.
     pub size: u8,

@@ -292,7 +292,9 @@ pub struct LabelArt {
     pub color: u32,
     /// 0: whichever of dark and light reads on its box.
     pub text_color: u32,
-    /// 0 above the point, 1 below, 2 left of it, 3 right, 4 on it.
+    /// 0 above the point, 1 below, 2 left of it, 3 right, 4 on it; 5 under its bar's low and 6 over its high
+    /// on the price chart (`belowbar`, `abovebar`), from any pane: the first line a mark (■ ● ▲ ▼ ◆, else
+    /// the text), the lines after it said when the pointer is on it.
     pub place: u8,
     /// 0 tiny, 1 small, 2 normal, 3 large.
     pub size: u8,

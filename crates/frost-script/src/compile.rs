@@ -353,7 +353,9 @@ fn called(w: &str) -> bool {
 const PLOT_STYLES: [(&str, f64); 8] = [("line", 0.0), ("solid", 0.0), ("dashed", 1.0), ("dotted", 2.0), ("steps", 3.0), ("dots", 4.0), ("circles", 4.0), ("area", 5.0)];
 const LINE_STYLES: [(&str, f64); 3] = [("solid", 0.0), ("dashed", 1.0), ("dotted", 2.0)];
 const EXTENDS: [(&str, f64); 4] = [("none", 0.0), ("left", 1.0), ("right", 2.0), ("both", 3.0)];
-const PLACES: [(&str, f64); 5] = [("above", 0.0), ("below", 1.0), ("left", 2.0), ("right", 3.0), ("center", 4.0)];
+/// `belowbar` and `abovebar` (5, 6): under the bar's low or over its high on the price chart, whatever pane the
+/// script draws in, stacked clear of the candles; `y` is not read.
+const PLACES: [(&str, f64); 7] = [("above", 0.0), ("below", 1.0), ("left", 2.0), ("right", 3.0), ("center", 4.0), ("belowbar", 5.0), ("abovebar", 6.0)];
 const SIZES: [(&str, f64); 5] = [("tiny", 0.0), ("small", 1.0), ("normal", 2.0), ("large", 3.0), ("huge", 3.0)];
 const YES_NO: [(&str, f64); 2] = [("true", 1.0), ("false", 0.0)];
 

@@ -359,6 +359,50 @@ const SPIKE_BREAK: f32 = 4.0;
 /// How far over the 95th percentile a `clipspikes` scale reaches: the bars just under it whole, with room.
 const SPIKE_ROOM: f64 = 1.2;
 
+/// A script's mark under or over a bar on the price chart (`Chart::bar_marks`): its middle, size, and what it says.
+struct BarMark {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    size: f32,
+    shape: Option<BarShape>,
+    glyph: String,
+    detail: String,
+    color: Color,
+}
+
+/// The shapes a bar mark's symbol is drawn as, crisp at any size; any other text is written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BarShape {
+    Square,
+    Circle,
+    Up,
+    Down,
+    Diamond,
+}
+
+fn bar_shape(glyph: &str) -> Option<BarShape> {
+    match glyph.trim() {
+        "■" | "▪" => Some(BarShape::Square),
+        "●" | "•" => Some(BarShape::Circle),
+        "▲" => Some(BarShape::Up),
+        "▼" => Some(BarShape::Down),
+        "◆" => Some(BarShape::Diamond),
+        _ => None,
+    }
+}
+
+/// The bar mark under (x, y), a few pixels' slack about it: the nearest.
+fn bar_mark_at(marks: &[BarMark], x: f32, y: f32) -> Option<usize> {
+    marks
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| (m.x - x).abs() <= m.w / 2.0 + 3.0 && (m.y - y).abs() <= m.h / 2.0 + 3.0)
+        .min_by(|a, b| (a.1.x - x).hypot(a.1.y - y).total_cmp(&(b.1.x - x).hypot(b.1.y - y)))
+        .map(|(k, _)| k)
+}
+
 /// Where a label above a point (`up`) or under one stands so it overprints none already drawn: moved past
 /// one it would cover. `sideways`, a label held in a pane's strip (`clipspikes`): beside it, on its own
 /// point's side, while that fits in the pane. Otherwise up from it for a label above (down when the pane's
@@ -2559,6 +2603,11 @@ impl Chart {
                 (false, Some(range)) => pane.scale.range = range,
                 _ => {
                     let (mut lo, mut hi) = self.pane_extent(pane.group, i0, i1);
+                    // A script's bars from 0 up with no label under them (Pocket Pivot Volume, cut or whole):
+                    // standing on the pane's foot, as the chart's own volume does, every pixel of the pane theirs.
+                    if matches!(pane.group, Group::Formula(_)) && pane.scale.mode == ScaleMode::Normal && lo >= 0.0 && self.label_strip(pane.group, 1).is_none() && self.has_histogram(pane.group) {
+                        pane.scale.margins.1 = 0.0;
+                    }
                     if matches!(pane.group, Group::Formula(_)) && pane.scale.mode == ScaleMode::Normal && !clips {
                         (lo, hi) = self.label_room(pane, i0, i1, lo, hi);
                     }
@@ -2609,6 +2658,11 @@ impl Chart {
         (bottom, top)
     }
 
+    /// Whether a study in this pane draws a histogram, shown.
+    fn has_histogram(&self, group: Group) -> bool {
+        self.visible_studies().any(|(_, s)| self.pane_group(s) == group && s.lines.iter().any(|l| l.kind == LineType::Histogram && !self.styles.of(&s.id, l.key).off))
+    }
+
     /// Whether a script in this pane asks for `clipspikes`.
     fn clips(&self, group: Group) -> bool {
         self.visible_studies().any(|(_, s)| self.pane_group(s) == group && s.art.as_ref().is_some_and(|a| a.clip))
@@ -2624,6 +2678,103 @@ impl Chart {
             .flat_map(|a| a.labels.iter().filter(move |l| l.place == place))
             .map(|l| l.text.split('\n').count() as f32 * self.theme.font_px * [0.8, 0.9, 1.0, 1.25][usize::from(l.size.min(3))] * 1.3 + 6.0 + 3.0)
             .reduce(f32::max)
+    }
+
+    /// The marks scripts put under a bar's low or over its high on the price chart (`label(…, place = belowbar)`,
+    /// `abovebar`), from whatever pane they draw in, on the bars in view: each clear of every candle it would
+    /// stand over (its own and its neighbours'), those of one bar, or of bars too close together, stacked away
+    /// from the candles without covering each other. Script by script, in the order each placed them.
+    fn bar_marks(&self, price: &PaneView) -> Vec<BarMark> {
+        let t = &self.theme;
+        let (i0, i1) = self.visible_indices(1.0);
+        let spacing = self.time.bar_spacing.max(0.5) as f32;
+        let mut out: Vec<BarMark> = Vec::new();
+        for (_, study) in self.visible_studies() {
+            let Some(art) = study.art.as_ref() else { continue };
+            for l in art.labels.iter().filter(|l| l.place >= 5 && l.x.is_finite()) {
+                let i = l.x.round();
+                if i < i0 as f64 || i > i1 as f64 {
+                    continue;
+                }
+                let i = i as usize;
+                let Some(bar) = self.bar(i) else { continue };
+                let size = t.font_px * [0.8, 0.9, 1.0, 1.25][usize::from(l.size.min(3))];
+                let (glyph, detail) = l.text.split_once('\n').unwrap_or((l.text.as_str(), ""));
+                let shape = bar_shape(glyph);
+                let side = (size * 0.85).max(6.0);
+                // A diamond's box a little larger: as much ink as a square's.
+                let (w, h) = if shape == Some(BarShape::Diamond) { (side + 3.0, side + 3.0) } else if shape.is_some() { (side, side) } else { (glyph.chars().count() as f32 * self.char_width * size / t.font_px, size * 1.2) };
+                let below = l.place == 5;
+                let x = self.time.x(i as f64) as f32;
+                // Past the candles within its width: its own bar's and its neighbours' lows (or highs).
+                let reach = ((w / 2.0 + 1.0) / spacing).ceil().min(8.0) as usize;
+                let edge = |b: &Bar| {
+                    let (a, z) = (price.scale.y(b.high) as f32, price.scale.y(b.low) as f32);
+                    if below { a.max(z) } else { a.min(z) }
+                };
+                let mut from = edge(&bar);
+                for j in i.saturating_sub(reach)..=i + reach {
+                    if let Some(b) = self.bar(j).filter(|_| ((self.time.x(j as f64) as f32) - x).abs() <= w / 2.0 + spacing / 2.0) {
+                        from = if below { from.max(edge(&b)) } else { from.min(edge(&b)) };
+                    }
+                }
+                let mut top = if below { from + 3.0 } else { from - 3.0 - h };
+                // Off every mark already placed: past it, away from the candles.
+                for _ in 0..out.len() {
+                    let Some(m) = out.iter().find(|m| (m.x - x).abs() < (m.w + w) / 2.0 + 1.0 && top < m.y + m.h / 2.0 + 1.0 && m.y - m.h / 2.0 < top + h + 1.0) else { break };
+                    top = if below { m.y + m.h / 2.0 + 2.0 } else { m.y - m.h / 2.0 - 2.0 - h };
+                }
+                let color = if l.color != 0 { self.ink(l.color) } else if l.text_color != 0 { self.ink(l.text_color) } else { t.text };
+                out.push(BarMark { x, y: top + h / 2.0, w, h, size, shape, glyph: glyph.to_string(), detail: detail.to_string(), color });
+            }
+        }
+        out
+    }
+
+    /// The scripts' bar marks on the price chart.
+    fn paint_bar_marks(&self, f: &mut Frame, price: &PaneView) {
+        let marks = self.bar_marks(price);
+        if marks.is_empty() {
+            return;
+        }
+        f.clip(Some(price.plot));
+        for m in &marks {
+            let (x, y, r) = (m.x, m.y, m.w / 2.0);
+            match m.shape {
+                Some(BarShape::Square) => f.rect(x - r, y - r, m.w, m.h, m.color),
+                Some(BarShape::Circle) => f.circle(x, y, r, m.color),
+                Some(BarShape::Up) => f.triangle((x - r, y + r), (x + r, y + r), (x, y - r), m.color),
+                Some(BarShape::Down) => f.triangle((x - r, y - r), (x + r, y - r), (x, y + r), m.color),
+                Some(BarShape::Diamond) => {
+                    f.triangle((x - r, y), (x + r, y), (x, y - r), m.color);
+                    f.triangle((x - r, y), (x + r, y), (x, y + r), m.color);
+                }
+                None => f.text(x, y, m.glyph.clone(), m.color, Align::Center, Baseline::Middle, m.size, None, Some(price.plot)),
+            }
+        }
+    }
+
+    /// The words of the bar mark under the pointer, beside it, over everything else on the price chart.
+    fn paint_bar_mark_tip(&self, f: &mut Frame, price: &PaneView) {
+        let Some((px, py)) = self.crosshair.filter(|_| self.tool.is_none() && matches!(self.drag, Drag::None)) else { return };
+        let marks = self.bar_marks(price);
+        let Some(m) = bar_mark_at(&marks, px, py).map(|k| &marks[k]).filter(|m| !m.detail.is_empty()) else { return };
+        let t = &self.theme;
+        f.clip(Some(price.plot));
+        let size = t.font_px - 1.0;
+        let lines: Vec<&str> = m.detail.split('\n').collect();
+        let widest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
+        let (w, h, lead) = (widest * self.char_width * size / t.font_px + 16.0, lines.len() as f32 * size * 1.35 + 8.0, size * 1.35);
+        let plot = price.plot;
+        // To its left, clear of what the page lays over the chart's right side (the info box, tables); to its
+        // right near the left edge.
+        let left = if m.x - m.w / 2.0 - 8.0 - w >= plot.x + 2.0 { m.x - m.w / 2.0 - 8.0 - w } else { (m.x + m.w / 2.0 + 8.0).min(plot.right() - w - 2.0) };
+        let top = (m.y - h / 2.0).within(plot.y + 2.0, (plot.bottom() - h - 2.0).max(plot.y + 2.0));
+        f.rect(left, top, w, h, t.label_background);
+        f.rect(left, top, 3.0, h, m.color);
+        for (k, line) in lines.iter().enumerate() {
+            f.text(left + 9.0, top + 4.0 + lead * (k as f32 + 0.5), (*line).to_string(), t.text, Align::Left, Baseline::Middle, size, None, Some(plot));
+        }
     }
 
     /// The price span that makes a TPO row as tall as a column is wide, on the price pane.
@@ -2993,7 +3144,8 @@ impl Chart {
         let pin = |p: f64| if art.clip && !pane.scale.invert && p.is_finite() { p.clamp(span.0, span.1) } else { p };
         // Labels above or under a point already drawn, so the next keeps off them.
         let mut taken: Vec<(f32, f32, f32, f32)> = Vec::new();
-        for l in &art.labels {
+        // Those under or over a bar on the price chart are `bar_marks`'.
+        for l in art.labels.iter().filter(|l| l.place < 5) {
             let size = t.font_px * [0.8, 0.9, 1.0, 1.25][usize::from(l.size.min(3))];
             let lines: Vec<&str> = l.text.split('\n').collect();
             let widest = lines.iter().map(|s| s.chars().count()).max().unwrap_or(0) as f32;
@@ -3597,6 +3749,9 @@ impl Chart {
             }
         }
 
+        // ---- scripts' marks under and over the bars, from whatever pane they draw in
+        self.paint_bar_marks(f, &price);
+
         // ---- event marks: an announcement or a corporate action, a lettered disc at the foot
         if !self.event_marks.is_empty() {
             let hovered = self.crosshair.filter(|_| self.tool.is_none()).and_then(|(x, y)| self.event_at(x, y)).map(|(i, _, _)| i);
@@ -3728,6 +3883,10 @@ impl Chart {
                 line(f, 0.0, cy, plot_w, cy);
             }
         }
+
+        // ---- the words of a script's bar mark under the pointer, over the crosshair
+        self.paint_bar_mark_tip(f, &price);
+        f.clip(None);
 
         // ---- chrome
         f.vline(plot_w, 0.0, avail, 1.0, t.border);
@@ -6988,6 +7147,120 @@ mod tests {
             let y = frame.texts.iter().find(|x| x.text == t).unwrap_or_else(|| panic!("no {t}")).y;
             assert!(y > band.plot.y && y < band.plot.bottom(), "{t} at {y} in {:?}", band.plot);
         }
+    }
+
+    /// Pocket Pivot Volume as it sends itself now: its bars (2 to 5 lakh, a spike of 30 ×) cut at what most
+    /// reach, and its marks under the candles on the price chart: a Bull Snort ■ and an HVE ◆ on one bar,
+    /// a Q ▼ on the next. Each in a colour no candle has, so its vertices can be found.
+    const SNORT: u32 = 0xa1b2_c3ff;
+    const HVE: u32 = 0xc3a1_b2ff;
+    const LOW_Q: u32 = 0xb2c3_a1ff;
+    fn marked(c: &mut Chart, extra: &str) -> (PaneView, Frame, usize) {
+        let n = c.candles().len();
+        let mut values: Vec<f64> = (0..n).map(|i| 200_000.0 + (i % 4) as f64 * 100_000.0).collect();
+        values[n - 40] = 11_000_000.0;
+        let at = n - 30;
+        values.extend([at as f64, 0.0, at as f64, 0.0, (at + 1) as f64, 0.0]);
+        let meta = format!(
+            "pane\t1\nplot\thistogram\t-\t15\t0\t0\t0\tVolume\nclip\n{extra}label\t{SNORT}\t0\t5\t0\t1\t■\u{1f}Bull Snort · 4× avg\nlabel\t{HVE}\t0\t5\t0\t1\t◆\u{1f}HVE: highest volume ever · 1.1 Cr\nlabel\t{LOW_Q}\t0\t5\t0\t1\t▼\u{1f}Q: lowest volume in a quarter · 400\n"
+        );
+        c.set_formula("fx-tradoor.ppv", "Pocket Pivot Volume", &meta, &values, false);
+        let frame = c.render(1_800_000_000_000).clone();
+        let pane = *c.panes.iter().find(|p| p.group != Group::Price).expect("its pane");
+        (pane, frame, at)
+    }
+
+    /// The box round the vertices painted in `color`: left, top, right, bottom.
+    fn bounds(frame: &Frame, color: u32) -> Option<(f32, f32, f32, f32)> {
+        let k = Color::rgba(color);
+        let pts: Vec<(f32, f32)> = frame.colors.chunks(4).zip(frame.positions.chunks(2)).filter(|(c, _)| *c == [k.r, k.g, k.b, k.a]).map(|(_, p)| (p[0], p[1])).collect();
+        (!pts.is_empty()).then(|| pts.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(l, t, r, b), (x, y)| (l.min(*x), t.min(*y), r.max(*x), b.max(*y))))
+    }
+
+    #[test]
+    fn a_clipped_volume_pane_stands_on_its_foot_and_its_marks_go_under_the_candles() {
+        let mut c = chart();
+        let (pane, frame, at) = marked(&mut c, "");
+        // 0 on the pane's foot: no strip, no margin under the bars, the cut at the top alone.
+        assert!(!pane.over);
+        assert!((pane.scale.y(0.0) as f32 - pane.plot.bottom()).abs() < 0.5, "0 at {} and the foot at {}", pane.scale.y(0.0), pane.plot.bottom());
+        assert_eq!(pane.scale.margins.1, 0.0);
+        let tall = (pane.scale.y(0.0) - pane.scale.y(350_000.0)) / pane.plot.h as f64;
+        assert!(tall >= 0.4, "a usual bar {tall} of the pane");
+        // Nothing of the script's drawn in its pane besides the bars: no mark, no words.
+        for k in [SNORT, HVE, LOW_Q] {
+            let (_, top, _, bottom) = bounds(&frame, k).expect("drawn");
+            let price = c.panes[0].plot;
+            assert!(top >= price.y && bottom <= price.bottom(), "{k:x} in the price pane: {top}..{bottom} of {price:?}");
+        }
+        assert!(!frame.texts.iter().any(|t| t.text.contains("HVE") || t.text.contains("Snort")), "no words until pointed at");
+        // Under the candles: below the low of its bar and of each bar its width spans.
+        let price = c.panes[0];
+        let lowest = |i: usize, half: f32| {
+            let x = c.time.x(i as f64) as f32;
+            (i.saturating_sub(8)..i + 9).filter(|j| ((c.time.x(*j as f64) as f32) - x).abs() <= half + c.time.bar_spacing as f32 / 2.0).filter_map(|j| c.bar(j)).map(|b| price.scale.y(b.low) as f32).fold(f32::MIN, f32::max)
+        };
+        let boxes: Vec<(f32, f32, f32, f32)> = [SNORT, HVE, LOW_Q].iter().map(|k| bounds(&frame, *k).unwrap()).collect();
+        for (k, b) in boxes.iter().enumerate() {
+            let i = if k < 2 { at } else { at + 1 };
+            assert!(b.1 > lowest(i, (b.2 - b.0) / 2.0), "mark {k} at {b:?} over a candle (low {})", lowest(i, (b.2 - b.0) / 2.0));
+        }
+        // The two of one bar stacked downward, the snort first; none covering another.
+        assert!(boxes[1].1 >= boxes[0].3, "HVE under the snort: {:?} {:?}", boxes[0], boxes[1]);
+        for a in 0..3 {
+            for b in a + 1..3 {
+                let (p, q) = (boxes[a], boxes[b]);
+                assert!(p.2 <= q.0 || q.2 <= p.0 || p.3 <= q.1 || q.3 <= p.1, "{a} and {b} overlap: {p:?} {q:?}");
+            }
+        }
+        // The pointer on the HVE mark: its words beside it, inside the price pane.
+        let hve = boxes[1];
+        c.pointer_move((hve.0 + hve.2) / 2.0, (hve.1 + hve.3) / 2.0);
+        let frame = c.render(1_800_000_000_000).clone();
+        let said = frame.texts.iter().find(|t| t.text == "HVE: highest volume ever · 1.1 Cr").expect("its words");
+        // Beside it: to its left, clear of what the page lays over the right side, or to its right near the left edge.
+        assert!((said.x > hve.2 || said.x < hve.0) && said.y > price.plot.y && said.y < price.plot.bottom(), "at {}, {}", said.x, said.y);
+        assert!(!frame.texts.iter().any(|t| t.text.contains("Snort")), "the one pointed at alone");
+    }
+
+    #[test]
+    fn a_script_s_bars_from_0_stand_on_its_foot_shown_whole_too_but_not_with_a_label_under_them() {
+        let mut c = chart();
+        let n = c.candles().len();
+        let bars: Vec<f64> = (0..n).map(|i| 100.0 + (i % 5) as f64).collect();
+        c.set_formula("fx-a", "A", "pane\t1\nplot\thistogram\t-\t15\t0\t0\t0\tV\n", &bars, false);
+        c.render(1_800_000_000_000);
+        let pane = *c.panes.iter().find(|p| p.group != Group::Price).unwrap();
+        assert!((pane.scale.y(0.0) as f32 - pane.plot.bottom()).abs() < 0.5, "on the foot");
+        // A label under a point keeps its room under 0; a line about 0, its margin.
+        let mut with: Vec<f64> = bars.clone();
+        with.extend([(n - 5) as f64, 0.0]);
+        c.set_formula("fx-a", "A", "pane\t1\nplot\thistogram\t-\t15\t0\t0\t0\tV\nlabel\t0\t0\t1\t0\t1\t■\n", &with, false);
+        c.render(1_800_000_000_000);
+        let pane = *c.panes.iter().find(|p| p.group != Group::Price).unwrap();
+        assert!(pane.scale.y(0.0) as f32 + 10.0 < pane.plot.bottom(), "room for the label under 0");
+        let line: Vec<f64> = (0..n).map(|i| 100.0 + (i % 5) as f64).collect();
+        c.set_formula("fx-a", "A", "pane\t1\nplot\tline\t-\t15\t0\t0\t0\tL\n", &line, false);
+        c.render(1_800_000_000_000);
+        let pane = *c.panes.iter().find(|p| p.group != Group::Price).unwrap();
+        assert!(pane.scale.margins.1 > 0.0, "a line keeps its margin");
+    }
+
+    #[test]
+    fn a_volume_band_s_marks_go_under_the_candles_too() {
+        let mut c = chart();
+        let (band, frame, _) = marked(&mut c, "band\n");
+        assert!(band.over, "along the price pane's foot");
+        assert!((band.scale.y(0.0) as f32 - band.plot.bottom()).abs() < 0.5);
+        let price = c.panes[0].plot;
+        for k in [SNORT, HVE, LOW_Q] {
+            let (_, top, _, bottom) = bounds(&frame, k).expect("drawn");
+            assert!(top >= price.y && bottom <= price.bottom(), "{k:x}: {top}..{bottom}");
+        }
+        // Hidden, it takes its marks with it.
+        c.set_hidden("fx-tradoor.ppv");
+        let frame = c.render(1_800_000_000_000).clone();
+        assert!(bounds(&frame, SNORT).is_none());
     }
 
     #[test]
