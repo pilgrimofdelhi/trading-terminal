@@ -341,3 +341,68 @@ Owner: "Ladder and breakout are types of orders for us, not entries… rename Ru
   two columns end about level and the order preview runs full width under them. The bracket's stop and target are a
   chip and a full-width box, with what they mean on the line under them (they used to squeeze into a third column and
   wrap to three or four lines). A card with a sub-title puts it beside the title when there is room.
+
+## v8: sliders (owner: "use sliders and stuff instead of manually inserting values")
+
+Code: `web/src/trade/Slider.tsx` (the slider and the ladder's split bar), the maths in `web/src/lib/ticket-sliders.ts`
+(tested in `ticket-sliders.test.ts`), a ladder's split in `web/src/lib/ladder.ts` (`tilt`). Two layouts were mocked:
+sliders inside v7's cards, and **one plan card**, chosen: it reads as one plan with the shares directly under what
+sets them, its tracks are aligned and longer (finer drag), and it is shorter.
+
+```
+┌ MACPOWER ₹1,510.05                                   ⤡ 📌 × ┐
+│ [Buy|Sell]                         Paper ▾  MIS ▾  Limit ▾  │
+│ ┌ the plan ───────────────────────────────────────────────┐ │
+│ │ Limit price   ───────────○──────────────      [₹1,510.05]│ │  ±5 % around the last price, on the tick
+│ │               −2% −1% LTP +1% +2%                        │ │
+│ │ Risk          ────○──────────────────────      [ 0.50 %] │ │  0.10–2 %, ticks 0.25 0.5 1 1.5 2
+│ │               ₹5,000 of ₹10,00,000   lost if the stop is hit
+│ │ Stop-loss     ▒▒▒▒▒──○───────────────────      [ 1.30 ×] │ │  % / ₹ / × move; ▒ = inside one normal move
+│ │ [% ₹ ×move]   at ₹1,467.90 · −2.79% · rule   1.3×: reasonable
+│ │ Target ×      ──────────○────────────────      [  2.0 R] │ │  0.5–5R, ticks 1R 2R 3R
+│ │               at ₹1,594.35 · +5.58%                +₹9,947│ │
+│ │ Quantity      118 shares  ≈ ₹1,78,186 · set by …  [− 118 +]│ │  derived; − / + nudges (then "risk now")
+│ └─────────────────────────────────────────────────────────┘ │
+│ VolHint · exit plan · a breakout's or ladder's own cards │ Position preview · Trade summary · Advanced
+│ Order preview / review                                       │
+│ ↺ Reset   [▶ Buy 118 MACPOWER · ₹1,510.05 limit  PAPER Enter]│
+```
+
+- **One card, top to bottom: entry → risk → stop → target → quantity.** With room (the 664 px dock) one aligned grid:
+  label | track | number box, the readout under the track; under 600 px each row stacks.
+- **Every slider keeps a number box** for exact typing, in the slider's own unit (v8.1, after review: nothing typed
+  is guessed into a bigger size or a far-off stop). Marks mean what they say: `2%`, `1.5×`, `2R`, `₹1462` (a price in
+  the stop and target boxes, rupees in the risk box). A plain figure is read in the box's unit, or as a price only
+  when the unit cannot hold it: a stop at most 30 % from the entry either way (1462 in the % box of a ₹1,500 buy is
+  ₹1,462; 6 is 6 %, never a ₹6 stop), a target at most 20R. When both readings could be (18 in the % box of a ₹20
+  stock) the box asks which. **The risk box:** a plain figure is always a percent; rupees only with ₹ or Rs; outside
+  the slider's range (0.10 % to the account's top) it is refused, not clamped (5000 says "over the 2 % most … for
+  rupees, type ₹5,000"). A refused figure changes nothing, its words show under the box until the next figure or the
+  slider moves, and Enter on it stays in the ticket instead of reviewing. A price slider stretches to a limit already
+  set outside its ±5 %, so a key steps from that price.
+- **Keys:** arrows a step, Shift five, PageUp/PageDown ten, Home/End the ends (`sliderKey`); Enter still reviews.
+  `aria-valuetext` says the value in words ("Risk 0.5 percent, ₹5,000"; "Stop 1.5 times a normal day's move, at
+  ₹1,461.55"). On a coarse pointer the track and thumb grow.
+- **Stop:** the unit (%, ₹ a share, × normal move from the volatility forecast) is kept per browser; the part of the
+  track inside one normal move is shaded in every unit; the VolHint verdict moved onto the slider's readout (VolHint
+  keeps the normal move, Suggest stop, which moves the slider, and How this works). The rulebook's stop still follows
+  the entry until the stop is moved; the chart's stop line and the slider are the same value.
+- **Risk:** starts at the account's risk setting; the range grows to it if it is above 2 %. The v7 cap note shows under
+  the quantity when the largest-position cap binds. The Size by Shares / Risk % / Risk ₹ switch is gone: the shares
+  follow the risk unless nudged with − / +, which shows "Risk now ₹X (0.43%) · Size by risk again".
+- **Market regime:** with "Scale risk by market regime" on (the owner's trade setting `regimeScale`, on the server)
+  and the server's regime in force under ×1 (`/api/regime`'s `sizing`), the risk readout says
+  "0.5% × 0.6 regime = 0.3% · ₹3,000" with "Why smaller?". The risk's shares are scaled first and the largest-position
+  cap binds after (lib/regime-qty `riskShares`), the server's own sum (crates/engine `size`, `regime_qty`, tested on
+  the same vectors, crates/engine/src/regime-vectors.json), so a ticket here sizes as Auto mode's entries and the Trade
+  Plan's tickets do. A single buy so sized is sent with `regimeSized`, and the server keeps the regime with the
+  position. A ladder's risk budget is scaled.
+- **Ladder split:** a Split slider (more at the top · even · more at the bottom) with a stacked bar of each leg's share
+  (whole percents summing to 100, at least a lot a leg). Even is v7's equal split; off even the ticket sends each
+  leg's shares (`qtys`), for a gap ladder and for a range (which the server takes with its ends). Sized by risk, the
+  average a leg is checked down until the split's every-leg-stopped loss fits. It replaces the range's Equal / More
+  lower switch.
+- Unchanged: the review step and frozen order, one tag per order content, the double-click guard, the 30 s
+  no-answer rule, exit plans, a ladder's per-leg stop and target, the quick popover (its target still hidden).
+
+Checks: `scripts/trade-flows.mjs --only "ticket sliders"`; the contrast and responsive audits' `chart-ticket-sliders`.

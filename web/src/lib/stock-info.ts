@@ -159,19 +159,21 @@ export function classLine(h: Health): string {
   return [h.sector, h.industry && h.industry !== h.sector ? h.industry : null].filter(Boolean).join(' · ');
 }
 
-/** The info box's line on how the price took its results: the last reaction and the average size of the last eight. */
-export function resultsFact(events: readonly { kind: string; at: number; reaction?: number }[]): Fact | null {
+/** The info box's line on how the price took its results: the last reaction and the average size of the last eight. A results day the server estimated from a volume spike (no announced day kept) reads `est.`. */
+export function resultsFact(events: readonly { kind: string; at: number; reaction?: number; estimated?: boolean }[]): Fact | null {
   const r = events.filter((e) => e.kind === 'results' && typeof e.reaction === 'number').sort((a, b) => a.at - b.at);
   if (!r.length) return null;
   const last = r[r.length - 1]!;
   const recent = r.slice(-8);
   const avg = recent.reduce((a, e) => a + Math.abs(e.reaction!), 0) / recent.length;
   const ups = recent.filter((e) => e.reaction! > 0).length;
+  const est = recent.filter((e) => e.estimated).length;
   const day = new Date(last.at).toLocaleDateString('en-IN', { month: 'short', year: '2-digit', timeZone: 'UTC' });
+  const estNote = est ? ` ${est} of these ${est === 1 ? 'is an estimate' : 'are estimates'} (est.): no announced day is kept for the quarter, so the day of its largest volume spike in the results window is taken; not an announced date.` : '';
   return {
     label: 'Results move',
-    value: `${last.reaction! > 0 ? '+' : ''}${last.reaction!.toFixed(1)}% (${day}) · avg ±${avg.toFixed(1)}%`,
-    tip: `How the price took its results: the close before to the close the day after. The last (${day}), and the average size over the last ${recent.length}, ${ups} of them up. A big average means results days move it a lot: size down into them.`,
+    value: `${last.reaction! > 0 ? '+' : ''}${last.reaction!.toFixed(1)}% (${day}${last.estimated ? ' est.' : ''}) · avg ±${avg.toFixed(1)}%`,
+    tip: `How the price took its results: the close before to the close the day after. The last (${day}), and the average size over the last ${recent.length}, ${ups} of them up. A big average means results days move it a lot: size down into them.${estNote}`,
     tone: last.reaction! > 0 ? 'up' : 'down',
   };
 }

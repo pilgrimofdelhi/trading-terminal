@@ -89,6 +89,10 @@ pub struct AppState {
     pub edgelab: Arc<crate::edgelab::EdgeLab>,
     /// Replay mode's feed and clock (`/api/replay`, the owner's alone); absent unless `TRADOOR_REPLAY` is set.
     pub replay: Option<Arc<crate::replay::Replay>>,
+    /// NSE stocks' volatility forecasts (`/api/vol*`, the owner's alone).
+    pub vol: Arc<crate::vol::Vol>,
+    /// The setup-quality score of the screener's hits (`/api/quality*`, the owner's alone).
+    pub quality: Arc<crate::quality::Quality>,
 }
 
 /// An error with the status it answers with. The message goes to the client,
@@ -173,6 +177,8 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
     let trade = crate::trade::api::router(crate::trade::api::TradeApi { trade: state.trade.clone(), auth: auth.clone() });
     let replay = state.replay.clone().map(|r| crate::replay::router(crate::replay::ReplayApi { replay: r, auth: auth.clone() }));
     let edgelab = crate::edgelab::router(crate::edgelab::EdgeLabApi { lab: state.edgelab.clone(), auth: auth.clone() });
+    let vol = crate::vol::router(crate::vol::VolApi { vol: state.vol.clone(), auth: auth.clone() });
+    let quality = crate::quality::router(crate::quality::QualityApi { quality: state.quality.clone(), auth: auth.clone() });
     let indices = state.indices.clone();
     let screen_export = crate::screen_export::router(crate::screen_export::ExportApi { source: Arc::new(move |exchange, screen| indices.screen_export(exchange, screen)), auth: auth.clone() });
     let auto_journal = crate::journal::auto::api::router(crate::journal::auto::api::JournalApi { journal: state.auto_journal.clone(), auth });
@@ -183,6 +189,8 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
     let api = api
         .nest("/trade", trade)
         .nest("/edgelab", edgelab)
+        .nest("/vol", vol)
+        .nest("/quality", quality)
         .merge(auto_journal)
         .merge(screen_export)
         .route("/health", get(health))
@@ -273,6 +281,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/index/latest", get(indices::latest))
         .route("/screens", get(indices::screens))
         .route("/breadth", get(indices::breadth))
+        .route("/regime", get(crate::regime::get))
         .route("/stock-health", get(indices::stock_health))
         .route("/circuit", get(crate::circuit::limits))
         .route("/delivery", get(indices::delivery))
@@ -280,6 +289,8 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/calendar", get(indices::calendar))
         .route("/deals", get(indices::deals))
         .route("/sectors", get(indices::sectors))
+        .route("/sector-seasonality", get(crate::sector_season::series))
+        .route("/sector-seasonality/stocks", get(crate::sector_season::stocks))
         .route("/filings", get(indices::filings))
         .route("/chart-events", get(indices::chart_events))
         .route("/training", get(training::state))

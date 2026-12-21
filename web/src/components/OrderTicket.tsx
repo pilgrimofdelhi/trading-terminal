@@ -9,6 +9,7 @@
  */
 import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, Show } from 'solid-js';
 import { Dialog } from './Dialog';
+import { NAME, regimeReport, scaleOn, sizingRegime } from '../lib/regime';
 import { catalog } from '../lib/api';
 import { readPref, writePref } from '../lib/prefs';
 import { toast } from '../lib/toasts';
@@ -33,6 +34,7 @@ import {
   type OrderKind,
   plan,
   price,
+  regimeWords,
   ruleStop,
   rupees,
   secondsLeft,
@@ -124,6 +126,7 @@ const typing = (target: EventTarget | null): boolean => target instanceof HTMLEl
 function TicketCard(props: { ticket: Ticket; queued: number; now: number; sound: boolean; onSound(on: boolean): void }) {
   const t = props.ticket;
   const shownAt = Date.now();
+  // "Scale risk by market regime" on: the server sized the ticket by the regime already (its `regime` says so).
   const [qty, setQty] = createSignal(t.qty);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -216,6 +219,17 @@ function TicketCard(props: { ticket: Ticket; queued: number; now: number; sound:
         <Cell label="Stop" value={price(t.stop)} tone="bear" />
         <Cell label="SL-limit" value={price(t.slLimit)} tip="The stop order’s limit: if price gaps past it, the position exits with an aggressive limit" />
         <Cell label="Risk if stopped" value={`${rupees(at().riskRs)} · ${at().riskPct.toFixed(2)}% of capital`} tip="What you lose if the stop is hit" wide />
+        <Show when={t.regime}>
+          {(r) => (
+            <Cell
+              label="Market regime"
+              value={`${regimeWords(r())}${r().fullQty !== null && r().fullQty !== t.qty ? ` (${t.qty} of ${r().fullQty})` : ''}`}
+              tone={r().state === 'up' ? 'bull' : r().state === 'down' ? 'bear' : undefined}
+              tip={`Scale risk by market regime is on: in a ${NAME[r().state].toLowerCase()} market the rules sized this ticket at ${Math.round(r().multiplier * 100)}% of their usual size, as Auto mode sizes its own orders. You can still lower it.`}
+              wide
+            />
+          )}
+        </Show>
         <Cell label="Notional" value={rupees(at().notional)} tip="What the shares cost at the entry limit" />
         <Cell label="RVol" value={t.rvol === null ? '–' : `${t.rvol.toFixed(1)}×`} tone={t.rvol !== null && t.rvol >= 2 ? 'bull' : undefined} />
         <Cell
@@ -330,19 +344,33 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
   let sentTag: { key: string; tag: string } | null = null;
   /** The last send had no answer (it may have been placed): the next keeps its tag, changed or not. */
   let unsure = false;
-  const sized = () => {
+  /** The shares Size by risk gave, when the market regime scaled them: sent as such while unchanged. */
+  let regimeSized: string | null = null;
+  const sized = (mult: number | null) => {
     const s = valueOf(settings());
     const e = entry();
     const st = numOr(stop());
-    return s && e && st ? sizeByRisk(s, e, st, side()) : null;
+    return s && e && st ? sizeByRisk(s, e, st, side(), mult) : null;
   };
-  const useSize = () => {
-    const z = sized();
+  const useSize = async () => {
+    // "Scale risk by market regime" on: the server's regime in force sizes it, as it sizes Auto mode's and the tickets.
+    const got = scaleOn() && side() === 'buy' ? await regimeReport() : null;
+    const g = got?.kind === 'ok' ? sizingRegime(got.report) : null;
+    const mult = g && g.multiplier < 1 ? g.multiplier : null;
+    regimeSized = null;
+    const z = sized(mult);
     if (!z) return setNote(valueOf(settings()) ? 'Enter a price (or pick a stock with a last price) and a stop first.' : 'The trading rules have not loaded yet.');
     if (z.qty === 0) return setNote(side() === 'buy' ? 'The stop must be below the entry to size a buy.' : 'The stop must be above the entry to size a sell.');
     setQty(String(z.qty));
     const s = valueOf(settings())!;
-    setNote(`${z.qty} shares risk ${rupees(z.riskRs)} (${s.riskPct}% of ${rupees(s.capital)}), worth ${rupees(z.notional)}${z.capped ? ` — capped at ${s.maxNotionalPct}% of capital` : ''}.`);
+    const cap = z.capped ? ` — capped at ${s.maxNotionalPct}% of capital` : '';
+    if (g && mult !== null) {
+      // Sized down by the regime: said so, and sent so (the server keeps the regime with the position).
+      regimeSized = String(z.qty);
+      setNote(`${regimeWords({ ...g, fullQty: null })}: ${z.qty} shares instead of ${z.full}, risking ${rupees(z.riskRs)}, worth ${rupees(z.notional)}${cap}.`);
+    } else {
+      setNote(`${z.qty} shares risk ${rupees(z.riskRs)} (${s.riskPct}% of ${rupees(s.capital)}), worth ${rupees(z.notional)}${cap}.`);
+    }
   };
   const send = async () => {
     if (busy()) return;
@@ -352,6 +380,7 @@ function ManualTicket(props: { market?: string; onClose(): void }) {
       if (m) setMarket(m);
     }
     const o = order();
+    if (regimeSized !== null && qty() === regimeSized && o.side === 'buy') o.regimeSized = true;
     const problem = orderProblem(o);
     if (problem) return setError(problem);
     sentTag = manualTag(sentTag, o, manualTagNew, unsure);

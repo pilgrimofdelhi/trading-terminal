@@ -2887,6 +2887,9 @@ name = "tradoor-frost-script"
 version = "0.12.1"
 dependencies = [
  "tradoor-core",
+ "tradoor-edgelab",
+ "tradoor-quality",
+ "tradoor-screens",
 ]
 
 [[package]]
@@ -2940,6 +2943,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tradoor-quality"
+version = "0.12.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tradoor-core",
+ "tradoor-edgelab",
+ "tradoor-engine",
+ "tradoor-screens",
+ "tradoor-volatility",
+]
+
+[[package]]
 name = "tradoor-recorder"
 version = "0.12.1"
 dependencies = [
@@ -2954,6 +2970,15 @@ dependencies = [
  "tradoor-limits",
  "tradoor-store",
  "tradoor-venues",
+]
+
+[[package]]
+name = "tradoor-regime"
+version = "0.12.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tradoor-core",
 ]
 
 [[package]]
@@ -3012,9 +3037,12 @@ dependencies = [
  "tradoor-engine",
  "tradoor-frost-script",
  "tradoor-limits",
+ "tradoor-quality",
+ "tradoor-regime",
  "tradoor-screens",
  "tradoor-store",
  "tradoor-venues",
+ "tradoor-volatility",
  "zip",
 ]
 
@@ -3057,6 +3085,14 @@ dependencies = [
  "serde_json",
  "tradoor-codec",
  "tradoor-core",
+]
+
+[[package]]
+name = "tradoor-volatility"
+version = "0.12.1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

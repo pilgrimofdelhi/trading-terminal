@@ -62,8 +62,9 @@ pub fn capabilities() -> Capabilities {
             // No limit known: the docs say "the last 5 years"; in practice 5m
             // bars begin on 2017-04-03, daily ones in 2002 (RELIANCE). 0: as far as it has.
             depth_days: 0,
-            // Data APIs allow 5 a second; the `dhan` bucket gives the server 2.
-            per_sec: 2.0,
+            // Data APIs allow 5 a second; the `dhan` bucket gives the server 4
+            // (half that for a while after a "too many").
+            per_sec: 4.0,
         }),
         account_read: true,
         orders: false,

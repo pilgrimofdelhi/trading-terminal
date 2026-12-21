@@ -125,6 +125,10 @@ pub struct Settings {
     /// An unconfirmed ticket expires after this (at most 600 s: a confirm is
     /// checked again against the price, but a ticket should not outlive its bar by much).
     pub ticket_ttl_sec: u32,
+    /// "Scale risk by market regime": the risk's shares × the regime's
+    /// multiplier (×1 uptrend, ×0.6 choppy, ×0.3 downtrend) on every entry the
+    /// rules size: Auto mode's own, tickets, and the web's Size by risk. Off unless turned on.
+    pub regime_scale: bool,
 }
 
 impl Default for Settings {
@@ -160,6 +164,7 @@ impl Default for Settings {
             mtf_max_capital_x: 2.5,
             gap_pct: 5.0,
             ticket_ttl_sec: 120,
+            regime_scale: false,
         }
     }
 }
@@ -269,7 +274,7 @@ mod tests {
             "entryLimitPct": 0.1, "minStopPct": 1.0, "atrStopMult": 0.5, "slLimitGapPct": 0.5,
             "partialAtPct": 4.0, "partialFrac": 0.5, "trailEma": 24, "trailAtrMult": 1.0,
             "reviewAt": "15:00", "squareOff": "15:15", "carryMinR": 1.0, "carryTopRangePct": 30.0, "eventDays": 3,
-            "marketSma": 50, "marketMaxDropPct": 1.0, "mtfMaxCapitalX": 2.5, "gapPct": 5.0, "ticketTtlSec": 120
+            "marketSma": 50, "marketMaxDropPct": 1.0, "mtfMaxCapitalX": 2.5, "gapPct": 5.0, "ticketTtlSec": 120, "regimeScale": false
         });
         assert_eq!(json, want);
     }

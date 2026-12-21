@@ -183,8 +183,9 @@ impl Bucket {
             Blofin => 500.0,
             Bitunix | Hashkey | Orderly | Nado => 300.0,
             Lighter => 240.0,
-            // Five a second for data APIs; four here, so the server's half is two.
-            Dhan => 240.0,
+            // Five a second for data APIs (docs/brokers/dhan-api.md §8.1). Only the server asks
+            // Dhan: its share here is `Bucket::server_share`'s 80%, four a second.
+            Dhan => 300.0,
             // One a second, and a second call within ~300 ms is refused (2026-12-14).
             DhanQuote => 60.0,
             // Twenty a second for non-trading APIs; ten here, so the server's half is five.
@@ -196,9 +197,19 @@ impl Bucket {
     /// and a burst of the usual two seconds' worth would be refused.
     fn burst(self) -> Option<f64> {
         match self {
-            Bucket::Dhan => Some(2.0),
+            // One: no second ever holds more than five (one piled up, four refilled).
+            Bucket::Dhan => Some(1.0),
             Bucket::DhanQuote => Some(1.0),
             Bucket::DhanAccount => Some(5.0),
+            _ => None,
+        }
+    }
+
+    /// The server's share of an allowance no other process asks (Dhan's charts), in place of
+    /// its role's half: the rest of it is headroom for the clock's slips.
+    fn server_share(self) -> Option<f64> {
+        match self {
+            Bucket::Dhan => Some(0.8),
             _ => None,
         }
     }
@@ -371,6 +382,10 @@ const REFUSED_MS: i64 = 60_000;
 const BAN_MS: i64 = 600_000;
 const MAX_REFUSED_MS: i64 = 3_600_000;
 const MAX_BAN_MS: i64 = 86_400_000;
+/// A bucket counted by the second (`Bucket::burst`) goes at half its pace after each 429,
+/// down to an eighth, and back up a step (doubling) every `RECOVER_MS` without one.
+const SLOWEST: f64 = 0.125;
+const RECOVER_MS: i64 = 60_000;
 
 #[derive(Debug)]
 struct Slot {
@@ -380,23 +395,45 @@ struct Slot {
     paused_until: i64,
     /// Refusals in a row, each doubling the next pause.
     strikes: u32,
+    /// The part of the pace it goes at (1: all of it), halved by a 429 where the bucket is
+    /// counted by the second, and since when it went so.
+    pace: f64,
+    pace_at: i64,
 }
 
 /// Every bucket's room for one process.
 #[derive(Debug)]
 pub struct Book {
     share: f64,
+    /// The process's role, when named (`for_role`): the server's share of Dhan differs.
+    role: Option<Role>,
     slots: Mutex<HashMap<Bucket, Slot>>,
 }
 
 impl Book {
     pub fn new(share: f64) -> Self {
-        Self { share, slots: Mutex::new(HashMap::new()) }
+        Self { share, role: None, slots: Mutex::new(HashMap::new()) }
+    }
+
+    /// A role's book: its share, and the server's own allowances (`Bucket::server_share`).
+    pub fn for_role(role: Role) -> Self {
+        Self { role: Some(role), ..Self::new(role.share()) }
     }
 
     /// This process's units a minute at `bucket`.
     pub fn budget(&self, bucket: Bucket) -> f64 {
-        bucket.per_minute() * self.share
+        let share = match (bucket.server_share(), self.role) {
+            (Some(s), Some(Role::Server)) => s,
+            // Should another process ever ask it: a twentieth each, all three under the allowance.
+            (Some(_), Some(_)) => 0.05,
+            _ => self.share,
+        };
+        bucket.per_minute() * share
+    }
+
+    /// The part of `bucket`'s pace it goes at now (1: all of it; less after a 429).
+    pub fn pace(&self, bucket: Bucket, now: i64) -> f64 {
+        self.with(bucket, now, |slot, _, _| slot.pace)
     }
 
     /// The most room that piles up unused: two seconds of it, as OKX counts
@@ -411,8 +448,13 @@ impl Book {
     fn with<T>(&self, bucket: Bucket, now: i64, f: impl FnOnce(&mut Slot, f64, f64) -> T) -> T {
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         let capacity = self.capacity(bucket);
-        let rate = self.budget(bucket) / 60_000.0;
-        let slot = slots.entry(bucket).or_insert(Slot { tokens: capacity, at: now, paused_until: 0, strikes: 0 });
+        let slot = slots.entry(bucket).or_insert(Slot { tokens: capacity, at: now, paused_until: 0, strikes: 0, pace: 1.0, pace_at: now });
+        // Back up a step every `RECOVER_MS` without a refusal, from the pause's end.
+        while slot.pace < 1.0 && now - slot.pace_at.max(slot.paused_until) >= RECOVER_MS {
+            slot.pace = (slot.pace * 2.0).min(1.0);
+            slot.pace_at = slot.pace_at.max(slot.paused_until) + RECOVER_MS;
+        }
+        let rate = self.budget(bucket) * slot.pace / 60_000.0;
         if now > slot.at {
             slot.tokens = (slot.tokens + (now - slot.at) as f64 * rate).min(capacity);
             slot.at = now;
@@ -448,6 +490,10 @@ impl Book {
                 let ms = (said.max(least) << (slot.strikes - 1).min(10)).min(most).max(said);
                 slot.paused_until = slot.paused_until.max(now + ms);
                 slot.tokens = slot.tokens.min(0.0);
+                if !ban && bucket.burst().is_some() {
+                    slot.pace = (slot.pace / 2.0).max(SLOWEST);
+                    slot.pace_at = now;
+                }
                 ms
             });
             if ban {
@@ -487,13 +533,13 @@ static BOOK: OnceLock<(Role, Book)> = OnceLock::new();
 /// Name this process's role, once, before its first request. A process that
 /// never does gets a backfill's small share.
 pub fn init(role: Role) {
-    if BOOK.set((role, Book::new(role.share()))).is_err() {
+    if BOOK.set((role, Book::for_role(role))).is_err() {
         tracing::warn!(?role, "tradoor_limits::init called twice; the first role stands");
     }
 }
 
 fn book() -> &'static (Role, Book) {
-    BOOK.get_or_init(|| (Role::Backfill, Book::new(Role::Backfill.share())))
+    BOOK.get_or_init(|| (Role::Backfill, Book::for_role(Role::Backfill)))
 }
 
 pub fn now_ms() -> i64 {
@@ -629,19 +675,25 @@ mod tests {
         assert!((50..=56).contains(&sent), "{sent} in ten seconds");
     }
 
+    /// Chart requests sent at once when they may, every 10 ms over `ms`: their times.
+    fn dhan_sends(book: &Book, from: i64, ms: i64) -> Vec<i64> {
+        (0..ms / 10).map(|i| from + i * 10).filter(|&now| book.reserve(Bucket::Dhan, 1.0, now, 0) == Ok(0)).collect()
+    }
+
     #[test]
     fn dhan_goes_by_the_second() {
-        // The server's half: two chart requests a second, never a burst past two.
-        let book = Book::new(Role::Server.share());
-        let mut sent = 0;
-        let mut now = T;
-        while now < T + 10_000 {
-            if let Ok(0) = book.reserve(Bucket::Dhan, 1.0, now, 0) {
-                sent += 1;
-            }
-            now += 10;
+        // The server's own: four chart requests a second, and no second ever past Dhan's five.
+        let book = Book::for_role(Role::Server);
+        let sent = dhan_sends(&book, T, 10_000);
+        assert!((40..=42).contains(&sent.len()), "{} in ten seconds", sent.len());
+        for (i, &t) in sent.iter().enumerate() {
+            let in_second = sent[i..].iter().take_while(|&&u| u < t + 1_000).count();
+            assert!(in_second <= 5, "{in_second} within a second of {t}");
         }
-        assert!((20..=22).contains(&sent), "{sent} in ten seconds");
+        // Another process (none asks Dhan) keeps its role's share: together under five.
+        let other = Book::for_role(Role::Backfill);
+        assert!(book.budget(Bucket::Dhan) + other.budget(Bucket::Dhan) + Book::for_role(Role::Recorder).budget(Bucket::Dhan) < 300.0);
+        assert_eq!(Book::for_role(Role::Server).budget(Bucket::DhanAccount), Book::new(Role::Server.share()).budget(Bucket::DhanAccount), "account reads as before");
         assert_eq!(book.reserve(Bucket::DhanQuote, 1.0, T, 0), Ok(0));
         assert!(book.reserve(Bucket::DhanQuote, 1.0, T + 300, 0).is_err(), "a second quote within the second waits");
         assert!(book.reserve(Bucket::DhanQuote, 1.0, T + 300, 5_000).unwrap() >= 1_000);
@@ -700,6 +752,36 @@ mod tests {
         let second = book.reserve(b, 1.0, T, 10_000).unwrap();
         assert!(first > 0 && second > first, "{first} {second}");
         assert!(book.reserve(b, 1.0, T, 0).is_err(), "no patience, no room: refused, nothing taken");
+    }
+
+    #[test]
+    fn a_dhan_429_halves_the_pace_and_it_comes_back_gradually() {
+        let book = Book::for_role(Role::Server);
+        let per_10s = |from| dhan_sends(&book, from, 10_000).len();
+        assert_eq!(book.pace(Bucket::Dhan, T), 1.0);
+        book.heard(Bucket::Dhan, 429, None, None, T);
+        assert_eq!(book.pace(Bucket::Dhan, T), 0.5);
+        assert!(book.reserve(Bucket::Dhan, 1.0, T + 1_000, 0).is_err(), "paused first");
+        // After the pause: two a second, not four.
+        let after = T + REFUSED_MS;
+        let n = per_10s(after);
+        assert!((19..=22).contains(&n), "{n} in ten seconds at half the pace");
+        // Another 429: a quarter, never below an eighth.
+        book.heard(Bucket::Dhan, 429, None, None, after + 10_000);
+        assert_eq!(book.pace(Bucket::Dhan, after + 10_000), 0.25);
+        for k in 0..5 {
+            book.heard(Bucket::Dhan, 429, None, None, after + 20_000 + k);
+        }
+        assert_eq!(book.pace(Bucket::Dhan, after + 30_000), SLOWEST);
+        // Back up a step each quiet minute from the pause's end: an eighth, a quarter, a half, all.
+        let end = book.paused_until(Bucket::Dhan, after + 30_000).unwrap();
+        assert_eq!(book.pace(Bucket::Dhan, end + RECOVER_MS - 1), SLOWEST);
+        assert_eq!(book.pace(Bucket::Dhan, end + RECOVER_MS), 0.25);
+        assert_eq!(book.pace(Bucket::Dhan, end + 2 * RECOVER_MS), 0.5);
+        assert_eq!(book.pace(Bucket::Dhan, end + 3 * RECOVER_MS + 5_000), 1.0);
+        // A bucket not counted by the second keeps its pace (the pause is its backing off).
+        book.heard(Bucket::BinanceFutures, 429, None, None, T);
+        assert_eq!(book.pace(Bucket::BinanceFutures, T), 1.0);
     }
 
     #[test]

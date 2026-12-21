@@ -264,6 +264,8 @@ pub struct Input {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stmt {
     Pane(bool),
+    /// `pane volume`: in the price pane's volume band, along its foot, on a scale of its own.
+    Band,
     /// Where the table sits: down (0 top, 1 middle, 2 bottom) and across (0 left, 1 centre, 2 right).
     Table(u8, u8),
     Input(Input),
@@ -450,7 +452,8 @@ impl Parser {
             return match self.bump() {
                 Tok::Word(w) if w == "own" => Ok(Stmt::Pane(true)),
                 Tok::Word(w) if w == "price" => Ok(Stmt::Pane(false)),
-                _ => Err(Error::at(self.was(), "pane own or pane price")),
+                Tok::Word(w) if w == "volume" => Ok(Stmt::Band),
+                _ => Err(Error::at(self.was(), "pane own, pane price or pane volume")),
             };
         }
         if self.is_word("table") && !matches!(self.toks.get(self.i + 1), Some((Tok::Sign(_), _))) {

@@ -687,9 +687,9 @@ export function App() {
         <span class="spacer" />
         <button
           class="item icon"
-          data-tip="Save a picture of the whole workspace (PNG): the browser asks to share a tab — pick this one"
+          data-tip="Save a sharp picture of the whole workspace (PNG, 4K across)"
           aria-label={tl('Save a picture of the workspace')}
-          onClick={() => void import('../lib/workspace-shot').then((m) => m.shootWorkspace()).catch((e) => e?.name !== 'NotAllowedError' && toast({ tone: 'warn', title: tl('Workspace picture not saved'), body: String(e?.message ?? e) }))}
+          onClick={() => void import('../lib/workspace-shot').then((m) => m.shootWorkspace()).catch((e) => toast({ tone: 'warn', title: tl('Workspace picture not saved'), body: String(e?.message ?? e) }))}
         >
           <Icon name="camera" size={13} />
         </button>

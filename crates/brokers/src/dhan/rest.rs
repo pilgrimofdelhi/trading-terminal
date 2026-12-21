@@ -287,8 +287,8 @@ impl Rest {
         let token = self.tokens.current().ok_or(BrokerError::Auth { expired: false })?;
         let url = format!("{}{path}", self.base);
         let mut req = match body {
-            Some(body) => self.http.post(url).header("content-type", "application/json").body(body.to_string()),
-            None => self.http.get(url),
+            Some(body) => self.http.post(&url).header("content-type", "application/json").body(body.to_string()),
+            None => self.http.get(&url),
         }
         .header("access-token", token.expose())
         .header("accept", "application/json");
@@ -307,6 +307,11 @@ impl Rest {
             || (body.is_none() && text.trim_start().starts_with('{') && text.contains("\"errorCode\""));
         if !(200..300).contains(&status) || failed {
             let e = error_of(status, &text, self.backoff_ms << attempt.min(10));
+            // Dhan's "too many" (805, DH-904, RL001) under another status than 429: the
+            // limiter slows down for it as for a 429 (it has heard a 429 itself).
+            if matches!(e, BrokerError::RateLimited { .. }) && status != 429 {
+                tradoor_limits::told_to_wait(&url);
+            }
             // DH-907 ("no data") is how an empty holdings list may answer: not worth a warning.
             let quiet = matches!(&e, BrokerError::RateLimited { .. }) || matches!(&e, BrokerError::Upstream { code, .. } if code == NO_DATA);
             if !quiet {

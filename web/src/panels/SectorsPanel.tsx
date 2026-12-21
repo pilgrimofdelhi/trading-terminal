@@ -5,7 +5,7 @@
  * stocks above their 50-day average. A tile chosen lists its stocks, best
  * first; a stock opens on the linked chart.
  */
-import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
+import { createMemo, createResource, createSignal, For, lazy, Show, Suspense } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { MarketLogo } from '../lib/exchanges';
 import type { Health } from '../lib/holdings';
@@ -15,6 +15,9 @@ import type { SectorsPanelState } from '../workspace/model';
 import { marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { tl } from '../lib/i18n';
 import { RotationChart } from '../components/RotationChart';
+
+// Loaded when first shown: its table, maths and styles are this view's alone.
+const SectorSeason = lazy(() => import('./SectorSeason'));
 
 interface Group {
   kind: 'sector' | 'industry' | 'theme';
@@ -96,6 +99,7 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
   return (
     <div class="panelcol sx">
       <div class="toolbar">
+        <Show when={!props.panel.season}>
         <Segmented
           items={[
             { id: 'sector', label: tl('Sectors'), tip: 'NSE’s 22 sectors' },
@@ -105,11 +109,15 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
           value={props.panel.view}
           onChange={(view) => patchPanel(props.panel.id, { view, chosen: '' })}
         />
-        <Show when={!props.panel.rotation}>
+        </Show>
+        <Show when={!props.panel.rotation && !props.panel.season}>
           <Segmented items={METRICS.map((m) => ({ id: m.id, label: m.label, tip: m.tip }))} value={props.panel.metric} onChange={(metric) => patchPanel(props.panel.id, { metric })} />
         </Show>
-        <button class="tb" classList={{ on: !!props.panel.rotation }} data-tip="Sector rotation: which groups are leading, weakening, lagging or improving against NIFTY, with their last 6 weeks’ path" onClick={() => patchPanel(props.panel.id, { rotation: !props.panel.rotation || undefined })}>
+        <button class="tb" classList={{ on: !!props.panel.rotation }} data-tip="Sector rotation: which groups are leading, weakening, lagging or improving against NIFTY, with their last 6 weeks’ path" onClick={() => patchPanel(props.panel.id, { rotation: !props.panel.rotation || undefined, season: undefined })}>
           {tl('Rotation')}
+        </button>
+        <button class="tb" classList={{ on: !!props.panel.season }} data-tip="Seasonality: how each sector, industry, theme or NSE sector index did every year, quarter and month, ranked against the others, NIFTY 50 underneath" onClick={() => patchPanel(props.panel.id, { season: !props.panel.season || undefined, rotation: undefined })}>
+          {tl('Seasonality')}
         </button>
         <span class="spacer" />
         <button
@@ -124,12 +132,17 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
           <Icon name="reset" size={13} />
         </button>
       </div>
+      <Show when={props.panel.season}>
+        <Suspense fallback={<div class="empty">{tl('Loading')}</div>}>
+          <SectorSeason panel={props.panel} refresh={tick()} onOpen={open} />
+        </Suspense>
+      </Show>
       <Show when={props.panel.rotation}>
         <Show when={props.panel.view !== 'industry'} fallback={<div class="empty">{tl('Rotation is drawn for Sectors and Themes: 190 industries would be unreadable.')}</div>}>
           <RotationChart kind={props.panel.view as 'sector' | 'theme'} names={(got()?.[0] ?? []).filter((g) => g.kind === props.panel.view).map((g) => g.name)} onOpen={open} />
         </Show>
       </Show>
-      <div class="sc-list" style={{ display: props.panel.rotation ? 'none' : undefined }}>
+      <div class="sc-list" style={{ display: props.panel.rotation || props.panel.season ? 'none' : undefined }}>
         <Show when={!failed()} fallback={<div class="empty warn">{tl('Sectors not loaded:')} {failed()}</div>}>
           <Show when={got()} fallback={<div class="empty">{tl('Reading the sectors')}</div>}>
             <div class="sx-grid">

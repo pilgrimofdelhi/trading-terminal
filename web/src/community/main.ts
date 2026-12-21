@@ -47,9 +47,9 @@ const OWN_SOURCES = import.meta.glob<string>('../../../crates/frost-script/sourc
 /** An example in the editor rather than one of the built-ins. */
 const NOT_BUILT_IN = new Set(['ema200']);
 /** The timeframe each is best seen on; the rest on the hour. */
-const OWN_TIMEFRAMES: Record<string, string> = { sessions: '15m', vwap: '15m', moon: '1d', ichimoku: '4h', swingmap: '4h', fvg: '4h', delivery: '1d' };
+const OWN_TIMEFRAMES: Record<string, string> = { sessions: '15m', vwap: '15m', moon: '1d', ichimoku: '4h', swingmap: '4h', fvg: '4h', delivery: '1d', ppv: '1d' };
 /** The market each is seen on, where not Bitcoin: Delivery % reads an NSE stock's. */
-const OWN_MARKETS: Record<string, string> = { delivery: 'index:RELIANCE_NS' };
+const OWN_MARKETS: Record<string, string> = { delivery: 'index:RELIANCE_NS', ppv: 'index:RELIANCE_NS' };
 
 function ownScripts(): Full[] {
   return Object.entries(OWN_SOURCES)

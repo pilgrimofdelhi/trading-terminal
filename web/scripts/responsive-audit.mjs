@@ -62,6 +62,7 @@ const PANELS = [
   // The price pane maximized over RSI and MACD: its Restore button shown at the pane's top right, their values in the main legend.
   ['chart-panemax', { type: 'chart', studies: 'rsi:14,macd:12:26:9', legendShut: false, paneMax: 'price' }],
   ['chart-pine', { type: 'chart', studies: 'fx-tradoor.emaribbon,fx-tradoor.dpz,fx-tradoor.rsiribbon,fx-tradoor.trendstrength' }],
+  ['chart-expmove', { type: 'chart', studies: 'fx-tradoor.expmove', legendShut: false }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: LONG_WATCHLIST }],
@@ -70,7 +71,9 @@ const PANELS = [
   ['watchlist-sorted', { type: 'watchlist', markets: LONG_WATCHLIST, flags: WL_FLAGS, view: 'flat', sort: { col: 'sym', dir: -1 }, _doc: WL_DOC }],
   ['screener', { type: 'screener', exchange: 'nse', screen: 'minervini' }],
   ['screener-picks', { type: 'screener', exchange: 'nse', screen: 'top-picks' }],
+  ['screener-noquality', { type: 'screener', exchange: 'nse', screen: 'empty' }],
   ['breadth', { type: 'breadth', exchange: 'nse' }],
+  ['regime', { type: 'regime' }],
   ['sectors', { type: 'sectors' }],
   ['sectors-rotation', { type: 'sectors', rotation: true }],
   ['holdings-dhan', { type: 'holdings', source: 'dhan' }],
@@ -403,6 +406,11 @@ const SCENES = [
   }, { doc: WL_BESIDE }],
   // A chart's own settings, from the gear by the A and L buttons, every tab; and the chart's right-click menu that opens them too.
   ['chart-settings', '.dialog.cs-dialog', click('.chartcol .cs-gear'), { doc: workspaceWith({ type: 'chart' }) }],
+  // The Market Regime panel with "How this works" open: its check and the model's tables.
+  ['regime-how', '.rg', click('.rg-how > summary'), { doc: workspaceWith({ type: 'regime' }) }],
+  // Setup quality: Edge Lab's Quality filter view; Stock 360's line with "How this works" open.
+  ['edgelab-quality', '.q-filter', click('.el-qswitch button:nth-child(2)'), { doc: workspaceWith({ type: 'edgelab', tab: 'results' }) }],
+  ['stock360-quality', '.q-360', click('.q-360 .q-how > summary'), { doc: workspaceWith({ type: 'stock360' }) }],
   // The colour picker over a chart's settings, a colour being added to My colours: on the screen, never off its side.
   ['colour-picker', '.cpop', async (page) => {
     await click('.chartcol .cs-gear')(page);
@@ -433,11 +441,25 @@ const SCENES = [
   // quick order popover the buttons open first, and the ticket dragged off its dock.
   ['chart-ticket', '.ct-dock', fullTicket(), { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-lines', '.chartcol', fullTicket(), { doc: workspaceWith({ type: 'chart' }) }],
+  // Its volatility line (trade/VolHint) with "How this works" open.
+  ['chart-ticket-vol', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-vol-how summary').click({ timeout: 4000 });
+    await page.waitForTimeout(500);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
   ['chart-ticket-review', '.ct-dock', async (page) => {
     await fullTicket()(page);
-    await page.locator('.ct-dock .ct-r', { hasText: '2R' }).first().click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="target"] .ct-add').first().click({ timeout: 4000 });
     await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
     await page.waitForTimeout(600);
+  }, { doc: workspaceWith({ type: 'chart' }) }],
+  // The plan's sliders (v8): the stop in normal days' moves, a target at 2R, the quantity nudged.
+  ['chart-ticket-sliders', '.ct-dock', async (page) => {
+    await fullTicket()(page);
+    await page.locator('.ct-dock .ct-sl-units button', { hasText: '× move' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="target"] .ct-add').click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="qty"] .ct-pm').last().click({ timeout: 4000 });
+    await page.waitForTimeout(300);
   }, { doc: workspaceWith({ type: 'chart' }) }],
   // Sized at 2% of capital, held back by the largest position: the cap's note in the Quantity card (v7).
   ['chart-ticket-capped', '.ct-dock', async (page) => {

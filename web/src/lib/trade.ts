@@ -13,6 +13,7 @@ import { createSignal } from 'solid-js';
 import { sessionAt } from './market-clock';
 import { tickerSymbol } from './mtf';
 import { authHeaders } from './owner';
+import { riskShares } from './regime-qty';
 import { everyVisible } from './visible-poll';
 import type { ExitPlanSpec, ExitPlanState, PresetInfo } from './exit-plan';
 import type { EntrySpec } from './ladder';
@@ -117,6 +118,35 @@ export interface Plan {
   items: PlanItem[];
 }
 
+/** What the market regime did to an entry's size (the server's audit trail): which, how likely, by how much, and the rules' shares before it. */
+export interface RegimeTag {
+  state: 'up' | 'choppy' | 'down';
+  probability: number;
+  multiplier: number;
+  /** Null where the web sized it (a manual order). */
+  fullQty: number | null;
+}
+
+const REGIME_NAMES = { up: 'Uptrend', choppy: 'Choppy', down: 'Downtrend' } as const;
+
+/** A regime tag as the server sends it, or null. */
+export function parseRegimeTag(v: unknown): RegimeTag | null {
+  if (!isObj(v)) return null;
+  const state = v.state === 'up' || v.state === 'choppy' || v.state === 'down' ? v.state : null;
+  const m = typeof v.multiplier === 'number' && Number.isFinite(v.multiplier) ? v.multiplier : null;
+  if (!state || m === null) return null;
+  return { state, probability: typeof v.probability === 'number' && Number.isFinite(v.probability) ? v.probability : 0, multiplier: m, fullQty: typeof v.fullQty === 'number' && Number.isFinite(v.fullQty) ? v.fullQty : null };
+}
+
+/** "Regime: Choppy ×0.6", in plain words. */
+export const regimeWords = (g: RegimeTag): string => `Regime: ${REGIME_NAMES[g.state]} ×${Number(g.multiplier.toFixed(2))}`;
+
+/** The longer line for a tip: "Regime: Choppy ×0.6 — sized down by the market regime (1,090 of 1,818 shares; 71% likely)". */
+export function regimeTip(g: RegimeTag, qty?: number): string {
+  const of = g.fullQty !== null && qty !== undefined && g.fullQty !== qty ? `${qty.toLocaleString('en-IN')} of ${g.fullQty.toLocaleString('en-IN')} shares; ` : '';
+  return `${regimeWords(g)}: sized by the market regime (${of}${Math.round(g.probability * 100)}% likely)`;
+}
+
 export interface Ticket {
   id: string;
   market: string;
@@ -135,6 +165,8 @@ export interface Ticket {
   product?: 'intraday' | 'mtf';
   created: number;
   expires: number;
+  /** Sized down by the market regime: the server's sizing, already in `qty`. */
+  regime?: RegimeTag | null;
 }
 
 export interface Position {
@@ -170,6 +202,8 @@ export interface Position {
   /** A rung of a ladder of independent rungs: its own trade, with its own stop and target. */
   ladderId?: string;
   rung?: number;
+  /** Sized by the market regime ("Scale risk by market regime" on). */
+  regime?: RegimeTag | null;
 }
 
 /** A filled rung's own stop order, at its ladder position's one stop price. */
@@ -281,6 +315,8 @@ export interface ManualOrder {
   exitPlan?: ExitPlanSpec;
   /** A breakout or a scale-in ladder (docs/design/entries.md): the server sets the kind and prices from it. */
   entry?: EntrySpec;
+  /** The shares are Size by risk's scaled by the market regime: the server keeps the regime with the position. */
+  regimeSized?: boolean;
 }
 
 /** A breakout armed or working (`GET /api/trade/entries`). */
@@ -429,6 +465,7 @@ export function parseTickets(raw: unknown): Ticket[] {
       reason: text(o.reason),
       created: epochMs(o.created),
       expires: epochMs(o.expires),
+      regime: parseRegimeTag(o.regime),
     };
   }).filter((t) => t.id);
 }
@@ -472,6 +509,7 @@ export function parsePositions(raw: unknown): Position[] {
       ...(o.manual === true ? { manual: true } : {}),
       ...(Array.isArray(o.stops) ? { stops: parseRungStops(o.stops) } : {}),
       ...(typeof o.ladderId === 'string' && typeof o.rung === 'number' ? { ladderId: o.ladderId, rung: o.rung } : {}),
+      ...(isObj(o.regime) ? { regime: parseRegimeTag(o.regime) } : {}),
     };
   }).filter((p) => p.id);
 }
@@ -917,14 +955,15 @@ export const liveTickets = (all: readonly Ticket[], answered: ReadonlySet<string
  * "Size by risk": how many shares put `riskPct` of capital at risk between the
  * entry and the stop, capped so the position is worth at most `maxNotionalPct`
  * of capital. Zero where the stop is not below the entry (a buy) or above it (a sell).
+ * With a regime `multiplier` (the switch on, one in force): the risk's shares
+ * scaled first, then the cap, as the server sizes (lib/regime-qty); `full` is
+ * the shares without it.
  */
-export function sizeByRisk(s: Pick<TradeSettings, 'capital' | 'riskPct' | 'maxNotionalPct'>, entry: number, stop: number, side: 'buy' | 'sell' = 'buy'): { qty: number; riskRs: number; notional: number; capped: boolean } {
+export function sizeByRisk(s: Pick<TradeSettings, 'capital' | 'riskPct' | 'maxNotionalPct'>, entry: number, stop: number, side: 'buy' | 'sell' = 'buy', multiplier: number | null = null): { qty: number; riskRs: number; notional: number; capped: boolean; full: number } {
   const perShare = side === 'buy' ? entry - stop : stop - entry;
-  if (!(entry > 0) || !(perShare > 0) || !(s.capital > 0)) return { qty: 0, riskRs: 0, notional: 0, capped: false };
-  const byRisk = Math.floor((s.capital * s.riskPct) / 100 / perShare);
-  const byNotional = Math.floor((s.capital * s.maxNotionalPct) / 100 / entry);
-  const qty = Math.max(0, Math.min(byRisk, byNotional));
-  return { qty, riskRs: qty * perShare, notional: qty * entry, capped: byNotional < byRisk };
+  if (!(entry > 0) || !(perShare > 0) || !(s.capital > 0)) return { qty: 0, riskRs: 0, notional: 0, capped: false, full: 0 };
+  const z = riskShares((s.capital * s.riskPct) / 100, perShare, entry, (s.capital * s.maxNotionalPct) / 100, multiplier);
+  return { qty: z.qty, riskRs: z.qty * perShare, notional: z.qty * entry, capped: z.capped, full: z.full };
 }
 
 /**

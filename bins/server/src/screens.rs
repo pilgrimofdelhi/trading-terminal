@@ -57,17 +57,26 @@ pub struct BreadthDay {
 }
 
 
+/// The days after a 52-week high that the regime's check scores it on (crates/regime).
+pub const HIT_AHEAD: usize = 20;
+
 /// Every stock's last bars, kept as the days go by, and the breadth counted from them.
 #[derive(Default)]
 pub struct Tracker {
     bars: HashMap<usize, VecDeque<Bar>>,
     pub breadth: Vec<BreadthDay>,
+    /// The last 20 days' liquid stocks at a new 52-week high, with their close: waiting for the 20th day after.
+    waiting: VecDeque<Vec<(usize, f64)>>,
+    /// Each day with stocks at a new 52-week high: the day, how many were still traded 20
+    /// trading days on, and their mean return by then in percent (the regime's check).
+    pub hits: Vec<(i64, u32, f64)>,
 }
 
 impl Tracker {
     /// One day's bars, a stock's key with each: kept, and the day's breadth counted.
     pub fn add_day(&mut self, day: i64, bars: &[(usize, Bar)]) {
         let mut b = BreadthDay { day, ..Default::default() };
+        let mut highs_today = Vec::new();
         for &(key, bar) in bars {
             let kept = self.bars.entry(key).or_default();
             kept.push_back(bar);
@@ -109,7 +118,11 @@ impl Tracker {
             }
             if n > YEAR {
                 let before = &s[n - YEAR..n - 1];
-                b.highs += u32::from(bar.high > before.iter().map(|x| x.high).fold(f64::MIN, f64::max));
+                let high = bar.high > before.iter().map(|x| x.high).fold(f64::MIN, f64::max);
+                b.highs += u32::from(high);
+                if high {
+                    highs_today.push((key, c));
+                }
                 b.lows += u32::from(bar.low < before.iter().map(|x| x.low).fold(f64::MAX, f64::min));
                 let year = &s[n - YEAR..];
                 b.of52 += 1;
@@ -119,6 +132,25 @@ impl Tracker {
         }
         if b.stocks > 0 {
             self.breadth.push(b);
+            self.score_highs(bars, highs_today);
+        }
+    }
+
+    /// Today's 52-week highs kept; those of 20 trading days ago scored on today's closes.
+    fn score_highs(&mut self, bars: &[(usize, Bar)], today: Vec<(usize, f64)>) {
+        self.waiting.push_back(today);
+        if self.waiting.len() <= HIT_AHEAD {
+            return;
+        }
+        let then = self.waiting.pop_front().unwrap_or_default();
+        if then.is_empty() {
+            return;
+        }
+        let closes: HashMap<usize, f64> = bars.iter().map(|(k, b)| (*k, b.close)).collect();
+        let back = self.breadth.len().checked_sub(HIT_AHEAD + 1).map(|i| self.breadth[i].day);
+        let rets: Vec<f64> = then.iter().filter_map(|(k, c)| closes.get(k).map(|now| (now / c - 1.0) * 100.0)).filter(|r| r.is_finite()).collect();
+        if let (Some(at), false) = (back, rets.is_empty()) {
+            self.hits.push((at, rets.len() as u32, rets.iter().sum::<f64>() / rets.len() as f64));
         }
     }
 
@@ -246,6 +278,23 @@ mod tests {
         let last = t.breadth.last().unwrap();
         assert_eq!((last.day, last.stocks, last.advancing, last.up4), (2, 1, 1, 1), "the illiquid stock is not counted");
         assert!(t.bars_on(1, 2).is_some() && t.bars_on(1, 1).is_none());
+    }
+
+    #[test]
+    fn a_52_week_high_is_scored_20_days_on() {
+        let mut t = Tracker::default();
+        // One stock up 0.4% a day: a new 52-week high every day once it has a year behind it.
+        let n = 320i64;
+        for day in 0..n {
+            let c = 100.0 * 1.004f64.powi(day as i32);
+            t.add_day(day, &[(1, Bar { day, open: c, high: c, low: c, close: c, volume: 100_000.0 })]);
+        }
+        let first_high = t.breadth.iter().find(|b| b.highs > 0).unwrap().day;
+        assert_eq!(t.hits.first().map(|h| h.0), Some(first_high), "scored as the day it was made");
+        assert_eq!(t.hits.last().map(|h| h.0), Some(n - 1 - HIT_AHEAD as i64), "the last 20 days still wait");
+        let (_, count, mean) = t.hits[0];
+        assert_eq!(count, 1);
+        assert!((mean - (1.004f64.powi(20) - 1.0) * 100.0).abs() < 1e-9, "{mean}");
     }
 
     #[test]

@@ -84,6 +84,9 @@ delivery delivered      an NSE stock's delivery that day (no Pine twin): the sha
                         percent and summed shares; a shorter bar: its day's. na on
                         a day not given yet (today until the evening) and on any
                         other market. Not in an alert's script.
+close("clock")          the page's time now (ms since 1970 UTC) on an Indian
+                        stock's newest bar; na on other bars and markets. Pine's
+                        timenow there alone
 
 SETTINGS (at the top level)
 
@@ -139,7 +142,9 @@ colours), themebull1..themebull4 and themebear1..themebear4 (up and down ramps,
 1 standing out most from the background; 2 for lines, candles, ribbons),
 themeneutral, themeline1..themeline5 (a set of lines; 4 a main line),
 themefore (the strongest ink: Pine's black), themehigh themelow (52-week dots),
-themezone (a band's fill), themelevel (a level's line). alpha(themebull2, 0.3)
+themezone (a band's fill), themelevel (a level's line), themesignal
+themequiet themespark (marker colours clear of up and down: blue, orange,
+purple where the theme allows). alpha(themebull2, 0.3)
 keeps it the theme's. Pine's color.blue as a line: themeline4; color.red for
 down: downcolor or themebear2; color.gray: themeneutral; black: themefore.
 
@@ -257,6 +262,19 @@ alert(condition, "Text")         alert() and alertcondition(): told on a closed
 background(color)                               bgcolor; opaque is shaded
 barcolor(color)                                 barcolor
 pane own                                        overlay=false
+pane volume                      along the price chart's foot where its own
+                                 volume bars stand (they give way), on a scale
+                                 of its own; table and background on the price
+                                 chart. volumeband(on): the same where a
+                                 setting says (on fixed true/false), else as
+                                 pane says
+clipspikes(on)                   (on fixed true/false) the script's scale tops
+                                 out at 1.2 x the 95th percentile of its values
+                                 in view, not the tallest: one bar of 30 x the
+                                 rest no longer squeezes them; a taller bar is
+                                 cut with a break, its value still its own;
+                                 labels kept inside the pane; bars from 0 up
+                                 with no label under them stand on its foot
 Each plot, histogram and hline needs its own title (40 characters). At most
 32 lines, 16 fills, 16 marks, 4 backgrounds. plot(x, "T", color=na) draws
 nothing and keeps the values, as display=display.none.
@@ -292,6 +310,12 @@ lb = label(x, y, text, color, textcolor, place, size, box)
      place above below left right center (label_down is above, label_up below);
      size tiny small normal large; box=false is style_none (text alone, in
      color or textcolor)
+     place belowbar / abovebar: under the bar's low / over its high on the
+     PRICE chart, from any pane (pane own or volume too), y not read; stacked
+     clear of the candles and of each other. The text's first line is the
+     mark: ■ ● ▲ ▼ ◆ drawn as a shape in color, else written; the lines after
+     it shown when the pointer is on it. label(bar, 0, "▲\nHVQ · 1.8 L",
+     teal, place = belowbar)
 bx = box(x1, y1, x2, y2, color, border, width)     y1 top, y2 bottom
 delete(id)
 set_x1 set_y1 set_x2 set_y2 (id, v)   set_xy1 set_xy2 (id, x, y)
@@ -302,7 +326,9 @@ get_x1 get_y1 get_x2 get_y2(id)  get_text(id)
 - An id is a number: keep it in a state or a list. delete(na) does nothing.
 - The oldest goes past 500 lines, 500 labels or 200 boxes (max_lines_count).
 - xloc.bar_time: barat(t) gives the bar holding moment t.
-- yloc.abovebar / belowbar: y = high or low, place above or below.
+- yloc.abovebar / belowbar: y = high or low, place above or below; or, as a
+  shape under/over the candles (plotshape location.belowbar with a
+  tooltip), place = belowbar / abovebar.
 
 TABLE (Pine's table.*)
 
@@ -361,7 +387,7 @@ than the chart's (request.security_lower_tf); delta or cvd on a timeframe;
 strategy.* beyond the orders above
 (pyramiding, several named entries at once, partial exits, strategy.equity and
 the trade lists); alert.freq_* (an alert is told once a closed bar);
-timenow and the clock (use the newest bar's time instead); polyline.*;
+timenow and the clock but on an Indian stock's newest bar (close("clock"); elsewhere use the newest bar's time); polyline.*;
 matrix.* and map.*; str.* functions other than str.tostring; syminfo.* other
 than the price step; text lists; methods and types of your own; imports.
 

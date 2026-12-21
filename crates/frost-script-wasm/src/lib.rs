@@ -26,6 +26,7 @@
 //! cell    0     1     4278190335  0  Avg rise     column, row, colour, background, text
 //! title   CVD · Spot                              its name in the legend
 //! overlay 30    5                                 in the candle pane along its foot: height and gap above, percent
+//! band                                            in the price pane's volume band (`pane volume`), on a scale of its own
 //! want    bybit-perp                              another market it read and was not given
 //! read    okx-spot:ETHUSDT                        one it was given and read
 //! alert   3     1     Up at 61,204               an alert(…): its mark (its hits the bars it held on),
@@ -226,6 +227,12 @@ fn drawing(out: &Output, n: usize) -> (String, Vec<f64>) {
     if let Some((height, gap)) = out.overlay {
         row(&mut t, "overlay", &[&(height.round() as u32), &(gap.round() as u32)]);
     }
+    if out.band {
+        t += "band\n";
+    }
+    if out.clip {
+        t += "clip\n";
+    }
     for w in &out.wanted {
         row(&mut t, "want", &[&clean(w)]);
     }
@@ -399,6 +406,9 @@ pub unsafe extern "C" fn fx_describe(src: *const u8, src_len: usize) -> u32 {
         Ok(d) => {
             let mut t = String::new();
             row(&mut t, "pane", &[&u8::from(d.own_pane)]);
+            if d.band {
+                t += "band\n";
+            }
             // Written by Stonky's own printer: the standard one weighs some 20 kB of wasm.
             let num = tradoor_core::format::plain;
             let opt = |v: Option<f64>| v.map_or(String::new(), num);

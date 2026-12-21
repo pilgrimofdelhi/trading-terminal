@@ -98,13 +98,25 @@ const PANELS = [
   ['chart-dpz', { type: 'chart', studies: 'fx-tradoor.dpz' }],
   ['chart-rsiribbon', { type: 'chart', studies: 'fx-tradoor.rsiribbon' }],
   ['chart-trendstrength', { type: 'chart', studies: 'fx-tradoor.trendstrength' }],
+  // The volatility forecast's band on the candles (sources/expmove.frost), the info box's "Exp. move" beside it.
+  ['chart-expmove', { type: 'chart', studies: 'fx-tradoor.expmove', legendShut: false }],
+  // Pocket Pivot Volume along the price pane's foot: its labels, Q/Y marks and table in the theme's colours (sources/ppv.frost).
+  ['chart-ppv', { type: 'chart', studies: 'fx-tradoor.ppv', legendShut: false }],
   ['pulse', { type: 'pulse' }],
   ['stock360', { type: 'stock360' }],
   ['watchlist', { type: 'watchlist', markets: WATCHLIST }],
   ['screener', { type: 'screener', exchange: 'nse', screen: 'minervini' }],
+  // Setup quality hidden (the check found no lift): its note and "How this works" instead of the column.
+  ['screener-noquality', { type: 'screener', exchange: 'nse', screen: 'empty' }],
   ['breadth', { type: 'breadth', exchange: 'nse' }],
+  ['regime', { type: 'regime' }],
   ['sectors', { type: 'sectors' }],
   ['seasonality', { type: 'seasonality' }],
+  // Sectors' Seasonality: the rank tints (the accent by fifths), NIFTY 50's row and the legend; months' averages.
+  ['sectors-season', { type: 'sectors', season: true }],
+  ['sectors-season-months', { type: 'sectors', season: true, ss: { src: 'sector', unit: 'month' } }],
+  // Stonky's sectors over every year: before 2018 (Dhan's daily bars) in italics left of a dashed line, the History chooser.
+  ['sectors-season-older', { type: 'sectors', season: true, ss: { src: 'sector' } }],
   ['holdings', { type: 'holdings', source: 'both', view: 'gains' }],
   ['account-orders', { type: 'account', tab: 'orders' }],
   ['account-funds', { type: 'account', tab: 'funds' }],
@@ -204,8 +216,16 @@ const SCENES = [
   ['chart-ticket-quick', '.ct-dock', { type: 'chart' }, click('.tabs .panelbody .ct-q-buy', 1500)],
   ['chart-ticket', '.ct-dock', { type: 'chart' }, async (page) => {
     await fullTicket(page, 'buy');
-    await page.locator('.ct-dock .ct-r', { hasText: '2R' }).first().click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="target"] .ct-add').first().click({ timeout: 4000 });
     await page.waitForTimeout(300);
+  }],
+  // The ticket's volatility line under the stop (trade/VolHint): a normal day's move, the stop against it, "Suggest
+  // stop", and "How this works" opened with its check.
+  ['chart-ticket-vol', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-vol-how summary').click({ timeout: 4000 });
+    await page.locator('.ct-dock .ct-vol-how summary').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(500);
   }],
   ['chart-ticket-sell', '.ct-dock', { type: 'chart' }, async (page) => {
     await fullTicket(page, 'sell');
@@ -246,7 +266,8 @@ const SCENES = [
     await fullTicket(page, 'buy');
     await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
     await page.locator('.ct-dock .ct-lin button', { hasText: 'Range' }).click({ timeout: 4000 });
-    await page.locator('.ct-dock .ct-dist button', { hasText: 'More lower' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="split"] input[type=range]').focus({ timeout: 4000 });
+    await page.keyboard.press('End');
     await page.waitForTimeout(400);
   }],
   // The gap input (the default): Same qty off, its rung list's grey fields (one left empty: its placeholder), a target per rung.
@@ -254,7 +275,6 @@ const SCENES = [
     await fullTicket(page, 'buy');
     await page.locator('.ct-dock .ct-types select').selectOption('ladder', { timeout: 4000 });
     await page.locator('.ct-dock .ct-modes select').last().selectOption('pct', { timeout: 4000 });
-    await page.locator('.ct-dock .ct-size button', { hasText: 'Shares' }).first().click({ timeout: 4000 });
     await page.locator('.ct-dock .ct-same input').uncheck({ timeout: 4000 });
     await page.waitForTimeout(400);
   }],
@@ -266,6 +286,16 @@ const SCENES = [
     await page.locator('.ct-dock .ct-modes select').last().selectOption('pct', { timeout: 4000 });
     await page.locator('.ct-dock .ct-go').click({ timeout: 4000 });
     await page.waitForTimeout(600);
+  }],
+  // The plan's sliders (v8): the stop in normal days' moves (its noise zone, ticks, verdict), a target at 2R, the
+  // market regime's scaling said with its why, the quantity nudged (risk now, Size by risk again), the risk focused.
+  ['chart-ticket-sliders', '.ct-dock', { type: 'chart' }, async (page) => {
+    await fullTicket(page, 'buy');
+    await page.locator('.ct-dock .ct-sl-units button', { hasText: '× move' }).click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="target"] .ct-add').click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="qty"] .ct-pm').last().click({ timeout: 4000 });
+    await page.locator('.ct-dock [data-field="risk"] input[type=range]').focus();
+    await page.waitForTimeout(300);
   }],
   // Sized at 2% of capital, held back by Trade Plan's largest position: the cap's note in warning ink (v7).
   ['chart-ticket-capped', '.ct-dock', { type: 'chart' }, async (page) => {
@@ -321,6 +351,9 @@ const SCENES = [
   // A symbol's flag in the chart's header, its colours picked from.
   // Crypto Paper (the training view) over the workspace, from its top-bar button.
   ['paper-trading', '.journal.training', null, click('button.item:has-text("Crypto Paper")', 2500)],
+  // Setup quality: Edge Lab's Quality filter view, and Stock 360's line with "How this works" open.
+  ['edgelab-quality', '.q-filter', { type: 'edgelab', tab: 'results' }, click('.el-qswitch button:nth-child(2)', 1800)],
+  ['stock360-quality', '.q-360', { type: 'stock360' }, click('.q-360 .q-how > summary', 600)],
   // The Screener's Export menu: a picture or a CSV of the list.
   ['screener-export-menu', '.sc-exp-menu', { type: 'screener', exchange: 'nse', screen: 'minervini' }, click('.tabs .panelbody .sc-exp', 600)],
   ['chart-flag', '.wl-fm-menu', { type: 'chart', _doc: { watch: { ...WL_DOC.watch, flags: { [MOCK_STOCK]: 'red' } } } }, click('.tabs .panelbody .wl-fm', 600)],
@@ -375,6 +408,8 @@ const SCENES = [
     });
     await page.waitForTimeout(200);
   }],
+  // The Market Regime panel with "How this works" open: its check and the model's tables.
+  ['regime-how', '.rg', { type: 'regime' }, click('.rg-how > summary', 600)],
   ['journal-detail', '.jr-drawer', { type: 'chart' }, async (page) => {
     await click('.tsb-btn[aria-label="Journal"]', 2000)(page);
     await page.locator('.sdr .jr-trades tr.pick').first().click({ timeout: 4000 });
@@ -432,6 +467,13 @@ const SCENES = [
     await page.waitForTimeout(1500);
   }],
   ['seasonality-how', '.tabs .panelbody', { type: 'seasonality' }, click('.ssn-how', 600)],
+  // Sectors' Seasonality: a cell clicked lists its stocks beside the table; the rows' chooser open.
+  ['sectors-season-stocks', '.tabs .panelbody', { type: 'sectors', season: true, ss: { src: 'theme' } }, async (page) => {
+    await page.locator('.sse-grid tbody tr:not(.sse-ref)').nth(1).locator('td').nth(4).click({ timeout: 6000 });
+    await page.waitForSelector('.sse-drawer .sse-srow:not(.sse-shead)', { timeout: 6000 });
+    await page.waitForTimeout(400);
+  }],
+  ['sectors-season-choose', '.tabs .panelbody', { type: 'sectors', season: true }, click('.sse-bar button.tb:last-child', 600)],
 ];
 
 /* ------------------------------------------------------------------ in the page */

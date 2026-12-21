@@ -131,6 +131,29 @@ fn stopped(day: IstDate, pos: &str, market: &str, origin: &str, entry_no: u32, h
 // ---------------------------------------------------------------- paper records
 
 #[test]
+fn a_regime_sized_entry_says_so_in_its_record() {
+    let r = rig("regime", None);
+    let pos = "20261214-AAA-1";
+    let mut lines = full_day(mon(), pos);
+    lines[2]["regime"] = json!({"state": "choppy", "probability": 0.71, "multiplier": 0.6, "fullQty": 3030});
+    r.paper(mon(), &lines);
+    let rec = r.record(&format!("paper-{pos}"));
+    let g = rec.regime.expect("the regime is kept");
+    assert_eq!((g.state, g.multiplier, g.full_qty), (tradoor_engine::RegimeState::Choppy, 0.6, Some(3030)));
+    let note = rec.timeline.iter().find(|m| m.kind == "regime").expect("a timeline line");
+    assert_eq!(note.text, "Regime: Choppy ×0.6: 1818 shares instead of 3030 (71% likely)");
+    let v = serde_json::to_value(&rec).unwrap();
+    assert_eq!(v["regime"]["state"], "choppy");
+    // A record of no regime has no such field.
+    let r = rig("no-regime", None);
+    r.paper(mon(), &full_day(mon(), pos));
+    let rec = r.record(&format!("paper-{pos}"));
+    assert!(rec.regime.is_none());
+    assert!(serde_json::to_value(&rec).unwrap().get("regime").is_none());
+}
+
+
+#[test]
 fn a_full_day_makes_one_complete_record() {
     let r = rig("full", None);
     r.paper(mon(), &full_day(mon(), "20261214-AAA-1"));

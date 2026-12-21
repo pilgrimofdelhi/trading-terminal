@@ -346,8 +346,34 @@ impl Intraday {
             .collect();
         let ticks = TickCandles::from_raw(base, &raw)?;
         let _one_at_a_time = self.writing.lock().unwrap_or_else(|e| e.into_inner());
-        self.dir.merge_write(&market, base, &ticks, now).with_context(|| format!("keeping {symbol}'s {} bars", base.as_str()))?;
+        if let Err(first) = self.dir.merge_write(&market, base, &ticks, now) {
+            // A file that cannot be read (cut short by a crash or a full disk) would refuse every
+            // write and every read of this market for good: set it aside and write again. Its
+            // days are fetched again by the backfill, as nothing on disk covers them now.
+            let aside = self.set_aside_unreadable(&market, base);
+            if aside == 0 {
+                return Err(anyhow::Error::new(first).context(format!("keeping {symbol}'s {} bars", base.as_str())));
+            }
+            tracing::warn!(symbol, base = base.as_str(), files = aside, error = %first, "intraday bars: unreadable files set aside (.unreadable), written again");
+            self.dir.merge_write(&market, base, &ticks, now).with_context(|| format!("keeping {symbol}'s {} bars", base.as_str()))?;
+        }
         Ok(raw.len())
+    }
+
+    /// Renames every file of `market`'s `base` that does not read to `….unreadable`; how many.
+    fn set_aside_unreadable(&self, market: &MarketRef, base: Interval) -> usize {
+        let Ok(periods) = self.dir.periods(market, base) else { return 0 };
+        let mut n = 0;
+        for p in periods {
+            if self.dir.read(market, base, p).is_err() {
+                let path = self.dir.path(market, base, p);
+                let to = path.with_extension("gz.unreadable");
+                if std::fs::rename(&path, &to).is_ok() {
+                    n += 1;
+                }
+            }
+        }
+        n
     }
 
     /// The kept bars of `base` with `from <= open time < to`, as written: unadjusted, no live ones.
@@ -369,6 +395,18 @@ impl Intraday {
         let first = self.dir.read(&market, base, *periods.first()?).ok()??.open_time.first().copied()?;
         let last = periods.iter().rev().find_map(|p| self.dir.read(&market, base, *p).ok().flatten().and_then(|t| t.open_time.iter().max().copied()))?;
         Some((first, last.max(first)))
+    }
+
+    /// The IST days (days since the epoch, oldest first) with a kept bar of `base`:
+    /// what the backfill rebuilds its cursors from when they are lost. One file a
+    /// period read, a market at a time.
+    pub fn days(&self, symbol: &str, base: Interval) -> Vec<i64> {
+        let Ok(market) = Self::market(symbol) else { return Vec::new() };
+        let Ok(periods) = self.dir.periods(&market, base) else { return Vec::new() };
+        let mut days: Vec<i64> = periods.into_iter().filter_map(|p| self.dir.read(&market, base, p).ok().flatten()).flat_map(|t| t.open_time.into_iter().map(|ms| IstDate::of_ms(ms).0)).collect();
+        days.sort_unstable();
+        days.dedup();
+        days
     }
 
     /// The first kept bar's open time of `base`, if any is kept.
@@ -578,6 +616,31 @@ mod tests {
         });
         let kept = s.read("RELIANCE_NS", Interval::M5, 0, i64::MAX).unwrap();
         assert_eq!(kept.len(), days.len() * 75, "every day's bars kept");
+    }
+
+    #[test]
+    fn a_file_cut_short_is_set_aside_and_the_write_goes_through() {
+        let (dir, s) = store("cut", Adjust::Off);
+        let now = t("2026-12-20T12:00Z");
+        s.write_at("MOQUALITY_NS", Interval::M5, &session("2026-11-03", Interval::M5, 100.0), now).unwrap();
+        // The file cut short, as a crash or a full disk leaves it.
+        let file = walk(&dir.0).into_iter().find(|p| p.to_string_lossy().ends_with(".tdc.gz")).expect("a file written");
+        let bytes = std::fs::read(&file).unwrap();
+        std::fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(s.read("MOQUALITY_NS", Interval::M5, 0, i64::MAX).is_err(), "unreadable before");
+        // The next write is not refused for good: the bad file is set aside, the new bars kept.
+        s.write_at("MOQUALITY_NS", Interval::M5, &session("2026-11-04", Interval::M5, 101.0), now).unwrap();
+        assert_eq!(s.read("MOQUALITY_NS", Interval::M5, 0, i64::MAX).unwrap().len(), 75, "the new day reads");
+        assert!(walk(&dir.0).iter().any(|p| p.to_string_lossy().ends_with(".unreadable")), "the cut file kept aside");
+    }
+
+    fn walk(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() { out.extend(walk(&p)) } else { out.push(p) }
+        }
+        out
     }
 
     #[test]

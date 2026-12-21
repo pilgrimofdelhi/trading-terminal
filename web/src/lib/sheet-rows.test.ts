@@ -125,6 +125,12 @@ Deno.test('CSV cells are escaped, and formulas kept as text', () => {
   const [head, line] = csv.split('\r\n');
   assert(head!.startsWith('#,Stock,Symbol,Price,Market cap (Rs cr),From ATH %,At ATH,1M %,3M %,Sales YoY %,Profit YoY %'));
   assertEquals(line, '1,"Bajaj, Auto",AAA,100,123456.78,-16.67,no,5,10,20,30,Sep 2026,80,1.5,25,15,110,60,120,40,1,index:AAA_NS');
+  // With setup quality shown on the Screener: a Quality % column after RVol, empty for a stock without one.
+  const [qHead, qLine] = sheetCsv([row({ name: 'Bajaj, Auto', mcap: 123456.78 })], 'ath', { 'index:AAA_NS': 41.5 }).split('\r\n');
+  assert(qHead!.includes(',RS,RVol x,Quality %,P/E,'));
+  assert(qLine!.includes(',80,1.5,41.5,25,'));
+  const [, none] = sheetCsv([row({})], 'ath', {}).split('\r\n');
+  assert(none!.includes(',1.5,,25,'));
 });
 
 const near = (a: number, b: number) => Math.abs(a - b) < 1e-9;

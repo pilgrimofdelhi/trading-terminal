@@ -20,6 +20,15 @@ export function writePref(key: string, value: string): void {
   }
 }
 
+/** Forgets a preference. */
+export function clearPref(key: string): void {
+  try {
+    localStorage.removeItem(PREFIX + key);
+  } catch {
+    // Blocked: nothing kept to forget.
+  }
+}
+
 export function readJson(key: string): unknown {
   const raw = readPref(key);
   if (raw === null) return null;

@@ -23,7 +23,7 @@
  * PAPER only: every order goes to `/api/trade/orders`, the paper broker.
  * Loaded with the first NSE stock chart that shows the buttons.
  */
-import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
+import { createEffect, createMemo, createResource, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import './chart-trade.css';
 import { fetchBook } from '../lib/nse-depth';
 import { authHeaders, session } from '../lib/owner';
@@ -97,6 +97,38 @@ import {
   targetLevelOf,
 } from '../lib/ladder';
 import { cancelLine, type DraftLine, refreshBook, setTicketDraft, watchBook } from './paper-lines';
+import VolHint from './VolHint';
+import Slider, { SplitBar } from './Slider';
+import { stopVerdict, volOf } from '../lib/vol';
+import { multText, NAME, regimeReport, sizingMult, sizingRegime } from '../lib/regime';
+import {
+  effectiveRisk,
+  fromUnit,
+  parseRisk,
+  parseStop,
+  parseTargetR,
+  priceRange,
+  priceText,
+  priceTicks,
+  R_RANGE,
+  R_TICKS,
+  RISK_TICKS,
+  riskRange,
+  riskText,
+  rOf,
+  sharePcts,
+  stopAt,
+  stopDistance,
+  stopRange,
+  stopText,
+  stopTicks,
+  type StopUnit,
+  targetText,
+  TILT_RANGE,
+  tiltWords,
+  toUnit,
+  vsLastWords,
+} from '../lib/ticket-sliders';
 
 const inr = (v: number | null | undefined, digits = 2): string => (v == null || !Number.isFinite(v) ? '–' : v.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits }));
 const num = (s: string): number | null => {
@@ -228,11 +260,6 @@ const TYPES: { id: OrderType; label: string; tip: string }[] = [
   { id: 'stop', label: 'Stop', tip: 'A market order once the trigger trades (SL-M)' },
   { id: 'stopLimit', label: 'Stop-limit', tip: 'A limit order once the trigger trades (SL)' },
 ];
-const UNITS: { id: SizeUnit; label: string; name: string; tip: string }[] = [
-  { id: 'pct', label: '%', name: 'Risk %', tip: 'Size by risk: percent of capital lost at the stop' },
-  { id: 'rs', label: '₹', name: 'Risk ₹', tip: 'Size by risk: rupees lost at the stop' },
-  { id: 'qty', label: 'Qty', name: 'Shares', tip: 'Size by shares: the share count, typed' },
-];
 /** Breakout and ladder: order types too, after the four in the one flat list of the type's select (paper buys only). */
 const ENTRIES: { id: EntryMode; label: string; tip: string }[] = [
   { id: 'breakout', label: 'Breakout', tip: 'Breakout: buys when the price crosses a level — on touch, or on a 5-min close above it' },
@@ -265,11 +292,6 @@ const TARGET_MODES: { id: LevelMode | 'none'; label: string; tip: string }[] = [
   { id: 'rs', label: '₹', tip: 'Each leg’s target rupees above its own buy' },
   { id: 'same', label: 'Same', tip: 'One target price for every leg' },
 ];
-const DISTS: { id: 'equal' | 'weighted'; label: string; tip: string }[] = [
-  { id: 'equal', label: 'Equal', tip: 'The same shares at every leg' },
-  { id: 'weighted', label: 'More lower', tip: 'More shares at the lower (better) prices' },
-];
-
 /** The ticket opens as the quick popover from the BUY/SELL buttons until "Expand" is chosen; then as the panel. */
 const FULL_KEY = 'tradoor:ticket-full';
 const wantsFull = (): boolean => {
@@ -538,6 +560,38 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   const stopRequired = () => caps().stopRequired && side() === 'buy' && t().product !== 'delivery';
   const capital = () => rules()?.capital ?? risk()?.capital ?? 0;
 
+  // The stop's normal daily move (lib/vol, the owner's, NSE stocks): the slider's "× move" unit and its noise zone.
+  const [vol] = createResource(() => props.market.endsWith('_NS') && props.market, (m) => volOf(m, authHeaders()));
+  const sigma = () => vol()?.sigma1 ?? null;
+  // "Scale risk by market regime" on: today's multiplier under 1 sizes the risk down (lib/regime, as the Trade Plan's).
+  const [regime] = createResource(() => regimeReport());
+  /** The server's regime in force (stale or missing: none), with the switch on: what sizes Auto mode and the tickets too. */
+  const regimeToday = () => {
+    const g = regime();
+    return g?.kind === 'ok' ? sizingRegime(g.report) : null;
+  };
+  const regimeMult = () => {
+    const g = regime();
+    return g?.kind === 'ok' ? sizingMult(g.report) : null;
+  };
+  const [regimeWhy, setRegimeWhy] = createSignal(false);
+  /** The stop slider's unit, kept in this browser; "× move" only with a forecast. */
+  const [stopUnitPick, setStopUnitPick] = createSignal<StopUnit>(readStopUnit());
+  const stopUnit = (): StopUnit => (stopUnitPick() === 'sigma' && !sigma() ? 'pct' : stopUnitPick());
+  const pickStopUnit = (u: StopUnit) => {
+    setStopUnitPick(u);
+    try {
+      localStorage.setItem(STOP_UNIT_KEY, u);
+    } catch {
+      /* private mode */
+    }
+  };
+  const paperCnc = () => side() === 'buy' && t().product === 'delivery' && t().broker === 'paper';
+  /** Sized by risk can be: a buy, the rules known, and a stop (a ladder's legs each have one) — not a ladder typed leg by leg. */
+  const riskable = () => side() === 'buy' && !!rules() && (mode() === 'ladder' ? !(gapIn() && !ed().sameQty) : t().stopOn && !paperCnc());
+  /** The size's unit in force: risk while it can be, else the shares typed. */
+  const effUnit = (): SizeUnit => (riskable() ? unit() : 'qty');
+
   // The exit (docs/design/exit-plans.md): all at the target by default; an exit plan picked beside it. Paper buys
   // with a stop only (a managed position); picked in the full ticket, and still sent from the quick one.
   const [presets, setPresets] = createSignal<PresetInfo[]>(fallbackPresets());
@@ -619,11 +673,11 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   // Sized by risk: the shares follow the entry, the stop and the risk typed.
   const sizeValue = (u: 'pct' | 'rs') => sizeText()[u] ?? (u === 'pct' ? (rules()?.riskPct ?? 0.5) : Math.round((capital() * (rules()?.riskPct ?? 0.5)) / 100));
   const sizing = createMemo(() => {
-    const u = unit();
+    const u = effUnit();
     const x = t();
     if (mode() === 'ladder' && u !== 'qty') {
-      // Every rung filled and stopped out at its own stop loses at most the risk asked.
-      const budget = u === 'pct' ? (capital() * sizeValue('pct')) / 100 : sizeValue('rs');
+      // Every rung filled and stopped out at its own stop loses at most the risk asked (× the regime's, when scaling).
+      const budget = (u === 'pct' ? (capital() * sizeValue('pct')) / 100 : sizeValue('rs')) * (regimeMult() ?? 1);
       const top = ladTop();
       const maxNotional = rules()?.maxNotionalPct ? (capital() * rules()!.maxNotionalPct) / 100 : undefined;
       const lot = instrument().lot;
@@ -638,10 +692,12 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
       // Held back by the largest position: fewer shares than the risk alone gives.
       return { qty, riskRs: null, capped: maxQty !== undefined && qty < rangeQty(budget, ed(), { lot, tick: tick() }) };
     }
-    return sizeOf(u, u === 'qty' ? x.qty : sizeValue(u), { side: x.side, entry: entry(), stop: x.stopOn ? x.stopLoss : null, capital: capital(), maxNotionalPct: rules()?.maxNotionalPct });
+    // The regime scales the risk's shares before the largest-position cap, as the server sizes Auto mode's and the tickets (lib/regime-qty).
+    const z = sizeOf(u, u === 'qty' ? x.qty : sizeValue(u), { side: x.side, entry: entry(), stop: x.stopOn ? x.stopLoss : null, capital: capital(), maxNotionalPct: rules()?.maxNotionalPct, multiplier: regimeMult() });
+    return u === 'qty' ? z : { ...z, byRisk: z.full };
   });
   createEffect(() => {
-    if (stage() === 'review' || unit() === 'qty') return;
+    if (stage() === 'review' || effUnit() === 'qty') return;
     const q = sizing().qty || null;
     // A gap ladder sized by risk: the shares per rung (Same qty); the total follows the rungs below.
     if (gapIn()) {
@@ -836,7 +892,9 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
   /** The body for `/api/trade/orders`: the order, a breakout's or ladder's entry, the exit plan. */
   const bodyOf = (): ManualOrder => {
     const body = toPaper(order());
-    const how = entrySpecOf(ed(), tick(), instrument().lot);
+    // A buy sized by risk with the regime under ×1 (a single order, or a ladder's risk for all legs): the server keeps the regime with the position(s).
+    if (body.side === 'buy' && effUnit() !== 'qty' && regimeMult() !== null) body.regimeSized = true;
+    const how = entrySpecOf(ed(), tick(), instrument().lot, t().qty ?? 0);
     if (how) {
       // The server makes the breakout's or the ladder's orders from it.
       body.entry = how;
@@ -1114,20 +1172,336 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     const p = ((v - l) / l) * 100;
     return Math.abs(p) < 0.005 ? 'at the last price' : `${pctText(p)} vs last`;
   };
-  const paperCnc = () => side() === 'buy' && t().product === 'delivery' && t().broker === 'paper';
-  const RChips = (p: { on: boolean }) => (
-    <span class="ct-rs" role="group" aria-label="Target in R">
-      <For each={R_PRESETS}>
-        {(r) => (
-          <button class="ct-r" classList={{ on: p.on && targetR() === r }} aria-pressed={p.on && targetR() === r} data-tip={`A target ${r} × the stop’s distance past the entry`} onClick={() => (setTargetR(r), set({ targetOn: true }))}>
-            {r}R
-          </button>
-        )}
-      </For>
-    </span>
+
+  // ------------------------------------------------------------ the plan's rows (v8: sliders, docs/design/order-ticket.md)
+
+  /** A price set around the last price (a limit, a trigger, a breakout's level): a slider ±5 % on the tick, its box. */
+  const PriceRow = (p: { label: string; field: 'price' | 'trigger'; value: number | null; upOnly?: boolean; onSet(v: number | null): void }) => {
+    const centre = () => last() ?? p.value;
+    const range = () => priceRange(centre() ?? 0, tick(), 5, !!p.upOnly, p.value);
+    const parse = (s: string) => {
+      const n = num(s.replace(/[,₹\s]/g, ''));
+      return n !== null && n > 0 ? onTick(n, tick()) : null;
+    };
+    return (
+      <Show
+        when={centre()}
+        fallback={
+          <Row label={p.label} field={p.field} error={err(p.field)}>
+            <Stepper pre="₹" label={p.label} value={p.value} step={tick()} onChange={p.onSet} />
+          </Row>
+        }
+      >
+        <Slider
+          label={p.label}
+          tone="entry"
+          field={p.field}
+          centred={!p.upOnly}
+          range={range()}
+          value={p.value}
+          valueText={p.value !== null ? priceText(p.label, p.value, last()) : `${p.label}: not set`}
+          ticks={priceTicks(centre()!, range())}
+          onInput={(v) => p.onSet(onTick(v, tick()))}
+          box={{ text: p.value === null ? '' : inr(p.value), pre: '₹', label: p.label, hint: 'A price', parse, onTyped: (v) => p.onSet(v) }}
+          out={
+            <>
+              <span>{vsLastWords(p.value, last())}</span>
+              <span class="ct-sl-hint">{p.upOnly ? 'it buys once the price is over this' : 'or drag its line on the chart'}</span>
+            </>
+          }
+          error={err(p.field)}
+        />
+      </Show>
+    );
+  };
+
+  /** The entry: a market order's price, a limit, a trigger (a stop-limit's limit under it), or a breakout's level. */
+  const EntryRows = () => (
+    <Show
+      when={mode() === 'single'}
+      fallback={<PriceRow label="Breakout level" field="price" upOnly value={ed().level} onSet={(v) => editEd({ level: v })} />}
+    >
+      <Show when={t().type === 'market'}>
+        <Row label="Price" field="price" sub={`≈ ₹${inr(last())}`}>
+          <span class="ct-market" data-tip="A market order fills at the best price now">
+            Market
+          </span>
+        </Row>
+      </Show>
+      <Show when={needsTrigger(t().type)}>
+        <PriceRow label="Trigger" field="trigger" value={t().trigger} onSet={(v) => set({ trigger: v })} />
+      </Show>
+      <Show when={t().type === 'limit'}>
+        <PriceRow label="Limit price" field="price" value={t().price} onSet={(v) => set({ price: v })} />
+      </Show>
+      <Show when={t().type === 'stopLimit'}>
+        <Row label="Then limit at" field="price" error={err('price')} sub={vsLast(t().price)}>
+          <Stepper pre="₹" label="Limit price after the trigger" value={t().price} step={tick()} onChange={(v) => set({ price: v })} />
+        </Row>
+      </Show>
+    </Show>
   );
 
-  // ------------------------------------------------------------ the layout (v6: the owner's own mockup)
+  /** The risk per trade: a slider of the percent of capital, its rupees live; the regime's scaling said and explained. */
+  const RiskRow = () => {
+    const range = () => riskRange(rules()?.riskPct);
+    const pct = () => sizeValue('pct');
+    const rs = () => (capital() * pct()) / 100;
+    const eff = () => (regimeMult() !== null ? effectiveRisk(pct(), regimeMult()!) : null);
+    const take = (v: number) => {
+      setSizeText((x) => ({ ...x, pct: v }));
+      setUnit('pct');
+    };
+    return (
+      <Slider
+        label={mode() === 'ladder' ? 'Risk, all legs' : 'Risk'}
+        tone="risk"
+        field="risk"
+        range={range()}
+        value={pct()}
+        valueText={`${riskText(pct(), rs())}${eff() !== null ? `; after the market regime ${Number(eff()!.toFixed(2))} percent` : ''}`}
+        ticks={RISK_TICKS.filter((x) => x <= range().max).map((x) => ({ at: x, label: x >= 1 && Number.isInteger(x) ? `${x}%` : String(x) }))}
+        onInput={take}
+        box={{ text: pct().toFixed(2), post: '%', label: 'Risk, percent of capital', hint: 'A percent of capital (0.5), or rupees with ₹ (₹5000)', parse: (s) => parseRisk(s, capital(), range()), onTyped: take }}
+        out={
+          <Show
+            when={eff() !== null}
+            fallback={
+              <>
+                <span>
+                  <b>₹{inr(rs(), 0)}</b> of ₹{inr(capital(), 0)} capital
+                </span>
+                <span>{mode() === 'ladder' ? 'lost if every leg fills and stops out' : 'lost if the stop is hit'}</span>
+              </>
+            }
+          >
+            <span>
+              <b>
+                {Number(pct().toFixed(2))}% {multText(regimeMult()!)} regime = {Number(eff()!.toFixed(2))}%
+              </b>{' '}
+              · ₹{inr((capital() * eff()!) / 100, 0)}
+            </span>
+            <button class="ct-link" aria-expanded={regimeWhy()} onClick={() => setRegimeWhy(!regimeWhy())}>
+              Why smaller?
+            </button>
+            <Show when={regimeWhy()}>
+              <span class="ct-sl-why">
+                “Scale risk by market regime” is on, and today’s market is {NAME[regimeToday()!.state].toLowerCase()}: trades are sized {multText(regimeMult()!)}, as on the Trade Plan and in Auto mode. Turn it off in the Market Regime panel.
+              </span>
+            </Show>
+          </Show>
+        }
+      />
+    );
+  };
+
+  /** The stop-loss: a slider of its distance from the entry in %, ₹ or normal days' moves, its price and verdict under it. */
+  const StopRow = () => {
+    const e = () => entry();
+    const u = () => stopUnit();
+    const d = () => stopDistance(side(), e(), t().stopLoss);
+    const val = () => (e() !== null && d() !== null ? toUnit(d()!, u(), e()!, sigma()) : null);
+    const range = () => stopRange(u(), e() ?? 0, sigma(), tick(), val());
+    const zone = () => (e() !== null && sigma() ? toUnit((e()! * sigma()!) / 100, u(), e()!, sigma()) : null);
+    const verdict = () => {
+      const v = vol();
+      return v && e() !== null && t().stopLoss !== null ? stopVerdict(e()!, t().stopLoss!, v, side()) : null;
+    };
+    const units = () => [
+      { id: 'pct' as StopUnit, label: '%', tip: 'The stop’s distance as a percent of the entry' },
+      { id: 'rs' as StopUnit, label: '₹', tip: 'The stop’s distance in rupees a share' },
+      ...(sigma() ? [{ id: 'sigma' as StopUnit, label: '× move', tip: 'The stop’s distance in normal days’ moves (this stock’s volatility forecast): under 1× is noise' }] : []),
+    ];
+    return (
+      <Show
+        when={t().stopOn}
+        fallback={
+          <Row label="Stop-loss" field="stopLoss" sub={paperCnc() ? 'CNC on paper is unmanaged: pick MIS or MTF for a stop' : 'no stop-loss: the size is typed, not set by risk'}>
+            <Show when={!paperCnc()} fallback={<span class="ct-box ct-box-static">None</span>}>
+              <button class="ct-add" onClick={() => set({ stopOn: true, stopLoss: t().stopLoss ?? ruleStopOf(side(), entry(), stopRules(), null, null, tick())?.price ?? null })}>
+                + Add stop
+              </button>
+            </Show>
+          </Row>
+        }
+      >
+        <Slider
+          label="Stop-loss"
+          tone="stop"
+          field="stopLoss"
+          range={range()}
+          value={val()}
+          valueText={val() !== null ? stopText(val()!, u(), t().stopLoss) : t().stopLoss !== null && e() !== null ? `Stop-loss at ${inr(t().stopLoss)} rupees, on the wrong side of the entry` : 'Stop-loss not set'}
+          ticks={stopTicks(u(), range())}
+          zone={zone()}
+          onInput={(v) => {
+            const x = e();
+            const dist = x !== null ? fromUnit(v, u(), x, sigma()) : null;
+            if (x !== null && dist !== null && dist > 0) typed('stopLoss', stopAt(side(), x, dist, tick()));
+          }}
+          head={<Seg label="Stop distance in" class="ct-sl-units" items={units()} value={u()} onPick={pickStopUnit} />}
+          box={{
+            text: val() === null ? '' : val()!.toFixed(2),
+            pre: u() === 'rs' ? '₹' : undefined,
+            post: u() === 'pct' ? '%' : u() === 'sigma' ? '×' : undefined,
+            label: u() === 'pct' ? 'Stop, percent from the entry' : u() === 'rs' ? 'Stop, rupees a share from the entry' : 'Stop, normal days’ moves from the entry',
+            hint: 'In this unit (2), with its mark (2% or 1.5×), or the stop’s price (₹1462)',
+            parse: (s) => parseStop(s, { side: side(), entry: e(), unit: u(), sigmaPct: sigma(), tick: tick(), max: range().max }),
+            onTyped: (price) => typed('stopLoss', price),
+          }}
+          out={
+            <>
+              <span>
+                {t().stopLoss !== null ? (
+                  <>
+                    at <b>₹{inr(t().stopLoss)}</b>
+                    {d() !== null ? ` · ${distanceText(e(), t().stopLoss)} · ₹${inr(d())}/sh` : ''}
+                    <Show when={stopBy()} fallback={!stopRequired() ? <button class="ct-x-mini ct-sl-x" aria-label="Remove the stop-loss" data-tip="No stop-loss" onClick={() => set({ stopOn: false })}>×</button> : undefined}>
+                      {' '}
+                      <span class="ct-rule" tabIndex={0} data-tip={stopRuleTip()}>
+                        rule
+                      </span>
+                    </Show>
+                  </>
+                ) : (
+                  'not set'
+                )}
+              </span>
+              <Show when={verdict()}>{(v) => <span class={`ct-say ct-say-${v().tone}`}>{v().words.replace(/^Your stop is /, '')}</span>}</Show>
+            </>
+          }
+          error={err('stopLoss')}
+        />
+      </Show>
+    );
+  };
+
+  /** The target: a slider in R multiples of the stop's distance, its price and rupees under it; or an exit plan's line. */
+  const TargetRow = () => {
+    const e = () => entry();
+    const stop = () => (t().stopOn ? t().stopLoss : null);
+    const r = () => targetR() ?? rOf(side(), e(), stop(), t().target);
+    return (
+      <Show
+        when={!planned()}
+        fallback={
+          <Leg kind="target" label="Exit plan" field="target" help={reward() ? <span class="ct-reward">{`+₹${inr(reward()!.rs, 0)} max${reward()!.r !== null ? ` · ${reward()!.r!.toFixed(1)}R` : ''}`}</span> : words().hint} helpTip="Made if every target is hit (the trailed rest not counted), and that over the risk">
+            <span class="ct-box ct-box-static ct-exit-what">
+              <ExitToggle text={words().line} />
+            </span>
+          </Leg>
+        }
+      >
+        <Show
+          when={t().targetOn}
+          fallback={
+            <Row label="Target" field="target" sub="optional: it sells all the shares there">
+              <button class="ct-add" data-tip="An optional target, at 2R: then slide it" onClick={() => (setTargetR(2), set({ targetOn: true }))}>
+                + Add target
+              </button>
+            </Row>
+          }
+        >
+          <Slider
+            label="Target"
+            tone="target"
+            field="target"
+            range={R_RANGE}
+            value={r()}
+            valueText={r() !== null ? targetText(r()!, t().target) : 'Target: set the stop first'}
+            ticks={R_TICKS.map((x) => ({ at: x, label: `${x}R` }))}
+            onInput={(v) => setTargetR(v)}
+            head={
+              <button class="ct-x-mini" aria-label="Remove the target" data-tip="No target" onClick={() => set({ targetOn: false })}>
+                ×
+              </button>
+            }
+            box={{ text: r() === null ? '' : r()!.toFixed(1), post: 'R', label: 'Target, R multiples of the stop’s distance', hint: 'R (2 or 2R), or the target’s price (₹1650)', parse: (s) => parseTargetR(s, { side: side(), entry: e(), stop: stop() }), onTyped: (v) => setTargetR(Math.round(v * 100) / 100) }}
+            out={
+              <>
+                <span>
+                  {t().target !== null ? (
+                    <>
+                      at <b>₹{inr(t().target)}</b> · {distanceText(e(), t().target)}
+                    </>
+                  ) : (
+                    'set the stop first'
+                  )}
+                </span>
+                <Show when={reward()}>{(w) => <span class="ct-reward">+₹{inr(w().rs, 0)}</span>}</Show>
+              </>
+            }
+            error={err('target')}
+          />
+        </Show>
+      </Show>
+    );
+  };
+
+  /** The shares: worked out from the risk and the stop, a − / + to fine-tune (then the risk it makes); typed otherwise. */
+  const QtyRow = () => {
+    const lot = () => instrument().lot;
+    const byRisk = () => riskable() && effUnit() !== 'qty';
+    const nudged = () => riskable() && effUnit() === 'qty';
+    const byRiskQty = () => (sizing() as { byRisk?: number }).byRisk;
+    const nudge = (v: number | null) => {
+      setUnit('qty');
+      if (gapIn()) editEd({ rungQty: v === null ? null : Math.max(0, Math.round(v)) });
+      else set({ qty: v === null ? null : Math.max(0, Math.round(v)) });
+    };
+    const big = () => `${(t().qty ?? 0).toLocaleString('en-IN')} shares`;
+    /** A gap ladder's shares a leg: "33 a leg × 10" (on average, split off even). */
+    const perLeg = () => (gapIn() && ed().sameQty ? `${(ed().rungQty ?? 0).toLocaleString('en-IN')} a leg${ed().tilt ? ' on average' : ''} × ${lad()?.rungs.length ?? ed().rungs} · ` : '');
+    const sellable = () => (side() === 'sell' && t().broker === 'paper' ? facts() : null);
+    return (
+      <div class="ct-qty-row" classList={{ bad: !!err('qty') }} data-field="qty">
+        <span class="ct-sl-lab">Quantity</span>
+        <b class="ct-qty-n num">{big()}</b>
+        <span class="ct-qty-what num">
+          <Show
+            when={byRisk() || nudged()}
+            fallback={
+              <Show when={sellable()} fallback={riskRs() !== null ? `₹${inr(riskRs(), 0)} risk${mode() === 'ladder' ? ' if all fill' : ''}${riskPct() !== null ? ` · ${riskPct()!.toFixed(2)}%` : ''}` : side() === 'buy' && !t().stopOn ? 'no stop: not sized by risk' : `value ₹${inr(notional(), 0)}`}>
+                {(f) => (
+                  <span data-tip={f().managed ? 'The managed position is exited from Positions' : 'Paper sells close what is held'}>
+                    Sellable {f().sellable.cnc} CNC · {f().sellable.intraday} MIS · {f().sellable.mtf} MTF
+                  </span>
+                )}
+              </Show>
+            }
+          >
+            <Show
+              when={nudged()}
+              fallback={
+                <>
+                  {perLeg()}≈ ₹{inr(notional(), 0)} · set by your risk and stop
+                  <Show when={regimeMult() !== null && byRiskQty() !== undefined && byRiskQty() !== t().qty}>{` · regime: ${t().qty ?? 0} of ${byRiskQty()}`}</Show>
+                </>
+              }
+            >
+              {perLeg()}Risk now ₹{inr(riskRs(), 0)}
+              {riskPct() !== null ? ` (${riskPct()!.toFixed(2)}%)` : ''} ·{' '}
+              <button class="ct-link" onClick={() => setUnit('pct')}>
+                Size by risk again
+              </button>
+            </Show>
+          </Show>
+        </span>
+        <Show when={!(gapIn() && !ed().sameQty)} fallback={<span class="ct-box ct-box-static num" data-tip="The legs’ shares, typed in the Ladder preview">{(t().qty ?? 0).toLocaleString('en-IN')}</span>}>
+          <Stepper pm label={gapIn() ? 'Shares per leg' : 'Quantity'} value={gapIn() ? ed().rungQty : t().qty} step={gapIn() ? lot() : Math.max(1, lot())} whole onChange={nudge} />
+        </Show>
+        <Err text={err('qty')} />
+      </div>
+    );
+  };
+
+  /** Each leg's price, shares and whole percent of the ladder (the percents sum to 100). */
+  const splitLegs = (l: { rungs: { price: number; qty: number }[] }) => {
+    const p = sharePcts(l.rungs.map((r) => r.qty));
+    return l.rungs.map((r, i) => ({ price: r.price, qty: r.qty, pct: p[i]! }));
+  };
+
+  // ------------------------------------------------------------ the layout (v8: the plan card, then the order's own cards and the figures)
 
   /** Each rung's stop: % or ₹ under its own buy, or one price for all. */
   const pickStopMode = (m: LevelMode) => editEd({ stopMode: m, stopValue: m === 'same' ? (ladBottom() !== null ? onTick(ladBottom()! * 0.99, tick(), 'down') : null) : m === 'pct' ? (rules()?.minStopPct ?? 1) : Math.max(tick(), onTick((ladTop() ?? 100) * 0.01, tick())) });
@@ -1176,7 +1550,8 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     const tlevel = () => (editable() ? null : targetLevelOf(ed()));
     const tAll = () => targetLevelOf(ed());
     const rows = createMemo(() => {
-      if (gapIn()) return gapPrices().map((p, i) => ({ base: p, price: ed().edits[i]?.price ?? p, qty: ed().edits[i]?.qty ?? ed().rungQty ?? 0 }));
+      // Same qty split off even (the Split slider): each leg's own share, as the ladder makes it.
+      if (gapIn()) return gapPrices().map((p, i) => ({ base: p, price: ed().edits[i]?.price ?? p, qty: ed().edits[i]?.qty ?? (ed().sameQty && ed().tilt ? lad()?.rungs[i]?.qty : undefined) ?? ed().rungQty ?? 0 }));
       return (lad()?.rungs ?? []).map((r) => ({ base: r.price, price: r.price, qty: r.qty }));
     });
     const FEW = 10;
@@ -1425,43 +1800,16 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
     );
   };
 
-  const qtyLabel = () => {
-    const u = unit();
-    if (u === 'pct') return mode() === 'ladder' ? 'Risk, all legs (%)' : 'Risk, % of capital';
-    if (u === 'rs') return mode() === 'ladder' ? 'Risk, all legs (₹)' : 'Risk in ₹';
-    return gapIn() ? (ed().sameQty ? 'Qty per leg' : 'Total quantity') : 'Shares';
-  };
   /** Sized by risk and held back by Trade Plan's largest position (the server holds every order to it too): say so, and
    *  what the risk is now against what was asked. */
   const capNote = () => {
-    const u = unit();
+    const u = effUnit();
     if (u === 'qty' || !sizing().capped || side() !== 'buy') return null;
     const pct = rules()?.maxNotionalPct ?? 50;
     const asked = u === 'pct' ? `${sizeValue('pct').toFixed(2)}%` : `₹${inr(sizeValue('rs'), 0)}`;
     const now = riskRs() !== null ? `Risk now ₹${inr(riskRs(), 0)}${riskPct() !== null ? ` (${riskPct()!.toFixed(2)}%)` : ''}, not the ${asked} asked.` : `Less than the ${asked} risk asked.`;
     return `Capped at ${pct}% of capital (₹${inr((capital() * pct) / 100, 0)}): Largest position, in Trade Plan settings. ${now}`;
   };
-  const sizeNote = () => (
-    <Show
-      when={side() === 'sell' && t().broker === 'paper' && facts()}
-      fallback={
-        <>
-          <Show when={unit() !== 'qty'}>
-            <b>{gapIn() && ed().sameQty ? `${ed().rungQty ?? 0} sh per leg` : `${(t().qty ?? 0).toLocaleString('en-IN')} shares`}</b>
-            {' · '}
-          </Show>
-          {riskRs() !== null ? `₹${inr(riskRs(), 0)} risk${mode() === 'ladder' ? ' if all fill' : ''}${unit() === 'qty' && riskPct() !== null ? ` · ${riskPct()!.toFixed(2)}%` : ''}` : side() === 'buy' && !t().stopOn ? 'no stop: not sized by risk' : `value ₹${inr(notional(), 0)}`}
-        </>
-      }
-    >
-      {(f) => (
-        <span data-tip={f().managed ? 'The managed position is exited from Positions' : 'Paper sells close what is held'}>
-          Sellable {f().sellable.cnc} CNC · {f().sellable.intraday} MIS · {f().sellable.mtf} MTF
-        </span>
-      )}
-    </Show>
-  );
-
   return (
     <aside
       ref={root}
@@ -1591,56 +1939,38 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
         </div>
         <Err text={err('product')} />
 
+        {/* The plan (v8): the entry, the risk, the stop, the target and the shares they make, top to bottom, each a
+            slider with its number box (trade/Slider). */}
+        <section class="ct-card ct-plan" inert={stage() === 'review'} aria-label="The plan">
+          <Show when={mode() !== 'ladder'}>
+            <EntryRows />
+          </Show>
+          <Show when={riskable()}>
+            <RiskRow />
+          </Show>
+          <Show when={bracketable() && mode() !== 'ladder'}>
+            <StopRow />
+            <Show when={!compact() && !paperCnc()}>
+              <TargetRow />
+            </Show>
+          </Show>
+          <QtyRow />
+          <Show when={capNote()}>
+            {(n) => (
+              <p class="ct-cap num" role="status" data-field="cap">
+                <I n="info" />
+                <span>{n()}</span>
+              </p>
+            )}
+          </Show>
+        </section>
+
         <div class="ct-cols" inert={stage() === 'review'}>
           <div class="ct-main">
-            {/* 1. The entry: a single order's price fields, a ladder's start (Gap) or ends (Range), or a breakout's level. */}
-            <Show
-              when={mode() === 'breakout'}
-              fallback={
-                <Card numbered title="Entry price" help={mode() === 'ladder' ? 'Where to start the ladder' : t().type === 'market' ? 'At the best price now' : side() === 'buy' ? 'Where it buys' : 'Where it sells'}>
-                  <Show when={mode() === 'ladder'}>
-                    <Show
-                      when={ed().input === 'gap'}
-                      fallback={
-                        <>
-                          <Row label="From" field="price" error={err('price')} tag={<Seg label="Legs by" class="ct-lin" items={LAD_INPUTS} value={ed().input} onPick={pickInput} />} sub={vsLast(ladTop())}>
-                            <Stepper pre="₹" label="Ladder top: the first buy" value={ladTop()} step={tick()} onChange={(v) => editEd({ from: v, to: ladBottom() })} />
-                          </Row>
-                          <Row label="To" sub={vsLast(ladBottom())}>
-                            <Stepper pre="₹" label="Ladder bottom: the last buy" value={ladBottom()} step={tick()} onChange={(v) => editEd({ from: ladTop(), to: v })} />
-                          </Row>
-                        </>
-                      }
-                    >
-                      <Row label="Start" field="price" error={err('price')} tag={<Seg label="Legs by" class="ct-lin" items={LAD_INPUTS} value={ed().input} onPick={pickInput} />} sub={vsLast(ed().start)}>
-                        <Stepper pre="₹" label="Ladder start: the top buy" value={ed().start} step={tick()} onChange={(v) => editEd({ start: v })} />
-                      </Row>
-                    </Show>
-                  </Show>
-                  <Show when={mode() === 'single' && t().type === 'market'}>
-                    <Row label="Price" field="price" sub={`≈ ₹${inr(last())}`}>
-                      <span class="ct-market" data-tip="A market order fills at the best price now">
-                        Market
-                      </span>
-                    </Row>
-                  </Show>
-                  <Show when={mode() === 'single' && needsTrigger(t().type)}>
-                    <Row label="Trigger" field="trigger" error={err('trigger')} sub={vsLast(t().trigger)}>
-                      <Stepper pre="₹" label="Trigger" value={t().trigger} step={tick()} onChange={(v) => set({ trigger: v })} />
-                    </Row>
-                  </Show>
-                  <Show when={mode() === 'single' && needsPrice(t().type)}>
-                    <Row label={t().type === 'limit' ? 'Limit price' : 'Then limit at'} field="price" error={err('price')} sub={vsLast(t().price)}>
-                      <Stepper pre="₹" label={t().type === 'limit' ? 'Limit price' : 'Limit price after the trigger'} value={t().price} step={tick()} onChange={(v) => set({ price: v })} />
-                    </Row>
-                  </Show>
-                </Card>
-              }
-            >
-              <Card numbered title="Breakout" help="Buys above a level">
-                <Row label="Level" field="price" error={err('price')} sub={vsLast(ed().level)}>
-                  <Stepper pre="₹" label="Breakout level" value={ed().level} step={tick()} onChange={(v) => editEd({ level: v })} />
-                </Row>
+            {/* What is particular to the order: a breakout's buys-on and buffer; a ladder's legs, split and per-leg bracket; the
+                stop's normal move (VolHint) and the exit plan. */}
+            <Show when={mode() === 'breakout'}>
+              <Card title="Breakout" help="Buys above the level">
                 <Row label="Buys on">
                   <Seg label="Buys on" class="ct-on" items={BREAKOUT_ON} value={ed().on} onPick={(v) => editEd({ on: v })} />
                 </Row>
@@ -1659,10 +1989,24 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
               </Card>
             </Show>
 
-            {/* 2. The ladder's rungs: the gap and the count (Gap), or the count and the split (Range); Same qty. */}
             <Show when={mode() === 'ladder'}>
-              <Card numbered title="Ladder" help={ed().input === 'gap' ? 'Orders at a fixed gap' : 'Orders between two prices'}>
-                <Show when={ed().input === 'gap'}>
+              <Card title="Ladder" help={ed().input === 'gap' ? 'Orders at a fixed gap' : 'Orders between two prices'}>
+                <Show
+                  when={ed().input === 'gap'}
+                  fallback={
+                    <>
+                      <Row label="From" field="price" error={err('price')} tag={<Seg label="Legs by" class="ct-lin" items={LAD_INPUTS} value={ed().input} onPick={pickInput} />} sub={vsLast(ladTop())}>
+                        <Stepper pre="₹" label="Ladder top: the first buy" value={ladTop()} step={tick()} onChange={(v) => editEd({ from: v, to: ladBottom() })} />
+                      </Row>
+                      <Row label="To" sub={vsLast(ladBottom())}>
+                        <Stepper pre="₹" label="Ladder bottom: the last buy" value={ladBottom()} step={tick()} onChange={(v) => editEd({ from: ladTop(), to: v })} />
+                      </Row>
+                    </>
+                  }
+                >
+                  <Row label="Start" field="price" error={err('price')} tag={<Seg label="Legs by" class="ct-lin" items={LAD_INPUTS} value={ed().input} onPick={pickInput} />} sub={vsLast(ed().start)}>
+                    <Stepper pre="₹" label="Ladder start: the top buy" value={ed().start} step={tick()} onChange={(v) => editEd({ start: v })} />
+                  </Row>
                   <Row label={compact() ? 'Gap' : 'Gap between legs'} tag={<Seg label="Gap in" class="ct-gapunit" items={GAP_UNITS} value={ed().gapUnit} onPick={(u) => editEd({ gapUnit: u, gap: u === 'pct' ? 0.1 : Math.max(tick(), onTick((ed().start ?? 100) * 0.001, tick())) })} />} sub={ed().gapUnit === 'pct' && ed().start ? `≈ ₹${inr((ed().start! * ed().gap) / 100)} between legs` : ''}>
                     <Stepper
                       short
@@ -1681,20 +2025,41 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                     <Stepper pm label="Legs" value={ed().rungs} step={1} whole onChange={(v) => v !== null && editEd({ rungs: Math.min(MAX_RUNGS, Math.max(MIN_RUNGS, Math.round(v))) })} />
                   </span>
                 </Row>
-                <Show
-                  when={ed().input === 'gap'}
-                  fallback={
-                    <Row label="Shares per leg">
-                      <Seg label="Shares per leg" class="ct-dist" items={DISTS} value={ed().dist} onPick={(v) => editEd({ dist: v })} />
-                    </Row>
-                  }
-                >
+                <Show when={ed().input === 'range' || ed().sameQty}>
+                  <Slider
+                    label="Split"
+                    tone="split"
+                    field="split"
+                    centred
+                    range={TILT_RANGE}
+                    value={ed().tilt}
+                    valueText={`Split between the legs: ${tiltWords(ed().tilt)}`}
+                    ticks={[
+                      { at: -1, label: 'Top' },
+                      { at: 0, label: 'Even' },
+                      { at: 1, label: 'Bottom' },
+                    ]}
+                    onInput={(v) => editEd({ tilt: Math.abs(v) < 0.05 ? 0 : v })}
+                    out={
+                      <>
+                        <span>{ed().tilt ? `${tiltWords(ed().tilt)[0]!.toUpperCase()}${tiltWords(ed().tilt).slice(1)}` : 'The same shares at every leg'}</span>
+                        <Show when={ed().tilt}>
+                          <button class="ct-link" onClick={() => editEd({ tilt: 0 })}>
+                            Even
+                          </button>
+                        </Show>
+                        <Show when={lad()}>{(l) => <SplitBar legs={splitLegs(l())} money={(v) => inr(v)} />}</Show>
+                      </>
+                    }
+                  />
+                </Show>
+                <Show when={ed().input === 'gap'}>
                   <div class="ct-same-row">
                     <label class="ct-check ct-same">
                       <input type="checkbox" checked={ed().sameQty} onChange={(e) => pickSame(e.currentTarget.checked)} />
                       <span>Same quantity per leg</span>
                     </label>
-                    <span class="ct-info-i" tabIndex={0} role="note" aria-label="On: one quantity for every leg, set under Quantity. Off: type each leg’s shares in the Ladder preview." data-tip="On: one quantity for every leg, set under Quantity (or sized by risk). Off: type each leg’s shares in the Ladder preview table.">
+                    <span class="ct-info-i" tabIndex={0} role="note" aria-label="On: one quantity for the legs, split by the slider, set under Quantity. Off: type each leg’s shares in the Ladder preview." data-tip="On: one quantity for the legs (split by the Split slider), set under Quantity or sized by risk. Off: type each leg’s shares in the Ladder preview table.">
                       <I n="info" />
                     </span>
                   </div>
@@ -1703,12 +2068,7 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                   <p class="ct-warn">{lad()!.warnings.join(' · ')}</p>
                 </Show>
               </Card>
-            </Show>
-
-            {/* 3. The bracket: the stop-loss and the target; a ladder's are each rung's own, from its own buy. */}
-            <Show when={bracketable()}>
-              <Card numbered title={mode() === 'ladder' ? 'Bracket (per leg)' : 'Bracket'} help={mode() === 'ladder' ? 'Each leg its own' : 'Risk and target'}>
-                <Show when={mode() === 'ladder'}>
+              <Card title="Bracket (per leg)" help="Each leg its own">
                   <Leg kind="stop" label="Stop-loss" field="stopLoss" error={err('stopLoss')} help={ed().stopMode === 'pct' ? `${ed().stopValue ?? '–'}% under each buy` : ed().stopMode === 'rs' ? `₹${inr(ed().stopValue)} under each buy` : 'one price for every leg'} helpTip={`Each leg’s own stop goes in when that leg fills, for its shares only, figured from its own limit price${ladSpan('stop') ? `: ${ladSpan('stop')}` : ''}. Every leg’s is in the Ladder preview.`}>
                     <Stepper
                       pre={ed().stopMode === 'pct' ? undefined : '₹'}
@@ -1748,134 +2108,45 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
                       </Show>
                     </Leg>
                   </Show>
-                </Show>
-                <Show when={mode() !== 'ladder'}>
-                  <Show
-                    when={t().stopOn}
-                    fallback={
-                      <Leg kind="stop" label="Stop-loss" field="stopLoss" help={paperCnc() ? 'CNC on paper is unmanaged: pick MIS or MTF for a stop' : 'no stop-loss'}>
-                        <Show when={!paperCnc()} fallback={<span class="ct-box ct-box-static">None</span>}>
-                          <button class="ct-add" onClick={() => set({ stopOn: true, stopLoss: t().stopLoss ?? ruleStopOf(side(), entry(), stopRules(), null, null, tick())?.price ?? null })}>
-                            + Add stop
-                          </button>
-                        </Show>
-                      </Leg>
-                    }
-                  >
-                    <Leg
-                      kind="stop"
-                      label="Stop-loss"
-                      field="stopLoss"
-                      error={err('stopLoss')}
-                      help={entry() !== null && t().stopLoss !== null ? `${distanceText(entry(), t().stopLoss)} · ₹${inr(Math.abs(entry()! - t().stopLoss!))}/sh` : ''}
-                      extra={
-                        <Show when={stopBy()} fallback={!stopRequired() ? <button class="ct-x-mini" aria-label="Remove the stop-loss" data-tip="No stop-loss" onClick={() => set({ stopOn: false })}>×</button> : undefined}>
-                          <span class="ct-rule" tabIndex={0} data-tip={stopRuleTip()}>
-                            rule
-                          </span>
-                        </Show>
-                      }
-                    >
-                      <Stepper pre="₹" label="Stop-loss" value={t().stopLoss} step={tick()} parse={(s) => parseLevel(s, { entry: entry(), below: side() === 'buy', tick: tick() })} hint="A price, or % from the entry (1.5%)" onChange={(v) => typed('stopLoss', v)} />
-                    </Leg>
-                  </Show>
-                  <Show when={!compact() && !paperCnc()}>
-                    <Show
-                      when={!planned()}
-                      fallback={
-                        // An exit plan: what it folds to, its total if every target is hit.
-                        <Leg kind="target" label="Exit plan" field="target" help={reward() ? <span class="ct-reward">{`+₹${inr(reward()!.rs, 0)} max${reward()!.r !== null ? ` · ${reward()!.r!.toFixed(1)}R` : ''}`}</span> : words().hint} helpTip="Made if every target is hit (the trailed rest not counted), and that over the risk">
-                          <span class="ct-box ct-box-static ct-exit-what">
-                            <ExitToggle text={words().line} />
-                          </span>
-                        </Leg>
-                      }
-                    >
-                      <Show
-                        when={t().targetOn}
-                        fallback={
-                          <Leg kind="target" label="Target" field="target" help="optional" helpTip="An optional target: it sells all the shares there" extra={<RChips on={false} />}>
-                            <button class="ct-add" onClick={() => (setTargetR(2), set({ targetOn: true }))} data-tip="An optional target, at 2R: it sells all the shares there">
-                              + Add target
-                            </button>
-                          </Leg>
-                        }
-                      >
-                        <Leg
-                          kind="target"
-                          label="Target"
-                          field="target"
-                          error={err('target')}
-                          help={reward() ? <span class="ct-reward">{`${distanceText(entry(), t().target)}${reward()!.r !== null ? ` · ${reward()!.r!.toFixed(1)}R` : ''}`}</span> : distanceText(entry(), t().target)}
-                          helpTip={`Target ${t().target !== null ? `₹${inr(t().target)}` : ''} · 100% · ${distanceText(entry(), t().target)} from the entry${reward() ? ` · +₹${inr(reward()!.rs, 0)}` : ''}. It sells all the shares held.`}
-                          extra={
-                            <>
-                              <RChips on />
-                              <button class="ct-x-mini" aria-label="Remove the target" data-tip="No target" onClick={() => set({ targetOn: false })}>
-                                ×
-                              </button>
-                            </>
-                          }
-                        >
-                          <Stepper pre="₹" label="Target" value={t().target} step={tick()} parse={(s) => parseLevel(s, { entry: entry(), below: side() !== 'buy', tick: tick(), risk: rr().risk })} hint="A price, % from the entry (3%) or R (2r)" onChange={(v) => typed('target', v)} />
-                        </Leg>
-                      </Show>
-                    </Show>
-                    <Show when={exitable() && !planned()}>
-                      <div class="ct-exit-line">
-                        <ExitToggle text={t().targetOn ? (isPlainTarget(exit()) ? `Exit: ${words().hint}` : `Exit: ${words().hint} · ${words().line.replace('All at target · ', '')}`) : exit().trail || exit().timeAt ? `Exit: ${words().line.replace('All at target', 'No target')}` : 'Exit plan: only the stop'} />
-                      </div>
-                    </Show>
-                    <Show when={exitable() && exitOpen()}>
-                      <ExitBox />
-                    </Show>
-                    <Show when={exitable() && (planError() || serverSays()?.warnings.length)}>
-                      <div class="ct-exit-notes" role="status">
-                        <Show when={planError()}>{(e) => <p class="ct-err ct-err-left">{e()}</p>}</Show>
-                        <For each={planError() ? [] : (serverSays()?.warnings ?? [])}>{(w) => <p class="ct-warn">{w}</p>}</For>
-                      </div>
-                    </Show>
-                  </Show>
-                </Show>
               </Card>
             </Show>
 
-            {/* 4. The quantity: size by shares or by risk; a ladder's per rung, or each rung's in the preview. */}
-            <Card numbered title="Quantity" help={mode() === 'ladder' ? 'Position size for each leg' : 'Position size'} >
-              <Show when={side() === 'buy' && rules() && !(gapIn() && !ed().sameQty)}>
-                <Row label="Size by" tip="How the size is set — Shares: the share count you type. Risk % / Risk ₹: the shares are worked out so a stop-out loses that % of capital or those rupees (a ladder: every leg filled and stopped). Not per-leg quantities: those are typed in the Ladder preview with Same quantity off.">
-                  <Seg label="Size by" class="ct-units ct-size" items={UNITS.map((u) => ({ id: u.id, label: u.name, tip: u.tip }))} value={unit()} onPick={(u) => setUnit(u)} />
-                </Row>
+            <Show when={bracketable() && mode() !== 'ladder'}>
+              {/* How far the stock normally moves, and a suggested stop (trade/VolHint): the owner's, NSE stocks. Its verdict is
+                  on the stop's slider. */}
+              <Show when={t().stopOn && !paperCnc() && props.market.endsWith('_NS')}>
+                <VolHint
+                  market={props.market}
+                  side={side()}
+                  entry={entry()}
+                  stop={t().stopOn ? t().stopLoss : null}
+                  last={last()}
+                  tick={tick()}
+                  hideVerdict
+                  qtyAt={(stop) => (riskable() && effUnit() !== 'qty' ? sizeOf(effUnit(), sizeValue(effUnit() as 'pct' | 'rs'), { side: side(), entry: entry(), stop, capital: capital(), maxNotionalPct: rules()?.maxNotionalPct, multiplier: regimeMult() }).qty || null : null)}
+                  onStop={(v) => {
+                    if (!t().stopOn) set({ stopOn: true });
+                    typed('stopLoss', v);
+                  }}
+                />
               </Show>
-              <Row label={qtyLabel()} field="qty" error={err('qty')} sub={sizeNote()}>
-                <Show
-                  when={unit() === 'qty'}
-                  fallback={<Stepper pm pre={unit() === 'rs' ? '₹' : undefined} post={unit() === 'pct' ? '%' : undefined} label={unit() === 'pct' ? 'Risk, percent of capital' : 'Risk, rupees'} value={sizeValue(unit() as 'pct' | 'rs')} step={SIZE_STEP[unit()]} digits={unit() === 'pct' ? 2 : 0} onChange={(v) => setSizeText((x) => ({ ...x, [unit()]: v }))} />}
-                >
-                  <Show when={gapIn()} fallback={<Stepper pm label="Quantity" value={t().qty} step={1} whole onChange={(v) => set({ qty: v === null ? null : Math.max(0, Math.round(v)) })} />}>
-                    <Show when={ed().sameQty} fallback={<span class="ct-box ct-box-static num" data-tip="The legs’ shares, typed in the Ladder preview">{(t().qty ?? 0).toLocaleString('en-IN')}</span>}>
-                      <Stepper pm label="Shares per leg" value={ed().rungQty} step={instrument().lot} whole onChange={(v) => editEd({ rungQty: v === null ? null : Math.max(0, Math.round(v)) })} />
-                    </Show>
-                  </Show>
+              <Show when={!compact() && !paperCnc()}>
+                <Show when={exitable() && !planned()}>
+                  <div class="ct-exit-line">
+                    <ExitToggle text={t().targetOn ? (isPlainTarget(exit()) ? `Exit: ${words().hint}` : `Exit: ${words().hint} · ${words().line.replace('All at target · ', '')}`) : exit().trail || exit().timeAt ? `Exit: ${words().line.replace('All at target', 'No target')}` : 'Exit plan: only the stop'} />
+                  </div>
                 </Show>
-              </Row>
-              <Show when={capNote()}>
-                {(n) => (
-                  <p class="ct-cap num" role="status" data-field="cap">
-                    <I n="info" />
-                    <span>{n()}</span>
-                  </p>
-                )}
+                <Show when={exitable() && exitOpen()}>
+                  <ExitBox />
+                </Show>
+                <Show when={exitable() && (planError() || serverSays()?.warnings.length)}>
+                  <div class="ct-exit-notes" role="status">
+                    <Show when={planError()}>{(e) => <p class="ct-err ct-err-left">{e()}</p>}</Show>
+                    <For each={planError() ? [] : (serverSays()?.warnings ?? [])}>{(w) => <p class="ct-warn">{w}</p>}</For>
+                  </div>
+                </Show>
               </Show>
-              <div class="ct-total num" data-tip={`Value ₹${inr(notional(), 0)}`}>
-                <I n="layers" />
-                <span>Total quantity</span>
-                <b>
-                  {gapIn() && ed().sameQty && ed().rungQty ? <span class="ct-k">{`${ed().rungQty} × ${lad()?.rungs.length ?? ed().rungs} = `}</span> : ''}
-                  {(t().qty ?? 0).toLocaleString('en-IN')} shares
-                </b>
-              </div>
-            </Card>
+            </Show>
           </div>
 
           <div class="ct-aside">
@@ -2002,6 +2273,16 @@ export function TicketDock(props: { chartId: string; market: string; last: numbe
       </footer>
     </aside>
   );
+}
+
+const STOP_UNIT_KEY = 'stonky.stopUnit';
+function readStopUnit(): StopUnit {
+  try {
+    const u = localStorage.getItem(STOP_UNIT_KEY);
+    return u === 'rs' || u === 'sigma' ? u : 'pct';
+  } catch {
+    return 'pct';
+  }
 }
 
 const POS_KEY = 'tradoor:ticket-pos';

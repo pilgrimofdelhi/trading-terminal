@@ -292,7 +292,9 @@ pub struct LabelArt {
     pub color: u32,
     /// 0: whichever of dark and light reads on its box.
     pub text_color: u32,
-    /// 0 above the point, 1 below, 2 left of it, 3 right, 4 on it.
+    /// 0 above the point, 1 below, 2 left of it, 3 right, 4 on it; 5 under its bar's low and 6 over its high
+    /// on the price chart (`belowbar`, `abovebar`), from any pane: the first line a mark (■ ● ▲ ▼ ◆, else
+    /// the text), the lines after it said when the pointer is on it.
     pub place: u8,
     /// 0 tiny, 1 small, 2 normal, 3 large.
     pub size: u8,
@@ -359,6 +361,10 @@ pub struct Output {
     pub read: Vec<String>,
     /// Drawn in the candle pane along its foot: its height and the gap above it, in percent of the pane.
     pub overlay: Option<(f64, f64)>,
+    /// In the price pane's volume band (`pane volume`): where the chart's own volume bars stand, on a scale of its own.
+    pub band: bool,
+    /// `clipspikes(true)`: its scale tops out at what most of its values in view reach; taller bars are cut.
+    pub clip: bool,
     /// Its name in the legend, where it gives one.
     pub title: Option<String>,
     /// Its `alert(…)` calls, in order.
@@ -371,6 +377,8 @@ pub struct Output {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Description {
     pub own_pane: bool,
+    /// In the price pane's volume band, as it starts (`pane volume`).
+    pub band: bool,
     pub inputs: Vec<InputSpec>,
     pub plots: Vec<(String, PlotKind, Option<u32>)>,
     pub marks: Vec<String>,
@@ -394,6 +402,7 @@ pub fn describe(src: &str) -> Result<Description, Error> {
     let p = program(src, &[])?;
     Ok(Description {
         own_pane: p.own_pane,
+        band: p.band,
         plots: p.plots.iter().map(|s| (s.title.clone(), s.kind, s.color)).collect(),
         marks: p.marks.iter().map(|m| m.text.clone()).collect(),
         draws: p.draws,
@@ -472,3 +481,9 @@ mod pine_tests;
 
 #[cfg(test)]
 mod security_tests;
+
+#[cfg(test)]
+mod ppv_tests;
+
+#[cfg(test)]
+mod ppv_cross_tests;

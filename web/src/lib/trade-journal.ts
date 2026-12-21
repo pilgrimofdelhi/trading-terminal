@@ -6,7 +6,7 @@
  * Everything that is not a fetch is a pure function, tested without a page.
  */
 import { authHeaders } from './owner';
-import { reasonOf, troubleOf, type Result } from './trade';
+import { parseRegimeTag, reasonOf, type RegimeTag, troubleOf, type Result } from './trade';
 
 // ---------------------------------------------------------------- the contract
 
@@ -106,6 +106,8 @@ export interface JTrade {
   notes: string;
   rating: number | null;
   linked: string | null;
+  /** Sized by the market regime ("Scale risk by market regime" on): absent when not. */
+  regime?: RegimeTag | null;
 }
 
 export interface Carry {
@@ -323,6 +325,7 @@ export function parseTrade(v: unknown): JTrade | null {
     notes: str(v.notes),
     rating: opt(v.rating),
     linked: optStr(v.linked),
+    ...(isObj(v.regime) ? { regime: parseRegimeTag(v.regime) } : {}),
   };
 }
 

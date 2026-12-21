@@ -8,7 +8,7 @@ import VECTORS from '../../../crates/render/src/inks-vectors.json' with { type: 
 const STONKY = ['#7fb2ff', '#c58fff', '#ffd166', '#4ecdc4', '#ff8fab', '#9ae66e'];
 
 Deno.test('the page works the indicator colours out as the chart does (crates/render theme.rs, the same vectors)', () => {
-  assertEquals(deriveInks('#0f0f0f', '#a4c588', '#d97161', STONKY).join(' '), '#dae8cf #bbd4a6 #96bc76 #689046 #f1cbc5 #e59f94 #d76b5b #ad3b2a #7b7b7b #ffd166 #9ae66e #4ecdc4 #7fb2ff #dbdbdb #dbdbdb #ffb406 #da1ee7 #7b7b7b #7b7b7b');
+  assertEquals(deriveInks('#0f0f0f', '#a4c588', '#d97161', STONKY).join(' '), '#dae8cf #bbd4a6 #96bc76 #689046 #f1cbc5 #e59f94 #d76b5b #ad3b2a #7b7b7b #ffd166 #9ae66e #4ecdc4 #7fb2ff #dbdbdb #dbdbdb #ffb406 #da1ee7 #7b7b7b #7b7b7b #2962ff #ff9800 #b04dff');
   for (const row of VECTORS) {
     const [given, want] = row.split(' = ') as [string, string];
     const [bg, up, down, ...palette] = given.split(' ');
@@ -49,4 +49,18 @@ Deno.test('a script’s theme colour reads as the theme has it, with its opacity
   assertEquals(inkLabel(0x0001_0bff), 'Up 2');
   // A theme's own colour for one is taken over the worked-out one.
   assertEquals(themeInks(themeReader({ inkBull1: '#123456' }))[0], '#123456');
+});
+
+Deno.test('Pocket Pivot Volume’s marks of one shape are told apart in every theme (sources/ppv.frost)', () => {
+  // ▲ HVY (line4) and HVQ (line3); ■ Bull Snort (spark) and the year's lowest (quiet).
+  const at = (k: string) => INKS.findIndex((i) => i.name === k);
+  const rgb = (h: string) => [1, 3, 5].map((i) => Number.parseInt(h.toLowerCase().slice(i, i + 2), 16));
+  const apart = (a: string, b: string) => Math.hypot(...rgb(a).map((v, i) => v - rgb(b)[i]!));
+  for (const t of THEMES) {
+    const inks = themeInks(themeReader(t.colors));
+    for (const [a, b] of [['line4', 'line3'], ['spark', 'quiet']] as const) {
+      const d = apart(inks[at(a)]!, inks[at(b)]!);
+      if (d < 40) throw new Error(`${t.name}: ${a} ${inks[at(a)]} and ${b} ${inks[at(b)]} only ${d.toFixed(0)} apart`);
+    }
+  }
 });

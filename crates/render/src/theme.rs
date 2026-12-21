@@ -321,6 +321,23 @@ fn climax_dots(up: Color, down: Color) -> (Color, Color) {
     (high, pick([0xda1ee7, 0xff6d00, 0x8c5cff], hue(down), [hue(up), Some(hsl(high).0)]))
 }
 
+/// Three marker colours (`signal`, `quiet`, `spark`): blue, orange and purple as TradingView's
+/// volume scripts draw them, each the first of its list a fifteenth of a turn and more from the
+/// up and down hues and from the markers before it, else the one of its list farthest from them
+/// all, so a marked bar is never taken for an up or a down one: a blue down candle takes a cyan
+/// signal, a brick one keeps its orange, an amber one a yellow or a further hue.
+fn markers(up: Color, down: Color) -> [Color; 3] {
+    let lists: [[u32; 3]; 3] = [[0x2962ff, 0x00b8d4, 0x7c4dff], [0xff9800, 0xffd600, 0xff6d00], [0xb04dff, 0xff4fd8, 0x00c2d6]];
+    let mut taken: Vec<f64> = [up, down].into_iter().filter(|c| hued(*c)).map(|c| hsl(c).0).collect();
+    lists.map(|from| {
+        let gap = |c: Color| taken.iter().map(|t| hue_gap(hsl(c).0, *t)).fold(3.0, f64::min);
+        let all = from.map(Color::hex);
+        let c = all.into_iter().find(|c| gap(*c) >= 0.4).unwrap_or_else(|| all.into_iter().fold(all[0], |a, b| if gap(b) > gap(a) { b } else { a }));
+        taken.push(hsl(c).0);
+        c
+    })
+}
+
 /// The indicator colours a theme does not set, from its background, its studies' up and down
 /// and its study colours, in `INDICATOR_INKS` order. Each line stands 3:1 from the background
 /// (WCAG's for graphics), the strongest ink 7:1, the neutral greys 2.5:1. The up and down ramps
@@ -359,6 +376,9 @@ pub fn derive_inks(bg: Color, up: Color, down: Color, palette: &[Color; 6]) -> [
     out[16] = line(low);
     out[17] = neutral;
     out[18] = neutral;
+    for (k, m) in markers(up, down).into_iter().enumerate() {
+        out[19 + k] = line(m);
+    }
     out
 }
 
@@ -396,7 +416,7 @@ mod tests {
             }
         }
         // Stonky's own, as the page works them out (web/src/lib/inks.test.ts reads the same vectors).
-        assert_eq!(Theme::default().ink_colors.map(hex).join(" "), "#dae8cf #bbd4a6 #96bc76 #689046 #f1cbc5 #e59f94 #d76b5b #ad3b2a #7b7b7b #ffd166 #9ae66e #4ecdc4 #7fb2ff #dbdbdb #dbdbdb #ffb406 #da1ee7 #7b7b7b #7b7b7b");
+        assert_eq!(Theme::default().ink_colors.map(hex).join(" "), "#dae8cf #bbd4a6 #96bc76 #689046 #f1cbc5 #e59f94 #d76b5b #ad3b2a #7b7b7b #ffd166 #9ae66e #4ecdc4 #7fb2ff #dbdbdb #dbdbdb #ffb406 #da1ee7 #7b7b7b #7b7b7b #2962ff #ff9800 #b04dff");
         let mut t = Theme::default();
         assert!(t.set("inkBull1", "#123456"));
         assert_eq!(t.ink_by_id(10), Color::hex(0x123456));
@@ -449,6 +469,11 @@ mod tests {
         assert_eq!(climax_dots(Color::hex(0xffffff), Color::hex(0xf57c00)).0, Color::hex(0x00c2d6));
         assert_eq!(climax_dots(Color::hex(0x6c6c7a), Color::hex(0x673ab7)).1, Color::hex(0xff6d00));
         assert_eq!(climax_dots(Color::hex(0x089981), Color::hex(0xf23645)), (Color::hex(0xffb406), Color::hex(0xda1ee7)), "TradingView's, where they are clear");
+        // The markers: blue, orange and purple where clear of up and down, else a hue that is.
+        assert_eq!(markers(Color::hex(0x089981), Color::hex(0xf23645)), [0x2962ff, 0xff9800, 0xb04dff].map(Color::hex));
+        assert_eq!(markers(Color::hex(0xffffff), Color::hex(0x4f86f7))[0], Color::hex(0x00b8d4), "blue down candles: a cyan signal");
+        assert_eq!(markers(Color::hex(0xffffff), Color::hex(0xf57c00))[1], Color::hex(0xffd600), "amber down candles: a yellow dry-up");
+        assert_eq!(markers(Color::hex(0x6c6c7a), Color::hex(0x673ab7))[2], Color::hex(0xff4fd8), "purple down candles: a pink snort");
     }
 
     #[test]

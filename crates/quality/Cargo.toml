@@ -1,0 +1,18 @@
+[package]
+name = "tradoor-quality"
+description = "The setup-quality score: every long-bias screener hit since 2020, built point in time from Edge Lab's lists, labelled by a triple barrier (+2 ATR before -1 ATR within 10 sessions), learned by small deterministic gradient-boosted trees, checked by purged and embargoed walk-forward folds with uniqueness weights, and calibrated. Pure logic over a data source: no I/O of its own, no clock."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tradoor-core.workspace = true
+tradoor-engine.workspace = true
+tradoor-edgelab = { path = "../edgelab" }
+tradoor-screens = { path = "../screens" }
+tradoor-volatility = { path = "../volatility" }
+serde = { version = "1.0.229", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1.0.151"

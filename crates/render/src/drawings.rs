@@ -1185,6 +1185,9 @@ fn paint_pattern(frame: &mut Frame, d: &Placed<'_>, plot: Rect, color: Color, wi
         frame.polyline(p, width, color);
     }
     let wave = kind.is_wave();
+    if wave {
+        end_arrows(frame, p, style, width, color, false);
+    }
     for (i, name) in kind.turn_labels().iter().enumerate().filter(|(i, n)| *i < p.len() && !n.is_empty()) {
         let up = is_peak(p, i);
         let (x, y) = p[i];
@@ -1640,6 +1643,42 @@ fn arrow(frame: &mut Frame, from: (f32, f32), tip: (f32, f32), width: f32, color
     frame.smooth_line(tip.0, tip.1, back.0 + uy * size * 0.5, back.1 - ux * size * 0.5, width, color);
 }
 
+/// The way a line runs at its end: from a point far enough back along it that a
+/// freehand stroke's last jitter does not turn the head.
+fn end_dir(pts: &[(f32, f32)], reach: f32) -> Option<((f32, f32), (f32, f32))> {
+    let tip = *pts.last()?;
+    let mut back = None;
+    for &p in pts.iter().rev().skip(1) {
+        if (p.0 - tip.0).hypot(p.1 - tip.1) >= 1.0 {
+            back = Some(p);
+        }
+        if back.is_some() && (p.0 - tip.0).hypot(p.1 - tip.1) >= reach {
+            break;
+        }
+    }
+    back.map(|b| (b, tip))
+}
+
+/// The heads a line's ends ask for: its first point's (left) and its last's (right).
+fn end_arrows(frame: &mut Frame, pts: &[(f32, f32)], style: &DrawingStyle, width: f32, color: Color, solid: bool) {
+    let reach = 7.0 + width * 1.5;
+    let ends = [(style.left_arrow, pts.iter().rev().copied().collect::<Vec<_>>()), (style.right_arrow, pts.to_vec())];
+    for (on, run) in ends {
+        let Some((from, tip)) = on.then(|| end_dir(&run, reach)).flatten() else { continue };
+        if solid {
+            // A head of its own past the stroke's end, as wide again as the stroke.
+            let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
+            let len = dx.hypot(dy);
+            let (ux, uy) = (dx / len, dy / len);
+            let half = width;
+            let point = (tip.0 + ux * width * 1.6, tip.1 + uy * width * 1.6);
+            frame.triangle((tip.0 - uy * half, tip.1 + ux * half), (tip.0 + uy * half, tip.1 - ux * half), point, color);
+        } else {
+            arrow(frame, from, tip, width, color);
+        }
+    }
+}
+
 fn pct(from: f64, to: f64) -> f64 {
     if from == 0.0 {
         0.0
@@ -1731,9 +1770,9 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             } else {
                 frame.polyline(&d.points, w, color);
             }
-            if let (Some(pair), true) = (d.points.windows(2).last(), style.right_arrow) {
-                arrow(frame, pair[0], pair[1], w, color);
-            }
+            // A highlighter's broad, see-through stroke ends in a solid head past its end, not
+            // one laid over it; a brush or a path's in two strokes, as a trendline's.
+            end_arrows(frame, &d.points, style, w, color, kind == DrawingKind::Brush && w > 4.0);
         }
         // Marks at one point: an arrow at a bar, a flag, a pin, a price's tag.
         (DrawingKind::MarkUp | DrawingKind::MarkDown | DrawingKind::Flag | DrawingKind::Pin | DrawingKind::PriceLabel, _, _) => {
@@ -2154,6 +2193,9 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             } else {
                 frame.polyline(&line, width, color);
             }
+            if !closed {
+                end_arrows(frame, &pts, style, width, color, false);
+            }
             if let Some(text) = &d.shape.label {
                 // In the box around it; its middle the shape's own, as it always was.
                 let at = if closed { centre(&pts) } else { mid(a, b) };
@@ -2567,6 +2609,18 @@ pub fn distance(d: &Placed<'_>, cursor: (f32, f32), plot: Rect) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_arrow_head_follows_the_stroke_not_its_last_jitter() {
+        // A freehand stroke heading right, its last step a pixel's wobble upward.
+        let pts = [(0.0, 50.0), (20.0, 50.0), (40.0, 50.0), (40.5, 49.6)];
+        let (from, tip) = super::end_dir(&pts, 10.0).unwrap();
+        assert_eq!(tip, (40.5, 49.6));
+        assert!((tip.0 - from.0) >= 10.0 && (tip.1 - from.1).abs() < 1.0);
+        // A single point has no way to run.
+        assert!(super::end_dir(&[(1.0, 1.0)], 10.0).is_none());
+        assert!(super::end_dir(&[(1.0, 1.0), (1.2, 1.1)], 10.0).is_none());
+    }
+
     use super::*;
 
     const PLOT: Rect = Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 };

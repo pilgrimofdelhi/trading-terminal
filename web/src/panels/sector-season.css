@@ -1,0 +1,97 @@
+/* Sector seasonality (panels/SectorSeason): loaded with its chunk. Theme variables only. */
+.sse { container: sse / inline-size; flex: 1; min-height: 0; display: flex; flex-direction: column; font-variant-numeric: tabular-nums; outline: 0; }
+.sse-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 4px 8px; border-bottom: 1px solid var(--border); }
+.sse-bar .spacer { flex: 1; }
+.sse .sse-sel { height: 20px; max-width: 170px; color: var(--text); }
+
+/* The chooser of rows: in the panel, under the bar, not over the page. */
+.sse-choose { flex: none; display: flex; flex-direction: column; max-height: 45%; border-bottom: 1px solid var(--border); background: var(--surface); }
+.sse-choose-bar { display: flex; align-items: center; gap: 4px; padding: 4px 8px; }
+.sse .sse-search { flex: 1; min-width: 80px; max-width: 220px; height: 20px; }
+.sse-checks { overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 0 10px; padding: 2px 8px 6px; }
+.sse-check { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 1px 0; color: var(--muted); font-size: .6875rem; cursor: pointer; }
+.sse-check span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sse-check:hover { color: var(--text); }
+
+/* ---------------------------------------------------------------- the table */
+.sse-body { flex: 1; min-height: 0; display: flex; }
+.sse-scroll { flex: 1 1 auto; min-width: 0; overflow: auto; }
+.sse-grid { border-collapse: separate; border-spacing: 0; font-size: .6875rem; }
+.sse-grid th, .sse-grid td { border: 1px solid var(--surface); }
+.sse-grid thead th { position: sticky; top: 0; z-index: 2; padding: 0; background: var(--surface); font-weight: 400; }
+/* The names stay at the left as the years scroll by. */
+.sse-grid .sse-name { position: sticky; left: 0; z-index: 1; width: 196px; min-width: 120px; max-width: 196px; padding: 0; background: var(--surface); text-align: left; font-weight: 400; }
+.sse-grid thead .sse-name { z-index: 3; }
+.sse-grid .sse-tot { border-left: 3px solid var(--border); }
+.sse-h { display: flex; align-items: center; justify-content: center; gap: 2px; width: 100%; min-height: 22px; padding: 3px 4px; color: var(--muted); font: inherit; font-size: .625rem; letter-spacing: .03em; white-space: nowrap; }
+.sse-name .sse-h { justify-content: flex-start; padding-left: 8px; }
+.sse-h:hover { color: var(--primary); background: var(--surface-2); }
+.sse-arrow { color: var(--primary); font-size: .5rem; }
+.sse-arrow:empty { display: none; }
+.sse-n { display: block; width: 100%; padding: 3px 8px; color: var(--text); font: inherit; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.sse-n:hover { color: var(--primary); background: var(--surface-2); }
+.sse-picked .sse-n { color: var(--primary); font-weight: 600; }
+.sse-c { min-width: 52px; height: 22px; padding: 0 6px; text-align: right; background: var(--surface-2); color: var(--text); white-space: nowrap; cursor: pointer; }
+.sse-c:hover { outline: 1px solid var(--text); outline-offset: -1px; }
+.sse-c.sse-none { background: transparent; cursor: default; }
+.sse-c.sse-none:hover { outline: 0; }
+.sse-c.sse-tot { font-weight: 600; }
+.sse-c.sse-run { font-style: italic; }
+.sse-c.sse-on { outline: 2px solid var(--primary); outline-offset: -2px; }
+/* Before NSE's own files (Dhan's daily bars): a dashed line before the first year of NSE's, and a Stonky group's figures in italics. */
+.sse-grid .sse-div { border-left: 2px dashed var(--muted); }
+.sse-c.sse-old { font-style: italic; }
+.sse-oldh .sse-h { font-style: italic; }
+/* The month or quarter running now, beside its average: smaller, in the cell's own colour. */
+.sse-now { margin-left: 5px; padding-left: 5px; border-left: 1px solid currentColor; font-size: .5625rem; font-style: italic; white-space: nowrap; }
+
+/*
+ * The rank's tint: one colour, the theme's accent, mixed into the cells' grey
+ * by fifths of the column's ranks. One colour, not up and down: a rank is not
+ * a gain, and red on a sector that rose 20% would read as a loss. The figure
+ * black or white on its tint, whichever reads (styles.css --bw).
+ */
+.sse-s0, .sse-s1, .sse-s2, .sse-s3, .sse-s4 { background: var(--sse-tint); color: var(--text); color: color(from var(--sse-tint) srgb var(--bw) var(--bw) var(--bw)); }
+.sse-s0 { --sse-tint: var(--surface-2); }
+.sse-s1 { --sse-tint: color-mix(in oklab, var(--primary) 14%, var(--surface-2)); }
+.sse-s2 { --sse-tint: color-mix(in oklab, var(--primary) 28%, var(--surface-2)); }
+.sse-s3 { --sse-tint: color-mix(in oklab, var(--primary) 45%, var(--surface-2)); }
+.sse-s4 { --sse-tint: color-mix(in oklab, var(--primary) 66%, var(--surface-2)); }
+
+/* NIFTY 50 underneath: for reference, a rule above it, untinted. */
+.sse-ref > * { border-top: 2px solid var(--border) !important; font-weight: 600; }
+.sse-ref .sse-c { background: var(--surface); cursor: default; }
+.sse-ref .sse-c:hover { outline: 0; }
+
+.sse-legend { position: sticky; left: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; max-width: min(100%, 900px); padding: 8px; color: var(--muted); font-size: .6875rem; line-height: 1.4; }
+.sse-key { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.sse-sw { display: inline-block; width: 14px; height: 11px; border: 1px solid var(--border); }
+
+/* ---------------------------------------------------------------- the stocks of a row */
+.sse-drawer { flex: none; display: flex; flex-direction: column; width: 290px; min-height: 0; border-left: 1px solid var(--border); background: var(--surface); }
+.sse-dhead { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--border); }
+.sse-dtitle { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: .6875rem; }
+.sse-dtitle b { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sse-only { margin: 5px 8px 0; flex-wrap: wrap; }
+.sse-dnote { padding: 4px 8px 0; font-size: .625rem; line-height: 1.35; }
+.sse-list { flex: 1; min-height: 0; overflow: auto; padding-top: 4px; }
+.sse-srow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; align-items: center; width: 100%; padding: 2px 8px; color: var(--muted); font: inherit; font-size: .6875rem; text-align: left; cursor: pointer; }
+.sse-srow .sym { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); }
+.sse-srow .sym .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sse-srow .r { text-align: right; justify-content: flex-end; }
+.sse-srow:not(.sse-shead):hover { background: var(--surface-2); }
+.sse-srow.active { background: var(--surface-3); }
+.sse-shead { position: sticky; top: 0; z-index: 1; background: var(--surface); border-bottom: 1px solid var(--border); cursor: default; }
+.sse-shead .sse-h { justify-content: flex-start; padding: 2px 0; }
+.sse-shead .sse-h.r { justify-content: flex-end; }
+
+/* A narrow panel: the list in the table's place, its close button the way back. */
+@container sse (max-width: 620px) {
+  .sse-open .sse-scroll { display: none; }
+  .sse-open .sse-drawer { flex: 1; width: auto; border-left: 0; }
+  .sse-grid .sse-name { width: 112px; min-width: 96px; max-width: 112px; }
+}
+
+/* The keyboard's cell: a ring in the theme's text colour, as a hovered cell's, thicker. */
+.sse-c:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.sse-c.sse-none:focus-visible { outline: 2px solid var(--muted); }

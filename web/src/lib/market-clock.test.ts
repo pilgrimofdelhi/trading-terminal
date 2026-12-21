@@ -1,5 +1,5 @@
 import { assertEquals } from 'jsr:@std/assert';
-import { sessionAt } from './market-clock.ts';
+import { NSE_HOLIDAYS, sessionAt } from './market-clock.ts';
 
 // 14 Dec 2026 is a Monday.
 const ist = (h: number, m: number, day = 14) => Date.UTC(2026, 11, day, h, m) - 5.5 * 3_600_000;
@@ -20,4 +20,15 @@ Deno.test('a holiday is closed, and the next opening skips it', () => {
   assertEquals(xmas.state, 'closed');
   assertEquals(xmas.holiday, 'Christmas');
   assertEquals(sessionAt(ist(16, 0, 24)).next.slice(0, 9), 'Mon 09:15');
+});
+
+Deno.test('2027: the brokers’ common dates until NSE’s circular', () => {
+  const y2027 = Object.keys(NSE_HOLIDAYS).filter((d) => d.startsWith('2027-'));
+  assertEquals(y2027.length, 10);
+  assertEquals(NSE_HOLIDAYS['2027-10-29'], 'Diwali Laxmi Pujan');
+  assertEquals(NSE_HOLIDAYS['2027-11-01'], undefined);
+  // Thursday 28 Oct 2027 after the close: Diwali and the weekend skipped.
+  const thu = Date.UTC(2027, 9, 28, 16, 0) - 5.5 * 3_600_000;
+  assertEquals(sessionAt(thu).next.slice(0, 9), 'Mon 09:15');
+  assertEquals(sessionAt(Date.UTC(2027, 5, 16, 11, 0) - 5.5 * 3_600_000).holiday, 'Muharram (tentative)');
 });

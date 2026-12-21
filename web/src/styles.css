@@ -1056,12 +1056,8 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .rc-why { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hd-lt { white-space: nowrap; }
 /* Announcements: kinds to filter by, then a filing a card. */
-.fl-kinds { display: flex; flex-wrap: wrap; gap: 3px; padding: 4px 8px 6px; border-bottom: 1px solid var(--border); }
-.fl-kind { padding: 1px 7px; font: inherit; font-size: .625rem; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; cursor: pointer; }
-.fl-kind i { margin-left: 4px; font-style: normal; color: var(--dim); }
-.fl-kind.on { color: var(--bg); background: var(--primary); border-color: var(--primary); }
-.fl-kind.on i { color: inherit; }
-.fl-kind.order:not(.on) { color: var(--bull); }
+.fl-pick { flex: 0 1 auto; max-width: 11rem; }
+.fl-src { cursor: help; padding: 0 4px; }
 .fl-item { padding: 6px 10px 7px; border-bottom: 1px solid var(--border); font-size: .6875rem; }
 .fl-item.order { box-shadow: inset 2px 0 var(--bull); }
 .fl-item header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 2px; }
@@ -2546,6 +2542,8 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .bc-down { fill: var(--bear); }
 .s3-next { margin: 0 0 6px; font-size: .6875rem; color: var(--muted); }
 .s3-next b { color: var(--warn); font-weight: 500; }
+/* The info box's field settings, shared with the chart (lib/stock360-fields). */
+.s3-fields { float: right; margin: -4px 0 0 8px; font-weight: 400; }
 .s3-client { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 .pl-row b { white-space: nowrap; flex: none; }
 .pl-row .pl-name { flex: 1; }
@@ -2668,6 +2666,8 @@ select.tb.vs-nifty option { color: var(--text); background: var(--surface); }
 .tp-x:hover { color: var(--bear); }
 .tp-badge { display: inline-block; padding: 0 4px; font-size: .5625rem; color: var(--muted); border: 1px solid var(--border); background: var(--surface-2); }
 .tp-badge.mtf { color: var(--info); border-color: color-mix(in oklab, var(--info) 45%, transparent); }
+.tp-sym-cell { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.tp-regime { font-size: .625rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .tp-stop { padding: 0; color: var(--bear); }
 .tp-stop:hover:not(:disabled) { text-decoration: underline; }
 .tp-stop:disabled { opacity: 1; cursor: default; }

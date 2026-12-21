@@ -104,6 +104,9 @@ function history(symbol, end, limit) {
       c *= 1 + (r() - 0.485) * 0.03;
       rows.push([t, +o.toFixed(2), +(Math.max(o, c) * 1.005).toFixed(2), +(Math.min(o, c) * 0.995).toFixed(2), +c.toFixed(2), Math.round(1e5 + r() * 9e6)]);
     }
+    // The chart's stock: one day of some 30 × its usual volume, 40 sessions back, as a block deal brings
+    // (Pocket Pivot Volume's "Tall spikes": the other bars kept tall, trade-flows --only pocket).
+    if (symbol.startsWith('MACPOWER') && rows.length > 40) rows[rows.length - 40][5] = 30 * 4_600_000;
     histories.set(symbol, rows);
   }
   const rows = histories.get(symbol).filter((row) => end === null || row[0] <= end);
@@ -197,6 +200,46 @@ const INDUSTRY_NAMES = [...new Set(STOCKS.map((s) => s[1]))];
 const THEME_NAMES = [...new Set(STOCKS.flatMap((s) => s[3]))];
 const group = (kind, name, k) => ({ kind, name, sector: kind === 'industry' ? 'Capital Goods' : null, markets: STOCKS.slice(0, 3 + (k % 6)).map((s) => `index:${s[0]}_NS`), advancing: 12 + k, declining: 30 - k, change: +((k % 7) - 3.2).toFixed(2), above50: 20 + ((k * 7) % 70), ret1m: +((k % 9) - 4.5).toFixed(1), ret3m: +((k % 13) - 5).toFixed(1), vs_nifty3m: +((k % 11) - 5).toFixed(1), rs: 30 + ((k * 13) % 69) });
 
+/**
+ * Sector seasonality's closes as the server sends them (bins/server sector_season.rs) to the owner: the first close
+ * and each month's last, to NOW, a walk per name. NSE's own files from 2018 (`nseFrom`); before, Dhan's daily bars
+ * (`older: 'some'`): Stonky's groups from 2012 (worked back from their members), NSE's indices from 2016, NIFTY 50 from 2006.
+ */
+function monthCloses(name, fromYear = 2012, startMonth = 0) {
+  const r = seeded(`ssn:${name}`);
+  const drift = (r() - 0.45) * 0.03;
+  const out = [];
+  let c = 1_000 + r() * 9_000;
+  let t = Date.UTC(fromYear, startMonth, 2);
+  out.push([t, +c.toFixed(2)]);
+  for (let y = fromYear, m = startMonth; Date.UTC(y, m, 1) <= NOW; m === 11 ? ((m = 0), y++) : m++) {
+    const last = Math.min(Date.UTC(y, m + 1, 0), Math.floor(NOW / DAY) * DAY);
+    c *= 1 + drift + (r() - 0.5) * 0.16 + (m === 2 ? -0.02 : m === 10 ? 0.025 : 0);
+    out.push([last, +c.toFixed(2)]);
+  }
+  return out;
+}
+const NSE_SECTOR_NAMES = [['Nifty Auto', 'sector', 'Automobile and Auto Components'], ['Nifty Bank', 'theme', 'Banking'], ['Nifty Consumer Durables', 'sector', 'Consumer Durables'], ['Nifty Financial Services', 'sector', 'Financial Services'], ['Nifty FMCG', 'sector', 'Fast Moving Consumer Goods'], ['Nifty Healthcare', 'sector', 'Healthcare'], ['Nifty IT', 'sector', 'Information Technology'], ['Nifty Media', 'sector', 'Media, Entertainment & Publication'], ['Nifty Metal', 'sector', 'Metals & Mining'], ['Nifty Oil & Gas', 'sector', 'Oil, Gas & Consumable Fuels'], ['Nifty Pharma', 'industry', 'Pharmaceuticals - Contract Research & Manufacturing Services'], ['Nifty Private Bank', 'industry', 'Private Sector Bank'], ['Nifty PSU Bank', 'theme', 'PSU Banks'], ['Nifty Realty', 'sector', 'Realty'], ['Nifty India Defence', 'theme', 'Defence'], ['Nifty Commodities']];
+const groupSymbol = (kind, name) => `${kind === 'sector' ? 'SEC' : kind === 'industry' ? 'IND' : 'TH'}_${name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_SX`;
+export function sectorSeason(source) {
+  const nifty = { name: 'Nifty 50', market: 'index:NIFTY_50_NSEI', closes: monthCloses('NIFTY 50', 2006) };
+  const series =
+    source === 'nse'
+      ? NSE_SECTOR_NAMES.map(([name, kind, group]) => ({ name, market: `index:${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_NSEI`, closes: monthCloses(name, name === 'Nifty India Defence' ? 2024 : 2016, name === 'Nifty India Defence' ? 5 : 0), groups: kind ? [[kind, group]] : [] }))
+      : (source === 'sector' ? SECTOR_NAMES : source === 'industry' ? INDUSTRY_NAMES : THEME_NAMES).map((name) => ({ name, market: `index:${groupSymbol(source, name)}`, closes: monthCloses(name), groups: [[source, name]] }));
+  return { source, asOf: Math.floor(NOW / DAY) * DAY, nseFrom: Date.UTC(2018, 0, 1), older: 'some', nifty, series };
+}
+export function sectorSeasonStocks(market) {
+  const all = ['nse', 'sector', 'industry', 'theme'].flatMap((s) => sectorSeason(s).series);
+  const hit = all.find((s) => s.market === market);
+  if (!hit) return undefined;
+  const groups = hit.groups ?? [];
+  const inGroup = ([, industry, sector, themes]) => groups.some(([k, n]) => (k === 'sector' ? sector === n : k === 'industry' ? industry === n : themes.includes(n)));
+  // A list to read in every case: the group's own stocks, else the first eight.
+  const members = groups.length ? (STOCKS.filter(inGroup).length ? STOCKS.filter(inGroup) : STOCKS.slice(0, 8)) : [];
+  return { market, name: hit.name, groups, nseFrom: Date.UTC(2018, 0, 1), stocks: members.map(([t]) => ({ market: `index:${t}_NS`, ticker: t, name: t === 'MACPOWER' ? 'Macpower CNC Machines Limited' : t, closes: monthCloses(t, t === 'SAILIFE' ? 2023 : 2014, t === 'SAILIFE' ? 3 : 0) })) };
+}
+
 const pick = (t, score, tags, k) => ({ market: `index:${t}_NS`, ticker: t, name: t === 'MACPOWER' ? 'Macpower CNC Machines Limited' : t, close: 1_234.5 + k * 321, change: k % 2 ? -2.35 : 4.2, volume: 12_34_567 * (k + 1), vol_ratio: 2.1, rs: 92 - k, note: `Score ${score} · VCP tightening near the 52-week high`, sector: 'Industrial Machinery & Heavy Electrical Equipment Manufacturers', pick: { score, parts: [['RS', 22, 25], ['Earnings', 19, 25], ['Setup', 14, 20], ['Demand', 11, 15], ['Sector', 8, 10], ['Screens', 4, 5]], tags, stop: 1_180.25, risk: 4.4, why: 'Profit +62% · Sales +28% (Sep 2026) · ROCE 24% · Order book ₹1,23,456 Cr' } });
 
 const BREADTH_DAY = (i) => ({ day: Math.floor((NOW - (29 - i) * DAY) / DAY), stocks: 2_000, advancing: 900 + i * 13, declining: 1_000 - i * 11, up4: 120 + i, down4: 80, up25q: 300, down25q: 120, up13x34: 400, down13x34: 220, above50: 1_000 + i * 5, of50: 1_900, above200: 950, of200: 1_800, highs: 64, lows: 21, above20: 1_100, of20: 1_950, near_high: 230 });
@@ -210,7 +253,7 @@ const TRADE = {
   charges: { brokerage: 60, stt: 48.1, exchange: 11.2, sebi: 0.38, gst: 12.87, stamp: 5.54, dp: 0, total: 138.09 }, interest: 0, pnlNet: 1_34_542.96, rMultiple: 1.63, maeR: 0.2, mfeR: 2.1, maeRs: 945.36, mfeRs: 9_926.28, rvol: 2.5, pdh: 2_400, abovePdhPct: 1.6, entryNo: 1, review: null, carried: false,
   autoTags: ['partial', 'trailed-out'], tags: ['A+', 'Momentum ignition'], notes: 'Clean breakout above PDH on 2.5× RVol; partial at +4%, trailed the rest.', rating: 4, linked: null,
 };
-const trades = Array.from({ length: 14 }, (_, i) => ({ ...TRADE, id: `${TRADE.id}-${i}`, symbol: STOCKS[i % STOCKS.length][0], market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, pnlNet: i % 3 ? -23_456.78 : 1_23_456.9, rMultiple: i % 3 ? -1 : 2.4, entryDay: `2026-12-${String(1 + i).padStart(2, '0')}`, exitDay: `2026-12-${String(1 + i).padStart(2, '0')}`, status: i === 0 ? 'open' : 'closed' }));
+const trades = Array.from({ length: 14 }, (_, i) => ({ ...TRADE, id: `${TRADE.id}-${i}`, symbol: STOCKS[i % STOCKS.length][0], market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, pnlNet: i % 3 ? -23_456.78 : 1_23_456.9, rMultiple: i % 3 ? -1 : 2.4, entryDay: `2026-12-${String(1 + i).padStart(2, '0')}`, exitDay: `2026-12-${String(1 + i).padStart(2, '0')}`, status: i === 0 ? 'open' : 'closed', ...(i % 4 === 1 ? { regime: { state: i % 8 === 1 ? 'choppy' : 'down', probability: 0.7, multiplier: i % 8 === 1 ? 0.6 : 0.3, fullQty: 2_000 } } : {}) }));
 const GROUP = (key) => ({ key, trades: 12, wins: 7, losses: 5, winRate: 58.3, grossPnl: 1_23_456.7, netPnl: -1_12_345.6, totalR: 3.5, avgR: 0.29, profitFactor: 1.8 });
 
 const account = {
@@ -267,6 +310,63 @@ export function exportAnswer(screens, id) {
 }
 
 /** The JSON answer for an `/api` path and query, or undefined for a 404. */
+/**
+ * The owner's market regime (bins/server regime.rs), as the server answers it: two and a half
+ * years of out-of-sample days moving through uptrends, choppy spells and a downtrend, today choppy.
+ */
+export function regimeReport(state = 'choppy') {
+  const r = seeded('regime');
+  const history = [];
+  let close = 17_800;
+  const plan = [['up', 120], ['choppy', 60], ['down', 45], ['choppy', 40], ['up', 160], ['choppy', 35], ['up', 110], ['down', 30], ['choppy', 30]];
+  let t = NOW - 884 * DAY;
+  for (const [s, n] of plan)
+    for (let i = 0; i < n; i++) {
+      do t += DAY;
+      while (!(new Date(t).getUTCDay() % 6));
+      close *= 1 + (s === 'up' ? 0.0009 : s === 'down' ? -0.0016 : 0) + (r() - 0.5) * (s === 'down' ? 0.03 : 0.014);
+      const lead = 0.55 + r() * 0.4;
+      const rest = 1 - lead;
+      const p = s === 'up' ? [lead, rest * 0.7, rest * 0.3] : s === 'down' ? [rest * 0.3, rest * 0.7, lead] : [rest * 0.5, lead, rest * 0.5];
+      history.push([Math.floor(t / DAY) * DAY, +close.toFixed(2), ...p.map((x) => +x.toFixed(3))]);
+    }
+  const probs = state === 'up' ? { up: 0.78, choppy: 0.17, down: 0.05 } : state === 'down' ? { up: 0.04, choppy: 0.21, down: 0.75 } : { up: 0.19, choppy: 0.66, down: 0.15 };
+  const names = { up: 'Uptrend', choppy: 'Choppy', down: 'Downtrend' };
+  const mult = { up: 1, choppy: 0.6, down: 0.3 };
+  const row = (st, days, niftyAvg, niftyUpShare, hitsAvg, hitsCount) => ({ state: st, days, niftyAvg, niftyUpShare, hitsAvg, hitsCount });
+  return {
+    status: 'ready',
+    // The regime the trade service sizes by now (regime.rs `in_force`).
+    sizing: { regime: { state, probability: probs[state], multiplier: mult[state] }, note: null },
+    note: null,
+    asOf: history[history.length - 1][0],
+    today: { state, label: { up: 'Uptrend (risk-on)', choppy: 'Choppy', down: 'Downtrend (risk-off)' }[state], probs, days: 12, typicalDays: state === 'up' ? 31.4 : 18.2, switchWeek: 0.214, score: Math.round(50 + 50 * (probs.up - probs.down)), multiplier: mult[state], headline: `${names[state]}: ${Math.round(probs[state] * 100)}% likely. Usually lasts ${state === 'up' ? '~6 weeks' : '~4 weeks'}. Breakouts have done about as well as usual in this regime.` },
+    history,
+    validation: {
+      rows: [row('up', 812, 2.14, 71.3, 3.87, 41_235), row('choppy', 498, 0.42, 54.8, 1.12, 12_870), row('down', 233, -1.86, 38.2, -2.45, 2_104), row('all', 1_543, 1.08, 61.4, 3.02, 56_209)],
+      verdict: 'some',
+      note: 'Out of sample, NIFTY did somewhat better after uptrend readings than after downtrend ones, but the gap is not large next to the noise. (Gap +4.0 points; about 77 independent 20-day stretches.)',
+      from: Date.UTC(2020, 6, 1),
+      to: history[history.length - 21][0],
+    },
+    model: {
+      features: ["NIFTY 50's 5-day return", "NIFTY 50's 20-day volatility (log)", 'Share of stocks above their 50-day average', 'Share of stocks above their 200-day average', 'New 52-week highs less lows, 10-day average', 'Advancers less decliners, 10-day average', 'NIFTY 50 against its 200-day average'],
+      states: [
+        { state: 'up', label: 'Uptrend (risk-on)', ret5Pct: 0.84, volPct: 11.2, above200Pct: 71, typicalDays: 31.4 },
+        { state: 'choppy', label: 'Choppy', ret5Pct: 0.05, volPct: 14.8, above200Pct: 52, typicalDays: 18.2 },
+        { state: 'down', label: 'Downtrend (risk-off)', ret5Pct: -1.12, volPct: 24.6, above200Pct: 28, typicalDays: 12.5 },
+      ],
+      transition: [[0.968, 0.027, 0.005], [0.031, 0.945, 0.024], [0.012, 0.068, 0.92]],
+      refits: 71,
+      trainedFrom: Date.UTC(2018, 10, 1),
+      trainedThrough: Date.UTC(2026, 10, 30),
+      outOfSampleFrom: Date.UTC(2020, 6, 1),
+      logLik: -12_345.6,
+    },
+    multipliers: mult,
+  };
+}
+
 export function answer(path, q) {
   const health1 = STOCKS.map(health);
   switch (path) {
@@ -282,7 +382,14 @@ export function answer(path, q) {
     case '/api/financials':
       return financials('MACPOWER');
     case '/api/chart-events':
-      return { events: Array.from({ length: 10 }, (_, i) => ({ at: NOW - (i + 1) * 91 * DAY, kind: 'results', title: 'Financial results for the quarter', reaction: i % 2 ? -7.8 : 12.4 })) };
+      // As the server answers (indices.rs `results_marks`): a results day a quarter, NSE's board meeting where one is
+      // kept, else an estimate from a volume spike (`estimated`, its title saying est.).
+      return {
+        events: Array.from({ length: 10 }, (_, i) => {
+          const estimated = i % 3 === 2;
+          return { at: NOW - (i + 1) * 91 * DAY, kind: 'results', title: estimated ? 'Results day (est.): quarter' : 'Results: quarter', reaction: i % 2 ? -7.8 : 12.4, estimated, source: estimated ? 'volume-spike' : 'nse-board-meeting' };
+        }),
+      };
     // As the server answers (indices.rs `delivery`): [the day's UTC midnight, percent, shares] for the
     // last year of the stock's days, oldest first; the newest day none yet (NSE's file comes after the close).
     case '/api/delivery': {
@@ -290,10 +397,36 @@ export function answer(path, q) {
       const r = seeded(`${symbol}:delivery`);
       return history(symbol, null, 261).slice(0, -1).map((row) => [Math.floor(row[0] / DAY) * DAY, +(25 + r() * 50).toFixed(2), Math.round(row[5] * (0.25 + r() * 0.5))]);
     }
+    // The volatility forecast (bins/server vol.rs, the owner's): a normal day of about ±2.1%, its σ, the close it is
+    // around; the bands (`/days`) as the server gives them, [the day's UTC midnight, σ %, the close before], the
+    // next session's last; and its out-of-sample check.
+    case '/api/vol': {
+      const m = q.get('market') || MOCK_STOCK;
+      const rows = history(m.replace(/^index:/, ''), null, 2);
+      const close = rows.at(-1)[4];
+      return { market: m, day: Math.floor(NOW / DAY) * DAY, next: Math.floor(NOW / DAY) * DAY + DAY, close, sigma1: 2.14, sigma5: 4.87, band: +((close * 2.14) / 100).toFixed(2), lastReturn: 1.26, lastMove: 0.6, percentile: 58, level: 'normal', source: '5-min', own: 0.67, days: 500 };
+    }
+    case '/api/vol/days': {
+      const rows = history((q.get('market') || '').replace(/^index:/, ''), null, 261);
+      const out = rows.slice(1).map((row, i) => [Math.floor(row[0] / DAY) * DAY, +(1.6 + 0.9 * Math.abs(Math.sin(i / 17))).toFixed(3), rows[i][4]]);
+      return [...out, [Math.floor(rows.at(-1)[0] / DAY) * DAY + DAY, 2.14, rows.at(-1)[4]]];
+    }
+    case '/api/vol/validation':
+      return { stocks: 200, stockDays: 49_800, measured: 0.97, harWins: true, scores: [{ name: 'HAR (this forecast)', qlike: 0.214, mse: 9.5, harBeats: null }, { name: 'ATR(14), scaled', qlike: 0.241, mse: 10.8, harBeats: 0.78 }, { name: '20-day σ', qlike: 0.276, mse: 12, harBeats: 0.86 }, { name: '20-day σ, scaled', qlike: 0.27, mse: 13.1, harBeats: 0.88 }] };
     case '/api/filings':
       return { filings: Array.from({ length: 14 }, (_, i) => ({ symbol: STOCKS[i % STOCKS.length][0], exchange: i % 2 ? 'BSE' : 'NSE', market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, company: i % 2 ? 'Macpower CNC Machines Limited' : 'Rail Vikas Nigam Limited', at: NOW - i * 3_600_000, subject: i % 3 ? 'Bagging/Receiving of orders/contracts worth ₹1,23,45,678.90 from Ministry of Railways for the supply of CNC machines' : 'Financial Results', text: 'Intimation under Regulation 30 of SEBI (LODR) Regulations, 2015 — receipt of a large order', link: 'https://example.com/f.pdf', category: ['order', 'results', 'board', 'other'][i % 4] })) };
     case '/api/sectors':
       return { groups: [...SECTOR_NAMES.map((n, k) => group('sector', n, k)), ...INDUSTRY_NAMES.map((n, k) => group('industry', n, k + 3)), ...THEME_NAMES.map((n, k) => group('theme', n, k + 5))] };
+    case '/api/sector-seasonality':
+      return sectorSeason(q.get('source') || 'nse');
+    case '/api/sector-seasonality/stocks':
+      return sectorSeasonStocks(q.get('market') || '');
+    case '/api/regime':
+      return regimeReport();
+    case '/api/quality':
+      return qualityAnswer(q);
+    case '/api/quality/report':
+      return QUALITY_REPORT;
     case '/api/breadth':
       return { exchange: (q.get('exchange') || 'nse').toUpperCase(), days: Array.from({ length: 30 }, (_, i) => BREADTH_DAY(i)) };
     case '/api/screens':
@@ -321,9 +454,9 @@ export function answer(path, q) {
     case '/api/trade/plan':
       return { date: '2026-12-15', items: STOCKS.slice(0, 8).map(([s], i) => ({ market: `index:${s}_NS`, mode: ['inherit', 'off', 'confirm', 'auto'][i % 4], product: ['auto', 'mis', 'swing'][i % 3], mtf: { eligible: i % 2 === 0, leverage: 4.5 }, state: { pdh: 2_400.55, ltp: 2_480.4, distPct: i % 2 ? -0.42 : 1.3, rvol: 2.4, dayLow: 2_350, atrDaily: 84.3, status: ['waiting', 'armed', 'ticket', 'in-trade', 'done', 'skipped', 'blocked', 'waiting'][i], reason: i === 6 ? 'daily loss limit hit — no new entries until tomorrow' : 'waiting for a 5-min close above PDH', entries: i % 2 } })) };
     case '/api/trade/tickets':
-      return [{ id: 't1', market: 'index:MACPOWER_NS', side: 'buy', qty: 1_240, entryLimit: 2_480.4, stop: 2_401.55, slLimit: 2_395, riskRs: 97_774.0, riskPct: 0.98, notional: 30_75_696, rvol: 2.3, reason: 'PDH break on 2.3× relative volume', created: NOW, expires: NOW + 120_000 }];
+      return [{ id: 't1', market: 'index:MACPOWER_NS', side: 'buy', qty: 1_240, entryLimit: 2_480.4, stop: 2_401.55, slLimit: 2_395, riskRs: 97_774.0, riskPct: 0.98, notional: 30_75_696, rvol: 2.3, reason: 'PDH break on 2.3× relative volume', created: NOW, expires: NOW + 120_000, regime: { state: 'choppy', probability: 0.66, multiplier: 0.6, fullQty: 2_066 } }];
     case '/api/trade/positions':
-      return STOCKS.slice(0, 5).map(([s], i) => ({ id: `p${i}`, market: `index:${s}_NS`, product: i % 2 ? 'mtf' : 'intraday', qty: 1_250, entry: 2_401.55, initialStop: 2_350, stop: 2_380.05, slLimit: 2_375, ltp: 2_480.4, pnl: i % 2 ? -98_765.43 : 1_23_456.78, r: 1.2, rMultiple: i % 2 ? -0.8 : 1.53, partialDone: i % 2 === 0, trailing: true, carried: i === 1, mae: -0.2, mfe: 2.1, opened: NOW - 3_600_000, status: i === 4 ? 'closed' : 'open', exitReason: i === 4 ? 'stop' : null, target: null, ...(i === 0 ? CHART_POSITION() : {}) }));
+      return STOCKS.slice(0, 5).map(([s], i) => ({ id: `p${i}`, market: `index:${s}_NS`, product: i % 2 ? 'mtf' : 'intraday', qty: 1_250, entry: 2_401.55, initialStop: 2_350, stop: 2_380.05, slLimit: 2_375, ltp: 2_480.4, pnl: i % 2 ? -98_765.43 : 1_23_456.78, r: 1.2, rMultiple: i % 2 ? -0.8 : 1.53, partialDone: i % 2 === 0, trailing: true, carried: i === 1, mae: -0.2, mfe: 2.1, opened: NOW - 3_600_000, status: i === 4 ? 'closed' : 'open', exitReason: i === 4 ? 'stop' : null, target: null, ...(i === 0 ? CHART_POSITION() : {}), ...(i === 2 ? { regime: { state: 'choppy', probability: 0.66, multiplier: 0.6, fullQty: 2_083 } } : {}) }));
     // The chart's paper order ticket (trade/ChartTrade): the stock's facts, its working orders, its circuit.
     case '/api/trade/instrument':
       return { market: q.get('market'), symbol: 'MACPOWER', tick: 0.05, last: LAST(), mtf: { eligible: true, leverage: 4.5 }, misLeverage: 5, open: true, sellable: { intraday: 0, cnc: 1_250, mtf: 0 }, managed: true };
@@ -545,3 +678,46 @@ export async function drawingTextTab(page) {
   await page.locator('.dsettings input[aria-label="Wrap text"]').check();
   await page.waitForTimeout(400);
 }
+
+
+// ---------------------------------------------------------------- Setup quality (bins/server quality.rs, the owner's)
+
+const Q_REASONS = [
+  ['Strong RS (94)', '3 pocket pivots in 20 days', 'Tight base', 'Market in uptrend'],
+  ['Heavy volume (3.4× normal)', 'At its 52-week high', 'Profit up 148% on a year ago'],
+  ['Strong industry', 'Rising 50-day average'],
+];
+const qualityRow = (k) => {
+  const reasons = Q_REASONS[k % 3];
+  return { q: +(52.4 - k * 4.7).toFixed(1), reasons, against: k % 2 ? ['Stretched 38% above its 50-day', 'Wild daily swings (6.2%)'] : [], line: k % 3 === 0 ? 'Strong RS (94), 3 pocket pivots in 20 days, tight base; market in uptrend' : reasons.join(', ').replace(/, ([A-Z])/g, (_, c) => `, ${c.toLowerCase()}`), rank: k + 1 };
+};
+const Q_HEAD = { day: Math.floor(NOW / DAY) * DAY, lift: true, verdict: 'lift', headline: 'It helps: in years it never trained on, the top fifth of setups by Quality reached +2× a normal move first 41% of the time, against 28% for all setups and 17% for the bottom fifth.', baseRate: 27.8, trainedAt: NOW - 2 * DAY };
+
+/** A screen's rows by market (the Empty screen stands for a check that found no lift: Quality hidden, its note shown); one market's screens. */
+function qualityAnswer(q) {
+  const market = q.get('market');
+  if (market) {
+    return { ...Q_HEAD, best: qualityRow(0), screens: [{ ...qualityRow(0), screen: 'vcp', name: 'VCP (volatility contraction)' }, { ...qualityRow(2), screen: 'trend-template', name: 'Trend template' }, { ...qualityRow(4), screen: 'top-picks', name: 'Top Picks' }] };
+  }
+  if (q.get('screen') === 'empty') return { ...Q_HEAD, lift: false, verdict: 'no-lift', headline: 'No reliable edge found: in years it never trained on, high-Quality setups did not do clearly better than the rest, so the Screener does not show Quality.', rows: {} };
+  // The last stock left out: too thin to score (the dash).
+  return { ...Q_HEAD, rows: Object.fromEntries(STOCKS.slice(0, -1).map(([s], k) => [`index:${s}_NS`, qualityRow(k)])) };
+}
+
+const Q_CELL = (n, hit, ret, r) => ({ n, hit, ret, r });
+const QUALITY_REPORT = {
+  version: 1, verdict: 'lift', headline: Q_HEAD.headline, note: 'Past results, costs included; a guide to which names to look at first, not a promise. Markets change: the check is run again every week.',
+  from: Date.UTC(2020, 0, 2), to: Date.UTC(2026, 10, 28), events: 386_412, seen: 1_912_334, keepRate: 0.25, scored: 318_220, baseRate: 27.8, auc: 0.584,
+  folds: [2021, 2022, 2023, 2024, 2025].map((y, k) => ({ from: Date.UTC(y, 0, 3), to: Date.UTC(y, 11, 29), train: 60_000 * (k + 1), test: 63_644, purged: 1_204, auc: 0.57 + k * 0.006, topHit: 38.4 + k, allHit: 27.1 + k * 0.3 })),
+  reliability: Array.from({ length: 10 }, (_, k) => ({ n: 31_822, predicted: 14 + k * 3.6, actual: 13.2 + k * 3.8 })),
+  lift: [Q_CELL(63_644, 41.2, 2.84, 0.212), Q_CELL(63_644, 31.5, 1.31, 0.034), Q_CELL(63_644, 27.0, 0.62, -0.051), Q_CELL(63_644, 22.6, -0.1, -0.142), Q_CELL(63_644, 17.1, -1.24, -0.268), Q_CELL(318_220, 27.8, 0.69, -0.043)].map((c, k) => ({ label: ['Top 20%', 'Next 20%', 'Middle 20%', 'Next 20%', 'Bottom 20%', 'All'][k], ...c })),
+  thresholds: [25, 30, 35, 40, 50],
+  filter: [['all', 'Every screen'], ['top-picks', 'Top Picks'], ['vcp', 'VCP (volatility contraction)'], ['pivot-breakout', 'Pivot breakout'], ['strongest-vs-nifty', 'Strongest vs NIFTY'], ['earnings-acceleration', 'Earnings acceleration with a long name']].map(([screen, name], k) => ({
+    screen, name, all: Q_CELL(318_220 / (k + 1) | 0, 27.8 - k, 0.69, -0.043 + k * 0.01), by: [25, 30, 35, 40, 50].map((x, j) => Q_CELL(Math.max(12, (200_000 >> j) / (k + 1)) | 0, 30 + j * 3, 1 + j * 0.4, k === 3 && j > 2 ? -0.12 : 0.01 + j * 0.06)),
+    // The server's test over the table's cells: clearly better (+1), clearly worse (−1), could be luck (0).
+    sure: [25, 30, 35, 40, 50].map((x, j) => (k === 3 && j > 2 ? -1 : k < 2 && j < 3 ? 1 : 0)),
+  })),
+  filterZ: 3.19,
+  importance: [['RS rating', 21.4], ['Market uptrend odds', 14.2], ['Pocket pivots (20 days)', 11.8], ['From 52-week high', 9.6], ['Base tightness', 8.1], ['Screen’s record', 7.7], ['Profit growth', 6.2], ['Industry strength', 5.4], ['Vs 50-day average', 4.9], ['Relative volume', 3.3], ['Gap', 0.6]],
+  barrier: { up: 2, down: 1, horizon: 10 }, trainedAt: NOW - 2 * DAY, trainedOn: Math.floor(NOW / DAY) * DAY - 2 * DAY,
+};

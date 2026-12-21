@@ -106,7 +106,9 @@ pub const FORMULA_FILLS: [&str; 16] = ["f0", "f1", "f2", "f3", "f4", "f5", "f6",
 /// - `neutral`: neither up nor down; `line1`–`line5`: a set of lines (the EMA ribbon's), `fore`
 ///   the strongest ink (a line in Pine's black, on any background); `high`, `low`: a climax's dots;
 ///   `zone`: a band's fill (a neutral zone); `level`: a level's line (a zero line).
-pub const INDICATOR_INKS: [&str; 19] = ["bull1", "bull2", "bull3", "bull4", "bear1", "bear2", "bear3", "bear4", "neutral", "line1", "line2", "line3", "line4", "line5", "fore", "high", "low", "zone", "level"];
+/// - `signal`, `quiet`, `spark`: three marker colours clear of the up and down hues, for bars that
+///   must stand out from both (Pocket Pivot Volume's blue pivots, orange dry-ups and purple snorts).
+pub const INDICATOR_INKS: [&str; 22] = ["bull1", "bull2", "bull3", "bull4", "bear1", "bear2", "bear3", "bear4", "neutral", "line1", "line2", "line3", "line4", "line5", "fore", "high", "low", "zone", "level", "signal", "quiet", "spark"];
 /// The id of `INDICATOR_INKS[0]`: 1 to 9 are the older theme colours (up, down, text, six study colours).
 pub const FIRST_INK: u32 = 10;
 /// A theme colour as a script holds it, `0x0001IIAA`: its id and its opacity, which `alpha(…)` sets.
@@ -558,6 +560,13 @@ pub struct FormulaArt {
     pub cells: Vec<ArtCell>,
     /// `overlay(height, gap)`: drawn in the candle pane along its foot, this share of it tall, the candles kept the gap above.
     pub overlay: Option<(f32, f32)>,
+    /// `pane volume`: drawn along the price pane's foot where the chart's own volume bars stand, as tall,
+    /// on a scale of its own, the candles kept above it; its table and backgrounds on the price pane,
+    /// and the chart's own volume bars left out while it shows.
+    pub band: bool,
+    /// `clipspikes(true)`: its scale tops out at what most of its values in view reach (1.2 × the 95th
+    /// percentile of their size), its taller bars cut at the top with a break, its labels kept inside the pane.
+    pub clip: bool,
     /// The study's own candles drawn as bars: `ohlc(…)`.
     pub ohlc: bool,
     /// Its own candles' colours a bar each, where the script gives them (0 none): body, wick, border.
@@ -588,7 +597,8 @@ pub struct ArtLabel {
     pub color: u32,
     /// 0: whichever of dark and light reads on its box.
     pub text_color: u32,
-    /// 0 above, 1 below, 2 left of, 3 right of, 4 on its point.
+    /// 0 above, 1 below, 2 left of, 3 right of, 4 on its point; 5 under its bar and 6 over it on the price
+    /// chart, from any pane (`belowbar`, `abovebar`: render's `bar_marks`).
     pub place: u8,
     /// 0 tiny to 3 large.
     pub size: u8,

@@ -3,7 +3,8 @@
  * own imports, so the browser fetches them alongside it rather than once it
  * has run: the chart engine's worker and its WebAssembly, the other
  * exchanges' streams (the watchlist's indices and index perpetuals), the
- * panels the default layout opens, and the symbol search, which typing a
+ * panels the default layout opens, a stock chart's info box, and the symbol
+ * search, which typing a
  * ticker opens and must not wait for. Every deploy renames them, so a returning
  * visitor loads them afresh after each, and the wait is that of the slowest
  * rather than of them in a row.
@@ -15,9 +16,9 @@
  */
 import type { HtmlTagDescriptor, Plugin, Rollup } from 'vite';
 
-const MODULES = /^assets\/(worker|streams-more|WatchlistPanel|ValuesPanel|LiquidationsPanel|common|SymbolSearch|controls)-[\w-]+\.js$/;
+const MODULES = /^assets\/(worker|streams-more|WatchlistPanel|ValuesPanel|LiquidationsPanel|common|SymbolSearch|controls|ChartInfo)-[\w-]+\.js$/;
 const WASM = /^assets\/tradoor_wasm_bg-[\w-]+\.wasm$/;
-const LATER = /^assets\/(Settings|Help|CommandPalette|IndicatorPicker|LayoutPicker|LayoutsMenu|Desktops|TpoSettings|DrawingSettings|StudySettings|AlertStyleSettings|ScaleMenu|TimeframeMenu|LayersPanel|DrawingToolbar|EconPanel|AlertsPanel|LiqMapPanel|FlowPanel|SignalsPanel|DomPanel|TapePanel|NoteInput|capture)-[\w-]+\.js$/;
+const LATER = /^assets\/(Settings|Help|CommandPalette|IndicatorPicker|LayoutPicker|LayoutsMenu|Desktops|TpoSettings|DrawingSettings|StudySettings|AlertStyleSettings|ScaleMenu|TimeframeMenu|LayersPanel|DrawingToolbar|EconPanel|AlertsPanel|LiqMapPanel|FlowPanel|SignalsPanel|DomPanel|TapePanel|NoteInput|capture|TpoMenu|tool-steps)-[\w-]+\.js$/;
 
 /** A chunk with every chunk and stylesheet it imports, however deep. */
 function closure(bundle: Record<string, unknown>, from: string[], out = new Set<string>()): Set<string> {

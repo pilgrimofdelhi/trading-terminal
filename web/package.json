@@ -33,6 +33,11 @@
       "limit": "5 kB"
     },
     {
+      "name": "workspace picture js (lazy: the top bar's camera)",
+      "path": ["dist/assets/workspace-shot-*.js", "dist/assets/dist-*.js"],
+      "limit": "11 kB"
+    },
+    {
       "name": "heatmap wasm",
       "path": "dist/assets/heatmap-*.wasm",
       "limit": "29 kB",
@@ -76,6 +81,7 @@
     }
   ],
   "dependencies": {
+    "modern-screenshot": "4.7.0",
     "solid-js": "1.9.17"
   },
   "devDependencies": {

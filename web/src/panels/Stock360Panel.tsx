@@ -6,7 +6,9 @@
  * over three months; and its peers in the same industry. A peer clicked opens
  * on the linked chart, and so on this panel.
  */
-import { createMemo, createResource, For, Show } from 'solid-js';
+import { createMemo, createResource, createSignal, For, Show, Suspense } from 'solid-js';
+import { lazy } from '../lib/lazy';
+import { httpsLink } from '../lib/safe-link';
 import { MarketLogo } from '../lib/exchanges';
 import { HeatLegend, HeatTd } from '../components/FinHeat';
 import { financialsOf, keyFigures, line } from '../lib/financials';
@@ -16,15 +18,25 @@ import type { Health } from '../lib/holdings';
 import { stockExchange, symbolOf } from '../lib/markets';
 import { circuit, classLine, facts, healthOf, resultsFact } from '../lib/stock-info';
 import { loadMtf, mtfChip, mtfOf } from '../lib/mtf';
+import { stock360Facts, stock360Parts } from '../lib/stock360-fields';
 import { tl } from '../lib/i18n';
 import type { Stock360PanelState } from '../workspace/model';
-import { marketOf, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
+import { doc, marketOf, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
+
+/** The chart info box's field settings, shared: one choice for the box and Stock 360. */
+const InfoBoxSettings = lazy(() => import('../components/InfoBoxSettings'));
+/** The owner's "Setup quality" line (components/QualityParts): its own chunk, so the panel does not wait on it. */
+const SetupQuality = lazy(() => import('../components/QualityParts'));
 
 interface StockEvent {
   at: number;
   kind: string;
   title: string;
   reaction?: number;
+  /** A results day the server estimated from a volume spike: no announced day is kept for that quarter. */
+  estimated?: boolean;
+  /** `Sep 2024`: the quarter a results day is of. */
+  quarter?: string;
 }
 interface Filing {
   at: number;
@@ -75,7 +87,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
   const h = () => ok(health)?.get(market());
   const [fin] = createResource(() => (exch() === 'NSE' ? market() : null), (m) => financialsOf(m));
   const [events] = createResource(() => (exch() ? market() : null), (m) => json<{ events: StockEvent[] }>(`/api/chart-events?market=${encodeURIComponent(m)}`).then((b) => b.events));
-  const [filings] = createResource(() => (exch() ? market() : null), (m) => json<{ filings: Filing[] }>(`/api/filings?market=${encodeURIComponent(m)}`).then((b) => b.filings));
+  const [filings] = createResource(() => (exch() ? market() : null), (m) => json<{ filings: Filing[] }>(`/api/filings?market=${encodeURIComponent(m)}`).then((b) => b.filings.map((f) => ({ ...f, link: httpsLink(f.link) }))));
   const [delivery] = createResource(() => (exch() === 'NSE' ? market() : null), (m) => json<[number, number][]>(`/api/delivery?market=${encodeURIComponent(m)}`));
   const [lines] = createResource(
     () => (exch() ? sym() : null),
@@ -104,8 +116,13 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
     const x = h();
     const f = ok(fin);
     const r = resultsFact(ok(events) ?? []);
-    return [...(x ? facts(x) : []), ...(f ? keyFigures(f) : []), ...(r ? [r] : [])];
+    return stock360Facts([...(x ? facts(x) : []), ...(f ? keyFigures(f) : []), ...(r ? [r] : [])], doc.infoBox);
   });
+  // The info box's field choice (lib/stock360-fields): what this panel repeats of the box goes with it.
+  const parts = () => stock360Parts(doc.infoBox);
+  const [fieldsOpen, setFieldsOpen] = createSignal(false);
+  let col!: HTMLDivElement;
+  let fieldsBtn: HTMLButtonElement | undefined;
   const quarters = createMemo(() => {
     const q = ok(fin)?.tables.quarters;
     if (!q) return null;
@@ -139,7 +156,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
   };
 
   return (
-    <div class="panelcol s360">
+    <div class="panelcol s360" ref={col}>
       <Show when={exch()} fallback={<div class="empty">{tl('Open an Indian stock on the linked chart: Stock 360 follows it.')}</div>}>
         <div class="pl-body">
           <div class="s3-head">
@@ -147,7 +164,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
             <div class="s3-title">
               <span class="mtf-row">
                 <b>{symbolOf(market())}</b>
-                <Show when={mtf()}>
+                <Show when={parts().mtf && mtf()}>
                   {(c) => (
                     <span class="mtf-chip" classList={{ 'mtf-on': c().on, 'mtf-off': !c().on }} data-tip={c().tip}>
                       {c().text}
@@ -156,7 +173,8 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                 </Show>
               </span>
               <span class="dim">
-                {exch()} · {h() ? classLine(h()!) : ''}
+                {exch()}
+                {parts().sector && h() ? ` · ${classLine(h()!)}` : ''}
               </span>
             </div>
             <Show when={h()}>
@@ -164,24 +182,31 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                 <div class="s3-price">
                   <b class="num">{x().close.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</b>
                   <span class="num" classList={{ bull: x().change > 0, bear: x().change < 0 }}>{signed(x().change, 2)}</span>
-                  <span class="dim">M.Cap {crores(x().mcap)}</span>
+                  <Show when={parts().mcap}>
+                    <span class="dim">M.Cap {crores(x().mcap)}</span>
+                  </Show>
                 </div>
               )}
             </Show>
           </div>
-          <Show when={nextMeeting()}>
+          <Show when={exch() === 'NSE'}>
+            <Suspense>
+              <SetupQuality market={market()} />
+            </Suspense>
+          </Show>
+          <Show when={parts().nextResults && nextMeeting()}>
             {(m) => (
               <p class="s3-next" data-tip={m().purpose}>
                 {tl('Next results')}: <b>{whenFrom(m().at)}</b>
               </p>
             )}
           </Show>
-          <Show when={h()?.themes?.length}>
+          <Show when={parts().sector && h()?.themes?.length}>
             <div class="s3-themes">
               <For each={h()!.themes}>{(t) => <span class="sc-tag">{t}</span>}</For>
             </div>
           </Show>
-          <Show when={h() && circuit(h()!.close, h()!.band)}>
+          <Show when={parts().circuit && h() && circuit(h()!.close, h()!.band)}>
             {(c) => (
               <div class="s3-band" data-tip="Tomorrow’s circuit: the price cannot trade outside it">
                 <span class="num bear">{c().lower.toFixed(2)}</span>
@@ -201,7 +226,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                   <path d={path(ok(lines)!.price, 200, 60)} classList={{ up: ok(lines)!.price.at(-1)! >= ok(lines)!.price[0]!, down: ok(lines)!.price.at(-1)! < ok(lines)!.price[0]! }} />
                 </svg>
                 <p class="dim">
-                  {tl('1 year')} {signed((ok(lines)!.price.at(-1)! / ok(lines)!.price[0]! - 1) * 100)} · 52w {h() ? `${h()!.low52.toFixed(0)} – ${h()!.high52.toFixed(0)}` : ''}
+                  {tl('1 year')} {signed((ok(lines)!.price.at(-1)! / ok(lines)!.price[0]! - 1) * 100)} {parts().range52 && h() ? `· 52w ${h()!.low52.toFixed(0)} – ${h()!.high52.toFixed(0)}` : ''}
                 </p>
               </Show>
             </section>
@@ -235,8 +260,16 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
               </div>
             </section>
             <section class="pl-card pl-wide">
-              <h4>{tl('Key facts')}</h4>
+              <h4>
+                {tl('Key facts')}
+                <button ref={fieldsBtn} class="tb s3-fields" data-tip="Which facts show, and in what order: the same choice as the chart’s info box" aria-haspopup="dialog" onClick={() => setFieldsOpen(true)}>
+                  {tl('Fields…')}
+                </button>
+              </h4>
               <div class="s3-facts">
+                <Show when={!allFacts().length && h()}>
+                  <p class="dim">{tl('Every field is turned off: Fields… brings them back.')}</p>
+                </Show>
                 <For each={allFacts()}>
                   {(f) => (
                     <div class="s3-fact" data-tip={f.tip}>
@@ -284,8 +317,14 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
               <Show when={reactions().length} fallback={<p class="dim">{tl('No results days known yet.')}</p>}>
                 <For each={reactions()}>
                   {(e) => (
-                    <div class="pl-row">
-                      <span class="pl-name">{day(e.at)}</span>
+                    <div class="pl-row" data-tip={e.estimated ? tl('Estimated: no announced results day is kept for this quarter, so the day of its largest volume spike in the results window is shown. Not an announced date.') : e.quarter ? `${e.quarter} ${tl('quarter')}` : undefined}>
+                      <span class="pl-name">
+                        {day(e.at)}
+                        <Show when={e.estimated}>
+                          {' '}
+                          <span class="dim s3-est">{tl('est.')}</span>
+                        </Show>
+                      </span>
                       <b class="num" classList={{ bull: e.reaction! > 0, bear: e.reaction! < 0 }}>{signed(e.reaction)}</b>
                     </div>
                   )}
@@ -396,6 +435,16 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
             </section>
           </div>
         </div>
+      </Show>
+      <Show when={fieldsOpen()}>
+        <InfoBoxSettings
+          anchor={col}
+          onClose={() => {
+            setFieldsOpen(false);
+            // Back where the keyboard was: the dialog took it when it opened.
+            fieldsBtn?.focus({ preventScroll: true });
+          }}
+        />
       </Show>
     </div>
   );

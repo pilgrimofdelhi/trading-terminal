@@ -185,10 +185,31 @@ pub fn file_of(link: &str) -> String {
     }
 }
 
-/// Whether two items are one filing: its file, else its subject within a quarter hour.
+/// Whose site a link is on: `nse` or `bse` (any of their hosts), else none.
+fn site_of(link: &str) -> Option<&'static str> {
+    let host = link.strip_prefix("https://").unwrap_or(link).split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    if host.contains("nseindia.") {
+        Some("nse")
+    } else if host.contains("bseindia.") {
+        Some("bse")
+    } else {
+        None
+    }
+}
+
+/// Whether two links name different files on the same exchange's site: two filings then,
+/// however alike their subjects (two orders won within minutes are two orders).
+pub fn other_files(a: Option<&str>, b: Option<&str>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return false };
+    let (fa, fb) = (file_of(a), file_of(b));
+    !fa.is_empty() && !fb.is_empty() && fa != fb && site_of(a).is_some() && site_of(a) == site_of(b)
+}
+
+/// Whether two items are one filing: its file, else (files on two sites, or none) its subject within a quarter hour.
 fn same(a: &Item, b: &Item) -> bool {
     match (a.link.as_deref().map(file_of).filter(|f| !f.is_empty()), b.link.as_deref().map(file_of).filter(|f| !f.is_empty())) {
         (Some(x), Some(y)) if x == y => true,
+        _ if other_files(a.link.as_deref(), b.link.as_deref()) => false,
         _ => a.subject.eq_ignore_ascii_case(&b.subject) && (a.at - b.at).abs() <= 15 * MINUTE,
     }
 }
@@ -294,6 +315,9 @@ pub struct Store {
     saved_at: AtomicI64,
     /// Markets a page asked about, with when.
     asked: Mutex<HashMap<String, i64>>,
+    /// Markets the owner's pages named (the holdings their browser keeps), with when: apart
+    /// from `asked`, so other readers' asks never push them out.
+    pinned: Mutex<HashMap<String, i64>>,
     /// How many companies the followed set holds, for the page.
     followed: AtomicUsize,
 }
@@ -302,7 +326,7 @@ impl Store {
     pub fn open(dir: &Path) -> Arc<Self> {
         let path = dir.join("screener.json");
         let kept = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Arc::new(Self { path, kept: RwLock::new(kept), dirty: AtomicBool::new(false), saved_at: AtomicI64::new(0), asked: Mutex::new(HashMap::new()), followed: AtomicUsize::new(0) })
+        Arc::new(Self { path, kept: RwLock::new(kept), dirty: AtomicBool::new(false), saved_at: AtomicI64::new(0), asked: Mutex::new(HashMap::new()), pinned: Mutex::new(HashMap::new()), followed: AtomicUsize::new(0) })
     }
 
     /// A page (or fragment) of a company read at `now`: its id and items kept.
@@ -400,23 +424,24 @@ impl Store {
 
     /// A page asked about a market: followed for a few days.
     pub fn ask(&self, market: &str, now: i64) {
-        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
-        asked.retain(|_, at| now - *at < ASKED_FOR);
-        if asked.len() >= ASKED_MOST && !asked.contains_key(market) {
-            // The oldest ask gives way.
-            if let Some(old) = asked.iter().min_by_key(|(_, at)| **at).map(|(m, _)| m.clone()) {
-                asked.remove(&old);
-            }
-        }
-        asked.insert(market.to_string(), now);
+        note(&mut self.asked.lock().unwrap_or_else(|e| e.into_inner()), market, now);
     }
 
-    /// The markets pages asked about lately, the latest first.
+    /// The owner's page named a market (a holding): followed for a few days, ahead of other asks.
+    pub fn pin(&self, market: &str, now: i64) {
+        note(&mut self.pinned.lock().unwrap_or_else(|e| e.into_inner()), market, now);
+    }
+
+    /// The markets pages asked about lately, the owner's first, the latest first.
     pub fn asked(&self, now: i64) -> Vec<String> {
-        let asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
-        let mut v: Vec<(&String, &i64)> = asked.iter().filter(|(_, at)| now - **at < ASKED_FOR).collect();
-        v.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-        v.into_iter().map(|(m, _)| m.clone()).collect()
+        let latest = |m: &HashMap<String, i64>| {
+            let mut v: Vec<(String, i64)> = m.iter().filter(|(_, at)| now - **at < ASKED_FOR).map(|(k, at)| (k.clone(), *at)).collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            v.into_iter().map(|(k, _)| k)
+        };
+        let pinned: Vec<String> = latest(&self.pinned.lock().unwrap_or_else(|e| e.into_inner())).collect();
+        let rest: Vec<String> = latest(&self.asked.lock().unwrap_or_else(|e| e.into_inner())).filter(|m| !pinned.contains(m)).collect();
+        pinned.into_iter().chain(rest).collect()
     }
 
     pub fn set_followed(&self, n: usize) {
@@ -426,6 +451,19 @@ impl Store {
     pub fn followed_len(&self) -> usize {
         self.followed.load(Ordering::Relaxed)
     }
+}
+
+/// A market noted at `now` in a list of asks: those older than `ASKED_FOR` gone, the oldest
+/// giving way past `ASKED_MOST`.
+fn note(asked: &mut HashMap<String, i64>, market: &str, now: i64) {
+    asked.retain(|_, at| now - *at < ASKED_FOR);
+    if asked.len() >= ASKED_MOST
+        && !asked.contains_key(market)
+        && let Some(old) = asked.iter().min_by_key(|(_, at)| **at).map(|(m, _)| m.clone())
+    {
+        asked.remove(&old);
+    }
+    asked.insert(market.to_string(), now);
 }
 
 fn as_filings(code: &str, k: &Kept, from: i64) -> Vec<Filing> {
@@ -600,6 +638,16 @@ mod tests {
         merge_items(&mut kept, vec![moved, old, new], now);
         assert_eq!(kept.len(), 6, "one new; the 100-day-old one dropped");
         assert_eq!(kept[0].subject, "Newest");
+        // Two orders under one subject minutes apart, each its own file on NSE's site: two.
+        let order = |at: i64, file: &str| Item { at, subject: "Bagging/Receiving of orders/contracts".into(), text: String::new(), link: Some(format!("https://nsearchives.nseindia.in/corporate/{file}")) };
+        let mut two = Vec::new();
+        merge_items(&mut two, vec![order(now - HOUR, "X_1.pdf"), order(now - HOUR + 5 * MINUTE, "X_2.pdf")], now);
+        assert_eq!(two.len(), 2);
+        // The same filing linked on BSE's site and NSE's: one, by subject and time.
+        let mut bse = order(now - HOUR + MINUTE, "x");
+        bse.link = Some("https://www.bseindia.com/xml-data/corpfiling/AttachLive/a.pdf".into());
+        merge_items(&mut two, vec![bse], now);
+        assert_eq!(two.len(), 2);
     }
 
     #[test]
@@ -667,6 +715,14 @@ mod tests {
         store.ask("index:B_NS", now - HOUR);
         store.ask("index:C_NS", now);
         assert_eq!(store.asked(now), ["index:C_NS", "index:B_NS"], "the latest first; one asked four days ago no more");
+        // The owner's holdings stay followed whatever other readers ask.
+        store.pin("index:HELD_NS", now - HOUR);
+        for i in 0..ASKED_MOST + 20 {
+            store.ask(&format!("index:X{i}_NS"), now);
+        }
+        let asked = store.asked(now);
+        assert_eq!(asked[0], "index:HELD_NS");
+        assert_eq!(asked.len(), 1 + ASKED_MOST, "other asks capped as before");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -5,9 +5,11 @@
  * order won, results, a board meeting…), the company's summary and the filing
  * itself. A company's name opens its chart.
  */
+import { httpsLink } from '../lib/safe-link';
 import { createMemo, createResource, For, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { loadHoldings, marketOfHolding } from '../lib/holdings';
+import { authHeaders } from '../lib/owner';
 import { symbolOf, stockExchange } from '../lib/markets';
 import type { FilingsPanelState } from '../workspace/model';
 import { marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
@@ -34,6 +36,9 @@ interface Sources {
   nse_refusing?: boolean;
   bse_refusing?: boolean;
   screener_followed?: number;
+  /** The exchanges' RSS feeds look whole: no long error, items on a trading day. */
+  nse_rss_ok?: boolean;
+  bse_rss_ok?: boolean;
 }
 
 export const FILING_KINDS: { id: string; label: string }[] = [
@@ -58,19 +63,24 @@ const notesOf = new WeakMap<Filing[], string[]>();
 const sourcesOf = new WeakMap<Filing[], Sources>();
 
 async function ask(url: string): Promise<Filing[]> {
-  const res = await fetch(url);
+  // As this browser: the owner's list carries screener.in's items and follows the holdings (the server's own rule).
+  const res = await fetch(url, { headers: authHeaders() });
   const body = (await res.json()) as { filings?: Filing[]; notes?: string[]; sources?: Sources; error?: string };
   if (!res.ok || !body.filings) throw new Error(body.error || `the server answered ${res.status}`);
+  // An exchange's or screener.in's link reaches an href: https alone (lib/safe-link).
+  for (const f of body.filings) f.link = httpsLink(f.link);
   notesOf.set(body.filings, body.notes ?? []);
   sourcesOf.set(body.filings, body.sources ?? {});
   return body.filings;
 }
 
-/** Which exchanges turn the server away, in words, or null while both answer. */
+/** Which exchanges turn the server away and whether a feed has gaps, in words; null while all is well. */
 export function refusingNote(s: Sources | undefined): string | null {
-  if (!s || (!s.nse_refusing && !s.bse_refusing)) return null;
+  if (!s) return null;
+  const gap = s.nse_rss_ok === false || s.bse_rss_ok === false ? ' An exchange feed is failing or empty today: there may be gaps.' : '';
+  if (!s.nse_refusing && !s.bse_refusing) return gap.trim() || null;
   const who = s.nse_refusing && s.bse_refusing ? 'The exchanges are' : s.nse_refusing ? 'NSE is' : 'BSE is';
-  return `${who} refusing the server; announcements come from screener.in for followed stocks${s.screener_followed ? ` (${s.screener_followed})` : ''}.`;
+  return `${who} refusing the server; announcements come from their RSS feeds and screener.in for followed stocks${s.screener_followed ? ` (${s.screener_followed})` : ''}.${gap}`;
 }
 
 /** The filing's stock: as the server placed it, else (an NSE filing) by its ticker. */
@@ -129,25 +139,36 @@ export function FilingsPanel(props: { panel: FilingsPanelState }) {
           value={props.panel.scope}
           onChange={(scope) => patchPanel(props.panel.id, { scope })}
         />
+        <select
+          class="sc-pick fl-pick"
+          aria-label={tl('Kind of announcement')}
+          data-tip="Which kind of announcement to show"
+          value={props.panel.category}
+          onChange={(e) => patchPanel(props.panel.id, { category: e.currentTarget.value })}
+        >
+          <For each={FILING_KINDS}>
+            {(k) => (
+              <option value={k.id}>
+                {tl(k.label)}
+                {k.id !== 'all' && counts().get(k.id) ? ` (${counts().get(k.id)})` : ''}
+              </option>
+            )}
+          </For>
+        </select>
         <span class="spacer" />
-        <Show when={props.panel.scope === 'stock' && stock()}>{(m) => <span class="sc-asof">{symbolOf(m())}</span>}</Show>
-      </div>
-      <div class="fl-kinds">
-        <For each={FILING_KINDS}>
-          {(k) => (
-            <button class="fl-kind" classList={{ on: props.panel.category === k.id, order: k.id === 'order' }} onClick={() => patchPanel(props.panel.id, { category: k.id })}>
-              {tl(k.label)}
-              <Show when={k.id !== 'all' && counts().get(k.id)}>
-                <i>{counts().get(k.id)}</i>
-              </Show>
-            </button>
+        {/* Where the announcements come from, on hover only, so a picture of the panel leaves it out. */}
+        <Show when={refusingNote(sourcesOf.get(got() ?? []))}>
+          {(note) => (
+            <span class="fl-src dim" tabindex="0" role="img" aria-label={note()} data-tip={note()}>
+              ⓘ
+            </span>
           )}
-        </For>
+        </Show>
+        <Show when={props.panel.scope === 'stock' && stock()}>{(m) => <span class="sc-asof">{symbolOf(m())}</span>}</Show>
       </div>
       <Show when={props.panel.scope === 'stock' && (notesOf.get(got() ?? []) ?? []).length}>
         <p class="sc-about warn">{tl('Showing what the other exchange has:')} {(notesOf.get(got()!) ?? []).join('; ')}</p>
       </Show>
-      <Show when={refusingNote(sourcesOf.get(got() ?? []))}>{(note) => <p class="sc-about dim">{note()}</p>}</Show>
       <div class="sc-list">
         <Show when={!(props.panel.scope === 'stock' && !stock())} fallback={<div class="empty">{tl('Open an NSE or BSE stock on the linked chart to see its announcements.')}</div>}>
           <Show when={!failed()} fallback={<div class="empty warn">{tl('Announcements not loaded:')} {failed()}</div>}>

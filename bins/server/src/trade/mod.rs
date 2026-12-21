@@ -78,6 +78,11 @@ pub trait MarketInfo: Send + Sync {
     fn mtf(&self, market: &str) -> Option<Option<f64>>;
     /// Time-of-day RVol now, of the markets that have a reading.
     fn rvol(&self, markets: &[String]) -> HashMap<String, f64>;
+    /// The market regime's latest report as served (regime.rs), held in memory: none until built.
+    /// None in a replay: its days are the past, and the report is of today.
+    fn regime(&self) -> Option<axum::body::Bytes> {
+        None
+    }
 }
 
 /// The server's sources: the bhavcopy's daily bars and board meetings, the
@@ -135,6 +140,10 @@ impl MarketInfo for ServerInfo {
     fn rvol(&self, markets: &[String]) -> HashMap<String, f64> {
         let v = self.rvol.readings(markets);
         markets.iter().filter_map(|m| Some((m.clone(), v["rows"][m.as_str()]["rvol"].as_f64()?))).collect()
+    }
+
+    fn regime(&self) -> Option<axum::body::Bytes> {
+        self.indices.nse_stocks().and_then(|s| s.regime())
     }
 }
 

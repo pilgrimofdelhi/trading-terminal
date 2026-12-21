@@ -7,6 +7,7 @@
 import { createMemo, createSignal, For, Index, type JSX, onCleanup, Show } from 'solid-js';
 import { Confirm, nseStocks, PaperBadge } from '../components/OrderTicket';
 import { PaperResetButton } from '../components/PaperReset';
+import { RegimeSize } from '../components/RegimeSize';
 import {
   api,
   CHECKS,
@@ -31,6 +32,8 @@ import {
   reviewShown,
   risk,
   riskView,
+  regimeTip,
+  regimeWords,
   rText,
   rupees,
   type Result,
@@ -265,6 +268,7 @@ function RiskBar() {
                 )}
               </Show>
             </div>
+            <RegimeSize riskRs={valueOf(settings()) ? (valueOf(settings())!.capital * valueOf(settings())!.riskPct) / 100 : null} />
           </>
         )}
       </Show>
@@ -462,9 +466,18 @@ function Positions(props: { rows: Position[]; onOpen(m: string): void; ask(a: As
             <Index each={sorted()}>
               {(p) => (
                 <div class="tp-row" classList={{ 'tp-closed': p().status === 'closed' }} data-tip={p().status === 'closed' && p().exitReason ? `Closed: ${p().exitReason}` : undefined}>
-                  <button class="tp-sym" onClick={() => props.onOpen(p().market)}>
-                    {p().symbol}
-                  </button>
+                  <span class="tp-sym-cell">
+                    <button class="tp-sym" onClick={() => props.onOpen(p().market)}>
+                      {p().symbol}
+                    </button>
+                    <Show when={p().regime}>
+                      {(g) => (
+                        <span class="tp-regime" data-tip={regimeTip(g(), p().qty)}>
+                          {regimeWords(g())}
+                        </span>
+                      )}
+                    </Show>
+                  </span>
                   <span>
                     <span class="tp-badge" classList={{ mtf: p().product === 'mtf' }}>
                       {p().product === 'mtf' ? 'MTF' : 'MIS'}

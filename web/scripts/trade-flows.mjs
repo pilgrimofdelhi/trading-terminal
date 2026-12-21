@@ -7,6 +7,8 @@
  *   keys come; Esc does not leave the review while the order is on its way; a
  *   retry after a server error sends the same tag (the server places it once);
  *   after no answer in 30 s, the next order sent keeps the tag even if changed.
+ * - The chart ticket's sliders: the risk dragged sizes the shares, the stop at 1.5 normal moves, the target at
+ *   2R, the keys step them, and the order placed through the review carries what they set.
  * - The manual ticket (Trade Plan → + New order): a double click places once;
  *   a retry keeps its tag; a sell carries no stop left from the buy.
  * - Edge Lab: a double click on Run starts one run; a run is deleted on the
@@ -27,6 +29,14 @@
  *   then across the bars, the rows keep their boxes, the buttons stay put, and
  *   only the figures' text changes (no rows or spans built again).
  *
+ * - Pocket Pivot Volume on the NSE stock's daily chart: along the price pane's
+ *   foot (no pane of its own), its legend row with the price pane's, the
+ *   chart's own volume not drawn under it as well (back in "Own pane"), no
+ *   page errors (--ppv-shot FILE keeps a picture). A day of 30 × the usual
+ *   volume in view: the usual bar a third of its pane or more, the bars on the
+ *   pane's foot; its Bull Snort and HVE marks under the candles on the price
+ *   chart, none in its pane, the pointer on one showing its words.
+ *
  * - The info box's fields: its legend row's gear opens a box per field; RVol
  *   and Sector turned off leave the box and the rest stay; kept after a
  *   reload; Reset to default brings them back; every field off hides the box.
@@ -39,9 +49,20 @@
  *   lines (a pixel diff against the chart without it), and dragged by a word
  *   on its second line.
  *
+ * - Scale risk by market regime: the switch is the server's (`regimeScale` in
+ *   /api/trade/settings). A switch this browser kept on before is moved there
+ *   once and the local copy cleared; turned off and on in the Regime panel, it
+ *   is written to the server and still so after a reload; the panel says it
+ *   applies to Auto mode's own orders too.
+ *
  * - The Screener's Export: a picture (2×, the theme's colours, named for the
  *   screen and day), its strongest 1M cell tinted with up's colour, and a CSV of
  *   the list as shown; a long list in pages.
+ *
+ * - Sectors → Seasonality: years, months (the average of all years and one
+ *   year's) and quarters; a row hidden leaves the table and the ranks and is
+ *   kept with the layout; a name lists its stocks, a stock clicked turns the
+ *   linked chart to it; a cell lists them over its period; Esc closes.
  *
  * Not run in CI. Against a built app served by `vite preview`:
  *
@@ -494,6 +515,220 @@ async function paneMaximize(browser) {
 }
 
 /**
+ * The usual height of the bars in the chart's last pane, as a share of the pane: in each pixel column the
+ * longest unbroken run of other than the background (a bar; a grid line is one pixel, the gaps between
+ * bars none), the median of the columns with one. Clear of the legend at the left and the table and axis at
+ * the right.
+ */
+async function barShare(page) {
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const top = await page.locator('.chartcol .pane-legend').last().evaluate((e) => e.getBoundingClientRect().top - 3);
+  const bottom = box.y + box.height - 22;
+  const clip = { x: box.x + 380, y: top + 1, width: box.width - 380 - 260, height: bottom - top - 2 };
+  const png = await page.screenshot({ clip });
+  const runs = await page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.width;
+    c.height = img.height;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    const { data, width, height } = g.getImageData(0, 0, img.width, img.height);
+    const at = (x, y) => (y * width + x) * 4;
+    const bg = at(0, height - 1);
+    const out = [];
+    const gaps = [];
+    for (let x = 0; x < width; x++) {
+      let best = 0;
+      let run = 0;
+      for (let y = 0; y < height; y++) {
+        const i = at(x, y);
+        const d = Math.abs(data[i] - data[bg]) + Math.abs(data[i + 1] - data[bg + 1]) + Math.abs(data[i + 2] - data[bg + 2]);
+        run = d > 24 ? run + 1 : 0;
+        best = Math.max(best, run);
+      }
+      if (best >= 3) out.push(best);
+      // The lowest bar pixel: how far over the pane's foot the bars stand.
+      for (let y = height - 1; y >= 0; y--) {
+        const i = at(x, y);
+        if (best >= 3 && Math.abs(data[i] - data[bg]) + Math.abs(data[i + 1] - data[bg + 1]) + Math.abs(data[i + 2] - data[bg + 2]) > 24) {
+          gaps.push(height - 1 - y);
+          break;
+        }
+      }
+    }
+    gaps.sort((a, b) => a - b);
+    return { runs: out.sort((a, b) => a - b), foot: gaps[Math.floor(gaps.length / 2)] ?? -1 };
+  }, png.toString('base64'));
+  const median = runs.runs[Math.floor(runs.runs.length / 2)] ?? 0;
+  return { share: +(median / (bottom - top)).toFixed(3), median, pane: Math.round(bottom - top), columns: runs.runs.length, foot: runs.foot };
+}
+
+/**
+ * Where Pocket Pivot Volume's Bull Snort squares (the theme's spark, #b04dff) and HVE diamonds (its climax
+ * high, #ffb406) are painted: how many pixels of each over the price pane and in the script's own pane (the
+ * last), whether they stand under the low of the candles above them (no candle colour between them and the
+ * pane's foot is not asked: the column over the mark up to it holds a candle), and a square's middle.
+ */
+async function markPlaces(page) {
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  // With no pane of its own (on the price chart), all of the chart is the price pane's.
+  const paneTop = (await page.locator('.chartcol .pane-legend').count()) ? await page.locator('.chartcol .pane-legend').last().evaluate((e) => e.getBoundingClientRect().top - 3) : box.y + box.height;
+  const clip = { x: box.x, y: box.y, width: box.width - 80, height: box.height - 22 };
+  const png = await page.screenshot({ clip });
+  const found = await page.evaluate(async ([b64, split]) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.width;
+    c.height = img.height;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    const { data, width, height } = g.getImageData(0, 0, img.width, img.height);
+    const near = (i, rgb) => Math.abs(data[i] - (rgb >> 16)) + Math.abs(data[i + 1] - ((rgb >> 8) & 255)) + Math.abs(data[i + 2] - (rgb & 255)) < 16;
+    const out = { snort: { price: 0, pane: 0, xs: [], ys: [] }, hve: { price: 0, pane: 0, xs: [], ys: [] } };
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        for (const [k, rgb] of [['snort', 0xb04dff], ['hve', 0xffb406]]) {
+          if (!near(i, rgb)) continue;
+          const m = out[k];
+          if (y < split) {
+            m.price++;
+            m.xs.push(x);
+            m.ys.push(y);
+          } else m.pane++;
+        }
+      }
+    }
+    // Over the square's top, up its column: background, then a candle (its body or wick).
+    const s = out.snort;
+    let under = false;
+    if (s.price > 0) {
+      const x = Math.round(s.xs.reduce((a, b) => a + b, 0) / s.xs.length);
+      const top = Math.min(...s.ys);
+      const bg = (5 * width + 5) * 4;
+      const ground = (y) => {
+        const i = (y * width + x) * 4;
+        return Math.abs(data[i] - data[bg]) + Math.abs(data[i + 1] - data[bg + 1]) + Math.abs(data[i + 2] - data[bg + 2]) <= 60;
+      };
+      // Its own soft edge (a pixel) aside, two pixels of background over it, then the candle it is under.
+      let y = top - 2;
+      const clear = ground(y) && ground(y - 1);
+      while (y > 0 && ground(y)) y--;
+      under = clear && y > 0;
+    }
+    const at = s.price > 0 ? { x: s.xs.reduce((a, b) => a + b, 0) / s.xs.length, y: s.ys.reduce((a, b) => a + b, 0) / s.ys.length } : null;
+    return { snort: { price: out.snort.price, pane: out.snort.pane }, hve: { price: out.hve.price, pane: out.hve.pane }, under, at };
+  }, [png.toString('base64'), paneTop - box.y]);
+  if (found.at) found.at = { x: found.at.x + box.x, y: found.at.y + box.y };
+  return found;
+}
+
+/**
+ * Pocket Pivot Volume (sources/ppv.frost) on the NSE stock's daily chart: where it starts, in a pane
+ * of its own (owner, 2026-12-21), the chart's own volume bars still drawn. With "Show on" (its last
+ * setting) at "Price chart (bottom)": no pane of its own, its legend row with the price pane's, the
+ * average's figure in it, and the chart's own volume not drawn as well (hiding the Volume layer changes
+ * no pixel). No page errors. `--ppv-shot FILE` keeps a picture of it on the price chart,
+ * `--ppv-own-shot FILE` in its own pane. Tall spikes: with a day of 30 × the usual volume in view the usual
+ * bar stands a third of its pane or more (clipped, the default), and under half that shown whole; the bars
+ * stand on the pane's foot. Its marks: the spike day's Bull Snort square and HVE diamond under the candles
+ * on the price chart, none in its own pane, and the pointer on the square shows its words.
+ */
+async function pocketPivots(browser) {
+  // Its settings as the page saves them, each at its default but those named: "Show on" at Price chart.
+  const inputs = readFileSync(new URL('../../crates/frost-script/sources/ppv.frost', import.meta.url), 'utf8')
+    .split('\n')
+    .filter((l) => l.startsWith('input '))
+    .map((l) => {
+      const name = l.slice(6, l.indexOf('=')).trim();
+      const v = l.slice(l.indexOf('=') + 1).trim();
+      const quoted = [...v.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+      if (v.startsWith('"')) return [name, quoted.slice(1, -1).indexOf(quoted[0])];
+      return [name, v.startsWith('true') ? 1 : v.startsWith('false') ? 0 : Number.parseFloat(v)];
+    });
+  const ppvWith = (set) => ['fx-tradoor.ppv', ...inputs.map(([n, v]) => set[n] ?? v)].join(':');
+  const BAND = ppvWith({ showOn: 0 });
+  const shot = async (panel) => {
+    const { context, page, errors } = await open(browser, { ...CHART, legendShut: false, ...panel }, async () => null);
+    await page.waitForTimeout(2500);
+    const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+    await page.mouse.move(5, 5);
+    await page.waitForTimeout(300);
+    // The price pane's foot, where the chart's own volume stands: over the next pane's top, or the time axis.
+    const paneTop = await page.locator('.chartcol .pane-legend').first().evaluate((e) => e.getBoundingClientRect().top - 3).catch(() => box.y + box.height - 30);
+    const clip = { x: box.x + 60, y: paneTop - 110, width: box.width - 200, height: 106 };
+    return { context, page, errors, picture: await page.screenshot({ clip }) };
+  };
+  // Where it starts: a pane of its own, the chart's own volume drawn (hiding it shows).
+  const own = await shot({ studies: 'fx-tradoor.ppv' });
+  const ownPanes = await own.page.locator('.chartcol .pane-legend').count();
+  check('pocket pivots: in a pane of its own to start with', ownPanes === 1, String(ownPanes));
+  check('pocket pivots: no page errors in its own pane', own.errors.length === 0, own.errors.join(' | '));
+  // Tall spikes (owner, 2026-12-21: zoomed out, one day of 1.1 Cr left every other bar a 1-3 px sliver):
+  // with a day of 30 × the usual volume in view (the mocks'), the usual bar still stands a quarter of
+  // the pane or more; shown whole, it would not.
+  const ownShot = args.includes('--ppv-own-shot') ? args[args.indexOf('--ppv-own-shot') + 1] : null;
+  if (ownShot) await own.page.screenshot({ path: ownShot });
+  const clipped = await barShare(own.page);
+  check('pocket pivots: a 30 × spike in view, the usual bar a third of the pane or more', clipped.share >= 0.33, JSON.stringify(clipped));
+  // The bars stand on the pane's foot (owner, 2026-12-21: "anchor the volume columns at the bottom"), as the
+  // chart's own volume does: no strip under them.
+  check('pocket pivots: the bars stand on the pane\'s foot', clipped.foot >= 0 && clipped.foot <= 2, JSON.stringify(clipped));
+  // Its marks (owner, 2026-12-21: "plot them below the candles"): the mock's spike day is a Bull Snort and an
+  // HVE, a purple square and an amber diamond under its candle on the price chart, none in its own pane;
+  // the pointer on one says what it is.
+  const marks = await markPlaces(own.page);
+  check('pocket pivots: the Bull Snort square under the candles on the price chart', marks.snort.price > 0 && marks.snort.pane === 0, JSON.stringify(marks));
+  check('pocket pivots: the HVE diamond there too, none in its own pane', marks.hve.price > 0 && marks.hve.pane === 0, JSON.stringify(marks));
+  check('pocket pivots: the square clear of what is over it', marks.under, JSON.stringify(marks));
+  if (marks.at) {
+    const near = { x: marks.at.x - 120, y: marks.at.y - 40, width: 360, height: 80 };
+    const quiet = await own.page.screenshot({ clip: near });
+    await own.page.mouse.move(marks.at.x, marks.at.y);
+    await own.page.waitForTimeout(400);
+    const pointed = await own.page.screenshot({ clip: near });
+    check('pocket pivots: the pointer on the square says what it is', Buffer.compare(quiet, pointed) !== 0);
+    const hoverShot = args.includes('--ppv-hover-shot') ? args[args.indexOf('--ppv-hover-shot') + 1] : null;
+    if (hoverShot) await own.page.screenshot({ path: hoverShot, clip: { x: marks.at.x - 200, y: marks.at.y - 80, width: 400, height: 160 } });
+    await own.page.mouse.move(5, 5);
+  }
+  await own.context.close();
+  const whole = await shot({ studies: ppvWith({ spikes: 1 }) });
+  const shown = await barShare(whole.page);
+  check('pocket pivots: "Show whole", the spike sets the scale (the check above can fail)', shown.share < clipped.share / 2, JSON.stringify(shown));
+  check('pocket pivots: "Show whole", the bars on the pane\'s foot too', shown.foot >= 0 && shown.foot <= 2, JSON.stringify(shown));
+  await whole.context.close();
+  const ownHidden = await shot({ studies: 'fx-tradoor.ppv', hidden: 'volume' });
+  await ownHidden.context.close();
+  check('pocket pivots: in its own pane, the chart\'s own volume is drawn', Buffer.compare(own.picture, ownHidden.picture) !== 0);
+  // On the price chart's foot when asked.
+  const band = await shot({ studies: BAND });
+  const { page, errors } = band;
+  const rows = await page.evaluate(() => ({
+    main: [...document.querySelectorAll('.chartcol .legend:not(.pane-legend) .layer')].map((r) => r.textContent ?? ''),
+    panes: [...document.querySelectorAll('.chartcol .pane-legend')].map((r) => r.textContent ?? ''),
+  }));
+  const row = rows.main.find((t) => /Pocket Pivot Volume/.test(t)) ?? '';
+  check('pocket pivots: on the price chart, its legend row with the price pane\'s', row !== '', JSON.stringify(rows).slice(0, 200));
+  check('pocket pivots: on the price chart, no pane of its own', rows.panes.length === 0, JSON.stringify(rows.panes).slice(0, 200));
+  check('pocket pivots: the average\'s figure in it', /Volume MA/.test(row) || /\d/.test(row), row.slice(0, 120));
+  const file = args.includes('--ppv-shot') ? args[args.indexOf('--ppv-shot') + 1] : null;
+  if (file) await page.screenshot({ path: file });
+  const bandMarks = await markPlaces(page);
+  check('pocket pivots: on the price chart, its marks under the candles still', bandMarks.snort.price > 0 && bandMarks.hve.price > 0, JSON.stringify(bandMarks));
+  check('pocket pivots: no page errors on the price chart', errors.length === 0, errors.join(' | '));
+  await band.context.close();
+  const hidden = await shot({ studies: BAND, hidden: 'volume' });
+  await hidden.context.close();
+  check('pocket pivots: on the price chart, the chart\'s own volume is not drawn under it as well', Buffer.compare(band.picture, hidden.picture) === 0);
+}
+
+/**
  * The legend under the pointer (owner, 2026-12-19: "hovering the indicator names … the whole container keeps on
  * flickering"): figures that changed width moved the row's buttons and hover box out from under the pointer, and
  * the OHLC figures were built again with each bar. One pass along the row to let each figure reach its widest,
@@ -680,8 +915,8 @@ async function infoBoxFields(browser) {
   check('info box: shows RVol and the sector to begin with', before.includes('RVol') && !!sectorBefore && sectorBefore !== '—', `${before.join(', ')} · ${sectorBefore}`);
   await gear();
   const listed = await page.locator('.info-settings .dplot').count();
-  check('info box: the settings list a box per field, every one ticked', listed === 20 && (await page.locator('.info-settings .dplot input:checked').count()) === 20, `${listed}`);
-  check('info box: each field says what it is', (await page.locator('.info-settings .dplot label[data-tip]').count()) === 20);
+  check('info box: the settings list a box per field, every one ticked', listed === 21 && (await page.locator('.info-settings .dplot input:checked').count()) === 21, `${listed}`);
+  check('info box: each field says what it is', (await page.locator('.info-settings .dplot label[data-tip]').count()) === 21);
   await field('RVol').uncheck();
   // By keyboard: the focus on Sector's box, Space unticks it.
   await field('sector').focus();
@@ -718,6 +953,25 @@ async function infoBoxFields(browser) {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
   check('info box: Escape cancels, back to the choice it opened with', (await page.locator('.info-settings').count()) === 0 && JSON.stringify(await rowsNow()) === JSON.stringify(reloaded) && (await sectorNow()) === '', (await rowsNow()).join(', '));
+  // Stock 360 follows the same choice: RVol and the sector off there too, and its Fields… opens the same settings.
+  await page.locator('.tabs').first().locator('button.tb', { hasText: /^360$/ }).click();
+  await page.waitForSelector('.s360 .s3-fact', { timeout: 10_000 });
+  await page.waitForTimeout(800);
+  const s360Facts = () => page.evaluate(() => [...document.querySelectorAll('.s360 .s3-fact > span:first-child')].map((s) => s.textContent));
+  const s360Sector = () => page.evaluate(() => document.querySelector('.s360 .s3-title > .dim')?.textContent ?? '');
+  let facts360 = await s360Facts();
+  check('info box: Stock 360 leaves RVol out too, the other facts stay', !facts360.includes('RVol') && facts360.includes('RS') && facts360.includes('ATR'), facts360.join(', '));
+  check('info box: and its sector line', !(await s360Sector()).includes('·'), await s360Sector());
+  await page.locator('.s360 button.s3-fields').click();
+  await page.waitForSelector('.info-settings', { timeout: 6000 });
+  check('info box: Stock 360’s Fields… opens the same settings, RVol unticked', !(await field('RVol').isChecked()) && (await field('RS').isChecked()));
+  await field('RVol').check();
+  await page.waitForTimeout(300);
+  facts360 = await s360Facts();
+  check('info box: RVol ticked there comes back in Stock 360 and in the chart’s box', facts360.includes('RVol') && (await rowsNow()).includes('RVol'), facts360.join(', '));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  check('info box: Escape there cancels in both', !(await s360Facts()).includes('RVol') && !(await rowsNow()).includes('RVol'));
   check('info box: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
@@ -954,11 +1208,392 @@ async function textWrap(browser) {
   await context.close();
 }
 
+/** Line ends: a brush stroke (Alt+B) dragged across, its settings opened by a double click: both
+ *  ends offered; the right end set to an arrow is saved and drawn as a head at the stroke's end. */
+async function brushArrows(browser) {
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const box = await canvas.boundingBox();
+  const shot = async () => {
+    await page.mouse.click(box.x + 30, box.y + box.height - 60);
+    await page.mouse.move(box.x + box.width / 2, box.y - 40);
+    await page.waitForTimeout(400);
+    return canvas.screenshot();
+  };
+  const [x0, y0] = [box.x + box.width * 0.2, box.y + box.height * 0.5];
+  await page.mouse.click(box.x + 30, box.y + box.height - 60);
+  await page.keyboard.press('Alt+KeyB');
+  await page.mouse.move(x0, y0);
+  await page.mouse.down();
+  for (let i = 1; i <= 20; i++) await page.mouse.move(x0 + i * 10, y0 - i * 2);
+  await page.mouse.up();
+  await page.waitForTimeout(700);
+  check('brush arrows: a brush stroke drawn and saved', store.list.some((d) => d.kind === 'brush'), JSON.stringify(store.list.map((d) => d.kind)));
+  const plain = await shot();
+  await page.mouse.dblclick(x0 + 100, y0 - 20);
+  await page.waitForSelector('.dsettings', { timeout: 4000 });
+  const ends = page.locator('.dsettings button[data-tip^="Left end"], .dsettings button[data-tip^="Right end"]');
+  check('brush arrows: both ends offered', (await ends.count()) === 2);
+  await page.locator('.dsettings button[data-tip^="Right end"]').click();
+  await page.locator('.dsettings footer .dbtn.primary').click();
+  await page.waitForTimeout(800);
+  const saved = store.list.find((d) => d.kind === 'brush');
+  check('brush arrows: saved with an arrow at its right end only', saved?.style.rightArrow === true && !saved?.style.leftArrow, JSON.stringify(saved?.style));
+  const head = await differ(page, plain, await shot());
+  const [ex, ey] = [x0 + 200 - box.x, y0 - 40 - box.y];
+  check('brush arrows: a head drawn at the stroke\u2019s end, nowhere else', head.w > 0 && head.w < 40 && Math.abs((head.l + head.r) / 2 - ex) < 20 && Math.abs((head.t + head.b) / 2 - ey) < 20, JSON.stringify({ head, ex, ey }));
+  check('brush arrows: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
+ * The ticket's sliders (v8, docs/design/order-ticket.md): the risk slider dragged sizes the shares; the stop's unit
+ * switched to "× move" and set to 1.5 (σ 2.14 % from the mocks) puts the stop 1.5 normal moves under the entry; the
+ * target at 2R by the keys shows its price; Shift+arrow steps the risk five; placed through the review on paper, the
+ * order sent carries those shares, that stop and that target.
+ */
+async function ticketSliders(browser) {
+  const { context, page, sent, errors } = await open(browser, { type: 'chart' }, async (path) => (path === '/api/trade/orders' ? { body: PLACED } : null), { 'tradoor:ticket-full': '1' });
+  await page.locator('.chartcol .ct-q-buy').first().click({ timeout: 6000 });
+  await page.waitForSelector('.ct-dock .ct-plan', { timeout: 6000 });
+  await page.waitForTimeout(900);
+  const dock = page.locator('.ct-dock');
+  const qtyNow = async () => Number((await dock.locator('.ct-qty-n').textContent()).replace(/[^\d]/g, ''));
+  const boxOf = (f) => dock.locator(`[data-field="${f}"] .ct-sl-box input`);
+  const before = await qtyNow();
+  // Drag the risk slider's thumb to about 1 %.
+  const risk = dock.locator('[data-field="risk"] input[type=range]');
+  const rb = await risk.boundingBox();
+  const at = (pct) => rb.x + 9 + ((rb.width - 18) * (pct - 0.1)) / 1.9;
+  await page.mouse.move(at(0.5), rb.y + rb.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(at(1.0), rb.y + rb.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  const riskBox = Number(await boxOf('risk').inputValue());
+  check('ticket sliders: the risk slider dragged to about 1%', riskBox > 0.8 && riskBox < 1.2, `${riskBox}%`);
+  check('ticket sliders: the shares follow the risk', (await qtyNow()) > before, `${before} → ${await qtyNow()}`);
+  // Keyboard: Home, two steps, Shift+→ (five): 0.10 + 0.10 + 0.25 = 0.45 %; Shift+← back five.
+  await risk.focus();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowLeft');
+  check('ticket sliders: keys step the risk (arrows one, Shift five)', (await boxOf('risk').inputValue()) === '0.45', await boxOf('risk').inputValue());
+  check('ticket sliders: the risk says itself in words', /^Risk 0\.45 percent, ₹/.test((await risk.getAttribute('aria-valuetext')) ?? ''), await risk.getAttribute('aria-valuetext'));
+  // The stop in normal days' moves, 1.5 typed in its box.
+  await dock.locator('.ct-sl-units button', { hasText: '× move' }).click();
+  await boxOf('stopLoss').fill('1.5');
+  await boxOf('stopLoss').press('Tab');
+  await page.waitForTimeout(300);
+  const entry = Number((await boxOf('price').inputValue()).replace(/,/g, ''));
+  const wantStop = Math.floor((entry * (1 - (1.5 * 2.14) / 100)) / 0.05 + 1e-9) * 0.05;
+  const stopText = await dock.locator('[data-field="stopLoss"] .ct-sl-out').textContent();
+  const shownStop = Number(/at ₹([\d,.]+)/.exec(stopText)?.[1].replace(/,/g, ''));
+  check('ticket sliders: the stop at 1.5 normal moves', Math.abs(shownStop - wantStop) < 0.001 && (await boxOf('stopLoss').inputValue()).startsWith('1.5'), `₹${shownStop}, want ₹${wantStop.toFixed(2)} · box ${await boxOf('stopLoss').inputValue()}`);
+  check('ticket sliders: the verdict beside it', /1\.5× a normal day’s move: reasonable/.test(stopText), stopText);
+  // The target at 2R from the keys: Home (0.5R) and fifteen steps of 0.1.
+  await dock.locator('[data-field="target"] .ct-add').click();
+  const tr = dock.locator('[data-field="target"] input[type=range]');
+  await tr.focus();
+  await page.keyboard.press('Home');
+  for (let i = 0; i < 15; i++) await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(200);
+  const wantTarget = Math.ceil((entry + 2 * (entry - shownStop)) / 0.05 - 1e-9) * 0.05;
+  const tText = await dock.locator('[data-field="target"] .ct-sl-out').textContent();
+  const shownTarget = Number(/at ₹([\d,.]+)/.exec(tText)?.[1].replace(/,/g, ''));
+  check('ticket sliders: the target at 2R shows its price', (await boxOf('target').inputValue()) === '2.0' && Math.abs(shownTarget - wantTarget) < 0.001, `box ${await boxOf('target').inputValue()} · ₹${shownTarget}, want ₹${wantTarget.toFixed(2)}`);
+  // A mistyped risk never sizes up: 5000 (no ₹) is a percent over the 2% most, refused with words; the risk stays.
+  const qtyHeld = await qtyNow();
+  await boxOf('risk').fill('5000');
+  await boxOf('risk').press('Enter');
+  await page.waitForTimeout(250);
+  const riskSaid = (await dock.locator('[data-field="risk"] .ct-sl-said').textContent().catch(() => '')) ?? '';
+  check('ticket sliders: Enter on a refused figure stays in the ticket (no review)', (await page.locator('.ct-dock.review').count()) === 0);
+  check('ticket sliders: 5000 in the risk box refused, said why', (await boxOf('risk').inputValue()) === '0.45' && /over the 2% most/.test(riskSaid) && (await qtyNow()) === qtyHeld, `box ${await boxOf('risk').inputValue()} · “${riskSaid}” · ${await qtyNow()} shares`);
+  // A stop typed past the slider's end is not read as a far-off price (it was: 9 in the × box put the stop at ₹9).
+  const stopHeld = (await dock.locator('[data-field="stopLoss"] .ct-sl-out').textContent()) ?? '';
+  await boxOf('stopLoss').fill('₹9');
+  await boxOf('stopLoss').press('Enter');
+  await page.waitForTimeout(250);
+  const stopSaid = (await dock.locator('[data-field="stopLoss"] .ct-sl-said').textContent().catch(() => '')) ?? '';
+  check('ticket sliders: a stop ₹9 (far under the entry) refused, the stop kept', /at most 30% away/.test(stopSaid) && ((await dock.locator('[data-field="stopLoss"] .ct-sl-out').textContent()) ?? '') === stopHeld, `“${stopSaid}”`);
+  // Its slider moved: the words go.
+  await risk.focus();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForTimeout(150);
+  check('ticket sliders: the refusal’s words go once the risk slider moves', (await dock.locator('[data-field="risk"] .ct-sl-said').count()) === 0);
+  const qty = await qtyNow();
+  const wantQty = Math.floor((10_00_000 * 0.0045) / (entry - shownStop) + 1e-9);
+  check('ticket sliders: the shares from 0.45% and that stop', qty === wantQty, `${qty}, want ${wantQty}`);
+  // Through the review on paper.
+  await dock.locator('.ct-go').click();
+  await page.waitForSelector('.ct-dock.review', { timeout: 4000 });
+  await dock.locator('.ct-place').click();
+  await page.waitForTimeout(800);
+  const body = (sent['/api/trade/orders'] ?? [])[0];
+  check('ticket sliders: one order sent', (sent['/api/trade/orders'] ?? []).length === 1);
+  check('ticket sliders: the order sent is the plan', !!body && body.side === 'buy' && body.kind === 'limit' && body.qty === qty && Math.abs(body.stop - shownStop) < 0.001 && Math.abs(body.target - shownTarget) < 0.001 && Math.abs(body.price - entry) < 0.001 && /^st-/.test(body.tag ?? ''), JSON.stringify(body));
+  check('ticket sliders: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
+ * Screener Quality, switching screens (night audit NW-2): while the next screen's Quality is read, the last screen's
+ * figures (kept by market) must not show against it, nor go into its CSV. Top Picks' Quality is read at once; the
+ * Minervini screen's is held 2.5 s and then says Quality did not help there: during the wait no Quality cell shows,
+ * and after it the column stays away.
+ */
+async function screenerQualitySwitch(browser) {
+  const { context, page, errors } = await open(browser, { type: 'screener', exchange: 'nse', screen: 'top-picks' }, async () => null, {}, async (ctx) => {
+    await ctx.route('**/api/quality?screen=minervini*', async (route) => {
+      await sleep(2500);
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ day: 0, lift: false, verdict: 'no-lift', headline: 'No reliable edge found.', baseRate: 27.8, trainedAt: 0, rows: {} }) });
+    });
+  });
+  await page.waitForSelector('.sc-list .q-cell', { timeout: 6000 });
+  check('screener quality: Top Picks shows its Quality column', (await page.locator('.sc-list .q-cell').count()) > 0);
+  await page.locator('select.sc-pick').first().selectOption('minervini');
+  await page.waitForTimeout(800);
+  const during = await page.locator('.sc-list .q-cell').count();
+  const rows = await page.locator('.sc-list .sc-row, .sc-list [class*="sc-hit"]').count();
+  check('screener quality: no figure from the last screen while the next is read', during === 0, `${during} Quality cells on Minervini before its answer (${rows} rows)`);
+  await page.waitForTimeout(2500);
+  // No proven edge: the column stays (the owner's choice) under a "Not proven" warning, with no figure carried over.
+  check('screener quality: an unproven screen says so', (await page.locator('.sc-qnote').innerText().catch(() => '')).includes('Not proven'));
+  check('screener quality: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
+ * The ticket's number boxes while typing (night audit NW-1): a figure half typed is not overwritten by the live one.
+ * The stop's unit kept as "× move" and the forecast held 2.5 s: the stop box shows % until it comes, then × moves.
+ * A figure typed in the box meanwhile stays as typed; the slider's own figure shows again once the box is left.
+ */
+async function ticketBoxTyping(browser) {
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async () => null, { 'tradoor:ticket-full': '1', 'stonky.stopUnit': 'sigma' }, async (ctx) => {
+    await ctx.route('**/api/vol?market=*', async (route) => {
+      await sleep(3000);
+      return route.fallback();
+    });
+  });
+  await page.locator('.chartcol .ct-q-buy').first().click({ timeout: 6000 });
+  await page.waitForSelector('.ct-dock .ct-plan', { timeout: 6000 });
+  const box = page.locator('.ct-dock [data-field="stopLoss"] .ct-sl-box input');
+  const post = page.locator('.ct-dock [data-field="stopLoss"] .ct-sl-box .ct-post');
+  const before = await post.textContent();
+  await box.click();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.type('1.2');
+  await page.waitForTimeout(3500);
+  const after = await post.textContent();
+  check('ticket box typing: the stop box changed unit meanwhile (the test’s premise)', before === '%' && after === '×', `${before} → ${after}`);
+  check('ticket box typing: the figure half typed is kept', (await box.inputValue()) === '1.2', await box.inputValue());
+  await page.locator('.ct-dock [data-field="risk"] .ct-sl-lab').click();
+  const shown = await box.inputValue();
+  check('ticket box typing: once left, the box shows the stop', shown !== '' && /^\d+\.\d\d$/.test(shown), shown);
+  check('ticket box typing: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** Scale risk by market regime: the server's switch, the browser's old copy moved there once, kept across reloads. */
+/** Sectors → Seasonality: views switch, a row hidden leaves the ranks, a name lists its stocks, a stock opens on the chart. */
+async function sectorSeason(browser) {
+  const doc = layout(CHART, { type: 'sectors', view: 'sector', metric: 'change', chosen: '' });
+  const { context, page, errors } = await open(browser, {}, async () => null, { 'tradoor:workspace': JSON.stringify(doc) });
+  await page.locator('button.tb', { hasText: /^Seasonality$/ }).click();
+  await page.waitForSelector('.sse-grid tbody tr', { timeout: 8000 });
+  const heads = async () => (await page.locator('.sse-grid thead th').allTextContents()).map((t) => t.replace(/[▲▼]/g, '').trim());
+  let h = await heads();
+  check('sector season: years, oldest first, this year YTD', /^Price return/.test(h[0]) && h[1] === '2016' && /YTD$/.test(h.at(-1)), h.join(' '));
+  const n0 = await page.locator('.sse-grid tbody tr:not(.sse-ref)').count();
+  check('sector season: NIFTY 50 underneath for reference', (await page.locator('.sse-ref').textContent())?.includes('Nifty 50'));
+  // To the owner, the years before NSE's own files (2018) from Dhan's daily bars: a dashed line before 2018.
+  const divAt = (await page.locator('.sse-grid thead th.sse-div').allTextContents()).map((t) => t.trim());
+  check('sector season: a dashed line where NSE’s own files start', divAt.length === 1 && divAt[0] === '2018' && /Dhan’s daily bars/.test((await page.locator('.sse-legend').textContent()) ?? ''), divAt.join(' '));
+  await page.locator('.sse-bar button.tb', { hasText: /^Months$/ }).click();
+  await page.waitForTimeout(300);
+  h = await heads();
+  check('sector season: months, the average of all years first', h.slice(1, 13).join(' ') === 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec' && (await page.locator('.sse-sel').inputValue()) === 'avg', h.join(' '));
+  const tip = (await page.locator('.sse-grid tbody tr:not(.sse-ref)').first().locator('td').nth(2).getAttribute('data-tip')) ?? '';
+  check('sector season: an average says how often it was up and its rank', /Up in \d+ of \d+ years/.test(tip) && /of \d+ shown/.test(tip), tip.replace(/\n/g, ' · '));
+  // December, running: its figure so far beside its average, in no other month; the tip in plain words.
+  const firstRow = page.locator('.sse-grid tbody tr:not(.sse-ref)').first();
+  const decTip = (await firstRow.locator('td').nth(11).getAttribute('data-tip')) ?? '';
+  const nows = await page.locator('.sse-grid tbody tr:not(.sse-ref)').first().locator('.sse-now').count();
+  check('sector season: December so far beside its average, not in it', nows === 1 && (await firstRow.locator('td').nth(11).locator('.sse-now').count()) === 1 && /so far this December \(to 15 Dec\); December’s average [+−]\d/.test(decTip) && /up in \d+ of \d+ years/.test(decTip) && /left out until it ends/.test(decTip), decTip.replace(/\n/g, ' · '));
+  await page.locator('.sse-sel').selectOption('2025');
+  await page.waitForTimeout(300);
+  h = await heads();
+  check('sector season: a year’s months and its total', h.at(-1) === 'Year' && h.length === 14, h.join(' '));
+  await page.locator('.sse-bar button.tb', { hasText: /^Quarters$/ }).click();
+  await page.waitForTimeout(300);
+  h = await heads();
+  check('sector season: quarters', h.slice(1, 5).join(' ') === 'Q1 Q2 Q3 Q4', h.join(' '));
+  await page.locator('.sse-bar button.tb', { hasText: /^Years$/ }).click();
+  // Hide the first row: one fewer, and the ranks count one fewer.
+  const first = (await page.locator('.sse-grid tbody tr:not(.sse-ref) .sse-n').first().textContent())?.trim();
+  const countOf = async () => Number(/of (\d+) shown/.exec((await page.locator('.sse-grid tbody tr:not(.sse-ref)').nth(1).locator('td').nth(3).getAttribute('data-tip')) ?? '')?.[1]);
+  const before = await countOf();
+  await page.locator('button', { hasText: /Choose rows/ }).click();
+  await page.locator('.sse-check', { hasText: first }).locator('input').uncheck();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  const n1 = await page.locator('.sse-grid tbody tr:not(.sse-ref)').count();
+  check('sector season: a hidden row leaves the table and the ranks', n1 === n0 - 1 && (await countOf()) === before - 1 && (await page.locator('.sse-choose').count()) === 0, `${n0}→${n1}, ranked ${before}→${await countOf()}`);
+  const stored = await page.evaluate(() => JSON.stringify(Object.values(JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}').panels ?? {}).find((p) => p.type === 'sectors')?.ss ?? null));
+  check('sector season: the hidden row kept with the layout', stored.includes(first), stored);
+  // A name clicked: its stocks, this year so far; a stock clicked: the chart turns to it.
+  const name = (await page.locator('.sse-grid tbody tr:not(.sse-ref) .sse-n').first().textContent())?.trim() ?? '';
+  await page.locator('.sse-grid tbody tr:not(.sse-ref) .sse-n').first().click();
+  await page.waitForSelector('.sse-drawer .sse-srow:not(.sse-shead)', { timeout: 8000 });
+  const title = (await page.locator('.sse-dtitle').textContent()) ?? '';
+  const rows = await page.locator('.sse-drawer .sse-srow:not(.sse-shead)').count();
+  check('sector season: a name lists its stocks, this year so far', rows > 0 && title.includes(name) && /so far/.test(title), `${rows} · ${title}`);
+  const stock = (await page.locator('.sse-drawer .sse-srow:not(.sse-shead) .name').first().textContent())?.trim();
+  await page.locator('.sse-drawer .sse-srow:not(.sse-shead)').first().click();
+  await page.waitForTimeout(800);
+  const chartTab = (await page.locator('.tabs').first().locator('.tab').first().textContent()) ?? '';
+  check('sector season: a stock clicked opens on the linked chart', !!stock && chartTab.includes(stock), `${stock} · ${chartTab}`);
+  // A cell clicked: its period; Esc closes the list.
+  await page.locator('.sse-grid tbody tr:not(.sse-ref)').first().locator('td').nth(2).click();
+  await page.waitForTimeout(300);
+  check('sector season: a cell lists the stocks over its period', /2018/.test((await page.locator('.sse-dtitle').textContent()) ?? ''));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  check('sector season: Esc closes the list', (await page.locator('.sse-drawer').count()) === 0);
+  // The keyboard: one cell in the Tab order (the last clicked, 2018's), the arrows move it, Enter opens its stocks.
+  const tabbable = await page.locator('.sse-grid td[tabindex="0"]').count();
+  await page.locator('.sse-grid td[tabindex="0"]').focus();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowDown');
+  const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-at') ?? '');
+  const label = await page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? '');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  check('sector season: cells by keyboard (arrows, Enter)', tabbable === 1 && focused === '1:4' && /2020/.test(label) && /2020/.test((await page.locator('.sse-dtitle').textContent()) ?? ''), `${tabbable} · ${focused} · ${label}`);
+  await page.keyboard.press('Escape');
+  // A year's column sorted is kept as that year, not as a place.
+  await page.locator('.sse-grid thead th button', { hasText: /^2020/ }).click();
+  await page.waitForTimeout(600);
+  const sorted = await page.evaluate(() => JSON.stringify(Object.values(JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}').panels ?? {}).find((p) => p.type === 'sectors')?.ss?.sort ?? null));
+  check('sector season: a year’s sort kept as the year', sorted === '{"col":"y2020","dir":"desc"}', sorted);
+  // Stonky's sectors: worked back before 2018 from today's members, in italics, said so; "From 2018" leaves those years out.
+  await page.locator('.sse-bar button.tb', { hasText: /^Sectors$/ }).click();
+  await page.waitForTimeout(400);
+  h = await heads();
+  const italic = await page.locator('.sse-grid tbody tr:not(.sse-ref)').first().locator('td').first().evaluate((el) => [getComputedStyle(el).fontStyle, el.className]);
+  const legend = (await page.locator('.sse-legend').textContent()) ?? '';
+  check('sector season: groups before 2018 in italics, from today’s members', h[1] === '2012' && italic[0] === 'italic' && /today’s listed members only/.test(legend), `${h[1]} · ${italic.join(' ')} · ${legend.slice(-160)}`);
+  await page.locator('.sse-bar button.tb', { hasText: /^From 2018$/ }).click();
+  await page.waitForTimeout(400);
+  h = await heads();
+  const keptFrom = await page.evaluate(() => JSON.stringify(Object.values(JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}').panels ?? {}).find((p) => p.type === 'sectors')?.ss?.from ?? null));
+  check('sector season: “From 2018” starts at NSE’s own files, kept', h[1] === '2018' && (await page.locator('.sse-grid .sse-div, .sse-grid .sse-old').count()) === 0 && keptFrom === '"nse"', `${h[1]} · ${keptFrom}`);
+  await page.locator('.sse-bar button.tb', { hasText: /^All years$/ }).click();
+  await page.waitForTimeout(300);
+  check('sector season: All years again', (await heads())[1] === '2012');
+  check('sector season: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** Sectors → Seasonality when the server is slow or fails: the table stays while a list is read, a failed list says so, Refresh asks again. */
+async function sectorSeasonTrouble(browser) {
+  const doc = layout(CHART, { type: 'sectors', view: 'sector', metric: 'change', chosen: '', season: true });
+  let asked = 0;
+  let fail = true;
+  let release = () => {};
+  const { context, page, errors } = await open(browser, {}, async () => null, { 'tradoor:workspace': JSON.stringify(doc) }, async (ctx) => {
+    await ctx.route('**/api/sector-seasonality?*', async (route) => {
+      asked++;
+      return route.fallback();
+    });
+    await ctx.route('**/api/sector-seasonality/stocks?*', async (route) => {
+      if (fail) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"the disk is busy"}' });
+      await new Promise((r) => (release = r));
+      return route.fallback();
+    });
+  });
+  await page.waitForSelector('.sse-grid tbody tr', { timeout: 8000 });
+  await page.locator('.sse-grid tbody tr:not(.sse-ref) .sse-n').first().click();
+  await page.waitForTimeout(800);
+  const said = (await page.locator('.sse-drawer').textContent().catch(() => '')) ?? '';
+  check('sector season: a list that failed says so, the panel still there', /Stocks not loaded/.test(said) && (await page.locator('.panel-error').count()) === 0 && (await page.locator('.sse-grid').isVisible()), said.slice(0, 120));
+  await page.keyboard.press('Escape');
+  fail = false;
+  await page.locator('.sse-grid tbody tr:not(.sse-ref) .sse-n').nth(1).click();
+  await page.waitForTimeout(500);
+  const reading = (await page.locator('.sse-drawer').textContent().catch(() => '')) ?? '';
+  check('sector season: the table stays while a list is read', (await page.locator('.sse-grid').isVisible()) && /Reading its stocks/.test(reading), reading.slice(0, 120));
+  release();
+  await page.waitForTimeout(500);
+  const before = asked;
+  await page.locator('.sx .toolbar button[data-tip="Ask the server again"]').click();
+  await page.waitForTimeout(800);
+  check('sector season: Refresh asks the server again', asked > before && (await page.locator('.sse-grid tbody tr').count()) > 0, `${before} → ${asked}`);
+  check('sector season trouble: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+async function regimeSwitch(browser) {
+  let server = false;
+  let refuse = false;
+  const puts = [];
+  const { context, page, errors } = await open(browser, { type: 'regime' }, async () => null, { 'tradoor:regimeScale': '1' }, async (ctx) => {
+    await ctx.route('**/api/trade/settings', async (route) => {
+      const req = route.request();
+      if (req.method() === 'PUT') {
+        const body = req.postDataJSON();
+        puts.push(body);
+        if (refuse) return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"busy"}' });
+        if (typeof body?.regimeScale === 'boolean') server = body.regimeScale;
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ capital: 10_00_000, mode: 'confirm', paper: true, regimeScale: server }) });
+    });
+  });
+  const box = page.locator('.rg-scale input[type=checkbox]');
+  await box.waitFor({ timeout: 8000 });
+  await page.waitForTimeout(600);
+  const local = () => page.evaluate(() => localStorage.getItem('tradoor:regimeScale'));
+  check('regime switch: the browser’s old “on” moved to the server once', puts.length === 1 && puts[0].regimeScale === true && server === true, JSON.stringify(puts));
+  check('regime switch: the local copy cleared', (await local()) === null, String(await local()));
+  check('regime switch: shown on', await box.isChecked());
+  const words = (await page.locator('.rg-scale .rg-dim').textContent()) ?? '';
+  check('regime switch: says it applies to Auto mode too', /Auto mode places by itself/.test(words) && !/not scaled/.test(words), words.slice(0, 160));
+  await page.reload({ waitUntil: 'load' });
+  await box.waitFor({ timeout: 8000 });
+  await page.waitForTimeout(600);
+  check('regime switch: still on after a reload, from the server', (await box.isChecked()) && puts.length === 1, `${await box.isChecked()} · ${puts.length} writes`);
+  await box.click();
+  await page.waitForTimeout(500);
+  check('regime switch: turned off, written to the server', server === false && puts.at(-1)?.regimeScale === false, JSON.stringify(puts.at(-1)));
+  await page.reload({ waitUntil: 'load' });
+  await box.waitFor({ timeout: 8000 });
+  await page.waitForTimeout(600);
+  check('regime switch: still off after a reload', !(await box.isChecked()) && (await local()) === null);
+  await box.click();
+  await page.waitForTimeout(500);
+  check('regime switch: on again, written', server === true && (await box.isChecked()));
+  // The server refuses a change: the switch goes back to what it holds, and says so.
+  refuse = true;
+  await box.click();
+  await page.waitForTimeout(500);
+  const alert = ((await page.locator('.rg-scale [role=alert]').textContent().catch(() => '')) ?? '').trim();
+  check('regime switch: a refused change is put back, said so', server === true && (await box.isChecked()) && /did not take/.test(alert), `${await box.isChecked()} · ${alert}`);
+  check('regime switch: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

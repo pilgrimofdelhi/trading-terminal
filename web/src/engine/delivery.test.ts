@@ -96,3 +96,17 @@ Deno.test('asked for with the browser’s own fetch, which refuses to be called 
     globalThis.fetch = real;
   }
 });
+
+Deno.test('the volatility forecast’s bands are read the same way from their own path (expmove)', async () => {
+  const { asked, get } = server([[D0, 1.8, 1000], [D0 + DAY, 2.1, 1010]]);
+  let due = 0;
+  const d = deliveryOf('index:RELIANCE_NS', DAY / 24, () => due++, get, '/api/vol/days')!;
+  await new Promise((r) => setTimeout(r, 0));
+  d.stop();
+  assertEquals(asked.map((a) => a.url), ['/api/vol/days?market=index%3ARELIANCE_NS']);
+  // An hour's bar of the second day: its σ as the price, the close it is around as the volume.
+  const time = new Float64Array([D0 + DAY + 4 * 3_600_000]);
+  const out = new Float64Array(6).fill(Number.NaN);
+  d.columns(time, out, 0);
+  assertEquals([out[3], out[4]], [2.1, 1010]);
+});

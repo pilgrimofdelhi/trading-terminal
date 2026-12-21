@@ -48,10 +48,10 @@
 //!
 //! What it costs, all of NSE's ~3,500 stocks: the whole history once, ~2,000
 //! daily requests and ~85,000 5m windows (up to 40 90-day windows a market
-//! since 2017, fewer for those listed since), ~12 hours at Dhan's 2 requests
-//! a second, longer while the market is open (a request every ~1.5 s), and
+//! since 2017, fewer for those listed since), ~6 hours of asking at 4 requests
+//! a second (Dhan allows 5), longer while the market is open (a request every ~1.5 s), and
 //! no more than `REQUESTS_A_DAY` (80,000) an IST day, Dhan allowing 100,000:
-//! about two days. Each night's top-up ~3,500, ~30 minutes. On disk, ~5 bytes
+//! about two days. Each night's top-up ~3,500, ~15 minutes. On disk, ~5 bytes
 //! a 5m bar (~350 MB a year of all of them, ~2.5 GB since 2017) and ~12 a
 //! daily one (~100 MB before 2018).
 //!
@@ -64,8 +64,18 @@
 //!
 //! How: each market and base keeps a cursor, the span of days fetched (and
 //! where the broker's bars begin, once found), in
-//! `{data}/intraday/backfill.json` (written whole, then renamed into place),
-//! with the requests made today. A run goes in rounds, one request a market
+//! `{data}/intraday/backfill.json` (written whole to a file of its own, flushed,
+//! then renamed into place, one save at a time), with the requests made today.
+//! The cursors never vanish without a word: `backfill.json.bak` is the same
+//! file at most ten minutes old (and at each run's end), never written over
+//! with fewer cursors than it holds; an unreadable file is kept aside
+//! (`backfill.json.unreadable`) and the backup read; cursors the file lacks and
+//! the backup has are taken from it. A market with no cursor whose bars are on
+//! disk (the file lost, or an older server's) has its cursor rebuilt from them
+//! before the run counts what is left (`Backfill::rebuild`): its kept days, the
+//! last ten asked again (the live feed may have written them, perhaps half),
+//! and its older daily bars when their file is kept. So what is downloaded is
+//! never downloaded again. A run goes in rounds, one request a market
 //! a round: the daily requests all come first (each market's one), then the
 //! 5m windows newest first: a known market tops up from its last stored day
 //! (a window at a time from it when it is more than one behind), a new one
@@ -73,7 +83,8 @@
 //! request (90 days for Dhan) to its depth. So the recent days of every
 //! market are in before anyone's older ones, and nothing kept is asked
 //! again. One request at a time: the adapter's own limiter (`tradoor-limits`,
-//! 2 a second for Dhan) sets the pace. The status shows the stage (`daily`,
+//! 4 a second for Dhan, shared with charts' on-demand fetches and today's holes; half
+//! that for a while after Dhan says "too many") sets the pace. The status shows the stage (`daily`,
 //! `5m`, `1m`), the year of the window asked for, done/total and the time left.
 //!
 //! When it goes wrong: a market the adapter cannot resolve is skipped (the
@@ -94,7 +105,9 @@
 //! night's time. A window reaching the newest completed day that holds no bar
 //! of it does not record that day (the broker may not have finished it at
 //! 16:30, or answer DH-907): the days before are recorded, the newest asked
-//! again; when most markets lack it the run is not counted covered and is tried
+//! again at the next run, while the market's walk back goes on in this one (a
+//! stock without a trade that day, suspended or illiquid, still gets its older
+//! history, and its empty windows end the walk as `earliest`); when most markets lack it the run is not counted covered and is tried
 //! again in an hour (`Phase::WaitingForDay`, three runs at most, then the
 //! markets still without it ask again at the next night's run). The day's allowance spent, the run waits for IST midnight
 //! (`Phase::DailyLimit`); the on-demand queue and today's holes are still served.
@@ -116,7 +129,7 @@ use crate::intraday::{self, Intraday};
 
 /// NSE stocks kept in intraday history by default (`TRADOOR_INTRADAY_UNIVERSE`):
 /// 0, every one the bhavcopy lists. ~3,500 stocks: ~3,500 requests a night
-/// (~30 min) once their history is in, and ~350 MB a year of 5m bars on disk.
+/// (~15 min) once their history is in, and ~350 MB a year of 5m bars on disk.
 pub const DEFAULT_UNIVERSE: usize = 0;
 /// Markets the on-demand queue holds at most: more are refused until it drains.
 pub const QUEUE_CAP: usize = 50;
@@ -132,8 +145,9 @@ const TURNOVER_DAYS: usize = 20;
 pub const DEFAULT_DEPTH_5M: i64 = 0;
 /// How far back a chart's on-demand 5m fetch goes: the rest is the night's.
 const DEPTH_5M_ON_DEMAND: i64 = 365;
-/// No 5m or 1m window starts before this, whatever the depth: Dhan has none before 2017.
-const HISTORY_FLOOR: (i64, u32, u32) = (2010, 1, 1);
+/// No 5m or 1m window starts before this, whatever the depth: Dhan's 5m bars begin on
+/// 3 April 2017 (docs/brokers/dhan-api.md), so nothing older is asked or counted as left.
+const HISTORY_FLOOR: (i64, u32, u32) = (2017, 1, 1);
 /// A walk-back window whose first bar comes this many days after its start
 /// (or that has none) reached the market's first: nothing older is asked.
 const START_SLACK_DAYS: i64 = 10;
@@ -151,14 +165,23 @@ const NIGHTLY_MIN: u32 = 16 * 60 + 30;
 const GATE_BEFORE_OPEN_MIN: u32 = 15;
 /// …through five minutes past the close.
 const GATE_AFTER_CLOSE_MIN: u32 = 5;
-/// Extra wait before each request of a run while the market is open.
-const MARKET_HOURS_GAP_MS: u64 = 1_000;
+/// Extra wait before each request of a run while the market is open: with the limiter's
+/// quarter second, a request every ~1.5 s, as before the off-hours pace went up to 4 a second.
+const MARKET_HOURS_GAP_MS: u64 = 1_250;
 /// The cursors are written at most this often while a run goes, and at its end.
 const SAVE_EVERY_MS: i64 = 15_000;
+/// Their backup (`backfill.json.bak`) is written again at most this often.
+const BACKUP_EVERY_MS: i64 = 10 * MINUTE;
+/// A cursor rebuilt from the bars on disk: kept days further apart than this many
+/// sessions are a hole to fetch, not a quiet stock's days without a trade…
+const REBUILD_GAP_SESSIONS: usize = 15;
+/// …and its last calendar days are asked again: the top-up that replaces a day the
+/// live feed wrote, perhaps half.
+const REBUILD_TOP_UP_DAYS: i64 = 10;
 /// A token refused is tried again after this long even if it did not change.
 const AUTH_RETRY_MS: i64 = 30 * MINUTE;
-/// Seconds a request takes, for an estimate before any was timed (2 a second).
-const SECS_PER_REQUEST: f64 = 0.5;
+/// Seconds a request takes, for an estimate before any was timed (4 a second).
+const SECS_PER_REQUEST: f64 = 0.25;
 /// A minute's REST bar is taken as whole this long after the minute ends.
 const WHOLE_AFTER_MS: i64 = 15_000;
 /// A market streamed from within this long after the open has no hole before it.
@@ -182,6 +205,13 @@ const MAX_NETWORK_RETRIES: u32 = 3;
 /// (the markets without it still ask for it again at the next night's run).
 const DAY_NOT_IN_RETRY_MS: i64 = HOUR;
 const DAY_NOT_IN_TRIES: u32 = 3;
+/// While waiting for the newest day: every this long a few markets that lacked it are asked
+/// for it alone (one request each), and once most have it the retry run starts at once…
+const DAY_PROBE_MS: i64 = 5 * MINUTE;
+/// …these many markets (the busiest stocks lacking it, and an index if one did)…
+const DAY_PROBE_MARKETS: usize = 3;
+/// …this many times a wait at most: then the retry waits out `DAY_NOT_IN_RETRY_MS`.
+const DAY_PROBES: u32 = 12;
 /// The fewest markets reaching the newest day for a run to judge it not in.
 const DAY_NOT_IN_MIN: usize = 10;
 
@@ -227,6 +257,41 @@ pub struct BackfillProgress {
     /// Why the last run stopped as `failing`: the broker's last refusal, in its words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// While waiting for the newest day (`waiting-for-day`): when the broker is next asked
+    /// whether it has it, epoch ms (`next_run` is when the retry run starts at the latest)…
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_check: Option<i64>,
+    /// …and every how many minutes it is asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_every_min: Option<i64>,
+}
+
+/// A wait for the newest completed day (`Outcome::DayNotIn`): a few markets that lacked it
+/// are asked for it every `DAY_PROBE_MS`, and the retry run starts once most have it, or
+/// at `until` at the latest.
+#[derive(Clone, Debug, PartialEq)]
+struct DayWait {
+    /// The run's end the day was found not in for.
+    end: i64,
+    /// The retry run starts by then whatever the checks found.
+    until: i64,
+    /// The markets asked, busiest first.
+    probes: Vec<String>,
+    /// Checks made in this wait.
+    checks: u32,
+    /// The next check, while any are left.
+    next_check: Option<i64>,
+}
+
+/// What the run loop does about a wait for the newest day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DayStep {
+    /// No wait (or it is over: the broker has the day, or the hour is out): run as due.
+    Go,
+    /// Waiting: rest until this at most.
+    Rest(i64),
+    /// A check's request refused the token.
+    Auth,
 }
 
 /// What the backfill is doing.
@@ -250,7 +315,8 @@ pub enum Phase {
     /// The broker refused request after request (not the token): tried again in `FAILING_RETRY_MS`.
     Failing,
     /// Most markets had no bar on the newest completed day (the broker's day is not
-    /// in yet): tried again in an hour, `DAY_NOT_IN_TRIES` times.
+    /// in yet): a few of them are asked for it every 5 minutes and the run tried again once
+    /// most have it, or after an hour at the latest; `DAY_NOT_IN_TRIES` runs.
     WaitingForDay,
 }
 
@@ -327,10 +393,157 @@ struct State {
     /// What the runs keep (`Backfill::plan`): when it changes, the days covered are run again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plan: Option<String>,
+    /// The cursors were checked against the bars on disk (`Backfill::rebuild`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    disk_checked: bool,
     #[serde(skip)]
     dirty: bool,
     #[serde(skip)]
     saved_at: i64,
+}
+
+/// `backfill.json.bak`: the cursors as they were at most `BACKUP_EVERY_MS` ago.
+fn backup_path(path: &Path) -> PathBuf {
+    path.with_extension("json.bak")
+}
+
+/// A cursors file read: its state, none, or why it could not be.
+enum Read {
+    Ok(State),
+    Missing,
+    Bad(String),
+}
+
+fn read_state(path: &Path) -> Read {
+    match std::fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice::<State>(&bytes) {
+            Ok(s) => Read::Ok(s),
+            Err(e) => Read::Bad(e.to_string()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Read::Missing,
+        Err(e) => Read::Bad(e.to_string()),
+    }
+}
+
+/// The cursors at start, never lost without a word: `backfill.json`; when it is
+/// missing or unreadable, its backup (the unreadable file kept aside as
+/// `backfill.json.unreadable`, not written over); and the backup's cursors the file
+/// lacks added to it (cursors are only ever added, so a file holding fewer lost
+/// some). Nothing of either: an empty state, said loudly when bars are kept on
+/// disk (`series`), whose cursors the first run rebuilds from them
+/// (`Backfill::rebuild`). Also the backup's cursor count, which no backup written
+/// later goes below (`Backfill::save`).
+fn load_state(path: &Path, series: &Path) -> (State, usize) {
+    let backup = read_state(&backup_path(path));
+    let backup_cursors = match &backup {
+        Read::Ok(b) => b.cursors.len(),
+        _ => 0,
+    };
+    let state = match (read_state(path), backup) {
+        (Read::Ok(mut s), Read::Ok(b)) => {
+            let mut added = 0;
+            for (key, c) in b.cursors {
+                if let std::collections::btree_map::Entry::Vacant(e) = s.cursors.entry(key) {
+                    e.insert(c);
+                    added += 1;
+                }
+            }
+            if added > 0 {
+                tracing::warn!(added, cursors = s.cursors.len(), "intraday backfill: cursors missing from backfill.json taken from its backup");
+                s.covered_to = None;
+                s.disk_checked = false;
+                s.dirty = true;
+            }
+            s
+        }
+        (Read::Ok(s), _) => s,
+        (main, backup) => {
+            if let Read::Bad(e) = &main {
+                let aside = path.with_extension("json.unreadable");
+                let kept = std::fs::rename(path, &aside).is_ok();
+                tracing::error!(error = %e, path = %path.display(), kept_aside = kept, "intraday backfill cursors unreadable");
+            }
+            match backup {
+                Read::Ok(mut b) => {
+                    tracing::warn!(cursors = b.cursors.len(), "intraday backfill: cursors taken from backfill.json.bak");
+                    b.covered_to = None;
+                    b.disk_checked = false;
+                    b.dirty = true;
+                    b
+                }
+                Read::Bad(e) => {
+                    tracing::error!(error = %e, "intraday backfill: the cursors' backup unreadable too; rebuilding them from the bars kept");
+                    State::default()
+                }
+                Read::Missing => {
+                    let bars = std::fs::read_dir(series).is_ok_and(|mut d| d.next().is_some());
+                    if bars {
+                        tracing::warn!(path = %path.display(), "intraday backfill: no cursors file (nor its backup) although bars are kept; rebuilding the cursors from the bars on disk");
+                    }
+                    State::default()
+                }
+            }
+        }
+    };
+    (state, backup_cursors)
+}
+
+/// The span to record for kept days (`days`: IST day numbers, oldest first) when a
+/// market's cursor was lost: the run of days with no hole of more than
+/// `REBUILD_GAP_SESSIONS` sessions that holds the most of them, short of its last
+/// `REBUILD_TOP_UP_DAYS` before `end` (asked again by the top-up: the live feed
+/// may have written them, perhaps half). `None` when too little is kept.
+fn span_from_days(days: &[i64], clock: &NseClock, end: i64) -> Option<(i64, i64)> {
+    let gap = |a: i64, b: i64| ((a + 1)..b).filter(|&d| clock.is_trading_day(IstDate(d))).take(REBUILD_GAP_SESSIONS + 1).count() > REBUILD_GAP_SESSIONS;
+    let mut best: Option<(usize, usize)> = None;
+    let mut start = 0;
+    for i in 0..days.len() {
+        let last = i + 1 == days.len() || gap(days[i], days[i + 1]);
+        if last {
+            if best.is_none_or(|(a, b)| i + 1 - start >= b + 1 - a) {
+                best = Some((start, i));
+            }
+            start = i + 1;
+        }
+    }
+    let (a, b) = best?;
+    let lo = IstDate(days[a]).at_minute(0);
+    let hi = IstDate(days[b] + 1).at_minute(0).min(end - REBUILD_TOP_UP_DAYS * DAY);
+    (hi > lo).then_some((lo, hi))
+}
+
+/// A run's requests by kind: markets never fetched (`new_markets`, their `new`
+/// requests), the days since each market's last stored one (`top_up`), older history
+/// (`older`, walking back to where the broker's bars begin) and the older daily bars.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Work {
+    new_markets: usize,
+    new: usize,
+    top_up: usize,
+    older: usize,
+    daily: usize,
+}
+
+impl Work {
+    fn total(&self) -> usize {
+        self.new + self.top_up + self.older + self.daily
+    }
+}
+
+/// The universe's markets: NSE stocks, NSE indices and the broker's own (index
+/// futures, SENSEX, BANKEX). BSE-only stocks are never in it (`universe_of`).
+fn universe_split<'a>(symbols: impl Iterator<Item = &'a str>) -> (usize, usize, usize) {
+    let (mut stocks, mut indices, mut other) = (0, 0, 0);
+    for s in symbols {
+        if crate::index_futures::handles(s) || !(s.ends_with("_NS") || s.ends_with("_NSEI")) {
+            other += 1;
+        } else if s.ends_with("_NSEI") {
+            indices += 1;
+        } else {
+            stocks += 1;
+        }
+    }
+    (stocks, indices, other)
 }
 
 /// How a run ended.
@@ -349,7 +562,8 @@ pub(crate) enum Outcome {
     /// The broker serves no history.
     NoHistory,
     /// Most markets had no bar on the newest completed day: the broker has not
-    /// finished it yet. Not covered; tried again in `DAY_NOT_IN_RETRY_MS`.
+    /// finished it yet. Not covered; tried again once a check finds it in (`day_step`), or
+    /// in `DAY_NOT_IN_RETRY_MS`.
     DayNotIn,
 }
 
@@ -411,6 +625,8 @@ pub struct Backfill {
     in_hours: bool,
     /// The run's end the newest day was found not in for, and how many runs found so.
     day_not_in: Mutex<(i64, u32)>,
+    /// The wait for that day, while one goes.
+    day_wait: Mutex<Option<DayWait>>,
     /// How far back 5m bars go, in calendar days; 0 for all (`TRADOOR_INTRADAY_DEPTH_DAYS`).
     depth_5m: i64,
     /// The broker's daily bars before the bhavcopy's, when the bhavcopy is read.
@@ -421,6 +637,11 @@ pub struct Backfill {
     fail_streak: usize,
     /// Moves with every token pasted (`token_changed`).
     token_epoch: std::sync::atomic::AtomicU64,
+    /// One save at a time: a token pasted saves from the request's thread while a run saves.
+    saving: Mutex<()>,
+    /// When the backup was last written, and the cursors it holds: never written over
+    /// with fewer (a state started over must not wipe the backup that held them).
+    backup: Mutex<(i64, usize)>,
 }
 
 static HANDLE: OnceLock<Arc<Backfill>> = OnceLock::new();
@@ -680,14 +901,8 @@ impl Backfill {
     /// adapter, the universe and the time from the closures given.
     fn new(data_dir: &Path, intraday: Arc<Intraday>, clock: NseClock, adapter: AdapterSource, universe: UniverseSource, now: Now) -> Arc<Self> {
         let path = data_dir.join("intraday").join("backfill.json");
-        let state = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, path = %path.display(), "intraday backfill cursors unreadable: starting over");
-                State::default()
-            }),
-            Err(_) => State::default(),
-        };
-        let mut state = state;
+        let series = data_dir.join("series").join("index");
+        let (mut state, backup_cursors) = load_state(&path, &series);
         let cleared = clear_token_rests(&mut state);
         if cleared > 0 {
             tracing::info!(markets = cleared, "intraday backfill: rests recorded for a refused token lifted; their history is asked again");
@@ -695,7 +910,7 @@ impl Backfill {
         let progress = BackfillProgress { last_run: state.last_run, ..Default::default() };
         Arc::new(Self {
             path,
-            series: data_dir.join("series").join("index"),
+            series,
             intraday,
             clock,
             now,
@@ -714,7 +929,10 @@ impl Backfill {
             per_day: REQUESTS_A_DAY,
             fail_streak: FAIL_STREAK,
             token_epoch: std::sync::atomic::AtomicU64::new(0),
+            saving: Mutex::new(()),
+            backup: Mutex::new((i64::MIN, backup_cursors)),
             day_not_in: Mutex::new((0, 0)),
+            day_wait: Mutex::new(None),
             in_hours: !matches!(std::env::var("TRADOOR_BACKFILL_IN_MARKET_HOURS").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "false" | "0" | "no" | "off"),
         })
     }
@@ -948,30 +1166,64 @@ impl Backfill {
 
     fn set_phase(&self, phase: Phase) {
         let next = self.next_run((self.now)());
+        let wait = if phase == Phase::WaitingForDay { lock(&self.day_wait).clone() } else { None };
         let mut p = lock(&self.progress);
         p.phase = phase;
-        p.next_run = Some(next);
+        p.next_run = Some(wait.as_ref().map_or(next, |w| w.until));
+        p.next_check = wait.as_ref().and_then(|w| w.next_check);
+        p.check_every_min = p.next_check.map(|_| DAY_PROBE_MS / MINUTE);
     }
 
+    /// Writes the cursors whole (a file of its own, flushed, then renamed into place),
+    /// one save at a time, and every `BACKUP_EVERY_MS` their backup the same way.
     fn save(&self) {
-        let bytes = {
+        self.save_backing_up(false);
+    }
+
+    /// `save`, the backup written too when `backup` (a run's end) even if it was lately.
+    fn save_backing_up(&self, backup: bool) {
+        let _one_at_a_time = lock(&self.saving);
+        let now = (self.now)();
+        let (bytes, cursors) = {
             let mut s = lock(&self.state);
             s.dirty = false;
-            s.saved_at = (self.now)();
-            serde_json::to_vec(&*s)
+            s.saved_at = now;
+            (serde_json::to_vec(&*s), s.cursors.len())
         };
-        let write = || -> anyhow::Result<()> {
-            let bytes = bytes?;
-            if let Some(dir) = self.path.parent() {
+        let write = |path: &Path, bytes: &[u8]| -> anyhow::Result<()> {
+            if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            let tmp = self.path.with_extension("json.tmp");
-            std::fs::write(&tmp, bytes)?;
-            std::fs::rename(&tmp, &self.path)?;
-            Ok(())
+            let tmp = tradoor_brokers::config::unique_tmp(path);
+            let wrote = (|| -> std::io::Result<()> {
+                use std::io::Write;
+                let mut f = std::fs::File::create(&tmp)?;
+                f.write_all(bytes)?;
+                f.sync_all()?;
+                std::fs::rename(&tmp, path)
+            })();
+            if wrote.is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            Ok(wrote?)
         };
-        if let Err(e) = write() {
+        let bytes = match bytes {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!(error = %e, "intraday backfill cursors: not serialisable");
+                return;
+            }
+        };
+        if let Err(e) = write(&self.path, &bytes) {
             tracing::warn!(error = format!("{e:#}"), path = %self.path.display(), "writing the intraday backfill cursors");
+            return;
+        }
+        let mut held = lock(&self.backup);
+        if (backup || now.saturating_sub(held.0) >= BACKUP_EVERY_MS) && cursors >= held.1 {
+            match write(&backup_path(&self.path), &bytes) {
+                Ok(()) => *held = (now, cursors),
+                Err(e) => tracing::warn!(error = format!("{e:#}"), "writing the intraday backfill cursors' backup"),
+            }
         }
     }
 
@@ -1005,6 +1257,79 @@ impl Backfill {
         let c = s.cursors.entry(key.to_string()).or_default();
         c.earliest = Some(c.earliest.map_or(from, |e| e.max(from)));
         s.dirty = true;
+    }
+
+    /// The cursors rebuilt from what is kept on disk, so what is downloaded already is
+    /// not asked again: those lost (a job without one), and once for every job when
+    /// the state was never checked against the disk (`State::disk_checked`: a file from
+    /// before this check, or one started over or taken from the backup), a cursor
+    /// then reaching further back where the kept days do. A 5m or 1m market's span
+    /// comes from its kept days (`span_from_days`), a market's older daily bars count
+    /// as fetched when their file is kept. A market with nothing kept is left as it
+    /// was. How many cursors were rebuilt or extended.
+    async fn rebuild(&self, jobs: &[Job], end: i64) -> usize {
+        /// A job to check: its key, symbol, base, oldest wanted and what its cursor had.
+        struct Check {
+            key: String,
+            symbol: String,
+            base: Interval,
+            target: i64,
+            had: Option<(i64, i64)>,
+        }
+        let todo: Vec<Check> = {
+            let s = lock(&self.state);
+            jobs.iter()
+                .filter_map(|j| match s.cursors.get(&j.key) {
+                    None => Some((j, None)),
+                    Some(c) if !s.disk_checked => Some((j, c.span)),
+                    Some(_) => None,
+                })
+                .collect::<Vec<_>>()
+        }
+        .into_iter()
+        .map(|(j, had)| Check { key: j.key.clone(), symbol: j.symbol.clone(), base: j.base, target: self.target(j, end), had })
+        .collect();
+        let check_all = !lock(&self.state).disk_checked;
+        if todo.is_empty() && !check_all {
+            return 0;
+        }
+        let (intraday, clock) = (self.intraday.clone(), self.clock.clone());
+        let daily = self.daily.as_ref().map(|d| (d.store.clone(), d.bhav_first));
+        let started = Instant::now();
+        let found: Vec<(String, (i64, i64))> = tokio::task::spawn_blocking(move || {
+            todo.into_iter()
+                .filter_map(|Check { key, symbol, base, target, had }| {
+                    let kept = match base {
+                        Interval::D1 => daily.as_ref().filter(|(store, _)| had.is_none() && store.kept(&symbol)).map(|(_, first)| crate::dhan_daily::window(*first)),
+                        // Kept from within a few days of the oldest wanted (a weekend, holidays):
+                        // from it, so the walk back is not asked for those days again.
+                        _ => span_from_days(&intraday.days(&symbol, base), &clock, end).map(|(lo, hi)| (if lo > target && lo - target <= START_SLACK_DAYS * DAY { target } else { lo }, hi)),
+                    }?;
+                    match had {
+                        None => Some((key, kept)),
+                        // Fetched already: reaching further back where the kept days, joined
+                        // to it, do (its newer end is the top-up's).
+                        Some((lo, hi)) => (kept.0 < lo && kept.1 >= lo).then_some((key, (kept.0, hi))),
+                    }
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_default();
+        let n = found.len();
+        {
+            let mut s = lock(&self.state);
+            for (key, span) in found {
+                s.cursors.entry(key).or_default().span = Some(span);
+            }
+            s.disk_checked = true;
+            s.dirty = true;
+        }
+        self.save();
+        if n > 0 {
+            tracing::warn!(markets = n, secs = started.elapsed().as_secs(), "intraday backfill: cursors rebuilt from the bars on disk; what is kept is not downloaded again");
+        }
+        n
     }
 
     /// Requests made today (IST) at `now`.
@@ -1058,6 +1383,41 @@ impl Backfill {
             return cursor.span.is_none().then(|| crate::dhan_daily::window(daily.bhav_first));
         }
         next_window(cursor.span, end, self.target(job, end), chunk)
+    }
+
+    /// A job's next window back from what is fetched, its top-up left aside (its newest
+    /// day not in at the broker): `None` once the walk back is done, or with nothing fetched.
+    fn back_window(&self, job: &Job, end: i64, chunk: i64) -> Option<(i64, i64)> {
+        if job.base == Interval::D1 {
+            return None;
+        }
+        let (lo, _) = self.cursor(&job.key).span?;
+        let target = self.target(job, end);
+        (lo > target).then(|| ((lo - chunk).max(target), lo))
+    }
+
+    /// What a run has to ask, by kind (the status's total and the start's log line).
+    fn work<'a>(&self, jobs: impl Iterator<Item = &'a Job>, end: i64, chunk: i64) -> Work {
+        let mut w = Work::default();
+        for job in jobs {
+            let left = self.left(job, end, chunk);
+            if left == 0 {
+                continue;
+            }
+            match (job.base, self.cursor(&job.key).span) {
+                (Interval::D1, _) => w.daily += left,
+                (_, None) => {
+                    w.new_markets += 1;
+                    w.new += left;
+                }
+                (_, Some((_, hi))) => {
+                    let top = if hi < end { usize::try_from((end - hi + chunk - 1) / chunk).unwrap_or(0).min(left) } else { 0 };
+                    w.top_up += top;
+                    w.older += left - top;
+                }
+            }
+        }
+        w
     }
 
     /// Requests a job needs yet.
@@ -1221,15 +1581,18 @@ impl Backfill {
             if let Some(job) = spec.serves(base).then(|| Self::job(md, &symbol, base, depth_days)).flatten() {
                 let end = self.end_at((self.now)());
                 // A year of 5m bars is five windows of Dhan's 90 days; one spare.
+                let mut newest_not_in = false;
                 for _ in 0..=(job.depth_days * DAY / chunk + 1) {
-                    let Some((from, to)) = next_window(self.cursor(&job.key).span, end, self.target(&job, end), chunk) else { break };
+                    let window = if newest_not_in { self.back_window(&job, end, chunk) } else { next_window(self.cursor(&job.key).span, end, self.target(&job, end), chunk) };
+                    let Some((from, to)) = window else { break };
                     if !self.has_session(from, to) {
                         self.record_ok(&job.key, from, to);
                         continue;
                     }
                     match self.fetch(md, &job, from, to).await {
-                        // The newest day not in at the broker: asked again later, not now.
-                        Ok((_, Some(true))) => break,
+                        // The newest day not in at the broker: asked again later, not now; the
+                        // days before it still are.
+                        Ok((_, Some(true))) => newest_not_in = true,
                         Ok(_) => {}
                         Err(BrokerError::Auth { .. }) => {
                             self.save();
@@ -1299,16 +1662,34 @@ impl Backfill {
             tracing::info!(skipped, sample = skipped_sample.join(", "), "intraday backfill: markets the broker does not list, left out");
         }
 
+        self.rebuild(&jobs, end).await;
+
         let held = |key: &str| lock(&self.state).cursors.get(key).and_then(|c| c.retry_at).is_some_and(|t| t > started_ms);
-        let mut total: usize = jobs.iter().filter(|j| !held(&j.key)).map(|j| self.left(j, end, chunk)).sum();
+        let work = self.work(jobs.iter().filter(|j| !held(&j.key)), end, chunk);
+        let mut total = work.total();
         {
             let mut p = lock(&self.progress);
             *p = BackfillProgress { running: true, phase: Phase::Running, total, skipped, skipped_sample, last_run: p.last_run, next_run: Some(started_ms), eta_sec: Some((total as f64 * SECS_PER_REQUEST) as u64), requests_today: self.requests_today(started_ms), ..Default::default() };
         }
         // All of NSE's ~3,500 stocks back to 2017: ~3,000 daily requests and ~90,000 5m windows the
-        // first time (~13 h at 2 a second, over two days with the day's allowance), ~3,500 a night after.
+        // first time (~6 h at 4 a second, over two days with the day's allowance), ~3,500 a night after.
         let daily_jobs = jobs.iter().filter(|j| j.base == Interval::D1).count();
-        tracing::info!(markets = jobs.len(), daily = daily_jobs, requests = total, eta_min = (total as f64 * SECS_PER_REQUEST / 60.0).round() as u64, "intraday backfill starting");
+        let (stocks, indices, futures) = universe_split(jobs.iter().filter(|j| j.base == Interval::M5).map(|j| j.symbol.as_str()));
+        tracing::info!(
+            markets = jobs.len(),
+            stocks,
+            indices,
+            futures,
+            daily = daily_jobs,
+            requests = total,
+            new_markets = work.new_markets,
+            new_requests = work.new,
+            top_ups = work.top_up,
+            older = work.older,
+            daily_requests = work.daily,
+            eta_min = (total as f64 * SECS_PER_REQUEST / 60.0).round() as u64,
+            "intraday backfill starting"
+        );
 
         let clock = Instant::now();
         let (mut done, mut errors, mut bars) = (0usize, 0usize, 0usize);
@@ -1320,7 +1701,7 @@ impl Backfill {
         // The refusals in a row (not the token's): their markets, and the last one's words.
         let mut streak: Vec<String> = Vec::new();
         let stop = |outcome: Outcome, phase: Phase| {
-            self.save();
+            self.save_backing_up(true);
             let mut p = lock(&self.progress);
             p.running = false;
             p.current = None;
@@ -1331,10 +1712,14 @@ impl Backfill {
         loop {
             let mut asked = false;
             for (i, job) in jobs.iter().enumerate() {
-                if failed.contains(&i) || missing.contains(&i) || held(&job.key) {
+                if failed.contains(&i) || held(&job.key) {
                     continue;
                 }
-                let Some((from, to)) = self.window_of(job, end, chunk) else { continue };
+                // A market whose newest day the broker had no bar of: not asked for it again in
+                // this run, but its walk back goes on (an illiquid or suspended stock would
+                // otherwise never get past its top-up).
+                let window = if missing.contains(&i) { self.back_window(job, end, chunk) } else { self.window_of(job, end, chunk) };
+                let Some((from, to)) = window else { continue };
                 if job.base != Interval::D1 && !self.has_session(from, to) {
                     self.record_ok(&job.key, from, to);
                     continue;
@@ -1376,8 +1761,9 @@ impl Backfill {
                         if job.base == Interval::M5 {
                             reached += usize::from(newest.is_some());
                         }
-                        if newest == Some(true) {
-                            missing.insert(i);
+                        // Its newest day is not asked again in this run: one request less.
+                        if newest == Some(true) && missing.insert(i) {
+                            total = total.saturating_sub(1);
                         }
                         streak.clear();
                         bars += n;
@@ -1445,13 +1831,28 @@ impl Backfill {
                 n
             };
             if tries < DAY_NOT_IN_TRIES {
-                tracing::info!(reached, missing = missing_5m, tries, "intraday backfill: the broker has no bars of the newest day for most markets yet; trying again in an hour");
+                // The busiest stocks without the day (the universe is busiest first), and an index.
+                let lacking: Vec<&str> = jobs.iter().enumerate().filter(|(i, j)| j.base == Interval::M5 && missing.contains(i)).map(|(_, j)| j.symbol.as_str()).collect();
+                let is_index = |s: &str| s.ends_with("_NSEI") && !crate::index_futures::handles(s);
+                let mut probes: Vec<String> = lacking.iter().filter(|s| !is_index(s)).take(DAY_PROBE_MARKETS - 1).map(|s| s.to_string()).collect();
+                probes.extend(lacking.iter().find(|s| is_index(s)).map(|s| s.to_string()));
+                for s in &lacking {
+                    if probes.len() >= DAY_PROBE_MARKETS {
+                        break;
+                    }
+                    if !probes.iter().any(|p| p == s) {
+                        probes.push(s.to_string());
+                    }
+                }
+                *lock(&self.day_wait) = Some(DayWait { end, until: finished + DAY_NOT_IN_RETRY_MS, next_check: (!probes.is_empty()).then_some(finished + DAY_PROBE_MS), probes, checks: 0 });
+                tracing::info!(reached, missing = missing_5m, tries, "intraday backfill: the broker has no bars of the newest day for most markets yet; checking every 5 minutes, trying again in an hour at the latest");
                 lock(&self.state).last_run = Some(finished);
                 lock(&self.progress).last_run = Some(finished);
                 return stop(Outcome::DayNotIn, Phase::WaitingForDay);
             }
             tracing::warn!(reached, missing = missing_5m, "intraday backfill: the newest day still missing for most markets; they ask for it again at the next night's run");
         }
+        *lock(&self.day_wait) = None;
         {
             let mut s = lock(&self.state);
             s.covered_to = Some(end);
@@ -1466,6 +1867,57 @@ impl Backfill {
         tracing::info!(requests = done, errors, bars, daily = daily_fetched, secs = clock.elapsed().as_secs(), stored_mb = bytes / 1_000_000, older_daily_mb = older_bytes / 1_000_000, "intraday backfill done");
         self.audit_daily(daily_fetched).await;
         outcome
+    }
+
+    /// A wait for the newest day (`Outcome::DayNotIn`) at `now`: when a check is due, asks the
+    /// markets picked for that day alone (a request each, counted in the day's allowance, gently
+    /// in market hours); once most have it, or the wait's hour is out, or the day to fetch moved
+    /// on, the wait is over (`Go`) and the run starts as due. Market hours with runs held, and a
+    /// spent allowance, check nothing: the run loop's own phases take over (`Go`), the wait kept.
+    pub(crate) async fn day_step(&self, md: &dyn MarketData, now: i64) -> DayStep {
+        let Some(mut wait) = lock(&self.day_wait).clone() else { return DayStep::Go };
+        if wait.end != self.end_at(now) || now >= wait.until {
+            *lock(&self.day_wait) = None;
+            return DayStep::Go;
+        }
+        if !self.allowed(now) || !self.allowance_left(now) {
+            return DayStep::Go;
+        }
+        if wait.next_check.is_some_and(|at| at <= now) {
+            let newest = IstDate::of_ms(wait.end - 1).at_minute(0);
+            let (mut asked, mut have) = (0usize, 0usize);
+            for symbol in &wait.probes {
+                let Some(instrument) = md.resolve(&format!("index:{symbol}")) else { continue };
+                let t = (self.now)();
+                if !self.allowance_left(t) {
+                    break;
+                }
+                if self.market_hours(t) {
+                    tokio::time::sleep(Duration::from_millis(MARKET_HOURS_GAP_MS)).await;
+                }
+                asked += 1;
+                match self.ask(md, &instrument, Interval::M5, newest, wait.end, symbol).await {
+                    Ok(bars) => have += usize::from(bars.iter().any(|c| c.open_time >= newest && c.open_time < wait.end)),
+                    Err(BrokerError::Auth { expired }) => {
+                        tracing::warn!(expired, "intraday backfill: the broker refused the token checking for the newest day; waiting for a new one");
+                        self.set_phase(Phase::WaitingForToken);
+                        return DayStep::Auth;
+                    }
+                    Err(e) => tracing::debug!(error = %e, symbol, "intraday backfill: checking for the newest day refused"),
+                }
+            }
+            wait.checks += 1;
+            if asked > 0 && have * 2 > asked {
+                tracing::info!(have, asked, checks = wait.checks, "intraday backfill: the broker has the newest day now; running again");
+                *lock(&self.day_wait) = None;
+                return DayStep::Go;
+            }
+            wait.next_check = (wait.checks < DAY_PROBES).then(|| (self.now)() + DAY_PROBE_MS).filter(|&t| t < wait.until);
+            tracing::debug!(have, asked, checks = wait.checks, "intraday backfill: the newest day not in at the broker yet");
+            *lock(&self.day_wait) = Some(wait.clone());
+        }
+        self.set_phase(Phase::WaitingForDay);
+        DayStep::Rest(wait.next_check.unwrap_or(wait.until).min(wait.until))
     }
 
     /// Checks the broker's older daily bars' joins once a run fetched any (`DhanDaily::audit`).
@@ -1493,8 +1945,6 @@ impl Backfill {
         let mut seen: Option<TokenInfo> = None;
         // A run stopped as failing: not again before this.
         let mut failing_until: Option<i64> = None;
-        // A run that found the newest day not in at the broker: not again before this.
-        let mut day_wait_until: Option<i64> = None;
         loop {
             let now = (self.now)();
             let Some(md) = (self.adapter)() else {
@@ -1539,10 +1989,17 @@ impl Backfill {
                 self.rest(until - now).await;
                 continue;
             }
-            if let Some(until) = day_wait_until.filter(|&u| u > now) {
-                self.set_phase(Phase::WaitingForDay);
-                self.rest(until - now).await;
-                continue;
+            // The newest day not in at the broker: a few markets asked for it now and then.
+            match self.day_step(&*md, now).await {
+                DayStep::Go => {}
+                DayStep::Rest(until) => {
+                    self.rest(until - now).await;
+                    continue;
+                }
+                DayStep::Auth => {
+                    refused = refusal((self.now)());
+                    continue;
+                }
             }
             if self.behind(now) && self.allowed(now) && !self.allowance_left(now) {
                 // The day's requests are spent: on from IST midnight (the on-demand queue still served).
@@ -1555,9 +2012,8 @@ impl Backfill {
                 match self.pass(&*md).await {
                     Outcome::Auth => refused = refusal((self.now)()),
                     Outcome::Failing => failing_until = Some((self.now)() + FAILING_RETRY_MS),
-                    Outcome::DayNotIn => day_wait_until = Some((self.now)() + DAY_NOT_IN_RETRY_MS),
                     Outcome::NoInstruments | Outcome::NoHistory => self.rest(5 * MINUTE).await,
-                    Outcome::Done | Outcome::Stopped => {}
+                    Outcome::Done | Outcome::Stopped | Outcome::DayNotIn => {}
                 }
                 continue;
             }
@@ -2101,6 +2557,132 @@ mod tests {
         }
         assert_eq!(outcomes.last(), Some(&Outcome::Done));
         assert_eq!(r.backfill.cursor("S3_NS/5m").span.map(|s| s.1), Some(midnight(2026, 12, 15)), "Tuesday still not recorded: asked again the next night");
+    }
+
+    /// A rig run up to Friday, then a Monday run at `at` that finds most markets without Monday:
+    /// the wait for the day begins.
+    async fn waiting_for_monday(name: &str, at: i64, set: impl FnOnce(&mut Backfill)) -> (Temp, Rig) {
+        let tmp = temp(name);
+        let (full, symbols) = fake_until(DAY_NOT_IN_MIN, i64::MAX);
+        let names: Vec<&str> = symbols.iter().map(String::as_str).collect();
+        let r = rig_with(&tmp.0, &names, ist(2026, 12, 11, 18, 0), set);
+        assert_eq!(r.backfill.pass(&*Scripted::new(full)).await, Outcome::Done);
+        r.now.store(at, Ordering::Relaxed);
+        assert_eq!(r.backfill.pass(&*Scripted::new(fake_until(DAY_NOT_IN_MIN, midnight(2026, 12, 14)).0)).await, Outcome::DayNotIn);
+        (tmp, r)
+    }
+
+    fn early() -> Arc<Scripted> {
+        Scripted::new(fake_until(DAY_NOT_IN_MIN, midnight(2026, 12, 14)).0)
+    }
+
+    /// The day not in: a few markets are asked for it every 5 minutes, and the retry run
+    /// starts as soon as most of them have it, not after the hour.
+    #[tokio::test]
+    async fn a_check_that_finds_the_day_starts_the_retry_at_once() {
+        let at = ist(2026, 12, 14, 16, 30);
+        let (_tmp, r) = waiting_for_monday("probe-found", at, |_| {}).await;
+        let b = &r.backfill;
+        let p = b.progress();
+        assert_eq!((p.phase, p.next_check, p.next_run, p.check_every_min), (Phase::WaitingForDay, Some(at + 5 * MINUTE), Some(at + HOUR), Some(5)));
+        // Before the first check is due: nothing asked.
+        let md = early();
+        r.now.store(at + MINUTE, Ordering::Relaxed);
+        assert_eq!(b.day_step(&*md, at + MINUTE).await, DayStep::Rest(at + 5 * MINUTE));
+        assert!(md.calls().is_empty());
+        // The first check: the busiest three lacking it, Monday alone; not in yet.
+        r.now.store(at + 5 * MINUTE, Ordering::Relaxed);
+        let before = b.requests_today(at + 5 * MINUTE);
+        assert_eq!(b.day_step(&*md, at + 5 * MINUTE).await, DayStep::Rest(at + 10 * MINUTE));
+        let calls = md.calls();
+        assert_eq!(calls.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), vec!["S0_NS", "S1_NS", "S2_NS"]);
+        assert!(calls.iter().all(|c| (c.1, c.2, c.3) == (Interval::M5, midnight(2026, 12, 14), midnight(2026, 12, 15))));
+        assert_eq!(b.requests_today(at + 5 * MINUTE), before + 3, "checks count in the day's allowance");
+        assert_eq!(b.progress().next_check, Some(at + 10 * MINUTE));
+        // The second: Dhan has it now: the wait is over at once.
+        r.now.store(at + 10 * MINUTE, Ordering::Relaxed);
+        let full = Scripted::new(fake_until(DAY_NOT_IN_MIN, i64::MAX).0);
+        assert_eq!(b.day_step(&*full, at + 10 * MINUTE).await, DayStep::Go);
+        assert_eq!(full.calls().len(), 3);
+        assert_eq!(b.day_step(&*full, at + 10 * MINUTE).await, DayStep::Go, "no wait left");
+        assert_eq!(b.pass(&*full).await, Outcome::Done);
+        assert!(!b.behind(at + 10 * MINUTE));
+        assert_eq!(lock(&b.day_not_in).1, 1, "checks are not retry runs");
+    }
+
+    /// Checks that never find the day: the retry run still starts at the hour, after 11
+    /// checks (12 at most), and the runs are still counted as before.
+    #[tokio::test]
+    async fn checks_that_never_find_the_day_leave_the_retry_at_the_hour() {
+        let at = ist(2026, 12, 14, 16, 30);
+        let (_tmp, r) = waiting_for_monday("probe-never", at, |_| {}).await;
+        let b = &r.backfill;
+        let md = early();
+        let mut t = at + 5 * MINUTE;
+        while t < at + HOUR {
+            r.now.store(t, Ordering::Relaxed);
+            let step = b.day_step(&*md, t).await;
+            let next = if t + 5 * MINUTE < at + HOUR { t + 5 * MINUTE } else { at + HOUR };
+            assert_eq!(step, DayStep::Rest(next), "at +{} min", (t - at) / MINUTE);
+            t += 5 * MINUTE;
+        }
+        assert_eq!(md.calls().len(), 11 * 3);
+        assert!(11 <= DAY_PROBES);
+        r.now.store(at + HOUR, Ordering::Relaxed);
+        assert_eq!(b.day_step(&*md, at + HOUR).await, DayStep::Go);
+        assert_eq!(b.pass(&*early()).await, Outcome::DayNotIn, "the second retry run of three");
+        assert_eq!(lock(&b.day_not_in).1, 2);
+        assert_eq!(b.progress().next_check, Some(at + HOUR + 5 * MINUTE), "a fresh wait, checks anew");
+    }
+
+    #[tokio::test]
+    async fn a_check_refused_for_the_token_waits_for_a_new_one() {
+        let at = ist(2026, 12, 14, 16, 30);
+        let (_tmp, r) = waiting_for_monday("probe-auth", at, |_| {}).await;
+        let md = early();
+        md.failing(vec![Some(BrokerError::Auth { expired: true })]);
+        r.now.store(at + 5 * MINUTE, Ordering::Relaxed);
+        assert_eq!(r.backfill.day_step(&*md, at + 5 * MINUTE).await, DayStep::Auth);
+        assert_eq!(md.calls().len(), 1, "no more asked with a refused token");
+        assert_eq!(r.backfill.progress().phase, Phase::WaitingForToken);
+        assert!(lock(&r.backfill.day_wait).is_some(), "still waiting for the day once a token is in");
+    }
+
+    /// A spent allowance stops the checks too (they count in it); market hours with runs held
+    /// check nothing, and with runs allowed a check goes at the market hours' pace.
+    #[tokio::test]
+    async fn checks_keep_to_the_allowance_and_the_market_hours() {
+        // Tuesday 08:30, Monday not in: the hour's wait runs into the market's hours.
+        let at = ist(2026, 12, 15, 8, 30);
+        let (_tmp, r) = waiting_for_monday("probe-limits", at, |_| {}).await;
+        let b = &r.backfill;
+        let md = early();
+        r.now.store(at + 35 * MINUTE, Ordering::Relaxed);
+        assert!(!b.allowed(at + 35 * MINUTE));
+        assert_eq!(b.day_step(&*md, at + 35 * MINUTE).await, DayStep::Go, "the run loop's market hours take over");
+        assert!(md.calls().is_empty());
+        assert!(lock(&b.day_wait).is_some());
+
+        let (_tmp, r) = waiting_for_monday("probe-hours", at, |b| b.in_hours = true).await;
+        let b = &r.backfill;
+        r.now.store(at + 35 * MINUTE, Ordering::Relaxed);
+        let started = std::time::Instant::now();
+        assert_eq!(b.day_step(&*md, at + 35 * MINUTE).await, DayStep::Rest(at + 40 * MINUTE));
+        assert!(started.elapsed() >= Duration::from_millis(3 * MARKET_HOURS_GAP_MS), "at the market hours' pace");
+        assert_eq!(md.calls().len(), 3);
+
+        let (_tmp, r) = waiting_for_monday("probe-budget", ist(2026, 12, 14, 16, 30), |b| b.per_day = 1_000).await;
+        let b = &r.backfill;
+        let t = ist(2026, 12, 14, 16, 35);
+        r.now.store(t, Ordering::Relaxed);
+        lock(&b.state).requests = (IstDate::of_ms(t).at_minute(0), 999);
+        let md = early();
+        assert_eq!(b.day_step(&*md, t).await, DayStep::Rest(t + 5 * MINUTE));
+        assert_eq!(md.calls().len(), 1, "one request left today");
+        assert_eq!(b.requests_today(t), 1_000);
+        r.now.store(t + 5 * MINUTE, Ordering::Relaxed);
+        assert_eq!(b.day_step(&*md, t + 5 * MINUTE).await, DayStep::Go, "spent: the run loop's daily limit takes over");
+        assert_eq!(md.calls().len(), 1);
     }
 
     #[tokio::test]
@@ -2824,6 +3406,299 @@ mod tests {
         }
     }
 
+    /// The cursors never vanish without a word, and when they do the bars on disk say what is in.
+    mod cursors_kept {
+        use super::*;
+
+        fn spans(r: &Rig) -> BTreeMap<String, Option<(i64, i64)>> {
+            lock(&r.backfill.state).cursors.iter().map(|(k, c)| (k.clone(), c.span)).collect()
+        }
+
+        fn file(tmp: &Temp, name: &str) -> PathBuf {
+            tmp.0.join("intraday").join(name)
+        }
+
+        #[test]
+        fn an_older_servers_file_still_loads() {
+            let tmp = temp("old-format");
+            std::fs::create_dir_all(tmp.0.join("intraday")).unwrap();
+            // WP11's file (14 December): no requests, plan or earliest; and a field no longer read.
+            let old = r#"{"lastRun":1765720800000,"coveredTo":1765737000000,"cursors":{"RELIANCE_NS/5m":{"span":[1734546600000,1765737000000]},"TCS_NS/5m":{"span":[1734546600000,1765650600000],"errors":2,"retryAt":1765740000000,"lastError":"broker error 500"}},"retired":true}"#;
+            std::fs::write(file(&tmp, "backfill.json"), old).unwrap();
+            let r = rig(&tmp.0, &["RELIANCE_NS"], ist(2026, 12, 14, 20, 0));
+            assert_eq!(r.backfill.cursor("RELIANCE_NS/5m").span, Some((1_734_546_600_000, 1_765_737_000_000)));
+            assert_eq!(r.backfill.cursor("TCS_NS/5m").errors, 2);
+            assert!(!file(&tmp, "backfill.json.unreadable").exists());
+        }
+
+        #[test]
+        fn kept_days_make_a_span_short_of_its_last_days_and_holes() {
+            let clock = NseClock::new();
+            let day = |y, m, d| IstDate::from_ymd(y, m, d).unwrap().0;
+            let sessions = |a: i64, b: i64| (a..=b).filter(|&d| clock.is_trading_day(IstDate(d))).collect::<Vec<_>>();
+            let end = midnight(2026, 12, 15);
+            // Every session of a year: all of it but the last ten days.
+            let year = sessions(day(2025, 12, 15), day(2026, 12, 14));
+            assert_eq!(span_from_days(&year, &clock, end), Some((midnight(2025, 12, 15), end - REBUILD_TOP_UP_DAYS * DAY)));
+            // A quiet stock trading once a week is one run…
+            let weekly: Vec<i64> = year.iter().copied().step_by(5).collect();
+            assert_eq!(span_from_days(&weekly, &clock, end).map(|s| s.0), Some(IstDate(weekly[0]).at_minute(0)));
+            // …but a month without a bar is a hole: the bigger side is kept, the rest asked again.
+            let mut holed = sessions(day(2025, 12, 15), day(2026, 6, 30));
+            holed.extend(sessions(day(2026, 9, 1), day(2026, 12, 14)));
+            assert_eq!(span_from_days(&holed, &clock, end), Some((midnight(2025, 12, 15), midnight(2026, 7, 1))));
+            // Only the last days kept (the live feed's): nothing.
+            assert_eq!(span_from_days(&sessions(day(2026, 12, 10), day(2026, 12, 14)), &clock, end), None);
+            assert_eq!(span_from_days(&[], &clock, end), None);
+        }
+
+        /// The owner's case: the cursors file gone, the bars on disk. They are not downloaded again.
+        #[tokio::test]
+        async fn a_missing_file_with_bars_on_disk_rebuilds_the_cursors_and_asks_nothing_kept() {
+            let tmp = temp("rebuild");
+            let now = ist(2026, 12, 14, 20, 0);
+            let end = midnight(2026, 12, 15);
+            {
+                let r = rig(&tmp.0, &["RELIANCE_NS", "TCS_NS"], now);
+                assert_eq!(r.backfill.pass(&*Scripted::new(fake())).await, Outcome::Done);
+            }
+            std::fs::remove_file(file(&tmp, "backfill.json")).unwrap();
+            std::fs::remove_file(file(&tmp, "backfill.json.bak")).unwrap();
+            let r = rig(&tmp.0, &["RELIANCE_NS", "TCS_NS"], now);
+            assert!(lock(&r.backfill.state).cursors.is_empty());
+            let md = Scripted::new(fake());
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+            let calls = md.calls();
+            assert_eq!(froms(&calls), vec![(end - REBUILD_TOP_UP_DAYS * DAY, end); 2], "the last days alone, once a market: {calls:?}");
+            assert_eq!(r.backfill.progress().total, 2, "the count says so from the start");
+            assert_eq!(r.backfill.cursor("RELIANCE_NS/5m").span, Some((end - 365 * DAY, end)));
+            // Kept on: the file is back, and the next start asks nothing.
+            let r = rig(&tmp.0, &["RELIANCE_NS", "TCS_NS"], now);
+            assert_eq!(r.backfill.cursor("TCS_NS/5m").span, Some((end - 365 * DAY, end)));
+        }
+
+        /// The owner's file after the loss: today's run gave every market its newest window
+        /// again, the older years still on disk. They are not downloaded a second time.
+        #[tokio::test]
+        async fn cursors_started_over_reach_back_over_the_days_kept() {
+            let tmp = temp("extend");
+            let now = ist(2026, 12, 14, 20, 0);
+            let end = midnight(2026, 12, 15);
+            {
+                let r = rig(&tmp.0, &["RELIANCE_NS", "TCS_NS"], now);
+                assert_eq!(r.backfill.pass(&*Scripted::new(fake())).await, Outcome::Done);
+            }
+            let restarted = format!(r#"{{"cursors":{{"RELIANCE_NS/5m":{{"span":[{a},{end}]}},"TCS_NS/5m":{{"span":[{a},{end}]}}}}}}"#, a = end - 90 * DAY);
+            std::fs::write(file(&tmp, "backfill.json"), restarted).unwrap();
+            std::fs::remove_file(file(&tmp, "backfill.json.bak")).unwrap();
+            let r = rig(&tmp.0, &["RELIANCE_NS", "TCS_NS"], now);
+            let md = Scripted::new(fake());
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+            assert!(md.calls().is_empty(), "the older windows are on disk: {:?}", md.calls());
+            assert_eq!(r.backfill.cursor("TCS_NS/5m").span, Some((end - 365 * DAY, end)));
+            assert!(lock(&r.backfill.state).disk_checked, "checked once, not at every run");
+        }
+
+        #[tokio::test]
+        async fn the_daily_stage_is_not_asked_again_for_days_kept() {
+            let tmp = temp("rebuild-daily");
+            let audits = Arc::new(AtomicUsize::new(0));
+            let now = ist(2026, 12, 14, 20, 0);
+            {
+                let r = daily_rig(&tmp.0, now, &audits);
+                let md = daily_broker(true);
+                assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+                assert_eq!(md.calls().iter().filter(|c| c.1 == Interval::D1).count(), 1);
+            }
+            std::fs::remove_file(file(&tmp, "backfill.json")).unwrap();
+            std::fs::remove_file(file(&tmp, "backfill.json.bak")).unwrap();
+            let r = daily_rig(&tmp.0, now, &audits);
+            let md = daily_broker(true);
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+            assert!(md.calls().iter().all(|c| c.1 != Interval::D1), "the older days are kept: {:?}", md.calls());
+            assert!(r.backfill.cursor("RELIANCE_NS/1d").span.is_some());
+        }
+
+        fn daily_broker(days: bool) -> Arc<Scripted> {
+            let rel = instrument("RELIANCE_NS", "NSE_EQ:2885");
+            let old: Vec<Candle> = (IstDate::from_ymd(2015, 1, 1).unwrap().0..IstDate::from_ymd(2018, 1, 20).unwrap().0).map(|d| Candle { open_time: d * DAY, open: 1.0, high: 2.0, low: 0.5, close: 1.5, volume: 10.0, ..Default::default() }).collect();
+            let mut caps = FakeBroker::new().caps().clone();
+            caps.history = Some(tradoor_brokers::HistorySpec { intervals: vec![Interval::M1, Interval::M5, Interval::D1], max_days_per_request: 90, depth_days: 365, per_sec: 100.0 });
+            Scripted::new(FakeBroker::new().with_caps(caps).with_instruments(vec![rel.clone()]).with_history(rel.id.clone(), Interval::M5, year_of_days()).with_history(rel.id.clone(), Interval::D1, if days { old } else { Vec::new() }))
+        }
+
+        fn daily_rig(dir: &Path, now: i64, audits: &Arc<AtomicUsize>) -> Rig {
+            let mut r = rig(dir, &["RELIANCE_NS"], now);
+            let me = Arc::get_mut(&mut r.backfill).unwrap();
+            let a = audits.clone();
+            let first = IstDate::from_ymd(2018, 1, 1).unwrap().0;
+            me.daily = Some(DailyStage {
+                store: crate::dhan_daily::DhanDaily::open(dir),
+                bhav_first: first,
+                first_day: Arc::new(move |_: &str| Some(first * DAY)),
+                audit: Arc::new(move || {
+                    a.fetch_add(1, Ordering::Relaxed);
+                }),
+            });
+            r
+        }
+
+        /// A market the broker has no older days of: asked once, recorded, never again.
+        #[tokio::test]
+        async fn a_daily_job_with_no_data_is_asked_once() {
+            let tmp = temp("daily-empty");
+            let audits = Arc::new(AtomicUsize::new(0));
+            let r = daily_rig(&tmp.0, ist(2026, 12, 14, 20, 0), &audits);
+            let md = daily_broker(false);
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+            assert_eq!(md.calls().iter().filter(|c| c.1 == Interval::D1).count(), 1);
+            assert!(r.backfill.cursor("RELIANCE_NS/1d").span.is_some());
+            r.now.store(ist(2026, 12, 15, 20, 0), Ordering::Relaxed);
+            let before = md.calls().len();
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+            assert!(md.calls()[before..].iter().all(|c| c.1 != Interval::D1));
+        }
+
+        #[tokio::test]
+        async fn an_unreadable_file_falls_back_to_its_backup_and_is_kept_aside() {
+            let tmp = temp("bak");
+            let now = ist(2026, 12, 14, 20, 0);
+            let first = {
+                let r = rig(&tmp.0, &["RELIANCE_NS", "TCS_NS"], now);
+                assert_eq!(r.backfill.pass(&*Scripted::new(fake())).await, Outcome::Done);
+                spans(&r)
+            };
+            assert!(file(&tmp, "backfill.json.bak").exists(), "a backup from the first save on");
+            // Half written, as a machine stopped mid-write might leave it.
+            let bytes = std::fs::read(file(&tmp, "backfill.json")).unwrap();
+            std::fs::write(file(&tmp, "backfill.json"), &bytes[..bytes.len() / 2]).unwrap();
+            let r = rig(&tmp.0, &["RELIANCE_NS", "TCS_NS"], now);
+            assert_eq!(spans(&r), first, "every cursor back");
+            assert!(file(&tmp, "backfill.json.unreadable").exists(), "the bad file kept aside, not written over");
+            let md = Scripted::new(fake());
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+            assert!(md.calls().is_empty(), "nothing kept asked again: {:?}", md.calls());
+        }
+
+        #[tokio::test]
+        async fn cursors_the_file_lost_come_back_from_the_backup() {
+            let tmp = temp("bak-merge");
+            let now = ist(2026, 12, 14, 20, 0);
+            {
+                let r = rig(&tmp.0, &["RELIANCE_NS", "TCS_NS"], now);
+                assert_eq!(r.backfill.pass(&*Scripted::new(fake())).await, Outcome::Done);
+            }
+            // A file holding fewer cursors than its backup (started over by an older server).
+            std::fs::write(file(&tmp, "backfill.json"), r#"{"cursors":{"RELIANCE_NS/5m":{"span":[1,2]}}}"#).unwrap();
+            let r = rig(&tmp.0, &["RELIANCE_NS", "TCS_NS"], now);
+            assert_eq!(r.backfill.cursor("RELIANCE_NS/5m").span, Some((1, 2)), "the file's own kept");
+            assert!(r.backfill.cursor("TCS_NS/5m").span.is_some(), "the lost one from the backup");
+            // A backup is never written over with fewer cursors than it holds.
+            let (_, held) = *lock(&r.backfill.backup);
+            assert_eq!(held, 2);
+        }
+
+        #[test]
+        fn saves_from_two_threads_never_leave_a_broken_file() {
+            let tmp = temp("race");
+            let r = rig(&tmp.0, &["RELIANCE_NS"], ist(2026, 12, 14, 20, 0));
+            for i in 0..2_000 {
+                r.backfill.record_ok(&format!("S{i}_NS/5m"), 0, DAY);
+            }
+            std::thread::scope(|s| {
+                for _ in 0..4 {
+                    s.spawn(|| {
+                        for _ in 0..25 {
+                            r.backfill.token_changed();
+                            r.backfill.save();
+                        }
+                    });
+                }
+            });
+            let st: State = serde_json::from_slice(&std::fs::read(file(&tmp, "backfill.json")).unwrap()).unwrap();
+            assert_eq!(st.cursors.len(), 2_000);
+            let left: Vec<_> = std::fs::read_dir(tmp.0.join("intraday")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect();
+            assert!(left.is_empty(), "no stray files: {left:?}");
+        }
+
+        #[tokio::test]
+        async fn a_new_token_keeps_every_span() {
+            let tmp = temp("token-spans");
+            let r = rig(&tmp.0, &["RELIANCE_NS", "TCS_NS"], ist(2026, 12, 14, 20, 0));
+            let md = Scripted::new(fake());
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+            let before = spans(&r);
+            r.backfill.token_changed();
+            assert_eq!(spans(&r), before);
+            let r = rig(&tmp.0, &["RELIANCE_NS", "TCS_NS"], ist(2026, 12, 14, 20, 0));
+            assert_eq!(spans(&r), before, "and in the file");
+            let n = md.calls().len();
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+            assert_eq!(md.calls().len(), n, "nothing asked again");
+        }
+
+        /// An illiquid or suspended stock with no bar on the newest day: its walk back still goes
+        /// on (it used to stop at the top-up for good, its older windows counted as left forever).
+        #[tokio::test]
+        async fn a_stock_without_a_bar_on_the_newest_day_still_walks_back() {
+            let tmp = temp("quiet");
+            let r = rig(&tmp.0, &["S0_NS"], ist(2026, 12, 14, 20, 0));
+            let end = midnight(2026, 12, 15);
+            // Its last trade on Thursday 10 December.
+            let (quiet, _) = fake_until(1, midnight(2026, 12, 11));
+            let md = Scripted::new(quiet);
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+            let calls = froms(&md.calls());
+            assert_eq!(calls.len(), 5, "the year, newest first: {calls:?}");
+            assert_eq!(calls[0], (end - 90 * DAY, end));
+            assert_eq!(calls.last().unwrap().0, end - 365 * DAY);
+            assert_eq!(r.backfill.cursor("S0_NS/5m").span, Some((end - 365 * DAY, midnight(2026, 12, 14))), "the newest day not recorded");
+            let p = r.backfill.progress();
+            assert_eq!((p.done, p.total), (5, 5), "the count came down to what was asked");
+            // The next night: the top-up alone.
+            r.now.store(ist(2026, 12, 15, 20, 0), Ordering::Relaxed);
+            let n = md.calls().len();
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+            assert_eq!(froms(&md.calls()[n..]), vec![(midnight(2026, 12, 14), end + DAY)]);
+        }
+
+        /// A market with no bar in its newest window at all: two requests, then its first is known.
+        #[tokio::test]
+        async fn an_empty_market_is_asked_twice_then_only_topped_up() {
+            let tmp = temp("empty");
+            let mut r = rig(&tmp.0, &["S0_NS"], ist(2026, 12, 14, 20, 0));
+            Arc::get_mut(&mut r.backfill).unwrap().depth_5m = 0;
+            let end = midnight(2026, 12, 15);
+            let (none, _) = fake_until(1, 0);
+            let md = Scripted::new(none);
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+            assert_eq!(froms(&md.calls()), vec![(end - 90 * DAY, end), (end - 180 * DAY, end - 90 * DAY)]);
+            assert_eq!(r.backfill.cursor("S0_NS/5m").earliest, Some(end - 180 * DAY), "never asked further back");
+            r.now.store(ist(2026, 12, 15, 20, 0), Ordering::Relaxed);
+            assert_eq!(r.backfill.pass(&*md).await, Outcome::Done);
+            assert_eq!(md.calls().len(), 3, "the top-up alone");
+        }
+
+        #[test]
+        fn what_is_left_is_told_by_kind_and_stops_at_dhan_s_first_bars() {
+            let tmp = temp("work");
+            let r = rig(&tmp.0, &["RELIANCE_NS"], ist(2026, 12, 14, 20, 0));
+            let end = midnight(2026, 12, 15);
+            let job = |sym: &str| Job { key: format!("{sym}/5m"), symbol: sym.into(), base: Interval::M5, depth_days: 0, instrument: instrument(sym, "NSE_EQ:1"), listed: None };
+            let (fresh, behind, old) = (job("A_NS"), job("B_NS"), job("C_NS"));
+            r.backfill.record_ok(&behind.key, end - 365 * DAY, end - 3 * DAY);
+            r.backfill.record_ok(&old.key, end - 90 * DAY, end);
+            let w = r.backfill.work([&fresh, &behind, &old].into_iter(), end, 90 * DAY);
+            // Back to 1 January 2017 at most: Dhan's 5m bars begin on 3 April 2017.
+            let deep = remaining(None, end, midnight(2017, 1, 1), 90 * DAY);
+            assert_eq!(deep, 41);
+            assert_eq!((w.new_markets, w.new, w.top_up), (1, deep, 1));
+            assert_eq!(w.older, remaining(Some((end - 365 * DAY, end)), end, midnight(2017, 1, 1), 90 * DAY) + remaining(Some((end - 90 * DAY, end)), end, midnight(2017, 1, 1), 90 * DAY));
+            assert_eq!(w.total(), w.new + w.top_up + w.older);
+            assert_eq!(universe_split(["RELIANCE_NS", "NIFTY_50_NSEI", "NIFTY_FUT_NSEI", "SENSEX"].into_iter()), (1, 1, 2));
+        }
+    }
+
     #[test]
     fn progress_reads_as_the_status_shows_it() {
         let p = BackfillProgress { running: true, phase: Phase::WaitingForToken, done: 3, total: 10, eta_sec: Some(4), ..Default::default() };
@@ -2836,5 +3711,9 @@ mod tests {
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!((v["stage"].as_str(), v["year"].as_i64(), v["requestsToday"].as_u64()), (Some("5m"), Some(2019), Some(61_000)));
         assert_eq!(serde_json::to_value(Phase::DailyLimit).unwrap(), "daily-limit");
+        assert!(v.get("nextCheck").is_none());
+        let p = BackfillProgress { phase: Phase::WaitingForDay, next_check: Some(7), check_every_min: Some(5), ..Default::default() };
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!((v["phase"].as_str(), v["nextCheck"].as_i64(), v["checkEveryMin"].as_i64()), (Some("waiting-for-day"), Some(7), Some(5)));
     }
 }

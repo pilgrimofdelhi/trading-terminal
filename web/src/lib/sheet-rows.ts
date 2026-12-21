@@ -271,7 +271,7 @@ export function csvCell(v: string | number | null | undefined): string {
 const round2 = (v: number | null | undefined): number | null => (fin(v) ? Math.round(v * 100) / 100 : null);
 
 /** The list as CSV, the picture's columns first, then the figures behind them; plain numbers, no grouping. */
-export function sheetCsv(rows: readonly SheetRow[], ext: Extreme): string {
+export function sheetCsv(rows: readonly SheetRow[], ext: Extreme, quality?: Readonly<Record<string, number>>): string {
   const e = EXTREMES[ext];
   const head = [
     '#',
@@ -288,6 +288,7 @@ export function sheetCsv(rows: readonly SheetRow[], ext: Extreme): string {
     'Quarter',
     'RS',
     'RVol x',
+    ...(quality ? ['Quality %'] : []),
     'P/E',
     'ROE %',
     '52W high',
@@ -314,6 +315,7 @@ export function sheetCsv(rows: readonly SheetRow[], ext: Extreme): string {
       r.quarter,
       r.rs,
       round2(r.rvol),
+      ...(quality ? [quality[r.market] ?? null] : []),
       round2(r.pe),
       round2(r.roe),
       round2(r.high52),

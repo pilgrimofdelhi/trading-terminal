@@ -904,6 +904,7 @@ pub(crate) mod tests {
             margin: 0.0,
             stop_basis: StopBasis::MinPct,
             cap: SizeCap::Risk,
+            regime: None,
         }
     }
 

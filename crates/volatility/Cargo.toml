@@ -1,0 +1,13 @@
+[package]
+name = "tradoor-volatility"
+description = "Volatility forecasts for NSE stocks: realised variance from 5-minute bars (a daily-range estimator where they are missing), a log-HAR model per stock shrunk toward a pooled fit, and an out-of-sample comparison against ATR(14) and 20-day sigma. Pure maths: no I/O, no clock."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1.0.151"

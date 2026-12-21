@@ -322,7 +322,7 @@ const CONSTS: [(&str, f64); 13] = [
 const ALERT_COLOUR: u32 = 0xff98_00ff;
 
 /// What a script draws along the bars, at its top level.
-const DRAWS: [&str; 12] = ["plot", "candles", "ohlc", "histogram", "hline", "fill", "mark", "alert", "background", "barcolor", "overlay", "title"];
+const DRAWS: [&str; 14] = ["plot", "candles", "ohlc", "histogram", "hline", "fill", "mark", "alert", "background", "barcolor", "overlay", "volumeband", "clipspikes", "title"];
 /// Shapes it keeps and moves, anywhere.
 const SHAPES: [&str; 22] = [
     "line", "label", "box", "delete", "set_x1", "set_y1", "set_x2", "set_y2", "set_xy1", "set_xy2", "set_x", "set_y", "set_xy", "set_text", "set_color", "set_textcolor", "set_width", "get_x1", "get_y1", "get_x2", "get_y2",
@@ -353,7 +353,9 @@ fn called(w: &str) -> bool {
 const PLOT_STYLES: [(&str, f64); 8] = [("line", 0.0), ("solid", 0.0), ("dashed", 1.0), ("dotted", 2.0), ("steps", 3.0), ("dots", 4.0), ("circles", 4.0), ("area", 5.0)];
 const LINE_STYLES: [(&str, f64); 3] = [("solid", 0.0), ("dashed", 1.0), ("dotted", 2.0)];
 const EXTENDS: [(&str, f64); 4] = [("none", 0.0), ("left", 1.0), ("right", 2.0), ("both", 3.0)];
-const PLACES: [(&str, f64); 5] = [("above", 0.0), ("below", 1.0), ("left", 2.0), ("right", 3.0), ("center", 4.0)];
+/// `belowbar` and `abovebar` (5, 6): under the bar's low or over its high on the price chart, whatever pane the
+/// script draws in, stacked clear of the candles; `y` is not read.
+const PLACES: [(&str, f64); 7] = [("above", 0.0), ("below", 1.0), ("left", 2.0), ("right", 3.0), ("center", 4.0), ("belowbar", 5.0), ("abovebar", 6.0)];
 const SIZES: [(&str, f64); 5] = [("tiny", 0.0), ("small", 1.0), ("normal", 2.0), ("large", 3.0), ("huge", 3.0)];
 const YES_NO: [(&str, f64); 2] = [("true", 1.0), ("false", 0.0)];
 
@@ -620,6 +622,12 @@ pub struct Program {
     pub draws: bool,
     /// `overlay(height, gap)`: drawn in the candle pane along its foot, this share of it tall, the candles kept the other share above it.
     pub overlay: Option<(f64, f64)>,
+    /// `pane volume`, or `volumeband(true)`: drawn in the price pane's volume band, where the chart's own
+    /// volume bars stand (and as tall), on a scale of its own; its table and backgrounds on the price pane.
+    pub band: bool,
+    /// `clipspikes(true)`: its scale tops out at what most of its values in view reach (1.2 × the 95th
+    /// percentile of their size), not the tallest; a taller bar is cut at the top with a break in it.
+    pub clip: bool,
     /// `title(text)`: its name in the legend, from its settings — `CVD · Spot · USD`.
     pub title: Option<String>,
     /// The orders it gives, each once at most: a strategy where it gives an entry.
@@ -684,7 +692,14 @@ pub fn compile(lines: &[Line], given: &[f64]) -> Result<Program, Error> {
     for line in lines {
         match &line.stmt {
             Stmt::Input(input) => c.input(input, line.at, given)?,
-            Stmt::Pane(own) => c.program.own_pane = *own,
+            Stmt::Pane(own) => {
+                c.program.own_pane = *own;
+                c.program.band = false;
+            }
+            Stmt::Band => {
+                c.program.own_pane = true;
+                c.program.band = true;
+            }
             Stmt::Table(down, across) => c.program.table = (*down, *across),
             Stmt::Fn { name, params, body } => {
                 if reserved(name) || called(name) || c.functions.iter().any(|f| f.name == *name) || c.globals.iter().any(|(n, _)| n == name) {
@@ -749,7 +764,7 @@ fn assigned(lines: &[Line], out: &mut Vec<String>, top: bool, _at: At) -> Result
                 }
                 assigned(otherwise, out, false, line.at)?;
             }
-            Stmt::Input(_) | Stmt::Pane(_) | Stmt::Table(..) | Stmt::Fn { .. } if !top => {
+            Stmt::Input(_) | Stmt::Pane(_) | Stmt::Band | Stmt::Table(..) | Stmt::Fn { .. } if !top => {
                 return Err(Error::at(line.at, "settings, functions, the pane and the table go at the top level, outside if, for and while"));
             }
             _ => {}
@@ -1200,7 +1215,7 @@ impl<'a> Compiler<'a> {
         for line in lines {
             self.grow(line.at)?;
             match &line.stmt {
-                Stmt::Pane(_) | Stmt::Input(_) | Stmt::Table(..) | Stmt::Fn { .. } => {}
+                Stmt::Pane(_) | Stmt::Band | Stmt::Input(_) | Stmt::Table(..) | Stmt::Fn { .. } => {}
                 Stmt::Set { name, value, keep } => out.extend(self.set(name, value, *keep, top, line.at)?),
                 Stmt::SetMany { names, value } => {
                     let Expr::Call(f, args, named) = &value.expr else {
@@ -1704,10 +1719,37 @@ impl<'a> Compiler<'a> {
                 }
                 let height = self.fixed_num(Some(h), 0.0, 10.0..=80.0, "an overlay's height, in percent of the candle pane,")?;
                 let gap = self.fixed_num(a[1], 5.0, 0.0..=50.0, "the gap above an overlay, in percent of the candle pane,")?;
+                if self.program.band {
+                    return Err(Error::at(node.at, "overlay(…) or the volume band, not both"));
+                }
                 if self.program.overlay.replace((height, gap)).is_some() {
                     return Err(Error::at(node.at, "overlay(…) once a script"));
                 }
                 self.program.own_pane = true;
+                Ok(None)
+            }
+            "volumeband" => {
+                // As `pane volume`, where a setting says so: false leaves it where `pane` says.
+                let a = self.bind(node.at, name, &["on"], args, named)?;
+                let Some(on) = a[0] else { return Err(Error::at(node.at, "volumeband(on)")) };
+                let e = self.num(on, true)?;
+                let on = constant(&e).ok_or_else(|| Error::at(node.at, "volumeband(on) is true or false the same on every bar: a setting's, not a bar's"))?;
+                if truth(on) {
+                    if self.program.overlay.is_some() {
+                        return Err(Error::at(node.at, "overlay(…) or the volume band, not both"));
+                    }
+                    self.program.own_pane = true;
+                    self.program.band = true;
+                }
+                Ok(None)
+            }
+            "clipspikes" => {
+                // A setting's choice, the same on every bar: the scale is the pane's, not a bar's.
+                let a = self.bind(node.at, name, &["on"], args, named)?;
+                let Some(on) = a[0] else { return Err(Error::at(node.at, "clipspikes(on)")) };
+                let e = self.num(on, true)?;
+                let on = constant(&e).ok_or_else(|| Error::at(node.at, "clipspikes(on) is true or false the same on every bar: a setting's, not a bar's"))?;
+                self.program.clip = truth(on);
                 Ok(None)
             }
             _ => {

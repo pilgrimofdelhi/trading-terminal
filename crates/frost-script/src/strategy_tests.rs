@@ -438,6 +438,10 @@ fn a_label_s_place_and_size_kept_in_variables_and_settings() {
     let out = run(src, &[], &bars, 2).unwrap();
     assert_eq!(out.labels.len(), 1);
     assert_eq!((out.labels[0].place, out.labels[0].size), (1, 3));
+    // Under the bar and over it on the price chart, from a pane of its own too: 5 and 6.
+    let bar_marks = run("pane own\nplot(volume, \"V\")\nif islast {\n  label(bar, 0, \"■\\nunder\", place = belowbar)\n  label(bar, 0, \"▲\", place = close > open ? belowbar : abovebar)\n}", &[], &bars, 2).unwrap();
+    assert_eq!(bar_marks.labels.iter().map(|l| l.place).collect::<Vec<_>>(), [5, 6]);
+    assert_eq!(bar_marks.labels[0].text, "■\nunder");
     // A variable of the same name as a word is the variable's.
     let own = run("left = 7\nplot(left, \"L\")", &[], &bars, 2).unwrap();
     assert_eq!(own.plots[0].values[0], 7.0);

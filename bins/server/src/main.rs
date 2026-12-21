@@ -37,8 +37,10 @@ mod brokers;
 mod screens;
 mod screen_export;
 mod screener_news;
+mod sector_season;
 mod sectors;
 mod filings;
+mod filing_feeds;
 mod financials;
 mod import;
 mod hl_liquidations;
@@ -67,8 +69,11 @@ mod funding;
 mod history_import;
 mod presence;
 mod push;
+mod quality;
 mod scripts;
 mod username;
+mod regime;
+mod results_days;
 mod relay;
 mod replay;
 mod rule_watch;
@@ -80,6 +85,7 @@ mod signals;
 mod telegram;
 mod trades;
 mod training;
+mod vol;
 mod workspaces;
 
 use std::net::SocketAddr;
@@ -410,7 +416,7 @@ async fn main() -> anyhow::Result<()> {
                 bse.set_newer(nse);
             }
             // Company announcements come with NSE's stocks.
-            let filings = if bhavcopy.iter().any(|b| b.exchange() == bhavcopy::Exch::Nse) { Some(filings::Filings::start(&cli.data_dir, &doh, bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Nse).cloned())?) } else { None };
+            let filings = if bhavcopy.iter().any(|b| b.exchange() == bhavcopy::Exch::Nse) { Some(filings::Filings::start(&cli.data_dir, &doh, bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Nse).cloned(), bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Bse).cloned())?) } else { None };
             // Each NSE company's financials, read slowly from screener.in (financials.rs).
             let financials = match bhavcopy.iter().find(|b| b.exchange() == bhavcopy::Exch::Nse) {
                 Some(nse) => Some(financials::Financials::start(&cli.data_dir, &doh, nse.clone(), filings.as_ref().map(|f| f.screener()))?),
@@ -517,7 +523,35 @@ async fn main() -> anyhow::Result<()> {
                 let defaults: edgelab::Defaults = Arc::new(move || tradoor_edgelab::RunConfig { settings: trade_settings.settings(), charges: journal::auto::charges::read(&charges_path), ..tradoor_edgelab::RunConfig::default() });
                 edgelab::EdgeLab::open(&cli.data_dir, sources, defaults)
             };
+            // Volatility forecasts after each daily build, under {data}/vol (private).
+            let vol = {
+                let (data, intraday, indices_for_listing, indices_for_actions, indices_for_newest) = (cli.data_dir.clone(), intraday.clone(), indices.clone(), indices.clone(), indices.clone());
+                let listing: edgelab::Listing = Arc::new(move || {
+                    indices_for_listing.nse_stocks().map(|b| b.maps().2.into_iter().map(|(ticker, symbol)| (symbol, ticker)).collect()).unwrap_or_default()
+                });
+                let actions: edgelab::Actions = Arc::new(move |symbol: &str| indices_for_actions.daily_of(symbol));
+                let sources: edgelab::Sources = Arc::new(move || Arc::new(edgelab::ServerSource::new(&data, intraday.clone(), &listing, actions.clone())) as Arc<dyn tradoor_edgelab::DataSource>);
+                let newest: vol::Newest = Arc::new(move || indices_for_newest.nse_stocks().and_then(|b| b.newest_day()));
+                vol::Vol::start(&cli.data_dir, sources, newest, brokers.clock.clone())
+            };
+            // Setup quality: trained weekly on every screen's lists since 2020, today's hits scored after each build, under {data}/quality (private).
+            let quality = {
+                let (data, intraday, indices_for_listing, indices_for_actions, indices_for_delivery, indices_for_newest, indices_for_regime) = (cli.data_dir.clone(), intraday.clone(), indices.clone(), indices.clone(), indices.clone(), indices.clone(), indices.clone());
+                let listing: edgelab::Listing = Arc::new(move || {
+                    indices_for_listing.nse_stocks().map(|b| b.maps().2.into_iter().map(|(ticker, symbol)| (symbol, ticker)).collect()).unwrap_or_default()
+                });
+                let actions: edgelab::Actions = Arc::new(move |symbol: &str| indices_for_actions.daily_of(symbol));
+                let delivery: edgelab::Delivery = Arc::new(move || indices_for_delivery.nse_stocks().map(|b| b.delivery_history()).unwrap_or_default());
+                let sources: edgelab::Sources = Arc::new(move || Arc::new(edgelab::ServerSource::new(&data, intraday.clone(), &listing, actions.clone()).with_delivery(delivery.clone())) as Arc<dyn tradoor_edgelab::DataSource>);
+                let (trade_settings, charges_path) = (trade.clone(), cli.data_dir.join("journal").join("charges.json"));
+                let defaults: edgelab::Defaults = Arc::new(move || tradoor_edgelab::RunConfig { settings: trade_settings.settings(), charges: journal::auto::charges::read(&charges_path), ..tradoor_edgelab::RunConfig::default() });
+                let newest: vol::Newest = Arc::new(move || indices_for_newest.nse_stocks().and_then(|b| b.newest_day()));
+                let regime: quality::RegimeSource = Arc::new(move || indices_for_regime.nse_stocks().and_then(|b| b.regime()));
+                quality::Quality::start(&cli.data_dir, sources, defaults, newest, regime)
+            };
             let state = api::AppState {
+                vol,
+                quality,
                 edgelab,
                 depth,
                 auto_journal,

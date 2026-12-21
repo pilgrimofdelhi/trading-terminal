@@ -1,18 +1,136 @@
-/**
- * A picture of the whole workspace, exactly as it is on screen: the charts are
- * drawn by the GPU in a worker, where a copy of the page's elements would come
- * out blank, so the browser's own tab capture is asked for (it asks you once
- * each time; pick this tab), one frame taken, the capture stopped and the
- * frame saved as a PNG.
- */
+import { call } from '../engine/client';
+import { errorText } from './api';
+import { heatShots } from './heat-shots';
+import { tl, tlf } from './i18n';
+import { dismiss, notice, toast } from './toasts';
+import { shotScale, workspaceBand } from './workspace-band';
 
-/** The frame, cropped to the page where the capture is of this tab (its size matches the window's). */
+/**
+ * A picture of the whole workspace (what lies between the top bar and the status
+ * bar), sharp: the page's elements are drawn again, in a copy, a few times
+ * larger than on screen — 4K across, never under twice the page's pixels. The
+ * charts and heatmaps are drawn by workers, where the page cannot read them, so
+ * each chart's engine draws it again at the size the picture needs, and that
+ * goes into the copy in place of the chart's canvases, under its legend,
+ * buttons and logo, which the copy has as on screen.
+ *
+ * Where that cannot be done the notice offers the browser's own tab capture
+ * instead (it asks which tab to share, and gives the screen's pixels only).
+ */
 export async function shootWorkspace(): Promise<void> {
-  if (!navigator.mediaDevices?.getDisplayMedia) throw new Error('this browser cannot capture its tab: use Chrome, Edge or a recent Safari');
+  const making = notice({ tone: 'info', title: tl('Making the picture…') }, 60_000);
+  let size: { width: number; height: number };
+  try {
+    size = await drawWorkspace();
+  } catch (e) {
+    dismiss(making);
+    console.error('workspace picture failed', e);
+    toast({
+      tone: 'warn',
+      title: tl('Workspace picture not made'),
+      body: tlf('{0}. Click here to capture the tab instead (the browser asks which to share).', errorText(e)),
+      action: () => void captureTab().catch((err) => err?.name !== 'NotAllowedError' && toast({ tone: 'warn', title: tl('Workspace picture not saved'), body: errorText(err) })),
+    }, 20_000);
+    return;
+  }
+  dismiss(making);
+  toast({ tone: 'info', title: tl('Workspace picture saved'), body: tlf('{0} × {1} pixels', size.width, size.height) }, 5_000);
+}
+
+/** The workspace drawn again larger and saved; its size in pixels. */
+async function drawWorkspace(): Promise<{ width: number; height: number }> {
+  const root = document.querySelector<HTMLElement>('.shell > main') ?? document.querySelector<HTMLElement>('main');
+  if (!root) throw new Error(tl('no workspace on this page'));
+  const r = root.getBoundingClientRect();
+  if (!(r.width > 0 && r.height > 0)) throw new Error(tl('the workspace has no size'));
+  const scale = shotScale(r.width, r.height);
+
+  // Each chart seen, drawn again by its engine at the picture's size; its heatmap as it stands.
+  const charts = new Map<string, Promise<string[]>>();
+  for (const box of root.querySelectorAll<HTMLElement>('.canvasbox[data-slot]')) {
+    const b = box.getBoundingClientRect();
+    if (!(b.width > 0 && b.height > 0) || box.getClientRects().length === 0) continue;
+    const heats = [...box.querySelectorAll<HTMLCanvasElement>('canvas[data-offscreen]')].map((c) => heatShots.get(c)).filter((f) => !!f);
+    const slot = box.dataset.slot!;
+    charts.set(slot, Promise.all([
+      ...heats.map((f) => f().catch(() => null)),
+      call('capture', { id: slot, wide: Math.round(b.width * scale), mark: false }).then((s) => s.picture),
+    ]).then((pictures) => Promise.all(pictures.filter((p) => p !== null).map(dataUrl))));
+  }
+  const pictures = new Map<string, string[]>();
+  for (const [slot, p] of charts) pictures.set(slot, await p);
+
+  const { domToCanvas } = await import('modern-screenshot');
+  const canvas = await domToCanvas(root, {
+    scale,
+    backgroundColor: backgroundOf(root),
+    // What a worker draws cannot be read: those canvases are left out and their pictures put in.
+    filter: (node) => !(node instanceof HTMLCanvasElement && node.dataset.offscreen !== undefined),
+    features: { restoreScrollPosition: true },
+    onCloneEachNode: (node) => {
+      if (!(node instanceof HTMLElement) || node.dataset.slot === undefined) return;
+      const urls = pictures.get(node.dataset.slot);
+      if (!urls) return;
+      node.prepend(...urls.map((src) => {
+        const img = document.createElement('img');
+        img.src = src;
+        img.setAttribute('style', 'position:absolute;left:0;top:0;width:100%;height:100%;display:block;pointer-events:none');
+        return img;
+      }));
+    },
+  });
+  const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/png'));
+  if (!blob) throw new Error(tl('the picture could not be made'));
+  save(blob);
+  return { width: canvas.width, height: canvas.height };
+}
+
+/** The first colour behind `el`, so the picture has no see-through corners. */
+function backgroundOf(el: HTMLElement | null): string | undefined {
+  for (; el; el = el.parentElement) {
+    const c = getComputedStyle(el).backgroundColor;
+    if (c && c !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(c)) return c;
+  }
+  return undefined;
+}
+
+async function dataUrl(picture: ImageBitmap): Promise<string> {
+  const canvas = document.createElement('canvas');
+  [canvas.width, canvas.height] = [picture.width, picture.height];
+  canvas.getContext('2d')!.drawImage(picture, 0, 0);
+  picture.close();
+  const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/png'));
+  if (!blob) throw new Error(tl('the picture could not be made'));
+  return await new Promise((ok, no) => {
+    const reader = new FileReader();
+    reader.onload = () => ok(reader.result as string);
+    reader.onerror = () => no(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+function save(blob: Blob): void {
+  const a = document.createElement('a');
+  const at = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  a.href = URL.createObjectURL(blob);
+  a.download = `stonky-workspace-${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}.png`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+}
+
+/**
+ * The browser's own capture of this tab, one frame of it cropped to the
+ * workspace: only the screen's CSS pixels (half a Retina screen's), and the
+ * browser asks which tab to share, so it is the fallback only. Called from a
+ * click, which the browser asks for.
+ */
+async function captureTab(): Promise<void> {
+  if (!navigator.mediaDevices?.getDisplayMedia) throw new Error(tl('this browser cannot capture its tab: use Chrome, Edge or a recent Safari'));
   const stream = await navigator.mediaDevices.getDisplayMedia({
     video: { displaySurface: 'browser', frameRate: 5 },
     audio: false,
-    // Chrome: this tab offered first, and the share bar kept off the picture's moment.
+    // Chrome: this tab offered first.
     preferCurrentTab: true,
     selfBrowserSurface: 'include',
   } as DisplayMediaStreamOptions);
@@ -24,20 +142,18 @@ export async function shootWorkspace(): Promise<void> {
     // A frame or two for the picture to settle after the share prompt closes.
     await new Promise((ok) => setTimeout(ok, 350));
     const [w, h] = [video.videoWidth, video.videoHeight];
-    if (!w || !h) throw new Error('the capture gave no picture');
+    if (!w || !h) throw new Error(tl('the capture gave no picture'));
+    const { top, bottom } = workspaceBand(window.innerHeight, document.querySelector('.topbar')?.getBoundingClientRect().bottom, document.querySelector('.statusbar')?.getBoundingClientRect().top);
+    const k = h / window.innerHeight;
+    const [y0, y1] = [Math.round(top * k), Math.round(bottom * k)];
     const canvas = document.createElement('canvas');
     canvas.width = w;
-    canvas.height = h;
-    canvas.getContext('2d')!.drawImage(video, 0, 0, w, h);
+    canvas.height = Math.max(1, y1 - y0);
+    canvas.getContext('2d')!.drawImage(video, 0, y0, w, canvas.height, 0, 0, w, canvas.height);
     const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/png'));
-    if (!blob) throw new Error('the picture could not be made');
-    const a = document.createElement('a');
-    const at = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    a.href = URL.createObjectURL(blob);
-    a.download = `stonky-workspace-${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}.png`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    if (!blob) throw new Error(tl('the picture could not be made'));
+    save(blob);
+    toast({ tone: 'info', title: tl('Workspace picture saved'), body: tlf('{0} × {1} pixels', canvas.width, canvas.height) }, 5_000);
   } finally {
     for (const t of stream.getTracks()) t.stop();
   }

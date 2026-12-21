@@ -76,6 +76,7 @@ export class Delivery {
     // Called as a plain function: `this.get(…)` would call the browser's own fetch on this
     // object, which it refuses ("Illegal invocation"), and nothing was ever asked for.
     private readonly get: typeof fetch = (input, init) => fetch(input, init),
+    private readonly path = '/api/delivery',
   ) {
     void this.load();
     this.timer = setInterval(() => void this.load(), REFRESH_MS);
@@ -89,7 +90,7 @@ export class Delivery {
   private async load(): Promise<void> {
     const req = ++this.request;
     try {
-      const res = await this.get(`/api/delivery?market=${encodeURIComponent(this.market)}`, { headers: indexAuth() });
+      const res = await this.get(`${this.path}?market=${encodeURIComponent(this.market)}`, { headers: indexAuth() });
       if (!res.ok || req !== this.request) return;
       const got = (await res.json()) as unknown;
       if (!Array.isArray(got) || req !== this.request) return;
@@ -108,7 +109,11 @@ export class Delivery {
   }
 }
 
-/** The chart's delivery where it is an NSE stock; null, read as na, for any other market. */
-export function deliveryOf(chart: string, barMs: number, due: () => void, get?: typeof fetch): Delivery | null {
-  return stockExchange(chart) === 'NSE' ? new Delivery(chart, barMs, due, get) : null;
+/**
+ * The chart's delivery where it is an NSE stock; null, read as na, for any other market.
+ * `path` another server's rows of the same shape, `[day, value, second value]`: `/api/vol/days`
+ * gives `expmove` (bins/server vol.rs), each day's forecast σ in percent and the close it is around.
+ */
+export function deliveryOf(chart: string, barMs: number, due: () => void, get?: typeof fetch, path?: string): Delivery | null {
+  return stockExchange(chart) === 'NSE' ? new Delivery(chart, barMs, due, get, path) : null;
 }

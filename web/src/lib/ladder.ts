@@ -7,6 +7,7 @@
  * will place, to the paisa. Tested in `ladder.test.ts`; loaded with the ticket only.
  */
 import { onTick } from './order-model';
+import { splitLots, tiltWeights, tiltWords } from './ticket-sliders';
 
 export type EntryMode = 'single' | 'breakout' | 'ladder';
 export type BreakoutOn = 'touch' | 'close5m';
@@ -47,6 +48,8 @@ export interface EntryDraft {
   /** The rungs: the count for either input. */
   rungs: number;
   dist: Distribution;
+  /** The split between the legs (lib/ticket-sliders): 0 even (or `dist`), above 0 more at the lower prices, below more at the top. */
+  tilt: number;
   input: LadderInput;
   /** The gap input: the top rung, and how far apart the rungs go down. */
   start: number | null;
@@ -74,6 +77,7 @@ export const SINGLE: EntryDraft = {
   to: null,
   rungs: 10,
   dist: 'equal',
+  tilt: 0,
   input: 'gap',
   start: null,
   gap: 0.1,
@@ -146,7 +150,7 @@ const nearTick = (x: number, tick: number): number => (tick > 0 ? Math.round(Mat
  * lower price on a tie). Too few lots, or the prices too few ticks apart: fewer
  * rungs, with a warning. As crates/engine `ladder::ladder`, to the paisa.
  */
-export function ladderOf(a: number | null, b: number | null, n: number, qty: number, dist: Distribution, lot = 1, tick = 0.05): LadderPlan | { error: string } {
+export function ladderOf(a: number | null, b: number | null, n: number, qty: number, dist: Distribution, lot = 1, tick = 0.05, tilt = 0): LadderPlan | { error: string } {
   if (a === null || b === null || !(a > 0) || !(b > 0)) return { error: 'A ladder needs two prices' };
   if (!(n >= MIN_RUNGS && n <= MAX_RUNGS) || !Number.isInteger(n)) return { error: `A ladder has ${MIN_RUNGS} to ${MAX_RUNGS} legs` };
   lot = Math.max(1, lot);
@@ -169,19 +173,10 @@ export function ladderOf(a: number | null, b: number | null, n: number, qty: num
   }
   const step = (hi - lo) / (k - 1);
   const prices = Array.from({ length: k }, (_, i) => (i + 1 === k ? lo : nearTick(hi - step * i, tick)));
-  const weights = Array.from({ length: k }, (_, i) => (dist === 'weighted' ? i + 1 : 1));
-  const total = weights.reduce((s, w) => s + w, 0);
-  const extra = lots - k;
-  const exact = weights.map((w) => (extra * w) / total);
-  const got = exact.map((x) => Math.floor(x + 1e-9));
-  let left = extra - got.reduce((s, g) => s + g, 0);
-  const order = [...prices.keys()].sort((i, j) => exact[j]! - got[j]! - (exact[i]! - got[i]!) || j - i);
-  for (const i of order) {
-    if (left === 0) break;
-    got[i]!++;
-    left--;
-  }
-  const rungs = prices.map((price, i) => ({ price, qty: (got[i]! + 1) * lot }));
+  // A split slid off even (the ticket's tilt): its ramp; else equal, or the k-th from the top weighing k.
+  const weights = tilt ? tiltWeights(k, tilt) : Array.from({ length: k }, (_, i) => (dist === 'weighted' ? i + 1 : 1));
+  const got = splitLots(lots, weights);
+  const rungs = prices.map((price, i) => ({ price, qty: got[i]! * lot }));
   const q = rungs.reduce((s, r) => s + r.qty, 0);
   return { rungs, avg: rungs.reduce((s, r) => s + r.price * r.qty, 0) / q, warnings };
 }
@@ -326,17 +321,25 @@ const pricesEdited = (d: Pick<EntryDraft, 'sameQty' | 'edits'>): boolean => !d.s
  * shares. As the server makes it from what `entrySpecOf` sends.
  */
 export function draftLadder(d: EntryDraft, total: number, lot = 1, tick = 0.05): LadderPlan | { error: string } {
-  if (d.input === 'range') return ladderOf(d.from, d.to, d.rungs, total, d.dist, lot, tick);
+  if (d.input === 'range') return ladderOf(d.from, d.to, d.rungs, total, d.dist, lot, tick, d.tilt);
   const g = gapOf(d, tick);
   if ('error' in g) return g;
   const each = d.rungQty ?? 0;
+  // Same qty with the split slid off even: the legs' shares in all (each × legs) split by it.
+  const split = d.sameQty && d.tilt ? tiltedQtys(each, g.prices.length, d.tilt, lot) : null;
   const levels = g.prices.map((price, i) => {
     const e = d.sameQty ? undefined : d.edits[i];
-    return { price: e?.price ?? price, qty: e?.qty ?? each };
+    return { price: e?.price ?? price, qty: e?.qty ?? split?.[i] ?? each };
   });
   if (levels.some((r) => !(r.qty > 0))) return { error: d.sameQty ? 'Enter the shares per leg' : 'Every leg needs its shares' };
   const l = fromLevels(levels, lot, tick);
   return isLadder(l) ? { ...l, warnings: g.warnings } : l;
+}
+
+/** `each` shares a leg on average (whole lots) over `n` legs, split by the tilt: the legs' shares, the top first. */
+export function tiltedQtys(each: number, n: number, tilt: number, lot = 1): number[] {
+  const l = Math.max(1, lot);
+  return splitLots(Math.floor(each / l) * n, tiltWeights(n, tilt)).map((x) => x * l);
 }
 
 /**
@@ -357,7 +360,18 @@ export function gapQty(budget: number, d: EntryDraft, o: { lot?: number; tick?: 
   if (!(perLot > 0)) return 0;
   let lots = Math.floor(budget / perLot + 1e-9);
   if (o.maxNotional !== undefined) lots = Math.min(lots, Math.floor(o.maxNotional / one.rungs.reduce((a, r) => a + r.price * lot, 0) + 1e-9));
-  return Math.max(0, lots) * lot;
+  if (!d.tilt) return Math.max(0, lots) * lot;
+  // Split off even, the legs' risks differ: the average checked down until the split fits the budget and the cap.
+  for (; lots > 0; lots--) {
+    const qtys = tiltedQtys(lots * lot, one.rungs.length, d.tilt, lot);
+    const l = fromLevels(one.rungs.map((r, i) => ({ price: r.price, qty: qtys[i]! })), lot, tick);
+    if (!isLadder(l)) continue;
+    const e = exitsOf(l, stop, null, tick);
+    if (!isExits(e) || riskEach(l, e) > budget + 1e-6) continue;
+    if (o.maxNotional !== undefined && l.rungs.reduce((a, r) => a + r.price * r.qty, 0) > o.maxNotional + 1e-6) continue;
+    return lots * lot;
+  }
+  return 0;
 }
 
 /**
@@ -371,7 +385,7 @@ export function rangeQty(budget: number, d: EntryDraft, o: { lot?: number; tick?
   const stop = stopLevelOf(d);
   if (!stop || d.from === null || d.to === null || !(budget > 0)) return 0;
   const riskOf = (q: number): number | null => {
-    const l = ladderOf(d.from, d.to, d.rungs, q, d.dist, lot, tick);
+    const l = ladderOf(d.from, d.to, d.rungs, q, d.dist, lot, tick, d.tilt);
     if (!isLadder(l)) return null;
     const ex = exitsOf(l, stop, null, tick);
     return isExits(ex) ? riskEach(l, ex) : null;
@@ -463,7 +477,7 @@ export function entrySentence(d: EntryDraft, o: { qty: number; symbol: string; p
     if (o.stop !== null) parts.push(`stop-loss ₹${r2(o.stop)}`);
   } else if (o.l) {
     const l = o.l;
-    const how = d.input === 'gap' ? (pricesEdited(d) ? 'as listed' : gapWords(d)) : d.dist === 'weighted' ? 'more lower' : 'equal';
+    const how = d.input === 'gap' ? (pricesEdited(d) ? 'as listed' : `${gapWords(d)}${d.sameQty && d.tilt ? `, ${tiltWords(d.tilt)}` : ''}`) : d.tilt ? tiltWords(d.tilt) : d.dist === 'weighted' ? 'more lower' : 'equal';
     parts.push(`Buy ${o.qty} ${o.symbol} in ${l.rungs.length} independent limit buys ₹${r2(l.rungs[0]!.price)} → ₹${r2(l.rungs.at(-1)!.price)} (${how})`);
     parts.push(`${product} · today`);
     const stop = stopLevelOf(d);
@@ -477,7 +491,7 @@ export function entrySentence(d: EntryDraft, o: { qty: number; symbol: string; p
 }
 
 /** The entry as the server takes it; null for a single order or one not ready. */
-export function entrySpecOf(d: EntryDraft, tick = 0.05, lot = 1): EntrySpec | null {
+export function entrySpecOf(d: EntryDraft, tick = 0.05, lot = 1, total = 0): EntrySpec | null {
   if (d.mode === 'breakout' && d.level !== null && d.level > 0) return { type: 'breakout', level: d.level, buffer: bufferOf(d, tick), on: d.on, validity: d.validity };
   if (d.mode !== 'ladder') return null;
   const rungStop = stopLevelOf(d);
@@ -486,6 +500,12 @@ export function entrySpecOf(d: EntryDraft, tick = 0.05, lot = 1): EntrySpec | nu
   const exits = target ? { rungStop, rungTarget: target } : { rungStop };
   if (d.input === 'range') {
     if (d.from === null || d.to === null) return null;
+    const ends = { type: 'ladder' as const, from: Math.max(d.from, d.to), to: Math.min(d.from, d.to), rungs: d.rungs, distribution: d.dist };
+    // Split off even: each leg's shares as worked out here (the server spaces the prices, and takes the shares).
+    if (d.tilt) {
+      const l = ladderOf(d.from, d.to, d.rungs, total, d.dist, lot, tick, d.tilt);
+      return isLadder(l) ? { ...ends, qtys: l.rungs.map((r) => r.qty), ...exits } : null;
+    }
     return { type: 'ladder', from: Math.max(d.from, d.to), to: Math.min(d.from, d.to), rungs: d.rungs, distribution: d.dist, ...exits };
   }
   const l = draftLadder(d, 0, lot, tick);

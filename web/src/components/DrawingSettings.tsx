@@ -43,6 +43,8 @@ export interface DrawingPatch {
 type Tab = 'inputs' | 'style' | 'text' | 'coordinates' | 'visibility';
 
 const LINE_KINDS = new Set(['trendline', 'ray', 'horizontal', 'vertical', 'cross', 'path', 'brush', 'arc', 'curve', 'dcurve', 'fibtime', 'fibcircles', 'fibfan', 'gannfan', 'elliott5', 'elliott3', 'elliotttri', 'elliottwxy', 'elliottwxyxz', 'cyclic', 'sine']);
+/** Lines with two free ends, each of which can end in an arrow (the brush and highlighter too). */
+const ARROW_KINDS = new Set(['trendline', 'path', 'brush', 'arc', 'curve', 'dcurve', 'elliott5', 'elliott3', 'elliotttri', 'elliottwxy', 'elliottwxyxz']);
 /** What reads the bars: inputs of their own, as the indicators have. */
 const PROFILE_KINDS = new Set(['vprofile', 'avprofile']);
 const STUDY_KINDS = new Set(['avwap', 'vprofile', 'avprofile']);
@@ -332,10 +334,8 @@ export function DrawingSettings(props: {
           <Show when={LINE_KINDS.has(kind)}>
             <SettingRow label="Line">
               <LineField color={str('color', '#2962ff')} width={num('width', 1.5)} dash={str('dash', 'solid') as Dash} set={set} />
-              <Show when={kind === 'trendline'}>
+              <Show when={ARROW_KINDS.has(kind)}>
                 <ArrowToggle title={tl('Left end')} on={flag('leftArrow')} left onChange={(v) => set('leftArrow', v)} />
-              </Show>
-              <Show when={kind === 'trendline' || kind === 'path'}>
                 <ArrowToggle title={tl('Right end')} on={flag('rightArrow')} onChange={(v) => set('rightArrow', v)} />
               </Show>
             </SettingRow>

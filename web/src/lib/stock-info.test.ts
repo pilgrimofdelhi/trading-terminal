@@ -24,6 +24,14 @@ Deno.test('the results line reads the last reaction and the average size', () =>
   assertEquals(resultsFact([{ kind: 'order', at: 0 }]), null);
 });
 
+Deno.test('an estimated results day reads est., never as an announced one', () => {
+  const f = resultsFact([{ kind: 'results', at: Date.UTC(2024, 10, 12), reaction: -10 }, { kind: 'results', at: Date.UTC(2024, 7, 9), reaction: 10, estimated: true }]);
+  assertEquals(f?.value, '-10.0% (Nov 24) · avg ±10.0%', 'the last is NSE’s meeting');
+  assert(f!.tip.includes('1 of these is an estimate (est.)'), f!.tip);
+  const e = resultsFact([{ kind: 'results', at: Date.UTC(2024, 7, 9), reaction: 10, estimated: true }]);
+  assertEquals(e?.value, '+10.0% (Aug 24 est.) · avg ±10.0%');
+});
+
 // RELIANCE on 2026-12-14, as Dhan's detailed scrip master gave it: Friday's close 1284.7 ± 10%, rounded inward to the tick.
 const DHAN: CircuitAnswer = { source: 'dhan', upper: 1413.1, lower: 1156.3, freezeQty: 67662, asOf: '2026-12-14', close: 1284.7 };
 

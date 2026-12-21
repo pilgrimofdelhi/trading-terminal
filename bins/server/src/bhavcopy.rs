@@ -137,6 +137,10 @@ const DELIVERY_DAYS: usize = 260;
 const DELIVERY_SCREENED: usize = 40;
 /// NSE's PR zips read in one pass: the years since 2018 come over some hours, gently.
 const PR_PER_PASS: usize = 150;
+/// NSE's board meetings files (`bm` of each PR zip) kept this far back: the results
+/// days of about five years come from them (results_days.rs). Older days' zips are read
+/// again for their `bm` alone, `PR_PER_PASS` a pass, newest first.
+const BM_KEPT_DAYS: i64 = 5 * 366;
 /// A stock not traded in this many days of the newest file is left out of the search.
 const LISTED_WITHIN: i64 = 14;
 /// A symbol seen again within this many days with a new ISIN is the same stock (a split).
@@ -268,12 +272,18 @@ pub fn group_symbol(kind: &str, name: &str) -> String {
     format!("{prefix}_{}_SX", s.trim_matches('_'))
 }
 
+/// A group index's level before its first day, a stock's move taken at most, and the fewest stocks a day moves it.
+pub const GROUP_BASE: f64 = 1000.0;
+pub const GROUP_MOVE_CAP: f64 = 0.25;
+pub const GROUP_MIN_MEMBERS: u32 = 3;
+
 /// Each sector's and theme's equal-weight index, a day at a time: each stock's
 /// move from its last close at the open, high, low and close, averaged over the
 /// group's stocks that traded (a move past 25% is taken as 25%, a bad print not
 /// to swing it), compounded from 1,000. A group of fewer than three stocks that day keeps its level.
+/// sector_season.rs extends these back past the bhavcopy's first day the same way (`GROUP_*`).
 #[derive(Default)]
-struct GroupIndices {
+pub(crate) struct GroupIndices {
     member: HashMap<usize, Vec<String>>,
     names: HashMap<String, (String, &'static str)>,
     last: HashMap<usize, f64>,
@@ -290,7 +300,7 @@ impl GroupIndices {
         for (key, bar) in bars {
             let Some(groups) = self.member.get(key) else { continue };
             if let Some(&prev) = self.last.get(key).filter(|p| **p > 0.0) {
-                let mv = |v: f64| (v / prev - 1.0).clamp(-0.25, 0.25);
+                let mv = |v: f64| (v / prev - 1.0).clamp(-GROUP_MOVE_CAP, GROUP_MOVE_CAP);
                 let moves = [mv(bar.open), mv(bar.high), mv(bar.low), mv(bar.close)];
                 for g in groups {
                     let e = sums.entry(g.as_str()).or_insert(([0.0; 4], 0));
@@ -303,14 +313,26 @@ impl GroupIndices {
             self.last.insert(*key, bar.close);
         }
         for (g, (sum, n)) in sums {
-            if n < 3 {
+            if n < GROUP_MIN_MEMBERS {
                 continue;
             }
-            let level = *self.level.get(g).unwrap_or(&1000.0);
+            let level = *self.level.get(g).unwrap_or(&GROUP_BASE);
             let [o, h, l, c] = sum.map(|v| level * (1.0 + v / f64::from(n)));
             self.level.insert(g.to_string(), c);
             self.year.entry(g.to_string()).or_default().push((day * DAY, [o, h.max(o).max(c), l.min(o).min(c), c], f64::from(n)));
         }
+    }
+
+    /// For tests elsewhere (sector_season.rs): the closes of each group's index over
+    /// `days` (each day's stocks and closes), its members `member` (a stock's key and groups).
+    #[cfg(test)]
+    pub(crate) fn closes_for_test(member: &[(usize, Vec<String>)], days: &[(i64, Vec<(usize, f64)>)]) -> HashMap<String, Vec<(i64, f64)>> {
+        let mut g = GroupIndices { member: member.iter().cloned().collect(), ..Default::default() };
+        for (day, closes) in days {
+            let bars: Vec<(usize, screens::Bar)> = closes.iter().map(|&(k, c)| (k, screens::Bar { day: *day, open: c, high: c, low: c, close: c, volume: 1.0 })).collect();
+            g.add_day(*day, &bars);
+        }
+        g.take_year().into_iter().map(|(s, rows)| (s, rows.into_iter().map(|(t, b, _)| (t.div_euclid(DAY), b[3])).collect())).collect()
     }
 
     /// The year's bars of each index, taken.
@@ -367,6 +389,22 @@ pub struct Bhavcopy {
     newer: RwLock<Option<std::sync::Weak<Bhavcopy>>>,
     /// Held while the stocks are built: the pass's builds and dhan_eod.rs's take turns.
     building: tokio::sync::Mutex<()>,
+    /// NSE's: the market regime as served (regime.rs), rebuilt after each build.
+    regime: RwLock<Option<axum::body::Bytes>>,
+    /// NSE's: the results board meetings of every kept `bm` file, by ticker, and how many
+    /// files they were read from (read again once that changes). See `results_meetings_of`.
+    results_bm: Mutex<(usize, Arc<HashMap<String, Vec<ResultsMeeting>>>)>,
+}
+
+/// A board meeting NSE listed to consider a company's financial results.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResultsMeeting {
+    /// The day NSE listed it (its PR zip's day), days since the epoch.
+    pub listed: i64,
+    /// The meeting's day.
+    pub day: i64,
+    /// As NSE gave it: "Financial Results To consider and approve the financial results for the period ended…".
+    pub purpose: String,
 }
 
 impl Bhavcopy {
@@ -378,7 +416,8 @@ impl Bhavcopy {
         let listing = std::fs::read(raw.join("stocks.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
         let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json"), sectors: read("sectors.json"), delivery: Arc::default(), actions: Arc::default() });
-        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), joined: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None), newer: RwLock::new(None), building: tokio::sync::Mutex::new(()) };
+        let regime = RwLock::new(read(crate::regime::REPORT));
+        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), joined: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None), newer: RwLock::new(None), building: tokio::sync::Mutex::new(()), regime, results_bm: Mutex::new((usize::MAX, Arc::default())) };
         // The delivery kept, for the charts, before the first rebuild.
         let year = me.delivery_by_ticker(DELIVERY_DAYS);
         me.analysis.write().unwrap_or_else(|e| e.into_inner()).delivery = Arc::new(year);
@@ -713,9 +752,10 @@ impl Bhavcopy {
             let path = dir.join(y.to_string()).join(format!("{}.csv", compact(day)));
             let want_mcap = Some(day) == newest && !dir.join(format!("mcap-{}.csv", compact(day))).is_file();
             let an_path = self.an_dir().join(y.to_string()).join(format!("{}.txt", compact(day)));
-            // The board meetings NSE lists each day: the last month's days' are kept, for what is coming.
+            // The board meetings NSE lists each day, kept for about five years: what is coming,
+            // and the results days gone by (results_days.rs). A zip read before they were kept is read again for them.
             let bm_path = self.bm_dir().join(format!("{}.txt", compact(day)));
-            let want_bm = newest.is_some_and(|n| day > n - 31) && !bm_path.is_file();
+            let want_bm = newest.is_some_and(|n| day > n - BM_KEPT_DAYS) && !bm_path.is_file();
             if missing.contains(&day) || (path.is_file() && an_path.is_file() && !want_mcap && !want_bm) {
                 continue;
             }
@@ -765,9 +805,9 @@ impl Bhavcopy {
             // by a stop would lose its corporate actions (and their adjustments) for good.
             write_whole(&path, bc)?;
             if want_bm {
-                if let Some((_, t)) = members.iter().find(|(n, _)| n.starts_with("bm")) {
-                    write_whole(&bm_path, t)?;
-                }
+                // A day without the file is kept empty: it is not asked for again.
+                let bm = members.iter().find(|(n, _)| n.starts_with("bm")).map(|(_, t)| t.as_str()).unwrap_or("");
+                write_whole(&bm_path, bm)?;
             }
             // The day's announcements, kept as NSE wrote them and filed by company.
             if !an_path.is_file() {
@@ -861,6 +901,25 @@ impl Bhavcopy {
         let mut out: Vec<(String, i64, String)> = seen.into_iter().map(|((t, d), p)| (t, d, p)).collect();
         out.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         out
+    }
+
+    /// One NSE ticker's results board meetings from every kept `bm` file (about five
+    /// years'), in the order NSE listed them. Read once and again when files are added.
+    pub fn results_meetings_of(&self, ticker: &str) -> Vec<ResultsMeeting> {
+        let files: Vec<PathBuf> = std::fs::read_dir(self.bm_dir()).into_iter().flatten().filter_map(Result::ok).map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "txt")).collect();
+        let held = {
+            let held = self.results_bm.lock().unwrap_or_else(|e| e.into_inner());
+            (held.0 == files.len()).then(|| held.1.clone())
+        };
+        let index = match held {
+            Some(i) => i,
+            None => {
+                let i = Arc::new(results_meetings(&files));
+                *self.results_bm.lock().unwrap_or_else(|e| e.into_inner()) = (files.len(), i.clone());
+                i
+            }
+        };
+        index.get(ticker).cloned().unwrap_or_default()
     }
 
     /// NSE's daily announcements files (`an` of each day's PR zip), kept for good.
@@ -1351,6 +1410,12 @@ impl Bhavcopy {
             std::fs::write(&tmp, body)?;
             std::fs::rename(&tmp, self.raw.join(name))?;
         }
+        // The market regime from NSE's breadth and NIFTY 50 (regime.rs): a new month's fit at most.
+        if self.exch == Exch::Nse {
+            if let Some(regime) = crate::regime::rebuild(&self.raw, &tracker.breadth, &tracker.hits, bench.as_ref()) {
+                *self.regime.write().unwrap_or_else(|e| e.into_inner()) = Some(regime);
+            }
+        }
         let actions = self.analysis.read().unwrap_or_else(|e| e.into_inner()).actions.clone();
         *self.analysis.write().unwrap_or_else(|e| e.into_inner()) = Analysis {
             screens: Some(screens.into()),
@@ -1366,6 +1431,11 @@ impl Bhavcopy {
     /// The screens as JSON, once the stocks have been built.
     pub fn screens(&self) -> Option<axum::body::Bytes> {
         self.analysis.read().unwrap_or_else(|e| e.into_inner()).screens.clone()
+    }
+
+    /// The market regime as JSON (regime.rs), NSE's once built.
+    pub fn regime(&self) -> Option<axum::body::Bytes> {
+        self.regime.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Every day's breadth as JSON, once the stocks have been built.
@@ -1419,6 +1489,12 @@ impl Bhavcopy {
         (tickers, names)
     }
 
+    /// Each listed stock's ISIN, BSE scrip code (BSE's stocks), ticker and name (filing_feeds.rs `ScripMap`).
+    pub fn identities(&self) -> Vec<(String, Option<String>, String, Option<String>)> {
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        listing.stocks.iter().map(|s| (s.isin.clone(), s.code.clone(), s.ticker.clone(), s.name.clone())).collect()
+    }
+
     /// The listed stocks' symbols by ISIN, by BSE scrip code, and by ticker.
     pub fn maps(&self) -> (HashMap<String, String>, HashMap<String, String>, HashMap<String, String>) {
         let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
@@ -1447,8 +1523,26 @@ impl Bhavcopy {
         MarketRef::new(Venue::Index, symbol).map(|m| load(&self.dir, &m).to_candles().into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect()).unwrap_or_default()
     }
 
+    /// As `daily_closes`, only the days before `until` (days since the epoch): only the year files reaching there read.
+    pub fn closes_before(&self, symbol: &str, until: i64) -> Vec<(i64, f64)> {
+        let Some(market) = MarketRef::new(Venue::Index, symbol) else { return Vec::new() };
+        self.dir.read_range(&market, Interval::D1, i64::MIN, until * DAY).ok().flatten().map(|t| t.to_candles().into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect()).unwrap_or_default()
+    }
+
     pub fn exchange(&self) -> Exch {
         self.exch
+    }
+
+    /// The sectors', industries' or themes' indices kept (`kind`: `sector`, `industry`, `theme`): symbol and name.
+    pub fn groups_of(&self, kind: &str) -> Vec<(String, String)> {
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        listing.groups.iter().filter(|g| g.kind == kind).map(|g| (g.symbol.clone(), g.name.clone())).collect()
+    }
+
+    /// Every stock (or, for NSE's indices, index) listed: symbol (`M_M_NS`), ticker (`M&M`) and name.
+    pub fn listed_stocks(&self) -> Vec<(String, String, Option<String>)> {
+        let listing = self.listing.read().unwrap_or_else(|e| e.into_inner());
+        listing.stocks.iter().map(|s| (s.symbol.clone(), s.ticker.clone(), s.name.clone())).collect()
     }
 
     /// Whether `symbol` is a stock listed here.
@@ -2098,6 +2192,28 @@ fn parse_bm(text: &str) -> Vec<(String, i64, String)> {
     out
 }
 
+/// The results board meetings of `bm` files named by the day NSE listed them
+/// (`20241031.txt`), by ticker, each ticker's in the order listed.
+fn results_meetings(files: &[PathBuf]) -> HashMap<String, Vec<ResultsMeeting>> {
+    let mut out: HashMap<String, Vec<ResultsMeeting>> = HashMap::new();
+    for f in files {
+        let Some(listed) = f.file_stem().and_then(|s| s.to_str()).and_then(parse_compact) else { continue };
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        for (ticker, day, purpose) in parse_bm(&text) {
+            if !purpose.to_ascii_lowercase().contains("result") {
+                continue;
+            }
+            let cut = (0..=purpose.len().min(400)).rev().find(|&i| purpose.is_char_boundary(i)).unwrap_or(0);
+            out.entry(ticker).or_default().push(ResultsMeeting { listed, day, purpose: purpose[..cut].to_string() });
+        }
+    }
+    for list in out.values_mut() {
+        list.sort_by_key(|m| (m.listed, m.day));
+        list.dedup();
+    }
+    out
+}
+
 /// NSE's `mcap` file of a PR zip: each equity's issue size (shares), by its header's names.
 fn parse_mcap(text: &str) -> HashMap<String, f64> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
@@ -2617,6 +2733,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn results_meetings_come_from_every_kept_board_meetings_file() {
+        // NSE's own `bm` files of 31 Oct and 14 Nov 2024 (cut down): MARINE's Q2 meeting was listed on the 31st.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nse_bm");
+        let files: Vec<PathBuf> = ["20241031.txt", "20241114.txt", "not-a-day.txt"].iter().map(|f| dir.join(f)).collect();
+        let got = results_meetings(&files);
+        let marine = &got["MARINE"];
+        assert_eq!(marine.len(), 1);
+        assert_eq!((marine[0].listed, marine[0].day), (days_from_civil(2024, 10, 31), days_from_civil(2024, 11, 12)));
+        assert!(marine[0].purpose.contains("period ended September 30, 2024"));
+        assert_eq!(got["SAHAJ"][0].day, days_from_civil(2024, 11, 25), "the re-scheduled day NSE lists");
+        assert!(!got.contains_key("ASHOKLEY"), "a dividend meeting is no results day");
+        assert!(got.contains_key("INGERRAND") && got.contains_key("SHIRPUR-G"));
+    }
+
+    #[test]
     fn bands_read_by_header() {
         let text = "Symbol,Series,Security Name,Band,Remarks\nRELIANCE,EQ,Reliance Industries Ltd,No Band,\nTINY,BE,\"Tiny, Ltd\",5,\nGSEC1,GS,Some bond,2,\n";
         let b = parse_bands(text);
@@ -2851,6 +2982,65 @@ pub(crate) mod tests {
         z.write_all(text.as_bytes()).unwrap();
         z.finish().unwrap();
         buf.into_inner()
+    }
+
+    /// Sector seasonality's groups worked back before NSE's first day from the members'
+    /// older closes (sector_season.rs): four IT stocks, three with the broker's days
+    /// before, one whose join steps in its overlap (left out); kept until a day is read.
+    #[test]
+    fn groups_are_worked_back_from_their_members_older_days() {
+        let root = std::env::temp_dir().join(format!("tradoor-bhav-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let b = Bhavcopy::open(&root, Exch::Nse, "2018-01-01").unwrap();
+        let head = "SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN,\n";
+        let d1 = days_from_civil(2018, 1, 1);
+        let stocks = [("TCS", "INE1", 100.0), ("INFY", "INE2", 200.0), ("HCLTECH", "INE3", 300.0), ("WIPRO", "INE4", 400.0)];
+        let nse = |k: usize, day: i64| stocks[k].2 + (day - d1) as f64 + k as f64 * (day - d1) as f64 * 0.5;
+        let write_days = |b: &Bhavcopy, days: std::ops::Range<i64>| {
+            for day in days {
+                let rows: String = stocks.iter().enumerate().map(|(k, (t, isin, _))| { let c = nse(k, day); format!("{t},EQ,{c},{c},{c},{c},{c},{c},1000,1,x,1,{isin},\n") }).collect();
+                let path = b.day_path(day, "zip");
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, zip_of("cm.csv", &format!("{head}{rows}"))).unwrap();
+            }
+        };
+        write_days(&b, d1..d1 + 8);
+        *b.listing.write().unwrap() = b.rebuild().unwrap();
+        assert_eq!(b.first_day("SEC_INFORMATION_TECHNOLOGY_SX"), Some((d1 + 1) * DAY), "the kept index: from its stocks' second day");
+        // The broker's: TCS, INFY, HCLTECH from 40 days before, at half NSE's level, each up 1% a day
+        // until NSE's first; WIPRO's with a 10% step in its overlap, so not joined.
+        let older = crate::dhan_daily::DhanDaily::open(&root);
+        let dhan = |t: i64, close: f64| Candle { open_time: t * DAY, open: close, high: close, low: close, close, volume: 1.0, ..Default::default() };
+        for (k, (t, _, _)) in stocks.iter().enumerate() {
+            let bars: Vec<Candle> = (d1 - 40..d1 + 8)
+                .map(|day| {
+                    let c = if day >= d1 { nse(k, day) / 2.0 } else { nse(k, d1) / 2.0 / 1.01f64.powi((d1 - day) as i32) };
+                    dhan(day, if k == 3 && day >= d1 + 3 { c * 1.1 } else { c })
+                })
+                .collect();
+            older.write(&format!("{t}_NS"), &bars).unwrap();
+        }
+        let back = crate::sector_season::groups_back(&b, &older);
+        let it = &back["SEC_INFORMATION_TECHNOLOGY_SX"];
+        // Month ends: the first day worked out (23 Nov 2017), 30 Nov, 31 Dec, and 1 Jan, the level the kept index starts from.
+        assert_eq!(it.iter().map(|p| p.0).collect::<Vec<_>>(), [d1 - 39, days_from_civil(2017, 11, 30), days_from_civil(2017, 12, 31), d1]);
+        assert!((it[3].1 - GROUP_BASE).abs() < 1e-9);
+        // Every day before NSE's first, three stocks each up 1% (WIPRO's join refused: no move counted): 1% a day,
+        // to the paisa the broker's closes are kept to. WIPRO's 10% step joined would make it ~3.5% on 1 Jan.
+        assert!((it[2].1 / it[3].1 * 1.01 - 1.0).abs() < 2e-4, "{it:?}");
+        assert!((it[0].1 / it[3].1 / 1.01f64.powi(-39) - 1.0).abs() < 2e-3, "{it:?}");
+        let (joined, was) = crate::sector_season::with_back(Some(&back), "SEC_INFORMATION_TECHNOLOGY_SX", b.daily_closes("SEC_INFORMATION_TECHNOLOGY_SX"));
+        assert!(was && joined.windows(2).all(|w| w[0].0 < w[1].0) && joined[3].0 == d1 && joined[4].0 == d1 + 1, "{joined:?}");
+        // Kept: asked again, the same; the broker's bars moving on within the half hour, the same.
+        assert!(Arc::ptr_eq(&back, &crate::sector_season::groups_back(&b, &older)));
+        older.write("WIPRO_NS", &[dhan(d1 - 1, 1.0)]).unwrap();
+        assert!(Arc::ptr_eq(&back, &crate::sector_season::groups_back(&b, &older)));
+        // A new day read: worked out again.
+        write_days(&b, d1 + 8..d1 + 9);
+        *b.listing.write().unwrap() = b.rebuild().unwrap();
+        b.generation.fetch_add(1, Ordering::Relaxed);
+        assert!(!Arc::ptr_eq(&back, &crate::sector_season::groups_back(&b, &older)));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

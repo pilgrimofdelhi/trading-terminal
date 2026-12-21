@@ -3,11 +3,15 @@
  * works out its rows: lib/stock-info, lib/info-fields). Loaded with the first
  * stock chart that shows it, not with the page.
  */
-import { For, Show } from 'solid-js';
+import { createResource, For, Show } from 'solid-js';
 import type { Health } from '../lib/holdings';
 import { Icon } from '../lib/icons';
 import { tl } from '../lib/i18n';
+import { shownFacts } from '../lib/info-fields';
+import { authHeaders } from '../lib/owner';
 import { classLine, type Fact } from '../lib/stock-info';
+import { volFact, volRowOf } from '../lib/vol-fact';
+import { doc } from '../workspace/store';
 
 export default function StockInfoBox(props: {
   health: Health;
@@ -18,6 +22,18 @@ export default function StockInfoBox(props: {
   style: Record<string, string>;
   onHide(): void;
 }) {
+  // The volatility forecast's row (lib/vol-fact), the server owner's: read here, so the page carries none of it,
+  // and placed and switched as every row is (lib/info-fields).
+  const [vol] = createResource(() => props.health.market, (m) => volRowOf(m, authHeaders()));
+  const rows = () => {
+    const v = vol.latest;
+    if (!v || v.market !== props.health.market) return props.rows;
+    // After ATR, its neighbour, where the box's own order is kept; a placed order sorts it anyway.
+    const rows = [...props.rows];
+    const at = rows.findIndex((r) => r.label === 'ATR');
+    rows.splice(at < 0 ? rows.length : at + 1, 0, volFact(v));
+    return shownFacts(rows, doc.infoBox);
+  };
   return (
     <div class="stock-info" style={props.style} onPointerDown={(e) => e.stopPropagation()}>
       <div class="si-head">
@@ -35,7 +51,7 @@ export default function StockInfoBox(props: {
           <Icon name="close" size={9} />
         </button>
       </div>
-      <For each={props.rows}>
+      <For each={rows()}>
         {(f) => (
           <div class="si-row" data-tip={f.tip}>
             <span>{tl(f.label)}</span>

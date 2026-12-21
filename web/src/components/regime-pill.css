@@ -1,0 +1,19 @@
+/* The market regime pill (components/RegimePill): theme variables only. */
+.rg-pill { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 10px; border: 1px solid; font: inherit; font-size: .6875rem; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.rg-pill.rg-bull { color: var(--bull-ink); border-color: color-mix(in oklab, var(--bull) 45%, transparent); background: color-mix(in oklab, var(--bull) 12%, var(--surface)); }
+.rg-pill.rg-warn { color: var(--warn-ink); border-color: color-mix(in oklab, var(--warn) 45%, transparent); background: color-mix(in oklab, var(--warn) 12%, var(--surface)); }
+.rg-pill.rg-bear { color: var(--bear-ink); border-color: color-mix(in oklab, var(--bear) 45%, transparent); background: color-mix(in oklab, var(--bear) 12%, var(--surface)); }
+.rg-pill:hover { background: color-mix(in oklab, currentColor 16%, var(--surface)); }
+.rg-pill:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.rg-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+
+/* The Trade Plan's regime line (components/RegimeSize). */
+.rg-size { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; padding: 4px 10px; font-size: .6875rem; color: var(--muted); border-top: 1px solid var(--border); }
+.rg-size-name { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: none; font: inherit; font-weight: 600; cursor: pointer; }
+.rg-size.rg-bull .rg-size-name { color: var(--bull-ink); }
+.rg-size.rg-warn .rg-size-name { color: var(--warn-ink); }
+.rg-size.rg-bear .rg-size-name { color: var(--bear-ink); }
+.rg-size-name:hover { text-decoration: underline; }
+.rg-size-switch { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: var(--text); cursor: pointer; white-space: nowrap; }
+.rg-size-switch input { margin: 0; accent-color: var(--primary); }
+.rg-size-problem { flex-basis: 100%; color: var(--bear-ink); }

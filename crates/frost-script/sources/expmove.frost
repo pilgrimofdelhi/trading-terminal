@@ -1,0 +1,19 @@
+// Expected move (volatility forecast)
+// How far this stock normally moves in a session: a band one forecast σ
+// either side of the close before it, from the Stonky server's volatility
+// forecast (a HAR model of each stock's own day-to-day volatility, worked out
+// after each close; its last band is the session ahead). About two sessions in
+// three close inside it; a close well outside is an unusual day. NSE stocks
+// on charts of a day or shorter, for the server's owner; nothing elsewhere.
+// As a script: close("expmove") is the session's σ in percent, and
+// volume("expmove") the close it is around.
+input mult = 1 min 0.5 max 3 step 0.5 "Width (× a normal move)"
+input shade = alpha(themeneutral, 0.1) "Band"
+input edge = alpha(themeneutral, 0.55) "Edges"
+
+sigma = interval <= 86400000 ? close("expmove") : na
+around = volume("expmove")
+title("Expected move ±" + str(mult) + "σ")
+plot(around * (1 + mult * sigma / 100), "Upper", edge, 1, steps)
+plot(around * (1 - mult * sigma / 100), "Lower", edge, 1, steps)
+fill("Upper", "Lower", shade)
