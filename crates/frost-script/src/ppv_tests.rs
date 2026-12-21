@@ -86,7 +86,7 @@ fn base(n: usize) -> (Vec<f64>, Vec<f64>) {
 #[test]
 fn it_reads_as_a_built_in_with_its_settings_in_plain_words() {
     let d = describe(src()).unwrap_or_else(|e| panic!("{e}"));
-    assert!(d.own_pane && d.band && d.draws && !d.strategy, "on the price chart's foot unless asked");
+    assert!(d.own_pane && !d.band && d.draws && !d.strategy, "in a pane of its own unless asked for the price chart");
     assert!(d.inputs.len() <= MAX_INPUTS);
     assert!(d.inputs.iter().all(|i| i.label.len() <= MAX_TITLE));
 }
@@ -238,10 +238,10 @@ fn a_bull_snort_is_three_times_the_average_closing_high_and_up() {
     let out = go(&d, &inputs, &[]);
     assert_eq!(snorts(&out), vec![11.0]);
     assert_eq!(out.labels.iter().find(|l| l.text == "■").unwrap().color, ink("themespark"));
-    // Across the whole price chart, where it starts: half as strong as in its own pane.
-    assert!(out.backgrounds.iter().any(|b| b[11] == faded("themespark", 0.05)));
-    let own = go(&d, &settings(&[("snortLen", 10.0), ("snortBg", 1.0), ("showOn", 1.0)]), &[]);
-    assert!(own.backgrounds.iter().any(|b| b[11] == faded("themespark", 0.1)));
+    // In its own pane, where it starts: full strength; across the whole price chart, half.
+    assert!(out.backgrounds.iter().any(|b| b[11] == faded("themespark", 0.1)));
+    let band = go(&d, &settings(&[("snortLen", 10.0), ("snortBg", 1.0), ("showOn", 0.0)]), &[]);
+    assert!(band.backgrounds.iter().any(|b| b[11] == faded("themespark", 0.05)));
     // Closing low in its range: none.
     d.high[11] = 106.0; // close at 38%
     assert!(snorts(&go(&d, &inputs, &[])).is_empty());
@@ -253,15 +253,17 @@ fn power_volume_shades_a_big_move_on_big_volume() {
     c[4] = 106.0;
     c[5] = 99.0;
     let v = vec![600_000.0; 6];
-    let out = go(&days(&c, &v, DAY), &settings(&[]), &[]);
+    // Off unless asked.
+    assert!(go(&days(&c, &v, DAY), &settings(&[]), &[]).backgrounds.iter().all(|b| b.iter().all(|c| *c == 0)));
+    let out = go(&days(&c, &v, DAY), &settings(&[("showPower", 1.0), ("showOn", 0.0)]), &[]);
     let bg = out.backgrounds.iter().find(|b| b.iter().any(|c| *c != 0)).expect("a band");
     assert_eq!(bg[4], faded("themebull1", 0.07), "faint across the price chart");
     assert_eq!(bg[5], faded("themebear1", 0.07));
     assert_eq!(bg[3], 0);
-    let own = go(&days(&c, &v, DAY), &settings(&[("showOn", 1.0)]), &[]);
+    let own = go(&days(&c, &v, DAY), &settings(&[("showPower", 1.0)]), &[]);
     let bg = own.backgrounds.iter().find(|b| b.iter().any(|c| *c != 0)).expect("a band");
-    assert_eq!((bg[4], bg[5]), (faded("themebull1", 0.14), faded("themebear1", 0.14)), "in its own pane as before");
-    let ups = go(&days(&c, &v, DAY), &settings(&[("powerDown", 0.0)]), &[]);
+    assert_eq!((bg[4], bg[5]), (faded("themebull1", 0.14), faded("themebear1", 0.14)), "in its own pane");
+    let ups = go(&days(&c, &v, DAY), &settings(&[("showPower", 1.0), ("powerDown", 0.0)]), &[]);
     assert!(ups.backgrounds.iter().all(|b| b[5] == 0));
 }
 

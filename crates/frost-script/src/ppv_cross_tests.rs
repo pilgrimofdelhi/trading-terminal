@@ -210,7 +210,7 @@ fn check(d: &Series, tag: &str) -> [usize; 8] {
     // The bars' colours, Q and Y, Bull Snort's square and its shade, power volume's.
     for (choice, look) in [(0.0, 5), (1.0, 10), (2.0, 20)] {
         let w = want(d, look);
-        let out = go(d, &settings(&[("lookback", choice), ("hvMode", 2.0), ("snortBg", 1.0)]));
+        let out = go(d, &settings(&[("lookback", choice), ("hvMode", 2.0), ("snortBg", 1.0), ("showPower", 1.0), ("showOn", 0.0)]));
         let colours = out.plots.iter().find(|p| p.title == "Volume").unwrap().colors.clone().unwrap();
         for i in 0..n {
             let expect = if w.ppv[i] {

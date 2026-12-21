@@ -19,16 +19,17 @@
 // - Bull Snort (Oliver Kell): volume 3 × its 50-day average or more, a close
 //   in the top 35% of the day's range and above the day before's: a small
 //   purple square under the bar, and a faint purple background if asked.
-// - Power volume: over 5 lakh shares on a 5% move: a faint up or down band.
+// - Power volume: over 5 lakh shares on a 5% move: a faint up or down band,
+//   off unless asked ("Background on big moves").
 // - Table: relative volume, today's turnover and its average in ₹ crore, the
 //   up/down volume ratio, and, on the daily chart while NSE is open (09:15 to
 //   15:30 IST, by close("clock"), the page's time now), the projected volume
 //   (so far ÷ the share of the session gone) and its relative volume.
-// - Where: along the foot of the price chart, where the chart's own volume
-//   bars stand and as tall (Settings, Volume height), on a scale of its own;
-//   the chart's own volume bars give way while it is there. Or a pane of its
-//   own ("Show on", the last setting). On the price chart the table stands in
-//   its corner and the bands shade it whole, fainter, behind the candles.
+// - Where: a pane of its own, or ("Show on", the last setting) along the foot
+//   of the price chart, where the chart's own volume bars stand and as tall
+//   (Settings, Volume height), on a scale of its own; the chart's own volume
+//   bars give way while it is there, its table stands in the price chart's
+//   corner and the bands shade it whole, fainter, behind the candles.
 // Colours are the theme's (Settings, Theme, Indicator colours).
 input upBy = "Previous close" from "Previous close", "Open" "Up day: close above"
 input maLen = 50 min 2 max 500 "Average length"
@@ -46,7 +47,7 @@ input showSnort = true "Bull Snort square"
 input snortMult = 3 min 1 max 20 step 0.5 "Bull Snort: × average"
 input snortLen = 50 min 2 max 500 "Bull Snort: average length"
 input snortBg = false "Bull Snort background"
-input showPower = true "Power volume background"
+input showPower = false "Background on big moves (power volume)"
 input powerShares = 500000 min 0 max 1000000000 step 10000 "Power volume: shares over"
 input powerMove = 5 min 0.5 max 50 step 0.5 "Power volume: move % at least"
 input powerDown = true "Power volume: down days too"
@@ -66,7 +67,7 @@ input showUd = true "Table: up/down volume ratio"
 input udLen = 50 min 5 max 500 "Up/down ratio: days"
 input showProj = true "Table: projected volume (live)"
 // Last, so settings saved before it read as they did.
-input showOn = "Price chart (bottom)" from "Price chart (bottom)", "Own pane" "Show on"
+input showOn = "Own pane" from "Price chart (bottom)", "Own pane" "Show on"
 pane own
 volumeband(showOn == "Price chart (bottom)")
 
