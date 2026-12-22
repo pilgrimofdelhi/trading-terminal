@@ -52,6 +52,7 @@ const TYPE_ART: Record<number, readonly [string, string?]> = {
   9: ['M5 9a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM11 4a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM17 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0z'],
   10: ['M3 7v5M.5 9.5h5M9 2v5M6.500 4.500h5M15 6v5M12.500 8.500h5'],
   11: ['M1 11h5M12 3h5M6 7h6', 'M9 4l3 3-3 3-3-3z'],
+  12: ['', 'M1 8h2v5H1zM4.500 1h7.500v12H4.500zM13.500 6H17v7h-3.500z'],
 };
 
 /** A list of a few, shown as a picture of the one picked, as TradingView's: the browser's own list lies over it, unseen. */
@@ -485,7 +486,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
       return t && `${tl(t[1])}: ${tl(t[2])}`;
     };
     // A histogram drawn as a line takes a width, and a line style; columns take neither, a histogram a width alone.
-    const widthShown = (r: StylePlot) => (r.drawn ? drawn() !== 7 && (!r.noWidth || r.drawn === 7) : !r.noWidth);
+    const widthShown = (r: StylePlot) => (r.drawn ? drawn() !== 7 && drawn() !== 12 && (!r.noWidth || r.drawn === 7) : !r.noWidth);
     const patternShown = (r: StylePlot) => !r.noPattern && !painted()?.includes(r.label) && (!r.drawn || isLineType(drawn()));
     return (
       <Show when={row()}>

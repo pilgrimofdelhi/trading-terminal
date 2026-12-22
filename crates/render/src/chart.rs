@@ -3504,23 +3504,19 @@ impl Chart {
                 // Drawn as another type where the reader picked one: each bar in its up or down colour still, whole
                 // for a line (a faint line is lost among the candles), as it is for bars.
                 let picked = self.styles.of("volume", "bars");
-                if let Some(ty) = picked.kind.filter(|k| *k != PlotType::Columns) {
+                let column = self.column(dpr);
+                let by_volume = picked.kind.filter(|k| *k == PlotType::VolumeColumns).and_then(|_| self.volume_columns(i0, i1, dpr));
+                {
+                    let ty = picked.kind.unwrap_or(PlotType::Columns);
                     let values: Vec<Option<f64>> = (0..=i1).map(|i| self.bar(i).map(|b| b.volume)).collect();
                     let ink = |i: usize, _: f64| {
                         let b = self.bar(i)?;
                         let c = if b.close >= b.open { up } else { down };
-                        Some(if ty.is_bars() { c } else { c.with_alpha(255) }).map(|c| if b.live { c.faded(0x80) } else { c })
+                        Some(match (ty.is_bars(), b.live) { (true, true) => c.with_alpha(0x25), (true, false) => c, (false, true) => c.with_alpha(255).faded(0x80), (false, false) => c.with_alpha(255) })
                     };
                     let (x, y, turned) = (|i: usize| self.time.x(i as f64) as f32, |v: f64| top + h * (1.0 - (v / max_vol) as f32), |_: usize| false);
-                    let plotting = crate::plots::Plotting { x: &x, y: &y, ink: &ink, turned: &turned, base: floor, body: body / 0.7, width: picked.width.unwrap_or(1.5), pattern: picked.pattern.unwrap_or(Pattern::Solid), cut: None };
+                    let plotting = crate::plots::Plotting { x: &x, y: &y, ink: &ink, turned: &turned, base: floor, column, by_volume: by_volume.as_deref(), ground: t.background, width: picked.width.unwrap_or(1.5), pattern: picked.pattern.unwrap_or(Pattern::Solid), cut: None };
                     crate::plots::paint(f, ty, &values, i0, i1, &plotting);
-                }
-                for i in (i0..=i1).filter(|_| picked.kind.is_none_or(|k| k == PlotType::Columns)) {
-                    let Some(b) = self.bar(i) else { continue };
-                    let y = top + h * (1.0 - (b.volume / max_vol) as f32);
-                    let base = if b.close >= b.open { up } else { down };
-                    let x = f.snap(self.time.x(i as f64) as f32);
-                    f.crisp_rect(x - body / 2.0, y, body, floor - y, if b.live { base.with_alpha(0x25) } else { base });
                 }
             }
         }
@@ -3705,7 +3701,7 @@ impl Chart {
                 let own = self.styles.of(&study.id, line.key);
                 // Drawn as the reader picked: a line as columns, a histogram as a line.
                 if let Some(ty) = self.picked_type(&study.id, line).filter(|_| !own.off) {
-                    self.paint_typed(f, pane, study, line, (index, li), ty, (i0, far), body);
+                    self.paint_typed(f, pane, study, line, (index, li), ty, (i0, far));
                     continue;
                 }
                 match (line.kind, line.style) {
@@ -3716,7 +3712,7 @@ impl Chart {
                         let own_colour = (study.kind == StudyKind::Formula).then(|| own.color.or_else(|| line.rgba.filter(|c| *c > 2).map(|c| self.ink(c))).or_else(|| line.color.and_then(Color::parse))).flatten();
                         let bars = line.bar_rgba.as_deref().filter(|_| own.color.is_none());
                         let cut = study.art.as_ref().is_some_and(|a| a.clip && !pane.scale.invert).then(|| (pane.scale.untransform(pane.scale.range.0), pane.scale.untransform(pane.scale.range.1)));
-                        self.paint_histogram(f, &pane.scale, &line.values, i0, i1, body, &study.id, own_colour, bars, cut);
+                        self.paint_histogram(f, &pane.scale, &line.values, i0, i1, &study.id, own_colour, bars, cut);
                     }
                     (LineType::Line, LineStyle::None) => {}
                     // Pine's area: shaded to 0 and its line along the edge, each stretch in its later bar's colour,
@@ -4541,10 +4537,23 @@ impl Chart {
         }
     }
 
+    /// A column's width on this chart, in page pixels.
+    fn column(&self, dpr: f32) -> f32 {
+        crate::plots::column_width(self.time.bar_spacing as f32 * dpr) / dpr
+    }
+
+    /// Bars `i0..=i1`'s columns as wide as their volume, in page pixels: a typical bar's a plain column.
+    fn volume_columns(&self, i0: usize, i1: usize, dpr: f32) -> Option<Vec<f32>> {
+        let slot = self.time.bar_spacing as f32 * dpr;
+        let sizing = volume_candles::Sizing { slot, plain: crate::plots::column_width(slot), size: 1.0, exaggeration: 1.0 };
+        let widths = volume_candles::widths(i0, i1, sizing, volume_candles::Reference::Visible, |i| self.bar(i).map(|b| b.volume))?;
+        Some(widths.into_iter().map(|w| w / dpr).collect())
+    }
+
     /// A study's line drawn as the type the reader picked for it (`plots::paint`), in the colours it has:
     /// bar by bar where its study colours it so, a histogram's above 0 and below.
     #[allow(clippy::too_many_arguments)]
-    fn paint_typed(&self, f: &mut Frame, pane: &PaneView, study: &ComputedStudy, line: &tradoor_core::studies::StudyLine, (index, li): (usize, usize), ty: PlotType, (i0, i1): (usize, usize), body: f32) {
+    fn paint_typed(&self, f: &mut Frame, pane: &PaneView, study: &ComputedStudy, line: &tradoor_core::studies::StudyLine, (index, li): (usize, usize), ty: PlotType, (i0, i1): (usize, usize)) {
         let own = self.styles.of(&study.id, line.key);
         let scale = &pane.scale;
         let bars = line.bar_rgba.as_deref().filter(|_| own.color.is_none());
@@ -4567,7 +4576,8 @@ impl Chart {
         let base = if zero.is_finite() { zero.clamp(pane.plot.y - 1.0, pane.plot.bottom() + 1.0) } else { pane.plot.bottom() };
         let cut = study.art.as_ref().is_some_and(|a| a.clip && !scale.invert).then(|| (scale.untransform(scale.range.0), scale.untransform(scale.range.1)));
         let (x, y, turned) = (|i: usize| self.time.x(i as f64) as f32, |v: f64| scale.y(v) as f32, |i: usize| self.turned(line.style, i));
-        let plotting = crate::plots::Plotting { x: &x, y: &y, ink: &ink, turned: &turned, base, body, width: own.width.unwrap_or(line.width), pattern: own.pattern.unwrap_or(line.pattern), cut };
+        let by_volume = (ty == PlotType::VolumeColumns).then(|| self.volume_columns(i0, i1, f.dpr)).flatten();
+        let plotting = crate::plots::Plotting { x: &x, y: &y, ink: &ink, turned: &turned, base, column: self.column(f.dpr), by_volume: by_volume.as_deref(), ground: self.theme.background, width: own.width.unwrap_or(line.width), pattern: own.pattern.unwrap_or(line.pattern), cut };
         crate::plots::paint(f, ty, &line.values, i0, i1, &plotting);
     }
 
@@ -4575,9 +4585,9 @@ impl Chart {
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     /// `cut`, a `clipspikes` scale's span: a bar past it stops at its edge, unmarked; its figure is still its own.
-    fn paint_histogram(&self, f: &mut Frame, scale: &PriceScale, values: &[Option<f64>], i0: usize, i1: usize, body: f32, owner: &str, color: Option<Color>, bars: Option<&[u32]>, cut: Option<(f64, f64)>) {
+    fn paint_histogram(&self, f: &mut Frame, scale: &PriceScale, values: &[Option<f64>], i0: usize, i1: usize, owner: &str, color: Option<Color>, bars: Option<&[u32]>, cut: Option<(f64, f64)>) {
         let zero = scale.y(0.0) as f32;
-        let w = (body * 0.7).max(1.0 / f.dpr);
+        let w = self.column(f.dpr);
         let (above, below) = self.histogram_inks(owner, color);
         for (i, v) in values.iter().enumerate().take(i1.saturating_add(1)).skip(i0) {
             let Some(v) = *v else { continue };

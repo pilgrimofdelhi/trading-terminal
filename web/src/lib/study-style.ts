@@ -32,6 +32,7 @@ export const PLOT_TYPES: readonly (readonly [code: number, name: string, tip: st
   [5, 'Area', 'A line with the space down to zero shaded, joined across bars that have none'],
   [6, 'Area with breaks', 'A line with the space down to zero shaded, with a gap where a bar has none'],
   [7, 'Columns', 'A wide bar from zero to each value, as volume is drawn'],
+  [12, 'Columns by volume', 'Columns as wide as the volume, like volume candles: heavy days much wider, quiet ones thinner'],
   [8, 'Histogram', 'A thin bar from zero to each value, as thick as the plot’s width'],
   [9, 'Circles', 'A dot on each value, nothing between them'],
   [10, 'Cross', 'A cross on each value, nothing between them'],

@@ -648,7 +648,10 @@ async function barShare(page) {
     g.drawImage(img, 0, 0);
     const { data, width, height } = g.getImageData(0, 0, img.width, img.height);
     const at = (x, y) => (y * width + x) * 4;
-    const bg = at(0, height - 1);
+    // The commonest colour of the top rows: over the bars, where a foot's pixel may be in one.
+    const seen = new Map();
+    for (let y = 0; y < 6; y++) for (let x = 0; x < width; x++) { const i = at(x, y); const k = data[i] * 65536 + data[i + 1] * 256 + data[i + 2]; seen.set(k, [(seen.get(k)?.[0] ?? 0) + 1, i]); }
+    const bg = [...seen.values()].sort((a, b) => b[0] - a[0])[0][1];
     const out = [];
     const gaps = [];
     for (let x = 0; x < width; x++) {
@@ -2263,6 +2266,13 @@ async function plotTypes(browser) {
     await page.mouse.move(5, 5);
     const line = await page.screenshot({ clip: foot, ...(dir ? { path: shotPath('volume-line') } : {}) });
     check('plot types: the chart\'s volume as a line changes the foot of the price pane', Buffer.compare(before, line) !== 0);
+    await page.evaluate(() => document.querySelectorAll('.study-settings').forEach((e) => (e.style.visibility = '')));
+    await typeOf(page, 'bars').selectOption('12');
+    await settle(page);
+    await page.evaluate(() => document.querySelectorAll('.study-settings').forEach((e) => (e.style.visibility = 'hidden')));
+    await page.mouse.move(5, 5);
+    const byVolume = await page.screenshot({ clip: foot, ...(dir ? { path: shotPath('volume-by-volume') } : {}) });
+    check('plot types: and as columns by volume, unlike its plain columns or the line', Buffer.compare(before, byVolume) !== 0 && Buffer.compare(line, byVolume) !== 0);
     check('plot types: no page errors with the chart\'s volume', errors.length === 0, errors.join(' | '));
     await context.close();
   }
