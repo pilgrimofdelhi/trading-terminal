@@ -733,6 +733,8 @@ function install(chartBg) {
         if (empty && !el.placeholder) continue;
         const cs = getComputedStyle(el, empty ? '::placeholder' : null);
         const c = rgba(cs.color);
+        // Typed in see-through letters over the same words in their colours (ColouredText): those were measured above.
+        if (!empty && c[3] === 0 && el.parentElement.querySelector(':scope > .mk-words')) continue;
         const fg = over([c[0], c[1], c[2], c[3] * opacityOf(el)], bg);
         out.push({ id: idOf(el), kind: empty ? 'placeholder' : 'text', sig: sig(el, root), text: (empty ? el.placeholder : el.tagName === 'SELECT' ? el.selectedOptions[0]?.textContent ?? '' : el.value).slice(0, 40), fg: hex(fg), bg: hex(bg), ratio: +ratio(fg, bg).toFixed(2), large: false, st: stateOf(el) ?? state });
       }

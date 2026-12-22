@@ -248,6 +248,8 @@ function inspect(rootSel) {
           const b = rects[j];
           const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
           const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          // A coloured text's field lies over the same words in their colours on purpose (ColouredText).
+          if (kids[j].matches('textarea') && kids[i].matches('.mk-words, .mk-held')) continue;
           if (w > 2 && h > 2) raw.push({ kind: 'overlap', el: kids[j], px: Math.round(Math.min(w, h)), with: sig(kids[i]) });
         }
     }
