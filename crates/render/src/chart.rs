@@ -396,12 +396,25 @@ struct BarMark {
     trade: Option<TradeLook>,
 }
 
+impl BarMark {
+    /// The middle of a trade's tag: at the end of its box towards its candle, its figures beyond.
+    fn tag_y(&self) -> f32 {
+        self.trade.as_ref().map_or(self.y, |k| if k.buy { self.y - (self.h - k.side) / 2.0 } else { self.y + (self.h - k.side) / 2.0 })
+    }
+}
+
 /// How a trade's mark is drawn, past what every bar mark has.
 struct TradeLook {
     buy: bool,
     /// On paper: outlined, never filled as a real one is.
     paper: bool,
-    /// The label's words fit; else its arrow alone.
+    /// The letter on its round tag; none for an arrow.
+    letter: Option<&'static str>,
+    /// How wide and high the tag or the arrow is.
+    side: f32,
+    /// Another tag lies over most of it: its letter would show through.
+    covered: bool,
+    /// Its figures are written by it.
     words: bool,
     /// The candle's end it belongs to: a line runs to it where the mark stands off.
     from: f32,
@@ -409,7 +422,6 @@ struct TradeLook {
 
 /// A trade's arrow, and how far a label's point reaches towards its candle.
 const TRADE_ARROW: f32 = 9.0;
-const TRADE_POINT: f32 = 4.0;
 
 /// The shapes a bar mark's symbol is drawn as, crisp at any size; any other text is written.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1749,9 +1761,9 @@ impl Chart {
         marks
     }
 
-    /// The reader's trades as marks: a buy under its candle, a sell over it, a label pointing at it, or an arrow
-    /// alone where the next one's label would touch it (by the bars between them, so it holds while the chart is
-    /// moved). Each clear of the candles it stands over, of the scripts' marks in `out`, and of the event discs.
+    /// The reader's trades as marks: a buy under its candle, a sell over it, a round tag with its letter (or an
+    /// arrow), and the figures asked for beyond it unless the next one's would touch them (by the bars between them,
+    /// so it holds while the chart is moved). Each clear of the candles it stands over, of the scripts' marks in `out`, and of the event discs.
     fn trade_marks_on(&self, price: &PaneView, out: &mut Vec<BarMark>) {
         let marks = self.trades_on_bars();
         if marks.is_empty() {
@@ -1760,26 +1772,28 @@ impl Chart {
         let (t, style, plot) = (&self.theme, &self.trade_style, price.plot);
         let spacing = self.time.bar_spacing.max(0.5) as f32;
         let size = (t.font_px - 1.0).max(8.0);
+        // A little smaller where the bars are close, so that a run of tags hides less.
+        let side = if style.arrows { TRADE_ARROW } else { (t.font_px * 2.0).clamp(20.0, 30.0) * (spacing / 8.0).clamp(0.75, 1.0) }.round();
         let labels: Vec<(String, f32)> = marks
             .iter()
             .map(|m| {
-                let text = m.label(style);
-                let w = glyphs::cells(&text) * self.char_width * size / t.font_px + 10.0;
+                let text = m.figures(style);
+                let w = glyphs::cells(&text) * self.char_width * size / t.font_px + 4.0;
                 (text, w)
             })
             .collect();
         let fits = |i: usize| {
             let clear = |j: &usize| marks[*j].bar == marks[i].bar || marks[*j].buy != marks[i].buy || marks[*j].bar.abs_diff(marks[i].bar) as f32 * spacing >= (labels[i].1 + labels[*j].1) / 2.0 + 3.0;
             // By bar, four a bar at most: the nearest on the same side stands within a few places either way.
-            !style.arrows && (i.saturating_sub(7)..(i + 8).min(marks.len())).all(|j| clear(&j))
+            !labels[i].0.is_empty() && (i.saturating_sub(7)..(i + 8).min(marks.len())).all(|j| clear(&j))
         };
-        let widest = labels.iter().map(|(_, w)| *w).fold(TRADE_ARROW, f32::max);
+        let widest = labels.iter().map(|(_, w)| *w).fold(side, f32::max);
         let (i0, i1) = self.visible_indices(f64::from((widest / 2.0 / spacing).ceil()) + 1.0);
         let scripts = out.len();
         let discs: Vec<(f32, f32)> = self.event_places(price).into_iter().map(|(_, x, y)| (x, y - EVENT_R - 1.0)).collect();
         for (i, m) in marks.iter().enumerate().filter(|(_, m)| m.bar >= i0 && m.bar <= i1) {
             let words = fits(i);
-            let (w, h) = if words { (labels[i].1.round(), (size * 1.3 + 3.0).round() + TRADE_POINT) } else { (TRADE_ARROW, TRADE_ARROW) };
+            let (w, h) = if words { (labels[i].1.round().max(side), side + (size * 1.25).round()) } else { (side, side) };
             let x = self.time.x(m.bar as f64) as f32;
             let reach = ((w / 2.0 + 1.0) / spacing).ceil().min(24.0) as usize;
             let edge = |i: usize| {
@@ -1801,7 +1815,7 @@ impl Chart {
             }
             let mut top = if m.buy { far + 3.0 } else { far - 3.0 - h };
             for _ in 0..out.len() {
-                // Arrows crowded together may lie over each other sideways: a pile of them would leave its candles.
+                // Tags crowded together may lie over each other sideways: a pile of them would leave its candles.
                 let hit = out.iter().enumerate().find(|(k, o)| {
                     let near = if *k >= scripts && !words { 1.0 } else { (o.w + w) / 2.0 + 1.0 };
                     (o.x - x).abs() < near && top < o.y + o.h / 2.0 + 1.0 && o.y - o.h / 2.0 < top + h + 1.0
@@ -1815,49 +1829,48 @@ impl Chart {
                 top = if m.buy { top.min(foot - h) } else { top.max(plot.y + 2.0) };
             }
             let color = if m.buy { style.buy.unwrap_or(t.bull) } else { style.sell.unwrap_or(t.bear) }.with_alpha(255);
-            let look = TradeLook { buy: m.buy, paper: m.paper, words, from: own };
+            let look = TradeLook { buy: m.buy, paper: m.paper, letter: (!style.arrows).then(|| m.letter()), side, covered: false, words, from: own };
             out.push(BarMark { x, y: top + h / 2.0, w, h, size, shape: None, glyph: labels[i].0.clone(), detail: m.detail(style), color, trade: Some(look) });
+        }
+        // Painted in order, a tag over the ones before it; the letters are all painted after.
+        for k in scripts..out.len() {
+            let under = out[k + 1..].iter().take(24).any(|o| (o.x - out[k].x).hypot(o.tag_y() - out[k].tag_y()) < side * 0.5);
+            if let Some(look) = out[k].trade.as_mut() {
+                look.covered = under;
+            }
         }
     }
 
-    /// A trade's mark: a label with a point towards its candle, or the point alone; filled, or on paper outlined.
+    /// A trade's mark: a round tag with its letter, or an arrow; filled, or on paper outlined. Its figures are on
+    /// the far side from its candle.
     fn paint_trade_mark(&self, f: &mut Frame, m: &BarMark, k: &TradeLook, plot: Rect) {
         let t = &self.theme;
         let ink = m.color.readable_on(t.background);
-        let (left, right, top, bottom) = (m.x - m.w / 2.0, m.x + m.w / 2.0, m.y - m.h / 2.0, m.y + m.h / 2.0);
+        let (r, mid) = (k.side / 2.0, m.tag_y());
+        let (top, bottom) = (mid - r, mid + r);
         // Its candle further off than the gap it keeps: a line to it.
         let (near, away) = if k.buy { (top, top - k.from) } else { (bottom, k.from - bottom) };
         if away > 7.0 {
             f.vline(m.x, k.from.min(near) + 2.0, k.from.max(near) - 2.0, 1.0, ink.faded(170));
         }
-        if !k.words {
-            let (tip, base) = if k.buy { (top, bottom) } else { (bottom, top) };
-            let (a, b, c) = ((left, base), (right, base), (m.x, tip));
-            if k.paper {
-                f.triangle(a, b, c, t.background);
-                f.stroke(&[a, b, c, a], 1.3, ink);
-            } else {
-                // Its edge in the background's colour: apart from a candle of its own colour behind it.
-                f.triangle(a, b, c, ink);
-                f.stroke(&[a, b, c, a], 1.0, t.background);
+        // Its edge in the background's colour: apart from the candles, and from a tag it lies over.
+        if let Some(letter) = k.letter {
+            f.circle(m.x, mid, r, if k.paper { ink } else { t.background });
+            f.circle(m.x, mid, r - 1.4, if k.paper { t.background } else { ink });
+            if !k.covered {
+                f.text(m.x, mid + 0.5, letter, if k.paper { ink } else { ink.letter_ink() }, Align::Center, Baseline::Middle, (k.side * 0.6).round(), None, Some(plot));
+                f.restyle_last((1.0, 0.0), crate::paint::BOLD);
             }
-            return;
-        }
-        let (y0, y1) = if k.buy { (top + TRADE_POINT, bottom) } else { (top, bottom - TRADE_POINT) };
-        let (tip, base) = if k.buy { (top, y0) } else { (bottom, y1) };
-        let (a, b, c) = ((m.x - TRADE_POINT, base), (m.x + TRADE_POINT, base), (m.x, tip));
-        if k.paper {
-            f.rect(left, y0, m.w, y1 - y0, t.background);
-            f.triangle(a, b, c, t.background);
-            let far = if k.buy { y1 } else { y0 };
-            f.stroke(&[a, (left, base), (left, far), (right, far), (right, base), b, c, a], 1.3, ink);
         } else {
-            f.rect(left - 1.0, y0 - 1.0, m.w + 2.0, y1 - y0 + 2.0, t.background);
-            f.rect(left, y0, m.w, y1 - y0, ink);
-            f.triangle(a, b, c, ink);
+            let (tip, base) = if k.buy { (top, bottom) } else { (bottom, top) };
+            let (a, b, c) = ((m.x - r, base), (m.x + r, base), (m.x, tip));
+            f.triangle(a, b, c, if k.paper { t.background } else { ink });
+            f.stroke(&[a, b, c, a], if k.paper { 1.3 } else { 1.0 }, if k.paper { ink } else { t.background });
         }
-        let text = if k.paper { ink } else { ink.ink() };
-        f.text(m.x, (y0 + y1) / 2.0 + 0.5, m.glyph.clone(), text, Align::Center, Baseline::Middle, m.size, None, Some(plot));
+        if k.words {
+            let y = if k.buy { (bottom + m.y + m.h / 2.0) / 2.0 } else { (top + m.y - m.h / 2.0) / 2.0 };
+            f.text(m.x, y, m.glyph.clone(), ink, Align::Center, Baseline::Middle, m.size, None, Some(plot));
+        }
     }
 
     /// Where each event mark sits: on the bar it fell in (the last opening at
@@ -9765,13 +9778,13 @@ mod tests {
     }
 
     #[test]
-    fn trades_are_labels_under_a_buy_and_over_a_sale_paper_in_outline_and_told_on_hover() {
+    fn trades_are_round_tags_under_a_buy_and_over_a_sale_paper_in_outline_and_told_on_hover() {
         let (mut c, day0) = daily_chart(60);
         let now = day0 + 60 * DAY;
         c.set_trades(vec![traded(day0, 30, true, false), traded(day0, 30, false, false), traded(day0, 50, true, true)], TradeStyle::default());
         let f = c.render(now).clone();
-        let words: Vec<&str> = f.texts.iter().filter(|t| t.text == "Buy" || t.text == "Sell").map(|t| t.text.as_str()).collect();
-        assert_eq!(words, ["Buy", "Sell", "Buy"]);
+        let words: Vec<&str> = f.texts.iter().filter(|t| t.text == "B" || t.text == "S").map(|t| t.text.as_str()).collect();
+        assert_eq!(words, ["B", "S", "B"]);
         let marks = c.bar_marks(&c.panes[0]);
         let price = &c.panes[0];
         let y = |v: f64| price.scale.y(v) as f32;
@@ -9779,8 +9792,8 @@ mod tests {
         assert!(marks[0].y - marks[0].h / 2.0 > y(bar.low) && marks[1].y + marks[1].h / 2.0 < y(bar.high), "the buy under its candle, the sale over it");
         assert_eq!((marks[0].x, marks[0].color, marks[1].color), (c.time.x(30.0) as f32, c.theme.bull, c.theme.bear));
         // Paper: its words in the colour, not on it.
-        let of = |i: usize| f.texts.iter().filter(|t| t.text == "Buy").nth(i).unwrap().color;
-        assert_eq!((of(0), of(1)), (c.theme.bull.ink(), c.theme.bull.readable_on(c.theme.background)));
+        let of = |i: usize| f.texts.iter().filter(|t| t.text == "B").nth(i).unwrap().color;
+        assert_eq!((of(0), of(1)), (c.theme.bull.letter_ink(), c.theme.bull.readable_on(c.theme.background)));
         // Hovered: when and at what price, never how much; and paper said to be paper.
         let (real, paper) = ((marks[0].x, marks[0].y), (marks[2].x, marks[2].y));
         c.pointer_move(real.0, real.1);
@@ -9793,34 +9806,37 @@ mod tests {
         let green = Color::hex(0x00c853);
         c.set_trades(vec![traded(day0, 30, true, false)], TradeStyle { price: true, qty: true, buy: Some(green), ..TradeStyle::default() });
         c.pointer_leave();
-        assert!(texts(&mut c).contains(&"Buy 50 @ 130.00".to_string()));
+        assert!(texts(&mut c).contains(&"50 @ 130.00".to_string()));
         assert_eq!(c.bar_marks(&c.panes[0])[0].color, green);
         c.set_trades(Vec::new(), TradeStyle::default());
-        assert!(!texts(&mut c).iter().any(|t| t.starts_with("Buy")), "off: none");
+        assert!(!texts(&mut c).iter().any(|t| t == "B" || t.contains('@')), "off: none");
     }
 
     #[test]
-    fn crowded_trades_become_arrows_before_their_labels_touch() {
+    fn crowded_trades_drop_their_figures_before_they_touch() {
         let (mut c, day0) = daily_chart(400);
         let now = day0 + 400 * DAY;
         // A buy each second day of two months, and one alone much earlier.
         let fills: Vec<TradeFill> = std::iter::once(300).chain((340..400).step_by(2)).map(|d| traded(day0, d, true, false)).collect();
-        c.set_trades(fills, TradeStyle::default());
+        c.set_trades(fills, TradeStyle { price: true, ..TradeStyle::default() });
         let look = |c: &Chart| c.bar_marks(&c.panes[0]).iter().filter_map(|m| m.trade.as_ref().map(|k| (m.x, m.w, k.words))).collect::<Vec<_>>();
         c.set_view(40.0, 2.0);
         c.render(now);
-        assert!(look(&c).iter().all(|k| k.2) && look(&c).len() > 5, "zoomed in: words");
+        assert!(look(&c).iter().all(|k| k.2) && look(&c).len() > 5, "zoomed in: figures");
         c.set_view(6.0, 2.0);
         c.render(now);
         let far = look(&c);
-        assert_eq!((far[0].2, far[1..].iter().any(|k| k.2)), (true, false), "crowded ones are arrows, the one alone keeps its word");
+        assert_eq!((far[0].2, far[1..].iter().any(|k| k.2)), (true, false), "crowded ones are tags alone, the one by itself keeps its price");
         for w in far.windows(2) {
             assert!(!w[0].2 || !w[1].2 || w[1].0 - w[0].0 > (w[0].1 + w[1].1) / 2.0, "no two labels touch");
         }
+        // Side by side, closer than half a tag: the letter of the uppermost alone.
+        c.set_trades((340..344).map(|d| traded(day0, d, true, false)).collect(), TradeStyle::default());
+        assert_eq!(c.render(now).texts.iter().filter(|t| t.text == "B").count(), 1);
         // Arrows alone, asked for.
         c.set_trades(vec![traded(day0, 300, true, false)], TradeStyle { arrows: true, ..TradeStyle::default() });
         c.render(now);
-        assert!(!look(&c)[0].2);
+        assert!(c.bar_marks(&c.panes[0])[0].trade.as_ref().is_some_and(|k| k.letter.is_none()));
     }
 
     #[test]

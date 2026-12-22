@@ -13,6 +13,8 @@ use crate::color::Color;
 
 /// India's clock ahead of UTC.
 const IST: i64 = 330 * MINUTE;
+/// NSE's and BSE's open, 09:15 IST, from the day's start in UTC.
+const OPEN: i64 = 225 * MINUTE;
 /// NSE's and BSE's close, 15:30 IST, from the day's start in UTC.
 const CLOSE: i64 = 10 * 60 * MINUTE;
 /// Hyphen-minus is too short between two dates or times.
@@ -36,7 +38,7 @@ pub struct TradeFill {
 /// How the marks are drawn (Chart settings → Trades).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TradeStyle {
-    /// Arrows alone, no words.
+    /// Arrows in place of the round tags.
     pub arrows: bool,
     pub price: bool,
     pub qty: bool,
@@ -68,7 +70,7 @@ fn day_of(at: i64) -> i64 {
 /// The bar a fill belongs to: the one it happened in. On bars shorter than a
 /// day a fill outside the session's bars (the opening auction at 09:07, the
 /// closing session after 15:30) goes to its day's first or last bar. None for
-/// a fill outside the bars held, and for one with only a date on such bars.
+/// a fill outside the bars held or in a gap of them, and for one with only a date on such bars.
 pub fn bar_of(f: &TradeFill, times: &[f64], tf: ChartTimeframe, anchor: i64) -> Option<usize> {
     let intraday = tf.approx_ms() < DAY;
     if f.dated && intraday {
@@ -84,11 +86,11 @@ pub fn bar_of(f: &TradeFill, times: &[f64], tf: ChartTimeframe, anchor: i64) -> 
         }
         // During the session, past the newest bar: its own bar is still to come.
         let to_come = after == times.len() && at.rem_euclid(DAY) < CLOSE;
-        if intraday && !to_come && same_day(i) {
+        if intraday && !to_come && same_day(i) && at.rem_euclid(DAY) >= CLOSE {
             return Some(i);
         }
     }
-    (intraday && same_day(after)).then_some(after)
+    (intraday && same_day(after) && at.rem_euclid(DAY) < OPEN).then_some(after)
 }
 
 /// The marks of `fills` on the bars opening at `times`, by bar: at most a buy
@@ -130,15 +132,19 @@ fn grouped(v: f64) -> String {
 }
 
 impl TradeMark {
-    /// What the label says: "Buy", with the figures asked for.
-    pub fn label(&self, s: &TradeStyle) -> String {
-        let side = if self.buy { "Buy" } else { "Sell" };
+    /// The letter on its tag.
+    pub fn letter(&self) -> &'static str {
+        if self.buy { "B" } else { "S" }
+    }
+
+    /// The figures asked for, written by the tag; empty where none are.
+    pub fn figures(&self, s: &TradeStyle) -> String {
         let price = format_price(self.price, Some(2));
         match (s.qty, s.price) {
-            (false, false) => side.to_string(),
-            (true, false) => format!("{side} {}", grouped(self.qty)),
-            (false, true) => format!("{side} {price}"),
-            (true, true) => format!("{side} {} @ {price}", grouped(self.qty)),
+            (false, false) => String::new(),
+            (true, false) => grouped(self.qty),
+            (false, true) => price,
+            (true, true) => format!("{} @ {price}", grouped(self.qty)),
         }
     }
 
@@ -216,6 +222,15 @@ mod tests {
     fn on(tf: &str, days: &[&str], at: &str) -> Option<String> {
         let (tf, times) = session(tf, days);
         bar_of(&fill(at, true, 1.0, 1.0, 1), &times, tf, ANCHOR).map(|i| tradoor_core::time::iso_minute(times[i] as i64 + IST))
+    }
+
+    #[test]
+    fn a_fill_before_the_first_bar_held_is_on_none() {
+        let (tf, times) = session("1m", &["2026-12-14"]);
+        let late = &times[165..];
+        let bar = |at: &str| bar_of(&fill(at, true, 1.0, 1.0, 1), late, tf, ANCHOR);
+        assert_eq!(bar("2026-12-14T09:20:00"), None, "the bars begin at 12:00");
+        assert_eq!(bar("2026-12-14T09:07:00"), Some(0), "the auction: the day's first bar");
     }
 
     #[test]
@@ -300,8 +315,8 @@ mod tests {
         assert_eq!(got.iter().map(|m| (m.bar, m.buy, m.paper, m.qty, m.orders)).collect::<Vec<_>>(), [(0, true, false, 100.0, 2), (0, false, false, 12.0, 1), (0, true, true, 7.0, 1)]);
         assert!((got[0].price - (1000.0 + 2020.0 + 3060.0 + 4080.0) / 100.0).abs() < 1e-9, "by quantity");
         let (bare, full) = (TradeStyle::default(), TradeStyle { price: true, qty: true, ..TradeStyle::default() });
-        assert_eq!((got[0].label(&bare), got[1].label(&bare)), ("Buy".into(), "Sell".into()));
-        assert_eq!(got[0].label(&full), "Buy 100 @ 101.60");
+        assert_eq!((got[0].letter(), got[1].letter(), got[0].figures(&bare)), ("B", "S", String::new()));
+        assert_eq!(got[0].figures(&full), "100 @ 101.60");
         assert_eq!(got[0].detail(&bare), "Buy\n14 Dec 2026, 09:20–09:58 IST\nAverage price 101.60", "no quantity unless asked for");
         assert_eq!(got[0].detail(&full), "Buy\n14 Dec 2026, 09:20–09:58 IST\nAverage price 101.60\nQuantity 100 in 2 orders");
         assert!(got[2].detail(&bare).starts_with("Paper buy (not real)\n14 Dec 2026, 09:50 IST"));

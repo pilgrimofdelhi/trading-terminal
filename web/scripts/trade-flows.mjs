@@ -3209,7 +3209,7 @@ async function markup(browser) {
   check('markup: copied, the same picture', copied[0] === pic.width && copied[1] === pic.height, copied.join(' × '));
 
   const key = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('tradoor:markup')))[0]);
-  check('markup: kept under the desktop', !!key && key !== 'training', key);
+  check('markup: kept under the desktop and the stock', !!key && key.endsWith(`|${MOCK_STOCK}`), key);
 
   // Done: put away, the chart as it was; Mark up again after a reload brings them back.
   await page.locator('.mk-done').click();
@@ -3278,6 +3278,42 @@ async function markup(browser) {
   await page.waitForSelector('.mk-layer', { timeout: 6000 });
   await page.waitForTimeout(300);
   check('markup: each desktop has its own marks', other.layer && other.marks.length === 0 && (await markupState(page)).marks.length === 8, `${other.marks.length}, ${(await markupState(page)).marks.length}`);
+  // Another stock on the same chart has its own; each comes back with its stock, and marks of before go to the first one opened.
+  const named = await page.locator('.mk-stock').innerText();
+  const to = async (word) => {
+    await page.locator('.mk-done').click();
+    await page.evaluate((market) => {
+      const w = JSON.parse(localStorage.getItem('tradoor:workspace'));
+      const set = (v) => {
+        if (!v || typeof v !== 'object') return;
+        for (const k of Object.keys(v)) if (k === 'market' && typeof v[k] === 'string') v[k] = market; else set(v[k]);
+      };
+      set(w.links), set(w.panels), set(w.desktops);
+      w.savedAt = Date.now();
+      addEventListener('pagehide', () => localStorage.setItem('tradoor:workspace', JSON.stringify(w)));
+    }, word);
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForSelector('.canvasbox[data-slot]', { timeout: 15_000 });
+    await page.waitForTimeout(1200);
+    await page.keyboard.press('Alt+Shift+D');
+    await page.waitForSelector('.mk-layer', { timeout: 6000 });
+    await page.waitForTimeout(300);
+    return (await markupState(page)).marks.length;
+  };
+  const elsewhere = await to('index:RELIANCE_NS');
+  const second = await page.locator('.mk-stock').innerText();
+  await tool('r');
+  await drag(cx, cy, cx + 90, cy + 60);
+  const home = await to(MOCK_STOCK);
+  const backThere = await to('index:RELIANCE_NS');
+  check('markup: each stock has its own marks', named !== second && second === 'RELIANCE' && elsewhere === 0 && home === 8 && backThere === 1, JSON.stringify({ named, second, elsewhere, home, backThere }));
+  await page.evaluate(() => {
+    const m = JSON.parse(localStorage.getItem('tradoor:markup'));
+    const [key] = Object.keys(m).filter((k) => k.includes('RELIANCE'));
+    localStorage.setItem('tradoor:markup', JSON.stringify({ [key.split('|')[0]]: Object.values(m).find((v) => v.marks.length === 8) }));
+  });
+  const adopted = await to(MOCK_STOCK);
+  check('markup: marks of before go to the first stock opened alone', adopted === 8 && (await to('index:RELIANCE_NS')) === 0 && (await to(MOCK_STOCK)) === 8, `${adopted}`);
   // Esc: the drag, the selection, the tool, then out.
   await tool('r');
   await page.mouse.move(cx, cy);
@@ -3631,12 +3667,16 @@ async function tradeMarks(browser) {
   await page.locator('button', { hasText: /^\s*Replay\s*$/ }).last().click();
   await page.waitForTimeout(1200);
 
-  // The label says Buy or Sell and no more; a price asked for makes it wider.
+  // The tag says B or S and no more; a price asked for is written beyond it, the tags as they were.
+  const plot2 = await canvas.boundingBox();
+  const bars = { x: plot2.x, y: plot2.y + 130, width: plot2.width * 0.7, height: plot2.height * 0.65 };
+  const bare = await page.screenshot({ clip: bars });
   await settings();
   await tick('Show price').click();
   await close();
   const priced = await ink();
-  check('trade marks: Show price widens the labels', priced[0] > on[0] * 1.3, `${on[0]} → ${priced[0]}`);
+  const wrote = (await differ(page, bare, await page.screenshot({ clip: bars }))).rows.length;
+  check('trade marks: Show price writes it by the tags', priced[0] >= on[0] && wrote >= 20 && wrote < 100, `${on[0]} → ${priced[0]}, ${wrote} rows of pixels`);
   await settings();
   await tick('Show price').click();
   await tick('Buy and Sell on the candles').click();

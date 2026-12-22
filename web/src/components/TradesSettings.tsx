@@ -75,16 +75,16 @@ export default function TradesSettings(props: TradesSettingsProps) {
       <Show when={!stockExchange(props.market)}>
         <p class="trs-note dim">{tl('Trades are marked on NSE and BSE stocks’ charts.')}</p>
       </Show>
-      <Row label="Show my trades" tip="A Buy label under the candle you bought on, a Sell label over the one you sold on. They are in pictures of the chart too">
+      <Row label="Show my trades" tip="A round B under the candle you bought on, a round S over the one you sold on. They are in pictures of the chart too">
         <Tick k={TRADES.on} label="Buy and Sell on the candles" master />
       </Row>
       <Row label="Which" tip="Real: your tradebook’s and those done through Dhan. Paper trades are only outlined, never filled in, so they are not taken for real ones">
         <Tick k={TRADES.real} label="Real trades" />
         <Tick k={TRADES.paper} label="Paper trades" />
       </Row>
-      <Row label="Label style" tip="Labels become arrows by themselves where they would touch">
-        <div class="seg-mini" role="group" aria-label={tl('Label style')}>
-          <For each={[['label', 'Label'], ['arrow', 'Arrow only']]}>
+      <Row label="Mark style" tip="Round tags with B and S, or small arrows">
+        <div class="seg-mini" role="group" aria-label={tl('Mark style')}>
+          <For each={[['label', 'B and S'], ['arrow', 'Arrows']]}>
             {([v, label]) => (
               <button classList={{ on: (props.get(TRADES.style) || 'label') === v }} aria-pressed={(props.get(TRADES.style) || 'label') === v} disabled={off()} onClick={() => props.set(TRADES.style, v!)}>
                 {tl(label!)}
@@ -93,7 +93,7 @@ export default function TradesSettings(props: TradesSettingsProps) {
           </For>
         </div>
       </Row>
-      <Row label="On the label" tip="The price you paid or got, and how many shares: anyone you show the chart to sees them. With quantity off, it is not shown on hover either">
+      <Row label="Beside the tag" tip="Left out where the next trade’s would touch it. The price you paid or got, and how many shares: anyone you show the chart to sees them. With quantity off, it is not shown on hover either">
         <Tick k={TRADES.price} label="Show price" />
         <Tick k={TRADES.qty} label="Show quantity" />
       </Row>
