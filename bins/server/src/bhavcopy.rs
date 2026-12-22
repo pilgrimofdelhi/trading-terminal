@@ -33,7 +33,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -46,7 +46,10 @@ use tradoor_store::{now_ms, DataDir};
 use tradoor_venues::{MarketRef, Product, Venue};
 
 use crate::dns::Doh;
-use crate::screens::{self, Tracker};
+use crate::screens::{self, BreadthDay, Tracker};
+
+mod live;
+pub use live::LiveDay;
 
 /// The exchange a Bhavcopy is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -341,8 +344,17 @@ impl GroupIndices {
     }
 }
 
-/// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 16;
+/// Raised whenever a rebuild would work out something new; a screen added or
+/// reworded needs no raise (`built_with`).
+const BUILT_WITH: u32 = 17;
+
+/// `BUILT_WITH` and the screens' ids, names and rules as one number (FNV-1a, the
+/// same in every build): a new screen has the stocks built again when the server
+/// starts, not at the next day's file.
+fn built_with() -> u32 {
+    let words = tradoor_screens::RULES.iter().flat_map(|r| [r.0, r.1, r.2, r.3]);
+    words.flat_map(|w| w.bytes().chain([0])).chain(BUILT_WITH.to_le_bytes()).fold(0x811c_9dc5, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+}
 
 /// A stock's joined days and the generations they were built on (`Bhavcopy::bars_joined`).
 type Joined = (u64, u64, Arc<TickCandles>);
@@ -394,6 +406,11 @@ pub struct Bhavcopy {
     /// NSE's: the results board meetings of every kept `bm` file, by ticker, and how many
     /// files they were read from (read again once that changes). See `results_meetings_of`.
     results_bm: Mutex<(usize, Arc<HashMap<String, Vec<ResultsMeeting>>>)>,
+    /// What a live reading of a day being traded starts from (bhavcopy/live.rs): in memory
+    /// only, replaced or dropped by every rebuild.
+    live_base: RwLock<Option<Arc<live::Base>>>,
+    /// Whether a rebuild keeps it, ready for the next session.
+    keep_live_base: AtomicBool,
 }
 
 /// A board meeting NSE listed to consider a company's financial results.
@@ -417,7 +434,7 @@ impl Bhavcopy {
         let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
         let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json"), sectors: read("sectors.json"), delivery: Arc::default(), actions: Arc::default() });
         let regime = RwLock::new(read(crate::regime::REPORT));
-        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), joined: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None), newer: RwLock::new(None), building: tokio::sync::Mutex::new(()), regime, results_bm: Mutex::new((usize::MAX, Arc::default())) };
+        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), joined: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None), newer: RwLock::new(None), building: tokio::sync::Mutex::new(()), regime, results_bm: Mutex::new((usize::MAX, Arc::default())), live_base: RwLock::new(None), keep_live_base: AtomicBool::new(false) };
         // The delivery kept, for the charts, before the first rebuild.
         let year = me.delivery_by_ticker(DELIVERY_DAYS);
         me.analysis.write().unwrap_or_else(|e| e.into_inner()).delivery = Arc::new(year);
@@ -571,7 +588,7 @@ impl Bhavcopy {
             };
             // A split or bonus newly known (a PR file read, or NSE's stocks built anew for BSE's).
             let actions_new = !pr_backfilling && listing.actions_seen != known_signature(&self.known_actions());
-            self.kept_days().len() != listing.days || listing.built_with != BUILT_WITH || !analysed || actions_new
+            self.kept_days().len() != listing.days || listing.built_with != built_with() || !analysed || actions_new
         };
         if fresh > 0 || stale {
             self.rebuild_now().await?;
@@ -1114,8 +1131,8 @@ impl Bhavcopy {
     /// broker quotes as traded that day. Each row carries that day's ISIN, series and name,
     /// and, as NSE's previous close, its close then, unadjusted as NSE's own files have it,
     /// so a split or bonus going ex on `day` is applied once, as NSE's file would have it.
-    /// The close is the quote's once the broker rolled it over (it differs from the last
-    /// close), else the last traded price. Nothing is written, `Ok(None)`, when NSE's own file
+    /// The close is the quote's once the broker rolled it over (`quoted_close`), else the
+    /// last traded price. Nothing is written, `Ok(None)`, when NSE's own file
     /// is kept, or fewer than `min_share` of the stocks were quoted (no session that day, or
     /// the broker's day not in yet). The rows written, else.
     pub fn write_provisional(&self, day: i64, quotes: &HashMap<String, EodQuote>, at: i64, min_share: f64) -> anyhow::Result<Option<usize>> {
@@ -1125,16 +1142,8 @@ impl Bhavcopy {
         let Some(prev) = self.kept_days().into_iter().rev().find(|&d| d < day) else { return Ok(None) };
         let rows = self.read_day(prev)?;
         let picked = pick(&rows);
-        let mut out = Vec::new();
-        for r in &picked {
-            let Some(q) = symbol_of(&r.symbol, self.exch.suffix()).and_then(|s| quotes.get(&s)) else { continue };
-            let paise = |v: f64| (v.is_finite() && v > 0.0).then(|| (v * 100.0).round() as i64);
-            let rolled = paise(q.close).filter(|&c| c != r.close);
-            let (Some(open), Some(close)) = (paise(q.open), rolled.or(paise(q.ltp)).or(paise(q.close))) else { continue };
-            let high = paise(q.high).unwrap_or(close).max(open).max(close);
-            let low = paise(q.low).unwrap_or(close).min(open).min(close);
-            out.push(Row { open, high, low, close, prev: r.close, volume: q.volume.max(0.0).round() as u64, ..(*r).clone() });
-        }
+        let known = self.known_actions();
+        let out = quoted_rows(&picked, quotes, self.exch, true, |r| due_actions(&known, if self.exch == Exch::Bse { &r.isin } else { &r.symbol }, prev, day));
         if picked.is_empty() || (out.len() as f64) < min_share * picked.len() as f64 {
             return Ok(None);
         }
@@ -1174,18 +1183,23 @@ impl Bhavcopy {
         parse(&text_of(&std::fs::read(path)?)?, self.exch)
     }
 
-    /// Every stock's files from the kept days, and the listing, written.
-    fn rebuild(&self) -> anyhow::Result<Listing> {
-        let days = self.kept_days();
-        let known = self.known_actions();
-        let actions_seen = known_signature(&known);
-        let mut chains = Chains { known, known_by_isin: self.exch == Exch::Bse, ..Chains::default() };
-        for &day in &days {
+    /// The stocks followed through `days`' files, with the splits and bonuses known.
+    fn chains_of(&self, days: &[i64]) -> Chains {
+        let mut chains = Chains { known: self.known_actions(), known_by_isin: self.exch == Exch::Bse, ..Chains::default() };
+        for &day in days {
             match self.read_day(day) {
                 Ok(rows) => chains.add_day(day, &rows),
                 Err(e) => tracing::warn!(error = format!("{e:#}"), day = compact(day), "reading a bhavcopy day"),
             }
         }
+        chains
+    }
+
+    /// Every stock's files from the kept days, and the listing, written.
+    fn rebuild(&self) -> anyhow::Result<Listing> {
+        let days = self.kept_days();
+        let chains = self.chains_of(&days);
+        let actions_seen = known_signature(&chains.known);
         let newest = days.last().copied().unwrap_or(0);
         let provisional: Vec<(i64, i64)> = self.provisional_days().into_iter().map(|d| (d, self.provisional_note(d).map_or(0, |n| n.at))).collect();
         let unpublished: Vec<String> = provisional.iter().filter(|(d, _)| *d < newest).map(|(d, _)| compact(*d)).collect();
@@ -1229,21 +1243,9 @@ impl Bhavcopy {
             for &day in &list {
                 let Ok(rows) = self.read_day(day) else { continue };
                 read_any = true;
-                let mut seen = HashSet::new();
-                let mut today = Vec::new();
-                for row in pick(&rows) {
-                    let Some(key) = chains.key_on(&row.symbol, &row.isin, day) else { continue };
-                    // One bar a stock a day, as `Chains::add_day` took it.
-                    if !seen.insert(key) {
-                        continue;
-                    }
-                    let f = chains.factor_after(key, day);
-                    let p = |paise: i64| paise as f64 / 100.0 * f;
-                    let (open, high, low, close, volume) = (p(row.open), p(row.high), p(row.low), p(row.close), row.volume as f64 / f);
-                    today.push((key, screens::Bar { day, open, high: high.max(open).max(close), low: low.min(open).min(close), close, volume }));
-                    if listed.contains_key(&key) {
-                        bars.entry(key).or_default().push((day * DAY, [open, high, low, close], volume));
-                    }
+                let today = chains.adjusted(day, &rows);
+                for (key, b) in today.iter().filter(|(key, _)| listed.contains_key(key)) {
+                    bars.entry(*key).or_default().push((day * DAY, [b.open, b.high, b.low, b.close], b.volume));
                 }
                 if self.exch.has_screens() {
                     tracker.add_day(day, &today);
@@ -1287,13 +1289,16 @@ impl Bhavcopy {
         }
         if self.exch.has_screens() {
             let note = provisional.iter().find(|(d, _)| *d == newest).map(|&(_, at)| at);
-            self.analyse(&mut tracker, &listed, newest, note)?;
+            let inputs = self.analyse(&mut tracker, &listed, newest, note)?;
+            // The next session's live readings start from this build, where they are read at all.
+            let base = if self.keep_live_base.load(Ordering::Relaxed) { self.base_of(&chains, &mut tracker, &listed, newest, inputs).map(Arc::new) } else { None };
+            *self.live_base.write().unwrap_or_else(|e| e.into_inner()) = base;
         }
         let mut stocks: Vec<Stock> = listed.into_values().collect();
         stocks.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         let mut groups: Vec<GroupRef> = indexing.names.into_iter().map(|(symbol, (name, kind))| GroupRef { symbol, name, kind: kind.to_string() }).collect();
         groups.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-        let listing = Listing { newest, days: days.len(), stocks, built_with: BUILT_WITH, groups, actions_seen, provisional };
+        let listing = Listing { newest, days: days.len(), stocks, built_with: built_with(), groups, actions_seen, provisional };
         let tmp = self.raw.join("stocks.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec(&listing)?)?;
         std::fs::rename(&tmp, self.raw.join("stocks.json"))?;
@@ -1326,85 +1331,19 @@ impl Bhavcopy {
     /// The screens over the stocks traded on the newest day, and every day's
     /// breadth: written as `screens.json` and `breadth.json`, and held to serve.
     /// `provisional`: when the newest day is the broker's provisional one, when it was taken.
-    fn analyse(&self, tracker: &mut Tracker, listed: &HashMap<usize, Stock>, newest: i64, provisional: Option<i64>) -> anyhow::Result<()> {
-        let year = self.delivery_by_ticker(DELIVERY_DAYS);
-        let delivery: HashMap<&String, Vec<(i64, f64, f64)>> = year.iter().map(|(t, d)| (t, d[d.len().saturating_sub(DELIVERY_SCREENED)..].to_vec())).collect();
-        let bands = self.bands();
-        let shares = self.shares();
-        let mut held: Vec<(usize, Vec<screens::Bar>)> = listed.keys().filter_map(|&k| tracker.bars_on(k, newest).map(|b| (k, b.to_vec()))).collect();
-        // A company new to NSE that traded on BSE before: its BSE days ahead of its first on NSE,
-        // up to the year the screens and RS read, so it is screened and rated on its whole history.
-        let older = self.older.read().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(bse) = older.filter(|_| self.exch == Exch::Nse) {
-            for (k, bars) in &mut held {
-                let (Some(first), true) = (bars.first().map(|b| b.day), bars.len() < screens::KEPT) else { continue };
-                let Some(bo) = bse.symbol_of_isin(&listed[k].isin) else { continue };
-                let before: Vec<screens::Bar> = bse
-                    .bars(&bo, Interval::D1, None, Some(first * DAY - 1), screens::KEPT - bars.len())
-                    .into_iter()
-                    .map(|c| screens::Bar { day: c.open_time.div_euclid(DAY), open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume })
-                    .filter(|b| b.day < first)
-                    .collect();
-                bars.splice(0..0, before);
-            }
-        }
-        // Each company's figures where screener.in's page has been read (financials.rs): NSE's only.
-        let fundamentals = if self.exch == Exch::Nse { self.raw.parent().and_then(|b| b.parent()).map(crate::financials::kept_fundamentals).unwrap_or_default() } else { HashMap::new() };
-        let sector_map = crate::sectors::Map::get();
-        let mut stocks: Vec<screens::Listed<'_>> = held
-            .iter()
-            .map(|(k, bars)| screens::Listed {
-                market: format!("{}:{}", Venue::Index.id(), listed[k].symbol),
-                ticker: listed[k].ticker.clone(),
-                name: listed[k].name.clone(),
-                bars,
-                delivery: delivery.get(&listed[k].ticker).map_or(&[][..], Vec::as_slice),
-                fin: fundamentals.get(&listed[k].ticker),
-                group: None,
-                sector: sector_map.class_of(&listed[k].ticker).sector,
-            })
-            .collect();
+    fn analyse(&self, tracker: &mut Tracker, listed: &HashMap<usize, Stock>, newest: i64, provisional: Option<i64>) -> anyhow::Result<Inputs> {
+        let held: Vec<(usize, i64, usize)> = listed.keys().filter_map(|&k| tracker.bars_on(k, newest).map(|b| (k, b[0].day, b.len()))).collect();
+        let inputs = self.inputs(listed, &held);
         // NIFTY 50's closes, as NSE's indices were last built (the same series folder): the RS screens' benchmark.
-        let bench: Option<HashMap<i64, f64>> = MarketRef::new(Venue::Index, "NIFTY_50_NSEI").map(|m| load(&self.dir, &m).to_candles().into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect()).filter(|m: &HashMap<i64, f64>| !m.is_empty());
-        // Each stock's industry, sector and themes, and every group's day (sectors.rs).
-        let map = crate::sectors::Map::get();
-        let classes: HashMap<String, crate::sectors::Class> = stocks.iter().map(|s| (s.market.clone(), map.class_of(&s.ticker))).collect();
-        let mut healths = screens::health(&stocks);
-        for h in &mut healths {
-            if let Some(c) = classes.get(&h.market) {
-                h.class = c.clone();
-            }
-        }
-        let tickers: HashMap<&String, &String> = stocks.iter().map(|s| (&s.market, &s.ticker)).collect();
-        for h in &mut healths {
-            h.band = tickers.get(&h.market).and_then(|t| bands.get(*t)).cloned();
-            // In crores of rupees, at the newest close.
-            h.mcap = tickers.get(&h.market).and_then(|t| shares.get(*t)).map(|n| n * h.close / 1e7);
-        }
-        let nifty3m = bench.as_ref().and_then(|b| {
-            let mut days: Vec<(&i64, &f64)> = b.iter().collect();
-            days.sort_by_key(|d| *d.0);
-            let n = days.len();
-            (n > 63).then(|| (days[n - 1].1 / days[n - 64].1 - 1.0) * 100.0)
-        });
-        let groups = crate::sectors::groups(&healths, &classes, nifty3m);
-        // Each stock's industry's (else sector's) three months against NIFTY, for Top Picks.
-        let strength: HashMap<(&str, &str), f64> = groups.iter().filter_map(|g| Some(((g.kind, g.name.as_str()), g.vs_nifty3m?))).collect();
-        for st in &mut stocks {
-            let c = classes.get(&st.market);
-            st.group = c.and_then(|c| c.industry.as_deref().and_then(|i| strength.get(&("industry", i))).or_else(|| c.sector.as_deref().and_then(|s| strength.get(&("sector", s))))).copied();
-        }
-        let found = screens::run(&stocks, bench.as_ref());
+        let bench = self.bench();
+        let worked = work_out(self.exch, tracker, listed, newest, &inputs, &inputs.older, bench.as_ref());
         let built_at = now_ms();
         // A line a build: the day the screens are of, whose close, and Top Picks' list, to see it move day to day.
-        let (hash, tickers) = screens::picks_digest(&found);
-        tracing::info!(exchange = self.exch.label(), as_of = compact(newest), source = if provisional.is_some() { "dhan-provisional" } else { "exchange-file" }, stocks = stocks.len(), top_picks = tickers.len(), top15 = hash, picks = tickers.join(" "), "screens built");
+        let (hash, tickers) = screens::picks_digest(&worked.screens);
+        tracing::info!(exchange = self.exch.label(), as_of = compact(newest), source = if provisional.is_some() { "dhan-provisional" } else { "exchange-file" }, stocks = held.len(), top_picks = tickers.len(), top15 = hash, picks = tickers.join(" "), "screens built");
         // The newest day the broker's, after its close, NSE's file not in yet (delivery with it).
         let prov = provisional.map(|at| serde_json::json!({ "source": "dhan", "day": newest * DAY, "at": at }));
-        let sectors = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "provisional": prov, "nifty3m": nifty3m, "groups": groups }))?;
-        let health = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "provisional": prov, "stocks": healths }))?;
-        let screens = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "asOf": newest * DAY, "builtAt": built_at, "provisional": prov, "screens": found }))?;
-        let breadth = serde_json::to_vec(&serde_json::json!({ "exchange": self.exch.label(), "provisional": prov, "days": tracker.breadth }))?;
+        let [screens, breadth, health, sectors] = worked.bodies(self.exch, newest, built_at, prov.as_ref(), &tracker.breadth)?;
         for (name, body) in [("screens.json", &screens), ("breadth.json", &breadth), ("health.json", &health), ("sectors.json", &sectors)] {
             let tmp = self.raw.join(format!("{name}.tmp"));
             std::fs::write(&tmp, body)?;
@@ -1418,14 +1357,50 @@ impl Bhavcopy {
         }
         let actions = self.analysis.read().unwrap_or_else(|e| e.into_inner()).actions.clone();
         *self.analysis.write().unwrap_or_else(|e| e.into_inner()) = Analysis {
-            screens: Some(screens.into()),
-            breadth: Some(breadth.into()),
-            health: Some(health.into()),
-            sectors: Some(sectors.into()),
-            delivery: Arc::new(year),
+            screens: Some(screens),
+            breadth: Some(breadth),
+            health: Some(health),
+            sectors: Some(sectors),
+            delivery: inputs.delivery.clone(),
             actions,
         };
-        Ok(())
+        Ok(inputs)
+    }
+
+    /// What the screens read besides the bars, as kept now; `held` the stocks they run
+    /// over: each one's key, its first bar's day and how many it has.
+    fn inputs(&self, listed: &HashMap<usize, Stock>, held: &[(usize, i64, usize)]) -> Inputs {
+        // A company new to NSE that traded on BSE before: its BSE days ahead of its first on NSE,
+        // up to the year the screens and RS read, so it is screened and rated on its whole history.
+        let mut older = HashMap::new();
+        let bse = self.older.read().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(bse) = bse.filter(|_| self.exch == Exch::Nse) {
+            for &(k, first, len) in held.iter().filter(|h| h.2 < screens::KEPT) {
+                let Some(bo) = bse.symbol_of_isin(&listed[&k].isin) else { continue };
+                let before: Vec<screens::Bar> = bse
+                    .bars(&bo, Interval::D1, None, Some(first * DAY - 1), screens::KEPT - len)
+                    .into_iter()
+                    .map(|c| screens::Bar { day: c.open_time.div_euclid(DAY), open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume })
+                    .filter(|b| b.day < first)
+                    .collect();
+                if !before.is_empty() {
+                    older.insert(k, before);
+                }
+            }
+        }
+        Inputs {
+            delivery: Arc::new(self.delivery_by_ticker(DELIVERY_DAYS)),
+            bands: self.bands(),
+            shares: self.shares(),
+            // Each company's figures where screener.in's page has been read (financials.rs): NSE's only.
+            fundamentals: if self.exch == Exch::Nse { self.raw.parent().and_then(|b| b.parent()).map(crate::financials::kept_fundamentals).unwrap_or_default() } else { HashMap::new() },
+            older,
+        }
+    }
+
+    /// NIFTY 50's close by day, as NSE's indices were last built.
+    fn bench(&self) -> Option<HashMap<i64, f64>> {
+        MarketRef::new(Venue::Index, "NIFTY_50_NSEI").map(|m| load(&self.dir, &m).to_candles().into_iter().map(|c| (c.open_time.div_euclid(DAY), c.close)).collect()).filter(|m: &HashMap<i64, f64>| !m.is_empty())
     }
 
     /// The screens as JSON, once the stocks have been built.
@@ -1658,9 +1633,136 @@ impl Bhavcopy {
     }
 }
 
+/// What the screens read of a stock besides its bars (`Bhavcopy::inputs`).
+struct Inputs {
+    /// The last year's delivery by ticker, the files' days.
+    delivery: Arc<HashMap<String, Vec<(i64, f64, f64)>>>,
+    bands: HashMap<String, String>,
+    shares: HashMap<String, f64>,
+    fundamentals: HashMap<String, crate::financials::Fundamentals>,
+    /// A stock's BSE days before its first here, by its key.
+    older: HashMap<usize, Vec<screens::Bar>>,
+}
+
+/// One day's screens, health and sectors (`work_out`).
+struct Worked {
+    screens: Vec<screens::Screen>,
+    healths: Vec<screens::Health>,
+    groups: Vec<crate::sectors::Group>,
+    nifty3m: Option<f64>,
+}
+
+/// Every stock's health, every group's day and every screen, over the stocks traded on
+/// `newest`, their bars the tracker's: the one place they are worked out, for a build of
+/// the kept days and for a live reading of a day being traded alike. Reads no file and
+/// writes none. `older`: BSE's days before a stock's first here.
+fn work_out(exch: Exch, tracker: &mut Tracker, listed: &HashMap<usize, Stock>, newest: i64, inputs: &Inputs, older: &HashMap<usize, Vec<screens::Bar>>, bench: Option<&HashMap<i64, f64>>) -> Worked {
+    let delivery: HashMap<&String, &[(i64, f64, f64)]> = inputs.delivery.iter().map(|(t, d)| (t, &d[d.len().saturating_sub(DELIVERY_SCREENED)..])).collect();
+    let mut held: Vec<(usize, Vec<screens::Bar>)> = listed.keys().filter_map(|&k| tracker.bars_on(k, newest).map(|b| (k, b.to_vec()))).collect();
+    // One order, whatever the build: equal hits stand the same in every one.
+    held.sort_by(|a, b| listed[&a.0].symbol.cmp(&listed[&b.0].symbol));
+    for (k, bars) in &mut held {
+        if let Some(before) = older.get(k).filter(|_| bars.len() < screens::KEPT) {
+            let from = before.len().saturating_sub(screens::KEPT - bars.len());
+            bars.splice(0..0, before[from..].iter().copied());
+        }
+    }
+    let map = crate::sectors::Map::get();
+    let mut stocks: Vec<screens::Listed<'_>> = held
+        .iter()
+        .map(|(k, bars)| screens::Listed {
+            market: format!("{}:{}", Venue::Index.id(), listed[k].symbol),
+            ticker: listed[k].ticker.clone(),
+            name: listed[k].name.clone(),
+            bars,
+            delivery: delivery.get(&listed[k].ticker).copied().unwrap_or(&[]),
+            fin: inputs.fundamentals.get(&listed[k].ticker).filter(|_| exch == Exch::Nse),
+            group: None,
+            sector: None,
+        })
+        .collect();
+    // Each stock's industry, sector and themes, and every group's day (sectors.rs).
+    let classes: HashMap<String, crate::sectors::Class> = stocks.iter().map(|s| (s.market.clone(), map.class_of(&s.ticker))).collect();
+    let mut healths = screens::health(&stocks);
+    // `health` leaves out a stock of one bar alone: the rest stand in the stocks' order.
+    for (h, st) in healths.iter_mut().zip(stocks.iter().filter(|s| s.bars.len() >= 2)) {
+        h.class = classes.get(&st.market).cloned().unwrap_or_default();
+        h.band = inputs.bands.get(&st.ticker).cloned();
+        // In crores of rupees, at the newest close.
+        h.mcap = inputs.shares.get(&st.ticker).map(|n| n * h.close / 1e7);
+    }
+    let nifty3m = bench.and_then(|b| {
+        let mut days: Vec<(&i64, &f64)> = b.iter().collect();
+        days.sort_by_key(|d| *d.0);
+        let n = days.len();
+        (n > 63).then(|| (days[n - 1].1 / days[n - 64].1 - 1.0) * 100.0)
+    });
+    let groups = crate::sectors::groups(&healths, &classes, nifty3m);
+    // Each stock's industry's (else sector's) three months against NIFTY, for Top Picks.
+    let strength: HashMap<(&str, &str), f64> = groups.iter().filter_map(|g| Some(((g.kind, g.name.as_str()), g.vs_nifty3m?))).collect();
+    for st in &mut stocks {
+        let c = classes.get(&st.market);
+        st.sector = c.and_then(|c| c.sector.clone());
+        st.group = c.and_then(|c| c.industry.as_deref().and_then(|i| strength.get(&("industry", i))).or_else(|| c.sector.as_deref().and_then(|s| strength.get(&("sector", s))))).copied();
+    }
+    let screens = screens::run(&stocks, bench);
+    Worked { screens, healths, groups, nifty3m }
+}
+
+impl Worked {
+    /// The screens, breadth, health and sectors as served.
+    fn bodies(&self, exch: Exch, newest: i64, built_at: i64, provisional: Option<&serde_json::Value>, breadth: &[BreadthDay]) -> serde_json::Result<[axum::body::Bytes; 4]> {
+        let as_of = newest * DAY;
+        let screens = serde_json::to_vec(&serde_json::json!({ "exchange": exch.label(), "asOf": as_of, "builtAt": built_at, "provisional": provisional, "screens": self.screens }))?;
+        let breadth = serde_json::to_vec(&serde_json::json!({ "exchange": exch.label(), "provisional": provisional, "days": breadth }))?;
+        let health = serde_json::to_vec(&serde_json::json!({ "exchange": exch.label(), "asOf": as_of, "provisional": provisional, "stocks": self.healths }))?;
+        let sectors = serde_json::to_vec(&serde_json::json!({ "exchange": exch.label(), "asOf": as_of, "provisional": provisional, "nifty3m": self.nifty3m, "groups": self.groups }))?;
+        Ok([screens.into(), breadth.into(), health.into(), sectors.into()])
+    }
+}
+
+/// The factors of the actions known of a stock (`id`) going ex after `after`, up to `through`.
+fn due_actions(known: &HashMap<String, Vec<(i64, f64)>>, id: &str, after: i64, through: i64) -> Vec<f64> {
+    known.get(id).map(|l| l.iter().filter(|(ex, _)| *ex > after && *ex <= through).map(|&(_, f)| f).collect()).unwrap_or_default()
+}
+
+/// Rupees as paise, where a price at all.
+fn quoted_paise(v: f64) -> Option<i64> {
+    (v.is_finite() && v > 0.0).then(|| (v * 100.0).round() as i64)
+}
+
+/// A quote's price for the day, paise. While the session is open (`closed` false) the last
+/// traded price: the quote's `close` is then the previous close. After it the quote's `close`,
+/// once the broker rolled it over to the day's: it differs from the last close `last`, and from
+/// the last close adjusted by `factor` (a split or bonus going ex that day, which the broker's
+/// previous close may already hold); the last traded price until then.
+fn quoted_close(q: &EodQuote, last: i64, factor: f64, closed: bool) -> Option<i64> {
+    let adjusted = (last as f64 * factor).round() as i64;
+    // The day's own close could stand so near the adjusted one: the last price is then as near.
+    let before = |c: i64| c == last || (factor != 1.0 && (c - adjusted).abs() <= (adjusted / 1000).max(10));
+    quoted_paise(q.close).filter(|&c| closed && !before(c)).or(quoted_paise(q.ltp)).or(quoted_paise(q.close).filter(|_| closed))
+}
+
+/// A day's rows from the broker's quotes of it, one a row of the day before (`picked`) quoted:
+/// that day's ISIN, series and name, its close as the previous close, and the quote's prices,
+/// unadjusted. `due`: the factors of a row's actions going ex since. For the provisional day
+/// (`closed`) and for a live reading alike.
+fn quoted_rows(picked: &[&Row], quotes: &HashMap<String, EodQuote>, exch: Exch, closed: bool, due: impl Fn(&Row) -> Vec<f64>) -> Vec<Row> {
+    let mut out = Vec::new();
+    for r in picked {
+        let Some(q) = symbol_of(&r.symbol, exch.suffix()).and_then(|s| quotes.get(&s)) else { continue };
+        let factor = due(r).iter().product();
+        let (Some(open), Some(close)) = (quoted_paise(q.open), quoted_close(q, r.close, factor, closed)) else { continue };
+        let high = quoted_paise(q.high).unwrap_or(close).max(open).max(close);
+        let low = quoted_paise(q.low).unwrap_or(close).min(open).min(close);
+        out.push(Row { open, high, low, close, prev: r.close, volume: q.volume.max(0.0).round() as u64, ..(*r).clone() });
+    }
+    out
+}
+
 /// Stocks followed through renames and ISIN changes, each a chain with the
 /// factors its older bars are scaled by.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Chains {
     by_isin: HashMap<String, usize>,
     by_symbol: HashMap<String, usize>,
@@ -1675,7 +1777,7 @@ struct Chains {
 
 /// What a build made of the corporate actions: ticker, day, factor and the day's move
 /// (the open or close over the last close).
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Adjustments {
     applied: Vec<(String, i64, f64, f64)>,
     /// Known, but the prices did not move by it on the day: not applied.
@@ -1684,7 +1786,7 @@ struct Adjustments {
     unexplained: Vec<(String, i64, f64, f64)>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Chain {
     ticker: String,
     isin: String,
@@ -1731,7 +1833,7 @@ impl Chains {
                 // The previous close is the last close, unadjusted: a split or bonus known to
                 // go ex since the last day is applied here, where the prices moved by it.
                 let id = if self.known_by_isin { &row.isin } else { &row.symbol };
-                let due: Vec<f64> = self.known.get(id).map(|l| l.iter().filter(|(ex, _)| *ex > chain.last_day && *ex <= day).map(|&(_, f)| f).collect()).unwrap_or_default();
+                let due = due_actions(&self.known, id, chain.last_day, day);
                 let last = chain.last_close as f64;
                 let (opened, closed) = (row.open as f64 / last, row.close as f64 / last);
                 if !due.is_empty() {
@@ -1767,6 +1869,23 @@ impl Chains {
     fn key_on(&self, symbol: &str, isin: &str, day: i64) -> Option<usize> {
         let spans = self.spans.get(&(symbol.to_string(), isin.to_string()))?;
         spans.iter().rev().find(|(from, _)| *from <= day).map(|&(_, k)| k)
+    }
+
+    /// A day's bars, adjusted for what took effect after it: one a stock, by its key, as `add_day` took them.
+    fn adjusted(&self, day: i64, rows: &[Row]) -> Vec<(usize, screens::Bar)> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for row in pick(rows) {
+            let Some(key) = self.key_on(&row.symbol, &row.isin, day) else { continue };
+            if !seen.insert(key) {
+                continue;
+            }
+            let f = self.factor_after(key, day);
+            let p = |paise: i64| paise as f64 / 100.0 * f;
+            let (open, close) = (p(row.open), p(row.close));
+            out.push((key, screens::Bar { day, open, high: p(row.high).max(open).max(close), low: p(row.low).min(open).min(close), close, volume: row.volume as f64 / f }));
+        }
+        out
     }
 
     /// What a bar of `day` is scaled by: every factor that took effect after it.
@@ -2508,6 +2627,22 @@ pub(crate) mod tests {
         b.bars.lock().unwrap().clear();
     }
 
+    /// A day's file (a CSV's text) kept, nothing built.
+    pub(crate) fn put_day(b: &Bhavcopy, day: i64, text: &str) {
+        let path = b.day_path(day, "csv");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+    }
+
+    /// Corporate actions known from a PR file of `day` (rows of ticker, ex-date `YYYY-MM-DD`, purpose).
+    pub(crate) fn put_actions(b: &Bhavcopy, day: i64, rows: &[(&str, &str, &str)]) {
+        let dir = b.pr_dir().join("2026");
+        std::fs::create_dir_all(&dir).unwrap();
+        let text: String = rows.iter().map(|(t, ex, purpose)| format!("EQ,{t},{t} LTD,{ex},,,{ex},,,{purpose}\n")).collect();
+        std::fs::write(dir.join(format!("{}.csv", compact(day))), format!("SERIES,SYMBOL,SECURITY,RECORD_DT,BC_STRT_DT,BC_END_DT,EX_DT,ND_STRT_DT,ND_END_DT,PURPOSE\n{text}")).unwrap();
+        b.load_actions();
+    }
+
     /// As `fetch` keeps NSE's file of a day, then the pass's build.
     pub(crate) async fn keep_official(b: &Arc<Bhavcopy>, day: i64, text: &str) {
         let path = b.day_path(day, "zip");
@@ -3147,6 +3282,20 @@ pub(crate) mod tests {
         assert_eq!(older(&b), before, "only the replaced day can change");
         assert_eq!(b.bars("RELIANCE_NS", Interval::D1, None, None, 10).len(), 3);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_quote_s_close_is_the_day_s_only_once_rolled_over() {
+        let q = |close: f64, ltp: f64| EodQuote { close, ltp, ..Default::default() };
+        // The session open: the last price, whatever `close` says.
+        assert_eq!(quoted_close(&q(100.0, 104.0), 10_000, 1.0, false), Some(10_400));
+        assert_eq!(quoted_close(&q(50.0, 51.0), 10_000, 0.5, false), Some(5_100), "an ex-date's previous close, adjusted by Dhan");
+        assert_eq!(quoted_close(&q(100.0, 0.0), 10_000, 1.0, false), None, "no price of the day");
+        // After it: the day's close once it differs from the last one's.
+        assert_eq!(quoted_close(&q(100.0, 104.0), 10_000, 1.0, true), Some(10_400), "not rolled over yet");
+        assert_eq!(quoted_close(&q(103.5, 104.0), 10_000, 1.0, true), Some(10_350));
+        assert_eq!(quoted_close(&q(50.0, 51.0), 10_000, 0.5, true), Some(5_100), "still the previous close, adjusted");
+        assert_eq!(quoted_close(&q(51.2, 51.0), 10_000, 0.5, true), Some(5_120), "the ex-date's own");
     }
 
     #[test]

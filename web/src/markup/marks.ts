@@ -4,6 +4,7 @@
  * them. Pure, in the CSS pixels of the workspace area they were drawn on;
  * `fit` carries them to an area of another size.
  */
+import { HEX, readRuns, type Run } from '../lib/text-runs.ts';
 import { headOf, type Pt, smooth, thin } from './freehand.ts';
 
 export type Kind = 'pen' | 'hl' | 'line' | 'arrow' | 'rect' | 'round' | 'ellipse' | 'spot' | 'text';
@@ -23,6 +24,8 @@ export interface Mark {
   size?: number;
   wrap?: number;
   bg?: boolean;
+  /** Words in colours of their own, in order and apart; the rest is in the text's. */
+  runs?: Run[];
 }
 
 /** The marks of one workspace area, `w` × `h` CSS pixels when they were last placed. */
@@ -53,18 +56,28 @@ export const TEXT_SIZES = { min: 9, max: 200 };
 /** How wide a line of text is, at a size: the page's own measure (a canvas's), a guess until it is given. */
 export type Measure = (line: string, size: number) => number;
 
+/** A line as drawn, and where in the text it begins. */
+export interface Row {
+  from: number;
+  text: string;
+}
+
 /** The lines a text is drawn in: where it was broken, and at `wrap` px between words (a word longer than that, within it). */
-export function linesOf(text: string, size: number, wrap: number, measure: Measure): string[] {
-  const out: string[] = [];
+export function rowsOf(text: string, size: number, wrap: number, measure: Measure): Row[] {
+  const out: Row[] = [];
+  let from = 0;
   for (const para of text.split('\n')) {
+    const next = from + para.length + 1;
     if (!(wrap > 0) || measure(para, size) <= wrap) {
-      out.push(para);
+      out.push({ from, text: para });
+      from = next;
       continue;
     }
     let line = '';
     for (const word of para.split(/(?<=\s)/)) {
       if (line && measure((line + word).trimEnd(), size) > wrap) {
-        out.push(line.trimEnd());
+        out.push({ from, text: line.trimEnd() });
+        from += line.length;
         line = '';
       }
       line += word;
@@ -72,14 +85,19 @@ export function linesOf(text: string, size: number, wrap: number, measure: Measu
         const chars = [...line];
         let n = chars.length - 1;
         while (n > 1 && measure(chars.slice(0, n).join(''), size) > wrap) n -= 1;
-        out.push(chars.slice(0, n).join(''));
+        const head = chars.slice(0, n).join('');
+        out.push({ from, text: head });
+        from += head.length;
         line = chars.slice(n).join('');
       }
     }
-    out.push(line.trimEnd());
+    out.push({ from, text: line.trimEnd() });
+    from = next;
   }
   return out;
 }
+
+export const linesOf = (text: string, size: number, wrap: number, measure: Measure): string[] => rowsOf(text, size, wrap, measure).map((r) => r.text);
 
 function around(pts: readonly Pt[]): Box {
   let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
@@ -285,10 +303,12 @@ export function redo(h: History): History {
 
 // ---------------------------------------------------------------- kept
 
-/** The marks of each desktop, as kept in this browser, with when they last changed. */
+/**
+ * The marks of each stock on each desktop, as kept in this browser, with when they last changed. A desktop's
+ * own name alone is the key where it has no chart, and of marks from before they were kept by stock.
+ */
 export type Kept = Record<string, Sheet & { at: number }>;
 const MOST = 500;
-const HEX = /^#[0-9a-f]{6}$/i;
 
 function readMark(v: unknown, id: number): Mark | null {
   if (!v || typeof v !== 'object') return null;
@@ -310,7 +330,9 @@ function readMark(v: unknown, id: number): Mark | null {
   };
   if (kind !== 'text') return mark;
   if (typeof m.text !== 'string' || !m.text.trim()) return null;
-  return { ...mark, text: m.text.slice(0, 5000), size: num(m.size, TEXT_SIZES.min, TEXT_SIZES.max, 20), wrap: num(m.wrap, 0, 20_000, 0), bg: m.bg === true };
+  const text = m.text.slice(0, 5000);
+  const runs = readRuns(m.runs, text.length);
+  return { ...mark, text, size: num(m.size, TEXT_SIZES.min, TEXT_SIZES.max, 20), wrap: num(m.wrap, 0, 20_000, 0), bg: m.bg === true, ...(runs && { runs }) };
 }
 
 /** What was kept, whatever is in the store: a sheet that makes no sense is left out, as is such a mark. */
@@ -326,6 +348,14 @@ export function readKept(raw: unknown): Kept {
   return out;
 }
 
+export const keyOf = (desktop: string, market?: string): string => (market ? `${desktop}|${market}` : desktop);
+
+/** Which kept marks open as `key`'s: its own; or, the first time, those its desktop had before marks were kept by stock. */
+export function keptFor(kept: Kept, key: string): string | null {
+  const before = key.split('|')[0]!;
+  return kept[key] ? key : kept[before] ? before : null;
+}
+
 const TENTH = (v: number) => Math.round(v * 10) / 10;
 /** How long the marks of a desktop that is gone wait, should it come back from another browser. */
 const LINGER = 30 * 86_400_000;
@@ -333,7 +363,7 @@ const LINGER = 30 * 86_400_000;
 /** `kept` with `sheet` in it as `key`'s — none left, none kept — and those of desktops long gone dropped. */
 export function keep(kept: Kept, key: string, sheet: Sheet, at: number, known: readonly string[]): Kept {
   const out: Kept = {};
-  for (const [k, v] of Object.entries(kept)) if (k !== key && (known.includes(k) || at - v.at < LINGER)) out[k] = v;
+  for (const [k, v] of Object.entries(kept)) if (k !== key && (known.includes(k.split('|')[0]!) || at - v.at < LINGER)) out[k] = v;
   if (sheet.marks.length > 0) out[key] = { w: sheet.w, h: sheet.h, at, marks: sheet.marks.map((m) => ({ ...m, pts: m.pts.map(([x, y]): Pt => [TENTH(x), TENTH(y)]) })) };
   return out;
 }

@@ -1,11 +1,12 @@
 /**
  * Setup quality's pieces (lib/quality): the Screener's Quality cell (a small
  * bar and "41%", in the theme's colours, its meaning in the tooltip), the
- * "How this works" fold, and Stock 360's "Setup quality" line with the main
- * reasons in plain words. Loaded with the panels that show them.
+ * "How this works" fold, and Stock 360's "Setup quality" line, its reasons in
+ * the tooltip beside it. Loaded with the panels that show them.
  */
-import { createResource, For, Show } from 'solid-js';
-import { againstLine, barWidth, HOW, pct, qualityOfMarket, qualityShown, TECH, tipOf, toneOf, type QualityHead, unproven, UNPROVEN, type QualityRow } from '../lib/quality';
+import { createResource, Show } from 'solid-js';
+import { againstLine, barWidth, HOW, pct, qualityOfMarket, qualityShown, TECH, tipOf, toneOf, type QualityHead, unproven, UNPROVEN, type QualityRow, wholeTip } from '../lib/quality';
+import { Icon } from '../lib/icons';
 import './quality.css';
 
 /** A row's Quality: a bar and the figure; a dash where the stock is not scored. */
@@ -39,7 +40,7 @@ export function HowQuality(props: { head?: QualityHead | null }) {
   );
 }
 
-/** Stock 360's line: the stock's best Quality today and why; nothing when it is on no list or not the owner. */
+/** Stock 360's line: the stock's best Quality today, all about it in one tooltip; nothing when it is on no list or not the owner. */
 export default function SetupQuality(props: { market: string }) {
   const [read] = createResource(
     () => props.market,
@@ -54,33 +55,16 @@ export default function SetupQuality(props: { market: string }) {
     <Show when={got()}>
       {(g) => (
         <div class="q-360">
-          <Show
-            when={qualityShown(g())}
-            fallback={
-              <p class="q-360-line dim">
-                Setup quality: hidden — not enough history yet to judge setups.
-              </p>
-            }
-          >
-            <p class="q-360-line">
-              <span class="q-360-label">Setup quality</span>
-              <Show when={unproven(g())}>
-                <span class="q-unproven" data-tip={UNPROVEN} aria-label={UNPROVEN}>Not proven</span>
-              </Show>
-              <QualityCell row={g().best} base={g().baseRate} />
-              <span class="q-360-why">{g().best.line || 'No single reason stands out'}</span>
-            </p>
-            <Show when={g().best.against.length}>
-              <p class="q-360-against dim">Held back by: {againstLine(g().best)}</p>
+          <span class="q-360-label">Setup quality</span>
+          <Show when={qualityShown(g())} fallback={<span class="dim">not enough history yet</span>}>
+            <button type="button" class="q-info" data-tip={wholeTip(g())} data-tap>
+              <Icon name="info" size={13} />
+            </button>
+            <Show when={unproven(g())}>
+              <span class="q-unproven" data-tip={UNPROVEN}>Not proven</span>
             </Show>
-            <Show when={g().screens.length > 1}>
-              <p class="q-360-screens dim">
-                On {g().screens.length} screens:{' '}
-                <For each={g().screens}>{(s, i) => <span>{`${i() ? ', ' : ''}${s.name ?? s.screen} ${pct(s.q)}`}</span>}</For>
-              </p>
-            </Show>
+            <QualityCell row={g().best} base={g().baseRate} />
           </Show>
-          <HowQuality head={g()} />
         </div>
       )}
     </Show>

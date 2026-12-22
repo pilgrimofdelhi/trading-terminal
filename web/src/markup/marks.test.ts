@@ -1,6 +1,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
+import { pieces } from '../lib/text-runs.ts';
 import { headOf, type Pt, smooth, thin } from './freehand.ts';
-import { boundsOf, edit, fit, fresh, handlesOf, inkOn, keep, linesOf, type Mark, type Measure, moved, nothing, pick, readKept, redo, resized, settled, snap45, square, strokePath, touches, undo } from './marks.ts';
+import { boundsOf, edit, fit, fresh, handlesOf, inkOn, keep, keptFor, keyOf, linesOf, type Mark, type Measure, moved, nothing, pick, readKept, redo, resized, rowsOf, settled, snap45, square, strokePath, touches, undo } from './marks.ts';
 
 /** Ten pixels a letter at size 20. */
 const measure: Measure = (line, size) => line.length * size * 0.5;
@@ -165,4 +166,32 @@ Deno.test('markup: kept by desktop, read back as they were, nonsense left out', 
 
 Deno.test('markup: a label’s words read on its colour', () => {
   assertEquals([inkOn('#ffc247'), inkOn('#2962ff'), inkOn('#ffffff'), inkOn('#080808')], ['#000000', '#ffffff', '#000000', '#ffffff']);
+});
+
+Deno.test('markup: each stock has its own marks; those of before go to the first one opened', () => {
+  const sheet = { w: 800, h: 600, marks: [mark('pen', [[1, 2], [3, 4]])] };
+  const [a, b] = [keyOf('d1', 'index:AAA_NS'), keyOf('d1', 'index:BBB_NS')];
+  const kept = keep(keep({}, a, sheet, 1, ['d1']), b, sheet, 2, ['d1']);
+  assertEquals(Object.keys(kept), [a, b]);
+  assertEquals([keptFor(kept, a), keptFor(kept, keyOf('d1', 'index:CCC_NS')), keptFor(kept, 'd1')], [a, null, null]);
+  // Of a desktop still there, however long ago; of one gone a month, dropped.
+  assertEquals(Object.keys(keep(kept, 'd2', sheet, 400 * 86_400_000, ['d1', 'd2'])), [a, b, 'd2']);
+  assertEquals(Object.keys(keep(kept, 'd2', sheet, 400 * 86_400_000, ['d2'])), ['d2']);
+  // Kept by desktop alone, as before: the first stock's.
+  const old = keep({}, 'd1', sheet, 1, ['d1']);
+  assertEquals([keptFor(old, a), keptFor(old, 'd1'), keptFor(old, keyOf('d2', 'index:AAA_NS'))], ['d1', 'd1', null]);
+});
+
+const [RED, BLUE] = ['#ff0000', '#0000ff'];
+const cut = (text: string, runs: Mark['runs'], from = 0) => pieces(text, runs, from).map((p) => `${p.text}${p.color === RED ? '/r' : p.color === BLUE ? '/b' : ''}`);
+
+Deno.test('markup words: wrapped lines know where they begin, and the colours come back from the store', () => {
+  const words = 'aaaa bbbb  cccccccccccc\ndd';
+  const rows = rowsOf(words, 20, 60, measure);
+  assertEquals(rows.map((r) => r.text), linesOf(words, 20, 60, measure));
+  assert(rows.every((r) => words.startsWith(r.text, r.from)), JSON.stringify(rows));
+  assertEquals(rows.flatMap((r) => cut(r.text, [{ from: 5, to: 13, color: RED }], r.from)), ['aaaa', 'bbbb/r', 'cc/r', 'cccc', 'cccccc', 'dd']);
+  const kept = (runs: unknown) => readKept({ d: { w: 10, h: 10, at: 1, marks: [{ ...text('one two'), runs }] } }).d!.marks[0]!.runs;
+  assertEquals(kept([{ from: 4, to: 99, color: RED }, { from: 0, to: 2, color: 'red' }, null, { from: 3, to: 1, color: RED }]), [{ from: 4, to: 7, color: RED }]);
+  assertEquals([kept('x'), kept([])], [undefined, undefined]);
 });

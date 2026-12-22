@@ -67,6 +67,11 @@
  * - Markup: every tool draws over a chart and a table, a mark moved, sized, restyled and undone, the chart beneath
  *   still and no key heard by the page; the saved, camera's and copied pictures have the marks where they were and
  *   no toolbar; Done, a reload, a resized window, Start fresh and Esc (--markup-shot DIR keeps the pictures).
+ * - Markup words: words and lines selected in a text take colours of their own (swatches and the picker), kept
+ *   through typing, a reload and into the saved picture; the whole text coloured is one colour again.
+ * - Drawing text colours: a Text of three lines, two of them and one word in colours of their own (swatches and the
+ *   picker), saved with it and drawn so; they follow an edit, undo and redo, a reload, a paste, "Wrap text" and into
+ *   the picture; a template has none; with nothing selected a colour is the whole text's (--colours-shot DIR).
  * - Text wrap: a Text drawing with a long sentence, "Wrap text" on at 160px
  *   on its Style tab, saved so (wrap, wrapW); drawn narrower and in several
  *   lines (a pixel diff against the chart without it), and dragged by a word
@@ -90,6 +95,16 @@
  *   kept with the layout; a name lists its stocks, a stock clicked turns the
  *   linked chart to it; a cell lists them over its period; Esc closes.
  *
+ * - Live market: signed in, Breadth and Screener are asked with `live=1` and say `Live 11:29`; a minute later the
+ *   figures move while the scroll, the open screen, its sort and the rows themselves stay; an early screen says it may
+ *   drop out; two panels share one request; a refused token gives the close and why; after the close `close pending`;
+ *   the Regime panel says sizing uses the last close; signed out, the addresses and the note are as they were.
+ *
+ * - Trade marks: Chart settings → Trades reads two tradebooks and a holdings file at once, a line each; Buy and Sell on
+ *   MACPOWER's candles without a reload, none on another stock, on its BSE chart too; off in the settings or the
+ *   right-click menu, kept after a reload; paper outlined; in the saved picture; signed out, from the browser
+ *   (--trades-shot DIR keeps pictures).
+ *
  * Not run in CI. Against a built app served by `vite preview`:
  *
  *   cd web && deno task build && npx vite preview --port 4173 &
@@ -99,7 +114,7 @@
  */
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { answer as mockAnswer, exportAnswer, mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
+import { answer as mockAnswer, exportAnswer, mockRoutes, MOCK_NOW, MOCK_STOCK, withLive } from './audit-mocks.mjs';
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -121,7 +136,7 @@ const workspace = (panel) => ({
   name: 'Flows',
   savedAt: Date.now() + 86_400_000,
   root: { kind: 'tabs', id: 'tabs-flow', panels: ['p-flow'], active: 'p-flow' },
-  panels: { 'p-flow': { link: 'green', market: MOCK_STOCK, timeframe: '1d', ...panel } },
+  panels: { 'p-flow': { link: 'green', market: MOCK_STOCK, timeframe: '1d', ...(panel.type === 'chart' ? { buySell: true } : {}), ...panel } },
   links: { green: { market: MOCK_STOCK, timeframe: '1d' } },
   ownTimeframes: true,
 });
@@ -355,6 +370,18 @@ const CHART = { type: 'chart', studies: '', hidden: '', removed: '', studyStyles
 const WATCH = { type: 'watchlist', markets: [], collapsed: [], flags: {} };
 
 async function stock360Button(browser) {
+  {
+    // Setup quality: one line, everything about it in the tooltip of the (i) beside it, at a press too.
+    const { context, page } = await open(browser, { type: 'stock360' }, async () => null);
+    await page.waitForSelector('.q-360', { timeout: 10_000 });
+    const box = await page.locator('.q-360').boundingBox();
+    check('360: Setup quality takes one line', box.height < 34, JSON.stringify(box));
+    await page.locator('.q-info').click();
+    const tip = await page.locator('.tip.show').innerText().catch(() => '');
+    check('360: its (i) tells the rest', /of the time/.test(tip) && /Why: /.test(tip) && /On 3 screens: /.test(tip), tip);
+    if (args.includes('--quality-shot')) await page.screenshot({ path: args[args.indexOf('--quality-shot') + 1] });
+    await context.close();
+  }
   const shown = async (page) => {
     const tabs = page.locator('.tabs .tab').filter({ hasText: 'Stock 360' });
     const n = await tabs.count();
@@ -1203,6 +1230,80 @@ async function infoBoxFields(browser) {
 }
 
 /**
+ * An indicator's settings window while its boxes are ticked: watched at every
+ * frame, it goes from how it was to how it is, never through a frame with
+ * fewer rows than both, and no row is taken off and put back.
+ */
+async function settingsSteady(browser) {
+  const win = '.study-settings';
+  const lists = [
+    'fx-tradoor.emaribbon,fx-tradoor.ppv',
+    'fx-tradoor.trendstrength,fx-tradoor.dpz,fx-tradoor.rsiribbon,rsi:14',
+    'supertrend:10:3,ichimoku:9:26:52,bb:20:2,keylevels,vwap,macd:12:26:9',
+  ];
+  const run = async (studies) => {
+    const { context, page, errors } = await open(browser, { ...CHART, studies, legendShut: false }, async () => null);
+    await page.waitForTimeout(1500);
+    await page.evaluate(() => {
+      window.watchWindow = (sel) => {
+        const box = document.querySelector(sel);
+        const seen = [];
+        let gone = 0;
+        const mark = () => {
+          const r = box.getBoundingClientRect();
+          seen.push({ rows: box.querySelectorAll('.dbody input, .dbody select, .dbody .dhead').length, h: Math.round(r.height), y: box.querySelector('.dbody').scrollTop, on: box.isConnected, fade: getComputedStyle(box).opacity });
+        };
+        const o = new MutationObserver((l) => {
+          for (const m of l) for (const n of m.removedNodes) if (n.nodeType === 1 && (n.matches('.drow, .dplot, .dplot-group, .dhead, .dcheck, .dbits') || n.querySelector('.drow, .dplot'))) gone++;
+        });
+        o.observe(box, { childList: true, subtree: true });
+        let on = true;
+        const tick = () => { if (on) { mark(); requestAnimationFrame(tick); } };
+        tick();
+        window.watched = () => { on = false; o.disconnect(); mark(); return { seen, gone }; };
+      };
+    });
+    const names = await page.locator('.chartcol .legend .layer:has(button[aria-label="Settings"])').evaluateAll((l) => l.map((e) => e.textContent.trim().slice(0, 24)));
+    let ticked = 0;
+    const bad = [];
+    for (let k = 0; k < names.length; k++) {
+      await page.locator('.chartcol .legend .layer:has(button[aria-label="Settings"])').nth(k).locator('button[aria-label="Settings"]').click({ timeout: 6000 });
+      await page.waitForSelector(`${win} .dbody`);
+      await page.waitForTimeout(300);
+      for (const tab of ['Inputs', 'Style']) {
+        const t = page.locator(`${win} [role=tab]`, { hasText: tab });
+        if (!(await t.count())) continue;
+        await t.click();
+        await page.waitForTimeout(100);
+        const boxes = page.locator(`${win} .dbody input[type=checkbox]:not(:disabled)`);
+        const n = await boxes.count();
+        for (let i = 0; i < n; i++) {
+          await boxes.nth(i).scrollIntoViewIfNeeded();
+          for (let turn = 0; turn < 2; turn++) {
+            await page.evaluate((q) => window.watchWindow(q), win);
+            await boxes.nth(i).click();
+            await page.waitForTimeout(180);
+            const { seen, gone } = await page.evaluate(() => window.watched());
+            const [a, b] = [seen[0], seen.at(-1)];
+            const least = (f) => Math.min(...seen.map((s) => s[f]));
+            ticked++;
+            if (gone > Math.max(0, a.rows - b.rows) || least('rows') < Math.min(a.rows, b.rows) || least('h') < Math.min(a.h, b.h) - 1 || a.y !== b.y || seen.some((s) => !s.on || s.fade !== '1'))
+              bad.push(`${names[k]} ${tab} ${i}: rows ${a.rows}>${least('rows')}>${b.rows}, height ${a.h}>${least('h')}>${b.h}, gone ${gone}, scroll ${a.y}>${b.y}`);
+          }
+        }
+      }
+      await page.locator(`${win} footer .dbtn.primary`).click();
+      await page.waitForTimeout(150);
+    }
+    check(`settings steady: ${names.length} indicators, a box ticked ${ticked} times, no flicker`, names.length >= 5 && ticked > 40 && bad.length === 0, bad.slice(0, 40).join(' | ') || names.join(', '));
+    check('settings steady: no page errors', errors.length === 0, errors.join(' | '));
+    await context.close();
+  };
+  await Promise.all(lists.map(run));
+}
+
+
+/**
  * The indicator settings window (owner, 2026-12-22: "we need to be able to freely drag and move the modal", "click anywhere
  * on the workspace and the modal closes itself", values after the indicator names on and off), with a mouse at 700 px and
  * 1500 px and a finger on a phone.
@@ -1443,6 +1544,78 @@ function drawingStore() {
   };
 }
 
+// ---------------------------------------------------------------- arrows, and the BUY and SELL buttons
+
+async function arrowTools(browser) {
+  const dir = args.includes('--arrows-shot') ? args[args.indexOf('--arrows-shot') + 1] : null;
+  const store = drawingStore();
+  // A chart as a new one is: nothing said of the buttons.
+  const { context, page, errors } = await open(browser, { ...CHART, buySell: undefined }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  await page.waitForTimeout(800);
+  check('arrows: no BUY and SELL buttons until asked for', (await page.locator('.ct-quick').count()) === 0);
+  const pick = async (name) => {
+    await page.locator('[aria-label="Every tool in Arrows"]').click();
+    await page.locator('.rflyout .rrow > button:first-child', { hasText: new RegExp(`^${name}`) }).first().click();
+  };
+  const drag = async (x0, y0, x1, y1) => {
+    await page.mouse.move(box.x + x0, box.y + y0);
+    await page.mouse.down();
+    await page.mouse.move(box.x + x1, box.y + y1, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForTimeout(700);
+  };
+  await pick('Arrow marker');
+  await drag(120, 760, 560, 480);
+  const marker = store.list.find((d) => d.kind === 'marker');
+  check('arrows: the arrow marker is dragged from its tail to its tip', marker?.points.length === 2 && marker.points[1].price > marker.points[0].price, JSON.stringify(marker));
+  await page.mouse.click(box.x + 440, box.y + 575);
+  await page.waitForTimeout(500);
+  check('arrows: its strip has no thickness: its length sets it', (await page.locator('.dtoolbar').count()) === 1 && (await page.locator('.dtoolbar select').count()) === 0);
+  // Written on: a double click on its body, off its middle line.
+  await page.mouse.dblclick(box.x + 440, box.y + 575);
+  await page.waitForSelector('.dsettings textarea', { timeout: 4000 });
+  await page.locator('.dsettings textarea').fill('Breakout zone');
+  await page.locator('.dsettings footer .dbtn.primary').click();
+  await page.waitForTimeout(700);
+  const written = store.list.find((d) => d.kind === 'marker');
+  check('arrows: a double click on it opens where its words are typed', written?.label === 'Breakout zone', JSON.stringify(written?.label));
+  check('arrows: written on, its strip has the words’ colour too', (await page.locator('.dtoolbar [aria-label^="Text colour"], .dtoolbar [data-tip^="Text colour"]').count()) > 0);
+  // A thin one, as a trendline, its head where the drag ends: leftwards too.
+  await pick('Arrow');
+  await drag(900, 300, 620, 420);
+  const thin = store.list.find((d) => d.kind === 'trendline');
+  check('arrows: the arrow is a trendline with a head at its end', thin?.style.rightArrow === true && !thin.style.leftArrow && thin.points[1].time < thin.points[0].time, JSON.stringify(thin));
+  // A short marker, see-through.
+  await pick('Arrow marker');
+  await drag(700, 700, 800, 640);
+  const short = store.list.filter((d) => d.kind === 'marker')[1];
+  if (short) Object.assign(short.style, { color: '#ffffff40', textColor: '#ffffff' }), (short.label = 'Watch');
+  await page.mouse.click(box.x + 30, box.y + box.height - 60);
+  if (dir) await page.screenshot({ path: `${dir}/arrows.png` });
+  // The full ticket by its key all the same; and the buttons when asked for.
+  await page.keyboard.press('Shift+B');
+  await page.waitForTimeout(1200);
+  check('arrows: Shift+B still opens the ticket', (await page.locator('.ct-dock').count()) === 1);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  await page.locator('.chartcol .cs-gear').click();
+  await page.locator('.cs-dialog .set-nav button', { hasText: 'Status line' }).click();
+  await page.locator('.cs-dialog .set-check', { hasText: 'Show buy/sell buttons' }).locator('input').click();
+  await page.locator('.cs-dialog button', { hasText: /^Close$/ }).first().click();
+  await page.waitForTimeout(1200);
+  check('arrows: Show buy/sell buttons brings them', (await page.locator('.ct-quick').count()) === 1);
+  // Loaded again, its colours as set above.
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.canvasbox[data-slot]', { timeout: 15_000 });
+  await page.waitForTimeout(1800);
+  if (dir) await page.screenshot({ path: `${dir}/arrows-again.png` });
+  check('arrows: the buttons asked for are there after a reload', (await page.locator('.ct-quick').count()) === 1);
+  check('arrows: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+
 async function drawingText(browser) {
   const store = drawingStore();
   const { context, page, sent, errors } = await open(browser, { type: 'chart' }, async (path, body) => store.answer(path, body), undefined, store.before);
@@ -1537,6 +1710,25 @@ async function drawingText(browser) {
   await drag();
   const moved = store.list.find((d) => d.kind === 'text');
   check('drawing text: dragged by its words, its anchor moves right', !!moved && moved.points[0].time > anchor.time, JSON.stringify({ was: anchor, now: moved?.points[0] }));
+  // Taken by its own point, under the strongest magnet: it goes up as far as the pointer does, not back onto a candle, and down again.
+  await page.keyboard.press('Alt+KeyG');
+  await page.keyboard.press('Alt+KeyG');
+  const strong = await page.evaluate(() => localStorage.getItem('tradoor:magnet'));
+  const price = () => store.list.find((d) => d.kind === 'text').points[0].price;
+  const lift = async (y0, y1) => {
+    await page.mouse.move(tx + 100, y0);
+    await page.mouse.down();
+    await page.mouse.move(tx + 100, y1, { steps: 12 });
+    await page.mouse.up();
+    await page.waitForTimeout(700);
+    return price();
+  };
+  const from = price();
+  const y0t = ty + 20;
+  const [half, full] = [await lift(y0t, y0t - 60), await lift(y0t - 60, y0t - 120)];
+  const home = await lift(y0t - 120, y0t);
+  check('drawing text: under a strong magnet it still goes where it is dragged', strong === 'strong' && half > from && Math.abs((full - from) / (half - from) - 2) < 0.05 && Math.abs(home - from) < Math.abs(half - from) * 0.05, JSON.stringify({ strong, from, half, full, home }));
+  await page.keyboard.press('Alt+KeyG');
   // Locked from its toolbar: a drag leaves it where it is.
   const lock = page.locator('.chartcol button.lock[aria-pressed]').first();
   await page.mouse.click(wx + 100, wy + 20);
@@ -1591,6 +1783,190 @@ async function differ(page, a, b) {
     },
     [a.toString('base64'), b.toString('base64')],
   );
+}
+
+/** A chart's Text with words in colours of their own: typed, kept, edited, wrapped and pictured with them. */
+async function drawingTextColours(browser) {
+  const dir = args.includes('--colours-shot') ? args[args.indexOf('--colours-shot') + 1] : null;
+  const theme = args.includes('--colours-theme') ? args[args.indexOf('--colours-theme') + 1] : null;
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const snap = async (name) => dir && page.screenshot({ path: `${dir}/${theme ? `${theme.toLowerCase().replace(/\W+/g, '-')}-` : ''}${name}.png` });
+  if (theme) {
+    await page.locator('.item.icon[data-tip="Settings and colours"]').click();
+    await page.waitForSelector('.dialog.settings');
+    await page.locator('.dialog.settings button', { hasText: 'Themes' }).first().click();
+    await page.locator('.dialog.settings button', { hasText: theme }).first().click();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(500);
+  }
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const box = await canvas.boundingBox();
+  const [tx, ty] = [box.x + box.width * 0.2, box.y + box.height * 0.69];
+  const note = () => store.list.find((d) => d.kind === 'text');
+  /** The words of the last text kept, cut as its runs have them. */
+  const kept = (d = note()) => (d?.style.textRuns ?? '').split('|').filter(Boolean).map((r) => (([, a, b, c]) => [d.label.slice(a, b), c])(/^(\d+)-(\d+):(.*)$/.exec(r)));
+  const is = (got, want) => JSON.stringify(got) === JSON.stringify(want);
+  // What is typed, in its colours; what is selected in it.
+  const field = (dialog) => page.locator(`${dialog} textarea`);
+  const typed = (dialog) => page.locator(`${dialog} .mk-words`).first().locator('span').evaluateAll((all) => all.map((e) => [e.textContent, e.style.color]));
+  const picked = (dialog) => field(dialog).evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd));
+  const rgb = (hex) => hex.match(/\w\w/g).map((v) => parseInt(v, 16));
+  const css = (hex) => `rgb(${rgb(hex).join(', ')})`;
+  const clear = async () => {
+    await page.mouse.click(box.x + 30, box.y + box.height - 60);
+    await page.mouse.move(box.x + box.width / 2, box.y - 40);
+    await page.waitForTimeout(400);
+  };
+  /** Where each colour is on the chart, over and right of the anchor: its box there, none where it is not. */
+  const seen = async (...hexes) => {
+    await clear();
+    const png = (await canvas.screenshot()).toString('base64');
+    const area = [tx - box.x, ty - box.y - 160, 360, 175].map(Math.round);
+    return page.evaluate(
+      async ([png, [x0, y0, w, h], colours]) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${png}`;
+        await img.decode();
+        const c = document.createElement('canvas');
+        [c.width, c.height] = [img.width, img.height];
+        const g = c.getContext('2d');
+        g.drawImage(img, 0, 0);
+        const d = g.getImageData(x0, y0, w, h).data;
+        return colours.map((rgb) => {
+          let [l, t, r, b, n] = [Infinity, Infinity, -1, -1, 0];
+          for (let i = 0; i < d.length; i += 4)
+            if (Math.abs(d[i] - rgb[0]) + Math.abs(d[i + 1] - rgb[1]) + Math.abs(d[i + 2] - rgb[2]) < 90) {
+              const [x, y] = [(i / 4) % w, Math.floor(i / 4 / w)];
+              [l, t, r, b, n] = [Math.min(l, x), Math.min(t, y), Math.max(r, x), Math.max(b, y), n + 1];
+            }
+          return n > 8 ? { l, t, r, b, n } : null;
+        });
+      },
+      [png, area, hexes.map(rgb)],
+    );
+  };
+
+  await page.keyboard.press('Alt+KeyN');
+  await page.mouse.click(tx, ty);
+  await page.waitForSelector('.dialog textarea.q', { timeout: 4000 });
+  await page.keyboard.type('Sales up 40%');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('Debt is rising');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('Wait for a base');
+  const swatch = (dialog, i) => page.locator(`${dialog} .mk-sw`).nth(i);
+  const [, amber, green, blue] = await page.locator('.dialog .mk-sw').evaluateAll((all) => all.map((e) => e.getAttribute('aria-label')));
+  // The first line by the keyboard, the second dragged over, one word by a double click.
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.press('Shift+End');
+  await page.waitForTimeout(80);
+  await swatch('.dialog', 2).click();
+  check('drawing text colours: a line selected takes a swatch, still selected and typed in', (await picked('.dialog')) === 'Sales up 40%' && (await swatch('.dialog', 2).getAttribute('aria-pressed')) === 'true' && is((await typed('.dialog'))[0], ['Sales up 40%', css(green)]), JSON.stringify(await typed('.dialog')));
+  const f = await field('.dialog').boundingBox();
+  const line = await field('.dialog').evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
+  await page.mouse.move(f.x + 1, f.y + line * 1.5);
+  await page.mouse.down();
+  await page.mouse.move(f.x + 200, f.y + line * 1.5, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(80);
+  const dragged = await picked('.dialog');
+  await swatch('.dialog', 3).click();
+  await page.mouse.dblclick(f.x + 8, f.y + line * 2.5);
+  await page.waitForTimeout(80);
+  const word = (await picked('.dialog')).trim();
+  await page.locator('.dialog .swatchbtn').click();
+  await page.waitForSelector('.cpop');
+  await page.waitForTimeout(200);
+  check('drawing text colours: the word stays marked while the picker has the keys', (await page.locator('.dialog .mk-held mark').textContent()).trim() === 'Wait');
+  await page.locator('.cpop .cp-add').click();
+  await page.locator('.cpop .cp-hex').fill('#ff00aa');
+  await page.locator('.cpop .cp-hex').press('Enter');
+  await page.waitForTimeout(150);
+  await snap('note-picker');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(150);
+  check('drawing text colours: a line dragged over, a word from the picker, the keys back in the text', dragged === 'Debt is rising' && word === 'Wait' && (await field('.dialog').evaluate((el) => el === document.activeElement)), JSON.stringify({ dragged, word }));
+  await snap('note');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(700);
+  const [pink, first] = ['#ff00aa', [['Sales up 40%', green], ['Debt is rising', blue], ['Wait', '#ff00aa']]];
+  check('drawing text colours: saved with the drawing', note()?.label === 'Sales up 40%\nDebt is rising\nWait for a base' && is(kept(), first), JSON.stringify(note()));
+  // On the chart: a line each, one under the other from the same left, the word where its line begins.
+  const on = await seen(green, blue, pink);
+  check('drawing text colours: drawn in their colours, each on its line', on.every(Boolean) && on[0].b < on[1].t + 3 && on[1].b < on[2].t + 5 && Math.abs(on[0].l - on[1].l) <= 2 && Math.abs(on[1].l - on[2].l) <= 2 && on[2].r - on[2].l < 45, JSON.stringify(on));
+  await snap('chart');
+
+  // Its settings: edited, the colours follow the letters.
+  const settings = async () => {
+    await page.mouse.dblclick(tx + 40, ty - 8);
+    await page.waitForSelector('.dsettings textarea', { timeout: 4000 });
+  };
+  await settings();
+  check('drawing text colours: its settings show them', is((await typed('.dsettings')).filter(([, c]) => c), first.map(([w, c]) => [w, css(c)])), JSON.stringify(await typed('.dsettings')));
+  await field('.dsettings').click();
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.type('₹5 🚀: ');
+  await snap('settings');
+  await page.locator('.dsettings footer .dbtn.primary').click();
+  await page.waitForTimeout(600);
+  check('drawing text colours: they follow an edit, ₹ and emoji before them', note().label.startsWith('₹5 🚀: Sales') && is(kept(), first), JSON.stringify([note().label, note().style.textRuns]));
+  await snap('edited');
+  await clear();
+  await page.keyboard.press('Control+z');
+  await page.waitForTimeout(500);
+  const undone = [note().label, kept()];
+  await page.keyboard.press('Control+Shift+z');
+  await page.waitForTimeout(500);
+  check('drawing text colours: undone and done again together with the words', undone[0].startsWith('Sales') && is(undone[1], first) && note().label.startsWith('₹5') && is(kept(), first), JSON.stringify([undone, note()]));
+  // Copied and pasted.
+  await page.mouse.click(tx + 40, ty - 8);
+  await page.waitForTimeout(300);
+  await page.keyboard.press('Control+c');
+  await page.keyboard.press('Control+v');
+  await page.waitForTimeout(600);
+  const copy = store.list.filter((d) => d.kind === 'text')[1];
+  check('drawing text colours: a copy has them', is(kept(copy), first), JSON.stringify(copy));
+  store.list.splice(store.list.indexOf(copy), 1);
+
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.canvasbox[data-slot]', { timeout: 15_000 });
+  await page.waitForTimeout(1500);
+  check('drawing text colours: kept through a reload', (await seen(green, blue, pink)).every(Boolean));
+
+  // Wrapped at 100 px: the words go on more lines, in the same colours. Kept as a template, without them.
+  await settings();
+  await page.locator('.dsettings input[aria-label="Wrap text"]').check();
+  await page.locator('.dsettings input[aria-label="Wrap width"]').fill('100');
+  await page.locator('.dsettings input[aria-label="Wrap width"]').press('Tab');
+  await page.locator('.dsettings .dtemplate > .dbtn').click();
+  await page.locator('.dsettings .menu button', { hasText: 'Save as default' }).click();
+  await page.locator('.dsettings footer .dbtn.primary').click();
+  await page.waitForTimeout(600);
+  const narrow = await seen(green, blue, pink);
+  check('drawing text colours: wrapped, in the same colours', is(kept(), first) && narrow.every(Boolean) && narrow[1].b - narrow[1].t > on[1].b - on[1].t + 10 && narrow.every((c) => c.r < 112), JSON.stringify({ on, narrow }));
+  await snap('wrapped');
+  const template = await page.evaluate(() => [localStorage.getItem('tradoor:drawingTemplates'), localStorage.getItem('tradoor:drawingLastLook')]);
+  check('drawing text colours: a template and the next text have none of them', template[0].includes('"wrap":true') && !template.join('').includes('textRuns'), JSON.stringify(template));
+
+  // The picture.
+  const [d] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), page.locator('.chartcol button[data-tip^="Download a 4K picture"]').first().click()]);
+  if (dir) await d.saveAs(`${dir}/picture.png`);
+  const { shares, width, height } = await sharesIn(page, await d.path(), [green, blue, pink].map((hex) => ({ x: 0.15, y: 0.4, w: 0.35, h: 0.45, rgb: rgb(hex) })));
+  check('drawing text colours: the picture has them', shares[1] > 0.0005 && shares[2] > 0.0001, JSON.stringify({ shares, width, height }));
+
+  // Nothing selected: the whole text, and its words' own colours go.
+  await settings();
+  await swatch('.dsettings', 1).click();
+  await page.locator('.dsettings footer .dbtn.primary').click();
+  await page.waitForTimeout(600);
+  check('drawing text colours: with nothing selected the whole text takes one colour', note().style.textColor === amber && !('textRuns' in note().style), JSON.stringify(note().style));
+  await clear();
+  await page.keyboard.press('Control+z');
+  await page.waitForTimeout(500);
+  check('drawing text colours: undo brings the words’ back', is(kept(), first), JSON.stringify(note().style));
+  check('drawing text colours: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
 }
 
 async function textWrap(browser) {
@@ -2305,6 +2681,123 @@ async function plotTypes(browser) {
 }
 
 /**
+ * The bars trimmed (owner, 2026-12-22): the chart's toolbar without its exchange words, Info, Heatmap, Replay
+ * and Backtest; those three in the bar at the foot, working the chart in use; the info box taken off and added
+ * from the indicators; each bar put away by its eye, back by the page's edge or Alt+Shift+H, kept over a reload.
+ */
+async function quietBars(browser) {
+  const { context, page, errors } = await open(browser, { ...CHART, legendShut: false }, async () => null);
+  const dir = args.includes('--quiet-shot') ? args[args.indexOf('--quiet-shot') + 1] : null;
+  const shot = (name) => (dir ? page.screenshot({ path: `${dir}/quiet-${name}.png` }) : null);
+  await page.waitForSelector('.chartcol .stock-info', { timeout: 10_000 });
+  await page.waitForTimeout(1500);
+  const words = await page.locator('.chartcol > .toolbar').first().innerText();
+  check('quiet bars: the toolbar without what moved', !/\b(EQ|NSE|Info|Heatmap|Replay|Backtest|Candles)\b/.test(words) && !/Stock alone/.test(words), words.replace(/\s+/g, ' '));
+  check('quiet bars: the company logo stays', (await page.locator('.chartcol > .toolbar .venue').count()) === 1);
+  check('quiet bars: Stock, short', (await page.locator('.chartcol .vs-nifty option').first().textContent()) === 'Stock');
+  check('quiet bars: the chart type’s tip names it', /^Candles/.test((await page.locator('.chart-type').first().getAttribute('data-tip')) ?? ''));
+  await shot('start');
+  // The three at the foot.
+  const foot = page.locator('.statusbar .chart-tools');
+  await foot.locator('.tester-btn').click();
+  await page.waitForSelector('.chartcol .bt', { timeout: 8000 });
+  check('quiet bars: Backtest opens the tester, and reads as on', (await foot.locator('.tester-btn.on').count()) === 1);
+  await foot.locator('.tester-btn').click();
+  await page.waitForTimeout(300);
+  check('quiet bars: and shuts it', (await page.locator('.chartcol .bt').count()) === 0);
+  await foot.locator('.replay-btn').click();
+  await page.waitForTimeout(300);
+  check('quiet bars: Replay starts', (await foot.locator('.replay-btn.on').count()) === 1);
+  await foot.locator('.replay-btn').click();
+  await page.waitForTimeout(300);
+  check('quiet bars: and ends', (await foot.locator('.replay-btn.on').count()) === 0);
+  await foot.locator('.heat-btn').click();
+  await page.waitForTimeout(600);
+  const lit = (await foot.locator('.heat-btn.on').count()) === 1;
+  await foot.locator('.heat-btn').click();
+  await page.waitForSelector('.heatmenu', { timeout: 5000 });
+  const menu = await page.locator('.heatmenu').boundingBox();
+  const btn = await foot.locator('.heat-btn').boundingBox();
+  check('quiet bars: Heatmap turns on, then opens its settings above itself, whole', lit && menu.y >= 0 && menu.y + menu.height <= btn.y, JSON.stringify([menu, btn]));
+  await shot('heat');
+  await page.keyboard.press('Escape');
+  // The info box off, and back from the indicators.
+  const row = page.locator('.chartcol .legend .layer', { hasText: 'Info box' });
+  await row.hover();
+  await row.locator('button').last().click();
+  await page.waitForTimeout(300);
+  check('quiet bars: the info box taken off, its row with it', (await row.count()) === 0 && (await page.locator('.stock-info').count()) === 0);
+  await page.locator('.chartcol > .toolbar button[aria-label="Add an indicator"]').click();
+  await page.waitForSelector('.ind', { timeout: 6000 });
+  await page.keyboard.type('info box');
+  await page.waitForTimeout(400);
+  check('quiet bars: listed among the indicators', (await page.locator('.ind .iname').first().textContent()) === 'Info box');
+  await shot('picker');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(400);
+  check('quiet bars: Enter adds it back', (await page.locator('.stock-info').count()) === 1);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  // Each bar away by its eye.
+  const main = () => page.locator('.shell > main').boundingBox();
+  const seen = async (bar) => Number(await page.locator(`.show-bar.${bar}`).evaluate((e) => getComputedStyle(e).opacity)) > 0.9;
+  const before = await main();
+  await page.locator('.topbar .hide-bar').click();
+  await page.locator('.statusbar .hide-bar').click();
+  await page.mouse.move(700, 500);
+  await page.waitForTimeout(400);
+  const all = await main();
+  check('quiet bars: the workspace takes the whole page', before.y > 20 && all.y === 0 && all.height === 1000, JSON.stringify([before, all]));
+  check('quiet bars: with nothing of the bars showing', !(await seen('top')) && !(await seen('foot')));
+  await shot('hidden');
+  await page.waitForTimeout(900);
+  await page.reload();
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  await page.waitForTimeout(800);
+  check('quiet bars: still away after a reload', (await main()).height === 1000);
+  await page.mouse.move(700, 400);
+  await page.mouse.move(700, 3);
+  await page.waitForTimeout(300);
+  check('quiet bars: the page’s top edge shows its eye alone', (await seen('top')) && !(await seen('foot')));
+  await shot('edge');
+  await page.locator('.show-bar.top').click();
+  await page.mouse.move(700, 400);
+  await page.mouse.move(700, 997);
+  await page.waitForTimeout(300);
+  await page.locator('.show-bar.foot').click();
+  await page.waitForTimeout(200);
+  check('quiet bars: both back', JSON.stringify(await main()) === JSON.stringify(before));
+  await page.mouse.move(700, 500);
+  await page.keyboard.press('Alt+Shift+KeyH');
+  await page.waitForTimeout(200);
+  const keyed = (await main()).height === 1000;
+  await page.keyboard.press('Alt+Shift+KeyH');
+  await page.waitForTimeout(200);
+  check('quiet bars: Alt+Shift+H, away and back', keyed && (await main()).height === before.height);
+  // Chart types starred into the toolbar, as timeframes are.
+  await page.locator('.chartcol .chart-type').click();
+  for (const name of ['Line', 'Candles']) await page.locator('.type-menu .type-row', { hasText: name }).filter({ hasNotText: 'Volume' }).locator('.fav').click();
+  const favs = page.locator('.chartcol .type-fav');
+  check('starred types: the menu stays, two buttons in the bar in its order', (await page.locator('.type-menu').count()) === 1 && (await favs.evaluateAll((l) => l.map((b) => b.dataset.tip).join())) === 'Candles,Line');
+  await shot('stars');
+  await page.keyboard.press('Escape');
+  await favs.nth(1).click();
+  await page.waitForTimeout(1200);
+  check('starred types: a click picks it, lit', (await favs.nth(1).getAttribute('aria-pressed')) === 'true' && (await favs.nth(0).getAttribute('aria-pressed')) === 'false');
+  await shot('line');
+  await page.reload();
+  await page.waitForSelector('.chartcol .type-fav', { timeout: 15_000 });
+  check('starred types: kept over a reload', (await favs.count()) === 2 && (await favs.nth(1).getAttribute('aria-pressed')) === 'true');
+  await page.locator('.chartcol .chart-type').click();
+  await page.locator('.type-menu .fav.on').first().click();
+  await page.locator('.type-menu .fav.on').first().click();
+  check('starred types: and taken out again', (await favs.count()) === 0);
+  check('quiet bars: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
  * Bars (owner, 2026-12-22): picked in the chart type menu, which stays open for their two ticks; HLC and
  * Volume bars each change the picture, are kept after a reload, and Candles gives the candles back.
  */
@@ -2551,6 +3044,124 @@ const sharesIn = (page, file, boxes) => page.evaluate(async ({ url, boxes }) => 
   return { width: img.width, height: img.height, shares };
 }, { url: `data:image/png;base64,${readFileSync(file).toString('base64')}`, boxes });
 
+/** Markup's text: selected words in colours of their own. */
+async function markupWords(browser) {
+  const dir = args.includes('--markup-shot') ? args[args.indexOf('--markup-shot') + 1] : null;
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async () => null);
+  await page.waitForTimeout(1200);
+  const start = async () => {
+    await page.keyboard.press('Alt+Shift+D');
+    await page.waitForSelector('.mk-layer', { timeout: 6000 });
+    await page.waitForTimeout(300);
+  };
+  await start();
+  const { main } = await markupState(page);
+  const [x, y] = [main.x + main.w * 0.3, main.y + main.h * 0.5];
+  // What is typed, cut where its colour changes: while typing, and as drawn.
+  const typed = () => page.locator('.mk-words').first().locator('span').evaluateAll((all) => all.map((e) => [e.textContent, e.style.color]));
+  const drawn = () => page.locator('.mk-art [data-mark="text"] text:last-of-type > tspan').evaluateAll((lines) => lines.map((l) => [...l.children].map((e) => [e.textContent, e.getAttribute('fill')])));
+  const picked = () => page.locator('.mk-type:not(.mk-words)').evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd));
+  const rgb = (hex) => `rgb(${hex.match(/\w\w/g).map((v) => parseInt(v, 16)).join(', ')})`;
+  await page.keyboard.press('t');
+  await page.mouse.click(x, y);
+  await page.keyboard.type('Sales up 40%');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Debt is rising');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Wait for a base');
+  const swatch = (i) => page.locator('.mk-bar .mk-sw').nth(i);
+  const [own, amber, green, blue] = await page.locator('.mk-bar .mk-sw').evaluateAll((all) => all.map((e) => e.getAttribute('aria-label')));
+  // The first line by the keyboard: a swatch colours it, and the typing goes on with it still selected.
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.press('Shift+End');
+  await page.waitForTimeout(80);
+  await swatch(2).click();
+  let t = await typed();
+  check('markup words: a line selected takes a swatch, the rest keeps its colour', t[0][0] === 'Sales up 40%' && t[0][1] === rgb(green) && t.length === 2 && t[1][1] === '', JSON.stringify(t));
+  check('markup words: still typing, the line still selected, the swatch lit', (await picked()) === 'Sales up 40%' && (await swatch(2).getAttribute('aria-pressed')) === 'true' && (await swatch(0).getAttribute('aria-pressed')) === 'false');
+  // The second line dragged over with the mouse.
+  const f = await page.locator('.mk-type:not(.mk-words)').boundingBox();
+  await page.mouse.move(f.x + 1, f.y + f.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(f.x + f.width - 2, f.y + f.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(80);
+  const mouse = await picked();
+  await swatch(3).click();
+  // One word by a double click, in any colour of the picker.
+  await page.mouse.dblclick(f.x + 8, f.y + (f.height * 5) / 6);
+  await page.waitForTimeout(80);
+  const word = (await picked()).trim();
+  await page.locator('.mk-bar .mk-any').click();
+  await page.waitForSelector('.cpop');
+  await page.waitForTimeout(200);
+  await page.locator('.cpop .cp-add').click();
+  const hexBox = page.locator('.cpop .cp-hex');
+  await hexBox.fill('#ff00aa');
+  await hexBox.press('Enter');
+  await page.waitForTimeout(150);
+  if (dir) await page.screenshot({ path: `${dir}/words-picker.png` });
+  if (await page.locator('.cpop').count()) await page.keyboard.press('Escape');
+  await page.waitForTimeout(150);
+  t = await typed();
+  const by = (w) => t.find(([s]) => s.trim() === w)?.[1];
+  check('markup words: a line dragged over, and a word from the colour picker', mouse === 'Debt is rising' && word === 'Wait' && by('Debt is rising') === rgb(blue) && by('Wait') === 'rgb(255, 0, 170)', JSON.stringify({ mouse, word, t }));
+  // The picker closed, the keys are the text's again: typed before the colours, they move along.
+  check('markup words: the keys come back to the text after the picker', (await page.evaluate(() => document.activeElement?.className)) === 'mk-type');
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.type('Q2: ');
+  if (dir) await page.screenshot({ path: `${dir}/words-typing.png` });
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(700);
+  const all = JSON.stringify(await drawn());
+  const want = JSON.stringify([[['Q2: ', null], ['Sales up 40%', green]], [['Debt is rising', blue]], [['Wait', '#ff00aa'], [' for a base', null]]]);
+  check('markup words: drawn in their colours, each on its line', all === want, all);
+  // The words on screen stand where they stood while typed, and the picture has the colours.
+  const mark = (await markupState(page)).marks[0];
+  check('markup words: they do not jump when the typing ends', Math.abs(mark.x - f.x) < 4 && Math.abs(mark.h - f.height) < 12, JSON.stringify({ mark, f }));
+  const parts = (hex, i) => ({ x: (mark.x - main.x) / main.w, y: (mark.y + (mark.h * i) / 3 - main.y) / main.h, w: mark.w / main.w, h: mark.h / 3 / main.h, rgb: hex.match(/\w\w/g).map((v) => parseInt(v, 16)) });
+  const [d] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), page.locator('.mk-bar button', { hasText: 'Save picture' }).click()]);
+  if (dir) await d.saveAs(`${dir}/words.png`);
+  const { shares } = await sharesIn(page, await d.path(), [parts(green, 0), parts(blue, 1), parts('#ff00aa', 2), parts(green, 1)]);
+  check('markup words: the saved picture has the colours', shares[0] > 0.03 && shares[1] > 0.03 && shares[2] > 0.01 && shares[3] < 0.005, JSON.stringify(shares));
+  await page.locator('.mk-done').click();
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.canvasbox[data-slot]', { timeout: 15_000 });
+  await page.waitForTimeout(1200);
+  await start();
+  check('markup words: kept through a reload', JSON.stringify(await drawn()) === want, JSON.stringify(await drawn()));
+  // The top bar's Mark up again puts it away as Done does, a text being typed kept; and once more brings it back.
+  const button = page.locator('.topbar [data-tip^="Mark up"]');
+  await page.keyboard.press('t');
+  await page.mouse.click(main.x + 80, main.y + main.h - 90);
+  await page.keyboard.type('note');
+  const lit = await button.getAttribute('aria-pressed');
+  await button.click();
+  await page.waitForTimeout(300);
+  const shut = !(await markupState(page)).layer && (await button.getAttribute('aria-pressed')) === 'false';
+  await button.click();
+  await page.waitForSelector('.mk-layer', { timeout: 6000 });
+  await page.waitForTimeout(300);
+  const back = (await markupState(page)).marks.map((m) => m.words);
+  check('markup words: the Mark up button turns it off and on, what was typed kept', lit === 'true' && shut && back.length === 2 && back[1] === 'note', JSON.stringify({ lit, shut, back }));
+  await page.mouse.click(main.x + 90, main.y + main.h - 80);
+  await page.keyboard.press('Delete');
+  // Selected whole, a swatch colours all of it, one step to undo; on a label the words keep theirs.
+  await page.keyboard.press('v');
+  const m = (await markupState(page)).marks[0];
+  await page.mouse.click(m.x + 20, m.y + m.h / 2);
+  await swatch(1).click();
+  const one = await page.locator('.mk-art .mk-text').evaluateAll((ts) => ts.map((e) => [e.getAttribute('fill'), e.querySelectorAll('tspan[fill]').length]));
+  await page.keyboard.press('Control+z');
+  check('markup words: the whole text coloured is one colour, and undo brings the words’ back', JSON.stringify(one) === JSON.stringify([[amber, 0]]) && JSON.stringify(await drawn()) === want, JSON.stringify({ one, own }));
+  await page.locator('.mk-bar [data-tip="On a label of its colour"]').click();
+  await swatch(5).click();
+  check('markup words: on a label the words keep their colours', (await page.locator('.mk-art [data-mark="text"] tspan[fill]').count()) === 3);
+  if (dir) await page.screenshot({ path: `${dir}/words-label.png` });
+  check('markup words: no page errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+  await context.close();
+}
+
 /**
  * Markup over a chart and the financial tables: every tool draws, a mark is
  * moved, sized, restyled, undone; the chart beneath neither pans nor hears a
@@ -2744,7 +3355,7 @@ async function markup(browser) {
   check('markup: copied, the same picture', copied[0] === pic.width && copied[1] === pic.height, copied.join(' × '));
 
   const key = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('tradoor:markup')))[0]);
-  check('markup: kept under the desktop', !!key && key !== 'training', key);
+  check('markup: kept under the desktop and the stock', !!key && key.endsWith(`|${MOCK_STOCK}`), key);
 
   // Done: put away, the chart as it was; Mark up again after a reload brings them back.
   await page.locator('.mk-done').click();
@@ -2813,6 +3424,42 @@ async function markup(browser) {
   await page.waitForSelector('.mk-layer', { timeout: 6000 });
   await page.waitForTimeout(300);
   check('markup: each desktop has its own marks', other.layer && other.marks.length === 0 && (await markupState(page)).marks.length === 8, `${other.marks.length}, ${(await markupState(page)).marks.length}`);
+  // Another stock on the same chart has its own; each comes back with its stock, and marks of before go to the first one opened.
+  const named = await page.locator('.mk-stock').innerText();
+  const to = async (word) => {
+    await page.locator('.mk-done').click();
+    await page.evaluate((market) => {
+      const w = JSON.parse(localStorage.getItem('tradoor:workspace'));
+      const set = (v) => {
+        if (!v || typeof v !== 'object') return;
+        for (const k of Object.keys(v)) if (k === 'market' && typeof v[k] === 'string') v[k] = market; else set(v[k]);
+      };
+      set(w.links), set(w.panels), set(w.desktops);
+      w.savedAt = Date.now();
+      addEventListener('pagehide', () => localStorage.setItem('tradoor:workspace', JSON.stringify(w)));
+    }, word);
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForSelector('.canvasbox[data-slot]', { timeout: 15_000 });
+    await page.waitForTimeout(1200);
+    await page.keyboard.press('Alt+Shift+D');
+    await page.waitForSelector('.mk-layer', { timeout: 6000 });
+    await page.waitForTimeout(300);
+    return (await markupState(page)).marks.length;
+  };
+  const elsewhere = await to('index:RELIANCE_NS');
+  const second = await page.locator('.mk-stock').innerText();
+  await tool('r');
+  await drag(cx, cy, cx + 90, cy + 60);
+  const home = await to(MOCK_STOCK);
+  const backThere = await to('index:RELIANCE_NS');
+  check('markup: each stock has its own marks', named !== second && second === 'RELIANCE' && elsewhere === 0 && home === 8 && backThere === 1, JSON.stringify({ named, second, elsewhere, home, backThere }));
+  await page.evaluate(() => {
+    const m = JSON.parse(localStorage.getItem('tradoor:markup'));
+    const [key] = Object.keys(m).filter((k) => k.includes('RELIANCE'));
+    localStorage.setItem('tradoor:markup', JSON.stringify({ [key.split('|')[0]]: Object.values(m).find((v) => v.marks.length === 8) }));
+  });
+  const adopted = await to(MOCK_STOCK);
+  check('markup: marks of before go to the first stock opened alone', adopted === 8 && (await to('index:RELIANCE_NS')) === 0 && (await to(MOCK_STOCK)) === 8, `${adopted}`);
   // Esc: the drag, the selection, the tool, then out.
   await tool('r');
   await page.mouse.move(cx, cy);
@@ -2905,11 +3552,408 @@ async function terminalFont(browser) {
   await context.close();
 }
 
+/**
+ * The live market figures (lib/live-market): the server's `live=1` answers, mocked, on a page whose clock is a
+ * Tuesday's 11:30 in Mumbai and moved on by hand.
+ */
+async function liveMarket(browser) {
+  const server = { state: 'live', open: true, step: 0, asked: [], statusAsks: 0 };
+  const before = async (context) => {
+    await context.clock.install({ time: MOCK_NOW });
+    await context.route('**/api/**', (route) => {
+      const url = new URL(route.request().url());
+      const say = (body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+      if (url.pathname === '/api/market-live') {
+        server.statusAsks += 1;
+        return say({ state: server.state, at: null, next: null, message: null });
+      }
+      if (!['/api/breadth', '/api/screens', '/api/sectors', '/api/stock-health', '/api/regime'].includes(url.pathname)) return route.fallback();
+      server.asked.push({ url: url.pathname + url.search, session: route.request().headers()['x-tradoor-session'] ?? null });
+      const body = mockAnswer(url.pathname, new URLSearchParams([...url.searchParams].filter(([k]) => k !== 'live')));
+      return say(url.searchParams.get('live') === '1' && server.state === 'live' ? withLive(url.pathname, body, { at: MOCK_NOW + server.step * 60_000 - 30_000, open: server.open, step: server.step }) : body);
+    });
+  };
+  const signedIn = { 'tradoor:session': '5'.repeat(64) };
+  const asks = (part) => server.asked.filter((a) => a.url.includes(part)).length;
+  const minute = async (page) => {
+    server.step += 1;
+    await page.clock.runFor(61_000);
+    await page.waitForTimeout(500);
+  };
+  const note = (page) => page.locator('.tabs .panelbody .mkt-note').first();
+
+  // Breadth: today on top, the note, the scroll kept.
+  {
+    const { context, page, errors } = await open(browser, { type: 'breadth', exchange: 'nse' }, async () => null, signedIn, before);
+    check('live market: Breadth asked live, with the session', server.asked.some((a) => a.url === '/api/breadth?exchange=nse&live=1' && a.session) && !server.asked.some((a) => a.url === '/api/breadth?exchange=nse'), server.asked.map((a) => a.url).join(' '));
+    check('live market: the note says Live, with a lit dot', /Live 11:29/.test(await note(page).textContent()) && (await page.locator('.mkt-dot:not(.old)').count()) > 0, await note(page).textContent());
+    const top = page.locator('.br-table tbody tr').first();
+    check('live market: today is the top row', /Today/.test(await top.textContent()), await top.textContent());
+    check('live market: the regime pill reads the live regime', /Uptrend/.test((await page.locator('.rg-pill').textContent().catch(() => '')) ?? ''));
+    await page.addStyleTag({ content: '.wsroot { flex: 0 0 auto !important; width: 1100px !important; height: 420px !important; }' });
+    const list = page.locator('.br-list');
+    await list.evaluate((e) => (e.scrollTop = 160));
+    await page.evaluate(() => (window.__rows = [...document.querySelectorAll('.br-table tbody tr')]));
+    const [was, scroll] = [await top.textContent(), await list.evaluate((e) => e.scrollTop)];
+    await minute(page);
+    check('live market: a minute later the figures moved', (await top.textContent()) !== was, `${was} → ${await top.textContent()}`);
+    check('live market: the scroll and the rows stayed', scroll > 0 && (await list.evaluate((e) => e.scrollTop)) === scroll && (await page.evaluate(() => [...document.querySelectorAll('.br-table tbody tr')].every((r, i) => r === window.__rows[i]))), String(scroll));
+    // The token runs out: the close, and why; renewed, live again.
+    server.state = 'token-refused';
+    await minute(page);
+    const said = await note(page).getAttribute('data-tip');
+    check('live market: token refused, the close shown and why', /NSE close/.test(await note(page).textContent()) && /Renew it in Settings/.test(said) && (await page.locator('.mkt-dot').count()) === 0, said);
+    check('live market: and no row called today', !/Today/.test(await top.textContent()));
+    // Starting: the short status is asked, not the figures again and again.
+    server.state = 'starting';
+    await page.clock.runFor(61_000);
+    await page.waitForTimeout(500);
+    const [figures, status] = [asks('/api/breadth'), server.statusAsks];
+    await page.clock.runFor(20_500);
+    await page.waitForTimeout(300);
+    server.state = 'live';
+    await page.clock.runFor(10_000);
+    await page.waitForTimeout(500);
+    check('live market: starting, the status each ten seconds, then live at once', server.statusAsks - status >= 2 && asks('/api/breadth') === figures + 1 && /Live/.test(await note(page).textContent()), `${server.statusAsks - status} status, ${asks('/api/breadth') - figures} figures`);
+    server.open = false;
+    await minute(page);
+    check('live market: after the close, waiting for the official one', /close pending/.test(await note(page).textContent()), await note(page).textContent());
+    check('live market: no page errors (Breadth)', errors.length === 0, errors.join(' | '));
+    await context.close();
+    Object.assign(server, { state: 'live', open: true, step: 0 });
+  }
+
+  // Screener: the open screen, its sort and the list's place are the person's.
+  {
+    server.asked.length = 0;
+    const { context, page, sent, errors } = await open(browser, { type: 'screener', exchange: 'nse', screen: 'minervini' }, async () => null, signedIn, before);
+    await page.addStyleTag({ content: '.wsroot { flex: 0 0 auto !important; width: 1100px !important; height: 330px !important; }' });
+    check('live market: an early screen says it may drop out', /May drop out by the close/.test((await page.locator('.mkt-hint').textContent().catch(() => '')) ?? ''));
+    await page.locator('.sc-head .sc-sort', { hasText: 'RS' }).click();
+    const list = page.locator('.sc-list');
+    await list.evaluate((e) => (e.scrollTop = 60));
+    const scroll = await list.evaluate((e) => e.scrollTop);
+    await page.evaluate(() => (window.__rows = [...document.querySelectorAll('.sc-row')]));
+    const was = await page.locator('.sc-row').nth(3).textContent();
+    // Emptied at any moment of the refresh, it says so.
+    await page.evaluate(() => {
+      window.__blank = 0;
+      new MutationObserver(() => document.querySelector('.sc-row') || (window.__blank += 1)).observe(document.querySelector('.sc-list'), { childList: true, subtree: true });
+    });
+    await minute(page);
+    const kept = await page.evaluate(() => ({ rows: window.__rows.filter((r) => r.isConnected).length, of: window.__rows.length, blank: window.__blank, picked: document.querySelector('.sc-pick').value, name: document.querySelector('.sc-pick').selectedOptions[0].textContent }));
+    check('live market: Screener’s rows kept, the new stock added', kept.rows === kept.of && (await page.locator('.sc-row').count()) === kept.of + 1 && kept.blank === 0, JSON.stringify(kept));
+    check('live market: the scroll, the screen and the sort kept', scroll > 0 && (await list.evaluate((e) => e.scrollTop)) >= scroll && kept.picked === 'minervini' && /Minervini/.test(kept.name) && (await page.locator('.sc-sort.on').textContent()) === 'RS', `${scroll} → ${await list.evaluate((e) => e.scrollTop)} ${await page.locator('.sc-sort.on').textContent()}`);
+    check('live market: the figures moved', (await page.locator('.sc-list').textContent()).includes('NEWCOMER') && was.length > 0);
+    const posts = Object.entries(sent).filter(([p]) => !p.startsWith('/api/workspaces') && p !== '/api/presence');
+    check('live market: nothing written from live figures', posts.length === 0, posts.map(([p]) => p).join(' '));
+    // The export is the server's, of the last close: its own whole list, not the live one cut to what both hold.
+    await page.locator('.sc-exp').click();
+    const [file] = await Promise.all([page.waitForEvent('download', { timeout: 8000 }), page.locator('.sc-exp-menu button', { hasText: 'CSV' }).click()]);
+    const csv = readFileSync(await file.path(), 'utf8');
+    check('live market: the export is the last close’s list, said so', csv.trim().split('\n').length === kept.of + 1 && !csv.includes('NEWCOMER') && /as of the last close/.test(await page.locator('body').textContent()), `${csv.trim().split('\n').length} lines`);
+    check('live market: no page errors (Screener)', errors.length === 0, errors.join(' | '));
+    await context.close();
+    server.step = 0;
+  }
+
+  // Sectors with a group open, and the regime.
+  {
+    server.asked.length = 0;
+    const { context, page } = await open(browser, { type: 'sectors' }, async () => null, signedIn, before);
+    await page.locator('.sx-tile').nth(1).click();
+    const name = await page.locator('.sx-tile.on .sx-name').textContent();
+    await minute(page);
+    check('live market: Sectors keeps the group open', (await page.locator('.sx-tile.on .sx-name').textContent()) === name && (await page.locator('.sx-row').count()) > 1, name);
+    check('live market: Sectors asks once a minute', asks('/api/sectors') === 2 && asks('/api/stock-health') === 2, server.asked.map((a) => a.url).join(' '));
+    await context.close();
+    server.step = 0;
+  }
+  {
+    const { context, page } = await open(browser, { type: 'regime' }, async () => null, signedIn, before);
+    await page.locator('.rg-how > summary').click();
+    const words = await page.locator('.rg-scale').textContent();
+    check('live market: Regime says sizing uses the last close', /Uptrend/.test(await page.locator('.rg-state').textContent()) && /Sizing uses the last close’s reading/.test(words), words.slice(-140));
+    await minute(page);
+    check('live market: Regime keeps “How this works” open', await page.locator('.rg-how').evaluate((e) => e.open));
+    await context.close();
+    server.step = 0;
+  }
+
+  // Signed out: the same addresses, no session, the close's note.
+  {
+    server.asked.length = 0;
+    server.statusAsks = 0;
+    const { context, page } = await open(browser, { type: 'breadth', exchange: 'nse' }, async () => null, {}, before);
+    await minute(page);
+    check('live market: signed out, nothing live is asked or said', !server.asked.some((a) => a.url.includes('live') || a.session) && server.statusAsks === 0 && asks('/api/breadth') === 1 && /NSE close/.test(await note(page).textContent()) && (await page.locator('.mkt-dot').count()) === 0, server.asked.map((a) => a.url).join(' '));
+    await context.close();
+  }
+}
+
+// ---------------------------------------------------------------- trade marks
+
+const TM_HEAD = 'symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,trade_id,order_id,order_execution_time';
+/** An invented tradebook: `[symbol, isin, day, time, side, qty, price, trade, order]` a row. */
+const tmCsv = (rows) => [TM_HEAD, ...rows.map(([s, isin, day, time, side, qty, price, id, order]) => `${s},${isin},${day},NSE,EQ,EQ,${side},false,${qty.toFixed(6)},${price.toFixed(6)},${id},${order},${day}T${time}`)].join('\n');
+const TM_ISIN = 'INE000M01010';
+const TM_YEAR = [
+  // Where the daily chart's info box does not cover them.
+  ['MACPOWER', TM_ISIN, '2026-06-17', '10:05:00', 'buy', 100, 900, 1, 11],
+  ['MACPOWER', TM_ISIN, '2026-06-17', '10:05:02', 'buy', 50, 901, 2, 11],
+  ['MACPOWER', TM_ISIN, '2026-07-14', '14:20:00', 'sell', 60, 960, 3, 12],
+  ['MACPOWER', TM_ISIN, '2026-08-27', '11:20:00', 'buy', 30, 955, 6, 15],
+  ['MACPOWER', TM_ISIN, '2026-09-22', '13:40:00', 'sell', 30, 965, 7, 16],
+  ['MACPOWER', TM_ISIN, '2026-12-09', '09:15:00', 'buy', 40, 940, 4, 13],
+  ['MACPOWER', TM_ISIN, '2026-12-09', '15:29:59', 'sell', 40, 950, 5, 14],
+];
+
+/** A server that keeps a tradebook and a journal, as bins/server does: `state` is what it holds. */
+function tradeServer(state = { trades: [], fills: [], status: 200 }) {
+  const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  const facts = () => ({ total: state.trades.length, trouble: null });
+  return {
+    state,
+    before: async (context) => {
+      await context.route('**/api/isins', (route) => json(route, { nse: { [TM_ISIN]: 'MACPOWER_NS', INE000R01010: 'RELIANCE_NS' }, bse: { [TM_ISIN]: 'MACPOWER_BO' } }));
+      await context.route('**/api/journal/fills**', (route) => (state.status === 200 ? json(route, { fills: new URL(route.request().url()).searchParams.get('market').includes('MACPOWER') ? state.fills : [] }) : json(route, { error: 'sign in' }, state.status)));
+      await context.route('**/api/tradebook', (route) => {
+        const how = route.request().method();
+        if (state.status !== 200) return json(route, { error: 'sign in' }, state.status);
+        if (how === 'DELETE') state.trades = [];
+        if (how === 'POST') {
+          const rows = route.request().postDataJSON().trades;
+          const key = (t) => [t[2], t[4], t[5], t[8], t[9]].join('|');
+          const have = new Set(state.trades.map(key));
+          const fresh = rows.filter((t) => !have.has(key(t)));
+          state.trades = [...state.trades, ...fresh];
+          return json(route, { read: rows.length, added: fresh.length, already: rows.length - fresh.length, changed: 0, rejected: 0, ...facts() });
+        }
+        return json(route, { trades: state.trades, ...facts() });
+      });
+    },
+  };
+}
+
+/**
+ * The reader's own trades on the chart (owner, 2026-12-22: "display buy and sell marks on the chart itself, just like
+ * TradingView ... match the symbol from our data"): Chart settings → Trades reads several tradebooks at once, a holdings
+ * file among them answered in words; Buy and Sell stand on MACPOWER's candles at once and after a reload; off in the
+ * settings and by the right-click menu they are gone, and stay so after a reload; another stock's chart has none; a paper
+ * trade is outlined; a new fill shows with no reload; no price is drawn until asked for; signed out they work from the
+ * browser; the workspace saved holds no trade; a replay hides what had not been done; the saved picture has them.
+ * `--trades-shot DIR` keeps pictures.
+ */
+async function tradeMarks(browser) {
+  const dir = args.includes('--trades-shot') ? args[args.indexOf('--trades-shot') + 1] : null;
+  // Colours of their own, so that a mark's pixels are known from the candles'.
+  const [BUY, SELL] = ['#00c8ff', '#ff00c8'];
+  const server = tradeServer();
+  // The clock at 11:30 in India on a trading day, running: the paper book is asked for every 3 s, whenever this is run.
+  const { context, page, errors } = await open(browser, { ...CHART, chartTheme: { tradesBuy: BUY, tradesSell: SELL } }, async () => null, undefined, async (c) => {
+    await c.addInitScript((now) => {
+      const real = Date.now.bind(Date);
+      const off = now - real();
+      Date.now = () => real() + off;
+    }, MOCK_NOW);
+    // No ticket waiting for an answer over the chart, as the mocks have at that hour.
+    await c.route('**/api/trade/tickets', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }));
+    await server.before(c);
+  });
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const ink = async () => {
+    await page.mouse.move(5, 5);
+    await page.waitForTimeout(500);
+    return pricePixels(page, [BUY, SELL]);
+  };
+  const shot = (name) => (dir ? page.screenshot({ path: `${dir}/flow-${name}.png` }) : null);
+  const settings = async () => {
+    await page.locator('.chartcol .cs-gear').click();
+    await page.locator('.cs-dialog .set-nav button', { hasText: 'Trades' }).click();
+    await page.waitForSelector('.cs-dialog .trs', { timeout: 6000 });
+  };
+  const close = async () => {
+    await page.locator('.cs-dialog button', { hasText: /^Close$/ }).first().click();
+    await page.waitForTimeout(300);
+  };
+  const tick = (label) => page.locator('.cs-dialog .set-check', { hasText: label }).locator('input');
+  check('trade marks: none before an import', (await ink()).every((n) => n === 0));
+
+  await settings();
+  check('trade marks: an empty tradebook says so', /No trades yet/.test(await page.locator('.trs-kept').innerText()));
+  const files = [
+    { name: 'FY26-27.csv', mimeType: 'text/csv', buffer: Buffer.from(tmCsv(TM_YEAR)) },
+    { name: 'holdings.csv', mimeType: 'text/csv', buffer: Buffer.from('"Instrument","Qty.","Avg. cost","LTP"\n"MACPOWER",50,900,960\n') },
+    { name: 'FY24-25.csv', mimeType: 'text/csv', buffer: Buffer.from(tmCsv([['OLDMAC', TM_ISIN, '2024-08-05', '11:00:00', 'buy', 10, 400, 1, 1], ['RELIANCE', 'INE000R01010', '2024-08-06', '11:00:00', 'buy', 5, 1300, 2, 2]])) },
+  ];
+  const picker = page.locator('.trs input[type=file]');
+  await picker.setInputFiles(files);
+  await page.waitForSelector('.trs-files li:nth-child(3)', { timeout: 6000 });
+  const lines = await page.locator('.trs-files li').allInnerTexts();
+  check('trade marks: a line a file, the holdings file told from a tradebook', /FY26-27\.csv 7 trades read: 7 new/.test(lines[0]) && /This is the holdings file: it has no buy or sell dates/.test(lines[1]) && /2 trades read: 2 new/.test(lines[2]), lines.join(' ¦ '));
+  const kept = `${await page.locator('.trs-kept').innerText()} ${(await page.locator('.trs-years').innerText()).replace(/\s+/g, ' ')}`.replace(/\s+/g, ' ');
+  check('trade marks: the total, the last day and every year, one with none named', /9 trades/.test(kept) && /9 Dec 2026/.test(kept) && /FY2026-27 7 FY2025-26 none FY2024-25 2/.test(kept), kept);
+  await shot('settings');
+  await picker.setInputFiles(files.slice(0, 1));
+  await page.waitForFunction(() => document.querySelectorAll('.trs-files li').length === 1, null, { timeout: 6000 });
+  check('trade marks: the same file again adds none', /none new, 7 already here/.test(await page.locator('.trs-files').innerText()) && server.state.trades.length === 9, await page.locator('.trs-files').innerText());
+  await close();
+  const on = await ink();
+  check('trade marks: Buy and Sell on the candles, with no reload', on[0] > 300 && on[1] > 300, on.join(' / '));
+  await shot('daily');
+
+  // A replay from late July: the June buy and the July sale, neither of the later two.
+  await page.locator('button', { hasText: /^\s*Replay\s*$/ }).last().click();
+  const plot = await canvas.boundingBox();
+  await page.mouse.click(plot.x + 480, plot.y + plot.height * 0.8);
+  await page.waitForTimeout(1200);
+  const past = await ink();
+  await shot('replay');
+  check('trade marks: a replay shows only what had been done by then', past[0] > 100 && past[0] < on[0] * 0.75 && past[1] > 100 && past[1] < on[1] * 0.75, `${on.join(' / ')} → ${past.join(' / ')}`);
+  await page.locator('button', { hasText: /^\s*Replay\s*$/ }).last().click();
+  await page.waitForTimeout(1200);
+
+  // The tag says B or S and no more; a price asked for is written beyond it, the tags as they were.
+  const plot2 = await canvas.boundingBox();
+  const bars = { x: plot2.x, y: plot2.y + 130, width: plot2.width * 0.7, height: plot2.height * 0.65 };
+  const bare = await page.screenshot({ clip: bars });
+  await settings();
+  await tick('Show price').click();
+  await close();
+  const priced = await ink();
+  const wrote = (await differ(page, bare, await page.screenshot({ clip: bars }))).rows.length;
+  check('trade marks: Show price writes it by the tags', priced[0] >= on[0] && wrote >= 3 && wrote <= 8, `${on[0]} → ${priced[0]}, written in ${wrote} places`);
+  await settings();
+  await tick('Show price').click();
+  await tick('Buy and Sell on the candles').click();
+  check('trade marks: with the marks off, the rest is greyed', await tick('Real trades').isDisabled());
+  await close();
+  check('trade marks: off in the settings, gone', (await ink()).every((n) => n === 0));
+  await page.waitForTimeout(800);
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForTimeout(3000);
+  check('trade marks: still off after a reload', (await ink()).every((n) => n === 0));
+  // The right-click menu's.
+  const box = await canvas.boundingBox();
+  const menu = async (item) => {
+    await page.mouse.click(box.x + 200, box.y + box.height * 0.3, { button: 'right' });
+    await page.locator('.menu button', { hasText: item }).click({ timeout: 4000 });
+  };
+  await menu('Show my trades');
+  const again = await ink();
+  check('trade marks: Show my trades in the right-click menu brings them back', again[0] > 300 && again[1] > 300, again.join(' / '));
+  await page.waitForTimeout(800);
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForTimeout(3000);
+  const reloaded = await ink();
+  check('trade marks: still on after a reload, from the server', reloaded[0] > 300 && (await page.evaluate(() => localStorage.getItem('tradoor:tradebook'))) === null, reloaded.join(' / '));
+  const saved = await page.evaluate(() => localStorage.getItem('tradoor:workspace'));
+  check('trade marks: the workspace holds the switches, no trade', !/OLDMAC|INE000M|2026-06-17/.test(saved));
+
+  // A paper fill arrives while the chart is open: seen without a reload, outlined.
+  await settings();
+  await tick('Real trades').click();
+  await close();
+  check('trade marks: with real trades off and no paper ones, none', (await ink()).every((n) => n === 0));
+  server.state.fills = [{ market: 'index:MACPOWER_NS', time: MOCK_NOW - 60 * 86_400_000, side: 'buy', qty: 25, price: 945, order: 'p1', source: 'paper' }];
+  // Its position closes: what the page polls says so, and the marks follow.
+  await context.route('**/api/trade/positions**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }));
+  await page.waitForTimeout(9000);
+  const hollow = await ink();
+  server.state.fills = [{ ...server.state.fills[0], source: 'dhan' }];
+  await settings();
+  await tick('Real trades').click();
+  await tick('Paper trades').click();
+  await close();
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForTimeout(3000);
+  const rest = server.state.trades;
+  server.state.trades = [];
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForTimeout(3000);
+  const solid = await ink();
+  check('trade marks: a paper trade is outlined, a real one filled', hollow[0] > 5 && solid[0] > 200 && solid[0] > hollow[0] * 3, `paper ${hollow[0]}, real ${solid[0]}`);
+  server.state.trades = rest;
+
+  // Another stock's chart has none of them.
+  server.state.fills = [];
+  check('trade marks: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+  {
+    const other = await open(browser, { ...CHART, link: null, market: 'index:SAILIFE_NS', chartTheme: { tradesBuy: BUY, tradesSell: SELL } }, async () => null, undefined, server.before);
+    await other.page.waitForTimeout(1000);
+    check('trade marks: another stock has none', (await pricePixels(other.page, [BUY, SELL])).every((n) => n === 0));
+    if (dir) await other.page.screenshot({ path: `${dir}/flow-other.png` });
+    await other.context.close();
+  }
+  // BSE's chart of the company: bought on NSE, seen there.
+  {
+    const bse = await open(browser, { ...CHART, link: null, market: 'index:MACPOWER_BO', chartTheme: { tradesBuy: BUY, tradesSell: SELL } }, async () => null, undefined, server.before);
+    await bse.page.waitForTimeout(1000);
+    check('trade marks: the company’s BSE chart has them', (await pricePixels(bse.page, [BUY, SELL])).every((n) => n > 300));
+    await bse.context.close();
+  }
+  // Each trade in its own 15-minute bar; the workspace's picture has them.
+  {
+    const quarter = await open(browser, { ...CHART, timeframe: '15m', chartTheme: { tradesBuy: BUY, tradesSell: SELL } }, async () => null, undefined, server.before);
+    await quarter.page.waitForTimeout(1500);
+    const seen = await pricePixels(quarter.page, [BUY, SELL]);
+    check('trade marks: on 15 minutes too', seen.every((n) => n > 100), seen.join(' / '));
+    if (dir) await quarter.page.screenshot({ path: `${dir}/flow-15m.png` });
+    const [download] = await Promise.all([quarter.page.waitForEvent('download', { timeout: 60_000 }), quarter.page.locator('.topbar [data-tip^="Save a sharp picture"]').click()]);
+    const file = await download.path();
+    if (dir) await download.saveAs(`${dir}/flow-saved.png`);
+    const rgb = (hex) => hex.match(/\w\w/g).map((v) => parseInt(v, 16));
+    const pic = await sharesIn(quarter.page, file, [{ x: 0, y: 0, w: 1, h: 1, rgb: rgb(BUY) }, { x: 0, y: 0, w: 1, h: 1, rgb: rgb(SELL) }]);
+    check('trade marks: the saved picture has them', pic.shares.every((v) => v > 0.00005), JSON.stringify(pic.shares));
+    await quarter.context.close();
+  }
+  // Two tabs: a file read in one is on the other's chart with no reload.
+  {
+    const two = tradeServer();
+    const first = await open(browser, { ...CHART, chartTheme: { tradesBuy: BUY, tradesSell: SELL } }, async () => null, undefined, two.before);
+    const tab = await first.context.newPage();
+    await tab.goto(BASE, { waitUntil: 'load' });
+    await tab.waitForTimeout(3000);
+    const before = await pricePixels(tab, [BUY, SELL]);
+    await first.page.bringToFront();
+    await first.page.locator('.chartcol .cs-gear').click();
+    await first.page.locator('.cs-dialog .set-nav button', { hasText: 'Trades' }).click();
+    await first.page.locator('.trs input[type=file]').setInputFiles(files.slice(0, 1));
+    await first.page.waitForSelector('.trs-files li', { timeout: 6000 });
+    await tab.bringToFront();
+    await tab.waitForTimeout(1500);
+    const after = await pricePixels(tab, [BUY, SELL]);
+    check('trade marks: an import shows in another tab, with no reload', before.every((n) => n === 0) && after.every((n) => n > 300), `${before.join(' / ')} → ${after.join(' / ')}`);
+    await first.context.close();
+  }
+  // Signed out: this browser keeps the file, and the marks are there after a reload; Forget takes them.
+  {
+    const mine = await open(browser, { ...CHART, chartTheme: { tradesBuy: BUY, tradesSell: SELL } }, async () => null, undefined, tradeServer({ trades: [], fills: [], status: 401 }).before);
+    const p = mine.page;
+    await p.locator('.chartcol .cs-gear').click();
+    await p.locator('.cs-dialog .set-nav button', { hasText: 'Trades' }).click();
+    await p.locator('.trs input[type=file]').setInputFiles(files.slice(0, 1));
+    await p.waitForSelector('.trs-files li', { timeout: 6000 });
+    await p.reload({ waitUntil: 'load' });
+    await p.waitForTimeout(3000);
+    check('trade marks: signed out, from this browser after a reload', (await pricePixels(p, [BUY, SELL])).every((n) => n > 300));
+    p.on('dialog', (d) => d.accept());
+    await p.locator('.chartcol .cs-gear').click();
+    await p.locator('.cs-dialog .set-nav button', { hasText: 'Trades' }).click();
+    await p.locator('.trs button', { hasText: 'Forget' }).click();
+    await p.waitForTimeout(500);
+    check('trade marks: Forget, asked first, takes them all', /No trades yet/.test(await p.locator('.trs-kept').innerText()) && (await p.evaluate(() => localStorage.getItem('tradoor:tradebook'))) === null);
+    check('trade marks: no page errors signed out', mine.errors.length === 0, mine.errors.join(' | '));
+    await mine.context.close();
+  }
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['settings windows', settingsWindows], ['terminal font', terminalFont]]) {
+  for (const [name, flow] of [['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

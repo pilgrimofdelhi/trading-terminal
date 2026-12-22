@@ -206,6 +206,9 @@ impl Mtf {
 
     /// An upload, from the server's owner only.
     fn take(&self, caller: crate::brokers::Caller, body: &[u8], now: i64) -> ApiResult<Value> {
+        if caller == crate::brokers::Caller::Unknown {
+            crate::brokers::owner_only(caller, None, "upload the MTF list")?;
+        }
         if caller != crate::brokers::Caller::Owner {
             return Err(ApiError::forbidden("only this server's owner may upload the MTF list"));
         }

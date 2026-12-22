@@ -50,6 +50,7 @@ use crate::api::{ApiError, ApiResult, AppState};
 use crate::dns::Doh;
 use crate::bhavcopy::Bhavcopy;
 use crate::ihsg::{self, Ihsg};
+use crate::live_market::{What, or_eod};
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
@@ -1292,6 +1293,14 @@ mod tests {
 #[derive(Deserialize)]
 pub struct ExchangeAsk {
     exchange: Option<String>,
+    /// `1`: the day so far, where the server's owner asks and it is read (live_market.rs).
+    live: Option<String>,
+}
+
+impl ExchangeAsk {
+    fn live(&self) -> bool {
+        self.live.as_deref() == Some("1")
+    }
 }
 
 /// The stocks of the exchange asked for (`nse` when none is named), as the server reads them.
@@ -1306,23 +1315,27 @@ fn daily_json(body: Bytes) -> Response {
 }
 
 /// `GET /api/screens?exchange=nse`: every premade screen run over the newest day's stocks (screens.rs).
-pub async fn screens(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
-    let body = stocks_of(&state, &ask)?.screens().ok_or_else(|| ApiError::bad_request("the screens are not built yet: the history is still being read"))?;
+pub async fn screens(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>, headers: HeaderMap) -> ApiResult<Response> {
+    let stocks = stocks_of(&state, &ask)?;
+    let body = stocks.screens().ok_or_else(|| ApiError::bad_request("the screens are not built yet: the history is still being read"))?;
     // Asked again each time, not kept by the browser: a new day's (or Dhan's provisional) screens show at once.
-    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-cache")], body).into_response())
+    let eod = ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-cache")], body).into_response();
+    Ok(or_eod(&state, &headers, ask.live(), stocks.exchange(), What::Screens, eod).await)
 }
 
 /// `GET /api/breadth?exchange=nse`: the market's breadth, a row a trading day (screens.rs).
-pub async fn breadth(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
-    let body = stocks_of(&state, &ask)?.breadth().ok_or_else(|| ApiError::bad_request("the breadth is not built yet: the history is still being read"))?;
-    Ok(daily_json(body))
+pub async fn breadth(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>, headers: HeaderMap) -> ApiResult<Response> {
+    let stocks = stocks_of(&state, &ask)?;
+    let body = stocks.breadth().ok_or_else(|| ApiError::bad_request("the breadth is not built yet: the history is still being read"))?;
+    Ok(or_eod(&state, &headers, ask.live(), stocks.exchange(), What::Breadth, daily_json(body)).await)
 }
 
 /// `GET /api/stock-health?exchange=nse`: every stock's health (screens.rs `Health`),
 /// whole: a holdings view picks its own stocks from it, so they are never sent here.
-pub async fn stock_health(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
-    let body = stocks_of(&state, &ask)?.health().ok_or_else(|| ApiError::bad_request("the stocks' health is not built yet: the history is still being read"))?;
-    Ok(daily_json(body))
+pub async fn stock_health(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>, headers: HeaderMap) -> ApiResult<Response> {
+    let stocks = stocks_of(&state, &ask)?;
+    let body = stocks.health().ok_or_else(|| ApiError::bad_request("the stocks' health is not built yet: the history is still being read"))?;
+    Ok(or_eod(&state, &headers, ask.live(), stocks.exchange(), What::Health, daily_json(body)).await)
 }
 
 /// `GET /api/calendar`: the board meetings NSE lists from today on, soonest first —
@@ -1948,10 +1961,20 @@ mod event_tests {
     }
 }
 
+/// `GET /api/isins`: each listed stock's symbol here by its ISIN, NSE's and BSE's: for a
+/// broker's file read in the browser, whose old names (a company renamed since) are only
+/// found by ISIN. Public, and the whole list, so the server is not told which are asked for.
+pub async fn isins(State(state): State<AppState>) -> Response {
+    let of = |exch| state.indices.exchange(exch).map(|b| b.maps().0).unwrap_or_default();
+    let body = serde_json::json!({ "nse": of(crate::bhavcopy::Exch::Nse), "bse": of(crate::bhavcopy::Exch::Bse) });
+    ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=3600")], body.to_string()).into_response()
+}
+
 /// `GET /api/sectors?exchange=nse`: every sector's, industry's and theme's day (sectors.rs).
-pub async fn sectors(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>) -> ApiResult<Response> {
-    let body = stocks_of(&state, &ask)?.sectors().ok_or_else(|| ApiError::bad_request("the sectors are not built yet: the history is still being read"))?;
-    Ok(daily_json(body))
+pub async fn sectors(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>, headers: HeaderMap) -> ApiResult<Response> {
+    let stocks = stocks_of(&state, &ask)?;
+    let body = stocks.sectors().ok_or_else(|| ApiError::bad_request("the sectors are not built yet: the history is still being read"))?;
+    Ok(or_eod(&state, &headers, ask.live(), stocks.exchange(), What::Sectors, daily_json(body)).await)
 }
 
 #[cfg(test)]

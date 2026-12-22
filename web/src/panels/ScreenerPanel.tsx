@@ -2,8 +2,11 @@
  * Premade stock screens: every screen the server runs over the newest day's
  * NSE or BSE stocks (bins/server screens.rs), one at a time, its rule written
  * under it. A row opens its stock on the linked chart, or the chart last used.
+ * While the market is open the owner's lists are of today so far (lib/live-market):
+ * the rows on screen are kept and only their figures change; nothing is saved or
+ * alerted from them but what the owner clicks.
  */
-import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { Segmented } from '../components/controls';
 import { formatVolume } from '../lib/format';
@@ -17,7 +20,10 @@ import { listOf, setList, watchPanels } from '../workspace/watch';
 import { FlagMark } from '../components/FlagMark';
 import { doc, marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { tl } from '../lib/i18n';
-import { eodNote, eodTip, type Provisional } from '../lib/eod-note';
+import { useFeed } from '../lib/live-market';
+import { screensFeed } from '../lib/market-feeds';
+import { KeyedFor } from '../components/KeyedFor';
+import { MarketNote } from '../components/MarketNote';
 import { useDismiss } from '../lib/dismiss';
 import { errorText } from '../lib/api';
 import { csvQuality, hiddenNote, qualityOfScreen, qualityShown } from '../lib/quality';
@@ -48,57 +54,17 @@ export interface Screen {
   market?: string;
 }
 
-interface Screens {
-  exchange: string;
-  /** The trading day the screens ran on (UTC midnight), the Bhavcopy's unless `live`. */
-  asOf: number;
-  /** Worked out from live prices rather than the day's Bhavcopy: its list is for today, not the next trading day. */
-  live?: boolean;
-  /** The day is Dhan's, after the close, until NSE's file replaces it. */
-  provisional?: Provisional | null;
-  /** When the server built these screens, epoch ms. */
-  builtAt?: number;
-  screens: Screen[];
-}
-
-/** One answer an exchange, shared by every screener panel, asked again after this long. */
-const FRESH_MS = 10 * 60_000;
-const held = new Map<string, { at: number; answer: Promise<Screens> }>();
-
-export async function screensOf(exchange: string): Promise<Screens> {
-  const kept = held.get(exchange);
-  if (kept && Date.now() - kept.at < FRESH_MS) return kept.answer;
-  const answer = fetch(`/api/screens?exchange=${exchange}`, { cache: 'no-cache' }).then(async (res) => {
-    const body = (await res.json()) as Screens | { error?: string };
-    if (!res.ok || !('screens' in body)) throw new Error(('error' in body && body.error) || `the server answered ${res.status}`);
-    return body;
-  });
-  held.set(exchange, { at: Date.now(), answer });
-  answer.catch(() => held.delete(exchange));
-  return answer;
-}
-
 type SortKey = 'screen' | 'change' | 'vol_ratio' | 'rs' | 'close' | 'quality';
 
 export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
   const [aboutOpen, setAboutOpen] = createSignal(false);
-  const [tick, setTick] = createSignal(0);
-  const [data] = createResource(
-    () => [props.panel.exchange, tick()] as const,
-    ([exchange]) => screensOf(exchange),
-  );
-  // A resource that failed throws when read: everything below reads it through this, which does not.
-  const got = () => (data.error ? undefined : data());
-  const failed = () => (data.error ? String((data.error as Error)?.message ?? data.error) : null);
-  // Still being built on the server: asked again each minute until it is.
-  createEffect(() => {
-    if (!failed()) return;
-    const again = setTimeout(() => setTick((n) => n + 1), 60_000);
-    onCleanup(() => clearTimeout(again));
-  });
-  // Open all day: asked again as the shared answer goes stale, so a new day's screens (Dhan's after the close, NSE's file in the evening) show without a reload.
-  const again = setInterval(() => setTick((n) => n + 1), FRESH_MS);
-  onCleanup(() => clearInterval(again));
+  const feed = useFeed(() => screensFeed(props.panel.exchange));
+  const got = feed.value;
+  const failed = feed.failed;
+  /** The session is open and the list is of today so far. */
+  const live = () => !!feed.live()?.open;
+  /** The open screen is one a stock can pass only because the day is young. */
+  const early = () => live() && !!screen() && feed.live()!.early.includes(screen()!.id);
   const [sort, setSort] = createSignal<SortKey>('screen');
   const screen = createMemo(() => {
     const list = got()?.screens ?? [];
@@ -171,7 +137,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
     if (!s || !at) return;
     if (hits().length === 0) return toast({ tone: 'warn', title: tl('Nothing to save'), body: tl('No stock passes this screen today.') }, 5000);
     if (!watchlist()) return toast({ tone: 'warn', title: tl('No watchlist open'), body: tl('Open a Watchlist panel first.') }, 6000);
-    setNaming(datedName(listDay(at, !!got()?.live, Date.now()), s.name));
+    setNaming(datedName(listDay(at, live(), Date.now()), s.name));
   };
   const save = (wanted: string) => {
     const list = watchlist();
@@ -199,10 +165,10 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
     setExporting(true);
     try {
       const m = await import('../lib/sheet-export');
-      const ask = { exchange: props.panel.exchange, screen: s.id, markets: hits().map((h) => h.market), quality: csvQuality(qual()) };
+      const ask = { exchange: props.panel.exchange, screen: s.id, markets: feed.live() ? null : hits().map((h) => h.market), quality: csvQuality(qual()) };
       const done = await (kind === 'png' ? m.exportImages(ask) : m.exportCsv(ask));
       const what = kind === 'csv' ? 'CSV saved' : done.files === 1 ? 'Picture saved' : `${done.files} pictures saved`;
-      toast({ tone: 'info', title: what, body: `${s.name}: ${done.stocks} stock${done.stocks === 1 ? '' : 's'}.` }, 5000);
+      toast({ tone: 'info', title: what, body: `${s.name}: ${done.stocks} stock${done.stocks === 1 ? '' : 's'}${ask.markets ? '' : ', as of the last close'}.` }, 5000);
     } catch (e) {
       toast({ tone: 'warn', title: tl('Not exported'), body: errorText(e) }, 7000);
     } finally {
@@ -236,27 +202,28 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
           ★ {tl('Top Picks')}
         </button>
         <select class="sc-pick" value={screen()?.id ?? ''} onChange={(e) => patchPanel(props.panel.id, { screen: e.currentTarget.value })} aria-label={tl('Screen')}>
-          <For each={groups()}>
-            {([group, list]) => (
-              <optgroup label={group}>
-                <For each={list}>{(s) => <option value={s.id}>{`${s.name} (${s.hits.length})`}</option>}</For>
+          <KeyedFor each={groups()} by={(g) => g[0]}>
+            {(g) => (
+              <optgroup label={g()[0]}>
+                <KeyedFor each={g()[1]} by={(s) => s.id}>
+                  {(s) => (
+                    <option value={s().id} selected={s().id === screen()?.id}>
+                      {`${s().name} (${s().hits.length})`}
+                    </option>
+                  )}
+                </KeyedFor>
               </optgroup>
             )}
-          </For>
+          </KeyedFor>
         </select>
         <Show when={sectorsHere().length}>
           <select class="sc-pick sc-sector" value={shownSector()} onChange={(e) => setSector(e.currentTarget.value)} aria-label={tl('Sector')} data-tip="Only this sector’s stocks">
             <option value="">{tl('All sectors')}</option>
-            <For each={sectorsHere()}>{(s) => <option value={s}>{s}</option>}</For>
+            <For each={sectorsHere()}>{(s) => <option value={s} selected={s === shownSector()}>{s}</option>}</For>
           </select>
         </Show>
         <span class="spacer" />
-        <Show when={asOf()}>
-          <span class="sc-asof" data-tip={`The trading day the screens ran on${builtAt() ? `, built ${builtAt()} IST` : ''}. ${eodTip(got()?.provisional)}`}>
-            {asOf()} · {eodNote(got()?.provisional)}
-            {builtAt() ? ` · built ${builtAt()}` : ''}
-          </span>
-        </Show>
+        <MarketNote feed={feed} exchange={props.panel.exchange} lead={asOf()} tip={`The trading day the screens ran on${builtAt() && !feed.live() ? `, built ${builtAt()} IST` : ''}.`} after={builtAt() ? `built ${builtAt()}` : undefined} />
         <button class="iconbtn" data-tip="Copy these stocks’ tickers (as filtered and sorted) for the Trade Plan’s Paste shortlist" aria-label={tl('Copy tickers')} disabled={!hits().length} onClick={() => void copy()}>
           <Icon name="copy" size={13} />
         </button>
@@ -266,7 +233,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
         <button
           class="iconbtn sc-exp"
           classList={{ on: exportOpen() }}
-          data-tip="Export this list: pictures to share, or a CSV"
+          data-tip={feed.live() ? 'Export this screen as of the last close: pictures to share, or a CSV. Live lists are not exported' : 'Export this list: pictures to share, or a CSV'}
           aria-label={tl('Export')}
           aria-haspopup="menu"
           aria-expanded={exportOpen()}
@@ -285,7 +252,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
               <div class="menu sc-exp-menu" role="menu" style={{ position: 'fixed', right: `${at().right}px`, top: `${at().top}px` }} onPointerDown={(e) => e.stopPropagation()}>
                 <button role="menuitem" onClick={() => void exportAs('png')}>
                   {tl('Picture (PNG)')}
-                  <span class="dim">{hits().length > 25 ? `${Math.ceil(hits().length / 25)} ${tl('pages')}` : ''}</span>
+                  <span class="dim">{!feed.live() && hits().length > 25 ? `${Math.ceil(hits().length / 25)} ${tl('pages')}` : ''}</span>
                 </button>
                 <button role="menuitem" onClick={() => void exportAs('csv')}>
                   {tl('Spreadsheet (CSV)')}
@@ -299,8 +266,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
           data-tip="Ask the server again"
           aria-label={tl('Refresh')}
           onClick={() => {
-            held.delete(props.panel.exchange);
-            setTick((n) => n + 1);
+            feed.refresh();
           }}
         >
           <Icon name="reset" size={13} />
@@ -335,6 +301,9 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
           </p>
         )}
       </Show>
+      <Show when={early()}>
+        <p class="mkt-hint">{tl('May drop out by the close: a stock can pass this rule just because the day is young.')}</p>
+      </Show>
       <Show when={screen()?.market}>{(m) => <p class="sc-market" classList={{ warn: /under its 50 and 200|careful|choosy/.test(m()) }}>{m()}</p>}</Show>
       <Show when={hiddenNote(qual())}>
         {(n) => (
@@ -349,35 +318,35 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
           <Show when={got()} fallback={<div class="empty">{tl('Reading the screens')}</div>}>
             <div class="sc-head">
               <span>{tl('Stock')}</span>
-              {head('close', tl('Close'), 'Sort by price')}
+              {head('close', live() ? tl('Price') : tl('Close'), 'Sort by price')}
               {head('change', tl('Chg%'), 'Sort by the day’s change')}
-              {head('vol_ratio', tl('Vol×'), 'Sort by volume over its 50-day average')}
+              {head('vol_ratio', tl('Vol×'), live() ? 'Sort by today’s volume so far over the 50-day average of whole days' : 'Sort by volume over its 50-day average')}
               {head('rs', 'RS', 'Sort by relative strength, 1 to 99: the year’s weighted performance ranked among all liquid stocks')}
-              <Show when={qOn()}>{head('quality', tl('Quality'), `Sort by setup quality: how often setups like this one reached +2× a normal move before −1× in the past (the average: ${Math.round(qual()?.baseRate ?? 0)}%)`)}</Show>
+              <Show when={qOn()}>{head('quality', tl('Quality'), `Sort by setup quality: how often setups like this one reached +2× a normal move before −1× in the past${live() ? ', as of the last close' : ''} (the average: ${Math.round(qual()?.baseRate ?? 0)}%)`)}</Show>
               <span class="sc-note-h">{tl('Why')}</span>
             </div>
-            <For each={hits()} fallback={<div class="empty">{tl('No stock passes this screen today.')}</div>}>
+            <KeyedFor each={hits()} by={(h) => h.market} fallback={<div class="empty">{live() ? tl('No stock passes this screen so far today.') : tl('No stock passes this screen today.')}</div>}>
               {(h) => (
-                <div class="sc-row" classList={{ active: marketOf(props.panel) === h.market }} data-tip={h.name ?? h.ticker} onClick={() => open(h.market)}>
+                <div class="sc-row" classList={{ active: marketOf(props.panel) === h().market }} data-tip={h().name ?? h().ticker} onClick={() => open(h().market)}>
                   <span class="sym">
-                    <MarketLogo market={h.market} size={13} />
-                    <span class="name">{symbolOf(h.market)}</span>
-                    <FlagMark market={h.market} quiet />
+                    <MarketLogo market={h().market} size={13} />
+                    <span class="name">{symbolOf(h().market)}</span>
+                    <FlagMark market={h().market} quiet />
                   </span>
-                  <span class="num r">{h.close.toFixed(2)}</span>
-                  <span class="num r" classList={{ bull: h.change > 0, bear: h.change < 0 }}>
-                    {h.change > 0 ? '+' : ''}
-                    {h.change.toFixed(2)}%
+                  <span class="num r">{h().close.toFixed(2)}</span>
+                  <span class="num r" classList={{ bull: h().change > 0, bear: h().change < 0 }}>
+                    {h().change > 0 ? '+' : ''}
+                    {h().change.toFixed(2)}%
                   </span>
-                  <span class="num r" data-tip={`${formatVolume(h.volume)} shares`}>
-                    {h.vol_ratio.toFixed(1)}×
+                  <span class="num r" data-tip={`${formatVolume(h().volume)} shares`}>
+                    {h().vol_ratio.toFixed(1)}×
                   </span>
-                  <span class="num r" classList={{ bull: (h.rs ?? 0) >= 80 }}>{h.rs ?? '–'}</span>
+                  <span class="num r" classList={{ bull: (h().rs ?? 0) >= 80 }}>{h().rs ?? '–'}</span>
                   <Show when={qOn()}>
-                    <QualityCell row={qual()?.rows[h.market]} base={qual()?.baseRate ?? null} />
+                    <QualityCell row={qual()?.rows[h().market]} base={qual()?.baseRate ?? null} />
                   </Show>
-                  <span class="sc-note">{h.note}</span>
-                  <Show when={h.pick}>
+                  <span class="sc-note">{h().note}</span>
+                  <Show when={h().pick}>
                     {(p) => (
                       <div class="sc-pk">
                         <div class="sc-score" data-tip={`Score ${p().score} of 100`}>
@@ -402,7 +371,7 @@ export function ScreenerPanel(props: { panel: ScreenerPanelState }) {
                   </Show>
                 </div>
               )}
-            </For>
+            </KeyedFor>
           </Show>
         </Show>
       </div>

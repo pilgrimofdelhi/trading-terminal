@@ -60,7 +60,7 @@
   --dim: color-mix(in oklab, var(--text) 58%, var(--surface));
 }
 
-/* White all over (page and panels both white, App): bars, rails, lists and boxes white too, told apart by their
+/* One light colour all over (page and panels alike, white or a pastel's tint, App): bars, rails, lists and boxes the same, told apart by their
    borders; grey only under the pointer and on what is picked, and shadows light. */
 :root[data-white] {
   --surface-2: var(--surface);
@@ -143,6 +143,19 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
 /* ------------------------------------------------------------ shell */
 .shell { display: grid; grid-template-rows: 28px minmax(0, 1fr) 22px; height: 100%; }
 .topbar { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); background: var(--surface); min-width: 0; }
+/* A bar put away (app/App.tsx, HideBar): its row goes with it, the workspace takes the room. */
+.shell.no-top { grid-template-rows: minmax(0, 1fr) 22px; }
+.shell.no-foot { grid-template-rows: 28px minmax(0, 1fr); }
+.shell.no-top.no-foot { grid-template-rows: minmax(0, 1fr); }
+.shell.no-top > .topbar, .shell.no-foot > .statusbar { display: none; }
+/* Its eye: at the page's edge while the pointer is there (or the keyboard on it), faint but always there on a touch screen. */
+.show-bar { position: fixed; left: 50%; z-index: 48; display: flex; align-items: center; gap: 6px; padding: 4px 12px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: .6875rem; translate: -50% 0; box-shadow: 0 4px 14px var(--shade, rgb(0 0 0 / .35)); opacity: 0; pointer-events: none; transition: opacity .12s; }
+.show-bar.top { top: 0; border-top: 0; border-radius: 0 0 6px 6px; }
+.show-bar.foot { bottom: 0; border-bottom: 0; border-radius: 6px 6px 0 0; }
+.show-bar.near, .show-bar:focus-visible { opacity: 1; pointer-events: auto; }
+.show-bar:hover { color: var(--primary); }
+@media (hover: none) { .show-bar { opacity: .7; pointer-events: auto; } .show-bar span { display: none; } }
+:root[data-shooting] .show-bar { display: none; }
 /* Stonky's letters (a white cut-out) in the theme's text colour, so they read on any theme. */
 .brand-logo, .chart-logo { display: block; background: var(--text); -webkit-mask: url(/stonky-logo.png) center / contain no-repeat; mask: url(/stonky-logo.png) center / contain no-repeat; }
 .brand-logo { width: 62px; height: 20px; }
@@ -188,6 +201,11 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
 .statusbar { display: flex; align-items: center; gap: 12px; padding: 0 8px; border-top: 1px solid var(--border); background: var(--surface); font-size: .6875rem; color: var(--dim); white-space: nowrap; overflow: hidden; }
 .statusbar .ver { color: inherit; text-decoration: none; }
 .statusbar .ver:hover { color: var(--text); }
+.statusbar .chart-tools { display: flex; align-items: center; gap: 4px; padding-left: 12px; border-left: 1px solid var(--border); }
+.statusbar .chart-tools button, .statusbar .bar-eye { display: flex; align-items: center; gap: 5px; height: 18px; padding: 0 6px; color: var(--muted); font-size: .6875rem; }
+.statusbar .chart-tools button:hover, .statusbar .bar-eye:hover { color: var(--text); background: var(--raise); }
+.statusbar .chart-tools button.on { color: var(--bg); background: var(--primary); }
+@media (max-width: 1023px) { .statusbar .hint-key { display: none !important; } }
 .statusbar .hint-key { display: flex; align-items: center; gap: 4px; }
 .statusbar .dc, .statusbar .gh { flex: none; width: 13px; height: 13px; background: currentColor; -webkit-mask: var(--mark) center / contain no-repeat; mask: var(--mark) center / contain no-repeat; }
 /* The marks drawn by CSS, not as paths in what loads first. Discord's in its own blurple. */
@@ -514,6 +532,18 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .cs-body input[type='color']:disabled { opacity: .4; cursor: default; }
 .cs-body input.box.num { width: 64px; }
 .cs-body .seg-mini button { padding: 4px 8px; font-size: .6875rem; }
+/* Chart settings → Trades: the tradebooks kept, a chip a year, a line a file read. */
+.trs { display: flex; flex-direction: column; gap: 4px; border-radius: 4px; }
+.trs.over { outline: 1px dashed var(--primary); outline-offset: 6px; }
+.trs-kept { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-height: 30px; }
+.trs-years, .trs-files { margin: 2px 0; padding: 0; list-style: none; }
+.trs-years { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.trs-years li { padding: 2px 7px; border: 1px solid var(--border); white-space: nowrap; }
+.trs-years li.none { border-style: dashed; color: var(--muted); }
+.trs-files { display: flex; flex-direction: column; gap: 4px; }
+.trs-files li { padding-left: 8px; border-left: 2px solid var(--primary); overflow-wrap: anywhere; line-height: 1.45; }
+.trs-files li.bad { border-left-color: var(--bear); }
+.trs-note { margin: 4px 0 0; line-height: 1.5; }
 .cs-themes { grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); margin: 6px 0 0; }
 .cs-themes .theme-preview { height: 40px; }
 .cs-dialog > footer .spacer { flex: 1; }
@@ -708,7 +738,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .chartcol .toolbar > * { flex-shrink: 0; }
 .chartcol .tf-now, .chartcol .fp-fold { display: none; gap: 3px; }
 .fp-inline { display: inline-flex; align-items: center; gap: 1px; }
-.toolbar.fold1 .venue-name, .toolbar.fold1 .venue .kind, .toolbar.fold1 .replay-btn span { display: none; }
+.toolbar.fold1 .venue-name, .toolbar.fold1 .venue .kind { display: none; }
 .toolbar.fold2 .tf-fav, .toolbar.fold2 .tf-more { display: none; }
 .toolbar.fold2 .tf-now { display: inline-flex; align-items: center; }
 .toolbar.fold3 .fp-inline { display: none; }
@@ -718,10 +748,18 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .toolbar.fold5 .sep, .toolbar.fold5 .live .state { display: none; }
 .menu.fp-menu { min-width: 0; width: 214px; max-width: calc(100% - 8px); }
 .tb.chart-type { gap: 6px; }
+/* The type in use is starred, so already lit in the bar: the arrow alone, until the bar folds the starred ones away. */
+.toolbar:not(.fold2) .tb.chart-type.starred > svg:first-child, .toolbar.fold2 .type-fav { display: none; }
 .menu.type-menu { min-width: 168px; padding: 3px 0; }
 .menu.type-menu button { justify-content: flex-start; gap: 10px; padding: 6px 10px; font-size: .75rem; }
 .menu.type-menu button > span { flex: 1; }
 .menu.type-menu button > span.type-hint { flex: 0 0 auto; font-size: .6875rem; }
+.menu.type-menu .type-row { display: flex; align-items: stretch; }
+.menu.type-menu .type-row > button:first-child { flex: 1; min-width: 0; }
+.menu.type-menu .type-row > .fav { flex: none; justify-content: center; width: 30px; padding: 0; color: var(--dim); }
+.menu.type-menu .type-row > .fav:hover, .menu.type-menu .type-row > .fav.on { color: var(--warn); }
+.menu.type-menu .type-row > .fav > svg:first-child { color: inherit; }
+@media (pointer: coarse) { .menu.type-menu .type-row > .fav { width: 40px; } }
 .menu.type-menu button > svg:first-child { color: var(--muted); }
 .menu.type-menu button.cur > svg { color: var(--primary); }
 .menu.type-menu .type-opts { display: flex; flex-direction: column; margin-top: 3px; padding: 5px 0 3px; border-top: 1px solid var(--border); }
@@ -1079,7 +1117,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .acct-fund.big { grid-column: 1 / -1; }
 .acct-fund.big b { font-size: 1.125rem; color: var(--bull); }
 @container (max-width: 420px) { .acct-ro { display: none; } }
-.gn-head, .gn-row { display: grid; grid-template-columns: 82px repeat(5, minmax(0, 1fr)); gap: 0 8px; align-items: center; padding: 3px 10px; font-size: .6875rem; }
+.gn-head, .gn-row { display: grid; grid-template-columns: 82px repeat(5, minmax(76px, 1fr)); gap: 0 8px; align-items: center; padding: 3px 10px; font-size: .6875rem; }
 .gn-head, .gn-lot-head, .rc-head { color: var(--dim); border-bottom: 1px solid var(--border); }
 .gn-head > :not(:first-child), .gn-lot-head > :nth-child(n+3), .rc-head > :nth-child(2), .rc-head > :nth-child(3), .rc-head > :nth-child(4) { text-align: right; }
 .gn-row { cursor: pointer; color: var(--text); }
@@ -1146,6 +1184,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .br-table td.bull { color: var(--bull); font-weight: 600; }
 .br-table td.bear { color: var(--bear); font-weight: 600; }
 .br-date { color: var(--text) !important; }
+.br-live { color: var(--bull); }
 .ec-next { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 10px; padding: 7px 10px 7px 12px; border-bottom: 1px solid var(--border); box-shadow: inset 2px 0 var(--surface-3); }
 .ec-next.core { box-shadow: inset 2px 0 var(--warn); }
 .ec-next-name { overflow: hidden; font-size: .8125rem; font-weight: 600; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }

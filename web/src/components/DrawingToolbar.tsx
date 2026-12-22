@@ -21,9 +21,15 @@ export function DrawingToolbar(props: { drawing: Drawing; onRestyle(patch: Style
       <span class="name">{tl(KIND_NAMES[String(d().style.tool)] ?? KIND_NAMES[d().kind] ?? d().kind)}</span>
       <Show when={!locked() && !['long', 'short', 'text', 'measure'].includes(d().kind)}>
         <ColorField value={String(d().style.color ?? defaultStyle(d().kind).color ?? '#2962ff')} onChange={(v) => props.onRestyle({ color: v })} title={tl('Line colour')} />
-        <select class="dinput narrow" data-tip="Thickness" value={String(d().style.width ?? defaultStyle(d().kind).width ?? 1.5)} onChange={(e) => props.onRestyle({ width: Number(e.currentTarget.value) })}>
+        {/* An arrow marker is as thick as it is long. */}
+        <Show when={d().kind === 'marker' && d().label}>
+          <ColorField value={String(d().style.textColor ?? '#ffffff')} onChange={(v) => props.onRestyle({ textColor: v })} title={tl('Text colour')} />
+        </Show>
+        <Show when={d().kind !== 'marker'}>
+          <select class="dinput narrow" data-tip="Thickness" value={String(d().style.width ?? defaultStyle(d().kind).width ?? 1.5)} onChange={(e) => props.onRestyle({ width: Number(e.currentTarget.value) })}>
           <For each={[1, 1.5, 2, 3, 4, 6, 8]}>{(w) => <option value={w}>{w}{tl('px')}</option>}</For>
         </select>
+        </Show>
       </Show>
       <Show when={!locked() && d().id >= 0}>
         <span class="dstyles">

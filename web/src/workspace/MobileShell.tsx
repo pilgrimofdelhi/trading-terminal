@@ -1,6 +1,6 @@
 /** A phone's workspace: one chart, or two one over the other, and the menu the rest waits behind. Loaded on a phone alone. */
 import { createEffect, createSignal, For, on, Show } from 'solid-js';
-import { setMarkupOpen, setMobileMenu, setOverlay, setTrainingOpen, mobileMenu } from '../app/ui';
+import { toggleMarkup, setMobileMenu, setOverlay, setTrainingOpen, mobileMenu } from '../app/ui';
 import { unread } from '../lib/alerts';
 import { Icon } from '../lib/icons';
 import { tl } from '../lib/i18n';
@@ -231,7 +231,7 @@ export function MobileShell() {
           </button>
           <button
             onClick={() => {
-              setMarkupOpen(true);
+              toggleMarkup();
               setMobileMenu(false);
             }}
           >

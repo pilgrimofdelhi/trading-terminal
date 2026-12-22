@@ -111,6 +111,7 @@ export function factoryStyle(kind: string): Style {
     case 'callout':
       return { color: '#2962ff', textSize: 13 };
     case 'marker':
+      return { color: '#2962ff', textSize: 14, bold: true };
     case 'pricelabel':
     case 'pricenote':
     case 'flag':

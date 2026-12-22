@@ -5,27 +5,31 @@
  * again at its own size; what is only for working on them is `data-noshot`.
  *
  * The marks are the screen's, not the chart's: they do not follow prices.
- * They are kept in this browser for each desktop, hidden once Done and back
- * when Markup is opened again there; an area of another size moves them along.
+ * They are kept in this browser for each stock on each desktop (the stock of
+ * the chart used last), hidden once Done and back when Markup is opened again on
+ * it; an area of another size moves them along.
  *
  * Meanwhile the panels are inert (no pointer, no focus) and the page's keys
  * stop here; prices go on beneath.
  */
 import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
-import { isTypingTarget, overlay, trainingOpen } from '../app/ui';
+import { isTypingTarget, markupDone, overlay, trainingOpen } from '../app/ui';
 import { ColorField } from '../components/ColorField';
+import { ColouredText, Swatches, themeInks, token } from '../components/ColouredText';
 import { pointerDrag } from '../lib/drag';
 import { tl, tlf } from '../lib/i18n';
 import { Icon } from '../lib/icons';
+import { symbolOf } from '../lib/markets';
 import { readJson, readPref, writePref } from '../lib/prefs';
+import { colorIn, painted, pieces, retyped } from '../lib/text-runs';
 import { toast } from '../lib/toasts';
 import { copyWorkspace, shootWorkspace } from '../lib/workspace-shot';
-import { activeDesktop, doc } from '../workspace/store';
+import { activeDesktop, doc, marketOf, targetChart } from '../workspace/store';
 import type { Pt } from './freehand';
 import {
-  boundsOf, edit, fit, fresh, type Fill, type Handle, handlesOf, headPath, inkOn, isBox, isLine, isStroke, keep, type Kind, LABEL_PAD, LEADING, linesOf, type Mark,
-  moved, nothing, pick, readKept, redo, resized, settled, type Sheet, snap45, square, strokePath, touches, undo,
+  boundsOf, edit, fit, fresh, type Fill, type Handle, handlesOf, headPath, inkOn, isBox, isLine, isStroke, keep, keptFor, keyOf, type Kind, LABEL_PAD, LEADING, type Mark,
+  moved, nothing, pick, readKept, redo, resized, rowsOf, settled, type Sheet, snap45, square, strokePath, touches, undo,
 } from './marks';
 import './markup.css';
 
@@ -86,13 +90,6 @@ function storedStyle(): Style {
 }
 
 const pen = document.createElement('canvas').getContext('2d')!;
-/** A theme colour as `#rrggbb`. */
-function token(name: string, or: string): string {
-  pen.fillStyle = or;
-  pen.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(name).trim() || or;
-  return /^#[0-9a-f]{6}$/i.test(pen.fillStyle) ? pen.fillStyle : or;
-}
-
 const KEPT = 'markup';
 /** A highlighter's own yellow, first: a light theme's amber is a brown, made to be read as text. */
 const YELLOW = '#ffd60a';
@@ -111,6 +108,9 @@ export default function Markup(props: { onClose(): void }) {
   const [draft, setDraft] = createSignal<Mark | null>(null);
   /** The text being typed: a new one, or one already there. */
   const [typing, setTyping] = createSignal<{ mark: Mark; isNew: boolean } | null>(null);
+  /** The letters selected in it; and whether the keys have gone to the toolbar or its colour picker meanwhile. */
+  const [part, setPart] = createSignal({ from: 0, to: 0 });
+  const [away, setAway] = createSignal(false);
   const [cursor, setCursor] = createSignal('');
   const [busy, setBusy] = createSignal(false);
   /** Marks found here from before: how many, and from when. */
@@ -118,12 +118,9 @@ export default function Markup(props: { onClose(): void }) {
 
   const selected = () => sheet().marks.find((m) => m.id === selId()) ?? null;
   /** What the second row is about: the selected mark, or the next one drawn. */
-  const about = (): Tool => selected()?.kind ?? tool();
+  const about = (): Tool => (typing() ? 'text' : selected()?.kind ?? tool());
   const [style, setStyleSignal] = createSignal(storedStyle());
-  const swatches = createMemo(() => {
-    void [doc.theme['ui.bear'], doc.theme['ui.text']];
-    return [...new Set([...(about() === 'hl' ? [YELLOW] : []), token('--bear', '#ff4d5f'), ...(about() === 'hl' ? [] : [token('--warn', '#ffc247')]), token('--bull', '#aafd35'), token('--info', '#5ab6ff'), token('--text', '#e6e6e6'), token('--bg', '#080808')])];
-  });
+  const swatches = createMemo(() => (about() === 'hl' ? themeInks([YELLOW], false) : themeInks()));
   const ink = () => style().ink || token('--bear', '#ff4d5f');
   const hlInk = () => style().hl || YELLOW;
 
@@ -144,16 +141,27 @@ export default function Markup(props: { onClose(): void }) {
 
   // ---------------------------------------------------------------- kept
 
-  /** Which marks these are: the desktop's, or the training view's over it. */
-  const place = () => (trainingOpen() ? 'training' : activeDesktop());
+  /** The stock marked: the one on the chart used last; none on a desktop without a chart. */
+  const market = createMemo(() => {
+    const chart = trainingOpen() ? null : targetChart();
+    return chart ? marketOf(chart) : '';
+  });
+  const stock = () => (market() ? symbolOf(market()) : '');
+  /** Which marks these are: the stock's on this desktop, or the training view's over it. */
+  const place = createMemo(() => (trainingOpen() ? 'training' : keyOf(activeDesktop(), market())));
   let at = '';
+  /** Marks of before they were kept by stock, taken over by this one: the key they leave. */
+  let taken = '';
   let dirty = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const flush = () => {
     clearTimeout(timer);
     if (!dirty || !at) return;
     dirty = false;
-    const text = JSON.stringify(keep(readKept(readJson(KEPT)), at, sheet(), Date.now(), ['training', ...doc.desktops.map((d) => d.id)]));
+    const others = readKept(readJson(KEPT));
+    if (taken) delete others[taken];
+    taken = '';
+    const text = JSON.stringify(keep(others, at, sheet(), Date.now(), ['training', ...doc.desktops.map((d) => d.id)]));
     writePref(KEPT, text);
     if (readPref(KEPT) !== text) toast({ tone: 'warn', title: tl('Marks not kept'), body: tl('This browser has no room to keep them: save the picture before you leave.') });
   };
@@ -178,13 +186,19 @@ export default function Markup(props: { onClose(): void }) {
   const open = (key: string) => {
     at = key;
     const { w, h } = area();
-    const kept = readKept(readJson(KEPT))[key];
+    const all = readKept(readJson(KEPT));
+    const from = keptFor(all, key);
+    const kept = from === null ? undefined : all[from];
     setSelId(null);
     // Marks already here are more likely to be changed than drawn over.
     setToolSignal(kept ? 'select' : 'pen');
     setHistory(fresh(kept ? fit({ w: kept.w, h: kept.h, marks: kept.marks }, w, h) : { w, h, marks: [] }));
     const when = kept && new Date(kept.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
     setFound(!kept ? '' : kept.marks.length === 1 ? tlf('1 mark kept from {0}', when) : tlf('{0} marks kept from {1}', kept.marks.length, when));
+    if (from === null || from === key) return;
+    taken = from;
+    dirty = true;
+    flush();
   };
 
   // ---------------------------------------------------------------- marks
@@ -246,6 +260,8 @@ export default function Markup(props: { onClose(): void }) {
 
   const type = (mark: Mark, isNew: boolean) => {
     setSelId(null);
+    setPart({ from: 0, to: 0 });
+    setAway(false);
     setTyping({ mark, isNew });
     box?.focus({ preventScroll: true });
     box?.setSelectionRange(box.value.length, box.value.length);
@@ -263,7 +279,8 @@ export default function Markup(props: { onClose(): void }) {
   const commit = () => {
     const t = typing();
     if (!t) return;
-    const m = within({ ...t.mark, text: (t.mark.text ?? '').replace(/\s+$/, '') });
+    const words = (t.mark.text ?? '').replace(/\s+$/, '');
+    const m = within({ ...t.mark, text: words, runs: retyped(t.mark.runs, t.mark.text ?? '', words, words.length) });
     if (nothing(m)) {
       setTyping(null);
       if (!t.isNew) change(sheet().marks.filter((o) => o.id !== m.id));
@@ -271,12 +288,18 @@ export default function Markup(props: { onClose(): void }) {
     }
     setTyping(null);
     if (t.isNew) change([...sheet().marks, m]);
-    else if (selectedText(m.id) !== m.text) replace(m);
+    else if (looks(sheet().marks.find((o) => o.id === m.id)) !== looks(m)) replace(m);
     setToolSignal('select');
     setSelId(m.id);
     refit();
   };
-  const selectedText = (id: number) => sheet().marks.find((m) => m.id === id)?.text;
+  const looks = (m?: Mark) => m && JSON.stringify([m.text, m.color, m.size, m.bg, m.runs]);
+  /** The colour a text's words are in, where they have none of their own. */
+  const wordInk = (m: Mark) => (m.bg ? inkOn(m.color) : m.color);
+  /** The toolbar, or the colour picker opened from it: what is typed goes on through a visit to either. */
+  const atTools = (el: EventTarget | null) => el instanceof Element && (bar.contains(el) || !!el.closest('.cpop'));
+  let pressed: EventTarget | null = null;
+  const press = (e: Event) => (pressed = e.target);
 
   // ---------------------------------------------------------------- the pointer
 
@@ -315,7 +338,8 @@ export default function Markup(props: { onClose(): void }) {
   };
 
   const down = (e: PointerEvent) => {
-    if (e.button !== 0) return;
+    // A press in the text being typed is its own.
+    if (e.button !== 0 || e.target === box) return;
     // One pointer at a time; a Pencil put down takes over from the palm beside it.
     if (drag && !(drag.type === 'touch' && e.pointerType === 'pen')) return;
     setDraft(null);
@@ -495,7 +519,7 @@ export default function Markup(props: { onClose(): void }) {
   const done = () => {
     commit();
     flush();
-    if (sheet().marks.length > 0) toast({ tone: 'info', title: tl('Marks put away'), body: tl('Kept with this desktop: Mark up brings them back.') }, 4_000);
+    if (sheet().marks.length > 0) toast({ tone: 'info', title: tl('Marks put away'), body: stock() ? tlf('Kept with {0}: Mark up brings them back on its chart.', stock()) : tl('Kept with this desktop: Mark up brings them back.') }, 4_000);
     props.onClose();
   };
 
@@ -526,6 +550,7 @@ export default function Markup(props: { onClose(): void }) {
     sized.observe(layer);
     addEventListener('keydown', key, true);
     addEventListener('pagehide', flush);
+    addEventListener('pointerdown', press, true);
     layer.addEventListener('wheel', wheel, { passive: false });
     createEffect(on(place, (now) => {
       if (at) {
@@ -536,12 +561,15 @@ export default function Markup(props: { onClose(): void }) {
       open(now);
     }));
     setBarAt(clamp(barAt()));
+    markupDone.run = done;
     onCleanup(() => {
+      markupDone.run = null;
       flush();
       added.disconnect();
       sized.disconnect();
       removeEventListener('keydown', key, true);
       removeEventListener('pagehide', flush);
+      removeEventListener('pointerdown', press, true);
       for (const el of shut) el.inert = false;
       main.classList.remove('marking');
     });
@@ -564,20 +592,28 @@ export default function Markup(props: { onClose(): void }) {
   };
 
   const now = () => {
-    const m = selected();
+    const m = typing()?.mark ?? selected();
     const s = style();
     const hl = about() === 'hl';
-    return m ? { color: m.color, width: m.width, fill: m.fill, dash: m.dash, size: m.size ?? s.size, bg: !!m.bg } : { color: hl ? hlInk() : ink(), width: hl ? s.hlWidth : s.width, fill: s.fill, dash: s.dash, size: s.size, bg: s.bg };
+    const { from, to } = part();
+    const color = m && (typing() && to > from ? colorIn(m.runs, from, to, wordInk(m)) : m.color);
+    return m ? { color: color!, width: m.width, fill: m.fill, dash: m.dash, size: m.size ?? s.size, bg: !!m.bg } : { color: hl ? hlInk() : ink(), width: hl ? s.hlWidth : s.width, fill: s.fill, dash: s.dash, size: s.size, bg: s.bg };
   };
   const restyle = (patch: Partial<ReturnType<typeof now>>) => {
-    commit();
+    const t = typing();
     const hl = about() === 'hl';
     const { color, width, ...rest } = patch;
+    // Of a text being typed, the selected words alone take the colour.
+    const { from, to } = part();
+    if (t && color && to > from) return void setTyping({ ...t, mark: { ...t.mark, runs: painted(t.mark.runs, from, to, color) } });
     setStyleSignal((s) => ({ ...s, ...rest, ...(color ? { [hl ? 'hl' : 'ink']: color } : {}), ...(width ? { [hl ? 'hlWidth' : 'width']: width } : {}) }));
     writePref('markupStyle', JSON.stringify(style()));
+    // A text coloured as a whole is one colour again; on a label, the colour is the label's.
+    const whole = (m: Mark): Mark => ({ ...m, ...patch, ...(color && !m.bg ? { runs: undefined } : {}) });
+    if (t) return void setTyping({ ...t, mark: whole(t.mark) });
     const m = selected();
     // A colour dragged on the wheel is one step to undo, not a hundred.
-    if (m) replace({ ...m, ...patch }, color ? `colour ${m.id}` : undefined);
+    if (m) replace(whole(m), color ? `colour ${m.id}` : undefined);
   };
   const has = (what: 'color' | 'width' | 'fill' | 'text') => {
     const k = about();
@@ -635,35 +671,48 @@ export default function Markup(props: { onClose(): void }) {
             const m = createMemo(() => within(t().mark));
             const size = () => m().size!;
             const b = () => boundsOf(m(), measure);
+            const frame = (): JSX.CSSProperties => ({
+              left: `${m().pts[0]![0]}px`,
+              top: `${m().pts[0]![1]}px`,
+              width: `${m().wrap || b().w + size()}px`,
+              height: `${b().h}px`,
+              'font-size': `${size()}px`,
+              'line-height': LEADING,
+              'white-space': m().wrap ? 'pre-wrap' : 'pre',
+            });
             return (
-              <textarea
-                ref={box}
-                data-noshot
+              <ColouredText
                 class="mk-type"
-                aria-label={tl('Text of the mark')}
+                label={tl('Text of the mark')}
+                text={m().text!}
+                runs={m().runs}
+                ink={wordInk(m())}
+                back={m().bg ? m().color : undefined}
+                frame={frame()}
+                part={part()}
+                away={away()}
                 spellcheck={false}
-                value={m().text}
-                style={{
-                  left: `${m().pts[0]![0]}px`,
-                  top: `${m().pts[0]![1]}px`,
-                  width: `${m().wrap || b().w + size()}px`,
-                  height: `${b().h}px`,
-                  'font-size': `${size()}px`,
-                  'line-height': LEADING,
-                  'white-space': m().wrap ? 'pre-wrap' : 'pre',
-                  color: m().bg ? inkOn(m().color) : m().color,
-                  background: m().bg ? m().color : undefined,
+                ref={(el) => (box = el)}
+                onEdit={(text, runs) => setTyping({ ...t(), mark: { ...t().mark, text, runs } })}
+                onPart={setPart}
+                onFocus={() => setAway(false)}
+                onBlur={(e) => {
+                  if (!typing()) return;
+                  if (atTools(e.relatedTarget) || (!e.relatedTarget && atTools(pressed))) setAway(true);
+                  else commit();
                 }}
-                on:pointerdown={(e: PointerEvent) => e.stopPropagation()}
-                onInput={(e) => setTyping({ ...t(), mark: { ...t().mark, text: e.currentTarget.value } })}
-                onBlur={commit}
               />
             );
           }}
         </Show>
       </div>
       <Portal>
-        <div ref={bar} class="mk-bar" classList={{ placed: !!barAt() }} role="toolbar" aria-label={tl('Markup')} style={barAt() ? { left: `${barAt()!.x}px`, top: `${barAt()!.y}px` } : undefined} onPointerDown={(e) => e.stopPropagation()}>
+        <div ref={bar} class="mk-bar" classList={{ placed: !!barAt() }} role="toolbar" aria-label={tl('Markup')} style={barAt() ? { left: `${barAt()!.x}px`, top: `${barAt()!.y}px` } : undefined} onPointerDown={(e) => e.stopPropagation()}
+          // A press on the toolbar leaves the words selected in a text being typed; the colour picker, closed, gives the keys back to it.
+          onMouseDown={(e) => typing() && bar.contains(e.target) && e.preventDefault()}
+          onClick={() => typing() && away() && setTimeout(() => document.activeElement === document.body && box?.focus({ preventScroll: true }))}
+          onFocusIn={(e) => typing() && away() && (!e.relatedTarget || (e.relatedTarget as Element).closest('.cpop')) && bar.contains(e.target) && box?.focus({ preventScroll: true })}
+        >
           <div class="mk-row">
             <span class="mk-grip" aria-hidden="true" onPointerDown={grab} />
             <div class="mk-set">
@@ -691,18 +740,23 @@ export default function Markup(props: { onClose(): void }) {
               <Act tip="Delete the selected mark (Delete)" off={!selected()} run={remove}>
                 <Icon name="trash" size={16} />
               </Act>
-              <button type="button" class="mk-w" data-tip="Clear every mark on this desktop (undo brings them back)" disabled={sheet().marks.length === 0} onClick={() => (commit(), clear())}>
+              <button type="button" class="mk-w" data-tip={stock() ? tlf('Clear every mark on {0} (undo brings them back)', stock()) : 'Clear every mark on this desktop (undo brings them back)'} disabled={sheet().marks.length === 0} onClick={() => (commit(), clear())}>
                 {tl('Clear all')}
               </button>
             </div>
             <div class="mk-set mk-end">
+              <Show when={stock()}>
+                <span class="mk-stock" data-tip={tlf('These marks are {0}’s: every stock has its own', stock())}>
+                  {stock()}
+                </span>
+              </Show>
               <button type="button" class="mk-w" disabled={busy()} data-tip="Copy the workspace with its marks: a sharp 4K picture to paste anywhere" onClick={() => void picture(true)}>
                 {tl('Copy picture')}
               </button>
               <button type="button" class="mk-w" disabled={busy()} data-tip="Save the workspace with its marks: a sharp 4K picture (PNG)" onClick={() => void picture(false)}>
                 {tl('Save picture')}
               </button>
-              <button type="button" class="mk-w mk-done" data-tip="Put the marks away and use the workspace again: they are kept with this desktop" onClick={done}>
+              <button type="button" class="mk-w mk-done" data-tip={stock() ? tlf('Put the marks away and use the workspace again: they are kept with {0}', stock()) : 'Put the marks away and use the workspace again: they are kept with this desktop'} onClick={done}>
                 {tl('Done')}
               </button>
             </div>
@@ -710,9 +764,7 @@ export default function Markup(props: { onClose(): void }) {
           <div class="mk-row mk-style">
             <Show when={has('color')} fallback={<span class="mk-hint">{about() === 'spot' ? tl('Drag a box: all outside it is dimmed.') : tl('Click a mark to move, resize or restyle it.')}</span>}>
               <div class="mk-set" role="group" aria-label={tl('Colour')}>
-                <For each={swatches()}>
-                  {(c) => <button type="button" class="mk-sw" classList={{ on: now().color.toLowerCase() === c.toLowerCase() }} style={{ '--c': c }} aria-label={c} aria-pressed={now().color.toLowerCase() === c.toLowerCase()} onClick={() => restyle({ color: c })} />}
-                </For>
+                <Swatches colours={swatches()} value={now().color} onPick={(color) => restyle({ color })} />
                 <ColorField class="mk-any" value={now().color} alpha={false} title={tl('Any colour')} onChange={(color) => restyle({ color })} />
               </div>
             </Show>
@@ -763,6 +815,9 @@ export default function Markup(props: { onClose(): void }) {
                 </button>
               </div>
             </Show>
+            <Show when={typing() || (selected()?.kind === 'text' && tool() === 'select')}>
+              <span class="mk-hint">{!typing() ? tl('Double-click the text to colour single words.') : part().to > part().from ? tl('The colour goes on the selected words.') : tl('Select words to colour only those.')}</span>
+            </Show>
             <Show when={found()}>
               <span class="mk-found">
                 {found()}
@@ -802,16 +857,24 @@ export default function Markup(props: { onClose(): void }) {
       case 'text': {
         const size = m.size!;
         const p = size * LABEL_PAD;
+        const rows = rowsOf(m.text!, size, m.wrap ?? 0, measure);
+        const placed = (i: number) => ({ x: b.x, y: b.y + i * size * LEADING + baseline(size) });
         return (
           <g data-mark="text">
             <Show when={m.bg}>
               <rect x={b.x - p} y={b.y - p * 0.5} width={b.width + p * 2} height={b.height + p} rx={p} fill={m.color} />
             </Show>
-            <text class="mk-text" classList={{ bare: !m.bg }} font-size={`${size}px`} fill={m.bg ? inkOn(m.color) : m.color}>
-              <For each={linesOf(m.text!, size, m.wrap ?? 0, measure)}>
+            {/* Words in several colours: the edge under them all, not over a neighbour's letter. */}
+            <Show when={!m.bg && m.runs}>
+              <text class="mk-text bare" font-size={`${size}px`} fill="none">
+                <For each={rows}>{(l, i) => <tspan {...placed(i())}>{l.text}</tspan>}</For>
+              </text>
+            </Show>
+            <text class="mk-text" classList={{ bare: !m.bg && !m.runs }} font-size={`${size}px`} fill={wordInk(m)}>
+              <For each={rows}>
                 {(l, i) => (
-                  <tspan x={b.x} y={b.y + i() * size * LEADING + baseline(size)}>
-                    {l}
+                  <tspan {...placed(i())}>
+                    <For each={pieces(l.text, m.runs, l.from)}>{(w) => <tspan fill={w.color}>{w.text}</tspan>}</For>
                   </tspan>
                 )}
               </For>

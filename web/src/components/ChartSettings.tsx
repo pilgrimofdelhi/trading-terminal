@@ -1,7 +1,8 @@
 /**
  * One chart's settings, in tabs, as TradingView has them: the candles or line
  * (Symbol), what the legend writes (Status line), the price scale (Scales),
- * the background, grid, crosshair and text (Canvas), and a whole theme
+ * the background, grid, crosshair and text (Canvas), the reader's own buys and
+ * sells on the candles (Trades), and a whole theme
  * (Theme). Opened from the gear by the A and L buttons, or a right-click on the
  * chart. Every change applies at once and is this chart's alone, kept with the
  * panel over the workspace's theme (`chartTheme`); "Apply to all charts" makes
@@ -11,15 +12,17 @@ import { createSignal, For, type JSX, Show } from 'solid-js';
 import { Dialog } from './Dialog';
 import { ColorField } from './ColorField';
 import { ThemePreview } from './ThemePreview';
+import TradesSettings from './TradesSettings';
 import { SCALE_MODES, scaleMode, scaleModePatch } from './ScaleMenu';
 import { contrastLib } from '../lib/contrast-lazy';
 import { CANDLE_PARTS, FONT_PX, LEGEND, studyTones, UI_THEME, VOLUME_CANDLES, VOLUME_REFS, WATERMARK } from '../lib/theme';
 import { THEME_KEYS, THEMES, themeDefault, type ThemePreset } from '../lib/themes';
+import { TRADE_DEFAULTS } from '../lib/trade-marks';
 import { tl } from '../lib/i18n';
 import type { ChartPanelState } from '../workspace/model';
-import { doc, patchPanel, update } from '../workspace/store';
+import { doc, marketOf, patchPanel, update } from '../workspace/store';
 
-const TABS = ['Symbol', 'Status line', 'Scales', 'Canvas', 'Theme'] as const;
+const TABS = ['Symbol', 'Status line', 'Scales', 'Canvas', 'Trades', 'Theme'] as const;
 
 /** The keys a theme sets on a chart: its colours and switches, not the page's. */
 const CHART_KEYS = THEME_KEYS.filter((k) => !k.startsWith('ui.'));
@@ -31,6 +34,7 @@ const DERIVED = ['studyUp', 'studyDown', 'measureUp', 'measureDown'];
 const DEFAULTS: Record<string, string> = {
   hollow: '0', lineSource: '0', [VOLUME_CANDLES.ref]: '0', [VOLUME_CANDLES.size]: '100', [VOLUME_CANDLES.exag]: '100', lineArea: '0', lastBadge: '1', countdown: '1', tickGap: '50', crossStyle: '1', crossWidth: '1',
   marginTop: '20', marginBottom: '10', rightBars: '2', separatorOff: '0', [FONT_PX.name]: FONT_PX.value, [WATERMARK.on]: '0',
+  ...TRADE_DEFAULTS,
   [LEGEND.bar]: '1', [LEGEND.inputs]: '1', [LEGEND.values]: '1',
 };
 
@@ -313,9 +317,9 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
         </label>
       </Row>
       <h3 class="set-sub">{tl('Trading')}</h3>
-      <Row label="Buy/sell buttons" tip="On an NSE stock's chart: SELL and BUY under the symbol, which open the paper order ticket (also Shift+S, Shift+B)">
+      <Row label="Buy/sell buttons" tip="On an NSE stock's chart: SELL and BUY under the symbol, which open the paper order ticket. Hidden, Shift+S, Shift+B and the right-click menu still open it">
         <label class="set-check">
-          <input type="checkbox" checked={props.panel.buySell !== false} onChange={() => pick({ buySell: props.panel.buySell === false ? undefined : false })} />
+          <input type="checkbox" checked={props.panel.buySell === true} onChange={() => pick({ buySell: props.panel.buySell === true ? undefined : true })} />
           <span>{tl('Show buy/sell buttons')}</span>
         </label>
       </Row>
@@ -457,6 +461,9 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
             <Canvas />
           </Show>
           <Show when={tab() === 4}>
+            <TradesSettings market={marketOf(props.panel)} get={get} set={set} Row={Row} />
+          </Show>
+          <Show when={tab() === 5}>
             <Theme />
           </Show>
         </div>

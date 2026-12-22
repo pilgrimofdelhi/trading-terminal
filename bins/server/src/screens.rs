@@ -13,7 +13,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
-pub use tradoor_screens::{Bar, KEPT, Listed, picks_digest, run};
+pub use tradoor_screens::{Bar, KEPT, Listed, Screen, picks_digest, run};
 use tradoor_screens::{Ctx, YEAR, highest, liquid, lowest, rate, rs_score, rs_scores, sma, trend_template};
 
 /// One day of the market's breadth, Stockbee's Market Monitor among it.
@@ -60,6 +60,15 @@ pub struct BreadthDay {
 /// The days after a 52-week high that the regime's check scores it on (crates/regime).
 pub const HIT_AHEAD: usize = 20;
 
+/// What a [`Tracker`] has counted up to a day: the breadth, the 52-week highs still
+/// waiting for their 20th day, and those scored.
+#[derive(Clone, Default)]
+pub struct Counted {
+    pub breadth: Vec<BreadthDay>,
+    waiting: VecDeque<Vec<(usize, f64)>>,
+    hits: Vec<(i64, u32, f64)>,
+}
+
 /// Every stock's last bars, kept as the days go by, and the breadth counted from them.
 #[derive(Default)]
 pub struct Tracker {
@@ -73,6 +82,22 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    /// A tracker as it stood after its last day, holding `bars` alone of the stocks'
+    /// (live_market.rs: the next day is added to a copy, never to the one kept).
+    pub fn resumed(from: &Counted, bars: impl Iterator<Item = (usize, VecDeque<Bar>)>) -> Self {
+        Self { bars: bars.collect(), breadth: from.breadth.clone(), waiting: from.waiting.clone(), hits: from.hits.clone() }
+    }
+
+    /// What it has counted so far, the stocks' bars aside.
+    pub fn counted(&self) -> Counted {
+        Counted { breadth: self.breadth.clone(), waiting: self.waiting.clone(), hits: self.hits.clone() }
+    }
+
+    /// A stock's kept bars, oldest first, whenever it last traded.
+    pub fn bars_of(&mut self, key: usize) -> Option<&[Bar]> {
+        self.bars.get_mut(&key).map(|b| &*b.make_contiguous())
+    }
+
     /// One day's bars, a stock's key with each: kept, and the day's breadth counted.
     pub fn add_day(&mut self, day: i64, bars: &[(usize, Bar)]) {
         let mut b = BreadthDay { day, ..Default::default() };

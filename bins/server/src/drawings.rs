@@ -317,6 +317,15 @@ mod tests {
         assert_eq!(ok.points, vec![Point { time: 1.0, price: 2.0 }]);
     }
 
+    /// The page writes at most 300 runs (web/src/lib/text-runs.ts).
+    #[test]
+    fn a_text_keeps_the_colours_of_its_words() {
+        let runs = vec!["3998-3999:#aabbcc80"; 300].join("|");
+        let style = json!({ "textColor": "#2962ff", "textSize": 14, "textBg": "#33445566", "wrap": true, "wrapW": 160, "bold": true, "pane": "x".repeat(MAX_PANE), "textRuns": runs });
+        let ok = parse_body(&json!({ "kind": "text", "points": [point()], "label": "₹5 up", "style": style })).unwrap();
+        assert_eq!(Value::Object(ok.style), style, "kept as it came");
+    }
+
     #[test]
     fn names_what_is_wrong() {
         rejects(json!(null), "must be a JSON object");

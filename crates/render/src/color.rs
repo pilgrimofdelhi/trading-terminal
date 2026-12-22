@@ -81,12 +81,20 @@ impl Color {
     /// by the contrast the eye reads (WCAG's relative luminance): the two are
     /// even at about 0.18, so a mid-tone fill gets dark text, a dim one light.
     pub fn ink(self) -> Color {
+        if self.luminance() > 0.179 { Color::hex(0x0f0f0f) } else { Color::hex(0xf2f5f2) }
+    }
+
+    /// White for one big bold letter on this fill, black only on a fill too light to show it.
+    pub fn letter_ink(self) -> Color {
+        if self.luminance() > 0.43 { Color::hex(0x0f0f0f) } else { Color::hex(0xffffff) }
+    }
+
+    fn luminance(self) -> f64 {
         let linear = |c: u8| {
             let v = f64::from(c) / 255.0;
             if v <= 0.04045 { v / 12.92 } else { (((v + 0.055) / 1.055).ln() * 2.4).exp() }
         };
-        let luminance = 0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b);
-        if luminance > 0.179 { Color::hex(0x0f0f0f) } else { Color::hex(0xf2f5f2) }
+        0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b)
     }
 
     /// This colour, or the background's dark or light text where the two are

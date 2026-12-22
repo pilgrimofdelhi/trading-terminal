@@ -117,6 +117,9 @@ export function withoutLayer(panel: { hidden: string; removed: string; studyStyl
   return { hidden: listed(panel.hidden, layer), removed: listed(panel.removed, layer), studyStyles: dropOwner(panel.studyStyles, layer) };
 }
 
+/** The stock's info box, as an indicator: its id in a chart's `removed`, and the settings' target. */
+export const INFO_BOX = '@info';
+
 /** A built-in layer back on a chart, and drawn. */
 export function withLayer(panel: { hidden: string; removed: string }, layer: string): { hidden: string; removed: string } {
   return { hidden: unlisted(panel.hidden, layer), removed: unlisted(panel.removed, layer) };

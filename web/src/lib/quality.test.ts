@@ -1,7 +1,7 @@
 /// <reference lib="deno.ns" />
 /// <reference lib="dom" />
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { barWidth, csvQuality, forgetQuality, hiddenNote, qualityOfMarket, qualityOfScreen, qualityReport, type ScreenQuality, sureOf, tipOf, toneOf } from './quality.ts';
+import { barWidth, csvQuality, forgetQuality, hiddenNote, type MarketQuality, qualityOfMarket, qualityOfScreen, qualityReport, type ScreenQuality, sureOf, tipOf, toneOf, UNPROVEN, wholeTip } from './quality.ts';
 
 const head = { day: Date.UTC(2026, 11, 18), lift: true, verdict: 'lift' as const, headline: 'It helps.', baseRate: 27, trainedAt: 1 };
 const screen: ScreenQuality = { ...head, rows: { 'index:ABB_NS': { q: 41.5, line: 'Strong RS (92)', reasons: ['Strong RS (92)'], against: [], rank: 1 } } };
@@ -66,4 +66,12 @@ Deno.test('the Quality ≥ X table colours a cell only from the server’s multi
   assertEquals(sureOf({ sure: [1, 0, -1] }, 2), -1);
   assertEquals(sureOf({}, 0), 0, 'an older report: plain');
   assertEquals(sureOf({ sure: [7] }, 0), 0, 'anything else: plain');
+});
+
+Deno.test('quality: Stock 360 tells it all in one tooltip', () => {
+  const row = { q: 41, reasons: [], against: ['Stretched'], line: 'Strong RS', rank: 1 };
+  const g = { day: 0, lift: false, verdict: 'no-lift', headline: '', baseRate: 28, trainedAt: null, best: row, screens: Array.from({ length: 6 }, (_, i) => ({ ...row, screen: `s${i}` })) } as unknown as MarketQuality;
+  const lines = wholeTip(g).split('\n');
+  assertEquals([lines[0], lines[2], lines[3], lines[4]], [UNPROVEN, 'Why: Strong RS.', 'Held back by: Stretched.', 'On 6 screens: s0 41%, s1 41%, s2 41%, s3 41% and 2 more.']);
+  assertEquals(wholeTip({ ...g, lift: true, best: { ...row, line: '', against: [] }, screens: g.screens.slice(0, 1) }).split('\n').length, 3);
 });

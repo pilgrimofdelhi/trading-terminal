@@ -91,7 +91,7 @@ function workspaceWith(panel) {
     name: 'Smoke',
     savedAt: Date.now() + 86_400_000,
     root: { kind: 'tabs', id: 'tabs-smoke', panels: ['p-smoke'], active: 'p-smoke' },
-    panels: { 'p-smoke': { link: 'green', market: MOCK_STOCK, timeframe: '1d', ...panel } },
+    panels: { 'p-smoke': { link: 'green', market: MOCK_STOCK, timeframe: '1d', ...(panel.type === 'chart' ? { buySell: true } : {}), ...panel } },
     links: { green: { market: MOCK_STOCK, timeframe: '1d' } },
     ownTimeframes: true,
   };

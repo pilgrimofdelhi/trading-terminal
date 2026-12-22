@@ -5,7 +5,7 @@
 import { StyleMenu } from './StyleMenu';
 import { byChart, floatWindow } from '../lib/float-window';
 import { Portal } from 'solid-js/web';
-import { createEffect, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
+import { batch, createEffect, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import type { DrawingPoint } from '../engine/protocol';
 import type { Drawing } from '../lib/api';
 import {
@@ -16,6 +16,7 @@ import {
   parseProfileLine,
   rememberSize,
   resetDefaultStyle,
+  wordsLook,
   saveDefaultStyle,
   serializeLevels,
   serializeProfileLine,
@@ -30,7 +31,9 @@ import {
 } from '../lib/drawing-options';
 import { defaultStyle, factoryStyle, hiddenUnits, rangeOf, UNIT_MAX, type Style } from '../lib/drawing-style';
 import { useDismiss } from '../lib/dismiss';
+import { type Run, RUNS_KEY, runsOf, trimmed, withRuns } from '../lib/text-runs';
 import { ColorField, joinColor, splitColor } from './ColorField';
+import { WordsField } from './ColouredText';
 import { PositionTicket } from './PositionTicket';
 import { tl, tlf } from '../lib/i18n';
 import { Check, SettingRow, Tabs } from './controls';
@@ -55,7 +58,7 @@ const MARK_KINDS = new Set(['barspattern', 'marker', 'markup', 'markdown', 'pric
 /** Where a kind's text sits before an alignment is chosen, as the engine has it
  *  (`text_default`): none for a kind whose text takes no alignment. */
 const ALONG = new Set(['trendline', 'channel', 'regression', 'flat', 'disjoint', 'pitchfork', 'schiff', 'mschiff', 'fibfan', 'gannbox', 'gannfan']);
-const MIDDLE = new Set(['rotrect', 'disk', 'ellipse', 'triangle', 'arc', 'curve', 'dcurve', 'fib', 'fibext']);
+const MIDDLE = new Set(['marker', 'rotrect', 'disk', 'ellipse', 'triangle', 'arc', 'curve', 'dcurve', 'fib', 'fibext']);
 const textPlace = (kind: string): [string, string] | null =>
   kind === 'vertical' ? ['top', 'right'] : ALONG.has(kind) ? ['top', 'center'] : MIDDLE.has(kind) ? ['middle', 'center'] : ['rect', 'measure', 'horizontal', 'cross', 'ray'].includes(kind) ? ['top', 'left'] : null;
 const SHAPE_KINDS = new Set(['rotrect', 'disk', 'ellipse', 'triangle', 'regression', 'flat', 'disjoint', 'pitchfork', 'schiff', 'mschiff', 'gannbox', 'xabcd', 'cypher', 'headshoulders', 'abcd', 'tripattern', 'threedrives', 'timecycles']);
@@ -82,23 +85,38 @@ export function DrawingSettings(props: {
   const [label, setLabelState] = createSignal<string | null>(original.label);
   const [points, setPointsState] = createSignal<DrawingPoint[]>(original.points);
   const tabs: Tab[] = isPosition(kind) ? ['inputs', 'style', 'visibility'] : STUDY_KINDS.has(kind) ? ['inputs', 'style', 'coordinates', 'visibility'] : kind === 'text' ? ['style', 'coordinates', 'visibility'] : ['style', 'text', 'coordinates', 'visibility'];
-  const [tab, setTab] = createSignal<Tab>(tabs[0]!);
+  const [tab, setTab] = createSignal<Tab>(kind === 'marker' ? 'text' : tabs[0]!);
   const [templateMenu, setTemplateMenu] = createSignal<true | null>(null);
   useDismiss(templateMenu, () => setTemplateMenu(null));
 
   const patch = (): DrawingPatch => ({ style: style(), label: label(), points: points() });
   const preview = () => props.onPreview(patch());
+  /** The patch as it is kept: no blanks around its words, and a text left empty as it was, colours too. */
+  const settled = (): DrawingPatch => {
+    const p = patch();
+    const [said, look] = kind === 'text' && !p.label ? [original.label, original.style] : [p.label, p.style];
+    const { text, runs } = trimmed(said ?? '', runsOf(look, said ?? ''));
+    return { ...p, label: text || null, style: withRuns(p.style, runs) };
+  };
   const setStyle = (next: Style) => {
     setStyleState(next);
     preview();
   };
   const set = (key: string, value: string | number | boolean) => setStyle({ ...style(), [key]: value });
-  /** What is this drawing's and no template's: the study pane it stands in. */
-  const own = (): Style => (style().pane ? { pane: style().pane! } : {});
+  /** What is this drawing's and no template's: the study pane it stands in, the colours of its own words. */
+  const own = (): Style => Object.fromEntries(['pane', RUNS_KEY].flatMap((k) => (style()[k] ? [[k, style()[k]!]] : [])));
   const merge = (values: Style) => setStyle({ ...style(), ...values });
   const setLabel = (value: string) => {
     setLabelState(value.trim() === '' ? null : value);
     preview();
+  };
+  /** The words of a text, a callout, a signpost or a comment, with their colours. */
+  const setWords = (text: string, runs: Run[] | undefined) => {
+    // Both at once: in between, the field would be given its old words again, and its caret put at their end.
+    batch(() => {
+      setStyleState((s) => withRuns(s, text.trim() ? runs : undefined));
+      setLabel(text);
+    });
   };
   const setPrice = (i: number, price: number) => {
     if (!Number.isFinite(price)) return;
@@ -145,7 +163,7 @@ export function DrawingSettings(props: {
   };
   const ok = () => {
     if (isPosition(kind)) rememberSize(style());
-    void Promise.resolve(props.onCommit(patch())).catch(() => {});
+    void Promise.resolve(props.onCommit(settled())).catch(() => {});
   };
 
   let panel!: HTMLDivElement;
@@ -239,11 +257,10 @@ export function DrawingSettings(props: {
           </Show>
           <Show when={kind === 'text' || kind === 'callout' || kind === 'signpost' || kind === 'comment'}>
             <SettingRow label="Text">
-              <ColorField value={str('textColor', '#2962ff')} onChange={(v) => set('textColor', v)} />
               <SizeSelect value={num('textSize', 14)} onChange={(v) => set('textSize', v)} />
               <Faces flag={flag} set={set} />
             </SettingRow>
-            <textarea class="dtext" rows={4} aria-label={tl('Text')} value={label() ?? ''} onInput={(e) => setLabel(e.currentTarget.value)} />
+            <WordsField text={label() ?? ''} runs={runsOf(style(), label() ?? '')} ink={wordsLook(kind, style()).ink} back={wordsLook(kind, style()).back} rows={4} onEdit={setWords} onInk={(c) => setStyle({ ...withRuns(style(), undefined), textColor: c })} />
             <Wrap flag={flag} num={num} set={set} />
             <SettingRow label="Background">
               <input type="checkbox" checked={str('textBg') !== ''} onChange={(e) => set('textBg', e.currentTarget.checked ? '#2962ff33' : '')} />
@@ -357,7 +374,7 @@ export function DrawingSettings(props: {
 
         <Show when={tab() === 'text'}>
           <SettingRow label="Text">
-            <ColorField value={str('textColor', str('color', '#2962ff'))} onChange={(v) => set('textColor', v)} />
+            <ColorField value={str('textColor', kind === 'marker' ? '#ffffff' : str('color', '#2962ff'))} onChange={(v) => set('textColor', v)} />
             <SizeSelect value={num('textSize', 11)} onChange={(v) => set('textSize', v)} />
             <Faces flag={flag} set={set} />
           </SettingRow>
@@ -370,7 +387,7 @@ export function DrawingSettings(props: {
               </SettingRow>
             )}
           </Show>
-          <Wrap flag={flag} num={num} set={set} box={kind === 'rect' || kind === 'measure' || MIDDLE.has(kind)} />
+          <Wrap flag={flag} num={num} set={set} box={kind === 'rect' || kind === 'measure' || (MIDDLE.has(kind) && kind !== 'marker')} />
         </Show>
 
         <Show when={tab() === 'coordinates'}>
@@ -451,7 +468,7 @@ export function DrawingSettings(props: {
               <button
                 onClick={() => {
                   resetDefaultStyle(kind);
-                  setStyle({ ...factoryStyle(kind), ...own() });
+                  setStyle({ ...factoryStyle(kind), ...withRuns(own(), undefined) });
                   setTemplateMenu(null);
                 }}
               >

@@ -387,3 +387,39 @@ fn a_bull_snort_out_of_three_quiet_months_stays_five_sessions_while_it_holds() {
     // Listed under a quarter and its 50 days ago: no claim made.
     assert_eq!(note(&snorting(4.0)[80..]), None);
 }
+
+/// `EARLY` against the rules themselves: each day of [`golden_market`] once as it ended and
+/// once young: the same prices so far, a fifth of the volume, a range no wider than its open
+/// to its last. A stock in a screen on the young day alone was there because of its youth.
+#[test]
+fn only_the_early_screens_are_met_by_a_young_day() {
+    let (all, _, _, bench) = golden_market();
+    let mut dropped: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for n in 262..=300 {
+        let full: Vec<&[Bar]> = all.iter().map(|b| &b[..n]).collect();
+        let young: Vec<Vec<Bar>> = full
+            .iter()
+            .map(|b| {
+                let mut b = b.to_vec();
+                let l = b.last_mut().unwrap();
+                (l.high, l.low, l.volume) = (l.open.max(l.close), l.open.min(l.close), l.volume * 0.2);
+                b
+            })
+            .collect();
+        let hits = |bars: &[&[Bar]]| {
+            let stocks: Vec<Listed<'_>> = bars.iter().map(|b| listed(b)).collect();
+            evaluate(&stocks, Some(&bench)).lists.iter().map(|l| l.iter().map(|f| f.stock).collect::<Vec<_>>()).collect::<Vec<_>>()
+        };
+        let (at_close, so_far) = (hits(&full), hits(&young.iter().map(Vec::as_slice).collect::<Vec<_>>()));
+        for ((&(id, ..), a), b) in RULES.iter().zip(&at_close).zip(&so_far) {
+            *dropped.entry(id).or_default() += b.iter().filter(|s| !a.contains(s)).count();
+        }
+    }
+    dropped.retain(|_, n| *n > 0);
+    for id in dropped.keys() {
+        assert!(EARLY.contains(id), "{id} is met by a young day: {dropped:?}");
+    }
+    for id in EARLY {
+        assert!(*id == "top-picks" || RULES.iter().any(|r| r.0 == *id), "{id} is no screen");
+    }
+}

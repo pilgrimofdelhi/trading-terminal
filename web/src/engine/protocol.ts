@@ -380,6 +380,8 @@ export type ToWorker =
   | { t: 'flow'; id: string; marks: { at: number; price: number; usd: number }[] }
   /** A stock's announcements and corporate actions, marked at the foot of its price pane: kind as the engine numbers them. */
   | { t: 'events'; id: string; marks: { at: number; kind: number }[] }
+  /** The reader's own trades, flat, and how they are drawn: see `set_trades` (crates/wasm) and lib/trade-marks. */
+  | { t: 'trades'; id: string; fills: number[]; style: number[] }
   /** An NSE stock's delivered share of its volume by day, `[ms, percent]` oldest first, for its own pane; empty takes the pane away. */
   /** Volume by price: per bar, its time, how many levels follow, then each
    *  level as price, coins bought, coins sold. */

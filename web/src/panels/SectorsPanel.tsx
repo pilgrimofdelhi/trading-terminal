@@ -5,7 +5,7 @@
  * stocks above their 50-day average. A tile chosen lists its stocks, best
  * first; a stock opens on the linked chart.
  */
-import { createMemo, createResource, createSignal, For, lazy, Show, Suspense } from 'solid-js';
+import { createMemo, createSignal, lazy, Show, Suspense } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { MarketLogo } from '../lib/exchanges';
 import type { Health } from '../lib/holdings';
@@ -15,41 +15,13 @@ import type { SectorsPanelState } from '../workspace/model';
 import { marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { tl } from '../lib/i18n';
 import { RotationChart } from '../components/RotationChart';
+import { KeyedFor } from '../components/KeyedFor';
+import { MarketNote } from '../components/MarketNote';
+import { useFeed } from '../lib/live-market';
+import { type Group, healthFeed, sectorsFeed } from '../lib/market-feeds';
 
 // Loaded when first shown: its table, maths and styles are this view's alone.
 const SectorSeason = lazy(() => import('./SectorSeason'));
-
-interface Group {
-  kind: 'sector' | 'industry' | 'theme';
-  name: string;
-  sector: string | null;
-  markets: string[];
-  advancing: number;
-  declining: number;
-  change: number;
-  above50: number | null;
-  ret1m: number | null;
-  ret3m: number | null;
-  vs_nifty3m: number | null;
-  rs: number | null;
-}
-
-const FRESH_MS = 10 * 60_000;
-let held: { at: number; answer: Promise<[Group[], Map<string, Health>]> } | null = null;
-
-function load(): Promise<[Group[], Map<string, Health>]> {
-  if (held && Date.now() - held.at < FRESH_MS) return held.answer;
-  const json = async (url: string) => {
-    const res = await fetch(url);
-    const body = await res.json();
-    if (!res.ok) throw new Error(body.error || `the server answered ${res.status}`);
-    return body;
-  };
-  const answer = Promise.all([json('/api/sectors?exchange=nse'), json('/api/stock-health?exchange=nse')]).then(([s, h]) => [s.groups as Group[], new Map((h.stocks as Health[]).map((x) => [x.market, x]))] as [Group[], Map<string, Health>]);
-  held = { at: Date.now(), answer };
-  answer.catch(() => (held = null));
-  return answer;
-}
 
 type Metric = SectorsPanelState['metric'];
 const METRICS: { id: Metric; label: string; tip: string; scale: number }[] = [
@@ -74,20 +46,22 @@ const tint = (v: number | null, scale: number) => {
 
 export function SectorsPanel(props: { panel: SectorsPanelState }) {
   const [tick, setTick] = createSignal(0);
-  const [data] = createResource(tick, () => load());
-  const failed = () => (data.error ? String((data.error as Error)?.message ?? data.error) : null);
-  const got = () => (data.error ? undefined : data());
+  const groups = useFeed(sectorsFeed);
+  const health = useFeed(() => healthFeed('nse'));
+  const failed = () => groups.failed() ?? health.failed();
   const metric = () => METRICS.find((m) => m.id === props.panel.metric) ?? METRICS[0]!;
   const tiles = createMemo(() => {
     const m = props.panel.metric;
-    return (got()?.[0] ?? []).filter((g) => g.kind === props.panel.view).sort((a, b) => (valueOf(b, m) ?? -1e9) - (valueOf(a, m) ?? -1e9));
+    return (groups.value() ?? []).filter((g) => g.kind === props.panel.view).sort((a, b) => (valueOf(b, m) ?? -1e9) - (valueOf(a, m) ?? -1e9));
   });
+  // The same names after a refresh are the same list: the rotation is not drawn again for them.
+  const names = createMemo(() => (groups.value() ?? []).filter((g) => g.kind === props.panel.view).map((g) => g.name), undefined, { equals: (a, b) => [...a].sort().join('|') === [...b].sort().join('|') });
   const chosen = createMemo(() => tiles().find((g) => g.name === props.panel.chosen) ?? null);
   const stocks = createMemo(() => {
     const g = chosen();
-    const health = got()?.[1];
-    if (!g || !health) return [];
-    return g.markets.map((m) => health.get(m)).filter((h): h is Health => !!h).sort((a, b) => b.change - a.change);
+    const by = health.value();
+    if (!g || !by) return [];
+    return g.markets.map((m) => by.get(m)).filter((h): h is Health => !!h).sort((a, b) => b.change - a.change);
   });
   const open = (market: string) => {
     if (props.panel.link) return setLinkMarket(props.panel.link, market);
@@ -120,12 +94,16 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
           {tl('Seasonality')}
         </button>
         <span class="spacer" />
+        <Show when={!props.panel.rotation && !props.panel.season}>
+          <MarketNote feed={groups} />
+        </Show>
         <button
           class="iconbtn"
           data-tip="Ask the server again"
           aria-label={tl('Refresh')}
           onClick={() => {
-            held = null;
+            groups.refresh();
+            health.refresh();
             setTick((n) => n + 1);
           }}
         >
@@ -139,24 +117,24 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
       </Show>
       <Show when={props.panel.rotation}>
         <Show when={props.panel.view !== 'industry'} fallback={<div class="empty">{tl('Rotation is drawn for Sectors and Themes: 190 industries would be unreadable.')}</div>}>
-          <RotationChart kind={props.panel.view as 'sector' | 'theme'} names={(got()?.[0] ?? []).filter((g) => g.kind === props.panel.view).map((g) => g.name)} onOpen={open} />
+          <RotationChart kind={props.panel.view as 'sector' | 'theme'} names={names()} onOpen={open} />
         </Show>
       </Show>
       <div class="sc-list" style={{ display: props.panel.rotation || props.panel.season ? 'none' : undefined }}>
         <Show when={!failed()} fallback={<div class="empty warn">{tl('Sectors not loaded:')} {failed()}</div>}>
-          <Show when={got()} fallback={<div class="empty">{tl('Reading the sectors')}</div>}>
+          <Show when={groups.value() && health.value()} fallback={<div class="empty">{tl('Reading the sectors')}</div>}>
             <div class="sx-grid">
-              <For each={tiles()}>
+              <KeyedFor each={tiles()} by={(g) => g.name}>
                 {(g) => (
-                  <button class="sx-tile" classList={{ on: chosen()?.name === g.name }} style={{ '--tile': tint(valueOf(g, props.panel.metric), metric().scale) }} onClick={() => patchPanel(props.panel.id, { chosen: chosen()?.name === g.name ? '' : g.name })} onDblClick={() => open(groupIndexOf(g.kind as 'sector' | 'theme' | 'industry', g.name))} data-tip={`Double-click: chart its index · ${g.name}${g.sector ? ` · ${g.sector}` : ''} · ${g.markets.length} stocks · ${g.advancing} up, ${g.declining} down · 1M ${pct(g.ret1m)} · 3M vs NIFTY ${g.vs_nifty3m === null ? '–' : `${g.vs_nifty3m.toFixed(1)} pts`} · ${g.above50 === null ? '–' : g.above50.toFixed(0)}% above the 50-day · median RS ${g.rs ?? '–'}`}>
-                    <span class="sx-name">{g.name}</span>
-                    <b class="sx-val">{fmt(g, props.panel.metric)}</b>
+                  <button class="sx-tile" classList={{ on: chosen()?.name === g().name }} style={{ '--tile': tint(valueOf(g(), props.panel.metric), metric().scale) }} onClick={() => patchPanel(props.panel.id, { chosen: chosen()?.name === g().name ? '' : g().name })} onDblClick={() => open(groupIndexOf(g().kind as 'sector' | 'theme' | 'industry', g().name))} data-tip={`Double-click: chart its index · ${g().name}${g().sector ? ` · ${g().sector}` : ''} · ${g().markets.length} stocks · ${g().advancing} up, ${g().declining} down · 1M ${pct(g().ret1m)} · 3M vs NIFTY ${g().vs_nifty3m === null ? '–' : `${g().vs_nifty3m!.toFixed(1)} pts`} · ${g().above50 === null ? '–' : g().above50!.toFixed(0)}% above the 50-day · median RS ${g().rs ?? '–'}`}>
+                    <span class="sx-name">{g().name}</span>
+                    <b class="sx-val">{fmt(g(), props.panel.metric)}</b>
                     <span class="sx-sub">
-                      {g.markets.length} · <span class="up">{g.advancing}↑</span> <span class="down">{g.declining}↓</span>
+                      {g().markets.length} · <span class="up">{g().advancing}↑</span> <span class="down">{g().declining}↓</span>
                     </span>
                   </button>
                 )}
-              </For>
+              </KeyedFor>
             </div>
             <Show when={chosen()}>
               {(g) => (
@@ -180,21 +158,21 @@ export function SectorsPanel(props: { panel: SectorsPanelState }) {
                     <span>RS</span>
                     <span>{tl('Trend')}</span>
                   </div>
-                  <For each={stocks()}>
+                  <KeyedFor each={stocks()} by={(h) => h.market}>
                     {(h) => (
-                      <div class="sx-row" classList={{ active: marketOf(props.panel) === h.market }} onClick={() => open(h.market)}>
+                      <div class="sx-row" classList={{ active: marketOf(props.panel) === h().market }} onClick={() => open(h().market)}>
                         <span class="sym">
-                          <MarketLogo market={h.market} size={13} />
-                          <span class="name">{symbolOf(h.market)}</span>
+                          <MarketLogo market={h().market} size={13} />
+                          <span class="name">{symbolOf(h().market)}</span>
                         </span>
-                        <span class="num r" classList={{ bull: h.change > 0, bear: h.change < 0 }}>{pct(h.change, 2)}</span>
-                        <span class="num r" classList={{ bull: (h.ret1m ?? 0) > 0, bear: (h.ret1m ?? 0) < 0 }}>{pct(h.ret1m)}</span>
-                        <span class="num r" classList={{ bull: (h.ret3m ?? 0) > 0, bear: (h.ret3m ?? 0) < 0 }}>{pct(h.ret3m)}</span>
-                        <span class="num r">{h.rs ?? '–'}</span>
-                        <span class={`hd-trend ${h.template ? 'strong' : h.sma200 === null ? 'unknown' : h.close > h.sma200 ? 'up' : 'weak'}`}>{h.template ? tl('Strong') : h.sma200 === null ? '–' : h.close > h.sma200 ? tl('Uptrend') : tl('Weak')}</span>
+                        <span class="num r" classList={{ bull: h().change > 0, bear: h().change < 0 }}>{pct(h().change, 2)}</span>
+                        <span class="num r" classList={{ bull: (h().ret1m ?? 0) > 0, bear: (h().ret1m ?? 0) < 0 }}>{pct(h().ret1m)}</span>
+                        <span class="num r" classList={{ bull: (h().ret3m ?? 0) > 0, bear: (h().ret3m ?? 0) < 0 }}>{pct(h().ret3m)}</span>
+                        <span class="num r">{h().rs ?? '–'}</span>
+                        <span class={`hd-trend ${h().template ? 'strong' : h().sma200 === null ? 'unknown' : h().close > h().sma200! ? 'up' : 'weak'}`}>{h().template ? tl('Strong') : h().sma200 === null ? '–' : h().close > h().sma200! ? tl('Uptrend') : tl('Weak')}</span>
                       </div>
                     )}
-                  </For>
+                  </KeyedFor>
                 </>
               )}
             </Show>

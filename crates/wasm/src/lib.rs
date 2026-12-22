@@ -697,6 +697,24 @@ impl ChartEngine {
         self.chart.set_events(marks);
     }
 
+    /// The reader's own trades on this market: `[time, dated, buy, paper, qty, price, order, …]`,
+    /// and how they are drawn: `[arrows, price, quantity, buy colour, sell colour]`, a colour
+    /// `0xRRGGBBAA`, 0 for the theme's.
+    pub fn set_trades(&mut self, flat: &[f64], style: &[f64]) {
+        let fills = flat
+            .chunks_exact(7)
+            .filter(|c| c.iter().all(|v| v.is_finite()))
+            .map(|c| tradoor_render::trades::TradeFill { at: c[0] as i64, dated: c[1] != 0.0, buy: c[2] != 0.0, paper: c[3] != 0.0, qty: c[4], price: c[5], order: c[6] as u32 })
+            .collect();
+        let on = |i: usize| style.get(i).is_some_and(|v| *v == 1.0);
+        let ink = |i: usize| {
+            let v = style.get(i).copied().unwrap_or(0.0) as u32;
+            let [r, g, b, a] = v.to_be_bytes();
+            (v != 0).then_some(tradoor_render::Color { r, g, b, a })
+        };
+        self.chart.set_trades(fills, tradoor_render::trades::TradeStyle { arrows: on(0), price: on(1), qty: on(2), buy: ink(3), sell: ink(4) });
+    }
+
     /// Minutes whose taker flow ran hard, as `[at, price, usd, …]`, oldest first.
     pub fn set_flow(&mut self, flat: &[f64]) {
         let marks = flat

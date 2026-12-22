@@ -78,8 +78,9 @@ Deno.test("a chart keeps its own look and percentage scale, and nothing that can
   const doc = defaultWorkspace();
   const chart = Object.values(doc.panels).find((p) => p.type === 'chart')! as ChartPanelState;
   const before = validate(JSON.parse(JSON.stringify(doc)))!.panels[chart.id] as ChartPanelState;
-  assertEquals([before.chartTheme, before.pct], [undefined, undefined]);
+  assertEquals([before.chartTheme, before.pct, before.buySell], [undefined, undefined, undefined]);
   chart.pct = true;
+  chart.buySell = true;
   chart.chartTheme = { background: '#ffffff', bull: '#089981', 'ui.legendBar': '0', tickGap: '36' };
   const look = chart.chartTheme as Record<string, unknown>;
   look['bad key'] = '#000000';
@@ -88,6 +89,7 @@ Deno.test("a chart keeps its own look and percentage scale, and nothing that can
   const back = validate(JSON.parse(JSON.stringify(doc)))!.panels[chart.id] as ChartPanelState;
   assertEquals(back.pct, true);
   assertEquals(back.chartTheme, { background: '#ffffff', bull: '#089981', 'ui.legendBar': '0', tickGap: '36' });
+  assertEquals(back.buySell, true, 'the BUY and SELL buttons asked for stay after a reload');
   // Junk alone: no look at all.
   chart.chartTheme = 'white' as unknown as Record<string, string>;
   assertEquals((validate(JSON.parse(JSON.stringify(doc)))!.panels[chart.id] as ChartPanelState).chartTheme, undefined);

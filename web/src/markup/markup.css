@@ -11,6 +11,8 @@ main.marking { isolation: isolate; }
 .mk-frame { fill: none; stroke: var(--primary); stroke-width: 1; stroke-dasharray: 4 3; }
 .mk-handle { fill: var(--surface); stroke: var(--primary); stroke-width: 1.5; }
 .mk-type { position: absolute; display: block; box-sizing: content-box; margin: 0; padding: 0; border: 0; border-radius: 2px; outline: 1px dashed var(--primary); outline-offset: 3px; background: none; font-family: var(--font); font-weight: 600; letter-spacing: normal; resize: none; overflow: hidden; overflow-wrap: anywhere; }
+/* The letters under the field, their colours and the toolbar's swatches: components/coloured-text.css. */
+.mk-type.mk-words { outline: 0; border-radius: 0; }
 /* The picture taken by the browser itself (workspace-shot's fallback): what is only for working is hidden from it. */
 :root[data-shooting] [data-noshot], :root[data-shooting] .mk-bar { visibility: hidden; }
 
@@ -28,9 +30,8 @@ main.marking { isolation: isolate; }
 .mk-b:hover:not(:disabled), .mk-w:hover:not(:disabled) { color: var(--text); background: var(--surface-3); }
 .mk-b.on, .mk-w.on, .mk-b.on:hover:not(:disabled), .mk-w.on:hover:not(:disabled), .mk-end .mk-done, .mk-end .mk-done:hover:not(:disabled) { color: var(--bg); background: var(--primary); }
 .mk-end { gap: 4px; }
+.mk-stock { max-width: 16ch; overflow: hidden; padding: 0 4px; color: var(--muted); font-size: .6875rem; text-overflow: ellipsis; white-space: nowrap; }
 .mk-end .mk-done { border-color: var(--primary); font-weight: 600; }
-.mk-sw { flex: none; width: 22px; height: 22px; margin: 0 2px; border: 1px solid var(--muted); border-radius: 50%; background: var(--c); }
-.mk-sw.on { outline: 2px solid var(--primary); outline-offset: 1px; }
 .mk-bar .mk-any { width: 26px; height: 22px; margin-left: 4px; border-color: var(--muted); border-radius: 4px; }
 .mk-dot { border-radius: 50%; background: currentColor; }
 .mk-fill { width: 15px; height: 12px; border: 2px solid currentColor; border-radius: 2px; }
@@ -44,7 +45,6 @@ main.marking { isolation: isolate; }
 @media (pointer: coarse) {
   .mk-b, .mk-w { min-width: 40px; height: 40px; }
   .mk-grip { width: 22px; min-height: 40px; margin-right: 0; }
-  .mk-sw { width: 32px; height: 32px; }
   .mk-bar .mk-any { width: 38px; height: 32px; }
   .mk-style { min-height: 40px; padding-left: 0; }
 }

@@ -5,6 +5,8 @@
 //! `dhan`, `both`), `template`, `tag`, `product` (`mis`, `mis-mtf`, `mtf`,
 //! `cnc`…), `symbol`, `status` (`open`, `closed`). The list pages with
 //! `page` (from 1) and `limit` (default 50, at most 500), newest first.
+//! `/api/journal/fills?market=index:AAA_NS`: each execution on that company's
+//! stock (NSE's and BSE's alike), for the marks on its chart.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -39,6 +41,7 @@ pub fn router<S>(api: JournalApi) -> Router<S> {
     Router::new()
         .route("/journal/trades", get(list))
         .route("/journal/trades/{id}", get(detail).patch(edit))
+        .route("/journal/fills", get(fills))
         .route("/journal/stats", get(stats_get))
         .route("/journal/export.csv", get(export))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
@@ -111,6 +114,38 @@ async fn list(State(api): State<JournalApi>, headers: HeaderMap, Query(q): Query
     let total = rs.len();
     let trades: Vec<Value> = rs.into_iter().skip((page - 1) * limit).take(limit).map(row).collect();
     Ok(Json(json!({ "total": total, "page": page, "limit": limit, "trades": trades, "options": options(&book) })))
+}
+
+/// The most stocks one question may name (NSE's name for a company and BSE's).
+const MAX_MARKETS: usize = 4;
+
+/// A stock's name whichever exchange it is on: `AAA` of `index:AAA_NS` and `index:AAA_BO`.
+fn company(market: &str) -> &str {
+    let s = market.strip_prefix("index:").unwrap_or(market);
+    s.strip_suffix("_NS").or_else(|| s.strip_suffix("_BO")).unwrap_or(s)
+}
+
+/// The executions on these companies' stocks, oldest first. A restart's adopted
+/// shares are left out: when they were bought is not known, only when the server came back.
+fn executions(book: &Book, markets: &[&str]) -> Vec<Value> {
+    let mut out: Vec<(i64, Value)> = Vec::new();
+    for r in book.records.iter().filter(|r| markets.iter().any(|m| company(m).eq_ignore_ascii_case(company(&r.market)))) {
+        for f in r.fills.iter().filter(|f| !(r.origin == "adopted" && f.role == "entry")) {
+            out.push((f.ts, json!({ "time": f.ts, "side": if f.buy { "buy" } else { "sell" }, "qty": f.qty, "price": f.price, "order": f.order, "source": r.source, "market": r.market })));
+        }
+    }
+    out.sort_by_key(|(t, _)| *t);
+    out.into_iter().map(|(_, v)| v).collect()
+}
+
+async fn fills(State(api): State<JournalApi>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> ApiResult<Response> {
+    owner(&api, headers).await?;
+    let markets: Vec<&str> = q.get("market").map(|m| m.split(',').map(str::trim).filter(|m| !m.is_empty()).take(MAX_MARKETS).collect()).unwrap_or_default();
+    if markets.is_empty() {
+        return Err(ApiError::bad_request("name a stock: market=index:AAA_NS"));
+    }
+    let book = book(&api).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(json!({ "fills": executions(&book, &markets) }))).into_response())
 }
 
 async fn detail(State(api): State<JournalApi>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<Json<Value>> {

@@ -367,13 +367,58 @@ export function regimeReport(state = 'choppy') {
   };
 }
 
+/** The mock's trading day, UTC midnight: its newest breadth day and its live figures' day. */
+export const MOCK_DAY = Math.floor(NOW / DAY) * DAY;
+export const MOCK_NOW = NOW;
+
+/**
+ * `body` of `path` as the server works it out live (`live=1`): the same shape with today so far
+ * in it, and `live`. `step`: how many minutes on, each moving the figures a little, and from the first one a new stock
+ * at the top of every screen.
+ */
+export function withLive(path, body, { at = Date.now() - 20_000, open = true, step = 0 } = {}) {
+  const move = (v, k) => +(v + step * (k % 2 ? -0.11 : 0.13)).toFixed(2);
+  const live = { source: 'dhan', day: MOCK_DAY, at, open, stocks: 2_105, early: ['empty', 'minervini'] };
+  switch (path) {
+    case '/api/breadth':
+      return { ...body, days: body.days.map((d) => (d.day * DAY === MOCK_DAY ? { ...d, stocks: 1_620 + step * 11, advancing: 1_011 + step * 7, up4: 61 + step } : d)), provisional: null, live };
+    case '/api/screens':
+      return { ...body, asOf: MOCK_DAY, provisional: null, live, screens: body.screens.map((s) => (s.hits.length ? { ...s, hits: [...(step ? [{ ...pick('NEWCOMER', 60, [], 1), change: 6.6 }] : []), ...s.hits.map((h, k) => ({ ...h, change: move(h.change, k) }))] } : s)) };
+    case '/api/sectors':
+      return { ...body, live, groups: body.groups.map((g, k) => ({ ...g, change: move(g.change, k) })) };
+    case '/api/stock-health':
+      return { ...body, live, stocks: body.stocks.map((h, k) => ({ ...h, change: move(h.change, k) })) };
+    case '/api/regime':
+      return { ...regimeReport('up'), live };
+    default:
+      return body;
+  }
+}
+
 export function answer(path, q) {
+  // Asked live, as a signed-in owner's page does.
+  if (q.get('live') === '1') {
+    const plain = new URLSearchParams(q);
+    plain.delete('live');
+    return withLive(path, answer(path, plain));
+  }
   const health1 = STOCKS.map(health);
   switch (path) {
     case '/api/index/candles':
       if (/^\d+[mh]$/.test(q.get('interval') ?? '')) return intraday(q.get('symbol') || 'X', q.get('interval'), q.get('end') ? Number(q.get('end')) : NOW + 1, Math.min(Number(q.get('limit')) || 500, 5_000));
       if (q.get('end') || Number(q.get('limit')) > 400) return history(q.get('symbol') || 'X', q.get('end') ? Number(q.get('end')) : null, Math.min(Number(q.get('limit')) || 500, 2_000));
       return candles(q.get('symbol') || 'X', Math.min(Number(q.get('limit')) || 260, 400));
+    // The owner's own trades (Chart settings → Trades, Holdings → Realised): invented, on a stock no scene's chart
+    // shows, so no chart here has marks on it; trade-flows' "trade marks" answers with its own.
+    case '/api/tradebook': {
+      const row = (date, buy, qty, price, k) => ['KAYNES', 'INE000K01010', date, `${date}T10:0${k}:00`, 'NSE', buy, qty, price, String(k), `O${k}`];
+      const trades = [row('2023-06-05', true, 100, 1_500, 1), row('2024-02-12', false, 40, 2_900.5, 2), row('2026-05-04', false, 30, 5_800, 3), row('2026-12-08', true, 25, 6_100.25, 4)];
+      return { trades, total: 4, first: trades[0][2], last: trades[3][2], years: [], trouble: null };
+    }
+    case '/api/isins':
+      return { nse: Object.fromEntries(STOCKS.map(([s], i) => [s === 'KAYNES' ? 'INE000K01010' : `INE${String(100000 + i)}A01011`, `${s}_NS`])), bse: {} };
+    case '/api/journal/fills':
+      return { fills: [] };
     // No drawings yet, the server up: the drawing tools on, as with a server.
     case '/api/drawings':
       return { count: 0, drawings: [] };
@@ -417,6 +462,8 @@ export function answer(path, q) {
       return { filings: Array.from({ length: 14 }, (_, i) => ({ symbol: STOCKS[i % STOCKS.length][0], exchange: i % 2 ? 'BSE' : 'NSE', market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, company: i % 2 ? 'Macpower CNC Machines Limited' : 'Rail Vikas Nigam Limited', at: NOW - i * 3_600_000, subject: i % 3 ? 'Bagging/Receiving of orders/contracts worth ₹1,23,45,678.90 from Ministry of Railways for the supply of CNC machines' : 'Financial Results', text: 'Intimation under Regulation 30 of SEBI (LODR) Regulations, 2015 — receipt of a large order', link: 'https://example.com/f.pdf', category: ['order', 'results', 'board', 'other'][i % 4] })) };
     case '/api/sectors':
       return { groups: [...SECTOR_NAMES.map((n, k) => group('sector', n, k)), ...INDUSTRY_NAMES.map((n, k) => group('industry', n, k + 3)), ...THEME_NAMES.map((n, k) => group('theme', n, k + 5))] };
+    case '/api/market-live':
+      return { state: 'live', at: Date.now() - 20_000, next: Date.now() + 40_000, message: null };
     case '/api/sector-seasonality':
       return sectorSeason(q.get('source') || 'nse');
     case '/api/sector-seasonality/stocks':
@@ -645,6 +692,37 @@ export async function mockRoutes(context, base) {
 }
 
 export const MOCK_STOCK = 'index:MACPOWER_NS';
+
+/**
+ * The words of a new Text (Alt+N) being typed, for the audits: two lines, the
+ * first selected and coloured. `settings`: saved, and its settings opened.
+ */
+export const drawingWords = (settings) => async (page) => {
+  let kept = null;
+  await page.context().route('**/api/drawings**', (route) => {
+    const req = route.request();
+    if (req.method() !== 'GET') kept = { id: 1, market: MOCK_STOCK, timeframe: '1d', label: null, style: {}, createdAt: NOW, ...kept, ...(req.postDataJSON?.() ?? {}) };
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(req.method() === 'GET' ? { count: kept ? 1 : 0, drawings: kept ? [kept] : [] } : { drawing: kept }) });
+  });
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const [x, y] = [box.x + box.width * 0.2, box.y + box.height * 0.55];
+  await page.mouse.click(box.x + 30, box.y + box.height - 60);
+  await page.keyboard.press('Alt+KeyN');
+  await page.mouse.click(x, y);
+  await page.waitForSelector('.dialog textarea.q', { timeout: 4000 });
+  await page.locator('.dialog textarea.q').fill('Sales up 40%\nWait for a base');
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.press('Shift+End');
+  await page.waitForTimeout(100);
+  await page.locator('.dialog .mk-sw').nth(2).click();
+  await page.waitForTimeout(200);
+  if (!settings) return;
+  await page.locator('.dialog button[type="submit"]').click();
+  await page.waitForTimeout(700);
+  await page.mouse.dblclick(x + 30, y - 9);
+  await page.waitForSelector('.dsettings textarea', { timeout: 4000 });
+  await page.waitForTimeout(300);
+};
 
 /**
  * A drawing's settings on its Text tab, for the audits: a server that keeps

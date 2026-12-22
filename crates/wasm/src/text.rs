@@ -1,7 +1,7 @@
 //! The text layer: a 2D canvas over the GPU one.
 
 use std::cell::RefCell;
-use tradoor_render::{glyphs, Align, Baseline, Color, Frame, Rect, BOLD, ITALIC};
+use tradoor_render::{glyphs, Align, Baseline, Color, Frame, Rect, TextCmd, BOLD, ITALIC};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{OffscreenCanvas, OffscreenCanvasRenderingContext2d as Ctx, Path2d};
 
@@ -164,6 +164,26 @@ impl TextLayer {
         }
     }
 
+    /// A text at its anchor in pieces of their own colours, each where it stands in the whole line.
+    fn inked(&self, t: &TextCmd, x: f64, y: f64) {
+        let ctx = &self.ctx;
+        let width = |text: &str| ctx.measure_text(text).map_or(0.0, |m| m.width());
+        let left = match t.align {
+            Align::Left => x,
+            Align::Center => x - width(&t.text) / 2.0,
+            Align::Right => x - width(&t.text),
+        };
+        ctx.set_text_align("left");
+        let mut from = 0;
+        for &(end, color) in &t.inks {
+            let (Some(piece), Some(so_far)) = (t.text.get(from..end), t.text.get(..end)) else { return };
+            ctx.set_fill_style_str(&color.css());
+            // Back from its end: a letter drawn closer to the one before it (kerned) stays so.
+            let _ = ctx.fill_text(piece, left + if from == 0 { 0.0 } else { width(so_far) - width(piece) }, y);
+            from = end;
+        }
+    }
+
     /// The frame's text. A canvas's state is costly to change — a font is parsed
     /// again each time it is set, and a clip is a save, a path and a restore — so
     /// texts in a row under the same clip share it, and a font, alignment or
@@ -239,11 +259,16 @@ impl TextLayer {
                 ctx.fill_rect(left - 3.0, top, width + 6.0, height);
                 color = Some(bg);
             }
-            if color != Some(t.color) {
-                ctx.set_fill_style_str(&t.color.css());
-                color = Some(t.color);
+            if !t.inks.is_empty() {
+                self.inked(t, x, y);
+                (align, color) = (None, None);
+            } else {
+                if color != Some(t.color) {
+                    ctx.set_fill_style_str(&t.color.css());
+                    color = Some(t.color);
+                }
+                let _ = ctx.fill_text(&t.text, x, y);
             }
-            let _ = ctx.fill_text(&t.text, x, y);
             if turned {
                 ctx.restore();
                 // The fill set inside is undone with the turn.

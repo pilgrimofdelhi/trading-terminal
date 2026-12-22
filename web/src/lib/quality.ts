@@ -166,6 +166,19 @@ export function csvQuality(head: ScreenQuality | null): Record<string, number> |
 /** "Strong RS (92), 3 pocket pivots in 20 days" — what held it back, as one line. */
 export const againstLine = (r: QualityRow): string => r.against.join(', ');
 
+/** Stock 360's Setup quality in one tooltip: what the figure means, the reasons, what holds it back, and its screens. */
+export function wholeTip(g: MarketQuality): string {
+  const more = g.screens.length - 4;
+  return [
+    unproven(g) ? UNPROVEN : '',
+    tipOf(g.best.q, g.baseRate),
+    `Why: ${g.best.line || 'no single reason stands out'}.`,
+    g.best.against.length ? `Held back by: ${againstLine(g.best)}.` : '',
+    g.screens.length > 1 ? `On ${g.screens.length} screens: ${g.screens.slice(0, 4).map((s) => `${s.name ?? s.screen} ${pct(s.q)}`).join(', ')}${more > 0 ? ` and ${more} more` : ''}.` : '',
+    'More under “How this works” in the Screener.',
+  ].filter(Boolean).join('\n');
+}
+
 /** The plain account under "How this works". */
 export const HOW =
   'Every day since 2020 the server looked at every stock on your buying screens and noted what happened next if you had bought it at the next morning’s open: did it rise by twice its normal daily move (ATR) before it fell by one, within two weeks? Then it learned which things about a setup went with success — relative strength, pocket pivots (big-volume up days), a tight base, distance from the high, growth, the industry, the market’s mood, how wild the stock is — and gives today’s setups the hit rate that similar past setups had. It is checked honestly: each year is judged by a model that never saw it, and when that check finds no real edge, Quality is hidden.';

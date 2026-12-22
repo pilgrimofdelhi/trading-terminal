@@ -173,7 +173,12 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
   /** A script's marks and colours (lib/study-marks), each a row of the Style tab. */
   const marks = createMemo(() => styleRows(def()?.params ?? [], values(), labels() ?? {}, STYLE_ORDER[kind]));
   const markKeys = createMemo(() => marks().map((r) => r.index), undefined, { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
-  const plots = createMemo((): readonly StylePlot[] => layer?.plots ?? withScaleRow(current(), studyPlots(current(), props.meta(current())?.lines ?? [], props.meta(current())?.fills ?? [])));
+  /**
+   * What the chart draws of it. A changed setting makes it another study, of which the chart knows nothing until
+   * that one is worked out: the last one's stands until then, or every row would go and come back, a flicker.
+   */
+  const meta = createMemo<StudyMeta | undefined>((last) => props.meta(current()) ?? last);
+  const plots = createMemo((): readonly StylePlot[] => layer?.plots ?? withScaleRow(current(), studyPlots(meta()?.id ?? current(), meta()?.lines ?? [], meta()?.fills ?? [])));
   /** Keyed by plot, not by the row built from each new reading: a row made anew would shut the colour palette open on it. */
   const plotKeys = createMemo(() => plots().map((p) => p.key), undefined, { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
   const [tab, setTab] = createSignal<'inputs' | 'style' | 'source'>('inputs');
@@ -571,7 +576,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
   // ---------------------------------------------------------------- what the chart writes of it
 
   /** Its row in the legend: whether it has figures there, and settings after its name, to turn off. */
-  const row = () => props.meta(current());
+  const row = meta;
   const hasValues = () => !kind.startsWith('vwaplevels') && ((row()?.lines.some((l) => legendShows(current(), l.label)) ?? false) || (row()?.stats.length ?? 0) > 0);
   const hasLabel = () => kind === 'ribbon' || isRs(current()) || (row() !== undefined && bareName(row()!.label) !== row()!.label);
   const outputs = () => plotKeys().filter((k) => k === 'scale' || (kind === 'swingmap' && k === 'stats'));

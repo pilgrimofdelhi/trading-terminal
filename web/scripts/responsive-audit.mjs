@@ -22,7 +22,7 @@
 import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { drawingTextTab, mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
+import { drawingTextTab, drawingWords, mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -77,6 +77,12 @@ const PANELS = [
   ['screener-noquality', { type: 'screener', exchange: 'nse', screen: 'empty' }],
   ['breadth', { type: 'breadth', exchange: 'nse' }],
   ['regime', { type: 'regime' }],
+  // The owner signed in: the figures worked out live, `Live 11:42` with its dot, today's row, the early hint.
+  ['breadth-live', { type: 'breadth', exchange: 'nse', _signedIn: true }],
+  ['screener-live', { type: 'screener', exchange: 'nse', screen: 'minervini', _signedIn: true }],
+  ['regime-live', { type: 'regime', _signedIn: true }],
+  ['sectors-live', { type: 'sectors', _signedIn: true }],
+  ['pulse-live', { type: 'pulse', _signedIn: true }],
   ['sectors', { type: 'sectors' }],
   ['sectors-rotation', { type: 'sectors', rotation: true }],
   ['holdings-dhan', { type: 'holdings', source: 'dhan' }],
@@ -122,15 +128,15 @@ const PANELS = [
   ['signals', { type: 'signals' }],
 ];
 
-/** A stored workspace holding just this panel (and what `_doc` adds to the workspace). */
-function workspaceWith({ _doc, ...panel }) {
+/** A stored workspace holding just this panel (and what `_doc` adds to the workspace; `_signedIn` is the browser's, below). */
+function workspaceWith({ _doc, _signedIn, ...panel }) {
   return {
     ..._doc,
     v: 1,
     name: 'Audit',
     savedAt: Date.now() + 86_400_000,
     root: { kind: 'tabs', id: 'tabs-audit', panels: ['p-audit'], active: 'p-audit' },
-    panels: { 'p-audit': { link: 'green', market: MOCK_STOCK, timeframe: '1d', ...panel } },
+    panels: { 'p-audit': { link: 'green', market: MOCK_STOCK, timeframe: '1d', ...(panel.type === 'chart' ? { buySell: true } : {}), ...panel } },
     links: { green: { market: MOCK_STOCK, timeframe: '1d' } },
     ownTimeframes: true,
     ...(FONT ? { theme: { 'ui.font': FONT } } : {}),
@@ -242,6 +248,8 @@ function inspect(rootSel) {
           const b = rects[j];
           const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
           const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          // A coloured text's field lies over the same words in their colours on purpose (ColouredText).
+          if (kids[j].matches('textarea') && kids[i].matches('.mk-words, .mk-held')) continue;
           if (w > 2 && h > 2) raw.push({ kind: 'overlap', el: kids[j], px: Math.round(Math.min(w, h)), with: sig(kids[i]) });
         }
     }
@@ -303,11 +311,12 @@ const viewportOf = (page) => page.viewportSize() ?? { width: 1500, height: 1000 
 
 async function auditPanel(browser, name, panel) {
   const { context, page } = await newPage(browser, { width: 1500, height: 1000 });
-  await context.addInitScript((doc) => {
+  await context.addInitScript(([doc, signedIn]) => {
     if (sessionStorage.getItem('audit-doc')) return;
     sessionStorage.setItem('audit-doc', '1');
     localStorage.setItem('tradoor:workspace', JSON.stringify(doc));
-  }, workspaceWith(panel));
+    if (signedIn) localStorage.setItem('tradoor:session', '5'.repeat(64));
+  }, [workspaceWith(panel), !!panel._signedIn]);
   await page.goto(BASE, { waitUntil: 'load' });
   await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
   await page.waitForTimeout(2500);
@@ -412,9 +421,9 @@ const SCENES = [
   ['chart-settings', '.dialog.cs-dialog', click('.chartcol .cs-gear'), { doc: workspaceWith({ type: 'chart' }) }],
   // The Market Regime panel with "How this works" open: its check and the model's tables.
   ['regime-how', '.rg', click('.rg-how > summary'), { doc: workspaceWith({ type: 'regime' }) }],
-  // Setup quality: Edge Lab's Quality filter view; Stock 360's line with "How this works" open.
+  // Setup quality: Edge Lab's Quality filter view; Stock 360's line with its tooltip open.
   ['edgelab-quality', '.q-filter', click('.el-qswitch button:nth-child(2)'), { doc: workspaceWith({ type: 'edgelab', tab: 'results' }) }],
-  ['stock360-quality', '.q-360', click('.q-360 .q-how > summary'), { doc: workspaceWith({ type: 'stock360' }) }],
+  ['stock360-quality', '.q-360', click('.q-360 .q-info'), { doc: workspaceWith({ type: 'stock360' }) }],
   // Markup's toolbar with a rectangle's controls, the most it shows; a phone opens it from its menu.
   ['markup', '.mk-bar', async (page) => {
     if (await page.locator('.topbar').isVisible()) await page.locator('.topbar [data-tip^="Mark up"]').click({ timeout: 4000 });
@@ -460,6 +469,8 @@ const SCENES = [
   }, { doc: workspaceWith({ type: 'chart' }) }],
   // A drawing's settings on the Text tab: colour, size, Bold and Italic, its text and the two alignment lists.
   ['drawing-text', '.dsettings', drawingTextTab, { doc: workspaceWith({ type: 'chart' }) }],
+  ['text-note', '.dialog', drawingWords(false), { doc: workspaceWith({ type: 'chart' }) }],
+  ['text-settings', '.dsettings', drawingWords(true), { doc: workspaceWith({ type: 'chart' }) }],
   // The chart's style menu, Volume candles among the styles.
   ['chart-style-menu', '.chartcol .type-menu', click('.chartcol .chart-type'), { doc: workspaceWith({ type: 'chart', bars: true, barVol: true }) }],
   // The paper order ticket over a stock's chart (trade/ChartTrade, docs/design/order-ticket.md): the full ticket from

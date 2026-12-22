@@ -28,7 +28,7 @@ import { useDismiss } from '../lib/dismiss';
 import { formatPct, formatVolume, marketPrice, priceDecimals } from '../lib/format';
 import { Icon } from '../lib/icons';
 import { kindLabel, MarketLogo } from '../lib/exchanges';
-import { symbolOf, venueLabel } from '../lib/markets';
+import { symbolOf, venueLabel, stockExchange } from '../lib/markets';
 import { blockOf, FLAG_COLORS, FLAGS, freshName, isSection, move, readRows, ROW_LIMITS, SECTION_NAME_MAX, sectionEnd, sectionName, sectionStops, type SortCol, type WatchPart, type WatchView, withoutSection } from '../lib/watchlist';
 import { gridOf, rowsInView, shownColumns, WATCH_PARTS } from '../lib/watchlist-view';
 import { addList, closeThen, deleteList, duplicateList, groupsOf, nextSort, rangeOf, readFilter, readSort, readView, renameList, shownOrder, SLOT_HOLD_MS, slotPicks, slotPress, stepFrom, UNFLAGGED, watchKey, without } from '../lib/watch-ops';
@@ -40,9 +40,8 @@ import { collapsedOf, flaggedWith, itemsOf, listOf, setList } from '../workspace
 import { flagName, lastFlag, listName, setFlags, setNote } from '../workspace/watch-marks';
 import { tl, tlf } from '../lib/i18n';
 import { sparkOf, sparkPath } from '../lib/sparks';
-import { healthOf } from '../lib/stock-info';
-import type { Health } from '../lib/holdings';
-import { screensOf } from './ScreenerPanel';
+import { useFeed } from '../lib/live-market';
+import { healthFeed, screensFeed } from '../lib/market-feeds';
 import './watchlist.css';
 
 /** Import and export: loaded the first time either is opened. */
@@ -90,16 +89,15 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
   const id = props.panel.id;
   const [rows, setRows] = createStore<Record<string, Row>>({});
   // Indian stocks' RS, distance from the year's high and Top Picks tag, from the server's daily build.
-  const [health] = createResource(async () => {
-    const [nse, bse] = await Promise.all([healthOf('nse').catch(() => new Map<string, Health>()), healthOf('bse').catch(() => new Map<string, Health>())]);
-    return new Map([...bse, ...nse]);
-  });
-  const [picks] = createResource(async () => {
-    const s = await screensOf('nse').catch(() => null);
-    return new Map((s?.screens.find((x) => x.id === 'top-picks')?.hits ?? []).map((h) => [h.market, h.pick?.tags ?? []]));
-  });
-  const healthOfRow = (m: string) => (health.error ? undefined : health()?.get(m));
-  const tagsOf = (m: string) => (picks.error ? undefined : picks()?.get(m));
+  // Read live while the market is open (lib/live-market), and only for the exchanges this list holds stocks of.
+  const holds = (exchange: 'NSE' | 'BSE') => createMemo(() => itemsOf(props.panel).some((m) => stockExchange(m) === exchange));
+  const [hasNse, hasBse] = [holds('NSE'), holds('BSE')];
+  const nseHealth = useFeed(() => (hasNse() ? healthFeed('nse') : null));
+  const bseHealth = useFeed(() => (hasBse() ? healthFeed('bse') : null));
+  const screens = useFeed(() => (hasNse() ? screensFeed('nse') : null));
+  const picks = createMemo(() => new Map((screens.value()?.screens.find((x) => x.id === 'top-picks')?.hits ?? []).map((h) => [h.market, h.pick?.tags ?? []])));
+  const healthOfRow = (m: string) => nseHealth.value()?.get(m) ?? bseHealth.value()?.get(m);
+  const tagsOf = (m: string) => picks().get(m);
   const [products, setProducts] = createSignal<Catalog | null>(null);
   const [menu, setMenu] = createSignal<{ x: number; y: number; item: string | null } | null>(null);
   const [editing, setEditing] = createSignal<string | null>(null);

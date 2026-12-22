@@ -80,11 +80,14 @@ pub struct Options {
     pub min_train: usize,
     pub first: FitOptions,
     pub refit: FitOptions,
+    /// Make no fit: the kept ones read the days as they are, matched by their last day
+    /// alone. For a day still being traded (the server's live reading).
+    pub frozen: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { min_train: 375, first: FitOptions { restarts: 8, max_iter: 300, tol: 1e-7, seed: 0 }, refit: FitOptions { restarts: 2, max_iter: 200, tol: 1e-7, seed: 0 } }
+        Self { min_train: 375, first: FitOptions { restarts: 8, max_iter: 300, tol: 1e-7, seed: 0 }, refit: FitOptions { restarts: 2, max_iter: 200, tol: 1e-7, seed: 0 }, frozen: false }
     }
 }
 
@@ -180,8 +183,11 @@ pub fn walk_forward(days: &[Day], cache: &[Fit], o: &Options) -> WalkForward {
     let mut fitted: Vec<(usize, Fit)> = Vec::new();
     for &e in &ends {
         let through = days[rows[e].0].day;
-        if let Some(kept) = cache.iter().find(|f| f.through == through && f.fingerprint == prints[e]) {
+        if let Some(kept) = cache.iter().find(|f| f.through == through && (o.frozen || f.fingerprint == prints[e])) {
             fitted.push((e, kept.clone()));
+            continue;
+        }
+        if o.frozen {
             continue;
         }
         let window = &raw[..=e];
@@ -539,7 +545,7 @@ mod tests {
     }
 
     fn quick() -> Options {
-        Options { min_train: 300, first: FitOptions { restarts: 4, max_iter: 150, tol: 1e-6, seed: 0 }, refit: FitOptions { restarts: 1, max_iter: 100, tol: 1e-6, seed: 0 } }
+        Options { min_train: 300, first: FitOptions { restarts: 4, max_iter: 150, tol: 1e-6, seed: 0 }, refit: FitOptions { restarts: 1, max_iter: 100, tol: 1e-6, seed: 0 }, frozen: false }
     }
 
     #[test]
@@ -601,6 +607,24 @@ mod tests {
         let after = wf.fits.iter().filter(|f| f.through >= days[at].day).count();
         assert!(changed.made >= after && changed.made > 0, "{} made, {} after the change", changed.made, after);
         assert!(changed.made < wf.fits.len());
+    }
+
+    #[test]
+    fn frozen_the_kept_fits_read_a_day_still_trading() {
+        let (days, _) = market(800, 2);
+        let frozen = Options { frozen: true, ..quick() };
+        // The last day before a month's first: the build of its close has not made that month's fit yet.
+        let turn = (700..799).find(|&i| month_of(days[i].day) != month_of(days[i + 1].day)).unwrap();
+        let (_, kept) = build(&days[..=turn], &[], &quick());
+        let (live, wf) = build(&days[..=turn + 1], &kept.fits, &frozen);
+        assert_eq!((wf.made, wf.fits.len()), (0, kept.fits.len()), "no fit made on the new month's first day");
+        assert_eq!((live.status, live.as_of), ("ready", Some(days[turn + 1].day * DAY)));
+        assert_eq!(build(&days[..=turn + 1], &kept.fits, &quick()).1.made, 1, "the evening's build makes it");
+        // Within the month: the very reading the evening's build makes.
+        let (evening, wf) = build(&days[..=turn + 3], &kept.fits, &quick());
+        assert_eq!(build(&days[..=turn + 3], &wf.fits, &frozen).0, evening);
+        // With none kept there is no reading, and none is made.
+        assert_eq!(build(&days, &[], &frozen).0.status, "short");
     }
 
     #[test]

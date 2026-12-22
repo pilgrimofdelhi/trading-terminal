@@ -1920,6 +1920,9 @@ function handle(msg: ToWorker): void {
     case 'events':
       slot.engine.set_events(Float64Array.from(msg.marks.flatMap((m) => [m.at, m.kind])));
       break;
+    case 'trades':
+      slot.engine.set_trades(Float64Array.from(msg.fills), Float64Array.from(msg.style));
+      break;
     case 'flow':
       slot.engine.set_flow(Float64Array.from(msg.marks.flatMap((m) => [m.at, m.price, m.usd])));
       break;

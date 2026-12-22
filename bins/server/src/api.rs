@@ -85,6 +85,8 @@ pub struct AppState {
     pub depth: Arc<crate::depth::DepthBook>,
     /// Stonky's automatic trade journal (`/api/journal/{trades,stats,export.csv}`, the owner's alone).
     pub auto_journal: Arc<crate::journal::auto::AutoJournal>,
+    /// The owner's trades from other brokers' files (`/api/tradebook`).
+    pub tradebook: Arc<crate::tradebook::Tradebook>,
     /// Edge Lab's backtests (`/api/edgelab/*`, the owner's alone).
     pub edgelab: Arc<crate::edgelab::EdgeLab>,
     /// Replay mode's feed and clock (`/api/replay`, the owner's alone); absent unless `TRADOOR_REPLAY` is set.
@@ -181,6 +183,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
     let quality = crate::quality::router(crate::quality::QualityApi { quality: state.quality.clone(), auth: auth.clone() });
     let indices = state.indices.clone();
     let screen_export = crate::screen_export::router(crate::screen_export::ExportApi { source: Arc::new(move |exchange, screen| indices.screen_export(exchange, screen)), auth: auth.clone() });
+    let tradebook = crate::tradebook::router(crate::tradebook::TradebookApi { book: state.tradebook.clone(), auth: auth.clone() });
     let auto_journal = crate::journal::auto::api::router(crate::journal::auto::api::JournalApi { journal: state.auto_journal.clone(), auth });
     let mut api = Router::new();
     if let Some(r) = replay {
@@ -192,6 +195,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .nest("/vol", vol)
         .nest("/quality", quality)
         .merge(auto_journal)
+        .merge(tradebook)
         .merge(screen_export)
         .route("/health", get(health))
         .route("/presence", axum::routing::post(crate::presence::ping))
@@ -282,6 +286,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/screens", get(indices::screens))
         .route("/breadth", get(indices::breadth))
         .route("/regime", get(crate::regime::get))
+        .route("/market-live", get(crate::live_market::get))
         .route("/stock-health", get(indices::stock_health))
         .route("/circuit", get(crate::circuit::limits))
         .route("/delivery", get(indices::delivery))
@@ -289,6 +294,7 @@ pub fn router(state: AppState, data_dir: PathBuf, web_dir: Option<PathBuf>) -> R
         .route("/calendar", get(indices::calendar))
         .route("/deals", get(indices::deals))
         .route("/sectors", get(indices::sectors))
+        .route("/isins", get(indices::isins))
         .route("/sector-seasonality", get(crate::sector_season::series))
         .route("/sector-seasonality/stocks", get(crate::sector_season::stocks))
         .route("/filings", get(indices::filings))

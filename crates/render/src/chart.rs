@@ -1,6 +1,9 @@
 //! The chart: data, view, interaction, and the frame that draws them.
 
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use tradoor_core::num::Within;
 use crate::plots::{stroke, PlotType};
 use tradoor_core::chart::{engine_series_with, EngineSeries};
@@ -22,6 +25,7 @@ use crate::geometry::{logical_to_time, ribbon_runs, time_to_logical, visible_sli
 use crate::paint::{Align, Baseline, Frame, Rect};
 use crate::scale::{PriceScale, ScaleMode, TimeScale, MIN_BAR_SPACING};
 use crate::tpo;
+use crate::trades::{marks_of, TradeFill, TradeMark, TradeStyle};
 use crate::ohlc_bars;
 use crate::volume_candles;
 use crate::theme::Theme;
@@ -388,7 +392,36 @@ struct BarMark {
     glyph: String,
     detail: String,
     color: Color,
+    /// One of the reader's own trades (`Chart::trade_marks_on`).
+    trade: Option<TradeLook>,
 }
+
+impl BarMark {
+    /// The middle of a trade's tag: at the end of its box towards its candle, its figures beyond.
+    fn tag_y(&self) -> f32 {
+        self.trade.as_ref().map_or(self.y, |k| if k.buy { self.y - (self.h - k.side) / 2.0 } else { self.y + (self.h - k.side) / 2.0 })
+    }
+}
+
+/// How a trade's mark is drawn, past what every bar mark has.
+struct TradeLook {
+    buy: bool,
+    /// On paper: outlined, never filled as a real one is.
+    paper: bool,
+    /// The letter on its round tag; none for an arrow.
+    letter: Option<&'static str>,
+    /// How wide and high the tag or the arrow is.
+    side: f32,
+    /// Another tag lies over most of it: its letter would show through.
+    covered: bool,
+    /// Its figures are written by it.
+    words: bool,
+    /// The candle's end it belongs to: a line runs to it where the mark stands off.
+    from: f32,
+}
+
+/// A trade's arrow, and how far a label's point reaches towards its candle.
+const TRADE_ARROW: f32 = 9.0;
 
 /// The shapes a bar mark's symbol is drawn as, crisp at any size; any other text is written.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -410,6 +443,9 @@ fn bar_shape(glyph: &str) -> Option<BarShape> {
         _ => None,
     }
 }
+
+/// The trades' marks, and the bars they were worked out for: how many, the first and last, the timeframe and the session.
+type TradesOn = ((usize, i64, i64, ChartTimeframe, i64), Rc<Vec<TradeMark>>);
 
 /// The bar mark under (x, y), a few pixels' slack about it: the nearest.
 fn bar_mark_at(marks: &[BarMark], x: f32, y: f32) -> Option<usize> {
@@ -820,6 +856,10 @@ pub struct Chart {
     /// Minutes whose flow ran hard, oldest first, as the page sent them.
     flow: Vec<FlowMark>,
     event_marks: Vec<EventMark>,
+    /// The reader's own fills on this market, how they are drawn, and their marks as last worked out for the bars held.
+    trades: Vec<TradeFill>,
+    trade_style: TradeStyle,
+    trade_marks: RefCell<Option<TradesOn>>,
     /// Another market's candles are on the way; these are the last one's.
     loading: bool,
     drag: Drag,
@@ -931,6 +971,9 @@ impl Chart {
             alerts: Vec::new(),
             flow: Vec::new(),
             event_marks: Vec::new(),
+            trades: Vec::new(),
+            trade_style: TradeStyle::default(),
+            trade_marks: RefCell::new(None),
             loading: false,
             drag: Drag::None,
             drawings: Vec::new(),
@@ -1693,6 +1736,143 @@ impl Chart {
         }
     }
 
+    /// The reader's own buys and sells on this market (Chart settings → Trades): none draws none.
+    pub fn set_trades(&mut self, fills: Vec<TradeFill>, style: TradeStyle) {
+        if self.trades != fills || self.trade_style != style {
+            self.trades = fills;
+            self.trade_style = style;
+            self.trade_marks.replace(None);
+            self.touch();
+        }
+    }
+
+    /// The trades' marks on the bars held: worked out again only when the bars change.
+    fn trades_on_bars(&self) -> Rc<Vec<TradeMark>> {
+        let live = self.live.map(|l| l.open_time);
+        let key = (self.total_bars(), self.times.first().map_or(0, |t| *t as i64), live.or(self.times.last().map(|t| *t as i64)).unwrap_or(0), self.timeframe, self.session_anchor);
+        if let Some((k, marks)) = &*self.trade_marks.borrow()
+            && *k == key
+        {
+            return marks.clone();
+        }
+        let times: Vec<f64> = self.times.iter().copied().chain(live.map(|t| t as f64)).collect();
+        let marks = Rc::new(marks_of(&self.trades, &times, self.timeframe, self.session_anchor));
+        self.trade_marks.replace(Some((key, marks.clone())));
+        marks
+    }
+
+    /// The reader's trades as marks: a buy under its candle, a sell over it, a round tag with its letter (or an
+    /// arrow), and the figures asked for beyond it unless the next one's would touch them (by the bars between them,
+    /// so it holds while the chart is moved). Each clear of the candles it stands over, of the scripts' marks in `out`, and of the event discs.
+    fn trade_marks_on(&self, price: &PaneView, out: &mut Vec<BarMark>) {
+        let marks = self.trades_on_bars();
+        if marks.is_empty() {
+            return;
+        }
+        let (t, style, plot) = (&self.theme, &self.trade_style, price.plot);
+        let spacing = self.time.bar_spacing.max(0.5) as f32;
+        let size = (t.font_px - 1.0).max(8.0);
+        // A little smaller where the bars are close, so that a run of tags hides less.
+        let side = if style.arrows { TRADE_ARROW } else { (t.font_px * 2.0).clamp(20.0, 30.0) * (spacing / 8.0).clamp(0.75, 1.0) }.round();
+        let labels: Vec<(String, f32)> = marks
+            .iter()
+            .map(|m| {
+                let text = m.figures(style);
+                let w = glyphs::cells(&text) * self.char_width * size / t.font_px + 4.0;
+                (text, w)
+            })
+            .collect();
+        let fits = |i: usize| {
+            let clear = |j: &usize| marks[*j].bar == marks[i].bar || marks[*j].buy != marks[i].buy || marks[*j].bar.abs_diff(marks[i].bar) as f32 * spacing >= (labels[i].1 + labels[*j].1) / 2.0 + 3.0;
+            // By bar, four a bar at most: the nearest on the same side stands within a few places either way.
+            !labels[i].0.is_empty() && (i.saturating_sub(7)..(i + 8).min(marks.len())).all(|j| clear(&j))
+        };
+        let widest = labels.iter().map(|(_, w)| *w).fold(side, f32::max);
+        let (i0, i1) = self.visible_indices(f64::from((widest / 2.0 / spacing).ceil()) + 1.0);
+        let scripts = out.len();
+        let discs: Vec<(f32, f32)> = self.event_places(price).into_iter().map(|(_, x, y)| (x, y - EVENT_R - 1.0)).collect();
+        for (i, m) in marks.iter().enumerate().filter(|(_, m)| m.bar >= i0 && m.bar <= i1) {
+            let words = fits(i);
+            let (w, h) = if words { (labels[i].1.round().max(side), side + (size * 1.25).round()) } else { (side, side) };
+            let x = self.time.x(m.bar as f64) as f32;
+            let reach = ((w / 2.0 + 1.0) / spacing).ceil().min(24.0) as usize;
+            let edge = |i: usize| {
+                let b = self.bar(i)?;
+                let (a, z) = (price.scale.y(b.high) as f32, price.scale.y(b.low) as f32);
+                Some(if m.buy { a.max(z) } else { a.min(z) })
+            };
+            let Some(own) = edge(m.bar).filter(|y| y.is_finite()) else { continue };
+            // Past the candles within its width; but by its own where that is far off (a steep run, an opening gap):
+            // a mark away from its candle reads as a trade at another price.
+            let mut far = own;
+            for j in m.bar.saturating_sub(reach)..=m.bar + reach {
+                if let Some(y) = edge(j).filter(|_| (self.time.x(j as f64) as f32 - x).abs() <= w / 2.0 + spacing / 2.0) {
+                    far = if m.buy { far.max(y) } else { far.min(y) };
+                }
+            }
+            if (far - own).abs() > 1.5 * h {
+                far = own;
+            }
+            let mut top = if m.buy { far + 3.0 } else { far - 3.0 - h };
+            for _ in 0..out.len() {
+                // Tags crowded together may lie over each other sideways: a pile of them would leave its candles.
+                let hit = out.iter().enumerate().find(|(k, o)| {
+                    let near = if *k >= scripts && !words { 1.0 } else { (o.w + w) / 2.0 + 1.0 };
+                    (o.x - x).abs() < near && top < o.y + o.h / 2.0 + 1.0 && o.y - o.h / 2.0 < top + h + 1.0
+                });
+                let Some((_, o)) = hit else { break };
+                top = if m.buy { o.y + o.h / 2.0 + 2.0 } else { o.y - o.h / 2.0 - 2.0 - h };
+            }
+            // A candle at the pane's edge: over the event discs at its foot, and inside the pane, on the candle if it must.
+            if own >= plot.y && own <= plot.bottom() {
+                let foot = discs.iter().filter(|(dx, _)| (dx - x).abs() < w / 2.0 + EVENT_R + 1.0).map(|(_, y)| *y).fold(plot.bottom() - 1.0, f32::min);
+                top = if m.buy { top.min(foot - h) } else { top.max(plot.y + 2.0) };
+            }
+            let color = if m.buy { style.buy.unwrap_or(t.bull) } else { style.sell.unwrap_or(t.bear) }.with_alpha(255);
+            let look = TradeLook { buy: m.buy, paper: m.paper, letter: (!style.arrows).then(|| m.letter()), side, covered: false, words, from: own };
+            out.push(BarMark { x, y: top + h / 2.0, w, h, size, shape: None, glyph: labels[i].0.clone(), detail: m.detail(style), color, trade: Some(look) });
+        }
+        // Painted in order, a tag over the ones before it; the letters are all painted after.
+        for k in scripts..out.len() {
+            let under = out[k + 1..].iter().take(24).any(|o| (o.x - out[k].x).hypot(o.tag_y() - out[k].tag_y()) < side * 0.5);
+            if let Some(look) = out[k].trade.as_mut() {
+                look.covered = under;
+            }
+        }
+    }
+
+    /// A trade's mark: a round tag with its letter, or an arrow; filled, or on paper outlined. Its figures are on
+    /// the far side from its candle.
+    fn paint_trade_mark(&self, f: &mut Frame, m: &BarMark, k: &TradeLook, plot: Rect) {
+        let t = &self.theme;
+        let ink = m.color.readable_on(t.background);
+        let (r, mid) = (k.side / 2.0, m.tag_y());
+        let (top, bottom) = (mid - r, mid + r);
+        // Its candle further off than the gap it keeps: a line to it.
+        let (near, away) = if k.buy { (top, top - k.from) } else { (bottom, k.from - bottom) };
+        if away > 7.0 {
+            f.vline(m.x, k.from.min(near) + 2.0, k.from.max(near) - 2.0, 1.0, ink.faded(170));
+        }
+        // Its edge in the background's colour: apart from the candles, and from a tag it lies over.
+        if let Some(letter) = k.letter {
+            f.circle(m.x, mid, r, if k.paper { ink } else { t.background });
+            f.circle(m.x, mid, r - 1.4, if k.paper { t.background } else { ink });
+            if !k.covered {
+                f.text(m.x, mid + 0.5, letter, if k.paper { ink } else { ink.letter_ink() }, Align::Center, Baseline::Middle, (k.side * 0.6).round(), None, Some(plot));
+                f.restyle_last((1.0, 0.0), crate::paint::BOLD);
+            }
+        } else {
+            let (tip, base) = if k.buy { (top, bottom) } else { (bottom, top) };
+            let (a, b, c) = ((m.x - r, base), (m.x + r, base), (m.x, tip));
+            f.triangle(a, b, c, if k.paper { t.background } else { ink });
+            f.stroke(&[a, b, c, a], if k.paper { 1.3 } else { 1.0 }, if k.paper { ink } else { t.background });
+        }
+        if k.words {
+            let y = if k.buy { (bottom + m.y + m.h / 2.0) / 2.0 } else { (top + m.y - m.h / 2.0) / 2.0 };
+            f.text(m.x, y, m.glyph.clone(), ink, Align::Center, Baseline::Middle, m.size, None, Some(plot));
+        }
+    }
+
     /// Where each event mark sits: on the bar it fell in (the last opening at
     /// or before it), at the foot of the price pane, those of one bar stacked
     /// upwards. A mark off the bars held is left out. A mark is a day's (its
@@ -2050,6 +2230,15 @@ impl Chart {
         }
         if self.selected.is_some_and(|id| !shapes.iter().any(|s| s.id == Some(id))) {
             self.selected = None;
+        }
+        // One being dragged stays under the pointer: the page sends the list again for anything on it (a position's
+        // line with every price), with this one still where the drag began.
+        if let Drag::Shape { id, moved: true, .. } | Drag::Anchor { id, moved: true, .. } = self.drag {
+            if let (Some(d), Some(new)) = (self.drawings.iter().find(|d| d.id == Some(id)), shapes.iter_mut().find(|s| s.id == Some(id))) {
+                if d.points.len() == new.points.len() {
+                    new.points = d.points.clone();
+                }
+            }
         }
         self.drawings = shapes;
         self.touch();
@@ -2757,9 +2946,10 @@ impl Chart {
                     top = if below { m.y + m.h / 2.0 + 2.0 } else { m.y - m.h / 2.0 - 2.0 - h };
                 }
                 let color = if l.color != 0 { self.ink(l.color) } else if l.text_color != 0 { self.ink(l.text_color) } else { t.text };
-                out.push(BarMark { x, y: top + h / 2.0, w, h, size, shape, glyph: glyph.to_string(), detail: detail.to_string(), color });
+                out.push(BarMark { x, y: top + h / 2.0, w, h, size, shape, glyph: glyph.to_string(), detail: detail.to_string(), color, trade: None });
             }
         }
+        self.trade_marks_on(price, &mut out);
         out
     }
 
@@ -2771,6 +2961,10 @@ impl Chart {
         }
         f.clip(Some(price.plot));
         for m in &marks {
+            if let Some(look) = &m.trade {
+                self.paint_trade_mark(f, m, look, price.plot);
+                continue;
+            }
             let (x, y, r) = (m.x, m.y, m.w / 2.0);
             match m.shape {
                 Some(BarShape::Square) => f.rect(x - r, y - r, m.w, m.h, m.color),
@@ -5097,6 +5291,11 @@ impl Chart {
         Some((id, hit))
     }
 
+    /// A text has one point: taken by it or by its words, it moves as a whole, free of the magnet.
+    fn is_text(&self, id: i64) -> bool {
+        self.drawings.iter().any(|d| d.id == Some(id) && d.kind == DrawingKind::Text)
+    }
+
     /// The drawing a drag from here moves without its being picked first, as in TradingView: the one
     /// under the pointer, and the handle of it there. Not for a finger, which pans past drawings
     /// and picks with a tap; not the page's own shapes (an order's or a position's lines, whose move is a
@@ -5108,7 +5307,7 @@ impl Chart {
         let id = self.drawing_at(x, y).filter(|id| *id > PAGE_SHAPES && self.selected != Some(*id))?;
         let shape = self.drawings.iter().find(|d| d.id == Some(id))?;
         let placed = self.place(shape, false)?;
-        let handle = drawings::handles(&placed).iter().position(|p| (p.0 - x).hypot(p.1 - y) <= HANDLE_HIT).filter(|_| shape.kind != DrawingKind::Brush);
+        let handle = drawings::handles(&placed).iter().position(|p| (p.0 - x).hypot(p.1 - y) <= HANDLE_HIT).filter(|_| !matches!(shape.kind, DrawingKind::Brush | DrawingKind::Text));
         if handle.is_none() {
             const GRID: (usize, usize) = (12, 8);
             let at = |i: usize, n: usize, from: f32, len: f32| from + len * (i as f32 + 0.5) / n as f32;
@@ -5493,7 +5692,7 @@ impl Chart {
             // line likewise: picked by a click, and only then dragged — a line
             // across the chart is easily caught by a press meant for the chart.
             Zone::Plot(p) if free => {
-                if let Some((id, index)) = self.handle_at(x, y) {
+                if let Some((id, index)) = self.handle_at(x, y).filter(|(id, _)| !self.is_text(*id)) {
                     Drag::Anchor { id, index, moved: false }
                 } else if let Some((id, _)) = self.alert_at(x, y).filter(|(id, _)| p == 0 && grab_alerts && self.selected_alert == Some(*id)) {
                     Drag::Alert { id, moved: false }
@@ -8406,6 +8605,38 @@ mod tests {
     }
 
     #[test]
+    fn a_text_dragged_stays_under_the_pointer_whatever_the_page_sends_and_no_magnet_takes_it() {
+        for by_handle in [false, true] {
+            let mut c = chart();
+            c.set_magnet(Magnet::Strong);
+            let at = Anchor { time: c.times[400], price: c.panes[0].scale.price(200.0) };
+            let x = c.time.x(400.0) as f32;
+            let mut note = DrawingShape::new(Some(5), DrawingKind::Text, vec![at]);
+            note.label = Some("Breakout".into());
+            note.style = DrawingStyle::from_pairs([("textSize", "14")]);
+            c.set_drawings(vec![note.clone()]);
+            c.render(1_800_000_000_000);
+            let (px, py) = if by_handle { (x, 200.0) } else { (x + 30.0, 193.0) };
+            c.select(Some(5));
+            c.pointer_down(px, py, 0);
+            for i in 1..=10 {
+                c.pointer_move(px + 6.0 * i as f32, py - 9.0 * i as f32);
+                // A price ticks: the page sends the list as it had it.
+                c.set_drawings(vec![note.clone()]);
+                let p = c.drawings[0].points[0];
+                let y = c.panes[0].scale.y(p.price) as f32;
+                assert!((y - (200.0 - 9.0 * i as f32)).abs() < 0.5, "step {i}, by handle {by_handle}: at {y}");
+            }
+            c.pointer_up(px + 60.0, py - 90.0);
+            let Some(Event::DrawingChanged { id: 5, points }) = c.take_events().into_iter().find(|e| matches!(e, Event::DrawingChanged { .. })) else { panic!("no move") };
+            assert!((c.panes[0].scale.y(points[0].price) as f32 - 110.0).abs() < 0.5, "dropped where it was let go");
+            // Let go, the page's list is its own again (an undo moves it back).
+            c.set_drawings(vec![note.clone()]);
+            assert_eq!(c.drawings[0].points[0].price, at.price);
+        }
+    }
+
+    #[test]
     fn a_drawing_moves_by_dragging_it_and_reshapes_by_its_handles() {
         let mut c = chart();
         let (a, b) = (Anchor { time: c.times[400], price: c.panes[0].scale.price(200.0) }, Anchor { time: c.times[450], price: c.panes[0].scale.price(150.0) });
@@ -9529,6 +9760,110 @@ mod tests {
         let (_, x, y) = places[2];
         c.pointer_move(x, y);
         assert_eq!(c.legend().event.map(|(i, _, _)| i), Some(2), "the page is told which one is under the pointer");
+    }
+
+    /// Daily bars from Mon 14 Sep 2026, a slow climb.
+    fn daily_chart(bars: i64) -> (Chart, i64) {
+        let day0 = 1_789_344_000_000;
+        let mut c = Chart::new(ChartTimeframe::D1);
+        c.resize(1000.0, 600.0, 1.0);
+        c.set_candles((0..bars).map(|k| { let p = 100.0 + k as f64 * 0.2; Candle { open_time: day0 + k * DAY, open: p, high: p + 2.0, low: p - 2.0, close: p + 1.0, volume: 1.0, quote_volume: None, taker_buy: None } }).collect());
+        c.render(day0 + bars * DAY);
+        (c, day0)
+    }
+
+    /// A fill at 10:00 IST of the `day`th bar.
+    fn traded(day0: i64, day: i64, buy: bool, paper: bool) -> TradeFill {
+        TradeFill { at: day0 + day * DAY + 16_200_000, dated: false, buy, paper, qty: 50.0, price: 100.0 + day as f64, order: (day * 4) as u32 + u32::from(buy) }
+    }
+
+    #[test]
+    fn trades_are_round_tags_under_a_buy_and_over_a_sale_paper_in_outline_and_told_on_hover() {
+        let (mut c, day0) = daily_chart(60);
+        let now = day0 + 60 * DAY;
+        c.set_trades(vec![traded(day0, 30, true, false), traded(day0, 30, false, false), traded(day0, 50, true, true)], TradeStyle::default());
+        let f = c.render(now).clone();
+        let words: Vec<&str> = f.texts.iter().filter(|t| t.text == "B" || t.text == "S").map(|t| t.text.as_str()).collect();
+        assert_eq!(words, ["B", "S", "B"]);
+        let marks = c.bar_marks(&c.panes[0]);
+        let price = &c.panes[0];
+        let y = |v: f64| price.scale.y(v) as f32;
+        let bar = c.bar(30).unwrap();
+        assert!(marks[0].y - marks[0].h / 2.0 > y(bar.low) && marks[1].y + marks[1].h / 2.0 < y(bar.high), "the buy under its candle, the sale over it");
+        assert_eq!((marks[0].x, marks[0].color, marks[1].color), (c.time.x(30.0) as f32, c.theme.bull, c.theme.bear));
+        // Paper: its words in the colour, not on it.
+        let of = |i: usize| f.texts.iter().filter(|t| t.text == "B").nth(i).unwrap().color;
+        assert_eq!((of(0), of(1)), (c.theme.bull.letter_ink(), c.theme.bull.readable_on(c.theme.background)));
+        // Hovered: when and at what price, never how much; and paper said to be paper.
+        let (real, paper) = ((marks[0].x, marks[0].y), (marks[2].x, marks[2].y));
+        c.pointer_move(real.0, real.1);
+        let texts = |c: &mut Chart| c.render(now).texts.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+        let said = texts(&mut c);
+        assert!(said.contains(&"14 Oct 2026, 10:00 IST".to_string()) && said.contains(&"Price 130.00".to_string()) && !said.iter().any(|t| t.contains("Quantity")), "{said:?}");
+        c.pointer_move(paper.0, paper.1);
+        assert!(texts(&mut c).contains(&"Paper buy (not real)".to_string()));
+        // The reader's colours, and the figures asked for.
+        let green = Color::hex(0x00c853);
+        c.set_trades(vec![traded(day0, 30, true, false)], TradeStyle { price: true, qty: true, buy: Some(green), ..TradeStyle::default() });
+        c.pointer_leave();
+        assert!(texts(&mut c).contains(&"50 @ 130.00".to_string()));
+        assert_eq!(c.bar_marks(&c.panes[0])[0].color, green);
+        c.set_trades(Vec::new(), TradeStyle::default());
+        assert!(!texts(&mut c).iter().any(|t| t == "B" || t.contains('@')), "off: none");
+    }
+
+    #[test]
+    fn crowded_trades_drop_their_figures_before_they_touch() {
+        let (mut c, day0) = daily_chart(400);
+        let now = day0 + 400 * DAY;
+        // A buy each second day of two months, and one alone much earlier.
+        let fills: Vec<TradeFill> = std::iter::once(300).chain((340..400).step_by(2)).map(|d| traded(day0, d, true, false)).collect();
+        c.set_trades(fills, TradeStyle { price: true, ..TradeStyle::default() });
+        let look = |c: &Chart| c.bar_marks(&c.panes[0]).iter().filter_map(|m| m.trade.as_ref().map(|k| (m.x, m.w, k.words))).collect::<Vec<_>>();
+        c.set_view(40.0, 2.0);
+        c.render(now);
+        assert!(look(&c).iter().all(|k| k.2) && look(&c).len() > 5, "zoomed in: figures");
+        c.set_view(6.0, 2.0);
+        c.render(now);
+        let far = look(&c);
+        assert_eq!((far[0].2, far[1..].iter().any(|k| k.2)), (true, false), "crowded ones are tags alone, the one by itself keeps its price");
+        for w in far.windows(2) {
+            assert!(!w[0].2 || !w[1].2 || w[1].0 - w[0].0 > (w[0].1 + w[1].1) / 2.0, "no two labels touch");
+        }
+        // Side by side, closer than half a tag: the letter of the uppermost alone.
+        c.set_trades((340..344).map(|d| traded(day0, d, true, false)).collect(), TradeStyle::default());
+        assert_eq!(c.render(now).texts.iter().filter(|t| t.text == "B").count(), 1);
+        // Arrows alone, asked for.
+        c.set_trades(vec![traded(day0, 300, true, false)], TradeStyle { arrows: true, ..TradeStyle::default() });
+        c.render(now);
+        assert!(c.bar_marks(&c.panes[0])[0].trade.as_ref().is_some_and(|k| k.letter.is_none()));
+    }
+
+    #[test]
+    fn a_trade_keeps_off_the_event_discs_and_inside_the_pane() {
+        let (mut c, day0) = daily_chart(60);
+        let now = day0 + 60 * DAY;
+        c.set_styles("chart/marginBottom=0;chart/marginTop=0");
+        c.set_events(vec![EventMark { at: day0, kind: 2 }, EventMark { at: day0, kind: 4 }]);
+        c.set_trades(vec![traded(day0, 0, true, false), traded(day0, 59, false, false)], TradeStyle::default());
+        c.set_view(14.0, 2.0);
+        c.render(now);
+        let price = &c.panes[0];
+        let marks = c.bar_marks(price);
+        let disc = c.event_places(price).into_iter().map(|(_, _, y)| y - EVENT_R).fold(f32::MAX, f32::min);
+        assert!(marks[0].y + marks[0].h / 2.0 <= disc, "above the lowest candle's discs");
+        assert!(marks[1].y - marks[1].h / 2.0 >= price.plot.y, "inside the pane");
+    }
+
+    #[test]
+    fn a_trade_waits_for_its_forming_bar() {
+        let (mut c, day0) = daily_chart(20);
+        c.set_trades(vec![traded(day0, 20, true, false)], TradeStyle::default());
+        c.render(day0 + 20 * DAY);
+        assert!(c.bar_marks(&c.panes[0]).is_empty());
+        c.set_live(Some(LiveBar { open_time: day0 + 20 * DAY, open: 104.0, high: 105.0, low: 103.0, close: 104.0, volume: 1.0, closed: false }));
+        c.render(day0 + 20 * DAY);
+        assert_eq!(c.bar_marks(&c.panes[0]).len(), 1);
     }
 
     #[test]

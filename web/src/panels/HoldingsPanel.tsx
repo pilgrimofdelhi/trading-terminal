@@ -3,8 +3,10 @@
  * looked at as a trader would: what it is worth and how it moved today, each
  * stock's trend, RS and distance from its high, a stop for each and what the
  * whole loses if every stop is hit, today's screens it turned up in, and the
- * holdings' returns beside NIFTY 50's. The file never leaves the browser: the
- * server sends every stock's health, and the holdings are picked from it here.
+ * holdings' returns beside NIFTY 50's. The holdings file never leaves the
+ * browser: the server sends every stock's health, and the holdings are picked
+ * from it here. The tradebook is the owner's on his server, anyone else's in
+ * the browser (lib/tradebook-store).
  * Or, for the server's owner, the holdings of the Dhan account (lib/account):
  * the source switch picks, Dhan by default where the account answers; Both puts
  * the two in one table, a stock a row (lib/holdings mergeHoldings).
@@ -12,7 +14,8 @@
 import { createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
 import { accountState, holdingsOfAccount, holdingsSource, watchAccount } from '../lib/account';
 import { Segmented } from '../components/controls';
-import { analyse, flowsOf, isLong, loadTrades, mergeTrades, parseTradebook, saveTrades, xirr, type Book, type Closed, type Open, type Trade } from '../lib/tradebook';
+import { analyse, flowsOf, isLong, xirr, type Book, type Closed, type Open } from '../lib/tradebook';
+import { forgetTradebook, importTradebooks, loadTradebook, tradebook as trades, tradebookFacts, tradebookImporting, tradebookKept } from '../lib/tradebook-store';
 import { MarketLogo } from '../lib/exchanges';
 import { Icon } from '../lib/icons';
 import { loadHoldings, mergeHoldings, parseHoldings, positions, returnsOf, saveHoldings, STOP_RULES, summarise, type Health, type Holding, type Merged, type Position, type StopRule } from '../lib/holdings';
@@ -21,25 +24,16 @@ import { toast } from '../lib/toasts';
 import type { HoldingsPanelState } from '../workspace/model';
 import { marketOf, patchPanel, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
 import { tl } from '../lib/i18n';
-import { screensOf } from './ScreenerPanel';
-import { forgetHealth, healthOf } from '../lib/stock-info';
+import { KeyedFor } from '../components/KeyedFor';
+import { MarketNote } from '../components/MarketNote';
+import { useFeed } from '../lib/live-market';
+import { healthFeed, screensFeed } from '../lib/market-feeds';
 
 /** NIFTY 50's daily closes, for its returns beside the holdings'. */
 async function niftyCloses(): Promise<number[]> {
   const res = await fetch('/api/index/candles?symbol=NIFTY_50_NSEI&interval=1d&limit=300');
   const rows = (await res.json()) as number[][] | { error?: string };
   return Array.isArray(rows) ? rows.map((r) => r[4]!) : [];
-}
-
-/** Today's screens each stock turned up in, by its market. */
-async function screenHits(): Promise<Map<string, string[]>> {
-  const out = new Map<string, string[]>();
-  try {
-    for (const s of (await screensOf('nse')).screens) for (const h of s.hits) out.set(h.market, [...(out.get(h.market) ?? []), s.name]);
-  } catch {
-    // No screens yet: the column stays empty.
-  }
-  return out;
 }
 
 const inr = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
@@ -99,11 +93,17 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
   const legsOf = (h: Holding) => (source() === 'both' ? ((h as Merged).legs ?? []) : []);
   const legTip = (h: Holding) => `${h.qty} at ₹${fixed(h.avg, 2)}`;
   const [tick, setTick] = createSignal(0);
-  const [health] = createResource(tick, () => healthOf('nse'));
+  const health = useFeed(() => healthFeed('nse'));
   const [nifty] = createResource(tick, () => niftyCloses().catch(() => []));
-  const [hits] = createResource(tick, () => screenHits());
+  const screens = useFeed(() => screensFeed('nse'));
+  /** Today's screens each stock turned up in, by its market; none before the screens are read. */
+  const hits = createMemo(() => {
+    const out = new Map<string, string[]>();
+    for (const s of screens.value()?.screens ?? []) for (const h of s.hits) out.set(h.market, [...(out.get(h.market) ?? []), s.name]);
+    return out;
+  });
   const [sort, setSort] = createSignal<SortKey>('weight');
-  const [trades, setTrades] = createSignal<Trade[]>(loadTrades());
+  void loadTradebook();
   const book = createMemo<Book | null>(() => (trades().length ? analyse(trades()) : null));
   /** What is still open from the tradebook, by symbol as the holdings name it. */
   const openBy = createMemo(() => new Map([...(book()?.open.values() ?? [])].map((o) => [o.symbol, o])));
@@ -117,7 +117,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
   let file!: HTMLInputElement;
   let tradeFiles!: HTMLInputElement;
 
-  const healthMap = () => (health.error ? new Map<string, Health>() : (health() ?? new Map<string, Health>()));
+  const healthMap = () => health.value() ?? new Map<string, Health>();
   const rows = createMemo(() => {
     const out = positions(list(), healthMap(), props.panel.stop);
     const key = sort();
@@ -153,27 +153,16 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
     file.value = '';
   };
   const importTrades = async (files: FileList | null) => {
-    if (!files?.length) return;
-    try {
-      let got = trades();
-      let read = 0;
-      for (const f of files) {
-        const list = parseTradebook(await f.text());
-        read += list.length;
-        got = mergeTrades(got, list);
-      }
-      saveTrades(got);
-      setTrades(got);
-      toast({ tone: 'info', title: `${read} trades read, ${got.length} kept`, body: 'Each trade is kept once however often a file is read. In this browser only.' }, 5_000);
-    } catch (e) {
-      toast({ tone: 'warn', title: 'Tradebook not read', body: e instanceof Error ? e.message : String(e) });
-    }
+    const list = [...(files ?? [])];
+    if (!list.length) return;
+    const results = await importTradebooks(list);
+    for (const r of results) toast({ tone: r.ok ? 'info' : 'warn', title: r.ok ? `Tradebook read: ${r.name}` : `Not read: ${r.name}`, body: r.text }, r.ok ? 8_000 : undefined);
     tradeFiles.value = '';
   };
-  const clearTrades = () => {
-    if (!confirm('Forget the tradebook kept in this browser?')) return;
-    saveTrades([]);
-    setTrades([]);
+  const clearTrades = async () => {
+    if (!confirm(`Forget all ${tradebookFacts().trades.toLocaleString('en-IN')} trades of your tradebook? You would have to import every file again.`)) return;
+    const wrong = await forgetTradebook();
+    if (wrong) toast({ tone: 'warn', title: 'Tradebook not forgotten', body: wrong });
   };
   /** Of a holding's open lots in the tradebook: when the oldest was bought, and how much is long-term now. */
   const heldOf = (h: Holding): { since: string; long: number; qty: number; next: string | null } | null => {
@@ -223,7 +212,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           <Icon name="folder" size={13} />
           <span>{source() === 'both' ? (csv().length ? tl('Import Zerodha CSV again') : tl('Import Zerodha CSV')) : csv().length ? tl('Import again') : tl('Import holdings CSV')}</span>
         </button>
-        <button class="tb" data-tip="Zerodha Console → Reports → Tradebook → Equity, one financial year a file: choose all of them at once. Read again any time; a trade is kept once." onClick={() => tradeFiles.click()}>
+        <button class="tb" data-tip="Zerodha Console → Reports → Tradebook → Equity, one financial year a file: choose all of them at once. Read again any time; each trade is kept once and none is removed." disabled={tradebookImporting()} onClick={() => tradeFiles.click()}>
           <Icon name="folder" size={13} />
           <span>{trades().length ? tl('Add tradebook') : tl('Import tradebook')}</span>
         </button>
@@ -240,12 +229,15 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           <For each={STOP_RULES}>{(r) => <option value={r.id}>{`${tl('Stop')}: ${r.label}`}</option>}</For>
         </select>
         <span class="spacer" />
+        <Show when={props.panel.view === 'holdings' && rows().length}>
+          <MarketNote feed={health} tip="Prices, the day’s change and RS of these stocks." />
+        </Show>
         <Show when={source() !== 'dhan'} fallback={<span class="sc-asof" data-tip="Read from your Dhan account through this server; refreshed by itself">{tl('From Dhan')}</span>}>
-          <span class="sc-asof" data-tip={source() === 'both' ? 'Dhan read through this server; the Zerodha file kept in this browser only, never sent to the server' : 'Your holdings are kept in this browser only; the server is never sent them'}>
+          <span class="sc-asof" data-tip={source() === 'both' ? 'Dhan read through this server; the Zerodha file kept in this browser only, never sent to the server' : 'Your holdings file is kept in this browser only; the server is never sent it'}>
             {source() === 'both' ? tl('Dhan + Zerodha CSV') : tl('In this browser only')}
           </span>
         </Show>
-        <button class="iconbtn" data-tip="Ask the server again" aria-label={tl('Refresh')} onClick={() => (forgetHealth(), setTick((n) => n + 1))}>
+        <button class="iconbtn" data-tip="Ask the server again" aria-label={tl('Refresh')} onClick={() => (health.refresh(), screens.refresh(), setTick((n) => n + 1))}>
           <Icon name="reset" size={13} />
         </button>
         <Show when={source() !== 'dhan' && csv().length && props.panel.view === 'holdings'}>
@@ -254,11 +246,14 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           </button>
         </Show>
         <Show when={trades().length && props.panel.view !== 'holdings'}>
-          <button class="iconbtn" data-tip="Forget the tradebook" aria-label={tl('Forget the tradebook')} onClick={clearTrades}>
+          <button class="iconbtn" data-tip="Forget the tradebook" aria-label={tl('Forget the tradebook')} onClick={() => void clearTrades()}>
             <Icon name="trash" size={13} />
           </button>
         </Show>
       </div>
+      <Show when={tradebookKept().trouble}>
+        <div class="empty warn" role="alert">{tradebookKept().trouble}</div>
+      </Show>
       <Show when={props.panel.view === 'gains'}>
         <Gains book={book()} fy={fy()} onFy={setFy} open={open} />
       </Show>
@@ -287,8 +282,8 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
         <Show when={source() === 'both' && bothNotice()}>
           <div class="hold-brk-note" data-tip={dhan() ? undefined : (dhanTrouble() ?? undefined)}>{bothNotice()}</div>
         </Show>
-        <Show when={health.error}>
-          <div class="empty warn">{tl('Stock health not loaded:')} {String((health.error as Error)?.message ?? health.error)}</div>
+        <Show when={health.failed()}>
+          <div class="empty warn">{tl('Stock health not loaded:')} {health.failed()}</div>
         </Show>
         <div class="hd-sum">
           <div>
@@ -376,51 +371,51 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
             {head('risk', tl('Risk'), 'Lost from today’s price if the stop is hit')}
             <span class="sc-note-h">{tl('Today’s screens')}</span>
           </div>
-          <For each={rows()}>
+          <KeyedFor each={rows()} by={(r) => r.market}>
             {(r) => (
               <>
-              <div class="hd-row" classList={{ active: marketOf(props.panel) === r.market, flagged: r.flags.length > 0 }} onClick={() => open(r.market)} data-tip={[`${r.holding.instrument}: ${r.holding.qty} at ₹${fixed(r.holding.avg, 2)}${r.health ? `, now ₹${fixed(r.health.close, 2)}` : ''}`, ...(r.health?.sector ? [`${r.health.sector}${r.health.industry ? ` · ${r.health.industry}` : ''}${r.health.themes?.length ? ` · ${r.health.themes.join(', ')}` : ''}`] : []), ...(r.health?.delivery != null ? [`delivery ${fixed(r.health.delivery, 0)}% (20-day average ${fixed(r.health.delivery_avg, 0)}%)`] : []), ...r.flags].join(' · ')}>
+              <div class="hd-row" classList={{ active: marketOf(props.panel) === r().market, flagged: r().flags.length > 0 }} onClick={() => open(r().market)} data-tip={[`${r().holding.instrument}: ${r().holding.qty} at ₹${fixed(r().holding.avg, 2)}${r().health ? `, now ₹${fixed(r().health!.close, 2)}` : ''}`, ...(r().health?.sector ? [`${r().health!.sector}${r().health!.industry ? ` · ${r().health!.industry}` : ''}${r().health!.themes?.length ? ` · ${r().health!.themes!.join(', ')}` : ''}`] : []), ...(r().health?.delivery != null ? [`delivery ${fixed(r().health!.delivery, 0)}% (20-day average ${fixed(r().health!.delivery_avg, 0)}%)`] : []), ...r().flags].join(' · ')}>
                 <span class="sym">
-                  <Show when={legsOf(r.holding).length > 1}>
-                    <button class="hold-brk-tog" aria-expanded={opened().has(r.market)} aria-label={tl('Each broker’s part')} data-tip="Each broker’s part" onClick={(e) => (e.stopPropagation(), toggle(r.market))}>
-                      {opened().has(r.market) ? '▾' : '▸'}
+                  <Show when={legsOf(r().holding).length > 1}>
+                    <button class="hold-brk-tog" aria-expanded={opened().has(r().market)} aria-label={tl('Each broker’s part')} data-tip="Each broker’s part" onClick={(e) => (e.stopPropagation(), toggle(r().market))}>
+                      {opened().has(r().market) ? '▾' : '▸'}
                     </button>
                   </Show>
-                  <MarketLogo market={r.market} size={13} />
-                  <span class="name">{symbolOf(r.market)}</span>
-                  <For each={(['dhan', 'zerodha'] as const).filter((b) => legsOf(r.holding).some((l) => l.broker === b))}>
+                  <MarketLogo market={r().market} size={13} />
+                  <span class="name">{symbolOf(r().market)}</span>
+                  <For each={(['dhan', 'zerodha'] as const).filter((b) => legsOf(r().holding).some((l) => l.broker === b))}>
                     {(b) => (
-                      <i class={`hold-brk-b ${b}`} data-tip={`${BROKER[b][1]}: ${legsOf(r.holding).filter((l) => l.broker === b).map((l) => legTip(l.holding)).join(' + ')}`}>
+                      <i class={`hold-brk-b ${b}`} data-tip={`${BROKER[b][1]}: ${legsOf(r().holding).filter((l) => l.broker === b).map((l) => legTip(l.holding)).join(' + ')}`}>
                         {BROKER[b][0]}
                       </i>
                     )}
                   </For>
-                  <Show when={r.flags.length}>
+                  <Show when={r().flags.length}>
                     <i class="hd-flag">!</i>
                   </Show>
                 </span>
-                <span class="num r">{fixed(r.weight, 1)}%</span>
-                <span class="num r" classList={{ bull: r.pnlPct > 0, bear: r.pnlPct < 0 }}>{r.health ? signed(r.pnlPct) : '–'}</span>
-                <span class="num r" classList={{ bull: (r.health?.change ?? 0) > 0, bear: (r.health?.change ?? 0) < 0 }}>{r.health ? signed(r.health.change, 2) : '–'}</span>
-                <span class={`hd-trend ${r.trend}`} data-tip={TREND[r.trend][1]}>{TREND[r.trend][0]}</span>
-                <span class="num r" classList={{ bull: (r.health?.rs ?? 0) >= 80, bear: r.health?.rs !== null && r.health?.rs !== undefined && r.health.rs < 30 }}>{r.health?.rs ?? '–'}</span>
-                <span class="num r">{signed(r.offHigh, 0)}</span>
-                <span class="num r hd-lt" data-tip={heldOf(r.holding) ? `Held since ${heldOf(r.holding)!.since} (tradebook)` : 'Not in the tradebook'}>
+                <span class="num r">{fixed(r().weight, 1)}%</span>
+                <span class="num r" classList={{ bull: r().pnlPct > 0, bear: r().pnlPct < 0 }}>{r().health ? signed(r().pnlPct) : '–'}</span>
+                <span class="num r" classList={{ bull: (r().health?.change ?? 0) > 0, bear: (r().health?.change ?? 0) < 0 }}>{r().health ? signed(r().health!.change, 2) : '–'}</span>
+                <span class={`hd-trend ${r().trend}`} data-tip={TREND[r().trend][1]}>{TREND[r().trend][0]}</span>
+                <span class="num r" classList={{ bull: (r().health?.rs ?? 0) >= 80, bear: r().health?.rs !== null && r().health?.rs !== undefined && r().health!.rs! < 30 }}>{r().health?.rs ?? '–'}</span>
+                <span class="num r">{signed(r().offHigh, 0)}</span>
+                <span class="num r hd-lt" data-tip={heldOf(r().holding) ? `Held since ${heldOf(r().holding)!.since} (tradebook)` : 'Not in the tradebook'}>
                   {(() => {
-                    const h = heldOf(r.holding);
+                    const h = heldOf(r().holding);
                     if (!h) return '–';
                     if (h.long >= h.qty) return tl('all');
                     return h.long > 0 ? `${h.long}/${h.qty}` : h.next ? `${tl('from')} ${DATE(h.next)}` : '–';
                   })()}
                 </span>
-                <span class="num r" classList={{ bear: !!r.health && r.stop !== null && r.health.close < r.stop }}>{fixed(r.stop, 2)}</span>
-                <span class="num r">{r.risk > 0 ? rupees(r.risk) : '–'}</span>
-                <span class="sc-note">{(hits() ?? new Map<string, string[]>()).get(r.market)?.join(', ') ?? ''}</span>
+                <span class="num r" classList={{ bear: !!r().health && r().stop !== null && r().health!.close < r().stop! }}>{fixed(r().stop, 2)}</span>
+                <span class="num r">{r().risk > 0 ? rupees(r().risk) : '–'}</span>
+                <span class="sc-note">{hits().get(r().market)?.join(', ') ?? ''}</span>
               </div>
-              <Show when={legsOf(r.holding).length > 1 && opened().has(r.market)}>
-                <For each={legsOf(r.holding)}>
+              <Show when={legsOf(r().holding).length > 1 && opened().has(r().market)}>
+                <For each={legsOf(r().holding)}>
                   {(l) => {
-                    const pnl = () => (r.health ? (r.health.close / l.holding.avg - 1) * 100 : null);
+                    const pnl = () => (r().health ? (r().health!.close / l.holding.avg - 1) * 100 : null);
                     return (
                       <div class="hold-brk-leg">
                         <i class={`hold-brk-b ${l.broker}`}>{BROKER[l.broker][0]}</i>
@@ -435,7 +430,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
               </Show>
               </>
             )}
-          </For>
+          </KeyedFor>
         </div>
       </Show>
     </div>

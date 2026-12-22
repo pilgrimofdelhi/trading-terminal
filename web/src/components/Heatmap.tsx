@@ -234,8 +234,10 @@ export function Heatmap(own: HeatmapProps) {
   const [cell, setCell] = createSignal<{ h: HeatHover; x: number; y: number; finger?: boolean } | null>(null);
   const open = () => props.menu;
   const setOpen = (v: boolean | ((was: boolean) => boolean)) => props.onMenu(typeof v === 'function' ? v(open()) : v);
-  /** Where the settings open: under the toolbar's Heatmap button, else (from the quick toolbar) atop the chart. */
-  const anchor = () => {
+  /** Where the settings open: over the Heatmap button in the bar at the foot, under a phone's in its toolbar, else atop the chart. */
+  const anchor = (): { left: number; top?: number; bottom?: number } => {
+    const foot = document.querySelector('.statusbar .heat-btn')?.getBoundingClientRect();
+    if (foot && foot.width > 0) return { left: foot.left, bottom: innerHeight - foot.top + 4 };
     const b = props.box.closest('.chartcol')?.querySelector('.heat-btn')?.getBoundingClientRect();
     const r = props.box.getBoundingClientRect();
     return b && b.width > 0 ? { left: b.left, top: b.bottom + 4 } : { left: r.left + r.width / 2 - 160, top: r.top + 60 };
@@ -491,7 +493,7 @@ export function Heatmap(own: HeatmapProps) {
       </Show>
         <Show when={props.menu && anchor()}>
           {(at) => (
-          <div class="heatmenu" style={{ left: `${Math.max(8, Math.min(at().left, innerWidth - 328))}px`, top: `${at().top}px` }} onPointerDown={(e) => e.stopPropagation()}>
+          <div class="heatmenu" style={{ left: `${Math.max(8, Math.min(at().left, innerWidth - 328))}px`, top: at().top === undefined ? 'auto' : `${at().top}px`, bottom: at().bottom === undefined ? 'auto' : `${at().bottom}px` }} onPointerDown={(e) => e.stopPropagation()}>
             <div class="heat-row heat-head">
               <b>{tl('Heatmap')}</b>
               <Switch on label={tl('Turn the heatmap off')} onChange={() => props.onClose()} />

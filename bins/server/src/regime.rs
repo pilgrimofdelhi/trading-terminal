@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use tradoor_brokers::{IstDate, NseClock};
@@ -27,7 +27,9 @@ use tradoor_engine::{Regime, RegimeState};
 use tradoor_regime::{Day, Fit, Options};
 
 use crate::api::{ApiError, ApiResult, AppState};
+use crate::bhavcopy::Exch;
 use crate::brokers::{Caller, caller_of, owner_only};
+use crate::live_market::{self, What};
 use crate::screens::BreadthDay;
 
 const FITS: &str = "regime-fit.json";
@@ -76,7 +78,7 @@ pub fn rebuild(dir: &Path, breadth: &[BreadthDay], hits: &[(i64, u32, f64)], nif
     };
     let started = std::time::Instant::now();
     let days = days_of(breadth, hits, nifty);
-    let kept: Vec<Fit> = std::fs::read(dir.join(FITS)).ok().and_then(|b| serde_json::from_slice::<Kept>(&b).ok()).filter(|k| k.version == FITS_VERSION).map(|k| k.fits).unwrap_or_default();
+    let kept = kept_fits(dir);
     let (report, wf) = tradoor_regime::build(&days, &kept, &Options::default());
     let write = |name: &str, body: &[u8]| -> std::io::Result<()> {
         let tmp = dir.join(format!("{name}.tmp"));
@@ -108,6 +110,20 @@ pub fn rebuild(dir: &Path, breadth: &[BreadthDay], hits: &[(i64, u32, f64)], nif
         "market regime built"
     );
     Some(body.into())
+}
+
+/// The fits kept in `dir`, for [`reading`].
+pub fn kept_fits(dir: &Path) -> Vec<Fit> {
+    std::fs::read(dir.join(FITS)).ok().and_then(|b| serde_json::from_slice::<Kept>(&b).ok()).filter(|k| k.version == FITS_VERSION).map(|k| k.fits).unwrap_or_default()
+}
+
+/// The report of days whose last is still being traded (live_market.rs): the kept
+/// fits read it, none is made, and nothing is written. `None` without NIFTY's
+/// closes, or where the fits do not make a reading.
+pub fn reading(breadth: &[BreadthDay], hits: &[(i64, u32, f64)], nifty: Option<&HashMap<i64, f64>>, fits: &[Fit]) -> Option<Bytes> {
+    let days = days_of(breadth, hits, nifty?);
+    let (report, _) = tradoor_regime::build(&days, fits, &Options { frozen: true, ..Options::default() });
+    (report.status == "ready").then(|| serde_json::to_vec(&report).ok().map(Bytes::from)).flatten()
 }
 
 // ---------------------------------------------------------------- sizing
@@ -225,37 +241,33 @@ pub fn sizing_json(r: Result<Regime, NotInForce>) -> serde_json::Value {
     }
 }
 
-/// The report with `sizing` in it (the report is an object: it goes first).
-fn with_sizing(body: Bytes, sizing: &serde_json::Value) -> Bytes {
-    if body.first() != Some(&b'{') || body.get(1) == Some(&b'}') {
-        return body;
-    }
-    let mut out = Vec::with_capacity(body.len() + 128);
-    out.extend_from_slice(b"{\"sizing\":");
-    out.extend_from_slice(serde_json::to_string(sizing).unwrap_or_else(|_| "null".into()).as_bytes());
-    out.push(b',');
-    out.extend_from_slice(&body[1..]);
-    out.into()
-}
-
 /// The report, to the owner alone: it sits beside their trade plan.
 pub fn answer(caller: Caller, account: Option<&str>, body: Option<Bytes>, sizing: Option<&serde_json::Value>) -> ApiResult<Response> {
     owner_only(caller, account, "see the market regime")?;
     let body = body.ok_or_else(|| ApiError::bad_request("the market regime is not built yet: the history is still being read"))?;
     let body = match sizing {
-        Some(s) => with_sizing(body, s),
+        Some(s) => crate::live_market::with_field(&body, "sizing", s),
         None => body,
     };
     Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "private, max-age=300")], body).into_response())
 }
 
 /// `GET /api/regime`: today's regime and every out-of-sample day's, the owner's only,
-/// with the regime the trade service sizes by now (`sizing`).
-pub async fn get(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
+/// with the regime the trade service sizes by now (`sizing`). With `live=1` today's so far
+/// in the last day's place where it is read (live_market.rs); `sizing` stays the last close's.
+pub async fn get(State(state): State<AppState>, Query(ask): Query<Ask>, headers: HeaderMap) -> ApiResult<Response> {
     let (caller, account) = caller_of(&state, &headers).await;
-    let body = state.indices.nse_stocks().and_then(|s| s.regime());
+    let asked = ask.live.as_deref() == Some("1");
+    let live = if asked { live_market::answer(caller, Exch::Nse, What::Regime) } else { None };
+    let body = live.or_else(|| state.indices.nse_stocks().and_then(|s| s.regime()));
     let sizing = (caller == Caller::Owner && body.is_some()).then(|| sizing_json(state.trade.regime_in_force()));
-    answer(caller, account.as_deref(), body, sizing.as_ref())
+    let r = answer(caller, account.as_deref(), body, sizing.as_ref())?;
+    Ok(if asked { live_market::unkept(r) } else { r })
+}
+
+#[derive(serde::Deserialize)]
+pub struct Ask {
+    live: Option<String>,
 }
 
 #[cfg(test)]

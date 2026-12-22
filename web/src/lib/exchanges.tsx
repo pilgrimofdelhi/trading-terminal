@@ -165,25 +165,26 @@ export function MarketLogo(props: { market: string; size?: number }) {
 
 /** Logo, optionally the exchange's name, and its kind — for a ratio, each
  *  of its markets' logos either side of the stroke. */
-export function VenueTag(props: { market: string; name?: boolean; size?: number }) {
+export function VenueTag(props: { market: string; name?: boolean; size?: number; /** A stock's logo alone, its words in the tip. */ quiet?: boolean }) {
   const legs = () => ratioLegs(props.market);
   return (
-    <Show when={legs()} fallback={<OneVenue market={props.market} name={props.name} size={props.size} />}>
+    <Show when={legs()} fallback={<OneVenue market={props.market} name={props.name} size={props.size} quiet={props.quiet} />}>
       {(l) => (
         <span class="venue ratio" data-tip={venueLabel(props.market)}>
-          <OneVenue market={l()[0]} size={props.size} />
+          <OneVenue market={l()[0]} size={props.size} quiet={props.quiet} />
           <span class="dim">/</span>
-          <OneVenue market={l()[1]} size={props.size} />
+          <OneVenue market={l()[1]} size={props.size} quiet={props.quiet} />
         </span>
       )}
     </Show>
   );
 }
 
-function OneVenue(props: { market: string; name?: boolean; size?: number }) {
+function OneVenue(props: { market: string; name?: boolean; size?: number; quiet?: boolean }) {
   const ref = () => parseMarket(props.market);
   const exchange = () => exchangeOfVenue(ref()?.venue ?? 'binance');
   const stock = () => stockExchange(props.market);
+  const bare = () => props.quiet && !!stock();
   const tip = () => {
     const r = ref();
     if (!r) return undefined;
@@ -193,8 +194,8 @@ function OneVenue(props: { market: string; name?: boolean; size?: number }) {
   return (
     <span class="venue" data-tip={tip()}>
       <MarketLogo market={props.market} size={props.size} />
-      {props.name ? <span class="venue-name">{stock() ?? exchange().name}</span> : null}
-      <span class="kind">{kindLabel(props.market)}</span>
+      {props.name && !bare() ? <span class="venue-name">{stock() ?? exchange().name}</span> : null}
+      {bare() ? null : <span class="kind">{kindLabel(props.market)}</span>}
     </span>
   );
 }

@@ -11,12 +11,16 @@ import { lazy } from '../lib/lazy';
 import { httpsLink } from '../lib/safe-link';
 import { MarketLogo } from '../lib/exchanges';
 import { HeatLegend, HeatTd } from '../components/FinHeat';
+import { KeyedFor } from '../components/KeyedFor';
+import { MarketNote } from '../components/MarketNote';
 import { financialsOf, keyFigures, line } from '../lib/financials';
 import { heatTable } from '../lib/fin-heat';
 import { calendarOf, dealCrores, dealsOf, nextResults, whenFrom } from '../lib/calendar';
 import type { Health } from '../lib/holdings';
 import { stockExchange, symbolOf } from '../lib/markets';
-import { circuit, classLine, facts, healthOf, resultsFact } from '../lib/stock-info';
+import { useFeed } from '../lib/live-market';
+import { healthFeed, sectorsFeed } from '../lib/market-feeds';
+import { bandClose, circuit, classLine, facts, resultsFact } from '../lib/stock-info';
 import { loadMtf, mtfChip, mtfOf } from '../lib/mtf';
 import { stock360Facts, stock360Parts } from '../lib/stock360-fields';
 import { tl } from '../lib/i18n';
@@ -48,14 +52,6 @@ interface Filing {
   /** `screener` where read from screener.in. */
   source?: string;
 }
-interface Group {
-  kind: string;
-  name: string;
-  change: number;
-  ret3m: number | null;
-  vs_nifty3m: number | null;
-}
-
 const json = async <T,>(url: string): Promise<T> => {
   const res = await fetch(url);
   const body = await res.json();
@@ -82,9 +78,13 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
   const sym = () => market().slice(6);
   const ok = <T,>(r: { (): T | undefined; error: unknown }) => (r.error ? undefined : r());
 
-  const [health] = createResource(exch, (e) => healthOf(e === 'NSE' ? 'nse' : 'bse'));
-  const [nseHealth] = createResource(() => healthOf('nse').catch(() => new Map<string, Health>()));
-  const h = () => ok(health)?.get(market());
+  // Live while the market is open (lib/live-market): the price, the day's change, RS, its sector and its peers.
+  const health = useFeed(() => {
+    const e = exch();
+    return e ? healthFeed(e === 'NSE' ? 'nse' : 'bse') : null;
+  });
+  const nseHealth = useFeed(() => (exch() ? healthFeed('nse') : null));
+  const h = () => health.value()?.get(market());
   const [fin] = createResource(() => (exch() === 'NSE' ? market() : null), (m) => financialsOf(m));
   const [events] = createResource(() => (exch() ? market() : null), (m) => json<{ events: StockEvent[] }>(`/api/chart-events?market=${encodeURIComponent(m)}`).then((b) => b.events));
   const [filings] = createResource(() => (exch() ? market() : null), (m) => json<{ filings: Filing[] }>(`/api/filings?market=${encodeURIComponent(m)}`).then((b) => b.filings.map((f) => ({ ...f, link: httpsLink(f.link) }))));
@@ -103,7 +103,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
   const [meetings] = createResource(() => calendarOf().catch(() => []));
   const nextMeeting = () => nextResults(ok(meetings) ?? [], market());
   const [stockDeals] = createResource(() => (exch() === 'NSE' ? market() : null), (m) => dealsOf(m));
-  const [groups] = createResource(() => json<{ groups: Group[] }>('/api/sectors?exchange=nse').then((b) => b.groups).catch(() => [] as Group[]));
+  const groups = useFeed(() => (exch() ? sectorsFeed() : null));
   // On the broker's MTF list or not (lib/mtf): the chip by the name.
   const [mtfList] = createResource(() => loadMtf().catch(() => null));
   const mtf = () => {
@@ -116,7 +116,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
     const x = h();
     const f = ok(fin);
     const r = resultsFact(ok(events) ?? []);
-    return stock360Facts([...(x ? facts(x) : []), ...(f ? keyFigures(f) : []), ...(r ? [r] : [])], doc.infoBox);
+    return stock360Facts([...(x ? facts(x, health.live()?.open) : []), ...(f ? keyFigures(f) : []), ...(r ? [r] : [])], doc.infoBox);
   });
   // The info box's field choice (lib/stock360-fields): what this panel repeats of the box goes with it.
   const parts = () => stock360Parts(doc.infoBox);
@@ -143,10 +143,10 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
   const peers = createMemo(() => {
     const me = h();
     if (!me?.industry) return [];
-    const all = ok(nseHealth) ?? new Map<string, Health>();
+    const all = nseHealth.value() ?? new Map<string, Health>();
     return [...all.values()].filter((p) => p.industry === me.industry).sort((a, b) => (b.mcap ?? 0) - (a.mcap ?? 0)).slice(0, 12);
   });
-  const group = (kind: string, name: string | null | undefined) => (name ? (ok(groups) ?? []).find((g) => g.kind === kind && g.name === name) : undefined);
+  const group = (kind: string, name: string | null | undefined) => (name ? (groups.value() ?? []).find((g) => g.kind === kind && g.name === name) : undefined);
   const deliveryDays = createMemo(() => (ok(delivery) ?? []).slice(-60));
 
   const open = (m: string) => {
@@ -185,6 +185,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                   <Show when={parts().mcap}>
                     <span class="dim">M.Cap {crores(x().mcap)}</span>
                   </Show>
+                  <MarketNote feed={health} exchange={exch() === 'BSE' ? 'bse' : 'nse'} />
                 </div>
               )}
             </Show>
@@ -206,9 +207,9 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
               <For each={h()!.themes}>{(t) => <span class="sc-tag">{t}</span>}</For>
             </div>
           </Show>
-          <Show when={parts().circuit && h() && circuit(h()!.close, h()!.band)}>
+          <Show when={parts().circuit && h() && circuit(bandClose(h()!, !!health.live()?.open), h()!.band)}>
             {(c) => (
-              <div class="s3-band" data-tip="Tomorrow’s circuit: the price cannot trade outside it">
+              <div class="s3-band" data-tip={`${health.live()?.open ? 'Today’s' : 'Tomorrow’s'} circuit: the price cannot trade outside it`}>
                 <span class="num bear">{c().lower.toFixed(2)}</span>
                 <div class="s3-bar">
                   <i style={{ left: '50%' }} />
@@ -349,7 +350,7 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                   <thead>
                     <tr>
                       <th>{tl('Stock')}</th>
-                      <th>{tl('Close')}</th>
+                      <th>{nseHealth.live()?.open ? tl('Price') : tl('Close')}</th>
                       <th>1D</th>
                       <th>3M</th>
                       <th>1Y</th>
@@ -359,20 +360,20 @@ export function Stock360Panel(props: { panel: Stock360PanelState }) {
                     </tr>
                   </thead>
                   <tbody>
-                    <For each={peers()}>
+                    <KeyedFor each={peers()} by={(p) => p.market}>
                       {(p) => (
-                        <tr classList={{ me: p.market === market() }} onClick={() => open(p.market)}>
-                          <td>{symbolOf(p.market)}</td>
-                          <td class="num">{p.close.toFixed(2)}</td>
-                          <td class="num" classList={{ bull: p.change > 0, bear: p.change < 0 }}>{signed(p.change)}</td>
-                          <td class="num" classList={{ bull: (p.ret3m ?? 0) > 0, bear: (p.ret3m ?? 0) < 0 }}>{signed(p.ret3m)}</td>
-                          <td class="num" classList={{ bull: (p.ret1y ?? 0) > 0, bear: (p.ret1y ?? 0) < 0 }}>{signed(p.ret1y)}</td>
-                          <td class="num" classList={{ bull: (p.rs ?? 0) >= 80 }}>{p.rs ?? '–'}</td>
-                          <td class="num">{p.high52 > 0 ? signed((p.close / p.high52 - 1) * 100, 0) : '–'}</td>
-                          <td class="num">{crores(p.mcap)}</td>
+                        <tr classList={{ me: p().market === market() }} onClick={() => open(p().market)}>
+                          <td>{symbolOf(p().market)}</td>
+                          <td class="num">{p().close.toFixed(2)}</td>
+                          <td class="num" classList={{ bull: p().change > 0, bear: p().change < 0 }}>{signed(p().change)}</td>
+                          <td class="num" classList={{ bull: (p().ret3m ?? 0) > 0, bear: (p().ret3m ?? 0) < 0 }}>{signed(p().ret3m)}</td>
+                          <td class="num" classList={{ bull: (p().ret1y ?? 0) > 0, bear: (p().ret1y ?? 0) < 0 }}>{signed(p().ret1y)}</td>
+                          <td class="num" classList={{ bull: (p().rs ?? 0) >= 80 }}>{p().rs ?? '–'}</td>
+                          <td class="num">{p().high52 > 0 ? signed((p().close / p().high52 - 1) * 100, 0) : '–'}</td>
+                          <td class="num">{crores(p().mcap)}</td>
                         </tr>
                       )}
-                    </For>
+                    </KeyedFor>
                   </tbody>
                 </table>
               </Show>

@@ -41,7 +41,7 @@
 import { createRequire } from 'node:module';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { drawingTextTab, mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
+import { drawingTextTab, drawingWords, mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -111,6 +111,12 @@ const PANELS = [
   ['screener-noquality', { type: 'screener', exchange: 'nse', screen: 'empty' }],
   ['breadth', { type: 'breadth', exchange: 'nse' }],
   ['regime', { type: 'regime' }],
+  // The owner signed in: the figures worked out live, `Live 11:42` with its dot, today's row, the early hint.
+  ['breadth-live', { type: 'breadth', exchange: 'nse', _signedIn: true }],
+  ['screener-live', { type: 'screener', exchange: 'nse', screen: 'minervini', _signedIn: true }],
+  ['regime-live', { type: 'regime', _signedIn: true }],
+  ['sectors-live', { type: 'sectors', _signedIn: true }],
+  ['pulse-live', { type: 'pulse', _signedIn: true }],
   ['sectors', { type: 'sectors' }],
   ['seasonality', { type: 'seasonality' }],
   // Sectors' Seasonality: the rank tints (the accent by fifths), NIFTY 50's row and the legend; months' averages.
@@ -151,14 +157,14 @@ const PANELS = [
   ['signals', { type: 'signals' }],
 ];
 
-function workspaceWith({ _doc, ...panel }, theme) {
+function workspaceWith({ _doc, _signedIn, ...panel }, theme) {
   return {
     ..._doc,
     v: 1,
     name: 'Audit',
     savedAt: Date.now() + 86_400_000,
     root: { kind: 'tabs', id: 'tabs-audit', panels: ['p-audit'], active: 'p-audit' },
-    panels: { 'p-audit': { link: 'green', market: MOCK_STOCK, timeframe: '1d', ...panel } },
+    panels: { 'p-audit': { link: 'green', market: MOCK_STOCK, timeframe: '1d', ...(panel.type === 'chart' ? { buySell: true } : {}), ...panel } },
     links: { green: { market: MOCK_STOCK, timeframe: '1d' } },
     ownTimeframes: true,
     theme,
@@ -220,6 +226,9 @@ const SCENES = [
   }],
   // A drawing's settings on the Text tab: colour, size, Bold and Italic, its text and the two alignment lists.
   ['drawing-text', '.dsettings', { type: 'chart' }, drawingTextTab],
+  // A Text's words as they are typed, some in a colour of their own, and its settings.
+  ['text-note', '.dialog', { type: 'chart' }, drawingWords(false)],
+  ['text-settings', '.dsettings', { type: 'chart' }, drawingWords(true)],
   // Markup's toolbar (markup/Markup): a rectangle's colour, thickness and inside; then a text's size and label, picked.
   ['markup', '.mk-bar', { type: 'chart' }, async (page) => {
     await click('.topbar [data-tip^="Mark up"]', 600)(page);
@@ -383,9 +392,9 @@ const SCENES = [
   // A symbol's flag in the chart's header, its colours picked from.
   // Crypto Paper (the training view) over the workspace, from its top-bar button.
   ['paper-trading', '.journal.training', null, click('button.item:has-text("Crypto Paper")', 2500)],
-  // Setup quality: Edge Lab's Quality filter view, and Stock 360's line with "How this works" open.
+  // Setup quality: Edge Lab's Quality filter view, and Stock 360's line with its tooltip open.
   ['edgelab-quality', '.q-filter', { type: 'edgelab', tab: 'results' }, click('.el-qswitch button:nth-child(2)', 1800)],
-  ['stock360-quality', '.q-360', { type: 'stock360' }, click('.q-360 .q-how > summary', 600)],
+  ['stock360-quality', '.q-360', { type: 'stock360' }, click('.q-360 .q-info', 600)],
   // The Screener's Export menu: a picture or a CSV of the list.
   ['screener-export-menu', '.sc-exp-menu', { type: 'screener', exchange: 'nse', screen: 'minervini' }, click('.tabs .panelbody .sc-exp', 600)],
   ['chart-flag', '.wl-fm-menu', { type: 'chart', _doc: { watch: { ...WL_DOC.watch, flags: { [MOCK_STOCK]: 'red' } } } }, click('.tabs .panelbody .wl-fm', 600)],
@@ -448,7 +457,7 @@ const SCENES = [
     await page.waitForTimeout(1500);
   }],
   ['add-menu', '.tabtools .menu', { type: 'chart' }, click('.tabs .tabtools .iconbtn', 600)],
-  ['heat-menu', '.heatmenu', { type: 'chart', heat: true }, click('.tb.heat-btn', 800)],
+  ['heat-menu', '.heatmenu', { type: 'chart', heat: true }, click('.statusbar .heat-btn', 800)],
   ['settings', '.dialog.settings', null, click('.item.icon[data-tip="Settings and colours"]')],
   // A chart's own settings, from the gear by the A and L buttons: tab by tab, as Settings.
   ['chart-settings', '.dialog.cs-dialog', { type: 'chart' }, click('.chartcol .cs-gear', 1200)],
@@ -724,6 +733,8 @@ function install(chartBg) {
         if (empty && !el.placeholder) continue;
         const cs = getComputedStyle(el, empty ? '::placeholder' : null);
         const c = rgba(cs.color);
+        // Typed in see-through letters over the same words in their colours (ColouredText): those were measured above.
+        if (!empty && c[3] === 0 && el.parentElement.querySelector(':scope > .mk-words')) continue;
         const fg = over([c[0], c[1], c[2], c[3] * opacityOf(el)], bg);
         out.push({ id: idOf(el), kind: empty ? 'placeholder' : 'text', sig: sig(el, root), text: (empty ? el.placeholder : el.tagName === 'SELECT' ? el.selectedOptions[0]?.textContent ?? '' : el.value).slice(0, 40), fg: hex(fg), bg: hex(bg), ratio: +ratio(fg, bg).toFixed(2), large: false, st: stateOf(el) ?? state });
       }
@@ -904,13 +915,14 @@ async function judge(page, theme, scene, measured, shoot = true) {
 async function newPage(browser, theme, panel, extra = {}) {
   const context = await browser.newContext({ viewport: VIEW, deviceScaleFactor: 1, reducedMotion: 'reduce', ...extra });
   await mockRoutes(context, BASE);
-  await context.addInitScript(([doc]) => {
+  await context.addInitScript(([doc, signedIn]) => {
     if (sessionStorage.getItem('audit-seeded')) return;
     sessionStorage.setItem('audit-seeded', '1');
     localStorage.clear();
     localStorage.setItem('tradoor:holdings', JSON.stringify([{ instrument: 'MACPOWER', qty: 12_345, avg: 1_234.56 }, { instrument: 'RELIANCE', qty: 10, avg: 1_400 }, { instrument: 'SAILIFE', qty: 50, avg: 812.3 }]));
     if (doc) localStorage.setItem('tradoor:workspace', JSON.stringify(doc));
-  }, [panel ? workspaceWith(panel, theme.colors) : null]);
+    if (signedIn) localStorage.setItem('tradoor:session', '5'.repeat(64));
+  }, [panel ? workspaceWith(panel, theme.colors) : null, !!panel?._signedIn]);
   const page = await context.newPage();
   page.on('pageerror', (e) => console.log('  page error:', e.message));
   return { context, page };

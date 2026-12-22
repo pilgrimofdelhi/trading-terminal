@@ -3,22 +3,24 @@
  * by the Mumbai clock; NIFTY, Bank, Midcap, Smallcap and VIX at their last
  * close with a month's line; breadth; today's strongest and weakest sectors;
  * Top Picks; the day's orders and results; and the holdings' day, all and
- * stops broken. Every stock or index opens on the linked chart. The prices
- * are each evening's Bhavcopy: the last close, not live.
+ * stops broken. Every stock or index opens on the linked chart. The indices are
+ * at their last close; the rest is today so far while the market is open and the
+ * owner's Dhan answers (lib/live-market), else the last close too.
  */
 import { createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
+import { KeyedFor } from '../components/KeyedFor';
+import { MarketNote } from '../components/MarketNote';
 import { MarketLogo } from '../lib/exchanges';
-import { loadHoldings, marketOfHolding, positions, summarise, type Health } from '../lib/holdings';
+import { loadHoldings, marketOfHolding, positions, summarise } from '../lib/holdings';
 import { calendarOf, dealCrores, dealsOf, whenFrom } from '../lib/calendar';
 import { symbolOf } from '../lib/markets';
 import { sessionAt } from '../lib/market-clock';
 import { istDay } from '../lib/screen-export';
-import { healthOf } from '../lib/stock-info';
+import { useFeed } from '../lib/live-market';
+import { breadthFeed, healthFeed, screensFeed, sectorsFeed } from '../lib/market-feeds';
 import { tl } from '../lib/i18n';
-import { eodNote, eodTip, type Provisional } from '../lib/eod-note';
 import type { PulsePanelState } from '../workspace/model';
 import { doc, setLinkMarket, setPanelMarket, targetChart } from '../workspace/store';
-import { screensOf } from './ScreenerPanel';
 
 const INDICES: [string, string][] = [
   ['NIFTY_50_NSEI', 'NIFTY 50'],
@@ -28,22 +30,6 @@ const INDICES: [string, string][] = [
   ['INDIA_VIX_NSEI', 'INDIA VIX'],
 ];
 
-interface Breadth {
-  day: number;
-  advancing: number;
-  declining: number;
-  above50: number;
-  of50: number;
-  above200: number;
-  of200: number;
-  highs: number;
-  lows: number;
-}
-interface Group {
-  kind: string;
-  name: string;
-  change: number;
-}
 interface Filing {
   symbol: string;
   market?: string | null;
@@ -83,11 +69,17 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
 
   const [tick, setTick] = createSignal(0);
   const [indices] = createResource(tick, () => Promise.all(INDICES.map(async ([s, name]) => ({ market: `index:${s}`, name, closes: await closes(s).catch(() => [] as number[]) }))));
-  const [breadth] = createResource(tick, () => json<{ days: Breadth[]; provisional?: Provisional | null }>('/api/breadth?exchange=nse').then((b) => { const d = b.days.at(-1); return d ? { ...d, provisional: b.provisional ?? null } : null; }));
-  const [sectors] = createResource(tick, () => json<{ groups: Group[] }>('/api/sectors?exchange=nse').then((s) => s.groups.filter((g) => g.kind === 'sector').sort((a, b) => b.change - a.change)));
-  const [screens] = createResource(tick, () => screensOf('nse'));
+  const breadthDays = useFeed(() => breadthFeed('nse'));
+  const breadth = () => breadthDays.value()?.at(-1);
+  const groups = useFeed(sectorsFeed);
+  const sectors = createMemo(() => (groups.value() ?? []).filter((g) => g.kind === 'sector').sort((a, b) => b.change - a.change));
+  const screens = useFeed(() => screensFeed('nse'));
   const [news] = createResource(tick, () => json<{ filings: Filing[] }>('/api/filings?days=1').then((f) => f.filings));
-  const [health] = createResource(tick, () => healthOf('nse').catch(() => new Map<string, Health>()));
+  const health = useFeed(() => healthFeed('nse'));
+  const refresh = () => {
+    setTick((n) => n + 1);
+    for (const f of [breadthDays, groups, screens, health]) f.refresh();
+  };
   const [meetings] = createResource(tick, () => calendarOf());
   const [deals] = createResource(tick, () => dealsOf(null, 3));
 
@@ -109,13 +101,14 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
     const latest = list[0]?.at;
     return list.filter((d) => d.at === latest).sort((a, b) => dealCrores(b) - dealCrores(a)).slice(0, 10);
   });
-  const picks = createMemo(() => (ok(screens)?.screens.find((s) => s.id === 'top-picks')?.hits ?? []).slice(0, 10));
-  const marketNote = createMemo(() => ok(screens)?.screens.find((s) => s.id === 'top-picks')?.market);
+  const topPicks = () => screens.value()?.screens.find((s) => s.id === 'top-picks');
+  const picks = createMemo(() => (topPicks()?.hits ?? []).slice(0, 10));
+  const marketNote = createMemo(() => topPicks()?.market);
   const orders = createMemo(() => (ok(news) ?? []).filter((f) => f.category === 'order').slice(0, 8));
   const results = createMemo(() => (ok(news) ?? []).filter((f) => f.category === 'results').slice(0, 8));
   const book = createMemo(() => {
     const list = loadHoldings();
-    const h = ok(health);
+    const h = health.value();
     if (!list.length || !h) return null;
     const rows = positions(list, h, 'cost8');
     // No prices yet (the server still building): nothing to sum.
@@ -140,8 +133,11 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
           </Show>
         </span>
         <span class="spacer" />
-        <span class="dim pl-asof">{tl('Prices: last close (each evening’s Bhavcopy)')}</span>
-        <button class="tb" data-tip="Ask the server again" aria-label={tl('Refresh')} onClick={() => setTick((n) => n + 1)}>
+        <span class="dim pl-asof">{breadthDays.live() ? tl('Indices: last close') : tl('Prices: last close (each evening’s Bhavcopy)')}</span>
+        <Show when={breadthDays.live()}>
+          <MarketNote feed={breadthDays} />
+        </Show>
+        <button class="tb" data-tip="Ask the server again" aria-label={tl('Refresh')} onClick={refresh}>
           ↻
         </button>
       </div>
@@ -170,10 +166,9 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
         <div class="pl-grid">
           <section class="pl-card">
             <h4>
-              {tl('Breadth')}{' '}
-              <Show when={ok(breadth)}>{(b) => <span class="dim" data-tip={eodTip(b().provisional)}>· {eodNote(b().provisional)}</span>}</Show>
+              {tl('Breadth')} <MarketNote feed={breadthDays} />
             </h4>
-            <Show when={ok(breadth)} fallback={<p class="dim">{tl('Not read yet')}</p>}>
+            <Show when={breadth()} fallback={<p class="dim">{tl('Not read yet')}</p>}>
               {(b) => {
                 const pct = (a: number, of: number) => (of > 0 ? (a / of) * 100 : 0);
                 return (
@@ -199,7 +194,7 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
             <h4>{tl('Sectors today')}</h4>
             <div class="pl-two">
               <div>
-                <For each={(ok(sectors) ?? []).slice(0, 5)}>
+                <For each={sectors().slice(0, 5)}>
                   {(g) => (
                     <div class="pl-row">
                       <span class="pl-name">{g.name}</span>
@@ -209,7 +204,7 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
                 </For>
               </div>
               <div>
-                <For each={(ok(sectors) ?? []).slice(-5).reverse()}>
+                <For each={sectors().slice(-5).reverse()}>
                   {(g) => (
                     <div class="pl-row">
                       <span class="pl-name">{g.name}</span>
@@ -253,22 +248,22 @@ export function PulsePanel(props: { panel: PulsePanelState }) {
               ★ {tl('Top Picks')} <span class="dim">{tl('the day’s best, scored out of 100')}</span>
             </h4>
             <Show when={picks().length} fallback={<p class="dim">{tl('No Top Picks yet: the screens are built after each evening’s Bhavcopy.')}</p>}>
-              <For each={picks()}>
+              <KeyedFor each={picks()} by={(h) => h.market}>
                 {(h) => (
-                  <button class="pl-row pl-link" onClick={() => open(h.market)} data-tip={h.pick?.why}>
+                  <button class="pl-row pl-link" onClick={() => open(h().market)} data-tip={h().pick?.why}>
                     <span class="pl-sym">
-                      <MarketLogo market={h.market} size={13} />
-                      {symbolOf(h.market)}
+                      <MarketLogo market={h().market} size={13} />
+                      {symbolOf(h().market)}
                     </span>
-                    <b class="num pl-score">{h.pick?.score.toFixed(0)}</b>
+                    <b class="num pl-score">{h().pick?.score.toFixed(0)}</b>
                     <span class="pl-tags">
-                      <For each={h.pick?.tags ?? []}>{(t) => <span class={`sc-tag sc-tag-${t.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{tl(t)}</span>}</For>
+                      <For each={h().pick?.tags ?? []}>{(t) => <span class={`sc-tag sc-tag-${t.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{tl(t)}</span>}</For>
                     </span>
-                    <span class="num" classList={{ bull: h.change > 0, bear: h.change < 0 }}>{signed(h.change)}</span>
-                    <span class="num dim">RS {h.rs ?? '–'}</span>
+                    <span class="num" classList={{ bull: h().change > 0, bear: h().change < 0 }}>{signed(h().change)}</span>
+                    <span class="num dim">RS {h().rs ?? '–'}</span>
                   </button>
                 )}
-              </For>
+              </KeyedFor>
             </Show>
           </section>
           <section class="pl-card">
