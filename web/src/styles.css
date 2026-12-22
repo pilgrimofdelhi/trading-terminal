@@ -1117,7 +1117,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .acct-fund.big { grid-column: 1 / -1; }
 .acct-fund.big b { font-size: 1.125rem; color: var(--bull); }
 @container (max-width: 420px) { .acct-ro { display: none; } }
-.gn-head, .gn-row { display: grid; grid-template-columns: 82px repeat(5, minmax(0, 1fr)); gap: 0 8px; align-items: center; padding: 3px 10px; font-size: .6875rem; }
+.gn-head, .gn-row { display: grid; grid-template-columns: 82px repeat(5, minmax(76px, 1fr)); gap: 0 8px; align-items: center; padding: 3px 10px; font-size: .6875rem; }
 .gn-head, .gn-lot-head, .rc-head { color: var(--dim); border-bottom: 1px solid var(--border); }
 .gn-head > :not(:first-child), .gn-lot-head > :nth-child(n+3), .rc-head > :nth-child(2), .rc-head > :nth-child(3), .rc-head > :nth-child(4) { text-align: right; }
 .gn-row { cursor: pointer; color: var(--text); }
