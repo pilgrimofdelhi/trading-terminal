@@ -2773,6 +2773,22 @@ async function markupWords(browser) {
   await page.waitForTimeout(1200);
   await start();
   check('markup words: kept through a reload', JSON.stringify(await drawn()) === want, JSON.stringify(await drawn()));
+  // The top bar's Mark up again puts it away as Done does, a text being typed kept; and once more brings it back.
+  const button = page.locator('.topbar [data-tip^="Mark up"]');
+  await page.keyboard.press('t');
+  await page.mouse.click(main.x + 80, main.y + main.h - 90);
+  await page.keyboard.type('note');
+  const lit = await button.getAttribute('aria-pressed');
+  await button.click();
+  await page.waitForTimeout(300);
+  const shut = !(await markupState(page)).layer && (await button.getAttribute('aria-pressed')) === 'false';
+  await button.click();
+  await page.waitForSelector('.mk-layer', { timeout: 6000 });
+  await page.waitForTimeout(300);
+  const back = (await markupState(page)).marks.map((m) => m.words);
+  check('markup words: the Mark up button turns it off and on, what was typed kept', lit === 'true' && shut && back.length === 2 && back[1] === 'note', JSON.stringify({ lit, shut, back }));
+  await page.mouse.click(main.x + 90, main.y + main.h - 80);
+  await page.keyboard.press('Delete');
   // Selected whole, a swatch colours all of it, one step to undo; on a label the words keep theirs.
   await page.keyboard.press('v');
   const m = (await markupState(page)).marks[0];

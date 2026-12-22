@@ -164,6 +164,10 @@ export function setBarOff(bar: Bar, off: boolean): void {
 }
 
 export const [markupOpen, setMarkupOpen] = createSignal(false);
+/** Markup's own Done, while it is up: what is typed is written down and the marks kept. */
+export const markupDone: { run: (() => void) | null } = { run: null };
+/** Its button: on, and pressed again, off as Done puts it off. */
+export const toggleMarkup = (): void => void (!markupOpen() ? setMarkupOpen(true) : markupDone.run ? markupDone.run() : setMarkupOpen(false));
 /** The training view over the workspace, and the id its chart goes by. */
 export const [trainingOpen, setTrainingOpen] = createSignal(false);
 export const TRAINING_CHART = 'training-chart';

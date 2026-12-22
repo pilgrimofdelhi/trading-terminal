@@ -53,7 +53,7 @@ import {
   toggleMaximized,
   update,
 } from '../workspace/store';
-import { type Bar, barOff, setBarOff, CAPTURE_KEY, chartControllers, controllersChanged, closeOverlay, covered, cycleMagnet, isTypingTarget, MAGNET_KEY, markupOpen, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setMarkupOpen, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
+import { type Bar, barOff, setBarOff, CAPTURE_KEY, chartControllers, controllersChanged, closeOverlay, covered, cycleMagnet, isTypingTarget, MAGNET_KEY, markupOpen, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setMarkupOpen, toggleMarkup, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
 import { openSection, TopSections } from './TopSections';
 import { keyText, SECTIONS, sectionOfKey } from './sections';
 import { quietError } from './errors';
@@ -137,7 +137,7 @@ function commands(): Command[] {
   list.push(
     { group: 'App', label: 'Settings and colours…', run: () => setOverlay({ kind: 'settings' }) },
     { group: 'App', label: 'Frost Script — write an indicator of your own', run: () => setEditing({ panelId: targetChart()?.id }) },
-    { group: 'App', label: 'Mark up the workspace — draw and write over it', hint: 'Alt+Shift+D', run: () => setMarkupOpen(true) },
+    { group: 'App', label: 'Mark up the workspace — draw and write over it', hint: 'Alt+Shift+D', run: toggleMarkup },
     { group: 'App', label: barOff('top') ? 'Show the top bar' : 'Hide the top bar', run: () => toggleBar('top') },
     { group: 'App', label: barOff('foot') ? 'Show the bottom bar' : 'Hide the bottom bar', run: () => toggleBar('foot') },
     { group: 'App', label: 'Keyboard shortcuts', hint: '?', run: () => setOverlay({ kind: 'help' }) },
@@ -802,8 +802,9 @@ export function App() {
         <button
           class="item icon"
           classList={{ on: markupOpen() }}
-          data-tip="Mark up: draw and write over the whole workspace, then save or copy the picture (Alt+Shift+D). Marks stay on the screen; for marks that follow price, use the chart's drawing tools."
-          onClick={() => setMarkupOpen(true)}
+          data-tip="Mark up: draw and write over the whole workspace, then save or copy the picture (Alt+Shift+D). Click again to put it away. Marks stay on the screen; for marks that follow price, use the chart's drawing tools."
+          aria-pressed={markupOpen()}
+          onClick={toggleMarkup}
         >
           <Icon name="highlighter" size={13} />
         </button>

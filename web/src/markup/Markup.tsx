@@ -13,7 +13,7 @@
  */
 import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
-import { isTypingTarget, overlay, trainingOpen } from '../app/ui';
+import { isTypingTarget, markupDone, overlay, trainingOpen } from '../app/ui';
 import { ColorField } from '../components/ColorField';
 import { pointerDrag } from '../lib/drag';
 import { tl, tlf } from '../lib/i18n';
@@ -551,7 +551,9 @@ export default function Markup(props: { onClose(): void }) {
       open(now);
     }));
     setBarAt(clamp(barAt()));
+    markupDone.run = done;
     onCleanup(() => {
+      markupDone.run = null;
       flush();
       added.disconnect();
       sized.disconnect();
