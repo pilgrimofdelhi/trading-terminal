@@ -90,6 +90,11 @@
  *   kept with the layout; a name lists its stocks, a stock clicked turns the
  *   linked chart to it; a cell lists them over its period; Esc closes.
  *
+ * - Live market: signed in, Breadth and Screener are asked with `live=1` and say `Live 11:29`; a minute later the
+ *   figures move while the scroll, the open screen, its sort and the rows themselves stay; an early screen says it may
+ *   drop out; two panels share one request; a refused token gives the close and why; after the close `close pending`;
+ *   the Regime panel says sizing uses the last close; signed out, the addresses and the note are as they were.
+ *
  * Not run in CI. Against a built app served by `vite preview`:
  *
  *   cd web && deno task build && npx vite preview --port 4173 &
@@ -99,7 +104,7 @@
  */
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { answer as mockAnswer, exportAnswer, mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
+import { answer as mockAnswer, exportAnswer, mockRoutes, MOCK_NOW, MOCK_STOCK, withLive } from './audit-mocks.mjs';
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -3022,11 +3027,150 @@ async function terminalFont(browser) {
   await context.close();
 }
 
+/**
+ * The live market figures (lib/live-market): the server's `live=1` answers, mocked, on a page whose clock is a
+ * Tuesday's 11:30 in Mumbai and moved on by hand.
+ */
+async function liveMarket(browser) {
+  const server = { state: 'live', open: true, step: 0, asked: [], statusAsks: 0 };
+  const before = async (context) => {
+    await context.clock.install({ time: MOCK_NOW });
+    await context.route('**/api/**', (route) => {
+      const url = new URL(route.request().url());
+      const say = (body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+      if (url.pathname === '/api/market-live') {
+        server.statusAsks += 1;
+        return say({ state: server.state, at: null, next: null, message: null });
+      }
+      if (!['/api/breadth', '/api/screens', '/api/sectors', '/api/stock-health', '/api/regime'].includes(url.pathname)) return route.fallback();
+      server.asked.push({ url: url.pathname + url.search, session: route.request().headers()['x-tradoor-session'] ?? null });
+      const body = mockAnswer(url.pathname, new URLSearchParams([...url.searchParams].filter(([k]) => k !== 'live')));
+      return say(url.searchParams.get('live') === '1' && server.state === 'live' ? withLive(url.pathname, body, { at: MOCK_NOW + server.step * 60_000 - 30_000, open: server.open, step: server.step }) : body);
+    });
+  };
+  const signedIn = { 'tradoor:session': '5'.repeat(64) };
+  const asks = (part) => server.asked.filter((a) => a.url.includes(part)).length;
+  const minute = async (page) => {
+    server.step += 1;
+    await page.clock.runFor(61_000);
+    await page.waitForTimeout(500);
+  };
+  const note = (page) => page.locator('.tabs .panelbody .mkt-note').first();
+
+  // Breadth: today on top, the note, the scroll kept.
+  {
+    const { context, page, errors } = await open(browser, { type: 'breadth', exchange: 'nse' }, async () => null, signedIn, before);
+    check('live market: Breadth asked live, with the session', server.asked.some((a) => a.url === '/api/breadth?exchange=nse&live=1' && a.session) && !server.asked.some((a) => a.url === '/api/breadth?exchange=nse'), server.asked.map((a) => a.url).join(' '));
+    check('live market: the note says Live, with a lit dot', /Live 11:29/.test(await note(page).textContent()) && (await page.locator('.mkt-dot:not(.old)').count()) > 0, await note(page).textContent());
+    const top = page.locator('.br-table tbody tr').first();
+    check('live market: today is the top row', /Today/.test(await top.textContent()), await top.textContent());
+    check('live market: the regime pill reads the live regime', /Uptrend/.test((await page.locator('.rg-pill').textContent().catch(() => '')) ?? ''));
+    await page.addStyleTag({ content: '.wsroot { flex: 0 0 auto !important; width: 1100px !important; height: 420px !important; }' });
+    const list = page.locator('.br-list');
+    await list.evaluate((e) => (e.scrollTop = 160));
+    await page.evaluate(() => (window.__rows = [...document.querySelectorAll('.br-table tbody tr')]));
+    const [was, scroll] = [await top.textContent(), await list.evaluate((e) => e.scrollTop)];
+    await minute(page);
+    check('live market: a minute later the figures moved', (await top.textContent()) !== was, `${was} → ${await top.textContent()}`);
+    check('live market: the scroll and the rows stayed', scroll > 0 && (await list.evaluate((e) => e.scrollTop)) === scroll && (await page.evaluate(() => [...document.querySelectorAll('.br-table tbody tr')].every((r, i) => r === window.__rows[i]))), String(scroll));
+    // The token runs out: the close, and why; renewed, live again.
+    server.state = 'token-refused';
+    await minute(page);
+    const said = await note(page).getAttribute('data-tip');
+    check('live market: token refused, the close shown and why', /NSE close/.test(await note(page).textContent()) && /Renew it in Settings/.test(said) && (await page.locator('.mkt-dot').count()) === 0, said);
+    check('live market: and no row called today', !/Today/.test(await top.textContent()));
+    // Starting: the short status is asked, not the figures again and again.
+    server.state = 'starting';
+    await page.clock.runFor(61_000);
+    await page.waitForTimeout(500);
+    const [figures, status] = [asks('/api/breadth'), server.statusAsks];
+    await page.clock.runFor(20_500);
+    await page.waitForTimeout(300);
+    server.state = 'live';
+    await page.clock.runFor(10_000);
+    await page.waitForTimeout(500);
+    check('live market: starting, the status each ten seconds, then live at once', server.statusAsks - status >= 2 && asks('/api/breadth') === figures + 1 && /Live/.test(await note(page).textContent()), `${server.statusAsks - status} status, ${asks('/api/breadth') - figures} figures`);
+    server.open = false;
+    await minute(page);
+    check('live market: after the close, waiting for the official one', /close pending/.test(await note(page).textContent()), await note(page).textContent());
+    check('live market: no page errors (Breadth)', errors.length === 0, errors.join(' | '));
+    await context.close();
+    Object.assign(server, { state: 'live', open: true, step: 0 });
+  }
+
+  // Screener: the open screen, its sort and the list's place are the person's.
+  {
+    server.asked.length = 0;
+    const { context, page, sent, errors } = await open(browser, { type: 'screener', exchange: 'nse', screen: 'minervini' }, async () => null, signedIn, before);
+    await page.addStyleTag({ content: '.wsroot { flex: 0 0 auto !important; width: 1100px !important; height: 330px !important; }' });
+    check('live market: an early screen says it may drop out', /May drop out by the close/.test((await page.locator('.mkt-hint').textContent().catch(() => '')) ?? ''));
+    await page.locator('.sc-head .sc-sort', { hasText: 'RS' }).click();
+    const list = page.locator('.sc-list');
+    await list.evaluate((e) => (e.scrollTop = 60));
+    const scroll = await list.evaluate((e) => e.scrollTop);
+    await page.evaluate(() => (window.__rows = [...document.querySelectorAll('.sc-row')]));
+    const was = await page.locator('.sc-row').nth(3).textContent();
+    // Emptied at any moment of the refresh, it says so.
+    await page.evaluate(() => {
+      window.__blank = 0;
+      new MutationObserver(() => document.querySelector('.sc-row') || (window.__blank += 1)).observe(document.querySelector('.sc-list'), { childList: true, subtree: true });
+    });
+    await minute(page);
+    const kept = await page.evaluate(() => ({ rows: window.__rows.filter((r) => r.isConnected).length, of: window.__rows.length, blank: window.__blank, picked: document.querySelector('.sc-pick').value, name: document.querySelector('.sc-pick').selectedOptions[0].textContent }));
+    check('live market: Screener’s rows kept, the new stock added', kept.rows === kept.of && (await page.locator('.sc-row').count()) === kept.of + 1 && kept.blank === 0, JSON.stringify(kept));
+    check('live market: the scroll, the screen and the sort kept', scroll > 0 && (await list.evaluate((e) => e.scrollTop)) >= scroll && kept.picked === 'minervini' && /Minervini/.test(kept.name) && (await page.locator('.sc-sort.on').textContent()) === 'RS', `${scroll} → ${await list.evaluate((e) => e.scrollTop)} ${await page.locator('.sc-sort.on').textContent()}`);
+    check('live market: the figures moved', (await page.locator('.sc-list').textContent()).includes('NEWCOMER') && was.length > 0);
+    const posts = Object.entries(sent).filter(([p]) => !p.startsWith('/api/workspaces') && p !== '/api/presence');
+    check('live market: nothing written from live figures', posts.length === 0, posts.map(([p]) => p).join(' '));
+    // The export is the server's, of the last close: its own whole list, not the live one cut to what both hold.
+    await page.locator('.sc-exp').click();
+    const [file] = await Promise.all([page.waitForEvent('download', { timeout: 8000 }), page.locator('.sc-exp-menu button', { hasText: 'CSV' }).click()]);
+    const csv = readFileSync(await file.path(), 'utf8');
+    check('live market: the export is the last close’s list, said so', csv.trim().split('\n').length === kept.of + 1 && !csv.includes('NEWCOMER') && /as of the last close/.test(await page.locator('body').textContent()), `${csv.trim().split('\n').length} lines`);
+    check('live market: no page errors (Screener)', errors.length === 0, errors.join(' | '));
+    await context.close();
+    server.step = 0;
+  }
+
+  // Sectors with a group open, and the regime.
+  {
+    server.asked.length = 0;
+    const { context, page } = await open(browser, { type: 'sectors' }, async () => null, signedIn, before);
+    await page.locator('.sx-tile').nth(1).click();
+    const name = await page.locator('.sx-tile.on .sx-name').textContent();
+    await minute(page);
+    check('live market: Sectors keeps the group open', (await page.locator('.sx-tile.on .sx-name').textContent()) === name && (await page.locator('.sx-row').count()) > 1, name);
+    check('live market: Sectors asks once a minute', asks('/api/sectors') === 2 && asks('/api/stock-health') === 2, server.asked.map((a) => a.url).join(' '));
+    await context.close();
+    server.step = 0;
+  }
+  {
+    const { context, page } = await open(browser, { type: 'regime' }, async () => null, signedIn, before);
+    await page.locator('.rg-how > summary').click();
+    const words = await page.locator('.rg-scale').textContent();
+    check('live market: Regime says sizing uses the last close', /Uptrend/.test(await page.locator('.rg-state').textContent()) && /Sizing uses the last close’s reading/.test(words), words.slice(-140));
+    await minute(page);
+    check('live market: Regime keeps “How this works” open', await page.locator('.rg-how').evaluate((e) => e.open));
+    await context.close();
+    server.step = 0;
+  }
+
+  // Signed out: the same addresses, no session, the close's note.
+  {
+    server.asked.length = 0;
+    server.statusAsks = 0;
+    const { context, page } = await open(browser, { type: 'breadth', exchange: 'nse' }, async () => null, {}, before);
+    await minute(page);
+    check('live market: signed out, nothing live is asked or said', !server.asked.some((a) => a.url.includes('live') || a.session) && server.statusAsks === 0 && asks('/api/breadth') === 1 && /NSE close/.test(await note(page).textContent()) && (await page.locator('.mkt-dot').count()) === 0, server.asked.map((a) => a.url).join(' '));
+    await context.close();
+  }
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['settings windows', settingsWindows], ['terminal font', terminalFont]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['settings windows', settingsWindows], ['terminal font', terminalFont]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

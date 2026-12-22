@@ -111,6 +111,12 @@ const PANELS = [
   ['screener-noquality', { type: 'screener', exchange: 'nse', screen: 'empty' }],
   ['breadth', { type: 'breadth', exchange: 'nse' }],
   ['regime', { type: 'regime' }],
+  // The owner signed in: the figures worked out live, `Live 11:42` with its dot, today's row, the early hint.
+  ['breadth-live', { type: 'breadth', exchange: 'nse', _signedIn: true }],
+  ['screener-live', { type: 'screener', exchange: 'nse', screen: 'minervini', _signedIn: true }],
+  ['regime-live', { type: 'regime', _signedIn: true }],
+  ['sectors-live', { type: 'sectors', _signedIn: true }],
+  ['pulse-live', { type: 'pulse', _signedIn: true }],
   ['sectors', { type: 'sectors' }],
   ['seasonality', { type: 'seasonality' }],
   // Sectors' Seasonality: the rank tints (the accent by fifths), NIFTY 50's row and the legend; months' averages.
@@ -151,7 +157,7 @@ const PANELS = [
   ['signals', { type: 'signals' }],
 ];
 
-function workspaceWith({ _doc, ...panel }, theme) {
+function workspaceWith({ _doc, _signedIn, ...panel }, theme) {
   return {
     ..._doc,
     v: 1,
@@ -904,13 +910,14 @@ async function judge(page, theme, scene, measured, shoot = true) {
 async function newPage(browser, theme, panel, extra = {}) {
   const context = await browser.newContext({ viewport: VIEW, deviceScaleFactor: 1, reducedMotion: 'reduce', ...extra });
   await mockRoutes(context, BASE);
-  await context.addInitScript(([doc]) => {
+  await context.addInitScript(([doc, signedIn]) => {
     if (sessionStorage.getItem('audit-seeded')) return;
     sessionStorage.setItem('audit-seeded', '1');
     localStorage.clear();
     localStorage.setItem('tradoor:holdings', JSON.stringify([{ instrument: 'MACPOWER', qty: 12_345, avg: 1_234.56 }, { instrument: 'RELIANCE', qty: 10, avg: 1_400 }, { instrument: 'SAILIFE', qty: 50, avg: 812.3 }]));
     if (doc) localStorage.setItem('tradoor:workspace', JSON.stringify(doc));
-  }, [panel ? workspaceWith(panel, theme.colors) : null]);
+    if (signedIn) localStorage.setItem('tradoor:session', '5'.repeat(64));
+  }, [panel ? workspaceWith(panel, theme.colors) : null, !!panel?._signedIn]);
   const page = await context.newPage();
   page.on('pageerror', (e) => console.log('  page error:', e.message));
   return { context, page };

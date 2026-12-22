@@ -367,7 +367,41 @@ export function regimeReport(state = 'choppy') {
   };
 }
 
+/** The mock's trading day, UTC midnight: its newest breadth day and its live figures' day. */
+export const MOCK_DAY = Math.floor(NOW / DAY) * DAY;
+export const MOCK_NOW = NOW;
+
+/**
+ * `body` of `path` as the server works it out live (`live=1`): the same shape with today so far
+ * in it, and `live`. `step`: how many minutes on, each moving the figures a little, and from the first one a new stock
+ * at the top of every screen.
+ */
+export function withLive(path, body, { at = Date.now() - 20_000, open = true, step = 0 } = {}) {
+  const move = (v, k) => +(v + step * (k % 2 ? -0.11 : 0.13)).toFixed(2);
+  const live = { source: 'dhan', day: MOCK_DAY, at, open, stocks: 2_105, early: ['empty', 'minervini'] };
+  switch (path) {
+    case '/api/breadth':
+      return { ...body, days: body.days.map((d) => (d.day * DAY === MOCK_DAY ? { ...d, stocks: 1_620 + step * 11, advancing: 1_011 + step * 7, up4: 61 + step } : d)), provisional: null, live };
+    case '/api/screens':
+      return { ...body, asOf: MOCK_DAY, provisional: null, live, screens: body.screens.map((s) => (s.hits.length ? { ...s, hits: [...(step ? [{ ...pick('NEWCOMER', 60, [], 1), change: 6.6 }] : []), ...s.hits.map((h, k) => ({ ...h, change: move(h.change, k) }))] } : s)) };
+    case '/api/sectors':
+      return { ...body, live, groups: body.groups.map((g, k) => ({ ...g, change: move(g.change, k) })) };
+    case '/api/stock-health':
+      return { ...body, live, stocks: body.stocks.map((h, k) => ({ ...h, change: move(h.change, k) })) };
+    case '/api/regime':
+      return { ...regimeReport('up'), live };
+    default:
+      return body;
+  }
+}
+
 export function answer(path, q) {
+  // Asked live, as a signed-in owner's page does.
+  if (q.get('live') === '1') {
+    const plain = new URLSearchParams(q);
+    plain.delete('live');
+    return withLive(path, answer(path, plain));
+  }
   const health1 = STOCKS.map(health);
   switch (path) {
     case '/api/index/candles':
@@ -417,6 +451,8 @@ export function answer(path, q) {
       return { filings: Array.from({ length: 14 }, (_, i) => ({ symbol: STOCKS[i % STOCKS.length][0], exchange: i % 2 ? 'BSE' : 'NSE', market: `index:${STOCKS[i % STOCKS.length][0]}_NS`, company: i % 2 ? 'Macpower CNC Machines Limited' : 'Rail Vikas Nigam Limited', at: NOW - i * 3_600_000, subject: i % 3 ? 'Bagging/Receiving of orders/contracts worth ₹1,23,45,678.90 from Ministry of Railways for the supply of CNC machines' : 'Financial Results', text: 'Intimation under Regulation 30 of SEBI (LODR) Regulations, 2015 — receipt of a large order', link: 'https://example.com/f.pdf', category: ['order', 'results', 'board', 'other'][i % 4] })) };
     case '/api/sectors':
       return { groups: [...SECTOR_NAMES.map((n, k) => group('sector', n, k)), ...INDUSTRY_NAMES.map((n, k) => group('industry', n, k + 3)), ...THEME_NAMES.map((n, k) => group('theme', n, k + 5))] };
+    case '/api/market-live':
+      return { state: 'live', at: Date.now() - 20_000, next: Date.now() + 40_000, message: null };
     case '/api/sector-seasonality':
       return sectorSeason(q.get('source') || 'nse');
     case '/api/sector-seasonality/stocks':
