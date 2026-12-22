@@ -408,6 +408,17 @@ export function answer(path, q) {
       if (/^\d+[mh]$/.test(q.get('interval') ?? '')) return intraday(q.get('symbol') || 'X', q.get('interval'), q.get('end') ? Number(q.get('end')) : NOW + 1, Math.min(Number(q.get('limit')) || 500, 5_000));
       if (q.get('end') || Number(q.get('limit')) > 400) return history(q.get('symbol') || 'X', q.get('end') ? Number(q.get('end')) : null, Math.min(Number(q.get('limit')) || 500, 2_000));
       return candles(q.get('symbol') || 'X', Math.min(Number(q.get('limit')) || 260, 400));
+    // The owner's own trades (Chart settings → Trades, Holdings → Realised): invented, on a stock no scene's chart
+    // shows, so no chart here has marks on it; trade-flows' "trade marks" answers with its own.
+    case '/api/tradebook': {
+      const row = (date, buy, qty, price, k) => ['KAYNES', 'INE000K01010', date, `${date}T10:0${k}:00`, 'NSE', buy, qty, price, String(k), `O${k}`];
+      const trades = [row('2023-06-05', true, 100, 1_500, 1), row('2024-02-12', false, 40, 2_900.5, 2), row('2026-05-04', false, 30, 5_800, 3), row('2026-12-08', true, 25, 6_100.25, 4)];
+      return { trades, total: 4, first: trades[0][2], last: trades[3][2], years: [], trouble: null };
+    }
+    case '/api/isins':
+      return { nse: Object.fromEntries(STOCKS.map(([s], i) => [s === 'KAYNES' ? 'INE000K01010' : `INE${String(100000 + i)}A01011`, `${s}_NS`])), bse: {} };
+    case '/api/journal/fills':
+      return { fills: [] };
     // No drawings yet, the server up: the drawing tools on, as with a server.
     case '/api/drawings':
       return { count: 0, drawings: [] };

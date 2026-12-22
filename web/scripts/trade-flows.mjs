@@ -100,6 +100,11 @@
  *   drop out; two panels share one request; a refused token gives the close and why; after the close `close pending`;
  *   the Regime panel says sizing uses the last close; signed out, the addresses and the note are as they were.
  *
+ * - Trade marks: Chart settings → Trades reads two tradebooks and a holdings file at once, a line each; Buy and Sell on
+ *   MACPOWER's candles without a reload, none on another stock, on its BSE chart too; off in the settings or the
+ *   right-click menu, kept after a reload; paper outlined; in the saved picture; signed out, from the browser
+ *   (--trades-shot DIR keeps pictures).
+ *
  * Not run in CI. Against a built app served by `vite preview`:
  *
  *   cd web && deno task build && npx vite preview --port 4173 &
@@ -3504,11 +3509,255 @@ async function liveMarket(browser) {
   }
 }
 
+// ---------------------------------------------------------------- trade marks
+
+const TM_HEAD = 'symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,trade_id,order_id,order_execution_time';
+/** An invented tradebook: `[symbol, isin, day, time, side, qty, price, trade, order]` a row. */
+const tmCsv = (rows) => [TM_HEAD, ...rows.map(([s, isin, day, time, side, qty, price, id, order]) => `${s},${isin},${day},NSE,EQ,EQ,${side},false,${qty.toFixed(6)},${price.toFixed(6)},${id},${order},${day}T${time}`)].join('\n');
+const TM_ISIN = 'INE000M01010';
+const TM_YEAR = [
+  // Where the daily chart's info box does not cover them.
+  ['MACPOWER', TM_ISIN, '2026-06-17', '10:05:00', 'buy', 100, 900, 1, 11],
+  ['MACPOWER', TM_ISIN, '2026-06-17', '10:05:02', 'buy', 50, 901, 2, 11],
+  ['MACPOWER', TM_ISIN, '2026-07-14', '14:20:00', 'sell', 60, 960, 3, 12],
+  ['MACPOWER', TM_ISIN, '2026-08-27', '11:20:00', 'buy', 30, 955, 6, 15],
+  ['MACPOWER', TM_ISIN, '2026-09-22', '13:40:00', 'sell', 30, 965, 7, 16],
+  ['MACPOWER', TM_ISIN, '2026-12-09', '09:15:00', 'buy', 40, 940, 4, 13],
+  ['MACPOWER', TM_ISIN, '2026-12-09', '15:29:59', 'sell', 40, 950, 5, 14],
+];
+
+/** A server that keeps a tradebook and a journal, as bins/server does: `state` is what it holds. */
+function tradeServer(state = { trades: [], fills: [], status: 200 }) {
+  const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  const facts = () => ({ total: state.trades.length, trouble: null });
+  return {
+    state,
+    before: async (context) => {
+      await context.route('**/api/isins', (route) => json(route, { nse: { [TM_ISIN]: 'MACPOWER_NS', INE000R01010: 'RELIANCE_NS' }, bse: { [TM_ISIN]: 'MACPOWER_BO' } }));
+      await context.route('**/api/journal/fills**', (route) => (state.status === 200 ? json(route, { fills: new URL(route.request().url()).searchParams.get('market').includes('MACPOWER') ? state.fills : [] }) : json(route, { error: 'sign in' }, state.status)));
+      await context.route('**/api/tradebook', (route) => {
+        const how = route.request().method();
+        if (state.status !== 200) return json(route, { error: 'sign in' }, state.status);
+        if (how === 'DELETE') state.trades = [];
+        if (how === 'POST') {
+          const rows = route.request().postDataJSON().trades;
+          const key = (t) => [t[2], t[4], t[5], t[8], t[9]].join('|');
+          const have = new Set(state.trades.map(key));
+          const fresh = rows.filter((t) => !have.has(key(t)));
+          state.trades = [...state.trades, ...fresh];
+          return json(route, { read: rows.length, added: fresh.length, already: rows.length - fresh.length, changed: 0, rejected: 0, ...facts() });
+        }
+        return json(route, { trades: state.trades, ...facts() });
+      });
+    },
+  };
+}
+
+/**
+ * The reader's own trades on the chart (owner, 2026-12-22: "display buy and sell marks on the chart itself, just like
+ * TradingView ... match the symbol from our data"): Chart settings → Trades reads several tradebooks at once, a holdings
+ * file among them answered in words; Buy and Sell stand on MACPOWER's candles at once and after a reload; off in the
+ * settings and by the right-click menu they are gone, and stay so after a reload; another stock's chart has none; a paper
+ * trade is outlined; a new fill shows with no reload; no price is drawn until asked for; signed out they work from the
+ * browser; the workspace saved holds no trade; a replay hides what had not been done; the saved picture has them.
+ * `--trades-shot DIR` keeps pictures.
+ */
+async function tradeMarks(browser) {
+  const dir = args.includes('--trades-shot') ? args[args.indexOf('--trades-shot') + 1] : null;
+  // Colours of their own, so that a mark's pixels are known from the candles'.
+  const [BUY, SELL] = ['#00c8ff', '#ff00c8'];
+  const server = tradeServer();
+  const { context, page, errors } = await open(browser, { ...CHART, chartTheme: { tradesBuy: BUY, tradesSell: SELL } }, async () => null, undefined, server.before);
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const ink = async () => {
+    await page.mouse.move(5, 5);
+    await page.waitForTimeout(500);
+    return pricePixels(page, [BUY, SELL]);
+  };
+  const shot = (name) => (dir ? page.screenshot({ path: `${dir}/flow-${name}.png` }) : null);
+  const settings = async () => {
+    await page.locator('.chartcol .cs-gear').click();
+    await page.locator('.cs-dialog .set-nav button', { hasText: 'Trades' }).click();
+    await page.waitForSelector('.cs-dialog .trs', { timeout: 6000 });
+  };
+  const close = async () => {
+    await page.locator('.cs-dialog button', { hasText: /^Close$/ }).first().click();
+    await page.waitForTimeout(300);
+  };
+  const tick = (label) => page.locator('.cs-dialog .set-check', { hasText: label }).locator('input');
+  check('trade marks: none before an import', (await ink()).every((n) => n === 0));
+
+  await settings();
+  check('trade marks: an empty tradebook says so', /No trades yet/.test(await page.locator('.trs-kept').innerText()));
+  const files = [
+    { name: 'FY26-27.csv', mimeType: 'text/csv', buffer: Buffer.from(tmCsv(TM_YEAR)) },
+    { name: 'holdings.csv', mimeType: 'text/csv', buffer: Buffer.from('"Instrument","Qty.","Avg. cost","LTP"\n"MACPOWER",50,900,960\n') },
+    { name: 'FY24-25.csv', mimeType: 'text/csv', buffer: Buffer.from(tmCsv([['OLDMAC', TM_ISIN, '2024-08-05', '11:00:00', 'buy', 10, 400, 1, 1], ['RELIANCE', 'INE000R01010', '2024-08-06', '11:00:00', 'buy', 5, 1300, 2, 2]])) },
+  ];
+  const picker = page.locator('.trs input[type=file]');
+  await picker.setInputFiles(files);
+  await page.waitForSelector('.trs-files li:nth-child(3)', { timeout: 6000 });
+  const lines = await page.locator('.trs-files li').allInnerTexts();
+  check('trade marks: a line a file, the holdings file told from a tradebook', /FY26-27\.csv 7 trades read: 7 new/.test(lines[0]) && /This is the holdings file: it has no buy or sell dates/.test(lines[1]) && /2 trades read: 2 new/.test(lines[2]), lines.join(' ¦ '));
+  const kept = `${await page.locator('.trs-kept').innerText()} ${(await page.locator('.trs-years').innerText()).replace(/\s+/g, ' ')}`.replace(/\s+/g, ' ');
+  check('trade marks: the total, the last day and every year, one with none named', /9 trades/.test(kept) && /9 Dec 2026/.test(kept) && /FY2026-27 7 FY2025-26 none FY2024-25 2/.test(kept), kept);
+  await shot('settings');
+  await picker.setInputFiles(files.slice(0, 1));
+  await page.waitForFunction(() => document.querySelectorAll('.trs-files li').length === 1, null, { timeout: 6000 });
+  check('trade marks: the same file again adds none', /none new, 7 already here/.test(await page.locator('.trs-files').innerText()) && server.state.trades.length === 9, await page.locator('.trs-files').innerText());
+  await close();
+  const on = await ink();
+  check('trade marks: Buy and Sell on the candles, with no reload', on[0] > 300 && on[1] > 300, on.join(' / '));
+  await shot('daily');
+
+  // A replay from late July: the June buy and the July sale, neither of the later two.
+  await page.locator('button', { hasText: /^\s*Replay\s*$/ }).last().click();
+  const plot = await canvas.boundingBox();
+  await page.mouse.click(plot.x + 480, plot.y + plot.height * 0.8);
+  await page.waitForTimeout(1200);
+  const past = await ink();
+  await shot('replay');
+  check('trade marks: a replay shows only what had been done by then', past[0] > 100 && past[0] < on[0] * 0.75 && past[1] > 100 && past[1] < on[1] * 0.75, `${on.join(' / ')} → ${past.join(' / ')}`);
+  await page.locator('button', { hasText: /^\s*Replay\s*$/ }).last().click();
+  await page.waitForTimeout(1200);
+
+  // The label says Buy or Sell and no more; a price asked for makes it wider.
+  await settings();
+  await tick('Show price').click();
+  await close();
+  const priced = await ink();
+  check('trade marks: Show price widens the labels', priced[0] > on[0] * 1.3, `${on[0]} → ${priced[0]}`);
+  await settings();
+  await tick('Show price').click();
+  await tick('Buy and Sell on the candles').click();
+  check('trade marks: with the marks off, the rest is greyed', await tick('Real trades').isDisabled());
+  await close();
+  check('trade marks: off in the settings, gone', (await ink()).every((n) => n === 0));
+  await page.waitForTimeout(800);
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForTimeout(3000);
+  check('trade marks: still off after a reload', (await ink()).every((n) => n === 0));
+  // The right-click menu's.
+  const box = await canvas.boundingBox();
+  const menu = async (item) => {
+    await page.mouse.click(box.x + 200, box.y + box.height * 0.3, { button: 'right' });
+    await page.locator('.menu button', { hasText: item }).click({ timeout: 4000 });
+  };
+  await menu('Show my trades');
+  const again = await ink();
+  check('trade marks: Show my trades in the right-click menu brings them back', again[0] > 300 && again[1] > 300, again.join(' / '));
+  await page.waitForTimeout(800);
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForTimeout(3000);
+  const reloaded = await ink();
+  check('trade marks: still on after a reload, from the server', reloaded[0] > 300 && (await page.evaluate(() => localStorage.getItem('tradoor:tradebook'))) === null, reloaded.join(' / '));
+  const saved = await page.evaluate(() => localStorage.getItem('tradoor:workspace'));
+  check('trade marks: the workspace holds the switches, no trade', !/OLDMAC|INE000M|2026-06-17/.test(saved));
+
+  // A paper fill arrives while the chart is open: seen without a reload, outlined.
+  await settings();
+  await tick('Real trades').click();
+  await close();
+  check('trade marks: with real trades off and no paper ones, none', (await ink()).every((n) => n === 0));
+  server.state.fills = [{ market: 'index:MACPOWER_NS', time: MOCK_NOW - 60 * 86_400_000, side: 'buy', qty: 25, price: 945, order: 'p1', source: 'paper' }];
+  // Its position closes: what the page polls says so, and the marks follow.
+  await context.route('**/api/trade/positions**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }));
+  await page.waitForTimeout(9000);
+  const hollow = await ink();
+  server.state.fills = [{ ...server.state.fills[0], source: 'dhan' }];
+  await settings();
+  await tick('Real trades').click();
+  await tick('Paper trades').click();
+  await close();
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForTimeout(3000);
+  const rest = server.state.trades;
+  server.state.trades = [];
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForTimeout(3000);
+  const solid = await ink();
+  check('trade marks: a paper trade is outlined, a real one filled', hollow[0] > 5 && solid[0] > 200 && solid[0] > hollow[0] * 3, `paper ${hollow[0]}, real ${solid[0]}`);
+  server.state.trades = rest;
+
+  // Another stock's chart has none of them.
+  server.state.fills = [];
+  check('trade marks: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+  {
+    const other = await open(browser, { ...CHART, link: null, market: 'index:SAILIFE_NS', chartTheme: { tradesBuy: BUY, tradesSell: SELL } }, async () => null, undefined, server.before);
+    await other.page.waitForTimeout(1000);
+    check('trade marks: another stock has none', (await pricePixels(other.page, [BUY, SELL])).every((n) => n === 0));
+    if (dir) await other.page.screenshot({ path: `${dir}/flow-other.png` });
+    await other.context.close();
+  }
+  // BSE's chart of the company: bought on NSE, seen there.
+  {
+    const bse = await open(browser, { ...CHART, link: null, market: 'index:MACPOWER_BO', chartTheme: { tradesBuy: BUY, tradesSell: SELL } }, async () => null, undefined, server.before);
+    await bse.page.waitForTimeout(1000);
+    check('trade marks: the company’s BSE chart has them', (await pricePixels(bse.page, [BUY, SELL])).every((n) => n > 300));
+    await bse.context.close();
+  }
+  // Each trade in its own 15-minute bar; the workspace's picture has them.
+  {
+    const quarter = await open(browser, { ...CHART, timeframe: '15m', chartTheme: { tradesBuy: BUY, tradesSell: SELL } }, async () => null, undefined, server.before);
+    await quarter.page.waitForTimeout(1500);
+    const seen = await pricePixels(quarter.page, [BUY, SELL]);
+    check('trade marks: on 15 minutes too', seen.every((n) => n > 100), seen.join(' / '));
+    if (dir) await quarter.page.screenshot({ path: `${dir}/flow-15m.png` });
+    const [download] = await Promise.all([quarter.page.waitForEvent('download', { timeout: 60_000 }), quarter.page.locator('.topbar [data-tip^="Save a sharp picture"]').click()]);
+    const file = await download.path();
+    if (dir) await download.saveAs(`${dir}/flow-saved.png`);
+    const rgb = (hex) => hex.match(/\w\w/g).map((v) => parseInt(v, 16));
+    const pic = await sharesIn(quarter.page, file, [{ x: 0, y: 0, w: 1, h: 1, rgb: rgb(BUY) }, { x: 0, y: 0, w: 1, h: 1, rgb: rgb(SELL) }]);
+    check('trade marks: the saved picture has them', pic.shares.every((v) => v > 0.00005), JSON.stringify(pic.shares));
+    await quarter.context.close();
+  }
+  // Two tabs: a file read in one is on the other's chart with no reload.
+  {
+    const two = tradeServer();
+    const first = await open(browser, { ...CHART, chartTheme: { tradesBuy: BUY, tradesSell: SELL } }, async () => null, undefined, two.before);
+    const tab = await first.context.newPage();
+    await tab.goto(BASE, { waitUntil: 'load' });
+    await tab.waitForTimeout(3000);
+    const before = await pricePixels(tab, [BUY, SELL]);
+    await first.page.bringToFront();
+    await first.page.locator('.chartcol .cs-gear').click();
+    await first.page.locator('.cs-dialog .set-nav button', { hasText: 'Trades' }).click();
+    await first.page.locator('.trs input[type=file]').setInputFiles(files.slice(0, 1));
+    await first.page.waitForSelector('.trs-files li', { timeout: 6000 });
+    await tab.bringToFront();
+    await tab.waitForTimeout(1500);
+    const after = await pricePixels(tab, [BUY, SELL]);
+    check('trade marks: an import shows in another tab, with no reload', before.every((n) => n === 0) && after.every((n) => n > 300), `${before.join(' / ')} → ${after.join(' / ')}`);
+    await first.context.close();
+  }
+  // Signed out: this browser keeps the file, and the marks are there after a reload; Forget takes them.
+  {
+    const mine = await open(browser, { ...CHART, chartTheme: { tradesBuy: BUY, tradesSell: SELL } }, async () => null, undefined, tradeServer({ trades: [], fills: [], status: 401 }).before);
+    const p = mine.page;
+    await p.locator('.chartcol .cs-gear').click();
+    await p.locator('.cs-dialog .set-nav button', { hasText: 'Trades' }).click();
+    await p.locator('.trs input[type=file]').setInputFiles(files.slice(0, 1));
+    await p.waitForSelector('.trs-files li', { timeout: 6000 });
+    await p.reload({ waitUntil: 'load' });
+    await p.waitForTimeout(3000);
+    check('trade marks: signed out, from this browser after a reload', (await pricePixels(p, [BUY, SELL])).every((n) => n > 300));
+    p.on('dialog', (d) => d.accept());
+    await p.locator('.chartcol .cs-gear').click();
+    await p.locator('.cs-dialog .set-nav button', { hasText: 'Trades' }).click();
+    await p.locator('.trs button', { hasText: 'Forget' }).click();
+    await p.waitForTimeout(500);
+    check('trade marks: Forget, asked first, takes them all', /No trades yet/.test(await p.locator('.trs-kept').innerText()) && (await p.evaluate(() => localStorage.getItem('tradoor:tradebook'))) === null);
+    check('trade marks: no page errors signed out', mine.errors.length === 0, mine.errors.join(' | '));
+    await mine.context.close();
+  }
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['settings windows', settingsWindows], ['terminal font', terminalFont]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
