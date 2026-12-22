@@ -14,7 +14,7 @@
  */
 import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
-import { isTypingTarget, markupDone, overlay, trainingOpen } from '../app/ui';
+import { isTypingTarget, MAC, markupDone, overlay, trainingOpen } from '../app/ui';
 import { ColorField } from '../components/ColorField';
 import { ColouredText, Swatches, themeInks, token } from '../components/ColouredText';
 import { pointerDrag } from '../lib/drag';
@@ -28,8 +28,8 @@ import { copyWorkspace, shootWorkspace } from '../lib/workspace-shot';
 import { activeDesktop, doc, marketOf, targetChart } from '../workspace/store';
 import type { Pt } from './freehand';
 import {
-  boundsOf, edit, fit, fresh, type Fill, type Handle, handlesOf, headPath, inkOn, isBox, isLine, isStroke, keep, keptFor, keyOf, type Kind, LABEL_PAD, LEADING, type Mark,
-  moved, nothing, pick, readKept, redo, resized, rowsOf, settled, type Sheet, snap45, square, strokePath, touches, undo,
+  boundsOf, centreOf, edit, fit, fresh, type Fill, type Handle, handlesOf, headPath, inkOn, isBox, isLine, isStroke, keep, keptFor, keyOf, type Kind, LABEL_PAD, LEADING, type Mark,
+  moved, nothing, pick, readKept, redo, resized, rowsOf, seenBox, settled, type Sheet, snap45, spin, square, steadied, strokePath, touches, turnTo, undo,
 } from './marks';
 import './markup.css';
 
@@ -42,7 +42,7 @@ const ICONS = {
 } as const;
 
 const TOOLS: { kind: Tool; key: string; tip: string; icon: JSX.Element }[] = [
-  { kind: 'select', key: 'V', tip: 'Select, move and resize marks (V)', icon: <Icon name="pointer" size={16} /> },
+  { kind: 'select', key: 'V', tip: 'Select, move, resize and turn marks (V)', icon: <Icon name="pointer" size={16} /> },
   { kind: 'pen', key: 'P', tip: 'Pen: draw freehand (P)', icon: <Icon name="pencil" size={16} /> },
   { kind: 'hl', key: 'H', tip: 'Highlighter (H)', icon: <Icon name="highlighter" size={16} /> },
   { kind: 'line', key: 'L', tip: 'Line (L) — Shift keeps it level, upright or at 45°', icon: <Icon name="trendline" size={16} /> },
@@ -62,7 +62,7 @@ function Glyph(props: { d: string }) {
   );
 }
 
-const WIDTHS = [2, 3, 5, 8, 12];
+const WIDTHS = [1, 2, 3, 5, 8, 12];
 const HL_WIDTHS = [10, 16, 24, 36];
 const SIZES: [string, number][] = [['S', 14], ['M', 20], ['L', 30], ['XL', 46]];
 const FILLS: [Fill, string][] = [['none', 'Outline only'], ['tint', 'Tinted inside'], ['solid', 'Filled in: hides what is under it']];
@@ -73,12 +73,13 @@ interface Style {
   width: number;
   fill: Fill;
   dash: boolean;
+  arrow: boolean;
   hl: string;
   hlWidth: number;
   size: number;
   bg: boolean;
 }
-const PLAIN: Style = { ink: '', width: 3, fill: 'none', dash: false, hl: '', hlWidth: 16, size: 20, bg: false };
+const PLAIN: Style = { ink: '', width: 3, fill: 'none', dash: false, arrow: false, hl: '', hlWidth: 16, size: 20, bg: false };
 function storedStyle(): Style {
   const v = readJson('markupStyle') as Partial<Style> | null;
   const out = { ...PLAIN };
@@ -93,7 +94,10 @@ const pen = document.createElement('canvas').getContext('2d')!;
 const KEPT = 'markup';
 /** A highlighter's own yellow, first: a light theme's amber is a brown, made to be read as text. */
 const YELLOW = '#ffd60a';
-const CURSORS: Record<Handle, string> = { a: 'move', b: 'move', nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize' };
+const CURSORS: Record<Handle, string> = { a: 'move', b: 'move', nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', turn: 'grab' };
+const ROUND: Handle[] = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'];
+/** A handle's cursor, along the side it pulls as the mark is turned. */
+const cursorOf = (at: Handle, turn = 0): string => CURSORS[ROUND.includes(at) ? ROUND[(ROUND.indexOf(at) + Math.round(turn / 45) + 8) % 8]! : at];
 
 export default function Markup(props: { onClose(): void }) {
   let layer!: HTMLDivElement;
@@ -217,7 +221,7 @@ export default function Markup(props: { onClose(): void }) {
   const newId = () => Math.max(0, ...sheet().marks.map((m) => m.id)) + 1;
   const newMark = (kind: Kind, p: Pt): Mark => {
     const s = style();
-    const m: Mark = { id: newId(), kind, pts: isStroke(kind) || kind === 'text' ? [p] : [p, p], color: kind === 'hl' ? hlInk() : ink(), width: kind === 'hl' ? s.hlWidth : s.width, fill: isBox(kind) && kind !== 'spot' ? s.fill : 'none', dash: kind !== 'hl' && kind !== 'spot' && kind !== 'text' && s.dash };
+    const m: Mark = { id: newId(), kind, pts: isStroke(kind) || kind === 'text' ? [p] : [p, p], color: kind === 'hl' ? hlInk() : ink(), width: kind === 'hl' ? s.hlWidth : s.width, fill: isBox(kind) && kind !== 'spot' ? s.fill : 'none', dash: kind !== 'hl' && kind !== 'spot' && kind !== 'text' && s.dash, ...(kind === 'pen' && s.arrow ? { arrow: true } : {}) };
     return kind === 'text' ? { ...m, text: '', size: s.size, wrap: 0, bg: s.bg } : m;
   };
   const replace = (m: Mark, tag?: string) => change(sheet().marks.map((o) => (o.id === m.id ? m : o)), tag);
@@ -268,6 +272,8 @@ export default function Markup(props: { onClose(): void }) {
   };
   /** A text past the right edge would be cut off the picture: wrapped there, or moved in where there is no room to. */
   const within = (m: Mark): Mark => {
+    // A turned one is where it was put.
+    if (m.turn) return m;
     const b = boundsOf(m, measure);
     const edge = 4 + (m.bg ? m.size! * LABEL_PAD : 0);
     const right = sheet().w - edge;
@@ -280,7 +286,7 @@ export default function Markup(props: { onClose(): void }) {
     const t = typing();
     if (!t) return;
     const words = (t.mark.text ?? '').replace(/\s+$/, '');
-    const m = within({ ...t.mark, text: words, runs: retyped(t.mark.runs, t.mark.text ?? '', words, words.length) });
+    const m = within({ ...steadied(t.mark, { ...t.mark, text: words }, measure), runs: retyped(t.mark.runs, t.mark.text ?? '', words, words.length) });
     if (nothing(m)) {
       setTyping(null);
       if (!t.isNew) change(sheet().marks.filter((o) => o.id !== m.id));
@@ -303,7 +309,7 @@ export default function Markup(props: { onClose(): void }) {
 
   // ---------------------------------------------------------------- the pointer
 
-  type Drag = { id: number; type: string; from: Pt } & ({ do: 'draw' | 'move' | 'text'; mark: Mark; raw: Pt[] } | { do: 'size'; mark: Mark; at: Handle } | { do: 'none' });
+  type Drag = { id: number; type: string; from: Pt } & ({ do: 'draw' | 'move' | 'text' | 'copy'; mark: Mark; raw: Pt[] } | { do: 'size' | 'turn'; mark: Mark; at: Handle } | { do: 'none' });
   let drag: Drag | null = null;
   let tapped = { id: -1, at: 0 };
 
@@ -350,7 +356,12 @@ export default function Markup(props: { onClose(): void }) {
     const hold = { id: e.pointerId, type: e.pointerType, from: p };
     const got = grip(p, slack(e.pointerType));
     const t = tool();
-    if (got && 'handle' in got) drag = { ...hold, do: 'size', mark: selected()!, at: got.handle };
+    // Cmd or Ctrl: a copy comes off the mark, whatever the tool; pressed and let go, the mark is picked.
+    const under = (e.metaKey || (e.ctrlKey && !MAC)) && sheet().marks.findLast((o) => touches(o, p, slack(e.pointerType), measure));
+    if (under) {
+      setSelId(under.id);
+      drag = { ...hold, do: 'copy', mark: under, raw: [] };
+    } else if (got && 'handle' in got) drag = { ...hold, do: got.handle === 'turn' ? 'turn' : 'size', mark: selected()!, at: got.handle };
     else if (got) {
       if (t === 'text') drag = { ...hold, do: 'text', mark: got.mark, raw: [] };
       else {
@@ -373,18 +384,27 @@ export default function Markup(props: { onClose(): void }) {
     if (!drag) {
       if (e.pointerType === 'mouse' && !typing()) {
         const got = grip(p, slack('mouse'));
-        setCursor(!got ? '' : 'handle' in got ? CURSORS[got.handle] : tool() === 'text' ? 'text' : 'move');
+        setCursor(!got ? '' : 'handle' in got ? cursorOf(got.handle, selected()?.turn) : tool() === 'text' ? 'text' : 'move');
       }
       return;
     }
     if (e.pointerId !== drag.id) return;
     const [dx, dy] = [p[0] - drag.from[0], p[1] - drag.from[1]];
     if (drag.do === 'size') return void setDraft(resized(drag.mark, drag.at, dx, dy, e.shiftKey, measure));
-    if (drag.do === 'move') {
+    if (drag.do === 'turn') {
+      if (!draft() && Math.hypot(dx, dy) < 3) return;
+      setCursor('grabbing');
+      const c = centreOf(drag.mark, measure);
+      const by = Math.atan2(p[1] - c[1], p[0] - c[0]) - Math.atan2(drag.from[1] - c[1], drag.from[0] - c[0]);
+      return void setDraft({ ...drag.mark, turn: turnTo((drag.mark.turn ?? 0) + (by * 180) / Math.PI, e.shiftKey ? 15 : 0) });
+    }
+    if (drag.do === 'move' || drag.do === 'copy') {
       // A press that wavers is a click.
       if (draft() || Math.hypot(dx, dy) >= (drag.type === 'mouse' ? 3 : 8)) {
         const [mx, my] = e.shiftKey ? (Math.abs(dx) > Math.abs(dy) ? [dx, 0] : [0, dy]) : [dx, dy];
-        setDraft(moved(drag.mark, mx, my));
+        // A copy is a mark of its own from the first move: the one it came off stays drawn.
+        const to = moved(drag.mark, mx, my);
+        setDraft(drag.do === 'copy' ? { ...to, id: draft()?.id ?? newId() } : to);
       }
       return;
     }
@@ -407,7 +427,18 @@ export default function Markup(props: { onClose(): void }) {
     if (d.do === 'draw' && m && !nothing(m)) {
       change([...sheet().marks, settled(m)]);
       if (!isStroke(m.kind)) setSelId(m.id);
-    } else if ((d.do === 'move' || d.do === 'size') && m) replace(m);
+    } else if (d.do === 'copy') {
+      if (m) {
+        change([...sheet().marks, m]);
+        setSelId(m.id);
+      }
+    } else if ((d.do === 'move' || d.do === 'size' || d.do === 'turn') && m) replace(m);
+    else if (d.do === 'turn') {
+      // Pressed twice, it stands straight again.
+      const again = tapped.id === d.mark.id && e.timeStamp - tapped.at < 450;
+      tapped = { id: d.mark.id, at: e.timeStamp };
+      if (again && d.mark.turn) replace({ ...d.mark, turn: 0 });
+    }
     else if (d.do === 'move') {
       // Pressed twice, a text is typed in.
       const again = tapped.id === d.mark.id && e.timeStamp - tapped.at < 450;
@@ -452,7 +483,7 @@ export default function Markup(props: { onClose(): void }) {
       const r = el.getBoundingClientRect();
       const [x, y] = [p[0] + r.left - e.clientX, p[1] + r.top - e.clientY];
       const marked = sheet().marks.some((m) => {
-        const b = boundsOf(m, measure);
+        const b = seenBox(m, measure);
         return b.x < x + r.width && b.x + b.w > x && b.y < y + r.height && b.y + b.h > y;
       });
       return marked ? null : el;
@@ -597,7 +628,7 @@ export default function Markup(props: { onClose(): void }) {
     const hl = about() === 'hl';
     const { from, to } = part();
     const color = m && (typing() && to > from ? colorIn(m.runs, from, to, wordInk(m)) : m.color);
-    return m ? { color: color!, width: m.width, fill: m.fill, dash: m.dash, size: m.size ?? s.size, bg: !!m.bg } : { color: hl ? hlInk() : ink(), width: hl ? s.hlWidth : s.width, fill: s.fill, dash: s.dash, size: s.size, bg: s.bg };
+    return m ? { color: color!, width: m.width, fill: m.fill, dash: m.dash, arrow: !!m.arrow, size: m.size ?? s.size, bg: !!m.bg } : { color: hl ? hlInk() : ink(), width: hl ? s.hlWidth : s.width, fill: s.fill, dash: s.dash, arrow: s.arrow, size: s.size, bg: s.bg };
   };
   const restyle = (patch: Partial<ReturnType<typeof now>>) => {
     const t = typing();
@@ -609,7 +640,7 @@ export default function Markup(props: { onClose(): void }) {
     setStyleSignal((s) => ({ ...s, ...rest, ...(color ? { [hl ? 'hl' : 'ink']: color } : {}), ...(width ? { [hl ? 'hlWidth' : 'width']: width } : {}) }));
     writePref('markupStyle', JSON.stringify(style()));
     // A text coloured as a whole is one colour again; on a label, the colour is the label's.
-    const whole = (m: Mark): Mark => ({ ...m, ...patch, ...(color && !m.bg ? { runs: undefined } : {}) });
+    const whole = (m: Mark): Mark => steadied(m, { ...m, ...patch, ...(color && !m.bg ? { runs: undefined } : {}) }, measure);
     if (t) return void setTyping({ ...t, mark: whole(t.mark) });
     const m = selected();
     // A colour dragged on the wheel is one step to undo, not a hundred.
@@ -648,20 +679,24 @@ export default function Markup(props: { onClose(): void }) {
           <Show when={spots().length > 0}>
             <mask id="mk-spots" maskUnits="userSpaceOnUse" x="0" y="0" width={sheet().w} height={sheet().h}>
               <rect width={sheet().w} height={sheet().h} fill="#fff" />
-              <For each={spots()}>{(m) => <rect {...rectOf(m)} rx="4" fill="#000" />}</For>
+              <For each={spots()}>{(m) => <rect {...rectOf(m)} rx="4" fill="#000" transform={turned(m)} />}</For>
             </mask>
             <rect class="mk-dim" width={sheet().w} height={sheet().h} mask="url(#mk-spots)" />
           </Show>
-          <For each={front()}>{(m) => draw(m)}</For>
+          <For each={front()}>{(m) => (m.turn ? <g transform={turned(m)}>{draw(m)}</g> : draw(m))}</For>
         </svg>
         <svg class="mk-ui" data-noshot aria-hidden="true">
           <Show when={held()}>
             {(m) => (
               <>
                 <Show when={!isLine(m().kind)}>
-                  <rect class="mk-frame" {...rectOf(m(), pad(m()))} />
+                  <rect class="mk-frame" {...rectOf(m(), pad(m()))} transform={turned(m())} />
+                  <Show when={stem(m())}>{(s) => <path class="mk-frame" d={`M${s().from.join(' ')}L${s().to.join(' ')}`} />}</Show>
+                  <Show when={drag?.do === 'turn' && draft()}>
+                    <text class="mk-deg" x={centreOf(m(), measure)[0]} y={centreOf(m(), measure)[1]}>{`${m().turn ?? 0}°`}</text>
+                  </Show>
                 </Show>
-                <For each={handlesOf(m(), measure, pad(m()))}>{(h) => <circle class="mk-handle" data-h={h.at} cx={h.p[0]} cy={h.p[1]} r="4.5" />}</For>
+                <For each={handlesOf(m(), measure, pad(m()))}>{(h) => <circle class="mk-handle" data-h={h.at} cx={h.p[0]} cy={h.p[1]} r={h.at === 'turn' ? 5.5 : 4.5} />}</For>
               </>
             )}
           </Show>
@@ -679,6 +714,7 @@ export default function Markup(props: { onClose(): void }) {
               'font-size': `${size()}px`,
               'line-height': LEADING,
               'white-space': m().wrap ? 'pre-wrap' : 'pre',
+              ...(m().turn ? { transform: `rotate(${m().turn}deg)`, 'transform-origin': `${b().w / 2}px ${b().h / 2}px` } : {}),
             });
             return (
               <ColouredText
@@ -693,7 +729,7 @@ export default function Markup(props: { onClose(): void }) {
                 away={away()}
                 spellcheck={false}
                 ref={(el) => (box = el)}
-                onEdit={(text, runs) => setTyping({ ...t(), mark: { ...t().mark, text, runs } })}
+                onEdit={(text, runs) => setTyping({ ...t(), mark: steadied(t().mark, { ...t().mark, text, runs }, measure) })}
                 onPart={setPart}
                 onFocus={() => setAway(false)}
                 onBlur={(e) => {
@@ -762,7 +798,7 @@ export default function Markup(props: { onClose(): void }) {
             </div>
           </div>
           <div class="mk-row mk-style">
-            <Show when={has('color')} fallback={<span class="mk-hint">{about() === 'spot' ? tl('Drag a box: all outside it is dimmed.') : tl('Click a mark to move, resize or restyle it.')}</span>}>
+            <Show when={has('color')} fallback={<span class="mk-hint">{about() === 'spot' ? tl('Drag a box: all outside it is dimmed.') : tl('Click a mark to move, resize, turn or restyle it.')}</span>}>
               <div class="mk-set" role="group" aria-label={tl('Colour')}>
                 <Swatches colours={swatches()} value={now().color} onPick={(color) => restyle({ color })} />
                 <ColorField class="mk-any" value={now().color} alpha={false} title={tl('Any colour')} onChange={(color) => restyle({ color })} />
@@ -773,7 +809,7 @@ export default function Markup(props: { onClose(): void }) {
                 <For each={about() === 'hl' ? HL_WIDTHS : WIDTHS}>
                   {(w, i) => (
                     <Act tip={tlf('{0} px thick', w)} on={now().width === w} run={() => restyle({ width: w })}>
-                      <span class="mk-dot" style={{ width: `${4 + i() * 3}px`, height: `${4 + i() * 3}px` }} />
+                      <span class="mk-dot" style={{ width: `${3 + i() * 3}px`, height: `${3 + i() * 3}px` }} />
                     </Act>
                   )}
                 </For>
@@ -797,6 +833,11 @@ export default function Markup(props: { onClose(): void }) {
                     <path d="M2 12h20" stroke="currentColor" stroke-width="2.4" stroke-dasharray="5 3" />
                   </svg>
                 </Act>
+                <Show when={about() === 'pen'}>
+                  <Act tip="Arrow at the end of the stroke" on={now().arrow} run={() => restyle({ arrow: !now().arrow })}>
+                    <Glyph d="M3 17c4-9 8 3 17-9M13 7l7 1-1 7" />
+                  </Act>
+                </Show>
               </div>
             </Show>
             <Show when={has('text')}>
@@ -812,6 +853,13 @@ export default function Markup(props: { onClose(): void }) {
               <div class="mk-set">
                 <button type="button" class="mk-w" classList={{ on: now().bg }} aria-pressed={now().bg} data-tip="On a label of its colour" onClick={() => restyle({ bg: !now().bg })}>
                   {tl('Label')}
+                </button>
+              </div>
+            </Show>
+            <Show when={!typing() && selected() && !isLine(selected()!.kind)}>
+              <div class="mk-set">
+                <button type="button" class="mk-w" data-tip="Turned this far: drag the round handle over the mark (Shift: 15° at a time). Click to stand it straight" disabled={!selected()!.turn} onClick={() => replace({ ...selected()!, turn: 0 })}>
+                  {tlf('Turn {0}°', held()?.turn ?? 0)}
                 </button>
               </div>
             </Show>
@@ -835,6 +883,22 @@ export default function Markup(props: { onClose(): void }) {
   /** How far outside a mark its frame is drawn. */
   function pad(m: Mark): number {
     return m.kind === 'text' ? (m.bg ? m.size! * LABEL_PAD : 3) : m.kind === 'spot' ? 0 : m.width / 2 + 3;
+  }
+
+  /** What draws a turned mark's box as it stands. */
+  function turned(m: Mark): string | undefined {
+    if (!m.turn) return undefined;
+    const c = centreOf(m, measure);
+    return `rotate(${m.turn} ${c[0]} ${c[1]})`;
+  }
+
+  /** The line from the frame to the handle that turns it. */
+  function stem(m: Mark): { from: Pt; to: Pt } | null {
+    const to = handlesOf(m, measure, pad(m)).find((h) => h.at === 'turn')?.p;
+    if (!to) return null;
+    const [c, b] = [centreOf(m, measure), boundsOf(m, measure)];
+    const over = spin(to, c, -(m.turn ?? 0))[1] < c[1];
+    return { from: spin([c[0], over ? b.y - pad(m) : b.y + b.h + pad(m)], c, m.turn ?? 0), to };
   }
 
   function rectOf(m: Mark, by = 0) {
@@ -891,7 +955,7 @@ export default function Markup(props: { onClose(): void }) {
         return (
           <g data-mark={m.kind} fill="none" opacity={m.kind === 'hl' ? 0.4 : 1}>
             <path d={strokePath(m)} {...line} />
-            <Show when={m.kind === 'arrow'}>
+            <Show when={m.kind === 'arrow' || (m.kind === 'pen' && m.arrow)}>
               <path d={headPath(m)} {...line} stroke-dasharray={undefined} />
             </Show>
           </g>

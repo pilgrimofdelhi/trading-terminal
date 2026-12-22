@@ -21,7 +21,9 @@ export type Step =
   | { kind: 'create'; ref: DrawingRef; drawing: Drawing }
   | { kind: 'delete'; ref: DrawingRef; drawing: Drawing }
   | { kind: 'change'; ref: DrawingRef; before: DrawingChange; after: DrawingChange }
-  | { kind: 'clear'; items: { ref: DrawingRef; drawing: Drawing }[] };
+  | { kind: 'clear'; items: { ref: DrawingRef; drawing: Drawing }[] }
+  /** Several drawings changed as one: undone and redone together. */
+  | { kind: 'group'; steps: Step[] };
 
 const LIMIT = 100;
 
@@ -29,6 +31,8 @@ export class DrawingHistory {
   private done: Step[] = [];
   private undone: Step[] = [];
   private refs = new Map<number, DrawingRef>();
+  /** The steps of a group being made. */
+  private open: Step[] | null = null;
 
   /** `changed`: told whenever what can be undone or redone may have changed, for the buttons. */
   constructor(private changed: () => void = () => {}) {}
@@ -52,17 +56,37 @@ export class DrawingHistory {
 
   /** A new action: it can be undone, and whatever was undone can no longer be redone. */
   record(step: Step): void {
+    if (this.open) return void this.open.push(step);
     this.done.push(step);
     if (this.done.length > LIMIT) this.done.shift();
     this.undone = [];
     this.changed();
   }
 
+  /** Whatever `run` records at once is one step. */
+  group(run: () => void): void {
+    this.open = [];
+    try {
+      run();
+    } finally {
+      const steps = this.open;
+      this.open = null;
+      if (steps.length > 0) this.record(steps.length === 1 ? steps[0]! : { kind: 'group', steps });
+    }
+  }
+
   /** Drop every step about a drawing that never made it to the server. */
   forget(ref: DrawingRef): void {
-    const about = (s: Step) => (s.kind === 'clear' ? s.items.some((i) => i.ref === ref) : s.ref === ref);
-    this.done = this.done.filter((s) => !about(s));
-    this.undone = this.undone.filter((s) => !about(s));
+    const without = (list: Step[]): Step[] =>
+      list.flatMap((s): Step[] => {
+        if (s.kind === 'group') {
+          const steps = without(s.steps);
+          return steps.length > 0 ? [{ ...s, steps }] : [];
+        }
+        return (s.kind === 'clear' ? s.items.some((i) => i.ref === ref) : s.ref === ref) ? [] : [s];
+      });
+    this.done = without(this.done);
+    this.undone = without(this.undone);
     this.changed();
   }
 

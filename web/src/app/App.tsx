@@ -38,6 +38,7 @@ import {
   doc,
   focusedPanel,
   focusPanel,
+  maximized,
   marketOf,
   patchPanel,
   resetWorkspace,
@@ -53,7 +54,7 @@ import {
   toggleMaximized,
   update,
 } from '../workspace/store';
-import { type Bar, barOff, setBarOff, CAPTURE_KEY, chartControllers, controllersChanged, closeOverlay, covered, cycleMagnet, isTypingTarget, MAGNET_KEY, markupOpen, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setMarkupOpen, toggleMarkup, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
+import { type Bar, barOff, setBarOff, CAPTURE_KEY, chartControllers, controllersChanged, closeOverlay, covered, cycleMagnet, isTypingTarget, MAC, MAGNET_KEY, chartView, setChartView, markupOpen, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setMarkupOpen, toggleMarkup, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
 import { openSection, TopSections } from './TopSections';
 import { keyText, SECTIONS, sectionOfKey } from './sections';
 import { quietError } from './errors';
@@ -80,8 +81,10 @@ const Markup = lazy(() => import('../markup/Markup'));
 const Training = lazy(() => import('../training/Training').then((m) => ({ default: m.Training })));
 /** Paper order tickets (Phase C): the pop-up that appears wherever the app is open, and the manual ticket. */
 const TicketHost = lazy(() => import('../components/OrderTicket'));
+const IntervalInput = lazy(() => import('../components/ChartJump').then((m) => ({ default: m.IntervalInput })));
+const GoToDate = lazy(() => import('../components/ChartJump').then((m) => ({ default: m.GoToDate })));
 const NoteInput = lazy(() => import('../components/NoteInput').then((m) => ({ default: m.NoteInput })));
-ready(SymbolSearch, Settings, CommandPalette, IndicatorPicker, Help, LayoutPicker, LayoutsMenu, TpoSettings, NoteInput);
+ready(SymbolSearch, Settings, CommandPalette, IndicatorPicker, Help, LayoutPicker, LayoutsMenu, TpoSettings, NoteInput, IntervalInput, GoToDate);
 
 
 function addNear(type: PanelType, zone: DropZone): void {
@@ -112,10 +115,11 @@ function commands(): Command[] {
   if (focus?.type === 'chart') {
     const chart = focus;
     list.push(
-      { group: 'Chart', label: 'Add indicator…', run: () => setOverlay({ kind: 'indicators', panelId: chart.id }) },
-      { group: 'Chart', label: chart.log ? 'Linear price scale' : 'Logarithmic price scale', run: () => patchPanel(chart.id, { log: !chart.log }) },
+      { group: 'Chart', label: 'Add indicator…', hint: '/', run: () => setOverlay({ kind: 'indicators', panelId: chart.id }) },
+      { group: 'Chart', label: chart.log ? 'Linear price scale' : 'Logarithmic price scale', hint: 'Alt+L', run: () => patchPanel(chart.id, { log: !chart.log }) },
       { group: 'Chart', label: chart.invert ? 'Price scale the right way up' : 'Invert price scale', hint: 'Alt+I', run: () => patchPanel(chart.id, { invert: !chart.invert }) },
-      { group: 'Chart', label: 'Reset chart view', run: () => chartControllers.get(chart.id)?.resetView() },
+      { group: 'Chart', label: 'Go to date…', hint: 'Alt+G', run: () => setOverlay({ kind: 'goto', panelId: chart.id }) },
+      { group: 'Chart', label: 'Reset chart view', hint: 'Alt+R', run: () => chartControllers.get(chart.id)?.resetView() },
       { group: 'Chart', label: 'Show all loaded history', run: () => chartControllers.get(chart.id)?.showRange(null) },
       { group: 'Chart style', label: 'Candles', run: () => patchPanel(chart.id, { tpo: '' }) },
       { group: 'Chart style', label: 'TPO settings…', run: () => setOverlay({ kind: 'tpoSettings', panelId: chart.id }) },
@@ -178,6 +182,12 @@ function stepWatchlist(panel: Panel, step: number): boolean {
   return true;
 }
 
+/** The top bar's two layout menus: the saved and recommended layouts, and the charts on screen. */
+const [topMenu, setTopMenu] = createSignal<'layouts' | 'grid' | null>(null);
+
+/** The charts in front in their tab groups, as they lie on screen. */
+const chartsShown = (node: LayoutNode): string[] => (node.kind === 'tabs' ? (doc.panels[node.active ?? '']?.type === 'chart' ? [node.active!] : []) : node.children.flatMap(chartsShown));
+
 function onKeyDown(e: KeyboardEvent): void {
   // The training view's chart takes the drawing keys; the workspace's wait behind it.
   const training = trainingOpen();
@@ -209,16 +219,22 @@ function onKeyDown(e: KeyboardEvent): void {
     setMarkupOpen(true);
     return;
   }
-  // Alt + a letter: a drawing tool on the chart in use, or the magnet.
+  // Ctrl + Alt + H (Cmd + Option + H): the drawings of every chart hidden, and shown again.
+  if (e.altKey && !e.shiftKey && (e.ctrlKey || e.metaKey) && e.code === 'KeyH' && !overlay() && !isTypingTarget(e.target)) {
+    e.preventDefault();
+    setChartView({ hideDrawings: !chartView().hideDrawings });
+    return;
+  }
+  // Alt + a letter: TradingView's key for a drawing tool, the price scale, a picture, an alert… on the chart in use.
   if (e.altKey && !e.ctrlKey && !e.metaKey && !overlay() && !isTypingTarget(e.target)) {
     // The physical key; some input sources report only the letter.
     const code = e.code || (/^[a-z]$/i.test(e.key) ? `Key${e.key.toUpperCase()}` : '');
-    if (code === MAGNET_KEY) {
+    if (e.shiftKey && code === MAGNET_KEY) {
       e.preventDefault();
       cycleMagnet();
       return;
     }
-    const kind = TOOL_KEYS[code];
+    const kind = TOOL_KEYS[`${e.shiftKey ? 'Shift+' : ''}${code}`];
     const focus = focusedPanel();
     const control = inUse(focus?.type === 'chart' ? focus : targetChart());
     // The chart in use alone, and back; with one thing on screen there is nothing to fill.
@@ -231,22 +247,31 @@ function onKeyDown(e: KeyboardEvent): void {
       return;
     }
     // The chart in use back to its last bars, every axis autoscaling.
-    if (code === 'KeyR' && control) {
+    if (!e.shiftKey && code === 'KeyR' && control) {
       e.preventDefault();
       control.resetView();
       return;
     }
     // The chart in use upside down, and back.
-    if (code === 'KeyI') {
-      const chart = focus?.type === 'chart' ? focus : targetChart();
+    const chart = focus?.type === 'chart' ? focus : targetChart();
+    // Its scale upside down, logarithmic or in percent; and each back.
+    if (!e.shiftKey && (code === 'KeyI' || code === 'KeyL' || code === 'KeyP')) {
       if (chart) {
         e.preventDefault();
-        patchPanel(chart.id, { invert: !chart.invert });
+        patchPanel(chart.id, code === 'KeyI' ? { invert: !chart.invert } : code === 'KeyL' ? { log: !chart.log || !!chart.pct, pct: undefined } : { pct: chart.pct ? undefined : true });
       }
       return;
     }
+    // Go to a date; an alert at the price under the pointer; its market into the watchlist.
+    if (!e.shiftKey && !training && chart && control && (code === 'KeyG' || code === 'KeyA' || code === 'KeyW')) {
+      e.preventDefault();
+      if (code === 'KeyG') setOverlay({ kind: 'goto', panelId: chart.id });
+      else if (code === 'KeyA') control.addAlert();
+      else void import('../components/WatchlistStar').then((m) => m.addToWatchlist(marketOf(chart)));
+      return;
+    }
     // A picture of the chart in use: shift saves the file instead of copying.
-    if (code === CAPTURE_KEY && control) {
+    if ((code === CAPTURE_KEY || (code === 'KeyS' && !e.shiftKey)) && control) {
       e.preventDefault();
       control.capture(e.shiftKey);
       return;
@@ -286,6 +311,16 @@ function onKeyDown(e: KeyboardEvent): void {
     saveNow();
     return;
   }
+  // Ctrl + an arrow: the chart zoomed, or moved on by a quarter of what it shows.
+  if (mod && !e.altKey && !e.shiftKey && e.key.startsWith('Arrow') && !overlay() && !isTypingTarget(e.target)) {
+    const focus = focusedPanel();
+    const control = !focus || focus.type === 'chart' || training ? inUse(focus?.type === 'chart' ? focus : targetChart()) : undefined;
+    if (control) {
+      e.preventDefault();
+      void control.key(`Ctrl+${e.key}`);
+    }
+    return;
+  }
   // Dialogs own the keyboard while open; modifiers belong to the browser.
   if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return;
   const open = overlay();
@@ -308,9 +343,18 @@ function onKeyDown(e: KeyboardEvent): void {
     setOverlay({ kind: 'help' });
     return;
   }
+  // An indicator for the chart in use; every command is Ctrl+K's.
   if (e.key === '/') {
     e.preventDefault();
-    setOverlay({ kind: 'palette' });
+    const chart = focusedPanel()?.type === 'chart' ? focusedPanel() : targetChart();
+    setOverlay(chart && !training ? { kind: 'indicators', panelId: chart.id } : { kind: 'palette' });
+    return;
+  }
+  // The saved layouts, under their button in the top bar.
+  if (e.key === '.' && !training && !mobile()) {
+    e.preventDefault();
+    setBarOff('top', false);
+    setTopMenu(topMenu() === 'layouts' ? null : 'layouts');
     return;
   }
   const panel = training ? detached[TRAINING_CHART] : (focusedPanel() ?? targetChart());
@@ -320,10 +364,32 @@ function onKeyDown(e: KeyboardEvent): void {
     void chartControllers.get(panel.id)?.key(e.key);
     return;
   }
+  // The arrows move what is picked on the chart; left and right, with nothing picked, the chart itself by a bar.
+  if (panel.type === 'chart' && !e.shiftKey && e.key.startsWith('Arrow')) {
+    const control = chartControllers.get(panel.id);
+    if (control && (control.picked() || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();
+      void control.key(e.key);
+      return;
+    }
+  }
   // The rest — another symbol, timeframe or list row — is the workspace's.
   if (training) return;
+  // The keys that go to a focused button or tab first.
+  const free = !(e.target instanceof Element) || !e.target.closest('button, a, input, select, summary, [role="tab"], [role="button"], [role="slider"], [role="separator"]');
+  // Tab: the next chart on screen; with Shift, the one before.
+  if (e.key === 'Tab' && free) {
+    const charts = chartsShown(doc.root);
+    if (charts.length < 2) return;
+    e.preventDefault();
+    const at = charts.indexOf(panel.id);
+    const next = charts[at === -1 ? 0 : (at + (e.shiftKey ? -1 : 1) + charts.length) % charts.length]!;
+    if (maximized() !== null) toggleMaximized(next);
+    else focusPanel(next);
+    return;
+  }
   // A panel with a list of its own walks that (the Signal panel's patterns); any other, a watchlist.
-  const step = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+  const step = e.key === 'ArrowUp' || (e.key === ' ' && e.shiftKey && free) ? -1 : e.key === 'ArrowDown' || (e.key === ' ' && free) ? 1 : 0;
   if (step && (panelSteps.get(panel.id)?.(step) || stepWatchlist(panel, step))) {
     e.preventDefault();
     return;
@@ -331,6 +397,12 @@ function onKeyDown(e: KeyboardEvent): void {
   if (panel.type !== 'watchlist' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
     e.preventDefault();
     setPanelTimeframe(panel.id, stepTimeframe(timeframeOf(panel), e.key === 'ArrowLeft' ? -1 : 1, allTimeframes(doc.customTimeframes)));
+    return;
+  }
+  // A digit (or a comma): the timeframe typed.
+  if (/^[0-9,]$/.test(e.key) && panel.type !== 'watchlist') {
+    e.preventDefault();
+    setOverlay({ kind: 'interval', panelId: panel.id, initial: e.key });
     return;
   }
   // Shift+B / Shift+S on a stock's chart: the paper order ticket (else, as any letter, the search).
@@ -612,8 +684,9 @@ function StatusBar() {
       <For
         each={[
           ['a–z', 'symbol'],
-          ['← →', 'timeframe'],
-          ['/', 'commands'],
+          ['0–9', 'timeframe'],
+          ['/', 'indicators'],
+          [MAC ? '⌘K' : 'Ctrl+K', 'commands'],
           ['?', 'help'],
         ]}
       >
@@ -693,6 +766,10 @@ function Overlays() {
             return <Settings onClose={closeOverlay} />;
           case 'help':
             return <Help onClose={closeOverlay} />;
+          case 'interval':
+            return <IntervalInput panelId={o.panelId} initial={o.initial} onClose={closeOverlay} />;
+          case 'goto':
+            return <GoToDate onGo={(at) => chartControllers.get(o.panelId)?.goTo(at)} onClose={closeOverlay} />;
           case 'note':
             return <NoteInput of={o.of} initial={o.initial} onClose={closeOverlay} onSave={o.save} />;
         }
@@ -720,8 +797,6 @@ export function App() {
   const [engineError, setEngineError] = createSignal<string | null>(null);
   /** A Trade panel in the layout, a tab behind another included: nothing pops up over trading. */
   const trading = () => Object.values(doc.panels).some((p) => p.type === 'trade');
-  /** The top bar's two layout menus: the saved and recommended layouts, and the charts on screen. */
-  const [topMenu, setTopMenu] = createSignal<'layouts' | 'grid' | null>(null);
   useDismiss(topMenu, () => setTopMenu(null));
   const toggle = (menu: 'layouts' | 'grid') => setTopMenu(topMenu() === menu ? null : menu);
   // The engine keeps the charts' crosshairs and time in step itself, as the layout's switches say.
@@ -780,7 +855,7 @@ export function App() {
           <Brand />
         </button>
         <button class="item" data-tip="Commands (/ or Ctrl K)" onClick={() => setOverlay({ kind: 'palette' })}>
-          <Icon name="command" size={12} /> <span>{tl('Commands')}</span> <kbd>/</kbd>
+          <Icon name="command" size={12} /> <span>{tl('Commands')}</span> <kbd>{MAC ? '⌘K' : 'Ctrl K'}</kbd>
         </button>
         <HideBar bar="top" class="item icon" />
         <TopSections />

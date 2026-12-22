@@ -70,12 +70,12 @@
  * - Markup words: words and lines selected in a text take colours of their own (swatches and the picker), kept
  *   through typing, a reload and into the saved picture; the whole text coloured is one colour again.
  * - Drawing text colours: a Text of three lines, two of them and one word in colours of their own (swatches and the
- *   picker), saved with it and drawn so; they follow an edit, undo and redo, a reload, a paste, "Wrap text" and into
+ *   picker), saved with it and drawn so; they follow an edit, undo and redo, a reload, a paste, a side dragged in and into
  *   the picture; a template has none; with nothing selected a colour is the whole text's (--colours-shot DIR).
- * - Text wrap: a Text drawing with a long sentence, "Wrap text" on at 160px
- *   on its Style tab, saved so (wrap, wrapW); drawn narrower and in several
- *   lines (a pixel diff against the chart without it), and dragged by a word
- *   on its second line.
+ * - Text wrap: a Text drawing with a long sentence, its right side dragged in,
+ *   saved so (wrap, wrapW); drawn narrower and in several lines (a pixel diff
+ *   against the chart without it), and dragged by a word on its second line; a
+ *   corner makes its letters larger, undone in one step.
  *
  * - Terminal font: Settings → Themes → Font; a sans changes the page's and the chart's text, prices stay in
  *   columns, a reload keeps it, and Monospace again gives the chart back to the pixel.
@@ -1711,8 +1711,8 @@ async function drawingText(browser) {
   const moved = store.list.find((d) => d.kind === 'text');
   check('drawing text: dragged by its words, its anchor moves right', !!moved && moved.points[0].time > anchor.time, JSON.stringify({ was: anchor, now: moved?.points[0] }));
   // Taken by its own point, under the strongest magnet: it goes up as far as the pointer does, not back onto a candle, and down again.
-  await page.keyboard.press('Alt+KeyG');
-  await page.keyboard.press('Alt+KeyG');
+  await page.keyboard.press('Alt+Shift+KeyG');
+  await page.keyboard.press('Alt+Shift+KeyG');
   const strong = await page.evaluate(() => localStorage.getItem('tradoor:magnet'));
   const price = () => store.list.find((d) => d.kind === 'text').points[0].price;
   const lift = async (y0, y1) => {
@@ -1728,7 +1728,7 @@ async function drawingText(browser) {
   const [half, full] = [await lift(y0t, y0t - 60), await lift(y0t - 60, y0t - 120)];
   const home = await lift(y0t - 120, y0t);
   check('drawing text: under a strong magnet it still goes where it is dragged', strong === 'strong' && half > from && Math.abs((full - from) / (half - from) - 2) < 0.05 && Math.abs(home - from) < Math.abs(half - from) * 0.05, JSON.stringify({ strong, from, half, full, home }));
-  await page.keyboard.press('Alt+KeyG');
+  await page.keyboard.press('Alt+Shift+KeyG');
   // Locked from its toolbar: a drag leaves it where it is.
   const lock = page.locator('.chartcol button.lock[aria-pressed]').first();
   await page.mouse.click(wx + 100, wy + 20);
@@ -1934,11 +1934,21 @@ async function drawingTextColours(browser) {
   await page.waitForTimeout(1500);
   check('drawing text colours: kept through a reload', (await seen(green, blue, pink)).every(Boolean));
 
-  // Wrapped at 100 px: the words go on more lines, in the same colours. Kept as a template, without them.
+  // Its right side dragged in to 100 px: the words go on more lines, in the same colours. Kept as a template, without them.
+  const middle = ty - 25;
+  await page.mouse.click(tx + 20, middle);
+  await page.waitForTimeout(300);
+  let side = tx + 60;
+  for (; side < tx + 420; side += 4) {
+    await page.mouse.move(side, middle);
+    await page.waitForTimeout(40);
+    if ((await page.evaluate(([x, y]) => getComputedStyle(document.elementFromPoint(x, y)).cursor, [side, middle])) === 'ew-resize') break;
+  }
+  await page.mouse.down();
+  await page.mouse.move(tx + 105, middle, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(500);
   await settings();
-  await page.locator('.dsettings input[aria-label="Wrap text"]').check();
-  await page.locator('.dsettings input[aria-label="Wrap width"]').fill('100');
-  await page.locator('.dsettings input[aria-label="Wrap width"]').press('Tab');
   await page.locator('.dsettings .dtemplate > .dbtn').click();
   await page.locator('.dsettings .menu button', { hasText: 'Save as default' }).click();
   await page.locator('.dsettings footer .dbtn.primary').click();
@@ -1993,23 +2003,30 @@ async function textWrap(browser) {
   check('text wrap: a Text drawing placed', store.list.some((d) => d.kind === 'text' && d.label === words), JSON.stringify(store.list));
   const one = await differ(page, bare, await shot());
   check('text wrap: unwrapped, one long line', one.rows.length === 1 && one.w > 300, JSON.stringify({ ...one, rows: one.rows.length }));
-  // Its settings by a double click on its words: Wrap text on, 160px.
-  await page.mouse.dblclick(box.x + one.l + 60, box.y + (one.t + one.b) / 2);
-  await page.waitForSelector('.dsettings', { timeout: 4000 });
-  const tab = page.locator('.dsettings');
-  const wrap = tab.locator('input[type="checkbox"][aria-label="Wrap text"]');
-  const width = tab.locator('input[type="number"][aria-label="Wrap width"]');
-  check('text wrap: "Wrap text" offered, off, its width hidden', (await wrap.count()) === 1 && !(await wrap.isChecked()) && (await width.count()) === 0);
-  await wrap.check();
-  check('text wrap: its width shown once on, 240 to start', (await width.count()) === 1 && (await width.inputValue()) === '240');
-  await width.fill('160');
-  await width.press('Tab');
-  await tab.locator('footer .dbtn.primary').click();
-  await page.waitForTimeout(800);
+  // Picked by a click on its words, its right side is dragged in to some 170px: no figure typed.
+  const mid = box.y + (one.t + one.b) / 2;
+  await page.mouse.click(box.x + one.l + 60, mid);
+  await page.waitForTimeout(300);
+  const drag = async (x0, y0, x1, y1) => {
+    await page.mouse.move(x0, y0);
+    await page.mouse.down();
+    await page.mouse.move(x1, y1, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForTimeout(700);
+  };
+  const cursorAt = async (x, y) => {
+    await page.mouse.move(x, y);
+    await page.waitForTimeout(150);
+    return page.evaluate(([x, y]) => getComputedStyle(document.elementFromPoint(x, y)).cursor, [x, y]);
+  };
+  const side = box.x + one.r + 6;
+  check('text wrap: the pointer over its side says it can be pulled', (await cursorAt(side, mid)) === 'ew-resize');
+  await drag(side, mid, side - (one.w - 160), mid);
   const saved = store.list.find((d) => d.kind === 'text');
-  check('text wrap: saved with wrap on at 160px', saved?.style.wrap === true && Number(saved?.style.wrapW) === 160, JSON.stringify(saved?.style));
+  check('text wrap: its side dragged, it is saved as wide as that', saved?.style.wrap === true && Math.abs(Number(saved?.style.wrapW) - 160) < 14 && saved.points.length === 1, JSON.stringify(saved?.style));
+  if (args.includes('--wrap-shot')) await page.screenshot({ path: args[args.indexOf('--wrap-shot') + 1] });
   const many = await differ(page, bare, await shot());
-  check('text wrap: drawn narrower than unwrapped, no wider than 160px', many.w < one.w && many.w <= 170, JSON.stringify({ one: one.w, many: many.w }));
+  check('text wrap: drawn narrower than unwrapped, no wider than it was dragged', many.w < one.w && many.w <= 176, JSON.stringify({ one: one.w, many: many.w }));
   check('text wrap: drawn taller, in several lines', many.h > one.h * 2 && many.rows.length >= 3, JSON.stringify({ one: one.h, many: many.h, rows: many.rows }));
   // Picked and dragged by a word on its second line, well over the one line it was.
   const line = many.rows[1];
@@ -2019,11 +2036,33 @@ async function textWrap(browser) {
   await page.waitForTimeout(300);
   await page.mouse.move(wx, wy);
   await page.mouse.down();
-  for (let i = 1; i <= 10; i++) await page.mouse.move(wx + i * 10, wy + i * 2);
+  for (let i = 1; i <= 10; i++) await page.mouse.move(wx + i * 10, wy - i * 3);
   await page.mouse.up();
   await page.waitForTimeout(700);
   const moved = store.list.find((d) => d.kind === 'text').points[0];
   check('text wrap: dragged by a word on its second line, its anchor moves right', moved.time > anchor.time, JSON.stringify({ was: anchor, now: moved }));
+  // Its lower right corner out: larger letters. Undone in one step.
+  const now = await differ(page, bare, await shot());
+  await page.mouse.click(box.x + now.l + 20, box.y + (now.rows[0].t + now.rows[0].b) / 2);
+  await page.waitForTimeout(300);
+  const picked = structuredClone(store.list.find((d) => d.kind === 'text'));
+  const right = box.x + now.l + Number(picked.style.wrapW) + 5;
+  await drag(right, box.y + now.b + 5, right + 80, box.y + now.b + 45);
+  const large = { ...store.list.find((d) => d.kind === 'text').style };
+  check('text wrap: a corner dragged out makes its letters larger, its lines as many', Number(large.textSize) > 15 && Number(large.wrapW) > Number(picked.style.wrapW), JSON.stringify([picked.style, large]));
+  if (args.includes('--wrap-shot')) await page.screenshot({ path: args[args.indexOf('--wrap-shot') + 1].replace('.png', '-large.png') });
+  await page.keyboard.press('Control+KeyZ');
+  await page.waitForTimeout(600);
+  check('text wrap: undone in one step', Number(store.list.find((d) => d.kind === 'text').style.textSize) === Number(picked.style.textSize));
+  // Its settings: no width in pixels, and a way back to one line.
+  const again = await differ(page, bare, await shot());
+  await page.mouse.dblclick(box.x + again.l + 20, box.y + (again.rows[0].t + again.rows[0].b) / 2);
+  await page.waitForSelector('.dsettings', { timeout: 4000 });
+  check('text wrap: its settings ask for no pixels', (await page.locator('.dsettings input[aria-label="Wrap width"], .dsettings input[aria-label="Wrap text"]').count()) === 0);
+  await page.locator('.dsettings button', { hasText: 'Back to one line' }).click();
+  await page.locator('.dsettings footer .dbtn.primary').click();
+  await page.waitForTimeout(700);
+  check('text wrap: back to one line', (await differ(page, bare, await shot())).rows.length === 1);
   check('text wrap: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
@@ -2842,6 +2881,176 @@ async function barsType(browser) {
 }
 
 /**
+ * TradingView's keys and gestures: Cmd or Ctrl + drag copies a drawing (a text, a line, a mark of Markup's) and
+ * leaves it, several picked go together as one step to undo, the arrows move what is picked or the chart, a
+ * timeframe typed, the scales, a date, the alert, the watchlist, the next chart. `--keys-shot DIR` keeps pictures.
+ */
+async function tvShortcuts(browser) {
+  const dir = args.includes('--keys-shot') ? args[args.indexOf('--keys-shot') + 1] : null;
+  const store = drawingStore();
+  const { context, page, sent, errors } = await open(browser, { ...CHART }, async (path, body) => (path === '/api/alerts' ? { body: { alert: { id: 'a1', ...body } } } : store.answer(path, body)), undefined, store.before);
+  await page.waitForTimeout(1200);
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const box = await canvas.boundingBox();
+  const state = () => page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('tradoor:workspace')).panels).find((p) => p.type === 'chart'));
+  const key = async (k, ms = 500) => { await page.keyboard.press(k); await page.waitForTimeout(ms); };
+  const [x, y] = [box.x + box.width * 0.3, box.y + box.height * 0.6];
+  const bare = () => page.mouse.click(box.x + 40, box.y + box.height - 60);
+  const drag = async (x0, y0, x1, y1, hold) => {
+    await page.mouse.move(x0, y0);
+    if (hold) await page.keyboard.down(hold);
+    await page.mouse.down();
+    await page.mouse.move(x1, y1, { steps: 10 });
+    await page.mouse.up();
+    if (hold) await page.keyboard.up(hold);
+    await page.waitForTimeout(700);
+  };
+  // A text, copied by Cmd + drag; and by Ctrl.
+  await key('Alt+KeyN', 200);
+  await page.mouse.click(x, y);
+  await page.waitForSelector('.dialog textarea.q', { timeout: 4000 });
+  await page.locator('.dialog .q').fill('Breakout zone');
+  await page.locator('.dialog button[type="submit"]').click();
+  await page.waitForTimeout(700);
+  await bare();
+  const text = structuredClone(store.list[0]);
+  await drag(x + 40, y - 9, x + 60, y + 90, 'Meta');
+  const texts = () => store.list.filter((d) => d.kind === 'text');
+  check('tv keys: Cmd + drag makes a second text, the first where it was', texts().length === 2 && JSON.stringify(texts()[0].points) === JSON.stringify(text.points) && texts()[1].label === text.label && texts()[1].points[0].price < text.points[0].price, JSON.stringify(texts()));
+  await drag(x + 60, y + 90, x + 60, y + 150, 'Control');
+  check('tv keys: Ctrl + drag copies the copy', texts().length === 3 && texts()[2].points[0].price < texts()[1].points[0].price, String(texts().length));
+  if (dir) await page.screenshot({ path: `${dir}/copies.png` });
+  // A box round two of them, copied together; one undo takes both copies off.
+  await bare();
+  await drag(x - 60, y + 60, x + 260, y + 175, 'Control');
+  if (dir) await page.screenshot({ path: `${dir}/picked.png` });
+  await drag(x + 60, y + 90, x + 330, y + 90, 'Meta');
+  check('tv keys: two picked by a box are copied together', texts().length === 5, String(texts().length));
+  await key('Control+z', 700);
+  check('tv keys: one undo takes both copies off', !!sent['/api/drawings/4'] && !!sent['/api/drawings/5'], Object.keys(sent).join(' '));
+  // Picked by a click, an arrow moves it, saved once when it rests.
+  await bare();
+  await page.mouse.click(x + 40, y - 9);
+  await page.waitForTimeout(300);
+  const saves = (sent['/api/drawings/1'] ?? []).length;
+  for (let i = 0; i < 5; i++) await key('ArrowUp', 40);
+  await page.waitForTimeout(900);
+  check('tv keys: the arrows move what is picked, saved once', store.list[0].points[0].price > text.points[0].price && sent['/api/drawings/1'].length === saves + 1, JSON.stringify([store.list[0].points, sent['/api/drawings/1']?.length, saves]));
+  await key('Control+z', 700);
+  check('tv keys: and undone in one', Math.abs(store.list[0].points[0].price - text.points[0].price) < 1e-9);
+  // Cmd + drag on the bare chart does not pan it, a middle click takes a drawing off.
+  await bare();
+  await page.mouse.click(x + 40, y - 9, { button: 'middle' });
+  await page.waitForTimeout(500);
+  check('tv keys: a middle click deletes', sent['/api/drawings/1'].length === saves + 3, String(sent['/api/drawings/1'].length));
+  // The chart itself: an arrow scrolls it, the timeframe stays.
+  const was = await canvas.screenshot();
+  await key('Control+ArrowLeft');
+  check('tv keys: Ctrl + ← moves the chart', !was.equals(await canvas.screenshot()));
+  await key('ArrowLeft');
+  await page.waitForTimeout(600);
+  check('tv keys: ← leaves the timeframe', (await state()).timeframe === '1d');
+  await key('Shift+ArrowRight', 900);
+  check('tv keys: Shift + → is the next timeframe', (await state()).timeframe === '2d', (await state()).timeframe);
+  await key('1');
+  await page.keyboard.type('D');
+  if (dir) await page.screenshot({ path: `${dir}/interval.png` });
+  await key('Enter', 900);
+  check('tv keys: a timeframe typed', (await state()).timeframe === '1d' && (await page.locator('.dialog').count()) === 0, (await state()).timeframe);
+  await key('Alt+KeyL', 900);
+  check('tv keys: Alt + L logarithmic', (await state()).log === true);
+  await key('Alt+KeyP', 900);
+  check('tv keys: Alt + P percent', (await state()).pct === true);
+  await key('Alt+KeyP', 900);
+  // A date: the chart goes there.
+  const now = await canvas.screenshot();
+  await key('Alt+KeyG');
+  const back = new Date(Date.now() - 150 * 86_400_000).toISOString().slice(0, 10);
+  await page.locator('.dialog input[type="date"]').fill(back);
+  if (dir) await page.screenshot({ path: `${dir}/date.png` });
+  await key('Enter', 700);
+  check('tv keys: Alt + G goes to a date', (await page.locator('.dialog').count()) === 0 && !now.equals(await canvas.screenshot()));
+  await key('Alt+KeyR');
+  await page.mouse.move(x, y - 100);
+  await page.waitForTimeout(300);
+  await key('Alt+KeyA', 700);
+  check('tv keys: Alt + A sets an alert at the pointer', (sent['/api/alerts'] ?? []).length === 1, Object.keys(sent).join(' '));
+  await key('Control+Alt+KeyH');
+  check('tv keys: Ctrl + Alt + H hides the drawings', await page.evaluate(() => JSON.parse(localStorage.getItem('tradoor:chartView')).hideDrawings));
+  await key('Control+Alt+KeyH');
+  await key('/');
+  check('tv keys: / opens the indicators', (await page.locator('.dialog.picker, .dialog').count()) === 1 && (await page.locator('.dialog input').count()) > 0);
+  await key('Escape');
+  await key('.');
+  check('tv keys: . opens the layouts', (await page.locator('.topbar .menu').count()) === 1);
+  await key('.');
+  await key('Alt+Shift+KeyR', 200);
+  if (dir) await page.screenshot({ path: `${dir}/rect.png` });
+  await page.mouse.click(box.x + 80, y + 150);
+  await page.mouse.click(box.x + 200, y + 220);
+  await page.waitForTimeout(600);
+  check('tv keys: Alt + Shift + R draws a rectangle', store.list.at(-1).kind === 'rect', store.list.at(-1).kind);
+  // Markup's text: Cmd + drag, whatever the tool.
+  await key('Alt+Shift+KeyD', 700);
+  await key('t', 200);
+  await page.mouse.click(x, y - 250);
+  await page.waitForTimeout(300);
+  await page.keyboard.type('Watch this');
+  await key('Escape', 200);
+  await key('p', 200);
+  await drag(x + 20, y - 245, x + 60, y - 120, 'Meta');
+  const marks = await page.evaluate(() => [...document.querySelectorAll('.mk-art [data-mark="text"]')].map((e) => [e.textContent, Math.round(e.getBoundingClientRect().top)]));
+  check('tv keys: Cmd + drag copies a Markup text', marks.length === 2 && marks[0][0] === marks[1][0] && Math.abs(marks[1][1] - marks[0][1] - 125) < 3, JSON.stringify(marks));
+  if (dir) await page.screenshot({ path: `${dir}/markup.png` });
+  await key('Control+z', 300);
+  check('tv keys: and undone', (await page.locator('.mk-art [data-mark="text"]').count()) === 1);
+  await key('Alt+Shift+KeyD');
+  await key('?');
+  await page.waitForSelector('.hk-keys');
+  if (dir) await page.screenshot({ path: `${dir}/help.png` });
+  check('tv keys: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** Two charts and a watchlist: Tab walks the charts, Alt + W keeps a market, Alt + click fills the workspace. */
+async function tvLayoutKeys(browser) {
+  const { context, page, errors } = await open(browser, { ...CHART }, async () => null, {}, async (ctx) => {
+    await ctx.addInitScript((doc) => localStorage.setItem('tradoor:workspace', JSON.stringify(doc)), {
+      ...workspace({ type: 'chart' }),
+      root: { kind: 'split', id: 'split-k', dir: 'row', sizes: [0.4, 0.4, 0.2], children: ['a', 'b', 'w'].map((p) => ({ kind: 'tabs', id: `tabs-${p}`, panels: [`p-${p}`], active: `p-${p}` })) },
+      panels: { 'p-a': { type: 'chart', market: MOCK_STOCK, timeframe: '1d' }, 'p-b': { type: 'chart', market: MOCK_STOCK, timeframe: '1d' }, 'p-w': { type: 'watchlist', market: MOCK_STOCK, markets: [], collapsed: [], flags: {} } },
+    });
+  });
+  await page.waitForTimeout(1500);
+  const slot = () => page.evaluate(() => document.querySelector('.statusbar .caps')?.textContent + '|' + [...document.querySelectorAll('.group.focused, .tabs.focused, .panel.focused, [data-focused]')].length);
+  const charts = page.locator('.canvasbox[data-slot]');
+  const a = await charts.nth(0).boundingBox();
+  await page.mouse.click(a.x + 60, a.y + a.height - 80);
+  await page.waitForTimeout(200);
+  // The key acts on the chart Tab went to: its price scale turns over.
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Alt+KeyI');
+  await page.waitForTimeout(900);
+  const inverted = () => page.evaluate(() => { const p = JSON.parse(localStorage.getItem('tradoor:workspace')).panels; return ['p-a', 'p-b'].map((k) => p[k].invert === true); });
+  check('tv layout keys: Tab goes to the next chart', JSON.stringify(await inverted()) === '[false,true]', `${JSON.stringify(await inverted())} ${await slot()}`);
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Alt+KeyI');
+  await page.waitForTimeout(900);
+  check('tv layout keys: Shift + Tab back', JSON.stringify(await inverted()) === '[true,true]', JSON.stringify(await inverted()));
+  await page.keyboard.press('Alt+KeyW');
+  await page.waitForTimeout(500);
+  check('tv layout keys: Alt + W says the market is in the watchlist', /watchlist/.test((await page.locator('.toasts').textContent()) ?? ''), await page.locator('.toasts').textContent());
+  await page.keyboard.down('Alt');
+  await page.mouse.click(a.x + 80, a.y + a.height - 80);
+  await page.keyboard.up('Alt');
+  await page.waitForTimeout(600);
+  const wide = await charts.first().boundingBox();
+  check('tv layout keys: Alt + click fills the workspace with the chart', wide.width > a.width * 1.8, `${a.width} → ${wide.width}`);
+  check('tv layout keys: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
  * A drawing under the pointer (owner, 2026-12-22: "we just hover it and it gets highlighted … single click and
  * move it"): with nothing picked, the pointer on a trend line reads as a move, one press and drag moves it, on a
  * text too, and the same press on bare chart beside it still pans.
@@ -2980,7 +3189,7 @@ async function drawOnPanes(browser) {
   check('draw on panes: a line on the candles is saved with no pane', onPrice.length === 1, JSON.stringify(store.list.map((d) => [d.kind, d.style.pane])));
   // A position started in a pane: nothing drawn, and the hint says it goes on the price pane.
   const count = store.list.length;
-  await page.keyboard.press('Alt+KeyL');
+  await page.keyboard.press('Alt+KeyU');
   await page.mouse.click(box.x + box.width * 0.5, box.y + want[0].pane.top + 30);
   await page.waitForTimeout(500);
   const hint = await page.locator('.chartcol .hint').first().textContent().catch(() => '');
@@ -3043,6 +3252,155 @@ const sharesIn = (page, file, boxes) => page.evaluate(async ({ url, boxes }) => 
   });
   return { width: img.width, height: img.height, shares };
 }, { url: `data:image/png;base64,${readFileSync(file).toString('base64')}`, boxes });
+
+/** Markup's pen: 1 px thick, and an arrow at its end that goes on and off, for the next stroke and for one drawn. */
+async function markupPen(browser) {
+  const dir = args.includes('--markup-shot') ? args[args.indexOf('--markup-shot') + 1] : null;
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async () => null);
+  await page.waitForTimeout(1200);
+  const start = async () => {
+    await page.keyboard.press('Alt+Shift+D');
+    await page.waitForSelector('.mk-layer', { timeout: 6000 });
+    await page.waitForTimeout(300);
+  };
+  await start();
+  const { main } = await markupState(page);
+  const stroke = async (fy) => {
+    const [x, y] = [main.x + main.w * 0.3, main.y + main.h * fy];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    for (let i = 1; i <= 24; i += 1) await page.mouse.move(x + i * 12, y - Math.sin(i / 5) * 40);
+    await page.mouse.up();
+    await page.waitForTimeout(80);
+    return [x + 60, y - Math.sin(1) * 40];
+  };
+  const drawn = () => page.locator('.mk-art [data-mark="pen"]').evaluateAll((all) => all.map((g) => [g.querySelectorAll('path').length, g.querySelector('path').getAttribute('stroke-width')]));
+  const arrow = page.locator('.mk-bar [data-tip^="Arrow at the end"]');
+  await page.locator('.mk-bar [data-tip^="1 px"]').click();
+  const on = await stroke(0.4);
+  check('markup pen: 1 px thick, no arrow to begin with', JSON.stringify(await drawn()) === '[[1,"1"]]', JSON.stringify(await drawn()));
+  await arrow.click();
+  await stroke(0.55);
+  await page.locator('.mk-bar [data-tip^="5 px"]').click();
+  await stroke(0.7);
+  check('markup pen: switched on, the next strokes end in an arrow', JSON.stringify(await drawn()) === '[[1,"1"],[2,"1"],[2,"5"]]' && (await arrow.getAttribute('aria-pressed')) === 'true', JSON.stringify(await drawn()));
+  if (dir) await page.screenshot({ path: `${dir}/pen.png` });
+  await page.keyboard.press('v');
+  await page.mouse.click(...on);
+  await arrow.click();
+  const put = (await drawn())[0][0];
+  await arrow.click();
+  check('markup pen: put on a stroke already drawn, and off it', put === 2 && (await drawn())[0][0] === 1, `${put}`);
+  await page.waitForTimeout(600);
+  await page.reload();
+  await page.waitForTimeout(1500);
+  await start();
+  check('markup pen: kept through a reload', JSON.stringify(await drawn()) === '[[1,"1"],[2,"1"],[2,"5"]]', JSON.stringify(await drawn()));
+  await page.keyboard.press('h');
+  check('markup pen: not offered for the highlighter', (await arrow.count()) === 0);
+  check('markup pen: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** Markup's marks turned by their round handle: boxes, ellipses, text, strokes, a spotlight. */
+async function markupTurn(browser) {
+  const dir = args.includes('--markup-shot') ? args[args.indexOf('--markup-shot') + 1] : null;
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async () => null);
+  await page.waitForTimeout(1200);
+  const start = async () => {
+    await page.keyboard.press('Alt+Shift+D');
+    await page.waitForSelector('.mk-layer', { timeout: 6000 });
+    await page.waitForTimeout(300);
+  };
+  await start();
+  const { main } = await markupState(page);
+  const mid = (b) => [b.x + b.w / 2, b.y + b.h / 2];
+  const handle = async (at) => mid((await markupState(page)).handles.find((h) => h.at === at));
+  const drag = async (a, b, shift = false) => {
+    await page.mouse.move(...a);
+    await page.mouse.down();
+    if (shift) await page.keyboard.down('Shift');
+    await page.mouse.move(...b, { steps: 10 });
+    await page.mouse.up();
+    if (shift) await page.keyboard.up('Shift');
+    await page.waitForTimeout(80);
+  };
+  const turn = async (deg, shift) => {
+    const frame = await page.locator('.mk-ui rect.mk-frame').evaluate((el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+    const from = await handle('turn');
+    const a = Math.atan2(from[1] - frame[1], from[0] - frame[0]) + (deg * Math.PI) / 180;
+    const d = Math.hypot(from[0] - frame[0], from[1] - frame[1]) + 30;
+    await drag(from, [frame[0] + Math.cos(a) * d, frame[1] + Math.sin(a) * d], shift);
+  };
+  const degrees = async () => Number((await page.locator('.mk-bar button', { hasText: /^Turn/ }).textContent()).match(/-?\d+/)[0]);
+  const last = async () => (await markupState(page)).marks.at(-1);
+  const at = (fx, fy) => [main.x + main.w * fx, main.y + main.h * fy];
+  let k = 0;
+  for (const [key, name] of [['r', 'rectangle'], ['u', 'rounded rectangle'], ['o', 'ellipse'], ['p', 'pen']]) {
+    await page.keyboard.press(key);
+    const [x, y] = at(0.2 + 0.18 * k++, 0.35);
+    await drag([x, y], [x + 160, y + 60]);
+    if (key === 'p') {
+      await page.keyboard.press('v');
+      await page.mouse.click(x + 80, y + 30);
+    }
+    const was = await last();
+    await turn(30, false);
+    const now = await last();
+    const near = Math.hypot(mid(now)[0] - mid(was)[0], mid(now)[1] - mid(was)[1]);
+    check(`markup turn: ${name} turned about its middle`, (await degrees()) === 30 && near < 3 && Math.abs(now.h - was.h) > 15, JSON.stringify({ was, now, deg: await degrees() }));
+  }
+  // The rectangle again: by its line where it is seen, sized along its sides, 15° steps, straight.
+  await page.keyboard.press('v');
+  const [x, y] = at(0.2, 0.35);
+  await page.mouse.click(x + 80, y + 30);
+  const west = await handle('w');
+  const east = await handle('e');
+  await drag(east, [east[0] + 40 * Math.cos(Math.PI / 6), east[1] + 40 * Math.sin(Math.PI / 6)]);
+  const [w2, e2] = [await handle('w'), await handle('e')];
+  check('markup turn: a side pulled along itself, the other still', Math.hypot(w2[0] - west[0], w2[1] - west[1]) < 1.5 && Math.abs(Math.hypot(e2[0] - east[0], e2[1] - east[1]) - 40) < 1.5, JSON.stringify({ west, w2, east, e2 }));
+  await turn(20, true);
+  check('markup turn: Shift goes by 15°', (await degrees()) === 45, `${await degrees()}`);
+  await page.keyboard.press('Control+z');
+  check('markup turn: undo turns it back', (await degrees()) === 30, `${await degrees()}`);
+  await page.mouse.dblclick(...(await handle('turn')));
+  const straight = await degrees();
+  await page.keyboard.press('Control+z');
+  check('markup turn: a double-click stands it straight, undo gives it back', straight === 0 && (await degrees()) === 30, `${straight}`);
+  // A text, typed in turned.
+  await page.keyboard.press('t');
+  await page.mouse.click(...at(0.3, 0.65));
+  await page.keyboard.type('Breakout zone');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(100);
+  await turn(-40, false);
+  const words = await last();
+  await page.mouse.dblclick(...mid(words));
+  await page.waitForSelector('.mk-type', { timeout: 3000 });
+  const field = await page.locator('textarea.mk-type').boundingBox();
+  if (dir) await page.screenshot({ path: `${dir}/turn-typing.png` });
+  check('markup turn: a turned text is typed in where it stands', field.height > 60 && Math.hypot(field.x + field.width / 2 - mid(words)[0], field.y + field.height / 2 - mid(words)[1]) < 25, JSON.stringify({ field, words }));
+  await page.keyboard.type(' now');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(100);
+  check('markup turn: and stays turned', (await last()).words === 'Breakout zone now' && (await degrees()) === -40, JSON.stringify(await last()));
+  // A spotlight has a hole that turns.
+  await page.keyboard.press('s');
+  const [sx, sy] = at(0.55, 0.6);
+  await drag([sx, sy], [sx + 200, sy + 80]);
+  await turn(25, false);
+  check('markup turn: a spotlight turns', (await page.locator('#mk-spots rect[transform]').count()) === 1);
+  if (dir) await page.screenshot({ path: `${dir}/turn.png` });
+  const all = () => page.locator('.mk-art [transform]').evaluateAll((els) => els.map((e) => e.getAttribute('transform').match(/-?[\d.]+/)[0]));
+  const before = await all();
+  await page.waitForTimeout(600);
+  await page.reload();
+  await page.waitForTimeout(1500);
+  await start();
+  check('markup turn: kept through a reload', before.length === 6 && JSON.stringify(await all()) === JSON.stringify(before), JSON.stringify({ before, after: await all() }));
+  check('markup turn: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
 
 /** Markup's text: selected words in colours of their own. */
 async function markupWords(browser) {
@@ -3253,7 +3611,7 @@ async function markup(browser) {
   const of = (k) => s.marks.find((m) => m.kind === k);
   check('markup: Shift keeps a line level and an ellipse round', of('line').h < 8 && Math.abs(of('ellipse').w - of('ellipse').h) < 1, JSON.stringify([of('line'), of('ellipse')]));
   check('markup: text typed in place, two lines, letters no shortcut', /Breakout base, sales up/.test(of('text').words) && /hold$/.test(of('text').words) && of('text').h > 40, JSON.stringify(of('text')));
-  check('markup: Esc ends the typing, not the mode', s.layer && s.handles.length === 6, `${s.handles.length} handles`);
+  check('markup: Esc ends the typing, not the mode', s.layer && s.handles.length === 7, `${s.handles.length} handles`);
 
   // Selected: moved, sized by a corner, coloured, undone and redone.
   await tool('v');
@@ -3304,7 +3662,7 @@ async function markup(browser) {
   // The pictures: at their own scale, the marks where they are on screen, the toolbar and handles nowhere.
   await page.mouse.click(at('ellipse').x + at('ellipse').w / 2, at('ellipse').y + 2);
   s = await markupState(page);
-  check('markup: a mark is selected for the picture', s.handles.length === 8 || s.handles.length === 6, `${s.handles.length}`);
+  check('markup: a mark is selected for the picture', s.handles.length === 9 || s.handles.length === 7, `${s.handles.length}`);
   if (dir) await page.screenshot({ path: `${dir}/screen.png` });
   const hex = async (sel, attr) => (await page.locator(sel).first().getAttribute(attr)).match(/\w\w/g).map((v) => parseInt(v, 16));
   const barBox = await page.locator('.mk-bar').boundingBox();
@@ -3953,7 +4311,7 @@ async function tradeMarks(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

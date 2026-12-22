@@ -792,6 +792,11 @@ impl DrawingStyle {
         }
     }
 
+    /// How wide and how large its words are, as `other`'s.
+    pub fn sized_as(&mut self, other: &Self) {
+        (self.wrap, self.wrap_w, self.text_size) = (other.wrap, other.wrap_w, other.text_size);
+    }
+
     /// The width its text wraps at, when it wraps and is not in a box.
     pub fn wrap_px(&self) -> Option<f32> {
         self.wrap.then(|| self.wrap_w.unwrap_or(WRAP_PX))
@@ -1000,6 +1005,8 @@ impl Placed<'_> {
 pub fn handles(d: &Placed<'_>) -> Vec<(f32, f32)> {
     match d.shape.kind {
         DrawingKind::Brush => Vec::new(),
+        // Its words' own frame has them (`note_grips`).
+        DrawingKind::Text if text_box(d).is_some() => Vec::new(),
         DrawingKind::Long | DrawingKind::Short => match d.position_box() {
             Some((left, right, entry, stop, target)) => vec![(left, entry), (left, stop), (left, target), (right, entry)],
             None => d.points.clone(),
@@ -2045,7 +2052,7 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             }
         }
         (DrawingKind::Text, _, _) => {
-            if d.selected || d.draft {
+            if d.draft {
                 frame.vline(a.0, a.1 - 4.0, a.1 + 4.0, width, color);
             }
             let text = d.shape.label.clone().unwrap_or_default();
@@ -2451,6 +2458,20 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
     }
 
     if d.selected || d.ready {
+        if let Some((l, t, r, b)) = note_frame(d) {
+            frame.stroke_rect(l, t, r - l, b - t, 1.0, theme.drawing_selected);
+        }
+        if d.selected && !style.locked {
+            for (grip, (x, y)) in note_grips(d) {
+                if grip.y == 0 {
+                    frame.rect(x - 4.5, y - 4.5, 9.0, 9.0, theme.drawing_selected);
+                    frame.rect(x - 3.0, y - 3.0, 6.0, 6.0, theme.handle);
+                } else {
+                    frame.circle(x, y, 5.0, theme.drawing_selected);
+                    frame.circle(x, y, 3.5, theme.handle);
+                }
+            }
+        }
         for (i, p) in handles(d).into_iter().enumerate() {
             if square_handle(d.shape.kind, i) {
                 frame.rect(p.0 - 4.5, p.1 - 4.5, 9.0, 9.0, theme.drawing_selected);
@@ -2633,6 +2654,11 @@ pub fn glyph_px(size: f32, bold: bool) -> f32 {
 /// `(left, top, right, bottom)`, with their background's padding. For the
 /// text, a callout, a comment and a signpost; `None` with nothing written.
 pub fn text_box(d: &Placed<'_>) -> Option<(f32, f32, f32, f32)> {
+    note_box(d, false).map(|(b, _)| b)
+}
+
+/// `text_box`, and how wide its lines run; `full`: to the width they wrap at, which few of them reach.
+fn note_box(d: &Placed<'_>, full: bool) -> Option<((f32, f32, f32, f32), f32)> {
     let text = d.shape.label.as_deref().filter(|t| !t.trim().is_empty())?;
     let style = &d.shape.style;
     let (x, y) = *d.points.first()?;
@@ -2643,21 +2669,22 @@ pub fn text_box(d: &Placed<'_>) -> Option<(f32, f32, f32, f32)> {
             None => text.split('\n').map(String::from).collect(),
         }
     };
+    let least = style.wrap_px().filter(|_| full).unwrap_or(0.0);
     let block = |size: f32| {
         let l = lines(size);
-        (l.len() as f32, l.iter().map(|l| words_px(l, size, style.bold)).fold(0.0, f32::max))
+        (l.len() as f32, l.iter().map(|l| words_px(l, size, style.bold)).fold(least, f32::max))
     };
     match d.shape.kind {
         DrawingKind::Text => {
             let size = style.text_size.unwrap_or(12.0);
             let (n, w) = block(size);
-            Some((x, y - 2.0 - (n - 1.0) * (size + LINE_GAP) - size, x + 6.0 + w, y + 2.0))
+            Some(((x, y - 2.0 - (n - 1.0) * (size + LINE_GAP) - size, x + 6.0 + w, y + 2.0), w))
         }
         DrawingKind::Callout => {
             let (bx, by) = *d.points.get(1)?;
             let size = style.text_size.unwrap_or(10.0);
             let (n, w) = block(size);
-            Some((bx - 3.0, by - size / 2.0 - 2.0, bx + w + 3.0, by + (n - 1.0) * (size + LINE_GAP) + size / 2.0 + 2.0))
+            Some(((bx - 3.0, by - size / 2.0 - 2.0, bx + w + 3.0, by + (n - 1.0) * (size + LINE_GAP) + size / 2.0 + 2.0), w))
         }
         DrawingKind::Comment | DrawingKind::Signpost => {
             // One line, as the canvas draws it, or the lines it wraps to, up from its foot.
@@ -2667,9 +2694,76 @@ pub fn text_box(d: &Placed<'_>) -> Option<(f32, f32, f32, f32)> {
                 false => (1.0, words_px(text, size, style.bold)),
             };
             let (left, bottom) = if d.shape.kind == DrawingKind::Comment { (x, y - 10.0) } else { (x - w / 2.0, y - 30.0) };
-            Some((left - 3.0, bottom - (n - 1.0) * (size + LINE_GAP) - size - 4.0, left + w + 3.0, bottom))
+            Some(((left - 3.0, bottom - (n - 1.0) * (size + LINE_GAP) - size - 4.0, left + w + 3.0, bottom), w))
         }
         _ => None,
+    }
+}
+
+/// How far out of its words a note's frame stands, so that they can still be taken hold of between its grips.
+const FRAME_PAD: f32 = 5.0;
+
+/// How far a note's frame runs off the plot's right edge, where enough of it is on the plot to take hold of.
+fn off_plot(d: &Placed<'_>, l: f32, r: f32) -> f32 {
+    let edge = d.plot.right() - FRAME_PAD;
+    if l + 40.0 < edge { (r + FRAME_PAD - edge).max(0.0) } else { 0.0 }
+}
+
+/// The frame round a picked note's words: as wide as they wrap, its right side in reach where they run off the plot.
+pub fn note_frame(d: &Placed<'_>) -> Option<(f32, f32, f32, f32)> {
+    note_box(d, true).map(|((l, t, r, b), _)| (l - FRAME_PAD, t - FRAME_PAD, r + FRAME_PAD - off_plot(d, l, r), b + FRAME_PAD))
+}
+
+/// A side (`y` 0) or a corner of a note's frame: left or right of it, over or under it (−1, 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grip {
+    pub x: i8,
+    pub y: i8,
+}
+
+/// Where a note's frame is taken hold of: a side sets how wide its lines run, a corner how large its letters are.
+/// A callout's and a comment's left side stands where it was put.
+pub fn note_grips(d: &Placed<'_>) -> Vec<(Grip, (f32, f32))> {
+    let Some((l, t, r, b)) = note_frame(d) else { return Vec::new() };
+    let sides: &[i8] = if matches!(d.shape.kind, DrawingKind::Callout | DrawingKind::Comment) { &[1] } else { &[-1, 1] };
+    let at = |x: i8, y: i8| (if x < 0 { l } else { r }, match y { 0 => (t + b) / 2.0, 1 => b, _ => t });
+    sides.iter().flat_map(|x| [0, -1, 1].map(|y| (Grip { x: *x, y }, at(*x, y)))).collect()
+}
+
+/// A note as a grip of it was taken hold of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoteSize {
+    /// Its words' box, how wide its lines run, whether they wrap there, and its letters' size.
+    pub frame: (f32, f32, f32, f32),
+    pub width: f32,
+    pub wrap: bool,
+    pub size: f32,
+}
+
+/// The least and the most a note's letters are dragged to.
+const NOTE_LETTERS: (f32, f32) = (8.0, 200.0);
+
+pub fn note_size(d: &Placed<'_>, grip: Grip) -> Option<NoteSize> {
+    let (frame, width) = note_box(d, true)?;
+    // Taken by a right side brought in to the plot's edge, it is as wide as that to begin with.
+    let width = if grip == (Grip { x: 1, y: 0 }) { width - off_plot(d, frame.0, frame.2) } else { width };
+    let size = d.shape.style.text_size.unwrap_or(if d.shape.kind == DrawingKind::Text { 12.0 } else { 10.0 });
+    Some(NoteSize { frame, width, wrap: d.shape.style.wrap, size })
+}
+
+impl NoteSize {
+    /// The width to wrap at (none: a line as long as it is written) and the letters' size with `grip`
+    /// dragged by (`dx`, `dy`). `centred`: it widens to both sides at once.
+    pub fn dragged(&self, grip: Grip, dx: f32, dy: f32, centred: bool) -> (Option<f32>, f32) {
+        let out = f32::from(grip.x) * dx * if centred { 2.0 } else { 1.0 };
+        if grip.y == 0 {
+            return (Some((self.width + out).within((self.size * 2.0).max(20.0), 2000.0).round()), self.size);
+        }
+        // Along the frame's own diagonal, so that either way the pointer goes counts.
+        let (w, h) = (self.frame.2 - self.frame.0, self.frame.3 - self.frame.1);
+        let along = (out * w + f32::from(grip.y) * dy * h) / (w * w + h * h);
+        let size = (self.size * (1.0 + along)).within(NOTE_LETTERS.0, NOTE_LETTERS.1).round();
+        (self.wrap.then(|| (self.width * size / self.size).within(20.0, 2000.0).round()), size)
     }
 }
 

@@ -5,8 +5,20 @@
 import { Icon } from '../lib/icons';
 import { toast } from '../lib/toasts';
 import { addMarket, itemsOf, listOf, setList, watchPanels } from '../workspace/watch';
-import { tl } from '../lib/i18n';
+import { tl, tlf } from '../lib/i18n';
+import { symbolOf } from '../lib/markets';
 import { FlagMark } from './FlagMark';
+
+/** Alt+W: the market into the watchlist on screen, said either way. */
+export function addToWatchlist(market: string): void {
+  const all = watchPanels();
+  const to = all.find((p) => listOf(p)) ?? all[0];
+  if (!to) return void toast({ tone: 'warn', title: 'No watchlist open', body: 'Open a Watchlist panel first.' });
+  const had = all.some((p) => itemsOf(p).includes(market));
+  if (!had) addMarket(to, market);
+  const added = had || itemsOf(to).includes(market);
+  toast({ tone: added ? 'info' : 'warn', title: tlf(had ? '{0} is already in your watchlist' : added ? '{0} added to your watchlist' : '{0} not added: the list is full', symbolOf(market)) }, 3_000);
+}
 
 export default function WatchlistStar(props: { market: string }) {
   const listed = () => watchPanels().some((p) => itemsOf(p).includes(props.market));

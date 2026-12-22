@@ -1937,6 +1937,7 @@ function handle(msg: ToWorker): void {
       break;
     case 'selected':
       slot.engine.set_selected(msg.value ?? Number.NaN);
+      slot.engine.set_also(Float64Array.from(msg.also));
       break;
     case 'resetView':
       slot.engine.reset_view();
@@ -1955,7 +1956,8 @@ function handle(msg: ToWorker): void {
       slot.pointer(msg.kind, msg.x, msg.y, msg.button, msg.shift, msg.ctrl, msg.touch);
       break;
     case 'wheel':
-      slot.engine.wheel(msg.x, msg.y, msg.dx, msg.dy);
+      if (msg.focused) slot.engine.wheel_focused(msg.x, msg.y, msg.dx, msg.dy);
+      else slot.engine.wheel(msg.x, msg.y, msg.dx, msg.dy);
       // Alt held: every chart takes the zoom, each keeping its own offset from its newest bar.
       if (msg.all) {
         const spacing = slot.engine.bar_spacing();

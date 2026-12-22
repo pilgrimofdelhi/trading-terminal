@@ -5,6 +5,7 @@
  */
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { tl, tlx } from '../lib/i18n';
+import { MAC } from '../app/ui';
 import { tradeOn } from '../trade/present';
 import { Dialog } from './Dialog';
 import './help.css';
@@ -25,9 +26,11 @@ const SECTIONS: { id: string; title: string; rows: Row[]; trading?: boolean }[] 
     id: 'workspace',
     title: 'Workspace',
     rows: [
-      { what: 'Commands', keys: k('/', 'Ctrl K') },
+      { what: 'Commands: everything the terminal does, by name', keys: k('Ctrl K') },
       { what: 'This help', keys: k('?') },
       { what: 'Save the workspace now (it also saves itself)', keys: k('Ctrl S') },
+      { what: 'Your layouts', keys: k('.') },
+      { what: 'Next chart on screen, or the one before', keys: k('Tab', 'Shift Tab') },
       { what: 'Desktop 1 to 10: a layout and colours each, only the one on screen running', keys: k('Alt 1…9', 'Alt 0') },
       { what: 'Trade Plan, Account, Journal, Screener, Market Pulse (top bar): shown where they are, else beside the charts', keys: k('Alt Shift P', 'Alt Shift A', 'Alt Shift J', 'Alt Shift S', 'Alt Shift M') },
       { what: 'Close the drawer a top-bar section opened in', keys: k('Esc') },
@@ -42,12 +45,27 @@ const SECTIONS: { id: string; title: string; rows: Row[]; trading?: boolean }[] 
     title: 'Chart',
     rows: [
       { what: 'Search for a symbol', keys: k('a–z') },
-      { what: 'Shorter or longer timeframe', keys: k('←', '→') },
-      { what: 'Previous or next market in the watchlist, or the Signal list', keys: k('↑', '↓') },
-      { what: 'This chart alone over the layout, and back', keys: k('Alt ↵') },
+      { what: 'Type a timeframe: 15, 4h, 1D, 1W', keys: k('0–9', ',') },
+      { what: 'Shorter or longer timeframe', keys: k('Shift ←', 'Shift →') },
+      { what: 'Move the chart one bar back or on', keys: k('←', '→') },
+      { what: 'Move the chart further', keys: k('Ctrl ←', 'Ctrl →') },
+      { what: 'Zoom in or out', keys: k('Ctrl ↑', 'Ctrl ↓') },
+      { what: 'Add an indicator', keys: k('/') },
+      { what: 'Go to a date', keys: k('Alt G') },
+      { what: 'Previous or next market in the watchlist, or the Signal list', keys: k('↑', '↓', 'Space') },
+      { what: 'This chart alone over the layout, and back', keys: k('Alt ↵'), mouse: 'Alt + click, or double-click' },
+      { what: 'Fold a lower pane shut, or open', mouse: 'Ctrl + double-click it' },
+      { what: 'Add this market to your watchlist', keys: k('Alt W') },
       { what: 'Reset the chart view', keys: k('Alt R') },
       { what: 'Price scale upside down, and back', keys: k('Alt I') },
+      { what: 'Logarithmic price scale, and back', keys: k('Alt L') },
+      { what: 'Percent price scale, and back', keys: k('Alt P') },
+      { what: 'Copy a 4K picture of the chart', keys: k('Alt S', 'Alt K') },
+      { what: 'Save that picture as a file', keys: k('Alt Shift K') },
+      { what: 'Take an indicator off the chart', mouse: 'middle-click its name' },
       { what: 'Zoom time', mouse: 'wheel' },
+      { what: 'Zoom time about the pointer', mouse: 'Ctrl + wheel' },
+      { what: 'Scroll the chart back or on', mouse: 'Shift + wheel' },
       { what: 'Zoom time on every chart at once', mouse: 'Alt + wheel' },
       { what: 'Back to your default zoom and offset (set in the chart menu)', mouse: 'double-click the time axis' },
       { what: 'Pan time; up or down moves the price', mouse: 'drag' },
@@ -61,21 +79,30 @@ const SECTIONS: { id: string; title: string; rows: Row[]; trading?: boolean }[] 
     id: 'drawing',
     title: 'Drawing',
     rows: [
-      { what: 'Trendline, horizontal level, ray, cross', letters: { mod: 'Alt', list: ['T', 'H', 'J', 'X'] } },
-      { what: 'Parallel channel, fib, note, measure', letters: { mod: 'Alt', list: ['C', 'F', 'N', 'M'] } },
-      { what: 'Long, short, brush, path', letters: { mod: 'Alt', list: ['L', 'S', 'B', 'P'] } },
-      { what: 'Magnet: off, weak, strong', keys: k('Alt G') },
-      { what: 'Hold for a weak magnet while drawing, when it is off', keys: k('Ctrl') },
-      { what: 'Keep a line level while drawing or dragging it', keys: k('Shift') },
+      { what: 'Duplicate a drawing, text or mark: the copy comes with the pointer', mouse: 'Ctrl + drag it' },
+      { what: 'Pick several drawings, to move, copy or delete together', mouse: 'Ctrl + click each, or Ctrl + drag a box round them' },
+      { what: 'Copy the picked drawings, and paste them', keys: k('Ctrl C', 'Ctrl V') },
+      { what: 'Move the picked drawing a little', keys: k('←', '→', '↑', '↓') },
+      { what: 'Move a drawing straight along or straight up and down', mouse: 'drag it, then hold Shift' },
+      { what: 'Trendline, horizontal level, vertical line, cross', letters: { mod: 'Alt', list: ['T', 'H', 'V', 'C'] } },
+      { what: 'Horizontal ray, fib, text, measure', letters: { mod: 'Alt', list: ['J', 'F', 'N', 'M'] } },
+      { what: 'Long (up), short (down), brush, path', letters: { mod: 'Alt', list: ['U', 'D', 'B', 'O'] } },
+      { what: 'Rectangle; parallel channel', keys: k('Alt Shift R', 'Alt Shift C') },
+      { what: 'Measure between two points, no tool needed', mouse: 'Shift + click, or Shift + drag' },
+      { what: 'Magnet: off, weak, strong', keys: k('Alt Shift G') },
+      { what: 'Hold to turn the magnet on, or off when it is on, while placing a point', keys: k('Ctrl') },
+      { what: 'Hold for a level or 45° line, a square or a circle', keys: k('Shift') },
+      { what: 'Hide the drawings, and show them again', keys: k('Ctrl Alt H') },
       { what: 'Undo the last drawing change', keys: k('Ctrl Z') },
       { what: 'Redo', keys: k('Ctrl Shift Z', 'Ctrl Y') },
       { what: 'Cancel the tool, or deselect', keys: k('Esc') },
-      { what: 'Remove the selected drawing', keys: k('Delete') },
+      { what: 'Remove what is picked', keys: k('Delete') },
+      { what: 'Remove any drawing', mouse: 'middle-click it' },
       { what: 'Finish a path', keys: k('Enter') },
       { what: 'Finish a path', mouse: 'double-click' },
       { what: 'A drawing’s settings: style, text, coordinates, visibility', mouse: 'double-click it' },
-      { what: 'Copy a 4K picture of the chart (with Shift: save the file)', keys: k('Alt K') },
       { what: 'Hide the top and bottom bars for a quiet screen, and show them again', keys: k('Alt Shift H') },
+      { what: 'Turn a mark of Mark up: a box, an ellipse, a text or a stroke (Shift: 15° at a time; double-click: straight)', mouse: 'drag its round handle' },
       { what: 'Mark up: draw and write over the whole workspace, for its picture', keys: k('Alt Shift D') },
     ],
   },
@@ -83,7 +110,7 @@ const SECTIONS: { id: string; title: string; rows: Row[]; trading?: boolean }[] 
     id: 'alerts',
     title: 'Alerts',
     rows: [
-      { what: 'A crossing alert at the price under the pointer', mouse: 'clock by the price axis' },
+      { what: 'A crossing alert at the price under the pointer', keys: k('Alt A'), mouse: 'clock by the price axis' },
       { what: 'An alert’s name, and delete', mouse: 'hover its line' },
       { what: 'Move an alert to another price', mouse: 'drag its line' },
       { what: 'Every alert: restart, edit, delete; the Log lists each trigger', mouse: 'Alerts panel' },
@@ -104,6 +131,7 @@ const SECTIONS: { id: string; title: string; rows: Row[]; trading?: boolean }[] 
       { what: 'Sort by a column: largest first, smallest first, your own order', mouse: 'click its head' },
       { what: 'Pick rows: one more, or a run of them', mouse: 'Ctrl-click or Shift-click' },
       { what: 'With the list focused — pick more rows up or down', keys: k('Shift ↑', 'Shift ↓') },
+      { what: 'Next or previous market', keys: k('Space', 'Shift Space') },
       { what: 'Open the row in the linked chart', keys: k('↵') },
       { what: 'Flag the picked rows: red, blue, green, orange, purple, cyan, pink; or unflag', keys: k('1…7', '0') },
       { what: 'Flag with the colour used last, or unflag', keys: k('Alt ↵') },
@@ -155,6 +183,10 @@ const SECTIONS: { id: string; title: string; rows: Row[]; trading?: boolean }[] 
   },
 ];
 
+/** On a Mac: its own keys' names, on the caps and in what is done with the mouse. */
+const cap = (key: string) => (MAC ? ({ Ctrl: '⌘', Alt: '⌥', Shift: '⇧' }[key] ?? key) : key);
+const said = (mouse: string) => (MAC ? mouse.replaceAll('Ctrl', 'Cmd').replaceAll('Alt', 'Option') : mouse);
+
 function Keys(props: { row: Row }) {
   return (
     <span class="hk-keys">
@@ -166,7 +198,7 @@ function Keys(props: { row: Row }) {
                 <span class="hk-or">{tl('or')}</span>
               </Show>
               <span class="hk-combo">
-                <For each={combo}>{(key) => <kbd class="hk-cap">{key}</kbd>}</For>
+                <For each={combo}>{(key) => <kbd class="hk-cap">{cap(key)}</kbd>}</For>
               </span>
             </>
           )}
@@ -175,7 +207,7 @@ function Keys(props: { row: Row }) {
       <Show when={props.row.letters}>
         {(l) => (
           <span class="hk-combo">
-            <kbd class="hk-cap">{l().mod}</kbd>
+            <kbd class="hk-cap">{cap(l().mod)}</kbd>
             <span class="hk-plus">+</span>
             <For each={l().list}>
               {(c, i) => (
@@ -190,7 +222,7 @@ function Keys(props: { row: Row }) {
           </span>
         )}
       </Show>
-      <Show when={props.row.mouse}>{(m) => <span class="hk-mouse">{tl(m())}</span>}</Show>
+      <Show when={props.row.mouse}>{(m) => <span class="hk-mouse">{said(tl(m()))}</span>}</Show>
     </span>
   );
 }
@@ -207,7 +239,7 @@ export function Help(props: { onClose(): void }) {
       .filter((s) => section() === 'all' || s.id === section())
       .map((s) => ({
         ...s,
-        rows: words.length ? s.rows.filter((r) => words.every((w) => `${text(s.title)} ${text(r.what)} ${text(r.mouse)} ${(r.keys ?? []).flat().join(' ')} ${r.letters ? r.letters.mod + r.letters.list.join('') : ''}`.toLowerCase().includes(w))) : s.rows,
+        rows: words.length ? s.rows.filter((r) => words.every((w) => `${text(s.title)} ${text(r.what)} ${text(r.mouse)} ${said(r.mouse ?? '')} ${(r.keys ?? []).flat().join(' ')} ${r.letters ? r.letters.mod + r.letters.list.join('') : ''}`.toLowerCase().includes(w))) : s.rows,
       }))
       .filter((s) => s.rows.length);
   });

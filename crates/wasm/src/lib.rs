@@ -442,6 +442,16 @@ impl ChartEngine {
         self.chart.wheel(self.chart.chart_x(x), y, dx, dy)
     }
 
+    /// `wheel` with Ctrl or Cmd held: the zoom keeps the bars under the pointer.
+    pub fn wheel_focused(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        self.chart.wheel_focused(self.chart.chart_x(x), y, dx, dy)
+    }
+
+    /// The drawings picked besides the selected one.
+    pub fn set_also(&mut self, ids: &[f64]) {
+        self.chart.set_also(ids.iter().map(|id| *id as i64).collect());
+    }
+
     pub fn key(&mut self, key: &str) -> bool {
         self.chart.key(key)
     }
@@ -520,6 +530,35 @@ impl ChartEngine {
                         set(&o, "id", id as f64);
                         let list: Array = points.iter().map(|p| JsValue::from(js::point(p.time, p.price))).collect();
                         set(&o, "points", list);
+                    }
+                    Event::DrawingsMoved { list, copy, nudged } => {
+                        set(&o, "type", "drawingsMoved");
+                        set(&o, "copy", copy);
+                        set(&o, "nudged", nudged);
+                        let rows: Array = list
+                            .into_iter()
+                            .map(|(id, points)| {
+                                let row = Object::new();
+                                set(&row, "id", id as f64);
+                                let anchors: Array = points.iter().map(|p| JsValue::from(js::point(p.time, p.price))).collect();
+                                set(&row, "points", anchors);
+                                row
+                            })
+                            .collect();
+                        set(&o, "list", rows);
+                    }
+                    Event::AlsoPicked(ids) => {
+                        set(&o, "type", "alsoPicked");
+                        let list: Array = ids.into_iter().map(|id| JsValue::from(id as f64)).collect();
+                        set(&o, "ids", list);
+                    }
+                    Event::NoteSized { id, points, wrap, size } => {
+                        set(&o, "type", "noteSized");
+                        set(&o, "id", id as f64);
+                        let list: Array = points.iter().map(|p| JsValue::from(js::point(p.time, p.price))).collect();
+                        set(&o, "points", list);
+                        set(&o, "wrap", opt(wrap.map(f64::from)));
+                        set(&o, "size", f64::from(size));
                     }
                     Event::EditRequested(id) => {
                         set(&o, "type", "editRequested");

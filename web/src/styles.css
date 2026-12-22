@@ -412,6 +412,10 @@ button:has(> svg) > span, .venue-name, .sig-score .div { text-box: trim-both cap
 .backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-start; justify-content: center; padding: 8vh 16px 16px; background: color-mix(in oklab, var(--bg) 82%, transparent); }
 .dialog { display: flex; flex-direction: column; width: 100%; max-width: 780px; max-height: 80vh; border: 1px solid var(--border); background: var(--surface); box-shadow: 0 16px 48px var(--shade, #000c); }
 .dialog.narrow { max-width: 420px; }
+.jump-body { display: flex; flex-direction: column; gap: 8px; padding: 14px; }
+.jump-body input.q { flex: none; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius, 4px); font-size: 1rem; }
+.jump-body input.q:focus-visible { border-color: var(--primary); }
+.jump-body .err { color: var(--bear); }
 .dialog.medium { max-width: 620px; }
 .dialog > header { display: flex; align-items: center; flex: none; min-height: 28px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
 .dialog > header .title { padding: 0 8px; }

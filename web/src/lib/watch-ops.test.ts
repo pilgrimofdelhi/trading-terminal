@@ -159,3 +159,8 @@ Deno.test('a menu item acts on the menu as it was, though closing it ends what i
   closeThen(() => null, () => {}, (at) => none.push(at))();
   assertEquals(none, []);
 });
+
+Deno.test('Space walks the list down, with Shift up, as on TradingView', () => {
+  assertEquals(key(' '), { kind: 'step', step: 1, extend: false });
+  assertEquals(key(' ', { shiftKey: true }), { kind: 'step', step: -1, extend: false });
+});

@@ -9,7 +9,7 @@
 import { createSignal, For, Show } from 'solid-js';
 import { pointerDrag } from '../lib/drag';
 import { useDismiss } from '../lib/dismiss';
-import { armedTool, chartView, cycleMagnet, layersOpen, magnet, setArmedTool, setChartView, setLayersOpen, TOOL_KEYS, type ChartController, type ChartView, type MagnetMode } from '../app/ui';
+import { armedTool, chartView, cycleMagnet, layersOpen, magnet, setArmedTool, setChartView, setLayersOpen, toolKey, type ChartController, type ChartView, type MagnetMode } from '../app/ui';
 import { Icon, type IconName } from '../lib/icons';
 import { tl, tlf } from '../lib/i18n';
 import { readJson, readPref, writePref } from '../lib/prefs';
@@ -96,10 +96,10 @@ export const TOOLS: { kind: string; icon: IconName; title: string }[] = [
 
 /** The tool's name with its Alt shortcut: `Trendline (Alt+T) — click the two ends…`. */
 const toolTip = (t: { kind: string; title: string }): string => {
-  const key = Object.entries(TOOL_KEYS).find(([, kind]) => kind === t.kind)?.[0];
+  const key = toolKey(t.kind);
   if (!key) return t.title;
   const [name, ...rest] = t.title.split(' — ');
-  return [`${name} (Alt+${key.slice(3)})`, ...rest].join(' — ');
+  return [`${name} (${key})`, ...rest].join(' — ');
 };
 
 /** Each group's tool last picked, which its rail button shows and arms. */
@@ -110,12 +110,6 @@ const showIn = (group: string, kind: string) => {
   const next = { ...shown(), [group]: kind };
   setShown(next);
   writePref('railShown', JSON.stringify(next));
-};
-
-/** The tool's Alt shortcut, `Alt+T`, if it has one. */
-export const toolKey = (kind: string): string | undefined => {
-  const key = Object.entries(TOOL_KEYS).find(([, k]) => k === kind)?.[0];
-  return key ? `Alt+${key.slice(3)}` : undefined;
 };
 
 /** The tool's own name, the words before its description. */
@@ -136,9 +130,9 @@ export const showFavsOnChart = (on: boolean) => {
 };
 
 export const MAGNET_TIP: Record<MagnetMode, string> = {
-  off: 'Magnet off (Alt+G) — click for a weak magnet, or hold Ctrl while drawing for one',
-  weak: 'Weak magnet (Alt+G) — anchors near a bar take its open, high, low or close; elsewhere a whole tick. Click for strong',
-  strong: 'Strong magnet (Alt+G) — anchors always take the nearest open, high, low or close. Click to turn it off',
+  off: 'Magnet off (Alt+Shift+G) — click for a weak magnet, or hold Ctrl while drawing for one',
+  weak: 'Weak magnet (Alt+Shift+G) — anchors near a bar take its open, high, low or close; elsewhere a whole tick. Click for strong',
+  strong: 'Strong magnet (Alt+Shift+G) — anchors always take the nearest open, high, low or close. Click to turn it off',
 };
 
 /** `target`: the chart the undo, delete and clear act on — its own, or the one in use. */
