@@ -566,6 +566,22 @@ pub const RULES: &[(&str, &str, &str, &str, Rule)] = &[
 /// Screens that say nothing for buying: left out of the Top Picks' count.
 pub const BEARISH: &[&str] = &["burst4-down", "gap-down", "losers", "rsi-overbought", "rsi-oversold", "low52", "death-cross"];
 
+/// The screens a stock can be in during the session only because the day is young:
+/// their rules put a ceiling on today's own range or volume, and both only grow until
+/// the close. The rest ask for a price (which moves all day, close or not) or for at
+/// least so much volume (once met, a fact).
+///
+/// - `nr7`, `inside-day`, `anticipation`: today's range narrow or inside yesterday's.
+/// - `tight-range`, `flat-base`: today's range is one of the days held within 6% or 15%.
+/// - `vcp`, `htf`, `bull-flag`: average volume, today's with it, quiet against the base's or the pole's.
+/// - `top-picks`: "Setup" pays for a tight ten days (today's range so far among them, up to
+///   about 2 points of 100), "Demand" weighs today's volume so far with the up or down days',
+///   the Burst tag reads NR7 and inside days, and "Screens" counts the screens above.
+///
+/// Checked against every rule by a test (`only_the_early_screens_are_met_by_a_young_day`).
+/// The delivery screens are empty until NSE's evening file, as on a provisional day.
+pub const EARLY: &[&str] = &["top-picks", "anticipation", "vcp", "htf", "bull-flag", "flat-base", "tight-range", "inside-day", "nr7"];
+
 /// The 14-day average true range.
 pub fn atr(s: &[Bar]) -> Option<f64> {
     let n = s.len();
