@@ -16,7 +16,7 @@ export const TOOL_STEPS: Record<string, string> = {
   extended: 'Extended line: click two points on it · right-click or esc cancels',
   angle: 'Trend angle: click the first point, then the second · right-click or esc cancels',
   arrow: 'Arrow: click where it starts, then where it points · right-click or esc cancels',
-  marker: 'Arrow marker: click where it starts, then where it points · right-click or esc cancels',
+  marker: 'Arrow marker: click where it starts, then where it points (the longer, the wider); double-click it to write on it · right-click or esc cancels',
   markup: 'Arrow mark up: click under the bar',
   markdown: 'Arrow mark down: click over the bar',
   callout: 'Callout: click what it is about, then where the note goes · right-click or esc cancels',

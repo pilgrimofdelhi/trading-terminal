@@ -58,7 +58,7 @@ const MARK_KINDS = new Set(['barspattern', 'marker', 'markup', 'markdown', 'pric
 /** Where a kind's text sits before an alignment is chosen, as the engine has it
  *  (`text_default`): none for a kind whose text takes no alignment. */
 const ALONG = new Set(['trendline', 'channel', 'regression', 'flat', 'disjoint', 'pitchfork', 'schiff', 'mschiff', 'fibfan', 'gannbox', 'gannfan']);
-const MIDDLE = new Set(['rotrect', 'disk', 'ellipse', 'triangle', 'arc', 'curve', 'dcurve', 'fib', 'fibext']);
+const MIDDLE = new Set(['marker', 'rotrect', 'disk', 'ellipse', 'triangle', 'arc', 'curve', 'dcurve', 'fib', 'fibext']);
 const textPlace = (kind: string): [string, string] | null =>
   kind === 'vertical' ? ['top', 'right'] : ALONG.has(kind) ? ['top', 'center'] : MIDDLE.has(kind) ? ['middle', 'center'] : ['rect', 'measure', 'horizontal', 'cross', 'ray'].includes(kind) ? ['top', 'left'] : null;
 const SHAPE_KINDS = new Set(['rotrect', 'disk', 'ellipse', 'triangle', 'regression', 'flat', 'disjoint', 'pitchfork', 'schiff', 'mschiff', 'gannbox', 'xabcd', 'cypher', 'headshoulders', 'abcd', 'tripattern', 'threedrives', 'timecycles']);
@@ -85,7 +85,7 @@ export function DrawingSettings(props: {
   const [label, setLabelState] = createSignal<string | null>(original.label);
   const [points, setPointsState] = createSignal<DrawingPoint[]>(original.points);
   const tabs: Tab[] = isPosition(kind) ? ['inputs', 'style', 'visibility'] : STUDY_KINDS.has(kind) ? ['inputs', 'style', 'coordinates', 'visibility'] : kind === 'text' ? ['style', 'coordinates', 'visibility'] : ['style', 'text', 'coordinates', 'visibility'];
-  const [tab, setTab] = createSignal<Tab>(tabs[0]!);
+  const [tab, setTab] = createSignal<Tab>(kind === 'marker' ? 'text' : tabs[0]!);
   const [templateMenu, setTemplateMenu] = createSignal<true | null>(null);
   useDismiss(templateMenu, () => setTemplateMenu(null));
 
@@ -374,7 +374,7 @@ export function DrawingSettings(props: {
 
         <Show when={tab() === 'text'}>
           <SettingRow label="Text">
-            <ColorField value={str('textColor', str('color', '#2962ff'))} onChange={(v) => set('textColor', v)} />
+            <ColorField value={str('textColor', kind === 'marker' ? '#ffffff' : str('color', '#2962ff'))} onChange={(v) => set('textColor', v)} />
             <SizeSelect value={num('textSize', 11)} onChange={(v) => set('textSize', v)} />
             <Faces flag={flag} set={set} />
           </SettingRow>
@@ -387,7 +387,7 @@ export function DrawingSettings(props: {
               </SettingRow>
             )}
           </Show>
-          <Wrap flag={flag} num={num} set={set} box={kind === 'rect' || kind === 'measure' || MIDDLE.has(kind)} />
+          <Wrap flag={flag} num={num} set={set} box={kind === 'rect' || kind === 'measure' || (MIDDLE.has(kind) && kind !== 'marker')} />
         </Show>
 
         <Show when={tab() === 'coordinates'}>

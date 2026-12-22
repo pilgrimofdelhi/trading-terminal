@@ -6,8 +6,7 @@
  *
  * Fills are asked for once a company however many charts show it, again a
  * moment after a paper order fills or a position changes, and once a minute
- * while the market trades (a Dhan fill, or paper with the BUY and SELL buttons
- * off). A browser the server refuses is not asked for again.
+ * while the market trades (a Dhan fill). A browser the server refuses is not asked for again.
  */
 import { createEffect, createRoot, createSignal, on } from 'solid-js';
 import { paperOrders, paperPositions } from '../trade/paper-lines';

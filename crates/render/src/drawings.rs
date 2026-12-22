@@ -1531,7 +1531,7 @@ pub fn text_default(kind: DrawingKind) -> (u8, u8) {
     match kind {
         K::Vertical => (0, 2),
         K::Trendline | K::Channel | K::Regression | K::Flat | K::Disjoint | K::Pitchfork | K::Schiff | K::ModSchiff | K::FibFan | K::GannBox | K::GannFan => (0, 1),
-        K::Disk | K::Ellipse | K::Triangle | K::RotRect | K::Arc | K::Curve | K::DCurve => (1, 1),
+        K::Disk | K::Ellipse | K::Triangle | K::RotRect | K::Arc | K::Curve | K::DCurve | K::Marker => (1, 1),
         _ => (0, 0),
     }
 }
@@ -1779,6 +1779,57 @@ fn end_dir(pts: &[(f32, f32)], reach: f32) -> Option<((f32, f32), (f32, f32))> {
         }
     }
     back.map(|b| (b, tip))
+}
+
+/// An arrow marker's neck, where its body meets its head, and its barbs, a little further back: how far along
+/// it they are and how far out to a side, as parts of its length. All of it grows with its length.
+const NECK: (f32, f32) = (0.775, 0.075);
+const BARB: (f32, f32) = (0.745, 0.154);
+
+/// The arrow marker from `a` to its tip at `b`, widening from a point: its tail, a side's neck and barb, its
+/// tip, and the other side's barb and neck.
+fn marker_outline(a: (f32, f32), b: (f32, f32)) -> [(f32, f32); 6] {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let at = |(along, out): (f32, f32), side: f32| (a.0 + dx * along - dy * out * side, a.1 + dy * along + dx * out * side);
+    [a, at(NECK, 1.0), at(BARB, 1.0), b, at(BARB, -1.0), at(NECK, -1.0)]
+}
+
+/// Where an arrow marker's words go, and whether that is on it: turned along it and never upside down, on the
+/// broad part of its body where they fit there, else over it. An alignment chosen puts them there instead.
+fn marker_text(a: (f32, f32), b: (f32, f32), lines: &[String], size: f32, style: &DrawingStyle, plot: Rect) -> Option<(TextPlace, bool)> {
+    let len = (b.0 - a.0).hypot(b.1 - a.1);
+    let w = lines.iter().map(|l| words_px(l, size, style.bold)).fold(0.0, f32::max);
+    let high = lines.len() as f32 * (size + LINE_GAP);
+    let chosen = style.text_v.is_some() || style.text_h.is_some();
+    // From where the body is as thick as the words are high, to where the head narrows to that.
+    let from = high * NECK.0 / (2.0 * NECK.1);
+    let to = len - high * (1.0 - BARB.0) / (2.0 * BARB.1);
+    let fits = to - from >= w + 4.0;
+    if fits && !chosen {
+        let k = (from + to) / 2.0 / len;
+        let at = (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
+        let on = along_line(a, b, 1, 1, Rect { x: -1e6, y: -1e6, w: 2e6, h: 2e6 })?;
+        return Some((TextPlace { x: at.0, y: at.1, ..on }, true));
+    }
+    let (v, h) = if chosen { (style.text_v.unwrap_or(1), style.text_h.unwrap_or(1)) } else { (0, 1) };
+    let mut at = along_line(a, b, v, h, plot)?;
+    if v == 1 {
+        return Some((at, true));
+    }
+    // Clear of the body, and of the head where they reach it.
+    let reach = if h == 1 { 0.5 + w / 2.0 / len } else { 1.0 };
+    let out = len * if reach > BARB.0 { BARB.1 } else { NECK.1 * reach / NECK.0 };
+    let side = if v == 0 { out } else { -out };
+    at.x += at.dir.1 * side;
+    at.y -= at.dir.0 * side;
+    Some((at, false))
+}
+
+/// A see-through colour as it looks on `under`.
+fn over(c: Color, under: Color) -> Color {
+    let k = f32::from(c.a) / 255.0;
+    let mix = |a: u8, b: u8| (f32::from(a) * k + f32::from(b) * (1.0 - k)).round() as u8;
+    Color { r: mix(c.r, under.r), g: mix(c.g, under.g), b: mix(c.b, under.b), a: 255 }
 }
 
 /// The heads a line's ends ask for: its first point's (left) and its last's (right).
@@ -2194,19 +2245,28 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             }
         }
         (DrawingKind::Marker, Some(b), _) => {
-            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-            let len = dx.hypot(dy);
+            let len = (b.0 - a.0).hypot(b.1 - a.1);
             if len > 1.0 {
-                let (ux, uy) = (dx / len, dy / len);
-                let head = (10.0 + width * 2.0).min(len);
-                let half = 2.0 + width;
-                let base = (b.0 - ux * head, b.1 - uy * head);
-                let (nx, ny) = (-uy, ux);
-                let q = |p: (f32, f32), w: f32| ((p.0 + nx * w, p.1 + ny * w), (p.0 - nx * w, p.1 - ny * w));
-                let ((a1, a2), (b1, b2), (h1, h2)) = (q(a, half), q(base, half), q(base, head * 0.6));
-                frame.triangle(a1, a2, b1, color);
-                frame.triangle(b1, a2, b2, color);
-                frame.triangle(b, h1, h2, color);
+                let [tail, n1, h1, tip, h2, n2] = marker_outline(a, b);
+                let see_through = color.a < 255;
+                frame.pen(see_through, |frame| {
+                    for (p, q, r) in [(tail, n1, n2), (n1, tip, n2), (n1, h1, tip), (n2, tip, h2)] {
+                        frame.triangle(p, q, r, color);
+                    }
+                });
+                // Its edge drawn over it: its corners round, and on a see-through one a rim a little deeper.
+                frame.pen(see_through, |frame| frame.stroke(&[tail, n1, h1, tip, h2, n2, tail], (len * 0.012).clamp(1.0, 5.0), color));
+                if let Some(text) = d.shape.label.as_deref().filter(|t| !t.trim().is_empty()) {
+                    let lines = match line_w {
+                        Some(w) => wrap_lines(text, w, font, style.bold),
+                        None => text.split('\n').map(String::from).collect(),
+                    };
+                    let at = marker_text(a, b, &lines, font, style, plot);
+                    if let Some((at, inside)) = at {
+                        let ink = style.text_color.unwrap_or(if inside { over(color, theme.background).contrast_text() } else { color.with_alpha(255) });
+                        text_block(frame, at.x, at.y, &lines, ink, at.align, at.baseline, font, style.text_bg, Some(plot), at.dir, face);
+                    }
+                }
             }
         }
         (DrawingKind::PriceNote | DrawingKind::Callout, Some(b), _) => {
@@ -2744,9 +2804,16 @@ pub fn distance(d: &Placed<'_>, cursor: (f32, f32), plot: Rect) -> f32 {
             };
             ((cursor.0 - at.0).hypot(cursor.1 - at.1) - 12.0).max(0.0)
         }
-        DrawingKind::Marker | DrawingKind::PriceNote | DrawingKind::Callout if d.points.len() >= 2 => {
+        DrawingKind::Marker if d.points.len() >= 2 => {
+            let o = marker_outline(d.points[0], d.points[1]);
+            let edges = || o.iter().zip(o.iter().cycle().skip(1));
+            // Inside where a line from the pointer to the right crosses its edge an odd number of times.
+            let crossed = edges().filter(|(p, q)| (p.1 > cursor.1) != (q.1 > cursor.1) && cursor.0 < p.0 + (cursor.1 - p.1) / (q.1 - p.1) * (q.0 - p.0)).count();
+            if crossed % 2 == 1 { 0.0 } else { edges().map(|(p, q)| distance_to_segment(cursor, *p, *q)).fold(f32::INFINITY, f32::min) }
+        }
+        DrawingKind::PriceNote | DrawingKind::Callout if d.points.len() >= 2 => {
             let (a, b) = (d.points[0], d.points[1]);
-            let tag = if kind == DrawingKind::Marker { f32::INFINITY } else { ((cursor.0 - b.0).hypot(cursor.1 - b.1) - 16.0).max(0.0) };
+            let tag = ((cursor.0 - b.0).hypot(cursor.1 - b.1) - 16.0).max(0.0);
             let tag = tag.min(text_box(d).map_or(f32::INFINITY, |bx| box_distance(cursor, bx)));
             distance_to_segment(cursor, a, b).min(tag)
         }
@@ -2834,6 +2901,33 @@ mod tests {
         // Its origin scrolled off the left: from the plot's edge.
         let off = along_line((-300.0, y), (PLOT.right(), y), 0, 0, PLOT).unwrap();
         assert_eq!(off.x, 6.0);
+    }
+
+    #[test]
+    fn an_arrow_marker_widens_with_its_length_and_is_held_by_its_body() {
+        let wide = |len: f32| {
+            let o = marker_outline((0.0, 0.0), (len, 0.0));
+            (o[2].1 - o[4].1).abs()
+        };
+        assert!((wide(400.0) - 4.0 * wide(100.0)).abs() < 0.01 && wide(100.0) > 30.0, "four times as long, four times as wide");
+        let o = marker_outline((10.0, 10.0), (110.0, 60.0));
+        assert_eq!((o[0], o[3]), ((10.0, 10.0), (110.0, 60.0)), "from the first point, its tip at the second");
+    }
+
+    #[test]
+    fn an_arrow_marker_s_words_are_on_it_where_they_fit_and_over_it_where_not() {
+        let style = DrawingStyle::default();
+        let words = ["Buy zone".to_string()];
+        let at = |a, b| marker_text(a, b, &words, 14.0, &style, PLOT).unwrap();
+        let (on, inside) = at((20.0, 200.0), (380.0, 200.0));
+        assert!(inside && on.y == 200.0 && on.x > 200.0 && on.x < 330.0, "on the broad part of its body");
+        // Pointing left, still read from left to right.
+        let (back, inside) = at((380.0, 200.0), (20.0, 200.0));
+        assert!(inside && back.dir.0 > 0.99 && back.x < 200.0);
+        let (over, inside) = at((100.0, 200.0), (160.0, 200.0));
+        assert!(!inside && over.y < 200.0 - 60.0 * BARB.1, "a short one's words are clear of it");
+        let below = DrawingStyle::from_pairs([("textV", "bottom")]);
+        assert!(marker_text((20.0, 200.0), (380.0, 200.0), &words, 14.0, &below, PLOT).is_some_and(|(p, inside)| !inside && p.y > 200.0));
     }
 
     #[test]
