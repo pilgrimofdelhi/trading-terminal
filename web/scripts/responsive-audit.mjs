@@ -430,7 +430,19 @@ const SCENES = [
     await page.locator('.cpop .cp-add').click();
     await page.waitForTimeout(400);
   }, { doc: workspaceWith({ type: 'chart', _doc: { colours: ['#e040fb', '#00e676', '#ff6d00', '#ffffff', '#000000', '#2962ff', '#f23645', '#089981', '#ffeb3b', '#9c27b0', '#00bcd4'] } }), check: pickerOnScreen }],
-  // The info box's fields from the gear on its legend row: a bottom sheet on a phone, the box shrunk beside it.
+  // An indicator's settings, the window with the most in it: its Inputs, then its Style.
+  ['study-inputs', '.ind-settings', async (page) => {
+    await page.locator('.chartcol .legend .layer', { hasText: 'Pocket Pivot Volume' }).first().locator('button[aria-label="Settings"]').click({ timeout: 6000, force: true });
+    await page.waitForSelector('.ind-settings .drow', { timeout: 6000 });
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart', legendShut: false, studies: 'fx-tradoor.ppv' }) }],
+  ['study-style', '.ind-settings', async (page) => {
+    await page.locator('.chartcol .legend .layer', { hasText: 'Pocket Pivot Volume' }).first().locator('button[aria-label="Settings"]').click({ timeout: 6000, force: true });
+    await page.waitForSelector('.ind-settings .drow', { timeout: 6000 });
+    await page.locator('.ind-settings [role=tab]', { hasText: 'Style' }).click();
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart', legendShut: false, studies: 'fx-tradoor.ppv' }) }],
+  // The info box's fields from the gear on its legend row: a floating window on a phone too.
   ['infobox-settings', '.info-settings', async (page) => {
     await page.waitForSelector('.chartcol .stock-info', { timeout: 8000 });
     await page.locator('.chartcol .legend .layer', { hasText: 'Info box' }).first().locator('button[aria-label="Settings"]').click({ timeout: 4000, force: true });

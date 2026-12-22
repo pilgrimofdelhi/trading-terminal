@@ -205,6 +205,18 @@ const SCENES = [
     await page.waitForTimeout(600);
   }],
   ['chart-style-menu', '.type-menu', { type: 'chart', volCandles: true }, click('.chart-type')],
+  // An indicator's settings: its Inputs, then its Style.
+  ['study-inputs', '.ind-settings', { type: 'chart', legendShut: false, studies: 'fx-tradoor.ppv' }, async (page) => {
+    await page.locator('.chartcol .legend .layer', { hasText: 'Pocket Pivot Volume' }).first().locator('button[aria-label="Settings"]').click({ timeout: 6000, force: true });
+    await page.waitForSelector('.ind-settings .drow', { timeout: 6000 });
+    await page.waitForTimeout(400);
+  }],
+  ['study-style', '.ind-settings', { type: 'chart', legendShut: false, studies: 'fx-tradoor.ppv' }, async (page) => {
+    await page.locator('.chartcol .legend .layer', { hasText: 'Pocket Pivot Volume' }).first().locator('button[aria-label="Settings"]').click({ timeout: 6000, force: true });
+    await page.waitForSelector('.ind-settings .drow', { timeout: 6000 });
+    await page.locator('.ind-settings [role=tab]', { hasText: 'Style' }).click();
+    await page.waitForTimeout(400);
+  }],
   // A drawing's settings on the Text tab: colour, size, Bold and Italic, its text and the two alignment lists.
   ['drawing-text', '.dsettings', { type: 'chart' }, drawingTextTab],
   // Markup's toolbar (markup/Markup): a rectangle's colour, thickness and inside; then a text's size and label, picked.

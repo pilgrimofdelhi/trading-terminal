@@ -48,6 +48,10 @@
  *   Snort, the quarter's and year's lowest), and its five bar colours; Bull Snort's colour changed there
  *   changes its square under the candles; HVQ turned off takes its triangle away; both kept after a reload.
  *
+ * - Settings windows: at 700 px and 1500 px, dragged both ways at one height, its header kept on screen; a press on
+ *   the chart closes and keeps, and draws nothing; Esc undoes; the colour picker's presses do not close it; the
+ *   controls stand in one column; an indicator's values off, and all of them, still so after a reload.
+ *
  * - The info box's fields: its legend row's gear opens a box per field; RVol
  *   and Sector turned off leave the box and the rest stay; kept after a
  *   reload; Reset to default brings them back; every field off hides the box.
@@ -1186,6 +1190,223 @@ async function infoBoxFields(browser) {
   await context.close();
 }
 
+/**
+ * The indicator settings window (owner, 2026-12-22: "we need to be able to freely drag and move the modal", "click anywhere
+ * on the workspace and the modal closes itself", values after the indicator names on and off), with a mouse at 700 px and
+ * 1500 px and a finger on a phone.
+ */
+async function settingsWindows(browser) {
+  const win = '.study-settings';
+  for (const width of [1500, 700]) {
+    const at = `settings window ${width}`;
+    const store = drawingStore();
+    const { context, page, errors } = await open(browser, { ...CHART, studies: 'fx-tradoor.emaribbon,rsi:14', legendShut: false }, async (path, body) => store.answer(path, body), undefined, store.before);
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForTimeout(1500);
+    const row = (name) => page.locator('.chartcol .legend .layer', { hasText: name }).first();
+    const gear = async (name) => {
+      await row(name).locator('button[aria-label="Settings"]').click({ timeout: 6000 });
+      await page.waitForSelector(`${win} .dbody .drow`, { timeout: 6000 });
+      await page.waitForTimeout(300);
+    };
+    const tab = (name) => page.locator(`${win} [role=tab]`, { hasText: name }).click();
+    const rect = () => page.locator(win).evaluate((e) => e.getBoundingClientRect().toJSON());
+    const open_ = () => page.locator(win).count();
+    const panel = () => page.evaluate(() => JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}').panels?.['p-flow'] ?? {});
+    // The window is over part of the chart: a press on bare chart, at the left under the legend.
+    const chart = await page.locator('.chartcol .canvasbox').first().boundingBox();
+    const bare = async () => {
+      const r = await rect();
+      return r.left > chart.x + 60 ? [chart.x + 30, chart.y + chart.height * 0.6] : [chart.x + chart.width / 2, r.top > 460 ? r.top - 30 : r.bottom + 15];
+    };
+    const drag = async (dx, dy) => {
+      const r = await rect();
+      const [x, y] = [r.left + 150, r.top + 20];
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + dx / 2, y + dy / 2, { steps: 4 });
+      await page.mouse.move(x + dx, y + dy, { steps: 4 });
+      await page.mouse.up();
+      return rect();
+    };
+
+    await gear('EMA Ribbon');
+    // One grid: every control's left edge, each tab.
+    const edges = (sel) => page.evaluate((q) => [...document.querySelectorAll(q)].map((e) => { const r = e.getBoundingClientRect(); return [r.left, r.width, r.height].map((v) => Math.round(v * 10) / 10); }), sel);
+    const spread = (list, i) => Math.max(...list.map((v) => v[i])) - Math.min(...list.map((v) => v[i]));
+    const fields = await edges(`${win} .dctl > .dinput`);
+    const controls = await edges(`${win} .dctl > :first-child`);
+    check(`${at}: Inputs — controls start in one column`, controls.length > 5 && spread(controls, 0) <= 1, JSON.stringify([controls.length, spread(controls, 0)]));
+    check(`${at}: Inputs — fields of one width and height`, spread(fields, 1) <= 1 && spread(fields, 2) <= 1, JSON.stringify(fields[0]));
+    check(`${at}: Inputs — under headings`, (await page.locator(`${win} .dhead`).allTextContents()).join() === 'Timeframe,EMA lengths,Smoothing,Visibility,Colours');
+    const inputEdge = controls[0][0];
+    await tab('Style');
+    const picks = await edges(`${win} .dpicks > :first-child`);
+    check(`${at}: Style — controls start in the same column`, picks.length > 5 && spread(picks, 0) <= 1 && Math.abs(picks[0][0] - inputEdge) <= 1, JSON.stringify([picks.length, picks[0]?.[0], inputEdge]));
+    const one = await page.locator(`${win} .dplot-group[data-plot="p0"]`).evaluate((e) => ({ h: e.offsetHeight, tops: new Set([...e.querySelectorAll('.dpicks > *')].map((x) => Math.round(x.getBoundingClientRect().top))).size, n: e.querySelectorAll('.dpicks > *').length }));
+    check(`${at}: Style — a plot's colour, thickness, line style and type on one line`, one.n === 4 && one.tops === 1 && one.h < 40, JSON.stringify(one));
+    const wide = await page.locator(`${win} .dbody`).evaluate((e) => e.scrollWidth - e.clientWidth);
+    check(`${at}: nothing wider than the window`, wide <= 0, `${wide}`);
+
+    // Dragged: both axes, one height.
+    const r0 = await rect();
+    const r1 = await drag(-90, 110);
+    const r2 = await drag(-60, -160);
+    check(`${at}: dragged both ways`, Math.abs(r1.left - r0.left + 90) <= 1 && Math.abs(r1.top - r0.top - 110) <= 1 && Math.abs(r2.left - r1.left + 60) <= 1 && Math.abs(r2.top - Math.max(0, r1.top - 160)) <= 1, JSON.stringify([r0, r1, r2].map((r) => [r.left, r.top])));
+    check(`${at}: as tall wherever it stands`, r0.height === r1.height && r1.height === r2.height, `${r0.height} ${r1.height} ${r2.height}`);
+    const low = await drag(width, 900);
+    check(`${at}: its header kept in reach`, low.top <= 860 && low.left <= width - 80, JSON.stringify([low.left, low.top]));
+    await page.setViewportSize({ width: width - 60, height: 700 });
+    await page.waitForTimeout(300);
+    const small = await rect();
+    check(`${at}: and after the browser's window shrinks`, small.top <= 660 && small.right <= width - 60, JSON.stringify([small.left, small.top]));
+    await page.setViewportSize({ width, height: 900 });
+    await page.keyboard.press('Escape');
+    check(`${at}: Esc closes it`, (await open_()) === 0);
+
+    // The colour picker's own presses leave it open; a press outside keeps the colour, and does nothing else.
+    await gear('EMA Ribbon');
+    await tab('Style');
+    await page.locator(`${win} .dplot-group[data-plot="p0"] button.swatchbtn`).click();
+    await page.waitForSelector('.cpop .cp-sw');
+    await page.locator('.cpop .cp-sw[data-i="10"]').click();
+    await page.waitForTimeout(200);
+    check(`${at}: a press in the colour picker leaves it open`, (await open_()) === 1);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    check(`${at}: Esc undoes the colour`, (await open_()) === 0 && !Object.keys((await panel()).studyStyles ?? {}).some((k) => k.endsWith('/p0')));
+    await gear('EMA Ribbon');
+    await tab('Style');
+    await page.locator(`${win} .dplot-group[data-plot="p0"] select.dwidth`).selectOption('3');
+    // With the horizontal line armed, the press would draw one.
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press('Alt+KeyH');
+    const [bx, by] = await bare();
+    await page.mouse.move(bx, by);
+    await page.mouse.down();
+    await page.mouse.move(bx + 12, by - 40, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(1200);
+    const kept = Object.entries((await panel()).studyStyles ?? {}).find(([k]) => k.endsWith('/p0'));
+    check(`${at}: a press on the chart closes it and keeps the change`, (await open_()) === 0 && kept?.[1] === ',3,', JSON.stringify(kept));
+    check(`${at}: that press draws nothing`, store.list.length === 0, JSON.stringify(store.list));
+    await page.mouse.click(bx, by);
+    await page.waitForTimeout(700);
+    check(`${at}: the next one does (the tool was armed)`, store.list.length === 1, JSON.stringify(store.list.map((d) => d.kind)));
+
+    // Typed and left with a press outside: kept too.
+    await gear('RSI 14');
+    await page.locator(`${win} .drow input.num`).first().fill('21');
+    const viewBefore = JSON.stringify((await panel()).view ?? null);
+    const [px, py] = await bare();
+    await page.mouse.move(px, py);
+    await page.mouse.down();
+    await page.mouse.move(px + 40, py - 30, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(1200);
+    check(`${at}: a length typed is kept by a press outside`, (await open_()) === 0 && ((await panel()).studies ?? '').includes('rsi:21'), (await panel()).studies);
+    check(`${at}: dragging on from that press does not move the chart`, JSON.stringify((await panel()).view ?? null) === viewBefore, viewBefore);
+
+    // Values after the names: one indicator's, then every one's.
+    const vals = (name) => row(name).locator('.val').count();
+    check(`${at}: values shown to start with`, (await vals('EMA Ribbon')) > 0 && (await vals('RSI')) > 0);
+    await gear('EMA Ribbon');
+    await tab('Style');
+    await page.locator(`${win} input[aria-label="Values in status line"]`).uncheck();
+    await page.mouse.click(...(await bare()));
+    await page.waitForTimeout(600);
+    const width0 = await row('EMA Ribbon').evaluate((e) => e.offsetWidth);
+    await row('EMA Ribbon').hover();
+    await page.waitForTimeout(300);
+    check(`${at}: EMA Ribbon's values off, RSI's stay, hovering brings none back`, (await vals('EMA Ribbon')) === 0 && (await vals('RSI')) > 0 && (await row('EMA Ribbon').evaluate((e) => e.offsetWidth)) === width0);
+    // RSI's length after its name.
+    await gear('RSI 21');
+    await tab('Style');
+    await page.locator(`${win} input[aria-label="Inputs in status line"]`).uncheck();
+    await page.locator(`${win} footer .primary`).click();
+    check(`${at}: RSI's name without its length`, (await row('RSI').locator('.name').innerText()).trim() === 'RSI');
+    const menu = async (label) => {
+      await page.mouse.click(chart.x + 60, chart.y + chart.height * 0.5, { button: 'right' });
+      await page.locator('.chartcol .menu button', { hasText: label }).click({ timeout: 4000 });
+      await page.waitForTimeout(1200);
+    };
+    await menu('Hide indicator values');
+    check(`${at}: the chart's menu hides every indicator's values`, (await page.locator('.chartcol .legend .layer .val').count()) === 0 && (await page.locator('.chartcol .legend .ohlc').innerText()).length > 5);
+    await page.reload();
+    // (At 700 px the page comes back as a phone's, without the tabs.)
+    await page.waitForSelector('.chartcol .legend .layer', { timeout: 15_000 });
+    await page.waitForTimeout(3000);
+    check(`${at}: still hidden after a reload`, (await row('EMA Ribbon').count()) === 1 && (await page.locator('.chartcol .legend .layer .val').count()) === 0);
+    await menu('Show indicator values');
+    check(`${at}: shown again, but for the one turned off by itself`, (await vals('RSI')) > 0 && (await vals('EMA Ribbon')) === 0);
+    check(`${at}: no page errors`, errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  // A drawing's settings: the same window. A press outside saves it.
+  {
+    const store = drawingStore();
+    const { context, page, sent, errors } = await open(browser, { type: 'chart' }, async (path, body) => store.answer(path, body), undefined, store.before);
+    const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+    const [x, y] = [box.x + box.width * 0.3, box.y + box.height * 0.6];
+    await page.mouse.click(box.x + 30, box.y + box.height - 60);
+    await page.keyboard.press('Alt+KeyJ');
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(600);
+    const settings = async () => {
+      await page.mouse.dblclick(x + 120, y);
+      await page.waitForSelector('.dsettings', { timeout: 4000 });
+    };
+    await settings();
+    const head = page.locator('.dsettings > header');
+    const a = await head.boundingBox();
+    await page.mouse.move(a.x + 60, a.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(a.x - 40, a.y + 210, { steps: 6 });
+    await page.mouse.up();
+    const b = await head.boundingBox();
+    check('settings window: a drawing’s dragged both ways', Math.abs(b.x - a.x + 100) <= 1 && Math.abs(b.y - a.y - 200) <= 1, JSON.stringify([a, b]));
+    await page.locator('.dsettings [role="tab"]', { hasText: 'Text' }).click();
+    await page.locator('.dsettings textarea').fill('Kept');
+    await page.mouse.click(box.x + 60, box.y + box.height * 0.8);
+    await page.waitForTimeout(700);
+    check('settings window: a drawing’s closed and saved by a press outside', (await page.locator('.dsettings').count()) === 0 && store.list[0]?.label === 'Kept', JSON.stringify(store.list[0]?.label));
+    const saves = () => sent[`/api/drawings/${store.list[0].id}`]?.length ?? 0;
+    const n = saves();
+    await settings();
+    await page.mouse.click(box.x + 60, box.y + box.height * 0.8);
+    await page.waitForTimeout(500);
+    check('settings window: with nothing changed, nothing saved', (await page.locator('.dsettings').count()) === 0 && saves() === n && store.list.length === 1, `${n} ${saves()}`);
+    check('settings window: no page errors with a drawing’s', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  // A phone: a finger drags it both ways, and a tap on the chart closes it.
+  {
+    const context = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
+    await mockRoutes(context, BASE);
+    await context.addInitScript((d) => localStorage.setItem('tradoor:workspace', JSON.stringify(d)), workspace({ ...CHART, legendShut: false, studies: 'rsi:14' }));
+    const page = await context.newPage();
+    await page.goto(BASE);
+    await page.waitForSelector('.chartcol .legend .layer', { timeout: 15_000 });
+    await page.waitForTimeout(2000);
+    await page.locator('.chartcol .legend .layer', { hasText: 'Vol' }).first().locator('button[aria-label="Settings"]').tap();
+    await page.waitForSelector(win);
+    await page.waitForTimeout(500);
+    const box = () => page.locator(`${win} > header`).boundingBox();
+    const a = await box();
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    await touch('touchStart', a.x + 60, a.y + 15);
+    for (let i = 1; i <= 6; i++) await touch('touchMove', a.x + 60 - i * 5, a.y + 15 - i * 20);
+    await touch('touchEnd');
+    const b = await box();
+    check('settings window: a finger drags it both ways', Math.abs(b.x - a.x + 30) <= 2 && Math.abs(b.y - a.y + 120) <= 2, JSON.stringify([a, b]));
+    await page.touchscreen.tap(100, Math.max(60, b.y - 60));
+    await page.waitForTimeout(400);
+    check('settings window: a tap outside closes it', (await page.locator(win).count()) === 0);
+    await context.close();
+  }
+}
+
 /** The drawings a flow's server keeps: listed, created and changed as the server does. */
 function drawingStore() {
   const list = [];
@@ -1324,7 +1545,7 @@ async function drawingText(browser) {
   await context.close();
 }
 
-/** Where two pictures differ: the box around it, and its rows of text (runs of differing rows). */
+/** Where two pictures of a chart differ, its price axis left out (while NSE is open its countdown ticks): the box around it, and its rows of text (runs of differing rows). */
 async function differ(page, a, b) {
   return page.evaluate(
     async ([a, b]) => {
@@ -2558,7 +2779,7 @@ async function markup(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['settings windows', settingsWindows]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
