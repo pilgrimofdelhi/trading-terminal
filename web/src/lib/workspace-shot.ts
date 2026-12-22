@@ -98,7 +98,12 @@ async function drawWorkspace(): Promise<Shot> {
     filter: (node) => !(node instanceof HTMLCanvasElement && node.dataset.offscreen !== undefined) && !(node instanceof Element && node.hasAttribute('data-noshot')),
     features: { restoreScrollPosition: true },
     onCloneEachNode: (node) => {
-      if (!(node instanceof HTMLElement) || node.dataset.slot === undefined) return;
+      if (!(node instanceof HTMLElement)) return;
+      // A tick is a property, which the copy's markup does not carry: written as its attribute.
+      if (node instanceof HTMLInputElement && (node.type === 'checkbox' || node.type === 'radio')) node.toggleAttribute('checked', node.checked);
+      // No scrollbars: a box a pixel short in the copy would show some it does not have on the page.
+      if (/auto|scroll/.test(`${node.style.overflow} ${node.style.overflowX} ${node.style.overflowY}`)) node.style.setProperty('scrollbar-width', 'none');
+      if (node.dataset.slot === undefined) return;
       const urls = pictures.get(node.dataset.slot);
       if (!urls) return;
       node.prepend(...urls.map((src) => {

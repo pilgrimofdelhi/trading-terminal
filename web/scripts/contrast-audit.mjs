@@ -207,6 +207,25 @@ const SCENES = [
   ['chart-style-menu', '.type-menu', { type: 'chart', volCandles: true }, click('.chart-type')],
   // A drawing's settings on the Text tab: colour, size, Bold and Italic, its text and the two alignment lists.
   ['drawing-text', '.dsettings', { type: 'chart' }, drawingTextTab],
+  // Markup's toolbar (markup/Markup): a rectangle's colour, thickness and inside; then a text's size and label, picked.
+  ['markup', '.mk-bar', { type: 'chart' }, async (page) => {
+    await click('.topbar [data-tip^="Mark up"]', 600)(page);
+    await page.keyboard.press('r');
+    await page.mouse.move(500, 500);
+    await page.mouse.down();
+    await page.mouse.move(700, 600, { steps: 4 });
+    await page.mouse.up();
+    await page.locator('.mk-bar [data-tip^="Tinted"]').click();
+  }],
+  ['markup-text', '.mk-bar', { type: 'chart' }, async (page) => {
+    await click('.topbar [data-tip^="Mark up"]', 600)(page);
+    await page.keyboard.press('t');
+    await page.mouse.click(500, 500);
+    await page.keyboard.type('Base');
+    await page.keyboard.press('Escape');
+    await page.locator('.mk-bar button', { hasText: 'Label' }).click();
+    await page.mouse.move(2, 2);
+  }],
   // Trading from a stock's chart on paper (trade/ChartTrade, docs/design/order-ticket.md v6): the BUY/SELL buttons, the
   // quick order popover, the full ticket's cards (a sell's too, with its broker's own fields under Advanced), its review
   // in the order preview card, a target in R.

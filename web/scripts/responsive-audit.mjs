@@ -411,6 +411,17 @@ const SCENES = [
   // Setup quality: Edge Lab's Quality filter view; Stock 360's line with "How this works" open.
   ['edgelab-quality', '.q-filter', click('.el-qswitch button:nth-child(2)'), { doc: workspaceWith({ type: 'edgelab', tab: 'results' }) }],
   ['stock360-quality', '.q-360', click('.q-360 .q-how > summary'), { doc: workspaceWith({ type: 'stock360' }) }],
+  // Markup's toolbar with a rectangle's controls, the most it shows; a phone opens it from its menu.
+  ['markup', '.mk-bar', async (page) => {
+    if (await page.locator('.topbar').isVisible()) await page.locator('.topbar [data-tip^="Mark up"]').click({ timeout: 4000 });
+    else {
+      await page.locator('.burger').first().click({ timeout: 4000 });
+      await page.locator('.mdrawer button', { hasText: 'Mark up' }).click({ timeout: 4000 });
+    }
+    await page.waitForSelector('.mk-bar', { timeout: 6000 });
+    await page.keyboard.press('r');
+    await page.waitForTimeout(400);
+  }],
   // The colour picker over a chart's settings, a colour being added to My colours: on the screen, never off its side.
   ['colour-picker', '.cpop', async (page) => {
     await click('.chartcol .cs-gear')(page);
