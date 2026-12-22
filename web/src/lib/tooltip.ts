@@ -95,6 +95,14 @@ export function installTooltips(): void {
       show(el);
     }
   });
+  // `data-tap`: a button that is there for its tooltip shows it at a press too, the only way for a finger.
+  document.addEventListener('click', (e) => {
+    const el = tipped(e.target);
+    if (!el?.hasAttribute('data-tap')) return;
+    hide();
+    target = el;
+    show(el);
+  });
   document.addEventListener('focusout', hide);
   for (const kind of ['pointerdown', 'keydown', 'wheel'] as const) document.addEventListener(kind, hide, { capture: true, passive: true });
   addEventListener('scroll', hide, { capture: true, passive: true });

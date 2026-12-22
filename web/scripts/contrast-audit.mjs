@@ -389,9 +389,9 @@ const SCENES = [
   // A symbol's flag in the chart's header, its colours picked from.
   // Crypto Paper (the training view) over the workspace, from its top-bar button.
   ['paper-trading', '.journal.training', null, click('button.item:has-text("Crypto Paper")', 2500)],
-  // Setup quality: Edge Lab's Quality filter view, and Stock 360's line with "How this works" open.
+  // Setup quality: Edge Lab's Quality filter view, and Stock 360's line with its tooltip open.
   ['edgelab-quality', '.q-filter', { type: 'edgelab', tab: 'results' }, click('.el-qswitch button:nth-child(2)', 1800)],
-  ['stock360-quality', '.q-360', { type: 'stock360' }, click('.q-360 .q-how > summary', 600)],
+  ['stock360-quality', '.q-360', { type: 'stock360' }, click('.q-360 .q-info', 600)],
   // The Screener's Export menu: a picture or a CSV of the list.
   ['screener-export-menu', '.sc-exp-menu', { type: 'screener', exchange: 'nse', screen: 'minervini' }, click('.tabs .panelbody .sc-exp', 600)],
   ['chart-flag', '.wl-fm-menu', { type: 'chart', _doc: { watch: { ...WL_DOC.watch, flags: { [MOCK_STOCK]: 'red' } } } }, click('.tabs .panelbody .wl-fm', 600)],

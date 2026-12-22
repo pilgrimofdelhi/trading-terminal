@@ -67,6 +67,8 @@
  * - Markup: every tool draws over a chart and a table, a mark moved, sized, restyled and undone, the chart beneath
  *   still and no key heard by the page; the saved, camera's and copied pictures have the marks where they were and
  *   no toolbar; Done, a reload, a resized window, Start fresh and Esc (--markup-shot DIR keeps the pictures).
+ * - Markup words: words and lines selected in a text take colours of their own (swatches and the picker), kept
+ *   through typing, a reload and into the saved picture; the whole text coloured is one colour again.
  * - Text wrap: a Text drawing with a long sentence, "Wrap text" on at 160px
  *   on its Style tab, saved so (wrap, wrapW); drawn narrower and in several
  *   lines (a pixel diff against the chart without it), and dragged by a word
@@ -360,6 +362,18 @@ const CHART = { type: 'chart', studies: '', hidden: '', removed: '', studyStyles
 const WATCH = { type: 'watchlist', markets: [], collapsed: [], flags: {} };
 
 async function stock360Button(browser) {
+  {
+    // Setup quality: one line, everything about it in the tooltip of the (i) beside it, at a press too.
+    const { context, page } = await open(browser, { type: 'stock360' }, async () => null);
+    await page.waitForSelector('.q-360', { timeout: 10_000 });
+    const box = await page.locator('.q-360').boundingBox();
+    check('360: Setup quality takes one line', box.height < 34, JSON.stringify(box));
+    await page.locator('.q-info').click();
+    const tip = await page.locator('.tip.show').innerText().catch(() => '');
+    check('360: its (i) tells the rest', /of the time/.test(tip) && /Why: /.test(tip) && /On 3 screens: /.test(tip), tip);
+    if (args.includes('--quality-shot')) await page.screenshot({ path: args[args.indexOf('--quality-shot') + 1] });
+    await context.close();
+  }
   const shown = async (page) => {
     const tabs = page.locator('.tabs .tab').filter({ hasText: 'Stock 360' });
     const n = await tabs.count();
@@ -2673,6 +2687,108 @@ const sharesIn = (page, file, boxes) => page.evaluate(async ({ url, boxes }) => 
   return { width: img.width, height: img.height, shares };
 }, { url: `data:image/png;base64,${readFileSync(file).toString('base64')}`, boxes });
 
+/** Markup's text: selected words in colours of their own. */
+async function markupWords(browser) {
+  const dir = args.includes('--markup-shot') ? args[args.indexOf('--markup-shot') + 1] : null;
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async () => null);
+  await page.waitForTimeout(1200);
+  const start = async () => {
+    await page.keyboard.press('Alt+Shift+D');
+    await page.waitForSelector('.mk-layer', { timeout: 6000 });
+    await page.waitForTimeout(300);
+  };
+  await start();
+  const { main } = await markupState(page);
+  const [x, y] = [main.x + main.w * 0.3, main.y + main.h * 0.5];
+  // What is typed, cut where its colour changes: while typing, and as drawn.
+  const typed = () => page.locator('.mk-words').first().locator('span').evaluateAll((all) => all.map((e) => [e.textContent, e.style.color]));
+  const drawn = () => page.locator('.mk-art [data-mark="text"] text:last-of-type > tspan').evaluateAll((lines) => lines.map((l) => [...l.children].map((e) => [e.textContent, e.getAttribute('fill')])));
+  const picked = () => page.locator('.mk-type:not(.mk-words)').evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd));
+  const rgb = (hex) => `rgb(${hex.match(/\w\w/g).map((v) => parseInt(v, 16)).join(', ')})`;
+  await page.keyboard.press('t');
+  await page.mouse.click(x, y);
+  await page.keyboard.type('Sales up 40%');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Debt is rising');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Wait for a base');
+  const swatch = (i) => page.locator('.mk-bar .mk-sw').nth(i);
+  const [own, amber, green, blue] = await page.locator('.mk-bar .mk-sw').evaluateAll((all) => all.map((e) => e.getAttribute('aria-label')));
+  // The first line by the keyboard: a swatch colours it, and the typing goes on with it still selected.
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.press('Shift+End');
+  await page.waitForTimeout(80);
+  await swatch(2).click();
+  let t = await typed();
+  check('markup words: a line selected takes a swatch, the rest keeps its colour', t[0][0] === 'Sales up 40%' && t[0][1] === rgb(green) && t.length === 2 && t[1][1] === '', JSON.stringify(t));
+  check('markup words: still typing, the line still selected, the swatch lit', (await picked()) === 'Sales up 40%' && (await swatch(2).getAttribute('aria-pressed')) === 'true' && (await swatch(0).getAttribute('aria-pressed')) === 'false');
+  // The second line dragged over with the mouse.
+  const f = await page.locator('.mk-type:not(.mk-words)').boundingBox();
+  await page.mouse.move(f.x + 1, f.y + f.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(f.x + f.width - 2, f.y + f.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(80);
+  const mouse = await picked();
+  await swatch(3).click();
+  // One word by a double click, in any colour of the picker.
+  await page.mouse.dblclick(f.x + 8, f.y + (f.height * 5) / 6);
+  await page.waitForTimeout(80);
+  const word = (await picked()).trim();
+  await page.locator('.mk-bar .mk-any').click();
+  await page.waitForSelector('.cpop');
+  await page.waitForTimeout(200);
+  await page.locator('.cpop .cp-add').click();
+  const hexBox = page.locator('.cpop .cp-hex');
+  await hexBox.fill('#ff00aa');
+  await hexBox.press('Enter');
+  await page.waitForTimeout(150);
+  if (dir) await page.screenshot({ path: `${dir}/words-picker.png` });
+  if (await page.locator('.cpop').count()) await page.keyboard.press('Escape');
+  await page.waitForTimeout(150);
+  t = await typed();
+  const by = (w) => t.find(([s]) => s.trim() === w)?.[1];
+  check('markup words: a line dragged over, and a word from the colour picker', mouse === 'Debt is rising' && word === 'Wait' && by('Debt is rising') === rgb(blue) && by('Wait') === 'rgb(255, 0, 170)', JSON.stringify({ mouse, word, t }));
+  // The picker closed, the keys are the text's again: typed before the colours, they move along.
+  check('markup words: the keys come back to the text after the picker', (await page.evaluate(() => document.activeElement?.className)) === 'mk-type');
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.type('Q2: ');
+  if (dir) await page.screenshot({ path: `${dir}/words-typing.png` });
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(700);
+  const all = JSON.stringify(await drawn());
+  const want = JSON.stringify([[['Q2: ', null], ['Sales up 40%', green]], [['Debt is rising', blue]], [['Wait', '#ff00aa'], [' for a base', null]]]);
+  check('markup words: drawn in their colours, each on its line', all === want, all);
+  // The words on screen stand where they stood while typed, and the picture has the colours.
+  const mark = (await markupState(page)).marks[0];
+  check('markup words: they do not jump when the typing ends', Math.abs(mark.x - f.x) < 4 && Math.abs(mark.h - f.height) < 12, JSON.stringify({ mark, f }));
+  const parts = (hex, i) => ({ x: (mark.x - main.x) / main.w, y: (mark.y + (mark.h * i) / 3 - main.y) / main.h, w: mark.w / main.w, h: mark.h / 3 / main.h, rgb: hex.match(/\w\w/g).map((v) => parseInt(v, 16)) });
+  const [d] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), page.locator('.mk-bar button', { hasText: 'Save picture' }).click()]);
+  if (dir) await d.saveAs(`${dir}/words.png`);
+  const { shares } = await sharesIn(page, await d.path(), [parts(green, 0), parts(blue, 1), parts('#ff00aa', 2), parts(green, 1)]);
+  check('markup words: the saved picture has the colours', shares[0] > 0.03 && shares[1] > 0.03 && shares[2] > 0.01 && shares[3] < 0.005, JSON.stringify(shares));
+  await page.locator('.mk-done').click();
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.canvasbox[data-slot]', { timeout: 15_000 });
+  await page.waitForTimeout(1200);
+  await start();
+  check('markup words: kept through a reload', JSON.stringify(await drawn()) === want, JSON.stringify(await drawn()));
+  // Selected whole, a swatch colours all of it, one step to undo; on a label the words keep theirs.
+  await page.keyboard.press('v');
+  const m = (await markupState(page)).marks[0];
+  await page.mouse.click(m.x + 20, m.y + m.h / 2);
+  await swatch(1).click();
+  const one = await page.locator('.mk-art .mk-text').evaluateAll((ts) => ts.map((e) => [e.getAttribute('fill'), e.querySelectorAll('tspan[fill]').length]));
+  await page.keyboard.press('Control+z');
+  check('markup words: the whole text coloured is one colour, and undo brings the words’ back', JSON.stringify(one) === JSON.stringify([[amber, 0]]) && JSON.stringify(await drawn()) === want, JSON.stringify({ one, own }));
+  await page.locator('.mk-bar [data-tip="On a label of its colour"]').click();
+  await swatch(5).click();
+  check('markup words: on a label the words keep their colours', (await page.locator('.mk-art [data-mark="text"] tspan[fill]').count()) === 3);
+  if (dir) await page.screenshot({ path: `${dir}/words-label.png` });
+  check('markup words: no page errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+  await context.close();
+}
+
 /**
  * Markup over a chart and the financial tables: every tool draws, a mark is
  * moved, sized, restyled, undone; the chart beneath neither pans nor hears a
@@ -3170,7 +3286,7 @@ async function liveMarket(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['settings windows', settingsWindows], ['terminal font', terminalFont]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['settings windows', settingsWindows], ['terminal font', terminalFont]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
