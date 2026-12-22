@@ -30,6 +30,7 @@ main.marking { isolation: isolate; }
 .mk-b:hover:not(:disabled), .mk-w:hover:not(:disabled) { color: var(--text); background: var(--surface-3); }
 .mk-b.on, .mk-w.on, .mk-b.on:hover:not(:disabled), .mk-w.on:hover:not(:disabled), .mk-end .mk-done, .mk-end .mk-done:hover:not(:disabled) { color: var(--bg); background: var(--primary); }
 .mk-end { gap: 4px; }
+.mk-stock { max-width: 16ch; overflow: hidden; padding: 0 4px; color: var(--muted); font-size: .6875rem; text-overflow: ellipsis; white-space: nowrap; }
 .mk-end .mk-done { border-color: var(--primary); font-weight: 600; }
 .mk-bar .mk-any { width: 26px; height: 22px; margin-left: 4px; border-color: var(--muted); border-radius: 4px; }
 .mk-dot { border-radius: 50%; background: currentColor; }

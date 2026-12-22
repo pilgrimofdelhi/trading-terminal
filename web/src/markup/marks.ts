@@ -303,7 +303,10 @@ export function redo(h: History): History {
 
 // ---------------------------------------------------------------- kept
 
-/** The marks of each desktop, as kept in this browser, with when they last changed. */
+/**
+ * The marks of each stock on each desktop, as kept in this browser, with when they last changed. A desktop's
+ * own name alone is the key where it has no chart, and of marks from before they were kept by stock.
+ */
 export type Kept = Record<string, Sheet & { at: number }>;
 const MOST = 500;
 
@@ -345,6 +348,14 @@ export function readKept(raw: unknown): Kept {
   return out;
 }
 
+export const keyOf = (desktop: string, market?: string): string => (market ? `${desktop}|${market}` : desktop);
+
+/** Which kept marks open as `key`'s: its own; or, the first time, those its desktop had before marks were kept by stock. */
+export function keptFor(kept: Kept, key: string): string | null {
+  const before = key.split('|')[0]!;
+  return kept[key] ? key : kept[before] ? before : null;
+}
+
 const TENTH = (v: number) => Math.round(v * 10) / 10;
 /** How long the marks of a desktop that is gone wait, should it come back from another browser. */
 const LINGER = 30 * 86_400_000;
@@ -352,7 +363,7 @@ const LINGER = 30 * 86_400_000;
 /** `kept` with `sheet` in it as `key`'s — none left, none kept — and those of desktops long gone dropped. */
 export function keep(kept: Kept, key: string, sheet: Sheet, at: number, known: readonly string[]): Kept {
   const out: Kept = {};
-  for (const [k, v] of Object.entries(kept)) if (k !== key && (known.includes(k) || at - v.at < LINGER)) out[k] = v;
+  for (const [k, v] of Object.entries(kept)) if (k !== key && (known.includes(k.split('|')[0]!) || at - v.at < LINGER)) out[k] = v;
   if (sheet.marks.length > 0) out[key] = { w: sheet.w, h: sheet.h, at, marks: sheet.marks.map((m) => ({ ...m, pts: m.pts.map(([x, y]): Pt => [TENTH(x), TENTH(y)]) })) };
   return out;
 }

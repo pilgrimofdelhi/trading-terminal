@@ -5,8 +5,9 @@
  * again at its own size; what is only for working on them is `data-noshot`.
  *
  * The marks are the screen's, not the chart's: they do not follow prices.
- * They are kept in this browser for each desktop, hidden once Done and back
- * when Markup is opened again there; an area of another size moves them along.
+ * They are kept in this browser for each stock on each desktop (the stock of
+ * the chart used last), hidden once Done and back when Markup is opened again on
+ * it; an area of another size moves them along.
  *
  * Meanwhile the panels are inert (no pointer, no focus) and the page's keys
  * stop here; prices go on beneath.
@@ -19,14 +20,15 @@ import { ColouredText, Swatches, themeInks, token } from '../components/Coloured
 import { pointerDrag } from '../lib/drag';
 import { tl, tlf } from '../lib/i18n';
 import { Icon } from '../lib/icons';
+import { symbolOf } from '../lib/markets';
 import { readJson, readPref, writePref } from '../lib/prefs';
 import { colorIn, painted, pieces, retyped } from '../lib/text-runs';
 import { toast } from '../lib/toasts';
 import { copyWorkspace, shootWorkspace } from '../lib/workspace-shot';
-import { activeDesktop, doc } from '../workspace/store';
+import { activeDesktop, doc, marketOf, targetChart } from '../workspace/store';
 import type { Pt } from './freehand';
 import {
-  boundsOf, edit, fit, fresh, type Fill, type Handle, handlesOf, headPath, inkOn, isBox, isLine, isStroke, keep, type Kind, LABEL_PAD, LEADING, type Mark,
+  boundsOf, edit, fit, fresh, type Fill, type Handle, handlesOf, headPath, inkOn, isBox, isLine, isStroke, keep, keptFor, keyOf, type Kind, LABEL_PAD, LEADING, type Mark,
   moved, nothing, pick, readKept, redo, resized, rowsOf, settled, type Sheet, snap45, square, strokePath, touches, undo,
 } from './marks';
 import './markup.css';
@@ -139,16 +141,27 @@ export default function Markup(props: { onClose(): void }) {
 
   // ---------------------------------------------------------------- kept
 
-  /** Which marks these are: the desktop's, or the training view's over it. */
-  const place = () => (trainingOpen() ? 'training' : activeDesktop());
+  /** The stock marked: the one on the chart used last; none on a desktop without a chart. */
+  const market = createMemo(() => {
+    const chart = trainingOpen() ? null : targetChart();
+    return chart ? marketOf(chart) : '';
+  });
+  const stock = () => (market() ? symbolOf(market()) : '');
+  /** Which marks these are: the stock's on this desktop, or the training view's over it. */
+  const place = createMemo(() => (trainingOpen() ? 'training' : keyOf(activeDesktop(), market())));
   let at = '';
+  /** Marks of before they were kept by stock, taken over by this one: the key they leave. */
+  let taken = '';
   let dirty = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const flush = () => {
     clearTimeout(timer);
     if (!dirty || !at) return;
     dirty = false;
-    const text = JSON.stringify(keep(readKept(readJson(KEPT)), at, sheet(), Date.now(), ['training', ...doc.desktops.map((d) => d.id)]));
+    const others = readKept(readJson(KEPT));
+    if (taken) delete others[taken];
+    taken = '';
+    const text = JSON.stringify(keep(others, at, sheet(), Date.now(), ['training', ...doc.desktops.map((d) => d.id)]));
     writePref(KEPT, text);
     if (readPref(KEPT) !== text) toast({ tone: 'warn', title: tl('Marks not kept'), body: tl('This browser has no room to keep them: save the picture before you leave.') });
   };
@@ -173,13 +186,19 @@ export default function Markup(props: { onClose(): void }) {
   const open = (key: string) => {
     at = key;
     const { w, h } = area();
-    const kept = readKept(readJson(KEPT))[key];
+    const all = readKept(readJson(KEPT));
+    const from = keptFor(all, key);
+    const kept = from === null ? undefined : all[from];
     setSelId(null);
     // Marks already here are more likely to be changed than drawn over.
     setToolSignal(kept ? 'select' : 'pen');
     setHistory(fresh(kept ? fit({ w: kept.w, h: kept.h, marks: kept.marks }, w, h) : { w, h, marks: [] }));
     const when = kept && new Date(kept.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
     setFound(!kept ? '' : kept.marks.length === 1 ? tlf('1 mark kept from {0}', when) : tlf('{0} marks kept from {1}', kept.marks.length, when));
+    if (from === null || from === key) return;
+    taken = from;
+    dirty = true;
+    flush();
   };
 
   // ---------------------------------------------------------------- marks
@@ -500,7 +519,7 @@ export default function Markup(props: { onClose(): void }) {
   const done = () => {
     commit();
     flush();
-    if (sheet().marks.length > 0) toast({ tone: 'info', title: tl('Marks put away'), body: tl('Kept with this desktop: Mark up brings them back.') }, 4_000);
+    if (sheet().marks.length > 0) toast({ tone: 'info', title: tl('Marks put away'), body: stock() ? tlf('Kept with {0}: Mark up brings them back on its chart.', stock()) : tl('Kept with this desktop: Mark up brings them back.') }, 4_000);
     props.onClose();
   };
 
@@ -721,18 +740,23 @@ export default function Markup(props: { onClose(): void }) {
               <Act tip="Delete the selected mark (Delete)" off={!selected()} run={remove}>
                 <Icon name="trash" size={16} />
               </Act>
-              <button type="button" class="mk-w" data-tip="Clear every mark on this desktop (undo brings them back)" disabled={sheet().marks.length === 0} onClick={() => (commit(), clear())}>
+              <button type="button" class="mk-w" data-tip={stock() ? tlf('Clear every mark on {0} (undo brings them back)', stock()) : 'Clear every mark on this desktop (undo brings them back)'} disabled={sheet().marks.length === 0} onClick={() => (commit(), clear())}>
                 {tl('Clear all')}
               </button>
             </div>
             <div class="mk-set mk-end">
+              <Show when={stock()}>
+                <span class="mk-stock" data-tip={tlf('These marks are {0}’s: every stock has its own', stock())}>
+                  {stock()}
+                </span>
+              </Show>
               <button type="button" class="mk-w" disabled={busy()} data-tip="Copy the workspace with its marks: a sharp 4K picture to paste anywhere" onClick={() => void picture(true)}>
                 {tl('Copy picture')}
               </button>
               <button type="button" class="mk-w" disabled={busy()} data-tip="Save the workspace with its marks: a sharp 4K picture (PNG)" onClick={() => void picture(false)}>
                 {tl('Save picture')}
               </button>
-              <button type="button" class="mk-w mk-done" data-tip="Put the marks away and use the workspace again: they are kept with this desktop" onClick={done}>
+              <button type="button" class="mk-w mk-done" data-tip={stock() ? tlf('Put the marks away and use the workspace again: they are kept with {0}', stock()) : 'Put the marks away and use the workspace again: they are kept with this desktop'} onClick={done}>
                 {tl('Done')}
               </button>
             </div>
