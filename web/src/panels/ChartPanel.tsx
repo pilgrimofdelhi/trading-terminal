@@ -33,7 +33,7 @@ import type { LastPrice } from '../lib/last-price';
 import { Icon, type IconName } from '../lib/icons';
 import { readJson, readPref, writePref } from '../lib/prefs';
 import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from '../lib/chart-view';
-import { candleStyles, CHART_THEME, LEGEND, UI_THEME, volumeCandleStyles, WATERMARK } from '../lib/theme';
+import { barStyles, candleStyles, CHART_THEME, LEGEND, UI_THEME, volumeCandleStyles, WATERMARK } from '../lib/theme';
 import { contrastLib } from '../lib/contrast-lazy';
 import { bareName, namesOnly, ROW, withNamesOnly } from '../lib/legend-names';
 import { isRs, legendShows } from '../lib/rs-index';
@@ -496,7 +496,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const lineOn = () => props.panel.line === true && !tpoShown() && !footprintOn();
   /** What the chart draws its bars as. TPO is one type: its period is picked in its quick settings. */
   const volOn = () => props.panel.volCandles === true && !lineOn() && !tpoShown() && !footprintOn();
-  const chartType = () => (tpoShown() ? 'tpo' : footprintOn() ? 'footprint' : lineOn() ? 'line' : volOn() ? 'volcandles' : 'candles');
+  const barsOn = () => props.panel.bars === true && !volOn() && !lineOn() && !tpoShown() && !footprintOn();
+  const chartType = () => (tpoShown() ? 'tpo' : footprintOn() ? 'footprint' : lineOn() ? 'line' : volOn() ? 'volcandles' : barsOn() ? 'bars' : 'candles');
   const fittingSplits = () => TPO_SPLITS.filter((s) => tpoFits(s.value, timeframe()));
   /** The bar under the legend has no volume: an index's, drawn as plain candles even as volume candles. */
   const noVolume = () => /^Vol 0(\.0+)?$/.test(legend()?.volume ?? '');
@@ -504,6 +505,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     { value: 'candles', label: 'Candles', icon: 'candles' },
     // A market without volume (an index) draws them as plain candles: said beside the name.
     { value: 'volcandles', label: 'Volume candles', short: 'Vol candles', icon: 'volcandles', hint: noVolume() ? 'no volume · plain' : undefined },
+    { value: 'bars', label: 'Bars', short: props.panel.barVol ? 'Vol bars' : props.panel.barHlc ? 'HLC bars' : 'Bars', icon: 'bars' },
     { value: 'line', label: 'Line', icon: 'linechart' },
     ...(footprintable() ? [{ value: 'footprint', label: 'Footprint', icon: 'footprint' as const }] : []),
     ...(fittingSplits().length > 0 ? [{ value: 'tpo', label: 'TPO', icon: 'tpo' as const }] : []),
@@ -512,8 +514,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const setChartType = (type: string) => {
     const fits = fittingSplits();
     const tpo = type === 'tpo' ? (fits.find((s) => s.value === readPref('tpoSplit')) ?? fits.find((s) => s.value === '1d') ?? fits[0])?.value ?? '' : '';
-    patchPanel(id, { tpo, footprint: type === 'footprint', line: type === 'line', volCandles: type === 'volcandles' || undefined });
-    setTypeMenu(null);
+    patchPanel(id, { tpo, footprint: type === 'footprint', line: type === 'line', volCandles: type === 'volcandles' || undefined, bars: type === 'bars' || undefined });
+    // Bars have two ticks of their own under them in the menu: it stays for those.
+    if (type !== 'bars') setTypeMenu(null);
   };
   const setTpoSplit = (value: string) => {
     writePref('tpoSplit', value);
@@ -1057,7 +1060,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   createEffect(() => send({ t: 'hidden', id: sid, value: [props.panel.hidden, 'ema200', ...(chartView().hideIndicators ? [props.panel.studies, ...LAYERS.map((l) => l.id), 'bt', 'bt-trades'] : [])].filter(Boolean).join(',') }));
   // The line chart rides with the styles: the engine draws the closes as a line where `price/line` has a width, in the theme's colour.
   // An area: the line with its colour faint under it.
-  createEffect(() => send({ t: 'studyStyles', id: sid, value: [serializeStyles(props.panel.studyStyles), lineOn() ? `price/line=${look().line ?? '#2962ff'},2${look().lineArea === '1' ? ';price/area=,1' : ''}` : '', candleStyles(look()), volumeCandleStyles(look(), volOn())].filter(Boolean).join(';') }));
+  createEffect(() => send({ t: 'studyStyles', id: sid, value: [serializeStyles(props.panel.studyStyles), lineOn() ? `price/line=${look().line ?? '#2962ff'},2${look().lineArea === '1' ? ';price/area=,1' : ''}` : '', candleStyles(look()), volumeCandleStyles(look(), volOn()), barStyles(look(), barsOn(), { hlc: props.panel.barHlc, vol: props.panel.barVol })].filter(Boolean).join(';') }));
   createEffect(() => send({ t: 'look', id: sid, value: { ...props.panel.chartTheme } }));
   // 1: logarithmic, 2: upside down, 4: on the left, 8: in percent.
   createEffect(() => send({ t: 'log', id: sid, value: +props.panel.log | (props.panel.invert ? 2 : 0) | (props.panel.axisLeft ? 4 : 0) | (props.panel.pct ? 8 : 0) }));
@@ -2169,6 +2172,19 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                 </button>
               )}
             </For>
+            <Show when={barsOn()}>
+              <div class="type-opts">
+                <label data-tip="A bar with no tick for the open: high, low and close alone">
+                  <input type="checkbox" checked={props.panel.barHlc === true} onChange={(e) => patchPanel(id, { barHlc: e.currentTarget.checked || undefined })} />
+                  {tl('HLC (hide the open)')}
+                </label>
+                <label data-tip="Each bar as thick as its volume: heavy days thick, quiet ones thin">
+                  <input type="checkbox" checked={props.panel.barVol === true} onChange={(e) => patchPanel(id, { barVol: e.currentTarget.checked || undefined })} />
+                  {tl('Volume bars')}
+                  <Show when={props.panel.barVol && noVolume()}><span class="dim type-hint">{tl('no volume · plain')}</span></Show>
+                </label>
+              </div>
+            </Show>
           </div>
         )}
       </Show>

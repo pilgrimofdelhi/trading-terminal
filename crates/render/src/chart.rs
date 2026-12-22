@@ -22,6 +22,7 @@ use crate::geometry::{logical_to_time, ribbon_runs, time_to_logical, visible_sli
 use crate::paint::{Align, Baseline, Frame, Rect};
 use crate::scale::{PriceScale, ScaleMode, TimeScale, MIN_BAR_SPACING};
 use crate::tpo;
+use crate::ohlc_bars;
 use crate::volume_candles;
 use crate::theme::Theme;
 use crate::ticks;
@@ -3546,6 +3547,15 @@ impl Chart {
                 volume_candles::widths(i0, i1, sizing, reference, |i| self.bar(i).map(|b| b.volume))
             })
             .flatten();
+        // Bars in place of the candles (`price/bars`): each its open's tick left out where asked (`barHlc`), as thick
+        // as its volume where asked (`barVol`), by the reference, size and exaggeration volume candles have.
+        let as_bars = !as_line && !tpo && !foot && self.styles.number("price", "bars", 0.0) == 1.0;
+        let hlc = self.styles.number("price", "barHlc", 0.0) == 1.0;
+        let bar_times = (as_bars && self.styles.number("price", "barVol", 0.0) == 1.0)
+            .then(|| ohlc_bars::times(i0, i1, volume_candles::Reference::from_style(self.styles.number("price", "volRef", 0.0)), |i| self.bar(i).map(|b| b.volume)))
+            .flatten();
+        let bar_size = self.styles.number("price", "volSize", 100.0).within(50.0, 200.0) / 100.0;
+        let bar_exag = self.styles.number("price", "volExag", 100.0).within(25.0, 400.0) / 100.0;
         // A bar past each edge too, so the line runs off the plot rather than stopping short of it.
         // Volume candles go widest first: a heavy one lies behind the neighbours it reaches over.
         let drawn: Vec<usize> = match &vol_widths {
@@ -3584,6 +3594,23 @@ impl Chart {
             // On an inverted scale the high lies below the low: the wicks run from the body's ends either way.
             let (yh, yl) = (yh.min(yl), yh.max(yl));
             let (top, bottom) = (yo.min(yc), yo.max(yc));
+            if as_bars {
+                let volume = bar_times.as_ref().and_then(|v| v.get(i.wrapping_sub(i0))).map(|v| (*v, bar_size, bar_exag));
+                let shape = ohlc_bars::shape(self.time.bar_spacing as f32 * dpr, wick * dpr, volume);
+                let (stem, reach, tick) = (shape.stem / dpr, shape.reach / dpr, shape.tick / dpr);
+                // Strokes and no fill: readable on the chart whatever the candles' colours.
+                let ink = fill.readable_on(t.background);
+                f.crisp_rect(x - stem / 2.0, yh, stem, (yl - yh).max(1.0 / dpr), ink);
+                // A tick at the bar's end stays within it.
+                let at = |y: f32| (y - tick / 2.0).max(yh).min((yl - tick).max(yh));
+                if reach > stem / 2.0 {
+                    if !hlc {
+                        f.crisp_rect(x - reach, at(yo), reach - stem / 2.0, tick, ink);
+                    }
+                    f.crisp_rect(x + stem / 2.0, at(yc), reach - stem / 2.0, tick, ink);
+                }
+                continue;
+            }
             if body_dev < 2.0 {
                 // Too thin for a body: one line, in the outline's colour or the wick's where the
                 // candles have them, and readable on the chart: white candles on white vanished.
@@ -7105,6 +7132,56 @@ mod tests {
         c.set_styles("price/volBody=1");
         let none = bodies(&mut c);
         assert!(!none.is_empty() && none.iter().all(|w| (w - plain[0]).abs() <= 1.0), "plain candles without volume");
+    }
+
+    #[test]
+    fn bars_are_a_stem_and_two_ticks_an_hlc_one_without_the_opens_and_thicker_by_volume() {
+        let mut c = chart();
+        let mut bars = candles(500);
+        for (i, b) in bars.iter_mut().enumerate() {
+            // Wide open and close, so no two parts share an edge.
+            (b.open, b.close) = (b.low + 0.5, b.high - 0.5);
+            b.volume = if i % 7 == 0 { 900.0 } else { 100.0 };
+        }
+        c.set_candles(bars);
+        c.time.bar_spacing = 20.0;
+        c.set_hidden("volume");
+        let up = c.theme.bull.with_alpha(c.theme.candle_alpha).readable_on(c.theme.background);
+        // Each quad in the bars' colour: its width and height.
+        let quads = |c: &mut Chart| -> Vec<(f32, f32)> {
+            let f = c.render(1_800_000_000_000);
+            f.colors
+                .chunks(24)
+                .zip(f.positions.chunks(12))
+                .filter(|(k, _)| k.chunks(4).all(|v| v == [up.r, up.g, up.b, up.a]))
+                .map(|(_, p)| {
+                    let (xs, ys): (Vec<f32>, Vec<f32>) = p.chunks(2).map(|v| (v[0], v[1])).unzip();
+                    let span = |v: &[f32]| v.iter().copied().fold(f32::MIN, f32::max) - v.iter().copied().fold(f32::MAX, f32::min);
+                    (span(&xs), span(&ys))
+                })
+                .collect()
+        };
+        c.set_styles("price/bars=1");
+        let ohlc = quads(&mut c);
+        let stems = |q: &[(f32, f32)]| q.iter().filter(|(w, h)| h > w).map(|q| q.0).collect::<Vec<_>>();
+        let ticks = |q: &[(f32, f32)]| q.iter().filter(|(w, h)| w > h).count();
+        assert!(stems(&ohlc).len() > 10 && stems(&ohlc).iter().all(|w| *w == 3.0), "{ohlc:?}");
+        // The bars cut by the plot's edges may lose a tick.
+        assert!(ticks(&ohlc).abs_diff(2 * stems(&ohlc).len()) <= 2, "an open's and a close's each");
+        c.set_styles("price/bars=1;price/barHlc=1");
+        let hlc = quads(&mut c);
+        assert!(ticks(&hlc).abs_diff(stems(&hlc).len()) <= 2, "the close's alone");
+        c.set_styles("price/bars=1;price/barVol=1");
+        let vol = stems(&quads(&mut c));
+        let (lo, hi) = (vol.iter().copied().fold(f32::MAX, f32::min), vol.iter().copied().fold(f32::MIN, f32::max));
+        assert!(hi >= 2.0 * lo && hi < 20.0, "thick on heavy days: {lo}..{hi}");
+        // Without volume, plain bars; as a line, no bars.
+        let mut flat = c.candles.clone();
+        flat.iter_mut().for_each(|b| b.volume = 0.0);
+        c.set_candles(flat);
+        assert!(stems(&quads(&mut c)).iter().all(|w| *w == 3.0));
+        c.set_styles("price/bars=1;price/line=#2962ff,2");
+        assert!(quads(&mut c).is_empty());
     }
 
     #[test]

@@ -2305,6 +2305,50 @@ async function plotTypes(browser) {
 }
 
 /**
+ * Bars (owner, 2026-12-22): picked in the chart type menu, which stays open for their two ticks; HLC and
+ * Volume bars each change the picture, are kept after a reload, and Candles gives the candles back.
+ */
+async function barsType(browser) {
+  const { context, page, errors } = await open(browser, { ...CHART, hidden: 'volume' }, async () => null);
+  await page.waitForTimeout(2000);
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const dir = args.includes('--bars-shot') ? args[args.indexOf('--bars-shot') + 1] : null;
+  const shot = async (name) => { await page.mouse.move(5, 5); await page.waitForTimeout(500); return page.screenshot({ clip: { x: box.x + 10, y: box.y + 260, width: box.width - 480, height: 420 }, ...(dir ? { path: `${dir}/${name}.png` } : {}) }); };
+  const menu = page.locator('.type-menu');
+  const pick = async (name) => { if (!(await menu.count())) await page.locator('.chartcol .chart-type').first().click(); await menu.locator('button', { hasText: name }).first().click(); };
+  const shut = async () => { if (await menu.count()) await page.keyboard.press('Escape'); };
+  const candles = await shot('candles');
+  await pick('Bars');
+  check('bars: the menu stays for their ticks', (await menu.locator('.type-opts input').count()) === 2);
+  await shut();
+  const ohlc = await shot('ohlc');
+  check('bars: drawn unlike candles', Buffer.compare(candles, ohlc) !== 0);
+  await page.locator('.chartcol .chart-type').first().click();
+  await menu.locator('.type-opts label', { hasText: 'HLC' }).locator('input').check();
+  await shut();
+  const hlc = await shot('hlc');
+  check('bars: HLC leaves the open out', Buffer.compare(ohlc, hlc) !== 0);
+  await page.locator('.chartcol .chart-type').first().click();
+  await menu.locator('.type-opts label', { hasText: 'Volume bars' }).locator('input').check();
+  await shut();
+  const vol = await shot('hlc-volume');
+  check('bars: thick by volume', Buffer.compare(hlc, vol) !== 0);
+  await pick('Candles');
+  await shut();
+  check('bars: and candles come back as they were', Buffer.compare(candles, await shot('back')) === 0);
+  await pick('Bars');
+  await shut();
+  check('bars: their ticks remembered', Buffer.compare(vol, await shot('again')) === 0);
+  await page.waitForTimeout(900);
+  await page.reload();
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  const kept = await page.evaluate(() => { const p = Object.values(JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}').panels ?? {})[0] ?? {}; return [p.bars, p.barHlc, p.barVol]; });
+  check('bars: kept after a reload', JSON.stringify(kept) === '[true,true,true]', JSON.stringify(kept));
+  check('bars: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
  * A drawing under the pointer (owner, 2026-12-22: "we just hover it and it gets highlighted … single click and
  * move it"): with nothing picked, the pointer on a trend line reads as a move, one press and drag moves it, on a
  * text too, and the same press on bare chart beside it still pans.
@@ -2865,7 +2909,7 @@ async function terminalFont(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['settings windows', settingsWindows], ['terminal font', terminalFont]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['settings windows', settingsWindows], ['terminal font', terminalFont]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

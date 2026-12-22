@@ -702,6 +702,11 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .menu.type-menu button > span.type-hint { flex: 0 0 auto; font-size: .6875rem; }
 .menu.type-menu button > svg:first-child { color: var(--muted); }
 .menu.type-menu button.cur > svg { color: var(--primary); }
+.menu.type-menu .type-opts { display: flex; flex-direction: column; margin-top: 3px; padding: 5px 0 3px; border-top: 1px solid var(--border); }
+.menu.type-menu .type-opts label { display: flex; align-items: center; gap: 10px; padding: 5px 10px; font-size: .75rem; cursor: pointer; }
+.menu.type-menu .type-opts label:hover { background: var(--surface-2); }
+.menu.type-menu .type-opts input { flex: none; width: 14px; height: 14px; margin: 0; }
+@media (pointer: coarse) { .menu.type-menu .type-opts label { min-height: 40px; } }
 .menu-head { padding: 6px 8px 2px; color: var(--dim); font-size: .625rem; letter-spacing: 0.1em; text-transform: uppercase; }
 .menu-head .dim { float: right; letter-spacing: 0; text-transform: none; }
 .menu .group.tpo-periods { border-top: 0; padding: 2px 6px 6px; }

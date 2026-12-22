@@ -189,3 +189,14 @@ Deno.test('the 360 button finds the Stock 360 that follows its chart, else one o
   doc.panels[ghost.id] = ghost;
   assertEquals(stock360For(doc, 'red', 'index:A_NS'), undefined);
 });
+
+Deno.test('a chart drawn as bars stays so, its HLC and volume ticks kept while another type is shown', () => {
+  const doc = defaultWorkspace();
+  const chart = Object.values(doc.panels).find((p) => p.type === 'chart')! as ChartPanelState;
+  const back = () => validate(JSON.parse(JSON.stringify(doc)))!.panels[chart.id] as ChartPanelState;
+  assertEquals([back().bars, back().barHlc, back().barVol], [undefined, undefined, undefined], 'none saved before them');
+  Object.assign(chart, { bars: true, barHlc: true, barVol: true });
+  assertEquals([back().bars, back().barHlc, back().barVol], [true, true, true]);
+  chart.volCandles = true;
+  assertEquals([back().bars, back().barHlc, back().barVol], [undefined, true, true], 'one type at a time');
+});

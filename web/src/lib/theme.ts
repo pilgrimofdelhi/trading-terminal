@@ -102,14 +102,23 @@ export const VOLUME_REFS = [
   { value: '50', label: 'Rolling 50 bars', tip: 'Each body against the typical volume of the 50 bars up to it: a bar keeps its width however the chart is scrolled' },
 ];
 
-/** The engine's entries for volume candles: none unless the chart is drawn as them. */
-export function volumeCandleStyles(theme: Record<string, string | undefined>, on: boolean): string {
-  if (!on) return '';
+/** What widens by volume, and how: volume candles' bodies and volume bars' stems alike. */
+function byVolume(theme: Record<string, string | undefined>): string[] {
   const num = (v: string | undefined, min: number, max: number) => (v !== undefined && Number.isFinite(Number(v)) && Number(v) >= min && Number(v) <= max ? v : null);
   const ref = num(theme[VOLUME_CANDLES.ref], 0, 500);
-  const exag = num(theme[VOLUME_CANDLES.exag], 25, 400);
   const size = num(theme[VOLUME_CANDLES.size], 50, 200);
-  return ['price/volBody=1', ref !== null && ref !== '0' ? `price/volRef=${ref}` : '', size !== null && size !== '100' ? `price/volSize=${size}` : '', exag !== null && exag !== '100' ? `price/volExag=${exag}` : ''].filter(Boolean).join(';');
+  const exag = num(theme[VOLUME_CANDLES.exag], 25, 400);
+  return [ref !== null && ref !== '0' ? `price/volRef=${ref}` : '', size !== null && size !== '100' ? `price/volSize=${size}` : '', exag !== null && exag !== '100' ? `price/volExag=${exag}` : ''].filter(Boolean);
+}
+
+/** The engine's entries for volume candles: none unless the chart is drawn as them. */
+export function volumeCandleStyles(theme: Record<string, string | undefined>, on: boolean): string {
+  return on ? ['price/volBody=1', ...byVolume(theme)].join(';') : '';
+}
+
+/** The engine's entries for bars: none unless the chart is drawn as them. */
+export function barStyles(theme: Record<string, string | undefined>, on: boolean, { hlc, vol }: { hlc?: boolean; vol?: boolean }): string {
+  return on ? ['price/bars=1', ...(hlc ? ['price/barHlc=1'] : []), ...(vol ? ['price/barVol=1', ...byVolume(theme)] : [])].join(';') : '';
 }
 
 export const FONT_PX = { name: 'fontPx', value: '11' };

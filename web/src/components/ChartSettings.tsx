@@ -182,9 +182,11 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
   );
   const line = () => props.panel.line === true;
   const volCandles = () => props.panel.volCandles === true && !line();
+  const bars = () => props.panel.bars === true && !line() && !volCandles();
   const STYLES = [
     { value: 'candles', label: 'Candles' },
     { value: 'volcandles', label: 'Volume candles', tip: 'Each body as wide as its bar’s volume: wide on heavy days, thin on quiet ones. Plain candles where a market has no volume' },
+    { value: 'bars', label: 'Bars', tip: 'A stem from the low to the high, a tick left at the open and right at the close: lighter than candles where a chart is crowded' },
     { value: 'line', label: 'Line' },
   ];
 
@@ -192,7 +194,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
     <>
       <h3 class="set-sub">{tl('Bars')}</h3>
       <Row label="Style">
-        <Seg label="Style" value={line() ? 'line' : volCandles() ? 'volcandles' : 'candles'} options={STYLES} onPick={(v) => pick({ line: v === 'line', volCandles: v === 'volcandles' || undefined, tpo: '', footprint: false })} />
+        <Seg label="Style" value={line() ? 'line' : volCandles() ? 'volcandles' : bars() ? 'bars' : 'candles'} options={STYLES} onPick={(v) => pick({ line: v === 'line', volCandles: v === 'volcandles' || undefined, bars: v === 'bars' || undefined, tpo: '', footprint: false })} />
       </Row>
       <Show
         when={!line()}
@@ -212,11 +214,21 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
           </>
         }
       >
-        <Show when={volCandles()}>
+        <Show when={bars()}>
+          <Row label="Bar" tip="OHLC: open, high, low and close. HLC: no tick for the open">
+            <Seg label="Bar" value={props.panel.barHlc ? 'hlc' : 'ohlc'} options={[{ value: 'ohlc', label: 'OHLC' }, { value: 'hlc', label: 'HLC' }]} onPick={(v) => pick({ barHlc: v === 'hlc' || undefined })} />
+          </Row>
+          <Row label="Volume bars" tip="Each bar as thick as its volume: heavy days thick, quiet ones thin. Plain bars where a market has no volume">
+            <label class="set-check">
+              <input type="checkbox" checked={props.panel.barVol === true} onChange={(e) => pick({ barVol: e.currentTarget.checked || undefined })} />
+            </label>
+          </Row>
+        </Show>
+        <Show when={volCandles() || (bars() && props.panel.barVol)}>
           <Row label="Width by" tip="What a body's volume is measured against: a day of typical volume is as wide as a plain candle, a quieter one thinner, a heavier one wider">
             <Seg label="Width by" value={get(VOLUME_CANDLES.ref) === '0' ? '0' : '50'} options={VOLUME_REFS} onPick={(v) => set(VOLUME_CANDLES.ref, v)} />
           </Row>
-          <Row label="Candle size" tip="How big every candle is, quiet and heavy alike: 100%, a day of typical volume as wide as a plain candle">
+          <Row label={bars() ? 'Bar size' : 'Candle size'} tip="How big every one is, quiet and heavy alike: 100%, a day of typical volume as wide as a plain candle">
             <input
               type="range"
               aria-label={tl('Candle size')}
@@ -241,6 +253,16 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
             <span class="dim num">{get(VOLUME_CANDLES.exag)}%</span>
           </Row>
         </Show>
+        {/* Bars have no body, border or wick of their own: two colours. */}
+        <Show
+          when={!bars()}
+          fallback={
+            <Row label="Colours">
+              <Colour k="bull" label="Up bars" />
+              <Colour k="bear" label="Down bars" />
+            </Row>
+          }
+        >
         <Row label="Body">
           <label class="set-check">
             <input type="checkbox" checked={get(CANDLE_PARTS.body) !== '0'} onChange={() => set(CANDLE_PARTS.body, get(CANDLE_PARTS.body) === '0' ? '1' : '0')} />
@@ -253,6 +275,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
         <Row label="Hollow" tip="Rising candles drawn as their outline, falling ones filled">
           <Check k="hollow" label="Hollow rising candles" />
         </Row>
+        </Show>
         <Row label="Colour by" tip="Up or down against the bar before, not the bar's own open">
           <Check k={CANDLE_PARTS.previous} label="Previous close" />
         </Row>

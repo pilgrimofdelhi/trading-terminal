@@ -88,6 +88,7 @@ const SAVED_COLOURS = ['#e040fb', '#00e676', '#ff6d00', '#ffffff', '#000000', '#
 const PANELS = [
   ['chart', { type: 'chart' }],
   ['chart-volcandles', { type: 'chart', volCandles: true }],
+  ['chart-bars', { type: 'chart', bars: true, barVol: true }],
   // Relative strength vs index in its pane, as a line and as % performance (lib/rs-index).
   ['chart-rs', { type: 'chart', studies: 'fx-tradoor.rsindex' }],
   // The price pane maximized over RSI and MACD: its Restore button shown at the pane's top right, their values in the main legend.
@@ -204,7 +205,7 @@ const SCENES = [
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
     await page.waitForTimeout(600);
   }],
-  ['chart-style-menu', '.type-menu', { type: 'chart', volCandles: true }, click('.chart-type')],
+  ['chart-style-menu', '.type-menu', { type: 'chart', bars: true, barVol: true }, click('.chart-type')],
   // An indicator's settings: its Inputs, then its Style.
   ['study-inputs', '.ind-settings', { type: 'chart', legendShut: false, studies: 'fx-tradoor.ppv' }, async (page) => {
     await page.locator('.chartcol .legend .layer', { hasText: 'Pocket Pivot Volume' }).first().locator('button[aria-label="Settings"]').click({ timeout: 6000, force: true });

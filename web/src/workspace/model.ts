@@ -141,6 +141,11 @@ export interface ChartPanelState extends PanelBase {
   line?: boolean;
   /** Candles with bodies as wide as their bar's volume (TradingView's Volume candles); plain where a market has none. */
   volCandles?: boolean;
+  /** Drawn as bars, a stem with ticks, in place of candles; the open's tick left out (HLC); each as thick as its
+   *  volume. The last two are kept while another type is shown. */
+  bars?: boolean;
+  barHlc?: boolean;
+  barVol?: boolean;
   /** The order book heatmap under the candles, and its settings, `key=value;…` (lib/heatmap). */
   heat?: boolean;
   heatSettings?: string;
@@ -768,6 +773,9 @@ function readPanel(id: string, raw: unknown): Panel | null {
     if (raw.deliveryPane === true) p.studies = withDelivery(p.studies);
     p.line = raw.line === true;
     p.volCandles = (raw.volCandles === true && !p.line) || undefined;
+    p.bars = (raw.bars === true && !p.line && !p.volCandles) || undefined;
+    p.barHlc = raw.barHlc === true || undefined;
+    p.barVol = raw.barVol === true || undefined;
     p.heat = raw.heat === true;
     // Every setting and every exchange of Aggregate: some 300 characters, with room.
     if (typeof raw.heatSettings === 'string' && raw.heatSettings.length <= 2_000) p.heatSettings = raw.heatSettings;

@@ -60,6 +60,7 @@ const PANELS = [
   ['chart', { type: 'chart' }],
   // Bodies as wide as their volume: the same header, its style named Volume candles.
   ['chart-volcandles', { type: 'chart', volCandles: true }],
+  ['chart-bars', { type: 'chart', bars: true, barVol: true }],
   ['chart-rs', { type: 'chart', studies: 'fx-tradoor.rsindex:1:2' }],
   // The price pane maximized over RSI and MACD: its Restore button shown at the pane's top right, their values in the main legend.
   ['chart-panemax', { type: 'chart', studies: 'rsi:14,macd:12:26:9', legendShut: false, paneMax: 'price' }],
@@ -460,7 +461,7 @@ const SCENES = [
   // A drawing's settings on the Text tab: colour, size, Bold and Italic, its text and the two alignment lists.
   ['drawing-text', '.dsettings', drawingTextTab, { doc: workspaceWith({ type: 'chart' }) }],
   // The chart's style menu, Volume candles among the styles.
-  ['chart-style-menu', '.chartcol .type-menu', click('.chartcol .chart-type'), { doc: workspaceWith({ type: 'chart', volCandles: true }) }],
+  ['chart-style-menu', '.chartcol .type-menu', click('.chartcol .chart-type'), { doc: workspaceWith({ type: 'chart', bars: true, barVol: true }) }],
   // The paper order ticket over a stock's chart (trade/ChartTrade, docs/design/order-ticket.md): the full ticket from
   // its BUY button (once "Expand" was chosen), its lines on the chart with the working orders' and the position's,
   // its review in place, a SELL from the chart's menu, Advanced with Dhan's fields, a target in R, the exit plan, the
