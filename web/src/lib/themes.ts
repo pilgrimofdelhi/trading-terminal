@@ -19,7 +19,7 @@ export interface ThemePreset {
  * though not colours of the engine's own: each with the value it has unset.
  */
 const EXTRAS: Record<string, string> = {
-  candleBody: '1', candleBorder: '0', candleWick: '1', candlePrev: '0', borderUp: '', borderDown: '', wickUp: '', wickDown: '',
+  candleBody: '1', candleSolid: '0', candleBorder: '0', candleWick: '1', candlePrev: '0', borderUp: '', borderDown: '', wickUp: '', wickDown: '',
   lastLine: '1', lastUp: '', lastDown: '',
   grid: '0', gridColor: '', gridAxes: '0', gradient: '0', gradientColor: '',
 };
@@ -39,6 +39,19 @@ export const THEMES: readonly ThemePreset[] = [
     note: 'The first look: a lime accent on green-black',
     // The chart as it comes; only the page around it differs from Stonky.
     colors: { ...Object.fromEntries(CHART_THEME.filter((t) => /^#[0-9a-f]{6}$/i.test(t.value)).map((t) => [t.name, t.value])), 'ui.primary': '#aafd35', 'ui.bg': '#070907', 'ui.surface': '#0d100e', 'ui.border': '#232823', 'ui.text': '#dfe6e0' },
+  },
+  {
+    id: 'pure-white',
+    name: 'Pure White',
+    note: 'White all over: chart, toolbars and panels, thin grey lines between them, vivid green and red',
+    colors: {
+      background: '#FFFFFF', border: '#E0E3EB', text: '#40444F', crosshair: '#9598A1', labelBackground: '#ECEEF3',
+      bull: '#00B15D', bear: '#FF2F41', ribbonFast: '#00B15D', ribbonSlow: '#FF2F41', ema200: '#131722',
+      tpo: '#00B15D', tpoOutside: '#C4C8D2', tpoPoc: '#131722',
+      drawing: '#2962FF', drawingSelected: '#7FA1FF', ...CLASSIC_STUDIES,
+      'ui.primary': '#131722', 'ui.bg': '#FFFFFF', 'ui.surface': '#FFFFFF', 'ui.border': '#E0E3EB', 'ui.text': '#131722', 'ui.bull': '#00B15D', 'ui.bear': '#FF2F41',
+      'ui.scheme': 'light', candleSolid: '1',
+    },
   },
   {
     id: 'canvas',

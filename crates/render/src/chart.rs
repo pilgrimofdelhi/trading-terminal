@@ -17,10 +17,12 @@ use tradoor_core::timeframe::Source;
 use crate::color::Color;
 use crate::drawings::{self, Anchor, Dash, DrawingKind, DrawingShape, DrawingStyle, PaneKey, Placed, Profile, MAX_POINTS};
 use crate::footprint;
+use crate::glyphs;
 use crate::geometry::{logical_to_time, ribbon_runs, time_to_logical, visible_slice, RibbonRun};
 use crate::paint::{Align, Baseline, Frame, Rect};
 use crate::scale::{PriceScale, ScaleMode, TimeScale, MIN_BAR_SPACING};
 use crate::tpo;
+use crate::ohlc_bars;
 use crate::volume_candles;
 use crate::theme::Theme;
 use crate::ticks;
@@ -97,6 +99,10 @@ const CLICK_SLOP: f32 = 5.0;
 /// A fingertip rolls further than a mouse moves in a click: past five pixels a
 /// tap read as a slide, and a tool's point was not placed.
 const TAP_SLOP: f32 = 12.0;
+/// Shapes at this id and under are the page's own (positions, orders, a pattern), not the reader's drawings.
+const PAGE_SHAPES: i64 = -1_000_000;
+/// A drawing over more than this share of its pane is moved only once picked, so the chart can still be panned.
+const GRAB_COVER: f32 = 0.35;
 /// How near an anchor handle counts as grabbing it.
 const HANDLE_HIT: f32 = 9.0;
 /// How far a drag must move vertically before it takes an autoscaled pane's
@@ -819,6 +825,9 @@ pub struct Chart {
     drag: Drag,
     drawings: Vec<DrawingShape>,
     selected: Option<i64>,
+    /// What the press under way took hold of without its being picked: a drawing, and which of its
+    /// handles. A drag moves it (and picks it); a click only picks it.
+    grab: Option<(i64, Option<usize>)>,
     tool: Option<DrawingKind>,
     /// The style a new drawing of the armed tool gets, so its draft looks the part.
     tool_style: DrawingStyle,
@@ -932,6 +941,7 @@ impl Chart {
             touch_input: false,
             pinned: false,
             selected: None,
+            grab: None,
             selected_alert: None,
             tool: None,
             placed: Vec::new(),
@@ -968,8 +978,6 @@ impl Chart {
         ok
     }
 
-    /// The width of one glyph of the axis font, measured by the backend. Axis
-    /// labels are monospace, so this sizes every label box exactly.
     /// Whether the page draws the mark over this chart (`Legend::mark`) rather than the frame.
     pub fn set_page_mark(&mut self, on: bool) {
         if on != self.page_mark {
@@ -978,6 +986,8 @@ impl Chart {
         }
     }
 
+    /// The width of one figure of the axis font, measured by the backend: what every label box is
+    /// sized by, a character each in monospace, else by its glyphs ([`glyphs`]).
     pub fn set_char_width(&mut self, width: f32) {
         if width > 1.0 {
             self.char_width = width;
@@ -2470,8 +2480,8 @@ impl Chart {
 
         // The highest and lowest of every bar held, for the axis's width: found when the bars change, not each frame.
         let (hi, lo) = *self.extent.get_or_insert_with(|| self.candles.iter().fold((f64::NEG_INFINITY, f64::INFINITY), |(h, l), c| (h.max(c.high), l.min(c.low))));
-        let widest = [self.price_text(hi, 0.0), self.price_text(lo, 0.0), "100.00".to_string()].iter().map(String::len).max().unwrap_or(6);
-        self.axis_width = (widest as f32 * self.char_width + 18.0).max(MIN_AXIS_WIDTH).min(self.width * 0.45);
+        let widest = [self.price_text(hi, 0.0), self.price_text(lo, 0.0), "100.00".to_string()].iter().map(|s| glyphs::cells_or(s, s.len())).fold(0.0, f32::max);
+        self.axis_width = (widest * self.char_width + 18.0).max(MIN_AXIS_WIDTH).min(self.width * 0.45);
         let plot_w = (self.width - self.axis_width).max(10.0);
         let avail = self.time_axis_top();
 
@@ -2725,7 +2735,7 @@ impl Chart {
                 let shape = bar_shape(glyph);
                 let side = (size * 0.85).max(6.0);
                 // A diamond's box a little larger: as much ink as a square's.
-                let (w, h) = if shape == Some(BarShape::Diamond) { (side + 3.0, side + 3.0) } else if shape.is_some() { (side, side) } else { (glyph.chars().count() as f32 * self.char_width * size / t.font_px, size * 1.2) };
+                let (w, h) = if shape == Some(BarShape::Diamond) { (side + 3.0, side + 3.0) } else if shape.is_some() { (side, side) } else { (glyphs::cells(glyph) * self.char_width * size / t.font_px, size * 1.2) };
                 let below = l.place == 5;
                 let x = self.time.x(i as f64) as f32;
                 // Past the candles within its width: its own bar's and its neighbours' lows (or highs).
@@ -2785,7 +2795,7 @@ impl Chart {
         f.clip(Some(price.plot));
         let size = t.font_px - 1.0;
         let lines: Vec<&str> = m.detail.split('\n').collect();
-        let widest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
+        let widest = lines.iter().map(|l| glyphs::cells(l)).fold(0.0, f32::max);
         let (w, h, lead) = (widest * self.char_width * size / t.font_px + 16.0, lines.len() as f32 * size * 1.35 + 8.0, size * 1.35);
         let plot = price.plot;
         // To its left, clear of what the page lays over the chart's right side (the info box, tables); to its
@@ -2941,7 +2951,7 @@ impl Chart {
         let size = t.font_px + 1.0;
         let mark = (size + 4.0).round();
         let row = mark + 4.0;
-        // Monospace glyphs scale with the size, from the axis font's width.
+        // Glyphs scale with the size, from the axis font's width.
         let glyph = self.char_width * size / t.font_px;
         // At the foot of the pane, where the volume is shortest and the
         // candles are not: the feed rises from there rather than sitting
@@ -2973,7 +2983,7 @@ impl Chart {
             let base = if l.long { long } else { short };
             let alpha = (40.0 + 200.0 * fade) as u8;
             let text = format!("{} ${}", if l.long { "LONG" } else { "SHORT" }, format_turnover(l.usd));
-            let width = mark + 4.0 + text.len() as f32 * glyph;
+            let width = mark + 4.0 + glyphs::cells_or(&text, text.len()) * glyph;
             let left = (plot_w - width - 8.0).max(0.0);
             f.rect(left - 4.0, y - row + 1.0, width + 8.0, row - 1.0, t.background.with_alpha((190.0 * fade) as u8));
             f.icon(left + mark / 2.0, y - row / 2.0, mark, alpha, l.mark, Some(price.plot));
@@ -3203,7 +3213,7 @@ impl Chart {
         for l in art.labels.iter().filter(|l| l.place < 5) {
             let size = t.font_px * [0.8, 0.9, 1.0, 1.25][usize::from(l.size.min(3))];
             let lines: Vec<&str> = l.text.split('\n').collect();
-            let widest = lines.iter().map(|s| s.chars().count()).max().unwrap_or(0) as f32;
+            let widest = lines.iter().map(|s| glyphs::cells(s)).fold(0.0, f32::max);
             let (pad_x, pad_y, gap, leading) = (5.0, 3.0, 7.0, size * 1.3);
             let (w, h) = (widest * self.char_width * size / t.font_px + pad_x * 2.0, lines.len() as f32 * leading + pad_y * 2.0);
             let (px, py) = (x(l.x), y(pin(l.y)));
@@ -3317,7 +3327,7 @@ impl Chart {
         let rows = art.cells.iter().map(|c| usize::from(c.row) + 1).max().unwrap_or(0);
         let mut widths = vec![0f32; cols];
         for c in &art.cells {
-            let w = c.text.chars().count() as f32 * self.char_width * size / t.font_px + 14.0;
+            let w = glyphs::cells(&c.text) * self.char_width * size / t.font_px + 14.0;
             widths[usize::from(c.col)] = widths[usize::from(c.col)].max(w);
         }
         let (row_h, margin) = (size * 1.6, 8.0);
@@ -3496,23 +3506,19 @@ impl Chart {
                 // Drawn as another type where the reader picked one: each bar in its up or down colour still, whole
                 // for a line (a faint line is lost among the candles), as it is for bars.
                 let picked = self.styles.of("volume", "bars");
-                if let Some(ty) = picked.kind.filter(|k| *k != PlotType::Columns) {
+                let column = self.column(dpr);
+                let by_volume = picked.kind.filter(|k| *k == PlotType::VolumeColumns).and_then(|_| self.volume_columns(i0, i1, dpr));
+                {
+                    let ty = picked.kind.unwrap_or(PlotType::Columns);
                     let values: Vec<Option<f64>> = (0..=i1).map(|i| self.bar(i).map(|b| b.volume)).collect();
                     let ink = |i: usize, _: f64| {
                         let b = self.bar(i)?;
                         let c = if b.close >= b.open { up } else { down };
-                        Some(if ty.is_bars() { c } else { c.with_alpha(255) }).map(|c| if b.live { c.faded(0x80) } else { c })
+                        Some(match (ty.is_bars(), b.live) { (true, true) => c.with_alpha(0x25), (true, false) => c, (false, true) => c.with_alpha(255).faded(0x80), (false, false) => c.with_alpha(255) })
                     };
                     let (x, y, turned) = (|i: usize| self.time.x(i as f64) as f32, |v: f64| top + h * (1.0 - (v / max_vol) as f32), |_: usize| false);
-                    let plotting = crate::plots::Plotting { x: &x, y: &y, ink: &ink, turned: &turned, base: floor, body: body / 0.7, width: picked.width.unwrap_or(1.5), pattern: picked.pattern.unwrap_or(Pattern::Solid), cut: None };
+                    let plotting = crate::plots::Plotting { x: &x, y: &y, ink: &ink, turned: &turned, base: floor, column, by_volume: by_volume.as_deref(), ground: t.background, width: picked.width.unwrap_or(1.5), pattern: picked.pattern.unwrap_or(Pattern::Solid), cut: None };
                     crate::plots::paint(f, ty, &values, i0, i1, &plotting);
-                }
-                for i in (i0..=i1).filter(|_| picked.kind.is_none_or(|k| k == PlotType::Columns)) {
-                    let Some(b) = self.bar(i) else { continue };
-                    let y = top + h * (1.0 - (b.volume / max_vol) as f32);
-                    let base = if b.close >= b.open { up } else { down };
-                    let x = f.snap(self.time.x(i as f64) as f32);
-                    f.crisp_rect(x - body / 2.0, y, body, floor - y, if b.live { base.with_alpha(0x25) } else { base });
                 }
             }
         }
@@ -3525,22 +3531,43 @@ impl Chart {
         let part = |key: &str| self.styles.of("price", key);
         let (body_style, wick_up, wick_down, border_up, border_down) = (part("body"), part("wickUp"), part("wickDown"), part("borderUp"), part("borderDown"));
         let by_previous = self.styles.number("price", "prev", 0.0) == 1.0;
+        // Their colours whole rather than a little faint: on white, faint is washed out.
+        let solid = self.styles.number("price", "solid", 0.0) == 1.0;
         // Hollow: rising candles drawn as their outline alone, falling ones filled.
         let hollow = self.styles.number("price", "hollow", 0.0) == 1.0;
         // What the line goes through: 0 the closes, 1 opens, 2 highs, 3 lows, 4 (H+L)/2, 5 (H+L+C)/3, 6 (O+H+L+C)/4.
         let source = self.styles.number("price", "lineSource", 0.0);
         let bordered = border_up.width.is_some() && !border_up.off;
-        // Volume candles: each body as wide as its bar's volume against a high one (`price/volBody`), over
-        // the visible bars or (`volRef`) the last N; `volExag` (%) thins the quiet ones further. None: plain candles.
+        // Volume candles: each body as wide as its bar's volume against a typical one (`price/volBody`), over
+        // the visible bars or (`volRef`) the last N; `volSize` (%) sizes them all, `volExag` (%) spreads them. None: plain candles.
         let vol_widths = (!as_line && !tpo && !foot && body_dev >= 2.0 && self.styles.number("price", "volBody", 0.0) == 1.0)
             .then(|| {
                 let reference = volume_candles::Reference::from_style(self.styles.number("price", "volRef", 0.0));
                 let exaggeration = self.styles.number("price", "volExag", 100.0).within(25.0, 400.0) / 100.0;
-                volume_candles::widths(i0, i1, self.time.bar_spacing as f32 * dpr, reference, exaggeration, |i| self.bar(i).map(|b| b.volume))
+                let size = self.styles.number("price", "volSize", 100.0).within(50.0, 200.0) / 100.0;
+                let sizing = volume_candles::Sizing { slot: self.time.bar_spacing as f32 * dpr, plain: body_dev, size, exaggeration };
+                volume_candles::widths(i0, i1, sizing, reference, |i| self.bar(i).map(|b| b.volume))
             })
             .flatten();
+        // Bars in place of the candles (`price/bars`): each its open's tick left out where asked (`barHlc`), as thick
+        // as its volume where asked (`barVol`), by the reference, size and exaggeration volume candles have.
+        let as_bars = !as_line && !tpo && !foot && self.styles.number("price", "bars", 0.0) == 1.0;
+        let hlc = self.styles.number("price", "barHlc", 0.0) == 1.0;
+        let bar_times = (as_bars && self.styles.number("price", "barVol", 0.0) == 1.0)
+            .then(|| ohlc_bars::times(i0, i1, volume_candles::Reference::from_style(self.styles.number("price", "volRef", 0.0)), |i| self.bar(i).map(|b| b.volume)))
+            .flatten();
+        let bar_size = self.styles.number("price", "volSize", 100.0).within(50.0, 200.0) / 100.0;
+        let bar_exag = self.styles.number("price", "volExag", 100.0).within(25.0, 400.0) / 100.0;
         // A bar past each edge too, so the line runs off the plot rather than stopping short of it.
-        for i in (i0.saturating_sub(usize::from(as_line))..=i1 + usize::from(as_line)).filter(|_| !tpo && !foot) {
+        // Volume candles go widest first: a heavy one lies behind the neighbours it reaches over.
+        let drawn: Vec<usize> = match &vol_widths {
+            Some(w) => volume_candles::order(w).into_iter().map(|k| i0 + k).collect(),
+            None if tpo || foot => Vec::new(),
+            None => (i0.saturating_sub(usize::from(as_line))..=i1 + usize::from(as_line)).collect(),
+        };
+        // The bodies wider than their slot so far: middle, half width, top, bottom.
+        let mut wide: Vec<[f32; 4]> = Vec::new();
+        for i in drawn {
             let Some(b) = self.bar(i) else { continue };
             let s = &price.scale;
             let x = f.snap(self.time.x(i as f64) as f32);
@@ -3561,7 +3588,7 @@ impl Chart {
             let before = if by_previous { i.checked_sub(1).and_then(|j| self.candles.get(j)) } else { None };
             let up = b.close >= before.map_or(b.open, |p| p.close);
             let base = self.bar_rgba(i).unwrap_or(if up { t.bull } else { t.bear });
-            let alpha = if b.live { 0x80 } else { t.candle_alpha };
+            let alpha = if b.live { 0x80 } else if solid { 0xff } else { t.candle_alpha };
             let fill = base.with_alpha(alpha);
             let tone = |up_style: PlotStyle, down_style: PlotStyle| if up { up_style } else { down_style }.color.map_or(fill, |c| c.with_alpha(alpha));
             let wick_color = tone(wick_up, wick_down);
@@ -3569,12 +3596,44 @@ impl Chart {
             // On an inverted scale the high lies below the low: the wicks run from the body's ends either way.
             let (yh, yl) = (yh.min(yl), yh.max(yl));
             let (top, bottom) = (yo.min(yc), yo.max(yc));
+            if as_bars {
+                let volume = bar_times.as_ref().and_then(|v| v.get(i.wrapping_sub(i0))).map(|v| (*v, bar_size, bar_exag));
+                let shape = ohlc_bars::shape(self.time.bar_spacing as f32 * dpr, wick * dpr, volume);
+                let (stem, reach, tick) = (shape.stem / dpr, shape.reach / dpr, shape.tick / dpr);
+                // Strokes and no fill: readable on the chart whatever the candles' colours.
+                let ink = fill.readable_on(t.background);
+                f.crisp_rect(x - stem / 2.0, yh, stem, (yl - yh).max(1.0 / dpr), ink);
+                // A tick at the bar's end stays within it.
+                let at = |y: f32| (y - tick / 2.0).max(yh).min((yl - tick).max(yh));
+                if reach > stem / 2.0 {
+                    if !hlc {
+                        f.crisp_rect(x - reach, at(yo), reach - stem / 2.0, tick, ink);
+                    }
+                    f.crisp_rect(x + stem / 2.0, at(yc), reach - stem / 2.0, tick, ink);
+                }
+                continue;
+            }
             if body_dev < 2.0 {
                 // Too thin for a body: one line, in the outline's colour or the wick's where the
                 // candles have them, and readable on the chart: white candles on white vanished.
                 let thin = if bordered { tone(border_up, border_down) } else if !wick_up.off { wick_color } else { fill };
                 f.vline(x, yh, yl, wick, thin.readable_on(t.background));
                 continue;
+            }
+            let h = (bottom - top).max(1.0 / dpr);
+            let body = vol_widths.as_ref().and_then(|w| w.get(i.wrapping_sub(i0))).map_or(body, |w| w / dpr);
+            // Over a heavy neighbour's body, a candle keeps a hair of background round it: two of one colour still read as two.
+            for [wx, half, wt, wb] in &wide {
+                for (reach, from, to) in [(wick / 2.0, yh, yl), (body / 2.0, top, top + h)] {
+                    let (l, r) = ((x - reach - 1.0).max(wx - half), (x + reach + 1.0).min(wx + half));
+                    let (a, z) = ((from - 1.0).max(*wt), (to + 1.0).min(*wb));
+                    if r > l && z > a {
+                        f.rect(l, a, r - l, z - a, t.background);
+                    }
+                }
+            }
+            if vol_widths.is_some() && body > self.time.bar_spacing as f32 {
+                wide.push([x, body / 2.0, top, top + h]);
             }
             if !wick_up.off {
                 if top - yh > 0.0 {
@@ -3584,9 +3643,7 @@ impl Chart {
                     f.vline(x, bottom, yl, wick, wick_color);
                 }
             }
-            let h = (bottom - top).max(1.0 / dpr);
             let open = hollow && up;
-            let body = vol_widths.as_ref().and_then(|w| w.get(i.wrapping_sub(i0))).map_or(body, |w| w / dpr);
             if !body_style.off && !open {
                 f.crisp_rect(x - body / 2.0, top, body, h, fill);
             }
@@ -3674,7 +3731,7 @@ impl Chart {
                 let own = self.styles.of(&study.id, line.key);
                 // Drawn as the reader picked: a line as columns, a histogram as a line.
                 if let Some(ty) = self.picked_type(&study.id, line).filter(|_| !own.off) {
-                    self.paint_typed(f, pane, study, line, (index, li), ty, (i0, far), body);
+                    self.paint_typed(f, pane, study, line, (index, li), ty, (i0, far));
                     continue;
                 }
                 match (line.kind, line.style) {
@@ -3685,7 +3742,7 @@ impl Chart {
                         let own_colour = (study.kind == StudyKind::Formula).then(|| own.color.or_else(|| line.rgba.filter(|c| *c > 2).map(|c| self.ink(c))).or_else(|| line.color.and_then(Color::parse))).flatten();
                         let bars = line.bar_rgba.as_deref().filter(|_| own.color.is_none());
                         let cut = study.art.as_ref().is_some_and(|a| a.clip && !pane.scale.invert).then(|| (pane.scale.untransform(pane.scale.range.0), pane.scale.untransform(pane.scale.range.1)));
-                        self.paint_histogram(f, &pane.scale, &line.values, i0, i1, body, &study.id, own_colour, bars, cut);
+                        self.paint_histogram(f, &pane.scale, &line.values, i0, i1, &study.id, own_colour, bars, cut);
                     }
                     (LineType::Line, LineStyle::None) => {}
                     // Pine's area: shaded to 0 and its line along the edge, each stretch in its later bar's colour,
@@ -3745,7 +3802,7 @@ impl Chart {
                 let (x0, mut x1) = (self.time.x(l0) as f32, self.time.x(l1) as f32);
                 // A level still in force runs on into the space ahead, as far as its label still fits.
                 if l1 >= last && ahead > 0.0 {
-                    let label = seg.label.len() as f32 * self.char_width * (t.font_px - 1.0) / t.font_px;
+                    let label = glyphs::cells_or(seg.label, seg.label.len()) * self.char_width * (t.font_px - 1.0) / t.font_px;
                     x1 = x1.max((self.time.x(last + ahead) as f32).min(plot_w - label - 9.0));
                 }
                 if x1 < 0.0 || x0 > plot_w {
@@ -3776,7 +3833,7 @@ impl Chart {
                     let y = pane.scale.y(price) as f32;
                     f.circle(x, y, 3.5, color);
                     let size = t.font_px - 1.0;
-                    let (w, h) = (m.text.chars().count() as f32 * self.char_width * size / t.font_px + 10.0, size + 6.0);
+                    let (w, h) = (glyphs::cells(&m.text) * self.char_width * size / t.font_px + 10.0, size + 6.0);
                     let top = if m.above { y - 6.0 - h } else { y + 6.0 };
                     f.rect(x - w / 2.0, top, w, h, color);
                     f.text(x, top + h / 2.0, m.text.clone(), color.ink(), Align::Center, Baseline::Middle, size, None, Some(pane.plot));
@@ -3841,7 +3898,7 @@ impl Chart {
                 // A corporate action is named on a tag; an announcement is a lettered disc.
                 if let Some(word) = EVENT_WORDS[kind] {
                     let px = (t.font_px - 2.0).max(8.0);
-                    let w = word.chars().count() as f32 * px * 0.62 + 8.0;
+                    let w = glyphs::px(word, px, false).unwrap_or(word.chars().count() as f32 * px * 0.62) + 8.0;
                     let h = EVENT_R * 2.0;
                     f.rect(x - w / 2.0, y - h / 2.0, w, h, ink.faded(if on { 255 } else { 220 }));
                     f.text(x, y + 0.5, word, Color::hex(0x0b0d0b), Align::Center, Baseline::Middle, px, None, Some(price.plot));
@@ -3889,9 +3946,12 @@ impl Chart {
 
         // The drawing under the pointer, for what shows only on hover.
         let hovered = self.crosshair.filter(|_| self.tool.is_none()).and_then(|(x, y)| self.drawing_at(x, y));
+        // And whether a drag from here would move it: its handles then show, as if picked.
+        let ready = self.crosshair.filter(|(x, y)| matches!(self.drag, Drag::None | Drag::Press { panning: false, .. }) && matches!(self.zone(*x, *y), Zone::Plot(_))).and_then(|(x, y)| self.grab_at(x, y)).map(|(id, _)| id);
         let mut drawing_tags = Vec::new();
         for mut placed in self.drawings.iter().map(|d| (d, false)).chain(self.draft.iter().map(|d| (d, true))).filter_map(|(d, draft)| self.place(d, draft)) {
             placed.hovered = placed.shape.id.is_some() && placed.shape.id == hovered;
+            placed.ready = placed.shape.id.is_some() && placed.shape.id == ready;
             f.clip(Some(placed.plot));
             drawings::paint(f, &placed, placed.plot, t);
             drawing_tags.extend(drawings::profile_tags(&placed, t));
@@ -4118,7 +4178,7 @@ impl Chart {
         let cross_label = hover_slot.and_then(|slot| Some((slot, self.slot_time(slot)?))).map(|(slot, time)| {
             let monthly = self.timeframe.source().interval == Interval::Mo1;
             let text = ticks::crosshair_label(self.shown_time(time), self.timeframe.source().interval.ms(), monthly);
-            let w = text.len() as f32 * self.char_width + 12.0;
+            let w = glyphs::cells_or(&text, text.len()) * self.char_width + 12.0;
             (self.time.x(slot as f64) as f32, text, w)
         });
         // Under profiles, each one's day where it starts.
@@ -4128,7 +4188,7 @@ impl Chart {
             for profile in &profiles.list {
                 let x = self.time.edge_x(profile.first as f64) as f32;
                 let text = tpo::axis_label(period, self.shown_time(profile.start));
-                let w = text.len() as f32 * self.char_width;
+                let w = glyphs::cells_or(&text, text.len()) * self.char_width;
                 if x < -w || x > plot_w || x < last_right + self.char_width * 2.0 {
                     continue;
                 }
@@ -4209,7 +4269,7 @@ impl Chart {
                 _ => labels.push((labels.last().map_or(*y, |above| y.max(above.0 + line)), label.clone(), *color)),
             }
         }
-        let wide = |label: &str| label.len() as f32 * self.char_width * font / self.theme.font_px;
+        let wide = |label: &str| glyphs::cells_or(label, label.len()) * self.char_width * font / self.theme.font_px;
         let widest = labels.iter().map(|l| wide(&l.1)).fold(0.0, f32::max);
         // One column past the newest bar, drawn back over the bars where the edge is near.
         let newest = self.time.x(self.total_bars().saturating_sub(1) as f64) as f32;
@@ -4507,10 +4567,23 @@ impl Chart {
         }
     }
 
+    /// A column's width on this chart, in page pixels.
+    fn column(&self, dpr: f32) -> f32 {
+        crate::plots::column_width(self.time.bar_spacing as f32 * dpr) / dpr
+    }
+
+    /// Bars `i0..=i1`'s columns as wide as their volume, in page pixels: a typical bar's a plain column.
+    fn volume_columns(&self, i0: usize, i1: usize, dpr: f32) -> Option<Vec<f32>> {
+        let slot = self.time.bar_spacing as f32 * dpr;
+        let sizing = volume_candles::Sizing { slot, plain: crate::plots::column_width(slot), size: 1.0, exaggeration: 1.0 };
+        let widths = volume_candles::widths(i0, i1, sizing, volume_candles::Reference::Visible, |i| self.bar(i).map(|b| b.volume))?;
+        Some(widths.into_iter().map(|w| w / dpr).collect())
+    }
+
     /// A study's line drawn as the type the reader picked for it (`plots::paint`), in the colours it has:
     /// bar by bar where its study colours it so, a histogram's above 0 and below.
     #[allow(clippy::too_many_arguments)]
-    fn paint_typed(&self, f: &mut Frame, pane: &PaneView, study: &ComputedStudy, line: &tradoor_core::studies::StudyLine, (index, li): (usize, usize), ty: PlotType, (i0, i1): (usize, usize), body: f32) {
+    fn paint_typed(&self, f: &mut Frame, pane: &PaneView, study: &ComputedStudy, line: &tradoor_core::studies::StudyLine, (index, li): (usize, usize), ty: PlotType, (i0, i1): (usize, usize)) {
         let own = self.styles.of(&study.id, line.key);
         let scale = &pane.scale;
         let bars = line.bar_rgba.as_deref().filter(|_| own.color.is_none());
@@ -4533,7 +4606,8 @@ impl Chart {
         let base = if zero.is_finite() { zero.clamp(pane.plot.y - 1.0, pane.plot.bottom() + 1.0) } else { pane.plot.bottom() };
         let cut = study.art.as_ref().is_some_and(|a| a.clip && !scale.invert).then(|| (scale.untransform(scale.range.0), scale.untransform(scale.range.1)));
         let (x, y, turned) = (|i: usize| self.time.x(i as f64) as f32, |v: f64| scale.y(v) as f32, |i: usize| self.turned(line.style, i));
-        let plotting = crate::plots::Plotting { x: &x, y: &y, ink: &ink, turned: &turned, base, body, width: own.width.unwrap_or(line.width), pattern: own.pattern.unwrap_or(line.pattern), cut };
+        let by_volume = (ty == PlotType::VolumeColumns).then(|| self.volume_columns(i0, i1, f.dpr)).flatten();
+        let plotting = crate::plots::Plotting { x: &x, y: &y, ink: &ink, turned: &turned, base, column: self.column(f.dpr), by_volume: by_volume.as_deref(), ground: self.theme.background, width: own.width.unwrap_or(line.width), pattern: own.pattern.unwrap_or(line.pattern), cut };
         crate::plots::paint(f, ty, &line.values, i0, i1, &plotting);
     }
 
@@ -4541,9 +4615,9 @@ impl Chart {
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     /// `cut`, a `clipspikes` scale's span: a bar past it stops at its edge, unmarked; its figure is still its own.
-    fn paint_histogram(&self, f: &mut Frame, scale: &PriceScale, values: &[Option<f64>], i0: usize, i1: usize, body: f32, owner: &str, color: Option<Color>, bars: Option<&[u32]>, cut: Option<(f64, f64)>) {
+    fn paint_histogram(&self, f: &mut Frame, scale: &PriceScale, values: &[Option<f64>], i0: usize, i1: usize, owner: &str, color: Option<Color>, bars: Option<&[u32]>, cut: Option<(f64, f64)>) {
         let zero = scale.y(0.0) as f32;
-        let w = (body * 0.7).max(1.0 / f.dpr);
+        let w = self.column(f.dpr);
         let (above, below) = self.histogram_inks(owner, color);
         for (i, v) in values.iter().enumerate().take(i1.saturating_add(1)).skip(i0) {
             let Some(v) = *v else { continue };
@@ -4648,7 +4722,7 @@ impl Chart {
             _ => None,
         };
         let bar_px = self.time.bar_spacing as f32;
-        Some(Placed { shape, points, selected: !draft && shape.id.is_some() && shape.id == self.selected, draft, hovered: false, bars, scale: pane.scale, precision, last, plot: pane.plot, fit, series, bar_px, bands, profile, billions: index == 0 && self.billions })
+        Some(Placed { shape, points, selected: !draft && shape.id.is_some() && shape.id == self.selected, draft, hovered: false, ready: false, bars, scale: pane.scale, precision, last, plot: pane.plot, fit, series, bar_px, bands, profile, billions: index == 0 && self.billions })
     }
 
     /// A bars pattern's copy: each bar between its first two times, moved on as
@@ -5023,6 +5097,30 @@ impl Chart {
         Some((id, hit))
     }
 
+    /// The drawing a drag from here moves without its being picked first, as in TradingView: the one
+    /// under the pointer, and the handle of it there. Not for a finger, which pans past drawings
+    /// and picks with a tap; not the page's own shapes (an order's or a position's lines, whose move is a
+    /// trade: `PAGE_SHAPES`), nor one covering much of its pane, past which the chart could not be panned.
+    fn grab_at(&self, x: f32, y: f32) -> Option<(i64, Option<usize>)> {
+        if self.tool.is_some() || self.touch_input || self.alert_at(x, y).is_some() {
+            return None;
+        }
+        let id = self.drawing_at(x, y).filter(|id| *id > PAGE_SHAPES && self.selected != Some(*id))?;
+        let shape = self.drawings.iter().find(|d| d.id == Some(id))?;
+        let placed = self.place(shape, false)?;
+        let handle = drawings::handles(&placed).iter().position(|p| (p.0 - x).hypot(p.1 - y) <= HANDLE_HIT).filter(|_| shape.kind != DrawingKind::Brush);
+        if handle.is_none() {
+            const GRID: (usize, usize) = (12, 8);
+            let at = |i: usize, n: usize, from: f32, len: f32| from + len * (i as f32 + 0.5) / n as f32;
+            let p = placed.plot;
+            let covered = (0..GRID.0 * GRID.1).filter(|k| drawings::distance(&placed, (at(k % GRID.0, GRID.0, p.x, p.w), at(k / GRID.0, GRID.1, p.y, p.h)), p) <= HIT_TOLERANCE).count();
+            if covered as f32 > (GRID.0 * GRID.1) as f32 * GRAB_COVER {
+                return None;
+            }
+        }
+        Some((id, handle))
+    }
+
     fn select(&mut self, id: Option<i64>) {
         if id.is_some() {
             self.selected_alert = None;
@@ -5208,6 +5306,7 @@ impl Chart {
                         Cursor::Pointer
                     }
                 }
+                Zone::Plot(_) if let Some((_, handle)) = self.grab_at(x, y) => if handle.is_some() { Cursor::Pointer } else { Cursor::Move },
                 Zone::Plot(_) => match self.drawing_at(x, y) {
                     Some(id) if self.selected == Some(id) => Cursor::Move,
                     Some(_) => Cursor::Pointer,
@@ -5248,7 +5347,18 @@ impl Chart {
         }
         match self.drag {
             Drag::Press { start, last_x, last_y, pane, panning, price_pan } => {
-                if self.tool.is_none() && (panning || (x - start.0).hypot(y - start.1) > self.slop()) {
+                let held = self.grab.filter(|_| !panning && self.tool.is_none() && (x - start.0).hypot(y - start.1) > self.slop());
+                if let Some((id, handle)) = held {
+                    self.grab = None;
+                    self.select(Some(id));
+                    self.drag = if let Some(index) = handle {
+                        self.move_anchor(id, index, x, y);
+                        Drag::Anchor { id, index, moved: true }
+                    } else {
+                        self.move_shape(id, start, (x, y));
+                        Drag::Shape { id, last: (x, y), moved: true }
+                    };
+                } else if self.tool.is_none() && (panning || (x - start.0).hypot(y - start.1) > self.slop()) {
                     self.time.pan(f64::from(x - last_x));
                     // Price follows too: at once on a pane already scaled by hand,
                     // and on an autoscaled one when the drag is clearly vertical.
@@ -5338,6 +5448,7 @@ impl Chart {
             return;
         }
         self.span = None;
+        self.grab = None;
         if self.pinned && self.tool != Some(DrawingKind::Brush) && matches!(self.zone(x, y), Zone::Plot(_)) {
             self.drag = Drag::Nudge { start: (x, y), last: (x, y), moved: false };
             return;
@@ -5375,10 +5486,10 @@ impl Chart {
                 }
             }
             // A handle of the selected drawing reshapes it and anywhere else on
-            // it moves it. Any other drawing is only picked by a click: a drag
-            // that starts on it pans, as on bare chart, since a position's box
-            // or a fib's levels cover so much of the screen that the chart
-            // could hardly be moved past them without moving them. An alert's
+            // it moves it. Any other drawing under the pointer is taken hold of
+            // too (`grab_at`): a drag moves it at once, a click picks it. One that
+            // covers much of the pane, or is an order's, is only picked by a click,
+            // and a drag that starts on it pans, as on bare chart. An alert's
             // line likewise: picked by a click, and only then dragged — a line
             // across the chart is easily caught by a press meant for the chart.
             Zone::Plot(p) if free => {
@@ -5389,6 +5500,7 @@ impl Chart {
                 } else if let Some(id) = self.drawing_at(x, y).filter(|id| self.selected == Some(*id)) {
                     Drag::Shape { id, last: (x, y), moved: false }
                 } else {
+                    self.grab = self.grab_at(x, y);
                     Drag::Press { start: (x, y), last_x: x, last_y: y, pane: p, panning: false, price_pan: false }
                 }
             }
@@ -7003,13 +7115,15 @@ mod tests {
         c.set_styles("price/volBody=1");
         let wide = bodies(&mut c);
         assert_eq!(c.time.x(450.0), x_before, "every bar keeps its slot");
-        assert!(wide.iter().all(|w| *w <= 20.0 && *w >= 2.0), "within the slot: {wide:?}");
+        assert!(wide.iter().all(|w| *w <= 60.0 && *w >= 2.0), "three slots at the most: {wide:?}");
         let (lo, hi) = (wide.iter().copied().fold(f32::MAX, f32::min), wide.iter().copied().fold(f32::MIN, f32::max));
-        assert!(hi - lo >= 4.0, "widths by volume: {lo}..{hi}");
+        assert!(hi > 20.0 && lo < plain[0], "a heavy day past its slot, a quiet one thinner: {lo}..{hi}");
         // A rolling reference and an exaggeration both change the picture.
         c.set_styles("price/volBody=1;price/volRef=20");
         assert_ne!(bodies(&mut c), wide);
         c.set_styles("price/volBody=1;price/volExag=200");
+        assert_ne!(bodies(&mut c), wide);
+        c.set_styles("price/volBody=1;price/volSize=150");
         assert_ne!(bodies(&mut c), wide);
         // An index: no volume at all, plain candles.
         let mut flat = candles(500);
@@ -7020,6 +7134,56 @@ mod tests {
         c.set_styles("price/volBody=1");
         let none = bodies(&mut c);
         assert!(!none.is_empty() && none.iter().all(|w| (w - plain[0]).abs() <= 1.0), "plain candles without volume");
+    }
+
+    #[test]
+    fn bars_are_a_stem_and_two_ticks_an_hlc_one_without_the_opens_and_thicker_by_volume() {
+        let mut c = chart();
+        let mut bars = candles(500);
+        for (i, b) in bars.iter_mut().enumerate() {
+            // Wide open and close, so no two parts share an edge.
+            (b.open, b.close) = (b.low + 0.5, b.high - 0.5);
+            b.volume = if i % 7 == 0 { 900.0 } else { 100.0 };
+        }
+        c.set_candles(bars);
+        c.time.bar_spacing = 20.0;
+        c.set_hidden("volume");
+        let up = c.theme.bull.with_alpha(c.theme.candle_alpha).readable_on(c.theme.background);
+        // Each quad in the bars' colour: its width and height.
+        let quads = |c: &mut Chart| -> Vec<(f32, f32)> {
+            let f = c.render(1_800_000_000_000);
+            f.colors
+                .chunks(24)
+                .zip(f.positions.chunks(12))
+                .filter(|(k, _)| k.chunks(4).all(|v| v == [up.r, up.g, up.b, up.a]))
+                .map(|(_, p)| {
+                    let (xs, ys): (Vec<f32>, Vec<f32>) = p.chunks(2).map(|v| (v[0], v[1])).unzip();
+                    let span = |v: &[f32]| v.iter().copied().fold(f32::MIN, f32::max) - v.iter().copied().fold(f32::MAX, f32::min);
+                    (span(&xs), span(&ys))
+                })
+                .collect()
+        };
+        c.set_styles("price/bars=1");
+        let ohlc = quads(&mut c);
+        let stems = |q: &[(f32, f32)]| q.iter().filter(|(w, h)| h > w).map(|q| q.0).collect::<Vec<_>>();
+        let ticks = |q: &[(f32, f32)]| q.iter().filter(|(w, h)| w > h).count();
+        assert!(stems(&ohlc).len() > 10 && stems(&ohlc).iter().all(|w| *w == 3.0), "{ohlc:?}");
+        // The bars cut by the plot's edges may lose a tick.
+        assert!(ticks(&ohlc).abs_diff(2 * stems(&ohlc).len()) <= 2, "an open's and a close's each");
+        c.set_styles("price/bars=1;price/barHlc=1");
+        let hlc = quads(&mut c);
+        assert!(ticks(&hlc).abs_diff(stems(&hlc).len()) <= 2, "the close's alone");
+        c.set_styles("price/bars=1;price/barVol=1");
+        let vol = stems(&quads(&mut c));
+        let (lo, hi) = (vol.iter().copied().fold(f32::MAX, f32::min), vol.iter().copied().fold(f32::MIN, f32::max));
+        assert!(hi >= 2.0 * lo && hi < 20.0, "thick on heavy days: {lo}..{hi}");
+        // Without volume, plain bars; as a line, no bars.
+        let mut flat = c.candles.clone();
+        flat.iter_mut().for_each(|b| b.volume = 0.0);
+        c.set_candles(flat);
+        assert!(stems(&quads(&mut c)).iter().all(|w| *w == 3.0));
+        c.set_styles("price/bars=1;price/line=#2962ff,2");
+        assert!(quads(&mut c).is_empty());
     }
 
     #[test]
@@ -8174,6 +8338,43 @@ mod tests {
         assert!((dx - -dir.1 * 14.0).abs() < 0.01 && (dy - dir.0 * 14.0).abs() < 0.01, "({dx}, {dy}) for {dir:?}");
     }
 
+    /// A chart's price axis, crosshair tag and time label in the font `measure` gives, all it draws besides.
+    fn drawn_in(measure: Option<glyphs::Measure>) -> (f32, String) {
+        let mut c = chart();
+        glyphs::set(measure, false);
+        c.set_char_width(6.6);
+        c.pointer_move(300.0, 200.0);
+        let f = c.render(1_800_000_000_000);
+        let all = format!("{:?}", f.texts);
+        let w = c.axis_width;
+        glyphs::set(None, false);
+        (w, all)
+    }
+
+    #[test]
+    fn a_font_of_even_glyphs_draws_the_chart_as_the_monospace_does_and_a_proportional_one_fits_its_own() {
+        let mono = drawn_in(None);
+        let even = drawn_in(Some(Box::new(|_, _| 0.5)));
+        assert!((mono.0 - even.0).abs() < 1e-3);
+        assert_eq!(mono.1, even.1, "the same texts in the same places");
+        // Points and commas half a figure wide, as a sans has them: the axis no wider than its prices.
+        let sans = drawn_in(Some(Box::new(|c, _| if matches!(c, '.' | ',') { 0.3 } else { 0.6 })));
+        assert!(sans.0 <= mono.0);
+        // Its words by their own width, whatever their count.
+        glyphs::set(Some(Box::new(|c, _| if c == 'i' { 0.3 } else { 0.6 })), false);
+        assert_eq!((glyphs::cells("iiii"), glyphs::cells("0000")), (2.0, 4.0));
+        let mut c = chart();
+        let mut note = DrawingShape::new(Some(5), DrawingKind::Text, vec![Anchor { time: c.times[400], price: c.panes[0].scale.price(200.0) }]);
+        note.label = Some("iiiiiiiiii".into());
+        note.style = DrawingStyle::from_pairs([("textSize", "20")]);
+        c.set_drawings(vec![note]);
+        c.render(1_800_000_000_000);
+        // Ten of six pixels: picked on them, and not where the monospace's twelve would end.
+        let x = c.time.x(400.0) as f32 + 6.0;
+        assert_eq!((c.drawing_at(x + 55.0, 188.0), c.drawing_at(x + 95.0, 188.0)), (Some(5), None));
+        glyphs::set(None, false);
+    }
+
     #[test]
     fn a_text_is_picked_by_its_words_and_dragged_anywhere_unless_locked() {
         let mut c = chart();
@@ -8212,29 +8413,24 @@ mod tests {
         c.render(1_800_000_000_000);
 
         let (mx, my) = ((c.time.x(400.0) + c.time.x(450.0)) as f32 / 2.0, 175.0);
-        // Not chosen yet, it is passed over: the drag pans the chart.
+        // Not chosen yet, it is taken hold of all the same: one drag picks and moves it, the chart still.
         let offset = c.time.right_offset;
+        c.pointer_move(mx, my);
+        assert_eq!(c.cursor_for(mx, my), Cursor::Move);
         c.pointer_down(mx, my, 0);
-        c.pointer_move(mx + 60.0, my + 40.0);
-        c.pointer_up(mx + 60.0, my + 40.0);
-        assert!(!c.take_events().iter().any(|e| matches!(e, Event::DrawingChanged { .. })), "an unchosen drawing stays where it was");
-        assert_ne!(c.time.right_offset, offset, "and the chart moved instead");
-        c.render(1_800_000_000_000);
-
-        // A click chooses it; then a drag moves it. The pan moved the line on
-        // screen, so its middle is found again.
-        let ends = c.place(&c.drawings[0], false).unwrap().points;
-        let (mx, my) = ((ends[0].0 + ends[1].0) / 2.0, (ends[0].1 + ends[1].1) / 2.0);
-        click(&mut c, mx, my);
-        assert!(c.take_events().contains(&Event::SelectionChanged(Some(3))));
-        c.pointer_down(mx, my, 0);
+        assert_eq!(c.selected, None, "a press alone picks nothing");
+        c.pointer_move(mx, my + 20.0);
         c.pointer_move(mx, my + 40.0);
         c.pointer_up(mx, my + 40.0);
         let events = c.take_events();
+        assert!(events.contains(&Event::SelectionChanged(Some(3))) && c.time.right_offset == offset);
         let Some(Event::DrawingChanged { id, points }) = events.into_iter().find(|e| matches!(e, Event::DrawingChanged { .. })) else { panic!("no change event") };
         assert_eq!(id, 3);
         assert!(points[0].price < a.price && points[1].price < b.price, "dragging down lowers both ends");
         assert!((points[0].time - a.time).abs() < 1.0, "a straight-down drag keeps the times");
+        c.render(1_800_000_000_000);
+        let ends = c.place(&c.drawings[0], false).unwrap().points;
+        assert!((ends[0].1 - 240.0).abs() < 1.5, "all of the way, the first pixels too: {ends:?}");
 
         c.render(1_800_000_000_000);
         let handle = c.place(&c.drawings[0], false).unwrap().points[1];
@@ -8244,6 +8440,53 @@ mod tests {
         let Some(Event::DrawingChanged { points: reshaped, .. }) = c.take_events().into_iter().find(|e| matches!(e, Event::DrawingChanged { .. })) else { panic!("no change event") };
         assert_eq!(reshaped[0], points[0], "the other end stays put");
         assert!(reshaped[1].price > points[1].price, "the grabbed end rose");
+    }
+
+    #[test]
+    fn a_drag_takes_an_unpicked_drawing_but_not_an_orders_a_huge_one_or_under_a_finger() {
+        let at = |c: &Chart, i: usize, y: f64| Anchor { time: c.times[i], price: c.panes[0].scale.price(y) };
+        // A chart each, as a pan moves everything: whether a drag from (x, y) down 30 px moved the shape made on it.
+        let moved = |touch: bool, x: Option<f32>, y: f32, make: &dyn Fn(&Chart) -> DrawingShape| {
+            let mut c = chart();
+            let before = make(&c);
+            c.set_drawings(vec![before.clone()]);
+            c.touch_input = touch;
+            c.render(1_800_000_000_000);
+            let x = x.unwrap_or(c.time.x(425.0) as f32);
+            c.pointer_down(x, y, 0);
+            c.pointer_move(x, y + 30.0);
+            c.pointer_up(x, y + 30.0);
+            let told = c.take_events().iter().any(|e| matches!(e, Event::DrawingChanged { .. }));
+            assert_eq!(told, c.drawings[0].points != before.points);
+            (told, c.drawings[0].points[0] == before.points[0])
+        };
+        let line = |id: i64, locked: &'static str| {
+            move |c: &Chart| {
+                let mut d = DrawingShape::new(Some(id), DrawingKind::Trendline, vec![at(c, 400, 200.0), at(c, 450, 150.0)]);
+                d.style = DrawingStyle::from_pairs([("locked", locked)]);
+                d
+            }
+        };
+        let boxed = |a: usize, b: usize, y0: f64, y1: f64| move |c: &Chart| DrawingShape::new(Some(3), DrawingKind::Rect, vec![at(c, a, y0), at(c, b, y1)]);
+        assert_eq!(moved(false, None, 175.0, &line(3, "0")), (true, false), "moved whole");
+        let end = chart().time.x(450.0) as f32;
+        assert_eq!(moved(false, Some(end), 150.0, &line(3, "0")), (true, true), "by its end, reshaped: the other stays");
+        assert!(!moved(true, None, 175.0, &line(3, "0")).0, "a finger pans past it");
+        assert!(!moved(false, None, 175.0, &line(-2_000_000, "0")).0, "an order's line is picked first: moving it is a trade");
+        assert!(!moved(false, None, 175.0, &line(3, "1")).0, "locked: never");
+        assert!(moved(false, None, 175.0, &boxed(420, 435, 200.0, 150.0)).0, "a box, by its inside");
+        let c = chart();
+        let first = c.time.logical(0.0).ceil() as usize + 1;
+        assert!(!moved(false, None, 175.0, &boxed(first, c.times.len() - 2, 1.0, 1_000.0)).0, "one over most of the pane: the chart pans");
+        // A click still only picks, and the handles show under the pointer.
+        let mut c = chart();
+        c.set_drawings(vec![line(3, "0")(&c)]);
+        let mx = c.time.x(425.0) as f32;
+        let mut drawn = |y: f32| { c.pointer_move(mx, y); c.render(1_800_000_000_000).positions.len() };
+        assert!(drawn(175.0) > drawn(235.0));
+        let before = c.drawings[0].points.clone();
+        click(&mut c, mx, 175.0);
+        assert_eq!((c.selected, &c.drawings[0].points), (Some(3), &before));
     }
 
     #[test]

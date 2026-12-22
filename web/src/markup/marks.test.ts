@@ -1,0 +1,168 @@
+import { assert, assertEquals } from 'jsr:@std/assert@1';
+import { headOf, type Pt, smooth, thin } from './freehand.ts';
+import { boundsOf, edit, fit, fresh, handlesOf, inkOn, keep, linesOf, type Mark, type Measure, moved, nothing, pick, readKept, redo, resized, settled, snap45, square, strokePath, touches, undo } from './marks.ts';
+
+/** Ten pixels a letter at size 20. */
+const measure: Measure = (line, size) => line.length * size * 0.5;
+const mark = (kind: Mark['kind'], pts: Pt[], more: Partial<Mark> = {}): Mark => ({ id: 1, kind, pts, color: '#ff0000', width: 4, fill: 'none', dash: false, ...more });
+const text = (words: string, more: Partial<Mark> = {}) => mark('text', [[100, 100]], { text: words, size: 20, wrap: 0, ...more });
+
+const jitter = (() => {
+  let seed = 7;
+  return () => {
+    seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
+    return ((seed >>> 16) & 0x7fff) / 32_768 - 0.5;
+  };
+})();
+
+Deno.test('markup freehand: thinning keeps the ends and the corner', () => {
+  const pts: Pt[] = [];
+  for (let i = 0; i <= 50; i += 1) pts.push([i, 0]);
+  for (let i = 1; i <= 50; i += 1) pts.push([50, i]);
+  assertEquals(thin(pts, 0.5), [[0, 0], [50, 0], [50, 50]]);
+});
+
+Deno.test('markup freehand: a zig-zag keeps its corners', () => {
+  const at: Pt[] = [[0, 0], [25, 55], [50, 0], [75, 55], [100, 0]];
+  const pts: Pt[] = [];
+  for (let i = 1; i < at.length; i += 1) for (let k = 0; k < 15; k += 1) pts.push([at[i - 1]![0] + 25 * (k / 15), at[i - 1]![1] + (at[i]![1] - at[i - 1]![1]) * (k / 15)]);
+  pts.push([100, 0]);
+  const out = smooth(pts);
+  for (const c of at) assert(Math.min(...out.map((p) => Math.hypot(p[0] - c[0], p[1] - c[1]))) < 0.01, `corner ${c}`);
+});
+
+Deno.test('markup freehand: a shaky curve is evened and keeps its ends', () => {
+  const pts: Pt[] = [];
+  for (let i = 0; i <= 31; i += 1) {
+    const [a, r] = [(Math.PI * i) / 31, 40 + jitter() * 3];
+    pts.push([100 + r * Math.cos(a), 100 + r * Math.sin(a)]);
+  }
+  const out = smooth(pts);
+  assertEquals([out[0], out.at(-1)], [pts[0], pts.at(-1)]);
+  for (let i = 2; i < out.length; i += 1) {
+    const [a, b, c] = [out[i - 2]!, out[i - 1]!, out[i]!];
+    const [ux, uy, vx, vy] = [b[0] - a[0], b[1] - a[1], c[0] - b[0], c[1] - b[1]];
+    assert((ux * vx + uy * vy) / (Math.hypot(ux, uy) * Math.hypot(vx, vy)) > 0.9, 'a kink');
+  }
+});
+
+Deno.test('markup freehand: a dot, two points, and an arrow head', () => {
+  assertEquals(smooth([[1, 2]]), [[1, 2]]);
+  assertEquals(smooth([]), []);
+  assertEquals(strokePath(mark('pen', [[5, 5]])), 'M5 5l.01 0');
+  const [a, tip, b] = headOf([0, 0], [100, 0], 4) as [Pt, Pt, Pt];
+  assertEquals(tip, [100, 0]);
+  assert(a[0] < 100 && a[0] === b[0] && Math.abs(a[1] + b[1]) < 1e-9 && a[1] !== b[1], 'two even wings');
+  // Never longer than a short arrow.
+  assert(Math.abs(headOf([0, 0], [6, 0], 12)[0]![0]) <= 6);
+});
+
+Deno.test('markup: Shift keeps a line to 45° and a box square', () => {
+  const p = snap45([0, 0], [100, 8]);
+  assert(Math.abs(p[1]) < 1e-9 && Math.abs(p[0] - 100) < 1e-9);
+  const q = snap45([0, 0], [50, -60]);
+  assert(Math.abs(q[0] + q[1]) < 1e-9);
+  assertEquals(square([10, 10], [-30, 25]), [-30, 50]);
+});
+
+Deno.test('markup: what a press is on', () => {
+  const box = mark('rect', [[0, 0], [100, 60]]);
+  assert(touches(box, [100, 30], 5, measure) && touches(box, [-5, 30], 5, measure), 'its line');
+  assert(!touches(box, [50, 30], 5, measure), 'not the middle of an outline');
+  assert(touches({ ...box, fill: 'tint' }, [50, 30], 5, measure), 'the middle of a filled one');
+  assert(!touches(box, [120, 30], 5, measure));
+  const round = mark('ellipse', [[0, 0], [100, 60]]);
+  assert(touches(round, [50, 0], 5, measure) && !touches(round, [2, 2], 3, measure) && !touches(round, [50, 30], 5, measure));
+  const line = mark('line', [[0, 0], [100, 100]]);
+  assert(touches(line, [52, 48], 5, measure) && !touches(line, [80, 20], 5, measure));
+  assert(touches(mark('pen', [[10, 10]]), [13, 10], 5, measure), 'a dot');
+  assert(touches(text('hello'), [140, 112], 0, measure) && !touches(text('hello'), [170, 112], 5, measure));
+});
+
+Deno.test('markup: the frontmost picked, a spotlight last, the inside of an outline when nothing else', () => {
+  const big = mark('rect', [[0, 0], [200, 200]], { id: 1 });
+  const small = mark('rect', [[50, 50], [150, 150]], { id: 2 });
+  const over = mark('line', [[0, 100], [200, 100]], { id: 3 });
+  const spot = mark('spot', [[0, 90], [200, 110]], { id: 4 });
+  const all = [big, small, over, spot];
+  assertEquals(pick(all, [100, 100], 5, measure)?.id, 3);
+  assertEquals(pick(all, [100, 70], 5, measure)?.id, 2, 'inside both: the smaller');
+  assertEquals(pick(all, [20, 20], 5, measure)?.id, 1);
+  assertEquals(pick(all, [300, 20], 5, measure), null);
+  assertEquals(pick([big, spot], [200, 100], 5, measure)?.id, 1, 'over the spotlight drawn later');
+});
+
+Deno.test('markup: moved and resized', () => {
+  const box = mark('rect', [[10, 10], [110, 60]]);
+  assertEquals(moved(box, 5, -5).pts, [[15, 5], [115, 55]]);
+  assertEquals(boundsOf(resized(box, 'se', 50, 25, false, measure), measure), { x: 10, y: 10, w: 150, h: 75 });
+  assertEquals(boundsOf(resized(box, 'nw', 20, 10, false, measure), measure), { x: 30, y: 20, w: 80, h: 40 });
+  assertEquals(boundsOf(resized(box, 'e', 50, 99, false, measure), measure), { x: 10, y: 10, w: 150, h: 50 });
+  // Its proportions kept, by the side pulled farther.
+  assertEquals(boundsOf(resized(box, 'se', 100, 0, true, measure), measure), { x: 10, y: 10, w: 200, h: 100 });
+  // Pulled past the other side it turns over.
+  assertEquals(boundsOf(resized(box, 'e', -150, 0, false, measure), measure), { x: -40, y: 10, w: 50, h: 50 });
+  // A level stroke has no height to size: nothing divides by it.
+  const level = mark('pen', [[0, 5], [50, 5]]);
+  assertEquals(resized(level, 'se', 50, 40, false, measure).pts, [[0, 5], [100, 5]]);
+  assertEquals(resized(mark('arrow', [[0, 0], [50, 0]]), 'b', 0, 50, false, measure).pts, [[0, 0], [50, 50]]);
+  assertEquals(handlesOf(mark('line', [[0, 0], [9, 9]]), measure).map((h) => h.at), ['a', 'b']);
+  assertEquals(handlesOf(box, measure).length, 8);
+});
+
+Deno.test('markup: text broken where it was, wrapped between words, sized by its corners', () => {
+  assertEquals(linesOf('one two three', 20, 80, measure), ['one two', 'three']);
+  assertEquals(linesOf('a\n\nb', 20, 0, measure), ['a', '', 'b']);
+  assertEquals(linesOf('abcdefghij', 20, 40, measure), ['abcd', 'efgh', 'ij']);
+  assertEquals(boundsOf(text('hello\nyou'), measure), { x: 100, y: 100, w: 50, h: 52 });
+  const wrapped = resized(text('one two three'), 'e', -50, 0, false, measure);
+  assertEquals([wrapped.wrap, boundsOf(wrapped, measure).h], [80, 52]);
+  const twice = resized(text('hello'), 'se', 50, 26, false, measure);
+  assertEquals([twice.size, twice.pts[0]], [40, [100, 100]]);
+  const up = boundsOf(resized(text('hello'), 'nw', -50, -26, false, measure), measure);
+  assertEquals([up.x + up.w, up.y + up.h], [150, 126], 'the far corner stays');
+});
+
+Deno.test('markup: too small to be meant', () => {
+  assert(nothing(mark('rect', [[5, 5], [7, 6]])) && nothing(text('  \n')) && !nothing(mark('pen', [[5, 5]])) && !nothing(mark('line', [[0, 0], [0, 9]])));
+  assertEquals(settled(mark('pen', [[0, 0], [1, 0], [2, 0], [9, 0]])).pts, [[0, 0], [9, 0]]);
+});
+
+Deno.test('markup: undo and redo, on an area resized since', () => {
+  const a = mark('rect', [[10, 10], [20, 20]]);
+  let h = edit(fresh({ w: 100, h: 100, marks: [] }), [a]);
+  h = edit(h, [moved(a, 10, 0)], 'nudge');
+  h = edit(h, [moved(a, 11, 0)], 'nudge');
+  assertEquals(h.past.length, 2, 'nudges join into one step');
+  h = { ...h, now: fit(h.now, 200, 100) };
+  h = undo(h);
+  assertEquals([h.now.w, h.now.marks[0]!.pts], [200, [[20, 10], [40, 20]]]);
+  h = undo(h);
+  assertEquals(h.now.marks, []);
+  assertEquals(undo(h), h);
+  h = redo(redo(h));
+  assertEquals(h.now.marks[0]!.pts, [[42, 10], [62, 20]]);
+  assertEquals(redo(h), h);
+  // Drawn after an undo: what was undone is gone.
+  assertEquals(redo(edit(undo(h), [])).now.marks, []);
+});
+
+Deno.test('markup: kept by desktop, read back as they were, nonsense left out', () => {
+  const now = 1_800_000_000_000;
+  const marks = [mark('pen', [[1.234, 2], [3, 4.56]]), text('Results\nbeat', { id: 2, bg: true, wrap: 90 })];
+  const kept = keep({}, 'd1', { w: 800, h: 600, marks }, now, ['d1']);
+  const back = readKept(JSON.parse(JSON.stringify(kept)));
+  assertEquals(back.d1!.marks[0]!.pts, [[1.2, 2], [3, 4.6]]);
+  assertEquals(back.d1!.marks[1], { ...marks[1]! });
+  assertEquals([back.d1!.w, back.d1!.at], [800, now]);
+  // Cleared: nothing kept. A desktop gone a month: dropped; gone a day: waits.
+  assertEquals(keep(kept, 'd1', { w: 800, h: 600, marks: [] }, now, ['d1']), {});
+  assertEquals(Object.keys(keep(kept, 'd2', { w: 1, h: 1, marks }, now + 86_400_000, ['d2'])), ['d1', 'd2']);
+  assertEquals(Object.keys(keep(kept, 'd2', { w: 1, h: 1, marks }, now + 40 * 86_400_000, ['d2'])), ['d2']);
+  for (const bad of [null, 7, 'x', { d: null }, { d: { w: 0, h: 5, marks } }, { d: { w: 5, h: 5, marks: [{ kind: 'bomb', pts: [[1, 1]] }, { kind: 'rect', pts: [[1, 1]] }, { kind: 'pen', pts: [[1, null]] }, { kind: 'text', pts: [[1, 1]] }] } }]) assertEquals(readKept(bad), {});
+  assertEquals(readKept({ d: { w: 5, h: 5, marks: [{ kind: 'rect', pts: [[1, 1], [2, 2]], color: 'url(x)', width: 1e9 }] } }).d!.marks[0], { id: 1, kind: 'rect', pts: [[1, 1], [2, 2]], color: '#ff4d5f', width: 80, fill: 'none', dash: false });
+});
+
+Deno.test('markup: a label’s words read on its colour', () => {
+  assertEquals([inkOn('#ffc247'), inkOn('#2962ff'), inkOn('#ffffff'), inkOn('#080808')], ['#000000', '#ffffff', '#000000', '#ffffff']);
+});

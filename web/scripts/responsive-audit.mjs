@@ -14,6 +14,7 @@
  * Options: --base URL (default http://127.0.0.1:4173), --out DIR,
  * --only stock360,watchlist (panel ids or variant names), --no-shots,
  * --no-app (panels only), --no-panels (whole-app screens and dialogs only),
+ * --font inter (the terminal in another font, an id of src/lib/fonts.ts),
  * --jobs N (pages at once, default 4), --screens 1280x800,mobile-390x844 (the whole app's screens).
  * The report is DIR/report.json and DIR/report.txt; exit code 1 when issues remain.
  * All `/api` calls are answered by scripts/audit-mocks.mjs.
@@ -39,6 +40,7 @@ const opt = (name, fallback) => {
 };
 const BASE = opt('base', 'http://127.0.0.1:4173/');
 const OUT = opt('out', '/tmp/responsive-audit');
+const FONT = opt('font', '');
 const ONLY = opt('only', '')
   .split(',')
   .filter(Boolean);
@@ -58,6 +60,7 @@ const PANELS = [
   ['chart', { type: 'chart' }],
   // Bodies as wide as their volume: the same header, its style named Volume candles.
   ['chart-volcandles', { type: 'chart', volCandles: true }],
+  ['chart-bars', { type: 'chart', bars: true, barVol: true }],
   ['chart-rs', { type: 'chart', studies: 'fx-tradoor.rsindex:1:2' }],
   // The price pane maximized over RSI and MACD: its Restore button shown at the pane's top right, their values in the main legend.
   ['chart-panemax', { type: 'chart', studies: 'rsi:14,macd:12:26:9', legendShut: false, paneMax: 'price' }],
@@ -130,6 +133,7 @@ function workspaceWith({ _doc, ...panel }) {
     panels: { 'p-audit': { link: 'green', market: MOCK_STOCK, timeframe: '1d', ...panel } },
     links: { green: { market: MOCK_STOCK, timeframe: '1d' } },
     ownTimeframes: true,
+    ...(FONT ? { theme: { 'ui.font': FONT } } : {}),
   };
 }
 
@@ -411,6 +415,17 @@ const SCENES = [
   // Setup quality: Edge Lab's Quality filter view; Stock 360's line with "How this works" open.
   ['edgelab-quality', '.q-filter', click('.el-qswitch button:nth-child(2)'), { doc: workspaceWith({ type: 'edgelab', tab: 'results' }) }],
   ['stock360-quality', '.q-360', click('.q-360 .q-how > summary'), { doc: workspaceWith({ type: 'stock360' }) }],
+  // Markup's toolbar with a rectangle's controls, the most it shows; a phone opens it from its menu.
+  ['markup', '.mk-bar', async (page) => {
+    if (await page.locator('.topbar').isVisible()) await page.locator('.topbar [data-tip^="Mark up"]').click({ timeout: 4000 });
+    else {
+      await page.locator('.burger').first().click({ timeout: 4000 });
+      await page.locator('.mdrawer button', { hasText: 'Mark up' }).click({ timeout: 4000 });
+    }
+    await page.waitForSelector('.mk-bar', { timeout: 6000 });
+    await page.keyboard.press('r');
+    await page.waitForTimeout(400);
+  }],
   // The colour picker over a chart's settings, a colour being added to My colours: on the screen, never off its side.
   ['colour-picker', '.cpop', async (page) => {
     await click('.chartcol .cs-gear')(page);
@@ -419,7 +434,19 @@ const SCENES = [
     await page.locator('.cpop .cp-add').click();
     await page.waitForTimeout(400);
   }, { doc: workspaceWith({ type: 'chart', _doc: { colours: ['#e040fb', '#00e676', '#ff6d00', '#ffffff', '#000000', '#2962ff', '#f23645', '#089981', '#ffeb3b', '#9c27b0', '#00bcd4'] } }), check: pickerOnScreen }],
-  // The info box's fields from the gear on its legend row: a bottom sheet on a phone, the box shrunk beside it.
+  // An indicator's settings, the window with the most in it: its Inputs, then its Style.
+  ['study-inputs', '.ind-settings', async (page) => {
+    await page.locator('.chartcol .legend .layer', { hasText: 'Pocket Pivot Volume' }).first().locator('button[aria-label="Settings"]').click({ timeout: 6000, force: true });
+    await page.waitForSelector('.ind-settings .drow', { timeout: 6000 });
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart', legendShut: false, studies: 'fx-tradoor.ppv' }) }],
+  ['study-style', '.ind-settings', async (page) => {
+    await page.locator('.chartcol .legend .layer', { hasText: 'Pocket Pivot Volume' }).first().locator('button[aria-label="Settings"]').click({ timeout: 6000, force: true });
+    await page.waitForSelector('.ind-settings .drow', { timeout: 6000 });
+    await page.locator('.ind-settings [role=tab]', { hasText: 'Style' }).click();
+    await page.waitForTimeout(400);
+  }, { doc: workspaceWith({ type: 'chart', legendShut: false, studies: 'fx-tradoor.ppv' }) }],
+  // The info box's fields from the gear on its legend row: a floating window on a phone too.
   ['infobox-settings', '.info-settings', async (page) => {
     await page.waitForSelector('.chartcol .stock-info', { timeout: 8000 });
     await page.locator('.chartcol .legend .layer', { hasText: 'Info box' }).first().locator('button[aria-label="Settings"]').click({ timeout: 4000, force: true });
@@ -434,7 +461,7 @@ const SCENES = [
   // A drawing's settings on the Text tab: colour, size, Bold and Italic, its text and the two alignment lists.
   ['drawing-text', '.dsettings', drawingTextTab, { doc: workspaceWith({ type: 'chart' }) }],
   // The chart's style menu, Volume candles among the styles.
-  ['chart-style-menu', '.chartcol .type-menu', click('.chartcol .chart-type'), { doc: workspaceWith({ type: 'chart', volCandles: true }) }],
+  ['chart-style-menu', '.chartcol .type-menu', click('.chartcol .chart-type'), { doc: workspaceWith({ type: 'chart', bars: true, barVol: true }) }],
   // The paper order ticket over a stock's chart (trade/ChartTrade, docs/design/order-ticket.md): the full ticket from
   // its BUY button (once "Expand" was chosen), its lines on the chart with the working orders' and the position's,
   // its review in place, a SELL from the chart's menu, Advanced with Dhan's fields, a target in R, the exit plan, the
@@ -653,6 +680,15 @@ async function auditScene(browser, screen, viewport, extra, [scene, root, open, 
     }, doc);
   await page.goto(BASE, { waitUntil: 'load' });
   await page.waitForTimeout(3000);
+  // The app's own first workspace, in the font asked for.
+  if (FONT && !doc) {
+    await page.evaluate((font) => {
+      const d = JSON.parse(localStorage.getItem('tradoor:workspace'));
+      localStorage.setItem('tradoor:workspace', JSON.stringify({ ...d, savedAt: Date.now() + 86_400_000, theme: { ...d.theme, 'ui.font': font } }));
+    }, FONT);
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForTimeout(3000);
+  }
   try {
     await open(page);
   } catch (e) {

@@ -4,14 +4,15 @@
  * entry, below a short's. Loaded with the first entry line, not at start.
  */
 import { digitsFor } from '../lib/alerts';
+import { chartTextWidth, fontOf } from '../lib/fonts';
 import { formatPrice } from '../lib/format';
 import { doc } from '../workspace/store';
 import type { DrawingShape } from '../engine/protocol';
 
 type Shape = Pick<DrawingShape, 'points' | 'label' | 'style'>;
 
-/** A chart label's width as the engine draws it: monospace, a character about 0.57 of its size (0.55 to 0.6 across faces), at the chart's text size less one. */
-const labelWidth = (text: string): number => text.length * (Number(doc.theme.fontPx ?? 11) - 1) * 0.57;
+/** A chart label's width as the engine draws it, at the chart's text size less one. */
+const labelWidth = (text: string): number => chartTextWidth(text, Number(doc.theme.fontPx ?? 11) - 1, fontOf(doc.theme));
 
 export default function LiveEntry(props: {
   shape: Shape | undefined;

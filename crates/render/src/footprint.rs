@@ -23,6 +23,7 @@
 
 use tradoor_core::num::Within;
 use crate::color::Color;
+use crate::glyphs;
 use crate::paint::{Align, Baseline, Frame, Rect};
 use crate::theme::Theme;
 
@@ -454,7 +455,7 @@ fn fitted(view: &View<'_>, text: &str, room: f32, row: f32) -> Option<f32> {
 
 /// The same, with the biggest it may be written at given.
 fn fitted_up_to(view: &View<'_>, text: &str, room: f32, row: f32, largest: f32) -> Option<f32> {
-    let size = largest.min((room - 4.0) / (text.chars().count().max(1) as f32 * char_share(view)));
+    let size = largest.min((room - 4.0) / (glyphs::cells(text).max(1.0) * char_share(view)));
     (row >= NUMBER_HEIGHT && size >= SMALLEST_NUMBER).then_some(size)
 }
 
@@ -488,8 +489,8 @@ fn table(f: &mut Frame, view: &View<'_>, rows: &[(f32, Bar)]) {
     let size = (row * 0.66).min(TABLE_TEXT);
     // A bar's figures: volume, delta, delta %, the most and the least the delta reached.
     // None for a bar under the names: their column holds it, and numbers are written over every fill.
-    let longest = TABLE_ROWS.iter().map(|name| name.chars().count()).max().unwrap_or(0);
-    let names_end = view.plot.x + 12.0 + longest as f32 * char_share(view) * size;
+    let longest = TABLE_ROWS.iter().map(|name| glyphs::cells(name)).fold(0.0, f32::max);
+    let names_end = view.plot.x + 12.0 + longest * char_share(view) * size;
     // A cell the bar's whole width and its row's whole height: the table reads as one, no gaps.
     let cell = |x: f32| (x - view.bar_spacing / 2.0, view.bar_spacing);
     let figures: Vec<(f32, [f64; 5])> = rows

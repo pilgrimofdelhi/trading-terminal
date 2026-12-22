@@ -1,6 +1,7 @@
 //! The text layer: a 2D canvas over the GPU one.
 
-use tradoor_render::{Align, Baseline, Color, Frame, Rect, BOLD, ITALIC};
+use std::cell::RefCell;
+use tradoor_render::{glyphs, Align, Baseline, Color, Frame, Rect, BOLD, ITALIC};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{OffscreenCanvas, OffscreenCanvasRenderingContext2d as Ctx, Path2d};
 
@@ -29,12 +30,44 @@ pub struct TextLayer {
     pub bold: bool,
 }
 
+/// The usual font.
+const MONO: &str = "ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace";
+
+thread_local! {
+    /// The CSS font family picked in Settings, for every canvas of this worker; empty, `MONO`.
+    static FAMILY: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// Write in `family` from here on (again once its face has loaded). One of its own is measured a
+/// glyph at a time, as the chart comes to write each; `bold` when every text is.
+pub fn set_family(family: Option<&str>, bold: bool) {
+    if let Some(family) = family {
+        FAMILY.with_borrow_mut(|f| *f = family.to_string());
+    }
+    let ctx = FAMILY
+        .with_borrow(|f| !f.is_empty())
+        .then(|| OffscreenCanvas::new(1, 1).ok()?.get_context("2d").ok()??.dyn_into::<Ctx>().ok())
+        .flatten();
+    glyphs::set(
+        ctx.map(|ctx| -> glyphs::Measure {
+            Box::new(move |c, bold| {
+                ctx.set_font(&font(MEASURED_AT, bold));
+                ctx.measure_text(c.encode_utf8(&mut [0; 4])).map_or(0.6, |m| m.width() as f32 / MEASURED_AT)
+            })
+        }),
+        bold,
+    );
+}
+
+/// Large, so that a glyph's width is not one rounded to a pixel.
+const MEASURED_AT: f32 = 100.0;
+
 fn font(size: f32, bold: bool) -> String {
     face_font(size, if bold { BOLD } else { 0 })
 }
 
 fn face_font(size: f32, face: u8) -> String {
-    format!("{}{}{}px ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", if face & ITALIC != 0 { "italic " } else { "" }, if face & BOLD != 0 { "bold " } else { "" }, tradoor_core::format::plain(f64::from(size)))
+    FAMILY.with_borrow(|family| format!("{}{}{}px {}", if face & ITALIC != 0 { "italic " } else { "" }, if face & BOLD != 0 { "bold " } else { "" }, tradoor_core::format::plain(f64::from(size)), if family.is_empty() { MONO } else { family }))
 }
 
 impl TextLayer {
@@ -93,7 +126,7 @@ impl TextLayer {
         ctx.set_global_alpha(1.0);
     }
 
-    /// Axis labels are monospace, so one glyph's width sizes every label.
+    /// A figure's width: the unit every label is sized in (`tradoor_render::glyphs`).
     pub fn char_width(&self, size: f32) -> f32 {
         self.ctx.set_font(&font(size, self.bold));
         self.ctx.measure_text("0").map_or(size * 0.6, |m| m.width() as f32)

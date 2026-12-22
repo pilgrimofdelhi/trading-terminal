@@ -25,6 +25,8 @@ pub enum PlotType {
     Cross = 10,
     /// A step line with breaks, a diamond on each value.
     StepDiamonds = 11,
+    /// Columns as wide as their bar's volume, as volume candles are: heavy bars wide, quiet ones thin.
+    VolumeColumns = 12,
 }
 
 impl PlotType {
@@ -41,6 +43,7 @@ impl PlotType {
             "9" => Self::Circles,
             "10" => Self::Cross,
             "11" => Self::StepDiamonds,
+            "12" => Self::VolumeColumns,
             _ => return None,
         })
     }
@@ -51,7 +54,7 @@ impl PlotType {
 
     /// Bars standing on the base: the pane's range holds the base too.
     pub const fn is_bars(self) -> bool {
-        matches!(self, Self::Columns | Self::Histogram)
+        matches!(self, Self::Columns | Self::Histogram | Self::VolumeColumns)
     }
 
     /// Breaks where a bar has no value, rather than joining across it.
@@ -79,12 +82,54 @@ pub struct Plotting<'a> {
     pub turned: &'a dyn Fn(usize) -> bool,
     /// Where columns, histograms and areas stand: 0, kept within the pane.
     pub base: f32,
-    /// A bar's room: a column is most of it.
-    pub body: f32,
+    /// A column's width (`column_width`).
+    pub column: f32,
+    /// Each bar's width by its volume, from bar `i0`, where a type asks for it: none where no bar has a volume.
+    pub by_volume: Option<&'a [f32]>,
+    /// What lies behind the plot: the hair between columns that overlap.
+    pub ground: Color,
     pub width: f32,
     pub pattern: Pattern,
     /// A `clipspikes` scale's span: a bar past it stops at its edge.
     pub cut: Option<(f64, f64)>,
+}
+
+/// A column's width in device pixels for a bar's slot of `slot`: all of it but a gap, a pixel until
+/// the slot is 10 px and a tenth of it from there, so columns stay solid zoomed far out.
+pub fn column_width(slot: f32) -> f32 {
+    ((slot * 0.9).floor()).min(slot.ceil() - 1.0).max(1.0)
+}
+
+/// A bar standing on its base: its middle, width, top, foot and colour.
+#[derive(Clone, Copy, Debug)]
+pub struct Column {
+    pub x: f32,
+    pub w: f32,
+    pub top: f32,
+    pub foot: f32,
+    pub ink: Color,
+}
+
+/// Columns side by side, as they come; where some are wider than others (by volume), the widest first
+/// so they lie behind, a hair of `ground` round each one over another: two of a colour still read as two.
+pub fn columns(f: &mut Frame, mut bars: Vec<Column>, ground: Color) {
+    let varied = bars.windows(2).any(|p| (p[0].w - p[1].w).abs() > 0.01);
+    if varied {
+        bars.sort_by(|a, b| b.w.total_cmp(&a.w));
+    }
+    let hair = 1.0 / f.dpr;
+    for (k, b) in bars.iter().enumerate() {
+        if varied {
+            for o in &bars[..k] {
+                let (l, r) = ((b.x - b.w / 2.0 - hair).max(o.x - o.w / 2.0), (b.x + b.w / 2.0 + hair).min(o.x + o.w / 2.0));
+                let (t, z) = ((b.top - hair).max(o.top), b.foot.min(o.foot));
+                if r > l && z > t {
+                    f.rect(l, t, r - l, z - t, ground);
+                }
+            }
+        }
+        f.crisp_rect(b.x - b.w / 2.0, b.top, b.w, (b.foot - b.top).max(hair), b.ink);
+    }
 }
 
 /// A line through `points` in its pattern.
@@ -103,15 +148,17 @@ pub fn paint(f: &mut Frame, ty: PlotType, values: &[Option<f64>], i0: usize, i1:
     }
     let end = i1.min(values.len() - 1);
     match ty {
-        PlotType::Columns | PlotType::Histogram => {
-            let w = if ty == PlotType::Columns { (p.body * 0.7).max(1.0 / f.dpr) } else { p.width.max(1.0 / f.dpr) };
-            for i in i0..=end {
-                let Some(v) = values[i] else { continue };
-                let Some(c) = (p.ink)(i, v) else { continue };
-                let v = p.cut.map_or(v, |(lo, hi)| v.clamp(lo, hi));
-                let (x, y) = (f.snap((p.x)(i)), (p.y)(v));
-                f.crisp_rect(x - w / 2.0, y.min(p.base), w, (y - p.base).abs().max(1.0 / f.dpr), c);
-            }
+        PlotType::Columns | PlotType::Histogram | PlotType::VolumeColumns => {
+            let w = if ty == PlotType::Histogram { p.width } else { p.column }.max(1.0 / f.dpr);
+            let wide = p.by_volume.filter(|_| ty == PlotType::VolumeColumns);
+            let bars = (i0..=end).filter_map(|i| {
+                let v = values[i]?;
+                let ink = (p.ink)(i, v)?;
+                let y = (p.y)(p.cut.map_or(v, |(lo, hi)| v.clamp(lo, hi)));
+                Some(Column { x: f.snap((p.x)(i)), w: wide.and_then(|w| w.get(i - i0).copied()).unwrap_or(w), top: y.min(p.base), foot: y.max(p.base), ink })
+            });
+            let bars = bars.collect();
+            columns(f, bars, p.ground);
         }
         PlotType::Circles | PlotType::Cross => {
             let r = p.width.max(1.0) + 1.5;
@@ -235,7 +282,7 @@ mod tests {
 
     /// Bars 10 px apart from x = 10, a value v at y = 100 − v, the base at 100.
     fn plotting<'a>(x: &'a dyn Fn(usize) -> f32, y: &'a dyn Fn(f64) -> f32, ink: &'a dyn Fn(usize, f64) -> Option<Color>, turned: &'a dyn Fn(usize) -> bool) -> Plotting<'a> {
-        Plotting { x, y, ink, turned, base: 100.0, body: 10.0, width: 2.0, pattern: Pattern::Solid, cut: None }
+        Plotting { x, y, ink, turned, base: 100.0, column: 9.0, by_volume: None, ground: Color::rgba(0x0000_00ff), width: 2.0, pattern: Pattern::Solid, cut: None }
     }
 
     fn inked(f: &Frame, c: Color) -> Vec<(f32, f32)> {
@@ -258,10 +305,10 @@ mod tests {
 
     #[test]
     fn codes_read_back_and_anything_else_is_the_plots_own() {
-        for code in 1..=11u8 {
+        for code in 1..=12u8 {
             assert_eq!(PlotType::from_code(&code.to_string()).map(PlotType::code), Some(code));
         }
-        for other in ["", "0", "12", "x", "-1"] {
+        for other in ["", "0", "13", "x", "-1"] {
             assert_eq!(PlotType::from_code(other), None);
         }
     }
@@ -276,9 +323,44 @@ mod tests {
         assert_eq!(at(10.0), (60.0, 100.0), "from the base up to 40");
         assert_eq!(at(20.0), (100.0, 120.0), "from the base down to −20");
         assert!(pts.iter().all(|p| (p.0 - 40.0).abs() > 4.0 || (p.0 - 50.0).abs() > 4.0));
-        // Most of the bar's room wide: 7 of 10 px.
-        let w = pts.iter().filter(|p| p.0 < 15.0).map(|p| p.0).fold(f32::MIN, f32::max) - pts.iter().filter(|p| p.0 < 15.0).map(|p| p.0).fold(f32::MAX, f32::min);
-        assert_eq!(w, 7.0);
+        // The bar's room but a hair: 9 of 10 px.
+        let w = pts.iter().filter(|p| p.0 < 15.5).map(|p| p.0).fold(f32::MIN, f32::max) - pts.iter().filter(|p| p.0 < 15.5).map(|p| p.0).fold(f32::MAX, f32::min);
+        assert_eq!(w, 9.0);
+    }
+
+    #[test]
+    fn a_column_fills_its_slot_but_a_gap_at_any_zoom() {
+        let w = |slot: f32| column_width(slot);
+        assert_eq!([w(1.0), w(1.6), w(2.0), w(3.0), w(4.0), w(6.0), w(10.0), w(20.0), w(100.0)], [1.0, 1.0, 1.0, 2.0, 3.0, 5.0, 9.0, 18.0, 90.0]);
+        for k in 10..2_000 {
+            let slot = k as f32 / 10.0;
+            assert!(w(slot) >= 1.0 && (w(slot) < slot || slot <= 1.0), "a gap left: {slot} → {}", w(slot));
+            assert!(slot < 3.0 || w(slot) >= slot * 0.6, "never thin: {slot} → {}", w(slot));
+        }
+    }
+
+    #[test]
+    fn columns_by_volume_are_wide_behind_and_thin_in_front() {
+        let (x, y) = (|i: usize| 10.0 + 10.0 * i as f32, |v: f64| 100.0 - v as f32);
+        let (ink, turned) = (|i: usize, _: f64| Some(Color { r: 200, g: i as u8, b: 0, a: 255 }), |_: usize| false);
+        let ground = Color::rgba(0x0102_03ff);
+        let widths = [5.0, 25.0, 9.0];
+        let p = Plotting { by_volume: Some(&widths), ground, ..plotting(&x, &y, &ink, &turned) };
+        let values = [Some(20.0), Some(80.0), Some(30.0)];
+        let mut f = frame();
+        paint(&mut f, PlotType::VolumeColumns, &values, 0, 2, &p);
+        let first = |g: u8| f.colors.chunks(4).position(|c| c == [200, g, 0, 255]).unwrap();
+        assert!(first(1) < first(0) && first(1) < first(2), "the heavy bar first, behind");
+        let span = |g: u8| { let xs: Vec<f32> = inked(&f, Color { r: 200, g, b: 0, a: 255 }).iter().map(|p| p.0).collect(); xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min) };
+        assert_eq!([span(0), span(1), span(2)], widths);
+        assert!(!inked(&f, ground).is_empty(), "a hair between where they overlap");
+        // Plain columns take no notice, and neither does a chart with no volume.
+        for (ty, by) in [(PlotType::Columns, Some(&widths[..])), (PlotType::VolumeColumns, None)] {
+            let mut g = frame();
+            paint(&mut g, ty, &values, 0, 2, &Plotting { by_volume: by, ..plotting(&x, &y, &ink, &turned) });
+            let xs: Vec<f32> = inked(&g, Color { r: 200, g: 1, b: 0, a: 255 }).iter().map(|p| p.0).collect();
+            assert_eq!(xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min), 9.0);
+        }
     }
 
     #[test]

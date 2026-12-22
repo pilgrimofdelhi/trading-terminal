@@ -31,7 +31,7 @@
 /* Groups by flag, picked rows, the row the keys are on. */
 .wl-fgroup { cursor: default; }
 .wl-fgroup:hover { background: none; color: var(--muted); }
-.wl-row.picked { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--primary); }
+.wl-row.picked { background: var(--raise); box-shadow: inset 3px 0 0 var(--primary); }
 .wl-row.picked:hover { background: var(--surface-3); }
 .wl-row.cursor { box-shadow: inset 3px 0 0 var(--primary), inset 0 0 0 1px var(--primary); }
 .wl-note { display: inline-flex; flex: none; color: var(--muted); cursor: help; }
@@ -77,7 +77,7 @@
 .wl-iotabs { margin-left: 8px; }
 .wl-iobody { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; overflow-y: auto; font-size: .6875rem; color: var(--text); }
 .wl-iobody p { margin: 0; line-height: 1.45; }
-.wl-iotext { width: 100%; min-height: 120px; padding: 6px; resize: vertical; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: .6875rem/1.4 ui-monospace, monospace; outline: 0; }
+.wl-iotext { width: 100%; min-height: 120px; padding: 6px; resize: vertical; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: .6875rem/1.4 var(--font); outline: 0; }
 .wl-iotext:focus { border-color: var(--primary); }
 .wl-iotext::placeholder { color: var(--dim); }
 .wl-iorow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

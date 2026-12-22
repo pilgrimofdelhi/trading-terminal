@@ -83,7 +83,7 @@ dialog.open-script::backdrop { background: rgb(0 0 0 / 0.7); }
 .open-script .foot { display: flex; gap: 18px; align-items: flex-start; padding: 12px 14px; border-top: 1px solid var(--border); }
 .open-script .about { flex: 1; margin: 0; max-height: 120px; overflow: auto; color: var(--muted); white-space: pre-line; }
 .open-script .acts { display: flex; gap: 8px; flex: none; }
-.open-script .acts .go, .open-script .acts button { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border: 1px solid var(--border); background: var(--surface-2); cursor: pointer; font-size: .75rem; white-space: nowrap; }
+.open-script .acts .go, .open-script .acts button { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border: 1px solid var(--border); background: var(--raise); cursor: pointer; font-size: .75rem; white-space: nowrap; }
 .open-script .acts .go { border-color: var(--bull); background: var(--bull); color: var(--bg); }
 .open-script .acts .go:hover { text-decoration: none; filter: brightness(1.08); }
 

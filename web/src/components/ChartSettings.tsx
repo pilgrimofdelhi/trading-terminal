@@ -29,7 +29,7 @@ const DERIVED = ['studyUp', 'studyDown', 'measureUp', 'measureDown'];
 
 /** Values where neither the chart nor the workspace sets one. */
 const DEFAULTS: Record<string, string> = {
-  hollow: '0', lineSource: '0', [VOLUME_CANDLES.ref]: '0', [VOLUME_CANDLES.exag]: '100', lineArea: '0', lastBadge: '1', countdown: '1', tickGap: '50', crossStyle: '1', crossWidth: '1',
+  hollow: '0', lineSource: '0', [VOLUME_CANDLES.ref]: '0', [VOLUME_CANDLES.size]: '100', [VOLUME_CANDLES.exag]: '100', lineArea: '0', lastBadge: '1', countdown: '1', tickGap: '50', crossStyle: '1', crossWidth: '1',
   marginTop: '20', marginBottom: '10', rightBars: '2', separatorOff: '0', [FONT_PX.name]: FONT_PX.value, [WATERMARK.on]: '0',
   [LEGEND.bar]: '1', [LEGEND.inputs]: '1', [LEGEND.values]: '1',
 };
@@ -182,9 +182,11 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
   );
   const line = () => props.panel.line === true;
   const volCandles = () => props.panel.volCandles === true && !line();
+  const bars = () => props.panel.bars === true && !line() && !volCandles();
   const STYLES = [
     { value: 'candles', label: 'Candles' },
     { value: 'volcandles', label: 'Volume candles', tip: 'Each body as wide as its bar’s volume: wide on heavy days, thin on quiet ones. Plain candles where a market has no volume' },
+    { value: 'bars', label: 'Bars', tip: 'A stem from the low to the high, a tick left at the open and right at the close: lighter than candles where a chart is crowded' },
     { value: 'line', label: 'Line' },
   ];
 
@@ -192,7 +194,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
     <>
       <h3 class="set-sub">{tl('Bars')}</h3>
       <Row label="Style">
-        <Seg label="Style" value={line() ? 'line' : volCandles() ? 'volcandles' : 'candles'} options={STYLES} onPick={(v) => pick({ line: v === 'line', volCandles: v === 'volcandles' || undefined, tpo: '', footprint: false })} />
+        <Seg label="Style" value={line() ? 'line' : volCandles() ? 'volcandles' : bars() ? 'bars' : 'candles'} options={STYLES} onPick={(v) => pick({ line: v === 'line', volCandles: v === 'volcandles' || undefined, bars: v === 'bars' || undefined, tpo: '', footprint: false })} />
       </Row>
       <Show
         when={!line()}
@@ -212,11 +214,33 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
           </>
         }
       >
-        <Show when={volCandles()}>
-          <Row label="Width by" tip="What a body's volume is measured against: as wide as a slot at a high volume (the 90th percentile), thinner below it">
+        <Show when={bars()}>
+          <Row label="Bar" tip="OHLC: open, high, low and close. HLC: no tick for the open">
+            <Seg label="Bar" value={props.panel.barHlc ? 'hlc' : 'ohlc'} options={[{ value: 'ohlc', label: 'OHLC' }, { value: 'hlc', label: 'HLC' }]} onPick={(v) => pick({ barHlc: v === 'hlc' || undefined })} />
+          </Row>
+          <Row label="Volume bars" tip="Each bar as thick as its volume: heavy days thick, quiet ones thin. Plain bars where a market has no volume">
+            <label class="set-check">
+              <input type="checkbox" checked={props.panel.barVol === true} onChange={(e) => pick({ barVol: e.currentTarget.checked || undefined })} />
+            </label>
+          </Row>
+        </Show>
+        <Show when={volCandles() || (bars() && props.panel.barVol)}>
+          <Row label="Width by" tip="What a body's volume is measured against: a day of typical volume is as wide as a plain candle, a quieter one thinner, a heavier one wider">
             <Seg label="Width by" value={get(VOLUME_CANDLES.ref) === '0' ? '0' : '50'} options={VOLUME_REFS} onPick={(v) => set(VOLUME_CANDLES.ref, v)} />
           </Row>
-          <Row label="Exaggeration" tip="100% as the volume is; more makes the quiet bars thinner still, less evens the widths out">
+          <Row label={bars() ? 'Bar size' : 'Candle size'} tip="How big every one is, quiet and heavy alike: 100%, a day of typical volume as wide as a plain candle">
+            <input
+              type="range"
+              aria-label={tl('Candle size')}
+              min="50"
+              max="200"
+              step="10"
+              value={get(VOLUME_CANDLES.size)}
+              onInput={(e) => set(VOLUME_CANDLES.size, e.currentTarget.value)}
+            />
+            <span class="dim num">{get(VOLUME_CANDLES.size)}%</span>
+          </Row>
+          <Row label="Exaggeration" tip="How much volume changes the width: more makes heavy days much wider and quiet ones thinner, less evens them out">
             <input
               type="range"
               aria-label={tl('Exaggeration')}
@@ -229,6 +253,16 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
             <span class="dim num">{get(VOLUME_CANDLES.exag)}%</span>
           </Row>
         </Show>
+        {/* Bars have no body, border or wick of their own: two colours. */}
+        <Show
+          when={!bars()}
+          fallback={
+            <Row label="Colours">
+              <Colour k="bull" label="Up bars" />
+              <Colour k="bear" label="Down bars" />
+            </Row>
+          }
+        >
         <Row label="Body">
           <label class="set-check">
             <input type="checkbox" checked={get(CANDLE_PARTS.body) !== '0'} onChange={() => set(CANDLE_PARTS.body, get(CANDLE_PARTS.body) === '0' ? '1' : '0')} />
@@ -241,6 +275,7 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
         <Row label="Hollow" tip="Rising candles drawn as their outline, falling ones filled">
           <Check k="hollow" label="Hollow rising candles" />
         </Row>
+        </Show>
         <Row label="Colour by" tip="Up or down against the bar before, not the bar's own open">
           <Check k={CANDLE_PARTS.previous} label="Previous close" />
         </Row>

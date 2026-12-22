@@ -292,7 +292,9 @@ fn the_live_output_is_what_it_was_before_the_move() {
         .enumerate()
         .map(|(k, b)| Listed { market: format!("index:S{k}_NS"), ticker: format!("S{k}"), name: Some(format!("Stock {k}")), bars: &b[b.len() - KEPT..], delivery: &dels[k], fin: fins[k].as_ref(), group: (k % 4 != 1).then_some((k % 13) as f64 - 6.0), sector: None })
         .collect();
-    let out = run(&stocks, Some(&bench));
+    // Screens added since are left out: the ones that moved must not have changed.
+    let added = ["bull-snort", "bull-snort-quiet"];
+    let out: Vec<Screen> = run(&stocks, Some(&bench)).into_iter().filter(|s| !added.contains(&s.id)).collect();
     let json = serde_json::to_string_pretty(&out).unwrap();
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in json.bytes() {
@@ -321,4 +323,67 @@ fn a_pocket_pivot_weighs_every_down_day_of_the_ten_before() {
     b2[n - 12].volume = 300_000.0;
     b2[n - 1].volume = 200_000.0;
     assert!(hit(&run(&[listed(&b2)], None), "pocket-pivot"), "the down day 11 sessions back no longer counts");
+}
+
+/// 130 quiet days about 100 on 100,000 shares, then a Bull Snort: up 6%, closing at the high, on `times` the volume.
+fn snorting(times: f64) -> Vec<Bar> {
+    let closes: Vec<f64> = (0..130).map(|i| 100.0 + if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
+    let mut b = bars(&closes, 100_000.0);
+    b.push(Bar { day: 130, open: 100.0, high: 106.0, low: 99.0, close: 106.0, volume: 100_000.0 * times });
+    b
+}
+
+fn then(b: &mut Vec<Bar>, close: f64) {
+    let day = b.len() as i64;
+    b.push(Bar { day, open: close, high: close * 1.01, low: close * 0.99, close, volume: 120_000.0 });
+}
+
+#[test]
+fn a_bull_snort_is_the_one_the_chart_marks() {
+    let on = |b: &[Bar]| hit(&run(&[listed(b)], None), "bull-snort");
+    assert!(on(&snorting(4.0)));
+    // The day itself is in the average, as on the chart: 3× the days before is 2.9× the average.
+    assert!(!on(&snorting(3.0)) && on(&snorting(3.2)));
+    let mut low = snorting(4.0);
+    low[130].close = 103.0; // 57% of the way up its range
+    assert!(!on(&low), "closing under the top 35%");
+    let mut down = snorting(4.0);
+    down[129].close = 107.0;
+    assert!(!on(&down), "not above the day before");
+    let mut next = snorting(4.0);
+    then(&mut next, 107.0);
+    assert!(!on(&next), "its own day only");
+}
+
+#[test]
+fn a_bull_snort_out_of_three_quiet_months_stays_five_sessions_while_it_holds() {
+    let note = |b: &[Bar]| run(&[listed(b)], None).into_iter().find(|s| s.id == "bull-snort-quiet").and_then(|s| s.hits.into_iter().next()).map(|h| h.note);
+    let mut b = snorting(4.0);
+    assert!(note(&b).unwrap().contains("today"), "{:?}", note(&b));
+    for ago in 1..SNORT_KEPT {
+        then(&mut b, 106.0);
+        assert!(note(&b).unwrap().contains(&format!("{ago} session")), "{:?}", note(&b));
+    }
+    then(&mut b, 106.0);
+    assert_eq!(note(&b), None, "the sixth session");
+    let mut lost = snorting(4.0);
+    then(&mut lost, 98.0);
+    assert_eq!(note(&lost), None, "closed under the snort's low");
+    // One two months before: not the first in three months.
+    let mut again = snorting(4.0);
+    again[90] = Bar { day: 90, open: 100.0, high: 105.0, low: 99.0, close: 105.0, volume: 500_000.0 };
+    assert_eq!(note(&again), None);
+    // The same more than a quarter before does not count.
+    let mut old = snorting(4.0);
+    old[60] = Bar { day: 60, open: 100.0, high: 105.0, low: 99.0, close: 105.0, volume: 500_000.0 };
+    assert!(note(&old).is_some());
+    // A stock already trending: not quiet, though it snorts.
+    let mut run_up = snorting(4.0);
+    for (i, x) in run_up.iter_mut().enumerate().take(130) {
+        let c = 60.0 + i as f64 * 0.3;
+        (x.open, x.high, x.low, x.close) = (c, c * 1.01, c * 0.99, c);
+    }
+    assert!(hit(&run(&[listed(&run_up)], None), "bull-snort") && note(&run_up).is_none());
+    // Listed under a quarter and its 50 days ago: no claim made.
+    assert_eq!(note(&snorting(4.0)[80..]), None);
 }

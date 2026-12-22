@@ -65,6 +65,7 @@ export function candleStyles(theme: Record<string, string | undefined>): string 
   const on = (key: string, fallback: string) => (theme[key] ?? fallback) === '1';
   const out: string[] = [];
   if (!on(CANDLE_PARTS.body, '1')) out.push('price/body=,1,1');
+  if (theme.candleSolid === '1') out.push('price/solid=1');
   if (!on(CANDLE_PARTS.wick, '1')) out.push('price/wickUp=,1,1');
   else if (theme.wickUp || theme.wickDown) out.push(`price/wickUp=${theme.wickUp ?? ''},1`, `price/wickDown=${theme.wickDown ?? ''},1`);
   if (on(CANDLE_PARTS.border, '0')) out.push(`price/borderUp=${theme.borderUp ?? ''},1`, `price/borderDown=${theme.borderDown ?? ''},1`);
@@ -92,22 +93,33 @@ export function candleStyles(theme: Record<string, string | undefined>): string 
 
 /**
  * Volume candles' settings, kept with the theme: what a body's volume is measured against (`volRef`:
- * `0` the bars on the chart, else the N bars up to each one) and how hard (`volExag`, % : 100 as is,
- * 200 the quiet bars thinner still). VOLUME_REFS are the choices offered.
+ * `0` the bars on the chart, else the N bars up to each one), how big they all are (`volSize`, %: 100, a
+ * bar of typical volume as wide as a plain candle) and how hard (`volExag`, %: 100 as is, 200 the heavy bars
+ * wider and the quiet ones thinner still). VOLUME_REFS are the choices offered.
  */
-export const VOLUME_CANDLES = { ref: 'volRef', exag: 'volExag' } as const;
+export const VOLUME_CANDLES = { ref: 'volRef', size: 'volSize', exag: 'volExag' } as const;
 export const VOLUME_REFS = [
-  { value: '0', label: 'Visible range', tip: 'Every body against a high volume among the bars on the chart: the widest are the heaviest days on screen' },
-  { value: '50', label: 'Rolling 50 bars', tip: 'Each body against a high volume of the 50 bars up to it: a bar keeps its width however the chart is scrolled' },
+  { value: '0', label: 'Visible range', tip: 'Every body against the typical volume of the bars on the chart: the widest are the heaviest days on screen' },
+  { value: '50', label: 'Rolling 50 bars', tip: 'Each body against the typical volume of the 50 bars up to it: a bar keeps its width however the chart is scrolled' },
 ];
+
+/** What widens by volume, and how: volume candles' bodies and volume bars' stems alike. */
+function byVolume(theme: Record<string, string | undefined>): string[] {
+  const num = (v: string | undefined, min: number, max: number) => (v !== undefined && Number.isFinite(Number(v)) && Number(v) >= min && Number(v) <= max ? v : null);
+  const ref = num(theme[VOLUME_CANDLES.ref], 0, 500);
+  const size = num(theme[VOLUME_CANDLES.size], 50, 200);
+  const exag = num(theme[VOLUME_CANDLES.exag], 25, 400);
+  return [ref !== null && ref !== '0' ? `price/volRef=${ref}` : '', size !== null && size !== '100' ? `price/volSize=${size}` : '', exag !== null && exag !== '100' ? `price/volExag=${exag}` : ''].filter(Boolean);
+}
 
 /** The engine's entries for volume candles: none unless the chart is drawn as them. */
 export function volumeCandleStyles(theme: Record<string, string | undefined>, on: boolean): string {
-  if (!on) return '';
-  const num = (v: string | undefined, min: number, max: number) => (v !== undefined && Number.isFinite(Number(v)) && Number(v) >= min && Number(v) <= max ? v : null);
-  const ref = num(theme[VOLUME_CANDLES.ref], 0, 500);
-  const exag = num(theme[VOLUME_CANDLES.exag], 25, 400);
-  return ['price/volBody=1', ref !== null && ref !== '0' ? `price/volRef=${ref}` : '', exag !== null && exag !== '100' ? `price/volExag=${exag}` : ''].filter(Boolean).join(';');
+  return on ? ['price/volBody=1', ...byVolume(theme)].join(';') : '';
+}
+
+/** The engine's entries for bars: none unless the chart is drawn as them. */
+export function barStyles(theme: Record<string, string | undefined>, on: boolean, { hlc, vol }: { hlc?: boolean; vol?: boolean }): string {
+  return on ? ['price/bars=1', ...(hlc ? ['price/barHlc=1'] : []), ...(vol ? ['price/barVol=1', ...byVolume(theme)] : [])].join(';') : '';
 }
 
 export const FONT_PX = { name: 'fontPx', value: '11' };

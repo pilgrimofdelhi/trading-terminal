@@ -143,6 +143,8 @@ const PATHS = {
   /** The chart's types: candles, a line through the closes, a footprint's rows, TPO's letters stacked by price. */
   candles: 'M7 3v3M7 18v3M5 6h4v12H5zM17 4v4M17 14v4M15 8h4v6h-4z',
   linechart: 'M3 17l5-6 4 3 9-9',
+  /** Bars: a stem, the open's tick to its left, the close's to its right. */
+  bars: 'M7 4v14M3 14h4M7 7h4M17 7v13M13 10h4M17 16h4',
   volcandles: 'M6 3v3M6 18v3M5 6h2v12H5zM15 4v4M15 15v4M11 8h8v7h-8z',
   footprint: 'M3 4h18v16H3zM12 4v16M3 9h18M3 14h18',
   tpo: 'M4 4h3M4 8h8M4 12h14M4 16h9M4 20h4',

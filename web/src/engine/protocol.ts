@@ -406,7 +406,8 @@ export type ToWorker =
   | { t: 'view'; id: string; kind: ViewKind; spacing: number; right: number }
   /** The reader's default view for what the chart draws now, which a double-click on the time axis goes to; NaN: none. */
   | { t: 'viewDefault'; id: string; spacing: number; right: number }
-  | { t: 'theme'; key: string; value: string }
+  /** `url`: the file of the font named first in `value` (the `font` key), loaded into the worker; charts are drawn in it once it is in. */
+  | { t: 'theme'; key: string; value: string; url?: string }
   /** This chart's own theme values over the workspace's (Chart settings): every one it has, none to go back. */
   | { t: 'look'; id: string; value: Record<string, string> }
   /** A heatmap under the chart: the port its worker hears the view on (null: gone), and the background to draw (see-through while it is on). */

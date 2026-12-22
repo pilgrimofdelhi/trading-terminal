@@ -8,7 +8,7 @@
     "build": "deno run --allow-read=.. --allow-write=public/logos logos.ts && vite build",
     "preview": "vite preview",
     "check": "tsc --noEmit",
-    "test": "deno test --quiet --allow-read=src/wasm",
+    "test": "deno test --quiet --allow-read=src/wasm,src/styles.css,public/fonts/ui",
     "size": "size-limit"
   },
   "size-limit": [
@@ -36,6 +36,11 @@
       "name": "workspace picture js (lazy: the top bar's camera)",
       "path": ["dist/assets/workspace-shot-*.js", "dist/assets/dist-*.js"],
       "limit": "11 kB"
+    },
+    {
+      "name": "markup js (lazy: drawing over the workspace)",
+      "path": ["dist/assets/Markup-*.js", "dist/assets/Markup-*.css"],
+      "limit": "14 kB"
     },
     {
       "name": "heatmap wasm",

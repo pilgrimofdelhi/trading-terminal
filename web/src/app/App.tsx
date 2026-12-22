@@ -13,6 +13,7 @@ import { deviceZone, formatClock, LOCAL_ZONE, offsetMinutes, timeZone, zoneLabel
 import { useDismiss } from '../lib/dismiss';
 import { Icon } from '../lib/icons';
 import { tabTitle } from '../lib/tab-title';
+import { applyFont, fontOf } from '../lib/fonts';
 import { CHART_THEME, FONT_BOLD, INK_THEME, FONT_PX, SCHEME, studyTones, TEXT_SCALE, UI_THEME } from '../lib/theme';
 import { contrastLib } from '../lib/contrast-lazy';
 import { allTimeframes, stepTimeframe, tfLabel, tfName } from '../lib/timeframes';
@@ -52,7 +53,7 @@ import {
   toggleMaximized,
   update,
 } from '../workspace/store';
-import { CAPTURE_KEY, chartControllers, closeOverlay, covered, cycleMagnet, isTypingTarget, MAGNET_KEY, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
+import { CAPTURE_KEY, chartControllers, closeOverlay, covered, cycleMagnet, isTypingTarget, MAGNET_KEY, markupOpen, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setMarkupOpen, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
 import { openSection, TopSections } from './TopSections';
 import { keyText, SECTIONS, sectionOfKey } from './sections';
 import { quietError } from './errors';
@@ -74,6 +75,8 @@ const BrokerStatus = lazy(() => import('../components/BrokerStatus').then((m) =>
 const TpoSettings = lazy(() => import('../components/TpoSettings').then((m) => ({ default: m.TpoSettings })));
 /** The drawer a top-bar section opens in: fetched the first time one is opened. */
 const SectionDrawer = lazy(() => import('./SectionDrawer'));
+/** Drawing and writing over the whole workspace, for its picture. */
+const Markup = lazy(() => import('../markup/Markup'));
 const Training = lazy(() => import('../training/Training').then((m) => ({ default: m.Training })));
 /** Paper order tickets (Phase C): the pop-up that appears wherever the app is open, and the manual ticket. */
 const TicketHost = lazy(() => import('../components/OrderTicket'));
@@ -134,6 +137,7 @@ function commands(): Command[] {
   list.push(
     { group: 'App', label: 'Settings and colours…', run: () => setOverlay({ kind: 'settings' }) },
     { group: 'App', label: 'Frost Script — write an indicator of your own', run: () => setEditing({ panelId: targetChart()?.id }) },
+    { group: 'App', label: 'Mark up the workspace — draw and write over it', hint: 'Alt+Shift+D', run: () => setMarkupOpen(true) },
     { group: 'App', label: 'Keyboard shortcuts', hint: '?', run: () => setOverlay({ kind: 'help' }) },
     {
       group: 'App',
@@ -188,6 +192,12 @@ function onKeyDown(e: KeyboardEvent): void {
   if (section) {
     e.preventDefault();
     openSection(section.type);
+    return;
+  }
+  // Alt + Shift + D: draw over the whole workspace. Open, Markup has the keys, this one to close it too.
+  if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyD' && !overlay() && !isTypingTarget(e.target)) {
+    e.preventDefault();
+    setMarkupOpen(true);
     return;
   }
   // Alt + a letter: a drawing tool on the chart in use, or the magnet.
@@ -363,6 +373,12 @@ function applyTheme(): void {
   });
   createEffect(() => send({ t: 'theme', key: FONT_PX.name, value: doc.theme[FONT_PX.name] ?? FONT_PX.value }));
   createEffect(() => send({ t: 'theme', key: FONT_BOLD.name, value: doc.theme[FONT_BOLD.name] ?? FONT_BOLD.value }));
+  // The font: the page's own, and the charts', whose worker loads its file for itself.
+  createEffect(() => {
+    const font = fontOf(doc.theme);
+    applyFont(font);
+    send({ t: 'theme', key: 'font', value: font.stack, url: font.url });
+  });
   // The page's text: its size from the root (every size in the CSS is in rem), bold from an attribute.
   createEffect(() => {
     const root = document.documentElement;
@@ -371,6 +387,7 @@ function applyTheme(): void {
     root.toggleAttribute('data-bold', doc.theme[FONT_BOLD.name] === '1');
     // A light page mixes its faint text darker (styles.css): grey on white read as nothing.
     root.toggleAttribute('data-light', doc.theme[SCHEME.name] === 'light');
+    root.toggleAttribute('data-white', ['ui.bg', 'ui.surface'].every((k) => /^#fff(fff)?$/i.test(doc.theme[k] ?? '')));
   });
   for (const t of [...UI_THEME, SCHEME]) {
     // The accent, up and down: set as they are until lib/contrast is in, then made readable below.
@@ -392,6 +409,8 @@ function applyTheme(): void {
     };
     const tokens = lib.readableTokens({ primary: page('ui.primary'), bg: page('ui.bg'), surface: page('ui.surface'), text: page('ui.text'), bull: page('ui.bull'), bear: page('ui.bear'), light: doc.theme[SCHEME.name] === 'light' });
     for (const [k, v] of Object.entries(tokens)) document.documentElement.style.setProperty(k, v);
+    // The theme's own up and down, for fills on a white page (styles.css data-white).
+    for (const k of ['bull', 'bear']) document.documentElement.style.setProperty(`--${k}-own`, page(`ui.${k}`));
   });
   // A chart lighter or darker than the page around it (a white chart on a dark page): its legends take the chart's colours.
   createEffect(() => {
@@ -692,6 +711,14 @@ export function App() {
         <span class="spacer" />
         <button
           class="item icon"
+          classList={{ on: markupOpen() }}
+          data-tip="Mark up: draw and write over the whole workspace, then save or copy the picture (Alt+Shift+D). Marks stay on the screen; for marks that follow price, use the chart's drawing tools."
+          onClick={() => setMarkupOpen(true)}
+        >
+          <Icon name="highlighter" size={13} />
+        </button>
+        <button
+          class="item icon"
           data-tip="Save a sharp picture of the whole workspace (PNG, 4K across)"
           aria-label={tl('Save a picture of the workspace')}
           onClick={() => void import('../lib/workspace-shot').then((m) => m.shootWorkspace()).catch((e) => toast({ tone: 'warn', title: tl('Workspace picture not saved'), body: String(e?.message ?? e) }))}
@@ -746,6 +773,10 @@ export function App() {
         </Show>
         <Show when={trainingOpen()}>
           <Training chart={ChartPanel} />
+        </Show>
+        {/* Last, over all of it, and within what the camera pictures. */}
+        <Show when={markupOpen()}>
+          <Markup onClose={() => setMarkupOpen(false)} />
         </Show>
       </main>
       <StatusBar />

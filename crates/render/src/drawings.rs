@@ -7,6 +7,7 @@ use tradoor_core::studies::Group;
 use tradoor_core::ChartTimeframe;
 
 use crate::color::Color;
+use crate::glyphs;
 use crate::freehand;
 use crate::geometry::{distance_to_drawing, distance_to_segment};
 use crate::paint::{Align, Baseline, Frame, Rect, BOLD, ITALIC};
@@ -845,6 +846,8 @@ pub struct Placed<'a> {
     pub draft: bool,
     /// The pointer is over it.
     pub hovered: bool,
+    /// Under the pointer and there to be dragged: its handles show, though it is not picked.
+    pub ready: bool,
     /// Bars between the first two anchors, for the measure readout.
     pub bars: i64,
     pub scale: PriceScale,
@@ -1399,30 +1402,30 @@ pub const WRAP_PX: f32 = 240.0;
 pub const LINE_GAP: f32 = 4.0;
 
 /// `text` in lines no wider than `max_px`, measured as the text layer draws
-/// it (monospace, [`glyph_px`] a character): broken at spaces, a word longer
+/// it ([`words_px`]): broken at spaces, a word longer
 /// than the width broken inside it, the lines already written kept.
 pub fn wrap_lines(text: &str, max_px: f32, size: f32, bold: bool) -> Vec<String> {
     // A hair over, so a width of a whole number of glyphs holds them all.
-    let max = ((max_px / glyph_px(size, bold) + 1e-3).floor() as usize).max(1);
+    let share = glyph_px(size, bold);
+    let fits = |line: &str, more: &str| match glyphs::px(more, size, bold) {
+        Some(w) => glyphs::px(line, size, bold).unwrap_or(0.0) + w <= max_px + 1e-3,
+        None => line.chars().count() + more.chars().count() <= ((max_px / share + 1e-3).floor() as usize).max(1),
+    };
     let mut out = Vec::new();
     for para in text.split('\n') {
-        let (mut line, mut n) = (String::new(), 0usize);
+        let mut line = String::new();
         for word in para.split([' ', '\t', '\r']).filter(|w| !w.is_empty()) {
-            if n > 0 && n + 1 + word.chars().count() <= max {
+            if !line.is_empty() && fits(&line, &format!(" {word}")) {
                 line.push(' ');
-                n += 1;
-            } else if n > 0 {
+            } else if !line.is_empty() {
                 out.push(std::mem::take(&mut line));
-                n = 0;
             }
             // A word too long for a line: as much of it as fits, a line each.
             for c in word.chars() {
-                if n == max {
+                if !line.is_empty() && !fits(&line, c.encode_utf8(&mut [0; 4])) {
                     out.push(std::mem::take(&mut line));
-                    n = 0;
                 }
                 line.push(c);
-                n += 1;
             }
         }
         out.push(line);
@@ -2319,7 +2322,7 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
         _ => {}
     }
 
-    if d.selected {
+    if d.selected || d.ready {
         for (i, p) in handles(d).into_iter().enumerate() {
             if square_handle(d.shape.kind, i) {
                 frame.rect(p.0 - 4.5, p.1 - 4.5, 9.0, 9.0, theme.drawing_selected);
@@ -2486,8 +2489,14 @@ fn run_to(entry: f64, end: f64, qty: f64, legs: &[(u8, f64, f64)], dir: f64) -> 
     (proceeds - cost) * dir
 }
 
-/// A monospace glyph's width for its size: the text layer's font is a
-/// monospace stack, about 0.6 of its size wide, a touch more in bold.
+/// How wide `text` is drawn at `size`: its glyphs in a font that was measured,
+/// [`glyph_px`] a character in the usual monospace.
+pub fn words_px(text: &str, size: f32, bold: bool) -> f32 {
+    glyphs::px(text, size, bold).unwrap_or_else(|| text.chars().count() as f32 * glyph_px(size, bold))
+}
+
+/// A monospace glyph's width for its size: the usual font is a monospace
+/// stack, about 0.6 of its size wide, a touch more in bold.
 pub fn glyph_px(size: f32, bold: bool) -> f32 {
     size * if bold { 0.64 } else { 0.6 }
 }
@@ -2508,7 +2517,7 @@ pub fn text_box(d: &Placed<'_>) -> Option<(f32, f32, f32, f32)> {
     };
     let block = |size: f32| {
         let l = lines(size);
-        (l.len() as f32, l.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * glyph_px(size, style.bold))
+        (l.len() as f32, l.iter().map(|l| words_px(l, size, style.bold)).fold(0.0, f32::max))
     };
     match d.shape.kind {
         DrawingKind::Text => {
@@ -2527,7 +2536,7 @@ pub fn text_box(d: &Placed<'_>) -> Option<(f32, f32, f32, f32)> {
             let size = style.text_size.unwrap_or(10.0);
             let (n, w) = match style.wrap {
                 true => block(size),
-                false => (1.0, text.chars().count() as f32 * glyph_px(size, style.bold)),
+                false => (1.0, words_px(text, size, style.bold)),
             };
             let (left, bottom) = if d.shape.kind == DrawingKind::Comment { (x, y - 10.0) } else { (x - w / 2.0, y - 30.0) };
             Some((left - 3.0, bottom - (n - 1.0) * (size + LINE_GAP) - size - 4.0, left + w + 3.0, bottom))
@@ -2542,6 +2551,10 @@ fn box_distance(p: (f32, f32), (l, t, r, b): (f32, f32, f32, f32)) -> f32 {
     let dy = (t - p.1).max(p.1 - b).max(0.0);
     dx.hypot(dy)
 }
+
+/// How far the inside of a filled box counts as being from it, in pixels: near enough to pick (`HIT_TOLERANCE`),
+/// further than a line drawn over it that the pointer is on.
+const INSIDE: f32 = 4.0;
 
 /// How far the pointer is from a drawing, in pixels — zero inside a filled
 /// shape that is picked by its body.
@@ -2668,6 +2681,13 @@ pub fn distance(d: &Placed<'_>, cursor: (f32, f32), plot: Rect) -> f32 {
             let tag = if kind == DrawingKind::Marker { f32::INFINITY } else { ((cursor.0 - b.0).hypot(cursor.1 - b.1) - 16.0).max(0.0) };
             let tag = tag.min(text_box(d).map_or(f32::INFINITY, |bx| box_distance(cursor, bx)));
             distance_to_segment(cursor, a, b).min(tag)
+        }
+        // A filled box by its inside too, as TradingView's: after anything whose own line is nearer.
+        DrawingKind::Rect if d.points.len() >= 2 => {
+            let edge = distance_to_drawing(kind, &d.points, cursor, &FIB_LEVELS);
+            let (a, b) = (d.points[0], d.points[1]);
+            let inside = cursor.0 >= a.0.min(b.0) && cursor.0 <= a.0.max(b.0) && cursor.1 >= a.1.min(b.1) && cursor.1 <= a.1.max(b.1);
+            if inside && style.fill_on.unwrap_or(true) { edge.min(INSIDE) } else { edge }
         }
         DrawingKind::Vertical => (cursor.0 - d.points[0].0).abs(),
         DrawingKind::Cross => (cursor.0 - d.points[0].0).abs().min((cursor.1 - d.points[0].1).abs()),
@@ -2823,6 +2843,21 @@ mod tests {
         assert!(near(glyph_px(10.0, false), 6.0) && near(glyph_px(10.0, true), 6.4));
         // A width a whole number of glyphs holds them all, rounding aside.
         assert_eq!(wrap_lines("abcde fghi", 64.0, 10.0, true), ["abcde fghi"]);
+    }
+
+    #[test]
+    fn in_a_proportional_font_words_wrap_by_their_own_glyphs() {
+        let place = |text: &str| words_px(text, 10.0, false);
+        let mono = (place("illii"), place("WWWWW"), wrap("illi illi WWWW", 60.0));
+        assert_eq!((mono.0, mono.1), (30.0, 30.0));
+        // An i a quarter of its size wide, a W all of it.
+        glyphs::set(Some(Box::new(|c, _| match c { 'i' | 'l' | ' ' => 0.25, _ => 1.0 })), false);
+        let own = (place("illii"), place("WWWWW"), wrap("illi illi WWWW", 60.0), wrap("WWWWWWWi", 60.0));
+        glyphs::set(None, false);
+        assert_eq!((own.0, own.1), (12.5, 50.0));
+        assert_eq!(own.2, ["illi illi", "WWWW"], "22.5 px, and 65 with the next word");
+        assert_eq!(own.3, ["WWWWWW", "Wi"], "a long word broken where it stops fitting");
+        assert_eq!((place("illii"), place("WWWWW"), wrap("illi illi WWWW", 60.0)), mono, "the monospace back");
     }
 
     #[test]

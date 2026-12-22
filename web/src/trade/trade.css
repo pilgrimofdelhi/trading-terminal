@@ -83,14 +83,14 @@
 .om-table td { padding: 3px 6px; white-space: nowrap; border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent); }
 /* A heading sits as its column does: numbers to the right, words to the left. */
 .om-table td.num, .om-table th.num { text-align: right; }
-.om-table tr:hover td { background: var(--surface-2); }
+.om-table tr:hover td { background: var(--raise); }
 .om-acts { text-align: right; }
 .om-acts .tb { border: 1px solid var(--border); margin-left: 2px; }
 .om-acts .tb { min-height: 24px; padding: 2px 9px; font-size: .71875rem; }
 .om-parts-wrap { position: relative; display: inline-flex; gap: 2px; margin-left: 2px; }
 .om-part-btn.on { color: var(--text); border-color: var(--primary); }
 .om-close-btn { color: var(--bear); }
-.om-parts { position: absolute; right: 0; bottom: calc(100% + 4px); z-index: 30; display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); box-shadow: 0 6px 20px rgb(0 0 0 / .35); }
+.om-parts { position: absolute; right: 0; bottom: calc(100% + 4px); z-index: 30; display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); box-shadow: 0 6px 20px var(--shade, rgb(0 0 0 / .35)); }
 .om-parts button { min-width: 44px; padding: 6px 8px; border-radius: 4px; font-size: .75rem; font-variant-numeric: tabular-nums; color: var(--text); }
 .om-parts button:hover { background: color-mix(in oklab, var(--bear) 16%, transparent); color: var(--bear-ink); }
 .om-ask { display: inline-flex; align-items: center; gap: 4px; font-size: .71875rem; white-space: nowrap; }
@@ -219,7 +219,7 @@
 .om-step-head { display: flex; align-items: center; gap: 10px; }
 .om-venues { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
 .om-venue { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 14px; border: 1px solid var(--border); border-radius: 8px; text-align: left; color: var(--text); }
-.om-venue:hover { border-color: var(--primary); background: var(--surface-2); }
+.om-venue:hover { border-color: var(--primary); background: var(--raise); }
 .om-venue-name { font-size: .875rem; font-weight: 700; }
 .om-venue .dim { font-size: .6875rem; line-height: 1.45; }
 

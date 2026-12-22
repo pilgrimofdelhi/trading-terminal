@@ -1,10 +1,11 @@
 /**
  * One drawing's settings, in tabs: style, coordinates, visibility. Every change
- * shows on the chart at once; Ok saves it, Cancel puts the drawing back.
+ * shows on the chart at once; Ok, or a press anywhere outside, saves it; Cancel puts the drawing back.
  */
 import { StyleMenu } from './StyleMenu';
-import { pointerDrag } from '../lib/drag';
-import { createEffect, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js';
+import { byChart, floatWindow } from '../lib/float-window';
+import { Portal } from 'solid-js/web';
+import { createEffect, createSignal, For, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import type { DrawingPoint } from '../engine/protocol';
 import type { Drawing } from '../lib/api';
 import {
@@ -60,6 +61,8 @@ const textPlace = (kind: string): [string, string] | null =>
 const SHAPE_KINDS = new Set(['rotrect', 'disk', 'ellipse', 'triangle', 'regression', 'flat', 'disjoint', 'pitchfork', 'schiff', 'mschiff', 'gannbox', 'xabcd', 'cypher', 'headshoulders', 'abcd', 'tripattern', 'threedrives', 'timecycles']);
 
 export function DrawingSettings(props: {
+  /** The chart's box: the dialog opens over it. */
+  anchor: HTMLElement;
   drawing: Drawing;
   /** Where the chart has it now: dragged there while the dialog is open. */
   points(): DrawingPoint[] | undefined;
@@ -145,18 +148,12 @@ export function DrawingSettings(props: {
     void Promise.resolve(props.onCommit(patch())).catch(() => {});
   };
 
-  // Drag the dialog by its header, kept inside the window.
-  const [pos, setPos] = createSignal<{ x: number; y: number } | null>(null);
   let panel!: HTMLDivElement;
-  const startDrag = (e: PointerEvent) => {
-    if ((e.target as HTMLElement).closest('button')) return;
-    const r = panel.getBoundingClientRect();
-    const parent = panel.offsetParent?.getBoundingClientRect() ?? { left: 0, top: 0 };
-    const dx = e.clientX - r.left;
-    const dy = e.clientY - r.top;
-    const move = (ev: PointerEvent) => setPos({ x: ev.clientX - dx - parent.left, y: Math.max(0, ev.clientY - dy - parent.top) });
-    pointerDrag(move);
-  };
+  const width = isPosition(kind) ? 500 : 340;
+  // A press outside keeps what was changed, as Ok does; with nothing changed there is nothing to save.
+  const asOpened = JSON.stringify([style(), label()]);
+  const changed = () => JSON.stringify([style(), label()]) !== asOpened || JSON.stringify(points()) !== JSON.stringify(original.points);
+  const win = floatWindow({ width, start: untrack(() => byChart(props.anchor, width)), box: () => panel, keep: () => (changed() ? ok() : cancel()) });
 
   onMount(() => {
     // The dialog keeps the keyboard: a letter typed here must not open the symbol search.
@@ -175,15 +172,16 @@ export function DrawingSettings(props: {
   });
 
   return (
+    <Portal>
     <div
       ref={panel}
       classList={{ dsettings: true, wide: isPosition(kind) }}
       tabIndex={-1}
-      style={pos() ? { left: `${pos()!.x}px`, top: `${pos()!.y}px`, right: 'auto' } : {}}
+      style={win.style()}
       onContextMenu={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
     >
-      <header onPointerDown={startDrag}>
+      <header onPointerDown={win.drag}>
         <span class="title">{tl(KIND_NAMES[String(props.drawing.style.tool)] ?? KIND_NAMES[kind] ?? kind)}</span>
         <span class="spacer" />
         <button class="x" data-tip="Cancel (esc)" onClick={cancel}>
@@ -473,6 +471,7 @@ export function DrawingSettings(props: {
         </button>
       </footer>
     </div>
+    </Portal>
   );
 }
 

@@ -48,6 +48,10 @@
  *   Snort, the quarter's and year's lowest), and its five bar colours; Bull Snort's colour changed there
  *   changes its square under the candles; HVQ turned off takes its triangle away; both kept after a reload.
  *
+ * - Settings windows: at 700 px and 1500 px, dragged both ways at one height, its header kept on screen; a press on
+ *   the chart closes and keeps, and draws nothing; Esc undoes; the colour picker's presses do not close it; the
+ *   controls stand in one column; an indicator's values off, and all of them, still so after a reload.
+ *
  * - The info box's fields: its legend row's gear opens a box per field; RVol
  *   and Sector turned off leave the box and the rest stay; kept after a
  *   reload; Reset to default brings them back; every field off hides the box.
@@ -60,10 +64,16 @@
  *   arrow, a highlighter crossing itself).
  * - Draw on panes: a trend line and a horizontal line in RSI Ribbon's, Trend Strength's and RSI's panes, saved
  *   with the pane's key, still there after a reload, dragged on the pane's values; a position in a pane says why not.
+ * - Markup: every tool draws over a chart and a table, a mark moved, sized, restyled and undone, the chart beneath
+ *   still and no key heard by the page; the saved, camera's and copied pictures have the marks where they were and
+ *   no toolbar; Done, a reload, a resized window, Start fresh and Esc (--markup-shot DIR keeps the pictures).
  * - Text wrap: a Text drawing with a long sentence, "Wrap text" on at 160px
  *   on its Style tab, saved so (wrap, wrapW); drawn narrower and in several
  *   lines (a pixel diff against the chart without it), and dragged by a word
  *   on its second line.
+ *
+ * - Terminal font: Settings → Themes → Font; a sans changes the page's and the chart's text, prices stay in
+ *   columns, a reload keeps it, and Monospace again gives the chart back to the pixel.
  *
  * - Scale risk by market regime: the switch is the server's (`regimeScale` in
  *   /api/trade/settings). A switch this browser kept on before is moved there
@@ -641,7 +651,10 @@ async function barShare(page) {
     g.drawImage(img, 0, 0);
     const { data, width, height } = g.getImageData(0, 0, img.width, img.height);
     const at = (x, y) => (y * width + x) * 4;
-    const bg = at(0, height - 1);
+    // The commonest colour of the top rows: over the bars, where a foot's pixel may be in one.
+    const seen = new Map();
+    for (let y = 0; y < 6; y++) for (let x = 0; x < width; x++) { const i = at(x, y); const k = data[i] * 65536 + data[i + 1] * 256 + data[i + 2]; seen.set(k, [(seen.get(k)?.[0] ?? 0) + 1, i]); }
+    const bg = [...seen.values()].sort((a, b) => b[0] - a[0])[0][1];
     const out = [];
     const gaps = [];
     for (let x = 0; x < width; x++) {
@@ -969,10 +982,16 @@ async function legendSteady(browser) {
     for (const l of document.querySelectorAll('.chartcol .legend')) mo.observe(l, { childList: true, subtree: true });
   });
   const boxes = await sweep(true);
+  const last = [...(await sweep(true))].at(-1);
   const churn = await page.evaluate(() => window.__churn);
   const values = await page.evaluate(() => [...document.querySelectorAll('.chartcol .legend .val')].map((v) => v.textContent).join(' '));
   check('legend: the figures follow the crosshair', /\d/.test(values), values.slice(0, 80));
-  check('legend: every row keeps its box as the crosshair moves, under the pointer too', boxes.size === 1, `${boxes.size} layouts`);
+  // A row may still widen for a figure longer than any before (a busy machine skips bars in the first passes),
+  // never narrow, move or go back: the layouts in the order first seen, each no narrower than the last.
+  const seen = [...boxes].map((b) => b.split('|').map((r) => r.split(',').map(Number)));
+  const moved = seen.slice(1).flatMap((l, k) => l.flatMap((b, r) => { const a = seen[k][r]; return a && b[0] === a[0] && b[1] === a[1] && b[3] === a[3] && b[2] >= a[2] ? [] : [`${r}: ${a} → ${b}`]; }));
+  check('legend: and settles, the last pass no narrower', !!last && last.split('|').every((r, k) => Number(r.split(',')[2]) >= seen.at(-1)[k][2]));
+  check('legend: every row keeps its box as the crosshair moves, under the pointer too', moved.length === 0, `${boxes.size} layouts ${moved.slice(0, 6).join('; ')}`);
   check('legend: only text changes, no elements built again', churn <= 4, `${churn} nodes added or removed`);
   check('legend: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
@@ -1183,6 +1202,223 @@ async function infoBoxFields(browser) {
   await context.close();
 }
 
+/**
+ * The indicator settings window (owner, 2026-12-22: "we need to be able to freely drag and move the modal", "click anywhere
+ * on the workspace and the modal closes itself", values after the indicator names on and off), with a mouse at 700 px and
+ * 1500 px and a finger on a phone.
+ */
+async function settingsWindows(browser) {
+  const win = '.study-settings';
+  for (const width of [1500, 700]) {
+    const at = `settings window ${width}`;
+    const store = drawingStore();
+    const { context, page, errors } = await open(browser, { ...CHART, studies: 'fx-tradoor.emaribbon,rsi:14', legendShut: false }, async (path, body) => store.answer(path, body), undefined, store.before);
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForTimeout(1500);
+    const row = (name) => page.locator('.chartcol .legend .layer', { hasText: name }).first();
+    const gear = async (name) => {
+      await row(name).locator('button[aria-label="Settings"]').click({ timeout: 6000 });
+      await page.waitForSelector(`${win} .dbody .drow`, { timeout: 6000 });
+      await page.waitForTimeout(300);
+    };
+    const tab = (name) => page.locator(`${win} [role=tab]`, { hasText: name }).click();
+    const rect = () => page.locator(win).evaluate((e) => e.getBoundingClientRect().toJSON());
+    const open_ = () => page.locator(win).count();
+    const panel = () => page.evaluate(() => JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}').panels?.['p-flow'] ?? {});
+    // The window is over part of the chart: a press on bare chart, at the left under the legend.
+    const chart = await page.locator('.chartcol .canvasbox').first().boundingBox();
+    const bare = async () => {
+      const r = await rect();
+      return r.left > chart.x + 60 ? [chart.x + 30, chart.y + chart.height * 0.6] : [chart.x + chart.width / 2, r.top > 460 ? r.top - 30 : r.bottom + 15];
+    };
+    const drag = async (dx, dy) => {
+      const r = await rect();
+      const [x, y] = [r.left + 150, r.top + 20];
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + dx / 2, y + dy / 2, { steps: 4 });
+      await page.mouse.move(x + dx, y + dy, { steps: 4 });
+      await page.mouse.up();
+      return rect();
+    };
+
+    await gear('EMA Ribbon');
+    // One grid: every control's left edge, each tab.
+    const edges = (sel) => page.evaluate((q) => [...document.querySelectorAll(q)].map((e) => { const r = e.getBoundingClientRect(); return [r.left, r.width, r.height].map((v) => Math.round(v * 10) / 10); }), sel);
+    const spread = (list, i) => Math.max(...list.map((v) => v[i])) - Math.min(...list.map((v) => v[i]));
+    const fields = await edges(`${win} .dctl > .dinput`);
+    const controls = await edges(`${win} .dctl > :first-child`);
+    check(`${at}: Inputs — controls start in one column`, controls.length > 5 && spread(controls, 0) <= 1, JSON.stringify([controls.length, spread(controls, 0)]));
+    check(`${at}: Inputs — fields of one width and height`, spread(fields, 1) <= 1 && spread(fields, 2) <= 1, JSON.stringify(fields[0]));
+    check(`${at}: Inputs — under headings`, (await page.locator(`${win} .dhead`).allTextContents()).join() === 'Timeframe,EMA lengths,Smoothing,Visibility,Colours');
+    const inputEdge = controls[0][0];
+    await tab('Style');
+    const picks = await edges(`${win} .dpicks > :first-child`);
+    check(`${at}: Style — controls start in the same column`, picks.length > 5 && spread(picks, 0) <= 1 && Math.abs(picks[0][0] - inputEdge) <= 1, JSON.stringify([picks.length, picks[0]?.[0], inputEdge]));
+    const one = await page.locator(`${win} .dplot-group[data-plot="p0"]`).evaluate((e) => ({ h: e.offsetHeight, tops: new Set([...e.querySelectorAll('.dpicks > *')].map((x) => Math.round(x.getBoundingClientRect().top))).size, n: e.querySelectorAll('.dpicks > *').length }));
+    check(`${at}: Style — a plot's colour, thickness, line style and type on one line`, one.n === 4 && one.tops === 1 && one.h < 40, JSON.stringify(one));
+    const wide = await page.locator(`${win} .dbody`).evaluate((e) => e.scrollWidth - e.clientWidth);
+    check(`${at}: nothing wider than the window`, wide <= 0, `${wide}`);
+
+    // Dragged: both axes, one height.
+    const r0 = await rect();
+    const r1 = await drag(-90, 110);
+    const r2 = await drag(-60, -160);
+    check(`${at}: dragged both ways`, Math.abs(r1.left - r0.left + 90) <= 1 && Math.abs(r1.top - r0.top - 110) <= 1 && Math.abs(r2.left - r1.left + 60) <= 1 && Math.abs(r2.top - Math.max(0, r1.top - 160)) <= 1, JSON.stringify([r0, r1, r2].map((r) => [r.left, r.top])));
+    check(`${at}: as tall wherever it stands`, r0.height === r1.height && r1.height === r2.height, `${r0.height} ${r1.height} ${r2.height}`);
+    const low = await drag(width, 900);
+    check(`${at}: its header kept in reach`, low.top <= 860 && low.left <= width - 80, JSON.stringify([low.left, low.top]));
+    await page.setViewportSize({ width: width - 60, height: 700 });
+    await page.waitForTimeout(300);
+    const small = await rect();
+    check(`${at}: and after the browser's window shrinks`, small.top <= 660 && small.right <= width - 60, JSON.stringify([small.left, small.top]));
+    await page.setViewportSize({ width, height: 900 });
+    await page.keyboard.press('Escape');
+    check(`${at}: Esc closes it`, (await open_()) === 0);
+
+    // The colour picker's own presses leave it open; a press outside keeps the colour, and does nothing else.
+    await gear('EMA Ribbon');
+    await tab('Style');
+    await page.locator(`${win} .dplot-group[data-plot="p0"] button.swatchbtn`).click();
+    await page.waitForSelector('.cpop .cp-sw');
+    await page.locator('.cpop .cp-sw[data-i="10"]').click();
+    await page.waitForTimeout(200);
+    check(`${at}: a press in the colour picker leaves it open`, (await open_()) === 1);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    check(`${at}: Esc undoes the colour`, (await open_()) === 0 && !Object.keys((await panel()).studyStyles ?? {}).some((k) => k.endsWith('/p0')));
+    await gear('EMA Ribbon');
+    await tab('Style');
+    await page.locator(`${win} .dplot-group[data-plot="p0"] select.dwidth`).selectOption('3');
+    // With the horizontal line armed, the press would draw one.
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press('Alt+KeyH');
+    const [bx, by] = await bare();
+    await page.mouse.move(bx, by);
+    await page.mouse.down();
+    await page.mouse.move(bx + 12, by - 40, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(1200);
+    const kept = Object.entries((await panel()).studyStyles ?? {}).find(([k]) => k.endsWith('/p0'));
+    check(`${at}: a press on the chart closes it and keeps the change`, (await open_()) === 0 && kept?.[1] === ',3,', JSON.stringify(kept));
+    check(`${at}: that press draws nothing`, store.list.length === 0, JSON.stringify(store.list));
+    await page.mouse.click(bx, by);
+    await page.waitForTimeout(700);
+    check(`${at}: the next one does (the tool was armed)`, store.list.length === 1, JSON.stringify(store.list.map((d) => d.kind)));
+
+    // Typed and left with a press outside: kept too.
+    await gear('RSI 14');
+    await page.locator(`${win} .drow input.num`).first().fill('21');
+    const viewBefore = JSON.stringify((await panel()).view ?? null);
+    const [px, py] = await bare();
+    await page.mouse.move(px, py);
+    await page.mouse.down();
+    await page.mouse.move(px + 40, py - 30, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(1200);
+    check(`${at}: a length typed is kept by a press outside`, (await open_()) === 0 && ((await panel()).studies ?? '').includes('rsi:21'), (await panel()).studies);
+    check(`${at}: dragging on from that press does not move the chart`, JSON.stringify((await panel()).view ?? null) === viewBefore, viewBefore);
+
+    // Values after the names: one indicator's, then every one's.
+    const vals = (name) => row(name).locator('.val').count();
+    check(`${at}: values shown to start with`, (await vals('EMA Ribbon')) > 0 && (await vals('RSI')) > 0);
+    await gear('EMA Ribbon');
+    await tab('Style');
+    await page.locator(`${win} input[aria-label="Values in status line"]`).uncheck();
+    await page.mouse.click(...(await bare()));
+    await page.waitForTimeout(600);
+    const width0 = await row('EMA Ribbon').evaluate((e) => e.offsetWidth);
+    await row('EMA Ribbon').hover();
+    await page.waitForTimeout(300);
+    check(`${at}: EMA Ribbon's values off, RSI's stay, hovering brings none back`, (await vals('EMA Ribbon')) === 0 && (await vals('RSI')) > 0 && (await row('EMA Ribbon').evaluate((e) => e.offsetWidth)) === width0);
+    // RSI's length after its name.
+    await gear('RSI 21');
+    await tab('Style');
+    await page.locator(`${win} input[aria-label="Inputs in status line"]`).uncheck();
+    await page.locator(`${win} footer .primary`).click();
+    check(`${at}: RSI's name without its length`, (await row('RSI').locator('.name').innerText()).trim() === 'RSI');
+    const menu = async (label) => {
+      await page.mouse.click(chart.x + 60, chart.y + chart.height * 0.5, { button: 'right' });
+      await page.locator('.chartcol .menu button', { hasText: label }).click({ timeout: 4000 });
+      await page.waitForTimeout(1200);
+    };
+    await menu('Hide indicator values');
+    check(`${at}: the chart's menu hides every indicator's values`, (await page.locator('.chartcol .legend .layer .val').count()) === 0 && (await page.locator('.chartcol .legend .ohlc').innerText()).length > 5);
+    await page.reload();
+    // (At 700 px the page comes back as a phone's, without the tabs.)
+    await page.waitForSelector('.chartcol .legend .layer', { timeout: 15_000 });
+    await page.waitForTimeout(3000);
+    check(`${at}: still hidden after a reload`, (await row('EMA Ribbon').count()) === 1 && (await page.locator('.chartcol .legend .layer .val').count()) === 0);
+    await menu('Show indicator values');
+    check(`${at}: shown again, but for the one turned off by itself`, (await vals('RSI')) > 0 && (await vals('EMA Ribbon')) === 0);
+    check(`${at}: no page errors`, errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  // A drawing's settings: the same window. A press outside saves it.
+  {
+    const store = drawingStore();
+    const { context, page, sent, errors } = await open(browser, { type: 'chart' }, async (path, body) => store.answer(path, body), undefined, store.before);
+    const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+    const [x, y] = [box.x + box.width * 0.3, box.y + box.height * 0.6];
+    await page.mouse.click(box.x + 30, box.y + box.height - 60);
+    await page.keyboard.press('Alt+KeyJ');
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(600);
+    const settings = async () => {
+      await page.mouse.dblclick(x + 120, y);
+      await page.waitForSelector('.dsettings', { timeout: 4000 });
+    };
+    await settings();
+    const head = page.locator('.dsettings > header');
+    const a = await head.boundingBox();
+    await page.mouse.move(a.x + 60, a.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(a.x - 40, a.y + 210, { steps: 6 });
+    await page.mouse.up();
+    const b = await head.boundingBox();
+    check('settings window: a drawing’s dragged both ways', Math.abs(b.x - a.x + 100) <= 1 && Math.abs(b.y - a.y - 200) <= 1, JSON.stringify([a, b]));
+    await page.locator('.dsettings [role="tab"]', { hasText: 'Text' }).click();
+    await page.locator('.dsettings textarea').fill('Kept');
+    await page.mouse.click(box.x + 60, box.y + box.height * 0.8);
+    await page.waitForTimeout(700);
+    check('settings window: a drawing’s closed and saved by a press outside', (await page.locator('.dsettings').count()) === 0 && store.list[0]?.label === 'Kept', JSON.stringify(store.list[0]?.label));
+    const saves = () => sent[`/api/drawings/${store.list[0].id}`]?.length ?? 0;
+    const n = saves();
+    await settings();
+    await page.mouse.click(box.x + 60, box.y + box.height * 0.8);
+    await page.waitForTimeout(500);
+    check('settings window: with nothing changed, nothing saved', (await page.locator('.dsettings').count()) === 0 && saves() === n && store.list.length === 1, `${n} ${saves()}`);
+    check('settings window: no page errors with a drawing’s', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  // A phone: a finger drags it both ways, and a tap on the chart closes it.
+  {
+    const context = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
+    await mockRoutes(context, BASE);
+    await context.addInitScript((d) => localStorage.setItem('tradoor:workspace', JSON.stringify(d)), workspace({ ...CHART, legendShut: false, studies: 'rsi:14' }));
+    const page = await context.newPage();
+    await page.goto(BASE);
+    await page.waitForSelector('.chartcol .legend .layer', { timeout: 15_000 });
+    await page.waitForTimeout(2000);
+    await page.locator('.chartcol .legend .layer', { hasText: 'Vol' }).first().locator('button[aria-label="Settings"]').tap();
+    await page.waitForSelector(win);
+    await page.waitForTimeout(500);
+    const box = () => page.locator(`${win} > header`).boundingBox();
+    const a = await box();
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    await touch('touchStart', a.x + 60, a.y + 15);
+    for (let i = 1; i <= 6; i++) await touch('touchMove', a.x + 60 - i * 5, a.y + 15 - i * 20);
+    await touch('touchEnd');
+    const b = await box();
+    check('settings window: a finger drags it both ways', Math.abs(b.x - a.x + 30) <= 2 && Math.abs(b.y - a.y + 120) <= 2, JSON.stringify([a, b]));
+    await page.touchscreen.tap(100, Math.max(60, b.y - 60));
+    await page.waitForTimeout(400);
+    check('settings window: a tap outside closes it', (await page.locator(win).count()) === 0);
+    await context.close();
+  }
+}
+
 /** The drawings a flow's server keeps: listed, created and changed as the server does. */
 function drawingStore() {
   const list = [];
@@ -1321,7 +1557,7 @@ async function drawingText(browser) {
   await context.close();
 }
 
-/** Where two pictures differ: the box around it, and its rows of text (runs of differing rows). */
+/** Where two pictures of a chart differ, its price axis left out (while NSE is open its countdown ticks): the box around it, and its rows of text (runs of differing rows). */
 async function differ(page, a, b) {
   return page.evaluate(
     async ([a, b]) => {
@@ -1340,7 +1576,8 @@ async function differ(page, a, b) {
       const rows = [];
       for (let y = 0; y < p.height; y++) {
         let [rl, rr] = [Infinity, -1];
-        for (let x = 0; x < p.width; x++) {
+        // Not the price axis: the time to the close ticks there while NSE is open.
+        for (let x = 0; x < p.width - 90; x++) {
           const i = (y * p.width + x) * 4;
           if (Math.abs(p.data[i] - q.data[i]) + Math.abs(p.data[i + 1] - q.data[i + 1]) + Math.abs(p.data[i + 2] - q.data[i + 2]) > 60) [rl, rr] = [Math.min(rl, x), Math.max(rr, x)];
         }
@@ -2032,6 +2269,13 @@ async function plotTypes(browser) {
     await page.mouse.move(5, 5);
     const line = await page.screenshot({ clip: foot, ...(dir ? { path: shotPath('volume-line') } : {}) });
     check('plot types: the chart\'s volume as a line changes the foot of the price pane', Buffer.compare(before, line) !== 0);
+    await page.evaluate(() => document.querySelectorAll('.study-settings').forEach((e) => (e.style.visibility = '')));
+    await typeOf(page, 'bars').selectOption('12');
+    await settle(page);
+    await page.evaluate(() => document.querySelectorAll('.study-settings').forEach((e) => (e.style.visibility = 'hidden')));
+    await page.mouse.move(5, 5);
+    const byVolume = await page.screenshot({ clip: foot, ...(dir ? { path: shotPath('volume-by-volume') } : {}) });
+    check('plot types: and as columns by volume, unlike its plain columns or the line', Buffer.compare(before, byVolume) !== 0 && Buffer.compare(line, byVolume) !== 0);
     check('plot types: no page errors with the chart\'s volume', errors.length === 0, errors.join(' | '));
     await context.close();
   }
@@ -2058,6 +2302,95 @@ async function plotTypes(browser) {
     check('plot types: no page errors with Pocket Pivot Volume', errors.length === 0, errors.join(' | '));
     await context.close();
   }
+}
+
+/**
+ * Bars (owner, 2026-12-22): picked in the chart type menu, which stays open for their two ticks; HLC and
+ * Volume bars each change the picture, are kept after a reload, and Candles gives the candles back.
+ */
+async function barsType(browser) {
+  const { context, page, errors } = await open(browser, { ...CHART, hidden: 'volume' }, async () => null);
+  await page.waitForTimeout(2000);
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const dir = args.includes('--bars-shot') ? args[args.indexOf('--bars-shot') + 1] : null;
+  const shot = async (name) => { await page.mouse.move(5, 5); await page.waitForTimeout(500); return page.screenshot({ clip: { x: box.x + 10, y: box.y + 260, width: box.width - 480, height: 420 }, ...(dir ? { path: `${dir}/${name}.png` } : {}) }); };
+  const menu = page.locator('.type-menu');
+  const pick = async (name) => { if (!(await menu.count())) await page.locator('.chartcol .chart-type').first().click(); await menu.locator('button', { hasText: name }).first().click(); };
+  const shut = async () => { if (await menu.count()) await page.keyboard.press('Escape'); };
+  const candles = await shot('candles');
+  await pick('Bars');
+  check('bars: the menu stays for their ticks', (await menu.locator('.type-opts input').count()) === 2);
+  await shut();
+  const ohlc = await shot('ohlc');
+  check('bars: drawn unlike candles', Buffer.compare(candles, ohlc) !== 0);
+  await page.locator('.chartcol .chart-type').first().click();
+  await menu.locator('.type-opts label', { hasText: 'HLC' }).locator('input').check();
+  await shut();
+  const hlc = await shot('hlc');
+  check('bars: HLC leaves the open out', Buffer.compare(ohlc, hlc) !== 0);
+  await page.locator('.chartcol .chart-type').first().click();
+  await menu.locator('.type-opts label', { hasText: 'Volume bars' }).locator('input').check();
+  await shut();
+  const vol = await shot('hlc-volume');
+  check('bars: thick by volume', Buffer.compare(hlc, vol) !== 0);
+  await pick('Candles');
+  await shut();
+  check('bars: and candles come back as they were', Buffer.compare(candles, await shot('back')) === 0);
+  await pick('Bars');
+  await shut();
+  check('bars: their ticks remembered', Buffer.compare(vol, await shot('again')) === 0);
+  await page.waitForTimeout(900);
+  await page.reload();
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  const kept = await page.evaluate(() => { const p = Object.values(JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}').panels ?? {})[0] ?? {}; return [p.bars, p.barHlc, p.barVol]; });
+  check('bars: kept after a reload', JSON.stringify(kept) === '[true,true,true]', JSON.stringify(kept));
+  check('bars: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
+ * A drawing under the pointer (owner, 2026-12-22: "we just hover it and it gets highlighted … single click and
+ * move it"): with nothing picked, the pointer on a trend line reads as a move, one press and drag moves it, on a
+ * text too, and the same press on bare chart beside it still pans.
+ */
+async function hoverDrag(browser) {
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { ...CHART }, async (path, body) => store.answer(path, body), undefined, store.before);
+  await page.waitForTimeout(1500);
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const box = await canvas.boundingBox();
+  const [x, y] = [box.x + box.width * 0.35, box.y + box.height * 0.6];
+  const cursor = () => canvas.evaluate((e) => getComputedStyle(e).cursor);
+  const drop = async () => { await page.mouse.click(box.x + 60, box.y + box.height - 90); await page.waitForTimeout(250); };
+  const drag = async (fx, fy, dy) => {
+    await page.mouse.move(fx, fy);
+    await page.waitForTimeout(150);
+    const over = await cursor();
+    await page.mouse.down();
+    for (let k = 1; k <= 6; k++) await page.mouse.move(fx, fy + (dy * k) / 6);
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+    return over;
+  };
+  await page.keyboard.press('Alt+KeyT');
+  await page.mouse.click(x, y);
+  await page.mouse.click(x + 200, y);
+  await page.waitForTimeout(600);
+  const line = store.list.find((d) => d.kind === 'trendline');
+  check('hover drag: a trend line drawn', !!line, JSON.stringify(store.list.map((d) => d.kind)));
+  if (!line) return context.close();
+  await drop();
+  const was = line.points.map((p) => p.price);
+  const over = await drag(x + 100, y, 60);
+  const now = store.list.find((d) => d.id === line.id).points.map((p) => p.price);
+  check('hover drag: the pointer on it reads as a move, nothing picked', over === 'move', over);
+  check('hover drag: one press and drag moves it whole', now.every((p, i) => p < was[i]), JSON.stringify({ was, now }));
+  await drop();
+  // Beside it: the chart pans, the line stays at its prices.
+  await drag(x + 100, y + 140, -40);
+  check('hover drag: beside it the chart pans', JSON.stringify(store.list.find((d) => d.id === line.id).points.map((p) => p.price)) === JSON.stringify(now));
+  check('hover drag: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
 }
 
 /**
@@ -2185,11 +2518,398 @@ async function drawOnPanes(browser) {
   await context.close();
 }
 
+/** The workspace area on the page, and its marks as the layer draws them. */
+const markupState = (page) => page.evaluate(() => {
+  const box = (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.left, y: r.top, w: r.width, h: r.height };
+  };
+  return {
+    main: box(document.querySelector('.shell > main')),
+    marks: [...document.querySelectorAll('.mk-art [data-mark]')].map((el) => ({ kind: el.dataset.mark, ...box(el), words: el.textContent })),
+    handles: [...document.querySelectorAll('.mk-ui [data-h]')].map((el) => ({ at: el.dataset.h, ...box(el) })),
+    layer: !!document.querySelector('.mk-layer'),
+    inert: [...document.querySelectorAll('.shell > main > :not(.mk-layer)')].every((el) => el.inert),
+  };
+});
+
+/** Of a PNG, how much of each box (fractions of the picture) is close to a colour, and its size. */
+const sharesIn = (page, file, boxes) => page.evaluate(async ({ url, boxes }) => {
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  const c = document.createElement('canvas');
+  [c.width, c.height] = [img.width, img.height];
+  const g = c.getContext('2d');
+  g.drawImage(img, 0, 0);
+  const shares = boxes.map(({ x, y, w, h, rgb }) => {
+    const d = g.getImageData(Math.round(x * img.width), Math.round(y * img.height), Math.max(1, Math.round(w * img.width)), Math.max(1, Math.round(h * img.height))).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - rgb[0]) + Math.abs(d[i + 1] - rgb[1]) + Math.abs(d[i + 2] - rgb[2]) < 60) n += 1;
+    return n / (d.length / 4);
+  });
+  return { width: img.width, height: img.height, shares };
+}, { url: `data:image/png;base64,${readFileSync(file).toString('base64')}`, boxes });
+
+/**
+ * Markup over a chart and the financial tables: every tool draws, a mark is
+ * moved, sized, restyled, undone; the chart beneath neither pans nor hears a
+ * key; the saved and copied pictures have the marks where they were on screen
+ * and neither toolbar nor handles; Done hides them, Mark up (after a reload
+ * too) brings them back; a resized window moves them along. `--markup-shot DIR` keeps the screen and the saved picture.
+ */
+async function markup(browser) {
+  const dir = args.includes('--markup-shot') ? args[args.indexOf('--markup-shot') + 1] : null;
+  const { context, page, sent, errors } = await open(browser, { type: 'chart' }, async () => null, {}, async (ctx) => {
+    await ctx.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await ctx.addInitScript((doc) => {
+      if (sessionStorage.getItem('markup-seeded')) return;
+      sessionStorage.setItem('markup-seeded', '1');
+      localStorage.setItem('tradoor:workspace', JSON.stringify(doc));
+      // A trading key bound: it must not fire while marking up.
+      localStorage.setItem('tradoor:tradeBinds', JSON.stringify({ 'alt+2': 'buy 1' }));
+    }, {
+      ...workspace({ type: 'chart' }),
+      root: { kind: 'split', id: 'split-mk', dir: 'row', sizes: [0.6, 0.4], children: [{ kind: 'tabs', id: 'tabs-a', panels: ['p-a'], active: 'p-a' }, { kind: 'tabs', id: 'tabs-b', panels: ['p-b'], active: 'p-b' }] },
+      panels: { 'p-a': { type: 'chart', link: 'green', market: MOCK_STOCK, timeframe: '1d' }, 'p-b': { type: 'financials', link: 'green', market: MOCK_STOCK, timeframe: '1d' } },
+    });
+  });
+  await page.waitForTimeout(1500);
+  const chart = await page.locator('.canvasbox[data-slot]').first().boundingBox();
+  // The chart's bars alone: its last price ticks at the right, its legend at the top.
+  const plot = { x: chart.x + 20, y: chart.y + chart.height * 0.35, width: chart.width * 0.5, height: chart.height * 0.3 };
+  await page.mouse.move(5, 995);
+  await page.waitForTimeout(400);
+  const before = await page.screenshot({ clip: plot });
+  await page.locator('.topbar [data-tip^="Mark up"]').click();
+  await page.waitForSelector('.mk-layer', { timeout: 6000 });
+  await page.waitForTimeout(300);
+  const { main, inert } = await markupState(page);
+  check('markup: the panels beneath are held still', inert);
+  const layer = await page.locator('.mk-layer').boundingBox();
+  check('markup: over the workspace area alone', Math.abs(layer.x - main.x) < 1 && Math.abs(layer.y - main.y) < 1 && Math.abs(layer.height - main.h) < 1 && Math.abs(layer.width - main.w) < 1, JSON.stringify({ layer, main }));
+  const drag = async (x0, y0, x1, y1, steps = 8) => {
+    await page.mouse.move(x0, y0);
+    await page.mouse.down();
+    await page.mouse.move(x1, y1, { steps });
+    await page.mouse.up();
+    await page.waitForTimeout(60);
+  };
+  const tool = (key) => page.keyboard.press(key);
+  const [cx, cy] = [chart.x + 40, chart.y + chart.height * 0.4];
+
+  // The pen: a wave.
+  await tool('p');
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  for (let i = 1; i <= 60; i += 1) await page.mouse.move(cx + i * 3, cy + Math.sin(i / 8) * 30 + (i % 2 ? 0.3 : -0.3));
+  await page.mouse.up();
+  let s = await markupState(page);
+  check('markup: the pen draws', s.marks.length === 1 && s.marks[0].kind === 'pen' && s.marks[0].w > 170, JSON.stringify(s.marks));
+  const saved = await page.evaluate(async () => (await new Promise((r) => setTimeout(r, 600)), JSON.parse(localStorage.getItem('tradoor:markup'))));
+  check('markup: a stroke is kept thinned', Object.values(saved)[0].marks[0].pts.length < 60, `${Object.values(saved)[0].marks[0].pts.length} points`);
+  await tool('h');
+  await drag(cx, cy + 90, cx + 200, cy + 90);
+  await tool('l');
+  await page.keyboard.down('Shift');
+  await drag(cx, cy + 130, cx + 200, cy + 137);
+  await page.keyboard.up('Shift');
+  await tool('a');
+  await drag(cx + 260, cy + 120, cx + 340, cy + 40);
+  await tool('o');
+  await page.keyboard.down('Shift');
+  await drag(cx + 240, cy - 60, cx + 300, cy - 20);
+  await page.keyboard.up('Shift');
+  await tool('u');
+  await drag(cx + 340, cy - 70, cx + 440, cy - 20);
+  const fin = await page.evaluate(() => {
+    const r = [...document.querySelectorAll('.tabs')].at(-1).querySelector('table, .panelbody').getBoundingClientRect();
+    return { x: r.left, y: r.top, w: r.width, h: r.height };
+  });
+  const table = { x0: fin.x + 12, y0: fin.y + 120, x1: fin.x + Math.min(fin.w, main.w * 0.38) - 24, y1: fin.y + 200 };
+  await tool('r');
+  await drag(table.x0, table.y0, table.x1, table.y1);
+  await tool('t');
+  await page.mouse.click(cx + 20, cy + 170);
+  await page.keyboard.type('Breakout base, sales up');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('hold');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(100);
+  s = await markupState(page);
+  const kinds = s.marks.map((m) => m.kind).join(' ');
+  check('markup: each tool draws its mark', kinds === 'pen hl line arrow ellipse round rect text', kinds);
+  const of = (k) => s.marks.find((m) => m.kind === k);
+  check('markup: Shift keeps a line level and an ellipse round', of('line').h < 8 && Math.abs(of('ellipse').w - of('ellipse').h) < 1, JSON.stringify([of('line'), of('ellipse')]));
+  check('markup: text typed in place, two lines, letters no shortcut', /Breakout base, sales up/.test(of('text').words) && /hold$/.test(of('text').words) && of('text').h > 40, JSON.stringify(of('text')));
+  check('markup: Esc ends the typing, not the mode', s.layer && s.handles.length === 6, `${s.handles.length} handles`);
+
+  // Selected: moved, sized by a corner, coloured, undone and redone.
+  await tool('v');
+  const at = (k, m = s.marks) => m.find((x) => x.kind === k);
+  const r0 = at('rect');
+  await drag(r0.x + r0.w / 2, r0.y, r0.x + r0.w / 2 - 10, r0.y + 30);
+  s = await markupState(page);
+  const r1 = at('rect');
+  check('markup: a mark dragged by its line moves', Math.abs(r1.x - r0.x + 10) < 1.5 && Math.abs(r1.y - r0.y - 30) < 1.5 && Math.abs(r1.w - r0.w) < 1, JSON.stringify([r0, r1]));
+  const se = s.handles.find((h) => h.at === 'se');
+  await drag(se.x + se.w / 2, se.y + se.h / 2, se.x + se.w / 2 - 20, se.y + se.h / 2 + 40);
+  s = await markupState(page);
+  const r2 = at('rect');
+  check('markup: a corner resizes it, the far corner still', Math.abs(r2.x - r1.x) < 1 && Math.abs(r2.w - r1.w + 20) < 1.5 && Math.abs(r2.h - r1.h - 40) < 1.5, JSON.stringify([r1, r2]));
+  await page.locator('.mk-bar [data-tip^="Tinted"]').click();
+  await page.locator('.mk-bar .mk-sw').nth(1).click();
+  const paint = () => page.locator('.mk-art rect[data-mark="rect"]').evaluate((el) => [el.getAttribute('stroke'), el.getAttribute('fill-opacity')].join());
+  const painted = await paint();
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  check('markup: colour and tint go on the selected mark, and undo', painted.endsWith(',0.16') && (await paint()) !== painted && (await paint()).endsWith(',1'), `${painted} → ${await paint()}`);
+  await page.keyboard.press('Control+z');
+  s = await markupState(page);
+  check('markup: undo takes the resize back', Math.abs(at('rect').h - r1.h) < 1);
+  for (let i = 0; i < 3; i += 1) await page.keyboard.press('Control+Shift+z');
+  s = await markupState(page);
+  check('markup: redo brings it all again', (await paint()) === painted && Math.abs(at('rect').h - r2.h) < 1);
+  await page.keyboard.press('Control+d');
+  const doubled = (await markupState(page)).marks.length;
+  await page.keyboard.press('Delete');
+  check('markup: duplicated, and the copy deleted', doubled === 9 && (await markupState(page)).marks.length === 8);
+  // A text pressed twice is typed in again.
+  const t0 = at('text');
+  await page.mouse.dblclick(t0.x + 30, t0.y + 14);
+  await page.waitForTimeout(100);
+  await page.keyboard.type(' on');
+  await page.mouse.click(main.x + main.w * 0.55, main.y + main.h - 60);
+  s = await markupState(page);
+  check('markup: a double click types in a text', /hold on$/.test(at('text').words) && s.marks.length === 8, at('text').words);
+  await page.locator('.mk-bar [data-tip="On a label of its colour"]').click();
+
+  // The keys stop here: no symbol search, no chart brush, no trading line, no other desktop.
+  await page.keyboard.press('Escape');
+  for (const k of ['b', 'x', '/', 'Alt+b', 'Alt+2', 'Control+k', 'ArrowDown', 'Shift+B']) await page.keyboard.press(k);
+  await page.waitForTimeout(300);
+  check('markup: no key reaches the page', (await page.locator('.dialog, .ct-dock').count()) === 0 && Object.keys(sent).every((p) => !p.startsWith('/api/trade')) && (await markupState(page)).marks.length === 8, Object.keys(sent).join(' '));
+
+  // The pictures: at their own scale, the marks where they are on screen, the toolbar and handles nowhere.
+  await page.mouse.click(at('ellipse').x + at('ellipse').w / 2, at('ellipse').y + 2);
+  s = await markupState(page);
+  check('markup: a mark is selected for the picture', s.handles.length === 8 || s.handles.length === 6, `${s.handles.length}`);
+  if (dir) await page.screenshot({ path: `${dir}/screen.png` });
+  const hex = async (sel, attr) => (await page.locator(sel).first().getAttribute(attr)).match(/\w\w/g).map((v) => parseInt(v, 16));
+  const barBox = await page.locator('.mk-bar').boundingBox();
+  const primary = await page.evaluate(() => {
+    const g = document.createElement('canvas').getContext('2d');
+    g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--primary').trim();
+    return g.fillStyle.match(/\w\w/g).map((v) => parseInt(v, 16));
+  });
+  const doneBox = await page.locator('.mk-done').boundingBox();
+  const frac = (b, rgb) => ({ x: (b.x - main.x) / main.w, y: (b.y - main.y) / main.h, w: b.w / main.w, h: b.h / main.h, rgb });
+  const [rect, ell, label] = ['rect', 'ellipse', 'text'].map((k) => at(k));
+  const ink = await hex('.mk-art rect[data-mark="rect"]', 'stroke');
+  const red = await hex('.mk-art ellipse', 'stroke');
+  const words = await hex('.mk-art [data-mark="text"] rect', 'fill');
+  const want = [
+    // The rectangle's left side and foot; just inside it, not its line.
+    frac({ x: rect.x - 1, y: rect.y + 10, w: 2, h: rect.h - 20 }, ink),
+    frac({ x: rect.x + 10, y: rect.y + rect.h - 1, w: rect.w - 20, h: 2 }, ink),
+    frac({ x: rect.x + 8, y: rect.y + 10, w: 6, h: rect.h - 20 }, ink),
+    // The ellipse's top.
+    frac({ x: ell.x + ell.w / 2 - 3, y: ell.y - 1, w: 6, h: 2 }, red),
+    // The label's foot, under its words.
+    frac({ x: label.x + 10, y: label.y + label.h - 3, w: label.w - 20, h: 2 }, words),
+    // Where the Done button was: a block of the accent, were the toolbar in it.
+    frac({ x: doneBox.x + 1, y: doneBox.y + 2, w: 4, h: doneBox.height - 4 }, primary),
+    // The ellipse's corner handles.
+    ...s.handles.map((h) => frac({ x: h.x, y: h.y, w: h.w, h: h.h }, primary)),
+  ];
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), page.locator('.mk-bar button', { hasText: 'Save picture' }).click()]);
+  const file = await download.path();
+  if (dir) await download.saveAs(`${dir}/saved.png`);
+  const pic = await sharesIn(page, file, want);
+  const [side, foot, within, top, lbl, bar, ...handles] = pic.shares;
+  check('markup: the saved picture is 4K of the workspace', pic.width >= 3800 && Math.abs(pic.height / pic.width - main.h / main.w) < 0.002, `${pic.width} × ${pic.height}`);
+  check('markup: the marks are in it, where they were on screen', side > 0.9 && foot > 0.9 && within < 0.1 && top > 0.5 && lbl > 0.9, JSON.stringify(pic.shares.slice(0, 5)));
+  check('markup: the toolbar and the handles are not', bar < 0.2 && handles.every((h) => h < 0.2), JSON.stringify([bar, ...handles]) + JSON.stringify(barBox));
+  // The top bar's camera the same.
+  const [again] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), page.locator('.topbar [data-tip^="Save a sharp picture"]').click()]);
+  const cam = await sharesIn(page, await again.path(), want.slice(0, 2));
+  check('markup: the camera pictures the marks too', cam.shares.every((v) => v > 0.9), JSON.stringify(cam.shares));
+  await page.locator('.mk-bar button', { hasText: 'Copy picture' }).click();
+  await page.locator('.toasts', { hasText: 'Workspace picture copied' }).waitFor({ timeout: 60_000 });
+  const copied = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    const b = await createImageBitmap(await item.getType('image/png'));
+    return [b.width, b.height];
+  });
+  check('markup: copied, the same picture', copied[0] === pic.width && copied[1] === pic.height, copied.join(' × '));
+
+  const key = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('tradoor:markup')))[0]);
+  check('markup: kept under the desktop', !!key && key !== 'training', key);
+
+  // Done: put away, the chart as it was; Mark up again after a reload brings them back.
+  await page.locator('.mk-done').click();
+  await page.waitForTimeout(500);
+  check('markup: Done puts the marks away and lets the panels go', !(await markupState(page)).layer && (await page.evaluate(() => [...document.querySelectorAll('main, main *')].every((el) => !el.inert))));
+  await page.mouse.move(5, 995);
+  await page.waitForTimeout(400);
+  const moved = await differ(page, before, await page.screenshot({ clip: plot }));
+  check('markup: the chart beneath did not pan', moved.rows.length === 0, JSON.stringify(moved.rows.slice(0, 5)));
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.canvasbox[data-slot]', { timeout: 15_000 });
+  await page.waitForTimeout(1500);
+  check('markup: after a reload nothing is in the way', !(await markupState(page)).layer);
+  await page.keyboard.press('Alt+Shift+D');
+  await page.waitForSelector('.mk-layer', { timeout: 6000 });
+  await page.waitForTimeout(300);
+  let b = await markupState(page);
+  const near = (p, q, tol = 1) => Math.abs(p.x - q.x) < tol && Math.abs(p.y - q.y) < tol && Math.abs(p.w - q.w) < tol && Math.abs(p.h - q.h) < tol;
+  check('markup: Alt+Shift+D brings them back where they were', b.marks.length === 8 && near(at('rect', b.marks), rect), JSON.stringify([at('rect', b.marks), rect]));
+  check('markup: says they are from before', (await page.locator('.mk-found', { hasText: '8 marks kept from' }).count()) === 1);
+  // A smaller window: the marks go with the workspace, and come back with it.
+  const was = page.viewportSize();
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.waitForTimeout(500);
+  b = await markupState(page);
+  const small = at('rect', b.marks);
+  check('markup: a resized window carries them along', Math.abs((small.x - b.main.x) / b.main.w - (rect.x - main.x) / main.w) < 0.003 && Math.abs(small.w / b.main.w - rect.w / main.w) < 0.005, JSON.stringify(small));
+  await page.setViewportSize(was);
+  await page.waitForTimeout(500);
+  check('markup: and back', near(at('rect', (await markupState(page)).marks), rect));
+  await page.locator('.mk-found button').click();
+  check('markup: Start fresh clears them', (await markupState(page)).marks.length === 0);
+  await page.keyboard.press('Control+z');
+  check('markup: and undo brings them back', (await markupState(page)).marks.length === 8);
+  // A long note begun near the right edge stays within the picture, and typing it scrolls nothing.
+  await tool('t');
+  await page.mouse.click(main.x + main.w - 220, main.y + main.h - 120);
+  await page.keyboard.type('Strong quarter: sales and profit both up on the year');
+  const slid = await page.locator('.mk-layer').evaluate((el) => el.scrollLeft);
+  await page.keyboard.press('Escape');
+  const long = (await markupState(page)).marks.at(-1);
+  check('markup: a long text wraps inside the workspace', slid === 0 && long.kind === 'text' && long.x + long.w <= main.x + main.w && long.h > 40, JSON.stringify({ slid, long }));
+  await page.keyboard.press('Delete');
+  // The spotlight: all outside its box dimmed, in the picture too, and nothing dimmed inside.
+  await tool('s');
+  await drag(rect.x + 30, rect.y + 160, rect.x + 230, rect.y + 260);
+  const light = async (on) => {
+    const [d] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), page.locator('.mk-bar button', { hasText: 'Save picture' }).click()]);
+    if (dir && on) await d.saveAs(`${dir}/spotlight.png`);
+    const bright = (x, y, w, h) => frac({ x, y, w, h }, [230, 230, 230]);
+    return (await sharesIn(page, await d.path(), [bright(rect.x + 40, rect.y + 165, 180, 90), bright(rect.x + 260, rect.y + 165, 180, 90)])).shares;
+  };
+  const lit = await light(true);
+  await page.keyboard.press('Delete');
+  await page.waitForTimeout(300);
+  const plain = await light(false);
+  check('markup: the spotlight dims all but its box in the picture', lit[0] > 0.005 && Math.abs(lit[0] - plain[0]) < 0.01 && plain[1] > 0.005 && lit[1] === 0, JSON.stringify({ lit, plain }));
+  // Another desktop has none of these marks; back on this one they are as they were.
+  await page.locator('.topbar').getByText('+', { exact: true }).first().click();
+  await page.waitForTimeout(800);
+  const other = await markupState(page);
+  await page.locator('.mk-done').click();
+  await page.keyboard.press('Alt+1');
+  await page.waitForTimeout(800);
+  await page.keyboard.press('Alt+Shift+D');
+  await page.waitForSelector('.mk-layer', { timeout: 6000 });
+  await page.waitForTimeout(300);
+  check('markup: each desktop has its own marks', other.layer && other.marks.length === 0 && (await markupState(page)).marks.length === 8, `${other.marks.length}, ${(await markupState(page)).marks.length}`);
+  // Esc: the drag, the selection, the tool, then out.
+  await tool('r');
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx + 80, cy + 50);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  const dropped = (await markupState(page)).marks.length;
+  await drag(cx, cy, cx + 80, cy + 50);
+  await page.keyboard.press('Escape');
+  const steps = [(await markupState(page)).handles.length === 0];
+  await page.keyboard.press('Escape');
+  steps.push((await page.locator('.mk-bar [data-tip^="Select"][aria-pressed="true"]').count()) === 1);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  steps.push(!(await markupState(page)).layer);
+  check('markup: Esc drops the drag, the selection, the tool, then leaves', dropped === 8 && steps.every(Boolean), JSON.stringify([dropped, ...steps]));
+  // Out of it, the page has its keys again.
+  await page.keyboard.press('b');
+  await page.waitForTimeout(500);
+  check('markup: the page has its keys again', (await page.locator('.dialog input.q').count()) === 1);
+  check('markup: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
+ * Settings → Themes → Font: each option in its own face, the files fetched only
+ * then; Inter picked changes the page and the chart at once, prices of as many
+ * figures are as wide as each other, a reload keeps it, fetching only its file;
+ * Monospace again gives the chart back to the pixel.
+ */
+async function terminalFont(browser) {
+  const files = [];
+  const { context, page, errors } = await open(browser, { ...CHART, legendShut: false, studies: 'fx-tradoor.emaribbon,rsi:14' }, async () => null, undefined, (c) => {
+    c.on('request', (r) => { if (r.url().includes('/fonts/ui/')) files.push(r.url().split('/').pop()); });
+  });
+  await page.waitForTimeout(2000);
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  // The chart's own pixels alone: the time axis, no page elements over it, no countdown in it.
+  const axes = async () => {
+    await page.mouse.move(5, 5);
+    await page.waitForTimeout(700);
+    const box = await canvas.boundingBox();
+    return (await page.screenshot({ clip: { x: box.x + 60, y: box.y + box.height - 22, width: box.width - 60, height: 22 } })).toString('base64');
+  };
+  const family = () => page.evaluate(() => getComputedStyle(document.body).fontFamily);
+  const pick = async (id, see) => {
+    await page.locator('.item.icon[data-tip="Settings and colours"]').first().click();
+    await page.locator('.set-nav button', { hasText: 'Themes' }).first().click();
+    await page.waitForSelector('.font-card');
+    await page.waitForTimeout(500);
+    const seen = await see?.();
+    await page.locator(`.font-card[data-font="${id}"]`).click();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(1500);
+    return seen;
+  };
+  const [mono, monoFamily] = [await axes(), await family()];
+  check('font: the usual one is monospace, nothing fetched for it', /monospace$/.test(monoFamily) && files.length === 0, `${monoFamily} ${files}`);
+  const faces = await pick('inter', () => page.evaluate(() => [...document.querySelectorAll('.font-card')].map((c) => getComputedStyle(c).fontFamily.split(',')[0])));
+  check('font: six to pick from, each in its own face', faces.length === 6 && new Set(faces).size === 6, faces.join(' '));
+  const inter = await axes();
+  check('font: Inter picked, the page and the chart change at once', (await family()).startsWith('StonkyInter') && inter !== mono);
+  // Everything drawn in it, but scripts' source; figures of one width, regular and bold.
+  const strays = await page.evaluate(() => [...new Set([...document.querySelectorAll('body *')].filter((e) => e.checkVisibility() && [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim()) && !getComputedStyle(e).fontFamily.startsWith('StonkyInter')).map((e) => `${e.tagName}.${e.className}`))]);
+  check('font: no text left in another font', strays.length === 0, strays.slice(0, 5).join(' '));
+  const widths = await page.evaluate(() => {
+    const e = document.body.appendChild(document.createElement('span'));
+    e.style.cssText = 'position:fixed;white-space:nowrap';
+    const w = (t, weight) => { e.textContent = t; e.style.fontWeight = weight; return e.getBoundingClientRect().width; };
+    const out = [400, 700].map((k) => Math.max(...['1,111.11', '0,808.08', '7,474.94'].map((t) => Math.abs(w(t, k) - w('8,888.88', k)))));
+    const real = w('iiii', 400) < w('WWWW', 400) / 2;
+    e.remove();
+    return { out, real };
+  });
+  check('font: prices keep their columns, words their own widths', widths.out.every((d) => d < 0.02) && widths.real, JSON.stringify(widths));
+  await pick('mono');
+  check('font: Monospace again, the page and the chart as they were', (await family()) === monoFamily && (await axes()) === mono);
+  await pick('inter');
+  files.length = 0;
+  await page.reload();
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  await page.waitForTimeout(3500);
+  check('font: kept after a reload, its own file alone fetched', (await family()).startsWith('StonkyInter') && files.length > 0 && files.every((f) => f === 'Inter.woff2'), files.join());
+  // The chart opens a few pixels along by its axis's width: against itself, not the one before.
+  const reloaded = await axes();
+  await pick('mono');
+  check('font: the chart too was in it after the reload', (await axes()) !== reloaded);
+  check('font: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['draw on panes', drawOnPanes]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['settings windows', settingsWindows], ['terminal font', terminalFont]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

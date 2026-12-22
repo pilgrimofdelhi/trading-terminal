@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 import { assertEquals } from 'jsr:@std/assert@1';
-import { candleStyles, readableOn, volumeCandleStyles } from './theme.ts';
+import { barStyles, candleStyles, readableOn, volumeCandleStyles } from './theme.ts';
 
 Deno.test('the candles as they always were send nothing; each part changed sends its own entry', () => {
   assertEquals(candleStyles({}), '');
@@ -51,6 +51,15 @@ Deno.test('volume candles: the switch, a rolling reference and the exaggeration,
   assertEquals(volumeCandleStyles({}, true), 'price/volBody=1');
   assertEquals(volumeCandleStyles({ volRef: '0', volExag: '100' }, true), 'price/volBody=1', 'the visible bars, as is: the defaults');
   assertEquals(volumeCandleStyles({ volRef: '50', volExag: '150' }, true), 'price/volBody=1;price/volRef=50;price/volExag=150');
-  assertEquals(volumeCandleStyles({ volRef: 'x', volExag: '9000' }, true), 'price/volBody=1', 'nothing that is no setting');
+  assertEquals(volumeCandleStyles({ volSize: '140' }, true), 'price/volBody=1;price/volSize=140');
+  assertEquals(volumeCandleStyles({ volRef: 'x', volSize: '900', volExag: '9000' }, true), 'price/volBody=1', 'nothing that is no setting');
   assertEquals(candleStyles({ volRef: '50', volExag: '150' }), '', 'not the candles’ own entries');
+});
+
+Deno.test('bars: HLC, and by volume with what volume candles are set to; nothing when drawn otherwise', () => {
+  const look = { volRef: '50', volSize: '140', volExag: '100' };
+  assertEquals(barStyles(look, false, { hlc: true, vol: true }), '');
+  assertEquals(barStyles(look, true, {}), 'price/bars=1');
+  assertEquals(barStyles(look, true, { hlc: true }), 'price/bars=1;price/barHlc=1');
+  assertEquals(barStyles(look, true, { hlc: true, vol: true }), 'price/bars=1;price/barHlc=1;price/barVol=1;price/volRef=50;price/volSize=140');
 });

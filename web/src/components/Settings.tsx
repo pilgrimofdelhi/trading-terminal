@@ -7,6 +7,7 @@ import { Icon, type IconName } from '../lib/icons';
 import { deviceZone, LOCAL_ZONE, offsetLabel, offsetMinutes, TIME_ZONE_KEY, timeZone } from '../lib/timezone';
 import { CANDLE_PARTS, CHART_THEME, FONT_BOLD, FONT_PX, INK_THEME, LEGEND, TEXT_SCALE, UI_THEME, WATERMARK } from '../lib/theme';
 import { WATERMARK_PARTS, WATERMARK_PLACES } from './Watermark';
+import { FONT, FONTS, fontOf } from '../lib/fonts';
 import { THEMES, themeOf, withTheme, type ThemePreset } from '../lib/themes';
 import { ThemePreview } from './ThemePreview';
 import { LayoutsMenu } from './LayoutsMenu';
@@ -1356,6 +1357,28 @@ function BrowserHistory() {
   );
 }
 
+/** The terminal's font: each written in its own, applied at once; its file is fetched by being shown. */
+function FontCards() {
+  const current = () => fontOf(doc.theme).id;
+  return (
+    <>
+      <h3 class="set-sub">{tl('Font')}</h3>
+      <p class="lead">{tl('For all the writing: panels, tables, menus and the charts themselves. A theme picked later leaves it as it is.')}</p>
+      <div class="themes" role="group" aria-label={tl('Font')}>
+        <For each={FONTS}>
+          {(f) => (
+            <button class="theme-card font-card" data-font={f.id} classList={{ on: current() === f.id }} aria-pressed={current() === f.id} style={{ 'font-family': f.stack || 'var(--mono)' }} onClick={() => setThemeValue(FONT, f === FONTS[0] ? null : f.id)}>
+              <span class="theme-name">{f.label}</span>
+              <span class="font-try">1,284.50 +2.75%</span>
+              <span class="theme-note">{tl(f.note)}</span>
+            </button>
+          )}
+        </For>
+      </div>
+    </>
+  );
+}
+
 function ThemesSection() {
   const current = () => themeOf(doc.theme);
   const pick = (t: ThemePreset) => update((d) => void (d.theme = withTheme(d.theme, t)));
@@ -1374,6 +1397,7 @@ function ThemesSection() {
           )}
         </For>
       </div>
+      <FontCards />
       <h3 class="set-sub">{current() ? tl('Fine-tune it') : tl('Your own colours')}</h3>
       <p class="lead">{tl('Any colour changed here makes the theme your own; ↺ puts one back to the default.')}</p>
       <div class="set-card">

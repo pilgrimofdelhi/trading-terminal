@@ -3,10 +3,12 @@
  * as a drawing's are set. The chart shows each change as it is made; Ok, or a
  * click anywhere else, keeps it, and Cancel or Escape puts the line back.
  */
-import { createSignal, For, onCleanup, onMount } from 'solid-js';
+import { createSignal, For, onMount, untrack } from 'solid-js';
+import { Portal } from 'solid-js/web';
 import type { AlertStyle } from '../lib/api';
 import { ColorField } from './ColorField';
 import { SettingRow } from './controls';
+import { byChart, floatWindow } from '../lib/float-window';
 import { tl } from '../lib/i18n';
 
 /** The line every alert has until given another: the theme's alert green, dashed, a pixel wide. */
@@ -14,7 +16,7 @@ const DEFAULT = { color: '#22ab94', dash: 'dashed', width: 1 } as const;
 const WIDTHS = [1, 1.5, 2, 3, 4];
 
 /** `onApply` keeps the style and `onCancel` puts the line back; either closes it. */
-export function AlertStyleSettings(props: { title: string; style: AlertStyle | undefined; onPreview(style: AlertStyle): void; onApply(style: AlertStyle): void; onCancel(): void }) {
+export function AlertStyleSettings(props: { anchor: HTMLElement; title: string; style: AlertStyle | undefined; onPreview(style: AlertStyle): void; onApply(style: AlertStyle): void; onCancel(): void }) {
   const [style, setStyle] = createSignal<AlertStyle>({ ...props.style });
   const set = (next: AlertStyle) => {
     setStyle(next);
@@ -25,25 +27,16 @@ export function AlertStyleSettings(props: { title: string; style: AlertStyle | u
 
   const ok = () => props.onApply(style());
   const changed = () => (['color', 'dash', 'width'] as const).some((k) => style()[k] !== props.style?.[k]);
-  // A press outside the dialog — and outside its palette, which is placed on
-  // the page's body — is done with it, as with a popover: what was changed is
-  // kept, and with nothing changed there is nothing to save.
-  onMount(() => {
-    const onDown = (e: PointerEvent) => {
-      const at = e.target as Element;
-      if (panel.contains(at) || at.closest?.('.cpop')) return;
-      if (changed()) ok();
-      else props.onCancel();
-    };
-    addEventListener('pointerdown', onDown, true);
-    onCleanup(() => removeEventListener('pointerdown', onDown, true));
-  });
+  // A press outside is done with it: what was changed is kept, and with nothing changed there is nothing to save.
+  const win = floatWindow({ width: 340, start: untrack(() => byChart(props.anchor, 340)), box: () => panel, keep: () => (changed() ? ok() : props.onCancel()) });
 
   return (
+    <Portal>
     <div
       ref={panel}
       class="dsettings al-style"
       tabIndex={-1}
+      style={win.style()}
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
@@ -52,7 +45,7 @@ export function AlertStyleSettings(props: { title: string; style: AlertStyle | u
         else if (e.key === 'Enter') ok();
       }}
     >
-      <header>
+      <header onPointerDown={win.drag}>
         <span class="title">{tl('Alert line')}</span>
         <span class="spacer" />
         <button class="x" data-tip="Cancel (esc)" onClick={() => props.onCancel()}>
@@ -88,5 +81,6 @@ export function AlertStyleSettings(props: { title: string; style: AlertStyle | u
         </button>
       </footer>
     </div>
+    </Portal>
   );
 }

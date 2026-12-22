@@ -125,7 +125,7 @@ export const LAYER_DEFS: readonly LayerDef[] = [
     inputs: [{ key: 'height', label: 'Height, % of pane', default: 18, min: 5, max: 60 }],
     plots: [
       // Never a bar without a value: no "with breaks" to choose.
-      { key: 'bars', label: 'Volume', noToggle: true, noColor: true, noPattern: true, width: 1.5, drawn: 7, types: [7, 8, 1, 3, 5, 9, 10] },
+      { key: 'bars', label: 'Volume', noToggle: true, noColor: true, noPattern: true, width: 1.5, drawn: 7, types: [7, 12, 8, 1, 3, 5, 9, 10] },
       { key: 'up', label: 'Up bars', theme: 'bull', alpha: '40', noToggle: true, noWidth: true },
       { key: 'down', label: 'Down bars', theme: 'bear', alpha: '40', noToggle: true, noWidth: true },
     ],

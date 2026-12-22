@@ -69,7 +69,7 @@ const fmt = (g: Group, m: Metric): string => {
 const tint = (v: number | null, scale: number) => {
   if (v === null) return 'var(--surface-2)';
   const k = Math.min(1, Math.abs(v) / scale);
-  return `color-mix(in oklab, ${v >= 0 ? 'var(--bull)' : 'var(--bear)'} ${Math.round(12 + k * 58)}%, var(--surface-2))`;
+  return `color-mix(in oklab, ${v >= 0 ? 'var(--bull-fill)' : 'var(--bear-fill)'} ${Math.round(12 + k * 58)}%, var(--surface-2))`;
 };
 
 export function SectorsPanel(props: { panel: SectorsPanelState }) {

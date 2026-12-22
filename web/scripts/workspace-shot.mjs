@@ -61,6 +61,8 @@ const DOC = {
     'p-w': { type: 'watchlist', link: null, markets: ['#Indices', 'index:NIFTY_50_NSEI', MOCK_STOCK, 'index:RELIANCE_NS'] },
   },
   links: {},
+  // --font inter: the terminal in another font (an id of src/lib/fonts.ts).
+  ...(args.includes('--font') ? { theme: { 'ui.font': opt('font', '') } } : {}),
   ownTimeframes: true,
 };
 
