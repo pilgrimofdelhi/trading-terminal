@@ -13,12 +13,12 @@
 .hk-row { display: flex; align-items: center; gap: 14px; min-height: 26px; padding: 3px 0; border-bottom: 1px solid color-mix(in oklab, var(--border) 45%, transparent); }
 .hk-row:last-child { border-bottom: 0; }
 .hk-what { flex: 1; min-width: 0; color: var(--text); font-size: .71875rem; line-height: 1.35; }
-.hk-keys { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 5px; white-space: nowrap; }
+.hk-keys { display: flex; flex: 0 1 auto; flex-wrap: wrap; max-width: 62%; align-items: center; justify-content: flex-end; gap: 5px; white-space: nowrap; }
 .hk-combo { display: inline-flex; align-items: center; gap: 3px; }
 .hk-cap { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 6px; border: 1px solid var(--border); border-bottom-width: 2px; background: var(--surface-2); color: var(--text); font: inherit; font-size: .65625rem; line-height: 1; white-space: nowrap; }
 .hk-or { color: var(--dim); font-size: .625rem; }
 .hk-plus, .hk-slash { color: var(--dim); font-size: .6875rem; }
-.hk-mouse { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border: 1px dashed color-mix(in oklab, var(--muted) 60%, transparent); border-radius: 10px; color: var(--muted); font-size: .65625rem; white-space: nowrap; }
+.hk-mouse { display: inline-flex; align-items: center; min-height: 20px; padding: 2px 8px; white-space: normal; border: 1px dashed color-mix(in oklab, var(--muted) 60%, transparent); border-radius: 10px; color: var(--muted); font-size: .65625rem; }
 .dialog.hk > footer .hk-cap, .dialog.hk > footer .hk-mouse { height: 16px; min-width: 16px; padding: 0 5px; font-size: .625rem; }
 @media (max-width: 640px) {
   .hk-row { flex-wrap: wrap; gap: 4px 10px; }

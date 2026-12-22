@@ -5,7 +5,7 @@
  */
 import { batch, createEffect, createMemo, createResource, createSignal, For, Index, type JSX, on, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { lazy } from '../lib/lazy';
-import { pricePick, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, paperShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setSectionOpen, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
+import { MAC, pricePick, armedTool, chartControllers, chartView, setChartView, controllersChanged, covered, drawingsChanged, layersOpen, liveShapes, setLiveShapes, paperShapes, magnet, mobile, ready, setArmedTool, setControllersChanged, setDrawingsChanged, setLayersOpen, setMobileMenu, setOverlay, setSectionOpen, setShownPattern, setShownTrades, setStudyEditing, sharedRail, shownPattern, type ShownPattern, shownTrades, type ShownTrades, smoothZoom, studyEditing } from '../app/ui';
 import { Brand } from '../components/Brand';
 import { drawFavs, DrawingRail, favsOnChart, toolName, TOOLS } from './DrawingRail';
 import { call, debugClient, heardAt, holdChart, lastPrice, releaseChart, send } from '../engine/client';
@@ -96,7 +96,7 @@ const ORDER_MOVES: [OrderMove, string][] = [
   ['back', 'Send to back'],
 ];
 /** A drawing copied, on any chart: Ctrl+V or the chart's menu puts it on the chart in use. */
-const [copied, setCopied] = createSignal<Pick<Drawing, 'kind' | 'points' | 'label' | 'style'> | null>(null);
+const [copied, setCopied] = createSignal<Pick<Drawing, 'kind' | 'points' | 'label' | 'style'>[] | null>(null);
 const DrawingToolbar = lazy(() => import('../components/DrawingToolbar').then((m) => ({ default: m.DrawingToolbar })));
 const LayersPanel = lazy(() => import('../components/LayersPanel').then((m) => ({ default: m.LayersPanel })));
 const DrawingSheet = lazy(() => import('../components/DrawingSheet').then((m) => ({ default: m.DrawingSheet })));
@@ -308,6 +308,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   const setTool = setArmedTool;
   const [autoScale, setAutoScale] = createSignal(true);
   const [selected, setSelected] = createSignal<number | null>(null);
+  /** The drawings picked besides it (Ctrl or Cmd + click, or a box dragged round them): moved, copied and deleted with it. */
+  const [also, setAlso] = createSignal<number[]>([], { equals: (a, b) => a.join() === b.join() });
+  const picks = () => (selected() === null ? [] : [selected()!, ...also()]);
   const [drawings, setDrawings] = createSignal<Drawing[]>([]);
   const [offline, setOffline] = createSignal<string | null>(null);
   const [drawError, setDrawError] = createSignal<string | null>(null);
@@ -828,9 +831,10 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   };
   const pointer = (kind: PointerKind, e: MouseEvent) => {
     const p = local(e);
+    // Ctrl with a press is a Mac's right-click: Cmd is what copies and picks there.
     const touch = 'pointerType' in e && (e as PointerEvent).pointerType === 'touch';
     // Shift began a quick measure: held on, it is no constraint of it.
-    send({ t: 'pointer', id: sid, kind, x: p.x, y: p.y, button: e.button, shift: e.shiftKey && !shiftMeasure, ctrl: e.ctrlKey || e.metaKey, touch });
+    send({ t: 'pointer', id: sid, kind, x: p.x, y: p.y, button: e.button, shift: e.shiftKey && !shiftMeasure, ctrl: e.metaKey || (e.ctrlKey && !(MAC && kind === 'down')), touch });
   };
 
   // ---- shift + drag (or shift + click, then click): a measure of the % between two
@@ -924,27 +928,30 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
      * a few frames: each takes a share of what is left, so it eases out and adds up
      * to the notch. A trackpad's small deltas go straight through either way.
      */
-    const glide = { x: 0, y: 0, dx: 0, dy: 0, all: false, frame: 0 };
+    const glide = { x: 0, y: 0, dx: 0, dy: 0, all: false, focused: false, frame: 0 };
     const glideStep = () => {
       const take = (v: number) => (Math.abs(v) < 1 ? v : v * WHEEL_GLIDE);
       const [dx, dy] = [take(glide.dx), take(glide.dy)];
       glide.dx -= dx;
       glide.dy -= dy;
-      send({ t: 'wheel', id: sid, x: glide.x, y: glide.y, dx, dy, all: glide.all });
+      send({ t: 'wheel', id: sid, x: glide.x, y: glide.y, dx, dy, all: glide.all, focused: glide.focused });
       glide.frame = glide.dx !== 0 || glide.dy !== 0 ? requestAnimationFrame(glideStep) : 0;
     };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const p = local(e);
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? box.clientHeight : 1;
-      const [dx, dy] = [e.deltaX * unit, e.deltaY * unit];
+      // Shift: a wheel turned scrolls the bars (a Mac sends it sideways already).
+      const [dx, dy] = e.shiftKey && e.deltaX === 0 ? [e.deltaY * unit, 0] : [e.deltaX * unit, e.deltaY * unit];
+      // Cmd or Ctrl: about the pointer. A Mac trackpad's pinch comes as Ctrl, and keeps the newest bar as ever.
+      const focused = e.metaKey || (e.ctrlKey && !MAC);
       // Alt: every chart takes this one's zoom.
       const all = e.altKey;
       if (!smoothZoom() || (Math.abs(dx) < WHEEL_NOTCH && Math.abs(dy) < WHEEL_NOTCH && glide.frame === 0)) {
-        send({ t: 'wheel', id: sid, x: p.x, y: p.y, dx, dy, all });
+        send({ t: 'wheel', id: sid, x: p.x, y: p.y, dx, dy, all, focused });
         return;
       }
-      Object.assign(glide, { x: p.x, y: p.y, dx: glide.dx + dx, dy: glide.dy + dy, all });
+      Object.assign(glide, { x: p.x, y: p.y, dx: glide.dx + dx, dy: glide.dy + dy, all, focused });
       if (glide.frame === 0) glide.frame = requestAnimationFrame(glideStep);
     };
     box.addEventListener('wheel', onWheel, { passive: false });
@@ -990,9 +997,16 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       canUndo: () => (moved(), history.canUndo),
       canRedo: () => (moved(), history.canRedo),
       selected,
-      deleteSelected: () => {
-        const s = selected();
-        if (s !== null) void deleteDrawing(s);
+      deleteSelected: () => deletePicked(),
+      picked: () => picks().some((d) => d > -1_000_000),
+      addAlert: () => {
+        const at = legend()?.cursor?.price;
+        if (at && at > 0) addAlertAt(at);
+        else toast({ tone: 'info', title: tl('Point at a price on the chart first'), body: tl('The alert goes where the crosshair is.') }, 4_000);
+      },
+      goTo: (at) => {
+        const bar = tfMs(timeframe());
+        send({ t: 'span', id: sid, from: at - 60 * bar, to: at + 60 * bar });
       },
       drawingCount: () => drawings().length,
       clearDrawings: () => void clearDrawings(),
@@ -1000,7 +1014,11 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       restoreCleared: () => void restoreCleared(),
       id,
       drawings,
-      selectDrawing: setSelected,
+      selectDrawing: (d) =>
+        batch(() => {
+          setAlso([]);
+          setSelected(d);
+        }),
       restyleDrawing: (drawingId, patch) => {
         const d = drawings().find((x) => x.id === drawingId);
         if (d) void changeDrawing(drawingId, { style: { ...d.style, ...patch } });
@@ -1011,9 +1029,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       },
       removeDrawing: (drawingId) => void deleteDrawing(drawingId),
       copySelected: () => {
-        const d = selectedDrawing();
-        if (d) copyDrawing(d);
-        return d !== null;
+        const list = picks().flatMap((p) => drawings().find((d) => d.id === p) ?? []);
+        if (list.length > 0) copyDrawings(list);
+        return list.length > 0;
       },
       paste: () => {
         if (!copied() || offline() !== null) return false;
@@ -1152,7 +1170,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   );
   createEffect(sendTool);
   createEffect(() => send({ t: 'magnet', id: sid, value: magnet() }));
-  createEffect(() => send({ t: 'selected', id: sid, value: selected() }));
+  createEffect(() => send({ t: 'selected', id: sid, value: selected(), also: also() }));
   // Every timeframe shows the market's drawings, bar those hidden on this one,
   // and a pattern the Signal panel opened here, locked so the pointer passes through.
   // The rail's eye and lock leave them out or let the pointer through, on every chart.
@@ -1360,6 +1378,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       { defer: true },
     ),
   );
+  createEffect(() => selected() === null && setAlso([]));
   // Deleted on another chart from under this one: nothing left to select or edit.
   createEffect(() => {
     const list = drawings();
@@ -1410,6 +1429,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       const changed = now !== undefined && (now.points !== temporary.points || now.style !== temporary.style || now.label !== temporary.label);
       const saved = changed ? { ...drawing, points: now.points, style: now.style, label: now.label } : drawing;
       setDrawings((list) => list.map((d) => (d.id === temporary.id ? saved : d)));
+      if (also().includes(temporary.id)) setAlso((ids) => ids.map((d) => (d === temporary.id ? drawing.id : d)));
       if (selected() === temporary.id) setSelected(drawing.id);
       tellCharts(m, kind, { saved });
       if (changed) void changeDrawing(drawing.id, { points: now.points, style: now.style, label: now.label }, false);
@@ -1455,6 +1475,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     if (!current) return;
     if (record) history.record({ kind: 'delete', ref: history.ref(drawingId), drawing: current });
     setDrawings((list) => list.filter((d) => d.id !== drawingId));
+    if (also().includes(drawingId)) setAlso((ids) => ids.filter((d) => d !== drawingId));
     if (selected() === drawingId) setSelected(null);
     if (editing() === drawingId) setEditing(null);
     if (drawingId < 0) return;
@@ -1494,6 +1515,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           forgetCleared();
         } else void clearDrawings(false);
         break;
+      case 'group':
+        for (const s of back ? step.steps.toReversed() : step.steps) replay(s, back);
+        break;
     }
   }
 
@@ -1517,6 +1541,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   };
 
   const undo = () => {
+    settleNudge();
     const step = history.takeUndo();
     if (step) replay(step, true);
     return step !== undefined;
@@ -1532,14 +1557,62 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const d = s === null ? undefined : drawings().find((x) => x.id === s);
     return d ?? null;
   };
-  const copyDrawing = (d: Drawing) => setCopied({ kind: d.kind, points: d.points, label: d.label, style: d.style });
+  const copyDrawings = (list: Drawing[]) => setCopied(list.map((d) => ({ kind: d.kind, points: d.points, label: d.label, style: d.style })));
   /** The copy goes on top of what is there, on the timeframe in view. */
   function pasteDrawing(): void {
-    const c = copied();
-    if (!c) return;
+    if (copied()) addCopies(copied()!);
+  }
+  /** Copies saved on top of what is there, one step to undo; and picked, to be moved on. */
+  function addCopies(list: Pick<Drawing, 'kind' | 'points' | 'label' | 'style'>[], timeframes: (string | undefined)[] = []): void {
     const top = drawings().reduce((m, d) => Math.max(m, orderOf(d)), -Infinity);
-    const { order: _, ...style } = c.style;
-    void saveDrawing({ kind: c.kind, points: c.points, label: c.label, style: Number.isFinite(top) && top !== 0 ? { ...style, order: top } : style });
+    const ids: number[] = [];
+    batch(() => {
+      history.group(() =>
+        list.forEach((c, i) => {
+          const { order: _, ...style } = c.style;
+          void saveDrawing({ kind: c.kind, points: c.points, label: c.label, style: Number.isFinite(top) && top !== 0 ? { ...style, order: top } : style, timeframe: timeframes[i] });
+          ids.push(pending);
+        }),
+      );
+      setSelected(ids[0] ?? null);
+      setAlso(ids.slice(1));
+    });
+  }
+  /** Every drawing picked, off in one step. */
+  const deletePicked = () => {
+    const ids = picks();
+    batch(() => history.group(() => ids.forEach((d) => void deleteDrawing(d))));
+  };
+
+  // ---- the arrow keys move what is picked: shown at each press, saved as one change when they rest.
+  const nudged = new Map<DrawingRef, DrawingPoint[]>();
+  let nudgeTimer: ReturnType<typeof setTimeout> | undefined;
+  const settleNudge = () => {
+    clearTimeout(nudgeTimer);
+    const from = [...nudged];
+    nudged.clear();
+    if (from.length === 0) return;
+    history.group(() => {
+      for (const [ref, points] of from) {
+        const now = drawings().find((d) => d.id === ref.id);
+        if (now) void changeDrawing(ref.id, { points: now.points }, true, { points });
+      }
+    });
+  };
+  onCleanup(settleNudge);
+  function drawingsMoved(e: Extract<ChartEvent, { type: 'drawingsMoved' }>): void {
+    const of = (d: number) => drawings().find((x) => x.id === d);
+    if (e.copy) {
+      const from = e.list.flatMap(({ id: d, points }) => (of(d) ? [{ ...of(d)!, points }] : []));
+      // The engine shows the copy until it is sent the list again, which nothing saved would leave undone.
+      if (offline() !== null || from.length === 0) return void setDrawings((list) => [...list]);
+      return addCopies(from, from.map((d) => d.timeframe));
+    }
+    if (!e.nudged) return history.group(() => e.list.forEach((d) => void changeDrawing(d.id, { points: d.points })));
+    for (const { id: d } of e.list) if (of(d) && !nudged.has(history.ref(d))) nudged.set(history.ref(d), of(d)!.points);
+    setDrawings((list) => list.map((d) => ({ d, to: e.list.find((x) => x.id === d.id) })).map(({ d, to }) => (to ? { ...d, points: to.points } : d)));
+    clearTimeout(nudgeTimer);
+    nudgeTimer = setTimeout(settleNudge, 400);
   }
   /** A drawing to the front or back, or a step either way; only the moved one is an undo step. */
   function moveDrawing(drawingId: number, move: OrderMove): void {
@@ -1631,6 +1704,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** When the engine last opened a drawing on a double click: that double click is the drawing's, not the layout's. */
   let editAskedAt = 0;
   function onEvent(e: ChartEvent): void {
+    // What the arrow keys moved is saved before anything else is done to it.
+    if (nudged.size > 0 && (e.type === 'drawingChanged' || e.type === 'noteSized' || e.type === 'delete' || (e.type === 'drawingsMoved' && !e.nudged))) settleNudge();
     switch (e.type) {
       case 'drawingCreated': {
         const { points, pane } = e;
@@ -1650,6 +1725,12 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       }
       case 'selection':
         setSelected(e.id);
+        break;
+      case 'alsoPicked':
+        setAlso(e.ids);
+        break;
+      case 'drawingsMoved':
+        drawingsMoved(e);
         break;
       case 'drawingChanged':
         if (e.id <= -2_000_000 && e.id > -3_000_000 && !props.training) void liveDrag(e.id, e.points[0]?.price);
@@ -1671,7 +1752,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         // A paper line is cancelled by its ×, never by the Delete key.
         if (e.id <= -5_000_000 && e.id > -6_000_000) break;
         if (editing() === e.id) setEditing(null);
-        void deleteDrawing(e.id);
+        if (also().length > 0) deletePicked();
+        else void deleteDrawing(e.id);
         break;
       case 'toolFinished':
         setTool('');
@@ -1863,6 +1945,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const weight = new Map(savedWeights());
     patchPanel(id, { paneWeights: order.map((g) => `${g}:${weight.get(g) ?? 1}`).join(',') });
   };
+  /** The pane at a height of the chart: the last whose top is above it. */
+  const paneAt = (y: number) => stacking().filter((g) => (paneTops().get(g) ?? Infinity) <= y).sort((a, b) => paneTops().get(b)! - paneTops().get(a)!)[0];
   const toggleShut = (group: string) => {
     const now = shut();
     const next = now.includes(group) ? now.filter((g) => g !== group) : [...now, group];
@@ -2381,6 +2465,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             if (e.pointerType === 'touch' && lift(e)) return;
             if (e.button !== 2) pointer('up', e);
             const p = local(e);
+            const clicked = e.button === 0 && !!replayPress && Math.hypot(p.x - replayPress.x, p.y - replayPress.y) <= REPLAY_CLICK_SLOP;
+            // Alt + click: this chart alone over the layout, and back.
+            if (clicked && e.altKey && e.pointerType === 'mouse' && tool() === '' && !props.training && !mobile() && doc.root.kind === 'split') toggleMaximized(id);
             // A price field waiting for one: a click (not a drag, which still pans) fills it.
             const pick = pricePick();
             const at = legend()?.cursor?.price;
@@ -2403,17 +2490,39 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             }
             pointer('leave', e);
           }}
+          onMouseDown={(e) => {
+            // The middle button's own scrolling: here it deletes.
+            if (e.button === 1) e.preventDefault();
+          }}
+          onAuxClick={(e) => {
+            if (e.button !== 1 || tool() !== '' || chartView().lockDrawings) return;
+            const p = local(e);
+            void call('drawingAt', { id: sid, x: p.x, y: p.y }).then((hit) => {
+              const d = drawings().find((x) => x.id === hit);
+              if (d && !d.style.locked) void deleteDrawing(d.id);
+            });
+          }}
           onDblClick={(e) => {
+            // Ctrl or Cmd: the pane under it folded shut (the candles' stays).
+            if ((e.ctrlKey || e.metaKey) && tool() === '') {
+              const group = paneAt(local(e).y);
+              if (group && group !== 'price') toggleShut(group);
+              return;
+            }
             pointer('dblclick', e);
             // On the bare chart (not an axis, a drawing or a tool), a double click fills the
             // workspace with it, and another brings the layout back.
             const p = local(e);
             const onAxis = props.panel.axisLeft ? p.x < plotLeft() : axisX() > 0 && p.x > axisX();
             const onTime = p.y > (box?.clientHeight ?? 0) - 28;
-            if (props.training || mobile() || doc.root.kind !== 'split' || tool() !== '' || onAxis || onTime) return;
+            if (props.training || mobile() || tool() !== '' || onAxis || onTime) return;
             const asked = Date.now();
             setTimeout(() => {
-              if (editAskedAt < asked) toggleMaximized(id);
+              if (editAskedAt >= asked) return;
+              if (doc.root.kind === 'split') return toggleMaximized(id);
+              // Alone in the workspace: the pane under it fills the chart, and back.
+              const group = maxed() ?? paneAt(p.y);
+              if (group && stacking().length > 1) toggleMax(group);
             }, 80);
           }}
           onContextMenu={(e) => {
@@ -2517,7 +2626,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           </Show>
           <Show when={toolHint() || selected() !== null || drawError() || replayPicking()}>
             <div class="hint" classList={{ 'over-replay': replayOpen() && !(footprintOn() && props.panel.footprintStats === true) }}>
-              {replayPicking() ? tlf('{0} the bar to replay from: every bar after it is hidden{1}', mobile() ? tl('Tap') : tl('Click'), mobile() ? '' : ' · esc cancels') : tool() ? tl(toolHint()) : selected() !== null ? tl('Drawing selected · double-click for settings · Delete removes it, esc deselects') : ''}
+              {replayPicking() ? tlf('{0} the bar to replay from: every bar after it is hidden{1}', mobile() ? tl('Tap') : tl('Click'), mobile() ? '' : ' · esc cancels') : tool() ? tl(toolHint()) : also().length > 0 ? tlf('{0} drawings picked · drag moves them · {1} + drag copies them · Delete removes them', also().length + 1, MAC ? 'Cmd' : 'Ctrl') : selected() !== null ? tl('Drawing selected · double-click for settings · Delete removes it, esc deselects') : ''}
               <Show when={drawError()}>{(err) => <span class="warn"> ▲ {err()}</span>}</Show>
             </div>
           </Show>
@@ -2552,7 +2661,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               </div>
             )}
           </Show>
-          <Show when={editing() === null && selectedDrawing()}>
+          {/* One drawing's: with several picked, they are moved, copied and deleted together, by hand and keys. */}
+          <Show when={editing() === null && also().length === 0 && selectedDrawing()}>
             {(d) => <DrawingToolbar drawing={d()} onRestyle={(patch) => restyle(d(), patch)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
           </Show>
           {/* An Indian stock's info box, top right of the price pane (lib/stock-info); "Info" in the header shows and hides it. */}
@@ -2820,7 +2930,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                     <Icon name="copy" size={14} />
                     {tl('Clone')}
                   </button>
-                  <button onClick={act(() => copyDrawing(d))}>
+                  <button onClick={act(() => copyDrawings([d]))}>
                     <Icon name="clipboard" size={14} />
                     {tl('Copy')}<span class="dim">Ctrl+C</span>
                   </button>
@@ -3278,6 +3388,9 @@ function LayerRow(props: {
     <div class="layer" classList={{ off: props.off }}>
       <span
         class="name"
+        // The middle button takes it off the chart.
+        onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+        onAuxClick={(e) => e.button === 1 && !props.locked && props.onRemove?.()}
         onDblClick={(e) => {
           // Not the chart's own double click as well.
           e.stopPropagation();

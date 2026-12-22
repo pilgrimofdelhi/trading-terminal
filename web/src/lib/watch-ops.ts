@@ -136,7 +136,7 @@ export type WatchKey =
  * (another letter still starts a symbol search, which adds to the list).
  * Alt+Enter flags with the colour used last; 1–7 a colour, 0 none; Delete
  * removes; N writes a note; Insert or A adds a symbol; arrows step, with Shift
- * widening the selection; Enter opens the row in the chart; Ctrl+A selects every row.
+ * widening the selection, and Space steps down, with Shift up; Enter opens the row in the chart; Ctrl+A selects every row.
  */
 export function watchKey(e: { key: string; code?: string; altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }): WatchKey | null {
   const mod = e.ctrlKey || e.metaKey;
@@ -144,6 +144,7 @@ export function watchKey(e: { key: string; code?: string; altKey: boolean; ctrlK
   if (e.altKey) return null;
   if (mod) return e.key.toLowerCase() === 'a' && !e.shiftKey ? { kind: 'all' } : null;
   if (e.key === 'ArrowUp' || e.key === 'ArrowDown') return { kind: 'step', step: e.key === 'ArrowUp' ? -1 : 1, extend: e.shiftKey };
+  if (e.key === ' ') return { kind: 'step', step: e.shiftKey ? -1 : 1, extend: false };
   if (e.shiftKey && e.key.length === 1 && /[a-z]/i.test(e.key)) return null;
   // The digit keys by where they are, so Shift or a keyboard layout does not change them.
   const digit = /^Digit([0-7])$|^Numpad([0-7])$/.exec(e.code ?? '')?.slice(1).find(Boolean) ?? (/^[0-7]$/.test(e.key) ? e.key : null);

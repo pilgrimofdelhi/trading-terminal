@@ -12,6 +12,9 @@ export type Overlay =
   | { kind: 'palette' }
   | { kind: 'settings' }
   | { kind: 'help' }
+  /** A timeframe typed (`15`, `1D`), begun with the key that opened it; or a date for the chart to go to. */
+  | { kind: 'interval'; panelId: string; initial: string }
+  | { kind: 'goto'; panelId: string }
   | { kind: 'note'; of: string; initial?: string; save(label: string, style: Style): void };
 
 export const [overlay, setOverlay] = createSignal<Overlay | null>(null);
@@ -62,6 +65,11 @@ export interface ChartController {
   cloneDrawing(id: number): void;
   removeDrawing(id: number): void;
   /** Ctrl+C on the selected drawing, Ctrl+V of the one copied: false when there was none. */
+  /** Whether a drawing of the reader's is picked, which the arrow keys then move. */
+  picked(): boolean;
+  /** A crossing alert at the price under the pointer; and the chart brought to a time. */
+  addAlert(): void;
+  goTo(at: number): void;
   copySelected(): boolean;
   paste(): boolean;
   /** Shift+B / Shift+S: the paper order ticket on this chart's stock; false where it trades nothing (an index, crypto). */
@@ -134,17 +142,26 @@ export const TOOL_KEYS: Record<string, string> = {
   KeyT: 'trendline',
   KeyH: 'horizontal',
   KeyV: 'vertical',
+  KeyC: 'cross',
   KeyX: 'cross',
   KeyJ: 'ray',
-  KeyC: 'channel',
+  'Shift+KeyR': 'rect',
+  'Shift+KeyC': 'channel',
   KeyF: 'fib',
   KeyN: 'text',
   KeyM: 'ruler',
-  KeyL: 'long',
-  KeyS: 'short',
+  KeyU: 'long',
+  KeyD: 'short',
   KeyB: 'brush',
-  KeyP: 'path',
+  KeyO: 'path',
 };
+/** A tool's key as it is written: `Alt+T`, `Alt+Shift+R`. */
+export const toolKey = (kind: string): string | undefined => {
+  const code = Object.entries(TOOL_KEYS).find(([, k]) => k === kind)?.[0];
+  return code && `Alt+${code.replace('Key', '')}`;
+};
+/** A Mac, where Cmd does what Ctrl does elsewhere, and Ctrl with a click is a right-click. */
+export const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 /** A phone, where the workspace is one chart and a menu (Layout's MobileShell).
  *  Set by the layout, read by the chart, whose toolbar carries the button. */
 export const [mobile, setMobile] = createSignal(false);
@@ -174,9 +191,9 @@ export const TRAINING_CHART = 'training-chart';
 /** The workspace is under one of them: unseen, its charts stop drawing and its panels are not laid out. */
 export const covered = (): boolean => trainingOpen();
 
-/** Alt + this key turns the magnet through off, weak and strong. */
+/** Alt + Shift + this key turns the magnet through off, weak and strong (Alt+G is TradingView's go to a date). */
 export const MAGNET_KEY = 'KeyG';
-/** Alt + this key copies a picture of the chart; with shift, saves the file. */
+/** Alt + this key copies a picture of the chart, as Alt+S does; with shift, saves the file. */
 export const CAPTURE_KEY = 'KeyK';
 
 /** The drawing magnet, one setting for every chart, remembered by this browser. */

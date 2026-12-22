@@ -40,3 +40,17 @@ Deno.test('before keeps only what a change overwrites', () => {
   assertEquals(before(d, { style: { color: '#000' } }), { style: { color: '#fff' } });
   assertEquals(before(d, { label: 'x', points: [{ time: 1, price: 2 }] }), { label: null, points: [] });
 });
+
+Deno.test('several drawings changed as one are one step, less any the server refused', () => {
+  const h = new DrawingHistory();
+  const [a, b] = [h.ref(-1), h.ref(-2)];
+  h.group(() => [a, b].forEach((ref) => h.record({ kind: 'create', ref, drawing: drawing(ref.id) })));
+  h.group(() => {});
+  h.forget(b);
+  const step = h.takeUndo();
+  assertEquals(step?.kind === 'group' && step.steps.map((s) => s.kind === 'create' && s.ref), [a]);
+  assertEquals([h.canUndo, h.canRedo], [false, true]);
+  h.takeRedo();
+  h.forget(a);
+  assertEquals(h.canUndo, false, 'nothing left of it');
+});

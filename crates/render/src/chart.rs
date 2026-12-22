@@ -165,6 +165,11 @@ pub enum Event {
     DeleteRequested(i64),
     /// Moved or reshaped by hand; the page saves its new anchors.
     DrawingChanged { id: i64, points: Vec<Anchor> },
+    /// Several drawings moved as one, or a `copy` of each dragged out of them (the ones it was taken
+    /// from stay): the page saves the anchors. `nudged`: by an arrow key, more of which may follow.
+    DrawingsMoved { list: Vec<(i64, Vec<Anchor>)>, copy: bool, nudged: bool },
+    /// The drawings picked besides the selected one.
+    AlsoPicked(Vec<i64>),
     /// A note's frame was dragged by a side or a corner: the width its words wrap at (none: they do not)
     /// and their size, and its anchors, which keep the rest of it in place.
     NoteSized { id: i64, points: Vec<Anchor>, wrap: Option<f32>, size: f32 },
@@ -686,7 +691,10 @@ enum Drag {
     Table { grab: f32 },
     Brush { last: (f32, f32) },
     /// Moving a whole drawing, or one of its anchors.
-    Shape { id: i64, last: (f32, f32), moved: bool },
+    /// `copy`: a copy of it is what moves, and the drawing itself stays (Ctrl or Cmd held at the press).
+    Shape { id: i64, start: (f32, f32), last: (f32, f32), moved: bool, copy: bool },
+    /// Ctrl or Cmd dragged over the bare chart: every drawing the box touches is picked.
+    Marquee { start: (f32, f32), last: (f32, f32) },
     Anchor { id: i64, index: usize, moved: bool },
     /// Dragging a side or a corner of a note's frame, as it was at `start`.
     Note { id: i64, grip: Grip, start: (f32, f32), was: NoteSize, moved: bool },
@@ -898,6 +906,11 @@ pub struct Chart {
     magnet: Magnet,
     /// Ctrl held: a weak magnet for as long as it is, when the magnet is off.
     ctrl: bool,
+    /// The drawings picked besides `selected`: moved, copied and deleted with it.
+    also: Vec<i64>,
+    /// The drawings a copy is being dragged out of, as they stand, painted under it. Kept until the page
+    /// sends its list with the copies in it, so that neither blinks.
+    originals: Vec<DrawingShape>,
     /// The press under way is a finger's, not a mouse's.
     touch_input: bool,
     /// A tap showed the crosshair on a touch screen: it stays until the next tap.
@@ -1002,6 +1015,8 @@ impl Chart {
             shift: false,
             magnet: Magnet::Off,
             ctrl: false,
+            also: Vec::new(),
+            originals: Vec::new(),
             touch_input: false,
             pinned: false,
             selected: None,
@@ -2255,9 +2270,18 @@ impl Chart {
         if self.selected.is_some_and(|id| !shapes.iter().any(|s| s.id == Some(id))) {
             self.selected = None;
         }
+        self.also.retain(|id| shapes.iter().any(|s| s.id == Some(*id)));
+        if !matches!(self.drag, Drag::Shape { copy: true, .. }) {
+            self.originals.clear();
+        }
         // One being dragged stays under the pointer: the page sends the list again for anything on it (a position's
         // line with every price), with this one still where the drag began.
-        if let Drag::Shape { id, moved: true, .. } | Drag::Anchor { id, moved: true, .. } | Drag::Note { id, moved: true, .. } = self.drag {
+        let dragged = match self.drag {
+            Drag::Shape { id, moved: true, .. } => self.together(id),
+            Drag::Anchor { id, moved: true, .. } | Drag::Note { id, moved: true, .. } => vec![id],
+            _ => Vec::new(),
+        };
+        for id in dragged {
             if let (Some(d), Some(new)) = (self.drawings.iter().find(|d| d.id == Some(id)), shapes.iter_mut().find(|s| s.id == Some(id))) {
                 if d.points.len() == new.points.len() {
                     new.points = d.points.clone();
@@ -2269,6 +2293,84 @@ impl Chart {
         }
         self.drawings = shapes;
         self.touch();
+    }
+
+    /// The drawings picked besides the selected one, from the page.
+    pub fn set_also(&mut self, ids: Vec<i64>) {
+        self.also = ids;
+        self.touch();
+    }
+
+    fn is_picked(&self, id: i64) -> bool {
+        self.selected == Some(id) || self.also.contains(&id)
+    }
+
+    /// What moves with a drawing: every one picked when it is among them, else it alone.
+    fn together(&self, id: i64) -> Vec<i64> {
+        if self.also.is_empty() || !self.is_picked(id) {
+            return vec![id];
+        }
+        self.selected.into_iter().chain(self.also.iter().copied()).collect()
+    }
+
+    fn pick_also(&mut self, ids: Vec<i64>) {
+        if self.also != ids {
+            self.also = ids;
+            self.events.push(Event::AlsoPicked(self.also.clone()));
+            self.touch();
+        }
+    }
+
+    /// Ctrl or Cmd + click: one more drawing picked, or let go of.
+    fn toggle_pick(&mut self, id: i64) {
+        let mut also = self.also.clone();
+        if self.selected == Some(id) {
+            let next = (!also.is_empty()).then(|| also.remove(0));
+            self.select(next);
+            self.pick_also(also);
+        } else if let Some(at) = also.iter().position(|a| *a == id) {
+            also.remove(at);
+            self.pick_also(also);
+        } else if self.selected.is_some_and(|s| s > PAGE_SHAPES) {
+            also.push(id);
+            self.pick_also(also);
+        } else {
+            self.select(Some(id));
+        }
+    }
+
+    /// The reader's drawings a box touches, in the order they are painted.
+    fn drawings_in(&self, a: (f32, f32), b: (f32, f32)) -> Vec<i64> {
+        const STEP: f32 = 10.0;
+        let (x0, y0, x1, y1) = (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
+        let (nx, ny) = (((x1 - x0) / STEP).ceil().max(1.0) as usize, ((y1 - y0) / STEP).ceil().max(1.0) as usize);
+        let (w, h) = ((x1 - x0) / nx as f32, (y1 - y0) / ny as f32);
+        self.drawings
+            .iter()
+            .filter(|d| !d.style.locked)
+            .filter_map(|d| Some((d.id.filter(|id| *id > PAGE_SHAPES)?, self.place(d, false)?)))
+            .filter(|(_, placed)| {
+                (0..nx * ny).any(|k| {
+                    let p = (x0 + (k % nx) as f32 * w + w / 2.0, y0 + (k / nx) as f32 * h + h / 2.0);
+                    placed.plot.contains(p.0, p.1) && drawings::distance(placed, p, placed.plot) <= w.max(h) / 2.0
+                })
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// The anchors of each, for the page to save.
+    fn moved_list(&self, ids: &[i64]) -> Vec<(i64, Vec<Anchor>)> {
+        ids.iter().filter_map(|id| self.drawings.iter().find(|d| d.id == Some(*id)).map(|d| (*id, d.points.clone()))).collect()
+    }
+
+    /// A copy's drag given up: what it was taken from as it stood.
+    fn drop_copy(&mut self) {
+        for o in std::mem::take(&mut self.originals) {
+            if let Some(d) = self.drawings.iter_mut().find(|d| d.id == o.id) {
+                d.points = o.points;
+            }
+        }
     }
 
     pub fn set_selected(&mut self, id: Option<i64>) {
@@ -2311,10 +2413,11 @@ impl Chart {
         self.pinned &= touch;
     }
 
-    /// The magnet in force: the chosen one, or a weak one while Ctrl is held over none.
+    /// The magnet in force: the chosen one; while Ctrl is held a weak one over none, and none over either.
     fn magnet_now(&self) -> Magnet {
         match self.magnet {
             Magnet::Off if self.ctrl => Magnet::Weak,
+            _ if self.ctrl => Magnet::Off,
             m => m,
         }
     }
@@ -4171,12 +4274,19 @@ impl Chart {
         // And whether a drag from here would move it: its handles then show, as if picked.
         let ready = self.crosshair.filter(|(x, y)| matches!(self.drag, Drag::None | Drag::Press { panning: false, .. }) && matches!(self.zone(*x, *y), Zone::Plot(_))).and_then(|(x, y)| self.grab_at(x, y)).map(|(id, _)| id);
         let mut drawing_tags = Vec::new();
-        for mut placed in self.drawings.iter().map(|d| (d, false)).chain(self.draft.iter().map(|d| (d, true))).filter_map(|(d, draft)| self.place(d, draft)) {
+        for mut placed in self.originals.iter().chain(&self.drawings).map(|d| (d, false)).chain(self.draft.iter().map(|d| (d, true))).filter_map(|(d, draft)| self.place(d, draft)) {
             placed.hovered = placed.shape.id.is_some() && placed.shape.id == hovered;
             placed.ready = placed.shape.id.is_some() && placed.shape.id == ready;
             f.clip(Some(placed.plot));
             drawings::paint(f, &placed, placed.plot, t);
             drawing_tags.extend(drawings::profile_tags(&placed, t));
+        }
+        if let Drag::Marquee { start, last } = self.drag {
+            f.clip(None);
+            let (x, y) = (start.0.min(last.0).max(0.0), start.1.min(last.1).max(0.0));
+            let (w, h) = (start.0.max(last.0).min(plot_w) - x, start.1.max(last.1).min(self.time_axis_top()) - y);
+            f.rect(x, y, w, h, t.drawing_selected.faded(28));
+            f.stroke_rect(x, y, w, h, 1.0, t.drawing_selected);
         }
         f.clip(Some(price.plot));
 
@@ -4944,7 +5054,7 @@ impl Chart {
             _ => None,
         };
         let bar_px = self.time.bar_spacing as f32;
-        Some(Placed { shape, points, selected: !draft && shape.id.is_some() && shape.id == self.selected, draft, hovered: false, ready: false, bars, scale: pane.scale, precision, last, plot: pane.plot, fit, series, bar_px, bands, profile, billions: index == 0 && self.billions })
+        Some(Placed { shape, points, selected: !draft && shape.id.is_some_and(|id| self.is_picked(id)), draft, hovered: false, ready: false, bars, scale: pane.scale, precision, last, plot: pane.plot, fit, series, bar_px, bands, profile, billions: index == 0 && self.billions })
     }
 
     /// A bars pattern's copy: each bar between its first two times, moved on as
@@ -5312,7 +5422,7 @@ impl Chart {
 
     /// An anchor handle of the selected drawing under the pointer.
     fn handle_at(&self, x: f32, y: f32) -> Option<(i64, usize)> {
-        let id = self.selected?;
+        let id = self.selected.filter(|_| self.also.is_empty())?;
         let shape = self.drawings.iter().find(|d| d.id == Some(id)).filter(|d| d.kind != DrawingKind::Brush && !d.style.locked)?;
         let placed = self.place(shape, false)?;
         let hit = drawings::handles(&placed).iter().position(|p| (p.0 - x).hypot(p.1 - y) <= HANDLE_HIT)?;
@@ -5321,7 +5431,7 @@ impl Chart {
 
     /// A side or a corner of the picked note's frame under the pointer, the nearest: a short one's stand close together.
     fn grip_at(&self, x: f32, y: f32) -> Option<(i64, Grip, NoteSize)> {
-        let id = self.selected.filter(|_| self.tool.is_none())?;
+        let id = self.selected.filter(|_| self.tool.is_none() && self.also.is_empty())?;
         let shape = self.drawings.iter().find(|d| d.id == Some(id) && !d.style.locked)?;
         let placed = self.place(shape, false)?;
         let reach = if self.touch_input { GRIP_TOUCH } else { GRIP_HIT };
@@ -5362,7 +5472,7 @@ impl Chart {
         if self.tool.is_some() || self.touch_input || self.alert_at(x, y).is_some() {
             return None;
         }
-        let id = self.drawing_at(x, y).filter(|id| *id > PAGE_SHAPES && self.selected != Some(*id))?;
+        let id = self.drawing_at(x, y).filter(|id| *id > PAGE_SHAPES && !self.is_picked(*id))?;
         let shape = self.drawings.iter().find(|d| d.id == Some(id))?;
         let placed = self.place(shape, false)?;
         let handle = drawings::handles(&placed).iter().position(|p| (p.0 - x).hypot(p.1 - y) <= HANDLE_HIT).filter(|_| !matches!(shape.kind, DrawingKind::Brush | DrawingKind::Text));
@@ -5382,6 +5492,7 @@ impl Chart {
         if id.is_some() {
             self.selected_alert = None;
         }
+        self.pick_also(Vec::new());
         if self.selected != id {
             self.selected = id;
             self.events.push(Event::SelectionChanged(id));
@@ -5392,7 +5503,16 @@ impl Chart {
     fn move_anchor(&mut self, id: i64, index: usize, x: f32, y: f32) {
         self.draw_pane = self.drawings.iter().find(|d| d.id == Some(id)).and_then(|d| self.pane_of(d)).unwrap_or(0);
         let Some(mut anchor) = self.point_at(x, y) else { return };
-        let shift = self.shift;
+        // Shift keeps a line level, upright or at 45 degrees from its other end, and a box square.
+        if let Some(d) = self.drawings.iter().find(|d| d.id == Some(id)).filter(|d| self.shift && index < 2 && d.points.len() >= 2) {
+            let other = d.points[1 - index];
+            match d.kind {
+                DrawingKind::Fib | DrawingKind::Measure => anchor.price = other.price,
+                DrawingKind::Trendline | DrawingKind::Channel => anchor = self.true_to(other, anchor, false),
+                DrawingKind::Rect | DrawingKind::Ellipse => anchor = self.true_to(other, anchor, true),
+                _ => {}
+            }
+        }
         // A channel's handles past its first line's ends work on screen, where its lines are parallel.
         let channel = self.drawings.iter().find(|d| d.id == Some(id)).filter(|d| d.kind == DrawingKind::Channel && d.points.len() == 3 && (2..=4).contains(&index));
         if let Some(placed) = channel.and_then(|d| self.place(d, false)) {
@@ -5451,12 +5571,6 @@ impl Chart {
                 p[1].time = right;
                 p[2].time = right;
             } else {
-                // Shift keeps a line level with its other end.
-                if shift && index < 2 && matches!(shape.kind, DrawingKind::Trendline | DrawingKind::Channel | DrawingKind::Measure | DrawingKind::Fib) {
-                    if let Some(other) = shape.points.get(1 - index) {
-                        anchor.price = other.price;
-                    }
-                }
                 if let Some(point) = shape.points.get_mut(index) {
                     *point = anchor;
                 }
@@ -5465,15 +5579,44 @@ impl Chart {
         self.touch();
     }
 
-    /// With Shift held, the next anchor of a line sits level with the one before.
+    /// With Shift held, the next anchor of a line sits level with the one before, straight above it or at
+    /// 45 degrees to it, and a rectangle is a square, an ellipse a circle.
     fn constrain(&self, kind: DrawingKind, before: &[Anchor], mut a: Anchor) -> Anchor {
-        let lines = matches!(kind, DrawingKind::Trendline | DrawingKind::Path | DrawingKind::Fib | DrawingKind::Measure) || (kind == DrawingKind::Channel && before.len() == 1);
-        if self.shift && lines {
-            if let Some(prev) = before.last() {
-                a.price = prev.price;
+        if let Some(prev) = before.last().filter(|_| self.shift) {
+            match kind {
+                DrawingKind::Fib | DrawingKind::Measure => a.price = prev.price,
+                DrawingKind::Trendline | DrawingKind::Path => a = self.true_to(*prev, a, false),
+                DrawingKind::Channel if before.len() == 1 => a = self.true_to(*prev, a, false),
+                DrawingKind::Rect | DrawingKind::Ellipse if before.len() == 1 => a = self.true_to(*prev, a, true),
+                _ => {}
             }
         }
         a
+    }
+
+    /// Shift's hold on `a`, on screen: level with, straight above or at 45 degrees to `from`, whichever is
+    /// nearest; or, `square`, as far up or down from it as along. It stays on its bar.
+    fn true_to(&self, from: Anchor, a: Anchor, square: bool) -> Anchor {
+        let Some(scale) = self.panes.get(self.draw_pane).map(|p| p.scale) else { return a };
+        let x = |t: f64| time_to_logical(&self.times, t).map(|l| self.time.x(l));
+        let (Some(x0), Some(x1)) = (x(from.time), x(a.time)) else { return a };
+        let (y0, y1) = (scale.y(from.price), scale.y(a.price));
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let steps = if square { 1 } else { (dy.abs().atan2(dx.abs()) / std::f64::consts::FRAC_PI_4).round() as i32 };
+        match steps {
+            0 => Anchor { price: from.price, ..a },
+            1 => Anchor { price: scale.price(y0 + dx.abs().copysign(dy)), ..a },
+            _ => Anchor { time: from.time, ..a },
+        }
+    }
+
+    /// Where a drawing dragged from `start` goes: with Shift, only along or only up and down.
+    fn straight(&self, start: (f32, f32), to: (f32, f32)) -> (f32, f32) {
+        match self.shift {
+            true if (to.0 - start.0).abs() >= (to.1 - start.1).abs() => (to.0, start.1),
+            true => (start.0, to.1),
+            false => to,
+        }
     }
 
     /// Shift a whole drawing by a pointer move: along the bars, and by the same
@@ -5567,7 +5710,7 @@ impl Chart {
                 }
                 Zone::Plot(_) if let Some((_, handle)) = self.grab_at(x, y) => if handle.is_some() { Cursor::Pointer } else { Cursor::Move },
                 Zone::Plot(_) => match self.drawing_at(x, y) {
-                    Some(id) if self.selected == Some(id) => Cursor::Move,
+                    Some(id) if self.is_picked(id) => Cursor::Move,
                     Some(_) => Cursor::Pointer,
                     None => Cursor::Crosshair,
                 },
@@ -5614,8 +5757,9 @@ impl Chart {
                         self.move_anchor(id, index, x, y);
                         Drag::Anchor { id, index, moved: true }
                     } else {
-                        self.move_shape(id, start, (x, y));
-                        Drag::Shape { id, last: (x, y), moved: true }
+                        let to = self.straight(start, (x, y));
+                        self.move_shape(id, start, to);
+                        Drag::Shape { id, start, last: to, moved: true, copy: false }
                     };
                 } else if self.tool.is_none() && (panning || (x - start.0).hypot(y - start.1) > self.slop()) {
                     self.time.pan(f64::from(x - last_x));
@@ -5670,10 +5814,25 @@ impl Chart {
                     self.drag = Drag::Note { id, grip, start, was, moved: true };
                 }
             }
-            Drag::Shape { id, last, .. } => {
-                self.move_shape(id, last, (x, y));
-                self.drag = Drag::Shape { id, last: (x, y), moved: true };
+            Drag::Shape { id, start, last, moved, copy } => {
+                // One about to be copied, or among several, waits for a real drag: a click on it means something else.
+                let waits = !moved && (copy || !self.also.is_empty()) && (x - start.0).hypot(y - start.1) <= self.slop();
+                if !waits {
+                    if copy && !moved {
+                        if !self.is_picked(id) {
+                            self.select(Some(id));
+                        }
+                        let ids = self.together(id);
+                        self.originals = self.drawings.iter().filter(|d| d.id.is_some_and(|i| ids.contains(&i))).cloned().collect();
+                    }
+                    let to = self.straight(start, (x, y));
+                    for each in self.together(id) {
+                        self.move_shape(each, last, to);
+                    }
+                    self.drag = Drag::Shape { id, start, last: to, moved: true, copy };
+                }
             }
+            Drag::Marquee { start, .. } => self.drag = Drag::Marquee { start, last: (x, y) },
             Drag::Draw { kind, start, start_px, moved } => {
                 let moved = moved || (x - start_px.0).hypot(y - start_px.1) > self.slop();
                 if moved {
@@ -5764,8 +5923,13 @@ impl Chart {
                     Drag::Anchor { id, index, moved: false }
                 } else if let Some((id, _)) = self.alert_at(x, y).filter(|(id, _)| p == 0 && grab_alerts && self.selected_alert == Some(*id)) {
                     Drag::Alert { id, moved: false }
-                } else if let Some(id) = self.drawing_at(x, y).filter(|id| self.selected == Some(*id)) {
-                    Drag::Shape { id, last: (x, y), moved: false }
+                } else if let Some(id) = self.drawing_at(x, y).filter(|id| self.ctrl && *id > PAGE_SHAPES) {
+                    // Ctrl or Cmd: dragged, a copy comes off it; clicked, one more is picked.
+                    Drag::Shape { id, start: (x, y), last: (x, y), moved: false, copy: true }
+                } else if let Some(id) = self.drawing_at(x, y).filter(|id| self.is_picked(*id)) {
+                    Drag::Shape { id, start: (x, y), last: (x, y), moved: false, copy: false }
+                } else if self.ctrl && !self.touch_input && self.drawing_at(x, y).is_none() && self.alert_at(x, y).is_none() {
+                    Drag::Marquee { start: (x, y), last: (x, y) }
                 } else {
                     self.grab = self.grab_at(x, y);
                     Drag::Press { start: (x, y), last_x: x, last_y: y, pane: p, panning: false, price_pan: false }
@@ -5859,6 +6023,23 @@ impl Chart {
                     self.events.push(Event::NoteSized { id, points: shape.points.clone(), wrap: shape.style.wrap_px(), size: shape.style.text_size.unwrap_or(12.0) });
                 }
             }
+            Drag::Shape { id, moved: false, copy: true, .. } => self.toggle_pick(id),
+            // A click on one of several picked: it alone.
+            Drag::Shape { id, moved: false, .. } if !self.also.is_empty() => self.select(Some(id)),
+            Drag::Shape { id, moved: true, copy, .. } if copy || self.together(id).len() > 1 => {
+                let list = self.moved_list(&self.together(id));
+                self.events.push(Event::DrawingsMoved { list, copy, nudged: false });
+            }
+            Drag::Marquee { start, .. } => {
+                if (x - start.0).hypot(y - start.1) <= self.slop() {
+                    self.click(x, y);
+                } else {
+                    let mut ids = self.drawings_in(start, (x, y));
+                    let first = (!ids.is_empty()).then(|| ids.remove(0));
+                    self.select(first);
+                    self.pick_also(ids);
+                }
+            }
             Drag::Anchor { id, moved: true, .. } | Drag::Shape { id, moved: true, .. } => {
                 if let Some(shape) = self.drawings.iter().find(|d| d.id == Some(id)) {
                     self.events.push(Event::DrawingChanged { id, points: shape.points.clone() });
@@ -5906,6 +6087,9 @@ impl Chart {
             Drag::Separator { .. } => self.events.push(Event::PaneWeightsChanged(self.pane_weights())),
             Drag::Table { .. } => self.events.push(Event::FootprintTableChanged(self.footprint_table_row)),
             _ => {}
+        }
+        if matches!(self.drag, Drag::Shape { copy: true, moved: true, .. }) {
+            self.drop_copy();
         }
         if !matches!(self.drag, Drag::Brush { .. }) {
             self.drag = Drag::None;
@@ -6088,6 +6272,15 @@ impl Chart {
 
     /// Returns whether the wheel was used, so the page knows not to scroll.
     pub fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        self.wheel_from(x, y, dx, dy, false)
+    }
+
+    /// `wheel` with Ctrl or Cmd: the bars under the pointer stay there, not the newest.
+    pub fn wheel_focused(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        self.wheel_from(x, y, dx, dy, true)
+    }
+
+    fn wheel_from(&mut self, x: f32, y: f32, dx: f32, dy: f32, focused: bool) -> bool {
         if self.tool.is_some() {
             return false;
         }
@@ -6103,7 +6296,7 @@ impl Chart {
                 if dx.abs() > dy.abs() {
                     self.time.pan(f64::from(-dx));
                 } else {
-                    let at = self.zoom_anchor(x);
+                    let at = if focused { f64::from(x) } else { self.zoom_anchor(x) };
                     self.time.zoom_at(at, (-f64::from(dy) * 0.002).exp());
                 }
                 true
@@ -6116,7 +6309,29 @@ impl Chart {
         used
     }
 
-    /// Escape, Enter and Delete, when they mean something to the chart. Returns
+    /// The picked drawings a bar along or a pixel up or down, by an arrow key; false with none picked.
+    fn nudge(&mut self, bars: f64, dy: f32) -> bool {
+        let Some(id) = self.selected.filter(|id| *id > PAGE_SHAPES) else { return false };
+        let ids: Vec<i64> = self.together(id).into_iter().filter(|id| self.drawings.iter().any(|d| d.id == Some(*id) && !d.style.locked)).collect();
+        for id in &ids {
+            let y = self.drawings.iter().find(|d| d.id == Some(*id)).and_then(|d| self.pane_of(d)).and_then(|p| self.panes.get(p)).map_or(0.0, |p| p.plot.y + p.plot.h / 2.0);
+            self.move_shape(*id, (0.0, y), ((bars * self.time.bar_spacing) as f32, y + dy));
+        }
+        let list = self.moved_list(&ids);
+        if !list.is_empty() {
+            self.events.push(Event::DrawingsMoved { list, copy: false, nudged: true });
+        }
+        true
+    }
+
+    /// The view along by some bars, older ones for more than zero.
+    fn step_bars(&mut self, bars: f64) -> bool {
+        self.span = None;
+        self.time.pan(bars * self.time.bar_spacing);
+        true
+    }
+
+    /// Escape, Enter, Delete and the arrows (with `Ctrl+` before them), when they mean something to the chart. Returns
     /// whether the key was used, so an unused Escape can still navigate.
     pub fn key(&mut self, key: &str) -> bool {
         let used = match key {
@@ -6130,8 +6345,7 @@ impl Chart {
                 true
             }
             "Escape" if self.selected.is_some() => {
-                self.selected = None;
-                self.events.push(Event::SelectionChanged(None));
+                self.select(None);
                 true
             }
             "Escape" if self.selected_alert.is_some() => {
@@ -6140,6 +6354,18 @@ impl Chart {
                 true
             }
             "Enter" if self.tool == Some(DrawingKind::Path) => self.finish_path(),
+            "ArrowLeft" => self.nudge(-1.0, 0.0) || self.step_bars(1.0),
+            "ArrowRight" => self.nudge(1.0, 0.0) || self.step_bars(-1.0),
+            "ArrowUp" => self.nudge(0.0, -1.0),
+            "ArrowDown" => self.nudge(0.0, 1.0),
+            "Ctrl+ArrowLeft" => self.step_bars((f64::from(self.plot_width()) / self.time.bar_spacing / 4.0).max(1.0)),
+            "Ctrl+ArrowRight" => self.step_bars(-(f64::from(self.plot_width()) / self.time.bar_spacing / 4.0).max(1.0)),
+            "Ctrl+ArrowUp" | "Ctrl+ArrowDown" => {
+                self.span = None;
+                let at = self.zoom_anchor(self.plot_width());
+                self.time.zoom_at(at, if key == "Ctrl+ArrowUp" { 1.25 } else { 0.8 });
+                true
+            }
             "Delete" | "Backspace" => match self.selected {
                 Some(id) => {
                     self.events.push(Event::DeleteRequested(id));
@@ -8963,6 +9189,12 @@ mod tests {
         assert_eq!(c.point_at(x, y_close + 3.0).unwrap().price, bar.close);
         c.set_ctrl(false);
         assert_ne!(c.point_at(x, y_close + 3.0).unwrap().price, bar.close);
+        // And over one that is on: none.
+        c.set_magnet(Magnet::Strong);
+        c.set_ctrl(true);
+        assert_ne!(c.point_at(x, y_close + 3.0).unwrap().price, bar.close);
+        c.set_ctrl(false);
+        c.set_magnet(Magnet::Off);
 
         // The crosshair stands where the anchor would: its price tag reads the high, not the pointer's price.
         let tag = |c: &mut Chart, y: f32| {
@@ -8981,14 +9213,130 @@ mod tests {
     }
 
     #[test]
-    fn shift_keeps_a_line_level_with_its_first_point() {
+    fn ctrl_drags_a_copy_off_a_drawing_and_leaves_it() {
+        let mut c = chart();
+        let at = |i: usize, y: f64| Anchor { time: c.times[i], price: c.panes[0].scale.price(y) };
+        let (a, b) = (at(400, 200.0), at(450, 150.0));
+        let mut note = DrawingShape::new(Some(4), DrawingKind::Text, vec![at(400, 300.0)]);
+        note.label = Some("Breakout".into());
+        c.set_drawings(vec![DrawingShape::new(Some(3), DrawingKind::Trendline, vec![a, b]), note]);
+        c.render(1_800_000_000_000);
+        let note_at = {
+            let (l, t, r, b) = drawings::note_frame(&c.place(&c.drawings[1], false).unwrap()).unwrap();
+            ((l + r) / 2.0, (t + b) / 2.0)
+        };
+        let line_at = ((c.time.x(400.0) + c.time.x(450.0)) as f32 / 2.0, 175.0);
+        let moved = |c: &mut Chart| c.take_events().into_iter().find_map(|e| if let Event::DrawingsMoved { list, copy, .. } = e { Some((list, copy)) } else { None });
+        for (id, (x, y)) in [(3, line_at), (4, note_at)] {
+            let before = c.drawings.iter().find(|d| d.id == Some(id)).unwrap().clone();
+            c.set_ctrl(true);
+            c.pointer_down(x, y, 0);
+            c.pointer_move(x + 30.0, y + 20.0);
+            c.pointer_move(x + 40.0, y + 40.0);
+            assert_eq!(c.originals, vec![before.clone()], "it stays, painted under its copy");
+            // The page's list again, half way (a price moved): the copy stays under the pointer.
+            c.set_drawings(c.drawings.iter().cloned().map(|d| if d.id == Some(id) { before.clone() } else { d }).collect());
+            assert_ne!(c.drawings.iter().find(|d| d.id == Some(id)).unwrap().points, before.points);
+            c.pointer_up(x + 40.0, y + 40.0);
+            c.set_ctrl(false);
+            let (list, copy) = moved(&mut c).expect("a copy");
+            assert!(copy && list.len() == 1 && list[0].0 == id && list[0].1[0].price < before.points[0].price, "{list:?}");
+            // The page answers with the copy in its list.
+            let mut all: Vec<_> = c.drawings.iter().cloned().map(|d| if d.id == Some(id) { before.clone() } else { d }).collect();
+            all.push(DrawingShape { id: Some(id + 10), points: list[0].1.clone(), ..before.clone() });
+            c.set_drawings(all);
+            assert!(c.originals.is_empty());
+            c.set_drawings(c.drawings.iter().filter(|d| d.id != Some(id + 10)).cloned().collect());
+            c.select(None);
+        }
+        // Let go off the chart: no copy, and the drawing where it was.
+        let before = c.drawings[0].points.clone();
+        c.set_ctrl(true);
+        c.pointer_down(line_at.0, line_at.1, 0);
+        c.pointer_move(line_at.0, line_at.1 + 50.0);
+        c.pointer_leave();
+        assert_eq!(c.drawings[0].points, before);
+        assert!(c.originals.is_empty() && moved(&mut c).is_none());
+    }
+
+    #[test]
+    fn ctrl_picks_several_drawings_which_then_move_and_go_together() {
+        let mut c = chart();
+        let at = |i: usize, y: f64| Anchor { time: c.times[i], price: c.panes[0].scale.price(y) };
+        let line = |id: i64, y: f64| DrawingShape::new(Some(id), DrawingKind::Trendline, vec![at(400, y), at(450, y)]);
+        let lines = vec![line(1, 100.0), line(2, 160.0), line(3, 220.0)];
+        c.set_drawings(lines);
+        c.render(1_800_000_000_000);
+        let x = (c.time.x(400.0) + c.time.x(450.0)) as f32 / 2.0;
+        c.set_ctrl(true);
+        click(&mut c, x, 100.0);
+        click(&mut c, x, 160.0);
+        assert_eq!((c.selected, c.also.clone()), (Some(1), vec![2]));
+        click(&mut c, x, 100.0);
+        assert_eq!((c.selected, c.also.clone()), (Some(2), vec![]), "clicked again, let go of");
+        // A box over the lower two.
+        let (l, r) = (c.time.x(395.0) as f32, c.time.x(455.0) as f32);
+        c.pointer_down(l, 130.0, 0);
+        c.pointer_move(r, 250.0);
+        c.render(1_800_000_000_000);
+        c.pointer_up(r, 250.0);
+        assert_eq!((c.selected, c.also.clone()), (Some(2), vec![3]));
+        c.set_ctrl(false);
+        c.take_events();
+        // Either dragged takes both, and with Shift only up or down.
+        let was = c.drawings.clone();
+        c.pointer_down(x, 220.0, 0);
+        c.set_shift(true);
+        c.pointer_move(x + 6.0, 250.0);
+        c.pointer_up(x + 6.0, 250.0);
+        c.set_shift(false);
+        let Some(Event::DrawingsMoved { list, copy: false, nudged: false }) = c.take_events().into_iter().next() else { panic!("not moved") };
+        assert_eq!(list.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [2, 3]);
+        assert!(c.drawings[0] == was[0] && c.drawings[1].points[0].price < was[1].points[0].price && (c.drawings[1].points[0].time - was[1].points[0].time).abs() < 1.0);
+        // An arrow key takes both a bar along; a click on one leaves it alone picked.
+        assert!(c.key("ArrowRight"));
+        assert!(matches!(c.take_events().as_slice(), [Event::DrawingsMoved { list, nudged: true, .. }] if list.len() == 2 && list[0].1[0].time > was[1].points[0].time));
+        c.pointer_down(x, 250.0, 0);
+        c.pointer_up(x, 250.0);
+        assert_eq!((c.selected, c.also.clone()), (Some(3), vec![]));
+        assert!(c.key("Escape") && c.selected.is_none());
+    }
+
+    #[test]
+    fn the_arrows_scroll_and_zoom_with_nothing_picked() {
+        let mut c = chart();
+        let (right, spacing) = (c.time.right_offset, c.time.bar_spacing);
+        assert!(c.key("ArrowLeft") && (right - c.time.right_offset - 1.0).abs() < 1e-6, "a bar back");
+        assert!(c.key("ArrowRight") && (right - c.time.right_offset).abs() < 1e-6);
+        assert!(c.key("Ctrl+ArrowLeft") && right - c.time.right_offset > 2.0);
+        assert!(c.key("Ctrl+ArrowUp") && c.time.bar_spacing > spacing);
+        assert!(!c.key("ArrowUp"), "the watchlist's");
+        // Ctrl + wheel: the bar under the pointer stays there.
+        let at = c.time.logical(200.0);
+        c.wheel_focused(200.0, 200.0, 0.0, -100.0);
+        assert!((c.time.logical(200.0) - at).abs() < 0.01);
+    }
+
+    #[test]
+    fn shift_keeps_a_line_level_or_at_45_degrees_and_a_box_square() {
+        for (kind, to) in [(DrawingKind::Trendline, (420.0, 280.0)), (DrawingKind::Rect, (420.0, 230.0))] {
+            let mut c = chart();
+            c.set_tool(Some(kind));
+            c.set_shift(true);
+            click(&mut c, 300.0, 200.0);
+            click(&mut c, to.0, to.1);
+            let events = c.take_events();
+            let Some(Event::DrawingCreated { points, .. }) = events.first() else { panic!("{events:?}") };
+            let p = c.place(&DrawingShape::new(None, kind, points.clone()), false).unwrap().points;
+            assert!(((p[1].0 - p[0].0) - (p[1].1 - p[0].1)).abs() < 1.0, "{kind:?}: {p:?}");
+        }
         let mut c = chart();
         c.set_tool(Some(DrawingKind::Trendline));
         c.set_shift(true);
         c.pointer_down(300.0, 200.0, 0);
         c.pointer_up(300.0, 200.0);
-        c.pointer_down(420.0, 280.0, 0);
-        c.pointer_up(420.0, 280.0);
+        c.pointer_down(420.0, 230.0, 0);
+        c.pointer_up(420.0, 230.0);
         let events = c.take_events();
         let Some(Event::DrawingCreated { points, .. }) = events.first() else { panic!("{events:?}") };
         assert_eq!(points[0].price, points[1].price, "the second end sits at the first one's price");

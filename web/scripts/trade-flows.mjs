@@ -1711,8 +1711,8 @@ async function drawingText(browser) {
   const moved = store.list.find((d) => d.kind === 'text');
   check('drawing text: dragged by its words, its anchor moves right', !!moved && moved.points[0].time > anchor.time, JSON.stringify({ was: anchor, now: moved?.points[0] }));
   // Taken by its own point, under the strongest magnet: it goes up as far as the pointer does, not back onto a candle, and down again.
-  await page.keyboard.press('Alt+KeyG');
-  await page.keyboard.press('Alt+KeyG');
+  await page.keyboard.press('Alt+Shift+KeyG');
+  await page.keyboard.press('Alt+Shift+KeyG');
   const strong = await page.evaluate(() => localStorage.getItem('tradoor:magnet'));
   const price = () => store.list.find((d) => d.kind === 'text').points[0].price;
   const lift = async (y0, y1) => {
@@ -1728,7 +1728,7 @@ async function drawingText(browser) {
   const [half, full] = [await lift(y0t, y0t - 60), await lift(y0t - 60, y0t - 120)];
   const home = await lift(y0t - 120, y0t);
   check('drawing text: under a strong magnet it still goes where it is dragged', strong === 'strong' && half > from && Math.abs((full - from) / (half - from) - 2) < 0.05 && Math.abs(home - from) < Math.abs(half - from) * 0.05, JSON.stringify({ strong, from, half, full, home }));
-  await page.keyboard.press('Alt+KeyG');
+  await page.keyboard.press('Alt+Shift+KeyG');
   // Locked from its toolbar: a drag leaves it where it is.
   const lock = page.locator('.chartcol button.lock[aria-pressed]').first();
   await page.mouse.click(wx + 100, wy + 20);
@@ -2881,6 +2881,176 @@ async function barsType(browser) {
 }
 
 /**
+ * TradingView's keys and gestures: Cmd or Ctrl + drag copies a drawing (a text, a line, a mark of Markup's) and
+ * leaves it, several picked go together as one step to undo, the arrows move what is picked or the chart, a
+ * timeframe typed, the scales, a date, the alert, the watchlist, the next chart. `--keys-shot DIR` keeps pictures.
+ */
+async function tvShortcuts(browser) {
+  const dir = args.includes('--keys-shot') ? args[args.indexOf('--keys-shot') + 1] : null;
+  const store = drawingStore();
+  const { context, page, sent, errors } = await open(browser, { ...CHART }, async (path, body) => (path === '/api/alerts' ? { body: { alert: { id: 'a1', ...body } } } : store.answer(path, body)), undefined, store.before);
+  await page.waitForTimeout(1200);
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const box = await canvas.boundingBox();
+  const state = () => page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('tradoor:workspace')).panels).find((p) => p.type === 'chart'));
+  const key = async (k, ms = 500) => { await page.keyboard.press(k); await page.waitForTimeout(ms); };
+  const [x, y] = [box.x + box.width * 0.3, box.y + box.height * 0.6];
+  const bare = () => page.mouse.click(box.x + 40, box.y + box.height - 60);
+  const drag = async (x0, y0, x1, y1, hold) => {
+    await page.mouse.move(x0, y0);
+    if (hold) await page.keyboard.down(hold);
+    await page.mouse.down();
+    await page.mouse.move(x1, y1, { steps: 10 });
+    await page.mouse.up();
+    if (hold) await page.keyboard.up(hold);
+    await page.waitForTimeout(700);
+  };
+  // A text, copied by Cmd + drag; and by Ctrl.
+  await key('Alt+KeyN', 200);
+  await page.mouse.click(x, y);
+  await page.waitForSelector('.dialog textarea.q', { timeout: 4000 });
+  await page.locator('.dialog .q').fill('Breakout zone');
+  await page.locator('.dialog button[type="submit"]').click();
+  await page.waitForTimeout(700);
+  await bare();
+  const text = structuredClone(store.list[0]);
+  await drag(x + 40, y - 9, x + 60, y + 90, 'Meta');
+  const texts = () => store.list.filter((d) => d.kind === 'text');
+  check('tv keys: Cmd + drag makes a second text, the first where it was', texts().length === 2 && JSON.stringify(texts()[0].points) === JSON.stringify(text.points) && texts()[1].label === text.label && texts()[1].points[0].price < text.points[0].price, JSON.stringify(texts()));
+  await drag(x + 60, y + 90, x + 60, y + 150, 'Control');
+  check('tv keys: Ctrl + drag copies the copy', texts().length === 3 && texts()[2].points[0].price < texts()[1].points[0].price, String(texts().length));
+  if (dir) await page.screenshot({ path: `${dir}/copies.png` });
+  // A box round two of them, copied together; one undo takes both copies off.
+  await bare();
+  await drag(x - 60, y + 60, x + 260, y + 175, 'Control');
+  if (dir) await page.screenshot({ path: `${dir}/picked.png` });
+  await drag(x + 60, y + 90, x + 330, y + 90, 'Meta');
+  check('tv keys: two picked by a box are copied together', texts().length === 5, String(texts().length));
+  await key('Control+z', 700);
+  check('tv keys: one undo takes both copies off', !!sent['/api/drawings/4'] && !!sent['/api/drawings/5'], Object.keys(sent).join(' '));
+  // Picked by a click, an arrow moves it, saved once when it rests.
+  await bare();
+  await page.mouse.click(x + 40, y - 9);
+  await page.waitForTimeout(300);
+  const saves = (sent['/api/drawings/1'] ?? []).length;
+  for (let i = 0; i < 5; i++) await key('ArrowUp', 40);
+  await page.waitForTimeout(900);
+  check('tv keys: the arrows move what is picked, saved once', store.list[0].points[0].price > text.points[0].price && sent['/api/drawings/1'].length === saves + 1, JSON.stringify([store.list[0].points, sent['/api/drawings/1']?.length, saves]));
+  await key('Control+z', 700);
+  check('tv keys: and undone in one', Math.abs(store.list[0].points[0].price - text.points[0].price) < 1e-9);
+  // Cmd + drag on the bare chart does not pan it, a middle click takes a drawing off.
+  await bare();
+  await page.mouse.click(x + 40, y - 9, { button: 'middle' });
+  await page.waitForTimeout(500);
+  check('tv keys: a middle click deletes', sent['/api/drawings/1'].length === saves + 3, String(sent['/api/drawings/1'].length));
+  // The chart itself: an arrow scrolls it, the timeframe stays.
+  const was = await canvas.screenshot();
+  await key('Control+ArrowLeft');
+  check('tv keys: Ctrl + ← moves the chart', !was.equals(await canvas.screenshot()));
+  await key('ArrowLeft');
+  await page.waitForTimeout(600);
+  check('tv keys: ← leaves the timeframe', (await state()).timeframe === '1d');
+  await key('Shift+ArrowRight', 900);
+  check('tv keys: Shift + → is the next timeframe', (await state()).timeframe === '2d', (await state()).timeframe);
+  await key('1');
+  await page.keyboard.type('D');
+  if (dir) await page.screenshot({ path: `${dir}/interval.png` });
+  await key('Enter', 900);
+  check('tv keys: a timeframe typed', (await state()).timeframe === '1d' && (await page.locator('.dialog').count()) === 0, (await state()).timeframe);
+  await key('Alt+KeyL', 900);
+  check('tv keys: Alt + L logarithmic', (await state()).log === true);
+  await key('Alt+KeyP', 900);
+  check('tv keys: Alt + P percent', (await state()).pct === true);
+  await key('Alt+KeyP', 900);
+  // A date: the chart goes there.
+  const now = await canvas.screenshot();
+  await key('Alt+KeyG');
+  const back = new Date(Date.now() - 150 * 86_400_000).toISOString().slice(0, 10);
+  await page.locator('.dialog input[type="date"]').fill(back);
+  if (dir) await page.screenshot({ path: `${dir}/date.png` });
+  await key('Enter', 700);
+  check('tv keys: Alt + G goes to a date', (await page.locator('.dialog').count()) === 0 && !now.equals(await canvas.screenshot()));
+  await key('Alt+KeyR');
+  await page.mouse.move(x, y - 100);
+  await page.waitForTimeout(300);
+  await key('Alt+KeyA', 700);
+  check('tv keys: Alt + A sets an alert at the pointer', (sent['/api/alerts'] ?? []).length === 1, Object.keys(sent).join(' '));
+  await key('Control+Alt+KeyH');
+  check('tv keys: Ctrl + Alt + H hides the drawings', await page.evaluate(() => JSON.parse(localStorage.getItem('tradoor:chartView')).hideDrawings));
+  await key('Control+Alt+KeyH');
+  await key('/');
+  check('tv keys: / opens the indicators', (await page.locator('.dialog.picker, .dialog').count()) === 1 && (await page.locator('.dialog input').count()) > 0);
+  await key('Escape');
+  await key('.');
+  check('tv keys: . opens the layouts', (await page.locator('.topbar .menu').count()) === 1);
+  await key('.');
+  await key('Alt+Shift+KeyR', 200);
+  if (dir) await page.screenshot({ path: `${dir}/rect.png` });
+  await page.mouse.click(box.x + 80, y + 150);
+  await page.mouse.click(box.x + 200, y + 220);
+  await page.waitForTimeout(600);
+  check('tv keys: Alt + Shift + R draws a rectangle', store.list.at(-1).kind === 'rect', store.list.at(-1).kind);
+  // Markup's text: Cmd + drag, whatever the tool.
+  await key('Alt+Shift+KeyD', 700);
+  await key('t', 200);
+  await page.mouse.click(x, y - 250);
+  await page.waitForTimeout(300);
+  await page.keyboard.type('Watch this');
+  await key('Escape', 200);
+  await key('p', 200);
+  await drag(x + 20, y - 245, x + 60, y - 120, 'Meta');
+  const marks = await page.evaluate(() => [...document.querySelectorAll('.mk-art [data-mark="text"]')].map((e) => [e.textContent, Math.round(e.getBoundingClientRect().top)]));
+  check('tv keys: Cmd + drag copies a Markup text', marks.length === 2 && marks[0][0] === marks[1][0] && Math.abs(marks[1][1] - marks[0][1] - 125) < 3, JSON.stringify(marks));
+  if (dir) await page.screenshot({ path: `${dir}/markup.png` });
+  await key('Control+z', 300);
+  check('tv keys: and undone', (await page.locator('.mk-art [data-mark="text"]').count()) === 1);
+  await key('Alt+Shift+KeyD');
+  await key('?');
+  await page.waitForSelector('.hk-keys');
+  if (dir) await page.screenshot({ path: `${dir}/help.png` });
+  check('tv keys: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** Two charts and a watchlist: Tab walks the charts, Alt + W keeps a market, Alt + click fills the workspace. */
+async function tvLayoutKeys(browser) {
+  const { context, page, errors } = await open(browser, { ...CHART }, async () => null, {}, async (ctx) => {
+    await ctx.addInitScript((doc) => localStorage.setItem('tradoor:workspace', JSON.stringify(doc)), {
+      ...workspace({ type: 'chart' }),
+      root: { kind: 'split', id: 'split-k', dir: 'row', sizes: [0.4, 0.4, 0.2], children: ['a', 'b', 'w'].map((p) => ({ kind: 'tabs', id: `tabs-${p}`, panels: [`p-${p}`], active: `p-${p}` })) },
+      panels: { 'p-a': { type: 'chart', market: MOCK_STOCK, timeframe: '1d' }, 'p-b': { type: 'chart', market: MOCK_STOCK, timeframe: '1d' }, 'p-w': { type: 'watchlist', market: MOCK_STOCK, markets: [], collapsed: [], flags: {} } },
+    });
+  });
+  await page.waitForTimeout(1500);
+  const slot = () => page.evaluate(() => document.querySelector('.statusbar .caps')?.textContent + '|' + [...document.querySelectorAll('.group.focused, .tabs.focused, .panel.focused, [data-focused]')].length);
+  const charts = page.locator('.canvasbox[data-slot]');
+  const a = await charts.nth(0).boundingBox();
+  await page.mouse.click(a.x + 60, a.y + a.height - 80);
+  await page.waitForTimeout(200);
+  // The key acts on the chart Tab went to: its price scale turns over.
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Alt+KeyI');
+  await page.waitForTimeout(900);
+  const inverted = () => page.evaluate(() => { const p = JSON.parse(localStorage.getItem('tradoor:workspace')).panels; return ['p-a', 'p-b'].map((k) => p[k].invert === true); });
+  check('tv layout keys: Tab goes to the next chart', JSON.stringify(await inverted()) === '[false,true]', `${JSON.stringify(await inverted())} ${await slot()}`);
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Alt+KeyI');
+  await page.waitForTimeout(900);
+  check('tv layout keys: Shift + Tab back', JSON.stringify(await inverted()) === '[true,true]', JSON.stringify(await inverted()));
+  await page.keyboard.press('Alt+KeyW');
+  await page.waitForTimeout(500);
+  check('tv layout keys: Alt + W says the market is in the watchlist', /watchlist/.test((await page.locator('.toasts').textContent()) ?? ''), await page.locator('.toasts').textContent());
+  await page.keyboard.down('Alt');
+  await page.mouse.click(a.x + 80, a.y + a.height - 80);
+  await page.keyboard.up('Alt');
+  await page.waitForTimeout(600);
+  const wide = await charts.first().boundingBox();
+  check('tv layout keys: Alt + click fills the workspace with the chart', wide.width > a.width * 1.8, `${a.width} → ${wide.width}`);
+  check('tv layout keys: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
  * A drawing under the pointer (owner, 2026-12-22: "we just hover it and it gets highlighted … single click and
  * move it"): with nothing picked, the pointer on a trend line reads as a move, one press and drag moves it, on a
  * text too, and the same press on bare chart beside it still pans.
@@ -3019,7 +3189,7 @@ async function drawOnPanes(browser) {
   check('draw on panes: a line on the candles is saved with no pane', onPrice.length === 1, JSON.stringify(store.list.map((d) => [d.kind, d.style.pane])));
   // A position started in a pane: nothing drawn, and the hint says it goes on the price pane.
   const count = store.list.length;
-  await page.keyboard.press('Alt+KeyL');
+  await page.keyboard.press('Alt+KeyU');
   await page.mouse.click(box.x + box.width * 0.5, box.y + want[0].pane.top + 30);
   await page.waitForTimeout(500);
   const hint = await page.locator('.chartcol .hint').first().textContent().catch(() => '');
@@ -3992,7 +4162,7 @@ async function tradeMarks(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

@@ -477,7 +477,8 @@ export function WatchlistPanel(props: { panel: WatchlistPanelState }) {
     if (isTypingTarget(t) || t.closest('.menu, .dialog, .wl-pop') || noting() || io()) return;
     const k = watchKey(e);
     if (!k) return;
-    if (k.kind === 'open' && t.closest('button')) return;
+    // Enter and Space press a button that has the focus.
+    if ((k.kind === 'open' || e.key === ' ') && t.closest('button, [role="button"]')) return;
     if (k.kind === 'clear' && sel().size === 0) return;
     e.preventDefault();
     e.stopPropagation();

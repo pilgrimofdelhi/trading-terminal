@@ -128,6 +128,10 @@ export type ChartEvent =
   | { type: 'selection'; id: number | null }
   | { type: 'delete'; id: number }
   | { type: 'drawingChanged'; id: number; points: DrawingPoint[] }
+  /** Several moved as one, or a `copy` of each dragged off them (Ctrl or Cmd held). `nudged`: by an arrow key, more of which may follow. */
+  | { type: 'drawingsMoved'; list: { id: number; points: DrawingPoint[] }[]; copy: boolean; nudged: boolean }
+  /** The drawings picked besides the selected one. */
+  | { type: 'alsoPicked'; ids: number[] }
   /** A note's frame dragged: the width its words wrap at (null: they do not), their size, and its anchors. */
   | { type: 'noteSized'; id: number; points: DrawingPoint[]; wrap: number | null; size: number }
   | { type: 'editRequested'; id: number }
@@ -396,7 +400,7 @@ export type ToWorker =
   | { t: 'replayStep'; id: string; ms: number }
   /** A replay at a moment already known, or null for the present: at the newest bars, or left where it is scrolled. */
   | { t: 'replayAt'; id: string; at: number | null; keepView?: boolean }
-  | { t: 'selected'; id: string; value: number | null }
+  | { t: 'selected'; id: string; value: number | null; /** Picked with it. */ also: number[] }
   | { t: 'resetView'; id: string }
   | { t: 'autoScale'; id: string }
   | { t: 'range'; id: string; days: number | null }
@@ -405,7 +409,7 @@ export type ToWorker =
   /** `shift`: held, so lines being drawn stay level. `ctrl` (or Cmd): a weak magnet while held. */
   | { t: 'pointer'; id: string; kind: PointerKind; x: number; y: number; button: number; shift?: boolean; ctrl?: boolean; touch?: boolean }
   /** `all`: Alt held, every chart takes the zoom. */
-  | { t: 'wheel'; id: string; x: number; y: number; dx: number; dy: number; all?: boolean }
+  | { t: 'wheel'; id: string; x: number; y: number; dx: number; dy: number; all?: boolean; /** Zoom about the pointer, not the newest bar. */ focused?: boolean }
   /** What the chart draws now, and the zoom (pixels a bar) and right offset (bars) the panel saved for it; NaN: none. */
   | { t: 'view'; id: string; kind: ViewKind; spacing: number; right: number }
   /** The reader's default view for what the chart draws now, which a double-click on the time axis goes to; NaN: none. */

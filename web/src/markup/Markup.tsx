@@ -14,7 +14,7 @@
  */
 import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
-import { isTypingTarget, markupDone, overlay, trainingOpen } from '../app/ui';
+import { isTypingTarget, MAC, markupDone, overlay, trainingOpen } from '../app/ui';
 import { ColorField } from '../components/ColorField';
 import { ColouredText, Swatches, themeInks, token } from '../components/ColouredText';
 import { pointerDrag } from '../lib/drag';
@@ -303,7 +303,7 @@ export default function Markup(props: { onClose(): void }) {
 
   // ---------------------------------------------------------------- the pointer
 
-  type Drag = { id: number; type: string; from: Pt } & ({ do: 'draw' | 'move' | 'text'; mark: Mark; raw: Pt[] } | { do: 'size'; mark: Mark; at: Handle } | { do: 'none' });
+  type Drag = { id: number; type: string; from: Pt } & ({ do: 'draw' | 'move' | 'text' | 'copy'; mark: Mark; raw: Pt[] } | { do: 'size'; mark: Mark; at: Handle } | { do: 'none' });
   let drag: Drag | null = null;
   let tapped = { id: -1, at: 0 };
 
@@ -350,7 +350,12 @@ export default function Markup(props: { onClose(): void }) {
     const hold = { id: e.pointerId, type: e.pointerType, from: p };
     const got = grip(p, slack(e.pointerType));
     const t = tool();
-    if (got && 'handle' in got) drag = { ...hold, do: 'size', mark: selected()!, at: got.handle };
+    // Cmd or Ctrl: a copy comes off the mark, whatever the tool; pressed and let go, the mark is picked.
+    const under = (e.metaKey || (e.ctrlKey && !MAC)) && sheet().marks.findLast((o) => touches(o, p, slack(e.pointerType), measure));
+    if (under) {
+      setSelId(under.id);
+      drag = { ...hold, do: 'copy', mark: under, raw: [] };
+    } else if (got && 'handle' in got) drag = { ...hold, do: 'size', mark: selected()!, at: got.handle };
     else if (got) {
       if (t === 'text') drag = { ...hold, do: 'text', mark: got.mark, raw: [] };
       else {
@@ -380,11 +385,13 @@ export default function Markup(props: { onClose(): void }) {
     if (e.pointerId !== drag.id) return;
     const [dx, dy] = [p[0] - drag.from[0], p[1] - drag.from[1]];
     if (drag.do === 'size') return void setDraft(resized(drag.mark, drag.at, dx, dy, e.shiftKey, measure));
-    if (drag.do === 'move') {
+    if (drag.do === 'move' || drag.do === 'copy') {
       // A press that wavers is a click.
       if (draft() || Math.hypot(dx, dy) >= (drag.type === 'mouse' ? 3 : 8)) {
         const [mx, my] = e.shiftKey ? (Math.abs(dx) > Math.abs(dy) ? [dx, 0] : [0, dy]) : [dx, dy];
-        setDraft(moved(drag.mark, mx, my));
+        // A copy is a mark of its own from the first move: the one it came off stays drawn.
+        const to = moved(drag.mark, mx, my);
+        setDraft(drag.do === 'copy' ? { ...to, id: draft()?.id ?? newId() } : to);
       }
       return;
     }
@@ -407,6 +414,11 @@ export default function Markup(props: { onClose(): void }) {
     if (d.do === 'draw' && m && !nothing(m)) {
       change([...sheet().marks, settled(m)]);
       if (!isStroke(m.kind)) setSelId(m.id);
+    } else if (d.do === 'copy') {
+      if (m) {
+        change([...sheet().marks, m]);
+        setSelId(m.id);
+      }
     } else if ((d.do === 'move' || d.do === 'size') && m) replace(m);
     else if (d.do === 'move') {
       // Pressed twice, a text is typed in.
