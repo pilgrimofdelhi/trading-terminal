@@ -292,9 +292,9 @@ impl LiveMarket {
         if by_id.is_empty() {
             return Err(("failed", "Dhan's list of stocks is not loaded yet.", "the broker's instrument list resolves none of the stocks".into(), None));
         }
-        let index = self.indices.as_ref().filter(|b| b.has(NIFTY)).and_then(|b| Some((b, self.source.resolve(NIFTY)?)));
+        let index = self.indices.as_ref().filter(|b| b.has(NIFTY)).and_then(|_| self.source.resolve(NIFTY));
         let mut ids: Vec<InstrumentId> = by_id.keys().cloned().collect();
-        ids.extend(index.iter().map(|(_, id)| id.clone()));
+        ids.extend(index.iter().cloned());
         // Read of the days took its time: when the quotes are asked for is the reading's time.
         let at = (self.now)();
         let date = IstDate(day);
@@ -321,7 +321,7 @@ impl LiveMarket {
         };
         let of_day = |q: &tradoor_brokers::dhan::rest::Quote| q.last_trade.is_some_and(|t| IstDate::of_ms(t) == date);
         let eod = |q: &tradoor_brokers::dhan::rest::Quote| EodQuote { open: q.open, high: q.high, low: q.low, close: q.close, ltp: q.ltp, volume: q.volume };
-        let nifty = index.as_ref().and_then(|(b, id)| quotes.get(id).filter(|q| of_day(q)).and_then(|q| b.quoted_index(NIFTY, &eod(q), day, closed)));
+        let nifty = index.as_ref().and_then(|id| quotes.get(id).filter(|q| of_day(q)).map(|q| q.ltp).filter(|p| p.is_finite() && *p > 0.0));
         let by_symbol: HashMap<String, EodQuote> = quotes.iter().filter(|(_, q)| of_day(q) && q.volume > 0.0).filter_map(|(id, q)| Some((by_id.remove(id)?, eod(q)))).collect();
         if by_symbol.is_empty() || (by_symbol.len() as f64) < MIN_SHARE * base.stocks() as f64 {
             return Err(thin(by_symbol.len()));
@@ -335,7 +335,7 @@ impl LiveMarket {
             return Err(("failed", "The last trading day's closing prices are not in yet, so there is nothing to compare today with.", format!("the newest day kept before today is {}", IstDate(base.newest)), None));
         }
         let (book, n) = (m.book.clone(), by_symbol.len());
-        match tokio::task::spawn_blocking(move || book.live_day(&base, day, &by_symbol, nifty, closed, at, MIN_SHARE)).await.map_err(anyhow::Error::from).and_then(|r| r) {
+        match tokio::task::spawn_blocking(move || book.live_day(&base, day, &by_symbol, nifty, at, MIN_SHARE)).await.map_err(anyhow::Error::from).and_then(|r| r) {
             Ok(Some(answers)) => Ok(Reading { day, at, closed, answers }),
             Ok(None) => Err(thin(n)),
             Err(e) => Err(("failed", "Today's figures could not be worked out.", format!("{e:#}"), None)),
@@ -384,7 +384,7 @@ impl LiveMarket {
         }?;
         // A finished day's screens drop out no more.
         let early: &[&str] = if r.closed { &[] } else { tradoor_screens::EARLY };
-        let note = json!({ "source": "dhan", "day": r.day * DAY, "at": r.at, "open": self.is_open(now), "stocks": a.stocks, "early": early });
+        let note = json!({ "source": "dhan", "day": r.day * DAY, "at": r.at, "open": self.is_open(now), "stocks": a.stocks, "early": early, "whole": r.closed });
         Some(with_field(body, "live", &note))
     }
 
@@ -403,6 +403,8 @@ impl LiveMarket {
         };
         let trouble = m.lock().trouble.clone().filter(|t| t.day == IstDate::of_ms(now).0);
         let (state, message) = match (self.is_open(now), shown, trouble) {
+            // After the close with none of the day's last figures yet, a page waiting for them.
+            (false, None, None) if asked && matches!(self.plan(m, now), Plan::Take(_)) => ("starting", Some("The day's last figures are on their way.")),
             (false, _, _) => ("closed", None),
             (true, Some(_), _) => ("live", None),
             // The end-of-day build of a day still open (a clock put wrong): it stands.

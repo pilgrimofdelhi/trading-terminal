@@ -39,6 +39,8 @@ pub struct Base {
     bars: HashMap<usize, Vec<Bar>>,
     inputs: Inputs,
     fits: Vec<tradoor_regime::Fit>,
+    /// Those stocks' health as of that day: what stands for one with no trade yet today.
+    healths: Vec<screens::Health>,
 }
 
 impl Base {
@@ -131,31 +133,55 @@ impl Bhavcopy {
     pub(super) fn base_of(&self, chains: &Chains, tracker: &mut Tracker, listed: &HashMap<usize, Stock>, newest: i64, inputs: Inputs) -> Option<Base> {
         let rows = self.read_day(newest).ok()?;
         let bars = chains.adjusted(newest, &rows).into_iter().filter(|(k, _)| listed.contains_key(k)).filter_map(|(k, _)| tracker.bars_of(k).map(|b| (k, b.to_vec()))).collect();
+        let healths = work_out(self.exch, tracker, listed, newest, &inputs, &inputs.older, self.bench().as_ref()).healths;
         let mut chains = chains.clone();
         chains.report = Adjustments::default();
         let fits = if self.exch == Exch::Nse { crate::regime::kept_fits(&self.raw) } else { Vec::new() };
-        Some(Base { newest, exch: self.exch, rows: pick(&rows).into_iter().cloned().collect(), chains, counted: tracker.counted(), bars, inputs, fits })
+        Some(Base { newest, exch: self.exch, rows: pick(&rows).into_iter().cloned().collect(), chains, counted: tracker.counted(), bars, inputs, fits, healths })
     }
 
-    /// NIFTY 50's (or another index's) close of `day` from its quote, as its provisional
-    /// row would have it: this book is NSE's indices.
-    pub fn quoted_index(&self, symbol: &str, q: &EodQuote, day: i64, closed: bool) -> Option<f64> {
-        let last = self.closes_before(symbol, day).last().and_then(|c| quoted_paise(c.1)).unwrap_or(0);
-        quoted_close(q, last, 1.0, closed).map(|p| p as f64 / 100.0)
+    /// The splits and bonuses a reading of `day` applies on top of `base`: those its build
+    /// knew, and for BSE, whose build learns them from NSE's once applied there, NSE's
+    /// going ex since, which NSE's own files list ahead.
+    fn known_live(&self, base: &Base, day: i64) -> HashMap<String, Vec<(i64, f64)>> {
+        let mut known = base.chains.known.clone();
+        let nse = self.newer.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(std::sync::Weak::upgrade);
+        if let Some(nse) = nse.filter(|_| self.exch == Exch::Bse) {
+            let ahead = nse.known_actions();
+            let listing = nse.listing.read().unwrap_or_else(|e| e.into_inner());
+            for s in &listing.stocks {
+                // A day this base knows of already is not known twice.
+                let had = |ex: i64| base.chains.known.get(&s.isin).is_some_and(|l| l.iter().any(|(d, _)| *d == ex));
+                let due = ahead.get(&s.ticker).into_iter().flatten().filter(|(ex, _)| *ex > base.newest && *ex <= day && !had(*ex));
+                for &action in due {
+                    known.entry(s.isin.clone()).or_default().push(action);
+                }
+            }
+        }
+        known
     }
 
     /// A live reading of `day` from the broker's quotes (by symbol, of that day alone),
-    /// `nifty` NIFTY 50's price with them; `closed` once the session is over. `None` when
-    /// fewer than `min_share` of the base's stocks were quoted. Reads the kept NIFTY days
-    /// and nothing else; writes nothing.
-    pub fn live_day(&self, base: &Base, day: i64, quotes: &HashMap<String, EodQuote>, nifty: Option<f64>, closed: bool, at: i64, min_share: f64) -> anyhow::Result<Option<LiveDay>> {
+    /// `nifty` NIFTY 50's price with them. A stock's price is its last traded one, after the
+    /// close too: the quote's `close` may still be the previous day's then, and one that
+    /// differs from the close kept here (a base the broker took provisionally, a demerger's
+    /// or a rights issue's new base) would pass for today's. `None` when fewer than
+    /// `min_share` of the base's stocks were quoted. A stock not traded today is in no
+    /// count, but its health stands at its last close, unmoved: a holding of it is not
+    /// worth nothing. Reads the kept NIFTY days and nothing else; writes nothing.
+    pub fn live_day(&self, base: &Base, day: i64, quotes: &HashMap<String, EodQuote>, nifty: Option<f64>, at: i64, min_share: f64) -> anyhow::Result<Option<LiveDay>> {
         let picked: Vec<&Row> = base.rows.iter().collect();
-        let known = &base.chains.known;
-        let rows = quoted_rows(&picked, quotes, self.exch, closed, |r| due_actions(known, if base.chains.known_by_isin { &r.isin } else { &r.symbol }, base.newest, day));
+        let known = self.known_live(base, day);
+        let due = |r: &Row| due_actions(&known, if base.chains.known_by_isin { &r.isin } else { &r.symbol }, base.newest, day);
+        let rows = quoted_rows(&picked, quotes, self.exch, false, due);
         if picked.is_empty() || day <= base.newest || (rows.len() as f64) < min_share * picked.len() as f64 {
             return Ok(None);
         }
+        // Not traded yet. One going ex today is left out: its last close is of the old shares.
+        let traded: HashSet<&str> = rows.iter().map(|r| r.symbol.as_str()).collect();
+        let still: HashSet<String> = picked.iter().filter(|r| !traded.contains(r.symbol.as_str()) && due(r).is_empty()).filter_map(|r| Some(format!("{}:{}", Venue::Index.id(), symbol_of(&r.symbol, self.exch.suffix())?))).collect();
         let mut chains = base.chains.clone();
+        chains.known.clone_from(&known);
         chains.add_day(day, &rows);
         let listed = chains.listed(day, self.exch.suffix());
         let today = chains.adjusted(day, &rows);
@@ -181,7 +207,8 @@ impl Bhavcopy {
             b.extend(nifty.map(|n| (day, n)));
             b
         });
-        let worked = work_out(self.exch, &mut tracker, &listed, day, &base.inputs, &older, bench.as_ref());
+        let mut worked = work_out(self.exch, &mut tracker, &listed, day, &base.inputs, &older, bench.as_ref());
+        worked.healths.extend(base.healths.iter().filter(|h| still.contains(&h.market)).cloned().map(|h| screens::Health { change: 0.0, vol_ratio: h.vol_ratio.map(|_| 0.0), ..h }));
         let [screens, breadth, health, sectors] = worked.bodies(self.exch, day, at, None, &tracker.breadth)?;
         let regime = if self.exch == Exch::Nse && nifty.is_some() { crate::regime::reading(&tracker.breadth, &tracker.hits, bench.as_ref(), &base.fits) } else { None };
         Ok(Some(LiveDay { stocks: rows.len(), screens, breadth, health, sectors, regime }))

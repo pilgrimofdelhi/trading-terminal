@@ -463,7 +463,7 @@ async fn failures_and_thin_sessions_are_no_reading() {
     r.set(now + 15 * MINUTE);
     r.take().await;
     assert_eq!(r.body(What::Breadth).unwrap()["live"]["stocks"], 3);
-    assert_eq!(r.body(What::Health).unwrap()["stocks"].as_array().unwrap().len(), 3);
+    assert_eq!(r.body(What::Health).unwrap()["stocks"].as_array().unwrap().len(), 4, "but its health stands, at its last close");
     // No NIFTY 50: half the relative-strength screens would be blank, so none at all.
     if let Ok(q) = r.fake.answer.lock().unwrap().as_mut() {
         q.remove(&id(NIFTY));
@@ -557,4 +557,97 @@ async fn a_reading_of_the_whole_market() {
         println!("reading {i}{}: {:?}, {:?} requests of up to {}", if i == 3 { " (the days read from the files)" } else { "" }, t.elapsed(), r.fake.asked.swap(0, Ordering::Relaxed), r.fake.most.load(Ordering::Relaxed));
     }
     println!("status {}; screens {} kB", r.status(), answer_of(Some(&r.live), Caller::Owner, Exch::Nse, What::Screens).unwrap().len() / 1024);
+}
+
+/// A BSE book of the same stocks and closes as NSE's, `stocks` of them, built.
+async fn bse_of(r: &Rig, stocks: usize, days: usize) -> Arc<Bhavcopy> {
+    let bse = Arc::new(Bhavcopy::open(&r.root, Exch::Bse, "2018-01-01").unwrap());
+    bse.set_newer(&r.nse);
+    for (i, day) in weekdays(date(12, 11), days).into_iter().enumerate() {
+        put_day(&bse, day, &day_text(stocks, i).replace(",EQ,", ",A,").replacen("TckrSymb", "FinInstrmId,TckrSymb", 1).lines().enumerate().map(|(n, l)| if n == 0 { format!("{l}\n") } else { format!("50000{n},{l}\n") }).collect::<String>());
+    }
+    bse.rebuild_now().await.unwrap();
+    bse
+}
+
+fn stock<'a>(health: &'a Value, market: &str) -> &'a Value {
+    health["stocks"].as_array().unwrap().iter().find(|h| h["market"] == market).unwrap_or_else(|| panic!("{market} is not in the health"))
+}
+
+#[tokio::test]
+async fn a_split_going_ex_today_is_no_crash_on_bse_either() {
+    let r = rig("bse-split", 4, 30, date(12, 11));
+    put_actions(&r.nse, date(12, 11).0, &[("BEL", "2026-12-14", "FV SPLT FRM RS 10 TO RS 5")]);
+    r.build().await;
+    let bse = bse_of(&r, 3, 30).await;
+    r.quote(4, 30, at(monday(), 10, 59), 0.5);
+    if let Ok(q) = r.fake.answer.lock().unwrap().as_mut() {
+        for s in 0..3 {
+            let mut of = q[&id(&format!("{}_NS", ticker(s)))];
+            if ticker(s) == "BEL" {
+                for v in [&mut of.ltp, &mut of.open, &mut of.high, &mut of.low] {
+                    *v /= 2.0;
+                }
+            }
+            q.insert(id(&format!("{}_BO", ticker(s))), of);
+        }
+    }
+    let now = r.now.clone();
+    let live = LiveMarket::new(NseClock::new(), vec![r.nse.clone(), bse], Some(r.indices.clone()), r.fake.clone(), Box::new(move || now.load(Ordering::Relaxed)));
+    live.take(live.market(Exch::Bse).unwrap(), monday().0).await;
+    let health: Value = serde_json::from_slice(&live.ask(Exch::Bse, What::Health).unwrap()).unwrap();
+    let change = stock(&health, "index:BEL_BO")["change"].as_f64().unwrap();
+    assert!(change.abs() < 10.0, "a 1:2 split read as a fall of {change:.1}%");
+}
+
+#[tokio::test]
+async fn a_stock_not_traded_yet_today_keeps_its_last_close() {
+    let r = rig("untraded", 4, 30, date(12, 11));
+    r.build().await;
+    r.quote(4, 30, at(monday(), 10, 59), 0.5);
+    if let Ok(q) = r.fake.answer.lock().unwrap().as_mut() {
+        q.get_mut(&id(&format!("{}_NS", ticker(3)))).unwrap().volume = 0.0;
+    }
+    r.take().await;
+    let health = r.body(What::Health).unwrap();
+    let h = stock(&health, &format!("index:{}_NS", ticker(3)));
+    assert_eq!((h["close"].as_f64(), h["change"].as_f64()), (Some(close(3, 29)), Some(0.0)), "a holding of it is worth its last close, not nothing; today it has not moved");
+    assert_eq!(h["vol_ratio"].as_f64(), Some(0.0), "nothing traded today");
+    // It is in no count of today's.
+    assert_eq!(r.body(What::Breadth).unwrap()["days"].as_array().unwrap().last().unwrap()["stocks"], 3);
+}
+
+#[tokio::test]
+async fn yesterday_s_close_is_never_taken_for_today_s_after_the_close() {
+    let r = rig("rolled", 4, 30, date(12, 11));
+    r.build().await;
+    // Dhan has not rolled its `close` over at 15:31, and it is not the last close kept: that one was the
+    // broker's own last price (a provisional day), or the exchange set a new base (a demerger, a rights issue).
+    r.quote(4, 30, at(monday(), 15, 29), 1.0);
+    let q = r.fake.answer.lock().unwrap().as_ref().unwrap()[&id("HAL_NS")];
+    r.fake.answer.lock().unwrap().as_mut().unwrap().get_mut(&id("HAL_NS")).unwrap().close = close(0, 29) + 0.35;
+    r.set(at(monday(), 15, 31));
+    r.take().await;
+    assert_eq!(stock(&r.body(What::Health).unwrap(), "index:HAL_NS")["close"].as_f64(), Some(q.ltp));
+}
+
+#[tokio::test]
+async fn after_the_close_a_page_is_told_whether_the_reading_is_the_whole_day_s() {
+    let r = rig("whole", 4, 30, date(12, 11));
+    r.build().await;
+    // First opened after the close: one is on its way.
+    r.set(at(monday(), 15, 40));
+    assert!(r.body(What::Breadth).is_none());
+    assert_eq!(r.status()["state"], "starting");
+    // Read at 11:00, then no page until the evening: the morning's, and said to be.
+    r.set(at(monday(), 11, 0));
+    r.quote(4, 30, at(monday(), 10, 59), 0.5);
+    r.take().await;
+    r.set(at(monday(), 15, 40));
+    let live = r.body(What::Breadth).unwrap()["live"].clone();
+    assert_eq!((live["open"].as_bool(), live["whole"].as_bool()), (Some(false), Some(false)));
+    r.quote(4, 30, at(monday(), 15, 29), 1.0);
+    r.take().await;
+    assert_eq!(r.body(What::Breadth).unwrap()["live"]["whole"], true);
+    assert_eq!(r.status()["state"], "closed");
 }
