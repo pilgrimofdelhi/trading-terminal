@@ -9,7 +9,7 @@ import { createStore, reconcile, unwrap } from 'solid-js/store';
 import { api, ApiError } from '../lib/api';
 import { identity } from '../lib/owner';
 import { readJson, readPref, writePref } from '../lib/prefs';
-import { activate, indiaWorkspace, panelTimeframe, tabsOf, validate, type ChartPanelState, type LinkColor, type Panel, type SyncState, type WorkspaceDoc } from './model';
+import { readChartTypes, activate, indiaWorkspace, panelTimeframe, tabsOf, validate, type ChartPanelState, type LinkColor, type Panel, type SyncState, type WorkspaceDoc } from './model';
 import { aheadOf, keepMarkets, merge, merge3, moveTo, pack, sameDoc, unpack, type MergeWatch } from './desktops';
 import { allTimeframes } from '../lib/timeframes';
 import type { InfoPrefs } from '../lib/info-fields';
@@ -307,6 +307,13 @@ export function setPanelTimeframe(id: string, timeframe: string): void {
     if (p.link) setDoc('links', p.link, 'timeframe', timeframe);
     setDoc('panels', id, 'timeframe', timeframe);
   });
+  touched();
+}
+
+/** A chart type into the charts' bar of buttons, or back to their menu alone. */
+export function toggleFavoriteChartType(type: string): void {
+  const now = doc.chartTypes ?? [];
+  setDoc('chartTypes', readChartTypes(now.includes(type) ? now.filter((t) => t !== type) : [...now, type]));
   touched();
 }
 

@@ -55,7 +55,7 @@ import { alertState, createAlert, deleteAlert, digitsFor, editAlert, styleAlert,
 import { toast } from '../lib/toasts';
 import { tfLabel, tfMs, tfName } from '../lib/timeframes';
 import { addPanel, newPanel, stock360For, tabsOf, TPO_SPLITS, tpoFits, type ChartPanelState } from '../workspace/model';
-import { behindMaximized, doc, focusedPanelId, focusPanel, keptPaused, marketOf, maximized, onStopped, patchPanel, revealPanel, setMaximized, setPanelMarket, setPanelTimeframe, timeframeOf, toggleMaximized, update } from '../workspace/store';
+import { toggleFavoriteChartType, behindMaximized, doc, focusedPanelId, focusPanel, keptPaused, marketOf, maximized, onStopped, patchPanel, revealPanel, setMaximized, setPanelMarket, setPanelTimeframe, timeframeOf, toggleMaximized, update } from '../workspace/store';
 import { tl, tlf, tlx } from '../lib/i18n';
 
 // A desktop no longer kept paused: its charts, held off screen, are freed.
@@ -1915,7 +1915,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   // What it holds changed, with the width it had.
   createEffect(
     on(
-      [() => doc.timeframes.length, timeframe, market, footprintOn, tpoShown, studyCount, () => status().live, () => status().relayed, () => price() !== null, replaying],
+      [() => doc.timeframes.length, () => doc.chartTypes?.length, chartType, timeframe, market, footprintOn, tpoShown, studyCount, () => status().live, () => status().relayed, () => price() !== null, replaying],
       () => queueMicrotask(fitToolbar),
       { defer: true },
     ),
@@ -2064,9 +2064,18 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         </Show>
         <span class="sep" />
         <Show when={!props.training}>
+        {/* The starred types, as the timeframes are: a button each. */}
+        <For each={chartTypes().filter((t) => doc.chartTypes?.includes(t.value))}>
+          {(t) => (
+            <button class="tb type-fav" classList={{ on: chartType() === t.value }} aria-pressed={chartType() === t.value} data-tip={tl(t.label)} onClick={() => setChartType(t.value)}>
+              <Icon name={t.icon} size={14} />
+            </button>
+          )}
+        </For>
         <button
           ref={typeButton}
           class="tb chart-type"
+          classList={{ starred: doc.chartTypes?.includes(chartType()) === true }}
           data-tip={`${tl(chartTypes().find((t) => t.value === chartType())?.label ?? 'Candles')} — ${tl('how the bars are drawn: candles, bars, a line or area, volume candles, footprint or TPO')}`}
           aria-haspopup="menu"
           onPointerDown={(e) => e.stopPropagation()}
@@ -2175,14 +2184,27 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           <div class="menu type-menu" role="menu" style={{ left: `${Math.max(0, Math.min(left, box.clientWidth - 200))}px`, top: '25px' }} onPointerDown={(e) => e.stopPropagation()}>
             <For each={chartTypes()}>
               {(t) => (
-                <button role="menuitemradio" aria-checked={chartType() === t.value} classList={{ cur: chartType() === t.value }} onClick={() => setChartType(t.value)}>
-                  <Icon name={t.icon} size={14} />
-                  <span>{tl(t.label)}</span>
-                  <Show when={t.hint}>{(h) => <span class="dim type-hint">{tl(h())}</span>}</Show>
-                  <Show when={chartType() === t.value}>
-                    <Icon name="check" size={13} stroke={2.2} />
-                  </Show>
-                </button>
+                <span class="type-row">
+                  <button role="menuitemradio" aria-checked={chartType() === t.value} classList={{ cur: chartType() === t.value }} onClick={() => setChartType(t.value)}>
+                    <Icon name={t.icon} size={14} />
+                    <span>{tl(t.label)}</span>
+                    <Show when={t.hint}>{(h) => <span class="dim type-hint">{tl(h())}</span>}</Show>
+                    <Show when={chartType() === t.value}>
+                      <Icon name="check" size={13} stroke={2.2} />
+                    </Show>
+                  </button>
+                  {/* A favourite is a button in the chart's bar; the menu stays open to star more. */}
+                  <button
+                    class="fav"
+                    classList={{ on: doc.chartTypes?.includes(t.value) === true }}
+                    aria-pressed={doc.chartTypes?.includes(t.value) === true}
+                    aria-label={tlf('Favourite: {0}', tl(t.label))}
+                    data-tip={doc.chartTypes?.includes(t.value) ? 'In the bar — click to take it out' : 'Add to the bar'}
+                    onClick={() => toggleFavoriteChartType(t.value)}
+                  >
+                    <Icon name="star" size={12} stroke={2} fill={doc.chartTypes?.includes(t.value) === true} />
+                  </button>
+                </span>
               )}
             </For>
             <Show when={barsOn()}>

@@ -51,6 +51,14 @@ export const TPO_SPLITS: readonly { value: string; label: string; session?: true
   { value: 'custom', label: 'Custom', session: true },
 ];
 
+/** Every chart type, in the order the menu lists them. */
+export const CHART_TYPES: readonly string[] = ['candles', 'volcandles', 'bars', 'line', 'footprint', 'tpo'];
+/** The starred ones, each once and in the menu's order; undefined for none. */
+export function readChartTypes(raw: unknown): string[] | undefined {
+  const kept = Array.isArray(raw) ? CHART_TYPES.filter((t) => raw.includes(t)) : [];
+  return kept.length > 0 ? kept : undefined;
+}
+
 /** How many timeframes of their own a reader keeps. */
 export const MAX_CUSTOM_TIMEFRAMES = 24;
 
@@ -441,6 +449,8 @@ export interface WorkspaceDoc {
   theme: Record<string, string>;
   /** The timeframes a chart's bar shows as buttons, shortest first; the rest are in its menu. */
   timeframes: string[];
+  /** The chart types a chart's bar shows as buttons, in CHART_TYPES' order; none to begin with. */
+  chartTypes?: string[];
   /** The reader's own timeframes (7m, 3h, 5d…), shortest first, listed in the menu with the built-in ones. */
   customTimeframes: string[];
   sync: SyncState;
@@ -1000,7 +1010,7 @@ export function validate(raw: unknown): WorkspaceDoc | null {
   const migrating = !migrations.includes(WATCH_MIGRATION);
   const watch = ensureWatch({ watch: readWatch(raw.watch), panels, desktops }, migrating);
   if (migrating) migrations.push(WATCH_MIGRATION);
-  return { v: 1, name: str(raw.name, '').slice(0, 120) || 'Default', savedAt: Number.isFinite(savedAt) ? savedAt : 0, root, panels, links, theme, timeframes, customTimeframes, sync, ownTimeframes: true, studyDefaults: isObj(raw.studyDefaults) ? raw.studyDefaults : {}, desktops, desktopsAt: Number.isFinite(Number(raw.desktopsAt)) ? Number(raw.desktopsAt) : 0, migrations, watch, colours: readSavedColours(raw.colours), infoBox: isObj(raw.infoBox) ? readInfoPrefs(raw.infoBox) : undefined };
+  return { v: 1, name: str(raw.name, '').slice(0, 120) || 'Default', savedAt: Number.isFinite(savedAt) ? savedAt : 0, root, panels, links, theme, timeframes, customTimeframes, sync, ownTimeframes: true, studyDefaults: isObj(raw.studyDefaults) ? raw.studyDefaults : {}, desktops, desktopsAt: Number.isFinite(Number(raw.desktopsAt)) ? Number(raw.desktopsAt) : 0, migrations, watch, colours: readSavedColours(raw.colours), infoBox: isObj(raw.infoBox) ? readInfoPrefs(raw.infoBox) : undefined, chartTypes: readChartTypes(raw.chartTypes) };
 }
 
 // ---------------------------------------------------------------- the tree

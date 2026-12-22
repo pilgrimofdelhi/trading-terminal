@@ -2399,6 +2399,24 @@ async function quietBars(browser) {
   await page.keyboard.press('Alt+Shift+KeyH');
   await page.waitForTimeout(200);
   check('quiet bars: Alt+Shift+H, away and back', keyed && (await main()).height === before.height);
+  // Chart types starred into the toolbar, as timeframes are.
+  await page.locator('.chartcol .chart-type').click();
+  for (const name of ['Line', 'Candles']) await page.locator('.type-menu .type-row', { hasText: name }).filter({ hasNotText: 'Volume' }).locator('.fav').click();
+  const favs = page.locator('.chartcol .type-fav');
+  check('starred types: the menu stays, two buttons in the bar in its order', (await page.locator('.type-menu').count()) === 1 && (await favs.evaluateAll((l) => l.map((b) => b.dataset.tip).join())) === 'Candles,Line');
+  await shot('stars');
+  await page.keyboard.press('Escape');
+  await favs.nth(1).click();
+  await page.waitForTimeout(1200);
+  check('starred types: a click picks it, lit', (await favs.nth(1).getAttribute('aria-pressed')) === 'true' && (await favs.nth(0).getAttribute('aria-pressed')) === 'false');
+  await shot('line');
+  await page.reload();
+  await page.waitForSelector('.chartcol .type-fav', { timeout: 15_000 });
+  check('starred types: kept over a reload', (await favs.count()) === 2 && (await favs.nth(1).getAttribute('aria-pressed')) === 'true');
+  await page.locator('.chartcol .chart-type').click();
+  await page.locator('.type-menu .fav.on').first().click();
+  await page.locator('.type-menu .fav.on').first().click();
+  check('starred types: and taken out again', (await favs.count()) === 0);
   check('quiet bars: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }

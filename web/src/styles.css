@@ -736,10 +736,18 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .toolbar.fold5 .sep, .toolbar.fold5 .live .state { display: none; }
 .menu.fp-menu { min-width: 0; width: 214px; max-width: calc(100% - 8px); }
 .tb.chart-type { gap: 6px; }
+/* The type in use is starred, so already lit in the bar: the arrow alone, until the bar folds the starred ones away. */
+.toolbar:not(.fold2) .tb.chart-type.starred > svg:first-child, .toolbar.fold2 .type-fav { display: none; }
 .menu.type-menu { min-width: 168px; padding: 3px 0; }
 .menu.type-menu button { justify-content: flex-start; gap: 10px; padding: 6px 10px; font-size: .75rem; }
 .menu.type-menu button > span { flex: 1; }
 .menu.type-menu button > span.type-hint { flex: 0 0 auto; font-size: .6875rem; }
+.menu.type-menu .type-row { display: flex; align-items: stretch; }
+.menu.type-menu .type-row > button:first-child { flex: 1; min-width: 0; }
+.menu.type-menu .type-row > .fav { flex: none; justify-content: center; width: 30px; padding: 0; color: var(--dim); }
+.menu.type-menu .type-row > .fav:hover, .menu.type-menu .type-row > .fav.on { color: var(--warn); }
+.menu.type-menu .type-row > .fav > svg:first-child { color: inherit; }
+@media (pointer: coarse) { .menu.type-menu .type-row > .fav { width: 40px; } }
 .menu.type-menu button > svg:first-child { color: var(--muted); }
 .menu.type-menu button.cur > svg { color: var(--primary); }
 .menu.type-menu .type-opts { display: flex; flex-direction: column; margin-top: 3px; padding: 5px 0 3px; border-top: 1px solid var(--border); }
