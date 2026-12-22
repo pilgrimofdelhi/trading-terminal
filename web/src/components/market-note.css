@@ -1,0 +1,5 @@
+.mkt-note { margin-right: 6px; font-size: .625rem; color: var(--dim); white-space: nowrap; }
+.mkt-note.live { color: var(--muted); }
+.mkt-dot { display: inline-block; width: 6px; height: 6px; margin-right: 4px; border-radius: 50%; background: var(--bull); vertical-align: 1px; }
+.mkt-dot.old { background: var(--dim); }
+.mkt-hint { margin: 0; padding: 2px 8px; font-size: .625rem; color: var(--muted); }
