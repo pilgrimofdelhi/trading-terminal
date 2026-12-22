@@ -19,11 +19,35 @@ import { shotScale, workspaceBand } from './workspace-band';
  */
 export async function shootWorkspace(): Promise<void> {
   const making = notice({ tone: 'info', title: tl('Making the picture…') }, 60_000);
-  let size: { width: number; height: number };
+  await saved(drawWorkspace(), making);
+}
+
+/**
+ * The same picture to the clipboard. Called straight from a click: Safari and
+ * Chrome allow the write only then, so it is given the promise of the picture
+ * (lib/capture does the same). Refused, the file is saved instead.
+ */
+export async function copyWorkspace(): Promise<void> {
+  if (typeof ClipboardItem !== 'function' || typeof navigator.clipboard?.write !== 'function') return shootWorkspace();
+  const making = notice({ tone: 'info', title: tl('Making the picture…') }, 60_000);
+  const shot = drawWorkspace();
   try {
-    size = await drawWorkspace();
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': shot.then((s) => s.blob) })]);
+  } catch {
+    return saved(shot, making);
+  }
+  dismiss(making);
+  const { width, height } = await shot;
+  toast({ tone: 'info', title: tl('Workspace picture copied'), body: tlf('{0} × {1} pixels: paste it anywhere', width, height) }, 5_000);
+}
+
+/** The picture saved as a file and said so, or why there is none. */
+async function saved(shot: Promise<Shot>, making: number): Promise<void> {
+  try {
+    const { blob, width, height } = await shot;
+    save(blob);
+    toast({ tone: 'info', title: tl('Workspace picture saved'), body: tlf('{0} × {1} pixels', width, height) }, 5_000);
   } catch (e) {
-    dismiss(making);
     console.error('workspace picture failed', e);
     toast({
       tone: 'warn',
@@ -31,14 +55,19 @@ export async function shootWorkspace(): Promise<void> {
       body: tlf('{0}. Click here to capture the tab instead (the browser asks which to share).', errorText(e)),
       action: () => void captureTab().catch((err) => err?.name !== 'NotAllowedError' && toast({ tone: 'warn', title: tl('Workspace picture not saved'), body: errorText(err) })),
     }, 20_000);
-    return;
+  } finally {
+    dismiss(making);
   }
-  dismiss(making);
-  toast({ tone: 'info', title: tl('Workspace picture saved'), body: tlf('{0} × {1} pixels', size.width, size.height) }, 5_000);
 }
 
-/** The workspace drawn again larger and saved; its size in pixels. */
-async function drawWorkspace(): Promise<{ width: number; height: number }> {
+interface Shot {
+  blob: Blob;
+  width: number;
+  height: number;
+}
+
+/** The workspace drawn again larger, with its size in pixels. */
+async function drawWorkspace(): Promise<Shot> {
   const root = document.querySelector<HTMLElement>('.shell > main') ?? document.querySelector<HTMLElement>('main');
   if (!root) throw new Error(tl('no workspace on this page'));
   const r = root.getBoundingClientRect();
@@ -65,7 +94,8 @@ async function drawWorkspace(): Promise<{ width: number; height: number }> {
     scale,
     backgroundColor: backgroundOf(root),
     // What a worker draws cannot be read: those canvases are left out and their pictures put in.
-    filter: (node) => !(node instanceof HTMLCanvasElement && node.dataset.offscreen !== undefined),
+    // Markup's handles are for working with, not for the picture; its marks are in it.
+    filter: (node) => !(node instanceof HTMLCanvasElement && node.dataset.offscreen !== undefined) && !(node instanceof Element && node.hasAttribute('data-noshot')),
     features: { restoreScrollPosition: true },
     onCloneEachNode: (node) => {
       if (!(node instanceof HTMLElement) || node.dataset.slot === undefined) return;
@@ -81,8 +111,7 @@ async function drawWorkspace(): Promise<{ width: number; height: number }> {
   });
   const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/png'));
   if (!blob) throw new Error(tl('the picture could not be made'));
-  save(blob);
-  return { width: canvas.width, height: canvas.height };
+  return { blob, width: canvas.width, height: canvas.height };
 }
 
 /** The first colour behind `el`, so the picture has no see-through corners. */
@@ -135,6 +164,8 @@ async function captureTab(): Promise<void> {
     selfBrowserSurface: 'include',
   } as DisplayMediaStreamOptions);
   try {
+    // Markup's toolbar and handles out of the way (markup.css).
+    document.documentElement.toggleAttribute('data-shooting', true);
     const video = document.createElement('video');
     video.srcObject = stream;
     video.muted = true;
@@ -155,6 +186,7 @@ async function captureTab(): Promise<void> {
     save(blob);
     toast({ tone: 'info', title: tl('Workspace picture saved'), body: tlf('{0} × {1} pixels', canvas.width, canvas.height) }, 5_000);
   } finally {
+    document.documentElement.removeAttribute('data-shooting');
     for (const t of stream.getTracks()) t.stop();
   }
 }

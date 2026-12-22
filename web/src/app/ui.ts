@@ -150,6 +150,8 @@ export const [mobile, setMobile] = createSignal(false);
 export const [mobileMenu, setMobileMenu] = createSignal(false);
 /** The section the top bar opened in its drawer beside the workspace (app/sections.ts): a panel type, or none. */
 export const [sectionOpen, setSectionOpen] = createSignal<string | null>(null);
+/** Markup over the workspace (markup/Markup): drawn on, its panels held still. */
+export const [markupOpen, setMarkupOpen] = createSignal(false);
 /** The training view over the workspace, and the id its chart goes by. */
 export const [trainingOpen, setTrainingOpen] = createSignal(false);
 export const TRAINING_CHART = 'training-chart';

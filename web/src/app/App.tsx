@@ -52,7 +52,7 @@ import {
   toggleMaximized,
   update,
 } from '../workspace/store';
-import { CAPTURE_KEY, chartControllers, closeOverlay, covered, cycleMagnet, isTypingTarget, MAGNET_KEY, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
+import { CAPTURE_KEY, chartControllers, closeOverlay, covered, cycleMagnet, isTypingTarget, MAGNET_KEY, markupOpen, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setMarkupOpen, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
 import { openSection, TopSections } from './TopSections';
 import { keyText, SECTIONS, sectionOfKey } from './sections';
 import { quietError } from './errors';
@@ -74,6 +74,8 @@ const BrokerStatus = lazy(() => import('../components/BrokerStatus').then((m) =>
 const TpoSettings = lazy(() => import('../components/TpoSettings').then((m) => ({ default: m.TpoSettings })));
 /** The drawer a top-bar section opens in: fetched the first time one is opened. */
 const SectionDrawer = lazy(() => import('./SectionDrawer'));
+/** Drawing and writing over the whole workspace, for its picture. */
+const Markup = lazy(() => import('../markup/Markup'));
 const Training = lazy(() => import('../training/Training').then((m) => ({ default: m.Training })));
 /** Paper order tickets (Phase C): the pop-up that appears wherever the app is open, and the manual ticket. */
 const TicketHost = lazy(() => import('../components/OrderTicket'));
@@ -134,6 +136,7 @@ function commands(): Command[] {
   list.push(
     { group: 'App', label: 'Settings and colours…', run: () => setOverlay({ kind: 'settings' }) },
     { group: 'App', label: 'Frost Script — write an indicator of your own', run: () => setEditing({ panelId: targetChart()?.id }) },
+    { group: 'App', label: 'Mark up the workspace — draw and write over it', hint: 'Alt+Shift+D', run: () => setMarkupOpen(true) },
     { group: 'App', label: 'Keyboard shortcuts', hint: '?', run: () => setOverlay({ kind: 'help' }) },
     {
       group: 'App',
@@ -188,6 +191,12 @@ function onKeyDown(e: KeyboardEvent): void {
   if (section) {
     e.preventDefault();
     openSection(section.type);
+    return;
+  }
+  // Alt + Shift + D: draw over the whole workspace. Open, Markup has the keys, this one to close it too.
+  if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyD' && !overlay() && !isTypingTarget(e.target)) {
+    e.preventDefault();
+    setMarkupOpen(true);
     return;
   }
   // Alt + a letter: a drawing tool on the chart in use, or the magnet.
@@ -692,6 +701,14 @@ export function App() {
         <span class="spacer" />
         <button
           class="item icon"
+          classList={{ on: markupOpen() }}
+          data-tip="Mark up: draw and write over the whole workspace, then save or copy the picture (Alt+Shift+D). Marks stay on the screen; for marks that follow price, use the chart's drawing tools."
+          onClick={() => setMarkupOpen(true)}
+        >
+          <Icon name="highlighter" size={13} />
+        </button>
+        <button
+          class="item icon"
           data-tip="Save a sharp picture of the whole workspace (PNG, 4K across)"
           aria-label={tl('Save a picture of the workspace')}
           onClick={() => void import('../lib/workspace-shot').then((m) => m.shootWorkspace()).catch((e) => toast({ tone: 'warn', title: tl('Workspace picture not saved'), body: String(e?.message ?? e) }))}
@@ -746,6 +763,10 @@ export function App() {
         </Show>
         <Show when={trainingOpen()}>
           <Training chart={ChartPanel} />
+        </Show>
+        {/* Last, over all of it, and within what the camera pictures. */}
+        <Show when={markupOpen()}>
+          <Markup onClose={() => setMarkupOpen(false)} />
         </Show>
       </main>
       <StatusBar />

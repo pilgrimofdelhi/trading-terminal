@@ -1,0 +1,60 @@
+/* Markup (markup/Markup): the layer over the workspace and its floating toolbar. */
+
+/* While marking, everything in the workspace is stacked within it, so the layer is over all of it and under the page's dialogs. */
+main.marking { isolation: isolate; }
+.mk-layer { position: absolute; inset: 0; z-index: 1000; overflow: clip; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.mk-layer svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: hidden; pointer-events: none; }
+.mk-dim { fill: #000; opacity: .58; }
+.mk-text { font-family: var(--font); font-weight: 600; white-space: pre; }
+/* Words with no label behind them: a thin edge of the page's colour, so they read over candles and figures. */
+.mk-text.bare { stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; paint-order: stroke; }
+.mk-frame { fill: none; stroke: var(--primary); stroke-width: 1; stroke-dasharray: 4 3; }
+.mk-handle { fill: var(--surface); stroke: var(--primary); stroke-width: 1.5; }
+.mk-type { position: absolute; display: block; box-sizing: content-box; margin: 0; padding: 0; border: 0; border-radius: 2px; outline: 1px dashed var(--primary); outline-offset: 3px; background: none; font-family: var(--font); font-weight: 600; letter-spacing: normal; resize: none; overflow: hidden; overflow-wrap: anywhere; }
+/* The picture taken by the browser itself (workspace-shot's fallback): what is only for working is hidden from it. */
+:root[data-shooting] [data-noshot], :root[data-shooting] .mk-bar { visibility: hidden; }
+
+.mk-bar { position: fixed; z-index: 46; top: 60px; left: 50%; translate: -50% 0; display: flex; flex-direction: column; gap: 4px; width: max-content; max-width: calc(100vw - 16px); padding: 5px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: 0 8px 28px #0009; }
+.mk-bar.placed { translate: none; }
+.mk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+.mk-style { min-height: 28px; padding-left: 18px; }
+.mk-set { display: flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
+.mk-end { margin-left: auto; }
+.mk-grip { flex: none; align-self: stretch; width: 12px; min-height: 28px; margin-right: -4px; cursor: grab; touch-action: none; background: radial-gradient(circle, var(--dim) 1px, transparent 1.5px) 0 0 / 5px 5px; }
+.mk-grip:active { cursor: grabbing; }
+.mk-b, .mk-w { display: flex; flex: none; align-items: center; justify-content: center; min-width: 28px; height: 28px; border-radius: 5px; color: var(--muted); }
+.mk-w { padding: 0 8px; font-size: .6875rem; white-space: nowrap; }
+.mk-end .mk-w { border: 1px solid var(--border); color: var(--text); }
+.mk-b:hover:not(:disabled), .mk-w:hover:not(:disabled) { color: var(--text); background: var(--surface-3); }
+.mk-b.on, .mk-w.on, .mk-b.on:hover:not(:disabled), .mk-w.on:hover:not(:disabled), .mk-end .mk-done, .mk-end .mk-done:hover:not(:disabled) { color: var(--bg); background: var(--primary); }
+.mk-end { gap: 4px; }
+.mk-end .mk-done { border-color: var(--primary); font-weight: 600; }
+.mk-sw { flex: none; width: 22px; height: 22px; margin: 0 2px; border: 1px solid var(--muted); border-radius: 50%; background: var(--c); }
+.mk-sw.on { outline: 2px solid var(--primary); outline-offset: 1px; }
+.mk-bar .mk-any { width: 26px; height: 22px; margin-left: 4px; border-color: var(--muted); border-radius: 4px; }
+.mk-dot { border-radius: 50%; background: currentColor; }
+.mk-fill { width: 15px; height: 12px; border: 2px solid currentColor; border-radius: 2px; }
+.mk-fill.tint { background: color-mix(in srgb, currentColor 35%, transparent); }
+.mk-fill.solid { background: currentColor; }
+.mk-hint { color: var(--muted); font-size: .6875rem; }
+.mk-found { display: flex; align-items: center; gap: 4px; margin-left: auto; color: var(--muted); font-size: .6875rem; }
+.mk-found .mk-w { border: 1px solid var(--border); color: var(--text); }
+
+/* A finger or a Pencil: targets it can hit. */
+@media (pointer: coarse) {
+  .mk-b, .mk-w { min-width: 40px; height: 40px; }
+  .mk-grip { width: 22px; min-height: 40px; margin-right: 0; }
+  .mk-sw { width: 32px; height: 32px; }
+  .mk-bar .mk-any { width: 38px; height: 32px; }
+  .mk-style { min-height: 40px; padding-left: 0; }
+}
+/* A phone: the bar as wide as the screen, each set of buttons on a line that scrolls sideways. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .mk-bar, .mk-bar.placed { left: 8px !important; right: 8px; top: 44px; width: auto; translate: none; }
+  .mk-bar .mk-set, .mk-style { overflow-x: auto; scrollbar-width: none; }
+  .mk-row > .mk-grip + .mk-set { flex: 1 1 calc(100% - 30px); }
+  .mk-style { flex-wrap: nowrap; padding: 3px; }
+  .mk-style > *, .mk-bar .mk-style .mk-set { flex: none; max-width: none; overflow: visible; }
+  .mk-end { margin-left: 0; }
+  .mk-row { gap: 4px; }
+}
