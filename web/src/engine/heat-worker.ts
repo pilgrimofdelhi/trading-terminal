@@ -15,6 +15,7 @@ import heatUrl from '../wasm/heatmap/heatmap.wasm?url';
 import { COLUMNS, ROWS, SAMPLE_MS, short, viewRuns, type HeatSettings } from '../lib/heatmap';
 import { deflate, HOUR_COLUMNS, inflate, loadHours, prune, saveHour } from './heat-store';
 import { loadWasm } from '../lib/wasm-load';
+import { loadFace } from './face';
 import type { DepthTotals } from '../lib/nse-depth';
 
 /** Rows of a chart's picture (HEIGHT in the Rust). */
@@ -27,6 +28,8 @@ export type HeatIn =
   /** `lut`: the colormap, then bids' and asks' ramps, 256 colours each. */
   | { t: 'set'; id: string; market: string; settings: HeatSettings; lut: Uint32Array; colors: string[]; sides: [string, string]; bg: string; barMs: number; width: number; height: number; dpr: number }
   | { t: 'drop'; id: string }
+  /** The font the figures are written in, empty for the usual; `url`: its file (engine/face). */
+  | { t: 'font'; stack: string; url?: string }
   /** `totals`: an NSE stock's sides in shares (the server's), written at the ends of the book now. */
   | { t: 'col'; market: string; time: number; step: number; mid: number; base: number; sizes: Float32Array; bid: number; reach?: [number, number]; totals?: DepthTotals }
   | { t: 'hover'; id: string; x: number; y: number; grid: number }
@@ -422,7 +425,7 @@ class Chart {
     const foot = this.view?.[8] ?? this.height - TIME_AXIS;
     const all = t.exchange ?? t.held;
     const fmt = (v: number) => Math.round(v).toLocaleString('en-IN');
-    ctx.font = '10px ui-monospace, monospace';
+    ctx.font = `10px ${family}`;
     ctx.textAlign = 'right';
     for (const side of [1, 0]) {
       // The side's far end: its last cell on screen away from the price.
@@ -488,7 +491,7 @@ class Chart {
     if (n === 0) return;
     const o = f64(x!.heat_out(), n * 6);
     const { ctx } = this;
-    ctx.font = '10px ui-monospace, monospace';
+    ctx.font = `10px ${family}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (let i = 0; i < n * 6; i += 6) {
@@ -528,6 +531,8 @@ class Chart {
 }
 
 const charts = new Map<string, Chart>();
+const MONO = 'ui-monospace, monospace';
+let family = MONO;
 /** Aggregated, the prices between which every book is summed now, by tape. */
 const reaches = new Map<string, [number, number]>();
 /** An NSE stock's sides in shares, by market: the server's, with its newest column. */
@@ -552,6 +557,14 @@ function handle(m: HeatIn): void {
     charts.delete(m.id);
     for (const market of new Set([...tapes.keys()].map((k) => k.slice(0, k.lastIndexOf('|'))))) letGo(market);
   } else if (m.t === 'set') charts.get(m.id)?.set(m);
+  else if (m.t === 'font') {
+    // Each chart says it: once is enough.
+    if (family === (m.stack || MONO)) return;
+    family = m.stack || MONO;
+    const redraw = () => charts.forEach((c) => c.draw());
+    redraw();
+    if (m.url) loadFace(m.stack, m.url, redraw);
+  }
   else if (m.t === 'col') {
     const fine = tapeOf(m.market, SAMPLE_MS);
     const before = x!.tape_newest(fine);

@@ -23,6 +23,7 @@ import { bookSource, symbolOf } from '../lib/markets';
 import type { DomPanelState } from '../workspace/model';
 import { doc, marketOf, patchPanel } from '../workspace/store';
 import { MarketButton } from './common';
+import { fontLoads } from '../lib/fonts';
 import { compact, MIN_USD, minLabel, palette, sized, stepDecimals, useCanvas, type Palette } from './flow-canvas';
 import type { DomTrade } from './DomTrade';
 import { message } from './TapePanel';
@@ -510,7 +511,7 @@ export function DomPanel(props: { panel: DomPanelState; trade?: DomTrade; patch?
       return true;
     });
     createEffect(() => {
-      void [props.panel.minUsd, props.panel.unit, props.panel.ticks, props.panel.hidden, props.panel.resetTrades, props.panel.resetProfile, flow(), auto(), Object.values(doc.theme)];
+      void [props.panel.minUsd, props.panel.unit, props.panel.ticks, props.panel.hidden, props.panel.resetTrades, props.panel.resetProfile, flow(), auto(), Object.values(doc.theme), fontLoads()];
       colors = null;
       view.redraw();
     });

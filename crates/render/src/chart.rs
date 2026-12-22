@@ -17,6 +17,7 @@ use tradoor_core::timeframe::Source;
 use crate::color::Color;
 use crate::drawings::{self, Anchor, Dash, DrawingKind, DrawingShape, DrawingStyle, PaneKey, Placed, Profile, MAX_POINTS};
 use crate::footprint;
+use crate::glyphs;
 use crate::geometry::{logical_to_time, ribbon_runs, time_to_logical, visible_slice, RibbonRun};
 use crate::paint::{Align, Baseline, Frame, Rect};
 use crate::scale::{PriceScale, ScaleMode, TimeScale, MIN_BAR_SPACING};
@@ -976,8 +977,6 @@ impl Chart {
         ok
     }
 
-    /// The width of one glyph of the axis font, measured by the backend. Axis
-    /// labels are monospace, so this sizes every label box exactly.
     /// Whether the page draws the mark over this chart (`Legend::mark`) rather than the frame.
     pub fn set_page_mark(&mut self, on: bool) {
         if on != self.page_mark {
@@ -986,6 +985,8 @@ impl Chart {
         }
     }
 
+    /// The width of one figure of the axis font, measured by the backend: what every label box is
+    /// sized by, a character each in monospace, else by its glyphs ([`glyphs`]).
     pub fn set_char_width(&mut self, width: f32) {
         if width > 1.0 {
             self.char_width = width;
@@ -2478,8 +2479,8 @@ impl Chart {
 
         // The highest and lowest of every bar held, for the axis's width: found when the bars change, not each frame.
         let (hi, lo) = *self.extent.get_or_insert_with(|| self.candles.iter().fold((f64::NEG_INFINITY, f64::INFINITY), |(h, l), c| (h.max(c.high), l.min(c.low))));
-        let widest = [self.price_text(hi, 0.0), self.price_text(lo, 0.0), "100.00".to_string()].iter().map(String::len).max().unwrap_or(6);
-        self.axis_width = (widest as f32 * self.char_width + 18.0).max(MIN_AXIS_WIDTH).min(self.width * 0.45);
+        let widest = [self.price_text(hi, 0.0), self.price_text(lo, 0.0), "100.00".to_string()].iter().map(|s| glyphs::cells_or(s, s.len())).fold(0.0, f32::max);
+        self.axis_width = (widest * self.char_width + 18.0).max(MIN_AXIS_WIDTH).min(self.width * 0.45);
         let plot_w = (self.width - self.axis_width).max(10.0);
         let avail = self.time_axis_top();
 
@@ -2733,7 +2734,7 @@ impl Chart {
                 let shape = bar_shape(glyph);
                 let side = (size * 0.85).max(6.0);
                 // A diamond's box a little larger: as much ink as a square's.
-                let (w, h) = if shape == Some(BarShape::Diamond) { (side + 3.0, side + 3.0) } else if shape.is_some() { (side, side) } else { (glyph.chars().count() as f32 * self.char_width * size / t.font_px, size * 1.2) };
+                let (w, h) = if shape == Some(BarShape::Diamond) { (side + 3.0, side + 3.0) } else if shape.is_some() { (side, side) } else { (glyphs::cells(glyph) * self.char_width * size / t.font_px, size * 1.2) };
                 let below = l.place == 5;
                 let x = self.time.x(i as f64) as f32;
                 // Past the candles within its width: its own bar's and its neighbours' lows (or highs).
@@ -2793,7 +2794,7 @@ impl Chart {
         f.clip(Some(price.plot));
         let size = t.font_px - 1.0;
         let lines: Vec<&str> = m.detail.split('\n').collect();
-        let widest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
+        let widest = lines.iter().map(|l| glyphs::cells(l)).fold(0.0, f32::max);
         let (w, h, lead) = (widest * self.char_width * size / t.font_px + 16.0, lines.len() as f32 * size * 1.35 + 8.0, size * 1.35);
         let plot = price.plot;
         // To its left, clear of what the page lays over the chart's right side (the info box, tables); to its
@@ -2949,7 +2950,7 @@ impl Chart {
         let size = t.font_px + 1.0;
         let mark = (size + 4.0).round();
         let row = mark + 4.0;
-        // Monospace glyphs scale with the size, from the axis font's width.
+        // Glyphs scale with the size, from the axis font's width.
         let glyph = self.char_width * size / t.font_px;
         // At the foot of the pane, where the volume is shortest and the
         // candles are not: the feed rises from there rather than sitting
@@ -2981,7 +2982,7 @@ impl Chart {
             let base = if l.long { long } else { short };
             let alpha = (40.0 + 200.0 * fade) as u8;
             let text = format!("{} ${}", if l.long { "LONG" } else { "SHORT" }, format_turnover(l.usd));
-            let width = mark + 4.0 + text.len() as f32 * glyph;
+            let width = mark + 4.0 + glyphs::cells_or(&text, text.len()) * glyph;
             let left = (plot_w - width - 8.0).max(0.0);
             f.rect(left - 4.0, y - row + 1.0, width + 8.0, row - 1.0, t.background.with_alpha((190.0 * fade) as u8));
             f.icon(left + mark / 2.0, y - row / 2.0, mark, alpha, l.mark, Some(price.plot));
@@ -3211,7 +3212,7 @@ impl Chart {
         for l in art.labels.iter().filter(|l| l.place < 5) {
             let size = t.font_px * [0.8, 0.9, 1.0, 1.25][usize::from(l.size.min(3))];
             let lines: Vec<&str> = l.text.split('\n').collect();
-            let widest = lines.iter().map(|s| s.chars().count()).max().unwrap_or(0) as f32;
+            let widest = lines.iter().map(|s| glyphs::cells(s)).fold(0.0, f32::max);
             let (pad_x, pad_y, gap, leading) = (5.0, 3.0, 7.0, size * 1.3);
             let (w, h) = (widest * self.char_width * size / t.font_px + pad_x * 2.0, lines.len() as f32 * leading + pad_y * 2.0);
             let (px, py) = (x(l.x), y(pin(l.y)));
@@ -3325,7 +3326,7 @@ impl Chart {
         let rows = art.cells.iter().map(|c| usize::from(c.row) + 1).max().unwrap_or(0);
         let mut widths = vec![0f32; cols];
         for c in &art.cells {
-            let w = c.text.chars().count() as f32 * self.char_width * size / t.font_px + 14.0;
+            let w = glyphs::cells(&c.text) * self.char_width * size / t.font_px + 14.0;
             widths[usize::from(c.col)] = widths[usize::from(c.col)].max(w);
         }
         let (row_h, margin) = (size * 1.6, 8.0);
@@ -3772,7 +3773,7 @@ impl Chart {
                 let (x0, mut x1) = (self.time.x(l0) as f32, self.time.x(l1) as f32);
                 // A level still in force runs on into the space ahead, as far as its label still fits.
                 if l1 >= last && ahead > 0.0 {
-                    let label = seg.label.len() as f32 * self.char_width * (t.font_px - 1.0) / t.font_px;
+                    let label = glyphs::cells_or(seg.label, seg.label.len()) * self.char_width * (t.font_px - 1.0) / t.font_px;
                     x1 = x1.max((self.time.x(last + ahead) as f32).min(plot_w - label - 9.0));
                 }
                 if x1 < 0.0 || x0 > plot_w {
@@ -3803,7 +3804,7 @@ impl Chart {
                     let y = pane.scale.y(price) as f32;
                     f.circle(x, y, 3.5, color);
                     let size = t.font_px - 1.0;
-                    let (w, h) = (m.text.chars().count() as f32 * self.char_width * size / t.font_px + 10.0, size + 6.0);
+                    let (w, h) = (glyphs::cells(&m.text) * self.char_width * size / t.font_px + 10.0, size + 6.0);
                     let top = if m.above { y - 6.0 - h } else { y + 6.0 };
                     f.rect(x - w / 2.0, top, w, h, color);
                     f.text(x, top + h / 2.0, m.text.clone(), color.ink(), Align::Center, Baseline::Middle, size, None, Some(pane.plot));
@@ -3868,7 +3869,7 @@ impl Chart {
                 // A corporate action is named on a tag; an announcement is a lettered disc.
                 if let Some(word) = EVENT_WORDS[kind] {
                     let px = (t.font_px - 2.0).max(8.0);
-                    let w = word.chars().count() as f32 * px * 0.62 + 8.0;
+                    let w = glyphs::px(word, px, false).unwrap_or(word.chars().count() as f32 * px * 0.62) + 8.0;
                     let h = EVENT_R * 2.0;
                     f.rect(x - w / 2.0, y - h / 2.0, w, h, ink.faded(if on { 255 } else { 220 }));
                     f.text(x, y + 0.5, word, Color::hex(0x0b0d0b), Align::Center, Baseline::Middle, px, None, Some(price.plot));
@@ -4148,7 +4149,7 @@ impl Chart {
         let cross_label = hover_slot.and_then(|slot| Some((slot, self.slot_time(slot)?))).map(|(slot, time)| {
             let monthly = self.timeframe.source().interval == Interval::Mo1;
             let text = ticks::crosshair_label(self.shown_time(time), self.timeframe.source().interval.ms(), monthly);
-            let w = text.len() as f32 * self.char_width + 12.0;
+            let w = glyphs::cells_or(&text, text.len()) * self.char_width + 12.0;
             (self.time.x(slot as f64) as f32, text, w)
         });
         // Under profiles, each one's day where it starts.
@@ -4158,7 +4159,7 @@ impl Chart {
             for profile in &profiles.list {
                 let x = self.time.edge_x(profile.first as f64) as f32;
                 let text = tpo::axis_label(period, self.shown_time(profile.start));
-                let w = text.len() as f32 * self.char_width;
+                let w = glyphs::cells_or(&text, text.len()) * self.char_width;
                 if x < -w || x > plot_w || x < last_right + self.char_width * 2.0 {
                     continue;
                 }
@@ -4239,7 +4240,7 @@ impl Chart {
                 _ => labels.push((labels.last().map_or(*y, |above| y.max(above.0 + line)), label.clone(), *color)),
             }
         }
-        let wide = |label: &str| label.len() as f32 * self.char_width * font / self.theme.font_px;
+        let wide = |label: &str| glyphs::cells_or(label, label.len()) * self.char_width * font / self.theme.font_px;
         let widest = labels.iter().map(|l| wide(&l.1)).fold(0.0, f32::max);
         // One column past the newest bar, drawn back over the bars where the edge is near.
         let newest = self.time.x(self.total_bars().saturating_sub(1) as f64) as f32;
@@ -8256,6 +8257,43 @@ mod tests {
         // Each line a step across the line from the next: down its own face, not down the screen.
         let (dx, dy) = (lines[1].x - lines[0].x, lines[1].y - lines[0].y);
         assert!((dx - -dir.1 * 14.0).abs() < 0.01 && (dy - dir.0 * 14.0).abs() < 0.01, "({dx}, {dy}) for {dir:?}");
+    }
+
+    /// A chart's price axis, crosshair tag and time label in the font `measure` gives, all it draws besides.
+    fn drawn_in(measure: Option<glyphs::Measure>) -> (f32, String) {
+        let mut c = chart();
+        glyphs::set(measure, false);
+        c.set_char_width(6.6);
+        c.pointer_move(300.0, 200.0);
+        let f = c.render(1_800_000_000_000);
+        let all = format!("{:?}", f.texts);
+        let w = c.axis_width;
+        glyphs::set(None, false);
+        (w, all)
+    }
+
+    #[test]
+    fn a_font_of_even_glyphs_draws_the_chart_as_the_monospace_does_and_a_proportional_one_fits_its_own() {
+        let mono = drawn_in(None);
+        let even = drawn_in(Some(Box::new(|_, _| 0.5)));
+        assert!((mono.0 - even.0).abs() < 1e-3);
+        assert_eq!(mono.1, even.1, "the same texts in the same places");
+        // Points and commas half a figure wide, as a sans has them: the axis no wider than its prices.
+        let sans = drawn_in(Some(Box::new(|c, _| if matches!(c, '.' | ',') { 0.3 } else { 0.6 })));
+        assert!(sans.0 <= mono.0);
+        // Its words by their own width, whatever their count.
+        glyphs::set(Some(Box::new(|c, _| if c == 'i' { 0.3 } else { 0.6 })), false);
+        assert_eq!((glyphs::cells("iiii"), glyphs::cells("0000")), (2.0, 4.0));
+        let mut c = chart();
+        let mut note = DrawingShape::new(Some(5), DrawingKind::Text, vec![Anchor { time: c.times[400], price: c.panes[0].scale.price(200.0) }]);
+        note.label = Some("iiiiiiiiii".into());
+        note.style = DrawingStyle::from_pairs([("textSize", "20")]);
+        c.set_drawings(vec![note]);
+        c.render(1_800_000_000_000);
+        // Ten of six pixels: picked on them, and not where the monospace's twelve would end.
+        let x = c.time.x(400.0) as f32 + 6.0;
+        assert_eq!((c.drawing_at(x + 55.0, 188.0), c.drawing_at(x + 95.0, 188.0)), (Some(5), None));
+        glyphs::set(None, false);
     }
 
     #[test]

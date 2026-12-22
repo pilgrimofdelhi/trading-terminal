@@ -72,6 +72,9 @@
  *   lines (a pixel diff against the chart without it), and dragged by a word
  *   on its second line.
  *
+ * - Terminal font: Settings → Themes → Font; a sans changes the page's and the chart's text, prices stay in
+ *   columns, a reload keeps it, and Monospace again gives the chart back to the pixel.
+ *
  * - Scale risk by market regime: the switch is the server's (`regimeScale` in
  *   /api/trade/settings). A switch this browser kept on before is moved there
  *   once and the local copy cleared; turned off and on in the Regime panel, it
@@ -2791,11 +2794,74 @@ async function markup(browser) {
   await context.close();
 }
 
+/**
+ * Settings → Themes → Font: each option in its own face, the files fetched only
+ * then; Inter picked changes the page and the chart at once, prices of as many
+ * figures are as wide as each other, a reload keeps it, fetching only its file;
+ * Monospace again gives the chart back to the pixel.
+ */
+async function terminalFont(browser) {
+  const files = [];
+  const { context, page, errors } = await open(browser, { ...CHART, legendShut: false, studies: 'fx-tradoor.emaribbon,rsi:14' }, async () => null, undefined, (c) => {
+    c.on('request', (r) => { if (r.url().includes('/fonts/ui/')) files.push(r.url().split('/').pop()); });
+  });
+  await page.waitForTimeout(2000);
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  // The chart's own pixels alone: the time axis, no page elements over it, no countdown in it.
+  const axes = async () => {
+    await page.mouse.move(5, 5);
+    await page.waitForTimeout(700);
+    const box = await canvas.boundingBox();
+    return (await page.screenshot({ clip: { x: box.x + 60, y: box.y + box.height - 22, width: box.width - 60, height: 22 } })).toString('base64');
+  };
+  const family = () => page.evaluate(() => getComputedStyle(document.body).fontFamily);
+  const pick = async (id, see) => {
+    await page.locator('.item.icon[data-tip="Settings and colours"]').first().click();
+    await page.locator('.set-nav button', { hasText: 'Themes' }).first().click();
+    await page.waitForSelector('.font-card');
+    await page.waitForTimeout(500);
+    const seen = await see?.();
+    await page.locator(`.font-card[data-font="${id}"]`).click();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(1500);
+    return seen;
+  };
+  const [mono, monoFamily] = [await axes(), await family()];
+  check('font: the usual one is monospace, nothing fetched for it', /monospace$/.test(monoFamily) && files.length === 0, `${monoFamily} ${files}`);
+  const faces = await pick('inter', () => page.evaluate(() => [...document.querySelectorAll('.font-card')].map((c) => getComputedStyle(c).fontFamily.split(',')[0])));
+  check('font: six to pick from, each in its own face', faces.length === 6 && new Set(faces).size === 6, faces.join(' '));
+  const inter = await axes();
+  check('font: Inter picked, the page and the chart change at once', (await family()).startsWith('StonkyInter') && inter !== mono);
+  // Everything drawn in it, but scripts' source; figures of one width, regular and bold.
+  const strays = await page.evaluate(() => [...new Set([...document.querySelectorAll('body *')].filter((e) => e.checkVisibility() && [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim()) && !getComputedStyle(e).fontFamily.startsWith('StonkyInter')).map((e) => `${e.tagName}.${e.className}`))]);
+  check('font: no text left in another font', strays.length === 0, strays.slice(0, 5).join(' '));
+  const widths = await page.evaluate(() => {
+    const e = document.body.appendChild(document.createElement('span'));
+    e.style.cssText = 'position:fixed;white-space:nowrap';
+    const w = (t, weight) => { e.textContent = t; e.style.fontWeight = weight; return e.getBoundingClientRect().width; };
+    const out = [400, 700].map((k) => Math.max(...['1,111.11', '0,808.08', '7,474.94'].map((t) => Math.abs(w(t, k) - w('8,888.88', k)))));
+    const real = w('iiii', 400) < w('WWWW', 400) / 2;
+    e.remove();
+    return { out, real };
+  });
+  check('font: prices keep their columns, words their own widths', widths.out.every((d) => d < 0.02) && widths.real, JSON.stringify(widths));
+  files.length = 0;
+  await page.reload();
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  await page.waitForTimeout(3500);
+  check('font: kept after a reload, its own file alone fetched', (await family()).startsWith('StonkyInter') && files.length > 0 && files.every((f) => f === 'Inter.woff2'), files.join());
+  check('font: the chart is drawn the same after the reload', (await axes()) === inter);
+  await pick('mono');
+  check('font: Monospace again, the page and the chart as they were', (await family()) === monoFamily && (await axes()) === mono);
+  check('font: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['settings windows', settingsWindows]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['settings windows', settingsWindows], ['terminal font', terminalFont]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

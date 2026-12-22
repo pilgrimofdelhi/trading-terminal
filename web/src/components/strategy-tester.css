@@ -69,7 +69,7 @@
 .bt-operand { display: inline-flex; align-items: center; gap: 3px; }
 .bt .bt-operand input.bt-num { width: 52px; }
 .bt-code { display: flex; flex-direction: column; gap: 4px; }
-.bt-src { box-sizing: border-box; width: 100%; min-height: 150px; padding: 6px 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: .75rem/1.5 var(--font); resize: vertical; tab-size: 2; }
+.bt-src { box-sizing: border-box; width: 100%; min-height: 150px; padding: 6px 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: .75rem/1.5 var(--mono); resize: vertical; tab-size: 2; }
 .bt-check-line { min-height: 16px; }
 .bt-inputs { margin-top: 4px; }
 

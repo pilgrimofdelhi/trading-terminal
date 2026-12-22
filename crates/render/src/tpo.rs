@@ -17,6 +17,7 @@ use tradoor_core::time::{civil, london, new_york, weekday, DAY, HOUR, MINUTE};
 use tradoor_core::{Candle, ChartTimeframe};
 
 use crate::color::Color;
+use crate::glyphs;
 use crate::footprint;
 use crate::paint::{Align, Baseline, Frame, Rect};
 use crate::theme::Theme;
@@ -1320,7 +1321,7 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
         // Named just under the line, at its far end.
         // Whole or not at all: never cut at the chart's left edge, over its legend.
         let label = |f: &mut Frame, right: f32, y: f32, name: &str, color: Color| {
-            let width = name.len() as f32 * glyph + 6.0;
+            let width = glyphs::cells_or(name, name.len()) * glyph + 6.0;
             if text && right - x0 >= width && right >= width {
                 f.text(right - 2.0, y + 2.0, name, color, Align::Right, Baseline::Top, label_size, None, Some(v.plot));
             }
@@ -1401,7 +1402,7 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
             if text && (v.plot.y..=v.plot.bottom()).contains(&y) {
                 let from = (lo..=hi).map(row_end).fold(x0, f32::max) + 4.0;
                 let name = format!("{kind} {}–{} ({})", price(p.grid_low + lo as f64 * p.row_size), price(p.grid_low + (hi + 1) as f64 * p.row_size), hi - lo + 1);
-                if slot_end - from >= name.len() as f32 * glyph * 0.9 && from >= 0.0 {
+                if slot_end - from >= glyphs::cells_or(&name, name.len()) * glyph * 0.9 && from >= 0.0 {
                     f.text(from, y, name, color, Align::Left, Baseline::Middle, label_size, None, Some(v.plot));
                 }
             }
@@ -1447,7 +1448,7 @@ pub fn paint(f: &mut Frame, v: &View, p: &Profiles, s: &Settings) -> Vec<Tag> {
                 }
             }
             // All of it or none, on a profile too narrow to hold its longest line.
-            let widest = lines.iter().map(|(l, _)| l.len()).max().unwrap_or(0) as f32;
+            let widest = lines.iter().map(|(l, _)| glyphs::cells_or(l, l.len())).fold(0.0, f32::max);
             // Room up to the next profile, or the chart's edge after the last.
             let room = p.list.get(k + 1).map_or(plot_w, |q| (v.edge_x)(q.first as f64)) - x0;
             if widest * glyph <= room || !(s.stats || s.day_type) {

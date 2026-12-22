@@ -260,10 +260,12 @@ impl ChartEngine {
     }
 
     pub fn set_theme_value(&mut self, key: &str, value: &str) -> bool {
-        let ok = self.chart.set_theme_value(key, value);
-        // Bold text is wider: the layout's character width is measured again either way.
-        if ok && (key == "fontPx" || key == "fontBold") {
+        let family = (key == "font").then_some(value);
+        let ok = family.is_some() || self.chart.set_theme_value(key, value);
+        // Another font, or bold, is wider or narrower: the layout's character width is measured again either way.
+        if ok && (family.is_some() || key == "fontPx" || key == "fontBold") {
             self.text.bold = self.chart.theme().font_bold;
+            text::set_family(family, self.text.bold);
             let width = self.text.char_width(self.chart.theme().font_px);
             self.chart.set_char_width(width);
         }

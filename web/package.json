@@ -8,7 +8,7 @@
     "build": "deno run --allow-read=.. --allow-write=public/logos logos.ts && vite build",
     "preview": "vite preview",
     "check": "tsc --noEmit",
-    "test": "deno test --quiet --allow-read=src/wasm",
+    "test": "deno test --quiet --allow-read=src/wasm,src/styles.css,public/fonts/ui",
     "size": "size-limit"
   },
   "size-limit": [

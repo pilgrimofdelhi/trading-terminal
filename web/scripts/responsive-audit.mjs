@@ -14,6 +14,7 @@
  * Options: --base URL (default http://127.0.0.1:4173), --out DIR,
  * --only stock360,watchlist (panel ids or variant names), --no-shots,
  * --no-app (panels only), --no-panels (whole-app screens and dialogs only),
+ * --font inter (the terminal in another font, an id of src/lib/fonts.ts),
  * --jobs N (pages at once, default 4), --screens 1280x800,mobile-390x844 (the whole app's screens).
  * The report is DIR/report.json and DIR/report.txt; exit code 1 when issues remain.
  * All `/api` calls are answered by scripts/audit-mocks.mjs.
@@ -39,6 +40,7 @@ const opt = (name, fallback) => {
 };
 const BASE = opt('base', 'http://127.0.0.1:4173/');
 const OUT = opt('out', '/tmp/responsive-audit');
+const FONT = opt('font', '');
 const ONLY = opt('only', '')
   .split(',')
   .filter(Boolean);
@@ -130,6 +132,7 @@ function workspaceWith({ _doc, ...panel }) {
     panels: { 'p-audit': { link: 'green', market: MOCK_STOCK, timeframe: '1d', ...panel } },
     links: { green: { market: MOCK_STOCK, timeframe: '1d' } },
     ownTimeframes: true,
+    ...(FONT ? { theme: { 'ui.font': FONT } } : {}),
   };
 }
 

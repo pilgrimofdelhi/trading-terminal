@@ -16,6 +16,7 @@ import { catalog, type Product } from '../lib/api';
 import { useDismiss } from '../lib/dismiss';
 import { parseMarket, venueLabel, VENUES, type Venue } from '../lib/markets';
 import { resolveOther } from '../lib/other-markets';
+import { fontOf } from '../lib/fonts';
 import { CHART_THEME } from '../lib/theme';
 import { recorderSettings } from '../lib/fp-settings';
 import { doc, marketOf, patchPanel, timeframeOf } from '../workspace/store';
@@ -359,6 +360,10 @@ export function Heatmap(own: HeatmapProps) {
   };
   // Kept in this browser as long as Settings, General keeps footprints.
   createEffect(() => post({ t: 'keep', ...recorderSettings() }));
+  createEffect(() => {
+    const { stack, url } = fontOf(doc.theme);
+    post({ t: 'font', stack, url });
+  });
   createEffect(() => {
     if (!index() && !bse()) onCleanup(record(markets()));
   });

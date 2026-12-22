@@ -13,6 +13,7 @@ pub mod drawings;
 pub mod footprint;
 pub mod freehand;
 pub mod geometry;
+pub mod glyphs;
 pub mod paint;
 pub mod panes;
 pub mod plots;

@@ -42,7 +42,9 @@
   --on-danger: color(from var(--danger) srgb var(--bw) var(--bw) var(--bw));
   /* An alert's own green (the toasts, an active alert). */
   --alert: #22ab94;
-  --font: ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  --mono: ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  /* The font of everything, a picked one set over it by App (lib/fonts); scripts' source stays in --mono. */
+  --font: var(--mono);
   color-scheme: var(--scheme, dark);
 }
 /* On white the shades between are mixed nearer the text: a third of it was a grey too faint to read. */
@@ -50,6 +52,12 @@
   --muted: color-mix(in oklab, var(--text) 75%, var(--surface));
   --dim: color-mix(in oklab, var(--text) 58%, var(--surface));
 }
+
+/* The fonts Settings offers (lib/fonts), fetched once one is used: its previews, or everything in it. Figures of one width in each. */
+@font-face { font-family: StonkyInter; src: url(/fonts/ui/Inter.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: StonkyRoboto; src: url(/fonts/ui/Roboto.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: StonkyPlex; src: url(/fonts/ui/IBMPlexSans.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: StonkyJetBrains; src: url(/fonts/ui/JetBrainsMono.woff2) format('woff2'); font-weight: 400 700; font-display: swap; }
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
@@ -62,6 +70,7 @@ body {
   background: var(--bg);
   color: var(--text);
   font: .75rem/1.35 var(--font);
+  font-variant-numeric: tabular-nums;
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
 }
@@ -322,6 +331,9 @@ button:has(> svg) > span, .venue-name, .sig-score .div { text-box: trim-both cap
 .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-bottom: 14px; }
 .theme-card { display: grid; gap: 4px; padding: 6px; border: 1px solid var(--border); background: var(--surface-2); text-align: left; }
 .theme-card:hover { border-color: var(--muted); }
+.theme-card.font-card { gap: 2px; padding: 8px 10px; }
+.font-card .theme-name { font-size: .9375rem; }
+.font-card .font-try { font-size: .75rem; white-space: nowrap; overflow: hidden; }
 .theme-card.on { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
 .theme-preview { position: relative; display: flex; align-items: flex-end; gap: 4px; height: 56px; padding: 6px 8px 10px; border: 1px solid; overflow: hidden; }
 .theme-preview i { flex: 1; min-height: 4px; }
@@ -2147,7 +2159,7 @@ table.venues tr.off td { color: var(--dim); }
 .fx-none { margin: 2px 12px 4px; color: var(--dim); font-size: .65625rem; line-height: 1.5; }
 .fx-main { display: flex; flex-direction: column; flex: 1; min-width: 0; padding: 10px 12px; gap: 8px; }
 .fx-name { width: 100%; font-size: .78125rem; }
-.fx-code { display: flex; flex: 1; min-height: 160px; border: 1px solid var(--border); background: var(--bg); }
+.fx-code { font-family: var(--mono); display: flex; flex: 1; min-height: 160px; border: 1px solid var(--border); background: var(--bg); }
 .fx-gutter { display: flex; flex-direction: column; flex: none; padding: 8px 6px 8px 8px; overflow: hidden; color: var(--dim); font-size: .75rem; line-height: 18px; text-align: right; user-select: none; border-right: 1px solid var(--border); }
 .fx-gutter .bad { color: var(--bear); font-weight: 700; }
 .fx-text { flex: 1; min-width: 0; padding: 8px 10px; border: 0; outline: 0; resize: none; background: none; color: var(--text); font: inherit; font-size: .75rem; line-height: 18px; white-space: pre; overflow: auto; tab-size: 2; caret-color: var(--primary); }
@@ -2194,7 +2206,7 @@ table.venues tr.off td { color: var(--dim); }
 .fx-help summary { color: var(--dim); cursor: pointer; }
 .fx-help summary a { color: #8fd3ff; white-space: nowrap; }
 .fx-help p { margin: 6px 0; line-height: 1.55; }
-.fx-help code, .fx-source { font: inherit; color: var(--text); }
+.fx-help code, .fx-source { font: inherit; font-family: var(--mono); color: var(--text); }
 .fx-unsaved { font-size: .65625rem; margin-right: 6px; }
 .fx-source { margin: 8px 0; padding: 8px 10px; max-height: 320px; overflow: auto; border: 1px solid var(--border); background: var(--bg); font-size: .6875rem; line-height: 1.55; white-space: pre; }
 .picker .ind-about { display: flex; align-items: center; gap: 10px; }

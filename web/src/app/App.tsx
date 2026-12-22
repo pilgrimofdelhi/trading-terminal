@@ -13,6 +13,7 @@ import { deviceZone, formatClock, LOCAL_ZONE, offsetMinutes, timeZone, zoneLabel
 import { useDismiss } from '../lib/dismiss';
 import { Icon } from '../lib/icons';
 import { tabTitle } from '../lib/tab-title';
+import { applyFont, fontOf } from '../lib/fonts';
 import { CHART_THEME, FONT_BOLD, INK_THEME, FONT_PX, SCHEME, studyTones, TEXT_SCALE, UI_THEME } from '../lib/theme';
 import { contrastLib } from '../lib/contrast-lazy';
 import { allTimeframes, stepTimeframe, tfLabel, tfName } from '../lib/timeframes';
@@ -372,6 +373,12 @@ function applyTheme(): void {
   });
   createEffect(() => send({ t: 'theme', key: FONT_PX.name, value: doc.theme[FONT_PX.name] ?? FONT_PX.value }));
   createEffect(() => send({ t: 'theme', key: FONT_BOLD.name, value: doc.theme[FONT_BOLD.name] ?? FONT_BOLD.value }));
+  // The font: the page's own, and the charts', whose worker loads its file for itself.
+  createEffect(() => {
+    const font = fontOf(doc.theme);
+    applyFont(font);
+    send({ t: 'theme', key: 'font', value: font.stack, url: font.url });
+  });
   // The page's text: its size from the root (every size in the CSS is in rem), bold from an attribute.
   createEffect(() => {
     const root = document.documentElement;

@@ -17,6 +17,7 @@ import { formatDateTime } from '../lib/timezone';
 import { LIQMAP_SPANS, LIQMAP_WINDOWS, type LiqMapPanelState } from '../workspace/model';
 import { marketOf, patchPanel } from '../workspace/store';
 import { MarketButton } from './common';
+import { fontLoads } from '../lib/fonts';
 import { palette, stepDecimals } from './flow-canvas';
 import { tl, tlf } from '../lib/i18n';
 
@@ -112,6 +113,7 @@ export function LiqMapPanel(props: { panel: LiqMapPanelState }) {
     stacks();
     hover();
     decimals();
+    fontLoads();
     draw();
   });
 

@@ -22,6 +22,7 @@ import { formatClock } from '../lib/timezone';
 import type { TapePanelState } from '../workspace/model';
 import { doc, marketOf, patchPanel } from '../workspace/store';
 import { MarketButton } from './common';
+import { fontLoads } from '../lib/fonts';
 import { compact, MIN_USD, minLabel, palette, stepDecimals, useCanvas, type Palette } from './flow-canvas';
 import { tl, tlf } from '../lib/i18n';
 
@@ -241,7 +242,7 @@ export function TapePanel(props: { panel: TapePanelState }) {
     });
     // A new filter, unit, market or theme: drawn at once, the colours read again.
     createEffect(() => {
-      void [props.panel.minUsd, props.panel.unit, flow(), merge(), paused(), Object.values(doc.theme)];
+      void [props.panel.minUsd, props.panel.unit, flow(), merge(), paused(), Object.values(doc.theme), fontLoads()];
       colors = null;
       view.redraw();
     });

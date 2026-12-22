@@ -26,6 +26,7 @@ import { coinOf, oiVenues, OpenInterestFeed } from './open-interest';
 import { liqQuery } from './liq-levels';
 import { setIndexAuth } from './index-auth';
 import { StreamHub, type KlineMsg, type SocketState, type StreamListener, type StreamMsg } from './streams';
+import { loadFace } from './face';
 import { onWake } from './reach';
 import { LevelFeed } from './vwap-levels';
 import { describeFormula, formulaModule, formulaReady, runFormula, type FormulaBars } from './formula';
@@ -1765,6 +1766,8 @@ function handle(msg: ToWorker): void {
       if ((!slot.heat || msg.key !== 'background') && !(msg.key in slot.look)) slot.engine.set_theme_value(msg.key, msg.value);
       slot.markMeta();
     }
+    // Its face in, the font set again is measured and drawn anew: whichever is asked for by then.
+    if (msg.url) loadFace(msg.value, msg.url, () => handle({ t: 'theme', key: 'font', value: theme.get('font')! }));
     return;
   }
   if (msg.t === 'create') {
