@@ -1385,6 +1385,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** `pane`: the study pane it was drawn in, kept in its style; none for the candles. */
   const createDrawing = (kind: string, points: DrawingPoint[], label?: string, pane?: string, look = kind) => saveDrawing({ kind, points, label, style: pane ? { ...defaultStyle(look), pane } : defaultStyle(look) });
 
+  /** How many times each drawing has been changed here: only the last change's answer is shown. */
+  const changeTurn = new Map<number, number>();
   /** `previous`: what the change replaces, when the list already shows it (a dialog's preview). */
   async function changeDrawing(drawingId: number, patch: DrawingChange, record = true, previous?: DrawingChange): Promise<void> {
     const m = market();
@@ -1395,9 +1397,13 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     if (record) history.record({ kind: 'change', ref: history.ref(drawingId), before: previous ?? before(current, patch), after: patch });
     setDrawings((list) => list.map((d) => (d.id === drawingId ? { ...d, ...patch } : d)));
     if (drawingId < 0) return; // still being created; its own request carries the points
+    const turn = (changeTurn.get(drawingId) ?? 0) + 1;
+    changeTurn.set(drawingId, turn);
     try {
       const { drawing } = await api.updateDrawing(drawingId, patch);
       setDrawError(null);
+      // Changed again since (dragged twice, quickly): this answer is of before that, and would put it back.
+      if (changeTurn.get(drawingId) !== turn) return;
       if (onSameChart(m, kind)) setDrawings((list) => list.map((d) => (d.id === drawingId ? drawing : d)));
       tellCharts(m, kind, { saved: drawing });
     } catch (e) {

@@ -2051,6 +2051,15 @@ impl Chart {
         if self.selected.is_some_and(|id| !shapes.iter().any(|s| s.id == Some(id))) {
             self.selected = None;
         }
+        // One being dragged stays under the pointer: the page sends the list again for anything on it (a position's
+        // line with every price), with this one still where the drag began.
+        if let Drag::Shape { id, moved: true, .. } | Drag::Anchor { id, moved: true, .. } = self.drag {
+            if let (Some(d), Some(new)) = (self.drawings.iter().find(|d| d.id == Some(id)), shapes.iter_mut().find(|s| s.id == Some(id))) {
+                if d.points.len() == new.points.len() {
+                    new.points = d.points.clone();
+                }
+            }
+        }
         self.drawings = shapes;
         self.touch();
     }
@@ -5097,6 +5106,11 @@ impl Chart {
         Some((id, hit))
     }
 
+    /// A text has one point: taken by it or by its words, it moves as a whole, free of the magnet.
+    fn is_text(&self, id: i64) -> bool {
+        self.drawings.iter().any(|d| d.id == Some(id) && d.kind == DrawingKind::Text)
+    }
+
     /// The drawing a drag from here moves without its being picked first, as in TradingView: the one
     /// under the pointer, and the handle of it there. Not for a finger, which pans past drawings
     /// and picks with a tap; not the page's own shapes (an order's or a position's lines, whose move is a
@@ -5108,7 +5122,7 @@ impl Chart {
         let id = self.drawing_at(x, y).filter(|id| *id > PAGE_SHAPES && self.selected != Some(*id))?;
         let shape = self.drawings.iter().find(|d| d.id == Some(id))?;
         let placed = self.place(shape, false)?;
-        let handle = drawings::handles(&placed).iter().position(|p| (p.0 - x).hypot(p.1 - y) <= HANDLE_HIT).filter(|_| shape.kind != DrawingKind::Brush);
+        let handle = drawings::handles(&placed).iter().position(|p| (p.0 - x).hypot(p.1 - y) <= HANDLE_HIT).filter(|_| !matches!(shape.kind, DrawingKind::Brush | DrawingKind::Text));
         if handle.is_none() {
             const GRID: (usize, usize) = (12, 8);
             let at = |i: usize, n: usize, from: f32, len: f32| from + len * (i as f32 + 0.5) / n as f32;
@@ -5493,7 +5507,7 @@ impl Chart {
             // line likewise: picked by a click, and only then dragged — a line
             // across the chart is easily caught by a press meant for the chart.
             Zone::Plot(p) if free => {
-                if let Some((id, index)) = self.handle_at(x, y) {
+                if let Some((id, index)) = self.handle_at(x, y).filter(|(id, _)| !self.is_text(*id)) {
                     Drag::Anchor { id, index, moved: false }
                 } else if let Some((id, _)) = self.alert_at(x, y).filter(|(id, _)| p == 0 && grab_alerts && self.selected_alert == Some(*id)) {
                     Drag::Alert { id, moved: false }
@@ -8403,6 +8417,38 @@ mod tests {
         c.set_drawings(vec![note]);
         c.render(1_800_000_000_000);
         assert_eq!(c.drawing_at(wx, wy), None);
+    }
+
+    #[test]
+    fn a_text_dragged_stays_under_the_pointer_whatever_the_page_sends_and_no_magnet_takes_it() {
+        for by_handle in [false, true] {
+            let mut c = chart();
+            c.set_magnet(Magnet::Strong);
+            let at = Anchor { time: c.times[400], price: c.panes[0].scale.price(200.0) };
+            let x = c.time.x(400.0) as f32;
+            let mut note = DrawingShape::new(Some(5), DrawingKind::Text, vec![at]);
+            note.label = Some("Breakout".into());
+            note.style = DrawingStyle::from_pairs([("textSize", "14")]);
+            c.set_drawings(vec![note.clone()]);
+            c.render(1_800_000_000_000);
+            let (px, py) = if by_handle { (x, 200.0) } else { (x + 30.0, 193.0) };
+            c.select(Some(5));
+            c.pointer_down(px, py, 0);
+            for i in 1..=10 {
+                c.pointer_move(px + 6.0 * i as f32, py - 9.0 * i as f32);
+                // A price ticks: the page sends the list as it had it.
+                c.set_drawings(vec![note.clone()]);
+                let p = c.drawings[0].points[0];
+                let y = c.panes[0].scale.y(p.price) as f32;
+                assert!((y - (200.0 - 9.0 * i as f32)).abs() < 0.5, "step {i}, by handle {by_handle}: at {y}");
+            }
+            c.pointer_up(px + 60.0, py - 90.0);
+            let Some(Event::DrawingChanged { id: 5, points }) = c.take_events().into_iter().find(|e| matches!(e, Event::DrawingChanged { .. })) else { panic!("no move") };
+            assert!((c.panes[0].scale.y(points[0].price) as f32 - 110.0).abs() < 0.5, "dropped where it was let go");
+            // Let go, the page's list is its own again (an undo moves it back).
+            c.set_drawings(vec![note.clone()]);
+            assert_eq!(c.drawings[0].points[0].price, at.price);
+        }
     }
 
     #[test]

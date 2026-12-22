@@ -1556,6 +1556,25 @@ async function drawingText(browser) {
   await drag();
   const moved = store.list.find((d) => d.kind === 'text');
   check('drawing text: dragged by its words, its anchor moves right', !!moved && moved.points[0].time > anchor.time, JSON.stringify({ was: anchor, now: moved?.points[0] }));
+  // Taken by its own point, under the strongest magnet: it goes up as far as the pointer does, not back onto a candle, and down again.
+  await page.keyboard.press('Alt+KeyG');
+  await page.keyboard.press('Alt+KeyG');
+  const strong = await page.evaluate(() => localStorage.getItem('tradoor:magnet'));
+  const price = () => store.list.find((d) => d.kind === 'text').points[0].price;
+  const lift = async (y0, y1) => {
+    await page.mouse.move(tx + 100, y0);
+    await page.mouse.down();
+    await page.mouse.move(tx + 100, y1, { steps: 12 });
+    await page.mouse.up();
+    await page.waitForTimeout(700);
+    return price();
+  };
+  const from = price();
+  const y0t = ty + 20;
+  const [half, full] = [await lift(y0t, y0t - 60), await lift(y0t - 60, y0t - 120)];
+  const home = await lift(y0t - 120, y0t);
+  check('drawing text: under a strong magnet it still goes where it is dragged', strong === 'strong' && half > from && Math.abs((full - from) / (half - from) - 2) < 0.05 && Math.abs(home - from) < Math.abs(half - from) * 0.05, JSON.stringify({ strong, from, half, full, home }));
+  await page.keyboard.press('Alt+KeyG');
   // Locked from its toolbar: a drag leaves it where it is.
   const lock = page.locator('.chartcol button.lock[aria-pressed]').first();
   await page.mouse.click(wx + 100, wy + 20);
