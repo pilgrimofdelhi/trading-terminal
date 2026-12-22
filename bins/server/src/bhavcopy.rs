@@ -341,8 +341,17 @@ impl GroupIndices {
     }
 }
 
-/// Raised whenever a rebuild would work out something new.
-const BUILT_WITH: u32 = 16;
+/// Raised whenever a rebuild would work out something new; a screen added or
+/// reworded needs no raise (`built_with`).
+const BUILT_WITH: u32 = 17;
+
+/// `BUILT_WITH` and the screens' ids, names and rules as one number (FNV-1a, the
+/// same in every build): a new screen has the stocks built again when the server
+/// starts, not at the next day's file.
+fn built_with() -> u32 {
+    let words = tradoor_screens::RULES.iter().flat_map(|r| [r.0, r.1, r.2, r.3]);
+    words.flat_map(|w| w.bytes().chain([0])).chain(BUILT_WITH.to_le_bytes()).fold(0x811c_9dc5, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+}
 
 /// A stock's joined days and the generations they were built on (`Bhavcopy::bars_joined`).
 type Joined = (u64, u64, Arc<TickCandles>);
@@ -571,7 +580,7 @@ impl Bhavcopy {
             };
             // A split or bonus newly known (a PR file read, or NSE's stocks built anew for BSE's).
             let actions_new = !pr_backfilling && listing.actions_seen != known_signature(&self.known_actions());
-            self.kept_days().len() != listing.days || listing.built_with != BUILT_WITH || !analysed || actions_new
+            self.kept_days().len() != listing.days || listing.built_with != built_with() || !analysed || actions_new
         };
         if fresh > 0 || stale {
             self.rebuild_now().await?;
@@ -1293,7 +1302,7 @@ impl Bhavcopy {
         stocks.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         let mut groups: Vec<GroupRef> = indexing.names.into_iter().map(|(symbol, (name, kind))| GroupRef { symbol, name, kind: kind.to_string() }).collect();
         groups.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-        let listing = Listing { newest, days: days.len(), stocks, built_with: BUILT_WITH, groups, actions_seen, provisional };
+        let listing = Listing { newest, days: days.len(), stocks, built_with: built_with(), groups, actions_seen, provisional };
         let tmp = self.raw.join("stocks.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec(&listing)?)?;
         std::fs::rename(&tmp, self.raw.join("stocks.json"))?;
