@@ -1961,6 +1961,15 @@ mod event_tests {
     }
 }
 
+/// `GET /api/isins`: each listed stock's symbol here by its ISIN, NSE's and BSE's: for a
+/// broker's file read in the browser, whose old names (a company renamed since) are only
+/// found by ISIN. Public, and the whole list, so the server is not told which are asked for.
+pub async fn isins(State(state): State<AppState>) -> Response {
+    let of = |exch| state.indices.exchange(exch).map(|b| b.maps().0).unwrap_or_default();
+    let body = serde_json::json!({ "nse": of(crate::bhavcopy::Exch::Nse), "bse": of(crate::bhavcopy::Exch::Bse) });
+    ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "public, max-age=3600")], body.to_string()).into_response()
+}
+
 /// `GET /api/sectors?exchange=nse`: every sector's, industry's and theme's day (sectors.rs).
 pub async fn sectors(State(state): State<AppState>, Query(ask): Query<ExchangeAsk>, headers: HeaderMap) -> ApiResult<Response> {
     let stocks = stocks_of(&state, &ask)?;

@@ -628,7 +628,7 @@ async fn the_api_is_the_owner_s_alone_and_exports_csv() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let http = reqwest::Client::new();
     let url = |p: &str| format!("http://{addr}/api/journal{p}");
-    for p in ["/trades", "/trades/paper-20261214-AAA-1", "/stats", "/export.csv"] {
+    for p in ["/trades", "/trades/paper-20261214-AAA-1", "/fills?market=index:AAA_NS", "/stats", "/export.csv"] {
         assert_eq!(http.get(url(p)).send().await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED, "{p}");
         assert_eq!(http.get(url(p)).header("x-who", "other").send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN, "{p}");
         assert_eq!(http.get(url(p)).header("x-who", "owner").send().await.unwrap().status(), reqwest::StatusCode::OK, "{p}");
@@ -643,6 +643,21 @@ async fn the_api_is_the_owner_s_alone_and_exports_csv() {
     assert!(v["options"]["templates"].as_array().unwrap().contains(&json!("Manual")));
     let v: Value = http.get(url("/trades?limit=1&page=2&template=PDH%20breakout")).header("x-who", "owner").send().await.unwrap().text().await.unwrap().parse().unwrap();
     assert_eq!((v["total"].clone(), v["trades"].as_array().unwrap().len()), (json!(1), 0));
+    // Each execution on one stock, the same on BSE's chart; no other stock's.
+    let ask = |m: &str| http.get(url(&format!("/fills?market={m}"))).header("x-who", "owner").send();
+    let res = ask("index:AAA_NS").await.unwrap();
+    assert_eq!(res.headers()["cache-control"], "private, no-store");
+    let v: Value = res.text().await.unwrap().parse().unwrap();
+    let rec = r.record("paper-20261214-AAA-1");
+    let got = v["fills"].as_array().unwrap();
+    assert_eq!(got.len(), rec.fills.len());
+    assert_eq!((got[0]["time"].as_i64(), got[0]["side"].as_str(), got[0]["price"].as_f64(), got[0]["source"].as_str()), (Some(rec.fills[0].ts), Some("buy"), Some(rec.fills[0].price), Some("paper")));
+    assert!(got.iter().any(|f| f["side"] == "sell") && got.iter().all(|f| f["market"] == rec.market.as_str()));
+    let bse: Value = ask("index:aaa_BO").await.unwrap().text().await.unwrap().parse().unwrap();
+    assert_eq!(bse, v);
+    let none: Value = ask("index:AA_NS").await.unwrap().text().await.unwrap().parse().unwrap();
+    assert_eq!(none["fills"], json!([]));
+    assert_eq!(ask("").await.unwrap().status(), reqwest::StatusCode::BAD_REQUEST);
     // The detail has the timeline and the bars.
     let v: Value = http.get(url("/trades/paper-20261214-AAA-1")).header("x-who", "owner").send().await.unwrap().text().await.unwrap().parse().unwrap();
     assert!(v["timeline"].as_array().unwrap().len() > 5 && v["bars"].is_array());

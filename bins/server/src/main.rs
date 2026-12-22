@@ -85,6 +85,7 @@ mod session;
 mod signals;
 mod telegram;
 mod trades;
+mod tradebook;
 mod training;
 mod vol;
 mod workspaces;
@@ -558,6 +559,7 @@ async fn main() -> anyhow::Result<()> {
                 edgelab,
                 depth,
                 auto_journal,
+                tradebook: tradebook::Tradebook::new(&cli.data_dir),
                 liq_map,
                 econ,
                 open_interest,
