@@ -1369,7 +1369,7 @@ function FontCards() {
           {(f) => (
             <button class="theme-card font-card" data-font={f.id} classList={{ on: current() === f.id }} aria-pressed={current() === f.id} style={{ 'font-family': f.stack || 'var(--mono)' }} onClick={() => setThemeValue(FONT, f === FONTS[0] ? null : f.id)}>
               <span class="theme-name">{f.label}</span>
-              <span class="font-try">RELIANCE 1,284.50 +2.75%</span>
+              <span class="font-try">1,284.50 +2.75%</span>
               <span class="theme-note">{tl(f.note)}</span>
             </button>
           )}

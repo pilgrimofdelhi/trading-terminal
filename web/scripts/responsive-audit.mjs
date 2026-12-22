@@ -679,6 +679,15 @@ async function auditScene(browser, screen, viewport, extra, [scene, root, open, 
     }, doc);
   await page.goto(BASE, { waitUntil: 'load' });
   await page.waitForTimeout(3000);
+  // The app's own first workspace, in the font asked for.
+  if (FONT && !doc) {
+    await page.evaluate((font) => {
+      const d = JSON.parse(localStorage.getItem('tradoor:workspace'));
+      localStorage.setItem('tradoor:workspace', JSON.stringify({ ...d, savedAt: Date.now() + 86_400_000, theme: { ...d.theme, 'ui.font': font } }));
+    }, FONT);
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForTimeout(3000);
+  }
   try {
     await open(page);
   } catch (e) {

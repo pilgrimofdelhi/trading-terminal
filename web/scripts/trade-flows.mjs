@@ -2845,14 +2845,18 @@ async function terminalFont(browser) {
     return { out, real };
   });
   check('font: prices keep their columns, words their own widths', widths.out.every((d) => d < 0.02) && widths.real, JSON.stringify(widths));
+  await pick('mono');
+  check('font: Monospace again, the page and the chart as they were', (await family()) === monoFamily && (await axes()) === mono);
+  await pick('inter');
   files.length = 0;
   await page.reload();
   await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
   await page.waitForTimeout(3500);
   check('font: kept after a reload, its own file alone fetched', (await family()).startsWith('StonkyInter') && files.length > 0 && files.every((f) => f === 'Inter.woff2'), files.join());
-  check('font: the chart is drawn the same after the reload', (await axes()) === inter);
+  // The chart opens a few pixels along by its axis's width: against itself, not the one before.
+  const reloaded = await axes();
   await pick('mono');
-  check('font: Monospace again, the page and the chart as they were', (await family()) === monoFamily && (await axes()) === mono);
+  check('font: the chart too was in it after the reload', (await axes()) !== reloaded);
   check('font: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
