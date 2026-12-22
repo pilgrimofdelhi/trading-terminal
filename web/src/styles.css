@@ -60,7 +60,7 @@
   --dim: color-mix(in oklab, var(--text) 58%, var(--surface));
 }
 
-/* White all over (page and panels both white, App): bars, rails, lists and boxes white too, told apart by their
+/* One light colour all over (page and panels alike, white or a pastel's tint, App): bars, rails, lists and boxes the same, told apart by their
    borders; grey only under the pointer and on what is picked, and shadows light. */
 :root[data-white] {
   --surface-2: var(--surface);

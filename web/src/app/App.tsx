@@ -396,7 +396,7 @@ function applyTheme(): void {
     root.toggleAttribute('data-bold', doc.theme[FONT_BOLD.name] === '1');
     // A light page mixes its faint text darker (styles.css): grey on white read as nothing.
     root.toggleAttribute('data-light', doc.theme[SCHEME.name] === 'light');
-    root.toggleAttribute('data-white', ['ui.bg', 'ui.surface'].every((k) => /^#fff(fff)?$/i.test(doc.theme[k] ?? '')));
+    root.toggleAttribute('data-white', doc.theme['ui.scheme'] === 'light' && !!doc.theme['ui.bg'] && doc.theme['ui.bg'].toLowerCase() === doc.theme['ui.surface']?.toLowerCase());
   });
   for (const t of [...UI_THEME, SCHEME]) {
     // The accent, up and down: set as they are until lib/contrast is in, then made readable below.
@@ -782,6 +782,7 @@ export function App() {
         <button class="item" data-tip="Commands (/ or Ctrl K)" onClick={() => setOverlay({ kind: 'palette' })}>
           <Icon name="command" size={12} /> <span>{tl('Commands')}</span> <kbd>/</kbd>
         </button>
+        <HideBar bar="top" class="item icon" />
         <TopSections />
         <button class="item" classList={{ on: trainingOpen() }} data-tip="Crypto paper trading: Binance BTC, ETH and SOL at live prices, in USDT (needs crypto on)" onClick={() => (setSectionOpen(null), setTrainingOpen(!trainingOpen()))}>
           <Icon name="indicators" size={12} /> <span>{tl('Crypto Paper')}</span>
@@ -846,7 +847,6 @@ export function App() {
         <button class="item icon" data-tip="Keyboard shortcuts (?)" aria-label={tl('Keyboard shortcuts')} onClick={() => setOverlay({ kind: 'help' })}>
           <span>?</span>
         </button>
-        <HideBar bar="top" class="item icon" />
       </header>
       <main style={{ display: 'flex', 'flex-direction': 'column', 'min-height': '0', overflow: 'hidden', position: 'relative' }}>
         {/* Atop the workspace, inside its row of the shell's grid: shown or not, the rows stay. */}
