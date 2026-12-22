@@ -44,6 +44,8 @@ function watchFills(market: string): Watched {
       const res = await fetch(`/api/journal/fills?market=${encodeURIComponent([market, ...isins().others(market)].join(','))}`, { headers: authHeaders() });
       if (res.ok) {
         const got = fillsOfJournal(await res.json());
+        // For the chart to know them by, where there is no tradebook that asks for it.
+        if (got.length) void loadIsins();
         if (JSON.stringify(got) !== JSON.stringify(fills())) setFills(got);
       } else if ([401, 403, 404].includes(res.status)) refused = true;
     } catch {

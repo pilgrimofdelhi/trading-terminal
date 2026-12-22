@@ -1,4 +1,4 @@
-import { assert, assertAlmostEquals, assertEquals, assertStringIncludes } from 'jsr:@std/assert@1';
+import { assert, assertAlmostEquals, assertEquals, assertStringIncludes, assertThrows } from 'jsr:@std/assert@1';
 import { analyse, flowsOf, fyOf, isLong, mergeTrades, parseTradebook, readTradebook, xirr } from './tradebook.ts';
 
 const HEAD = 'symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,trade_id,order_id,order_execution_time\n';
@@ -94,4 +94,31 @@ Deno.test('trades kept before order ids were take them from the same file read a
   // Rows with no id and alike are two fills, and still two when read again.
   const bare = [now[0]!, now[0]!].map((t) => ({ ...t, id: '' }));
   assertEquals(mergeTrades(mergeTrades([], bare), bare).length, 2);
+});
+
+Deno.test('a file Excel saved with its ids rounded is refused, in words', () => {
+  const file = (trade: string, order: string) => `${HEAD}AAA,INE000A01011,2026-05-04,NSE,EQ,EQ,buy,false,10,100,${trade},${order},2026-05-04T10:00:00\n`;
+  for (const [a, b] of [['5.01E+08', '7'], ['7', '1.3E+15'], ['7', '1e+15']] as const)
+    assertThrows(() => readTradebook(file(a, b)), Error, 'Excel changed the ids in this file: download it again from Console and choose it without opening it.');
+  assertEquals(readTradebook(file('12E5', '1300000012345678')).trades.length, 1, 'an id with an E in it is one');
+  assertThrows(() => readTradebook('PK\u0003'), Error, 'Download the tradebook again from Console, as CSV');
+});
+
+Deno.test('a month written first is known by the day the order was done', () => {
+  const day = (date: string, done: string) => {
+    const [t] = readTradebook(`${HEAD}AAA,INE000A01011,${date},NSE,EQ,EQ,buy,false,10,100,1,2,${done}\n`).trades;
+    return [t!.date, t!.time];
+  };
+  assertEquals(day('05/04/2026', '2026-05-04T10:00:00'), ['2026-05-04', '2026-05-04T10:00:00']);
+  assertEquals(day('05/13/2026', '2026-05-13T10:00:00'), ['2026-05-13', '2026-05-13T10:00:00']);
+  assertEquals(day('04/05/2026', '2026-05-04T10:00:00'), ['2026-05-04', '2026-05-04T10:00:00'], 'India’s way, as before');
+  assertEquals(day('05/04/2026', '2026-06-04T10:00:00'), ['2026-04-05', '2026-04-05'], 'no swap: the trade date stands');
+  assertEquals(day('2026-05-04', '05/04/2026 10:00:00')[0], '2026-05-04', 'a year first is never turned');
+});
+
+Deno.test('two rows of a file under the same ids at different prices are both kept, and once', () => {
+  const [a] = parseTradebook(CSV);
+  const file = [a!, { ...a!, price: a!.price + 1 }];
+  const once = mergeTrades([], file);
+  assertEquals([once.length, mergeTrades(once, file).length], [2, 2]);
 });

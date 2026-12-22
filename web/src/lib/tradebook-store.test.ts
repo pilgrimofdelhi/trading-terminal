@@ -10,7 +10,7 @@ const line = (id: number, date = '2026-05-04') => `AAA,INE000A01011,${date},NSE,
 const file = (name: string, text: string) => new File([text], name, { type: 'text/csv' });
 
 /** A server that answers as told: `status` for every question, or `fail` on the next POST. */
-const server = { trades: [] as Trade[], status: 200, dropPosts: false, posts: 0 };
+const server = { trades: [] as Trade[], status: 200, dropPosts: false, dropAfter: Infinity, posts: 0, sizes: [] as number[] };
 // deno-lint-ignore no-explicit-any
 (globalThis as any).fetch = async (url: string, init?: RequestInit) => {
   if (url.startsWith('/api/isins')) return Response.json({ nse: { INE000A01011: 'AAA_NS' }, bse: {} });
@@ -18,6 +18,8 @@ const server = { trades: [] as Trade[], status: 200, dropPosts: false, posts: 0 
   if (init?.method === 'DELETE') server.trades = [];
   if (init?.method === 'POST') {
     server.posts += 1;
+    server.sizes.push((init.body as string).length);
+    if ((server.dropAfter -= 1) < 0) return Response.json({ error: 'busy' }, { status: 503 });
     if (server.dropPosts) throw new TypeError('gone');
     const rows = (JSON.parse(init.body as string).trades as TradeRow[]).map(tradeOf);
     const before = server.trades.length;
@@ -92,6 +94,40 @@ Deno.test({ name: 'the tradebook store', sanitizeResources: false, sanitizeOps: 
     server.status = 200;
     await s.loadTradebook();
     assertEquals([s.tradebookKept().where, s.tradebook().length, localStorage.getItem(KEY)], ['server', 2, null]);
+  });
+
+  await t.step('503, who is asking not known just now: try again, never kept in this browser', async () => {
+    localStorage.removeItem(KEY);
+    server.trades = [];
+    server.status = 503;
+    const s = await page();
+    assert(s.tradebookKept().where !== 'browser');
+    const [r] = await s.importTradebooks([file('a.csv', HEAD + line(1))]);
+    assertEquals([r!.ok, localStorage.getItem(KEY)], [false, null]);
+    assertStringIncludes(r!.text, 'try again');
+    server.status = 200;
+    assertEquals((await s.importTradebooks([file('a.csv', HEAD + line(1))]))[0]!.ok, true);
+  });
+
+  await t.step('a big file goes up in parts under 1 MB, a day never divided; cut short, the rest goes next time', async () => {
+    server.trades = [];
+    server.sizes = [];
+    const s = await page();
+    const days = Array.from({ length: 28 }, (_, d) => `2026-05-${String(d + 1).padStart(2, '0')}`);
+    const big = HEAD + Array.from({ length: 28_000 }, (_, i) => line(i, days[i % 28])).join('');
+    server.dropAfter = 1;
+    const [cut] = await s.importTradebooks([file('big.csv', big)]);
+    assertEquals(cut!.ok, false);
+    assertStringIncludes(cut!.text, 'Choose the file again for the rest');
+    assert(server.trades.length > 0 && server.trades.length < 28_000 && s.tradebook().length === server.trades.length);
+    server.dropAfter = Infinity;
+    const [rest] = await s.importTradebooks([file('big.csv', big)]);
+    assertEquals([rest!.ok, server.trades.length], [true, 28_000]);
+    assertStringIncludes(rest!.text, '28,000 trades read');
+    assert(server.sizes.length > 3 && Math.max(...server.sizes) < 1_000_000, server.sizes.join(' '));
+    const parts = s.batchesOf(server.trades);
+    for (const d of days) assertEquals(parts.filter((p) => p.some((t) => t.date === d)).length, 1);
+    assertEquals(s.batchesOf([]), []);
   });
 
   await t.step('a year with no trades is named between two that have them', async () => {

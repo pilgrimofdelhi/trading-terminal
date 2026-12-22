@@ -52,6 +52,47 @@ async function ask(method: 'GET' | 'POST' | 'DELETE', trades?: Trade[]): Promise
   }
 }
 
+/** The most of a request's body: under the 1 MB many a proxy in front of a server stops at. */
+const BATCH = 900_000;
+
+/**
+ * Rows in lists small enough to send. The server matches a file's rows to its trades day by day, and must see
+ * a day's together to tell two fills alike from one sent twice: a day is never divided, whatever its size.
+ */
+export function batchesOf(trades: readonly Trade[], most = BATCH): Trade[][] {
+  const days = new Map<string, { rows: Trade[]; size: number }>();
+  for (const t of trades) {
+    const day = days.get(t.date) ?? { rows: [], size: 0 };
+    day.rows.push(t);
+    day.size += JSON.stringify(rowOf(t)).length + 1;
+    days.set(t.date, day);
+  }
+  const out: Trade[][] = [];
+  let size = Infinity;
+  for (const day of days.values()) {
+    if (size + day.size > most) {
+      out.push([]);
+      size = 0;
+    }
+    for (const t of day.rows) out.at(-1)!.push(t);
+    size += day.size;
+  }
+  return out;
+}
+
+/** Trades sent up, a batch at a time; stops at the first refused, `sent` being how many went before it. */
+async function send(trades: readonly Trade[]): Promise<{ sum: Required<Pick<Answer, 'read' | 'added' | 'already' | 'changed' | 'rejected'>>; sent: number; refused: { status: number; text: string } | null }> {
+  const sum = { read: 0, added: 0, already: 0, changed: 0, rejected: 0 };
+  let sent = 0;
+  for (const batch of batchesOf(trades)) {
+    const got = await ask('POST', batch);
+    if (!got.ok) return { sum, sent, refused: got };
+    for (const k of Object.keys(sum) as (keyof typeof sum)[]) sum[k] += got.value[k] ?? 0;
+    sent += batch.length;
+  }
+  return { sum, sent, refused: null };
+}
+
 /** Refused for who is asking, or a server with no tradebook of its own: this browser keeps it. */
 const browserKeeps = (status: number): boolean => status === 401 || status === 403 || status === 404 || status === 405;
 
@@ -79,13 +120,13 @@ async function read(): Promise<void> {
   const mine = loadTrades();
   if (mine.length) {
     // From before the server kept them: up, then out of the browser once it says it has every one.
-    const up = await ask('POST', mine);
-    const done = up.ok && up.value.read === mine.length && !up.value.rejected;
+    const up = await send(mine);
+    const done = !up.refused && up.sum.read === mine.length && !up.sum.rejected;
     if (done && readPref(KEY) === raw) saveTrades([]);
-    const again = up.ok ? await ask('GET') : got;
+    const again = up.sent ? await ask('GET') : got;
     const v = again.ok ? again.value : got.value;
     const here = (v.trades ?? []).map(tradeOf);
-    setKept({ where: 'server', trades: done ? here : mergeTrades(mine, here), trouble: done ? (v.trouble ?? null) : `The trades this browser kept could not be moved to the server${up.ok ? '' : ` (${up.text})`}: they are still here, and are tried again when the page next loads.` });
+    setKept({ where: 'server', trades: done ? here : mergeTrades(mine, here), trouble: done ? (v.trouble ?? null) : `The trades this browser kept could not be moved to the server${up.refused ? ` (${up.refused.text})` : ''}: they are still here, and are tried again when the page next loads.` });
     if (done) tell();
     return;
   }
@@ -187,15 +228,19 @@ export async function importTradebooks(files: readonly File[]): Promise<FileResu
         }
         const more = { derivatives: got.derivatives, strange: strangeTo(got.trades, known) };
         if (kept().where !== 'browser') {
-          const up = await ask('POST', got.trades);
-          if (up.ok) {
-            const { read = 0, added = 0, already = 0, changed: fixed = 0, rejected = 0 } = up.value;
+          const { sum, sent, refused } = await send(got.trades);
+          if (sent) changed = true;
+          if (!refused) {
+            const { read, added, already, changed: fixed, rejected } = sum;
             say(true, importWords({ read: read - rejected, added, already, changed: fixed, unread: got.unread + rejected, ...more }));
-            changed = true;
             continue;
           }
-          if (!browserKeeps(up.status)) {
-            say(false, `Not imported: ${up.text}. Nothing was added; try again.`);
+          if (sent) {
+            say(false, `Only the first ${n(sent)} of ${n(got.trades.length)} trades were saved: ${refused.text}. Choose the file again for the rest; none will be there twice.`);
+            continue;
+          }
+          if (!browserKeeps(refused.status)) {
+            say(false, `Not imported: ${refused.text}. Nothing was added; try again.`);
             continue;
           }
           setKept({ where: 'browser', trades: loadTrades(), trouble: null });

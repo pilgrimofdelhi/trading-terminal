@@ -124,6 +124,14 @@ function dayOf(s: string): string {
   return y2 ? `${y2}-${m2}-${d2}` : '';
 }
 
+/** `2026-05-04` as `2026-04-05`: the other way of reading a day written with slashes. */
+const swapped = (d: string): string => `${d.slice(0, 5)}${d.slice(8)}-${d.slice(5, 7)}`;
+const YEAR_FIRST = /^\d{4}[-/]/;
+
+/** An id as Excel writes a long number, `1.3E+15`: rounded, so many trades share it. */
+const ROUNDED = /^\d(\.\d+)?E\+\d+$/i;
+const EXCEL_IDS = 'Excel changed the ids in this file: download it again from Console and choose it without opening it.';
+
 /** What a file's rows were: the equity trades, and how many were left out. */
 export interface TradebookFile {
   trades: Trade[];
@@ -137,7 +145,7 @@ const HOW = 'Choose the tradebook: Console → Reports → Tradebook → Equity,
 
 /** Why a file with no tradebook header is not one, in the reader's words. */
 function notATradebook(text: string, heads: string[][]): string {
-  if (text.startsWith('PK')) return 'This is an Excel file. In Console, choose CSV when you download the tradebook, or save this file as CSV.';
+  if (text.startsWith('PK')) return 'This is an Excel file. Download the tradebook again from Console, as CSV, and choose that file without opening it in Excel.';
   const holdings = heads.some((h) => h.some((c) => /^(instrument|symbol|tradingsymbol)$/.test(c)) && h.some((c) => /^(qty|quantity|quantity_)/.test(c)) && h.some((c) => /^(avg|average|buy_avg)/.test(c)));
   if (holdings) return `This is the holdings file: it has no buy or sell dates. ${HOW}`;
   return `This is not a tradebook. ${HOW}`;
@@ -158,11 +166,15 @@ export function readTradebook(text: string): TradebookFile {
       out.derivatives += 1;
       continue;
     }
-    const date = dayOf(get('trade_date'));
+    if (ROUNDED.test(get('trade_id')) || ROUNDED.test(get('order_id'))) throw new Error(EXCEL_IDS);
     const done = get('order_execution_time');
+    const doneOn = dayOf(done);
+    let date = dayOf(get('trade_date'));
+    // `05/04/2026` done on `2026-05-04`: a month written first, as Excel set for America saves it.
+    if (YEAR_FIRST.test(done) && !YEAR_FIRST.test(get('trade_date')) && date && doneOn === swapped(date)) date = doneOn;
     // The time on that day; a time alone is the trade date's.
     const clock = /(?:^|[T ])(\d{2}:\d{2}:\d{2})(?:\.\d+)?$/.exec(done)?.[1];
-    const time = clock && (dayOf(done) || date) === date ? `${date}T${clock}` : '';
+    const time = clock && (doneOn || date) === date ? `${date}T${clock}` : '';
     const side = get('trade_type').toLowerCase();
     const num = (n: string) => (get(n) ? Number(get(n).replace(/,/g, '')) : Number.NaN);
     const t: Trade = { symbol: get('symbol').toUpperCase(), isin: get('isin').toUpperCase(), date, time: time || date, exchange: get('exchange').toUpperCase(), buy: side === 'buy' || side === 'b', qty: num('quantity'), price: num('price'), id: get('trade_id'), order: get('order_id') };
@@ -181,17 +193,25 @@ const idOf = (t: Trade) => `${t.exchange}|${t.id}|${t.date}|${t.symbol}|${t.buy 
  * Two lists of trades as one, a trade in both kept once (in this browser only; the server
  * merges its own, bins/server tradebook.rs): the later list's row, with the order id either
  * has. Rows with no trade id that are alike are counted, so two fills alike stay two.
+ Two rows of one
+ * list under the same ids at different prices are two trades.
  */
 export function mergeTrades(a: Trade[], b: Trade[]): Trade[] {
   const seen = new Map<string, Trade>();
   for (const list of [a, b]) {
     const alike = new Map<string, number>();
+    const prices = new Map<string, number[]>();
     for (const t of list) {
       let id = idOf(t);
       if (!t.id) {
         const n = alike.get(id) ?? 0;
         alike.set(id, n + 1);
         id += `|${n}`;
+      } else {
+        const at = prices.get(id) ?? [];
+        prices.set(id, at);
+        if (!at.includes(t.price)) at.push(t.price);
+        id += `|${at.indexOf(t.price)}`;
       }
       const order = t.order || seen.get(id)?.order;
       seen.set(id, order && !t.order ? { ...t, order } : t);
