@@ -16,8 +16,9 @@ import { patchPanel } from '../workspace/store';
 import { tl } from '../lib/i18n';
 import { KeyedFor } from '../components/KeyedFor';
 import { MarketNote } from '../components/MarketNote';
-import { useFeed } from '../lib/live-market';
+import { market, useFeed } from '../lib/live-market';
 import { breadthFeed } from '../lib/market-feeds';
+import { istDay } from '../lib/screen-export';
 import { lazy } from '../lib/lazy';
 
 // The owner's market regime gauge (components/RegimePill): its own chunk, so the breadth does not wait on it.
@@ -61,7 +62,7 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
   const got = feed.value;
   const failed = feed.failed;
   /** Today so far, in the live answer: its counts still grow. */
-  const isToday = (day: number) => feed.live()?.day === day * DAY_MS;
+  const isToday = (day: number) => feed.live()?.day === day * DAY_MS && istDay(market.clock()) === day;
   const soFar = () => (feed.live() ? '. Today so far is counted in' : '');
   const todayTip = () => (feed.live()?.open ? 'Today so far: its counts are still building' : 'Today, from Dhan’s last prices: the official close replaces it');
   const [span, setSpan] = createSignal<'30' | '60' | '250'>('60');

@@ -26,7 +26,11 @@ export default function RegimePanel() {
   const feed = useFeed(regimeFeed);
   // What sizes trades is the last close's reading, live or not: asked apart (lib/regime), and only told from here.
   const [tick, setTick] = createSignal(0);
-  const [close] = createResource(tick, (n) => regimeReport(n > 0));
+  // Again with each day read live: a panel left open for days must not tell an old close's size.
+  const [close] = createResource(
+    () => `${tick()}:${feed.live()?.day ?? 0}`,
+    (key) => regimeReport(!key.startsWith('0:')),
+  );
   const closeReport = () => {
     const g = close.latest;
     return g?.kind === 'ok' ? g.report : null;
@@ -69,7 +73,7 @@ function Ready(props: { report: Report; close: Report | null; live: Live | null 
   const [saving, setSaving] = createSignal(false);
   const [problem, setProblem] = createSignal<string | null>(null);
   /** The last close's report: a live answer never sizes a trade. */
-  const sizer = () => props.close ?? (props.live ? null : props.report);
+  const sizer = () => (props.live ? props.close : props.report);
   const inForce = () => sizer()?.sizing?.regime ?? null;
   const offMult = () => sizer()?.today?.multiplier ?? null;
   const flip = async (on: boolean) => {

@@ -23,6 +23,8 @@ export interface Live {
   stocks: number;
   /** Screens a stock can pass only because the day is young. */
   early: string[];
+  /** Taken after the close: the whole day's. False after it, while only a reading from the session is there. */
+  whole?: boolean;
 }
 
 export type MarketState = 'live' | 'starting' | 'closed' | 'off' | 'token-refused' | 'no-session' | 'failed';
@@ -89,7 +91,7 @@ export function marketNote(a: { live: Live | null; provisional: Provisional | nu
   const trouble = a.error ? ` The last refresh failed (${a.error}): these are the figures before it.` : '';
   if (a.live) {
     const at = istHm(a.live.at);
-    if (!a.live.open) return { text: `Dhan ${at} · close pending`, tip: `Worked out from Dhan's last prices of the day. The day's official close replaces them when it comes.${trouble}`, dot: null };
+    if (!a.live.open) return { text: `Dhan ${at} · close pending`, tip: `${a.live.whole === false ? `Worked out from Dhan's prices at ${at}, before the close: the day's last ones are not in.` : "Worked out from Dhan's last prices of the day."} The day's official close replaces them when it comes.${trouble}`, dot: null };
     const old = a.now - a.live.at > OLD_MS;
     return {
       text: `Live ${at}`,

@@ -83,7 +83,7 @@ export function parseStatus(raw: unknown): MarketStatus | null {
 export function parseLive(raw: unknown): Live | null {
   const l = raw as Partial<Live> | null | undefined;
   if (!l || typeof l !== 'object' || typeof l.at !== 'number' || typeof l.day !== 'number') return null;
-  return { source: String(l.source ?? 'dhan'), day: l.day, at: l.at, open: l.open === true, stocks: typeof l.stocks === 'number' ? l.stocks : 0, early: Array.isArray(l.early) ? l.early.filter((x): x is string => typeof x === 'string') : [] };
+  return { source: String(l.source ?? 'dhan'), day: l.day, at: l.at, open: l.open === true, stocks: typeof l.stocks === 'number' ? l.stocks : 0, early: Array.isArray(l.early) ? l.early.filter((x): x is string => typeof x === 'string') : [], whole: l.whole !== false };
 }
 
 export function createLiveMarket(deps: Deps) {
@@ -144,7 +144,8 @@ export function createLiveMarket(deps: Deps) {
       if (!wantsLive()) return SLOW_MS;
       const live = got()?.live;
       // The day's last figures, after the close, wait for its official ones; the next day's open brings live ones again.
-      if (live) return live.open || clockOpen(now) ? LIVE_MS : SLOW_MS;
+      // Right after the close they are still to come: what shows is the session's last reading.
+      if (live) return live.open || !live.whole || clockOpen(now) ? LIVE_MS : SLOW_MS;
       const s = status.value();
       if (s?.state === 'live' || s?.state === 'starting') return LIVE_MS;
       // Dhan not set up: nothing to wait for.
@@ -231,8 +232,8 @@ export function createLiveMarket(deps: Deps) {
       const here = [...feeds].filter(([url, e]) => e.watchers && exchangeOf(url) === exchange).map(([, e]) => e);
       if (!here.length || s.value()?.state !== 'starting') continue;
       void s.ask().then(() => {
-        // It has a result now: every panel's at once.
-        if (s.value()?.state === 'live') for (const e of here) if (e.watchers && !e.feed.live()) void e.ask();
+        // It has a result now (after the close it says `closed`): every panel's at once.
+        if (s.value()?.state === 'live' || s.value()?.state === 'closed') for (const e of here) if (e.watchers && !e.feed.live()) void e.ask();
       });
     }
   }

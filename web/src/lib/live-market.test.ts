@@ -14,6 +14,7 @@ function world(start: number, signedIn = true) {
     httpStatus: 200,
     statusCode: 200,
     open: true,
+    whole: true,
     asked: [] as string[],
     headers: [] as unknown[],
     run: null as (() => void) | null,
@@ -34,7 +35,7 @@ function world(start: number, signedIn = true) {
       const json = (status: number, body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status }));
       if (url.startsWith('/api/market-live')) return json(w.statusCode, w.statusCode === 200 ? { state: w.state, at: null, next: null, message: null } : { error: 'owner only' });
       if (w.httpStatus !== 200) return json(w.httpStatus, { error: 'busy' });
-      const live = url.includes('live=1') && w.state === 'live' ? { live: { source: 'dhan', day: DAY, at: w.now, open: w.open, stocks: 2_000, early: ['nr7'] } } : {};
+      const live = url.includes('live=1') && (w.state === 'live' || (w.state === 'closed' && !w.open)) ? { live: { source: 'dhan', day: DAY, at: w.now, open: w.open, whole: w.whole, stocks: 2_000, early: ['nr7'] } } : {};
       return json(200, { days: [w.n], provisional: null, ...live });
     },
   });
@@ -107,6 +108,35 @@ Deno.test('closed: every ten minutes, and each minute from the open', async () =
   assertEquals(count('breadth'), n);
   await go(60_000);
   assertEquals(count('breadth'), n + 1);
+  stop();
+});
+
+Deno.test('just after the close: each minute until the day’s last figures are in, then the slow pace', async () => {
+  const { w, breadth, go, settle, count } = world(ist(15, 30));
+  w.open = false;
+  w.whole = false;
+  const stop = breadth.watch();
+  await settle();
+  assertEquals(breadth.live()?.whole, false);
+  w.whole = true;
+  await go(60_000);
+  assertEquals([count('breadth'), breadth.live()?.whole], [2, true]);
+  await go(5 * 60_000);
+  assertEquals(count('breadth'), 2);
+  stop();
+});
+
+Deno.test('opened after the close: the day’s last figures show once they are worked out', async () => {
+  const { w, breadth, go, settle } = world(ist(15, 40));
+  w.state = 'starting';
+  const stop = breadth.watch();
+  await settle();
+  assertEquals(breadth.live(), null);
+  // Worked out: the server says `closed`, and has them.
+  w.state = 'closed';
+  w.open = false;
+  await go(10_000);
+  assertEquals(breadth.live()?.open, false);
   stop();
 });
 

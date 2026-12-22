@@ -19,6 +19,11 @@ Deno.test('live: the time of the prices, a dot, muted once more than three minut
   assertEquals(marketNote({ live: { ...LIVE, at: Date.UTC(2026, 11, 15, 10), open: false }, provisional: null, now: LIVE.at }).text, 'Dhan 15:30 · close pending');
 });
 
+Deno.test('after the close with only the session’s reading: not called the last prices of the day', () => {
+  const tip = (whole: boolean) => marketNote({ live: { ...LIVE, open: false, whole }, provisional: null, now: LIVE.at }).tip;
+  assertEquals([tip(true).includes('last prices of the day'), tip(false).includes('before the close')], [true, true]);
+});
+
 Deno.test('no live figures: whose close it is, and why in the tip', () => {
   const n = marketNote({ live: null, provisional: null, now: 0, status: { state: 'token-refused', at: null, next: null, message: null } });
   assertEquals([n.text, n.dot], ['NSE close', null]);
