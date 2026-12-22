@@ -1,7 +1,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { pieces } from '../lib/text-runs.ts';
 import { headOf, type Pt, smooth, thin } from './freehand.ts';
-import { boundsOf, edit, fit, fresh, handlesOf, inkOn, keep, keptFor, keyOf, linesOf, type Mark, type Measure, moved, nothing, pick, readKept, redo, resized, rowsOf, settled, snap45, square, strokePath, touches, undo } from './marks.ts';
+import { boundsOf, edit, fit, fresh, handlesOf, inkOn, keep, keptFor, keyOf, linesOf, type Mark, type Measure, moved, nothing, pick, readKept, redo, resized, rowsOf, settled, snap45, spin, square, steadied, strokePath, touches, turnTo, undo } from './marks.ts';
 
 /** Ten pixels a letter at size 20. */
 const measure: Measure = (line, size) => line.length * size * 0.5;
@@ -108,7 +108,7 @@ Deno.test('markup: moved and resized', () => {
   assertEquals(resized(level, 'se', 50, 40, false, measure).pts, [[0, 5], [100, 5]]);
   assertEquals(resized(mark('arrow', [[0, 0], [50, 0]]), 'b', 0, 50, false, measure).pts, [[0, 0], [50, 50]]);
   assertEquals(handlesOf(mark('line', [[0, 0], [9, 9]]), measure).map((h) => h.at), ['a', 'b']);
-  assertEquals(handlesOf(box, measure).length, 8);
+  assertEquals(handlesOf(box, measure).length, 9);
 });
 
 Deno.test('markup: text broken where it was, wrapped between words, sized by its corners', () => {
@@ -194,4 +194,32 @@ Deno.test('markup words: wrapped lines know where they begin, and the colours co
   const kept = (runs: unknown) => readKept({ d: { w: 10, h: 10, at: 1, marks: [{ ...text('one two'), runs }] } }).d!.marks[0]!.runs;
   assertEquals(kept([{ from: 4, to: 99, color: RED }, { from: 0, to: 2, color: 'red' }, null, { from: 3, to: 1, color: RED }]), [{ from: 4, to: 7, color: RED }]);
   assertEquals([kept('x'), kept([])], [undefined, undefined]);
+});
+
+Deno.test('markup: a turned box is picked where it is seen, and sized along its own sides', () => {
+  const near = (a: readonly number[], b: readonly number[]) => a.every((v, i) => Math.abs(v - b[i]!) < 1e-6);
+  // 100 × 40 about (150, 120), on its end: 40 × 100.
+  const box = mark('rect', [[100, 100], [200, 140]], { fill: 'solid', turn: 90 });
+  assert(touches(box, [150, 165], 2, measure) && !touches(box, [190, 120], 2, measure));
+  assertEquals(pick([{ ...box, fill: 'none' }], [150, 160], 2, measure)?.id, 1);
+  const at = (m: Mark, h: string) => handlesOf(m, measure).find((x) => x.at === h)!.p;
+  assert(near(at(box, 'nw'), [170, 70]) && near(at(box, 'turn'), [194, 120]), JSON.stringify(handlesOf(box, measure)));
+  // Its east side, seen at the foot, pulled 20 down: 20 longer, the side across still.
+  for (const turn of [90, 35, -140]) {
+    const m = { ...box, pts: [[100, 100], [200, 160]] as Pt[], turn };
+    const pull = spin([20, 0], [0, 0], turn);
+    const now = resized(m, 'e', pull[0], pull[1], false, measure);
+    const b = boundsOf(now, measure);
+    assert(near([b.w, b.h], [120, 60]) && near(at(now, 'w'), at(m, 'w')) && near(at(now, 'e'), [at(m, 'e')[0] + pull[0], at(m, 'e')[1] + pull[1]]), `${turn}`);
+  }
+  // Words added to a turned text: its first letter stays.
+  const words = text('abc', { turn: 30 });
+  const longer = steadied(words, { ...words, text: 'abcdef' }, measure);
+  assert(near(at(longer, 'nw'), at(words, 'nw')));
+  assertEquals([turnTo(88), turnTo(86), turnTo(200), turnTo(-185), turnTo(52, 15), turnTo(361)], [90, 86, -160, 175, 45, 0]);
+  // Kept with it; a line's is in its ends.
+  const back = (m: Mark) => readKept({ d: { w: 10, h: 10, at: 1, marks: [m] } }).d!.marks[0]!.turn;
+  assertEquals([back(box), back(mark('line', [[0, 0], [9, 9]], { turn: 40 })), back({ ...box, turn: NaN })], [90, undefined, undefined]);
+  // By the top edge, the handle that turns it is under it.
+  assert(at(mark('rect', [[100, 5], [200, 60]]), 'turn')[1] > 60);
 });

@@ -19,6 +19,8 @@ export interface Mark {
   width: number;
   fill: Fill;
   dash: boolean;
+  /** Degrees it is turned clockwise about the middle of its box; its points are as before the turn. A line has none: its ends turn it. */
+  turn?: number;
   /** A text's words, its size, the width it wraps at (0: only where a line was broken) and its label behind it. */
   text?: string;
   size?: number;
@@ -119,6 +121,44 @@ export function boundsOf(m: Mark, measure: Measure): Box {
   return { x: m.pts[0]![0], y: m.pts[0]![1], w, h: lines.length * size * LEADING };
 }
 
+/** `p` turned `deg` clockwise about `c`. */
+export function spin(p: Pt, c: Pt, deg: number): Pt {
+  if (!deg) return p;
+  const [sin, cos] = [Math.sin((deg * Math.PI) / 180), Math.cos((deg * Math.PI) / 180)];
+  const [dx, dy] = [p[0] - c[0], p[1] - c[1]];
+  return [c[0] + dx * cos - dy * sin, c[1] + dx * sin + dy * cos];
+}
+
+/** What a mark turns about: the middle of its box. */
+export function centreOf(m: Mark, measure: Measure): Pt {
+  const b = boundsOf(m, measure);
+  return [b.x + b.w / 2, b.y + b.h / 2];
+}
+
+/** `next`, a turned mark's box changed, put so that what did not change of it stays where it was seen: its middle, and what it turns about, has moved. */
+export function steadied(was: Mark, next: Mark, measure: Measure): Mark {
+  if (!next.turn) return next;
+  const [c, to] = [centreOf(was, measure), centreOf(next, measure)];
+  const at = spin(to, c, next.turn);
+  return moved(next, at[0] - to[0], at[1] - to[1]);
+}
+
+/** The upright box a mark takes up as it is seen, turned. */
+export function seenBox(m: Mark, measure: Measure): Box {
+  const b = boundsOf(m, measure);
+  const c = centreOf(m, measure);
+  const corners: Pt[] = [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]];
+  return m.turn ? around(corners.map((p) => spin(p, c, m.turn!))) : b;
+}
+
+/** Within -180 to 180, and whole quarters easy to come back to: `step` rounds to it, else a quarter within 3° is taken. */
+export function turnTo(deg: number, step = 0): number {
+  const quarter = Math.round(deg / 90) * 90;
+  const to = step ? Math.round(deg / step) * step : Math.abs(deg - quarter) <= 3 ? quarter : Math.round(deg);
+  const v = ((to % 360) + 360) % 360;
+  return v > 180 ? v - 360 : v;
+}
+
 /** `m` with every point moved. */
 export const moved = (m: Mark, dx: number, dy: number): Mark => ({ ...m, pts: m.pts.map(([x, y]): Pt => [x + dx, y + dy]) });
 
@@ -137,11 +177,14 @@ export function square(from: Pt, to: Pt): Pt {
   return [from[0] + (dx < 0 ? -s : s), from[1] + (dy < 0 ? -s : s)];
 }
 
-/** A handle: a line's end (`a`, `b`), or a box's side or corner by the compass. */
-export type Handle = 'a' | 'b' | 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+/** A handle: a line's end (`a`, `b`), a box's side or corner by the compass, or the one that turns it. */
+export type Handle = 'a' | 'b' | 'turn' | 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 const COMPASS: readonly Handle[] = ['nw', 'ne', 'se', 'sw', 'n', 'e', 's', 'w'];
 
-/** A selected mark's handles and where each is, `pad` px outside its box. */
+/** How far off a mark's box the handle that turns it stands. */
+const TURN_OFF = 24;
+
+/** A selected mark's handles and where each is, `pad` px outside its box, turned with it. */
 export function handlesOf(m: Mark, measure: Measure, pad = 0): { at: Handle; p: Pt }[] {
   if (isLine(m.kind)) return [{ at: 'a', p: m.pts[0]! }, { at: 'b', p: m.pts[1]! }];
   const b = boundsOf(m, measure);
@@ -152,11 +195,23 @@ export function handlesOf(m: Mark, measure: Measure, pad = 0): { at: Handle; p: 
   // A text has no top or bottom of its own to pull: its corners size it, its sides wrap it.
   // A side's handle on a short side would lie on the corners'.
   const room = (h: Handle) => (h === 'n' || h === 's' ? m.kind !== 'text' && b.w >= 40 : h === 'e' || h === 'w' ? b.h >= 40 || m.kind === 'text' : true);
-  return COMPASS.filter(room).map((at) => ({ at, p: place(at) }));
+  const c = centreOf(m, measure);
+  const seen = (p: Pt) => spin(p, c, m.turn ?? 0);
+  // Over its top; under its foot where that would be off the area.
+  const over = seen([c[0], b.y - pad - TURN_OFF]);
+  const turn: Pt = over[0] >= 6 && over[1] >= 6 ? over : seen([c[0], b.y + b.h + pad + TURN_OFF]);
+  return [...COMPASS.filter(room).map((at) => ({ at, p: seen(place(at)) })), { at: 'turn', p: turn }];
 }
 
 /** `m` with its handle `at` dragged by (dx, dy) from where it was; `keep` keeps its proportions (a line: 45°). */
 export function resized(m: Mark, at: Handle, dx: number, dy: number, keep: boolean, measure: Measure): Mark {
+  if (!m.turn || at === 'a' || at === 'b') return stretched(m, at, dx, dy, keep, measure);
+  // Along its own sides, then put back so the side or corner across stays where it is.
+  const [x, y] = spin([dx, dy], [0, 0], -m.turn);
+  return steadied(m, stretched(m, at, x, y, keep, measure), measure);
+}
+
+function stretched(m: Mark, at: Handle, dx: number, dy: number, keep: boolean, measure: Measure): Mark {
   if (at === 'a' || at === 'b') {
     const [still, end] = at === 'a' ? [m.pts[1]!, m.pts[0]!] : [m.pts[0]!, m.pts[1]!];
     const to: Pt = [end[0] + dx, end[1] + dy];
@@ -200,7 +255,8 @@ export function offSegment(p: Pt, a: Pt, b: Pt): number {
 const inside = (p: Pt, b: Box, by = 0): boolean => p[0] >= b.x - by && p[0] <= b.x + b.w + by && p[1] >= b.y - by && p[1] <= b.y + b.h + by;
 
 /** Whether `p` is on the mark as drawn, `tol` px of slack: a filled shape anywhere in it, an outline on its line. */
-export function touches(m: Mark, p: Pt, tol: number, measure: Measure): boolean {
+export function touches(m: Mark, at: Pt, tol: number, measure: Measure): boolean {
+  const p = m.turn ? spin(at, centreOf(m, measure), -m.turn) : at;
   const reach = m.width / 2 + tol;
   if (isStroke(m.kind) || isLine(m.kind)) {
     if (m.pts.length === 1) return Math.hypot(p[0] - m.pts[0]![0], p[1] - m.pts[0]![1]) <= reach;
@@ -228,7 +284,7 @@ export function pick(marks: readonly Mark[], p: Pt, tol: number, measure: Measur
     const b = boundsOf(m, measure);
     return b.w * b.h;
   };
-  const held = order.filter((m) => isBox(m.kind) && inside(p, boundsOf(m, measure)));
+  const held = order.filter((m) => isBox(m.kind) && inside(spin(p, centreOf(m, measure), -(m.turn ?? 0)), boundsOf(m, measure)));
   return held.sort((a, b) => area(a) - area(b))[0] ?? null;
 }
 
@@ -328,6 +384,8 @@ function readMark(v: unknown, id: number): Mark | null {
     fill: m.fill === 'tint' || m.fill === 'solid' ? m.fill : 'none',
     dash: m.dash === true,
   };
+  const turn = isLine(kind) ? 0 : num(m.turn, -180, 180, 0);
+  if (turn) mark.turn = turn;
   if (kind !== 'text') return mark;
   if (typeof m.text !== 'string' || !m.text.trim()) return null;
   const text = m.text.slice(0, 5000);

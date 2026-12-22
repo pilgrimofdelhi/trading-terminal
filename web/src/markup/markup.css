@@ -10,6 +10,9 @@ main.marking { isolation: isolate; }
 .mk-text.bare { stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; paint-order: stroke; }
 .mk-frame { fill: none; stroke: var(--primary); stroke-width: 1; stroke-dasharray: 4 3; }
 .mk-handle { fill: var(--surface); stroke: var(--primary); stroke-width: 1.5; }
+[data-h='turn'] { fill: var(--primary); }
+/* How far it is turned, while it is. */
+.mk-deg { fill: var(--text); stroke: var(--bg); stroke-width: 4px; paint-order: stroke; stroke-linejoin: round; font-family: var(--font); font-size: 13px; font-weight: 700; text-anchor: middle; dominant-baseline: central; }
 .mk-type { position: absolute; display: block; box-sizing: content-box; margin: 0; padding: 0; border: 0; border-radius: 2px; outline: 1px dashed var(--primary); outline-offset: 3px; background: none; font-family: var(--font); font-weight: 600; letter-spacing: normal; resize: none; overflow: hidden; overflow-wrap: anywhere; }
 /* The letters under the field, their colours and the toolbar's swatches: components/coloured-text.css. */
 .mk-type.mk-words { outline: 0; border-radius: 0; }

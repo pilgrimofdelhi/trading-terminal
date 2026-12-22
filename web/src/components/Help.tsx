@@ -102,6 +102,7 @@ const SECTIONS: { id: string; title: string; rows: Row[]; trading?: boolean }[] 
       { what: 'Finish a path', mouse: 'double-click' },
       { what: 'A drawing’s settings: style, text, coordinates, visibility', mouse: 'double-click it' },
       { what: 'Hide the top and bottom bars for a quiet screen, and show them again', keys: k('Alt Shift H') },
+      { what: 'Turn a mark of Mark up: a box, an ellipse, a text or a stroke (Shift: 15° at a time; double-click: straight)', mouse: 'drag its round handle' },
       { what: 'Mark up: draw and write over the whole workspace, for its picture', keys: k('Alt Shift D') },
     ],
   },
