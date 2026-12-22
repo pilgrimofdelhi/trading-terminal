@@ -65,6 +65,7 @@ export function candleStyles(theme: Record<string, string | undefined>): string 
   const on = (key: string, fallback: string) => (theme[key] ?? fallback) === '1';
   const out: string[] = [];
   if (!on(CANDLE_PARTS.body, '1')) out.push('price/body=,1,1');
+  if (theme.candleSolid === '1') out.push('price/solid=1');
   if (!on(CANDLE_PARTS.wick, '1')) out.push('price/wickUp=,1,1');
   else if (theme.wickUp || theme.wickDown) out.push(`price/wickUp=${theme.wickUp ?? ''},1`, `price/wickDown=${theme.wickDown ?? ''},1`);
   if (on(CANDLE_PARTS.border, '0')) out.push(`price/borderUp=${theme.borderUp ?? ''},1`, `price/borderDown=${theme.borderDown ?? ''},1`);

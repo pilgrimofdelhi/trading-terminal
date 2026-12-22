@@ -1,5 +1,5 @@
 /* A chart's object tree (LayersPanel): beside the rail on a wide screen, a sheet on a phone. */
-.layers { position: fixed; top: 64px; left: 46px; z-index: 45; display: flex; flex-direction: column; width: 300px; max-height: calc(100vh - 96px); max-height: calc(100dvh - 96px); border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 10px 30px #000a; color: var(--text); font-size: .75rem; }
+.layers { position: fixed; top: 64px; left: 46px; z-index: 45; display: flex; flex-direction: column; width: 300px; max-height: calc(100vh - 96px); max-height: calc(100dvh - 96px); border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 10px 30px var(--shade, #000a); color: var(--text); font-size: .75rem; }
 .layers > header { display: flex; align-items: center; gap: 8px; flex: none; height: 38px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--border); }
 .layers .ltitle { font-weight: 700; }
 .layers .lcount { color: var(--dim); font-size: .6875rem; }
@@ -12,7 +12,7 @@
 .layers .lbody { flex: 1 1 auto; min-height: 0; padding: 4px 0; overflow-y: auto; }
 .layers .lnone { margin: 0; padding: 14px 12px; color: var(--dim); }
 .layers .lrow { display: flex; align-items: center; gap: 4px; min-height: 30px; padding: 0 6px 0 8px; }
-.layers .lrow:hover, .layers .lrow.on { background: var(--surface-2); }
+.layers .lrow:hover, .layers .lrow.on { background: var(--raise); }
 .layers .lrow.sub { padding-left: 26px; }
 .layers .lrow.off .lname { opacity: 0.45; }
 .layers .lrow input[type='checkbox'] { flex: none; width: 14px; height: 14px; }

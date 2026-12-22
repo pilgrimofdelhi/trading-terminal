@@ -25,11 +25,11 @@
 .sse-grid .sse-tot { border-left: 3px solid var(--border); }
 .sse-h { display: flex; align-items: center; justify-content: center; gap: 2px; width: 100%; min-height: 22px; padding: 3px 4px; color: var(--muted); font: inherit; font-size: .625rem; letter-spacing: .03em; white-space: nowrap; }
 .sse-name .sse-h { justify-content: flex-start; padding-left: 8px; }
-.sse-h:hover { color: var(--primary); background: var(--surface-2); }
+.sse-h:hover { color: var(--primary); background: var(--raise); }
 .sse-arrow { color: var(--primary); font-size: .5rem; }
 .sse-arrow:empty { display: none; }
 .sse-n { display: block; width: 100%; padding: 3px 8px; color: var(--text); font: inherit; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-button.sse-n:hover { color: var(--primary); background: var(--surface-2); }
+button.sse-n:hover { color: var(--primary); background: var(--raise); }
 .sse-picked .sse-n { color: var(--primary); font-weight: 600; }
 .sse-c { min-width: 52px; height: 22px; padding: 0 6px; text-align: right; background: var(--surface-2); color: var(--text); white-space: nowrap; cursor: pointer; }
 .sse-c:hover { outline: 1px solid var(--text); outline-offset: -1px; }
@@ -53,10 +53,10 @@ button.sse-n:hover { color: var(--primary); background: var(--surface-2); }
  */
 .sse-s0, .sse-s1, .sse-s2, .sse-s3, .sse-s4 { background: var(--sse-tint); color: var(--text); color: color(from var(--sse-tint) srgb var(--bw) var(--bw) var(--bw)); }
 .sse-s0 { --sse-tint: var(--surface-2); }
-.sse-s1 { --sse-tint: color-mix(in oklab, var(--primary) 14%, var(--surface-2)); }
-.sse-s2 { --sse-tint: color-mix(in oklab, var(--primary) 28%, var(--surface-2)); }
-.sse-s3 { --sse-tint: color-mix(in oklab, var(--primary) 45%, var(--surface-2)); }
-.sse-s4 { --sse-tint: color-mix(in oklab, var(--primary) 66%, var(--surface-2)); }
+.sse-s1 { --sse-tint: color-mix(in oklab, var(--rank, var(--primary)) 14%, var(--surface-2)); }
+.sse-s2 { --sse-tint: color-mix(in oklab, var(--rank, var(--primary)) 28%, var(--surface-2)); }
+.sse-s3 { --sse-tint: color-mix(in oklab, var(--rank, var(--primary)) 45%, var(--surface-2)); }
+.sse-s4 { --sse-tint: color-mix(in oklab, var(--rank, var(--primary)) 66%, var(--surface-2)); }
 
 /* NIFTY 50 underneath: for reference, a rule above it, untinted. */
 .sse-ref > * { border-top: 2px solid var(--border) !important; font-weight: 600; }
@@ -79,7 +79,7 @@ button.sse-n:hover { color: var(--primary); background: var(--surface-2); }
 .sse-srow .sym { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); }
 .sse-srow .sym .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sse-srow .r { text-align: right; justify-content: flex-end; }
-.sse-srow:not(.sse-shead):hover { background: var(--surface-2); }
+.sse-srow:not(.sse-shead):hover { background: var(--raise); }
 .sse-srow.active { background: var(--surface-3); }
 .sse-shead { position: sticky; top: 0; z-index: 1; background: var(--surface); border-bottom: 1px solid var(--border); cursor: default; }
 .sse-shead .sse-h { justify-content: flex-start; padding: 2px 0; }

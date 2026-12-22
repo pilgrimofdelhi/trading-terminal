@@ -31,7 +31,7 @@
 /* Groups by flag, picked rows, the row the keys are on. */
 .wl-fgroup { cursor: default; }
 .wl-fgroup:hover { background: none; color: var(--muted); }
-.wl-row.picked { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--primary); }
+.wl-row.picked { background: var(--raise); box-shadow: inset 3px 0 0 var(--primary); }
 .wl-row.picked:hover { background: var(--surface-3); }
 .wl-row.cursor { box-shadow: inset 3px 0 0 var(--primary), inset 0 0 0 1px var(--primary); }
 .wl-note { display: inline-flex; flex: none; color: var(--muted); cursor: help; }

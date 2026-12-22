@@ -45,7 +45,7 @@
 .bt-table td { text-align: right; padding: 2px 8px; border-bottom: 1px solid color-mix(in oklab, var(--border) 50%, transparent); }
 .bt-table th:first-child, .bt-table td:first-child, .bt-table td:nth-child(2) { text-align: left; }
 .bt-table tbody tr { cursor: pointer; }
-.bt-table tbody tr:hover { background: var(--surface-2); }
+.bt-table tbody tr:hover { background: var(--raise); }
 
 /* Setup */
 .bt-setup { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 12px; }

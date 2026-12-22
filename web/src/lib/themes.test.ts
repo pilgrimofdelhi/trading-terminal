@@ -3,7 +3,7 @@ import { THEME_KEYS, THEMES, themeOf, withTheme } from './themes.ts';
 import { CHART_THEME, studyTones, UI_THEME } from './theme.ts';
 import { contrast as wcag, luminance, hexRgb, measureTones } from './contrast.ts';
 
-const SWITCHES = ['candleBody', 'candleBorder', 'candleWick', 'candlePrev', 'grid', 'gridAxes', 'gradient'];
+const SWITCHES = ['candleBody', 'candleSolid', 'candleBorder', 'candleWick', 'candlePrev', 'grid', 'gridAxes', 'gradient'];
 
 /** WCAG's contrast of two colours, 1 to 21. */
 function contrast(a: string, b: string): number {

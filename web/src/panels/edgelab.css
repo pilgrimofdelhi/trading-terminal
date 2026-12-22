@@ -56,7 +56,7 @@
 .el-table td { text-align: right; padding: 2px 6px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
 .el-table th:first-child, .el-table td:first-child { text-align: left; }
 .el-table tr.pick { cursor: pointer; }
-.el-table tr.pick:hover td, .el-table tr.on td { background: var(--surface-2); }
+.el-table tr.pick:hover td, .el-table tr.on td { background: var(--raise); }
 .el-compare th.on { color: var(--text); border-bottom: 2px solid var(--info); }
 .el-compare td.el-vk { font-weight: 600; }
 .el-tlist td:nth-child(2) { font-weight: 600; }
@@ -89,8 +89,8 @@
 .el-hist { display: flex; align-items: flex-end; gap: 2px; height: 90px; padding-bottom: 14px; }
 .el-hbar { position: relative; flex: 1; height: 100%; display: flex; align-items: flex-end; min-width: 0; }
 .el-hfill { width: 100%; border-radius: 2px 2px 0 0; min-height: 1px; }
-.el-hfill.pos { background: color-mix(in oklab, var(--bull) 70%, transparent); }
-.el-hfill.neg { background: color-mix(in oklab, var(--bear) 70%, transparent); }
+.el-hfill.pos { background: color-mix(in oklab, var(--bull-fill) 70%, transparent); }
+.el-hfill.neg { background: color-mix(in oklab, var(--bear-fill) 70%, transparent); }
 .el-hbar span { position: absolute; bottom: -14px; left: 0; right: 0; text-align: center; font-size: .625rem; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .el-tabs2 { display: flex; flex-wrap: wrap; gap: 1px; border-bottom: 1px solid var(--border); }
 .el-tabs2 button { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); padding: 2px 7px; cursor: pointer; font: inherit; }
@@ -142,8 +142,8 @@
 .el-cell { text-align: center !important; cursor: pointer; line-height: 1.15; --a: .2; }
 .el-cell b { display: block; font-weight: 600; }
 .el-cell span { display: block; font-size: .625rem; color: var(--text); }
-.el-cell.pos { background: color-mix(in oklab, var(--bull) calc(var(--a) * 100%), transparent); }
-.el-cell.neg { background: color-mix(in oklab, var(--bear) calc(var(--a) * 100%), transparent); }
+.el-cell.pos { background: color-mix(in oklab, var(--bull-fill) calc(var(--a) * 100%), transparent); }
+.el-cell.neg { background: color-mix(in oklab, var(--bear-fill) calc(var(--a) * 100%), transparent); }
 .el-cell.warn { background: color-mix(in oklab, var(--warn) calc(var(--a) * 100%), transparent); }
 .el .el-cell b { color: var(--text); }
 .el .el-cell.flat b, .el .el-cell.flat span { color: var(--muted); }
@@ -151,9 +151,9 @@
 .el-cell:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
 .el-legend-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--muted); font-size: .6875rem; }
 .el-sw, .el-sw2 { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 3px; vertical-align: -1px; }
-.el-sw.pos { background: color-mix(in oklab, var(--bull) 45%, transparent); }
+.el-sw.pos { background: color-mix(in oklab, var(--bull-fill) 45%, transparent); }
 .el-sw.warn { background: color-mix(in oklab, var(--warn) 45%, transparent); }
-.el-sw.neg { background: color-mix(in oklab, var(--bear) 45%, transparent); }
+.el-sw.neg { background: color-mix(in oklab, var(--bear-fill) 45%, transparent); }
 .el-sw.flat { background: var(--surface-2); border: 1px solid var(--border); }
 .el-pair { display: flex; flex-direction: column; gap: 6px; border-top: 2px solid var(--info); padding-top: 4px; }
 .el-mom { display: flex; flex-direction: column; gap: 6px; }

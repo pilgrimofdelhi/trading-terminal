@@ -387,6 +387,7 @@ function applyTheme(): void {
     root.toggleAttribute('data-bold', doc.theme[FONT_BOLD.name] === '1');
     // A light page mixes its faint text darker (styles.css): grey on white read as nothing.
     root.toggleAttribute('data-light', doc.theme[SCHEME.name] === 'light');
+    root.toggleAttribute('data-white', ['ui.bg', 'ui.surface'].every((k) => /^#fff(fff)?$/i.test(doc.theme[k] ?? '')));
   });
   for (const t of [...UI_THEME, SCHEME]) {
     // The accent, up and down: set as they are until lib/contrast is in, then made readable below.
@@ -408,6 +409,8 @@ function applyTheme(): void {
     };
     const tokens = lib.readableTokens({ primary: page('ui.primary'), bg: page('ui.bg'), surface: page('ui.surface'), text: page('ui.text'), bull: page('ui.bull'), bear: page('ui.bear'), light: doc.theme[SCHEME.name] === 'light' });
     for (const [k, v] of Object.entries(tokens)) document.documentElement.style.setProperty(k, v);
+    // The theme's own up and down, for fills on a white page (styles.css data-white).
+    for (const k of ['bull', 'bear']) document.documentElement.style.setProperty(`--${k}-own`, page(`ui.${k}`));
   });
   // A chart lighter or darker than the page around it (a white chart on a dark page): its legends take the chart's colours.
   createEffect(() => {

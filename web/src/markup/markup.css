@@ -14,7 +14,7 @@ main.marking { isolation: isolate; }
 /* The picture taken by the browser itself (workspace-shot's fallback): what is only for working is hidden from it. */
 :root[data-shooting] [data-noshot], :root[data-shooting] .mk-bar { visibility: hidden; }
 
-.mk-bar { position: fixed; z-index: 46; top: 60px; left: 50%; translate: -50% 0; display: flex; flex-direction: column; gap: 4px; width: max-content; max-width: calc(100vw - 16px); padding: 5px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: 0 8px 28px #0009; }
+.mk-bar { position: fixed; z-index: 46; top: 60px; left: 50%; translate: -50% 0; display: flex; flex-direction: column; gap: 4px; width: max-content; max-width: calc(100vw - 16px); padding: 5px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: 0 8px 28px var(--shade, #0009); }
 .mk-bar.placed { translate: none; }
 .mk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
 .mk-style { min-height: 28px; padding-left: 18px; }

@@ -3531,6 +3531,8 @@ impl Chart {
         let part = |key: &str| self.styles.of("price", key);
         let (body_style, wick_up, wick_down, border_up, border_down) = (part("body"), part("wickUp"), part("wickDown"), part("borderUp"), part("borderDown"));
         let by_previous = self.styles.number("price", "prev", 0.0) == 1.0;
+        // Their colours whole rather than a little faint: on white, faint is washed out.
+        let solid = self.styles.number("price", "solid", 0.0) == 1.0;
         // Hollow: rising candles drawn as their outline alone, falling ones filled.
         let hollow = self.styles.number("price", "hollow", 0.0) == 1.0;
         // What the line goes through: 0 the closes, 1 opens, 2 highs, 3 lows, 4 (H+L)/2, 5 (H+L+C)/3, 6 (O+H+L+C)/4.
@@ -3586,7 +3588,7 @@ impl Chart {
             let before = if by_previous { i.checked_sub(1).and_then(|j| self.candles.get(j)) } else { None };
             let up = b.close >= before.map_or(b.open, |p| p.close);
             let base = self.bar_rgba(i).unwrap_or(if up { t.bull } else { t.bear });
-            let alpha = if b.live { 0x80 } else { t.candle_alpha };
+            let alpha = if b.live { 0x80 } else if solid { 0xff } else { t.candle_alpha };
             let fill = base.with_alpha(alpha);
             let tone = |up_style: PlotStyle, down_style: PlotStyle| if up { up_style } else { down_style }.color.map_or(fill, |c| c.with_alpha(alpha));
             let wick_color = tone(wick_up, wick_down);
