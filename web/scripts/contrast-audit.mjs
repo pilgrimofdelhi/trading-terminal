@@ -41,7 +41,7 @@
 import { createRequire } from 'node:module';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { drawingTextTab, mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
+import { drawingTextTab, drawingWords, mockRoutes, MOCK_STOCK } from './audit-mocks.mjs';
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -226,6 +226,9 @@ const SCENES = [
   }],
   // A drawing's settings on the Text tab: colour, size, Bold and Italic, its text and the two alignment lists.
   ['drawing-text', '.dsettings', { type: 'chart' }, drawingTextTab],
+  // A Text's words as they are typed, some in a colour of their own, and its settings.
+  ['text-note', '.dialog', { type: 'chart' }, drawingWords(false)],
+  ['text-settings', '.dsettings', { type: 'chart' }, drawingWords(true)],
   // Markup's toolbar (markup/Markup): a rectangle's colour, thickness and inside; then a text's size and label, picked.
   ['markup', '.mk-bar', { type: 'chart' }, async (page) => {
     await click('.topbar [data-tip^="Mark up"]', 600)(page);

@@ -683,6 +683,37 @@ export async function mockRoutes(context, base) {
 export const MOCK_STOCK = 'index:MACPOWER_NS';
 
 /**
+ * The words of a new Text (Alt+N) being typed, for the audits: two lines, the
+ * first selected and coloured. `settings`: saved, and its settings opened.
+ */
+export const drawingWords = (settings) => async (page) => {
+  let kept = null;
+  await page.context().route('**/api/drawings**', (route) => {
+    const req = route.request();
+    if (req.method() !== 'GET') kept = { id: 1, market: MOCK_STOCK, timeframe: '1d', label: null, style: {}, createdAt: NOW, ...kept, ...(req.postDataJSON?.() ?? {}) };
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(req.method() === 'GET' ? { count: kept ? 1 : 0, drawings: kept ? [kept] : [] } : { drawing: kept }) });
+  });
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const [x, y] = [box.x + box.width * 0.2, box.y + box.height * 0.55];
+  await page.mouse.click(box.x + 30, box.y + box.height - 60);
+  await page.keyboard.press('Alt+KeyN');
+  await page.mouse.click(x, y);
+  await page.waitForSelector('.dialog textarea.q', { timeout: 4000 });
+  await page.locator('.dialog textarea.q').fill('Sales up 40%\nWait for a base');
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.press('Shift+End');
+  await page.waitForTimeout(100);
+  await page.locator('.dialog .mk-sw').nth(2).click();
+  await page.waitForTimeout(200);
+  if (!settings) return;
+  await page.locator('.dialog button[type="submit"]').click();
+  await page.waitForTimeout(700);
+  await page.mouse.dblclick(x + 30, y - 9);
+  await page.waitForSelector('.dsettings textarea', { timeout: 4000 });
+  await page.waitForTimeout(300);
+};
+
+/**
  * A drawing's settings on its Text tab, for the audits: a server that keeps
  * the drawings made, a horizontal ray drawn (Alt+J), its settings by a double
  * click, its text "Previous ATH", Right and Bold, wrapped (its width shown).

@@ -69,6 +69,9 @@
  *   no toolbar; Done, a reload, a resized window, Start fresh and Esc (--markup-shot DIR keeps the pictures).
  * - Markup words: words and lines selected in a text take colours of their own (swatches and the picker), kept
  *   through typing, a reload and into the saved picture; the whole text coloured is one colour again.
+ * - Drawing text colours: a Text of three lines, two of them and one word in colours of their own (swatches and the
+ *   picker), saved with it and drawn so; they follow an edit, undo and redo, a reload, a paste, "Wrap text" and into
+ *   the picture; a template has none; with nothing selected a colour is the whole text's (--colours-shot DIR).
  * - Text wrap: a Text drawing with a long sentence, "Wrap text" on at 160px
  *   on its Style tab, saved so (wrap, wrapW); drawn narrower and in several
  *   lines (a pixel diff against the chart without it), and dragged by a word
@@ -1629,6 +1632,190 @@ async function differ(page, a, b) {
     },
     [a.toString('base64'), b.toString('base64')],
   );
+}
+
+/** A chart's Text with words in colours of their own: typed, kept, edited, wrapped and pictured with them. */
+async function drawingTextColours(browser) {
+  const dir = args.includes('--colours-shot') ? args[args.indexOf('--colours-shot') + 1] : null;
+  const theme = args.includes('--colours-theme') ? args[args.indexOf('--colours-theme') + 1] : null;
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const snap = async (name) => dir && page.screenshot({ path: `${dir}/${theme ? `${theme.toLowerCase().replace(/\W+/g, '-')}-` : ''}${name}.png` });
+  if (theme) {
+    await page.locator('.item.icon[data-tip="Settings and colours"]').click();
+    await page.waitForSelector('.dialog.settings');
+    await page.locator('.dialog.settings button', { hasText: 'Themes' }).first().click();
+    await page.locator('.dialog.settings button', { hasText: theme }).first().click();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(500);
+  }
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const box = await canvas.boundingBox();
+  const [tx, ty] = [box.x + box.width * 0.2, box.y + box.height * 0.69];
+  const note = () => store.list.find((d) => d.kind === 'text');
+  /** The words of the last text kept, cut as its runs have them. */
+  const kept = (d = note()) => (d?.style.textRuns ?? '').split('|').filter(Boolean).map((r) => (([, a, b, c]) => [d.label.slice(a, b), c])(/^(\d+)-(\d+):(.*)$/.exec(r)));
+  const is = (got, want) => JSON.stringify(got) === JSON.stringify(want);
+  // What is typed, in its colours; what is selected in it.
+  const field = (dialog) => page.locator(`${dialog} textarea`);
+  const typed = (dialog) => page.locator(`${dialog} .mk-words`).first().locator('span').evaluateAll((all) => all.map((e) => [e.textContent, e.style.color]));
+  const picked = (dialog) => field(dialog).evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd));
+  const rgb = (hex) => hex.match(/\w\w/g).map((v) => parseInt(v, 16));
+  const css = (hex) => `rgb(${rgb(hex).join(', ')})`;
+  const clear = async () => {
+    await page.mouse.click(box.x + 30, box.y + box.height - 60);
+    await page.mouse.move(box.x + box.width / 2, box.y - 40);
+    await page.waitForTimeout(400);
+  };
+  /** Where each colour is on the chart, over and right of the anchor: its box there, none where it is not. */
+  const seen = async (...hexes) => {
+    await clear();
+    const png = (await canvas.screenshot()).toString('base64');
+    const area = [tx - box.x, ty - box.y - 160, 360, 175].map(Math.round);
+    return page.evaluate(
+      async ([png, [x0, y0, w, h], colours]) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${png}`;
+        await img.decode();
+        const c = document.createElement('canvas');
+        [c.width, c.height] = [img.width, img.height];
+        const g = c.getContext('2d');
+        g.drawImage(img, 0, 0);
+        const d = g.getImageData(x0, y0, w, h).data;
+        return colours.map((rgb) => {
+          let [l, t, r, b, n] = [Infinity, Infinity, -1, -1, 0];
+          for (let i = 0; i < d.length; i += 4)
+            if (Math.abs(d[i] - rgb[0]) + Math.abs(d[i + 1] - rgb[1]) + Math.abs(d[i + 2] - rgb[2]) < 90) {
+              const [x, y] = [(i / 4) % w, Math.floor(i / 4 / w)];
+              [l, t, r, b, n] = [Math.min(l, x), Math.min(t, y), Math.max(r, x), Math.max(b, y), n + 1];
+            }
+          return n > 8 ? { l, t, r, b, n } : null;
+        });
+      },
+      [png, area, hexes.map(rgb)],
+    );
+  };
+
+  await page.keyboard.press('Alt+KeyN');
+  await page.mouse.click(tx, ty);
+  await page.waitForSelector('.dialog textarea.q', { timeout: 4000 });
+  await page.keyboard.type('Sales up 40%');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('Debt is rising');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('Wait for a base');
+  const swatch = (dialog, i) => page.locator(`${dialog} .mk-sw`).nth(i);
+  const [, amber, green, blue] = await page.locator('.dialog .mk-sw').evaluateAll((all) => all.map((e) => e.getAttribute('aria-label')));
+  // The first line by the keyboard, the second dragged over, one word by a double click.
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.press('Shift+End');
+  await page.waitForTimeout(80);
+  await swatch('.dialog', 2).click();
+  check('drawing text colours: a line selected takes a swatch, still selected and typed in', (await picked('.dialog')) === 'Sales up 40%' && (await swatch('.dialog', 2).getAttribute('aria-pressed')) === 'true' && is((await typed('.dialog'))[0], ['Sales up 40%', css(green)]), JSON.stringify(await typed('.dialog')));
+  const f = await field('.dialog').boundingBox();
+  const line = await field('.dialog').evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
+  await page.mouse.move(f.x + 1, f.y + line * 1.5);
+  await page.mouse.down();
+  await page.mouse.move(f.x + 200, f.y + line * 1.5, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(80);
+  const dragged = await picked('.dialog');
+  await swatch('.dialog', 3).click();
+  await page.mouse.dblclick(f.x + 8, f.y + line * 2.5);
+  await page.waitForTimeout(80);
+  const word = (await picked('.dialog')).trim();
+  await page.locator('.dialog .swatchbtn').click();
+  await page.waitForSelector('.cpop');
+  await page.waitForTimeout(200);
+  check('drawing text colours: the word stays marked while the picker has the keys', (await page.locator('.dialog .mk-held mark').textContent()).trim() === 'Wait');
+  await page.locator('.cpop .cp-add').click();
+  await page.locator('.cpop .cp-hex').fill('#ff00aa');
+  await page.locator('.cpop .cp-hex').press('Enter');
+  await page.waitForTimeout(150);
+  await snap('note-picker');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(150);
+  check('drawing text colours: a line dragged over, a word from the picker, the keys back in the text', dragged === 'Debt is rising' && word === 'Wait' && (await field('.dialog').evaluate((el) => el === document.activeElement)), JSON.stringify({ dragged, word }));
+  await snap('note');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(700);
+  const [pink, first] = ['#ff00aa', [['Sales up 40%', green], ['Debt is rising', blue], ['Wait', '#ff00aa']]];
+  check('drawing text colours: saved with the drawing', note()?.label === 'Sales up 40%\nDebt is rising\nWait for a base' && is(kept(), first), JSON.stringify(note()));
+  // On the chart: a line each, one under the other from the same left, the word where its line begins.
+  const on = await seen(green, blue, pink);
+  check('drawing text colours: drawn in their colours, each on its line', on.every(Boolean) && on[0].b < on[1].t + 3 && on[1].b < on[2].t + 5 && Math.abs(on[0].l - on[1].l) <= 2 && Math.abs(on[1].l - on[2].l) <= 2 && on[2].r - on[2].l < 45, JSON.stringify(on));
+  await snap('chart');
+
+  // Its settings: edited, the colours follow the letters.
+  const settings = async () => {
+    await page.mouse.dblclick(tx + 40, ty - 8);
+    await page.waitForSelector('.dsettings textarea', { timeout: 4000 });
+  };
+  await settings();
+  check('drawing text colours: its settings show them', is((await typed('.dsettings')).filter(([, c]) => c), first.map(([w, c]) => [w, css(c)])), JSON.stringify(await typed('.dsettings')));
+  await field('.dsettings').click();
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.type('₹5 🚀: ');
+  await snap('settings');
+  await page.locator('.dsettings footer .dbtn.primary').click();
+  await page.waitForTimeout(600);
+  check('drawing text colours: they follow an edit, ₹ and emoji before them', note().label.startsWith('₹5 🚀: Sales') && is(kept(), first), JSON.stringify([note().label, note().style.textRuns]));
+  await snap('edited');
+  await clear();
+  await page.keyboard.press('Control+z');
+  await page.waitForTimeout(500);
+  const undone = [note().label, kept()];
+  await page.keyboard.press('Control+Shift+z');
+  await page.waitForTimeout(500);
+  check('drawing text colours: undone and done again together with the words', undone[0].startsWith('Sales') && is(undone[1], first) && note().label.startsWith('₹5') && is(kept(), first), JSON.stringify([undone, note()]));
+  // Copied and pasted.
+  await page.mouse.click(tx + 40, ty - 8);
+  await page.waitForTimeout(300);
+  await page.keyboard.press('Control+c');
+  await page.keyboard.press('Control+v');
+  await page.waitForTimeout(600);
+  const copy = store.list.filter((d) => d.kind === 'text')[1];
+  check('drawing text colours: a copy has them', is(kept(copy), first), JSON.stringify(copy));
+  store.list.splice(store.list.indexOf(copy), 1);
+
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.canvasbox[data-slot]', { timeout: 15_000 });
+  await page.waitForTimeout(1500);
+  check('drawing text colours: kept through a reload', (await seen(green, blue, pink)).every(Boolean));
+
+  // Wrapped at 100 px: the words go on more lines, in the same colours. Kept as a template, without them.
+  await settings();
+  await page.locator('.dsettings input[aria-label="Wrap text"]').check();
+  await page.locator('.dsettings input[aria-label="Wrap width"]').fill('100');
+  await page.locator('.dsettings input[aria-label="Wrap width"]').press('Tab');
+  await page.locator('.dsettings .dtemplate > .dbtn').click();
+  await page.locator('.dsettings .menu button', { hasText: 'Save as default' }).click();
+  await page.locator('.dsettings footer .dbtn.primary').click();
+  await page.waitForTimeout(600);
+  const narrow = await seen(green, blue, pink);
+  check('drawing text colours: wrapped, in the same colours', is(kept(), first) && narrow.every(Boolean) && narrow[1].b - narrow[1].t > on[1].b - on[1].t + 10 && narrow.every((c) => c.r < 112), JSON.stringify({ on, narrow }));
+  await snap('wrapped');
+  const template = await page.evaluate(() => [localStorage.getItem('tradoor:drawingTemplates'), localStorage.getItem('tradoor:drawingLastLook')]);
+  check('drawing text colours: a template and the next text have none of them', template[0].includes('"wrap":true') && !template.join('').includes('textRuns'), JSON.stringify(template));
+
+  // The picture.
+  const [d] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), page.locator('.chartcol button[data-tip^="Download a 4K picture"]').first().click()]);
+  if (dir) await d.saveAs(`${dir}/picture.png`);
+  const { shares, width, height } = await sharesIn(page, await d.path(), [green, blue, pink].map((hex) => ({ x: 0.15, y: 0.4, w: 0.35, h: 0.45, rgb: rgb(hex) })));
+  check('drawing text colours: the picture has them', shares[1] > 0.0005 && shares[2] > 0.0001, JSON.stringify({ shares, width, height }));
+
+  // Nothing selected: the whole text, and its words' own colours go.
+  await settings();
+  await swatch('.dsettings', 1).click();
+  await page.locator('.dsettings footer .dbtn.primary').click();
+  await page.waitForTimeout(600);
+  check('drawing text colours: with nothing selected the whole text takes one colour', note().style.textColor === amber && !('textRuns' in note().style), JSON.stringify(note().style));
+  await clear();
+  await page.keyboard.press('Control+z');
+  await page.waitForTimeout(500);
+  check('drawing text colours: undo brings the words’ back', is(kept(), first), JSON.stringify(note().style));
+  check('drawing text colours: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
 }
 
 async function textWrap(browser) {
@@ -3321,7 +3508,7 @@ async function liveMarket(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['settings windows', settingsWindows], ['terminal font', terminalFont]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['settings windows', settingsWindows], ['terminal font', terminalFont]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

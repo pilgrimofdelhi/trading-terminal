@@ -1,6 +1,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
+import { pieces } from '../lib/text-runs.ts';
 import { headOf, type Pt, smooth, thin } from './freehand.ts';
-import { boundsOf, colorIn, edit, fit, fresh, handlesOf, inkOn, keep, linesOf, type Mark, type Measure, moved, nothing, painted, pick, pieces, readKept, redo, resized, retyped, rowsOf, settled, snap45, square, strokePath, touches, undo } from './marks.ts';
+import { boundsOf, edit, fit, fresh, handlesOf, inkOn, keep, linesOf, type Mark, type Measure, moved, nothing, pick, readKept, redo, resized, rowsOf, settled, snap45, square, strokePath, touches, undo } from './marks.ts';
 
 /** Ten pixels a letter at size 20. */
 const measure: Measure = (line, size) => line.length * size * 0.5;
@@ -169,29 +170,6 @@ Deno.test('markup: a label’s words read on its colour', () => {
 
 const [RED, BLUE] = ['#ff0000', '#0000ff'];
 const cut = (text: string, runs: Mark['runs'], from = 0) => pieces(text, runs, from).map((p) => `${p.text}${p.color === RED ? '/r' : p.color === BLUE ? '/b' : ''}`);
-
-Deno.test('markup words: a colour on part of a text, over another, and the whole of it', () => {
-  let runs = painted(undefined, 4, 7, RED);
-  assertEquals(cut('one two three', runs), ['one ', 'two/r', ' three']);
-  runs = painted(runs, 6, 13, BLUE);
-  assertEquals(cut('one two three', runs), ['one ', 'tw/r', 'o three/b']);
-  assertEquals(painted(runs, 4, 6, BLUE), [{ from: 4, to: 13, color: BLUE }]);
-  assertEquals([colorIn(runs, 4, 6, '#fff'), colorIn(runs, 0, 3, '#fff'), colorIn(runs, 0, 6, '#fff'), colorIn(runs, 5, 8, '#fff')], [RED, '#fff', '', '']);
-  assertEquals(cut('', runs), ['']);
-});
-
-Deno.test('markup words: colours follow the letters as the text is edited', () => {
-  const runs = [{ from: 4, to: 7, color: RED }];
-  const typed = (old: string, now: string, caret: number) => cut(now, retyped(runs, old, now, caret));
-  const old = 'one two three';
-  assertEquals(typed(old, 'one! two three', 4), ['one! ', 'two/r', ' three']);
-  assertEquals(typed(old, 'one twoo three', 8), ['one ', 'twoo/r', ' three'], 'typed after a coloured letter, as it');
-  assertEquals(typed(old, 'one ttwo three', 5), ['one t', 'two/r', ' three'], 'typed before the first, as what is before');
-  assertEquals(typed(old, 'one six three', 7), ['one ', 'six/r', ' three'], 'typed over, as what was there');
-  assertEquals(typed(old, 'three', 0), ['three']);
-  assertEquals(typed(old, 'onwo three', 2), ['on', 'wo/r', ' three']);
-  assertEquals(cut('a\nb', retyped([{ from: 0, to: 1, color: RED }], 'a\n', 'a\nb', 3)), ['a/r', '\nb'], 'a new line begins plain');
-});
 
 Deno.test('markup words: wrapped lines know where they begin, and the colours come back from the store', () => {
   const words = 'aaaa bbbb  cccccccccccc\ndd';

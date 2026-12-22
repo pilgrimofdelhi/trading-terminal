@@ -12,7 +12,7 @@ export type Overlay =
   | { kind: 'palette' }
   | { kind: 'settings' }
   | { kind: 'help' }
-  | { kind: 'note'; initial?: string; save(label: string): void };
+  | { kind: 'note'; of: string; initial?: string; save(label: string, style: Style): void };
 
 export const [overlay, setOverlay] = createSignal<Overlay | null>(null);
 

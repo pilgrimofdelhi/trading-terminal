@@ -694,7 +694,7 @@ function Overlays() {
           case 'help':
             return <Help onClose={closeOverlay} />;
           case 'note':
-            return <NoteInput initial={o.initial} onClose={closeOverlay} onSave={o.save} />;
+            return <NoteInput of={o.of} initial={o.initial} onClose={closeOverlay} onSave={o.save} />;
         }
       }}
     </Show>

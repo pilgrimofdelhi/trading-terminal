@@ -1383,7 +1383,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   }
 
   /** `pane`: the study pane it was drawn in, kept in its style; none for the candles. */
-  const createDrawing = (kind: string, points: DrawingPoint[], label?: string, pane?: string, look = kind) => saveDrawing({ kind, points, label, style: pane ? { ...defaultStyle(look), pane } : defaultStyle(look) });
+  const createDrawing = (kind: string, points: DrawingPoint[], label?: string, pane?: string, look = kind, more?: Style) => saveDrawing({ kind, points, label, style: { ...defaultStyle(look), ...(pane && { pane }), ...more } });
 
   /** How many times each drawing has been changed here: only the last change's answer is shown. */
   const changeTurn = new Map<number, number>();
@@ -1605,7 +1605,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           break;
         }
         // A note and a callout ask for their words first.
-        if (e.kind === 'text' || e.kind === 'callout' || e.kind === 'signpost' || e.kind === 'comment') setOverlay({ kind: 'note', save: (label) => void createDrawing(e.kind, points, label, pane) });
+        if (e.kind === 'text' || e.kind === 'callout' || e.kind === 'signpost' || e.kind === 'comment') setOverlay({ kind: 'note', of: e.kind, save: (label, style) => void createDrawing(e.kind, points, label, pane, e.kind, style) });
         // A preset (a ray, an extended line) is saved as its kind with the preset's look.
         else void createDrawing(e.kind, points, undefined, pane, engineKind(tool()) === e.kind ? tool() : e.kind);
         break;

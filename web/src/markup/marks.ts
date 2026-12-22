@@ -4,6 +4,7 @@
  * them. Pure, in the CSS pixels of the workspace area they were drawn on;
  * `fit` carries them to an area of another size.
  */
+import { HEX, readRuns, type Run } from '../lib/text-runs.ts';
 import { headOf, type Pt, smooth, thin } from './freehand.ts';
 
 export type Kind = 'pen' | 'hl' | 'line' | 'arrow' | 'rect' | 'round' | 'ellipse' | 'spot' | 'text';
@@ -25,13 +26,6 @@ export interface Mark {
   bg?: boolean;
   /** Words in colours of their own, in order and apart; the rest is in the text's. */
   runs?: Run[];
-}
-
-/** The letters from `from` up to `to` of a text, in a colour of their own. */
-export interface Run {
-  from: number;
-  to: number;
-  color: string;
 }
 
 /** The marks of one workspace area, `w` × `h` CSS pixels when they were last placed. */
@@ -104,78 +98,6 @@ export function rowsOf(text: string, size: number, wrap: number, measure: Measur
 }
 
 export const linesOf = (text: string, size: number, wrap: number, measure: Measure): string[] => rowsOf(text, size, wrap, measure).map((r) => r.text);
-
-// ---------------------------------------------------------------- words in colours of their own
-
-/** `text`, which begins at `from` of its mark, cut where its colour changes; no colour is the mark's own. */
-export function pieces(text: string, runs: readonly Run[] = [], from = 0): { text: string; color?: string }[] {
-  const out: { text: string; color?: string }[] = [];
-  let at = 0;
-  for (const run of runs) {
-    const [a, b] = [Math.max(at, run.from - from), Math.min(text.length, run.to - from)];
-    if (b <= a) continue;
-    if (a > at) out.push({ text: text.slice(at, a) });
-    out.push({ text: text.slice(a, b), color: run.color });
-    at = b;
-  }
-  if (at < text.length || out.length === 0) out.push({ text: text.slice(at) });
-  return out;
-}
-
-/** Runs in order, empty ones gone and like neighbours joined; none at all is `undefined`. */
-function tidy(runs: Run[]): Run[] | undefined {
-  const out: Run[] = [];
-  for (const r of runs.filter((x) => x.to > x.from).sort((a, b) => a.from - b.from)) {
-    const last = out.at(-1);
-    if (last && last.to === r.from && last.color === r.color) last.to = r.to;
-    else out.push({ ...r });
-  }
-  return out.length > 0 ? out : undefined;
-}
-
-/** What `runs` leave outside `from`–`to`. */
-const outside = (runs: readonly Run[], from: number, to: number): Run[] => runs.flatMap((r) => [{ ...r, to: Math.min(r.to, from) }, { ...r, from: Math.max(r.from, to) }]);
-
-/** `runs` with the letters from `from` up to `to` in `color`. */
-export const painted = (runs: readonly Run[] | undefined, from: number, to: number, color: string): Run[] | undefined => tidy([...outside(runs ?? [], from, to), { from, to, color }]);
-
-/** The one colour of the letters from `from` up to `to`, `own` where they have none; empty when they differ. */
-export function colorIn(runs: readonly Run[] | undefined, from: number, to: number, own: string): string {
-  const all = new Set(pieces(' '.repeat(to - from), runs, from).map((p) => p.color ?? own));
-  return all.size === 1 ? [...all][0]! : '';
-}
-
-/**
- * `runs` after the text was edited from `old` to `now`, the caret then at
- * `caret`: each letter keeps its colour, and what was typed or pasted takes
- * that of the letters it replaced, else of the one before it on its line.
- */
-export function retyped(runs: readonly Run[] | undefined, old: string, now: string, caret: number): Run[] | undefined {
-  if (!runs) return undefined;
-  // What follows the caret is as it was; before it, as much as is the same.
-  let tail = 0;
-  while (tail < Math.min(old.length, now.length - caret) && old[old.length - 1 - tail] === now[now.length - 1 - tail]) tail += 1;
-  let head = 0;
-  while (head < Math.min(old.length, now.length) - tail && old[head] === now[head]) head += 1;
-  const [end, to] = [old.length - tail, now.length - tail];
-  const by = to - end;
-  const like = end > head ? head : head > 0 && old[head - 1] !== '\n' ? head - 1 : -1;
-  const color = runs.find((r) => r.from <= like && like < r.to)?.color;
-  const kept = runs.flatMap((r) => [{ ...r, to: Math.min(r.to, head) }, { ...r, from: Math.max(r.from, end) + by, to: r.to + by }]);
-  return tidy(color ? [...kept, { from: head, to, color }] : kept);
-}
-
-/** The runs kept with a text, those that make no sense left out. */
-function readRuns(v: unknown, length: number): Run[] | undefined {
-  if (!Array.isArray(v)) return undefined;
-  let out: Run[] | undefined;
-  for (const r of v.slice(0, 1000) as (Partial<Run> | null)[]) {
-    if (!r || !Number.isInteger(r.from) || !Number.isInteger(r.to) || typeof r.color !== 'string' || !HEX.test(r.color)) continue;
-    const [from, to] = [Math.max(0, r.from!), Math.min(length, r.to!)];
-    if (to > from) out = painted(out, from, to, r.color);
-  }
-  return out;
-}
 
 function around(pts: readonly Pt[]): Box {
   let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
@@ -384,7 +306,6 @@ export function redo(h: History): History {
 /** The marks of each desktop, as kept in this browser, with when they last changed. */
 export type Kept = Record<string, Sheet & { at: number }>;
 const MOST = 500;
-const HEX = /^#[0-9a-f]{6}$/i;
 
 function readMark(v: unknown, id: number): Mark | null {
   if (!v || typeof v !== 'object') return null;

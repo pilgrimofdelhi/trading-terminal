@@ -3,6 +3,7 @@
  *  visibility. Loaded with them, not with the chart. */
 import { readJson, writePref } from './prefs';
 import { forgetLook, hiddenUnits, lookOf, UNIT_MAX, TEMPLATE_KEY, templates, type Style } from './drawing-style';
+import { RUNS_KEY } from './text-runs';
 
 export interface Level {
   value: number;
@@ -145,10 +146,23 @@ export const serializeProfileLine = (l: ProfileLine): string => `${l.on ? 1 : 0}
 
 export function saveDefaultStyle(kind: string, style: Style): void {
   const all = templates();
-  // A position's legs are prices of its own, no other position's.
-  const { legs: _legs, ...kept } = style;
+  // A position's legs are prices of its own, no other position's; so are the colours of a text's own words.
+  const { legs: _legs, [RUNS_KEY]: _runs, ...kept } = style;
   all[kind] = kept;
   writePref(TEMPLATE_KEY, JSON.stringify(all));
+}
+
+/** What the engine writes in on a box of this colour where no text colour is set (`Color::contrast_text`). */
+export function boxInk(hex: string): string {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
+  return 0.299 * r + 0.587 * g + 0.114 * b > 140 ? '#0f0f0f' : '#f2f5f2';
+}
+
+/** A text drawing as its words are typed: the colour they are in on the chart where they have none of their own, and what is behind them. */
+export function wordsLook(kind: string, style: Style): { ink: string; back: string } {
+  const [ink, back, box] = [style.textColor, style.textBg, style.color].map((v) => (typeof v === 'string' ? v : ''));
+  if (kind === 'text') return { ink: ink || box || '#2962ff', back: back! };
+  return { ink: ink || boxInk(box || '#2962ff'), back: back || box || '#2962ff' };
 }
 
 /** The next position starts at the size this one was set to, long or short. */

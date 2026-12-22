@@ -15,17 +15,19 @@ import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, o
 import { Portal } from 'solid-js/web';
 import { isTypingTarget, markupDone, overlay, trainingOpen } from '../app/ui';
 import { ColorField } from '../components/ColorField';
+import { ColouredText, Swatches, themeInks, token } from '../components/ColouredText';
 import { pointerDrag } from '../lib/drag';
 import { tl, tlf } from '../lib/i18n';
 import { Icon } from '../lib/icons';
 import { readJson, readPref, writePref } from '../lib/prefs';
+import { colorIn, painted, pieces, retyped } from '../lib/text-runs';
 import { toast } from '../lib/toasts';
 import { copyWorkspace, shootWorkspace } from '../lib/workspace-shot';
 import { activeDesktop, doc } from '../workspace/store';
 import type { Pt } from './freehand';
 import {
-  boundsOf, colorIn, edit, fit, fresh, type Fill, type Handle, handlesOf, headPath, inkOn, isBox, isLine, isStroke, keep, type Kind, LABEL_PAD, LEADING, type Mark,
-  moved, nothing, painted, pick, pieces, readKept, redo, resized, retyped, rowsOf, settled, type Sheet, snap45, square, strokePath, touches, undo,
+  boundsOf, edit, fit, fresh, type Fill, type Handle, handlesOf, headPath, inkOn, isBox, isLine, isStroke, keep, type Kind, LABEL_PAD, LEADING, type Mark,
+  moved, nothing, pick, readKept, redo, resized, rowsOf, settled, type Sheet, snap45, square, strokePath, touches, undo,
 } from './marks';
 import './markup.css';
 
@@ -86,13 +88,6 @@ function storedStyle(): Style {
 }
 
 const pen = document.createElement('canvas').getContext('2d')!;
-/** A theme colour as `#rrggbb`. */
-function token(name: string, or: string): string {
-  pen.fillStyle = or;
-  pen.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(name).trim() || or;
-  return /^#[0-9a-f]{6}$/i.test(pen.fillStyle) ? pen.fillStyle : or;
-}
-
 const KEPT = 'markup';
 /** A highlighter's own yellow, first: a light theme's amber is a brown, made to be read as text. */
 const YELLOW = '#ffd60a';
@@ -123,10 +118,7 @@ export default function Markup(props: { onClose(): void }) {
   /** What the second row is about: the selected mark, or the next one drawn. */
   const about = (): Tool => (typing() ? 'text' : selected()?.kind ?? tool());
   const [style, setStyleSignal] = createSignal(storedStyle());
-  const swatches = createMemo(() => {
-    void [doc.theme['ui.bear'], doc.theme['ui.text']];
-    return [...new Set([...(about() === 'hl' ? [YELLOW] : []), token('--bear', '#ff4d5f'), ...(about() === 'hl' ? [] : [token('--warn', '#ffc247')]), token('--bull', '#aafd35'), token('--info', '#5ab6ff'), token('--text', '#e6e6e6'), token('--bg', '#080808')])];
-  });
+  const swatches = createMemo(() => (about() === 'hl' ? themeInks([YELLOW], false) : themeInks()));
   const ink = () => style().ink || token('--bear', '#ff4d5f');
   const hlInk = () => style().hl || YELLOW;
 
@@ -289,7 +281,6 @@ export default function Markup(props: { onClose(): void }) {
   const atTools = (el: EventTarget | null) => el instanceof Element && (bar.contains(el) || !!el.closest('.cpop'));
   let pressed: EventTarget | null = null;
   const press = (e: Event) => (pressed = e.target);
-  const reselect = () => box && document.activeElement === box && setPart({ from: box.selectionStart, to: box.selectionEnd });
 
   // ---------------------------------------------------------------- the pointer
 
@@ -328,7 +319,8 @@ export default function Markup(props: { onClose(): void }) {
   };
 
   const down = (e: PointerEvent) => {
-    if (e.button !== 0) return;
+    // A press in the text being typed is its own.
+    if (e.button !== 0 || e.target === box) return;
     // One pointer at a time; a Pencil put down takes over from the palm beside it.
     if (drag && !(drag.type === 'touch' && e.pointerType === 'pen')) return;
     setDraft(null);
@@ -540,7 +532,6 @@ export default function Markup(props: { onClose(): void }) {
     addEventListener('keydown', key, true);
     addEventListener('pagehide', flush);
     addEventListener('pointerdown', press, true);
-    document.addEventListener('selectionchange', reselect);
     layer.addEventListener('wheel', wheel, { passive: false });
     createEffect(on(place, (now) => {
       if (at) {
@@ -560,7 +551,6 @@ export default function Markup(props: { onClose(): void }) {
       removeEventListener('keydown', key, true);
       removeEventListener('pagehide', flush);
       removeEventListener('pointerdown', press, true);
-      document.removeEventListener('selectionchange', reselect);
       for (const el of shut) el.inert = false;
       main.classList.remove('marking');
     });
@@ -671,42 +661,28 @@ export default function Markup(props: { onClose(): void }) {
               'line-height': LEADING,
               'white-space': m().wrap ? 'pre-wrap' : 'pre',
             });
-            // A text field is one colour: its letters are clear, over the same ones in theirs.
             return (
-              <>
-                <div data-noshot class="mk-type mk-words" aria-hidden="true" style={{ ...frame(), color: wordInk(m()), background: m().bg ? m().color : undefined }}>
-                  <For each={pieces(m().text!, m().runs)}>{(p) => <span style={{ color: p.color }}>{p.text}</span>}</For>
-                </div>
-                <Show when={away() && part().to > part().from}>
-                  <div data-noshot class="mk-type mk-words mk-held" aria-hidden="true" style={frame()}>
-                    {m().text!.slice(0, part().from)}
-                    <mark>{m().text!.slice(part().from, part().to)}</mark>
-                    {m().text!.slice(part().to)}
-                  </div>
-                </Show>
-                <textarea
-                  ref={box}
-                  data-noshot
-                  class="mk-type"
-                  aria-label={tl('Text of the mark')}
-                  spellcheck={false}
-                  value={m().text}
-                  style={{ ...frame(), color: 'transparent', 'caret-color': wordInk(m()) }}
-                  on:pointerdown={(e: PointerEvent) => e.stopPropagation()}
-                  onInput={(e) => {
-                    const [text, caret] = [e.currentTarget.value, e.currentTarget.selectionEnd];
-                    const was = t().mark;
-                    setTyping({ ...t(), mark: { ...was, text, runs: retyped(was.runs, was.text ?? '', text, caret) } });
-                    reselect();
-                  }}
-                  onFocus={() => setAway(false)}
-                  onBlur={(e) => {
-                    if (!typing()) return;
-                    if (atTools(e.relatedTarget) || (!e.relatedTarget && atTools(pressed))) setAway(true);
-                    else commit();
-                  }}
-                />
-              </>
+              <ColouredText
+                class="mk-type"
+                label={tl('Text of the mark')}
+                text={m().text!}
+                runs={m().runs}
+                ink={wordInk(m())}
+                back={m().bg ? m().color : undefined}
+                frame={frame()}
+                part={part()}
+                away={away()}
+                spellcheck={false}
+                ref={(el) => (box = el)}
+                onEdit={(text, runs) => setTyping({ ...t(), mark: { ...t().mark, text, runs } })}
+                onPart={setPart}
+                onFocus={() => setAway(false)}
+                onBlur={(e) => {
+                  if (!typing()) return;
+                  if (atTools(e.relatedTarget) || (!e.relatedTarget && atTools(pressed))) setAway(true);
+                  else commit();
+                }}
+              />
             );
           }}
         </Show>
@@ -764,9 +740,7 @@ export default function Markup(props: { onClose(): void }) {
           <div class="mk-row mk-style">
             <Show when={has('color')} fallback={<span class="mk-hint">{about() === 'spot' ? tl('Drag a box: all outside it is dimmed.') : tl('Click a mark to move, resize or restyle it.')}</span>}>
               <div class="mk-set" role="group" aria-label={tl('Colour')}>
-                <For each={swatches()}>
-                  {(c) => <button type="button" class="mk-sw" classList={{ on: now().color.toLowerCase() === c.toLowerCase() }} style={{ '--c': c }} aria-label={c} aria-pressed={now().color.toLowerCase() === c.toLowerCase()} onClick={() => restyle({ color: c })} />}
-                </For>
+                <Swatches colours={swatches()} value={now().color} onPick={(color) => restyle({ color })} />
                 <ColorField class="mk-any" value={now().color} alpha={false} title={tl('Any colour')} onChange={(color) => restyle({ color })} />
               </div>
             </Show>
