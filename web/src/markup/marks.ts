@@ -23,6 +23,15 @@ export interface Mark {
   size?: number;
   wrap?: number;
   bg?: boolean;
+  /** Words in colours of their own, in order and apart; the rest is in the text's. */
+  runs?: Run[];
+}
+
+/** The letters from `from` up to `to` of a text, in a colour of their own. */
+export interface Run {
+  from: number;
+  to: number;
+  color: string;
 }
 
 /** The marks of one workspace area, `w` × `h` CSS pixels when they were last placed. */
@@ -53,18 +62,28 @@ export const TEXT_SIZES = { min: 9, max: 200 };
 /** How wide a line of text is, at a size: the page's own measure (a canvas's), a guess until it is given. */
 export type Measure = (line: string, size: number) => number;
 
+/** A line as drawn, and where in the text it begins. */
+export interface Row {
+  from: number;
+  text: string;
+}
+
 /** The lines a text is drawn in: where it was broken, and at `wrap` px between words (a word longer than that, within it). */
-export function linesOf(text: string, size: number, wrap: number, measure: Measure): string[] {
-  const out: string[] = [];
+export function rowsOf(text: string, size: number, wrap: number, measure: Measure): Row[] {
+  const out: Row[] = [];
+  let from = 0;
   for (const para of text.split('\n')) {
+    const next = from + para.length + 1;
     if (!(wrap > 0) || measure(para, size) <= wrap) {
-      out.push(para);
+      out.push({ from, text: para });
+      from = next;
       continue;
     }
     let line = '';
     for (const word of para.split(/(?<=\s)/)) {
       if (line && measure((line + word).trimEnd(), size) > wrap) {
-        out.push(line.trimEnd());
+        out.push({ from, text: line.trimEnd() });
+        from += line.length;
         line = '';
       }
       line += word;
@@ -72,11 +91,88 @@ export function linesOf(text: string, size: number, wrap: number, measure: Measu
         const chars = [...line];
         let n = chars.length - 1;
         while (n > 1 && measure(chars.slice(0, n).join(''), size) > wrap) n -= 1;
-        out.push(chars.slice(0, n).join(''));
+        const head = chars.slice(0, n).join('');
+        out.push({ from, text: head });
+        from += head.length;
         line = chars.slice(n).join('');
       }
     }
-    out.push(line.trimEnd());
+    out.push({ from, text: line.trimEnd() });
+    from = next;
+  }
+  return out;
+}
+
+export const linesOf = (text: string, size: number, wrap: number, measure: Measure): string[] => rowsOf(text, size, wrap, measure).map((r) => r.text);
+
+// ---------------------------------------------------------------- words in colours of their own
+
+/** `text`, which begins at `from` of its mark, cut where its colour changes; no colour is the mark's own. */
+export function pieces(text: string, runs: readonly Run[] = [], from = 0): { text: string; color?: string }[] {
+  const out: { text: string; color?: string }[] = [];
+  let at = 0;
+  for (const run of runs) {
+    const [a, b] = [Math.max(at, run.from - from), Math.min(text.length, run.to - from)];
+    if (b <= a) continue;
+    if (a > at) out.push({ text: text.slice(at, a) });
+    out.push({ text: text.slice(a, b), color: run.color });
+    at = b;
+  }
+  if (at < text.length || out.length === 0) out.push({ text: text.slice(at) });
+  return out;
+}
+
+/** Runs in order, empty ones gone and like neighbours joined; none at all is `undefined`. */
+function tidy(runs: Run[]): Run[] | undefined {
+  const out: Run[] = [];
+  for (const r of runs.filter((x) => x.to > x.from).sort((a, b) => a.from - b.from)) {
+    const last = out.at(-1);
+    if (last && last.to === r.from && last.color === r.color) last.to = r.to;
+    else out.push({ ...r });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+/** What `runs` leave outside `from`–`to`. */
+const outside = (runs: readonly Run[], from: number, to: number): Run[] => runs.flatMap((r) => [{ ...r, to: Math.min(r.to, from) }, { ...r, from: Math.max(r.from, to) }]);
+
+/** `runs` with the letters from `from` up to `to` in `color`. */
+export const painted = (runs: readonly Run[] | undefined, from: number, to: number, color: string): Run[] | undefined => tidy([...outside(runs ?? [], from, to), { from, to, color }]);
+
+/** The one colour of the letters from `from` up to `to`, `own` where they have none; empty when they differ. */
+export function colorIn(runs: readonly Run[] | undefined, from: number, to: number, own: string): string {
+  const all = new Set(pieces(' '.repeat(to - from), runs, from).map((p) => p.color ?? own));
+  return all.size === 1 ? [...all][0]! : '';
+}
+
+/**
+ * `runs` after the text was edited from `old` to `now`, the caret then at
+ * `caret`: each letter keeps its colour, and what was typed or pasted takes
+ * that of the letters it replaced, else of the one before it on its line.
+ */
+export function retyped(runs: readonly Run[] | undefined, old: string, now: string, caret: number): Run[] | undefined {
+  if (!runs) return undefined;
+  // What follows the caret is as it was; before it, as much as is the same.
+  let tail = 0;
+  while (tail < Math.min(old.length, now.length - caret) && old[old.length - 1 - tail] === now[now.length - 1 - tail]) tail += 1;
+  let head = 0;
+  while (head < Math.min(old.length, now.length) - tail && old[head] === now[head]) head += 1;
+  const [end, to] = [old.length - tail, now.length - tail];
+  const by = to - end;
+  const like = end > head ? head : head > 0 && old[head - 1] !== '\n' ? head - 1 : -1;
+  const color = runs.find((r) => r.from <= like && like < r.to)?.color;
+  const kept = runs.flatMap((r) => [{ ...r, to: Math.min(r.to, head) }, { ...r, from: Math.max(r.from, end) + by, to: r.to + by }]);
+  return tidy(color ? [...kept, { from: head, to, color }] : kept);
+}
+
+/** The runs kept with a text, those that make no sense left out. */
+function readRuns(v: unknown, length: number): Run[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  let out: Run[] | undefined;
+  for (const r of v.slice(0, 1000) as (Partial<Run> | null)[]) {
+    if (!r || !Number.isInteger(r.from) || !Number.isInteger(r.to) || typeof r.color !== 'string' || !HEX.test(r.color)) continue;
+    const [from, to] = [Math.max(0, r.from!), Math.min(length, r.to!)];
+    if (to > from) out = painted(out, from, to, r.color);
   }
   return out;
 }
@@ -310,7 +406,9 @@ function readMark(v: unknown, id: number): Mark | null {
   };
   if (kind !== 'text') return mark;
   if (typeof m.text !== 'string' || !m.text.trim()) return null;
-  return { ...mark, text: m.text.slice(0, 5000), size: num(m.size, TEXT_SIZES.min, TEXT_SIZES.max, 20), wrap: num(m.wrap, 0, 20_000, 0), bg: m.bg === true };
+  const text = m.text.slice(0, 5000);
+  const runs = readRuns(m.runs, text.length);
+  return { ...mark, text, size: num(m.size, TEXT_SIZES.min, TEXT_SIZES.max, 20), wrap: num(m.wrap, 0, 20_000, 0), bg: m.bg === true, ...(runs && { runs }) };
 }
 
 /** What was kept, whatever is in the store: a sheet that makes no sense is left out, as is such a mark. */

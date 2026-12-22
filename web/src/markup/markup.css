@@ -11,6 +11,11 @@ main.marking { isolation: isolate; }
 .mk-frame { fill: none; stroke: var(--primary); stroke-width: 1; stroke-dasharray: 4 3; }
 .mk-handle { fill: var(--surface); stroke: var(--primary); stroke-width: 1.5; }
 .mk-type { position: absolute; display: block; box-sizing: content-box; margin: 0; padding: 0; border: 0; border-radius: 2px; outline: 1px dashed var(--primary); outline-offset: 3px; background: none; font-family: var(--font); font-weight: 600; letter-spacing: normal; resize: none; overflow: hidden; overflow-wrap: anywhere; }
+/* The letters under the field: their own colours, laid out as the field lays out its clear ones. */
+.mk-words { outline: 0; border-radius: 0; pointer-events: none; }
+.mk-type::selection { color: transparent; background: color-mix(in srgb, var(--primary) 38%, transparent); }
+.mk-held { color: transparent; }
+.mk-held mark { color: inherit; background: color-mix(in srgb, var(--primary) 38%, transparent); }
 /* The picture taken by the browser itself (workspace-shot's fallback): what is only for working is hidden from it. */
 :root[data-shooting] [data-noshot], :root[data-shooting] .mk-bar { visibility: hidden; }
 
