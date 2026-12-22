@@ -32,6 +32,8 @@ export interface ChartController {
   key(key: string): Promise<boolean>;
   /** Arm a drawing tool, or disarm it when it is the one armed. */
   tool(kind: string): void;
+  /** The heatmap, bar replay and strategy tester, whose buttons are in the bar at the foot. */
+  tools?: { heatFits(): boolean; heatOn(): boolean; heat(): void; replayOn(): boolean; replay(): void; testerOn(): boolean; tester(): void };
   resetView(): void;
   showRange(days: number | null): void;
   /** Undo or redo the last drawing change; false when there was none. */
@@ -151,6 +153,16 @@ export const [mobileMenu, setMobileMenu] = createSignal(false);
 /** The section the top bar opened in its drawer beside the workspace (app/sections.ts): a panel type, or none. */
 export const [sectionOpen, setSectionOpen] = createSignal<string | null>(null);
 /** Markup over the workspace (markup/Markup): drawn on, its panels held still. */
+/** The top bar and the bar at the foot, each put away for a quiet screen: kept in this browser. */
+export type Bar = 'top' | 'foot';
+const [barsOff, setBarsOff] = createSignal<Record<Bar, boolean>>({ top: readPref('bar-top') === 'off', foot: readPref('bar-foot') === 'off' });
+/** Never on a phone, whose bars are its menus. */
+export const barOff = (bar: Bar): boolean => !mobile() && barsOff()[bar];
+export function setBarOff(bar: Bar, off: boolean): void {
+  setBarsOff((b) => ({ ...b, [bar]: off }));
+  writePref(`bar-${bar}`, off ? 'off' : 'on');
+}
+
 export const [markupOpen, setMarkupOpen] = createSignal(false);
 /** The training view over the workspace, and the id its chart goes by. */
 export const [trainingOpen, setTrainingOpen] = createSignal(false);

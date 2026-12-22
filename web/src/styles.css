@@ -143,6 +143,19 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
 /* ------------------------------------------------------------ shell */
 .shell { display: grid; grid-template-rows: 28px minmax(0, 1fr) 22px; height: 100%; }
 .topbar { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); background: var(--surface); min-width: 0; }
+/* A bar put away (app/App.tsx, HideBar): its row goes with it, the workspace takes the room. */
+.shell.no-top { grid-template-rows: minmax(0, 1fr) 22px; }
+.shell.no-foot { grid-template-rows: 28px minmax(0, 1fr); }
+.shell.no-top.no-foot { grid-template-rows: minmax(0, 1fr); }
+.shell.no-top > .topbar, .shell.no-foot > .statusbar { display: none; }
+/* Its eye: at the page's edge while the pointer is there (or the keyboard on it), faint but always there on a touch screen. */
+.show-bar { position: fixed; left: 50%; z-index: 48; display: flex; align-items: center; gap: 6px; padding: 4px 12px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: .6875rem; translate: -50% 0; box-shadow: 0 4px 14px var(--shade, rgb(0 0 0 / .35)); opacity: 0; pointer-events: none; transition: opacity .12s; }
+.show-bar.top { top: 0; border-top: 0; border-radius: 0 0 6px 6px; }
+.show-bar.foot { bottom: 0; border-bottom: 0; border-radius: 6px 6px 0 0; }
+.show-bar.near, .show-bar:focus-visible { opacity: 1; pointer-events: auto; }
+.show-bar:hover { color: var(--primary); }
+@media (hover: none) { .show-bar { opacity: .7; pointer-events: auto; } .show-bar span { display: none; } }
+:root[data-shooting] .show-bar { display: none; }
 /* Stonky's letters (a white cut-out) in the theme's text colour, so they read on any theme. */
 .brand-logo, .chart-logo { display: block; background: var(--text); -webkit-mask: url(/stonky-logo.png) center / contain no-repeat; mask: url(/stonky-logo.png) center / contain no-repeat; }
 .brand-logo { width: 62px; height: 20px; }
@@ -188,6 +201,11 @@ kbd { border: 1px solid var(--border); background: var(--surface-2); padding: 0 
 .statusbar { display: flex; align-items: center; gap: 12px; padding: 0 8px; border-top: 1px solid var(--border); background: var(--surface); font-size: .6875rem; color: var(--dim); white-space: nowrap; overflow: hidden; }
 .statusbar .ver { color: inherit; text-decoration: none; }
 .statusbar .ver:hover { color: var(--text); }
+.statusbar .chart-tools { display: flex; align-items: center; gap: 4px; padding-left: 12px; border-left: 1px solid var(--border); }
+.statusbar .chart-tools button, .statusbar .bar-eye { display: flex; align-items: center; gap: 5px; height: 18px; padding: 0 6px; color: var(--muted); font-size: .6875rem; }
+.statusbar .chart-tools button:hover, .statusbar .bar-eye:hover { color: var(--text); background: var(--raise); }
+.statusbar .chart-tools button.on { color: var(--bg); background: var(--primary); }
+@media (max-width: 1023px) { .statusbar .hint-key { display: none !important; } }
 .statusbar .hint-key { display: flex; align-items: center; gap: 4px; }
 .statusbar .dc, .statusbar .gh { flex: none; width: 13px; height: 13px; background: currentColor; -webkit-mask: var(--mark) center / contain no-repeat; mask: var(--mark) center / contain no-repeat; }
 /* The marks drawn by CSS, not as paths in what loads first. Discord's in its own blurple. */
@@ -708,7 +726,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .chartcol .toolbar > * { flex-shrink: 0; }
 .chartcol .tf-now, .chartcol .fp-fold { display: none; gap: 3px; }
 .fp-inline { display: inline-flex; align-items: center; gap: 1px; }
-.toolbar.fold1 .venue-name, .toolbar.fold1 .venue .kind, .toolbar.fold1 .replay-btn span { display: none; }
+.toolbar.fold1 .venue-name, .toolbar.fold1 .venue .kind { display: none; }
 .toolbar.fold2 .tf-fav, .toolbar.fold2 .tf-more { display: none; }
 .toolbar.fold2 .tf-now { display: inline-flex; align-items: center; }
 .toolbar.fold3 .fp-inline { display: none; }

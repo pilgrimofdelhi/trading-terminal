@@ -18,7 +18,7 @@ import { session } from '../lib/owner';
 import { readPref, writePref } from '../lib/prefs';
 import { anotherId, CATEGORIES, entries, instanceLabel, savedDefault, searchEntries, startingStyles, startingValues, studyId, type Entry } from '../lib/study-schema';
 import { BUILT_IN, builtIn } from '../lib/formula-sources';
-import { splitList, withLayer, type StudyStyles } from '../lib/study-style';
+import { INFO_BOX, splitList, withLayer, type StudyStyles } from '../lib/study-style';
 import { toast } from '../lib/toasts';
 import type { ChartPanelState } from '../workspace/model';
 import { doc, patchPanel } from '../workspace/store';
@@ -37,6 +37,22 @@ const TABS: readonly { id: Tab; label: string }[] = [
 ];
 /** A row: an entry, with its author's username for one from the Community, or whether one's own is public. */
 type Listed = Entry & { by?: string; tag?: 'public' | 'private' };
+
+/** The stock's info box, listed as the built-in layers are: one to a chart, added, hidden and taken off. */
+const INFO_ENTRY: Listed = (() => {
+  const layer = {
+    id: INFO_BOX,
+    name: 'Info box',
+    short: 'Info box',
+    category: 'Built in' as const,
+    keywords: 'stock facts circuit rs rvol relative volume delivery adr atr 52 week market cap sector pe promoters results mtf',
+    about: 'The stock’s facts in a box on the chart: market cap, circuit band, RS rating, relative volume, delivery, ADR, ATR, 52-week range, trend, P/E, results and sector. For NSE and BSE stocks; its settings choose the rows.',
+    candles: false,
+    inputs: [],
+    plots: [],
+  };
+  return { ...layer, where: 'on price', layer };
+})();
 
 export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void }) {
   const [query, setQuery] = createSignal('');
@@ -60,12 +76,12 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
   };
 
   const active = () => splitList(props.panel.studies);
-  const hidden = () => splitList(props.panel.hidden);
+  const hidden = () => [...splitList(props.panel.hidden), ...(props.panel.infoShut ? [INFO_BOX] : [])];
   const removed = () => splitList(props.panel.removed);
   const on = (kind: string) => active().filter((id) => id.split(':')[0] === kind);
   /** Stonky's own scripts, listed and starred as the indicators they sit beside: no author's mark, nothing to copy. */
   const ours = Object.entries(BUILT_IN).map(([id, b]): Listed => ({ id: `fx-${id}`, name: b.name, short: b.name, category: b.category ?? 'Flow and positioning', keywords: b.keywords, about: b.about, where: b.where, def: { kind: `fx-${id}`, short: b.name, group: 'formula', params: [] } }));
-  const builtins = createMemo(() => [...(defs.state === 'ready' ? entries(defs()!) : []).filter((e) => !(props.panel.tpo && e.layer?.candles)), ...(defs.state === 'ready' ? ours : [])]);
+  const builtins = createMemo(() => [...(defs.state === 'ready' ? entries(defs()!) : []).filter((e) => !(props.panel.tpo && e.layer?.candles)), ...(defs.state === 'ready' ? [INFO_ENTRY, ...ours] : [])]);
   /** The reader's own scripts: added as any indicator is, with the settings they write. */
   const mine = createMemo(() =>
     formulas().map((f): Listed => {
@@ -172,13 +188,13 @@ export function IndicatorPicker(props: { panel: ChartPanelState; onClose(): void
     const id = another ? anotherId(def, active(), start) : studyId(def, start);
     return id && add(id, saved ? startingStyles(props.panel.studyStyles, def.kind, id, saved) : undefined) ? id : null;
   };
-  const toggleLayer = (id: string) => patchPanel(props.panel.id, { hidden: hidden().includes(id) ? hidden().filter((h) => h !== id).join(',') : [...hidden(), id].join(',') });
+  const toggleLayer = (id: string) => id === INFO_BOX ? patchPanel(props.panel.id, { infoShut: !props.panel.infoShut || undefined }) : patchPanel(props.panel.id, { hidden: hidden().includes(id) ? hidden().filter((h) => h !== id).join(',') : [...hidden(), id].join(',') });
 
   /** A click on a row, or Enter on the one highlighted. */
   const pick = (e: Entry | undefined) => {
     if (!e) return;
     if (e.layer) {
-      if (removed().includes(e.id)) patchPanel(props.panel.id, withLayer(props.panel, e.id));
+      if (removed().includes(e.id)) patchPanel(props.panel.id, { ...withLayer(props.panel, e.id), ...(e.id === INFO_BOX && { infoShut: undefined }) });
       else if (hidden().includes(e.id)) toggleLayer(e.id);
       else settings(e.id);
     } else if (on(e.id).length > 0) settings(on(e.id).at(-1)!);

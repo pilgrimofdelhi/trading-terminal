@@ -2305,6 +2305,105 @@ async function plotTypes(browser) {
 }
 
 /**
+ * The bars trimmed (owner, 2026-12-22): the chart's toolbar without its exchange words, Info, Heatmap, Replay
+ * and Backtest; those three in the bar at the foot, working the chart in use; the info box taken off and added
+ * from the indicators; each bar put away by its eye, back by the page's edge or Alt+Shift+H, kept over a reload.
+ */
+async function quietBars(browser) {
+  const { context, page, errors } = await open(browser, { ...CHART, legendShut: false }, async () => null);
+  const dir = args.includes('--quiet-shot') ? args[args.indexOf('--quiet-shot') + 1] : null;
+  const shot = (name) => (dir ? page.screenshot({ path: `${dir}/quiet-${name}.png` }) : null);
+  await page.waitForSelector('.chartcol .stock-info', { timeout: 10_000 });
+  await page.waitForTimeout(1500);
+  const words = await page.locator('.chartcol > .toolbar').first().innerText();
+  check('quiet bars: the toolbar without what moved', !/\b(EQ|NSE|Info|Heatmap|Replay|Backtest|Candles)\b/.test(words) && !/Stock alone/.test(words), words.replace(/\s+/g, ' '));
+  check('quiet bars: the company logo stays', (await page.locator('.chartcol > .toolbar .venue').count()) === 1);
+  check('quiet bars: Stock, short', (await page.locator('.chartcol .vs-nifty option').first().textContent()) === 'Stock');
+  check('quiet bars: the chart type’s tip names it', /^Candles/.test((await page.locator('.chart-type').first().getAttribute('data-tip')) ?? ''));
+  await shot('start');
+  // The three at the foot.
+  const foot = page.locator('.statusbar .chart-tools');
+  await foot.locator('.tester-btn').click();
+  await page.waitForSelector('.chartcol .bt', { timeout: 8000 });
+  check('quiet bars: Backtest opens the tester, and reads as on', (await foot.locator('.tester-btn.on').count()) === 1);
+  await foot.locator('.tester-btn').click();
+  await page.waitForTimeout(300);
+  check('quiet bars: and shuts it', (await page.locator('.chartcol .bt').count()) === 0);
+  await foot.locator('.replay-btn').click();
+  await page.waitForTimeout(300);
+  check('quiet bars: Replay starts', (await foot.locator('.replay-btn.on').count()) === 1);
+  await foot.locator('.replay-btn').click();
+  await page.waitForTimeout(300);
+  check('quiet bars: and ends', (await foot.locator('.replay-btn.on').count()) === 0);
+  await foot.locator('.heat-btn').click();
+  await page.waitForTimeout(600);
+  const lit = (await foot.locator('.heat-btn.on').count()) === 1;
+  await foot.locator('.heat-btn').click();
+  await page.waitForSelector('.heatmenu', { timeout: 5000 });
+  const menu = await page.locator('.heatmenu').boundingBox();
+  const btn = await foot.locator('.heat-btn').boundingBox();
+  check('quiet bars: Heatmap turns on, then opens its settings above itself, whole', lit && menu.y >= 0 && menu.y + menu.height <= btn.y, JSON.stringify([menu, btn]));
+  await shot('heat');
+  await page.keyboard.press('Escape');
+  // The info box off, and back from the indicators.
+  const row = page.locator('.chartcol .legend .layer', { hasText: 'Info box' });
+  await row.hover();
+  await row.locator('button').last().click();
+  await page.waitForTimeout(300);
+  check('quiet bars: the info box taken off, its row with it', (await row.count()) === 0 && (await page.locator('.stock-info').count()) === 0);
+  await page.locator('.chartcol > .toolbar button[aria-label="Add an indicator"]').click();
+  await page.waitForSelector('.ind', { timeout: 6000 });
+  await page.keyboard.type('info box');
+  await page.waitForTimeout(400);
+  check('quiet bars: listed among the indicators', (await page.locator('.ind .iname').first().textContent()) === 'Info box');
+  await shot('picker');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(400);
+  check('quiet bars: Enter adds it back', (await page.locator('.stock-info').count()) === 1);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  // Each bar away by its eye.
+  const main = () => page.locator('.shell > main').boundingBox();
+  const seen = async (bar) => Number(await page.locator(`.show-bar.${bar}`).evaluate((e) => getComputedStyle(e).opacity)) > 0.9;
+  const before = await main();
+  await page.locator('.topbar .hide-bar').click();
+  await page.locator('.statusbar .hide-bar').click();
+  await page.mouse.move(700, 500);
+  await page.waitForTimeout(400);
+  const all = await main();
+  check('quiet bars: the workspace takes the whole page', before.y > 20 && all.y === 0 && all.height === 1000, JSON.stringify([before, all]));
+  check('quiet bars: with nothing of the bars showing', !(await seen('top')) && !(await seen('foot')));
+  await shot('hidden');
+  await page.waitForTimeout(900);
+  await page.reload();
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  await page.waitForTimeout(800);
+  check('quiet bars: still away after a reload', (await main()).height === 1000);
+  await page.mouse.move(700, 400);
+  await page.mouse.move(700, 3);
+  await page.waitForTimeout(300);
+  check('quiet bars: the page’s top edge shows its eye alone', (await seen('top')) && !(await seen('foot')));
+  await shot('edge');
+  await page.locator('.show-bar.top').click();
+  await page.mouse.move(700, 400);
+  await page.mouse.move(700, 997);
+  await page.waitForTimeout(300);
+  await page.locator('.show-bar.foot').click();
+  await page.waitForTimeout(200);
+  check('quiet bars: both back', JSON.stringify(await main()) === JSON.stringify(before));
+  await page.mouse.move(700, 500);
+  await page.keyboard.press('Alt+Shift+KeyH');
+  await page.waitForTimeout(200);
+  const keyed = (await main()).height === 1000;
+  await page.keyboard.press('Alt+Shift+KeyH');
+  await page.waitForTimeout(200);
+  check('quiet bars: Alt+Shift+H, away and back', keyed && (await main()).height === before.height);
+  check('quiet bars: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
  * Bars (owner, 2026-12-22): picked in the chart type menu, which stays open for their two ticks; HLC and
  * Volume bars each change the picture, are kept after a reload, and Candles gives the candles back.
  */
@@ -2909,7 +3008,7 @@ async function terminalFont(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['settings windows', settingsWindows], ['terminal font', terminalFont]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['settings windows', settingsWindows], ['terminal font', terminalFont]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

@@ -53,7 +53,7 @@ import {
   toggleMaximized,
   update,
 } from '../workspace/store';
-import { CAPTURE_KEY, chartControllers, closeOverlay, covered, cycleMagnet, isTypingTarget, MAGNET_KEY, markupOpen, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setMarkupOpen, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
+import { type Bar, barOff, setBarOff, CAPTURE_KEY, chartControllers, controllersChanged, closeOverlay, covered, cycleMagnet, isTypingTarget, MAGNET_KEY, markupOpen, mobile, mobileMenu, overlay, panelSteps, ready, sectionOpen, setMarkupOpen, setOverlay, setSectionOpen, setTrainingOpen, TOOL_KEYS, TRAINING_CHART, trainingOpen } from './ui';
 import { openSection, TopSections } from './TopSections';
 import { keyText, SECTIONS, sectionOfKey } from './sections';
 import { quietError } from './errors';
@@ -138,6 +138,8 @@ function commands(): Command[] {
     { group: 'App', label: 'Settings and colours…', run: () => setOverlay({ kind: 'settings' }) },
     { group: 'App', label: 'Frost Script — write an indicator of your own', run: () => setEditing({ panelId: targetChart()?.id }) },
     { group: 'App', label: 'Mark up the workspace — draw and write over it', hint: 'Alt+Shift+D', run: () => setMarkupOpen(true) },
+    { group: 'App', label: barOff('top') ? 'Show the top bar' : 'Hide the top bar', run: () => toggleBar('top') },
+    { group: 'App', label: barOff('foot') ? 'Show the bottom bar' : 'Hide the bottom bar', run: () => toggleBar('foot') },
     { group: 'App', label: 'Keyboard shortcuts', hint: '?', run: () => setOverlay({ kind: 'help' }) },
     {
       group: 'App',
@@ -192,6 +194,13 @@ function onKeyDown(e: KeyboardEvent): void {
   if (section) {
     e.preventDefault();
     openSection(section.type);
+    return;
+  }
+  // Alt + Shift + H: both bars away for a quiet screen; with either one away, both back.
+  if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyH' && !overlay() && !isTypingTarget(e.target) && !mobile()) {
+    e.preventDefault();
+    const away = !barOff('top') && !barOff('foot');
+    for (const bar of ['top', 'foot'] as const) if (barOff(bar) !== away) toggleBar(bar);
     return;
   }
   // Alt + Shift + D: draw over the whole workspace. Open, Markup has the keys, this one to close it too.
@@ -521,6 +530,80 @@ const SAVE_TEXT = {
 /** Stonky messenger, open or not: its panel is loaded the first time it is opened. */
 const [messengerOpen, setMessengerOpen] = createSignal(false);
 
+function toggleBar(bar: Bar): void {
+  const off = !barOff(bar);
+  if (off && bar === 'foot') setMessengerOpen(false);
+  setBarOff(bar, off);
+  if (off) toast({ tone: 'info', title: bar === 'top' ? 'Top bar hidden' : 'Bottom bar hidden', body: bar === 'top' ? 'Move the mouse to the very top of the page for the eye that brings it back, or press Alt+Shift+H.' : 'Move the mouse to the very bottom of the page for the eye that brings it back, or press Alt+Shift+H.' }, 6_000);
+}
+
+/** A bar's own eye, at its end: puts the bar away. */
+function HideBar(props: { bar: Bar; class: string }) {
+  return (
+    <button class={`${props.class} hide-bar`} data-tip={props.bar === 'top' ? 'Hide this bar for a quiet screen. The mouse at the very top of the page shows the eye that brings it back (Alt+Shift+H: both bars).' : 'Hide this bar for a quiet screen. The mouse at the very bottom of the page shows the eye that brings it back (Alt+Shift+H: both bars).'} onClick={() => toggleBar(props.bar)}>
+      <Icon name="eyeOff" size={13} />
+    </button>
+  );
+}
+
+/** How near a page's edge, in pixels, the pointer calls a hidden bar's eye up, and how far off it lets it go. */
+const EDGE_IN = 8;
+const EDGE_OUT = 44;
+
+/** With a bar away, its eye at the page's edge: seen only while the pointer is there, or always where there is no pointer to bring (styles.css). */
+function ShowBar(props: { bar: Bar }) {
+  const [near, setNear] = createSignal(false);
+  onMount(() => {
+    const onMove = (e: PointerEvent) => {
+      const d = props.bar === 'top' ? e.clientY : innerHeight - e.clientY;
+      // Not in the middle of a drag: a drawing or a chart pulled to the edge.
+      if (near()) setNear(d <= EDGE_OUT);
+      else if (d <= EDGE_IN && e.buttons === 0) setNear(true);
+    };
+    addEventListener('pointermove', onMove, { passive: true });
+    onCleanup(() => removeEventListener('pointermove', onMove));
+  });
+  return (
+    <button class={`show-bar ${props.bar}`} classList={{ near: near() }} onClick={() => toggleBar(props.bar)}>
+      <Icon name="eye" size={13} />
+      <span>{tl(props.bar === 'top' ? 'Show the top bar' : 'Show the bottom bar')}</span>
+    </button>
+  );
+}
+
+/** The chart in use: its heatmap, bar replay and strategy tester. */
+function ChartTools() {
+  const chart = () => targetChart();
+  const tools = () => {
+    controllersChanged();
+    const c = chart();
+    return trainingOpen() || !c ? undefined : chartControllers.get(c.id)?.tools;
+  };
+  const on = () => (chart() ? panelTitle(chart()!) : '');
+  return (
+    <Show when={tools()}>
+      {(t) => (
+        <span class="chart-tools">
+          <Show when={t().heatFits()}>
+            <button class="heat-btn" classList={{ on: t().heatOn() }} aria-pressed={t().heatOn()} aria-label={tl('Heatmap')} data-tip={tlf('Order-book heatmap on the chart in use ({0}). Once on, this opens its settings.', on())} onPointerDown={(e) => e.stopPropagation()} onClick={() => t().heat()}>
+              <Icon name="flame" size={12} />
+              <span>{tl('Heatmap')}</span>
+            </button>
+          </Show>
+          <button class="replay-btn" classList={{ on: t().replayOn() }} aria-pressed={t().replayOn()} aria-label={tl('Bar replay')} data-tip={tlf('Bar replay on the chart in use ({0}): pick a bar, hide what came after it, and play the market forward from there', on())} onClick={() => t().replay()}>
+            <Icon name="replay" size={12} />
+            <span>{tl('Replay')}</span>
+          </button>
+          <button class="tester-btn" classList={{ on: t().testerOn() }} aria-pressed={t().testerOn()} aria-label={tl('Strategy tester')} data-tip={tlf('Backtest a strategy on the chart in use ({0}), on its own bars', on())} onClick={() => t().tester()}>
+            <Icon name="flask" size={12} />
+            <span>{tl('Backtest')}</span>
+          </button>
+        </span>
+      )}
+    </Show>
+  );
+}
+
 function StatusBar() {
   return (
     <footer class="statusbar">
@@ -541,6 +624,9 @@ function StatusBar() {
           </span>
         )}
       </For>
+      <Show when={!mobile()}>
+        <ChartTools />
+      </Show>
       <span class="spacer" />
       <span classList={{ warn: saveState() === 'local' || saveState() === 'conflict' }}>{tl(SAVE_TEXT[saveState()])}</span>
       <button
@@ -559,6 +645,9 @@ function StatusBar() {
           <span class="msgr-new" data-tip="A new message from Stonky's developer" />
         </Show>
       </button>
+      <Show when={!mobile()}>
+        <HideBar bar="foot" class="bar-eye" />
+      </Show>
       <Show when={messengerOpen()}>
         <Messenger onClose={() => setMessengerOpen(false)} />
       </Show>
@@ -684,7 +773,7 @@ export function App() {
   });
 
   return (
-    <div class="shell">
+    <div class="shell" classList={{ 'no-top': barOff('top'), 'no-foot': barOff('foot') }}>
       <header class="topbar">
         {/* Home: out of the journal or paper trading, back to the workspace. */}
         <button class="brand-home" data-tip="Home: back to the workspace" aria-label={tl('Home')} onClick={() => (setSectionOpen(null), setTrainingOpen(false), closeOverlay())}>
@@ -757,6 +846,7 @@ export function App() {
         <button class="item icon" data-tip="Keyboard shortcuts (?)" aria-label={tl('Keyboard shortcuts')} onClick={() => setOverlay({ kind: 'help' })}>
           <span>?</span>
         </button>
+        <HideBar bar="top" class="item icon" />
       </header>
       <main style={{ display: 'flex', 'flex-direction': 'column', 'min-height': '0', overflow: 'hidden', position: 'relative' }}>
         {/* Atop the workspace, inside its row of the shell's grid: shown or not, the rows stay. */}
@@ -780,6 +870,12 @@ export function App() {
         </Show>
       </main>
       <StatusBar />
+      <Show when={barOff('top')}>
+        <ShowBar bar="top" />
+      </Show>
+      <Show when={barOff('foot')}>
+        <ShowBar bar="foot" />
+      </Show>
       {/* A phone has its starred tools in the chart's bottom bar instead. */}
       <Show when={!mobile() && favsOnChart() && drawFavs().length > 0}>
         <FavBar />

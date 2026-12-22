@@ -75,6 +75,7 @@ const SECTIONS: { id: string; title: string; rows: Row[]; trading?: boolean }[] 
       { what: 'Finish a path', mouse: 'double-click' },
       { what: 'A drawing’s settings: style, text, coordinates, visibility', mouse: 'double-click it' },
       { what: 'Copy a 4K picture of the chart (with Shift: save the file)', keys: k('Alt K') },
+      { what: 'Hide the top and bottom bars for a quiet screen, and show them again', keys: k('Alt Shift H') },
       { what: 'Mark up: draw and write over the whole workspace, for its picture', keys: k('Alt Shift D') },
     ],
   },

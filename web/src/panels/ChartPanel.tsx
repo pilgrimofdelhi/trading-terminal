@@ -47,7 +47,7 @@ import { VenueTag } from '../lib/exchanges';
 import { WatchlistToggle } from '../components/WatchlistToggle';
 import { liquidationVenues } from '../lib/liquidation-venues';
 import { formatAlertTime, formatClock, formatDateTime, formatFileTime, timeZone, zoneLabel } from '../lib/timezone';
-import { dropOwner, numberOf, plotStyle, serializeStyles, splitList, withoutLayer } from '../lib/study-style';
+import { INFO_BOX, dropOwner, numberOf, plotStyle, serializeStyles, splitList, withoutLayer } from '../lib/study-style';
 import { serializeTpo, tpoValue } from '../lib/tpo-settings';
 import { isGroupIndex, isRatio, stockExchange, symbolOf, venueLabel } from '../lib/markets';
 import { publishStudies } from '../lib/chart-studies';
@@ -492,6 +492,10 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** The order book heatmap: under candles or a line, where the venue has a book. */
   /** The heatmap's settings, open under its button. */
   const [heatMenu, setHeatMenu] = createSignal(false);
+  /** Not on a footprint or TPO chart, whose cells and profiles the heatmap would only crowd. */
+  const heatFits = () => !props.training && !tpoShown() && !footprintOn();
+  /** On; and once on, its settings open and shut. */
+  const pressHeat = () => (heatOn() ? setHeatMenu((v) => !v) : patchPanel(id, { heat: true }));
   const heatOn = () => props.panel.heat === true && !props.training && !tpoShown() && !footprintOn() && !isRatio(market()) && !forceFlatRenderer();
   const lineOn = () => props.panel.line === true && !tpoShown() && !footprintOn();
   /** What the chart draws its bars as. TPO is one type: its period is picked in its quick settings. */
@@ -699,6 +703,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     replayWas = null;
     if (close) setReplayOpen(false);
   };
+  const pressReplay = () => (replayOpen() ? replayToRealTime(true) : pickReplayBar());
   /** Where the press that may pick a bar began: moved on from there, it was a pan. */
   let replayPress: { x: number; y: number } | null = null;
   /** The pointer this chart holds captured from its press until it lifts. */
@@ -930,6 +935,15 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       },
       tool: (kind) => {
         if (offline() === null || LOCAL_TOOLS.has(kind)) setTool(tool() === kind ? '' : kind);
+      },
+      tools: {
+        heatFits,
+        heatOn,
+        heat: pressHeat,
+        replayOn: () => replayOpen(),
+        replay: () => pressReplay(),
+        testerOn: () => !!tester()?.open,
+        tester: () => toggleTester(),
       },
       resetView: () => send({ t: 'resetView', id: sid }),
       showRange: (days) => send({ t: 'range', id: sid, days }),
@@ -1699,6 +1713,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
 
   const editStudy = (study: string) => setStudyEditing({ panelId: id, id: study });
 
+  const infoAdded = () => !splitList(props.panel.removed).includes(INFO_BOX);
+
   /** The built-in layers with a row in the legend. */
   const layers = () => {
     const removed = splitList(props.panel.removed);
@@ -1981,7 +1997,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           <span>{symbolOf(market())}</span>
           <Icon name="chevron" size={10} />
         </button>
-        <VenueTag market={market()} name />
+        {/* A stock's logo alone: the chart's own first row says its exchange. */}
+        <VenueTag market={market()} name quiet />
         <WatchlistToggle market={market()} />
         {/* An Indian stock against NIFTY 50: its RS line, the ratio of the two; pressed again, the stock alone. */}
         {/* An Indian stock against an index: its RS line, the ratio of the two; or the stock alone. */}
@@ -1994,7 +2011,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             data-tip="The stock against an index: its RS line (its price over the index’s). Rising means it beats that index. Small and mid caps are best judged against the Smallcap index."
             onChange={(e) => setPanelMarket(id, e.currentTarget.value ? `${vsNiftyBase()!}/${e.currentTarget.value}` : vsNiftyBase()!)}
           >
-            <option value="">{tl('Stock alone')}</option>
+            <option value="">{tl('Stock')}</option>
             <For each={BENCHMARKS}>{(b) => <option value={b.market}>{`vs ${b.label}`}</option>}</For>
           </select>
         </Show>
@@ -2021,9 +2038,6 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             }}
           >
             360
-          </button>
-          <button class="tb" classList={{ on: !props.panel.infoShut }} data-tip="The stock’s info box: circuit limits, RS rating, relative volume, delivery, ADR, ATR, 52-week range, trend and sector" onClick={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })}>
-            {tl('Info')}
           </button>
         </Show>
         <span class="sep" />
@@ -2053,18 +2067,17 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         <button
           ref={typeButton}
           class="tb chart-type"
-          data-tip="How the bars are drawn: candles, volume candles (bodies as wide as their volume), a line through the closes, the footprint's volume by price, or TPO profiles"
+          data-tip={`${tl(chartTypes().find((t) => t.value === chartType())?.label ?? 'Candles')} — ${tl('how the bars are drawn: candles, bars, a line or area, volume candles, footprint or TPO')}`}
           aria-haspopup="menu"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => setTypeMenu((v) => (v === null ? typeButton.offsetLeft - bar.scrollLeft : null))}
         >
           <Icon name={chartTypes().find((t) => t.value === chartType())?.icon ?? 'candles'} size={14} />
-          <span class="tb-word">{tl(chartTypes().find((t) => t.value === chartType())?.short ?? chartTypes().find((t) => t.value === chartType())?.label ?? 'Candles')}</span>
           <Icon name="chevron" size={10} />
         </button>
-{/* Gone on a footprint or TPO chart, whose cells and profiles the heatmap would only crowd. */}
-        <Show when={!tpoShown() && !footprintOn()}>
-                <button class="tb heat-btn" classList={{ on: heatOn() }} onPointerDown={(e) => e.stopPropagation()} onClick={() => (heatOn() ? setHeatMenu((v) => !v) : patchPanel(id, { heat: true }))}>
+        {/* A phone's alone, as Replay and Backtest below: elsewhere the bar at the foot has all three (app/App.tsx, ChartTools). */}
+        <Show when={mobile() && heatFits()}>
+          <button class="tb heat-btn" classList={{ on: heatOn() }} onPointerDown={(e) => e.stopPropagation()} onClick={pressHeat}>
           <Icon name="flame" size={13} />
           <span class="tb-word">{tl('Heatmap')}</span>
         </button>
@@ -2105,13 +2118,13 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             <span class="dim">{studyCount()}</span>
           </Show>
         </button>
-        <Show when={!props.training}>
+        <Show when={!props.training && mobile()}>
           <button
             class="tb replay-btn"
             classList={{ on: replayOpen() }}
             aria-label={tl('Bar replay')}
             data-tip="Bar replay — pick a bar, hide what came after it, and play the market forward from there"
-            onClick={() => (replayOpen() ? replayToRealTime(true) : pickReplayBar())}
+            onClick={pressReplay}
           >
             <Icon name="replay" size={13} />
             <span>{tl('Replay')}</span>
@@ -2470,7 +2483,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             {(d) => <DrawingToolbar drawing={d()} onRestyle={(patch) => restyle(d(), patch)} onSettings={() => setEditing(d().id)} onDelete={() => void deleteDrawing(d().id)} />}
           </Show>
           {/* An Indian stock's info box, top right of the price pane (lib/stock-info); "Info" in the header shows and hides it. */}
-          <Show when={!props.panel.infoShut && stockExchange(market())}>
+          <Show when={infoAdded() && !props.panel.infoShut && stockExchange(market())}>
             <ChartInfo market={market()} last={price()?.price} events={eventList()} style={infoBoxPlace(props.panel.axisLeft || axisX() <= 0 ? '8px' : `${(box?.clientWidth ?? 0) - axisX() + 8}px`)} onHide={() => patchPanel(id, { infoShut: true })} onEmpty={setInfoEmpty} />
           </Show>
           {/* Stonky's logo, bottom left of the price pane where the engine says it has room; a picture of the chart carries it too (lib/capture-title). */}
@@ -2630,9 +2643,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             </Show>
             <Show when={!props.panel.legendShut}>
               <For each={layers()}>{(layer) => <LayerRow label={named(layerLabel(layer.id, layer.label), layer.id)} off={hidden().has(layer.id) || chartView().hideIndicators} locked={chartView().lockIndicators} onToggle={() => toggleLayer(layer.id)} onRemove={() => removeLayer(layer.id)} onSettings={() => editStudy(layer.id)} />}</For>
-              {/* An Indian stock's info box, turned on and off from its eye like an indicator. */}
-              <Show when={stockExchange(market())}>
-                <LayerRow label={!props.panel.infoShut && infoEmpty() ? 'Info box (no fields)' : 'Info box'} off={!!props.panel.infoShut} locked={chartView().lockIndicators} onToggle={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })} onSettings={() => editStudy('@info')} />
+              {/* An Indian stock's info box: an indicator of the picker's (INFO_BOX), hidden, set and taken off here. */}
+              <Show when={stockExchange(market()) && infoAdded()}>
+                <LayerRow label={!props.panel.infoShut && infoEmpty() ? 'Info box (no fields)' : 'Info box'} off={!!props.panel.infoShut} locked={chartView().lockIndicators} onToggle={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })} onRemove={() => removeLayer(INFO_BOX)} onSettings={() => editStudy(INFO_BOX)} />
               </Show>
             </Show>
             <For each={props.panel.legendShut ? [] : topStudies().map((s) => s.id)}>{studyRow}</For>
@@ -2986,7 +2999,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
 
       <Show when={studyEditing()?.panelId === id && studyEditing()!.id} keyed>
         {/* The info box's fields open here too, as its gear's: one settings box at a time. */}
-        {(target) => target === '@info' ? <InfoBoxSettings anchor={box} onClose={() => setStudyEditing(null)} /> : <StudySettings panel={props.panel} target={target} meta={(study) => studies().find((s) => s.id === study)} anchor={box} onClose={() => setStudyEditing(null)} />}
+        {(target) => target === INFO_BOX ? <InfoBoxSettings anchor={box} onClose={() => setStudyEditing(null)} /> : <StudySettings panel={props.panel} target={target} meta={(study) => studies().find((s) => s.id === study)} anchor={box} onClose={() => setStudyEditing(null)} />}
       </Show>
       <Show when={settingsOpen()}>
         <ChartSettings panel={props.panel} auto={autoScale()} autoScale={() => send({ t: 'autoScale', id: sid })} onClose={() => setSettingsOpen(false)} />

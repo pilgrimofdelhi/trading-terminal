@@ -448,7 +448,7 @@ const SCENES = [
     await page.waitForTimeout(1500);
   }],
   ['add-menu', '.tabtools .menu', { type: 'chart' }, click('.tabs .tabtools .iconbtn', 600)],
-  ['heat-menu', '.heatmenu', { type: 'chart', heat: true }, click('.tb.heat-btn', 800)],
+  ['heat-menu', '.heatmenu', { type: 'chart', heat: true }, click('.statusbar .heat-btn', 800)],
   ['settings', '.dialog.settings', null, click('.item.icon[data-tip="Settings and colours"]')],
   // A chart's own settings, from the gear by the A and L buttons: tab by tab, as Settings.
   ['chart-settings', '.dialog.cs-dialog', { type: 'chart' }, click('.chartcol .cs-gear', 1200)],
