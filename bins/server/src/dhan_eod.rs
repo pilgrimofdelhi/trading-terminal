@@ -4,7 +4,7 @@
 //! once, instead of waiting for NSE's evening file (bhavcopy.rs).
 //!
 //! When: on a trading day, `FIRST_AFTER_MIN` (15) minutes after the close
-//! (15:45 IST; a special session's close + 15), and once more
+//! (15:45 IST; a special session's close + 15), on the last traded prices, and once more
 //! `FINAL_AFTER_MIN` (10) minutes after the post-close session ends (16:10
 //! IST; a special session's close + 40): by then the closing price is NSE's
 //! (the 15:00–15:30 VWAP; the post-close session trades at it) and Dhan's quote
@@ -260,8 +260,10 @@ impl Eod {
             let Some((i, symbol)) = by_id.get(id) else { continue };
             let of_day = q.last_trade.is_some_and(|t| IstDate::of_ms(t).0 == day);
             let index = self.books[*i].exchange() == Exch::NseIndex;
+            // The first take may come before Dhan's `close` is today's: it can still be yesterday's, unlike
+            // the close kept (a demerger, a rights issue, a provisional yesterday). The last price is taken then.
             if of_day && (index || q.volume > 0.0) {
-                by_book[*i].insert(symbol.clone(), EodQuote { open: q.open, high: q.high, low: q.low, close: q.close, ltp: q.ltp, volume: q.volume });
+                by_book[*i].insert(symbol.clone(), EodQuote { open: q.open, high: q.high, low: q.low, close: if stage == Stage::Final { q.close } else { 0.0 }, ltp: q.ltp, volume: q.volume });
             }
         }
         let (mut stocks, mut indices) = (0, 0);
@@ -423,6 +425,33 @@ mod tests {
         assert_eq!((official["asOf"].as_i64(), official["provisional"].is_null()), (Some(mon * DAY), true), "{official}");
         assert!(official["builtAt"].as_i64() >= screens["builtAt"].as_i64() && screens["builtAt"].as_i64().is_some(), "built at, each build");
         assert_eq!(r.eod.due(ist(2026, 12, 14, 20, 0)), None);
+    }
+
+    #[tokio::test]
+    async fn the_first_take_never_saves_yesterday_s_close_as_today_s() {
+        let r = rig("first-close", ist(2026, 12, 14, 15, 45));
+        let mon = IstDate::from_ymd(2026, 12, 14).unwrap().0;
+        let at = ist(2026, 12, 14, 15, 29);
+        // Dhan's close is Friday's still, and not the 51 kept (NSE adjusted it): today's last price is 52.5.
+        *r.fake.answer.lock().unwrap() = Ok([
+            (InstrumentId::new("X:ACME_NS"), quote(106.0, 112.0, 104.0, 111.0, 111.5, 20_000_000.0, at)),
+            (InstrumentId::new("X:BETA_NS"), quote(51.0, 53.0, 50.0, 50.4, 52.5, 20_000_000.0, at)),
+        ]
+        .into_iter()
+        .collect());
+        r.eod.take(mon, Stage::First).await;
+        let close = |s: &str| r.nse.bars(s, tradoor_core::Interval::D1, None, None, 5).last().map(|c| c.close);
+        assert_eq!((close("ACME_NS"), close("BETA_NS")), (Some(111.5), Some(52.5)));
+        // The final take has the official closes.
+        r.now.store(ist(2026, 12, 14, 16, 10), Ordering::Relaxed);
+        *r.fake.answer.lock().unwrap() = Ok([
+            (InstrumentId::new("X:ACME_NS"), quote(106.0, 112.0, 104.0, 111.0, 111.5, 20_000_000.0, at)),
+            (InstrumentId::new("X:BETA_NS"), quote(51.0, 53.0, 50.0, 52.4, 52.5, 20_000_000.0, at)),
+        ]
+        .into_iter()
+        .collect());
+        r.eod.take(mon, Stage::Final).await;
+        assert_eq!((close("ACME_NS"), close("BETA_NS")), (Some(111.0), Some(52.4)));
     }
 
     #[tokio::test]
