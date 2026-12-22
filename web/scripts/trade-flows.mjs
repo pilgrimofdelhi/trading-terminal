@@ -3567,7 +3567,17 @@ async function tradeMarks(browser) {
   // Colours of their own, so that a mark's pixels are known from the candles'.
   const [BUY, SELL] = ['#00c8ff', '#ff00c8'];
   const server = tradeServer();
-  const { context, page, errors } = await open(browser, { ...CHART, chartTheme: { tradesBuy: BUY, tradesSell: SELL } }, async () => null, undefined, server.before);
+  // The clock at 11:30 in India on a trading day, running: the paper book is asked for every 3 s, whenever this is run.
+  const { context, page, errors } = await open(browser, { ...CHART, chartTheme: { tradesBuy: BUY, tradesSell: SELL } }, async () => null, undefined, async (c) => {
+    await c.addInitScript((now) => {
+      const real = Date.now.bind(Date);
+      const off = now - real();
+      Date.now = () => real() + off;
+    }, MOCK_NOW);
+    // No ticket waiting for an answer over the chart, as the mocks have at that hour.
+    await c.route('**/api/trade/tickets', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }));
+    await server.before(c);
+  });
   const canvas = page.locator('.chartcol .canvasbox').first();
   const ink = async () => {
     await page.mouse.move(5, 5);
