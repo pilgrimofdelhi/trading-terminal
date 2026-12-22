@@ -13,7 +13,7 @@ import type { ChartEvent, ChartStatus, DrawingPoint, Legend, LiveStatus, Pointer
 import type { BacktestState } from '../lib/backtest-state';
 import { api, catalog, errorText, type AlertStyle, type ChartKind, type Drawing, type Product } from '../lib/api';
 import type { DrawingPatch } from '../components/DrawingSettings';
-import { defaultStyle, engineKind, LOCAL_TOOLS, rememberLook, RULER, visibleOn, type Style } from '../lib/drawing-style';
+import { defaultStyle, engineKind, LOCAL_TOOLS, NOTE_KINDS, rememberLook, RULER, visibleOn, type Style } from '../lib/drawing-style';
 import { orderOf, painted, reorder, type OrderMove } from '../lib/drawing-order';
 import { before, DrawingHistory, type DrawingChange, type DrawingRef, type Step } from '../lib/drawing-history';
 import { demoRate, forceFlatRenderer } from '../lib/demo';
@@ -1393,6 +1393,8 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     history.rekey(r, temporary.id);
     if (!ref) history.record({ kind: 'create', ref: r, drawing: temporary });
     setDrawings((list) => [...list, temporary]);
+    // A note just written is picked: its frame shows, to be dragged as wide as it should be.
+    if (!ref && NOTE_KINDS.has(input.kind)) setSelected(temporary.id);
     try {
       const { drawing } = await api.createDrawing(m, tf, kind, { kind: input.kind, points: input.points, label: input.label ?? undefined, style: input.style });
       setDrawError(null);
@@ -1654,6 +1656,13 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         else if (e.id <= -5_000_000 && e.id > -6_000_000) void import('../trade/paper-lines').then((m) => m.dropLine(paperShape(e.id)?.style, e.points[0]?.price));
         else void changeDrawing(e.id, { points: e.points });
         break;
+      case 'noteSized': {
+        const d = drawings().find((x) => x.id === e.id);
+        if (!d) break;
+        const { wrap: _wrap, wrapW: _wrapW, ...style } = d.style;
+        void changeDrawing(e.id, { points: e.points, style: { ...style, textSize: e.size, ...(e.wrap === null ? {} : { wrap: true, wrapW: e.wrap }) } });
+        break;
+      }
       case 'editRequested':
         editAskedAt = Date.now();
         if (e.id >= 0) setEditing(e.id);

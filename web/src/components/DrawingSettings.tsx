@@ -261,7 +261,13 @@ export function DrawingSettings(props: {
               <Faces flag={flag} set={set} />
             </SettingRow>
             <WordsField text={label() ?? ''} runs={runsOf(style(), label() ?? '')} ink={wordsLook(kind, style()).ink} back={wordsLook(kind, style()).back} rows={4} onEdit={setWords} onInk={(c) => setStyle({ ...withRuns(style(), undefined), textColor: c })} />
-            <Wrap flag={flag} num={num} set={set} />
+            <SettingRow label="Width">
+              <Show when={flag('wrap')} fallback={<span class="dnote">{tl('Click it on the chart, then drag a side')}</span>}>
+                <button class="dbtn" data-tip="As long as it is written, broken only where you started a new line. On the chart, drag a side to set its width" onClick={() => set('wrap', false)}>
+                  {tl('Back to one line')}
+                </button>
+              </Show>
+            </SettingRow>
             <SettingRow label="Background">
               <input type="checkbox" checked={str('textBg') !== ''} onChange={(e) => set('textBg', e.currentTarget.checked ? '#2962ff33' : '')} />
               <Show when={str('textBg') !== ''}>
@@ -878,7 +884,8 @@ function ExtendChecks(props: { flag(key: string, fallback?: boolean): boolean; s
 function SizeSelect(props: { value: number; onChange(v: number): void }) {
   return (
     <select class="dinput narrow" value={String(props.value)} onChange={(e) => props.onChange(Number(e.currentTarget.value))}>
-      <For each={[8, 10, 11, 12, 14, 16, 20, 24, 28, 32, 40]}>{(s) => <option value={s}>{s}</option>}</For>
+      {/* One dragged to a size between these is on the list too. */}
+      <For each={[...new Set([8, 10, 11, 12, 14, 16, 20, 24, 28, 32, 40, untrack(() => props.value)])].sort((a, b) => a - b)}>{(s) => <option value={s}>{s}</option>}</For>
     </select>
   );
 }

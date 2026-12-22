@@ -521,6 +521,14 @@ impl ChartEngine {
                         let list: Array = points.iter().map(|p| JsValue::from(js::point(p.time, p.price))).collect();
                         set(&o, "points", list);
                     }
+                    Event::NoteSized { id, points, wrap, size } => {
+                        set(&o, "type", "noteSized");
+                        set(&o, "id", id as f64);
+                        let list: Array = points.iter().map(|p| JsValue::from(js::point(p.time, p.price))).collect();
+                        set(&o, "points", list);
+                        set(&o, "wrap", opt(wrap.map(f64::from)));
+                        set(&o, "size", f64::from(size));
+                    }
                     Event::EditRequested(id) => {
                         set(&o, "type", "editRequested");
                         set(&o, "id", id as f64);

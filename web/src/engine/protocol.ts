@@ -128,6 +128,8 @@ export type ChartEvent =
   | { type: 'selection'; id: number | null }
   | { type: 'delete'; id: number }
   | { type: 'drawingChanged'; id: number; points: DrawingPoint[] }
+  /** A note's frame dragged: the width its words wrap at (null: they do not), their size, and its anchors. */
+  | { type: 'noteSized'; id: number; points: DrawingPoint[]; wrap: number | null; size: number }
   | { type: 'editRequested'; id: number }
   | { type: 'toolFinished' }
   /** A tool that reads the candles (a position, an anchored VWAP, a volume profile…) started in an indicator's pane: not drawn. */

@@ -152,6 +152,11 @@ export function lastLooks(): Record<string, Style> {
   return raw && typeof raw === 'object' ? (raw as Record<string, Style>) : {};
 }
 
+/** Written notes: as wide as their frame is dragged on the chart, each its own width. */
+export const NOTE_KINDS = new Set(['text', 'callout', 'comment', 'signpost']);
+
+const unsized = (kind: string, look: Style): Style => (NOTE_KINDS.has(kind) ? Object.fromEntries(Object.entries(look).filter(([k]) => k !== 'wrap' && k !== 'wrapW')) : look);
+
 /** A drawing restyled: the next one from the same tool starts looking like it.
  *  A preset's drawing carries its tool's name (`tool`), so a fib channel's
  *  levels never become a plain channel's. */
@@ -177,7 +182,7 @@ export function defaultStyle(tool: string): Style {
   // A new line's text runs along it and a vertical line's up it, as TradingView
   // has them; one saved before any alignment (no `textV`) keeps its level text.
   const along = /^(trendline|vertical|channel|regression|flat|disjoint|pitchfork|m?schiff|fibfan|gann(box|fan))$/.test(engineKind(tool));
-  return { ...(along ? { textV: 'top' } : {}), ...factoryStyle(tool), ...(templates()[tool] ?? {}), ...(lastLooks()[tool] ?? {}), ...defining, ...(preset ? { tool } : {}) };
+  return { ...(along ? { textV: 'top' } : {}), ...factoryStyle(tool), ...unsized(tool, templates()[tool] ?? {}), ...unsized(tool, lastLooks()[tool] ?? {}), ...defining, ...(preset ? { tool } : {}) };
 }
 
 // ---------------------------------------------------------------- visibility

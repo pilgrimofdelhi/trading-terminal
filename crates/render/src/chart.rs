@@ -18,7 +18,7 @@ use tradoor_core::{Candle, ChartTimeframe, Interval};
 use tradoor_core::timeframe::Source;
 
 use crate::color::Color;
-use crate::drawings::{self, Anchor, Dash, DrawingKind, DrawingShape, DrawingStyle, PaneKey, Placed, Profile, MAX_POINTS};
+use crate::drawings::{self, Anchor, Dash, DrawingKind, DrawingShape, DrawingStyle, Grip, NoteSize, PaneKey, Placed, Profile, MAX_POINTS};
 use crate::footprint;
 use crate::glyphs;
 use crate::geometry::{logical_to_time, ribbon_runs, time_to_logical, visible_slice, RibbonRun};
@@ -109,6 +109,9 @@ const PAGE_SHAPES: i64 = -1_000_000;
 const GRAB_COVER: f32 = 0.35;
 /// How near an anchor handle counts as grabbing it.
 const HANDLE_HIT: f32 = 9.0;
+/// How near a grip of a note's frame takes hold of it: short of its words, which move it. A finger's reach is longer.
+const GRIP_HIT: f32 = 8.0;
+const GRIP_TOUCH: f32 = 12.0;
 /// How far a drag must move vertically before it takes an autoscaled pane's
 /// price axis over, so a sideways pan with a shaky hand keeps autoscale.
 const VERTICAL_PAN_SLOP: f32 = 24.0;
@@ -162,6 +165,9 @@ pub enum Event {
     DeleteRequested(i64),
     /// Moved or reshaped by hand; the page saves its new anchors.
     DrawingChanged { id: i64, points: Vec<Anchor> },
+    /// A note's frame was dragged by a side or a corner: the width its words wrap at (none: they do not)
+    /// and their size, and its anchors, which keep the rest of it in place.
+    NoteSized { id: i64, points: Vec<Anchor>, wrap: Option<f32>, size: f32 },
     /// Double-clicked; the page opens its label for editing.
     EditRequested(i64),
     /// A tool finished or was cancelled; the palette falls back to select.
@@ -229,6 +235,8 @@ pub enum Cursor {
     ColResize,
     RowResize,
     NsResize,
+    NwseResize,
+    NeswResize,
 }
 
 impl Cursor {
@@ -242,6 +250,8 @@ impl Cursor {
             Self::ColResize => "ew-resize",
             Self::RowResize => "row-resize",
             Self::NsResize => "ns-resize",
+            Self::NwseResize => "nwse-resize",
+            Self::NeswResize => "nesw-resize",
         }
     }
 }
@@ -678,6 +688,8 @@ enum Drag {
     /// Moving a whole drawing, or one of its anchors.
     Shape { id: i64, last: (f32, f32), moved: bool },
     Anchor { id: i64, index: usize, moved: bool },
+    /// Dragging a side or a corner of a note's frame, as it was at `start`.
+    Note { id: i64, grip: Grip, start: (f32, f32), was: NoteSize, moved: bool },
     /// Moving a price alert's level.
     Alert { id: i64, moved: bool },
     /// A finger held still: the crosshair follows it and nothing pans, and with
@@ -688,6 +700,15 @@ enum Drag {
     /// A finger on a chart whose crosshair is pinned: the crosshair moves by the
     /// finger's motion, not to the finger, and a tap is the crosshair's.
     Nudge { start: (f32, f32), last: (f32, f32), moved: bool },
+}
+
+/// The pointer over a side or a corner of a note's frame.
+fn grip_cursor(grip: Grip) -> Cursor {
+    match grip.x * grip.y {
+        0 => Cursor::ColResize,
+        1 => Cursor::NwseResize,
+        _ => Cursor::NeswResize,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2206,7 +2227,7 @@ impl Chart {
         // temporary one (a small negative): picked or held under the pointer, it stays so under
         // the new id, where the pointer has it rather than where it was first sent from.
         let held = match self.drag {
-            Drag::Shape { id, .. } | Drag::Anchor { id, .. } => Some(id),
+            Drag::Shape { id, .. } | Drag::Anchor { id, .. } | Drag::Note { id, .. } => Some(id),
             _ => None,
         };
         if let Some(old) = held.or(self.selected).filter(|id| (-1_000_000..0).contains(id) && !shapes.iter().any(|s| s.id == Some(*id))) {
@@ -2216,12 +2237,15 @@ impl Chart {
                 if held == Some(old) {
                     if let Some(d) = self.drawings.iter().find(|d| d.id == Some(old)) {
                         new.points = d.points.clone();
+                        if matches!(self.drag, Drag::Note { .. }) {
+                            new.style.sized_as(&d.style);
+                        }
                     }
                 }
                 if self.selected == Some(old) {
                     self.selected = Some(to);
                 }
-                if let Drag::Shape { id, .. } | Drag::Anchor { id, .. } = &mut self.drag {
+                if let Drag::Shape { id, .. } | Drag::Anchor { id, .. } | Drag::Note { id, .. } = &mut self.drag {
                     if *id == old {
                         *id = to;
                     }
@@ -2233,10 +2257,13 @@ impl Chart {
         }
         // One being dragged stays under the pointer: the page sends the list again for anything on it (a position's
         // line with every price), with this one still where the drag began.
-        if let Drag::Shape { id, moved: true, .. } | Drag::Anchor { id, moved: true, .. } = self.drag {
+        if let Drag::Shape { id, moved: true, .. } | Drag::Anchor { id, moved: true, .. } | Drag::Note { id, moved: true, .. } = self.drag {
             if let (Some(d), Some(new)) = (self.drawings.iter().find(|d| d.id == Some(id)), shapes.iter_mut().find(|s| s.id == Some(id))) {
                 if d.points.len() == new.points.len() {
                     new.points = d.points.clone();
+                }
+                if matches!(self.drag, Drag::Note { .. }) {
+                    new.style.sized_as(&d.style);
                 }
             }
         }
@@ -5291,6 +5318,36 @@ impl Chart {
         Some((id, hit))
     }
 
+    /// A side or a corner of the picked note's frame under the pointer, the nearest: a short one's stand close together.
+    fn grip_at(&self, x: f32, y: f32) -> Option<(i64, Grip, NoteSize)> {
+        let id = self.selected.filter(|_| self.tool.is_none())?;
+        let shape = self.drawings.iter().find(|d| d.id == Some(id) && !d.style.locked)?;
+        let placed = self.place(shape, false)?;
+        let reach = if self.touch_input { GRIP_TOUCH } else { GRIP_HIT };
+        let far = |p: (f32, f32)| (p.0 - x).hypot(p.1 - y);
+        let (grip, _) = drawings::note_grips(&placed).into_iter().filter(|(_, p)| far(*p) <= reach).min_by(|a, b| far(a.1).total_cmp(&far(b.1)))?;
+        Some((id, grip, drawings::note_size(&placed, grip)?))
+    }
+
+    /// A note with `grip` of its frame dragged from `start` to (`x`, `y`). A text keeps the other side and, but for
+    /// its upper corners, its top where they were; the others hang on what they point at.
+    fn size_note(&mut self, id: i64, grip: Grip, was: NoteSize, start: (f32, f32), (x, y): (f32, f32)) {
+        let Some(i) = self.drawings.iter().position(|d| d.id == Some(id)) else { return };
+        let (wrap, size) = was.dragged(grip, x - start.0, y - start.1, self.drawings[i].kind == DrawingKind::Signpost);
+        let style = &mut self.drawings[i].style;
+        (style.wrap, style.wrap_w, style.text_size) = (wrap.is_some(), wrap.or(style.wrap_w), Some(size));
+        if self.drawings[i].kind == DrawingKind::Text {
+            if let Some((now, foot)) = self.place(&self.drawings[i], false).and_then(|p| Some((drawings::note_size(&p, grip)?, p.plot.bottom() - 8.0))) {
+                let (a, b) = (was.frame, now.frame);
+                let dx = if grip.x < 0 { a.2 - b.2 } else { a.0 - b.0 };
+                // Down from its top, but not out of its pane: from there up.
+                let dy = if grip.y < 0 { a.3 - b.3 } else { (a.1 - b.1).min((foot - b.3).max(a.3 - b.3)) };
+                self.move_shape(id, (b.0, b.1), (b.0 + dx, b.1 + dy));
+            }
+        }
+        self.touch();
+    }
+
     /// A text has one point: taken by it or by its words, it moves as a whole, free of the magnet.
     fn is_text(&self, id: i64) -> bool {
         self.drawings.iter().any(|d| d.id == Some(id) && d.kind == DrawingKind::Text)
@@ -5486,6 +5543,7 @@ impl Chart {
         match self.drag {
             Drag::Press { panning: true, .. } => Cursor::Grabbing,
             Drag::Shape { .. } | Drag::Anchor { .. } => Cursor::Move,
+            Drag::Note { grip, .. } => grip_cursor(grip),
             Drag::Alert { .. } => Cursor::NsResize,
             Drag::Held => Cursor::Crosshair,
             Drag::PriceAxis { .. } => Cursor::NsResize,
@@ -5497,6 +5555,7 @@ impl Chart {
                 Zone::PriceAxis(0) if self.alert_badge_at(x, y).is_some_and(|id| self.selected_alert != Some(id)) && !self.touch_input => Cursor::Pointer,
                 Zone::PriceAxis(_) => Cursor::NsResize,
                 Zone::TimeAxis => Cursor::ColResize,
+                Zone::Plot(_) if let Some((_, grip, _)) = self.grip_at(x, y) => grip_cursor(grip),
                 Zone::Plot(_) if self.handle_at(x, y).is_some() => Cursor::Pointer,
                 Zone::Plot(0) if let Some((id, _)) = self.alert_at(x, y) => {
                     if self.selected_alert == Some(id) {
@@ -5604,6 +5663,12 @@ impl Chart {
                 self.move_anchor(id, index, x, y);
                 self.drag = Drag::Anchor { id, index, moved: true };
             }
+            Drag::Note { id, grip, start, was, moved } => {
+                if moved || (x - start.0).hypot(y - start.1) > self.slop() {
+                    self.size_note(id, grip, was, start, (x, y));
+                    self.drag = Drag::Note { id, grip, start, was, moved: true };
+                }
+            }
             Drag::Shape { id, last, .. } => {
                 self.move_shape(id, last, (x, y));
                 self.drag = Drag::Shape { id, last: (x, y), moved: true };
@@ -5692,7 +5757,9 @@ impl Chart {
             // line likewise: picked by a click, and only then dragged — a line
             // across the chart is easily caught by a press meant for the chart.
             Zone::Plot(p) if free => {
-                if let Some((id, index)) = self.handle_at(x, y).filter(|(id, _)| !self.is_text(*id)) {
+                if let Some((id, grip, was)) = self.grip_at(x, y) {
+                    Drag::Note { id, grip, start: (x, y), was, moved: false }
+                } else if let Some((id, index)) = self.handle_at(x, y).filter(|(id, _)| !self.is_text(*id)) {
                     Drag::Anchor { id, index, moved: false }
                 } else if let Some((id, _)) = self.alert_at(x, y).filter(|(id, _)| p == 0 && grab_alerts && self.selected_alert == Some(*id)) {
                     Drag::Alert { id, moved: false }
@@ -5784,6 +5851,11 @@ impl Chart {
             Drag::Alert { id, moved: true } => {
                 if let Some(a) = self.alerts.iter().find(|a| a.id == id) {
                     self.events.push(Event::AlertMoved { id, price: a.price });
+                }
+            }
+            Drag::Note { id, moved: true, .. } => {
+                if let Some(shape) = self.drawings.iter().find(|d| d.id == Some(id)) {
+                    self.events.push(Event::NoteSized { id, points: shape.points.clone(), wrap: shape.style.wrap_px(), size: shape.style.text_size.unwrap_or(12.0) });
                 }
             }
             Drag::Anchor { id, moved: true, .. } | Drag::Shape { id, moved: true, .. } => {
@@ -8633,6 +8705,101 @@ mod tests {
             // Let go, the page's list is its own again (an undo moves it back).
             c.set_drawings(vec![note.clone()]);
             assert_eq!(c.drawings[0].points[0].price, at.price);
+        }
+    }
+
+    #[test]
+    fn a_text_is_as_wide_as_its_side_is_dragged_and_as_large_as_its_corner() {
+        let mut c = chart();
+        let at = Anchor { time: c.times[400], price: c.panes[0].scale.price(300.0) };
+        let mut note = DrawingShape::new(Some(5), DrawingKind::Text, vec![at]);
+        note.label = Some("Breakout above the prior swing high on rising volume".into());
+        note.style = DrawingStyle::from_pairs([("textSize", "14")]);
+        c.set_drawings(vec![note.clone()]);
+        c.render(1_800_000_000_000);
+        let frame = |c: &Chart| drawings::note_frame(&c.place(&c.drawings[0], false).unwrap()).unwrap();
+        let near = |a: f32, b: f32| (a - b).abs() < 1.6;
+        let (l, t, r, b) = frame(&c);
+        // Not picked, a press there is not the frame's.
+        assert!(c.grip_at(r, (t + b) / 2.0).is_none());
+        c.select(Some(5));
+        assert_eq!(c.cursor_for(r, (t + b) / 2.0), Cursor::ColResize);
+        assert_eq!(c.cursor_for((l + r) / 2.0, (t + b) / 2.0), Cursor::Move, "by its words it moves");
+        let drag = |c: &mut Chart, from: (f32, f32), to: (f32, f32)| {
+            c.pointer_move(from.0, from.1);
+            c.pointer_down(from.0, from.1, 0);
+            for i in 1..=5 {
+                let k = i as f32 / 5.0;
+                c.pointer_move(from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
+                // What the page sends meanwhile does not put it back.
+                c.set_drawings(vec![note.clone()]);
+            }
+            c.pointer_up(to.0, to.1);
+            c.take_events().into_iter().find_map(|e| if let Event::NoteSized { id: 5, points, wrap, size } = e { Some((points, wrap, size)) } else { None }).expect("sized")
+        };
+        // Its right side in: it wraps there, its top and left where they were.
+        let (points, wrap, size) = drag(&mut c, (r, (t + b) / 2.0), (r - 200.0, (t + b) / 2.0));
+        let now = frame(&c);
+        assert!(near(now.0, l) && near(now.1, t) && near(now.2, r - 200.0) && now.3 > b + 14.0, "{now:?} of {:?}", (l, t, r, b));
+        assert_eq!((size, points.len()), (14.0, 1));
+        assert!(wrap.is_some_and(|w| near(w, r - l - 16.0 - 200.0)), "{wrap:?}");
+        // Its lower right corner out: larger letters, the same lines, its upper left corner where it was.
+        let (l, t, r, b) = now;
+        let drag = |c: &mut Chart, from: (f32, f32), to: (f32, f32)| {
+            c.pointer_down(from.0, from.1, 0);
+            c.pointer_move(to.0, to.1);
+            c.pointer_up(to.0, to.1);
+            c.take_events().into_iter().find_map(|e| if let Event::NoteSized { size, .. } = e { Some(size) } else { None }).expect("sized")
+        };
+        let size = drag(&mut c, (r, b), (r + (r - l) / 2.0, b + (b - t) / 2.0));
+        let now = frame(&c);
+        assert!(size > 19.0 && size < 23.0 && near(now.0, l) && near(now.1, t) && now.2 > r + 50.0, "{size}, {now:?}");
+        // Its left side: the right one stands.
+        let (l, t, r, b) = now;
+        drag(&mut c, (l, (t + b) / 2.0), (l + 60.0, (t + b) / 2.0));
+        let now = frame(&c);
+        assert!(near(now.2, r) && near(now.0, l + 60.0) && near(now.1, t), "{now:?}");
+        // By the foot of its pane it grows up; running off the right, its side is still in reach.
+        let foot = c.panes[0].plot.bottom();
+        let right = c.panes[0].plot.right();
+        let mut low = c.drawings[0].clone();
+        low.points = vec![Anchor { time: c.times[400], price: c.panes[0].scale.price(f64::from(foot) - 12.0) }];
+        low.label = Some("Breakout above the prior swing high ".repeat(8));
+        low.style = DrawingStyle::from_pairs([("textSize", "14")]);
+        c.set_drawings(vec![low]);
+        let (_, t, r, b) = frame(&c);
+        assert!(r < right, "{r} of {right}");
+        drag(&mut c, (r, (t + b) / 2.0), (r - 100.0, (t + b) / 2.0));
+        let now = frame(&c);
+        assert!(near(now.2, r - 100.0) && now.3 <= foot && now.1 < t - 14.0, "{now:?}");
+        // Locked, it has none.
+        c.drawings[0].style.locked = true;
+        assert!(c.grip_at(now.2, (now.1 + now.3) / 2.0).is_none());
+    }
+
+    #[test]
+    fn a_callout_a_comment_and_a_signpost_widen_where_they_stand() {
+        for kind in [DrawingKind::Callout, DrawingKind::Comment, DrawingKind::Signpost] {
+            let mut c = chart();
+            let at = |i: usize, y: f64| Anchor { time: c.times[i], price: c.panes[0].scale.price(y) };
+            let points = if kind == DrawingKind::Callout { vec![at(390, 300.0), at(400, 200.0)] } else { vec![at(400, 300.0)] };
+            let mut note = DrawingShape::new(Some(5), kind, points.clone());
+            note.label = Some("Breakout above the prior swing high".into());
+            note.style = DrawingStyle::from_pairs([("textSize", "14")]);
+            c.set_drawings(vec![note]);
+            c.render(1_800_000_000_000);
+            c.select(Some(5));
+            let frame = |c: &Chart| drawings::note_frame(&c.place(&c.drawings[0], false).unwrap()).unwrap();
+            let (l, t, r, b) = frame(&c);
+            c.pointer_down(r, (t + b) / 2.0, 0);
+            c.pointer_move(r - 60.0, (t + b) / 2.0);
+            c.pointer_up(r - 60.0, (t + b) / 2.0);
+            let now = frame(&c);
+            // A signpost stays centred on its post.
+            let left = if kind == DrawingKind::Signpost { l + 60.0 } else { l };
+            assert!((now.2 - (r - 60.0)).abs() < 1.6 && (now.0 - left).abs() < 1.6 && now.3 - now.1 > b - t + 14.0, "{kind:?}: {now:?} of {:?}", (l, t, r, b));
+            assert_eq!(c.drawings[0].points, points, "{kind:?} points where it did");
+            assert!(c.take_events().iter().any(|e| matches!(e, Event::NoteSized { id: 5, wrap: Some(_), .. })));
         }
     }
 

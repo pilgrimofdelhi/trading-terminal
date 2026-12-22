@@ -70,12 +70,12 @@
  * - Markup words: words and lines selected in a text take colours of their own (swatches and the picker), kept
  *   through typing, a reload and into the saved picture; the whole text coloured is one colour again.
  * - Drawing text colours: a Text of three lines, two of them and one word in colours of their own (swatches and the
- *   picker), saved with it and drawn so; they follow an edit, undo and redo, a reload, a paste, "Wrap text" and into
+ *   picker), saved with it and drawn so; they follow an edit, undo and redo, a reload, a paste, a side dragged in and into
  *   the picture; a template has none; with nothing selected a colour is the whole text's (--colours-shot DIR).
- * - Text wrap: a Text drawing with a long sentence, "Wrap text" on at 160px
- *   on its Style tab, saved so (wrap, wrapW); drawn narrower and in several
- *   lines (a pixel diff against the chart without it), and dragged by a word
- *   on its second line.
+ * - Text wrap: a Text drawing with a long sentence, its right side dragged in,
+ *   saved so (wrap, wrapW); drawn narrower and in several lines (a pixel diff
+ *   against the chart without it), and dragged by a word on its second line; a
+ *   corner makes its letters larger, undone in one step.
  *
  * - Terminal font: Settings → Themes → Font; a sans changes the page's and the chart's text, prices stay in
  *   columns, a reload keeps it, and Monospace again gives the chart back to the pixel.
@@ -1934,11 +1934,21 @@ async function drawingTextColours(browser) {
   await page.waitForTimeout(1500);
   check('drawing text colours: kept through a reload', (await seen(green, blue, pink)).every(Boolean));
 
-  // Wrapped at 100 px: the words go on more lines, in the same colours. Kept as a template, without them.
+  // Its right side dragged in to 100 px: the words go on more lines, in the same colours. Kept as a template, without them.
+  const middle = ty - 25;
+  await page.mouse.click(tx + 20, middle);
+  await page.waitForTimeout(300);
+  let side = tx + 60;
+  for (; side < tx + 420; side += 4) {
+    await page.mouse.move(side, middle);
+    await page.waitForTimeout(40);
+    if ((await page.evaluate(([x, y]) => getComputedStyle(document.elementFromPoint(x, y)).cursor, [side, middle])) === 'ew-resize') break;
+  }
+  await page.mouse.down();
+  await page.mouse.move(tx + 105, middle, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(500);
   await settings();
-  await page.locator('.dsettings input[aria-label="Wrap text"]').check();
-  await page.locator('.dsettings input[aria-label="Wrap width"]').fill('100');
-  await page.locator('.dsettings input[aria-label="Wrap width"]').press('Tab');
   await page.locator('.dsettings .dtemplate > .dbtn').click();
   await page.locator('.dsettings .menu button', { hasText: 'Save as default' }).click();
   await page.locator('.dsettings footer .dbtn.primary').click();
@@ -1993,23 +2003,30 @@ async function textWrap(browser) {
   check('text wrap: a Text drawing placed', store.list.some((d) => d.kind === 'text' && d.label === words), JSON.stringify(store.list));
   const one = await differ(page, bare, await shot());
   check('text wrap: unwrapped, one long line', one.rows.length === 1 && one.w > 300, JSON.stringify({ ...one, rows: one.rows.length }));
-  // Its settings by a double click on its words: Wrap text on, 160px.
-  await page.mouse.dblclick(box.x + one.l + 60, box.y + (one.t + one.b) / 2);
-  await page.waitForSelector('.dsettings', { timeout: 4000 });
-  const tab = page.locator('.dsettings');
-  const wrap = tab.locator('input[type="checkbox"][aria-label="Wrap text"]');
-  const width = tab.locator('input[type="number"][aria-label="Wrap width"]');
-  check('text wrap: "Wrap text" offered, off, its width hidden', (await wrap.count()) === 1 && !(await wrap.isChecked()) && (await width.count()) === 0);
-  await wrap.check();
-  check('text wrap: its width shown once on, 240 to start', (await width.count()) === 1 && (await width.inputValue()) === '240');
-  await width.fill('160');
-  await width.press('Tab');
-  await tab.locator('footer .dbtn.primary').click();
-  await page.waitForTimeout(800);
+  // Picked by a click on its words, its right side is dragged in to some 170px: no figure typed.
+  const mid = box.y + (one.t + one.b) / 2;
+  await page.mouse.click(box.x + one.l + 60, mid);
+  await page.waitForTimeout(300);
+  const drag = async (x0, y0, x1, y1) => {
+    await page.mouse.move(x0, y0);
+    await page.mouse.down();
+    await page.mouse.move(x1, y1, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForTimeout(700);
+  };
+  const cursorAt = async (x, y) => {
+    await page.mouse.move(x, y);
+    await page.waitForTimeout(150);
+    return page.evaluate(([x, y]) => getComputedStyle(document.elementFromPoint(x, y)).cursor, [x, y]);
+  };
+  const side = box.x + one.r + 6;
+  check('text wrap: the pointer over its side says it can be pulled', (await cursorAt(side, mid)) === 'ew-resize');
+  await drag(side, mid, side - (one.w - 160), mid);
   const saved = store.list.find((d) => d.kind === 'text');
-  check('text wrap: saved with wrap on at 160px', saved?.style.wrap === true && Number(saved?.style.wrapW) === 160, JSON.stringify(saved?.style));
+  check('text wrap: its side dragged, it is saved as wide as that', saved?.style.wrap === true && Math.abs(Number(saved?.style.wrapW) - 160) < 14 && saved.points.length === 1, JSON.stringify(saved?.style));
+  if (args.includes('--wrap-shot')) await page.screenshot({ path: args[args.indexOf('--wrap-shot') + 1] });
   const many = await differ(page, bare, await shot());
-  check('text wrap: drawn narrower than unwrapped, no wider than 160px', many.w < one.w && many.w <= 170, JSON.stringify({ one: one.w, many: many.w }));
+  check('text wrap: drawn narrower than unwrapped, no wider than it was dragged', many.w < one.w && many.w <= 176, JSON.stringify({ one: one.w, many: many.w }));
   check('text wrap: drawn taller, in several lines', many.h > one.h * 2 && many.rows.length >= 3, JSON.stringify({ one: one.h, many: many.h, rows: many.rows }));
   // Picked and dragged by a word on its second line, well over the one line it was.
   const line = many.rows[1];
@@ -2019,11 +2036,33 @@ async function textWrap(browser) {
   await page.waitForTimeout(300);
   await page.mouse.move(wx, wy);
   await page.mouse.down();
-  for (let i = 1; i <= 10; i++) await page.mouse.move(wx + i * 10, wy + i * 2);
+  for (let i = 1; i <= 10; i++) await page.mouse.move(wx + i * 10, wy - i * 3);
   await page.mouse.up();
   await page.waitForTimeout(700);
   const moved = store.list.find((d) => d.kind === 'text').points[0];
   check('text wrap: dragged by a word on its second line, its anchor moves right', moved.time > anchor.time, JSON.stringify({ was: anchor, now: moved }));
+  // Its lower right corner out: larger letters. Undone in one step.
+  const now = await differ(page, bare, await shot());
+  await page.mouse.click(box.x + now.l + 20, box.y + (now.rows[0].t + now.rows[0].b) / 2);
+  await page.waitForTimeout(300);
+  const picked = structuredClone(store.list.find((d) => d.kind === 'text'));
+  const right = box.x + now.l + Number(picked.style.wrapW) + 5;
+  await drag(right, box.y + now.b + 5, right + 80, box.y + now.b + 45);
+  const large = { ...store.list.find((d) => d.kind === 'text').style };
+  check('text wrap: a corner dragged out makes its letters larger, its lines as many', Number(large.textSize) > 15 && Number(large.wrapW) > Number(picked.style.wrapW), JSON.stringify([picked.style, large]));
+  if (args.includes('--wrap-shot')) await page.screenshot({ path: args[args.indexOf('--wrap-shot') + 1].replace('.png', '-large.png') });
+  await page.keyboard.press('Control+KeyZ');
+  await page.waitForTimeout(600);
+  check('text wrap: undone in one step', Number(store.list.find((d) => d.kind === 'text').style.textSize) === Number(picked.style.textSize));
+  // Its settings: no width in pixels, and a way back to one line.
+  const again = await differ(page, bare, await shot());
+  await page.mouse.dblclick(box.x + again.l + 20, box.y + (again.rows[0].t + again.rows[0].b) / 2);
+  await page.waitForSelector('.dsettings', { timeout: 4000 });
+  check('text wrap: its settings ask for no pixels', (await page.locator('.dsettings input[aria-label="Wrap width"], .dsettings input[aria-label="Wrap text"]').count()) === 0);
+  await page.locator('.dsettings button', { hasText: 'Back to one line' }).click();
+  await page.locator('.dsettings footer .dbtn.primary').click();
+  await page.waitForTimeout(700);
+  check('text wrap: back to one line', (await differ(page, bare, await shot())).rows.length === 1);
   check('text wrap: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
