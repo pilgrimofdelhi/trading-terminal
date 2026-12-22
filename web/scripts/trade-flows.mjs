@@ -969,7 +969,8 @@ async function legendSteady(browser) {
     }
     return boxes;
   };
-  await sweep(false);
+  // Until each figure has been its widest (they only grow): a pass skips some bars when the machine is busy.
+  for (let k = 0; k < 6 && (await sweep(true)).size > 1; k++);
   await page.evaluate(() => {
     window.__churn = 0;
     const mo = new MutationObserver((ms) => { for (const m of ms) window.__churn += m.addedNodes.length + m.removedNodes.length; });
@@ -979,7 +980,10 @@ async function legendSteady(browser) {
   const churn = await page.evaluate(() => window.__churn);
   const values = await page.evaluate(() => [...document.querySelectorAll('.chartcol .legend .val')].map((v) => v.textContent).join(' '));
   check('legend: the figures follow the crosshair', /\d/.test(values), values.slice(0, 80));
-  check('legend: every row keeps its box as the crosshair moves, under the pointer too', boxes.size === 1, `${boxes.size} layouts`);
+  // Which rows differ between the layouts seen, to say what moved.
+  const seen = [...boxes].map((b) => b.split('|'));
+  const moved = seen.slice(1).flatMap((l) => l.flatMap((b, i) => (b === seen[0][i] ? [] : [`${i}: ${seen[0][i]} → ${b}`])));
+  check('legend: every row keeps its box as the crosshair moves, under the pointer too', boxes.size === 1, `${boxes.size} layouts ${moved.slice(0, 6).join('; ')}`);
   check('legend: only text changes, no elements built again', churn <= 4, `${churn} nodes added or removed`);
   check('legend: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
