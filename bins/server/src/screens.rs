@@ -13,7 +13,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
-pub use tradoor_screens::{Bar, KEPT, Listed, picks_digest, run};
+pub use tradoor_screens::{Bar, KEPT, Listed, Screen, picks_digest, run};
 use tradoor_screens::{Ctx, YEAR, highest, liquid, lowest, rate, rs_score, rs_scores, sma, trend_template};
 
 /// One day of the market's breadth, Stockbee's Market Monitor among it.

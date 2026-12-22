@@ -180,7 +180,7 @@ pub fn groups(health: &[Health], classes: &HashMap<String, Class>, nifty3m: Opti
             }
         })
         .collect();
-    out.sort_by(|a, b| a.kind.cmp(b.kind).then(b.change.total_cmp(&a.change)));
+    out.sort_by(|a, b| a.kind.cmp(b.kind).then(b.change.total_cmp(&a.change)).then_with(|| a.name.cmp(&b.name)));
     out
 }
 
