@@ -164,7 +164,7 @@ function workspaceWith({ _doc, _signedIn, ...panel }, theme) {
     name: 'Audit',
     savedAt: Date.now() + 86_400_000,
     root: { kind: 'tabs', id: 'tabs-audit', panels: ['p-audit'], active: 'p-audit' },
-    panels: { 'p-audit': { link: 'green', market: MOCK_STOCK, timeframe: '1d', ...panel } },
+    panels: { 'p-audit': { link: 'green', market: MOCK_STOCK, timeframe: '1d', ...(panel.type === 'chart' ? { buySell: true } : {}), ...panel } },
     links: { green: { market: MOCK_STOCK, timeframe: '1d' } },
     ownTimeframes: true,
     theme,

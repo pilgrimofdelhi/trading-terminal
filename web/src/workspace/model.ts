@@ -143,7 +143,7 @@ export interface ChartPanelState extends PanelBase {
   paneMax?: string;
   /** An Indian stock's info box (circuit, RS, RVol…) folded away. */
   infoShut?: boolean;
-  /** The paper BUY / SELL buttons on an NSE stock's chart; false hides them (Chart settings → Status line). */
+  /** The paper BUY / SELL buttons on an NSE stock's chart: hidden unless true (Chart settings → Status line). */
   buySell?: boolean;
   /** A line through the closes in place of the candles. */
   line?: boolean;
@@ -775,6 +775,7 @@ function readPanel(id: string, raw: unknown): Panel | null {
     p.invert = raw.invert === true || undefined;
     p.axisLeft = raw.axisLeft === true || undefined;
     p.legendShut = raw.legendShut === true;
+    p.buySell = raw.buySell === true || undefined;
     p.pctApart = raw.pctApart === true;
     p.paneShut = typeof raw.paneShut === 'string' && raw.paneShut.length < 200 ? raw.paneShut : undefined;
     p.paneMax = typeof raw.paneMax === 'string' && raw.paneMax.length < 40 ? raw.paneMax : undefined;

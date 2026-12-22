@@ -176,7 +176,6 @@ function useQuote(market: () => string): () => { bid: number; ask: number } | nu
 
 /** SELL · spread · BUY, at the top left of a stock's chart. */
 export function QuickTrade(props: { market: string; last: number | null; onOpen(side: Side, at: number | null): void }) {
-  onCleanup(watchBook());
   const quote = useQuote(() => props.market);
   const bid = () => quote()?.bid ?? props.last;
   const ask = () => quote()?.ask ?? props.last;

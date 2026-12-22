@@ -136,7 +136,7 @@ const workspace = (panel) => ({
   name: 'Flows',
   savedAt: Date.now() + 86_400_000,
   root: { kind: 'tabs', id: 'tabs-flow', panels: ['p-flow'], active: 'p-flow' },
-  panels: { 'p-flow': { link: 'green', market: MOCK_STOCK, timeframe: '1d', ...panel } },
+  panels: { 'p-flow': { link: 'green', market: MOCK_STOCK, timeframe: '1d', ...(panel.type === 'chart' ? { buySell: true } : {}), ...panel } },
   links: { green: { market: MOCK_STOCK, timeframe: '1d' } },
   ownTimeframes: true,
 });
@@ -1469,6 +1469,78 @@ function drawingStore() {
     },
   };
 }
+
+// ---------------------------------------------------------------- arrows, and the BUY and SELL buttons
+
+async function arrowTools(browser) {
+  const dir = args.includes('--arrows-shot') ? args[args.indexOf('--arrows-shot') + 1] : null;
+  const store = drawingStore();
+  // A chart as a new one is: nothing said of the buttons.
+  const { context, page, errors } = await open(browser, { ...CHART, buySell: undefined }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  await page.waitForTimeout(800);
+  check('arrows: no BUY and SELL buttons until asked for', (await page.locator('.ct-quick').count()) === 0);
+  const pick = async (name) => {
+    await page.locator('[aria-label="Every tool in Arrows"]').click();
+    await page.locator('.rflyout .rrow > button:first-child', { hasText: new RegExp(`^${name}`) }).first().click();
+  };
+  const drag = async (x0, y0, x1, y1) => {
+    await page.mouse.move(box.x + x0, box.y + y0);
+    await page.mouse.down();
+    await page.mouse.move(box.x + x1, box.y + y1, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForTimeout(700);
+  };
+  await pick('Arrow marker');
+  await drag(120, 760, 560, 480);
+  const marker = store.list.find((d) => d.kind === 'marker');
+  check('arrows: the arrow marker is dragged from its tail to its tip', marker?.points.length === 2 && marker.points[1].price > marker.points[0].price, JSON.stringify(marker));
+  await page.mouse.click(box.x + 440, box.y + 575);
+  await page.waitForTimeout(500);
+  check('arrows: its strip has no thickness: its length sets it', (await page.locator('.dtoolbar').count()) === 1 && (await page.locator('.dtoolbar select').count()) === 0);
+  // Written on: a double click on its body, off its middle line.
+  await page.mouse.dblclick(box.x + 440, box.y + 575);
+  await page.waitForSelector('.dsettings textarea', { timeout: 4000 });
+  await page.locator('.dsettings textarea').fill('Breakout zone');
+  await page.locator('.dsettings footer .dbtn.primary').click();
+  await page.waitForTimeout(700);
+  const written = store.list.find((d) => d.kind === 'marker');
+  check('arrows: a double click on it opens where its words are typed', written?.label === 'Breakout zone', JSON.stringify(written?.label));
+  check('arrows: written on, its strip has the words’ colour too', (await page.locator('.dtoolbar [aria-label^="Text colour"], .dtoolbar [data-tip^="Text colour"]').count()) > 0);
+  // A thin one, as a trendline, its head where the drag ends: leftwards too.
+  await pick('Arrow');
+  await drag(900, 300, 620, 420);
+  const thin = store.list.find((d) => d.kind === 'trendline');
+  check('arrows: the arrow is a trendline with a head at its end', thin?.style.rightArrow === true && !thin.style.leftArrow && thin.points[1].time < thin.points[0].time, JSON.stringify(thin));
+  // A short marker, see-through.
+  await pick('Arrow marker');
+  await drag(700, 700, 800, 640);
+  const short = store.list.filter((d) => d.kind === 'marker')[1];
+  if (short) Object.assign(short.style, { color: '#ffffff40', textColor: '#ffffff' }), (short.label = 'Watch');
+  await page.mouse.click(box.x + 30, box.y + box.height - 60);
+  if (dir) await page.screenshot({ path: `${dir}/arrows.png` });
+  // The full ticket by its key all the same; and the buttons when asked for.
+  await page.keyboard.press('Shift+B');
+  await page.waitForTimeout(1200);
+  check('arrows: Shift+B still opens the ticket', (await page.locator('.ct-dock').count()) === 1);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  await page.locator('.chartcol .cs-gear').click();
+  await page.locator('.cs-dialog .set-nav button', { hasText: 'Status line' }).click();
+  await page.locator('.cs-dialog .set-check', { hasText: 'Show buy/sell buttons' }).locator('input').click();
+  await page.locator('.cs-dialog button', { hasText: /^Close$/ }).first().click();
+  await page.waitForTimeout(1200);
+  check('arrows: Show buy/sell buttons brings them', (await page.locator('.ct-quick').count()) === 1);
+  // Loaded again, its colours as set above.
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('.canvasbox[data-slot]', { timeout: 15_000 });
+  await page.waitForTimeout(1800);
+  if (dir) await page.screenshot({ path: `${dir}/arrows-again.png` });
+  check('arrows: the buttons asked for are there after a reload', (await page.locator('.ct-quick').count()) === 1);
+  check('arrows: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 
 async function drawingText(browser) {
   const store = drawingStore();
@@ -3807,7 +3879,7 @@ async function tradeMarks(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
+  for (const [name, flow] of [['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

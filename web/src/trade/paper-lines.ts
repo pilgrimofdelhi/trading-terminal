@@ -15,7 +15,7 @@
  *   dragged to set its price.
  *
  * The chart takes the shapes from app/ui `paperShapes` (ids −5,000,000 down);
- * this module is loaded with the first tradable chart's buy/sell buttons.
+ * this module is loaded with the first tradable chart.
  * Paper only: nothing here reaches a real broker.
  */
 import { createEffect, createRoot, createSignal, untrack } from 'solid-js';

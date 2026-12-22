@@ -317,9 +317,9 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
         </label>
       </Row>
       <h3 class="set-sub">{tl('Trading')}</h3>
-      <Row label="Buy/sell buttons" tip="On an NSE stock's chart: SELL and BUY under the symbol, which open the paper order ticket (also Shift+S, Shift+B)">
+      <Row label="Buy/sell buttons" tip="On an NSE stock's chart: SELL and BUY under the symbol, which open the paper order ticket. Hidden, Shift+S, Shift+B and the right-click menu still open it">
         <label class="set-check">
-          <input type="checkbox" checked={props.panel.buySell !== false} onChange={() => pick({ buySell: props.panel.buySell === false ? undefined : false })} />
+          <input type="checkbox" checked={props.panel.buySell === true} onChange={() => pick({ buySell: props.panel.buySell === true ? undefined : true })} />
           <span>{tl('Show buy/sell buttons')}</span>
         </label>
       </Row>

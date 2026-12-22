@@ -770,8 +770,21 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const top = box.getBoundingClientRect().top;
     if (style) void import('../trade/live-drag').then((m) => m.dragExit({ side, from: h.y, style, top, priceAt: (y) => call('priceAt', { id: sid, y }), show: setExitDrag, done: () => setOverEntry(null) }));
   };
-  // The paper order ticket (trade/ChartTrade): an NSE stock the paper broker trades, the buttons on (Chart settings → Status line).
-  const tradable = () => !props.training && !replaying() && props.panel.buySell !== false && /^index:[A-Z0-9&_.-]+_NS$/.test(market());
+  // The paper order ticket (trade/ChartTrade): an NSE stock the paper broker trades. Its BUY and SELL buttons are another matter: off until asked for (Chart settings → Status line).
+  const tradable = () => !props.training && !replaying() && /^index:[A-Z0-9&_.-]+_NS$/.test(market());
+  // Its paper orders and positions are on the chart whether the buttons are or not.
+  createEffect(
+    on(createMemo(tradable), (yes) => {
+      if (!yes) return;
+      let stop: (() => void) | null = null;
+      let gone = false;
+      void import('../trade/paper-lines').then((m) => !gone && (stop = m.watchBook()));
+      onCleanup(() => {
+        gone = true;
+        stop?.();
+      });
+    }),
+  );
   const [ticket, setTicket] = createSignal<{ side: 'buy' | 'sell'; type?: 'limit' | 'stop'; price?: number; n: number; quick?: boolean } | null>(null);
   /** `quick`: from the BUY/SELL buttons, the small popover (until the full ticket is chosen). */
   const openTicket = (side: 'buy' | 'sell', type?: 'limit' | 'stop', at?: number, quick?: boolean) => tradable() && setTicket({ side, type, price: at, n: Date.now(), quick });
@@ -2689,7 +2702,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                 )}
               </Show>
             </div>
-            <Show when={tradable() && !mobile() && axisX() >= 300}>
+            <Show when={tradable() && props.panel.buySell === true && !mobile() && axisX() >= 300}>
               <QuickTrade market={market()} last={price()?.price ?? null} onOpen={(side, at) => openTicket(side, undefined, at ?? undefined, true)} />
             </Show>
             <Show when={!props.panel.legendShut}>
