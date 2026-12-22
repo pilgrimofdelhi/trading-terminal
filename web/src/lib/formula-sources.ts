@@ -4,6 +4,7 @@
  * formula's first text. Loaded with the editor and the settings dialog alone.
  */
 import type { CommunityScript } from './api';
+import type { Group } from './input-groups';
 import type { Category } from './study-schema';
 import atr from '../../../crates/frost-script/sources/atr.frost?raw';
 import avwap from '../../../crates/frost-script/sources/avwap.frost?raw';
@@ -74,8 +75,19 @@ export const SOURCES: Record<string, { name: string; source: string }> = {
  * Stonky's own scripts the picker offers beside the built-in indicators, by id
  * (an id with a dot is never one the server gives): what the picker lists, and their text.
  */
-export const BUILT_IN: Record<string, { name: string; about: string; keywords: string; where: string; category?: Category; hints?: Record<string, string> }> = {
+export const BUILT_IN: Record<string, { name: string; about: string; keywords: string; where: string; category?: Category; hints?: Record<string, string>; groups?: readonly Group[] }> = {
   'tradoor.ppv': {
+    groups: [
+      ['Volume bars', 'showOn spikes upBy maLen showMa lookback dryFrac hvColour hvDown'],
+      ['Highest-volume marks', 'hvMode hvVolume hvPct ipoFirst'],
+      ['Bull Snort', 'snortMult snortLen snortBg'],
+      ['Power volume', 'showPower powerShares powerMove powerDown'],
+      ['Candles and numbers', 'paint numbers'],
+      ['Table', 'tablePos tableAcross'],
+      ['Relative volume', 'showRvol rvolAs rvolNow rvolHigh'],
+      ['Turnover', 'showTurnover turnLen turnBy thinCr'],
+      ['Volume ratio and projection', 'showUd udLen showProj'],
+    ],
     name: 'Pocket Pivot Volume',
     where: 'under candles',
     category: 'Flow and positioning',
@@ -132,6 +144,13 @@ export const BUILT_IN: Record<string, { name: string; about: string; keywords: s
     },
   },
   'tradoor.emaribbon': {
+    groups: [
+      ['Timeframe', 'useCustomTF customTF'],
+      ['EMA lengths', 'ema1_len ema2_len ema3_len ema4_len ema5_len'],
+      ['Smoothing', 'smooth_factor'],
+      ['Visibility', 'show_ema1 show_ema2 show_ema3 show_ema4 show_ema5 enable_ribbon'],
+      ['Colours', 'ema1_color ema2_color ema3_color ema4_color ema5_color ribbonTransparency'],
+    ],
     name: 'EMA Ribbon',
     where: 'on candles',
     category: 'Trend and averages',
@@ -139,6 +158,10 @@ export const BUILT_IN: Record<string, { name: string; about: string; keywords: s
     keywords: 'ema ribbon moving averages exponential 10 21 30 50 100 smoothed trend stack alignment fan tw pine tradingview frost script',
   },
   'tradoor.dpz': {
+    groups: [
+      ['Timeframe and table', 'customTF tablePos'],
+      ['Table rows', 'showRsi rsiColor showVwap vwapColor showChange showHigh highColor showLow lowColor'],
+    ],
     name: 'Dynamic Price Zones (DPZ)',
     where: 'on candles',
     category: 'Levels and structure',
@@ -146,6 +169,14 @@ export const BUILT_IN: Record<string, { name: string; about: string; keywords: s
     keywords: 'dpz dynamic price zones zone bearish turn high low rsi ema vwap candles bar colour table support resistance jtw pine tradingview frost script',
   },
   'tradoor.rsiribbon': {
+    groups: [
+      ['Timeframe', 'resolution'],
+      ['Lengths', 'rsi1_len rsi2_len rsi3_len ema_len'],
+      ['Smoothing', 'rsi_smooth_type rsi_smooth_len ema_smooth_type ema_smooth_len source_smooth_type source_smooth_len'],
+      ['Levels', 'neutralUpper neutralLower overbought oversold'],
+      ['52-week dots', 'showClimaxDots dot_high dot_low'],
+      ['Colours', 'rsi1_bull rsi1_bear rsi2_bull rsi2_bear rsi3_bull rsi3_bear neutral area_bull area_bear ema_color'],
+    ],
     name: 'RSI Ribbon',
     where: 'own pane',
     category: 'Momentum',
@@ -153,6 +184,12 @@ export const BUILT_IN: Record<string, { name: string; about: string; keywords: s
     keywords: 'rsi ribbon normalized normalised relative strength index 9 14 20 ema 52 week climax dots momentum oscillator tw pine tradingview frost script',
   },
   'tradoor.trendstrength': {
+    groups: [
+      ['Timeframe', 'resolution'],
+      ['EMA lengths', 'ema1_len ema2_len ema3_len ema4_len slope_smooth_len'],
+      ['EMA of the average slope', 'show_ema ema_len ema_smooth_type ema_smooth_len ema_color'],
+      ['52-week dots', 'show_slope_dots dot_high_color dot_low_color'],
+    ],
     name: 'Trend Strength',
     where: 'own pane',
     category: 'Momentum',
@@ -174,12 +211,21 @@ export const BUILT_IN: Record<string, { name: string; about: string; keywords: s
     keywords: 'relative strength rs line ratio comparative compare vs versus nifty 50 smallcap midcap 500 sector index benchmark outperform underperform marketsmith ibd leader performance % frost script',
   },
   'tradoor.cvdaggregated': {
+    groups: [
+      ['Data', 'kind coin unit show reset'],
+      ['Place on the chart', 'place height gap'],
+      ['Exchanges', 'binance bybit okx bitget coinbase hyperliquid kraken gate htx bitfinex bitstamp bingx blofin aster deribit lighter bitunix kucoin mexc cryptocom hashkey woofi nado upbit bithumb'],
+    ],
     name: 'CVD Aggregated',
     where: 'under candles',
     about: 'One coin’s cumulative volume delta on each exchange you tick, a line each, and their total, under the candles or in its own pane: perpetuals, spot or both, in coins or dollars. A Frost Script: its source shows how to read any market with cvd("bybit-perp").',
     keywords: 'cvd cumulative volume delta exchanges aggregate aggregated combined multi exchange screener perp spot binance bybit okx coinbase frost script',
   },
   'tradoor.aggregatedvolume': {
+    groups: [
+      ['Data', 'kind coin unit colour'],
+      ['Exchanges', 'binance bybit okx bitget coinbase hyperliquid kraken gate htx bitfinex bitstamp bingx blofin aster deribit lighter'],
+    ],
     name: 'Aggregated Volume',
     where: 'own pane',
     about: 'One coin’s volume on each exchange you tick, added up into one bar: perpetuals, spot or both, in coins or dollars, green where buyers took more across them and red where sellers did. A Frost Script: each exchange is volume("bybit-perp").',

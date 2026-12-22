@@ -1,24 +1,28 @@
 /**
- * One indicator's settings, under Inputs, Style and Source tabs, beside the
- * chart rather than over it: every change shows at once. Ok keeps them, Cancel
- * puts the chart back as it was; Defaults starts over, or saves what is set as
+ * One indicator's settings, under Inputs, Style and Source tabs, laid out as
+ * TradingView's: a column of names and one of controls, on every row. Every
+ * change shows at once. Ok, or a press anywhere outside, keeps them; Cancel, the
+ * ✕ and Escape put the chart back as it was; Defaults starts over, or saves what is set as
  * what the indicator starts with when added. A study's identity is its
  * parameters, so a new length swaps it for the study of that length, its style
  * and its place in the legend kept.
  */
 import { createEffect, createMemo, createResource, createSignal, For, onCleanup, onMount, Show, untrack, type JSX } from 'solid-js';
-import { pointerDrag } from '../lib/drag';
+import { byChart, floatWindow } from '../lib/float-window';
+import { bareName, namesOnly, ROW, withNamesOnly } from '../lib/legend-names';
+import { isRs, legendShows } from '../lib/rs-index';
 import { Portal } from 'solid-js/web';
 import { studyCatalog } from '../engine/client';
 import type { StudyMeta, StudyParam } from '../engine/protocol';
 import { currentDefault, entries, LAYER_DEFS, NOTES, otherOwners, paramOrder, paramUi, savedDefault, startingStyles, startingValues, studyId, studyNumbers, studyPlots, toHex, withScaleRow, withDefault, type NumberInput, type ParamUi, type StudyDefault, type StylePlot } from '../lib/study-schema';
 import { toast } from '../lib/toasts';
 import { dropOwner, isLineType, numberOf, PLOT_TYPES, plotStyle, replaceStudy, splitList, withNumber, withPlot } from '../lib/study-style';
-import { CHART_THEME } from '../lib/theme';
+import { CHART_THEME, LEGEND } from '../lib/theme';
 import type { ChartPanelState } from '../workspace/model';
 import { doc, patchPanel, update } from '../workspace/store';
 import { formulaDefinition, formulaLabels, formulaOf, isFormulaKind, isOurs, paintedPlots, setEditing } from '../lib/formulas';
 import { BUILT_IN, SOURCES, UNWRITTEN } from '../lib/formula-sources';
+import { inputGroups } from '../lib/input-groups';
 import { ColorField } from './ColorField';
 import { NumField, SettingRow, Tabs } from './controls';
 import { tl, tlf } from '../lib/i18n';
@@ -32,10 +36,33 @@ const PATTERNS = [
   ['1', 'Dashed'],
   ['2', 'Dotted'],
 ] as const;
-const DIALOG_WIDTH = 390;
+const DIALOG_WIDTH = 440;
 /** In this chunk, not one of its own: the chart's info box settings (components/InfoBoxSettings). */
 export { default as InfoBoxSettings } from './InfoBoxSettings';
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+/** A plot type as a small picture, by its code: [strokes, filled]. */
+const TYPE_ART: Record<number, readonly [string, string?]> = {
+  1: ['M1 11 6 5l5 4 6-7'],
+  2: ['M1 11 5 5l3 2.5M11 8l2 1.5 4-7.500'],
+  3: ['M1 11h5V7h5V3h6'],
+  4: ['M1 11h4M7 7h4M13 3h4'],
+  5: ['M1 9 6 4l5 3 6-5', 'M1 9 6 4l5 3 6-5v11H1z'],
+  6: ['M1 9 6 4M11 7l6-5', 'M1 9 6 4v9H1zM11 7l6-5v11h-6z'],
+  7: ['', 'M1 7h4v6H1zM7 2h4v11H7zM13 5h4v8h-4z'],
+  8: ['M2 13V8M6 13V3M10 13V6M14 13V1'],
+  9: ['M5 9a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM11 4a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM17 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0z'],
+  10: ['M3 7v5M.5 9.5h5M9 2v5M6.500 4.500h5M15 6v5M12.500 8.500h5'],
+  11: ['M1 11h5M12 3h5M6 7h6', 'M9 4l3 3-3 3-3-3z'],
+};
+
+/** A list of a few, shown as a picture of the one picked, as TradingView's: the browser's own list lies over it, unseen. */
+const Pick = (p: { label: string; tip?: string; class: string; onPick(v: string): void; art: JSX.Element; children: JSX.Element }) => (
+  <span class="dpick">
+    <span class="dpick-art" aria-hidden="true">{p.art}</span>
+    <select class={p.class} aria-label={p.label} data-tip={p.tip} onChange={(e) => p.onPick(e.currentTarget.value)}>
+      {p.children}
+    </select>
+  </span>
+);
 /** The last price line's colours, left empty, are the candles' own. */
 const UNSET: Record<string, string> = { lastUp: 'bull', lastDown: 'bear' };
 const theme = (name: string): string => doc.theme[name] || (UNSET[name] ? theme(UNSET[name]!) : CHART_THEME.find((t) => t.name === name)?.value ?? '#000000');
@@ -125,18 +152,22 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
     reset(true);
   };
   /** This one back as it was: the legend stays in use meanwhile, and what was done there stands. */
+  /** The chart's look before every indicator's values were hidden or shown from here, to put back. */
+  let lookBefore: { was: ChartPanelState['chartTheme'] } | undefined;
   const cancel = () => {
     const swapped = replaceStudy(props.panel, current(), props.target);
     const mine = (key: string) => [props.target, ...otherOwners(kind)].some((owner) => key.startsWith(`${owner}/`));
     let styles = dropOwner(swapped.studyStyles, props.target);
     for (const other of otherOwners(kind)) styles = dropOwner(styles, other);
-    patch({ ...swapped, studyStyles: { ...styles, ...Object.fromEntries(Object.entries(originalStyles).filter(([key]) => mine(key))) } });
+    patch({ ...swapped, ...(lookBefore ? { chartTheme: lookBefore.was } : {}), studyStyles: { ...styles, ...Object.fromEntries(Object.entries(originalStyles).filter(([key]) => mine(key))) } });
     props.onClose();
   };
 
   const numbers = (): readonly NumberInput[] => layer?.inputs ?? studyNumbers(kind);
   /** The settings the Inputs tab shows: a script's marks and colours are the Style tab's. */
   const inputOrder = () => paramOrder(kind, def()?.params.length ?? 0).filter((i) => !isStyleKind(def()!.params[i]!.kind));
+  /** The same under their headings, where the script gives them (lib/input-groups). */
+  const inputSets = createMemo(() => inputGroups(inputOrder(), (i) => def()!.params[i]!.name, BUILT_IN[kind.slice(3)]?.groups, formula ? source() : undefined));
   const hasInputs = () => numbers().length > 0 || inputOrder().length > 0;
   /** A script's marks and colours (lib/study-marks), each a row of the Style tab. */
   const marks = createMemo(() => styleRows(def()?.params ?? [], values(), labels() ?? {}, STYLE_ORDER[kind]));
@@ -158,22 +189,8 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
 
   // ---------------------------------------------------------------- where it stands
 
-  const [at, setAt] = createSignal(
-    untrack(() => {
-      const r = props.anchor.getBoundingClientRect();
-      return { left: clamp(r.right - DIALOG_WIDTH - 76, 8, Math.max(8, innerWidth - DIALOG_WIDTH - 8)), top: clamp(r.top + 34, 8, Math.max(8, innerHeight - 240)) };
-    }),
-  );
-  const startDrag = (e: PointerEvent) => {
-    if ((e.target as Element).closest('button')) return;
-    const [x0, y0, from] = [e.clientX, e.clientY, at()];
-    const el = e.currentTarget as HTMLElement;
-    el.setPointerCapture(e.pointerId);
-    const onMove = (m: PointerEvent) => setAt({ left: clamp(from.left + m.clientX - x0, 8 - DIALOG_WIDTH + 80, innerWidth - 80), top: clamp(from.top + m.clientY - y0, 0, innerHeight - 40) });
-    pointerDrag(onMove, undefined, el);
-  };
-
   let box!: HTMLDivElement;
+  const win = floatWindow({ width: DIALOG_WIDTH, start: untrack(() => byChart(props.anchor, DIALOG_WIDTH)), box: () => box, keep: () => props.onClose() });
   onMount(() => {
     // The dialog keeps the keyboard: a letter typed here must not open the symbol search.
     const onKey = (e: KeyboardEvent) => {
@@ -200,6 +217,14 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
 
   // ---------------------------------------------------------------- controls
 
+  /** A box to tick, its name beside it. */
+  const Tick = (p: { label: string; tip?: string; on: boolean; disabled?: boolean; onChange(on: boolean): void }) => (
+    <label class="dcheck" data-tip={p.tip ? tl(p.tip) : undefined}>
+      <input type="checkbox" aria-label={tl(p.label)} checked={p.on} disabled={p.disabled} onChange={(e) => p.onChange(e.currentTarget.checked)} />
+      {tl(p.label)}
+    </label>
+  );
+
   const Param = (p: { param: StudyParam; index: number }) => {
     const label = labels()?.[p.param.name];
     // One of Stonky's own scripts says what each of its settings does, in plain words.
@@ -214,7 +239,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
         {control}
       </SettingRow>
     );
-    if (p.param.kind === 'bool' || ui.toggle) return row(<input type="checkbox" aria-label={tl(ui.label)} checked={value() !== 0} onChange={(e) => set(e.currentTarget.checked ? 1 : 0)} />);
+    if (p.param.kind === 'bool' || ui.toggle) return <Tick label={ui.label} tip={ui.hint} on={value() !== 0} onChange={(on) => set(on ? 1 : 0)} />;
     if (p.param.kind === 'colour') {
       // A theme colour (lib/inks) shows as this chart's theme has it, and follows the theme until set here.
       const read = createMemo(() => themeReader({ ...doc.theme, ...props.panel.chartTheme }));
@@ -261,7 +286,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
           </select>
           <Show when={other()}>
             <input
-              class="dinput narrow"
+              class="dinput"
               aria-label={tlf('{0}, any', tl(ui.label))}
               data-tip="Minutes as 7 or 7m, hours as 3h, or 2D, 2W, 3M"
               value={tfText(value()) ?? ''}
@@ -293,8 +318,8 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
     }
     if (p.param.kind === 'time') {
       const at = () => (Number.isFinite(value()) ? new Date(value()).toISOString().slice(0, 16) : '');
-      return row(
-        <>
+      return (
+        <SettingRow label={`${tl(ui.label)} (UTC)`} tip={ui.hint}>
           <input
             class="dinput when"
             type="datetime-local"
@@ -305,13 +330,14 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
               if (Number.isFinite(t)) set(t);
             }}
           />
-          <span class="dim">UTC</span>
-        </>,
+        </SettingRow>
       );
     }
     if (ui.bits) {
       const bits = ui.bits;
       return (
+        <>
+        <p class="dhead">{tl(ui.label)}</p>
         <div class="dbits">
           <For each={bits}>
             {(name, i) => (
@@ -331,24 +357,27 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
             )}
           </For>
         </div>
+        </>
       );
     }
+    if (ui.band !== undefined)
+      return (
+        <div class="drow" data-tip={ui.hint ? tl(ui.hint) : undefined}>
+          <label class="dcheck dlabel">
+            <input type="checkbox" aria-label={tlf('{0} on', tl(ui.label))} checked={value() > 0} onChange={(e) => set(e.currentTarget.checked ? ui.band! : 0)} />
+            {tl(ui.label)}
+          </label>
+          <div class="dctl">
+            <Show when={value() > 0}>
+              {/* A 0 typed on the way to 0.5 must not turn the band off under the fingers. */}
+              <NumField class="dinput num" value={value()} step={p.param.step} label={tl(ui.label)} onValue={(v) => (v <= 0 ? undefined : set(v))} />
+            </Show>
+          </div>
+        </div>
+      );
     return (
       <SettingRow label={ui.label} tip={ui.hint}>
-        <Show
-          when={ui.options}
-          fallback={
-            <>
-              <Show when={ui.band !== undefined}>
-                <input type="checkbox" aria-label={tlf('{0} on', tl(ui.label))} checked={value() > 0} onChange={(e) => set(e.currentTarget.checked ? ui.band! : 0)} />
-              </Show>
-              <Show when={ui.band === undefined || value() > 0} fallback={<span class="dim">{tl('off')}</span>}>
-                {/* A 0 typed on the way to 0.5 must not turn the band off under the fingers. */}
-                <NumField class="dinput narrow num" value={value()} step={p.param.step} label={tl(ui.label)} onValue={(v) => (ui.band !== undefined && v <= 0 ? undefined : set(v))} />
-              </Show>
-            </>
-          }
-        >
+        <Show when={ui.options} fallback={<NumField class="dinput num" value={value()} step={p.param.step} label={tl(ui.label)} onValue={set} />}>
           {(options) => (
             <select class="dinput" aria-label={tl(ui.label)} onChange={(e) => set(Number(e.currentTarget.value))}>
               <For each={ui.order ?? options().map((_, i) => i)}>
@@ -370,7 +399,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
     return (
       <SettingRow label={i.label} tip={i.hint}>
         <NumField
-          class="dinput narrow num"
+          class="dinput num"
           value={numberOf(styles(), owner(i.owner), i.key, i.default)}
           step={i.step ?? 1}
           label={tl(i.label)}
@@ -416,7 +445,12 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
                 <Shape shape={r().shape} colour={hex()} off={!r().on} />
                 {tl(r().label)}
               </label>
-              <span class="spacer" />
+              <Show when={r().own}>
+                <button class="dim dundo" data-tip={tlf('Back to the theme colour ({0}), which follows the theme', tl(inkLabel(r().base) ?? ''))} aria-label={tlf('{0}: back to the theme colour', r().label)} onClick={() => set(r(), r().base, r().on)}>
+                  ↺
+                </button>
+              </Show>
+              <div class="dpicks">
               {/* The theme's colour, named in the swatch's tip: it follows the theme (Settings, Theme, Indicator colours) until one is picked. */}
               <ColorField
                 alpha={r().shape === null}
@@ -424,11 +458,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
                 value={r().shape === null ? hex() : hex().slice(0, 7)}
                 onChange={(v) => set(r(), pickedColour(v, r().colour), r().on)}
               />
-              <Show when={r().own} fallback={<span class="dundo" aria-hidden="true" />}>
-                <button class="dim dundo" data-tip={tlf('Back to the theme colour ({0}), which follows the theme', tl(inkLabel(r().base) ?? ''))} aria-label={tlf('{0}: back to the theme colour', r().label)} onClick={() => set(r(), r().base, r().on)}>
-                  ↺
-                </button>
-              </Show>
+              </div>
             </div>
           );
         }}
@@ -449,6 +479,11 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
     const width = () => own().width || String(row()?.width ?? 1);
     /** What it draws as now: the type picked, else its own. 0 where it has no choice of type. */
     const drawn = () => Number(own().type) || row()?.drawn || 0;
+    const pattern = () => own().pattern || row()?.pattern || '0';
+    const typeTip = () => {
+      const t = PLOT_TYPES.find(([c]) => c === drawn());
+      return t && `${tl(t[1])}: ${tl(t[2])}`;
+    };
     // A histogram drawn as a line takes a width, and a line style; columns take neither, a histogram a width alone.
     const widthShown = (r: StylePlot) => (r.drawn ? drawn() !== 7 && (!r.noWidth || r.drawn === 7) : !r.noWidth);
     const patternShown = (r: StylePlot) => !r.noPattern && !painted()?.includes(r.label) && (!r.drawn || isLineType(drawn()));
@@ -463,85 +498,134 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
                   {tl(r().label)}
                 </label>
               </Show>
-              <span class="spacer" />
+              <Show when={own().color}>
+                <button class="dim dundo" data-tip="Back to its own colour: the theme's, where it takes one" aria-label={tl('Back to the theme colour')} onClick={() => set({ color: '' })}>
+                  ↺
+                </button>
+              </Show>
               <Show when={!r().onlyToggle}>
-                {/* A histogram whose bars take the script's colour settings: those are set under Colours, each kind of bar its own. */}
-                <Show when={!r().noColor}>
-                  <Show when={!painted()?.includes(r().label) || own().color} fallback={<span class="dim dtheme" data-tip="Each kind of bar takes its own colour: set them under Colours below">{tl('Colours below')}</span>}>
-                    <ColorField value={color()} onChange={(c) => set({ color: c })} title={tlf('{0} colour', r().label)} />
+                {/* On the one line, as TradingView has them: colour, thickness, line style, plot type. */}
+                <div class="dpicks">
+                  {/* A histogram whose bars take the script's colour settings: those are set under Colours, each kind of bar its own. */}
+                  <Show when={!r().noColor}>
+                    <Show when={!painted()?.includes(r().label) || own().color} fallback={<span class="dim dtheme" data-tip="Each kind of bar takes its own colour: set them under Colours below">{tl('Colours below')}</span>}>
+                      <ColorField value={color()} onChange={(c) => set({ color: c })} title={tlf('{0} colour', r().label)} />
+                    </Show>
                   </Show>
-                  <Show when={own().color}>
-                    <button class="dim" data-tip="Back to its own colour: the theme's, where it takes one" aria-label={tl('Back to the theme colour')} onClick={() => set({ color: '' })}>
-                      ↺
-                    </button>
-                  </Show>
-                </Show>
-                <Show when={widthShown(r())}>
-                  <Show when={patternShown(r())}>
-                    <select class="dinput dpattern" aria-label={tlf('{0} line style', r().label)} onChange={(e) => set({ pattern: e.currentTarget.value })}>
-                      <For each={PATTERNS}>
-                        {([value, name]) => (
-                          <option value={value} selected={(own().pattern || r().pattern || '0') === value}>
-                            {name}
+                  <Show when={widthShown(r())}>
+                    <Pick class="dwidth" label={tlf('{0} width', r().label)} tip={`${tl('Thickness')}: ${width()} ${tl('px')}`} onPick={(v) => set({ width: v })} art={<i style={{ 'border-top-width': `${width()}px` }} />}>
+                      <For each={WIDTHS}>
+                        {(w) => (
+                          <option value={w} selected={width() === String(w)}>
+                            {w} {tl('px')}
                           </option>
                         )}
                       </For>
-                    </select>
+                    </Pick>
+                    <Show when={patternShown(r())}>
+                      <Pick class="dpattern" label={tlf('{0} line style', r().label)} tip={`${tl('Line style')}: ${tl(PATTERNS.find(([v]) => v === pattern())?.[1])}`} onPick={(v) => set({ pattern: v })} art={<i style={{ 'border-top-style': PATTERNS.find(([v]) => v === pattern())?.[1].toLowerCase() as 'solid' }} />}>
+                        <For each={PATTERNS}>
+                          {([value, name]) => (
+                            <option value={value} selected={pattern() === value}>
+                              {tl(name)}
+                            </option>
+                          )}
+                        </For>
+                      </Pick>
+                    </Show>
                   </Show>
-                  <select class="dinput dwidth" aria-label={tlf('{0} width', r().label)} onChange={(e) => set({ width: e.currentTarget.value })}>
-                    <For each={WIDTHS}>
-                      {(w) => (
-                        <option value={w} selected={width() === String(w)}>
-                          {w} {tl('px')}
-                        </option>
-                      )}
-                    </For>
-                  </select>
-                </Show>
+                  {/* TradingView's Plot type: the same values as a line, step line, area, columns, histogram, circles or crosses. */}
+                  <Show when={r().drawn}>
+                    <Pick
+                      class="dtype"
+                      label={tlf('{0} plot type', r().label)}
+                      tip={typeTip()}
+                      onPick={(v) => set({ type: v === String(r().drawn) ? '' : v })}
+                      art={
+                        <svg viewBox="0 0 18 14" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.4">
+                          <path d={TYPE_ART[drawn()]?.[1] ?? ''} fill="currentColor" stroke="none" opacity={drawn() < 7 ? 0.35 : 1} />
+                          <path d={TYPE_ART[drawn()]?.[0] ?? ''} />
+                        </svg>
+                      }
+                    >
+                      <For each={PLOT_TYPES.filter(([c]) => !r().types || r().types!.includes(c))}>
+                        {([code, name, tip]) => (
+                          <option value={code} selected={drawn() === code} title={tl(tip)}>
+                            {tl(name)}
+                            {code === r().drawn ? ` (${tl('its own')})` : ''}
+                          </option>
+                        )}
+                      </For>
+                    </Pick>
+                  </Show>
+                </div>
               </Show>
             </div>
-            {/* TradingView's Plot type: the same values as a line, step line, area, columns, histogram, circles or crosses. */}
-            <Show when={r().drawn && !r().onlyToggle}>
-              <div class="dplot dplot-type">
-                <span class="dplot-name indent dim">{tl('Plot type')}</span>
-                <span class="spacer" />
-                <select
-                  class="dinput dtype"
-                  aria-label={tlf('{0} plot type', r().label)}
-                  data-tip={PLOT_TYPES.find(([c]) => c === drawn())?.[2]}
-                  onChange={(e) => set({ type: e.currentTarget.value === String(r().drawn) ? '' : e.currentTarget.value })}
-                >
-                  <For each={PLOT_TYPES.filter(([c]) => !r().types || r().types!.includes(c))}>
-                    {([code, name, tip]) => (
-                      <option value={code} selected={drawn() === code} title={tl(tip)}>
-                        {tl(name)}
-                        {code === r().drawn ? ` (${tl('its own')})` : ''}
-                      </option>
-                    )}
-                  </For>
-                </select>
-              </div>
-            </Show>
           </div>
         )}
       </Show>
     );
   };
 
+  // ---------------------------------------------------------------- what the chart writes of it
+
+  /** Its row in the legend: whether it has figures there, and settings after its name, to turn off. */
+  const row = () => props.meta(current());
+  const hasValues = () => !kind.startsWith('vwaplevels') && ((row()?.lines.some((l) => legendShows(current(), l.label)) ?? false) || (row()?.stats.length ?? 0) > 0);
+  const hasLabel = () => kind === 'ribbon' || isRs(current()) || (row() !== undefined && bareName(row()!.label) !== row()!.label);
+  const outputs = () => plotKeys().filter((k) => k === 'scale' || (kind === 'swingmap' && k === 'stats'));
+  const chartOff = (key: string) => (props.panel.chartTheme?.[key] ?? doc.theme[key]) === '0';
+  const names = () => namesOnly(doc.theme, props.panel.chartTheme);
+  const flipAll = () => {
+    lookBefore ??= { was: props.panel.chartTheme };
+    patch({ chartTheme: withNamesOnly(doc.theme, props.panel.chartTheme, !names()) });
+  };
+  const Said = (p: { part: string; key: string; label: string; tip: string }) => (
+    <Tick
+      label={p.label}
+      tip={chartOff(p.key) ? 'Off for every indicator on this chart' : p.tip}
+      disabled={chartOff(p.key)}
+      on={!chartOff(p.key) && !plotStyle(styles(), current(), p.part).off}
+      onChange={(on) => patch({ studyStyles: withPlot(styles(), current(), p.part, { off: !on }) })}
+    />
+  );
+  const Output = () => (
+    <>
+      <Show when={outputs().length > 0 || hasValues()}>
+        <p class="dhead">{tl('Output values')}</p>
+        <For each={outputs()}>{(key) => <Plot plotKey={key} />}</For>
+        <Show when={hasValues()}>
+          <Said part={ROW.values} key={LEGEND.values} label="Values in status line" tip="Its figures after its name, at the top of the chart" />
+        </Show>
+      </Show>
+      <Show when={hasLabel()}>
+        <p class="dhead">{tl('Input values')}</p>
+        <Said part={ROW.inputs} key={LEGEND.inputs} label="Inputs in status line" tip="Its settings after its name, at the top of the chart" />
+      </Show>
+      <Show when={hasValues() || hasLabel()}>
+        <button class="dbtn dall" data-tip="Every indicator's row on this chart: its name alone, or its settings and figures too. Also on the chart's right-click menu" onClick={flipAll}>
+          {names() ? tl('Show values for all indicators') : tl('Hide values for all indicators')}
+        </button>
+      </Show>
+    </>
+  );
+
   return (
     <Portal>
       <div
         ref={box}
-        class="dsettings study-settings"
+        class="dsettings study-settings ind-settings"
+        role="dialog"
+        aria-label={about()?.name}
         tabIndex={-1}
-        style={{ left: `${at().left}px`, top: `${at().top}px`, 'max-height': `calc(100dvh - ${at().top + 8}px)` }}
+        style={win.style()}
         onPointerDown={(e) => {
           e.stopPropagation();
           if (!(e.target as Element).closest('.dmenu-at')) setMenu(false);
         }}
         onWheel={(e) => e.stopPropagation()}
       >
-        <header onPointerDown={startDrag}>
+        <header onPointerDown={win.drag}>
           <span class="title">{about()?.name ?? ''}</span>
           <span class="spacer" />
           <button class="x" data-tip="Cancel (esc)" aria-label={tl('Cancel')} onClick={cancel}>
@@ -579,7 +663,7 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
             when={showing() === 'inputs'}
             fallback={
               <>
-                <For each={plotKeys()} fallback={<Show when={markKeys().length === 0}><p class="dnote">{tl('Nothing to style while it draws nothing.')}</p></Show>}>
+                <For each={plotKeys().filter((k) => !outputs().includes(k))} fallback={<Show when={markKeys().length === 0}><p class="dnote">{tl('Nothing to style while it draws nothing.')}</p></Show>}>
                   {(key) => <Plot plotKey={key} />}
                 </For>
                 <Show when={markKeys().some((i) => def()?.params[i]?.kind === 'mark')}>
@@ -590,10 +674,18 @@ export function StudySettings(props: { panel: ChartPanelState; target: string; m
                   <p class="dhead">{tl('Colours')}</p>
                 </Show>
                 <For each={markKeys().filter((i) => def()?.params[i]?.kind === 'paint')}>{(i) => <Mark index={i} />}</For>
+                <Output />
               </>
             }
           >
-            <For each={inputOrder()}>{(i) => <Param param={def()!.params[i]!} index={i} />}</For>
+            <For each={inputSets()}>
+              {(set) => (
+                <>
+                  <Show when={set.head}>{(head) => <p class="dhead">{tl(head())}</p>}</Show>
+                  <For each={set.items}>{(i) => <Param param={def()!.params[i]!} index={i} />}</For>
+                </>
+              )}
+            </For>
             <For each={numbers()}>{(input) => <Num input={input} />}</For>
             <p class="dnote">{NOTES[kind] ?? about()?.about}</p>
           </Show>

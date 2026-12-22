@@ -35,6 +35,7 @@ import { readJson, readPref, writePref } from '../lib/prefs';
 import { parseView, VIEW_FIELD, VIEW_KINDS, viewDefaultKey, type ViewKind } from '../lib/chart-view';
 import { candleStyles, CHART_THEME, LEGEND, UI_THEME, volumeCandleStyles, WATERMARK } from '../lib/theme';
 import { contrastLib } from '../lib/contrast-lazy';
+import { bareName, namesOnly, ROW, withNamesOnly } from '../lib/legend-names';
 import { isRs, legendShows } from '../lib/rs-index';
 /** Loaded once a watermark is turned on: most charts never need it. */
 const Watermark = lazy(() => import('../components/Watermark'));
@@ -1823,7 +1824,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   /** Whether the legend writes this part (Settings → General → Chart legend). */
   const shows = (part: string) => look()[part] !== '0';
   /** A name with its settings after it, or the name alone: `Stochastics 80 20 …` is `Stochastics`. */
-  const named = (label: string) => (shows(LEGEND.inputs) ? label : label.replace(/(\s+[-+]?[\d.,/]+%?)+$/, '').replace(/ [\d/]+ ribbon$/, ' ribbon') || label);
+  const named = (label: string, owner: string) => (says(owner, ROW.inputs) ? label : bareName(label));
+  /** Whether a row gives its settings or its figures: on for the chart, and not turned off for that indicator (its Style tab). */
+  const says = (owner: string, part: (typeof ROW)[keyof typeof ROW]) => shows(part === ROW.inputs ? LEGEND.inputs : LEGEND.values) && !plotStyle(props.panel.studyStyles, owner, part).off;
 
   /**
    * A study's row in a legend: its name, its figures, and its buttons. Keyed by
@@ -1837,7 +1840,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
     const off = createMemo(() => study().hidden);
     return (
       <LayerRow
-        label={named(tl(study().label))}
+        label={named(tl(study().label), sid)}
         off={off()}
         locked={chartView().lockIndicators}
         onToggle={() => toggleLayer(sid)}
@@ -1847,9 +1850,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
         // VWAP levels are read off their labels: two dozen figures would fill the row.
         bg={props.panel.chartTheme?.background}
         // Relative strength vs index: its index and chart type to pick from on the row.
-        extra={isRs(sid) && !off() && !chartView().lockIndicators ? <RsLegendPick panel={props.panel} id={sid} /> : undefined}
-        values={off() || !shows(LEGEND.values) || sid.startsWith('vwaplevels') ? [] : study().lines.filter((line) => legendShows(sid, line.label) && !plotStyle(props.panel.studyStyles, sid, line.id.slice(sid.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
-        stats={off() || !shows(LEGEND.values) || plotStyle(props.panel.studyStyles, sid, 'stats').off ? [] : study().stats}
+        extra={isRs(sid) && !off() && says(sid, ROW.inputs) && !chartView().lockIndicators ? <RsLegendPick panel={props.panel} id={sid} /> : undefined}
+        values={off() || !says(sid, ROW.values) || sid.startsWith('vwaplevels') ? [] : study().lines.filter((line) => legendShows(sid, line.label) && !plotStyle(props.panel.studyStyles, sid, line.id.slice(sid.length + 1)).off).map((line) => ({ color: line.color, text: () => legend()?.values[line.id] ?? '—' }))}
+        stats={off() || !says(sid, ROW.values) || plotStyle(props.panel.studyStyles, sid, 'stats').off ? [] : study().stats}
       />
     );
   };
@@ -2610,7 +2613,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
               <QuickTrade market={market()} last={price()?.price ?? null} onOpen={(side, at) => openTicket(side, undefined, at ?? undefined, true)} />
             </Show>
             <Show when={!props.panel.legendShut}>
-              <For each={layers()}>{(layer) => <LayerRow label={named(layerLabel(layer.id, layer.label))} off={hidden().has(layer.id) || chartView().hideIndicators} locked={chartView().lockIndicators} onToggle={() => toggleLayer(layer.id)} onRemove={() => removeLayer(layer.id)} onSettings={() => editStudy(layer.id)} />}</For>
+              <For each={layers()}>{(layer) => <LayerRow label={named(layerLabel(layer.id, layer.label), layer.id)} off={hidden().has(layer.id) || chartView().hideIndicators} locked={chartView().lockIndicators} onToggle={() => toggleLayer(layer.id)} onRemove={() => removeLayer(layer.id)} onSettings={() => editStudy(layer.id)} />}</For>
               {/* An Indian stock's info box, turned on and off from its eye like an indicator. */}
               <Show when={stockExchange(market())}>
                 <LayerRow label={!props.panel.infoShut && infoEmpty() ? 'Info box (no fields)' : 'Info box'} off={!!props.panel.infoShut} locked={chartView().lockIndicators} onToggle={() => patchPanel(id, { infoShut: !props.panel.infoShut || undefined })} onSettings={() => editStudy('@info')} />
@@ -2920,6 +2923,15 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                   {tl('Add indicator…')}
                 </button>
                 <button
+                  data-tip="The legend's rows without the settings and figures after each indicator's name"
+                  onClick={() => {
+                    patchPanel(id, { chartTheme: withNamesOnly(doc.theme, props.panel.chartTheme, !namesOnly(doc.theme, props.panel.chartTheme)) });
+                    setMenu(null);
+                  }}
+                >
+                  {namesOnly(doc.theme, props.panel.chartTheme) ? tl('Show indicator values') : tl('Hide indicator values')}
+                </button>
+                <button
                   onClick={() => {
                     setMenu(null);
                     setSettingsOpen(true);
@@ -2970,6 +2982,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
           <Show when={untrack(() => alertState.alerts.find((x) => x.id === alertId))}>
             {(a) => (
               <AlertStyleSettings
+                anchor={box}
                 title={titleOf(a())}
                 style={a().style}
                 onPreview={(style) => setAlertDraft({ id: alertId, style })}
@@ -3000,6 +3013,7 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
             <Show when={d}>
               {(drawing) => (
                 <DrawingSettings
+                  anchor={box}
                   drawing={drawing()}
                   points={() => drawings().find((x) => x.id === editId)?.points}
                   precision={untrack(() => price()?.precision ?? 2)}

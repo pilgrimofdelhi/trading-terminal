@@ -2,12 +2,13 @@
  * The chart's info box settings, from the gear on its legend row: a box per
  * field, in the box's order, the rows moved up and down. One choice for every
  * chart, kept with the workspace (lib/info-fields). Each change shows at once;
- * Cancel puts back what was there when it opened. Loaded on first use.
+ * Ok, or a press anywhere outside, keeps them; Cancel puts back what was there when it opened. Loaded on first use.
  */
 import { For, onMount, Show, untrack } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { defaultInfoPrefs, isShown, type InfoPrefs } from '../lib/info-fields';
 import { allOff, FIELDS, HEAD, isDefault, moveField, rowOrder, setShown, settingsOrder, showAll } from '../lib/info-field-edits';
+import { floatWindow } from '../lib/float-window';
 import { tl, tlf } from '../lib/i18n';
 import { doc, setInfoBox } from '../workspace/store';
 import { Icon } from '../lib/icons';
@@ -19,11 +20,11 @@ const WIDTH = 330;
 export default function InfoBoxSettings(props: { anchor: HTMLElement; onClose(): void }) {
   const prefs = (): InfoPrefs => doc.infoBox ?? defaultInfoPrefs();
   const opened = untrack((): InfoPrefs => ({ hidden: [...prefs().hidden], order: [...prefs().order] }));
-  const at = untrack(() => {
+  const start = untrack(() => {
     const r = props.anchor.getBoundingClientRect();
     // Beside the box, not over it: each change shows in it at once.
     const info = props.anchor.querySelector('.stock-info')?.getBoundingClientRect();
-    return { left: Math.min(Math.max(8, (info && info.left - WIDTH - 12 > r.left ? info.left - 4 : r.right) - WIDTH - 8), Math.max(8, innerWidth - WIDTH - 8)), top: Math.min(Math.max(8, r.top + 34), Math.max(8, innerHeight - 240)) };
+    return { left: (info && info.left - WIDTH - 12 > r.left ? info.left - 4 : r.right) - WIDTH - 8, top: r.top + 34 };
   });
   const cancel = () => {
     setInfoBox(opened);
@@ -31,6 +32,7 @@ export default function InfoBoxSettings(props: { anchor: HTMLElement; onClose():
   };
   const rows = () => rowOrder(prefs());
   let box!: HTMLDivElement;
+  const win = floatWindow({ width: WIDTH, start, box: () => box, keep: () => props.onClose() });
   onMount(() => {
     // The dialog keeps the keyboard: a letter typed here must not open the symbol search.
     box.addEventListener('keydown', (e) => {
@@ -48,11 +50,11 @@ export default function InfoBoxSettings(props: { anchor: HTMLElement; onClose():
         role="dialog"
         aria-label={tl('Info box settings')}
         tabIndex={-1}
-        style={{ left: `${at.left}px`, top: `${at.top}px`, 'max-height': `calc(100dvh - ${at.top + 8}px)` }}
+        style={win.style()}
         onPointerDown={(e) => e.stopPropagation()}
         onWheel={(e) => e.stopPropagation()}
       >
-        <header>
+        <header onPointerDown={win.drag}>
           <span class="title">{tl('Info box')}</span>
           <span class="spacer" />
           <button class="x" data-tip="Cancel (esc)" aria-label={tl('Cancel')} onClick={cancel}>

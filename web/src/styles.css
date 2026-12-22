@@ -1474,8 +1474,9 @@ table.venues tr.off td { color: var(--dim); }
 }
 
 /* ---- drawing settings dialog */
-.dsettings { position: absolute; top: 34px; right: 76px; z-index: 40; display: flex; flex-direction: column; width: 340px; max-width: calc(100% - 16px); max-height: calc(100% - 48px); border: 1px solid var(--border); background: var(--surface); box-shadow: 0 16px 48px #000c; outline: 0; font-size: .75rem; }
-.dsettings > header { display: flex; align-items: center; padding: 8px 10px 4px 14px; cursor: move; user-select: none; }
+/* On the page, not in a panel, so a small chart does not cut one off; lib/float-window gives its place, width and most height. */
+.dsettings { position: fixed; z-index: 60; display: flex; flex-direction: column; border: 1px solid var(--border); background: var(--surface); box-shadow: 0 16px 48px #000c; outline: 0; font-size: .75rem; }
+.dsettings > header { display: flex; flex-shrink: 0; align-items: center; padding: 8px 10px 4px 14px; cursor: move; user-select: none; touch-action: none; }
 .dsettings > header .title { font-size: .875rem; color: var(--text); }
 .dsettings > header .x { padding: 2px 6px; color: var(--dim); font-size: .8125rem; }
 .dsettings > header .x:hover { color: var(--primary); }
@@ -1602,15 +1603,43 @@ table.venues tr.off td { color: var(--dim); }
 .stylemenu .ssave { display: flex; gap: 4px; padding: 6px 8px 4px; border-top: 1px solid var(--border); }
 .stylemenu .ssave input.box { flex: 1; min-width: 0; }
 .stylemenu .ssave .dbtn { flex: none; width: auto; justify-content: center; padding: 4px 10px; }
-/* A position's Inputs: rsalianto's trade form, one compact column; a sheet from the bottom on a phone. */
-.dsettings.wide { width: 500px; }
-/* An indicator's settings: on the page, not in a panel, so a small chart does not cut them off. */
-.dsettings.study-settings { position: fixed; right: auto; z-index: 60; width: 390px; }
-.dsettings.study-settings > header { touch-action: none; }
-.dsettings.study-settings .dlabel { flex-basis: 136px; }
+/* A position's Inputs: rsalianto's trade form, one compact column; bigger to touch on a phone. */
+/* An indicator's settings, as TradingView lays them out: names in one column, controls in another of one width, on every row of every tab. */
+.ind-settings { --dc: 164px; --dh: 28px; font-size: .8125rem; }
+.ind-settings > header { padding: 12px 10px 6px 16px; }
+.ind-settings > header .title { min-width: 0; font-size: .9375rem; font-weight: 600; overflow-wrap: anywhere; }
+.ind-settings .dbody { gap: 8px; padding: 14px 16px; scrollbar-gutter: stable; }
+.ind-settings > footer { padding: 12px 16px; }
+.ind-settings .drow, .ind-settings .dplot { display: grid; flex-shrink: 0; grid-template-columns: minmax(0, 1fr) var(--dc); align-items: center; gap: 0 12px; min-height: var(--dh); }
+.ind-settings .dlabel, .ind-settings .dcheck, .ind-settings .dplot-name { min-width: 0; color: var(--text); line-height: 1.35; white-space: normal; overflow-wrap: break-word; }
+.ind-settings .dcheck { flex-shrink: 0; min-height: var(--dh); }
+.ind-settings .dcheck input { flex: none; margin: 0; }
+.ind-settings .dcheck:has(input:disabled) { color: var(--muted); cursor: default; }
+.ind-settings .dctl { min-width: 0; }
+.ind-settings .dinput { width: 100%; height: var(--dh); font-size: inherit; }
+.ind-settings .dctl .dim { font-size: .6875rem; }
+.ind-settings .dplot { grid-template-columns: minmax(0, 1fr) auto var(--dc); gap: 0; }
+.ind-settings .dplot > .dplot-name { padding-right: 12px; }
+.ind-settings .dplot > .dplot-name:only-child { grid-column: 1 / -1; }
+.ind-settings .dplot-name.indent { padding-left: 21px; }
+.ind-settings .dplot > .dundo { grid-column: 2; padding: 0 12px 0 0; }
+.ind-settings .dpicks { display: flex; grid-column: 3; align-items: center; gap: 6px; min-width: 0; }
+.ind-settings .dtheme { flex: none; }
+.ind-settings .dhead { flex-shrink: 0; margin: 14px 0 0; color: var(--muted); font-size: .6875rem; font-weight: 400; letter-spacing: .06em; }
+.ind-settings .dhead:first-child { margin-top: 0; }
+.ind-settings .dbits { flex-shrink: 0; }
+.ind-settings .dall { align-self: flex-start; margin-top: 6px; }
+/* Four to a line, whatever they pick: the colour, the thickness, the line style, the plot type. */
+.ind-settings .swatchbtn, .dpick { box-sizing: border-box; flex: none; width: calc((var(--dc) - 18px) / 4); height: var(--dh); border: 1px solid var(--border); }
+.ind-settings .swatchbtn { padding: 4px; background-clip: content-box; background-origin: content-box; }
+.dpick { position: relative; display: grid; place-items: center; background: var(--surface-2); color: var(--text); }
+.dpick:hover { border-color: var(--muted); }
+.dpick:has(select:focus-visible) { outline: 2px solid var(--primary); outline-offset: 1px; }
+.dpick-art { display: grid; place-items: center; pointer-events: none; }
+.dpick-art i { width: 18px; border-top: 1px solid currentColor; }
+.dpick select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; font: inherit; cursor: pointer; }
+.dpick select option { color: var(--text); background: var(--surface); }
 /* The info box's fields (components/InfoBoxSettings): a box each, the rows moved with the arrows. */
-.dsettings.info-settings { width: 330px; }
-.dsettings.info-settings > header { cursor: default; }
 .info-settings .dplot { min-height: 26px; }
 .info-settings .dplot .dim { margin-left: 4px; font-size: .6875rem; }
 .info-settings .dplot .iconbtn { min-width: 26px; min-height: 24px; color: var(--muted); }
@@ -1623,19 +1652,12 @@ table.venues tr.off td { color: var(--dim); }
 .dplot { display: flex; align-items: center; gap: 6px; min-height: 28px; }
 .dplot-name { min-width: 0; color: var(--text); }
 .dplot-name.indent { padding-left: 21px; }
-.dinput.dwidth { width: auto; min-width: 74px; flex-shrink: 0; }
-.dinput.dpattern { width: 82px; }
-.dplot-type { min-height: 26px; }
-.dplot-type .dplot-name { font-size: .75rem; }
-.dinput.dtype { width: auto; min-width: 156px; }
 .dplot-name { white-space: nowrap; }
 /* A script's marks and colours (lib/study-marks): the shape in its colour, as drawn under the candles; a colour's bar. */
 .dmark .dplot-name { display: flex; align-items: center; gap: 6px; white-space: normal; line-height: 1.25; }
 .dmark .dshape { flex: none; width: 12px; height: 12px; margin: 0 1px; }
 .dmark .dshape.off { opacity: .35; }
 .dsettings .dtheme { flex: none; font-size: .6875rem; }
-/* Where the ↺ back to the theme's colour stands once a colour is picked, so the swatches stay in a column. */
-.dmark .dundo { flex: none; width: 14px; }
 .dhead { margin: 10px 0 2px; font-size: .6875rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 .dnote.warn { color: var(--warn); }
 .ticket { display: flex; flex-direction: column; gap: 10px; }
@@ -1699,10 +1721,8 @@ table.venues tr.off td { color: var(--dim); }
 .strategy-card span { max-width: 100%; overflow: hidden; font-size: .625rem; line-height: 1.3; text-align: center; white-space: nowrap; text-overflow: ellipsis; text-box: normal; }
 .strategy-card:hover { color: var(--text); border-color: color-mix(in oklab, var(--primary) 50%, var(--border)); }
 .strategy-card.on { color: var(--text); border-color: var(--primary); background: color-mix(in oklab, var(--primary) 10%, transparent); }
-/* A phone: a sheet from the bottom, inputs big enough to touch and not zoomed into, the cards a strip to swipe. */
+/* A phone: inputs big enough to touch and not zoomed into, the cards a strip to swipe. */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .dsettings.wide { position: fixed; inset: auto 0 0 0 !important; width: auto; max-width: none; max-height: 88dvh; border-radius: 12px 12px 0 0; z-index: 60; }
-  .dsettings.wide > header { cursor: default; }
   .dsettings.wide .dinput { height: 34px; font-size: 1rem; }
   .dsettings.wide .tleg { grid-template-columns: 36px minmax(0, 1fr) 76px 20px; }
   .dsettings.wide .tleg .thint { grid-column: 2 / -1; text-align: left; }
@@ -1711,19 +1731,14 @@ table.venues tr.off td { color: var(--dim); }
   .dsettings.wide .tgrid.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dsettings.wide .strategy-cards { grid-auto-flow: column; grid-auto-columns: 76px; grid-template-columns: none; overflow-x: auto; scroll-snap-type: x proximity; padding-bottom: 2px; }
   .dsettings.wide .strategy-card { scroll-snap-align: start; }
-  .dsettings.wide > footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .dsettings.study-settings { inset: auto 0 0 0 !important; width: auto; max-width: none; max-height: 70dvh !important; border-radius: 12px 12px 0 0; }
-  .dsettings.study-settings > header { cursor: default; }
-  .dsettings.study-settings .dinput { height: 34px; font-size: 1rem; }
-  .dsettings.study-settings > footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+/* A finger: rows tall enough to touch, inputs not zoomed into. */
+@media (pointer: coarse) {
+  .ind-settings { --dh: 36px; }
+  .ind-settings .dinput { font-size: 1rem; }
+  .dsettings > header .x { padding: 8px 12px; }
 }
-@media (max-width: 520px) {
-  .dsettings { right: 8px; left: 8px; width: auto; }
-  .dsettings.wide { width: auto; }
-  .dlabel, .dsettings.study-settings .dlabel { flex-basis: 84px; }
-}
+@media (max-width: 420px) { .ind-settings { --dc: 146px; } }
 
 /* The drawing magnet: lit when on, and marked when strong. */
 .rail button.magnet.on { background: color-mix(in oklab, var(--primary) 22%, transparent); color: var(--primary-ink); }
