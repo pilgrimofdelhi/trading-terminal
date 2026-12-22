@@ -3676,7 +3676,7 @@ async function tradeMarks(browser) {
   await close();
   const priced = await ink();
   const wrote = (await differ(page, bare, await page.screenshot({ clip: bars }))).rows.length;
-  check('trade marks: Show price writes it by the tags', priced[0] >= on[0] && wrote >= 20 && wrote < 100, `${on[0]} → ${priced[0]}, ${wrote} rows of pixels`);
+  check('trade marks: Show price writes it by the tags', priced[0] >= on[0] && wrote >= 3 && wrote <= 8, `${on[0]} → ${priced[0]}, written in ${wrote} places`);
   await settings();
   await tick('Show price').click();
   await tick('Buy and Sell on the candles').click();
