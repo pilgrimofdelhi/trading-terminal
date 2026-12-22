@@ -532,6 +532,18 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .cs-body input[type='color']:disabled { opacity: .4; cursor: default; }
 .cs-body input.box.num { width: 64px; }
 .cs-body .seg-mini button { padding: 4px 8px; font-size: .6875rem; }
+/* Chart settings → Trades: the tradebooks kept, a chip a year, a line a file read. */
+.trs { display: flex; flex-direction: column; gap: 4px; border-radius: 4px; }
+.trs.over { outline: 1px dashed var(--primary); outline-offset: 6px; }
+.trs-kept { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-height: 30px; }
+.trs-years, .trs-files { margin: 2px 0; padding: 0; list-style: none; }
+.trs-years { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.trs-years li { padding: 2px 7px; border: 1px solid var(--border); white-space: nowrap; }
+.trs-years li.none { border-style: dashed; color: var(--muted); }
+.trs-files { display: flex; flex-direction: column; gap: 4px; }
+.trs-files li { padding-left: 8px; border-left: 2px solid var(--primary); overflow-wrap: anywhere; line-height: 1.45; }
+.trs-files li.bad { border-left-color: var(--bear); }
+.trs-note { margin: 4px 0 0; line-height: 1.5; }
 .cs-themes { grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); margin: 6px 0 0; }
 .cs-themes .theme-preview { height: 40px; }
 .cs-dialog > footer .spacer { flex: 1; }

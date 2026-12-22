@@ -1,6 +1,6 @@
 /**
- * A broker's tradebook (Zerodha Console → Reports → Tradebook, equity), kept in
- * this browser, matched into what was closed and what is still open:
+ * A broker's tradebook (Zerodha Console → Reports → Tradebook, equity), kept on
+ * the owner's server or in this browser (lib/tradebook-store), matched into what was closed and what is still open:
  *
  * - A stock is followed by its ISIN, so a rename (ADANITRANS → ADANIENSOL)
  *   is one stock; a row without an ISIN takes its symbol's from another row.
@@ -17,19 +17,22 @@
  * not carry. Tax is estimated for listed equity only, at the rates of the sale
  * date; it is not tax advice.
  */
-import { readPref, writePref } from './prefs';
+import { clearPref, readPref, writePref } from './prefs';
 
 export interface Trade {
   symbol: string;
   isin: string;
   /** `YYYY-MM-DD`. */
   date: string;
+  /** `YYYY-MM-DDTHH:MM:SS` in India, or the date alone where the file has no time. */
   time: string;
   exchange: string;
   buy: boolean;
   qty: number;
   price: number;
   id: string;
+  /** The order it filled; none on trades kept before order ids were read. */
+  order?: string;
 }
 
 export interface Lot {
@@ -93,57 +96,125 @@ export interface Book {
 
 const KEY = 'tradebook';
 
+/** A CSV line's fields: quoted ones may hold commas, and `""` for a quote. */
 function fields(line: string): string[] {
-  return line.split(',').map((f) => f.trim().replace(/^"|"$/g, ''));
+  const out: string[] = [];
+  let [at, quoted] = ['', false];
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i]!;
+    if (quoted) {
+      if (c !== '"') at += c;
+      else if (line[i + 1] === '"') at += line[(i += 1)];
+      else quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') {
+      out.push(at.trim());
+      at = '';
+    } else at += c;
+  }
+  out.push(at.trim());
+  return out;
 }
 
-/** A tradebook CSV's equity trades. */
-export function parseTradebook(text: string): Trade[] {
-  const lines = text.split(/\r?\n/).filter((l) => l.trim());
-  const head = fields(lines[0] ?? '').map((h) => h.replace(/^﻿/, '').toLowerCase());
-  const at = (name: string) => head.indexOf(name);
-  const need = ['symbol', 'trade_date', 'trade_type', 'quantity', 'price'];
-  if (need.some((n) => at(n) < 0)) throw new Error('not a tradebook: export it from Zerodha Console → Reports → Tradebook, Equity, as CSV');
-  const out: Trade[] = [];
-  for (const line of lines.slice(1)) {
+/** `2026-12-14`, `14-12-2026` or `14/12/2026` (India writes the day first) as `2026-12-14`; '' for anything else. */
+function dayOf(s: string): string {
+  const [, y, m, d] = /^(\d{4})[-/](\d{2})[-/](\d{2})(?!\d)/.exec(s) ?? [];
+  if (y) return `${y}-${m}-${d}`;
+  const [, d2, m2, y2] = /^(\d{2})[-/](\d{2})[-/](\d{4})(?!\d)/.exec(s) ?? [];
+  return y2 ? `${y2}-${m2}-${d2}` : '';
+}
+
+/** What a file's rows were: the equity trades, and how many were left out. */
+export interface TradebookFile {
+  trades: Trade[];
+  /** Rows of futures, options, currency and commodities: only shares are read. */
+  derivatives: number;
+  /** Rows with no symbol, day, side, quantity or price that can be read. */
+  unread: number;
+}
+
+const HOW = 'Choose the tradebook: Console → Reports → Tradebook → Equity, as CSV.';
+
+/** Why a file with no tradebook header is not one, in the reader's words. */
+function notATradebook(text: string, heads: string[][]): string {
+  if (text.startsWith('PK')) return 'This is an Excel file. In Console, choose CSV when you download the tradebook, or save this file as CSV.';
+  const holdings = heads.some((h) => h.some((c) => /^(instrument|symbol|tradingsymbol)$/.test(c)) && h.some((c) => /^(qty|quantity|quantity_)/.test(c)) && h.some((c) => /^(avg|average|buy_avg)/.test(c)));
+  if (holdings) return `This is the holdings file: it has no buy or sell dates. ${HOW}`;
+  return `This is not a tradebook. ${HOW}`;
+}
+
+/** A tradebook CSV read: its columns in any order, quoted or not, a few lines of heading before them allowed. */
+export function readTradebook(text: string): TradebookFile {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/).filter((l) => l.trim());
+  const heads = lines.slice(0, 30).map((l) => fields(l).map((h) => h.replace(/^\uFEFF/, '').toLowerCase().replace(/[^a-z]+/g, '_').replace(/_$/, '')));
+  const row = heads.findIndex((h) => ['symbol', 'trade_date', 'trade_type', 'quantity', 'price'].every((n) => h.includes(n)));
+  if (row < 0) throw new Error(notATradebook(text, heads));
+  const at = new Map(heads[row]!.map((name, i) => [name, i]));
+  const out: TradebookFile = { trades: [], derivatives: 0, unread: 0 };
+  for (const line of lines.slice(row + 1)) {
     const f = fields(line);
-    const get = (n: string) => (at(n) < 0 ? '' : (f[at(n)] ?? ''));
-    if (get('segment') && get('segment').toUpperCase() !== 'EQ') continue;
-    const t: Trade = {
-      symbol: get('symbol').toUpperCase(),
-      isin: get('isin').toUpperCase(),
-      date: get('trade_date').slice(0, 10),
-      time: get('order_execution_time') || get('trade_date'),
-      exchange: get('exchange').toUpperCase(),
-      buy: get('trade_type').toLowerCase() === 'buy',
-      qty: Number(get('quantity')),
-      price: Number(get('price')),
-      id: get('trade_id'),
-    };
-    if (t.symbol && /^\d{4}-\d{2}-\d{2}$/.test(t.date) && t.qty > 0 && t.price >= 0) out.push(t);
+    const get = (n: string) => f[at.get(n) ?? -1] ?? '';
+    if (get('segment') && !/^(EQ|NSE_EQ|BSE_EQ|EQUITY)$/i.test(get('segment'))) {
+      out.derivatives += 1;
+      continue;
+    }
+    const date = dayOf(get('trade_date'));
+    const done = get('order_execution_time');
+    // The time on that day; a time alone is the trade date's.
+    const clock = /(?:^|[T ])(\d{2}:\d{2}:\d{2})(?:\.\d+)?$/.exec(done)?.[1];
+    const time = clock && (dayOf(done) || date) === date ? `${date}T${clock}` : '';
+    const side = get('trade_type').toLowerCase();
+    const num = (n: string) => (get(n) ? Number(get(n).replace(/,/g, '')) : Number.NaN);
+    const t: Trade = { symbol: get('symbol').toUpperCase(), isin: get('isin').toUpperCase(), date, time: time || date, exchange: get('exchange').toUpperCase(), buy: side === 'buy' || side === 'b', qty: num('quantity'), price: num('price'), id: get('trade_id'), order: get('order_id') };
+    if (t.symbol && date && !Number.isNaN(Date.parse(date)) && /^(buy|sell|b|s)$/.test(side) && t.qty > 0 && t.price >= 0) out.trades.push(t);
+    else out.unread += 1;
   }
   return out;
 }
 
-const idOf = (t: Trade) => `${t.exchange}|${t.id}|${t.date}|${t.symbol}|${t.buy ? 'B' : 'S'}|${t.qty}`;
+/** A tradebook CSV's equity trades. */
+export const parseTradebook = (text: string): Trade[] => readTradebook(text).trades;
 
-/** Two lists of trades as one, a trade in both kept once. */
+const idOf = (t: Trade) => `${t.exchange}|${t.id}|${t.date}|${t.symbol}|${t.buy ? 'B' : 'S'}|${t.qty}${t.id ? '' : `|${t.time}|${t.price}`}`;
+
+/**
+ * Two lists of trades as one, a trade in both kept once (in this browser only; the server
+ * merges its own, bins/server tradebook.rs): the later list's row, with the order id either
+ * has. Rows with no trade id that are alike are counted, so two fills alike stay two.
+ */
 export function mergeTrades(a: Trade[], b: Trade[]): Trade[] {
   const seen = new Map<string, Trade>();
-  for (const t of [...a, ...b]) seen.set(idOf(t), t);
+  for (const list of [a, b]) {
+    const alike = new Map<string, number>();
+    for (const t of list) {
+      let id = idOf(t);
+      if (!t.id) {
+        const n = alike.get(id) ?? 0;
+        alike.set(id, n + 1);
+        id += `|${n}`;
+      }
+      const order = t.order || seen.get(id)?.order;
+      seen.set(id, order && !t.order ? { ...t, order } : t);
+    }
+  }
   return [...seen.values()].sort((x, y) => (x.time < y.time ? -1 : x.time > y.time ? 1 : 0));
 }
 
+/** A trade as a plain list, as this browser and the server keep it. */
+export type TradeRow = [string, string, string, string, string, boolean, number, number, string, string?];
+export const rowOf = (t: Trade): TradeRow => [t.symbol, t.isin, t.date, t.time, t.exchange, t.buy, t.qty, t.price, t.id, t.order ?? ''];
+export const tradeOf = ([symbol, isin, date, time, exchange, buy, qty, price, id, order]: TradeRow): Trade => ({ symbol, isin, date, time: time || date, exchange, buy, qty, price, id, ...(order ? { order } : {}) });
+
+/** The trades kept in this browser. */
 export function loadTrades(): Trade[] {
   try {
-    const raw = JSON.parse(readPref(KEY) ?? '[]') as unknown[][];
-    return raw.map(([symbol, isin, date, time, exchange, buy, qty, price, id]) => ({ symbol, isin, date, time, exchange, buy, qty, price, id }) as Trade);
+    return (JSON.parse(readPref(KEY) ?? '[]') as TradeRow[]).map(tradeOf);
   } catch {
     return [];
   }
 }
 
-export const saveTrades = (list: Trade[]): void => writePref(KEY, JSON.stringify(list.map((t) => [t.symbol, t.isin, t.date, t.time, t.exchange, t.buy, t.qty, t.price, t.id])));
+export const saveTrades = (list: Trade[]): void => (list.length ? writePref(KEY, JSON.stringify(list.map(rowOf))) : clearPref(KEY));
 
 /** `FY2024-25` for a date: India's financial year runs April to March. */
 export function fyOf(date: string): string {

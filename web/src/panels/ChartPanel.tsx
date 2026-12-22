@@ -447,6 +447,29 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
   });
   createEffect(() => send({ t: 'events', id: sid, marks: shownEvents().map((e) => ({ at: e.at, kind: EVENT_KIND[e.kind] ?? 3 })) }));
 
+  // ---------------------------------------------------------------- the reader's own trades
+  // Buys and sells on a stock's candles (Chart settings → Trades): loaded with the first stock's chart.
+  const [ownTrades, setOwnTrades] = createSignal<typeof import('../lib/trade-marks-live') | null>(null);
+  const tradesHere = () => !props.training && stockExchange(market()) !== null;
+  createEffect(() => {
+    const m = ownTrades();
+    if (!tradesHere()) return;
+    if (m) onCleanup(m.watchTrades(market()));
+    else void import('../lib/trade-marks-live').then((got) => setOwnTrades(() => got), () => undefined);
+  });
+  createEffect(() => {
+    const m = ownTrades();
+    if (m) send({ t: 'trades', id: sid, ...m.tradesOf(tradesHere() ? market() : '', look(), replayAt()) });
+  });
+  const tradesOn = () => (look().trades ?? '1') === '1';
+  const flipTrades = () => {
+    const { trades: _, ...rest } = props.panel.chartTheme ?? {};
+    const next = tradesOn() ? '0' : '1';
+    // As the workspace has it: nothing of this chart's own to keep.
+    const own = (doc.theme.trades ?? '1') === next ? rest : { ...rest, trades: next };
+    patchPanel(id, { chartTheme: Object.keys(own).length ? own : undefined });
+  };
+
   // ---------------------------------------------------------------- stock info
   // An Indian stock's info box at the top right of the price pane (components/ChartInfo,
   // loaded with the first that shows it); every field turned off, it hides and says so here.
@@ -2988,6 +3011,17 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
                 >
                   {namesOnly(doc.theme, props.panel.chartTheme) ? tl('Show indicator values') : tl('Hide indicator values')}
                 </button>
+                <Show when={tradesHere()}>
+                  <button
+                    data-tip="Your own buys and sells on the candles. Chart settings → Trades has the rest"
+                    onClick={() => {
+                      flipTrades();
+                      setMenu(null);
+                    }}
+                  >
+                    {tradesOn() ? tl('Hide my trades') : tl('Show my trades')}
+                  </button>
+                </Show>
                 <button
                   onClick={() => {
                     setMenu(null);

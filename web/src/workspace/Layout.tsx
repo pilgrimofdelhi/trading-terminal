@@ -443,7 +443,7 @@ export function PanelView(props: { panel: Panel }) {
             <Show when={props.panel.type === 'holdings'}>
               <button
                 class="tb"
-                data-tip="Forget the holdings and tradebook saved in this browser, then try again — you import them afresh"
+                data-tip="Forget the holdings and tradebook saved in this browser, then try again — you import them afresh. A tradebook kept on your server stays"
                 onClick={() => {
                   for (const k of ['tradoor:holdings', 'tradoor:tradebook']) localStorage.removeItem(k);
                   reset();

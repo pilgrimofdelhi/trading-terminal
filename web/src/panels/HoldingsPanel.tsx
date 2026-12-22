@@ -3,8 +3,10 @@
  * looked at as a trader would: what it is worth and how it moved today, each
  * stock's trend, RS and distance from its high, a stop for each and what the
  * whole loses if every stop is hit, today's screens it turned up in, and the
- * holdings' returns beside NIFTY 50's. The file never leaves the browser: the
- * server sends every stock's health, and the holdings are picked from it here.
+ * holdings' returns beside NIFTY 50's. The holdings file never leaves the
+ * browser: the server sends every stock's health, and the holdings are picked
+ * from it here. The tradebook is the owner's on his server, anyone else's in
+ * the browser (lib/tradebook-store).
  * Or, for the server's owner, the holdings of the Dhan account (lib/account):
  * the source switch picks, Dhan by default where the account answers; Both puts
  * the two in one table, a stock a row (lib/holdings mergeHoldings).
@@ -12,7 +14,8 @@
 import { createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
 import { accountState, holdingsOfAccount, holdingsSource, watchAccount } from '../lib/account';
 import { Segmented } from '../components/controls';
-import { analyse, flowsOf, isLong, loadTrades, mergeTrades, parseTradebook, saveTrades, xirr, type Book, type Closed, type Open, type Trade } from '../lib/tradebook';
+import { analyse, flowsOf, isLong, xirr, type Book, type Closed, type Open } from '../lib/tradebook';
+import { forgetTradebook, importTradebooks, loadTradebook, tradebook as trades, tradebookFacts, tradebookImporting, tradebookKept } from '../lib/tradebook-store';
 import { MarketLogo } from '../lib/exchanges';
 import { Icon } from '../lib/icons';
 import { loadHoldings, mergeHoldings, parseHoldings, positions, returnsOf, saveHoldings, STOP_RULES, summarise, type Health, type Holding, type Merged, type Position, type StopRule } from '../lib/holdings';
@@ -100,7 +103,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
     return out;
   });
   const [sort, setSort] = createSignal<SortKey>('weight');
-  const [trades, setTrades] = createSignal<Trade[]>(loadTrades());
+  void loadTradebook();
   const book = createMemo<Book | null>(() => (trades().length ? analyse(trades()) : null));
   /** What is still open from the tradebook, by symbol as the holdings name it. */
   const openBy = createMemo(() => new Map([...(book()?.open.values() ?? [])].map((o) => [o.symbol, o])));
@@ -150,27 +153,16 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
     file.value = '';
   };
   const importTrades = async (files: FileList | null) => {
-    if (!files?.length) return;
-    try {
-      let got = trades();
-      let read = 0;
-      for (const f of files) {
-        const list = parseTradebook(await f.text());
-        read += list.length;
-        got = mergeTrades(got, list);
-      }
-      saveTrades(got);
-      setTrades(got);
-      toast({ tone: 'info', title: `${read} trades read, ${got.length} kept`, body: 'Each trade is kept once however often a file is read. In this browser only.' }, 5_000);
-    } catch (e) {
-      toast({ tone: 'warn', title: 'Tradebook not read', body: e instanceof Error ? e.message : String(e) });
-    }
+    const list = [...(files ?? [])];
+    if (!list.length) return;
+    const results = await importTradebooks(list);
+    for (const r of results) toast({ tone: r.ok ? 'info' : 'warn', title: r.ok ? `Tradebook read: ${r.name}` : `Not read: ${r.name}`, body: r.text }, r.ok ? 8_000 : undefined);
     tradeFiles.value = '';
   };
-  const clearTrades = () => {
-    if (!confirm('Forget the tradebook kept in this browser?')) return;
-    saveTrades([]);
-    setTrades([]);
+  const clearTrades = async () => {
+    if (!confirm(`Forget all ${tradebookFacts().trades.toLocaleString('en-IN')} trades of your tradebook? You would have to import every file again.`)) return;
+    const wrong = await forgetTradebook();
+    if (wrong) toast({ tone: 'warn', title: 'Tradebook not forgotten', body: wrong });
   };
   /** Of a holding's open lots in the tradebook: when the oldest was bought, and how much is long-term now. */
   const heldOf = (h: Holding): { since: string; long: number; qty: number; next: string | null } | null => {
@@ -220,7 +212,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           <Icon name="folder" size={13} />
           <span>{source() === 'both' ? (csv().length ? tl('Import Zerodha CSV again') : tl('Import Zerodha CSV')) : csv().length ? tl('Import again') : tl('Import holdings CSV')}</span>
         </button>
-        <button class="tb" data-tip="Zerodha Console → Reports → Tradebook → Equity, one financial year a file: choose all of them at once. Read again any time; a trade is kept once." onClick={() => tradeFiles.click()}>
+        <button class="tb" data-tip="Zerodha Console → Reports → Tradebook → Equity, one financial year a file: choose all of them at once. Read again any time; each trade is kept once and none is removed." disabled={tradebookImporting()} onClick={() => tradeFiles.click()}>
           <Icon name="folder" size={13} />
           <span>{trades().length ? tl('Add tradebook') : tl('Import tradebook')}</span>
         </button>
@@ -241,7 +233,7 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           <MarketNote feed={health} tip="Prices, the day’s change and RS of these stocks." />
         </Show>
         <Show when={source() !== 'dhan'} fallback={<span class="sc-asof" data-tip="Read from your Dhan account through this server; refreshed by itself">{tl('From Dhan')}</span>}>
-          <span class="sc-asof" data-tip={source() === 'both' ? 'Dhan read through this server; the Zerodha file kept in this browser only, never sent to the server' : 'Your holdings are kept in this browser only; the server is never sent them'}>
+          <span class="sc-asof" data-tip={source() === 'both' ? 'Dhan read through this server; the Zerodha file kept in this browser only, never sent to the server' : 'Your holdings file is kept in this browser only; the server is never sent it'}>
             {source() === 'both' ? tl('Dhan + Zerodha CSV') : tl('In this browser only')}
           </span>
         </Show>
@@ -254,11 +246,14 @@ export function HoldingsPanel(props: { panel: HoldingsPanelState }) {
           </button>
         </Show>
         <Show when={trades().length && props.panel.view !== 'holdings'}>
-          <button class="iconbtn" data-tip="Forget the tradebook" aria-label={tl('Forget the tradebook')} onClick={clearTrades}>
+          <button class="iconbtn" data-tip="Forget the tradebook" aria-label={tl('Forget the tradebook')} onClick={() => void clearTrades()}>
             <Icon name="trash" size={13} />
           </button>
         </Show>
       </div>
+      <Show when={tradebookKept().trouble}>
+        <div class="empty warn" role="alert">{tradebookKept().trouble}</div>
+      </Show>
       <Show when={props.panel.view === 'gains'}>
         <Gains book={book()} fy={fy()} onFy={setFy} open={open} />
       </Show>
