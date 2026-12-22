@@ -19,6 +19,8 @@ export interface Mark {
   width: number;
   fill: Fill;
   dash: boolean;
+  /** A pen's stroke with an arrowhead where it ends. */
+  arrow?: boolean;
   /** Degrees it is turned clockwise about the middle of its box; its points are as before the turn. A line has none: its ends turn it. */
   turn?: number;
   /** A text's words, its size, the width it wraps at (0: only where a line was broken) and its label behind it. */
@@ -316,8 +318,21 @@ export function strokePath(m: Mark): string {
   return pts.length === 1 ? `${poly(pts)}l.01 0` : poly(pts);
 }
 
-/** An arrow's open head: two wings off its tip, as the chart's arrows have. */
-export const headPath = (m: Mark): string => poly(headOf(m.pts[0]!, m.pts[1]!, m.width));
+/** An open head: two wings off the tip, as the chart's arrows have. A stroke's points the way its last stretch goes, not its last wobble. */
+export function headPath(m: Mark): string {
+  if (!isStroke(m.kind)) return poly(headOf(m.pts[0]!, m.pts[1]!, m.width));
+  const pts = smooth(m.pts);
+  const tip = pts.at(-1)!;
+  const reach = 6 + m.width * 2.8;
+  let from = tip;
+  let [far, along] = [0, 0];
+  for (let i = pts.length - 2; i >= 0 && far < reach && along < reach * 2; i -= 1) {
+    along += Math.hypot(pts[i]![0] - pts[i + 1]![0], pts[i]![1] - pts[i + 1]![1]);
+    const d = Math.hypot(pts[i]![0] - tip[0], pts[i]![1] - tip[1]);
+    if (d > far) [far, from] = [d, pts[i]!];
+  }
+  return far < 1 ? '' : poly(headOf(from, tip, m.width));
+}
 
 /** Black or white, whichever reads on `#rrggbb` (WCAG's luminance). */
 export function inkOn(hex: string): string {
@@ -384,6 +399,7 @@ function readMark(v: unknown, id: number): Mark | null {
     fill: m.fill === 'tint' || m.fill === 'solid' ? m.fill : 'none',
     dash: m.dash === true,
   };
+  if (kind === 'pen' && m.arrow === true) mark.arrow = true;
   const turn = isLine(kind) ? 0 : num(m.turn, -180, 180, 0);
   if (turn) mark.turn = turn;
   if (kind !== 'text') return mark;

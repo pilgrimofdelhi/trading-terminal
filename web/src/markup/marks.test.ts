@@ -1,7 +1,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
 import { pieces } from '../lib/text-runs.ts';
 import { headOf, type Pt, smooth, thin } from './freehand.ts';
-import { boundsOf, edit, fit, fresh, handlesOf, inkOn, keep, keptFor, keyOf, linesOf, type Mark, type Measure, moved, nothing, pick, readKept, redo, resized, rowsOf, settled, snap45, spin, square, steadied, strokePath, touches, turnTo, undo } from './marks.ts';
+import { boundsOf, edit, fit, fresh, handlesOf, headPath, inkOn, keep, keptFor, keyOf, linesOf, type Mark, type Measure, moved, nothing, pick, readKept, redo, resized, rowsOf, settled, snap45, spin, square, steadied, strokePath, touches, turnTo, undo } from './marks.ts';
 
 /** Ten pixels a letter at size 20. */
 const measure: Measure = (line, size) => line.length * size * 0.5;
@@ -222,4 +222,16 @@ Deno.test('markup: a turned box is picked where it is seen, and sized along its 
   assertEquals([back(box), back(mark('line', [[0, 0], [9, 9]], { turn: 40 })), back({ ...box, turn: NaN })], [90, undefined, undefined]);
   // By the top edge, the handle that turns it is under it.
   assert(at(mark('rect', [[100, 5], [200, 60]]), 'turn')[1] > 60);
+});
+
+Deno.test('markup: a stroke’s arrowhead stands at its end and points the way it goes', () => {
+  const nums = (d: string) => [...d.matchAll(/-?[\d.]+/g)].map((v) => Number(v[0]));
+  // Level to the right, the hand slipping back a pixel or two as it lets go.
+  const pts: Pt[] = [...Array.from({ length: 21 }, (_, i): Pt => [i * 10, 50]), [199, 52]];
+  const [ax, ay, tx, ty, bx, by] = nums(headPath(mark('pen', pts, { arrow: true }))) as [number, number, number, number, number, number];
+  assertEquals([tx, ty], [199, 52]);
+  assert(ax < 193 && bx < 193 && Math.sign(ay - ty) !== Math.sign(by - ty), JSON.stringify([ax, ay, bx, by]));
+  assertEquals(headPath(mark('pen', [[5, 5]], { arrow: true })), '');
+  const back = (m: Mark) => readKept({ d: { w: 10, h: 10, at: 1, marks: [m] } }).d!.marks[0]!;
+  assertEquals([back(mark('pen', pts, { arrow: true })).arrow, back(mark('hl', pts, { arrow: true })).arrow, back(mark('pen', pts, { width: 1 })).width], [true, undefined, 1]);
 });

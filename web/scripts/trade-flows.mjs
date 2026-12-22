@@ -3253,6 +3253,55 @@ const sharesIn = (page, file, boxes) => page.evaluate(async ({ url, boxes }) => 
   return { width: img.width, height: img.height, shares };
 }, { url: `data:image/png;base64,${readFileSync(file).toString('base64')}`, boxes });
 
+/** Markup's pen: 1 px thick, and an arrow at its end that goes on and off, for the next stroke and for one drawn. */
+async function markupPen(browser) {
+  const dir = args.includes('--markup-shot') ? args[args.indexOf('--markup-shot') + 1] : null;
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async () => null);
+  await page.waitForTimeout(1200);
+  const start = async () => {
+    await page.keyboard.press('Alt+Shift+D');
+    await page.waitForSelector('.mk-layer', { timeout: 6000 });
+    await page.waitForTimeout(300);
+  };
+  await start();
+  const { main } = await markupState(page);
+  const stroke = async (fy) => {
+    const [x, y] = [main.x + main.w * 0.3, main.y + main.h * fy];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    for (let i = 1; i <= 24; i += 1) await page.mouse.move(x + i * 12, y - Math.sin(i / 5) * 40);
+    await page.mouse.up();
+    await page.waitForTimeout(80);
+    return [x + 60, y - Math.sin(1) * 40];
+  };
+  const drawn = () => page.locator('.mk-art [data-mark="pen"]').evaluateAll((all) => all.map((g) => [g.querySelectorAll('path').length, g.querySelector('path').getAttribute('stroke-width')]));
+  const arrow = page.locator('.mk-bar [data-tip^="Arrow at the end"]');
+  await page.locator('.mk-bar [data-tip^="1 px"]').click();
+  const on = await stroke(0.4);
+  check('markup pen: 1 px thick, no arrow to begin with', JSON.stringify(await drawn()) === '[[1,"1"]]', JSON.stringify(await drawn()));
+  await arrow.click();
+  await stroke(0.55);
+  await page.locator('.mk-bar [data-tip^="5 px"]').click();
+  await stroke(0.7);
+  check('markup pen: switched on, the next strokes end in an arrow', JSON.stringify(await drawn()) === '[[1,"1"],[2,"1"],[2,"5"]]' && (await arrow.getAttribute('aria-pressed')) === 'true', JSON.stringify(await drawn()));
+  if (dir) await page.screenshot({ path: `${dir}/pen.png` });
+  await page.keyboard.press('v');
+  await page.mouse.click(...on);
+  await arrow.click();
+  const put = (await drawn())[0][0];
+  await arrow.click();
+  check('markup pen: put on a stroke already drawn, and off it', put === 2 && (await drawn())[0][0] === 1, `${put}`);
+  await page.waitForTimeout(600);
+  await page.reload();
+  await page.waitForTimeout(1500);
+  await start();
+  check('markup pen: kept through a reload', JSON.stringify(await drawn()) === '[[1,"1"],[2,"1"],[2,"5"]]', JSON.stringify(await drawn()));
+  await page.keyboard.press('h');
+  check('markup pen: not offered for the highlighter', (await arrow.count()) === 0);
+  check('markup pen: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** Markup's marks turned by their round handle: boxes, ellipses, text, strokes, a spotlight. */
 async function markupTurn(browser) {
   const dir = args.includes('--markup-shot') ? args[args.indexOf('--markup-shot') + 1] : null;
@@ -4262,7 +4311,7 @@ async function tradeMarks(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
+  for (const [name, flow] of [['tv shortcuts', tvShortcuts], ['tv layout keys', tvLayoutKeys], ['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['markup turn', markupTurn], ['markup pen', markupPen], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

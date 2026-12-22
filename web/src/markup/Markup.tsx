@@ -62,7 +62,7 @@ function Glyph(props: { d: string }) {
   );
 }
 
-const WIDTHS = [2, 3, 5, 8, 12];
+const WIDTHS = [1, 2, 3, 5, 8, 12];
 const HL_WIDTHS = [10, 16, 24, 36];
 const SIZES: [string, number][] = [['S', 14], ['M', 20], ['L', 30], ['XL', 46]];
 const FILLS: [Fill, string][] = [['none', 'Outline only'], ['tint', 'Tinted inside'], ['solid', 'Filled in: hides what is under it']];
@@ -73,12 +73,13 @@ interface Style {
   width: number;
   fill: Fill;
   dash: boolean;
+  arrow: boolean;
   hl: string;
   hlWidth: number;
   size: number;
   bg: boolean;
 }
-const PLAIN: Style = { ink: '', width: 3, fill: 'none', dash: false, hl: '', hlWidth: 16, size: 20, bg: false };
+const PLAIN: Style = { ink: '', width: 3, fill: 'none', dash: false, arrow: false, hl: '', hlWidth: 16, size: 20, bg: false };
 function storedStyle(): Style {
   const v = readJson('markupStyle') as Partial<Style> | null;
   const out = { ...PLAIN };
@@ -220,7 +221,7 @@ export default function Markup(props: { onClose(): void }) {
   const newId = () => Math.max(0, ...sheet().marks.map((m) => m.id)) + 1;
   const newMark = (kind: Kind, p: Pt): Mark => {
     const s = style();
-    const m: Mark = { id: newId(), kind, pts: isStroke(kind) || kind === 'text' ? [p] : [p, p], color: kind === 'hl' ? hlInk() : ink(), width: kind === 'hl' ? s.hlWidth : s.width, fill: isBox(kind) && kind !== 'spot' ? s.fill : 'none', dash: kind !== 'hl' && kind !== 'spot' && kind !== 'text' && s.dash };
+    const m: Mark = { id: newId(), kind, pts: isStroke(kind) || kind === 'text' ? [p] : [p, p], color: kind === 'hl' ? hlInk() : ink(), width: kind === 'hl' ? s.hlWidth : s.width, fill: isBox(kind) && kind !== 'spot' ? s.fill : 'none', dash: kind !== 'hl' && kind !== 'spot' && kind !== 'text' && s.dash, ...(kind === 'pen' && s.arrow ? { arrow: true } : {}) };
     return kind === 'text' ? { ...m, text: '', size: s.size, wrap: 0, bg: s.bg } : m;
   };
   const replace = (m: Mark, tag?: string) => change(sheet().marks.map((o) => (o.id === m.id ? m : o)), tag);
@@ -627,7 +628,7 @@ export default function Markup(props: { onClose(): void }) {
     const hl = about() === 'hl';
     const { from, to } = part();
     const color = m && (typing() && to > from ? colorIn(m.runs, from, to, wordInk(m)) : m.color);
-    return m ? { color: color!, width: m.width, fill: m.fill, dash: m.dash, size: m.size ?? s.size, bg: !!m.bg } : { color: hl ? hlInk() : ink(), width: hl ? s.hlWidth : s.width, fill: s.fill, dash: s.dash, size: s.size, bg: s.bg };
+    return m ? { color: color!, width: m.width, fill: m.fill, dash: m.dash, arrow: !!m.arrow, size: m.size ?? s.size, bg: !!m.bg } : { color: hl ? hlInk() : ink(), width: hl ? s.hlWidth : s.width, fill: s.fill, dash: s.dash, arrow: s.arrow, size: s.size, bg: s.bg };
   };
   const restyle = (patch: Partial<ReturnType<typeof now>>) => {
     const t = typing();
@@ -808,7 +809,7 @@ export default function Markup(props: { onClose(): void }) {
                 <For each={about() === 'hl' ? HL_WIDTHS : WIDTHS}>
                   {(w, i) => (
                     <Act tip={tlf('{0} px thick', w)} on={now().width === w} run={() => restyle({ width: w })}>
-                      <span class="mk-dot" style={{ width: `${4 + i() * 3}px`, height: `${4 + i() * 3}px` }} />
+                      <span class="mk-dot" style={{ width: `${3 + i() * 3}px`, height: `${3 + i() * 3}px` }} />
                     </Act>
                   )}
                 </For>
@@ -832,6 +833,11 @@ export default function Markup(props: { onClose(): void }) {
                     <path d="M2 12h20" stroke="currentColor" stroke-width="2.4" stroke-dasharray="5 3" />
                   </svg>
                 </Act>
+                <Show when={about() === 'pen'}>
+                  <Act tip="Arrow at the end of the stroke" on={now().arrow} run={() => restyle({ arrow: !now().arrow })}>
+                    <Glyph d="M3 17c4-9 8 3 17-9M13 7l7 1-1 7" />
+                  </Act>
+                </Show>
               </div>
             </Show>
             <Show when={has('text')}>
@@ -949,7 +955,7 @@ export default function Markup(props: { onClose(): void }) {
         return (
           <g data-mark={m.kind} fill="none" opacity={m.kind === 'hl' ? 0.4 : 1}>
             <path d={strokePath(m)} {...line} />
-            <Show when={m.kind === 'arrow'}>
+            <Show when={m.kind === 'arrow' || (m.kind === 'pen' && m.arrow)}>
               <path d={headPath(m)} {...line} stroke-dasharray={undefined} />
             </Show>
           </g>
