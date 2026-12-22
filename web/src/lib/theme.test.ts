@@ -51,6 +51,7 @@ Deno.test('volume candles: the switch, a rolling reference and the exaggeration,
   assertEquals(volumeCandleStyles({}, true), 'price/volBody=1');
   assertEquals(volumeCandleStyles({ volRef: '0', volExag: '100' }, true), 'price/volBody=1', 'the visible bars, as is: the defaults');
   assertEquals(volumeCandleStyles({ volRef: '50', volExag: '150' }, true), 'price/volBody=1;price/volRef=50;price/volExag=150');
-  assertEquals(volumeCandleStyles({ volRef: 'x', volExag: '9000' }, true), 'price/volBody=1', 'nothing that is no setting');
+  assertEquals(volumeCandleStyles({ volSize: '140' }, true), 'price/volBody=1;price/volSize=140');
+  assertEquals(volumeCandleStyles({ volRef: 'x', volSize: '900', volExag: '9000' }, true), 'price/volBody=1', 'nothing that is no setting');
   assertEquals(candleStyles({ volRef: '50', volExag: '150' }), '', 'not the candles’ own entries');
 });

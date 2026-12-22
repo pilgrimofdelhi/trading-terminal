@@ -29,7 +29,7 @@ const DERIVED = ['studyUp', 'studyDown', 'measureUp', 'measureDown'];
 
 /** Values where neither the chart nor the workspace sets one. */
 const DEFAULTS: Record<string, string> = {
-  hollow: '0', lineSource: '0', [VOLUME_CANDLES.ref]: '0', [VOLUME_CANDLES.exag]: '100', lineArea: '0', lastBadge: '1', countdown: '1', tickGap: '50', crossStyle: '1', crossWidth: '1',
+  hollow: '0', lineSource: '0', [VOLUME_CANDLES.ref]: '0', [VOLUME_CANDLES.size]: '100', [VOLUME_CANDLES.exag]: '100', lineArea: '0', lastBadge: '1', countdown: '1', tickGap: '50', crossStyle: '1', crossWidth: '1',
   marginTop: '20', marginBottom: '10', rightBars: '2', separatorOff: '0', [FONT_PX.name]: FONT_PX.value, [WATERMARK.on]: '0',
   [LEGEND.bar]: '1', [LEGEND.inputs]: '1', [LEGEND.values]: '1',
 };
@@ -213,10 +213,22 @@ export default function ChartSettings(props: { panel: ChartPanelState; auto: boo
         }
       >
         <Show when={volCandles()}>
-          <Row label="Width by" tip="What a body's volume is measured against: as wide as a slot at a high volume (the 90th percentile), thinner below it">
+          <Row label="Width by" tip="What a body's volume is measured against: a day of typical volume is as wide as a plain candle, a quieter one thinner, a heavier one wider">
             <Seg label="Width by" value={get(VOLUME_CANDLES.ref) === '0' ? '0' : '50'} options={VOLUME_REFS} onPick={(v) => set(VOLUME_CANDLES.ref, v)} />
           </Row>
-          <Row label="Exaggeration" tip="100% as the volume is; more makes the quiet bars thinner still, less evens the widths out">
+          <Row label="Candle size" tip="How big every candle is, quiet and heavy alike: 100%, a day of typical volume as wide as a plain candle">
+            <input
+              type="range"
+              aria-label={tl('Candle size')}
+              min="50"
+              max="200"
+              step="10"
+              value={get(VOLUME_CANDLES.size)}
+              onInput={(e) => set(VOLUME_CANDLES.size, e.currentTarget.value)}
+            />
+            <span class="dim num">{get(VOLUME_CANDLES.size)}%</span>
+          </Row>
+          <Row label="Exaggeration" tip="How much volume changes the width: more makes heavy days much wider and quiet ones thinner, less evens them out">
             <input
               type="range"
               aria-label={tl('Exaggeration')}

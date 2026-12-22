@@ -3530,17 +3530,27 @@ impl Chart {
         // What the line goes through: 0 the closes, 1 opens, 2 highs, 3 lows, 4 (H+L)/2, 5 (H+L+C)/3, 6 (O+H+L+C)/4.
         let source = self.styles.number("price", "lineSource", 0.0);
         let bordered = border_up.width.is_some() && !border_up.off;
-        // Volume candles: each body as wide as its bar's volume against a high one (`price/volBody`), over
-        // the visible bars or (`volRef`) the last N; `volExag` (%) thins the quiet ones further. None: plain candles.
+        // Volume candles: each body as wide as its bar's volume against a typical one (`price/volBody`), over
+        // the visible bars or (`volRef`) the last N; `volSize` (%) sizes them all, `volExag` (%) spreads them. None: plain candles.
         let vol_widths = (!as_line && !tpo && !foot && body_dev >= 2.0 && self.styles.number("price", "volBody", 0.0) == 1.0)
             .then(|| {
                 let reference = volume_candles::Reference::from_style(self.styles.number("price", "volRef", 0.0));
                 let exaggeration = self.styles.number("price", "volExag", 100.0).within(25.0, 400.0) / 100.0;
-                volume_candles::widths(i0, i1, self.time.bar_spacing as f32 * dpr, reference, exaggeration, |i| self.bar(i).map(|b| b.volume))
+                let size = self.styles.number("price", "volSize", 100.0).within(50.0, 200.0) / 100.0;
+                let sizing = volume_candles::Sizing { slot: self.time.bar_spacing as f32 * dpr, plain: body_dev, size, exaggeration };
+                volume_candles::widths(i0, i1, sizing, reference, |i| self.bar(i).map(|b| b.volume))
             })
             .flatten();
         // A bar past each edge too, so the line runs off the plot rather than stopping short of it.
-        for i in (i0.saturating_sub(usize::from(as_line))..=i1 + usize::from(as_line)).filter(|_| !tpo && !foot) {
+        // Volume candles go widest first: a heavy one lies behind the neighbours it reaches over.
+        let drawn: Vec<usize> = match &vol_widths {
+            Some(w) => volume_candles::order(w).into_iter().map(|k| i0 + k).collect(),
+            None if tpo || foot => Vec::new(),
+            None => (i0.saturating_sub(usize::from(as_line))..=i1 + usize::from(as_line)).collect(),
+        };
+        // The bodies wider than their slot so far: middle, half width, top, bottom.
+        let mut wide: Vec<[f32; 4]> = Vec::new();
+        for i in drawn {
             let Some(b) = self.bar(i) else { continue };
             let s = &price.scale;
             let x = f.snap(self.time.x(i as f64) as f32);
@@ -3576,6 +3586,21 @@ impl Chart {
                 f.vline(x, yh, yl, wick, thin.readable_on(t.background));
                 continue;
             }
+            let h = (bottom - top).max(1.0 / dpr);
+            let body = vol_widths.as_ref().and_then(|w| w.get(i.wrapping_sub(i0))).map_or(body, |w| w / dpr);
+            // Over a heavy neighbour's body, a candle keeps a hair of background round it: two of one colour still read as two.
+            for [wx, half, wt, wb] in &wide {
+                for (reach, from, to) in [(wick / 2.0, yh, yl), (body / 2.0, top, top + h)] {
+                    let (l, r) = ((x - reach - 1.0).max(wx - half), (x + reach + 1.0).min(wx + half));
+                    let (a, z) = ((from - 1.0).max(*wt), (to + 1.0).min(*wb));
+                    if r > l && z > a {
+                        f.rect(l, a, r - l, z - a, t.background);
+                    }
+                }
+            }
+            if vol_widths.is_some() && body > self.time.bar_spacing as f32 {
+                wide.push([x, body / 2.0, top, top + h]);
+            }
             if !wick_up.off {
                 if top - yh > 0.0 {
                     f.vline(x, yh, top, wick, wick_color);
@@ -3584,9 +3609,7 @@ impl Chart {
                     f.vline(x, bottom, yl, wick, wick_color);
                 }
             }
-            let h = (bottom - top).max(1.0 / dpr);
             let open = hollow && up;
-            let body = vol_widths.as_ref().and_then(|w| w.get(i.wrapping_sub(i0))).map_or(body, |w| w / dpr);
             if !body_style.off && !open {
                 f.crisp_rect(x - body / 2.0, top, body, h, fill);
             }
@@ -7003,13 +7026,15 @@ mod tests {
         c.set_styles("price/volBody=1");
         let wide = bodies(&mut c);
         assert_eq!(c.time.x(450.0), x_before, "every bar keeps its slot");
-        assert!(wide.iter().all(|w| *w <= 20.0 && *w >= 2.0), "within the slot: {wide:?}");
+        assert!(wide.iter().all(|w| *w <= 60.0 && *w >= 2.0), "three slots at the most: {wide:?}");
         let (lo, hi) = (wide.iter().copied().fold(f32::MAX, f32::min), wide.iter().copied().fold(f32::MIN, f32::max));
-        assert!(hi - lo >= 4.0, "widths by volume: {lo}..{hi}");
+        assert!(hi > 20.0 && lo < plain[0], "a heavy day past its slot, a quiet one thinner: {lo}..{hi}");
         // A rolling reference and an exaggeration both change the picture.
         c.set_styles("price/volBody=1;price/volRef=20");
         assert_ne!(bodies(&mut c), wide);
         c.set_styles("price/volBody=1;price/volExag=200");
+        assert_ne!(bodies(&mut c), wide);
+        c.set_styles("price/volBody=1;price/volSize=150");
         assert_ne!(bodies(&mut c), wide);
         // An index: no volume at all, plain candles.
         let mut flat = candles(500);
