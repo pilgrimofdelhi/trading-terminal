@@ -1230,6 +1230,80 @@ async function infoBoxFields(browser) {
 }
 
 /**
+ * An indicator's settings window while its boxes are ticked: watched at every
+ * frame, it goes from how it was to how it is, never through a frame with
+ * fewer rows than both, and no row is taken off and put back.
+ */
+async function settingsSteady(browser) {
+  const win = '.study-settings';
+  const lists = [
+    'fx-tradoor.emaribbon,fx-tradoor.ppv',
+    'fx-tradoor.trendstrength,fx-tradoor.dpz,fx-tradoor.rsiribbon,rsi:14',
+    'supertrend:10:3,ichimoku:9:26:52,bb:20:2,keylevels,vwap,macd:12:26:9',
+  ];
+  const run = async (studies) => {
+    const { context, page, errors } = await open(browser, { ...CHART, studies, legendShut: false }, async () => null);
+    await page.waitForTimeout(1500);
+    await page.evaluate(() => {
+      window.watchWindow = (sel) => {
+        const box = document.querySelector(sel);
+        const seen = [];
+        let gone = 0;
+        const mark = () => {
+          const r = box.getBoundingClientRect();
+          seen.push({ rows: box.querySelectorAll('.dbody input, .dbody select, .dbody .dhead').length, h: Math.round(r.height), y: box.querySelector('.dbody').scrollTop, on: box.isConnected, fade: getComputedStyle(box).opacity });
+        };
+        const o = new MutationObserver((l) => {
+          for (const m of l) for (const n of m.removedNodes) if (n.nodeType === 1 && (n.matches('.drow, .dplot, .dplot-group, .dhead, .dcheck, .dbits') || n.querySelector('.drow, .dplot'))) gone++;
+        });
+        o.observe(box, { childList: true, subtree: true });
+        let on = true;
+        const tick = () => { if (on) { mark(); requestAnimationFrame(tick); } };
+        tick();
+        window.watched = () => { on = false; o.disconnect(); mark(); return { seen, gone }; };
+      };
+    });
+    const names = await page.locator('.chartcol .legend .layer:has(button[aria-label="Settings"])').evaluateAll((l) => l.map((e) => e.textContent.trim().slice(0, 24)));
+    let ticked = 0;
+    const bad = [];
+    for (let k = 0; k < names.length; k++) {
+      await page.locator('.chartcol .legend .layer:has(button[aria-label="Settings"])').nth(k).locator('button[aria-label="Settings"]').click({ timeout: 6000 });
+      await page.waitForSelector(`${win} .dbody`);
+      await page.waitForTimeout(300);
+      for (const tab of ['Inputs', 'Style']) {
+        const t = page.locator(`${win} [role=tab]`, { hasText: tab });
+        if (!(await t.count())) continue;
+        await t.click();
+        await page.waitForTimeout(100);
+        const boxes = page.locator(`${win} .dbody input[type=checkbox]:not(:disabled)`);
+        const n = await boxes.count();
+        for (let i = 0; i < n; i++) {
+          await boxes.nth(i).scrollIntoViewIfNeeded();
+          for (let turn = 0; turn < 2; turn++) {
+            await page.evaluate((q) => window.watchWindow(q), win);
+            await boxes.nth(i).click();
+            await page.waitForTimeout(180);
+            const { seen, gone } = await page.evaluate(() => window.watched());
+            const [a, b] = [seen[0], seen.at(-1)];
+            const least = (f) => Math.min(...seen.map((s) => s[f]));
+            ticked++;
+            if (gone > Math.max(0, a.rows - b.rows) || least('rows') < Math.min(a.rows, b.rows) || least('h') < Math.min(a.h, b.h) - 1 || a.y !== b.y || seen.some((s) => !s.on || s.fade !== '1'))
+              bad.push(`${names[k]} ${tab} ${i}: rows ${a.rows}>${least('rows')}>${b.rows}, height ${a.h}>${least('h')}>${b.h}, gone ${gone}, scroll ${a.y}>${b.y}`);
+          }
+        }
+      }
+      await page.locator(`${win} footer .dbtn.primary`).click();
+      await page.waitForTimeout(150);
+    }
+    check(`settings steady: ${names.length} indicators, a box ticked ${ticked} times, no flicker`, names.length >= 5 && ticked > 40 && bad.length === 0, bad.slice(0, 40).join(' | ') || names.join(', '));
+    check('settings steady: no page errors', errors.length === 0, errors.join(' | '));
+    await context.close();
+  };
+  await Promise.all(lists.map(run));
+}
+
+
+/**
  * The indicator settings window (owner, 2026-12-22: "we need to be able to freely drag and move the modal", "click anywhere
  * on the workspace and the modal closes itself", values after the indicator names on and off), with a mouse at 700 px and
  * 1500 px and a finger on a phone.
@@ -3879,7 +3953,7 @@ async function tradeMarks(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
+  for (const [name, flow] of [['settings steady', settingsSteady], ['arrow tools', arrowTools], ['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['live market', liveMarket], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['drawing text colours', drawingTextColours], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['bars type', barsType], ['quiet bars', quietBars], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes], ['markup', markup], ['markup words', markupWords], ['settings windows', settingsWindows], ['terminal font', terminalFont], ['trade marks', tradeMarks]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
