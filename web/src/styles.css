@@ -1625,6 +1625,9 @@ table.venues tr.off td { color: var(--dim); }
 .dplot-name.indent { padding-left: 21px; }
 .dinput.dwidth { width: auto; min-width: 74px; flex-shrink: 0; }
 .dinput.dpattern { width: 82px; }
+.dplot-type { min-height: 26px; }
+.dplot-type .dplot-name { font-size: .75rem; }
+.dinput.dtype { width: auto; min-width: 156px; }
 .dplot-name { white-space: nowrap; }
 /* A script's marks and colours (lib/study-marks): the shape in its colour, as drawn under the candles; a colour's bar. */
 .dmark .dplot-name { display: flex; align-items: center; gap: 6px; white-space: normal; line-height: 1.25; }

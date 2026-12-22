@@ -1,7 +1,7 @@
 /**
  * How a chart's studies and layers draw, where the reader changed it. By
  * `owner/plot` — a study's id or a layer's, and one of its plots — either
- * `colour,width,off,pattern` or a number the owner takes. A value back at its default
+ * `colour,width,off,pattern,type` or a number the owner takes. A value back at its default
  * is forgotten, so a chart left alone stores nothing. The engine reads the same
  * spelling (`Styles::parse` in tradoor-render).
  */
@@ -15,7 +15,30 @@ export interface PlotStyle {
   off: boolean;
   /** `0` solid, `1` dashed, `2` dotted; empty is the study's own. */
   pattern: string;
+  /** What it draws as, a `PLOT_TYPES` code; empty is the study's own. */
+  type: string;
 }
+
+/**
+ * The plot types the Style tab offers, as TradingView's, by the code the engine reads
+ * (`plots::PlotType` in tradoor-render), each with what it looks like in plain words.
+ */
+export const PLOT_TYPES: readonly (readonly [code: number, name: string, tip: string])[] = [
+  [1, 'Line', 'A line through each value, joined across bars that have none'],
+  [2, 'Line with breaks', 'A line through each value, with a gap where a bar has none'],
+  [3, 'Step line', 'Each value held flat until the next, joined across bars that have none'],
+  [4, 'Step line with breaks', 'Each value held flat until the next, with a gap where a bar has none'],
+  [11, 'Step line with diamonds', 'A step line with breaks and a diamond on each value'],
+  [5, 'Area', 'A line with the space down to zero shaded, joined across bars that have none'],
+  [6, 'Area with breaks', 'A line with the space down to zero shaded, with a gap where a bar has none'],
+  [7, 'Columns', 'A wide bar from zero to each value, as volume is drawn'],
+  [8, 'Histogram', 'A thin bar from zero to each value, as thick as the plot’s width'],
+  [9, 'Circles', 'A dot on each value, nothing between them'],
+  [10, 'Cross', 'A cross on each value, nothing between them'],
+];
+
+/** Types drawn as a line, where a line style (solid, dashed, dotted) means something. */
+export const isLineType = (code: number): boolean => [1, 2, 3, 4, 5, 6, 11].includes(code);
 
 export const splitList = (s: string): string[] =>
   s
@@ -27,14 +50,16 @@ const at = (owner: string, plot: string): string => `${owner}/${plot}`;
 const ownerOf = (key: string): string => key.slice(0, key.indexOf('/'));
 
 export function plotStyle(styles: StudyStyles | undefined, owner: string, plot: string): PlotStyle {
-  const [color = '', width = '', off = '', pattern = ''] = (styles?.[at(owner, plot)] ?? '').split(',');
-  return { color, width, off: off === '1', pattern };
+  const [color = '', width = '', off = '', pattern = '', type = ''] = (styles?.[at(owner, plot)] ?? '').split(',');
+  return { color, width, off: off === '1', pattern, type };
 }
 
 export function withPlot(styles: StudyStyles | undefined, owner: string, plot: string, patch: Partial<PlotStyle>): StudyStyles {
   const p = { ...plotStyle(styles, owner, plot), ...patch };
   const next = { ...styles };
-  if (p.color || p.width || p.off || p.pattern) next[at(owner, plot)] = `${p.color},${p.width},${p.off ? '1' : ''}${p.pattern ? `,${p.pattern}` : ''}`;
+  // The type after the pattern, its place kept by an empty pattern: an older engine reads the four before it alone.
+  const tail = p.type ? `,${p.pattern},${p.type}` : p.pattern ? `,${p.pattern}` : '';
+  if (p.color || p.width || p.off || p.pattern || p.type) next[at(owner, plot)] = `${p.color},${p.width},${p.off ? '1' : ''}${tail}`;
   else delete next[at(owner, plot)];
   return next;
 }

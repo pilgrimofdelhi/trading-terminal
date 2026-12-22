@@ -2,6 +2,7 @@
 
 
 use tradoor_core::num::Within;
+use crate::plots::{stroke, PlotType};
 use tradoor_core::chart::{engine_series_with, EngineSeries};
 use tradoor_core::indicators::Series;
 use tradoor_core::format::{format_billions, format_compact, format_countdown, format_price, format_turnover, price_precision};
@@ -14,7 +15,7 @@ use tradoor_core::{Candle, ChartTimeframe, Interval};
 use tradoor_core::timeframe::Source;
 
 use crate::color::Color;
-use crate::drawings::{self, Anchor, Dash, DrawingKind, DrawingShape, DrawingStyle, Placed, Profile, MAX_POINTS};
+use crate::drawings::{self, Anchor, Dash, DrawingKind, DrawingShape, DrawingStyle, PaneKey, Placed, Profile, MAX_POINTS};
 use crate::footprint;
 use crate::geometry::{logical_to_time, ribbon_runs, time_to_logical, visible_slice, RibbonRun};
 use crate::paint::{Align, Baseline, Frame, Rect};
@@ -123,6 +124,8 @@ pub enum Magnet {
     Strong,
 }
 const BRUSH_SAMPLE: f32 = 3.0;
+/// How far (px) a brush stroke kept thinned may stray from the one drawn.
+const BRUSH_THIN: f32 = 0.5;
 /// How long a liquidation stays in the feed before it is gone.
 const LIQUIDATION_TTL: i64 = 5_000;
 /// A new hit slides the stack up over this long, and fades in as it arrives.
@@ -140,7 +143,11 @@ const HISTORY_MARGIN_BARS: f64 = 80.0;
 pub enum Event {
     /// The last anchor landed; the page saves it. A `text` drawing still needs its label.
     /// `pane`: the lower pane it was drawn in, `None` for the price pane.
-    DrawingCreated { kind: DrawingKind, points: Vec<Anchor>, pane: Option<Group> },
+    DrawingCreated { kind: DrawingKind, points: Vec<Anchor>, pane: Option<PaneKey> },
+    /// A tool that reads the candles (a position, an anchored VWAP, a volume
+    /// profile, a bars pattern) was started in an indicator's pane: nothing is
+    /// drawn, and the page says it goes on the price pane.
+    CandlesOnly(DrawingKind),
     SelectionChanged(Option<i64>),
     DeleteRequested(i64),
     /// Moved or reshaped by hand; the page saves its new anchors.
@@ -306,23 +313,30 @@ pub struct StudyMeta {
     pub hidden: bool,
     /// `(studyId:lineKey, label, colour, width)` as they draw now, the reader's
     /// style applied. A width of 0 is not stroked: it only carries values for
-    /// the legend and the axis.
-    pub lines: Vec<(String, String, Color, f32)>,
+    /// the legend and the axis. Last, what it draws as by its own (`plots::PlotType`'s code), 0 where
+    /// it has no choice of type: a level, a tag, a line drawn as nothing.
+    pub lines: Vec<(String, String, Color, f32, u8)>,
+    /// A script's fills: `(studyId:fillKey, what it shades between, colour)`, each with a row to turn it off or colour it.
+    pub fills: Vec<(String, String, Color)>,
     pub stats: Vec<(String, String)>,
+}
+
+/// What a line draws as by its own, as a plot type: None where it has no choice of one.
+fn own_type(line: &tradoor_core::studies::StudyLine) -> Option<PlotType> {
+    match (line.kind, line.style) {
+        (LineType::Histogram, _) => Some(PlotType::Columns),
+        _ if line.level => None,
+        (LineType::Line, LineStyle::None | LineStyle::Tag) => None,
+        _ if line.dots => Some(PlotType::Circles),
+        _ if line.area => Some(PlotType::AreaBreaks),
+        (LineType::Line, LineStyle::Step) => Some(PlotType::StepBreaks),
+        (LineType::Line, _) => Some(PlotType::LineBreaks),
+    }
 }
 
 /// The exchanges' marks as the page numbers them (web/src/lib/mark-order.ts MARK_ORDER): a script's
 /// line named after one wears its mark on the axis.
 const MARK_NAMES: [&str; 26] = ["binance", "bybit", "okx", "bitget", "gate", "htx", "bitfinex", "aster", "lighter", "kraken", "deribit", "hyperliquid", "coinbase", "bitstamp", "bingx", "blofin", "bitunix", "upbit", "bithumb", "kucoin", "cryptocom", "hashkey", "mexc", "woofi", "nado", "poloniex"];
-
-/// A line through `points` in its pattern.
-fn stroke(f: &mut Frame, points: &[(f32, f32)], width: f32, color: Color, pattern: Pattern) {
-    match pattern {
-        Pattern::Solid => f.polyline(points, width, color),
-        Pattern::Dashed => f.dashed_polyline(points, width, color, 6.0, 4.0),
-        Pattern::Dotted => f.dashed_polyline(points, width, color, width.max(1.5), 3.0),
-    }
-}
 
 /// The shade between two lines over one bar's stretch, from `u0` and `l0` to `u1` and `l1`:
 /// where they cross on the way, two triangles meeting there, so none of it is shaded twice.
@@ -469,11 +483,13 @@ struct PlotStyle {
     width: Option<f32>,
     off: bool,
     pattern: Option<Pattern>,
+    /// What the reader picked to draw it as, where not its own.
+    kind: Option<PlotType>,
     number: Option<f64>,
 }
 
 impl Styles {
-    /// `owner/plot=colour,width,off,pattern` or `owner/plot=number`, by `;`. What does
+    /// `owner/plot=colour,width,off,pattern,type` (`plots::PlotType`'s code) or `owner/plot=number`, by `;`. What does
     /// not read is left at its default: a setting from a newer page must not
     /// break an older engine.
     fn parse(raw: &str) -> Self {
@@ -491,6 +507,7 @@ impl Styles {
                         Some("2") => Some(Pattern::Dotted),
                         _ => None,
                     },
+                    kind: parts.next().and_then(PlotType::from_code),
                     number: None,
                 },
                 None => PlotStyle { number: tradoor_core::format::parse_number(first).filter(|n| n.is_finite()), ..PlotStyle::default() },
@@ -816,6 +833,8 @@ pub struct Chart {
     /// A tap showed the crosshair on a touch screen: it stays until the next tap.
     pinned: bool,
     placed: Vec<Anchor>,
+    /// Where on the screen each of a brush stroke's `placed` points was taken, for thinning it when done.
+    brush_px: Vec<(f32, f32)>,
     draft: Option<DrawingShape>,
     /// The pane the drawing being placed is in: its first anchor's.
     draw_pane: usize,
@@ -916,6 +935,7 @@ impl Chart {
             selected_alert: None,
             tool: None,
             placed: Vec::new(),
+            brush_px: Vec::new(),
             draw_pane: 0,
             draft: None,
             events: Vec::new(),
@@ -1317,6 +1337,7 @@ impl Chart {
                         bar_rgba: bar_rgba.map(moved_colours),
                         dots: style == 4,
                         area: style == 5,
+                        level: *kind == "level",
                     };
                     study.lines.push(line);
                 }
@@ -1349,6 +1370,7 @@ impl Chart {
                         bar_rgba: None,
                         dots: false,
                         area: false,
+                        level: false,
                     });
                 }
                 ["fill", upper, lower, color, rest @ ..] => {
@@ -2660,7 +2682,7 @@ impl Chart {
 
     /// Whether a study in this pane draws a histogram, shown.
     fn has_histogram(&self, group: Group) -> bool {
-        self.visible_studies().any(|(_, s)| self.pane_group(s) == group && s.lines.iter().any(|l| l.kind == LineType::Histogram && !self.styles.of(&s.id, l.key).off))
+        self.visible_studies().any(|(_, s)| self.pane_group(s) == group && s.lines.iter().any(|l| self.on_zero(&s.id, l, group) && !self.styles.of(&s.id, l.key).off))
     }
 
     /// Whether a script in this pane asks for `clipspikes`.
@@ -2838,7 +2860,7 @@ impl Chart {
             let mut keep = |v: f64| if clip { own.push(v) } else { take(v) };
             for line in study.lines.iter().filter(|l| !self.styles.of(&study.id, l.key).off) {
                 series(&line.values, &mut keep);
-                if line.kind == LineType::Histogram {
+                if self.on_zero(&study.id, line, group) {
                     keep(0.0);
                 }
             }
@@ -3041,6 +3063,39 @@ impl Chart {
             .or_else(|| line.rgba.map(|c| self.ink(c)))
             .or_else(|| line.color.and_then(|c| self.named_color(c)))
             .unwrap_or(self.theme.study_palette[(study_index + line_index) % self.theme.study_palette.len()])
+    }
+
+    /// The type the reader picked for a line, where it is not the line's own: None draws it as its study has it.
+    fn picked_type(&self, owner: &str, line: &tradoor_core::studies::StudyLine) -> Option<PlotType> {
+        let own = own_type(line)?;
+        self.styles.of(owner, line.key).kind.filter(|k| *k != own)
+    }
+
+    /// Whether a line stands as bars on 0, so its pane's range holds 0: a histogram, or a line made
+    /// columns or a histogram. Not on the price pane, where 0 would squeeze the candles to nothing.
+    fn on_zero(&self, owner: &str, line: &tradoor_core::studies::StudyLine, group: Group) -> bool {
+        match self.picked_type(owner, line) {
+            Some(k) => k.is_bars() && group != Group::Price,
+            None => line.kind == LineType::Histogram,
+        }
+    }
+
+    /// A fill's row on the Style tab: the plots it shades between.
+    fn fill_label(&self, study: &ComputedStudy, fill: &StudyFill) -> String {
+        let name = |key: &str| study.lines.iter().find(|l| l.key == key).map_or_else(|| key.to_string(), |l| l.label.clone());
+        format!("Fill: {} to {}", name(fill.upper), name(fill.lower))
+    }
+
+    /// A fill's colour as it shades now: the reader's, else the script's (its newest bar's, bar by bar).
+    fn fill_color(&self, study: &ComputedStudy, fill: &StudyFill) -> Color {
+        if let Some(c) = self.styles.of(&study.id, fill.key).color {
+            return c;
+        }
+        let script = match fill.bar_rgba.as_deref() {
+            Some(bars) => bars.iter().rev().copied().find(|c| *c != 0).unwrap_or(0),
+            None => fill.rgba,
+        };
+        if script != 0 { self.ink(script).shade() } else { self.named_color(fill.color).unwrap_or(self.theme.text) }
     }
 
     /// The colour a line's legend value and axis tag are shown in: what it is
@@ -3438,7 +3493,21 @@ impl Chart {
                 let floor = price.plot.bottom() - price.plot.h * self.overlays().iter().map(|o| o.1).sum::<f32>();
                 let (top, h) = (floor - price.plot.h * share, price.plot.h * share);
                 let (up, down) = (self.styles.color("volume", "up", t.study_up.with_alpha(t.volume_alpha)), self.styles.color("volume", "down", t.study_down.with_alpha(t.volume_alpha)));
-                for i in i0..=i1 {
+                // Drawn as another type where the reader picked one: each bar in its up or down colour still, whole
+                // for a line (a faint line is lost among the candles), as it is for bars.
+                let picked = self.styles.of("volume", "bars");
+                if let Some(ty) = picked.kind.filter(|k| *k != PlotType::Columns) {
+                    let values: Vec<Option<f64>> = (0..=i1).map(|i| self.bar(i).map(|b| b.volume)).collect();
+                    let ink = |i: usize, _: f64| {
+                        let b = self.bar(i)?;
+                        let c = if b.close >= b.open { up } else { down };
+                        Some(if ty.is_bars() { c } else { c.with_alpha(255) }).map(|c| if b.live { c.faded(0x80) } else { c })
+                    };
+                    let (x, y, turned) = (|i: usize| self.time.x(i as f64) as f32, |v: f64| top + h * (1.0 - (v / max_vol) as f32), |_: usize| false);
+                    let plotting = crate::plots::Plotting { x: &x, y: &y, ink: &ink, turned: &turned, base: floor, body: body / 0.7, width: picked.width.unwrap_or(1.5), pattern: picked.pattern.unwrap_or(Pattern::Solid), cut: None };
+                    crate::plots::paint(f, ty, &values, i0, i1, &plotting);
+                }
+                for i in (i0..=i1).filter(|_| picked.kind.is_none_or(|k| k == PlotType::Columns)) {
                     let Some(b) = self.bar(i) else { continue };
                     let y = top + h * (1.0 - (b.volume / max_vol) as f32);
                     let base = if b.close >= b.open { up } else { down };
@@ -3603,6 +3672,11 @@ impl Chart {
             let mut tags = Vec::new();
             for (li, line) in study.lines.iter().enumerate() {
                 let own = self.styles.of(&study.id, line.key);
+                // Drawn as the reader picked: a line as columns, a histogram as a line.
+                if let Some(ty) = self.picked_type(&study.id, line).filter(|_| !own.off) {
+                    self.paint_typed(f, pane, study, line, (index, li), ty, (i0, far), body);
+                    continue;
+                }
                 match (line.kind, line.style) {
                     _ if own.off => {}
                     (LineType::Histogram, _) => {
@@ -4425,6 +4499,44 @@ impl Chart {
         }
     }
 
+    /// A histogram's colours above 0 and below: the one it is given, else the theme's up and down as the reader set them.
+    fn histogram_inks(&self, owner: &str, color: Option<Color>) -> (Color, Color) {
+        match color {
+            Some(c) => (c.with_alpha(0x99), c.with_alpha(0x99)),
+            None => (self.styles.color(owner, "histogram", self.theme.study_up.with_alpha(0x80)), self.styles.color(owner, "histogramDown", self.theme.study_down.with_alpha(0x80))),
+        }
+    }
+
+    /// A study's line drawn as the type the reader picked for it (`plots::paint`), in the colours it has:
+    /// bar by bar where its study colours it so, a histogram's above 0 and below.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_typed(&self, f: &mut Frame, pane: &PaneView, study: &ComputedStudy, line: &tradoor_core::studies::StudyLine, (index, li): (usize, usize), ty: PlotType, (i0, i1): (usize, usize), body: f32) {
+        let own = self.styles.of(&study.id, line.key);
+        let scale = &pane.scale;
+        let bars = line.bar_rgba.as_deref().filter(|_| own.color.is_none());
+        let histogram = line.kind == LineType::Histogram;
+        // A formula's histogram in the colour it names; `upcolor` and `downcolor` (1 and 2) as none, the theme's own.
+        let named = (histogram && study.kind == StudyKind::Formula).then(|| own.color.or_else(|| line.rgba.filter(|c| *c > 2).map(|c| self.ink(c))).or_else(|| line.color.and_then(Color::parse))).flatten();
+        let (above, below) = self.histogram_inks(&study.id, named);
+        let color = self.line_color(&study.id, line, index, li);
+        let ink = |i: usize, v: f64| -> Option<Color> {
+            match bars.and_then(|b| b.get(i).copied()) {
+                Some(0) => None,
+                Some(1) if histogram => Some(above),
+                Some(2) if histogram => Some(below),
+                Some(c) => Some(self.ink(c)),
+                None if !histogram => Some(color),
+                None => Some(if v >= 0.0 { above } else { below }),
+            }
+        };
+        let zero = scale.y(0.0) as f32;
+        let base = if zero.is_finite() { zero.clamp(pane.plot.y - 1.0, pane.plot.bottom() + 1.0) } else { pane.plot.bottom() };
+        let cut = study.art.as_ref().is_some_and(|a| a.clip && !scale.invert).then(|| (scale.untransform(scale.range.0), scale.untransform(scale.range.1)));
+        let (x, y, turned) = (|i: usize| self.time.x(i as f64) as f32, |v: f64| scale.y(v) as f32, |i: usize| self.turned(line.style, i));
+        let plotting = crate::plots::Plotting { x: &x, y: &y, ink: &ink, turned: &turned, base, body, width: own.width.unwrap_or(line.width), pattern: own.pattern.unwrap_or(line.pattern), cut };
+        crate::plots::paint(f, ty, &line.values, i0, i1, &plotting);
+    }
+
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
@@ -4432,10 +4544,7 @@ impl Chart {
     fn paint_histogram(&self, f: &mut Frame, scale: &PriceScale, values: &[Option<f64>], i0: usize, i1: usize, body: f32, owner: &str, color: Option<Color>, bars: Option<&[u32]>, cut: Option<(f64, f64)>) {
         let zero = scale.y(0.0) as f32;
         let w = (body * 0.7).max(1.0 / f.dpr);
-        let (above, below) = match color {
-            Some(c) => (c.with_alpha(0x99), c.with_alpha(0x99)),
-            None => (self.styles.color(owner, "histogram", self.theme.study_up.with_alpha(0x80)), self.styles.color(owner, "histogramDown", self.theme.study_down.with_alpha(0x80))),
-        };
+        let (above, below) = self.histogram_inks(owner, color);
         for (i, v) in values.iter().enumerate().take(i1.saturating_add(1)).skip(i0) {
             let Some(v) = *v else { continue };
             let y = scale.y(v) as f32;
@@ -4470,17 +4579,25 @@ impl Chart {
         Some(if longer && held { logical.floor() } else { logical })
     }
 
-    /// The pane a drawing stands in, when it is on the chart: its study's, gone with it.
+    /// The pane a drawing stands in, when it is on the chart: its study's or its
+    /// script's, gone with it and back when it is.
     fn pane_of(&self, shape: &DrawingShape) -> Option<usize> {
-        match shape.style.pane {
-            None => Some(0),
-            Some(group) => self.panes.iter().position(|p| p.group == group),
-        }
+        let group = match &shape.style.pane {
+            None => return Some(0),
+            Some(PaneKey::Study(group)) => *group,
+            Some(PaneKey::Script(kind)) => self.formulas.iter().find(|s| matches!(s.group, Group::Formula(_)) && s.id.split(':').next() == Some(kind.as_str()))?.group,
+        };
+        self.panes.iter().position(|p| p.group == group && !p.over)
     }
 
-    /// The group a drawing placed in pane `index` is kept by: none for the price pane.
-    fn group_of(&self, index: usize) -> Option<Group> {
-        self.panes.get(index).map(|p| p.group).filter(|_| index > 0)
+    /// The key a drawing placed in pane `index` is kept by: none for the price pane;
+    /// a script's pane by the script, not by its place among the chart's scripts.
+    fn group_of(&self, index: usize) -> Option<PaneKey> {
+        let group = self.panes.get(index).filter(|p| index > 0 && !p.over)?.group;
+        match group {
+            Group::Formula(_) => self.formulas.iter().find(|s| s.group == group).and_then(|s| s.id.split(':').next()).and_then(PaneKey::parse),
+            _ => Some(PaneKey::Study(group)),
+        }
     }
 
     fn created(&mut self, kind: DrawingKind, points: Vec<Anchor>) {
@@ -4513,7 +4630,7 @@ impl Chart {
         // A lower pane's values read to two places, as its axis has them.
         let precision = if index == 0 { self.precision() } else { 2 };
         // A fill's arrow at its bar: a little under the low, or over the high, whatever its price.
-        if shape.style.at_bar && matches!(shape.kind, DrawingKind::MarkUp | DrawingKind::MarkDown) {
+        if shape.style.at_bar && index == 0 && matches!(shape.kind, DrawingKind::MarkUp | DrawingKind::MarkDown) {
             let bar = shape.points.first().and_then(|a| self.drawing_logical(shape, a.time)).and_then(|l| self.bar(l.round().max(0.0) as usize));
             if let (Some(b), Some(p)) = (bar, points.first_mut()) {
                 p.1 = if shape.kind == DrawingKind::MarkUp { pane.scale.y(b.low) as f32 + 4.0 } else { pane.scale.y(b.high) as f32 - 4.0 };
@@ -4795,8 +4912,9 @@ impl Chart {
                     lines: lines
                         .iter()
                         .enumerate()
-                        .map(|(li, l)| (format!("{}:{}", s.id, l.key), l.label.clone(), self.line_color(&s.id, l, index, li), if l.style == LineStyle::None { 0.0 } else { self.styles.of(&s.id, l.key).width.unwrap_or(l.width) }))
+                        .map(|(li, l)| (format!("{}:{}", s.id, l.key), l.label.clone(), self.line_color(&s.id, l, index, li), if l.style == LineStyle::None { 0.0 } else { self.styles.of(&s.id, l.key).width.unwrap_or(l.width) }, own_type(l).map_or(0, PlotType::code)))
                         .collect(),
+                    fills: Vec::new(),
                     stats: s.stats.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
                 }
             })
@@ -4813,7 +4931,8 @@ impl Chart {
                 label: s.label.clone(),
                 group: s.group.as_str(),
                 hidden,
-                lines: s.lines.iter().enumerate().map(|(li, l)| (format!("{}:{}", s.id, l.key), l.label.clone(), self.shown_color(&s.id, l, index, li), self.styles.of(&s.id, l.key).width.unwrap_or(l.width))).collect(),
+                lines: s.lines.iter().enumerate().map(|(li, l)| (format!("{}:{}", s.id, l.key), l.label.clone(), self.shown_color(&s.id, l, index, li), self.styles.of(&s.id, l.key).width.unwrap_or(l.width), own_type(l).map_or(0, PlotType::code))).collect(),
+                fills: s.fills.iter().map(|fill| (format!("{}:{}", s.id, fill.key), self.fill_label(s, fill), self.fill_color(s, fill))).collect(),
                 stats: s.stats.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
             });
         }
@@ -4865,9 +4984,19 @@ impl Chart {
     fn point_in(&self, pane: usize, x: f32, y: f32) -> Option<Anchor> {
         let raw = self.anchor_in(pane, x, y)?;
         let magnet = self.magnet_now();
-        // A lower pane has no candles to hold on to.
-        if magnet == Magnet::Off || pane > 0 {
+        if magnet == Magnet::Off {
             return Some(raw);
+        }
+        // A lower pane has no candles to hold on to: its indicator's values at the bar instead.
+        if pane > 0 {
+            let view = self.panes.get(pane)?;
+            let slot = self.time.logical(f64::from(x)).round();
+            let i = slot.max(0.0) as usize;
+            let Some(bar) = self.bar(i).filter(|_| slot >= 0.0) else { return Some(raw) };
+            let distance = |v: f64| (view.scale.y(v) as f32 - y).abs();
+            let values = self.studies.iter().chain(&self.formulas).filter(|s| s.group == view.group).flat_map(|s| s.lines.iter().filter_map(|l| l.values.get(i).copied().flatten()));
+            let Some(nearest) = values.filter(|v| v.is_finite()).min_by(|a, b| distance(*a).total_cmp(&distance(*b))) else { return Some(raw) };
+            return Some(if magnet == Magnet::Strong || distance(nearest) <= MAGNET_PX { Anchor { time: bar.time as f64, price: nearest } } else { raw });
         }
         let pane = self.panes.first()?;
         let scale = 10f64.powi(self.precision() as i32);
@@ -5187,6 +5316,7 @@ impl Chart {
                 if (x - last.0).hypot(y - last.1) >= BRUSH_SAMPLE && self.placed.len() < MAX_POINTS {
                     if let Some(a) = self.anchor_at(x, y) {
                         self.placed.push(a);
+                        self.brush_px.push((x, y));
                         self.draft_with(DrawingKind::Brush, None);
                         self.drag = Drag::Brush { last: (x, y) };
                     }
@@ -5237,6 +5367,7 @@ impl Chart {
                 match self.anchor_at(x, y) {
                     Some(a) => {
                         self.placed = vec![a];
+                        self.brush_px = vec![(x, y)];
                         self.draft_with(DrawingKind::Brush, None);
                         Drag::Brush { last: (x, y) }
                     }
@@ -5260,6 +5391,11 @@ impl Chart {
                 } else {
                     Drag::Press { start: (x, y), last_x: x, last_y: y, pane: p, panning: false, price_pan: false }
                 }
+            }
+            // A tool that reads the candles, started in an indicator's pane: said, not drawn.
+            Zone::Plot(p) if p > 0 && self.placed.is_empty() && self.tool.is_some_and(|t| t.on_candles()) => {
+                self.events.extend(self.tool.map(Event::CandlesOnly));
+                Drag::None
             }
             // With a tool armed, a drag places its anchors in one gesture, in the pane it starts in.
             Zone::Plot(p) if !matches!(self.tool, Some(DrawingKind::Text | DrawingKind::Path | DrawingKind::Long | DrawingKind::Short)) => {
@@ -5320,8 +5456,14 @@ impl Chart {
                 }
             },
             Drag::Brush { .. } => {
-                let points = std::mem::take(&mut self.placed);
+                let mut points = std::mem::take(&mut self.placed);
+                let px = std::mem::take(&mut self.brush_px);
                 self.draft = None;
+                // Kept with only the points that shape it: none it drawn more than half a
+                // pixel from where it was. Those kept are where the hand put them.
+                if px.len() == points.len() {
+                    points = crate::freehand::thin(&px, BRUSH_THIN).into_iter().map(|i| points[i]).collect();
+                }
                 // A press with no movement is a dot, not a stroke.
                 if points.len() >= DrawingKind::Brush.arity() {
                     self.created(DrawingKind::Brush, points);
@@ -5470,8 +5612,11 @@ impl Chart {
             Some(DrawingKind::Brush) => {}
             Some(tool) => {
                 let Zone::Plot(p) = zone else { return };
-                // A position is priced: on the candles only.
-                if tool.is_position() && p > 0 {
+                // A position is priced, a VWAP or a profile reads the candles: on the price pane only.
+                if tool.on_candles() && p > 0 {
+                    if self.placed.is_empty() {
+                        self.events.push(Event::CandlesOnly(tool));
+                    }
                     return;
                 }
                 if self.placed.is_empty() {
@@ -8682,7 +8827,7 @@ mod tests {
         c.pointer_move(420.0, top);
         c.pointer_up(420.0, top);
         let Some(Event::DrawingCreated { kind: DrawingKind::Trendline, points, pane }) = c.take_events().into_iter().find(|e| matches!(e, Event::DrawingCreated { .. })) else { panic!("drawn") };
-        assert_eq!(pane, Some(Group::Pct));
+        assert_eq!(pane, Some(PaneKey::Study(Group::Pct)));
         let value = |y: f32| rsi.scale.price(f64::from(y));
         assert!((points[0].price - value(bottom)).abs() < 1e-6 && (points[1].price - value(top)).abs() < 1e-6, "its values, not prices");
 
@@ -8711,7 +8856,7 @@ mod tests {
             c.pointer_move(200.0 + i as f32 * 5.0, bottom - i as f32);
         }
         c.pointer_up(300.0, bottom - 20.0);
-        assert!(c.take_events().iter().any(|e| matches!(e, Event::DrawingCreated { kind: DrawingKind::Brush, pane: Some(Group::Pct), .. })));
+        assert!(c.take_events().iter().any(|e| matches!(e, Event::DrawingCreated { kind: DrawingKind::Brush, pane: Some(PaneKey::Study(Group::Pct)), .. })));
         c.set_tool(Some(DrawingKind::Long));
         c.pointer_down(300.0, bottom, 0);
         c.pointer_up(300.0, bottom);
@@ -8721,6 +8866,107 @@ mod tests {
         c.set_studies("");
         c.render(1_800_000_000_000);
         assert!(c.place(&c.drawings[0], false).is_none());
+    }
+
+    #[test]
+    fn drawings_go_in_a_script_pane_kept_by_the_script() {
+        let mut c = chart();
+        let n = c.candles.len();
+        // A line from 20 to 80 and back, in a pane of its own, after an overlay script.
+        let values: Vec<f64> = (0..n).map(|i| 20.0 + 60.0 * ((i % 40) as f64 / 40.0)).collect();
+        let own = "pane\t1\nplot\tline\t-\t15\t0\t0\t0\tRSI\n";
+        c.set_formula("fx-over:1", "Over", "pane\t0\nplot\tline\t-\t15\t0\t0\t0\tA\n", &vec![100.0; n], false);
+        c.set_formula("fx-tradoor.rsiribbon:14:2", "RSI Ribbon", own, &values, false);
+        c.render(1_800_000_000_000);
+        let index = c.panes.iter().position(|p| p.group == Group::Formula(1)).expect("its pane");
+        let pane = c.panes[index];
+        let (top, bottom) = (pane.plot.y + pane.plot.h * 0.2, pane.plot.y + pane.plot.h * 0.8);
+
+        // A line drawn across it is the script's, on its values.
+        c.set_tool(Some(DrawingKind::Trendline));
+        c.pointer_down(300.0, bottom, 0);
+        c.pointer_move(360.0, (top + bottom) / 2.0);
+        c.pointer_move(420.0, top);
+        c.pointer_up(420.0, top);
+        let Some(Event::DrawingCreated { points, pane: key, .. }) = c.take_events().into_iter().find(|e| matches!(e, Event::DrawingCreated { .. })) else { panic!("drawn") };
+        assert_eq!(key, Some(PaneKey::Script("fx-tradoor.rsiribbon".into())), "by the script, not its settings or place");
+        assert!((points[0].price - pane.scale.price(f64::from(bottom))).abs() < 1e-6);
+        // A horizontal line clicked there likewise.
+        c.set_tool(Some(DrawingKind::Horizontal));
+        click(&mut c, 500.0, top);
+        assert!(c.take_events().iter().any(|e| matches!(e, Event::DrawingCreated { kind: DrawingKind::Horizontal, pane: Some(PaneKey::Script(k)), .. } if k == "fx-tradoor.rsiribbon")));
+
+        // Kept, as the page saves it, it stands in that pane and is picked and dragged there.
+        let mut shape = DrawingShape::new(Some(9), DrawingKind::Trendline, points.clone());
+        shape.style.set("pane", key.as_ref().unwrap().as_str());
+        c.set_drawings(vec![shape]);
+        c.render(1_800_000_000_000);
+        let placed = c.place(&c.drawings[0], false).expect("placed");
+        assert_eq!(placed.plot, pane.plot);
+        assert!((placed.points[0].1 - bottom).abs() < 0.5 && (placed.points[1].1 - top).abs() < 0.5);
+        let middle = ((placed.points[0].0 + placed.points[1].0) / 2.0, (placed.points[0].1 + placed.points[1].1) / 2.0);
+        c.set_tool(None);
+        click(&mut c, middle.0, middle.1);
+        assert_eq!(c.selected, Some(9), "picked on its line");
+        c.take_events();
+        c.pointer_down(middle.0, middle.1, 0);
+        c.pointer_move(middle.0 + 20.0, middle.1 + 10.0);
+        c.pointer_up(middle.0 + 20.0, middle.1 + 10.0);
+        let Some(Event::DrawingChanged { id: 9, points: moved }) = c.take_events().into_iter().find(|e| matches!(e, Event::DrawingChanged { .. })) else { panic!("dragged") };
+        let dv = pane.scale.price(f64::from(middle.1 + 10.0)) - pane.scale.price(f64::from(middle.1));
+        assert!((moved[0].price - points[0].price - dv).abs() < 0.5, "moved on the pane's values");
+
+        // The overlay gone and the script's settings changed: its pane moved among the scripts, the drawing with it.
+        c.keep_formulas("fx-tradoor.rsiribbon:14:2");
+        c.set_formula("fx-tradoor.rsiribbon:21:2", "RSI Ribbon", own, &values, false);
+        c.keep_formulas("fx-tradoor.rsiribbon:21:2");
+        c.render(1_800_000_000_000);
+        let now = *c.panes.iter().find(|p| matches!(p.group, Group::Formula(_))).expect("its pane");
+        assert_eq!(c.place(&c.drawings[0], false).expect("still placed").plot, now.plot);
+        // The script removed, its drawing is hidden, not on the candles; back with it.
+        c.keep_formulas("");
+        c.render(1_800_000_000_000);
+        assert!(c.place(&c.drawings[0], false).is_none());
+        c.set_formula("fx-tradoor.rsiribbon:21:2", "RSI Ribbon", own, &values, false);
+        c.render(1_800_000_000_000);
+        assert!(c.place(&c.drawings[0], false).is_some());
+
+        // The magnet holds to the script's value at the bar, not to a candle.
+        let x = c.time.x(300.0) as f32;
+        let at = c.panes.iter().position(|p| matches!(p.group, Group::Formula(_))).unwrap();
+        let v = values[300];
+        let y = c.panes[at].scale.y(v) as f32;
+        c.set_magnet(Magnet::Weak);
+        assert!((c.point_in(at, x, y + 3.0).unwrap().price - v).abs() < 1e-9, "held to the line");
+        assert_ne!(c.point_in(at, x, y + 40.0).unwrap().price, v, "a weak magnet lets go further off");
+        c.set_magnet(Magnet::Off);
+        assert_ne!(c.point_in(at, x, y + 3.0).unwrap().price, v);
+
+        // A tool that reads the candles is not drawn there, and says so.
+        for tool in [DrawingKind::AnchoredVwap, DrawingKind::Long, DrawingKind::VolumeProfile] {
+            c.set_tool(Some(tool));
+            c.pointer_down(300.0, (top + bottom) / 2.0, 0);
+            c.pointer_move(360.0, top);
+            c.pointer_up(360.0, top);
+            let events = c.take_events();
+            assert!(events.contains(&Event::CandlesOnly(tool)), "{tool:?}");
+            assert!(!events.iter().any(|e| matches!(e, Event::DrawingCreated { .. })), "{tool:?}");
+        }
+    }
+
+    #[test]
+    fn pane_keys_read_as_saved() {
+        assert_eq!(PaneKey::parse("pct"), Some(PaneKey::Study(Group::Pct)));
+        assert_eq!(PaneKey::parse("vol"), Some(PaneKey::Study(Group::Volume)));
+        assert_eq!(PaneKey::parse("fx-tradoor.trendstrength"), Some(PaneKey::Script("fx-tradoor.trendstrength".into())));
+        // An older drawing's `fx0` (a script's place, which moves) or `price` is the price pane's, as it was.
+        for old in ["fx0", "price", "", "fx-", "fx-a b", "fx-<x>", "rsi"] {
+            assert_eq!(PaneKey::parse(old), None, "{old}");
+        }
+        assert_eq!(PaneKey::parse(&format!("fx-{}", "a".repeat(drawings::PANE_KEY_MAX))), None, "bounded");
+        let mut style = DrawingStyle::default();
+        style.set("pane", "fx-abc123");
+        assert_eq!(style.pane.as_ref().map(PaneKey::as_str), Some("fx-abc123"));
     }
 
     #[test]
@@ -8862,7 +9108,55 @@ mod tests {
             c.pointer_move(100.0 + i as f32 * 5.0, 100.0 + i as f32);
         }
         c.pointer_up(200.0, 120.0);
-        assert!(matches!(&c.take_events()[0], Event::DrawingCreated { kind: DrawingKind::Brush, points, .. } if points.len() > 10));
+        // A straight stroke is kept as its two ends, where the hand put them.
+        let (start, end) = (c.anchor_in(0, 100.0, 100.0).unwrap(), c.anchor_in(0, 195.0, 119.0).unwrap());
+        assert!(matches!(&c.take_events()[0], Event::DrawingCreated { kind: DrawingKind::Brush, points, .. } if points == &vec![start, end]), "kept as its ends");
+    }
+
+    #[test]
+    fn a_brush_stroke_is_drawn_smooth_unless_turned_off() {
+        let mut c = chart();
+        c.set_tool(Some(DrawingKind::Brush));
+        // A level stroke, the hand 1.5px above and below it by turns.
+        let at = |i: usize| (100.0 + i as f32 * 4.0, 150.0 + if i % 2 == 0 { 1.5 } else { -1.5 });
+        c.pointer_down(at(0).0, at(0).1, 0);
+        for i in 1..60 {
+            c.pointer_move(at(i).0, at(i).1);
+        }
+        c.pointer_up(at(59).0, at(59).1);
+        let Event::DrawingCreated { points, .. } = c.take_events().remove(0) else { panic!("no stroke") };
+        let mut shape = DrawingShape { id: Some(1), kind: DrawingKind::Brush, points, label: None, style: DrawingStyle::from_pairs([("color", "#ff00ff")]), timeframe: None };
+        let mut drawn = |shape: &DrawingShape| {
+            c.set_drawings(vec![shape.clone()]);
+            let f = c.render(0);
+            f.positions.chunks(2).zip(f.colors.chunks(4)).filter(|(_, k)| k == &[255, 0, 255, 255]).map(|(p, _)| (p[0], p[1])).collect::<Vec<_>>()
+        };
+        let smooth = drawn(&shape);
+        shape.style.smooth = Some(false);
+        let raw = drawn(&shape);
+        assert!(!smooth.is_empty() && !raw.is_empty());
+        // Away from its ends: raw, its edges zig-zag with the hand; smooth, they run level, half its width off.
+        let off = |pts: &[(f32, f32)]| pts.iter().filter(|p| p.0 > 120.0 && p.0 < 320.0).map(|p| (p.1 - 150.0).abs()).fold(0.0f32, f32::max);
+        assert!(off(&smooth) < 1.4 && off(&raw) > 2.2, "smooth strays {} from its middle, raw {}", off(&smooth), off(&raw));
+    }
+
+    #[test]
+    fn a_brush_stroke_is_kept_thinned_to_its_shape() {
+        let mut c = chart();
+        c.set_tool(Some(DrawingKind::Brush));
+        let at = |i: usize| (100.0 + i as f32 * 4.0, 150.0 + 30.0 * (i as f32 / 6.0).sin() + if i % 2 == 0 { 0.3 } else { -0.3 });
+        c.pointer_down(at(0).0, at(0).1, 0);
+        let mut drawn = vec![c.anchor_in(0, at(0).0, at(0).1).unwrap()];
+        for i in 1..80 {
+            c.pointer_move(at(i).0, at(i).1);
+            drawn.push(c.anchor_in(0, at(i).0, at(i).1).unwrap());
+        }
+        c.pointer_up(at(79).0, at(79).1);
+        let Event::DrawingCreated { kind: DrawingKind::Brush, points, .. } = &c.take_events()[0] else { panic!("no stroke") };
+        assert!(points.len() > 8 && points.len() < 60, "{} of 80 kept", points.len());
+        assert_eq!((points[0], *points.last().unwrap()), (drawn[0], drawn[79]), "its ends kept");
+        // Each kept point is one the hand put down, exactly.
+        assert!(points.iter().all(|p| drawn.contains(p)));
     }
 
     #[test]
@@ -9540,5 +9834,115 @@ mod tests {
         c.set_tool(Some(DrawingKind::Horizontal));
         c.pointer_down(300.0, top, 0);
         assert!(!matches!(c.drag, Drag::Table { .. }));
+    }
+
+    #[test]
+    fn a_plot_type_is_read_from_the_fifth_field_and_older_styles_read_as_before() {
+        assert_eq!(Styles::parse("fx-a/p0=,,,,7").of("fx-a", "p0").kind, Some(PlotType::Columns));
+        assert_eq!(Styles::parse("fx-a/p0=#ff0000,2,1,1,3").of("fx-a", "p0"), PlotStyle { color: Color::parse("#ff0000"), width: Some(2.0), off: true, pattern: Some(Pattern::Dashed), kind: Some(PlotType::Step), number: None });
+        // Saved before there were types: as they were, the plot's own type.
+        let old = Styles::parse("rsi:14/rsi=#ff0000,2,,1;ema:20/ema=#00ff00,1.5");
+        assert_eq!(old.of("rsi:14", "rsi").kind, None);
+        assert_eq!(old.of("rsi:14", "rsi").pattern, Some(Pattern::Dashed));
+        assert_eq!(old.of("ema:20", "ema").width, Some(1.5));
+        // A type from a newer page this engine does not know: its own.
+        assert_eq!(Styles::parse("a/b=,,,,99").of("a", "b").kind, None);
+    }
+
+    /// A script in a pane of its own with one line of `values` in `ink` (`plot(…)`, `style` its own: 0 a line, 5 an area), styled as `styles`.
+    fn typed(c: &mut Chart, values: &[f64], ink: u32, kind: &str, style: u8, styles: &str) -> (PaneView, Frame) {
+        c.set_formula("fx-t", "T", &format!("pane\t1\nplot\t{kind}\t{ink}\t20\t{style}\t0\t0\tT\n"), values, false);
+        c.set_styles(styles);
+        let frame = c.render(1_800_000_000_000).clone();
+        (*c.panes.iter().find(|p| matches!(p.group, Group::Formula(_))).expect("its pane"), frame)
+    }
+
+    #[test]
+    fn a_line_picked_as_columns_stands_on_zero_and_left_alone_draws_as_before() {
+        let mut c = chart();
+        let n = c.candles().len();
+        const INK: u32 = 0x1a2b_3cff;
+        let values: Vec<f64> = (0..n).map(|i| 50.0 + (i % 7) as f64).collect();
+        let (own, before) = typed(&mut c, &values, INK, "line", 0, "");
+        assert!(own.scale.range.0 > 40.0, "a line's range is its values': {:?}", own.scale.range);
+        // Its own type picked again changes nothing: the plot's own drawing, vertex for vertex.
+        let (_, same) = typed(&mut c, &values, INK, "line", 0, "fx-t/p0=,,,,2");
+        assert_eq!(before.positions, same.positions);
+        let (pane, frame) = typed(&mut c, &values, INK, "line", 0, "fx-t/p0=,,,,7");
+        assert!(pane.scale.range.0 <= 0.0, "columns hold 0 in the range: {:?}", pane.scale.range);
+        let b = bounds(&frame, INK).expect("drawn in its colour");
+        let zero = pane.scale.y(0.0) as f32;
+        assert!((b.3 - zero).abs() <= 1.0, "down to 0 at {zero}: {b:?}");
+        assert!(painted(&frame, Color::rgba(INK)) > painted(&before, Color::rgba(INK)) / 2, "a column a bar");
+    }
+
+    #[test]
+    fn a_histogram_picked_as_a_line_or_an_area_keeps_its_bar_colours() {
+        let mut c = chart();
+        let n = c.candles().len();
+        let (up, down) = (0x11aa_22ff_u32, 0xaa11_22ff_u32);
+        let mut values: Vec<f64> = (0..n).map(|i| 100.0 + (i % 5) as f64 * 10.0).collect();
+        values.extend((0..n).map(|i| f64::from(if i % 2 == 0 { up } else { down })));
+        let meta = "pane\t1\nplot\thistogram\t-\t20\t0\t0\t1\tVolume\n";
+        c.set_formula("fx-v", "V", meta, &values, false);
+        let columns = c.render(1_800_000_000_000).clone();
+        let bars = painted(&columns, Color::rgba(up));
+        assert!(bars > 0);
+        c.set_styles("fx-v/p0=,,,,1");
+        let line = c.render(1_800_000_000_000).clone();
+        assert!(painted(&line, Color::rgba(up)) > 0 && painted(&line, Color::rgba(down)) > 0, "each stretch in its bar's colour");
+        let pane = *c.panes.iter().find(|p| matches!(p.group, Group::Formula(_))).unwrap();
+        assert!(pane.scale.range.0 > 50.0, "a line no longer holds 0: {:?}", pane.scale.range);
+        c.set_styles("fx-v/p0=,,,,5");
+        let area = c.render(1_800_000_000_000).clone();
+        assert!(painted(&area, crate::plots::area_shade(Color::rgba(up))) > 0, "shaded under the line, faint");
+        // The legend and settings still say what it draws as by its own: columns.
+        let meta = c.studies_meta().into_iter().find(|m| m.id == "fx-v").unwrap();
+        assert_eq!(meta.lines[0].4, PlotType::Columns.code());
+    }
+
+    #[test]
+    fn the_settings_learn_each_plot_s_own_type_and_a_script_s_fills() {
+        let mut c = chart();
+        let n = c.candles().len();
+        let values: Vec<f64> = (0..n * 6).map(|i| (i % 9) as f64).collect();
+        let meta = "pane\t1\nplot\tline\t-\t20\t0\t0\t0\tA\nplot\tline\t-\t20\t5\t0\t0\tB\nplot\tline\t-\t20\t4\t0\t0\tDots\nplot\tline\t-\t20\t3\t0\t0\tSteps\nplot\thistogram\t-\t20\t0\t0\t0\tH\nplot\tlevel\t-\t10\t0\t0\t0\tZero\nfill\t0\t1\t522133279\n";
+        c.set_formula("fx-m", "M", meta, &values, false);
+        let m = c.studies_meta().into_iter().find(|m| m.id == "fx-m").unwrap();
+        let codes: Vec<u8> = m.lines.iter().map(|l| l.4).collect();
+        assert_eq!(codes, [2, 6, 9, 4, 7, 0], "line, area, circles, step line (with breaks), columns, a level none");
+        assert_eq!(m.fills.len(), 1);
+        assert_eq!((m.fills[0].0.as_str(), m.fills[0].1.as_str()), ("fx-m:f0", "Fill: A to B"));
+        // Its colour as it shades; the reader's once set.
+        assert_eq!(m.fills[0].2, Color::rgba(522133279).shade());
+        c.set_styles("fx-m/f0=#ff000033,,");
+        assert_eq!(c.studies_meta().into_iter().find(|m| m.id == "fx-m").unwrap().fills[0].2, Color::parse("#ff000033").unwrap());
+        // Off: not shaded at all.
+        let fill = Color::rgba(522133279).shade();
+        c.set_styles("");
+        assert!(painted(&c.render(1_800_000_000_000).clone(), fill) > 0);
+        c.set_styles("fx-m/f0=,,1");
+        assert_eq!(painted(&c.render(1_800_000_000_000).clone(), fill), 0, "a fill turned off shades nothing");
+    }
+
+    #[test]
+    fn the_chart_s_volume_drawn_as_a_line_keeps_its_up_and_down_colours() {
+        let mut c = chart();
+        // The test's candles all close up: the up colour throughout, a picked one to tell it by.
+        let up = Color::rgba(0x12_34_56_80);
+        c.set_styles("volume/up=#12345680,");
+        let bars = c.render(1_800_000_000_000).clone();
+        assert!(painted(&bars, up) > 0, "as bars to start with");
+        c.set_styles("volume/up=#12345680,;volume/bars=,2,,,1");
+        let line = c.render(1_800_000_000_000).clone();
+        assert_eq!(painted(&line, up), 0, "no bars");
+        assert!(painted(&line, up.with_alpha(255)) > 0, "a line in the up colour, whole");
+        c.set_styles("volume/up=#12345680,;volume/bars=,,,,5");
+        assert!(painted(&c.render(1_800_000_000_000).clone(), crate::plots::area_shade(up.with_alpha(255))) > 0, "an area, shaded faint");
+        c.set_styles("volume/up=#12345680,");
+        let bars = c.render(1_800_000_000_000).clone();
+        // Columns are its own: as bars.
+        c.set_styles("volume/up=#12345680,;volume/bars=,,,,7");
+        assert_eq!(c.render(1_800_000_000_000).positions, bars.positions);
     }
 }

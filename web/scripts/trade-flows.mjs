@@ -41,6 +41,9 @@
  *   pane's foot; its Bull Snort and HVE marks under the candles on the price
  *   chart, none in its pane, the pointer on one showing its words.
  *
+ * - Plot types: RSI Ribbon's RSI 1 set to Columns on its Style tab changes its pane and is kept after a
+ *   reload, its fills off leave its lines; Trend Strength's areas as lines; Pocket Pivot Volume's bars as a line.
+ *
  * - Pocket Pivot Volume's Style tab: its seven marks, each its shape and name (HVE, IPO, HVY, HVQ, Bull
  *   Snort, the quarter's and year's lowest), and its five bar colours; Bull Snort's colour changed there
  *   changes its square under the candles; HVQ turned off takes its triangle away; both kept after a reload.
@@ -52,6 +55,11 @@
  *   Bold, is saved so and drawn over the ray at the right edge; a Text
  *   drawing is picked by its words and dragged ~100px (its anchor moves),
  *   and once locked it stays put.
+ * - Brush smooth: a stroke dragged with the pointer jittering ±2px is drawn without kinks, as thick all along,
+ *   no gaps, and saved thinned (fewer points); `--brush-shot FILE` keeps a scribble (curve, zig-zag with an
+ *   arrow, a highlighter crossing itself).
+ * - Draw on panes: a trend line and a horizontal line in RSI Ribbon's, Trend Strength's and RSI's panes, saved
+ *   with the pane's key, still there after a reload, dragged on the pane's values; a position in a pane says why not.
  * - Text wrap: a Text drawing with a long sentence, "Wrap text" on at 160px
  *   on its Style tab, saved so (wrap, wrapW); drawn narrower and in several
  *   lines (a pixel diff against the chart without it), and dragged by a word
@@ -1434,6 +1442,8 @@ async function brushArrows(browser) {
   await page.waitForSelector('.dsettings', { timeout: 4000 });
   const ends = page.locator('.dsettings button[data-tip^="Left end"], .dsettings button[data-tip^="Right end"]');
   check('brush arrows: both ends offered', (await ends.count()) === 2);
+  const smooth = page.locator('.dsettings label.dcheck', { hasText: 'Smooth' }).locator('input');
+  check('brush arrows: "Smooth" offered, on by default', (await smooth.count()) === 1 && (await smooth.isChecked()));
   await page.locator('.dsettings button[data-tip^="Right end"]').click();
   await page.locator('.dsettings footer .dbtn.primary').click();
   await page.waitForTimeout(800);
@@ -1443,6 +1453,127 @@ async function brushArrows(browser) {
   const [ex, ey] = [x0 + 200 - box.x, y0 - 40 - box.y];
   check('brush arrows: a head drawn at the stroke\u2019s end, nowhere else', head.w > 0 && head.w < 40 && Math.abs((head.l + head.r) / 2 - ex) < 20 && Math.abs((head.t + head.b) / 2 - ey) < 20, JSON.stringify({ head, ex, ey }));
   check('brush arrows: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/** A freehand stroke drawn with a shaky hand comes out smooth: a wave dragged with the pointer
+ *  jittering ±2px, its middle runs without kinks (column to column), it is as thick all along,
+ *  with no gaps; saved with fewer points than the pointer gave. A scribble (a slow curve, a
+ *  zig-zag ending in an arrow, a highlighter crossing itself) kept with `--brush-shot FILE`. */
+async function brushSmooth(browser) {
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { type: 'chart' }, async (path, body) => store.answer(path, body), undefined, store.before);
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const box = await canvas.boundingBox();
+  const away = async () => {
+    await page.mouse.click(box.x + 30, box.y + box.height - 60);
+    await page.mouse.move(box.x + box.width / 2, box.y - 40);
+    await page.waitForTimeout(400);
+  };
+  let seed = 7;
+  const jitter = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648 - 0.5) * 4;
+  /** One stroke with the brush through `pts` (page pixels). */
+  const stroke = async (pts) => {
+    await page.mouse.click(box.x + 30, box.y + box.height - 60);
+    await page.keyboard.press('Alt+KeyB');
+    await page.mouse.move(pts[0][0], pts[0][1]);
+    await page.mouse.down();
+    for (const [x, y] of pts.slice(1)) await page.mouse.move(x, y);
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+  };
+  await away();
+  const blank = await canvas.screenshot();
+  // The wave: 320px across, 4px a move, the pointer ±2px off it every time.
+  const [wx, wy] = [box.x + box.width * 0.12, box.y + box.height * 0.3];
+  const wave = Array.from({ length: 81 }, (_, i) => [wx + i * 4, wy + 18 * Math.sin(i / 10) + jitter()]);
+  await stroke(wave);
+  await away();
+  const drawn = await canvas.screenshot();
+  const runs = await page.evaluate(
+    async ([a, b, left, right, top, bottom]) => {
+      const load = async (b64) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${b64}`;
+        await img.decode();
+        const c = document.createElement('canvas');
+        [c.width, c.height] = [img.width, img.height];
+        const k = c.getContext('2d');
+        k.drawImage(img, 0, 0);
+        return k.getImageData(0, 0, img.width, img.height);
+      };
+      const [p, q] = [await load(a), await load(b)];
+      const out = [];
+      // The page is at one pixel a CSS pixel.
+      for (let px = Math.round(left); px <= Math.round(right); px++) {
+        let [lo, hi, w] = [Infinity, -1, 0];
+        for (let y = Math.round(top); y <= Math.round(bottom); y++) {
+          const i = (y * p.width + px) * 4;
+          const d = Math.abs(p.data[i] - q.data[i]) + Math.abs(p.data[i + 1] - q.data[i + 1]) + Math.abs(p.data[i + 2] - q.data[i + 2]);
+          if (d > 90) [lo, hi, w] = [Math.min(lo, y), Math.max(hi, y), w + 1];
+        }
+        out.push(hi < 0 ? null : { mid: (lo + hi) / 2, w });
+      }
+      return out;
+    },
+    [blank.toString('base64'), drawn.toString('base64'), wx - box.x + 12, wx - box.x + 308, wy - box.y - 40, wy - box.y + 40],
+  );
+  const gaps = runs.filter((r) => !r).length;
+  const kink = Math.max(...runs.slice(2).map((r, i) => (r && runs[i] && runs[i + 1] ? Math.abs(r.mid - 2 * runs[i + 1].mid + runs[i].mid) : 0)));
+  const ws = runs.filter(Boolean).map((r) => r.w);
+  check('brush smooth: a shaky stroke drawn and saved', store.list.some((d) => d.kind === 'brush'), JSON.stringify(store.list.map((d) => d.kind)));
+  check('brush smooth: no gaps along it', gaps === 0, `${gaps} empty columns of ${runs.length}`);
+  check('brush smooth: its middle runs without kinks', kink <= 1.5, `largest bend column to column ${kink}px`);
+  check('brush smooth: as thick all along', Math.max(...ws) - Math.min(...ws) <= 3, JSON.stringify({ min: Math.min(...ws), max: Math.max(...ws) }));
+  const saved = store.list.find((d) => d.kind === 'brush');
+  check('brush smooth: saved with fewer points than the pointer gave', saved && saved.points.length < wave.length, `${saved?.points.length} of ${wave.length}`);
+
+  // The scribble: a slow curve under it, a zig-zag ending in an arrow, a highlighter crossing itself.
+  const [cx, cy] = [box.x + box.width * 0.12, box.y + box.height * 0.6];
+  await stroke(Array.from({ length: 90 }, (_, i) => [cx + i * 4, cy - 40 + 0.0025 * (i * 4 - 180) ** 2 + jitter() / 2]));
+  const [zx, zy] = [box.x + box.width * 0.5, box.y + box.height * 0.45];
+  const corners = [[0, 0], [30, 60], [60, 10], [90, 70], [120, 5], [150, 65], [190, -60]];
+  const zig = [];
+  for (let k = 1; k < corners.length; k++) {
+    const [a, b] = [corners[k - 1], corners[k]];
+    for (let t = 0; t < 1; t += 0.12) zig.push([zx + a[0] + (b[0] - a[0]) * t + jitter() / 3, zy + a[1] + (b[1] - a[1]) * t + jitter() / 3]);
+  }
+  zig.push([zx + 190, zy - 60]);
+  await stroke(zig);
+  const [hx, hy] = [box.x + box.width * 0.42, box.y + box.height * 0.16];
+  await stroke(Array.from({ length: 70 }, (_, i) => [hx + i * 4, hy + 30 * Math.sin(i / 5)]).concat(Array.from({ length: 30 }, (_, i) => [hx + 276 - i * 8, hy + 10])));
+  // Over a bare stretch: right 200px, then back 140px over itself (its first 60px once).
+  const [dx, dy] = [box.x + box.width * 0.16, box.y + box.height * 0.1];
+  await stroke(Array.from({ length: 51 }, (_, i) => [dx + i * 4, dy]).concat(Array.from({ length: 35 }, (_, i) => [dx + 196 - i * 4, dy])));
+  const brushes = store.list.filter((d) => d.kind === 'brush');
+  if (brushes.length >= 5) {
+    brushes[2].style = { ...brushes[2].style, rightArrow: true };
+    brushes[3].style = { ...brushes[3].style, color: '#ffeb3b59', width: 8, rightArrow: true, tool: 'highlighter' };
+    brushes[4].style = { ...brushes[4].style, color: '#ffeb3b59', width: 8, tool: 'highlighter' };
+    await page.reload();
+    await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+    await page.waitForTimeout(3000);
+  }
+  await away();
+  const pic = await canvas.screenshot();
+  const [twice, once, bare] = await page.evaluate(
+    async ([b64, pts]) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement('canvas');
+      [c.width, c.height] = [img.width, img.height];
+      const k = c.getContext('2d');
+      k.drawImage(img, 0, 0);
+      return pts.map(([x, y]) => [...k.getImageData(Math.round(x), Math.round(y), 1, 1).data.slice(0, 3)]);
+    },
+    [pic.toString('base64'), [[dx - box.x + 130, dy - box.y], [dx - box.x + 30, dy - box.y], [dx - box.x + 100, dy - box.y + 15]]],
+  );
+  const apart = (p, q) => Math.max(...p.map((v, i) => Math.abs(v - q[i])));
+  check('brush smooth: a highlighter is no darker where it goes over itself', apart(once, bare) > 20 && apart(twice, once) <= 4, JSON.stringify({ twice, once, bare }));
+  const file = args.includes('--brush-shot') ? args[args.indexOf('--brush-shot') + 1] : null;
+  if (file) await canvas.screenshot({ path: file });
+  check('brush smooth: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
 }
 
@@ -1788,11 +1919,277 @@ async function regimeSwitch(browser) {
   await context.close();
 }
 
+/** The newest indicator pane, as a picture: from its legend's top to the time axis. */
+async function paneShot(page, path) {
+  const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+  const top = await page.locator('.chartcol .pane-legend').last().evaluate((e) => e.getBoundingClientRect().top - 3);
+  await page.evaluate(() => document.querySelectorAll('.study-settings, .cpop').forEach((e) => (e.style.visibility = 'hidden')));
+  const png = await page.screenshot({ clip: { x: box.x, y: top, width: box.width, height: box.y + box.height - 22 - top }, ...(path ? { path } : {}) });
+  await page.evaluate(() => document.querySelectorAll('.study-settings, .cpop').forEach((e) => (e.style.visibility = '')));
+  return png;
+}
+
+/**
+ * Plot types (owner, 2026-12-21: "Add different visualization options like Line, Area, Columns, Histogram for indicators
+ * just like TradingView"): each plot's row on the Style tab has a Plot type, its own chosen to start with. RSI Ribbon's RSI 1
+ * set to Columns changes its pane, is kept with the layout and is still Columns after a reload; its fills turned off leave
+ * its lines; Trend Strength's areas as lines; Pocket Pivot Volume's bars as a line. `--plot-shots DIR` keeps pictures.
+ */
+async function plotTypes(browser) {
+  const dir = args.includes('--plot-shots') ? args[args.indexOf('--plot-shots') + 1] : null;
+  const shotPath = (name) => (dir ? `${dir}/${name}.png` : undefined);
+  const settle = (page) => page.waitForTimeout(1500);
+  const openStyle = async (page, name) => {
+    await page.locator('.chartcol .legend .layer', { hasText: name }).first().locator('button[aria-label="Settings"]').click({ timeout: 6000, force: true });
+    await page.waitForSelector('.study-settings', { timeout: 6000 });
+    await page.waitForTimeout(400);
+    await page.locator('.study-settings [role=tab], .study-settings button', { hasText: /^Style$/ }).first().click({ timeout: 4000 });
+    await page.waitForSelector('.study-settings .dplot-group', { timeout: 6000 });
+  };
+  const ok = async (page) => {
+    await page.locator('.study-settings button.primary', { hasText: 'Ok' }).click();
+    await settle(page);
+  };
+  const typeOf = (page, key) => page.locator(`.study-settings .dplot-group[data-plot="${key}"] select.dtype`);
+  const stored = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('tradoor:workspace') ?? '{}').panels?.['p-flow']?.studyStyles ?? {});
+
+  // RSI Ribbon: RSI 1 as Columns.
+  {
+    const { context, page, errors } = await open(browser, { ...CHART, studies: 'fx-tradoor.rsiribbon', legendShut: false }, async () => null);
+    await settle(page);
+    await page.mouse.move(5, 5);
+    const before = await paneShot(page, shotPath('rsi-ribbon-own'));
+    await openStyle(page, 'RSI Ribbon');
+    const types = await page.locator('.study-settings select.dtype').evaluateAll((els) => els.map((e) => ({ plot: e.closest('.dplot-group')?.dataset.plot, value: e.value, own: e.selectedOptions[0]?.textContent ?? '' })));
+    check('plot types: RSI Ribbon\'s plots each offer a type, its own chosen', types.length >= 4 && types.every((t) => /its own/.test(t.own)), JSON.stringify(types));
+    const area = types.find((t) => t.plot === 'p3');
+    check('plot types: RSI 2 area starts as an area', area?.value === '6', JSON.stringify(area));
+    const fills = await page.locator('.study-settings .dplot-group[data-plot^="f"]').evaluateAll((els) => els.map((e) => e.textContent?.trim() ?? ''));
+    check('plot types: RSI Ribbon\'s fills each a row', fills.length === 3 && fills.some((t) => /RSI 1 to RSI 2/.test(t)), JSON.stringify(fills));
+    await typeOf(page, 'p0').selectOption('7');
+    await settle(page);
+    await page.mouse.move(5, 5);
+    const columns = await paneShot(page, shotPath('rsi-ribbon-rsi1-columns'));
+    if (dir) await page.locator('.study-settings').screenshot({ path: shotPath('rsi-ribbon-style-tab') });
+    check('plot types: RSI 1 as Columns changes the pane', Buffer.compare(before, columns) !== 0);
+    const key = Object.keys(await stored(page)).find((k) => k.endsWith('/p0'));
+    check('plot types: kept with the layout', key !== undefined && (await stored(page))[key].endsWith(',7'), JSON.stringify(await stored(page)));
+    // Its fills off: its lines alone.
+    for (const k of ['f0', 'f1', 'f2']) await page.locator(`.study-settings .dplot-group[data-plot="${k}"] input[type=checkbox]`).uncheck();
+    await settle(page);
+    await page.mouse.move(5, 5);
+    const bare = await paneShot(page, shotPath('rsi-ribbon-fills-off'));
+    check('plot types: RSI Ribbon\'s fills off change the pane', Buffer.compare(columns, bare) !== 0);
+    await ok(page);
+    await page.reload();
+    await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+    await page.waitForTimeout(3000);
+    await openStyle(page, 'RSI Ribbon');
+    check('plot types: after a reload RSI 1 is still Columns', (await typeOf(page, 'p0').inputValue()) === '7');
+    check('plot types: after a reload its fills are still off', !(await page.locator('.study-settings .dplot-group[data-plot="f1"] input[type=checkbox]').isChecked()));
+    // Defaults puts it back as it was.
+    await page.locator('.study-settings button', { hasText: /^Defaults/ }).click();
+    await page.locator('.study-settings [role=menuitem]', { hasText: 'Reset settings' }).click();
+    await settle(page);
+    check('plot types: Reset settings brings its own type back', (await typeOf(page, 'p0').inputValue()) === '2' && Object.keys(await stored(page)).every((k) => !k.endsWith('/p0')), JSON.stringify(await stored(page)));
+    check('plot types: no page errors with RSI Ribbon', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  // Trend Strength: its four areas as lines.
+  {
+    const { context, page, errors } = await open(browser, { ...CHART, studies: 'fx-tradoor.trendstrength', legendShut: false }, async () => null);
+    await settle(page);
+    await page.mouse.move(5, 5);
+    const before = await paneShot(page, shotPath('trend-strength-own'));
+    await openStyle(page, 'Trend Strength');
+    for (const k of ['p0', 'p1', 'p2', 'p3']) await typeOf(page, k).selectOption('1');
+    await settle(page);
+    await page.mouse.move(5, 5);
+    const lines = await paneShot(page, shotPath('trend-strength-lines'));
+    check('plot types: Trend Strength\'s areas as lines change the pane', Buffer.compare(before, lines) !== 0);
+    await typeOf(page, 'p0').selectOption('7');
+    await settle(page);
+    await page.mouse.move(5, 5);
+    await paneShot(page, shotPath('trend-strength-ema1-columns'));
+    check('plot types: no page errors with Trend Strength', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  // The chart's own volume: as a line, in its up and down colours.
+  {
+    const { context, page, errors } = await open(browser, { ...CHART, legendShut: false }, async () => null);
+    await settle(page);
+    await page.mouse.move(5, 5);
+    const box = await page.locator('.chartcol .canvasbox').first().boundingBox();
+    const foot = { x: box.x, y: box.y + box.height - 22 - 150, width: box.width - 80, height: 150 };
+    const before = await page.screenshot({ clip: foot });
+    await openStyle(page, 'Vol');
+    const own = await typeOf(page, 'bars').inputValue();
+    const offered = await typeOf(page, 'bars').locator('option').evaluateAll((els) => els.map((e) => e.value));
+    check('plot types: the chart\'s volume starts as Columns, no breaks to offer', own === '7' && !offered.includes('2'), JSON.stringify({ own, offered }));
+    await typeOf(page, 'bars').selectOption('1');
+    await settle(page);
+    await page.evaluate(() => document.querySelectorAll('.study-settings').forEach((e) => (e.style.visibility = 'hidden')));
+    await page.mouse.move(5, 5);
+    const line = await page.screenshot({ clip: foot, ...(dir ? { path: shotPath('volume-line') } : {}) });
+    check('plot types: the chart\'s volume as a line changes the foot of the price pane', Buffer.compare(before, line) !== 0);
+    check('plot types: no page errors with the chart\'s volume', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  // Pocket Pivot Volume: its bars as a line, then an area.
+  {
+    const { context, page, errors } = await open(browser, { ...CHART, studies: 'fx-tradoor.ppv', legendShut: false }, async () => null);
+    await page.waitForTimeout(2500);
+    await page.mouse.move(5, 5);
+    const bars = await barShare(page);
+    await paneShot(page, shotPath('ppv-own'));
+    await openStyle(page, 'Pocket Pivot Volume');
+    const own = await typeOf(page, 'p0').inputValue();
+    check('plot types: Pocket Pivot Volume\'s bars start as Columns', own === '7', own);
+    await typeOf(page, 'p0').selectOption('1');
+    await settle(page);
+    await page.mouse.move(5, 5);
+    const line = await barShare(page);
+    await paneShot(page, shotPath('ppv-line'));
+    check('plot types: Pocket Pivot Volume as a line has no tall bars', line.median < bars.median / 2, JSON.stringify({ bars, line }));
+    await typeOf(page, 'p0').selectOption('5');
+    await settle(page);
+    await page.mouse.move(5, 5);
+    await paneShot(page, shotPath('ppv-area'));
+    check('plot types: no page errors with Pocket Pivot Volume', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+}
+
+/**
+ * Drawing on indicator panes (owner, 2026-12-21: "Add the ability to draw using tools on the indicator panes too"): a
+ * trend line and a horizontal line drawn in RSI Ribbon's, Trend Strength's and the native RSI's panes show there, are
+ * saved with the pane's key (the script's kind, `pct` for RSI), are still there after a reload and drag on the pane's
+ * values; a line on the candles is saved as before, with no pane; a long position started in a pane is not drawn and the
+ * hint says why. `--panes-shot FILE` keeps a picture.
+ */
+async function drawOnPanes(browser) {
+  const shotFile = args.includes('--panes-shot') ? args[args.indexOf('--panes-shot') + 1] : undefined;
+  const store = drawingStore();
+  const studies = 'fx-tradoor.rsiribbon,fx-tradoor.trendstrength,rsi:14';
+  const { context, page, errors } = await open(browser, { ...CHART, studies, legendShut: false }, async (path, body) => store.answer(path, body), undefined, store.before);
+  await page.waitForTimeout(2500);
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const box = await canvas.boundingBox();
+  // Each lower pane, from its legend's top to the next one's (the last to the time axis), and its name.
+  const panes = async () => {
+    const rows = await page.evaluate(() => [...document.querySelectorAll('.chartcol .pane-legend')].map((e) => ({ top: Number.parseFloat(e.style.top) - 3, name: e.textContent ?? '' })));
+    return rows.map((r, i) => ({ ...r, bottom: rows[i + 1]?.top ?? box.height - 24 }));
+  };
+  const lower = await panes();
+  check('draw on panes: three indicator panes', lower.length === 3, JSON.stringify(lower));
+  if (lower.length !== 3) return context.close();
+  const want = [
+    { find: /RSI Ribbon/, key: 'fx-tradoor.rsiribbon' },
+    { find: /Trend Strength/, key: 'fx-tradoor.trendstrength' },
+    { find: /^\s*RSI\b(?! Ribbon)/, key: 'pct' },
+  ].map((w) => ({ ...w, pane: lower.find((p) => w.find.test(p.name)) }));
+  check('draw on panes: each pane found by its legend', want.every((w) => w.pane), JSON.stringify(lower.map((p) => p.name)));
+  if (!want.every((w) => w.pane)) return context.close();
+  const away = async () => {
+    await page.mouse.move(box.x + box.width / 2, box.y - 40);
+    await page.waitForTimeout(500);
+  };
+  const shot = async () => {
+    await away();
+    return canvas.screenshot();
+  };
+  // How many pixels differ between two pictures inside a band of rows.
+  const changed = (a, b, top, bottom) =>
+    page.evaluate(
+      async ([a, b, top, bottom]) => {
+        const load = async (b64) => {
+          const img = new Image();
+          img.src = `data:image/png;base64,${b64}`;
+          await img.decode();
+          const c = document.createElement('canvas');
+          [c.width, c.height] = [img.width, img.height];
+          const k = c.getContext('2d');
+          k.drawImage(img, 0, 0);
+          return k.getImageData(0, 0, img.width, img.height);
+        };
+        const [p, q] = [await load(a), await load(b)];
+        const k = p.height / document.querySelector('.chartcol .canvasbox').getBoundingClientRect().height;
+        let n = 0;
+        for (let y = Math.round(top * k); y < Math.min(p.height, Math.round(bottom * k)); y++)
+          for (let x = 0; x < p.width * 0.85; x++) {
+            const i = (y * p.width + x) * 4;
+            if (Math.abs(p.data[i] - q.data[i]) + Math.abs(p.data[i + 1] - q.data[i + 1]) + Math.abs(p.data[i + 2] - q.data[i + 2]) > 60) n++;
+          }
+        return n;
+      },
+      [a.toString('base64'), b.toString('base64'), top, bottom],
+    );
+  const before = await shot();
+  for (const w of want) {
+    const { top, bottom } = w.pane;
+    const h = bottom - top;
+    // A trend line dragged across the pane, then a horizontal line clicked in it.
+    await page.keyboard.press('Alt+KeyT');
+    const [ax, ay, bx, by] = [box.x + box.width * 0.25, box.y + top + h * 0.75, box.x + box.width * 0.45, box.y + top + h * 0.3];
+    await page.mouse.move(ax, ay);
+    await page.mouse.down();
+    for (let i = 1; i <= 10; i++) await page.mouse.move(ax + ((bx - ax) * i) / 10, ay + ((by - ay) * i) / 10);
+    await page.mouse.up();
+    await page.waitForTimeout(600);
+    await page.keyboard.press('Alt+KeyH');
+    await page.mouse.click(box.x + box.width * 0.6, box.y + top + h * 0.5);
+    await page.waitForTimeout(600);
+    const mine = store.list.filter((d) => d.style.pane === w.key).map((d) => d.kind).sort();
+    check(`draw on panes: ${w.key} keeps a trend line and a horizontal line`, mine.join() === 'horizontal,trendline', JSON.stringify(store.list.map((d) => [d.kind, d.style.pane])));
+  }
+  const after = await shot();
+  for (const w of want) check(`draw on panes: drawn in ${w.key}'s pane`, (await changed(before, after, w.pane.top + 4, w.pane.bottom - 4)) > 150);
+  // On the candles, as before: no pane.
+  await page.keyboard.press('Alt+KeyT');
+  const priceBottom = lower.reduce((m, p) => Math.min(m, p.top), box.height);
+  await page.mouse.click(box.x + box.width * 0.2, box.y + priceBottom * 0.6);
+  await page.mouse.click(box.x + box.width * 0.4, box.y + priceBottom * 0.4);
+  await page.waitForTimeout(600);
+  const onPrice = store.list.filter((d) => d.kind === 'trendline' && !('pane' in d.style));
+  check('draw on panes: a line on the candles is saved with no pane', onPrice.length === 1, JSON.stringify(store.list.map((d) => [d.kind, d.style.pane])));
+  // A position started in a pane: nothing drawn, and the hint says it goes on the price pane.
+  const count = store.list.length;
+  await page.keyboard.press('Alt+KeyL');
+  await page.mouse.click(box.x + box.width * 0.5, box.y + want[0].pane.top + 30);
+  await page.waitForTimeout(500);
+  const hint = await page.locator('.chartcol .hint').first().textContent().catch(() => '');
+  check('draw on panes: a position is not drawn in a pane, and the hint says why', store.list.length === count && /price pane/.test(hint ?? ''), JSON.stringify({ hint, n: store.list.length }));
+  await page.keyboard.press('Escape');
+  // Dragged: the horizontal line in RSI Ribbon's pane, picked and moved down 20 px, moves on its values.
+  const ribbon = want[0].pane;
+  const line = store.list.find((d) => d.kind === 'horizontal' && d.style.pane === 'fx-tradoor.rsiribbon');
+  const was = line.points[0].price;
+  const [hx, hy] = [box.x + box.width * 0.3, box.y + ribbon.top + (ribbon.bottom - ribbon.top) * 0.5];
+  await page.mouse.click(hx, hy);
+  await page.waitForTimeout(300);
+  await page.mouse.move(hx, hy);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(hx, hy + i * 2);
+  await page.mouse.up();
+  await page.waitForTimeout(700);
+  const now = store.list.find((d) => d.id === line.id).points[0].price;
+  check('draw on panes: a line in a script pane drags on its values', now < was && was - now < 60, JSON.stringify({ was, now }));
+  // After a reload, from the server: each still in its pane.
+  await page.reload();
+  await page.waitForSelector('.tabs .panelbody', { timeout: 15_000 });
+  await page.waitForTimeout(3000);
+  const again = await shot();
+  for (const w of want) check(`draw on panes: still in ${w.key}'s pane after a reload`, (await changed(before, again, w.pane.top + 4, w.pane.bottom - 4)) > 150);
+  if (shotFile) await canvas.screenshot({ path: shotFile });
+  check('draw on panes: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
 /** `--only <name>`: the flows whose name holds it. */
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['draw on panes', drawOnPanes]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);

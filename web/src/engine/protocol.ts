@@ -60,6 +60,15 @@ export interface StudyLine {
   color: string;
   /** 0: not stroked, it only carries values for the legend and the axis. */
   width: number;
+  /** What it draws as by its own, a plot type's code (lib/study-style PLOT_TYPES); 0 or none where it has no choice of type. */
+  drawn?: number;
+}
+
+/** A script's shading between two of its plots. */
+export interface StudyFillMeta {
+  id: string;
+  label: string;
+  color: string;
 }
 
 export interface StudyMeta {
@@ -68,6 +77,8 @@ export interface StudyMeta {
   group: string;
   hidden: boolean;
   lines: StudyLine[];
+  /** A script's fills, each with a row to turn it off or colour it. */
+  fills?: StudyFillMeta[];
   stats: { label: string; value: string }[];
 }
 
@@ -112,13 +123,15 @@ export interface DrawingShape {
 }
 
 export type ChartEvent =
-  /** `pane`: the study pane it was drawn in (`pct`, `oi`…), on its values; absent for the candles'. */
+  /** `pane`: the indicator pane it was drawn in, on its values: a study's group (`pct`, `oi`…) or a script's kind (`fx-tradoor.rsiribbon`); absent for the candles'. */
   | { type: 'drawingCreated'; kind: string; points: DrawingPoint[]; pane?: string }
   | { type: 'selection'; id: number | null }
   | { type: 'delete'; id: number }
   | { type: 'drawingChanged'; id: number; points: DrawingPoint[] }
   | { type: 'editRequested'; id: number }
   | { type: 'toolFinished' }
+  /** A tool that reads the candles (a position, an anchored VWAP, a volume profile…) started in an indicator's pane: not drawn. */
+  | { type: 'candlesOnly'; kind: string }
   | { type: 'needHistory'; before: number }
   | { type: 'paneWeights'; value: string }
   /** The zoom and right offset settled on, `spacing,right`, for the panel to keep. */

@@ -167,3 +167,23 @@ Deno.test('another of a Frost Script sets its first setting that can be otherwis
   const colour = { ...fx, params: [{ name: 'c', default: 255, min: 0, max: 4_294_967_295, step: 1, kind: 'colour' as const }] };
   assertEquals(anotherId(colour, ['fx-x']), null, 'a colour alone tells none apart');
 });
+
+Deno.test('each plot that has a choice of type offers it, its own first chosen; a script’s fills get rows of their own', () => {
+  const id = 'fx-tradoor.rsiribbon:9';
+  const lines = [
+    { id: `${id}:p0`, label: 'RSI 1', color: '#000', width: 2, drawn: 2 },
+    { id: `${id}:p3`, label: 'RSI 2 area', color: '#000', width: 1, drawn: 6 },
+    { id: `${id}:p5`, label: 'Zero', color: '#000', width: 1, drawn: 0 },
+  ];
+  const fills = [{ id: `${id}:f1`, label: 'Fill: RSI 1 to RSI 2', color: 'rgba(38,166,154,0.35)' }];
+  const plots = studyPlots(id, lines, fills);
+  assertEquals(plots.map((p) => [p.key, p.drawn]), [['p0', 2], ['p3', 6], ['p5', undefined], ['f1', undefined]], 'a level has no type to pick');
+  const fill = plots.at(-1)!;
+  assertEquals([fill.label, fill.color, fill.noWidth, fill.noToggle], ['Fill: RSI 1 to RSI 2', '#26a69a59', true, undefined], 'shown or not, and its colour');
+  // A built-in study's lines: a type each, as a script's.
+  assertEquals(studyPlots('macd:12:26:9', [{ id: 'macd:12:26:9:histogram', label: 'Histogram', color: '#000', width: 1, drawn: 7 }])[0]!.drawn, 7);
+  // The chart's own volume: drawn as columns unless picked otherwise, with no gaps to break at.
+  const volume = LAYER_DEFS.find((l) => l.id === 'volume')!.plots[0]!;
+  assertEquals([volume.key, volume.drawn, volume.noColor], ['bars', 7, true]);
+  assertEquals(volume.types?.includes(2), false);
+});

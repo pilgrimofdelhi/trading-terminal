@@ -1607,6 +1607,12 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
       case 'toolFinished':
         setTool('');
         break;
+      case 'candlesOnly': {
+        const said = tl('This tool reads the candles: draw it on the price pane');
+        setDrawError(said);
+        setTimeout(() => drawError() === said && setDrawError(null), 5000);
+        break;
+      }
       case 'paneWeights':
         // A separator dragged: what it shows now is the layout, folded panes and all.
         // A pane a maximize hid comes back at its own height, not at nothing.
