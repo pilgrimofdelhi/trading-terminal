@@ -5,26 +5,6 @@
  */
 import type { Health } from './holdings';
 
-const FRESH_MS = 10 * 60_000;
-const held = new Map<string, { at: number; answer: Promise<Map<string, Health>> }>();
-
-/** Every stock's health on one exchange, by market (`index:RELIANCE_NS`), read at most every ten minutes. */
-export function healthOf(exchange: 'nse' | 'bse' = 'nse'): Promise<Map<string, Health>> {
-  const got = held.get(exchange);
-  if (got && Date.now() - got.at < FRESH_MS) return got.answer;
-  const answer = fetch(`/api/stock-health?exchange=${exchange}`).then(async (res) => {
-    const body = (await res.json()) as { stocks?: Health[]; error?: string };
-    if (!res.ok || !body.stocks) throw new Error(body.error || `the server answered ${res.status}`);
-    return new Map(body.stocks.map((h) => [h.market, h]));
-  });
-  held.set(exchange, { at: Date.now(), answer });
-  answer.catch(() => held.delete(exchange));
-  return answer;
-}
-
-/** The next read asks the server again. */
-export const forgetHealth = () => held.clear();
-
 export interface Fact {
   label: string;
   value: string;
@@ -48,16 +28,24 @@ export function circuit(close: number, band: string | null | undefined): { upper
   return { upper: close * (1 + b / 100), lower: close * (1 - b / 100), band: b };
 }
 
-/** The box's rows, in reading order; a row with nothing known is left out. */
-export function facts(h: Health): Fact[] {
+/**
+ * The close the exchange's price band is worked from: the health's own, or,
+ * while the session is open (live figures: `close` is the price now), the one
+ * before it.
+ */
+export const bandClose = (h: Pick<Health, 'close' | 'change'>, open: boolean): number => (open && h.change > -100 ? h.close / (1 + h.change / 100) : h.close);
+
+/** The box's rows, in reading order; a row with nothing known is left out. `open`: live figures of a session still on, today so far in them. */
+export function facts(h: Health, open = false): Fact[] {
   const out: Fact[] = [];
-  if (h.mcap != null && h.mcap > 0) out.push({ label: 'M.Cap', value: `${crores(h.mcap)} · ${capSize(h.mcap)}`, tip: 'Market capitalisation: NSE’s count of shares × the last close. Large ≈ ₹1 lakh Cr and up, Mid ≈ ₹30,000 Cr and up, Small ≈ ₹5,000 Cr and up, else Micro (rough guides; SEBI’s own lists go by rank)' });
+  if (h.mcap != null && h.mcap > 0) out.push({ label: 'M.Cap', value: `${crores(h.mcap)} · ${capSize(h.mcap)}`, tip: `Market capitalisation: NSE’s count of shares × the ${open ? 'price now' : 'last close'}. Large ≈ ₹1 lakh Cr and up, Mid ≈ ₹30,000 Cr and up, Small ≈ ₹5,000 Cr and up, else Micro (rough guides; SEBI’s own lists go by rank)` });
   const band = h.band ?? null;
-  const limits = circuit(h.close, band);
-  if (limits) out.push({ label: 'Circuit', value: `${limits.band}% · ${price(limits.lower)} – ${price(limits.upper)}`, tip: `NSE price band for the next session: it cannot trade below ${price(limits.lower)} or above ${price(limits.upper)} (last close ${price(h.close)} ± ${limits.band}%)` });
+  const base = bandClose(h, open);
+  const limits = circuit(base, band);
+  if (limits) out.push({ label: 'Circuit', value: `${limits.band}% · ${price(limits.lower)} – ${price(limits.upper)}`, tip: `NSE price band for ${open ? 'today' : 'the next session'}: it cannot trade below ${price(limits.lower)} or above ${price(limits.upper)} (last close ${price(base)} ± ${limits.band}%)` });
   else if (band) out.push({ label: 'Circuit', value: /no band/i.test(band) ? 'No band (F&O)' : band, tip: 'NSE price band: stocks in futures & options have no fixed circuit, only a dynamic one' });
   if (h.rs != null) out.push({ label: 'RS', value: String(h.rs), tip: 'Relative strength rating, 1–99: how this stock moved over a year (recent months weigh more) against every other stock. 80+ is a leader', tone: h.rs >= 80 ? 'up' : h.rs < 30 ? 'down' : undefined });
-  if (h.vol_ratio != null) out.push({ label: 'RVol', value: `${h.vol_ratio.toFixed(1)}×`, tip: 'Relative volume: the last day’s volume against its 50-day average. Above 1.5× is unusual interest', tone: h.vol_ratio >= 1.5 ? 'up' : undefined });
+  if (h.vol_ratio != null) out.push({ label: 'RVol', value: `${h.vol_ratio.toFixed(1)}×`, tip: `Relative volume: ${open ? 'today’s volume so far' : 'the last day’s volume'} against its 50-day average. Above 1.5× is unusual interest`, tone: h.vol_ratio >= 1.5 ? 'up' : undefined });
   if (h.delivery != null) out.push({ label: 'Delivery', value: `${h.delivery.toFixed(0)}%${h.delivery_avg != null ? ` · avg ${h.delivery_avg.toFixed(0)}%` : ''}`, tip: 'Share of the last day’s volume taken into demat (not intraday), and its 20-day average (NSE)', tone: h.delivery_avg != null && h.delivery > h.delivery_avg * 1.3 ? 'up' : undefined });
   if (h.adr != null) out.push({ label: 'ADR', value: `${h.adr.toFixed(1)}%`, tip: 'Average daily range over 20 days: how far it usually swings in a day, high to low' });
   if (h.atr != null) out.push({ label: 'ATR', value: `${price(h.atr)} (${((h.atr / h.close) * 100).toFixed(1)}%)`, tip: '14-day average true range, in rupees and as a share of the price: a common stop distance is 1.5–2× this' });

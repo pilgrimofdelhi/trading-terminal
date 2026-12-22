@@ -4,16 +4,20 @@
  * 10-day ratios, up and down 25% in a quarter and 13% in 34 days, the share
  * above the 50- and 200-day averages, 52-week highs and lows, and advancers
  * against decliners. Counted over the liquid NSE or BSE stocks (bins/server
- * screens.rs). A figure leaning one way is coloured that way.
+ * screens.rs). A figure leaning one way is coloured that way. While the market
+ * is open the owner's top row is today so far, worked out live (lib/live-market).
  */
 import { BreadthCharts } from '../components/BreadthCharts';
-import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createMemo, createSignal, Show } from 'solid-js';
 import { Segmented } from '../components/controls';
 import { Icon } from '../lib/icons';
 import type { BreadthPanelState } from '../workspace/model';
 import { patchPanel } from '../workspace/store';
 import { tl } from '../lib/i18n';
-import { eodNote, eodTip, type Provisional } from '../lib/eod-note';
+import { KeyedFor } from '../components/KeyedFor';
+import { MarketNote } from '../components/MarketNote';
+import { useFeed } from '../lib/live-market';
+import { breadthFeed } from '../lib/market-feeds';
 import { lazy } from '../lib/lazy';
 
 // The owner's market regime gauge (components/RegimePill): its own chunk, so the breadth does not wait on it.
@@ -44,25 +48,6 @@ export interface BreadthDay {
 }
 
 const DAY_MS = 86_400_000;
-const FRESH_MS = 10 * 60_000;
-const held = new Map<string, { at: number; answer: Promise<BreadthDay[]> }>();
-/** Each exchange's newest day, when it is Dhan's provisional one (as last read). */
-const provisional = new Map<string, Provisional | null>();
-
-async function breadthOf(exchange: string): Promise<BreadthDay[]> {
-  const kept = held.get(exchange);
-  if (kept && Date.now() - kept.at < FRESH_MS) return kept.answer;
-  const answer = fetch(`/api/breadth?exchange=${exchange}`).then(async (res) => {
-    const body = (await res.json()) as { days?: BreadthDay[]; provisional?: Provisional | null; error?: string };
-    if (!res.ok || !body.days) throw new Error(body.error || `the server answered ${res.status}`);
-    provisional.set(exchange, body.provisional ?? null);
-    return body.days;
-  });
-  held.set(exchange, { at: Date.now(), answer });
-  answer.catch(() => held.delete(exchange));
-  return answer;
-}
-
 /** The sum of `pick` over the `n` days ending at `i`. */
 const sumBack = (days: BreadthDay[], i: number, n: number, pick: (d: BreadthDay) => number) => days.slice(Math.max(0, i - n + 1), i + 1).reduce((a, d) => a + pick(d), 0);
 const ratio = (up: number, down: number) => (down === 0 ? (up > 0 ? Infinity : 1) : up / down);
@@ -72,20 +57,13 @@ const lean = (r: number): 'bull' | 'bear' | '' => (r >= 2 ? 'bull' : r <= 0.5 ? 
 const leanPct = (p: number): 'bull' | 'bear' | '' => (p >= 60 ? 'bull' : p <= 40 ? 'bear' : '');
 
 export function BreadthPanel(props: { panel: BreadthPanelState }) {
-  const [tick, setTick] = createSignal(0);
-  const [data] = createResource(
-    () => [props.panel.exchange, tick()] as const,
-    ([exchange]) => breadthOf(exchange),
-  );
-  // A resource that failed throws when read: everything below reads it through this, which does not.
-  const got = () => (data.error ? undefined : data());
-  const failed = () => (data.error ? String((data.error as Error)?.message ?? data.error) : null);
-  // Still being built on the server: asked again each minute until it is.
-  createEffect(() => {
-    if (!failed()) return;
-    const again = setTimeout(() => setTick((n) => n + 1), 60_000);
-    onCleanup(() => clearTimeout(again));
-  });
+  const feed = useFeed(() => breadthFeed(props.panel.exchange));
+  const got = feed.value;
+  const failed = feed.failed;
+  /** Today so far, in the live answer: its counts still grow. */
+  const isToday = (day: number) => feed.live()?.day === day * DAY_MS;
+  const soFar = () => (feed.live() ? '. Today so far is counted in' : '');
+  const todayTip = () => (feed.live()?.open ? 'Today so far: its counts are still building' : 'Today, from Dhan’s last prices: the official close replaces it');
   const [span, setSpan] = createSignal<'30' | '60' | '250'>('60');
   const rows = createMemo(() => {
     const days = got() ?? [];
@@ -122,11 +100,7 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
         />
         <RegimePill />
         <span class="spacer" />
-        <Show when={got()}>
-          <span class="br-note" data-tip={eodTip(provisional.get(props.panel.exchange))}>
-            {eodNote(provisional.get(props.panel.exchange))}
-          </span>
-        </Show>
+        <MarketNote feed={feed} exchange={props.panel.exchange} />
         <span class="br-note" data-tip="Only stocks closing at ₹20 or more with ₹50 lakh traded a day count">
           {tl('Liquid stocks')}
         </span>
@@ -135,8 +109,7 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
           data-tip="Ask the server again"
           aria-label={tl('Refresh')}
           onClick={() => {
-            held.delete(props.panel.exchange);
-            setTick((n) => n + 1);
+            feed.refresh();
           }}
         >
           <Icon name="reset" size={13} />
@@ -153,8 +126,8 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
                   <th data-tip="Liquid stocks traded that day">{tl('Stocks')}</th>
                   <th data-tip="Up 4% or more on the day">↑4%</th>
                   <th data-tip="Down 4% or more on the day">↓4%</th>
-                  <th data-tip="Up 4% days over down 4% days, the last 5 days">5D</th>
-                  <th data-tip="Up 4% days over down 4% days, the last 10 days">10D</th>
+                  <th data-tip={`Up 4% days over down 4% days, the last 5 days${soFar()}`}>5D</th>
+                  <th data-tip={`Up 4% days over down 4% days, the last 10 days${soFar()}`}>10D</th>
                   <th data-tip="Up 25% or more in a quarter (65 trading days)">↑25%Q</th>
                   <th data-tip="Down 25% or more in a quarter (65 trading days)">↓25%Q</th>
                   <th data-tip="Up 13% or more in 34 trading days">↑13%</th>
@@ -167,27 +140,31 @@ export function BreadthPanel(props: { panel: BreadthPanelState }) {
                 </tr>
               </thead>
               <tbody>
-                <For each={rows()}>
-                  {({ d, r5, r10 }) => (
-                    <tr>
-                      <td class="br-date">{date(d.day)}</td>
-                      <td class="num dim">{d.stocks}</td>
-                      <td class="num" classList={{ bull: lean(ratio(d.up4, d.down4)) === 'bull' }}>{d.up4}</td>
-                      <td class="num" classList={{ bear: lean(ratio(d.up4, d.down4)) === 'bear' }}>{d.down4}</td>
-                      <td class={`num ${lean(r5)}`}>{fmtRatio(r5)}</td>
-                      <td class={`num ${lean(r10)}`}>{fmtRatio(r10)}</td>
-                      <td class="num" classList={{ bull: lean(ratio(d.up25q, d.down25q)) === 'bull' }}>{d.up25q}</td>
-                      <td class="num" classList={{ bear: lean(ratio(d.up25q, d.down25q)) === 'bear' }}>{d.down25q}</td>
-                      <td class="num" classList={{ bull: lean(ratio(d.up13x34, d.down13x34)) === 'bull' }}>{d.up13x34}</td>
-                      <td class="num" classList={{ bear: lean(ratio(d.up13x34, d.down13x34)) === 'bear' }}>{d.down13x34}</td>
-                      <td class={`num ${leanPct(pct(d.above50, d.of50))}`}>{fmtPct(pct(d.above50, d.of50))}</td>
-                      <td class={`num ${leanPct(pct(d.above200, d.of200))}`}>{fmtPct(pct(d.above200, d.of200))}</td>
-                      <td class="num" classList={{ bull: lean(ratio(d.highs, d.lows)) === 'bull' }}>{d.highs}</td>
-                      <td class="num" classList={{ bear: lean(ratio(d.highs, d.lows)) === 'bear' }}>{d.lows}</td>
-                      <td class={`num ${lean(ratio(d.advancing, d.declining))}`}>{fmtRatio(ratio(d.advancing, d.declining))}</td>
+                <KeyedFor each={rows()} by={(r) => r.d.day}>
+                  {(row) => (
+                    <tr classList={{ 'br-today': isToday(row().d.day) }}>
+                      <td class="br-date" data-tip={isToday(row().d.day) ? todayTip() : undefined}>
+                        <Show when={isToday(row().d.day)} fallback={date(row().d.day)}>
+                          {tl('Today')} <Show when={feed.live()?.open}><span class="br-live">{tl('live')}</span></Show>
+                        </Show>
+                      </td>
+                      <td class="num dim">{row().d.stocks}</td>
+                      <td class="num" classList={{ bull: lean(ratio(row().d.up4, row().d.down4)) === 'bull' }}>{row().d.up4}</td>
+                      <td class="num" classList={{ bear: lean(ratio(row().d.up4, row().d.down4)) === 'bear' }}>{row().d.down4}</td>
+                      <td class={`num ${lean(row().r5)}`}>{fmtRatio(row().r5)}</td>
+                      <td class={`num ${lean(row().r10)}`}>{fmtRatio(row().r10)}</td>
+                      <td class="num" classList={{ bull: lean(ratio(row().d.up25q, row().d.down25q)) === 'bull' }}>{row().d.up25q}</td>
+                      <td class="num" classList={{ bear: lean(ratio(row().d.up25q, row().d.down25q)) === 'bear' }}>{row().d.down25q}</td>
+                      <td class="num" classList={{ bull: lean(ratio(row().d.up13x34, row().d.down13x34)) === 'bull' }}>{row().d.up13x34}</td>
+                      <td class="num" classList={{ bear: lean(ratio(row().d.up13x34, row().d.down13x34)) === 'bear' }}>{row().d.down13x34}</td>
+                      <td class={`num ${leanPct(pct(row().d.above50, row().d.of50))}`}>{fmtPct(pct(row().d.above50, row().d.of50))}</td>
+                      <td class={`num ${leanPct(pct(row().d.above200, row().d.of200))}`}>{fmtPct(pct(row().d.above200, row().d.of200))}</td>
+                      <td class="num" classList={{ bull: lean(ratio(row().d.highs, row().d.lows)) === 'bull' }}>{row().d.highs}</td>
+                      <td class="num" classList={{ bear: lean(ratio(row().d.highs, row().d.lows)) === 'bear' }}>{row().d.lows}</td>
+                      <td class={`num ${lean(ratio(row().d.advancing, row().d.declining))}`}>{fmtRatio(ratio(row().d.advancing, row().d.declining))}</td>
                     </tr>
                   )}
-                </For>
+                </KeyedFor>
               </tbody>
             </table>
           </Show>

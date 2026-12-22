@@ -6,10 +6,15 @@
  * Markov model fitted walk-forward, crates/regime) and its out-of-sample check
  * wait behind "How this works".
  *
- * The owner's alone (`/api/regime`); its own chunk, fetched when opened.
+ * While the market is open the reading has today so far in it (lib/live-market);
+ * trades are sized by the last close's all the same. The owner's alone (`/api/regime`); its own chunk, fetched when opened.
  */
-import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
+import { createMemo, createResource, createSignal, For, Match, Show, Switch } from 'solid-js';
+import { MarketNote } from '../components/MarketNote';
+import { type Live, whyNotLive } from '../lib/eod-note';
 import { Icon } from '../lib/icons';
+import { market, useFeed } from '../lib/live-market';
+import { regimeFeed } from '../lib/market-feeds';
 import { adviceOf, closePath, durationText, type HistoryRow, lastSpan, multText, NAME, pctText, regimeReport, type Report, runsOf, scaleOn, setScaleOn, stateOfRow, STATES, TONE, type Validation, verdictText } from '../lib/regime';
 import './regime.css';
 
@@ -18,37 +23,55 @@ const signed = (v: number | null, d = 1) => (v === null ? '–' : `${v > 0 ? '+'
 const toneOf = (v: number | null) => (v === null ? '' : v > 0 ? 'rg-pos' : v < 0 ? 'rg-neg' : '');
 
 export default function RegimePanel() {
+  const feed = useFeed(regimeFeed);
+  // What sizes trades is the last close's reading, live or not: asked apart (lib/regime), and only told from here.
   const [tick, setTick] = createSignal(0);
-  const [got] = createResource(tick, (n) => regimeReport(n > 0));
+  const [close] = createResource(tick, (n) => regimeReport(n > 0));
+  const closeReport = () => {
+    const g = close.latest;
+    return g?.kind === 'ok' ? g.report : null;
+  };
   return (
     <div class="panelcol rg">
       <div class="toolbar rg-bar">
         <b class="rg-title">Is the market on your side?</b>
         <span class="spacer" />
-        <Show when={got()?.kind === 'ok' && (got() as { report: Report }).report.asOf}>{(at) => <span class="rg-asof">As of {date(at())}</span>}</Show>
-        <button class="iconbtn" data-tip="Ask the server again" aria-label="Refresh" onClick={() => setTick((n) => n + 1)}>
+        <Show when={feed.live()} fallback={<Show when={feed.value()?.asOf}>{(at) => <span class="rg-asof" data-tip={whyNotLive(market.status('nse')) ?? undefined}>As of {date(at())}</span>}</Show>}>
+          <MarketNote feed={feed} />
+        </Show>
+        <button
+          class="iconbtn"
+          data-tip="Ask the server again"
+          aria-label="Refresh"
+          onClick={() => {
+            feed.refresh();
+            setTick((n) => n + 1);
+          }}
+        >
           <Icon name="reset" size={13} />
         </button>
       </div>
       <div class="rg-body">
-        <Show when={got()} fallback={<p class="rg-empty">Reading the market regime…</p>}>
-          {(g) => {
-            const v = g();
-            if (v.kind === 'denied') return <p class="rg-empty">The market regime is the owner’s: sign in as this server’s owner to see it.</p>;
-            if (v.kind === 'error') return <p class="rg-empty rg-warn">The market regime did not load: {v.text}.</p>;
-            if (!v.report.today) return <p class="rg-empty">{v.report.note ?? 'The market regime is not ready yet.'}</p>;
-            return <Ready report={v.report} />;
-          }}
-        </Show>
+        <Switch fallback={<p class="rg-empty">Reading the market regime…</p>}>
+          <Match when={feed.failed() === 'denied'}>
+            <p class="rg-empty">The market regime is the owner’s: sign in as this server’s owner to see it.</p>
+          </Match>
+          <Match when={feed.failed()}>{(text) => <p class="rg-empty rg-warn">The market regime did not load: {text()}.</p>}</Match>
+          <Match when={feed.value()?.today && feed.value()}>{(report) => <Ready report={report()} close={closeReport()} live={feed.live()} />}</Match>
+          <Match when={feed.value()}>{(report) => <p class="rg-empty">{report().note ?? 'The market regime is not ready yet.'}</p>}</Match>
+        </Switch>
       </div>
     </div>
   );
 }
 
-function Ready(props: { report: Report }) {
+function Ready(props: { report: Report; close: Report | null; live: Live | null }) {
   const [saving, setSaving] = createSignal(false);
   const [problem, setProblem] = createSignal<string | null>(null);
-  const inForce = () => props.report.sizing?.regime ?? null;
+  /** The last close's report: a live answer never sizes a trade. */
+  const sizer = () => props.close ?? (props.live ? null : props.report);
+  const inForce = () => sizer()?.sizing?.regime ?? null;
+  const offMult = () => sizer()?.today?.multiplier ?? null;
   const flip = async (on: boolean) => {
     setSaving(true);
     setProblem(await setScaleOn(on));
@@ -107,8 +130,8 @@ function Ready(props: { report: Report }) {
           <span>Scale risk by market regime</span>
         </label>
         <p class="rg-dim">
-          <Show when={scaleOn()} fallback={<>Off: trades are sized as usual. Turned on, today’s size would be {multText(t().multiplier)}: a trade that would risk ₹10,000 would risk {rs(10_000 * t().multiplier)}.</>}>
-            <Show when={inForce()} fallback={<>On. {props.report.sizing?.note ?? 'No market regime is in force now: trades are sized as usual (×1).'}</>}>
+          <Show when={scaleOn()} fallback={<>Off: trades are sized as usual.<Show when={offMult()}>{(m) => <> Turned on, today’s size would be {multText(m())}: a trade that would risk ₹10,000 would risk {rs(10_000 * m())}.</>}</Show></>}>
+            <Show when={inForce()} fallback={<>On. {sizer()?.sizing?.note ?? 'No market regime is in force now: trades are sized as usual (×1).'}</>}>
               {(g) => (
                 <>
                   On: every trade the rules size uses {multText(g().multiplier)} today, so a trade that would risk ₹10,000 risks {rs(10_000 * g().multiplier)}. That includes the orders Auto mode places by itself, tickets you confirm and “Size by risk”.
@@ -118,6 +141,11 @@ function Ready(props: { report: Report }) {
           </Show>{' '}
           Uptrend {multText(props.report.multipliers.up)}, Choppy {multText(props.report.multipliers.choppy)}, Downtrend {multText(props.report.multipliers.down)}.
         </p>
+        <Show when={props.live}>
+          <p class="rg-dim rg-lastclose">
+            Sizing uses the last close’s reading{sizer()?.today ? ` (${NAME[sizer()!.today!.state]})` : ''}, not the live one above.
+          </p>
+        </Show>
         <Show when={problem()}>
           <p class="rg-caution" role="alert">
             {problem()}
@@ -255,7 +283,7 @@ function How(props: { report: Report }) {
         Every evening, after the day’s prices are in, the gauge looks at NIFTY 50 (its recent return, how jumpy it has been, and where it sits against its 200-day average) and at the whole market (how many stocks are above their 50- and 200-day averages, new 52-week highs against new lows, and rising against falling stocks).
       </p>
       <p>
-        A statistical model (a 3-state hidden Markov model) has learned from the history since 2018 what an uptrend, a choppy market and a downtrend usually look like on these figures, and how long each tends to last. Today’s chances come only from days up to today: the model is retrained once a month on the past alone, so no reading ever peeks at the future.
+        A statistical model (a 3-state hidden Markov model) has learned from the history since 2018 what an uptrend, a choppy market and a downtrend usually look like on these figures, and how long each tends to last. Today’s chances come only from days up to today: the model is retrained once a month on the past alone, so no reading ever peeks at the future. While the market is open, the reading above adds today’s prices so far to the same model: it can still change by the close.
       </p>
       <Show when={props.report.validation}>{(v) => <Checked v={v()} />}</Show>
       <Show when={m()}>

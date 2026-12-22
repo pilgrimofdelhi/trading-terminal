@@ -1,6 +1,6 @@
 /**
  * An Indian stock's info box on a chart, with everything that fills it: the
- * server's health (lib/stock-info), Dhan's circuit limits, the live RVol
+ * server's health (lib/live-market: today so far while the market is open), Dhan's circuit limits, the live RVol
  * (lib/rvol), the broker's MTF list (lib/mtf), screener.in's figures
  * (lib/financials) and NSE's board meetings (lib/calendar), the fields chosen
  * in the workspace (lib/info-fields). Loaded with the first stock chart that
@@ -14,10 +14,12 @@ import { authHeaders, session } from '../lib/owner';
 import { calendarOf, nextResults, whenFrom } from '../lib/calendar';
 import { financialsOf, keyFigures } from '../lib/financials';
 import { shownFacts } from '../lib/info-fields';
+import { useFeed } from '../lib/live-market';
+import { healthFeed } from '../lib/market-feeds';
 import { stockExchange } from '../lib/markets';
 import { loadMtf, mtfChip, mtfOf } from '../lib/mtf';
 import { watchRvol, withLiveRvol, type RvolReading } from '../lib/rvol';
-import { circuitOf, facts, healthOf, resultsFact, withCircuit } from '../lib/stock-info';
+import { circuitOf, facts, resultsFact, withCircuit } from '../lib/stock-info';
 import { doc } from '../workspace/store';
 import StockInfoBox from './StockInfoBox';
 
@@ -35,8 +37,11 @@ export default function ChartInfo(props: {
 }) {
   const exchange = () => stockExchange(props.market);
   // The day from the server's health; its delivery by day is the Delivery % indicator.
-  const [health] = createResource(exchange, async (ex) => healthOf(ex === 'NSE' ? 'nse' : 'bse'));
-  const stockHealth = () => (health.error ? undefined : health()?.get(props.market));
+  const health = useFeed(() => {
+    const ex = exchange();
+    return ex ? healthFeed(ex === 'NSE' ? 'nse' : 'bse') : null;
+  });
+  const stockHealth = () => health.value()?.get(props.market);
   // Time-of-day RVol, live while NSE is open: in the box in place of the day's figure.
   const [liveRvol, setLiveRvol] = createSignal<RvolReading | null>(null);
   createEffect(() => {
@@ -86,7 +91,7 @@ export default function ChartInfo(props: {
     if (!h) return [];
     const fin = financials();
     const results = resultsFact(props.events);
-    return shownFacts([...withLiveRvol(withCircuit(facts(h), circuitAnswer(), props.last), liveRvol()), ...(fin?.market === props.market ? keyFigures(fin.company) : []), ...(results ? [results] : []), ...nextResultsFact()], doc.infoBox);
+    return shownFacts([...withLiveRvol(withCircuit(facts(h, health.live()?.open), circuitAnswer(), props.last), liveRvol()), ...(fin?.market === props.market ? keyFigures(fin.company) : []), ...(results ? [results] : []), ...nextResultsFact()], doc.infoBox);
   };
   /** Nothing left to show, every field turned off: the box hides itself. */
   const empty = () => !!stockHealth() && !rows().length && !infoOn('sector') && !(infoOn('mtf') && mtfState());

@@ -18,6 +18,14 @@ Deno.test('facts read a stock’s health', () => {
   assertEquals(got['M.Cap'], '₹1.23 L Cr · Large');
 });
 
+Deno.test('live: today’s circuit is worked from the close before, not the price now', () => {
+  const h = { market: 'index:X_NS', close: 210, change: 5, sma200: null, high52: 0, low52: 0, atr: null, rs: null, template: false, vol_ratio: 2, band: '20' } as unknown as Health;
+  const live = facts(h, true);
+  assertEquals(live.find((f) => f.label === 'Circuit')?.value, '20% · 160.0 – 240.0');
+  assert(live.find((f) => f.label === 'RVol')!.tip.includes('today’s volume so far'));
+  assertEquals(facts(h).find((f) => f.label === 'Circuit')?.value, '20% · 168.0 – 252.0', 'after the close: the next session’s');
+});
+
 Deno.test('the results line reads the last reaction and the average size', () => {
   const f = resultsFact([{ kind: 'results', at: Date.UTC(2026, 7, 10), reaction: -4 }, { kind: 'order', at: 0 }, { kind: 'results', at: Date.UTC(2026, 10, 12), reaction: 6 }]);
   assertEquals(f?.value, '+6.0% (Nov 26) · avg ±5.0%');

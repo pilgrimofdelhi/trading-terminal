@@ -1172,6 +1172,7 @@ input.box:focus { border-color: var(--primary); outline: 0; }
 .br-table td.bull { color: var(--bull); font-weight: 600; }
 .br-table td.bear { color: var(--bear); font-weight: 600; }
 .br-date { color: var(--text) !important; }
+.br-live { color: var(--bull); }
 .ec-next { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 10px; padding: 7px 10px 7px 12px; border-bottom: 1px solid var(--border); box-shadow: inset 2px 0 var(--surface-3); }
 .ec-next.core { box-shadow: inset 2px 0 var(--warn); }
 .ec-next-name { overflow: hidden; font-size: .8125rem; font-weight: 600; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }

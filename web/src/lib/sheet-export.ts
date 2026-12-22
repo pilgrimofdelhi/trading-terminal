@@ -14,8 +14,8 @@ import { dateLine, extremeOf, factsOf, fileName, inOrder, paginate, sheetCsv, ty
 export interface ExportAsk {
   exchange: string;
   screen: string;
-  /** The markets as the panel shows them: filtered and sorted. */
-  markets: readonly string[];
+  /** The markets as the panel shows them: filtered and sorted. Null for the server's whole list, the last close's (the panel's is live, and that is not exported). */
+  markets: readonly string[] | null;
   /** Setup quality by market (lib/quality), when the Screener shows it: a column of the CSV alone. */
   quality?: Readonly<Record<string, number>>;
 }
@@ -32,7 +32,7 @@ function keep(blob: Blob, name: string): void {
 
 async function answerFor(ask: ExportAsk): Promise<SheetAnswer & { rows: SheetAnswer['rows'] }> {
   const a = await json<SheetAnswer>(`/api/screens/export?exchange=${encodeURIComponent(ask.exchange)}&screen=${encodeURIComponent(ask.screen)}`);
-  return { ...a, rows: inOrder(a.rows, ask.markets) };
+  return { ...a, rows: ask.markets ? inOrder(a.rows, ask.markets) : a.rows };
 }
 
 /** The list as a CSV file; how many stocks it holds. */
