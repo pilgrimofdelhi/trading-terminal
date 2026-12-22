@@ -164,6 +164,39 @@ pub fn lowest(s: &[Bar]) -> f64 {
     s.iter().map(|b| b.low).fold(f64::MAX, f64::min)
 }
 
+/// Bars a quarter holds: what "3 months" is here, as in the chart's HVQ.
+pub const QUARTER: usize = 63;
+/// Sessions a Bull Snort out of a quiet base stays listed, its own day the first.
+pub const SNORT_KEPT: usize = 5;
+
+/// Oliver Kell's Bull Snort at bar `i`, as the Pocket Pivot Volume indicator marks it (ppv.frost):
+/// at least 3 times the average volume of the 50 days ending with it, a close in the top 35% of the
+/// day's range and above the day before's. How many times the average.
+pub fn bull_snort(s: &[Bar], i: usize) -> Option<f64> {
+    let b = s.get(i)?;
+    let before = s.get(i.checked_sub(1)?)?;
+    let avg = s[(i + 1).checked_sub(50)?..=i].iter().map(|x| x.volume).sum::<f64>() / 50.0;
+    let range = b.high - b.low;
+    (avg > 0.0 && b.volume >= 3.0 * avg && range > 0.0 && b.close >= b.low + 0.65 * range && b.close > before.close).then(|| b.volume / avg)
+}
+
+/// A Bull Snort of the last `SNORT_KEPT` sessions out of a quiet quarter: none in the `QUARTER` days
+/// before it, whose high to low is 30% at most and whose last close is within 15% of the first, and no
+/// close since under its low. How many sessions ago, how many times the average volume, and that range.
+pub fn quiet_snort(s: &[Bar]) -> Option<(usize, f64, f64)> {
+    (0..SNORT_KEPT).find_map(|ago| {
+        let i = s.len().checked_sub(1 + ago)?;
+        let ratio = bull_snort(s, i)?;
+        let from = i.checked_sub(QUARTER)?;
+        let base = &s[from..i];
+        let depth = 1.0 - lowest(base) / highest(base);
+        let drift = (base[base.len() - 1].close / base[0].close - 1.0).abs();
+        let first = !(from..i).any(|j| bull_snort(s, j).is_some());
+        let holds = s[i..].iter().all(|b| b.close >= s[i].low);
+        (first && holds && depth <= 0.30 && drift <= 0.15).then_some((ago, ratio, depth))
+    })
+}
+
 /// Wilder's 14-day RSI over what is kept.
 pub fn rsi(s: &[Bar]) -> Option<f64> {
     if s.len() < 30 {
@@ -406,6 +439,15 @@ pub const RULES: &[(&str, &str, &str, &str, Rule)] = &[
         let downs = c.s[n.checked_sub(12)?..n - 1].windows(2).filter(|w| w[1].close < w[0].close).map(|w| w[1].volume).fold(0.0, f64::max);
         let r = c.vol_ratio(50)?;
         (c.last().close > c.prev().close && c.last().volume > downs && c.last().close > sma(c.s, 50, 0)?).then(|| (r, format!("{r:.1}× volume")))
+    }),
+    ("bull-snort", "Oliver Kell", "Bull Snort", "Today on 3 times the 50-day average volume or more, closing in the top 35% of the day's range and above the day before's close: the purple square of the Pocket Pivot Volume indicator.", |c| {
+        let r = bull_snort(c.s, c.s.len() - 1)?;
+        Some((r, format!("{r:.1}× volume, {:+.1}%", c.change())))
+    }),
+    ("bull-snort-quiet", "Oliver Kell", "Bull Snort after 3 quiet months", "The first Bull Snort (3 times the 50-day average volume or more, closing high and up) in at least 3 months, out of a price that went nowhere: the 63 days before it within 30% from high to low, ending within 15% of where they began. Kept for 5 sessions while the price holds above that day's low, the newest first: the possible start of a new trend.", |c| {
+        let (ago, r, depth) = quiet_snort(c.s)?;
+        let when = match ago { 0 => "today".to_string(), 1 => "1 session ago".to_string(), n => format!("{n} sessions ago") };
+        Some(((SNORT_KEPT - ago) as f64 * 1_000.0 + r.min(999.0), format!("{r:.1}× volume {when}, 3-month range {:.0}%", depth * 100.0)))
     }),
     ("strongest-vs-nifty", "Relative strength", "Strongest vs NIFTY", "Beating NIFTY 50 the most: the stock's return less NIFTY's over 3 months (half the weight), 6 months (30%) and a year (20%), above zero.", |c| {
         let (q, h, y) = (c.vs_nifty(63)?, c.vs_nifty(126)?, c.vs_nifty(252)?);
