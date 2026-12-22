@@ -14,13 +14,18 @@
 //! **Nothing is deleted by an import.** Each row is matched to a trade kept or
 //! is a new one ([`Book::merge`]), whatever file or order it came in:
 //!
-//! - The same day, side, exchange and trade id, and the same order id: the same
-//!   trade, whatever its symbol or ISIN say now (a company renamed, a new ISIN
-//!   after a split): it takes the newer name.
+//! - The same day, side, exchange and trade id, for the same stock (symbol or
+//!   ISIN), second, quantity and price: the same trade, whatever the two order
+//!   ids say (a spreadsheet rounds them).
+//! - The same ids of trade and order: the same trade, if the stock is the same
+//!   or the figures are (a company renamed, a new ISIN after a split): it takes
+//!   the newer name.
 //! - One of the two without an order id (rows kept in a browser before order
-//!   ids were): the same trade if it is the same stock (symbol or ISIN), or
-//!   else to the second, share and paisa; it takes the order id. Exchanges
-//!   number trades a segment at a time, so the trade id alone is not enough.
+//!   ids were): the same trade if it is the same stock, or else to the second,
+//!   share and paisa; it takes the order id. Exchanges number trades a segment
+//!   at a time, so the trade id alone is not enough.
+//! - Two rows of one file that differ are two trades, even under the same ids.
+//!   An id a spreadsheet wrote as `1.3E+15` is no id.
 //! - A row with no trade id: the same second, quantity, price and stock, each
 //!   kept trade standing for one row of a file, so two fills alike stay two.
 //! - The same trade with another quantity or price (the broker corrected it):
@@ -40,8 +45,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -98,6 +102,13 @@ fn word(s: &str, max: usize) -> Option<String> {
     (s.len() <= max && s.bytes().all(|b| (0x20..0x7f).contains(&b))).then_some(s)
 }
 
+/// An id, but for one a spreadsheet rounded (`1.3E+15`): many trades share that, so it is none.
+fn id_of(s: &str) -> Result<String, String> {
+    let s = word(s, 40).ok_or("an id too long to be one")?;
+    let rounded = s.split_once("E+").is_some_and(|(n, e)| !e.is_empty() && e.bytes().all(|b| b.is_ascii_digit()) && n.parse::<f64>().is_ok());
+    Ok(if rounded { String::new() } else { s })
+}
+
 /// `YYYY-MM-DDTHH:MM:SS` on `date`, a space for the T too; empty for anything else.
 fn clock(s: &str, date: &str) -> String {
     let s = s.trim();
@@ -125,8 +136,8 @@ impl TryFrom<Row> for Trade {
         }
         let isin = word(&isin, 12).filter(|s| s.len() == 12 && s.bytes().all(|b| b.is_ascii_alphanumeric())).unwrap_or_default();
         let time = clock(&time, &date);
-        let small = |s: &str, max| word(s, max).ok_or("an id too long to be one");
-        Ok(Trade { symbol, isin, time, date, exchange: small(&exchange, 12)?, buy, qty, price, id: small(&id, 40)?, order: small(&order, 40)?, was })
+        let exchange = word(&exchange, 12).ok_or("no exchange so long")?;
+        Ok(Trade { symbol, isin, time, date, exchange, buy, qty, price, id: id_of(&id)?, order: id_of(&order)?, was })
     }
 }
 
@@ -144,22 +155,28 @@ impl Trade {
         self.time.is_empty() || o.time.is_empty() || self.time == o.time
     }
 
+    /// To the figure and the second.
+    fn alike(&self, o: &Trade) -> bool {
+        self.same_figures(o) && self.same_time(o)
+    }
+
     /// Whether a row of a file is this trade: see the module's rules. The day and side agree already.
     fn is(&self, row: &Trade) -> bool {
         if !self.exchange.is_empty() && !row.exchange.is_empty() && self.exchange != row.exchange {
             return false;
         }
+        let orders = self.order.is_empty() || row.order.is_empty() || self.order == row.order;
         if self.id.is_empty() || row.id.is_empty() {
-            let orders = self.order.is_empty() || row.order.is_empty() || self.order == row.order;
-            return orders && self.same_stock(row) && self.same_figures(row) && self.same_time(row);
+            return orders && self.same_stock(row) && self.alike(row);
         }
         if self.id != row.id {
             return false;
         }
-        if !self.order.is_empty() && !row.order.is_empty() {
-            return self.order == row.order;
+        if self.same_stock(row) {
+            return orders || self.alike(row);
         }
-        self.same_stock(row) || (self.same_figures(row) && self.same_time(row))
+        let both = !self.order.is_empty() && !row.order.is_empty();
+        orders && self.same_figures(row) && (both || self.same_time(row))
     }
 }
 
@@ -200,33 +217,39 @@ impl Book {
             by_id.entry((t.date.clone(), t.buy, t.id.clone())).or_default().push(i);
             by_day.entry((t.date.clone(), t.buy)).or_default().push(i);
         }
-        // Kept trades a row without an id already stands for: the next row like it is another fill.
+        // Kept trades that some row of this file is exactly: a row that differs is not taken for one of them.
+        let spoken: HashSet<usize> = rows
+            .iter()
+            .filter(|r| !r.id.is_empty())
+            .flat_map(|r| by_id.get(&(r.date.clone(), r.buy, r.id.clone())).into_iter().flatten().copied().filter(|&i| self.trades[i].is(r) && self.trades[i].alike(r)))
+            .collect();
+        // Those a row of this file already stands for, or added: the next row, unless alike, is another trade; with no id, even then.
         let mut taken: HashSet<usize> = HashSet::new();
         for row in rows {
             let ids = (row.date.clone(), row.buy, row.id.clone());
             let day = (row.date.clone(), row.buy);
-            let find = |list: Option<&Vec<usize>>, once: bool| list.and_then(|l| l.iter().copied().find(|&i| !(once && taken.contains(&i)) && self.trades[i].is(&row)));
+            let find = |list: Option<&Vec<usize>>, fits: &dyn Fn(usize) -> bool| list.and_then(|l| l.iter().copied().find(|&i| self.trades[i].is(&row) && fits(i)));
+            let free = |i: usize| !taken.contains(&i);
             let hit = if row.id.is_empty() {
-                find(by_day.get(&day), true)
+                find(by_day.get(&day), &free)
             } else {
-                // Its own id first; then a kept row that has none.
-                find(by_id.get(&ids), false).or_else(|| find(by_id.get(&(row.date.clone(), row.buy, String::new())), true))
+                // Under its own id, the one like it, else one with other figures (corrected); then a kept row that has no id.
+                let mine = by_id.get(&ids);
+                find(mine, &|i| self.trades[i].alike(&row))
+                    .or_else(|| find(mine, &|i| free(i) && !spoken.contains(&i)))
+                    .or_else(|| find(by_id.get(&(row.date.clone(), row.buy, String::new())), &free))
             };
             let Some(i) = hit else {
                 let i = self.trades.len();
                 by_id.entry(ids).or_default().push(i);
                 by_day.entry(day).or_default().push(i);
-                if row.id.is_empty() {
-                    taken.insert(i);
-                }
+                taken.insert(i);
                 self.trades.push(row);
                 out.added += 1;
                 continue;
             };
             let t = &mut self.trades[i];
-            if t.id.is_empty() || row.id.is_empty() {
-                taken.insert(i);
-            }
+            taken.insert(i);
             if t.same_figures(&row) {
                 out.already += 1;
             } else {
@@ -240,10 +263,14 @@ impl Book {
             }
             // What the newer file knows; what only the older knew stays.
             t.symbol = row.symbol;
-            for (kept, new) in [(&mut t.isin, row.isin), (&mut t.time, row.time), (&mut t.exchange, row.exchange), (&mut t.order, row.order)] {
+            for (kept, new) in [(&mut t.isin, row.isin), (&mut t.time, row.time), (&mut t.exchange, row.exchange)] {
                 if !new.is_empty() {
                     *kept = new;
                 }
+            }
+            // An order id is completed, never changed: where two differ, the later may be a spreadsheet's.
+            if t.order.is_empty() {
+                t.order = row.order;
             }
             if t.id.is_empty() && !row.id.is_empty() {
                 t.id = row.id.clone();
@@ -422,7 +449,7 @@ pub struct TradebookApi {
 }
 
 pub fn router<S>(api: TradebookApi) -> Router<S> {
-    Router::new().route("/tradebook", get(read).post(add).delete(forget)).layer(axum::extract::DefaultBodyLimit::max(MAX_BODY)).with_state(api)
+    Router::new().route("/tradebook", get(read).post(add).delete(forget)).with_state(api)
 }
 
 async fn owner(api: &TradebookApi, headers: HeaderMap) -> ApiResult<()> {
@@ -462,12 +489,15 @@ async fn read(State(api): State<TradebookApi>, headers: HeaderMap) -> ApiResult<
     Ok(private(v))
 }
 
-async fn add(State(api): State<TradebookApi>, headers: HeaderMap, body: Bytes) -> ApiResult<Response> {
+async fn add(State(api): State<TradebookApi>, req: Request) -> ApiResult<Response> {
     #[derive(Deserialize)]
     struct Body {
         trades: Vec<Value>,
     }
-    owner(&api, headers).await?;
+    // Who is asking first: nobody else's body is read.
+    let (parts, body) = req.into_parts();
+    owner(&api, parts.headers).await?;
+    let body = axum::body::to_bytes(body, MAX_BODY).await.map_err(|_| ApiError(StatusCode::PAYLOAD_TOO_LARGE, "the file is too large, or did not arrive whole".into()))?;
     // Said without the reason: it would quote the trades.
     let v = blocking(&api, move |b| {
         let Ok(Body { trades }) = serde_json::from_slice::<Body>(&body) else { return Ok(None) };

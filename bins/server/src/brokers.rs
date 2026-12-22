@@ -640,16 +640,19 @@ pub enum Caller {
     Anonymous,
     /// Signed in, not the owner.
     Account,
+    /// Signed in, and whether as the owner could not be read just now.
+    Unknown,
     /// The server's owner: local mode's account, or `TRADOOR_OWNER`.
     Owner,
 }
 
-/// `account` when the caller is the owner; 401 signed out, 403 for anyone else.
+/// `account` when the caller is the owner; 401 signed out, 403 for anyone else, 503 when it could not be told (ask again).
 pub fn owner_only<'a>(caller: Caller, account: Option<&'a str>, what: &str) -> ApiResult<&'a str> {
     match (caller, account) {
         (Caller::Owner, Some(a)) => Ok(a),
+        (Caller::Unknown, _) => Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "the server could not check who you are just now: try again in a moment".into())),
         (Caller::Anonymous, _) | (_, None) => Err(ApiError(StatusCode::UNAUTHORIZED, format!("sign in to {what}"))),
-        _ => Err(ApiError::forbidden(format!("only this server's owner may {what} (TRADOOR_OWNER, or local mode's account)"))),
+        (Caller::Account, _) => Err(ApiError::forbidden(format!("only this server's owner may {what} (TRADOOR_OWNER, or local mode's account)"))),
     }
 }
 
@@ -664,7 +667,7 @@ pub async fn caller_of(state: &AppState, headers: &HeaderMap) -> (Caller, Option
             Ok(id) => Some(id),
             Err(e) => {
                 tracing::warn!(error = %e, "the local account could not be read");
-                return (Caller::Account, account);
+                return (Caller::Unknown, account);
             }
         },
         None => None,
@@ -1129,6 +1132,16 @@ mod tests {
         // 2026-12-15 13:10 UTC = 18:40 IST.
         let ms = tradoor_brokers::IstDate::from_ymd(2026, 12, 15).unwrap().at_minute(18 * 60 + 40);
         assert_eq!(ist_text(ms), "15 Dec 18:40 IST");
+    }
+
+    /// The local account not read (the database away): ask again, not "you are not the owner".
+    #[test]
+    fn a_caller_not_told_apart_is_asked_to_try_again() {
+        for account in [Some("someone"), None] {
+            assert_eq!(owner_only(Caller::Unknown, account, "x").unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
+        }
+        assert_eq!(owner_only(Caller::Account, Some("someone"), "x").unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(owner_only(Caller::Anonymous, None, "x").unwrap_err().0, StatusCode::UNAUTHORIZED);
     }
 
     #[test]

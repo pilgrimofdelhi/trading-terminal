@@ -50,7 +50,7 @@ fn rows_kept_before_order_ids_were_are_the_same_trades_with_them() {
     assert!(b.trades.iter().all(|t| t.order == "O9"), "kept");
     // The same trade id on another stock (its own numbering), side or exchange is another trade.
     let other = Trade { isin: "INE111B01011".into(), qty: 7.0, ..t("BBB", day, "1", "") };
-    assert_eq!(b.merge(vec![other, Trade { buy: false, ..t("AAA", day, "1", "O9") }, Trade { exchange: "BSE".into(), ..t("AAA", day, "1", "O9") }, t("AAA", day, "1", "O10")]), merged(4, 4, 0, 0));
+    assert_eq!(b.merge(vec![other, Trade { buy: false, ..t("AAA", day, "1", "O9") }, Trade { exchange: "BSE".into(), ..t("AAA", day, "1", "O9") }]), merged(3, 3, 0, 0));
 }
 
 #[test]
@@ -87,6 +87,52 @@ fn a_corrected_trade_takes_the_newest_file_s_figures_and_keeps_the_old() {
     assert_eq!(b.merge(vec![Trade { price: 100.5, ..t("AAA", "2026-05-04", "1", "O1") }]), merged(1, 0, 0, 1));
     assert_eq!((b.trades.len(), b.trades[0].price, b.trades[0].was.clone()), (1, 100.5, vec![(10.0, 100.0)]));
     assert_eq!(b.merge(vec![Trade { price: 100.5, ..t("AAA", "2026-05-04", "1", "O1") }]), merged(1, 0, 1, 0));
+}
+
+#[test]
+fn the_same_trade_under_a_rounded_order_id_is_not_doubled() {
+    let day = "2026-05-04";
+    let mut b = Book::default();
+    let good: Vec<Trade> = ["1", "2", "3"].map(|id| t("AAA", day, id, "1300000012345678")).to_vec();
+    b.merge(good.clone());
+    let other = |order: &str| good.iter().map(|x| Trade { order: order.into(), ..x.clone() }).collect::<Vec<_>>();
+    assert_eq!(b.merge(other("1300000012345600")), merged(3, 0, 3, 0));
+    assert!(b.trades.iter().all(|t| t.order == "1300000012345678"), "the good order id stays");
+    // As a spreadsheet writes them, ids and all: read as rows without ids, and still nobody new.
+    let excel: Vec<Trade> = (0..3).map(|_| serde_json::from_value(json!(["AAA", "INE000A01011", day, format!("{day}T10:00:00"), "NSE", true, 10, 100, "5.01E+08", "1.3E+15"])).unwrap()).collect();
+    assert!(excel.iter().all(|t| t.id.is_empty() && t.order.is_empty()));
+    assert_eq!(b.merge(excel.clone()), merged(3, 0, 3, 0));
+    assert!(b.trades.iter().all(|t| !t.id.is_empty() && t.order == "1300000012345678"));
+    // The other way about: the good file completes them.
+    let mut c = Book::default();
+    c.merge(excel);
+    assert_eq!(c.merge(good), merged(3, 0, 3, 0));
+    assert!(c.trades.iter().all(|t| t.order == "1300000012345678"));
+    // Another order, and other figures: another trade.
+    assert_eq!(b.merge(vec![Trade { qty: 4.0, ..t("AAA", day, "1", "77") }]), merged(1, 1, 0, 0));
+}
+
+#[test]
+fn two_rows_of_a_file_under_the_same_ids_are_two_trades() {
+    let day = "2026-05-04";
+    let row = |qty: f64, sec: &str| Trade { qty, time: format!("{day}T10:00:{sec}"), ..t("AAA", day, "1", "O1") };
+    let file = vec![row(10.0, "00"), row(4.0, "00"), row(4.0, "07")];
+    let mut b = Book::default();
+    assert_eq!(b.merge(file.clone()), merged(3, 3, 0, 0));
+    let kept = b.clone();
+    assert_eq!(b.merge(file.clone()), merged(3, 0, 3, 0));
+    assert_eq!(b.merge(file.iter().rev().cloned().collect()), merged(3, 0, 3, 0));
+    assert_eq!(b, kept);
+    // One of them corrected, first in the file: it alone changes.
+    assert_eq!(b.merge(vec![row(9.0, "00"), row(4.0, "00"), row(4.0, "07")]), merged(3, 0, 2, 1));
+    let mut qty: Vec<f64> = b.trades.iter().map(|t| t.qty).collect();
+    qty.sort_by(f64::total_cmp);
+    assert_eq!(qty, [4.0, 4.0, 9.0]);
+    // Two rows the same in everything are one, as ever.
+    assert_eq!(Book::default().merge(vec![row(1.0, "00"), row(1.0, "00")]), merged(2, 1, 1, 0));
+    // The same ids on another stock with other figures: another trade.
+    let other = Trade { isin: "INE111B01011".into(), symbol: "BBB".into(), ..row(55.0, "00") };
+    assert_eq!(b.merge(vec![other]), merged(1, 1, 0, 0));
 }
 
 #[test]
@@ -228,6 +274,7 @@ async fn the_api_is_the_owner_s_alone_and_adds_and_forgets() {
         Box::pin(async move {
             match who.as_str() {
                 "owner" => (Caller::Owner, Some("owner-account-0000".to_string())),
+                "unsure" => (Caller::Unknown, Some("owner-account-0000".to_string())),
                 "other" => (Caller::Account, Some("other-account-0000".to_string())),
                 _ => (Caller::Anonymous, None),
             }
@@ -235,16 +282,28 @@ async fn the_api_is_the_owner_s_alone_and_adds_and_forgets() {
     });
     let app: Router = Router::new().nest("/api", router(TradebookApi { book: Tradebook::new(&d), auth }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/api/tradebook", listener.local_addr().unwrap());
+    let at = listener.local_addr().unwrap();
+    let url = format!("http://{at}/api/tradebook");
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let http = reqwest::Client::new();
     let body = json!({ "trades": [["AAA", "INE000A01011", "2026-05-04", "2026-05-04T09:15:00", "NSE", true, 10, 100.5, "1", "O1"], ["AAA", "", "2025-03-31", "", "NSE", false, 4, 90, "2", "O2"], ["", "", "x", "", "", true, 0, 0, ""]] }).to_string();
-    for (who, status) in [("", 401), ("other", 403)] {
+    for (who, status) in [("", 401), ("other", 403), ("unsure", 503)] {
         assert_eq!(http.get(&url).header("x-who", who).send().await.unwrap().status().as_u16(), status);
         assert_eq!(http.post(&url).header("x-who", who).body(body.clone()).send().await.unwrap().status().as_u16(), status);
         assert_eq!(http.delete(&url).header("x-who", who).send().await.unwrap().status().as_u16(), status);
     }
     assert!(!d.join("journal").exists(), "nothing written for anyone else");
+    // Refused on the headers alone: the body promised is never sent, nor waited for.
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(at).await.unwrap();
+        s.write_all(b"POST /api/tradebook HTTP/1.1\r\nhost: x\r\nx-who: other\r\ncontent-length: 20000000\r\n\r\n").await.unwrap();
+        let mut got = [0u8; 12];
+        tokio::time::timeout(std::time::Duration::from_secs(5), s.read_exact(&mut got)).await.expect("answered without the body").unwrap();
+        assert_eq!(&got, b"HTTP/1.1 403");
+    }
+    let big = http.post(&url).header("x-who", "owner").body(vec![b' '; MAX_BODY + 1]).send().await;
+    assert!(big.is_err() || big.unwrap().status().as_u16() == 413);
     let send = |b: String| http.post(&url).header("x-who", "owner").body(b).send();
     let res = send(body.clone()).await.unwrap();
     assert_eq!(res.headers()["cache-control"], "private, no-store");
