@@ -3735,7 +3735,7 @@ impl Chart {
                     let ink = |i: usize, _: f64| {
                         let b = self.bar(i)?;
                         let c = if b.close >= b.open { up } else { down };
-                        Some(match (ty.is_bars(), b.live) { (true, true) => c.with_alpha(0x25), (true, false) => c, (false, true) => c.with_alpha(255).faded(0x80), (false, false) => c.with_alpha(255) })
+                        Some(if ty.is_bars() { c } else { c.with_alpha(255) })
                     };
                     let (x, y, turned) = (|i: usize| self.time.x(i as f64) as f32, |v: f64| top + h * (1.0 - (v / max_vol) as f32), |_: usize| false);
                     let plotting = crate::plots::Plotting { x: &x, y: &y, ink: &ink, turned: &turned, base: floor, column, by_volume: by_volume.as_deref(), ground: t.background, width: picked.width.unwrap_or(1.5), pattern: picked.pattern.unwrap_or(Pattern::Solid), cut: None };
@@ -3809,7 +3809,8 @@ impl Chart {
             let before = if by_previous { i.checked_sub(1).and_then(|j| self.candles.get(j)) } else { None };
             let up = b.close >= before.map_or(b.open, |p| p.close);
             let base = self.bar_rgba(i).unwrap_or(if up { t.bull } else { t.bear });
-            let alpha = if b.live { 0x80 } else if solid { 0xff } else { t.candle_alpha };
+            // The forming one as whole as the rest: the last on the right says enough.
+            let alpha = if solid { 0xff } else { t.candle_alpha };
             let fill = base.with_alpha(alpha);
             let tone = |up_style: PlotStyle, down_style: PlotStyle| if up { up_style } else { down_style }.color.map_or(fill, |c| c.with_alpha(alpha));
             let wick_color = tone(wick_up, wick_down);
@@ -3868,7 +3869,7 @@ impl Chart {
             if !body_style.off && !open {
                 f.crisp_rect(x - body / 2.0, top, body, h, fill);
             }
-            if bordered || b.live || open {
+            if bordered || open {
                 f.stroke_rect(x - body / 2.0, top, body, h, 1.0 / dpr, if bordered { tone(border_up, border_down) } else { base });
             }
         }
@@ -7352,6 +7353,29 @@ mod tests {
         c.set_styles("price/hollow=1");
         let hollow = painted(c.render(now), t.bull.with_alpha(t.candle_alpha));
         assert!(hollow < filled && hollow > 0, "rising candles outlined, not filled: {hollow} of {filled}");
+    }
+
+    #[test]
+    fn the_forming_candle_is_as_solid_as_a_closed_one_and_so_is_its_volume() {
+        let bars = candles(500);
+        let next = Candle { open_time: bars[499].open_time + HOUR, open: 100.0, high: 140.0, low: 90.0, close: 130.0, ..bars[499] };
+        let form = LiveBar { open_time: next.open_time, open: next.open, high: next.high, low: next.low, close: next.close, volume: next.volume, closed: false };
+        for styles in ["", "price/solid=1", "price/volBody=1", "price/bars=1"] {
+            let drawn = |closed: bool| {
+                let mut c = chart();
+                c.set_styles(styles);
+                let mut all = candles(500);
+                if closed { all.push(next) }
+                c.set_candles(all);
+                if !closed { c.set_live(Some(form)) }
+                let f = c.render(1_800_000_000_000);
+                let mut inks: Vec<[u8; 4]> = f.colors.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect();
+                inks.sort_unstable();
+                inks.dedup();
+                inks
+            };
+            assert_eq!(drawn(false), drawn(true), "{styles}: no ink of its own");
+        }
     }
 
     #[test]
