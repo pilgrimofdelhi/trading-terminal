@@ -69,10 +69,14 @@ pub trait QuoteSource: Send + Sync {
     /// The broker's instrument id of a symbol (`RELIANCE_NS`, `NIFTY_50_NSEI`).
     fn resolve(&self, symbol: &str) -> Option<tradoor_brokers::types::InstrumentId>;
     fn quotes<'a>(&'a self, ids: &'a [tradoor_brokers::types::InstrumentId]) -> BoxFuture<'a, Result<HashMap<tradoor_brokers::types::InstrumentId, Quote>, BrokerError>>;
+    /// What is known of the token in use, where the source has one.
+    fn token(&self) -> Option<tradoor_brokers::types::TokenInfo> {
+        None
+    }
 }
 
-/// Dhan's, through the brokers set up.
-struct DhanQuotes(Arc<Brokers>);
+/// Dhan's, through the brokers set up (live_market.rs quotes through it too).
+pub(crate) struct DhanQuotes(pub(crate) Arc<Brokers>);
 
 impl QuoteSource for DhanQuotes {
     fn resolve(&self, symbol: &str) -> Option<tradoor_brokers::types::InstrumentId> {
@@ -84,6 +88,10 @@ impl QuoteSource for DhanQuotes {
             let dhan = self.0.dhan_adapter().ok_or(BrokerError::Unsupported("market quotes"))?;
             dhan.rest().quote(ids).await
         })
+    }
+
+    fn token(&self) -> Option<tradoor_brokers::types::TokenInfo> {
+        self.0.dhan.as_ref().map(|d| d.adapter.token())
     }
 }
 
@@ -152,6 +160,11 @@ pub fn status() -> Option<EodStatus> {
 }
 
 impl Eod {
+    #[cfg(test)]
+    pub(crate) fn for_test(clock: NseClock, books: Vec<Arc<Bhavcopy>>, source: Arc<dyn QuoteSource>, now: Now) -> Self {
+        Self::new(clock, books, source, now)
+    }
+
     fn new(clock: NseClock, books: Vec<Arc<Bhavcopy>>, source: Arc<dyn QuoteSource>, now: Now) -> Self {
         Self { clock, books, source, now, status: Mutex::new(EodStatus::default()), done: Mutex::new((None, 0, 0)) }
     }

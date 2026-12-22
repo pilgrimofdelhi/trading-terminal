@@ -56,6 +56,7 @@ mod limits;
 mod liq_map;
 mod depth;
 mod live;
+mod live_market;
 mod live_ws;
 mod local;
 mod messenger;
@@ -484,6 +485,8 @@ async fn main() -> anyhow::Result<()> {
             }
             // Today's NSE bars from Dhan's quotes after the close, ahead of NSE's evening file (provisional).
             dhan_eod::start(&brokers, &indices);
+            // The day so far, read live from Dhan while the owner's page asks (in memory only).
+            live_market::start(&brokers, &indices);
             // NIFTY/BANKNIFTY/SENSEX/BANKEX futures and BANKEX: their daily bars and search entries, from the broker.
             index_futures::start(&brokers, live.clone());
             let rvol = match &replay {

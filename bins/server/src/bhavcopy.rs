@@ -33,7 +33,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -48,6 +48,8 @@ use tradoor_venues::{MarketRef, Product, Venue};
 use crate::dns::Doh;
 use crate::screens::{self, BreadthDay, Tracker};
 
+mod live;
+pub use live::LiveDay;
 
 /// The exchange a Bhavcopy is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -404,6 +406,11 @@ pub struct Bhavcopy {
     /// NSE's: the results board meetings of every kept `bm` file, by ticker, and how many
     /// files they were read from (read again once that changes). See `results_meetings_of`.
     results_bm: Mutex<(usize, Arc<HashMap<String, Vec<ResultsMeeting>>>)>,
+    /// What a live reading of a day being traded starts from (bhavcopy/live.rs): in memory
+    /// only, replaced or dropped by every rebuild.
+    live_base: RwLock<Option<Arc<live::Base>>>,
+    /// Whether a rebuild keeps it, ready for the next session.
+    keep_live_base: AtomicBool,
 }
 
 /// A board meeting NSE listed to consider a company's financial results.
@@ -427,7 +434,7 @@ impl Bhavcopy {
         let read = |name: &str| std::fs::read(raw.join(name)).ok().map(axum::body::Bytes::from);
         let analysis = RwLock::new(Analysis { screens: read("screens.json"), breadth: read("breadth.json"), health: read("health.json"), sectors: read("sectors.json"), delivery: Arc::default(), actions: Arc::default() });
         let regime = RwLock::new(read(crate::regime::REPORT));
-        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), joined: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None), newer: RwLock::new(None), building: tokio::sync::Mutex::new(()), regime, results_bm: Mutex::new((usize::MAX, Arc::default())) };
+        let me = Self { exch, analysis, raw, dir: DataDir::new(data_dir.join("series")), first, listing: RwLock::new(listing), bars: Mutex::new(HashMap::new()), joined: Mutex::new(HashMap::new()), generation: AtomicU64::new(0), older: RwLock::new(None), newer: RwLock::new(None), building: tokio::sync::Mutex::new(()), regime, results_bm: Mutex::new((usize::MAX, Arc::default())), live_base: RwLock::new(None), keep_live_base: AtomicBool::new(false) };
         // The delivery kept, for the charts, before the first rebuild.
         let year = me.delivery_by_ticker(DELIVERY_DAYS);
         me.analysis.write().unwrap_or_else(|e| e.into_inner()).delivery = Arc::new(year);
@@ -1282,7 +1289,10 @@ impl Bhavcopy {
         }
         if self.exch.has_screens() {
             let note = provisional.iter().find(|(d, _)| *d == newest).map(|&(_, at)| at);
-            self.analyse(&mut tracker, &listed, newest, note)?;
+            let inputs = self.analyse(&mut tracker, &listed, newest, note)?;
+            // The next session's live readings start from this build, where they are read at all.
+            let base = if self.keep_live_base.load(Ordering::Relaxed) { self.base_of(&chains, &mut tracker, &listed, newest, inputs).map(Arc::new) } else { None };
+            *self.live_base.write().unwrap_or_else(|e| e.into_inner()) = base;
         }
         let mut stocks: Vec<Stock> = listed.into_values().collect();
         stocks.sort_by(|a, b| a.symbol.cmp(&b.symbol));
@@ -2615,6 +2625,22 @@ pub(crate) mod tests {
         b.drop_provisional(day);
         *b.listing.write().unwrap() = b.rebuild().unwrap();
         b.bars.lock().unwrap().clear();
+    }
+
+    /// A day's file (a CSV's text) kept, nothing built.
+    pub(crate) fn put_day(b: &Bhavcopy, day: i64, text: &str) {
+        let path = b.day_path(day, "csv");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+    }
+
+    /// Corporate actions known from a PR file of `day` (rows of ticker, ex-date `YYYY-MM-DD`, purpose).
+    pub(crate) fn put_actions(b: &Bhavcopy, day: i64, rows: &[(&str, &str, &str)]) {
+        let dir = b.pr_dir().join("2026");
+        std::fs::create_dir_all(&dir).unwrap();
+        let text: String = rows.iter().map(|(t, ex, purpose)| format!("EQ,{t},{t} LTD,{ex},,,{ex},,,{purpose}\n")).collect();
+        std::fs::write(dir.join(format!("{}.csv", compact(day))), format!("SERIES,SYMBOL,SECURITY,RECORD_DT,BC_STRT_DT,BC_END_DT,EX_DT,ND_STRT_DT,ND_END_DT,PURPOSE\n{text}")).unwrap();
+        b.load_actions();
     }
 
     /// As `fetch` keeps NSE's file of a day, then the pass's build.
