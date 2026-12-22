@@ -845,6 +845,8 @@ pub struct Placed<'a> {
     pub draft: bool,
     /// The pointer is over it.
     pub hovered: bool,
+    /// Under the pointer and there to be dragged: its handles show, though it is not picked.
+    pub ready: bool,
     /// Bars between the first two anchors, for the measure readout.
     pub bars: i64,
     pub scale: PriceScale,
@@ -2319,7 +2321,7 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
         _ => {}
     }
 
-    if d.selected {
+    if d.selected || d.ready {
         for (i, p) in handles(d).into_iter().enumerate() {
             if square_handle(d.shape.kind, i) {
                 frame.rect(p.0 - 4.5, p.1 - 4.5, 9.0, 9.0, theme.drawing_selected);
@@ -2543,6 +2545,10 @@ fn box_distance(p: (f32, f32), (l, t, r, b): (f32, f32, f32, f32)) -> f32 {
     dx.hypot(dy)
 }
 
+/// How far the inside of a filled box counts as being from it, in pixels: near enough to pick (`HIT_TOLERANCE`),
+/// further than a line drawn over it that the pointer is on.
+const INSIDE: f32 = 4.0;
+
 /// How far the pointer is from a drawing, in pixels — zero inside a filled
 /// shape that is picked by its body.
 pub fn distance(d: &Placed<'_>, cursor: (f32, f32), plot: Rect) -> f32 {
@@ -2668,6 +2674,13 @@ pub fn distance(d: &Placed<'_>, cursor: (f32, f32), plot: Rect) -> f32 {
             let tag = if kind == DrawingKind::Marker { f32::INFINITY } else { ((cursor.0 - b.0).hypot(cursor.1 - b.1) - 16.0).max(0.0) };
             let tag = tag.min(text_box(d).map_or(f32::INFINITY, |bx| box_distance(cursor, bx)));
             distance_to_segment(cursor, a, b).min(tag)
+        }
+        // A filled box by its inside too, as TradingView's: after anything whose own line is nearer.
+        DrawingKind::Rect if d.points.len() >= 2 => {
+            let edge = distance_to_drawing(kind, &d.points, cursor, &FIB_LEVELS);
+            let (a, b) = (d.points[0], d.points[1]);
+            let inside = cursor.0 >= a.0.min(b.0) && cursor.0 <= a.0.max(b.0) && cursor.1 >= a.1.min(b.1) && cursor.1 <= a.1.max(b.1);
+            if inside && style.fill_on.unwrap_or(true) { edge.min(INSIDE) } else { edge }
         }
         DrawingKind::Vertical => (cursor.0 - d.points[0].0).abs(),
         DrawingKind::Cross => (cursor.0 - d.points[0].0).abs().min((cursor.1 - d.points[0].1).abs()),

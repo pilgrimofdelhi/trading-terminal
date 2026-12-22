@@ -97,6 +97,10 @@ const CLICK_SLOP: f32 = 5.0;
 /// A fingertip rolls further than a mouse moves in a click: past five pixels a
 /// tap read as a slide, and a tool's point was not placed.
 const TAP_SLOP: f32 = 12.0;
+/// Shapes at this id and under are the page's own (positions, orders, a pattern), not the reader's drawings.
+const PAGE_SHAPES: i64 = -1_000_000;
+/// A drawing over more than this share of its pane is moved only once picked, so the chart can still be panned.
+const GRAB_COVER: f32 = 0.35;
 /// How near an anchor handle counts as grabbing it.
 const HANDLE_HIT: f32 = 9.0;
 /// How far a drag must move vertically before it takes an autoscaled pane's
@@ -819,6 +823,9 @@ pub struct Chart {
     drag: Drag,
     drawings: Vec<DrawingShape>,
     selected: Option<i64>,
+    /// What the press under way took hold of without its being picked: a drawing, and which of its
+    /// handles. A drag moves it (and picks it); a click only picks it.
+    grab: Option<(i64, Option<usize>)>,
     tool: Option<DrawingKind>,
     /// The style a new drawing of the armed tool gets, so its draft looks the part.
     tool_style: DrawingStyle,
@@ -932,6 +939,7 @@ impl Chart {
             touch_input: false,
             pinned: false,
             selected: None,
+            grab: None,
             selected_alert: None,
             tool: None,
             placed: Vec::new(),
@@ -3912,9 +3920,12 @@ impl Chart {
 
         // The drawing under the pointer, for what shows only on hover.
         let hovered = self.crosshair.filter(|_| self.tool.is_none()).and_then(|(x, y)| self.drawing_at(x, y));
+        // And whether a drag from here would move it: its handles then show, as if picked.
+        let ready = self.crosshair.filter(|(x, y)| matches!(self.drag, Drag::None | Drag::Press { panning: false, .. }) && matches!(self.zone(*x, *y), Zone::Plot(_))).and_then(|(x, y)| self.grab_at(x, y)).map(|(id, _)| id);
         let mut drawing_tags = Vec::new();
         for mut placed in self.drawings.iter().map(|d| (d, false)).chain(self.draft.iter().map(|d| (d, true))).filter_map(|(d, draft)| self.place(d, draft)) {
             placed.hovered = placed.shape.id.is_some() && placed.shape.id == hovered;
+            placed.ready = placed.shape.id.is_some() && placed.shape.id == ready;
             f.clip(Some(placed.plot));
             drawings::paint(f, &placed, placed.plot, t);
             drawing_tags.extend(drawings::profile_tags(&placed, t));
@@ -4671,7 +4682,7 @@ impl Chart {
             _ => None,
         };
         let bar_px = self.time.bar_spacing as f32;
-        Some(Placed { shape, points, selected: !draft && shape.id.is_some() && shape.id == self.selected, draft, hovered: false, bars, scale: pane.scale, precision, last, plot: pane.plot, fit, series, bar_px, bands, profile, billions: index == 0 && self.billions })
+        Some(Placed { shape, points, selected: !draft && shape.id.is_some() && shape.id == self.selected, draft, hovered: false, ready: false, bars, scale: pane.scale, precision, last, plot: pane.plot, fit, series, bar_px, bands, profile, billions: index == 0 && self.billions })
     }
 
     /// A bars pattern's copy: each bar between its first two times, moved on as
@@ -5046,6 +5057,30 @@ impl Chart {
         Some((id, hit))
     }
 
+    /// The drawing a drag from here moves without its being picked first, as in TradingView: the one
+    /// under the pointer, and the handle of it there. Not for a finger, which pans past drawings
+    /// and picks with a tap; not the page's own shapes (an order's or a position's lines, whose move is a
+    /// trade: `PAGE_SHAPES`), nor one covering much of its pane, past which the chart could not be panned.
+    fn grab_at(&self, x: f32, y: f32) -> Option<(i64, Option<usize>)> {
+        if self.tool.is_some() || self.touch_input || self.alert_at(x, y).is_some() {
+            return None;
+        }
+        let id = self.drawing_at(x, y).filter(|id| *id > PAGE_SHAPES && self.selected != Some(*id))?;
+        let shape = self.drawings.iter().find(|d| d.id == Some(id))?;
+        let placed = self.place(shape, false)?;
+        let handle = drawings::handles(&placed).iter().position(|p| (p.0 - x).hypot(p.1 - y) <= HANDLE_HIT).filter(|_| shape.kind != DrawingKind::Brush);
+        if handle.is_none() {
+            const GRID: (usize, usize) = (12, 8);
+            let at = |i: usize, n: usize, from: f32, len: f32| from + len * (i as f32 + 0.5) / n as f32;
+            let p = placed.plot;
+            let covered = (0..GRID.0 * GRID.1).filter(|k| drawings::distance(&placed, (at(k % GRID.0, GRID.0, p.x, p.w), at(k / GRID.0, GRID.1, p.y, p.h)), p) <= HIT_TOLERANCE).count();
+            if covered as f32 > (GRID.0 * GRID.1) as f32 * GRAB_COVER {
+                return None;
+            }
+        }
+        Some((id, handle))
+    }
+
     fn select(&mut self, id: Option<i64>) {
         if id.is_some() {
             self.selected_alert = None;
@@ -5231,6 +5266,7 @@ impl Chart {
                         Cursor::Pointer
                     }
                 }
+                Zone::Plot(_) if let Some((_, handle)) = self.grab_at(x, y) => if handle.is_some() { Cursor::Pointer } else { Cursor::Move },
                 Zone::Plot(_) => match self.drawing_at(x, y) {
                     Some(id) if self.selected == Some(id) => Cursor::Move,
                     Some(_) => Cursor::Pointer,
@@ -5271,7 +5307,18 @@ impl Chart {
         }
         match self.drag {
             Drag::Press { start, last_x, last_y, pane, panning, price_pan } => {
-                if self.tool.is_none() && (panning || (x - start.0).hypot(y - start.1) > self.slop()) {
+                let held = self.grab.filter(|_| !panning && self.tool.is_none() && (x - start.0).hypot(y - start.1) > self.slop());
+                if let Some((id, handle)) = held {
+                    self.grab = None;
+                    self.select(Some(id));
+                    self.drag = if let Some(index) = handle {
+                        self.move_anchor(id, index, x, y);
+                        Drag::Anchor { id, index, moved: true }
+                    } else {
+                        self.move_shape(id, start, (x, y));
+                        Drag::Shape { id, last: (x, y), moved: true }
+                    };
+                } else if self.tool.is_none() && (panning || (x - start.0).hypot(y - start.1) > self.slop()) {
                     self.time.pan(f64::from(x - last_x));
                     // Price follows too: at once on a pane already scaled by hand,
                     // and on an autoscaled one when the drag is clearly vertical.
@@ -5361,6 +5408,7 @@ impl Chart {
             return;
         }
         self.span = None;
+        self.grab = None;
         if self.pinned && self.tool != Some(DrawingKind::Brush) && matches!(self.zone(x, y), Zone::Plot(_)) {
             self.drag = Drag::Nudge { start: (x, y), last: (x, y), moved: false };
             return;
@@ -5398,10 +5446,10 @@ impl Chart {
                 }
             }
             // A handle of the selected drawing reshapes it and anywhere else on
-            // it moves it. Any other drawing is only picked by a click: a drag
-            // that starts on it pans, as on bare chart, since a position's box
-            // or a fib's levels cover so much of the screen that the chart
-            // could hardly be moved past them without moving them. An alert's
+            // it moves it. Any other drawing under the pointer is taken hold of
+            // too (`grab_at`): a drag moves it at once, a click picks it. One that
+            // covers much of the pane, or is an order's, is only picked by a click,
+            // and a drag that starts on it pans, as on bare chart. An alert's
             // line likewise: picked by a click, and only then dragged — a line
             // across the chart is easily caught by a press meant for the chart.
             Zone::Plot(p) if free => {
@@ -5412,6 +5460,7 @@ impl Chart {
                 } else if let Some(id) = self.drawing_at(x, y).filter(|id| self.selected == Some(*id)) {
                     Drag::Shape { id, last: (x, y), moved: false }
                 } else {
+                    self.grab = self.grab_at(x, y);
                     Drag::Press { start: (x, y), last_x: x, last_y: y, pane: p, panning: false, price_pan: false }
                 }
             }
@@ -8237,29 +8286,24 @@ mod tests {
         c.render(1_800_000_000_000);
 
         let (mx, my) = ((c.time.x(400.0) + c.time.x(450.0)) as f32 / 2.0, 175.0);
-        // Not chosen yet, it is passed over: the drag pans the chart.
+        // Not chosen yet, it is taken hold of all the same: one drag picks and moves it, the chart still.
         let offset = c.time.right_offset;
+        c.pointer_move(mx, my);
+        assert_eq!(c.cursor_for(mx, my), Cursor::Move);
         c.pointer_down(mx, my, 0);
-        c.pointer_move(mx + 60.0, my + 40.0);
-        c.pointer_up(mx + 60.0, my + 40.0);
-        assert!(!c.take_events().iter().any(|e| matches!(e, Event::DrawingChanged { .. })), "an unchosen drawing stays where it was");
-        assert_ne!(c.time.right_offset, offset, "and the chart moved instead");
-        c.render(1_800_000_000_000);
-
-        // A click chooses it; then a drag moves it. The pan moved the line on
-        // screen, so its middle is found again.
-        let ends = c.place(&c.drawings[0], false).unwrap().points;
-        let (mx, my) = ((ends[0].0 + ends[1].0) / 2.0, (ends[0].1 + ends[1].1) / 2.0);
-        click(&mut c, mx, my);
-        assert!(c.take_events().contains(&Event::SelectionChanged(Some(3))));
-        c.pointer_down(mx, my, 0);
+        assert_eq!(c.selected, None, "a press alone picks nothing");
+        c.pointer_move(mx, my + 20.0);
         c.pointer_move(mx, my + 40.0);
         c.pointer_up(mx, my + 40.0);
         let events = c.take_events();
+        assert!(events.contains(&Event::SelectionChanged(Some(3))) && c.time.right_offset == offset);
         let Some(Event::DrawingChanged { id, points }) = events.into_iter().find(|e| matches!(e, Event::DrawingChanged { .. })) else { panic!("no change event") };
         assert_eq!(id, 3);
         assert!(points[0].price < a.price && points[1].price < b.price, "dragging down lowers both ends");
         assert!((points[0].time - a.time).abs() < 1.0, "a straight-down drag keeps the times");
+        c.render(1_800_000_000_000);
+        let ends = c.place(&c.drawings[0], false).unwrap().points;
+        assert!((ends[0].1 - 240.0).abs() < 1.5, "all of the way, the first pixels too: {ends:?}");
 
         c.render(1_800_000_000_000);
         let handle = c.place(&c.drawings[0], false).unwrap().points[1];
@@ -8269,6 +8313,53 @@ mod tests {
         let Some(Event::DrawingChanged { points: reshaped, .. }) = c.take_events().into_iter().find(|e| matches!(e, Event::DrawingChanged { .. })) else { panic!("no change event") };
         assert_eq!(reshaped[0], points[0], "the other end stays put");
         assert!(reshaped[1].price > points[1].price, "the grabbed end rose");
+    }
+
+    #[test]
+    fn a_drag_takes_an_unpicked_drawing_but_not_an_orders_a_huge_one_or_under_a_finger() {
+        let at = |c: &Chart, i: usize, y: f64| Anchor { time: c.times[i], price: c.panes[0].scale.price(y) };
+        // A chart each, as a pan moves everything: whether a drag from (x, y) down 30 px moved the shape made on it.
+        let moved = |touch: bool, x: Option<f32>, y: f32, make: &dyn Fn(&Chart) -> DrawingShape| {
+            let mut c = chart();
+            let before = make(&c);
+            c.set_drawings(vec![before.clone()]);
+            c.touch_input = touch;
+            c.render(1_800_000_000_000);
+            let x = x.unwrap_or(c.time.x(425.0) as f32);
+            c.pointer_down(x, y, 0);
+            c.pointer_move(x, y + 30.0);
+            c.pointer_up(x, y + 30.0);
+            let told = c.take_events().iter().any(|e| matches!(e, Event::DrawingChanged { .. }));
+            assert_eq!(told, c.drawings[0].points != before.points);
+            (told, c.drawings[0].points[0] == before.points[0])
+        };
+        let line = |id: i64, locked: &'static str| {
+            move |c: &Chart| {
+                let mut d = DrawingShape::new(Some(id), DrawingKind::Trendline, vec![at(c, 400, 200.0), at(c, 450, 150.0)]);
+                d.style = DrawingStyle::from_pairs([("locked", locked)]);
+                d
+            }
+        };
+        let boxed = |a: usize, b: usize, y0: f64, y1: f64| move |c: &Chart| DrawingShape::new(Some(3), DrawingKind::Rect, vec![at(c, a, y0), at(c, b, y1)]);
+        assert_eq!(moved(false, None, 175.0, &line(3, "0")), (true, false), "moved whole");
+        let end = chart().time.x(450.0) as f32;
+        assert_eq!(moved(false, Some(end), 150.0, &line(3, "0")), (true, true), "by its end, reshaped: the other stays");
+        assert!(!moved(true, None, 175.0, &line(3, "0")).0, "a finger pans past it");
+        assert!(!moved(false, None, 175.0, &line(-2_000_000, "0")).0, "an order's line is picked first: moving it is a trade");
+        assert!(!moved(false, None, 175.0, &line(3, "1")).0, "locked: never");
+        assert!(moved(false, None, 175.0, &boxed(420, 435, 200.0, 150.0)).0, "a box, by its inside");
+        let c = chart();
+        let first = c.time.logical(0.0).ceil() as usize + 1;
+        assert!(!moved(false, None, 175.0, &boxed(first, c.times.len() - 2, 1.0, 1_000.0)).0, "one over most of the pane: the chart pans");
+        // A click still only picks, and the handles show under the pointer.
+        let mut c = chart();
+        c.set_drawings(vec![line(3, "0")(&c)]);
+        let mx = c.time.x(425.0) as f32;
+        let mut drawn = |y: f32| { c.pointer_move(mx, y); c.render(1_800_000_000_000).positions.len() };
+        assert!(drawn(175.0) > drawn(235.0));
+        let before = c.drawings[0].points.clone();
+        click(&mut c, mx, 175.0);
+        assert_eq!((c.selected, &c.drawings[0].points), (Some(3), &before));
     }
 
     #[test]

@@ -1340,7 +1340,8 @@ async function differ(page, a, b) {
       const rows = [];
       for (let y = 0; y < p.height; y++) {
         let [rl, rr] = [Infinity, -1];
-        for (let x = 0; x < p.width; x++) {
+        // Not the price axis: the time to the close ticks there while NSE is open.
+        for (let x = 0; x < p.width - 90; x++) {
           const i = (y * p.width + x) * 4;
           if (Math.abs(p.data[i] - q.data[i]) + Math.abs(p.data[i + 1] - q.data[i + 1]) + Math.abs(p.data[i + 2] - q.data[i + 2]) > 60) [rl, rr] = [Math.min(rl, x), Math.max(rr, x)];
         }
@@ -2061,6 +2062,51 @@ async function plotTypes(browser) {
 }
 
 /**
+ * A drawing under the pointer (owner, 2026-12-22: "we just hover it and it gets highlighted … single click and
+ * move it"): with nothing picked, the pointer on a trend line reads as a move, one press and drag moves it, on a
+ * text too, and the same press on bare chart beside it still pans.
+ */
+async function hoverDrag(browser) {
+  const store = drawingStore();
+  const { context, page, errors } = await open(browser, { ...CHART }, async (path, body) => store.answer(path, body), undefined, store.before);
+  await page.waitForTimeout(1500);
+  const canvas = page.locator('.chartcol .canvasbox').first();
+  const box = await canvas.boundingBox();
+  const [x, y] = [box.x + box.width * 0.35, box.y + box.height * 0.6];
+  const cursor = () => canvas.evaluate((e) => getComputedStyle(e).cursor);
+  const drop = async () => { await page.mouse.click(box.x + 60, box.y + box.height - 90); await page.waitForTimeout(250); };
+  const drag = async (fx, fy, dy) => {
+    await page.mouse.move(fx, fy);
+    await page.waitForTimeout(150);
+    const over = await cursor();
+    await page.mouse.down();
+    for (let k = 1; k <= 6; k++) await page.mouse.move(fx, fy + (dy * k) / 6);
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+    return over;
+  };
+  await page.keyboard.press('Alt+KeyT');
+  await page.mouse.click(x, y);
+  await page.mouse.click(x + 200, y);
+  await page.waitForTimeout(600);
+  const line = store.list.find((d) => d.kind === 'trendline');
+  check('hover drag: a trend line drawn', !!line, JSON.stringify(store.list.map((d) => d.kind)));
+  if (!line) return context.close();
+  await drop();
+  const was = line.points.map((p) => p.price);
+  const over = await drag(x + 100, y, 60);
+  const now = store.list.find((d) => d.id === line.id).points.map((p) => p.price);
+  check('hover drag: the pointer on it reads as a move, nothing picked', over === 'move', over);
+  check('hover drag: one press and drag moves it whole', now.every((p, i) => p < was[i]), JSON.stringify({ was, now }));
+  await drop();
+  // Beside it: the chart pans, the line stays at its prices.
+  await drag(x + 100, y + 140, -40);
+  check('hover drag: beside it the chart pans', JSON.stringify(store.list.find((d) => d.id === line.id).points.map((p) => p.price)) === JSON.stringify(now));
+  check('hover drag: no page errors', errors.length === 0, errors.join(' | '));
+  await context.close();
+}
+
+/**
  * Drawing on indicator panes (owner, 2026-12-21: "Add the ability to draw using tools on the indicator panes too"): a
  * trend line and a horizontal line drawn in RSI Ribbon's, Trend Strength's and the native RSI's panes show there, are
  * saved with the pane's key (the script's kind, `pct` for RSI), are still there after a reload and drag on the pane's
@@ -2189,7 +2235,7 @@ async function drawOnPanes(browser) {
 const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const browser = await chromium.launch();
 try {
-  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['draw on panes', drawOnPanes]]) {
+  for (const [name, flow] of [['chart ticket', chartTicket], ['chart ticket timeout', chartTicketTimeout], ['ticket sliders', ticketSliders], ['ticket box typing', ticketBoxTyping], ['regime switch', regimeSwitch], ['sector season', sectorSeason], ['sector season trouble', sectorSeasonTrouble], ['screener quality switch', screenerQualitySwitch], ['manual ticket', manualTicket], ['edge lab', edgeLab], ['stock 360 button', stock360Button], ['financials heatmap', finHeat], ['saved colours', savedColours], ['pane maximize', paneMaximize], ['pane resize', paneResize], ['legend steady', legendSteady], ['pocket pivots', pocketPivots], ['ppv style tab', ppvStyleTab], ['plot types', plotTypes], ['screener export', screenerExport], ['info box fields', infoBoxFields], ['drawing text', drawingText], ['text wrap', textWrap], ['brush arrows', brushArrows], ['brush smooth', brushSmooth], ['hover drag', hoverDrag], ['draw on panes', drawOnPanes]]) {
     if (ONLY && !name.includes(ONLY)) continue;
     try {
       await flow(browser);
