@@ -566,6 +566,31 @@ impl PaneKey {
     }
 }
 
+/// The letters of a drawing's text from `from` up to `to`, in a colour of their
+/// own. Counted as the page counts them, in UTF-16 units of the text as typed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextRun {
+    pub from: u32,
+    pub to: u32,
+    pub color: Color,
+}
+
+/// The most runs of colour one text keeps.
+pub const MAX_RUNS: usize = 300;
+
+impl TextRun {
+    /// `from-to:#rrggbb` a run, `|` between them; those that make no sense left out.
+    fn parse_list(value: &str) -> Vec<Self> {
+        let run = |part: &str| {
+            let (span, color) = part.split_once(':')?;
+            let (from, to) = span.split_once('-')?;
+            let run = Self { from: from.parse().ok()?, to: to.parse().ok()?, color: Color::parse(color)? };
+            (run.to > run.from).then_some(run)
+        };
+        value.split('|').filter_map(run).take(MAX_RUNS).collect()
+    }
+}
+
 /// How a drawing looks — every field optional, falling back to the theme and to
 /// what suits its kind. Keys and values come from the page as strings.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -582,6 +607,9 @@ pub struct DrawingStyle {
     pub text_color: Option<Color>,
     pub text_size: Option<f32>,
     pub text_bg: Option<Color>,
+    /// Words in colours of their own, in a text, a callout, a comment and a
+    /// signpost; the rest is in `text_color`.
+    pub text_runs: Vec<TextRun>,
     /// Where its text sits, as TradingView's two "Text alignment" lists have it:
     /// across (`textV`: top 0, middle 1, bottom 2) and along (`textH`: left 0,
     /// center 1, right 2). `None` for a drawing saved before they were offered:
@@ -674,6 +702,7 @@ impl DrawingStyle {
             "textColor" => self.text_color = color(),
             "textSize" => self.text_size = size().map(|s| s.within(6.0, 40.0)),
             "textBg" => self.text_bg = color(),
+            "textRuns" => self.text_runs = TextRun::parse_list(value),
             "middle" => self.middle = flag(),
             "priceLabels" => self.price_labels = flag(),
             "labelRight" => self.label_right = flag(),
@@ -1454,6 +1483,42 @@ pub fn text_block(frame: &mut Frame, x: f32, y: f32, lines: &[String], color: Co
     }
 }
 
+/// The last `n` texts added, which are `text` as [`wrap_lines`] or its own line
+/// breaks cut it, with the colours of its `runs`: only colours, so its lines
+/// stay as they are and where they are. A letter is found again by walking the
+/// two together: between lines and words only blanks were dropped.
+fn ink_words(frame: &mut Frame, n: usize, text: &str, runs: &[TextRun]) {
+    if runs.is_empty() {
+        return;
+    }
+    let first = frame.texts.len().saturating_sub(n);
+    let mut from = 0u32;
+    let mut source = text.chars().map(|c| {
+        let at = from;
+        from += c.len_utf16() as u32;
+        (at, c)
+    });
+    for line in &mut frame.texts[first..] {
+        let own = line.color;
+        let mut inks: Vec<(usize, Color)> = Vec::new();
+        for (i, c) in line.text.char_indices() {
+            // A tab between words is a space in a wrapped line.
+            let Some((at, _)) = source.find(|&(_, s)| s == c || (c == ' ' && matches!(s, '\t' | '\r'))) else { break };
+            let color = runs.iter().rev().find(|r| r.from <= at && at < r.to).map_or(own, |r| r.color);
+            let end = i + c.len_utf8();
+            match inks.last_mut() {
+                Some(last) if last.1 == color => last.0 = end,
+                _ => inks.push((end, color)),
+            }
+        }
+        // Written from the right, a line's pieces do not follow one another across: it stays one colour.
+        let leftward = line.text.chars().any(|c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}'));
+        if !leftward && inks.iter().any(|i| i.1 != own) {
+            line.inks = inks;
+        }
+    }
+}
+
 /// Text in from a line's visible end, and off the line itself.
 const TEXT_PAD: f32 = 6.0;
 const TEXT_GAP: f32 = 3.0;
@@ -1940,6 +2005,7 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
             };
             // Up from its anchor, its last line on it.
             text_block(frame, a.0 + 6.0, a.1 - 2.0, &lines, style.text_color.unwrap_or(color), Align::Left, Baseline::Bottom, size, style.text_bg, Some(plot), (1.0, 0.0), face);
+            ink_words(frame, lines.len(), &text, &style.text_runs);
         }
         (DrawingKind::Rect, Some(b), _) => {
             if let Some(fill) = fill {
@@ -2159,6 +2225,7 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
                     frame.text(b.0, b.1 + i as f32 * (size + 4.0), line.as_str(), style.text_color.unwrap_or(color.contrast_text()), Align::Left, Baseline::Middle, size, Some(style.text_bg.unwrap_or(color)), Some(plot));
                     frame.restyle_last((1.0, 0.0), face);
                 }
+                ink_words(frame, lines.len(), text, &style.text_runs);
             }
         }
         (DrawingKind::AnchoredVwap, _, _) => {
@@ -2224,6 +2291,7 @@ pub fn paint(frame: &mut Frame, d: &Placed<'_>, plot: Rect, theme: &Theme) {
                 frame.triangle((x, y), (x + 4.0, y - 10.0), (x + 12.0, y - 10.0), bg);
                 text_block(frame, x, y - 10.0, &lines, fg, Align::Left, Baseline::Bottom, font, Some(bg), Some(plot), (1.0, 0.0), face);
             }
+            ink_words(frame, lines.len(), &text, &style.text_runs);
         }
         (DrawingKind::Regression | DrawingKind::Flat | DrawingKind::Disjoint | DrawingKind::Pitchfork | DrawingKind::Schiff | DrawingKind::ModSchiff | DrawingKind::FibFan | DrawingKind::GannBox | DrawingKind::GannFan, Some(_), _) if figure(d).is_some() => {
             let Some((lines, band)) = figure(d) else { return };
@@ -2711,6 +2779,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::paint::TextCmd;
 
     const PLOT: Rect = Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 };
 
@@ -2833,6 +2902,80 @@ mod tests {
     fn the_lines_already_written_are_kept() {
         assert_eq!(wrap("one two\n\nthree", 600.0), ["one two", "", "three"]);
         assert_eq!(wrap("one two three\r\nfour", 48.0), ["one two", "three", "four"]);
+    }
+
+    type Pieces = Vec<(String, Option<Color>)>;
+    /// The pieces of each line of `text` with `runs`, and what is not painted by them: the lines themselves.
+    fn inked(kind: DrawingKind, text: &str, pairs: &[(&str, &str)]) -> Vec<Pieces> {
+        let mut shape = DrawingShape::new(Some(1), kind, vec![Anchor { time: 0.0, price: 1.0 }; 2]);
+        shape.label = Some(text.into());
+        shape.style = DrawingStyle::from_pairs([("textSize", "10"), ("textColor", "#111111")].into_iter().chain(pairs.iter().copied()));
+        let draw = |shape: &DrawingShape| {
+            let mut f = Frame::default();
+            f.begin(400.0, 300.0, 1.0, Color::hex(0));
+            let placed = Placed { shape, points: vec![(50.0, 90.0), (60.0, 40.0)], selected: false, draft: false, hovered: false, ready: false, bars: 0, scale: PriceScale::new(crate::scale::ScaleMode::Normal, 0.0, 300.0, (0.0, 0.0)), precision: 2, billions: false, last: None, plot: PLOT, fit: None, series: vec![], bar_px: 5.0, bands: vec![], profile: None };
+            paint(&mut f, &placed, PLOT, &Theme::default());
+            f.texts
+        };
+        let texts = draw(&shape);
+        shape.style.text_runs.clear();
+        let plain = draw(&shape);
+        let bare = |t: &TextCmd| TextCmd { inks: vec![], ..t.clone() };
+        assert_eq!(texts.iter().map(bare).collect::<Vec<_>>(), plain, "its colours change nothing else");
+        assert!(plain.iter().all(|t| t.inks.is_empty()));
+        texts
+            .iter()
+            .map(|t| {
+                let mut from = 0;
+                let out = t.inks.iter().map(|&(end, c)| (t.text[std::mem::replace(&mut from, end)..end].to_string(), (c != t.color).then_some(c))).collect();
+                assert!(t.inks.is_empty() || from == t.text.len(), "every letter is in a piece");
+                out
+            })
+            .collect()
+    }
+
+    #[test]
+    fn words_in_colours_of_their_own_keep_them_across_breaks_wraps_and_long_letters() {
+        let (red, blue) = (Color::hex(0xff0000), Color::hex(0x0000ff));
+        let p = |t: &str, c: Option<Color>| (t.to_string(), c);
+        // As typed, a colour over the break and one word.
+        let lines = inked(DrawingKind::Text, "up 40%\nwait for it", &[("textRuns", "3-11:#ff0000|16-18:#0000ff")]);
+        assert_eq!(lines, [vec![p("up ", None), p("40%", Some(red))], vec![p("wait", Some(red)), p(" for ", None), p("it", Some(blue))]]);
+        // Wrapped at 10 letters: the blanks dropped at a line's end, and doubled ones, count.
+        let wrap = [("wrap", "1"), ("wrapW", "60")];
+        let lines = inked(DrawingKind::Text, "  one   two three\tfour", &[wrap[0], wrap[1], ("textRuns", "8-17:#ff0000|18-22:#0000ff")]);
+        assert_eq!(lines, [vec![p("one ", None), p("two", Some(red))], vec![p("three", Some(red)), p(" ", None), p("four", Some(blue))]]);
+        // A word broken inside it.
+        let lines = inked(DrawingKind::Text, "abcdefghijklmno", &[wrap[0], wrap[1], ("textRuns", "8-12:#ff0000")]);
+        assert_eq!(lines, [vec![p("abcdefgh", None), p("ij", Some(red))], vec![p("kl", Some(red)), p("mno", None)]]);
+        // ₹ is one unit and three bytes, the rocket two and four, नमस्ते six and eighteen.
+        let text = "₹5 🚀 नमस्ते ok";
+        let at = |s: &str| text[..text.find(s).unwrap()].encode_utf16().count();
+        let runs = format!("0-1:#ff0000|{}-{}:#0000ff|{}-{}:#ff0000", at("🚀"), at("🚀") + 2, at("नमस्ते"), at(" ok"));
+        let lines = inked(DrawingKind::Text, text, &[("textRuns", &runs)]);
+        assert_eq!(lines, [vec![p("₹", Some(red)), p("5 ", None), p("🚀", Some(blue)), p(" ", None), p("नमस्ते", Some(red)), p(" ok", None)]]);
+        // A callout, a comment and a signpost the same.
+        for kind in [DrawingKind::Callout, DrawingKind::Comment, DrawingKind::Signpost] {
+            let lines = inked(kind, "one two three", &[wrap[0], wrap[1], ("textRuns", "4-9:#ff0000")]);
+            assert_eq!(lines, [vec![p("one ", None), p("two", Some(red))], vec![p("t", Some(red)), p("hree", None)]], "{kind:?}");
+        }
+        // Hebrew runs the other way: one colour.
+        assert_eq!(inked(DrawingKind::Text, "שלום abc", &[("textRuns", "5-8:#ff0000")]), [vec![]]);
+    }
+
+    #[test]
+    fn runs_that_make_no_sense_are_left_out_and_none_reaches_past_the_text() {
+        let runs = |v: &str| DrawingStyle::from_pairs([("textRuns", v)]).text_runs;
+        assert_eq!(runs(""), []);
+        assert_eq!(runs("|||:|-:|5|5-|a-b:#ff0000|3-1:#ff0000|2-2:#ff0000|-1-4:#ff0000|0-99999999999:#ff0000|0-2|0-2:red;|0-2:"), []);
+        assert_eq!(runs("x|1-3:#ff0000|"), [TextRun { from: 1, to: 3, color: Color::hex(0xff0000) }]);
+        assert_eq!(runs(&"0-1:#ff0000|".repeat(5000)).len(), MAX_RUNS);
+        let red = Some(Color::hex(0xff0000));
+        assert_eq!(inked(DrawingKind::Text, "ab", &[("textRuns", "1-4000000000:#ff0000|50-60:#00ff00")]), [vec![("a".to_string(), None), ("b".to_string(), red)]]);
+        assert_eq!(inked(DrawingKind::Text, "ab", &[("textRuns", "7-9:#ff0000")]), [vec![]]);
+        // Half of a rocket: the letter goes by where it begins.
+        assert_eq!(inked(DrawingKind::Text, "🚀a", &[("textRuns", "1-3:#ff0000")]), [vec![("🚀".to_string(), None), ("a".to_string(), red)]]);
+        assert_eq!(inked(DrawingKind::Text, "", &[("textRuns", "0-3:#ff0000")]), Vec::<Pieces>::new());
     }
 
     #[test]

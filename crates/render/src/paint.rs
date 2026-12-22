@@ -68,6 +68,9 @@ pub struct TextCmd {
     pub dir: (f32, f32),
     /// [`BOLD`] and [`ITALIC`], or neither.
     pub face: u8,
+    /// Where its words have colours of their own: it is cut in pieces, each its
+    /// end (a byte of `text`) and its colour. Empty, all of it is in `color`.
+    pub inks: Vec<(usize, Color)>,
 }
 
 pub const BOLD: u8 = 1;
@@ -592,7 +595,7 @@ impl Frame {
 
     #[allow(clippy::too_many_arguments)]
     pub fn text(&mut self, x: f32, y: f32, text: impl Into<String>, color: Color, align: Align, baseline: Baseline, size: f32, background: Option<Color>, clip: Option<Rect>) {
-        self.texts.push(TextCmd { x, y, text: text.into(), color, align, baseline, size, background, clip, dir: (1.0, 0.0), face: 0 });
+        self.texts.push(TextCmd { x, y, text: text.into(), color, align, baseline, size, background, clip, dir: (1.0, 0.0), face: 0, inks: Vec::new() });
     }
 
     /// The text just added, turned to run along `dir` and in `face`.
