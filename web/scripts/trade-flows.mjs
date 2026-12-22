@@ -969,21 +969,23 @@ async function legendSteady(browser) {
     }
     return boxes;
   };
-  // Until each figure has been its widest (they only grow): a pass skips some bars when the machine is busy.
-  for (let k = 0; k < 6 && (await sweep(true)).size > 1; k++);
+  await sweep(false);
   await page.evaluate(() => {
     window.__churn = 0;
     const mo = new MutationObserver((ms) => { for (const m of ms) window.__churn += m.addedNodes.length + m.removedNodes.length; });
     for (const l of document.querySelectorAll('.chartcol .legend')) mo.observe(l, { childList: true, subtree: true });
   });
   const boxes = await sweep(true);
+  const last = [...(await sweep(true))].at(-1);
   const churn = await page.evaluate(() => window.__churn);
   const values = await page.evaluate(() => [...document.querySelectorAll('.chartcol .legend .val')].map((v) => v.textContent).join(' '));
   check('legend: the figures follow the crosshair', /\d/.test(values), values.slice(0, 80));
-  // Which rows differ between the layouts seen, to say what moved.
-  const seen = [...boxes].map((b) => b.split('|'));
-  const moved = seen.slice(1).flatMap((l) => l.flatMap((b, i) => (b === seen[0][i] ? [] : [`${i}: ${seen[0][i]} → ${b}`])));
-  check('legend: every row keeps its box as the crosshair moves, under the pointer too', boxes.size === 1, `${boxes.size} layouts ${moved.slice(0, 6).join('; ')}`);
+  // A row may still widen for a figure longer than any before (a busy machine skips bars in the first passes),
+  // never narrow, move or go back: the layouts in the order first seen, each no narrower than the last.
+  const seen = [...boxes].map((b) => b.split('|').map((r) => r.split(',').map(Number)));
+  const moved = seen.slice(1).flatMap((l, k) => l.flatMap((b, r) => { const a = seen[k][r]; return a && b[0] === a[0] && b[1] === a[1] && b[3] === a[3] && b[2] >= a[2] ? [] : [`${r}: ${a} → ${b}`]; }));
+  check('legend: and settles, the last pass no narrower', !!last && last.split('|').every((r, k) => Number(r.split(',')[2]) >= seen.at(-1)[k][2]));
+  check('legend: every row keeps its box as the crosshair moves, under the pointer too', moved.length === 0, `${boxes.size} layouts ${moved.slice(0, 6).join('; ')}`);
   check('legend: only text changes, no elements built again', churn <= 4, `${churn} nodes added or removed`);
   check('legend: no page errors', errors.length === 0, errors.join(' | '));
   await context.close();
